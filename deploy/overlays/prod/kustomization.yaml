@@ -1,0 +1,48 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../k8s
+
+namespace: unideploy-prod
+
+images:
+  - name: unideploy/backend
+    newTag: v0.1.0
+  - name: unideploy/frontend
+    newTag: v0.1.0
+
+patches:
+  - target:
+      kind: Deployment
+      name: unideploy-backend
+    patch: |-
+      # 当前版本后端仅支持单副本：部署/构建轮询存活于进程内存，权限缓存与
+      # 热配置失效均为进程内语义，多副本会出现重复轮询与配置漂移。
+      # 多副本支持路线：任务租约表（DB 认领 + 心跳续约）+ 配置/缓存广播，落地后再恢复 3 副本
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 250m
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 256Mi
+  - target:
+      kind: Deployment
+      name: unideploy-frontend
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+  - target:
+      kind: Ingress
+      name: unideploy
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: unideploy.prod.example.com
+      - op: replace
+        path: /spec/rules/0/host
+        value: unideploy.prod.example.com

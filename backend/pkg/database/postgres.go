@@ -1,0 +1,162 @@
+package database
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
+)
+
+func getEnvInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return n
+	}
+	logger.L.Warn(fmt.Sprintf("环境变量 %s=%q 不是合法正整数，使用默认值 %d", key, v, def))
+	return def
+}
+
+func Connect(cfg *config.Config) (*gorm.DB, error) {
+	dsn := config.DSN(cfg)
+	var db *gorm.DB
+	var err error
+	for attempt := 1; attempt <= 10; attempt++ {
+		db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{
+			Logger: gormlogger.Default.LogMode(gormlogger.Warn),
+		})
+		if err == nil {
+			break
+		}
+		logger.L.Warn(fmt.Sprintf("数据库连接失败（第 %d 次），3 秒后重试: %v", attempt, err))
+		time.Sleep(3 * time.Second)
+	}
+	if err != nil {
+		return nil, err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	// 连接池上限可通过环境变量调整：多副本部署时须保证 Σ(副本×MaxOpenConns) < PG max_connections
+	sqlDB.SetMaxIdleConns(getEnvInt("DB_MAX_IDLE_CONNS", 5))
+	sqlDB.SetMaxOpenConns(getEnvInt("DB_MAX_OPEN_CONNS", 25))
+	sqlDB.SetConnMaxLifetime(time.Hour)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+func AutoMigrate(db *gorm.DB) error {
+	if err := db.AutoMigrate(
+		&model.User{},
+		&model.Role{},
+		&model.UserRole{},
+		&model.Application{},
+		&model.Environment{},
+		&model.DeploymentRecord{},
+		&model.Pipeline{},
+		&model.PipelineRun{},
+		&model.DeploymentApproval{},
+		&model.SystemSetting{},
+		&model.ArtifactRepository{},
+		&model.Artifact{},
+		&model.Credential{},
+		&model.RegistryCredential{},
+		&model.NotificationOutbox{},
+		&model.AuditLog{},
+		&model.ApplicationMember{},
+	); err != nil {
+		return err
+	}
+	// AutoMigrate 无法表达部分唯一索引：补齐部署并发互斥约束（与 migrations/0012 等价）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_deployments_active_app_env
+		    ON deployment_records (application_id, environment_id)
+		    WHERE status IN ('pending_approval', 'approved', 'pending', 'running')
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐制品同名同版本唯一约束（与 migrations/0018 等价）：
+	// 上传查重与落库之间的并发窗口由此兜底，见 artifact_service.Upload
+	return db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_repo_name_version
+		    ON artifacts (repository_id, file_name, version)
+		    WHERE deleted_at IS NULL
+	`).Error
+}
+
+// SeedSystemRoles 启动时写入/回填内置角色（admin/ops/developer，is_system=true）：
+//   - 角色不存在时创建（首次启动）
+//   - 已存在时按「只增不减」UPSERT 回填：平台升级新增权限节点（如 deployment:canary）后，
+//     存量内置角色自动补齐缺失权限，防止升级后默认角色权限缺失；
+//     用户手工追加到内置角色的自定义权限不会被回收
+//
+// 幂等：权限已齐全时不产生任何写入，可随每次启动重复执行
+func SeedSystemRoles(db *gorm.DB) error {
+	seed := []model.Role{
+		{Name: model.RoleAdmin, Description: "管理员（全部权限）", Permissions: model.StringList(model.BuiltinPermissions(model.RoleAdmin)), IsSystem: true},
+		{Name: model.RoleOps, Description: "运维（部署/审批/环境，无用户与设置管理）", Permissions: model.StringList(model.BuiltinPermissions(model.RoleOps)), IsSystem: true},
+		{Name: model.RoleDeveloper, Description: "开发（只读 + 基础操作）", Permissions: model.StringList(model.BuiltinPermissions(model.RoleDeveloper)), IsSystem: true},
+	}
+	for i := range seed {
+		var existing model.Role
+		err := db.Where("name = ?", seed[i].Name).First(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := db.Create(&seed[i]).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		merged, changed := mergePermissions(existing.Permissions, seed[i].Permissions)
+		if !changed {
+			continue
+		}
+		if err := db.Model(&model.Role{}).Where("id = ?", existing.ID).
+			Update("permissions", merged).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mergePermissions 权限并集合并：保留既有权限（含自定义），补齐缺失的内置权限
+func mergePermissions(current model.StringList, builtin model.StringList) (model.StringList, bool) {
+	set := make(map[string]struct{}, len(current)+len(builtin))
+	out := make(model.StringList, 0, len(current)+len(builtin))
+	for _, p := range current {
+		if _, dup := set[p]; dup {
+			continue
+		}
+		set[p] = struct{}{}
+		out = append(out, p)
+	}
+	changed := false
+	for _, p := range builtin {
+		if _, dup := set[p]; dup {
+			continue
+		}
+		set[p] = struct{}{}
+		out = append(out, p)
+		changed = true
+	}
+	return out, changed
+}

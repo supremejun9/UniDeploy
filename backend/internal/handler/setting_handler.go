@@ -1,0 +1,231 @@
+package handler
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+type SettingHandler struct {
+	svc  *service.SettingService
+	ldap *service.LDAPService
+	swr  *service.SWRService
+}
+
+func NewSettingHandler(svc *service.SettingService, ldapSvc *service.LDAPService, swrSvc *service.SWRService) *SettingHandler {
+	return &SettingHandler{svc: svc, ldap: ldapSvc, swr: swrSvc}
+}
+
+type NotificationSettingsRequest struct {
+	Enabled            bool   `json:"enabled" example:"true"`
+	DingTalkWebhookURL string `json:"dingtalk_webhook_url" example:"https://oapi.dingtalk.com/robot/send?access_token=xxx"`
+	DingTalkSecret     string `json:"dingtalk_secret" example:"SECxxx"`
+	FeishuWebhookURL   string `json:"feishu_webhook_url" example:"https://open.feishu.cn/open-apis/bot/v2/hook/xxx"`
+	FeishuSecret       string `json:"feishu_secret" example:"xxx"`
+	WecomWebhookURL    string `json:"wecom_webhook_url" example:"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"`
+}
+
+// GetNotifications
+//
+//	@Summary		通知配置
+//	@Description	返回 IM 通知渠道配置（存库热更新，非环境变量）
+//	@Tags			系统设置
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=model.NotificationSettings}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
+//	@Failure		403	{object}	response.ErrorEnvelope	"仅管理员可访问"
+//	@Router			/api/v1/settings/notifications [get]
+func (h *SettingHandler) GetNotifications(c *gin.Context) {
+	settings, err := h.svc.GetNotificationSettings(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, settings)
+}
+
+// UpdateNotifications
+//
+//	@Summary		更新通知配置
+//	@Description	保存通知渠道配置并立即生效（无需重启）；enabled=true 时至少配置一个渠道
+//	@Tags			系统设置
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		NotificationSettingsRequest							true	"通知配置"
+//	@Success		200		{object}	response.Envelope{data=model.NotificationSettings}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
+//	@Router			/api/v1/settings/notifications [put]
+func (h *SettingHandler) UpdateNotifications(c *gin.Context) {
+	var req NotificationSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	saved, err := h.svc.UpdateNotificationSettings(c.Request.Context(), model.NotificationSettings{
+		Enabled:            req.Enabled,
+		DingTalkWebhookURL: req.DingTalkWebhookURL,
+		DingTalkSecret:     req.DingTalkSecret,
+		FeishuWebhookURL:   req.FeishuWebhookURL,
+		FeishuSecret:       req.FeishuSecret,
+		WecomWebhookURL:    req.WecomWebhookURL,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, saved)
+}
+
+// ---- 华为云 SWR 配置 ----
+
+type SWRConfigRequest struct {
+	Region    string `json:"region" binding:"required" example:"cn-north-4"`
+	AccessKey string `json:"access_key" example:"AK"`
+	SecretKey string `json:"secret_key" example:"SK"`
+	ProjectID string `json:"project_id" example:"0a1b2c3d"`
+}
+
+// GetSWRConfig
+//
+//	@Summary		华为云 SWR 配置
+//	@Description	返回 SWR 镜像仓库对接配置（AK/SK 脱敏为是否已配置由前端判断）
+//	@Tags			系统设置
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=registry.SWRConfig}	"成功"
+//	@Failure		403	{object}	response.ErrorEnvelope	"仅管理员可访问"
+//	@Router			/api/v1/settings/registry-swr [get]
+func (h *SettingHandler) GetSWRConfig(c *gin.Context) {
+	cfg, err := h.swr.GetConfig(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, cfg)
+}
+
+// UpdateSWRConfig
+//
+//	@Summary		更新华为云 SWR 配置
+//	@Description	保存区域/AK/SK/项目 ID，保存后立即生效（热更新）
+//	@Tags			系统设置
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		SWRConfigRequest							true	"SWR 配置"
+//	@Success		200		{object}	response.Envelope{data=registry.SWRConfig}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
+//	@Router			/api/v1/settings/registry-swr [put]
+func (h *SettingHandler) UpdateSWRConfig(c *gin.Context) {
+	var req SWRConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	saved, err := h.swr.UpdateConfig(c.Request.Context(), &registry.SWRConfig{
+		Region:    req.Region,
+		AccessKey: req.AccessKey,
+		SecretKey: req.SecretKey,
+		ProjectID: req.ProjectID,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, saved)
+}
+
+// ---- Jenkins 全局配置 ----
+
+type JenkinsSettingsRequest struct {
+	URL      string `json:"url" example:"https://jenkins.example.com"`
+	Username string `json:"username" example:"admin"`
+	APIToken string `json:"api_token" example:"xxx"`
+}
+
+// GetJenkinsConfig
+//
+//	@Summary		Jenkins 全局配置
+//	@Description	返回 Jenkins 对接配置（API Token 脱敏，仅返回 token_set 标记）
+//	@Tags			系统设置
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=model.JenkinsSettings}	"成功"
+//	@Failure		403	{object}	response.ErrorEnvelope	"仅管理员可访问"
+//	@Router			/api/v1/settings/jenkins [get]
+func (h *SettingHandler) GetJenkinsConfig(c *gin.Context) {
+	cfg, err := h.svc.GetJenkinsSettings(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, cfg)
+}
+
+// UpdateJenkinsConfig
+//
+//	@Summary		更新 Jenkins 全局配置
+//	@Description	保存 Jenkins URL/用户名/API Token（加密存储），保存后立即生效（热更新，无需重启）；api_token 留空表示沿用已保存值
+//	@Tags			系统设置
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		JenkinsSettingsRequest									true	"Jenkins 配置"
+//	@Success		200		{object}	response.Envelope{data=model.JenkinsSettings}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
+//	@Router			/api/v1/settings/jenkins [put]
+func (h *SettingHandler) UpdateJenkinsConfig(c *gin.Context) {
+	var req JenkinsSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	saved, err := h.svc.UpdateJenkinsSettings(c.Request.Context(), service.UpdateJenkinsSettingsInput{
+		URL:      req.URL,
+		Username: req.Username,
+		APIToken: req.APIToken,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, saved)
+}
+
+// TestJenkinsConfig
+//
+//	@Summary		测试 Jenkins 连接
+//	@Description	使用提交的配置（或已保存配置）调用 Jenkins API 验证连通性与认证
+//	@Tags			系统设置
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		JenkinsSettingsRequest	false	"Jenkins 配置（可省略，省略时使用已保存配置）"
+//	@Success		200		{object}	response.Envelope	"连接成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"连接失败或参数校验失败"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
+//	@Router			/api/v1/settings/jenkins/test [post]
+func (h *SettingHandler) TestJenkinsConfig(c *gin.Context) {
+	var req JenkinsSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if err := h.svc.TestJenkinsSettings(c.Request.Context(), service.UpdateJenkinsSettingsInput{
+		URL:      req.URL,
+		Username: req.Username,
+		APIToken: req.APIToken,
+	}); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"ok": true, "message": "Jenkins 连接成功"})
+}

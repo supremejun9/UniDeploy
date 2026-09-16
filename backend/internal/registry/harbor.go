@@ -1,0 +1,113 @@
+package registry
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type HarborClient struct {
+	baseURL  string
+	username string
+	password string
+	http     *http.Client
+}
+
+func NewHarborClient(baseURL string, username string, password string) *HarborClient {
+	return &HarborClient{
+		baseURL:  strings.TrimSuffix(baseURL, "/"),
+		username: username,
+		password: password,
+		http:     &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+type harborArtifact struct {
+	Size int64 `json:"size"`
+	Tags []struct {
+		Name     string    `json:"name"`
+		PullTime time.Time `json:"pull_time"`
+		PushTime time.Time `json:"push_time"`
+	} `json:"tags"`
+}
+
+func (c *HarborClient) ListTags(ctx context.Context, repo string, limit int) ([]TagInfo, error) {
+	if limit <= 0 {
+		limit = DefaultTagLimit
+	}
+	project, name := "library", repo
+	if parts := strings.SplitN(repo, "/", 2); len(parts) == 2 {
+		project, name = parts[0], parts[1]
+	}
+	endpoint := fmt.Sprintf(
+		"%s/api/v2.0/projects/%s/repositories/%s/artifacts?page=1&page_size=%d&with_tag=true",
+		c.baseURL, url.PathEscape(project), url.PathEscape(name), limit,
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.username != "" {
+		req.SetBasicAuth(c.username, c.password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: harbor api 调用失败: %w", ErrRegistryConnectionFailed, err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return nil, ErrUnauthorized
+	case http.StatusNotFound:
+		return nil, ErrRepositoryNotFound
+	default:
+		// 不回读响应体：下游错误响应内容不进入对外错误文案（半盲 SSRF 探测面收敛）
+		return nil, fmt.Errorf("%w: harbor api HTTP %d", ErrRegistryConnectionFailed, resp.StatusCode)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	var artifacts []harborArtifact
+	if err := json.Unmarshal(body, &artifacts); err != nil {
+		return nil, fmt.Errorf("解析 Harbor 响应失败: %w", err)
+	}
+	tags := make([]TagInfo, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		for _, tag := range artifact.Tags {
+			createdAt := tag.PushTime
+			if createdAt.IsZero() {
+				createdAt = tag.PullTime
+			}
+			tags = append(tags, TagInfo{Tag: tag.Name, CreatedAt: createdAt, Size: artifact.Size})
+		}
+	}
+	return SortByCreatedDesc(tags), nil
+}
+
+// Ping 验证 Harbor 凭证：请求当前用户信息，认证失败返回 ErrUnauthorized
+func (c *HarborClient) Ping(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v2.0/users/current", nil)
+	if err != nil {
+		return err
+	}
+	if c.username != "" {
+		req.SetBasicAuth(c.username, c.password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: harbor api 调用失败: %w", ErrRegistryConnectionFailed, err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return ErrUnauthorized
+	default:
+		return fmt.Errorf("%w: harbor api HTTP %d", ErrRegistryConnectionFailed, resp.StatusCode)
+	}
+}

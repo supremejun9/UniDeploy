@@ -1,0 +1,99 @@
+import { client } from './client'
+import type { ApiEnvelope, Paged } from '../types/api'
+import type {
+  AddApplicationMemberPayload,
+  Application,
+  ApplicationListParams,
+  ApplicationMember,
+  CreateApplicationPayload,
+  ImageTagInfo,
+  UpdateApplicationPayload,
+} from '../types/application'
+
+export async function listApplications(
+  params: ApplicationListParams,
+): Promise<Paged<Application>> {
+  const res = await client.get<ApiEnvelope<Paged<Application>>, ApiEnvelope<Paged<Application>>>(
+    '/v1/applications',
+    { params },
+  )
+  return res.data
+}
+
+/**
+ * 拉取全量应用（按页遍历）：替代硬编码 page_size:100 的单页请求，
+ * 应用数超过单页上限时不再静默丢数据。安全上限 50 页，防接口异常时死循环。
+ */
+export async function listAllApplications(): Promise<Application[]> {
+  const pageSize = 100
+  const out: Application[] = []
+  for (let page = 1; page <= 50; page++) {
+    const res = await listApplications({ page, page_size: pageSize })
+    out.push(...res.items)
+    if (out.length >= res.total || res.items.length < pageSize) {
+      return out
+    }
+  }
+  return out
+}
+
+export async function getApplication(id: string): Promise<Application> {
+  const res = await client.get<ApiEnvelope<Application>, ApiEnvelope<Application>>(
+    `/v1/applications/${id}`,
+  )
+  return res.data
+}
+
+export async function createApplication(payload: CreateApplicationPayload): Promise<Application> {
+  const res = await client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(
+    '/v1/applications',
+    payload,
+  )
+  return res.data
+}
+
+export async function updateApplication(
+  id: string,
+  payload: UpdateApplicationPayload,
+): Promise<Application> {
+  const res = await client.put<ApiEnvelope<Application>, ApiEnvelope<Application>>(
+    `/v1/applications/${id}`,
+    payload,
+  )
+  return res.data
+}
+
+export async function deleteApplication(id: string): Promise<void> {
+  await client.delete(`/v1/applications/${id}`)
+}
+
+export async function listApplicationImages(id: string, limit = 50): Promise<ImageTagInfo[]> {
+  const res = await client.get<ApiEnvelope<ImageTagInfo[]>, ApiEnvelope<ImageTagInfo[]>>(
+    `/v1/applications/${id}/images`,
+    { params: { limit } },
+  )
+  return res.data
+}
+
+// 应用成员管理（R01）：读需应用归属，增删仅 owner 与 admin（后端判定）
+export async function listApplicationMembers(id: string): Promise<ApplicationMember[]> {
+  const res = await client.get<ApiEnvelope<ApplicationMember[]>, ApiEnvelope<ApplicationMember[]>>(
+    `/v1/applications/${id}/members`,
+  )
+  return res.data
+}
+
+export async function addApplicationMember(
+  id: string,
+  payload: AddApplicationMemberPayload,
+): Promise<ApplicationMember> {
+  const res = await client.post<ApiEnvelope<ApplicationMember>, ApiEnvelope<ApplicationMember>>(
+    `/v1/applications/${id}/members`,
+    payload,
+  )
+  return res.data
+}
+
+export async function removeApplicationMember(id: string, userId: string): Promise<void> {
+  await client.delete(`/v1/applications/${id}/members/${userId}`)
+}

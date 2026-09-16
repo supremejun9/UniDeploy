@@ -1,0 +1,331 @@
+# UniDeploy 部署文档（Ubuntu 24.04）
+
+本文提供两种部署方式：
+
+| 方式 | 适用场景 | 复杂度 |
+| --- | --- | --- |
+| 方式一：Docker Compose（推荐） | 单机快速上线、小团队 | 低 |
+| 方式二：原生二进制 + systemd + Nginx | 需要自定义目录/已有 PG 集群/离线环境 | 中 |
+
+统一组件与端口：
+
+| 组件 | 端口 | 说明 |
+| --- | --- | --- |
+| frontend (nginx) | 80 | 静态页面 + `/api` 反向代理 |
+| backend | 8080 | REST API（内网可达即可） |
+| PostgreSQL 15 | 5432 | 仅本机/内网暴露 |
+
+---
+
+## 方式一：Docker Compose（推荐）
+
+### 1. 安装 Docker Engine 与 Compose 插件
+
+```bash
+# 卸载旧版（如有）
+sudo apt-get remove -y docker docker-engine docker.io containerd runc 2>/dev/null || true
+
+# 安装依赖与官方 GPG 源
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
+  https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+# 安装
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+
+# 当前用户加入 docker 组（重新登录后生效）
+sudo usermod -aG docker $USER
+```
+
+国内服务器如拉取镜像缓慢，自行配置镜像加速器（`/etc/docker/daemon.json` 的 `registry-mirrors`）后 `sudo systemctl restart docker`。
+
+### 2. 获取代码并配置
+
+```bash
+sudo mkdir -p /opt/unideploy && sudo chown $USER /opt/unideploy
+git clone <你的仓库地址> /opt/unideploy/app
+cd /opt/unideploy/app/deploy
+
+cp .env.example .env
+```
+
+编辑 `deploy/.env`，**必须**修改以下项：
+
+```bash
+# 生成随机密钥（各执行一次，输出分别填入）
+openssl rand -hex 32   # -> JWT_SECRET
+openssl rand -hex 16   # -> SECRET_ENCRYPT_KEY（32 字符原文）
+```
+
+- `DB_PASSWORD`：数据库强密码
+- `JWT_SECRET`：JWT 签名密钥
+- `SECRET_ENCRYPT_KEY`：kubeconfig / ArgoCD Token 的加密密钥（**一旦有环境数据后不可更换**，请妥善备份）
+- `INIT_ADMIN_PASSWORD`：初始管理员密码（仅首次启动生效）
+- `CORS_ORIGINS`：浏览器访问地址，如 `http://10.0.0.10` 或 `https://unideploy.example.com`
+
+### 3. 构建并启动
+
+```bash
+docker compose up -d --build
+
+# 查看状态与日志
+docker compose ps
+docker compose logs -f unideploy-backend
+```
+
+首次启动后端会自动建表（GORM AutoMigrate）并创建初始管理员（`INIT_ADMIN_USERNAME` / `INIT_ADMIN_PASSWORD`）。
+
+### 4. 验证
+
+```bash
+curl -s http://127.0.0.1:8080/healthz          # {"status":"ok"}
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1/   # 200
+```
+
+浏览器打开 `http://<服务器IP>`（或 `CORS_ORIGINS` 配置的地址），使用初始管理员登录。**立即修改默认密码**。
+
+### 5. 防火墙（UFW）
+
+```bash
+sudo ufw allow 22/tcp
+sudo ufw allow 80/tcp        # Web 入口
+# 8080/5432 不要对公网开放；如需内网访问：sudo ufw allow from 10.0.0.0/8 to any port 8080
+sudo ufw enable
+```
+
+### 6. HTTPS（可选，有域名时）
+
+宿主机再起一个 Nginx/Caddy 做 TLS 终结，反代到 80 端口；或直接改造 compose 中 frontend 的 nginx 挂载证书。以宿主机 Nginx + certbot 为例：
+
+```bash
+sudo apt-get install -y nginx certbot python3-certbot-nginx
+sudo tee /etc/nginx/sites-available/unideploy >/dev/null <<'EOF'
+server {
+    listen 80;
+    server_name unideploy.example.com;
+    location / {
+        proxy_pass http://127.0.0.1:80;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+EOF
+sudo ln -s /etc/nginx/sites-available/unideploy /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d unideploy.example.com
+```
+
+配置 DNS 后将 `CORS_ORIGINS` 改为 `https://unideploy.example.com` 并 `docker compose up -d` 重建后端。
+
+### 7. 集成回调地址（按需配置）
+
+部署完成后，若使用对应集成能力，将以下地址填入外部系统（域名需公网/内网可达）：
+
+| 集成 | 回调地址 | 配置位置 |
+| --- | --- | --- |
+| ArgoCD 状态回传 | `https://<域名>/api/v1/webhooks/argocd` | 通知转发服务/脚本，Header `X-ArgoCD-Webhook-Token` = `ARGOCD_WEBHOOK_TOKEN` |
+| Jenkins 构建回调 | `https://<域名>/api/v1/webhooks/jenkins` | Jenkins Job → Notification Plugin（JSON 格式） |
+| Git push 自动构建 | `https://<域名>/api/v1/webhooks/git` | GitHub/GitLab Webhook，Secret = `GIT_WEBHOOK_SECRET` |
+
+---
+
+## 方式二：原生部署（二进制 + systemd + Nginx）
+
+### 1. 安装基础软件
+
+```bash
+sudo apt-get update
+sudo apt-get install -y curl git nginx postgresql postgresql-contrib build-essential
+
+# Go 1.25（官方 tar 包）
+curl -fsSL https://go.dev/dl/go1.25.0.linux-amd64.tar.gz | sudo tar -C /usr/local -xz
+echo 'export PATH=$PATH:/usr/local/go/bin' | sudo tee /etc/profile.d/go.sh
+source /etc/profile.d/go.sh && go version
+
+# Node.js 20（NodeSource）
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt-get install -y nodejs
+```
+
+### 2. PostgreSQL
+
+```bash
+sudo systemctl enable --now postgresql
+sudo -u postgres psql <<'SQL'
+CREATE USER unideploy WITH PASSWORD 'change-me-strong-password';
+CREATE DATABASE unideploy OWNER unideploy;
+SQL
+```
+
+### 3. 构建前后端
+
+```bash
+sudo mkdir -p /opt/unideploy && sudo chown $USER /opt/unideploy
+git clone <你的仓库地址> /opt/unideploy/app
+
+# 后端
+cd /opt/unideploy/app/backend
+CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/unideploy/unideploy ./cmd/server
+
+# 前端（产物为静态文件）
+cd /opt/unideploy/app/frontend
+npm ci --no-fund --no-audit
+npm run build
+sudo mkdir -p /var/www/unideploy
+sudo cp -r dist/* /var/www/unideploy/
+```
+
+### 4. 环境变量
+
+```bash
+sudo mkdir -p /etc/unideploy
+sudo tee /etc/unideploy/unideploy.env >/dev/null <<'EOF'
+APP_MODE=release
+SERVER_PORT=8080
+LOG_LEVEL=info
+CORS_ORIGINS=https://unideploy.example.com
+
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_USER=unideploy
+DB_PASSWORD=change-me-strong-password
+DB_NAME=unideploy
+DB_SSLMODE=disable
+DB_AUTO_MIGRATE=true
+
+JWT_SECRET=<openssl rand -hex 32 的输出>
+SECRET_ENCRYPT_KEY=<32 字符随机串>
+INIT_ADMIN_USERNAME=admin
+INIT_ADMIN_PASSWORD=change-me-admin-password
+
+NOTIFICATION_PROVIDER=none
+APPROVAL_EXPIRE_HOURS=48
+EOF
+sudo chmod 600 /etc/unideploy/unideploy.env
+sudo chown unideploy /etc/unideploy/unideploy.env
+```
+
+### 5. systemd 服务
+
+```bash
+sudo useradd --system --shell /usr/sbin/nologin unideploy
+sudo chown unideploy /opt/unideploy/unideploy
+
+sudo tee /etc/systemd/system/unideploy.service >/dev/null <<'EOF'
+[Unit]
+Description=UniDeploy backend
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+User=unideploy
+Group=unideploy
+EnvironmentFile=/etc/unideploy/unideploy.env
+ExecStart=/opt/unideploy/unideploy
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/unideploy
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now unideploy
+curl -s http://127.0.0.1:8080/healthz
+```
+
+### 6. Nginx（前端静态 + API 反代）
+
+```bash
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo tee /etc/nginx/sites-available/unideploy >/dev/null <<'EOF'
+server {
+    listen 80;
+    server_name unideploy.example.com;
+
+    root /var/www/unideploy;
+    index index.html;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_read_timeout 300s;
+    }
+
+    # 前端 history 路由回退
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+EOF
+sudo ln -s /etc/nginx/sites-available/unideploy /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl enable --now nginx && sudo systemctl reload nginx
+```
+
+HTTPS 同方式一第 6 步（certbot --nginx）。
+
+---
+
+## 升级
+
+```bash
+cd /opt/unideploy/app
+git pull
+
+# Compose 方式
+cd deploy && docker compose up -d --build
+
+# 原生方式
+cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/unideploy/unideploy ./cmd/server
+sudo systemctl restart unideploy
+cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideploy/
+```
+
+数据库结构变更（GORM AutoMigrate）在启动时自动执行；如使用 `DB_AUTO_MIGRATE=false`，先手动执行 `backend/migrations/` 下新增的 SQL。
+
+## 备份与恢复
+
+```bash
+# 每日备份（crontab 示例：凌晨 2 点）
+0 2 * * * docker exec unideploy-postgres pg_dump -U unideploy unideploy | gzip > /var/backups/unideploy-$(date +\%F).sql.gz
+
+# 恢复
+gunzip -c unideploy-2026-09-01.sql.gz | docker exec -i unideploy-postgres psql -U unideploy unideploy
+```
+
+> 务必另行备份 `SECRET_ENCRYPT_KEY`：丢失后环境中已加密的 kubeconfig / ArgoCD Token 将无法解密。
+
+## 安全清单
+
+- [ ] 修改初始管理员密码（默认 admin/admin123 仅首次登录）
+- [ ] `JWT_SECRET` / `SECRET_ENCRYPT_KEY` / `DB_PASSWORD` 全部为随机值且已备份
+- [ ] UFW 仅开放 22/80(/443)，8080 与 5432 不对公网暴露
+- [ ] 生产环境 `APP_MODE=release`（Swagger 自动关闭）
+- [ ] 配置 HTTPS（certbot）后更新 `CORS_ORIGINS`
+- [ ] 集成密钥（ArgoCD Webhook Token / Jenkins Token / Git Webhook Secret）均为随机值
+
+## 常见问题
+
+| 现象 | 排查 |
+| --- | --- |
+| 后端启动报 `SECRET_ENCRYPT_KEY 必须为 32 字节` | 密钥解码后必须恰好 32 字节 |
+| 登录后接口 401 | `JWT_SECRET` 与签发时不一致（更换后需重新登录） |
+| 页面空白/路由 404 | nginx 未配置 `try_files ... /index.html` 回退 |
+| CORS 报错 | `CORS_ORIGINS` 必须与浏览器访问地址完全一致（含协议/端口） |
+| 镜像 Tag 拉取 401 | 检查 `REGISTRY_HARBOR_USERNAME/PASSWORD`（Harbor 机器人账号） |
+| 构建触发报 Jenkins 认证失败 | 使用 API Token 而非登录密码，确认 `JENKINS_URL` 无尾斜杠也可 |

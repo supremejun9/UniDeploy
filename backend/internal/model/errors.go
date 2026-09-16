@@ -1,0 +1,16 @@
+package model
+
+import "errors"
+
+var (
+	ErrApplicationNotFound = errors.New("application not found")
+	ErrEnvironmentNotFound = errors.New("environment not found")
+	ErrDeploymentNotFound  = errors.New("deployment not found")
+	ErrPipelineNotFound    = errors.New("pipeline not found")
+	ErrPipelineRunNotFound = errors.New("pipeline run not found")
+	ErrApprovalNotFound    = errors.New("approval not found")
+	ErrNotAnApprover       = errors.New("current user is not an approver")
+	// ErrCannotApproveOwnDeployment 审批人试图审批自己发起的部署（自审批，越权）
+	ErrCannotApproveOwnDeployment = errors.New("cannot approve own deployment")
+	ErrCredentialNotFound         = errors.New("credential not found")
+)

@@ -1,0 +1,94 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"gorm.io/gorm"
+)
+
+// AuditRepository 审计日志数据访问：审计中间件写入，管理页查询/导出
+type AuditRepository struct {
+	db *gorm.DB
+}
+
+func NewAuditRepository(db *gorm.DB) *AuditRepository {
+	return &AuditRepository{db: db}
+}
+
+func (r *AuditRepository) Create(ctx context.Context, entry *model.AuditLog) error {
+	return r.db.WithContext(ctx).Create(entry).Error
+}
+
+type AuditListFilter struct {
+	Actor        string
+	Action       string
+	ResourceType string
+	StartTime    *time.Time
+	EndTime      *time.Time
+	Page         int
+	PageSize     int
+}
+
+type AuditListResult struct {
+	Items    []model.AuditLog `json:"items"`
+	Total    int64            `json:"total"`
+	Page     int              `json:"page"`
+	PageSize int              `json:"page_size"`
+}
+
+func (r *AuditRepository) List(ctx context.Context, filter AuditListFilter) (*AuditListResult, error) {
+	if filter.Page < 1 {
+		filter.Page = 1
+	}
+	if filter.PageSize < 1 || filter.PageSize > 200 {
+		filter.PageSize = 20
+	}
+	query := r.db.WithContext(ctx).Model(&model.AuditLog{})
+	if filter.Actor != "" {
+		query = query.Where("actor_username = ?", filter.Actor)
+	}
+	if filter.Action != "" {
+		query = query.Where("action = ?", filter.Action)
+	}
+	if filter.ResourceType != "" {
+		query = query.Where("resource_type = ?", filter.ResourceType)
+	}
+	if filter.StartTime != nil {
+		query = query.Where("created_at >= ?", filter.StartTime)
+	}
+	if filter.EndTime != nil {
+		query = query.Where("created_at <= ?", filter.EndTime)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	var items []model.AuditLog
+	if err := query.
+		Order("created_at DESC").
+		Offset((filter.Page - 1) * filter.PageSize).
+		Limit(filter.PageSize).
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return &AuditListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
+}
+
+// ExportAll 导出用全量拉取（按时间倒序，导出上限由调用方控制），避免分页循环拼接
+func (r *AuditRepository) ExportAll(ctx context.Context, limit int) ([]model.AuditLog, error) {
+	if limit <= 0 || limit > 100000 {
+		limit = 100000
+	}
+	var items []model.AuditLog
+	err := r.db.WithContext(ctx).
+		Order("created_at DESC").
+		Limit(limit).
+		Find(&items).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return []model.AuditLog{}, nil
+	}
+	return items, err
+}

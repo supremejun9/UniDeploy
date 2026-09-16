@@ -1,0 +1,218 @@
+import { useMemo, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { FileTextOutlined, RocketOutlined } from '@ant-design/icons'
+import { Button, Card, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
+import { listAllApplications } from '../api/applications'
+import { listPipelineRuns } from '../api/pipelines'
+import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
+import StatusTag from '../components/StatusTag'
+import EmptyState from '../components/EmptyState'
+import { useAuthStore } from '../stores/authStore'
+import { PERM, hasPerm } from '../auth/permissions'
+import { formatDuration } from '../utils/format'
+import type { PipelineRun } from '../types/pipeline'
+
+export default function PipelineConsolePage() {
+  const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const [searchParams, setSearchParams] = useSearchParams()
+  // 支持从仪表盘带筛选参数跳转（status/created_after/end_time）
+  const statusParam = searchParams.get('status') ?? undefined
+  const createdAfterParam = searchParams.get('created_after') ?? undefined
+  const endTimeParam = searchParams.get('end_time') ?? undefined
+  const [applicationId, setApplicationId] = useState<string>()
+  const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
+  const [page, setPage] = useState(1)
+  const pageSize = 20
+
+  const { data: apps } = useQuery({
+    queryKey: ['applications-for-pipeline'],
+    queryFn: listAllApplications,
+  })
+
+  const { data: allRuns } = useQuery({
+    queryKey: ['pipeline-runs-all', { statusParam, createdAfterParam, endTimeParam, page }],
+    queryFn: () =>
+      listPipelineRuns({
+        status: statusParam,
+        created_after: createdAfterParam,
+        page,
+        page_size: pageSize,
+      }),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? []
+      const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
+      return hasActive ? 3000 : false
+    },
+  })
+
+  // 构建成功 → 部署控制台并预填应用：打通 CI→CD 链路（镜像 Tag 仍需人工选择）
+  const deployThis = (run: PipelineRun) => {
+    const appId = run.pipeline?.application_id
+    if (!appId) return
+    navigate(`/deployments?application=${appId}`)
+  }
+
+  const appOptions = useMemo(
+    () => (apps ?? []).map((a) => ({ label: a.name, value: a.id })),
+    [apps],
+  )
+  const appNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const app of apps ?? []) map.set(app.id, app.name)
+    return map
+  }, [apps])
+
+  const columns: ColumnsType<PipelineRun> = [
+    {
+      title: '触发时间',
+      dataIndex: 'created_at',
+      width: 165,
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+    },
+    {
+      title: '应用',
+      key: 'application',
+      width: 150,
+      render: (_, r) => {
+        const name = appNameById.get(r.pipeline?.application_id ?? '') ?? r.pipeline?.application?.name
+        return name ?? '-'
+      },
+    },
+    { title: 'Jenkins Job', dataIndex: ['pipeline', 'jenkins_job_name'], ellipsis: true },
+    { title: '构建号', dataIndex: 'jenkins_build_id', width: 80, align: 'center' },
+    { title: '触发人', dataIndex: 'triggered_by', width: 110 },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 100,
+      render: (s: string) => <StatusTag status={s} />,
+    },
+    {
+      title: '耗时',
+      dataIndex: 'duration_seconds',
+      width: 90,
+      render: (v: number | null) => formatDuration(v),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 190,
+      render: (_, record) => (
+        <Space size={4}>
+          <Button size="small" icon={<FileTextOutlined />} onClick={() => setLogsRun(record)}>
+            日志
+          </Button>
+          {canDeploy && record.status === 'success' && (
+            <Tooltip title="已构建产物可交付：前往部署控制台并预填该应用">
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<RocketOutlined />}
+                onClick={() => deployThis(record)}
+              >
+                部署
+              </Button>
+            </Tooltip>
+          )}
+        </Space>
+      ),
+    },
+  ]
+
+  return (
+    <div>
+      <Card title="构建记录">
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <Space wrap>
+            <Select
+              style={{ width: 150 }}
+              allowClear
+              placeholder="按状态筛选"
+              value={statusParam}
+              onChange={(v) => {
+                const next = new URLSearchParams(searchParams)
+                if (v) next.set('status', v)
+                else next.delete('status')
+                setPage(1)
+                setSearchParams(next, { replace: true })
+              }}
+              options={[
+                { label: '成功', value: 'success' },
+                { label: '失败', value: 'failed' },
+                { label: '构建中', value: 'running' },
+                { label: '排队中', value: 'pending' },
+                { label: '已中止', value: 'aborted' },
+              ]}
+            />
+            <span>按应用操作：</span>
+            <Select
+              style={{ width: 260 }}
+              showSearch
+              optionFilterProp="label"
+              placeholder="选择应用以配置 / 触发流水线"
+              value={applicationId}
+              onChange={(v) => {
+                setApplicationId(v)
+                setPage(1)
+              }}
+              allowClear
+              onClear={() => setApplicationId(undefined)}
+              options={appOptions}
+            />
+          </Space>
+          {applicationId ? (
+            <PipelinePanel applicationId={applicationId} />
+          ) : (
+            <Typography.Text type="secondary">
+              选择应用后可配置流水线并触发构建；构建成功的版本可点击「部署」前往部署控制台
+            </Typography.Text>
+          )}
+        </Space>
+      </Card>
+
+      <Card
+        title="构建历史（全部应用）"
+        style={{ marginTop: 16 }}
+        extra={
+          <Space>
+            {createdAfterParam && <Tag color="blue">仅看 {createdAfterParam.slice(0, 10)} 之后的构建</Tag>}
+            {statusParam && <StatusTag status={statusParam} />}
+            {(allRuns?.items ?? []).some((r) => r.status === 'pending' || r.status === 'running') && (
+              <Tag color="processing">有构建进行中，自动刷新中…</Tag>
+            )}
+          </Space>
+        }
+      >
+        <Table<PipelineRun>
+          rowKey="id"
+          size="middle"
+          columns={columns}
+          dataSource={allRuns?.items ?? []}
+          pagination={{
+            current: page,
+            pageSize,
+            total: allRuns?.total ?? 0,
+            showTotal: (t) => `共 ${t} 次构建`,
+            onChange: (p) => setPage(p),
+          }}
+          locale={{
+            emptyText: (
+              <EmptyState description="暂无构建记录，选择上方应用触发第一次构建" />
+            ),
+          }}
+        />
+      </Card>
+
+      {logsRun && (
+        <BuildLogDrawer run={logsRun} onClose={() => setLogsRun(null)} onRunUpdate={() => undefined} />
+      )}
+    </div>
+  )
+}

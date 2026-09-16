@@ -1,0 +1,163 @@
+package handler
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+type CredentialHandler struct {
+	svc *service.CredentialService
+}
+
+func NewCredentialHandler(svc *service.CredentialService) *CredentialHandler {
+	return &CredentialHandler{svc: svc}
+}
+
+type CreateCredentialRequest struct {
+	Name        string `json:"name" binding:"required" example:"harbor-main"`
+	Type        string `json:"type" binding:"required" example:"harbor"`
+	Username    string `json:"username" binding:"required" example:"robot@team"`
+	Secret      string `json:"secret" binding:"required" example:"xxx"`
+	RegistryURL string `json:"registry_url" example:"https://harbor.example.com"`
+	Region      string `json:"region" example:"cn-north-4"`
+	ProjectID   string `json:"project_id" example:"0a1b2c3d"`
+}
+
+type UpdateCredentialRequest struct {
+	Name        *string `json:"name" example:"harbor-main"`
+	Type        *string `json:"type" example:"harbor"`
+	Username    *string `json:"username" example:"robot@team"`
+	Secret      *string `json:"secret" example:"xxx"`
+	RegistryURL *string `json:"registry_url" example:"https://harbor.example.com"`
+	Region      *string `json:"region" example:"cn-north-4"`
+	ProjectID   *string `json:"project_id" example:"0a1b2c3d"`
+}
+
+// List
+//
+//	@Summary		凭证列表
+//	@Description	返回镜像仓库凭证列表（Secret 不回显），应用管理关联凭证时复用
+//	@Tags			凭证管理
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=[]model.RegistryCredential}	"成功"
+//	@Failure		403	{object}	response.ErrorEnvelope	"仅管理员可访问"
+//	@Router			/api/v1/credentials [get]
+func (h *CredentialHandler) List(c *gin.Context) {
+	creds, err := h.svc.List(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, creds)
+}
+
+// Create
+//
+//	@Summary		创建凭证
+//	@Description	新增镜像仓库凭证，密码/SecretKey 加密存储
+//	@Tags			凭证管理
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		CreateCredentialRequest								true	"凭证信息"
+//	@Success		201		{object}	response.Envelope{data=model.RegistryCredential}	"创建成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		409		{object}	response.ErrorEnvelope	"凭证名称已存在"
+//	@Router			/api/v1/credentials [post]
+func (h *CredentialHandler) Create(c *gin.Context) {
+	var req CreateCredentialRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	cred, err := h.svc.Create(c.Request.Context(), service.SaveCredentialInput{
+		Name:        req.Name,
+		Type:        req.Type,
+		Username:    req.Username,
+		Secret:      req.Secret,
+		RegistryURL: req.RegistryURL,
+		Region:      req.Region,
+		ProjectID:   req.ProjectID,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.Created(c, cred)
+}
+
+// Update
+//
+//	@Summary		更新凭证
+//	@Description	部分更新凭证；secret 留空表示沿用已保存值
+//	@Tags			凭证管理
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string												true	"凭证 ID（UUID）"
+//	@Param			request	body		UpdateCredentialRequest								true	"更新字段"
+//	@Success		200		{object}	response.Envelope{data=model.RegistryCredential}	"成功"
+//	@Failure		404		{object}	response.ErrorEnvelope	"凭证不存在"
+//	@Router			/api/v1/credentials/{id} [put]
+func (h *CredentialHandler) Update(c *gin.Context) {
+	var req UpdateCredentialRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	cred, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateCredentialInput{
+		Name:        req.Name,
+		Type:        req.Type,
+		Username:    req.Username,
+		Secret:      req.Secret,
+		RegistryURL: req.RegistryURL,
+		Region:      req.Region,
+		ProjectID:   req.ProjectID,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, cred)
+}
+
+// Delete
+//
+//	@Summary		删除凭证
+//	@Description	删除镜像仓库凭证；已被应用关联时拒绝删除
+//	@Tags			凭证管理
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string					true	"凭证 ID（UUID）"
+//	@Success		200	{object}	response.Envelope	"成功"
+//	@Failure		409	{object}	response.ErrorEnvelope	"凭证已被应用关联"
+//	@Router			/api/v1/credentials/{id} [delete]
+func (h *CredentialHandler) Delete(c *gin.Context) {
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nil)
+}
+
+// Test
+//
+//	@Summary		测试凭证连通性
+//	@Description	使用已保存的凭证访问对应镜像仓库 API 验证有效性
+//	@Tags			凭证管理
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string					true	"凭证 ID（UUID）"
+//	@Success		200	{object}	response.Envelope	"验证通过"
+//	@Failure		400	{object}	response.ErrorEnvelope	"验证失败"
+//	@Router			/api/v1/credentials/{id}/test [post]
+func (h *CredentialHandler) Test(c *gin.Context) {
+	if err := h.svc.Test(c.Request.Context(), c.Param("id")); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"ok": true, "message": "凭证验证通过"})
+}

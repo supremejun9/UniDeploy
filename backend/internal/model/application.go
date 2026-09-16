@@ -1,0 +1,69 @@
+package model
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+type Application struct {
+	ID string `gorm:"primaryKey;type:uuid" json:"id"`
+	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
+	Name                 string         `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
+	GitRepo              string         `gorm:"column:git_repo;size:500;not null" json:"git_repo"`
+	DockerfilePath       string         `gorm:"column:dockerfile_path;size:255;default:/Dockerfile" json:"dockerfile_path"`
+	DefaultReplicas      int            `gorm:"column:default_replicas;default:1" json:"default_replicas"`
+	CPULimit             string         `gorm:"column:cpu_limit;size:50;default:500m" json:"cpu_limit"`
+	MemoryLimit          string         `gorm:"column:memory_limit;size:50;default:1Gi" json:"memory_limit"`
+	RegistryType         string         `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
+	RegistryURL          string         `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
+	RegistryCredentialID string         `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
+	CreatedBy            string         `gorm:"column:created_by;size:255;not null" json:"created_by"`
+	CreatedAt            time.Time      `json:"created_at"`
+	UpdatedAt            time.Time      `json:"updated_at"`
+	DeletedAt            gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+var validRegistryTypes = map[string]struct{}{
+	"":                {},
+	"harbor":          {},
+	"dockerhub":       {},
+	"huaweicloud_swr": {},
+}
+
+func IsValidRegistryType(t string) bool {
+	_, ok := validRegistryTypes[t]
+	return ok
+}
+
+// ValidateRegistryConfig 校验应用的镜像仓库配置；harbor 必须提供 registry_url
+func ValidateRegistryConfig(registryType string, registryURL string) error {
+	if !IsValidRegistryType(registryType) {
+		return fmt.Errorf("不支持的镜像仓库类型: %s（可选 harbor / dockerhub）", registryType)
+	}
+	if registryType == "harbor" && strings.TrimSpace(registryURL) == "" {
+		return fmt.Errorf("harbor 类型必须配置 registry_url，如 https://harbor.example.com")
+	}
+	return nil
+}
+
+func (a *Application) BeforeCreate(tx *gorm.DB) error {
+	if a.ID == "" {
+		a.ID = NewUUID()
+	}
+	if a.DockerfilePath == "" {
+		a.DockerfilePath = "/Dockerfile"
+	}
+	if a.DefaultReplicas <= 0 {
+		a.DefaultReplicas = 1
+	}
+	if a.CPULimit == "" {
+		a.CPULimit = "500m"
+	}
+	if a.MemoryLimit == "" {
+		a.MemoryLimit = "1Gi"
+	}
+	return nil
+}

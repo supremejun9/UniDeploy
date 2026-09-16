@@ -1,0 +1,363 @@
+package service
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/crypto"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+)
+
+var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// probeHealthTimeout 单环境周期探活超时：K8s Discovery（5s×最多 3 次重试）与
+// ArgoCD（15s HTTP 超时）串行执行，取两者最坏路径之和留余量，
+// 避免单个环境网络挂死拖住整轮探活
+const probeHealthTimeout = 45 * time.Second
+
+type EnvironmentService struct {
+	envs *repository.EnvironmentRepository
+}
+
+func NewEnvironmentService(envs *repository.EnvironmentRepository) *EnvironmentService {
+	return &EnvironmentService{envs: envs}
+}
+
+type CreateEnvironmentInput struct {
+	Name             string
+	K8sClusterURL    string
+	KubeconfigB64    string
+	ArgoCDURL        string
+	ArgoCDToken      string
+	RegistryURL      string
+	IsActive         bool
+	RequireApproval  bool
+	DefaultApprovers []string
+	// 回滚审批开关：默认 false（免审批回滚）
+	RollbackRequireApproval bool
+	// 生产环境标记：nil 时按名称推断（名称含 prod 即生产），显式传值以调用方为准
+	IsProduction *bool
+}
+
+type UpdateEnvironmentInput struct {
+	Name                    *string
+	K8sClusterURL           *string
+	KubeconfigB64           *string
+	ArgoCDURL               *string
+	ArgoCDToken             *string
+	RegistryURL             *string
+	IsActive                *bool
+	RequireApproval         *bool
+	DefaultApprovers        *[]string
+	RollbackRequireApproval *bool
+	IsProduction            *bool
+}
+
+type ConnectionComponentResult struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+	Version string `json:"version,omitempty"`
+}
+
+type ConnectionTestResult struct {
+	K8s    ConnectionComponentResult `json:"k8s"`
+	ArgoCD ConnectionComponentResult `json:"argocd"`
+}
+
+func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInput) (*model.Environment, error) {
+	if !crypto.Enabled() {
+		return nil, errx.ServiceUnavailable("未配置 SECRET_ENCRYPT_KEY，无法保存环境密钥")
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, errx.Validation("环境名称不能为空")
+	}
+	if !envNamePattern.MatchString(name) {
+		return nil, errx.Validation("环境名称仅支持小写字母、数字与中划线（如 dev/test/staging/prod）")
+	}
+	if err := validateURL("K8s 集群地址", in.K8sClusterURL); err != nil {
+		return nil, err
+	}
+	if err := validateURL("ArgoCD 地址", in.ArgoCDURL); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.RegistryURL) == "" {
+		return nil, errx.Validation("镜像仓库地址不能为空")
+	}
+	if strings.TrimSpace(in.ArgoCDToken) == "" {
+		return nil, errx.Validation("ArgoCD Token 不能为空")
+	}
+	kubeconfig, err := decodeKubeconfig(in.KubeconfigB64)
+	if err != nil {
+		return nil, err
+	}
+	exists, err := s.envs.ExistsByName(ctx, name, "")
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		return nil, errx.Conflict("环境名称已存在: " + name)
+	}
+	env := &model.Environment{
+		Name:                    name,
+		K8sClusterURL:           strings.TrimSpace(in.K8sClusterURL),
+		K8sKubeconfig:           kubeconfig,
+		ArgoCDURL:               strings.TrimSpace(in.ArgoCDURL),
+		ArgoCDToken:             strings.TrimSpace(in.ArgoCDToken),
+		RegistryURL:             strings.TrimSpace(in.RegistryURL),
+		IsActive:                in.IsActive,
+		RequireApproval:         in.RequireApproval,
+		DefaultApprovers:        cleanApprovers(in.DefaultApprovers),
+		RollbackRequireApproval: in.RollbackRequireApproval,
+		IsProduction:            inferProduction(name, in.IsProduction),
+	}
+	if env.RequireApproval && len(env.DefaultApprovers) == 0 {
+		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）")
+	}
+	if err := s.envs.Create(ctx, env); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+func (s *EnvironmentService) List(ctx context.Context, filter repository.EnvironmentListFilter) ([]model.Environment, error) {
+	return s.envs.List(ctx, filter)
+}
+
+func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnvironmentInput) (*model.Environment, error) {
+	env, err := s.envs.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("环境不存在")
+		}
+		return nil, err
+	}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return nil, errx.Validation("环境名称不能为空")
+		}
+		if !envNamePattern.MatchString(name) {
+			return nil, errx.Validation("环境名称仅支持小写字母、数字与中划线")
+		}
+		if name != env.Name {
+			exists, err := s.envs.ExistsByName(ctx, name, id)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				return nil, errx.Conflict("环境名称已存在: " + name)
+			}
+		}
+		env.Name = name
+	}
+	if in.K8sClusterURL != nil {
+		if err := validateURL("K8s 集群地址", *in.K8sClusterURL); err != nil {
+			return nil, err
+		}
+		env.K8sClusterURL = strings.TrimSpace(*in.K8sClusterURL)
+	}
+	// 敏感字段：留空（或不传）则保持原值不变，非空则重新加密存储
+	if in.KubeconfigB64 != nil && strings.TrimSpace(*in.KubeconfigB64) != "" {
+		kubeconfig, err := decodeKubeconfig(*in.KubeconfigB64)
+		if err != nil {
+			return nil, err
+		}
+		env.K8sKubeconfig = kubeconfig
+	}
+	if in.ArgoCDURL != nil {
+		if err := validateURL("ArgoCD 地址", *in.ArgoCDURL); err != nil {
+			return nil, err
+		}
+		env.ArgoCDURL = strings.TrimSpace(*in.ArgoCDURL)
+	}
+	if in.ArgoCDToken != nil && strings.TrimSpace(*in.ArgoCDToken) != "" {
+		env.ArgoCDToken = strings.TrimSpace(*in.ArgoCDToken)
+	}
+	if in.RegistryURL != nil {
+		if strings.TrimSpace(*in.RegistryURL) == "" {
+			return nil, errx.Validation("镜像仓库地址不能为空")
+		}
+		env.RegistryURL = strings.TrimSpace(*in.RegistryURL)
+	}
+	if in.IsActive != nil {
+		env.IsActive = *in.IsActive
+	}
+	if in.RequireApproval != nil {
+		env.RequireApproval = *in.RequireApproval
+	}
+	if in.DefaultApprovers != nil {
+		env.DefaultApprovers = cleanApprovers(*in.DefaultApprovers)
+	}
+	if in.RollbackRequireApproval != nil {
+		env.RollbackRequireApproval = *in.RollbackRequireApproval
+	}
+	if in.IsProduction != nil {
+		env.IsProduction = *in.IsProduction
+	}
+	if env.RequireApproval && len(env.DefaultApprovers) == 0 {
+		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）")
+	}
+	if err := s.envs.Update(ctx, env); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+// cleanApprovers 去除空白项并去重
+func cleanApprovers(approvers []string) model.StringList {
+	seen := make(map[string]struct{}, len(approvers))
+	out := make(model.StringList, 0, len(approvers))
+	for _, name := range approvers {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
+// inferProduction 生产标记推断：显式指定优先；未指定时按名称包含 prod 判定
+// （兼容既有的命名约定：prod / production / prod-eu / eu-prod 均视为生产），
+// 判定基准为小写比较，与迁移 0015 的回填口径一致
+func inferProduction(name string, explicit *bool) bool {
+	if explicit != nil {
+		return *explicit
+	}
+	return strings.Contains(strings.ToLower(name), "prod")
+}
+
+func (s *EnvironmentService) Delete(ctx context.Context, id string) error {
+	if _, err := s.envs.FindByID(ctx, id); err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return errx.NotFound("环境不存在")
+		}
+		return err
+	}
+	if err := s.envs.Delete(ctx, id); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errx.NotFound("环境不存在")
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *EnvironmentService) TestConnection(ctx context.Context, id string) (*ConnectionTestResult, error) {
+	env, err := s.envs.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("环境不存在")
+		}
+		return nil, err
+	}
+	result, status := s.probeEnvironment(ctx, env)
+	// 持久化连通结果，仪表盘与环境列表复用（集群健康以 K8s 连通性为准）
+	now := time.Now()
+	if err := s.envs.UpdateConnectionStatus(ctx, env.ID, status, &now); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+// probeEnvironment 对单个环境执行连通性探测（K8s Discovery + ArgoCD /api/v1/version），
+// 手动 test-connection 与后台周期探活共用同一逻辑，保证两者判定口径一致
+func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.Environment) (*ConnectionTestResult, string) {
+	result := &ConnectionTestResult{}
+	if version, err := k8s.CheckConnectivity(ctx, []byte(env.K8sKubeconfig)); err != nil {
+		result.K8s = ConnectionComponentResult{OK: false, Message: err.Error()}
+	} else {
+		result.K8s = ConnectionComponentResult{OK: true, Message: "连接成功", Version: version}
+	}
+	client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
+	if info, err := client.GetVersion(ctx); err != nil {
+		result.ArgoCD = ConnectionComponentResult{OK: false, Message: err.Error()}
+	} else {
+		result.ArgoCD = ConnectionComponentResult{OK: true, Message: "连接成功", Version: info.Version}
+	}
+	status := "unhealthy"
+	if result.K8s.OK {
+		status = "healthy"
+	}
+	return result, status
+}
+
+// ProbeAllEnvironments 后台周期探活：对全部环境（含停用，仪表盘健康卡片同样展示停用环境）
+// 逐一探测并落库 last_connection_status / last_connection_at。
+// 单环境失败只记日志不中断其余环境；成功不记日志——每 5 分钟一轮的成功日志只会淹没真正的告警
+func (s *EnvironmentService) ProbeAllEnvironments(ctx context.Context) (probed int, err error) {
+	envs, err := s.envs.List(ctx, repository.EnvironmentListFilter{})
+	if err != nil {
+		return 0, err
+	}
+	for i := range envs {
+		if ctx.Err() != nil {
+			return probed, ctx.Err()
+		}
+		env := &envs[i]
+		probeCtx, cancel := context.WithTimeout(ctx, probeHealthTimeout)
+		result, status := s.probeEnvironment(probeCtx, env)
+		now := time.Now()
+		if updateErr := s.envs.UpdateConnectionStatus(probeCtx, env.ID, status, &now); updateErr != nil {
+			logger.L.Error("环境探活结果写入失败",
+				zap.String("environment", env.Name), zap.Error(updateErr))
+		}
+		cancel()
+		probed++
+		if status != "healthy" {
+			logger.L.Warn("环境探活失败",
+				zap.String("environment", env.Name),
+				zap.Bool("k8s_ok", result.K8s.OK),
+				zap.String("k8s_error", result.K8s.Message),
+				zap.Bool("argocd_ok", result.ArgoCD.OK),
+				zap.String("argocd_error", result.ArgoCD.Message),
+			)
+		}
+	}
+	return probed, nil
+}
+
+func validateURL(label string, value string) error {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return errx.Validation(label + "不能为空")
+	}
+	if !strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://") {
+		return errx.Validation(label + "必须以 http:// 或 https:// 开头")
+	}
+	return nil
+}
+
+func decodeKubeconfig(input string) (string, error) {
+	cleaned := strings.TrimSpace(input)
+	if cleaned == "" {
+		return "", errx.Validation("kubeconfig 不能为空")
+	}
+	if strings.Contains(cleaned, "apiVersion:") {
+		return cleaned, nil
+	}
+	compact := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(cleaned)
+	if data, err := base64.StdEncoding.DecodeString(compact); err == nil {
+		return string(data), nil
+	}
+	if data, err := base64.RawStdEncoding.DecodeString(compact); err == nil {
+		return string(data), nil
+	}
+	return "", errx.Validation("kubeconfig 必须为合法的 base64 内容（或直接粘贴 kubeconfig YAML）")
+}

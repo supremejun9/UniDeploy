@@ -1,0 +1,341 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
+)
+
+// PodService 应用 Pod 运维（列表/日志/终端/网络测试），kubeconfig 取自环境配置
+type PodService struct {
+	apps *repository.ApplicationRepository
+	envs *repository.EnvironmentRepository
+	// prodOpsEnabled 生产环境 Pod 运维操作全局开关（默认禁用），
+	// 与 handler 层前置检查形成双保险，防止绕过应用维度入口的调用路径
+	prodOpsEnabled bool
+}
+
+func NewPodService(apps *repository.ApplicationRepository, envs *repository.EnvironmentRepository, prodOpsEnabled bool) *PodService {
+	return &PodService{apps: apps, envs: envs, prodOpsEnabled: prodOpsEnabled}
+}
+
+// guardProdOps 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关拦截：
+// 生产判定以显式 is_production 标记为准（不再依赖环境命名约定）
+func (s *PodService) guardProdOps(env *model.Environment) error {
+	if env.IsProduction && !s.prodOpsEnabled {
+		return errx.Forbidden("生产环境 Pod 操作已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）")
+	}
+	return nil
+}
+
+// PodSummary Pod 列表项（附环境名，用于前端按环境筛选）
+type PodSummary struct {
+	Name        string                 `json:"name"`
+	Namespace   string                 `json:"namespace"`
+	Environment string                 `json:"environment"`
+	Status      string                 `json:"status"`
+	Reason      string                 `json:"reason,omitempty"`
+	Node        string                 `json:"node"`
+	Restarts    int32                  `json:"restarts"`
+	CreatedAt   time.Time              `json:"created_at"`
+	Containers  []k8s.ContainerSummary `json:"containers"`
+}
+
+// resolveEnv 按名称解析环境；envName 为空时回退到第一个启用环境
+func (s *PodService) resolveEnv(ctx context.Context, envName string) (*model.Environment, error) {
+	if envName != "" {
+		env, err := s.envs.FindByName(ctx, envName)
+		if err != nil {
+			if errors.Is(err, model.ErrEnvironmentNotFound) {
+				return nil, errx.NotFound("环境不存在: " + envName)
+			}
+			return nil, err
+		}
+		return env, nil
+	}
+	envs, err := s.envs.List(ctx, repository.EnvironmentListFilter{IsActive: boolPtr(true)})
+	if err != nil {
+		return nil, err
+	}
+	if len(envs) == 0 {
+		return nil, errx.Validation("未配置任何启用的环境，无法查询运行时状态")
+	}
+	return &envs[0], nil
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// ListForApplication 列出应用的 Pod：environment 为具体环境名或 all（遍历全部启用环境）
+func (s *PodService) ListForApplication(ctx context.Context, appID string, environment string, status string) ([]PodSummary, error) {
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
+		return nil, err
+	}
+	environment = strings.TrimSpace(environment)
+	var envs []model.Environment
+	if environment != "" && environment != "all" {
+		env, err := s.resolveEnv(ctx, environment)
+		if err != nil {
+			return nil, err
+		}
+		envs = []model.Environment{*env}
+	} else {
+		envs, err = s.envs.List(ctx, repository.EnvironmentListFilter{IsActive: boolPtr(true)})
+		if err != nil {
+			return nil, err
+		}
+		if len(envs) == 0 {
+			return nil, errx.Validation("未配置任何启用的环境，无法查询运行时状态")
+		}
+	}
+	out := make([]PodSummary, 0, 8)
+	for i := range envs {
+		env := &envs[i]
+		// 环境交付单元过滤：多环境可共享同一集群与命名空间，按「应用-环境」的
+		// 工作负载标签（app=<ArgoCD 应用名>-demo，与部署 chart 约定一致）圈定各自
+		// 的 Pod，避免同一 Pod 被多个环境重复上报、环境间互相串显；
+		// 标签无命中时回退到未过滤列表，兼容非本平台 chart 约定的应用
+		selector := "app=" + ArgoCDApplicationName(app.Name, env.Name) + "-demo"
+		pods, err := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), app.Name, selector)
+		if err != nil {
+			// 单个集群不可达不阻断整体，前端可见对应环境无数据
+			continue
+		}
+		if len(pods) == 0 {
+			if all, listErr := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), app.Name); listErr == nil {
+				pods = all
+			}
+		}
+		for _, pod := range pods {
+			if status != "" && !strings.EqualFold(pod.Status, status) {
+				continue
+			}
+			out = append(out, PodSummary{
+				Name:        pod.Name,
+				Namespace:   pod.Namespace,
+				Environment: env.Name,
+				Status:      pod.Status,
+				Reason:      pod.Reason,
+				Node:        pod.Node,
+				Restarts:    pod.Restarts,
+				CreatedAt:   pod.CreatedAt,
+				Containers:  pod.Containers,
+			})
+		}
+	}
+	return out, nil
+}
+
+// PodLogResult Pod 日志读取结果
+type PodLogResult struct {
+	Pod         string    `json:"pod"`
+	Container   string    `json:"container"`
+	Environment string    `json:"environment"`
+	Namespace   string    `json:"namespace"`
+	FetchedAt   time.Time `json:"fetched_at"`
+	Log         string    `json:"log"`
+}
+
+// GetPodLog 读取 Pod 日志（since 秒级窗口或 tailLines 行）
+func (s *PodService) GetPodLog(ctx context.Context, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
+	env, err := s.resolveForPod(ctx, namespace, pod, environment)
+	if err != nil {
+		return nil, err
+	}
+	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds)
+}
+
+// AppPodLog 应用维度读取 Pod 日志：校验应用存在且 namespace 与应用一致（应用即 namespace），
+// 供 developer 等无 pods:logs 权限的用户查看自己应用的 Pod 日志
+func (s *PodService) AppPodLog(ctx context.Context, appID string, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
+	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.resolveForPod(ctx, namespace, pod, env.Name); err != nil {
+		return nil, err
+	}
+	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds)
+}
+
+// podLogInEnv 在已解析的环境上读取日志
+func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, namespace string, pod string, container string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
+	if err := s.guardProdOps(env); err != nil {
+		return nil, err
+	}
+	log, err := k8s.GetPodLogSince(ctx, []byte(env.K8sKubeconfig), namespace, pod, container, tailLines, sinceSeconds)
+	if err != nil {
+		return nil, err
+	}
+	return &PodLogResult{
+		Pod:         pod,
+		Container:   container,
+		Environment: env.Name,
+		Namespace:   namespace,
+		FetchedAt:   time.Now(),
+		Log:         log,
+	}, nil
+}
+
+// appScopedEnv 校验「应用即 namespace」的归属关系并解析环境：
+// namespace 必须与应用名一致，防止借应用入口越权访问其他命名空间
+func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace string, environment string) (*model.Environment, error) {
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
+		return nil, err
+	}
+	if app.Name != namespace {
+		return nil, errx.Forbidden("Pod 不属于该应用（namespace 与应用名不一致）")
+	}
+	return s.resolveEnv(ctx, environment)
+}
+
+// AppPodEnvName 校验应用与 namespace 归属并返回环境名与生产标记
+// （供 handler 做生产环境的条件授权；生产判定以 is_production 标记为准）
+func (s *PodService) AppPodEnvName(ctx context.Context, appID string, namespace string, environment string) (string, bool, error) {
+	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
+	if err != nil {
+		return "", false, err
+	}
+	return env.Name, env.IsProduction, nil
+}
+
+// resolveForPod 解析 Pod 所在环境并校验 Pod 存在于该环境的命名空间
+func (s *PodService) resolveForPod(ctx context.Context, namespace string, pod string, environment string) (*model.Environment, error) {
+	env, err := s.resolveEnv(ctx, environment)
+	if err != nil {
+		return nil, err
+	}
+	pods, err := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pods {
+		if p.Name == pod {
+			return env, nil
+		}
+	}
+	return nil, errx.NotFound("Pod 不存在: " + pod + "（环境 " + env.Name + "，namespace " + namespace + "）")
+}
+
+// ExecTarget 终端会话的运行参数（由 handler 校验后调用）
+type ExecTarget struct {
+	Kubeconfig []byte
+	Namespace  string
+	Pod        string
+	Container  string
+	Shell      string
+	EnvName    string
+}
+
+// ResolveExecTarget 校验 Pod 可达并返回 exec 所需参数
+func (s *PodService) ResolveExecTarget(ctx context.Context, namespace string, pod string, container string, environment string) (*ExecTarget, error) {
+	env, err := s.resolveForPod(ctx, namespace, pod, environment)
+	if err != nil {
+		return nil, err
+	}
+	return s.execTarget(env, namespace, pod, container)
+}
+
+// ResolveAppExecTarget 应用维度解析 exec 目标：namespace 必须与应用名一致
+func (s *PodService) ResolveAppExecTarget(ctx context.Context, appID string, namespace string, pod string, container string, environment string) (*ExecTarget, error) {
+	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.resolveForPod(ctx, namespace, pod, env.Name); err != nil {
+		return nil, err
+	}
+	return s.execTarget(env, namespace, pod, container)
+}
+
+func (s *PodService) execTarget(env *model.Environment, namespace string, pod string, container string) (*ExecTarget, error) {
+	if err := s.guardProdOps(env); err != nil {
+		return nil, err
+	}
+	return &ExecTarget{
+		Kubeconfig: []byte(env.K8sKubeconfig),
+		Namespace:  namespace,
+		Pod:        pod,
+		Container:  container,
+		Shell:      "/bin/sh",
+		EnvName:    env.Name,
+	}, nil
+}
+
+var hostPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// NetworkTestResult 网络测试结果
+type NetworkTestResult struct {
+	Success     bool   `json:"success"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	LatencyMs   int64  `json:"latency_ms"`
+	Output      string `json:"output"`
+	Error       string `json:"error,omitempty"`
+	Environment string `json:"environment"`
+	Pod         string `json:"pod"`
+	Namespace   string `json:"namespace"`
+}
+
+// NetworkTest 从 Pod 内部测试到 目标地址:端口 的 TCP 连通性（nc，回退 bash /dev/tcp）
+func (s *PodService) NetworkTest(ctx context.Context, namespace string, pod string, container string, environment string, host string, port int) (*NetworkTestResult, error) {
+	host = strings.TrimSpace(host)
+	if host == "" || !hostPattern.MatchString(host) {
+		return nil, errx.Validation("目标地址非法（仅支持 IP / 域名）")
+	}
+	if port < 1 || port > 65535 {
+		return nil, errx.Validation("端口必须在 1-65535 之间")
+	}
+	env, err := s.resolveForPod(ctx, namespace, pod, environment)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.guardProdOps(env); err != nil {
+		return nil, err
+	}
+	// 优先 nc，其次 bash /dev/tcp；均不可用时报错
+	script := fmt.Sprintf(
+		"if command -v nc >/dev/null 2>&1; then nc -zv -w 3 %[1]s %[2]d 2>&1; "+
+			"elif command -v bash >/dev/null 2>&1; then timeout 3 bash -c 'exec 3<>/dev/tcp/%[1]s/%[2]d' 2>&1 && echo \"Connection to %[1]s port %[2]d succeeded\"; "+
+			"else echo '容器内缺少 nc 与 bash，无法执行网络测试'; exit 127; fi",
+		host, port,
+	)
+	start := time.Now()
+	output, execErr := k8s.ExecCapture(ctx, []byte(env.K8sKubeconfig), namespace, pod, container,
+		[]string{"/bin/sh", "-c", script}, 15*time.Second)
+	elapsed := time.Since(start).Milliseconds()
+	result := &NetworkTestResult{
+		Success:     execErr == nil,
+		Host:        host,
+		Port:        port,
+		LatencyMs:   elapsed,
+		Output:      strings.TrimSpace(output),
+		Environment: env.Name,
+		Pod:         pod,
+		Namespace:   namespace,
+	}
+	if execErr != nil {
+		// exec 底层错误可能包含集群/组件细节，只记日志；诊断信息以命令输出（output）为准
+		logger.L.Warn("Pod 网络测试执行失败",
+			zap.String("namespace", namespace), zap.String("pod", pod), zap.Error(execErr))
+		result.Error = "网络测试执行失败（详见输出信息）"
+	}
+	return result, nil
+}

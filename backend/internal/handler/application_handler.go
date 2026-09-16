@@ -1,0 +1,348 @@
+package handler
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+type ApplicationHandler struct {
+	svc     *service.ApplicationService
+	members *service.ApplicationMemberService
+}
+
+func NewApplicationHandler(svc *service.ApplicationService, members *service.ApplicationMemberService) *ApplicationHandler {
+	return &ApplicationHandler{svc: svc, members: members}
+}
+
+type CreateApplicationRequest struct {
+	Name                 string `json:"name" binding:"required" example:"user-service"`
+	GitRepo              string `json:"git_repo" binding:"required" example:"https://git.example.com/team/user-service.git"`
+	DockerfilePath       string `json:"dockerfile_path" example:"/Dockerfile"`
+	DefaultReplicas      int    `json:"default_replicas" example:"1"`
+	CPULimit             string `json:"cpu_limit" example:"500m"`
+	MemoryLimit          string `json:"memory_limit" example:"1Gi"`
+	RegistryType         string `json:"registry_type" example:"harbor"`
+	RegistryURL          string `json:"registry_url" example:"https://harbor.example.com/team"`
+	RegistryCredentialID string `json:"registry_credential_id" example:"c1b2c3d4-..."`
+}
+
+type UpdateApplicationRequest struct {
+	Name                 *string `json:"name" example:"user-service"`
+	GitRepo              *string `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
+	DockerfilePath       *string `json:"dockerfile_path" example:"/build/Dockerfile"`
+	DefaultReplicas      *int    `json:"default_replicas" example:"2"`
+	CPULimit             *string `json:"cpu_limit" example:"1000m"`
+	MemoryLimit          *string `json:"memory_limit" example:"2Gi"`
+	RegistryType         *string `json:"registry_type" example:"harbor"`
+	RegistryURL          *string `json:"registry_url" example:"https://harbor.example.com/team"`
+	RegistryCredentialID *string `json:"registry_credential_id" example:"c1b2c3d4-..."`
+}
+
+// requireVisible 归属判定（R01）：应用不存在或当前用户（非 admin）无归属时统一 404
+func (h *ApplicationHandler) requireVisible(c *gin.Context, applicationID string) bool {
+	user := middleware.GetUser(c)
+	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+		response.Fail(c, err)
+		return false
+	}
+	return true
+}
+
+// requireManageable 成员管理判定（R01）：仅应用 owner 与 admin 可增删成员
+func (h *ApplicationHandler) requireManageable(c *gin.Context, applicationID string) bool {
+	user := middleware.GetUser(c)
+	if err := h.members.RequireManageable(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+		response.Fail(c, err)
+		return false
+	}
+	return true
+}
+
+// List
+//
+//	@Summary		应用列表
+//	@Description	分页返回应用列表，支持按名称 / Git 仓库模糊搜索；非 admin 仅返回自己参与的应用
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			q			query		string	false	"搜索关键字（名称或仓库地址）"
+//	@Param			page		query		int		false	"页码"	default(1)
+//	@Param			page_size	query		int		false	"每页数量（1-100）"	default(10)
+//	@Success		200			{object}	response.Envelope{data=repository.ApplicationListResult}	"成功"
+//	@Failure		401			{object}	response.ErrorEnvelope								"未认证"
+//	@Router			/api/v1/applications [get]
+func (h *ApplicationHandler) List(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	user := middleware.GetUser(c)
+	isAdmin := user.Role == model.RoleAdmin
+	filter := repository.ApplicationListFilter{
+		Query:    c.Query("q"),
+		Page:     page,
+		PageSize: pageSize,
+	}
+	// 非 admin 只能看到自己参与的应用（R01 归属过滤）
+	if !isAdmin {
+		filter.MemberUserID = user.ID
+	}
+	result, err := h.svc.List(c.Request.Context(), filter)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+// Create
+//
+//	@Summary		创建应用
+//	@Description	创建应用并设置默认部署配置，操作人取自 JWT
+//	@Tags			应用
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		CreateApplicationRequest							true	"应用信息"
+//	@Success		201		{object}	response.Envelope{data=model.Application}			"创建成功"
+//	@Failure		400		{object}	response.ErrorEnvelope								"参数校验失败"
+//	@Failure		401		{object}	response.ErrorEnvelope								"未认证"
+//	@Failure		409		{object}	response.ErrorEnvelope								"应用名称已存在"
+//	@Router			/api/v1/applications [post]
+func (h *ApplicationHandler) Create(c *gin.Context) {
+	var req CreateApplicationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	user := middleware.GetUser(c)
+	if err := service.ValidateAppName(req.Name); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	app, err := h.svc.Create(c.Request.Context(), service.CreateApplicationInput{
+		Name:                 req.Name,
+		GitRepo:              req.GitRepo,
+		DockerfilePath:       req.DockerfilePath,
+		DefaultReplicas:      req.DefaultReplicas,
+		CPULimit:             req.CPULimit,
+		MemoryLimit:          req.MemoryLimit,
+		RegistryType:         req.RegistryType,
+		RegistryURL:          req.RegistryURL,
+		RegistryCredentialID: req.RegistryCredentialID,
+	}, user.Username, user.ID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.Created(c, app)
+}
+
+// Get
+//
+//	@Summary		应用详情
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string										true	"应用 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=model.Application}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope						"未认证"
+//	@Failure		404	{object}	response.ErrorEnvelope						"应用不存在"
+//	@Router			/api/v1/applications/{id} [get]
+func (h *ApplicationHandler) Get(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	app, err := h.svc.Get(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, app)
+}
+
+// Update
+//
+//	@Summary		更新应用
+//	@Description	部分更新应用配置，仅提交的字段会被修改
+//	@Tags			应用
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string										true	"应用 ID（UUID）"
+//	@Param			request	body		UpdateApplicationRequest					true	"更新字段"
+//	@Success		200		{object}	response.Envelope{data=model.Application}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope						"参数校验失败"
+//	@Failure		401		{object}	response.ErrorEnvelope						"未认证"
+//	@Failure		404		{object}	response.ErrorEnvelope						"应用不存在"
+//	@Failure		409	{object}	response.ErrorEnvelope						"应用名称已存在"
+//	@Router			/api/v1/applications/{id} [put]
+func (h *ApplicationHandler) Update(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	var req UpdateApplicationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if req.Name != nil {
+		if err := service.ValidateAppName(strings.TrimSpace(*req.Name)); err != nil {
+			response.Fail(c, err)
+			return
+		}
+	}
+	app, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateApplicationInput{
+		Name:                 req.Name,
+		GitRepo:              req.GitRepo,
+		DockerfilePath:       req.DockerfilePath,
+		DefaultReplicas:      req.DefaultReplicas,
+		CPULimit:             req.CPULimit,
+		MemoryLimit:          req.MemoryLimit,
+		RegistryType:         req.RegistryType,
+		RegistryURL:          req.RegistryURL,
+		RegistryCredentialID: req.RegistryCredentialID,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, app)
+}
+
+// Delete
+//
+//	@Summary		删除应用（软删除）
+//	@Description	软删除应用，保留历史部署数据用于审计；仅 admin/ops 可操作
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string					true	"应用 ID（UUID）"
+//	@Success		200	{object}	response.Envelope	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
+//	@Failure		403	{object}	response.ErrorEnvelope	"当前角色无权执行该操作"
+//	@Failure		404	{object}	response.ErrorEnvelope	"应用不存在"
+//	@Router			/api/v1/applications/{id} [delete]
+func (h *ApplicationHandler) Delete(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nil)
+}
+
+// ListImages
+//
+//	@Summary		应用镜像 Tag 列表
+//	@Description	按应用的 registry_type/registry_url 从 Harbor v2 API 或 Docker Hub 拉取 Tag，按推送时间倒序，默认最多 50 个
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path	string					true	"应用 ID（UUID）"
+//	@Param			limit	query	int						false	"返回数量上限"	default(50)
+//	@Success		200		{object}	response.Envelope{data=[]registry.TagInfo}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"应用未配置镜像仓库"
+//	@Failure		401		{object}	response.ErrorEnvelope	"镜像仓库认证失败"
+//	@Failure		404		{object}	response.ErrorEnvelope	"应用或镜像仓库不存在"
+//	@Router			/api/v1/applications/{id}/images [get]
+func (h *ApplicationHandler) ListImages(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(registry.DefaultTagLimit)))
+	tags, err := h.svc.ListImageTags(c.Request.Context(), c.Param("id"), limit)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, tags)
+}
+
+// ListMembers
+//
+//	@Summary		应用成员列表
+//	@Description	返回应用成员（含角色）；成员与 admin 可读
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string										true	"应用 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=[]repository.ApplicationMemberView}	"成功"
+//	@Failure		404	{object}	response.ErrorEnvelope	"应用不存在"
+//	@Router			/api/v1/applications/{id}/members [get]
+func (h *ApplicationHandler) ListMembers(c *gin.Context) {
+	user := middleware.GetUser(c)
+	members, err := h.members.List(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, members)
+}
+
+// AddMemberRequest 添加应用成员请求
+type AddMemberRequest struct {
+	UserID string `json:"user_id" binding:"required" example:"<uuid>"`
+	Role   string `json:"role" binding:"required" example:"member"`
+}
+
+// AddMember
+//
+//	@Summary		添加应用成员
+//	@Description	为应用添加 owner/member 成员；仅应用 owner 与 admin 可操作
+//	@Tags			应用
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string										true	"应用 ID（UUID）"
+//	@Param			request	body		AddMemberRequest							true	"成员信息"
+//	@Success		200		{object}	response.Envelope{data=repository.ApplicationMemberView}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅应用 owner 可管理成员"
+//	@Failure		404		{object}	response.ErrorEnvelope	"应用不存在"
+//	@Router			/api/v1/applications/{id}/members [post]
+func (h *ApplicationHandler) AddMember(c *gin.Context) {
+	var req AddMemberRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	user := middleware.GetUser(c)
+	member, err := h.members.AddMember(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin, req.UserID, req.Role)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, member)
+}
+
+// RemoveMember
+//
+//	@Summary		移除应用成员
+//	@Description	移除应用成员（软删）；仅应用 owner 与 admin 可操作
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path	string					true	"应用 ID（UUID）"
+//	@Param			userId	path	string					true	"被移除用户 ID（UUID）"
+//	@Success		200		{object}	response.Envelope	"成功"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅应用 owner 可管理成员"
+//	@Failure		404		{object}	response.ErrorEnvelope	"应用不存在"
+//	@Router			/api/v1/applications/{id}/members/{userId} [delete]
+func (h *ApplicationHandler) RemoveMember(c *gin.Context) {
+	user := middleware.GetUser(c)
+	if err := h.members.RemoveMember(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin, c.Param("userId")); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nil)
+}

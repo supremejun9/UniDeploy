@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend:
+    name: 后端 vet/test/迁移漂移
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: unideploy
+          POSTGRES_PASSWORD: unideploy
+          POSTGRES_DB: test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U unideploy"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: backend/go.sum
+      - name: gofmt 检查
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未格式化：$unformatted"; exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go vet（e2e 入口）
+        run: go vet -tags=e2e ./tests/e2e
+      - name: 单元测试（-race）
+        run: go test -race ./...
+      - name: 集成测试（含迁移漂移比对）
+        env:
+          TEST_DB_URL: host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC
+        run: go test ./tests/integration -v -timeout 300s
+      - name: 冒烟 E2E（-tags=e2e，创建→构建→审批→部署收敛→回滚）
+        env:
+          TEST_DB_URL: host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC
+        run: go test -race -tags=e2e ./tests/e2e -v -timeout 600s
+
+  frontend:
+    name: 前端 lint/test/build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装依赖
+        run: npm ci
+      - name: eslint
+        run: npm run lint
+      - name: vitest 单元测试
+        run: npm test
+      - name: 类型检查 + 构建
+        run: npm run build

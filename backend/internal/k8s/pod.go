@@ -1,0 +1,130 @@
+package k8s
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// PodInfo Pod 列表项
+type PodInfo struct {
+	Name       string             `json:"name"`
+	Namespace  string             `json:"namespace"`
+	Status     string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
+	Reason     string             `json:"reason,omitempty"`
+	Node       string             `json:"node"`
+	Restarts   int32              `json:"restarts"`
+	CreatedAt  time.Time          `json:"created_at"`
+	Containers []ContainerSummary `json:"containers"`
+	Labels     map[string]string  `json:"labels,omitempty"`
+}
+
+// ListPods 列出命名空间内的 Pod（namespace 为空串时查询全部命名空间；
+// labelSelector 非空时下推到 API Server 过滤，如 app=demo-app-dev-demo）
+func ListPods(ctx context.Context, kubeconfig []byte, namespace string, labelSelector ...string) ([]PodInfo, error) {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	opts := metav1.ListOptions{}
+	if len(labelSelector) > 0 && labelSelector[0] != "" {
+		opts.LabelSelector = labelSelector[0]
+	}
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("列出 Pod 失败: %w", err)
+	}
+	out := make([]PodInfo, 0, len(pods.Items))
+	for _, pod := range pods.Items {
+		status, reason := podPhase(pod)
+		out = append(out, PodInfo{
+			Name:       pod.Name,
+			Namespace:  pod.Namespace,
+			Status:     status,
+			Reason:     reason,
+			Node:       pod.Spec.NodeName,
+			Restarts:   totalRestarts(pod),
+			CreatedAt:  pod.CreationTimestamp.Time,
+			Containers: podContainers(pod),
+			Labels:     pod.Labels,
+		})
+	}
+	return out, nil
+}
+
+func podPhase(pod corev1.Pod) (string, string) {
+	switch pod.Status.Phase {
+	case corev1.PodRunning:
+		// 与 WorkloadTree 一致：主容器 Waiting（非 ContainerCreating）视为 Failed（如 CrashLoopBackOff）
+		if len(pod.Status.ContainerStatuses) > 0 {
+			main := pod.Status.ContainerStatuses[0]
+			if main.State.Waiting != nil && main.State.Waiting.Reason != "ContainerCreating" {
+				return "Failed", main.State.Waiting.Reason
+			}
+		}
+		return "Running", ""
+	case corev1.PodPending:
+		for _, cs := range pod.Status.ContainerStatuses {
+			if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+				return "Pending", cs.State.Waiting.Reason
+			}
+		}
+		return "Pending", ""
+	case corev1.PodFailed:
+		return "Failed", ""
+	case corev1.PodSucceeded:
+		return "Succeeded", ""
+	default:
+		return "Unknown", ""
+	}
+}
+
+func podContainers(pod corev1.Pod) []ContainerSummary {
+	statuses := map[string]corev1.ContainerStatus{}
+	for _, cs := range pod.Status.ContainerStatuses {
+		statuses[cs.Name] = cs
+	}
+	out := make([]ContainerSummary, 0, len(pod.Spec.Containers))
+	for _, cs := range pod.Spec.Containers {
+		cn := ContainerSummary{Name: cs.Name, Image: cs.Image}
+		if status, ok := statuses[cs.Name]; ok {
+			cn.Ready = status.Ready
+			cn.Restarts = status.RestartCount
+			cn.State, cn.StateReason = containerState(status)
+		}
+		out = append(out, cn)
+	}
+	return out
+}
+
+// GetPodLogSince 读取 Pod 指定容器日志：sinceSeconds > 0 时返回最近 N 秒日志，否则取 tailLines 行
+func GetPodLogSince(ctx context.Context, kubeconfig []byte, namespace string, pod string, container string, tailLines int64, sinceSeconds int64) (string, error) {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return "", err
+	}
+	opts := &corev1.PodLogOptions{}
+	if sinceSeconds > 0 {
+		if sinceSeconds > 3600 {
+			sinceSeconds = 3600
+		}
+		opts.SinceSeconds = &sinceSeconds
+	} else {
+		if tailLines <= 0 || tailLines > 5000 {
+			tailLines = 500
+		}
+		opts.TailLines = &tailLines
+	}
+	if container != "" {
+		opts.Container = container
+	}
+	req := clientset.CoreV1().Pods(namespace).GetLogs(pod, opts)
+	data, err := req.DoRaw(ctx)
+	if err != nil {
+		return "", fmt.Errorf("读取 Pod 日志失败: %w", err)
+	}
+	return string(data), nil
+}

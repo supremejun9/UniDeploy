@@ -1,0 +1,391 @@
+package config
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	Server       ServerConfig
+	Database     DatabaseConfig
+	JWT          JWTConfig
+	Admin        AdminConfig
+	OAuth2       OAuth2Config
+	Security     SecurityConfig
+	Log          LogConfig
+	ArgoCD       ArgoCDConfig
+	Registry     RegistryConfig
+	Jenkins      JenkinsConfig
+	GitHook      GitHookConfig
+	OpenCallback OpenCallbackConfig
+	Notify       NotifyConfig
+	Pod          PodConfig
+}
+
+type ServerConfig struct {
+	Port        string
+	Mode        string
+	CORSOrigins []string
+	DocsEnabled bool
+}
+
+type DatabaseConfig struct {
+	Host        string
+	Port        string
+	User        string
+	Password    string
+	Name        string
+	SSLMode     string
+	AutoMigrate bool
+}
+
+type JWTConfig struct {
+	Secret string
+	Issuer string
+	TTL    time.Duration
+}
+
+type AdminConfig struct {
+	Username string
+	Password string
+}
+
+type OAuth2Config struct {
+	Enabled      bool
+	ClientID     string
+	ClientSecret string
+	AuthURL      string
+	TokenURL     string
+	UserInfoURL  string
+	RedirectURL  string
+	Scopes       []string
+	AdminGroups  []string
+	FrontendURL  string
+	// JITEnabled 首次登录自动开通账号：默认关闭（开放注册的 IdP 等于平台开放注册）；
+	// 开启后仍受 AllowedEmailDomains 白名单约束
+	JITEnabled bool
+	// AllowedEmailDomains JIT 邮箱域名白名单（逗号分隔）；为空表示不限制域名
+	AllowedEmailDomains []string
+}
+
+type SecurityConfig struct {
+	EncryptKey string
+}
+
+type LogConfig struct {
+	Level string
+}
+
+type ArgoCDConfig struct {
+	WebhookToken string
+}
+
+type RegistryConfig struct {
+	HarborUsername    string
+	HarborPassword    string
+	DockerHubUsername string
+	DockerHubToken    string
+	// AllowPrivateEndpoints 允许仓库端点指向内网/回环地址（SSRF 白名单开关）：
+	// release 默认禁止；内网 Harbor 部署可显式置 true 放行
+	AllowPrivateEndpoints bool
+}
+
+type JenkinsConfig struct {
+	URL      string
+	Username string
+	APIToken string
+	// WebhookToken Jenkins 回调共享令牌（Header X-UniDeploy-Token）。
+	// 未配置时回调路由仍注册但一律 401（fail-closed），防止伪造构建状态
+	WebhookToken string
+}
+
+type GitHookConfig struct {
+	Secret string
+}
+
+type OpenCallbackConfig struct {
+	// Token 通用 CI 回调共享令牌（Header X-UniDeploy-Token，POST /api/v1/open/pipelines/callback）。
+	// 未配置时回调路由仍注册但一律 401（fail-closed），防止第三方伪造构建状态
+	Token string
+}
+
+type PodConfig struct {
+	// ProdOperationsEnabled 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关：
+	// 默认禁用，交付平台不应默认向登录用户暴露生产 Pod shell/日志
+	ProdOperationsEnabled bool
+}
+
+type NotifyConfig struct {
+	Provider           string        // dingtalk / feishu / none
+	DingTalkWebhookURL string        // 钉钉机器人 Webhook
+	DingTalkSecret     string        // 钉钉加签密钥（可选）
+	FeishuWebhookURL   string        // 飞书机器人 Webhook
+	FeishuSecret       string        // 飞书加签密钥（可选）
+	ApprovalExpire     time.Duration // 审批超时时长
+}
+
+const (
+	devJWTSecret = "unideploy-dev-secret-change-me-0123456789"
+)
+
+// MinJWTSecretBytes JWT 签名密钥最小字节数：HS256 对称签名下短密钥（如 "abc"）
+// 可被离线穷举爆破，爆破后任意伪造管理员 Token
+const MinJWTSecretBytes = 32
+
+// ResolveDBSSLMode DB SSL 模式解析：release 且用户未显式指定时强制 require，
+// 防止生产库连接以明文传输；开发环境保持 disable（本地库通常无 TLS）
+func ResolveDBSSLMode(explicit string, release bool) string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return v
+	}
+	if release {
+		return "require"
+	}
+	return "disable"
+}
+
+// ValidateNotifyWebhookURLs 通知机器人回调必须 https：
+// Webhook URL 携带 access_token/secret 凭证，明文 http 会把凭证暴露在传输路径
+func ValidateNotifyWebhookURLs(cfg *Config) error {
+	for _, item := range []struct{ label, value string }{
+		{"DINGTALK_WEBHOOK_URL", cfg.Notify.DingTalkWebhookURL},
+		{"FEISHU_WEBHOOK_URL", cfg.Notify.FeishuWebhookURL},
+	} {
+		if strings.TrimSpace(item.value) == "" {
+			continue
+		}
+		if !strings.HasPrefix(item.value, "https://") {
+			return fmt.Errorf("%s 必须以 https:// 开头（拒绝明文 http 机器人回调，防止凭证明文传输）", item.label)
+		}
+	}
+	return nil
+}
+
+// ValidateJWTSecret 校验 JWT secret 强度：短于 MinJWTSecretBytes 时返回 error。
+// 调用方按运行模式决定拒绝启动（release）或告警放行（dev）
+func (c *Config) ValidateJWTSecret() error {
+	if len(c.JWT.Secret) >= MinJWTSecretBytes {
+		return nil
+	}
+	return fmt.Errorf("JWT_SECRET 强度不足：当前 %d 字节，HS256 签名密钥要求至少 %d 字节（防离线爆破）", len(c.JWT.Secret), MinJWTSecretBytes)
+}
+
+func Load() *Config {
+	mode := getEnvString("APP_MODE", "debug")
+	release := mode == "release"
+	cfg := &Config{
+		Server: ServerConfig{
+			Port:        getEnvString("SERVER_PORT", "8080"),
+			Mode:        mode,
+			CORSOrigins: splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
+			DocsEnabled: getEnvBool("SWAGGER_ENABLED", mode != "release", release),
+		},
+		Database: DatabaseConfig{
+			Host:        getEnvString("DB_HOST", "localhost"),
+			Port:        getEnvString("DB_PORT", "5432"),
+			User:        getEnvString("DB_USER", "unideploy"),
+			Password:    getEnvString("DB_PASSWORD", "unideploy"),
+			Name:        getEnvString("DB_NAME", "unideploy"),
+			SSLMode:     ResolveDBSSLMode(os.Getenv("DB_SSLMODE"), release),
+			AutoMigrate: getEnvBool("DB_AUTO_MIGRATE", true, release),
+		},
+		JWT: JWTConfig{
+			Secret: getEnvString("JWT_SECRET", ""),
+			Issuer: getEnvString("JWT_ISSUER", "unideploy"),
+			TTL:    getEnvDuration("JWT_TTL", 24*time.Hour, release),
+		},
+		Admin: AdminConfig{
+			Username: getEnvString("INIT_ADMIN_USERNAME", "admin"),
+			Password: getEnvString("INIT_ADMIN_PASSWORD", "admin123"),
+		},
+		OAuth2: OAuth2Config{
+			Enabled:             getEnvBool("OAUTH2_ENABLED", false, release),
+			ClientID:            getEnvString("OAUTH2_CLIENT_ID", ""),
+			ClientSecret:        getEnvString("OAUTH2_CLIENT_SECRET", ""),
+			AuthURL:             getEnvString("OAUTH2_AUTH_URL", ""),
+			TokenURL:            getEnvString("OAUTH2_TOKEN_URL", ""),
+			UserInfoURL:         getEnvString("OAUTH2_USERINFO_URL", ""),
+			RedirectURL:         getEnvString("OAUTH2_REDIRECT_URL", "http://localhost:8080/api/v1/auth/oauth2/callback"),
+			Scopes:              splitCSV(getEnvString("OAUTH2_SCOPES", "openid,profile,email")),
+			AdminGroups:         splitCSV(getEnvString("OAUTH2_ADMIN_GROUPS", "")),
+			JITEnabled:          getEnvBool("OAUTH2_JIT_ENABLED", false, release),
+			AllowedEmailDomains: splitCSV(getEnvString("OAUTH2_ALLOWED_EMAIL_DOMAINS", "")),
+			FrontendURL:         strings.TrimRight(getEnvString("FRONTEND_URL", "http://localhost:5173"), "/"),
+		},
+		Security: SecurityConfig{
+			EncryptKey: getEnvString("SECRET_ENCRYPT_KEY", ""),
+		},
+		Log: LogConfig{
+			Level: getEnvString("LOG_LEVEL", "info"),
+		},
+		ArgoCD: ArgoCDConfig{
+			WebhookToken: getEnvString("ARGOCD_WEBHOOK_TOKEN", ""),
+		},
+		Registry: RegistryConfig{
+			HarborUsername:        getEnvString("REGISTRY_HARBOR_USERNAME", ""),
+			HarborPassword:        getEnvString("REGISTRY_HARBOR_PASSWORD", ""),
+			DockerHubUsername:     getEnvString("REGISTRY_DOCKERHUB_USERNAME", ""),
+			DockerHubToken:        getEnvString("REGISTRY_DOCKERHUB_TOKEN", ""),
+			AllowPrivateEndpoints: getEnvBool("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", !release, release),
+		},
+		Jenkins: JenkinsConfig{
+			URL:          strings.TrimRight(getEnvString("JENKINS_URL", ""), "/"),
+			Username:     getEnvString("JENKINS_USERNAME", ""),
+			APIToken:     getEnvString("JENKINS_API_TOKEN", ""),
+			WebhookToken: getEnvString("JENKINS_WEBHOOK_TOKEN", ""),
+		},
+		GitHook: GitHookConfig{
+			Secret: getEnvString("GIT_WEBHOOK_SECRET", ""),
+		},
+		OpenCallback: OpenCallbackConfig{
+			Token: getEnvString("OPEN_CI_CALLBACK_TOKEN", ""),
+		},
+		Notify: NotifyConfig{
+			Provider:           strings.ToLower(getEnvString("NOTIFICATION_PROVIDER", "none")),
+			DingTalkWebhookURL: getEnvString("DINGTALK_WEBHOOK_URL", ""),
+			DingTalkSecret:     getEnvString("DINGTALK_SECRET", ""),
+			FeishuWebhookURL:   getEnvString("FEISHU_WEBHOOK_URL", ""),
+			FeishuSecret:       getEnvString("FEISHU_SECRET", ""),
+			ApprovalExpire:     getEnvDuration("APPROVAL_EXPIRE_HOURS", 48*time.Hour, release),
+		},
+		Pod: PodConfig{
+			ProdOperationsEnabled: getEnvBool("POD_PROD_OPERATIONS_ENABLED", false, release),
+		},
+	}
+	cfg.validate()
+	return cfg
+}
+
+func (c *Config) IsRelease() bool {
+	return c.Server.Mode == "release"
+}
+
+func (c *Config) validate() {
+	if c.JWT.Secret == "" {
+		if c.IsRelease() {
+			log.Fatal("JWT_SECRET 必须在 release 模式下显式配置")
+		}
+		c.JWT.Secret = devJWTSecret
+		log.Println("警告: 未配置 JWT_SECRET，开发环境使用默认值，生产环境务必配置")
+	}
+	// 签名密钥强度：release 模式拒绝短密钥启动，dev 模式告警放行
+	if err := c.ValidateJWTSecret(); err != nil {
+		if c.IsRelease() {
+			log.Fatal(err)
+		}
+		log.Println("警告: " + err.Error() + "（开发环境放行）")
+	}
+	// 弱默认管理员口令在 release 模式直接拒绝启动（防弱口令上线）
+	if c.IsRelease() && c.Admin.Password == "admin123" {
+		log.Fatal("INIT_ADMIN_PASSWORD 为弱默认值 admin123，禁止在 release 模式启动；请配置强初始口令")
+	}
+	// 加密密钥缺失在 release 模式直接拒绝启动（环境密钥/kubeconfig 将明文落库）
+	if c.IsRelease() && c.Security.EncryptKey == "" {
+		log.Fatal("SECRET_ENCRYPT_KEY 必须在 release 模式下显式配置（用于 AES-GCM 加密落库）")
+	}
+	// 通知 Webhook 必须 https：release 拒绝启动，开发环境告警放行
+	if err := ValidateNotifyWebhookURLs(c); err != nil {
+		if c.IsRelease() {
+			log.Fatal(err)
+		}
+		log.Println("警告: " + err.Error() + "（开发环境放行）")
+	}
+	if c.OAuth2.Enabled {
+		missing := make([]string, 0)
+		for k, v := range map[string]string{
+			"OAUTH2_CLIENT_ID":     c.OAuth2.ClientID,
+			"OAUTH2_CLIENT_SECRET": c.OAuth2.ClientSecret,
+			"OAUTH2_AUTH_URL":      c.OAuth2.AuthURL,
+			"OAUTH2_TOKEN_URL":     c.OAuth2.TokenURL,
+			"OAUTH2_USERINFO_URL":  c.OAuth2.UserInfoURL,
+		} {
+			if v == "" {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) > 0 {
+			log.Fatalf("OAuth2 已启用但缺少配置: %s", strings.Join(missing, ", "))
+		}
+		if c.OAuth2.JITEnabled {
+			log.Println("提示: OAuth2 JIT 自动开通已开启" + func() string {
+				if len(c.OAuth2.AllowedEmailDomains) > 0 {
+					return "（邮箱域名白名单: " + strings.Join(c.OAuth2.AllowedEmailDomains, ",") + "）"
+				}
+				return "（未配置邮箱域名白名单，任何 IdP 用户均可开通账号）"
+			}())
+		}
+	}
+	if c.JWT.TTL <= 0 {
+		c.JWT.TTL = 24 * time.Hour
+	}
+}
+
+func DSN(c *Config) string {
+	return fmt.Sprintf(
+		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s TimeZone=UTC",
+		c.Database.Host, c.Database.Port, c.Database.User, c.Database.Password, c.Database.Name, c.Database.SSLMode,
+	)
+}
+
+func getEnvString(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+// getEnvBool 解析布尔环境变量：debug 模式解析失败告警后回退默认值；
+// release 模式直接拒绝启动——静默回退会吞掉拼写错误（如 true 写成 ture），
+// 生产环境带着错误预期上线比启动失败更危险
+func getEnvBool(key string, def bool, release bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		if release {
+			log.Fatalf("环境变量 %s=%q 不是合法布尔值（1/t/T/true/0/f/F/false），release 模式拒绝启动", key, v)
+		}
+		log.Printf("警告: 环境变量 %s=%q 不是合法布尔值（1/t/T/true/0/f/F/false），已使用默认值 %v", key, v, def)
+		return def
+	}
+	return b
+}
+
+// getEnvDuration 解析时长环境变量（支持 "24h"/"30m"/"48" 小时数字）：fail-fast 策略同 getEnvBool
+func getEnvDuration(key string, def time.Duration, release bool) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	if d, err := time.ParseDuration(v); err == nil {
+		return d
+	}
+	if h, err := strconv.Atoi(v); err == nil {
+		return time.Duration(h) * time.Hour
+	}
+	if release {
+		log.Fatalf("环境变量 %s=%q 不是合法时长（如 24h / 30m / 48），release 模式拒绝启动", key, v)
+	}
+	log.Printf("警告: 环境变量 %s=%q 不是合法时长（如 24h / 30m / 48），已使用默认值 %s", key, v, def)
+	return def
+}
+
+func splitCSV(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return []string{}
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

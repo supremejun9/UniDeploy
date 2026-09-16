@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unideploy-backend
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+spec:
+  # 控制面当前版本为单实例架构：WS 一次性连接票据存于进程内存（WSTicketStore），
+  # 多副本下票据签发与 WS 握手可能落在不同 Pod，导致握手概率性失败。
+  # 票据存储改为共享存储（如 Redis）前必须保持 replicas=1
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-backend
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      containers:
+        - name: backend
+          image: unideploy/backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APP_MODE
+              value: release
+            - name: SERVER_PORT
+              value: "8080"
+            - name: DB_HOST
+              value: unideploy-postgres
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: unideploy
+            - name: DB_NAME
+              value: unideploy
+            - name: DB_SSLMODE
+              value: disable
+            - name: DB_AUTO_MIGRATE
+              value: "false"
+            - name: INIT_ADMIN_USERNAME
+              value: admin
+          envFrom:
+            - secretRef:
+                name: unideploy-secrets
+          livenessProbe:
+            # 存活探针：/healthz 仅证明进程存活，不查依赖（DB 抖动不应触发容器重启）
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            # 就绪探针：/readyz 检查数据库连通性，DB 不可用时返回 503 摘除流量
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # 优雅关停：SIGTERM 后 HTTP 排空（10s）+ 后台任务排空（5s）需要约 15s，
+          # 高于默认 30s 留出余量
+          terminationGracePeriodSeconds: 40
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unideploy-backend
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+spec:
+  selector:
+    app.kubernetes.io/name: unideploy-backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

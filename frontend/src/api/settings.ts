@@ -1,0 +1,198 @@
+import { client } from './client'
+import type { ApiEnvelope } from '../types/api'
+import type {
+  NotificationSettings,
+  LDAPConfig,
+  LDAPUser,
+  LDAPSyncResult,
+  SWRConfig,
+  JenkinsConfig,
+  RegistryCredential,
+} from '../types/setting'
+import type { Role } from '../types/role'
+
+// ---- 通知配置 ----
+
+export async function getNotificationSettings(): Promise<NotificationSettings> {
+  const res = await client.get<
+    ApiEnvelope<NotificationSettings>,
+    ApiEnvelope<NotificationSettings>
+  >('/v1/settings/notifications')
+  return res.data
+}
+
+export async function updateNotificationSettings(
+  payload: NotificationSettings,
+): Promise<NotificationSettings> {
+  const res = await client.put<
+    ApiEnvelope<NotificationSettings>,
+    ApiEnvelope<NotificationSettings>
+  >('/v1/settings/notifications', payload)
+  return res.data
+}
+
+// ---- LDAP 配置 ----
+
+export async function getLDAPConfig(): Promise<LDAPConfig> {
+  const res = await client.get<ApiEnvelope<LDAPConfig>, ApiEnvelope<LDAPConfig>>(
+    '/v1/settings/ldap',
+  )
+  return res.data
+}
+
+export async function updateLDAPConfig(payload: LDAPConfig): Promise<LDAPConfig> {
+  const res = await client.put<ApiEnvelope<LDAPConfig>, ApiEnvelope<LDAPConfig>>(
+    '/v1/settings/ldap',
+    payload,
+  )
+  return res.data
+}
+
+export async function testLDAPConnection(): Promise<{ ok: boolean; message: string }> {
+  const res = await client.post<
+    ApiEnvelope<{ ok: boolean; message: string }>,
+    ApiEnvelope<{ ok: boolean; message: string }>
+  >('/v1/settings/ldap/test')
+  return res.data
+}
+
+export async function syncLDAPUsers(): Promise<LDAPSyncResult> {
+  const res = await client.post<ApiEnvelope<LDAPSyncResult>, ApiEnvelope<LDAPSyncResult>>(
+    '/v1/settings/ldap/sync',
+  )
+  return res.data
+}
+
+export async function listLDAPUsers(): Promise<LDAPUser[]> {
+  const res = await client.get<ApiEnvelope<LDAPUser[]>, ApiEnvelope<LDAPUser[]>>(
+    '/v1/settings/ldap/users',
+  )
+  return res.data
+}
+
+// ---- 华为云 SWR 配置 ----
+
+export async function getSWRConfig(): Promise<SWRConfig> {
+  const res = await client.get<ApiEnvelope<SWRConfig>, ApiEnvelope<SWRConfig>>(
+    '/v1/settings/registry-swr',
+  )
+  return res.data
+}
+
+export async function updateSWRConfig(payload: SWRConfig): Promise<SWRConfig> {
+  const res = await client.put<ApiEnvelope<SWRConfig>, ApiEnvelope<SWRConfig>>(
+    '/v1/settings/registry-swr',
+    payload,
+  )
+  return res.data
+}
+
+// ---- Jenkins 全局配置 ----
+
+export async function getJenkinsConfig(): Promise<JenkinsConfig> {
+  const res = await client.get<ApiEnvelope<JenkinsConfig>, ApiEnvelope<JenkinsConfig>>(
+    '/v1/settings/jenkins',
+  )
+  return res.data
+}
+
+export async function updateJenkinsConfig(payload: JenkinsConfig): Promise<JenkinsConfig> {
+  const res = await client.put<ApiEnvelope<JenkinsConfig>, ApiEnvelope<JenkinsConfig>>(
+    '/v1/settings/jenkins',
+    payload,
+  )
+  return res.data
+}
+
+export async function testJenkinsConnection(
+  payload: Partial<JenkinsConfig> = {},
+): Promise<{ ok: boolean; message: string }> {
+  const res = await client.post<
+    ApiEnvelope<{ ok: boolean; message: string }>,
+    ApiEnvelope<{ ok: boolean; message: string }>
+  >('/v1/settings/jenkins/test', payload)
+  return res.data
+}
+
+// ---- 镜像仓库凭证 ----
+
+export async function listCredentials(): Promise<RegistryCredential[]> {
+  const res = await client.get<
+    ApiEnvelope<RegistryCredential[]>,
+    ApiEnvelope<RegistryCredential[]>
+  >('/v1/credentials')
+  return res.data
+}
+
+export interface CredentialPayload {
+  name: string
+  type: string
+  username: string
+  /** 编辑时留空表示沿用已保存密钥 */
+  secret?: string
+  registry_url?: string
+  region?: string
+  project_id?: string
+}
+
+export async function createCredential(payload: CredentialPayload): Promise<RegistryCredential> {
+  const res = await client.post<
+    ApiEnvelope<RegistryCredential>,
+    ApiEnvelope<RegistryCredential>
+  >('/v1/credentials', payload)
+  return res.data
+}
+
+export async function updateCredential(
+  id: string,
+  payload: Partial<CredentialPayload>,
+): Promise<RegistryCredential> {
+  const res = await client.put<
+    ApiEnvelope<RegistryCredential>,
+    ApiEnvelope<RegistryCredential>
+  >(`/v1/credentials/${id}`, payload)
+  return res.data
+}
+
+export async function deleteCredential(id: string): Promise<void> {
+  await client.delete(`/v1/credentials/${id}`)
+}
+
+export async function testCredential(id: string): Promise<{ ok: boolean; message: string }> {
+  const res = await client.post<
+    ApiEnvelope<{ ok: boolean; message: string }>,
+    ApiEnvelope<{ ok: boolean; message: string }>
+  >(`/v1/credentials/${id}/test`)
+  return res.data
+}
+
+// ---- 角色管理 ----
+
+export async function listRoles(): Promise<Role[]> {
+  const res = await client.get<ApiEnvelope<Role[]>, ApiEnvelope<Role[]>>('/v1/roles')
+  return res.data
+}
+
+export async function createRole(payload: {
+  name: string
+  description: string
+  permissions: string[]
+}): Promise<Role> {
+  const res = await client.post<ApiEnvelope<Role>, ApiEnvelope<Role>>('/v1/roles', payload)
+  return res.data
+}
+
+export async function updateRole(
+  id: string,
+  payload: { name: string; description: string; permissions: string[] },
+): Promise<Role> {
+  const res = await client.put<ApiEnvelope<Role>, ApiEnvelope<Role>>(
+    `/v1/roles/${id}`,
+    payload,
+  )
+  return res.data
+}
+
+export async function deleteRole(id: string): Promise<void> {
+  await client.delete(`/v1/roles/${id}`)
+}

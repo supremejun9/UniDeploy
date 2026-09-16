@@ -1,0 +1,61 @@
+# UniDeploy 生产部署（Docker Compose）
+# 使用方式：cd deploy && cp .env.example .env（编辑后） && docker compose up -d
+# 前置要求：Docker Engine 24+ 与 Compose v2 插件（安装见 docs/DEPLOYMENT.md）
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: unideploy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: unideploy
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      POSTGRES_DB: unideploy
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U unideploy -d unideploy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # 如需宿主机直连数据库可放开：
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+
+  unideploy-backend:
+    build:
+      context: ../backend
+    image: unideploy/backend:latest
+    container_name: unideploy-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env # JWT_SECRET / SECRET_ENCRYPT_KEY / INIT_ADMIN_* / 通知与集成配置等
+    environment:
+      APP_MODE: release
+      SERVER_PORT: "8080"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: unideploy
+      DB_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      DB_NAME: unideploy
+      DB_SSLMODE: disable
+      DB_AUTO_MIGRATE: "true" # 首次启动建表；升级可保持 true（GORM AutoMigrate 幂等）
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+    ports:
+      - "8080:8080"
+
+  unideploy-frontend:
+    build:
+      context: ../frontend
+    image: unideploy/frontend:latest
+    container_name: unideploy-frontend
+    restart: unless-stopped
+    depends_on:
+      - unideploy-backend
+    ports:
+      - "80:80"
+
+volumes:
+  postgres_data:

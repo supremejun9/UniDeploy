@@ -1,0 +1,191 @@
+package middleware
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
+)
+
+// auditRoute 审计动作映射：写操作路由模板 → (动作, 资源类型)。
+// 未命中的路由不审计（只读接口不产生审计事件）
+var auditRoutes = map[string]struct {
+	Action       string
+	ResourceType string
+}{
+	"POST /api/v1/deployments":                      {"deployment.create", "deployment"},
+	"POST /api/v1/deployments/:id/sync":             {"deployment.sync", "deployment"},
+	"POST /api/v1/deployments/:id/rollback":         {"deployment.rollback", "deployment"},
+	"POST /api/v1/deployments/:id/approval/approve": {"approval.approve", "approval"},
+	"POST /api/v1/deployments/:id/approval/reject":  {"approval.reject", "approval"},
+	"POST /api/v1/environments":                     {"environment.create", "environment"},
+	"PUT /api/v1/environments/:id":                  {"environment.update", "environment"},
+	"DELETE /api/v1/environments/:id":               {"environment.delete", "environment"},
+	"POST /api/v1/environments/:id/test-connection": {"environment.test", "environment"},
+	"POST /api/v1/applications":                     {"application.create", "application"},
+	"PUT /api/v1/applications/:id":                  {"application.update", "application"},
+	"DELETE /api/v1/applications/:id":               {"application.delete", "application"},
+	"POST /api/v1/users":                            {"user.invite", "user"},
+	"PUT /api/v1/users/:id/role":                    {"user.update_role", "user"},
+	"PUT /api/v1/users/:id/roles":                   {"user.update_roles", "user"},
+	"DELETE /api/v1/users/:id":                      {"user.delete", "user"},
+	"POST /api/v1/roles":                            {"role.create", "role"},
+	"PUT /api/v1/roles/:id":                         {"role.update", "role"},
+	"DELETE /api/v1/roles/:id":                      {"role.delete", "role"},
+	"PUT /api/v1/settings/notifications":            {"setting.update_notifications", "setting"},
+	"PUT /api/v1/settings/ldap":                     {"setting.update_ldap", "setting"},
+	"PUT /api/v1/settings/registry-swr":             {"setting.update_swr", "setting"},
+	"PUT /api/v1/settings/jenkins":                  {"setting.update_jenkins", "setting"},
+	"POST /api/v1/settings/ldap/sync":               {"setting.ldap_sync", "setting"},
+	"POST /api/v1/applications/:id/pipeline":        {"pipeline.configure", "pipeline"},
+	"POST /api/v1/pipelines/:id/build":              {"pipeline.build", "pipeline"},
+	"POST /api/v1/credentials":                      {"credential.create", "credential"},
+	"PUT /api/v1/credentials/:id":                   {"credential.update", "credential"},
+	"DELETE /api/v1/credentials/:id":                {"credential.delete", "credential"},
+}
+
+// redactedValue 敏感字段打码后的占位值
+const redactedValue = "[REDACTED]"
+
+// sensitiveKeyFragments 命中即打码的 JSON 键片段（不区分大小写）；
+// sensitiveExactKeys 仅在键名完整等于时打码（避免 sk 等短片段误伤 task 之类的普通键）
+var (
+	sensitiveKeyFragments = []string{"password", "token", "secret", "kubeconfig", "private", "apikey", "api_key", "webhook_url", "access_key", "credential"}
+	sensitiveExactKeys    = map[string]struct{}{"sk": {}, "ak": {}}
+)
+
+func isSensitiveKey(key string) bool {
+	lower := strings.ToLower(key)
+	if _, ok := sensitiveExactKeys[lower]; ok {
+		return true
+	}
+	for _, frag := range sensitiveKeyFragments {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeForAudit 递归打码请求体中的敏感字段；仅保留 JSON 可序列化结构，
+// 序列化失败时返回 nil（宁可丢失摘要也不阻塞主请求）
+func sanitizeForAudit(raw []byte) model.JSONValue {
+	var parsed any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	sanitized := sanitizeValue(parsed)
+	if m, ok := sanitized.(map[string]any); ok {
+		return model.JSONValue(m)
+	}
+	return nil
+}
+
+func sanitizeValue(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, val := range typed {
+			if isSensitiveKey(k) {
+				if !isBlankValue(val) {
+					out[k] = redactedValue
+				}
+				continue
+			}
+			out[k] = sanitizeValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = sanitizeValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func isBlankValue(v any) bool {
+	switch typed := v.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(typed) == ""
+	default:
+		return false
+	}
+}
+
+// Audit 审计中间件：命中 auditRoutes 的写操作在请求完成后异步写入审计日志。
+// 记录内容：操作人（未认证为 anonymous）、动作、资源 ID、打码后的请求体摘要、
+// 来源 IP、Request ID 与响应状态码（失败操作同样留痕）。
+// 审计写入失败只记应用日志，不影响业务请求结果
+func Audit(rec interface {
+	Create(ctx context.Context, entry *model.AuditLog) error
+}) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rule, ok := auditRoutes[c.Request.Method+" "+c.FullPath()]
+		if !ok {
+			c.Next()
+			return
+		}
+
+		// 请求体已被 handler 消费前缓存一份用于审计摘要
+		var body []byte
+		if c.Request.Body != nil {
+			body, _ = io.ReadAll(io.LimitReader(c.Request.Body, 64<<10))
+			_ = c.Request.Body.Close()
+			c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+		}
+
+		c.Next()
+
+		entry := &model.AuditLog{
+			Action:       rule.Action,
+			ResourceType: rule.ResourceType,
+			ResourceID:   c.Param("id"),
+			IP:           c.ClientIP(),
+			RequestID:    c.GetString("request_id"),
+		}
+		status := c.Writer.Status()
+		entry.StatusCode = &status
+
+		user := GetUser(c)
+		if user.ID != "" {
+			id := user.ID
+			entry.ActorID = &id
+			entry.ActorUsername = user.Username
+			entry.ActorRole = user.Role
+		} else {
+			entry.ActorUsername = "anonymous"
+		}
+		if len(body) > 0 {
+			entry.Detail = sanitizeForAudit(body)
+		}
+
+		go func(entry *model.AuditLog) {
+			defer func() {
+				if r := recover(); r != nil {
+					logger.L.Error("审计日志写入 panic", zap.Any("panic", r))
+				}
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := rec.Create(ctx, entry); err != nil {
+				logger.L.Error("审计日志写入失败",
+					zap.String("action", entry.Action),
+					zap.String("actor", entry.ActorUsername),
+					zap.Error(err),
+				)
+			}
+		}(entry)
+	}
+}

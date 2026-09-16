@@ -1,0 +1,47 @@
+export interface DashboardOverview {
+  total_applications: number
+  total_deployments_today: number
+  deployments_yesterday: number
+  deployment_success_rate: number
+  total_builds_today: number
+  builds_yesterday: number
+  build_success_rate: number
+  avg_deployment_duration: number | null
+  avg_build_duration: number | null
+}
+
+export type ActivityType = 'deployment' | 'build'
+
+export interface DashboardActivity {
+  id: string
+  type: ActivityType
+  application_name: string
+  environment: string | null
+  image_tag: string | null
+  status: string
+  operator: string
+  duration_seconds: number | null
+  build_number: number | null
+  created_at: string
+  detail_url: string
+}
+
+export interface EnvironmentHealth {
+  environment: string
+  is_active: boolean
+  cluster_status: 'healthy' | 'unhealthy' | 'unknown'
+  total_pods: number
+  deployments_last_24h: number
+  deployment_success_rate: number
+  degraded_apps: number
+}
+
+export interface TrendPoint {
+  date: string
+  count: number
+}
+
+export interface DashboardTrends {
+  deployments: TrendPoint[]
+  builds: TrendPoint[]
+}

@@ -1,0 +1,230 @@
+package handler
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/middleware"
+	_ "github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+type ArtifactHandler struct {
+	svc *service.ArtifactService
+}
+
+func NewArtifactHandler(svc *service.ArtifactService) *ArtifactHandler {
+	return &ArtifactHandler{svc: svc}
+}
+
+// ListRepositories
+//
+//	@Summary		制品仓库列表
+//	@Tags			制品库
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=[]model.ArtifactRepository}	"成功"
+//	@Failure		403	{object}	response.ErrorEnvelope	"缺少权限"
+//	@Router			/api/v1/artifact-repositories [get]
+func (h *ArtifactHandler) ListRepositories(c *gin.Context) {
+	repos, err := h.svc.ListRepositories(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, repos)
+}
+
+type CreateArtifactRepoRequest struct {
+	Name        string `json:"name" binding:"required" example:"release-packages"`
+	Description string `json:"description" example:"发布制品仓库"`
+	StoragePath string `json:"storage_path" example:"release-packages"`
+}
+
+// CreateRepository
+//
+//	@Summary		创建制品仓库
+//	@Description	创建制品仓库（本地文件系统存储；OSS 为预留扩展）
+//	@Tags			制品库
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		CreateArtifactRepoRequest							true	"仓库信息"
+//	@Success		201		{object}	response.Envelope{data=model.ArtifactRepository}	"创建成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		409		{object}	response.ErrorEnvelope	"仓库名称已存在"
+//	@Router			/api/v1/artifact-repositories [post]
+func (h *ArtifactHandler) CreateRepository(c *gin.Context) {
+	var req CreateArtifactRepoRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	user := middleware.GetUser(c)
+	repo, err := h.svc.CreateRepository(c.Request.Context(), service.CreateArtifactRepoInput{
+		Name:        req.Name,
+		Description: req.Description,
+		StoragePath: req.StoragePath,
+	}, user.Username)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.Created(c, repo)
+}
+
+// DeleteRepository
+//
+//	@Summary		删除制品仓库
+//	@Description	删除仓库及其全部制品（含物理文件），不可恢复
+//	@Tags			制品库
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string				true	"仓库 ID（UUID）"
+//	@Success		200	{object}	response.Envelope	"成功"
+//	@Failure		404	{object}	response.ErrorEnvelope	"仓库不存在"
+//	@Router			/api/v1/artifact-repositories/{id} [delete]
+func (h *ArtifactHandler) DeleteRepository(c *gin.Context) {
+	if err := h.svc.DeleteRepository(c.Request.Context(), c.Param("id")); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nil)
+}
+
+// ListArtifacts
+//
+//	@Summary		制品列表
+//	@Description	分页返回仓库内制品，支持按文件名/版本模糊搜索
+//	@Tags			制品库
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string								true	"仓库 ID（UUID）"
+//	@Param			search	query		string								false	"文件名/版本模糊搜索"
+//	@Param			page	query		int									false	"页码"	default(1)
+//	@Param			page_size	query	int								false	"每页数量"	default(20)
+//	@Success		200		{object}	response.Envelope{data=[]model.Artifact}	"成功"
+//	@Failure		404		{object}	response.ErrorEnvelope	"仓库不存在"
+//	@Router			/api/v1/artifact-repositories/{id}/artifacts [get]
+func (h *ArtifactHandler) ListArtifacts(c *gin.Context) {
+	artifacts, _, err := h.svc.ListArtifacts(c.Request.Context(), c.Param("id"), c.Query("search"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, artifacts)
+}
+
+// Upload
+//
+//	@Summary		上传制品
+//	@Description	multipart 上传制品文件（fields: file 必填；version；application_id 可选关联应用）
+//	@Tags			制品库
+//	@Accept			multipart/form-data
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id				path		string											true	"仓库 ID（UUID）"
+//	@Param			file			formData	file											true	"制品文件"
+//	@Param			version			formData	string											false	"版本号"
+//	@Param			application_id	formData	string											false	"关联应用 ID（UUID）"
+//	@Success		201				{object}	response.Envelope{data=model.Artifact}			"上传成功"
+//	@Failure		400				{object}	response.ErrorEnvelope	"缺少文件或参数不合法"
+//	@Failure		404				{object}	response.ErrorEnvelope	"仓库不存在"
+//	@Router			/api/v1/artifact-repositories/{id}/artifacts [post]
+func (h *ArtifactHandler) Upload(c *gin.Context) {
+	// 双层大小限制：请求体硬截断 + 文件大小前置校验（防打满磁盘）
+	limit := service.MaxUploadBytes()
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit+(1<<20)) // 预留 multipart 编码开销
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		if strings.Contains(err.Error(), "request body too large") {
+			response.Fail(c, errx.New(41301, fmt.Sprintf("上传超过大小上限（%d MB）", limit>>20), http.StatusRequestEntityTooLarge))
+			return
+		}
+		response.Fail(c, errx.Validation("缺少制品文件（field: file）"))
+		return
+	}
+	if fileHeader.Size > limit {
+		response.Fail(c, errx.New(41301, fmt.Sprintf("制品超过大小上限（%d MB）", limit>>20), http.StatusRequestEntityTooLarge))
+		return
+	}
+	f, err := fileHeader.Open()
+	if err != nil {
+		response.Fail(c, errx.Validation("读取上传文件失败"))
+		return
+	}
+	defer f.Close()
+	user := middleware.GetUser(c)
+	artifact, err := h.svc.Upload(c.Request.Context(), c.Param("id"), service.UploadArtifactInput{
+		FileName:      fileHeader.Filename,
+		Version:       c.PostForm("version"),
+		ContentType:   fileHeader.Header.Get("Content-Type"),
+		ApplicationID: c.PostForm("application_id"),
+		Reader:        f,
+		Overwrite:     c.PostForm("overwrite") == "true",
+	}, user.Username)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.Created(c, artifact)
+}
+
+// Download
+//
+//	@Summary		下载制品
+//	@Description	流式下载制品文件（带 Content-Disposition 与 SHA256 头）
+//	@Tags			制品库
+//	@Produce		application/octet-stream
+//	@Security		BearerAuth
+//	@Param			id	path	string	true	"制品 ID（UUID）"
+//	@Success		200	{file}	file	"制品内容"
+//	@Failure		404	{object}	response.ErrorEnvelope	"制品不存在"
+//	@Router			/api/v1/artifacts/{id}/download [get]
+func (h *ArtifactHandler) Download(c *gin.Context) {
+	artifact, reader, err := h.svc.Download(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	defer reader.Close()
+	if artifact.ContentType == "" {
+		artifact.ContentType = "application/octet-stream"
+	}
+	contentLength := artifact.Size
+	if contentLength <= 0 {
+		contentLength = -1 // 未知大小
+	}
+	c.DataFromReader(http.StatusOK, contentLength, artifact.ContentType, reader, map[string]string{
+		"Content-Disposition": fmt.Sprintf(`attachment; filename="%s"`, sanitizeFilename(artifact.FileName)),
+		"X-Artifact-Sha256":   artifact.SHA256,
+		"X-Artifact-Version":  artifact.Version,
+	})
+}
+
+func sanitizeFilename(name string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(name, "\"", ""), "\r", "")
+}
+
+// Delete
+//
+//	@Summary		删除制品
+//	@Description	删除制品记录与物理文件，不可恢复
+//	@Tags			制品库
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string				true	"制品 ID（UUID）"
+//	@Success		200	{object}	response.Envelope	"成功"
+//	@Failure		404	{object}	response.ErrorEnvelope	"制品不存在"
+//	@Router			/api/v1/artifacts/{id} [delete]
+func (h *ArtifactHandler) Delete(c *gin.Context) {
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nil)
+}

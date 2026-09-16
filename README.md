@@ -1,0 +1,470 @@
+# UniDeploy — 统一云原生交付平台
+
+UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发人员通过 Web UI 完成「选择应用 → 选择版本 → 点击部署」，无需理解 Jenkinsfile 与 ArgoCD Application YAML。
+
+## 功能进度
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| Phase 1 (MVP) | 认证（JWT + OAuth2）、应用管理 CRUD、基础部署、部署历史 | ✅ 完成 |
+| Phase 2 | 多环境、ArgoCD 集成、部署/同步/状态轮询、资源树 | ✅ 完成 |
+| Phase 2.5 | 回滚 API + 部署历史页、Harbor/DockerHub 镜像 Tag 拉取、ArgoCD Webhook 秒级状态回传 | ✅ 完成 |
+| Phase 3.1 | Jenkins 流水线集成：构建触发/状态/日志聚合、Git push 自动构建、流水线控制台 | ✅ 完成 |
+| Phase 3.2 | 全局仪表盘：概览统计、7 天趋势、环境健康、活动时间线，默认首页 | ✅ 完成 |
+| Phase 3.5 | 极简审批流（48h 超时自动拒绝）+ 钉钉/飞书通知 + 待审批页 | ✅ 完成 |
+| Phase 3.6（二期增强） | LDAP 登录与用户自动开通、自定义角色/权限矩阵、企业微信通知、制品库（上传/下载/删除）、华为云 SWR 镜像仓库 | ✅ 完成 |
+| Phase 3.3 | 审计日志 | 待开始 |
+| Phase 4 | 灰度/金丝雀发布、更完整的审批（多级审批/审批人组） | 待开始 |
+
+## 仪表盘（Phase 3.2）
+
+登录后默认进入仪表盘（`/dashboard`），适配大屏投屏：
+
+- **总览卡片行**：应用总数、今日部署/构建（带较昨日增减趋势）、部署/构建成功率（成功数 / 终态数）、近 30 天平均部署耗时
+- **近 7 天趋势**（ECharts 折线）：部署与构建数量按天分组，无数据日期补 0
+- **环境健康卡片**：集群状态复用「测试连通」结果（healthy / unhealthy / unknown，持久化于环境记录），Pod 总数与 ArgoCD Degraded 应用数来自实时查询（60s 缓存，避免自动刷新打爆集群），24h 部署数与成功率来自本地记录
+- **最近活动时间线**：部署 + 构建 UNION 合并、按时间倒序 20 条，点击跳转对应历史页
+- **自动刷新**：默认开启 10s；外部集群调用带 3s 超时与 60s 进程级缓存
+
+聚合实现：全部统计使用 `COUNT + GROUP BY` 单查询完成，活动使用 `UNION ALL` 数据库侧排序取 20 条，无 N+1。
+
+![仪表盘截图占位](docs/images/dashboard.png)
+
+## 技术栈
+
+- **后端**：Go 1.22+ / Gin / GORM / PostgreSQL 15+ / golang-jwt v5 / zap / bcrypt / AES-GCM
+- **前端**：React 18 / TypeScript / Vite / Ant Design 5 / Zustand / TanStack Query / Axios
+- **基础设施**：Docker、Kubernetes（后续交付）
+
+## 目录结构
+
+```
+UniDeploy/
+├── backend/                      # Go 后端
+│   ├── cmd/server/               # 入口 main.go（Swagger 全局信息）
+│   ├── internal/
+│   │   ├── argocd/               # ArgoCD API 客户端 + Application YAML 模板
+│   │   ├── k8s/                  # K8s 连通性检查（client-go）
+│   │   ├── config/               # 环境变量配置加载
+│   │   ├── docs/               # swag 生成的 OpenAPI 文档（提交入库）
+│   │   ├── handler/              # HTTP 处理器（含 Swagger 注解）
+│   │   ├── middleware/           # JWT 认证 / RBAC / CORS / 请求日志
+│   │   ├── model/                # GORM 模型（User/Application/Environment/DeploymentRecord）
+│   │   ├── repository/           # 数据访问层
+│   │   ├── router/               # 路由注册（含 /swagger 入口）
+│   │   └── service/              # 业务逻辑（认证/应用/环境/部署）
+│   ├── pkg/
+│   │   ├── crypto/               # 敏感字段 AES-GCM 加密（kubeconfig/ArgoCD Token）
+│   │   ├── database/             # PostgreSQL 连接与迁移
+│   │   ├── errx/                 # 统一业务错误（错误码）
+│   │   ├── jwtx/                 # JWT 签发与校验
+│   │   ├── logger/               # zap 结构化日志
+│   │   └── response/             # 统一 JSON 响应封装
+│   ├── migrations/0001_init.sql  # 生产环境建表脚本
+│   ├── tests/integration/        # 集成测试（真实 PostgreSQL test_db + 模拟 K8s/ArgoCD）
+│   └── .env.example
+├── frontend/                     # React 前端
+│   └── src/
+│       ├── api/                  # axios 封装与接口定义
+│       ├── components/           # 路由守卫 / 角色守卫
+│       ├── layouts/              # 主布局（侧边栏 + 头部）
+│       ├── pages/                # 登录 / 仪表盘 / 应用列表 / 部署控制台 / 环境管理 / SSO 回调
+│       ├── router/               # 路由表
+│       ├── stores/               # Zustand 认证状态
+│       └── types/                # TypeScript 类型
+└── deploy/
+    ├── k8s/                      # Kustomize base（5 个清单 + kustomization.yaml）
+    └── overlays/                 # dev / prod 环境差异化配置
+```
+
+## 本地开发
+
+### 前置要求
+
+- Go 1.22+
+- Node.js 18+
+- PostgreSQL 15+（本地实例或容器：`docker run -d --name unideploy-pg -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unideploy -e POSTGRES_DB=unideploy -p 5432:5432 postgres:15`）
+
+### 后端
+
+```bash
+cd backend
+cp .env.example .env          # 按需修改数据库与 JWT 配置
+go run ./cmd/server           # 默认 :8080，首次启动自动建表并创建管理员 admin/admin123
+```
+
+验证：`curl http://localhost:8080/healthz`
+
+### 前端
+
+```bash
+cd frontend
+npm install
+npm run dev                   # http://localhost:5173，/api 经 Vite 代理转发到 8080
+```
+
+使用 `admin / admin123` 登录（仅开发环境默认值，通过 `INIT_ADMIN_*` 修改）。
+
+### 代码质量
+
+```bash
+cd backend  && go vet ./... && gofmt -l . && go test -race ./...
+cd frontend && npm run lint && npm test && npm run build
+```
+
+CI（GitHub Actions，`.github/workflows/ci.yml`）对前后端分别执行上述门禁，
+其中集成测试含「迁移脚本 vs AutoMigrate」schema 漂移比对。
+
+### 测试
+
+- 单元测试：`backend/pkg/jwtx`、`backend/pkg/crypto`、`backend/internal/argocd`（httptest 模拟 ArgoCD Server）
+- 集成测试：`backend/tests/integration`，走完整 HTTP 栈（路由 → 中间件 → service → repository）
+  - `application_test.go`：创建 → 列表 → 更新 → 权限 → 软删除 → 同名复用 → 审计留存
+  - `environment_test.go`：CRUD、RBAC、AES-GCM 加密落库断言、连通性测试（httptest TLS 模拟 K8s API + 模拟 ArgoCD）
+  - `deployment_test.go`：发起部署 → ArgoCD Application 创建 → 状态/资源树 → 异步轮询至 success → 终态禁 sync；prod 环境角色限制
+
+```bash
+# 准备测试数据库（库名 test_db）
+docker run -d -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unideploy -e POSTGRES_DB=test_db -p 5432:5432 postgres:15
+cd backend && go test ./tests/integration -v -timeout 300s
+# 连不上数据库默认测试失败（防“假绿”）；本地无库想跳过：UNIDEPLOY_SKIP_INTEGRATION=1
+# 可用 TEST_DB_URL 指定自定义 DSN
+```
+
+## API 文档（Swagger）
+
+后端启动后访问 [http://localhost:8080/swagger/index.html](http://localhost:8080/swagger/index.html)。
+
+- 文档由 [swaggo/swag](https://github.com/swaggo/swag) 从 handler 注解生成，产物在 `backend/internal/docs/` 并随代码提交
+- 修改接口后重新生成：`cd backend && swag init -g cmd/server/main.go -o internal/docs --parseDependency --parseInternal`
+- 开关：`SWAGGER_ENABLED`（默认 debug/test 模式开启，release 模式关闭）
+
+## 已实现 API
+
+| Method | Path | 说明 | 权限 |
+| --- | --- | --- | --- |
+| GET | `/healthz` | 健康检查 | 公开 |
+| GET | `/api/v1/config` | 前端公共配置（是否启用 SSO） | 公开 |
+| POST | `/api/v1/login` | 用户名密码登录，返回 JWT | 公开 |
+| GET | `/api/v1/auth/oauth2/login` | 跳转 OAuth2/OIDC（如 Keycloak） | 公开 |
+| GET | `/api/v1/auth/oauth2/callback` | OAuth2 回调，携带 token 重定向前端 | 公开 |
+| GET | `/api/v1/profile` | 当前用户信息 | 登录 |
+| GET | `/api/v1/users` | 用户列表 | admin |
+| GET | `/api/v1/applications` | 应用列表（`q`/`page`/`page_size`） | 登录 |
+| POST | `/api/v1/applications` | 创建应用 | 登录 |
+| GET | `/api/v1/applications/:id` | 应用详情 | 登录 |
+| PUT | `/api/v1/applications/:id` | 更新应用 | 登录 |
+| DELETE | `/api/v1/applications/:id` | 软删除应用 | admin/ops |
+| GET | `/api/v1/applications/:id/images` | 镜像 Tag 列表（Harbor v2 / Docker Hub 实时拉取，按推送时间倒序，`limit` 默认 50） | 登录 |
+| GET | `/api/v1/environments` | 环境列表（支持 `is_active` 筛选，不回显密钥） | 登录 |
+| POST | `/api/v1/environments` | 创建环境（kubeconfig/Token AES-GCM 加密落库） | admin/ops |
+| PUT | `/api/v1/environments/:id` | 更新环境（新密钥重新加密） | admin/ops |
+| DELETE | `/api/v1/environments/:id` | 软删除环境 | admin/ops |
+| POST | `/api/v1/environments/:id/test-connection` | 测试 K8s（client-go Discovery）与 ArgoCD 连通性 | admin/ops |
+| POST | `/api/v1/deployments` | 发起部署（创建/更新 ArgoCD Application + 异步轮询） | 登录（prod 需 ops/admin） |
+| GET | `/api/v1/deployments` | 部署历史列表（`application_id`/`environment_id`/`status`/`start_time`/`end_time`/`page`/`page_size`，时间 RFC3339） | 登录 |
+| GET | `/api/v1/deployments/:id/status` | 部署状态 + ArgoCD 实时健康/同步 + 资源树 | 登录 |
+| GET | `/api/v1/deployments/:id/approval` | 审批详情（状态、审批人、剩余时间） | 登录 |
+| POST | `/api/v1/deployments/:id/approval/approve` | 审批通过（自动执行部署）；仅审批人列表内用户 | admin/ops 且为审批人 |
+| POST | `/api/v1/deployments/:id/approval/reject` | 审批拒绝（必填原因）；部署记录置为 rejected | admin/ops 且为审批人 |
+| POST | `/api/v1/deployments/:id/sync` | 触发 ArgoCD 同步 | 登录（prod 需 ops/admin） |
+| POST | `/api/v1/deployments/:id/rollback` | 回滚到该记录的镜像版本（需 `reason`，生成 `rollback_from` 新记录） | 登录（prod 需 ops/admin） |
+| POST | `/api/v1/webhooks/argocd` | ArgoCD Webhook（校验 `X-ArgoCD-Webhook-Token`，仅配置 `ARGOCD_WEBHOOK_TOKEN` 时启用） | Webhook Token |
+| POST | `/api/v1/applications/:id/pipeline` | 为应用配置 Jenkins 流水线（重复提交即更新） | admin/ops |
+| GET | `/api/v1/applications/:id/pipeline` | 获取应用流水线配置 | 登录 |
+| POST | `/api/v1/pipelines/:id/build` | 手动触发构建（`parameters` 可覆盖默认参数） | 登录 |
+| GET | `/api/v1/pipelines/:id/runs` | 构建历史（分页，支持 `status` 筛选） | 登录 |
+| GET | `/api/v1/pipeline-runs` | 聚合构建历史（可按 `pipeline_id`/`status` 筛选） | 登录 |
+| GET | `/api/v1/pipeline-runs/:id/status` | 构建状态（进行中时同步刷新 Jenkins 状态） | 登录 |
+| GET | `/api/v1/pipeline-runs/:id/logs` | 构建日志增量拉取（`?since=` 传上次返回的 `next` 偏移） | 登录 |
+| POST | `/api/v1/webhooks/jenkins` | Jenkins 构建回调（Notification 插件格式，仅配置 `JENKINS_URL` 时启用） | Jenkins |
+| POST | `/api/v1/webhooks/git` | GitHub/GitLab push 自动触发构建（HMAC/Token 校验，仅配置 `GIT_WEBHOOK_SECRET` 时启用） | Webhook 签名 |
+| GET | `/api/v1/dashboard/overview` | 全局概览：应用总数、今日部署/构建与成功率、较昨日趋势、近 30 天平均耗时 | 登录 |
+| GET | `/api/v1/dashboard/activity` | 最近活动（部署+构建 UNION，倒序 20 条，带前端跳转链接） | 登录 |
+| GET | `/api/v1/dashboard/environments` | 环境健康摘要（集群状态、Pod 数、24h 部署与成功率、Degraded 应用数） | 登录 |
+| GET | `/api/v1/dashboard/trends` | 近 7 天部署/构建趋势（按天分组，无数据补 0） | 登录 |
+| GET | `/api/v1/roles` | 角色列表（内置 + 自定义，含权限标识） | `settings:view` |
+| POST | `/api/v1/roles` | 新建自定义角色（权限矩阵勾选） | `settings:manage` |
+| PUT | `/api/v1/roles/:id` | 更新自定义角色（内置角色不可改） | `settings:manage` |
+| DELETE | `/api/v1/roles/:id` | 删除自定义角色（有用户分配时拒绝） | `settings:manage` |
+| PUT | `/api/v1/users/:id/roles` | 为用户分配多角色（同步首个角色到 `users.role`） | `users:manage` |
+| GET/PUT | `/api/v1/settings/ldap` | 读取/保存 LDAP 配置（`enabled=true` 保存前先做连接校验） | `settings:view` / `settings:manage` |
+| POST | `/api/v1/settings/ldap/test`（别名 `/api/v1/ldap/test`） | 测试 LDAP 连接 | `settings:manage` |
+| POST | `/api/v1/settings/ldap/sync`（别名 `/api/v1/ldap/sync`） | 同步 LDAP 用户（已存在跳过，缺失创建 developer 账号） | `settings:manage` |
+| GET | `/api/v1/settings/ldap/users`（别名 `/api/v1/ldap/users`） | LDAP 用户列表（带平台同步状态） | `settings:view` |
+| GET/PUT | `/api/v1/settings/registry-swr` | 读取/保存华为云 SWR 配置（区域/AK/SK/项目 ID，热更新） | `settings:view` / `settings:manage` |
+| GET | `/api/v1/artifact-repositories` | 制品仓库列表 | `artifacts:view` |
+| POST | `/api/v1/artifact-repositories` | 创建制品仓库（本地文件系统存储，预留 OSS） | `artifacts:upload` |
+| DELETE | `/api/v1/artifact-repositories/:id` | 删除仓库及全部制品（含物理文件） | `artifacts:delete` |
+| GET | `/api/v1/artifact-repositories/:id/artifacts` | 制品列表（`search` 模糊搜索文件名/版本） | `artifacts:view` |
+| POST | `/api/v1/artifact-repositories/:id/artifacts` | multipart 上传制品（`file` 必填；`version`/`application_id` 可选） | `artifacts:upload` |
+| GET | `/api/v1/artifacts/:id/download` | 流式下载制品（带 SHA256 响应头） | `artifacts:view` |
+| DELETE | `/api/v1/artifacts/:id` | 删除制品记录与物理文件 | `artifacts:delete` |
+
+统一响应格式：
+
+```json
+// 成功
+{ "code": 0, "message": "success", "data": {}, "timestamp": "2026-08-28T02:57:00Z" }
+// 失败
+{ "code": 40001, "message": "应用名称不能为空", "timestamp": "2026-08-28T02:57:00Z" }
+```
+
+错误码：`40001` 参数错误 / `40101` 未认证 / `40301` 无权限 / `40401` 不存在 / `40901` 冲突（应用名重复）/ `50001` 内部错误 / `50301` 依赖未配置。
+
+## 环境管理与 ArgoCD 集成（Phase 2）
+
+### 环境配置说明
+
+每个环境（dev/test/staging/prod）在平台内登记四类信息：
+
+1. **K8s 集群**：`k8s_cluster_url` + kubeconfig（base64 或直接粘贴 YAML）。kubeconfig 以 AES-256-GCM 加密落库（`SECRET_ENCRYPT_KEY`），任何接口都不回显
+2. **ArgoCD 实例**：`argocd_url` + API Token（同样加密存储）
+3. **镜像仓库**：`registry_url`（Phase 3 拉取镜像 Tag 使用）
+4. **启用状态**：停用的环境不可部署
+
+创建环境后点击「测试连通」：后端使用 client-go `DiscoveryClient` 调用 K8s `/version` 验证集群，调用 ArgoCD `/api/v1/version` 验证实例，返回各自的版本号或错误详情。
+
+> 生产环境请命名为 `prod`——平台对 `developer` 角色禁止部署到 prod（审批流在 Phase 4 提供）。
+
+### ArgoCD 集成原理
+
+```
+                 1. 创建/更新 Application（模板渲染 YAML）
+┌──────────────┐    2. 触发 Sync（可选手动）      ┌─────────────────┐
+│  UniDeploy   │ ─────────────────────────────▶ │  ArgoCD Server   │
+│    后端       │ ◀───────────────────────────── │  （按环境配置）    │
+└──────┬───────┘    3. 每 5s 轮询健康/同步状态     └────────┬────────┘
+       │                 4. 资源树概览（UI 展示）            │ GitOps 同步
+       │ 加密存储 kubeconfig / ArgoCD Token                ▼
+┌──────┴───────┐                                      K8s 集群
+│  PostgreSQL  │                              （dev/test/staging/prod）
+└──────────────┘
+```
+
+- **Application 命名规则**：`{app_name}-{env_name}`（如 `user-service-prod`），namespace 默认取应用名（`CreateNamespace=true`）
+- **清单模板**：`backend/internal/argocd/templates/application.yaml`（Go template，Helm 参数 `image.tag`），修改模板无需改代码
+- **客户端封装**：`backend/internal/argocd/client.go` —— CreateApplication / UpdateApplication / SyncApplication / GetApplicationStatus / GetApplicationHistory / RollbackApplication / GetResourceTree / GetVersion
+- **状态机**：`pending → running → success/failed/rollback`；Healthy+Synced 判定成功，Degraded 判定失败，10 分钟超时；终态记录写入 `finished_at` 与 `duration_seconds`
+- **状态回传双通道**：优先 ArgoCD Webhook（秒级），异步轮询（5s 间隔）作为降级兜底
+
+### 回滚（Phase 2.5）
+
+- 入口：部署历史页对 `success` 记录点「回滚到此版本」，或 `POST /api/v1/deployments/:id/rollback`（必填 `reason`）
+- 流程：从 ArgoCD `GetApplicationHistory` 返回的历史中按 Helm 参数 `image.tag` 匹配 `historyID` → 调用 `RollbackApplication` → 目标版本之后部署的成功记录标记为 `rollback` → 创建一条 `rollback_from` 指向该记录的新 `pending` 记录并异步跟踪
+- 约束：被回滚记录处于 `pending/running` 时拒绝（409）；prod 环境需 ops/admin
+- 前端：回滚成功后列表自动刷新，新记录绿色高亮 30 秒
+
+### 镜像仓库集成（Phase 2.5）
+
+- 应用模型新增 `registry_type`（`harbor` / `dockerhub`）与 `registry_url`（如 `https://harbor.example.com/team`）
+- `GET /api/v1/applications/:id/images` 按应用配置调用对应客户端拉取 Tag，按推送时间倒序，默认最多 50 个（`limit` 可调）
+  - **Harbor**：v2.0 Artifacts API（`/api/v2.0/projects/{project}/repositories/{repo}/artifacts?with_tag=true`），推送时间取 `push_time`
+  - **Docker Hub**：Registry HTTP API v2（token 认证 → tags/list → manifest → config blob 取 `created`），并发拉取详情
+- 错误映射：凭证错误 → 401，仓库不存在 → 404，未配置镜像仓库 → 400
+- 凭证通过环境变量注入：`REGISTRY_HARBOR_USERNAME` / `REGISTRY_HARBOR_PASSWORD` / `REGISTRY_DOCKERHUB_USERNAME` / `REGISTRY_DOCKERHUB_TOKEN`
+
+### 配置 ArgoCD Webhook（推荐，秒级状态回传）
+
+ArgoCD 状态更新默认由后端每 5 秒轮询获取；配置 Webhook 后，状态变化会实时推送（<2s），轮询保留为 60s 内兜底：
+
+1. 设置环境变量 `ARGOCD_WEBHOOK_TOKEN=<自定义随机串>` 并重启后端（未配置时 Webhook 路由不注册）
+2. 在 ArgoCD 侧配置将 Application 状态变化 POST 到 `https://<unideploy-host>/api/v1/webhooks/argocd`：
+   - 请求头：`X-ArgoCD-Webhook-Token: <ARGOCD_WEBHOOK_TOKEN 值>`
+   - Payload 支持两种形式（JSON）：
+     - 事件包装：`{"type": "ApplicationStatusChanged", "application": {"metadata": {"name": "user-service-dev"}, "status": {"health": {"status": "Healthy"}, "sync": {"status": "Synced"}}}}`
+     - 直接 Application 对象：`{"metadata": {"name": "user-service-dev"}, "status": {"health": {"status": "Healthy"}, "sync": {"status": "Synced"}}}`
+   - 若使用 ArgoCD Notifications 之类的外部组件，按上述结构发送即可
+3. 平台侧处理逻辑（`backend/internal/argocd/webhook.go`）：按 Application 名称找到最新 `pending/running` 记录，`Healthy+Synced → success`、`Degraded → failed`，终态同时取消对应异步轮询；非法令牌返回 401
+
+> 说明：ArgoCD 核心内置的 Webhook 只接收 Git 提供方事件（触发 refresh），不对外推送应用状态；状态外推需借助 ArgoCD Notifications（Notification controller + 自定义 trigger/subscription）或轻量转发服务，按上面的 payload 结构 POST 即可。
+
+## Jenkins 流水线集成（Phase 3.1）
+
+将 CI 环节（代码 → 镜像）纳入平台：配置应用关联的 Jenkins Job → 平台/代码提交触发构建 → 状态与日志实时回传 → 构建完成后从部署控制台选择新镜像 Tag 部署，形成完整闭环。
+
+### Jenkins 凭证配置
+
+1. 生成 API Token：Jenkins → 右上角用户 → Security → API Token → **Add new Token**（不要用登录密码）
+2. 配置环境变量后重启后端：
+   - `JENKINS_URL`：如 `http://jenkins.example.com:8080`（配置后启用流水线功能与回调路由）
+   - `JENKINS_USERNAME`：用户名
+   - `JENKINS_API_TOKEN`：上一步生成的 Token
+3. Jenkins Job 需为**参数化构建**（常用参数：`BRANCH` / `GIT_BRANCH`）；Job 支持文件夹路径，配置时填 `folder/job-name` 即可
+4. 安装 **Notification Plugin** 并在 Job 中添加 Webhook（Format: JSON，协议 HTTP）：
+   - URL：`https://<unideploy-host>/api/v1/webhooks/jenkins`
+   - 平台按 `job.name + build.number` 匹配运行记录：`STARTED → running`，`COMPLETED → success/failed/aborted`
+
+### Git Webhook 自动触发构建
+
+1. 设置 `GIT_WEBHOOK_SECRET=<随机串>` 并重启后端（未配置时路由不注册）
+2. 在 GitHub/GitLab 仓库 → Settings → Webhooks 添加：
+   - URL：`https://<unideploy-host>/api/v1/webhooks/git`
+   - Content type：`application/json`
+   - Secret：与 `GIT_WEBHOOK_SECRET` 一致（GitHub 走 `X-Hub-Signature-256` HMAC 校验，GitLab 走 `X-Gitlab-Token`）
+   - 触发事件：push
+3. 平台按仓库 URL 归一化匹配 Application（`https`/`ssh`/`git@` 均可）；应用的流水线 `auto_trigger=true` 时自动触发 Jenkins 构建，参数注入 `GIT_BRANCH`/`BRANCH` = 推送分支，构建记录触发人标记为 `webhook`
+
+### 状态与日志
+
+- 手动/自动触发均创建 `pending` 运行记录；后端异步轮询 Jenkins（5s 间隔、30 分钟超时），Jenkins 回调先到则实时更新并取消轮询
+- 日志查看器每 2s 调用 `GET /api/v1/pipeline-runs/:id/logs?since=<offset>` 增量追加（Jenkins progressiveText 协议）；构建终态后保存日志快照，Jenkins 不可达时仍可回看
+- 终态写入 `finished_at` / `duration_seconds`
+
+### 使用流程
+
+1. 应用管理 → 应用详情 → **流水线** Tab → 配置 Jenkins Job 与默认参数、自动触发开关（admin/ops）
+2. 「立即构建」可覆盖参数（如指定分支）
+3. 侧边栏「流水线构建」聚合页查看所有应用的构建历史与状态
+4. 构建成功后到「部署控制台」选择新构建的镜像 Tag 部署（配合镜像仓库集成验证产物存在）
+
+## 安全设计
+
+- 密码 bcrypt 哈希存储；JWT（HS256）默认 24 小时有效期
+- 会话凭证经 **HttpOnly + SameSite=Strict Cookie** 下发（`unideploy_token`），前端 JS 不可读（防 XSS 窃取）；浏览器 WebSocket 走 60 秒一次性 ticket（`GET /api/v1/ws-ticket` 换取），URL 不再携带长期 JWT；CLI/集成测试可用 `Authorization: Bearer` 头
+- 登录限流：账号+IP 双维度，连续 5 次失败锁定 15 分钟；改密/删号后旧 Token 立即失效（token_version 吊销）
+- 环境表的 kubeconfig / ArgoCD Token 通过 AES-256-GCM 加密落库（`SECRET_ENCRYPT_KEY`），接口不回显；LDAP Bind 密码、通知 secret、Jenkins Token、华为云 SK 同样加密存储
+- 生产环境 Pod 运维操作（日志/终端/网络探测）**默认全局禁用**，`POD_PROD_OPERATIONS_ENABLED=true` 显式开启；开启后 prod 仍额外要求 `pods:logs` / `pods:exec` 权限，终端会话记录审计日志
+- OAuth2 授权码流程带 state 防 CSRF；JIT 自动开通默认关闭且受邮箱域名白名单约束；Jenkins 回调要求 `X-UniDeploy-Token`（恒时比较，未配置一律 401）
+- RBAC：`admin` 全部权限，`developer` 应用读写与开发/测试部署（部署模块 Phase 2），`ops` 可删除应用与管理环境
+
+## 数据库迁移
+
+- 开发环境：`DB_AUTO_MIGRATE=true` 时 GORM 自动建表
+- 生产环境：`DB_AUTO_MIGRATE=false`，使用 `backend/migrations/0001_init.sql`
+
+## 部署
+
+> **Ubuntu 24.04 服务器部署完整文档见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**（Docker Compose 一键部署与原生 systemd + Nginx 两种方式，含 HTTPS、备份、升级与安全清单）。最快路径：
+>
+> ```bash
+> git clone <仓库> && cd unideploy/deploy
+> cp .env.example .env   # 填入 JWT_SECRET / SECRET_ENCRYPT_KEY / DB_PASSWORD 等
+> docker compose up -d --build
+> ```
+
+### 容器镜像
+
+```bash
+cd backend  && docker build -t unideploy/backend:dev .
+cd frontend && docker build -t unideploy/frontend:dev .
+```
+
+Docker Hub 不可达时可用国内 mirror 覆盖基础镜像：
+
+```bash
+docker build --build-arg GO_IMAGE=docker.1ms.run/library/golang:1.25-alpine -t unideploy/backend:dev backend/
+docker build --build-arg NODE_IMAGE=docker.1ms.run/library/node:20-alpine -t unideploy/frontend:dev frontend/
+```
+
+### Kubernetes（Kustomize）
+
+```bash
+# 1. 替换 deploy/k8s/secrets.yaml 中的 placeholder（生产建议 Sealed Secrets / External Secrets / Vault）
+# 2. 按环境渲染（可先 kubectl kustomize 预览）
+kubectl apply -k deploy/overlays/dev
+kubectl apply -k deploy/overlays/prod
+# 或直接应用 base
+kubectl apply -k deploy/k8s
+```
+
+清单说明：
+
+- `deploy/k8s/`：base —— backend/frontend Deployment（各 2 副本，探针、资源限制）、PostgreSQL StatefulSet（headless Service + PVC）、Secret（placeholder）、Ingress（`/api`、`/swagger` 路由到后端，其余到前端）
+- `deploy/overlays/dev`：namespace `unideploy-dev`，单副本，镜像 tag `dev`，独立域名
+- `deploy/overlays/prod`：namespace `unideploy-prod`，backend **单副本**（见下方多副本限制）+ 提升资源请求，frontend 2 副本，镜像 tag `v0.1.0`，独立域名
+
+> 生产环境数据库建议使用托管 PostgreSQL，替换 StatefulSet 为外部连接配置。
+
+### 后端多副本限制（重要）
+
+**当前版本后端仅支持单副本部署**（prod overlay 已收敛为 1）。原因：
+
+- 部署/构建状态轮询存活于进程内存，多副本会对同一记录重复轮询（有条件写防终态覆盖，但浪费且无任务归属语义）
+- 「系统设置」热更新（通知/Jenkins 配置）只作用于收到请求的副本，其余副本需重启才生效
+- 权限缓存失效为进程内语义，改角色后其他副本最长 60s 内继续放行旧权限
+
+通知 outbox 派发与部署并发互斥（部分唯一索引）已具备多副本安全语义，可直接扩展。多副本支持路线：任务租约表（DB 认领 + 心跳续约）→ 配置/缓存变更广播 → 恢复多副本。
+
+## 仪表盘（Phase 3.2）
+
+登录后默认进入仪表盘（`/dashboard`），适配大屏投屏：
+
+- **总览卡片行**：应用总数、今日部署/构建（带较昨日增减趋势）、部署/构建成功率（成功数 / 终态数）、近 30 天平均部署耗时
+- **近 7 天趋势**（ECharts 折线）：部署与构建数量按天分组，无数据日期补 0
+- **环境健康卡片**：集群状态复用「测试连通」结果（healthy / unhealthy / unknown，持久化于环境记录），Pod 总数与 ArgoCD Degraded 应用数来自实时查询（60s 缓存，避免自动刷新打爆集群），24h 部署数与成功率来自本地记录
+- **最近活动时间线**：部署 + 构建 UNION 合并、按时间倒序 20 条，点击跳转对应历史页
+- **自动刷新**：默认开启 10s；外部集群调用带 3s 超时与 60s 进程级缓存
+
+聚合实现：全部统计使用 `COUNT + GROUP BY` 单查询完成，活动使用 `UNION ALL` 数据库侧排序取 20 条，无 N+1。
+
+![仪表盘截图占位](docs/images/dashboard.png)
+
+## 审批流程与 IM 通知（Phase 3.5）
+
+### 审批流
+
+解决"ops 人肉按钮"与"生产变更无追溯"两个问题：
+
+```
+developer 发起 ──▶ 环境开启 require_approval？
+                        │
+              否 ──▶ 直接部署（原有流程）
+              是 ──▶ 记录置为 pending_approval + 创建审批单 ──▶ 通知审批人（钉钉/飞书）
+                          │
+              审批人批准 ──▶ approved ──▶ 自动执行部署（ArgoCD + 轮询）──▶ 终态通知
+              审批人拒绝 ──▶ rejected（记录原因，可追溯）
+              48h 未处理 ──▶ expired（部署记录置为 rejected）
+```
+
+- **配置**：环境管理 → 编辑环境 → 开启「部署审批」并填写默认审批人（用户名列表）。开启后 developer 也可对该环境发起部署申请
+- **审批权限**：仅审批人列表内的用户可批准/拒绝（后端强校验 403）；接口同时要求 admin/ops 角色
+- **审批 API**：`GET /deployments/:id/approval`、`POST .../approval/approve`、`POST .../approval/reject`（必填原因）
+- **追溯**：`deployment_approvals` 表完整记录审批人、拒绝人与原因；部署历史状态新增 pending_approval（紫）/ approved（青）/ rejected（灰）
+- **超时**：后端每 10 分钟扫描一次，`APPROVAL_EXPIRE_HOURS`（默认 48 小时）内未审批自动过期
+
+### 钉钉 / 飞书 / 企业微信通知
+
+通过群机器人 Webhook 推送三类消息：审批申请（@ 审批人）、审批结果（含审批意见）、部署终态。
+
+1. 钉钉：群设置 → 智能群助手 → 添加「自定义」机器人 → 获取 Webhook（安全设置建议选「加签」）
+2. 飞书：群设置 → 群机器人 → 添加「自定义机器人」→ 获取 Webhook（开启签名校验）
+3. 企业微信：群设置 → 添加群机器人 → 获取 Webhook；Markdown 消息，审批申请自动 `@审批人`
+4. 环境变量配置：
+
+```bash
+NOTIFICATION_PROVIDER=dingtalk   # dingtalk / feishu / wecom / none
+DINGTALK_WEBHOOK_URL=https://oapi.dingtalk.com/robot/send?access_token=xxx
+DINGTALK_SECRET=xxx              # 加签密钥（可选）
+FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+FEISHU_SECRET=xxx
+WECOM_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
+```
+
+> 通知发送失败只记录日志，不影响部署与审批主流程。`@` 提醒依赖钉钉/飞书群成员的用户名/手机号匹配，建议审批人用户名与 IM 昵称保持一致。
+
+### 系统设置（侧边栏「系统设置」分组，admin）
+
+- **通知配置**（`/settings/notifications`）：页面上配置钉钉/飞书/企业微信机器人 Webhook 与加签密钥，存库（`system_settings` 表）并**热更新生效**，无需重启；`enabled` 关闭即静默。环境变量仅作为首次启动的初始值
+- **LDAP 配置**（`/settings/ldap`）：服务器地址 / 端口 / TLS / Base DN / Bind DN / 用户搜索 Filter / 同步周期；支持「测试连接」「立即同步用户」「LDAP 用户列表（含同步状态）」；启用后用户可用 LDAP 账号登录，**首次登录自动开通平台账号**（developer 角色，`auth_source=ldap`）
+- **角色管理**（`/settings/roles`）：内置 admin/ops/developer 不可改删；自定义角色按 8 模块 22 项权限矩阵勾选（应用/环境/部署/审批/流水线/用户/设置/制品库）；用户管理页支持多角色分配，有效权限 = 显式角色权限并集（未分配则回退 `users.role` 内置映射，60s 缓存）
+- **华为云 SWR**（`/settings/swr`）：区域 / AK / SK / 项目 ID；AK/SK 换取 IAM 临时 Token，应用镜像仓库类型选「华为云 SWR」后实时拉取镜像 Tag（创建时间取自 Manifest）
+- **用户管理**（`/settings/users`）：邀请用户（生成一次性初始密码）、分配多角色、删除用户（软删除，保留操作人追溯）；角色筛选；全部接口仅 admin，且不允许删除/降级自己
+
+### 制品库（侧边栏「制品管理」）
+
+- 仓库即逻辑分组：创建时指定存储路径（默认与仓库名一致），本地文件系统存储（K8s 部署挂载 PVC），OSS/S3 预留扩展（`credentials` 表）
+- 上传：multipart（`file` + 可选 `version`/`application_id` 关联应用），服务端计算 SHA256 落库
+- 下载：`/artifacts/:id/download` 流式返回，带 `X-Artifact-Sha256` 头校验完整性
+- 应用详情「制品」Tab：展示关联该应用的全部制品并可下载
+
+### 部署运行时详情（部署历史行展开）
+
+部署历史页点击任意记录左侧展开图标，可查看该次部署对应的**实时运行时视图**：
+
+- **资源树**：`GET /api/v1/deployments/:id/resources` 实时返回 Deployment → Pod → Container 层级（client-go 直连目标集群，跳过 ReplicaSet 层），每节点带状态 Tag（Running/Pending/Failed）
+- **Pod 事件**：`GET /api/v1/deployments/:id/events`，Warning 事件红色高亮
+- **实时日志**：`GET /api/v1/deployments/:id/pod-logs?pod=&container=`（2s 轮询 tail 500 行），支持自动跟随/暂停、滚动到底部、容器切换、复制
+
+构建日志抽屉同样支持自动跟随暂停、滚动到底部与一键复制全部日志。
+

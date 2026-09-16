@@ -1,0 +1,114 @@
+@startuml CI_CD完整链路
+!define PROD_COLOR #E8F5E9
+!define DEV_COLOR #FFF3E0
+
+title 完整 CI/CD 链路时序图（含审批流程）
+
+actor 开发者 as Dev
+actor 审批人 as Approver
+participant "Git" as Git
+participant "UniDeploy\n(Frontend)" as UI
+participant "UniDeploy\n(Backend)" as Backend
+participant "Jenkins" as Jenkins
+participant "ArgoCD" as ArgoCD
+participant "Kubernetes" as K8s
+participant "钉钉/飞书" as IM
+
+== CI 阶段：代码提交 → 镜像构建 ==
+
+Dev -> Git: git push
+Git -> Backend: Webhook (push event)
+activate Backend
+Backend -> Backend: 校验签名 (HMAC/X-Gitlab-Token)
+Backend -> Backend: 匹配 Application + Pipeline
+Backend -> Backend: 检查 auto_trigger = true
+Backend -> Jenkins: POST /job/buildWithParameters
+activate Jenkins
+Jenkins --> Backend: 队列 URL
+Backend -> Backend: 轮询获取 Build Number
+Backend --> Git: 200 OK
+deactivate Backend
+
+Jenkins -> Jenkins: 构建镜像
+Jenkins -> Registry: docker push
+
+Backend -> Jenkins: GET /job/status (轮询)
+Jenkins --> Backend: status: running/success/failed
+Backend -> Backend: 更新 PipelineRun 状态
+Backend -> IM: 通知构建结果 (可选)
+deactivate Jenkins
+
+== CD 阶段：部署到生产（含审批） ==
+
+Dev -> UI: 选择应用 → Tag → 环境(prod) → 点击部署
+UI -> Backend: POST /deployments
+activate Backend
+
+Backend -> Backend: 校验环境 require_approval = true
+Backend -> Backend: 创建 DeploymentRecord (status=pending_approval)
+Backend -> Backend: 创建 DeploymentApproval (status=pending, 48h)
+Backend -> IM: 发送审批请求卡片 (@审批人)
+Backend --> UI: 返回 "等待审批"
+deactivate Backend
+
+UI -> UI: 显示 "等待审批中..." 卡片
+
+== 审批阶段 ==
+
+IM -> Approver: 收到卡片消息 + 点击链接
+Approver -> UI: 登录 → 「待审批」页面
+UI -> Backend: GET /deployments/:id/approval
+Backend --> UI: 审批单详情
+
+alt 审批通过
+
+Approver -> UI: 点击「批准」
+UI -> Backend: POST /deployments/:id/approval/approve
+activate Backend
+
+Backend -> Backend: 校验：当前用户在 approvers 列表
+Backend -> Backend: 校验：status = pending
+Backend -> Backend: 更新 Approval: status=approved, approved_by=user
+Backend -> Backend: 更新 DeploymentRecord: status=approved
+Backend -> Backend: 调用 ExecuteApprovedDeployment()
+
+== 部署执行阶段 ==
+
+Backend -> ArgoCD: CreateOrUpdate Application
+activate ArgoCD
+ArgoCD --> Backend: 成功
+deactivate ArgoCD
+
+Backend -> Backend: 更新 DeploymentRecord: status=running
+Backend -> IM: 通知发起人 "部署已开始"
+Backend --> UI: 审批通过
+deactivate Backend
+
+UI -> UI: 自动刷新，展示部署进度
+
+Backend -> ArgoCD: 轮询 Sync Status (5s)
+ArgoCD --> Backend: Sync: Synced, Health: Healthy
+Backend -> Backend: 更新 status=success, duration_seconds
+Backend -> IM: 通知发起人 "部署成功"
+Backend -> K8s: (ArgoCD 已同步) Pod Running
+UI -> UI: 显示成功状态 + 资源树
+
+else 审批拒绝
+
+Approver -> UI: 点击「拒绝」+ 填写原因
+UI -> Backend: POST /deployments/:id/approval/reject
+activate Backend
+
+Backend -> Backend: 校验：当前用户在 approvers 列表
+Backend -> Backend: 校验：status = pending
+Backend -> Backend: 更新 Approval: status=rejected, comment=原因
+Backend -> Backend: 更新 DeploymentRecord: status=rejected
+Backend -> IM: 通知发起人 "部署被拒绝" + 原因
+Backend --> UI: 拒绝成功
+deactivate Backend
+
+UI -> UI: 显示 "已拒绝" 状态
+
+end
+
+@enduml
