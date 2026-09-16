@@ -97,7 +97,7 @@ func main() {
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
 	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
-	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, userRepo)
+	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	envSvc := service.NewEnvironmentService(envRepo)
 	userSvc := service.NewUserService(userRepo)
@@ -267,7 +267,7 @@ func main() {
 		Webhook:     handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
 		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token),
 		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc),
+		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
 		Role:        handler.NewRoleHandler(roleSvc),
 		LDAP:        handler.NewLDAPHandler(ldapSvc),

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"crypto/subtle"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -119,6 +120,26 @@ type TriggerBuildRequest struct {
 	Parameters map[string]string `json:"parameters" example:"BRANCH:feature/login"`
 }
 
+// requirePipelineVisible 按流水线 ID 操作接口的归属判定（R01）：pipeline→应用无归属统一 404
+func (h *PipelineHandler) requirePipelineVisible(c *gin.Context, pipelineID string) bool {
+	user := middleware.GetUser(c)
+	if err := h.members.RequirePipelineVisible(c.Request.Context(), pipelineID, user.ID, user.Role == model.RoleAdmin); err != nil {
+		response.Fail(c, err)
+		return false
+	}
+	return true
+}
+
+// requirePipelineRunVisible 按构建记录 ID 操作接口的归属判定（R01）：run→pipeline→应用无归属统一 404
+func (h *PipelineHandler) requirePipelineRunVisible(c *gin.Context, runID string) bool {
+	user := middleware.GetUser(c)
+	if err := h.members.RequirePipelineRunVisible(c.Request.Context(), runID, user.ID, user.Role == model.RoleAdmin); err != nil {
+		response.Fail(c, err)
+		return false
+	}
+	return true
+}
+
 // TriggerBuild
 //
 //	@Summary		手动触发构建
@@ -132,7 +153,7 @@ type TriggerBuildRequest struct {
 //	@Success		201		{object}	response.Envelope{data=model.PipelineRun}		"构建已触发"
 //	@Failure		401		{object}	response.ErrorEnvelope	"Jenkins 认证失败"
 //	@Failure		404		{object}	response.ErrorEnvelope	"流水线或 Jenkins Job 不存在"
-//	@Failure		503		{object}	response.ErrorEnvelope	"Jenkins 未配置或调用失败"
+//	@Failure		503		{object}	response.ErrorEnvelope	"Jenkins 未配置或调用失败；data 携带 run_id/request_id/failure_detail（脱敏失败诊断）"
 //	@Router			/api/v1/pipelines/{id}/build [post]
 func (h *PipelineHandler) TriggerBuild(c *gin.Context) {
 	var req TriggerBuildRequest
@@ -140,9 +161,23 @@ func (h *PipelineHandler) TriggerBuild(c *gin.Context) {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	if !h.requirePipelineVisible(c, c.Param("id")) {
+		return
+	}
 	user := middleware.GetUser(c)
 	run, err := h.svc.TriggerBuild(c.Request.Context(), c.Param("id"), req.Parameters, user.Username)
 	if err != nil {
+		// 触发失败：返回安全的失败诊断与追踪编号（已脱敏），
+		// 前端凭 run_id 直接打开对应失败记录，无需从列表猜“最新一条”
+		var terr *service.PipelineTriggerError
+		if errors.As(err, &terr) {
+			response.FailWithData(c, err, gin.H{
+				"run_id":         terr.RunID,
+				"request_id":     terr.RequestID,
+				"failure_detail": terr.Detail,
+			})
+			return
+		}
 		response.Fail(c, err)
 		return
 	}
@@ -169,6 +204,11 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 	pipelineID := c.Param("id")
 	if pipelineID == "" {
 		pipelineID = c.Query("pipeline_id")
+	}
+	// 单流水线构建历史（/pipelines/:id/runs）：按 pipeline→应用归属校验；
+	// 聚合路由（/pipeline-runs 无 pipeline_id）维持 pipelines:view 权限语义
+	if pipelineID != "" && !h.requirePipelineVisible(c, pipelineID) {
+		return
 	}
 	filter := repository.PipelineRunListFilter{
 		PipelineID: pipelineID,
@@ -204,6 +244,9 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 //	@Failure		404	{object}	response.ErrorEnvelope	"运行记录不存在"
 //	@Router			/api/v1/pipeline-runs/{id}/status [get]
 func (h *PipelineHandler) GetRunStatus(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
 	run, err := h.svc.GetRunStatus(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)
@@ -225,6 +268,9 @@ func (h *PipelineHandler) GetRunStatus(c *gin.Context) {
 //	@Failure		404		{object}	response.ErrorEnvelope	"运行记录不存在"
 //	@Router			/api/v1/pipeline-runs/{id}/logs [get]
 func (h *PipelineHandler) GetRunLogs(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
 	since, _ := strconv.Atoi(c.DefaultQuery("since", "0"))
 	result, err := h.svc.GetRunLogs(c.Request.Context(), c.Param("id"), since)
 	if err != nil {

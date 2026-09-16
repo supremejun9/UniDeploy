@@ -183,7 +183,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	authSvc := service.NewAuthService(cfg, userRepo, testJWT)
 	registryManager := testCfg.registryMgr
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
-	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, userRepo)
+	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	envSvc := service.NewEnvironmentService(envRepo)
 	userSvc := service.NewUserService(userRepo)
@@ -210,7 +210,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		Webhook:     handler.NewWebhookHandler(deploySvc, testCfg.webhookToken),
 		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, testCfg.gitSecret, testCfg.jenkinsToken, testCfg.openCallbackToken),
 		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc),
+		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
 		Role:        handler.NewRoleHandler(roleSvc),
 		LDAP:        handler.NewLDAPHandler(ldapSvc),

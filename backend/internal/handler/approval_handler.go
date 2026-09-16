@@ -3,18 +3,30 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
-	_ "github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
 )
 
 type ApprovalHandler struct {
-	svc *service.ApprovalService
+	svc     *service.ApprovalService
+	members *service.ApplicationMemberService
 }
 
-func NewApprovalHandler(svc *service.ApprovalService) *ApprovalHandler {
-	return &ApprovalHandler{svc: svc}
+func NewApprovalHandler(svc *service.ApprovalService, members *service.ApplicationMemberService) *ApprovalHandler {
+	return &ApprovalHandler{svc: svc, members: members}
+}
+
+// requireDeploymentVisible 审批接口的归属判定（R01）：
+// 部署记录不存在或对应应用无归属统一 404（先于审批人列表判定）
+func (h *ApprovalHandler) requireDeploymentVisible(c *gin.Context, deploymentID string) bool {
+	user := middleware.GetUser(c)
+	if err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin); err != nil {
+		response.Fail(c, err)
+		return false
+	}
+	return true
 }
 
 // GetApproval
@@ -29,6 +41,9 @@ func NewApprovalHandler(svc *service.ApprovalService) *ApprovalHandler {
 //	@Failure		404	{object}	response.ErrorEnvelope	"部署记录或审批单不存在"
 //	@Router			/api/v1/deployments/{id}/approval [get]
 func (h *ApprovalHandler) GetApproval(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	approval, err := h.svc.GetApproval(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)
@@ -58,6 +73,9 @@ type ApprovalActionRequest struct {
 //	@Failure		503		{object}	response.ErrorEnvelope	"ArgoCD 调用失败"
 //	@Router			/api/v1/deployments/{id}/approval/approve [post]
 func (h *ApprovalHandler) Approve(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	var req ApprovalActionRequest
 	_ = c.ShouldBindJSON(&req) // 请求体可选
 	user := middleware.GetUser(c)
@@ -86,6 +104,9 @@ func (h *ApprovalHandler) Approve(c *gin.Context) {
 //	@Failure		409		{object}	response.ErrorEnvelope	"审批已处理"
 //	@Router			/api/v1/deployments/{id}/approval/reject [post]
 func (h *ApprovalHandler) Reject(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	var req ApprovalActionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))

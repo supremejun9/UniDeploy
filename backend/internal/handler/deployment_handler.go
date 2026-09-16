@@ -81,6 +81,17 @@ func (h *DeploymentHandler) Create(c *gin.Context) {
 	response.Created(c, record)
 }
 
+// requireDeploymentVisible 按部署记录 ID 操作接口的归属判定（R01）：
+// 记录不存在或对应应用无归属统一 404
+func (h *DeploymentHandler) requireDeploymentVisible(c *gin.Context, deploymentID string) bool {
+	user := middleware.GetUser(c)
+	if err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin); err != nil {
+		response.Fail(c, err)
+		return false
+	}
+	return true
+}
+
 // Sync
 //
 //	@Summary		触发同步
@@ -96,6 +107,9 @@ func (h *DeploymentHandler) Create(c *gin.Context) {
 //	@Failure		503	{object}	response.ErrorEnvelope							"ArgoCD 同步失败"
 //	@Router			/api/v1/deployments/{id}/sync [post]
 func (h *DeploymentHandler) Sync(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	record, err := h.svc.SyncDeployment(c.Request.Context(), c.Param("id"), middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
@@ -125,12 +139,15 @@ func (h *DeploymentHandler) Sync(c *gin.Context) {
 func (h *DeploymentHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	user := middleware.GetUser(c)
 	filter := repository.DeploymentListFilter{
 		ApplicationID: c.Query("application_id"),
 		EnvironmentID: c.Query("environment_id"),
 		Status:        c.Query("status"),
 		Page:          page,
 		PageSize:      pageSize,
+		MemberUserID:  user.ID,
+		MemberIsAdmin: user.Role == model.RoleAdmin,
 	}
 	if v := c.Query("start_time"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
@@ -212,6 +229,9 @@ func (h *DeploymentHandler) Rollback(c *gin.Context) {
 //	@Failure		404	{object}	response.ErrorEnvelope								"部署记录不存在"
 //	@Router			/api/v1/deployments/{id}/status [get]
 func (h *DeploymentHandler) GetStatus(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	result, err := h.svc.GetDeploymentStatus(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)
@@ -233,6 +253,9 @@ func (h *DeploymentHandler) GetStatus(c *gin.Context) {
 //	@Failure		503	{object}	response.ErrorEnvelope	"环境已删除或集群不可达"
 //	@Router			/api/v1/deployments/{id}/resources [get]
 func (h *DeploymentHandler) Resources(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	result, err := h.svc.LoadWorkloadTree(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)
@@ -255,6 +278,9 @@ func (h *DeploymentHandler) Resources(c *gin.Context) {
 //	@Failure		503	{object}	response.ErrorEnvelope	"环境已删除或集群不可达"
 //	@Router			/api/v1/deployments/{id}/events [get]
 func (h *DeploymentHandler) Events(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	result, err := h.svc.LoadPodEvents(c.Request.Context(), c.Param("id"), c.Query("pod"))
 	if err != nil {
 		response.Fail(c, err)
@@ -280,6 +306,9 @@ func (h *DeploymentHandler) Events(c *gin.Context) {
 //	@Failure		503			{object}	response.ErrorEnvelope	"环境已删除或集群不可达"
 //	@Router			/api/v1/deployments/{id}/pod-logs [get]
 func (h *DeploymentHandler) PodLogs(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
 	pod := c.Query("pod")
 	if pod == "" {
 		response.Fail(c, errx.Validation("缺少 pod 参数"))

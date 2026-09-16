@@ -19,6 +19,10 @@ type DeploymentListFilter struct {
 	EndTime       *time.Time
 	Page          int
 	PageSize      int
+	// MemberUserID 归属过滤（R01）：非 admin 仅返回其参与应用的部署记录
+	MemberUserID string
+	// MemberIsAdmin 为 true 时跳过归属过滤（admin 全量）
+	MemberIsAdmin bool
 }
 
 type DeploymentListResult struct {
@@ -64,7 +68,8 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 	}
 	query := r.db.WithContext(ctx).Model(&model.DeploymentRecord{})
 	if filter.ApplicationID != "" {
-		query = query.Where("application_id = ?", filter.ApplicationID)
+		// JOIN application_members 后 application_id 在两表同名，须显式限定表名
+		query = query.Where("deployment_records.application_id = ?", filter.ApplicationID)
 	}
 	if filter.EnvironmentID != "" {
 		query = query.Where("environment_id = ?", filter.EnvironmentID)
@@ -73,10 +78,19 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 		query = query.Where("status = ?", filter.Status)
 	}
 	if filter.StartTime != nil {
-		query = query.Where("created_at >= ?", filter.StartTime)
+		// JOIN application_members 后 created_at 在两表同名，须显式限定表名
+		query = query.Where("deployment_records.created_at >= ?", filter.StartTime)
 	}
 	if filter.EndTime != nil {
-		query = query.Where("created_at <= ?", filter.EndTime)
+		query = query.Where("deployment_records.created_at <= ?", filter.EndTime)
+	}
+	if filter.MemberUserID != "" && !filter.MemberIsAdmin {
+		// 归属过滤：仅返回用户参与应用的部署记录（成员表软删记录被排除）
+		query = query.Joins(
+			"JOIN application_members ON application_members.application_id = deployment_records.application_id "+
+				"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
+			filter.MemberUserID,
+		)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {

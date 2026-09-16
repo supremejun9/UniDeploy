@@ -14,19 +14,21 @@ import (
 // 归属查询直接查库（数据量小），不引入应用级缓存——
 // permission_service 的 60s 缓存只覆盖权限点，成员变更须下一请求即生效
 type ApplicationMemberService struct {
-	members *repository.ApplicationMemberRepository
-	apps    *repository.ApplicationRepository
-	deploys *repository.DeploymentRepository
-	users   *repository.UserRepository
+	members   *repository.ApplicationMemberRepository
+	apps      *repository.ApplicationRepository
+	deploys   *repository.DeploymentRepository
+	pipelines *repository.PipelineRepository
+	users     *repository.UserRepository
 }
 
 func NewApplicationMemberService(
 	members *repository.ApplicationMemberRepository,
 	apps *repository.ApplicationRepository,
 	deploys *repository.DeploymentRepository,
+	pipelines *repository.PipelineRepository,
 	users *repository.UserRepository,
 ) *ApplicationMemberService {
-	return &ApplicationMemberService{members: members, apps: apps, deploys: deploys, users: users}
+	return &ApplicationMemberService{members: members, apps: apps, deploys: deploys, pipelines: pipelines, users: users}
 }
 
 // RequireVisible 校验用户可见指定应用：
@@ -86,6 +88,30 @@ func (s *ApplicationMemberService) RequireDeploymentVisible(ctx context.Context,
 		return err
 	}
 	return s.RequireVisible(ctx, record.ApplicationID, userID, isAdmin)
+}
+
+// RequirePipelineVisible 由流水线定位应用后校验可见性（pipelines:build/runs 按 pipeline ID 操作的入口）
+func (s *ApplicationMemberService) RequirePipelineVisible(ctx context.Context, pipelineID string, userID string, isAdmin bool) error {
+	pipeline, err := s.pipelines.FindByID(ctx, pipelineID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineNotFound) {
+			return errx.NotFound("流水线不存在")
+		}
+		return err
+	}
+	return s.RequireVisible(ctx, pipeline.ApplicationID, userID, isAdmin)
+}
+
+// RequirePipelineRunVisible 由构建记录定位流水线与应用后校验可见性
+func (s *ApplicationMemberService) RequirePipelineRunVisible(ctx context.Context, runID string, userID string, isAdmin bool) error {
+	run, err := s.pipelines.FindRunByID(ctx, runID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineRunNotFound) {
+			return errx.NotFound("流水线运行记录不存在")
+		}
+		return err
+	}
+	return s.RequireVisible(ctx, run.Pipeline.ApplicationID, userID, isAdmin)
 }
 
 // List 返回应用成员列表（成员与 admin 可读）

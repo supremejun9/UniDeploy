@@ -189,7 +189,7 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	registryManager := registry.NewManager("", "", "", "")
 	authSvc := service.NewAuthService(cfg, userRepo, testJWT)
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
-	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, userRepo)
+	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	envSvc := service.NewEnvironmentService(envRepo)
 	userSvc := service.NewUserService(userRepo)
@@ -220,7 +220,7 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 		Webhook:     handler.NewWebhookHandler(deploySvc, argoWebhookToken),
 		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, "", "", openCallbackToken),
 		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc),
+		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
 		Role:        handler.NewRoleHandler(roleSvc),
 		LDAP:        handler.NewLDAPHandler(ldapSvc),

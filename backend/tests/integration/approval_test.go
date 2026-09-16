@@ -85,6 +85,8 @@ func TestApprovalFlow(t *testing.T) {
 	envID := createApprovalEnv(t, server, "prod-approval", argoSrv.URL)
 
 	opsToken, _ := testJWT.Generate("00000000-0000-0000-0000-00000000a004", "ops2-user", model.RoleOps, 0)
+	// R01 归属模型：非成员先被 404 拦截，需 owner 授权为成员后才能测到 403 审批人判定
+	addMemberAs(t, server, developerTok, appID, "00000000-0000-0000-0000-00000000a004", "member")
 
 	t.Run("developer 发起审批部署", func(t *testing.T) {
 		// developer 在开启审批的环境上可以发起（无需 ops/admin），审批人来自环境配置
