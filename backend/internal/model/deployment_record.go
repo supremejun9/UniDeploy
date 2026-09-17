@@ -7,18 +7,6 @@ import (
 	"gorm.io/gorm"
 )
 
-const (
-	DeploymentStatusPending  = "pending"
-	DeploymentStatusRunning  = "running"
-	DeploymentStatusSuccess  = "success"
-	DeploymentStatusFailed   = "failed"
-	DeploymentStatusRollback = "rollback"
-	// 审批流新增状态
-	DeploymentStatusPendingApproval = "pending_approval"
-	DeploymentStatusApproved        = "approved"
-	DeploymentStatusRejected        = "rejected"
-)
-
 // IsTerminalDeploymentStatus 部署是否处于终态
 func IsTerminalDeploymentStatus(status string) bool {
 	switch status {

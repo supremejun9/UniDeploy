@@ -277,15 +277,11 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		}
 		return nil, err
 	}
-	// 状态机准入（白名单）：仅在途记录可同步——pending/running 为执行中，
-	// approved 为审批已通过待执行。rejected / pending_approval 尚未获得执行授权，
+	// 状态机准入：仅可转移到 running 的记录允许手动同步——pending/running 为执行中，
+	// approved 为审批已通过待执行。rejected / pending_approval 无执行授权（转移表不可达），
 	// 手动同步会绕过审批流直接触发 ArgoCD；success/failed/rollback 为终态，
 	// 同步无意义且会覆盖终态语义；未知状态默认拒绝
-	switch record.Status {
-	case model.DeploymentStatusPending,
-		model.DeploymentStatusRunning,
-		model.DeploymentStatusApproved:
-	default:
+	if !model.CanTransition(model.DeploymentStatus(record.Status), model.DeploymentStatusRunning) {
 		return nil, errx.Conflict("部署记录当前状态为 " + record.Status + "，不允许手动同步")
 	}
 	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
@@ -314,13 +310,14 @@ type RollbackInput struct {
 	Reason string
 }
 
-// RollbackDeployment 将某个历史部署回滚到其镜像版本：
-// 1. 校验被回滚记录处于终态；2. 将 ArgoCD Application 的 helm 参数更新回目标镜像版本并触发同步
+// RollbackDeployment 将某个历史部署回滚到其镜像版本（与部署主路径一致的「先落库、失败补偿」顺序）：
+// 1. 校验被回滚记录非在途；2. 事务内创建新 pending 回滚记录（占用在途互斥索引）
+// 并将其后成功部署标记为 rollback；3. 更新 ArgoCD Application 的 helm 参数回目标镜像版本并触发同步
 // （ArgoCD 在 auto-sync 开启时禁止原生 rollback API，因此以 spec 更新方式实现回滚，
 //
 //	与 selfHeal 兼容，避免同步后又被拉回新版本）；
 //
-// 3. 被回滚记录标记为 rollback；4. 创建新 pending 记录并异步轮询。
+// 4. ArgoCD 调用失败时回滚记录补偿收敛为 failed 并通知；成功则进入异步轮询
 func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, in RollbackInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
 	reason := strings.TrimSpace(in.Reason)
 	if reason == "" {
@@ -420,31 +417,10 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		return intent, nil
 	}
 
-	client := s.argo(env)
-	spec := argocd.ApplicationSpec{
-		Name:                 target.ArgoCDApplicationName,
-		RepoURL:              app.GitRepo,
-		TargetRevision:       targetRevision,
-		Path:                 path,
-		DestinationNamespace: app.Name,
-		DestinationServer:    env.K8sClusterURL,
-		ImageTag:             target.ImageTag,
-		Replicas:             app.DefaultReplicas,
-	}
-	// 仅 patch 镜像参数：保留 live spec 的副本数等参数（详见 patchOrEnsureApplication），
-	// 应用不存在或缺少 Helm source 时方法内部回退完整创建
-	if err := s.patchOrEnsureApplication(ctx, client, spec, "ArgoCD 回滚失败: "); err != nil {
-		return nil, err
-	}
-	if err := client.SyncApplication(ctx, target.ArgoCDApplicationName); err != nil {
-		return nil, errx.ServiceUnavailableDetail("ArgoCD 同步失败: ", err)
-	}
-
-	// 目标版本之后部署的版本视为被撤销，标记为 rollback
-	if err := s.deploys.MarkLaterSuccessAsRolledBack(ctx, target.ApplicationID, target.EnvironmentID, target); err != nil {
-		return nil, err
-	}
-
+	// 第一步：事务内先落库——创建 pending 回滚记录（占用 app+env 在途互斥索引，冲突 409）
+	// 并将其后的成功部署标记为 rollback。与部署主路径同为「先落库后调外部系统」：
+	// ArgoCD 调用失败时记录已存在，走补偿收敛；旧顺序（先调 ArgoCD 后写库）下
+	// 后续 Create 失败会造成「生产已回滚但平台无记录」的台账分裂
 	now := time.Now()
 	record := &model.DeploymentRecord{
 		ApplicationID:         target.ApplicationID,
@@ -457,12 +433,37 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		ArgoCDApplicationName: target.ArgoCDApplicationName,
 		RollbackFrom:          &target.ID,
 	}
-	if err := s.deploys.Create(ctx, record); err != nil {
+	if err := s.deploys.CreateRollbackTx(ctx, record, target.ApplicationID, target.EnvironmentID, target); err != nil {
 		if repository.IsDuplicateActiveDeployment(err) {
 			return nil, errx.Conflict("该应用在此环境已有进行中的部署，不能回滚")
 		}
 		return nil, err
 	}
+
+	// 第二步：调 ArgoCD patch+sync（仅 patch 镜像参数，保留 live spec 其余参数，
+	// 详见 patchOrEnsureApplication；应用不存在或缺少 Helm source 时回退完整创建）
+	client := s.argo(env)
+	spec := argocd.ApplicationSpec{
+		Name:                 target.ArgoCDApplicationName,
+		RepoURL:              app.GitRepo,
+		TargetRevision:       targetRevision,
+		Path:                 path,
+		DestinationNamespace: app.Name,
+		DestinationServer:    env.K8sClusterURL,
+		ImageTag:             target.ImageTag,
+		Replicas:             app.DefaultReplicas,
+	}
+	if err := s.patchOrEnsureApplication(ctx, client, spec, "ArgoCD 回滚失败: "); err != nil {
+		// 补偿收敛：记录置 failed（终态时间 + outbox 通知），不悬挂占用互斥索引
+		s.finish(record.ID, model.DeploymentStatusFailed, err.Error())
+		return nil, err
+	}
+	if err := client.SyncApplication(ctx, target.ArgoCDApplicationName); err != nil {
+		s.finish(record.ID, model.DeploymentStatusFailed, "ArgoCD 同步失败: "+err.Error())
+		return nil, errx.ServiceUnavailableDetail("ArgoCD 同步失败: ", err)
+	}
+
+	// 第三步：回滚指令已送达 ArgoCD，进入现有异步轮询收敛终态
 	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
 	logger.L.Info("发起回滚",
 		zap.String("deployment", record.ID),
@@ -660,7 +661,8 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		}
 		return nil, err
 	}
-	if record.Status != model.DeploymentStatusApproved {
+	// 状态机准入：仅 approved 可转移到 pending 进入执行（其余状态经审批执行入口均不合法）
+	if !model.CanTransition(model.DeploymentStatus(record.Status), model.DeploymentStatusPending) {
 		return nil, errx.Conflict("部署记录当前状态为 " + record.Status + "，无法执行")
 	}
 	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
@@ -809,12 +811,13 @@ func (s *DeploymentService) startPolling(recordID string, argoName string, env *
 					logger.WithCtx(ctx).Warn("轮询 ArgoCD 状态失败", zap.Error(err))
 					continue
 				}
+				// 终态判定唯一权威：model.IsTerminal（与 Webhook 共用）
 				switch {
-				case status.Health == "Healthy" && status.Sync == "Synced":
-					s.finish(recordID, model.DeploymentStatusSuccess, "")
-					return
-				case status.Health == "Degraded":
+				case status.Health == model.ArgoHealthDegraded:
 					s.finish(recordID, model.DeploymentStatusFailed, "应用处于 Degraded 状态")
+					return
+				case model.IsTerminal(status.Health, status.Sync):
+					s.finish(recordID, model.DeploymentStatusSuccess, "")
 					return
 				default:
 					if current != model.DeploymentStatusRunning {
@@ -879,7 +882,8 @@ func (s *DeploymentService) DrainPollers(ctx context.Context) {
 
 // RecoverActiveDeployments 进程重启后的在途部署恢复（reconciler）：
 // 轮询 goroutine 存活于进程内存，重启即丢失；不恢复则 pending/running 记录永久悬挂。
-//   - created_at 距今超过轮询超时：按超时收敛为 failed（沿用 UpdateStatusIfActive 防并发覆盖）
+//   - created_at 距今超过轮询超时：按超时收敛为 failed（收敛写入经 UpdateStatusIfActive/
+//     TransitionToFailed 的状态机校验，防并发覆盖与非法转移）
 //   - 其余：重新拉起 ArgoCD 状态轮询（pending_approval 属审批流，不在本方法范围）
 //   - approved（审批已通过、执行 goroutine 尚未运行/运行中被 kill）：重新执行
 //     （EnsureApplication 幂等，重复调用安全）；超过 ApprovedExecuteTimeout 则收敛 failed，

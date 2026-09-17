@@ -4,6 +4,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+
+	"github.com/unideploy/unideploy/internal/model"
 )
 
 // WebhookEvent 是 ArgoCD Webhook 的解析结果。
@@ -119,13 +121,13 @@ func ValidateWebhookToken(header string, expected string) bool {
 
 // IsTerminalArgoStatus 返回该 ArgoCD 状态组合对应的部署终态：
 // Healthy+Synced → success，Degraded → failed；非终态返回空字符串。
+// 终态判定唯一权威为 model.IsTerminal，此处仅做部署状态映射
 func IsTerminalArgoStatus(health string, sync string) string {
-	switch {
-	case health == "Healthy" && sync == "Synced":
-		return "success"
-	case health == "Degraded":
-		return "failed"
-	default:
+	if !model.IsTerminal(health, sync) {
 		return ""
 	}
+	if health == model.ArgoHealthDegraded {
+		return model.DeploymentStatusFailed
+	}
+	return model.DeploymentStatusSuccess
 }

@@ -196,7 +196,13 @@ func (r *DeploymentRepository) UpdateStatus(ctx context.Context, id string, stat
 
 // UpdateStatusIfActive 仅当记录仍处于 pending/running 时更新状态（Webhook 与轮询并发写入时的保护），
 // 返回是否有行被更新。finishedAt 非空时视为终态并计算 duration_seconds。
+// 目标状态先经状态机校验：必须可从在途状态（pending/running）合法到达
 func (r *DeploymentRepository) UpdateStatusIfActive(ctx context.Context, id string, status string, finishedAt *time.Time) (bool, error) {
+	to := model.DeploymentStatus(status)
+	if !model.CanTransition(model.DeploymentStatusPending, to) &&
+		!model.CanTransition(model.DeploymentStatusRunning, to) {
+		return false, model.ErrIllegalDeploymentTransition
+	}
 	updates := map[string]any{
 		"status":     status,
 		"updated_at": time.Now(),
@@ -234,8 +240,15 @@ func (r *DeploymentRepository) UpdateStatusOnly(ctx context.Context, id string, 
 		}).Error
 }
 
-// TransitionStatus 条件状态迁移：仅当当前状态在 fromStatuses 中时更新为 toStatus
+// TransitionStatus 条件状态迁移：仅当当前状态在 fromStatuses 中时更新为 toStatus。
+// 转移先经状态机校验：任一 from → to 不合法即整体拒绝
 func (r *DeploymentRepository) TransitionStatus(ctx context.Context, id string, fromStatuses []string, toStatus string) error {
+	to := model.DeploymentStatus(toStatus)
+	for _, from := range fromStatuses {
+		if !model.CanTransition(model.DeploymentStatus(from), to) {
+			return model.ErrIllegalDeploymentTransition
+		}
+	}
 	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 		Where("id = ? AND status IN ?", id, fromStatuses).
 		Updates(map[string]any{
@@ -285,7 +298,12 @@ func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Conte
 // MarkLaterSuccessAsRolledBack 将同应用同环境下、晚于指定记录创建的成功部署标记为 rollback
 // （回滚到历史版本后，其后的版本即被撤销）
 func (r *DeploymentRepository) MarkLaterSuccessAsRolledBack(ctx context.Context, applicationID string, environmentID string, after *model.DeploymentRecord) error {
-	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+	return markLaterSuccessAsRolledBack(r.db.WithContext(ctx), applicationID, environmentID, after)
+}
+
+// markLaterSuccessAsRolledBack 标记实现（可运行在事务 tx 上，供回滚落库事务复用）
+func markLaterSuccessAsRolledBack(tx *gorm.DB, applicationID string, environmentID string, after *model.DeploymentRecord) error {
+	res := tx.Model(&model.DeploymentRecord{}).
 		Where("application_id = ? AND environment_id = ? AND status = ? AND created_at > ?",
 			applicationID, environmentID, model.DeploymentStatusSuccess, after.CreatedAt).
 		Updates(map[string]any{
@@ -296,6 +314,19 @@ func (r *DeploymentRepository) MarkLaterSuccessAsRolledBack(ctx context.Context,
 		metrics.IncDeploymentResult(model.DeploymentStatusRollback)
 	}
 	return res.Error
+}
+
+// CreateRollbackTx 回滚落库事务：创建 pending 回滚记录（占用 app+env 在途互斥唯一索引，
+// 冲突错误原样上抛由服务层翻译 409）+ 将其后成功部署标记为 rollback。
+// 原子性：任一步失败整体回滚——与「先落库后调外部系统」的部署主路径保持一致，
+// ArgoCD 调用失败时平台已存在可追溯记录，走补偿收敛而非孤儿
+func (r *DeploymentRepository) CreateRollbackTx(ctx context.Context, record *model.DeploymentRecord, applicationID string, environmentID string, after *model.DeploymentRecord) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(record).Error; err != nil {
+			return err
+		}
+		return markLaterSuccessAsRolledBack(tx, applicationID, environmentID, after)
+	})
 }
 
 // ExpireStaleApproved 将超过 cutoff 仍停留在 approved 的部署记录收敛为 failed：
