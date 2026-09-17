@@ -12,6 +12,8 @@ interface LogViewerProps {
   extra?: React.ReactNode
   /** 可选的受控自动滚动开关（传入后由外部控制跟随行为） */
   follow?: boolean
+  /** 一键复制的文本（默认 lines 拼接；可传入诊断+日志的合并文本） */
+  copyText?: string
 }
 
 /**
@@ -20,7 +22,7 @@ interface LogViewerProps {
  * - 用户手动上滚后暂停自动跟随，出现“滚动到底部”按钮
  * - 一键复制全部日志
  */
-export default function LogViewer({ lines, emptyText, height = 420, extra, follow }: LogViewerProps) {
+export default function LogViewer({ lines, emptyText, height = 420, extra, follow, copyText }: LogViewerProps) {
   const boxRef = useRef<HTMLPreElement>(null)
   const followRef = useRef(true)
   const [showJump, setShowJump] = useState(false)
@@ -55,10 +57,14 @@ export default function LogViewer({ lines, emptyText, height = 420, extra, follo
   }
 
   const copyAll = async () => {
-    const text = lines.join('\n')
+    const text = copyText ?? lines.join('\n')
+    if (!text) {
+      message.warning('暂无可复制的内容')
+      return
+    }
     try {
       await navigator.clipboard.writeText(text)
-      message.success(`已复制 ${lines.length} 行日志`)
+      message.success('已复制全部内容')
     } catch {
       message.error('复制失败，请手动选择复制')
     }
@@ -73,7 +79,7 @@ export default function LogViewer({ lines, emptyText, height = 420, extra, follo
             滚动到底部
           </Button>
         )}
-        <Button size="small" onClick={copyAll} disabled={lines.length === 0}>
+        <Button size="small" onClick={copyAll} disabled={(copyText ?? lines.join('\n')) === ''}>
           复制全部
         </Button>
       </Space>

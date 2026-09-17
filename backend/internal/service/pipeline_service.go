@@ -162,6 +162,64 @@ func (s *PipelineService) TriggerBuild(ctx context.Context, pipelineID string, p
 	return s.startBuild(ctx, pipeline, paramOverrides, triggeredBy)
 }
 
+// PipelineTriggerError 触发失败专用错误：携带 run_id 与脱敏原因摘要，
+// 供触发接口组装安全的失败响应（前端凭 run_id 直接打开对应失败记录，
+// 无需从列表猜“最新一条”）。Unwrap 透出 AppError 以复用统一错误码。
+type PipelineTriggerError struct {
+	RunID     string
+	RequestID string
+	Detail    *model.FailureDetail
+	appErr    *errx.AppError
+}
+
+func (e *PipelineTriggerError) Error() string { return e.appErr.Error() }
+
+func (e *PipelineTriggerError) Unwrap() error { return e.appErr }
+
+// triggerSuggestions 按错误类别给出处理建议
+var triggerSuggestions = map[string]string{
+	"params":    "检查任务参数；Jenkins 任务要求参数化构建时，需使用参数化构建接口提交",
+	"auth":      "检查 Jenkins 用户名与 API Token 配置",
+	"forbidden": "确认 Jenkins 账号对该任务有构建权限",
+	"not_found": "确认流水线配置的 Jenkins Job 名是否正确",
+	"server":    "稍后重试；持续失败时检查 Jenkins 服务状态",
+	"network":   "检查 Jenkins 地址与网络连通性",
+	"timeout":   "检查 Jenkins 任务执行状态",
+}
+
+// buildTriggerFailureDetail 从引擎触发错误提取失败诊断：
+// TriggerError 携带的摘要来自 Jenkins 原文（来源标记 jenkins），其余为平台推断。
+// 全部字段经脱敏，可安全落库与展示
+func buildTriggerFailureDetail(err error, requestID string) *model.FailureDetail {
+	detail := &model.FailureDetail{
+		Stage:      "提交构建请求，尚未获得构建号",
+		Category:   jenkins.CategoryNetwork,
+		Summary:    "无法连接构建引擎",
+		Suggestion: triggerSuggestions[jenkins.CategoryNetwork],
+		Source:     model.SourcePlatform,
+		RequestID:  requestID,
+		OccurredAt: time.Now(),
+	}
+	var terr *jenkins.TriggerError
+	if !errors.As(err, &terr) {
+		detail.Evidence = jenkins.RedactSensitive(err.Error())
+		return detail
+	}
+	detail.Category = terr.Category
+	detail.Summary = terr.Summary
+	detail.Evidence = terr.Summary
+	detail.UpstreamStatus = terr.StatusCode
+	detail.Method = terr.Method
+	detail.Path = terr.Path
+	detail.Source = terr.Source
+	detail.Truncated = terr.Truncated
+	detail.Suggestion = triggerSuggestions[terr.Category]
+	if detail.Suggestion == "" {
+		detail.Suggestion = "查看 Jenkins 返回详情或联系管理员"
+	}
+	return detail
+}
+
 func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
 	if s.provider == nil || !s.provider.Configured() {
 		return nil, errx.ServiceUnavailable("构建引擎未配置，请先设置 JENKINS_URL / JENKINS_USERNAME / JENKINS_API_TOKEN")
@@ -196,22 +254,35 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	}
 	buildID, err := s.provider.TriggerBuild(ctx, pipeline.JenkinsJob, merged)
 	if err != nil {
-		// 引擎触发失败：记录收敛 failed（终态时间落库），不留孤儿 pending；
-		// 构建号未知（buildID=nil），失败原因经错误响应与日志留痕
-		if _, ferr := s.finishRun(ctx, run.ID, model.PipelineRunStatusFailed, nil); ferr != nil {
+		// 引擎触发失败：记录收敛 failed（终态时间与失败诊断同一次落库），
+		// 不留孤儿 pending；构建号未知（buildID=nil），原因随后续日志接口可回看
+		requestID := logger.RequestIDFrom(ctx)
+		detail := buildTriggerFailureDetail(err, requestID)
+		if _, ferr := s.finishRun(ctx, run.ID, model.PipelineRunStatusFailed, nil, detail); ferr != nil {
 			logger.L.Error("标记构建触发失败状态时出错", zap.String("run", run.ID), zap.Error(ferr))
 		}
+		// 后台留痕：带 run_id 与脱敏摘要的失败日志
+		logger.L.Error("流水线构建触发失败",
+			zap.String("run", run.ID),
+			zap.String("request_id", requestID),
+			zap.String("category", detail.Category),
+			zap.String("summary", detail.Summary),
+			zap.Error(err),
+		)
+		var appErr *errx.AppError
 		switch {
 		case errors.Is(err, jenkins.ErrJobNotFound):
-			return nil, errx.NotFound("Jenkins Job 不存在: " + pipeline.JenkinsJob)
+			appErr = errx.NotFound("Jenkins Job 不存在: " + pipeline.JenkinsJob)
 		case errors.Is(err, jenkins.ErrUnauthorized):
-			return nil, errx.Unauthorized("Jenkins 认证失败，请检查用户名与 API Token")
+			appErr = errx.Unauthorized("Jenkins 认证失败，请检查用户名与 API Token")
 		default:
-			return nil, errx.ServiceUnavailableDetail("触发构建失败: ", err)
+			// 原因摘要来自 Jenkins 原文（已脱敏），可安全返回前端
+			appErr = errx.ServiceUnavailable("触发构建失败: " + detail.Summary)
 		}
+		return nil, &PipelineTriggerError{RunID: run.ID, RequestID: requestID, Detail: detail, appErr: appErr}
 	}
 	// 回填 Jenkins 构建号（触发成功后才能获得）：状态保持 pending 仅补构建号
-	if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &buildID, nil); err != nil {
+	if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &buildID, nil, nil); err != nil {
 		logger.L.Warn("回填 Jenkins 构建号失败", zap.String("run", run.ID), zap.Error(err))
 	}
 	run.JenkinsBuildID = buildID
@@ -229,12 +300,18 @@ func (s *PipelineService) ListRuns(ctx context.Context, filter repository.Pipeli
 	return s.pipelines.ListRuns(ctx, filter)
 }
 
-// RunLogsResult 增量日志结果；Next 为下次请求应携带的偏移
+// RunLogsResult 增量日志结果；Next 为下次请求应携带的偏移。
+// Diagnostics 为失败记录的诊断行：与 Jenkins 日志的字节偏移互不影响，前端单独渲染，
+// 避免混入增量轮询造成重复或漏行
 type RunLogsResult struct {
 	Lines    []string `json:"lines"`
 	Next     int      `json:"next"`
 	Status   string   `json:"status"`
 	Finished bool     `json:"finished"`
+	// Diagnostics 失败诊断行（无构建号或拉取不到日志时的原因回看）
+	Diagnostics []string `json:"diagnostics,omitempty"`
+	// LogFetchError 拉取引擎日志失败的原因；明确显示而非伪装成“暂无日志”
+	LogFetchError string `json:"log_fetch_error,omitempty"`
 }
 
 // GetRunStatus 返回运行记录；pending/running 时同步刷新一次 Jenkins 状态
@@ -270,6 +347,14 @@ func (s *PipelineService) GetRunLogs(ctx context.Context, runID string, since in
 	if run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
 		result.Finished = true
 	}
+	// 失败记录附带诊断行：刷新、重启或 Jenkins 离线后仍可回看当时原因
+	if run.FailureDetail != nil {
+		jobName := ""
+		if run.Pipeline != nil {
+			jobName = run.Pipeline.JenkinsJob
+		}
+		result.Diagnostics = run.FailureDetail.FormatLines(run.ID, jobName)
+	}
 	// 终态且已有快照：直接切片返回，避免依赖 Jenkins 可用性
 	if result.Finished && run.LogSnapshot != nil {
 		snapshot := *run.LogSnapshot
@@ -291,7 +376,9 @@ func (s *PipelineService) GetRunLogs(ctx context.Context, runID string, since in
 	}
 	lines, next, err := s.provider.GetBuildLogs(ctx, run.Pipeline.JenkinsJob, run.JenkinsBuildID, since)
 	if err != nil {
+		// 拉取失败明确返回原因，不伪装成“暂无日志”
 		logger.L.Warn("拉取构建日志失败", zap.String("run", run.ID), zap.Error(err))
+		result.LogFetchError = jenkins.RedactSensitive(err.Error())
 		return result, nil
 	}
 	result.Lines = lines
@@ -311,9 +398,9 @@ func (s *PipelineService) HandleJenkinsCallback(ctx context.Context, jobName str
 	}
 	switch strings.ToUpper(phase) {
 	case jenkinsPhaseStarted:
-		return s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, nil, nil)
+		return s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, nil, nil, nil)
 	case jenkinsPhaseCompleted, jenkinsPhaseFinalized:
-		return s.finishRun(ctx, run.ID, normalizeBuildStatus(status), &buildID)
+		return s.finishRun(ctx, run.ID, normalizeBuildStatus(status), &buildID, nil)
 	default:
 		return false, nil
 	}
@@ -358,10 +445,10 @@ func (s *PipelineService) HandleCICallback(ctx context.Context, pipelineID strin
 	}
 	switch status {
 	case model.PipelineRunStatusRunning:
-		return s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, nil, nil)
+		return s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, nil, nil, nil)
 	case model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted:
 		// buildID 为 nil：不触发 finishRun 内的引擎日志快照回拉（回调已自带日志）
-		return s.finishRun(ctx, run.ID, status, nil)
+		return s.finishRun(ctx, run.ID, status, nil, nil)
 	default:
 		return false, errx.Validation("不支持的构建状态: " + status)
 	}
@@ -388,19 +475,19 @@ func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun
 	case BuildStatusQueued:
 		if run.JenkinsBuildID == 0 && buildID != 0 {
 			// 仅补全构建号，状态保持 pending
-			_, _ = s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &buildID, nil)
+			_, _ = s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &buildID, nil, nil)
 			run.JenkinsBuildID = buildID
 		}
 		return true
 	case BuildStatusRunning:
-		if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, &buildID, nil); err != nil {
+		if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, &buildID, nil, nil); err != nil {
 			return false
 		}
 		run.Status = model.PipelineRunStatusRunning
 		run.JenkinsBuildID = buildID
 		return true
 	default:
-		updated, err := s.finishRun(ctx, run.ID, normalizeBuildStatus(status), &buildID)
+		updated, err := s.finishRun(ctx, run.ID, normalizeBuildStatus(status), &buildID, nil)
 		if updated {
 			run.Status = normalizeBuildStatus(status)
 			run.JenkinsBuildID = buildID
@@ -409,10 +496,11 @@ func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun
 	}
 }
 
-// finishRun 写入终态（带 pending/running 守卫）；成功写入时保存日志快照并取消轮询
-func (s *PipelineService) finishRun(ctx context.Context, runID string, status string, buildID *int) (bool, error) {
+// finishRun 写入终态（带 pending/running 守卫）；detail 非空时与状态同一次更新落库；
+// 成功写入时保存日志快照并取消轮询
+func (s *PipelineService) finishRun(ctx context.Context, runID string, status string, buildID *int, detail *model.FailureDetail) (bool, error) {
 	now := time.Now()
-	updated, err := s.pipelines.UpdateRunStatusIfActive(ctx, runID, status, buildID, &now)
+	updated, err := s.pipelines.UpdateRunStatusIfActive(ctx, runID, status, buildID, &now, detail)
 	if err != nil || !updated {
 		return updated, err
 	}
@@ -492,7 +580,15 @@ func (s *PipelineService) startPolling(runID string) {
 					// 注意：ctx 已超时，不能再用它做 DB 操作；以全新 context 写入终态
 					finishCtx, finishCancel := context.WithTimeout(context.Background(), 10*time.Second)
 					defer finishCancel()
-					if _, err := s.finishRun(finishCtx, runID, model.PipelineRunStatusFailed, nil); err != nil {
+					detail := &model.FailureDetail{
+						Stage:      "轮询构建状态超时",
+						Category:   "timeout",
+						Summary:    "构建在跟踪时限内未达到终态",
+						Suggestion: triggerSuggestions["timeout"],
+						Source:     model.SourcePlatform,
+						OccurredAt: time.Now(),
+					}
+					if _, err := s.finishRun(finishCtx, runID, model.PipelineRunStatusFailed, nil, detail); err != nil {
 						logger.L.Error("标记构建轮询超时失败", zap.String("run", runID), zap.Error(err))
 					}
 					logger.WithCtx(ctx).Warn("流水线构建轮询超时", zap.String("run", runID))
@@ -531,8 +627,21 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 	for i := range runs {
 		run := &runs[i]
 		if s.provider == nil || !s.provider.Configured() || time.Now().After(run.CreatedAt.Add(s.pollTimeout)) {
+			detail := &model.FailureDetail{
+				Stage:      "恢复在途构建",
+				Category:   "timeout",
+				Summary:    "平台重启后超过跟踪时限仍未终态，已收敛为失败",
+				Suggestion: triggerSuggestions["timeout"],
+				Source:     model.SourcePlatform,
+				OccurredAt: time.Now(),
+			}
+			if s.provider == nil || !s.provider.Configured() {
+				detail.Category = "unconfigured"
+				detail.Summary = "构建引擎未配置或已断开，无法继续跟踪构建"
+				detail.Suggestion = "配置 Jenkins 连接后重新触发构建"
+			}
 			finishCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if _, err := s.finishRun(finishCtx, run.ID, model.PipelineRunStatusFailed, nil); err != nil {
+			if _, err := s.finishRun(finishCtx, run.ID, model.PipelineRunStatusFailed, nil, detail); err != nil {
 				logger.L.Warn("收敛在途构建失败", zap.String("run", run.ID), zap.Error(err))
 			}
 			cancel()

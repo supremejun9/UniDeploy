@@ -1,3 +1,4 @@
+import axios from 'axios'
 import { client } from './client'
 import type { ApiEnvelope } from '../types/api'
 import type {
@@ -5,8 +6,21 @@ import type {
   PipelineRun,
   PipelineRunListResult,
   PipelineRunLogs,
+  TriggerFailureData,
   UpsertPipelinePayload,
 } from '../types/pipeline'
+
+/** 从触发构建的失败响应中提取安全数据负载（run_id 与失败诊断） */
+export function extractTriggerFailure(error: unknown): TriggerFailureData | null {
+  if (!axios.isAxiosError(error)) return null
+  const data = (error.response?.data as { data?: unknown } | undefined)?.data
+  if (!data || typeof data !== 'object') return null
+  const candidate = data as Partial<TriggerFailureData>
+  if (typeof candidate.run_id === 'string' && candidate.run_id !== '') {
+    return candidate as TriggerFailureData
+  }
+  return null
+}
 
 export async function getApplicationPipeline(applicationId: string): Promise<Pipeline> {
   const res = await client.get<ApiEnvelope<Pipeline>, ApiEnvelope<Pipeline>>(

@@ -153,8 +153,9 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 	return &PipelineRunListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
 }
 
-// UpdateRunStatusIfActive 仅当运行记录仍处于 pending/running 时更新状态，返回是否有行被更新
-func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id string, status string, buildID *int, finishedAt *time.Time) (bool, error) {
+// UpdateRunStatusIfActive 仅当运行记录仍处于 pending/running 时更新状态，返回是否有行被更新。
+// failureDetail 非空时与状态同一次更新写入，保证终态与失败原因原子落库，避免并发覆盖。
+func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id string, status string, buildID *int, finishedAt *time.Time, failureDetail *model.FailureDetail) (bool, error) {
 	updates := map[string]any{
 		"status":     status,
 		"updated_at": time.Now(),
@@ -169,6 +170,9 @@ func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id str
 			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
 			*finishedAt,
 		)
+	}
+	if failureDetail != nil {
+		updates["failure_detail"] = *failureDetail
 	}
 	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
 		Where("id = ? AND status IN ?", id, []string{

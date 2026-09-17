@@ -10,6 +10,7 @@ import {
   FileTextOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Card,
   Descriptions,
@@ -29,6 +30,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
   getApplicationPipeline,
+  extractTriggerFailure,
   getPipelineRunLogs,
   listPipelineRuns,
   triggerPipelineBuild,
@@ -147,7 +149,35 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
       window.setTimeout(() => setHighlightRunId(null), 30000)
       await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
     },
-    onError: (error) => message.error(extractErrorMessage(error)),
+    onError: async (error) => {
+      // 触发失败：展示简短原因，并凭 run_id 直接打开对应失败记录
+      const failure = extractTriggerFailure(error)
+      if (failure) {
+        message.error(
+          `${extractErrorMessage(error)}（点击日志可查看原因，追踪编号 ${failure.request_id ?? '-'}）`,
+          6,
+        )
+        setTriggerOpen(false)
+        setHighlightRunId(failure.run_id)
+        window.setTimeout(() => setHighlightRunId(null), 30000)
+        setLogsRun({
+          id: failure.run_id,
+          pipeline_id: pipeline?.id ?? '',
+          jenkins_build_id: 0,
+          status: 'failed',
+          triggered_by: user?.username ?? '',
+          parameters: pairsToRecord(triggerForm.getFieldValue('params') as ParamPair[]),
+          started_at: null,
+          finished_at: new Date().toISOString(),
+          duration_seconds: null,
+          failure_detail: failure.failure_detail ?? null,
+          created_at: new Date().toISOString(),
+        })
+        await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+        return
+      }
+      message.error(extractErrorMessage(error))
+    },
   })
 
   const openConfig = () => {
@@ -171,7 +201,13 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
       width: 165,
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
-    { title: '构建号', dataIndex: 'jenkins_build_id', width: 80, align: 'center' },
+    {
+      title: '构建号',
+      dataIndex: 'jenkins_build_id',
+      width: 100,
+      align: 'center',
+      render: (v: number) => (v > 0 ? v : <Typography.Text type="secondary">未创建构建</Typography.Text>),
+    },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
       title: '参数',
@@ -438,9 +474,33 @@ interface BuildLogDrawerProps {
   onRunUpdate: (run: PipelineRun) => void
 }
 
+// 与后端 FailureDetail.FormatLines 同构：诊断行本地即时渲染，轮询返回后覆盖
+function formatFailureLines(
+  detail: NonNullable<PipelineRun['failure_detail']>,
+  runId: string,
+): string[] {
+  const lines: string[] = []
+  const push = (prefix: string, value?: string) => {
+    if (value) lines.push(`${prefix} ${value}`)
+  }
+  push('[失败原因]', detail.summary)
+  push('[失败阶段]', detail.stage)
+  push('[原因来源]', detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断')
+  if (detail.method && detail.path) push('[请求信息]', `${detail.method} ${detail.path}`)
+  if (detail.upstream_status) push('[返回状态]', `HTTP ${detail.upstream_status}`)
+  if (detail.source === 'jenkins') push('[Jenkins 原因]', detail.evidence)
+  else push('[推断原因]', detail.evidence)
+  push('[处理建议]', detail.suggestion)
+  push('[追踪编号]', `request_id=${detail.request_id ?? '-'} run_id=${runId}`)
+  return lines
+}
+
 export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProps) {
   const [lines, setLines] = useState<string[]>([])
   const [status, setStatus] = useState<PipelineRunStatus>(run.status)
+  // 诊断信息与引擎日志分开存放：不进字节偏移轮询，避免重复或漏行
+  const [diagnostics, setDiagnostics] = useState<string[]>([])
+  const [fetchError, setFetchError] = useState<string>('')
   const offsetRef = useRef(0)
   const pollingRef = useRef(false)
 
@@ -451,6 +511,10 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
     pollingRef.current = true
     try {
       const result = await getPipelineRunLogs(run.id, offsetRef.current)
+      if (result.diagnostics && result.diagnostics.length > 0) {
+        setDiagnostics(result.diagnostics)
+      }
+      setFetchError(result.log_fetch_error ?? '')
       if (result.lines.length > 0) {
         setLines((prev) => [...prev, ...result.lines])
         offsetRef.current = result.next
@@ -469,6 +533,7 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
   useEffect(() => {
     offsetRef.current = 0
     setLines([])
+    setDiagnostics(run.failure_detail ? formatFailureLines(run.failure_detail, run.id) : [])
     setStatus(run.status)
     void poll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -481,12 +546,15 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
   }, [isActiveRun, poll])
 
   const meta = runStatusMeta[status] ?? { color: 'default', text: status }
+  const detail = run.failure_detail
+  // 复制全部：失败诊断 + 追踪编号 + 构建日志
+  const copyText = [...diagnostics, ...lines].join('\n')
 
   return (
     <Drawer
       title={
         <Space>
-          <span>构建日志 · #{run.jenkins_build_id || '-'}</span>
+          <span>构建日志 · {run.jenkins_build_id > 0 ? `#${run.jenkins_build_id}` : '未创建构建'}</span>
           <Tag color={meta.color}>{meta.text}</Tag>
           {!isActiveRun && <span style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)' }}>已结束（日志快照）</span>}
           {isActiveRun && <span style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)' }}>每 2s 自动刷新</span>}
@@ -497,7 +565,51 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
       width={720}
       destroyOnClose
     >
-      <LogViewer lines={lines} height="calc(100vh - 160px)" />
+      {detail && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={detail.summary || '构建失败'}
+          description={
+            <Space direction="vertical" size={2}>
+              <span>失败阶段：{detail.stage}</span>
+              <span>
+                原因来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
+                {detail.upstream_status ? `（HTTP ${detail.upstream_status}）` : ''}
+                {detail.method && detail.path ? ` · ${detail.method} ${detail.path}` : ''}
+              </span>
+              {detail.suggestion && <span>建议：{detail.suggestion}</span>}
+              {detail.request_id && <span style={{ fontSize: 12 }}>追踪编号：request_id={detail.request_id} run_id={run.id}</span>}
+            </Space>
+          }
+        />
+      )}
+      {fetchError && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`拉取构建日志失败：${fetchError}`}
+        />
+      )}
+      {diagnostics.length > 0 && (
+        <pre
+          style={{
+            background: 'rgba(255,77,79,0.06)',
+            border: '1px solid rgba(255,77,79,0.25)',
+            borderRadius: 6,
+            padding: '8px 12px',
+            fontSize: 12,
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all',
+            marginBottom: 12,
+          }}
+        >
+          {diagnostics.join('\n')}
+        </pre>
+      )}
+      <LogViewer lines={lines} copyText={copyText} height="calc(100vh - 160px)" />
     </Drawer>
   )
 }

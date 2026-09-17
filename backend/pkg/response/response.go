@@ -44,3 +44,14 @@ func Fail(c *gin.Context, err error) {
 	}
 	c.AbortWithStatusJSON(appErr.HTTPStatus, ErrorEnvelope{Code: appErr.Code, Message: appErr.Message, Timestamp: now()})
 }
+
+// FailWithData 错误响应附带安全的数据负载（如失败诊断与追踪编号），
+// 数据由调用方保证已脱敏，不走内部错误隐藏逻辑
+func FailWithData(c *gin.Context, err error, data interface{}) {
+	var appErr *errx.AppError
+	if !errors.As(err, &appErr) {
+		logger.L.Error("internal error", zap.Error(err))
+		appErr = errx.Internal("服务器内部错误")
+	}
+	c.AbortWithStatusJSON(appErr.HTTPStatus, Envelope{Code: appErr.Code, Message: appErr.Message, Data: data, Timestamp: now()})
+}

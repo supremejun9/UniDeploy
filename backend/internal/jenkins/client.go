@@ -214,19 +214,18 @@ func (c *Client) BuildJob(ctx context.Context, jobName string, parameters map[st
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("jenkins 触发构建失败: %w", err)
+		// 网络层失败：摘要取底层错误文本（已脱敏），原因来源为平台推断
+		return 0, newTriggerError(0, http.MethodPost, path, "", nil, err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusCreated:
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return 0, ErrUnauthorized
-	case http.StatusNotFound:
-		return 0, ErrJobNotFound
-	default:
-		return 0, fmt.Errorf("jenkins 触发构建: HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		// 保留 Jenkins 返回的具体错误正文（脱敏、限量），不再只留状态码
+		body, truncated := readErrorBody(resp)
+		terr := newTriggerError(resp.StatusCode, http.MethodPost, path, resp.Header.Get("Content-Type"), body, sentinelByStatus(resp.StatusCode))
+		terr.Truncated = truncated || terr.Truncated
+		return 0, terr
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 
 	queueURL := resp.Header.Get("Location")
 	if queueURL == "" {

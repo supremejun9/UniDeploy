@@ -2,6 +2,7 @@ package jenkins
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -157,16 +158,26 @@ func TestJenkinsClientBuildJobResolvesQueue(t *testing.T) {
 func TestJenkinsClientBuildJobUnauthorized(t *testing.T) {
 	server, _ := newMockJenkins(t)
 	client := NewClient(server.URL, "wrong", "creds")
-	if _, err := client.BuildJob(context.Background(), "demo", map[string]string{"BRANCH": "main"}); err != ErrUnauthorized {
+	_, err := client.BuildJob(context.Background(), "demo", map[string]string{"BRANCH": "main"})
+	if !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("期望 ErrUnauthorized，实际 %v", err)
+	}
+	var terr *TriggerError
+	if !errors.As(err, &terr) || terr.Category != CategoryAuth || terr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("401 应带结构化详情，实际 %#v", terr)
 	}
 }
 
 func TestJenkinsClientBuildJobMissingJob(t *testing.T) {
 	server, _ := newMockJenkins(t)
 	client := NewClient(server.URL, "user", "token")
-	if _, err := client.BuildJob(context.Background(), "missing", map[string]string{"BRANCH": "main"}); err != ErrJobNotFound {
+	_, err := client.BuildJob(context.Background(), "missing", map[string]string{"BRANCH": "main"})
+	if !errors.Is(err, ErrJobNotFound) {
 		t.Fatalf("期望 ErrJobNotFound，实际 %v", err)
+	}
+	var terr *TriggerError
+	if !errors.As(err, &terr) || terr.Category != CategoryNotFound {
+		t.Fatalf("404 应带结构化详情，实际 %#v", terr)
 	}
 }
 
