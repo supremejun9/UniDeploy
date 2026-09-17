@@ -6,8 +6,9 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 WORKDIR /app
 RUN npm config set registry ${NPM_REGISTRY}
 COPY package.json package-lock.json* ./
-# legacy-peer-deps：vitest 与 @vitest/coverage-v8 peer 版本不一致，与本地安装方式保持一致
-RUN npm ci --legacy-peer-deps --no-fund --no-audit || npm install --legacy-peer-deps --no-fund --no-audit
+# legacy-peer-deps：vitest 与 @vitest/coverage-v8 peer 版本不一致，与本地安装方式保持一致；
+# 依赖以 package-lock.json 为准（npm ci），不再回退 npm install，装不上即构建失败
+RUN npm ci --legacy-peer-deps --no-fund --no-audit
 COPY . .
 RUN npm run build
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -56,7 +57,7 @@ type SWRClient struct {
 func NewSWRClient(cfg SWRConfig) *SWRClient {
 	return &SWRClient{
 		cfg:  cfg,
-		http: &http.Client{Timeout: 15 * time.Second},
+		http: newRegistryHTTPClient(15 * time.Second),
 	}
 }
 
@@ -183,8 +184,12 @@ func (c *SWRClient) ListTags(ctx context.Context, repo string, limit int) ([]Tag
 	if strings.TrimSpace(c.cfg.ProjectID) == "" {
 		return nil, fmt.Errorf("SWR 配置缺少 project_id，请在系统设置或凭证中补充")
 	}
+	escapedRepo, err := escapeRepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/v2/%s/%s/tags/list?limit=%d&order=createTime_desc",
-		c.swrHost(), c.cfg.ProjectID, repo, limit)
+		c.swrHost(), escapeSegment(c.cfg.ProjectID), escapedRepo, limit)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -241,8 +246,12 @@ func (c *SWRClient) Ping(ctx context.Context) error {
 }
 
 func (c *SWRClient) tagDetail(ctx context.Context, token string, repo string, tag string) (*swrTagDetailResponse, error) {
+	escapedRepo, err := escapeRepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/v2/%s/%s/tags/%s",
-		c.swrHost(), c.cfg.ProjectID, repo, tag)
+		c.swrHost(), escapeSegment(c.cfg.ProjectID), escapedRepo, url.PathEscape(tag))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err

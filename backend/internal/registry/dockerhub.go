@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +33,7 @@ func NewDockerHubClient(username string, token string) *DockerHubClient {
 	c := &DockerHubClient{
 		username: username,
 		token:    token,
-		http:     &http.Client{Timeout: 15 * time.Second},
+		http:     newRegistryHTTPClient(15 * time.Second),
 	}
 	return c.withEndpoints(dockerHubRegistryURL, dockerHubAuthURL)
 }
@@ -58,7 +59,11 @@ func (c *DockerHubClient) do(ctx context.Context, method string, url string, bea
 }
 
 func (c *DockerHubClient) fetchToken(ctx context.Context, repo string) (string, error) {
-	endpoint := fmt.Sprintf("%s?service=%s&scope=repository:%s:pull", c.authURL, dockerHubService, repo)
+	escapedRepo, err := escapeRepoPath(repo)
+	if err != nil {
+		return "", err
+	}
+	endpoint := fmt.Sprintf("%s?service=%s&scope=repository:%s:pull", c.authURL, dockerHubService, escapedRepo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
@@ -106,8 +111,10 @@ type manifestResponse struct {
 	} `json:"manifests"`
 }
 
+// fetchTagDetail 拉取单 Tag 的 manifest/blob 详情；
+// repo 参数必须已经过 escapeRepoPath 转义（由 ListTags 统一处理）
 func (c *DockerHubClient) fetchTagDetail(ctx context.Context, repo string, tag string, token string) (TagInfo, bool) {
-	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", c.registryURL, repo, tag)
+	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", c.registryURL, repo, url.PathEscape(tag))
 	resp, err := c.do(ctx, http.MethodGet, manifestURL, token, manifestAccept)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		if resp != nil {
@@ -122,7 +129,7 @@ func (c *DockerHubClient) fetchTagDetail(ctx context.Context, repo string, tag s
 		return TagInfo{Tag: tag}, false
 	}
 	if manifest.Config.Digest == "" && len(manifest.Manifests) > 0 {
-		subURL := fmt.Sprintf("%s/v2/%s/manifests/%s", c.registryURL, repo, manifest.Manifests[0].Digest)
+		subURL := fmt.Sprintf("%s/v2/%s/manifests/%s", c.registryURL, repo, url.PathEscape(manifest.Manifests[0].Digest))
 		sub, err := c.do(ctx, http.MethodGet, subURL, token, manifestAccept)
 		if err != nil || sub.StatusCode != http.StatusOK {
 			if sub != nil {
@@ -145,7 +152,7 @@ func (c *DockerHubClient) fetchTagDetail(ctx context.Context, repo string, tag s
 	if manifest.Config.Digest == "" {
 		return info, true
 	}
-	blobURL := fmt.Sprintf("%s/v2/%s/blobs/%s", c.registryURL, repo, manifest.Config.Digest)
+	blobURL := fmt.Sprintf("%s/v2/%s/blobs/%s", c.registryURL, repo, url.PathEscape(manifest.Config.Digest))
 	blob, err := c.do(ctx, http.MethodGet, blobURL, token, "")
 	if err != nil || blob.StatusCode != http.StatusOK {
 		if blob != nil {
@@ -175,11 +182,15 @@ func (c *DockerHubClient) ListTags(ctx context.Context, repo string, limit int) 
 	if limit <= 0 {
 		limit = DefaultTagLimit
 	}
+	escapedRepo, err := escapeRepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
 	token, err := c.fetchToken(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	tagsURL := fmt.Sprintf("%s/v2/%s/tags/list?n=100", c.registryURL, repo)
+	tagsURL := fmt.Sprintf("%s/v2/%s/tags/list?n=100", c.registryURL, escapedRepo)
 	resp, err := c.do(ctx, http.MethodGet, tagsURL, token, "")
 	if err != nil {
 		return nil, fmt.Errorf("%w: docker hub api 调用失败: %w", ErrRegistryConnectionFailed, err)
@@ -216,7 +227,7 @@ func (c *DockerHubClient) ListTags(ctx context.Context, repo string, limit int) 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i], _ = c.fetchTagDetail(ctx, repo, name, token)
+			results[i], _ = c.fetchTagDetail(ctx, escapedRepo, name, token)
 		})
 	}
 	wg.Wait()

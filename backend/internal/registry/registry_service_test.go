@@ -3,17 +3,24 @@ package registry
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-// blockPrivateGuard 强制关闭内网放行（模拟 release 模式），返回恢复函数
+// blockPrivateGuard 强制关闭内网放行（模拟 release 模式），返回恢复函数；
+// release 模式下 guard 会做 DNS 复查，注入假 resolver 固定解析到公网 IP，
+// 保证测试不依赖外部 DNS 且公网域名用例可放行
 func blockPrivateGuard(t *testing.T) {
 	t.Helper()
 	SetAllowPrivateEndpoints(false)
-	t.Cleanup(func() { SetAllowPrivateEndpoints(true) })
+	SetDNSResolver(&fakeResolver{ips: []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}})
+	t.Cleanup(func() {
+		SetDNSResolver(net.DefaultResolver)
+		SetAllowPrivateEndpoints(true)
+	})
 }
 
 // TestValidateEndpointURLBlocksInternalTargets SSRF 白名单：
@@ -62,6 +69,57 @@ func TestValidateEndpointURLAllowsPrivateInDev(t *testing.T) {
 		if err := ValidateEndpointURL(raw); err != nil {
 			t.Fatalf("开发模式内网端点 %q 应放行: %v", raw, err)
 		}
+	}
+}
+
+// fakeResolver 假 DNS 解析器：固定返回预设解析结果（模拟公网域名解析到内网 IP）
+type fakeResolver struct {
+	ips []net.IPAddr
+	err error
+}
+
+func (f *fakeResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return f.ips, f.err
+}
+
+// TestValidateEndpointURLDNSRecheck 域名解析出的全部 IP 复查黑名单：
+// 公网域名指向内网 IP（如 rebinding.harbor.example → 10.0.0.8）在 release 模式被拒绝
+func TestValidateEndpointURLDNSRecheck(t *testing.T) {
+	blockPrivateGuard(t)
+	inner := net.ParseIP("10.0.0.8")
+	public := net.ParseIP("93.184.216.34")
+
+	SetDNSResolver(&fakeResolver{ips: []net.IPAddr{{IP: public}}})
+	t.Cleanup(func() { SetDNSResolver(net.DefaultResolver) })
+	if err := ValidateEndpointURL("https://harbor.example.com"); err != nil {
+		t.Fatalf("解析到公网 IP 的域名不应被拒绝: %v", err)
+	}
+
+	SetDNSResolver(&fakeResolver{ips: []net.IPAddr{{IP: public}, {IP: inner}}})
+	if err := ValidateEndpointURL("https://harbor.example.com"); err == nil {
+		t.Fatal("多记录中任一 IP 命中内网段应整体拒绝")
+	}
+
+	SetDNSResolver(&fakeResolver{ips: []net.IPAddr{{IP: net.ParseIP("169.254.169.254")}}})
+	if err := ValidateEndpointURL("https://metadata.example.com"); err == nil {
+		t.Fatal("解析到云元数据链路本地地址应拒绝")
+	}
+
+	SetDNSResolver(&fakeResolver{err: errors.New("nxdomain")})
+	if err := ValidateEndpointURL("https://harbor.example.com"); err == nil {
+		t.Fatal("解析失败应按不可确认公网处理并拒绝")
+	}
+}
+
+// TestValidateEndpointURLDNSRecheckSkippedInDev 开发模式不触发 DNS 复查
+// （假 resolver 一旦被调用即失败，证明跳过了查询）
+func TestValidateEndpointURLDNSRecheckSkippedInDev(t *testing.T) {
+	SetAllowPrivateEndpoints(true)
+	t.Cleanup(func() { SetAllowPrivateEndpoints(true) })
+	SetDNSResolver(&fakeResolver{err: errors.New("开发模式不应发起 DNS 查询")})
+	t.Cleanup(func() { SetDNSResolver(net.DefaultResolver) })
+	if err := ValidateEndpointURL("https://harbor.example.com"); err != nil {
+		t.Fatalf("开发模式不应做 DNS 复查: %v", err)
 	}
 }
 

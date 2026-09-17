@@ -112,6 +112,29 @@ func JoinRepo(prefix string, name string) string {
 	return prefix + "/" + name
 }
 
+// escapeSegment 单段转义：PathEscape 基础上强制转义 &
+// （& 在路径段合法，但被拼入 query 值时会截断参数）
+func escapeSegment(v string) string {
+	return strings.ReplaceAll(url.PathEscape(v), "&", "%26")
+}
+
+// escapeRepoPath 仓库名按 / 拆段逐一 url.PathEscape 后回拼：
+// 阻断 repo 名中 ?、#、%2F 等字符改写请求路径/查询（对齐 harbor.go 的分段转义做法）；
+// "." 与 ".." 纯点段 PathEscape 无法中性化，直接拒绝（放行会被服务端路径规范化穿越）
+func escapeRepoPath(repo string) (string, error) {
+	parts := strings.Split(repo, "/")
+	for _, p := range parts {
+		if p == "." || p == ".." {
+			return "", fmt.Errorf("仓库名含非法路径段: %q", p)
+		}
+	}
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		out[i] = escapeSegment(p)
+	}
+	return strings.Join(out, "/"), nil
+}
+
 func SortByCreatedDesc(tags []TagInfo) []TagInfo {
 	sort.SliceStable(tags, func(i, j int) bool {
 		if tags[i].CreatedAt.Equal(tags[j].CreatedAt) {

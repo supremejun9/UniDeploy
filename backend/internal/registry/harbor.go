@@ -23,7 +23,7 @@ func NewHarborClient(baseURL string, username string, password string) *HarborCl
 		baseURL:  strings.TrimSuffix(baseURL, "/"),
 		username: username,
 		password: password,
-		http:     &http.Client{Timeout: 15 * time.Second},
+		http:     newRegistryHTTPClient(15 * time.Second),
 	}
 }
 

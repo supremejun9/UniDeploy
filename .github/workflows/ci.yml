@@ -68,6 +68,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: 安装依赖
         run: npm ci
+      - name: 依赖审计（只报告不阻断；依赖基线稳定后再收紧为 --audit-level=high 阻断）
+        run: npm audit --omit=dev --audit-level=high || true
       - name: eslint
         run: npm run lint
       - name: vitest 单元测试

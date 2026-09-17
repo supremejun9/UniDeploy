@@ -67,10 +67,50 @@ func TestSWRClientListTags(t *testing.T) {
 	}
 }
 
+// TestSWRConfigValidate 校验配置缺失报错
 func TestSWRConfigValidate(t *testing.T) {
 	client := NewSWRClient(SWRConfig{})
 	if _, err := client.ListTags(context.Background(), "team/app", 10); err == nil || !strings.Contains(err.Error(), "SWR 配置缺少必填项") {
 		t.Fatalf("配置缺失应报错: %v", err)
+	}
+}
+
+// TestSWRRepoPathInjection project_id/repo/tag 拼接端点时危险字符必须保持转义：
+// ?、# 不得提前截断路径，. 段 repo 直接拒绝
+func TestSWRRepoPathInjection(t *testing.T) {
+	var gotListURI, gotDetailURI string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v3/auth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Subject-Token", "test-token")
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/v2/project%3Fx%26y/team%23app/tags/list", func(w http.ResponseWriter, r *http.Request) {
+		gotListURI = r.URL.RequestURI()
+		_, _ = w.Write([]byte(`{"tags":[{"name":"v1?0"}]}`))
+	})
+	mux.HandleFunc("/v2/project%3Fx%26y/team%23app/tags/v1%3F0", func(w http.ResponseWriter, r *http.Request) {
+		gotDetailURI = r.URL.RequestURI()
+		_, _ = w.Write([]byte(`{"name":"v1?0","created":"2026-08-30T10:00:00Z","size":1}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := NewSWRClient(SWRConfig{Region: "cn-north-4", AccessKey: "AK", SecretKey: "SK", ProjectID: "project?x&y"})
+	client.endpointOverride = server.URL
+	if _, err := client.ListTags(context.Background(), "team#app", 10); err != nil {
+		t.Fatalf("list tags: %v", err)
+	}
+	if !strings.HasPrefix(gotListURI, "/v2/project%3Fx%26y/team%23app/tags/list") {
+		t.Fatalf("列表路径危险字符应转义，实际 %q", gotListURI)
+	}
+	if !strings.HasPrefix(gotDetailURI, "/v2/project%3Fx%26y/team%23app/tags/v1%3F0") {
+		t.Fatalf("tag 详情路径危险字符应转义，实际 %q", gotDetailURI)
+	}
+
+	client = NewSWRClient(SWRConfig{Region: "cn-north-4", AccessKey: "AK", SecretKey: "SK", ProjectID: "project-x"})
+	client.endpointOverride = server.URL
+	if _, err := client.ListTags(context.Background(), "a/../b", 10); err == nil {
+		t.Fatal("含 .. 段的 repo 应被拒绝")
 	}
 }
 
