@@ -18,13 +18,22 @@ spec:
         app.kubernetes.io/component: frontend
         app.kubernetes.io/part-of: unideploy
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: frontend
           image: unideploy/frontend:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
-              containerPort: 80
+              # nginx-unprivileged 非 root 监听 8080（R04 容器基线）
+              containerPort: 8080
           livenessProbe:
             httpGet:
               path: /

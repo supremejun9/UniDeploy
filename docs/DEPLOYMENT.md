@@ -310,6 +310,87 @@ gunzip -c unideploy-2026-09-01.sql.gz | docker exec -i unideploy-postgres psql -
 
 > 务必另行备份 `SECRET_ENCRYPT_KEY`：丢失后环境中已加密的 kubeconfig / ArgoCD Token 将无法解密。
 
+## PostgreSQL 传输加密（K8s 方式）
+
+`deploy/k8s/backend-deployment.yaml` 已设 `DB_SSLMODE=require`，postgres StatefulSet 以 `ssl=on` 启动，
+证书取自 `unideploy-secrets` 的 `POSTGRES_SSL_CERT` / `POSTGRES_SSL_KEY`（当前为 placeholder，必须先生成）：
+
+```bash
+# 1) 生成自签证书（生产建议接入企业 CA；10 年有效期，CN 填 Service DNS）
+openssl req -newkey rsa:4096 -nodes -x509 -days 3650 \
+  -keyout pg.key -out pg.crt -subj "/CN=unideploy-postgres"
+
+# 2) 写入 Secret（替换 placeholder 两个 key）
+kubectl -n unideploy create secret generic unideploy-secrets \
+  --from-literal=DB_PASSWORD='<实际密码>' \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n unideploy patch secret unideploy-secrets \
+  -p "{\"stringData\":{\"POSTGRES_SSL_CERT\":\"$(cat pg.crt)\",\"POSTGRES_SSL_KEY\":\"$(cat pg.key)\"}}"
+
+# 3) 重启生效
+kubectl -n unideploy rollout restart statefulset/unideploy-postgres deploy/unideploy-backend
+```
+
+## 告警验证（Docker Compose 形态）
+
+监控栈随 `docker compose up -d` 一起启动（prometheus:9090 / alertmanager:9093，均仅绑定 127.0.0.1）。
+在测试环境按以下步骤验证告警能真正发出（会短暂中断数据库，勿在生产执行）：
+
+```bash
+# 1) 启动监控栈并确认两个组件健康
+cd deploy && docker compose up -d prometheus alertmanager
+curl -s http://127.0.0.1:9090/-/healthy && curl -s http://127.0.0.1:9093/-/healthy
+
+# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 6 条规则处于 inactive/pending 状态
+
+# 3) 制造 5xx：停掉 postgres，后端所有查库请求（如登录）将返回 500
+docker compose stop postgres
+while true; do
+  curl -s -o /dev/null -X POST http://127.0.0.1:8080/api/v1/login \
+    -H 'Content-Type: application/json' -d '{"username":"x","password":"x"}'
+  sleep 1
+done
+
+# 4) 约 5-6 分钟后（for: 5m + group_wait: 30s），打开 Alertmanager UI 确认告警进入：
+#    http://127.0.0.1:9093 可见 HTTPErrorRateHigh（severity=critical）
+
+# 5) 恢复
+docker compose start postgres
+```
+
+> 通知投递地址在 `deploy/.env` 的 `ALERTMANAGER_WEBHOOK_URL` /
+> `ALERTMANAGER_ONCALL_WEBHOOK_URL` 配置（alertmanager 启动时 sed 渲染模板）；
+> 未配置时告警仅进入 AM UI，不送达外部。
+
+## 备份恢复演练（K8s 方式）
+
+备份由 `deploy/k8s/backup-cronjob.yaml` 承担：CronJob 每天 02:00（Asia/Shanghai）
+执行 `pg_dump --format=custom` 到 PVC `unideploy-db-backup`，保留最近 7 份。
+
+```bash
+# 1) 手动触发一次备份
+kubectl -n unideploy create job --from=cronjob/unideploy-db-backup db-backup-manual
+
+# 2) 等待完成并确认日志输出"备份完成: ... .dump"及保留份数（失败时 Pod 非零退出，Job 标记 Failed）
+kubectl -n unideploy wait --for=condition=complete job/db-backup-manual --timeout=300s
+kubectl -n unideploy logs job/db-backup-manual
+
+# 3) 校验 dump 可读（列出归档内容即证明 custom 格式有效）
+kubectl -n unideploy run db-restore-check --rm -it --restart=Never \
+  --image=postgres:15 --overrides='{"spec":{"containers":[{"name":"db-restore-check","image":"postgres:15","command":["sh","-c","ls -lh /backups && pg_restore --list /backups/$(ls -1t /backups | head -1) | head -20"],"volumeMounts":[{"name":"backups","mountPath":"/backups"}]}],"volumes":[{"name":"backups","persistentVolumeClaim":{"claimName":"unideploy-db-backup"}}]}}'
+
+# 4) 恢复到空库演练（先建空库，再 pg_restore；确认数据完整后删除演练库）
+kubectl -n unideploy exec statefulset/unideploy-postgres -- \
+  createdb -U unideploy unideploy_restore_test
+kubectl -n unideploy run db-restore --rm -it --restart=Never \
+  --image=postgres:15 --env=PGPASSWORD='<DB_PASSWORD>' \
+  --overrides='{"spec":{"containers":[{"name":"db-restore","image":"postgres:15","command":["sh","-c","pg_restore -h unideploy-postgres -U unideploy -d unideploy_restore_test /backups/$(ls -1t /backups | head -1)"],"volumeMounts":[{"name":"backups","mountPath":"/backups"}]}],"volumes":[{"name":"backups","persistentVolumeClaim":{"claimName":"unideploy-db-backup"}}]}}'
+
+# 5) 清理演练资源
+kubectl -n unideploy exec statefulset/unideploy-postgres -- dropdb -U unideploy unideploy_restore_test
+kubectl -n unideploy delete job db-backup-manual
+```
+
 ## 安全清单
 
 - [ ] 修改初始管理员密码（默认 admin/admin123 仅首次登录）

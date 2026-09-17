@@ -19,9 +19,39 @@ spec:
         app.kubernetes.io/component: database
         app.kubernetes.io/part-of: unideploy
     spec:
+      # postgres:15 官方镜像内 postgres 用户 UID/GID=999；fsGroup 保证 PVC 数据目录可写
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: postgres-ssl
+          secret:
+            secretName: unideploy-secrets
+            items:
+              - key: POSTGRES_SSL_CERT
+                path: tls.crt
+              - key: POSTGRES_SSL_KEY
+                path: tls.key
       containers:
         - name: postgres
           image: postgres:15
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # R04 传输加密：ssl=on 配合 backend 的 DB_SSLMODE=require；
+          # 证书来自 unideploy-secrets（生成方式见 docs/DEPLOYMENT.md）
+          args:
+            - -c
+            - ssl=on
+            - -c
+            - ssl_cert_file=/etc/postgres-ssl/tls.crt
+            - -c
+            - ssl_key_file=/etc/postgres-ssl/tls.key
           ports:
             - name: pg
               containerPort: 5432
@@ -40,11 +70,22 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: postgres-ssl
+              mountPath: /etc/postgres-ssl
+              readOnly: true
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", "unideploy", "-d", "unideploy"]
             initialDelaySeconds: 5
             periodSeconds: 10
+          # 存活探针：阈值与 readiness 保持一致，进程僵死时由 kubelet 重启容器
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "unideploy", "-d", "unideploy"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
           resources:
             requests:
               cpu: 100m
@@ -60,6 +101,8 @@ spec:
         resources:
           requests:
             storage: 10Gi
+      # 非 root 运行时 PGDATA 需对 UID 999 可写（由 fsGroup 保证）
+      # 注意：StatefulSet 模板卷不支持 fsGroupChangePolicy，默认按 fsGroup 递归授权
 ---
 apiVersion: v1
 kind: Service

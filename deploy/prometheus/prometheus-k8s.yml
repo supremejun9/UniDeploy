@@ -1,0 +1,35 @@
+# UniDeploy Prometheus 抓取配置 —— Kubernetes 专用
+# K8s 下应将 target 改用 Service DNS 名（<service>.<namespace>.svc:<port>）后再上线；
+# 本文件以同 Namespace 短名为默认值，便于小规模快速起步。
+# 语法校验：
+#   docker run --rm -v $(pwd):/check:ro prom/prometheus:latest promtool check config /check/prometheus-k8s.yml
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# 告警推送目标：R03 告警闭环；alertmanager 未部署在本 Namespace 时改为完整 Service DNS
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  # 后端业务指标（/metrics 端点无 JWT 鉴权，依靠网络层隔离，务必仅内网可达）
+  - job_name: unideploy-backend
+    metrics_path: /metrics
+    static_configs:
+      # K8s 下应改用 backend Service DNS 名，如 unideploy-backend.unideploy.svc:8080
+      - targets: ["backend:8080"]
+
+  # kube-state-metrics（F-19）：BackendPodRestarting 告警依赖的
+  # kube_pod_container_status_restarts_total 指标数据源；
+  # 未部署该组件时此告警永远无数据（规则静默失效，不报错）
+  - job_name: kube-state-metrics
+    scrape_interval: 30s
+    static_configs:
+      # K8s 下应改用对应 Service DNS 名，如 kube-state-metrics.kube-system.svc:8080
+      - targets: ["kube-state-metrics:8080"]

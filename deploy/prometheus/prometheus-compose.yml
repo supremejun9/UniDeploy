@@ -1,0 +1,34 @@
+# UniDeploy Prometheus 抓取配置 —— Docker Compose 专用
+# target 使用 compose 服务名；Kubernetes 部署请改用 prometheus-k8s.yml
+# 语法校验：
+#   docker run --rm -v $(pwd):/check:ro prom/prometheus:latest promtool check config /check/prometheus-compose.yml
+#   docker run --rm -v $(pwd):/check:ro prom/prometheus:latest promtool check rules /check/alerts.yml
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# 告警推送目标：R03 告警闭环，指向 compose 网络内的 alertmanager 服务
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  # 后端业务指标（/metrics 端点无 JWT 鉴权，依靠网络层隔离，务必仅内网可达）
+  - job_name: unideploy-backend
+    metrics_path: /metrics
+    static_configs:
+      # docker-compose 服务名；独立运行本容器时改为可达地址（如 host.docker.internal:8080）
+      - targets: ["unideploy-backend:8080"]
+
+  # kube-state-metrics（F-19）：BackendPodRestarting 告警依赖的
+  # kube_pod_container_status_restarts_total 指标数据源；
+  # compose 部署形态默认未包含该组件，此 job 抓取失败不影响其他告警
+  - job_name: kube-state-metrics
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["kube-state-metrics:8080"]

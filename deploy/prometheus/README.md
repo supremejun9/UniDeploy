@@ -6,40 +6,58 @@
 
 | 文件 | 用途 |
 | :--- | :--- |
-| `prometheus.yml` | 抓取配置：15s 周期抓取后端 `/metrics`，加载 `alerts.yml` 告警规则 |
+| `prometheus-compose.yml` | 抓取配置（Docker Compose 形态）：target 用 compose 服务名，`alerting` 段指向 compose 内 alertmanager |
+| `prometheus-k8s.yml` | 抓取配置（Kubernetes 形态）：K8s 部署时使用，上线前将 target 改为 Service DNS 名 |
 | `alerts.yml` | 6 条业务告警规则（通知积压、成功率、外部/HTTP 错误率、approved 滞留、Pod 重启） |
+
+`docker-compose.yml` 已将 prometheus + alertmanager 纳入部署拓扑（R03 告警闭环），
+`docker compose up -d` 即启动完整监控栈。
 
 ## 快速接入
 
-### 方式一：Docker 独立实例（体验/小规模）
+### 方式一：Docker Compose（随平台一起部署，推荐）
+
+```bash
+cd deploy
+docker compose up -d prometheus alertmanager
+```
+
+- Prometheus UI：http://127.0.0.1:9090（仅绑定本机回环地址）
+- Alertmanager UI：http://127.0.0.1:9093（仅绑定本机回环地址）
+- 告警通知地址在 `deploy/.env` 中配置 `ALERTMANAGER_WEBHOOK_URL` /
+  `ALERTMANAGER_ONCALL_WEBHOOK_URL`，alertmanager 启动时以 sed 渲染模板生成实际配置。
+
+### 方式二：Docker 独立实例（体验/小规模）
 
 ```bash
 cd deploy/prometheus
 docker run -d --name unideploy-prometheus -p 9090:9090 \
   --network unideploy_default \
-  -v $(pwd)/prometheus.yml:/etc/prometheus/prometheus.yml:ro \
+  -v $(pwd)/prometheus-compose.yml:/etc/prometheus/prometheus.yml:ro \
   -v $(pwd)/alerts.yml:/etc/prometheus/alerts.yml:ro \
   prom/prometheus:latest
 ```
 
 > `--network` 指向 UniDeploy 的 compose 网络以便解析 `unideploy-backend` 主机名；
-> 目标地址不在该网络时，把 `prometheus.yml` 中的 target 改为可达地址（如 `host.docker.internal:8080`）。
+> 目标地址不在该网络时，把 `prometheus-compose.yml` 中的 target 改为可达地址（如 `host.docker.internal:8080`）。
 
-### 方式二：接入已有 Prometheus
+### 方式三：接入已有 Prometheus
 
-把本目录两个文件内容合并进现有配置：
+把本目录文件内容合并进现有配置：
 
 1. `scrape_configs` 追加 `unideploy-backend` job（target 指向实际后端地址）。
 2. `rule_files` 追加 `alerts.yml`（或将其纳入既有规则目录）。
-3. `kubectl rollout restart` 或向 Prometheus 发送 `/-/reload`（需启动时带 `--web.enable-lifecycle`）。
+3. `alerting` 段指向实际 alertmanager 地址。
+4. `kubectl rollout restart` 或向 Prometheus 发送 `/-/reload`（需启动时带 `--web.enable-lifecycle`）。
 
-### 方式三：Kubernetes
+### 方式四：Kubernetes
 
-将 `prometheus.yml` 与 `alerts.yml` 制作成 ConfigMap 挂载到 Prometheus Pod：
+使用 `prometheus-k8s.yml`（K8s 下应把 target 改为 Service DNS 名后再上线），
+与 `alerts.yml` 一起制作成 ConfigMap 挂载到 Prometheus Pod：
 
 ```bash
 kubectl -n unideploy create configmap unideploy-prometheus \
-  --from-file=prometheus.yml --from-file=alerts.yml
+  --from-file=prometheus-k8s.yml --from-file=alerts.yml
 ```
 
 若使用 kube-prometheus-stack，也可将 `alerts.yml` 中的规则组转写为 `PrometheusRule` CRD。
@@ -47,8 +65,10 @@ kubectl -n unideploy create configmap unideploy-prometheus \
 ## 配置校验
 
 ```bash
-promtool check config prometheus.yml
-promtool check rules alerts.yml
+docker run --rm -v $(pwd):/check:ro prom/prometheus:latest \
+  promtool check config /check/prometheus-compose.yml
+docker run --rm -v $(pwd):/check:ro prom/prometheus:latest \
+  promtool check rules /check/alerts.yml
 ```
 
 ## 指标清单（unideploy_*）

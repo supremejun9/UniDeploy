@@ -12,7 +12,8 @@ RUN npm ci --legacy-peer-deps --no-fund --no-audit
 COPY . .
 RUN npm run build
 
-FROM nginx:1.27-alpine
+# 非特权镜像：内置 USER 101，监听 8080（R04 容器安全基线，与 k8s/compose 端口配置联动）
+FROM nginxinc/nginx-unprivileged:1.27-alpine
 COPY --from=builder /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
-EXPOSE 80
+EXPOSE 8080

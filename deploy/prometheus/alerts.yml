@@ -24,18 +24,20 @@ groups:
           summary: "通知发件箱存在长期滞留消息"
           description: "最老待派发消息已滞留 {{ $value | humanizeDuration }}（阈值 10 分钟），审批提醒可能未送达"
 
-      # 2. 部署成功率（1h 窗口 < 80%）
+      # 2. 部署成功率（6h 窗口 < 80%）
       - alert: DeploymentSuccessRateLow
         expr: |
-          sum(rate(unideploy_deployment_result_total{status="success"}[1h]))
+          sum(increase(unideploy_deployment_result_total{status="success"}[6h]))
             /
-          sum(rate(unideploy_deployment_result_total[1h])) < 0.8
-        for: 10m
+          sum(increase(unideploy_deployment_result_total[6h])) < 0.8
+        for: 30m
         labels:
           severity: critical
         annotations:
           summary: "部署成功率过低"
-          description: "最近 1 小时部署成功率低于 80%（当前 {{ $value | humanizePercentage }}）"
+          description: "最近 6 小时部署成功率低于 80%（当前 {{ $value | humanizePercentage }}）"
+        # 注：团队部署频次低，1h rate() 窗口样本稀少，个别失败即可击穿阈值造成误报；
+        # 改用 6h 窗口并对 for 延长至 30m，牺牲灵敏度换取低流量下的稳定性
 
       # 3. ArgoCD API 5xx/失败率（5m 窗口 > 5%）
       - alert: ArgoCDAPIErrorRateHigh

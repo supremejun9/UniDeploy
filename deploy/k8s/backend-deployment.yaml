@@ -21,10 +21,18 @@ spec:
         app.kubernetes.io/component: backend
         app.kubernetes.io/part-of: unideploy
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: backend
           image: unideploy/backend:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
               containerPort: 8080
@@ -42,7 +50,8 @@ spec:
             - name: DB_NAME
               value: unideploy
             - name: DB_SSLMODE
-              value: disable
+              # R04 传输加密：集群内数据库连接强制 SSL（postgres StatefulSet 需启用 ssl=on）
+              value: require
             - name: DB_AUTO_MIGRATE
               value: "false"
             - name: INIT_ADMIN_USERNAME
