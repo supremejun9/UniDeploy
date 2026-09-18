@@ -3,6 +3,7 @@
 package metrics
 
 import (
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -65,6 +66,48 @@ var (
 		Name: "unideploy_retention_deleted_total",
 		Help: "数据保留策略清理的过期记录数（按表）",
 	}, []string{"table"})
+	// PipelineRunResultTotal 构建终态计数（按状态：success/failed）
+	PipelineRunResultTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "unideploy_pipeline_run_result_total",
+		Help: "流水线构建终态计数（按状态）",
+	}, []string{"status"})
+	// PipelineRunDurationSeconds 构建耗时分布（pending/running → 终态）
+	PipelineRunDurationSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "unideploy_pipeline_run_duration_seconds",
+		Help:    "流水线构建从开始到终态的耗时分布",
+		Buckets: []float64{10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
+	})
+	// ApprovalWaitSeconds 审批单从创建到被处理的等待时长（approve/reject/expire 全路径）
+	ApprovalWaitSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "unideploy_approval_wait_seconds",
+		Help:    "审批单等待处理时长（创建 → 通过/拒绝/超时收敛）",
+		Buckets: []float64{60, 300, 900, 1800, 3600, 6 * 3600, 12 * 3600, 24 * 3600, 48 * 3600},
+	})
+	// DBPoolInUse 当前使用中的数据库连接数
+	DBPoolInUse = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_db_pool_in_use",
+		Help: "数据库连接池使用中连接数",
+	})
+	// DBPoolWaitCountTotal 等待空闲数据库连接的累计次数（持续增长=池过小或慢查询）
+	DBPoolWaitCountTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "unideploy_db_pool_wait_count_total",
+		Help: "等待空闲数据库连接的总次数",
+	})
+	// DBPoolMaxOpen 连接池最大打开连接数
+	DBPoolMaxOpen = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_db_pool_max_open",
+		Help: "数据库连接池 MaxOpenConns 上限",
+	})
+	// ArtifactStorageBytes 制品存储占用磁盘字节数（周期扫描根目录累计）
+	ArtifactStorageBytes = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_artifact_storage_bytes",
+		Help: "制品本地存储根目录占用字节数",
+	})
+	// ArgoCDDriftApps ArgoCD OutOfSync 应用数（GetDriftSummary 周期刷新）
+	ArgoCDDriftApps = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_argocd_drift_apps",
+		Help: "ArgoCD 处于 OutOfSync 状态的应用数量",
+	})
 )
 
 // ObserveExternalCall 记录一次外部系统调用：耗时 + 失败计数
@@ -122,3 +165,44 @@ func AddRetentionDeleted(table string, n int64) {
 		RetentionDeletedTotal.WithLabelValues(table).Add(float64(n))
 	}
 }
+
+// ObservePipelineRunResult 构建终态打点：结果计数 + 耗时（startedAt 为空时跳过耗时）
+func ObservePipelineRunResult(status string, startedAt *time.Time, finishedAt time.Time) {
+	PipelineRunResultTotal.WithLabelValues(status).Inc()
+	if startedAt != nil {
+		PipelineRunDurationSeconds.Observe(finishedAt.Sub(*startedAt).Seconds())
+	}
+}
+
+// ObserveApprovalWait 审批等待时长观测（创建 → 处理完成）
+func ObserveApprovalWait(seconds float64) {
+	ApprovalWaitSeconds.Observe(seconds)
+}
+
+// SetArtifactStorageBytes 更新制品存储占用字节数
+func SetArtifactStorageBytes(bytes int64) {
+	ArtifactStorageBytes.Set(float64(bytes))
+}
+
+// SetArgoCDDriftApps 更新 ArgoCD OutOfSync 应用数
+func SetArgoCDDriftApps(n int) {
+	ArgoCDDriftApps.Set(float64(n))
+}
+
+// SetDBPoolStats 连接池指标快照：InUse/MaxOpen 直接 Set；
+// WaitCount 为数据库驱动侧的自启动累计值，此处换算为增量后累加（保持 Counter 语义）
+func SetDBPoolStats(inUse int, waitCountTotal int64, maxOpen int) {
+	DBPoolInUse.Set(float64(inUse))
+	dbPoolWaitMu.Lock()
+	if waitCountTotal > dbPoolLastWaitCount {
+		DBPoolWaitCountTotal.Add(float64(waitCountTotal - dbPoolLastWaitCount))
+	}
+	dbPoolLastWaitCount = waitCountTotal
+	dbPoolWaitMu.Unlock()
+	DBPoolMaxOpen.Set(float64(maxOpen))
+}
+
+var (
+	dbPoolWaitMu        sync.Mutex
+	dbPoolLastWaitCount int64
+)

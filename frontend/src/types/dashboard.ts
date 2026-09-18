@@ -45,3 +45,32 @@ export interface DashboardTrends {
   deployments: TrendPoint[]
   builds: TrendPoint[]
 }
+
+export interface DoraDailyPoint {
+  date: string
+  deployments: number
+  failures: number
+}
+
+export interface DoraSummary {
+  days: number
+  deployment_frequency: number
+  lead_time_seconds: number | null
+  mttr_seconds: number | null
+  change_failure_rate: number
+  methodology: string
+  daily: DoraDailyPoint[]
+}
+
+export interface DriftItem {
+  application: string
+  environment: string
+  sync_status: string
+  checked_at: string
+}
+
+export interface DriftSummary {
+  total_apps: number
+  drift_apps: number
+  items: DriftItem[]
+}

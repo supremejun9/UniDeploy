@@ -50,7 +50,7 @@ var auditRoutes = map[string]struct {
 	"PUT /api/v1/credentials/:id":                   {"credential.update", "credential"},
 	"DELETE /api/v1/credentials/:id":                {"credential.delete", "credential"},
 	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
-	"POST /api/v1/login":                             {"login", "auth"},
+	"POST /api/v1/login":                              {"login", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
 }
 

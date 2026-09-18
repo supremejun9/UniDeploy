@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -504,6 +505,10 @@ func (s *PipelineService) finishRun(ctx context.Context, runID string, status st
 	if err != nil || !updated {
 		return updated, err
 	}
+	// R13：构建终态打点（结果计数 + 耗时）；回查 started_at，查询失败只跳过耗时维度
+	if run, rerr := s.pipelines.FindRunByID(ctx, runID); rerr == nil {
+		metrics.ObservePipelineRunResult(status, run.StartedAt, now)
+	}
 	s.stopPolling(runID)
 	if s.provider != nil && s.provider.Configured() && buildID != nil && *buildID > 0 {
 		// 保存日志快照（截断到最大长度），供终态后回看
@@ -556,6 +561,8 @@ func (s *PipelineService) startPolling(runID string) {
 		prev.cancel()
 	}
 	s.pollCancels[runID] = handle
+	// R13：build 维度在途轮询数量（对齐 deployment 侧打点位置）
+	metrics.SetActivePollers("build", len(s.pollCancels))
 	s.pollMu.Unlock()
 
 	// Add 严禁移入 goSafe 内部：goroutine 启动与 DrainPollers 的 Wait 并发时
@@ -565,9 +572,11 @@ func (s *PipelineService) startPolling(runID string) {
 		defer s.pollWG.Done()
 		defer func() {
 			s.pollMu.Lock()
+			// 仅当映射仍指向本次轮询时才清理，避免误删后续新轮询的句柄
 			if cur, ok := s.pollCancels[runID]; ok && cur == handle {
 				delete(s.pollCancels, runID)
 			}
+			metrics.SetActivePollers("build", len(s.pollCancels))
 			s.pollMu.Unlock()
 			cancel()
 		}()
@@ -734,6 +743,7 @@ func (s *PipelineService) stopPolling(runID string) {
 	handle, ok := s.pollCancels[runID]
 	if ok {
 		delete(s.pollCancels, runID)
+		metrics.SetActivePollers("build", len(s.pollCancels))
 	}
 	s.pollMu.Unlock()
 	if ok && handle != nil && handle.cancel != nil {
@@ -753,6 +763,7 @@ func (s *PipelineService) DrainPollers(ctx context.Context) {
 		handles = append(handles, handle)
 		delete(s.pollCancels, runID)
 	}
+	metrics.SetActivePollers("build", 0)
 	s.pollMu.Unlock()
 	for _, handle := range handles {
 		if handle != nil && handle.cancel != nil {

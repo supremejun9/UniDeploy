@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -53,6 +55,17 @@ func Connect(cfg *config.Config) (*gorm.DB, error) {
 	sqlDB.SetMaxIdleConns(getEnvInt("DB_MAX_IDLE_CONNS", 5))
 	sqlDB.SetMaxOpenConns(getEnvInt("DB_MAX_OPEN_CONNS", 25))
 	sqlDB.SetConnMaxLifetime(time.Hour)
+
+	// R13：连接池指标周期导出（in_use / wait_count / max_open），
+	// safego 包裹防 panic 拖垮进程；独立 context 不随请求取消
+	safego.Go("database.poolMetrics", func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			stats := sqlDB.Stats()
+			metrics.SetDBPoolStats(stats.InUse, stats.WaitCount, stats.MaxOpenConnections)
+		}
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

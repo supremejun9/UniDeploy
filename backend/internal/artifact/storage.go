@@ -61,6 +61,9 @@ func safeKey(key string) (string, error) {
 	return strings.TrimPrefix(clean, "/"), nil
 }
 
+// Root 返回本地存储根目录（磁盘用量指标扫描用）；仅 LocalStorage 实现
+func (s *LocalStorage) Root() string { return s.root }
+
 func (s *LocalStorage) path(key string) (string, error) {
 	clean, err := safeKey(key)
 	if err != nil {

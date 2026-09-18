@@ -1,7 +1,10 @@
 package dashboard
 
 import (
+	"strconv"
+
 	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
 )
 
@@ -83,6 +86,54 @@ func (h *Handler) Environments(c *gin.Context) {
 //	@Router			/api/v1/dashboard/trends [get]
 func (h *Handler) Trends(c *gin.Context) {
 	result, err := h.svc.Trends(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+// DORA
+//
+//	@Summary		DORA 四指标
+//	@Description	部署频率、变更前置时长（lead time，近似口径见响应 methodology 字段）、MTTR、变更失败率，附逐日趋势
+//	@Tags			仪表盘
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			days	query	int	false	"统计天数（默认 30，范围 1-90）"
+//	@Success		200		{object}	response.Envelope{data=dashboard.DORAResult}	"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
+//	@Router			/api/v1/dashboard/dora [get]
+func (h *Handler) DORA(c *gin.Context) {
+	days := 30
+	if raw := c.Query("days"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			response.Fail(c, errx.Validation("days 必须为正整数"))
+			return
+		}
+		days = n
+	}
+	result, err := h.svc.DORA(c.Request.Context(), days)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+// Drift
+//
+//	@Summary		ArgoCD 漂移检测
+//	@Description	聚合全部环境的 OutOfSync 应用列表（60s 缓存）
+//	@Tags			仪表盘
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=dashboard.DriftSummary}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
+//	@Router			/api/v1/dashboard/drift [get]
+func (h *Handler) Drift(c *gin.Context) {
+	result, err := h.svc.GetDriftSummary(c.Request.Context())
 	if err != nil {
 		response.Fail(c, err)
 		return

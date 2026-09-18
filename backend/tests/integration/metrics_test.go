@@ -140,3 +140,52 @@ func TestMetricsOutboxDispatch(t *testing.T) {
 		t.Fatalf("outbox_oldest_pending_age_seconds 应存在且 >= 0，实际 %v exists=%v", v, ok)
 	}
 }
+
+// TestMetricsPipelineBuildLifecycle R13：build 维度轮询生命周期与构建终态指标接线——
+// 触发构建后 active_pollers{kind="build"} 增长，回调终态后回落且 result_total 增长
+func TestMetricsPipelineBuildLifecycle(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/job/poll-job/build", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/queue/item/9")
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/queue/item/9/api/json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"executable":{"number":42}}`))
+	})
+	server := newPipelineTestServer(t, mux, withOpenCallbackToken("open-cb-token"))
+	appID, _ := createAppAndEnv(t, server, "metrics-poll", "staging-mpoll", "http://argocd-unused")
+	pipelineID := createPipelineForApp(t, server, appID, map[string]any{
+		"jenkins_job_name": "poll-job",
+		"jenkins_params":   map[string]string{},
+		"auto_trigger":     false,
+	})
+
+	w := doRequest(t, server, http.MethodPost, "/api/v1/pipelines/"+pipelineID+"/build", developerTok, nil)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("触发构建应 201，实际 %d，响应: %s", w.Code, w.Body.String())
+	}
+	// active_pollers 是进程级全局 gauge：全量跑时可能残留其他用例的在途轮询，
+	// 因此不断言绝对值变化，只断言触发后存在在途 build 轮询；
+	// 本 run 的收敛以 result_total 增长为准
+	mid, ok := metricValue(t, server, `unideploy_active_pollers{kind="build"}`)
+	if !ok || mid < 1 {
+		t.Fatalf("触发构建后应存在在途 build 轮询: ok=%v value=%v", ok, mid)
+	}
+
+	resBefore, _ := metricValue(t, server, `unideploy_pipeline_run_result_total{status="success"}`)
+	cb := postOpenCallback(t, server, "open-cb-token", map[string]any{
+		"pipeline_id": pipelineID,
+		"status":      "success",
+	})
+	if cb.Code != http.StatusOK {
+		t.Fatalf("回调应成功，实际 %d，响应: %s", cb.Code, cb.Body.String())
+	}
+	resAfter, _ := metricValue(t, server, `unideploy_pipeline_run_result_total{status="success"}`)
+	if resAfter-resBefore < 1 {
+		t.Fatalf("pipeline_run_result_total{success} 应增长: before=%v after=%v", resBefore, resAfter)
+	}
+}

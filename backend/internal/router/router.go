@@ -87,8 +87,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	r.Use(
 		middleware.RequestID(),
 		middleware.RequestLogger(),
-		middleware.Recovery(),
+		// Metrics 在 Recovery 外层（R13）：handler panic 先被内层 Recovery 捕获写 500，
+		// 再回到 Metrics 记录，保证 panic 路径 inflight 归零且 5xx 计入 http_requests_total
 		middleware.Metrics(),
+		middleware.Recovery(),
 		middleware.CORS(cfg.Server.CORSOrigins),
 	)
 	// 审计中间件须注册在鉴权组之内层可见位置：写操作完成后读取 Auth 注入的操作人上下文
@@ -258,6 +260,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			dash.GET("/activity", h.Dashboard.Activity)
 			dash.GET("/environments", h.Dashboard.Environments)
 			dash.GET("/trends", h.Dashboard.Trends)
+			dash.GET("/dora", h.Dashboard.DORA)
+			dash.GET("/drift", h.Dashboard.Drift)
 		}
 
 		// ---- Pod 运维（全局维度：任意 namespace，需 pods:logs / pods:exec）----

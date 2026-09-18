@@ -83,3 +83,15 @@ groups:
         annotations:
           summary: "后端 Pod 频繁重启"
           description: "backend 容器 30 分钟内重启超过 3 次（当前 {{ $value }}），注意结合启动日志与 OOM 事件排查"
+
+      # 7. ArgoCD 配置漂移（R29）：OutOfSync 应用数 > 0 持续 30 分钟。
+      # 指标由后端 GetDriftSummary 周期刷新（unideploy_argocd_drift_apps），
+      # 集群实际状态与 Git 声明不一致超过容忍时间，可能为绕过平台的手工变更
+      - alert: ArgoCDDriftDetected
+        expr: unideploy_argocd_drift_apps > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ArgoCD 检测到配置漂移"
+          description: "{{ $value }} 个应用持续处于 OutOfSync 状态超过 30 分钟，请核查是否绕过平台的手工集群变更"

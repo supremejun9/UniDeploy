@@ -7,13 +7,16 @@ import {
   ArrowUpOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
+  InfoCircleOutlined,
   ReloadOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
 import {
+  Badge,
   Button,
   Card,
   Col,
+  Popover,
   Row,
   Space,
   Spin,
@@ -28,12 +31,21 @@ import relativeTime from 'dayjs/plugin/relativeTime'
 import 'dayjs/locale/zh-cn'
 import {
   getDashboardActivity,
+  getDashboardDrift,
+  getDashboardDora,
   getDashboardEnvironments,
   getDashboardOverview,
   getDashboardTrends,
 } from '../api/dashboard'
 import { formatDuration } from '../utils/format'
-import type { DashboardActivity, DashboardOverview, DashboardTrends, EnvironmentHealth } from '../types/dashboard'
+import type {
+  DashboardActivity,
+  DashboardOverview,
+  DashboardTrends,
+  DoraSummary,
+  DriftSummary,
+  EnvironmentHealth,
+} from '../types/dashboard'
 
 dayjs.extend(relativeTime)
 dayjs.locale('zh-cn')
@@ -55,6 +67,8 @@ const activityStatusMeta: Record<string, { color: string; text: string }> = {
 export default function DashboardPage() {
   const navigate = useNavigate()
   const [autoRefresh, setAutoRefresh] = useState(true)
+  // R29：漂移应用列表展开态（默认收起，角标点击展开）
+  const [showDrift, setShowDrift] = useState(false)
 
   const overviewQuery = useQuery({
     queryKey: ['dashboard-overview'],
@@ -73,6 +87,16 @@ export default function DashboardPage() {
     queryKey: ['dashboard-activity'],
     queryFn: getDashboardActivity,
     refetchInterval: autoRefresh ? AUTO_REFRESH_MS : false,
+  })
+  // R28：DORA 四指标（30 天窗口）与 R29 漂移列表
+  const doraQuery = useQuery({
+    queryKey: ['dashboard-dora'],
+    queryFn: () => getDashboardDora(30),
+  })
+  const driftQuery = useQuery({
+    queryKey: ['dashboard-drift'],
+    queryFn: getDashboardDrift,
+    refetchInterval: autoRefresh ? AUTO_REFRESH_MS * 6 : false,
   })
 
   // overview / trends 跟随总开关，独立节流：10s 过快但成本低，直接同步刷新
@@ -119,11 +143,30 @@ export default function DashboardPage() {
           </Card>
         </Col>
         <Col xs={24} lg={10}>
-          <Card title="环境健康" size="small">
+          <Card
+            title={
+              // R29：漂移应用角标，点击展开 OutOfSync 列表
+              <Space
+                style={{ cursor: (driftQuery.data?.drift_apps ?? 0) > 0 ? 'pointer' : 'default' }}
+                onClick={() => {
+                  if ((driftQuery.data?.drift_apps ?? 0) > 0) setShowDrift((v) => !v)
+                }}
+              >
+                <span>环境健康</span>
+                {(driftQuery.data?.drift_apps ?? 0) > 0 && (
+                  <Badge count={driftQuery.data?.drift_apps} color="#fa8c16" />
+                )}
+              </Space>
+            }
+            size="small"
+          >
             <EnvironmentList query={environmentsQuery} />
+            {showDrift && <DriftList summary={driftQuery.data} loading={driftQuery.isLoading} />}
           </Card>
         </Col>
       </Row>
+
+      <DoraSection query={doraQuery} />
 
       <Card title="最近活动" size="small">
         <ActivityTimeline
@@ -381,8 +424,7 @@ function ActivityTimeline({
   items?: DashboardActivity[]
   loading: boolean
   onSelect: (item: DashboardActivity) => void
-}) {
-  if (loading) {
+}) {  if (loading) {
     return <Spin style={{ display: 'block', margin: '40px auto' }} />
   }
   const list = items ?? []
@@ -424,5 +466,169 @@ function ActivityTimeline({
         }
       })}
     />
+  )
+}
+
+// DoraSection DORA 四指标卡片区（R28）：四个数值 + 30 天逐日部署/失败迷你趋势；
+// lead time 为近似口径，口径全文在接口 methodology 字段，此处以信息图标悬浮展示
+function DoraSection({ query }: { query: QueryLike<DoraSummary> }) {
+  const data = query.data
+  const methodology = data?.methodology ?? ''
+  return (
+    <Card
+      title={
+        <Space>
+          <span>DORA 指标（{data?.days ?? 30} 天）</span>
+          {methodology && (
+            <Popover content={<div style={{ maxWidth: 420 }}>{methodology}</div>} title="统计口径">
+              <InfoCircleOutlined style={{ color: 'rgba(0,0,0,0.45)' }} />
+            </Popover>
+          )}
+        </Space>
+      }
+      size="small"
+    >
+      {!data ? (
+        <Spin style={{ display: 'block', margin: '24px auto' }} />
+      ) : (
+        <Row gutter={[16, 16]}>
+          <Col xs={12} md={6}>
+            <Card size="small">
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                部署频率
+              </Typography.Text>
+              <div>
+                <Typography.Title level={3} style={{ margin: '4px 0 0' }}>
+                  {data.deployment_frequency}
+                  <span style={{ fontSize: 14, color: 'rgba(0,0,0,0.45)' }}> 次/天</span>
+                </Typography.Title>
+              </div>
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card size="small">
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                变更前置时长（中位）
+              </Typography.Text>
+              <div>
+                <Typography.Title level={3} style={{ margin: '4px 0 0' }}>
+                  {data.lead_time_seconds === null ? '-' : formatDuration(Math.round(data.lead_time_seconds))}
+                </Typography.Title>
+              </div>
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card size="small">
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                MTTR（中位）
+              </Typography.Text>
+              <div>
+                <Typography.Title level={3} style={{ margin: '4px 0 0' }}>
+                  {data.mttr_seconds === null ? '-' : formatDuration(Math.round(data.mttr_seconds))}
+                </Typography.Title>
+              </div>
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card size="small">
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                变更失败率
+              </Typography.Text>
+              <div>
+                <Typography.Title level={3} style={{ margin: '4px 0 0' }}>
+                  {(data.change_failure_rate * 100).toFixed(1)}
+                  <span style={{ fontSize: 14, color: 'rgba(0,0,0,0.45)' }}>%</span>
+                </Typography.Title>
+              </div>
+            </Card>
+          </Col>
+          <Col span={24}>
+            <DoraTrend daily={data.daily} />
+          </Col>
+        </Row>
+      )}
+    </Card>
+  )
+}
+
+// DoraTrend 30 天逐日 success/failed 迷你趋势（复用 ECharts，容器常驻模式同 TrendChart）
+function DoraTrend({ daily }: { daily: { date: string; deployments: number; failures: number }[] }) {
+  const chartRef = useRef<HTMLDivElement>(null)
+  const chartInstance = useRef<echarts.ECharts | null>(null)
+
+  useEffect(() => {
+    if (!chartRef.current) return
+    chartInstance.current = echarts.init(chartRef.current)
+    const onResize = () => chartInstance.current?.resize()
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      chartInstance.current?.dispose()
+      chartInstance.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!chartInstance.current || !daily) return
+    chartInstance.current.setOption({
+      tooltip: { trigger: 'axis' },
+      legend: { data: ['成功部署', '失败部署'], top: 0 },
+      grid: { left: 40, right: 16, top: 32, bottom: 24 },
+      xAxis: { type: 'category', data: daily.map((p) => p.date.slice(5)), boundaryGap: false },
+      yAxis: { type: 'value', minInterval: 1 },
+      series: [
+        {
+          name: '成功部署',
+          type: 'line',
+          smooth: true,
+          data: daily.map((p) => p.deployments),
+          itemStyle: { color: '#52c41a' },
+          areaStyle: { opacity: 0.08 },
+        },
+        {
+          name: '失败部署',
+          type: 'line',
+          smooth: true,
+          data: daily.map((p) => p.failures),
+          itemStyle: { color: '#ff4d4f' },
+        },
+      ],
+    })
+  }, [daily])
+
+  return <div ref={chartRef} style={{ height: 180 }} />
+}
+
+// DriftList 漂移应用列表（R29）：环境健康角标点击展开，仅在有漂移数据时渲染内容
+function DriftList({ summary, loading }: { summary?: DriftSummary; loading: boolean }) {
+  if (loading) {
+    return <Spin style={{ display: 'block', margin: '16px auto' }} />
+  }
+  const items = summary?.items ?? []
+  if (items.length === 0) {
+    return (
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        当前无 OutOfSync 漂移应用
+      </Typography.Text>
+    )
+  }
+  return (
+    <div style={{ marginTop: 12 }}>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        漂移应用（OutOfSync，60s 缓存）
+      </Typography.Text>
+      {items.map((item) => (
+        <div
+          key={`${item.environment}/${item.application}`}
+          style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', fontSize: 12 }}
+        >
+          <Space>
+            <Typography.Text strong>{item.application}</Typography.Text>
+            <Tag>{item.environment}</Tag>
+          </Space>
+          <Typography.Text type="secondary">{dayjs(item.checked_at).fromNow()} 检出</Typography.Text>
+        </div>
+      ))}
+    </div>
   )
 }

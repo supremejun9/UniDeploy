@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"math/rand"
 	"net/http"
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/unideploy/unideploy/internal/dashboard"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -134,6 +137,32 @@ func main() {
 		logger.L.Warn("制品本地存储初始化失败，制品功能将不可用", zap.Error(artifactStorageErr))
 	}
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+
+	// R13：制品磁盘用量周期导出（每 10 分钟全量扫描根目录；制品目录规模小，全扫成本可接受）
+	if localStore, ok := artifactStorage.(*artifact.LocalStorage); ok {
+		storageRoot := localStore.Root()
+		safego.Go("artifact.storageMetrics", func() {
+			scan := func() {
+				var total int64
+				_ = filepath.WalkDir(storageRoot, func(_ string, entry fs.DirEntry, err error) error {
+					if err != nil || entry.IsDir() {
+						return nil // 跳过不可读条目，不影响其余部分累计
+					}
+					if info, ierr := entry.Info(); ierr == nil {
+						total += info.Size()
+					}
+					return nil
+				})
+				metrics.SetArtifactStorageBytes(total)
+			}
+			scan()
+			ticker := time.NewTicker(10 * time.Minute)
+			defer ticker.Stop()
+			for range ticker.C {
+				scan()
+			}
+		})
+	}
 	authSvc.SetLDAP(ldapSvc)
 
 	// 启动审批超时扫描器：每 10 分钟将超时未审批的部署申请自动拒绝；

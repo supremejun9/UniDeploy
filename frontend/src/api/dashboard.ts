@@ -4,6 +4,8 @@ import type {
   DashboardActivity,
   DashboardOverview,
   DashboardTrends,
+  DoraSummary,
+  DriftSummary,
   EnvironmentHealth,
 } from '../types/dashboard'
 
@@ -31,6 +33,21 @@ export async function getDashboardEnvironments(): Promise<EnvironmentHealth[]> {
 export async function getDashboardTrends(): Promise<DashboardTrends> {
   const res = await client.get<ApiEnvelope<DashboardTrends>, ApiEnvelope<DashboardTrends>>(
     '/v1/dashboard/trends',
+  )
+  return res.data
+}
+
+export async function getDashboardDora(days = 30): Promise<DoraSummary> {
+  const res = await client.get<ApiEnvelope<DoraSummary>, ApiEnvelope<DoraSummary>>(
+    '/v1/dashboard/dora',
+    { params: { days } },
+  )
+  return res.data
+}
+
+export async function getDashboardDrift(): Promise<DriftSummary> {
+  const res = await client.get<ApiEnvelope<DriftSummary>, ApiEnvelope<DriftSummary>>(
+    '/v1/dashboard/drift',
   )
   return res.data
 }

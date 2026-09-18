@@ -144,6 +144,10 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID string,
 			return res2.Error
 		}
 		updated = res2.RowsAffected > 0
+		// R13：审批等待时长打点（创建 → 批准）
+		if updated {
+			observeApprovalWaitTx(tx, deploymentID)
+		}
 		return nil
 	})
 	if err != nil {
@@ -186,12 +190,28 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID string, 
 			metrics.IncDeploymentResult(model.DeploymentStatusRejected)
 		}
 		updated = res2.RowsAffected > 0
+		// R13：审批等待时长打点（创建 → 拒绝）
+		if updated {
+			observeApprovalWaitTx(tx, deploymentID)
+		}
 		return nil
 	})
 	if err != nil {
 		return false, err
 	}
 	return updated, nil
+}
+
+// observeApprovalWaitTx 在事务内回查审批单创建时间并打点等待时长；
+// 查询失败仅跳过打点，不影响审批主流程
+func observeApprovalWaitTx(tx *gorm.DB, deploymentID string) {
+	var approval model.DeploymentApproval
+	if err := tx.Select("created_at").
+		Where("deployment_id = ?", deploymentID).
+		First(&approval).Error; err != nil {
+		return
+	}
+	metrics.ObserveApprovalWait(time.Since(approval.CreatedAt).Seconds())
 }
 
 // ExpireOverdue 将超时审批单标记为 expired，并同步将关联部署记录置为 rejected（单事务）；
@@ -233,6 +253,13 @@ func (r *ApprovalRepository) ExpireOverdue(ctx context.Context, now time.Time) (
 		}
 		// 以守卫后的实际过期数为准（READ COMMITTED 下部分单据可能在间隙中被批准）
 		count = expired
+		// R13：审批等待时长打点（创建 → 超时收敛）。
+		// 仅在全量过期（无竞态间隙）时打点，避免部分过期时无法确定哪些单被收敛而误记
+		if expired == int64(len(approvals)) {
+			for _, a := range approvals {
+				metrics.ObserveApprovalWait(now.Sub(a.CreatedAt).Seconds())
+			}
+		}
 		return nil
 	})
 	if err != nil {
