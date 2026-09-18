@@ -146,6 +146,24 @@ func (r *OutboxRepository) MarkFailed(ctx context.Context, id string, attempts i
 // OutboxMaxAttempts 最大重试次数（供日志提示）
 func OutboxMaxAttempts() int { return outboxMaxAttempts }
 
+// DeleteTerminalBefore 删除 updated_at 早于 cutoff 且处于终态（sent/failed）的
+// 通知记录（R07 保留策略）；pending/sending 在途记录不清理。
+// 单批最多 batchLimit 行（软删，与全表 deleted_at 过滤语义一致），返回本批删除数。
+// 走 0022 的 idx_notification_outbox_status_updated_at 索引
+func (r *OutboxRepository) DeleteTerminalBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	res := r.db.WithContext(ctx).
+		Where("id IN (?)", r.db.Model(&model.NotificationOutbox{}).
+			Select("id").
+			Where("status IN ? AND updated_at < ?", []string{model.OutboxStatusSent, model.OutboxStatusFailed}, cutoff).
+			Order("updated_at").
+			Limit(batchLimit)).
+		Delete(&model.NotificationOutbox{})
+	return res.RowsAffected, res.Error
+}
+
 func truncateErr(s string) string {
 	if len(s) > 1024 {
 		return s[:1024]

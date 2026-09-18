@@ -60,6 +60,11 @@ var (
 		Name: "unideploy_deployment_stale_approved_total",
 		Help: "approved 状态滞留超过执行窗口被收敛为 failed 的部署记录数",
 	})
+	// RetentionDeletedTotal 保留策略清理的过期行数（R07，按表：audit_logs/notification_outbox/artifacts）
+	RetentionDeletedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "unideploy_retention_deleted_total",
+		Help: "数据保留策略清理的过期记录数（按表）",
+	}, []string{"table"})
 )
 
 // ObserveExternalCall 记录一次外部系统调用：耗时 + 失败计数
@@ -108,5 +113,12 @@ func SetActivePollers(kind string, n int) {
 func IncStaleApprovedConverged(n int64) {
 	if n > 0 {
 		StaleApprovedConvergedTotal.Add(float64(n))
+	}
+}
+
+// AddRetentionDeleted 保留策略清理行数累计（按表）
+func AddRetentionDeleted(table string, n int64) {
+	if n > 0 {
+		RetentionDeletedTotal.WithLabelValues(table).Add(float64(n))
 	}
 }

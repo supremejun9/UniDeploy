@@ -49,6 +49,9 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/credentials":                      {"credential.create", "credential"},
 	"PUT /api/v1/credentials/:id":                   {"credential.update", "credential"},
 	"DELETE /api/v1/credentials/:id":                {"credential.delete", "credential"},
+	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
+	"POST /api/v1/login":                             {"login", "auth"},
+	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
 }
 
 // redactedValue 敏感字段打码后的占位值
@@ -124,6 +127,17 @@ func isBlankValue(v any) bool {
 	}
 }
 
+// extractUsername 从登录请求体提取 username（仅取键名，不做打码——username 非敏感）
+func extractUsername(body []byte) string {
+	var parsed struct {
+		Username string `json:"username"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Username == "" {
+		return "anonymous"
+	}
+	return parsed.Username
+}
+
 // Audit 审计中间件：命中 auditRoutes 的写操作在请求完成后异步写入审计日志。
 // 记录内容：操作人（未认证为 anonymous）、动作、资源 ID、打码后的请求体摘要、
 // 来源 IP、Request ID 与响应状态码（失败操作同样留痕）。
@@ -164,11 +178,21 @@ func Audit(rec interface {
 			entry.ActorID = &id
 			entry.ActorUsername = user.Username
 			entry.ActorRole = user.Role
+		} else if rule.Action == "login" {
+			// R06：登录时无 Auth 上下文，操作人取请求体 username；
+			// body 已打码（password 命中词表），成败以 status_code 区分
+			entry.ActorUsername = extractUsername(body)
 		} else {
 			entry.ActorUsername = "anonymous"
 		}
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
+		}
+		// network-test 无 :id 参数，资源 ID 用 namespace/name 拼接
+		if entry.ResourceID == "" {
+			if ns, name := c.Param("namespace"), c.Param("name"); ns != "" || name != "" {
+				entry.ResourceID = ns + "/" + name
+			}
 		}
 
 		go func(entry *model.AuditLog) {

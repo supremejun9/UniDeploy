@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
@@ -149,6 +150,23 @@ func (r *ArtifactRepository) CreateArtifactTx(tx *gorm.DB, artifact *model.Artif
 
 func (r *ArtifactRepository) DeleteArtifact(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Delete(&model.Artifact{}, "id = ?", id).Error
+}
+
+// DeleteArtifactsCreatedBefore 制品 TTL 清理（R07，默认关闭）：软删 created_at 早于
+// cutoff 的制品记录；文件实体由对象存储生命周期策略或人工处理，此处仅清元数据。
+// 单批最多 batchLimit 行，返回本批删除数
+func (r *ArtifactRepository) DeleteArtifactsCreatedBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	res := r.db.WithContext(ctx).
+		Where("id IN (?)", r.db.Model(&model.Artifact{}).
+			Select("id").
+			Where("created_at < ?", cutoff).
+			Order("created_at").
+			Limit(batchLimit)).
+		Delete(&model.Artifact{})
+	return res.RowsAffected, res.Error
 }
 
 // Transaction 事务包装：制品覆盖上传的「行锁查重 → 清理旧记录 → 落库」序列

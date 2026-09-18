@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"math/rand"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -193,6 +194,59 @@ func main() {
 		}
 	})
 
+	// 数据保留策略（R07）：audit_logs（默认 180 天）/ outbox 终态（默认 30 天）/ 制品 TTL（默认关闭）。
+	// 启动后随机抖动 0-30 分钟再执行首轮，之后每 24 小时一轮（防多副本同刻齐发清理）；
+	// 分批幂等删除，多副本并发执行安全，无租约需求
+	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo)
+	retentionStop := make(chan struct{})
+	retentionDone := make(chan struct{})
+	safego.Go("retention.cleaner", func() {
+		defer close(retentionDone)
+		jitter := time.Duration(rand.Int63n(int64(30 * time.Minute)))
+		select {
+		case <-retentionStop:
+			return
+		case <-time.After(jitter):
+		}
+		run := func() {
+			// 单轮整体超时兜底（分批小事务，超时后剩余部分等下一轮）
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			jobs := []struct {
+				table string
+				days  int
+				fn    func(ctx context.Context, olderThan time.Duration) (int64, error)
+			}{
+				{"audit_logs", cfg.Retention.AuditDays, retentionSvc.CleanAuditLogs},
+				{"notification_outbox", cfg.Retention.OutboxDays, retentionSvc.CleanOutbox},
+				{"artifacts", cfg.Retention.ArtifactDays, retentionSvc.CleanArtifacts},
+			}
+			for _, j := range jobs {
+				if j.days <= 0 {
+					continue // 0=关闭该表清理
+				}
+				n, err := j.fn(ctx, time.Duration(j.days)*24*time.Hour)
+				if err != nil {
+					logger.L.Error("保留策略清理失败",
+						zap.String("table", j.table), zap.Int64("deleted", n), zap.Error(err))
+					continue
+				}
+				logger.L.Info("保留策略清理完成", zap.String("table", j.table), zap.Int64("deleted", n))
+			}
+		}
+		run()
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-retentionStop:
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	})
+
 	ctx := context.Background()
 	// 启动时优先加载库中的通知配置（覆盖 env 初始值）
 	if err := settingSvc.LoadNotificationSettingsOnStartup(ctx); err != nil {
@@ -251,6 +305,9 @@ func main() {
 	// WebSocket 一次性票据：签发（/ws-ticket）与消费（AuthWS）共享同一存储
 	wsTickets := middleware.NewWSTicketStore()
 	authHandler.SetWSTickets(wsTickets)
+	// R06：WS 终端会话元数据（exec_start/exec_end）落审计库
+	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
+	podHandler.SetAuditRepo(auditRepo)
 
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
 	sqlDB, sqlDBErr := db.DB()
@@ -273,7 +330,7 @@ func main() {
 		LDAP:        handler.NewLDAPHandler(ldapSvc),
 		Artifact:    handler.NewArtifactHandler(artifactSvc),
 		Credential:  handler.NewCredentialHandler(credentialSvc),
-		Pod:         handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled),
+		Pod:         podHandler,
 		Audit:       handler.NewAuditHandler(auditRepo),
 		AuditRepo:   auditRepo,
 		Permission:  permSvc,
@@ -337,6 +394,12 @@ func main() {
 	case <-envProberDone:
 	case <-drainCtx.Done():
 		logger.L.Warn("等待环境健康探活退出超时", zap.Error(drainCtx.Err()))
+	}
+	close(retentionStop)
+	select {
+	case <-retentionDone:
+	case <-drainCtx.Done():
+		logger.L.Warn("等待保留策略清理退出超时", zap.Error(drainCtx.Err()))
 	}
 	drainCancel()
 	logger.L.Info("服务已停止")

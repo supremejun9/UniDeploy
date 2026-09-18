@@ -92,3 +92,20 @@ func (r *AuditRepository) ExportAll(ctx context.Context, limit int) ([]model.Aud
 	}
 	return items, err
 }
+
+// DeleteCreatedBefore 删除 created_at 早于 cutoff 的审计日志（R07 保留策略）。
+// 单批最多 batchLimit 行（物理删除，审计表无软删列），返回本批删除数；0 表示无过期行。
+// 走 0016 的 idx_audit_logs_created_at 索引，分批避免长事务锁表
+func (r *AuditRepository) DeleteCreatedBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	res := r.db.WithContext(ctx).
+		Where("id IN (?)", r.db.Model(&model.AuditLog{}).
+			Select("id").
+			Where("created_at < ?", cutoff).
+			Order("created_at").
+			Limit(batchLimit)).
+		Delete(&model.AuditLog{})
+	return res.RowsAffected, res.Error
+}

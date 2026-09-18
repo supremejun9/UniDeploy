@@ -30,10 +30,64 @@ type PodHandler struct {
 	guard      *middleware.PermissionGuard
 	members    *service.ApplicationMemberService
 	wsUpgrader websocket.Upgrader
+	// auditRepo 审计库写入器（R06：WS 终端会话元数据落审计库）；
+	// 未注入（部分集成测试场景）时仅保留应用日志
+	auditRepo interface {
+		Create(ctx context.Context, entry *model.AuditLog) error
+	}
 	// prodOpsEnabled 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关：
 	// 默认关闭，交付平台不应把生产 Pod shell/日志暴露给任何登录用户，
 	// 需要时以 POD_PROD_OPERATIONS_ENABLED=true 显式开启
 	prodOpsEnabled bool
+}
+
+// SetAuditRepo 注入审计库写入器（main 装配；nil 时 exec 会话只记应用日志）
+func (h *PodHandler) SetAuditRepo(repo interface {
+	Create(ctx context.Context, entry *model.AuditLog) error
+}) {
+	h.auditRepo = repo
+}
+
+// writeExecAudit 异步写一条 exec 会话审计记录（与审计中间件相同的失败兜底：
+// 审计失败仅记应用日志，不影响会话）。
+// 注意：仅记会话元数据（用户/环境/namespace/pod/container/时长），
+// 不记录终端键盘输入内容——全量键盘审计存在合规争议，超出本平台审计范围
+func (h *PodHandler) writeExecAudit(user middleware.CurrentUser, requestID, ip, action string, target *service.ExecTarget, detail model.JSONValue) {
+	if h.auditRepo == nil {
+		return
+	}
+	entry := &model.AuditLog{
+		Action:       action,
+		ResourceType: "pod",
+		ResourceID:   target.Namespace + "/" + target.Pod,
+		Detail:       detail,
+		IP:           ip,
+		RequestID:    requestID,
+	}
+	if user.ID != "" {
+		id := user.ID
+		entry.ActorID = &id
+		entry.ActorUsername = user.Username
+		entry.ActorRole = user.Role
+	} else {
+		entry.ActorUsername = "anonymous"
+	}
+	go func(entry *model.AuditLog) {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.L.Error("exec 审计写入 panic", zap.Any("panic", r))
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := h.auditRepo.Create(ctx, entry); err != nil {
+			logger.L.Error("exec 审计写入失败",
+				zap.String("action", entry.Action),
+				zap.String("actor", entry.ActorUsername),
+				zap.Error(err),
+			)
+		}
+	}(entry)
 }
 
 func NewPodHandler(svc *service.PodService, guard *middleware.PermissionGuard, members *service.ApplicationMemberService, allowedOrigins []string, prodOpsEnabled bool) *PodHandler {
@@ -286,14 +340,29 @@ func (h *PodHandler) runExec(c *gin.Context, target *service.ExecTarget) {
 		zap.String("pod", target.Pod),
 		zap.String("container", target.Container),
 	)
+	// R06：会话元数据落审计库（exec_start）；不记键盘输入内容（合规争议，仅记元数据）
+	h.writeExecAudit(user, c.GetString("request_id"), c.ClientIP(), "exec_start", target, model.JSONValue{
+		"environment": target.EnvName,
+		"namespace":   target.Namespace,
+		"pod":         target.Pod,
+		"container":   target.Container,
+	})
 	defer func() {
+		duration := time.Since(start)
 		logger.L.Info("Pod 终端会话结束（审计）",
 			zap.String("user", user.Username),
 			zap.String("environment", target.EnvName),
 			zap.String("namespace", target.Namespace),
 			zap.String("pod", target.Pod),
-			zap.Duration("duration", time.Since(start)),
+			zap.Duration("duration", duration),
 		)
+		h.writeExecAudit(user, c.GetString("request_id"), c.ClientIP(), "exec_end", target, model.JSONValue{
+			"environment":      target.EnvName,
+			"namespace":        target.Namespace,
+			"pod":              target.Pod,
+			"container":        target.Container,
+			"duration_seconds": float64(duration.Microseconds()) / 1e6,
+		})
 	}()
 
 	conn, err := h.wsUpgrader.Upgrade(c.Writer, c.Request, nil)

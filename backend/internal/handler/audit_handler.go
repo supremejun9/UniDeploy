@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -8,9 +9,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
 	"github.com/unideploy/unideploy/pkg/response"
+	"go.uber.org/zap"
 )
 
 // AuditHandler 审计日志查询与导出（settings:view 及以上权限）
@@ -105,6 +110,40 @@ func (h *AuditHandler) Export(c *gin.Context) {
 			status,
 		)
 	}
+	// R06 审计导出自审：导出行为本身落审计（含行数；当前导出为全量，无筛选条件）
+	h.writeExportAudit(c, len(logs))
+}
+
+// writeExportAudit 异步写导出自审记录（审计写入失败不影响已开始的 CSV 响应）
+func (h *AuditHandler) writeExportAudit(c *gin.Context, rows int) {
+	user := middleware.GetUser(c)
+	entry := &model.AuditLog{
+		Action:       "export",
+		ResourceType: "audit",
+		Detail:       model.JSONValue{"rows": rows},
+		IP:           c.ClientIP(),
+		RequestID:    c.GetString("request_id"),
+	}
+	if user.ID != "" {
+		id := user.ID
+		entry.ActorID = &id
+		entry.ActorUsername = user.Username
+		entry.ActorRole = user.Role
+	} else {
+		entry.ActorUsername = "anonymous"
+	}
+	go func(entry *model.AuditLog) {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.L.Error("导出审计写入 panic", zap.Any("panic", r))
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := h.repo.Create(ctx, entry); err != nil {
+			logger.L.Error("导出审计写入失败", zap.String("actor", entry.ActorUsername), zap.Error(err))
+		}
+	}(entry)
 }
 
 func csvEscape(s string) string {

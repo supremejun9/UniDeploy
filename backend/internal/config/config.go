@@ -24,6 +24,7 @@ type Config struct {
 	OpenCallback OpenCallbackConfig
 	Notify       NotifyConfig
 	Pod          PodConfig
+	Retention    RetentionConfig
 }
 
 type ServerConfig struct {
@@ -117,6 +118,15 @@ type PodConfig struct {
 	// ProdOperationsEnabled 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关：
 	// 默认禁用，交付平台不应默认向登录用户暴露生产 Pod shell/日志
 	ProdOperationsEnabled bool
+}
+
+type RetentionConfig struct {
+	// AuditDays 审计日志保留天数（默认 180，合规下限）
+	AuditDays int
+	// OutboxDays 通知终态（sent/failed）记录保留天数（默认 30）
+	OutboxDays int
+	// ArtifactDays 制品记录保留天数（默认 0=关闭 TTL 清理）
+	ArtifactDays int
 }
 
 type NotifyConfig struct {
@@ -255,6 +265,11 @@ func Load() *Config {
 		Pod: PodConfig{
 			ProdOperationsEnabled: getEnvBool("POD_PROD_OPERATIONS_ENABLED", false, release),
 		},
+		Retention: RetentionConfig{
+			AuditDays:    getEnvInt("AUDIT_RETENTION_DAYS", 180, release),
+			OutboxDays:   getEnvInt("OUTBOX_RETENTION_DAYS", 30, release),
+			ArtifactDays: getEnvInt("ARTIFACT_RETENTION_DAYS", 0, release),
+		},
 	}
 	cfg.validate()
 	return cfg
@@ -374,6 +389,23 @@ func getEnvDuration(key string, def time.Duration, release bool) time.Duration {
 	}
 	log.Printf("警告: 环境变量 %s=%q 不是合法时长（如 24h / 30m / 48），已使用默认值 %s", key, v, def)
 	return def
+}
+
+// getEnvInt 解析整数环境变量：fail-fast 策略同 getEnvBool
+func getEnvInt(key string, def int, release bool) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		if release {
+			log.Fatalf("环境变量 %s=%q 不是合法整数，release 模式拒绝启动", key, v)
+		}
+		log.Printf("警告: 环境变量 %s=%q 不是合法整数，已使用默认值 %d", key, v, def)
+		return def
+	}
+	return n
 }
 
 func splitCSV(s string) []string {
