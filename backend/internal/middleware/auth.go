@@ -56,7 +56,7 @@ func Auth(m *jwtx.Manager, validator UserValidator) gin.HandlerFunc {
 // 凭证顺序：1) Authorization 头（服务端客户端/集成测试）；
 // 2) ticket 查询参数（浏览器 WS 两步握手：先调 /ws-ticket 换一次性票据）。
 // 不再接受 URL 中的长期 JWT——URL 凭证会泄漏到访问日志/代理/浏览器历史
-func AuthWS(m *jwtx.Manager, validator UserValidator, tickets *WSTicketStore) gin.HandlerFunc {
+func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if header := c.GetHeader("Authorization"); strings.HasPrefix(header, "Bearer ") {
 			claims, ok := parseBearer(c, m, strings.TrimPrefix(header, "Bearer "))

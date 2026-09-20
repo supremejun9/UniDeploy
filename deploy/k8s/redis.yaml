@@ -1,0 +1,85 @@
+# R08 多副本：Redis（backend 内部依赖，不对外暴露）。
+# 单实例部署，不做 Cluster/哨兵——存储的是 WS 一次性票据（60s TTL）与登录限流
+# 计数（15m TTL），均为可丢失的短生命周期数据：
+#   - Redis 重启/不可用时：WS 票据 fail-closed（前端重新换票即可），
+#     登录限流自动降级为各副本进程内存实现（限流能力保留，仅不再跨副本共享）；
+#   - 因此持久化用 emptyDir 即可，Pod 重建丢数据无业务影响
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unideploy-redis
+  labels:
+    app.kubernetes.io/name: unideploy-redis
+    app.kubernetes.io/component: backend-dependency
+    app.kubernetes.io/part-of: unideploy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-redis
+        app.kubernetes.io/component: backend-dependency
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            # 非 root 运行：官方 entrypoint 检测到非 root 时跳过 chown 直接启动（兼容）
+          command: ["redis-server"]
+          args:
+            - --save ""
+            - --appendonly no # 无持久化需求（数据可丢失，见文件头注释）
+          ports:
+            - name: redis
+              containerPort: 6379
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unideploy-redis
+  labels:
+    app.kubernetes.io/name: unideploy-redis
+    app.kubernetes.io/component: backend-dependency
+    app.kubernetes.io/part-of: unideploy
+spec:
+  selector:
+    app.kubernetes.io/name: unideploy-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

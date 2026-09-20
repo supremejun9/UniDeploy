@@ -46,7 +46,7 @@ type Handlers struct {
 	AuditRepo  *repository.AuditRepository
 	Permission *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
-	WSTickets *middleware.WSTicketStore
+	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
 	TokenUser middleware.UserValidator
 	// DBPing readiness 探针的数据库连通性检查（nil 时 /readyz 退化为轻量响应，如部分测试场景）

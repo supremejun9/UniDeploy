@@ -25,6 +25,8 @@ type Config struct {
 	Notify       NotifyConfig
 	Pod          PodConfig
 	Retention    RetentionConfig
+	Redis        RedisConfig
+	Leader       LeaderConfig
 }
 
 type ServerConfig struct {
@@ -127,6 +129,19 @@ type RetentionConfig struct {
 	OutboxDays int
 	// ArtifactDays 制品记录保留天数（默认 0=关闭 TTL 清理）
 	ArtifactDays int
+}
+
+type RedisConfig struct {
+	// Addr REDIS_ADDR：非空时 WS 票据与登录限流迁 Redis（多副本共享）；
+	// 为空保持进程内存实现（单副本模式）
+	Addr string
+}
+
+type LeaderConfig struct {
+	// Mode LEADER_ELECTION：auto（默认）= 检测到 POD_NAMESPACE 即启用选主；off = 显式禁用
+	Mode string
+	// Namespace POD_NAMESPACE：K8s Lease 所在命名空间，同时是多副本启用的判定依据
+	Namespace string
 }
 
 type NotifyConfig struct {
@@ -269,6 +284,13 @@ func Load() *Config {
 			AuditDays:    getEnvInt("AUDIT_RETENTION_DAYS", 180, release),
 			OutboxDays:   getEnvInt("OUTBOX_RETENTION_DAYS", 30, release),
 			ArtifactDays: getEnvInt("ARTIFACT_RETENTION_DAYS", 0, release),
+		},
+		Redis: RedisConfig{
+			Addr: getEnvString("REDIS_ADDR", ""),
+		},
+		Leader: LeaderConfig{
+			Mode:      strings.ToLower(getEnvString("LEADER_ELECTION", "auto")),
+			Namespace: getEnvString("POD_NAMESPACE", ""),
 		},
 	}
 	cfg.validate()

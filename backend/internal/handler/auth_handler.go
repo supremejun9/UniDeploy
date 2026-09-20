@@ -27,16 +27,17 @@ const SessionCookieName = middleware.SessionCookieName
 type AuthHandler struct {
 	cfg       *config.Config
 	svc       *service.AuthService
-	limiter   *service.LoginLimiter
+	limiter   service.LoginLimiter
 	perms     *service.PermissionService
-	wsTickets *middleware.WSTicketStore
+	wsTickets middleware.TicketStore
 }
 
 func NewAuthHandler(cfg *config.Config, svc *service.AuthService) *AuthHandler {
 	return &AuthHandler{
 		cfg: cfg,
 		svc: svc,
-		// 连续 5 次失败锁定 15 分钟（账号+IP 维度）
+		// 连续 5 次失败锁定 15 分钟（账号+IP 维度）；默认内存实现，
+		// 多副本（REDIS_ADDR 非空）经 SetLoginLimiter 覆盖为 Redis 版
 		limiter: service.NewLoginLimiter(5, 15*time.Minute, 15*time.Minute),
 	}
 }
@@ -47,8 +48,15 @@ func (h *AuthHandler) SetPermissionService(p *service.PermissionService) {
 	h.perms = p
 }
 
+// SetLoginLimiter 覆盖登录限流器（多副本注入 Redis 版，计数跨副本共享）
+func (h *AuthHandler) SetLoginLimiter(l service.LoginLimiter) {
+	if l != nil {
+		h.limiter = l
+	}
+}
+
 // SetWSTickets 注入 WebSocket 一次性票据存储（必填）：供 /ws-ticket 签发
-func (h *AuthHandler) SetWSTickets(s *middleware.WSTicketStore) {
+func (h *AuthHandler) SetWSTickets(s middleware.TicketStore) {
 	h.wsTickets = s
 }
 
@@ -94,7 +102,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	// 暴力破解防护：账号+IP 维度限流
 	key := service.LoginLimitKey(req.Username, c.ClientIP())
 	if allowed, remaining := h.limiter.Allowed(key); !allowed {
-		response.Fail(c, errx.TooManyRequests(h.limiter.LockedErrorText(remaining)))
+		response.Fail(c, errx.TooManyRequests(service.LockedErrorText(remaining)))
 		return
 	}
 	result, err := h.svc.Login(c.Request.Context(), req.Username, req.Password)
@@ -162,7 +170,14 @@ func (h *AuthHandler) WSTicket(c *gin.Context) {
 		response.Fail(c, errx.Internal("票据服务未初始化"))
 		return
 	}
-	response.OK(c, WSTicketResponse{Ticket: h.wsTickets.Issue(user.ID, user.Username, user.Role)})
+	// Redis 票据存储不可用时签发失败 fail-closed（客户端重试），不静默发无效票据
+	ticket, err := h.wsTickets.Issue(user.ID, user.Username, user.Role)
+	if err != nil {
+		logger.L.Warn("WS 票据签发失败", zap.String("user_id", user.ID), zap.Error(err))
+		response.Fail(c, errx.Internal("票据签发失败，请稍后重试"))
+		return
+	}
+	response.OK(c, WSTicketResponse{Ticket: ticket})
 }
 
 // Profile

@@ -5,6 +5,8 @@ namespace: unideploy
 
 resources:
   - backend-deployment.yaml
+  - backend-pdb.yaml
+  - redis.yaml
   - frontend-deployment.yaml
   - postgres-statefulset.yaml
   - backup-cronjob.yaml

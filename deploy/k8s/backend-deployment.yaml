@@ -7,10 +7,10 @@ metadata:
     app.kubernetes.io/component: backend
     app.kubernetes.io/part-of: unideploy
 spec:
-  # 控制面当前版本为单实例架构：WS 一次性连接票据存于进程内存（WSTicketStore），
-  # 多副本下票据签发与 WS 握手可能落在不同 Pod，导致握手概率性失败。
-  # 票据存储改为共享存储（如 Redis）前必须保持 replicas=1
-  replicas: 1
+  # R08 多副本：副本数 2。WS 一次性票据（Redis GETDEL 一次性语义）与登录限流
+  # （Redis INCR 共享计数）已迁 Redis，恢复与后台任务经 K8s Lease 选主收敛到单副本执行，
+  # 非 leader 副本仍正常服务 HTTP/WS
+  replicas: 2
   selector:
     matchLabels:
       app.kubernetes.io/name: unideploy-backend
@@ -25,6 +25,17 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      # 反亲和（preferred，按 hostname）：双副本尽量分散到不同节点，
+      # 节点故障时不至同时损失全部副本；不强求（小集群可能节点数不足）
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: unideploy-backend
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: backend
           image: 'ghcr.io/<org>/unideploy-backend:IMAGE_TAG_PLACEHOLDER'
@@ -56,6 +67,16 @@ spec:
               value: "false"
             - name: INIT_ADMIN_USERNAME
               value: admin
+            - name: REDIS_ADDR
+              # R08 多副本：WS 票据与登录限流的共享存储（单实例 Redis，非 Cluster/哨兵）；
+              # Redis 不可用时票据 fail-closed（WS 暂不可用）、限流降级各副本内存实现
+              value: unideploy-redis:6379
+            - name: POD_NAMESPACE
+              # R08 多副本：选主 Lease（unideploy-backend-leader）所在命名空间；
+              # 该变量非空即启用选主，多副本部署必须注入
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           envFrom:
             - secretRef:
                 name: unideploy-secrets

@@ -20,12 +20,11 @@ patches:
       kind: Deployment
       name: unideploy-backend
     patch: |-
-      # 当前版本后端仅支持单副本：部署/构建轮询存活于进程内存，权限缓存与
-      # 热配置失效均为进程内语义，多副本会出现重复轮询与配置漂移。
-      # 多副本支持路线：任务租约表（DB 认领 + 心跳续约）+ 配置/缓存广播，落地后再恢复 3 副本
+      # R08 多副本：票据/限流已迁 Redis、后台任务经 Lease 选主收敛，支持水平扩副本；
+      # 轮询仍 leader 单点（副本扩容是为 HTTP 可用性）
       - op: replace
         path: /spec/replicas
-        value: 1
+        value: 2
       - op: replace
         path: /spec/template/spec/containers/0/resources/requests/cpu
         value: 250m

@@ -3,23 +3,22 @@ package main
 import (
 	"context"
 	"errors"
-	"io/fs"
-	"math/rand"
 	"net/http"
 	"net/http/pprof"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
-	"github.com/unideploy/unideploy/internal/metrics"
+	"github.com/unideploy/unideploy/internal/leader"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -138,143 +137,108 @@ func main() {
 	}
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 
-	// R13：制品磁盘用量周期导出（每 10 分钟全量扫描根目录；制品目录规模小，全扫成本可接受）
+	// R13 制品磁盘用量导出（leader-only，见 leader_tasks.go）的扫描根目录；
+	// 制品存储不可用时为空，导出任务跳过
+	storageRoot := ""
 	if localStore, ok := artifactStorage.(*artifact.LocalStorage); ok {
-		storageRoot := localStore.Root()
-		safego.Go("artifact.storageMetrics", func() {
-			scan := func() {
-				var total int64
-				_ = filepath.WalkDir(storageRoot, func(_ string, entry fs.DirEntry, err error) error {
-					if err != nil || entry.IsDir() {
-						return nil // 跳过不可读条目，不影响其余部分累计
-					}
-					if info, ierr := entry.Info(); ierr == nil {
-						total += info.Size()
-					}
-					return nil
-				})
-				metrics.SetArtifactStorageBytes(total)
-			}
-			scan()
-			ticker := time.NewTicker(10 * time.Minute)
-			defer ticker.Stop()
-			for range ticker.C {
-				scan()
-			}
-		})
+		storageRoot = localStore.Root()
 	}
 	authSvc.SetLDAP(ldapSvc)
 
-	// 启动审批超时扫描器：每 10 分钟将超时未审批的部署申请自动拒绝；
-	// 同时清理无审批单的孤儿 pending_approval 记录（占用并发互斥索引）。
-	// 扫描的 DB 操作用独立 context（不随 scannerStop 取消），关停时等待其在途一轮完成
-	approvalScannerStop := make(chan struct{})
-	approvalScannerDone := make(chan struct{})
-	safego.Go("approval.autoExpireScanner", func() {
-		defer close(approvalScannerDone)
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-approvalScannerStop:
-				return
-			case <-ticker.C:
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				if _, err := approvalSvc.AutoExpire(ctx); err != nil {
-					logger.L.Error("审批超时扫描失败", zap.Error(err))
-				}
-				cancel()
-			}
+	// ---- R08 多副本装配 ----
+	// Redis：REDIS_ADDR 非空时 WS 票据与登录限流迁 Redis（多副本共享）；
+	// 为空保持进程内存实现并 Warn（单副本模式）。启动 ping 失败视为未配置——
+	// 配置了 Redis 却连不上仍退内存会让多副本共享语义静默失效，宁可不配
+	var redisClient *redis.Client
+	if cfg.Redis.Addr != "" {
+		// 短超时+少量重试：Redis 故障时票据/限流操作快速失败
+		// （票据 fail-closed、限流降级内存），不拖垮登录与 WS 握手路径
+		candidate := redis.NewClient(&redis.Options{
+			Addr:         cfg.Redis.Addr,
+			DialTimeout:  2 * time.Second,
+			ReadTimeout:  2 * time.Second,
+			WriteTimeout: 2 * time.Second,
+			MaxRetries:   2,
+		})
+		pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		pingErr := candidate.Ping(pingCtx).Err()
+		pingCancel()
+		if pingErr != nil {
+			logger.L.Warn("Redis 连接失败，WS 票据与登录限流使用进程内存实现（各副本独立，多副本语义未启用）",
+				zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
+			_ = candidate.Close()
+		} else {
+			redisClient = candidate
 		}
-	})
-	// 通知发件箱派发器：审批类通知先落库后投递，带退避重试，进程重启不丢；
-	// 派发链路注入 trace_id，单条通知再叠加 deployment_id（见 dispatch）
-	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
-	safego.Go("outbox.dispatcher", func() {
-		outboxDispatcher.Start(logger.WithTraceID(context.Background(), "outbox-dispatcher"))
-	})
+	} else {
+		logger.L.Warn("REDIS_ADDR 未配置，WS 票据与登录限流使用进程内存实现（单副本模式）")
+	}
 
-	// 环境健康周期探活（每 5 分钟）：仪表盘环境健康卡片读取落库的连通状态，
-	// 只靠手动 test-connection 时状态可能停留在几天前。
-	// 探活的 DB/外部调用用独立 context（不随 proberStop 取消），关停时等待在途一轮完成
-	envProberStop := make(chan struct{})
-	envProberDone := make(chan struct{})
-	safego.Go("environment.healthProber", func() {
-		defer close(envProberDone)
-		probe := func() {
-			// 整轮超时兜底意外挂死（单环境自身还有 45s 探测超时）
-			probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-			if _, err := envSvc.ProbeAllEnvironments(probeCtx); err != nil {
-				logger.L.Warn("环境周期探活失败", zap.Error(err))
-			}
-		}
-		// 启动立即探活一轮：进程重启后仪表盘尽快拿到新鲜数据，而非等满一个周期
-		probe()
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-envProberStop:
-				return
-			case <-ticker.C:
-				probe()
-			}
-		}
-	})
-
-	// 数据保留策略（R07）：audit_logs（默认 180 天）/ outbox 终态（默认 30 天）/ 制品 TTL（默认关闭）。
-	// 启动后随机抖动 0-30 分钟再执行首轮，之后每 24 小时一轮（防多副本同刻齐发清理）；
-	// 分批幂等删除，多副本并发执行安全，无租约需求
 	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo)
-	retentionStop := make(chan struct{})
-	retentionDone := make(chan struct{})
-	safego.Go("retention.cleaner", func() {
-		defer close(retentionDone)
-		jitter := time.Duration(rand.Int63n(int64(30 * time.Minute)))
-		select {
-		case <-retentionStop:
-			return
-		case <-time.After(jitter):
+
+	// 通知发件箱派发器（Start 在 leader-only 装配内调用）
+	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
+
+	// 后台任务集中装配：仅 leader 执行的任务清单见 leader_tasks.go 文件头注释；
+	// 轮询不做分布式、outbox SKIP LOCKED 领取本就多副本安全的取舍见任务包 08 禁区
+	leaderDeps := leaderTaskDeps{
+		cfg:              cfg,
+		deploySvc:        deploySvc,
+		pipelineSvc:      pipelineSvc,
+		approvalSvc:      approvalSvc,
+		outboxDispatcher: outboxDispatcher,
+		envSvc:           envSvc,
+		retentionSvc:     retentionSvc,
+		ldapSvc:          ldapSvc,
+		storageRoot:      storageRoot,
+	}
+	var taskMu sync.Mutex
+	var drainLeaderTasks func(context.Context)
+	startTasks := func(parent context.Context) {
+		taskMu.Lock()
+		drainLeaderTasks = startLeaderTasks(parent, leaderDeps)
+		taskMu.Unlock()
+	}
+	// stopTasks 幂等：仅当前任期的 drain 生效（失去 leadership 与进程退出只发生其一）
+	stopTasks := func(drainCtx context.Context) {
+		taskMu.Lock()
+		drain := drainLeaderTasks
+		drainLeaderTasks = nil
+		taskMu.Unlock()
+		if drain != nil {
+			drain(drainCtx)
 		}
-		run := func() {
-			// 单轮整体超时兜底（分批小事务，超时后剩余部分等下一轮）
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			defer cancel()
-			jobs := []struct {
-				table string
-				days  int
-				fn    func(ctx context.Context, olderThan time.Duration) (int64, error)
-			}{
-				{"audit_logs", cfg.Retention.AuditDays, retentionSvc.CleanAuditLogs},
-				{"notification_outbox", cfg.Retention.OutboxDays, retentionSvc.CleanOutbox},
-				{"artifacts", cfg.Retention.ArtifactDays, retentionSvc.CleanArtifacts},
-			}
-			for _, j := range jobs {
-				if j.days <= 0 {
-					continue // 0=关闭该表清理
-				}
-				n, err := j.fn(ctx, time.Duration(j.days)*24*time.Hour)
-				if err != nil {
-					logger.L.Error("保留策略清理失败",
-						zap.String("table", j.table), zap.Int64("deleted", n), zap.Error(err))
-					continue
-				}
-				logger.L.Info("保留策略清理完成", zap.String("table", j.table), zap.Int64("deleted", n))
-			}
+	}
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	if cfg.Leader.Namespace != "" && cfg.Leader.Mode != "off" {
+		// 多副本（R08）：K8s Lease 选主（lease unideploy-backend-leader@POD_NAMESPACE，
+		// 15s/10s/2s，主动退出即释放）；仅 leader 执行后台任务，非 leader 副本
+		// 正常服务 HTTP/WS。非 K8s 形态（compose/本地）POD_NAMESPACE 为空，
+		// 走 else 分支单实例直跑，行为向后兼容
+		k8sClient, err := newKubernetesClient()
+		if err != nil {
+			logger.L.Fatal("构建 K8s 客户端失败（LEADER_ELECTION 需要）", zap.Error(err))
 		}
-		run()
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-retentionStop:
-				return
-			case <-ticker.C:
-				run()
-			}
+		identity, identityErr := os.Hostname()
+		if identityErr != nil || identity == "" {
+			identity = "unideploy-backend-" + cfg.Server.Port
 		}
-	})
+		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
+		safego.Go("leader.election", func() {
+			leader.Run(rootCtx, lock, leader.Options{
+				Namespace: cfg.Leader.Namespace,
+				Identity:  identity,
+			},
+				func(leaderCtx context.Context) { startTasks(leaderCtx) },
+				func() {
+					drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					stopTasks(drainCtx)
+					drainCancel()
+				})
+		})
+	} else {
+		startTasks(rootCtx)
+	}
 
 	ctx := context.Background()
 	// 启动时优先加载库中的通知配置（覆盖 env 初始值）
@@ -311,29 +275,20 @@ func main() {
 	if err := swrSvc.LoadOnStartup(ctx); err != nil {
 		logger.L.Warn("加载 SWR 配置失败", zap.Error(err))
 	}
-	// LDAP 定时同步（按配置周期）
-	ldapSvc.StartSyncScheduler(ctx)
-
-	// 进程重启后的在途任务恢复：轮询 goroutine 存活于进程内存，重启即丢失；
-	// 不恢复则 pending/running 的部署/构建记录永久悬挂（滚动更新场景必现）
-	recCtx, recCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	if recovered, expired, err := deploySvc.RecoverActiveDeployments(recCtx); err != nil {
-		logger.L.Warn("恢复在途部署失败", zap.Error(err))
-	} else if recovered > 0 || expired > 0 {
-		logger.L.Info("在途部署恢复完成", zap.Int("recovered", recovered), zap.Int("expired", expired))
-	}
-	if recovered, expired, err := pipelineSvc.RecoverActiveRuns(recCtx); err != nil {
-		logger.L.Warn("恢复在途构建失败", zap.Error(err))
-	} else if recovered > 0 || expired > 0 {
-		logger.L.Info("在途构建恢复完成", zap.Int("recovered", recovered), zap.Int("expired", expired))
-	}
-	recCancel()
 
 	authHandler := handler.NewAuthHandler(cfg, authSvc)
 	authHandler.SetPermissionService(permSvc)
-	// WebSocket 一次性票据：签发（/ws-ticket）与消费（AuthWS）共享同一存储
-	wsTickets := middleware.NewWSTicketStore()
+	// WebSocket 一次性票据：签发（/ws-ticket）与消费（AuthWS）共享同一存储；
+	// REDIS_ADDR 非空时迁 Redis（多副本共享，SET NX + GETDEL 一次性语义）
+	wsTickets := middleware.TicketStore(middleware.NewMemoryTicketStore())
+	if redisClient != nil {
+		wsTickets = middleware.NewRedisTicketStore(redisClient, 60*time.Second)
+	}
 	authHandler.SetWSTickets(wsTickets)
+	// 登录限流：REDIS_ADDR 非空时迁 Redis（失败计数跨副本共享）
+	if redisClient != nil {
+		authHandler.SetLoginLimiter(service.NewRedisLoginLimiter(redisClient, 5, 15*time.Minute, 15*time.Minute))
+	}
 	// R06：WS 终端会话元数据（exec_start/exec_end）落审计库
 	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
 	podHandler.SetAuditRepo(auditRepo)
@@ -406,30 +361,12 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.L.Error("服务关闭异常", zap.Error(err))
 	}
-	// 后台任务排空（最多 5 秒）：轮询/派发/扫描被硬杀会丢失终态收敛与通知投递时机，
-	// 先取消在途工作再等待其退出；超时后放弃（未完成部分由重启恢复逻辑兜底）
+	// 通知选主器退出并释放 lease（ReleaseOnCancel），随后排空后台任务（最多 5 秒）：
+	// 轮询/派发/扫描被硬杀会丢失终态收敛与通知投递时机，先取消在途工作再等待退出；
+	// 超时后放弃（未完成部分由重启/接管后的恢复逻辑兜底）
+	rootCancel()
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	pipelineSvc.DrainPollers(drainCtx)
-	deploySvc.DrainPollers(drainCtx)
-	outboxDispatcher.GracefulStop(drainCtx)
-	close(approvalScannerStop)
-	select {
-	case <-approvalScannerDone:
-	case <-drainCtx.Done():
-		logger.L.Warn("等待审批超时扫描器退出超时", zap.Error(drainCtx.Err()))
-	}
-	close(envProberStop)
-	select {
-	case <-envProberDone:
-	case <-drainCtx.Done():
-		logger.L.Warn("等待环境健康探活退出超时", zap.Error(drainCtx.Err()))
-	}
-	close(retentionStop)
-	select {
-	case <-retentionDone:
-	case <-drainCtx.Done():
-		logger.L.Warn("等待保留策略清理退出超时", zap.Error(drainCtx.Err()))
-	}
+	stopTasks(drainCtx)
 	drainCancel()
 	logger.L.Info("服务已停止")
 }

@@ -1,0 +1,15 @@
+# R08 多副本：backend 双副本滚动更新/节点驱逐时保底可用副本数。
+# minAvailable=1：至少 1 个副本在线，滚动更新逐个替换不中断服务
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: unideploy-backend
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-backend

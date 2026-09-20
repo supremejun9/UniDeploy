@@ -12,17 +12,17 @@ import (
 	"github.com/unideploy/unideploy/pkg/jwtx"
 )
 
-func newTestTicketStore(ttl time.Duration) *WSTicketStore {
-	return &WSTicketStore{
-		tickets: make(map[string]wsTicketEntry),
-		ttl:     ttl,
-	}
+func newTestTicketStore(ttl time.Duration) *memoryTicketStore {
+	return newMemoryTicketStoreWithTTL(ttl)
 }
 
 // TestWSTicketConsumeOnce 票据一次性语义：首次消费成功，二次消费必须失败
 func TestWSTicketConsumeOnce(t *testing.T) {
 	store := newTestTicketStore(time.Minute)
-	ticket := store.Issue("u-1", "alice", "admin")
+	ticket, err := store.Issue("u-1", "alice", "admin")
+	if err != nil {
+		t.Fatalf("签发票据失败: %v", err)
+	}
 
 	userID, username, role, ok := store.Consume(ticket)
 	if !ok {
@@ -40,7 +40,10 @@ func TestWSTicketConsumeOnce(t *testing.T) {
 // TestWSTicketExpired 过期票据必须拒绝
 func TestWSTicketExpired(t *testing.T) {
 	store := newTestTicketStore(10 * time.Millisecond)
-	ticket := store.Issue("u-1", "alice", "admin")
+	ticket, err := store.Issue("u-1", "alice", "admin")
+	if err != nil {
+		t.Fatalf("签发票据失败: %v", err)
+	}
 
 	time.Sleep(30 * time.Millisecond)
 	if _, _, _, ok := store.Consume(ticket); ok {
@@ -57,7 +60,7 @@ func TestWSTicketUnknown(t *testing.T) {
 }
 
 // setupAuthWSRouter 构造仅挂 AuthWS 的测试路由，返回路由与共享票据 store
-func setupAuthWSRouter(t *testing.T) (*gin.Engine, *WSTicketStore) {
+func setupAuthWSRouter(t *testing.T) (*gin.Engine, *memoryTicketStore) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	jwtMgr := jwtx.NewManager("ws-ticket-test-secret", "unideploy", time.Hour)
@@ -109,7 +112,10 @@ func TestAuthWSInvalidTicketStandardJSON(t *testing.T) {
 // TestAuthWSValidTicket 有效票据放行并注入用户上下文；重放同一票据被拒绝
 func TestAuthWSValidTicket(t *testing.T) {
 	r, store := setupAuthWSRouter(t)
-	ticket := store.Issue("u-9", "bob", "ops")
+	ticket, err := store.Issue("u-9", "bob", "ops")
+	if err != nil {
+		t.Fatalf("签发票据失败: %v", err)
+	}
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/ws?ticket="+ticket, nil)

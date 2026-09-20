@@ -22,14 +22,32 @@ services:
     # ports:
     #   - "127.0.0.1:5432:5432"
 
+  # R08 多副本：WS 票据与登录限流的共享存储。
+  # 单实例（非 Cluster/哨兵），无持久化（数据为短生命周期票据/计数，可丢失；
+  # Redis 不可用时票据 fail-closed、限流降级各副本内存实现）
+  redis:
+    image: redis:7-alpine
+    container_name: unideploy-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # 多副本验证（R08）：docker compose up -d --scale unideploy-backend=2
+  # 端口映射为范围（8080/8081），两个副本分别经宿主机 8080/8081 访问；
+  # 单副本默认 up 不受影响
   unideploy-backend:
     build:
       context: ../backend
     image: unideploy/backend:latest
-    container_name: unideploy-backend
     restart: unless-stopped
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     env_file: .env # JWT_SECRET / SECRET_ENCRYPT_KEY / INIT_ADMIN_* / 通知与集成配置等
     environment:
@@ -44,8 +62,10 @@ services:
       DB_SSLMODE: prefer
       DB_AUTO_MIGRATE: "true" # 首次启动建表；升级可保持 true（GORM AutoMigrate 幂等）
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      REDIS_ADDR: redis:6379 # 多副本：票据/限流共享存储；置空则退回单副本内存模式
     ports:
-      - "8080:8080"
+      # 范围映射支撑 --scale 2（compose 自动按序分配宿主端口 8080、8081）
+      - "8080-8081:8080"
 
   unideploy-frontend:
     build:
