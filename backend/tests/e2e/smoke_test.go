@@ -86,7 +86,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("E2E 测试建表失败:", err)
 		os.Exit(1)
 	}
-	if err := db.Exec("TRUNCATE TABLE deployment_approvals, pipeline_runs, pipelines, deployment_records, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users CASCADE").Error; err != nil {
+	if err := db.Exec("TRUNCATE TABLE deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users CASCADE").Error; err != nil {
 		fmt.Println("清理测试数据失败:", err)
 		os.Exit(1)
 	}
@@ -323,6 +323,18 @@ func TestSmokeE2E(t *testing.T) {
 	}
 	if app.ID == "" {
 		t.Fatal("应返回应用 ID")
+	}
+
+	// R01 归属模型：应用仅成员可见，developer 发起部署与环境配置的审批人
+	// （ops-user）均需先加入应用成员，否则部署/审批接口统一 404
+	for _, memberID := range []string{
+		"00000000-0000-0000-0000-00000000e002", // dev-user：发起人
+		"00000000-0000-0000-0000-00000000e003", // ops-user：default_approvers 审批人
+	} {
+		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications/"+app.ID+"/members", adminTok, map[string]any{
+			"user_id": memberID,
+			"role":    "member",
+		}), http.StatusOK, 0)
 	}
 
 	// 2. 创建环境（开启审批流，审批人 ops-user）

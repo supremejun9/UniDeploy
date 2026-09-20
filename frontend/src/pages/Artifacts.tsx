@@ -426,18 +426,43 @@ function ArtifactList({
   repositoryId: string
   columns: ColumnsType<Artifact>
 }) {
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const [search, setSearch] = useState('')
   const { data, isFetching } = useQuery({
-    queryKey: ['repository-artifacts', repositoryId],
-    queryFn: () => listArtifacts(repositoryId),
+    queryKey: ['repository-artifacts', repositoryId, page, pageSize, search],
+    queryFn: () => listArtifacts(repositoryId, { page, page_size: pageSize, search }),
+    placeholderData: (prev) => prev,
   })
   return (
-    <Table<Artifact>
-      rowKey="id"
-      size="small"
-      columns={columns}
-      dataSource={data ?? []}
-      loading={isFetching && !data}
-      pagination={{ pageSize: 10, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个制品` }}
-    />
+    <div>
+      <Input.Search
+        allowClear
+        placeholder="搜索文件名/版本"
+        style={{ maxWidth: 280, marginBottom: 12 }}
+        onSearch={(v) => {
+          setPage(1)
+          setSearch(v.trim())
+        }}
+      />
+      <Table<Artifact>
+        rowKey="id"
+        size="small"
+        columns={columns}
+        dataSource={data?.items ?? []}
+        loading={isFetching && !data}
+        pagination={{
+          current: page,
+          pageSize,
+          total: data?.total ?? 0,
+          showSizeChanger: true,
+          showTotal: (t) => `共 ${t} 个制品`,
+          onChange: (p, ps) => {
+            setPage(p)
+            setPageSize(ps)
+          },
+        }}
+      />
+    </div>
   )
 }

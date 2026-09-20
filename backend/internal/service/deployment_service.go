@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -14,6 +13,7 @@ import (
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/poller"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
@@ -44,20 +44,8 @@ type DeploymentService struct {
 	pollTimeout    time.Duration
 	approvalExpire time.Duration
 
-	pollMu      sync.Mutex
-	pollCancels map[string]*pollHandle
-	// pollWG 在途轮询 goroutine 计数：优雅关停时等待全部退出，避免终态收敛被硬杀截断
-	pollWG sync.WaitGroup
-	// pollLifecycle 序列化「轮询启动（pollWG.Add）」与「DrainPollers（pollWG.Wait）」：
-	// Add 正增量必须 happen-before Wait，二者由不同 goroutine 并发触发时违反
-	// WaitGroup 契约（-race 必报）；写锁在 drain 期间阻塞新轮询启动，保证
-	// Wait 执行时不会再有新的 Add 进入
-	pollLifecycle sync.RWMutex
-}
-
-// pollHandle 标识一次进行中的轮询，用于 Webhook 到达终态时取消轮询
-type pollHandle struct {
-	cancel context.CancelFunc
+	// pollers 轮询生命周期管理（R10 收拢自本文件与 pipeline_service 的复制实现）
+	pollers *poller.Manager[string]
 }
 
 func NewDeploymentService(
@@ -85,7 +73,7 @@ func NewDeploymentService(
 		pollInterval:   5 * time.Second,
 		pollTimeout:    10 * time.Minute,
 		approvalExpire: approvalExpire,
-		pollCancels:    make(map[string]*pollHandle),
+		pollers:        poller.NewManager[string]("deployment"),
 	}
 }
 
@@ -764,37 +752,9 @@ func (s *DeploymentService) notifyTerminal(recordID string) {
 // Webhook 先行收到终态时通过 stopPolling 取消轮询；若 60s 内 Webhook 未回调，轮询照常兜底。
 func (s *DeploymentService) startPolling(recordID string, argoName string, env *model.Environment) {
 	client := s.argo(env)
-	ctx, cancel := context.WithTimeout(context.Background(), s.pollTimeout)
-	// deployment_id 透传至异步轮询：轮询内全部日志可按部署记录维度检索
-	ctx = logger.WithDeploymentID(ctx, recordID)
-	handle := &pollHandle{cancel: cancel}
-
-	// 读锁仅阻塞 DrainPollers，不阻塞并发多路轮询启动
-	s.pollLifecycle.RLock()
-	s.pollMu.Lock()
-	if prev, ok := s.pollCancels[recordID]; ok && prev != nil && prev.cancel != nil {
-		prev.cancel()
-	}
-	s.pollCancels[recordID] = handle
-	metrics.SetActivePollers("deployment", len(s.pollCancels))
-	s.pollMu.Unlock()
-
-	// Add 必须先于 goSafe 启动 goroutine：若在新 goroutine 内 Add，
-	// 与 DrainPollers 的 Wait 并发时可能违反 WaitGroup 契约（Add 为正增量
-	// 时必须 happen-before Wait），竞态检测下即 data race
-	s.pollWG.Add(1)
-	goSafe("deployment.poll", func() {
-		defer s.pollWG.Done()
-		defer func() {
-			s.pollMu.Lock()
-			// 仅当映射仍指向本次轮询时才清理，避免误删后续新轮询的句柄
-			if cur, ok := s.pollCancels[recordID]; ok && cur == handle {
-				delete(s.pollCancels, recordID)
-			}
-			metrics.SetActivePollers("deployment", len(s.pollCancels))
-			s.pollMu.Unlock()
-			cancel()
-		}()
+	s.pollers.Start(recordID, s.pollTimeout, func(ctx context.Context) error {
+		// deployment_id 透传至异步轮询：轮询内全部日志可按部署记录维度检索
+		ctx = logger.WithDeploymentID(ctx, recordID)
 		ticker := time.NewTicker(s.pollInterval)
 		defer ticker.Stop()
 		current := model.DeploymentStatusPending
@@ -804,7 +764,7 @@ func (s *DeploymentService) startPolling(recordID string, argoName string, env *
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					s.finish(recordID, model.DeploymentStatusFailed, "部署超时（10 分钟内未达到 Healthy/Synced）")
 				}
-				return
+				return nil
 			case <-ticker.C:
 				status, err := client.GetApplicationStatus(ctx, argoName)
 				if err != nil {
@@ -815,10 +775,10 @@ func (s *DeploymentService) startPolling(recordID string, argoName string, env *
 				switch {
 				case status.Health == model.ArgoHealthDegraded:
 					s.finish(recordID, model.DeploymentStatusFailed, "应用处于 Degraded 状态")
-					return
+					return nil
 				case model.IsTerminal(status.Health, status.Sync):
 					s.finish(recordID, model.DeploymentStatusSuccess, "")
-					return
+					return nil
 				default:
 					if current != model.DeploymentStatusRunning {
 						current = model.DeploymentStatusRunning
@@ -830,54 +790,17 @@ func (s *DeploymentService) startPolling(recordID string, argoName string, env *
 			}
 		}
 	})
-	// Add 已在持有读锁期间同步完成，goroutine 启动即与 Wait 有了 happens-before 保障
-	s.pollLifecycle.RUnlock()
 }
 
 // stopPolling 取消指定部署记录的异步轮询（Webhook 到达终态时调用）
 func (s *DeploymentService) stopPolling(recordID string) {
-	s.pollMu.Lock()
-	handle, ok := s.pollCancels[recordID]
-	if ok {
-		delete(s.pollCancels, recordID)
-		metrics.SetActivePollers("deployment", len(s.pollCancels))
-	}
-	s.pollMu.Unlock()
-	if ok && handle != nil && handle.cancel != nil {
-		handle.cancel()
-	}
+	s.pollers.Stop(recordID)
 }
 
 // DrainPollers 优雅关停：取消全部在途部署轮询并等待 goroutine 退出（受 ctx 超时约束）。
-// 写锁阻塞 startPolling 的新 Add，使 Wait 与 Add 不再并发（WaitGroup 契约）。
-// 进程退出时轮询 goroutine 被硬杀会丢失终态收敛与通知时机，取消（Canceled，不触发超时收敛）
-// 后等待其清理完毕再退出；等待超时时放弃并告警（由重启恢复逻辑兜底）
+// 语义见 poller.Manager.Drain；等待超时时放弃并告警（由重启恢复逻辑兜底）
 func (s *DeploymentService) DrainPollers(ctx context.Context) {
-	s.pollLifecycle.Lock()
-	defer s.pollLifecycle.Unlock()
-	s.pollMu.Lock()
-	handles := make([]*pollHandle, 0, len(s.pollCancels))
-	for id, handle := range s.pollCancels {
-		handles = append(handles, handle)
-		delete(s.pollCancels, id)
-	}
-	metrics.SetActivePollers("deployment", 0)
-	s.pollMu.Unlock()
-	for _, handle := range handles {
-		if handle != nil && handle.cancel != nil {
-			handle.cancel()
-		}
-	}
-	done := make(chan struct{})
-	go func() {
-		s.pollWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		logger.L.Warn("等待部署轮询退出超时", zap.Error(ctx.Err()))
-	}
+	s.pollers.Drain(ctx)
 }
 
 // RecoverActiveDeployments 进程重启后的在途部署恢复（reconciler）：

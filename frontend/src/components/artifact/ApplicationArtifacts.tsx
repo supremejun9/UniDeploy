@@ -29,8 +29,20 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
     queryKey: ['application-artifacts', applicationId, reposQuery.data?.length ?? 0],
     queryFn: async () => {
       const repos = reposQuery.data ?? []
-      const results = await Promise.all(repos.map((repo) => listArtifacts(repo.id)))
-      const merged = results.flat().filter((a) => a.application_id === applicationId)
+      // 接口已分页（R14）：逐仓库按 100 条/页遍历拉全，再按应用过滤；
+      // 关联制品通常仅少量页面，超出 total 或空页即停
+      const perRepo = await Promise.all(
+        repos.map(async (repo) => {
+          const out: Artifact[] = []
+          for (let page = 1; ; page++) {
+            const res = await listArtifacts(repo.id, { page, page_size: 100 })
+            out.push(...res.items)
+            if (out.length >= res.total || res.items.length === 0) break
+          }
+          return out
+        }),
+      )
+      const merged = perRepo.flat().filter((a) => a.application_id === applicationId)
       return merged.sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
     },
     enabled: !!reposQuery.data,

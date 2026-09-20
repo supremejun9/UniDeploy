@@ -40,12 +40,8 @@ type AuditListResult struct {
 }
 
 func (r *AuditRepository) List(ctx context.Context, filter AuditListFilter) (*AuditListResult, error) {
-	if filter.Page < 1 {
-		filter.Page = 1
-	}
-	if filter.PageSize < 1 || filter.PageSize > 200 {
-		filter.PageSize = 20
-	}
+	filter.Page = ClampPage(filter.Page)
+	filter.PageSize = ClampPageSize(filter.PageSize, 20, 200)
 	query := r.db.WithContext(ctx).Model(&model.AuditLog{})
 	if filter.Actor != "" {
 		query = query.Where("actor_username = ?", filter.Actor)
@@ -77,16 +73,21 @@ func (r *AuditRepository) List(ctx context.Context, filter AuditListFilter) (*Au
 	return &AuditListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
 }
 
-// ExportAll 导出用全量拉取（按时间倒序，导出上限由调用方控制），避免分页循环拼接
-func (r *AuditRepository) ExportAll(ctx context.Context, limit int) ([]model.AuditLog, error) {
-	if limit <= 0 || limit > 100000 {
-		limit = 100000
+// ExportBatch 导出用游标分批拉取（R14 流式导出）：按 created_at DESC, id DESC 排序，
+// afterCursor 为上一批最后一条记录的 (created_at, id) 游标；limit 单批行数（调用方按 500 批次循环）。
+// 键集分页替代一次性全量载入，10 万行导出不再整块占用内存
+func (r *AuditRepository) ExportBatch(ctx context.Context, afterCursor *time.Time, afterID string, limit int) ([]model.AuditLog, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	query := r.db.WithContext(ctx).Model(&model.AuditLog{}).
+		Order("created_at DESC, id DESC").
+		Limit(limit)
+	if afterCursor != nil {
+		query = query.Where("(created_at, id) < (?, ?)", *afterCursor, afterID)
 	}
 	var items []model.AuditLog
-	err := r.db.WithContext(ctx).
-		Order("created_at DESC").
-		Limit(limit).
-		Find(&items).Error
+	err := query.Find(&items).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return []model.AuditLog{}, nil
 	}

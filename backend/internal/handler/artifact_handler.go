@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -106,17 +107,27 @@ func (h *ArtifactHandler) DeleteRepository(c *gin.Context) {
 //	@Param			id		path		string								true	"仓库 ID（UUID）"
 //	@Param			search	query		string								false	"文件名/版本模糊搜索"
 //	@Param			page	query		int									false	"页码"	default(1)
-//	@Param			page_size	query	int								false	"每页数量"	default(20)
-//	@Success		200		{object}	response.Envelope{data=[]model.Artifact}	"成功"
+//	@Param			page_size	query	int								false	"每页数量（默认 20，上限 100）"	default(20)
+//	@Success		200		{object}	response.Envelope{data=repository.ArtifactPage}	"成功"
 //	@Failure		404		{object}	response.ErrorEnvelope	"仓库不存在"
 //	@Router			/api/v1/artifact-repositories/{id}/artifacts [get]
 func (h *ArtifactHandler) ListArtifacts(c *gin.Context) {
-	artifacts, _, err := h.svc.ListArtifacts(c.Request.Context(), c.Param("id"), c.Query("search"))
+	var page, pageSize int
+	var err error
+	if page, err = strconv.Atoi(c.DefaultQuery("page", "1")); err != nil {
+		response.Fail(c, errx.Validation("page 必须为正整数"))
+		return
+	}
+	if pageSize, err = strconv.Atoi(c.DefaultQuery("page_size", "20")); err != nil {
+		response.Fail(c, errx.Validation("page_size 必须为正整数"))
+		return
+	}
+	result, err := h.svc.ListArtifacts(c.Request.Context(), c.Param("id"), c.Query("search"), page, pageSize)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, artifacts)
+	response.OK(c, result)
 }
 
 // Upload

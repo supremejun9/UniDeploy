@@ -5,12 +5,12 @@ import (
 	"errors"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/poller"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
@@ -35,15 +35,8 @@ type PipelineService struct {
 	pollInterval time.Duration
 	pollTimeout  time.Duration
 
-	pollMu      sync.Mutex
-	pollCancels map[string]*pollHandle
-	// pollWG 在途轮询 goroutine 计数：优雅关停时等待全部退出
-	pollWG sync.WaitGroup
-	// pollLifecycle 序列化「轮询启动（pollWG.Add）」与「DrainPollers（pollWG.Wait）」：
-	// Add 正增量必须 happen-before Wait，二者由不同 goroutine 并发触发时违反
-	// WaitGroup 契约（-race 必报）；写锁在 drain 期间阻塞新轮询启动，保证
-	// Wait 执行时不会再有新的 Add 进入
-	pollLifecycle sync.RWMutex
+	// pollers 轮询生命周期管理（R10 收拢自 deployment/pipeline 两份复制实现）
+	pollers *poller.Manager[string]
 }
 
 func NewPipelineService(
@@ -57,7 +50,7 @@ func NewPipelineService(
 		provider:     provider,
 		pollInterval: 5 * time.Second,
 		pollTimeout:  30 * time.Minute,
-		pollCancels:  make(map[string]*pollHandle),
+		pollers:      poller.NewManager[string]("build"),
 	}
 }
 
@@ -287,6 +280,9 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 		logger.L.Warn("回填 Jenkins 构建号失败", zap.String("run", run.ID), zap.Error(err))
 	}
 	run.JenkinsBuildID = buildID
+	// 关联对象随返回值透出（TriggerBuild 的调用方拿到完整 run，
+	// 后续 refreshRun 等路径依赖 run.Pipeline.JobName）
+	run.Pipeline = pipeline
 	s.startPolling(run.ID)
 	logger.L.Info("流水线构建已触发",
 		zap.String("run", run.ID),
@@ -407,12 +403,14 @@ func (s *PipelineService) HandleJenkinsCallback(ctx context.Context, jobName str
 	}
 }
 
-// normalizeBuildStatus 将 Provider 归一化状态映射为平台运行记录终态
+// normalizeBuildStatus 将 Provider 归一化状态映射为平台运行记录终态：
+// 回调/查询已处于终态收敛场景，除 success/aborted 外（含 FAILURE 与未知值）
+// 一律保守判定为 failed（基础映射收拢于 NormalizeCIStatus）
 func normalizeBuildStatus(status string) string {
-	switch strings.ToUpper(status) {
-	case BuildStatusSuccess:
+	switch NormalizeCIStatus(status) {
+	case model.PipelineRunStatusSuccess:
 		return model.PipelineRunStatusSuccess
-	case BuildStatusAborted:
+	case model.PipelineRunStatusAborted:
 		return model.PipelineRunStatusAborted
 	default:
 		return model.PipelineRunStatusFailed
@@ -444,7 +442,9 @@ func (s *PipelineService) HandleCICallback(ctx context.Context, pipelineID strin
 			return false, err
 		}
 	}
-	switch status {
+	// 状态映射统一走 NormalizeCIStatus（Provider 大写与回调小写两套命名收拢）；
+	// 未知状态维持 400 拒绝，不静默吞掉
+	switch NormalizeCIStatus(status) {
 	case model.PipelineRunStatusRunning:
 		return s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, nil, nil, nil)
 	case model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted:
@@ -472,22 +472,21 @@ func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun
 	if err != nil {
 		return false
 	}
-	switch status {
-	case BuildStatusQueued:
+	switch NormalizeCIStatus(status) {
+	case model.PipelineRunStatusPending: // QUEUED：仅补全构建号，状态保持 pending
 		if run.JenkinsBuildID == 0 && buildID != 0 {
-			// 仅补全构建号，状态保持 pending
 			_, _ = s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &buildID, nil, nil)
 			run.JenkinsBuildID = buildID
 		}
 		return true
-	case BuildStatusRunning:
+	case model.PipelineRunStatusRunning:
 		if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, &buildID, nil, nil); err != nil {
 			return false
 		}
 		run.Status = model.PipelineRunStatusRunning
 		run.JenkinsBuildID = buildID
 		return true
-	default:
+	default: // 终态（SUCCESS/FAILURE/ABORTED 及未知值经 normalizeBuildStatus 保守收敛）
 		updated, err := s.finishRun(ctx, run.ID, normalizeBuildStatus(status), &buildID, nil)
 		if updated {
 			run.Status = normalizeBuildStatus(status)
@@ -548,38 +547,9 @@ func (s *PipelineService) jobNameFor(runID string) string {
 
 // startPolling 异步轮询 Jenkins 构建状态；Jenkins Webhook 先行写入终态时会被取消
 func (s *PipelineService) startPolling(runID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.pollTimeout)
-	// trace_id 透传至异步轮询：轮询内全部日志可按 run 维度检索
-	ctx = logger.WithTraceID(ctx, "pipeline-run:"+runID)
-	handle := &pollHandle{cancel: cancel}
-
-	// Add 必须在父 goroutine 同步完成且 happen-before 任何 pollWG.Wait：
-	// 读锁仅阻塞 DrainPollers，不阻塞并发多路轮询启动
-	s.pollLifecycle.RLock()
-	s.pollMu.Lock()
-	if prev, ok := s.pollCancels[runID]; ok && prev != nil && prev.cancel != nil {
-		prev.cancel()
-	}
-	s.pollCancels[runID] = handle
-	// R13：build 维度在途轮询数量（对齐 deployment 侧打点位置）
-	metrics.SetActivePollers("build", len(s.pollCancels))
-	s.pollMu.Unlock()
-
-	// Add 严禁移入 goSafe 内部：goroutine 启动与 DrainPollers 的 Wait 并发时
-	// 违反 WaitGroup 契约（Add 正增量必须 happen-before Wait）
-	s.pollWG.Add(1)
-	goSafe("pipeline.poll", func() {
-		defer s.pollWG.Done()
-		defer func() {
-			s.pollMu.Lock()
-			// 仅当映射仍指向本次轮询时才清理，避免误删后续新轮询的句柄
-			if cur, ok := s.pollCancels[runID]; ok && cur == handle {
-				delete(s.pollCancels, runID)
-			}
-			metrics.SetActivePollers("build", len(s.pollCancels))
-			s.pollMu.Unlock()
-			cancel()
-		}()
+	s.pollers.Start(runID, s.pollTimeout, func(ctx context.Context) error {
+		// trace_id 透传至异步轮询：轮询内全部日志可按 run 维度检索
+		ctx = logger.WithTraceID(ctx, "pipeline-run:"+runID)
 		ticker := time.NewTicker(s.pollInterval)
 		defer ticker.Stop()
 		for {
@@ -602,7 +572,7 @@ func (s *PipelineService) startPolling(runID string) {
 					}
 					logger.WithCtx(ctx).Warn("流水线构建轮询超时", zap.String("run", runID))
 				}
-				return
+				return nil
 			case <-ticker.C:
 				run, err := s.pipelines.FindRunByID(ctx, runID)
 				if err != nil {
@@ -610,16 +580,14 @@ func (s *PipelineService) startPolling(runID string) {
 					continue
 				}
 				if run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
-					return // 已被 Webhook 等写入终态
+					return nil // 已被 Webhook 等写入终态
 				}
 				if s.refreshRun(ctx, run) && run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
-					return // 达到终态（finishRun 内已取消轮询）
+					return nil // 达到终态（finishRun 内已取消轮询）
 				}
 			}
 		}
 	})
-	// Add 已在持有读锁期间同步完成，goroutine 启动即与 Wait 有了 happens-before 保障
-	s.pollLifecycle.RUnlock()
 }
 
 // RecoverActiveRuns 进程重启后的在途构建恢复：
@@ -739,45 +707,11 @@ func NormalizeGitURL(raw string) string {
 
 // stopPolling 取消指定运行记录的异步轮询
 func (s *PipelineService) stopPolling(runID string) {
-	s.pollMu.Lock()
-	handle, ok := s.pollCancels[runID]
-	if ok {
-		delete(s.pollCancels, runID)
-		metrics.SetActivePollers("build", len(s.pollCancels))
-	}
-	s.pollMu.Unlock()
-	if ok && handle != nil && handle.cancel != nil {
-		handle.cancel()
-	}
+	s.pollers.Stop(runID)
 }
 
 // DrainPollers 优雅关停：取消全部在途构建轮询并等待 goroutine 退出（受 ctx 超时约束）。
-// 语义同 DeploymentService.DrainPollers；写锁阻塞 startPolling 的新 Add，
-// 使 Wait 与 Add 不再并发（WaitGroup 契约）；等待超时时放弃并告警（由重启恢复逻辑兜底）
+// 语义见 poller.Manager.Drain；等待超时时放弃并告警（由重启恢复逻辑兜底）
 func (s *PipelineService) DrainPollers(ctx context.Context) {
-	s.pollLifecycle.Lock()
-	defer s.pollLifecycle.Unlock()
-	s.pollMu.Lock()
-	handles := make([]*pollHandle, 0, len(s.pollCancels))
-	for runID, handle := range s.pollCancels {
-		handles = append(handles, handle)
-		delete(s.pollCancels, runID)
-	}
-	metrics.SetActivePollers("build", 0)
-	s.pollMu.Unlock()
-	for _, handle := range handles {
-		if handle != nil && handle.cancel != nil {
-			handle.cancel()
-		}
-	}
-	done := make(chan struct{})
-	go func() {
-		s.pollWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		logger.L.Warn("等待构建轮询退出超时", zap.Error(ctx.Err()))
-	}
+	s.pollers.Drain(ctx)
 }

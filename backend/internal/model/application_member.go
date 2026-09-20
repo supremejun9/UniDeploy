@@ -28,11 +28,11 @@ func IsValidApplicationMemberRole(role string) bool {
 type ApplicationMember struct {
 	ID string `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0020：仅约束未删除记录（软删后允许重新添加）
-	ApplicationID string `gorm:"column:application_id;type:uuid;not null;uniqueIndex:idx_application_members_app_user,where:deleted_at IS NULL" json:"application_id"`
-	UserID        string `gorm:"column:user_id;type:uuid;not null;uniqueIndex:idx_application_members_app_user,where:deleted_at IS NULL" json:"user_id"`
-	Role          string `gorm:"size:20;not null" json:"role"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ApplicationID string         `gorm:"column:application_id;type:uuid;not null;uniqueIndex:idx_application_members_app_user,where:deleted_at IS NULL" json:"application_id"`
+	UserID        string         `gorm:"column:user_id;type:uuid;not null;uniqueIndex:idx_application_members_app_user,where:deleted_at IS NULL" json:"user_id"`
+	Role          string         `gorm:"size:20;not null" json:"role"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
 	DeletedAt     gorm.DeletedAt `gorm:"index" json:"-"`
 }
 

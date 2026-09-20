@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/csv"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -77,41 +78,63 @@ func (h *AuditHandler) List(c *gin.Context) {
 // Export
 //
 //	@Summary		导出审计日志（CSV）
-//	@Description	按时间倒序导出审计日志 CSV（最多 100000 条），供合规存档
+//	@Description	按时间倒序流式导出审计日志 CSV（键集游标分批查询，供合规存档）
 //	@Tags			审计日志
 //	@Produce		text/csv
 //	@Security		BearerAuth
 //	@Success		200	{string}	string	"CSV 文件"
 //	@Router			/api/v1/audit-logs/export [get]
 func (h *AuditHandler) Export(c *gin.Context) {
-	logs, err := h.repo.ExportAll(c.Request.Context(), 100000)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
+	// R14 流式导出：csv.Writer + 每批 500 条的键集游标查询直接写响应，
+	// 不再一次性载入最多 10 万行（内存峰值与首字节延迟均大幅下降）
+	const batchSize = 500
 	filename := "audit-logs-" + time.Now().Format("20060102150405") + ".csv"
 	c.Header("Content-Disposition", "attachment; filename="+filename)
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.String(http.StatusOK, "time,actor,role,action,resource_type,resource_id,ip,request_id,status_code\n")
-	for _, l := range logs {
-		status := ""
-		if l.StatusCode != nil {
-			status = strconv.Itoa(*l.StatusCode)
+	c.Header("Content-Type", "text/csv; charset=utf8")
+	c.Status(http.StatusOK)
+
+	w := csv.NewWriter(c.Writer)
+	_ = w.Write([]string{"time", "actor", "role", "action", "resource_type", "resource_id", "ip", "request_id", "status_code"})
+
+	rows := 0
+	var cursor *time.Time
+	cursorID := ""
+	for {
+		batch, err := h.repo.ExportBatch(c.Request.Context(), cursor, cursorID, batchSize)
+		if err != nil {
+			// 响应头已发出，无法改为错误码；中断并留痕（CSV 缺尾即导出失败信号）
+			logger.L.Error("审计导出分批查询失败", zap.Int("written", rows), zap.Error(err))
+			break
 		}
-		c.String(http.StatusOK, "%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
-			l.CreatedAt.Format(time.RFC3339),
-			csvEscape(l.ActorUsername),
-			csvEscape(l.ActorRole),
-			csvEscape(l.Action),
-			csvEscape(l.ResourceType),
-			csvEscape(l.ResourceID),
-			csvEscape(l.IP),
-			csvEscape(l.RequestID),
-			status,
-		)
+		for i := range batch {
+			l := &batch[i]
+			status := ""
+			if l.StatusCode != nil {
+				status = strconv.Itoa(*l.StatusCode)
+			}
+			_ = w.Write([]string{
+				l.CreatedAt.Format(time.RFC3339),
+				csvEscape(l.ActorUsername),
+				csvEscape(l.ActorRole),
+				csvEscape(l.Action),
+				csvEscape(l.ResourceType),
+				csvEscape(l.ResourceID),
+				csvEscape(l.IP),
+				csvEscape(l.RequestID),
+				status,
+			})
+			rows++
+		}
+		w.Flush()
+		if len(batch) < batchSize {
+			break
+		}
+		last := batch[len(batch)-1]
+		cursor = &last.CreatedAt
+		cursorID = last.ID
 	}
 	// R06 审计导出自审：导出行为本身落审计（含行数；当前导出为全量，无筛选条件）
-	h.writeExportAudit(c, len(logs))
+	h.writeExportAudit(c, rows)
 }
 
 // writeExportAudit 异步写导出自审记录（审计写入失败不影响已开始的 CSV 响应）

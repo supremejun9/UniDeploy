@@ -298,6 +298,30 @@ cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideplo
 
 数据库结构变更（GORM AutoMigrate）在启动时自动执行；如使用 `DB_AUTO_MIGRATE=false`，先手动执行 `backend/migrations/` 下新增的 SQL。
 
+## K8s 镜像发布（CI 自举，R26）
+
+镜像由 CI 构建：`main` 分支测试全绿后自动构建并推送 GHCR，tag 为 commit SHA，`main` 为 dev 跟随别名。**手工 docker build / 改 yaml tag 的旧流程作废**，任何镜像变更都必须经由 CI 产出。
+
+```bash
+# 1) dev 环境：跟随 main 别名，直接渲染部署（tag 已在 overlays/dev 固定为 main）
+kubectl apply -k deploy/overlays/dev
+
+# 2) prod 环境：以 CI 推送的 git sha 发布（占位符必须替换，直接 apply 会拉取失败）
+SHA=<git-commit-sha>
+cd deploy/overlays/prod
+kustomize edit set image "ghcr.io/<org>/unideploy-backend=ghcr.io/<org>/unideploy-backend:${SHA}"
+kustomize edit set image "ghcr.io/<org>/unideploy-frontend=ghcr.io/<org>/unideploy-frontend:${SHA}"
+kubectl apply -k .
+
+# 3) GHCR 私有时为集群配置拉取凭证（imagePullSecrets，按集群现状接入）
+kubectl create secret docker-registry ghcr-pull \
+  --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT>
+```
+
+- `<org>` 为 GitHub 组织/用户名的小写形式（GHCR 路径必须全小写）。
+- base 清单（`deploy/k8s/`）中的 `IMAGE_TAG_PLACEHOLDER` 仅为占位，禁止直接 apply base。
+- CI 的 `build-images` job 仅在 `main` 分支 push 触发；PR 阶段只跑测试与配置扫描，不产镜像。
+
 ## 备份与恢复
 
 ```bash

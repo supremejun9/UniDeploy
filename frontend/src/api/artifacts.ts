@@ -1,5 +1,5 @@
 import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import type { ApiEnvelope, Paged } from '../types/api'
 import type { Artifact, ArtifactRepository } from '../types/artifact'
 
 export async function listArtifactRepositories(): Promise<ArtifactRepository[]> {
@@ -28,9 +28,9 @@ export async function deleteArtifactRepository(id: string): Promise<void> {
 
 export async function listArtifacts(
   repositoryId: string,
-  params: { search?: string } = {},
-): Promise<Artifact[]> {
-  const res = await client.get<ApiEnvelope<Artifact[]>, ApiEnvelope<Artifact[]>>(
+  params: { search?: string; page?: number; page_size?: number } = {},
+): Promise<Paged<Artifact>> {
+  const res = await client.get<ApiEnvelope<Paged<Artifact>>, ApiEnvelope<Paged<Artifact>>>(
     `/v1/artifact-repositories/${repositoryId}/artifacts`,
     { params },
   )

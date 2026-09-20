@@ -111,15 +111,17 @@ func TestArtifactDuplicateUploadConflict(t *testing.T) {
 		requireEnvelope(t, doRawRequest(t, server, uploadArtifactRequest(t, uploadPath, "v1.0.0", "true", "content-fixed")),
 			http.StatusCreated, 0)
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifact-repositories/"+repo.ID+"/artifacts", adminTok, nil), http.StatusOK, 0)
-		var items []struct {
-			Version  string `json:"version"`
-			FileName string `json:"file_name"`
+		var page struct {
+			Items []struct {
+				Version  string `json:"version"`
+				FileName string `json:"file_name"`
+			} `json:"items"`
 		}
-		if err := json.Unmarshal(env.Data, &items); err != nil {
+		if err := json.Unmarshal(env.Data, &page); err != nil {
 			t.Fatalf("解析制品列表失败: %v", err)
 		}
 		count := 0
-		for _, item := range items {
+		for _, item := range page.Items {
 			if item.FileName == "app.tar.gz" && item.Version == "v1.0.0" {
 				count++
 			}
@@ -131,15 +133,17 @@ func TestArtifactDuplicateUploadConflict(t *testing.T) {
 	t.Run("列表中物理内容已更新", func(t *testing.T) {
 		// 下载覆盖后的制品验证内容为新版本（物理文件未被旧内容残留）
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifact-repositories/"+repo.ID+"/artifacts", adminTok, nil), http.StatusOK, 0)
-		var items []struct {
-			ID       string `json:"id"`
-			Version  string `json:"version"`
-			FileName string `json:"file_name"`
+		var page struct {
+			Items []struct {
+				ID       string `json:"id"`
+				Version  string `json:"version"`
+				FileName string `json:"file_name"`
+			} `json:"items"`
 		}
-		if err := json.Unmarshal(env.Data, &items); err != nil {
+		if err := json.Unmarshal(env.Data, &page); err != nil {
 			t.Fatalf("解析制品列表失败: %v", err)
 		}
-		for _, item := range items {
+		for _, item := range page.Items {
 			if item.FileName == "app.tar.gz" && item.Version == "v1.0.0" {
 				dlReq, err := http.NewRequest(http.MethodGet, "/api/v1/artifacts/"+item.ID+"/download", nil)
 				if err != nil {

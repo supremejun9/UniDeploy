@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"strings"
 
 	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/model"
 )
 
 // PipelineProvider 构建引擎抽象：PipelineService 只面向该接口编程，
@@ -37,6 +39,26 @@ const (
 	BuildStatusFailure = "FAILURE"
 	BuildStatusAborted = "ABORTED"
 )
+
+// NormalizeCIStatus CI 状态单一映射表（R10）：Provider 标准大写状态（QUEUED/RUNNING/
+// SUCCESS/FAILURE/ABORTED）与回调渠道的小写平台状态（pending/running/success/failed/aborted）
+// 大小写不敏感地统一映射为平台运行记录状态；未知/空值返回空串，由调用方决定兜底语义
+func NormalizeCIStatus(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case BuildStatusQueued, strings.ToUpper(model.PipelineRunStatusPending):
+		return model.PipelineRunStatusPending
+	case BuildStatusRunning, strings.ToUpper(model.PipelineRunStatusRunning):
+		return model.PipelineRunStatusRunning
+	case BuildStatusSuccess, strings.ToUpper(model.PipelineRunStatusSuccess):
+		return model.PipelineRunStatusSuccess
+	case BuildStatusAborted, strings.ToUpper(model.PipelineRunStatusAborted):
+		return model.PipelineRunStatusAborted
+	case BuildStatusFailure, strings.ToUpper(model.PipelineRunStatusFailed):
+		return model.PipelineRunStatusFailed
+	default:
+		return ""
+	}
+}
 
 // JenkinsProvider 将 Jenkins REST 客户端适配为 PipelineProvider。
 // 后续接入 GitLab CI / Tekton 时按同样方式实现 PipelineProvider 即可注入。

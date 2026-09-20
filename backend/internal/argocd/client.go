@@ -494,10 +494,10 @@ type ResourceNode struct {
 type resourceTreeResponse struct {
 	Nodes []struct {
 		// ArgoCD 不同版本字段位置不同：资源标识在顶层或 resourceRef 内，两者兼容取值
-		Group     string `json:"group"`
-		Kind      string `json:"kind"`
-		Namespace string `json:"namespace"`
-		Name      string `json:"name"`
+		Group       string `json:"group"`
+		Kind        string `json:"kind"`
+		Namespace   string `json:"namespace"`
+		Name        string `json:"name"`
 		ResourceRef struct {
 			Group     string `json:"group"`
 			Kind      string `json:"kind"`

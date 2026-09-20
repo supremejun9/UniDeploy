@@ -101,12 +101,12 @@ func (s *ArtifactService) DeleteRepository(ctx context.Context, id string) error
 		}
 		return err
 	}
-	artifacts, _, err := s.repos.ListArtifacts(ctx, id, "")
+	storageKeys, err := s.repos.ListArtifactStorageKeys(ctx, id)
 	if err != nil {
 		return err
 	}
-	for _, a := range artifacts {
-		if err := s.deletePhysical(ctx, a.StorageKey); err != nil {
+	for _, key := range storageKeys {
+		if err := s.deletePhysical(ctx, key); err != nil {
 			return errx.InternalDetail("清理制品文件失败: ", err)
 		}
 	}
@@ -120,15 +120,15 @@ func (s *ArtifactService) deletePhysical(ctx context.Context, key string) error 
 	return s.storage.Delete(ctx, key)
 }
 
-// ListArtifacts 制品列表（支持文件名/版本模糊过滤）
-func (s *ArtifactService) ListArtifacts(ctx context.Context, repositoryID string, search string) ([]model.Artifact, int64, error) {
+// ListArtifacts 制品分页列表（支持文件名/版本模糊过滤；默认 20 条/页，上限 100）
+func (s *ArtifactService) ListArtifacts(ctx context.Context, repositoryID string, search string, page int, pageSize int) (*repository.ArtifactPage, error) {
 	if _, err := s.repos.FindByID(ctx, repositoryID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, 0, errx.NotFound("制品仓库不存在")
+			return nil, errx.NotFound("制品仓库不存在")
 		}
-		return nil, 0, err
+		return nil, err
 	}
-	return s.repos.ListArtifacts(ctx, repositoryID, strings.TrimSpace(search))
+	return s.repos.ListArtifacts(ctx, repositoryID, strings.TrimSpace(search), page, pageSize)
 }
 
 type UploadArtifactInput struct {

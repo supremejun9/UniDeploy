@@ -6,11 +6,12 @@ resources:
 
 namespace: unideploy-dev
 
+# dev 跟随 main 分支镜像别名（CI 推送）
 images:
-  - name: unideploy/backend
-    newTag: dev
-  - name: unideploy/frontend
-    newTag: dev
+  - name: ghcr.io/<org>/unideploy-backend
+    newTag: main
+  - name: ghcr.io/<org>/unideploy-frontend
+    newTag: main
 
 patches:
   - target:

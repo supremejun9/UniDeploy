@@ -11,13 +11,13 @@ import (
 
 // 触发失败错误类别与原因来源
 const (
-	CategoryParams   = "params"
-	CategoryAuth     = "auth"
+	CategoryParams    = "params"
+	CategoryAuth      = "auth"
 	CategoryForbidden = "forbidden"
-	CategoryNotFound = "not_found"
-	CategoryServer   = "server"
-	CategoryNetwork  = "network"
-	CategoryUnknown  = "unknown"
+	CategoryNotFound  = "not_found"
+	CategoryServer    = "server"
+	CategoryNetwork   = "network"
+	CategoryUnknown   = "unknown"
 
 	SourceJenkins  = "jenkins"  // 摘要提取自 Jenkins 响应原文
 	SourcePlatform = "platform" // 摘要为平台推断（无正文或网络层失败）

@@ -34,12 +34,8 @@ func NewApplicationRepository(db *gorm.DB) *ApplicationRepository {
 }
 
 func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilter) (*ApplicationListResult, error) {
-	if f.Page < 1 {
-		f.Page = 1
-	}
-	if f.PageSize < 1 || f.PageSize > 100 {
-		f.PageSize = 10
-	}
+	f.Page = ClampPage(f.Page)
+	f.PageSize = ClampPageSize(f.PageSize, 10, 100)
 	query := r.db.WithContext(ctx).Model(&model.Application{})
 	if f.Query != "" {
 		like := "%" + f.Query + "%"

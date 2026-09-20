@@ -206,12 +206,12 @@ func TestApplicationMemberDeployAndRollback(t *testing.T) {
 	appID := createAppAs(t, server, dev2Tok, "member-rollback-app")
 
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
-		"name":         "member-rollback-env",
+		"name":            "member-rollback-env",
 		"k8s_cluster_url": "https://k8s-mrb.example.com:6443",
-		"kubeconfig":   fakeKubeconfig("https://unused.example.com"),
-		"argocd_url":   argocdSrv.URL,
-		"argocd_token": "fake-argo-token",
-		"registry_url": "registry.example.com/team",
+		"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+		"argocd_url":      argocdSrv.URL,
+		"argocd_token":    "fake-argo-token",
+		"registry_url":    "registry.example.com/team",
 	}), http.StatusCreated, 0)
 	var env struct {
 		ID string `json:"id"`

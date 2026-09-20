@@ -5,9 +5,12 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   backend:
-    name: 后端 vet/test/迁移漂移
+    name: 后端 lint/vet/test/迁移漂移
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -28,6 +31,9 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          # golangci-lint --new-from-rev 需要与 main 的 merge-base 做增量比对
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
@@ -38,16 +44,35 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "以下文件未格式化：$unformatted"; exit 1
           fi
+      - name: 计算增量检查基线（与 main 的 merge-base；取不到时降级为 HEAD 即全量）
+        run: |
+          rev=$(git merge-base "origin/${{ github.base_ref || 'main' }}" HEAD || echo HEAD)
+          echo "LINT_BASE=$rev" >> "$GITHUB_ENV"
+      - name: golangci-lint（增量检查，存量告警不阻塞）
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.4.0
+          working-directory: backend
+          args: --new-from-rev=${{ env.LINT_BASE }}
       - name: go vet
         run: go vet ./...
       - name: go vet（e2e 入口）
         run: go vet -tags=e2e ./tests/e2e
-      - name: 单元测试（-race）
-        run: go test -race ./...
-      - name: 集成测试（含迁移漂移比对）
+      - name: govulncheck（可达漏洞即阻断）
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+      - name: 单元 + 集成测试（-race；覆盖率口径含集成路径，含迁移漂移比对；-p 1 串行避免两包共用测试库互相清表）
         env:
           TEST_DB_URL: host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC
-        run: go test ./tests/integration -v -timeout 300s
+        run: go test -race -v -p 1 -timeout 400s -coverprofile=coverage.out -coverpkg=./internal/... ./internal/... ./tests/integration
+      - name: 覆盖率门禁（阈值 55% 起步，随测试补齐逐步上调）
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$3); print $3}')
+          echo "internal 覆盖率（含集成路径）: ${total}%"
+          awk -v t="$total" 'BEGIN { exit (t+0 < 55) ? 1 : 0 }' || {
+            echo "覆盖率 ${total}% 低于门禁阈值 55%"; exit 1
+          }
       - name: 冒烟 E2E（-tags=e2e，创建→构建→审批→部署收敛→回滚）
         env:
           TEST_DB_URL: host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC
@@ -76,3 +101,62 @@ jobs:
         run: npm test
       - name: 类型检查 + 构建
         run: npm run build
+
+  config-scan:
+    name: 配置扫描（promtool/kubeconform）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: promtool 校验 Prometheus 配置与告警规则
+        run: |
+          docker run --rm --entrypoint promtool -v "$PWD/deploy:/check:ro" prom/prometheus:latest \
+            check config /check/prometheus/prometheus-compose.yml
+          docker run --rm --entrypoint promtool -v "$PWD/deploy:/check:ro" prom/prometheus:latest \
+            check config /check/prometheus/prometheus-k8s.yml
+          docker run --rm --entrypoint promtool -v "$PWD/deploy:/check:ro" prom/prometheus:latest \
+            check rules /check/prometheus/alerts.yml
+      - name: 安装 kubeconform
+        run: |
+          curl -sSLo /tmp/kubeconform.tar.gz \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          tar -xf /tmp/kubeconform.tar.gz -C /tmp kubeconform
+          sudo install /tmp/kubeconform /usr/local/bin/kubeconform
+      - name: kubeconform 校验 K8s 清单（base 与 overlays 渲染结果）
+        run: |
+          mkdir -p /tmp/manifests
+          kubectl kustomize deploy/k8s > /tmp/manifests/base.yaml
+          kubectl kustomize deploy/overlays/dev > /tmp/manifests/dev.yaml
+          kubectl kustomize deploy/overlays/prod > /tmp/manifests/prod.yaml
+          kubeconform -summary /tmp/manifests/
+
+  build-images:
+    name: 构建并推送镜像（GHCR）
+    runs-on: ubuntu-latest
+    # test 全绿后自举：构建 backend/frontend 镜像并推送 GHCR，仅 main 分支 push 触发
+    needs: [backend, frontend, config-scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 构建并推送镜像（sha tag + main 别名）
+        env:
+          SHA: ${{ github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          # GHCR 镜像路径必须全小写（repository_owner 可能含大写）
+          owner=$(echo "${OWNER}" | tr '[:upper:]' '[:lower:]')
+          backend_img="ghcr.io/${owner}/unideploy-backend"
+          frontend_img="ghcr.io/${owner}/unideploy-frontend"
+          docker build -t "${backend_img}:${SHA}" -t "${backend_img}:main" backend
+          docker build -t "${frontend_img}:${SHA}" -t "${frontend_img}:main" frontend
+          docker push "${backend_img}:${SHA}" "${backend_img}:main"
+          docker push "${frontend_img}:${SHA}" "${frontend_img}:main"
+          echo "已推送 ${backend_img}:${SHA} 与 ${frontend_img}:${SHA}"

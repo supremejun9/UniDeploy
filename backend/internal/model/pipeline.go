@@ -84,18 +84,18 @@ const (
 // FailureDetail 构建失败诊断：终态落库后随记录持久化，
 // 刷新页面、平台重启或 Jenkins 离线后仍可回看当时原因
 type FailureDetail struct {
-	Stage      string    `json:"stage"`                  // 失败阶段（如“提交构建请求，尚未获得构建号”）
-	Category   string    `json:"category"`               // params/auth/forbidden/not_found/server/network/timeout 等
-	Summary    string    `json:"summary"`                // 简短原因（脱敏后）
-	Evidence   string    `json:"evidence,omitempty"`     // 错误证据摘要（脱敏后，≤8KB）
-	Suggestion string    `json:"suggestion,omitempty"`   // 处理建议
-	UpstreamStatus int   `json:"upstream_status,omitempty"` // 上游 HTTP 状态码
-	Method     string    `json:"method,omitempty"`       // 请求方法
-	Path       string    `json:"path,omitempty"`         // 请求路径
-	RequestID  string    `json:"request_id,omitempty"`   // 触发请求的追踪 ID
-	Source     string    `json:"source"`                 // jenkins / platform
-	Truncated  bool      `json:"truncated,omitempty"`    // 证据正文是否被截断
-	OccurredAt time.Time `json:"occurred_at"`            // 失败发生时间
+	Stage          string    `json:"stage"`                     // 失败阶段（如“提交构建请求，尚未获得构建号”）
+	Category       string    `json:"category"`                  // params/auth/forbidden/not_found/server/network/timeout 等
+	Summary        string    `json:"summary"`                   // 简短原因（脱敏后）
+	Evidence       string    `json:"evidence,omitempty"`        // 错误证据摘要（脱敏后，≤8KB）
+	Suggestion     string    `json:"suggestion,omitempty"`      // 处理建议
+	UpstreamStatus int       `json:"upstream_status,omitempty"` // 上游 HTTP 状态码
+	Method         string    `json:"method,omitempty"`          // 请求方法
+	Path           string    `json:"path,omitempty"`            // 请求路径
+	RequestID      string    `json:"request_id,omitempty"`      // 触发请求的追踪 ID
+	Source         string    `json:"source"`                    // jenkins / platform
+	Truncated      bool      `json:"truncated,omitempty"`       // 证据正文是否被截断
+	OccurredAt     time.Time `json:"occurred_at"`               // 失败发生时间
 }
 
 func (f FailureDetail) Value() (driver.Value, error) {

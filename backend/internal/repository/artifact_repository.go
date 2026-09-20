@@ -64,8 +64,18 @@ func (r *ArtifactRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Delete(&model.ArtifactRepository{}, "id = ?", id).Error
 }
 
-// ListArtifacts 制品列表（可按文件名/版本模糊过滤）
-func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string) ([]model.Artifact, int64, error) {
+// ArtifactPage 制品分页结果（R14）
+type ArtifactPage struct {
+	Items    []model.Artifact `json:"items"`
+	Total    int64            `json:"total"`
+	Page     int              `json:"page"`
+	PageSize int              `json:"page_size"`
+}
+
+// ListArtifacts 制品分页列表（可按文件名/版本模糊过滤；默认 20 条/页，上限 100）
+func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string, page int, pageSize int) (*ArtifactPage, error) {
+	page = ClampPage(page)
+	pageSize = ClampPageSize(pageSize, 20, 100)
 	query := r.db.WithContext(ctx).Model(&model.Artifact{}).
 		Preload("Application").
 		Where("repository_id = ?", repositoryID)
@@ -75,13 +85,25 @@ func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID str
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	var artifacts []model.Artifact
-	if err := query.Order("created_at DESC").Find(&artifacts).Error; err != nil {
-		return nil, 0, err
+	if err := query.Order("created_at DESC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&artifacts).Error; err != nil {
+		return nil, err
 	}
-	return artifacts, total, nil
+	return &ArtifactPage{Items: artifacts, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+// ListArtifactStorageKeys 仓库全部制品的存储键（删除仓库时清理物理文件用，不分页）
+func (r *ArtifactRepository) ListArtifactStorageKeys(ctx context.Context, repositoryID string) ([]string, error) {
+	var keys []string
+	err := r.db.WithContext(ctx).Model(&model.Artifact{}).
+		Where("repository_id = ?", repositoryID).
+		Pluck("storage_key", &keys).Error
+	return keys, err
 }
 
 func (r *ArtifactRepository) FindArtifactByID(ctx context.Context, id string) (*model.Artifact, error) {

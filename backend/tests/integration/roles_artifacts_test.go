@@ -200,27 +200,32 @@ func TestArtifactRepository(t *testing.T) {
 
 	t.Run("制品列表与搜索", func(t *testing.T) {
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifact-repositories/"+repoID+"/artifacts?search=v1.0.0", developerTok, nil), http.StatusOK, 0)
-		var artifacts []struct {
-			FileName string `json:"file_name"`
-			Version  string `json:"version"`
+		var page struct {
+			Items []struct {
+				FileName string `json:"file_name"`
+				Version  string `json:"version"`
+			} `json:"items"`
+			Total int64 `json:"total"`
 		}
-		if err := json.Unmarshal(env.Data, &artifacts); err != nil {
+		if err := json.Unmarshal(env.Data, &page); err != nil {
 			t.Fatalf("解析列表失败: %v", err)
 		}
-		if len(artifacts) != 1 || artifacts[0].Version != "v1.0.0" {
-			t.Fatalf("搜索结果不正确: %+v", artifacts)
+		if len(page.Items) != 1 || page.Items[0].Version != "v1.0.0" {
+			t.Fatalf("搜索结果不正确: %+v", page)
 		}
 	})
 
 	t.Run("下载制品内容一致", func(t *testing.T) {
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifact-repositories/"+repoID+"/artifacts", developerTok, nil), http.StatusOK, 0)
-		var artifacts []struct {
-			ID string `json:"id"`
+		var page struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
 		}
-		if err := json.Unmarshal(env.Data, &artifacts); err != nil || len(artifacts) == 0 {
+		if err := json.Unmarshal(env.Data, &page); err != nil || len(page.Items) == 0 {
 			t.Fatalf("列表为空")
 		}
-		raw := doRawRequest(t, server, mustAuthedRequest(t, http.MethodGet, "/api/v1/artifacts/"+artifacts[0].ID+"/download", developerTok))
+		raw := doRawRequest(t, server, mustAuthedRequest(t, http.MethodGet, "/api/v1/artifacts/"+page.Items[0].ID+"/download", developerTok))
 		if raw.Code != http.StatusOK {
 			t.Fatalf("下载应返回 200，实际 %d", raw.Code)
 		}
@@ -231,13 +236,15 @@ func TestArtifactRepository(t *testing.T) {
 
 	t.Run("删除制品与仓库", func(t *testing.T) {
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifact-repositories/"+repoID+"/artifacts", developerTok, nil), http.StatusOK, 0)
-		var artifacts []struct {
-			ID string `json:"id"`
+		var page struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
 		}
-		_ = json.Unmarshal(env.Data, &artifacts)
-		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/artifacts/"+artifacts[0].ID, adminTok, nil), http.StatusOK, 0)
+		_ = json.Unmarshal(env.Data, &page)
+		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/artifacts/"+page.Items[0].ID, adminTok, nil), http.StatusOK, 0)
 		// 再下载 → 404
-		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifacts/"+artifacts[0].ID+"/download", developerTok, nil), http.StatusNotFound, 40401)
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifacts/"+page.Items[0].ID+"/download", developerTok, nil), http.StatusNotFound, 40401)
 		// 删除仓库
 		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/artifact-repositories/"+repoID, adminTok, nil), http.StatusOK, 0)
 		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/artifact-repositories/"+repoID+"/artifacts", developerTok, nil), http.StatusNotFound, 40401)

@@ -1,0 +1,18 @@
+# R12 CI 质量门禁：errcheck / govet / staticcheck / gosec 四项核心 linter。
+# 不开启需大改代码的 linter（wrapcheck、gomoddirectives 等）。
+# 存量告警不阻塞：CI 中以 --new-from-rev 只检查相对 main 的增量代码，
+# 存量问题随重构逐步消化后再移除增量限制
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - gosec
+
+issues:
+  # 逐类默认上限关闭，增量代码量小，任何新增告警都应修复而非截断隐藏
+  max-issues-per-linter: 0
+  max-same-issues: 0

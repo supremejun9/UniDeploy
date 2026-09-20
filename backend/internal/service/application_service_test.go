@@ -66,7 +66,7 @@ func TestApplicationServiceRejectsInvalidName(t *testing.T) {
 		if _, err := svc.Create(context.Background(), CreateApplicationInput{
 			Name:    bad,
 			GitRepo: "https://git.example.com/team/demo.git",
-		}, "ut", "ut-id"); err == nil {
+		}, "ut", "00000000-0000-0000-0000-00000000d001"); err == nil {
 			t.Fatalf("Create 应拒绝非法名称 %q", bad)
 		} else if errx.Code(err) != 40001 {
 			t.Fatalf("非法名称 %q 应返回 400 校验错误，实际 code=%d", bad, errx.Code(err))
@@ -76,7 +76,7 @@ func TestApplicationServiceRejectsInvalidName(t *testing.T) {
 	app, err := svc.Create(context.Background(), CreateApplicationInput{
 		Name:    "good-app",
 		GitRepo: "https://git.example.com/team/demo.git",
-	}, "ut", "ut-id")
+	}, "ut", "00000000-0000-0000-0000-00000000d001")
 	if err != nil {
 		t.Fatalf("合法名称创建失败: %v", err)
 	}

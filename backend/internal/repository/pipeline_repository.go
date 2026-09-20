@@ -120,12 +120,8 @@ func (r *PipelineRepository) ListPipelines(ctx context.Context) ([]model.Pipelin
 }
 
 func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunListFilter) (*PipelineRunListResult, error) {
-	if filter.Page < 1 {
-		filter.Page = 1
-	}
-	if filter.PageSize < 1 || filter.PageSize > 100 {
-		filter.PageSize = 10
-	}
+	filter.Page = ClampPage(filter.Page)
+	filter.PageSize = ClampPageSize(filter.PageSize, 10, 100)
 	query := r.db.WithContext(ctx).Model(&model.PipelineRun{})
 	if filter.PipelineID != "" {
 		query = query.Where("pipeline_id = ?", filter.PipelineID)

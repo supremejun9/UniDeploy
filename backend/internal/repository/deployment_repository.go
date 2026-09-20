@@ -60,12 +60,8 @@ func (r *DeploymentRepository) FindByID(ctx context.Context, id string) (*model.
 }
 
 func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFilter) (*DeploymentListResult, error) {
-	if filter.Page < 1 {
-		filter.Page = 1
-	}
-	if filter.PageSize < 1 || filter.PageSize > 100 {
-		filter.PageSize = 10
-	}
+	filter.Page = ClampPage(filter.Page)
+	filter.PageSize = ClampPageSize(filter.PageSize, 10, 100)
 	query := r.db.WithContext(ctx).Model(&model.DeploymentRecord{})
 	if filter.ApplicationID != "" {
 		// JOIN application_members 后 application_id 在两表同名，须显式限定表名
