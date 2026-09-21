@@ -1,0 +1,122 @@
+# UniDeploy 生产部署（Docker Compose）
+# 使用方式：cd deploy && cp .env.example .env（编辑后） && docker compose up -d
+# 前置要求：Docker Engine 24+ 与 Compose v2 插件（安装见 docs/DEPLOYMENT.md）
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: unideploy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: unideploy
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      POSTGRES_DB: unideploy
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U unideploy -d unideploy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # 如需宿主机直连数据库可放开：
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+
+  # R08 多副本：WS 票据与登录限流的共享存储。
+  # 单实例（非 Cluster/哨兵），无持久化（数据为短生命周期票据/计数，可丢失；
+  # Redis 不可用时票据 fail-closed、限流降级各副本内存实现）
+  redis:
+    image: redis:7-alpine
+    container_name: unideploy-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # 多副本验证（R08）：docker compose up -d --scale unideploy-backend=2
+  # 端口映射为范围（8080/8081），两个副本分别经宿主机 8080/8081 访问；
+  # 单副本默认 up 不受影响
+  unideploy-backend:
+    build:
+      context: ../backend
+    image: unideploy/backend:latest
+    restart: unless-stopped
+    extra_hosts:
+      - "lb.kubesphere.local:10.80.8.5"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: .env # JWT_SECRET / SECRET_ENCRYPT_KEY / INIT_ADMIN_* / 通知与集成配置等
+    environment:
+      APP_MODE: release
+      SERVER_PORT: "8080"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: unideploy
+      DB_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      DB_NAME: unideploy
+      # compose 内网明文可接受：prefer 先尝试 SSL、失败自动回退，不得使用 disable
+      DB_SSLMODE: prefer
+      DB_AUTO_MIGRATE: "true" # 首次启动建表；升级可保持 true（GORM AutoMigrate 幂等）
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      REDIS_ADDR: redis:6379 # 多副本：票据/限流共享存储；置空则退回单副本内存模式
+    ports:
+      # 范围映射支撑 --scale 2（compose 自动按序分配宿主端口 8080、8081）
+      - "8080-8081:8080"
+
+  unideploy-frontend:
+    build:
+      context: ../frontend
+    image: unideploy/frontend:latest
+    container_name: unideploy-frontend
+    restart: unless-stopped
+    depends_on:
+      - unideploy-backend
+    ports:
+      # 宿主机 80 -> 容器 8080（nginx-unprivileged 非 root 监听 8080）
+      - "80:8080"
+
+  # ---- 监控告警栈（R03 告警闭环）----
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: unideploy-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./prometheus/prometheus-compose.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      # 仅本机访问；UI: http://127.0.0.1:9090
+      - "127.0.0.1:9090:9090"
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    container_name: unideploy-alertmanager
+    restart: unless-stopped
+    # alertmanager 不支持配置文件环境变量展开：启动时用 sed 渲染模板后 exec
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sed -e "s|__ALERTMANAGER_WEBHOOK_URL__|${ALERTMANAGER_WEBHOOK_URL:-127.0.0.1:5001}|g" \
+            -e "s|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|${ALERTMANAGER_ONCALL_WEBHOOK_URL:-127.0.0.1:5001}|g" \
+            /etc/alertmanager/alertmanager.yml.example > /etc/alertmanager/alertmanager.yml
+        exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager/alertmanager.yml.example:/etc/alertmanager/alertmanager.yml.example:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      # 仅本机访问；UI: http://127.0.0.1:9093
+      - "127.0.0.1:9093:9093"
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  alertmanager_data:
