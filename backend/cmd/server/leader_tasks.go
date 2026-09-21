@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/eventbus"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/logger"
@@ -55,6 +56,7 @@ type leaderTaskDeps struct {
 	pipelineSvc      *service.PipelineService
 	approvalSvc      *service.ApprovalService
 	outboxDispatcher *service.OutboxDispatcher
+	eventDispatcher  *eventbus.Dispatcher
 	envSvc           *service.EnvironmentService
 	retentionSvc     *service.RetentionService
 	ldapSvc          *service.LDAPService
@@ -111,6 +113,12 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 派发链路注入 trace_id，单条通知再叠加 deployment_id（见 dispatch）
 	safego.Go("outbox.dispatcher", func() {
 		d.outboxDispatcher.Start(logger.WithTraceID(ctx, "outbox-dispatcher"))
+	})
+
+	// 3.5 平台事件分发器（R27）：业务事务内落库的事件投递给订阅者
+	// （通知转写/出站 Webhook/SSE），分发失败退避重试
+	safego.Go("eventbus.dispatcher", func() {
+		d.eventDispatcher.Start(logger.WithTraceID(ctx, "eventbus-dispatcher"))
 	})
 
 	// 4. 环境健康周期探活（每 5 分钟）：仪表盘环境健康卡片读取落库的连通状态，
@@ -229,10 +237,11 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 排空：取消全部任务并等待在途工作退出（超时放弃，未完成部分由 leader 切换后恢复兜底）
 	return func(drainCtx context.Context) {
 		cancel()
-		// 轮询/发件箱在途 goroutine 排空：硬杀会丢失终态收敛与通知投递时机
+		// 轮询/发件箱/事件分发在途 goroutine 排空：硬杀会丢失终态收敛与投递时机
 		d.deploySvc.DrainPollers(drainCtx)
 		d.pipelineSvc.DrainPollers(drainCtx)
 		d.outboxDispatcher.GracefulStop(drainCtx)
+		d.eventDispatcher.GracefulStop(drainCtx)
 		for name, done := range map[string]chan struct{}{
 			"审批超时扫描器": scannerDone,
 			"环境健康探活":  proberDone,

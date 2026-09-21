@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -21,9 +22,9 @@ func TestApproveSelfDeploymentForbidden(t *testing.T) {
 	deployRepo := repository.NewDeploymentRepository(db)
 	approvalRepo := repository.NewApprovalRepository(db)
 	deploySvc := NewDeploymentService(nil, nil, deployRepo, DefaultArgoCDClientFactory, approvalRepo, nil, time.Hour)
-	svc := NewApprovalService(approvalRepo, deployRepo, deploySvc, nil, time.Hour)
+	svc := NewApprovalService(approvalRepo, deployRepo, deploySvc, time.Hour)
 
-	returned, err := svc.Approve(context.Background(), record.ID, "alice-approver", "LGTM")
+	returned, err := svc.Approve(context.Background(), record.ID, middleware.CurrentUser{Username: "alice-approver", Role: model.RoleDeveloper}, "LGTM")
 	if returned != nil {
 		t.Fatalf("自审批应被拒绝，实际返回记录: %+v", returned)
 	}
@@ -61,7 +62,7 @@ func TestApproveTxAllowsOtherApprover(t *testing.T) {
 		"alice-approver", "", model.StringList{"alice-approver", "real-approver"})
 
 	updated, err := repository.NewApprovalRepository(db).
-		ApproveTx(context.Background(), record.ID, "real-approver")
+		ApproveTx(context.Background(), record.ID, "real-approver", "LGTM")
 	if err != nil {
 		if errors.Is(err, model.ErrCannotApproveOwnDeployment) {
 			t.Fatalf("非发起人审批不应触发自审批防护: %v", err)
@@ -83,9 +84,9 @@ func TestApproveOwnDeploymentRejectedByService(t *testing.T) {
 	deployRepo := repository.NewDeploymentRepository(db)
 	approvalRepo := repository.NewApprovalRepository(db)
 	deploySvc := NewDeploymentService(nil, nil, deployRepo, DefaultArgoCDClientFactory, approvalRepo, nil, time.Hour)
-	svc := NewApprovalService(approvalRepo, deployRepo, deploySvc, nil, time.Hour)
+	svc := NewApprovalService(approvalRepo, deployRepo, deploySvc, time.Hour)
 
-	_, err := svc.Approve(context.Background(), record.ID, "solo-approver", "")
+	_, err := svc.Approve(context.Background(), record.ID, middleware.CurrentUser{Username: "solo-approver", Role: model.RoleDeveloper}, "")
 	if !errors.Is(err, model.ErrCannotApproveOwnDeployment) && !isForbiddenAppError(err) {
 		t.Fatalf("唯一审批人即发起人时应被拒绝，实际 %v", err)
 	}

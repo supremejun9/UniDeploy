@@ -64,7 +64,7 @@ func newRecoveryServices() (*service.DeploymentService, *service.ApprovalService
 	deployRepo := repository.NewDeploymentRepository(testDB)
 	approvalRepo := repository.NewApprovalRepository(testDB)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, nil, 48*time.Hour)
-	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, nil, 48*time.Hour)
+	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, 48*time.Hour)
 	return deploySvc, approvalSvc
 }
 

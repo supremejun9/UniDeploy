@@ -78,7 +78,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("集成测试建表失败:", err)
 		os.Exit(1)
 	}
-	if err := db.Exec("TRUNCATE TABLE deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users CASCADE").Error; err != nil {
+	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users CASCADE").Error; err != nil {
 		fmt.Println("清理测试数据失败:", err)
 		os.Exit(1)
 	}
@@ -171,6 +171,8 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	deployRepo := repository.NewDeploymentRepository(testDB)
 	pipelineRepo := repository.NewPipelineRepository(testDB)
 	approvalRepo := repository.NewApprovalRepository(testDB)
+	// 审批/部署事件与业务同事务落库（R27 事件总线）
+	approvalRepo.SetEventSink(repository.NewPlatformEventRepository(testDB))
 	settingRepo := repository.NewSystemSettingRepository(testDB)
 	roleRepo := repository.NewRoleRepository(testDB)
 	artifactRepo := repository.NewArtifactRepository(testDB)
@@ -194,13 +196,16 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	swrSvc := service.NewSWRService(settingRepo, registryManager)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 	authSvc.SetLDAP(ldapSvc)
-	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, nil, 48*time.Hour)
+	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsTestClient))
+	pipelineSvc.SetEvents(repository.NewPlatformEventRepository(testDB))
 	podSvc := service.NewPodService(appRepo, envRepo, false)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
-	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, nil, cfg.Notify.ApprovalExpire)
+	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 	auditRepo := repository.NewAuditRepository(testDB)
+	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(testDB), userRepo)
+	tokenSvc.SetAudit(auditRepo)
 	return router.New(cfg, router.Handlers{
 		Auth:        handler.NewAuthHandler(cfg, authSvc),
 		Application: handler.NewApplicationHandler(appSvc, memberSvc),
@@ -218,9 +223,11 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		Credential:  handler.NewCredentialHandler(credentialSvc),
 		Pod:         handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
 		Audit:       handler.NewAuditHandler(auditRepo),
+		Token:       handler.NewTokenHandler(tokenSvc),
 		AuditRepo:   auditRepo,
 		Permission:  permSvc,
 		TokenUser:   service.NewTokenValidator(userRepo),
+		TokenAuth:   tokenSvc,
 		DBPing:      testCfg.dbPing,
 	}, testJWT)
 }

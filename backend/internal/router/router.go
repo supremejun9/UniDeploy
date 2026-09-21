@@ -42,6 +42,8 @@ type Handlers struct {
 	Credential  *handler.CredentialHandler
 	Pod         *handler.PodHandler
 	Audit       *handler.AuditHandler
+	Token       *handler.TokenHandler
+	SSE         *handler.SSEHandler
 	// AuditRepo 审计日志写入器（nil 时跳过审计中间件，如部分集成测试场景）
 	AuditRepo  *repository.AuditRepository
 	Permission *service.PermissionService
@@ -49,6 +51,8 @@ type Handlers struct {
 	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
 	TokenUser middleware.UserValidator
+	// TokenAuth API Token 认证器（R21，nil 时 API Token 路径禁用，如部分测试场景）
+	TokenAuth middleware.TokenAuthenticator
 	// DBPing readiness 探针的数据库连通性检查（nil 时 /readyz 退化为轻量响应，如部分测试场景）
 	DBPing func(ctx context.Context) error
 }
@@ -125,11 +129,16 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		v1.GET("/auth/oauth2/callback", h.Auth.OAuth2Callback)
 	}
 
-	authed := v1.Group("", middleware.Auth(jwtMgr, h.TokenUser))
+	authed := v1.Group("", middleware.Auth(jwtMgr, h.TokenUser, h.TokenAuth), middleware.TokenScopeGate())
 	{
 		authed.GET("/profile", h.Auth.Profile)
 		authed.PUT("/profile/password", h.Auth.ChangePassword)
 		authed.GET("/ws-ticket", h.Auth.WSTicket)
+
+		// ---- 个人 API Token（R21，登录用户管理自己的 token，无需新权限点）----
+		authed.GET("/tokens", h.Token.List)
+		authed.POST("/tokens", h.Token.Create)
+		authed.DELETE("/tokens/:id", h.Token.Delete)
 
 		// ---- 用户管理（users:*）----
 		authed.GET("/users", perm.Require(model.PermUsersView), h.User.List)
@@ -156,6 +165,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.GET("/ldap/users", perm.Require(model.PermSettingsView), h.LDAP.ListLDAPUsers)
 			settings.GET("/registry-swr", perm.Require(model.PermSettingsView), h.Setting.GetSWRConfig)
 			settings.PUT("/registry-swr", perm.Require(model.PermSettingsManage), h.Setting.UpdateSWRConfig)
+
+			// ---- 出站 Webhook（R27 事件总线，settings:*）----
+			settings.GET("/webhooks", perm.Require(model.PermSettingsView), h.Setting.GetWebhookSettings)
+			settings.PUT("/webhooks", perm.Require(model.PermSettingsManage), h.Setting.UpdateWebhookSettings)
 
 			// ---- Jenkins 全局配置（settings:manage 仅管理员）----
 			settings.GET("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.GetJenkinsConfig)
@@ -288,6 +301,11 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	{
 		wsAuthed.GET("/pods/:namespace/:name/exec", perm.Require(model.PermPodsExec), h.Pod.Exec)
 		wsAuthed.GET("/applications/:id/pods/:namespace/:name/exec", perm.Require(model.PermApplicationsView), h.Pod.AppExec)
+		// SSE 事件推送（R31）：登录态 + 按用户可见应用过滤（不挂权限点）；
+		// 浏览器 EventSource 无法自定义请求头，鉴权与 WS 同款（Bearer 头或一次性 ticket）
+		if h.SSE != nil {
+			wsAuthed.GET("/events/stream", h.SSE.Stream)
+		}
 	}
 
 	// ArgoCD Webhook：无法携带 JWT，走独立令牌校验；仅配置 ARGOCD_WEBHOOK_TOKEN 时启用

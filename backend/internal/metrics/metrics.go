@@ -49,6 +49,22 @@ var (
 		Name: "unideploy_outbox_dispatch_failures_total",
 		Help: "通知派发失败次数",
 	})
+	// PlatformEventsPending 平台事件分发积压深度（pending 状态条数，R27）
+	PlatformEventsPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_platform_events_pending",
+		Help: "平台事件总线待分发的事件数量",
+	})
+	// PlatformEventsOldestPendingAgeSeconds 最老 pending 事件的滞留时长（秒）：
+	// 分发器停摆/订阅者持续故障时该值持续增长，配合积压深度告警
+	PlatformEventsOldestPendingAgeSeconds = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_platform_events_oldest_pending_age_seconds",
+		Help: "事件总线中最老待分发事件的滞留时长（秒），无积压时为 0",
+	})
+	// PlatformEventsDispatchFailuresTotal 事件分发失败计数（含将重试与最终放弃）
+	PlatformEventsDispatchFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "unideploy_platform_events_dispatch_failures_total",
+		Help: "平台事件分发失败次数",
+	})
 	// ActivePollers 在途部署/构建轮询 goroutine 数量（异常增长=泄漏信号）
 	ActivePollers = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "unideploy_active_pollers",
@@ -98,6 +114,17 @@ var (
 		Name: "unideploy_db_pool_max_open",
 		Help: "数据库连接池 MaxOpenConns 上限",
 	})
+	// SSEClients 当前活跃 SSE 推送连接数（R31）
+	SSEClients = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_sse_clients",
+		Help: "当前活跃的 SSE 事件推送连接数量",
+	})
+	// SSEEventsDroppedTotal SSE 慢客户端事件丢弃计数：
+	// 客户端消费通道满时事件被丢弃（不阻塞分发器），依赖前端兜底轮询补偿
+	SSEEventsDroppedTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "unideploy_sse_events_dropped_total",
+		Help: "SSE 推送因客户端消费过慢被丢弃的事件数量",
+	})
 	// ArtifactStorageBytes 制品存储占用磁盘字节数（周期扫描根目录累计）
 	ArtifactStorageBytes = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "unideploy_artifact_storage_bytes",
@@ -145,6 +172,21 @@ func SetOutboxOldestPendingAge(seconds float64) {
 // IncOutboxDispatchFailures 通知派发失败计数（含仍将重试与最终放弃）
 func IncOutboxDispatchFailures() {
 	OutboxDispatchFailuresTotal.Inc()
+}
+
+// SetPlatformEventsPending 更新平台事件分发积压深度
+func SetPlatformEventsPending(count int64) {
+	PlatformEventsPending.Set(float64(count))
+}
+
+// SetPlatformEventsOldestPendingAge 更新最老 pending 事件滞留时长（秒）
+func SetPlatformEventsOldestPendingAge(seconds float64) {
+	PlatformEventsOldestPendingAgeSeconds.Set(seconds)
+}
+
+// IncPlatformEventsDispatchFailures 事件分发失败计数（含仍将重试与最终放弃）
+func IncPlatformEventsDispatchFailures() {
+	PlatformEventsDispatchFailuresTotal.Inc()
 }
 
 // SetActivePollers 更新在途轮询数量（按 kind：deployment/build）

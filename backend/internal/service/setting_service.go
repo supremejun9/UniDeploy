@@ -381,3 +381,80 @@ func (s *SettingService) LoadJenkinsSettingsOnStartup(ctx context.Context) error
 	s.jenkins.Update(saved.URL, saved.Username, saved.APIToken)
 	return nil
 }
+
+// ---- 出站 Webhook 配置（R27 事件总线） ----
+
+// loadWebhookSettings 读取库中配置并解密 Secret（内部使用，字段完整）
+func (s *SettingService) loadWebhookSettings(ctx context.Context) (*model.WebhookSettings, error) {
+	cfg := &model.WebhookSettings{}
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyPlatformWebhooks)
+	if err != nil {
+		return nil, err
+	}
+	if setting == nil {
+		return cfg, nil
+	}
+	if err := setting.Decode(cfg); err != nil {
+		return nil, errx.InternalDetail("解析出站 Webhook 配置失败: ", err)
+	}
+	secret, err := crypto.DecryptIfEncrypted(cfg.Secret)
+	if err != nil {
+		return nil, errx.InternalDetail("解密出站 Webhook 密钥失败: ", err)
+	}
+	cfg.Secret = secret
+	return cfg, nil
+}
+
+// GetWebhookSettings 返回出站 Webhook 配置（Secret 脱敏）
+func (s *SettingService) GetWebhookSettings(ctx context.Context) (*model.WebhookSettings, error) {
+	cfg, err := s.loadWebhookSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cfg.SecretSet = cfg.Secret != ""
+	cfg.Secret = ""
+	return cfg, nil
+}
+
+// UpdateWebhookSettings 保存出站 Webhook 配置：
+// URL 列表逐条校验 http(s)；Secret 留空表示沿用已保存值（掩码回显语义）；
+// Secret 加密落库。订阅者每次投递前读库，保存即生效
+func (s *SettingService) UpdateWebhookSettings(ctx context.Context, in model.WebhookSettings) (*model.WebhookSettings, error) {
+	urls := make([]string, 0, len(in.URLs))
+	for _, raw := range in.URLs {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			return nil, errx.Validation(fmt.Sprintf("Webhook URL 必须以 http:// 或 https:// 开头: %s", u))
+		}
+		if _, err := url.Parse(u); err != nil {
+			return nil, errx.Validation(fmt.Sprintf("Webhook URL 不合法: %s", u))
+		}
+		urls = append(urls, u)
+	}
+	in.URLs = urls
+
+	existing, err := s.loadWebhookSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.Secret == "" && existing.Secret != "" {
+		in.Secret = existing.Secret
+	}
+	if in.Secret, err = crypto.EncryptIfPlain(in.Secret); err != nil {
+		return nil, errx.InternalDetail("加密出站 Webhook 密钥失败: ", err)
+	}
+	value, err := model.FromStruct(in)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.settings.Upsert(ctx, &model.SystemSetting{
+		Key:   model.SettingKeyPlatformWebhooks,
+		Value: value,
+	}); err != nil {
+		return nil, err
+	}
+	return s.GetWebhookSettings(ctx)
+}

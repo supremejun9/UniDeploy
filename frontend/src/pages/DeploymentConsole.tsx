@@ -125,19 +125,7 @@ export default function DeploymentConsolePage() {
     queryKey: ['deployment-status', deploymentId],
     queryFn: () => getDeploymentStatus(deploymentId!),
     enabled: !!deploymentId,
-    refetchInterval: (query) => {
-      const s = query.state.data?.record.status
-      if (
-        s === 'success' ||
-        s === 'failed' ||
-        s === 'rollback' ||
-        s === 'rejected'
-      )
-        return false
-      // 待审批时低频轮询：审批人通过后发起人页面自动跟进，无需手动刷新
-      if (s === 'pending_approval') return 8000
-      return 3000
-    },
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
   const awaitingApproval = status?.record.status === 'pending_approval'
@@ -145,7 +133,7 @@ export default function DeploymentConsolePage() {
     queryKey: ['deployment-approval', deploymentId],
     queryFn: () => getDeploymentApproval(deploymentId!),
     enabled: !!deploymentId && awaitingApproval,
-    refetchInterval: 10000,
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
   const syncMutation = useMutation({

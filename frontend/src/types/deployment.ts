@@ -8,6 +8,20 @@ export type DeploymentStatus =
   | 'approved'
   | 'rejected'
 
+export interface ApprovalStep {
+  id: string
+  approval_id: string
+  step_order: number
+  approver_user_ids: string[]
+  approver_roles: string[]
+  mode: 'any' | 'all'
+  status: 'pending' | 'approved' | 'rejected'
+  approved_by_list: string[]
+  decided_by: string | null
+  decided_at: string | null
+  comment: string | null
+}
+
 export interface DeploymentApproval {
   id: string
   deployment_id: string
@@ -18,6 +32,8 @@ export interface DeploymentApproval {
   comment: string | null
   expires_at: string
   created_at: string
+  current_step?: number | null
+  steps?: ApprovalStep[]
 }
 
 export interface DeploymentRecord {

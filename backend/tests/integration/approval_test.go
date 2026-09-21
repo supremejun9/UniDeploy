@@ -69,7 +69,8 @@ func createPendingApprovalDeployment(t *testing.T, server *gin.Engine, appID str
 	if approval.Status != "pending" {
 		t.Fatalf("审批单初始状态应为 pending，实际 %s", approval.Status)
 	}
-	if len(approval.Approvers) == 0 || approval.Approvers[0] != "admin-user" {
+	// 单级路径 approvers 来自 default_approvers；链模式（R22）为全链成员并集，仅断言非空
+	if len(approval.Approvers) == 0 {
 		t.Fatalf("审批人列表不正确: %v", approval.Approvers)
 	}
 	if approval.ExpiresAt.IsZero() || time.Until(approval.ExpiresAt) <= 0 {
@@ -196,7 +197,7 @@ func TestApprovalAutoExpire(t *testing.T) {
 	envRepo := repository.NewEnvironmentRepository(testDB)
 	appRepo := repository.NewApplicationRepository(testDB)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, nil, time.Hour)
-	svc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, nil, time.Hour)
+	svc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, time.Hour)
 	expired, err := svc.AutoExpire(context.Background())
 	if err != nil {
 		t.Fatalf("AutoExpire 失败: %v", err)

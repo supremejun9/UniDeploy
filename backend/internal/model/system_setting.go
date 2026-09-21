@@ -11,8 +11,9 @@ import (
 
 // SettingKey 系统设置键
 const (
-	SettingKeyNotifications = "notifications"
-	SettingKeyJenkins       = "jenkins"
+	SettingKeyNotifications    = "notifications"
+	SettingKeyJenkins          = "jenkins"
+	SettingKeyPlatformWebhooks = "platform_webhooks"
 )
 
 // JenkinsSettings Jenkins 全局配置（存储于 system_settings，支持在线热更新）
@@ -31,11 +32,22 @@ type NotificationSettings struct {
 	DingTalkWebhookURL string `json:"dingtalk_webhook_url"`
 	DingTalkSecret     string `json:"dingtalk_secret"`
 	// DingTalkSecretSet 回显标记：密钥已配置（密钥本身不回传）
-	DingTalkSecretSet bool   `json:"dingtalk_secret_set"`
+	DingTalkSecretSet bool  `json:"dingtalk_secret_set"`
 	FeishuWebhookURL  string `json:"feishu_webhook_url"`
 	FeishuSecret      string `json:"feishu_secret"`
 	FeishuSecretSet   bool   `json:"feishu_secret_set"`
 	WecomWebhookURL   string `json:"wecom_webhook_url"`
+}
+
+// WebhookSettings 出站 Webhook 配置（R27 事件总线，存储于 system_settings，
+// key=platform_webhooks）：事件分发时 POST 到 URLs 并附 HMAC-SHA256 签名头。
+// Secret 保存前 AES-GCM 加密，回显脱敏
+type WebhookSettings struct {
+	Enabled bool     `json:"enabled"`
+	URLs    []string `json:"urls"`
+	Secret  string   `json:"secret"`
+	// SecretSet 回显标记：密钥已配置（密钥本身不回传）
+	SecretSet bool `json:"secret_set"`
 }
 
 // JSONValue 以 JSONB 存储的任意 JSON 结构

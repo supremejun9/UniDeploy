@@ -16,6 +16,7 @@ import (
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
+	"github.com/unideploy/unideploy/internal/eventbus"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/leader"
@@ -71,7 +72,11 @@ func main() {
 	envRepo := repository.NewEnvironmentRepository(db)
 	deployRepo := repository.NewDeploymentRepository(db)
 	pipelineRepo := repository.NewPipelineRepository(db)
+	// 平台事件总线（R27）：业务事务内发布，分发循环投递给订阅者（通知/Webhook/SSE）
+	eventRepo := repository.NewPlatformEventRepository(db)
 	approvalRepo := repository.NewApprovalRepository(db)
+	// 审批事件与业务同事务发布（deployment.created / approval.*，R27）
+	approvalRepo.SetEventSink(eventRepo)
 	settingRepo := repository.NewSystemSettingRepository(db)
 	roleRepo := repository.NewRoleRepository(db)
 	artifactRepo := repository.NewArtifactRepository(db)
@@ -99,6 +104,9 @@ func main() {
 	// （内网 Harbor 部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行）
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
 	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
+	// 个人 API Token（R21）：认证中间件查表路径 + 个人 CRUD；创建/删除/首次使用入审计
+	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
+	tokenSvc.SetAudit(auditRepo)
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
@@ -122,14 +130,13 @@ func main() {
 			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
 	}
 	swrSvc := service.NewSWRService(settingRepo, registryManager)
-	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, dynamicNotifier, cfg.Notify.ApprovalExpire)
-	deploySvc.SetOutbox(outboxRepo)
+	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
+	pipelineSvc.SetEvents(eventRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
-	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, dynamicNotifier, cfg.Notify.ApprovalExpire)
-	approvalSvc.SetOutbox(outboxRepo)
+	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 	// 制品存储：本地文件系统（ARTIFACT_STORAGE_DIR 可覆盖根目录），OSS 后端预留
 	artifactStorage, artifactStorageErr := artifact.NewStorage("local", os.Getenv("ARTIFACT_STORAGE_DIR"))
 	if artifactStorageErr != nil {
@@ -179,6 +186,17 @@ func main() {
 	// 通知发件箱派发器（Start 在 leader-only 装配内调用）
 	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
 
+	// 平台事件分发器（R27，Start 在 leader-only 装配内调用）：
+	// 订阅者 = 通知转写（outbox 表保留给通知）+ 出站 Webhook + SSE fanout（R31）。
+	// SSE hub 需在每个副本常驻（HTTP 连接在本副本），不能只挂在 leader 任务里
+	sseHub := eventbus.NewSSEHub()
+	eventDispatcher := eventbus.NewDispatcher(
+		eventRepo,
+		eventbus.NewNotificationBridge(outboxRepo),
+		eventbus.NewWebhookSubscriber(settingRepo),
+		sseHub,
+	)
+
 	// 后台任务集中装配：仅 leader 执行的任务清单见 leader_tasks.go 文件头注释；
 	// 轮询不做分布式、outbox SKIP LOCKED 领取本就多副本安全的取舍见任务包 08 禁区
 	leaderDeps := leaderTaskDeps{
@@ -187,6 +205,7 @@ func main() {
 		pipelineSvc:      pipelineSvc,
 		approvalSvc:      approvalSvc,
 		outboxDispatcher: outboxDispatcher,
+		eventDispatcher:  eventDispatcher,
 		envSvc:           envSvc,
 		retentionSvc:     retentionSvc,
 		ldapSvc:          ldapSvc,
@@ -316,10 +335,13 @@ func main() {
 		Credential:  handler.NewCredentialHandler(credentialSvc),
 		Pod:         podHandler,
 		Audit:       handler.NewAuditHandler(auditRepo),
+		Token:       handler.NewTokenHandler(tokenSvc),
+		SSE:         handler.NewSSEHandler(sseHub, memberSvc),
 		AuditRepo:   auditRepo,
 		Permission:  permSvc,
 		WSTickets:   wsTickets,
 		TokenUser:   service.NewTokenValidator(userRepo),
+		TokenAuth:   tokenSvc,
 		DBPing:      sqlDB.PingContext,
 	}, jwtMgr)
 

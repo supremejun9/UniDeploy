@@ -31,6 +31,8 @@ type PipelineService struct {
 	pipelines *repository.PipelineRepository
 	// provider 构建引擎抽象：Jenkins / GitLab CI / Tekton 经适配器注入
 	provider PipelineProvider
+	// events 平台事件发布器（R27，可选）：构建终态事件写入 platform_events
+	events *repository.PlatformEventRepository
 
 	pollInterval time.Duration
 	pollTimeout  time.Duration
@@ -52,6 +54,11 @@ func NewPipelineService(
 		pollTimeout:  30 * time.Minute,
 		pollers:      poller.NewManager[string]("build"),
 	}
+}
+
+// SetEvents 注入平台事件发布器（R27，可选）：未注入时跳过（部分测试场景）
+func (s *PipelineService) SetEvents(e *repository.PlatformEventRepository) {
+	s.events = e
 }
 
 type UpsertPipelineInput struct {
@@ -497,7 +504,7 @@ func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun
 }
 
 // finishRun 写入终态（带 pending/running 守卫）；detail 非空时与状态同一次更新落库；
-// 成功写入时保存日志快照并取消轮询
+// 成功写入时保存日志快照、取消轮询并发布构建终态事件（R27）
 func (s *PipelineService) finishRun(ctx context.Context, runID string, status string, buildID *int, detail *model.FailureDetail) (bool, error) {
 	now := time.Now()
 	updated, err := s.pipelines.UpdateRunStatusIfActive(ctx, runID, status, buildID, &now, detail)
@@ -507,6 +514,7 @@ func (s *PipelineService) finishRun(ctx context.Context, runID string, status st
 	// R13：构建终态打点（结果计数 + 耗时）；回查 started_at，查询失败只跳过耗时维度
 	if run, rerr := s.pipelines.FindRunByID(ctx, runID); rerr == nil {
 		metrics.ObservePipelineRunResult(status, run.StartedAt, now)
+		s.publishRunFinished(ctx, run, status)
 	}
 	s.stopPolling(runID)
 	if s.provider != nil && s.provider.Configured() && buildID != nil && *buildID > 0 {
@@ -533,6 +541,30 @@ func (s *PipelineService) finishRun(ctx context.Context, runID string, status st
 	}
 	logger.L.Info("流水线构建结束", zap.String("run", runID), zap.String("status", status))
 	return true, nil
+}
+
+// publishRunFinished 发布构建终态事件（R27）：pipeline.succeeded / pipeline.failed；
+// 事件写失败仅记日志（分发订阅者的可靠性由事件总线重试保证）。
+// payload 仅携带应用归属与应用 ID，供 Webhook/SSE 订阅者消费，不含密钥字段
+func (s *PipelineService) publishRunFinished(ctx context.Context, run *model.PipelineRun, status string) {
+	if s.events == nil {
+		return
+	}
+	topic := model.TopicPipelineFailed
+	if status == model.PipelineRunStatusSuccess {
+		topic = model.TopicPipelineSucceeded
+	}
+	payload := model.JSONValue{
+		"run_id":         run.ID,
+		"application_id": run.Pipeline.ApplicationID,
+		"status":         status,
+	}
+	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.events.Publish(pubCtx, topic, model.AggregatePipeline, run.ID, payload); err != nil {
+		logger.L.Warn("构建终态事件发布失败",
+			zap.String("run", run.ID), zap.String("topic", topic), zap.Error(err))
+	}
 }
 
 func (s *PipelineService) jobNameFor(runID string) string {

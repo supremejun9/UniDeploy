@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
-	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/poller"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -38,8 +38,7 @@ type DeploymentService struct {
 	deploys        *repository.DeploymentRepository
 	approvals      *repository.ApprovalRepository
 	argo           ArgoCDClientFactory
-	notifier       notification.Notifier
-	outbox         *repository.OutboxRepository
+	events         *repository.PlatformEventRepository
 	pollInterval   time.Duration
 	pollTimeout    time.Duration
 	approvalExpire time.Duration
@@ -54,14 +53,11 @@ func NewDeploymentService(
 	deploys *repository.DeploymentRepository,
 	argo ArgoCDClientFactory,
 	approvals *repository.ApprovalRepository,
-	notifier notification.Notifier,
+	events *repository.PlatformEventRepository,
 	approvalExpire time.Duration,
 ) *DeploymentService {
 	if approvalExpire <= 0 {
 		approvalExpire = 48 * time.Hour
-	}
-	if notifier == nil {
-		notifier = &notification.NoopNotifier{}
 	}
 	return &DeploymentService{
 		apps:           apps,
@@ -69,7 +65,7 @@ func NewDeploymentService(
 		deploys:        deploys,
 		approvals:      approvals,
 		argo:           argo,
-		notifier:       notifier,
+		events:         events,
 		pollInterval:   5 * time.Second,
 		pollTimeout:    10 * time.Minute,
 		approvalExpire: approvalExpire,
@@ -77,33 +73,96 @@ func NewDeploymentService(
 	}
 }
 
-// SetOutbox 注入通知 outbox（可选）：注入后审批类通知先落库再异步派发，
-// 进程重启不丢通知；未注入时退化为进程内异步直发（尽力而为）
-func (s *DeploymentService) SetOutbox(o *repository.OutboxRepository) {
-	s.outbox = o
+// SetEvents 注入平台事件发布器（R27，可选）：注入后部署生命周期事件写入
+// platform_events（通知/Webhook/SSE 订阅者消费）；未注入时跳过（部分测试场景）
+func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
+	s.events = e
 }
 
-// enqueueApprovalRequest 审批申请通知：优先走 outbox（可靠），否则进程内直发
-func (s *DeploymentService) enqueueApprovalRequest(approvers []string, record *model.DeploymentRecord) {
-	if s.outbox != nil {
-		if err := s.outbox.EnqueueApprovalRequest(context.Background(), record.ID, approvers); err != nil {
-			logger.L.Warn("审批申请通知写入 outbox 失败，退化为直发",
-				zap.String("deployment", record.ID), zap.Error(err))
-		} else {
-			return
+// publishDeploymentEvent 发布部署生命周期事件（R27）：事件写失败仅记日志，
+// 不影响部署主流程（分发订阅者的可靠性由事件总线重试保证）
+func (s *DeploymentService) publishDeploymentEvent(ctx context.Context, topic string, record *model.DeploymentRecord) {
+	if s.events == nil {
+		return
+	}
+	payload := model.JSONValue{
+		"deployment_id":  record.ID,
+		"application_id": record.ApplicationID,
+		"environment_id": record.EnvironmentID,
+		"image_tag":      record.ImageTag,
+		"operator":       record.Operator,
+		"status":         record.Status,
+	}
+	if record.RollbackFrom != nil {
+		payload["rollback_from"] = *record.RollbackFrom
+	}
+	if err := s.events.Publish(ctx, topic, model.AggregateDeployment, record.ID, payload); err != nil {
+		logger.L.Warn("部署事件发布失败",
+			zap.String("deployment", record.ID), zap.String("topic", topic), zap.Error(err))
+	}
+}
+
+// expandApprovalChain 展开环境审批链配置为步骤模板（R22）：
+// 配置为空返回 nil（走单级路径）；配置经 Validate 后按 order 升序物化
+func expandApprovalChain(env *model.Environment) []model.ApprovalStep {
+	if len(env.ApprovalStepsConfig) == 0 {
+		return nil
+	}
+	if err := env.ApprovalStepsConfig.Validate(); err != nil {
+		// 配置非法按无链处理并留痕（保存入口已前置校验，此处为兜底）
+		logger.L.Warn("环境审批链配置非法，回退单级审批路径",
+			zap.String("environment", env.Name), zap.Error(err))
+		return nil
+	}
+	sorted := make(model.ApprovalStepConfigList, len(env.ApprovalStepsConfig))
+	copy(sorted, env.ApprovalStepsConfig)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Order < sorted[j].Order })
+	steps := make([]model.ApprovalStep, 0, len(sorted))
+	for _, cfg := range sorted {
+		roles := cfg.Roles
+		if roles == nil {
+			roles = []string{}
+		}
+		userIDs := cfg.UserIDs
+		if userIDs == nil {
+			userIDs = []string{}
+		}
+		steps = append(steps, model.ApprovalStep{
+			StepOrder:       cfg.Order,
+			ApproverUserIDs: model.StringList(userIDs),
+			ApproverRoles:   model.StringList(roles),
+			Mode:            cfg.Mode,
+			Status:          model.StepStatusPending,
+			ApprovedByList:  model.StringList{},
+		})
+	}
+	return steps
+}
+
+// chainApproverUnion 全链审批成员并集（user_ids + roles，头表 approvers 展示用）
+func chainApproverUnion(env *model.Environment, steps []model.ApprovalStep) model.StringList {
+	seen := map[string]struct{}{}
+	out := make(model.StringList, 0, 8)
+	add := func(items []string) {
+		for _, item := range items {
+			if item == "" {
+				continue
+			}
+			if _, dup := seen[item]; dup {
+				continue
+			}
+			seen[item] = struct{}{}
+			out = append(out, item)
 		}
 	}
-	notifyRecord := *record
-	goSafe("deployment.notifyApprovalRequest", func() {
-		if err := s.notifier.Send(context.Background(), notification.NotificationPayload{
-			Topic:      model.OutboxTopicApprovalRequest,
-			Approvers:  approvers,
-			Deployment: &notifyRecord,
-		}); err != nil {
-			logger.L.Warn("审批申请通知直发失败",
-				zap.String("deployment", record.ID), zap.Error(err))
-		}
-	})
+	for _, step := range steps {
+		add(step.ApproverUserIDs)
+		add(step.ApproverRoles)
+	}
+	if len(out) == 0 {
+		return env.DefaultApprovers
+	}
+	return out
 }
 
 type CreateDeploymentInput struct {
@@ -169,10 +228,12 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	}
 	argoName := ArgoCDApplicationName(app.Name, env.Name)
 
-	// 需要审批的环境：developer 发起后进入审批流，由审批人放行
+	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。
+	// 配置了审批链（approval_steps_config，R22）时按链展开；否则走单级 default_approvers
 	if env.RequireApproval {
-		if len(env.DefaultApprovers) == 0 {
-			return nil, errx.Validation("该环境已开启审批，但未配置审批人（default_approvers）")
+		chainSteps := expandApprovalChain(env)
+		if len(chainSteps) == 0 && len(env.DefaultApprovers) == 0 {
+			return nil, errx.Validation("该环境已开启审批，但未配置审批人（default_approvers 或审批链）")
 		}
 		record := &model.DeploymentRecord{
 			ApplicationID:         app.ID,
@@ -185,29 +246,28 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
 		}
+		// 审批头表 approvers = 全链成员并集（user_ids + roles，展示用；
+		// 权威校验在审批事务内按当前步骤细粒度判定）
+		approvers := chainApproverUnion(env, chainSteps)
 		// 部署记录与审批单原子创建：审批单写入失败时整体回滚，
-		// 避免孤儿 pending_approval 卡死 app+env 并发互斥索引
+		// 避免孤儿 pending_approval 卡死 app+env 并发互斥索引；
+		// deployment.created / approval.requested / 首步 step_requested 事件随同一事务发布
 		if err := s.approvals.CreateWithDeploymentTx(ctx, record, func(rec *model.DeploymentRecord) *model.DeploymentApproval {
 			return &model.DeploymentApproval{
 				DeploymentID: rec.ID,
-				Approvers:    env.DefaultApprovers,
+				Approvers:    approvers,
 				Status:       model.ApprovalStatusPending,
 				ExpiresAt:    time.Now().Add(s.approvalExpire),
 			}
-		}); err != nil {
+		}, chainSteps...); err != nil {
 			if repository.IsDuplicateActiveDeployment(err) {
 				return nil, errx.Conflict("该应用在此环境已有进行中的部署，请等待其结束后再发起")
 			}
 			return nil, err
 		}
-		// 通知审批人（走 outbox 可靠投递，失败不影响主流程）
-		notifyRecord := *record
-		notifyRecord.Application = app
-		notifyRecord.Environment = env
-		s.enqueueApprovalRequest(env.DefaultApprovers, &notifyRecord)
 		logger.L.Info("部署已提交审批",
 			zap.String("deployment", record.ID),
-			zap.Strings("approvers", env.DefaultApprovers),
+			zap.Strings("approvers", approvers),
 			zap.String("operator", user.Username),
 		)
 		return record, nil
@@ -253,6 +313,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		s.finish(record.ID, model.DeploymentStatusFailed, "ArgoCD 调用失败: "+err.Error())
 		return nil, errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", err)
 	}
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record)
 	s.startPolling(record.ID, argoName, env)
 	return record, nil
 }
@@ -360,10 +421,11 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	// 回滚审批独立开关（rollback_require_approval，默认 false）：
 	// 回滚是故障恢复动作而非变更动作，默认免审批以保证 MTTR；
 	// reason 记录在 description 与操作日志中（审计），rollback_from 关联原始记录。
-	// 强管控环境可显式开启，此时回滚与部署同样走审批流
+	// 强管控环境可显式开启，此时回滚与部署同样走审批流（含审批链，R22）
 	if env.RequireApproval && env.RollbackRequireApproval {
-		if len(env.DefaultApprovers) == 0 {
-			return nil, errx.Validation("该环境已开启审批，但未配置审批人（default_approvers）")
+		chainSteps := expandApprovalChain(env)
+		if len(chainSteps) == 0 && len(env.DefaultApprovers) == 0 {
+			return nil, errx.Validation("该环境已开启审批，但未配置审批人（default_approvers 或审批链）")
 		}
 		now := time.Now()
 		intent := &model.DeploymentRecord{
@@ -378,28 +440,29 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
 		}
-		// 回滚意图与审批单原子创建（语义同部署路径，防止孤儿 pending_approval）
+		approvers := chainApproverUnion(env, chainSteps)
+		if len(approvers) == 0 {
+			approvers = env.DefaultApprovers
+		}
+		// 回滚意图与审批单原子创建（语义同部署路径，防止孤儿 pending_approval）；
+		// deployment.created / approval.requested / 首步 step_requested 事件随同一事务发布
 		if err := s.approvals.CreateWithDeploymentTx(ctx, intent, func(rec *model.DeploymentRecord) *model.DeploymentApproval {
 			return &model.DeploymentApproval{
 				DeploymentID: rec.ID,
-				Approvers:    env.DefaultApprovers,
+				Approvers:    approvers,
 				Status:       model.ApprovalStatusPending,
 				ExpiresAt:    now.Add(s.approvalExpire),
 			}
-		}); err != nil {
+		}, chainSteps...); err != nil {
 			if repository.IsDuplicateActiveDeployment(err) {
 				return nil, errx.Conflict("该应用在此环境已有进行中的部署，不能回滚")
 			}
 			return nil, err
 		}
-		notifyRecord := *intent
-		notifyRecord.Application = app
-		notifyRecord.Environment = env
-		s.enqueueApprovalRequest(env.DefaultApprovers, &notifyRecord)
 		logger.L.Info("回滚已提交审批",
 			zap.String("deployment", intent.ID),
 			zap.String("rollback_from", target.ID),
-			zap.Strings("approvers", env.DefaultApprovers),
+			zap.Strings("approvers", approvers),
 			zap.String("operator", user.Username),
 		)
 		return intent, nil
@@ -442,7 +505,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		Replicas:             app.DefaultReplicas,
 	}
 	if err := s.patchOrEnsureApplication(ctx, client, spec, "ArgoCD 回滚失败: "); err != nil {
-		// 补偿收敛：记录置 failed（终态时间 + outbox 通知），不悬挂占用互斥索引
+		// 补偿收敛：记录置 failed（终态时间 + 事件通知），不悬挂占用互斥索引
 		s.finish(record.ID, model.DeploymentStatusFailed, err.Error())
 		return nil, err
 	}
@@ -452,6 +515,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	}
 
 	// 第三步：回滚指令已送达 ArgoCD，进入现有异步轮询收敛终态
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentRolledBack, record)
 	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
 	logger.L.Info("发起回滚",
 		zap.String("deployment", record.ID),
@@ -717,35 +781,31 @@ func (s *DeploymentService) failApprovalExecution(ctx context.Context, recordID 
 		return
 	}
 	logger.L.Warn("审批通过的部署执行失败", zap.String("deployment", recordID), zap.String("message", message))
-	s.notifyTerminal(recordID)
+	s.publishTerminalEvent(recordID, model.DeploymentStatusFailed)
 }
 
-// notifyTerminal 异步发送部署终态通知（应用/环境信息从库中加载；
-// 注入 outbox 时先落库再由派发器可靠投递）
-func (s *DeploymentService) notifyTerminal(recordID string) {
-	if s.outbox != nil {
-		if err := s.outbox.EnqueueDeploymentStatus(context.Background(), recordID); err != nil {
-			logger.L.Warn("部署终态通知写入 outbox 失败，退化为直发",
-				zap.String("deployment", recordID), zap.Error(err))
-		} else {
-			return
-		}
+// publishTerminalEvent 发布部署终态事件（R27）：通知/Webhook/SSE 订阅者消费，
+// 部署记录信息从库中加载；事件写失败仅记日志（分发订阅者的可靠性由事件总线重试保证）
+func (s *DeploymentService) publishTerminalEvent(recordID string, status string) {
+	if s.events == nil {
+		return
 	}
-	goSafe("deployment.notifyTerminal", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		record, err := s.deploys.FindByID(ctx, recordID)
-		if err != nil {
-			return
-		}
-		if err := s.notifier.Send(ctx, notification.NotificationPayload{
-			Topic:      model.OutboxTopicDeploymentStatus,
-			Deployment: record,
-		}); err != nil {
-			logger.L.Warn("部署终态通知直发失败",
-				zap.String("deployment", recordID), zap.Error(err))
-		}
-	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	record, err := s.deploys.FindByID(ctx, recordID)
+	if err != nil {
+		logger.L.Warn("加载部署记录失败，跳过终态事件发布", zap.String("deployment", recordID), zap.Error(err))
+		return
+	}
+	s.publishDeploymentEvent(ctx, terminalTopicOf(status), record)
+}
+
+// terminalTopicOf 部署终态 → 事件主题
+func terminalTopicOf(status string) string {
+	if status == model.DeploymentStatusSuccess {
+		return model.TopicDeploymentSucceeded
+	}
+	return model.TopicDeploymentFailed
 }
 
 // startPolling 启动异步轮询；同一记录重复启动时会先取消旧轮询。
@@ -898,7 +958,7 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 	if record, err := s.deploys.FindByID(ctx, recordID); err == nil {
 		metrics.ObserveDeploymentDuration(record.StartedAt, now)
 	}
-	s.notifyTerminal(recordID)
+	s.publishTerminalEvent(recordID, status)
 	if message != "" {
 		logger.L.Warn("部署结束", zap.String("deployment", recordID), zap.String("status", status), zap.String("message", message))
 	} else {

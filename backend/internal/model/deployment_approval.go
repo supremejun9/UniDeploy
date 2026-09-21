@@ -72,9 +72,11 @@ type DeploymentApproval struct {
 	RejectedBy   *string        `gorm:"column:rejected_by;size:255" json:"rejected_by"`
 	Comment      *string        `gorm:"column:comment;type:text" json:"comment"`
 	ExpiresAt    time.Time      `gorm:"column:expires_at;not null" json:"expires_at"`
-	CreatedAt    time.Time      `json:"created_at"`
-	UpdatedAt    time.Time      `json:"updated_at"`
-	DeletedAt    gorm.DeletedAt `gorm:"index" json:"-"`
+	// CurrentStep 多级审批当前步骤序号（1-based，R22）；NULL/0=单级路径
+	CurrentStep *int      `gorm:"column:current_step" json:"current_step,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
 
 	Deployment DeploymentRecord `gorm:"foreignKey:DeploymentID" json:"deployment,omitempty"`
 }

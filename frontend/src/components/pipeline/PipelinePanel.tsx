@@ -119,7 +119,8 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
-      return hasActive ? 3000 : false
+      // 构建执行中兜底轮询；终态由 SSE pipeline.updated 驱动（useSSEInvalidation）
+      return hasActive ? 60000 : false
     },
   })
 

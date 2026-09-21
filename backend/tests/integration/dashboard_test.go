@@ -156,9 +156,11 @@ func TestDashboardActivity(t *testing.T) {
 	}
 
 	now := time.Now()
-	// 交替插入部署与构建，验证合并倒序
+	// 交替插入部署与构建，验证合并倒序。
+	// 时间取「刚发生」：全量跑时前序测试的记录都在过去，本测试两条必进
+	// Activity 的 LIMIT 20 窗口（-30min 造数在 race 全量下会被挤出截断面）
 	deployID := "b1000000-0000-0000-0000-000000000001"
-	created := now.Add(-30 * time.Minute)
+	created := now.Add(-2 * time.Second)
 	if err := testDB.Table("deployment_records").Create(map[string]any{
 		"id":               deployID,
 		"application_id":   appID,
@@ -176,7 +178,7 @@ func TestDashboardActivity(t *testing.T) {
 	}
 
 	buildID := "c1000000-0000-0000-0000-000000000001"
-	created = now.Add(-10 * time.Minute)
+	created = now.Add(-1 * time.Second)
 	if err := testDB.Table("pipeline_runs").Create(map[string]any{
 		"id":               buildID,
 		"pipeline_id":      pipeline["id"],
@@ -245,7 +247,7 @@ func TestDashboardActivity(t *testing.T) {
 	if buildItem.DetailURL != "/pipelines" {
 		t.Fatalf("构建活动跳转不正确: %s", buildItem.DetailURL)
 	}
-	// 合并倒序：构建（-10min）应排在部署（-30min）之前
+	// 合并倒序：构建（-1s）应排在部署（-2s）之前
 	deployIdx, buildIdx := -1, -1
 	for i := range items {
 		if items[i].ID == deployID {

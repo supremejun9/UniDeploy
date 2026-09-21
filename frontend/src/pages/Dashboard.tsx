@@ -49,8 +49,8 @@ import type {
 
 dayjs.extend(relativeTime)
 dayjs.locale('zh-cn')
-
-const AUTO_REFRESH_MS = 10000
+// SSE 推送常态驱动刷新（useSSEInvalidation），轮询仅作断线/丢推送的 60s 兜底
+const POLL_FALLBACK_MS = 60000
 
 const activityStatusMeta: Record<string, { color: string; text: string }> = {
   success: { color: '#52c41a', text: '成功' },
@@ -81,12 +81,12 @@ export default function DashboardPage() {
   const environmentsQuery = useQuery({
     queryKey: ['dashboard-environments'],
     queryFn: getDashboardEnvironments,
-    refetchInterval: autoRefresh ? AUTO_REFRESH_MS * 6 : false,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   const activityQuery = useQuery({
     queryKey: ['dashboard-activity'],
     queryFn: getDashboardActivity,
-    refetchInterval: autoRefresh ? AUTO_REFRESH_MS : false,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   // R28：DORA 四指标（30 天窗口）与 R29 漂移列表
   const doraQuery = useQuery({
@@ -96,16 +96,16 @@ export default function DashboardPage() {
   const driftQuery = useQuery({
     queryKey: ['dashboard-drift'],
     queryFn: getDashboardDrift,
-    refetchInterval: autoRefresh ? AUTO_REFRESH_MS * 6 : false,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
 
-  // overview / trends 跟随总开关，独立节流：10s 过快但成本低，直接同步刷新
+  // overview / trends 跟随总开关：SSE 驱动为主，60s 兜底节流
   useEffect(() => {
     if (!autoRefresh) return
     const timer = window.setInterval(() => {
       void overviewQuery.refetch()
       void trendsQuery.refetch()
-    }, AUTO_REFRESH_MS)
+    }, POLL_FALLBACK_MS)
     return () => window.clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRefresh])

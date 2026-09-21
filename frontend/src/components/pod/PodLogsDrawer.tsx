@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { SearchOutlined } from '@ant-design/icons'
 import { Button, Drawer, Input, Select, Space, Tag, Typography } from 'antd'
 import { getPodLogs } from '../../api/pods'
+import { subscribeEvents } from '../../api/sse'
 import { extractErrorMessage } from '../../api/client'
 import LogViewer from '../LogViewer'
 import type { PodSummary } from '../../types/pod'
@@ -56,12 +57,17 @@ export default function PodLogsDrawer({ applicationId, pod, onClose }: PodLogsDr
     }
 
     void fetchLogs()
-    const timer = window.setInterval(fetchLogs, 2000)
+    // 兜底 60s 拉取；部署事件经 SSE 触发立即刷新（subscribeEvents）
+    const timer = window.setInterval(fetchLogs, 60000)
+    const unsubscribe = subscribeEvents(() => {
+      if (!stopped) void fetchLogs()
+    })
     return () => {
       stopped = true
       window.clearInterval(timer)
+      unsubscribe()
     }
-  }, [pod, container])
+  }, [pod, container, applicationId])
 
   const displayLines = useMemo(() => {
     if (!filter.trim()) return lines

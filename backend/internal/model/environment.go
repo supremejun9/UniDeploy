@@ -20,6 +20,9 @@ type Environment struct {
 	// 生产部署审批配置
 	RequireApproval  bool       `gorm:"column:require_approval;default:false" json:"require_approval"`
 	DefaultApprovers StringList `gorm:"column:default_approvers;type:jsonb" json:"default_approvers"`
+	// ApprovalStepsConfig 多级审批链配置（R22）：非空时审批按链展开（展开物化到
+	// approval_steps），空时走单级 default_approvers 路径（向后兼容，旧数据不迁移）
+	ApprovalStepsConfig ApprovalStepConfigList `gorm:"column:approval_steps_config;type:jsonb" json:"approval_steps_config"`
 	// 回滚审批独立开关：默认 false（回滚是故障恢复动作，免审批保证 MTTR）；
 	// 置 true 时该环境的回滚与部署同样走审批流
 	RollbackRequireApproval bool `gorm:"column:rollback_require_approval;default:false" json:"rollback_require_approval"`

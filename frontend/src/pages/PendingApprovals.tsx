@@ -16,6 +16,7 @@ import {
   Modal,
   Space,
   Statistic,
+  Steps,
   Table,
   Tag,
   Tooltip,
@@ -180,6 +181,36 @@ function ApprovalDrawer({
         )}
       </Descriptions>
 
+      {/* R22 多级审批链步骤进度：无链时 steps 为空不渲染 */}
+      {approval?.steps && approval.steps.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            审批链进度（第 {approval.current_step ?? '-'} / {approval.steps.length} 步）
+          </Typography.Text>
+          <Steps
+            direction="vertical"
+            size="small"
+            style={{ marginTop: 8 }}
+            items={approval.steps.map((step) => {
+              const members = [...step.approver_user_ids, ...step.approver_roles]
+              const modeText = step.mode === 'all' ? '需全员通过' : '一人通过即可'
+              let status: 'wait' | 'process' | 'finish' | 'error' = 'wait'
+              let description = `${modeText} · ${members.join('、')}`
+              if (step.status === 'approved') {
+                status = 'finish'
+                description += ` · 由 ${step.decided_by ?? ''} 通过`
+              } else if (step.status === 'rejected') {
+                status = 'error'
+                description += ` · 由 ${step.decided_by ?? ''} 拒绝${step.comment ? `（${step.comment}）` : ''}`
+              } else if (approval.status === 'pending' && approval.current_step === step.step_order) {
+                status = 'process'
+              }
+              return { title: `第 ${step.step_order} 步`, description, status }
+            })}
+          />
+        </div>
+      )}
+
       <Modal
         title="拒绝部署申请"
         open={rejectOpen}
@@ -214,7 +245,7 @@ export default function PendingApprovalsPage() {
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['pending-approvals'],
     queryFn: () => listDeployments({ status: 'pending_approval', page: 1, page_size: 50 }),
-    refetchInterval: 10000,
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
   const items = useMemo(() => data?.items ?? [], [data])

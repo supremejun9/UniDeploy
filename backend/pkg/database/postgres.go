@@ -86,6 +86,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.Pipeline{},
 		&model.PipelineRun{},
 		&model.DeploymentApproval{},
+		&model.ApprovalStep{},
 		&model.SystemSetting{},
 		&model.ArtifactRepository{},
 		&model.Artifact{},
@@ -94,6 +95,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.NotificationOutbox{},
 		&model.AuditLog{},
 		&model.ApplicationMember{},
+		&model.PlatformEvent{},
+		&model.APIToken{},
 	); err != nil {
 		return err
 	}

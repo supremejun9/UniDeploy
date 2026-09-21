@@ -13,16 +13,17 @@ import {
 import {
   Button,
   Card,
+  Form,
   Input,
   Modal,
   Popconfirm,
+  Radio,
   Select,
   Space,
   Switch,
   Table,
   Tag,
   Tooltip,
-  Form,
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -35,7 +36,11 @@ import {
   updateEnvironment,
 } from '../api/environments'
 import { extractErrorMessage } from '../api/client'
-import type { ConnectionTestResult, Environment } from '../types/environment'
+import type {
+  ApprovalStepConfig,
+  ConnectionTestResult,
+  Environment,
+} from '../types/environment'
 
 type ConnState = { status: 'ok' | 'failed'; result: ConnectionTestResult }
 
@@ -141,16 +146,29 @@ export default function EnvironmentsPage() {
       title: '审批',
       dataIndex: 'require_approval',
       width: 130,
-      render: (requireApproval: boolean, record) =>
-        requireApproval ? (
+      render: (requireApproval: boolean, record) => {
+        if (!requireApproval) return <Tag>无需审批</Tag>
+        const chain = record.approval_steps_config ?? []
+        if (chain.length > 0) {
+          const chainText = chain
+            .map((s, i) => `第${i + 1}步: ${(s.userIds ?? []).concat(s.roles ?? []).join('、') || '未配置'}（${s.mode === 'all' ? '全员' : '任一'}）`)
+            .join('\n')
+          return (
+            <Tooltip title={`审批链:\n${chainText}`}>
+              <Tag color="purple" icon={<AuditOutlined />}>
+                {chain.length} 级审批链
+              </Tag>
+            </Tooltip>
+          )
+        }
+        return (
           <Tooltip title={`审批人: ${(record.default_approvers ?? []).join('、') || '未配置'}`}>
             <Tag color="purple" icon={<AuditOutlined />}>
               {(record.default_approvers ?? []).length} 人审批
             </Tag>
           </Tooltip>
-        ) : (
-          <Tag>无需审批</Tag>
-        ),
+        )
+      },
     },
     {
       title: '连通状态',
@@ -261,6 +279,147 @@ export default function EnvironmentsPage() {
 interface ApprovalFormValues {
   require_approval: boolean
   default_approvers?: string[]
+  // 审批模式：single 单级（default_approvers）| chain 多级审批链（R22）
+  approval_mode?: 'single' | 'chain'
+  approval_steps_config?: ApprovalStepConfig[]
+}
+
+/** 表单值 → 后端审批链配置：链模式时按索引生成 order；单级模式返回空数组清空链 */
+function normalizeApprovalChain(
+  values: ApprovalFormValues,
+): ApprovalStepConfig[] | undefined {
+  if (values.approval_mode !== 'chain') return []
+  const steps = values.approval_steps_config ?? []
+  if (steps.length === 0) return undefined
+  return steps.map((step, index) => ({
+    order: index + 1,
+    mode: step.mode === 'all' ? 'all' : 'any',
+    roles: step.roles ?? [],
+    userIds: step.userIds ?? [],
+  }))
+}
+
+/** 环境数据 → 表单初始值：有链配置时默认选中链模式 */
+function approvalFormDefaults(env: {
+  require_approval: boolean
+  default_approvers?: string[] | null
+  approval_steps_config?: ApprovalStepConfig[] | null
+}): Pick<ApprovalFormValues, 'require_approval' | 'default_approvers' | 'approval_mode' | 'approval_steps_config'> {
+  const chain = env.approval_steps_config ?? []
+  return {
+    require_approval: env.require_approval,
+    default_approvers: env.default_approvers ?? [],
+    approval_mode: chain.length > 0 ? 'chain' : 'single',
+    approval_steps_config: chain,
+  }
+}
+
+/** 单步审批链编辑行：模式 + 角色/指名审批人（order 由索引生成） */
+function ApprovalChainFields() {
+  const form = Form.useFormInstance()
+  return (
+    <Form.Item
+      label="审批链"
+      style={{ marginBottom: 0 }}
+      required
+      extra="按顺序逐级审批：any 模式一人通过即进下一步，all 模式全员通过才进下一步；任一步拒绝即整体终止"
+    >
+      <Form.List name="approval_steps_config">
+        {(fields, { add, remove, move }) => (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {fields.map((field, index) => (
+              <Space.Compact
+                key={field.key}
+                block
+                style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}
+              >
+                <Tag color="purple" style={{ marginTop: 5 }}>
+                  第 {index + 1} 步
+                </Tag>
+                <Form.Item
+                  name={[field.name, 'mode']}
+                  initialValue="any"
+                  noStyle
+                  rules={[{ required: true, message: '选择模式' }]}
+                >
+                  <Select
+                    style={{ width: 130 }}
+                    options={[
+                      { value: 'any', label: '任一人通过' },
+                      { value: 'all', label: '全员通过' },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name={[field.name, 'roles']}
+                  noStyle
+                  rules={[({ getFieldValue }) => ({
+                    validator: () => {
+                      const step = (getFieldValue('approval_steps_config') ?? [])[index]
+                      const hasMember =
+                        (step?.roles?.length ?? 0) > 0 || (step?.userIds?.length ?? 0) > 0
+                      return hasMember
+                        ? Promise.resolve()
+                        : Promise.reject(new Error('每步至少一个角色或审批人'))
+                    },
+                  })]}
+                >
+                  <Select
+                    mode="tags"
+                    style={{ minWidth: 120, flex: 1 }}
+                    placeholder="审批角色，如 admin / ops"
+                    open={false}
+                    suffixIcon={null}
+                    tokenSeparators={[',']}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name={[field.name, 'userIds']}
+                  noStyle
+                >
+                  <Select
+                    mode="tags"
+                    style={{ minWidth: 120, flex: 1 }}
+                    placeholder="指名审批人（用户名）"
+                    open={false}
+                    suffixIcon={null}
+                    tokenSeparators={[',']}
+                  />
+                </Form.Item>
+                <Button
+                  icon={<DeleteOutlined />}
+                  disabled={fields.length <= 1}
+                  onClick={() => remove(field.name)}
+                />
+                <Button
+                  disabled={index === 0}
+                  onClick={() => move(index, index - 1)}
+                >
+                  ↑
+                </Button>
+              </Space.Compact>
+            ))}
+            <Button
+              type="dashed"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                const steps: ApprovalStepConfig[] = form.getFieldValue('approval_steps_config') ?? []
+                add({
+                  mode: 'any',
+                  roles: [],
+                  userIds: [],
+                  order: steps.length + 1,
+                })
+              }}
+              style={{ width: '100%' }}
+            >
+              添加审批步骤
+            </Button>
+          </div>
+        )}
+      </Form.List>
+    </Form.Item>
+  )
 }
 
 function ApprovalFields({
@@ -268,6 +427,8 @@ function ApprovalFields({
 }: {
   requireApproval: boolean
 }) {
+  const form = Form.useFormInstance()
+  const approvalMode = Form.useWatch('approval_mode', form) ?? 'single'
   return (
     <>
       <Form.Item
@@ -279,14 +440,30 @@ function ApprovalFields({
         <Switch />
       </Form.Item>
       {requireApproval && (
-        <Form.Item
-          name="default_approvers"
-          label="默认审批人（用户名）"
-          rules={[{ required: true, message: '开启审批后必须配置审批人' }]}
-          extra="输入用户名后回车，可添加多个"
-        >
-          <Select mode="tags" placeholder="如 zhangsan" open={false} suffixIcon={null} />
-        </Form.Item>
+        <>
+          <Form.Item name="approval_mode" label="审批模式" initialValue="single">
+            <Radio.Group
+              options={[
+                { value: 'single', label: '单级审批' },
+                { value: 'chain', label: '多级审批链' },
+              ]}
+              optionType="button"
+              buttonStyle="solid"
+            />
+          </Form.Item>
+          {approvalMode === 'chain' ? (
+            <ApprovalChainFields />
+          ) : (
+            <Form.Item
+              name="default_approvers"
+              label="默认审批人（用户名）"
+              rules={[{ required: true, message: '开启审批后必须配置审批人' }]}
+              extra="输入用户名后回车，可添加多个"
+            >
+              <Select mode="tags" placeholder="如 zhangsan" open={false} suffixIcon={null} />
+            </Form.Item>
+          )}
+        </>
       )}
     </>
   )
@@ -315,7 +492,11 @@ function CreateEnvironmentModal({
   const requireApproval = Form.useWatch('require_approval', form) ?? false
 
   const createMutation = useMutation({
-    mutationFn: createEnvironment,
+    mutationFn: (values: CreateEnvironmentFormValues) =>
+      createEnvironment({
+        ...values,
+        approval_steps_config: normalizeApprovalChain(values),
+      }),
     onSuccess: async () => {
       message.success('环境创建成功，密钥已加密存储')
       await onSuccess()
@@ -446,6 +627,7 @@ function EditEnvironmentModal({
         is_active: values.is_active,
         require_approval: values.require_approval,
         default_approvers: values.default_approvers ?? [],
+        approval_steps_config: normalizeApprovalChain(values),
       }),
     onSuccess: async () => {
       message.success('环境已更新')
@@ -481,8 +663,7 @@ function EditEnvironmentModal({
                 argocd_url: env.argocd_url,
                 registry_url: env.registry_url,
                 is_active: env.is_active,
-                require_approval: env.require_approval,
-                default_approvers: env.default_approvers ?? [],
+                ...approvalFormDefaults(env),
               }
             : undefined
         }

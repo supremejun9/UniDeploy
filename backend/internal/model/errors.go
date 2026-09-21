@@ -13,4 +13,5 @@ var (
 	// ErrCannotApproveOwnDeployment 审批人试图审批自己发起的部署（自审批，越权）
 	ErrCannotApproveOwnDeployment = errors.New("cannot approve own deployment")
 	ErrCredentialNotFound         = errors.New("credential not found")
+	ErrAPITokenNotFound           = errors.New("api token not found")
 )

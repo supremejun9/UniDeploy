@@ -52,6 +52,9 @@ var auditRoutes = map[string]struct {
 	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
 	"POST /api/v1/login":                              {"login", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
+	// R21 个人 API Token 生命周期（使用审计由认证路径首次使用记录）
+	"POST /api/v1/tokens":     {"token.create", "api_token"},
+	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
 }
 
 // redactedValue 敏感字段打码后的占位值

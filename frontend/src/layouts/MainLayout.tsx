@@ -8,6 +8,7 @@ import {
   DashboardOutlined,
   DeploymentUnitOutlined,
   HistoryOutlined,
+  KeyOutlined,
   LogoutOutlined,
   RocketOutlined,
   SettingOutlined,
@@ -15,12 +16,13 @@ import {
   FileZipOutlined,
   LockOutlined,
 } from '@ant-design/icons'
-import { Avatar, Dropdown, Layout, Menu, theme, Typography } from 'antd'
+import { Avatar, Drawer, Dropdown, Layout, Menu, theme, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import ChangePasswordModal from '../components/ChangePasswordModal'
+import ApiTokenCard from '../components/ApiTokenCard'
 import ErrorBoundary from '../components/ErrorBoundary'
 
 const { Header, Sider, Content } = Layout
@@ -90,10 +92,12 @@ export default function MainLayout() {
     },
     { type: 'divider' },
     { key: 'change-password', icon: <LockOutlined />, label: '修改密码' },
+    { key: 'api-tokens', icon: <KeyOutlined />, label: 'API Token' },
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
   ]
 
   const [pwdOpen, setPwdOpen] = useState(false)
+  const [tokensOpen, setTokensOpen] = useState(false)
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -145,6 +149,9 @@ export default function MainLayout() {
                 if (key === 'change-password') {
                   setPwdOpen(true)
                 }
+                if (key === 'api-tokens') {
+                  setTokensOpen(true)
+                }
               },
             }}
           >
@@ -166,6 +173,16 @@ export default function MainLayout() {
         // 新凭证经 HttpOnly Cookie 下发，前端无需更新任何状态
         onSuccess={() => undefined}
       />
+      {/* 个人 API Token（R21）：与修改密码同处用户菜单的个人中心入口 */}
+      <Drawer
+        title="个人中心 · API Token"
+        open={tokensOpen}
+        onClose={() => setTokensOpen(false)}
+        width={880}
+        destroyOnHidden
+      >
+        <ApiTokenCard />
+      </Drawer>
     </Layout>
   )
 }

@@ -229,3 +229,50 @@ func (h *SettingHandler) TestJenkinsConfig(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"ok": true, "message": "Jenkins 连接成功"})
 }
+
+// GetWebhookSettings
+//
+//	@Summary		出站 Webhook 配置
+//	@Description	返回平台事件出站 Webhook 配置（R27 事件总线；密钥脱敏）
+//	@Tags			系统设置
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=model.WebhookSettings}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
+//	@Failure		403	{object}	response.ErrorEnvelope	"仅管理员可访问"
+//	@Router			/api/v1/settings/webhooks [get]
+func (h *SettingHandler) GetWebhookSettings(c *gin.Context) {
+	settings, err := h.svc.GetWebhookSettings(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, settings)
+}
+
+// UpdateWebhookSettings
+//
+//	@Summary		更新出站 Webhook 配置
+//	@Description	保存平台事件出站 Webhook 配置（URL 列表 + HMAC 签名密钥，保存即生效）
+//	@Tags			系统设置
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		model.WebhookSettings							true	"Webhook 配置"
+//	@Success		200		{object}	response.Envelope{data=model.WebhookSettings}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
+//	@Router			/api/v1/settings/webhooks [put]
+func (h *SettingHandler) UpdateWebhookSettings(c *gin.Context) {
+	var req model.WebhookSettings
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	saved, err := h.svc.UpdateWebhookSettings(c.Request.Context(), req)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, saved)
+}

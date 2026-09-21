@@ -29,15 +29,21 @@ func (h *ApprovalHandler) requireDeploymentVisible(c *gin.Context, deploymentID 
 	return true
 }
 
+// ApprovalDetail 审批详情：平铺审批单字段 + 链步骤（无链时 steps 为空数组）
+type ApprovalDetail struct {
+	model.DeploymentApproval
+	Steps []model.ApprovalStep `json:"steps"`
+}
+
 // GetApproval
 //
 //	@Summary		审批详情
-//	@Description	返回部署关联的审批单：状态、审批人列表、审批/拒绝人与剩余时间
+//	@Description	返回部署关联的审批单：状态、审批人列表、审批/拒绝人与剩余时间；链模式附带步骤进度
 //	@Tags			审批
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			id	path		string												true	"部署记录 ID（UUID）"
-//	@Success		200	{object}	response.Envelope{data=model.DeploymentApproval}	"成功"
+//	@Success		200	{object}	response.Envelope{data=handler.ApprovalDetail}	"成功"
 //	@Failure		404	{object}	response.ErrorEnvelope	"部署记录或审批单不存在"
 //	@Router			/api/v1/deployments/{id}/approval [get]
 func (h *ApprovalHandler) GetApproval(c *gin.Context) {
@@ -49,7 +55,15 @@ func (h *ApprovalHandler) GetApproval(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, approval)
+	steps, err := h.svc.GetApprovalSteps(c.Request.Context(), approval.ID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if steps == nil {
+		steps = []model.ApprovalStep{}
+	}
+	response.OK(c, ApprovalDetail{DeploymentApproval: *approval, Steps: steps})
 }
 
 type ApprovalActionRequest struct {
@@ -79,7 +93,7 @@ func (h *ApprovalHandler) Approve(c *gin.Context) {
 	var req ApprovalActionRequest
 	_ = c.ShouldBindJSON(&req) // 请求体可选
 	user := middleware.GetUser(c)
-	record, err := h.svc.Approve(c.Request.Context(), c.Param("id"), user.Username, req.Comment)
+	record, err := h.svc.Approve(c.Request.Context(), c.Param("id"), user, req.Comment)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -113,7 +127,7 @@ func (h *ApprovalHandler) Reject(c *gin.Context) {
 		return
 	}
 	user := middleware.GetUser(c)
-	record, err := h.svc.Reject(c.Request.Context(), c.Param("id"), user.Username, req.Comment)
+	record, err := h.svc.Reject(c.Request.Context(), c.Param("id"), user, req.Comment)
 	if err != nil {
 		response.Fail(c, err)
 		return

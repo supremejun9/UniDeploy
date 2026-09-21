@@ -51,7 +51,7 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
     queryKey: ['application-pods', applicationId, environment, status],
     queryFn: () => listApplicationPods(applicationId, { environment, status }),
     enabled: !!applicationId,
-    refetchInterval: 5000,
+    refetchInterval: 60000, // 60s 兜底：部署事件经 SSE 触发失效刷新（useSSEInvalidation）
   })
 
   const pods = podsQuery.data ?? []

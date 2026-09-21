@@ -39,7 +39,7 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
   const resourcesQuery = useQuery({
     queryKey: ['deployment-resources', record.id],
     queryFn: () => getDeploymentResources(record.id),
-    refetchInterval: 10000,
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
   const tree: WorkloadDeployment[] = useMemo(() => resourcesQuery.data ?? [], [resourcesQuery.data])
@@ -51,14 +51,14 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
   const eventsQuery = useQuery({
     queryKey: ['deployment-events', record.id, activePod],
     queryFn: () => getDeploymentEvents(record.id, activePod ?? undefined),
-    refetchInterval: 10000,
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
     enabled: !!activePod,
   })
 
   const logQuery = useQuery({
     queryKey: ['deployment-pod-log', record.id, activePod, selectedContainer],
     queryFn: () => getDeploymentPodLog(record.id, activePod!, selectedContainer ?? undefined),
-    refetchInterval: 2000,
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
     enabled: !!activePod,
   })
 

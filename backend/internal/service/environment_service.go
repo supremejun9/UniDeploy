@@ -44,6 +44,8 @@ type CreateEnvironmentInput struct {
 	IsActive         bool
 	RequireApproval  bool
 	DefaultApprovers []string
+	// ApprovalStepsConfig 多级审批链配置（R22，可空）：非空时覆盖单级 default_approvers
+	ApprovalStepsConfig model.ApprovalStepConfigList
 	// 回滚审批开关：默认 false（免审批回滚）
 	RollbackRequireApproval bool
 	// 生产环境标记：nil 时按名称推断（名称含 prod 即生产），显式传值以调用方为准
@@ -60,6 +62,7 @@ type UpdateEnvironmentInput struct {
 	IsActive                *bool
 	RequireApproval         *bool
 	DefaultApprovers        *[]string
+	ApprovalStepsConfig     *model.ApprovalStepConfigList
 	RollbackRequireApproval *bool
 	IsProduction            *bool
 }
@@ -119,11 +122,15 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		IsActive:                in.IsActive,
 		RequireApproval:         in.RequireApproval,
 		DefaultApprovers:        cleanApprovers(in.DefaultApprovers),
+		ApprovalStepsConfig:     in.ApprovalStepsConfig,
 		RollbackRequireApproval: in.RollbackRequireApproval,
 		IsProduction:            inferProduction(name, in.IsProduction),
 	}
-	if env.RequireApproval && len(env.DefaultApprovers) == 0 {
-		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）")
+	if err := in.ApprovalStepsConfig.Validate(); err != nil {
+		return nil, errx.Validation("审批链配置不合法: "+err.Error())
+	}
+	if env.RequireApproval && len(env.DefaultApprovers) == 0 && len(env.ApprovalStepsConfig) == 0 {
+		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）或审批链（approval_steps_config）")
 	}
 	if err := s.envs.Create(ctx, env); err != nil {
 		return nil, err
@@ -200,14 +207,20 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	if in.DefaultApprovers != nil {
 		env.DefaultApprovers = cleanApprovers(*in.DefaultApprovers)
 	}
+	if in.ApprovalStepsConfig != nil {
+		if err := in.ApprovalStepsConfig.Validate(); err != nil {
+			return nil, errx.Validation("审批链配置不合法: "+err.Error())
+		}
+		env.ApprovalStepsConfig = *in.ApprovalStepsConfig
+	}
 	if in.RollbackRequireApproval != nil {
 		env.RollbackRequireApproval = *in.RollbackRequireApproval
 	}
 	if in.IsProduction != nil {
 		env.IsProduction = *in.IsProduction
 	}
-	if env.RequireApproval && len(env.DefaultApprovers) == 0 {
-		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）")
+	if env.RequireApproval && len(env.DefaultApprovers) == 0 && len(env.ApprovalStepsConfig) == 0 {
+		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）或审批链（approval_steps_config）")
 	}
 	if err := s.envs.Update(ctx, env); err != nil {
 		return nil, err

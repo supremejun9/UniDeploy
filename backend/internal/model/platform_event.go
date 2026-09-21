@@ -1,0 +1,71 @@
+package model
+
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// 平台事件主题（R27 事件总线首批 topic）
+const (
+	TopicDeploymentCreated    = "deployment.created"
+	TopicDeploymentSucceeded  = "deployment.succeeded"
+	TopicDeploymentFailed     = "deployment.failed"
+	TopicDeploymentRolledBack = "deployment.rolled_back"
+	TopicApprovalRequested    = "approval.requested"
+	TopicApprovalApproved     = "approval.approved"
+	TopicApprovalRejected     = "approval.rejected"
+	TopicApprovalExpired      = "approval.expired"
+	// TopicApprovalStepRequested 多级审批（R22）：每步开始通知该步审批人
+	TopicApprovalStepRequested = "approval.step_requested"
+	TopicPipelineSucceeded     = "pipeline.succeeded"
+	TopicPipelineFailed        = "pipeline.failed"
+)
+
+// 事件聚合类型
+const (
+	AggregateDeployment = "deployment"
+	AggregateApproval   = "approval"
+	AggregatePipeline   = "pipeline"
+)
+
+// 平台事件分发状态（与通知 outbox 状态语义一致）
+const (
+	EventStatusPending = "pending"
+	EventStatusSending = "sending"
+	EventStatusSent    = "sent"
+	EventStatusFailed  = "failed"
+)
+
+// PlatformEvent 平台事件：业务事务内落库，后台分发循环投递给订阅者。
+// 仅作为事件总线载体，payload 不含任何密钥字段。
+type PlatformEvent struct {
+	ID            string    `gorm:"primaryKey;type:uuid" json:"id"`
+	Topic         string    `gorm:"size:100;not null;index" json:"topic"`
+	AggregateType string    `gorm:"column:aggregate_type;size:50;not null" json:"aggregate_type"`
+	AggregateID   string    `gorm:"column:aggregate_id;type:uuid;not null" json:"aggregate_id"`
+	Payload       JSONValue `gorm:"column:payload;type:jsonb" json:"payload"`
+	Status        string    `gorm:"size:20;not null;default:pending;index" json:"status"`
+	Attempts      int       `gorm:"not null;default:0" json:"attempts"`
+	LastError     string    `gorm:"column:last_error;type:text" json:"last_error,omitempty"`
+	NextAttemptAt time.Time `gorm:"column:next_attempt_at;not null" json:"next_attempt_at"`
+	DispatchedAt  *time.Time `gorm:"column:dispatched_at" json:"dispatched_at,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// TableName 固定物理表名与 migrations/0023 一致
+func (PlatformEvent) TableName() string { return "platform_events" }
+
+func (e *PlatformEvent) BeforeCreate(tx *gorm.DB) error {
+	if e.ID == "" {
+		e.ID = NewUUID()
+	}
+	if e.Status == "" {
+		e.Status = EventStatusPending
+	}
+	if e.NextAttemptAt.IsZero() {
+		e.NextAttemptAt = time.Now()
+	}
+	return nil
+}

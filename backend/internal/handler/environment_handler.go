@@ -4,7 +4,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	_ "github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -29,6 +29,8 @@ type CreateEnvironmentRequest struct {
 	IsActive         *bool    `json:"is_active"`
 	RequireApproval  bool     `json:"require_approval" example:"false"`
 	DefaultApprovers []string `json:"default_approvers" example:"zhangsan,lisi"`
+	// ApprovalStepsConfig 多级审批链配置（R22，可空）：非空时覆盖单级 default_approvers
+	ApprovalStepsConfig model.ApprovalStepConfigList `json:"approval_steps_config"`
 	// 回滚审批开关：默认 false（回滚免审批，保证故障恢复 MTTR）
 	RollbackRequireApproval bool `json:"rollback_require_approval" example:"false"`
 	// 生产环境标记：控制 developer 部署/回滚限制与 Pod 生产操作开关，默认按名称含 prod 推断
@@ -44,7 +46,8 @@ type UpdateEnvironmentRequest struct {
 	RegistryURL      *string   `json:"registry_url"`
 	IsActive         *bool     `json:"is_active"`
 	RequireApproval  *bool     `json:"require_approval"`
-	DefaultApprovers *[]string `json:"default_approvers"`
+	DefaultApprovers        *[]string                       `json:"default_approvers"`
+	ApprovalStepsConfig     *model.ApprovalStepConfigList   `json:"approval_steps_config"`
 	// 回滚审批开关：显式传值才修改
 	RollbackRequireApproval *bool `json:"rollback_require_approval"`
 	// 生产环境标记：显式传值才修改
@@ -116,6 +119,7 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 		IsActive:                active,
 		RequireApproval:         req.RequireApproval,
 		DefaultApprovers:        req.DefaultApprovers,
+		ApprovalStepsConfig:     req.ApprovalStepsConfig,
 		RollbackRequireApproval: req.RollbackRequireApproval,
 		IsProduction:            req.IsProduction,
 	})
@@ -158,6 +162,7 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 		IsActive:                req.IsActive,
 		RequireApproval:         req.RequireApproval,
 		DefaultApprovers:        req.DefaultApprovers,
+		ApprovalStepsConfig:     req.ApprovalStepsConfig,
 		RollbackRequireApproval: req.RollbackRequireApproval,
 		IsProduction:            req.IsProduction,
 	})

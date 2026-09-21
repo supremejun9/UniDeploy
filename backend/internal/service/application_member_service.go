@@ -31,6 +31,20 @@ func NewApplicationMemberService(
 	return &ApplicationMemberService{members: members, apps: apps, deploys: deploys, pipelines: pipelines, users: users}
 }
 
+// VisibleApplicationIDs 用户可见应用 ID 集合（R31 SSE 连接建立时的可见性快照）：
+// 以成员记录为准，快照在连接生命周期内固定，授权变更靠重连与兜底轮询覆盖
+func (s *ApplicationMemberService) VisibleApplicationIDs(ctx context.Context, userID string) (map[string]struct{}, error) {
+	members, err := s.members.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]struct{}, len(members))
+	for _, m := range members {
+		ids[m.ApplicationID] = struct{}{}
+	}
+	return ids, nil
+}
+
 // RequireVisible 校验用户可见指定应用：
 // 应用不存在与非成员统一 404，不泄露应用存在性
 func (s *ApplicationMemberService) RequireVisible(ctx context.Context, applicationID string, userID string, isAdmin bool) error {
