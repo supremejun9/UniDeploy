@@ -1,0 +1,50 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../k8s
+
+namespace: unideploy-prod
+
+# prod 用 CI 推送的 git sha tag：发布时执行
+#   kustomize edit set image ghcr.io/<org>/unideploy-backend=ghcr.io/<org>/unideploy-backend:<sha>
+#   kustomize edit set image ghcr.io/<org>/unideploy-frontend=ghcr.io/<org>/unideploy-frontend:<sha>
+images:
+  - name: ghcr.io/<org>/unideploy-backend
+    newTag: IMAGE_TAG_PLACEHOLDER
+  - name: ghcr.io/<org>/unideploy-frontend
+    newTag: IMAGE_TAG_PLACEHOLDER
+
+patches:
+  - target:
+      kind: Deployment
+      name: unideploy-backend
+    patch: |-
+      # R08 多副本：票据/限流已迁 Redis、后台任务经 Lease 选主收敛，支持水平扩副本；
+      # 轮询仍 leader 单点（副本扩容是为 HTTP 可用性）
+      - op: replace
+        path: /spec/replicas
+        value: 2
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 250m
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 256Mi
+  - target:
+      kind: Deployment
+      name: unideploy-frontend
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+  - target:
+      kind: Ingress
+      name: unideploy
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: unideploy.prod.example.com
+      - op: replace
+        path: /spec/rules/0/host
+        value: unideploy.prod.example.com

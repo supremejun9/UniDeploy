@@ -1,0 +1,260 @@
+package k8s
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+func newClientset(kubeconfig []byte) (*kubernetes.Clientset, error) {
+	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("kubeconfig 解析失败: %w", err)
+	}
+	config.Timeout = 10 * time.Second
+	return kubernetes.NewForConfig(config)
+}
+
+// WorkloadPod 树节点：Pod 及其容器状态
+type WorkloadPod struct {
+	Name       string             `json:"name"`
+	Status     string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
+	Restarts   int32              `json:"restarts"`
+	StartTime  *time.Time         `json:"start_time"`
+	Containers []ContainerSummary `json:"containers"`
+}
+
+type ContainerSummary struct {
+	Name        string `json:"name"`
+	Image       string `json:"image"`
+	Ready       bool   `json:"ready"`
+	Restarts    int32  `json:"restarts"`
+	State       string `json:"state"` // Running / Waiting / Terminated
+	StateReason string `json:"state_reason,omitempty"`
+}
+
+// WorkloadDeployment 树节点：Deployment 及其 Pods
+type WorkloadDeployment struct {
+	Name      string        `json:"name"`
+	Replicas  int32         `json:"replicas"`
+	Ready     int32         `json:"ready"`
+	Available int32         `json:"available"`
+	Pods      []WorkloadPod `json:"pods"`
+}
+
+// WorkloadTree 返回命名空间内 Deployment → Pod → Container 树（跳过 ReplicaSet 层）
+func WorkloadTree(ctx context.Context, kubeconfig []byte, namespace string) ([]WorkloadDeployment, error) {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+
+	deployments, err := clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("列出 Deployment 失败: %w", err)
+	}
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("列出 Pod 失败: %w", err)
+	}
+
+	// Pod → Deployment 归属：通过 OwnerRef（ReplicaSet 名）反查 ReplicaSet 的 OwnerRef（Deployment uid）
+	rsList, err := clientset.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("列出 ReplicaSet 失败: %w", err)
+	}
+	rsUIDToDeploy := map[string]string{}
+	for _, rs := range rsList.Items {
+		for _, ref := range rs.OwnerReferences {
+			if ref.Kind == "Deployment" {
+				rsUIDToDeploy[string(rs.UID)] = string(ref.UID)
+			}
+		}
+	}
+	podOwnerDeploy := func(pod corev1.Pod) string {
+		for _, ref := range pod.OwnerReferences {
+			if ref.Kind == "ReplicaSet" {
+				if deployUID, ok := rsUIDToDeploy[string(ref.UID)]; ok {
+					return deployUID
+				}
+			}
+		}
+		return ""
+	}
+
+	podStatus := func(pod corev1.Pod) string {
+		switch pod.Status.Phase {
+		case corev1.PodRunning:
+			// 以第一个容器（主容器）为准：仅主容器异常时视为 Failed，
+			// 避免 sidecar CrashLoop 把整体状态带偏
+			if len(pod.Status.ContainerStatuses) > 0 {
+				main := pod.Status.ContainerStatuses[0]
+				if main.State.Waiting != nil && main.State.Waiting.Reason != "ContainerCreating" {
+					return "Failed"
+				}
+			}
+			return "Running"
+		case corev1.PodPending:
+			return "Pending"
+		case corev1.PodFailed:
+			return "Failed"
+		case corev1.PodSucceeded:
+			return "Succeeded"
+		default:
+			return "Unknown"
+		}
+	}
+
+	tree := make([]WorkloadDeployment, 0, len(deployments.Items))
+	for _, deploy := range deployments.Items {
+		node := WorkloadDeployment{
+			Name:      deploy.Name,
+			Replicas:  deploy.Status.Replicas,
+			Ready:     deploy.Status.ReadyReplicas,
+			Available: deploy.Status.AvailableReplicas,
+			Pods:      []WorkloadPod{},
+		}
+		for _, pod := range pods.Items {
+			if podOwnerDeploy(pod) != string(deploy.UID) {
+				continue
+			}
+			pn := WorkloadPod{
+				Name:      pod.Name,
+				Status:    podStatus(pod),
+				StartTime: startTimeOf(pod),
+				Restarts:  totalRestarts(pod),
+			}
+			statuses := map[string]corev1.ContainerStatus{}
+			for _, cs := range pod.Status.ContainerStatuses {
+				statuses[cs.Name] = cs
+			}
+			for _, cs := range pod.Spec.Containers {
+				cn := ContainerSummary{
+					Name:  cs.Name,
+					Image: cs.Image,
+				}
+				if status, ok := statuses[cs.Name]; ok {
+					cn.Ready = status.Ready
+					cn.Restarts = status.RestartCount
+					cn.State, cn.StateReason = containerState(status)
+				}
+				pn.Containers = append(pn.Containers, cn)
+			}
+			node.Pods = append(node.Pods, pn)
+		}
+		tree = append(tree, node)
+	}
+	return tree, nil
+}
+
+func startTimeOf(pod corev1.Pod) *time.Time {
+	if pod.Status.StartTime == nil {
+		return nil
+	}
+	t := pod.Status.StartTime.Time
+	return &t
+}
+
+func totalRestarts(pod corev1.Pod) int32 {
+	var n int32
+	for _, cs := range pod.Status.ContainerStatuses {
+		n += cs.RestartCount
+	}
+	return n
+}
+
+func containerState(cs corev1.ContainerStatus) (string, string) {
+	switch {
+	case cs.State.Running != nil:
+		return "Running", ""
+	case cs.State.Waiting != nil:
+		return "Waiting", cs.State.Waiting.Reason
+	case cs.State.Terminated != nil:
+		return "Terminated", cs.State.Terminated.Reason
+	default:
+		return "Unknown", ""
+	}
+}
+
+// PodEvent Pod 事件（时间倒序）
+type PodEvent struct {
+	FirstSeen  time.Time `json:"first_seen"`
+	LastSeen   time.Time `json:"last_seen"`
+	Type       string    `json:"type"` // Normal / Warning
+	Reason     string    `json:"reason"`
+	Message    string    `json:"message"`
+	Count      int32     `json:"count"`
+	ObjectName string    `json:"object_name"`
+}
+
+// ListPodEvents 列出命名空间内（可选指定 Pod）的事件
+func ListPodEvents(ctx context.Context, kubeconfig []byte, namespace string, podName string) ([]PodEvent, error) {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	opts := metav1.ListOptions{}
+	if podName != "" {
+		opts.FieldSelector = fmt.Sprintf("involvedObject.name=%s", podName)
+	}
+	events, err := clientset.CoreV1().Events(namespace).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("查询事件失败: %w", err)
+	}
+	out := make([]PodEvent, 0, len(events.Items))
+	for _, e := range events.Items {
+		first := e.FirstTimestamp.Time
+		if first.IsZero() {
+			first = e.CreationTimestamp.Time
+		}
+		last := e.LastTimestamp.Time
+		if last.IsZero() {
+			last = first
+		}
+		out = append(out, PodEvent{
+			FirstSeen:  first,
+			LastSeen:   last,
+			Type:       e.Type,
+			Reason:     e.Reason,
+			Message:    strings.TrimSpace(e.Message),
+			Count:      e.Count,
+			ObjectName: e.InvolvedObject.Name,
+		})
+	}
+	// 最近在前
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].LastSeen.After(out[i].LastSeen) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out, nil
+}
+
+// GetPodLog 读取 Pod 指定容器最近 tailLines 行日志
+func GetPodLog(ctx context.Context, kubeconfig []byte, namespace string, pod string, container string, tailLines int64) (string, error) {
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return "", err
+	}
+	if tailLines <= 0 || tailLines > 5000 {
+		tailLines = 500
+	}
+	opts := &corev1.PodLogOptions{TailLines: &tailLines}
+	if container != "" {
+		opts.Container = container
+	}
+	req := clientset.CoreV1().Pods(namespace).GetLogs(pod, opts)
+	data, err := req.DoRaw(ctx)
+	if err != nil {
+		return "", fmt.Errorf("读取 Pod 日志失败: %w", err)
+	}
+	return string(data), nil
+}

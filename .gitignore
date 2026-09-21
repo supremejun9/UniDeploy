@@ -1,0 +1,27 @@
+# OS / editor
+.DS_Store
+.idea
+.vscode
+*.swp
+
+# env & secrets
+.env
+.env.local
+*.pem
+*.key
+
+# backend
+backend/unideploy
+backend/bin/
+backend/tmp/
+
+# frontend
+frontend/node_modules/
+frontend/dist/
+frontend/*.local
+frontend/*.tsbuildinfo
+frontend/test-results/
+frontend/playwright-report/
+
+# logs
+*.log

@@ -1,0 +1,336 @@
+package router
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	swaggerFiles "github.com/swaggo/files"
+	ginSwagger "github.com/swaggo/gin-swagger"
+	"go.uber.org/zap"
+
+	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/dashboard"
+	_ "github.com/unideploy/unideploy/internal/docs"
+	"github.com/unideploy/unideploy/internal/handler"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/jwtx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+type Handlers struct {
+	Auth        *handler.AuthHandler
+	Application *handler.ApplicationHandler
+	User        *handler.UserHandler
+	Environment *handler.EnvironmentHandler
+	Deployment  *handler.DeploymentHandler
+	Webhook     *handler.WebhookHandler
+	Pipeline    *handler.PipelineHandler
+	Dashboard   *dashboard.Handler
+	Approval    *handler.ApprovalHandler
+	Setting     *handler.SettingHandler
+	Role        *handler.RoleHandler
+	LDAP        *handler.LDAPHandler
+	Artifact    *handler.ArtifactHandler
+	Credential  *handler.CredentialHandler
+	Pod         *handler.PodHandler
+	Audit       *handler.AuditHandler
+	Token       *handler.TokenHandler
+	SSE         *handler.SSEHandler
+	// AuditRepo 审计日志写入器（nil 时跳过审计中间件，如部分集成测试场景）
+	AuditRepo  *repository.AuditRepository
+	Permission *service.PermissionService
+	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
+	WSTickets middleware.TicketStore
+	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
+	TokenUser middleware.UserValidator
+	// TokenAuth API Token 认证器（R21，nil 时 API Token 路径禁用，如部分测试场景）
+	TokenAuth middleware.TokenAuthenticator
+	// DBPing readiness 探针的数据库连通性检查（nil 时 /readyz 退化为轻量响应，如部分测试场景）
+	DBPing func(ctx context.Context) error
+}
+
+// readinessPingTimeout readiness 检查限时：短于 K8s 探针 timeoutSeconds（见部署清单），
+// 保证探针在检查自身超时前能拿到明确的 503/200
+const readinessPingTimeout = 2 * time.Second
+
+// readinessHandler readiness 探针：Ping 数据库；ping 未注入时退化为轻量 200
+// （无数据库依赖的运行形态与部分测试场景）
+func readinessHandler(ping func(ctx context.Context) error) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if ping == nil {
+			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), readinessPingTimeout)
+		defer cancel()
+		if err := ping(ctx); err != nil {
+			// 错误细节不透传客户端（含连接串等内部信息），仅标记不可用
+			logger.L.Warn("readiness 探针数据库检查失败", zap.Error(err))
+			response.Fail(c, errx.ServiceUnavailable("数据库不可达"))
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	}
+}
+
+func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
+	gin.SetMode(cfg.Server.Mode)
+	r := gin.New()
+	// 不信任任何反向代理头（X-Forwarded-For 等）：ClientIP 一律取 TCP 对端地址，
+	// 防止伪造 XFF 绕过登录限流、污染审计日志中的来源 IP。
+	// 部署在负载均衡之后时，应在上层按部署清单配置真实透传，而非放宽此处
+	r.SetTrustedProxies(nil)
+	r.Use(
+		middleware.RequestID(),
+		middleware.RequestLogger(),
+		// Metrics 在 Recovery 外层（R13）：handler panic 先被内层 Recovery 捕获写 500，
+		// 再回到 Metrics 记录，保证 panic 路径 inflight 归零且 5xx 计入 http_requests_total
+		middleware.Metrics(),
+		middleware.Recovery(),
+		middleware.CORS(cfg.Server.CORSOrigins),
+	)
+	// 审计中间件须注册在鉴权组之内层可见位置：写操作完成后读取 Auth 注入的操作人上下文
+	if h.AuditRepo != nil {
+		r.Use(middleware.Audit(h.AuditRepo))
+	}
+
+	perm := middleware.NewPermissionGuard(h.Permission)
+
+	// liveness 探针：仅证明进程存活，不查任何依赖（DB 抖动不应触发重启）
+	r.GET("/healthz", func(c *gin.Context) {
+		c.Header("X-Request-ID", c.GetString("request_id"))
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	// readiness 探针：检查数据库连通性，DB 不可用返回 503 让负载均衡摘除流量，
+	// 避免 Pod 被视为健康而继续接收必然失败的请求
+	r.GET("/readyz", readinessHandler(h.DBPing))
+	// Prometheus 抓取端点：不做 JWT 鉴权（抓取器无法携带），
+	// 依靠网络层隔离（仅内网/127.0.0.1 可达），敏感部署见 deploy 文档
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+
+	if cfg.Server.DocsEnabled {
+		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	}
+
+	v1 := r.Group("/api/v1")
+	{
+		v1.GET("/config", h.Auth.PublicConfig)
+		v1.POST("/login", h.Auth.Login)
+		v1.POST("/logout", h.Auth.Logout)
+		v1.GET("/auth/oauth2/login", h.Auth.OAuth2Login)
+		v1.GET("/auth/oauth2/callback", h.Auth.OAuth2Callback)
+	}
+
+	authed := v1.Group("", middleware.Auth(jwtMgr, h.TokenUser, h.TokenAuth), middleware.TokenScopeGate())
+	{
+		authed.GET("/profile", h.Auth.Profile)
+		authed.PUT("/profile/password", h.Auth.ChangePassword)
+		authed.GET("/ws-ticket", h.Auth.WSTicket)
+
+		// ---- 个人 API Token（R21，登录用户管理自己的 token，无需新权限点）----
+		authed.GET("/tokens", h.Token.List)
+		authed.POST("/tokens", h.Token.Create)
+		authed.DELETE("/tokens/:id", h.Token.Delete)
+
+		// ---- 用户管理（users:*）----
+		authed.GET("/users", perm.Require(model.PermUsersView), h.User.List)
+		authed.POST("/users", perm.Require(model.PermUsersManage), h.User.Invite)
+		authed.PUT("/users/:id/role", perm.Require(model.PermUsersManage), h.User.UpdateRole)
+		authed.PUT("/users/:id/roles", perm.Require(model.PermUsersManage), h.User.SetRoles)
+		authed.DELETE("/users/:id", perm.Require(model.PermUsersManage), h.User.Delete)
+
+		// ---- 角色管理（settings:*）----
+		authed.GET("/roles", perm.Require(model.PermSettingsView), h.Role.List)
+		authed.POST("/roles", perm.Require(model.PermSettingsManage), h.Role.Create)
+		authed.PUT("/roles/:id", perm.Require(model.PermSettingsManage), h.Role.Update)
+		authed.DELETE("/roles/:id", perm.Require(model.PermSettingsManage), h.Role.Delete)
+
+		// ---- 系统设置（settings:*）----
+		settings := authed.Group("/settings")
+		{
+			settings.GET("/notifications", perm.Require(model.PermSettingsView), h.Setting.GetNotifications)
+			settings.PUT("/notifications", perm.Require(model.PermSettingsManage), h.Setting.UpdateNotifications)
+			settings.GET("/ldap", perm.Require(model.PermSettingsView), h.LDAP.GetConfig)
+			settings.PUT("/ldap", perm.Require(model.PermSettingsManage), h.LDAP.UpdateConfig)
+			settings.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
+			settings.POST("/ldap/sync", perm.Require(model.PermSettingsManage), h.LDAP.Sync)
+			settings.GET("/ldap/users", perm.Require(model.PermSettingsView), h.LDAP.ListLDAPUsers)
+			settings.GET("/registry-swr", perm.Require(model.PermSettingsView), h.Setting.GetSWRConfig)
+			settings.PUT("/registry-swr", perm.Require(model.PermSettingsManage), h.Setting.UpdateSWRConfig)
+
+			// ---- 出站 Webhook（R27 事件总线，settings:*）----
+			settings.GET("/webhooks", perm.Require(model.PermSettingsView), h.Setting.GetWebhookSettings)
+			settings.PUT("/webhooks", perm.Require(model.PermSettingsManage), h.Setting.UpdateWebhookSettings)
+
+			// ---- Jenkins 全局配置（settings:manage 仅管理员）----
+			settings.GET("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.GetJenkinsConfig)
+			settings.PUT("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.UpdateJenkinsConfig)
+			settings.POST("/jenkins/test", perm.Require(model.PermSettingsManage), h.Setting.TestJenkinsConfig)
+		}
+
+		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
+		credentials := authed.Group("/credentials", perm.Require(model.PermSettingsManage))
+		{
+			credentials.GET("", h.Credential.List)
+			credentials.POST("", h.Credential.Create)
+			credentials.PUT("/:id", h.Credential.Update)
+			credentials.DELETE("/:id", h.Credential.Delete)
+			credentials.POST("/:id/test", h.Credential.Test)
+		}
+
+		// ---- LDAP 顶层别名（与 /settings/ldap/* 等价，符合接口文档路径）----
+		authed.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
+		authed.POST("/ldap/sync", perm.Require(model.PermSettingsManage), h.LDAP.Sync)
+		authed.GET("/ldap/users", perm.Require(model.PermSettingsView), h.LDAP.ListLDAPUsers)
+
+		// ---- 应用（applications:*）----
+		apps := authed.Group("/applications")
+		{
+			apps.GET("", perm.Require(model.PermApplicationsView), h.Application.List)
+			apps.POST("", perm.Require(model.PermApplicationsCreate), h.Application.Create)
+			apps.GET("/:id", perm.Require(model.PermApplicationsView), h.Application.Get)
+			apps.PUT("/:id", perm.Require(model.PermApplicationsEdit), h.Application.Update)
+			apps.DELETE("/:id", perm.Require(model.PermApplicationsDelete), h.Application.Delete)
+			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
+			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
+			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)
+			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
+			// 应用维度 Pod 日志：namespace 锁定为应用名，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
+			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
+			// 应用成员（R01 归属模型）：读需 applications:view + 归属；增删由 handler 内 owner/admin 判定
+			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
+			apps.POST("/:id/members", perm.Require(model.PermApplicationsView), h.Application.AddMember)
+			apps.DELETE("/:id/members/:userId", perm.Require(model.PermApplicationsView), h.Application.RemoveMember)
+		}
+
+		// ---- 环境（environments:*）----
+		envs := authed.Group("/environments")
+		{
+			envs.GET("", perm.Require(model.PermEnvironmentsView), h.Environment.List)
+			envs.POST("", perm.Require(model.PermEnvironmentsManage), h.Environment.Create)
+			envs.PUT("/:id", perm.Require(model.PermEnvironmentsManage), h.Environment.Update)
+			envs.DELETE("/:id", perm.Require(model.PermEnvironmentsManage), h.Environment.Delete)
+			envs.POST("/:id/test-connection", perm.Require(model.PermEnvironmentsManage), h.Environment.TestConnection)
+		}
+
+		// ---- 部署（deployments:*）与审批（approvals:*）----
+		deployments := authed.Group("/deployments")
+		{
+			deployments.POST("", perm.Require(model.PermDeploymentsCreate), h.Deployment.Create)
+			deployments.GET("", perm.Require(model.PermDeploymentsView), h.Deployment.List)
+			deployments.GET("/:id/status", perm.Require(model.PermDeploymentsView), h.Deployment.GetStatus)
+			deployments.GET("/:id/resources", perm.Require(model.PermDeploymentsView), h.Deployment.Resources)
+			deployments.GET("/:id/events", perm.Require(model.PermDeploymentsView), h.Deployment.Events)
+			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
+			deployments.POST("/:id/sync", perm.Require(model.PermDeploymentsCreate), h.Deployment.Sync)
+			deployments.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.Deployment.Rollback)
+			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
+			deployments.POST("/:id/approval/approve", perm.Require(model.PermApprovalsApprove), h.Approval.Approve)
+			deployments.POST("/:id/approval/reject", perm.Require(model.PermApprovalsReject), h.Approval.Reject)
+		}
+
+		// ---- 流水线（pipelines:*）----
+		pipelines := authed.Group("/pipelines")
+		{
+			pipelines.POST("/:id/build", perm.Require(model.PermPipelinesTrigger), h.Pipeline.TriggerBuild)
+			pipelines.GET("/:id/runs", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
+		}
+
+		pipelineRuns := authed.Group("/pipeline-runs")
+		{
+			pipelineRuns.GET("", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
+			pipelineRuns.GET("/:id/status", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStatus)
+			pipelineRuns.GET("/:id/logs", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunLogs)
+		}
+
+		// ---- 制品库（artifacts:*）----
+		repos := authed.Group("/artifact-repositories")
+		{
+			repos.GET("", perm.Require(model.PermArtifactsView), h.Artifact.ListRepositories)
+			repos.POST("", perm.Require(model.PermArtifactsUpload), h.Artifact.CreateRepository)
+			repos.DELETE("/:id", perm.Require(model.PermArtifactsDelete), h.Artifact.DeleteRepository)
+			repos.GET("/:id/artifacts", perm.Require(model.PermArtifactsView), h.Artifact.ListArtifacts)
+			repos.POST("/:id/artifacts", perm.Require(model.PermArtifactsUpload), h.Artifact.Upload)
+		}
+		artifacts := authed.Group("/artifacts")
+		{
+			artifacts.GET("/:id/download", perm.Require(model.PermArtifactsView), h.Artifact.Download)
+			artifacts.DELETE("/:id", perm.Require(model.PermArtifactsDelete), h.Artifact.Delete)
+		}
+
+		// ---- 仪表盘（登录即可，查看类）----
+		dash := authed.Group("/dashboard")
+		{
+			dash.GET("/overview", h.Dashboard.Overview)
+			dash.GET("/activity", h.Dashboard.Activity)
+			dash.GET("/environments", h.Dashboard.Environments)
+			dash.GET("/trends", h.Dashboard.Trends)
+			dash.GET("/dora", h.Dashboard.DORA)
+			dash.GET("/drift", h.Dashboard.Drift)
+		}
+
+		// ---- Pod 运维（全局维度：任意 namespace，需 pods:logs / pods:exec）----
+		pods := authed.Group("/pods")
+		{
+			pods.GET("/:namespace/:name/logs", perm.Require(model.PermPodsLogs), h.Pod.Logs)
+			pods.POST("/:namespace/:name/network-test", perm.Require(model.PermPodsExec), h.Pod.NetworkTest)
+		}
+
+		// ---- 审计日志（settings:view 及以上可查/可导出）----
+		if h.Audit != nil {
+			audit := authed.Group("/audit-logs", perm.Require(model.PermSettingsView))
+			{
+				audit.GET("", h.Audit.List)
+				audit.GET("/export", h.Audit.Export)
+			}
+		}
+	}
+
+	// WebSocket 终端：浏览器 WebSocket 无法携带 Authorization 头，走 AuthWS
+	// （Authorization 头，或先调 /ws-ticket 换取的 60 秒一次性 ticket 查询参数）
+	// 全局维度 exec 需 pods:exec；应用维度 exec 锁定应用 namespace，prod 额外要求 pods:exec（handler 内校验）
+	wsAuthed := v1.Group("", middleware.AuthWS(jwtMgr, h.TokenUser, h.WSTickets))
+	{
+		wsAuthed.GET("/pods/:namespace/:name/exec", perm.Require(model.PermPodsExec), h.Pod.Exec)
+		wsAuthed.GET("/applications/:id/pods/:namespace/:name/exec", perm.Require(model.PermApplicationsView), h.Pod.AppExec)
+		// SSE 事件推送（R31）：登录态 + 按用户可见应用过滤（不挂权限点）；
+		// 浏览器 EventSource 无法自定义请求头，鉴权与 WS 同款（Bearer 头或一次性 ticket）
+		if h.SSE != nil {
+			wsAuthed.GET("/events/stream", h.SSE.Stream)
+		}
+	}
+
+	// ArgoCD Webhook：无法携带 JWT，走独立令牌校验；仅配置 ARGOCD_WEBHOOK_TOKEN 时启用
+	if h.Webhook != nil && cfg.ArgoCD.WebhookToken != "" {
+		v1.POST("/webhooks/argocd", h.Webhook.ArgoCD)
+	}
+
+	// Jenkins 构建回调：仅配置 JENKINS_URL 时启用
+	if h.Pipeline != nil && cfg.Jenkins.URL != "" {
+		v1.POST("/webhooks/jenkins", h.Pipeline.JenkinsCallback)
+	}
+
+	// 通用 CI 回调（GitLab CI / GitHub Actions / Tekton 等）：路由常驻注册，
+	// 未配置 OPEN_CI_CALLBACK_TOKEN 时 fail-closed 一律 401（与 Jenkins 回调语义一致）
+	if h.Pipeline != nil {
+		v1.POST("/open/pipelines/callback", h.Pipeline.OpenCallback)
+	}
+
+	// Git Webhook（GitHub / GitLab push 自动触发构建）：仅配置 GIT_WEBHOOK_SECRET 时启用
+	if h.Pipeline != nil && cfg.GitHook.Secret != "" {
+		v1.POST("/webhooks/git", h.Pipeline.GitWebhook)
+	}
+
+	r.NoRoute(func(c *gin.Context) {
+		response.Fail(c, errx.NotFound("接口不存在"))
+	})
+	return r
+}

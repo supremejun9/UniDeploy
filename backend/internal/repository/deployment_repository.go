@@ -1,0 +1,346 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/metrics"
+	"github.com/unideploy/unideploy/internal/model"
+	"gorm.io/gorm"
+)
+
+type DeploymentListFilter struct {
+	ApplicationID string
+	EnvironmentID string
+	Status        string
+	StartTime     *time.Time
+	EndTime       *time.Time
+	Page          int
+	PageSize      int
+	// MemberUserID 归属过滤（R01）：非 admin 仅返回其参与应用的部署记录
+	MemberUserID string
+	// MemberIsAdmin 为 true 时跳过归属过滤（admin 全量）
+	MemberIsAdmin bool
+}
+
+type DeploymentListResult struct {
+	Items    []model.DeploymentRecord `json:"items"`
+	Total    int64                    `json:"total"`
+	Page     int                      `json:"page"`
+	PageSize int                      `json:"page_size"`
+}
+
+type DeploymentRepository struct {
+	db *gorm.DB
+}
+
+func NewDeploymentRepository(db *gorm.DB) *DeploymentRepository {
+	return &DeploymentRepository{db: db}
+}
+
+func (r *DeploymentRepository) Create(ctx context.Context, record *model.DeploymentRecord) error {
+	return r.db.WithContext(ctx).Create(record).Error
+}
+
+func (r *DeploymentRepository) FindByID(ctx context.Context, id string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	if err := r.db.WithContext(ctx).
+		Preload("Application").
+		Preload("Environment").
+		Where("id = ?", id).
+		First(&record).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrDeploymentNotFound
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
+func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFilter) (*DeploymentListResult, error) {
+	filter.Page = ClampPage(filter.Page)
+	filter.PageSize = ClampPageSize(filter.PageSize, 10, 100)
+	query := r.db.WithContext(ctx).Model(&model.DeploymentRecord{})
+	if filter.ApplicationID != "" {
+		// JOIN application_members 后 application_id 在两表同名，须显式限定表名
+		query = query.Where("deployment_records.application_id = ?", filter.ApplicationID)
+	}
+	if filter.EnvironmentID != "" {
+		query = query.Where("environment_id = ?", filter.EnvironmentID)
+	}
+	if filter.Status != "" {
+		query = query.Where("status = ?", filter.Status)
+	}
+	if filter.StartTime != nil {
+		// JOIN application_members 后 created_at 在两表同名，须显式限定表名
+		query = query.Where("deployment_records.created_at >= ?", filter.StartTime)
+	}
+	if filter.EndTime != nil {
+		query = query.Where("deployment_records.created_at <= ?", filter.EndTime)
+	}
+	if filter.MemberUserID != "" && !filter.MemberIsAdmin {
+		// 归属过滤：仅返回用户参与应用的部署记录（成员表软删记录被排除）
+		query = query.Joins(
+			"JOIN application_members ON application_members.application_id = deployment_records.application_id "+
+				"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
+			filter.MemberUserID,
+		)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	var items []model.DeploymentRecord
+	if err := query.
+		Preload("Application").
+		Preload("Environment").
+		Order("created_at DESC").
+		Offset((filter.Page - 1) * filter.PageSize).
+		Limit(filter.PageSize).
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return &DeploymentListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
+}
+
+func (r *DeploymentRepository) FindLatestActiveByArgoName(ctx context.Context, argoName string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("argocd_application_name = ? AND status IN ?", argoName, []string{
+			model.DeploymentStatusPending,
+			model.DeploymentStatusRunning,
+		}).
+		Order("created_at DESC").
+		First(&record).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrDeploymentNotFound
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
+// ActiveDeploymentStatuses 在途状态集合：同应用同环境同时只允许一条
+func ActiveDeploymentStatuses() []string {
+	return []string{
+		model.DeploymentStatusPendingApproval,
+		model.DeploymentStatusApproved,
+		model.DeploymentStatusPending,
+		model.DeploymentStatusRunning,
+	}
+}
+
+// FindActiveByAppAndEnv 查询同应用同环境的在途部署（含审批流）；
+// 无在途记录返回 (nil, nil)。部署并发互斥的第一道防线（硬约束为部分唯一索引）。
+func (r *DeploymentRepository) FindActiveByAppAndEnv(ctx context.Context, applicationID string, environmentID string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ? AND status IN ?", applicationID, environmentID, ActiveDeploymentStatuses()).
+		Order("created_at DESC").
+		First(&record).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
+// IsDuplicateActiveDeployment 判断建表错误是否由在途部署唯一索引（并发兜底）触发
+func IsDuplicateActiveDeployment(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "idx_deployments_active_app_env")
+}
+
+// ListByStatuses 按状态集合查询部署记录（进程重启后恢复在途部署用）
+func (r *DeploymentRepository) ListByStatuses(ctx context.Context, statuses []string) ([]model.DeploymentRecord, error) {
+	if len(statuses) == 0 {
+		return []model.DeploymentRecord{}, nil
+	}
+	var items []model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("status IN ?", statuses).
+		Order("created_at ASC").
+		Find(&items).Error
+	return items, err
+}
+
+// UpdateStatus 更新部署状态；finishedAt 非空时视为终态并计算 duration_seconds
+func (r *DeploymentRepository) UpdateStatus(ctx context.Context, id string, status string, finishedAt *time.Time) error {
+	updates := map[string]any{
+		"status":     status,
+		"updated_at": time.Now(),
+	}
+	if finishedAt != nil {
+		updates["finished_at"] = *finishedAt
+		updates["duration_seconds"] = gorm.Expr(
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
+			*finishedAt,
+		)
+	}
+	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(updates)
+	if res.Error == nil && finishedAt != nil && res.RowsAffected > 0 {
+		metrics.IncDeploymentResult(status)
+	}
+	return res.Error
+}
+
+// UpdateStatusIfActive 仅当记录仍处于 pending/running 时更新状态（Webhook 与轮询并发写入时的保护），
+// 返回是否有行被更新。finishedAt 非空时视为终态并计算 duration_seconds。
+// 目标状态先经状态机校验：必须可从在途状态（pending/running）合法到达
+func (r *DeploymentRepository) UpdateStatusIfActive(ctx context.Context, id string, status string, finishedAt *time.Time) (bool, error) {
+	to := model.DeploymentStatus(status)
+	if !model.CanTransition(model.DeploymentStatusPending, to) &&
+		!model.CanTransition(model.DeploymentStatusRunning, to) {
+		return false, model.ErrIllegalDeploymentTransition
+	}
+	updates := map[string]any{
+		"status":     status,
+		"updated_at": time.Now(),
+	}
+	if finishedAt != nil {
+		updates["finished_at"] = *finishedAt
+		updates["duration_seconds"] = gorm.Expr(
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
+			*finishedAt,
+		)
+	}
+	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ? AND status IN ?", id, []string{
+			model.DeploymentStatusPending,
+			model.DeploymentStatusRunning,
+		}).
+		Updates(updates)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	updated := res.RowsAffected > 0
+	if updated && finishedAt != nil {
+		metrics.IncDeploymentResult(status)
+	}
+	return updated, nil
+}
+
+// UpdateStatusOnly 仅修改状态字段，不动 finished_at / duration_seconds
+func (r *DeploymentRepository) UpdateStatusOnly(ctx context.Context, id string, status string) error {
+	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"status":     status,
+			"updated_at": time.Now(),
+		}).Error
+}
+
+// TransitionStatus 条件状态迁移：仅当当前状态在 fromStatuses 中时更新为 toStatus。
+// 转移先经状态机校验：任一 from → to 不合法即整体拒绝
+func (r *DeploymentRepository) TransitionStatus(ctx context.Context, id string, fromStatuses []string, toStatus string) error {
+	to := model.DeploymentStatus(toStatus)
+	for _, from := range fromStatuses {
+		if !model.CanTransition(model.DeploymentStatus(from), to) {
+			return model.ErrIllegalDeploymentTransition
+		}
+	}
+	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ? AND status IN ?", id, fromStatuses).
+		Updates(map[string]any{
+			"status":     toStatus,
+			"updated_at": time.Now(),
+		}).Error
+}
+
+// TransitionToFailed 条件迁移到 failed 并写入终态时间：
+// 审批执行失败/滞留收敛场景（approved → failed），与 TransitionStatus 不同的是
+// 终态必须落 finished_at，否则耗时统计与超时判定会缺失依据
+func (r *DeploymentRepository) TransitionToFailed(ctx context.Context, id string, fromStatuses []string, finishedAt time.Time) error {
+	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ? AND status IN ?", id, fromStatuses).
+		Updates(map[string]any{
+			"status":      model.DeploymentStatusFailed,
+			"finished_at": finishedAt,
+			"updated_at":  finishedAt,
+		})
+	if res.Error == nil && res.RowsAffected > 0 {
+		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
+	}
+	return res.Error
+}
+
+// UpdateStartedAt 写入开始时间（审批通过后真正开始执行时刷新，用于耗时计算）
+func (r *DeploymentRepository) UpdateStartedAt(ctx context.Context, id string, startedAt time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"started_at": startedAt,
+			"updated_at": time.Now(),
+		}).Error
+}
+
+// FindEnvironmentIDsByApplication 返回该应用部署过（含历史）的去重环境 ID，按首次部署时间排序
+func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Context, applicationID string) ([]string, error) {
+	var ids []string
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("application_id = ?", applicationID).
+		Distinct("environment_id").
+		Order("environment_id").
+		Pluck("environment_id", &ids).Error
+	return ids, err
+}
+
+// MarkLaterSuccessAsRolledBack 将同应用同环境下、晚于指定记录创建的成功部署标记为 rollback
+// （回滚到历史版本后，其后的版本即被撤销）
+func (r *DeploymentRepository) MarkLaterSuccessAsRolledBack(ctx context.Context, applicationID string, environmentID string, after *model.DeploymentRecord) error {
+	return markLaterSuccessAsRolledBack(r.db.WithContext(ctx), applicationID, environmentID, after)
+}
+
+// markLaterSuccessAsRolledBack 标记实现（可运行在事务 tx 上，供回滚落库事务复用）
+func markLaterSuccessAsRolledBack(tx *gorm.DB, applicationID string, environmentID string, after *model.DeploymentRecord) error {
+	res := tx.Model(&model.DeploymentRecord{}).
+		Where("application_id = ? AND environment_id = ? AND status = ? AND created_at > ?",
+			applicationID, environmentID, model.DeploymentStatusSuccess, after.CreatedAt).
+		Updates(map[string]any{
+			"status":     model.DeploymentStatusRollback,
+			"updated_at": time.Now(),
+		})
+	if res.Error == nil && res.RowsAffected > 0 {
+		metrics.IncDeploymentResult(model.DeploymentStatusRollback)
+	}
+	return res.Error
+}
+
+// CreateRollbackTx 回滚落库事务：创建 pending 回滚记录（占用 app+env 在途互斥唯一索引，
+// 冲突错误原样上抛由服务层翻译 409）+ 将其后成功部署标记为 rollback。
+// 原子性：任一步失败整体回滚——与「先落库后调外部系统」的部署主路径保持一致，
+// ArgoCD 调用失败时平台已存在可追溯记录，走补偿收敛而非孤儿
+func (r *DeploymentRepository) CreateRollbackTx(ctx context.Context, record *model.DeploymentRecord, applicationID string, environmentID string, after *model.DeploymentRecord) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(record).Error; err != nil {
+			return err
+		}
+		return markLaterSuccessAsRolledBack(tx, applicationID, environmentID, after)
+	})
+}
+
+// ExpireStaleApproved 将超过 cutoff 仍停留在 approved 的部署记录收敛为 failed：
+// 审批通过后执行 goroutine 丢失（进程崩溃、panic 漏网）时，记录会永久占用
+// app+env 在途部署互斥唯一索引，导致该应用该环境无法再发起任何部署；
+// 条件写仅命中 approved，避免覆盖其他状态
+func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff time.Time) (int64, error) {
+	now := time.Now()
+	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("status = ? AND updated_at < ?", model.DeploymentStatusApproved, cutoff).
+		Updates(map[string]any{
+			"status":      model.DeploymentStatusFailed,
+			"finished_at": now,
+			"updated_at":  now,
+		})
+	if res.Error == nil && res.RowsAffected > 0 {
+		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
+		metrics.IncStaleApprovedConverged(res.RowsAffected)
+	}
+	return res.RowsAffected, res.Error
+}

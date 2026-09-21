@@ -1,0 +1,292 @@
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { DeleteOutlined, ReloadOutlined, UserAddOutlined } from '@ant-design/icons'
+import {
+  Alert,
+  Button,
+  Card,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
+import { deleteUser, inviteUser, listUsers, setUserRoles } from '../../api/users'
+import { listRoles } from '../../api/settings'
+import { extractErrorMessage } from '../../api/client'
+import { useAuthStore } from '../../stores/authStore'
+import type { User, UserRole } from '../../types/user'
+import type { Role } from '../../types/role'
+
+const roleMeta: Record<UserRole, { color: string; text: string }> = {
+  admin: { color: 'red', text: '管理员' },
+  ops: { color: 'geekblue', text: '运维' },
+  developer: { color: 'green', text: '开发' },
+}
+
+const roleOptions = [
+  { label: '管理员（全部权限）', value: 'admin' },
+  { label: '运维（部署/审批/环境）', value: 'ops' },
+  { label: '开发（应用/部署申请）', value: 'developer' },
+]
+
+function mergeRoleOptions(roles: Role[]) {
+  const custom = roles
+    .filter((r) => !r.is_system && !['admin', 'ops', 'developer'].includes(r.name))
+    .map((r) => ({ label: `${r.name}（自定义）`, value: r.name }))
+  return [...roleOptions, ...custom]
+}
+
+interface InviteFormValues {
+  username: string
+  email?: string
+  role: string
+}
+
+export default function UserManagementPage() {
+  const queryClient = useQueryClient()
+  const currentUser = useAuthStore((s) => s.user)
+  const [roleFilter, setRoleFilter] = useState<string | undefined>(undefined)
+  const [inviteOpen, setInviteOpen] = useState(false)
+  const [inviteForm] = Form.useForm<InviteFormValues>()
+  const [initialPassword, setInitialPassword] = useState<{ username: string; password: string } | null>(null)
+
+  const { data, isFetching, refetch } = useQuery({
+    queryKey: ['users', roleFilter],
+    queryFn: () => listUsers(roleFilter ? { role: roleFilter } : {}),
+  })
+
+  const rolesQuery = useQuery({
+    queryKey: ['roles'],
+    queryFn: listRoles,
+  })
+  const allRoleOptions = useMemo(
+    () => mergeRoleOptions(rolesQuery.data ?? []),
+    [rolesQuery.data],
+  )
+
+  const invalidate = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['users'] })
+  }
+
+  const inviteMutation = useMutation({
+    mutationFn: (values: InviteFormValues) => inviteUser(values),
+    onSuccess: async (result) => {
+      message.success('用户创建成功')
+      setInviteOpen(false)
+      setInitialPassword({ username: result.user.username, password: result.initial_password })
+      await invalidate()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const roleMutation = useMutation({
+    mutationFn: ({ id, roles }: { id: string; roles: string[] }) => setUserRoles(id, roles),
+    onSuccess: async () => {
+      message.success('角色已更新')
+      await invalidate()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteUser(id),
+    onSuccess: async () => {
+      message.success('用户已删除')
+      await invalidate()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const columns: ColumnsType<User> = [
+    {
+      title: '用户名',
+      dataIndex: 'username',
+      width: 160,
+      render: (name: string, record) => (
+        <Space>
+          <Typography.Text strong>{name}</Typography.Text>
+          {record.username === currentUser?.username && <Tag>当前登录</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: '邮箱',
+      dataIndex: 'email',
+      ellipsis: true,
+      render: (v: string) => v || '-',
+    },
+    {
+      title: '角色',
+      dataIndex: 'roles',
+      width: 260,
+      render: (_, record) => {
+        const roles = record.roles?.length ? record.roles : [record.role]
+        if (record.username === currentUser?.username) {
+          return (
+            <Space size={4} wrap>
+              {roles.map((r) => (
+                <Tag key={r} color={roleMeta[r as UserRole]?.color ?? 'purple'}>
+                  {roleMeta[r as UserRole]?.text ?? r}
+                </Tag>
+              ))}
+            </Space>
+          )
+        }
+        return (
+          <Select
+            size="small"
+            mode="multiple"
+            style={{ minWidth: 200 }}
+            placeholder="选择角色"
+            value={roles}
+            options={allRoleOptions}
+            maxTagCount="responsive"
+            onChange={(value) =>
+              roleMutation.mutate({
+                id: record.id,
+                roles: value.length ? value : [record.role],
+              })
+            }
+            loading={roleMutation.isPending}
+          />
+        )
+      },
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'created_at',
+      width: 170,
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 110,
+      render: (_, record) =>
+        record.username === currentUser?.username ? (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ) : (
+          <Popconfirm
+            title="确认删除该用户？"
+            description="软删除：历史记录中的操作人信息将保留"
+            okText="删除"
+            okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
+            onConfirm={() => deleteMutation.mutate(record.id)}
+          >
+            <Button danger size="small" icon={<DeleteOutlined />}>
+              删除
+            </Button>
+          </Popconfirm>
+        ),
+    },
+  ]
+
+  const users = useMemo(() => data ?? [], [data])
+
+  return (
+    <Card
+      title="用户管理"
+      extra={
+        <Space>
+          <Select
+            style={{ width: 140 }}
+            allowClear
+            placeholder="按角色筛选"
+            value={roleFilter}
+            onChange={(v) => setRoleFilter(v)}
+            options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
+          />
+          <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching} />
+          <Button type="primary" icon={<UserAddOutlined />} onClick={() => {
+            inviteForm.resetFields()
+            setInviteOpen(true)
+          }}>
+            邀请用户
+          </Button>
+        </Space>
+      }
+    >
+      <Table<User>
+        rowKey="id"
+        columns={columns}
+        dataSource={users}
+        loading={isFetching && !data}
+        pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
+      />
+
+      <Modal
+        title="邀请用户"
+        open={inviteOpen}
+        onCancel={() => setInviteOpen(false)}
+        onOk={async () => {
+          const values = await inviteForm.validateFields()
+          inviteMutation.mutate(values)
+        }}
+        confirmLoading={inviteMutation.isPending}
+        okText="创建"
+        cancelText="取消"
+        destroyOnClose
+      >
+        <Form form={inviteForm} layout="vertical" initialValues={{ role: 'developer' }}>
+          <Form.Item
+            name="username"
+            label="用户名"
+            rules={[{ required: true, message: '用户名不能为空' }]}
+          >
+            <Input placeholder="如 zhangsan（登录用）" />
+          </Form.Item>
+          <Form.Item
+            name="email"
+            label="邮箱"
+            rules={[{ type: 'email', message: '邮箱格式不正确' }]}
+          >
+            <Input placeholder="zhangsan@example.com" />
+          </Form.Item>
+          <Form.Item name="role" label="初始角色" rules={[{ required: true }]}>
+            <Select options={roleOptions} />
+          </Form.Item>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            创建成功后将生成一次性初始密码，请立即转交被邀请人
+          </Typography.Text>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="邀请成功"
+        open={!!initialPassword}
+        onCancel={() => setInitialPassword(null)}
+        footer={
+          <Button type="primary" onClick={() => setInitialPassword(null)}>
+            我已保存
+          </Button>
+        }
+      >
+        {initialPassword && (
+          <>
+            <Typography.Paragraph>
+              用户 <Typography.Text strong>{initialPassword.username}</Typography.Text> 的初始密码：
+            </Typography.Paragraph>
+            <Typography.Paragraph copyable={{ text: initialPassword.password }}>
+              <Typography.Text code style={{ fontSize: 16 }}>
+                {initialPassword.password}
+              </Typography.Text>
+            </Typography.Paragraph>
+            <Alert
+              type="warning"
+              showIcon
+              message="初始密码仅展示一次，关闭后无法再次查看，请立即转交被邀请人"
+            />
+          </>
+        )}
+      </Modal>
+    </Card>
+  )
+}

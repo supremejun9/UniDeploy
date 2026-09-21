@@ -1,0 +1,43 @@
+package argocd
+
+import (
+	"bytes"
+	"embed"
+	"fmt"
+	"text/template"
+
+	"gopkg.in/yaml.v3"
+)
+
+//go:embed templates/application.yaml
+var templateFS embed.FS
+
+func RenderApplicationManifest(spec ApplicationSpec) ([]byte, error) {
+	if spec.Replicas <= 0 {
+		spec.Replicas = MinReplicas
+	}
+	if spec.ReplicaParamKey == "" {
+		spec.ReplicaParamKey = DefaultReplicaParamKey
+	}
+	tmpl, err := template.ParseFS(templateFS, "templates/application.yaml")
+	if err != nil {
+		return nil, fmt.Errorf("加载 Application 模板失败: %w", err)
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, spec); err != nil {
+		return nil, fmt.Errorf("渲染 Application 模板失败: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+func RenderApplicationMap(spec ApplicationSpec) (map[string]any, error) {
+	manifest, err := RenderApplicationManifest(spec)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := yaml.Unmarshal(manifest, &out); err != nil {
+		return nil, fmt.Errorf("解析渲染后的 Application 失败: %w", err)
+	}
+	return out, nil
+}

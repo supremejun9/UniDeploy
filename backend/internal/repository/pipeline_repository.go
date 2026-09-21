@@ -1,0 +1,261 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"gorm.io/gorm"
+)
+
+type PipelineRunListFilter struct {
+	PipelineID   string
+	Status       string
+	CreatedAfter *time.Time // 仅返回此时间之后创建的构建（仪表盘跳转/时间筛选）
+	Page         int
+	PageSize     int
+}
+
+type PipelineRunListResult struct {
+	Items    []model.PipelineRun `json:"items"`
+	Total    int64               `json:"total"`
+	Page     int                 `json:"page"`
+	PageSize int                 `json:"page_size"`
+}
+
+type PipelineRepository struct {
+	db *gorm.DB
+}
+
+func NewPipelineRepository(db *gorm.DB) *PipelineRepository {
+	return &PipelineRepository{db: db}
+}
+
+// Upsert 为应用配置流水线（每个应用一条配置，重复提交即更新），返回是否为新建
+func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipeline) (bool, error) {
+	var existing model.Pipeline
+	err := r.db.WithContext(ctx).Where("application_id = ?", pipeline.ApplicationID).First(&existing).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return true, r.db.WithContext(ctx).Create(pipeline).Error
+		}
+		return false, err
+	}
+	existing.JenkinsJob = pipeline.JenkinsJob
+	existing.JenkinsParams = pipeline.JenkinsParams
+	existing.AutoTrigger = pipeline.AutoTrigger
+	return false, r.db.WithContext(ctx).Save(&existing).Error
+}
+
+func (r *PipelineRepository) FindByID(ctx context.Context, id string) (*model.Pipeline, error) {
+	var pipeline model.Pipeline
+	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&pipeline).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrPipelineNotFound
+		}
+		return nil, err
+	}
+	return &pipeline, nil
+}
+
+func (r *PipelineRepository) FindByApplicationID(ctx context.Context, applicationID string) (*model.Pipeline, error) {
+	var pipeline model.Pipeline
+	if err := r.db.WithContext(ctx).Where("application_id = ?", applicationID).First(&pipeline).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrPipelineNotFound
+		}
+		return nil, err
+	}
+	return &pipeline, nil
+}
+
+// FindAutoTriggerByRepoURL 找到与仓库 URL 匹配且开启自动触发的流水线
+func (r *PipelineRepository) FindAutoTriggerByApplicationIDs(ctx context.Context, applicationIDs []string) ([]model.Pipeline, error) {
+	if len(applicationIDs) == 0 {
+		return nil, nil
+	}
+	var pipelines []model.Pipeline
+	if err := r.db.WithContext(ctx).
+		Where("application_id IN ? AND auto_trigger = ?", applicationIDs, true).
+		Find(&pipelines).Error; err != nil {
+		return nil, err
+	}
+	return pipelines, nil
+}
+
+func (r *PipelineRepository) Delete(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Delete(&model.Pipeline{}, "id = ?", id).Error
+}
+
+func (r *PipelineRepository) CreateRun(ctx context.Context, run *model.PipelineRun) error {
+	return r.db.WithContext(ctx).Create(run).Error
+}
+
+func (r *PipelineRepository) FindRunByID(ctx context.Context, id string) (*model.PipelineRun, error) {
+	var run model.PipelineRun
+	if err := r.db.WithContext(ctx).
+		Preload("Pipeline").
+		Where("id = ?", id).
+		First(&run).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrPipelineRunNotFound
+		}
+		return nil, err
+	}
+	return &run, nil
+}
+
+// ListAllPipelines 返回所有流水线配置（聚合页用）
+func (r *PipelineRepository) ListPipelines(ctx context.Context) ([]model.Pipeline, error) {
+	var pipelines []model.Pipeline
+	if err := r.db.WithContext(ctx).
+		Preload("Application").
+		Order("created_at DESC").
+		Find(&pipelines).Error; err != nil {
+		return nil, err
+	}
+	return pipelines, nil
+}
+
+func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunListFilter) (*PipelineRunListResult, error) {
+	filter.Page = ClampPage(filter.Page)
+	filter.PageSize = ClampPageSize(filter.PageSize, 10, 100)
+	query := r.db.WithContext(ctx).Model(&model.PipelineRun{})
+	if filter.PipelineID != "" {
+		query = query.Where("pipeline_id = ?", filter.PipelineID)
+	}
+	if filter.Status != "" {
+		query = query.Where("status = ?", filter.Status)
+	}
+	if filter.CreatedAfter != nil {
+		query = query.Where("created_at >= ?", *filter.CreatedAfter)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	var items []model.PipelineRun
+	if err := query.
+		Preload("Pipeline").
+		Preload("Pipeline.Application").
+		Order("created_at DESC").
+		Offset((filter.Page - 1) * filter.PageSize).
+		Limit(filter.PageSize).
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return &PipelineRunListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
+}
+
+// UpdateRunStatusIfActive 仅当运行记录仍处于 pending/running 时更新状态，返回是否有行被更新。
+// failureDetail 非空时与状态同一次更新写入，保证终态与失败原因原子落库，避免并发覆盖。
+func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id string, status string, buildID *int, finishedAt *time.Time, failureDetail *model.FailureDetail) (bool, error) {
+	updates := map[string]any{
+		"status":     status,
+		"updated_at": time.Now(),
+	}
+	if buildID != nil {
+		updates["jenkins_build_id"] = *buildID
+		updates["started_at"] = time.Now()
+	}
+	if finishedAt != nil {
+		updates["finished_at"] = *finishedAt
+		updates["duration_seconds"] = gorm.Expr(
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
+			*finishedAt,
+		)
+	}
+	if failureDetail != nil {
+		updates["failure_detail"] = *failureDetail
+	}
+	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ? AND status IN ?", id, []string{
+			model.PipelineRunStatusPending,
+			model.PipelineRunStatusRunning,
+		}).
+		Updates(updates)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// ListRunsByStatuses 按状态集合查询构建记录（进程重启后恢复在途构建用）
+func (r *PipelineRepository) ListRunsByStatuses(ctx context.Context, statuses []string) ([]model.PipelineRun, error) {
+	if len(statuses) == 0 {
+		return []model.PipelineRun{}, nil
+	}
+	var items []model.PipelineRun
+	err := r.db.WithContext(ctx).
+		Preload("Pipeline").
+		Where("status IN ?", statuses).
+		Order("created_at ASC").
+		Find(&items).Error
+	return items, err
+}
+
+// SetRunRunningToFailed 将长时间无果的 pending/running 记录置为 failed（轮询超时）
+func (r *PipelineRepository) SaveRunLogSnapshot(ctx context.Context, id string, snapshot string) error {
+	return r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"log_snapshot": snapshot,
+			"updated_at":   time.Now(),
+		}).Error
+}
+
+// MergeRunParams 向运行记录的 parameters JSONB 原子合并键值（如通用 CI 回调携带的 IMAGE_TAG）
+func (r *PipelineRepository) MergeRunParams(ctx context.Context, id string, kv map[string]string) error {
+	if len(kv) == 0 {
+		return nil
+	}
+	buf, err := json.Marshal(kv)
+	if err != nil {
+		return err
+	}
+	return r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"parameters": gorm.Expr("COALESCE(parameters, '{}'::jsonb) || ?::jsonb", string(buf)),
+			"updated_at": time.Now(),
+		}).Error
+}
+
+// FindActiveRunByBuild 按 Jenkins Job 名 + 构建号定位进行中的运行记录（Webhook 回调用）
+func (r *PipelineRepository) FindActiveRunByBuild(ctx context.Context, jobName string, buildID int) (*model.PipelineRun, error) {
+	var run model.PipelineRun
+	err := r.db.WithContext(ctx).
+		Joins("JOIN pipelines ON pipelines.id = pipeline_runs.pipeline_id").
+		Where("pipelines.jenkins_job_name = ? AND pipeline_runs.jenkins_build_id = ? AND pipeline_runs.status IN ?",
+			jobName, buildID, []string{model.PipelineRunStatusPending, model.PipelineRunStatusRunning}).
+		Order("pipeline_runs.created_at DESC").
+		First(&run).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrPipelineRunNotFound
+		}
+		return nil, err
+	}
+	return &run, nil
+}
+
+// FindLatestActiveByPipeline 返回流水线最新的 pending/running 记录
+func (r *PipelineRepository) FindLatestActiveByPipeline(ctx context.Context, pipelineID string) (*model.PipelineRun, error) {
+	var run model.PipelineRun
+	err := r.db.WithContext(ctx).
+		Where("pipeline_id = ? AND status IN ?", pipelineID, []string{
+			model.PipelineRunStatusPending,
+			model.PipelineRunStatusRunning,
+		}).
+		Order("created_at DESC").
+		First(&run).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrPipelineRunNotFound
+		}
+		return nil, err
+	}
+	return &run, nil
+}

@@ -1,0 +1,76 @@
+import { Navigate, createBrowserRouter } from 'react-router-dom'
+import ProtectedRoute from '../components/ProtectedRoute'
+import PermRoute from '../components/PermRoute'
+import { PERM } from '../auth/permissions'
+import MainLayout from '../layouts/MainLayout'
+import LoginPage from '../pages/LoginPage'
+import OAuthCallbackPage from '../pages/OAuthCallbackPage'
+import DashboardPage from '../pages/Dashboard'
+import NotFoundPage from '../pages/NotFoundPage'
+import ApplicationListPage from '../pages/applications/ApplicationListPage'
+import ApplicationDetailPage from '../pages/applications/ApplicationDetail'
+import DeploymentConsolePage from '../pages/DeploymentConsole'
+import DeploymentHistoryPage from '../pages/DeploymentHistory'
+import PendingApprovalsPage from '../pages/PendingApprovals'
+import PipelineConsolePage from '../pages/PipelineConsole'
+import ArtifactsPage from '../pages/Artifacts'
+import EnvironmentsPage from '../pages/Environments'
+import SettingsPage from '../pages/settings/SettingsPage'
+
+export const router = createBrowserRouter([
+  { path: '/login', element: <LoginPage /> },
+  { path: '/oauth2/callback', element: <OAuthCallbackPage /> },
+  {
+    path: '/',
+    element: <ProtectedRoute />,
+    children: [
+      {
+        element: <MainLayout />,
+        children: [
+          { index: true, element: <DashboardPage /> },
+          { path: 'dashboard', element: <DashboardPage /> },
+          { path: 'applications', element: <ApplicationListPage /> },
+          { path: 'applications/:id', element: <ApplicationDetailPage /> },
+          { path: 'deployments', element: <DeploymentConsolePage /> },
+          { path: 'deployments/history', element: <DeploymentHistoryPage /> },
+          {
+            path: 'deployments/pending-approvals',
+            element: <PermRoute perm={PERM.ApprovalsView} />,
+            children: [{ index: true, element: <PendingApprovalsPage /> }],
+          },
+          { path: 'pipelines', element: <PipelineConsolePage /> },
+          { path: 'artifacts', element: <ArtifactsPage /> },
+          {
+            path: 'environments',
+            element: <PermRoute perm={PERM.EnvironmentsManage} />,
+            children: [{ index: true, element: <EnvironmentsPage /> }],
+          },
+          {
+            path: 'settings',
+            element: <PermRoute perm={PERM.SettingsManage} />,
+            children: [{ index: true, element: <SettingsPage /> }],
+          },
+          // 旧设置子路径保留重定向：书签/分享链接统一收敛到聚合页对应分区
+          {
+            path: 'settings/notifications',
+            element: <Navigate to="/settings?tab=notifications" replace />,
+          },
+          { path: 'settings/ldap', element: <Navigate to="/settings?tab=ldap" replace /> },
+          { path: 'settings/roles', element: <Navigate to="/settings?tab=roles" replace /> },
+          { path: 'settings/swr', element: <Navigate to="/settings?tab=swr" replace /> },
+          { path: 'settings/jenkins', element: <Navigate to="/settings?tab=jenkins" replace /> },
+          {
+            path: 'settings/credentials',
+            element: <Navigate to="/settings?tab=credentials" replace />,
+          },
+          {
+            path: 'settings/users',
+            element: <PermRoute perm={PERM.UsersManage} />,
+            children: [{ index: true, element: <Navigate to="/settings?tab=users" replace /> }],
+          },
+        ],
+      },
+    ],
+  },
+  { path: '*', element: <NotFoundPage /> },
+])

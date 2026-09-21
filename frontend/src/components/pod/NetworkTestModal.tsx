@@ -1,0 +1,153 @@
+import { useEffect, useState } from 'react'
+import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Tag, Typography } from 'antd'
+import { ThunderboltOutlined } from '@ant-design/icons'
+import { runNetworkTest } from '../../api/pods'
+import { extractErrorMessage } from '../../api/client'
+import type { NetworkTestResult, PodSummary } from '../../types/pod'
+
+interface NetworkTestModalProps {
+  pod: PodSummary | null
+  onClose: () => void
+}
+
+interface FormValues {
+  host: string
+  port: number
+  container?: string
+}
+
+/**
+ * Pod 网络测试弹窗：在目标 Pod 内执行 nc/curl 探测 目标地址:端口 的 TCP 连通性
+ */
+export default function NetworkTestModal({ pod, onClose }: NetworkTestModalProps) {
+  const [form] = Form.useForm<FormValues>()
+  const [result, setResult] = useState<NetworkTestResult | null>(null)
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (pod) {
+      setResult(null)
+      setError('')
+      form.setFieldsValue({
+        host: '',
+        port: 80,
+        container: pod.containers[0]?.name,
+      })
+    }
+  }, [pod, form])
+
+  const handleRun = async () => {
+    if (!pod) return
+    try {
+      const values = await form.validateFields()
+      setRunning(true)
+      setError('')
+      setResult(null)
+      const res = await runNetworkTest(pod.namespace, pod.name, {
+        host: values.host.trim(),
+        port: values.port,
+        container: values.container || undefined,
+        environment: pod.environment,
+      })
+      setResult(res)
+    } catch (err) {
+      if (err && typeof err === 'object' && 'errorFields' in err) return
+      setError(extractErrorMessage(err))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const containerOptions = pod?.containers.map((c) => ({ value: c.name, label: c.name })) ?? []
+
+  return (
+    <Modal
+      title={
+        <Space size="small" wrap>
+          <Typography.Text strong>网络测试</Typography.Text>
+          <Typography.Text code>{pod?.name}</Typography.Text>
+          {pod && <Typography.Text type="secondary">[{pod.environment}]</Typography.Text>}
+        </Space>
+      }
+      open={!!pod}
+      onCancel={onClose}
+      footer={
+        <Button type="primary" onClick={onClose}>
+          关闭
+        </Button>
+      }
+      width={620}
+      destroyOnClose
+    >
+      <Form form={form} layout="vertical">
+        <Space align="baseline" style={{ display: 'flex' }}>
+          <Form.Item
+            name="host"
+            label="目标地址"
+            rules={[
+              { required: true, message: '目标地址不能为空' },
+              {
+                pattern: /^[A-Za-z0-9._-]+$/,
+                message: '仅支持 IP / 域名',
+              },
+            ]}
+          >
+            <Input placeholder="如 db.internal 或 10.0.0.5" style={{ width: 260 }} />
+          </Form.Item>
+          <Form.Item
+            name="port"
+            label="端口"
+            rules={[{ required: true, message: '端口不能为空' }]}
+          >
+            <InputNumber min={1} max={65535} style={{ width: 110 }} />
+          </Form.Item>
+          {containerOptions.length > 1 && (
+            <Form.Item name="container" label="容器">
+              <Select options={containerOptions} style={{ width: 160 }} />
+            </Form.Item>
+          )}
+        </Space>
+        <Form.Item>
+          <Button
+            type="primary"
+            icon={<ThunderboltOutlined />}
+            loading={running}
+            onClick={() => void handleRun()}
+          >
+            开始测试
+          </Button>
+        </Form.Item>
+      </Form>
+
+      {error && <Alert type="error" showIcon message={error} />}
+      {result && (
+        <Space direction="vertical" size="small" style={{ width: '100%' }}>
+          <Space wrap>
+            {result.success ? <Tag color="success">成功</Tag> : <Tag color="error">失败</Tag>}
+            <Tag color="blue">耗时 {result.latency_ms} ms</Tag>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {result.host}:{result.port} · 环境 {result.environment}
+            </Typography.Text>
+          </Space>
+          <pre
+            style={{
+              background: '#0d1117',
+              color: '#c9d1d9',
+              padding: 12,
+              borderRadius: 8,
+              maxHeight: 220,
+              overflow: 'auto',
+              fontSize: 12,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-all',
+              margin: 0,
+            }}
+          >
+            {result.output || result.error || '（无输出）'}
+          </pre>
+        </Space>
+      )}
+    </Modal>
+  )
+}

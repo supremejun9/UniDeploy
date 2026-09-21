@@ -1,0 +1,89 @@
+import { client } from './client'
+import { apiBaseUrl } from './client'
+import type { ApiEnvelope } from '../types/api'
+import type { NetworkTestResult, PodLogResult, PodSummary } from '../types/pod'
+
+export interface PodListParams {
+  environment?: string
+  status?: string
+}
+
+export async function listApplicationPods(
+  appId: string,
+  params: PodListParams = {},
+): Promise<PodSummary[]> {
+  const res = await client.get<ApiEnvelope<PodSummary[]>, ApiEnvelope<PodSummary[]>>(
+    `/v1/applications/${appId}/pods`,
+    { params },
+  )
+  return res.data
+}
+
+export interface PodLogParams {
+  container?: string
+  environment?: string
+  since?: number
+  tail?: number
+}
+
+export async function getPodLogs(
+  appId: string,
+  namespace: string,
+  pod: string,
+  params: PodLogParams = {},
+): Promise<PodLogResult> {
+  const res = await client.get<ApiEnvelope<PodLogResult>, ApiEnvelope<PodLogResult>>(
+    `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
+    { params },
+  )
+  return res.data
+}
+
+export interface NetworkTestPayload {
+  host: string
+  port: number
+  container?: string
+  environment?: string
+}
+
+export async function runNetworkTest(
+  namespace: string,
+  pod: string,
+  payload: NetworkTestPayload,
+): Promise<NetworkTestResult> {
+  const res = await client.post<ApiEnvelope<NetworkTestResult>, ApiEnvelope<NetworkTestResult>>(
+    `/v1/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/network-test`,
+    payload,
+  )
+  return res.data
+}
+
+/** 获取一次性 WebSocket 连接票据（60 秒有效，消费即作废） */
+export async function fetchWsTicket(): Promise<string> {
+  const res = await client.get<ApiEnvelope<{ ticket: string }>, ApiEnvelope<{ ticket: string }>>(
+    '/v1/ws-ticket',
+  )
+  return res.data.ticket
+}
+
+/**
+ * 构建 exec 终端 WebSocket 地址（应用维度：namespace 锁定为应用名）。
+ * 凭证为一次性短票据：避免把长期 JWT 放进 URL（会泄漏到访问日志/浏览器历史）
+ */
+export function buildExecWebSocketUrl(
+  appId: string,
+  namespace: string,
+  pod: string,
+  params: { container?: string; environment?: string; ticket: string },
+): string {
+  const qs = new URLSearchParams()
+  if (params.container) qs.set('container', params.container)
+  if (params.environment) qs.set('environment', params.environment)
+  qs.set('ticket', params.ticket)
+  const base = apiBaseUrl.startsWith('http')
+    ? apiBaseUrl.replace(/^http/, 'ws')
+    : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}${apiBaseUrl}`
+  return `${base}/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(
+    pod,
+  )}/exec?${qs.toString()}`
+}

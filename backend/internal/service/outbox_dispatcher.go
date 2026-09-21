@@ -1,0 +1,237 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/metrics"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
+	"go.uber.org/zap"
+)
+
+// decodeJSON JSONValue → 结构体（解析失败静默为空值，通知模板自行兜底）
+func decodeJSON(src map[string]any, target any) {
+	buf, err := json.Marshal(src)
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(buf, target)
+}
+
+// OutboxDispatcher 通知发件箱派发器：
+// 周期领取 pending 通知 → 加载部署记录 → 调用 Notifier 发送 → 回写 sent/failed。
+// 下游（钉钉/飞书）抖动时按退避重试，审批人不会因单次网络失败而漏掉待审提醒；
+// 进程重启后通知仍在库中，由新进程继续派发。
+type OutboxDispatcher struct {
+	outbox   *repository.OutboxRepository
+	deploys  *repository.DeploymentRepository
+	notifier notification.Notifier
+	interval time.Duration
+
+	lifecycleMu sync.Mutex
+	cancel      context.CancelFunc
+	done        chan struct{}
+	batchWG     sync.WaitGroup
+}
+
+func NewOutboxDispatcher(
+	outbox *repository.OutboxRepository,
+	deploys *repository.DeploymentRepository,
+	notifier notification.Notifier,
+) *OutboxDispatcher {
+	if notifier == nil {
+		notifier = &notification.NoopNotifier{}
+	}
+	return &OutboxDispatcher{
+		outbox:   outbox,
+		deploys:  deploys,
+		notifier: notifier,
+		interval: 5 * time.Second,
+	}
+}
+
+// Start 阻塞式派发循环（调用方以 go dispatcher.Start(ctx) 启动）；ctx 取消即退出。
+// 每轮派发经 safego 隔离 panic：单条通知异常不能打死派发器（否则全部通知停摆）。
+// 循环退出与在途批次由 GracefulStop 等待
+func (d *OutboxDispatcher) Start(ctx context.Context) {
+	runCtx, cancel := context.WithCancel(ctx)
+	d.lifecycleMu.Lock()
+	d.cancel = cancel
+	d.done = make(chan struct{})
+	done := d.done
+	d.lifecycleMu.Unlock()
+	defer close(done)
+
+	ticker := time.NewTicker(d.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+			d.batchWG.Add(1)
+			batchCtx := runCtx
+			safego.Go("outbox.dispatch", func() {
+				defer d.batchWG.Done()
+				d.ProcessOnce(batchCtx)
+			})
+		}
+	}
+}
+
+// GracefulStop 优雅停止派发器：停止领取新通知，等待派发循环与在途批次退出
+// （受 ctx 超时约束）。批次中已领取的通知会尽量完成投递；
+// 超时后放弃等待——未投递的记录仍留在库中，重启后继续派发。
+// 未启动过或已停止时安全返回（幂等）
+func (d *OutboxDispatcher) GracefulStop(ctx context.Context) {
+	d.lifecycleMu.Lock()
+	cancel := d.cancel
+	done := d.done
+	d.lifecycleMu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		logger.L.Warn("等待通知派发循环退出超时", zap.Error(ctx.Err()))
+	}
+	batchDone := make(chan struct{})
+	go func() {
+		d.batchWG.Wait()
+		close(batchDone)
+	}()
+	select {
+	case <-batchDone:
+	case <-ctx.Done():
+		logger.L.Warn("等待通知批次派发完成超时", zap.Error(ctx.Err()))
+	}
+}
+
+// ProcessOnce 执行一轮派发：刷新积压指标 → 领取 pending → 逐条派发。
+// 导出以便测试与外部调度器驱动
+func (d *OutboxDispatcher) ProcessOnce(ctx context.Context) {
+	// 每轮派发前刷新积压指标（count + 最老滞留时长），供告警判断派发器健康度
+	if count, oldestAge, err := d.outbox.OutboxBacklog(ctx); err != nil {
+		logger.L.Warn("统计通知积压失败", zap.Error(err))
+	} else {
+		metrics.SetOutboxPending(count)
+		metrics.SetOutboxOldestPendingAge(oldestAge)
+	}
+	rows, err := d.outbox.ClaimPending(ctx, 50)
+	if err != nil {
+		logger.WithCtx(ctx).Error("领取待派发通知失败", zap.Error(err))
+		return
+	}
+	for i := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		d.dispatch(ctx, &rows[i])
+	}
+}
+
+func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.NotificationOutbox) {
+	// 单条派发限时，避免单个下游挂起拖住整批；
+	// deployment_id 注入派发 ctx：单条通知的全部日志（加载/发送/回写）可按部署记录检索
+	sendCtx, cancel := context.WithTimeout(logger.WithDeploymentID(ctx, row.DeploymentID), 15*time.Second)
+	defer cancel()
+
+	var sendErr error
+	switch row.Topic {
+	case model.OutboxTopicApprovalRequest:
+		sendErr = d.sendApprovalRequest(sendCtx, row)
+	case model.OutboxTopicApprovalResult:
+		sendErr = d.sendApprovalResult(sendCtx, row)
+	case model.OutboxTopicDeploymentStatus:
+		sendErr = d.sendDeploymentStatus(sendCtx, row)
+	default:
+		logger.L.Warn("未知通知主题，直接标记失败", zap.String("topic", row.Topic), zap.String("id", row.ID))
+		sendErr = context.DeadlineExceeded
+	}
+
+	if sendErr == nil {
+		if err := d.outbox.MarkSent(ctx, row.ID); err != nil {
+			logger.L.Error("标记通知已发送失败", zap.String("id", row.ID), zap.Error(err))
+		}
+		return
+	}
+	if err := d.outbox.MarkFailed(ctx, row.ID, row.Attempts, sendErr.Error()); err != nil {
+		logger.L.Error("标记通知派发失败状态时出错", zap.String("id", row.ID), zap.Error(err))
+	}
+	metrics.IncOutboxDispatchFailures()
+	logger.WithCtx(ctx).Warn("通知派发失败，将按退避重试",
+		zap.String("id", row.ID),
+		zap.String("topic", row.Topic),
+		zap.Int("attempt", row.Attempts+1),
+		zap.Error(sendErr),
+	)
+}
+
+// loadRecord 加载部署记录（Preload 应用/环境，通知模板依赖）
+func (d *OutboxDispatcher) loadRecord(ctx context.Context, row *model.NotificationOutbox) (*model.DeploymentRecord, error) {
+	return d.deploys.FindByID(ctx, row.DeploymentID)
+}
+
+func (d *OutboxDispatcher) sendApprovalRequest(ctx context.Context, row *model.NotificationOutbox) error {
+	var payload struct {
+		Approvers []string `json:"approvers"`
+	}
+	decodeOutboxPayload(row.Payload, &payload)
+	record, err := d.loadRecord(ctx, row)
+	if err != nil {
+		return err
+	}
+	if len(payload.Approvers) == 0 && record.Environment != nil {
+		// 历史数据无审批人字段：从环境配置回读
+		payload.Approvers = record.Environment.DefaultApprovers
+	}
+	return d.notifier.Send(ctx, notification.NotificationPayload{
+		Topic:      model.OutboxTopicApprovalRequest,
+		Approvers:  payload.Approvers,
+		Deployment: record,
+	})
+}
+
+func (d *OutboxDispatcher) sendApprovalResult(ctx context.Context, row *model.NotificationOutbox) error {
+	var payload struct {
+		Status  string `json:"status"`
+		Comment string `json:"comment"`
+	}
+	decodeOutboxPayload(row.Payload, &payload)
+	record, err := d.loadRecord(ctx, row)
+	if err != nil {
+		return err
+	}
+	return d.notifier.Send(ctx, notification.NotificationPayload{
+		Topic:      model.OutboxTopicApprovalResult,
+		Deployment: record,
+		Status:     payload.Status,
+		Comment:    payload.Comment,
+	})
+}
+
+func (d *OutboxDispatcher) sendDeploymentStatus(ctx context.Context, row *model.NotificationOutbox) error {
+	record, err := d.loadRecord(ctx, row)
+	if err != nil {
+		return err
+	}
+	return d.notifier.Send(ctx, notification.NotificationPayload{
+		Topic:      model.OutboxTopicDeploymentStatus,
+		Deployment: record,
+	})
+}
+
+func decodeOutboxPayload(payload model.JSONValue, target any) {
+	if payload == nil {
+		return
+	}
+	decodeJSON(map[string]any(payload), target)
+}

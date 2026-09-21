@@ -1,0 +1,394 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/pprof"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
+	"github.com/unideploy/unideploy/internal/artifact"
+	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/dashboard"
+	"github.com/unideploy/unideploy/internal/eventbus"
+	"github.com/unideploy/unideploy/internal/handler"
+	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/leader"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/router"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/crypto"
+	"github.com/unideploy/unideploy/pkg/database"
+	"github.com/unideploy/unideploy/pkg/jwtx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
+	"go.uber.org/zap"
+)
+
+// @title						UniDeploy API
+// @version					1.0
+// @description				UniDeploy 统一云原生交付平台后端 API
+// @description				统一响应格式: { code, message, data, timestamp }
+// @BasePath					/
+//
+// @securityDefinitions.apikey	BearerAuth
+// @in							header
+// @name						Authorization
+// @description				JWT Bearer 认证，格式: Bearer {token}
+func main() {
+	_ = godotenv.Load()
+	cfg := config.Load()
+	logger.Init(cfg.Server.Mode, cfg.Log.Level)
+	defer logger.Sync()
+
+	if err := crypto.Init(cfg.Security.EncryptKey); err != nil {
+		logger.L.Fatal("初始化加密组件失败", zap.Error(err))
+	}
+	if cfg.Security.EncryptKey == "" {
+		logger.L.Warn("SECRET_ENCRYPT_KEY 未配置，环境密钥将以明文存储（生产环境务必配置）")
+	}
+
+	db, err := database.Connect(cfg)
+	if err != nil {
+		logger.L.Fatal("连接数据库失败", zap.Error(err))
+	}
+	if cfg.Database.AutoMigrate {
+		if err := database.AutoMigrate(db); err != nil {
+			logger.L.Fatal("数据库自动迁移失败", zap.Error(err))
+		}
+	}
+
+	userRepo := repository.NewUserRepository(db)
+	appRepo := repository.NewApplicationRepository(db)
+	envRepo := repository.NewEnvironmentRepository(db)
+	deployRepo := repository.NewDeploymentRepository(db)
+	pipelineRepo := repository.NewPipelineRepository(db)
+	// 平台事件总线（R27）：业务事务内发布，分发循环投递给订阅者（通知/Webhook/SSE）
+	eventRepo := repository.NewPlatformEventRepository(db)
+	approvalRepo := repository.NewApprovalRepository(db)
+	// 审批事件与业务同事务发布（deployment.created / approval.*，R27）
+	approvalRepo.SetEventSink(eventRepo)
+	settingRepo := repository.NewSystemSettingRepository(db)
+	roleRepo := repository.NewRoleRepository(db)
+	artifactRepo := repository.NewArtifactRepository(db)
+	credentialRepo := repository.NewRegistryCredentialRepository(db)
+	outboxRepo := repository.NewOutboxRepository(db)
+	auditRepo := repository.NewAuditRepository(db)
+	memberRepo := repository.NewApplicationMemberRepository(db)
+	jenkinsClient := jenkins.NewClient(cfg.Jenkins.URL, cfg.Jenkins.Username, cfg.Jenkins.APIToken)
+	jwtMgr := jwtx.NewManager(cfg.JWT.Secret, cfg.JWT.Issuer, cfg.JWT.TTL)
+	// 通知器：环境变量作为初始值，启动后可从「系统设置」在线热更新
+	dynamicNotifier := notification.NewDynamicNotifier(notification.NewNotifier(notification.Config{
+		Provider:           cfg.Notify.Provider,
+		DingTalkWebhookURL: cfg.Notify.DingTalkWebhookURL,
+		DingTalkSecret:     cfg.Notify.DingTalkSecret,
+		FeishuWebhookURL:   cfg.Notify.FeishuWebhookURL,
+		FeishuSecret:       cfg.Notify.FeishuSecret,
+	}))
+	registryManager := registry.NewManager(
+		cfg.Registry.HarborUsername,
+		cfg.Registry.HarborPassword,
+		cfg.Registry.DockerHubUsername,
+		cfg.Registry.DockerHubToken,
+	)
+	// SSRF 端点白名单开关：release 默认禁止仓库端点指向内网/回环地址
+	// （内网 Harbor 部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行）
+	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
+	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
+	// 个人 API Token（R21）：认证中间件查表路径 + 个人 CRUD；创建/删除/首次使用入审计
+	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
+	tokenSvc.SetAudit(auditRepo)
+	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
+	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
+	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	envSvc := service.NewEnvironmentService(envRepo)
+	userSvc := service.NewUserService(userRepo)
+	permSvc := service.NewPermissionService(roleRepo, userRepo)
+	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
+	settingSvc := service.NewSettingService(settingRepo, dynamicNotifier, jenkinsClient)
+	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
+	// Jenkins 配置启动回填：系统设置页保存的配置持久于库中，优先级高于环境变量
+	// （env 仅作首次部署的引导默认值）；不回填会导致「Web 已配置、重启后失效」的双源不一致。
+	// 同步写回 cfg：webhook 路由注册等集成开关均以 cfg.Jenkins.URL 为准
+	if dbJenkins, err := settingSvc.GetRuntimeJenkinsSettings(context.Background()); err == nil && dbJenkins.URL != "" {
+		jenkinsClient.Update(dbJenkins.URL, dbJenkins.Username, dbJenkins.APIToken)
+		if cfg.Jenkins.URL == "" {
+			cfg.Jenkins.URL = dbJenkins.URL
+			cfg.Jenkins.Username = dbJenkins.Username
+			cfg.Jenkins.APIToken = dbJenkins.APIToken
+		}
+		logger.L.Info("Jenkins 配置已从系统设置回填",
+			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
+	}
+	swrSvc := service.NewSWRService(settingRepo, registryManager)
+	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
+	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
+	pipelineSvc.SetEvents(eventRepo)
+	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
+	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
+	dashboardSvc := dashboard.NewService(db, envRepo)
+	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
+	// 制品存储：本地文件系统（ARTIFACT_STORAGE_DIR 可覆盖根目录），OSS 后端预留
+	artifactStorage, artifactStorageErr := artifact.NewStorage("local", os.Getenv("ARTIFACT_STORAGE_DIR"))
+	if artifactStorageErr != nil {
+		logger.L.Warn("制品本地存储初始化失败，制品功能将不可用", zap.Error(artifactStorageErr))
+	}
+	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+
+	// R13 制品磁盘用量导出（leader-only，见 leader_tasks.go）的扫描根目录；
+	// 制品存储不可用时为空，导出任务跳过
+	storageRoot := ""
+	if localStore, ok := artifactStorage.(*artifact.LocalStorage); ok {
+		storageRoot = localStore.Root()
+	}
+	authSvc.SetLDAP(ldapSvc)
+
+	// ---- R08 多副本装配 ----
+	// Redis：REDIS_ADDR 非空时 WS 票据与登录限流迁 Redis（多副本共享）；
+	// 为空保持进程内存实现并 Warn（单副本模式）。启动 ping 失败视为未配置——
+	// 配置了 Redis 却连不上仍退内存会让多副本共享语义静默失效，宁可不配
+	var redisClient *redis.Client
+	if cfg.Redis.Addr != "" {
+		// 短超时+少量重试：Redis 故障时票据/限流操作快速失败
+		// （票据 fail-closed、限流降级内存），不拖垮登录与 WS 握手路径
+		candidate := redis.NewClient(&redis.Options{
+			Addr:         cfg.Redis.Addr,
+			DialTimeout:  2 * time.Second,
+			ReadTimeout:  2 * time.Second,
+			WriteTimeout: 2 * time.Second,
+			MaxRetries:   2,
+		})
+		pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		pingErr := candidate.Ping(pingCtx).Err()
+		pingCancel()
+		if pingErr != nil {
+			logger.L.Warn("Redis 连接失败，WS 票据与登录限流使用进程内存实现（各副本独立，多副本语义未启用）",
+				zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
+			_ = candidate.Close()
+		} else {
+			redisClient = candidate
+		}
+	} else {
+		logger.L.Warn("REDIS_ADDR 未配置，WS 票据与登录限流使用进程内存实现（单副本模式）")
+	}
+
+	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo)
+
+	// 通知发件箱派发器（Start 在 leader-only 装配内调用）
+	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
+
+	// 平台事件分发器（R27，Start 在 leader-only 装配内调用）：
+	// 订阅者 = 通知转写（outbox 表保留给通知）+ 出站 Webhook + SSE fanout（R31）。
+	// SSE hub 需在每个副本常驻（HTTP 连接在本副本），不能只挂在 leader 任务里
+	sseHub := eventbus.NewSSEHub()
+	eventDispatcher := eventbus.NewDispatcher(
+		eventRepo,
+		eventbus.NewNotificationBridge(outboxRepo),
+		eventbus.NewWebhookSubscriber(settingRepo),
+		sseHub,
+	)
+
+	// 后台任务集中装配：仅 leader 执行的任务清单见 leader_tasks.go 文件头注释；
+	// 轮询不做分布式、outbox SKIP LOCKED 领取本就多副本安全的取舍见任务包 08 禁区
+	leaderDeps := leaderTaskDeps{
+		cfg:              cfg,
+		deploySvc:        deploySvc,
+		pipelineSvc:      pipelineSvc,
+		approvalSvc:      approvalSvc,
+		outboxDispatcher: outboxDispatcher,
+		eventDispatcher:  eventDispatcher,
+		envSvc:           envSvc,
+		retentionSvc:     retentionSvc,
+		ldapSvc:          ldapSvc,
+		storageRoot:      storageRoot,
+	}
+	var taskMu sync.Mutex
+	var drainLeaderTasks func(context.Context)
+	startTasks := func(parent context.Context) {
+		taskMu.Lock()
+		drainLeaderTasks = startLeaderTasks(parent, leaderDeps)
+		taskMu.Unlock()
+	}
+	// stopTasks 幂等：仅当前任期的 drain 生效（失去 leadership 与进程退出只发生其一）
+	stopTasks := func(drainCtx context.Context) {
+		taskMu.Lock()
+		drain := drainLeaderTasks
+		drainLeaderTasks = nil
+		taskMu.Unlock()
+		if drain != nil {
+			drain(drainCtx)
+		}
+	}
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	if cfg.Leader.Namespace != "" && cfg.Leader.Mode != "off" {
+		// 多副本（R08）：K8s Lease 选主（lease unideploy-backend-leader@POD_NAMESPACE，
+		// 15s/10s/2s，主动退出即释放）；仅 leader 执行后台任务，非 leader 副本
+		// 正常服务 HTTP/WS。非 K8s 形态（compose/本地）POD_NAMESPACE 为空，
+		// 走 else 分支单实例直跑，行为向后兼容
+		k8sClient, err := newKubernetesClient()
+		if err != nil {
+			logger.L.Fatal("构建 K8s 客户端失败（LEADER_ELECTION 需要）", zap.Error(err))
+		}
+		identity, identityErr := os.Hostname()
+		if identityErr != nil || identity == "" {
+			identity = "unideploy-backend-" + cfg.Server.Port
+		}
+		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
+		safego.Go("leader.election", func() {
+			leader.Run(rootCtx, lock, leader.Options{
+				Namespace: cfg.Leader.Namespace,
+				Identity:  identity,
+			},
+				func(leaderCtx context.Context) { startTasks(leaderCtx) },
+				func() {
+					drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					stopTasks(drainCtx)
+					drainCancel()
+				})
+		})
+	} else {
+		startTasks(rootCtx)
+	}
+
+	ctx := context.Background()
+	// 启动时优先加载库中的通知配置（覆盖 env 初始值）
+	if err := settingSvc.LoadNotificationSettingsOnStartup(ctx); err != nil {
+		logger.L.Warn("加载通知配置失败，使用环境变量配置", zap.Error(err))
+	}
+	// 启动时优先加载库中的 Jenkins 配置（覆盖 env 初始值，热更新生效）
+	if err := settingSvc.LoadJenkinsSettingsOnStartup(ctx); err != nil {
+		logger.L.Warn("加载 Jenkins 配置失败，使用环境变量配置", zap.Error(err))
+	}
+	if cfg.Jenkins.URL != "" && cfg.Jenkins.WebhookToken == "" {
+		logger.L.Warn("JENKINS_URL 已配置但 JENKINS_WEBHOOK_TOKEN 为空，Jenkins 构建回调将被全部拒绝（401）；" +
+			"请在 Jenkins Notification Webhook 中配置请求头 X-UniDeploy-Token")
+	}
+	if cfg.Jenkins.WebhookToken != "" && cfg.Jenkins.URL == "" {
+		logger.L.Warn("JENKINS_WEBHOOK_TOKEN 已配置但 JENKINS_URL 为空，Jenkins 集成未启用，回调路由未注册")
+	}
+	if cfg.ArgoCD.WebhookToken == "" {
+		logger.L.Warn("ARGOCD_WEBHOOK_TOKEN 未配置，ArgoCD 状态回调路由未注册，" +
+			"部署状态将退化为纯轮询检测（收敛更慢）；建议配置后启用 Webhook 推送")
+	}
+	if cfg.GitHook.Secret == "" {
+		logger.L.Warn("GIT_WEBHOOK_SECRET 未配置，Git push 自动触发构建路由未注册，" +
+			"需要手动触发流水线；建议配置后启用自动触发")
+	}
+	if err := authSvc.SeedAdmin(ctx); err != nil {
+		logger.L.Fatal("初始化管理员账号失败", zap.Error(err))
+	}
+	// 内置角色（admin/ops/developer）seed
+	if err := database.SeedSystemRoles(db); err != nil {
+		logger.L.Warn("内置角色初始化失败", zap.Error(err))
+	}
+	// 启动时加载库中的华为云 SWR 配置
+	if err := swrSvc.LoadOnStartup(ctx); err != nil {
+		logger.L.Warn("加载 SWR 配置失败", zap.Error(err))
+	}
+
+	authHandler := handler.NewAuthHandler(cfg, authSvc)
+	authHandler.SetPermissionService(permSvc)
+	// WebSocket 一次性票据：签发（/ws-ticket）与消费（AuthWS）共享同一存储；
+	// REDIS_ADDR 非空时迁 Redis（多副本共享，SET NX + GETDEL 一次性语义）
+	wsTickets := middleware.TicketStore(middleware.NewMemoryTicketStore())
+	if redisClient != nil {
+		wsTickets = middleware.NewRedisTicketStore(redisClient, 60*time.Second)
+	}
+	authHandler.SetWSTickets(wsTickets)
+	// 登录限流：REDIS_ADDR 非空时迁 Redis（失败计数跨副本共享）
+	if redisClient != nil {
+		authHandler.SetLoginLimiter(service.NewRedisLoginLimiter(redisClient, 5, 15*time.Minute, 15*time.Minute))
+	}
+	// R06：WS 终端会话元数据（exec_start/exec_end）落审计库
+	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
+	podHandler.SetAuditRepo(auditRepo)
+
+	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
+	sqlDB, sqlDBErr := db.DB()
+	if sqlDBErr != nil {
+		logger.L.Fatal("获取数据库连接池失败", zap.Error(sqlDBErr))
+	}
+
+	engine := router.New(cfg, router.Handlers{
+		Auth:        authHandler,
+		Application: handler.NewApplicationHandler(appSvc, memberSvc),
+		User:        handler.NewUserHandler(userSvc, roleSvc),
+		Environment: handler.NewEnvironmentHandler(envSvc),
+		Deployment:  handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:     handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
+		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token),
+		Dashboard:   dashboard.NewHandler(dashboardSvc),
+		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
+		Role:        handler.NewRoleHandler(roleSvc),
+		LDAP:        handler.NewLDAPHandler(ldapSvc),
+		Artifact:    handler.NewArtifactHandler(artifactSvc),
+		Credential:  handler.NewCredentialHandler(credentialSvc),
+		Pod:         podHandler,
+		Audit:       handler.NewAuditHandler(auditRepo),
+		Token:       handler.NewTokenHandler(tokenSvc),
+		SSE:         handler.NewSSEHandler(sseHub, memberSvc),
+		AuditRepo:   auditRepo,
+		Permission:  permSvc,
+		WSTickets:   wsTickets,
+		TokenUser:   service.NewTokenValidator(userRepo),
+		TokenAuth:   tokenSvc,
+		DBPing:      sqlDB.PingContext,
+	}, jwtMgr)
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Server.Port,
+		Handler:           engine,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		logger.L.Info("UniDeploy 后端启动", zap.String("addr", srv.Addr), zap.String("mode", cfg.Server.Mode))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.L.Fatal("HTTP 服务异常退出", zap.Error(err))
+		}
+	}()
+
+	// pprof 诊断端口（默认关闭；UNIDEPLOY_PPROF_ADDR=127.0.0.1:6060 开启，
+	// 仅绑定本机/内网，勿暴露公网）
+	if pprofAddr := os.Getenv("UNIDEPLOY_PPROF_ADDR"); pprofAddr != "" {
+		go func() {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/debug/pprof/", pprof.Index)
+			mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+			mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+			mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+			mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+			logger.L.Info("pprof 诊断端口已启动", zap.String("addr", pprofAddr))
+			if err := http.ListenAndServe(pprofAddr, mux); err != nil {
+				logger.L.Warn("pprof 服务退出", zap.Error(err))
+			}
+		}()
+	}
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+	logger.L.Info("正在关闭服务...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.L.Error("服务关闭异常", zap.Error(err))
+	}
+	// 通知选主器退出并释放 lease（ReleaseOnCancel），随后排空后台任务（最多 5 秒）：
+	// 轮询/派发/扫描被硬杀会丢失终态收敛与通知投递时机，先取消在途工作再等待退出；
+	// 超时后放弃（未完成部分由重启/接管后的恢复逻辑兜底）
+	rootCancel()
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stopTasks(drainCtx)
+	drainCancel()
+	logger.L.Info("服务已停止")
+}

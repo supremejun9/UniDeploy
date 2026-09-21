@@ -1,0 +1,50 @@
+@startuml 回滚流程
+title 回滚流程时序图
+
+actor 开发者 as Dev
+participant "UniDeploy\n(Frontend)" as UI
+participant "UniDeploy\n(Backend)" as Backend
+participant "ArgoCD" as ArgoCD
+participant "Kubernetes" as K8s
+participant "钉钉/飞书" as IM
+
+Dev -> UI: 进入「部署历史」页面
+UI -> Backend: GET /deployments?application_id=xxx
+Backend --> UI: 部署历史列表
+
+Dev -> UI: 选择目标记录 (status=success) → 点击「回滚」
+UI -> UI: 弹出确认框 (输入回滚原因)
+Dev -> UI: 填写原因 → 确认
+
+UI -> Backend: POST /deployments/:id/rollback
+activate Backend
+
+Backend -> Backend: 校验：该部署状态 = success
+Backend -> Backend: 校验：没有正在进行的回滚
+Backend -> Backend: 查询被回滚记录的 image_tag
+
+Backend -> ArgoCD: GetApplicationHistory
+ArgoCD --> Backend: History 列表 (含 image_tag)
+
+Backend -> Backend: 按 image_tag 匹配 historyID
+Backend -> ArgoCD: RollbackApplication(historyID)
+activate ArgoCD
+ArgoCD -> K8s: 应用回滚后的配置
+ArgoCD --> Backend: 回滚成功
+deactivate ArgoCD
+
+Backend -> Backend: 创建新 DeploymentRecord\n(status=running, rollback_from=原ID, image_tag=原版本)
+Backend -> Backend: 标记原记录 rollback=true
+
+Backend -> Backend: 启动轮询 (5s, 10min 超时)
+Backend -> ArgoCD: 轮询 Sync Status
+ArgoCD --> Backend: Synced + Healthy
+
+Backend -> Backend: 更新新记录 status=success, duration_seconds
+Backend -> IM: 通知回滚结果
+Backend --> UI: 回滚成功
+
+UI -> UI: 高亮新记录 (绿色 30s)
+UI -> UI: 刷新列表
+
+@enduml

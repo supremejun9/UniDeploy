@@ -1,0 +1,395 @@
+import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { AuditOutlined, SyncOutlined } from '@ant-design/icons'
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Descriptions,
+  Divider,
+  Input,
+  Row,
+  Select,
+  Space,
+  Spin,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
+import { listAllApplications } from '../api/applications'
+import { listApplicationImages } from '../api/applications'
+import { listEnvironments } from '../api/environments'
+import { createDeployment, getDeploymentApproval, getDeploymentStatus, syncDeployment } from '../api/deployments'
+import { extractErrorMessage } from '../api/client'
+import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
+import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
+import StatusTag from '../components/StatusTag'
+import type { ResourceNode } from '../types/deployment'
+
+
+
+export default function DeploymentConsolePage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  // 支持从构建记录页「部署」跳转预填：?application=<id>&image=<tag>
+  const [applicationId, setApplicationId] = useState<string | undefined>(
+    searchParams.get('application') ?? undefined,
+  )
+  const [environmentId, setEnvironmentId] = useState<string>()
+  const [imageTag, setImageTag] = useState<string | undefined>(
+    searchParams.get('image') ?? undefined,
+  )
+  const [description, setDescription] = useState('')
+  // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  // deploymentId 写入 URL 查询参数：刷新页面/分享链接后仍能继续跟踪在途部署
+  const deploymentId = searchParams.get('deployment')
+  const setDeploymentId = (id: string | null) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if (id) {
+          next.set('deployment', id)
+        } else {
+          next.delete('deployment')
+        }
+        return next
+      },
+      { replace: true },
+    )
+  }
+
+  // 应用/镜像仅在初始跳转时作为预填参数，选择变化后即从 URL 清除，避免残留回填
+  const consumePresetParams = () => {
+    if (searchParams.has('application') || searchParams.has('image')) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.delete('application')
+          next.delete('image')
+          return next
+        },
+        { replace: true },
+      )
+    }
+  }
+
+  const { data: apps } = useQuery({
+    queryKey: ['applications-for-deploy'],
+    queryFn: listAllApplications,
+  })
+
+  const { data: environments } = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+  })
+
+  const { data: remoteTags, isLoading: tagsLoading, error: tagsError } = useQuery({
+    queryKey: ['application-images', applicationId],
+    queryFn: () => listApplicationImages(applicationId!),
+    enabled: !!applicationId,
+  })
+
+  const imageTagOptions = useMemo(() => {
+    return (remoteTags ?? []).map((t) => ({
+      label: `${t.tag}（${dayjs(t.created_at).format('YYYY-MM-DD HH:mm')}）`,
+      value: t.tag,
+    }))
+  }, [remoteTags])
+
+  const deployMutation = useMutation({
+    mutationFn: createDeployment,
+    onSuccess: (record) => {
+      message.success('部署已发起，正在跟踪状态')
+      setConfirmOpen(false)
+      setDeploymentId(record.id)
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const submitDeployment = () => {
+    if (!(applicationId && environmentId && imageTag)) return
+    deployMutation.mutate({
+      application_id: applicationId,
+      environment_id: environmentId,
+      image_tag: imageTag,
+      description: description || undefined,
+    })
+  }
+
+  const { data: status, isFetching: statusLoading } = useQuery({
+    queryKey: ['deployment-status', deploymentId],
+    queryFn: () => getDeploymentStatus(deploymentId!),
+    enabled: !!deploymentId,
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
+  })
+
+  const awaitingApproval = status?.record.status === 'pending_approval'
+  const { data: approval } = useQuery({
+    queryKey: ['deployment-approval', deploymentId],
+    queryFn: () => getDeploymentApproval(deploymentId!),
+    enabled: !!deploymentId && awaitingApproval,
+    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
+  })
+
+  const syncMutation = useMutation({
+    mutationFn: syncDeployment,
+    onSuccess: () => message.success('已触发 ArgoCD 同步'),
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
+  const selectedEnv = useMemo(
+    () => (environments ?? []).find((e) => e.id === environmentId),
+    [environments, environmentId],
+  )
+  const envOptions = (environments ?? []).map((e) => ({ label: e.name, value: e.id }))
+  const canDeploy = !!applicationId && !!environmentId && !!imageTag
+
+  const appName = (apps ?? []).find((a) => a.id === applicationId)?.name ?? ''
+  const envName = selectedEnv?.name ?? ''
+
+  // prod 环境先弹二次确认，非 prod 保持原体验直接发起
+  const handleDeployClick = () => {
+    if (!(applicationId && environmentId && imageTag)) return
+    if (selectedEnv?.is_production) {
+      setConfirmOpen(true)
+      return
+    }
+    submitDeployment()
+  }
+
+  const resourceColumns: ColumnsType<ResourceNode> = [
+    { title: '类型', dataIndex: 'kind', width: 140 },
+    { title: '名称', dataIndex: 'name' },
+    { title: '命名空间', dataIndex: 'namespace', width: 140, responsive: ['md'] },
+    {
+      title: '健康',
+      dataIndex: 'health',
+      width: 120,
+      render: (h: string) => (
+        <Tag color={h === 'Healthy' ? 'success' : h === 'Degraded' ? 'error' : 'processing'}>{h}</Tag>
+      ),
+    },
+  ]
+
+  const record = status?.record
+  const terminal =
+    record?.status === 'success' ||
+    record?.status === 'failed' ||
+    record?.status === 'rollback' ||
+    record?.status === 'rejected'
+
+  return (
+    <div>
+      <Card title="部署控制台">
+        <Row gutter={[16, 16]}>
+          <Col xs={24} md={6}>
+            <div style={{ marginBottom: 8 }}>选择应用</div>
+            <Select
+              style={{ width: '100%' }}
+              showSearch
+              optionFilterProp="label"
+              placeholder="搜索并选择应用"
+              value={applicationId}
+              onChange={(v) => {
+                setApplicationId(v)
+                setImageTag(undefined)
+                consumePresetParams()
+              }}
+              options={appOptions}
+            />
+          </Col>
+          <Col xs={24} md={6}>
+            <div style={{ marginBottom: 8 }}>镜像版本</div>
+            <Select
+              style={{ width: '100%' }}
+              placeholder={tagsLoading ? '正在拉取镜像列表…' : '选择镜像 Tag'}
+              value={imageTag}
+              onChange={(v) => {
+                setImageTag(v)
+                consumePresetParams()
+              }}
+              options={imageTagOptions}
+              loading={tagsLoading}
+              notFoundContent={tagsError ? '拉取镜像列表失败' : '暂无可用版本'}
+            />
+          </Col>
+          <Col xs={24} md={6}>
+            <div style={{ marginBottom: 8 }}>目标环境</div>
+            <Select
+              style={{ width: '100%' }}
+              placeholder="选择环境"
+              value={environmentId}
+              onChange={setEnvironmentId}
+              options={envOptions}
+              notFoundContent="暂无活跃环境"
+            />
+          </Col>
+          <Col xs={24}>
+            {selectedEnv?.require_approval && (
+              <Alert
+                type="warning"
+                showIcon
+                icon={<AuditOutlined />}
+                message="该环境需要审批"
+                description={`提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`}
+              />
+            )}
+          </Col>
+          <Col xs={24} md={6}>
+            <div style={{ marginBottom: 8 }}>部署描述（可选）</div>
+            <Input
+              placeholder="如：修复登录超时问题"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </Col>
+        </Row>
+        <Divider style={{ margin: '16px 0' }} />
+        <Space>
+          <Button
+            type="primary"
+            disabled={!canDeploy}
+            loading={deployMutation.isPending}
+            onClick={handleDeployClick}
+          >
+            部署
+          </Button>
+          <span style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12 }}>
+            镜像列表按推送时间倒序，来自应用配置的 Harbor / Docker Hub 仓库
+          </span>
+        </Space>
+      </Card>
+
+      {deploymentId && (
+        <Card
+          title="部署状态"
+          style={{ marginTop: 16 }}
+          extra={
+            <Space>
+              {statusLoading && <Spin size="small" />}
+              {record && !terminal && (
+                <Button
+                  size="small"
+                  icon={<SyncOutlined />}
+                  loading={syncMutation.isPending}
+                  onClick={() => syncMutation.mutate(deploymentId)}
+                >
+                  触发同步
+                </Button>
+              )}
+            </Space>
+          }
+        >
+          {status?.error && <Alert type="warning" showIcon message={status.error} style={{ marginBottom: 16 }} />}
+          {awaitingApproval && (
+            <Alert
+              type="info"
+              showIcon
+              icon={<AuditOutlined />}
+              style={{ marginBottom: 16 }}
+              message={
+                <Space wrap>
+                  <span>等待审批中，已通知审批人：</span>
+                  {(approval?.approvers ?? []).map((name) => (
+                    <Tag key={name} color="purple">
+                      {name}
+                    </Tag>
+                  ))}
+                  {approval?.expires_at && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      审批截止：{dayjs(approval.expires_at).format('YYYY-MM-DD HH:mm')}（超时自动拒绝）
+                    </Typography.Text>
+                  )}
+                </Space>
+              }
+              description="审批人批准后将自动执行部署；也可前往「待审批」页面查看详情。"
+            />
+          )}
+          {record && (
+            <>
+              <Descriptions bordered size="small" column={{ xs: 1, sm: 2, md: 3 }}>
+                <Descriptions.Item label="状态">
+                  <StatusTag status={record.status} />
+                </Descriptions.Item>
+                <Descriptions.Item label="应用">
+                  {record.application?.name ?? record.application_id}
+                </Descriptions.Item>
+                <Descriptions.Item label="环境">
+                  {record.environment?.name ?? record.environment_id}
+                </Descriptions.Item>
+                <Descriptions.Item label="镜像版本">{record.image_tag}</Descriptions.Item>
+                <Descriptions.Item label="ArgoCD 应用">{record.argocd_application_name}</Descriptions.Item>
+                <Descriptions.Item label="操作人">{record.operator}</Descriptions.Item>
+                <Descriptions.Item label="开始时间">
+                  {record.started_at ? dayjs(record.started_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
+                </Descriptions.Item>
+                <Descriptions.Item label="结束时间">
+                  {record.finished_at ? dayjs(record.finished_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
+                </Descriptions.Item>
+                <Descriptions.Item label="描述">{record.description || '-'}</Descriptions.Item>
+              </Descriptions>
+              {status?.argocd && (
+                <Space style={{ margin: '16px 0 8px' }}>
+                  <span>ArgoCD 实时状态：</span>
+                  <Tag
+                    color={
+                      status.argocd.health === 'Healthy'
+                        ? 'success'
+                        : status.argocd.health === 'Degraded'
+                          ? 'error'
+                          : 'processing'
+                    }
+                  >
+                    Health: {status.argocd.health}
+                  </Tag>
+                  <Tag
+                    color={
+                      status.argocd.sync === 'Synced'
+                        ? 'success'
+                        : status.argocd.sync === 'Unknown'
+                          ? 'default'
+                          : 'warning'
+                    }
+                  >
+                    Sync: {status.argocd.sync}
+                  </Tag>
+                </Space>
+              )}
+              {record.status === 'failed' ? (
+                // 失败下钻：Pod 状态 / Warning 事件 / 日志原位展示，免去跳转历史页
+                <FailedDeploymentPanel deploymentId={record.id} />
+              ) : (
+                <Table<ResourceNode>
+                  rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
+                  size="small"
+                  columns={resourceColumns}
+                  dataSource={status?.resources ?? []}
+                  pagination={false}
+                  locale={{ emptyText: '资源树暂无数据' }}
+                />
+              )}
+            </>
+          )}
+        </Card>
+      )}
+
+      <ProdDeployConfirmModal
+        open={confirmOpen}
+        applicationName={appName}
+        environmentName={envName}
+        imageTag={imageTag ?? ''}
+        approvers={selectedEnv?.default_approvers ?? []}
+        requiresApproval={!!selectedEnv?.require_approval}
+        loading={deployMutation.isPending}
+        onConfirm={submitDeployment}
+        onCancel={() => setConfirmOpen(false)}
+      />
+    </div>
+  )
+}

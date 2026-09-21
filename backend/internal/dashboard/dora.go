@@ -1,0 +1,151 @@
+// dora.go DORA 四指标聚合（R28）：部署频率、变更前置时长（lead time）、
+// 平均恢复时长（MTTR）、变更失败率。全部 SQL 聚合（COUNT/PERCENTILE_CONT/GROUP BY），
+// 禁止应用层循环查询。复用 dashboard 包的 gorm 原生聚合模式。
+package dashboard
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// doraLeadTimeWindowDays lead time 近似窗口：部署与其同应用在该窗口内最近一次
+// 成功构建视为同一次变更（应用与镜像制品的精确关联未建立，见 Methodology）
+const doraLeadTimeWindowDays = 3
+
+const doraMethodology = "部署频率 = success 部署数 / 统计天数；" +
+	"变更前置时长（lead time）为近似口径：取同应用在部署 started_at 前 " +
+	fmtBeforeWindow + " 小时窗口内最近一次 success 构建的 finished_at 与部署 started_at 之差的中位数" +
+	"（应用与镜像制品关联未建立，暂以「应用 + 时间窗口」近似，制品关联建立后会改为精确口径）；" +
+	"MTTR = 同应用 failed 部署到其下一次 success 部署的时长中位数（按应用分组）；" +
+	"变更失败率 = failed / (success + failed)。"
+
+const fmtBeforeWindow = "72"
+
+type DORAResult struct {
+	Days                int            `json:"days"`
+	DeploymentFrequency float64        `json:"deployment_frequency"` // success 次数 / 天
+	LeadTimeSeconds     *float64       `json:"lead_time_seconds"`    // 中位数；无样本为 null
+	MTTRSeconds         *float64       `json:"mttr_seconds"`         // 中位数；无样本为 null
+	ChangeFailureRate   float64        `json:"change_failure_rate"`  // 0~1
+	Methodology         string         `json:"methodology"`          // 口径说明（含 lead time 近似声明）
+	Daily               []DORADayPoint `json:"daily"`                // 逐日趋势（前端迷你图）
+}
+
+type DORADayPoint struct {
+	Date        string `json:"date"`
+	Deployments int64  `json:"deployments"` // 当日 success 部署数
+	Failures    int64  `json:"failures"`    // 当日 failed 部署数
+}
+
+// DORA 统计指定天数窗口内的四个指标；days 会被收敛到 [1, 90]
+func (s *Service) DORA(ctx context.Context, days int) (*DORAResult, error) {
+	if days <= 0 {
+		days = 30
+	}
+	if days > 90 {
+		days = 90
+	}
+	now := time.Now()
+	start := now.AddDate(0, 0, -days)
+	result := &DORAResult{Days: days, Methodology: doraMethodology, Daily: []DORADayPoint{}}
+
+	// 1) 部署频率 + 变更失败率：单次条件聚合
+	var totals struct {
+		Success int64 `json:"success"`
+		Failed  int64 `json:"failed"`
+	}
+	if err := s.db.WithContext(ctx).
+		Table("deployment_records").
+		Select(`COUNT(*) FILTER (WHERE status = 'success') AS success,
+			COUNT(*) FILTER (WHERE status = 'failed') AS failed`).
+		Where("created_at >= ? AND created_at < ?", start, now).
+		Scan(&totals).Error; err != nil {
+		return nil, err
+	}
+	result.DeploymentFrequency = round2(float64(totals.Success) / float64(days))
+	if totals.Success+totals.Failed > 0 {
+		result.ChangeFailureRate = round2(float64(totals.Failed) / float64(totals.Success+totals.Failed))
+	}
+
+	// 2) 逐日趋势（迷你图数据源）：按 UTC 天分组补 0
+	var dailyRows []struct {
+		Day         string `json:"day"`
+		Deployments int64  `json:"deployments"`
+		Failures    int64  `json:"failures"`
+	}
+	if err := s.db.WithContext(ctx).
+		Table("deployment_records").
+		Select(`TO_CHAR(created_at, 'YYYY-MM-DD') AS day,
+			COUNT(*) FILTER (WHERE status = 'success') AS deployments,
+			COUNT(*) FILTER (WHERE status = 'failed') AS failures`).
+		Where("created_at >= ? AND created_at < ?", start, now).
+		Group("day").
+		Scan(&dailyRows).Error; err != nil {
+		return nil, err
+	}
+	byDay := make(map[string]DORADayPoint, len(dailyRows))
+	for _, row := range dailyRows {
+		byDay[row.Day] = DORADayPoint{Date: row.Day, Deployments: row.Deployments, Failures: row.Failures}
+	}
+	for i := 0; i < days; i++ {
+		day := start.AddDate(0, 0, i+1).Format("2006-01-02")
+		if p, ok := byDay[day]; ok {
+			result.Daily = append(result.Daily, p)
+			continue
+		}
+		result.Daily = append(result.Daily, DORADayPoint{Date: day})
+	}
+
+	// 3) lead time 中位数（近似口径，见 Methodology）：
+	// DISTINCT ON (d.id) 取每个部署窗口内最近一次成功构建，PERCENTILE_CONT 单语句取中位
+	var lead struct {
+		Median *float64 `json:"median"`
+	}
+	if err := s.db.WithContext(ctx).Raw(`
+SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY lead_seconds) AS median FROM (
+	SELECT DISTINCT ON (d.id)
+		EXTRACT(EPOCH FROM (d.started_at - r.finished_at))::double precision AS lead_seconds
+	FROM deployment_records d
+	JOIN pipelines p ON p.application_id = d.application_id AND p.deleted_at IS NULL
+	JOIN pipeline_runs r ON r.pipeline_id = p.id
+		AND r.status = 'success' AND r.finished_at IS NOT NULL
+	WHERE d.status = 'success' AND d.started_at IS NOT NULL
+		AND d.created_at >= ?
+		AND r.finished_at <= d.started_at
+		AND r.finished_at > d.started_at - ?::interval
+	ORDER BY d.id, r.finished_at DESC
+) t`, start, fmt.Sprintf("%d days", doraLeadTimeWindowDays)).Scan(&lead).Error; err != nil {
+		return nil, err
+	}
+	result.LeadTimeSeconds = lead.Median
+
+	// 4) MTTR 中位数：failed → 同应用下一次 success（LATERAL 单语句索引定位，非应用层循环）
+	var mttr struct {
+		Median *float64 `json:"median"`
+	}
+	if err := s.db.WithContext(ctx).Raw(`
+SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mttr_seconds) AS median FROM (
+	SELECT EXTRACT(EPOCH FROM (n.started_at - f.finished_at))::double precision AS mttr_seconds
+	FROM deployment_records f
+	JOIN LATERAL (
+		SELECT s2.started_at FROM deployment_records s2
+		WHERE s2.application_id = f.application_id
+			AND s2.status = 'success' AND s2.started_at IS NOT NULL
+			AND s2.started_at > f.finished_at
+		ORDER BY s2.started_at
+		LIMIT 1
+	) n ON true
+	WHERE f.status = 'failed' AND f.finished_at IS NOT NULL
+		AND f.created_at >= ?
+) t`, start).Scan(&mttr).Error; err != nil {
+		return nil, err
+	}
+	result.MTTRSeconds = mttr.Median
+
+	return result, nil
+}
+
+func round2(v float64) float64 {
+	return float64(int(v*100+0.5)) / 100
+}

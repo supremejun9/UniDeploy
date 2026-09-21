@@ -1,0 +1,460 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/crypto"
+	"github.com/unideploy/unideploy/pkg/errx"
+)
+
+// SettingService 系统设置：通知配置、Jenkins 配置等（存库，支持在线热更新）
+type SettingService struct {
+	settings *repository.SystemSettingRepository
+	notifier *notification.DynamicNotifier
+	jenkins  *jenkins.Client
+}
+
+func NewSettingService(settings *repository.SystemSettingRepository, notifier *notification.DynamicNotifier, jenkinsClient *jenkins.Client) *SettingService {
+	return &SettingService{settings: settings, notifier: notifier, jenkins: jenkinsClient}
+}
+
+// loadNotificationSettings 内部读取：密钥/URL 解密为明文（发送通知与热更新使用）
+func (s *SettingService) loadNotificationSettings(ctx context.Context) (*model.NotificationSettings, error) {
+	result := &model.NotificationSettings{Enabled: false}
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyNotifications)
+	if err != nil {
+		return nil, err
+	}
+	if setting == nil {
+		return result, nil
+	}
+	if err := setting.Decode(result); err != nil {
+		return nil, errx.InternalDetail("解析通知配置失败: ", err)
+	}
+	// 兼容历史明文数据：仅当值是密文形态才解密
+	if v, err := crypto.DecryptIfEncrypted(result.DingTalkSecret); err == nil {
+		result.DingTalkSecret = v
+	}
+	if v, err := crypto.DecryptIfEncrypted(result.FeishuSecret); err == nil {
+		result.FeishuSecret = v
+	}
+	if v, err := crypto.DecryptIfEncrypted(result.DingTalkWebhookURL); err == nil {
+		result.DingTalkWebhookURL = v
+	}
+	if v, err := crypto.DecryptIfEncrypted(result.FeishuWebhookURL); err == nil {
+		result.FeishuWebhookURL = v
+	}
+	if v, err := crypto.DecryptIfEncrypted(result.WecomWebhookURL); err == nil {
+		result.WecomWebhookURL = v
+	}
+	return result, nil
+}
+
+// GetNotificationSettings 返回通知配置（加签密钥不回传，Webhook URL 中的
+// token/key/secret 参数值掩码，仅返回 *_set 标记与掩码形态 URL）
+func (s *SettingService) GetNotificationSettings(ctx context.Context) (*model.NotificationSettings, error) {
+	result, err := s.loadNotificationSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result.DingTalkSecretSet = result.DingTalkSecret != ""
+	result.DingTalkSecret = ""
+	result.FeishuSecretSet = result.FeishuSecret != ""
+	result.FeishuSecret = ""
+	result.DingTalkWebhookURL = MaskWebhookURL(result.DingTalkWebhookURL)
+	result.FeishuWebhookURL = MaskWebhookURL(result.FeishuWebhookURL)
+	result.WecomWebhookURL = MaskWebhookURL(result.WecomWebhookURL)
+	return result, nil
+}
+
+const webhookSecretMask = "******"
+
+// MaskWebhookURL 掩码 Webhook URL 中的敏感参数值（access_token/key/secret/sign 等），
+// 保留 URL 结构供前端展示与配置回填；非敏感 URL 原样返回
+func MaskWebhookURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return webhookSecretMask
+	}
+	q := u.Query()
+	changed := false
+	for key, vals := range q {
+		if !sensitiveQueryParam(key) {
+			continue
+		}
+		for i := range vals {
+			vals[i] = webhookSecretMask
+		}
+		changed = true
+	}
+	if !changed {
+		return trimmed
+	}
+	u.RawQuery = q.Encode()
+	// Encode 会把 * 转义为 %2A，还原为字面掩码：前端可直接识别并原样提交回传
+	return strings.ReplaceAll(u.String(), strings.Repeat("%2A", len(webhookSecretMask)), webhookSecretMask)
+}
+
+// sensitiveQueryParam 判断 query 参数名是否承载凭证（钉钉 access_token、
+// 企业微信 key、飞书/自定义机器人的 secret/sign 等）
+func sensitiveQueryParam(key string) bool {
+	k := strings.ToLower(key)
+	return strings.Contains(k, "token") || strings.Contains(k, "key") ||
+		strings.Contains(k, "secret") || strings.Contains(k, "sign")
+}
+
+// isMaskedWebhookURL 判断提交的 URL 是否为掩码回显形态（保存时还原为已保存值）
+func isMaskedWebhookURL(raw string) bool {
+	return strings.Contains(raw, webhookSecretMask)
+}
+
+// UpdateNotificationSettings 保存通知配置并立即生效（热更新通知渠道）。
+// 密钥字段留空表示沿用已保存值；Webhook URL 提交掩码形态或留空时保持原配置不变；
+// 落库前对密钥与 Webhook URL 做 AES-GCM 加密。
+// 通知机器人回调必须 https（URL 携带 access_token/secret，明文 http 拒绝保存）
+func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in model.NotificationSettings) (*model.NotificationSettings, error) {
+	in.DingTalkWebhookURL = strings.TrimSpace(in.DingTalkWebhookURL)
+	in.FeishuWebhookURL = strings.TrimSpace(in.FeishuWebhookURL)
+	in.WecomWebhookURL = strings.TrimSpace(in.WecomWebhookURL)
+
+	// 先加载已保存配置：掩码回显值需还原为原配置后再做校验与沿用判断
+	existing, err := s.loadNotificationSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isMaskedWebhookURL(in.DingTalkWebhookURL) {
+		in.DingTalkWebhookURL = existing.DingTalkWebhookURL
+	}
+	if isMaskedWebhookURL(in.FeishuWebhookURL) {
+		in.FeishuWebhookURL = existing.FeishuWebhookURL
+	}
+	if isMaskedWebhookURL(in.WecomWebhookURL) {
+		in.WecomWebhookURL = existing.WecomWebhookURL
+	}
+	if err := validateNotifyWebhookURL("钉钉 Webhook", in.DingTalkWebhookURL); err != nil {
+		return nil, err
+	}
+	if err := validateNotifyWebhookURL("飞书 Webhook", in.FeishuWebhookURL); err != nil {
+		return nil, err
+	}
+	if err := validateNotifyWebhookURL("企业微信 Webhook", in.WecomWebhookURL); err != nil {
+		return nil, err
+	}
+	if in.Enabled && in.DingTalkWebhookURL == "" && in.FeishuWebhookURL == "" && in.WecomWebhookURL == "" {
+		return nil, errx.Validation("启用通知时至少配置一个渠道的 Webhook URL")
+	}
+
+	// 密钥留空沿用旧值（Webhook URL 未变时才沿用，避免换机器人后仍用旧密钥）
+	if in.DingTalkSecret == "" && existing.DingTalkWebhookURL == in.DingTalkWebhookURL {
+		in.DingTalkSecret = existing.DingTalkSecret
+	}
+	if in.FeishuSecret == "" && existing.FeishuWebhookURL == in.FeishuWebhookURL {
+		in.FeishuSecret = existing.FeishuSecret
+	}
+	if in.DingTalkWebhookURL == "" {
+		in.DingTalkWebhookURL = existing.DingTalkWebhookURL
+	}
+	if in.FeishuWebhookURL == "" {
+		in.FeishuWebhookURL = existing.FeishuWebhookURL
+	}
+	if in.WecomWebhookURL == "" {
+		in.WecomWebhookURL = existing.WecomWebhookURL
+	}
+
+	// 敏感字段加密落库
+	if in.DingTalkSecret, err = crypto.EncryptIfPlain(in.DingTalkSecret); err != nil {
+		return nil, errx.InternalDetail("加密钉钉密钥失败: ", err)
+	}
+	if in.FeishuSecret, err = crypto.EncryptIfPlain(in.FeishuSecret); err != nil {
+		return nil, errx.InternalDetail("加密飞书密钥失败: ", err)
+	}
+	if in.DingTalkWebhookURL, err = crypto.EncryptIfPlain(in.DingTalkWebhookURL); err != nil {
+		return nil, errx.InternalDetail("加密钉钉 Webhook 失败: ", err)
+	}
+	if in.FeishuWebhookURL, err = crypto.EncryptIfPlain(in.FeishuWebhookURL); err != nil {
+		return nil, errx.InternalDetail("加密飞书 Webhook 失败: ", err)
+	}
+	if in.WecomWebhookURL, err = crypto.EncryptIfPlain(in.WecomWebhookURL); err != nil {
+		return nil, errx.InternalDetail("加密企业微信 Webhook 失败: ", err)
+	}
+
+	value, err := model.FromStruct(in)
+	if err != nil {
+		return nil, err
+	}
+	setting := &model.SystemSetting{
+		Key:   model.SettingKeyNotifications,
+		Value: value,
+	}
+	if err := s.settings.Upsert(ctx, setting); err != nil {
+		return nil, err
+	}
+
+	// 热更新通知渠道
+	s.notifier.Reload(notification.Build(notification.ChannelConfig{
+		Enabled:            in.Enabled,
+		DingTalkWebhookURL: in.DingTalkWebhookURL,
+		DingTalkSecret:     in.DingTalkSecret,
+		FeishuWebhookURL:   in.FeishuWebhookURL,
+		FeishuSecret:       in.FeishuSecret,
+		WecomWebhookURL:    in.WecomWebhookURL,
+	}))
+
+	return s.GetNotificationSettings(ctx)
+}
+
+// LoadNotificationSettingsOnStartup 服务启动时从数据库加载通知配置（库中无配置时保持 env 初始值）
+func (s *SettingService) LoadNotificationSettingsOnStartup(ctx context.Context) error {
+	saved, err := s.loadNotificationSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if saved == nil || (!saved.Enabled && saved.DingTalkWebhookURL == "" && saved.FeishuWebhookURL == "") {
+		return nil // 库中无配置，保持 env 初始值
+	}
+	s.notifier.Reload(notification.Build(notification.ChannelConfig{
+		Enabled:            saved.Enabled,
+		DingTalkWebhookURL: saved.DingTalkWebhookURL,
+		DingTalkSecret:     saved.DingTalkSecret,
+		FeishuWebhookURL:   saved.FeishuWebhookURL,
+		FeishuSecret:       saved.FeishuSecret,
+		WecomWebhookURL:    saved.WecomWebhookURL,
+	}))
+	return nil
+}
+
+// validateNotifyWebhookURL 通知机器人回调 URL 校验：必须 https（明文 http
+// 会把 URL 中的 access_token/secret 暴露在传输路径），空值合法（未启用该渠道）
+func validateNotifyWebhookURL(label string, value string) error {
+	if value == "" {
+		return nil
+	}
+	if !strings.HasPrefix(value, "https://") {
+		return errx.Validation(fmt.Sprintf("%s 必须以 https:// 开头（拒绝明文 http 机器人回调）", label))
+	}
+	return nil
+}
+
+// validateWebhookURL 通用 URL 校验（Jenkins 等内网服务允许 http）
+func validateWebhookURL(label string, value string) error {
+	if value == "" {
+		return nil
+	}
+	if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
+		return errx.Validation(fmt.Sprintf("%s 必须以 http:// 或 https:// 开头", label))
+	}
+	return nil
+}
+
+// ---- Jenkins 全局配置 ----
+
+// loadJenkinsSettings 读取库中配置并解密 Token（内部使用，字段完整）
+func (s *SettingService) loadJenkinsSettings(ctx context.Context) (*model.JenkinsSettings, error) {
+	cfg := &model.JenkinsSettings{}
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyJenkins)
+	if err != nil {
+		return nil, err
+	}
+	if setting == nil {
+		return cfg, nil
+	}
+	if err := setting.Decode(cfg); err != nil {
+		return nil, errx.InternalDetail("解析 Jenkins 配置失败: ", err)
+	}
+	token, err := crypto.DecryptIfEncrypted(cfg.APIToken)
+	if err != nil {
+		return nil, errx.InternalDetail("解密 Jenkins Token 失败: ", err)
+	}
+	cfg.APIToken = token
+	return cfg, nil
+}
+
+// maskJenkinsSettings 对外回显：Token 不回传，仅返回 token_set 标记
+func maskJenkinsSettings(cfg *model.JenkinsSettings) *model.JenkinsSettings {
+	cfg.TokenSet = cfg.APIToken != ""
+	cfg.APIToken = ""
+	return cfg
+}
+
+// GetJenkinsSettings 返回 Jenkins 配置（Token 脱敏）
+func (s *SettingService) GetJenkinsSettings(ctx context.Context) (*model.JenkinsSettings, error) {
+	cfg, err := s.loadJenkinsSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return maskJenkinsSettings(cfg), nil
+}
+
+// GetRuntimeJenkinsSettings 返回库中完整的（未脱敏）Jenkins 配置，
+// 供服务启动时回填运行时客户端：库中配置优先于环境变量引导值
+func (s *SettingService) GetRuntimeJenkinsSettings(ctx context.Context) (*model.JenkinsSettings, error) {
+	return s.loadJenkinsSettings(ctx)
+}
+
+type UpdateJenkinsSettingsInput struct {
+	URL      string
+	Username string
+	APIToken string
+}
+
+// UpdateJenkinsSettings 保存 Jenkins 配置并热更新（Token 留空表示沿用已保存值）
+func (s *SettingService) UpdateJenkinsSettings(ctx context.Context, in UpdateJenkinsSettingsInput) (*model.JenkinsSettings, error) {
+	in.URL = strings.TrimSpace(in.URL)
+	in.Username = strings.TrimSpace(in.Username)
+	if err := validateWebhookURL("Jenkins URL", in.URL); err != nil {
+		return nil, err
+	}
+	existing, err := s.loadJenkinsSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.APIToken == "" && existing.URL == in.URL && existing.Username == in.Username {
+		// Token 留空且地址未变：沿用已保存 Token
+		in.APIToken = existing.APIToken
+	}
+	token, err := crypto.EncryptIfPlain(in.APIToken)
+	if err != nil {
+		return nil, errx.InternalDetail("加密 Jenkins Token 失败: ", err)
+	}
+	value, err := model.FromStruct(&model.JenkinsSettings{URL: in.URL, Username: in.Username, APIToken: token})
+	if err != nil {
+		return nil, err
+	}
+	setting := &model.SystemSetting{Key: model.SettingKeyJenkins, Value: value}
+	if err := s.settings.Upsert(ctx, setting); err != nil {
+		return nil, err
+	}
+	// 热更新 Jenkins 客户端（流水线服务共享同一实例，无需重启）
+	s.jenkins.Update(in.URL, in.Username, in.APIToken)
+	return s.GetJenkinsSettings(ctx)
+}
+
+// TestJenkinsSettings 测试 Jenkins 连接：参数为空时回退到已保存配置
+func (s *SettingService) TestJenkinsSettings(ctx context.Context, in UpdateJenkinsSettingsInput) error {
+	in.URL = strings.TrimSpace(in.URL)
+	in.Username = strings.TrimSpace(in.Username)
+	if in.URL == "" || in.APIToken == "" {
+		existing, err := s.loadJenkinsSettings(ctx)
+		if err != nil {
+			return err
+		}
+		if in.URL == "" {
+			in.URL = existing.URL
+		}
+		if in.Username == "" {
+			in.Username = existing.Username
+		}
+		if in.APIToken == "" {
+			in.APIToken = existing.APIToken
+		}
+	}
+	if in.URL == "" {
+		return errx.Validation("Jenkins URL 不能为空")
+	}
+	client := jenkins.NewClient(in.URL, in.Username, in.APIToken)
+	if err := client.Ping(ctx); err != nil {
+		return errx.Validation(err.Error())
+	}
+	return nil
+}
+
+// LoadJenkinsSettingsOnStartup 启动时优先加载库中的 Jenkins 配置（覆盖 env 初始值）
+func (s *SettingService) LoadJenkinsSettingsOnStartup(ctx context.Context) error {
+	saved, err := s.loadJenkinsSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if saved == nil || saved.URL == "" {
+		return nil // 库中无配置，保持 env 初始值
+	}
+	s.jenkins.Update(saved.URL, saved.Username, saved.APIToken)
+	return nil
+}
+
+// ---- 出站 Webhook 配置（R27 事件总线） ----
+
+// loadWebhookSettings 读取库中配置并解密 Secret（内部使用，字段完整）
+func (s *SettingService) loadWebhookSettings(ctx context.Context) (*model.WebhookSettings, error) {
+	cfg := &model.WebhookSettings{}
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyPlatformWebhooks)
+	if err != nil {
+		return nil, err
+	}
+	if setting == nil {
+		return cfg, nil
+	}
+	if err := setting.Decode(cfg); err != nil {
+		return nil, errx.InternalDetail("解析出站 Webhook 配置失败: ", err)
+	}
+	secret, err := crypto.DecryptIfEncrypted(cfg.Secret)
+	if err != nil {
+		return nil, errx.InternalDetail("解密出站 Webhook 密钥失败: ", err)
+	}
+	cfg.Secret = secret
+	return cfg, nil
+}
+
+// GetWebhookSettings 返回出站 Webhook 配置（Secret 脱敏）
+func (s *SettingService) GetWebhookSettings(ctx context.Context) (*model.WebhookSettings, error) {
+	cfg, err := s.loadWebhookSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cfg.SecretSet = cfg.Secret != ""
+	cfg.Secret = ""
+	return cfg, nil
+}
+
+// UpdateWebhookSettings 保存出站 Webhook 配置：
+// URL 列表逐条校验 http(s)；Secret 留空表示沿用已保存值（掩码回显语义）；
+// Secret 加密落库。订阅者每次投递前读库，保存即生效
+func (s *SettingService) UpdateWebhookSettings(ctx context.Context, in model.WebhookSettings) (*model.WebhookSettings, error) {
+	urls := make([]string, 0, len(in.URLs))
+	for _, raw := range in.URLs {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			return nil, errx.Validation(fmt.Sprintf("Webhook URL 必须以 http:// 或 https:// 开头: %s", u))
+		}
+		if _, err := url.Parse(u); err != nil {
+			return nil, errx.Validation(fmt.Sprintf("Webhook URL 不合法: %s", u))
+		}
+		urls = append(urls, u)
+	}
+	in.URLs = urls
+
+	existing, err := s.loadWebhookSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.Secret == "" && existing.Secret != "" {
+		in.Secret = existing.Secret
+	}
+	if in.Secret, err = crypto.EncryptIfPlain(in.Secret); err != nil {
+		return nil, errx.InternalDetail("加密出站 Webhook 密钥失败: ", err)
+	}
+	value, err := model.FromStruct(in)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.settings.Upsert(ctx, &model.SystemSetting{
+		Key:   model.SettingKeyPlatformWebhooks,
+		Value: value,
+	}); err != nil {
+		return nil, err
+	}
+	return s.GetWebhookSettings(ctx)
+}

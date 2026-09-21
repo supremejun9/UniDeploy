@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: "{{ .Name }}"
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: "{{ .RepoURL }}"
+    targetRevision: "{{ .TargetRevision }}"
+    path: "{{ .Path }}"
+    helm:
+      parameters:
+        - name: image.tag
+          value: "{{ .ImageTag }}"
+        - name: "{{ .ReplicaParamKey }}"
+          value: "{{ .Replicas }}"
+  destination:
+    server: "{{ .DestinationServer }}"
+    namespace: "{{ .DestinationNamespace }}"
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

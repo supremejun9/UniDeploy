@@ -1,0 +1,211 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// idxArtifactUniqueVersion 部分唯一索引名（migrations/0018 与 AutoMigrate 同名），
+// 并发上传同名同版本时唯一冲突兜底的判定依据
+const idxArtifactUniqueVersion = "idx_artifacts_repo_name_version"
+
+// IsDuplicateArtifact 判断写入错误是否由制品同名同版本唯一索引（并发兜底）触发
+func IsDuplicateArtifact(err error) bool {
+	return err != nil && strings.Contains(err.Error(), idxArtifactUniqueVersion)
+}
+
+type ArtifactRepository struct {
+	db *gorm.DB
+}
+
+func NewArtifactRepository(db *gorm.DB) *ArtifactRepository {
+	return &ArtifactRepository{db: db}
+}
+
+func (r *ArtifactRepository) List(ctx context.Context) ([]model.ArtifactRepository, error) {
+	var repos []model.ArtifactRepository
+	// ArtifactRepository 模型无关联字段，不 Preload（误加关联会直接 500）
+	err := r.db.WithContext(ctx).Order("created_at DESC").Find(&repos).Error
+	return repos, err
+}
+
+func (r *ArtifactRepository) FindByID(ctx context.Context, id string) (*model.ArtifactRepository, error) {
+	var repo model.ArtifactRepository
+	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&repo).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		return nil, err
+	}
+	return &repo, nil
+}
+
+func (r *ArtifactRepository) ExistsByName(ctx context.Context, name string, excludeID string) (bool, error) {
+	var n int64
+	query := r.db.WithContext(ctx).Model(&model.ArtifactRepository{}).Where("name = ?", name)
+	if excludeID != "" {
+		query = query.Where("id <> ?", excludeID)
+	}
+	err := query.Count(&n).Error
+	return n > 0, err
+}
+
+func (r *ArtifactRepository) Create(ctx context.Context, repo *model.ArtifactRepository) error {
+	return r.db.WithContext(ctx).Create(repo).Error
+}
+
+func (r *ArtifactRepository) Delete(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Delete(&model.ArtifactRepository{}, "id = ?", id).Error
+}
+
+// ArtifactPage 制品分页结果（R14）
+type ArtifactPage struct {
+	Items    []model.Artifact `json:"items"`
+	Total    int64            `json:"total"`
+	Page     int              `json:"page"`
+	PageSize int              `json:"page_size"`
+}
+
+// ListArtifacts 制品分页列表（可按文件名/版本模糊过滤；默认 20 条/页，上限 100）
+func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string, page int, pageSize int) (*ArtifactPage, error) {
+	page = ClampPage(page)
+	pageSize = ClampPageSize(pageSize, 20, 100)
+	query := r.db.WithContext(ctx).Model(&model.Artifact{}).
+		Preload("Application").
+		Where("repository_id = ?", repositoryID)
+	if search != "" {
+		like := "%" + search + "%"
+		query = query.Where("file_name ILIKE ? OR version ILIKE ?", like, like)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	var artifacts []model.Artifact
+	if err := query.Order("created_at DESC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&artifacts).Error; err != nil {
+		return nil, err
+	}
+	return &ArtifactPage{Items: artifacts, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+// ListArtifactStorageKeys 仓库全部制品的存储键（删除仓库时清理物理文件用，不分页）
+func (r *ArtifactRepository) ListArtifactStorageKeys(ctx context.Context, repositoryID string) ([]string, error) {
+	var keys []string
+	err := r.db.WithContext(ctx).Model(&model.Artifact{}).
+		Where("repository_id = ?", repositoryID).
+		Pluck("storage_key", &keys).Error
+	return keys, err
+}
+
+func (r *ArtifactRepository) FindArtifactByID(ctx context.Context, id string) (*model.Artifact, error) {
+	var artifact model.Artifact
+	if err := r.db.WithContext(ctx).Preload("Application").Where("id = ?", id).First(&artifact).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		return nil, err
+	}
+	return &artifact, nil
+}
+
+func (r *ArtifactRepository) CreateArtifact(ctx context.Context, artifact *model.Artifact) error {
+	return r.db.WithContext(ctx).Create(artifact).Error
+}
+
+// ExistsArtifact 判断同仓库下是否已存在同名同版本制品（防静默覆盖的前置查重）
+func (r *ArtifactRepository) ExistsArtifact(ctx context.Context, repositoryID string, fileName string, version string) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&model.Artifact{}).
+		Where("repository_id = ? AND file_name = ? AND version = ?", repositoryID, fileName, version).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// FindArtifactsByName 查询同仓库下同名同版本的全部制品记录（覆盖上传时定位旧物理文件）
+func (r *ArtifactRepository) FindArtifactsByName(ctx context.Context, repositoryID string, fileName string, version string) ([]model.Artifact, error) {
+	var artifacts []model.Artifact
+	err := r.db.WithContext(ctx).
+		Where("repository_id = ? AND file_name = ? AND version = ?", repositoryID, fileName, version).
+		Find(&artifacts).Error
+	return artifacts, err
+}
+
+// DeleteArtifactsByName 软删同仓库下同名同版本的全部制品记录（覆盖上传时清理旧记录；
+// 旧物理文件由调用方按记录的 StorageKey 显式清理——每次上传的 StorageKey 独立，
+// 不再依赖「新文件覆盖同名路径」的隐式替换）
+func (r *ArtifactRepository) DeleteArtifactsByName(ctx context.Context, repositoryID string, fileName string, version string) (int64, error) {
+	res := r.db.WithContext(ctx).Delete(&model.Artifact{},
+		"repository_id = ? AND file_name = ? AND version = ?", repositoryID, fileName, version)
+	return res.RowsAffected, res.Error
+}
+
+// FindArtifactsByNameTx 事务内版本：覆盖上传在仓库行锁内重查同名制品，
+// 锁定的是其他并发覆盖提交后的最新已提交状态
+func (r *ArtifactRepository) FindArtifactsByNameTx(tx *gorm.DB, repositoryID string, fileName string, version string) ([]model.Artifact, error) {
+	var artifacts []model.Artifact
+	err := tx.
+		Where("repository_id = ? AND file_name = ? AND version = ?", repositoryID, fileName, version).
+		Find(&artifacts).Error
+	return artifacts, err
+}
+
+// DeleteArtifactsByNameTx 事务内版本：软删动作与行锁、落库同事务，失败整体回滚
+func (r *ArtifactRepository) DeleteArtifactsByNameTx(tx *gorm.DB, repositoryID string, fileName string, version string) (int64, error) {
+	res := tx.Delete(&model.Artifact{},
+		"repository_id = ? AND file_name = ? AND version = ?", repositoryID, fileName, version)
+	return res.RowsAffected, res.Error
+}
+
+// CreateArtifactTx 事务内版本：新记录与软删旧记录同事务提交，避免「旧已删、新未建」窗口
+func (r *ArtifactRepository) CreateArtifactTx(tx *gorm.DB, artifact *model.Artifact) error {
+	return tx.Create(artifact).Error
+}
+
+func (r *ArtifactRepository) DeleteArtifact(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Delete(&model.Artifact{}, "id = ?", id).Error
+}
+
+// DeleteArtifactsCreatedBefore 制品 TTL 清理（R07，默认关闭）：软删 created_at 早于
+// cutoff 的制品记录；文件实体由对象存储生命周期策略或人工处理，此处仅清元数据。
+// 单批最多 batchLimit 行，返回本批删除数
+func (r *ArtifactRepository) DeleteArtifactsCreatedBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	res := r.db.WithContext(ctx).
+		Where("id IN (?)", r.db.Model(&model.Artifact{}).
+			Select("id").
+			Where("created_at < ?", cutoff).
+			Order("created_at").
+			Limit(batchLimit)).
+		Delete(&model.Artifact{})
+	return res.RowsAffected, res.Error
+}
+
+// Transaction 事务包装：制品覆盖上传的「行锁查重 → 清理旧记录 → 落库」序列
+// 需要在同一事务内完成，错误即整体回滚
+func (r *ArtifactRepository) Transaction(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	return r.db.WithContext(ctx).Transaction(fn)
+}
+
+// LockRepositoryForWrite 仓库行写锁（SELECT ... FOR UPDATE，F-21）：
+// 覆盖上传的「查重→软删旧记录→落库」是 check-then-act 序列，仅靠唯一索引无法
+// 阻止两个覆盖上传交错——后到者在锁内重查时会见到先到者已提交的最新状态，
+// 不会误删他方刚写入的制品。锁粒度为仓库行，覆盖上传低频，串行化代价可接受。
+// 锁定同时校验仓库存在（软删仓库自动过滤），返回 ErrRecordNotFound 即仓库不存在
+func (r *ArtifactRepository) LockRepositoryForWrite(tx *gorm.DB, repositoryID string) error {
+	var repo model.ArtifactRepository
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id").
+		Where("id = ?", repositoryID).
+		First(&repo).Error
+}

@@ -1,0 +1,207 @@
+package notification
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/rt"
+)
+
+const dingtalkHTTPTimeout = 10 * time.Second
+
+// DingTalkNotifier 钉钉群机器人（自定义机器人 Webhook）
+type DingTalkNotifier struct {
+	WebhookURL string
+	Secret     string
+	client     *http.Client
+}
+
+func NewDingTalkNotifier(webhookURL string, secret string) *DingTalkNotifier {
+	return &DingTalkNotifier{
+		WebhookURL: webhookURL,
+		Secret:     secret,
+		client:     &http.Client{Timeout: dingtalkHTTPTimeout},
+	}
+}
+
+// sign 计算钉钉加签参数（timestamp\nsecret 的 HMAC-SHA256 base64）
+func (d *DingTalkNotifier) sign() (string, string) {
+	if d.Secret == "" {
+		return "", ""
+	}
+	ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	mac := hmac.New(sha256.New, []byte(d.Secret))
+	if _, err := mac.Write([]byte(ts + "\n" + d.Secret)); err != nil {
+		return "", ""
+	}
+	return ts, url.QueryEscape(base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+}
+
+// Send 按载荷主题发送钉钉通知：
+// 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
+func (d *DingTalkNotifier) Send(ctx context.Context, payload NotificationPayload) error {
+	if payload.Deployment == nil {
+		return fmt.Errorf("dingtalk 通知缺少部署记录 (topic=%s)", payload.Topic)
+	}
+	var msg map[string]any
+	switch payload.Topic {
+	case model.OutboxTopicApprovalRequest:
+		msg = d.approvalRequestMsg(payload.Approvers, payload.Deployment)
+	case model.OutboxTopicApprovalResult:
+		msg = d.approvalResultMsg(payload.Deployment, payload.Status, payload.Comment)
+	case model.OutboxTopicDeploymentStatus:
+		msg = d.deploymentStatusMsg(payload.Deployment)
+	default:
+		return fmt.Errorf("dingtalk 通知未知主题: %s", payload.Topic)
+	}
+	return d.send(ctx, msg)
+}
+
+func (d *DingTalkNotifier) send(ctx context.Context, payload map[string]any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("dingtalk 通知编码失败: %w", err)
+	}
+	// Webhook 幂等（重复消息可接受），网络抖动/临时性失败带退避重试；
+	// 重试穷尽后错误继续上抛，由调用方决定失败处置
+	return rt.Do(ctx, 3, 500*time.Millisecond, func() error {
+		return d.post(ctx, body)
+	})
+}
+
+func (d *DingTalkNotifier) post(ctx context.Context, body []byte) error {
+	endpoint := d.WebhookURL
+	if ts, sign := d.sign(); ts != "" {
+		sep := "&"
+		if !strings.Contains(endpoint, "?") {
+			sep = "?"
+		}
+		endpoint = fmt.Sprintf("%s%stimestamp=%s&sign=%s", endpoint, sep, ts, sign)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("dingtalk 通知构造请求失败: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.client.Do(req)
+	if err != nil {
+		if rt.RetryableTransport(err) {
+			return rt.Mark(fmt.Errorf("dingtalk 通知网络错误: %w", err))
+		}
+		return fmt.Errorf("dingtalk 通知网络错误: %w", err)
+	}
+	defer resp.Body.Close()
+	if rt.RetryableStatus(resp.StatusCode) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
+		return rt.Mark(fmt.Errorf("dingtalk webhook HTTP %d", resp.StatusCode))
+	}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("dingtalk webhook HTTP %d: %s", resp.StatusCode, truncateBody(data))
+	}
+	var result struct {
+		ErrCode int    `json:"errcode"`
+		ErrMsg  string `json:"errmsg"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return fmt.Errorf("dingtalk webhook 响应解析失败: %w", err)
+	}
+	if result.ErrCode != 0 {
+		return fmt.Errorf("dingtalk webhook 拒绝: errcode=%d errmsg=%s", result.ErrCode, result.ErrMsg)
+	}
+	return nil
+}
+
+// truncateBody 截断响应体片段用于错误信息（防超长刷屏）
+func truncateBody(data []byte) string {
+	const max = 256
+	if len(data) > max {
+		data = data[:max]
+	}
+	return string(data)
+}
+
+func deploymentSummary(deployment *model.DeploymentRecord) string {
+	return fmt.Sprintf("应用 **%s** · 镜像 **%s** · 发起人 **%s**",
+		deployment.AppName(), deployment.ImageTag, deployment.Operator)
+}
+
+// approvalRequestMsg 审批申请卡片（markdown，文本 @ 审批人）
+func (d *DingTalkNotifier) approvalRequestMsg(approvers []string, deployment *model.DeploymentRecord) map[string]any {
+	mentions := make([]string, 0, len(approvers))
+	for _, name := range approvers {
+		mentions = append(mentions, "@"+name)
+	}
+	// 手机号才能真正 @，此处用文本 @ 用户名提醒
+	text := fmt.Sprintf("### 【审批待处理】申请部署\n\n%s\n\n环境: **%s**\n\n审批人: %s\n\n请前往 UniDeploy 平台「待审批」处理。",
+		deploymentSummary(deployment),
+		deployment.EnvName(),
+		strings.Join(mentions, " "),
+	)
+	return map[string]any{
+		"msgtype": "markdown",
+		"markdown": map[string]any{
+			"title": "【审批待处理】部署申请 - " + deployment.AppName(),
+			"text":  text,
+		},
+		"at": map[string]any{
+			"isAtAll": false,
+		},
+	}
+}
+
+// approvalResultMsg 审批结果（发给发起人所在群）
+func (d *DingTalkNotifier) approvalResultMsg(deployment *model.DeploymentRecord, status string, comment string) map[string]any {
+	title := "【审批结果】部署申请已通过"
+	if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
+		title = "【审批结果】部署申请被拒绝"
+	}
+	text := fmt.Sprintf("### %s\n\n%s", title, deploymentSummary(deployment))
+	if comment != "" {
+		text += fmt.Sprintf("\n\n审批意见: %s", comment)
+	}
+	return map[string]any{
+		"msgtype": "markdown",
+		"markdown": map[string]any{
+			"title": title + " - " + deployment.AppName(),
+			"text":  text,
+		},
+	}
+}
+
+// deploymentStatusMsg 部署终态通知
+func (d *DingTalkNotifier) deploymentStatusMsg(deployment *model.DeploymentRecord) map[string]any {
+	title := "【部署通知】"
+	switch deployment.Status {
+	case model.DeploymentStatusSuccess:
+		title += "部署成功"
+	case model.DeploymentStatusFailed:
+		title += "部署失败"
+	case model.DeploymentStatusRollback:
+		title += "已回滚"
+	case model.DeploymentStatusRejected:
+		title += "部署申请被拒绝"
+	default:
+		title += "部署状态更新"
+	}
+	text := fmt.Sprintf("### %s\n\n%s", title, deploymentSummary(deployment))
+	return map[string]any{
+		"msgtype": "markdown",
+		"markdown": map[string]any{
+			"title": title + " - " + deployment.AppName(),
+			"text":  text,
+		},
+	}
+}

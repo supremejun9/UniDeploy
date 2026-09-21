@@ -1,0 +1,3302 @@
+basePath: /
+definitions:
+  argocd.ResourceNode:
+    properties:
+      group:
+        type: string
+      health:
+        type: string
+      kind:
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+    type: object
+  dashboard.ActivityItem:
+    properties:
+      application_name:
+        type: string
+      build_number:
+        type: integer
+      created_at:
+        type: string
+      detail_url:
+        type: string
+      duration_seconds:
+        type: integer
+      environment:
+        type: string
+      id:
+        type: string
+      image_tag:
+        type: string
+      operator:
+        type: string
+      status:
+        type: string
+      type:
+        type: string
+    type: object
+  dashboard.EnvironmentHealth:
+    properties:
+      cluster_status:
+        type: string
+      degraded_apps:
+        type: integer
+      deployment_success_rate:
+        type: number
+      deployments_last_24h:
+        type: integer
+      environment:
+        type: string
+      is_active:
+        type: boolean
+      total_pods:
+        type: integer
+    type: object
+  dashboard.OverviewResult:
+    properties:
+      avg_build_duration:
+        type: integer
+      avg_deployment_duration:
+        type: integer
+      build_success_rate:
+        type: number
+      builds_yesterday:
+        type: integer
+      deployment_success_rate:
+        type: number
+      deployments_yesterday:
+        type: integer
+      total_applications:
+        type: integer
+      total_builds_today:
+        type: integer
+      total_deployments_today:
+        type: integer
+    type: object
+  dashboard.TrendPoint:
+    properties:
+      count:
+        type: integer
+      date:
+        type: string
+    type: object
+  dashboard.TrendsResult:
+    properties:
+      builds:
+        items:
+          $ref: '#/definitions/dashboard.TrendPoint'
+        type: array
+      deployments:
+        items:
+          $ref: '#/definitions/dashboard.TrendPoint'
+        type: array
+    type: object
+  handler.ApprovalActionRequest:
+    properties:
+      comment:
+        example: LGTM
+        type: string
+    type: object
+  handler.CreateApplicationRequest:
+    properties:
+      cpu_limit:
+        example: 500m
+        type: string
+      default_replicas:
+        example: 1
+        type: integer
+      dockerfile_path:
+        example: /Dockerfile
+        type: string
+      git_repo:
+        example: https://git.example.com/team/user-service.git
+        type: string
+      memory_limit:
+        example: 1Gi
+        type: string
+      name:
+        example: user-service
+        type: string
+      registry_type:
+        example: harbor
+        type: string
+      registry_url:
+        example: https://harbor.example.com/team
+        type: string
+    required:
+    - git_repo
+    - name
+    type: object
+  handler.CreateArtifactRepoRequest:
+    properties:
+      description:
+        example: 发布制品仓库
+        type: string
+      name:
+        example: release-packages
+        type: string
+      storage_path:
+        example: release-packages
+        type: string
+    required:
+    - name
+    type: object
+  handler.CreateDeploymentRequest:
+    properties:
+      application_id:
+        example: <uuid>
+        type: string
+      description:
+        example: 修复登录超时问题
+        type: string
+      environment_id:
+        example: <uuid>
+        type: string
+      image_tag:
+        example: v1.2.3
+        type: string
+      path:
+        example: k8s/dev
+        type: string
+      target_revision:
+        example: main
+        type: string
+    required:
+    - application_id
+    - environment_id
+    - image_tag
+    type: object
+  handler.CreateEnvironmentRequest:
+    properties:
+      argocd_token:
+        type: string
+      argocd_url:
+        example: https://argocd-dev.example.com
+        type: string
+      default_approvers:
+        example:
+        - zhangsan
+        - lisi
+        items:
+          type: string
+        type: array
+      is_active:
+        type: boolean
+      k8s_cluster_url:
+        example: https://k8s-dev.example.com:6443
+        type: string
+      kubeconfig:
+        example: <base64 kubeconfig>
+        type: string
+      name:
+        example: dev
+        type: string
+      registry_url:
+        example: registry.example.com/team
+        type: string
+      require_approval:
+        example: false
+        type: boolean
+    required:
+    - argocd_token
+    - argocd_url
+    - k8s_cluster_url
+    - kubeconfig
+    - name
+    - registry_url
+    type: object
+  handler.InviteUserRequest:
+    properties:
+      email:
+        example: zhangsan@example.com
+        type: string
+      role:
+        example: developer
+        type: string
+      username:
+        example: zhangsan
+        type: string
+    required:
+    - role
+    - username
+    type: object
+  handler.InviteUserResponse:
+    properties:
+      initial_password:
+        type: string
+      user:
+        $ref: '#/definitions/model.User'
+    type: object
+  handler.LDAPConfigRequest:
+    properties:
+      base_dn:
+        example: dc=example,dc=com
+        type: string
+      bind_dn:
+        example: cn=admin,dc=example,dc=com
+        type: string
+      bind_password:
+        example: secret
+        type: string
+      email_attr:
+        example: mail
+        type: string
+      enabled:
+        example: true
+        type: boolean
+      host:
+        example: ldap.example.com
+        type: string
+      port:
+        example: 389
+        type: integer
+      sync_filter:
+        example: (objectClass=person)
+        type: string
+      sync_interval_hours:
+        example: 24
+        type: integer
+      use_tls:
+        example: false
+        type: boolean
+      user_filter:
+        example: (uid=%s)
+        type: string
+      username_attr:
+        example: uid
+        type: string
+    type: object
+  handler.LDAPSyncResult:
+    properties:
+      created:
+        type: integer
+      skipped:
+        type: integer
+    type: object
+  handler.LDAPUserView:
+    properties:
+      dn:
+        type: string
+      email:
+        type: string
+      provisioned:
+        type: boolean
+      username:
+        type: string
+    type: object
+  handler.LoginRequest:
+    properties:
+      password:
+        example: admin123
+        type: string
+      username:
+        example: admin
+        type: string
+    required:
+    - password
+    - username
+    type: object
+  handler.NotificationSettingsRequest:
+    properties:
+      dingtalk_secret:
+        example: SECxxx
+        type: string
+      dingtalk_webhook_url:
+        example: https://oapi.dingtalk.com/robot/send?access_token=xxx
+        type: string
+      enabled:
+        example: true
+        type: boolean
+      feishu_secret:
+        example: xxx
+        type: string
+      feishu_webhook_url:
+        example: https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+        type: string
+      wecom_webhook_url:
+        example: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
+        type: string
+    type: object
+  handler.PodLogResponse:
+    properties:
+      container:
+        type: string
+      fetched_at:
+        type: string
+      log:
+        type: string
+      pod:
+        type: string
+    type: object
+  handler.PublicConfigResponse:
+    properties:
+      oauth2_enabled:
+        example: false
+        type: boolean
+    type: object
+  handler.RollbackDeploymentRequest:
+    properties:
+      reason:
+        example: 新版本存在内存泄漏，回退到上一稳定版本
+        type: string
+    required:
+    - reason
+    type: object
+  handler.SWRConfigRequest:
+    properties:
+      access_key:
+        example: AK
+        type: string
+      project_id:
+        example: 0a1b2c3d
+        type: string
+      region:
+        example: cn-north-4
+        type: string
+      secret_key:
+        example: SK
+        type: string
+    required:
+    - region
+    type: object
+  handler.SetRolesRequest:
+    properties:
+      roles:
+        example:
+        - ops
+        - developer
+        items:
+          type: string
+        type: array
+    required:
+    - roles
+    type: object
+  handler.TriggerBuildRequest:
+    properties:
+      parameters:
+        additionalProperties:
+          type: string
+        example:
+          BRANCH: feature/login
+        type: object
+    type: object
+  handler.UpdateApplicationRequest:
+    properties:
+      cpu_limit:
+        example: 1000m
+        type: string
+      default_replicas:
+        example: 2
+        type: integer
+      dockerfile_path:
+        example: /build/Dockerfile
+        type: string
+      git_repo:
+        example: https://git.example.com/team/user-service.git
+        type: string
+      memory_limit:
+        example: 2Gi
+        type: string
+      name:
+        example: user-service
+        type: string
+      registry_type:
+        example: harbor
+        type: string
+      registry_url:
+        example: https://harbor.example.com/team
+        type: string
+    type: object
+  handler.UpdateEnvironmentRequest:
+    properties:
+      argocd_token:
+        type: string
+      argocd_url:
+        type: string
+      default_approvers:
+        items:
+          type: string
+        type: array
+      is_active:
+        type: boolean
+      k8s_cluster_url:
+        type: string
+      kubeconfig:
+        type: string
+      name:
+        type: string
+      registry_url:
+        type: string
+      require_approval:
+        type: boolean
+    type: object
+  handler.UpdateRoleRequest:
+    properties:
+      role:
+        example: ops
+        type: string
+    required:
+    - role
+    type: object
+  handler.UpsertPipelineRequest:
+    properties:
+      auto_trigger:
+        example: true
+        type: boolean
+      jenkins_job_name:
+        example: user-service/build
+        type: string
+      jenkins_params:
+        additionalProperties:
+          type: string
+        example:
+          BRANCH: main
+        type: object
+    required:
+    - jenkins_job_name
+    type: object
+  handler.UpsertRoleRequest:
+    properties:
+      description:
+        example: 发布经理：部署与审批
+        type: string
+      name:
+        example: release-manager
+        type: string
+      permissions:
+        items:
+          type: string
+        type: array
+    required:
+    - name
+    - permissions
+    type: object
+  k8s.ContainerSummary:
+    properties:
+      image:
+        type: string
+      name:
+        type: string
+      ready:
+        type: boolean
+      restarts:
+        type: integer
+      state:
+        description: Running / Waiting / Terminated
+        type: string
+      state_reason:
+        type: string
+    type: object
+  k8s.PodEvent:
+    properties:
+      count:
+        type: integer
+      first_seen:
+        type: string
+      last_seen:
+        type: string
+      message:
+        type: string
+      object_name:
+        type: string
+      reason:
+        type: string
+      type:
+        description: Normal / Warning
+        type: string
+    type: object
+  k8s.WorkloadDeployment:
+    properties:
+      available:
+        type: integer
+      name:
+        type: string
+      pods:
+        items:
+          $ref: '#/definitions/k8s.WorkloadPod'
+        type: array
+      ready:
+        type: integer
+      replicas:
+        type: integer
+    type: object
+  k8s.WorkloadPod:
+    properties:
+      containers:
+        items:
+          $ref: '#/definitions/k8s.ContainerSummary'
+        type: array
+      name:
+        type: string
+      restarts:
+        type: integer
+      start_time:
+        type: string
+      status:
+        description: Running / Pending / Failed / Succeeded / Unknown
+        type: string
+    type: object
+  ldap.Config:
+    properties:
+      base_dn:
+        type: string
+      bind_dn:
+        type: string
+      bind_password:
+        type: string
+      email_attr:
+        description: 默认 mail
+        type: string
+      enabled:
+        type: boolean
+      host:
+        type: string
+      port:
+        type: integer
+      sync_filter:
+        description: 同步过滤，如 (objectClass=person)
+        type: string
+      sync_interval_hours:
+        description: 同步周期（小时）
+        type: integer
+      use_tls:
+        type: boolean
+      user_filter:
+        description: 认证/搜索模板，如 (uid=%s)
+        type: string
+      username_attr:
+        description: 默认 uid
+        type: string
+    type: object
+  model.Application:
+    properties:
+      cpu_limit:
+        type: string
+      created_at:
+        type: string
+      created_by:
+        type: string
+      default_replicas:
+        type: integer
+      dockerfile_path:
+        type: string
+      git_repo:
+        type: string
+      id:
+        type: string
+      memory_limit:
+        type: string
+      name:
+        type: string
+      registry_type:
+        type: string
+      registry_url:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  model.Artifact:
+    properties:
+      application:
+        $ref: '#/definitions/model.Application'
+      application_id:
+        type: string
+      content_type:
+        type: string
+      created_at:
+        type: string
+      file_name:
+        type: string
+      id:
+        type: string
+      repository:
+        $ref: '#/definitions/model.ArtifactRepository'
+      repository_id:
+        type: string
+      sha256:
+        type: string
+      size:
+        type: integer
+      uploaded_by:
+        type: string
+      version:
+        type: string
+    type: object
+  model.ArtifactRepository:
+    properties:
+      created_at:
+        type: string
+      created_by:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      storage_path:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  model.DeploymentApproval:
+    properties:
+      approved_by:
+        type: string
+      approvers:
+        items:
+          type: string
+        type: array
+      comment:
+        type: string
+      created_at:
+        type: string
+      deployment:
+        $ref: '#/definitions/model.DeploymentRecord'
+      deployment_id:
+        type: string
+      expires_at:
+        type: string
+      id:
+        type: string
+      rejected_by:
+        type: string
+      status:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  model.DeploymentRecord:
+    properties:
+      application:
+        $ref: '#/definitions/model.Application'
+      application_id:
+        type: string
+      argocd_application_name:
+        type: string
+      created_at:
+        type: string
+      description:
+        type: string
+      duration_seconds:
+        type: integer
+      environment:
+        $ref: '#/definitions/model.Environment'
+      environment_id:
+        type: string
+      finished_at:
+        type: string
+      id:
+        type: string
+      image_tag:
+        type: string
+      operator:
+        type: string
+      path:
+        type: string
+      rollback_from:
+        type: string
+      started_at:
+        type: string
+      status:
+        type: string
+      target_revision:
+        description: 审批通过后执行部署所需的原始参数
+        type: string
+      updated_at:
+        type: string
+    type: object
+  model.Environment:
+    properties:
+      argocd_url:
+        type: string
+      created_at:
+        type: string
+      default_approvers:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      is_active:
+        type: boolean
+      k8s_cluster_url:
+        type: string
+      last_connection_at:
+        type: string
+      last_connection_status:
+        description: 连通性测试结果（test-connection 时写入，仪表盘复用）
+        type: string
+      name:
+        type: string
+      registry_url:
+        type: string
+      require_approval:
+        description: 生产部署审批配置
+        type: boolean
+      updated_at:
+        type: string
+    type: object
+  model.NotificationSettings:
+    properties:
+      dingtalk_secret:
+        type: string
+      dingtalk_webhook_url:
+        type: string
+      enabled:
+        type: boolean
+      feishu_secret:
+        type: string
+      feishu_webhook_url:
+        type: string
+      wecom_webhook_url:
+        type: string
+    type: object
+  model.ParamMap:
+    additionalProperties:
+      type: string
+    type: object
+  model.Pipeline:
+    properties:
+      application:
+        $ref: '#/definitions/model.Application'
+      application_id:
+        type: string
+      auto_trigger:
+        type: boolean
+      created_at:
+        type: string
+      id:
+        type: string
+      jenkins_job_name:
+        type: string
+      jenkins_params:
+        $ref: '#/definitions/model.ParamMap'
+      updated_at:
+        type: string
+    type: object
+  model.PipelineRun:
+    properties:
+      created_at:
+        type: string
+      duration_seconds:
+        type: integer
+      finished_at:
+        type: string
+      id:
+        type: string
+      jenkins_build_id:
+        type: integer
+      parameters:
+        $ref: '#/definitions/model.ParamMap'
+      pipeline:
+        $ref: '#/definitions/model.Pipeline'
+      pipeline_id:
+        type: string
+      started_at:
+        type: string
+      status:
+        type: string
+      triggered_by:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  model.Role:
+    properties:
+      created_at:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      is_system:
+        type: boolean
+      name:
+        type: string
+      permissions:
+        items:
+          type: string
+        type: array
+      updated_at:
+        type: string
+    type: object
+  model.User:
+    properties:
+      auth_source:
+        type: string
+      created_at:
+        type: string
+      email:
+        type: string
+      id:
+        type: string
+      role:
+        type: string
+      updated_at:
+        type: string
+      username:
+        type: string
+    type: object
+  registry.SWRConfig:
+    properties:
+      access_key:
+        type: string
+      project_id:
+        type: string
+      region:
+        type: string
+      secret_key:
+        type: string
+    type: object
+  registry.TagInfo:
+    properties:
+      created_at:
+        type: string
+      size:
+        type: integer
+      tag:
+        type: string
+    type: object
+  repository.ApplicationListResult:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/model.Application'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  repository.DeploymentListResult:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/model.DeploymentRecord'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  repository.PipelineRunListResult:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/model.PipelineRun'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  response.Envelope:
+    properties:
+      code:
+        type: integer
+      data: {}
+      message:
+        type: string
+      timestamp:
+        type: string
+    type: object
+  response.ErrorEnvelope:
+    properties:
+      code:
+        type: integer
+      message:
+        type: string
+      timestamp:
+        type: string
+    type: object
+  service.ArgoCDLiveStatus:
+    properties:
+      health:
+        type: string
+      sync:
+        type: string
+    type: object
+  service.ConnectionComponentResult:
+    properties:
+      message:
+        type: string
+      ok:
+        type: boolean
+      version:
+        type: string
+    type: object
+  service.ConnectionTestResult:
+    properties:
+      argocd:
+        $ref: '#/definitions/service.ConnectionComponentResult'
+      k8s:
+        $ref: '#/definitions/service.ConnectionComponentResult'
+    type: object
+  service.DeploymentStatusResult:
+    properties:
+      argocd:
+        $ref: '#/definitions/service.ArgoCDLiveStatus'
+      error:
+        type: string
+      record:
+        $ref: '#/definitions/model.DeploymentRecord'
+      resources:
+        items:
+          $ref: '#/definitions/argocd.ResourceNode'
+        type: array
+    type: object
+  service.LoginResult:
+    properties:
+      token:
+        type: string
+      user:
+        $ref: '#/definitions/model.User'
+    type: object
+  service.RunLogsResult:
+    properties:
+      finished:
+        type: boolean
+      lines:
+        items:
+          type: string
+        type: array
+      next:
+        type: integer
+      status:
+        type: string
+    type: object
+info:
+  contact: {}
+  description: |-
+    UniDeploy 统一云原生交付平台后端 API
+    统一响应格式: { code, message, data, timestamp }
+  title: UniDeploy API
+  version: "1.0"
+paths:
+  /api/v1/applications:
+    get:
+      description: 分页返回应用列表，支持按名称 / Git 仓库模糊搜索
+      parameters:
+      - description: 搜索关键字（名称或仓库地址）
+        in: query
+        name: q
+        type: string
+      - default: 1
+        description: 页码
+        in: query
+        name: page
+        type: integer
+      - default: 10
+        description: 每页数量（1-100）
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/repository.ApplicationListResult'
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 应用列表
+      tags:
+      - 应用
+    post:
+      consumes:
+      - application/json
+      description: 创建应用并设置默认部署配置，操作人取自 JWT
+      parameters:
+      - description: 应用信息
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.CreateApplicationRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 创建成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Application'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 应用名称已存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 创建应用
+      tags:
+      - 应用
+  /api/v1/applications/{id}:
+    delete:
+      description: 软删除应用，保留历史部署数据用于审计；仅 admin/ops 可操作
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 当前角色无权执行该操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 应用不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 删除应用（软删除）
+      tags:
+      - 应用
+    get:
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Application'
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 应用不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 应用详情
+      tags:
+      - 应用
+    put:
+      consumes:
+      - application/json
+      description: 部分更新应用配置，仅提交的字段会被修改
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 更新字段
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.UpdateApplicationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Application'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 应用不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 应用名称已存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 更新应用
+      tags:
+      - 应用
+  /api/v1/applications/{id}/images:
+    get:
+      description: 按应用的 registry_type/registry_url 从 Harbor v2 API 或 Docker Hub 拉取
+        Tag，按推送时间倒序，默认最多 50 个
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - default: 50
+        description: 返回数量上限
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/registry.TagInfo'
+                  type: array
+              type: object
+        "400":
+          description: 应用未配置镜像仓库
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 镜像仓库认证失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 应用或镜像仓库不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 应用镜像 Tag 列表
+      tags:
+      - 应用
+  /api/v1/applications/{id}/pipeline:
+    get:
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Pipeline'
+              type: object
+        "404":
+          description: 应用或流水线不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 获取应用流水线配置
+      tags:
+      - 流水线
+    post:
+      consumes:
+      - application/json
+      description: 为应用关联 Jenkins Job（同一应用重复提交即更新），仅 admin/ops 可操作
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 流水线配置
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.UpsertPipelineRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 更新成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Pipeline'
+              type: object
+        "201":
+          description: 创建成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Pipeline'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 应用不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 配置应用流水线
+      tags:
+      - 流水线
+  /api/v1/artifact-repositories:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.ArtifactRepository'
+                  type: array
+              type: object
+        "403":
+          description: 缺少权限
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 制品仓库列表
+      tags:
+      - 制品库
+    post:
+      consumes:
+      - application/json
+      description: 创建制品仓库（本地文件系统存储；OSS 为预留扩展）
+      parameters:
+      - description: 仓库信息
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.CreateArtifactRepoRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 创建成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.ArtifactRepository'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 仓库名称已存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 创建制品仓库
+      tags:
+      - 制品库
+  /api/v1/artifact-repositories/{id}:
+    delete:
+      description: 删除仓库及其全部制品（含物理文件），不可恢复
+      parameters:
+      - description: 仓库 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "404":
+          description: 仓库不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 删除制品仓库
+      tags:
+      - 制品库
+  /api/v1/artifact-repositories/{id}/artifacts:
+    get:
+      description: 分页返回仓库内制品，支持按文件名/版本模糊搜索
+      parameters:
+      - description: 仓库 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 文件名/版本模糊搜索
+        in: query
+        name: search
+        type: string
+      - default: 1
+        description: 页码
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: 每页数量
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.Artifact'
+                  type: array
+              type: object
+        "404":
+          description: 仓库不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 制品列表
+      tags:
+      - 制品库
+    post:
+      consumes:
+      - multipart/form-data
+      description: 'multipart 上传制品文件（fields: file 必填；version；application_id 可选关联应用）'
+      parameters:
+      - description: 仓库 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 制品文件
+        in: formData
+        name: file
+        required: true
+        type: file
+      - description: 版本号
+        in: formData
+        name: version
+        type: string
+      - description: 关联应用 ID（UUID）
+        in: formData
+        name: application_id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 上传成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Artifact'
+              type: object
+        "400":
+          description: 缺少文件或参数不合法
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 仓库不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 上传制品
+      tags:
+      - 制品库
+  /api/v1/artifacts/{id}:
+    delete:
+      description: 删除制品记录与物理文件，不可恢复
+      parameters:
+      - description: 制品 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "404":
+          description: 制品不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 删除制品
+      tags:
+      - 制品库
+  /api/v1/artifacts/{id}/download:
+    get:
+      description: 流式下载制品文件（带 Content-Disposition 与 SHA256 头）
+      parameters:
+      - description: 制品 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: 制品内容
+          schema:
+            type: file
+        "404":
+          description: 制品不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 下载制品
+      tags:
+      - 制品库
+  /api/v1/auth/oauth2/callback:
+    get:
+      description: 身份提供方回调：校验 state、交换 Token、同步/创建用户，随后携带 token 重定向到前端 /oauth2/callback
+      parameters:
+      - description: 授权码
+        in: query
+        name: code
+        required: true
+        type: string
+      - description: 防 CSRF state
+        in: query
+        name: state
+        required: true
+        type: string
+      responses:
+        "302":
+          description: 失败时重定向到前端回调页（#error=...）
+          schema:
+            type: string
+      summary: OAuth2 回调
+      tags:
+      - 认证
+  /api/v1/auth/oauth2/login:
+    get:
+      description: 302 重定向到身份提供方（如 Keycloak）授权页，携带防 CSRF 的 state
+      responses:
+        "302":
+          description: 重定向到身份提供方
+          schema:
+            type: string
+        "503":
+          description: OAuth2 未启用或未配置
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      summary: OAuth2 登录跳转
+      tags:
+      - 认证
+  /api/v1/config:
+    get:
+      description: 返回登录页所需的公共配置（是否启用 OAuth2 登录）
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/handler.PublicConfigResponse'
+              type: object
+      summary: 前端公共配置
+      tags:
+      - 系统
+  /api/v1/dashboard/activity:
+    get:
+      description: 合并部署与构建记录，按时间倒序返回最近 20 条
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/dashboard.ActivityItem'
+                  type: array
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 最近活动
+      tags:
+      - 仪表盘
+  /api/v1/dashboard/environments:
+    get:
+      description: 各环境集群状态（复用连通性测试结果）、Pod 总数、24h 部署数与成功率、Degraded 应用数
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/dashboard.EnvironmentHealth'
+                  type: array
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 环境健康摘要
+      tags:
+      - 仪表盘
+  /api/v1/dashboard/overview:
+    get:
+      description: 应用总数、今日部署/构建数量与成功率、近 30 天平均耗时
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/dashboard.OverviewResult'
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 仪表盘全局概览
+      tags:
+      - 仪表盘
+  /api/v1/dashboard/trends:
+    get:
+      description: 近 7 天部署与构建数量按天分组，无数据日期补 0
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/dashboard.TrendsResult'
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 部署/构建趋势
+      tags:
+      - 仪表盘
+  /api/v1/deployments:
+    get:
+      description: 分页返回部署记录，支持按应用 / 环境 / 状态 / 时间范围筛选，按创建时间倒序
+      parameters:
+      - description: 按应用 ID 筛选（UUID）
+        in: query
+        name: application_id
+        type: string
+      - description: 按环境 ID 筛选（UUID）
+        in: query
+        name: environment_id
+        type: string
+      - description: 按状态筛选（pending/running/success/failed/rollback）
+        in: query
+        name: status
+        type: string
+      - description: 开始时间（RFC3339）
+        example: '"2026-08-01T00:00:00Z"'
+        in: query
+        name: start_time
+        type: string
+      - description: 结束时间（RFC3339）
+        example: '"2026-08-31T23:59:59Z"'
+        in: query
+        name: end_time
+        type: string
+      - default: 1
+        description: 页码
+        in: query
+        name: page
+        type: integer
+      - default: 10
+        description: 每页数量（1-100）
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/repository.DeploymentListResult'
+              type: object
+        "400":
+          description: 参数不合法
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 部署历史列表
+      tags:
+      - 部署
+    post:
+      consumes:
+      - application/json
+      description: 按「应用-环境」组装 ArgoCD Application（{app_name}-{env_name}），创建或更新后写入 pending
+        部署记录并异步轮询状态；生产环境对 developer 关闭
+      parameters:
+      - description: 部署请求
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.CreateDeploymentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 部署已创建
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeploymentRecord'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 生产环境需 ops/admin
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 应用或环境不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: ArgoCD 调用失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 发起部署
+      tags:
+      - 部署
+  /api/v1/deployments/{id}/approval:
+    get:
+      description: 返回部署关联的审批单：状态、审批人列表、审批/拒绝人与剩余时间
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeploymentApproval'
+              type: object
+        "404":
+          description: 部署记录或审批单不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 审批详情
+      tags:
+      - 审批
+  /api/v1/deployments/{id}/approval/approve:
+    post:
+      consumes:
+      - application/json
+      description: 审批人通过部署申请，自动执行部署（ArgoCD + 轮询）；仅审批人列表内的用户可操作
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 可选审批意见
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/handler.ApprovalActionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已通过并执行部署
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeploymentRecord'
+              type: object
+        "403":
+          description: 当前用户不在审批人列表中
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 部署记录或审批单不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 审批已处理
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: ArgoCD 调用失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 审批通过
+      tags:
+      - 审批
+  /api/v1/deployments/{id}/approval/reject:
+    post:
+      consumes:
+      - application/json
+      description: 审批人拒绝部署申请（必填拒绝原因）；部署记录置为 rejected 终态
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 拒绝原因
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.ApprovalActionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已拒绝
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeploymentRecord'
+              type: object
+        "400":
+          description: 缺少拒绝原因
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 当前用户不在审批人列表中
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 部署记录或审批单不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 审批已处理
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 审批拒绝
+      tags:
+      - 审批
+  /api/v1/deployments/{id}/events:
+    get:
+      description: 返回部署环境命名空间内的事件（时间倒序），可用 pod 参数过滤指定 Pod
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 按 Pod 名称过滤
+        in: query
+        name: pod
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/k8s.PodEvent'
+                  type: array
+              type: object
+        "404":
+          description: 部署记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: 环境已删除或集群不可达
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 部署环境 Pod 事件
+      tags:
+      - 部署
+  /api/v1/deployments/{id}/pod-logs:
+    get:
+      description: 返回指定 Pod 容器最近 tailLines 行日志（前端 2s 轮询即可实现准实时）
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Pod 名称
+        in: query
+        name: pod
+        required: true
+        type: string
+      - description: 容器名（默认取第一个）
+        in: query
+        name: container
+        type: string
+      - default: 500
+        description: 尾部行数（默认 500，最大 5000）
+        in: query
+        name: tail
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/handler.PodLogResponse'
+              type: object
+        "400":
+          description: 缺少 pod 参数
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 部署记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: 环境已删除或集群不可达
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: Pod 实时日志（轮询）
+      tags:
+      - 部署
+  /api/v1/deployments/{id}/resources:
+    get:
+      description: 实时返回该应用命名空间下 Deployment → Pod → Container 层级与状态（client-go 实时查询）
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/k8s.WorkloadDeployment'
+                  type: array
+              type: object
+        "404":
+          description: 部署记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: 环境已删除或集群不可达
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 部署运行时资源树
+      tags:
+      - 部署
+  /api/v1/deployments/{id}/rollback:
+    post:
+      consumes:
+      - application/json
+      description: 从 ArgoCD 部署历史中按镜像 Tag 匹配 historyID 并回滚；生成一条 rollback_from 指向原记录的新部署记录并异步跟踪状态
+      parameters:
+      - description: 被回滚的部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 回滚原因
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.RollbackDeploymentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 回滚已发起
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeploymentRecord'
+              type: object
+        "400":
+          description: 参数不合法 / ArgoCD 历史中找不到该镜像版本
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 生产环境需 ops/admin
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 部署记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 部署正在进行中，不能回滚
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: ArgoCD 调用失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 回滚部署
+      tags:
+      - 部署
+  /api/v1/deployments/{id}/status:
+    get:
+      description: 返回部署记录 + ArgoCD 实时健康/同步状态 + 资源树概览
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.DeploymentStatusResult'
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 部署记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 部署状态
+      tags:
+      - 部署
+  /api/v1/deployments/{id}/sync:
+    post:
+      description: 对部署记录对应的 ArgoCD Application 触发 sync，并将记录置为 running 继续轮询
+      parameters:
+      - description: 部署记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已触发同步
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeploymentRecord'
+              type: object
+        "403":
+          description: 生产环境需 ops/admin
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 部署记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 部署已处于终态
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: ArgoCD 同步失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 触发同步
+      tags:
+      - 部署
+  /api/v1/environments:
+    get:
+      description: 返回环境列表，支持按 is_active 筛选；敏感字段（kubeconfig/ArgoCD Token）不回显
+      parameters:
+      - description: 按启用状态筛选，如 true/false
+        in: query
+        name: is_active
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.Environment'
+                  type: array
+              type: object
+        "400":
+          description: 参数错误
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 环境列表
+      tags:
+      - 环境
+    post:
+      consumes:
+      - application/json
+      description: 创建环境；kubeconfig 与 ArgoCD Token 将以 AES-256-GCM 加密后落库。仅 admin/ops
+        可操作
+      parameters:
+      - description: 环境信息
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.CreateEnvironmentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 创建成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Environment'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅 admin/ops 可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 环境名称已存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: 未配置加密密钥
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 创建环境
+      tags:
+      - 环境
+  /api/v1/environments/{id}:
+    delete:
+      description: 软删除环境，保留历史部署记录用于审计。仅 admin/ops 可操作
+      parameters:
+      - description: 环境 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅 admin/ops 可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 环境不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 删除环境（软删除）
+      tags:
+      - 环境
+    put:
+      consumes:
+      - application/json
+      description: 部分更新环境配置，所有字段均可修改；kubeconfig / ArgoCD Token 留空或不传则保持原值不变，非空则重新以
+        AES-256-GCM 加密存储。仅 admin/ops 可操作
+      parameters:
+      - description: 环境 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 更新字段
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.UpdateEnvironmentRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Environment'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅 admin/ops 可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 环境不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 环境名称已存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 更新环境
+      tags:
+      - 环境
+  /api/v1/environments/{id}/test-connection:
+    post:
+      description: 通过 kubeconfig 使用 client-go DiscoveryClient 验证 K8s API 连通性，并调用 ArgoCD
+        /api/v1/version 验证 ArgoCD 连通性
+      parameters:
+      - description: 环境 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 测试结果（组件失败时 HTTP 仍为 200）
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.ConnectionTestResult'
+              type: object
+        "403":
+          description: 仅 admin/ops 可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 环境不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 测试环境连通性
+      tags:
+      - 环境
+  /api/v1/ldap/sync:
+    post:
+      description: 拉取 LDAP 用户并同步到平台（已存在跳过，缺失创建 developer 账号）
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 同步完成
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/handler.LDAPSyncResult'
+              type: object
+        "400":
+          description: LDAP 未启用
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: LDAP 不可达
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 同步 LDAP 用户
+      tags:
+      - 系统设置
+  /api/v1/ldap/test:
+    post:
+      description: 使用已保存的配置连接 LDAP 并校验 Bind DN 与用户搜索
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 连接成功
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "400":
+          description: 未配置或连接失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 测试 LDAP 连接
+      tags:
+      - 系统设置
+  /api/v1/ldap/users:
+    get:
+      description: 列出 LDAP 中的用户及平台同步状态（provisioned）
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/handler.LDAPUserView'
+                  type: array
+              type: object
+        "400":
+          description: LDAP 未启用
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: LDAP 用户列表
+      tags:
+      - 系统设置
+  /api/v1/login:
+    post:
+      consumes:
+      - application/json
+      description: 使用用户名密码登录，返回 JWT Token 与用户信息
+      parameters:
+      - description: 登录请求
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.LoginRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LoginResult'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 用户名或密码错误
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      summary: 用户登录
+      tags:
+      - 认证
+  /api/v1/pipeline-runs:
+    get:
+      description: 分页返回流水线构建记录；/pipelines/{id}/runs 返回单条流水线的构建，/pipeline-runs 聚合返回全部（可按
+        pipeline_id/status 筛选）
+      parameters:
+      - description: 按流水线 ID 筛选（UUID，聚合路由使用）
+        in: query
+        name: id
+        type: string
+      - description: 按状态筛选
+        in: query
+        name: status
+        type: string
+      - default: 1
+        description: 页码
+        in: query
+        name: page
+        type: integer
+      - default: 10
+        description: 每页数量（1-100）
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/repository.PipelineRunListResult'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: 构建历史列表
+      tags:
+      - 流水线
+  /api/v1/pipeline-runs/{id}/logs:
+    get:
+      description: 按 since 偏移增量返回构建日志行；前端轮询时透传上一次返回的 next
+      parameters:
+      - description: 运行记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - default: 0
+        description: 日志起始偏移（上次返回的 next）
+        in: query
+        name: since
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.RunLogsResult'
+              type: object
+        "404":
+          description: 运行记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 构建日志（增量）
+      tags:
+      - 流水线
+  /api/v1/pipeline-runs/{id}/status:
+    get:
+      description: 返回构建运行记录；pending/running 时同步刷新一次 Jenkins 状态
+      parameters:
+      - description: 运行记录 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.PipelineRun'
+              type: object
+        "404":
+          description: 运行记录不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 构建状态
+      tags:
+      - 流水线
+  /api/v1/pipelines/{id}/build:
+    post:
+      consumes:
+      - application/json
+      description: 触发 Jenkins 构建（parameters 覆盖流水线默认参数），返回 pending 运行记录并异步跟踪
+      parameters:
+      - description: 流水线 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 构建参数覆盖
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/handler.TriggerBuildRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 构建已触发
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.PipelineRun'
+              type: object
+        "401":
+          description: Jenkins 认证失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 流水线或 Jenkins Job 不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "503":
+          description: Jenkins 未配置或调用失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 手动触发构建
+      tags:
+      - 流水线
+  /api/v1/pipelines/{id}/runs:
+    get:
+      description: 分页返回流水线构建记录；/pipelines/{id}/runs 返回单条流水线的构建，/pipeline-runs 聚合返回全部（可按
+        pipeline_id/status 筛选）
+      parameters:
+      - description: 按流水线 ID 筛选（UUID，聚合路由使用）
+        in: query
+        name: id
+        type: string
+      - description: 按状态筛选
+        in: query
+        name: status
+        type: string
+      - default: 1
+        description: 页码
+        in: query
+        name: page
+        type: integer
+      - default: 10
+        description: 每页数量（1-100）
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/repository.PipelineRunListResult'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: 构建历史列表
+      tags:
+      - 流水线
+  /api/v1/profile:
+    get:
+      description: 根据 Token 返回当前登录用户详情
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.User'
+              type: object
+        "401":
+          description: 未认证或用户不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 获取当前用户信息
+      tags:
+      - 认证
+  /api/v1/roles:
+    get:
+      description: 返回全部角色（内置 + 自定义）及权限标识
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.Role'
+                  type: array
+              type: object
+        "403":
+          description: 缺少权限
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 角色列表
+      tags:
+      - 角色
+    post:
+      consumes:
+      - application/json
+      description: 创建自定义角色并勾选权限
+      parameters:
+      - description: 角色信息
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.UpsertRoleRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 创建成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Role'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 角色名已存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 新建角色
+      tags:
+      - 角色
+  /api/v1/roles/{id}:
+    delete:
+      description: 删除自定义角色（内置角色不可删除；有用户分配时需先调整）
+      parameters:
+      - description: 角色 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "400":
+          description: 内置角色不可删除 / 仍有用户分配
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 角色不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 删除角色
+      tags:
+      - 角色
+    put:
+      consumes:
+      - application/json
+      description: 修改自定义角色的描述与权限（内置角色不可修改）
+      parameters:
+      - description: 角色 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 角色信息
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.UpsertRoleRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Role'
+              type: object
+        "400":
+          description: 内置角色不可修改
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 角色不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 更新角色权限
+      tags:
+      - 角色
+  /api/v1/settings/ldap:
+    get:
+      description: 返回 LDAP 对接配置
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/ldap.Config'
+              type: object
+        "403":
+          description: 仅管理员可访问
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: LDAP 配置
+      tags:
+      - 系统设置
+    put:
+      consumes:
+      - application/json
+      description: 保存 LDAP 配置；enabled=true 时会先做连接校验（失败返回 400）
+      parameters:
+      - description: LDAP 配置
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.LDAPConfigRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/ldap.Config'
+              type: object
+        "400":
+          description: 连接校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅管理员可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 更新 LDAP 配置
+      tags:
+      - 系统设置
+  /api/v1/settings/notifications:
+    get:
+      description: 返回 IM 通知渠道配置（存库热更新，非环境变量）
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.NotificationSettings'
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅管理员可访问
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 通知配置
+      tags:
+      - 系统设置
+    put:
+      consumes:
+      - application/json
+      description: 保存通知渠道配置并立即生效（无需重启）；enabled=true 时至少配置一个渠道
+      parameters:
+      - description: 通知配置
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.NotificationSettingsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.NotificationSettings'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅管理员可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 更新通知配置
+      tags:
+      - 系统设置
+  /api/v1/settings/registry-swr:
+    get:
+      description: 返回 SWR 镜像仓库对接配置（AK/SK 脱敏为是否已配置由前端判断）
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/registry.SWRConfig'
+              type: object
+        "403":
+          description: 仅管理员可访问
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 华为云 SWR 配置
+      tags:
+      - 系统设置
+    put:
+      consumes:
+      - application/json
+      description: 保存区域/AK/SK/项目 ID，保存后立即生效（热更新）
+      parameters:
+      - description: SWR 配置
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.SWRConfigRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/registry.SWRConfig'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅管理员可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 更新华为云 SWR 配置
+      tags:
+      - 系统设置
+  /api/v1/users:
+    get:
+      description: 返回全部用户，支持按角色筛选（role=admin/ops/developer），仅管理员可见
+      parameters:
+      - description: 按角色筛选
+        in: query
+        name: role
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.User'
+                  type: array
+              type: object
+        "400":
+          description: 参数错误
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅管理员可访问
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 用户列表
+      tags:
+      - 用户
+    post:
+      consumes:
+      - application/json
+      description: 创建用户并生成一次性初始密码（仅本次响应返回，请转交被邀请人）
+      parameters:
+      - description: 用户信息
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.InviteUserRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 创建成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/handler.InviteUserResponse'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅管理员可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "409":
+          description: 用户名已存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 邀请用户
+      tags:
+      - 用户
+  /api/v1/users/{id}:
+    delete:
+      description: 软删除用户（保留历史记录中的操作人信息）；不允许删除自己
+      parameters:
+      - description: 用户 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "403":
+          description: 仅管理员可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 用户不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 删除用户
+      tags:
+      - 用户
+  /api/v1/users/{id}/role:
+    put:
+      consumes:
+      - application/json
+      description: 更新用户角色（admin/ops/developer）；不允许修改自己的角色
+      parameters:
+      - description: 用户 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 新角色
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.UpdateRoleRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.User'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "403":
+          description: 仅管理员可操作
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 用户不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 修改用户角色
+      tags:
+      - 用户
+  /api/v1/users/{id}/roles:
+    put:
+      consumes:
+      - application/json
+      description: 整体替换用户绑定的角色集合；生效权限为多个角色权限的并集，主角色同步为第一个
+      parameters:
+      - description: 用户 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 角色名列表
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/handler.SetRolesRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.Role'
+                  type: array
+              type: object
+        "400":
+          description: 参数校验失败 / 不能修改自己的角色
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "404":
+          description: 用户或角色不存在
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 为用户分配角色（多角色）
+      tags:
+      - 用户
+  /api/v1/webhooks/argocd:
+    post:
+      consumes:
+      - application/json
+      description: 接收 ArgoCD 应用状态变化事件，快速更新对应部署记录状态（需 X-ArgoCD-Webhook-Token 头）
+      parameters:
+      - description: Webhook 令牌
+        in: header
+        name: X-ArgoCD-Webhook-Token
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已处理
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "400":
+          description: Payload 无法解析
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 令牌校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      summary: ArgoCD Webhook
+      tags:
+      - Webhook
+  /api/v1/webhooks/git:
+    post:
+      consumes:
+      - application/json
+      description: 接收 GitHub / GitLab push 事件，按仓库匹配开启自动触发的流水线并触发构建
+      parameters:
+      - description: GitHub 签名
+        in: header
+        name: X-Hub-Signature-256
+        type: string
+      - description: GitLab 令牌
+        in: header
+        name: X-Gitlab-Token
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已处理
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "400":
+          description: Payload 无法解析
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+        "401":
+          description: 签名校验失败
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      summary: Git Webhook
+      tags:
+      - Webhook
+  /api/v1/webhooks/jenkins:
+    post:
+      consumes:
+      - application/json
+      description: 接收 Jenkins Notification 插件回调，更新对应运行记录状态
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已处理
+          schema:
+            $ref: '#/definitions/response.Envelope'
+        "400":
+          description: Payload 无法解析
+          schema:
+            $ref: '#/definitions/response.ErrorEnvelope'
+      summary: Jenkins 构建回调
+      tags:
+      - Webhook
+securityDefinitions:
+  BearerAuth:
+    description: 'JWT Bearer 认证，格式: Bearer {token}'
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

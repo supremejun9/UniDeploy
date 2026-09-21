@@ -1,0 +1,193 @@
+import { useEffect } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import {
+  BellOutlined,
+  DingdingOutlined,
+  ReloadOutlined,
+  SendOutlined,
+  WechatOutlined,
+} from '@ant-design/icons'
+import { Alert, Button, Card, Divider, Form, Input, Space, Spin, Switch, Tag, Typography, message } from 'antd'
+import { getNotificationSettings, updateNotificationSettings } from '../../api/settings'
+import { extractErrorMessage } from '../../api/client'
+import type { NotificationSettings } from '../../types/setting'
+
+interface FormValues {
+  enabled: boolean
+  dingtalk_webhook_url?: string
+  dingtalk_secret?: string
+  feishu_webhook_url?: string
+  feishu_secret?: string
+  wecom_webhook_url?: string
+}
+
+export default function NotificationSettingsPage() {
+  const [form] = Form.useForm<FormValues>()
+  const enabled = Form.useWatch('enabled', form) ?? false
+
+  const settingsQuery = useQuery({
+    queryKey: ['notification-settings'],
+    queryFn: getNotificationSettings,
+  })
+
+  useEffect(() => {
+    if (settingsQuery.data) {
+      form.setFieldsValue(settingsQuery.data)
+    }
+  }, [settingsQuery.data, form])
+
+  const saveMutation = useMutation({
+    mutationFn: (values: NotificationSettings) => updateNotificationSettings(values),
+    onSuccess: () => message.success('通知配置已保存并即时生效'),
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const configuredChannel = (() => {
+    const values = form.getFieldsValue()
+    if (values.dingtalk_webhook_url) return '钉钉'
+    if (values.feishu_webhook_url) return '飞书'
+    if (values.wecom_webhook_url) return '企业微信'
+    return null
+  })()
+
+  return (
+    <Card
+      title={
+        <Space>
+          <BellOutlined />
+          <span>通知配置</span>
+          {enabled && configuredChannel && <Tag color="success">已启用 · {configuredChannel}</Tag>}
+        </Space>
+      }
+      extra={
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={() => settingsQuery.refetch()}
+          loading={settingsQuery.isFetching}
+        />
+      }
+    >
+      {settingsQuery.isLoading ? (
+        <Spin style={{ display: 'block', margin: '48px auto' }} />
+      ) : (
+        <>
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="配置保存后立即生效（热更新），无需重启服务；用于审批申请、审批结果与部署状态推送到 IM 群机器人"
+          />
+          <Form
+            form={form}
+            layout="vertical"
+            style={{ maxWidth: 640 }}
+            initialValues={{ enabled: false }}
+            onFinish={(values) =>
+              saveMutation.mutate({
+                enabled: values.enabled,
+                dingtalk_webhook_url: values.dingtalk_webhook_url ?? '',
+                dingtalk_secret: values.dingtalk_secret ?? '',
+                feishu_webhook_url: values.feishu_webhook_url ?? '',
+                feishu_secret: values.feishu_secret ?? '',
+                wecom_webhook_url: values.wecom_webhook_url ?? '',
+              })
+            }
+          >
+            <Form.Item name="enabled" label="启用通知" valuePropName="checked">
+              <Switch checkedChildren="开" unCheckedChildren="关" />
+            </Form.Item>
+
+            <Divider orientation="left" plain>
+              <Space>
+                <DingdingOutlined style={{ color: '#1890ff' }} />
+                钉钉机器人
+              </Space>
+            </Divider>
+            <Form.Item
+              name="dingtalk_webhook_url"
+              label="Webhook URL"
+              rules={[
+                {
+                  validator: (_, value) =>
+                    !value || /^https?:\/\//.test(value)
+                      ? Promise.resolve()
+                      : Promise.reject(new Error('必须以 http:// 或 https:// 开头')),
+                },
+              ]}
+            >
+              <Input placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx" />
+            </Form.Item>
+            <Form.Item name="dingtalk_secret" label="加签密钥（可选）">
+              <Input.Password placeholder="安全设置选择「加签」时的密钥" autoComplete="new-password" />
+            </Form.Item>
+
+            <Divider orientation="left" plain>
+              <Space>
+                <SendOutlined style={{ color: '#1890ff' }} />
+                飞书机器人
+              </Space>
+            </Divider>
+            <Form.Item
+              name="feishu_webhook_url"
+              label="Webhook URL"
+              rules={[
+                {
+                  validator: (_, value) =>
+                    !value || /^https?:\/\//.test(value)
+                      ? Promise.resolve()
+                      : Promise.reject(new Error('必须以 http:// 或 https:// 开头')),
+                },
+              ]}
+            >
+              <Input placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxx" />
+            </Form.Item>
+            <Form.Item name="feishu_secret" label="签名校验密钥（可选）">
+              <Input.Password placeholder="开启签名校验时的密钥" autoComplete="new-password" />
+            </Form.Item>
+
+            <Divider orientation="left" plain>
+              <Space>
+                <WechatOutlined style={{ color: '#00b578' }} />
+                企业微信群机器人
+              </Space>
+            </Divider>
+            <Form.Item
+              name="wecom_webhook_url"
+              label="Webhook URL"
+              rules={[
+                {
+                  validator: (_, value) =>
+                    !value || /^https?:\/\//.test(value)
+                      ? Promise.resolve()
+                      : Promise.reject(new Error('必须以 http:// 或 https:// 开头')),
+                },
+              ]}
+            >
+              <Input placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx" />
+            </Form.Item>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              企业微信渠道使用 Markdown 消息推送，审批申请会自动 @ 审批人（用户名需与企微 userid 一致）
+            </Typography.Text>
+
+            <Space>
+              <Button
+                type="primary"
+                icon={<SendOutlined />}
+                loading={saveMutation.isPending}
+                onClick={() => form.submit()}
+                disabled={!enabled}
+              >
+                保存
+              </Button>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {enabled
+                  ? '启用时至少填写一个渠道的 Webhook URL'
+                  : '开启「启用通知」后可保存配置'}
+              </Typography.Text>
+            </Space>
+          </Form>
+        </>
+      )}
+    </Card>
+  )
+}

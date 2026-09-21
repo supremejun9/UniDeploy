@@ -1,0 +1,441 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/unideploy/unideploy/internal/artifact"
+	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/dashboard"
+	"github.com/unideploy/unideploy/internal/handler"
+	"github.com/unideploy/unideploy/internal/jenkins"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/router"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/crypto"
+	"github.com/unideploy/unideploy/pkg/database"
+	"github.com/unideploy/unideploy/pkg/jwtx"
+	"github.com/unideploy/unideploy/pkg/logger"
+)
+
+var (
+	testDB       *gorm.DB
+	testJWT      *jwtx.Manager
+	developerTok string
+	adminTok     string
+)
+
+func TestMain(m *testing.M) {
+	logger.Init("test", "error")
+	defer logger.Sync()
+	dsn := os.Getenv("TEST_DB_URL")
+	if dsn == "" {
+		dsn = "host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC"
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	if err == nil {
+		sqlDB, pingErr := db.DB()
+		if pingErr == nil {
+			pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			pingErr = sqlDB.PingContext(pingCtx)
+			cancel()
+		}
+		if pingErr != nil {
+			err = pingErr
+		}
+	}
+	if err != nil {
+		fmt.Println("集成测试：无法连接测试数据库 test_db（", err, "）")
+		fmt.Println("提示：docker run -d -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unideploy -e POSTGRES_DB=test_db -p 5432:5432 postgres:15")
+		// 防“假绿”：默认连不上数据库视为失败（CI 中必须真实执行）；
+		// 仅在显式声明 UNIDEPLOY_SKIP_INTEGRATION=1（本地无库快速单测）时才跳过
+		if os.Getenv("UNIDEPLOY_SKIP_INTEGRATION") == "1" {
+			fmt.Println("已设置 UNIDEPLOY_SKIP_INTEGRATION=1，跳过集成测试")
+			os.Exit(0)
+		}
+		fmt.Println("集成测试失败退出（本地想跳过请设 UNIDEPLOY_SKIP_INTEGRATION=1）")
+		os.Exit(1)
+	}
+	if err := database.AutoMigrate(db); err != nil {
+		fmt.Println("集成测试建表失败:", err)
+		os.Exit(1)
+	}
+	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users CASCADE").Error; err != nil {
+		fmt.Println("清理测试数据失败:", err)
+		os.Exit(1)
+	}
+	if err := crypto.Init("01234567890123456789012345678901"); err != nil {
+		fmt.Println("初始化加密组件失败:", err)
+		os.Exit(1)
+	}
+	if err := database.SeedSystemRoles(db); err != nil {
+		fmt.Println("内置角色 seed 失败:", err)
+		os.Exit(1)
+	}
+	testDB = db
+	testJWT = jwtx.NewManager("integration-test-secret", "unideploy", time.Hour)
+	// 鉴权中间件会回查用户存在性与 Token 版本：为合成 Token 创建真实用户（ID 须为合法 UUID）
+	for _, u := range []model.User{
+		{ID: "00000000-0000-0000-0000-00000000a001", Username: "admin-user", Role: model.RoleAdmin, AuthSource: model.AuthSourceLocal},
+		{ID: "00000000-0000-0000-0000-00000000a002", Username: "dev-user", Role: model.RoleDeveloper, AuthSource: model.AuthSourceLocal},
+		{ID: "00000000-0000-0000-0000-00000000a003", Username: "ops-user", Role: model.RoleOps, AuthSource: model.AuthSourceLocal},
+		{ID: "00000000-0000-0000-0000-00000000a004", Username: "ops2-user", Role: model.RoleOps, AuthSource: model.AuthSourceLocal},
+		{ID: "00000000-0000-0000-0000-00000000a005", Username: "ops3-user", Role: model.RoleOps, AuthSource: model.AuthSourceLocal},
+	} {
+		if err := db.Create(&u).Error; err != nil {
+			fmt.Println("创建测试用户失败:", err)
+			os.Exit(1)
+		}
+	}
+	developerTok, _ = testJWT.Generate("00000000-0000-0000-0000-00000000a002", "dev-user", model.RoleDeveloper, 0)
+	adminTok, _ = testJWT.Generate("00000000-0000-0000-0000-00000000a001", "admin-user", model.RoleAdmin, 0)
+	os.Exit(m.Run())
+}
+
+type testServerConfig struct {
+	registryMgr  *registry.Manager
+	webhookToken string
+	jenkinsURL   string
+	gitSecret    string
+	jenkinsToken string
+	// openCallbackToken 通用 CI 回调令牌（/open/pipelines/callback 路由开关）
+	openCallbackToken string
+	// dbPing readiness 探针的数据库检查函数；nil 时用测试库真实连接池
+	dbPing func(ctx context.Context) error
+}
+
+type testServerOption func(*testServerConfig)
+
+func withRegistryManager(m *registry.Manager) testServerOption {
+	return func(c *testServerConfig) { c.registryMgr = m }
+}
+
+func withWebhookToken(token string) testServerOption {
+	return func(c *testServerConfig) { c.webhookToken = token }
+}
+
+func withJenkins(url string) testServerOption {
+	return func(c *testServerConfig) { c.jenkinsURL = url }
+}
+
+func withGitSecret(secret string) testServerOption {
+	return func(c *testServerConfig) { c.gitSecret = secret }
+}
+
+func withJenkinsToken(token string) testServerOption {
+	return func(c *testServerConfig) { c.jenkinsToken = token }
+}
+
+func withOpenCallbackToken(token string) testServerOption {
+	return func(c *testServerConfig) { c.openCallbackToken = token }
+}
+
+func withDBPing(ping func(ctx context.Context) error) testServerOption {
+	return func(c *testServerConfig) { c.dbPing = ping }
+}
+
+func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Server.Mode = gin.TestMode
+	testCfg := &testServerConfig{registryMgr: registry.NewManager("", "", "", "")}
+	for _, opt := range opts {
+		opt(testCfg)
+	}
+	cfg.ArgoCD.WebhookToken = testCfg.webhookToken
+	cfg.Jenkins.URL = testCfg.jenkinsURL
+	cfg.GitHook.Secret = testCfg.gitSecret
+	cfg.OpenCallback.Token = testCfg.openCallbackToken
+	userRepo := repository.NewUserRepository(testDB)
+	appRepo := repository.NewApplicationRepository(testDB)
+	envRepo := repository.NewEnvironmentRepository(testDB)
+	deployRepo := repository.NewDeploymentRepository(testDB)
+	pipelineRepo := repository.NewPipelineRepository(testDB)
+	approvalRepo := repository.NewApprovalRepository(testDB)
+	// 审批/部署事件与业务同事务落库（R27 事件总线）
+	approvalRepo.SetEventSink(repository.NewPlatformEventRepository(testDB))
+	settingRepo := repository.NewSystemSettingRepository(testDB)
+	roleRepo := repository.NewRoleRepository(testDB)
+	artifactRepo := repository.NewArtifactRepository(testDB)
+	credentialRepo := repository.NewRegistryCredentialRepository(testDB)
+	artifactStorage, storageErr := artifact.NewStorage("local", t.TempDir())
+	if storageErr != nil {
+		t.Fatalf("初始化测试制品存储失败: %v", storageErr)
+	}
+	jenkinsTestClient := jenkins.NewClient(testCfg.jenkinsURL, "user", "token")
+	authSvc := service.NewAuthService(cfg, userRepo, testJWT)
+	registryManager := testCfg.registryMgr
+	memberRepo := repository.NewApplicationMemberRepository(testDB)
+	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
+	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	envSvc := service.NewEnvironmentService(envRepo)
+	userSvc := service.NewUserService(userRepo)
+	permSvc := service.NewPermissionService(roleRepo, userRepo)
+	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
+	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsTestClient)
+	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
+	swrSvc := service.NewSWRService(settingRepo, registryManager)
+	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+	authSvc.SetLDAP(ldapSvc)
+	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
+	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsTestClient))
+	pipelineSvc.SetEvents(repository.NewPlatformEventRepository(testDB))
+	podSvc := service.NewPodService(appRepo, envRepo, false)
+	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
+	dashboardSvc := dashboard.NewService(testDB, envRepo)
+	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
+	auditRepo := repository.NewAuditRepository(testDB)
+	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(testDB), userRepo)
+	tokenSvc.SetAudit(auditRepo)
+	return router.New(cfg, router.Handlers{
+		Auth:        handler.NewAuthHandler(cfg, authSvc),
+		Application: handler.NewApplicationHandler(appSvc, memberSvc),
+		User:        handler.NewUserHandler(userSvc, roleSvc),
+		Environment: handler.NewEnvironmentHandler(envSvc),
+		Deployment:  handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:     handler.NewWebhookHandler(deploySvc, testCfg.webhookToken),
+		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, testCfg.gitSecret, testCfg.jenkinsToken, testCfg.openCallbackToken),
+		Dashboard:   dashboard.NewHandler(dashboardSvc),
+		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
+		Role:        handler.NewRoleHandler(roleSvc),
+		LDAP:        handler.NewLDAPHandler(ldapSvc),
+		Artifact:    handler.NewArtifactHandler(artifactSvc),
+		Credential:  handler.NewCredentialHandler(credentialSvc),
+		Pod:         handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
+		Audit:       handler.NewAuditHandler(auditRepo),
+		Token:       handler.NewTokenHandler(tokenSvc),
+		AuditRepo:   auditRepo,
+		Permission:  permSvc,
+		TokenUser:   service.NewTokenValidator(userRepo),
+		TokenAuth:   tokenSvc,
+		DBPing:      testCfg.dbPing,
+	}, testJWT)
+}
+
+type apiEnvelope struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func doRequest(t *testing.T, server *gin.Engine, method, path, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("编码请求体失败: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+	return w
+}
+
+func requireEnvelope(t *testing.T, w *httptest.ResponseRecorder, httpStatus, bizCode int) apiEnvelope {
+	t.Helper()
+	if w.Code != httpStatus {
+		t.Fatalf("期望 HTTP %d，实际 %d，响应: %s", httpStatus, w.Code, w.Body.String())
+	}
+	var env apiEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("解析响应失败: %v，响应: %s", err, w.Body.String())
+	}
+	if env.Code != bizCode {
+		t.Fatalf("期望业务码 %d，实际 %d（%s）", bizCode, env.Code, env.Message)
+	}
+	return env
+}
+
+// sessionTokenOf 从响应 Set-Cookie 提取会话凭证（登录/改密后 token 经 HttpOnly Cookie 下发）
+func sessionTokenOf(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == middleware.SessionCookieName && ck.Value != "" {
+			return ck.Value
+		}
+	}
+	return ""
+}
+
+// httptestRequest 构造带 X-ArgoCD-Webhook-Token 的请求（用于 Webhook 接口测试）
+func httptestRequest(t *testing.T, method, path string, body any, webhookToken string) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("编码请求体失败: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	if webhookToken != "" {
+		req.Header.Set("X-ArgoCD-Webhook-Token", webhookToken)
+	}
+	return req
+}
+
+func doRawRequest(t *testing.T, server *gin.Engine, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+	return w
+}
+
+func newHarborTestServer(t *testing.T, mux *http.ServeMux) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestUnauthorizedWithoutToken(t *testing.T) {
+	server := newTestServer(t)
+	w := doRequest(t, server, http.MethodGet, "/api/v1/applications", "", nil)
+	requireEnvelope(t, w, http.StatusUnauthorized, 40101)
+}
+
+func TestApplicationLifecycle(t *testing.T) {
+	server := newTestServer(t)
+	appName := "user-service"
+
+	createBody := map[string]any{
+		"name":         appName,
+		"git_repo":     "https://git.example.com/team/user-service.git",
+		"cpu_limit":    "250m",
+		"memory_limit": "512Mi",
+	}
+
+	t.Run("创建应用并应用默认值", func(t *testing.T) {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications", developerTok, createBody), http.StatusCreated, 0)
+		var created model.Application
+		if err := json.Unmarshal(env.Data, &created); err != nil {
+			t.Fatalf("解析应用失败: %v", err)
+		}
+		if created.ID == "" {
+			t.Fatal("应返回应用 ID")
+		}
+		if created.DockerfilePath != "/Dockerfile" || created.DefaultReplicas != 1 {
+			t.Fatalf("默认值未生效: %+v", created)
+		}
+		if created.CreatedBy != "dev-user" {
+			t.Fatalf("创建人应为 JWT 中的用户，实际 %s", created.CreatedBy)
+		}
+		if created.CPULimit != "250m" || created.MemoryLimit != "512Mi" {
+			t.Fatalf("自定义资源限制未生效: %+v", created)
+		}
+	})
+
+	t.Run("重复创建返回冲突", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications", developerTok, createBody), http.StatusConflict, 40901)
+	})
+
+	t.Run("列表搜索包含新应用", func(t *testing.T) {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications?q=user-service&page=1&page_size=10", developerTok, nil), http.StatusOK, 0)
+		var result repository.ApplicationListResult
+		if err := json.Unmarshal(env.Data, &result); err != nil {
+			t.Fatalf("解析列表失败: %v", err)
+		}
+		if result.Total != 1 || len(result.Items) != 1 {
+			t.Fatalf("期望 1 个应用，实际 total=%d items=%d", result.Total, len(result.Items))
+		}
+		if result.Items[0].Name != appName {
+			t.Fatalf("应用名不匹配: %s", result.Items[0].Name)
+		}
+		if result.Items[0].DeletedAt.Valid {
+			t.Fatal("列表不应返回已删除标记")
+		}
+	})
+
+	var appID string
+	t.Run("获取应用 ID", func(t *testing.T) {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications?q=user-service", developerTok, nil), http.StatusOK, 0)
+		var result repository.ApplicationListResult
+		_ = json.Unmarshal(env.Data, &result)
+		appID = result.Items[0].ID
+	})
+
+	t.Run("更新部署配置", func(t *testing.T) {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, developerTok, map[string]any{
+			"default_replicas": 3,
+			"cpu_limit":        "1000m",
+			"memory_limit":     "2Gi",
+			"dockerfile_path":  "/build/Dockerfile",
+		}), http.StatusOK, 0)
+		var updated model.Application
+		if err := json.Unmarshal(env.Data, &updated); err != nil {
+			t.Fatalf("解析更新结果失败: %v", err)
+		}
+		if updated.DefaultReplicas != 3 || updated.CPULimit != "1000m" || updated.MemoryLimit != "2Gi" || updated.DockerfilePath != "/build/Dockerfile" {
+			t.Fatalf("更新未生效: %+v", updated)
+		}
+		if updated.Name != appName || updated.GitRepo != createBody["git_repo"] {
+			t.Fatalf("未提交的字段不应被修改: %+v", updated)
+		}
+	})
+
+	t.Run("非法名称被拒绝", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, developerTok, map[string]any{
+			"name": "   ",
+		}), http.StatusBadRequest, 40001)
+	})
+
+	t.Run("开发人员无权删除", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/applications/"+appID, developerTok, nil), http.StatusForbidden, 40301)
+	})
+
+	t.Run("管理员软删除应用", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/applications/"+appID, adminTok, nil), http.StatusOK, 0)
+	})
+
+	t.Run("删除后详情返回不存在", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+appID, developerTok, nil), http.StatusNotFound, 40401)
+	})
+
+	t.Run("删除后列表不再展示", func(t *testing.T) {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications?q=user-service", developerTok, nil), http.StatusOK, 0)
+		var result repository.ApplicationListResult
+		_ = json.Unmarshal(env.Data, &result)
+		if result.Total != 0 {
+			t.Fatalf("软删除后列表应为空，实际 total=%d", result.Total)
+		}
+	})
+
+	t.Run("软删除后同名应用可复用", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications", developerTok, createBody), http.StatusCreated, 0)
+	})
+
+	t.Run("软删除记录保留用于审计", func(t *testing.T) {
+		var n int64
+		if err := testDB.Unscoped().Model(&model.Application{}).Where("name = ?", appName).Count(&n).Error; err != nil {
+			t.Fatalf("查询失败: %v", err)
+		}
+		if n != 2 {
+			t.Fatalf("底层应保留 2 条记录（1 软删除 + 1 新建），实际 %d", n)
+		}
+	})
+}

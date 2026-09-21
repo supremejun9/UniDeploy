@@ -1,0 +1,214 @@
+package notification
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/rt"
+)
+
+const feishuHTTPTimeout = 10 * time.Second
+
+// FeishuNotifier 飞书群机器人（自定义机器人 Webhook）
+type FeishuNotifier struct {
+	WebhookURL string
+	Secret     string
+	client     *http.Client
+}
+
+func NewFeishuNotifier(webhookURL string, secret string) *FeishuNotifier {
+	return &FeishuNotifier{
+		WebhookURL: webhookURL,
+		Secret:     secret,
+		client:     &http.Client{Timeout: feishuHTTPTimeout},
+	}
+}
+
+// sign 计算飞书加签：HMAC-SHA256(key=timestamp\nsecret, msg="") 再 base64
+func (f *FeishuNotifier) sign() (ts string, sign string, err error) {
+	if f.Secret == "" {
+		return "", "", nil
+	}
+	ts = strconv.FormatInt(time.Now().Unix(), 10)
+	mac := hmac.New(sha256.New, []byte(ts+"\n"+f.Secret))
+	if _, err := mac.Write([]byte{}); err != nil {
+		return "", "", fmt.Errorf("feishu 加签失败: %w", err)
+	}
+	return ts, base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+// Send 按载荷主题发送飞书通知：
+// 编码失败 / 加签失败 / 网络错误 / HTTP 非 200 / 业务 code 非 0 均返回 error
+func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) error {
+	if payload.Deployment == nil {
+		return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
+	}
+	var card map[string]any
+	switch payload.Topic {
+	case model.OutboxTopicApprovalRequest:
+		card = f.approvalRequestCard(payload.Approvers, payload.Deployment)
+	case model.OutboxTopicApprovalResult:
+		card = f.approvalResultCard(payload.Deployment, payload.Status, payload.Comment)
+	case model.OutboxTopicDeploymentStatus:
+		card = f.deploymentStatusCard(payload.Deployment)
+	default:
+		return fmt.Errorf("feishu 通知未知主题: %s", payload.Topic)
+	}
+	return f.send(ctx, card)
+}
+
+func (f *FeishuNotifier) send(ctx context.Context, card map[string]any) error {
+	payload := map[string]any{
+		"msg_type": "interactive",
+		"card":     card,
+	}
+	ts, sign, err := f.sign()
+	if err != nil {
+		return err
+	}
+	if sign != "" {
+		payload["timestamp"] = ts
+		payload["sign"] = sign
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("feishu 通知编码失败: %w", err)
+	}
+	// Webhook 幂等（重复消息可接受），网络抖动/临时性失败带退避重试；
+	// 重试穷尽后错误继续上抛，由调用方决定失败处置
+	return rt.Do(ctx, 3, 500*time.Millisecond, func() error {
+		return f.post(ctx, body)
+	})
+}
+
+func (f *FeishuNotifier) post(ctx context.Context, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.WebhookURL, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("feishu 通知构造请求失败: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := f.client.Do(req)
+	if err != nil {
+		if rt.RetryableTransport(err) {
+			return rt.Mark(fmt.Errorf("feishu 通知网络错误: %w", err))
+		}
+		return fmt.Errorf("feishu 通知网络错误: %w", err)
+	}
+	defer resp.Body.Close()
+	if rt.RetryableStatus(resp.StatusCode) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
+		return rt.Mark(fmt.Errorf("feishu webhook HTTP %d", resp.StatusCode))
+	}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("feishu webhook HTTP %d: %s", resp.StatusCode, truncateBody(data))
+	}
+	var result struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return fmt.Errorf("feishu webhook 响应解析失败: %w", err)
+	}
+	if result.Code != 0 {
+		return fmt.Errorf("feishu webhook 拒绝: code=%d msg=%s", result.Code, result.Msg)
+	}
+	return nil
+}
+
+// feishuCard 构造飞书消息卡片
+func feishuCard(headerTitle string, headerColor string, lines []string) map[string]any {
+	elements := make([]any, 0, 1)
+	markdown := ""
+	for _, line := range lines {
+		markdown += line + "\n"
+	}
+	elements = append(elements, map[string]any{
+		"tag": "div",
+		"text": map[string]any{
+			"tag":     "lark_md",
+			"content": strings.TrimRight(markdown, "\n"),
+		},
+	})
+	return map[string]any{
+		"header": map[string]any{
+			"title": map[string]any{
+				"tag":     "plain_text",
+				"content": headerTitle,
+			},
+			"template": headerColor,
+		},
+		"elements": elements,
+	}
+}
+
+// approvalRequestCard 审批申请卡片
+func (f *FeishuNotifier) approvalRequestCard(approvers []string, deployment *model.DeploymentRecord) map[string]any {
+	mentions := make([]string, 0, len(approvers))
+	for _, name := range approvers {
+		mentions = append(mentions, "<at id="+name+"></at>")
+	}
+	return feishuCard(
+		"【审批待处理】申请部署 "+deployment.AppName(),
+		"orange",
+		[]string{
+			fmt.Sprintf("**应用:** %s  **镜像:** %s", deployment.AppName(), deployment.ImageTag),
+			fmt.Sprintf("**环境:** %s  **发起人:** %s", deployment.EnvName(), deployment.Operator),
+			"**审批人:** " + strings.Join(mentions, " "),
+			"请前往 UniDeploy 平台「待审批」处理。",
+		},
+	)
+}
+
+// approvalResultCard 审批结果
+func (f *FeishuNotifier) approvalResultCard(deployment *model.DeploymentRecord, status string, comment string) map[string]any {
+	title := "【审批结果】部署申请已通过"
+	color := "green"
+	if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
+		title = "【审批结果】部署申请被拒绝"
+		color = "red"
+	}
+	lines := []string{
+		fmt.Sprintf("**应用:** %s  **镜像:** %s", deployment.AppName(), deployment.ImageTag),
+		fmt.Sprintf("**环境:** %s  **发起人:** %s", deployment.EnvName(), deployment.Operator),
+	}
+	if comment != "" {
+		lines = append(lines, "**审批意见:** "+comment)
+	}
+	return feishuCard(title+" "+deployment.AppName(), color, lines)
+}
+
+// deploymentStatusCard 部署终态通知
+func (f *FeishuNotifier) deploymentStatusCard(deployment *model.DeploymentRecord) map[string]any {
+	title := "【部署通知】"
+	color := "blue"
+	switch deployment.Status {
+	case model.DeploymentStatusSuccess:
+		title += "部署成功"
+		color = "green"
+	case model.DeploymentStatusFailed:
+		title += "部署失败"
+		color = "red"
+	case model.DeploymentStatusRollback:
+		title += "已回滚"
+		color = "orange"
+	case model.DeploymentStatusRejected:
+		title += "部署申请被拒绝"
+		color = "grey"
+	}
+	return feishuCard(title+" "+deployment.AppName(), color, []string{
+		fmt.Sprintf("**应用:** %s  **镜像:** %s", deployment.AppName(), deployment.ImageTag),
+		fmt.Sprintf("**环境:** %s  **发起人:** %s", deployment.EnvName(), deployment.Operator),
+	})
+}

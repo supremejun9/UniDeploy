@@ -1,0 +1,97 @@
+# UniDeploy 业务告警规则
+# 语法校验：promtool check rules alerts.yml
+# 除法类规则在分母为 0（无流量）时结果为 NaN，不会触发，无需额外防护
+groups:
+  - name: unideploy-business
+    rules:
+      # 1a. 通知发件箱积压深度
+      - alert: OutboxPendingBacklog
+        expr: unideploy_outbox_pending > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "通知发件箱积压"
+          description: "待派发通知超过 50 条（当前 {{ $value }}），派发器可能停摆或下游持续故障"
+
+      # 1b. 最老通知滞留超时（比积压条数更早暴露"卡住"）
+      - alert: OutboxOldestPendingTooOld
+        expr: unideploy_outbox_oldest_pending_age_seconds > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "通知发件箱存在长期滞留消息"
+          description: "最老待派发消息已滞留 {{ $value | humanizeDuration }}（阈值 10 分钟），审批提醒可能未送达"
+
+      # 2. 部署成功率（6h 窗口 < 80%）
+      - alert: DeploymentSuccessRateLow
+        expr: |
+          sum(increase(unideploy_deployment_result_total{status="success"}[6h]))
+            /
+          sum(increase(unideploy_deployment_result_total[6h])) < 0.8
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "部署成功率过低"
+          description: "最近 6 小时部署成功率低于 80%（当前 {{ $value | humanizePercentage }}）"
+        # 注：团队部署频次低，1h rate() 窗口样本稀少，个别失败即可击穿阈值造成误报；
+        # 改用 6h 窗口并对 for 延长至 30m，牺牲灵敏度换取低流量下的稳定性
+
+      # 3. ArgoCD API 5xx/失败率（5m 窗口 > 5%）
+      - alert: ArgoCDAPIErrorRateHigh
+        expr: |
+          sum(rate(unideploy_external_api_errors_total{target="argocd"}[5m]))
+            /
+          sum(rate(unideploy_external_api_duration_seconds_count{target="argocd"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ArgoCD API 错误率过高"
+          description: "最近 5 分钟 ArgoCD API 调用失败率超过 5%（当前 {{ $value | humanizePercentage }}），部署状态跟踪可能失真"
+
+      # 4. HTTP 5xx 率（5m 窗口 > 1%）
+      - alert: HTTPErrorRateHigh
+        expr: |
+          sum(rate(unideploy_http_requests_total{status=~"5.."}[5m]))
+            /
+          sum(rate(unideploy_http_requests_total[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HTTP 5xx 错误率过高"
+          description: "最近 5 分钟 HTTP 5xx 占比超过 1%（当前 {{ $value | humanizePercentage }}）"
+
+      # 5. approved 滞留收敛（执行丢失窗口信号，正常应恒为 0）
+      - alert: StaleApprovedConverged
+        expr: increase(unideploy_deployment_stale_approved_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "出现 approved 滞留收敛"
+          description: "最近 10 分钟有 {{ $value }} 条审批通过的部署因长时间未执行被收敛为 failed，说明执行链路存在丢失窗口（进程崩溃/重启）"
+
+      # 6. 后端 Pod 异常重启（依赖 kube-state-metrics，需在集群内部署）
+      - alert: BackendPodRestarting
+        expr: increase(kube_pod_container_status_restarts_total{namespace="unideploy", container="backend"}[30m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "后端 Pod 频繁重启"
+          description: "backend 容器 30 分钟内重启超过 3 次（当前 {{ $value }}），注意结合启动日志与 OOM 事件排查"
+
+      # 7. ArgoCD 配置漂移（R29）：OutOfSync 应用数 > 0 持续 30 分钟。
+      # 指标由后端 GetDriftSummary 周期刷新（unideploy_argocd_drift_apps），
+      # 集群实际状态与 Git 声明不一致超过容忍时间，可能为绕过平台的手工变更
+      - alert: ArgoCDDriftDetected
+        expr: unideploy_argocd_drift_apps > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ArgoCD 检测到配置漂移"
+          description: "{{ $value }} 个应用持续处于 OutOfSync 状态超过 30 分钟，请核查是否绕过平台的手工集群变更"

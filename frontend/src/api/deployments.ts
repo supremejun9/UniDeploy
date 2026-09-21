@@ -1,0 +1,141 @@
+import { client } from './client'
+import type { ApiEnvelope, Paged } from '../types/api'
+import type {
+  CreateDeploymentPayload,
+  DeploymentApproval,
+  DeploymentListParams,
+  DeploymentRecord,
+  DeploymentStatusResult,
+} from '../types/deployment'
+
+export async function createDeployment(payload: CreateDeploymentPayload): Promise<DeploymentRecord> {
+  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+    '/v1/deployments',
+    payload,
+  )
+  return res.data
+}
+
+export async function listDeployments(
+  params: DeploymentListParams,
+): Promise<Paged<DeploymentRecord>> {
+  const res = await client.get<ApiEnvelope<Paged<DeploymentRecord>>, ApiEnvelope<Paged<DeploymentRecord>>>(
+    '/v1/deployments',
+    { params },
+  )
+  return res.data
+}
+
+export async function rollbackDeployment(id: string, reason: string): Promise<DeploymentRecord> {
+  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+    `/v1/deployments/${id}/rollback`,
+    { reason },
+  )
+  return res.data
+}
+
+export async function getDeploymentApproval(id: string): Promise<DeploymentApproval> {
+  const res = await client.get<ApiEnvelope<DeploymentApproval>, ApiEnvelope<DeploymentApproval>>(
+    `/v1/deployments/${id}/approval`,
+  )
+  return res.data
+}
+
+export async function approveDeployment(id: string, comment?: string): Promise<DeploymentRecord> {
+  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+    `/v1/deployments/${id}/approval/approve`,
+    comment ? { comment } : {},
+  )
+  return res.data
+}
+
+export async function rejectDeployment(id: string, comment: string): Promise<DeploymentRecord> {
+  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+    `/v1/deployments/${id}/approval/reject`,
+    { comment },
+  )
+  return res.data
+}
+
+// ---- 运行时详情（资源树 / 事件 / Pod 日志） ----
+
+export interface WorkloadDeployment {
+  name: string
+  replicas: number
+  ready: number
+  available: number
+  pods: Array<{
+    name: string
+    status: string
+    restarts: number
+    start_time: string | null
+    containers: Array<{
+      name: string
+      image: string
+      ready: boolean
+      restarts: number
+      state: string
+      state_reason?: string
+    }>
+  }>
+}
+
+export interface PodEvent {
+  first_seen: string
+  last_seen: string
+  type: string
+  reason: string
+  message: string
+  count: number
+  object_name: string
+}
+
+export interface PodLogResult {
+  pod: string
+  container: string
+  fetched_at: string
+  log: string
+}
+
+export async function getDeploymentResources(id: string): Promise<WorkloadDeployment[]> {
+  const res = await client.get<
+    ApiEnvelope<WorkloadDeployment[]>,
+    ApiEnvelope<WorkloadDeployment[]>
+  >(`/v1/deployments/${id}/resources`)
+  return res.data
+}
+
+export async function getDeploymentEvents(id: string, pod?: string): Promise<PodEvent[]> {
+  const res = await client.get<ApiEnvelope<PodEvent[]>, ApiEnvelope<PodEvent[]>>(
+    `/v1/deployments/${id}/events`,
+    { params: pod ? { pod } : undefined },
+  )
+  return res.data
+}
+
+export async function getDeploymentPodLog(
+  id: string,
+  pod: string,
+  container?: string,
+  tail = 500,
+): Promise<PodLogResult> {
+  const res = await client.get<ApiEnvelope<PodLogResult>, ApiEnvelope<PodLogResult>>(
+    `/v1/deployments/${id}/pod-logs`,
+    { params: { pod, container, tail } },
+  )
+  return res.data
+}
+
+export async function syncDeployment(id: string): Promise<DeploymentRecord> {
+  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+    `/v1/deployments/${id}/sync`,
+  )
+  return res.data
+}
+
+export async function getDeploymentStatus(id: string): Promise<DeploymentStatusResult> {
+  const res = await client.get<ApiEnvelope<DeploymentStatusResult>, ApiEnvelope<DeploymentStatusResult>>(
+    `/v1/deployments/${id}/status`,
+  )
+  return res.data
+}

@@ -1,0 +1,124 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unideploy-backend
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+spec:
+  # R08 多副本：副本数 2。WS 一次性票据（Redis GETDEL 一次性语义）与登录限流
+  # （Redis INCR 共享计数）已迁 Redis，恢复与后台任务经 K8s Lease 选主收敛到单副本执行，
+  # 非 leader 副本仍正常服务 HTTP/WS
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-backend
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # 反亲和（preferred，按 hostname）：双副本尽量分散到不同节点，
+      # 节点故障时不至同时损失全部副本；不强求（小集群可能节点数不足）
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: unideploy-backend
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: backend
+          image: 'ghcr.io/<org>/unideploy-backend:IMAGE_TAG_PLACEHOLDER'
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APP_MODE
+              value: release
+            - name: SERVER_PORT
+              value: "8080"
+            - name: DB_HOST
+              value: unideploy-postgres
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: unideploy
+            - name: DB_NAME
+              value: unideploy
+            - name: DB_SSLMODE
+              # R04 传输加密：集群内数据库连接强制 SSL（postgres StatefulSet 需启用 ssl=on）
+              value: require
+            - name: DB_AUTO_MIGRATE
+              value: "false"
+            - name: INIT_ADMIN_USERNAME
+              value: admin
+            - name: REDIS_ADDR
+              # R08 多副本：WS 票据与登录限流的共享存储（单实例 Redis，非 Cluster/哨兵）；
+              # Redis 不可用时票据 fail-closed（WS 暂不可用）、限流降级各副本内存实现
+              value: unideploy-redis:6379
+            - name: POD_NAMESPACE
+              # R08 多副本：选主 Lease（unideploy-backend-leader）所在命名空间；
+              # 该变量非空即启用选主，多副本部署必须注入
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          envFrom:
+            - secretRef:
+                name: unideploy-secrets
+          livenessProbe:
+            # 存活探针：/healthz 仅证明进程存活，不查依赖（DB 抖动不应触发容器重启）
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            # 就绪探针：/readyz 检查数据库连通性，DB 不可用时返回 503 摘除流量
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # 优雅关停：SIGTERM 后 HTTP 排空（10s）+ 后台任务排空（5s）需要约 15s，
+          # 高于默认 30s 留出余量
+          terminationGracePeriodSeconds: 40
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unideploy-backend
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+spec:
+  selector:
+    app.kubernetes.io/name: unideploy-backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

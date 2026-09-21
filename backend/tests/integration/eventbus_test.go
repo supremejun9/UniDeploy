@@ -1,0 +1,221 @@
+package integration
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/eventbus"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+)
+
+// webhookRecorder 出站 Webhook 接收器：记录请求头与原始请求体（并发安全）
+type webhookRecorder struct {
+	mu     sync.Mutex
+	bodies [][]byte
+	sigs   []string
+}
+
+func (r *webhookRecorder) handler() http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.sigs = append(r.sigs, req.Header.Get("X-UniDeploy-Signature"))
+		r.bodies = append(r.bodies, body)
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func (r *webhookRecorder) snapshot() ([][]byte, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]byte, len(r.bodies))
+	copy(out, r.bodies)
+	return out, append([]string(nil), r.sigs...)
+}
+
+func verifyWebhookSignature(t *testing.T, secret string, body []byte, sig string) {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(sig), []byte(want)) {
+		t.Fatalf("HMAC 签名校验失败：got=%s want=%s", sig, want)
+	}
+}
+
+// waitForPlatformEvent 轮询等待指定主题的事件入库（业务事务提交后可见）
+func waitForPlatformEvent(t *testing.T, topic string) model.PlatformEvent {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var evt model.PlatformEvent
+		err := testDB.Where("topic = ?", topic).Order("created_at DESC").First(&evt).Error
+		if err == nil {
+			return evt
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("30 秒内未出现主题为 %s 的平台事件", topic)
+	return model.PlatformEvent{}
+}
+
+// runEventDispatch 手动驱动一轮事件分发（集成测试不启动后台分发循环）
+func runEventDispatch(t *testing.T, dispatcher *eventbus.Dispatcher) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dispatcher.ProcessOnce(ctx)
+}
+
+// cleanEventBusTables 清理事件总线相关表：测试共享同一数据库，
+// 前序测试的事件残留会让「最新事件」断言与分发状态断言失真
+func cleanEventBusTables(t *testing.T) {
+	t.Helper()
+	if err := testDB.Exec("TRUNCATE TABLE platform_events").Error; err != nil {
+		t.Fatalf("清理 platform_events 失败: %v", err)
+	}
+	if err := testDB.Exec("TRUNCATE TABLE notification_outbox").Error; err != nil {
+		t.Fatalf("清理 notification_outbox 失败: %v", err)
+	}
+}
+
+// TestEventBusDeploymentToWebhook 验收链路（任务包 09 R27）：
+// 部署成功 → platform_events 有记录（created/succeeded）→ 分发后
+// webhook 订阅者收到带正确 HMAC-SHA256 签名的 POST，通知订阅者转写 outbox
+func TestEventBusDeploymentToWebhook(t *testing.T) {
+	cleanEventBusTables(t)
+	recorder := &webhookRecorder{}
+	webhookSrv := httptest.NewServer(recorder.handler())
+	t.Cleanup(webhookSrv.Close)
+	secret := "it-webhook-secret"
+
+	server := newTestServer(t)
+	// 配置出站 Webhook（保存即生效，secret 加密落库）
+	requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/settings/webhooks", adminTok, map[string]any{
+		"enabled": true,
+		"urls":    []string{webhookSrv.URL},
+		"secret":  secret,
+	}), http.StatusOK, 0)
+
+	// 免审批部署走完整流程（假 ArgoCD 前两次 Progressing 后立即 Healthy/Synced）
+	argocdSrv := startFakeArgoCDForDeploy(t)
+	appID, envID := createAppAndEnv(t, server, "eventbus-svc", "staging", argocdSrv.URL)
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
+		"application_id": appID,
+		"environment_id": envID,
+		"image_tag":      "v1.0.0",
+	}), http.StatusCreated, 0)
+
+	// deployment.created 事件随业务写入落库（payload 携带应用归属，不含密钥）
+	created := waitForPlatformEvent(t, model.TopicDeploymentCreated)
+	if created.AggregateType != model.AggregateDeployment || created.AggregateID == "" {
+		t.Fatalf("deployment.created 事件不合法: %+v", created)
+	}
+	if created.Payload["application_id"] != appID {
+		t.Fatalf("deployment.created payload 缺少 application_id: %v", created.Payload)
+	}
+
+	// 等待部署收敛 success（轮询终态路径发布 deployment.succeeded）
+	succeeded := waitForPlatformEvent(t, model.TopicDeploymentSucceeded)
+	if succeeded.Payload["status"] != model.DeploymentStatusSuccess {
+		t.Fatalf("deployment.succeeded payload 状态不正确: %v", succeeded.Payload)
+	}
+
+	// 手动驱动事件分发：通知转写 + 出站 Webhook
+	dispatcher := eventbus.NewDispatcher(
+		repository.NewPlatformEventRepository(testDB),
+		eventbus.NewNotificationBridge(repository.NewOutboxRepository(testDB)),
+		eventbus.NewWebhookSubscriber(repository.NewSystemSettingRepository(testDB)),
+	)
+	runEventDispatch(t, dispatcher)
+
+	// 事件标记为已分发
+	var after model.PlatformEvent
+	if err := testDB.Where("id = ?", succeeded.ID).First(&after).Error; err != nil {
+		t.Fatalf("查询事件失败: %v", err)
+	}
+	if after.Status != model.EventStatusSent {
+		t.Fatalf("事件应标记为 sent，实际 %s（last_error=%s）", after.Status, after.LastError)
+	}
+
+	// Webhook 收到 created+succeeded 两次投递，签名均可用同一密钥验证
+	bodies, sigs := recorder.snapshot()
+	if len(bodies) < 2 {
+		t.Fatalf("Webhook 应收到两次投递，实际 %d 次", len(bodies))
+	}
+	topics := map[string]bool{}
+	for i, body := range bodies {
+		verifyWebhookSignature(t, secret, body, sigs[i])
+		var parsed struct {
+			Topic string `json:"topic"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			t.Fatalf("解析 Webhook 请求体失败: %v", err)
+		}
+		topics[parsed.Topic] = true
+	}
+	if !topics[model.TopicDeploymentCreated] || !topics[model.TopicDeploymentSucceeded] {
+		t.Fatalf("Webhook 收到的主题不完整: %v", topics)
+	}
+
+	// 通知订阅者已把终态事件转写进通知 outbox（outbox 表保留给通知）
+	var notified int64
+	if err := testDB.Model(&model.NotificationOutbox{}).
+		Where("topic = ? AND deployment_id = ?", model.OutboxTopicDeploymentStatus, succeeded.AggregateID).
+		Count(&notified).Error; err != nil {
+		t.Fatalf("查询通知 outbox 失败: %v", err)
+	}
+	if notified == 0 {
+		t.Fatal("部署终态事件应被通知订阅者转写进 outbox")
+	}
+}
+
+// TestEventBusApprovalEvents 审批路径事件（任务包 09 R27）：
+// requested/approved 在 approval_repository 业务事务内落库
+func TestEventBusApprovalEvents(t *testing.T) {
+	cleanEventBusTables(t)
+	server := newTestServer(t)
+	argocdSrv, _ := startFakeArgoCDForRollback(t)
+	appID, _ := createAppAndEnv(t, server, "eventbus-approval-svc", "staging-eventbus", argocdSrv.URL)
+	envID := createApprovalEnv(t, server, "prod-eventbus", argocdSrv.URL)
+
+	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v2.0.0")
+	if recordID == "" {
+		t.Fatal("应创建部署记录")
+	}
+
+	// approval.requested 与部署/审批单同事务落库，payload 携带审批人列表
+	requested := waitForPlatformEvent(t, model.TopicApprovalRequested)
+	if requested.AggregateID != recordID {
+		t.Fatalf("approval.requested 聚合 ID 应为部署 ID，实际 %s", requested.AggregateID)
+	}
+	approvers, _ := requested.Payload["approvers"].([]any)
+	if len(approvers) == 0 || approvers[0] != "admin-user" {
+		t.Fatalf("approval.requested 应携带审批人列表: %v", requested.Payload)
+	}
+	var createdEvt model.PlatformEvent
+	if err := testDB.Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, recordID).
+		First(&createdEvt).Error; err != nil {
+		t.Fatal("deployment.created 事件应与审批路径同事务落库")
+	}
+
+	// 审批通过：approval.approved 事务内落库
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", adminTok, map[string]any{
+		"comment": "LGTM",
+	}), http.StatusOK, 0)
+	approved := waitForPlatformEvent(t, model.TopicApprovalApproved)
+	if approved.AggregateID != recordID || approved.Payload["status"] != model.ApprovalStatusApproved {
+		t.Fatalf("approval.approved 事件不正确: %+v", approved)
+	}
+}
