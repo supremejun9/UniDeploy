@@ -380,9 +380,9 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 			}
 			return nil, credErr
 		}
-		registryURL := strings.TrimSpace(cred.RegistryURL)
-		if registryURL == "" {
-			registryURL = strings.TrimSpace(app.RegistryURL)
+		registryURL, urlErr := applicationRegistryURL(app.RegistryURL, cred.RegistryURL)
+		if urlErr != nil {
+			return nil, urlErr
 		}
 		client, prefix, err = registry.ClientForCredential(registry.CredentialParams{
 			Type:        cred.Type,
@@ -403,7 +403,7 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 	if err != nil {
 		switch {
 		case errors.Is(err, registry.ErrUnauthorized):
-			return nil, errx.Unauthorized("镜像仓库认证失败，请检查仓库凭证配置")
+			return nil, errx.Validation("镜像仓库认证失败，请检查仓库凭证配置")
 		case errors.Is(err, registry.ErrRepositoryNotFound):
 			return nil, errx.NotFound("镜像仓库不存在: " + repo)
 		default:
@@ -411,4 +411,18 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 		}
 	}
 	return tags, nil
+}
+
+// 应用决定项目路径，凭证提供认证；禁止将凭证发送给不同仓库。
+func applicationRegistryURL(appURL, credentialURL string) (string, error) {
+	appURL, credentialURL = strings.TrimSpace(appURL), strings.TrimSpace(credentialURL)
+	if appURL == "" {
+		return credentialURL, nil
+	}
+	appBase, _ := registry.SplitBaseAndPrefix(appURL)
+	credentialBase, _ := registry.SplitBaseAndPrefix(credentialURL)
+	if credentialBase != "" && !strings.EqualFold(appBase, credentialBase) {
+		return "", errx.Validation("应用仓库地址与镜像凭证地址不一致，请选择对应仓库的凭证")
+	}
+	return appURL, nil
 }

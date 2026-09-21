@@ -44,6 +44,8 @@ services:
       context: ../backend
     image: unideploy/backend:latest
     restart: unless-stopped
+    extra_hosts:
+      - "lb.kubesphere.local:10.80.8.5"
     depends_on:
       postgres:
         condition: service_healthy
