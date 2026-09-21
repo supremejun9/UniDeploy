@@ -13,15 +13,24 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 | Phase 3.2 | 全局仪表盘：概览统计、7 天趋势、环境健康、活动时间线，默认首页 | ✅ 完成 |
 | Phase 3.5 | 极简审批流（48h 超时自动拒绝）+ 钉钉/飞书通知 + 待审批页 | ✅ 完成 |
 | Phase 3.6（二期增强） | LDAP 登录与用户自动开通、自定义角色/权限矩阵、企业微信通知、制品库（上传/下载/删除）、华为云 SWR 镜像仓库 | ✅ 完成 |
-| Phase 3.3 | 审计日志 | 待开始 |
-| Phase 4 | 灰度/金丝雀发布、更完整的审批（多级审批/审批人组） | 待开始 |
+| Phase 3.3 | 审计日志：30+ 写路由留痕（含失败操作）、登录成败、Pod 终端会话、审计导出自审，CSV 导出流式化 | ✅ 完成 |
+| Phase 5.1（资源隔离） | 应用成员归属模型：非成员对应用/部署/流水线/Pod 全接口不可见（统一 404），创建者自动成为 owner，成员管理 API 与前端面板 | ✅ 完成 |
+| Phase 5.2（状态机与回滚） | 部署状态机集中（转移表唯一权威）、ArgoCD 终态判定共享常量、回滚改为先落库后外调（杜绝静默回滚）、Jenkins 构建失败详情归档 | ✅ 完成 |
+| Phase 5.3（安全加固） | 密钥重加密迁移工具（`cmd/reencrypt`）、前端依赖锁定（npm ci 强制）、registry SSRF 加固（DNS 解析复查+重定向校验+PathEscape）、容器 securityContext 全覆盖 | ✅ 完成 |
+| Phase 5.4（运维闭环） | 告警链路闭环（promtool 校验进 CI）、PG 自动备份 CronJob、审计/outbox 保留策略（可配天数）、20+ 业务指标补全（DB 连接池/构建终态/审批等待/磁盘用量） | ✅ 完成 |
+| Phase 5.5（数据洞察） | DORA 四指标（部署频率/前置时长/MTTR/变更失败率）、ArgoCD 配置漂移检测与告警 | ✅ 完成 |
+| Phase 5.6（架构演进） | 轮询框架抽包（internal/poller）、CI 质量门禁（golangci-lint/gosec/govulncheck/覆盖率）、镜像自动构建（GHCR）、多副本解锁（Redis 票据与限流共享 + K8s leader election） | ✅ 完成 |
+| Phase 5.7（平台能力） | 个人 API Token（scope 授权）、多级审批链（any/all 模式）、平台事件总线（出站 Webhook HMAC 签名）、SSE 实时推送替代前端轮询 | ✅ 完成 |
+| Phase 4 | 灰度/金丝雀发布（对接 Argo Rollouts）、制品晋级（digest 锁定部署）、对象存储后端 | 待开始 |
 
-## 仪表盘（Phase 3.2）
+## 仪表盘（Phase 3.2 + Phase 5.5）
 
 登录后默认进入仪表盘（`/dashboard`），适配大屏投屏：
 
 - **总览卡片行**：应用总数、今日部署/构建（带较昨日增减趋势）、部署/构建成功率（成功数 / 终态数）、近 30 天平均部署耗时
 - **近 7 天趋势**（ECharts 折线）：部署与构建数量按天分组，无数据日期补 0
+- **DORA 指标卡**：近 30 天部署频率、变更前置时长、MTTR、变更失败率（`GET /api/v1/dashboard/dora`）
+- **配置漂移角标**：ArgoCD OutOfSync 应用计数与列表（`GET /api/v1/dashboard/drift`），漂移超 30 分钟触发告警
 - **环境健康卡片**：集群状态复用「测试连通」结果（healthy / unhealthy / unknown，持久化于环境记录），Pod 总数与 ArgoCD Degraded 应用数来自实时查询（60s 缓存，避免自动刷新打爆集群），24h 部署数与成功率来自本地记录
 - **最近活动时间线**：部署 + 构建 UNION 合并、按时间倒序 20 条，点击跳转对应历史页
 - **自动刷新**：默认开启 10s；外部集群调用带 3s 超时与 60s 进程级缓存
@@ -32,49 +41,67 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 
 ## 技术栈
 
-- **后端**：Go 1.22+ / Gin / GORM / PostgreSQL 15+ / golang-jwt v5 / zap / bcrypt / AES-GCM
-- **前端**：React 18 / TypeScript / Vite / Ant Design 5 / Zustand / TanStack Query / Axios
-- **基础设施**：Docker、Kubernetes（后续交付）
+- **后端**：Go 1.22+ / Gin / GORM / PostgreSQL 15+ / golang-jwt v5 / zap / bcrypt / AES-GCM / go-redis v9 / client-go leader election
+- **前端**：React 18 / TypeScript / Vite / Ant Design 5 / Zustand / TanStack Query / Axios / EventSource（SSE）
+- **基础设施**：Docker、Kubernetes（backend 双副本 + leader election）、Redis（WS 票据 / 登录限流共享）、GHCR 镜像发布
 
 ## 目录结构
 
 ```
 UniDeploy/
 ├── backend/                      # Go 后端
-│   ├── cmd/server/               # 入口 main.go（Swagger 全局信息）
+│   ├── cmd/server/               # 入口 main.go（装配、优雅退出、leader 任务）
+│   ├── cmd/reencrypt/            # 密钥轮换工具（SECRET_ENCRYPT_KEY 迁移，--dry-run）
 │   ├── internal/
-│   │   ├── argocd/               # ArgoCD API 客户端 + Application YAML 模板
-│   │   ├── k8s/                  # K8s 连通性检查（client-go）
+│   │   ├── argocd/               # ArgoCD API 客户端 + Application YAML 模板 + Webhook
+│   │   ├── jenkins/              # Jenkins 客户端 + 构建失败详情 + Webhook
+│   │   ├── k8s/                  # client-go：资源树/Pod 日志/exec 终端/网络探测
+│   │   ├── registry/             # Harbor/DockerHub/SWR 客户端 + SSRF 防护（DNS 复查）
+│   │   ├── notification/         # 钉钉/飞书/企微 + 动态热更
+│   │   ├── webhook/              # GitHub/GitLab push 自动构建（HMAC 校验）
+│   │   ├── eventbus/             # 平台事件总线：分发/出站 Webhook/SSE 桥/通知桥
+│   │   ├── poller/               # 通用轮询框架（部署与构建共用，race 测试锁定）
+│   │   ├── leader/               # K8s leader election（后台任务单 leader 执行）
+│   │   ├── dashboard/            # 仪表盘 + DORA 四指标 + 漂移检测
+│   │   ├── artifact/             # 制品本地存储（对象存储预留扩展点）
+│   │   ├── metrics/              # Prometheus 指标定义（20+ 业务指标）
 │   │   ├── config/               # 环境变量配置加载
-│   │   ├── docs/               # swag 生成的 OpenAPI 文档（提交入库）
-│   │   ├── handler/              # HTTP 处理器（含 Swagger 注解）
-│   │   ├── middleware/           # JWT 认证 / RBAC / CORS / 请求日志
-│   │   ├── model/                # GORM 模型（User/Application/Environment/DeploymentRecord）
-│   │   ├── repository/           # 数据访问层
+│   │   ├── docs/                 # swag 生成的 OpenAPI 文档（提交入库）
+│   │   ├── handler/              # HTTP 处理器（含 Swagger 注解、归属校验）
+│   │   ├── middleware/           # JWT 认证 / RBAC / 归属守卫 / 审计 / 指标 / WS 票据
+│   │   ├── model/                # GORM 模型（含部署状态机/ArgoCD 状态常量）
+│   │   ├── repository/           # 数据访问层（CAS 状态原语、SKIP LOCKED）
 │   │   ├── router/               # 路由注册（含 /swagger 入口）
-│   │   └── service/              # 业务逻辑（认证/应用/环境/部署）
+│   │   └── service/              # 业务逻辑（部署/审批链/令牌/保留策略/事件发布）
 │   ├── pkg/
-│   │   ├── crypto/               # 敏感字段 AES-GCM 加密（kubeconfig/ArgoCD Token）
-│   │   ├── database/             # PostgreSQL 连接与迁移
+│   │   ├── crypto/               # 敏感字段 AES-256-GCM 加密
+│   │   ├── database/             # PostgreSQL 连接、迁移与连接池指标
 │   │   ├── errx/                 # 统一业务错误（错误码）
 │   │   ├── jwtx/                 # JWT 签发与校验
-│   │   ├── logger/               # zap 结构化日志
-│   │   └── response/             # 统一 JSON 响应封装
-│   ├── migrations/0001_init.sql  # 生产环境建表脚本
-│   ├── tests/integration/        # 集成测试（真实 PostgreSQL test_db + 模拟 K8s/ArgoCD）
+│   │   ├── logger/               # zap 结构化日志（request_id/trace 传递）
+│   │   ├── response/             # 统一 JSON 响应封装
+│   │   └── safego/ rt/           # goroutine recover 封装 / 重试工具
+│   ├── migrations/0001~0025      # 全量建表与变更脚本（漂移门禁测试锁定）
+│   ├── tests/integration/        # 集成测试（真实 PostgreSQL test_db + 模拟 K8s/ArgoCD/Jenkins）
+│   ├── tests/e2e/                # 进程内全链路冒烟（登录→构建→审批→部署→回滚）
 │   └── .env.example
 ├── frontend/                     # React 前端
 │   └── src/
-│       ├── api/                  # axios 封装与接口定义
-│       ├── components/           # 路由守卫 / 角色守卫
+│       ├── api/                  # axios 封装、SSE 客户端（sse.ts，替代轮询）
+│       ├── components/           # 业务组件（成员面板/审批链/终端/日志）
 │       ├── layouts/              # 主布局（侧边栏 + 头部）
-│       ├── pages/                # 登录 / 仪表盘 / 应用列表 / 部署控制台 / 环境管理 / SSO 回调
+│       ├── pages/                # 登录 / 仪表盘 / 应用 / 部署控制台 / 审批 / 制品 / 设置
 │       ├── router/               # 路由表
-│       ├── stores/               # Zustand 认证状态
+│       ├── stores/               # Zustand 认证状态（sessionStorage）
 │       └── types/                # TypeScript 类型
-└── deploy/
-    ├── k8s/                      # Kustomize base（5 个清单 + kustomization.yaml）
-    └── overlays/                 # dev / prod 环境差异化配置
+├── deploy/
+│   ├── k8s/                      # Kustomize base（backend 2 副本/redis/备份 CronJob/PDB）
+│   ├── overlays/                 # dev / prod 环境差异化配置
+│   ├── prometheus/               # compose 与 k8s 两套抓取配置 + 告警规则（promtool 校验）
+│   ├── alertmanager/             # 告警路由与接收器
+│   └── docker-compose.yml        # 一键部署（含 redis 与监控栈）
+├── scripts/db-backup/            # pg_dump 备份/恢复/演练脚本
+└── docs/handoff/                 # 改造任务包文档（AI 会话交接）
 ```
 
 ## 本地开发
@@ -200,6 +227,14 @@ cd backend && go test ./tests/integration -v -timeout 300s
 | POST | `/api/v1/artifact-repositories/:id/artifacts` | multipart 上传制品（`file` 必填；`version`/`application_id` 可选） | `artifacts:upload` |
 | GET | `/api/v1/artifacts/:id/download` | 流式下载制品（带 SHA256 响应头） | `artifacts:view` |
 | DELETE | `/api/v1/artifacts/:id` | 删除制品记录与物理文件 | `artifacts:delete` |
+| GET/POST | `/api/v1/applications/:id/members` | 应用成员列表 / 添加（owner/admin）；非成员对所有应用维度接口统一 404 | 登录（成员可见） |
+| DELETE | `/api/v1/applications/:id/members/:userId` | 移除成员（软删，可重新添加恢复） | owner/admin |
+| GET/POST/DELETE | `/api/v1/tokens` | 个人 API Token 管理（`unid_` 前缀仅创建时返回一次，scope：`read`/`deploy`，用法见 [docs/api-token-example.md](docs/api-token-example.md)） | 登录 |
+| GET | `/api/v1/dashboard/dora?days=30` | DORA 四指标：部署频率、变更前置时长、MTTR、变更失败率 | 登录 |
+| GET | `/api/v1/dashboard/drift` | ArgoCD 配置漂移（OutOfSync）应用列表 | 登录 |
+| GET | `/api/v1/events/stream` | SSE 实时事件流（部署/构建/审批状态推送，按应用归属过滤，15s 心跳） | 登录 |
+
+出站 Webhook：在「系统设置 → 通知」中配置订阅 URL，平台事件（`deployment.*`/`approval.*`/`pipeline.*`）经事件总线投递，带 `X-UniDeploy-Signature`（HMAC-SHA256）签名头，失败自动退避重试。
 
 统一响应格式：
 
@@ -321,17 +356,21 @@ ArgoCD 状态更新默认由后端每 5 秒轮询获取；配置 Webhook 后，�
 ## 安全设计
 
 - 密码 bcrypt 哈希存储；JWT（HS256）默认 24 小时有效期
-- 会话凭证经 **HttpOnly + SameSite=Strict Cookie** 下发（`unideploy_token`），前端 JS 不可读（防 XSS 窃取）；浏览器 WebSocket 走 60 秒一次性 ticket（`GET /api/v1/ws-ticket` 换取），URL 不再携带长期 JWT；CLI/集成测试可用 `Authorization: Bearer` 头
-- 登录限流：账号+IP 双维度，连续 5 次失败锁定 15 分钟；改密/删号后旧 Token 立即失效（token_version 吊销）
-- 环境表的 kubeconfig / ArgoCD Token 通过 AES-256-GCM 加密落库（`SECRET_ENCRYPT_KEY`），接口不回显；LDAP Bind 密码、通知 secret、Jenkins Token、华为云 SK 同样加密存储
-- 生产环境 Pod 运维操作（日志/终端/网络探测）**默认全局禁用**，`POD_PROD_OPERATIONS_ENABLED=true` 显式开启；开启后 prod 仍额外要求 `pods:logs` / `pods:exec` 权限，终端会话记录审计日志
-- OAuth2 授权码流程带 state 防 CSRF；JIT 自动开通默认关闭且受邮箱域名白名单约束；Jenkins 回调要求 `X-UniDeploy-Token`（恒时比较，未配置一律 401）
-- RBAC：`admin` 全部权限，`developer` 应用读写与开发/测试部署（部署模块 Phase 2），`ops` 可删除应用与管理环境
+- 会话凭证经 **HttpOnly + SameSite=Strict Cookie** 下发（`unideploy_token`），前端 JS 不可读（防 XSS 窃取）；浏览器 WebSocket 走 60 秒一次性 ticket（`GET /api/v1/ws-ticket` 换取），URL 不再携带长期 JWT；CLI/CI 用个人 API Token（`Authorization: Bearer unid_...`，scope 限制可调用的接口集）或 Bearer 头
+- **应用成员归属隔离**：非成员对应用详情/部署/回滚/流水线/Pod 日志与终端全链路接口统一返回 404（不泄露存在性）；admin 全局可见；成员变更下一请求即时生效
+- 登录限流：账号+IP 双维度，连续 5 次失败锁定 15 分钟；配置 Redis 后多副本共享计数，未配置时降级进程内存；改密/删号后旧 Token 立即失效（token_version 吊销）
+- 环境表的 kubeconfig / ArgoCD Token 通过 AES-256-GCM 加密落库（`SECRET_ENCRYPT_KEY`），接口不回显；LDAP Bind 密码、通知 secret、Jenkins Token、华为云 SK 同样加密存储；密钥轮换用 `cmd/reencrypt`（支持 dry-run）
+- 镜像仓库客户端 SSRF 防护：端点黑名单 + DNS 解析结果复查（防 rebinding）+ 重定向逐跳校验；仓库名/Tag 全部 PathEscape
+- 生产环境 Pod 运维操作（日志/终端/网络探测）**默认全局禁用**，`POD_PROD_OPERATIONS_ENABLED=true` 显式开启；开启后 prod 仍额外要求 `pods:logs` / `pods:exec` 权限；终端会话起止写审计库（不记录键盘输入）
+- **审计覆盖**：30+ 写路由（含失败操作）、登录成败、Pod 终端会话、网络探测、审计导出行为本身；敏感字段打码；audit_logs 保留天数可配（默认 180，定时分批清理）
+- OAuth2 授权码流程带 state 防 CSRF；JIT 自动开通默认关闭且受邮箱域名白名单约束；所有 Webhook/回调令牌恒时比较，未配置一律 401
+- RBAC + 归属双层：功能权限 24 点（`admin` 全量、`developer` 应用读写与开发/测试部署、`ops` 环境管理与删除应用）；资源可见性由应用成员关系决定
 
 ## 数据库迁移
 
 - 开发环境：`DB_AUTO_MIGRATE=true` 时 GORM 自动建表
-- 生产环境：`DB_AUTO_MIGRATE=false`，使用 `backend/migrations/0001_init.sql`
+- 生产环境：`DB_AUTO_MIGRATE=false`，使用 `backend/migrations/0001_init.sql` 起的全部幂等脚本（当前 0001~0025）
+- 迁移与 GORM 模型有漂移门禁测试（`migration_drift_test`），新增表/字段必须同时补迁移文件
 
 ## 部署
 
@@ -370,37 +409,21 @@ kubectl apply -k deploy/k8s
 
 清单说明：
 
-- `deploy/k8s/`：base —— backend/frontend Deployment（各 2 副本，探针、资源限制）、PostgreSQL StatefulSet（headless Service + PVC）、Secret（placeholder）、Ingress（`/api`、`/swagger` 路由到后端，其余到前端）
-- `deploy/overlays/dev`：namespace `unideploy-dev`，单副本，镜像 tag `dev`，独立域名
-- `deploy/overlays/prod`：namespace `unideploy-prod`，backend **单副本**（见下方多副本限制）+ 提升资源请求，frontend 2 副本，镜像 tag `v0.1.0`，独立域名
+- `deploy/k8s/`：base —— backend/frontend Deployment（backend 2 副本 + PDB，探针、资源限制、securityContext）、Redis（票据/限流共享）、PostgreSQL StatefulSet（headless Service + PVC + ssl=on，backend 走 `DB_SSLMODE=require`）、每日备份 CronJob（PVC 保留 7 份）、Secret（placeholder）、Ingress（`/api`、`/swagger` 路由到后端，其余到前端）
+- `deploy/overlays/dev`：namespace `unideploy-dev`，镜像 tag `dev`（CI main 分支自动构建推送 GHCR），独立域名
+- `deploy/overlays/prod`：namespace `unideploy-prod`，backend 2 副本，frontend 2 副本，镜像 tag 按 commit SHA 追溯，独立域名
 
-> 生产环境数据库建议使用托管 PostgreSQL，替换 StatefulSet 为外部连接配置。
+监控：`deploy/prometheus/` 提供 compose 与 k8s 两套抓取配置（含 `alerting:` 段，告警规则 promtool 校验进 CI）；`deploy/alertmanager/` 为告警路由（receiver 需填入真实 webhook 地址）。内置告警：outbox 积压、部署成功率、ArgoCD 错误率、HTTP 5xx、approved 滞留收敛、Pod 重启、配置漂移。
 
-### 后端多副本限制（重要）
+### 后端多副本架构
 
-**当前版本后端仅支持单副本部署**（prod overlay 已收敛为 1）。原因：
+backend 支持 **2 副本部署**（prod 默认），职责分离：
 
-- 部署/构建状态轮询存活于进程内存，多副本会对同一记录重复轮询（有条件写防终态覆盖，但浪费且无任务归属语义）
-- 「系统设置」热更新（通知/Jenkins 配置）只作用于收到请求的副本，其余副本需重启才生效
-- 权限缓存失效为进程内语义，改角色后其他副本最长 60s 内继续放行旧权限
+- **leader 副本**（K8s Lease 选主，`unideploy-backend-leader`）：部署/构建状态轮询、启动恢复扫描、审批过期扫描、outbox 派发、环境探活、保留策略清理——全部后台任务单 leader 执行；leader 失联 15s 内自动切换
+- **全部副本**：无状态服务 HTTP/WS/SSE，票据与登录限流经 Redis 共享
+- 未配置 `REDIS_ADDR` / 非 K8s 环境（无 `POD_NAMESPACE`）自动降级单实例模式，行为向后兼容
 
-通知 outbox 派发与部署并发互斥（部分唯一索引）已具备多副本安全语义，可直接扩展。多副本支持路线：任务租约表（DB 认领 + 心跳续约）→ 配置/缓存变更广播 → 恢复多副本。
-
-## 仪表盘（Phase 3.2）
-
-登录后默认进入仪表盘（`/dashboard`），适配大屏投屏：
-
-- **总览卡片行**：应用总数、今日部署/构建（带较昨日增减趋势）、部署/构建成功率（成功数 / 终态数）、近 30 天平均部署耗时
-- **近 7 天趋势**（ECharts 折线）：部署与构建数量按天分组，无数据日期补 0
-- **环境健康卡片**：集群状态复用「测试连通」结果（healthy / unhealthy / unknown，持久化于环境记录），Pod 总数与 ArgoCD Degraded 应用数来自实时查询（60s 缓存，避免自动刷新打爆集群），24h 部署数与成功率来自本地记录
-- **最近活动时间线**：部署 + 构建 UNION 合并、按时间倒序 20 条，点击跳转对应历史页
-- **自动刷新**：默认开启 10s；外部集群调用带 3s 超时与 60s 进程级缓存
-
-聚合实现：全部统计使用 `COUNT + GROUP BY` 单查询完成，活动使用 `UNION ALL` 数据库侧排序取 20 条，无 N+1。
-
-![仪表盘截图占位](docs/images/dashboard.png)
-
-## 审批流程与 IM 通知（Phase 3.5）
+## 审批流程与 IM 通知（Phase 3.5 + Phase 5.7）
 
 ### 审批流
 
@@ -417,11 +440,12 @@ developer 发起 ──▶ 环境开启 require_approval？
               48h 未处理 ──▶ expired（部署记录置为 rejected）
 ```
 
-- **配置**：环境管理 → 编辑环境 → 开启「部署审批」并填写默认审批人（用户名列表）。开启后 developer 也可对该环境发起部署申请
-- **审批权限**：仅审批人列表内的用户可批准/拒绝（后端强校验 403）；接口同时要求 admin/ops 角色
+- **配置**：环境管理 → 编辑环境 → 开启「部署审批」并填写默认审批人（用户名列表），或配置**多级审批链**（JSONB：`[{order, roles/userIds, mode: any|all}]`，`any` 一人通过即进下一步，`all` 全员通过才放行）；开启后 developer 也可对该环境发起部署申请
+- **审批权限**：仅当前步骤审批人可批准/拒绝（后端强校验 403）；接口同时要求对应审批权限点；任一步拒绝即整体 rejected，链中超时同单级逻辑
 - **审批 API**：`GET /deployments/:id/approval`、`POST .../approval/approve`、`POST .../approval/reject`（必填原因）
-- **追溯**：`deployment_approvals` 表完整记录审批人、拒绝人与原因；部署历史状态新增 pending_approval（紫）/ approved（青）/ rejected（灰）
-- **超时**：后端每 10 分钟扫描一次，`APPROVAL_EXPIRE_HOURS`（默认 48 小时）内未审批自动过期
+- **追溯**：`deployment_approvals`（头表）+ `approval_steps`（步骤表）完整记录每步审批人、决定与原因；部署历史状态新增 pending_approval（紫）/ approved（青）/ rejected（灰）
+- **超时**：后端每 10 分钟扫描一次（leader 副本执行），`APPROVAL_EXPIRE_HOURS`（默认 48 小时）内未审批自动过期
+- **回滚审批**：`rollback_require_approval` 独立开关（默认关闭，保证故障恢复 MTTR），开启后回滚与部署走同一审批流
 
 ### 钉钉 / 飞书 / 企业微信通知
 
