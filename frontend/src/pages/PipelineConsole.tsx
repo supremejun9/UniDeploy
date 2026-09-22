@@ -85,7 +85,7 @@ export default function PipelineConsolePage() {
       },
     },
     { title: 'Jenkins Job', dataIndex: ['pipeline', 'jenkins_job_name'], ellipsis: true },
-    { title: '构建号', dataIndex: 'jenkins_build_id', width: 80, align: 'center' },
+    { title: '构建号', dataIndex: 'jenkins_build_id', width: 100, align: 'center', render: (id: number, record) => <Button type="link" onClick={() => setLogsRun(record)}>{id > 0 ? `#${id}` : '未创建构建'}</Button> },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
       title: '状态',
@@ -106,7 +106,7 @@ export default function PipelineConsolePage() {
       render: (_, record) => (
         <Space size={4}>
           <Button size="small" icon={<FileTextOutlined />} onClick={() => setLogsRun(record)}>
-            日志
+            阶段 / 日志
           </Button>
           {canDeploy && record.status === 'success' && (
             <Tooltip title="已构建产物可交付：前往部署控制台并预填该应用">
@@ -211,7 +211,7 @@ export default function PipelineConsolePage() {
       </Card>
 
       {logsRun && (
-        <BuildLogDrawer run={logsRun} onClose={() => setLogsRun(null)} onRunUpdate={() => undefined} />
+        <BuildLogDrawer key={logsRun.id} run={logsRun} onClose={() => setLogsRun(null)} onRunUpdate={() => undefined} />
       )}
     </div>
   )

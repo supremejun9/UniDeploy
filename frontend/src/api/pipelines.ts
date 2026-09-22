@@ -79,3 +79,30 @@ export async function getPipelineRunLogs(runId: string, since: number): Promise<
   )
   return res.data
 }
+
+export interface PipelineStage {
+  id: string
+  name: string
+  status: string
+  startTimeMillis: number
+  durationMillis: number
+}
+
+export interface PipelineStageLog {
+  text: string
+  hasMore: boolean
+}
+
+export async function getPipelineRunStages(runId: string): Promise<PipelineStage[]> {
+  const res = await client.get<ApiEnvelope<PipelineStage[]>, ApiEnvelope<PipelineStage[]>>(
+    `/v1/pipeline-runs/${runId}/stages`,
+  )
+  return res.data
+}
+
+export async function getPipelineStageLog(runId: string, stageId: string): Promise<PipelineStageLog> {
+  const res = await client.get<ApiEnvelope<PipelineStageLog>, ApiEnvelope<PipelineStageLog>>(
+    `/v1/pipeline-runs/${runId}/stages/${encodeURIComponent(stageId)}/log`,
+  )
+  return res.data
+}
