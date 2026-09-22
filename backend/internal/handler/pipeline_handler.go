@@ -151,7 +151,7 @@ func (h *PipelineHandler) requirePipelineRunVisible(c *gin.Context, runID string
 //	@Param			id		path		string											true	"流水线 ID（UUID）"
 //	@Param			request	body		TriggerBuildRequest								false	"构建参数覆盖"
 //	@Success		201		{object}	response.Envelope{data=model.PipelineRun}		"构建已触发"
-//	@Failure		401		{object}	response.ErrorEnvelope	"Jenkins 认证失败"
+//	@Failure		400		{object}	response.ErrorEnvelope	"Jenkins 凭证或权限错误（保留平台登录）"
 //	@Failure		404		{object}	response.ErrorEnvelope	"流水线或 Jenkins Job 不存在"
 //	@Failure		503		{object}	response.ErrorEnvelope	"Jenkins 未配置或调用失败；data 携带 run_id/request_id/failure_detail（脱敏失败诊断）"
 //	@Router			/api/v1/pipelines/{id}/build [post]
@@ -421,4 +421,29 @@ func (h *PipelineHandler) GitWebhook(c *gin.Context) {
 		triggered = len(runs)
 	}
 	c.JSON(200, gin.H{"code": 0, "message": "accepted", "data": gin.H{"triggered": triggered}})
+}
+
+// GetRunStages and GetRunStageLog use the same application visibility checks as build logs.
+func (h *PipelineHandler) GetRunStages(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
+	result, err := h.svc.GetRunStages(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+func (h *PipelineHandler) GetRunStageLog(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
+	result, err := h.svc.GetRunStageLog(c.Request.Context(), c.Param("id"), c.Param("stageID"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
 }

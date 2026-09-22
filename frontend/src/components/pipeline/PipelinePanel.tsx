@@ -32,6 +32,7 @@ import {
   getApplicationPipeline,
   extractTriggerFailure,
   getPipelineRunLogs,
+  getPipelineRunStatus,
   listPipelineRuns,
   triggerPipelineBuild,
   upsertApplicationPipeline,
@@ -40,6 +41,7 @@ import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import LogViewer from '../LogViewer'
+import PipelineStages from './PipelineStages'
 import { formatDuration } from '../../utils/format'
 import StatusTag from '../StatusTag'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
@@ -146,6 +148,7 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
     onSuccess: async (run) => {
       message.success('构建已触发')
       setTriggerOpen(false)
+      setLogsRun(run)
       setHighlightRunId(run.id)
       window.setTimeout(() => setHighlightRunId(null), 30000)
       await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
@@ -207,7 +210,7 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
       dataIndex: 'jenkins_build_id',
       width: 100,
       align: 'center',
-      render: (v: number) => (v > 0 ? v : <Typography.Text type="secondary">未创建构建</Typography.Text>),
+      render: (v: number, record) => <Button type="link" onClick={() => setLogsRun(record)}>{v > 0 ? `#${v}` : '未创建构建'}</Button>,
     },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
@@ -248,7 +251,7 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
             icon={<FileTextOutlined />}
             onClick={() => setLogsRun(record)}
           >
-            日志
+            阶段 / 日志
           </Button>
           {canDeploy && record.status === 'success' && (
             <Tooltip title="已构建产物可交付：前往部署控制台">
@@ -455,6 +458,7 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
 
       {logsRun && (
         <BuildLogDrawer
+          key={logsRun.id}
           run={logsRun}
           onClose={() => setLogsRun(null)}
           onRunUpdate={(updated) => {
@@ -497,6 +501,16 @@ function formatFailureLines(
 }
 
 export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProps) {
+  const runQuery = useQuery({
+    queryKey: ['pipeline-run-detail', run.id],
+    queryFn: () => getPipelineRunStatus(run.id),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status ?? run.status
+      return status === 'pending' || status === 'running' ? 3000 : false
+    },
+    retry: false,
+  })
+  const currentRun = runQuery.data ?? run
   const [lines, setLines] = useState<string[]>([])
   const [status, setStatus] = useState<PipelineRunStatus>(run.status)
   // 诊断信息与引擎日志分开存放：不进字节偏移轮询，避免重复或漏行
@@ -505,7 +519,7 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
   const offsetRef = useRef(0)
   const pollingRef = useRef(false)
 
-  const isActiveRun = status === 'pending' || status === 'running'
+  const isActiveRun = currentRun.status === 'pending' || currentRun.status === 'running'
 
   const poll = useCallback(async () => {
     if (pollingRef.current) return
@@ -524,8 +538,8 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
         setStatus(result.status)
         onRunUpdate({ ...run, status: result.status })
       }
-    } catch {
-      // 网络抖动时保留现有内容，下一轮继续
+    } catch (error) {
+      setFetchError(extractErrorMessage(error))
     } finally {
       pollingRef.current = false
     }
@@ -546,8 +560,14 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
     return () => window.clearInterval(timer)
   }, [isActiveRun, poll])
 
-  const meta = runStatusMeta[status] ?? { color: 'default', text: status }
-  const detail = run.failure_detail
+  useEffect(() => {
+    if (!isActiveRun) void poll()
+    // 终态到达时补取最后一段日志。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActiveRun])
+
+  const meta = runStatusMeta[currentRun.status]
+  const detail = currentRun.failure_detail
   // 复制全部：失败诊断 + 追踪编号 + 构建日志
   const copyText = [...diagnostics, ...lines].join('\n')
 
@@ -555,7 +575,7 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
     <Drawer
       title={
         <Space>
-          <span>构建日志 · {run.jenkins_build_id > 0 ? `#${run.jenkins_build_id}` : '未创建构建'}</span>
+          <span>构建详情 · {currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
           <Tag color={meta.color}>{meta.text}</Tag>
           {!isActiveRun && <span style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)' }}>已结束（日志快照）</span>}
           {isActiveRun && <span style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)' }}>每 2s 自动刷新</span>}
@@ -563,9 +583,12 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
       }
       open
       onClose={onClose}
-      width={720}
+      width="min(1100px, 95vw)"
       destroyOnClose
     >
+      {runQuery.isError && <Alert type="warning" message={extractErrorMessage(runQuery.error)} />}
+      <PipelineStages key={run.id} runId={run.id} active={isActiveRun} hasBuild={currentRun.jenkins_build_id > 0} />
+      <Typography.Title level={5}>完整构建日志</Typography.Title>
       {detail && (
         <Alert
           type="error"

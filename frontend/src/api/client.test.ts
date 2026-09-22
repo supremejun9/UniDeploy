@@ -115,3 +115,15 @@ describe('extractErrorMessage', () => {
     expect(extractErrorMessage(new Error('boom'))).toBe('请求失败，请稍后重试')
   })
 })
+
+it('Jenkins 凭证业务错误保留平台会话', async () => {
+  useAuthStore.getState().setAuth(developer)
+  const adapter = vi.fn().mockImplementation((config) => Promise.reject(
+    new AxiosError('Jenkins credential failed', 'ERR_BAD_REQUEST', config, {}, {
+      status: 400, statusText: 'Bad Request', headers: {}, config,
+      data: { code: 40001, message: 'Jenkins 认证或权限校验失败' },
+    } as never),
+  ))
+  await expect(client.post('/v1/pipelines/p1/build', {}, { adapter })).rejects.toMatchObject({ response: { status: 400 } })
+  expect(useAuthStore.getState().user?.username).toBe('alice')
+})

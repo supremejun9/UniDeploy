@@ -1,0 +1,5 @@
+# 本机单实例使用 8080，避免与其他服务的 8081 冲突。
+services:
+  unideploy-backend:
+    ports: !override
+      - "8080:8080"

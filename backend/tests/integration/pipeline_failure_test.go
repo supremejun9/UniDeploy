@@ -128,3 +128,22 @@ func TestPipelineTriggerFailureDiagnostic(t *testing.T) {
 		}
 	})
 }
+
+func TestPipelineCredentialFailureKeepsSession(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := newPipelineTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+			appID, _ := createAppAndEnv(t, server, "cred-"+strings.ToLower(http.StatusText(status)), "cred-env-"+strings.ToLower(http.StatusText(status)), "http://argocd-unused")
+			pipelineID := createPipelineForApp(t, server, appID, map[string]any{"jenkins_job_name": "fail-job", "jenkins_params": map[string]string{}, "auto_trigger": false})
+			result := doRequest(t, server, http.MethodPost, "/api/v1/pipelines/"+pipelineID+"/build", developerTok, nil)
+			env := requireEnvelope(t, result, http.StatusBadRequest, 40001)
+			var data struct {
+				RunID string `json:"run_id"`
+			}
+			if err := json.Unmarshal(env.Data, &data); err != nil || data.RunID == "" {
+				t.Fatalf("missing failure record: %s", env.Data)
+			}
+			requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+data.RunID+"/logs", developerTok, nil), http.StatusOK, 0)
+		})
+	}
+}

@@ -249,6 +249,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			pipelineRuns.GET("", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
 			pipelineRuns.GET("/:id/status", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStatus)
 			pipelineRuns.GET("/:id/logs", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunLogs)
+			pipelineRuns.GET("/:id/stages", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStages)
+			pipelineRuns.GET("/:id/stages/:stageID/log", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStageLog)
 		}
 
 		// ---- 制品库（artifacts:*）----

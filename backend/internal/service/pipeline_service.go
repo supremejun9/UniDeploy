@@ -275,7 +275,7 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 		case errors.Is(err, jenkins.ErrJobNotFound):
 			appErr = errx.NotFound("Jenkins Job 不存在: " + pipeline.JenkinsJob)
 		case errors.Is(err, jenkins.ErrUnauthorized):
-			appErr = errx.Unauthorized("Jenkins 认证失败，请检查用户名与 API Token")
+			appErr = errx.Validation("Jenkins 认证或权限校验失败，请检查用户名、API Token 与 Job 权限")
 		default:
 			// 原因摘要来自 Jenkins 原文（已脱敏），可安全返回前端
 			appErr = errx.ServiceUnavailable("触发构建失败: " + detail.Summary)
