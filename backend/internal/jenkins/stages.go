@@ -65,7 +65,7 @@ func (c *Client) GetStageLog(ctx context.Context, job string, buildID int, stage
 		if _, _, err := c.do(ctx, http.MethodGet, base+node.ID+"/wfapi/log", &log); err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(&text, "[%s]\n%s\n", node.Name, log.Text)
+		fmt.Fprintf(&text, "[%s]\n%s\n", node.Name, stageLogText(log.Text))
 		result.HasMore = result.HasMore || log.HasMore
 		if text.Len() >= 4<<20 {
 			result.HasMore = true

@@ -22,7 +22,7 @@ func TestStageAPI(t *testing.T) {
 		case "/job/team/job/build/8/execution/node/8/wfapi/describe":
 			w.Write([]byte(`{"stageFlowNodes":[{"id":"9","name":"Shell","_links":{"log":{"href":"https://must-not-follow.invalid/log"}}},{"id":"10","name":"Test","_links":{"log":{"href":"/log"}}}]}`))
 		case "/job/team/job/build/8/execution/node/9/wfapi/log":
-			w.Write([]byte(`{"text":"compile ok","hasMore":false}`))
+			w.Write([]byte(`{"text":"<span class=\"timestamp\"><b>10:29:00</b> </span><span style=\"display: none\">[2026-09-20T02:29:00Z]</span>compile ok","hasMore":false}`))
 		case "/job/team/job/build/8/execution/node/10/wfapi/log":
 			w.Write([]byte(`{"text":"test failed","hasMore":true}`))
 		default:
@@ -37,7 +37,7 @@ func TestStageAPI(t *testing.T) {
 		t.Fatalf("stages=%+v error=%v", stages, err)
 	}
 	log, err := client.GetStageLog(context.Background(), "team/build", 8, "8")
-	if err != nil || !log.HasMore || log.Text != "[Shell]\ncompile ok\n[Test]\ntest failed\n" {
+	if err != nil || !log.HasMore || log.Text != "[Shell]\n10:29:00 compile ok\n[Test]\ntest failed\n" {
 		t.Fatalf("log=%+v error=%v", log, err)
 	}
 	if _, err := client.GetStageLog(context.Background(), "team/build", 8, "../bad"); err == nil {
