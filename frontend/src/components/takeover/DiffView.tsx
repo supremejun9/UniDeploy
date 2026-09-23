@@ -1,0 +1,104 @@
+import type { CSSProperties } from 'react'
+import { Table, Typography } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import type { TakeoverDiffDetail } from '../../types/takeover'
+
+interface DiffViewProps {
+  /** unified diff 文本 */
+  diff: string
+  /** 结构化差异明细 */
+  details: TakeoverDiffDetail[]
+}
+
+interface DiffLine {
+  key: number
+  type: 'add' | 'del' | 'hunk' | 'meta'
+  text: string
+}
+
+/** 解析 unified diff 文本为带类型的行 */
+function parseDiff(diff: string): DiffLine[] {
+  return diff.split('\n').map((text, i) => {
+    let type: DiffLine['type'] = 'meta'
+    if (text.startsWith('+++') || text.startsWith('---')) {
+      type = 'meta'
+    } else if (text.startsWith('@@')) {
+      type = 'hunk'
+    } else if (text.startsWith('+')) {
+      type = 'add'
+    } else if (text.startsWith('-')) {
+      type = 'del'
+    }
+    return { key: i, type, text }
+  })
+}
+
+const lineStyle: Record<DiffLine['type'], CSSProperties> = {
+  add: { background: '#e6ffed', color: '#22863a' },
+  del: { background: '#ffeef0', color: '#b31d28' },
+  hunk: { background: '#f1f8ff', color: '#0366d6' },
+  meta: { color: '#6a737d' },
+}
+
+/** 轻量 diff 展示：unified diff 行级高亮 + 结构化差异明细表 */
+export default function DiffView({ diff, details }: DiffViewProps) {
+  const columns: ColumnsType<TakeoverDiffDetail> = [
+    { title: '字段路径', dataIndex: 'path', width: '34%' },
+    {
+      title: '集群现值',
+      dataIndex: 'existing',
+      width: '33%',
+      render: (v: unknown) => (
+        <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+          {JSON.stringify(v) ?? 'null'}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: '模板渲染值',
+      dataIndex: 'rendered',
+      width: '33%',
+      render: (v: unknown) => (
+        <Typography.Text code style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+          {JSON.stringify(v) ?? 'null'}
+        </Typography.Text>
+      ),
+    },
+  ]
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {diff ? (
+        <pre
+          style={{
+            margin: 0,
+            padding: '8px 12px',
+            maxHeight: 320,
+            overflow: 'auto',
+            borderRadius: 6,
+            border: '1px solid #f0f0f0',
+            fontSize: 12,
+            lineHeight: 1.6,
+            fontFamily:
+              "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace",
+          }}
+        >
+          {parseDiff(diff).map((line) => (
+            <div key={line.key} style={{ ...lineStyle[line.type], whiteSpace: 'pre-wrap' }}>
+              {line.text || ' '}
+            </div>
+          ))}
+        </pre>
+      ) : null}
+      {details.length > 0 ? (
+        <Table<TakeoverDiffDetail>
+          rowKey={(r) => r.path}
+          size="small"
+          pagination={false}
+          columns={columns}
+          dataSource={details}
+        />
+      ) : null}
+    </div>
+  )
+}

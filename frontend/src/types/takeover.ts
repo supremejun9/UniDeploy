@@ -1,0 +1,119 @@
+/** 接管存量应用相关类型（与后端 takeover 包 JSON 字段对齐） */
+
+/** 扫描结果中的单个 Deployment */
+export interface ScannedDeployment {
+  name: string
+  namespace: string
+  image: string
+  replicas: number
+  status: string
+  /** 已被 ArgoCD 纳管 */
+  already_managed: boolean
+  /** 被 ownerReferences 等其它资源管理 */
+  owner_referenced: boolean
+  /** 匹配到的通用模板名（未匹配为空） */
+  matched_template: string
+  confidence: number
+}
+
+export interface ScanResult {
+  env_id: string
+  deployments: ScannedDeployment[]
+}
+
+/** 渲染差异明细项 */
+export interface TakeoverDiffDetail {
+  path: string
+  existing: unknown
+  rendered: unknown
+}
+
+/** 预览反推结果中的单个应用 */
+export interface TakeoverPreviewItem {
+  app: string
+  namespace: string
+  template: string
+  confidence: number
+  chart_yaml: string
+  values_yaml: string
+  meta_yaml: string
+  /** 模板未配置/渲染失败时为 null */
+  render_consistent: boolean | null
+  /** '' | 'minor' | 'major' */
+  severity: string
+  /** unified diff 文本 */
+  diff: string
+  diff_details: TakeoverDiffDetail[]
+}
+
+export interface PreviewResult {
+  previews: TakeoverPreviewItem[]
+}
+
+export interface TakeoverExecuteOptions {
+  auto_sync: boolean
+  create_mr: boolean
+  commit_message: string
+  /** 模板文件已存在且内容不同时允许覆盖 */
+  overwrite: boolean
+}
+
+export interface TakeoverExecuteResult {
+  task_id: string
+  status: string
+  total: number
+  completed: number
+}
+
+/** 任务/明细共用的状态：pending/running/success/failed/skipped/rolled_back */
+export type TakeoverStatus =
+  | 'pending'
+  | 'running'
+  | 'success'
+  | 'failed'
+  | 'skipped'
+  | 'rolled_back'
+
+export interface TakeoverTask {
+  id: string
+  env_id: string
+  status: TakeoverStatus
+  total: number
+  completed: number
+  failed: number
+  options: TakeoverExecuteOptions
+  created_by: string
+  created_at: string
+  updated_at: string
+  finished_at: string | null
+}
+
+export interface TakeoverTaskItem {
+  id: string
+  task_id: string
+  app_name: string
+  namespace: string
+  template: string
+  confidence: number
+  status: TakeoverStatus
+  render_consistent: boolean | null
+  severity: string
+  diff: string
+  error: string
+  /** 成功后记录的 ArgoCD Application 名 */
+  argocd_app_name: string
+  git_commit_sha: string
+  created_at: string
+  updated_at: string
+  finished_at: string | null
+}
+
+export interface TakeoverTaskDetail {
+  task: TakeoverTask
+  items: TakeoverTaskItem[]
+}
+
+export interface TakeoverTaskListResult {
+  tasks: TakeoverTask[]
+  total: number
+}

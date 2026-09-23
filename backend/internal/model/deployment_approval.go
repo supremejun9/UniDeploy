@@ -64,18 +64,18 @@ func (s StringList) Contains(name string) bool {
 
 // DeploymentApproval 生产部署审批单；deployment_id 唯一（一次部署一张审批单）
 type DeploymentApproval struct {
-	ID           string         `gorm:"primaryKey;type:uuid" json:"id"`
-	DeploymentID string         `gorm:"column:deployment_id;type:uuid;not null;uniqueIndex" json:"deployment_id"`
-	Status       string         `gorm:"size:50;default:pending;index" json:"status"`
-	Approvers    StringList     `gorm:"column:approvers;type:jsonb;not null" json:"approvers"`
-	ApprovedBy   *string        `gorm:"column:approved_by;size:255" json:"approved_by"`
-	RejectedBy   *string        `gorm:"column:rejected_by;size:255" json:"rejected_by"`
-	Comment      *string        `gorm:"column:comment;type:text" json:"comment"`
-	ExpiresAt    time.Time      `gorm:"column:expires_at;not null" json:"expires_at"`
+	ID           string     `gorm:"primaryKey;type:uuid" json:"id"`
+	DeploymentID string     `gorm:"column:deployment_id;type:uuid;not null;uniqueIndex" json:"deployment_id"`
+	Status       string     `gorm:"size:50;default:pending;index" json:"status"`
+	Approvers    StringList `gorm:"column:approvers;type:jsonb;not null" json:"approvers"`
+	ApprovedBy   *string    `gorm:"column:approved_by;size:255" json:"approved_by"`
+	RejectedBy   *string    `gorm:"column:rejected_by;size:255" json:"rejected_by"`
+	Comment      *string    `gorm:"column:comment;type:text" json:"comment"`
+	ExpiresAt    time.Time  `gorm:"column:expires_at;not null" json:"expires_at"`
 	// CurrentStep 多级审批当前步骤序号（1-based，R22）；NULL/0=单级路径
-	CurrentStep *int      `gorm:"column:current_step" json:"current_step,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	CurrentStep *int           `gorm:"column:current_step" json:"current_step,omitempty"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
 	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
 
 	Deployment DeploymentRecord `gorm:"foreignKey:DeploymentID" json:"deployment,omitempty"`

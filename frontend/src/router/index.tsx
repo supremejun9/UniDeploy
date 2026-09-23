@@ -11,6 +11,9 @@ import ApplicationListPage from '../pages/applications/ApplicationListPage'
 import ApplicationDetailPage from '../pages/applications/ApplicationDetail'
 import DeploymentConsolePage from '../pages/DeploymentConsole'
 import DeploymentHistoryPage from '../pages/DeploymentHistory'
+import TakeoverPage from '../pages/takeover/TakeoverPage'
+import TakeoverPreviewPage from '../pages/takeover/TakeoverPreviewPage'
+import TakeoverTaskPage from '../pages/takeover/TakeoverTaskPage'
 import PendingApprovalsPage from '../pages/PendingApprovals'
 import PipelineConsolePage from '../pages/PipelineConsole'
 import ArtifactsPage from '../pages/Artifacts'
@@ -33,6 +36,19 @@ export const router = createBrowserRouter([
           { path: 'applications/:id', element: <ApplicationDetailPage /> },
           { path: 'deployments', element: <DeploymentConsolePage /> },
           { path: 'deployments/history', element: <DeploymentHistoryPage /> },
+          {
+            path: 'takeover',
+            element: <PermRoute perm={PERM.DeploymentsCreate} />,
+            children: [
+              { index: true, element: <TakeoverPage /> },
+              { path: 'preview', element: <TakeoverPreviewPage /> },
+            ],
+          },
+          {
+            path: 'takeover/tasks/:id',
+            element: <PermRoute perm={PERM.DeploymentsView} />,
+            children: [{ index: true, element: <TakeoverTaskPage /> }],
+          },
           {
             path: 'deployments/pending-approvals',
             element: <PermRoute perm={PERM.ApprovalsView} />,
@@ -62,6 +78,10 @@ export const router = createBrowserRouter([
           {
             path: 'settings/credentials',
             element: <Navigate to="/settings?tab=credentials" replace />,
+          },
+          {
+            path: 'settings/gitlab',
+            element: <Navigate to="/settings?tab=gitlab" replace />,
           },
           {
             path: 'settings/users',

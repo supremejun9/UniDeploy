@@ -62,3 +62,18 @@ export interface RegistryCredential {
   created_at: string
   updated_at: string
 }
+
+export type GitLabRepoPurpose = 'template'
+
+export interface GitLabRepo {
+  id: string
+  name: string
+  url: string
+  /** 查询响应中恒不存在（脱敏）；保存时留空表示沿用已保存 Token */
+  token?: string
+  default_branch: string
+  purpose: GitLabRepoPurpose
+  created_by?: string
+  created_at: string
+  updated_at: string
+}

@@ -32,7 +32,7 @@ type NotificationSettings struct {
 	DingTalkWebhookURL string `json:"dingtalk_webhook_url"`
 	DingTalkSecret     string `json:"dingtalk_secret"`
 	// DingTalkSecretSet 回显标记：密钥已配置（密钥本身不回传）
-	DingTalkSecretSet bool  `json:"dingtalk_secret_set"`
+	DingTalkSecretSet bool   `json:"dingtalk_secret_set"`
 	FeishuWebhookURL  string `json:"feishu_webhook_url"`
 	FeishuSecret      string `json:"feishu_secret"`
 	FeishuSecretSet   bool   `json:"feishu_secret_set"`

@@ -108,7 +108,7 @@ func (h *ArtifactHandler) DeleteRepository(c *gin.Context) {
 //	@Param			search	query		string								false	"文件名/版本模糊搜索"
 //	@Param			page	query		int									false	"页码"	default(1)
 //	@Param			page_size	query	int								false	"每页数量（默认 20，上限 100）"	default(20)
-//	@Success		200		{object}	response.Envelope{data=repository.ArtifactPage}	"成功"
+//	@Success		200		{object}	response.Envelope{data=github_com_unideploy_unideploy_internal_repository.ArtifactPage}	"成功"
 //	@Failure		404		{object}	response.ErrorEnvelope	"仓库不存在"
 //	@Router			/api/v1/artifact-repositories/{id}/artifacts [get]
 func (h *ArtifactHandler) ListArtifacts(c *gin.Context) {

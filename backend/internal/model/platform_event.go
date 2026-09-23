@@ -40,18 +40,18 @@ const (
 // PlatformEvent 平台事件：业务事务内落库，后台分发循环投递给订阅者。
 // 仅作为事件总线载体，payload 不含任何密钥字段。
 type PlatformEvent struct {
-	ID            string    `gorm:"primaryKey;type:uuid" json:"id"`
-	Topic         string    `gorm:"size:100;not null;index" json:"topic"`
-	AggregateType string    `gorm:"column:aggregate_type;size:50;not null" json:"aggregate_type"`
-	AggregateID   string    `gorm:"column:aggregate_id;type:uuid;not null" json:"aggregate_id"`
-	Payload       JSONValue `gorm:"column:payload;type:jsonb" json:"payload"`
-	Status        string    `gorm:"size:20;not null;default:pending;index" json:"status"`
-	Attempts      int       `gorm:"not null;default:0" json:"attempts"`
-	LastError     string    `gorm:"column:last_error;type:text" json:"last_error,omitempty"`
-	NextAttemptAt time.Time `gorm:"column:next_attempt_at;not null" json:"next_attempt_at"`
+	ID            string     `gorm:"primaryKey;type:uuid" json:"id"`
+	Topic         string     `gorm:"size:100;not null;index" json:"topic"`
+	AggregateType string     `gorm:"column:aggregate_type;size:50;not null" json:"aggregate_type"`
+	AggregateID   string     `gorm:"column:aggregate_id;type:uuid;not null" json:"aggregate_id"`
+	Payload       JSONValue  `gorm:"column:payload;type:jsonb" json:"payload"`
+	Status        string     `gorm:"size:20;not null;default:pending;index" json:"status"`
+	Attempts      int        `gorm:"not null;default:0" json:"attempts"`
+	LastError     string     `gorm:"column:last_error;type:text" json:"last_error,omitempty"`
+	NextAttemptAt time.Time  `gorm:"column:next_attempt_at;not null" json:"next_attempt_at"`
 	DispatchedAt  *time.Time `gorm:"column:dispatched_at" json:"dispatched_at,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 // TableName 固定物理表名与 migrations/0023 一致

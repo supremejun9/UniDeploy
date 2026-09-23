@@ -1,0 +1,192 @@
+// Package takeover 实现存量应用自动接管：扫描 Deployment、反推 values、
+// 模板匹配、渲染一致性验证、写入模板仓、创建 ArgoCD Application。
+package takeover
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// ArgoCD 实例标签：有此标签视为已被纳管（ArgoCD 管理的资源标准标签）
+const instanceLabel = "app.kubernetes.io/instance"
+
+// ScanTimeout 单次扫描超时（防止大集群慢查询拖垮请求）
+const ScanTimeout = 30 * time.Second
+
+// DeploymentLister 抽象 Deployment 列表能力（生产为 clientset.AppsV1().Deployments(all)，测试为 fake）
+type DeploymentLister interface {
+	List(ctx context.Context, opts metav1.ListOptions) (*appsv1.DeploymentList, error)
+}
+
+// ArgocdApps 抽象 ArgoCD 应用名集合能力（判断 already_managed）
+type ArgocdApps interface {
+	ApplicationNames(ctx context.Context) (map[string]struct{}, error)
+}
+
+// ScannedDeployment 扫描结果条目（API 响应格式）
+type ScannedDeployment struct {
+	Name            string  `json:"name"`
+	Namespace       string  `json:"namespace"`
+	Image           string  `json:"image"`
+	Replicas        int32   `json:"replicas"`
+	Status          string  `json:"status"`
+	AlreadyManaged  bool    `json:"already_managed"`
+	OwnerReferenced bool    `json:"owner_referenced"`
+	MatchedTemplate string  `json:"matched_template"`
+	Confidence      float64 `json:"confidence"`
+}
+
+// DiscoveredDeployment 内部扫描结果：携带完整 Deployment 供后续反推 values
+type DiscoveredDeployment struct {
+	Info       ScannedDeployment  `json:"info"`
+	Deployment *appsv1.Deployment `json:"-"`
+}
+
+type Scanner struct {
+	lister DeploymentLister
+	// argocdApps 可为 nil（如 ArgoCD 不可达降级场景，此时仅按标签判断）
+	argocdApps ArgocdApps
+	// envName 平台环境名：平台自建 ArgoCD Application 命名为 <appName>-<envName>
+	envName string
+}
+
+func NewScanner(lister DeploymentLister, argocdApps ArgocdApps, envName string) *Scanner {
+	return &Scanner{lister: lister, argocdApps: argocdApps, envName: envName}
+}
+
+// Scan 列出集群全部 Deployment 并标记接管状态。空列表返回空切片（非 null）。
+func (s *Scanner) Scan(ctx context.Context) ([]DiscoveredDeployment, error) {
+	ctx, cancel := context.WithTimeout(ctx, ScanTimeout)
+	defer cancel()
+
+	list, err := s.lister.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	// ArgoCD 查询失败降级：标签判断仍然有效，不阻塞扫描
+	var argoNames map[string]struct{}
+	if s.argocdApps != nil {
+		argoNames, err = s.argocdApps.ApplicationNames(ctx)
+		if err != nil {
+			argoNames = nil
+		}
+	}
+
+	result := make([]DiscoveredDeployment, 0, len(list.Items))
+	for i := range list.Items {
+		d := &list.Items[i]
+		info := ScannedDeployment{
+			Name:      d.Name,
+			Namespace: d.Namespace,
+			Image:     firstContainerImage(d),
+			Replicas:  desiredReplicas(d),
+			Status:    deploymentStatus(d),
+		}
+		info.OwnerReferenced = len(d.OwnerReferences) > 0
+		info.MatchedTemplate, info.Confidence = MatchTemplate(info.Image, d.Spec)
+		info.AlreadyManaged = hasInstanceLabel(d) || s.inArgoCD(argoNames, d.Name)
+		result = append(result, DiscoveredDeployment{Info: info, Deployment: d})
+	}
+	return result, nil
+}
+
+// inArgoCD 判断是否存在对应 ArgoCD Application：
+// 同名（外部创建）或 <name>-<envName>（本平台部署创建的命名规则）
+func (s *Scanner) inArgoCD(names map[string]struct{}, appName string) bool {
+	if names == nil {
+		return false
+	}
+	if _, ok := names[appName]; ok {
+		return true
+	}
+	_, ok := names[appName+"-"+s.envName]
+	return ok
+}
+
+// hasInstanceLabel Deployment 元数据或 Pod 模板带 app.kubernetes.io/instance 标签即视为已纳管
+func hasInstanceLabel(d *appsv1.Deployment) bool {
+	if _, ok := d.Labels[instanceLabel]; ok {
+		return true
+	}
+	_, ok := d.Spec.Template.Labels[instanceLabel]
+	return ok
+}
+
+func firstContainerImage(d *appsv1.Deployment) string {
+	if len(d.Spec.Template.Spec.Containers) == 0 {
+		return ""
+	}
+	return d.Spec.Template.Spec.Containers[0].Image
+}
+
+func desiredReplicas(d *appsv1.Deployment) int32 {
+	if d.Spec.Replicas == nil {
+		return 1
+	}
+	return *d.Spec.Replicas
+}
+
+// deploymentStatus 推导 Deployment 运行状态：
+// failed = Progressing=False 且超过进度期限；running = 可用副本达到期望；否则 pending
+func deploymentStatus(d *appsv1.Deployment) string {
+	for _, cond := range d.Status.Conditions {
+		if cond.Type == appsv1.DeploymentProgressing && cond.Status == "False" &&
+			cond.Reason == "ProgressDeadlineExceeded" {
+			return "failed"
+		}
+	}
+	if desiredReplicas(d) == 0 || d.Status.AvailableReplicas >= desiredReplicas(d) {
+		return "running"
+	}
+	return "pending"
+}
+
+// MatchTemplate 按镜像特征、环境变量特征与 spec 特征匹配通用模板，返回模板名与置信度
+func MatchTemplate(image string, spec appsv1.DeploymentSpec) (string, float64) {
+	img := strings.ToLower(image)
+	// 1. 镜像特征
+	if strings.Contains(img, "jdk") || strings.Contains(img, "java") || strings.Contains(img, "openjdk") {
+		return "java-springboot", 0.9
+	}
+	if strings.Contains(img, "golang") || strings.Contains(img, "go-") {
+		return "go-generic", 0.9
+	}
+	if strings.Contains(img, "node") || strings.Contains(img, "npm") {
+		return "node-generic", 0.9
+	}
+	// 2. 环境变量特征（镜像名无特征时的 Java 运行时信号，如 office-bpm 等自研镜像）
+	if hasJavaEnv(spec.Template.Spec.Containers) {
+		return "java-springboot", 0.7
+	}
+	// 3. spec 特征：有 initContainer 的复杂应用用 generic（支持 extraSpec 逃生舱）
+	if len(spec.Template.Spec.InitContainers) > 0 {
+		return "generic", 0.6
+	}
+	// 4. 默认
+	return "generic", 0.5
+}
+
+// javaEnvKeys Java 运行时特征环境变量（出现任一即视为 Java 应用）
+var javaEnvKeys = map[string]struct{}{
+	"JAVA_OPTS":              {},
+	"JAVA_HOME":              {},
+	"SPRING_PROFILES_ACTIVE": {},
+	"JAVA_TOOL_OPTIONS":      {},
+	"CATALINA_HOME":          {},
+}
+
+func hasJavaEnv(containers []corev1.Container) bool {
+	for _, c := range containers {
+		for _, e := range c.Env {
+			if _, ok := javaEnvKeys[e.Name]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}

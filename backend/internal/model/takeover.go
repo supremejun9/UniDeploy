@@ -1,0 +1,98 @@
+package model
+
+import (
+	"database/sql/driver"
+	"encoding/json"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// TakeoverTaskOptions 接管任务选项
+type TakeoverTaskOptions struct {
+	AutoSync      bool   `json:"auto_sync"`
+	CreateMR      bool   `json:"create_mr"`
+	CommitMessage string `json:"commit_message"`
+	// Overwrite 模板文件已存在且内容不同时允许覆盖
+	Overwrite bool `json:"overwrite"`
+}
+
+// Value 实现 driver.Valuer（JSONB 存储）
+func (o TakeoverTaskOptions) Value() (driver.Value, error) {
+	buf, err := json.Marshal(o)
+	if err != nil {
+		return nil, err
+	}
+	return string(buf), nil
+}
+
+// Scan 实现 sql.Scanner
+func (o *TakeoverTaskOptions) Scan(value any) error {
+	if value == nil {
+		return nil
+	}
+	bytes, ok := value.([]byte)
+	if !ok {
+		if s, isStr := value.(string); isStr {
+			bytes = []byte(s)
+		} else {
+			return gorm.ErrInvalidData
+		}
+	}
+	return json.Unmarshal(bytes, o)
+}
+
+// TakeoverTask 接管任务头表（一次批量接管一条）
+type TakeoverTask struct {
+	ID        string              `gorm:"primaryKey;type:uuid" json:"id"`
+	EnvID     string              `gorm:"column:env_id;type:uuid;not null" json:"env_id"`
+	Status    string              `gorm:"size:50;not null;default:pending" json:"status"`
+	Total     int                 `gorm:"not null;default:0" json:"total"`
+	Completed int                 `gorm:"not null;default:0" json:"completed"`
+	Failed    int                 `gorm:"not null;default:0" json:"failed"`
+	Options   TakeoverTaskOptions `gorm:"column:options;type:jsonb" json:"options"`
+	CreatedBy string              `gorm:"column:created_by;size:255" json:"created_by"`
+
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	FinishedAt *time.Time `json:"finished_at"`
+}
+
+// TakeoverItem 接管任务明细（一个 Deployment 一条）
+type TakeoverItem struct {
+	ID               string  `gorm:"primaryKey;type:uuid" json:"id"`
+	TaskID           string  `gorm:"column:task_id;type:uuid;not null;index:idx_takeover_items_task" json:"task_id"`
+	AppName          string  `gorm:"column:app_name;size:255;not null" json:"app_name"`
+	Namespace        string  `gorm:"column:namespace;size:255;not null" json:"namespace"`
+	Template         string  `gorm:"column:template;size:100" json:"template"`
+	Confidence       float64 `gorm:"column:confidence" json:"confidence"`
+	Status           string  `gorm:"size:50;not null;default:pending" json:"status"`
+	RenderConsistent *bool   `gorm:"column:render_consistent" json:"render_consistent"`
+	Severity         string  `gorm:"column:severity;size:50" json:"severity"`
+	Diff             string  `gorm:"column:diff;type:text" json:"diff"`
+	Error            string  `gorm:"column:error;type:text" json:"error"`
+	ArgoCDAppName    string  `gorm:"column:argocd_app_name;size:255" json:"argocd_app_name"`
+	GitCommitSHA     string  `gorm:"column:git_commit_sha;size:100" json:"git_commit_sha"`
+
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	FinishedAt *time.Time `json:"finished_at"`
+}
+
+func (t *TakeoverTask) BeforeCreate(tx *gorm.DB) error {
+	if t.ID == "" {
+		t.ID = NewUUID()
+	}
+	return nil
+}
+
+func (i *TakeoverItem) BeforeCreate(tx *gorm.DB) error {
+	if i.ID == "" {
+		i.ID = NewUUID()
+	}
+	return nil
+}
+
+// TableName 对齐 migrations/0026 表名
+func (TakeoverTask) TableName() string { return "takeover_tasks" }
+func (TakeoverItem) TableName() string { return "takeover_items" }

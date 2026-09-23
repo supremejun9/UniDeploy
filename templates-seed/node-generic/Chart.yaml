@@ -1,0 +1,7 @@
+apiVersion: v2
+name: node-generic
+description: Node.js 应用通用 Helm 模板
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.19.0-0"

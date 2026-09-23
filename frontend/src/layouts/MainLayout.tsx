@@ -8,6 +8,7 @@ import {
   DashboardOutlined,
   DeploymentUnitOutlined,
   HistoryOutlined,
+  ImportOutlined,
   KeyOutlined,
   LogoutOutlined,
   RocketOutlined,
@@ -49,6 +50,13 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
     { key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' },
     { key: '/deployments/history', icon: <HistoryOutlined />, label: '部署历史' },
   ]
+  if (can(ctx, PERM.DeploymentsCreate)) {
+    items.push({
+      key: '/takeover',
+      icon: <ImportOutlined />,
+      label: '接管存量应用',
+    })
+  }
   if (can(ctx, PERM.ApprovalsView)) {
     items.push({
       key: '/deployments/pending-approvals',
@@ -80,7 +88,13 @@ export default function MainLayout() {
   const logout = useAuthStore((s) => s.logout)
   const { token: themeToken } = theme.useToken()
 
-  const selectedKey = location.pathname === '/' ? '/dashboard' : location.pathname
+  // 接管子页面（preview/tasks）保持父菜单高亮
+  const selectedKey =
+    location.pathname === '/'
+      ? '/dashboard'
+      : location.pathname.startsWith('/takeover')
+        ? '/takeover'
+        : location.pathname
   const menuCtx: MenuContext = { user, permissions }
   const menuItems = buildMenuItems(menuCtx)
 
