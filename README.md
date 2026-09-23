@@ -21,6 +21,7 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 | Phase 5.5（数据洞察） | DORA 四指标（部署频率/前置时长/MTTR/变更失败率）、ArgoCD 配置漂移检测与告警 | ✅ 完成 |
 | Phase 5.6（架构演进） | 轮询框架抽包（internal/poller）、CI 质量门禁（golangci-lint/gosec/govulncheck/覆盖率）、镜像自动构建（GHCR）、多副本解锁（Redis 票据与限流共享 + K8s leader election） | ✅ 完成 |
 | Phase 5.7（平台能力） | 个人 API Token（scope 授权）、多级审批链（any/all 模式）、平台事件总线（出站 Webhook HMAC 签名）、SSE 实时推送替代前端轮询 | ✅ 完成 |
+| Phase 5.8（存量接管） | 存量应用自动接管：扫描 Deployment → 反推 values → 渲染一致性验证 → 写入 GitLab 模板仓 → 创建 ArgoCD Application（首次 Sync 无操作），支持批量/重试/回滚；GitLab 仓库配置管理与 4 套通用 Helm 模板 | ✅ 完成 |
 | Phase 4 | 灰度/金丝雀发布（对接 Argo Rollouts）、制品晋级（digest 锁定部署）、对象存储后端 | 待开始 |
 
 ## 仪表盘（Phase 3.2 + Phase 5.5）
@@ -66,6 +67,8 @@ UniDeploy/
 │   │   ├── artifact/             # 制品本地存储（对象存储预留扩展点）
 │   │   ├── metrics/              # Prometheus 指标定义（20+ 业务指标）
 │   │   ├── config/               # 环境变量配置加载
+│   │   ├── gitlab/                # GitLab REST 客户端（commits API 原子提交）
+│   │   ├── takeover/              # 存量接管核心（扫描/反推/渲染验证/写入/ArgoCD）
 │   │   ├── docs/                 # swag 生成的 OpenAPI 文档（提交入库）
 │   │   ├── handler/              # HTTP 处理器（含 Swagger 注解、归属校验）
 │   │   ├── middleware/           # JWT 认证 / RBAC / 归属守卫 / 审计 / 指标 / WS 票据
@@ -81,7 +84,7 @@ UniDeploy/
 │   │   ├── logger/               # zap 结构化日志（request_id/trace 传递）
 │   │   ├── response/             # 统一 JSON 响应封装
 │   │   └── safego/ rt/           # goroutine recover 封装 / 重试工具
-│   ├── migrations/0001~0025      # 全量建表与变更脚本（漂移门禁测试锁定）
+│   ├── migrations/0001~0026      # 全量建表与变更脚本（漂移门禁测试锁定）
 │   ├── tests/integration/        # 集成测试（真实 PostgreSQL test_db + 模拟 K8s/ArgoCD/Jenkins）
 │   ├── tests/e2e/                # 进程内全链路冒烟（登录→构建→审批→部署→回滚）
 │   └── .env.example
@@ -100,7 +103,8 @@ UniDeploy/
 │   ├── prometheus/               # compose 与 k8s 两套抓取配置 + 告警规则（promtool 校验）
 │   ├── alertmanager/             # 告警路由与接收器
 │   └── docker-compose.yml        # 一键部署（含 redis 与监控栈）
-├── scripts/db-backup/            # pg_dump 备份/恢复/演练脚本
+├── scripts/                       # upload-templates.sh（模板上传）/ db-backup（备份演练）
+├── templates-seed/                # 4 套通用 Helm 模板种子（java-springboot/go-generic/node-generic/generic）
 └── docs/handoff/                 # 改造任务包文档（AI 会话交接）
 ```
 
@@ -233,6 +237,18 @@ cd backend && go test ./tests/integration -v -timeout 300s
 | GET | `/api/v1/dashboard/dora?days=30` | DORA 四指标：部署频率、变更前置时长、MTTR、变更失败率 | 登录 |
 | GET | `/api/v1/dashboard/drift` | ArgoCD 配置漂移（OutOfSync）应用列表 | 登录 |
 | GET | `/api/v1/events/stream` | SSE 实时事件流（部署/构建/审批状态推送，按应用归属过滤，15s 心跳） | 登录 |
+| GET | `/api/v1/settings/gitlab/repos` | GitLab 仓库配置列表（Token 不回显） | `settings:view` |
+| POST | `/api/v1/settings/gitlab/repos` | 新建 GitLab 仓库配置（Token AES-GCM 加密落库） | `settings:manage` |
+| PUT | `/api/v1/settings/gitlab/repos/:id` | 更新 GitLab 仓库配置（新 Token 重新加密） | `settings:manage` |
+| DELETE | `/api/v1/settings/gitlab/repos/:id` | 删除 GitLab 仓库配置（软删除） | `settings:manage` |
+| POST | `/api/v1/settings/gitlab/repos/:id/test` | 测试 GitLab 仓库连接（校验项目可达 + 分支存在 + Token 权限） | `settings:manage` |
+| GET | `/api/v1/takeover/scan?environment_id=` | 扫描环境存量 Deployment（标记可接管/已纳管/被管理与模板匹配） | `environments:view` |
+| POST | `/api/v1/takeover/preview` | 预览反推结果（values/Chart.yaml/meta 三件套 + 渲染差异分级，**零写入**） | `deployments:create` |
+| POST | `/api/v1/takeover/execute` | 批量接管（后台任务执行完整流水线，支持 auto_sync/overwrite 选项） | `deployments:create` |
+| GET | `/api/v1/takeover/tasks` | 接管任务列表（分页） | `deployments:view` |
+| GET | `/api/v1/takeover/tasks/:id` | 任务详情（含逐应用条目状态与错误原因） | `deployments:view` |
+| POST | `/api/v1/takeover/tasks/:id/retry` | 重试任务中失败的应用（skipped 不重试） | `deployments:create` |
+| POST | `/api/v1/takeover/tasks/:id/rollback` | 回滚任务（删 ArgoCD Application + Git 三件套，集群 Deployment 保留） | `deployments:create` |
 
 出站 Webhook：在「系统设置 → 通知」中配置订阅 URL，平台事件（`deployment.*`/`approval.*`/`pipeline.*`）经事件总线投递，带 `X-UniDeploy-Signature`（HMAC-SHA256）签名头，失败自动退避重试。
 
@@ -353,6 +369,73 @@ ArgoCD 状态更新默认由后端每 5 秒轮询获取；配置 Webhook 后，�
 3. 侧边栏「流水线构建」聚合页查看所有应用的构建历史与状态
 4. 构建成功后到「部署控制台」选择新构建的镜像 Tag 部署（配合镜像仓库集成验证产物存在）
 
+## 接管存量应用（Phase 5.8）
+
+将集群中已存在的 Deployment（手工 `kubectl apply`、旧脚本或其它工具部署）纳入 UniDeploy + ArgoCD GitOps 管理体系：**扫描 → 预览 → 接管 → 任务跟踪**，全程不改动集群中正在运行的负载。
+
+### 使用流程
+
+1. **扫描**：侧边栏「接管存量应用」→ 选择环境 → 扫描。后端用 client-go 列出该环境全部 Deployment，逐一判定：
+   - **可接管**：未被 ArgoCD 纳管（无 Application、无 `app.kubernetes.io/instance` 标签）、无 ownerReferences；
+   - **已纳管 / 被管理**：复选框置灰，不可勾选。
+   同时按镜像特征匹配模板（`jdk`/`spring` → java-springboot，`node` → node-generic，`go`/`golang` → go-generic，其余 → generic），给出置信度。
+2. **预览**：勾选应用后预览反推结果——自动从 Deployment 反推出 `values.yaml`（镜像、副本数、端口、环境变量、资源限额、探针等），生成 `Chart.yaml` 与 `meta.yaml`，并用真实 Helm 渲染与现网 Deployment 做**结构化 diff**，差异分级：
+   - `none`（绿）：渲染一致，可放心接管；
+   - `minor`（黄）：仅 labels/annotations 差异，可接管；
+   - `major`（红）：存在模板无法表达的字段（如 stdin、hostNetwork），接管时自动跳过该应用。
+3. **接管**：确认后创建后台任务，逐应用执行完整流水线（见下方原理）；任务页 3s 轮询展示逐应用进度，支持**重试失败应用**与**整批回滚**。
+
+### 三个核心保障
+
+| 保障 | 实现 |
+| --- | --- |
+| **接管过程零侵入** | 全流程只读集群：扫描/预览只用 client-go 读 Deployment，接管本身不 PATCH/UPDATE 任何集群资源 |
+| **不留半成品** | GitLab 三件套（Chart.yaml/values.yaml/meta.yaml）经一次 commits API **原子提交**；任一环节失败即中止且无残留（渲染 major 不写 Git、GitLab 失败不建 ArgoCD Application） |
+| **回滚保留业务负载** | 回滚只删 ArgoCD Application 与 Git 三件套目录；集群 Deployment 原样保留，业务无感知 |
+
+### GitLab 配置
+
+接管依赖一个 **GitLab 应用模板仓**（存放 `templates/` 通用模板与 `apps/` 接管产物）：
+
+1. 在 GitLab 创建空仓库（建议 `devops/deploy-templates`），生成 **Project Access Token**（Settings → Access Tokens，勾选 `api` scope，角色 Maintainer）；
+2. UniDeploy → 系统设置 → **GitLab 仓库** → 新建：填名称、仓库地址（`https://gitlab.example.com/group/repo.git`）、Token、默认分支，用途选 **模板仓（template）**——接管只读写 purpose=template 的仓库；
+3. 保存后点 **测试连接**（校验项目可达、分支存在、Token 权限）。
+
+Token 与 kubeconfig/ArgoCD Token 一样 AES-256-GCM 加密落库，接口不回显。
+
+### 通用模板
+
+仓库根目录 `templates-seed/` 内置 4 套 Helm 模板，经 `scripts/upload-templates.sh` 一次原子提交上传到模板仓 `templates/<模板名>/`：
+
+| 模板 | 适用 | 特征匹配依据 |
+| --- | --- | --- |
+| `java-springboot` | Spring Boot 应用 | 镜像名含 `jdk`/`java`/`spring`（置信度 0.9） |
+| `go-generic` | Go 服务 | 镜像名含 `go`/`golang`（0.8） |
+| `node-generic` | Node.js 服务 | 镜像名含 `node`（0.8） |
+| `generic` | 其它任意 Deployment | 兜底（0.5） |
+
+自定义模板：任选一套复制后修改 `templates/` 下的 Deployment/Service/Ingress 模板与 `values.yaml` 默认值，保持 values 的键结构（`image`/`replicas`/`ports`/`env` 等）即可被反推结果直接填充。上传方式：
+
+```bash
+GITLAB_URL=https://gitlab.example.com \
+GITLAB_PROJECT=devops/deploy-templates \
+GITLAB_TOKEN=glpat-xxx \
+GITLAB_BRANCH=main \
+./scripts/upload-templates.sh
+```
+
+### 接管流程原理
+
+每个应用的接管按 5 步顺序执行（`backend/internal/service/takeover_service.go`）：
+
+```
+扫描(只读 K8s) → 反推 values(只读) → 渲染验证(本地 helm template) → GitLab 写入(commits API 原子提交) → ArgoCD 创建 Application
+```
+
+- **为什么预览零写入**：预览 = 反推 + 本地 `helm template` 渲染 + 与现网 Deployment 结构化 diff，全程无任何外部写操作（K8s 只读、GitLab 只拉模板、不建 ArgoCD Application），预览失败/取消不产生任何副作用；
+- **为什么首次 Sync 无操作**：ArgoCD Application 的 `sources` 指向模板仓 `templates/<模板>` + `$values/apps/<应用>/values.yaml`，模板与 values 正是**从现网 Deployment 反推并经渲染一致性验证而来**——ArgoCD 用同一 chart + 同一 values 渲染出的 manifests 与集群现状一致。Application 创建时 auto-sync 先关闭，手动触发首次 Sync 确认 Synced/Healthy 且无资源变更后才开启 auto-sync（prune/selfHeal 均 false），业务零扰动；
+- **为什么回滚保留 Deployment**：接管从未改过集群资源（保障一），回滚因此只需拆除 GitOps 侧的引用（Application + Git 文件）。若连 Deployment 一起删，业务会中断；保留后集群负载继续由原配置运行，可随时重新接管或改走平台部署。
+
 ## 安全设计
 
 - 密码 bcrypt 哈希存储；JWT（HS256）默认 24 小时有效期
@@ -369,7 +452,7 @@ ArgoCD 状态更新默认由后端每 5 秒轮询获取；配置 Webhook 后，�
 ## 数据库迁移
 
 - 开发环境：`DB_AUTO_MIGRATE=true` 时 GORM 自动建表
-- 生产环境：`DB_AUTO_MIGRATE=false`，使用 `backend/migrations/0001_init.sql` 起的全部幂等脚本（当前 0001~0025）
+- 生产环境：`DB_AUTO_MIGRATE=false`，使用 `backend/migrations/0001_init.sql` 起的全部幂等脚本（当前 0001~0026，0026 为 takeover_tasks / takeover_items / gitlab_repos）
 - 迁移与 GORM 模型有漂移门禁测试（`migration_drift_test`），新增表/字段必须同时补迁移文件
 
 ## 部署
@@ -473,6 +556,7 @@ WECOM_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
 - **LDAP 配置**（`/settings/ldap`）：服务器地址 / 端口 / TLS / Base DN / Bind DN / 用户搜索 Filter / 同步周期；支持「测试连接」「立即同步用户」「LDAP 用户列表（含同步状态）」；启用后用户可用 LDAP 账号登录，**首次登录自动开通平台账号**（developer 角色，`auth_source=ldap`）
 - **角色管理**（`/settings/roles`）：内置 admin/ops/developer 不可改删；自定义角色按 8 模块 22 项权限矩阵勾选（应用/环境/部署/审批/流水线/用户/设置/制品库）；用户管理页支持多角色分配，有效权限 = 显式角色权限并集（未分配则回退 `users.role` 内置映射，60s 缓存）
 - **华为云 SWR**（`/settings/swr`）：区域 / AK / SK / 项目 ID；AK/SK 换取 IAM 临时 Token，应用镜像仓库类型选「华为云 SWR」后实时拉取镜像 Tag（创建时间取自 Manifest）
+- **GitLab 仓库**（`/settings?tab=gitlab`）：接管功能的模板仓配置（名称/地址/Token/默认分支/用途），Token 加密落库不回显，支持连接测试；详见「接管存量应用」章节
 - **用户管理**（`/settings/users`）：邀请用户（生成一次性初始密码）、分配多角色、删除用户（软删除，保留操作人追溯）；角色筛选；全部接口仅 admin，且不允许删除/降级自己
 
 ### 制品库（侧边栏「制品管理」）

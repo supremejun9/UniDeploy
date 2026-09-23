@@ -97,6 +97,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ApplicationMember{},
 		&model.PlatformEvent{},
 		&model.APIToken{},
+		&model.GitLabRepo{},
+		&model.TakeoverTask{},
+		&model.TakeoverItem{},
 	); err != nil {
 		return err
 	}

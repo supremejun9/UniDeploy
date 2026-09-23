@@ -22,7 +22,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "分页返回应用列表，支持按名称 / Git 仓库模糊搜索",
+                "description": "分页返回应用列表，支持按名称 / Git 仓库模糊搜索；非 admin 仅返回自己参与的应用",
                 "produces": [
                     "application/json"
                 ],
@@ -58,13 +58,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/repository.ApplicationListResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.ApplicationListResult"
                                         }
                                     }
                                 }
@@ -74,7 +74,7 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -103,7 +103,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.CreateApplicationRequest"
+                            "$ref": "#/definitions/internal_handler.CreateApplicationRequest"
                         }
                     }
                 ],
@@ -113,13 +113,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Application"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Application"
                                         }
                                     }
                                 }
@@ -129,19 +129,19 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "应用名称已存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -176,13 +176,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Application"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Application"
                                         }
                                     }
                                 }
@@ -192,13 +192,13 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "应用不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -234,7 +234,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.UpdateApplicationRequest"
+                            "$ref": "#/definitions/internal_handler.UpdateApplicationRequest"
                         }
                     }
                 ],
@@ -244,13 +244,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Application"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Application"
                                         }
                                     }
                                 }
@@ -260,25 +260,25 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "应用不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "应用名称已存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -310,25 +310,25 @@ const docTemplate = `{
                     "200": {
                         "description": "成功",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "当前角色无权执行该操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "应用不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -371,7 +371,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -379,7 +379,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/registry.TagInfo"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_registry.TagInfo"
                                             }
                                         }
                                     }
@@ -390,19 +390,201 @@ const docTemplate = `{
                     "400": {
                         "description": "应用未配置镜像仓库",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "镜像仓库认证失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "应用或镜像仓库不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/members": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回应用成员（含角色）；成员与 admin 可读",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "应用"
+                ],
+                "summary": "应用成员列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.ApplicationMemberView"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "应用不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "为应用添加 owner/member 成员；仅应用 owner 与 admin 可操作",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "应用"
+                ],
+                "summary": "添加应用成员",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "成员信息",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.AddMemberRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.ApplicationMemberView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅应用 owner 可管理成员",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "应用不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/members/{userId}": {
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "移除应用成员（软删）；仅应用 owner 与 admin 可操作",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "应用"
+                ],
+                "summary": "移除应用成员",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "被移除用户 ID（UUID）",
+                        "name": "userId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅应用 owner 可管理成员",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "应用不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -437,13 +619,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Pipeline"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Pipeline"
                                         }
                                     }
                                 }
@@ -453,7 +635,7 @@ const docTemplate = `{
                     "404": {
                         "description": "应用或流水线不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -489,7 +671,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.UpsertPipelineRequest"
+                            "$ref": "#/definitions/internal_handler.UpsertPipelineRequest"
                         }
                     }
                 ],
@@ -499,13 +681,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Pipeline"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Pipeline"
                                         }
                                     }
                                 }
@@ -517,13 +699,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Pipeline"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Pipeline"
                                         }
                                     }
                                 }
@@ -533,13 +715,234 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "应用不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/pods": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按应用名作为 namespace 查询各环境的真实 Pod（含状态/节点/重启次数）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Pod 管理"
+                ],
+                "summary": "应用 Pod 列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path"
+                    },
+                    {
+                        "type": "string",
+                        "description": "环境名（dev/prod/staging），all 或缺省表示全部环境",
+                        "name": "environment",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "状态过滤（Running/Pending/Failed）",
+                        "name": "status",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.PodSummary"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "应用不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/pods/{namespace}/{name}/exec": {
+            "get": {
+                "description": "按应用打开自己 namespace 内 Pod 的交互式终端：namespace 必须与应用名一致；prod 环境额外要求 pods:exec",
+                "tags": [
+                    "Pod 管理"
+                ],
+                "summary": "应用 Pod WebSocket 终端（应用维度）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "命名空间（必须与应用名一致）",
+                        "name": "namespace",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Pod 名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "容器名",
+                        "name": "container",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "环境名",
+                        "name": "environment",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "一次性连接票据（先调 GET /api/v1/ws-ticket 获取，60 秒有效）",
+                        "name": "ticket",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "101": {
+                        "description": "切换为 WebSocket",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/pods/{namespace}/{name}/logs": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按应用读取自己 namespace 内的 Pod 日志：namespace 必须与应用名一致；prod 环境额外要求 pods:logs",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Pod 管理"
+                ],
+                "summary": "应用 Pod 日志（应用维度）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "命名空间（必须与应用名一致）",
+                        "name": "namespace",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Pod 名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "容器名",
+                        "name": "container",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "环境名",
+                        "name": "environment",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最近 N 秒的日志窗口",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最近 N 行（默认 500，最大 5000）",
+                        "name": "tail",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.PodLogResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "越权或 prod 环境无 pods:logs 权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "应用或 Pod 不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -565,7 +968,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -573,7 +976,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/model.ArtifactRepository"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ArtifactRepository"
                                             }
                                         }
                                     }
@@ -584,7 +987,7 @@ const docTemplate = `{
                     "403": {
                         "description": "缺少权限",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -613,7 +1016,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.CreateArtifactRepoRequest"
+                            "$ref": "#/definitions/internal_handler.CreateArtifactRepoRequest"
                         }
                     }
                 ],
@@ -623,13 +1026,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.ArtifactRepository"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ArtifactRepository"
                                         }
                                     }
                                 }
@@ -639,13 +1042,13 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "仓库名称已存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -679,13 +1082,13 @@ const docTemplate = `{
                     "200": {
                         "description": "成功",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "404": {
                         "description": "仓库不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -730,7 +1133,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "default": 20,
-                        "description": "每页数量",
+                        "description": "每页数量（默认 20，上限 100）",
                         "name": "page_size",
                         "in": "query"
                     }
@@ -741,16 +1144,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "array",
-                                            "items": {
-                                                "$ref": "#/definitions/model.Artifact"
-                                            }
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.ArtifactPage"
                                         }
                                     }
                                 }
@@ -760,7 +1160,7 @@ const docTemplate = `{
                     "404": {
                         "description": "仓库不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -816,13 +1216,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Artifact"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Artifact"
                                         }
                                     }
                                 }
@@ -832,13 +1232,13 @@ const docTemplate = `{
                     "400": {
                         "description": "缺少文件或参数不合法",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "仓库不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -872,13 +1272,13 @@ const docTemplate = `{
                     "200": {
                         "description": "成功",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "404": {
                         "description": "制品不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -918,7 +1318,113 @@ const docTemplate = `{
                     "404": {
                         "description": "制品不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/audit-logs": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "分页查询操作审计日志，支持操作人/动作/资源类型/时间范围筛选",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "审计日志"
+                ],
+                "summary": "审计日志列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "操作人用户名",
+                        "name": "actor",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "动作（如 deployment.rollback）",
+                        "name": "action",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "资源类型（deployment/approval/environment/user/role/setting）",
+                        "name": "resource_type",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "开始时间（RFC3339）",
+                        "name": "start_time",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "结束时间（RFC3339）",
+                        "name": "end_time",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "页码（默认 1）",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数（默认 20，最大 200）",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.AuditListResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/audit-logs/export": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按时间倒序流式导出审计日志 CSV（键集游标分批查询，供合规存档）",
+                "produces": [
+                    "text/csv"
+                ],
+                "tags": [
+                    "审计日志"
+                ],
+                "summary": "导出审计日志（CSV）",
+                "responses": {
+                    "200": {
+                        "description": "CSV 文件",
+                        "schema": {
+                            "type": "string"
                         }
                     }
                 }
@@ -974,7 +1480,7 @@ const docTemplate = `{
                     "503": {
                         "description": "OAuth2 未启用或未配置",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -996,17 +1502,266 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/handler.PublicConfigResponse"
+                                            "$ref": "#/definitions/internal_handler.PublicConfigResponse"
                                         }
                                     }
                                 }
                             ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/credentials": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回镜像仓库凭证列表（Secret 不回显），应用管理关联凭证时复用",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "凭证管理"
+                ],
+                "summary": "凭证列表",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.RegistryCredential"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可访问",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "新增镜像仓库凭证，密码/SecretKey 加密存储",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "凭证管理"
+                ],
+                "summary": "创建凭证",
+                "parameters": [
+                    {
+                        "description": "凭证信息",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.CreateCredentialRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "创建成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.RegistryCredential"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "凭证名称已存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/credentials/{id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "部分更新凭证；secret 留空表示沿用已保存值",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "凭证管理"
+                ],
+                "summary": "更新凭证",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "凭证 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "更新字段",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.UpdateCredentialRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.RegistryCredential"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "凭证不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "删除镜像仓库凭证；已被应用关联时拒绝删除",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "凭证管理"
+                ],
+                "summary": "删除凭证",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "凭证 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "凭证已被应用关联",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/credentials/{id}/test": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "使用已保存的凭证访问对应镜像仓库 API 验证有效性",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "凭证管理"
+                ],
+                "summary": "测试凭证连通性",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "凭证 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "验证通过",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "验证失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1033,7 +1788,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -1041,7 +1796,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/dashboard.ActivityItem"
+                                                "$ref": "#/definitions/internal_dashboard.ActivityItem"
                                             }
                                         }
                                     }
@@ -1052,7 +1807,101 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/dora": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "部署频率、变更前置时长（lead time，近似口径见响应 methodology 字段）、MTTR、变更失败率，附逐日趋势",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "DORA 四指标",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "统计天数（默认 30，范围 1-90）",
+                        "name": "days",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_dashboard.DORAResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/drift": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "聚合全部环境的 OutOfSync 应用列表（60s 缓存）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "ArgoCD 漂移检测",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_dashboard.DriftSummary"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1079,7 +1928,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -1087,7 +1936,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/dashboard.EnvironmentHealth"
+                                                "$ref": "#/definitions/internal_dashboard.EnvironmentHealth"
                                             }
                                         }
                                     }
@@ -1098,7 +1947,7 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1125,13 +1974,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dashboard.OverviewResult"
+                                            "$ref": "#/definitions/internal_dashboard.OverviewResult"
                                         }
                                     }
                                 }
@@ -1141,7 +1990,7 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1168,13 +2017,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dashboard.TrendsResult"
+                                            "$ref": "#/definitions/internal_dashboard.TrendsResult"
                                         }
                                     }
                                 }
@@ -1184,7 +2033,7 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1259,13 +2108,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/repository.DeploymentListResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.DeploymentListResult"
                                         }
                                     }
                                 }
@@ -1275,13 +2124,13 @@ const docTemplate = `{
                     "400": {
                         "description": "参数不合法",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1310,7 +2159,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.CreateDeploymentRequest"
+                            "$ref": "#/definitions/internal_handler.CreateDeploymentRequest"
                         }
                     }
                 ],
@@ -1320,13 +2169,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.DeploymentRecord"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
                                         }
                                     }
                                 }
@@ -1336,25 +2185,25 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "生产环境需 ops/admin",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "应用或环境不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "ArgoCD 调用失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1367,7 +2216,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回部署关联的审批单：状态、审批人列表、审批/拒绝人与剩余时间",
+                "description": "返回部署关联的审批单：状态、审批人列表、审批/拒绝人与剩余时间；链模式附带步骤进度",
                 "produces": [
                     "application/json"
                 ],
@@ -1390,13 +2239,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.DeploymentApproval"
+                                            "$ref": "#/definitions/internal_handler.ApprovalDetail"
                                         }
                                     }
                                 }
@@ -1406,7 +2255,7 @@ const docTemplate = `{
                     "404": {
                         "description": "部署记录或审批单不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1443,7 +2292,7 @@ const docTemplate = `{
                         "name": "request",
                         "in": "body",
                         "schema": {
-                            "$ref": "#/definitions/handler.ApprovalActionRequest"
+                            "$ref": "#/definitions/internal_handler.ApprovalActionRequest"
                         }
                     }
                 ],
@@ -1453,13 +2302,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.DeploymentRecord"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
                                         }
                                     }
                                 }
@@ -1469,25 +2318,25 @@ const docTemplate = `{
                     "403": {
                         "description": "当前用户不在审批人列表中",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "部署记录或审批单不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "审批已处理",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "ArgoCD 调用失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1525,7 +2374,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.ApprovalActionRequest"
+                            "$ref": "#/definitions/internal_handler.ApprovalActionRequest"
                         }
                     }
                 ],
@@ -1535,13 +2384,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.DeploymentRecord"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
                                         }
                                     }
                                 }
@@ -1551,25 +2400,25 @@ const docTemplate = `{
                     "400": {
                         "description": "缺少拒绝原因",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "当前用户不在审批人列表中",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "部署记录或审批单不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "审批已处理",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1611,7 +2460,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -1619,7 +2468,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/k8s.PodEvent"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_k8s.PodEvent"
                                             }
                                         }
                                     }
@@ -1630,13 +2479,13 @@ const docTemplate = `{
                     "404": {
                         "description": "部署记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "环境已删除或集群不可达",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1692,13 +2541,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/handler.PodLogResponse"
+                                            "$ref": "#/definitions/internal_handler.PodLogResponse"
                                         }
                                     }
                                 }
@@ -1708,19 +2557,19 @@ const docTemplate = `{
                     "400": {
                         "description": "缺少 pod 参数",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "部署记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "环境已删除或集群不可达",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1756,7 +2605,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -1764,7 +2613,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/k8s.WorkloadDeployment"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_k8s.WorkloadDeployment"
                                             }
                                         }
                                     }
@@ -1775,13 +2624,13 @@ const docTemplate = `{
                     "404": {
                         "description": "部署记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "环境已删除或集群不可达",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1819,7 +2668,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.RollbackDeploymentRequest"
+                            "$ref": "#/definitions/internal_handler.RollbackDeploymentRequest"
                         }
                     }
                 ],
@@ -1829,13 +2678,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.DeploymentRecord"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
                                         }
                                     }
                                 }
@@ -1845,31 +2694,31 @@ const docTemplate = `{
                     "400": {
                         "description": "参数不合法 / ArgoCD 历史中找不到该镜像版本",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "生产环境需 ops/admin",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "部署记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "部署正在进行中，不能回滚",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "ArgoCD 调用失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1905,13 +2754,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/service.DeploymentStatusResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DeploymentStatusResult"
                                         }
                                     }
                                 }
@@ -1921,13 +2770,13 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "部署记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -1963,13 +2812,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.DeploymentRecord"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
                                         }
                                     }
                                 }
@@ -1979,25 +2828,25 @@ const docTemplate = `{
                     "403": {
                         "description": "生产环境需 ops/admin",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "部署记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "部署已处于终态",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "ArgoCD 同步失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2032,7 +2881,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -2040,7 +2889,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/model.Environment"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Environment"
                                             }
                                         }
                                     }
@@ -2051,13 +2900,13 @@ const docTemplate = `{
                     "400": {
                         "description": "参数错误",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2086,7 +2935,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.CreateEnvironmentRequest"
+                            "$ref": "#/definitions/internal_handler.CreateEnvironmentRequest"
                         }
                     }
                 ],
@@ -2096,13 +2945,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Environment"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Environment"
                                         }
                                     }
                                 }
@@ -2112,25 +2961,25 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅 admin/ops 可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "环境名称已存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "未配置加密密钥",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2168,7 +3017,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.UpdateEnvironmentRequest"
+                            "$ref": "#/definitions/internal_handler.UpdateEnvironmentRequest"
                         }
                     }
                 ],
@@ -2178,13 +3027,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Environment"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Environment"
                                         }
                                     }
                                 }
@@ -2194,25 +3043,25 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅 admin/ops 可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "环境不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "环境名称已存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2244,25 +3093,25 @@ const docTemplate = `{
                     "200": {
                         "description": "成功",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅 admin/ops 可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "环境不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2298,13 +3147,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/service.ConnectionTestResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.ConnectionTestResult"
                                         }
                                     }
                                 }
@@ -2314,13 +3163,13 @@ const docTemplate = `{
                     "403": {
                         "description": "仅 admin/ops 可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "环境不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2347,13 +3196,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/handler.LDAPSyncResult"
+                                            "$ref": "#/definitions/internal_handler.LDAPSyncResult"
                                         }
                                     }
                                 }
@@ -2363,13 +3212,13 @@ const docTemplate = `{
                     "400": {
                         "description": "LDAP 未启用",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
                         "description": "LDAP 不可达",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2394,13 +3243,13 @@ const docTemplate = `{
                     "200": {
                         "description": "连接成功",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "400": {
                         "description": "未配置或连接失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2427,7 +3276,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -2435,7 +3284,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/handler.LDAPUserView"
+                                                "$ref": "#/definitions/internal_handler.LDAPUserView"
                                             }
                                         }
                                     }
@@ -2446,7 +3295,7 @@ const docTemplate = `{
                     "400": {
                         "description": "LDAP 未启用",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2472,7 +3321,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.LoginRequest"
+                            "$ref": "#/definitions/internal_handler.LoginRequest"
                         }
                     }
                 ],
@@ -2482,13 +3331,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/service.LoginResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.LoginResult"
                                         }
                                     }
                                 }
@@ -2498,13 +3347,83 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "用户名或密码错误",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/logout": {
+            "post": {
+                "description": "清除会话 Cookie（JWT 本身仍有效至过期，服务端无状态；如需即时吊销请修改密码触发 token_version 递增）",
+                "tags": [
+                    "认证"
+                ],
+                "summary": "退出登录",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/open/pipelines/callback": {
+            "post": {
+                "description": "开放标准 JSON 回调接口：按 pipeline_id 推进最新进行中的构建记录状态，\n与 Jenkins Notification 插件格式解耦。需携带 X-UniDeploy-Token（OPEN_CI_CALLBACK_TOKEN）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhook"
+                ],
+                "summary": "通用 CI 构建回调",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "回调共享令牌",
+                        "name": "X-UniDeploy-Token",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "回调载荷",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.OpenCICallbackRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已处理",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "回调令牌缺失或无效",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2559,13 +3478,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/repository.PipelineRunListResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.PipelineRunListResult"
                                         }
                                     }
                                 }
@@ -2612,13 +3531,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/service.RunLogsResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.RunLogsResult"
                                         }
                                     }
                                 }
@@ -2628,7 +3547,7 @@ const docTemplate = `{
                     "404": {
                         "description": "运行记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2664,13 +3583,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.PipelineRun"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.PipelineRun"
                                         }
                                     }
                                 }
@@ -2680,7 +3599,7 @@ const docTemplate = `{
                     "404": {
                         "description": "运行记录不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2717,7 +3636,7 @@ const docTemplate = `{
                         "name": "request",
                         "in": "body",
                         "schema": {
-                            "$ref": "#/definitions/handler.TriggerBuildRequest"
+                            "$ref": "#/definitions/internal_handler.TriggerBuildRequest"
                         }
                     }
                 ],
@@ -2727,13 +3646,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.PipelineRun"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.PipelineRun"
                                         }
                                     }
                                 }
@@ -2743,19 +3662,19 @@ const docTemplate = `{
                     "401": {
                         "description": "Jenkins 认证失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "流水线或 Jenkins Job 不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "503": {
-                        "description": "Jenkins 未配置或调用失败",
+                        "description": "Jenkins 未配置或调用失败；data 携带 run_id/request_id/failure_detail（脱敏失败诊断）",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2810,17 +3729,223 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/repository.PipelineRunListResult"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_repository.PipelineRunListResult"
                                         }
                                     }
                                 }
                             ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pods/{namespace}/{name}/exec": {
+            "get": {
+                "description": "升级为 WebSocket 后透传 kubectl exec 交互式终端；二进制帧为终端输入输出，文本帧为 {\"type\":\"resize\",\"cols\":N,\"rows\":N}",
+                "tags": [
+                    "Pod 管理"
+                ],
+                "summary": "Pod WebSocket 终端",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "命名空间",
+                        "name": "namespace",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Pod 名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "容器名",
+                        "name": "container",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "环境名",
+                        "name": "environment",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "一次性连接票据（先调 GET /api/v1/ws-ticket 获取，60 秒有效）",
+                        "name": "ticket",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "101": {
+                        "description": "切换为 WebSocket",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pods/{namespace}/{name}/logs": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "读取 Pod 容器日志：since 参数返回最近 N 秒日志，tail 参数返回最近 N 行",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Pod 管理"
+                ],
+                "summary": "Pod 日志",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "命名空间",
+                        "name": "namespace",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Pod 名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "容器名（多容器时必填，默认第一个容器）",
+                        "name": "container",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "环境名（决定 kubeconfig，缺省取第一个启用环境）",
+                        "name": "environment",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最近 N 秒的日志窗口",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最近 N 行（默认 500，最大 5000）",
+                        "name": "tail",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.PodLogResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "Pod 不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pods/{namespace}/{name}/network-test": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "在 Pod 内执行 nc/curl 测试到 目标地址:端口 的 TCP 连通性，返回成功/失败与耗时",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Pod 管理"
+                ],
+                "summary": "Pod 网络测试",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "命名空间",
+                        "name": "namespace",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Pod 名称",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "测试目标",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.NetworkTestRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.NetworkTestResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2833,7 +3958,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "根据 Token 返回当前登录用户详情",
+                "description": "根据 Token 返回当前登录用户详情（含有效权限列表 permissions）",
                 "produces": [
                     "application/json"
                 ],
@@ -2847,13 +3972,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.User"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.User"
                                         }
                                     }
                                 }
@@ -2863,7 +3988,52 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证或用户不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/profile/password": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "校验旧密码与密码策略（8-64 位，含字母和数字）；成功后吊销该用户全部旧 Token，\n新凭证经 HttpOnly 会话 Cookie 下发（浏览器后续请求自动携带）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "修改当前用户密码",
+                "parameters": [
+                    {
+                        "description": "修改密码请求",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChangePasswordRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功，新会话已写入 Cookie",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "旧密码不正确或新密码不满足策略",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2890,7 +4060,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -2898,7 +4068,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/model.Role"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Role"
                                             }
                                         }
                                     }
@@ -2909,7 +4079,7 @@ const docTemplate = `{
                     "403": {
                         "description": "缺少权限",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -2938,7 +4108,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.UpsertRoleRequest"
+                            "$ref": "#/definitions/internal_handler.UpsertRoleRequest"
                         }
                     }
                 ],
@@ -2948,13 +4118,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Role"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Role"
                                         }
                                     }
                                 }
@@ -2964,13 +4134,13 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "角色名已存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3008,7 +4178,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.UpsertRoleRequest"
+                            "$ref": "#/definitions/internal_handler.UpsertRoleRequest"
                         }
                     }
                 ],
@@ -3018,13 +4188,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.Role"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Role"
                                         }
                                     }
                                 }
@@ -3034,13 +4204,13 @@ const docTemplate = `{
                     "400": {
                         "description": "内置角色不可修改",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "角色不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3072,19 +4242,428 @@ const docTemplate = `{
                     "200": {
                         "description": "成功",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "400": {
                         "description": "内置角色不可删除 / 仍有用户分配",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "角色不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/settings/gitlab/repos": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回已配置的 GitLab 仓库（Token 不回显）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "GitLab 仓库列表",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.GitLabRepo"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "无权访问",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "新增 GitLab 仓库接入配置（用途当前固定 template），Token 加密存储",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "创建 GitLab 仓库配置",
+                "parameters": [
+                    {
+                        "description": "仓库配置",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.CreateGitLabRepoRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "创建成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.GitLabRepo"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "仓库名称已存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/settings/gitlab/repos/{id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "更新仓库配置；token 留空表示沿用已保存值",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "更新 GitLab 仓库配置",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "仓库 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "更新字段",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.UpdateGitLabRepoRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.GitLabRepo"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "仓库不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "仓库名称已存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "软删仓库配置",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "删除 GitLab 仓库配置",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "仓库 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "仓库不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/settings/gitlab/repos/{id}/test": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "使用已保存配置调用 GitLab API 验证连通性与 Token 有效性",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "测试 GitLab 仓库连接",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "仓库 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "连接成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "仓库不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/settings/jenkins": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回 Jenkins 对接配置（API Token 脱敏，仅返回 token_set 标记）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "Jenkins 全局配置",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.JenkinsSettings"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可访问",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "保存 Jenkins URL/用户名/API Token（加密存储），保存后立即生效（热更新，无需重启）；api_token 留空表示沿用已保存值",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "更新 Jenkins 全局配置",
+                "parameters": [
+                    {
+                        "description": "Jenkins 配置",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.JenkinsSettingsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.JenkinsSettings"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可操作",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/settings/jenkins/test": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "使用提交的配置（或已保存配置）调用 Jenkins API 验证连通性与认证",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "测试 Jenkins 连接",
+                "parameters": [
+                    {
+                        "description": "Jenkins 配置（可省略，省略时使用已保存配置）",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.JenkinsSettingsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "连接成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "连接失败或参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可操作",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3111,13 +4690,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/ldap.Config"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_ldap.Config"
                                         }
                                     }
                                 }
@@ -3127,7 +4706,7 @@ const docTemplate = `{
                     "403": {
                         "description": "仅管理员可访问",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3156,7 +4735,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.LDAPConfigRequest"
+                            "$ref": "#/definitions/internal_handler.LDAPConfigRequest"
                         }
                     }
                 ],
@@ -3166,13 +4745,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/ldap.Config"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_ldap.Config"
                                         }
                                     }
                                 }
@@ -3182,13 +4761,13 @@ const docTemplate = `{
                     "400": {
                         "description": "连接校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3215,13 +4794,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.NotificationSettings"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.NotificationSettings"
                                         }
                                     }
                                 }
@@ -3231,13 +4810,13 @@ const docTemplate = `{
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可访问",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3266,7 +4845,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.NotificationSettingsRequest"
+                            "$ref": "#/definitions/internal_handler.NotificationSettingsRequest"
                         }
                     }
                 ],
@@ -3276,13 +4855,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.NotificationSettings"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.NotificationSettings"
                                         }
                                     }
                                 }
@@ -3292,13 +4871,13 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3325,13 +4904,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/registry.SWRConfig"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_registry.SWRConfig"
                                         }
                                     }
                                 }
@@ -3341,7 +4920,7 @@ const docTemplate = `{
                     "403": {
                         "description": "仅管理员可访问",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3370,7 +4949,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.SWRConfigRequest"
+                            "$ref": "#/definitions/internal_handler.SWRConfigRequest"
                         }
                     }
                 ],
@@ -3380,13 +4959,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/registry.SWRConfig"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_registry.SWRConfig"
                                         }
                                     }
                                 }
@@ -3396,13 +4975,565 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/settings/webhooks": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回平台事件出站 Webhook 配置（R27 事件总线；密钥脱敏）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "出站 Webhook 配置",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.WebhookSettings"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可访问",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "保存平台事件出站 Webhook 配置（URL 列表 + HMAC 签名密钥，保存即生效）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "更新出站 Webhook 配置",
+                "parameters": [
+                    {
+                        "description": "Webhook 配置",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.WebhookSettings"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.WebhookSettings"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可操作",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/takeover/execute": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "创建异步接管任务：反推 → 渲染验证 → 写入模板仓 → 创建 ArgoCD Application",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "存量接管"
+                ],
+                "summary": "执行接管",
+                "parameters": [
+                    {
+                        "description": "接管请求",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ExecuteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "环境或 Deployment 不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/takeover/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "对指定 Deployment 反推 values 并生成 Chart.yaml/values.yaml/meta.yaml，不写入",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "存量接管"
+                ],
+                "summary": "预览反推结果",
+                "parameters": [
+                    {
+                        "description": "预览请求",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.PreviewRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "环境或 Deployment 不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/takeover/scan": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "列出指定环境的全部 Deployment，标记已纳管/被管理状态并匹配通用模板",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "存量接管"
+                ],
+                "summary": "扫描存量 Deployment",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "环境 ID",
+                        "name": "env_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "环境不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "502": {
+                        "description": "K8s/ArgoCD 连接失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/takeover/tasks": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "分页返回接管任务",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "存量接管"
+                ],
+                "summary": "接管任务列表",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "每页数量（默认 20）",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "偏移量",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/takeover/tasks/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回任务状态与每个应用的执行明细（前端轮询）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "存量接管"
+                ],
+                "summary": "查询接管任务进度",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "任务 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "任务不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/takeover/tasks/{id}/retry": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "重试任务中 status=failed 的应用（重跑完整流水线）；skipped 不重试",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "存量接管"
+                ],
+                "summary": "重试失败项",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "任务 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "任务未结束或无失败项",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/takeover/tasks/{id}/rollback": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "删除已接管应用的 ArgoCD Application 与模板仓三件套；集群中的 Deployment 保留",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "存量接管"
+                ],
+                "summary": "回滚接管",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "任务 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/tokens": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回当前用户自己的 token（不含明文与哈希）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "个人 Token"
+                ],
+                "summary": "个人 API Token 列表",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.APIToken"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "生成 API Token；明文仅在本次响应返回一次（unid_ 前缀，服务端只存哈希）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "个人 Token"
+                ],
+                "summary": "创建个人 API Token",
+                "parameters": [
+                    {
+                        "description": "Token 参数",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.createTokenRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.TokenCreated"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/tokens/{id}": {
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "软删自己的 token（删除即吊销）；仅限本人",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "个人 Token"
+                ],
+                "summary": "删除个人 API Token",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Token ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Token 不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3437,7 +5568,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -3445,7 +5576,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/model.User"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.User"
                                             }
                                         }
                                     }
@@ -3456,19 +5587,19 @@ const docTemplate = `{
                     "400": {
                         "description": "参数错误",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "未认证",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可访问",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3497,7 +5628,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.InviteUserRequest"
+                            "$ref": "#/definitions/internal_handler.InviteUserRequest"
                         }
                     }
                 ],
@@ -3507,13 +5638,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/handler.InviteUserResponse"
+                                            "$ref": "#/definitions/internal_handler.InviteUserResponse"
                                         }
                                     }
                                 }
@@ -3523,19 +5654,19 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "409": {
                         "description": "用户名已存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3569,19 +5700,19 @@ const docTemplate = `{
                     "200": {
                         "description": "成功",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "用户不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3619,7 +5750,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.UpdateRoleRequest"
+                            "$ref": "#/definitions/internal_handler.UpdateRoleRequest"
                         }
                     }
                 ],
@@ -3629,13 +5760,13 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.User"
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.User"
                                         }
                                     }
                                 }
@@ -3645,19 +5776,19 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "403": {
                         "description": "仅管理员可操作",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "用户不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3695,7 +5826,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.SetRolesRequest"
+                            "$ref": "#/definitions/internal_handler.SetRolesRequest"
                         }
                     }
                 ],
@@ -3705,7 +5836,7 @@ const docTemplate = `{
                         "schema": {
                             "allOf": [
                                 {
-                                    "$ref": "#/definitions/response.Envelope"
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                                 },
                                 {
                                     "type": "object",
@@ -3713,7 +5844,7 @@ const docTemplate = `{
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/model.Role"
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Role"
                                             }
                                         }
                                     }
@@ -3724,13 +5855,13 @@ const docTemplate = `{
                     "400": {
                         "description": "参数校验失败 / 不能修改自己的角色",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "404": {
                         "description": "用户或角色不存在",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3762,19 +5893,19 @@ const docTemplate = `{
                     "200": {
                         "description": "已处理",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "400": {
                         "description": "Payload 无法解析",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "令牌校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3811,19 +5942,19 @@ const docTemplate = `{
                     "200": {
                         "description": "已处理",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "400": {
                         "description": "Payload 无法解析",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     },
                     "401": {
                         "description": "签名校验失败",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3846,13 +5977,56 @@ const docTemplate = `{
                     "200": {
                         "description": "已处理",
                         "schema": {
-                            "$ref": "#/definitions/response.Envelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
                         }
                     },
                     "400": {
                         "description": "Payload 无法解析",
                         "schema": {
-                            "$ref": "#/definitions/response.ErrorEnvelope"
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/ws-ticket": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "为当前登录用户签发 60 秒一次性 WS 连接票据：浏览器 WebSocket 无法携带请求头，\n以一次性短票据替代在 URL 中暴露长期 JWT（URL 凭证会进访问日志/浏览器历史）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "签发 WebSocket 连接票据",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_handler.WSTicketResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
                     }
                 }
@@ -3860,7 +6034,7 @@ const docTemplate = `{
         }
     },
     "definitions": {
-        "argocd.ResourceNode": {
+        "github_com_unideploy_unideploy_internal_argocd.ResourceNode": {
             "type": "object",
             "properties": {
                 "group": {
@@ -3880,7 +6054,1264 @@ const docTemplate = `{
                 }
             }
         },
-        "dashboard.ActivityItem": {
+        "github_com_unideploy_unideploy_internal_k8s.ContainerSummary": {
+            "type": "object",
+            "properties": {
+                "image": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "ready": {
+                    "type": "boolean"
+                },
+                "restarts": {
+                    "type": "integer"
+                },
+                "state": {
+                    "description": "Running / Waiting / Terminated",
+                    "type": "string"
+                },
+                "state_reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_k8s.PodEvent": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "first_seen": {
+                    "type": "string"
+                },
+                "last_seen": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "object_name": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "type": {
+                    "description": "Normal / Warning",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_k8s.WorkloadDeployment": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "pods": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_k8s.WorkloadPod"
+                    }
+                },
+                "ready": {
+                    "type": "integer"
+                },
+                "replicas": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_k8s.WorkloadPod": {
+            "type": "object",
+            "properties": {
+                "containers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_k8s.ContainerSummary"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "restarts": {
+                    "type": "integer"
+                },
+                "start_time": {
+                    "type": "string"
+                },
+                "status": {
+                    "description": "Running / Pending / Failed / Succeeded / Unknown",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_ldap.Config": {
+            "type": "object",
+            "properties": {
+                "base_dn": {
+                    "type": "string"
+                },
+                "bind_dn": {
+                    "type": "string"
+                },
+                "bind_password": {
+                    "type": "string"
+                },
+                "bind_password_set": {
+                    "description": "BindPasswordSet 回显标记：密码已配置（密码本身不回传）",
+                    "type": "boolean"
+                },
+                "email_attr": {
+                    "description": "默认 mail",
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "skip_verify": {
+                    "description": "SkipVerify TLS 证书校验开关：仅内网自签证书场景显式开启（默认校验，防中间人）",
+                    "type": "boolean"
+                },
+                "sync_filter": {
+                    "description": "同步过滤，如 (objectClass=person)",
+                    "type": "string"
+                },
+                "sync_interval_hours": {
+                    "description": "同步周期（小时）",
+                    "type": "integer"
+                },
+                "use_tls": {
+                    "type": "boolean"
+                },
+                "user_filter": {
+                    "description": "认证/搜索模板，如 (uid=%s)",
+                    "type": "string"
+                },
+                "username_attr": {
+                    "description": "默认 uid",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.APIToken": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "description": "ExpiresAt 过期时间（可空=永不过期）",
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "last_used_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "prefix": {
+                    "description": "Prefix 明文前缀（unid_+8 字符），用于列表展示识别",
+                    "type": "string"
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "user_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.Application": {
+            "type": "object",
+            "properties": {
+                "cpu_limit": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "default_replicas": {
+                    "type": "integer"
+                },
+                "dockerfile_path": {
+                    "type": "string"
+                },
+                "git_repo": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "memory_limit": {
+                    "type": "string"
+                },
+                "name": {
+                    "description": "部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）",
+                    "type": "string"
+                },
+                "registry_credential_id": {
+                    "type": "string"
+                },
+                "registry_type": {
+                    "type": "string"
+                },
+                "registry_url": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.ApprovalStep": {
+            "type": "object",
+            "properties": {
+                "approval_id": {
+                    "type": "string"
+                },
+                "approved_by_list": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "approver_roles": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "approver_user_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "decided_at": {
+                    "type": "string"
+                },
+                "decided_by": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "step_order": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.ApprovalStepConfig": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "description": "Mode any（一人通过即进下一步）| all（全员通过才进下一步）",
+                    "type": "string"
+                },
+                "order": {
+                    "type": "integer"
+                },
+                "roles": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "userIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.Artifact": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Application"
+                },
+                "application_id": {
+                    "type": "string"
+                },
+                "content_type": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "file_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "repository": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ArtifactRepository"
+                },
+                "repository_id": {
+                    "description": "RepositoryID 单列索引（列表过滤）+ 复合唯一索引成员；Version 空串视为普通值参与唯一约束",
+                    "type": "string"
+                },
+                "sha256": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "uploaded_by": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.ArtifactRepository": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "storage_path": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.AuditLog": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "actor_id": {
+                    "type": "string"
+                },
+                "actor_role": {
+                    "type": "string"
+                },
+                "actor_username": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "detail": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.JSONValue"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "ip": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "type": "string"
+                },
+                "resource_id": {
+                    "type": "string"
+                },
+                "resource_type": {
+                    "type": "string"
+                },
+                "status_code": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.DeploymentRecord": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Application"
+                },
+                "application_id": {
+                    "type": "string"
+                },
+                "argocd_application_name": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "duration_seconds": {
+                    "type": "integer"
+                },
+                "environment": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Environment"
+                },
+                "environment_id": {
+                    "type": "string"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "image_tag": {
+                    "type": "string"
+                },
+                "operator": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "rollback_from": {
+                    "type": "string"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "target_revision": {
+                    "description": "审批通过后执行部署所需的原始参数",
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.Environment": {
+            "type": "object",
+            "properties": {
+                "approval_steps_config": {
+                    "description": "ApprovalStepsConfig 多级审批链配置（R22）：非空时审批按链展开（展开物化到\napproval_steps），空时走单级 default_approvers 路径（向后兼容，旧数据不迁移）",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ApprovalStepConfig"
+                    }
+                },
+                "argocd_url": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "default_approvers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "is_production": {
+                    "description": "生产环境显式标记：角色限制（部署/回滚）与 Pod 生产操作开关均以此为准，\n不再依赖环境命名约定（name==\"prod\"）",
+                    "type": "boolean"
+                },
+                "k8s_cluster_url": {
+                    "type": "string"
+                },
+                "last_connection_at": {
+                    "type": "string"
+                },
+                "last_connection_status": {
+                    "description": "连通性测试结果（test-connection 时写入，仪表盘复用）",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "部分唯一索引对齐 migrations/0002：仅约束未软删环境",
+                    "type": "string"
+                },
+                "registry_url": {
+                    "type": "string"
+                },
+                "require_approval": {
+                    "description": "生产部署审批配置",
+                    "type": "boolean"
+                },
+                "rollback_require_approval": {
+                    "description": "回滚审批独立开关：默认 false（回滚是故障恢复动作，免审批保证 MTTR）；\n置 true 时该环境的回滚与部署同样走审批流",
+                    "type": "boolean"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.FailureDetail": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "description": "params/auth/forbidden/not_found/server/network/timeout 等",
+                    "type": "string"
+                },
+                "evidence": {
+                    "description": "错误证据摘要（脱敏后，≤8KB）",
+                    "type": "string"
+                },
+                "method": {
+                    "description": "请求方法",
+                    "type": "string"
+                },
+                "occurred_at": {
+                    "description": "失败发生时间",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "请求路径",
+                    "type": "string"
+                },
+                "request_id": {
+                    "description": "触发请求的追踪 ID",
+                    "type": "string"
+                },
+                "source": {
+                    "description": "jenkins / platform",
+                    "type": "string"
+                },
+                "stage": {
+                    "description": "失败阶段（如“提交构建请求，尚未获得构建号”）",
+                    "type": "string"
+                },
+                "suggestion": {
+                    "description": "处理建议",
+                    "type": "string"
+                },
+                "summary": {
+                    "description": "简短原因（脱敏后）",
+                    "type": "string"
+                },
+                "truncated": {
+                    "description": "证据正文是否被截断",
+                    "type": "boolean"
+                },
+                "upstream_status": {
+                    "description": "上游 HTTP 状态码",
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.GitLabRepo": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "default_branch": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "description": "部分唯一索引对齐 migrations/0026：仅约束未软删记录",
+                    "type": "string"
+                },
+                "purpose": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.JSONValue": {
+            "type": "object",
+            "additionalProperties": {}
+        },
+        "github_com_unideploy_unideploy_internal_model.JenkinsSettings": {
+            "type": "object",
+            "properties": {
+                "api_token": {
+                    "description": "APIToken API Token（保存前加密，回显时脱敏为空串 + token_set 标记）",
+                    "type": "string"
+                },
+                "token_set": {
+                    "description": "TokenSet 标记服务端是否已存有 Token（仅查询响应使用，保存时忽略）",
+                    "type": "boolean"
+                },
+                "url": {
+                    "type": "string"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.NotificationSettings": {
+            "type": "object",
+            "properties": {
+                "dingtalk_secret": {
+                    "type": "string"
+                },
+                "dingtalk_secret_set": {
+                    "description": "DingTalkSecretSet 回显标记：密钥已配置（密钥本身不回传）",
+                    "type": "boolean"
+                },
+                "dingtalk_webhook_url": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "feishu_secret": {
+                    "type": "string"
+                },
+                "feishu_secret_set": {
+                    "type": "boolean"
+                },
+                "feishu_webhook_url": {
+                    "type": "string"
+                },
+                "wecom_webhook_url": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.ParamMap": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.Pipeline": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Application"
+                },
+                "application_id": {
+                    "type": "string"
+                },
+                "auto_trigger": {
+                    "type": "boolean"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "jenkins_job_name": {
+                    "type": "string"
+                },
+                "jenkins_params": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ParamMap"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.PipelineRun": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "description": "构建创建时间：构建列表按时间倒序，索引对齐 migrations/0019",
+                    "type": "string"
+                },
+                "duration_seconds": {
+                    "type": "integer"
+                },
+                "failure_detail": {
+                    "description": "FailureDetail 失败诊断（触发失败/轮询超时等无日志场景的原因回看）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.FailureDetail"
+                        }
+                    ]
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "jenkins_build_id": {
+                    "type": "integer"
+                },
+                "parameters": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ParamMap"
+                },
+                "pipeline": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Pipeline"
+                },
+                "pipeline_id": {
+                    "type": "string"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "triggered_by": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.RegistryCredential": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "description": "部分唯一索引对齐 migrations/0009：仅约束未软删凭证",
+                    "type": "string"
+                },
+                "project_id": {
+                    "description": "ProjectID 华为云 SWR 专用：IAM 项目 ID（测试连通性时可选，拉取 Tag 必填）",
+                    "type": "string"
+                },
+                "region": {
+                    "description": "Region 华为云 SWR 专用：IAM 区域（其他类型忽略）",
+                    "type": "string"
+                },
+                "registry_url": {
+                    "description": "RegistryURL 仓库地址（Harbor 必填，如 https://harbor.example.com；DockerHub/SWR 可空）",
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.Role": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_system": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "permissions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.User": {
+            "type": "object",
+            "properties": {
+                "auth_source": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "email": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "username": {
+                    "description": "部分唯一索引对齐 migrations/0008：仅约束未删除用户（软删后允许重建同名账号），\n与 AutoMigrate 产物一致（F-13 迁移双轨制对齐）",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.WebhookSettings": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "secret": {
+                    "type": "string"
+                },
+                "secret_set": {
+                    "description": "SecretSet 回显标记：密钥已配置（密钥本身不回传）",
+                    "type": "boolean"
+                },
+                "urls": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_registry.SWRConfig": {
+            "type": "object",
+            "properties": {
+                "access_key": {
+                    "type": "string"
+                },
+                "project_id": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "secret_key": {
+                    "type": "string"
+                },
+                "secret_key_set": {
+                    "description": "SecretKeySet 回显标记：SK 已配置（SK 本身不回传）",
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_registry.TagInfo": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "tag": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_repository.ApplicationListResult": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Application"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_repository.ApplicationMemberView": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string"
+                },
+                "user_id": {
+                    "type": "string"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_repository.ArtifactPage": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.Artifact"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_repository.AuditListResult": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.AuditLog"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_repository.DeploymentListResult": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_repository.PipelineRunListResult": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.PipelineRun"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.ArgoCDLiveStatus": {
+            "type": "object",
+            "properties": {
+                "health": {
+                    "type": "string"
+                },
+                "sync": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.ConnectionComponentResult": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "ok": {
+                    "type": "boolean"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.ConnectionTestResult": {
+            "type": "object",
+            "properties": {
+                "argocd": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.ConnectionComponentResult"
+                },
+                "k8s": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.ConnectionComponentResult"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.DeploymentStatusResult": {
+            "type": "object",
+            "properties": {
+                "argocd": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.ArgoCDLiveStatus"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "record": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
+                },
+                "resources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_argocd.ResourceNode"
+                    }
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.LoginResult": {
+            "type": "object",
+            "properties": {
+                "token": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.User"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.NetworkTestResult": {
+            "type": "object",
+            "properties": {
+                "environment": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "latency_ms": {
+                    "type": "integer"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "output": {
+                    "type": "string"
+                },
+                "pod": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.PodLogResult": {
+            "type": "object",
+            "properties": {
+                "container": {
+                    "type": "string"
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "fetched_at": {
+                    "type": "string"
+                },
+                "log": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "pod": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.PodSummary": {
+            "type": "object",
+            "properties": {
+                "containers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_k8s.ContainerSummary"
+                    }
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "node": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "restarts": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.RunLogsResult": {
+            "type": "object",
+            "properties": {
+                "diagnostics": {
+                    "description": "Diagnostics 失败诊断行（无构建号或拉取不到日志时的原因回看）",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "finished": {
+                    "type": "boolean"
+                },
+                "lines": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "log_fetch_error": {
+                    "description": "LogFetchError 拉取引擎日志失败的原因；明确显示而非伪装成“暂无日志”",
+                    "type": "string"
+                },
+                "next": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.TokenCreated": {
+            "type": "object",
+            "properties": {
+                "secret": {
+                    "description": "Secret 明文（unid_+64 hex），仅此一次返回",
+                    "type": "string"
+                },
+                "token": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.APIToken"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_pkg_response.Envelope": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "integer"
+                },
+                "data": {},
+                "message": {
+                    "type": "string"
+                },
+                "timestamp": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_pkg_response.ErrorEnvelope": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "integer"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "timestamp": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_dashboard.ActivityItem": {
             "type": "object",
             "properties": {
                 "application_name": {
@@ -3918,7 +7349,92 @@ const docTemplate = `{
                 }
             }
         },
-        "dashboard.EnvironmentHealth": {
+        "internal_dashboard.DORADayPoint": {
+            "type": "object",
+            "properties": {
+                "date": {
+                    "type": "string"
+                },
+                "deployments": {
+                    "description": "当日 success 部署数",
+                    "type": "integer"
+                },
+                "failures": {
+                    "description": "当日 failed 部署数",
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.DORAResult": {
+            "type": "object",
+            "properties": {
+                "change_failure_rate": {
+                    "description": "0~1",
+                    "type": "number"
+                },
+                "daily": {
+                    "description": "逐日趋势（前端迷你图）",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_dashboard.DORADayPoint"
+                    }
+                },
+                "days": {
+                    "type": "integer"
+                },
+                "deployment_frequency": {
+                    "description": "success 次数 / 天",
+                    "type": "number"
+                },
+                "lead_time_seconds": {
+                    "description": "中位数；无样本为 null",
+                    "type": "number"
+                },
+                "methodology": {
+                    "description": "口径说明（含 lead time 近似声明）",
+                    "type": "string"
+                },
+                "mttr_seconds": {
+                    "description": "中位数；无样本为 null",
+                    "type": "number"
+                }
+            }
+        },
+        "internal_dashboard.DriftItem": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "type": "string"
+                },
+                "checked_at": {
+                    "type": "string"
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "sync_status": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_dashboard.DriftSummary": {
+            "type": "object",
+            "properties": {
+                "drift_apps": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_dashboard.DriftItem"
+                    }
+                },
+                "total_apps": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.EnvironmentHealth": {
             "type": "object",
             "properties": {
                 "cluster_status": {
@@ -3944,7 +7460,7 @@ const docTemplate = `{
                 }
             }
         },
-        "dashboard.OverviewResult": {
+        "internal_dashboard.OverviewResult": {
             "type": "object",
             "properties": {
                 "avg_build_duration": {
@@ -3976,7 +7492,7 @@ const docTemplate = `{
                 }
             }
         },
-        "dashboard.TrendPoint": {
+        "internal_dashboard.TrendPoint": {
             "type": "object",
             "properties": {
                 "count": {
@@ -3987,24 +7503,41 @@ const docTemplate = `{
                 }
             }
         },
-        "dashboard.TrendsResult": {
+        "internal_dashboard.TrendsResult": {
             "type": "object",
             "properties": {
                 "builds": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/dashboard.TrendPoint"
+                        "$ref": "#/definitions/internal_dashboard.TrendPoint"
                     }
                 },
                 "deployments": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/dashboard.TrendPoint"
+                        "$ref": "#/definitions/internal_dashboard.TrendPoint"
                     }
                 }
             }
         },
-        "handler.ApprovalActionRequest": {
+        "internal_handler.AddMemberRequest": {
+            "type": "object",
+            "required": [
+                "role",
+                "user_id"
+            ],
+            "properties": {
+                "role": {
+                    "type": "string",
+                    "example": "member"
+                },
+                "user_id": {
+                    "type": "string",
+                    "example": "\u003cuuid\u003e"
+                }
+            }
+        },
+        "internal_handler.ApprovalActionRequest": {
             "type": "object",
             "properties": {
                 "comment": {
@@ -4013,7 +7546,77 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.CreateApplicationRequest": {
+        "internal_handler.ApprovalDetail": {
+            "type": "object",
+            "properties": {
+                "approved_by": {
+                    "type": "string"
+                },
+                "approvers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "current_step": {
+                    "description": "CurrentStep 多级审批当前步骤序号（1-based，R22）；NULL/0=单级路径",
+                    "type": "integer"
+                },
+                "deployment": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentRecord"
+                },
+                "deployment_id": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "rejected_by": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ApprovalStep"
+                    }
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.ChangePasswordRequest": {
+            "type": "object",
+            "required": [
+                "new_password",
+                "old_password"
+            ],
+            "properties": {
+                "new_password": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "minLength": 8,
+                    "example": "newPass456"
+                },
+                "old_password": {
+                    "type": "string",
+                    "example": "oldPass123"
+                }
+            }
+        },
+        "internal_handler.CreateApplicationRequest": {
             "type": "object",
             "required": [
                 "git_repo",
@@ -4044,6 +7647,10 @@ const docTemplate = `{
                     "type": "string",
                     "example": "user-service"
                 },
+                "registry_credential_id": {
+                    "type": "string",
+                    "example": "c1b2c3d4-..."
+                },
                 "registry_type": {
                     "type": "string",
                     "example": "harbor"
@@ -4054,7 +7661,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.CreateArtifactRepoRequest": {
+        "internal_handler.CreateArtifactRepoRequest": {
             "type": "object",
             "required": [
                 "name"
@@ -4074,7 +7681,46 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.CreateDeploymentRequest": {
+        "internal_handler.CreateCredentialRequest": {
+            "type": "object",
+            "required": [
+                "name",
+                "secret",
+                "type",
+                "username"
+            ],
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "example": "harbor-main"
+                },
+                "project_id": {
+                    "type": "string",
+                    "example": "0a1b2c3d"
+                },
+                "region": {
+                    "type": "string",
+                    "example": "cn-north-4"
+                },
+                "registry_url": {
+                    "type": "string",
+                    "example": "https://harbor.example.com"
+                },
+                "secret": {
+                    "type": "string",
+                    "example": "xxx"
+                },
+                "type": {
+                    "type": "string",
+                    "example": "harbor"
+                },
+                "username": {
+                    "type": "string",
+                    "example": "robot@team"
+                }
+            }
+        },
+        "internal_handler.CreateDeploymentRequest": {
             "type": "object",
             "required": [
                 "application_id",
@@ -4108,7 +7754,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.CreateEnvironmentRequest": {
+        "internal_handler.CreateEnvironmentRequest": {
             "type": "object",
             "required": [
                 "argocd_token",
@@ -4119,6 +7765,13 @@ const docTemplate = `{
                 "registry_url"
             ],
             "properties": {
+                "approval_steps_config": {
+                    "description": "ApprovalStepsConfig 多级审批链配置（R22，可空）：非空时覆盖单级 default_approvers",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ApprovalStepConfig"
+                    }
+                },
                 "argocd_token": {
                     "type": "string"
                 },
@@ -4137,6 +7790,10 @@ const docTemplate = `{
                     ]
                 },
                 "is_active": {
+                    "type": "boolean"
+                },
+                "is_production": {
+                    "description": "生产环境标记：控制 developer 部署/回滚限制与 Pod 生产操作开关，默认按名称含 prod 推断",
                     "type": "boolean"
                 },
                 "k8s_cluster_url": {
@@ -4158,10 +7815,82 @@ const docTemplate = `{
                 "require_approval": {
                     "type": "boolean",
                     "example": false
+                },
+                "rollback_require_approval": {
+                    "description": "回滚审批开关：默认 false（回滚免审批，保证故障恢复 MTTR）",
+                    "type": "boolean",
+                    "example": false
                 }
             }
         },
-        "handler.InviteUserRequest": {
+        "internal_handler.CreateGitLabRepoRequest": {
+            "type": "object",
+            "required": [
+                "name",
+                "purpose",
+                "token",
+                "url"
+            ],
+            "properties": {
+                "default_branch": {
+                    "type": "string",
+                    "example": "main"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "deploy-templates"
+                },
+                "purpose": {
+                    "type": "string",
+                    "example": "template"
+                },
+                "token": {
+                    "type": "string",
+                    "example": "glpat-xxx"
+                },
+                "url": {
+                    "type": "string",
+                    "example": "https://gitlab.example.com/devops/deploy-templates.git"
+                }
+            }
+        },
+        "internal_handler.ExecuteRequest": {
+            "type": "object",
+            "required": [
+                "deployments",
+                "env_id"
+            ],
+            "properties": {
+                "deployments": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "env_id": {
+                    "type": "string"
+                },
+                "options": {
+                    "type": "object",
+                    "properties": {
+                        "auto_sync": {
+                            "type": "boolean"
+                        },
+                        "commit_message": {
+                            "type": "string"
+                        },
+                        "create_mr": {
+                            "type": "boolean"
+                        },
+                        "overwrite": {
+                            "type": "boolean"
+                        }
+                    }
+                }
+            }
+        },
+        "internal_handler.InviteUserRequest": {
             "type": "object",
             "required": [
                 "role",
@@ -4182,18 +7911,35 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.InviteUserResponse": {
+        "internal_handler.InviteUserResponse": {
             "type": "object",
             "properties": {
                 "initial_password": {
                     "type": "string"
                 },
                 "user": {
-                    "$ref": "#/definitions/model.User"
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.User"
                 }
             }
         },
-        "handler.LDAPConfigRequest": {
+        "internal_handler.JenkinsSettingsRequest": {
+            "type": "object",
+            "properties": {
+                "api_token": {
+                    "type": "string",
+                    "example": "xxx"
+                },
+                "url": {
+                    "type": "string",
+                    "example": "https://jenkins.example.com"
+                },
+                "username": {
+                    "type": "string",
+                    "example": "admin"
+                }
+            }
+        },
+        "internal_handler.LDAPConfigRequest": {
             "type": "object",
             "properties": {
                 "base_dn": {
@@ -4246,7 +7992,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.LDAPSyncResult": {
+        "internal_handler.LDAPSyncResult": {
             "type": "object",
             "properties": {
                 "created": {
@@ -4257,7 +8003,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.LDAPUserView": {
+        "internal_handler.LDAPUserView": {
             "type": "object",
             "properties": {
                 "dn": {
@@ -4274,7 +8020,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.LoginRequest": {
+        "internal_handler.LoginRequest": {
             "type": "object",
             "required": [
                 "password",
@@ -4291,7 +8037,32 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.NotificationSettingsRequest": {
+        "internal_handler.NetworkTestRequest": {
+            "type": "object",
+            "required": [
+                "host",
+                "port"
+            ],
+            "properties": {
+                "container": {
+                    "type": "string",
+                    "example": "app"
+                },
+                "environment": {
+                    "type": "string",
+                    "example": "dev"
+                },
+                "host": {
+                    "type": "string",
+                    "example": "10.0.0.5"
+                },
+                "port": {
+                    "type": "integer",
+                    "example": 5432
+                }
+            }
+        },
+        "internal_handler.NotificationSettingsRequest": {
             "type": "object",
             "properties": {
                 "dingtalk_secret": {
@@ -4320,7 +8091,34 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.PodLogResponse": {
+        "internal_handler.OpenCICallbackRequest": {
+            "type": "object",
+            "required": [
+                "pipeline_id",
+                "status"
+            ],
+            "properties": {
+                "build_log": {
+                    "description": "BuildLog 构建日志（可选，保存为日志快照，超长保留尾部）",
+                    "type": "string"
+                },
+                "image_tag": {
+                    "description": "ImageTag 构建产出的镜像 Tag（可选，写入运行参数 IMAGE_TAG）",
+                    "type": "string",
+                    "example": "v1.2.3"
+                },
+                "pipeline_id": {
+                    "description": "PipelineID UniDeploy 流水线 ID（UUID）",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "Status 构建结果：success / failed / running / aborted",
+                    "type": "string",
+                    "example": "success"
+                }
+            }
+        },
+        "internal_handler.PodLogResponse": {
             "type": "object",
             "properties": {
                 "container": {
@@ -4337,7 +8135,26 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.PublicConfigResponse": {
+        "internal_handler.PreviewRequest": {
+            "type": "object",
+            "required": [
+                "deployments",
+                "env_id"
+            ],
+            "properties": {
+                "deployments": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "env_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.PublicConfigResponse": {
             "type": "object",
             "properties": {
                 "oauth2_enabled": {
@@ -4346,7 +8163,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.RollbackDeploymentRequest": {
+        "internal_handler.RollbackDeploymentRequest": {
             "type": "object",
             "required": [
                 "reason"
@@ -4358,7 +8175,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.SWRConfigRequest": {
+        "internal_handler.SWRConfigRequest": {
             "type": "object",
             "required": [
                 "region"
@@ -4382,7 +8199,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.SetRolesRequest": {
+        "internal_handler.SetRolesRequest": {
             "type": "object",
             "required": [
                 "roles"
@@ -4400,7 +8217,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.TriggerBuildRequest": {
+        "internal_handler.TriggerBuildRequest": {
             "type": "object",
             "properties": {
                 "parameters": {
@@ -4414,7 +8231,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.UpdateApplicationRequest": {
+        "internal_handler.UpdateApplicationRequest": {
             "type": "object",
             "properties": {
                 "cpu_limit": {
@@ -4441,6 +8258,10 @@ const docTemplate = `{
                     "type": "string",
                     "example": "user-service"
                 },
+                "registry_credential_id": {
+                    "type": "string",
+                    "example": "c1b2c3d4-..."
+                },
                 "registry_type": {
                     "type": "string",
                     "example": "harbor"
@@ -4451,9 +8272,48 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.UpdateEnvironmentRequest": {
+        "internal_handler.UpdateCredentialRequest": {
             "type": "object",
             "properties": {
+                "name": {
+                    "type": "string",
+                    "example": "harbor-main"
+                },
+                "project_id": {
+                    "type": "string",
+                    "example": "0a1b2c3d"
+                },
+                "region": {
+                    "type": "string",
+                    "example": "cn-north-4"
+                },
+                "registry_url": {
+                    "type": "string",
+                    "example": "https://harbor.example.com"
+                },
+                "secret": {
+                    "type": "string",
+                    "example": "xxx"
+                },
+                "type": {
+                    "type": "string",
+                    "example": "harbor"
+                },
+                "username": {
+                    "type": "string",
+                    "example": "robot@team"
+                }
+            }
+        },
+        "internal_handler.UpdateEnvironmentRequest": {
+            "type": "object",
+            "properties": {
+                "approval_steps_config": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ApprovalStepConfig"
+                    }
+                },
                 "argocd_token": {
                     "type": "string"
                 },
@@ -4467,6 +8327,10 @@ const docTemplate = `{
                     }
                 },
                 "is_active": {
+                    "type": "boolean"
+                },
+                "is_production": {
+                    "description": "生产环境标记：显式传值才修改",
                     "type": "boolean"
                 },
                 "k8s_cluster_url": {
@@ -4483,10 +8347,39 @@ const docTemplate = `{
                 },
                 "require_approval": {
                     "type": "boolean"
+                },
+                "rollback_require_approval": {
+                    "description": "回滚审批开关：显式传值才修改",
+                    "type": "boolean"
                 }
             }
         },
-        "handler.UpdateRoleRequest": {
+        "internal_handler.UpdateGitLabRepoRequest": {
+            "type": "object",
+            "properties": {
+                "default_branch": {
+                    "type": "string",
+                    "example": "main"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "deploy-templates"
+                },
+                "purpose": {
+                    "type": "string",
+                    "example": "template"
+                },
+                "token": {
+                    "type": "string",
+                    "example": "glpat-xxx"
+                },
+                "url": {
+                    "type": "string",
+                    "example": "https://gitlab.example.com/devops/deploy-templates.git"
+                }
+            }
+        },
+        "internal_handler.UpdateRoleRequest": {
             "type": "object",
             "required": [
                 "role"
@@ -4498,7 +8391,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.UpsertPipelineRequest": {
+        "internal_handler.UpsertPipelineRequest": {
             "type": "object",
             "required": [
                 "jenkins_job_name"
@@ -4523,7 +8416,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.UpsertRoleRequest": {
+        "internal_handler.UpsertRoleRequest": {
             "type": "object",
             "required": [
                 "name",
@@ -4546,763 +8439,34 @@ const docTemplate = `{
                 }
             }
         },
-        "k8s.ContainerSummary": {
+        "internal_handler.WSTicketResponse": {
             "type": "object",
             "properties": {
-                "image": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "ready": {
-                    "type": "boolean"
-                },
-                "restarts": {
-                    "type": "integer"
-                },
-                "state": {
-                    "description": "Running / Waiting / Terminated",
-                    "type": "string"
-                },
-                "state_reason": {
-                    "type": "string"
+                "ticket": {
+                    "type": "string",
+                    "example": "9f2c..."
                 }
             }
         },
-        "k8s.PodEvent": {
+        "internal_handler.createTokenRequest": {
             "type": "object",
+            "required": [
+                "name",
+                "scopes"
+            ],
             "properties": {
-                "count": {
-                    "type": "integer"
-                },
-                "first_seen": {
-                    "type": "string"
-                },
-                "last_seen": {
-                    "type": "string"
-                },
-                "message": {
-                    "type": "string"
-                },
-                "object_name": {
-                    "type": "string"
-                },
-                "reason": {
-                    "type": "string"
-                },
-                "type": {
-                    "description": "Normal / Warning",
-                    "type": "string"
-                }
-            }
-        },
-        "k8s.WorkloadDeployment": {
-            "type": "object",
-            "properties": {
-                "available": {
-                    "type": "integer"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "pods": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/k8s.WorkloadPod"
-                    }
-                },
-                "ready": {
-                    "type": "integer"
-                },
-                "replicas": {
-                    "type": "integer"
-                }
-            }
-        },
-        "k8s.WorkloadPod": {
-            "type": "object",
-            "properties": {
-                "containers": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/k8s.ContainerSummary"
-                    }
-                },
-                "name": {
-                    "type": "string"
-                },
-                "restarts": {
-                    "type": "integer"
-                },
-                "start_time": {
-                    "type": "string"
-                },
-                "status": {
-                    "description": "Running / Pending / Failed / Succeeded / Unknown",
-                    "type": "string"
-                }
-            }
-        },
-        "ldap.Config": {
-            "type": "object",
-            "properties": {
-                "base_dn": {
-                    "type": "string"
-                },
-                "bind_dn": {
-                    "type": "string"
-                },
-                "bind_password": {
-                    "type": "string"
-                },
-                "email_attr": {
-                    "description": "默认 mail",
-                    "type": "string"
-                },
-                "enabled": {
-                    "type": "boolean"
-                },
-                "host": {
-                    "type": "string"
-                },
-                "port": {
-                    "type": "integer"
-                },
-                "sync_filter": {
-                    "description": "同步过滤，如 (objectClass=person)",
-                    "type": "string"
-                },
-                "sync_interval_hours": {
-                    "description": "同步周期（小时）",
-                    "type": "integer"
-                },
-                "use_tls": {
-                    "type": "boolean"
-                },
-                "user_filter": {
-                    "description": "认证/搜索模板，如 (uid=%s)",
-                    "type": "string"
-                },
-                "username_attr": {
-                    "description": "默认 uid",
-                    "type": "string"
-                }
-            }
-        },
-        "model.Application": {
-            "type": "object",
-            "properties": {
-                "cpu_limit": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "created_by": {
-                    "type": "string"
-                },
-                "default_replicas": {
-                    "type": "integer"
-                },
-                "dockerfile_path": {
-                    "type": "string"
-                },
-                "git_repo": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "memory_limit": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "registry_type": {
-                    "type": "string"
-                },
-                "registry_url": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.Artifact": {
-            "type": "object",
-            "properties": {
-                "application": {
-                    "$ref": "#/definitions/model.Application"
-                },
-                "application_id": {
-                    "type": "string"
-                },
-                "content_type": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "file_name": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "repository": {
-                    "$ref": "#/definitions/model.ArtifactRepository"
-                },
-                "repository_id": {
-                    "type": "string"
-                },
-                "sha256": {
-                    "type": "string"
-                },
-                "size": {
-                    "type": "integer"
-                },
-                "uploaded_by": {
-                    "type": "string"
-                },
-                "version": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.ArtifactRepository": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "string"
-                },
-                "created_by": {
-                    "type": "string"
-                },
-                "description": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "storage_path": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.DeploymentApproval": {
-            "type": "object",
-            "properties": {
-                "approved_by": {
-                    "type": "string"
-                },
-                "approvers": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "comment": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "deployment": {
-                    "$ref": "#/definitions/model.DeploymentRecord"
-                },
-                "deployment_id": {
-                    "type": "string"
-                },
                 "expires_at": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "rejected_by": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.DeploymentRecord": {
-            "type": "object",
-            "properties": {
-                "application": {
-                    "$ref": "#/definitions/model.Application"
-                },
-                "application_id": {
-                    "type": "string"
-                },
-                "argocd_application_name": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "description": {
-                    "type": "string"
-                },
-                "duration_seconds": {
-                    "type": "integer"
-                },
-                "environment": {
-                    "$ref": "#/definitions/model.Environment"
-                },
-                "environment_id": {
-                    "type": "string"
-                },
-                "finished_at": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "image_tag": {
-                    "type": "string"
-                },
-                "operator": {
-                    "type": "string"
-                },
-                "path": {
-                    "type": "string"
-                },
-                "rollback_from": {
-                    "type": "string"
-                },
-                "started_at": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string"
-                },
-                "target_revision": {
-                    "description": "审批通过后执行部署所需的原始参数",
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.Environment": {
-            "type": "object",
-            "properties": {
-                "argocd_url": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "default_approvers": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "id": {
-                    "type": "string"
-                },
-                "is_active": {
-                    "type": "boolean"
-                },
-                "k8s_cluster_url": {
-                    "type": "string"
-                },
-                "last_connection_at": {
-                    "type": "string"
-                },
-                "last_connection_status": {
-                    "description": "连通性测试结果（test-connection 时写入，仪表盘复用）",
+                    "description": "ExpiresAt 过期时间（RFC3339，可空=永不过期）",
                     "type": "string"
                 },
                 "name": {
                     "type": "string"
                 },
-                "registry_url": {
-                    "type": "string"
-                },
-                "require_approval": {
-                    "description": "生产部署审批配置",
-                    "type": "boolean"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.NotificationSettings": {
-            "type": "object",
-            "properties": {
-                "dingtalk_secret": {
-                    "type": "string"
-                },
-                "dingtalk_webhook_url": {
-                    "type": "string"
-                },
-                "enabled": {
-                    "type": "boolean"
-                },
-                "feishu_secret": {
-                    "type": "string"
-                },
-                "feishu_webhook_url": {
-                    "type": "string"
-                },
-                "wecom_webhook_url": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.ParamMap": {
-            "type": "object",
-            "additionalProperties": {
-                "type": "string"
-            }
-        },
-        "model.Pipeline": {
-            "type": "object",
-            "properties": {
-                "application": {
-                    "$ref": "#/definitions/model.Application"
-                },
-                "application_id": {
-                    "type": "string"
-                },
-                "auto_trigger": {
-                    "type": "boolean"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "jenkins_job_name": {
-                    "type": "string"
-                },
-                "jenkins_params": {
-                    "$ref": "#/definitions/model.ParamMap"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.PipelineRun": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "string"
-                },
-                "duration_seconds": {
-                    "type": "integer"
-                },
-                "finished_at": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "jenkins_build_id": {
-                    "type": "integer"
-                },
-                "parameters": {
-                    "$ref": "#/definitions/model.ParamMap"
-                },
-                "pipeline": {
-                    "$ref": "#/definitions/model.Pipeline"
-                },
-                "pipeline_id": {
-                    "type": "string"
-                },
-                "started_at": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string"
-                },
-                "triggered_by": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.Role": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "string"
-                },
-                "description": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "is_system": {
-                    "type": "boolean"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "permissions": {
+                "scopes": {
                     "type": "array",
                     "items": {
                         "type": "string"
                     }
-                },
-                "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.User": {
-            "type": "object",
-            "properties": {
-                "auth_source": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "email": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "role": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                },
-                "username": {
-                    "type": "string"
-                }
-            }
-        },
-        "registry.SWRConfig": {
-            "type": "object",
-            "properties": {
-                "access_key": {
-                    "type": "string"
-                },
-                "project_id": {
-                    "type": "string"
-                },
-                "region": {
-                    "type": "string"
-                },
-                "secret_key": {
-                    "type": "string"
-                }
-            }
-        },
-        "registry.TagInfo": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "string"
-                },
-                "size": {
-                    "type": "integer"
-                },
-                "tag": {
-                    "type": "string"
-                }
-            }
-        },
-        "repository.ApplicationListResult": {
-            "type": "object",
-            "properties": {
-                "items": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.Application"
-                    }
-                },
-                "page": {
-                    "type": "integer"
-                },
-                "page_size": {
-                    "type": "integer"
-                },
-                "total": {
-                    "type": "integer"
-                }
-            }
-        },
-        "repository.DeploymentListResult": {
-            "type": "object",
-            "properties": {
-                "items": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.DeploymentRecord"
-                    }
-                },
-                "page": {
-                    "type": "integer"
-                },
-                "page_size": {
-                    "type": "integer"
-                },
-                "total": {
-                    "type": "integer"
-                }
-            }
-        },
-        "repository.PipelineRunListResult": {
-            "type": "object",
-            "properties": {
-                "items": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.PipelineRun"
-                    }
-                },
-                "page": {
-                    "type": "integer"
-                },
-                "page_size": {
-                    "type": "integer"
-                },
-                "total": {
-                    "type": "integer"
-                }
-            }
-        },
-        "response.Envelope": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "integer"
-                },
-                "data": {},
-                "message": {
-                    "type": "string"
-                },
-                "timestamp": {
-                    "type": "string"
-                }
-            }
-        },
-        "response.ErrorEnvelope": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "integer"
-                },
-                "message": {
-                    "type": "string"
-                },
-                "timestamp": {
-                    "type": "string"
-                }
-            }
-        },
-        "service.ArgoCDLiveStatus": {
-            "type": "object",
-            "properties": {
-                "health": {
-                    "type": "string"
-                },
-                "sync": {
-                    "type": "string"
-                }
-            }
-        },
-        "service.ConnectionComponentResult": {
-            "type": "object",
-            "properties": {
-                "message": {
-                    "type": "string"
-                },
-                "ok": {
-                    "type": "boolean"
-                },
-                "version": {
-                    "type": "string"
-                }
-            }
-        },
-        "service.ConnectionTestResult": {
-            "type": "object",
-            "properties": {
-                "argocd": {
-                    "$ref": "#/definitions/service.ConnectionComponentResult"
-                },
-                "k8s": {
-                    "$ref": "#/definitions/service.ConnectionComponentResult"
-                }
-            }
-        },
-        "service.DeploymentStatusResult": {
-            "type": "object",
-            "properties": {
-                "argocd": {
-                    "$ref": "#/definitions/service.ArgoCDLiveStatus"
-                },
-                "error": {
-                    "type": "string"
-                },
-                "record": {
-                    "$ref": "#/definitions/model.DeploymentRecord"
-                },
-                "resources": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/argocd.ResourceNode"
-                    }
-                }
-            }
-        },
-        "service.LoginResult": {
-            "type": "object",
-            "properties": {
-                "token": {
-                    "type": "string"
-                },
-                "user": {
-                    "$ref": "#/definitions/model.User"
-                }
-            }
-        },
-        "service.RunLogsResult": {
-            "type": "object",
-            "properties": {
-                "finished": {
-                    "type": "boolean"
-                },
-                "lines": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "next": {
-                    "type": "integer"
-                },
-                "status": {
-                    "type": "string"
                 }
             }
         }

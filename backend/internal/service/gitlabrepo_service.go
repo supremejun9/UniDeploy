@@ -1,0 +1,153 @@
+package service
+
+import (
+	"context"
+	"errors"
+
+	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
+)
+
+// GitLabRepoService GitLab 仓库配置管理（模板仓等用途的接入配置）
+type GitLabRepoService struct {
+	repos *repository.GitLabRepoRepository
+}
+
+func NewGitLabRepoService(repos *repository.GitLabRepoRepository) *GitLabRepoService {
+	return &GitLabRepoService{repos: repos}
+}
+
+// List 仓库列表（Token 不回显，model json:"-" 天然脱敏）
+func (s *GitLabRepoService) List(ctx context.Context) ([]model.GitLabRepo, error) {
+	return s.repos.List(ctx, "")
+}
+
+type SaveGitLabRepoInput struct {
+	Name          string
+	URL           string
+	Token         string
+	DefaultBranch string
+	Purpose       string
+}
+
+// validateGitLabRepoInput 创建/更新共用的字段校验
+func validateGitLabRepoInput(in SaveGitLabRepoInput) error {
+	if in.Name == "" {
+		return errx.Validation("仓库名称不能为空")
+	}
+	if in.URL == "" {
+		return errx.Validation("仓库地址不能为空")
+	}
+	projectID, err := gitlab.ParseProjectID(in.URL)
+	if err != nil {
+		return errx.Validation("仓库地址非法: " + err.Error())
+	}
+	if projectID == "" {
+		return errx.Validation("仓库地址缺少项目路径（如 gitlab.example.com/team/repo.git）")
+	}
+	if in.Purpose == "" {
+		return errx.Validation("仓库用途不能为空")
+	}
+	if in.Purpose != model.GitLabRepoPurposeTemplate {
+		return errx.Validation("不支持的仓库用途（当前可选 template）")
+	}
+	return nil
+}
+
+// Create 创建仓库配置（Token 加密由 model 钩子完成）
+func (s *GitLabRepoService) Create(ctx context.Context, in SaveGitLabRepoInput) (*model.GitLabRepo, error) {
+	in.Name = trim(in.Name)
+	in.URL = trim(in.URL)
+	in.Token = trim(in.Token)
+	in.DefaultBranch = trim(in.DefaultBranch)
+	if in.Token == "" {
+		return nil, errx.Validation("访问 Token 不能为空")
+	}
+	if in.DefaultBranch == "" {
+		in.DefaultBranch = "main"
+	}
+	if err := validateGitLabRepoInput(in); err != nil {
+		return nil, err
+	}
+	if exists, err := s.repos.ExistsByName(ctx, in.Name, ""); err != nil {
+		return nil, err
+	} else if exists {
+		return nil, errx.Conflict("仓库名称已存在: " + in.Name)
+	}
+	repo := &model.GitLabRepo{
+		Name:          in.Name,
+		URL:           in.URL,
+		Token:         in.Token,
+		DefaultBranch: in.DefaultBranch,
+		Purpose:       in.Purpose,
+	}
+	if err := s.repos.Create(ctx, repo); err != nil {
+		return nil, err
+	}
+	return repo, nil
+}
+
+// Update 更新仓库配置（Token 留空表示沿用已保存值）
+func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLabRepoInput) (*model.GitLabRepo, error) {
+	repo, err := s.repos.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrGitLabRepoNotFound) {
+			return nil, errx.NotFound("仓库不存在")
+		}
+		return nil, err
+	}
+	in.Name = trim(in.Name)
+	in.URL = trim(in.URL)
+	in.DefaultBranch = trim(in.DefaultBranch)
+	if in.DefaultBranch == "" {
+		in.DefaultBranch = "main"
+	}
+	if err := validateGitLabRepoInput(in); err != nil {
+		return nil, err
+	}
+	if exists, err := s.repos.ExistsByName(ctx, in.Name, id); err != nil {
+		return nil, err
+	} else if exists {
+		return nil, errx.Conflict("仓库名称已存在: " + in.Name)
+	}
+	repo.Name = in.Name
+	repo.URL = in.URL
+	repo.DefaultBranch = in.DefaultBranch
+	repo.Purpose = in.Purpose
+	if trim(in.Token) != "" {
+		repo.Token = trim(in.Token)
+	}
+	if err := s.repos.Update(ctx, repo); err != nil {
+		return nil, err
+	}
+	return repo, nil
+}
+
+// Delete 删除仓库配置
+func (s *GitLabRepoService) Delete(ctx context.Context, id string) error {
+	if err := s.repos.Delete(ctx, id); err != nil {
+		if errors.Is(err, model.ErrGitLabRepoNotFound) {
+			return errx.NotFound("仓库不存在")
+		}
+		return err
+	}
+	return nil
+}
+
+// Test 测试仓库连通性与 Token 有效性（使用已保存配置）
+func (s *GitLabRepoService) Test(ctx context.Context, id string) error {
+	repo, err := s.repos.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrGitLabRepoNotFound) {
+			return errx.NotFound("仓库不存在")
+		}
+		return err
+	}
+	client := gitlab.NewClient(repo.URL, repo.Token)
+	if err := client.TestConnection(ctx); err != nil {
+		return errx.Validation("GitLab 连接失败: " + err.Error())
+	}
+	return nil
+}

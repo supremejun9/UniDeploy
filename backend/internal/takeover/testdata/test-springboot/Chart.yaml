@@ -1,0 +1,4 @@
+apiVersion: v2
+name: test-springboot
+version: 1.0.0
+description: 最小测试模板（单测专用）

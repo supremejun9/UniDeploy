@@ -1,0 +1,241 @@
+package handler
+
+import (
+	"fmt"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+type TakeoverHandler struct {
+	svc *service.TakeoverService
+}
+
+func NewTakeoverHandler(svc *service.TakeoverService) *TakeoverHandler {
+	return &TakeoverHandler{svc: svc}
+}
+
+// Scan
+//
+//	@Summary		扫描存量 Deployment
+//	@Description	列出指定环境的全部 Deployment，标记已纳管/被管理状态并匹配通用模板
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			env_id	query		string	true	"环境 ID"
+//	@Success		200		{object}	response.Envelope
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数错误"
+//	@Failure		404		{object}	response.ErrorEnvelope	"环境不存在"
+//	@Failure		502		{object}	response.ErrorEnvelope	"K8s/ArgoCD 连接失败"
+//	@Router			/api/v1/takeover/scan [get]
+func (h *TakeoverHandler) Scan(c *gin.Context) {
+	envID := c.Query("env_id")
+	if envID == "" {
+		response.Fail(c, errx.Validation("env_id 不能为空"))
+		return
+	}
+	deployments, err := h.svc.Scan(c.Request.Context(), envID)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{
+		"env_id":      envID,
+		"deployments": deployments,
+	})
+}
+
+// PreviewRequest 预览反推结果请求
+type PreviewRequest struct {
+	EnvID       string   `json:"env_id" binding:"required"`
+	Deployments []string `json:"deployments" binding:"required,min=1"`
+}
+
+// Preview
+//
+//	@Summary		预览反推结果
+//	@Description	对指定 Deployment 反推 values 并生成 Chart.yaml/values.yaml/meta.yaml，不写入
+//	@Tags			存量接管
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		PreviewRequest	true	"预览请求"
+//	@Success		200		{object}	response.Envelope
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数错误"
+//	@Failure		404		{object}	response.ErrorEnvelope	"环境或 Deployment 不存在"
+//	@Router			/api/v1/takeover/preview [post]
+func (h *TakeoverHandler) Preview(c *gin.Context) {
+	var req PreviewRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("请求体非法: "+err.Error()))
+		return
+	}
+	operator := middleware.GetUser(c).Username
+	previews, err := h.svc.Preview(c.Request.Context(), req.EnvID, req.Deployments, operator)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"previews": previews})
+}
+
+// ExecuteRequest 执行接管请求
+type ExecuteRequest struct {
+	EnvID       string   `json:"env_id" binding:"required"`
+	Deployments []string `json:"deployments" binding:"required,min=1"`
+	Options     struct {
+		AutoSync      bool   `json:"auto_sync"`
+		CreateMR      bool   `json:"create_mr"`
+		CommitMessage string `json:"commit_message"`
+		Overwrite     bool   `json:"overwrite"`
+	} `json:"options"`
+}
+
+// Execute
+//
+//	@Summary		执行接管
+//	@Description	创建异步接管任务：反推 → 渲染验证 → 写入模板仓 → 创建 ArgoCD Application
+//	@Tags			存量接管
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		ExecuteRequest	true	"接管请求"
+//	@Success		200		{object}	response.Envelope
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数错误"
+//	@Failure		404		{object}	response.ErrorEnvelope	"环境或 Deployment 不存在"
+//	@Router			/api/v1/takeover/execute [post]
+func (h *TakeoverHandler) Execute(c *gin.Context) {
+	var req ExecuteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("请求体非法: "+err.Error()))
+		return
+	}
+	operator := middleware.GetUser(c).Username
+	task, err := h.svc.Execute(c.Request.Context(), service.ExecuteRequest{
+		EnvID:       req.EnvID,
+		Deployments: req.Deployments,
+		Options: service.ExecuteOptions{
+			AutoSync:      req.Options.AutoSync,
+			CreateMR:      req.Options.CreateMR,
+			CommitMessage: req.Options.CommitMessage,
+			Overwrite:     req.Options.Overwrite,
+		},
+	}, operator)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{
+		"task_id":   task.ID,
+		"status":    task.Status,
+		"total":     task.Total,
+		"completed": task.Completed,
+	})
+}
+
+// GetTask
+//
+//	@Summary		查询接管任务进度
+//	@Description	返回任务状态与每个应用的执行明细（前端轮询）
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"任务 ID"
+//	@Success		200	{object}	response.Envelope
+//	@Failure		404	{object}	response.ErrorEnvelope	"任务不存在"
+//	@Router			/api/v1/takeover/tasks/{id} [get]
+func (h *TakeoverHandler) GetTask(c *gin.Context) {
+	task, items, err := h.svc.GetTask(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"task": task, "items": items})
+}
+
+// ListTasks
+//
+//	@Summary		接管任务列表
+//	@Description	分页返回接管任务
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			limit	query		int		false	"每页数量（默认 20）"
+//	@Param			offset	query		int		false	"偏移量"
+//	@Success		200		{object}	response.Envelope
+//	@Router			/api/v1/takeover/tasks [get]
+func (h *TakeoverHandler) ListTasks(c *gin.Context) {
+	limit, offset := 20, 0
+	if v := c.Query("limit"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &limit); err != nil || limit <= 0 || limit > 100 {
+			response.Fail(c, errx.Validation("limit 非法"))
+			return
+		}
+	}
+	if v := c.Query("offset"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &offset); err != nil || offset < 0 {
+			response.Fail(c, errx.Validation("offset 非法"))
+			return
+		}
+	}
+	tasks, total, err := h.svc.ListTasks(c.Request.Context(), limit, offset)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"tasks": tasks, "total": total})
+}
+
+// RetryTask
+//
+//	@Summary		重试失败项
+//	@Description	重试任务中 status=failed 的应用（重跑完整流水线）；skipped 不重试
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"任务 ID"
+//	@Success		200	{object}	response.Envelope
+//	@Failure		400	{object}	response.ErrorEnvelope	"任务未结束或无失败项"
+//	@Router			/api/v1/takeover/tasks/{id}/retry [post]
+func (h *TakeoverHandler) RetryTask(c *gin.Context) {
+	operator := middleware.GetUser(c).Username
+	task, err := h.svc.RetryTask(c.Request.Context(), c.Param("id"), operator)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{
+		"task_id":   task.ID,
+		"status":    task.Status,
+		"total":     task.Total,
+		"completed": task.Completed,
+		"failed":    task.Failed,
+	})
+}
+
+// RollbackTask
+//
+//	@Summary		回滚接管
+//	@Description	删除已接管应用的 ArgoCD Application 与模板仓三件套；集群中的 Deployment 保留
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"任务 ID"
+//	@Success		200	{object}	response.Envelope
+//	@Router			/api/v1/takeover/tasks/{id}/rollback [post]
+func (h *TakeoverHandler) RollbackTask(c *gin.Context) {
+	task, err := h.svc.RollbackTask(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{
+		"task_id": task.ID,
+		"status":  task.Status,
+		"total":   task.Total,
+	})
+}

@@ -1,0 +1,177 @@
+package takeover
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/gitlab"
+)
+
+// ErrFileConflict 模板文件已存在且内容不同（需显式 overwrite）
+var ErrFileConflict = errors.New("模板文件已存在且内容不同")
+
+// WriterClient 模板仓写入所需的最小 GitLab 能力（便于测试替身）
+type WriterClient interface {
+	GetFile(ctx context.Context, projectID, path, ref string) (*gitlab.File, error)
+	CommitFiles(ctx context.Context, projectID, branch, message string, actions []gitlab.CommitAction) (string, error)
+	ListBranches(ctx context.Context, projectID string) ([]gitlab.Branch, error)
+	CreateBranch(ctx context.Context, projectID, branch, ref string) error
+	CreateMergeRequest(ctx context.Context, projectID, source, target, title, description string) (*gitlab.MergeRequest, error)
+}
+
+// WriteOptions 写入选项
+type WriteOptions struct {
+	// Overwrite 已存在且内容不同时允许覆盖（默认 false：报 ErrFileConflict）
+	Overwrite bool
+	// CreateMR 提交到独立分支并创建 MR（默认直接提交 default_branch）
+	CreateMR bool
+}
+
+// WriteResult 写入结果
+type WriteResult struct {
+	// CommitSHA 本次提交 SHA（全部文件内容已相同时为空）
+	CommitSHA string
+	// Skipped true 表示三件套内容与仓库完全一致，未产生提交
+	Skipped bool
+	// Branch 实际写入分支（default_branch 或 MR 分支）
+	Branch string
+	// MRURL 创建 MR 时的 MR 地址（未创建为空）
+	MRURL string
+}
+
+// AppTemplateFiles 待写入的三件套
+type AppTemplateFiles struct {
+	AppName   string
+	Namespace string
+	// Files 相对仓库根的路径 → 内容
+	Files map[string]string
+}
+
+// TemplateWriter 应用模板仓写入器：三件套单次 commits API 提交（GitLab 端原子，
+// 无"提交 Chart.yaml 但 values.yaml 失败"的半成品状态）
+type TemplateWriter struct {
+	client    WriterClient
+	projectID string
+	branch    string
+}
+
+func NewTemplateWriter(client WriterClient, projectID, branch string) *TemplateWriter {
+	return &TemplateWriter{client: client, projectID: projectID, branch: branch}
+}
+
+// Write 把三件套写入模板仓（幂等：内容相同跳过；冲突默认报错）。
+// 复用现有分支时直接提交；CreateMR 时从 default_branch 切分支提交并创建 MR。
+func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts WriteOptions) (*WriteResult, error) {
+	targetBranch := w.branch
+	// MR 模式：分支名带时间戳避免冲突，创建失败（已存在等）如实报错
+	if opts.CreateMR {
+		mrBranch := fmt.Sprintf("takeover/%s-%d", files.AppName, time.Now().Unix())
+		if err := w.client.CreateBranch(ctx, w.projectID, mrBranch, w.branch); err != nil {
+			return nil, fmt.Errorf("创建接管分支失败: %w", err)
+		}
+		targetBranch = mrBranch
+	}
+
+	// 基于目标分支探测现状，生成最小动作集
+	actions := make([]gitlab.CommitAction, 0, len(files.Files))
+	for _, path := range sortedStringKeys(files.Files) {
+		content := files.Files[path]
+		existing, err := w.client.GetFile(ctx, w.projectID, path, targetBranch)
+		switch {
+		case err == nil:
+			existingContent, decErr := existing.DecodedContent()
+			if decErr != nil {
+				return nil, fmt.Errorf("读取已有文件 %s 失败: %w", path, decErr)
+			}
+			if existingContent == content {
+				continue // 内容一致，跳过（幂等）
+			}
+			if !opts.Overwrite && !opts.CreateMR {
+				return nil, fmt.Errorf("%w: %s", ErrFileConflict, path)
+			}
+			actions = append(actions, gitlab.CommitAction{Action: "update", FilePath: path, Content: content})
+		case errors.Is(err, gitlab.ErrNotFound):
+			actions = append(actions, gitlab.CommitAction{Action: "create", FilePath: path, Content: content})
+		default:
+			// 探测失败（认证/网络等）如实上抛，避免误判为新建
+			return nil, fmt.Errorf("探测文件 %s 失败: %w", path, err)
+		}
+	}
+	if len(actions) == 0 {
+		return &WriteResult{Skipped: true, Branch: targetBranch}, nil
+	}
+
+	message := fmt.Sprintf("chore(takeover): add app template for %s in %s", files.AppName, files.Namespace)
+	sha, err := w.client.CommitFiles(ctx, w.projectID, targetBranch, message, actions)
+	if err != nil {
+		return nil, fmt.Errorf("提交模板文件失败: %w", err)
+	}
+	result := &WriteResult{CommitSHA: sha, Branch: targetBranch}
+	if opts.CreateMR {
+		title := fmt.Sprintf("takeover: %s (%s)", files.AppName, files.Namespace)
+		mr, err := w.client.CreateMergeRequest(ctx, w.projectID, targetBranch, w.branch, title, message)
+		if err != nil {
+			return nil, fmt.Errorf("创建 MR 失败: %w", err)
+		}
+		result.MRURL = mr.WebURL
+	}
+	return result, nil
+}
+
+// DeleteAppFiles 删除应用三件套（单次 commits 提交；文件不存在时静默跳过）。
+// 返回值表示是否实际产生了删除提交。
+func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, appName string) (bool, error) {
+	actions := make([]gitlab.CommitAction, 0, 3)
+	for _, path := range AppFilePaths(appName) {
+		_, err := w.client.GetFile(ctx, w.projectID, path, w.branch)
+		switch {
+		case err == nil:
+			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: path})
+		case errors.Is(err, gitlab.ErrNotFound):
+			continue
+		default:
+			return false, fmt.Errorf("探测文件 %s 失败: %w", path, err)
+		}
+	}
+	if len(actions) == 0 {
+		return false, nil
+	}
+	message := fmt.Sprintf("chore(takeover): remove app template for %s", appName)
+	if _, err := w.client.CommitFiles(ctx, w.projectID, w.branch, message, actions); err != nil {
+		return false, fmt.Errorf("删除模板文件失败: %w", err)
+	}
+	return true, nil
+}
+
+func sortedStringKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+			keys[j], keys[j-1] = keys[j-1], keys[j]
+		}
+	}
+	return keys
+}
+
+// FilesFromTakeoverFiles 把 GenerateFiles 产物转为路径映射
+func FilesFromTakeoverFiles(f *TakeoverFiles) map[string]string {
+	return map[string]string{
+		f.ChartPath:  f.ChartYAML,
+		f.ValuesPath: f.ValuesYAML,
+		f.MetaPath:   f.MetaYAML,
+	}
+}
+
+// AppFilePaths 返回应用三件套的仓库路径（回滚删除用）
+func AppFilePaths(appName string) []string {
+	return []string{
+		fmt.Sprintf("apps/%s/Chart.yaml", appName),
+		fmt.Sprintf("apps/%s/values.yaml", appName),
+		fmt.Sprintf("apps/%s/meta.yaml", appName),
+	}
+}

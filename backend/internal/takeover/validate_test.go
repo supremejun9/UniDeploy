@@ -1,0 +1,330 @@
+package takeover
+
+import (
+	"os"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+)
+
+func intstrFromInt(i int32) intstr.IntOrString { return intstr.FromInt32(i) }
+
+// buildExisting 构造与测试模板渲染结果对齐的现有 Deployment
+func buildExisting(t *testing.T, mutate func(d *appsv1.Deployment, spec map[string]any)) (*appsv1.Deployment, map[string]any) {
+	t.Helper()
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "office-bpm",
+			Namespace:   "kr-local",
+			Annotations: map[string]string{},
+			Labels:      map[string]string{"app": "office-bpm"},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: int32Ptr(2),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "office-bpm"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "office-bpm"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name:  "office-bpm",
+						Image: "harbor.example.com/dist/office-bpm:RC_1",
+						Ports: []corev1.ContainerPort{{Name: "tcp-8080", ContainerPort: 8080}},
+						Env: []corev1.EnvVar{
+							{Name: "LOG_LEVEL", Value: "info"},
+							{Name: "TZ", Value: "Asia/Shanghai"},
+						},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{
+								"cpu":    resource.MustParse("100m"),
+								"memory": resource.MustParse("256Mi"),
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+	values := map[string]any{
+		"app": map[string]any{"name": "office-bpm", "namespace": "kr-local"},
+		"image": map[string]any{
+			"repository": "harbor.example.com/dist/office-bpm",
+			"tag":        "RC_1",
+		},
+		"replicas": float64(2),
+		"containers": []any{map[string]any{
+			"name":  "office-bpm",
+			"ports": []any{map[string]any{"name": "tcp-8080", "containerPort": float64(8080)}},
+			"env": []any{
+				map[string]any{"name": "LOG_LEVEL", "value": "info"},
+				map[string]any{"name": "TZ", "value": "Asia/Shanghai"},
+			},
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": "100m", "memory": "256Mi"},
+			},
+		}},
+	}
+	if mutate != nil {
+		mutate(d, values)
+	}
+	existingMap, err := DeploymentToMap(d)
+	if err != nil {
+		t.Fatalf("DeploymentToMap 失败: %v", err)
+	}
+	return d, withRenderedMap(t, values, existingMap, d)
+}
+
+// withRenderedMap 渲染 values 得到 rendered manifest，返回渲染结果（供直接对比测试）
+func withRenderedMap(t *testing.T, values map[string]any, existingMap map[string]any, d *appsv1.Deployment) map[string]any {
+	t.Helper()
+	files, err := RenderChart(chartDirForTest(t), values, d.Name, d.Namespace)
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	rendered, err := ExtractRenderedDeployment(files, d.Name)
+	if err != nil {
+		t.Fatalf("提取渲染 Deployment 失败: %v", err)
+	}
+	return rendered
+}
+
+func chartDirForTest(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 测试 chart：testdata/test-springboot
+	return dir + "/testdata/test-springboot"
+}
+
+func testdataBaseDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir + "/testdata"
+}
+
+func validateWith(t *testing.T, d *appsv1.Deployment, values map[string]any) *ValidationResult {
+	t.Helper()
+	files, err := RenderChart(chartDirForTest(t), values, d.Name, d.Namespace)
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	rendered, err := ExtractRenderedDeployment(files, d.Name)
+	if err != nil {
+		t.Fatalf("提取渲染 Deployment 失败: %v", err)
+	}
+	existingMap, err := DeploymentToMap(d)
+	if err != nil {
+		t.Fatalf("DeploymentToMap 失败: %v", err)
+	}
+	return ValidateRendering(existingMap, rendered)
+}
+
+// baseValues 与 buildExisting 一致的 values
+func baseValues() map[string]any {
+	return map[string]any{
+		"app": map[string]any{"name": "office-bpm", "namespace": "kr-local"},
+		"image": map[string]any{
+			"repository": "harbor.example.com/dist/office-bpm",
+			"tag":        "RC_1",
+		},
+		"replicas": float64(2),
+		"containers": []any{map[string]any{
+			"name":  "office-bpm",
+			"ports": []any{map[string]any{"name": "tcp-8080", "containerPort": float64(8080)}},
+			"env": []any{
+				map[string]any{"name": "LOG_LEVEL", "value": "info"},
+				map[string]any{"name": "TZ", "value": "Asia/Shanghai"},
+			},
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": "100m", "memory": "256Mi"},
+			},
+		}},
+	}
+}
+
+func buildBase(t *testing.T) *appsv1.Deployment {
+	t.Helper()
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "office-bpm",
+			Namespace:   "kr-local",
+			Annotations: map[string]string{},
+			Labels:      map[string]string{"app": "office-bpm"},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: int32Ptr(2),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "office-bpm"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "office-bpm"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name:  "office-bpm",
+						Image: "harbor.example.com/dist/office-bpm:RC_1",
+						Ports: []corev1.ContainerPort{{Name: "tcp-8080", ContainerPort: 8080}},
+						Env: []corev1.EnvVar{
+							{Name: "LOG_LEVEL", Value: "info"},
+							{Name: "TZ", Value: "Asia/Shanghai"},
+						},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{
+								"cpu":    resource.MustParse("100m"),
+								"memory": resource.MustParse("256Mi"),
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+	return d
+}
+
+func TestValidateConsistent(t *testing.T) {
+	d := buildBase(t)
+	result := validateWith(t, d, baseValues())
+	if !result.Consistent || result.Severity != SeverityNone {
+		t.Fatalf("一致场景应为 none: %+v\n diff: %s", result, result.Diff)
+	}
+	if len(result.Details) != 0 {
+		t.Fatalf("一致场景不应有差异明细: %+v", result.Details)
+	}
+}
+
+func TestValidateLabelDiffIsMinor(t *testing.T) {
+	d := buildBase(t)
+	d.Spec.Template.Labels["team"] = "office" // 现有多了用户标签，values 未含
+	values := baseValues()
+	result := validateWith(t, d, values)
+	if result.Severity != SeverityMinor {
+		t.Fatalf("仅 label 差异应为 minor: %s\n diff: %s", result.Severity, result.Diff)
+	}
+	if result.Consistent {
+		t.Fatalf("有差异时 consistent 应为 false")
+	}
+}
+
+func TestValidateReplicasDiffIsMajor(t *testing.T) {
+	d := buildBase(t)
+	values := baseValues()
+	values["replicas"] = float64(3) // 渲染 3 副本 vs 现有 2
+	result := validateWith(t, d, values)
+	if result.Severity != SeverityMajor || result.Consistent {
+		t.Fatalf("副本数差异应为 major: %+v", result)
+	}
+	if len(result.Details) == 0 || result.Details[0].Path != "spec.replicas" {
+		t.Fatalf("差异明细应包含 spec.replicas: %+v", result.Details)
+	}
+}
+
+func TestValidateImageDiffIsMajor(t *testing.T) {
+	d := buildBase(t)
+	values := baseValues()
+	values["image"] = map[string]any{
+		"repository": "harbor.example.com/dist/office-bpm",
+		"tag":        "RC_2",
+	}
+	result := validateWith(t, d, values)
+	if result.Severity != SeverityMajor || result.Consistent {
+		t.Fatalf("镜像差异应为 major: %+v", result)
+	}
+}
+
+func TestValidateEnvDiffIsMajor(t *testing.T) {
+	d := buildBase(t)
+	values := baseValues()
+	values["containers"] = []any{map[string]any{
+		"name":  "office-bpm",
+		"ports": []any{map[string]any{"name": "tcp-8080", "containerPort": float64(8080)}},
+		"env": []any{
+			map[string]any{"name": "LOG_LEVEL", "value": "debug"}, // 值不同
+			map[string]any{"name": "TZ", "value": "Asia/Shanghai"},
+		},
+		"resources": map[string]any{
+			"requests": map[string]any{"cpu": "100m", "memory": "256Mi"},
+		},
+	}}
+	result := validateWith(t, d, values)
+	if result.Severity != SeverityMajor || result.Consistent {
+		t.Fatalf("env 差异应为 major: %+v", result)
+	}
+}
+
+func TestValidateSystemFieldsIgnored(t *testing.T) {
+	d := buildBase(t)
+	// 现有对象带 API-server 补全的默认值字段
+	d.UID = "uid-123"
+	d.ResourceVersion = "999"
+	d.Generation = 1
+	d.CreationTimestamp = metav1.Now()
+	d.Annotations["deployment.kubernetes.io/revision"] = "7"
+	d.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyAlways
+	d.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirst
+	d.Spec.Template.Spec.SchedulerName = "default-scheduler"
+	d.Spec.Template.Spec.ServiceAccountName = "default"
+	d.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ptr(30)
+	d.Spec.Template.Spec.Containers[0].TerminationMessagePath = "/dev/termination-log"
+	d.Spec.Template.Spec.Containers[0].TerminationMessagePolicy = corev1.TerminationMessageReadFile
+	d.Spec.Template.Spec.Containers[0].ReadinessProbe = &corev1.Probe{
+		ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstrFromInt(8080)}},
+		TimeoutSeconds:   1,
+		PeriodSeconds:    10,
+		SuccessThreshold: 1,
+		FailureThreshold: 3,
+	}
+	values := baseValues()
+	values["containers"] = []any{map[string]any{
+		"name":  "office-bpm",
+		"ports": []any{map[string]any{"name": "tcp-8080", "containerPort": float64(8080)}},
+		"env": []any{
+			map[string]any{"name": "LOG_LEVEL", "value": "info"},
+			map[string]any{"name": "TZ", "value": "Asia/Shanghai"},
+		},
+		"resources": map[string]any{
+			"requests": map[string]any{"cpu": "100m", "memory": "256Mi"},
+		},
+		"readinessProbe": map[string]any{
+			"httpGet": map[string]any{"path": "/health", "port": float64(8080)},
+		},
+	}}
+	result := validateWith(t, d, values)
+	if result.Severity != SeverityNone || !result.Consistent {
+		t.Fatalf("系统字段差异应被忽略判定为 none: %+v\n diff: %s", result, result.Diff)
+	}
+}
+
+func TestRenderDeterministic(t *testing.T) {
+	values := baseValues()
+	files1, err := RenderChart(chartDirForTest(t), values, "office-bpm", "kr-local")
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	files2, err := RenderChart(chartDirForTest(t), values, "office-bpm", "kr-local")
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	if files1["test-springboot/templates/deployment.yaml"] != files2["test-springboot/templates/deployment.yaml"] {
+		t.Fatalf("同一 values 两次渲染结果应一致")
+	}
+}
+
+func TestLocalChartSourceMissing(t *testing.T) {
+	src := &LocalChartSource{BaseDir: testdataBaseDir(t)}
+	if _, err := src.ChartDir(t.Context(), "not-exist"); err == nil {
+		t.Fatalf("不存在的模板应报错")
+	}
+	dir, err := src.ChartDir(t.Context(), "test-springboot")
+	if err != nil {
+		t.Fatalf("存在的模板应返回目录: %v", err)
+	}
+	if dir == "" {
+		t.Fatalf("目录不应为空")
+	}
+}

@@ -173,6 +173,31 @@ func (c *Client) CreateApplication(ctx context.Context, spec ApplicationSpec) er
 	return c.do(ctx, http.MethodPost, "/api/v1/applications?upsert=true", manifest, nil)
 }
 
+// PostApplication 创建 Application（不带 upsert：已存在返回 ErrApplicationExists，
+// 供接管等"冲突即失败"场景）
+func (c *Client) PostApplication(ctx context.Context, manifest map[string]any) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/applications", manifest, nil)
+}
+
+// GetApplication 返回 Application 完整 manifest（读-改-写场景用）
+func (c *Client) GetApplication(ctx context.Context, name string) (map[string]any, error) {
+	var app map[string]any
+	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name, nil, &app); err != nil {
+		return nil, err
+	}
+	return app, nil
+}
+
+// PutApplication 整体更新 Application
+func (c *Client) PutApplication(ctx context.Context, name string, manifest map[string]any) error {
+	return c.do(ctx, http.MethodPut, "/api/v1/applications/"+name, manifest, nil)
+}
+
+// DeleteApplication 删除 Application（级联删除行为由 ArgoCD 侧 finalizer 配置决定）
+func (c *Client) DeleteApplication(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/applications/"+name, nil, nil)
+}
+
 // maxUpdateRetries 读-改-写冲突重试上限：409 表示他人已先写入（resourceVersion 过期），
 // 重新 GET 最新状态后再次应用修改；进程内互斥锁只防本副本并发，跨副本/外部修改靠重试收敛
 const maxUpdateRetries = 3

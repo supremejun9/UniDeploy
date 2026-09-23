@@ -312,6 +312,10 @@ func main() {
 	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
 	podHandler.SetAuditRepo(auditRepo)
 
+	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
+	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
+	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
+
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
 	sqlDB, sqlDBErr := db.DB()
 	if sqlDBErr != nil {
@@ -337,6 +341,8 @@ func main() {
 		Audit:       handler.NewAuditHandler(auditRepo),
 		Token:       handler.NewTokenHandler(tokenSvc),
 		SSE:         handler.NewSSEHandler(sseHub, memberSvc),
+		Takeover:    handler.NewTakeoverHandler(takeoverSvc),
+		GitLabRepo:  handler.NewGitLabRepoHandler(gitlabRepoSvc),
 		AuditRepo:   auditRepo,
 		Permission:  permSvc,
 		WSTickets:   wsTickets,

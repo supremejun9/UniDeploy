@@ -8,6 +8,7 @@ import type {
   SWRConfig,
   JenkinsConfig,
   RegistryCredential,
+  GitLabRepo,
 } from '../types/setting'
 import type { Role } from '../types/role'
 
@@ -163,6 +164,55 @@ export async function testCredential(id: string): Promise<{ ok: boolean; message
     ApiEnvelope<{ ok: boolean; message: string }>,
     ApiEnvelope<{ ok: boolean; message: string }>
   >(`/v1/credentials/${id}/test`)
+  return res.data
+}
+
+// ---- GitLab 仓库接入配置 ----
+
+export async function listGitLabRepos(): Promise<GitLabRepo[]> {
+  const res = await client.get<ApiEnvelope<GitLabRepo[]>, ApiEnvelope<GitLabRepo[]>>(
+    '/v1/settings/gitlab/repos',
+  )
+  return res.data
+}
+
+export interface GitLabRepoPayload {
+  name: string
+  url: string
+  /** 编辑时留空表示沿用已保存 Token */
+  token?: string
+  default_branch?: string
+  purpose: string
+}
+
+export async function createGitLabRepo(payload: GitLabRepoPayload): Promise<GitLabRepo> {
+  const res = await client.post<ApiEnvelope<GitLabRepo>, ApiEnvelope<GitLabRepo>>(
+    '/v1/settings/gitlab/repos',
+    payload,
+  )
+  return res.data
+}
+
+export async function updateGitLabRepo(
+  id: string,
+  payload: Partial<GitLabRepoPayload>,
+): Promise<GitLabRepo> {
+  const res = await client.put<ApiEnvelope<GitLabRepo>, ApiEnvelope<GitLabRepo>>(
+    `/v1/settings/gitlab/repos/${id}`,
+    payload,
+  )
+  return res.data
+}
+
+export async function deleteGitLabRepo(id: string): Promise<void> {
+  await client.delete(`/v1/settings/gitlab/repos/${id}`)
+}
+
+export async function testGitLabRepo(id: string): Promise<{ ok: boolean; message: string }> {
+  const res = await client.post<
+    ApiEnvelope<{ ok: boolean; message: string }>,
+    ApiEnvelope<{ ok: boolean; message: string }>
+  >(`/v1/settings/gitlab/repos/${id}/test`)
   return res.data
 }
 

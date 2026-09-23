@@ -1,0 +1,79 @@
+import { client } from './client'
+import type { ApiEnvelope } from '../types/api'
+import type {
+  PreviewResult,
+  ScanResult,
+  TakeoverExecuteOptions,
+  TakeoverExecuteResult,
+  TakeoverTaskDetail,
+  TakeoverTaskListResult,
+} from '../types/takeover'
+
+async function getWithTimeout<T>(url: string, params: Record<string, string>, timeoutMs: number): Promise<T> {
+  const res = await client.get<ApiEnvelope<T>, ApiEnvelope<T>>(url, { params, timeout: timeoutMs })
+  return res.data
+}
+
+/** 扫描存量 Deployment（大集群遍历较慢，单独放宽超时） */
+export function scanTakeoverDeployments(envId: string): Promise<ScanResult> {
+  return getWithTimeout<ScanResult>('/v1/takeover/scan', { env_id: envId }, 120_000)
+}
+
+export async function previewTakeover(
+  envId: string,
+  deployments: string[],
+): Promise<PreviewResult> {
+  const res = await client.post<ApiEnvelope<PreviewResult>, ApiEnvelope<PreviewResult>>(
+    '/v1/takeover/preview',
+    { env_id: envId, deployments },
+    { timeout: 180_000 }, // 逐个反推 + Helm 渲染验证，放宽超时
+  )
+  return res.data
+}
+
+export function executeTakeover(
+  envId: string,
+  deployments: string[],
+  options: TakeoverExecuteOptions,
+): Promise<TakeoverExecuteResult> {
+  return client
+    .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
+      '/v1/takeover/execute',
+      { env_id: envId, deployments, options },
+    )
+    .then((res) => res.data)
+}
+
+export function getTakeoverTask(id: string): Promise<TakeoverTaskDetail> {
+  return getWithTimeout<TakeoverTaskDetail>(`/v1/takeover/tasks/${id}`, {}, 15_000)
+}
+
+export function listTakeoverTasks(params?: {
+  limit?: number
+  offset?: number
+}): Promise<TakeoverTaskListResult> {
+  return getWithTimeout<TakeoverTaskListResult>(
+    '/v1/takeover/tasks',
+    {
+      ...(params?.limit != null ? { limit: String(params.limit) } : {}),
+      ...(params?.offset != null ? { offset: String(params.offset) } : {}),
+    },
+    15_000,
+  )
+}
+
+export function retryTakeoverTask(id: string): Promise<TakeoverExecuteResult> {
+  return client
+    .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
+      `/v1/takeover/tasks/${id}/retry`,
+    )
+    .then((res) => res.data)
+}
+
+export function rollbackTakeoverTask(id: string): Promise<TakeoverExecuteResult> {
+  return client
+    .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
+      `/v1/takeover/tasks/${id}/rollback`,
+    )
+    .then((res) => res.data)
+}

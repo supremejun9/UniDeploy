@@ -1,0 +1,410 @@
+// Package gitlab 封装 GitLab REST API（v4），供存量应用接管流程读写应用模板仓。
+// 认证使用 PRIVATE-TOKEN（Personal/Project Access Token 均适用）；
+// 重试复用 pkg/rt：仅传输错误与 429/502/503/504 重试，4xx 语义错误立即返回。
+package gitlab
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/metrics"
+	"github.com/unideploy/unideploy/pkg/rt"
+)
+
+var (
+	// ErrUnauthorized Token 无效或过期（HTTP 401）
+	ErrUnauthorized = errors.New("gitlab 认证失败")
+	// ErrForbidden Token 无对应权限（HTTP 403）
+	ErrForbidden = errors.New("gitlab 权限不足")
+	// ErrNotFound 项目/文件/分支等资源不存在（HTTP 404）
+	ErrNotFound = errors.New("gitlab 资源不存在")
+	// ErrConflict 资源冲突（HTTP 409，如分支/MR 已存在）
+	ErrConflict = errors.New("gitlab 资源冲突")
+	// ErrServer GitLab 服务端错误（5xx，重试耗尽后返回）
+	ErrServer = errors.New("gitlab 服务错误")
+)
+
+const (
+	defaultTimeout = 15 * time.Second
+	defaultRetries = 3
+)
+
+type Client struct {
+	baseURL string
+	token   string
+	http    *http.Client
+	retries int
+}
+
+// Option 客户端可选配置
+type Option func(*Client)
+
+// WithTimeout 覆盖默认 15s 超时
+func WithTimeout(d time.Duration) Option {
+	return func(c *Client) { c.http.Timeout = d }
+}
+
+// WithRetries 覆盖默认 3 次重试
+func WithRetries(n int) Option {
+	return func(c *Client) { c.retries = n }
+}
+
+func NewClient(baseURL string, token string, opts ...Option) *Client {
+	c := &Client{
+		baseURL: normalizeBaseURL(baseURL),
+		token:   token,
+		http:    &http.Client{Timeout: defaultTimeout},
+		retries: defaultRetries,
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
+}
+
+// normalizeBaseURL 归一化 API 根地址为 scheme://host：
+// 仓库配置里的 URL 通常含项目路径（gitlab.example.com/team/repo.git），
+// 而 API 请求 = baseURL + /api/v4 + path + projectID，路径必须剥离。
+func normalizeBaseURL(raw string) string {
+	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return trimmed
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// ParseProjectID 从仓库地址解析 GitLab project path（API 中 URL 编码后作为 :id 使用）。
+// 支持 https://gitlab.example.com/team/repo.git、带子路径实例、以及直接传 "team/repo"。
+func ParseProjectID(repoURL string) (string, error) {
+	s := strings.TrimSpace(repoURL)
+	if s == "" {
+		return "", fmt.Errorf("仓库地址为空")
+	}
+	// 纯 project path 形态（无 scheme）直接使用
+	if !strings.Contains(s, "://") {
+		return normalizeProjectPath(s), nil
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("解析仓库地址失败: %w", err)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("仓库地址缺少 host: %s", repoURL)
+	}
+	return normalizeProjectPath(u.Path), nil
+}
+
+func normalizeProjectPath(path string) string {
+	path = strings.Trim(strings.TrimSpace(path), "/")
+	path = strings.TrimSuffix(path, ".git")
+	return strings.Trim(path, "/")
+}
+
+// ProjectIDPath 将 project path URL 编码为 API path 段（team/repo → team%2Frepo）
+func ProjectIDPath(projectID string) string {
+	return url.PathEscape(projectID)
+}
+
+type Project struct {
+	ID                int    `json:"id"`
+	Name              string `json:"name"`
+	PathWithNamespace string `json:"path_with_namespace"`
+	DefaultBranch     string `json:"default_branch"`
+	WebURL            string `json:"web_url"`
+	HTTPURLToRepo     string `json:"http_url_to_repo"`
+}
+
+type File struct {
+	FileName string `json:"file_name"`
+	FilePath string `json:"file_path"`
+	Size     int    `json:"size"`
+	Encoding string `json:"encoding"`
+	Content  string `json:"content"`
+	Ref      string `json:"ref"`
+	BlobID   string `json:"blob_id"`
+	CommitID string `json:"commit_id"`
+}
+
+// DecodedContent 返回解码后的文件内容（GitLab 返回 base64）
+func (f *File) DecodedContent() (string, error) {
+	decoded, err := base64.StdEncoding.DecodeString(f.Content)
+	if err != nil {
+		return "", fmt.Errorf("解码文件内容失败: %w", err)
+	}
+	return string(decoded), nil
+}
+
+type Branch struct {
+	Name      string `json:"name"`
+	Merged    bool   `json:"merged"`
+	Protected bool   `json:"protected"`
+	Commit    struct {
+		ID      string `json:"id"`
+		Message string `json:"message"`
+	} `json:"commit"`
+}
+
+type MergeRequest struct {
+	IID          int    `json:"iid"`
+	Title        string `json:"title"`
+	State        string `json:"state"`
+	SourceBranch string `json:"source_branch"`
+	TargetBranch string `json:"target_branch"`
+	WebURL       string `json:"web_url"`
+}
+
+type TreeNode struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"` // blob / tree
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+}
+
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, out any) error {
+	var payload []byte
+	if body != nil {
+		buf, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("编码请求体失败: %w", err)
+		}
+		payload = buf
+	}
+	if query != nil && len(query) > 0 {
+		path = path + "?" + query.Encode()
+	}
+	start := time.Now()
+	err := rt.Do(ctx, c.retries, 200*time.Millisecond, func() error {
+		return c.doOnce(ctx, method, path, payload, out)
+	})
+	metrics.ObserveExternalCall("gitlab", time.Since(start).Seconds(), err != nil)
+	return err
+}
+
+func (c *Client) doOnce(ctx context.Context, method, path string, payload []byte, out any) error {
+	var reader io.Reader
+	if payload != nil {
+		reader = strings.NewReader(string(payload))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/api/v4"+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("PRIVATE-TOKEN", c.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if rt.RetryableTransport(err) {
+			return rt.Mark(err)
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	// 429/502/503/504 与其余 5xx 均视为临时性错误：标记可重试并以 ErrServer 语义返回
+	if rt.RetryableStatus(resp.StatusCode) || resp.StatusCode >= 500 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
+		return rt.Mark(fmt.Errorf("%w: %s %s: HTTP %d", ErrServer, method, path, resp.StatusCode))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		if out != nil && len(data) > 0 {
+			if err := json.Unmarshal(data, out); err != nil {
+				return fmt.Errorf("解析 GitLab 响应失败: %w", err)
+			}
+		}
+		return nil
+	case resp.StatusCode == http.StatusUnauthorized:
+		return fmt.Errorf("%w: %s %s（HTTP 401）", ErrUnauthorized, method, path)
+	case resp.StatusCode == http.StatusForbidden:
+		return fmt.Errorf("%w: %s %s（HTTP 403）", ErrForbidden, method, path)
+	case resp.StatusCode == http.StatusNotFound:
+		return fmt.Errorf("%w: %s %s（HTTP 404）", ErrNotFound, method, path)
+	case resp.StatusCode == http.StatusConflict:
+		return fmt.Errorf("%w: %s %s（HTTP 409）: %s", ErrConflict, method, path, truncate(string(data), 256))
+	case resp.StatusCode >= 500:
+		return fmt.Errorf("%w: %s %s: HTTP %d: %s", ErrServer, method, path, resp.StatusCode, truncate(string(data), 512))
+	default:
+		return fmt.Errorf("gitlab api %s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(data), 512))
+	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// TestConnection 测试连接与 Token 有效性（GET /user）
+func (c *Client) TestConnection(ctx context.Context) error {
+	return c.do(ctx, http.MethodGet, "/user", nil, nil, nil)
+}
+
+// GetProject 获取项目信息
+func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, error) {
+	var project Project
+	if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID), nil, nil, &project); err != nil {
+		return nil, err
+	}
+	return &project, nil
+}
+
+// GetFile 读取文件（ref 为分支名、tag 或 commit SHA）
+func (c *Client) GetFile(ctx context.Context, projectID, path, ref string) (*File, error) {
+	q := url.Values{"ref": []string{ref}}
+	var file File
+	if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/files/"+url.PathEscape(path), q, nil, &file); err != nil {
+		return nil, err
+	}
+	return &file, nil
+}
+
+// fileCommitAction 文件写操作 action（create / delete）
+type fileCommitAction string
+
+const (
+	actionCreate fileCommitAction = "create"
+	actionUpdate fileCommitAction = "update"
+	actionDelete fileCommitAction = "delete"
+)
+
+// CommitAction 多文件单次提交的单个动作
+type CommitAction struct {
+	Action   string // "create" / "update" / "delete"
+	FilePath string
+	Content  string // 文本内容（delete 时忽略）
+}
+
+// commitResponse commits API 响应（取 commit SHA 用于审计）
+type commitResponse struct {
+	ID string `json:"id"`
+}
+
+// CommitFiles 用一次 commits API 提交多个文件（事务性：全成功或全失败）。
+// content 统一 base64 编码，避免 YAML 特殊字符问题。返回 commit SHA。
+func (c *Client) CommitFiles(ctx context.Context, projectID, branch, message string, actions []CommitAction) (string, error) {
+	if len(actions) == 0 {
+		return "", fmt.Errorf("提交动作为空")
+	}
+	encoded := make([]map[string]any, 0, len(actions))
+	for _, a := range actions {
+		if a.Action != "delete" && a.Action != "create" && a.Action != "update" {
+			return "", fmt.Errorf("非法提交动作: %s", a.Action)
+		}
+		action := map[string]any{
+			"action":    a.Action,
+			"file_path": a.FilePath,
+		}
+		if a.Action != "delete" {
+			action["encoding"] = "base64"
+			action["content"] = base64.StdEncoding.EncodeToString([]byte(a.Content))
+		}
+		encoded = append(encoded, action)
+	}
+	body := map[string]any{
+		"branch":         branch,
+		"commit_message": message,
+		"actions":        encoded,
+	}
+	var resp commitResponse
+	if err := c.do(ctx, http.MethodPost, "/projects/"+ProjectIDPath(projectID)+"/repository/commits", nil, body, &resp); err != nil {
+		return "", err
+	}
+	return resp.ID, nil
+}
+
+// writeViaCommit 用单文件 commits API 写入（content 走 base64，避免 YAML 特殊字符问题）
+func (c *Client) writeViaCommit(ctx context.Context, projectID, path, branch, message, content string, action fileCommitAction) error {
+	body := map[string]any{
+		"branch":         branch,
+		"commit_message": message,
+		"actions": []map[string]any{
+			{
+				"action":    string(action),
+				"file_path": path,
+				"encoding":  "base64",
+				"content":   base64.StdEncoding.EncodeToString([]byte(content)),
+			},
+		},
+	}
+	return c.do(ctx, http.MethodPost, "/projects/"+ProjectIDPath(projectID)+"/repository/commits", nil, body, nil)
+}
+
+// CreateOrUpdateFile 在指定分支创建或更新文件（upsert：先探测存在性，404 则 create，否则 update）。
+// 首次接管场景文件多为新建；更新路径覆盖重跑与失败重试。
+func (c *Client) CreateOrUpdateFile(ctx context.Context, projectID, path, content, branch, message string) error {
+	_, err := c.GetFile(ctx, projectID, path, branch)
+	action := actionCreate
+	if err == nil {
+		action = actionUpdate
+	} else if !errors.Is(err, ErrNotFound) {
+		// 探测失败（认证/网络/服务错误）时如实上抛，避免误判为新建导致 create 撞已存在文件
+		return fmt.Errorf("探测文件是否存在失败: %w", err)
+	}
+	if writeErr := c.writeViaCommit(ctx, projectID, path, branch, message, content, action); writeErr != nil {
+		return writeErr
+	}
+	return nil
+}
+
+// DeleteFile 删除文件
+func (c *Client) DeleteFile(ctx context.Context, projectID, path, branch, message string) error {
+	return c.writeViaCommit(ctx, projectID, path, branch, message, "", actionDelete)
+}
+
+// ListBranches 列出项目分支
+func (c *Client) ListBranches(ctx context.Context, projectID string) ([]Branch, error) {
+	var branches []Branch
+	if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/branches", nil, nil, &branches); err != nil {
+		return nil, err
+	}
+	return branches, nil
+}
+
+// CreateBranch 从 ref 创建分支（分支已存在返回 ErrConflict）
+func (c *Client) CreateBranch(ctx context.Context, projectID, branch, ref string) error {
+	q := url.Values{"branch": []string{branch}, "ref": []string{ref}}
+	return c.do(ctx, http.MethodPost, "/projects/"+ProjectIDPath(projectID)+"/repository/branches", q, nil, nil)
+}
+
+// CreateMergeRequest 创建 MR
+func (c *Client) CreateMergeRequest(ctx context.Context, projectID, source, target, title, description string) (*MergeRequest, error) {
+	body := map[string]any{
+		"source_branch": source,
+		"target_branch": target,
+		"title":         title,
+		"description":   description,
+	}
+	var mr MergeRequest
+	if err := c.do(ctx, http.MethodPost, "/projects/"+ProjectIDPath(projectID)+"/merge_requests", nil, body, &mr); err != nil {
+		return nil, err
+	}
+	return &mr, nil
+}
+
+// GetTree 获取目录树（recursive 时包含子目录内容）
+func (c *Client) GetTree(ctx context.Context, projectID, path, ref string, recursive bool) ([]TreeNode, error) {
+	q := url.Values{"ref": []string{ref}, "recursive": []string{strconv.FormatBool(recursive)}}
+	if path != "" {
+		q.Set("path", path)
+	}
+	var nodes []TreeNode
+	if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/tree", q, nil, &nodes); err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}

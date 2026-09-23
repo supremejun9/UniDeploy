@@ -78,7 +78,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("集成测试建表失败:", err)
 		os.Exit(1)
 	}
-	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users CASCADE").Error; err != nil {
+	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users, gitlab_repos, takeover_tasks, takeover_items CASCADE").Error; err != nil {
 		fmt.Println("清理测试数据失败:", err)
 		os.Exit(1)
 	}
@@ -206,6 +206,8 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	auditRepo := repository.NewAuditRepository(testDB)
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(testDB), userRepo)
 	tokenSvc.SetAudit(auditRepo)
+	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB))
+	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	return router.New(cfg, router.Handlers{
 		Auth:        handler.NewAuthHandler(cfg, authSvc),
 		Application: handler.NewApplicationHandler(appSvc, memberSvc),
@@ -224,6 +226,8 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		Pod:         handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
 		Audit:       handler.NewAuditHandler(auditRepo),
 		Token:       handler.NewTokenHandler(tokenSvc),
+		GitLabRepo:  handler.NewGitLabRepoHandler(gitlabRepoSvc),
+		Takeover:    handler.NewTakeoverHandler(takeoverSvc),
 		AuditRepo:   auditRepo,
 		Permission:  permSvc,
 		TokenUser:   service.NewTokenValidator(userRepo),

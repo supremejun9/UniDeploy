@@ -38,8 +38,8 @@ type APIToken struct {
 	// TokenHash SHA256 hex（64 字符），唯一约束对齐 migrations/0024（仅未删除）
 	TokenHash string `gorm:"column:token_hash;size:64;not null;uniqueIndex:idx_api_tokens_hash,where:deleted_at IS NULL" json:"-"`
 	// Prefix 明文前缀（unid_+8 字符），用于列表展示识别
-	Prefix string `gorm:"size:16;not null" json:"prefix"`
-	Scopes StringList `gorm:"column:scopes;type:jsonb" json:"scopes"`
+	Prefix     string     `gorm:"size:16;not null" json:"prefix"`
+	Scopes     StringList `gorm:"column:scopes;type:jsonb" json:"scopes"`
 	LastUsedAt *time.Time `gorm:"column:last_used_at" json:"last_used_at,omitempty"`
 	// ExpiresAt 过期时间（可空=永不过期）
 	ExpiresAt *time.Time     `gorm:"column:expires_at" json:"expires_at,omitempty"`

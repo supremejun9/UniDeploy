@@ -1,0 +1,292 @@
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ApiOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import {
+  Alert,
+  Button,
+  Card,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
+import {
+  createGitLabRepo,
+  deleteGitLabRepo,
+  listGitLabRepos,
+  testGitLabRepo,
+  updateGitLabRepo,
+} from '../../api/settings'
+import { extractErrorMessage } from '../../api/client'
+import EmptyState from '../../components/EmptyState'
+import type { GitLabRepo } from '../../types/setting'
+
+const purposeLabels: Record<string, string> = {
+  template: '应用模板仓',
+}
+
+const purposeOptions = (Object.keys(purposeLabels) as string[]).map((value) => ({
+  value,
+  label: purposeLabels[value],
+}))
+
+interface GitLabRepoFormValues {
+  name: string
+  url: string
+  token?: string
+  default_branch?: string
+  purpose: string
+}
+
+export default function GitLabRepoSettingsPage() {
+  const queryClient = useQueryClient()
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editing, setEditing] = useState<GitLabRepo | null>(null)
+  const [form] = Form.useForm<GitLabRepoFormValues>()
+
+  const listQuery = useQuery({
+    queryKey: ['gitlab-repos'],
+    queryFn: listGitLabRepos,
+  })
+
+  useEffect(() => {
+    if (editing) {
+      form.setFieldsValue({
+        name: editing.name,
+        url: editing.url,
+        token: undefined,
+        default_branch: editing.default_branch,
+        purpose: editing.purpose,
+      })
+    } else {
+      form.resetFields()
+    }
+  }, [editing, form, modalOpen])
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['gitlab-repos'] })
+
+  const saveMutation = useMutation({
+    mutationFn: async (values: GitLabRepoFormValues) => {
+      const payload = {
+        name: values.name.trim(),
+        url: values.url.trim(),
+        token: values.token ?? '',
+        default_branch: values.default_branch?.trim() || 'main',
+        purpose: values.purpose,
+      }
+      if (editing) {
+        return updateGitLabRepo(editing.id, payload)
+      }
+      return createGitLabRepo(payload)
+    },
+    onSuccess: () => {
+      message.success(editing ? '仓库已更新' : '仓库已创建')
+      setModalOpen(false)
+      setEditing(null)
+      void invalidate()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteGitLabRepo(id),
+    onSuccess: () => {
+      message.success('仓库已删除')
+      void invalidate()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const [testingId, setTestingId] = useState<string | null>(null)
+  const handleTest = async (record: GitLabRepo) => {
+    setTestingId(record.id)
+    try {
+      const result = await testGitLabRepo(record.id)
+      message.success(result.message || '连接成功')
+    } catch (error) {
+      message.error(extractErrorMessage(error))
+    } finally {
+      setTestingId(null)
+    }
+  }
+
+  const columns: ColumnsType<GitLabRepo> = [
+    { title: '名称', dataIndex: 'name', width: 180 },
+    {
+      title: '地址',
+      dataIndex: 'url',
+      render: (v: string) => (
+        <Typography.Text code ellipsis style={{ maxWidth: 360 }}>
+          {v}
+        </Typography.Text>
+      ),
+    },
+    { title: '分支', dataIndex: 'default_branch', width: 110 },
+    {
+      title: '用途',
+      dataIndex: 'purpose',
+      width: 120,
+      render: (p: string) => <Tag color="purple">{purposeLabels[p] ?? p}</Tag>,
+    },
+    {
+      title: '状态',
+      key: 'status',
+      width: 100,
+      render: () => <Tag color="green">已配置</Tag>,
+    },
+    {
+      title: '更新时间',
+      dataIndex: 'updated_at',
+      width: 165,
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 220,
+      render: (_, record) => (
+        <Space>
+          <Button
+            size="small"
+            loading={testingId === record.id}
+            onClick={() => void handleTest(record)}
+          >
+            测试连接
+          </Button>
+          <Button
+            size="small"
+            onClick={() => {
+              setEditing(record)
+              setModalOpen(true)
+            }}
+          >
+            编辑
+          </Button>
+          <Popconfirm
+            title="确认删除该仓库？"
+            description="删除后存量接管功能将无法访问该仓库"
+            onConfirm={() => deleteMutation.mutate(record.id)}
+            okText="删除"
+            cancelText="取消"
+          >
+            <Button size="small" danger loading={deleteMutation.isPending}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ]
+
+  return (
+    <Card
+      title={
+        <Space>
+          <ApiOutlined />
+          <span>GitLab 仓库</span>
+        </Space>
+      }
+      extra={
+        <Space>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => listQuery.refetch()}
+            loading={listQuery.isFetching}
+          />
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setEditing(null)
+              setModalOpen(true)
+            }}
+          >
+            新增仓库
+          </Button>
+        </Space>
+      }
+    >
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="配置应用模板仓（purpose=template），存量接管功能从这里读取 templates/ 通用模板并写入 apps/ 应用配置；Token 加密存储、不回显"
+      />
+      <Table<GitLabRepo>
+        rowKey="id"
+        size="middle"
+        columns={columns}
+        dataSource={listQuery.data ?? []}
+        loading={listQuery.isLoading}
+        pagination={false}
+        locale={{ emptyText: <EmptyState description="还没有配置 GitLab 仓库" /> }}
+      />
+
+      <Modal
+        title={editing ? '编辑仓库' : '新增仓库'}
+        open={modalOpen}
+        onCancel={() => {
+          setModalOpen(false)
+          setEditing(null)
+        }}
+        onOk={async () => {
+          try {
+            const values = await form.validateFields()
+            saveMutation.mutate(values)
+          } catch (error) {
+            if (error && typeof error === 'object' && 'errorFields' in error) return
+          }
+        }}
+        confirmLoading={saveMutation.isPending}
+        okText={editing ? '保存' : '创建'}
+        cancelText="取消"
+        destroyOnClose
+        width={560}
+      >
+        <Form
+          form={form}
+          layout="vertical"
+          autoComplete="off"
+          initialValues={{ purpose: 'template', default_branch: 'main' }}
+        >
+          <Form.Item name="name" label="名称" rules={[{ required: true, message: '名称不能为空' }]}>
+            <Input placeholder="如 deploy-templates" />
+          </Form.Item>
+          <Form.Item
+            name="url"
+            label="仓库地址"
+            rules={[{ required: true, message: '仓库地址不能为空' }]}
+            extra="含项目路径，如 https://gitlab.example.com/devops/deploy-templates.git"
+          >
+            <Input placeholder="https://gitlab.example.com/team/repo.git" />
+          </Form.Item>
+          <Form.Item
+            name="token"
+            label="访问 Token"
+            rules={editing ? [] : [{ required: true, message: 'Token 不能为空' }]}
+            extra={editing ? '留空表示沿用已保存的 Token' : '需要该仓库的 Developer 及以上权限'}
+          >
+            <Input.Password
+              placeholder={editing ? '••••••••（留空沿用已保存 Token）' : 'glpat-xxx'}
+              autoComplete="new-password"
+            />
+          </Form.Item>
+          <Form.Item name="default_branch" label="默认分支">
+            <Input placeholder="main" />
+          </Form.Item>
+          <Form.Item name="purpose" label="用途" rules={[{ required: true, message: '请选择用途' }]}>
+            <Select options={purposeOptions} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </Card>
+  )
+}

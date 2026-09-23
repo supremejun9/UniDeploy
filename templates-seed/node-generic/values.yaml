@@ -1,0 +1,67 @@
+# 应用元数据：name 为空时回退 Release.Name 作为资源名；
+# business/team 为平台检索用可选元数据，模板不直接消费
+app:
+  name: ""
+  namespace: ""
+  business: ""
+  team: ""
+
+# 顶层镜像（首个主容器）；容器自带 image 字段时优先生效。
+# tag 留空表示 digest 形态，渲染时不追加 :tag
+image:
+  repository: example.com/app
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicas: 1
+
+# 滚动更新策略：{} = 不渲染（K8s 默认 RollingUpdate 25%/25%）；
+# 反推自现网 spec.strategy（如 maxSurge: 100% / maxUnavailable: 0）
+strategy: {}
+
+# 多容器：字段为 K8s Container 白名单子集
+# （name/image/imagePullPolicy/securityContext/command/args/workingDir/ports/env/
+#   envFrom/resources/volumeMounts/startupProbe/readinessProbe/livenessProbe/lifecycle）
+containers:
+  - name: app
+
+initContainers: []
+volumes: []
+imagePullSecrets: []
+tolerations: []
+nodeSelector: {}
+affinity: {}
+
+# extraMetaLabels → Deployment 元数据 labels；extraLabels/extraPodLabels → Pod 模板 labels；
+# extraAnnotations → Deployment 注解；extraPodAnnotations → Pod 模板 annotations
+extraMetaLabels: {}
+extraLabels: {}
+extraAnnotations: {}
+extraPodLabels: {}
+extraPodAnnotations: {}
+
+# 逃生舱：通用模板未结构化覆盖的 Pod spec 字段（hostNetwork/dnsPolicy/
+# securityContext/serviceAccountName 等）平铺于此，原样并回渲染
+extraSpec: {}
+
+service:
+  enabled: false
+  type: ClusterIP
+  annotations: {}
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: app.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          port: 80
+  tls: []

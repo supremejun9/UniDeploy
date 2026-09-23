@@ -46,6 +46,9 @@ type Handlers struct {
 	SSE         *handler.SSEHandler
 	// AuditRepo 审计日志写入器（nil 时跳过审计中间件，如部分集成测试场景）
 	AuditRepo  *repository.AuditRepository
+	Takeover   *handler.TakeoverHandler
+	// GitLabRepo GitLab 仓库接入配置（模板仓等，settings:*）
+	GitLabRepo *handler.GitLabRepoHandler
 	Permission *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
@@ -174,6 +177,13 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.GET("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.GetJenkinsConfig)
 			settings.PUT("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.UpdateJenkinsConfig)
 			settings.POST("/jenkins/test", perm.Require(model.PermSettingsManage), h.Setting.TestJenkinsConfig)
+
+			// ---- GitLab 仓库接入配置（模板仓等，settings:*）----
+			settings.GET("/gitlab/repos", perm.Require(model.PermSettingsView), h.GitLabRepo.List)
+			settings.POST("/gitlab/repos", perm.Require(model.PermSettingsManage), h.GitLabRepo.Create)
+			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
+			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
+			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
 		}
 
 		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
@@ -235,6 +245,18 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
 			deployments.POST("/:id/approval/approve", perm.Require(model.PermApprovalsApprove), h.Approval.Approve)
 			deployments.POST("/:id/approval/reject", perm.Require(model.PermApprovalsReject), h.Approval.Reject)
+		}
+
+		// ---- 存量接管（scan: environments:view；写操作: deployments:create）----
+		takeover := authed.Group("/takeover")
+		{
+			takeover.GET("/scan", perm.Require(model.PermEnvironmentsView), h.Takeover.Scan)
+			takeover.POST("/preview", perm.Require(model.PermDeploymentsCreate), h.Takeover.Preview)
+			takeover.POST("/execute", perm.Require(model.PermDeploymentsCreate), h.Takeover.Execute)
+			takeover.GET("/tasks", perm.Require(model.PermDeploymentsView), h.Takeover.ListTasks)
+			takeover.GET("/tasks/:id", perm.Require(model.PermDeploymentsView), h.Takeover.GetTask)
+			takeover.POST("/tasks/:id/retry", perm.Require(model.PermDeploymentsCreate), h.Takeover.RetryTask)
+			takeover.POST("/tasks/:id/rollback", perm.Require(model.PermDeploymentsCreate), h.Takeover.RollbackTask)
 		}
 
 		// ---- 流水线（pipelines:*）----
