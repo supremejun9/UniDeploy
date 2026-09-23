@@ -98,6 +98,9 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 		}
 		return nil, false, err
 	}
+	if app.Takeover != nil {
+		return nil, false, errx.Validation("接管应用尚未配置源码构建流程")
+	}
 	// 保存配置时前置校验分支参数：防止配置阶段即写入可注入的分支值
 	if err := validateBranchParams(in.JenkinsParams); err != nil {
 		return nil, false, err
@@ -222,6 +225,14 @@ func buildTriggerFailureDetail(err error, requestID string) *model.FailureDetail
 }
 
 func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	app, appErr := s.apps.FindByID(ctx, pipeline.ApplicationID)
+	if appErr != nil {
+		return nil, appErr
+	}
+	if app.Takeover != nil {
+		return nil, errx.Validation("接管应用尚未配置源码构建流程")
+	}
+
 	if s.provider == nil || !s.provider.Configured() {
 		return nil, errx.ServiceUnavailable("构建引擎未配置，请先设置 JENKINS_URL / JENKINS_USERNAME / JENKINS_API_TOKEN")
 	}

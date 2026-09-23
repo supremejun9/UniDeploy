@@ -198,6 +198,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		}
 		return nil, err
 	}
+	if app.Takeover != nil {
+		return nil, errx.Validation("接管应用暂不支持普通部署，请通过现有 GitOps 流程发布")
+	}
 	env, err := s.envs.FindByID(ctx, in.EnvironmentID)
 	if err != nil {
 		if errors.Is(err, model.ErrEnvironmentNotFound) {

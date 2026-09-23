@@ -177,6 +177,9 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if err != nil {
 		return nil, err
 	}
+	if app.Takeover != nil {
+		return nil, errx.Validation("接管应用暂不支持普通应用配置修改，请在 GitOps 仓库维护")
+	}
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
 		if name == "" {

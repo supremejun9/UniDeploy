@@ -1,0 +1,63 @@
+import type { ScannedDeployment } from '../../types/takeover'
+export const resourceKey = (d: ScannedDeployment) => `${d.namespace}/${d.name}`
+export const systemNamespace = (ns: string) =>
+  /^(kube-|cattle-|fleet-|kubesphere-|argocd$|cert-manager$)/.test(ns)
+export const resourceStatus = (d: ScannedDeployment) =>
+  d.already_managed
+    ? 'managed'
+    : d.owner_referenced
+      ? 'owned'
+      : !d.matched_template
+        ? 'unmatched'
+        : 'ready'
+export interface Preferences {
+  env?: string
+  q: string
+  namespace: string
+  status: string
+  template: string
+  hideSystem: boolean
+  page: number
+  pageSize: number
+  tab: string
+}
+export const defaults: Preferences = {
+  q: '',
+  namespace: '',
+  status: '',
+  template: '',
+  hideSystem: true,
+  page: 1,
+  pageSize: 20,
+  tab: 'resources',
+}
+export function readPreferences(key: string): Preferences {
+  try {
+    const p = JSON.parse(localStorage.getItem(key) || '{}')
+    if (!p || typeof p !== 'object') return { ...defaults }
+    return {
+      env: typeof p.env === 'string' ? p.env : undefined,
+      q: typeof p.q === 'string' ? p.q : '',
+      namespace: typeof p.namespace === 'string' ? p.namespace : '',
+      status: ['', 'ready', 'managed', 'owned', 'unmatched'].includes(p.status) ? p.status : '',
+      template: typeof p.template === 'string' ? p.template : '',
+      hideSystem: typeof p.hideSystem === 'boolean' ? p.hideSystem : true,
+      page: Number.isInteger(p.page) && p.page > 0 ? p.page : 1,
+      pageSize: [20, 50, 100].includes(p.pageSize) ? p.pageSize : 20,
+      tab: p.tab === 'tasks' ? 'tasks' : 'resources',
+    }
+  } catch {
+    return { ...defaults }
+  }
+}
+export function filterResources(rows: ScannedDeployment[], p: Preferences) {
+  const q = p.q.trim().toLowerCase()
+  return rows.filter(
+    (d) =>
+      (!p.hideSystem || !systemNamespace(d.namespace)) &&
+      (!p.namespace || d.namespace === p.namespace) &&
+      (!p.status || resourceStatus(d) === p.status) &&
+      (!p.template || d.matched_template === p.template) &&
+      (!q || `${d.name} ${d.namespace} ${d.image}`.toLowerCase().includes(q)),
+  )
+}

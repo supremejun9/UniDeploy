@@ -19,7 +19,7 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { getTakeoverTask, retryTakeoverTask, rollbackTakeoverTask } from '../../api/takeover'
+import { getTakeoverTask, retryTakeoverTask, rollbackTakeoverTask, registerTakeoverApplication } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
@@ -72,6 +72,17 @@ export default function TakeoverTaskPage() {
     void queryClient.invalidateQueries({ queryKey: ['takeover-task', id] })
   }
 
+  const registerMutation = useMutation({
+    mutationFn: registerTakeoverApplication,
+    onSuccess: (app) => {
+      message.success('已登记到应用管理')
+      invalidate()
+      void queryClient.invalidateQueries({ queryKey: ['applications'] })
+      navigate(`/applications/${app.id}`)
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
   const retryMutation = useMutation({
     mutationFn: () => retryTakeoverTask(id!),
     onSuccess: () => {
@@ -104,6 +115,17 @@ export default function TakeoverTaskPage() {
 
   const columns: ColumnsType<TakeoverTaskItem> = [
     { title: '应用名', dataIndex: 'app_name', width: '18%' },
+    {
+      title: '应用管理',
+      key: 'registration',
+      render: (_, record) => (
+        <Space direction="vertical" size={0}>
+          {record.application_id ? <Button type="link" onClick={() => navigate(`/applications/${record.application_id}`)}>查看应用</Button> : null}
+          {record.status === 'success' && user?.role === 'admin' ? <Button size="small" loading={registerMutation.isPending} onClick={() => registerMutation.mutate(record.id)}>{record.application_id ? '核对登记' : '登记到应用管理'}</Button> : null}
+          {record.registration_error ? <Typography.Text type="danger">{record.registration_error}</Typography.Text> : null}
+        </Space>
+      ),
+    },
     { title: '命名空间', dataIndex: 'namespace', width: '14%' },
     {
       title: '模板',

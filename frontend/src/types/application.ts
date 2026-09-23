@@ -1,4 +1,17 @@
+export interface TakeoverBinding {
+ status?: string
+ environment_id: string
+ namespace: string
+ argocd_application: string
+ project: string
+ repo_url: string
+ revision: string
+ chart_path: string
+ values_path: string
+}
+
 export interface Application {
+ takeover?: TakeoverBinding
   id: string
   name: string
   git_repo: string

@@ -150,6 +150,7 @@ func TestRenderApplicationManifest(t *testing.T) {
 	}
 	s := string(manifest)
 	for _, want := range []string{
+		"project: zh",
 		"name: \"user-service-dev\"",
 		"repoURL: \"https://git.example.com/gitops/user-service.git\"",
 		"targetRevision: \"main\"",
@@ -453,5 +454,35 @@ func TestGetVersionAndResourceTree(t *testing.T) {
 	}
 	if len(nodes) != 2 || nodes[0].Kind != "Deployment" || nodes[0].Health != "Healthy" {
 		t.Fatalf("资源树解析不正确: %+v", nodes)
+	}
+}
+
+func TestHasApplicationProjectScoped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		exists  bool
+		wantErr bool
+	}{
+		{"missing", http.StatusNotFound, false, false},
+		{"existing", http.StatusOK, true, false},
+		{"forbidden", http.StatusForbidden, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/applications/office-bpm-zh" || r.URL.Query().Get("project") != "zh" {
+					t.Errorf("unexpected application lookup: %s", r.URL)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+			exists, err := NewClient(server.URL, "test-token").HasApplication(context.Background(), "office-bpm-zh")
+			if exists != tc.exists || (err != nil) != tc.wantErr {
+				t.Fatalf("HasApplication() = %v, %v; want exists=%v error=%v", exists, err, tc.exists, tc.wantErr)
+			}
+		})
 	}
 }

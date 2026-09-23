@@ -238,7 +238,10 @@ func (c *Client) EnsureApplication(ctx context.Context, spec ApplicationSpec) er
 // 应用不存在（首次部署/被外部删除）时由调用方回退完整创建
 func (c *Client) HasApplication(ctx context.Context, name string) (bool, error) {
 	var app map[string]any
-	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name, nil, &app); err != nil {
+	// 平台创建的 Application 使用 zh 项目。显式指定项目，ArgoCD
+	// 才会对不存在的应用返回 404；未指定时可能返回用于隐藏存在性的 403。
+	// 真正的权限不足仍应返回错误，不能将所有 403 当作不存在。
+	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name+"?project=zh", nil, &app); err != nil {
 		if errors.Is(err, ErrApplicationNotFound) {
 			return false, nil
 		}

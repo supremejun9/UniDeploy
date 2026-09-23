@@ -115,7 +115,7 @@ export default function TakeoverPreviewPage() {
           <Button
             type="primary"
             disabled={previews.length === 0}
-            onClick={() => openExecute(previews.map((p) => p.app))}
+            onClick={() => openExecute(previews.map((p) => `${p.namespace}/${p.app}`))}
           >
             全部接管（{previews.length}）
           </Button>
@@ -149,7 +149,7 @@ export default function TakeoverPreviewPage() {
       {previews.map((item) => {
         return (
           <Card
-            key={item.app}
+            key={`${item.namespace}/${item.app}`}
             title={
               <Space wrap>
                 <span>{item.app}</span>
@@ -167,12 +167,12 @@ export default function TakeoverPreviewPage() {
               <Space>
                 {item.render_consistent === false && item.severity === 'major' ? (
                   <Tooltip title="渲染差异重大，执行接管时将被自动跳过">
-                    <Button size="small" onClick={() => openExecute([item.app])}>
+                    <Button size="small" onClick={() => openExecute([`${item.namespace}/${item.app}`])}>
                       接管
                     </Button>
                   </Tooltip>
                 ) : (
-                  <Button size="small" type="primary" onClick={() => openExecute([item.app])}>
+                  <Button size="small" type="primary" onClick={() => openExecute([`${item.namespace}/${item.app}`])}>
                     接管
                   </Button>
                 )}

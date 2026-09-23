@@ -61,7 +61,7 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) map[string]any {
 			},
 		},
 		"spec": map[string]any{
-			"project": "default",
+			"project": "zh",
 			"sources": []any{
 				map[string]any{
 					"repoURL":        cfg.RepoURL,

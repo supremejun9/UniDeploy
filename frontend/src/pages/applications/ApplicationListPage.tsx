@@ -45,7 +45,7 @@ export default function ApplicationListPage() {
       render: (_, record) => (
         <Tooltip title={record.id}>
           <Link to={`/applications/${record.id}`} style={{ fontWeight: 500 }}>
-            {record.name}
+            {record.name} {record.takeover ? <Tag color="cyan">接管应用</Tag> : null}
           </Link>
         </Tooltip>
       ),
@@ -55,18 +55,20 @@ export default function ApplicationListPage() {
       dataIndex: 'git_repo',
       ellipsis: true,
       render: (repo: string) => (
-        <TypographyLink text={repo} />
+        repo ? <TypographyLink text={repo} /> : <span style={{ color: "#888" }}>未配置源码仓库</span>
       ),
     },
     {
       title: 'Dockerfile',
       dataIndex: 'dockerfile_path',
+      render: (v: string, record: Application) => record.takeover ? '未配置' : v,
       width: 140,
       responsive: ['md'],
     },
     {
       title: '默认副本',
       dataIndex: 'default_replicas',
+      render: (v: number, record: Application) => record.takeover ? 'GitOps 管理' : v,
       width: 90,
       align: 'center',
       responsive: ['lg'],
@@ -77,7 +79,7 @@ export default function ApplicationListPage() {
       responsive: ['lg'],
       render: (_, record) => (
         <Tag color="blue">
-          {record.cpu_limit} / {record.memory_limit}
+          {record.takeover ? "GitOps 管理" : `${record.cpu_limit} / ${record.memory_limit}`}
         </Tag>
       ),
     },

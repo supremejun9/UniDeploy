@@ -89,6 +89,8 @@ export interface TakeoverTask {
 }
 
 export interface TakeoverTaskItem {
+  application_id?: string
+  registration_error?: string
   id: string
   task_id: string
   app_name: string
