@@ -48,9 +48,7 @@ function blockReason(d: ScannedDeployment): string {
 }
 
 interface ExecuteFormValues {
-  auto_sync: boolean
   overwrite: boolean
-  create_mr: boolean
 }
 
 export default function TakeoverPage() {
@@ -126,8 +124,8 @@ function Workbench({ userID }: { userID: string }) {
   const executeMutation = useMutation({
     mutationFn: ({ names, opts }: { names: string[]; opts: ExecuteFormValues }) =>
       executeTakeover(envId!, names, {
-        auto_sync: opts.auto_sync,
-        create_mr: opts.create_mr,
+        auto_sync: false,
+        create_mr: false,
         commit_message: '',
         overwrite: opts.overwrite,
       }),
@@ -439,7 +437,7 @@ function Workbench({ userID }: { userID: string }) {
       >
         <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
           将反推 values → 渲染验证 → 写入模板仓 → 创建 ArgoCD Application。
-          首次同步可能应用模板差异，请先预览并确认。
+          接管完成后不会自动同步；请在任务详情确认后手动同步。
         </Typography.Paragraph>
         <Typography.Paragraph style={{ fontSize: 13 }}>
           <Typography.Text strong>接管列表：</Typography.Text>
@@ -450,16 +448,10 @@ function Workbench({ userID }: { userID: string }) {
         <Form
           form={executeForm}
           layout="vertical"
-          initialValues={{ auto_sync: false, overwrite: false, create_mr: false }}
+          initialValues={{ overwrite: false }}
         >
-          <Form.Item name="auto_sync" valuePropName="checked" extra="接管过程仍会执行一次首次同步；不勾选时，后续 Git 变更需要手动同步。" style={{ marginBottom: 8 }}>
-            <Checkbox>接管完成后开启自动同步（可选）</Checkbox>
-          </Form.Item>
           <Form.Item name="overwrite" valuePropName="checked" style={{ marginBottom: 8 }}>
             <Checkbox>模板文件已存在时允许覆盖</Checkbox>
-          </Form.Item>
-          <Form.Item name="create_mr" valuePropName="checked" style={{ marginBottom: 0 }}>
-            <Checkbox>以 MR 方式写入模板仓</Checkbox>
           </Form.Item>
         </Form>
         {executeMutation.isError ? (

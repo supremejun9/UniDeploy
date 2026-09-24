@@ -33,6 +33,7 @@ import {
   retryTakeoverTask,
   rollbackTakeoverTask,
   registerTakeoverApplication,
+  syncTakeoverItem,
 } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
@@ -73,7 +74,8 @@ export default function TakeoverTaskPage() {
     // 进行中 3 秒轮询；终态后停止
     refetchInterval: (query) => {
       const status = query.state.data?.task?.status
-      return status && TERMINAL_TASK_STATUS.includes(status) ? false : 3000
+      const syncing = query.state.data?.items?.some((item) => item.sync_status === 'syncing')
+      return syncing || !status || !TERMINAL_TASK_STATUS.includes(status) ? 3000 : false
     },
   })
 
@@ -115,6 +117,15 @@ export default function TakeoverTaskPage() {
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
+  const syncMutation = useMutation({
+    mutationFn: syncTakeoverItem,
+    onSuccess: () => {
+      message.success('已开始同步，正在等待 ArgoCD 结果')
+      invalidate()
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
   const task = data?.task
   const items = useMemo(() => data?.items ?? [], [data])
   const counts = useMemo(() => {
@@ -123,6 +134,9 @@ export default function TakeoverTaskPage() {
     return c
   }, [items])
   const doneCount = items.length - counts.pending - counts.running
+  const successfulItems = items.filter((item) => item.status === 'success')
+  const waitingForSync = successfulItems.filter((item) => item.sync_status === 'pending' || item.sync_status === 'failed').length
+  const syncingCount = successfulItems.filter((item) => item.sync_status === 'syncing').length
 
   const env = (environments ?? []).find((e) => e.id === task?.env_id)
   const argocdBase = env?.argocd_url?.replace(/\/+$/, '') ?? ''
@@ -176,13 +190,18 @@ export default function TakeoverTaskPage() {
       title: '状态',
       dataIndex: 'status',
       width: '12%',
-      render: (v: TakeoverStatus) => <ItemStatusTag status={v} />,
+      render: (v: TakeoverStatus, record) => v === 'success' ? (
+        record.sync_status === 'pending' ? <Tag color="warning">已接管，未同步</Tag> :
+        record.sync_status === 'syncing' ? <Tag color="processing">已接管，同步中</Tag> :
+        record.sync_status === 'failed' ? <Tag color="error">已接管，同步失败</Tag> :
+        <Tag color="success">已接管，已同步</Tag>
+      ) : <ItemStatusTag status={v} />,
     },
     {
       title: '错误 / 原因',
       dataIndex: 'error',
       render: (v: string, record) => {
-        if (record.status === 'success') return '-'
+        if (record.status === 'success') return record.sync_error ? <Typography.Text type="danger">{record.sync_error}</Typography.Text> : '-'
         if (!v) return '-'
         return (
           <Typography.Text
@@ -212,6 +231,20 @@ export default function TakeoverTaskPage() {
           '-'
         ),
     },
+    {
+      title: '同步操作',
+      key: 'sync-action',
+      width: 120,
+      render: (_, record) => record.status === 'success' && (record.sync_status === 'pending' || record.sync_status === 'failed') && canTakeover ? (
+        <Button type="link" loading={syncMutation.isPending} onClick={() => Modal.confirm({
+          title: `确认同步 ${record.app_name}？`,
+          content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
+          okText: '确认同步',
+          cancelText: '取消',
+          onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
+        })}>{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
+      ) : null,
+    },
   ]
 
   if (!id) {
@@ -228,6 +261,13 @@ export default function TakeoverTaskPage() {
         skipped: '已跳过',
       }[task.status] ?? task.status)
     : ''
+  const displayTaskLabel = task?.status === 'success' && waitingForSync > 0
+    ? '已接管，未同步'
+    : task?.status === 'success' && syncingCount > 0
+      ? '已接管，同步中'
+      : task?.status === 'success' && successfulItems.length > 0
+        ? '已接管，已同步'
+        : taskLabel
   const duration = task?.finished_at
     ? Math.max(0, Math.round((Date.parse(task.finished_at) - Date.parse(task.created_at)) / 1000))
     : null
@@ -260,13 +300,13 @@ export default function TakeoverTaskPage() {
             <Tag
               color={
                 task.status === 'success'
-                  ? 'success'
+                  ? waitingForSync > 0 ? 'warning' : syncingCount > 0 ? 'processing' : 'success'
                   : task.status === 'failed'
                     ? 'error'
                     : 'default'
               }
             >
-              {taskLabel}
+              {displayTaskLabel}
             </Tag>
           ) : null}
         </Space>
@@ -349,7 +389,7 @@ export default function TakeoverTaskPage() {
               <div>
                 <Typography.Title level={4} style={{ margin: '0 0 6px' }}>
                   {allSucceeded
-                    ? '全部应用接管完成'
+                    ? (waitingForSync > 0 ? '应用已接管，等待手动同步' : syncingCount > 0 ? '应用已接管，正在同步' : '全部应用接管完成')
                     : task.status === 'success'
                       ? '接管任务已完成'
                       : taskLabel}
@@ -441,6 +481,7 @@ export default function TakeoverTaskPage() {
                   columns[4],
                   columns[1],
                   columns[6],
+                  columns[7],
                   columns[5],
                 ]}
                 scroll={{ x: 1100 }}

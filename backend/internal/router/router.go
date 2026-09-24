@@ -253,6 +253,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		takeover := authed.Group("/takeover")
 		{
 			takeover.POST("/items/:itemID/register", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterApplication)
+			takeover.POST("/items/:itemID/sync", perm.Require(model.PermDeploymentsCreate), h.Takeover.SyncItem)
 			takeover.GET("/scan", perm.Require(model.PermEnvironmentsView), h.Takeover.Scan)
 			takeover.POST("/preview", perm.Require(model.PermDeploymentsCreate), h.Takeover.Preview)
 			takeover.POST("/execute", perm.Require(model.PermDeploymentsCreate), h.Takeover.Execute)

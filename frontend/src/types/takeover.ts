@@ -78,6 +78,7 @@ export interface TakeoverTask {
   id: string
   env_id: string
   status: TakeoverStatus
+  sync_status?: 'pending' | 'syncing' | 'synced'
   total: number
   completed: number
   failed: number
@@ -105,6 +106,10 @@ export interface TakeoverTaskItem {
   /** 成功后记录的 ArgoCD Application 名 */
   argocd_app_name: string
   git_commit_sha: string
+  /** pending = 已接管、未同步；旧任务没有该字段时视为已同步 */
+  sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | ''
+  sync_error?: string
+  synced_at?: string | null
   created_at: string
   updated_at: string
   finished_at: string | null

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // ErrArgoAppExists ArgoCD Application 已存在（接管冲突，不覆盖）
@@ -33,7 +32,7 @@ type ArgoAppConfig struct {
 	AppName string
 	// ValuesPath 应用 values 在模板仓中的路径（apps/<app>/values.yaml）
 	ValuesPath string
-	// AutoSync 验证通过后是否开启 automated 同步（创建时始终关闭，防止接管瞬间 patch）
+	// AutoSync 仅供独立 manifest 渲染使用；接管创建流程始终强制关闭。
 	AutoSync bool
 }
 
@@ -92,80 +91,30 @@ type ArgoAppManager interface {
 	Has(ctx context.Context, name string) (bool, error)
 	// Create 创建 Application（已存在报 ErrArgoAppExists）
 	Create(ctx context.Context, manifest map[string]any) error
-	// Sync 触发一次手动同步
-	Sync(ctx context.Context, name string) error
-	// Status 返回 health/sync 状态
-	Status(ctx context.Context, name string) (health, sync string, err error)
-	// EnableAutoSync 开启 automated 同步（prune/selfHeal 保持 false）
-	EnableAutoSync(ctx context.Context, name string) error
 	// Delete 删除 Application（不存在不报错）
 	Delete(ctx context.Context, name string) error
 }
 
-// ArgoSyncResult 首次同步结果
-type ArgoSyncResult struct {
-	// AutoSyncEnabled 验证通过后已开启 auto-sync
-	AutoSyncEnabled bool
-	// Health/Sync 终态（失败时保留供审计）
-	Health string
-	Sync   string
-}
-
-// EnsureTakeoverApplication 创建 Application → 首次 Sync → 验证通过后开启 auto-sync。
-// 失败（Degraded/超时/冲突）时保留 Application 供人工排查。
-func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg ArgoAppConfig, timeout, pollInterval time.Duration) (*ArgoSyncResult, error) {
+// EnsureTakeoverApplication 只创建 Application，不触发 Sync，也不开启 automated。
+// ArgoCD 会自行比较 Git 与集群资源；比较结果不代表执行过同步。
+func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg ArgoAppConfig) error {
 	if cfg.Name == "" || cfg.RepoURL == "" || cfg.TemplateName == "" {
-		return nil, fmt.Errorf("Application 配置不完整")
+		return fmt.Errorf("Application 配置不完整")
 	}
 	exists, err := mgr.Has(ctx, cfg.Name)
 	if err != nil {
-		return nil, fmt.Errorf("查询 Application 失败: %w", err)
+		return fmt.Errorf("查询 Application 失败: %w", err)
 	}
 	if exists {
-		return nil, fmt.Errorf("%w: %s", ErrArgoAppExists, cfg.Name)
+		return fmt.Errorf("%w: %s", ErrArgoAppExists, cfg.Name)
 	}
 	// 创建态强制关闭 auto-sync（无论选项如何），防止接管瞬间 patch 现有工作负载
 	createCfg := cfg
 	createCfg.AutoSync = false
 	if err := mgr.Create(ctx, RenderTakeoverApplication(createCfg)); err != nil {
-		return nil, fmt.Errorf("创建 Application 失败: %w", err)
+		return fmt.Errorf("创建 Application 失败: %w", err)
 	}
-	if err := mgr.Sync(ctx, cfg.Name); err != nil {
-		return nil, fmt.Errorf("触发首次同步失败: %w", err)
-	}
-
-	deadline := time.Now().Add(timeout)
-	for {
-		health, syncStatus, err := mgr.Status(ctx, cfg.Name)
-		if err != nil {
-			return nil, fmt.Errorf("查询同步状态失败: %w", err)
-		}
-		// 首次 Sync 应为无操作（渲染验证已保证一致）：
-		// Synced+Healthy 即通过；Degraded 即失败；其余（Progressing/OutOfSync 等）继续等待
-		if syncStatus == "Synced" && health == "Healthy" {
-			// 验证通过后才开启 auto-sync（按选项；prune/selfHeal 保持 false）
-			if cfg.AutoSync {
-				if err := mgr.EnableAutoSync(ctx, cfg.Name); err != nil {
-					return &ArgoSyncResult{Health: health, Sync: syncStatus},
-						fmt.Errorf("验证通过但开启 auto-sync 失败: %w", err)
-				}
-			}
-			return &ArgoSyncResult{AutoSyncEnabled: cfg.AutoSync, Health: health, Sync: syncStatus}, nil
-		}
-		if health == "Degraded" {
-			return &ArgoSyncResult{Health: health, Sync: syncStatus},
-				fmt.Errorf("首次同步后状态 Degraded，Application 已保留供排查")
-		}
-		if time.Now().After(deadline) {
-			return &ArgoSyncResult{Health: health, Sync: syncStatus},
-				fmt.Errorf("首次同步超时（%s），Application 已保留供排查", timeout)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(pollInterval):
-		}
-	}
+	return nil
 }
 
 // RollbackTakeoverApplication 回滚单个应用的 ArgoCD Application（不存在时静默跳过）

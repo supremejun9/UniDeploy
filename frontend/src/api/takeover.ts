@@ -82,3 +82,7 @@ export function rollbackTakeoverTask(id: string): Promise<TakeoverExecuteResult>
 export function registerTakeoverApplication(itemID: string): Promise<Application> {
  return client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(`/v1/takeover/items/${itemID}/register`).then(res => res.data)
 }
+
+export function syncTakeoverItem(itemID: string): Promise<void> {
+  return client.post(`/v1/takeover/items/${itemID}/sync`).then(() => undefined)
+}
