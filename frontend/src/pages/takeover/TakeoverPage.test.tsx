@@ -168,7 +168,7 @@ describe('接管页', () => {
 
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/确认接管（1 个应用）/)).toBeInTheDocument()
-    expect(within(dialog).getByRole('checkbox', { name: /自动同步/ })).toBeChecked()
+    expect(within(dialog).getByRole('checkbox', { name: /自动同步/ })).not.toBeChecked()
   })
   it('恢复环境和搜索条件，并允许清除搜索', async () => {
     localStorage.setItem('takeover-workbench:v1:u1', JSON.stringify({ env: 'env-1', q: 'office' }))

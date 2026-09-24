@@ -109,7 +109,7 @@ describe('预览页一致性标签', () => {
     await userEvent.click(await screen.findByRole('button', { name: /开始接管/ }))
 
     expect(executeTakeover).toHaveBeenCalledWith('env-1', ['kr-local/app-a', 'kr-local/app-b'], {
-      auto_sync: true,
+      auto_sync: false,
       create_mr: false,
       commit_message: '',
       overwrite: false,

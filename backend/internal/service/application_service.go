@@ -42,6 +42,7 @@ func ValidateAppName(name string) error {
 }
 
 type ApplicationService struct {
+	gitlabs  *repository.GitLabRepoRepository
 	apps     *repository.ApplicationRepository
 	registry *registry.Manager
 	creds    *repository.RegistryCredentialRepository
@@ -429,3 +430,5 @@ func applicationRegistryURL(appURL, credentialURL string) (string, error) {
 	}
 	return appURL, nil
 }
+
+func (s *ApplicationService) SetGitLabRepositories(r *repository.GitLabRepoRepository) { s.gitlabs = r }

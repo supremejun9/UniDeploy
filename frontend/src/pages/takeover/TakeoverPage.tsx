@@ -1,3 +1,4 @@
+import './takeover.css'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Key } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -170,7 +171,7 @@ function Workbench({ userID }: { userID: string }) {
           v
         ) : (
           <Tooltip title={blockReason(record)}>
-            <span style={{ color: 'rgba(0,0,0,0.45)' }}>{v}</span>
+            <span style={{ color: '#595959' }}>{v}</span>
           </Tooltip>
         ),
     },
@@ -219,8 +220,8 @@ function Workbench({ userID }: { userID: string }) {
   const filtered = useMemo(() => filterResources(deployments, prefs), [deployments, prefs])
   const currentPage = Math.min(prefs.page, Math.max(1, Math.ceil(filtered.length / prefs.pageSize)))
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Typography.Title level={4} style={{ marginBottom: 0 }}>
+    <Space className="takeover-page" direction="vertical" size={12} style={{ width: '100%' }}>
+      <Typography.Title level={4} style={{ margin: 0 }}>
         接管存量应用
       </Typography.Title>
 
@@ -312,10 +313,10 @@ function Workbench({ userID }: { userID: string }) {
                 )
               }
             >
-              <Space direction="vertical" style={{ width: '100%', marginBottom: 16 }}>
+              <Space className="takeover-filters" direction="vertical" style={{ width: '100%', marginBottom: 16 }}>
                 <Typography.Text type="secondary">
                   上次扫描：{new Date(scanQuery.dataUpdatedAt).toLocaleString()} ·
-                  近期结果缓存，操作前会由服务端重新校验
+                  刷新扫描可获取最新结果
                 </Typography.Text>
                 <Space wrap>
                   <Input.Search
@@ -449,10 +450,10 @@ function Workbench({ userID }: { userID: string }) {
         <Form
           form={executeForm}
           layout="vertical"
-          initialValues={{ auto_sync: true, overwrite: false, create_mr: false }}
+          initialValues={{ auto_sync: false, overwrite: false, create_mr: false }}
         >
-          <Form.Item name="auto_sync" valuePropName="checked" style={{ marginBottom: 8 }}>
-            <Checkbox>创建后自动同步（ArgoCD auto-sync）</Checkbox>
+          <Form.Item name="auto_sync" valuePropName="checked" extra="接管过程仍会执行一次首次同步；不勾选时，后续 Git 变更需要手动同步。" style={{ marginBottom: 8 }}>
+            <Checkbox>接管完成后开启自动同步（可选）</Checkbox>
           </Form.Item>
           <Form.Item name="overwrite" valuePropName="checked" style={{ marginBottom: 8 }}>
             <Checkbox>模板文件已存在时允许覆盖</Checkbox>

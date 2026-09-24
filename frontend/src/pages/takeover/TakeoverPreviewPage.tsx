@@ -223,9 +223,9 @@ export default function TakeoverPreviewPage() {
             {(executeTarget ?? []).join('、')}
           </Typography.Paragraph>
         </Typography.Paragraph>
-        <Form form={executeForm} layout="vertical" initialValues={{ auto_sync: true, overwrite: false, create_mr: false }}>
-          <Form.Item name="auto_sync" valuePropName="checked" style={{ marginBottom: 8 }}>
-            <Checkbox>创建后自动同步（ArgoCD auto-sync）</Checkbox>
+        <Form form={executeForm} layout="vertical" initialValues={{ auto_sync: false, overwrite: false, create_mr: false }}>
+          <Form.Item name="auto_sync" valuePropName="checked" extra="接管过程仍会执行一次首次同步；不勾选时，后续 Git 变更需要手动同步。" style={{ marginBottom: 8 }}>
+            <Checkbox>接管完成后开启自动同步（可选）</Checkbox>
           </Form.Item>
           <Form.Item name="overwrite" valuePropName="checked" style={{ marginBottom: 8 }}>
             <Checkbox>模板文件已存在时允许覆盖</Checkbox>

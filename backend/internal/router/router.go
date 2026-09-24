@@ -209,6 +209,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id", perm.Require(model.PermApplicationsView), h.Application.Get)
 			apps.PUT("/:id", perm.Require(model.PermApplicationsEdit), h.Application.Update)
 			apps.DELETE("/:id", perm.Require(model.PermApplicationsDelete), h.Application.Delete)
+			apps.GET("/:id/template-values", perm.Require(model.PermApplicationsView), h.Application.GetValues)
+			apps.PUT("/:id/template-values", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveValues)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
 			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)

@@ -140,7 +140,7 @@ describe('任务页轮询与终态', () => {
     )
     renderPage()
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(screen.getByText('已回滚')).toBeInTheDocument()
+    expect(screen.getAllByText('已回滚').length).toBeGreaterThan(0)
   })
 })
 
@@ -155,6 +155,16 @@ describe('接管应用登记', () => {
   expect(registerTakeoverApplication).toHaveBeenCalledWith('item-1', expect.anything())
   expect(retryTakeoverTask).not.toHaveBeenCalled()
   expect(rollbackTakeoverTask).not.toHaveBeenCalled()
+ })
+ it('已登记只展示查看应用', async () => {
+  const registered = detail({taskStatus:'success',itemStatus:'success'})
+  registered.items[0].application_id = 'app-1'
+  vi.mocked(getTakeoverTask).mockResolvedValue(registered)
+  renderPage()
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(screen.getByRole('button',{name:'查看应用'})).toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:'登记到应用管理'})).not.toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:'核对登记'})).not.toBeInTheDocument()
  })
  it('非管理员不显示补登记按钮', async () => {
   useAuthStore.getState().setAuth({id:'u2',username:'dev',email:'d@a.b',role:'developer'})

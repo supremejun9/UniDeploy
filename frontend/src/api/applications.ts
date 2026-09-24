@@ -97,3 +97,21 @@ export async function addApplicationMember(
 export async function removeApplicationMember(id: string, userId: string): Promise<void> {
   await client.delete(`/v1/applications/${id}/members/${userId}`)
 }
+
+export interface ApplicationValues {
+  repo_url: string
+  branch: string
+  chart_path: string
+  file_path: string
+  content: string
+  last_commit_id: string
+  read_only_reason?: string
+}
+export async function getApplicationValues(id: string): Promise<ApplicationValues> {
+  const res = await client.get<ApiEnvelope<ApplicationValues>, ApiEnvelope<ApplicationValues>>(`/v1/applications/${id}/template-values`)
+  return res.data
+}
+export async function saveApplicationValues(id: string, payload: {content: string; last_commit_id: string; message: string}): Promise<{commit_id: string}> {
+  const res = await client.put<ApiEnvelope<{commit_id: string}>, ApiEnvelope<{commit_id: string}>>(`/v1/applications/${id}/template-values`, payload, {timeout: 90000})
+  return res.data
+}

@@ -1,7 +1,16 @@
+import './takeover.css'
 import { useMemo } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeftOutlined, RollbackOutlined, SyncOutlined } from '@ant-design/icons'
+import {
+  ArrowLeftOutlined,
+  RollbackOutlined,
+  SyncOutlined,
+  CheckCircleFilled,
+  InfoCircleFilled,
+  AppstoreOutlined,
+  ExportOutlined,
+} from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -19,7 +28,12 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { getTakeoverTask, retryTakeoverTask, rollbackTakeoverTask, registerTakeoverApplication } from '../../api/takeover'
+import {
+  getTakeoverTask,
+  retryTakeoverTask,
+  rollbackTakeoverTask,
+  registerTakeoverApplication,
+} from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
@@ -114,15 +128,40 @@ export default function TakeoverTaskPage() {
   const argocdBase = env?.argocd_url?.replace(/\/+$/, '') ?? ''
 
   const columns: ColumnsType<TakeoverTaskItem> = [
-    { title: '应用名', dataIndex: 'app_name', width: '18%' },
+    {
+      title: '应用名称',
+      dataIndex: 'app_name',
+      width: '18%',
+      render: (name: string) => (
+        <Space>
+          <AppstoreOutlined style={{ color: '#1677ff' }} />
+          <Typography.Text strong>{name}</Typography.Text>
+        </Space>
+      ),
+    },
     {
       title: '应用管理',
       key: 'registration',
       render: (_, record) => (
-        <Space direction="vertical" size={0}>
-          {record.application_id ? <Button type="link" onClick={() => navigate(`/applications/${record.application_id}`)}>查看应用</Button> : null}
-          {record.status === 'success' && user?.role === 'admin' ? <Button size="small" loading={registerMutation.isPending} onClick={() => registerMutation.mutate(record.id)}>{record.application_id ? '核对登记' : '登记到应用管理'}</Button> : null}
-          {record.registration_error ? <Typography.Text type="danger">{record.registration_error}</Typography.Text> : null}
+        <Space className="task-row-actions" size={8} wrap>
+          {record.application_id ? (
+            <Button type="link" onClick={() => navigate(`/applications/${record.application_id}`)}>
+              查看应用
+            </Button>
+          ) : null}
+          {!record.application_id && record.status === 'success' && user?.role === 'admin' ? (
+            <Button
+              type="link"
+              size="small"
+              loading={registerMutation.isPending}
+              onClick={() => registerMutation.mutate(record.id)}
+            >
+              登记到应用管理
+            </Button>
+          ) : null}
+          {record.registration_error ? (
+            <Typography.Text type="danger">{record.registration_error}</Typography.Text>
+          ) : null}
         </Space>
       ),
     },
@@ -167,7 +206,7 @@ export default function TakeoverTaskPage() {
             rel="noreferrer"
             style={{ fontSize: 13 }}
           >
-            {v}
+            {v} <ExportOutlined aria-hidden="true" />
           </Typography.Link>
         ) : (
           '-'
@@ -179,65 +218,119 @@ export default function TakeoverTaskPage() {
     return <Result status="404" title="缺少任务 ID" />
   }
 
+  const taskLabel = task
+    ? ({
+        success: '接管成功',
+        failed: '接管失败',
+        rolled_back: '已回滚',
+        pending: '等待中',
+        running: '接管进行中',
+        skipped: '已跳过',
+      }[task.status] ?? task.status)
+    : ''
+  const duration = task?.finished_at
+    ? Math.max(0, Math.round((Date.parse(task.finished_at) - Date.parse(task.created_at)) / 1000))
+    : null
+  const allSucceeded = task?.status === 'success' && task.total > 0 && counts.success === task.total
+
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Space>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/takeover')}>
-          返回接管页
-        </Button>
-        {task && TERMINAL_TASK_STATUS.includes(task.status) && canTakeover ? (
-          <>
-            <Tooltip title={counts.failed === 0 ? '没有失败应用' : '重新执行失败的应用'}>
-              <Button
-                icon={<SyncOutlined />}
-                loading={retryMutation.isPending}
-                disabled={counts.failed === 0}
-                onClick={() =>
-                  Modal.confirm({
-                    title: `重试 ${counts.failed} 个失败应用？`,
-                    content: '将重新执行完整流水线（反推 → 渲染验证 → 写入 → 创建 ArgoCD Application）。',
-                    okText: '重试',
-                    cancelText: '取消',
-                    onOk: () => retryMutation.mutateAsync(),
-                  })
-                }
-              >
-                重试失败应用
-              </Button>
-            </Tooltip>
-            <Tooltip
-              title={
-                counts.success === 0
-                  ? '没有已接管应用'
-                  : '删除已接管应用的 ArgoCD Application 与模板仓三件套'
+    <Space
+      className="takeover-page takeover-task-detail"
+      direction="vertical"
+      size={12}
+      style={{ width: '100%' }}
+    >
+      <div className="task-breadcrumb">
+        <Typography.Link onClick={() => navigate('/takeover')}>接管存量应用</Typography.Link>
+        <span>/</span>
+        <span>任务详情</span>
+      </div>
+      <div className="task-heading">
+        <Space size={12} wrap>
+          <Button
+            type="text"
+            aria-label="返回接管页"
+            icon={<ArrowLeftOutlined />}
+            onClick={() => navigate('/takeover')}
+          />
+          <Typography.Title level={3} style={{ margin: 0 }}>
+            接管任务详情
+          </Typography.Title>
+          {task ? (
+            <Tag
+              color={
+                task.status === 'success'
+                  ? 'success'
+                  : task.status === 'failed'
+                    ? 'error'
+                    : 'default'
               }
             >
-              <Button
-                danger
-                icon={<RollbackOutlined />}
-                loading={rollbackMutation.isPending}
-                disabled={counts.success === 0}
-                onClick={() =>
-                  Modal.confirm({
-                    title: '确认回滚本次接管？',
-                    content:
-                      '将删除已接管应用的 ArgoCD Application 与模板仓三件套；集群中的存量 Deployment 保持不变。',
-                    okText: '回滚',
-                    okButtonProps: { danger: true },
-                    cancelText: '取消',
-                    onOk: () => rollbackMutation.mutateAsync(),
-                  })
+              {taskLabel}
+            </Tag>
+          ) : null}
+        </Space>
+        <Space wrap>
+          {task && TERMINAL_TASK_STATUS.includes(task.status) && canTakeover ? (
+            <>
+              <Tooltip title={counts.failed === 0 ? '没有失败应用' : '重新执行失败的应用'}>
+                <Button
+                  icon={<SyncOutlined />}
+                  loading={retryMutation.isPending}
+                  disabled={counts.failed === 0}
+                  onClick={() =>
+                    Modal.confirm({
+                      title: `重试 ${counts.failed} 个失败应用？`,
+                      content:
+                        '将重新执行完整流水线（反推 → 渲染验证 → 写入 → 创建 ArgoCD Application）。',
+                      okText: '重试',
+                      cancelText: '取消',
+                      onOk: () => retryMutation.mutateAsync(),
+                    })
+                  }
+                >
+                  重试失败应用
+                </Button>
+              </Tooltip>
+              <Tooltip
+                title={
+                  counts.success === 0
+                    ? '没有已接管应用'
+                    : '删除已接管应用的 ArgoCD Application 与模板仓三件套'
                 }
               >
-                回滚
-              </Button>
-            </Tooltip>
-          </>
-        ) : null}
-      </Space>
+                <Button
+                  danger
+                  icon={<RollbackOutlined />}
+                  loading={rollbackMutation.isPending}
+                  disabled={counts.success === 0}
+                  onClick={() =>
+                    Modal.confirm({
+                      title: '确认回滚本次接管？',
+                      content:
+                        '将删除已接管应用的 ArgoCD Application 与模板仓三件套；集群中的存量 Deployment 保持不变。',
+                      okText: '回滚',
+                      okButtonProps: { danger: true },
+                      cancelText: '取消',
+                      onOk: () => rollbackMutation.mutateAsync(),
+                    })
+                  }
+                >
+                  回滚
+                </Button>
+              </Tooltip>
+            </>
+          ) : null}
+        </Space>
+      </div>
 
       {error ? (
-        <Alert type="error" showIcon message="任务查询失败" description={extractErrorMessage(error)} />
+        <Alert
+          type="error"
+          showIcon
+          message="任务查询失败"
+          description={extractErrorMessage(error)}
+        />
       ) : null}
 
       {isLoading ? (
@@ -245,29 +338,40 @@ export default function TakeoverTaskPage() {
       ) : task ? (
         <>
           <Card>
+            <div className="task-outcome">
+              {task.status === 'success' ? (
+                <CheckCircleFilled className="task-outcome-icon success" />
+              ) : (
+                <InfoCircleFilled
+                  className={`task-outcome-icon ${task.status === 'failed' ? 'failure' : ''}`}
+                />
+              )}
+              <div>
+                <Typography.Title level={4} style={{ margin: '0 0 6px' }}>
+                  {allSucceeded
+                    ? '全部应用接管完成'
+                    : task.status === 'success'
+                      ? '接管任务已完成'
+                      : taskLabel}
+                </Typography.Title>
+                <Typography.Text type="secondary">
+                  本次共处理 {task.total} 个应用
+                  {duration !== null && Number.isFinite(duration) ? `，耗时 ${duration} 秒` : ''}。
+                </Typography.Text>
+              </div>
+            </div>
             <Space direction="vertical" size={12} style={{ width: '100%' }}>
               <Descriptions
                 size="small"
-                column={{ xs: 1, sm: 2, md: 4 }}
+                column={{ xs: 1, md: 2 }}
                 items={[
-                  { key: 'id', label: '任务 ID', children: <Typography.Text code>{task.id}</Typography.Text> },
                   {
-                    key: 'status',
-                    label: '任务状态',
+                    key: 'id',
+                    label: '任务 ID',
                     children: (
-                      <Tag
-                        color={
-                          task.status === 'success'
-                            ? 'success'
-                            : task.status === 'failed'
-                              ? 'error'
-                              : TERMINAL_TASK_STATUS.includes(task.status)
-                                ? 'default'
-                                : 'processing'
-                        }
-                      >
-                        {task.status}
-                      </Tag>
+                      <Typography.Text className="takeover-task-id" copyable>
+                        {task.id}
+                      </Typography.Text>
                     ),
                   },
                   { key: 'env', label: '环境', children: env?.name ?? task.env_id },
@@ -291,26 +395,57 @@ export default function TakeoverTaskPage() {
                   size="small"
                 />
               ) : null}
-              <Space size={32} wrap>
-                <Statistic title="总数" value={task.total} />
-                <Statistic title="已接管" value={counts.success} valueStyle={{ color: '#52c41a' }} />
-                <Statistic title="失败" value={counts.failed} valueStyle={{ color: '#ff4d4f' }} />
-                <Statistic title="已跳过" value={counts.skipped} valueStyle={{ color: '#faad14' }} />
-                <Statistic title="等待/进行" value={counts.pending + counts.running} />
-              </Space>
             </Space>
           </Card>
 
-          <Card title={`应用明细（${items.length}）`}>
+          <Card className="task-metrics-card">
+            <div className="task-metrics">
+              <Statistic title="应用总数" value={task.total} />
+              <Statistic
+                title="已接管"
+                value={counts.success}
+                valueStyle={{ color: counts.success ? '#16a34a' : '#8590a2' }}
+              />
+              <Statistic
+                title="失败"
+                value={counts.failed}
+                valueStyle={{ color: counts.failed ? '#ef4444' : '#8590a2' }}
+              />
+              <Statistic
+                title="已跳过"
+                value={counts.skipped}
+                valueStyle={{ color: counts.skipped ? '#d99016' : '#8590a2' }}
+              />
+              <Statistic
+                title="等待 / 进行中"
+                value={counts.pending + counts.running}
+                valueStyle={{ color: counts.pending + counts.running ? '#1677ff' : '#8590a2' }}
+              />
+            </div>
+          </Card>
+
+          <Card
+            title={`应用明细（${items.length}）`}
+            extra={<Typography.Text type="secondary">共 {items.length} 个应用</Typography.Text>}
+          >
             {items.length === 0 ? (
               <EmptyState description="任务暂无明细记录" />
             ) : (
               <Table<TakeoverTaskItem>
                 rowKey="id"
                 size="middle"
-                columns={columns}
+                columns={[
+                  columns[0],
+                  columns[2],
+                  columns[3],
+                  columns[4],
+                  columns[1],
+                  columns[6],
+                  columns[5],
+                ]}
+                scroll={{ x: 1100 }}
                 dataSource={items}
-                pagination={{ pageSize: 10, showSizeChanger: false }}
+                pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
               />
             )}
           </Card>

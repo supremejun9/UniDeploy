@@ -313,6 +313,7 @@ func main() {
 	podHandler.SetAuditRepo(auditRepo)
 
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
+	appSvc.SetGitLabRepositories(gitlabRepoRepo)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
 

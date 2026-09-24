@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import { useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
@@ -158,7 +159,7 @@ export default function ApplicationDetailPage() {
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         {app.takeover ? <>
-          <Alert type="info" showIcon message="接管应用" description="已关联现有 ArgoCD 应用。本阶段仅登记与展示，普通部署、构建及配置编辑尚未开放，请通过现有 GitOps 流程维护。" />
+          <Alert type="info" showIcon message="接管应用" description="已关联现有 ArgoCD 应用。可在“部署模板”中编辑 values 并提交 GitLab；普通部署和构建暂未开放。" />
           <Descriptions bordered size="small" column={2}>
             <Descriptions.Item label="登记状态">{app.takeover.status === "rolled_back" ? "接管已回滚（保留登记记录）" : "已登记"}</Descriptions.Item>
             <Descriptions.Item label="环境 ID">{app.takeover.environment_id}</Descriptions.Item>
@@ -261,6 +262,11 @@ function tabItems(
           </Descriptions.Item>
         </Descriptions>
       ),
+    },
+    {
+      key: 'template',
+      label: '部署模板',
+      children: <DeploymentTemplatePanel key={app.id} app={app} />,
     },
     {
       key: 'deployments',

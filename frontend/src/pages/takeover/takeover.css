@@ -1,0 +1,173 @@
+/* Scoped to takeover screens; shared navigation and business behavior stay unchanged. */
+.takeover-page {
+  box-sizing: border-box;
+  padding: 24px;
+  background: #fff;
+  border: 1px solid #edf0f3;
+  border-radius: 12px;
+}
+.takeover-page > .ant-space-item {
+  min-width: 0;
+}
+.takeover-page .ant-tabs-nav {
+  margin-bottom: 0;
+}
+.takeover-page .ant-card {
+  border-color: #edf0f3;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.takeover-page .ant-card-head {
+  min-height: 52px;
+  padding: 0 20px;
+  border-bottom-color: #edf0f3;
+}
+.takeover-page .ant-card-body {
+  padding: 20px;
+}
+.takeover-page .ant-card-head-title {
+  font-size: 15px;
+  white-space: normal;
+}
+.takeover-page .ant-table-thead > tr > th {
+  background: #f7f9fc;
+}
+.takeover-page .ant-table-tbody > tr > td {
+  border-bottom-color: #f0f2f5;
+}
+.takeover-page .ant-table-cell {
+  overflow-wrap: anywhere;
+}
+.takeover-filters > .ant-space-item:first-child {
+  font-size: 12px;
+}
+.takeover-task-id {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.takeover-stats {
+  width: 100%;
+  padding-top: 16px;
+  border-top: 1px solid #edf0f3;
+}
+.takeover-stats .ant-statistic-title {
+  font-size: 13px;
+}
+.takeover-stats .ant-statistic-content {
+  font-size: 26px;
+}
+@media (max-width: 768px) {
+  .takeover-page {
+    padding: 12px;
+  }
+  .takeover-page .ant-card-body {
+    padding: 12px;
+  }
+  .takeover-page .ant-card-head {
+    padding: 0 12px;
+  }
+  .takeover-page .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 0;
+  }
+  .takeover-page .ant-card-extra {
+    margin-inline-start: 0;
+  }
+}
+
+/* Task detail: result, metadata, metrics and resources form four clear levels. */
+.takeover-task-detail {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.task-breadcrumb {
+  display: flex;
+  gap: 12px;
+  color: #7b879b;
+  font-size: 13px;
+}
+.task-breadcrumb .ant-typography {
+  color: #7b879b;
+}
+.task-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 0 20px;
+}
+.task-heading .ant-tag {
+  border: 0;
+  padding: 5px 12px;
+  border-radius: 16px;
+}
+.task-outcome {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 24px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid #edf0f3;
+}
+.task-outcome-icon {
+  font-size: 38px;
+  color: #1677ff;
+}
+.task-outcome-icon.success {
+  color: #16a34a;
+}
+.task-outcome-icon.failure {
+  color: #ef4444;
+}
+.takeover-task-detail .ant-card-body {
+  padding: 24px;
+}
+.takeover-task-detail .ant-descriptions-item-label {
+  color: #7b879b;
+  min-width: 88px;
+}
+.takeover-task-detail .task-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.task-metrics .ant-statistic {
+  text-align: center;
+  padding: 0 16px;
+  border-right: 1px solid #edf0f3;
+}
+.task-metrics .ant-statistic:last-child {
+  border-right: 0;
+}
+.task-metrics .ant-statistic-title {
+  font-size: 13px;
+  color: #68758b;
+  margin-bottom: 12px;
+}
+.task-metrics .ant-statistic-content {
+  font-size: 32px;
+  font-weight: 600;
+}
+.task-row-actions .ant-btn {
+  padding-inline: 0;
+}
+.takeover-task-detail .ant-table-tbody > tr > td {
+  padding-block: 22px;
+}
+@media (max-width: 768px) {
+  .takeover-task-detail .ant-card-body {
+    padding: 16px;
+  }
+  .takeover-task-detail .task-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+  }
+  .task-metrics .ant-statistic {
+    border-right: 0;
+  }
+  .task-heading {
+    padding-bottom: 8px;
+  }
+}
