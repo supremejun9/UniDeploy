@@ -1,3 +1,4 @@
+import type { Application } from '../types/application'
 import { client } from './client'
 import type { ApiEnvelope } from '../types/api'
 import type {
@@ -76,4 +77,8 @@ export function rollbackTakeoverTask(id: string): Promise<TakeoverExecuteResult>
       `/v1/takeover/tasks/${id}/rollback`,
     )
     .then((res) => res.data)
+}
+
+export function registerTakeoverApplication(itemID: string): Promise<Application> {
+ return client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(`/v1/takeover/items/${itemID}/register`).then(res => res.data)
 }

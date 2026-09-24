@@ -142,13 +142,13 @@ export default function DeploymentConsolePage() {
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
-  const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
+  const appOptions = (apps ?? []).map((a) => ({ label: a.takeover ? `${a.name}（接管应用，请通过 GitOps 发布）` : a.name, value: a.id, disabled: !!a.takeover }))
   const selectedEnv = useMemo(
     () => (environments ?? []).find((e) => e.id === environmentId),
     [environments, environmentId],
   )
   const envOptions = (environments ?? []).map((e) => ({ label: e.name, value: e.id }))
-  const canDeploy = !!applicationId && !!environmentId && !!imageTag
+  const canDeploy = !!applicationId && !!environmentId && !!imageTag && !(apps ?? []).find((a) => a.id === applicationId)?.takeover
 
   const appName = (apps ?? []).find((a) => a.id === applicationId)?.name ?? ''
   const envName = selectedEnv?.name ?? ''

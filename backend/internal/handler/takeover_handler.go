@@ -19,6 +19,20 @@ func NewTakeoverHandler(svc *service.TakeoverService) *TakeoverHandler {
 	return &TakeoverHandler{svc: svc}
 }
 
+// RegisterApplication only registers an existing, verified takeover; no cluster mutations.
+func (h *TakeoverHandler) RegisterApplication(c *gin.Context) {
+	if middleware.GetUser(c).Role != "admin" {
+		response.Fail(c, errx.Forbidden("仅管理员可补登记接管应用"))
+		return
+	}
+	app, err := h.svc.RegisterApplication(c.Request.Context(), c.Param("itemID"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, app)
+}
+
 // Scan
 //
 //	@Summary		扫描存量 Deployment

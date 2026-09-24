@@ -58,7 +58,9 @@ describe('预览页一致性标签', () => {
           render_consistent: false,
           severity: 'major',
           diff: '--- existing\n+++ rendered\n- old\n+ new\n',
-          diff_details: [{ path: 'spec.template.spec.containers[0].stdin', existing: true, rendered: null }],
+          diff_details: [
+            { path: 'spec.template.spec.containers[0].stdin', existing: true, rendered: null },
+          ],
         }),
       ],
     })
@@ -76,7 +78,9 @@ describe('预览页一致性标签', () => {
 
   it('轻微差异显示黄色标签', async () => {
     vi.mocked(previewTakeover).mockResolvedValue({
-      previews: [item({ app: 'minor-app', render_consistent: false, severity: 'minor', diff: '- a\n+ b\n' })],
+      previews: [
+        item({ app: 'minor-app', render_consistent: false, severity: 'minor', diff: '- a\n+ b\n' }),
+      ],
     })
     renderAt('?env_id=env-1&apps=minor-app')
     expect(await screen.findByText('有轻微差异')).toBeInTheDocument()
@@ -86,7 +90,12 @@ describe('预览页一致性标签', () => {
     vi.mocked(previewTakeover).mockResolvedValue({
       previews: [item({ app: 'app-a' }), item({ app: 'app-b' })],
     })
-    vi.mocked(executeTakeover).mockResolvedValue({ task_id: 'task-9', status: 'pending', total: 2, completed: 0 })
+    vi.mocked(executeTakeover).mockResolvedValue({
+      task_id: 'task-9',
+      status: 'pending',
+      total: 2,
+      completed: 0,
+    })
     renderAt('?env_id=env-1&apps=app-a,app-b')
 
     // 两个卡片各有一个「接管」按钮（共 2 个）+ 1 个全部接管
@@ -96,11 +105,11 @@ describe('预览页一致性标签', () => {
     // 全部接管 → 确认框 → 确认后执行并跳任务页
     await userEvent.click(screen.getByRole('button', { name: /全部接管/ }))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog.textContent).toContain('app-a、app-b')
+    expect(dialog.textContent).toContain('kr-local/app-a、kr-local/app-b')
     await userEvent.click(await screen.findByRole('button', { name: /开始接管/ }))
 
-    expect(executeTakeover).toHaveBeenCalledWith('env-1', ['app-a', 'app-b'], {
-      auto_sync: true,
+    expect(executeTakeover).toHaveBeenCalledWith('env-1', ['kr-local/app-a', 'kr-local/app-b'], {
+      auto_sync: false,
       create_mr: false,
       commit_message: '',
       overwrite: false,

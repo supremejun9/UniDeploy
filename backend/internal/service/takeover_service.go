@@ -225,15 +225,18 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	if err != nil {
 		return nil, err
 	}
-	byName := make(map[string]takeover.DiscoveredDeployment, len(discovered))
-	for _, d := range discovered {
-		byName[d.Info.Name] = d
+	selected, err := resolveTakeoverTargets(discovered, req.Deployments)
+	if err != nil {
+		return nil, err
 	}
-	// 请求了不存在的 Deployment 时立即报错（不进任务）
-	for _, name := range req.Deployments {
-		if _, ok := byName[name]; !ok {
-			return nil, fmt.Errorf("Deployment %s 不存在", name)
+	// GitOps paths and ArgoCD names still use the app name: do not silently
+	// overwrite two same-name workloads in one batch.
+	names := map[string]bool{}
+	for _, d := range selected {
+		if names[d.Info.Name] {
+			return nil, fmt.Errorf("同批次不能接管不同命名空间的同名应用 %s，请分别处理并核对 GitOps 命名", d.Info.Name)
 		}
+		names[d.Info.Name] = true
 	}
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
@@ -247,8 +250,7 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 		CreatedBy: operator,
 	}
 	items := make([]model.TakeoverItem, 0, len(req.Deployments))
-	for _, name := range req.Deployments {
-		d := byName[name]
+	for _, d := range selected {
 		items = append(items, model.TakeoverItem{
 			AppName:    d.Info.Name,
 			Namespace:  d.Info.Namespace,
@@ -400,6 +402,20 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		return
 	}
 	item.ArgoCDAppName = argoName
+	// Persist the external success before registration so a registration failure can
+	// be retried independently without creating/syncing the ArgoCD app again.
+	item.Status = model.TakeoverStatusSuccess
+	if err := s.takeoverRepo.SaveItem(ctx, item); err != nil {
+		finish(model.TakeoverStatusFailed, "保存接管结果失败: "+err.Error())
+		return
+	}
+	registered, regErr := s.RegisterApplication(ctx, item.ID)
+	if regErr != nil {
+		item.RegistrationError = regErr.Error()
+	} else {
+		item.ApplicationID = registered.ID
+		item.RegistrationError = ""
+	}
 	finish(model.TakeoverStatusSuccess, "")
 }
 
@@ -583,6 +599,11 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 				continue
 			}
 		}
+		if err := s.takeoverRepo.MarkRegistrationRolledBack(ctx, item.ApplicationID); err != nil {
+			item.Error = "外部接管已撤销，但应用登记状态更新失败: " + err.Error()
+			_ = s.takeoverRepo.SaveItem(ctx, item)
+			continue
+		}
 		item.Status = model.TakeoverStatusRolledBack
 		item.Error = ""
 		item.FinishedAt = &now
@@ -628,9 +649,9 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	if err != nil {
 		return nil, err
 	}
-	want := make(map[string]struct{}, len(appNames))
-	for _, name := range appNames {
-		want[name] = struct{}{}
+	selected, err := resolveTakeoverTargets(discovered, appNames)
+	if err != nil {
+		return nil, err
 	}
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
@@ -638,11 +659,8 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	}
 	now := time.Now()
 	previews := make([]takeover.PreviewItem, 0, appNamesCount(appNames))
-	for i := range discovered {
-		d := &discovered[i]
-		if _, ok := want[d.Info.Name]; !ok {
-			continue
-		}
+	for i := range selected {
+		d := &selected[i]
 		files, err := takeover.GenerateFiles(d, operator, now)
 		if err != nil {
 			return nil, fmt.Errorf("反推 %s/%s 失败: %w", d.Info.Namespace, d.Info.Name, err)
@@ -755,4 +773,32 @@ func (f *gitlabChartFetcher) Download(ctx context.Context, templateName, relPath
 		return nil, err
 	}
 	return []byte(content), nil
+}
+
+// Requests use namespace/name. Legacy names remain accepted only when unique.
+func resolveTakeoverTargets(all []takeover.DiscoveredDeployment, requested []string) ([]takeover.DiscoveredDeployment, error) {
+	if len(requested) == 0 {
+		return nil, fmt.Errorf("请选择 Deployment")
+	}
+	out := make([]takeover.DiscoveredDeployment, 0, len(requested))
+	seen := map[string]bool{}
+	for _, key := range requested {
+		var matches []takeover.DiscoveredDeployment
+		for _, d := range all {
+			if key == d.Info.Namespace+"/"+d.Info.Name || (!strings.Contains(key, "/") && key == d.Info.Name) {
+				matches = append(matches, d)
+			}
+		}
+		if len(matches) != 1 {
+			return nil, fmt.Errorf("Deployment %s 不存在或名称不唯一，请使用命名空间/名称", key)
+		}
+		d := matches[0]
+		canonical := d.Info.Namespace + "/" + d.Info.Name
+		if seen[canonical] {
+			return nil, fmt.Errorf("重复选择 Deployment %s", canonical)
+		}
+		seen[canonical] = true
+		out = append(out, d)
+	}
+	return out, nil
 }

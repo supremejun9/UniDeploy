@@ -8,8 +8,22 @@ import (
 	"gorm.io/gorm"
 )
 
+// TakeoverBinding records the live GitOps source separately from a source-code repository.
+type TakeoverBinding struct {
+	Status            string `json:"status"`
+	EnvironmentID     string `json:"environment_id"`
+	Namespace         string `json:"namespace"`
+	ArgoCDApplication string `json:"argocd_application"`
+	Project           string `json:"project"`
+	RepoURL           string `json:"repo_url"`
+	Revision          string `json:"revision"`
+	ChartPath         string `json:"chart_path"`
+	ValuesPath        string `json:"values_path"`
+}
+
 type Application struct {
-	ID string `gorm:"primaryKey;type:uuid" json:"id"`
+	Takeover *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
+	ID       string           `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name                 string         `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	GitRepo              string         `gorm:"column:git_repo;size:500;not null" json:"git_repo"`

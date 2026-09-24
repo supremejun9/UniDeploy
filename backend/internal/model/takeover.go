@@ -60,19 +60,21 @@ type TakeoverTask struct {
 
 // TakeoverItem 接管任务明细（一个 Deployment 一条）
 type TakeoverItem struct {
-	ID               string  `gorm:"primaryKey;type:uuid" json:"id"`
-	TaskID           string  `gorm:"column:task_id;type:uuid;not null;index:idx_takeover_items_task" json:"task_id"`
-	AppName          string  `gorm:"column:app_name;size:255;not null" json:"app_name"`
-	Namespace        string  `gorm:"column:namespace;size:255;not null" json:"namespace"`
-	Template         string  `gorm:"column:template;size:100" json:"template"`
-	Confidence       float64 `gorm:"column:confidence" json:"confidence"`
-	Status           string  `gorm:"size:50;not null;default:pending" json:"status"`
-	RenderConsistent *bool   `gorm:"column:render_consistent" json:"render_consistent"`
-	Severity         string  `gorm:"column:severity;size:50" json:"severity"`
-	Diff             string  `gorm:"column:diff;type:text" json:"diff"`
-	Error            string  `gorm:"column:error;type:text" json:"error"`
-	ArgoCDAppName    string  `gorm:"column:argocd_app_name;size:255" json:"argocd_app_name"`
-	GitCommitSHA     string  `gorm:"column:git_commit_sha;size:100" json:"git_commit_sha"`
+	ApplicationID     string  `gorm:"size:64" json:"application_id"`
+	RegistrationError string  `gorm:"type:text" json:"registration_error"`
+	ID                string  `gorm:"primaryKey;type:uuid" json:"id"`
+	TaskID            string  `gorm:"column:task_id;type:uuid;not null;index:idx_takeover_items_task" json:"task_id"`
+	AppName           string  `gorm:"column:app_name;size:255;not null" json:"app_name"`
+	Namespace         string  `gorm:"column:namespace;size:255;not null" json:"namespace"`
+	Template          string  `gorm:"column:template;size:100" json:"template"`
+	Confidence        float64 `gorm:"column:confidence" json:"confidence"`
+	Status            string  `gorm:"size:50;not null;default:pending" json:"status"`
+	RenderConsistent  *bool   `gorm:"column:render_consistent" json:"render_consistent"`
+	Severity          string  `gorm:"column:severity;size:50" json:"severity"`
+	Diff              string  `gorm:"column:diff;type:text" json:"diff"`
+	Error             string  `gorm:"column:error;type:text" json:"error"`
+	ArgoCDAppName     string  `gorm:"column:argocd_app_name;size:255" json:"argocd_app_name"`
+	GitCommitSHA      string  `gorm:"column:git_commit_sha;size:100" json:"git_commit_sha"`
 
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`

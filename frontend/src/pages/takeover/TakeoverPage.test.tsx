@@ -5,7 +5,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TakeoverPage from './TakeoverPage'
 import { listEnvironments } from '../../api/environments'
-import { scanTakeoverDeployments } from '../../api/takeover'
+import { listTakeoverTasks, scanTakeoverDeployments } from '../../api/takeover'
 import { useAuthStore } from '../../stores/authStore'
 import type { Environment } from '../../types/environment'
 import type { ScannedDeployment } from '../../types/takeover'
@@ -13,6 +13,7 @@ import type { ScannedDeployment } from '../../types/takeover'
 vi.mock('../../api/environments', () => ({ listEnvironments: vi.fn() }))
 vi.mock('../../api/takeover', () => ({
   executeTakeover: vi.fn(),
+  listTakeoverTasks: vi.fn(),
   scanTakeoverDeployments: vi.fn(),
 }))
 
@@ -85,31 +86,26 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@a.b', role: 'admin' })
-  useAuthStore.getState().setPermissions(['deployments:create', 'deployments:view', 'environments:view'])
+  useAuthStore
+    .getState()
+    .setPermissions(['deployments:create', 'deployments:view', 'environments:view'])
   vi.mocked(listEnvironments).mockResolvedValue([env])
 })
 
 describe('接管页', () => {
-  it('未选环境时扫描按钮禁用，扫描后展示可接管/已纳管/被管理状态', async () => {
+  it('单一环境自动扫描，管理标记和控制器资源不可选', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
     renderPage()
 
-    const scanBtn = await screen.findByRole('button', { name: /扫描/ })
-    expect(scanBtn).toBeDisabled()
-
-    // 选择环境
-    await userEvent.click(screen.getByRole('combobox'))
-    await userEvent.click(await screen.findByTitle('kr-local'))
-    await userEvent.click(scanBtn)
-
     // 表格出现且状态列正确
     expect(await screen.findByText('office-bpm')).toBeInTheDocument()
-    expect(await screen.findByText('已纳管')).toBeInTheDocument()
+    expect(await screen.findByText('已有管理标记')).toBeInTheDocument()
     expect(screen.getByText('被管理')).toBeInTheDocument()
     // 可接管行有 2 个（office-bpm 与 already-managed-app 行中仅前者勾选可用）
     await waitFor(() => {
-      const checkboxes = screen.getAllByRole('checkbox')
+      const checkboxes = within(screen.getByRole('table')).getAllByRole('checkbox')
       // 第一项是表头全选框
       expect(checkboxes[0]).not.toBeDisabled()
       expect(checkboxes[1]).not.toBeDisabled() // office-bpm
@@ -121,9 +117,6 @@ describe('接管页', () => {
   it('扫描失败时显示错误信息', async () => {
     vi.mocked(scanTakeoverDeployments).mockRejectedValue(new Error('集群连接失败'))
     renderPage()
-    await userEvent.click(screen.getByRole('combobox'))
-    await userEvent.click(await screen.findByTitle('kr-local'))
-    await userEvent.click(screen.getByRole('button', { name: /扫描/ }))
     // Alert 描述 + message.error toast 均展示兜底错误文案
     const hints = await screen.findAllByText(/请求失败，请稍后重试/)
     expect(hints.length).toBeGreaterThan(0)
@@ -133,14 +126,11 @@ describe('接管页', () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
     renderPage()
 
-    await userEvent.click(screen.getByRole('combobox'))
-    await userEvent.click(await screen.findByTitle('kr-local'))
-    await userEvent.click(await screen.findByRole('button', { name: /扫描/ }))
-
-    const previewBtn = await screen.findByRole('button', { name: /预览反推结果/ })
+    await screen.findByText('office-bpm', {}, { timeout: 5000 })
+    const previewBtn = screen.getByRole('button', { name: /预览反推结果/ })
     expect(previewBtn).toBeDisabled() // 未勾选时禁用
 
-    const checkboxes = await screen.findAllByRole('checkbox')
+    const checkboxes = within(await screen.findByRole('table')).getAllByRole('checkbox')
     await userEvent.click(checkboxes[1]) // office-bpm
     expect(previewBtn).not.toBeDisabled()
     await userEvent.click(previewBtn)
@@ -151,9 +141,6 @@ describe('接管页', () => {
   it('空环境展示空状态引导', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: [] })
     renderPage()
-    await userEvent.click(screen.getByRole('combobox'))
-    await userEvent.click(await screen.findByTitle('kr-local'))
-    await userEvent.click(screen.getByRole('button', { name: /扫描/ }))
     expect(await screen.findByText(/当前环境没有可接管的 Deployment/)).toBeInTheDocument()
   })
 
@@ -161,9 +148,6 @@ describe('接管页', () => {
     useAuthStore.getState().setPermissions(['deployments:view'])
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
     renderPage()
-    await userEvent.click(screen.getByRole('combobox'))
-    await userEvent.click(await screen.findByTitle('kr-local'))
-    await userEvent.click(screen.getByRole('button', { name: /扫描/ }))
     await screen.findByText('office-bpm')
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: /预览反推结果/ })).toBeNull()
@@ -172,18 +156,66 @@ describe('接管页', () => {
   })
 
   it('勾选后批量接管弹出确认框', async () => {
-    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows.slice(0, 1) })
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: rows.slice(0, 1),
+    })
     renderPage()
-    await userEvent.click(screen.getByRole('combobox'))
-    await userEvent.click(await screen.findByTitle('kr-local'))
-    await userEvent.click(screen.getByRole('button', { name: /扫描/ }))
 
-    const checkboxes = await screen.findAllByRole('checkbox')
+    const checkboxes = within(await screen.findByRole('table')).getAllByRole('checkbox')
     await userEvent.click(checkboxes[1])
     await userEvent.click(screen.getByRole('button', { name: /批量接管/ }))
 
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/确认接管（1 个应用）/)).toBeInTheDocument()
-    expect(within(dialog).getByRole('checkbox', { name: /自动同步/ })).toBeChecked()
+    expect(within(dialog).getByRole('checkbox', { name: /自动同步/ })).not.toBeChecked()
+  })
+  it('恢复环境和搜索条件，并允许清除搜索', async () => {
+    localStorage.setItem('takeover-workbench:v1:u1', JSON.stringify({ env: 'env-1', q: 'office' }))
+    vi.mocked(listEnvironments).mockResolvedValue([env, { ...env, id: 'env-2', name: 'another' }])
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
+    renderPage()
+    await screen.findByText('office-bpm')
+    expect(scanTakeoverDeployments).toHaveBeenCalledWith('env-1')
+    expect(screen.queryByText('owned-app')).not.toBeInTheDocument()
+    await userEvent.clear(screen.getByRole('searchbox', { name: '搜索资源' }))
+    expect(await screen.findByText('owned-app')).toBeInTheDocument()
+  })
+
+  it('刷新失败保留已有结果', async () => {
+    vi.mocked(scanTakeoverDeployments)
+      .mockResolvedValueOnce({ env_id: 'env-1', deployments: rows })
+      .mockRejectedValue(new Error('offline'))
+    renderPage()
+    await screen.findByText('office-bpm')
+    await userEvent.click(screen.getByRole('button', { name: /刷新扫描/ }))
+    await screen.findByText('扫描失败')
+    expect(screen.getByText('office-bpm')).toBeInTheDocument()
+  })
+
+  it('同名资源按命名空间区分，修改搜索清空选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [rows[0], { ...rows[0], namespace: 'other' }],
+    })
+    renderPage()
+    const table = within(await screen.findByRole('table'))
+    await userEvent.click(table.getAllByRole('checkbox')[1])
+    expect(table.getAllByRole('checkbox')[2]).not.toBeChecked()
+    await userEvent.click(screen.getByRole('button', { name: /批量接管/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('kr-local/office-bpm')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: /取.*消/ }))
+    await userEvent.type(screen.getByRole('searchbox', { name: '搜索资源' }), 'other')
+    expect(screen.getByRole('button', { name: /批量接管/ })).toBeDisabled()
+  })
+
+  it('任务页签展示历史任务入口', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
+    vi.mocked(listTakeoverTasks).mockResolvedValue({ tasks: [], total: 0 })
+    renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: '接管任务' }))
+    expect(await screen.findByText('全部环境的接管任务')).toBeInTheDocument()
+    await waitFor(() => expect(listTakeoverTasks).toHaveBeenCalledWith({ limit: 20, offset: 0 }))
   })
 })

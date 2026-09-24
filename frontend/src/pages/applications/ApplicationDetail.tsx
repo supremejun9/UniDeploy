@@ -1,9 +1,11 @@
 import { useState } from 'react'
+import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import { useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { ArrowLeftOutlined, EditOutlined } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Card,
   Descriptions,
@@ -148,7 +150,7 @@ export default function ApplicationDetailPage() {
         </Space>
       }
       extra={
-        hasPerm(user, permissions, PERM.ApplicationsEdit) ? (
+        !app.takeover && hasPerm(user, permissions, PERM.ApplicationsEdit) ? (
           <Button icon={<EditOutlined />} onClick={openEdit}>
             编辑应用
           </Button>
@@ -156,6 +158,20 @@ export default function ApplicationDetailPage() {
       }
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        {app.takeover ? <>
+          <Alert type="info" showIcon message="接管应用" description="已关联现有 ArgoCD 应用。可在“部署模板”中编辑 values 并提交 GitLab；普通部署和构建暂未开放。" />
+          <Descriptions bordered size="small" column={2}>
+            <Descriptions.Item label="登记状态">{app.takeover.status === "rolled_back" ? "接管已回滚（保留登记记录）" : "已登记"}</Descriptions.Item>
+            <Descriptions.Item label="环境 ID">{app.takeover.environment_id}</Descriptions.Item>
+            <Descriptions.Item label="命名空间">{app.takeover.namespace}</Descriptions.Item>
+            <Descriptions.Item label="ArgoCD 项目">{app.takeover.project}</Descriptions.Item>
+            <Descriptions.Item label="ArgoCD 应用">{app.takeover.argocd_application}</Descriptions.Item>
+            <Descriptions.Item label="GitOps 仓库" span={2}>{app.takeover.repo_url}</Descriptions.Item>
+            <Descriptions.Item label="分支">{app.takeover.revision}</Descriptions.Item>
+            <Descriptions.Item label="Chart 路径">{app.takeover.chart_path}</Descriptions.Item>
+            <Descriptions.Item label="Values 路径" span={2}>{app.takeover.values_path}</Descriptions.Item>
+          </Descriptions>
+        </> : null}
         <Tabs activeKey={tab} onChange={setTab} items={tabItems(app, tab, deploymentsQuery, deploymentColumns)} />
       </Space>
 
@@ -221,14 +237,14 @@ function tabItems(
           <Descriptions.Item label="创建人">{app.created_by}</Descriptions.Item>
           <Descriptions.Item label="Git 仓库" span={2}>
             <Typography.Text copyable code>
-              {app.git_repo}
+              {app.git_repo || "未配置源码仓库"}
             </Typography.Text>
           </Descriptions.Item>
-          <Descriptions.Item label="Dockerfile 路径">{app.dockerfile_path}</Descriptions.Item>
-          <Descriptions.Item label="默认副本数">{app.default_replicas}</Descriptions.Item>
+          <Descriptions.Item label="Dockerfile 路径">{app.takeover ? "未配置" : app.dockerfile_path}</Descriptions.Item>
+          <Descriptions.Item label="默认副本数">{app.takeover ? "由 GitOps 管理" : app.default_replicas}</Descriptions.Item>
           <Descriptions.Item label="资源限制">
             <Tag color="blue">
-              {app.cpu_limit} / {app.memory_limit}
+              {app.takeover ? "由 GitOps 管理" : `${app.cpu_limit} / ${app.memory_limit}`}
             </Tag>
           </Descriptions.Item>
           <Descriptions.Item label="创建时间">
@@ -246,6 +262,11 @@ function tabItems(
           </Descriptions.Item>
         </Descriptions>
       ),
+    },
+    {
+      key: 'template',
+      label: '部署模板',
+      children: <DeploymentTemplatePanel key={app.id} app={app} />,
     },
     {
       key: 'deployments',
@@ -269,11 +290,13 @@ function tabItems(
     {
       key: 'pipeline',
       label: '流水线',
+      disabled: !!app.takeover,
       children: tab === 'pipeline' ? <PipelinePanel applicationId={app.id} applicationName={app.name} /> : null,
     },
     {
       key: 'pods',
       label: 'Pods',
+      disabled: !!app.takeover,
       children: tab === 'pods' ? <PodsPanel applicationId={app.id} /> : null,
     },
     {

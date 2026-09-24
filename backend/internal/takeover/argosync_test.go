@@ -92,6 +92,9 @@ func TestRenderTakeoverApplication(t *testing.T) {
 		t.Fatalf("标签错误: %v", labels)
 	}
 	spec, _ := m["spec"].(map[string]any)
+	if spec["project"] != "zh" {
+		t.Fatalf("project 错误: %v", spec["project"])
+	}
 	sources, _ := spec["sources"].([]any)
 	if len(sources) != 2 {
 		t.Fatalf("应有两个 source: %d", len(sources))

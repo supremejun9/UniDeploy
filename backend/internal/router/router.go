@@ -45,8 +45,8 @@ type Handlers struct {
 	Token       *handler.TokenHandler
 	SSE         *handler.SSEHandler
 	// AuditRepo 审计日志写入器（nil 时跳过审计中间件，如部分集成测试场景）
-	AuditRepo  *repository.AuditRepository
-	Takeover   *handler.TakeoverHandler
+	AuditRepo *repository.AuditRepository
+	Takeover  *handler.TakeoverHandler
 	// GitLabRepo GitLab 仓库接入配置（模板仓等，settings:*）
 	GitLabRepo *handler.GitLabRepoHandler
 	Permission *service.PermissionService
@@ -209,6 +209,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id", perm.Require(model.PermApplicationsView), h.Application.Get)
 			apps.PUT("/:id", perm.Require(model.PermApplicationsEdit), h.Application.Update)
 			apps.DELETE("/:id", perm.Require(model.PermApplicationsDelete), h.Application.Delete)
+			apps.GET("/:id/template-values", perm.Require(model.PermApplicationsView), h.Application.GetValues)
+			apps.PUT("/:id/template-values", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveValues)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
 			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)
@@ -250,6 +252,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		// ---- 存量接管（scan: environments:view；写操作: deployments:create）----
 		takeover := authed.Group("/takeover")
 		{
+			takeover.POST("/items/:itemID/register", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterApplication)
 			takeover.GET("/scan", perm.Require(model.PermEnvironmentsView), h.Takeover.Scan)
 			takeover.POST("/preview", perm.Require(model.PermDeploymentsCreate), h.Takeover.Preview)
 			takeover.POST("/execute", perm.Require(model.PermDeploymentsCreate), h.Takeover.Execute)

@@ -125,14 +125,15 @@ type Project struct {
 }
 
 type File struct {
-	FileName string `json:"file_name"`
-	FilePath string `json:"file_path"`
-	Size     int    `json:"size"`
-	Encoding string `json:"encoding"`
-	Content  string `json:"content"`
-	Ref      string `json:"ref"`
-	BlobID   string `json:"blob_id"`
-	CommitID string `json:"commit_id"`
+	LastCommitID string `json:"last_commit_id"`
+	FileName     string `json:"file_name"`
+	FilePath     string `json:"file_path"`
+	Size         int    `json:"size"`
+	Encoding     string `json:"encoding"`
+	Content      string `json:"content"`
+	Ref          string `json:"ref"`
+	BlobID       string `json:"blob_id"`
+	CommitID     string `json:"commit_id"`
 }
 
 // DecodedContent 返回解码后的文件内容（GitLab 返回 base64）
@@ -284,9 +285,10 @@ const (
 
 // CommitAction 多文件单次提交的单个动作
 type CommitAction struct {
-	Action   string // "create" / "update" / "delete"
-	FilePath string
-	Content  string // 文本内容（delete 时忽略）
+	LastCommitID string // optimistic concurrency for update/delete
+	Action       string // "create" / "update" / "delete"
+	FilePath     string
+	Content      string // 文本内容（delete 时忽略）
 }
 
 // commitResponse commits API 响应（取 commit SHA 用于审计）
@@ -312,6 +314,9 @@ func (c *Client) CommitFiles(ctx context.Context, projectID, branch, message str
 		if a.Action != "delete" {
 			action["encoding"] = "base64"
 			action["content"] = base64.StdEncoding.EncodeToString([]byte(a.Content))
+		}
+		if a.LastCommitID != "" {
+			action["last_commit_id"] = a.LastCommitID
 		}
 		encoded = append(encoded, action)
 	}
@@ -407,4 +412,13 @@ func (c *Client) GetTree(ctx context.Context, projectID, path, ref string, recur
 		return nil, err
 	}
 	return nodes, nil
+}
+
+// GetBranch resolves only a branch, never a tag or detached commit.
+func (c *Client) GetBranch(ctx context.Context, projectID, name string) (*Branch, error) {
+	var b Branch
+	if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/branches/"+url.PathEscape(name), nil, nil, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
 }

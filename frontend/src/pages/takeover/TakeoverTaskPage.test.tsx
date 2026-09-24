@@ -1,15 +1,16 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import TakeoverTaskPage from './TakeoverTaskPage'
-import { getTakeoverTask } from '../../api/takeover'
+import { getTakeoverTask, registerTakeoverApplication, retryTakeoverTask, rollbackTakeoverTask } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverTaskDetail } from '../../types/takeover'
 
 vi.mock('../../api/takeover', () => ({
   getTakeoverTask: vi.fn(),
+  registerTakeoverApplication: vi.fn(),
   retryTakeoverTask: vi.fn(),
   rollbackTakeoverTask: vi.fn(),
 }))
@@ -139,6 +140,37 @@ describe('任务页轮询与终态', () => {
     )
     renderPage()
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(screen.getByText('已回滚')).toBeInTheDocument()
+    expect(screen.getAllByText('已回滚').length).toBeGreaterThan(0)
   })
+})
+
+
+describe('接管应用登记', () => {
+ it('补登记只调用登记接口，不重试接管或回滚', async () => {
+  vi.mocked(getTakeoverTask).mockResolvedValue(detail({taskStatus:'success',itemStatus:'success',argoName:'office-bpm-zh'}))
+  vi.mocked(registerTakeoverApplication).mockRejectedValue(new Error('已有同名应用且配置不同'))
+  renderPage()
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  await act(async () => { fireEvent.click(screen.getByRole('button',{name:'登记到应用管理'})); await vi.advanceTimersByTimeAsync(0) })
+  expect(registerTakeoverApplication).toHaveBeenCalledWith('item-1', expect.anything())
+  expect(retryTakeoverTask).not.toHaveBeenCalled()
+  expect(rollbackTakeoverTask).not.toHaveBeenCalled()
+ })
+ it('已登记只展示查看应用', async () => {
+  const registered = detail({taskStatus:'success',itemStatus:'success'})
+  registered.items[0].application_id = 'app-1'
+  vi.mocked(getTakeoverTask).mockResolvedValue(registered)
+  renderPage()
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(screen.getByRole('button',{name:'查看应用'})).toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:'登记到应用管理'})).not.toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:'核对登记'})).not.toBeInTheDocument()
+ })
+ it('非管理员不显示补登记按钮', async () => {
+  useAuthStore.getState().setAuth({id:'u2',username:'dev',email:'d@a.b',role:'developer'})
+  vi.mocked(getTakeoverTask).mockResolvedValue(detail({taskStatus:'success',itemStatus:'success'}))
+  renderPage()
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(screen.queryByRole('button',{name:'登记到应用管理'})).not.toBeInTheDocument()
+ })
 })

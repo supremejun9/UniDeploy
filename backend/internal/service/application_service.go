@@ -42,6 +42,7 @@ func ValidateAppName(name string) error {
 }
 
 type ApplicationService struct {
+	gitlabs  *repository.GitLabRepoRepository
 	apps     *repository.ApplicationRepository
 	registry *registry.Manager
 	creds    *repository.RegistryCredentialRepository
@@ -176,6 +177,9 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if app.Takeover != nil {
+		return nil, errx.Validation("接管应用暂不支持普通应用配置修改，请在 GitOps 仓库维护")
 	}
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
@@ -426,3 +430,5 @@ func applicationRegistryURL(appURL, credentialURL string) (string, error) {
 	}
 	return appURL, nil
 }
+
+func (s *ApplicationService) SetGitLabRepositories(r *repository.GitLabRepoRepository) { s.gitlabs = r }

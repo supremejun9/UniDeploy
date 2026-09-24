@@ -1,0 +1,39 @@
+package handler
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/response"
+	"net/http"
+)
+
+func (h *ApplicationHandler) GetValues(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	v, err := h.svc.GetValues(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, v)
+}
+func (h *ApplicationHandler) SaveValues(c *gin.Context) {
+	if !h.requireManageable(c, c.Param("id")) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+	var in service.SaveApplicationValues
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, errx.Validation("提交参数无效或内容过大"))
+		return
+	}
+	commit, err := h.svc.SaveValues(c.Request.Context(), c.Param("id"), in, middleware.GetUser(c).Username)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"commit_id": commit})
+}
