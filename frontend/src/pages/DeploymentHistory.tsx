@@ -213,6 +213,15 @@ export default function DeploymentHistoryPage() {
       width: 150,
       render: (_, r) => {
         if (r.status !== 'success') return null
+        if (r.application?.takeover) {
+          return (
+            <DisabledWithReason reason="接管应用由 GitOps 管理，不支持平台回滚">
+              <Button size="small" icon={<RollbackOutlined />} disabled>
+                回滚到此版本
+              </Button>
+            </DisabledWithReason>
+          )
+        }
         if (!canRollback) {
           return (
             <DisabledWithReason reason="当前账号无回滚权限（deployments:rollback），请联系管理员">

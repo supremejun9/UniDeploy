@@ -50,7 +50,7 @@ export interface DeploymentRecord {
   argocd_application_name: string
   rollback_from: string | null
   created_at: string
-  application?: { id: string; name: string } | null
+  application?: { id: string; name: string; takeover?: { status?: string } | null } | null
   environment?: { id: string; name: string } | null
 }
 
