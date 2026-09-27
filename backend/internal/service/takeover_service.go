@@ -845,14 +845,23 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 	}
 }
 
-// rejectPlatformManaged 预览/执行前置校验：任一选中项被平台占用即整体拒绝
-func rejectPlatformManaged(items []takeover.ScannedDeployment) error {
+// rejectPlatformManaged 预览/执行前置校验：任一选中项被平台占用即整体拒绝。
+// 文案按同名应用的绑定状态判定：registered 拒重复接管，其他状态（rolled_back 等）
+// 提示先删除应用；不用 PlatformManagedEnv 空串判据（环境缺失的 registered 会误判）
+func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Application) error {
+	byName := make(map[string]model.Application, len(apps))
+	for _, a := range apps {
+		byName[a.Name] = a
+	}
 	for _, d := range items {
 		if !d.PlatformManaged {
 			continue
 		}
-		if d.PlatformManagedEnv != "" {
-			return errx.Conflict(fmt.Sprintf("%s 已被本平台接管（环境 %s），不能重复接管", d.Name, d.PlatformManagedEnv))
+		if app, ok := byName[d.Name]; ok && app.Takeover != nil && app.Takeover.Status == "registered" {
+			if d.PlatformManagedEnv != "" {
+				return errx.Conflict(fmt.Sprintf("%s 已被本平台接管（环境 %s），不能重复接管", d.Name, d.PlatformManagedEnv))
+			}
+			return errx.Conflict(fmt.Sprintf("%s 已被本平台接管，不能重复接管", d.Name))
 		}
 		return errx.Conflict(fmt.Sprintf("%s 存在历史接管记录（已回滚），请先在应用管理删除该应用后重试", d.Name))
 	}
@@ -877,10 +886,10 @@ func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, selected [
 		infos = append(infos, d.Info)
 	}
 	annotatePlatformManaged(infos, apps, s.envNamesFor(ctx, apps))
-	return rejectPlatformManaged(infos)
+	return rejectPlatformManaged(infos, apps)
 }
 
-// envNamesFor 批量解析接管绑定所在环境名（软删环境降级为「环境未知」）
+// envNamesFor 批量解析接管绑定所在环境名（环境已删除/查询失败时不写入，保持空）
 func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Application) map[string]string {
 	out := map[string]string{}
 	for _, a := range apps {
@@ -892,7 +901,6 @@ func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Applicat
 		}
 		env, err := s.envRepo.FindByID(ctx, a.Takeover.EnvironmentID)
 		if err != nil {
-			out[a.Takeover.EnvironmentID] = "环境未知"
 			continue
 		}
 		out[a.Takeover.EnvironmentID] = env.Name

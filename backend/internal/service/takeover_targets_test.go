@@ -64,17 +64,26 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 		t.Fatalf("fresh 未被占用: %+v", items[2])
 	}
 
-	if err := rejectPlatformManaged(items); err == nil {
+	if err := rejectPlatformManaged(items, apps); err == nil {
 		t.Fatal("存在占用项时应返回错误")
 	}
+	// registered + 环境缺失（envNames 无映射）→ 文案不带环境名括号
+	registeredNoEnv := []takeover.ScannedDeployment{
+		{Name: "office", Namespace: "ns-b", PlatformManaged: true},
+	}
+	if err := rejectPlatformManaged(registeredNoEnv, apps); err == nil {
+		t.Fatal("registered 无环境名时应返回错误")
+	} else if !strings.Contains(err.Error(), "已被本平台接管，不能重复接管") {
+		t.Fatalf("应提示已被接管且不带环境名,实际: %v", err)
+	}
 	rolledOnly := []takeover.ScannedDeployment{{Name: "rolled", Namespace: "ns-b", PlatformManaged: true}}
-	if err := rejectPlatformManaged(rolledOnly); err == nil {
+	if err := rejectPlatformManaged(rolledOnly, apps); err == nil {
 		t.Fatal("存在历史接管记录时应返回错误")
 	} else if !strings.Contains(err.Error(), "存在历史接管记录") {
 		t.Fatalf("应提示历史接管记录,实际: %v", err)
 	}
 	free := []takeover.ScannedDeployment{{Name: "fresh", Namespace: "ns-a"}}
-	if err := rejectPlatformManaged(free); err != nil {
+	if err := rejectPlatformManaged(free, nil); err != nil {
 		t.Fatalf("无占用项不应报错: %v", err)
 	}
 }
