@@ -1,8 +1,10 @@
 package service
 
 import (
-	"github.com/unideploy/unideploy/internal/takeover"
 	"testing"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/takeover"
 )
 
 func TestResolveTakeoverTargets(t *testing.T) {
@@ -35,5 +37,37 @@ func TestResolveTakeoverTargets(t *testing.T) {
 				t.Fatal("wrong namespace")
 			}
 		})
+	}
+}
+
+func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
+	items := []takeover.ScannedDeployment{
+		{Name: "office", Namespace: "ns-b"},
+		{Name: "rolled", Namespace: "ns-b"},
+		{Name: "fresh", Namespace: "ns-a"},
+	}
+	apps := []model.Application{
+		{Name: "office", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: "env-1", Namespace: "ns-b"}},
+		{Name: "rolled", Takeover: &model.TakeoverBinding{Status: "rolled_back", EnvironmentID: "env-1"}},
+	}
+	envNames := map[string]string{"env-1": "prod"}
+	annotatePlatformManaged(items, apps, envNames)
+
+	if !items[0].PlatformManaged || items[0].PlatformManagedEnv != "prod" {
+		t.Fatalf("office 应标注平台占用(环境 prod): %+v", items[0])
+	}
+	if !items[1].PlatformManaged || items[1].PlatformManagedEnv != "" {
+		t.Fatalf("rolled 应标注占用且无环境名: %+v", items[1])
+	}
+	if items[2].PlatformManaged {
+		t.Fatalf("fresh 未被占用: %+v", items[2])
+	}
+
+	if err := rejectPlatformManaged(items); err == nil {
+		t.Fatal("存在占用项时应返回错误")
+	}
+	free := []takeover.ScannedDeployment{{Name: "fresh", Namespace: "ns-a"}}
+	if err := rejectPlatformManaged(free); err != nil {
+		t.Fatalf("无占用项不应报错: %v", err)
 	}
 }

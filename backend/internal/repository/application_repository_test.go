@@ -1,0 +1,261 @@
+package repository
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/crypto"
+)
+
+var (
+	repoTestOnce sync.Once
+	repoTestConn *gorm.DB
+	repoTestErr  error
+)
+
+func repoTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	repoTestOnce.Do(func() {
+		dsn := os.Getenv("TEST_DB_URL")
+		if dsn == "" {
+			dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
+		}
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+			Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+		})
+		if err != nil {
+			repoTestErr = err
+			return
+		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			repoTestErr = err
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := sqlDB.PingContext(ctx); err != nil {
+			repoTestErr = err
+			return
+		}
+		if err := crypto.Init("01234567890123456789012345678901"); err != nil {
+			repoTestErr = err
+			return
+		}
+		repoTestConn = db
+	})
+	if repoTestErr != nil {
+		t.Skipf("Postgres 测试库不可用，跳过（TEST_DB_URL）: %v", repoTestErr)
+	}
+	return repoTestConn
+}
+
+// migrateLocationTables 建齐部署位置测试所需表（幂等，与 service 层测试同模式）
+func migrateLocationTables(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+}
+
+// seedLocationFixture 应用+环境+部署记录/接管绑定夹具
+func seedLocationFixture(
+	t *testing.T,
+	db *gorm.DB,
+	name string,
+	envName string,
+	withDeployment bool,
+	binding *model.TakeoverBinding,
+) (*model.Application, *model.Environment) {
+	t.Helper()
+	app := &model.Application{Name: name, GitRepo: "https://git.example.com/team/" + name, CreatedBy: "ut"}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	env := &model.Environment{
+		Name:          envName,
+		K8sClusterURL: "https://k8s-ut.example.com:6443",
+		K8sKubeconfig: "fake-kubeconfig",
+		ArgoCDURL:     "https://argo-ut.example.com",
+		ArgoCDToken:   "fake-token",
+		RegistryURL:   "registry.example.com/team",
+		IsActive:      true,
+	}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatalf("创建环境失败: %v", err)
+	}
+	if withDeployment {
+		record := &model.DeploymentRecord{
+			ApplicationID: app.ID,
+			EnvironmentID: env.ID,
+			ImageTag:      "v0.0.1",
+			Status:        model.DeploymentStatusSuccess,
+			Operator:      "ut",
+		}
+		if err := db.Create(record).Error; err != nil {
+			t.Fatalf("创建部署记录失败: %v", err)
+		}
+	}
+	if binding != nil {
+		app.Takeover = binding
+		if err := db.Model(app).Select("takeover").Updates(app).Error; err != nil {
+			t.Fatalf("写入接管绑定失败: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
+	})
+	return app, env
+}
+
+func TestApplicationListDeploymentLocations(t *testing.T) {
+	db := repoTestDB(t)
+	migrateLocationTables(t, db)
+	ctx := context.Background()
+	r := NewApplicationRepository(db)
+
+	normalApp, normalEnv := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-app-%d", time.Now().UnixNano()), fmt.Sprintf("ut-loc-env-a-%d", time.Now().UnixNano()), true, nil)
+	boundApp, boundEnv := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-bnd-%d", time.Now().UnixNano()), fmt.Sprintf("ut-loc-env-b-%d", time.Now().UnixNano()), false, &model.TakeoverBinding{
+		Status: "registered", EnvironmentID: "", Namespace: "ns-bound", ArgoCDApplication: "ut-loc-bnd-zh",
+	})
+	rolledApp, _ := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-rlb-%d", time.Now().UnixNano()), fmt.Sprintf("ut-loc-env-c-%d", time.Now().UnixNano()), false, &model.TakeoverBinding{
+		Status: "rolled_back", EnvironmentID: "", Namespace: "ns-rolled",
+	})
+	// binding 里的环境 ID 在环境创建后回填
+	if err := db.Model(boundApp).Updates(map[string]any{"takeover": &model.TakeoverBinding{
+		Status: "registered", EnvironmentID: boundEnv.ID, Namespace: "ns-bound", ArgoCDApplication: "ut-loc-bnd-zh",
+	}}).Error; err != nil {
+		t.Fatalf("回填接管绑定失败: %v", err)
+	}
+
+	findByName := func(items []model.Application, name string) *model.Application {
+		for i := range items {
+			if items[i].Name == name {
+				return &items[i]
+			}
+		}
+		return nil
+	}
+
+	t.Run("列表装配部署位置", func(t *testing.T) {
+		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		normal := findByName(res.Items, normalApp.Name)
+		if normal == nil || len(normal.DeploymentLocations) != 1 {
+			t.Fatalf("普通应用应装配 1 个部署位置: %+v", normal)
+		}
+		if loc := normal.DeploymentLocations[0]; loc.EnvironmentID != normalEnv.ID || loc.EnvironmentName != normalEnv.Name || loc.Namespace != normalApp.Name {
+			t.Fatalf("普通应用部署位置不符: %+v", loc)
+		}
+		bound := findByName(res.Items, boundApp.Name)
+		if bound == nil || len(bound.DeploymentLocations) != 1 {
+			t.Fatalf("接管应用应装配 1 个部署位置: %+v", bound)
+		}
+		if loc := bound.DeploymentLocations[0]; loc.EnvironmentID != boundEnv.ID || loc.Namespace != "ns-bound" {
+			t.Fatalf("接管应用部署位置不符: %+v", loc)
+		}
+		rolled := findByName(res.Items, rolledApp.Name)
+		if rolled == nil || len(rolled.DeploymentLocations) != 0 {
+			t.Fatalf("已回滚绑定不应装配部署位置: %+v", rolled)
+		}
+	})
+
+	t.Run("按环境筛选", func(t *testing.T) {
+		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", EnvironmentID: normalEnv.ID, Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		if findByName(res.Items, normalApp.Name) == nil {
+			t.Fatalf("普通应用应命中环境筛选")
+		}
+		if findByName(res.Items, boundApp.Name) != nil {
+			t.Fatalf("接管应用不应命中他人环境筛选")
+		}
+		res, err = r.List(ctx, ApplicationListFilter{Query: "ut-loc-", EnvironmentID: boundEnv.ID, Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		if findByName(res.Items, boundApp.Name) == nil || findByName(res.Items, normalApp.Name) != nil {
+			t.Fatalf("接管绑定环境筛选结果不符: %+v", res.Items)
+		}
+	})
+
+	t.Run("按命名空间筛选", func(t *testing.T) {
+		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Namespace: "ns-bound", Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		if findByName(res.Items, boundApp.Name) == nil || findByName(res.Items, normalApp.Name) != nil {
+			t.Fatalf("接管命名空间筛选结果不符: %+v", res.Items)
+		}
+		res, err = r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Namespace: normalApp.Name, Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		if findByName(res.Items, normalApp.Name) == nil || findByName(res.Items, boundApp.Name) != nil {
+			t.Fatalf("普通应用命名空间筛选结果不符: %+v", res.Items)
+		}
+		// 同名部署记录为空的应用（rolled）不应命中任何命名空间
+		res, err = r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Namespace: rolledApp.Name, Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		if findByName(res.Items, rolledApp.Name) != nil {
+			t.Fatalf("未部署普通应用不应命中命名空间筛选")
+		}
+	})
+
+	t.Run("筛选选项", func(t *testing.T) {
+		opts, err := r.ListDeploymentLocationOptions(ctx)
+		if err != nil {
+			t.Fatalf("选项查询失败: %v", err)
+		}
+		hasEnv := func(id string) bool {
+			for _, e := range opts.Environments {
+				if e.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		hasNS := func(ns string) bool {
+			for _, n := range opts.Namespaces {
+				if n == ns {
+					return true
+				}
+			}
+			return false
+		}
+		if !hasEnv(normalEnv.ID) || !hasEnv(boundEnv.ID) {
+			t.Fatalf("环境下拉应包含部署与接管环境: %+v", opts.Environments)
+		}
+		if !hasNS(normalApp.Name) || !hasNS("ns-bound") {
+			t.Fatalf("命名空间下拉应包含应用名与接管命名空间: %+v", opts.Namespaces)
+		}
+		if hasNS("ns-rolled") {
+			t.Fatalf("已回滚绑定不应出现在命名空间下拉: %+v", opts.Namespaces)
+		}
+	})
+
+	t.Run("FindActiveByNames 命中未软删同名应用", func(t *testing.T) {
+		apps, err := r.FindActiveByNames(ctx, []string{normalApp.Name, boundApp.Name, "no-such-app"})
+		if err != nil {
+			t.Fatalf("查询失败: %v", err)
+		}
+		if len(apps) != 2 {
+			t.Fatalf("应命中 2 个应用,实际 %d", len(apps))
+		}
+	})
+}

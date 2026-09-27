@@ -21,6 +21,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/takeover"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 )
 
@@ -31,6 +32,8 @@ type TakeoverService struct {
 	takeoverRepo   *repository.TakeoverRepository
 	// clientsets 按 env.ID 缓存的 K8s clientset（扫描/执行复用，kubeconfig 变更自动失效）
 	clientsets *k8s.ClientsetCache
+	// apps 平台应用表（接管占用校验；未装配时跳过标注，仅测试场景）
+	apps *repository.ApplicationRepository
 
 	// chartSource 惰性初始化的模板 chart 源（同一模板进程内只拉一次）
 	chartMu      sync.Mutex
@@ -46,6 +49,9 @@ func NewTakeoverService(envRepo *repository.EnvironmentRepository, gitlabRepoRep
 		clientsets:     k8s.NewClientsetCache(),
 	}
 }
+
+// SetApplicationRepository 装配平台应用表（接管占用校验依赖）
+func (s *TakeoverService) SetApplicationRepository(r *repository.ApplicationRepository) { s.apps = r }
 
 // chartSourceFor 返回模板 chart 源：purpose=template 的 GitLab 仓库（配置变更时重建）。
 // 未配置模板仓时报错提示用户先配置。
@@ -173,6 +179,17 @@ func (s *TakeoverService) Scan(ctx context.Context, envID string) ([]takeover.Sc
 	for _, d := range discovered {
 		result = append(result, d.Info)
 	}
+	if s.apps != nil && len(result) > 0 {
+		names := make([]string, 0, len(result))
+		for _, d := range result {
+			names = append(names, d.Name)
+		}
+		if apps, err := s.apps.FindActiveByNames(ctx, names); err == nil && len(apps) > 0 {
+			annotatePlatformManaged(result, apps, s.envNamesFor(ctx, apps))
+		} else if err != nil {
+			logger.L.Warn("接管占用标注查询失败，按未占用处理", zap.Error(err))
+		}
+	}
 	return result, nil
 }
 
@@ -237,6 +254,9 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 			return nil, fmt.Errorf("同批次不能接管不同命名空间的同名应用 %s，请分别处理并核对 GitOps 命名", d.Info.Name)
 		}
 		names[d.Info.Name] = true
+	}
+	if err := s.rejectPlatformOccupied(ctx, selected); err != nil {
+		return nil, err
 	}
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
@@ -653,6 +673,9 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	if err != nil {
 		return nil, err
 	}
+	if err := s.rejectPlatformOccupied(ctx, selected); err != nil {
+		return nil, err
+	}
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
 		operator = "unknown"
@@ -801,4 +824,78 @@ func resolveTakeoverTargets(all []takeover.DiscoveredDeployment, requested []str
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+// annotatePlatformManaged 用平台应用记录标注扫描结果：存在同名未软删应用即视为占用
+// （应用名全局唯一，登记阶段必然 Conflict；提前标注可避免无效接管产生 GitOps 残留）
+func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, envNames map[string]string) {
+	byName := make(map[string]model.Application, len(apps))
+	for _, a := range apps {
+		byName[a.Name] = a
+	}
+	for i := range items {
+		app, ok := byName[items[i].Name]
+		if !ok {
+			continue
+		}
+		items[i].PlatformManaged = true
+		if app.Takeover != nil && app.Takeover.Status == "registered" {
+			items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
+		}
+	}
+}
+
+// rejectPlatformManaged 预览/执行前置校验：任一选中项被平台占用即整体拒绝
+func rejectPlatformManaged(items []takeover.ScannedDeployment) error {
+	for _, d := range items {
+		if !d.PlatformManaged {
+			continue
+		}
+		if d.PlatformManagedEnv != "" {
+			return errx.Conflict(fmt.Sprintf("%s 已被本平台接管（环境 %s），不能重复接管", d.Name, d.PlatformManagedEnv))
+		}
+		return errx.Conflict(fmt.Sprintf("%s 存在历史接管记录（已回滚），请先在应用管理删除该应用后重试", d.Name))
+	}
+	return nil
+}
+
+// rejectPlatformOccupied 执行/预览前按选中项查询平台占用
+func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, selected []takeover.DiscoveredDeployment) error {
+	if s.apps == nil || len(selected) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(selected))
+	for _, d := range selected {
+		names = append(names, d.Info.Name)
+	}
+	apps, err := s.apps.FindActiveByNames(ctx, names)
+	if err != nil {
+		return err
+	}
+	infos := make([]takeover.ScannedDeployment, 0, len(selected))
+	for _, d := range selected {
+		infos = append(infos, d.Info)
+	}
+	annotatePlatformManaged(infos, apps, s.envNamesFor(ctx, apps))
+	return rejectPlatformManaged(infos)
+}
+
+// envNamesFor 批量解析接管绑定所在环境名（软删环境降级为「环境未知」）
+func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Application) map[string]string {
+	out := map[string]string{}
+	for _, a := range apps {
+		if a.Takeover == nil || a.Takeover.Status != "registered" || a.Takeover.EnvironmentID == "" {
+			continue
+		}
+		if _, ok := out[a.Takeover.EnvironmentID]; ok {
+			continue
+		}
+		env, err := s.envRepo.FindByID(ctx, a.Takeover.EnvironmentID)
+		if err != nil {
+			out[a.Takeover.EnvironmentID] = "环境未知"
+			continue
+		}
+		out[a.Takeover.EnvironmentID] = env.Name
+	}
+	return out
 }

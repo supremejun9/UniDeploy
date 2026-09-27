@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"sort"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
@@ -13,6 +14,10 @@ type ApplicationListFilter struct {
 	Page         int
 	PageSize     int
 	CredentialID string
+	// EnvironmentID / Namespace 按部署位置筛选：环境命中部署记录或接管 binding；
+	// 命名空间对普通应用即应用名（须有部署记录），接管应用取 binding.namespace
+	EnvironmentID string
+	Namespace     string
 	// MemberUserID 非 admin 用户的归属过滤：仅返回该用户参与（application_members 有记录）的应用；
 	// 为空表示不过滤（admin 全量）
 	MemberUserID string
@@ -44,6 +49,22 @@ func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilte
 	if f.CredentialID != "" {
 		query = query.Where("registry_credential_id = ?", f.CredentialID)
 	}
+	if f.EnvironmentID != "" {
+		// 按部署环境筛选：普通应用看部署记录，接管应用看 binding
+		query = query.Where(
+			"EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id AND dr.environment_id = ?) "+
+				"OR (applications.takeover IS NOT NULL AND applications.takeover->>'status' = 'registered' AND applications.takeover->>'environment_id' = ?)",
+			f.EnvironmentID, f.EnvironmentID,
+		)
+	}
+	if f.Namespace != "" {
+		// 按命名空间筛选：接管应用取 binding.namespace；普通应用命名空间即应用名，且须实际部署过
+		query = query.Where(
+			"((applications.takeover IS NOT NULL AND applications.takeover->>'status' = 'registered' AND applications.takeover->>'namespace' = ?) "+
+				"OR (applications.takeover IS NULL AND applications.name = ? AND EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id)))",
+			f.Namespace, f.Namespace,
+		)
+	}
 	if f.MemberUserID != "" {
 		// 归属过滤：JOIN 成员表圈定用户参与的应用（成员表软删记录被排除）
 		query = query.Joins(
@@ -64,7 +85,200 @@ func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilte
 		Find(&items).Error; err != nil {
 		return nil, err
 	}
+	if err := r.attachDeploymentLocations(ctx, items); err != nil {
+		return nil, err
+	}
 	return &ApplicationListResult{Items: items, Total: total, Page: f.Page, PageSize: f.PageSize}, nil
+}
+
+// attachDeploymentLocations 为本页应用装配部署位置（环境+命名空间，多值）：
+// 普通应用取部署记录去重环境（命名空间=应用名），接管应用仅取 registered 状态的 binding
+func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, items []model.Application) error {
+	if len(items) == 0 {
+		return nil
+	}
+	envIDs := make([]string, 0)
+	envSet := map[string]struct{}{}
+	addEnv := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := envSet[id]; !ok {
+			envSet[id] = struct{}{}
+			envIDs = append(envIDs, id)
+		}
+	}
+	type appEnv struct {
+		ApplicationID string
+		EnvironmentID string
+	}
+	deployed := make(map[string][]string, len(items))
+	nonTakeover := make([]string, 0, len(items))
+	for i := range items {
+		app := &items[i]
+		if app.Takeover != nil {
+			// 接管应用部署位置由 binding 决定，部署记录（GitOps 通道）不重复展开
+			if app.Takeover.Status == "registered" {
+				addEnv(app.Takeover.EnvironmentID)
+			}
+			continue
+		}
+		nonTakeover = append(nonTakeover, app.ID)
+	}
+	if len(nonTakeover) > 0 {
+		var pairs []appEnv
+		if err := r.db.WithContext(ctx).Table("deployment_records").
+			Select("DISTINCT application_id, environment_id").
+			Where("application_id IN ?", nonTakeover).
+			Scan(&pairs).Error; err != nil {
+			return err
+		}
+		for _, p := range pairs {
+			deployed[p.ApplicationID] = append(deployed[p.ApplicationID], p.EnvironmentID)
+			addEnv(p.EnvironmentID)
+		}
+	}
+	envNames := map[string]string{}
+	if len(envIDs) > 0 {
+		// Unscoped：环境被软删后历史部署位置仍保留名称展示
+		var envs []model.Environment
+		if err := r.db.WithContext(ctx).Unscoped().Select("id", "name").Where("id IN ?", envIDs).Find(&envs).Error; err != nil {
+			return err
+		}
+		for _, e := range envs {
+			envNames[e.ID] = e.Name
+		}
+	}
+	for i := range items {
+		app := &items[i]
+		var locs []model.DeploymentLocation
+		if app.Takeover != nil {
+			if app.Takeover.Status == "registered" {
+				locs = append(locs, model.DeploymentLocation{
+					EnvironmentID:   app.Takeover.EnvironmentID,
+					EnvironmentName: envNames[app.Takeover.EnvironmentID],
+					Namespace:       app.Takeover.Namespace,
+				})
+			}
+		} else {
+			for _, envID := range deployed[app.ID] {
+				locs = append(locs, model.DeploymentLocation{
+					EnvironmentID:   envID,
+					EnvironmentName: envNames[envID],
+					Namespace:       app.Name,
+				})
+			}
+		}
+		if len(locs) > 0 {
+			app.DeploymentLocations = locs
+		}
+	}
+	return nil
+}
+
+// DeploymentLocationOptions 应用部署位置筛选选项：环境下拉与命名空间下拉的数据源
+type DeploymentLocationOptions struct {
+	Environments []EnvironmentOption `json:"environments"`
+	Namespaces   []string            `json:"namespaces"`
+}
+
+// EnvironmentOption 环境下拉选项
+type EnvironmentOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListDeploymentLocationOptions 返回去重后的部署位置筛选选项：
+// 普通应用来自部署记录，接管应用来自 registered binding；已软删的环境/应用不参与
+func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Context) (*DeploymentLocationOptions, error) {
+	type envRow struct {
+		ID   string
+		Name string
+	}
+	var envRows []envRow
+	if err := r.db.WithContext(ctx).Table("deployment_records").
+		Select("DISTINCT e.id, e.name").
+		Joins("JOIN applications a ON a.id = deployment_records.application_id AND a.deleted_at IS NULL").
+		Joins("JOIN environments e ON e.id = deployment_records.environment_id AND e.deleted_at IS NULL").
+		Order("e.name").
+		Scan(&envRows).Error; err != nil {
+		return nil, err
+	}
+	var nsRows []struct{ Namespace string }
+	if err := r.db.WithContext(ctx).Table("deployment_records").
+		Select("DISTINCT a.name AS namespace").
+		Joins("JOIN applications a ON a.id = deployment_records.application_id AND a.deleted_at IS NULL").
+		Order("namespace").
+		Scan(&nsRows).Error; err != nil {
+		return nil, err
+	}
+	// 接管应用的部署位置来自 binding（registered 状态）
+	var boundApps []model.Application
+	if err := r.db.WithContext(ctx).Select("id", "name", "takeover").
+		Where("takeover IS NOT NULL AND deleted_at IS NULL").
+		Find(&boundApps).Error; err != nil {
+		return nil, err
+	}
+	envSeen := map[string]struct{}{}
+	nsSeen := map[string]struct{}{}
+	out := &DeploymentLocationOptions{
+		Environments: make([]EnvironmentOption, 0, len(envRows)),
+		Namespaces:   make([]string, 0, len(nsRows)),
+	}
+	for _, e := range envRows {
+		envSeen[e.ID] = struct{}{}
+		out.Environments = append(out.Environments, EnvironmentOption{ID: e.ID, Name: e.Name})
+	}
+	for _, ns := range nsRows {
+		if ns.Namespace == "" {
+			continue
+		}
+		nsSeen[ns.Namespace] = struct{}{}
+		out.Namespaces = append(out.Namespaces, ns.Namespace)
+	}
+	boundEnvIDs := make([]string, 0)
+	for _, app := range boundApps {
+		b := app.Takeover
+		if b == nil || b.Status != "registered" {
+			continue
+		}
+		boundEnvIDs = append(boundEnvIDs, b.EnvironmentID)
+		if b.Namespace != "" {
+			nsSeen[b.Namespace] = struct{}{}
+			out.Namespaces = append(out.Namespaces, b.Namespace)
+		}
+	}
+	// 接管环境可能没有任何部署记录，需单独补齐（过滤软删环境）
+	boundEnvIDs = dedupeNew(boundEnvIDs, envSeen)
+	if len(boundEnvIDs) > 0 {
+		var envs []model.Environment
+		if err := r.db.WithContext(ctx).Select("id", "name").
+			Where("id IN ? AND deleted_at IS NULL", boundEnvIDs).Find(&envs).Error; err != nil {
+			return nil, err
+		}
+		for _, e := range envs {
+			out.Environments = append(out.Environments, EnvironmentOption{ID: e.ID, Name: e.Name})
+		}
+	}
+	sort.Slice(out.Environments, func(i, j int) bool { return out.Environments[i].Name < out.Environments[j].Name })
+	sort.Strings(out.Namespaces)
+	return out, nil
+}
+
+// dedupeNew 返回 ids 中未出现在 seen 里的去重子集，并把它们标记进 seen
+func dedupeNew(ids []string, seen map[string]struct{}) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 func (r *ApplicationRepository) FindByID(ctx context.Context, id string) (*model.Application, error) {
@@ -109,6 +323,18 @@ func (r *ApplicationRepository) ExistsByName(ctx context.Context, name string, e
 	}
 	err := query.Count(&n).Error
 	return n > 0, err
+}
+
+// FindActiveByNames 按名称批量取未软删应用（接管扫描的平台占用校验用）
+func (r *ApplicationRepository) FindActiveByNames(ctx context.Context, names []string) ([]model.Application, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	var apps []model.Application
+	if err := r.db.WithContext(ctx).Where("name IN ?", names).Find(&apps).Error; err != nil {
+		return nil, err
+	}
+	return apps, nil
 }
 
 // ListAllApplications 返回全部应用（Git Webhook 按仓库 URL 匹配用，数量有限）

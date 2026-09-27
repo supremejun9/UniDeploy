@@ -315,6 +315,7 @@ func main() {
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
+	takeoverSvc.SetApplicationRepository(appRepo)
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
 
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
