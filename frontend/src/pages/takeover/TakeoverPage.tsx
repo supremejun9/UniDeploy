@@ -42,12 +42,15 @@ function isSelectable(d: ScannedDeployment): boolean {
 
 /** 行不可选原因文案 */
 function blockReason(d: ScannedDeployment): string {
-  if (d.platform_managed)
-    return d.platform_registered
-      ? d.platform_managed_env
+  if (d.platform_managed) {
+    if (d.platform_binding_status === 'registered')
+      return d.platform_managed_env
         ? `已被本平台接管（环境 ${d.platform_managed_env}），不能重复接管`
         : '已被本平台接管，不能重复接管'
-      : '存在历史接管记录（已回滚），请先在应用管理删除后重试'
+    if (d.platform_binding_status === 'rolled_back')
+      return '存在历史接管记录（已回滚），请先在应用管理删除后重试'
+    return '已被本平台应用占用，请先在应用管理处理同名应用后重试'
+  }
   if (d.already_managed) return '已有管理标记或匹配到 ArgoCD 应用，需核对管理归属'
   if (d.owner_referenced) return '被其它资源（ownerReferences）管理'
   if (d.matched_template === '') return '未匹配到通用模板，无法反推接管'

@@ -50,15 +50,16 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 	apps := []model.Application{
 		{Name: "office", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: "env-1", Namespace: "ns-b"}},
 		{Name: "rolled", Takeover: &model.TakeoverBinding{Status: "rolled_back", EnvironmentID: "env-1"}},
+		{Name: "plain"},
 	}
 	envNames := map[string]string{"env-1": "prod"}
 	annotatePlatformManaged(items, apps, envNames)
 
-	if !items[0].PlatformManaged || items[0].PlatformManagedEnv != "prod" || !items[0].PlatformRegistered {
+	if !items[0].PlatformManaged || items[0].PlatformManagedEnv != "prod" || items[0].PlatformBindingStatus != "registered" {
 		t.Fatalf("office 应标注平台占用(环境 prod, registered): %+v", items[0])
 	}
-	if !items[1].PlatformManaged || items[1].PlatformManagedEnv != "" || items[1].PlatformRegistered {
-		t.Fatalf("rolled 应标注占用、无环境名且非 registered: %+v", items[1])
+	if !items[1].PlatformManaged || items[1].PlatformManagedEnv != "" || items[1].PlatformBindingStatus != "rolled_back" {
+		t.Fatalf("rolled 应标注占用、无环境名且状态为 rolled_back: %+v", items[1])
 	}
 	if items[2].PlatformManaged {
 		t.Fatalf("fresh 未被占用: %+v", items[2])
@@ -81,6 +82,18 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 		t.Fatal("存在历史接管记录时应返回错误")
 	} else if !strings.Contains(err.Error(), "存在历史接管记录") {
 		t.Fatalf("应提示历史接管记录,实际: %v", err)
+	}
+	// 普通应用占用（无接管绑定）→ 提示处理同名应用，避免误导删除在用应用
+	plainOnly := []takeover.ScannedDeployment{{Name: "plain", Namespace: "ns-c", PlatformManaged: true}}
+	if err := rejectPlatformManaged(plainOnly, apps); err == nil {
+		t.Fatal("普通应用占用时应返回错误")
+	} else if !strings.Contains(err.Error(), "已被本平台普通应用占用") {
+		t.Fatalf("应提示普通应用占用,实际: %v", err)
+	}
+	plainAnnotate := []takeover.ScannedDeployment{{Name: "plain", Namespace: "ns-c"}}
+	annotatePlatformManaged(plainAnnotate, apps, envNames)
+	if !plainAnnotate[0].PlatformManaged || plainAnnotate[0].PlatformBindingStatus != "" || plainAnnotate[0].PlatformManagedEnv != "" {
+		t.Fatalf("plain 应标注占用且绑定状态为空: %+v", plainAnnotate[0])
 	}
 	free := []takeover.ScannedDeployment{{Name: "fresh", Namespace: "ns-a"}}
 	if err := rejectPlatformManaged(free, nil); err != nil {

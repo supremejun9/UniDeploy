@@ -839,9 +839,11 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 			continue
 		}
 		items[i].PlatformManaged = true
-		if app.Takeover != nil && app.Takeover.Status == "registered" {
-			items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
-			items[i].PlatformRegistered = true
+		if app.Takeover != nil {
+			items[i].PlatformBindingStatus = app.Takeover.Status
+			if app.Takeover.Status == "registered" {
+				items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
+			}
 		}
 	}
 }
@@ -858,7 +860,11 @@ func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Appl
 		if !d.PlatformManaged {
 			continue
 		}
-		if app, ok := byName[d.Name]; ok && app.Takeover != nil && app.Takeover.Status == "registered" {
+		app, ok := byName[d.Name]
+		if !ok || app.Takeover == nil {
+			return errx.Conflict(fmt.Sprintf("%s 已被本平台普通应用占用，请先在应用管理处理同名应用后重试", d.Name))
+		}
+		if app.Takeover.Status == "registered" {
 			if d.PlatformManagedEnv != "" {
 				return errx.Conflict(fmt.Sprintf("%s 已被本平台接管（环境 %s），不能重复接管", d.Name, d.PlatformManagedEnv))
 			}
