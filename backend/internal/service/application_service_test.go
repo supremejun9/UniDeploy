@@ -102,3 +102,41 @@ func TestApplicationServiceRejectsInvalidName(t *testing.T) {
 		t.Fatalf("合法重命名失败: %v", err)
 	}
 }
+
+func TestDeleteApplicationTakeoverGuards(t *testing.T) {
+	db := testServiceDB(t)
+	migrate := func() {
+		if err := db.AutoMigrate(&model.Application{}, &model.ApplicationMember{}); err != nil {
+			t.Fatalf("迁移失败: %v", err)
+		}
+	}
+	migrate()
+	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
+		nil, nil, nil, repository.NewApplicationMemberRepository(db), nil)
+	ctx := context.Background()
+
+	app, err := svc.Create(ctx, CreateApplicationInput{Name: "ut-tk-del", GitRepo: "https://git.example.com/t/del.git"}, "ut", "00000000-0000-0000-0000-00000000d009")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{}) })
+
+	binding := model.TakeoverBinding{Status: "registered", EnvironmentID: "env-x", Namespace: "ns", ArgoCDApplication: "ut-tk-del-zh"}
+	if err := db.Model(app).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, app.ID); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("registered 接管应用应拒绝删除,实际: %v", err)
+	}
+
+	rolled := model.TakeoverBinding{Status: "rolled_back", EnvironmentID: "env-x", Namespace: "ns", ArgoCDApplication: "ut-tk-del-zh"}
+	if err := db.Model(app).Select("takeover").Updates(&model.Application{Takeover: &rolled}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, app.ID); err != nil {
+		t.Fatalf("rolled_back 应用应允许删除释放应用名: %v", err)
+	}
+	if exists, _ := svc.apps.ExistsByName(ctx, "ut-tk-del", ""); exists {
+		t.Fatal("删除后应用名应已释放")
+	}
+}

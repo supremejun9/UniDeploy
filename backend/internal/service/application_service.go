@@ -173,6 +173,11 @@ func (s *ApplicationService) List(ctx context.Context, filter repository.Applica
 	return s.apps.List(ctx, filter)
 }
 
+// ListDeploymentLocationOptions 应用部署位置筛选选项（应用管理下拉数据源）
+func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context) (*repository.DeploymentLocationOptions, error) {
+	return s.apps.ListDeploymentLocationOptions(ctx)
+}
+
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
@@ -343,11 +348,20 @@ func (s *ApplicationService) syncReplicasToEnvironment(ctx context.Context, appN
 }
 
 func (s *ApplicationService) Delete(ctx context.Context, id string) error {
-	if _, err := s.apps.FindByID(ctx, id); err != nil {
+	app, err := s.apps.FindByID(ctx, id)
+	if err != nil {
 		if errors.Is(err, model.ErrApplicationNotFound) {
 			return errx.NotFound("应用不存在")
 		}
 		return err
+	}
+	if app.Takeover != nil {
+		// registered：GitOps 资源(ArgoCD Application + 模板仓文件)仍然在管，
+		// 直接删除会留下无主资源；正规退出路径是接管任务整批回滚
+		if app.Takeover.Status == "registered" {
+			return errx.Conflict("接管应用由 GitOps 管理，请先通过接管任务整批回滚后再删除")
+		}
+		// rolled_back：ArgoCD 与模板仓文件已清理，删除记录以释放应用名（允许重新接管）
 	}
 	if err := s.apps.Delete(ctx, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
