@@ -14,6 +14,10 @@ export interface ScannedDeployment {
   /** 匹配到的通用模板名（未匹配为空） */
   matched_template: string
   confidence: number
+  /** 已被本平台接管并登记（应用名被占用） */
+  platform_managed?: boolean
+  /** 占用应用名的接管绑定所在环境名 */
+  platform_managed_env?: string
 }
 
 export interface ScanResult {

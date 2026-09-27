@@ -210,6 +210,28 @@ describe('接管页', () => {
     expect(screen.getByRole('button', { name: /批量接管/ })).toBeDisabled()
   })
 
+  const platformRow: ScannedDeployment = {
+    name: 'platform-app',
+    namespace: 'kr-local',
+    image: 'harbor.example.com/dist/p:1.0',
+    replicas: 1,
+    status: 'running',
+    already_managed: false,
+    owner_referenced: false,
+    matched_template: 'generic',
+    confidence: 0.7,
+    platform_managed: true,
+    platform_managed_env: 'prod',
+  }
+
+  it('平台已接管的应用显示占用标签且不可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: [platformRow] })
+    renderPage()
+    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    const row = screen.getByText('platform-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+  })
+
   it('任务页签展示历史任务入口', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
     vi.mocked(listTakeoverTasks).mockResolvedValue({ tasks: [], total: 0 })
