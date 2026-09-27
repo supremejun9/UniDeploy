@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -65,6 +66,12 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 
 	if err := rejectPlatformManaged(items); err == nil {
 		t.Fatal("存在占用项时应返回错误")
+	}
+	rolledOnly := []takeover.ScannedDeployment{{Name: "rolled", Namespace: "ns-b", PlatformManaged: true}}
+	if err := rejectPlatformManaged(rolledOnly); err == nil {
+		t.Fatal("存在历史接管记录时应返回错误")
+	} else if !strings.Contains(err.Error(), "存在历史接管记录") {
+		t.Fatalf("应提示历史接管记录,实际: %v", err)
 	}
 	free := []takeover.ScannedDeployment{{Name: "fresh", Namespace: "ns-a"}}
 	if err := rejectPlatformManaged(free); err != nil {
