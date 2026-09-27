@@ -186,6 +186,15 @@ type DeploymentStatusResult struct {
 	Error     string                  `json:"error,omitempty"`
 }
 
+// rejectTakeoverTarget 接管应用的发布生命周期由 GitOps 管理，平台侧部署/回滚/同步
+// 会覆盖接管来的 ArgoCD Application 配置（镜像 patch 等），一律拒绝
+func rejectTakeoverTarget(app *model.Application) error {
+	if app != nil && app.Takeover != nil {
+		return errx.Conflict("接管应用由 GitOps 管理，不支持平台侧部署/回滚/同步")
+	}
+	return nil
+}
+
 func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeploymentInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
 	imageTag := strings.TrimSpace(in.ImageTag)
 	if imageTag == "" {
@@ -336,6 +345,16 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	if !model.CanTransition(model.DeploymentStatus(record.Status), model.DeploymentStatusRunning) {
 		return nil, errx.Conflict("部署记录当前状态为 " + record.Status + "，不允许手动同步")
 	}
+	app, err := s.apps.FindByID(ctx, record.ApplicationID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在，无法同步")
+		}
+		return nil, err
+	}
+	if err := rejectTakeoverTarget(app); err != nil {
+		return nil, err
+	}
 	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
 	if err != nil {
 		if errors.Is(err, model.ErrEnvironmentNotFound) {
@@ -409,6 +428,9 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		if errors.Is(err, model.ErrApplicationNotFound) {
 			return nil, errx.NotFound("应用不存在，无法回滚")
 		}
+		return nil, err
+	}
+	if err := rejectTakeoverTarget(app); err != nil {
 		return nil, err
 	}
 
@@ -732,6 +754,10 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 	if err != nil {
 		s.failApprovalExecution(ctx, record.ID, "应用已删除，无法执行部署")
 		return nil, errx.ServiceUnavailable("应用已删除，无法执行部署")
+	}
+	if err := rejectTakeoverTarget(app); err != nil {
+		s.failApprovalExecution(ctx, record.ID, err.Error())
+		return nil, err
 	}
 
 	targetRevision := "main"

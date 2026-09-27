@@ -11,6 +11,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"gorm.io/gorm"
 )
 
 // TestSyncDeploymentRejectsNonInFlightStatuses 状态机准入：
@@ -67,7 +68,7 @@ func TestSyncDeploymentAllowsPending(t *testing.T) {
 	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending,
 		"sync-user", argo.URL, nil)
 
-	svc := NewDeploymentService(nil,
+	svc := NewDeploymentService(repository.NewApplicationRepository(db),
 		repository.NewEnvironmentRepository(db),
 		repository.NewDeploymentRepository(db),
 		DefaultArgoCDClientFactory, nil, nil, time.Hour)
@@ -92,4 +93,62 @@ func TestSyncDeploymentAllowsPending(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	svc.DrainPollers(ctx)
+}
+
+// markAppTakeover takeover 化 seedDeploymentFixture 建出的应用：写入 registered 绑定
+func markAppTakeover(t *testing.T, db *gorm.DB, appID string, envID string) {
+	t.Helper()
+	var app model.Application
+	if err := db.First(&app, "id = ?", appID).Error; err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	binding := model.TakeoverBinding{Status: "registered", EnvironmentID: envID, Namespace: "ns-ut", ArgoCDApplication: app.Name + "-env-ut"}
+	if err := db.Model(&app).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
+		t.Fatalf("写入接管绑定失败: %v", err)
+	}
+}
+
+func TestRollbackRejectsTakeoverApplication(t *testing.T) {
+	db := testServiceDB(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-takeover", "", nil)
+	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	_, err := svc.RollbackDeployment(context.Background(), record.ID,
+		RollbackInput{Reason: "ut"}, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("接管应用回滚应被拒绝(409),实际: %v", err)
+	}
+}
+
+func TestSyncRejectsTakeoverApplication(t *testing.T) {
+	db := testServiceDB(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-takeover", "", nil)
+	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	_, err := svc.SyncDeployment(context.Background(), record.ID,
+		middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("接管应用同步应被拒绝(409),实际: %v", err)
+	}
+}
+
+func TestExecuteApprovedRejectsTakeoverApplication(t *testing.T) {
+	db := testServiceDB(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusApproved, "ut-takeover", "", model.StringList{"ut-approver"})
+	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	_, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID)
+	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("接管应用审批执行应被拒绝(409),实际: %v", err)
+	}
+	var after model.DeploymentRecord
+	if err := db.First(&after, "id = ?", record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != model.DeploymentStatusFailed {
+		t.Fatalf("拒绝后记录应收敛为 failed,实际: %s", after.Status)
+	}
 }
