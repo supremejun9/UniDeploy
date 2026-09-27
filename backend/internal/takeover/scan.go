@@ -43,6 +43,8 @@ type ScannedDeployment struct {
 	PlatformManaged bool `json:"platform_managed"`
 	// PlatformManagedEnv 占用应用名的接管绑定所在环境名（未注册/环境缺失时为空）
 	PlatformManagedEnv string `json:"platform_managed_env,omitempty"`
+	// PlatformRegistered 占用绑定处于 registered 状态（区分活跃接管与历史回滚记录）
+	PlatformRegistered bool `json:"platform_registered"`
 }
 
 // DiscoveredDeployment 内部扫描结果：携带完整 Deployment 供后续反推 values

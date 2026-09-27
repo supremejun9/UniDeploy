@@ -54,11 +54,11 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 	envNames := map[string]string{"env-1": "prod"}
 	annotatePlatformManaged(items, apps, envNames)
 
-	if !items[0].PlatformManaged || items[0].PlatformManagedEnv != "prod" {
-		t.Fatalf("office 应标注平台占用(环境 prod): %+v", items[0])
+	if !items[0].PlatformManaged || items[0].PlatformManagedEnv != "prod" || !items[0].PlatformRegistered {
+		t.Fatalf("office 应标注平台占用(环境 prod, registered): %+v", items[0])
 	}
-	if !items[1].PlatformManaged || items[1].PlatformManagedEnv != "" {
-		t.Fatalf("rolled 应标注占用且无环境名: %+v", items[1])
+	if !items[1].PlatformManaged || items[1].PlatformManagedEnv != "" || items[1].PlatformRegistered {
+		t.Fatalf("rolled 应标注占用、无环境名且非 registered: %+v", items[1])
 	}
 	if items[2].PlatformManaged {
 		t.Fatalf("fresh 未被占用: %+v", items[2])

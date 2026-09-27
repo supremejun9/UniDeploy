@@ -841,6 +841,7 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 		items[i].PlatformManaged = true
 		if app.Takeover != nil && app.Takeover.Status == "registered" {
 			items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
+			items[i].PlatformRegistered = true
 		}
 	}
 }

@@ -18,6 +18,8 @@ export interface ScannedDeployment {
   platform_managed?: boolean
   /** 占用应用名的接管绑定所在环境名 */
   platform_managed_env?: string
+  /** 占用绑定处于 registered 状态（区分活跃接管与历史回滚） */
+  platform_registered?: boolean
 }
 
 export interface ScanResult {

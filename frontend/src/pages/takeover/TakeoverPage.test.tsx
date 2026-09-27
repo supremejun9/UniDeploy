@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TakeoverPage from './TakeoverPage'
 import { listEnvironments } from '../../api/environments'
@@ -222,6 +222,7 @@ describe('接管页', () => {
     confidence: 0.7,
     platform_managed: true,
     platform_managed_env: 'prod',
+    platform_registered: true,
   }
 
   it('平台已接管的应用显示占用标签且不可选择', async () => {
@@ -230,6 +231,22 @@ describe('接管页', () => {
     expect(await screen.findByText('本平台接管')).toBeInTheDocument()
     const row = screen.getByText('platform-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+    // Tooltip 悬停后提示接管所在环境
+    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    expect(await screen.findByText(/已被本平台接管（环境 prod）/)).toBeInTheDocument()
+  })
+
+  it('已回滚的历史接管记录提示先删除应用且不可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{ ...platformRow, name: 'rolled-app', platform_registered: false }],
+    })
+    renderPage()
+    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    const row = screen.getByText('rolled-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    expect(await screen.findByText(/存在历史接管记录（已回滚）/)).toBeInTheDocument()
   })
 
   it('任务页签展示历史任务入口', async () => {
