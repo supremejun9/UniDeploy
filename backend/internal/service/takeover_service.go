@@ -424,7 +424,6 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		finish(model.TakeoverStatusFailed, "ArgoCD 接管失败: "+err.Error())
 		return
 	}
-	item.Status = model.TakeoverStatusSuccess
 	// Persist the external success before registration so a registration failure can
 	// be retried independently without creating/syncing the ArgoCD app again.
 	item.Status = model.TakeoverStatusSuccess
