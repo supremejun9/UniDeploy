@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,6 +150,11 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
+// appPath ArgoCD Application 资源路径（应用名经 URL 路径编码，防止特殊字符破坏路径）
+func appPath(name string) string {
+	return "/api/v1/applications/" + url.PathEscape(name)
+}
+
 type ApplicationSpec struct {
 	Name                 string
 	RepoURL              string
@@ -182,7 +188,7 @@ func (c *Client) PostApplication(ctx context.Context, manifest map[string]any) e
 // GetApplication 返回 Application 完整 manifest（读-改-写场景用）
 func (c *Client) GetApplication(ctx context.Context, name string) (map[string]any, error) {
 	var app map[string]any
-	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name, nil, &app); err != nil {
+	if err := c.do(ctx, http.MethodGet, appPath(name), nil, &app); err != nil {
 		return nil, err
 	}
 	return app, nil
@@ -190,12 +196,12 @@ func (c *Client) GetApplication(ctx context.Context, name string) (map[string]an
 
 // PutApplication 整体更新 Application
 func (c *Client) PutApplication(ctx context.Context, name string, manifest map[string]any) error {
-	return c.do(ctx, http.MethodPut, "/api/v1/applications/"+name, manifest, nil)
+	return c.do(ctx, http.MethodPut, appPath(name), manifest, nil)
 }
 
 // DeleteApplication 删除 Application（级联删除行为由 ArgoCD 侧 finalizer 配置决定）
 func (c *Client) DeleteApplication(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v1/applications/"+name, nil, nil)
+	return c.do(ctx, http.MethodDelete, appPath(name), nil, nil)
 }
 
 // maxUpdateRetries 读-改-写冲突重试上限：409 表示他人已先写入（resourceVersion 过期），
@@ -206,7 +212,7 @@ func (c *Client) UpdateApplication(ctx context.Context, spec ApplicationSpec) er
 	var lastErr error
 	for i := 0; i < maxUpdateRetries; i++ {
 		var existing map[string]any
-		if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+spec.Name, nil, &existing); err != nil {
+		if err := c.do(ctx, http.MethodGet, appPath(spec.Name), nil, &existing); err != nil {
 			return err
 		}
 		manifest, err := RenderApplicationMap(spec)
@@ -214,7 +220,7 @@ func (c *Client) UpdateApplication(ctx context.Context, spec ApplicationSpec) er
 			return err
 		}
 		existing["spec"] = manifest["spec"]
-		err = c.do(ctx, http.MethodPut, "/api/v1/applications/"+spec.Name, existing, nil)
+		err = c.do(ctx, http.MethodPut, appPath(spec.Name), existing, nil)
 		if err == nil || !errors.Is(err, ErrConflict) {
 			return err
 		}
@@ -241,7 +247,7 @@ func (c *Client) HasApplication(ctx context.Context, name string) (bool, error) 
 	// 平台创建的 Application 使用 zh 项目。显式指定项目，ArgoCD
 	// 才会对不存在的应用返回 404；未指定时可能返回用于隐藏存在性的 403。
 	// 真正的权限不足仍应返回错误，不能将所有 403 当作不存在。
-	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name+"?project=zh", nil, &app); err != nil {
+	if err := c.do(ctx, http.MethodGet, appPath(name)+"?project=zh", nil, &app); err != nil {
 		if errors.Is(err, ErrApplicationNotFound) {
 			return false, nil
 		}
@@ -271,7 +277,7 @@ func (c *Client) UpdateHelmParameter(ctx context.Context, appName, key, value st
 	var lastErr error
 	for i := 0; i < maxUpdateRetries; i++ {
 		var app map[string]any
-		if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+appName, nil, &app); err != nil {
+		if err := c.do(ctx, http.MethodGet, appPath(appName), nil, &app); err != nil {
 			return err
 		}
 		spec, ok := app["spec"].(map[string]any)
@@ -302,7 +308,7 @@ func (c *Client) UpdateHelmParameter(ctx context.Context, appName, key, value st
 		if !changed {
 			return fmt.Errorf("%w: %s", ErrMissingHelmSource, appName)
 		}
-		err := c.do(ctx, http.MethodPut, "/api/v1/applications/"+appName, app, nil)
+		err := c.do(ctx, http.MethodPut, appPath(appName), app, nil)
 		if err == nil || !errors.Is(err, ErrConflict) {
 			return err
 		}
@@ -357,7 +363,7 @@ type applicationResponse struct {
 
 func (c *Client) GetApplicationStatus(ctx context.Context, name string) (*ApplicationStatus, error) {
 	var app applicationResponse
-	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name, nil, &app); err != nil {
+	if err := c.do(ctx, http.MethodGet, appPath(name), nil, &app); err != nil {
 		return nil, err
 	}
 	return &ApplicationStatus{
@@ -444,7 +450,7 @@ type applicationHistoryResponse struct {
 
 func (c *Client) GetApplicationHistory(ctx context.Context, name string) ([]HistoryEntry, error) {
 	var app applicationHistoryResponse
-	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name, nil, &app); err != nil {
+	if err := c.do(ctx, http.MethodGet, appPath(name), nil, &app); err != nil {
 		return nil, err
 	}
 	history := make([]HistoryEntry, 0, len(app.Status.History))
@@ -484,12 +490,12 @@ func FindHistoryIDByImageTag(history []HistoryEntry, imageTag string) (int, bool
 }
 
 func (c *Client) SyncApplication(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodPost, "/api/v1/applications/"+name+"/sync", map[string]any{}, nil)
+	return c.do(ctx, http.MethodPost, appPath(name)+"/sync", map[string]any{}, nil)
 }
 
 func (c *Client) RollbackApplication(ctx context.Context, name string, historyID int) error {
 	body := map[string]any{"id": historyID}
-	return c.do(ctx, http.MethodPost, "/api/v1/applications/"+name+"/rollback", body, nil)
+	return c.do(ctx, http.MethodPost, appPath(name)+"/rollback", body, nil)
 }
 
 type VersionInfo struct {
@@ -549,7 +555,7 @@ func firstNonEmpty(values ...string) string {
 
 func (c *Client) GetResourceTree(ctx context.Context, name string) ([]ResourceNode, error) {
 	var tree resourceTreeResponse
-	if err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+name+"/resource-tree", nil, &tree); err != nil {
+	if err := c.do(ctx, http.MethodGet, appPath(name)+"/resource-tree", nil, &tree); err != nil {
 		return nil, err
 	}
 	nodes := make([]ResourceNode, 0, len(tree.Nodes))

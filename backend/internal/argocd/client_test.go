@@ -486,3 +486,22 @@ func TestHasApplicationProjectScoped(t *testing.T) {
 		})
 	}
 }
+
+func TestApplicationNamePathEscaped(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.EscapedPath()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "token")
+	// 名字带空格:未编码时路径断裂/语义变化
+	if _, err := c.GetApplication(context.Background(), "app dev"); err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	if gotPath != "/api/v1/applications/app%20dev" {
+		t.Fatalf("应用名应 URL 编码,实际路径: %q", gotPath)
+	}
+}
