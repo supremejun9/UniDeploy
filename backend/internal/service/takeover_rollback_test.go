@@ -29,3 +29,16 @@ func TestRollbackTaskRejectsRunningTask(t *testing.T) {
 		t.Fatalf("running 任务应拒绝整批回滚(409),实际: %v", err)
 	}
 }
+
+func TestEnvNameByIDReturnsError(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Environment{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	svc := NewTakeoverService(repository.NewEnvironmentRepository(db), nil, repository.NewTakeoverRepository(db))
+
+	name, err := svc.envNameByID(context.Background(), "00000000-0000-0000-0000-00000000e404")
+	if err == nil {
+		t.Fatalf("环境不存在时 envNameByID 应返回错误,实际返回 %q", name)
+	}
+}

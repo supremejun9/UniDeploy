@@ -414,7 +414,11 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	item.GitCommitSHA = writeResult.CommitSHA
 
 	// ArgoCD Application：创建 → 首次 Sync 验证 → 通过后按选项开启 auto-sync
-	envName := s.envNameByID(ctx, envID)
+	envName, err := s.envNameByID(ctx, envID)
+	if err != nil {
+		finish(model.TakeoverStatusFailed, err.Error())
+		return
+	}
 	argoName := ArgoCDApplicationName(item.AppName, envName)
 	_, err = s.ensureArgoApp(ctx, envID, envName, argoName, item.AppName, item.Namespace, item.Template, options.AutoSync)
 	if err != nil {
@@ -439,13 +443,13 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	finish(model.TakeoverStatusSuccess, "")
 }
 
-// envNameByID 查询环境名（ArgoCD Application 命名规则 <app>-<env>）
-func (s *TakeoverService) envNameByID(ctx context.Context, envID string) string {
+// envNameByID 解析环境名；失败如实上抛，禁止降级 "env" 生成错误 ArgoCD 应用名并落库
+func (s *TakeoverService) envNameByID(ctx context.Context, envID string) (string, error) {
 	env, err := s.envRepo.FindByID(ctx, envID)
 	if err != nil {
-		return "env"
+		return "", fmt.Errorf("解析环境名失败: %w", err)
 	}
-	return env.Name
+	return env.Name, nil
 }
 
 // ensureArgoApp 构造 Application 配置并执行创建-同步-验证流程
