@@ -385,7 +385,9 @@ type RollbackInput struct {
 
 // CancelDeployment 取消在途部署（pending_approval → rejected / approved → failed），
 // 立即释放 app+env 在途互斥，不再等 48h 审批超时扫描兜底；
-// 审批单本身不删，由既有孤儿清理兜底，取消动作经审计中间件落审计日志
+// 审批单本身不删，由既有孤儿清理兜底，取消动作经审计中间件落审计日志。
+// approved → failed 走 TransitionToFailed 落 finished_at + metrics（终态耗时统计依据），
+// 与 failApprovalExecution 同等处理；rejected 与既有审批拒绝路径一致不落 finished_at
 func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
 	record, err := s.deploys.FindByID(ctx, id)
 	if err != nil {
@@ -400,9 +402,10 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 			return nil, err
 		}
 	case model.DeploymentStatusApproved:
-		if err := s.deploys.TransitionStatus(ctx, id, []string{model.DeploymentStatusApproved}, model.DeploymentStatusFailed); err != nil {
+		if err := s.deploys.TransitionToFailed(ctx, id, []string{model.DeploymentStatusApproved}, time.Now()); err != nil {
 			return nil, err
 		}
+		s.publishTerminalEvent(id, model.DeploymentStatusFailed)
 	default:
 		return nil, errx.Conflict("仅待审批或已批准的部署可取消")
 	}

@@ -231,6 +231,19 @@ func TestCancelDeployment(t *testing.T) {
 		t.Fatalf("取消后审批单应保留,实际: %d", approvals)
 	}
 
+	// approved → failed：终态落 finished_at（耗时统计依据，与 failApprovalExecution 对齐）
+	approved := seedDeploymentFixture(t, db, model.DeploymentStatusApproved, "ut-cancel", "", model.StringList{"ut-approver"})
+	gotApproved, err := svc.CancelDeployment(ctx, approved.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatalf("已批准部署应可取消,实际: %v", err)
+	}
+	if gotApproved.Status != model.DeploymentStatusFailed {
+		t.Fatalf("取消已批准部署后应为 failed,实际: %s", gotApproved.Status)
+	}
+	if gotApproved.FinishedAt == nil {
+		t.Fatalf("取消已批准部署后应落 finished_at")
+	}
+
 	// 终态拒绝
 	done := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-cancel", "", nil)
 	if _, err := svc.CancelDeployment(ctx, done.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin}); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
