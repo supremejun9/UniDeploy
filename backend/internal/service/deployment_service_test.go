@@ -152,3 +152,54 @@ func TestExecuteApprovedRejectsTakeoverApplication(t *testing.T) {
 		t.Fatalf("拒绝后记录应收敛为 failed,实际: %s", after.Status)
 	}
 }
+
+func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
+	db := testServiceDB(t)
+	// 新记录:namespace 已落库
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-ns", "", nil)
+	if err := db.Model(record).Update("namespace", "custom-ns").Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+
+	var got string
+	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string) (any, error) {
+		got = ns
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "custom-ns" {
+		t.Fatalf("应读记录 namespace,实际: %q", got)
+	}
+
+	// 旧记录:namespace 为空,回退应用名
+	if err := db.Model(record).Update("namespace", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Preload("Application").First(record, "id = ?", record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string) (any, error) {
+		got = ns
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != record.Application.Name {
+		t.Fatalf("旧记录应回退应用名 %q,实际: %q", record.Application.Name, got)
+	}
+}
+
+func TestDeploymentNamespaceHelper(t *testing.T) {
+	app := &model.Application{Name: "order-service"}
+	if got := deploymentNamespace(&model.DeploymentRecord{Namespace: "legacy-ns"}, app); got != "legacy-ns" {
+		t.Fatalf("记录值优先,实际: %q", got)
+	}
+	if got := deploymentNamespace(&model.DeploymentRecord{}, app); got != "order-service" {
+		t.Fatalf("空记录回退应用名,实际: %q", got)
+	}
+}

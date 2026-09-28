@@ -29,7 +29,10 @@ type DeploymentRecord struct {
 	FinishedAt            *time.Time `gorm:"column:finished_at" json:"finished_at"`
 	DurationSeconds       *int       `gorm:"column:duration_seconds" json:"duration_seconds"`
 	ArgoCDApplicationName string     `gorm:"column:argocd_application_name;size:255" json:"argocd_application_name"`
-	RollbackFrom          *string    `gorm:"column:rollback_from;type:uuid" json:"rollback_from"`
+	// Namespace 部署目标命名空间（部署时落库为权威值；旧记录为空，读取时回退应用名）。
+	// 修复应用改名后运行时查询（日志/事件/终端）指向新 namespace 的失真问题
+	Namespace    string  `gorm:"column:namespace;size:255;not null;default:''" json:"namespace"`
+	RollbackFrom *string `gorm:"column:rollback_from;type:uuid" json:"rollback_from"`
 	// 审批通过后执行部署所需的原始参数
 	TargetRevision *string   `gorm:"column:target_revision;size:255" json:"target_revision"`
 	Path           *string   `gorm:"column:path;size:255" json:"path"`

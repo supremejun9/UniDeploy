@@ -31,6 +31,7 @@ function makeSuccessRecord(): DeploymentRecord {
     finished_at: '2026-09-11T00:01:00Z',
     duration_seconds: 60,
     argocd_application_name: 'order-service-dev',
+    namespace: 'order-service',
     rollback_from: null,
     created_at: '2026-09-11T00:00:00Z',
     application: { id: 'app-1', name: 'order-service' },

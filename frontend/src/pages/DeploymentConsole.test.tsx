@@ -62,6 +62,7 @@ function makeRecord(overrides: Partial<DeploymentRecord>): DeploymentRecord {
     finished_at: null,
     duration_seconds: null,
     argocd_application_name: 'app-env',
+    namespace: '',
     rollback_from: null,
     created_at: '2026-09-11T00:00:00Z',
     application: { id: 'app-1', name: 'order-service' },

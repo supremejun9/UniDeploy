@@ -255,6 +255,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			Description:           in.Description,
 			Operator:              user.Username,
 			ArgoCDApplicationName: argoName,
+			Namespace:             app.Name,
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
 		}
@@ -309,6 +310,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		Operator:              user.Username,
 		StartedAt:             &now,
 		ArgoCDApplicationName: argoName,
+		Namespace:             app.Name,
 		TargetRevision:        &targetRevision,
 		Path:                  &path,
 	}
@@ -461,6 +463,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 			Description:           fmt.Sprintf("[回滚] %s", reason),
 			Operator:              user.Username,
 			ArgoCDApplicationName: target.ArgoCDApplicationName,
+			Namespace:             deploymentNamespace(target, app),
 			RollbackFrom:          &target.ID,
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
@@ -507,6 +510,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		Operator:              user.Username,
 		StartedAt:             &now,
 		ArgoCDApplicationName: target.ArgoCDApplicationName,
+		Namespace:             deploymentNamespace(target, app),
 		RollbackFrom:          &target.ID,
 	}
 	if err := s.deploys.CreateRollbackTx(ctx, record, target.ApplicationID, target.EnvironmentID, target); err != nil {
@@ -524,7 +528,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
-		DestinationNamespace: app.Name,
+		DestinationNamespace: deploymentNamespace(record, app),
 		DestinationServer:    env.K8sClusterURL,
 		ImageTag:             target.ImageTag,
 		Replicas:             app.DefaultReplicas,
@@ -653,7 +657,7 @@ func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string,
 	return text, nil
 }
 
-// withEnvKubeconfig 加载部署记录与其环境的解密 kubeconfig，namespace 取应用名
+// withEnvKubeconfig 加载部署记录与其环境的解密 kubeconfig，namespace 读记录落库值（旧记录回退应用名）
 func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID string, fn func(kubeconfig []byte, namespace string) (any, error)) (any, error) {
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {
@@ -676,7 +680,7 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 		}
 		return nil, err
 	}
-	return fn([]byte(env.K8sKubeconfig), app.Name)
+	return fn([]byte(env.K8sKubeconfig), deploymentNamespace(record, app))
 }
 
 // patchOrEnsureApplication 回滚/审批执行的目标应用写入策略：
@@ -775,7 +779,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
-		DestinationNamespace: app.Name,
+		DestinationNamespace: deploymentNamespace(record, app),
 		DestinationServer:    env.K8sClusterURL,
 		ImageTag:             record.ImageTag,
 		Replicas:             app.DefaultReplicas,
@@ -993,4 +997,12 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 	} else {
 		logger.L.Info("部署结束", zap.String("deployment", recordID), zap.String("status", status))
 	}
+}
+
+// deploymentNamespace 部署目标 namespace：新记录读落库值，旧记录（namespace 为空）回退应用名
+func deploymentNamespace(record *model.DeploymentRecord, app *model.Application) string {
+	if record != nil && record.Namespace != "" {
+		return record.Namespace
+	}
+	return app.Name
 }
