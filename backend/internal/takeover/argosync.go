@@ -31,6 +31,10 @@ type ArgoAppConfig struct {
 	ValuesPath string
 	// AutoSync 验证通过后是否开启 automated 同步（创建时始终关闭，防止接管瞬间 patch）
 	AutoSync bool
+	// SkipFirstSync 为 true 时仅创建 Application，不触发首次 Sync 与健康验证。
+	// create_mr 模式：values 在 MR 分支、targetRevision 指向默认分支，合并前 sync 必然
+	// 读不到 values 而 Degraded；创建后待 MR 合并由人工/auto-sync 接管生效
+	SkipFirstSync bool
 }
 
 // RenderTakeoverApplication 渲染接管 Application manifest（确定性：同配置同输出）
@@ -127,6 +131,10 @@ func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg Argo
 	}
 	// 已存在：视为上次失败残留的同名残留，续管（跳过创建，继续 Sync 验证）。
 	// 名字由平台命名规则生成且登记前有平台占用校验，误撞外部应用的概率可忽略。
+	// SkipFirstSync：create_mr 模式下 values 未合并前 Sync 必 Degraded，直接返回待 MR 合并生效
+	if cfg.SkipFirstSync {
+		return &ArgoSyncResult{}, nil
+	}
 	if err := mgr.Sync(ctx, cfg.Name); err != nil {
 		return nil, fmt.Errorf("触发首次同步失败: %w", err)
 	}

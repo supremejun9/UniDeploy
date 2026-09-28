@@ -419,7 +419,7 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	// 提前落名：Ensure 失败时 Application 可能已创建并被有意保留（argosync.go），
 	// 名字落库后回滚能删除残留、重试能走续管而不是死锁在"已存在"
 	item.ArgoCDAppName = argoName
-	_, err = s.ensureArgoApp(ctx, envID, envName, argoName, item.AppName, item.Namespace, item.Template, options.AutoSync)
+	_, err = s.ensureArgoApp(ctx, envID, envName, argoName, item.AppName, item.Namespace, item.Template, options.AutoSync, options.CreateMR)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "ArgoCD 接管失败: "+err.Error())
 		return
@@ -450,8 +450,8 @@ func (s *TakeoverService) envNameByID(ctx context.Context, envID string) (string
 	return env.Name, nil
 }
 
-// ensureArgoApp 构造 Application 配置并执行创建-同步-验证流程
-func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, _, argoName, appName, namespace, templateName string, autoSync bool) (*takeover.ArgoSyncResult, error) {
+// ensureArgoApp 构造 Application 配置并执行创建-同步-验证流程（createMR 模式跳过首次 Sync）
+func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, _, argoName, appName, namespace, templateName string, autoSync, createMR bool) (*takeover.ArgoSyncResult, error) {
 	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("未配置应用模板仓: %w", err)
@@ -470,7 +470,9 @@ func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, _, argoName,
 		TemplateName:         templateName,
 		AppName:              appName,
 		ValuesPath:           fmt.Sprintf("apps/%s/values.yaml", appName),
-		AutoSync:             autoSync,
+		// MR 合并前 auto-sync 无意义，create_mr 模式强制关闭并跳过首次 Sync
+		AutoSync:      autoSync && !createMR,
+		SkipFirstSync: createMR,
 	}
 	// 首次同步超时 5 分钟、3s 轮询
 	return takeover.EnsureTakeoverApplication(ctx, mgr, cfg, 5*time.Minute, 3*time.Second)

@@ -181,6 +181,23 @@ func TestEnsureTakeoverApplicationCreatesWhenAbsent(t *testing.T) {
 	}
 }
 
+// T1 create_mr 模式：SkipFirstSync 时仅创建 Application，不触发首次 Sync（values 未合并前必 Degraded）
+func TestEnsureTakeoverApplicationSkipFirstSync(t *testing.T) {
+	mgr := &fakeArgoManager{}
+	cfg := testCfg(false)
+	cfg.SkipFirstSync = true
+	_, err := EnsureTakeoverApplication(context.Background(), mgr, cfg, time.Second, time.Millisecond)
+	if err != nil {
+		t.Fatalf("SkipFirstSync 应成功创建,实际: %v", err)
+	}
+	if len(mgr.created) != 1 {
+		t.Fatalf("应创建 Application,调用: %d", len(mgr.created))
+	}
+	if mgr.synced != 0 {
+		t.Fatalf("SkipFirstSync 不应触发 Sync(values 未合并),调用: %d", mgr.synced)
+	}
+}
+
 func TestEnsureTakeoverDegraded(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Degraded", syncStatus: "Synced"}
 	_, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true), 2*time.Second, time.Millisecond)
