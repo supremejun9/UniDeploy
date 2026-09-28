@@ -619,10 +619,10 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 		// 2. 删模板仓三件套（文件不存在时静默跳过）
 		if item.GitCommitSHA != "" {
 			if _, err := writer.DeleteAppFiles(ctx, item.AppName); err != nil {
-			item.Error = "回滚删除模板文件失败: " + err.Error()
-			_ = s.takeoverRepo.SaveItem(ctx, item)
-			rollbackFailed++
-			continue
+				item.Error = "回滚删除模板文件失败: " + err.Error()
+				_ = s.takeoverRepo.SaveItem(ctx, item)
+				rollbackFailed++
+				continue
 			}
 		}
 		if err := s.takeoverRepo.MarkRegistrationRolledBack(ctx, item.ApplicationID); err != nil {
