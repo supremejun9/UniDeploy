@@ -100,3 +100,21 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 		t.Fatalf("无占用项不应报错: %v", err)
 	}
 }
+
+func TestRollbackTaskStatus(t *testing.T) {
+	cases := []struct {
+		name           string
+		rollbackFailed int
+		want           string
+	}{
+		{"全部回滚成功", 0, model.TakeoverStatusSuccess},
+		{"部分回滚失败", 1, model.TakeoverStatusFailed},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := rollbackTaskStatus(tt.rollbackFailed); got != tt.want {
+				t.Fatalf("rollbackFailed=%d 应收敛为 %s,实际 %s", tt.rollbackFailed, tt.want, got)
+			}
+		})
+	}
+}

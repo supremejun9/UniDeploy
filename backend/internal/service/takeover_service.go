@@ -584,6 +584,10 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 	if err != nil {
 		return nil, err
 	}
+	// T6:仅已结束的任务可整批回滚,running/pending 期间回滚会与执行流互相踩踏
+	if task.Status == model.TakeoverStatusPending || task.Status == model.TakeoverStatusRunning {
+		return nil, errx.Conflict("任务尚未结束，无法整批回滚")
+	}
 	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -593,7 +597,7 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 		return nil, err
 	}
 	now := time.Now()
-	var rolledBack int
+	var rollbackFailed int
 	for i := range items {
 		item := &items[i]
 		// 仅回滚已产生实际变更的项（成功接管或成功写入）；skipped/失败未接管无需回滚
@@ -608,35 +612,41 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 			if err := takeover.RollbackTakeoverApplication(ctx, mgr, item.ArgoCDAppName); err != nil {
 				item.Error = "回滚删除 Application 失败: " + err.Error()
 				_ = s.takeoverRepo.SaveItem(ctx, item)
+				rollbackFailed++
 				continue
 			}
 		}
 		// 2. 删模板仓三件套（文件不存在时静默跳过）
 		if item.GitCommitSHA != "" {
 			if _, err := writer.DeleteAppFiles(ctx, item.AppName); err != nil {
-				item.Error = "回滚删除模板文件失败: " + err.Error()
-				_ = s.takeoverRepo.SaveItem(ctx, item)
-				continue
+			item.Error = "回滚删除模板文件失败: " + err.Error()
+			_ = s.takeoverRepo.SaveItem(ctx, item)
+			rollbackFailed++
+			continue
 			}
 		}
 		if err := s.takeoverRepo.MarkRegistrationRolledBack(ctx, item.ApplicationID); err != nil {
 			item.Error = "外部接管已撤销，但应用登记状态更新失败: " + err.Error()
 			_ = s.takeoverRepo.SaveItem(ctx, item)
+			rollbackFailed++
 			continue
 		}
 		item.Status = model.TakeoverStatusRolledBack
 		item.Error = ""
 		item.FinishedAt = &now
-		if err := s.takeoverRepo.SaveItem(ctx, item); err == nil {
-			rolledBack++
-		}
+		_ = s.takeoverRepo.SaveItem(ctx, item)
 	}
-	task.Status = model.TakeoverStatusFailed
-	if rolledBack == 0 {
-		task.Status = model.TakeoverStatusSuccess
-	}
+	task.Status = rollbackTaskStatus(rollbackFailed)
 	_ = s.takeoverRepo.SaveTask(ctx, task)
 	return task, nil
+}
+
+// rollbackTaskStatus 整批回滚的任务收敛：任一项回滚失败即 failed；全部成功（或无可回滚项）为 success
+func rollbackTaskStatus(rollbackFailed int) string {
+	if rollbackFailed > 0 {
+		return model.TakeoverStatusFailed
+	}
+	return model.TakeoverStatusSuccess
 }
 
 // rollbackTargets 回滚所需 ArgoCD 管理器与模板仓写入器
