@@ -23,6 +23,7 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/deployments":                      {"deployment.create", "deployment"},
 	"POST /api/v1/deployments/:id/sync":             {"deployment.sync", "deployment"},
 	"POST /api/v1/deployments/:id/rollback":         {"deployment.rollback", "deployment"},
+	"POST /api/v1/deployments/:id/cancel":           {"deployment.cancel", "deployment"},
 	"POST /api/v1/deployments/:id/approval/approve": {"approval.approve", "approval"},
 	"POST /api/v1/deployments/:id/approval/reject":  {"approval.reject", "approval"},
 	"POST /api/v1/environments":                     {"environment.create", "environment"},

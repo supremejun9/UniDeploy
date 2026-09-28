@@ -383,6 +383,32 @@ type RollbackInput struct {
 	Reason string
 }
 
+// CancelDeployment 取消在途部署（pending_approval → rejected / approved → failed），
+// 立即释放 app+env 在途互斥，不再等 48h 审批超时扫描兜底；
+// 审批单本身不删，由既有孤儿清理兜底，取消动作经审计中间件落审计日志
+func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
+	record, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrDeploymentNotFound) {
+			return nil, errx.NotFound("部署记录不存在")
+		}
+		return nil, err
+	}
+	switch record.Status {
+	case model.DeploymentStatusPendingApproval:
+		if err := s.deploys.TransitionStatus(ctx, id, []string{model.DeploymentStatusPendingApproval}, model.DeploymentStatusRejected); err != nil {
+			return nil, err
+		}
+	case model.DeploymentStatusApproved:
+		if err := s.deploys.TransitionStatus(ctx, id, []string{model.DeploymentStatusApproved}, model.DeploymentStatusFailed); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errx.Conflict("仅待审批或已批准的部署可取消")
+	}
+	return s.deploys.FindByID(ctx, id)
+}
+
 // RollbackDeployment 将某个历史部署回滚到其镜像版本（与部署主路径一致的「先落库、失败补偿」顺序）：
 // 1. 校验被回滚记录非在途；2. 事务内创建新 pending 回滚记录（占用在途互斥索引）
 // 并将其后成功部署标记为 rollback；3. 更新 ArgoCD Application 的 helm 参数回目标镜像版本并触发同步

@@ -203,3 +203,37 @@ func TestDeploymentNamespaceHelper(t *testing.T) {
 		t.Fatalf("空记录回退应用名,实际: %q", got)
 	}
 }
+
+// TestCancelDeployment 取消在途部署：
+// pending_approval → rejected（释放 app+env 在途互斥）；终态记录拒绝取消（409）
+func TestCancelDeployment(t *testing.T) {
+	db := testServiceDB(t)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	ctx := context.Background()
+
+	// pending_approval → rejected
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPendingApproval, "ut-cancel", "", model.StringList{"ut-approver"})
+	got, err := svc.CancelDeployment(ctx, record.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatalf("待审批部署应可取消,实际: %v", err)
+	}
+	if got.Status != model.DeploymentStatusRejected {
+		t.Fatalf("取消后应为 rejected,实际: %s", got.Status)
+	}
+
+	// 审批单本身不删（孤儿清理兜底），仅状态收敛
+	var approvals int64
+	if err := db.Model(&model.DeploymentApproval{}).Where("deployment_id = ?", record.ID).Count(&approvals).Error; err != nil {
+		t.Fatal(err)
+	}
+	if approvals != 1 {
+		t.Fatalf("取消后审批单应保留,实际: %d", approvals)
+	}
+
+	// 终态拒绝
+	done := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-cancel", "", nil)
+	if _, err := svc.CancelDeployment(ctx, done.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin}); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("终态部署应拒绝取消(409),实际: %v", err)
+	}
+}

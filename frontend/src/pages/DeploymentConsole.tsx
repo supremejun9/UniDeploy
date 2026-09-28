@@ -10,6 +10,7 @@ import {
   Descriptions,
   Divider,
   Input,
+  Popconfirm,
   Row,
   Select,
   Space,
@@ -24,7 +25,7 @@ import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
 import { listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
-import { createDeployment, getDeploymentApproval, getDeploymentStatus, syncDeployment } from '../api/deployments'
+import { cancelDeployment, createDeployment, getDeploymentApproval, getDeploymentStatus, syncDeployment } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
@@ -121,7 +122,7 @@ export default function DeploymentConsolePage() {
     })
   }
 
-  const { data: status, isFetching: statusLoading } = useQuery({
+  const { data: status, isFetching: statusLoading, refetch: refetchStatus } = useQuery({
     queryKey: ['deployment-status', deploymentId],
     queryFn: () => getDeploymentStatus(deploymentId!),
     enabled: !!deploymentId,
@@ -139,6 +140,16 @@ export default function DeploymentConsolePage() {
   const syncMutation = useMutation({
     mutationFn: syncDeployment,
     onSuccess: () => message.success('已触发 ArgoCD 同步'),
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  // 取消在途部署（pending_approval → rejected / approved → failed），立即释放应用×环境互斥
+  const cancelMutation = useMutation({
+    mutationFn: cancelDeployment,
+    onSuccess: () => {
+      message.success('部署已取消')
+      refetchStatus()
+    },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
@@ -282,6 +293,22 @@ export default function DeploymentConsolePage() {
                 >
                   触发同步
                 </Button>
+              )}
+              {(record?.status === 'pending_approval' || record?.status === 'approved') && (
+                <Popconfirm
+                  title="取消部署"
+                  description="取消后将释放该应用在此环境的在途互斥，确定取消？"
+                  okText="取消部署"
+                  okButtonProps={{ danger: true }}
+                  cancelText="返回"
+                  onConfirm={() => {
+                    if (deploymentId) cancelMutation.mutate(deploymentId)
+                  }}
+                >
+                  <Button size="small" danger loading={cancelMutation.isPending}>
+                    取消部署
+                  </Button>
+                </Popconfirm>
               )}
             </Space>
           }

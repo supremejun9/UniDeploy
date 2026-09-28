@@ -22,6 +22,7 @@ vi.mock('../api/deployments', () => ({
   getDeploymentStatus: vi.fn(),
   getDeploymentApproval: vi.fn(),
   syncDeployment: vi.fn(),
+  cancelDeployment: vi.fn(),
 }))
 
 const mockedApps = vi.mocked(listAllApplications)
