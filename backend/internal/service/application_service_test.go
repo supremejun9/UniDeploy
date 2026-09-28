@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -80,7 +82,7 @@ func TestApplicationServiceRejectsInvalidName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("合法名称创建失败: %v", err)
 	}
-	t.Cleanup(func() { _ = svc.Delete(context.Background(), app.ID) })
+	t.Cleanup(func() { _ = svc.Delete(context.Background(), app.ID, DeleteApplicationInput{}) })
 
 	// 更新为非法名称被拒绝，原名保留
 	for _, bad := range []string{"Bad_Name", "x-", "a b"} {
@@ -125,7 +127,7 @@ func TestDeleteApplicationTakeoverGuards(t *testing.T) {
 	if err := db.Model(app).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Delete(ctx, app.ID); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+	if err := svc.Delete(ctx, app.ID, DeleteApplicationInput{}); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
 		t.Fatalf("registered 接管应用应拒绝删除,实际: %v", err)
 	}
 
@@ -133,10 +135,123 @@ func TestDeleteApplicationTakeoverGuards(t *testing.T) {
 	if err := db.Model(app).Select("takeover").Updates(&model.Application{Takeover: &rolled}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Delete(ctx, app.ID); err != nil {
+	if err := svc.Delete(ctx, app.ID, DeleteApplicationInput{}); err != nil {
 		t.Fatalf("rolled_back 应用应允许删除释放应用名: %v", err)
 	}
 	if exists, _ := svc.apps.ExistsByName(ctx, "ut-tk-del", ""); exists {
 		t.Fatal("删除后应用名应已释放")
+	}
+}
+
+// seedTwoPhaseDeleteFixture 两段式删除共用夹具：应用 + 假 ArgoCD 环境 + 部署记录 + 流水线配置，
+// 返回应用 ID 与假 ArgoCD 记录到的 DELETE 路径切片
+func seedTwoPhaseDeleteFixture(t *testing.T) (string, *[]string) {
+	t.Helper()
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.ApplicationMember{}, &model.Environment{}, &model.DeploymentRecord{}, &model.Pipeline{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+
+	// 假 ArgoCD：记录 DELETE 请求
+	deleteCalls := []string{}
+	argoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleteCalls = append(deleteCalls, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(argoSrv.Close)
+
+	env := &model.Environment{Name: "ut-del-env", K8sClusterURL: "https://k8s.example.com", K8sKubeconfig: "k", ArgoCDURL: argoSrv.URL, ArgoCDToken: "t", RegistryURL: "https://reg.example.com"}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(env) })
+
+	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
+		nil, repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db),
+		repository.NewApplicationMemberRepository(db), DefaultArgoCDClientFactory)
+	svc.SetPipelines(repository.NewPipelineRepository(db))
+	ctx := context.Background()
+
+	app, err := svc.Create(ctx, CreateApplicationInput{Name: "ut-two-phase", GitRepo: "https://git.example.com/t/tp.git"}, "ut", "00000000-0000-0000-0000-00000000d021")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{}) })
+
+	rec := &model.DeploymentRecord{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "1.0", Status: model.DeploymentStatusSuccess, Operator: "ut", ArgoCDApplicationName: "ut-two-phase-ut-del-env"}
+	if err := db.Create(rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(rec) })
+
+	pipeline := &model.Pipeline{ApplicationID: app.ID, JenkinsJob: "ut-two-phase-job"}
+	if err := db.Create(pipeline).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(pipeline) })
+
+	return app.ID, &deleteCalls
+}
+
+// O5 两段式删除第一段（cleanup_argo=false）：不触 ArgoCD，应用与成员/流水线级联软删
+func TestDeleteApplicationTwoPhase(t *testing.T) {
+	appID, deleteCalls := seedTwoPhaseDeleteFixture(t)
+	db := testServiceDB(t)
+	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
+		nil, repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db),
+		repository.NewApplicationMemberRepository(db), DefaultArgoCDClientFactory)
+	svc.SetPipelines(repository.NewPipelineRepository(db))
+	ctx := context.Background()
+
+	// 在管清单
+	apps, err := svc.ManagedArgoApplications(ctx, appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].Name != "ut-two-phase-ut-del-env" || apps[0].EnvironmentName != "ut-del-env" {
+		t.Fatalf("在管清单不符: %+v", apps)
+	}
+
+	if err := svc.Delete(ctx, appID, DeleteApplicationInput{}); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+	if len(*deleteCalls) != 0 {
+		t.Fatalf("未勾选清理不应触 ArgoCD，调用: %v", *deleteCalls)
+	}
+	if exists, _ := svc.apps.ExistsByName(ctx, "ut-two-phase", ""); exists {
+		t.Fatal("应用应已软删")
+	}
+	var memberDeleted, pipelineDeleted int64
+	_ = db.Unscoped().Model(&model.ApplicationMember{}).Where("application_id = ? AND deleted_at IS NOT NULL", appID).Count(&memberDeleted)
+	_ = db.Unscoped().Model(&model.Pipeline{}).Where("application_id = ? AND deleted_at IS NOT NULL", appID).Count(&pipelineDeleted)
+	if memberDeleted == 0 {
+		t.Fatal("成员应随应用软删")
+	}
+	if pipelineDeleted == 0 {
+		t.Fatal("流水线应随应用软删")
+	}
+}
+
+// O5 两段式删除第二段（cleanup_argo=true）：逐环境删除在管 ArgoCD Application 后软删应用
+func TestDeleteApplicationCleanupArgo(t *testing.T) {
+	appID, deleteCalls := seedTwoPhaseDeleteFixture(t)
+	db := testServiceDB(t)
+	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
+		nil, repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db),
+		repository.NewApplicationMemberRepository(db), DefaultArgoCDClientFactory)
+	svc.SetPipelines(repository.NewPipelineRepository(db))
+	ctx := context.Background()
+
+	if err := svc.Delete(ctx, appID, DeleteApplicationInput{CleanupArgo: true}); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+	if len(*deleteCalls) != 1 || (*deleteCalls)[0] != "/api/v1/applications/ut-two-phase-ut-del-env" {
+		t.Fatalf("DELETE 调用不符: %v", *deleteCalls)
+	}
+	if exists, _ := svc.apps.ExistsByName(ctx, "ut-two-phase", ""); exists {
+		t.Fatal("应用应已软删")
 	}
 }

@@ -99,3 +99,8 @@ func (r *ApplicationMemberRepository) Remove(ctx context.Context, applicationID 
 		Where("application_id = ? AND user_id = ?", applicationID, userID).
 		Delete(&model.ApplicationMember{}).Error
 }
+
+// DeleteByApplication 按应用软删全部成员（应用删除级联）
+func (r *ApplicationMemberRepository) DeleteByApplication(ctx context.Context, applicationID string) error {
+	return r.db.WithContext(ctx).Delete(&model.ApplicationMember{}, "application_id = ?", applicationID).Error
+}

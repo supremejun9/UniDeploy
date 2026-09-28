@@ -51,7 +51,9 @@ type ApplicationService struct {
 	// members 应用成员归属表（R01）：应用创建者自动写入 owner；
 	// 仅用于创建时的归属初始化，归属判定统一走 ApplicationMemberService
 	members *repository.ApplicationMemberRepository
-	argo    ArgoCDClientFactory
+	// pipelines 流水线配置仓储（应用删除级联软删；未装配时跳过）
+	pipelines *repository.PipelineRepository
+	argo      ArgoCDClientFactory
 }
 
 // argo 为 nil 时（如单测场景）跳过副本数同步，仅更新数据库
@@ -347,7 +349,7 @@ func (s *ApplicationService) syncReplicasToEnvironment(ctx context.Context, appN
 	return true, nil
 }
 
-func (s *ApplicationService) Delete(ctx context.Context, id string) error {
+func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApplicationInput) error {
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNotFound) {
@@ -363,11 +365,52 @@ func (s *ApplicationService) Delete(ctx context.Context, id string) error {
 		}
 		// rolled_back：ArgoCD 与模板仓文件已清理，删除记录以释放应用名（允许重新接管）
 	}
+	// 两段式第二段：勾选清理时先删各环境在管 ArgoCD Application；
+	// 任一失败即中止，应用保持未删，用户处理后可重试
+	if in.CleanupArgo {
+		if err := s.cleanupArgoApplications(ctx, app); err != nil {
+			return err
+		}
+	}
 	if err := s.apps.Delete(ctx, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errx.NotFound("应用不存在")
 		}
 		return err
+	}
+	// 级联软删关联配置（成员/流水线），避免孤儿记录
+	_ = s.members.DeleteByApplication(ctx, id)
+	if s.pipelines != nil {
+		_ = s.pipelines.DeleteByApplication(ctx, id)
+	}
+	return nil
+}
+
+// cleanupArgoApplications 逐环境删除应用在管 ArgoCD Application（尽力逐个，任一失败即中止，
+// 应用保持未删，用户可重试）；环境已软删/缺失的环境跳过，ArgoCD 404 视为已清理
+func (s *ApplicationService) cleanupArgoApplications(ctx context.Context, app *model.Application) error {
+	rows, err := s.deploys.ListArgoNamesByApplication(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 || s.argo == nil {
+		return nil
+	}
+	envCache := map[string]*model.Environment{}
+	for _, r := range rows {
+		env, ok := envCache[r.EnvironmentID]
+		if !ok {
+			if e, err := s.envs.FindByID(ctx, r.EnvironmentID); err == nil {
+				env = e
+			}
+			envCache[r.EnvironmentID] = env
+		}
+		if env == nil {
+			continue
+		}
+		if err := s.argo(env).DeleteApplication(ctx, r.Name); err != nil && !errors.Is(err, argocd.ErrApplicationNotFound) {
+			return errx.Conflict("清理 ArgoCD Application 失败（" + r.Name + "），应用未删除，请处理后重试: " + err.Error())
+		}
 	}
 	return nil
 }
@@ -446,3 +489,42 @@ func applicationRegistryURL(appURL, credentialURL string) (string, error) {
 }
 
 func (s *ApplicationService) SetGitLabRepositories(r *repository.GitLabRepoRepository) { s.gitlabs = r }
+
+// SetPipelines 装配流水线仓储（应用删除级联软删；未装配时跳过）
+func (s *ApplicationService) SetPipelines(r *repository.PipelineRepository) { s.pipelines = r }
+
+// ManagedArgoApp 应用在管 ArgoCD Application（删除确认展示）
+type ManagedArgoApp struct {
+	Name            string `json:"name"`
+	EnvironmentID   string `json:"environment_id"`
+	EnvironmentName string `json:"environment_name"`
+}
+
+// DeleteApplicationInput 应用删除参数（两段式确认的第二段）
+type DeleteApplicationInput struct {
+	// CleanupArgo 同时删除该应用在各环境的在管 ArgoCD Application（集群工作负载保留）
+	CleanupArgo bool `json:"cleanup_argo"`
+}
+
+// ManagedArgoApplications 列出应用在管 ArgoCD Application 清单（按部署记录聚合）
+func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id string) ([]ManagedArgoApp, error) {
+	if _, err := s.apps.FindByID(ctx, id); err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
+		return nil, err
+	}
+	rows, err := s.deploys.ListArgoNamesByApplication(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ManagedArgoApp, 0, len(rows))
+	for _, r := range rows {
+		item := ManagedArgoApp{Name: r.Name, EnvironmentID: r.EnvironmentID}
+		if env, err := s.envs.FindByID(ctx, r.EnvironmentID); err == nil {
+			item.EnvironmentName = env.Name
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}

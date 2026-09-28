@@ -70,15 +70,17 @@ func (h *ApplicationHandler) requireManageable(c *gin.Context, applicationID str
 // List
 //
 //	@Summary		应用列表
-//	@Description	分页返回应用列表，支持按名称 / Git 仓库模糊搜索；非 admin 仅返回自己参与的应用
+//	@Description	分页返回应用列表，支持按名称 / Git 仓库模糊搜索与部署环境、命名空间筛选；非 admin 仅返回自己参与的应用
 //	@Tags			应用
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			q			query		string	false	"搜索关键字（名称或仓库地址）"
-//	@Param			page		query		int		false	"页码"	default(1)
-//	@Param			page_size	query		int		false	"每页数量（1-100）"	default(10)
-//	@Success		200			{object}	response.Envelope{data=repository.ApplicationListResult}	"成功"
-//	@Failure		401			{object}	response.ErrorEnvelope								"未认证"
+//	@Param			q				query		string	false	"搜索关键字（名称或仓库地址）"
+//	@Param			environment_id	query		string	false	"按部署环境 ID 筛选（部署记录或接管绑定命中）"
+//	@Param			namespace		query		string	false	"按命名空间筛选（普通应用为应用名，接管应用取绑定）"
+//	@Param			page			query		int		false	"页码"	default(1)
+//	@Param			page_size		query		int		false	"每页数量（1-100）"	default(10)
+//	@Success		200				{object}	response.Envelope{data=repository.ApplicationListResult}	"成功"
+//	@Failure		401				{object}	response.ErrorEnvelope									"未认证"
 //	@Router			/api/v1/applications [get]
 func (h *ApplicationHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
@@ -86,9 +88,11 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 	user := middleware.GetUser(c)
 	isAdmin := user.Role == model.RoleAdmin
 	filter := repository.ApplicationListFilter{
-		Query:    c.Query("q"),
-		Page:     page,
-		PageSize: pageSize,
+		Query:         c.Query("q"),
+		EnvironmentID: c.Query("environment_id"),
+		Namespace:     c.Query("namespace"),
+		Page:          page,
+		PageSize:      pageSize,
 	}
 	// 非 admin 只能看到自己参与的应用（R01 归属过滤）
 	if !isAdmin {
@@ -100,6 +104,25 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 		return
 	}
 	response.OK(c, result)
+}
+
+// ListDeploymentLocations
+//
+//	@Summary		应用部署位置筛选选项
+//	@Description	返回去重后的部署环境与命名空间选项：普通应用来自部署记录，接管应用来自登记绑定
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=repository.DeploymentLocationOptions}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope											"未认证"
+//	@Router			/api/v1/applications/deployment-locations [get]
+func (h *ApplicationHandler) ListDeploymentLocations(c *gin.Context) {
+	opts, err := h.svc.ListDeploymentLocationOptions(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, opts)
 }
 
 // Create
@@ -217,28 +240,65 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 	response.OK(c, app)
 }
 
+// DeleteApplicationRequest 应用删除请求（body 可选：兼容原单段确认，不传即仅软删平台记录）
+type DeleteApplicationRequest struct {
+	// CleanupArgo 同时删除在管 ArgoCD Application（默认 false，集群 Deployment 保留）
+	CleanupArgo bool `json:"cleanup_argo"`
+}
+
 // Delete
 //
 //	@Summary		删除应用（软删除）
-//	@Description	软删除应用，保留历史部署数据用于审计；仅 admin/ops 可操作
+//	@Description	软删除应用并级联软删成员与流水线配置，保留历史部署数据用于审计；
+//					body 可选传 cleanup_argo=true 时同时删除各环境在管 ArgoCD Application；
+//					清理失败返回 409，应用保持未删除；仅 admin/ops 可操作
 //	@Tags			应用
+//	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			id	path		string					true	"应用 ID（UUID）"
-//	@Success		200	{object}	response.Envelope	"成功"
-//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
-//	@Failure		403	{object}	response.ErrorEnvelope	"当前角色无权执行该操作"
-//	@Failure		404	{object}	response.ErrorEnvelope	"应用不存在"
+//	@Param			id		path		string						true	"应用 ID（UUID）"
+//	@Param			request	body		DeleteApplicationRequest	false	"删除参数（body 可选）"
+//	@Success		200		{object}	response.Envelope			"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope		"未认证"
+//	@Failure		403		{object}	response.ErrorEnvelope		"当前角色无权执行该操作"
+//	@Failure		404		{object}	response.ErrorEnvelope		"应用不存在"
+//	@Failure		409		{object}	response.ErrorEnvelope		"ArgoCD Application 清理失败"
 //	@Router			/api/v1/applications/{id} [delete]
 func (h *ApplicationHandler) Delete(c *gin.Context) {
 	if !h.requireVisible(c, c.Param("id")) {
 		return
 	}
-	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+	var req DeleteApplicationRequest
+	_ = c.ShouldBindJSON(&req) // body 可选：兼容原单段确认
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id"), service.DeleteApplicationInput{CleanupArgo: req.CleanupArgo}); err != nil {
 		response.Fail(c, err)
 		return
 	}
 	response.OK(c, nil)
+}
+
+// ManagedArgoApps
+//
+//	@Summary		应用在管 ArgoCD 清单
+//	@Description	按部署记录聚合应用出现过的 ArgoCD Application 与环境，供删除确认展示
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string											true	"应用 ID（UUID）"
+//	@Success		200		{object}	response.Envelope{data=[]service.ManagedArgoApp}	"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope							"未认证"
+//	@Failure		404		{object}	response.ErrorEnvelope							"应用不存在"
+//	@Router			/api/v1/applications/{id}/managed-argo-apps [get]
+func (h *ApplicationHandler) ManagedArgoApps(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	apps, err := h.svc.ManagedArgoApplications(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, apps)
 }
 
 // ListImages

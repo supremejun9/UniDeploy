@@ -187,6 +187,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	appSvc.SetPipelines(pipelineRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo)
 	permSvc := service.NewPermissionService(roleRepo, userRepo)

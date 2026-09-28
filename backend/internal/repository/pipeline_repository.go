@@ -89,6 +89,11 @@ func (r *PipelineRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Delete(&model.Pipeline{}, "id = ?", id).Error
 }
 
+// DeleteByApplication 按应用软删流水线配置（应用删除级联）
+func (r *PipelineRepository) DeleteByApplication(ctx context.Context, applicationID string) error {
+	return r.db.WithContext(ctx).Delete(&model.Pipeline{}, "application_id = ?", applicationID).Error
+}
+
 func (r *PipelineRepository) CreateRun(ctx context.Context, run *model.PipelineRun) error {
 	return r.db.WithContext(ctx).Create(run).Error
 }

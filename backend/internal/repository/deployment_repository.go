@@ -300,6 +300,22 @@ func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Conte
 	return ids, err
 }
 
+// ManagedArgoAppRow 应用在管 ArgoCD Application 聚合行（删除确认展示用）
+type ManagedArgoAppRow struct {
+	Name          string `json:"name"`
+	EnvironmentID string `json:"environment_id"`
+}
+
+// ListArgoNamesByApplication 按部署记录聚合应用出现过的 ArgoCD Application 与环境
+func (r *DeploymentRepository) ListArgoNamesByApplication(ctx context.Context, applicationID string) ([]ManagedArgoAppRow, error) {
+	var rows []ManagedArgoAppRow
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Select("DISTINCT argocd_application_name AS name, environment_id").
+		Where("application_id = ? AND argocd_application_name <> ''", applicationID).
+		Scan(&rows).Error
+	return rows, err
+}
+
 // MarkLaterSuccessAsRolledBack 将同应用同环境下、晚于指定记录创建的成功部署标记为 rollback
 // （回滚到历史版本后，其后的版本即被撤销）
 func (r *DeploymentRepository) MarkLaterSuccessAsRolledBack(ctx context.Context, applicationID string, environmentID string, after *model.DeploymentRecord) error {

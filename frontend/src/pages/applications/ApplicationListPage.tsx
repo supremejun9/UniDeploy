@@ -1,15 +1,32 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Button, Card, Input, Popconfirm, Space, Table, Tag, Tooltip, message } from 'antd'
+import {
+  Button,
+  Card,
+  Checkbox,
+  Input,
+  Modal,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Tooltip,
+  message,
+} from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { deleteApplication, listApplications } from '../../api/applications'
+import {
+  deleteApplication,
+  listApplications,
+  listDeploymentLocationOptions,
+  listManagedArgoApps,
+} from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
-import type { Application } from '../../types/application'
+import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
 
 export default function ApplicationListPage() {
@@ -18,26 +35,83 @@ export default function ApplicationListPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
 
-  const [params, setParams] = useState({ q: '', page: 1, page_size: 10 })
+  const [params, setParams] = useState<{
+    q: string
+    environment_id?: string
+    namespace?: string
+    page: number
+    page_size: number
+  }>({ q: '', page: 1, page_size: 10 })
   const [searchText, setSearchText] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
+  // 两段式删除确认：Modal 打开时拉取在管 ArgoCD 清单，勾选清理后才删 ArgoCD 侧应用
+  const [deleting, setDeleting] = useState<Application | null>(null)
+  const [cleanupArgo, setCleanupArgo] = useState(false)
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['applications', params],
     queryFn: () => listApplications(params),
     placeholderData: keepPreviousData,
   })
+  // 部署位置选项：同一应用可部署在多个环境/命名空间，选项按位置维度去重
+  const { data: locationOptions } = useQuery({
+    queryKey: ['application-deployment-locations'],
+    queryFn: listDeploymentLocationOptions,
+    staleTime: 60_000,
+  })
+
+  const { data: managedApps, isFetching: managedLoading } = useQuery({
+    queryKey: ['managed-argo-apps', deleting?.id],
+    queryFn: () => listManagedArgoApps(deleting!.id),
+    enabled: !!deleting,
+  })
 
   const deleteMutation = useMutation({
-    mutationFn: deleteApplication,
+    mutationFn: ({ id, cleanupArgo: cleanup }: { id: string; cleanupArgo: boolean }) =>
+      deleteApplication(id, cleanup),
     onSuccess: async () => {
       message.success('应用已删除')
+      setDeleting(null)
       await queryClient.invalidateQueries({ queryKey: ['applications'] })
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
+  // 位置列通用渲染：多部署位置逐个 Tag 展示；未部署过显示灰色占位
+  const renderLocations = (
+    record: Application,
+    pick: (l: DeploymentLocation) => string,
+    tagColor: string,
+  ) => {
+    const locs = record.deployment_locations ?? []
+    if (locs.length === 0) return <span style={{ color: '#bfbfbf' }}>未部署</span>
+    const values = [...new Set(locs.map(pick).filter(Boolean))]
+    return (
+      <Space size={4} wrap>
+        {values.map((v) => (
+          <Tag key={v} color={tagColor} style={{ marginInlineEnd: 0 }}>
+            {v}
+          </Tag>
+        ))}
+      </Space>
+    )
+  }
+
   const columns: ColumnsType<Application> = [
+    {
+      title: '部署环境',
+      dataIndex: 'deployment_locations',
+      width: 130,
+      responsive: ['md'],
+      render: (_, record) => renderLocations(record, (l) => l.environment_name, 'geekblue'),
+    },
+    {
+      title: '名称空间',
+      dataIndex: 'deployment_locations',
+      width: 130,
+      responsive: ['md'],
+      render: (_, record) => renderLocations(record, (l) => l.namespace, 'purple'),
+    },
     {
       title: '应用名称',
       dataIndex: 'name',
@@ -108,17 +182,17 @@ export default function ApplicationListPage() {
                     详情
                   </Button>
                 </Link>
-                <Popconfirm
-                  title="确认删除该应用？"
-                  description="软删除，历史部署数据将保留用于审计"
-                  okText="删除"
-                  okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
-                  onConfirm={() => deleteMutation.mutate(record.id)}
+                <Button
+                  danger
+                  size="small"
+                  icon={<DeleteOutlined />}
+                  onClick={() => {
+                    setCleanupArgo(false)
+                    setDeleting(record)
+                  }}
                 >
-                  <Button danger size="small" icon={<DeleteOutlined />}>
-                    删除
-                  </Button>
-                </Popconfirm>
+                  删除
+                </Button>
               </Space>
             ),
           } as ColumnsType<Application>[number],
@@ -140,14 +214,38 @@ export default function ApplicationListPage() {
       <Card
         title="应用管理"
         extra={
-          <Space>
+          <Space wrap>
             <Input.Search
               placeholder="搜索应用名称 / 仓库"
               allowClear
-              style={{ width: 240 }}
+              style={{ width: 220 }}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               onSearch={(q) => setParams((p) => ({ ...p, q, page: 1 }))}
+            />
+            <Select
+              aria-label="按部署环境筛选"
+              placeholder="全部部署环境"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              style={{ width: 170 }}
+              value={params.environment_id || undefined}
+              onChange={(v) => setParams((p) => ({ ...p, environment_id: v, page: 1 }))}
+              options={(locationOptions?.environments ?? []).map((e) => ({
+                label: e.name,
+                value: e.id,
+              }))}
+            />
+            <Select
+              aria-label="按名称空间筛选"
+              placeholder="全部名称空间"
+              allowClear
+              showSearch
+              style={{ width: 170 }}
+              value={params.namespace || undefined}
+              onChange={(v) => setParams((p) => ({ ...p, namespace: v, page: 1 }))}
+              options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
             />
             <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
@@ -162,7 +260,7 @@ export default function ApplicationListPage() {
           dataSource={data?.items ?? []}
           loading={isFetching}
           pagination={pagination}
-          scroll={{ x: 900 }}
+          scroll={{ x: 1180 }}
         />
       </Card>
       <CreateApplicationModal
@@ -173,6 +271,41 @@ export default function ApplicationListPage() {
           await queryClient.invalidateQueries({ queryKey: ['applications'] })
         }}
       />
+      <Modal
+        title={`删除应用「${deleting?.name ?? ''}」`}
+        open={!!deleting}
+        onCancel={() => setDeleting(null)}
+        okText="删除"
+        okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
+        onOk={() => {
+          if (!deleting) return
+          deleteMutation.mutate({ id: deleting.id, cleanupArgo })
+        }}
+      >
+        <p>软删除后历史部署数据将保留用于审计。</p>
+        {(managedApps?.length ?? 0) > 0 && (
+          <>
+            <Table
+              rowKey={(r) => `${r.name}-${r.environment_id}`}
+              size="small"
+              loading={managedLoading}
+              pagination={false}
+              dataSource={managedApps}
+              columns={[
+                { title: 'ArgoCD Application', dataIndex: 'name' },
+                { title: '部署环境', dataIndex: 'environment_name', width: 160 },
+              ]}
+            />
+            <Checkbox
+              checked={cleanupArgo}
+              onChange={(e) => setCleanupArgo(e.target.checked)}
+              style={{ marginTop: 12 }}
+            >
+              同时移除这些 ArgoCD Application（集群 Deployment 保留）
+            </Checkbox>
+          </>
+        )}
+      </Modal>
     </div>
   )
 }
