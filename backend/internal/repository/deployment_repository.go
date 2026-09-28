@@ -280,6 +280,15 @@ func (r *DeploymentRepository) UpdateStartedAt(ctx context.Context, id string, s
 		}).Error
 }
 
+// CountActiveByEnvironment 统计环境内在途部署数（环境删除前置校验）
+func (r *DeploymentRepository) CountActiveByEnvironment(ctx context.Context, environmentID string) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("environment_id = ? AND status IN ?", environmentID, ActiveDeploymentStatuses()).
+		Count(&n).Error
+	return n, err
+}
+
 // FindEnvironmentIDsByApplication 返回该应用部署过（含历史）的去重环境 ID，按首次部署时间排序
 func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Context, applicationID string) ([]string, error) {
 	var ids []string

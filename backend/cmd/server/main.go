@@ -110,7 +110,7 @@ func main() {
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	envSvc := service.NewEnvironmentService(envRepo)
+	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo)
 	permSvc := service.NewPermissionService(roleRepo, userRepo)
 	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)

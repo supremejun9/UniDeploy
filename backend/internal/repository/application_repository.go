@@ -281,6 +281,15 @@ func dedupeNew(ids []string, seen map[string]struct{}) []string {
 	return out
 }
 
+// FindRegisteredTakeoverByEnvironment 列出接管绑定落在该环境的未软删应用（环境删除前置校验）
+func (r *ApplicationRepository) FindRegisteredTakeoverByEnvironment(ctx context.Context, environmentID string) ([]model.Application, error) {
+	var apps []model.Application
+	err := r.db.WithContext(ctx).
+		Where("takeover IS NOT NULL AND takeover->>'status' = 'registered' AND takeover->>'environment_id' = ?", environmentID).
+		Find(&apps).Error
+	return apps, err
+}
+
 func (r *ApplicationRepository) FindByID(ctx context.Context, id string) (*model.Application, error) {
 	var app model.Application
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&app).Error; err != nil {
