@@ -104,18 +104,30 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 	out := make([]PodSummary, 0, 8)
 	for i := range envs {
 		env := &envs[i]
-		// 环境交付单元过滤：多环境可共享同一集群与命名空间，按「应用-环境」的
-		// 工作负载标签（app=<ArgoCD 应用名>-demo，与部署 chart 约定一致）圈定各自
-		// 的 Pod，避免同一 Pod 被多个环境重复上报、环境间互相串显；
-		// 标签无命中时回退到未过滤列表，兼容非本平台 chart 约定的应用
-		selector := "app=" + ArgoCDApplicationName(app.Name, env.Name) + "-demo"
-		pods, err := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), app.Name, selector)
+		// 环境交付单元过滤：多环境可共享同一集群，按「应用-环境」的工作负载标签
+		// （app=<ArgoCD 应用名>-demo，与部署 chart 约定一致）圈定各自的 Pod，避免同一
+		// Pod 被多个环境重复上报、环境间互相串显；
+		// 标签无命中时回退到未过滤列表，兼容非本平台 chart 约定的应用；
+		// 接管应用改读绑定信息：ArgoCD 名与 namespace 以 takeover binding 为准
+		binding := takeoverBindingForEnv(app, env)
+		argocdName := ArgoCDApplicationName(app.Name, env.Name)
+		namespace := app.Name
+		if binding != nil {
+			if binding.ArgoCDApplication != "" {
+				argocdName = binding.ArgoCDApplication
+			}
+			if binding.Namespace != "" {
+				namespace = binding.Namespace
+			}
+		}
+		selector := "app=" + argocdName + "-demo"
+		pods, err := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace, selector)
 		if err != nil {
 			// 单个集群不可达不阻断整体，前端可见对应环境无数据
 			continue
 		}
 		if len(pods) == 0 {
-			if all, listErr := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), app.Name); listErr == nil {
+			if all, listErr := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace); listErr == nil {
 				pods = all
 			}
 		}
@@ -158,7 +170,8 @@ func (s *PodService) GetPodLog(ctx context.Context, namespace string, pod string
 	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds)
 }
 
-// AppPodLog 应用维度读取 Pod 日志：校验应用存在且 namespace 与应用一致（应用即 namespace），
+// AppPodLog 应用维度读取 Pod 日志：校验应用存在且 namespace 与应用部署位置一致
+// （普通应用为应用名，接管应用为绑定 namespace），
 // 供 developer 等无 pods:logs 权限的用户查看自己应用的 Pod 日志
 func (s *PodService) AppPodLog(ctx context.Context, appID string, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
@@ -190,8 +203,17 @@ func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, na
 	}, nil
 }
 
-// appScopedEnv 校验「应用即 namespace」的归属关系并解析环境：
-// namespace 必须与应用名一致，防止借应用入口越权访问其他命名空间
+// takeoverBindingForEnv 返回应用落在该环境的 registered 接管绑定（未接管/绑定不在该环境返回 nil）
+func takeoverBindingForEnv(app *model.Application, env *model.Environment) *model.TakeoverBinding {
+	if app == nil || app.Takeover == nil || app.Takeover.Status != "registered" || env == nil || app.Takeover.EnvironmentID != env.ID {
+		return nil
+	}
+	return app.Takeover
+}
+
+// appScopedEnv 校验 Pod 的 namespace 归属并解析环境：
+// 普通应用 namespace 必须等于应用名；接管应用必须等于绑定 namespace，
+// 防止借应用入口越权访问其他命名空间
 func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace string, environment string) (*model.Environment, error) {
 	app, err := s.apps.FindByID(ctx, appID)
 	if err != nil {
@@ -200,10 +222,18 @@ func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace s
 		}
 		return nil, err
 	}
-	if app.Name != namespace {
-		return nil, errx.Forbidden("Pod 不属于该应用（namespace 与应用名不一致）")
+	env, err := s.resolveEnv(ctx, environment)
+	if err != nil {
+		return nil, err
 	}
-	return s.resolveEnv(ctx, environment)
+	want := app.Name
+	if binding := takeoverBindingForEnv(app, env); binding != nil && binding.Namespace != "" {
+		want = binding.Namespace
+	}
+	if namespace != want {
+		return nil, errx.Forbidden("Pod 不属于该应用（namespace 与应用部署位置不一致）")
+	}
+	return env, nil
 }
 
 // AppPodEnvName 校验应用与 namespace 归属并返回环境名与生产标记
@@ -253,7 +283,8 @@ func (s *PodService) ResolveExecTarget(ctx context.Context, namespace string, po
 	return s.execTarget(env, namespace, pod, container)
 }
 
-// ResolveAppExecTarget 应用维度解析 exec 目标：namespace 必须与应用名一致
+// ResolveAppExecTarget 应用维度解析 exec 目标：namespace 须与应用部署位置一致
+// （普通应用为应用名，接管应用为绑定 namespace）
 func (s *PodService) ResolveAppExecTarget(ctx context.Context, appID string, namespace string, pod string, container string, environment string) (*ExecTarget, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
 	if err != nil {
