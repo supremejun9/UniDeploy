@@ -2,7 +2,6 @@ package takeover
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -30,9 +29,6 @@ func (f *fakeArgoManager) Has(ctx context.Context, name string) (bool, error) {
 }
 
 func (f *fakeArgoManager) Create(ctx context.Context, manifest map[string]any) error {
-	if f.exists {
-		return ErrArgoAppExists
-	}
 	f.created = append(f.created, manifest)
 	return nil
 }
@@ -159,14 +155,29 @@ func TestEnsureTakeoverAutoSyncOff(t *testing.T) {
 	}
 }
 
-func TestEnsureTakeoverAlreadyExists(t *testing.T) {
-	mgr := &fakeArgoManager{exists: true}
+// T2 幂等续管：同名残留 Application（上次接管失败遗留）应跳过创建、继续 Sync 验证
+func TestEnsureTakeoverApplicationResumesExisting(t *testing.T) {
+	mgr := &fakeArgoManager{exists: true, health: "Healthy", syncStatus: "Synced"}
 	_, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false), time.Second, time.Millisecond)
-	if !errors.Is(err, ErrArgoAppExists) {
-		t.Fatalf("Application 已存在应报 ErrArgoAppExists: %v", err)
+	if err != nil {
+		t.Fatalf("同名残留 Application 应续管而非报错,实际: %v", err)
 	}
 	if len(mgr.created) != 0 {
-		t.Fatalf("冲突时不应创建")
+		t.Fatalf("续管不应重复创建,调用: %d", len(mgr.created))
+	}
+	if mgr.synced != 1 {
+		t.Fatalf("续管应继续 Sync 验证,调用: %d", mgr.synced)
+	}
+}
+
+func TestEnsureTakeoverApplicationCreatesWhenAbsent(t *testing.T) {
+	mgr := &fakeArgoManager{health: "Healthy", syncStatus: "Synced"}
+	_, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false), time.Second, time.Millisecond)
+	if err != nil {
+		t.Fatalf("不存在时应创建,实际: %v", err)
+	}
+	if len(mgr.created) != 1 || mgr.synced != 1 {
+		t.Fatalf("应 Create+Sync 各一次,created=%d synced=%d", len(mgr.created), mgr.synced)
 	}
 }
 

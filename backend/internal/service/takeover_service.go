@@ -123,11 +123,7 @@ func (a argoAppManager) Has(ctx context.Context, name string) (bool, error) {
 }
 
 func (a argoAppManager) Create(ctx context.Context, manifest map[string]any) error {
-	err := a.client.PostApplication(ctx, manifest)
-	if errors.Is(err, argocd.ErrApplicationExists) {
-		return fmt.Errorf("%w: %s", takeover.ErrArgoAppExists, manifest["name"])
-	}
-	return err
+	return a.client.PostApplication(ctx, manifest)
 }
 
 func (a argoAppManager) Sync(ctx context.Context, name string) error {
@@ -420,12 +416,15 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		return
 	}
 	argoName := ArgoCDApplicationName(item.AppName, envName)
+	// 提前落名：Ensure 失败时 Application 可能已创建并被有意保留（argosync.go），
+	// 名字落库后回滚能删除残留、重试能走续管而不是死锁在"已存在"
+	item.ArgoCDAppName = argoName
 	_, err = s.ensureArgoApp(ctx, envID, envName, argoName, item.AppName, item.Namespace, item.Template, options.AutoSync)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "ArgoCD 接管失败: "+err.Error())
 		return
 	}
-	item.ArgoCDAppName = argoName
+	item.Status = model.TakeoverStatusSuccess
 	// Persist the external success before registration so a registration failure can
 	// be retried independently without creating/syncing the ArgoCD app again.
 	item.Status = model.TakeoverStatusSuccess

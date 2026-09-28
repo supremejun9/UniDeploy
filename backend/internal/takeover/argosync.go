@@ -2,13 +2,9 @@ package takeover
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 )
-
-// ErrArgoAppExists ArgoCD Application 已存在（接管冲突，不覆盖）
-var ErrArgoAppExists = errors.New("ArgoCD Application 已存在")
 
 // 接管 Application 的平台标签
 const (
@@ -90,7 +86,7 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) map[string]any {
 type ArgoAppManager interface {
 	// Has Application 是否存在
 	Has(ctx context.Context, name string) (bool, error)
-	// Create 创建 Application（已存在报 ErrArgoAppExists）
+	// Create 创建 Application（并发竞态下已存在时由底层报冲突，Ensure 侧按续管处理）
 	Create(ctx context.Context, manifest map[string]any) error
 	// Sync 触发一次手动同步
 	Sync(ctx context.Context, name string) error
@@ -111,8 +107,8 @@ type ArgoSyncResult struct {
 	Sync   string
 }
 
-// EnsureTakeoverApplication 创建 Application → 首次 Sync → 验证通过后开启 auto-sync。
-// 失败（Degraded/超时/冲突）时保留 Application 供人工排查。
+// EnsureTakeoverApplication 幂等确保 Application 存在 → 首次 Sync → 验证通过后开启 auto-sync。
+// 已存在的同名 Application 视为上次失败残留，跳过创建直接续管；失败（Degraded/超时）时保留 Application 供人工排查。
 func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg ArgoAppConfig, timeout, pollInterval time.Duration) (*ArgoSyncResult, error) {
 	if cfg.Name == "" || cfg.RepoURL == "" || cfg.TemplateName == "" {
 		return nil, fmt.Errorf("Application 配置不完整")
@@ -121,15 +117,16 @@ func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg Argo
 	if err != nil {
 		return nil, fmt.Errorf("查询 Application 失败: %w", err)
 	}
-	if exists {
-		return nil, fmt.Errorf("%w: %s", ErrArgoAppExists, cfg.Name)
+	if !exists {
+		// 创建态强制关闭 auto-sync（无论选项如何），防止接管瞬间 patch 现有工作负载
+		createCfg := cfg
+		createCfg.AutoSync = false
+		if err := mgr.Create(ctx, RenderTakeoverApplication(createCfg)); err != nil {
+			return nil, fmt.Errorf("创建 Application 失败: %w", err)
+		}
 	}
-	// 创建态强制关闭 auto-sync（无论选项如何），防止接管瞬间 patch 现有工作负载
-	createCfg := cfg
-	createCfg.AutoSync = false
-	if err := mgr.Create(ctx, RenderTakeoverApplication(createCfg)); err != nil {
-		return nil, fmt.Errorf("创建 Application 失败: %w", err)
-	}
+	// 已存在：视为上次失败残留的同名残留，续管（跳过创建，继续 Sync 验证）。
+	// 名字由平台命名规则生成且登记前有平台占用校验，误撞外部应用的概率可忽略。
 	if err := mgr.Sync(ctx, cfg.Name); err != nil {
 		return nil, fmt.Errorf("触发首次同步失败: %w", err)
 	}
