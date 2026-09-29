@@ -8,7 +8,6 @@ import {
   DashboardOutlined,
   DeploymentUnitOutlined,
   HistoryOutlined,
-  ImportOutlined,
   KeyOutlined,
   LogoutOutlined,
   RocketOutlined,
@@ -50,13 +49,6 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
     { key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' },
     { key: '/deployments/history', icon: <HistoryOutlined />, label: '部署历史' },
   ]
-  if (can(ctx, PERM.DeploymentsCreate)) {
-    items.push({
-      key: '/takeover',
-      icon: <ImportOutlined />,
-      label: '接管存量应用',
-    })
-  }
   if (can(ctx, PERM.ApprovalsView)) {
     items.push({
       key: '/deployments/pending-approvals',
@@ -66,7 +58,7 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
   }
   items.push({ key: '/pipelines', icon: <CodeOutlined />, label: '构建记录' })
   items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
-  if (can(ctx, PERM.EnvironmentsManage)) {
+  if (can(ctx, PERM.EnvironmentsView)) {
     items.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })
   }
   // 系统设置聚合入口：所有设置分区收敛到 /settings 单页（按权限显隐分区）
@@ -88,12 +80,12 @@ export default function MainLayout() {
   const logout = useAuthStore((s) => s.logout)
   const { token: themeToken } = theme.useToken()
 
-  // 接管子页面（preview/tasks）保持父菜单高亮
+  // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
   const selectedKey =
     location.pathname === '/'
       ? '/dashboard'
       : location.pathname.startsWith('/takeover')
-        ? '/takeover'
+        ? '/settings'
         : location.pathname
   const menuCtx: MenuContext = { user, permissions }
   const menuItems = buildMenuItems(menuCtx)

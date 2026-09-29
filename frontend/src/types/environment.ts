@@ -23,6 +23,13 @@ export interface Environment {
   last_connection_at: string | null
   created_at: string
   updated_at: string
+  // 环境关联统计（List 接口装配，可选）
+  counts?: {
+    applications: number
+    deployments: number
+    active_deployments: number
+    registered_takeovers: number
+  }
 }
 
 export interface CreateEnvironmentPayload {

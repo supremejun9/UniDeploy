@@ -67,3 +67,72 @@ func TestDeleteEnvironmentGuards(t *testing.T) {
 		t.Fatalf("存在接管绑定应拒绝删除(409),实际: %v", err)
 	}
 }
+
+func TestListEnvironmentCounts(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Environment{}, &model.Application{}, &model.DeploymentRecord{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	svc := NewEnvironmentService(repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), repository.NewApplicationRepository(db))
+	ctx := context.Background()
+
+	env := &model.Environment{Name: time.Now().Format("150405") + "-ut-counts-env", K8sClusterURL: "https://k8s.example.com", K8sKubeconfig: "k", ArgoCDURL: "https://argo.example.com", ArgoCDToken: "t", RegistryURL: "https://reg.example.com"}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(env) })
+
+	app1 := &model.Application{Name: "ut-counts-app1-" + env.ID[:8], GitRepo: "https://git.example.com/t/c1.git"}
+	app2 := &model.Application{Name: "ut-counts-app2-" + env.ID[:8], GitRepo: "https://git.example.com/t/c2.git"}
+	for _, app := range []*model.Application{app1, app2} {
+		if err := db.Create(app).Error; err != nil {
+			t.Fatal(err)
+		}
+		a := app
+		t.Cleanup(func() { _ = db.Unscoped().Delete(a) })
+	}
+	// 3 条部署记录：2 条 success + 1 条在途（pending_approval），覆盖 app1/app2 两个应用
+	records := []*model.DeploymentRecord{
+		{ApplicationID: app1.ID, EnvironmentID: env.ID, ImageTag: "1.0", Status: model.DeploymentStatusSuccess, Operator: "ut"},
+		{ApplicationID: app1.ID, EnvironmentID: env.ID, ImageTag: "1.1", Status: model.DeploymentStatusPendingApproval, Operator: "ut"},
+		{ApplicationID: app2.ID, EnvironmentID: env.ID, ImageTag: "2.0", Status: model.DeploymentStatusSuccess, Operator: "ut"},
+	}
+	for _, rec := range records {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+		r := rec
+		t.Cleanup(func() { _ = db.Unscoped().Delete(r) })
+	}
+	binding := model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "ns", ArgoCDApplication: "ut-counts-app2-zh"}
+	if err := db.Model(app2).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	envs, err := svc.List(ctx, repository.EnvironmentListFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *model.EnvironmentCounts
+	for i := range envs {
+		if envs[i].ID == env.ID {
+			got = envs[i].Counts
+		}
+	}
+	if got == nil {
+		t.Fatal("List 未装配 counts")
+	}
+	if got.Applications != 2 {
+		t.Errorf("applications = %d, 期望 2", got.Applications)
+	}
+	if got.Deployments != 3 {
+		t.Errorf("deployments = %d, 期望 3", got.Deployments)
+	}
+	if got.ActiveDeployments != 1 {
+		t.Errorf("active_deployments = %d, 期望 1", got.ActiveDeployments)
+	}
+	if got.RegisteredTakeovers != 1 {
+		t.Errorf("registered_takeovers = %d, 期望 1", got.RegisteredTakeovers)
+	}
+}

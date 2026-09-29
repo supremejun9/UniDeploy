@@ -11,7 +11,6 @@ import ApplicationListPage from '../pages/applications/ApplicationListPage'
 import ApplicationDetailPage from '../pages/applications/ApplicationDetail'
 import DeploymentConsolePage from '../pages/DeploymentConsole'
 import DeploymentHistoryPage from '../pages/DeploymentHistory'
-import TakeoverPage from '../pages/takeover/TakeoverPage'
 import TakeoverPreviewPage from '../pages/takeover/TakeoverPreviewPage'
 import TakeoverTaskPage from '../pages/takeover/TakeoverTaskPage'
 import PendingApprovalsPage from '../pages/PendingApprovals'
@@ -37,14 +36,6 @@ export const router = createBrowserRouter([
           { path: 'deployments', element: <DeploymentConsolePage /> },
           { path: 'deployments/history', element: <DeploymentHistoryPage /> },
           {
-            path: 'takeover',
-            element: <PermRoute perm={PERM.DeploymentsCreate} />,
-            children: [
-              { index: true, element: <TakeoverPage /> },
-              { path: 'preview', element: <TakeoverPreviewPage /> },
-            ],
-          },
-          {
             path: 'takeover/tasks/:id',
             element: <PermRoute perm={PERM.DeploymentsView} />,
             children: [{ index: true, element: <TakeoverTaskPage /> }],
@@ -58,13 +49,28 @@ export const router = createBrowserRouter([
           { path: 'artifacts', element: <ArtifactsPage /> },
           {
             path: 'environments',
-            element: <PermRoute perm={PERM.EnvironmentsManage} />,
+            element: <PermRoute perm={PERM.EnvironmentsView} />,
             children: [{ index: true, element: <EnvironmentsPage /> }],
           },
           {
             path: 'settings',
-            element: <PermRoute perm={PERM.SettingsManage} />,
+            // 聚合页任一分区可见即可进入：设置管理、用户管理、接管存量（deployments:create）
+            element: (
+              <PermRoute
+                perms={[PERM.SettingsManage, PERM.UsersManage, PERM.DeploymentsCreate]}
+              />
+            ),
             children: [{ index: true, element: <SettingsPage /> }],
+          },
+          // 旧接管独立入口保留重定向：书签/旧链接收敛到系统设置分区；
+          // preview 等子页面仍走独立路由（由设置分区内的工作台跳转进入）
+          {
+            path: 'takeover',
+            element: <PermRoute perm={PERM.DeploymentsCreate} />,
+            children: [
+              { index: true, element: <Navigate to="/settings?tab=takeover" replace /> },
+              { path: 'preview', element: <TakeoverPreviewPage /> },
+            ],
           },
           // 旧设置子路径保留重定向：书签/分享链接统一收敛到聚合页对应分区
           {

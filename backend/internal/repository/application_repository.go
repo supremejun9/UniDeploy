@@ -303,6 +303,30 @@ func (r *ApplicationRepository) FindRegisteredTakeoverByEnvironment(ctx context.
 	return apps, err
 }
 
+// CountRegisteredTakeoverByEnvironmentIDs 批量统计环境上 registered 接管绑定数
+// （环境列表装配 counts 用，按 binding 的 environment_id 分组聚合）
+func (r *ApplicationRepository) CountRegisteredTakeoverByEnvironmentIDs(ctx context.Context, environmentIDs []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(environmentIDs))
+	if len(environmentIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		EnvironmentID string
+		N             int64
+	}
+	if err := r.db.WithContext(ctx).Model(&model.Application{}).
+		Select("takeover->>'environment_id' AS environment_id, COUNT(*) AS n").
+		Where("takeover->>'status' = 'registered' AND takeover->>'environment_id' IN ?", environmentIDs).
+		Group("takeover->>'environment_id'").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.EnvironmentID] = row.N
+	}
+	return out, nil
+}
+
 func (r *ApplicationRepository) FindByID(ctx context.Context, id string) (*model.Application, error) {
 	var app model.Application
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&app).Error; err != nil {

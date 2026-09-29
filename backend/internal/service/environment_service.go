@@ -141,8 +141,38 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	return env, nil
 }
 
+// List 环境列表：查询后批量装配关联统计（仅 service 层 List；probe/dashboard 走
+// repository 层不受影响）。counts 为可选增量字段，装配失败不影响列表返回语义时仍上抛
 func (s *EnvironmentService) List(ctx context.Context, filter repository.EnvironmentListFilter) ([]model.Environment, error) {
-	return s.envs.List(ctx, filter)
+	envs, err := s.envs.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	if len(envs) == 0 {
+		return envs, nil
+	}
+	ids := make([]string, 0, len(envs))
+	for _, env := range envs {
+		ids = append(ids, env.ID)
+	}
+	deployStats, err := s.deploys.CountStatsByEnvironmentIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	takeoverCounts, err := s.apps.CountRegisteredTakeoverByEnvironmentIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range envs {
+		st := deployStats[envs[i].ID]
+		envs[i].Counts = &model.EnvironmentCounts{
+			Applications:        st.Applications,
+			Deployments:         st.Total,
+			ActiveDeployments:   st.Active,
+			RegisteredTakeovers: takeoverCounts[envs[i].ID],
+		}
+	}
+	return envs, nil
 }
 
 func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnvironmentInput) (*model.Environment, error) {

@@ -305,6 +305,37 @@ func (r *DeploymentRepository) CountActiveByEnvironment(ctx context.Context, env
 	return n, err
 }
 
+// EnvironmentDeployStats 环境维度部署统计聚合行
+type EnvironmentDeployStats struct {
+	EnvironmentID string
+	Total         int64
+	Applications  int64
+	Active        int64
+}
+
+// CountStatsByEnvironmentIDs 批量统计环境部署数据（环境列表装配 counts 用）：
+// 总部署数、部署过去重应用数、在途部署数，单条 GROUP BY 聚合一次取回
+func (r *DeploymentRepository) CountStatsByEnvironmentIDs(ctx context.Context, ids []string) (map[string]EnvironmentDeployStats, error) {
+	out := make(map[string]EnvironmentDeployStats, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []EnvironmentDeployStats
+	if err := r.db.WithContext(ctx).
+		Table("deployment_records").
+		Select("environment_id, COUNT(*) AS total, COUNT(DISTINCT application_id) AS applications, "+
+			"COUNT(*) FILTER (WHERE status IN ?) AS active", ActiveDeploymentStatuses()).
+		Where("environment_id IN ?", ids).
+		Group("environment_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.EnvironmentID] = row
+	}
+	return out, nil
+}
+
 // FindEnvironmentIDsByApplication 返回该应用部署过（含历史）的去重环境 ID，按首次部署时间排序
 func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Context, applicationID string) ([]string, error) {
 	var ids []string

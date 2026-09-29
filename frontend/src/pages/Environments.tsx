@@ -36,6 +36,9 @@ import {
   updateEnvironment,
 } from '../api/environments'
 import { extractErrorMessage } from '../api/client'
+import { PERM, hasPerm } from '../auth/permissions'
+import { useAuthStore } from '../stores/authStore'
+import DisabledWithReason from '../components/DisabledWithReason'
 import type {
   ApprovalStepConfig,
   ConnectionTestResult,
@@ -44,13 +47,25 @@ import type {
 
 type ConnState = { status: 'ok' | 'failed'; result: ConnectionTestResult }
 
+/** 删除确认描述：counts 显示有关联时前置提示关联明细，与后端删除 409 文案呼应 */
+function deleteDescription(env: Environment): string {
+  const c = env.counts
+  if (c && (c.applications > 0 || c.deployments > 0 || c.registered_takeovers > 0)) {
+    return `该环境存在 ${c.applications} 个应用 / ${c.deployments} 条部署 / ${c.registered_takeovers} 个接管绑定,删除后需先处理关联`
+  }
+  return '软删除，历史部署记录将保留'
+}
+
 export default function EnvironmentsPage() {
   const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
+  const storedPermissions = useAuthStore((s) => s.permissions)
   const [activeFilter, setActiveFilter] = useState<boolean | undefined>(undefined)
   const [createOpen, setCreateOpen] = useState(false)
   const [editingEnv, setEditingEnv] = useState<Environment | null>(null)
   const [connStates, setConnStates] = useState<Record<string, ConnState>>({})
   const [testingId, setTestingId] = useState<string | null>(null)
+  const canManage = hasPerm(user, storedPermissions, PERM.EnvironmentsManage)
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['environments', activeFilter],
@@ -136,6 +151,21 @@ export default function EnvironmentsPage() {
       responsive: ['lg'],
     },
     {
+      title: '应用 / 部署',
+      dataIndex: 'counts',
+      width: 170,
+      render: (_, record) => {
+        const c = record.counts
+        if (!c) return '-'
+        return (
+          <Space size={4}>
+            <span>{`${c.applications} 应用 · ${c.deployments} 部署`}</span>
+            {c.active_deployments > 0 && <Tag color="orange">{c.active_deployments} 在途</Tag>}
+          </Space>
+        )
+      },
+    },
+    {
       title: '状态',
       dataIndex: 'is_active',
       width: 80,
@@ -197,28 +227,52 @@ export default function EnvironmentsPage() {
       width: 260,
       render: (_, record) => (
         <Space>
-          <Button
-            size="small"
-            icon={<ApiOutlined />}
-            loading={testingId === record.id}
-            onClick={() => handleTest(record)}
-          >
-            测试连通
-          </Button>
-          <Button size="small" icon={<EditOutlined />} onClick={() => setEditingEnv(record)}>
-            编辑
-          </Button>
-          <Popconfirm
-            title="确认删除该环境？"
-            description="软删除，历史部署记录将保留"
-            okText="删除"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => deleteMutation.mutate(record.id)}
-          >
-            <Button danger size="small" icon={<DeleteOutlined />}>
-              删除
+          {canManage ? (
+            <Button
+              size="small"
+              icon={<ApiOutlined />}
+              loading={testingId === record.id}
+              onClick={() => handleTest(record)}
+            >
+              测试连通
             </Button>
-          </Popconfirm>
+          ) : (
+            <DisabledWithReason reason="需要 environments:manage 权限">
+              <Button size="small" icon={<ApiOutlined />} disabled>
+                测试连通
+              </Button>
+            </DisabledWithReason>
+          )}
+          {canManage ? (
+            <Button size="small" icon={<EditOutlined />} onClick={() => setEditingEnv(record)}>
+              编辑
+            </Button>
+          ) : (
+            <DisabledWithReason reason="需要 environments:manage 权限">
+              <Button size="small" icon={<EditOutlined />} disabled>
+                编辑
+              </Button>
+            </DisabledWithReason>
+          )}
+          {canManage ? (
+            <Popconfirm
+              title="确认删除该环境？"
+              description={deleteDescription(record)}
+              okText="删除"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => deleteMutation.mutate(record.id)}
+            >
+              <Button danger size="small" icon={<DeleteOutlined />}>
+                删除
+              </Button>
+            </Popconfirm>
+          ) : (
+            <DisabledWithReason reason="需要 environments:manage 权限">
+              <Button danger size="small" icon={<DeleteOutlined />} disabled>
+                删除
+              </Button>
+            </DisabledWithReason>
+          )}
         </Space>
       ),
     },
@@ -241,9 +295,17 @@ export default function EnvironmentsPage() {
               ]}
             />
             <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-              新建环境
-            </Button>
+            {canManage ? (
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                新建环境
+              </Button>
+            ) : (
+              <DisabledWithReason reason="需要 environments:manage 权限">
+                <Button type="primary" icon={<PlusOutlined />} disabled>
+                  新建环境
+                </Button>
+              </DisabledWithReason>
+            )}
           </Space>
         }
       >
