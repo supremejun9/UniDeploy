@@ -7,6 +7,7 @@ package leader
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,6 +61,15 @@ func NewLeaseLock(cs clientset.Interface, namespace, identity string) resourcelo
 		},
 	}
 }
+
+// State 本副本 leadership 状态观测（D8）：onStarted 置 true、onStopped 置 false，
+// 供请求路径读侧判断（如部署轮询准入：非 leader 副本不本地拉起）。
+// 独立于 onStarted/onStopped 回调，避免任务装配与状态观测相互耦合
+type State struct{ v atomic.Bool }
+
+func (s *State) IsLeader() bool { return s.v.Load() }
+
+func (s *State) Set(v bool) { s.v.Store(v) }
 
 // Run 阻塞运行选主直到 ctx 取消：
 //   - onStarted 在获得 leadership 后调用，入参 ctx 在失去 leadership 时被取消

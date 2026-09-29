@@ -45,6 +45,11 @@ type DeploymentService struct {
 
 	// pollers 轮询生命周期管理（R10 收拢自本文件与 pipeline_service 的复制实现）
 	pollers *poller.Manager[string]
+	// pollingGate 轮询准入（D8 可选装配）：多副本非 leader 副本返回 false，
+	// 不本地拉起部署轮询（由 leader 消费部署事件经 EnsurePolling 拉起）；
+	// 单实例/leader off 不装配，保持本地轮询现状。事件链路延迟最多让
+	// 终态收敛慢一拍，正确性由条件写 UpdateStatusIfActive 兜底
+	pollingGate func() bool
 }
 
 func NewDeploymentService(
@@ -77,6 +82,31 @@ func NewDeploymentService(
 // platform_events（通知/Webhook/SSE 订阅者消费）；未注入时跳过（部分测试场景）
 func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 	s.events = e
+}
+
+// SetPollingGate 装配轮询准入（D8）：多副本部署下仅 leader 副本本地拉起
+// 部署轮询，非 leader 副本请求路径直接返回（leader 消费部署事件拉起）；
+// 单实例/leader off 不装配，行为不变
+func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
+
+// EnsurePolling 在本副本拉起指定部署的状态轮询（幂等），供 leader 的
+// 部署事件订阅调用（deployment.created / deployment.rolled_back）：在途
+// 守卫命中时不重启（重启会重置轮询超时窗口与节拍）；事件重试与
+// RecoverActiveDeployments 并发到达时重复 Start 亦经替换语义收敛为一个
+func (s *DeploymentService) EnsurePolling(ctx context.Context, deploymentID string) error {
+	if s.pollers.Running(deploymentID) {
+		return nil
+	}
+	record, err := s.deploys.FindByID(ctx, deploymentID)
+	if err != nil {
+		return err
+	}
+	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
+	if err != nil {
+		return err
+	}
+	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	return nil
 }
 
 // publishDeploymentEvent 发布部署生命周期事件（R27）：事件写失败仅记日志，
@@ -910,7 +940,12 @@ func terminalTopicOf(status string) string {
 
 // startPolling 启动异步轮询；同一记录重复启动时会先取消旧轮询。
 // Webhook 先行收到终态时通过 stopPolling 取消轮询；若 60s 内 Webhook 未回调，轮询照常兜底。
+// gate（D8）：多副本非 leader 副本不本地拉起（leader 经部署事件 EnsurePolling），
+// 拦截先于 ArgoCD client 构造
 func (s *DeploymentService) startPolling(recordID string, argoName string, env *model.Environment) {
+	if s.pollingGate != nil && !s.pollingGate() {
+		return
+	}
 	client := s.argo(env)
 	s.pollers.Start(recordID, s.pollTimeout, func(ctx context.Context) error {
 		// deployment_id 透传至异步轮询：轮询内全部日志可按部署记录维度检索

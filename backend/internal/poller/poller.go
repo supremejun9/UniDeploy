@@ -149,6 +149,13 @@ func (m *Manager[T]) ActiveCount() int {
 	return len(m.handles)
 }
 
+// Running 指定 key 是否有在途轮询（只读观测口：EnsurePolling 幂等守卫与测试用）
+func (m *Manager[T]) Running(key T) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.handles[key] != nil
+}
+
 func closedChan() chan struct{} {
 	ch := make(chan struct{})
 	close(ch)

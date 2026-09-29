@@ -252,6 +252,106 @@ func TestCancelDeployment(t *testing.T) {
 	}
 }
 
+// TestStartPollingGate 轮询准入 gate（D8 轮询收敛 leader 单点）：
+// gate 返回 false（多副本非 leader 副本）不本地拉起轮询，且拦截先于
+// ArgoCD client 构造；gate 返回 true（leader）或未装配（单实例）照常拉起
+func TestStartPollingGate(t *testing.T) {
+	db := testServiceDB(t)
+	envRepo := repository.NewEnvironmentRepository(db)
+	argoCalls := 0
+	newSvc := func() *DeploymentService {
+		return NewDeploymentService(nil, envRepo,
+			repository.NewDeploymentRepository(db),
+			func(env *model.Environment) *argocd.Client {
+				argoCalls++
+				return nil
+			},
+			nil, nil, time.Hour)
+	}
+	drain := func(svc *DeploymentService) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		svc.DrainPollers(ctx)
+	}
+
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-gate", "", nil)
+	env, err := envRepo.FindByID(context.Background(), record.EnvironmentID)
+	if err != nil {
+		t.Fatalf("加载环境失败: %v", err)
+	}
+
+	// gate=false：非 leader 副本，不拉起、不构造 ArgoCD client
+	blocked := newSvc()
+	blocked.SetPollingGate(func() bool { return false })
+	blocked.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	if got := blocked.pollers.ActiveCount(); got != 0 {
+		t.Fatalf("gate=false 不应拉起轮询，实际在途 %d", got)
+	}
+	if argoCalls != 0 {
+		t.Fatalf("gate 拦截应先于 ArgoCD client 构造，实际已构造 %d 次", argoCalls)
+	}
+
+	// gate=true：leader，正常拉起
+	leader := newSvc()
+	leader.SetPollingGate(func() bool { return true })
+	leader.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	if got := leader.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("gate=true 应拉起轮询，实际在途 %d", got)
+	}
+	drain(leader)
+
+	// 未装配 gate：单实例行为不变
+	solo := newSvc()
+	solo.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	if got := solo.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("未装配 gate 应保持本地轮询现状，实际在途 %d", got)
+	}
+	drain(solo)
+}
+
+// TestEnsurePollingIdempotent EnsurePolling 幂等（leader 事件订阅入口）：
+// 同一记录重复拉起仅存活一个轮询；在途守卫使命中时不再重启（ArgoCD client
+// 不重复构造——替换式重启会重置超时窗口与轮询节拍，属于可观测副作用）
+func TestEnsurePollingIdempotent(t *testing.T) {
+	db := testServiceDB(t)
+	envRepo := repository.NewEnvironmentRepository(db)
+	argoCalls := 0
+	svc := NewDeploymentService(nil, envRepo,
+		repository.NewDeploymentRepository(db),
+		func(env *model.Environment) *argocd.Client {
+			argoCalls++
+			return nil
+		},
+		nil, nil, time.Hour)
+
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-ensure", "", nil)
+	ctx := context.Background()
+
+	if err := svc.EnsurePolling(ctx, record.ID); err != nil {
+		t.Fatalf("EnsurePolling 应成功，实际: %v", err)
+	}
+	if got := svc.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("首次 EnsurePolling 后应在途 1 个轮询，实际 %d", got)
+	}
+	if !svc.pollers.Running(record.ID) {
+		t.Fatalf("轮询应按记录 ID 在途")
+	}
+
+	if err := svc.EnsurePolling(ctx, record.ID); err != nil {
+		t.Fatalf("重复 EnsurePolling 应幂等成功，实际: %v", err)
+	}
+	if got := svc.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("重复 EnsurePolling 后仍应在途 1 个轮询，实际 %d", got)
+	}
+	if argoCalls != 1 {
+		t.Fatalf("在途守卫应跳过重启，ArgoCD client 应仅构造 1 次，实际 %d", argoCalls)
+	}
+
+	ctx2, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	svc.DrainPollers(ctx2)
+}
+
 // TestCreateDeploymentWarnsOnRecreatedEnvironment 同集群同名环境软删重建检测：
 // 旧环境软删后同名重建，新旧记录 argoName/path 完全相同，检测应命中；
 // 环境名不同/集群 URL 不同/argoName 不同均不命中
