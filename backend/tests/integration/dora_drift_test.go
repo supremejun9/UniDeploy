@@ -135,6 +135,10 @@ func TestDORAIncludesTakeoverItems(t *testing.T) {
 	testDB.Exec(`TRUNCATE deployment_records, pipelines, pipeline_runs, deployment_approvals, notification_outbox, artifacts, applications, environments, takeover_items, takeover_tasks CASCADE`)
 
 	now := time.Now().UTC()
+	// 锚点：12 小时前的 UTC 时刻。不用「当日 01:00 UTC」这类当日确定点：
+	// 查询窗口上界为 now，00:00–01:00 UTC 运行时该点在未来会被过滤；
+	// 相对锚点则永不落窗外，且断言日期取锚点自身，与夹具恒同日，消除午夜 flaky。
+	anchor := now.Add(-12 * time.Hour)
 	app := &model.Application{Name: "dora-takeover-app", GitRepo: "https://git.example.com/team/dora-takeover.git", CreatedBy: "dora-user"}
 	if err := testDB.Create(app).Error; err != nil {
 		t.Fatalf("创建应用失败: %v", err)
@@ -151,40 +155,40 @@ func TestDORAIncludesTakeoverItems(t *testing.T) {
 		t.Fatalf("创建环境失败: %v", err)
 	}
 
-	// 平台基线：1 条 success 部署（当天）
+	// 平台基线：1 条 success 部署（锚点时刻）
 	if err := testDB.Create(&model.DeploymentRecord{
 		ApplicationID: app.ID,
 		EnvironmentID: env.ID,
 		ImageTag:      "v1.0.0",
 		Status:        model.DeploymentStatusSuccess,
 		Operator:      "dora-user",
-		CreatedAt:     now,
+		CreatedAt:     anchor,
 	}).Error; err != nil {
 		t.Fatalf("创建部署记录失败: %v", err)
 	}
 
 	task := &model.TakeoverTask{
-		EnvID:    env.ID,
-		Status:   model.TakeoverStatusSuccess,
-		Options:  model.TakeoverTaskOptions{AutoSync: true},
-		FinishedAt: &now,
+		EnvID:      env.ID,
+		Status:     model.TakeoverStatusSuccess,
+		Options:    model.TakeoverTaskOptions{AutoSync: true},
+		FinishedAt: &anchor,
 	}
 	if err := testDB.Create(task).Error; err != nil {
 		t.Fatalf("创建接管任务失败: %v", err)
 	}
 	// MR 模式任务：首次 sync 在合并后，平台无感知，排除
 	mrTask := &model.TakeoverTask{
-		EnvID:    env.ID,
-		Status:   model.TakeoverStatusSuccess,
-		Options:  model.TakeoverTaskOptions{CreateMR: true},
-		FinishedAt: &now,
+		EnvID:      env.ID,
+		Status:     model.TakeoverStatusSuccess,
+		Options:    model.TakeoverTaskOptions{CreateMR: true},
+		FinishedAt: &anchor,
 	}
 	if err := testDB.Create(mrTask).Error; err != nil {
 		t.Fatalf("创建 MR 接管任务失败: %v", err)
 	}
 
 	finished := func(offset time.Duration) *time.Time {
-		ts := now.Add(offset)
+		ts := anchor.Add(offset)
 		return &ts
 	}
 	createItem := func(taskID, appName, status, argoApp string, finishedAt *time.Time) {
@@ -200,16 +204,16 @@ func TestDORAIncludesTakeoverItems(t *testing.T) {
 			t.Fatalf("创建接管 item 失败: %v", err)
 		}
 	}
-	// item1：success + ArgoCD sync 成功 → 计入
-	createItem(task.ID, "takeover-app-1", model.TakeoverStatusSuccess, "takeover-app-1-default", finished(-2*time.Hour))
+	// item1：success + ArgoCD sync 成功 → 计入（去重组的 MIN，锚点当日）
+	createItem(task.ID, "takeover-app-1", model.TakeoverStatusSuccess, "takeover-app-1-default", finished(0))
 	// item2：同 (task, app, ns) 重复行（retry 重跑，finished_at 更晚）→ 与 item1 去重后计 1
-	createItem(task.ID, "takeover-app-1", model.TakeoverStatusSuccess, "takeover-app-1-default", finished(-time.Hour))
+	createItem(task.ID, "takeover-app-1", model.TakeoverStatusSuccess, "takeover-app-1-default", finished(time.Minute))
 	// item3：rolled_back → 排除
-	createItem(task.ID, "takeover-app-2", model.TakeoverStatusRolledBack, "takeover-app-2-default", finished(-2*time.Hour))
+	createItem(task.ID, "takeover-app-2", model.TakeoverStatusRolledBack, "takeover-app-2-default", finished(0))
 	// item4：success 但未到 ArgoCD 阶段（argocd_app_name=''）→ 排除
-	createItem(task.ID, "takeover-app-3", model.TakeoverStatusSuccess, "", finished(-2*time.Hour))
+	createItem(task.ID, "takeover-app-3", model.TakeoverStatusSuccess, "", finished(0))
 	// item5：MR 模式任务的 sync 成功 → 排除
-	createItem(mrTask.ID, "takeover-app-4", model.TakeoverStatusSuccess, "takeover-app-4-default", finished(-2*time.Hour))
+	createItem(mrTask.ID, "takeover-app-4", model.TakeoverStatusSuccess, "takeover-app-4-default", finished(0))
 
 	resp := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/dashboard/dora?days=30", adminTok, nil), http.StatusOK, 0)
 	var dora struct {
@@ -230,20 +234,20 @@ func TestDORAIncludesTakeoverItems(t *testing.T) {
 	if dora.DeploymentFrequency != 0.07 {
 		t.Fatalf("部署频率应 0.07（平台 1 + 接管去重 1）: %v", dora.DeploymentFrequency)
 	}
-	// 逐日趋势当日：平台 1 + 接管去重 1 = 2
-	today := now.Format("2006-01-02")
+	// 逐日趋势锚点日：平台 1 + 接管去重 1 = 2（日期取夹具锚点，与运行时刻解耦）
+	day := anchor.Format("2006-01-02")
 	found := false
 	for _, p := range dora.Daily {
-		if p.Date != today {
+		if p.Date != day {
 			continue
 		}
 		found = true
 		if p.Deployments != 2 {
-			t.Fatalf("逐日趋势当日应 2（平台 1 + 接管去重 1）: %d", p.Deployments)
+			t.Fatalf("逐日趋势锚点日应 2（平台 1 + 接管去重 1）: %d", p.Deployments)
 		}
 	}
 	if !found {
-		t.Fatalf("逐日趋势缺少当日点: %s", today)
+		t.Fatalf("逐日趋势缺少锚点日 %s", day)
 	}
 	// lead time / MTTR / 变更失败率保持不含接管
 	if dora.LeadTimeSeconds != nil || dora.MTTRSeconds != nil {

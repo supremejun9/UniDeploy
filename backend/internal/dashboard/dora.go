@@ -15,7 +15,8 @@ const doraLeadTimeWindowDays = 3
 
 const doraMethodology = "部署频率 = success 部署数 / 统计天数；" +
 	"部署频率与逐日趋势含接管落地：接管任务内 ArgoCD 首次同步成功的 item 按（任务、应用、命名空间）" +
-	"去重计入（排除回滚、未到 ArgoCD 阶段与 MR 模式任务——MR 首次 sync 在合并后，平台无感知）；" +
+	"去重计入（排除回滚、未到 ArgoCD 阶段与 MR 模式任务——MR 首次 sync 在合并后，平台无感知；" +
+	"批量接管落地可能造成单日频率尖峰）；" +
 	"变更前置时长（lead time）为近似口径：取同应用在部署 started_at 前 " +
 	fmtBeforeWindow + " 小时窗口内最近一次 success 构建的 finished_at 与部署 started_at 之差的中位数" +
 	"（应用与镜像制品关联未建立，暂以「应用 + 时间窗口」近似，制品关联建立后会改为精确口径）；" +
