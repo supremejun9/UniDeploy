@@ -15,6 +15,9 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
+import { hasPerm, PERM } from '../../auth/permissions'
+import { useAuthStore } from '../../stores/authStore'
+import DisabledWithReason from '../DisabledWithReason'
 import EmptyState from '../EmptyState'
 import StatusTag from '../StatusTag'
 import PodLogsDrawer from './PodLogsDrawer'
@@ -55,6 +58,16 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
   })
 
   const pods = podsQuery.data ?? []
+
+  // 后端语义：日志/Shell 仅生产环境校验权限（dev 登录即可），网络测试全局要求 pods:exec。
+  // 前端只做禁用提示，误判放行时后端仍以 403 兜底。
+  const { user, permissions } = useAuthStore()
+  const canLogs = hasPerm(user, permissions, PERM.PodsLogs)
+  const canExec = hasPerm(user, permissions, PERM.PodsExec)
+  const prodEnvs = useMemo(
+    () => new Set((envQuery.data ?? []).filter((e) => e.is_production).map((e) => e.name)),
+    [envQuery.data],
+  )
 
   const statusOptions = useMemo(
     () =>
@@ -131,31 +144,50 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
       title: '操作',
       key: 'actions',
       width: 230,
-      render: (_, record) => (
-        <Space size={4}>
-          <Button
-            size="small"
-            icon={<FileTextOutlined />}
-            onClick={() => setTarget({ kind: 'logs', pod: record })}
-          >
-            日志
-          </Button>
-          <Button
-            size="small"
-            icon={<CodeOutlined />}
-            onClick={() => setTarget({ kind: 'shell', pod: record })}
-          >
-            Shell
-          </Button>
-          <Button
-            size="small"
-            icon={<GlobalOutlined />}
-            onClick={() => setTarget({ kind: 'nettest', pod: record })}
-          >
-            网络测试
-          </Button>
-        </Space>
-      ),
+      render: (_, record) => {
+        const isProd = prodEnvs.has(record.environment)
+        const logsBlocked = isProd && !canLogs
+        const shellBlocked = isProd && !canExec
+        const nettestBlocked = !canExec
+        const small = { size: 'small' as const }
+        return (
+          <Space size={4}>
+            {logsBlocked ? (
+              <DisabledWithReason reason="生产环境 Pod 日志需要 pods:logs 权限,请联系管理员">
+                <Button {...small} icon={<FileTextOutlined />} disabled>
+                  日志
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Button {...small} icon={<FileTextOutlined />} onClick={() => setTarget({ kind: 'logs', pod: record })}>
+                日志
+              </Button>
+            )}
+            {shellBlocked ? (
+              <DisabledWithReason reason="生产环境 Pod Shell 需要 pods:exec 权限,请联系管理员">
+                <Button {...small} icon={<CodeOutlined />} disabled>
+                  Shell
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Button {...small} icon={<CodeOutlined />} onClick={() => setTarget({ kind: 'shell', pod: record })}>
+                Shell
+              </Button>
+            )}
+            {nettestBlocked ? (
+              <DisabledWithReason reason="网络测试需要 pods:exec 权限,请联系管理员">
+                <Button {...small} icon={<GlobalOutlined />} disabled>
+                  网络测试
+                </Button>
+              </DisabledWithReason>
+            ) : (
+              <Button {...small} icon={<GlobalOutlined />} onClick={() => setTarget({ kind: 'nettest', pod: record })}>
+                网络测试
+              </Button>
+            )}
+          </Space>
+        )
+      },
     },
   ]
 
