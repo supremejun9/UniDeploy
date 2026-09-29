@@ -17,6 +17,7 @@ import {
   Spin,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -348,8 +349,9 @@ export default function DeploymentConsolePage() {
                   {record.application?.name ?? record.application_id}
                 </Descriptions.Item>
                 <Descriptions.Item label="环境">
-                  {record.environment?.name ?? record.environment_id}
+                  {record.environment?.name ?? (record.environment_id ? <Tooltip title={record.environment_id}>环境已删除</Tooltip> : '-')}
                 </Descriptions.Item>
+                <Descriptions.Item label="命名空间">{record.namespace || record.application?.name || '-'}</Descriptions.Item>
                 <Descriptions.Item label="镜像版本">{record.image_tag}</Descriptions.Item>
                 <Descriptions.Item label="ArgoCD 应用">{record.argocd_application_name}</Descriptions.Item>
                 <Descriptions.Item label="操作人">{record.operator}</Descriptions.Item>

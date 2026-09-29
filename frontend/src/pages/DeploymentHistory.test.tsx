@@ -78,6 +78,22 @@ describe('部署历史回滚按钮权限显隐', () => {
     expect(btn).not.toBeDisabled()
   })
 
+  it('环境软删后显示「环境已删除」而非裸 UUID,namespace 列回退应用名', async () => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])
+    const record: DeploymentRecord = {
+      ...makeSuccessRecord(),
+      environment: null,
+      namespace: '',
+    }
+    vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
+    renderPage()
+    expect(await screen.findByText('环境已删除')).toBeInTheDocument()
+    expect(screen.queryByText('env-1')).not.toBeInTheDocument()
+    // 旧记录 namespace 空串 → 回退应用名
+    expect(screen.getAllByText('order-service').length).toBeGreaterThan(0)
+  })
+
   it('接管应用的回滚按钮禁用并提示 GitOps 管理', async () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])

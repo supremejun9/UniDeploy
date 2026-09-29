@@ -172,7 +172,17 @@ export default function DeploymentHistoryPage() {
       title: '环境',
       dataIndex: ['environment', 'name'],
       width: 110,
-      render: (_, r) => r.environment?.name ?? r.environment_id,
+      // 环境软删后 Preload 拿不到 environment，降级文案替代裸 UUID
+      render: (_, r) =>
+        r.environment?.name ?? (r.environment_id ? <Tooltip title={r.environment_id}>环境已删除</Tooltip> : '-'),
+    },
+    {
+      title: '命名空间',
+      dataIndex: 'namespace',
+      width: 130,
+      responsive: ['md'],
+      // 旧记录 namespace 为空串，回退应用名（对齐后端 deploymentNamespace 读取语义）
+      render: (_, r) => r.namespace || r.application?.name || '-',
     },
     {
       title: '镜像 Tag',
