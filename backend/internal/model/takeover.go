@@ -8,6 +8,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// MaxTakeoverRetry 单个接管任务最大重试次数（防无限重试）
+const MaxTakeoverRetry = 3
+
 // TakeoverTaskOptions 接管任务选项
 type TakeoverTaskOptions struct {
 	AutoSync      bool   `json:"auto_sync"`
@@ -50,7 +53,7 @@ type TakeoverTask struct {
 	Total     int                 `gorm:"not null;default:0" json:"total"`
 	Completed int                 `gorm:"not null;default:0" json:"completed"`
 	Failed     int                 `gorm:"not null;default:0" json:"failed"`
-	// RetryCount 已重试次数（上限 3，防无限重试）
+	// RetryCount 已重试次数（上限 MaxTakeoverRetry，防无限重试）
 	RetryCount int                 `gorm:"column:retry_count;not null;default:0" json:"retry_count"`
 	Options    TakeoverTaskOptions `gorm:"column:options;type:jsonb" json:"options"`
 	CreatedBy string              `gorm:"column:created_by;size:255" json:"created_by"`

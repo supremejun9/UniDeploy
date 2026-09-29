@@ -144,6 +144,16 @@ export default function TakeoverTaskPage() {
     return c
   }, [items])
   const doneCount = items.length - counts.pending - counts.running
+  // overwrite 冲突跳过项数；前缀与后端 takeover.ErrFileConflict.Error() 对齐
+  const conflictSkipped = useMemo(
+    () =>
+      items.filter(
+        (it) => it.status === 'skipped' && it.error.startsWith('模板文件已存在且内容不同'),
+      ).length,
+    [items],
+  )
+  // 可重试项 = 失败项 + 勾选 overwrite 后可纳入的冲突跳过项
+  const retryableCount = counts.failed + conflictSkipped
   const unregisteredCount = useMemo(
     () => items.filter((it) => it.status === 'success' && !it.application_id).length,
     [items],
@@ -301,11 +311,13 @@ export default function TakeoverTaskPage() {
         <Space wrap>
           {task && TERMINAL_TASK_STATUS.includes(task.status) && canTakeover ? (
             <>
-              <Tooltip title={counts.failed === 0 ? '没有失败应用' : '重新执行失败的应用'}>
+              <Tooltip
+                title={retryableCount === 0 ? '没有可重试的应用' : '重新执行失败/冲突的应用'}
+              >
                 <Button
                   icon={<SyncOutlined />}
                   loading={retryMutation.isPending}
-                  disabled={counts.failed === 0}
+                  disabled={retryableCount === 0}
                   onClick={() => {
                     setRetryOverwrite(false)
                     setRetryModalOpen(true)
@@ -376,7 +388,7 @@ export default function TakeoverTaskPage() {
       ) : null}
 
       <Modal
-        title={`重试 ${counts.failed} 个失败应用？`}
+        title={`重试 ${counts.failed + (retryOverwrite ? conflictSkipped : 0)} 个失败/冲突应用？`}
         open={retryModalOpen}
         okText="重试"
         cancelText="取消"

@@ -103,7 +103,7 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 
 func TestRetryableItems(t *testing.T) {
 	failed := model.TakeoverItem{Status: model.TakeoverStatusFailed}
-	skippedOverwrite := model.TakeoverItem{Status: model.TakeoverStatusSkipped, Error: "模板文件已存在且内容不同，需显式 overwrite 才能覆盖: apps/a/values.yaml"}
+	skippedOverwrite := model.TakeoverItem{Status: model.TakeoverStatusSkipped, Error: takeover.ErrFileConflict.Error() + "，需显式 overwrite 才能覆盖: apps/a/values.yaml"}
 	skippedOther := model.TakeoverItem{Status: model.TakeoverStatusSkipped, Error: "其他原因"}
 	success := model.TakeoverItem{Status: model.TakeoverStatusSuccess}
 	items := []model.TakeoverItem{failed, skippedOverwrite, skippedOther, success}

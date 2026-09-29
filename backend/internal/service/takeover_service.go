@@ -401,7 +401,8 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	})
 	if err != nil {
 		if errors.Is(err, takeover.ErrFileConflict) {
-			finish(model.TakeoverStatusSkipped, "模板文件已存在且内容不同，需显式 overwrite 才能覆盖: "+err.Error())
+			// 前缀必须以 ErrFileConflict.Error() 开头：retryableItems 凭该前缀识别 overwrite 冲突的 skipped
+			finish(model.TakeoverStatusSkipped, takeover.ErrFileConflict.Error()+"，需显式 overwrite 才能覆盖: "+err.Error())
 			return
 		}
 		finish(model.TakeoverStatusFailed, "模板仓写入失败: "+err.Error())
@@ -519,7 +520,7 @@ func retryableItems(items []model.TakeoverItem, includeOverwriteSkipped bool) []
 			continue
 		}
 		if includeOverwriteSkipped && it.Status == model.TakeoverStatusSkipped &&
-			strings.HasPrefix(it.Error, "模板文件已存在") {
+			strings.HasPrefix(it.Error, takeover.ErrFileConflict.Error()) {
 			out = append(out, it)
 		}
 	}
@@ -527,17 +528,17 @@ func retryableItems(items []model.TakeoverItem, includeOverwriteSkipped bool) []
 }
 
 // RetryTask 重试任务中可重试的项（failed 恒可重试；overwrite 冲突的 skipped 需显式开关）。
-// 重置后后台重跑完整流水线；重试次数上限 3，Completed 以现有成功数为基数累计。
+// 重置后后台重跑完整流水线；重试次数上限 MaxTakeoverRetry，Completed 以现有成功数为基数累计。
 func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string, includeOverwriteSkipped bool) (*model.TakeoverTask, error) {
 	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
 	if task.Status != model.TakeoverStatusSuccess && task.Status != model.TakeoverStatusFailed {
-		return nil, fmt.Errorf("任务尚未结束，无法重试")
+		return nil, errx.Conflict("任务尚未结束，无法重试")
 	}
-	if task.RetryCount >= 3 {
-		return nil, errx.Conflict("已重试 3 次，请核对环境后重新发起接管")
+	if task.RetryCount >= model.MaxTakeoverRetry {
+		return nil, errx.Conflict(fmt.Sprintf("已重试 %d 次，请核对环境后重新发起接管", model.MaxTakeoverRetry))
 	}
 	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
 	if err != nil {
@@ -545,7 +546,10 @@ func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string
 	}
 	retryItems := retryableItems(items, includeOverwriteSkipped)
 	if len(retryItems) == 0 {
-		return nil, fmt.Errorf("任务无失败项，无需重试")
+		if includeOverwriteSkipped {
+			return nil, errx.Validation("无可重试项，无需重试")
+		}
+		return nil, errx.Validation("任务无失败项，无需重试")
 	}
 	opts := task.Options
 	opts.Overwrite = opts.Overwrite || includeOverwriteSkipped
