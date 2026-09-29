@@ -239,6 +239,13 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		path = fmt.Sprintf("k8s/%s", env.Name)
 	}
 	argoName := ArgoCDApplicationName(app.Name, env.Name)
+	// 同集群同名环境软删重建后 argoName/path 与历史记录相同，仅告警提示人工核对归属
+	if hit, err := s.recreatedEnvHistoryExists(ctx, env, argoName); err != nil {
+		logger.L.Warn("同名环境软删重建检测失败", zap.String("env", env.Name), zap.Error(err))
+	} else if hit {
+		logger.L.Warn("检测到同名环境软删重建，历史记录与新环境共用 argoName/path，请核对 ArgoCD 应用归属",
+			zap.String("env", env.Name), zap.String("argoName", argoName))
+	}
 
 	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。
 	// 配置了审批链（approval_steps_config，R22）时按链展开；否则走单级 default_approvers
@@ -465,9 +472,12 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		return nil, err
 	}
 
-	path := fmt.Sprintf("k8s/%s", env.Name)
-	if target.Path != nil && strings.TrimSpace(*target.Path) != "" {
+	path := ""
+	if target.Path != nil {
 		path = strings.TrimSpace(*target.Path)
+	}
+	if path == "" {
+		path = fmt.Sprintf("k8s/%s", env.Name) // 仅极老记录（path 列引入前）兜底
 	}
 	targetRevision := "main"
 	if target.TargetRevision != nil && strings.TrimSpace(*target.TargetRevision) != "" {
@@ -660,6 +670,16 @@ func ArgoCDApplicationName(appName string, envName string) string {
 	return fmt.Sprintf("%s-%s", appName, envName)
 }
 
+// recreatedEnvHistoryExists 同集群同名环境软删重建后，新旧记录 argoName/path 相同，
+// 仅告警不阻断（ArgoCD 同名应用本就是同一对象，阻断会破坏合法重建流程）
+func (s *DeploymentService) recreatedEnvHistoryExists(ctx context.Context, env *model.Environment, argoName string) (bool, error) {
+	count, err := s.deploys.CountRecreatedEnvHistory(ctx, env.Name, env.K8sClusterURL, argoName, env.ID)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // LoadNotificationResources 加载部署当前运行环境的 K8s 工作负载树（Deployment → Pod → Container）
 func (s *DeploymentService) LoadWorkloadTree(ctx context.Context, deploymentID string) (any, error) {
 	return s.withEnvKubeconfig(ctx, deploymentID, func(kubeconfig []byte, namespace string) (any, error) {
@@ -797,9 +817,12 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 	if record.TargetRevision != nil && strings.TrimSpace(*record.TargetRevision) != "" {
 		targetRevision = strings.TrimSpace(*record.TargetRevision)
 	}
-	path := fmt.Sprintf("k8s/%s", env.Name)
-	if record.Path != nil && strings.TrimSpace(*record.Path) != "" {
+	path := ""
+	if record.Path != nil {
 		path = strings.TrimSpace(*record.Path)
+	}
+	if path == "" {
+		path = fmt.Sprintf("k8s/%s", env.Name) // 仅极老记录（path 列引入前）兜底
 	}
 
 	client := s.argo(env)

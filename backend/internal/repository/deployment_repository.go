@@ -123,6 +123,22 @@ func (r *DeploymentRepository) FindLatestActiveByArgoName(ctx context.Context, a
 	return &record, nil
 }
 
+// CountRecreatedEnvHistory 统计同集群同名软删环境下共用 argoName 的历史部署记录数。
+// 同名环境软删重建合法（部分唯一索引仅约束未软删环境），新旧记录 argoName/path 相同，
+// 仅用于告警提示，不阻断部署；软删环境经 Unscoped 绕过 GORM 默认过滤
+func (r *DeploymentRepository) CountRecreatedEnvHistory(ctx context.Context, envName string, clusterURL string, argoName string, currentEnvID string) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Unscoped().
+		Table("deployment_records AS dr").
+		Joins("JOIN environments AS e ON e.id = dr.environment_id").
+		Where("e.name = ? AND e.k8s_cluster_url = ?", envName, clusterURL).
+		Where("dr.argocd_application_name = ?", argoName).
+		Where("dr.environment_id <> ?", currentEnvID).
+		Where("e.deleted_at IS NOT NULL").
+		Count(&count).Error
+	return count, err
+}
+
 // ActiveDeploymentStatuses 在途状态集合：同应用同环境同时只允许一条
 func ActiveDeploymentStatuses() []string {
 	return []string{

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -248,5 +249,106 @@ func TestCancelDeployment(t *testing.T) {
 	done := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-cancel", "", nil)
 	if _, err := svc.CancelDeployment(ctx, done.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin}); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
 		t.Fatalf("终态部署应拒绝取消(409),实际: %v", err)
+	}
+}
+
+// TestCreateDeploymentWarnsOnRecreatedEnvironment 同集群同名环境软删重建检测：
+// 旧环境软删后同名重建，新旧记录 argoName/path 完全相同，检测应命中；
+// 环境名不同/集群 URL 不同/argoName 不同均不命中
+func TestCreateDeploymentWarnsOnRecreatedEnvironment(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+
+	fixtureSeq++
+	app := &model.Application{
+		Name:      fmt.Sprintf("ut-app-%d", fixtureSeq),
+		GitRepo:   "https://git.example.com/team/ut-app.git",
+		CreatedBy: "ut-recreated",
+	}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+	})
+
+	envName := fmt.Sprintf("ut-env-%d", fixtureSeq)
+	clusterURL := "https://k8s-recreated.example.com:6443"
+	argoName := ArgoCDApplicationName(app.Name, envName)
+
+	// 旧环境 + 历史部署记录，随后软删旧环境
+	oldEnv := &model.Environment{
+		Name:          envName,
+		K8sClusterURL: clusterURL,
+		K8sKubeconfig: "fake-kubeconfig",
+		ArgoCDURL:     "https://argocd.example.com",
+		ArgoCDToken:   "fake-token",
+		RegistryURL:   "registry.example.com/team",
+		IsActive:      true,
+	}
+	if err := db.Create(oldEnv).Error; err != nil {
+		t.Fatalf("创建旧环境失败: %v", err)
+	}
+	oldPath := "k8s/" + envName
+	oldRecord := &model.DeploymentRecord{
+		ApplicationID:         app.ID,
+		EnvironmentID:         oldEnv.ID,
+		ImageTag:              "v0.0.1",
+		Status:                model.DeploymentStatusSuccess,
+		Operator:              "ut-recreated",
+		ArgoCDApplicationName: argoName,
+		Path:                  &oldPath,
+	}
+	if err := db.Create(oldRecord).Error; err != nil {
+		t.Fatalf("创建历史部署记录失败: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", oldRecord.ID).Delete(&model.DeploymentRecord{})
+		db.Unscoped().Where("id = ?", oldEnv.ID).Delete(&model.Environment{})
+	})
+	if err := db.Delete(oldEnv).Error; err != nil {
+		t.Fatalf("软删旧环境失败: %v", err)
+	}
+
+	// 同名环境重建（同集群 URL），历史记录应命中检测
+	recreated := &model.Environment{
+		Name:          envName,
+		K8sClusterURL: clusterURL,
+		K8sKubeconfig: "fake-kubeconfig",
+		ArgoCDURL:     "https://argocd.example.com",
+		ArgoCDToken:   "fake-token",
+		RegistryURL:   "registry.example.com/team",
+		IsActive:      true,
+	}
+	if err := db.Create(recreated).Error; err != nil {
+		t.Fatalf("重建环境失败: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", recreated.ID).Delete(&model.Environment{})
+	})
+
+	hit, err := svc.recreatedEnvHistoryExists(ctx, recreated, argoName)
+	if err != nil {
+		t.Fatalf("检测失败: %v", err)
+	}
+	if !hit {
+		t.Fatalf("同名软删重建应命中检测，实际未命中")
+	}
+
+	// 反例：环境名不同 / 集群 URL 不同 / argoName 不同 → 不命中
+	otherName := *recreated
+	otherName.Name = envName + "-other"
+	if hit, err := svc.recreatedEnvHistoryExists(ctx, &otherName, argoName); err != nil || hit {
+		t.Fatalf("环境名不同不应命中, hit=%v err=%v", hit, err)
+	}
+	otherCluster := *recreated
+	otherCluster.K8sClusterURL = clusterURL + "-x"
+	if hit, err := svc.recreatedEnvHistoryExists(ctx, &otherCluster, argoName); err != nil || hit {
+		t.Fatalf("集群 URL 不同不应命中, hit=%v err=%v", hit, err)
+	}
+	if hit, err := svc.recreatedEnvHistoryExists(ctx, recreated, argoName+"-x"); err != nil || hit {
+		t.Fatalf("argoName 不同不应命中, hit=%v err=%v", hit, err)
 	}
 }
