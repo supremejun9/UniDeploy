@@ -209,6 +209,12 @@ func TestEventBusApprovalEvents(t *testing.T) {
 		First(&createdEvt).Error; err != nil {
 		t.Fatal("deployment.created 事件应与审批路径同事务落库")
 	}
+	// 审批路径 payload 与免审批路径对齐（D9）：携带环境名/命名空间/应用名
+	if createdEvt.Payload["environment_name"] != "prod-eventbus" ||
+		createdEvt.Payload["application_name"] != "eventbus-approval-svc" ||
+		createdEvt.Payload["namespace"] != "eventbus-approval-svc" {
+		t.Fatalf("审批路径 deployment.created payload 缺少可读字段: %v", createdEvt.Payload)
+	}
 
 	// 审批通过：approval.approved 事务内落库
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", adminTok, map[string]any{

@@ -294,7 +294,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 				Status:       model.ApprovalStatusPending,
 				ExpiresAt:    time.Now().Add(s.approvalExpire),
 			}
-		}, chainSteps...); err != nil {
+		}, app, env, chainSteps...); err != nil {
 			if repository.IsDuplicateActiveDeployment(err) {
 				return nil, errx.Conflict("该应用在此环境已有进行中的部署，请等待其结束后再发起")
 			}
@@ -535,7 +535,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 				Status:       model.ApprovalStatusPending,
 				ExpiresAt:    now.Add(s.approvalExpire),
 			}
-		}, chainSteps...); err != nil {
+		}, app, env, chainSteps...); err != nil {
 			if repository.IsDuplicateActiveDeployment(err) {
 				return nil, errx.Conflict("该应用在此环境已有进行中的部署，不能回滚")
 			}
