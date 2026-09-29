@@ -18,17 +18,22 @@ import (
 
 // fakeGitLab 模板仓 mock：内存文件系统 + commits API + 分支 + MR
 type fakeGitLab struct {
-	mu       sync.Mutex
-	files    map[string]map[string]string // branch -> path -> content
-	branches map[string]bool
-	mrs      []string
-	commits  []string
-	fail502  int // commits API 前 N 次返回 502（重试测试）
+	mu         sync.Mutex
+	files      map[string]map[string]string // branch -> path -> content
+	versions   map[string]map[string]string // branch -> path -> last_commit_id（每次提交递增）
+	versionSeq int
+	updates    map[string]string // path -> commits 请求 update/delete 动作携带的 last_commit_id
+	branches   map[string]bool
+	mrs        []string
+	commits    []string
+	fail502    int // commits API 前 N 次返回 502（重试测试）
 }
 
 func newFakeGitLab() *fakeGitLab {
 	return &fakeGitLab{
 		files:    map[string]map[string]string{"main": {}},
+		versions: map[string]map[string]string{"main": {}},
+		updates:  map[string]string{},
 		branches: map[string]bool{"main": true},
 	}
 }
@@ -56,15 +61,34 @@ func (f *fakeGitLab) handler() http.HandlerFunc {
 				Branch        string `json:"branch"`
 				CommitMessage string `json:"commit_message"`
 				Actions       []struct {
-					Action   string `json:"action"`
-					FilePath string `json:"file_path"`
-					Content  string `json:"content"`
+					Action       string `json:"action"`
+					FilePath     string `json:"file_path"`
+					Content      string `json:"content"`
+					LastCommitID string `json:"last_commit_id"`
 				} `json:"actions"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if f.files[body.Branch] == nil {
 				f.files[body.Branch] = map[string]string{}
 			}
+			if f.versions[body.Branch] == nil {
+				f.versions[body.Branch] = map[string]string{}
+			}
+			// 模拟 GitLab 乐观锁：update/delete 携带的 last_commit_id 与当前版本不符时整批 400
+			for _, act := range body.Actions {
+				if act.Action != "update" && act.Action != "delete" {
+					continue
+				}
+				if act.LastCommitID != "" {
+					f.updates[act.FilePath] = act.LastCommitID
+					if cur := f.versions[body.Branch][act.FilePath]; cur != act.LastCommitID {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"message":"` + act.FilePath + ` last_commit_id does not match (expected ` + cur + `)"}`))
+						return
+					}
+				}
+			}
+			f.versionSeq++
 			for _, act := range body.Actions {
 				switch act.Action {
 				case "create", "update":
@@ -74,8 +98,10 @@ func (f *fakeGitLab) handler() http.HandlerFunc {
 						return
 					}
 					f.files[body.Branch][act.FilePath] = string(decoded)
+					f.versions[body.Branch][act.FilePath] = fmt.Sprintf("c%d", f.versionSeq)
 				case "delete":
 					delete(f.files[body.Branch], act.FilePath)
+					delete(f.versions[body.Branch], act.FilePath)
 				}
 			}
 			sha := fmt.Sprintf("sha-%d", len(f.commits)+1)
@@ -97,7 +123,7 @@ func (f *fakeGitLab) handler() http.HandlerFunc {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			_, _ = w.Write([]byte(`{"file_path":"` + path + `","encoding":"base64","content":"` + base64.StdEncoding.EncodeToString([]byte(content)) + `"}`))
+			_, _ = w.Write([]byte(`{"file_path":"` + path + `","last_commit_id":"` + f.versions[ref][path] + `","encoding":"base64","content":"` + base64.StdEncoding.EncodeToString([]byte(content)) + `"}`))
 		case strings.HasSuffix(r.URL.Path, "/repository/branches") && r.Method == http.MethodPost:
 			branch := r.URL.Query().Get("branch")
 			ref := r.URL.Query().Get("ref")
@@ -287,5 +313,85 @@ func TestWriteUnauthorized(t *testing.T) {
 	_, err := writer.Write(context.Background(), sampleFiles(), WriteOptions{})
 	if !errors.Is(err, gitlab.ErrUnauthorized) {
 		t.Fatalf("应透传 ErrUnauthorized: %v", err)
+	}
+}
+
+// racingClient 在 GetFile 返回后触发一次回调，模拟 GetFile 与 CommitFiles 之间的并发提交
+type racingClient struct {
+	WriterClient
+	onGetFile func()
+}
+
+func (c *racingClient) GetFile(ctx context.Context, projectID, path, ref string) (*gitlab.File, error) {
+	f, err := c.WriterClient.GetFile(ctx, projectID, path, ref)
+	if err == nil && c.onGetFile != nil {
+		c.onGetFile()
+		c.onGetFile = nil
+	}
+	return f, err
+}
+
+func TestWrite_UpdateCarriesLastCommitID(t *testing.T) {
+	fake := newFakeGitLab()
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+	writer := NewTemplateWriter(gitlab.NewClient(srv.URL, "tok"), "team/repo", "main")
+
+	if _, err := writer.Write(context.Background(), sampleFiles(), WriteOptions{}); err != nil {
+		t.Fatalf("首次写入应成功: %v", err)
+	}
+	before := make(map[string]string, 3)
+	for _, path := range []string{"apps/office-bpm/Chart.yaml", "apps/office-bpm/values.yaml", "apps/office-bpm/meta.yaml"} {
+		if before[path] = fake.versions["main"][path]; before[path] == "" {
+			t.Fatalf("GetFile 应返回 last_commit_id: %s", path)
+		}
+	}
+	changed := sampleFiles()
+	for k, v := range changed.Files {
+		changed.Files[k] = v + "\n# changed\n"
+	}
+	if _, err := writer.Write(context.Background(), changed, WriteOptions{Overwrite: true}); err != nil {
+		t.Fatalf("overwrite 写入应成功: %v", err)
+	}
+	for path, ver := range before {
+		if fake.updates[path] != ver {
+			t.Errorf("update action 应携带 last_commit_id=%s: %s=%q", ver, path, fake.updates[path])
+		}
+	}
+}
+
+func TestWrite_ConcurrentUpdateRejected(t *testing.T) {
+	fake := newFakeGitLab()
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+	base := gitlab.NewClient(srv.URL, "tok")
+	conflictPath := "apps/office-bpm/Chart.yaml"
+	racing := &racingClient{WriterClient: base, onGetFile: func() {
+		// 模拟并发接管抢先提交：内容与版本同时前移
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.files["main"][conflictPath] += "# concurrent commit\n"
+		fake.versionSeq++
+		fake.versions["main"][conflictPath] = fmt.Sprintf("c%d", fake.versionSeq)
+	}}
+
+	if _, err := NewTemplateWriter(base, "team/repo", "main").Write(context.Background(), sampleFiles(), WriteOptions{}); err != nil {
+		t.Fatalf("首次写入应成功: %v", err)
+	}
+	changed := sampleFiles()
+	for k, v := range changed.Files {
+		changed.Files[k] = v + "\n# changed\n"
+	}
+	_, err := NewTemplateWriter(racing, "team/repo", "main").Write(context.Background(), changed, WriteOptions{Overwrite: true})
+	if !errors.Is(err, ErrFileConflict) {
+		t.Fatalf("并发冲突应报 ErrFileConflict: %v", err)
+	}
+	if !strings.Contains(err.Error(), "并发") {
+		t.Errorf("错误信息应含并发冲突提示: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if !strings.HasSuffix(fake.files["main"][conflictPath], "# concurrent commit\n") {
+		t.Errorf("并发版本内容不应被静默覆盖: %q", fake.files["main"][conflictPath])
 	}
 }
