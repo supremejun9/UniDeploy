@@ -309,9 +309,10 @@ func (r *DeploymentRepository) CountActiveByEnvironment(ctx context.Context, env
 func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Context, applicationID string) ([]string, error) {
 	var ids []string
 	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Select("environment_id").
 		Where("application_id = ?", applicationID).
-		Distinct("environment_id").
-		Order("environment_id").
+		Group("environment_id").
+		Order("MIN(created_at) ASC").
 		Pluck("environment_id", &ids).Error
 	return ids, err
 }

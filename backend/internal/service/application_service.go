@@ -168,6 +168,10 @@ func (s *ApplicationService) Get(ctx context.Context, id string) (*model.Applica
 		}
 		return nil, err
 	}
+	// 详情接口与列表接口对齐：装配部署位置（普通应用部署记录/接管应用 binding）
+	if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
+		return nil, err
+	}
 	return app, nil
 }
 

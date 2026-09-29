@@ -258,4 +258,60 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 			t.Fatalf("应命中 2 个应用,实际 %d", len(apps))
 		}
 	})
+
+	t.Run("FindEnvironmentIDsByApplication 按首次部署时间排序", func(t *testing.T) {
+		dr := NewDeploymentRepository(db)
+		appX, envFirst := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-ord-%d", time.Now().UnixNano()), fmt.Sprintf("ut-loc-ord-e1-%d", time.Now().UnixNano()), false, nil)
+		_, envSecond := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-ord2-%d", time.Now().UnixNano()), fmt.Sprintf("ut-loc-ord-e2-%d", time.Now().UnixNano()), false, nil)
+		// UUID 字典序不可控,动态交换保证「先部署的环境字典序更大」:字典序与时间序相反,
+		// 按 environment_id 排序(旧实现)会颠倒,按首次部署时间排序(正确语义)保持插入顺序
+		firstDeployed, lastDeployed := envFirst, envSecond
+		if firstDeployed.ID < lastDeployed.ID {
+			firstDeployed, lastDeployed = lastDeployed, firstDeployed
+		}
+		base := time.Now().Add(-time.Hour)
+		for i, env := range []*model.Environment{firstDeployed, lastDeployed} {
+			rec := &model.DeploymentRecord{
+				ApplicationID: appX.ID,
+				EnvironmentID: env.ID,
+				ImageTag:      "v0.0.1",
+				Status:        model.DeploymentStatusSuccess,
+				Operator:      "ut",
+				CreatedAt:     base.Add(time.Duration(i) * time.Minute),
+			}
+			if err := db.Create(rec).Error; err != nil {
+				t.Fatalf("创建部署记录失败: %v", err)
+			}
+		}
+		ids, err := dr.FindEnvironmentIDsByApplication(ctx, appX.ID)
+		if err != nil {
+			t.Fatalf("查询环境 ID 失败: %v", err)
+		}
+		if len(ids) != 2 || ids[0] != firstDeployed.ID || ids[1] != lastDeployed.ID {
+			t.Fatalf("应按首次部署时间排序 [%s, %s],实际 %v", firstDeployed.ID, lastDeployed.ID, ids)
+		}
+	})
+
+	t.Run("单应用装配 deployment_locations", func(t *testing.T) {
+		single := *normalApp
+		if err := r.AttachDeploymentLocationsByID(ctx, &single); err != nil {
+			t.Fatalf("装配失败: %v", err)
+		}
+		if len(single.DeploymentLocations) != 1 {
+			t.Fatalf("普通应用应装配 1 个部署位置: %+v", single.DeploymentLocations)
+		}
+		if loc := single.DeploymentLocations[0]; loc.EnvironmentID != normalEnv.ID || loc.EnvironmentName != normalEnv.Name || loc.Namespace != single.Name {
+			t.Fatalf("普通应用部署位置不符: %+v", loc)
+		}
+		singleBound := *boundApp
+		if err := r.AttachDeploymentLocationsByID(ctx, &singleBound); err != nil {
+			t.Fatalf("装配失败: %v", err)
+		}
+		if len(singleBound.DeploymentLocations) != 1 {
+			t.Fatalf("接管应用应装配 1 个部署位置: %+v", singleBound.DeploymentLocations)
+		}
+		if loc := singleBound.DeploymentLocations[0]; loc.EnvironmentID != boundEnv.ID || loc.Namespace != "ns-bound" {
+			t.Fatalf("接管应用部署位置不符: %+v", loc)
+		}
+	})
 }

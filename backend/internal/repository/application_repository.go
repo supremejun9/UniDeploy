@@ -176,6 +176,19 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 	return nil
 }
 
+// AttachDeploymentLocationsByID 单应用装配部署位置（详情接口用），复用批量装配逻辑
+func (r *ApplicationRepository) AttachDeploymentLocationsByID(ctx context.Context, app *model.Application) error {
+	if app == nil {
+		return nil
+	}
+	tmp := []model.Application{*app}
+	if err := r.attachDeploymentLocations(ctx, tmp); err != nil {
+		return err
+	}
+	*app = tmp[0]
+	return nil
+}
+
 // DeploymentLocationOptions 应用部署位置筛选选项：环境下拉与命名空间下拉的数据源
 type DeploymentLocationOptions struct {
 	Environments []EnvironmentOption `json:"environments"`

@@ -38,7 +38,7 @@ import StatusTag from '../../components/StatusTag'
 import EmptyState from '../../components/EmptyState'
 import { formatDuration } from '../../utils/format'
 import type { Paged } from '../../types/api'
-import type { Application, UpdateApplicationPayload } from '../../types/application'
+import type { Application, DeploymentLocation, UpdateApplicationPayload } from '../../types/application'
 import type { DeploymentRecord, DeploymentStatus } from '../../types/deployment'
 import type { RegistryCredential } from '../../types/setting'
 
@@ -227,6 +227,25 @@ function tabItems(
   deploymentsQuery: UseQueryResult<Paged<DeploymentRecord>>,
   deploymentColumns: ColumnsType<DeploymentRecord>,
 ) {
+  // 位置渲染与列表页同款：多部署位置去重后逐个 Tag 展示;未部署过显示灰色占位
+  const renderLocations = (
+    record: Application,
+    pick: (l: DeploymentLocation) => string,
+    tagColor: string,
+  ) => {
+    const locs = record.deployment_locations ?? []
+    if (locs.length === 0) return <span style={{ color: '#bfbfbf' }}>未部署</span>
+    const values = [...new Set(locs.map(pick).filter(Boolean))]
+    return (
+      <Space size={4} wrap>
+        {values.map((v) => (
+          <Tag key={v} color={tagColor} style={{ marginInlineEnd: 0 }}>
+            {v}
+          </Tag>
+        ))}
+      </Space>
+    )
+  }
   return [
     {
       key: 'info',
@@ -258,6 +277,16 @@ function tabItems(
               </Space>
             ) : (
               <Tag>未配置</Tag>
+            )}
+          </Descriptions.Item>
+          <Descriptions.Item label="部署位置" span={2}>
+            {(app.deployment_locations?.length ?? 0) === 0 ? (
+              <span style={{ color: '#bfbfbf' }}>未部署</span>
+            ) : (
+              <Space size={8} wrap>
+                {renderLocations(app, (l) => l.environment_name, 'geekblue')}
+                {renderLocations(app, (l) => l.namespace, 'purple')}
+              </Space>
             )}
           </Descriptions.Item>
         </Descriptions>
