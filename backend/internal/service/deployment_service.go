@@ -244,7 +244,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		logger.L.Warn("同名环境软删重建检测失败", zap.String("env", env.Name), zap.Error(err))
 	} else if hit {
 		logger.L.Warn("检测到同名环境软删重建，历史记录与新环境共用 argoName/path，请核对 ArgoCD 应用归属",
-			zap.String("env", env.Name), zap.String("argoName", argoName))
+			zap.String("env", env.Name), zap.String("envID", env.ID), zap.String("argoName", argoName))
 	}
 
 	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。
