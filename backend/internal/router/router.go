@@ -297,15 +297,15 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			artifacts.DELETE("/:id", perm.Require(model.PermArtifactsDelete), h.Artifact.Delete)
 		}
 
-		// ---- 仪表盘（登录即可，查看类）----
+		// ---- 仪表盘（查看类：部署/构建聚合需 deployments:view，环境面需 environments:view）----
 		dash := authed.Group("/dashboard")
 		{
-			dash.GET("/overview", h.Dashboard.Overview)
-			dash.GET("/activity", h.Dashboard.Activity)
-			dash.GET("/environments", h.Dashboard.Environments)
-			dash.GET("/trends", h.Dashboard.Trends)
-			dash.GET("/dora", h.Dashboard.DORA)
-			dash.GET("/drift", h.Dashboard.Drift)
+			dash.GET("/overview", perm.Require(model.PermDeploymentsView), h.Dashboard.Overview)
+			dash.GET("/activity", perm.Require(model.PermDeploymentsView), h.Dashboard.Activity)
+			dash.GET("/environments", perm.Require(model.PermEnvironmentsView), h.Dashboard.Environments)
+			dash.GET("/trends", perm.Require(model.PermDeploymentsView), h.Dashboard.Trends)
+			dash.GET("/dora", perm.Require(model.PermDeploymentsView), h.Dashboard.DORA)
+			dash.GET("/drift", perm.Require(model.PermEnvironmentsView), h.Dashboard.Drift)
 		}
 
 		// ---- Pod 运维（全局维度：任意 namespace，需 pods:logs / pods:exec）----

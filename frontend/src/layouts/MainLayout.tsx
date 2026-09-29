@@ -43,12 +43,13 @@ function can(ctx: MenuContext, perm: string): boolean {
 }
 
 function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
-  const items: MenuProps['items'] = [
-    { key: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' },
-    { key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' },
-    { key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' },
-    { key: '/deployments/history', icon: <HistoryOutlined />, label: '部署历史' },
-  ]
+  const items: MenuProps['items'] = []
+  if (can(ctx, PERM.DeploymentsView)) {
+    items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' })
+  }
+  items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
+  items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
+  items.push({ key: '/deployments/history', icon: <HistoryOutlined />, label: '部署历史' })
   if (can(ctx, PERM.ApprovalsView)) {
     items.push({
       key: '/deployments/pending-approvals',
