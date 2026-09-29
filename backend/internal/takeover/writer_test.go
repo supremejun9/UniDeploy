@@ -74,8 +74,17 @@ func (f *fakeGitLab) handler() http.HandlerFunc {
 			if f.versions[body.Branch] == nil {
 				f.versions[body.Branch] = map[string]string{}
 			}
-			// 模拟 GitLab 乐观锁：update/delete 携带的 last_commit_id 与当前版本不符时整批 400
+			// 模拟 GitLab 乐观锁：update/delete 携带的 last_commit_id 与当前版本不符时整批 400；
+			// create 撞已存在文件（并发新建竞态）同样整批 400
 			for _, act := range body.Actions {
+				if act.Action == "create" {
+					if _, exists := f.files[body.Branch][act.FilePath]; exists {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"message":"` + act.FilePath + ` already exists"}`))
+						return
+					}
+					continue
+				}
 				if act.Action != "update" && act.Action != "delete" {
 					continue
 				}
@@ -319,7 +328,8 @@ func TestWriteUnauthorized(t *testing.T) {
 // racingClient 在 GetFile 返回后触发一次回调，模拟 GetFile 与 CommitFiles 之间的并发提交
 type racingClient struct {
 	WriterClient
-	onGetFile func()
+	onGetFile        func()
+	onGetFileMissing func() // GetFile 返回 NotFound 后触发一次，模拟探测与提交之间的并发创建
 }
 
 func (c *racingClient) GetFile(ctx context.Context, projectID, path, ref string) (*gitlab.File, error) {
@@ -327,6 +337,10 @@ func (c *racingClient) GetFile(ctx context.Context, projectID, path, ref string)
 	if err == nil && c.onGetFile != nil {
 		c.onGetFile()
 		c.onGetFile = nil
+	}
+	if err != nil && c.onGetFileMissing != nil {
+		c.onGetFileMissing()
+		c.onGetFileMissing = nil
 	}
 	return f, err
 }
@@ -393,5 +407,38 @@ func TestWrite_ConcurrentUpdateRejected(t *testing.T) {
 	defer fake.mu.Unlock()
 	if !strings.HasSuffix(fake.files["main"][conflictPath], "# concurrent commit\n") {
 		t.Errorf("并发版本内容不应被静默覆盖: %q", fake.files["main"][conflictPath])
+	}
+}
+
+func TestWrite_ConcurrentCreateRejected(t *testing.T) {
+	fake := newFakeGitLab()
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+	base := gitlab.NewClient(srv.URL, "tok")
+	conflictPath := "apps/office-bpm/Chart.yaml"
+	racing := &racingClient{WriterClient: base, onGetFileMissing: func() {
+		// 模拟 GetFile(NotFound) 与 commits 之间并发方抢先 create 同名文件
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.files["main"][conflictPath] = "raced-in\n"
+		fake.versionSeq++
+		fake.versions["main"][conflictPath] = fmt.Sprintf("c%d", fake.versionSeq)
+	}}
+
+	// 全新建三件套：探测时均不存在，提交时 create 撞并发创建的文件应 400 转可重试冲突
+	_, err := NewTemplateWriter(racing, "team/repo", "main").Write(context.Background(), sampleFiles(), WriteOptions{})
+	if !errors.Is(err, ErrFileConflict) {
+		t.Fatalf("create 竞态应报 ErrFileConflict: %v", err)
+	}
+	if !strings.Contains(err.Error(), "并发创建") {
+		t.Errorf("错误信息应含并发创建提示: %v", err)
+	}
+	if !strings.Contains(err.Error(), conflictPath) {
+		t.Errorf("错误信息应含冲突路径 %s: %v", conflictPath, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if got := fake.files["main"][conflictPath]; got != "raced-in\n" {
+		t.Errorf("并发创建的内容不应被静默覆盖: %q", got)
 	}
 }
