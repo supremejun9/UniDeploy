@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Descriptions, Input, Modal, Space, Spin, Tag, Typography } from 'antd'
 import {
   getApplicationValues,
@@ -12,8 +12,15 @@ import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
 
-export default function DeploymentTemplatePanel({ app }: { app: Application }) {
+export default function DeploymentTemplatePanel({
+  app,
+  onDirtyChange,
+}: {
+  app: Application
+  onDirtyChange?: (dirty: boolean) => void
+}) {
   const user = useAuthStore((s) => s.user)
+  const queryClient = useQueryClient()
   const permissions = useAuthStore((s) => s.permissions)
   const [snapshot, setSnapshot] = useState<ApplicationValues>()
   const [content, setContent] = useState('')
@@ -22,7 +29,7 @@ export default function DeploymentTemplatePanel({ app }: { app: Application }) {
   const [commitMessage, setCommitMessage] = useState('')
   const [commit, setCommit] = useState('')
   const [loadError, setLoadError] = useState('')
-  const valid = app.takeover?.status === 'registered'
+  const valid = !app.takeover || app.takeover.status === 'registered'
   const query = useQuery({
     queryKey: ['application-values', user?.id, app.id],
     queryFn: () => getApplicationValues(app.id),
@@ -40,12 +47,21 @@ export default function DeploymentTemplatePanel({ app }: { app: Application }) {
     (user?.role === 'admin' ||
       members.data?.some((m) => m.user_id === user?.id && m.role === 'owner'))
   useEffect(() => {
-    if (query.data && !snapshot) {
+    if (
+      query.data &&
+      (!snapshot ||
+        (!editing &&
+          content === snapshot.content &&
+          query.data.last_commit_id !== snapshot.last_commit_id))
+    ) {
       setSnapshot(query.data)
       setContent(query.data.content)
     }
-  }, [query.data, snapshot])
+  }, [query.data, snapshot, editing, content])
   const dirty = !!snapshot && content !== snapshot.content
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       if (dirty) {
@@ -63,13 +79,22 @@ export default function DeploymentTemplatePanel({ app }: { app: Application }) {
         last_commit_id: snapshot!.last_commit_id,
         message: commitMessage,
       }),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       setCommit(result.commit_id)
       setReview(false)
       setEditing(false)
-      // Use the returned commit as the version of this file; do not silently replace
-      // the editor with a later remote revision after our own commit.
+      // Record our committed snapshot before refreshing repository-backed summaries.
       setSnapshot((s) => (s ? { ...s, content, last_commit_id: result.commit_id } : s))
+      queryClient.setQueryData(['application-values', user?.id, app.id], {
+        ...snapshot,
+        content,
+        last_commit_id: result.commit_id,
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['application', app.id] }),
+        queryClient.invalidateQueries({ queryKey: ['applications'] }),
+        queryClient.invalidateQueries({ queryKey: ['application-values'] }),
+      ])
     },
   })
   const reload = async () => {
@@ -89,7 +114,7 @@ export default function DeploymentTemplatePanel({ app }: { app: Application }) {
         type="info"
         showIcon
         message="尚未绑定部署模板"
-        description="此功能用于已登记的接管应用，需具备 GitOps 仓库、分支、Chart 和 values 路径。"
+        description="接管绑定已失效，请先核对 GitOps 仓库和登记状态。"
       />
     )
   if (query.isLoading && !snapshot) return <Spin />

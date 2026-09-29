@@ -344,3 +344,7 @@ func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff t
 	}
 	return res.RowsAffected, res.Error
 }
+
+func (r *DeploymentRepository) UpdateGitOpsImage(ctx context.Context, id, image string) error {
+	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).Where("id = ?", id).Update("git_ops_image", image).Error
+}

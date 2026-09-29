@@ -1,0 +1,40 @@
+.pods-panel {
+  width: 100%;
+  min-width: 0;
+}
+
+.pods-panel__filters {
+  margin-bottom: 16px;
+}
+
+.pods-panel .ant-table-thead > tr > th {
+  white-space: nowrap;
+}
+
+.pods-panel .ant-table-cell {
+  vertical-align: middle;
+}
+
+.pods-panel__name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+}
+
+.pods-panel__reason,
+.pods-panel__image-version {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-inline-end: 0;
+}
+
+.pods-panel__timestamp {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

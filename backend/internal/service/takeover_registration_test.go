@@ -170,10 +170,10 @@ func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 	}
 	apps := repository.NewApplicationRepository(tx)
 	if _, err := (&ApplicationService{apps: apps}).Update(context.Background(), first.ID, UpdateApplicationInput{}); err == nil {
-		t.Fatal("takeover app editable by normal path")
+		t.Fatal("takeover app accepted empty configuration edit")
 	}
-	if _, err := (&DeploymentService{apps: apps}).CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: first.ID, ImageTag: "new"}, middleware.CurrentUser{}); err == nil {
-		t.Fatal("takeover app deployable by normal path")
+	if _, err := (&DeploymentService{apps: apps, envs: repository.NewEnvironmentRepository(tx)}).CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: first.ID, ImageTag: "new"}, middleware.CurrentUser{}); err == nil {
+		t.Fatal("takeover app accepted deployment without a bound environment")
 	}
 	if err := repository.NewTakeoverRepository(tx).MarkRegistrationRolledBack(context.Background(), first.ID); err != nil {
 		t.Fatal(err)

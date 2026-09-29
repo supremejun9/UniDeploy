@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Form, Input, InputNumber, Modal, Select, message } from 'antd'
+import { Alert, Form, Input, Modal, Select, message } from 'antd'
 import { createApplication } from '../../api/applications'
 import { listCredentials } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
@@ -10,9 +10,6 @@ interface FormValues {
   name: string
   git_repo: string
   dockerfile_path?: string
-  default_replicas?: number
-  cpu_limit?: string
-  memory_limit?: string
   registry_type?: string
   registry_url?: string
   registry_credential_id?: string
@@ -48,9 +45,6 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       name: values.name,
       git_repo: values.git_repo,
       dockerfile_path: values.dockerfile_path || undefined,
-      default_replicas: values.default_replicas ?? undefined,
-      cpu_limit: values.cpu_limit || undefined,
-      memory_limit: values.memory_limit || undefined,
       registry_type: values.registry_type || undefined,
       registry_url: values.registry_url || undefined,
       registry_credential_id: values.registry_credential_id || undefined,
@@ -105,15 +99,13 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
         <Form.Item name="dockerfile_path" label="Dockerfile 路径" initialValue="/Dockerfile">
           <Input placeholder="/Dockerfile" />
         </Form.Item>
-        <Form.Item name="default_replicas" label="默认副本数" initialValue={1}>
-          <InputNumber min={1} max={100} style={{ width: '100%' }} />
-        </Form.Item>
-        <Form.Item name="cpu_limit" label="CPU 限制" initialValue="500m">
-          <Input placeholder="500m" />
-        </Form.Item>
-        <Form.Item name="memory_limit" label="内存限制" initialValue="1Gi">
-          <Input placeholder="1Gi" />
-        </Form.Item>
+        <Alert
+          type="info"
+          showIcon
+          message="副本数和资源限制从部署配置仓库 YAML 读取"
+          description="请在部署配置仓库准备 apps/<应用名>/values.yaml；创建后可在应用详情中编辑并同步 Git。"
+          style={{ marginBottom: 16 }}
+        />
         <Form.Item name="registry_type" label="镜像仓库类型">
           <Select
             allowClear

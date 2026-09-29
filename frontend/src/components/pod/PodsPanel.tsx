@@ -16,14 +16,16 @@ import dayjs from 'dayjs'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
 import EmptyState from '../EmptyState'
-import StatusTag from '../StatusTag'
+import StatusTag, { k8sStatusToTag } from '../StatusTag'
 import PodLogsDrawer from './PodLogsDrawer'
 import PodTerminalModal from './PodTerminalModal'
 import NetworkTestModal from './NetworkTestModal'
 import type { PodSummary } from '../../types/pod'
+import './pods-panel.css'
 
 interface PodsPanelProps {
   applicationId: string
+  environmentId?: string
 }
 
 type ModalTarget = { kind: 'logs' | 'shell' | 'nettest'; pod: PodSummary }
@@ -36,7 +38,7 @@ function imageTag(image: string): string {
   return idx >= 0 ? lastSegment.slice(idx + 1) : lastSegment
 }
 
-export default function PodsPanel({ applicationId }: PodsPanelProps) {
+export default function PodsPanel({ applicationId, environmentId }: PodsPanelProps) {
   const [environment, setEnvironment] = useState<string>('all')
   const [status, setStatus] = useState<string | undefined>()
   const [target, setTarget] = useState<ModalTarget | null>(null)
@@ -69,37 +71,47 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
     {
       title: 'Pod 名称',
       dataIndex: 'name',
+      width: 300,
       render: (name: string, record) => (
-        <Space size={6}>
-          <Typography.Text code>{name}</Typography.Text>
-          {record.reason && <Tooltip title={record.reason}><Tag color="orange">{record.reason}</Tag></Tooltip>}
-        </Space>
+        <div>
+          <Tooltip title={name}>
+            <Typography.Text className="pods-panel__name">{name}</Typography.Text>
+          </Tooltip>
+          {record.reason && <Tooltip title={record.reason}><Tag color="orange" className="pods-panel__reason">{record.reason}</Tag></Tooltip>}
+        </div>
       ),
     },
     {
       title: '环境',
       dataIndex: 'environment',
-      width: 100,
+      width: 80,
+      ellipsis: true,
       render: (env: string) => <Tag color="geekblue">{env}</Tag>,
+    },
+    {
+      title: '命名空间',
+      dataIndex: 'namespace',
+      width: 110,
+      ellipsis: true,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 110,
-      render: (s: string) => <StatusTag status={s} />,
+      width: 115,
+      render: (s: string) => <StatusTag {...k8sStatusToTag(s)} />,
     },
     {
       title: '镜像版本',
       key: 'image-version',
-      width: 130,
+      width: 170,
       render: (_, record) => {
         const containers = record.containers ?? []
         if (containers.length === 0) return '-'
         return (
-          <Space direction="vertical" size={2}>
+          <Space direction="vertical" size={2} style={{ maxWidth: '100%' }}>
             {containers.map((c) => (
               <Tooltip key={c.name} title={`${c.name} · ${c.image}`}>
-                <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                <Tag color="cyan" className="pods-panel__image-version">
                   {imageTag(c.image)}
                 </Tag>
               </Tooltip>
@@ -111,7 +123,8 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
     {
       title: '节点',
       dataIndex: 'node',
-      width: 160,
+      width: 110,
+      ellipsis: true,
       render: (n: string) => <Typography.Text type="secondary">{n || '-'}</Typography.Text>,
     },
     {
@@ -125,12 +138,13 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
       title: '创建时间',
       dataIndex: 'created_at',
       width: 165,
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      render: (v: string) => <span className="pods-panel__timestamp">{dayjs(v).format('YYYY-MM-DD HH:mm:ss')}</span>,
     },
     {
       title: '操作',
       key: 'actions',
-      width: 230,
+      width: 280,
+      fixed: 'right',
       render: (_, record) => (
         <Space size={4}>
           <Button
@@ -160,16 +174,18 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
   ]
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Form layout="inline" component="div">
+    <div className="pods-panel">
+      <Form layout="inline" component="div" className="pods-panel__filters">
         <Form.Item label="环境" style={{ marginBottom: 8 }}>
           <Select
             style={{ width: 160 }}
             value={environment}
             onChange={setEnvironment}
             options={[
-              { value: 'all', label: '全部环境' },
-              ...(envQuery.data ?? []).map((env) => ({ value: env.name, label: env.name })),
+              { value: 'all', label: environmentId ? '绑定环境' : '全部环境' },
+              ...(envQuery.data ?? [])
+                .filter((env) => !environmentId || env.id === environmentId)
+                .map((env) => ({ value: env.name, label: env.name })),
             ]}
             placeholder="选择环境"
           />
@@ -194,6 +210,8 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
       <Table<PodSummary>
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
         size="middle"
+        tableLayout="fixed"
+        scroll={{ x: 1420 }}
         columns={columns}
         dataSource={pods}
         loading={podsQuery.isLoading}
@@ -225,6 +243,6 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
         pod={target?.kind === 'nettest' ? target.pod : null}
         onClose={() => setTarget(null)}
       />
-    </Space>
+    </div>
   )
 }

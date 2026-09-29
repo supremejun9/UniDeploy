@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import DeploymentHistoryPage from './DeploymentHistory'
 import { listDeployments } from '../api/deployments'
 import { listAllApplications } from '../api/applications'
@@ -38,12 +39,25 @@ function makeSuccessRecord(): DeploymentRecord {
   }
 }
 
+function DetailURL() {
+  const location = useLocation()
+  return (
+    <div>
+      {location.pathname}
+      {location.search}
+    </div>
+  )
+}
+
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <DeploymentHistoryPage />
+      <MemoryRouter initialEntries={['/deployments/history']}>
+        <Routes>
+          <Route path="/deployments/history" element={<DeploymentHistoryPage />} />
+          <Route path="/deployments" element={<DetailURL />} />
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -61,6 +75,26 @@ beforeEach(() => {
 
 // F-11：部署历史「回滚」按钮消费后端 permissions（deployments:rollback）
 describe('部署历史回滚按钮权限显隐', () => {
+  it.each([
+    'pending',
+    'running',
+    'pending_approval',
+    'approved',
+    'failed',
+    'success',
+    'rollback',
+    'rejected',
+  ] as const)('%s 状态仍可打开对应部署详情', async (status) => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view'])
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [{ ...makeSuccessRecord(), status }],
+      total: 1,
+    } as never)
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /详\s*情/ }))
+    expect(await screen.findByText('/deployments?deployment=d1')).toBeInTheDocument()
+  })
   it('无 deployments:rollback 权限时按钮禁用', async () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view'])

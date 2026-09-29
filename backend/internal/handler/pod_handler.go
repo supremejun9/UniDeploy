@@ -131,7 +131,7 @@ func (h *PodHandler) requireAppVisible(c *gin.Context, applicationID string) boo
 // ListForApplication
 //
 //	@Summary		应用 Pod 列表
-//	@Description	按应用名作为 namespace 查询各环境的真实 Pod（含状态/节点/重启次数）
+//	@Description	普通应用按同名 namespace 查询各环境；接管应用按绑定环境、namespace 和 Deployment 查询 Pod
 //	@Tags			Pod 管理
 //	@Produce		json
 //	@Security		BearerAuth
@@ -184,12 +184,12 @@ func (h *PodHandler) Logs(c *gin.Context) {
 // AppLogs
 //
 //	@Summary		应用 Pod 日志（应用维度）
-//	@Description	按应用读取自己 namespace 内的 Pod 日志：namespace 必须与应用名一致；prod 环境额外要求 pods:logs
+//	@Description	校验应用运行位置与 Pod 归属后读取日志；生产环境额外要求 pods:logs
 //	@Tags			Pod 管理
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			id			path	string	true	"应用 ID（UUID）"
-//	@Param			namespace	path	string	true	"命名空间（必须与应用名一致）"
+//	@Param			namespace	path	string	true	"应用命名空间（接管应用使用登记绑定）"
 //	@Param			name		path	string	true	"Pod 名称"
 //	@Param			container	query	string	false	"容器名"
 //	@Param			environment	query	string	false	"环境名"

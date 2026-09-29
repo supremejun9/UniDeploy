@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AuditOutlined, SyncOutlined } from '@ant-design/icons'
@@ -24,17 +24,33 @@ import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
 import { listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
-import { createDeployment, getDeploymentApproval, getDeploymentStatus, syncDeployment } from '../api/deployments'
+import {
+  createDeployment,
+  getDeploymentApproval,
+  getDeploymentStatus,
+  syncDeployment,
+} from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
 import StatusTag from '../components/StatusTag'
+import { useAuthStore } from '../stores/authStore'
 import type { ResourceNode } from '../types/deployment'
-
-
 
 export default function DeploymentConsolePage() {
   const [searchParams, setSearchParams] = useSearchParams()
+  const userId = useAuthStore((s) => s.user?.id)
+  const resumeKey = userId ? `unideploy-last-deployment:${userId}` : null
+  const hasPreset = searchParams.has('application') || searchParams.has('image')
+  const [resumedDeploymentId, setResumedDeploymentId] = useState<string | null>(() => {
+    if (!resumeKey || hasPreset) return null
+    try {
+      return sessionStorage.getItem(resumeKey)
+    } catch {
+      return null
+    }
+  })
+  const formEdited = useRef(hasPreset)
   // 支持从构建记录页「部署」跳转预填：?application=<id>&image=<tag>
   const [applicationId, setApplicationId] = useState<string | undefined>(
     searchParams.get('application') ?? undefined,
@@ -47,13 +63,27 @@ export default function DeploymentConsolePage() {
   // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
   const [confirmOpen, setConfirmOpen] = useState(false)
   // deploymentId 写入 URL 查询参数：刷新页面/分享链接后仍能继续跟踪在途部署
-  const deploymentId = searchParams.get('deployment')
+  const urlDeploymentId = searchParams.get('deployment')
+  const deploymentId = urlDeploymentId ?? resumedDeploymentId
+  const rememberDeployment = (id: string | null) => {
+    setResumedDeploymentId(id)
+    if (!resumeKey) return
+    try {
+      if (id) sessionStorage.setItem(resumeKey, id)
+      else sessionStorage.removeItem(resumeKey)
+    } catch {
+      /* URL tracking still works when browser storage is unavailable. */
+    }
+  }
   const setDeploymentId = (id: string | null) => {
+    rememberDeployment(id)
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev)
         if (id) {
           next.set('deployment', id)
+          next.delete('application')
+          next.delete('image')
         } else {
           next.delete('deployment')
         }
@@ -62,6 +92,19 @@ export default function DeploymentConsolePage() {
       { replace: true },
     )
   }
+
+  // Restore a bare menu URL to the same shareable record URL after a return/refresh.
+  useEffect(() => {
+    if (!deploymentId || urlDeploymentId) return
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.set('deployment', deploymentId)
+        return next
+      },
+      { replace: true },
+    )
+  }, [deploymentId, urlDeploymentId, setSearchParams])
 
   // 应用/镜像仅在初始跳转时作为预填参数，选择变化后即从 URL 清除，避免残留回填
   const consumePresetParams = () => {
@@ -82,16 +125,22 @@ export default function DeploymentConsolePage() {
     queryKey: ['applications-for-deploy'],
     queryFn: listAllApplications,
   })
+  const selectedApp = (apps ?? []).find((app) => app.id === applicationId)
+  const gitOpsApp = selectedApp?.takeover ? selectedApp : undefined
 
   const { data: environments } = useQuery({
     queryKey: ['environments-active'],
     queryFn: () => listEnvironments({ is_active: true }),
   })
 
-  const { data: remoteTags, isLoading: tagsLoading, error: tagsError } = useQuery({
+  const {
+    data: remoteTags,
+    isLoading: tagsLoading,
+    error: tagsError,
+  } = useQuery({
     queryKey: ['application-images', applicationId],
     queryFn: () => listApplicationImages(applicationId!),
-    enabled: !!applicationId,
+    enabled: !!selectedApp,
   })
 
   const imageTagOptions = useMemo(() => {
@@ -112,21 +161,45 @@ export default function DeploymentConsolePage() {
   })
 
   const submitDeployment = () => {
-    if (!(applicationId && environmentId && imageTag)) return
+    if (!(applicationId && targetEnvironmentId && imageTag) || !selectedApp) return
     deployMutation.mutate({
       application_id: applicationId,
-      environment_id: environmentId,
+      environment_id: targetEnvironmentId,
       image_tag: imageTag,
       description: description || undefined,
     })
   }
 
-  const { data: status, isFetching: statusLoading } = useQuery({
+  const {
+    data: status,
+    isFetching: statusLoading,
+    error: statusError,
+    refetch: reloadStatus,
+  } = useQuery({
     queryKey: ['deployment-status', deploymentId],
     queryFn: () => getDeploymentStatus(deploymentId!),
     enabled: !!deploymentId,
     refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
+
+  // A persisted record is the source for restoring the form, never a new deployment request.
+  useEffect(() => {
+    const record = status?.record
+    if (!record || record.id !== deploymentId) return
+    setResumedDeploymentId(record.id)
+    if (resumeKey) {
+      try {
+        sessionStorage.setItem(resumeKey, record.id)
+      } catch {
+        /* optional resume */
+      }
+    }
+    if (formEdited.current) return
+    setApplicationId(record.application_id)
+    setEnvironmentId(record.environment_id)
+    setImageTag(record.image_tag)
+    setDescription(record.description ?? '')
+  }, [status?.record, deploymentId, resumeKey])
 
   const awaitingApproval = status?.record.status === 'pending_approval'
   const { data: approval } = useQuery({
@@ -142,20 +215,37 @@ export default function DeploymentConsolePage() {
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
-  const appOptions = (apps ?? []).map((a) => ({ label: a.takeover ? `${a.name}（接管应用，请通过 GitOps 发布）` : a.name, value: a.id, disabled: !!a.takeover }))
+  const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
   const selectedEnv = useMemo(
-    () => (environments ?? []).find((e) => e.id === environmentId),
-    [environments, environmentId],
+    () =>
+      (environments ?? []).find(
+        (e) => e.id === (gitOpsApp?.takeover?.environment_id ?? environmentId),
+      ),
+    [environments, environmentId, gitOpsApp],
   )
-  const envOptions = (environments ?? []).map((e) => ({ label: e.name, value: e.id }))
-  const canDeploy = !!applicationId && !!environmentId && !!imageTag && !(apps ?? []).find((a) => a.id === applicationId)?.takeover
+  const boundEnvironment = gitOpsApp?.takeover?.environment_id
+  const targetEnvironmentId = boundEnvironment ?? environmentId
+  const envOptions = (environments ?? [])
+    .filter((e) => !boundEnvironment || e.id === boundEnvironment)
+    .map((e) => ({ label: e.name, value: e.id }))
+  const canDeploy = !!selectedApp && !!selectedEnv && !!imageTag
+
+  const selectApplication = (id: string) => {
+    if (id === applicationId) return
+    formEdited.current = true
+    setApplicationId(id)
+    setImageTag(undefined)
+    setEnvironmentId(undefined)
+    setConfirmOpen(false)
+    consumePresetParams()
+  }
 
   const appName = (apps ?? []).find((a) => a.id === applicationId)?.name ?? ''
   const envName = selectedEnv?.name ?? ''
 
   // prod 环境先弹二次确认，非 prod 保持原体验直接发起
   const handleDeployClick = () => {
-    if (!(applicationId && environmentId && imageTag)) return
+    if (!canDeploy) return
     if (selectedEnv?.is_production) {
       setConfirmOpen(true)
       return
@@ -172,7 +262,9 @@ export default function DeploymentConsolePage() {
       dataIndex: 'health',
       width: 120,
       render: (h: string) => (
-        <Tag color={h === 'Healthy' ? 'success' : h === 'Degraded' ? 'error' : 'processing'}>{h}</Tag>
+        <Tag color={h === 'Healthy' ? 'success' : h === 'Degraded' ? 'error' : 'processing'}>
+          {h}
+        </Tag>
       ),
     },
   ]
@@ -196,60 +288,73 @@ export default function DeploymentConsolePage() {
               optionFilterProp="label"
               placeholder="搜索并选择应用"
               value={applicationId}
-              onChange={(v) => {
-                setApplicationId(v)
-                setImageTag(undefined)
-                consumePresetParams()
-              }}
+              onChange={selectApplication}
               options={appOptions}
             />
           </Col>
-          <Col xs={24} md={6}>
-            <div style={{ marginBottom: 8 }}>镜像版本</div>
-            <Select
-              style={{ width: '100%' }}
-              placeholder={tagsLoading ? '正在拉取镜像列表…' : '选择镜像 Tag'}
-              value={imageTag}
-              onChange={(v) => {
-                setImageTag(v)
-                consumePresetParams()
-              }}
-              options={imageTagOptions}
-              loading={tagsLoading}
-              notFoundContent={tagsError ? '拉取镜像列表失败' : '暂无可用版本'}
-            />
-          </Col>
-          <Col xs={24} md={6}>
-            <div style={{ marginBottom: 8 }}>目标环境</div>
-            <Select
-              style={{ width: '100%' }}
-              placeholder="选择环境"
-              value={environmentId}
-              onChange={setEnvironmentId}
-              options={envOptions}
-              notFoundContent="暂无活跃环境"
-            />
-          </Col>
-          <Col xs={24}>
-            {selectedEnv?.require_approval && (
-              <Alert
-                type="warning"
-                showIcon
-                icon={<AuditOutlined />}
-                message="该环境需要审批"
-                description={`提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`}
+          <>
+            <Col xs={24} md={6}>
+              <div style={{ marginBottom: 8 }}>镜像版本</div>
+              <Select
+                style={{ width: '100%' }}
+                placeholder={tagsLoading ? '正在拉取镜像列表…' : '选择镜像 Tag'}
+                value={imageTag}
+                onChange={(v) => {
+                  formEdited.current = true
+                  setImageTag(v)
+                  consumePresetParams()
+                }}
+                options={imageTagOptions}
+                loading={tagsLoading}
+                notFoundContent={tagsError ? extractErrorMessage(tagsError) : '暂无可用版本'}
               />
-            )}
-          </Col>
-          <Col xs={24} md={6}>
-            <div style={{ marginBottom: 8 }}>部署描述（可选）</div>
-            <Input
-              placeholder="如：修复登录超时问题"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </Col>
+            </Col>
+            <Col xs={24} md={6}>
+              <div style={{ marginBottom: 8 }}>目标环境</div>
+              <Select
+                style={{ width: '100%' }}
+                placeholder="选择环境"
+                value={targetEnvironmentId}
+                onChange={(id) => {
+                  formEdited.current = true
+                  setEnvironmentId(id)
+                }}
+                options={envOptions}
+                notFoundContent="暂无活跃环境"
+              />
+            </Col>
+            <Col xs={24}>
+              {selectedEnv?.require_approval && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  icon={<AuditOutlined />}
+                  message="该环境需要审批"
+                  description={`提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`}
+                />
+              )}
+            </Col>
+            <Col xs={24} md={6}>
+              <div style={{ marginBottom: 8 }}>部署描述（可选）</div>
+              <Input
+                placeholder="如：修复登录超时问题"
+                value={description}
+                onChange={(e) => {
+                  formEdited.current = true
+                  setDescription(e.target.value)
+                }}
+              />
+            </Col>
+          </>
         </Row>
+        {tagsError && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginTop: 16 }}
+            message={`镜像版本加载失败：${extractErrorMessage(tagsError)}`}
+          />
+        )}
         <Divider style={{ margin: '16px 0' }} />
         <Space>
           <Button
@@ -261,7 +366,7 @@ export default function DeploymentConsolePage() {
             部署
           </Button>
           <span style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12 }}>
-            镜像列表按推送时间倒序，来自应用配置的 Harbor / Docker Hub 仓库
+            镜像列表按推送时间倒序，来自应用镜像仓库
           </span>
         </Space>
       </Card>
@@ -273,6 +378,9 @@ export default function DeploymentConsolePage() {
           extra={
             <Space>
               {statusLoading && <Spin size="small" />}
+              <Button size="small" onClick={() => setDeploymentId(null)}>
+                收起详情
+              </Button>
               {record && !terminal && (
                 <Button
                   size="small"
@@ -286,7 +394,22 @@ export default function DeploymentConsolePage() {
             </Space>
           }
         >
-          {status?.error && <Alert type="warning" showIcon message={status.error} style={{ marginBottom: 16 }} />}
+          {statusError && (
+            <Alert
+              type="error"
+              showIcon
+              message={`部署详情加载失败：${extractErrorMessage(statusError)}`}
+              action={
+                <Button size="small" onClick={() => reloadStatus()}>
+                  重试
+                </Button>
+              }
+              style={{ marginBottom: 16 }}
+            />
+          )}
+          {status?.error && (
+            <Alert type="warning" showIcon message={status.error} style={{ marginBottom: 16 }} />
+          )}
           {awaitingApproval && (
             <Alert
               type="info"
@@ -303,7 +426,8 @@ export default function DeploymentConsolePage() {
                   ))}
                   {approval?.expires_at && (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      审批截止：{dayjs(approval.expires_at).format('YYYY-MM-DD HH:mm')}（超时自动拒绝）
+                      审批截止：{dayjs(approval.expires_at).format('YYYY-MM-DD HH:mm')}
+                      （超时自动拒绝）
                     </Typography.Text>
                   )}
                 </Space>
@@ -324,13 +448,17 @@ export default function DeploymentConsolePage() {
                   {record.environment?.name ?? record.environment_id}
                 </Descriptions.Item>
                 <Descriptions.Item label="镜像版本">{record.image_tag}</Descriptions.Item>
-                <Descriptions.Item label="ArgoCD 应用">{record.argocd_application_name}</Descriptions.Item>
+                <Descriptions.Item label="ArgoCD 应用">
+                  {record.argocd_application_name}
+                </Descriptions.Item>
                 <Descriptions.Item label="操作人">{record.operator}</Descriptions.Item>
                 <Descriptions.Item label="开始时间">
                   {record.started_at ? dayjs(record.started_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
                 </Descriptions.Item>
                 <Descriptions.Item label="结束时间">
-                  {record.finished_at ? dayjs(record.finished_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
+                  {record.finished_at
+                    ? dayjs(record.finished_at).format('YYYY-MM-DD HH:mm:ss')
+                    : '-'}
                 </Descriptions.Item>
                 <Descriptions.Item label="描述">{record.description || '-'}</Descriptions.Item>
               </Descriptions>

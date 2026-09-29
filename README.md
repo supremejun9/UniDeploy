@@ -369,6 +369,18 @@ ArgoCD 状态更新默认由后端每 5 秒轮询获取；配置 Webhook 后，�
 3. 侧边栏「流水线构建」聚合页查看所有应用的构建历史与状态
 4. 构建成功后到「部署控制台」选择新构建的镜像 Tag 部署（配合镜像仓库集成验证产物存在）
 
+应用详情 → **基本信息 → 编辑应用** 在同一个弹窗维护源码 Git 地址、镜像仓库类型、地址与凭证，以及副本数和资源限制。普通应用和接管应用均提供入口；接管应用允许源码仓库留空，单独配置镜像仓库。仓库保存需要 `applications:edit` 权限和应用访问权限，源码/镜像仓库配置独立于已登记的 GitOps 部署绑定。
+
+## 应用副本数和资源限制（Git YAML）
+
+应用列表和详情从部署配置仓库读取副本数与各容器的 CPU/内存限制。应用详情 → **基本信息 → 编辑应用** 可修改并提交回同一个 YAML；也可在 **部署模板** 中编辑完整 values。统一点击“保存”，只提交实际修改的字段；副本和资源只读时仍可编辑仓库，保存失败时保留输入并明确提示已保存的部分。保存成功后刷新列表及详情，显示 GitLab 提交版本；是否部署到集群取决于 ArgoCD 同步策略。
+
+- **普通应用**：系统设置需有唯一的 `template` 用途 GitLab 仓库，使用其默认分支、`apps/<应用名>/values.yaml` 和 `templates/generic` Chart，命名空间为应用名。源码仓库仍独立用于构建。需先在配置仓库准备对应 values 文件和 Chart；文件不存在或读取失败时显示“读取失败”，不使用数据库中的历史默认值。
+- **接管应用**：使用已登记的 GitOps 仓库、分支、values 路径、Chart 和命名空间；回滚后的登记不允许提交。
+- values 使用当前模板结构：`app.name` / `app.namespace`、`replicas`、`containers[].name`、`containers[].resources.limits.cpu` / `memory`。未配置限制显示“未限制”，零副本保留为 0。
+- 表单只修改副本数和指定容器的限制，保留其他容器、requests、其他资源和 YAML 注释。资源数量必须有效，限制不能低于已有 requests；提交前校验 Helm 渲染和文件版本，版本冲突时保留编辑内容。
+- 提交需要应用负责人或管理员身份，以及 `applications:edit` 和 `deployments:create` 权限。要求审批的关联环境保持只读。普通应用信息接口 `PUT /applications/:id` 不再接受副本数和资源限制修改，统一使用带 `last_commit_id` 的 `PUT /applications/:id/deployment-config`。
+
 ## 接管存量应用（Phase 5.8）
 
 将集群中已存在的 Deployment（手工 `kubectl apply`、旧脚本或其它工具部署）纳入 UniDeploy + ArgoCD GitOps 管理体系：**扫描 → 预览 → 接管 → 任务跟踪**，全程不改动集群中正在运行的负载。
@@ -466,6 +478,10 @@ GITLAB_BRANCH=main \
 > ```
 
 ### 容器镜像
+
+本机日常启动使用“启动发布平台.command”，复用已有镜像；修改源码后使用“更新代码并启动.command”。本地更新依次构建后端、前端，降低 Go/Node 同时编译的内存峰值。两个构建目录通过 `.dockerignore` 排除本机依赖、构建产物及环境配置；Go 模块和编译缓存、npm 下载缓存由 BuildKit 保留，后续源码变更可复用。首次启用新缓存仍需下载依赖并完成一次编译。
+
+启动入口会检查数据库就绪以及 HTML 引用的 JS/CSS 是否可加载、类型是否正确，检查通过后打开带刷新参数的页面。Nginx 禁止缓存 HTML，带哈希的 `/assets/` 资源可长期缓存，缺失资源返回 404，避免旧入口页引用已删除 JS 时出现白屏。
 
 ```bash
 cd backend  && docker build -t unideploy/backend:dev .
@@ -575,4 +591,3 @@ WECOM_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
 - **实时日志**：`GET /api/v1/deployments/:id/pod-logs?pod=&container=`（2s 轮询 tail 500 行），支持自动跟随/暂停、滚动到底部、容器切换、复制
 
 构建日志抽屉同样支持自动跟随暂停、滚动到底部与一键复制全部日志。
-

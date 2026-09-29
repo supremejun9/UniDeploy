@@ -6,13 +6,12 @@ import type {
   ApplicationListParams,
   ApplicationMember,
   CreateApplicationPayload,
+  DeploymentConfig,
   ImageTagInfo,
   UpdateApplicationPayload,
 } from '../types/application'
 
-export async function listApplications(
-  params: ApplicationListParams,
-): Promise<Paged<Application>> {
+export async function listApplications(params: ApplicationListParams): Promise<Paged<Application>> {
   const res = await client.get<ApiEnvelope<Paged<Application>>, ApiEnvelope<Paged<Application>>>(
     '/v1/applications',
     { params },
@@ -99,6 +98,8 @@ export async function removeApplicationMember(id: string, userId: string): Promi
 }
 
 export interface ApplicationValues {
+  deployment_config?: DeploymentConfig
+  deployment_config_error?: string
   repo_url: string
   branch: string
   chart_path: string
@@ -107,11 +108,36 @@ export interface ApplicationValues {
   last_commit_id: string
   read_only_reason?: string
 }
-export async function getApplicationValues(id: string): Promise<ApplicationValues> {
-  const res = await client.get<ApiEnvelope<ApplicationValues>, ApiEnvelope<ApplicationValues>>(`/v1/applications/${id}/template-values`)
+
+export interface UpdateDeploymentConfigPayload {
+  replicas?: number
+  containers: { name: string; cpu_limit?: string; memory_limit?: string }[]
+  last_commit_id: string
+}
+
+export async function saveDeploymentConfig(
+  id: string,
+  payload: UpdateDeploymentConfigPayload,
+): Promise<{ commit_id: string }> {
+  const res = await client.put<
+    ApiEnvelope<{ commit_id: string }>,
+    ApiEnvelope<{ commit_id: string }>
+  >(`/v1/applications/${id}/deployment-config`, payload, { timeout: 90000 })
   return res.data
 }
-export async function saveApplicationValues(id: string, payload: {content: string; last_commit_id: string; message: string}): Promise<{commit_id: string}> {
-  const res = await client.put<ApiEnvelope<{commit_id: string}>, ApiEnvelope<{commit_id: string}>>(`/v1/applications/${id}/template-values`, payload, {timeout: 90000})
+export async function getApplicationValues(id: string): Promise<ApplicationValues> {
+  const res = await client.get<ApiEnvelope<ApplicationValues>, ApiEnvelope<ApplicationValues>>(
+    `/v1/applications/${id}/template-values`,
+  )
+  return res.data
+}
+export async function saveApplicationValues(
+  id: string,
+  payload: { content: string; last_commit_id: string; message: string },
+): Promise<{ commit_id: string }> {
+  const res = await client.put<
+    ApiEnvelope<{ commit_id: string }>,
+    ApiEnvelope<{ commit_id: string }>
+  >(`/v1/applications/${id}/template-values`, payload, { timeout: 90000 })
   return res.data
 }

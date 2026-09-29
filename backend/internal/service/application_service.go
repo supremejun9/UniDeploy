@@ -5,17 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"github.com/unideploy/unideploy/pkg/logger"
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -54,7 +50,7 @@ type ApplicationService struct {
 	argo    ArgoCDClientFactory
 }
 
-// argo 为 nil 时（如单测场景）跳过副本数同步，仅更新数据库
+// 默认副本与资源限制通过部署配置仓库读写。
 func NewApplicationService(
 	apps *repository.ApplicationRepository,
 	registryMgr *registry.Manager,
@@ -166,20 +162,32 @@ func (s *ApplicationService) Get(ctx context.Context, id string) (*model.Applica
 		}
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	s.loadDeploymentConfig(ctx, app)
 	return app, nil
 }
 
 func (s *ApplicationService) List(ctx context.Context, filter repository.ApplicationListFilter) (*repository.ApplicationListResult, error) {
-	return s.apps.List(ctx, filter)
+	result, err := s.apps.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	s.loadDeploymentConfigs(ctx, result.Items)
+	return result, nil
 }
 
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {
+	if in.DefaultReplicas != nil || in.CPULimit != nil || in.MemoryLimit != nil {
+		return nil, errx.Validation("副本数和资源限制请通过部署配置表单修改并同步到 Git YAML")
+	}
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if app.Takeover != nil {
-		return nil, errx.Validation("接管应用暂不支持普通应用配置修改，请在 GitOps 仓库维护")
+	if app.Takeover != nil && (in.Name != nil || in.DockerfilePath != nil ||
+		(in.GitRepo == nil && in.RegistryType == nil && in.RegistryURL == nil && in.RegistryCredentialID == nil)) {
+		return nil, errx.Validation("接管应用仅支持修改源码仓库和镜像仓库配置")
 	}
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
@@ -202,27 +210,13 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	if in.GitRepo != nil {
 		gitRepo := strings.TrimSpace(*in.GitRepo)
-		if gitRepo == "" {
+		if gitRepo == "" && app.Takeover == nil {
 			return nil, errx.Validation("Git 仓库地址不能为空")
 		}
 		app.GitRepo = gitRepo
 	}
 	if in.DockerfilePath != nil {
 		app.DockerfilePath = *in.DockerfilePath
-	}
-	replicasChanged := false
-	if in.DefaultReplicas != nil {
-		if *in.DefaultReplicas < 1 {
-			return nil, errx.Validation("副本数必须大于等于 1")
-		}
-		replicasChanged = *in.DefaultReplicas != app.DefaultReplicas
-		app.DefaultReplicas = *in.DefaultReplicas
-	}
-	if in.CPULimit != nil {
-		app.CPULimit = *in.CPULimit
-	}
-	if in.MemoryLimit != nil {
-		app.MemoryLimit = *in.MemoryLimit
 	}
 	if in.RegistryType != nil {
 		app.RegistryType = strings.TrimSpace(*in.RegistryType)
@@ -242,104 +236,8 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if err := s.apps.Update(ctx, app); err != nil {
 		return nil, err
 	}
-	// 副本数变化时异步同步到所有已部署环境：ArgoCD 更新失败仅记录日志，不影响已成功的应用更新
-	if replicasChanged {
-		appID, replicas := id, app.DefaultReplicas
-		goSafe("application.syncReplicas", func() {
-			if err := s.syncReplicasToAllEnvironments(appID, replicas); err != nil {
-				logger.L.Error("副本数同步到环境失败",
-					zap.String("application", app.Name),
-					zap.Int("replicas", replicas),
-					zap.Error(err),
-				)
-			}
-		})
-	}
+	s.loadDeploymentConfig(ctx, app)
 	return app, nil
-}
-
-// syncReplicasToAllEnvironments 将新的副本数同步到该应用部署过的所有环境：
-// 1. 从 deployment_records 去重查询已部署环境；2. 逐环境更新 ArgoCD Application 的
-// Helm 参数 replicaCount 并触发同步，Pod 随之自动扩缩容。尚未部署任何环境时直接跳过
-func (s *ApplicationService) syncReplicasToAllEnvironments(appID string, replicas int) error {
-	if replicas < argocd.MinReplicas {
-		replicas = argocd.MinReplicas
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	app, err := s.apps.FindByID(ctx, appID)
-	if err != nil {
-		if errors.Is(err, model.ErrApplicationNotFound) {
-			logger.L.Warn("同步副本数时应用已删除，跳过", zap.String("application", appID))
-			return nil
-		}
-		return err
-	}
-	if s.argo == nil || s.envs == nil || s.deploys == nil {
-		logger.L.Warn("缺少 ArgoCD 依赖，跳过副本数同步", zap.String("application", app.Name))
-		return nil
-	}
-	envIDs, err := s.deploys.FindEnvironmentIDsByApplication(ctx, appID)
-	if err != nil {
-		return err
-	}
-	if len(envIDs) == 0 {
-		logger.L.Info("应用尚未部署到任何环境，跳过副本数同步", zap.String("application", app.Name))
-		return nil
-	}
-	var errs []error
-	for _, envID := range envIDs {
-		env, err := s.envs.FindByID(ctx, envID)
-		if err != nil {
-			if errors.Is(err, model.ErrEnvironmentNotFound) {
-				continue // 环境已删除，跳过
-			}
-			errs = append(errs, err)
-			continue
-		}
-		synced, err := s.syncReplicasToEnvironment(ctx, app.Name, env, replicas)
-		if err != nil {
-			logger.L.Error("副本数同步失败",
-				zap.String("application", app.Name),
-				zap.String("environment", env.Name),
-				zap.Int("replicas", replicas),
-				zap.Error(err),
-			)
-			errs = append(errs, fmt.Errorf("环境 %s: %w", env.Name, err))
-			continue
-		}
-		if synced {
-			logger.L.Info("副本数已同步到环境，Pod 正在扩缩容",
-				zap.String("application", app.Name),
-				zap.String("environment", env.Name),
-				zap.Int("replicas", replicas),
-			)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// syncReplicasToEnvironment 更新单个环境 ArgoCD Application 的副本数参数并触发同步。
-// 返回 false 表示该环境尚无 ArgoCD Application（未实际部署过），已跳过
-func (s *ApplicationService) syncReplicasToEnvironment(ctx context.Context, appName string, env *model.Environment, replicas int) (bool, error) {
-	client := s.argo(env)
-	argoName := ArgoCDApplicationName(appName, env.Name)
-	if err := client.UpdateHelmParameter(ctx, argoName, argocd.DefaultReplicaParamKey, strconv.Itoa(replicas)); err != nil {
-		if errors.Is(err, argocd.ErrApplicationNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	// 立即触发同步，不等 ArgoCD 自动同步周期，保证副本数分钟内生效；
-	// 触发失败不视为整体失败：参数已写入，auto-sync 仍会兜底
-	if err := client.SyncApplication(ctx, argoName); err != nil {
-		logger.L.Warn("触发 ArgoCD 同步失败（参数已更新，等待自动同步）",
-			zap.String("application", appName),
-			zap.String("argocd_app", argoName),
-			zap.Error(err),
-		)
-	}
-	return true, nil
 }
 
 func (s *ApplicationService) Delete(ctx context.Context, id string) error {
@@ -367,7 +265,7 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 		}
 		return nil, err
 	}
-	if app.RegistryType == "" {
+	if app.RegistryType == "" && app.Takeover == nil {
 		return nil, errx.Validation("应用未配置镜像仓库类型，请先在应用中设置 registry_type")
 	}
 	if limit <= 0 {
@@ -376,7 +274,9 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 	var client registry.Client
 	var prefix string
 	// 优先使用应用关联的凭证；未关联时回退到全局仓库配置
-	if app.RegistryCredentialID != "" {
+	if app.Takeover != nil {
+		client, prefix, err = s.takeoverImageClient(ctx, app)
+	} else if app.RegistryCredentialID != "" {
 		cred, credErr := s.creds.FindByID(ctx, app.RegistryCredentialID)
 		if credErr != nil {
 			if errors.Is(credErr, model.ErrCredentialNotFound) {
@@ -403,6 +303,9 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 		return nil, errx.Validation(err.Error())
 	}
 	repo := registry.JoinRepo(prefix, app.Name)
+	if app.Takeover != nil {
+		repo = prefix
+	}
 	tags, err := client.ListTags(ctx, repo, limit)
 	if err != nil {
 		switch {

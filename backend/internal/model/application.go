@@ -22,8 +22,11 @@ type TakeoverBinding struct {
 }
 
 type Application struct {
-	Takeover *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
-	ID       string           `gorm:"primaryKey;type:uuid" json:"id"`
+	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
+	DeploymentConfig      *ApplicationDeploymentConfig `gorm:"-" json:"deployment_config,omitempty"`
+	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`
+	Takeover              *TakeoverBinding             `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
+	ID                    string                       `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name                 string         `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	GitRepo              string         `gorm:"column:git_repo;size:500;not null" json:"git_repo"`
@@ -38,6 +41,17 @@ type Application struct {
 	CreatedAt            time.Time      `json:"created_at"`
 	UpdatedAt            time.Time      `json:"updated_at"`
 	DeletedAt            gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+type ApplicationDeploymentConfig struct {
+	Replicas   int                         `json:"replicas"`
+	Containers []ApplicationContainerLimit `json:"containers"`
+}
+
+type ApplicationContainerLimit struct {
+	Name        string `json:"name"`
+	CPULimit    string `json:"cpu_limit"`
+	MemoryLimit string `json:"memory_limit"`
 }
 
 var validRegistryTypes = map[string]struct{}{

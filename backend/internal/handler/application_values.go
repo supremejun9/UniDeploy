@@ -37,3 +37,21 @@ func (h *ApplicationHandler) SaveValues(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"commit_id": commit})
 }
+
+func (h *ApplicationHandler) SaveDeploymentConfig(c *gin.Context) {
+	if !h.requireManageable(c, c.Param("id")) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var in service.UpdateDeploymentConfig
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, errx.Validation("副本数或资源限制参数无效"))
+		return
+	}
+	commit, err := h.svc.SaveDeploymentConfig(c.Request.Context(), c.Param("id"), in, middleware.GetUser(c).Username)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"commit_id": commit})
+}

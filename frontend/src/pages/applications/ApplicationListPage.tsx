@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Button, Card, Input, Popconfirm, Space, Table, Tag, Tooltip, message } from 'antd'
+import { Button, Card, Input, Popconfirm, Space, Table, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { deleteApplication, listApplications } from '../../api/applications'
@@ -11,6 +11,7 @@ import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import type { Application } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
+import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
 
 export default function ApplicationListPage() {
   const queryClient = useQueryClient()
@@ -45,7 +46,7 @@ export default function ApplicationListPage() {
       render: (_, record) => (
         <Tooltip title={record.id}>
           <Link to={`/applications/${record.id}`} style={{ fontWeight: 500 }}>
-            {record.name} {record.takeover ? <Tag color="cyan">接管应用</Tag> : null}
+            {record.name}
           </Link>
         </Tooltip>
       ),
@@ -54,21 +55,24 @@ export default function ApplicationListPage() {
       title: 'Git 仓库',
       dataIndex: 'git_repo',
       ellipsis: true,
-      render: (repo: string) => (
-        repo ? <TypographyLink text={repo} /> : <span style={{ color: "#888" }}>未配置源码仓库</span>
-      ),
+      render: (repo: string) =>
+        repo ? (
+          <TypographyLink text={repo} />
+        ) : (
+          <span style={{ color: '#888' }}>未配置源码仓库</span>
+        ),
     },
     {
       title: 'Dockerfile',
       dataIndex: 'dockerfile_path',
-      render: (v: string, record: Application) => record.takeover ? '未配置' : v,
+      render: (v: string, record: Application) => (record.takeover ? '未配置' : v),
       width: 140,
       responsive: ['md'],
     },
     {
       title: '默认副本',
       dataIndex: 'default_replicas',
-      render: (v: number, record: Application) => record.takeover ? 'GitOps 管理' : v,
+      render: (_, record: Application) => <ReplicaValue app={record} />,
       width: 90,
       align: 'center',
       responsive: ['lg'],
@@ -77,11 +81,7 @@ export default function ApplicationListPage() {
       title: '资源限制',
       width: 160,
       responsive: ['lg'],
-      render: (_, record) => (
-        <Tag color="blue">
-          {record.takeover ? "GitOps 管理" : `${record.cpu_limit} / ${record.memory_limit}`}
-        </Tag>
-      ),
+      render: (_, record) => <ResourceLimits app={record} />,
     },
     {
       title: '创建人',

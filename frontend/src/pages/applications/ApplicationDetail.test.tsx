@@ -1,0 +1,179 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import ApplicationDetailPage from './ApplicationDetail'
+import { getApplication, getApplicationValues, updateApplication } from '../../api/applications'
+import { listCredentials } from '../../api/settings'
+import { useAuthStore } from '../../stores/authStore'
+import type { Application } from '../../types/application'
+
+vi.mock('../../api/applications', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/applications')>()),
+  getApplication: vi.fn(),
+  getApplicationValues: vi.fn(),
+  updateApplication: vi.fn(),
+}))
+vi.mock('../../api/settings', () => ({ listCredentials: vi.fn() }))
+vi.mock('./DeploymentTemplatePanel', () => ({ default: () => <div>部署配置面板</div> }))
+vi.mock('../../components/pipeline/PipelinePanel', () => ({
+  default: ({ applicationId, onDeploy }: { applicationId: string; onDeploy?: () => void }) => (
+    <div>
+      流水线面板 {applicationId}
+      <button onClick={onDeploy}>{onDeploy ? '打开 GitOps 发布' : '打开部署控制台'}</button>
+    </div>
+  ),
+}))
+vi.mock('../../components/artifact/ApplicationArtifacts', () => ({ default: () => null }))
+vi.mock('../../components/pod/PodsPanel', () => ({
+  default: ({
+    applicationId,
+    environmentId,
+  }: {
+    applicationId: string
+    environmentId?: string
+  }) => (
+    <div>
+      Pod 面板 {applicationId} {environmentId ?? '全部环境'}
+    </div>
+  ),
+}))
+vi.mock('../../components/applications/MemberPanel', () => ({ default: () => null }))
+
+const app: Application = {
+  id: 'app-1',
+  name: 'office-bpm',
+  git_repo: '',
+  dockerfile_path: '/Dockerfile',
+  default_replicas: 1,
+  cpu_limit: '500m',
+  memory_limit: '1Gi',
+  registry_type: '',
+  registry_url: '',
+  registry_credential_id: '',
+  created_by: 'admin',
+  created_at: '2026-09-23T10:19:41Z',
+  updated_at: '2026-09-23T10:19:41Z',
+  takeover: {
+    status: 'registered',
+    environment_id: 'env-1',
+    namespace: 'kr-local',
+    argocd_application: 'office-bpm-zh',
+    project: 'zh',
+    repo_url: 'https://git.example/config.git',
+    revision: 'master',
+    chart_path: 'templates/generic',
+    values_path: 'apps/office-bpm/values.yaml',
+  },
+}
+
+function show(application = app) {
+  vi.mocked(getApplication).mockResolvedValue(application)
+  return render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter initialEntries={['/applications/app-1']}>
+        <Routes>
+          <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
+  useAuthStore.getState().setPermissions(['applications:view', 'applications:edit'])
+  vi.mocked(listCredentials).mockResolvedValue([])
+  vi.mocked(getApplicationValues).mockResolvedValue({
+    repo_url: app.takeover!.repo_url,
+    branch: 'master',
+    chart_path: 'templates/generic',
+    file_path: 'apps/office-bpm/values.yaml',
+    content: '',
+    last_commit_id: 'old-sha',
+    deployment_config: {
+      replicas: 1,
+      containers: [{ name: app.name, cpu_limit: '500m', memory_limit: '1Gi' }],
+    },
+  })
+  vi.mocked(updateApplication).mockResolvedValue(app)
+})
+
+describe('应用仓库编辑', () => {
+  it.each(['普通应用', '接管应用'])('%s 可以进入流水线和 Pods 页签', async (kind) => {
+    show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
+    const pipelineTab = await screen.findByRole('tab', { name: '流水线' })
+    expect(pipelineTab).not.toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(pipelineTab)
+    expect(await screen.findByText('流水线面板 app-1')).toBeInTheDocument()
+    const podTab = screen.getByRole('tab', { name: 'Pods' })
+    expect(podTab).not.toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(podTab)
+    expect(
+      await screen.findByText(`Pod 面板 app-1 ${kind === '接管应用' ? 'env-1' : '全部环境'}`),
+    ).toBeInTheDocument()
+  })
+
+  it('接管应用构建后的部署使用普通控制台入口', async () => {
+    show()
+    await userEvent.click(await screen.findByRole('tab', { name: '流水线' }))
+    expect(screen.getByRole('button', { name: '打开部署控制台' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '打开 GitOps 发布' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '流水线' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('接管应用可只配置镜像仓库，提交不包含绑定、Dockerfile 或资源字段', async () => {
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
+    expect(screen.queryByRole('textbox', { name: 'Dockerfile 路径' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByLabelText('镜像仓库类型'))
+    await userEvent.click(await screen.findByText('Harbor', { exact: true }))
+    await userEvent.type(
+      screen.getByRole('textbox', { name: '仓库地址 / 命名空间' }),
+      'https://harbor.example/team',
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(updateApplication).toHaveBeenCalledWith('app-1', {
+        git_repo: '',
+        dockerfile_path: undefined,
+        registry_type: 'harbor',
+        registry_url: 'https://harbor.example/team',
+        registry_credential_id: '',
+      }),
+    )
+  })
+
+  it.each(['普通应用', '接管应用'])('%s 可以添加或修改源码仓库', async (kind) => {
+    show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
+    await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
+    await userEvent.type(
+      screen.getByRole('textbox', { name: '源码 Git 仓库地址' }),
+      'https://git.example/source.git',
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(updateApplication).toHaveBeenCalledWith('app-1', {
+        git_repo: 'https://git.example/source.git',
+        dockerfile_path: kind === '普通应用' ? '/Dockerfile' : undefined,
+        registry_type: '',
+        registry_url: '',
+        registry_credential_id: '',
+      }),
+    )
+  })
+
+  it('没有应用编辑权限时隐藏入口', async () => {
+    useAuthStore
+      .getState()
+      .setAuth({ id: 'u2', username: 'viewer', email: 'v@b.c', role: 'developer' })
+    useAuthStore.getState().setPermissions(['applications:view'])
+    show()
+    await screen.findByText('未配置源码仓库')
+    expect(screen.queryByRole('button', { name: /编辑应用/ })).not.toBeInTheDocument()
+  })
+})

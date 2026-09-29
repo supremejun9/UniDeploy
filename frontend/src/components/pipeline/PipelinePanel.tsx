@@ -84,19 +84,22 @@ interface TriggerFormValues {
 interface PipelinePanelProps {
   applicationId: string
   applicationName?: string
+  onDeploy?: () => void
 }
 
-export default function PipelinePanel({ applicationId, applicationName }: PipelinePanelProps) {
+export default function PipelinePanel({ applicationId, applicationName, onDeploy }: PipelinePanelProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canManage = hasPerm(user, permissions, PERM.PipelinesConfigure)
+  const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   // 构建成功 → 部署控制台并预填该应用：打通 CI→CD 链路（镜像 Tag 仍需人工选择）
   const deployThis = () => {
-    navigate(`/deployments?application=${applicationId}`)
+    if (onDeploy) onDeploy()
+    else navigate(`/deployments?application=${applicationId}`)
   }
 
   const [configOpen, setConfigOpen] = useState(false)
@@ -254,7 +257,7 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
             阶段 / 日志
           </Button>
           {canDeploy && record.status === 'success' && (
-            <Tooltip title="已构建产物可交付：前往部署控制台">
+            <Tooltip title={onDeploy ? '前往部署模板，通过 GitOps 发布镜像' : '已构建产物可交付：前往部署控制台'}>
               <Button
                 size="small"
                 type="primary"
@@ -285,7 +288,7 @@ export default function PipelinePanel({ applicationId, applicationName }: Pipeli
               修改配置
             </Button>
           )}
-          {pipeline && (
+          {pipeline && canTrigger && (
             <Button type="primary" icon={<CaretRightOutlined />} onClick={openTrigger}>
               立即构建
             </Button>

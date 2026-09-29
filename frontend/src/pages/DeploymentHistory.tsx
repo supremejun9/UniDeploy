@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RollbackOutlined } from '@ant-design/icons'
 import {
@@ -50,14 +50,19 @@ interface RollbackTarget {
 }
 
 export default function DeploymentHistoryPage() {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   // 支持从仪表盘等页面带筛选参数跳转（status/start_time/end_time）
   const [applicationId, setApplicationId] = useState<string>()
   const [environmentId, setEnvironmentId] = useState<string>()
   const [status, setStatus] = useState<string | undefined>(searchParams.get('status') ?? undefined)
-  const [startTime, setStartTime] = useState<string | undefined>(searchParams.get('start_time') ?? undefined)
-  const [endTime, setEndTime] = useState<string | undefined>(searchParams.get('end_time') ?? undefined)
+  const [startTime, setStartTime] = useState<string | undefined>(
+    searchParams.get('start_time') ?? undefined,
+  )
+  const [endTime, setEndTime] = useState<string | undefined>(
+    searchParams.get('end_time') ?? undefined,
+  )
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [rollbackTarget, setRollbackTarget] = useState<RollbackTarget | null>(null)
@@ -85,7 +90,10 @@ export default function DeploymentHistoryPage() {
   })
 
   const { data, isFetching } = useQuery({
-    queryKey: ['deployments', { applicationId, environmentId, status, startTime, endTime, page, pageSize }],
+    queryKey: [
+      'deployments',
+      { applicationId, environmentId, status, startTime, endTime, page, pageSize },
+    ],
     queryFn: () =>
       listDeployments({
         application_id: applicationId,
@@ -210,26 +218,34 @@ export default function DeploymentHistoryPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 220,
       render: (_, r) => {
-        if (r.status !== 'success') return null
-        if (!canRollback) {
-          return (
-            <DisabledWithReason reason="当前账号无回滚权限（deployments:rollback），请联系管理员">
-              <Button size="small" icon={<RollbackOutlined />} disabled>
-                回滚到此版本
-              </Button>
-            </DisabledWithReason>
-          )
-        }
         return (
-          <Button
-            size="small"
-            icon={<RollbackOutlined />}
-            onClick={() => openRollbackModal(r)}
-          >
-            回滚到此版本
-          </Button>
+          <Space size={4}>
+            <Button
+              type="link"
+              size="small"
+              onClick={() => navigate(`/deployments?deployment=${r.id}`)}
+            >
+              详情
+            </Button>
+            {r.status === 'success' &&
+              (!canRollback ? (
+                <DisabledWithReason reason="当前账号无回滚权限（deployments:rollback），请联系管理员">
+                  <Button size="small" icon={<RollbackOutlined />} disabled>
+                    回滚到此版本
+                  </Button>
+                </DisabledWithReason>
+              ) : (
+                <Button
+                  size="small"
+                  icon={<RollbackOutlined />}
+                  onClick={() => openRollbackModal(r)}
+                >
+                  回滚到此版本
+                </Button>
+              ))}
+          </Space>
         )
       },
     },
@@ -292,9 +308,7 @@ export default function DeploymentHistoryPage() {
         <DatePicker.RangePicker
           showTime
           value={
-            startTime && endTime
-              ? [dayjs(startTime), dayjs(endTime)] as [Dayjs, Dayjs]
-              : null
+            startTime && endTime ? ([dayjs(startTime), dayjs(endTime)] as [Dayjs, Dayjs]) : null
           }
           onChange={(range) => {
             const start = range?.[0]?.toISOString()
@@ -323,7 +337,10 @@ export default function DeploymentHistoryPage() {
           emptyText: (
             <EmptyState
               description="还没有部署记录，去【部署控制台】试试？"
-              action={{ label: '前往部署控制台', onClick: () => window.location.assign('/deployments') }}
+              action={{
+                label: '前往部署控制台',
+                onClick: () => window.location.assign('/deployments'),
+              }}
             />
           ),
         }}
@@ -367,7 +384,8 @@ export default function DeploymentHistoryPage() {
               <Typography.Text strong>
                 {rollbackTarget.record.application?.name ?? rollbackTarget.record.application_id}
               </Typography.Text>{' '}
-              回滚到镜像版本 <Typography.Text code>{rollbackTarget.record.image_tag}</Typography.Text>
+              回滚到镜像版本{' '}
+              <Typography.Text code>{rollbackTarget.record.image_tag}</Typography.Text>
               （部署于 {dayjs(rollbackTarget.record.created_at).format('YYYY-MM-DD HH:mm:ss')}）。
             </p>
             <p>ArgoCD 将回滚该环境的工作负载，此后版本记录会被标记为「已回滚」。</p>

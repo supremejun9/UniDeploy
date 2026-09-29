@@ -314,6 +314,7 @@ func main() {
 
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
+	deploySvc.SetApplicationService(appSvc)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
 
