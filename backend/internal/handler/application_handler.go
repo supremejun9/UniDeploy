@@ -117,7 +117,8 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 //	@Failure		401	{object}	response.ErrorEnvelope											"未认证"
 //	@Router			/api/v1/applications/deployment-locations [get]
 func (h *ApplicationHandler) ListDeploymentLocations(c *gin.Context) {
-	opts, err := h.svc.ListDeploymentLocationOptions(c.Request.Context())
+	user := middleware.GetUser(c)
+	opts, err := h.svc.ListDeploymentLocationOptions(c.Request.Context(), user.ID, user.Role == model.RoleAdmin)
 	if err != nil {
 		response.Fail(c, err)
 		return

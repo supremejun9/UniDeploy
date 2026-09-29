@@ -202,34 +202,58 @@ type EnvironmentOption struct {
 }
 
 // ListDeploymentLocationOptions 返回去重后的部署位置筛选选项：
-// 普通应用来自部署记录，接管应用来自 registered binding；已软删的环境/应用不参与
-func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Context) (*DeploymentLocationOptions, error) {
+// 普通应用来自部署记录，接管应用来自 registered binding；已软删的环境/应用不参与。
+// 归属过滤口径：非 admin 且 memberUserID 非空时，仅返回其成员应用的位置（空集可能，与 DeploymentListFilter.MemberUserID 对齐）；
+// 接管 binding 分支同样按成员过滤——非成员应用的接管环境/命名空间不可见
+func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) (*DeploymentLocationOptions, error) {
+	memberScoped := memberUserID != "" && !memberIsAdmin
+
 	type envRow struct {
 		ID   string
 		Name string
 	}
 	var envRows []envRow
-	if err := r.db.WithContext(ctx).Table("deployment_records").
-		Select("DISTINCT e.id, e.name").
-		Joins("JOIN applications a ON a.id = deployment_records.application_id AND a.deleted_at IS NULL").
-		Joins("JOIN environments e ON e.id = deployment_records.environment_id AND e.deleted_at IS NULL").
+	// 环境选项 EXISTS 半连接：environments 小表驱动，避免 deployment_records 全量 DISTINCT 扫描
+	envExists := "EXISTS (SELECT 1 FROM deployment_records d JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL WHERE d.environment_id = e.id"
+	if memberScoped {
+		envExists += " AND EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = d.application_id AND m.user_id = ? AND m.deleted_at IS NULL)"
+	}
+	envExists += ")"
+	var envArgs []interface{}
+	if memberScoped {
+		envArgs = append(envArgs, memberUserID)
+	}
+	envQuery := r.db.WithContext(ctx).Table("environments e").
+		Select("e.id, e.name").
+		Where("e.deleted_at IS NULL AND ?", gorm.Expr(envExists, envArgs...)).
 		Order("e.name").
-		Scan(&envRows).Error; err != nil {
+		Scan(&envRows)
+	if err := envQuery.Error; err != nil {
 		return nil, err
 	}
 	var nsRows []struct{ Namespace string }
-	if err := r.db.WithContext(ctx).Table("deployment_records").
+	nsQuery := r.db.WithContext(ctx).Table("applications a").
 		Select("DISTINCT a.name AS namespace").
-		Joins("JOIN applications a ON a.id = deployment_records.application_id AND a.deleted_at IS NULL").
+		Where("a.deleted_at IS NULL AND EXISTS (SELECT 1 FROM deployment_records d WHERE d.application_id = a.id)")
+	if memberScoped {
+		nsQuery = nsQuery.Where("EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = a.id AND m.user_id = ? AND m.deleted_at IS NULL)", memberUserID)
+	}
+	if err := nsQuery.
 		Order("namespace").
 		Scan(&nsRows).Error; err != nil {
 		return nil, err
 	}
-	// 接管应用的部署位置来自 binding（registered 状态）
+	// 接管应用的部署位置来自 binding（registered 状态）；member 视角下非成员应用的接管位置一并排除
 	var boundApps []model.Application
-	if err := r.db.WithContext(ctx).Select("id", "name", "takeover").
-		Where("takeover IS NOT NULL AND deleted_at IS NULL").
-		Find(&boundApps).Error; err != nil {
+	boundQuery := r.db.WithContext(ctx).Select("id", "name", "takeover").
+		Where("takeover IS NOT NULL AND deleted_at IS NULL")
+	if memberScoped {
+		boundQuery = boundQuery.Where(
+			"EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = applications.id AND m.user_id = ? AND m.deleted_at IS NULL)",
+			memberUserID,
+		)
+	}
+	if err := boundQuery.Find(&boundApps).Error; err != nil {
 		return nil, err
 	}
 	envSeen := map[string]struct{}{}

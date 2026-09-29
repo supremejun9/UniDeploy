@@ -180,8 +180,8 @@ func (s *ApplicationService) List(ctx context.Context, filter repository.Applica
 }
 
 // ListDeploymentLocationOptions 应用部署位置筛选选项（应用管理下拉数据源）
-func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context) (*repository.DeploymentLocationOptions, error) {
-	return s.apps.ListDeploymentLocationOptions(ctx)
+func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) (*repository.DeploymentLocationOptions, error) {
+	return s.apps.ListDeploymentLocationOptions(ctx, memberUserID, memberIsAdmin)
 }
 
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {

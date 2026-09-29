@@ -81,8 +81,8 @@ beforeAll(() => {
   })
 })
 
-// 同名应用可部署在多个环境/名称空间：列展示为多值 Tag，未部署占位
-describe('应用列表部署环境与名称空间列', () => {
+// 同名应用可部署在多个环境/命名空间：列展示为多值 Tag，未部署占位
+describe('应用列表部署环境与命名空间列', () => {
   it('多部署位置逐值展示，未部署应用显示占位', async () => {
     vi.mocked(listApplications).mockResolvedValue({
       items: [
@@ -103,7 +103,7 @@ describe('应用列表部署环境与名称空间列', () => {
     renderPage()
     expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(1)
     expect((await screen.findAllByText('prod')).length).toBeGreaterThanOrEqual(1)
-    // 名称空间列与下拉选项共享 mock 数据：'app-multi' 同时出现在名称与名称空间 Tag
+    // 命名空间列与下拉选项共享 mock 数据：'app-multi' 同时出现在名称与命名空间 Tag
     expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(2)
     expect((await screen.findAllByText('未部署')).length).toBeGreaterThanOrEqual(2)
   })
@@ -128,7 +128,7 @@ describe('应用列表部署环境与名称空间列', () => {
         expect.objectContaining({ environment_id: 'env-2', page: 1 }),
       ),
     )
-    await pick(screen.getByRole('combobox', { name: '按名称空间筛选' }), 'ns-takeover')
+    await pick(screen.getByRole('combobox', { name: '按命名空间筛选' }), 'ns-takeover')
     await waitFor(() =>
       expect(listApplications).toHaveBeenLastCalledWith(
         expect.objectContaining({ namespace: 'ns-takeover', page: 1 }),

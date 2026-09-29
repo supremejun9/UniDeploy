@@ -62,7 +62,7 @@ func repoTestDB(t *testing.T) *gorm.DB {
 // migrateLocationTables 建齐部署位置测试所需表（幂等，与 service 层测试同模式）
 func migrateLocationTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.ApplicationMember{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 }
@@ -218,7 +218,7 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 	})
 
 	t.Run("筛选选项", func(t *testing.T) {
-		opts, err := r.ListDeploymentLocationOptions(ctx)
+		opts, err := r.ListDeploymentLocationOptions(ctx, "", false)
 		if err != nil {
 			t.Fatalf("选项查询失败: %v", err)
 		}
@@ -246,6 +246,62 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 		if hasNS("ns-rolled") {
 			t.Fatalf("已回滚绑定不应出现在命名空间下拉: %+v", opts.Namespaces)
+		}
+	})
+
+	t.Run("归属过滤:非成员仅见成员应用的位置", func(t *testing.T) {
+		memberUserID := fmt.Sprintf("00000000-0000-4000-8000-%012d", time.Now().UnixNano()%1_000_000_000_000)
+		mem := &model.ApplicationMember{ApplicationID: normalApp.ID, UserID: memberUserID, Role: "viewer"}
+		if err := db.Create(mem).Error; err != nil {
+			t.Fatalf("创建成员失败: %v", err)
+		}
+		t.Cleanup(func() { db.Unscoped().Delete(mem) })
+		// 无成员应用 + 部署记录:member 视角不应见其环境/命名空间
+		soloApp, soloEnv := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-solo-%d", time.Now().UnixNano()), fmt.Sprintf("ut-loc-env-d-%d", time.Now().UnixNano()), true, nil)
+
+		hasEnv := func(opts *DeploymentLocationOptions, id string) bool {
+			for _, e := range opts.Environments {
+				if e.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		hasNS := func(opts *DeploymentLocationOptions, ns string) bool {
+			for _, n := range opts.Namespaces {
+				if n == ns {
+					return true
+				}
+			}
+			return false
+		}
+
+		// 非成员用户:仅见成员应用(normalApp)的环境与命名空间,
+		// 无成员应用的部署位置(solo)与接管绑定(boundApp)均不可见
+		opts, err := r.ListDeploymentLocationOptions(ctx, memberUserID, false)
+		if err != nil {
+			t.Fatalf("member 视角选项查询失败: %v", err)
+		}
+		if !hasEnv(opts, normalEnv.ID) || !hasNS(opts, normalApp.Name) {
+			t.Fatalf("member 视角应见成员应用的位置: %+v", opts)
+		}
+		if hasEnv(opts, soloEnv.ID) || hasNS(opts, soloApp.Name) {
+			t.Fatalf("member 视角不应见无成员应用的位置: %+v", opts)
+		}
+		if hasEnv(opts, boundEnv.ID) || hasNS(opts, "ns-bound") {
+			t.Fatalf("member 视角不应见非成员应用的接管绑定位置: %+v", opts)
+		}
+
+		// admin 视角:全量可见
+		adminOpts, err := r.ListDeploymentLocationOptions(ctx, memberUserID, true)
+		if err != nil {
+			t.Fatalf("admin 视角选项查询失败: %v", err)
+		}
+		if !hasEnv(adminOpts, normalEnv.ID) || !hasEnv(adminOpts, boundEnv.ID) || !hasEnv(adminOpts, soloEnv.ID) {
+			t.Fatalf("admin 视角应见全部环境: %+v", adminOpts.Environments)
+		}
+		if !hasNS(adminOpts, normalApp.Name) || !hasNS(adminOpts, "ns-bound") || !hasNS(adminOpts, soloApp.Name) {
+			t.Fatalf("admin 视角应见全部命名空间: %+v", adminOpts.Namespaces)
 		}
 	})
 

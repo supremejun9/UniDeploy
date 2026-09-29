@@ -106,7 +106,7 @@ export default function ApplicationListPage() {
       render: (_, record) => renderLocations(record, (l) => l.environment_name, 'geekblue'),
     },
     {
-      title: '名称空间',
+      title: '命名空间',
       dataIndex: 'deployment_locations',
       width: 130,
       responsive: ['md'],
@@ -238,8 +238,8 @@ export default function ApplicationListPage() {
               }))}
             />
             <Select
-              aria-label="按名称空间筛选"
-              placeholder="全部名称空间"
+              aria-label="按命名空间筛选"
+              placeholder="全部命名空间"
               allowClear
               showSearch
               style={{ width: 170 }}

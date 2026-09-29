@@ -119,7 +119,11 @@ export default function DeploymentHistoryPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
   const envOptions = useMemo(
-    () => (environments ?? []).map((e) => ({ label: e.name, value: e.id })),
+    () =>
+      (environments ?? []).map((e) => ({
+        label: e.is_active ? e.name : `${e.name}（已停用）`,
+        value: e.id,
+      })),
     [environments],
   )
 
