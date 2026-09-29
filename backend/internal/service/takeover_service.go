@@ -402,7 +402,7 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	if err != nil {
 		if errors.Is(err, takeover.ErrFileConflict) {
 			// 前缀必须以 ErrFileConflict.Error() 开头：retryableItems 凭该前缀识别 overwrite 冲突的 skipped
-			finish(model.TakeoverStatusSkipped, takeover.ErrFileConflict.Error()+"（已存在且内容不同，或已被并发变更），可在重试时勾选 overwrite 覆盖: "+err.Error())
+			finish(model.TakeoverStatusSkipped, takeover.ErrFileConflict.Error()+"（或已被并发变更），可在重试时勾选 overwrite 覆盖: "+err.Error())
 			return
 		}
 		finish(model.TakeoverStatusFailed, "模板仓写入失败: "+err.Error())
