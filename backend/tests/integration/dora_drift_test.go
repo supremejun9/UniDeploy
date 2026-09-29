@@ -194,7 +194,11 @@ func TestDashboardDrift(t *testing.T) {
 	if err := json.Unmarshal(resp.Data, &drift); err != nil {
 		t.Fatalf("解析漂移响应失败: %v", err)
 	}
-	// 同一 drifted app 只计一条:drift_apps 与单环境口径一致
+	// 同一 drifted app 只计一条:drift_apps 与单环境口径一致;
+	// synced-app 也不得跨环境重复计入 total_apps(否则为 3)
+	if drift.TotalApps != 2 {
+		t.Fatalf("共享 ArgoCD 的双环境本集群应用总数应去重为 2: %d", drift.TotalApps)
+	}
 	if drift.DriftApps != 1 || len(drift.Items) != 1 {
 		t.Fatalf("共享 ArgoCD 的双环境漂移应去重为 1: %d / %d", drift.DriftApps, len(drift.Items))
 	}
