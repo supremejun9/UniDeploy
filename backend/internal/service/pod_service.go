@@ -205,7 +205,7 @@ func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, na
 
 // takeoverBindingForEnv 返回应用落在该环境的 registered 接管绑定（未接管/绑定不在该环境返回 nil）
 func takeoverBindingForEnv(app *model.Application, env *model.Environment) *model.TakeoverBinding {
-	if app == nil || app.Takeover == nil || app.Takeover.Status != "registered" || env == nil || app.Takeover.EnvironmentID != env.ID {
+	if app == nil || app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered || env == nil || app.Takeover.EnvironmentID != env.ID {
 		return nil
 	}
 	return app.Takeover

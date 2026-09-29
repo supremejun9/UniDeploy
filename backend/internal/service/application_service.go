@@ -360,7 +360,7 @@ func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApp
 	if app.Takeover != nil {
 		// registered：GitOps 资源(ArgoCD Application + 模板仓文件)仍然在管，
 		// 直接删除会留下无主资源；正规退出路径是接管任务整批回滚
-		if app.Takeover.Status == "registered" {
+		if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
 			return errx.Conflict("接管应用由 GitOps 管理，请先通过接管任务整批回滚后再删除")
 		}
 		// rolled_back：ArgoCD 与模板仓文件已清理，删除记录以释放应用名（允许重新接管）

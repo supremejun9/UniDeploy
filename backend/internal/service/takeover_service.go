@@ -855,7 +855,7 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 		items[i].PlatformManaged = true
 		if app.Takeover != nil {
 			items[i].PlatformBindingStatus = app.Takeover.Status
-			if app.Takeover.Status == "registered" {
+			if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
 				items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
 			}
 		}
@@ -878,7 +878,7 @@ func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Appl
 		if !ok || app.Takeover == nil {
 			return errx.Conflict(fmt.Sprintf("%s 已被本平台普通应用占用，请先在应用管理处理同名应用后重试", d.Name))
 		}
-		if app.Takeover.Status == "registered" {
+		if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
 			if d.PlatformManagedEnv != "" {
 				return errx.Conflict(fmt.Sprintf("%s 已被本平台接管（环境 %s），不能重复接管", d.Name, d.PlatformManagedEnv))
 			}
@@ -914,7 +914,7 @@ func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, selected [
 func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Application) map[string]string {
 	out := map[string]string{}
 	for _, a := range apps {
-		if a.Takeover == nil || a.Takeover.Status != "registered" || a.Takeover.EnvironmentID == "" {
+		if a.Takeover == nil || a.Takeover.Status != model.TakeoverBindingStatusRegistered || a.Takeover.EnvironmentID == "" {
 			continue
 		}
 		if _, ok := out[a.Takeover.EnvironmentID]; ok {

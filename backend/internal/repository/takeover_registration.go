@@ -72,7 +72,7 @@ func (r *TakeoverRepository) MarkRegistrationRolledBack(ctx context.Context, app
 		if app.Takeover == nil {
 			return nil
 		}
-		app.Takeover.Status = "rolled_back"
+		app.Takeover.Status = model.TakeoverBindingStatusRolledBack
 		return tx.Model(&app).Select("takeover").Updates(&app).Error
 	})
 }

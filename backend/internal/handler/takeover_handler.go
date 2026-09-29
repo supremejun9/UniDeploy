@@ -253,3 +253,29 @@ func (h *TakeoverHandler) RollbackTask(c *gin.Context) {
 		"total":   task.Total,
 	})
 }
+
+// RegisterTaskFailed
+//
+//	@Summary		批量补登记
+//	@Description	对任务内接管成功但未登记应用管理的明细逐个补登记；单项失败不阻断
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"任务 ID"
+//	@Success		200	{object}	response.Envelope
+//	@Router			/api/v1/takeover/tasks/{id}/register-failed [post]
+func (h *TakeoverHandler) RegisterTaskFailed(c *gin.Context) {
+	if middleware.GetUser(c).Role != "admin" {
+		response.Fail(c, errx.Forbidden("仅管理员可补登记接管应用"))
+		return
+	}
+	registered, failures, err := h.svc.RegisterTaskFailedRegistrations(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{
+		"registered": registered,
+		"failures":   failures,
+	})
+}

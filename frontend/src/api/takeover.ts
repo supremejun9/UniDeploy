@@ -82,3 +82,22 @@ export function rollbackTakeoverTask(id: string): Promise<TakeoverExecuteResult>
 export function registerTakeoverApplication(itemID: string): Promise<Application> {
  return client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(`/v1/takeover/items/${itemID}/register`).then(res => res.data)
 }
+
+export interface RegisterTaskFailure {
+  item_id: string
+  app_name: string
+  reason: string
+}
+
+export interface RegisterTaskFailedResult {
+  registered: number
+  failures: RegisterTaskFailure[]
+}
+
+export function registerTaskFailedRegistrations(taskID: string): Promise<RegisterTaskFailedResult> {
+  return client
+    .post<ApiEnvelope<RegisterTaskFailedResult>, ApiEnvelope<RegisterTaskFailedResult>>(
+      `/v1/takeover/tasks/${taskID}/register-failed`,
+    )
+    .then((res) => res.data)
+}

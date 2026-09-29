@@ -17,6 +17,7 @@ import {
   Card,
   Descriptions,
   Modal,
+  Popconfirm,
   Progress,
   Result,
   Space,
@@ -33,6 +34,7 @@ import {
   retryTakeoverTask,
   rollbackTakeoverTask,
   registerTakeoverApplication,
+  registerTaskFailedRegistrations,
 } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
@@ -115,6 +117,19 @@ export default function TakeoverTaskPage() {
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
+  const registerFailedMutation = useMutation({
+    mutationFn: () => registerTaskFailedRegistrations(id!),
+    onSuccess: (result) => {
+      message.success(`已补登记 ${result.registered} 个应用到应用管理`)
+      for (const f of result.failures) {
+        message.warning(`${f.app_name}：${f.reason}`)
+      }
+      invalidate()
+      void queryClient.invalidateQueries({ queryKey: ['applications'] })
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
   const task = data?.task
   const items = useMemo(() => data?.items ?? [], [data])
   const counts = useMemo(() => {
@@ -123,6 +138,10 @@ export default function TakeoverTaskPage() {
     return c
   }, [items])
   const doneCount = items.length - counts.pending - counts.running
+  const unregisteredCount = useMemo(
+    () => items.filter((it) => it.status === 'success' && !it.application_id).length,
+    [items],
+  )
 
   const env = (environments ?? []).find((e) => e.id === task?.env_id)
   const argocdBase = env?.argocd_url?.replace(/\/+$/, '') ?? ''
@@ -320,6 +339,26 @@ export default function TakeoverTaskPage() {
                 </Button>
               </Tooltip>
             </>
+          ) : null}
+          {task && TERMINAL_TASK_STATUS.includes(task.status) && user?.role === 'admin' ? (
+            <Popconfirm
+              title={`批量补登记 ${unregisteredCount} 个应用？`}
+              description="将对接管成功但未登记应用管理的应用逐个登记，失败的项不影响其他应用。"
+              okText="补登记"
+              cancelText="取消"
+              disabled={unregisteredCount === 0}
+              onConfirm={() => registerFailedMutation.mutateAsync()}
+            >
+              <Tooltip title={unregisteredCount === 0 ? '没有待登记的应用' : '登记接管成功但未入应用管理的应用'}>
+                <Button
+                  icon={<AppstoreOutlined />}
+                  loading={registerFailedMutation.isPending}
+                  disabled={unregisteredCount === 0}
+                >
+                  批量补登记
+                </Button>
+              </Tooltip>
+            </Popconfirm>
           ) : null}
         </Space>
       </div>

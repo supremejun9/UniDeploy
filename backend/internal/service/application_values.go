@@ -36,7 +36,7 @@ func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*mode
 		return nil, nil, "", err
 	}
 	b := app.Takeover
-	if b == nil || b.Status != "registered" {
+	if b == nil || b.Status != model.TakeoverBindingStatusRegistered {
 		return nil, nil, "", errx.Conflict("应用尚未绑定有效的部署模板")
 	}
 	if b.ValuesPath != "apps/"+app.Name+"/values.yaml" || !strings.HasPrefix(b.ChartPath, "templates/") || strings.Contains(strings.TrimPrefix(b.ChartPath, "templates/"), "/") || strings.Contains(b.ChartPath, "..") || b.Revision == "" {

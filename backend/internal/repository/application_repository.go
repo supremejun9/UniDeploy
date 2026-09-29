@@ -118,7 +118,7 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 		app := &items[i]
 		if app.Takeover != nil {
 			// 接管应用部署位置由 binding 决定，部署记录（GitOps 通道）不重复展开
-			if app.Takeover.Status == "registered" {
+			if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
 				addEnv(app.Takeover.EnvironmentID)
 			}
 			continue
@@ -153,7 +153,7 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 		app := &items[i]
 		var locs []model.DeploymentLocation
 		if app.Takeover != nil {
-			if app.Takeover.Status == "registered" {
+			if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
 				locs = append(locs, model.DeploymentLocation{
 					EnvironmentID:   app.Takeover.EnvironmentID,
 					EnvironmentName: envNames[app.Takeover.EnvironmentID],
@@ -239,7 +239,7 @@ func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Contex
 	boundEnvIDs := make([]string, 0)
 	for _, app := range boundApps {
 		b := app.Takeover
-		if b == nil || b.Status != "registered" {
+		if b == nil || b.Status != model.TakeoverBindingStatusRegistered {
 			continue
 		}
 		boundEnvIDs = append(boundEnvIDs, b.EnvironmentID)

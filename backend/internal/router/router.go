@@ -263,6 +263,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			takeover.GET("/tasks/:id", perm.Require(model.PermDeploymentsView), h.Takeover.GetTask)
 			takeover.POST("/tasks/:id/retry", perm.Require(model.PermDeploymentsCreate), h.Takeover.RetryTask)
 			takeover.POST("/tasks/:id/rollback", perm.Require(model.PermDeploymentsCreate), h.Takeover.RollbackTask)
+			takeover.POST("/tasks/:id/register-failed", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterTaskFailed)
 		}
 
 		// ---- 流水线（pipelines:*）----
