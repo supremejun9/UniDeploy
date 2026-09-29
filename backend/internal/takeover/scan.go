@@ -4,6 +4,7 @@ package takeover
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
@@ -86,6 +87,10 @@ func (s *Scanner) Scan(ctx context.Context) ([]DiscoveredDeployment, error) {
 	result := make([]DiscoveredDeployment, 0, len(list.Items))
 	for i := range list.Items {
 		d := &list.Items[i]
+		// 后端权威过滤:系统 ns 的 Deployment 不进入接管扫描结果(此前仅前端默认隐藏)
+		if isSystemNamespace(d.Namespace) {
+			continue
+		}
 		info := ScannedDeployment{
 			Name:      d.Name,
 			Namespace: d.Namespace,
@@ -113,6 +118,12 @@ func (s *Scanner) inArgoCD(names map[string]struct{}, appName string) bool {
 	_, ok := names[appName+"-"+s.envName]
 	return ok
 }
+
+// systemNSRe 系统命名空间判定,规则与前端 workbench.ts systemNamespace 一致:
+// kube-*/cattle-*/fleet-*/kubesphere-* 前缀,argocd、cert-manager 精确名
+var systemNSRe = regexp.MustCompile(`^(kube-|cattle-|fleet-|kubesphere-|argocd$|cert-manager$)`)
+
+func isSystemNamespace(ns string) bool { return systemNSRe.MatchString(ns) }
 
 // hasInstanceLabel Deployment 元数据或 Pod 模板带 app.kubernetes.io/instance 标签即视为已纳管
 func hasInstanceLabel(d *appsv1.Deployment) bool {

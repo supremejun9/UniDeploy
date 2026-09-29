@@ -292,3 +292,35 @@ type failingLister struct{ err error }
 func (f failingLister) List(ctx context.Context, opts metav1.ListOptions) (*appsv1.DeploymentList, error) {
 	return nil, f.err
 }
+
+func TestIsSystemNamespace(t *testing.T) {
+	cases := map[string]bool{
+		"kube-system": true, "kube-public": true, "argocd": true,
+		"cert-manager": true, "cattle-system": true, "fleet-system": true,
+		"kubesphere-system": true,
+		"argocd-prod": false, "cert-manager-webhook": false, "default": false,
+	}
+	for ns, want := range cases {
+		if got := isSystemNamespace(ns); got != want {
+			t.Fatalf("isSystemNamespace(%q)=%v,期望 %v", ns, got, want)
+		}
+	}
+}
+
+func TestScanFiltersSystemNamespaces(t *testing.T) {
+	lister := newFakeLister(t,
+		newDeployment("sys-deploy", "kube-system", "r/a:1", nil),
+		newDeployment("argo-deploy", "argocd", "r/b:1", nil),
+		newDeployment("user-deploy", "default", "r/c:1", nil),
+	)
+	result, err := scanWithArgs(lister, fakeArgoApps{})
+	if err != nil {
+		t.Fatalf("扫描应成功: %v", err)
+	}
+	if len(result) != 1 {
+		t.Fatalf("系统 ns 应被过滤,仅剩 1 条: %d", len(result))
+	}
+	if result[0].Info.Name != "user-deploy" || result[0].Info.Namespace != "default" {
+		t.Fatalf("仅应保留 default 的 user-deploy: %+v", result[0].Info)
+	}
+}
