@@ -14,11 +14,14 @@ import (
 const doraLeadTimeWindowDays = 3
 
 const doraMethodology = "部署频率 = success 部署数 / 统计天数；" +
+	"部署频率与逐日趋势含接管落地：接管任务内 ArgoCD 首次同步成功的 item 按（任务、应用、命名空间）" +
+	"去重计入（排除回滚、未到 ArgoCD 阶段与 MR 模式任务——MR 首次 sync 在合并后，平台无感知）；" +
 	"变更前置时长（lead time）为近似口径：取同应用在部署 started_at 前 " +
 	fmtBeforeWindow + " 小时窗口内最近一次 success 构建的 finished_at 与部署 started_at 之差的中位数" +
 	"（应用与镜像制品关联未建立，暂以「应用 + 时间窗口」近似，制品关联建立后会改为精确口径）；" +
 	"MTTR = 同应用 failed 部署到其下一次 success 部署的时长中位数（按应用分组）；" +
-	"变更失败率 = failed / (success + failed)。"
+	"变更失败率 = failed / (success + failed)；" +
+	"lead time / MTTR / 变更失败率不含接管（接管无构建流水线与平台部署记录）。"
 
 const fmtBeforeWindow = "72"
 
@@ -63,7 +66,26 @@ func (s *Service) DORA(ctx context.Context, days int) (*DORAResult, error) {
 		Scan(&totals).Error; err != nil {
 		return nil, err
 	}
-	result.DeploymentFrequency = round2(float64(totals.Success) / float64(days))
+	// 1b) 接管落地并入部署频率：接管任务内 ArgoCD 首次 sync 成功的 item
+	// 按 (task_id, app_name, namespace) 去重取 MIN(finished_at)；排除 MR 模式任务
+	// （首次 sync 在合并后，平台无感知）。仅计入部署频率与逐日趋势，
+	// lead time / MTTR / 变更失败率不含接管（无构建流水线与平台部署记录）。
+	var takeoverTotals struct {
+		Success int64 `json:"success"`
+	}
+	if err := s.db.WithContext(ctx).Raw(`
+SELECT COUNT(*) AS success FROM (
+	SELECT MIN(ti.finished_at) AS ts FROM takeover_items ti
+	JOIN takeover_tasks tt ON tt.id = ti.task_id
+	WHERE ti.status = 'success' AND ti.argocd_app_name <> ''
+		AND ti.finished_at IS NOT NULL
+		AND ti.finished_at >= ? AND ti.finished_at < ?
+		AND (tt.options->>'create_mr') IS DISTINCT FROM 'true'
+	GROUP BY ti.task_id, ti.app_name, ti.namespace
+) t`, start, now).Scan(&takeoverTotals).Error; err != nil {
+		return nil, err
+	}
+	result.DeploymentFrequency = round2(float64(totals.Success+takeoverTotals.Success) / float64(days))
 	if totals.Success+totals.Failed > 0 {
 		result.ChangeFailureRate = round2(float64(totals.Failed) / float64(totals.Success+totals.Failed))
 	}
@@ -87,6 +109,30 @@ func (s *Service) DORA(ctx context.Context, days int) (*DORAResult, error) {
 	byDay := make(map[string]DORADayPoint, len(dailyRows))
 	for _, row := range dailyRows {
 		byDay[row.Day] = DORADayPoint{Date: row.Day, Deployments: row.Deployments, Failures: row.Failures}
+	}
+	// 2b) 接管落地并入逐日趋势：与部署频率同口径，按去重后的 MIN(finished_at) 落日聚合
+	var takeoverDailyRows []struct {
+		Day         string `json:"day"`
+		Deployments int64  `json:"deployments"`
+	}
+	if err := s.db.WithContext(ctx).Raw(`
+SELECT TO_CHAR(g.ts, 'YYYY-MM-DD') AS day, COUNT(*) AS deployments FROM (
+	SELECT MIN(ti.finished_at) AS ts FROM takeover_items ti
+	JOIN takeover_tasks tt ON tt.id = ti.task_id
+	WHERE ti.status = 'success' AND ti.argocd_app_name <> ''
+		AND ti.finished_at IS NOT NULL
+		AND ti.finished_at >= ? AND ti.finished_at < ?
+		AND (tt.options->>'create_mr') IS DISTINCT FROM 'true'
+	GROUP BY ti.task_id, ti.app_name, ti.namespace
+) g
+GROUP BY day`, start, now).Scan(&takeoverDailyRows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range takeoverDailyRows {
+		p := byDay[row.Day]
+		p.Date = row.Day
+		p.Deployments += row.Deployments
+		byDay[row.Day] = p
 	}
 	for i := 0; i < days; i++ {
 		day := start.AddDate(0, 0, i+1).Format("2006-01-02")
