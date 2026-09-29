@@ -41,6 +41,19 @@ func TestResolveTakeoverTargets(t *testing.T) {
 	}
 }
 
+func TestFindTarget(t *testing.T) {
+	discovered := []takeover.DiscoveredDeployment{
+		{Info: takeover.ScannedDeployment{Name: "a", Namespace: "ns1"}},
+		{Info: takeover.ScannedDeployment{Name: "a", Namespace: "ns2"}},
+	}
+	if findTarget(discovered, "ns2", "a") == nil {
+		t.Fatal("同名异 ns 应命中第二个")
+	}
+	if findTarget(discovered, "ns3", "a") != nil {
+		t.Fatal("未命中应返回 nil")
+	}
+}
+
 func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 	items := []takeover.ScannedDeployment{
 		{Name: "office", Namespace: "ns-b"},

@@ -314,11 +314,21 @@ func (s *TakeoverService) runTask(taskID string) {
 		logger.L.Error("接管任务明细读取失败", zap.String("task_id", taskID), zap.Error(err))
 		return
 	}
-	s.runItems(task, items, task.CreatedBy, 0, task.Options)
+	s.runItems(runSpec{task: task, items: items, operator: task.CreatedBy, baseCompleted: 0, options: task.Options, discovered: nil})
+}
+
+// findTarget 从预扫结果中定位 item 对应的 Deployment
+func findTarget(discovered []takeover.DiscoveredDeployment, namespace, name string) *takeover.DiscoveredDeployment {
+	for i := range discovered {
+		if discovered[i].Info.Name == name && discovered[i].Info.Namespace == namespace {
+			return &discovered[i]
+		}
+	}
+	return nil
 }
 
 // executeItem 单个应用的接管流水线：反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建
-func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverItem, envID, operator string, options model.TakeoverTaskOptions) {
+func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverItem, envID, operator string, options model.TakeoverTaskOptions, discovered []takeover.DiscoveredDeployment) {
 	item.Status = model.TakeoverStatusRunning
 	if err := s.takeoverRepo.SaveItem(ctx, item); err != nil {
 		logger.L.Error("接管明细状态更新失败", zap.String("item_id", item.ID), zap.Error(err))
@@ -333,18 +343,15 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		}
 	}
 
-	discovered, err := s.scan(ctx, envID)
-	if err != nil {
-		finish(model.TakeoverStatusFailed, "扫描失败: "+err.Error())
-		return
-	}
-	var target *takeover.DiscoveredDeployment
-	for i := range discovered {
-		if discovered[i].Info.Name == item.AppName && discovered[i].Info.Namespace == item.Namespace {
-			target = &discovered[i]
-			break
+	if discovered == nil {
+		var err error
+		discovered, err = s.scan(ctx, envID)
+		if err != nil {
+			finish(model.TakeoverStatusFailed, "扫描失败: "+err.Error())
+			return
 		}
 	}
+	target := findTarget(discovered, item.Namespace, item.AppName)
 	if target == nil {
 		finish(model.TakeoverStatusSkipped, "Deployment 不存在（可能已被删除）")
 		return
@@ -578,19 +585,55 @@ func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string
 			base++
 		}
 	}
-	go s.runItems(task, retryItems, operator, base, opts)
+	go s.runItems(runSpec{task: task, items: retryItems, operator: operator, baseCompleted: base, options: opts, discovered: nil})
 	return task, nil
 }
 
+// runSpec 一次接管执行的运行参数(items 内含待执行明细;discovered 为预扫结果,nil 则进入时扫描一次)
+type runSpec struct {
+	task          *model.TakeoverTask
+	items         []model.TakeoverItem
+	operator      string
+	baseCompleted int
+	options       model.TakeoverTaskOptions
+	discovered    []takeover.DiscoveredDeployment
+}
+
 // runItems 后台执行给定明细并维护任务计数与终态；completed 以 baseCompleted 为基数累计
-func (s *TakeoverService) runItems(task *model.TakeoverTask, items []model.TakeoverItem, operator string, baseCompleted int, options model.TakeoverTaskOptions) {
+func (s *TakeoverService) runItems(spec runSpec) {
+	task, items, operator, options := spec.task, spec.items, spec.operator, spec.options
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
-	completed, failed := baseCompleted, 0
+	if spec.discovered == nil {
+		var err error
+		spec.discovered, err = s.scan(ctx, task.EnvID)
+		if err != nil {
+			// 扫描失败:整任务失败收尾,所有未完成 item 标 failed(照 executeItem finish 语义落库)
+			now := time.Now()
+			for i := range items {
+				item := &items[i]
+				item.Status = model.TakeoverStatusFailed
+				item.Error = "扫描失败: " + err.Error()
+				item.FinishedAt = &now
+				if err := s.takeoverRepo.SaveItem(ctx, item); err != nil {
+					logger.L.Error("接管明细收尾更新失败", zap.String("item_id", item.ID), zap.Error(err))
+				}
+			}
+			task.Status = model.TakeoverStatusFailed
+			task.Failed = len(items)
+			task.FinishedAt = &now
+			if err := s.takeoverRepo.SaveTask(ctx, task); err != nil {
+				logger.L.Error("接管任务收尾更新失败", zap.String("task_id", task.ID), zap.Error(err))
+			}
+			return
+		}
+	}
+
+	completed, failed := spec.baseCompleted, 0
 	for i := range items {
 		item := &items[i]
-		s.executeItem(ctx, item, task.EnvID, operator, options)
+		s.executeItem(ctx, item, task.EnvID, operator, options, spec.discovered)
 		switch item.Status {
 		case model.TakeoverStatusSuccess:
 			completed++
