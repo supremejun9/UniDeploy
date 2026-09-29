@@ -80,8 +80,10 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 }
 
 // publishDeploymentEvent 发布部署生命周期事件（R27）：事件写失败仅记日志，
-// 不影响部署主流程（分发订阅者的可靠性由事件总线重试保证）
-func (s *DeploymentService) publishDeploymentEvent(ctx context.Context, topic string, record *model.DeploymentRecord) {
+// 不影响部署主流程（分发订阅者的可靠性由事件总线重试保证）。
+// app/env 为调用点已加载的关联（Create/Rollback 传入；Terminal 记录已 Preload 可传 nil），
+// 用于 payload 补充应用名/环境名/命名空间等可读字段（D9）
+func (s *DeploymentService) publishDeploymentEvent(ctx context.Context, topic string, record *model.DeploymentRecord, app *model.Application, env *model.Environment) {
 	if s.events == nil {
 		return
 	}
@@ -92,6 +94,19 @@ func (s *DeploymentService) publishDeploymentEvent(ctx context.Context, topic st
 		"image_tag":      record.ImageTag,
 		"operator":       record.Operator,
 		"status":         record.Status,
+		"namespace":      record.Namespace,
+	}
+	if record.Application != nil {
+		payload["application_name"] = record.Application.Name
+	} else if app != nil {
+		payload["application_name"] = app.Name
+	} else {
+		payload["application_name"] = record.AppName()
+	}
+	if record.Environment != nil {
+		payload["environment_name"] = record.Environment.Name
+	} else if env != nil {
+		payload["environment_name"] = env.Name
 	}
 	if record.RollbackFrom != nil {
 		payload["rollback_from"] = *record.RollbackFrom
@@ -334,7 +349,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		s.finish(record.ID, model.DeploymentStatusFailed, "ArgoCD 调用失败: "+err.Error())
 		return nil, errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", err)
 	}
-	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record)
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record, app, env)
 	s.startPolling(record.ID, argoName, env)
 	return record, nil
 }
@@ -583,7 +598,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	}
 
 	// 第三步：回滚指令已送达 ArgoCD，进入现有异步轮询收敛终态
-	s.publishDeploymentEvent(ctx, model.TopicDeploymentRolledBack, record)
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentRolledBack, record, app, env)
 	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
 	logger.L.Info("发起回滚",
 		zap.String("deployment", record.ID),
@@ -882,7 +897,7 @@ func (s *DeploymentService) publishTerminalEvent(recordID string, status string)
 		logger.L.Warn("加载部署记录失败，跳过终态事件发布", zap.String("deployment", recordID), zap.Error(err))
 		return
 	}
-	s.publishDeploymentEvent(ctx, terminalTopicOf(status), record)
+	s.publishDeploymentEvent(ctx, terminalTopicOf(status), record, nil, nil)
 }
 
 // terminalTopicOf 部署终态 → 事件主题

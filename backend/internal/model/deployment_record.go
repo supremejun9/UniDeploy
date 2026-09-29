@@ -62,7 +62,13 @@ func (d *DeploymentRecord) EnvName() string {
 	if d.Environment != nil {
 		return d.Environment.Name
 	}
-	// 降级：ArgoCD 应用名格式为 {app}-{env}，回退展示
+	// 降级：ArgoCD 应用名格式为 {app}-{env}，应用已 Preload 时按「应用名前缀」剥离，
+	// 避免环境名含「-」（如 staging-2）被 LastIndex 拆错；无关联或不匹配时回退尾段
+	if d.ArgoCDApplicationName != "" && d.Application != nil {
+		if suffix, ok := strings.CutPrefix(d.ArgoCDApplicationName, d.Application.Name+"-"); ok {
+			return suffix
+		}
+	}
 	if d.ArgoCDApplicationName != "" {
 		if idx := strings.LastIndex(d.ArgoCDApplicationName, "-"); idx >= 0 {
 			return d.ArgoCDApplicationName[idx+1:]

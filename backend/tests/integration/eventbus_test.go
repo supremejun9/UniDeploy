@@ -219,3 +219,38 @@ func TestEventBusApprovalEvents(t *testing.T) {
 		t.Fatalf("approval.approved 事件不正确: %+v", approved)
 	}
 }
+
+// TestDeploymentEventPayloadEnv 部署事件 payload 可读性（D9）：
+// created 事件必须携带环境名/命名空间/应用名，webhook 订阅方无需反查平台即可识别目标；
+// 环境名含「-」（staging-2）用于覆盖 EnvName 拆分类降级场景
+func TestDeploymentEventPayloadEnv(t *testing.T) {
+	cleanEventBusTables(t)
+	server := newTestServer(t)
+	argocdSrv := startFakeArgoCDForDeploy(t)
+	appID, envID := createAppAndEnv(t, server, "eventbus-envname-svc", "staging-2", argocdSrv.URL)
+
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
+		"application_id": appID,
+		"environment_id": envID,
+		"image_tag":      "v1.0.0",
+	}), http.StatusCreated, 0)
+
+	created := waitForPlatformEvent(t, model.TopicDeploymentCreated)
+	if created.Payload["environment_name"] != "staging-2" {
+		t.Fatalf("deployment.created payload environment_name 应为环境名: %v", created.Payload)
+	}
+	if created.Payload["namespace"] != "eventbus-envname-svc" {
+		t.Fatalf("deployment.created payload namespace 应为记录 namespace（应用名）: %v", created.Payload)
+	}
+	if created.Payload["application_name"] != "eventbus-envname-svc" {
+		t.Fatalf("deployment.created payload application_name 应为应用名: %v", created.Payload)
+	}
+
+	// 终态事件同样携带可读字段（Terminal 路径经 Preload 加载记录）
+	succeeded := waitForPlatformEvent(t, model.TopicDeploymentSucceeded)
+	if succeeded.Payload["environment_name"] != "staging-2" ||
+		succeeded.Payload["application_name"] != "eventbus-envname-svc" ||
+		succeeded.Payload["namespace"] != "eventbus-envname-svc" {
+		t.Fatalf("deployment.succeeded payload 缺少可读字段: %v", succeeded.Payload)
+	}
+}
