@@ -46,8 +46,12 @@ func TestFindTarget(t *testing.T) {
 		{Info: takeover.ScannedDeployment{Name: "a", Namespace: "ns1"}},
 		{Info: takeover.ScannedDeployment{Name: "a", Namespace: "ns2"}},
 	}
-	if findTarget(discovered, "ns2", "a") == nil {
+	hit := findTarget(discovered, "ns2", "a")
+	if hit == nil {
 		t.Fatal("同名异 ns 应命中第二个")
+	}
+	if hit.Info.Namespace != "ns2" {
+		t.Fatalf("应命中 ns2 条目,实际 %q", hit.Info.Namespace)
 	}
 	if findTarget(discovered, "ns3", "a") != nil {
 		t.Fatal("未命中应返回 nil")
