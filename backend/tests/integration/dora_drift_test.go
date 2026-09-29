@@ -176,4 +176,29 @@ func TestDashboardDrift(t *testing.T) {
 	if drift.Items[0].Application != "drift-app" || drift.Items[0].Environment != "drift-env" || drift.Items[0].SyncStatus != "OutOfSync" {
 		t.Fatalf("漂移条目不正确: %+v", drift.Items[0])
 	}
+
+	// 第二环境共享同一 ArgoCD 实例 + 同一集群：漂移汇总不得重复计数
+	envB := &model.Environment{
+		Name:          "drift-env-b",
+		K8sClusterURL: clusterURL,
+		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		ArgoCDURL:     fakeArgo.URL,
+		ArgoCDToken:   "drift-token-b",
+		RegistryURL:   "registry.example.com/team",
+	}
+	if err := testDB.Create(envB).Error; err != nil {
+		t.Fatalf("创建第二环境失败: %v", err)
+	}
+
+	resp = requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/dashboard/drift", adminTok, nil), http.StatusOK, 0)
+	if err := json.Unmarshal(resp.Data, &drift); err != nil {
+		t.Fatalf("解析漂移响应失败: %v", err)
+	}
+	// 同一 drifted app 只计一条:drift_apps 与单环境口径一致
+	if drift.DriftApps != 1 || len(drift.Items) != 1 {
+		t.Fatalf("共享 ArgoCD 的双环境漂移应去重为 1: %d / %d", drift.DriftApps, len(drift.Items))
+	}
+	if drift.Items[0].Application != "drift-app" || drift.Items[0].Environment != "drift-env" {
+		t.Fatalf("去重后应保留首个命中环境条目: %+v", drift.Items[0])
+	}
 }

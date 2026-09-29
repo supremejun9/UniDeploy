@@ -42,11 +42,21 @@ func (s *Service) GetDriftSummary(ctx context.Context) (*DriftSummary, error) {
 		return nil, err
 	}
 	summary := &DriftSummary{Items: []DriftItem{}}
+	seen := map[string]bool{}
 	for i := range envs {
 		env := &envs[i]
 		total, items := s.driftAppsOfEnv(ctx, env)
-		summary.TotalApps += total
-		summary.Items = append(summary.Items, items...)
+		dupCount := 0
+		for _, it := range items {
+			key := env.ArgoCDURL + "|" + it.Application
+			if seen[key] {
+				dupCount++
+				continue
+			}
+			seen[key] = true
+			summary.Items = append(summary.Items, it)
+		}
+		summary.TotalApps += total - dupCount
 	}
 	summary.DriftApps = len(summary.Items)
 	metrics.SetArgoCDDriftApps(summary.DriftApps)
