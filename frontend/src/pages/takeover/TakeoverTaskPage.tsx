@@ -1,5 +1,5 @@
 import './takeover.css'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -15,6 +15,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Descriptions,
   Modal,
   Popconfirm,
@@ -100,7 +101,8 @@ export default function TakeoverTaskPage() {
   })
 
   const retryMutation = useMutation({
-    mutationFn: () => retryTakeoverTask(id!),
+    mutationFn: (vars: { includeOverwriteSkipped: boolean }) =>
+      retryTakeoverTask(id!, { include_overwrite_skipped: vars.includeOverwriteSkipped }),
     onSuccess: () => {
       message.success('已开始重试失败应用')
       invalidate()
@@ -149,6 +151,9 @@ export default function TakeoverTaskPage() {
 
   const env = (environments ?? []).find((e) => e.id === task?.env_id)
   const argocdBase = env?.argocd_url?.replace(/\/+$/, '') ?? ''
+
+  const [retryModalOpen, setRetryModalOpen] = useState(false)
+  const [retryOverwrite, setRetryOverwrite] = useState(false)
 
   const columns: ColumnsType<TakeoverTaskItem> = [
     {
@@ -301,16 +306,10 @@ export default function TakeoverTaskPage() {
                   icon={<SyncOutlined />}
                   loading={retryMutation.isPending}
                   disabled={counts.failed === 0}
-                  onClick={() =>
-                    Modal.confirm({
-                      title: `重试 ${counts.failed} 个失败应用？`,
-                      content:
-                        '将重新执行完整流水线（反推 → 渲染验证 → 写入 → 创建 ArgoCD Application）。',
-                      okText: '重试',
-                      cancelText: '取消',
-                      onOk: () => retryMutation.mutateAsync(),
-                    })
-                  }
+                  onClick={() => {
+                    setRetryOverwrite(false)
+                    setRetryModalOpen(true)
+                  }}
                 >
                   重试失败应用
                 </Button>
@@ -376,6 +375,36 @@ export default function TakeoverTaskPage() {
         />
       ) : null}
 
+      <Modal
+        title={`重试 ${counts.failed} 个失败应用？`}
+        open={retryModalOpen}
+        okText="重试"
+        cancelText="取消"
+        confirmLoading={retryMutation.isPending}
+        onOk={() =>
+          retryMutation
+            .mutateAsync({ includeOverwriteSkipped: retryOverwrite })
+            .then(() => setRetryModalOpen(false))
+            .catch(() => {})
+        }
+        onCancel={() => setRetryModalOpen(false)}
+      >
+        <Space direction="vertical" size={8}>
+          <Typography.Text type="secondary">
+            将重新执行完整流水线（反推 → 渲染验证 → 写入 → 创建 ArgoCD Application）。
+          </Typography.Text>
+          <Checkbox
+            checked={retryOverwrite}
+            onChange={(e) => setRetryOverwrite(e.target.checked)}
+          >
+            同时覆盖已存在的模板文件（overwrite）
+          </Checkbox>
+          <Typography.Text type="warning" style={{ fontSize: 12 }}>
+            勾选后，模板文件冲突导致的跳过项也会以 overwrite 重新执行。每个任务最多重试 3 次。
+          </Typography.Text>
+        </Space>
+      </Modal>
+
       {isLoading ? (
         <Card loading />
       ) : task ? (
@@ -419,6 +448,11 @@ export default function TakeoverTaskPage() {
                   },
                   { key: 'env', label: '环境', children: env?.name ?? task.env_id },
                   { key: 'by', label: '发起人', children: task.created_by },
+                  {
+                    key: 'retry',
+                    label: '重试次数',
+                    children: `重试 ${task.retry_count}/3`,
+                  },
                   {
                     key: 'time',
                     label: '创建时间',

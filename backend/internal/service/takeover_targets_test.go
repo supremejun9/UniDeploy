@@ -101,6 +101,23 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 	}
 }
 
+func TestRetryableItems(t *testing.T) {
+	failed := model.TakeoverItem{Status: model.TakeoverStatusFailed}
+	skippedOverwrite := model.TakeoverItem{Status: model.TakeoverStatusSkipped, Error: "模板文件已存在且内容不同，需显式 overwrite 才能覆盖: apps/a/values.yaml"}
+	skippedOther := model.TakeoverItem{Status: model.TakeoverStatusSkipped, Error: "其他原因"}
+	success := model.TakeoverItem{Status: model.TakeoverStatusSuccess}
+	items := []model.TakeoverItem{failed, skippedOverwrite, skippedOther, success}
+
+	got := retryableItems(items, false)
+	if len(got) != 1 || got[0].Status != model.TakeoverStatusFailed {
+		t.Fatalf("默认仅 failed 可重试: %+v", got)
+	}
+	got = retryableItems(items, true)
+	if len(got) != 2 {
+		t.Fatalf("含 overwrite skip 时应 2 项: %+v", got)
+	}
+}
+
 func TestRollbackTaskStatus(t *testing.T) {
 	cases := []struct {
 		name           string

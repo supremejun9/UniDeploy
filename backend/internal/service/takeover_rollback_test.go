@@ -30,6 +30,23 @@ func TestRollbackTaskRejectsRunningTask(t *testing.T) {
 	}
 }
 
+func TestRetryTaskLimit(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.TakeoverTask{}, &model.TakeoverItem{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.NewTakeoverRepository(db)
+	svc := NewTakeoverService(repository.NewEnvironmentRepository(db), nil, repo)
+	task := &model.TakeoverTask{EnvID: "00000000-0000-0000-0000-00000000e101", Status: model.TakeoverStatusFailed, Total: 1, RetryCount: 3, CreatedBy: "ut"}
+	if err := repo.CreateTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(&model.TakeoverTask{}, "id = ?", task.ID) })
+	if _, err := svc.RetryTask(context.Background(), task.ID, "ut", false); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("重试 3 次后应拒绝(409),实际: %v", err)
+	}
+}
+
 func TestEnvNameByIDReturnsError(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Environment{}); err != nil {

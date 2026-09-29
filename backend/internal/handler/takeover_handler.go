@@ -207,17 +207,23 @@ func (h *TakeoverHandler) ListTasks(c *gin.Context) {
 // RetryTask
 //
 //	@Summary		重试失败项
-//	@Description	重试任务中 status=failed 的应用（重跑完整流水线）；skipped 不重试
+//	@Description	重试任务中 status=failed 的应用（重跑完整流水线）；include_overwrite_skipped=true 时将模板冲突的 skipped 项以 overwrite 重跑；每任务最多重试 3 次
 //	@Tags			存量接管
+//	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			id	path		string	true	"任务 ID"
+//	@Param			id		path		string	true	"任务 ID"
+//	@Param			body	body		object	false	"可选：include_overwrite_skipped"
 //	@Success		200	{object}	response.Envelope
 //	@Failure		400	{object}	response.ErrorEnvelope	"任务未结束或无失败项"
 //	@Router			/api/v1/takeover/tasks/{id}/retry [post]
 func (h *TakeoverHandler) RetryTask(c *gin.Context) {
+	var in struct {
+		IncludeOverwriteSkipped bool `json:"include_overwrite_skipped"`
+	}
+	_ = c.ShouldBindJSON(&in) // body 可选
 	operator := middleware.GetUser(c).Username
-	task, err := h.svc.RetryTask(c.Request.Context(), c.Param("id"), operator)
+	task, err := h.svc.RetryTask(c.Request.Context(), c.Param("id"), operator, in.IncludeOverwriteSkipped)
 	if err != nil {
 		response.Fail(c, err)
 		return

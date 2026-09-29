@@ -87,6 +87,8 @@ export interface TakeoverTask {
   total: number
   completed: number
   failed: number
+  /** 已重试次数（上限 3） */
+  retry_count: number
   options: TakeoverExecuteOptions
   created_by: string
   created_at: string

@@ -63,10 +63,14 @@ export function listTakeoverTasks(params?: {
   )
 }
 
-export function retryTakeoverTask(id: string): Promise<TakeoverExecuteResult> {
+export function retryTakeoverTask(
+  id: string,
+  opts?: { include_overwrite_skipped?: boolean },
+): Promise<TakeoverExecuteResult> {
   return client
     .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
       `/v1/takeover/tasks/${id}/retry`,
+      opts?.include_overwrite_skipped ? { include_overwrite_skipped: true } : undefined,
     )
     .then((res) => res.data)
 }

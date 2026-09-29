@@ -314,7 +314,7 @@ func (s *TakeoverService) runTask(taskID string) {
 		logger.L.Error("接管任务明细读取失败", zap.String("task_id", taskID), zap.Error(err))
 		return
 	}
-	s.runItems(task, items)
+	s.runItems(task, items, task.CreatedBy, 0, task.Options)
 }
 
 // executeItem 单个应用的接管流水线：反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建
@@ -510,8 +510,25 @@ func (s *TakeoverService) ListTasks(ctx context.Context, limit, offset int) ([]m
 	return s.takeoverRepo.ListTasks(ctx, limit, offset)
 }
 
-// RetryTask 重试任务中失败的项（skipped 不重试）。重置 failed→pending 后后台重跑完整流水线。
-func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string) (*model.TakeoverTask, error) {
+// retryableItems 筛选可重试明细：failed 恒可重试；overwrite 冲突的 skipped 仅在显式开关下纳入
+func retryableItems(items []model.TakeoverItem, includeOverwriteSkipped bool) []model.TakeoverItem {
+	out := make([]model.TakeoverItem, 0)
+	for _, it := range items {
+		if it.Status == model.TakeoverStatusFailed {
+			out = append(out, it)
+			continue
+		}
+		if includeOverwriteSkipped && it.Status == model.TakeoverStatusSkipped &&
+			strings.HasPrefix(it.Error, "模板文件已存在") {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// RetryTask 重试任务中可重试的项（failed 恒可重试；overwrite 冲突的 skipped 需显式开关）。
+// 重置后后台重跑完整流水线；重试次数上限 3，Completed 以现有成功数为基数累计。
+func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string, includeOverwriteSkipped bool) (*model.TakeoverTask, error) {
 	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -519,21 +536,22 @@ func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string
 	if task.Status != model.TakeoverStatusSuccess && task.Status != model.TakeoverStatusFailed {
 		return nil, fmt.Errorf("任务尚未结束，无法重试")
 	}
+	if task.RetryCount >= 3 {
+		return nil, errx.Conflict("已重试 3 次，请核对环境后重新发起接管")
+	}
 	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	var retryItems []model.TakeoverItem
-	for _, item := range items {
-		if item.Status == model.TakeoverStatusFailed {
-			retryItems = append(retryItems, item)
-		}
-	}
+	retryItems := retryableItems(items, includeOverwriteSkipped)
 	if len(retryItems) == 0 {
 		return nil, fmt.Errorf("任务无失败项，无需重试")
 	}
+	opts := task.Options
+	opts.Overwrite = opts.Overwrite || includeOverwriteSkipped
 	task.Status = model.TakeoverStatusRunning
 	task.FinishedAt = nil
+	task.RetryCount++
 	if err := s.takeoverRepo.SaveTask(ctx, task); err != nil {
 		return nil, err
 	}
@@ -545,20 +563,30 @@ func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string
 			return nil, err
 		}
 	}
-	_ = operator
-	go s.runItems(task, retryItems)
+	// 计数基数：非重试项中已成功的数量，避免重试后 Completed 归零
+	base := 0
+	retryIDs := make(map[string]bool, len(retryItems))
+	for _, it := range retryItems {
+		retryIDs[it.ID] = true
+	}
+	for _, it := range items {
+		if !retryIDs[it.ID] && (it.Status == model.TakeoverStatusSuccess || it.ApplicationID != "") {
+			base++
+		}
+	}
+	go s.runItems(task, retryItems, operator, base, opts)
 	return task, nil
 }
 
-// runItems 后台执行给定明细并维护任务计数与终态
-func (s *TakeoverService) runItems(task *model.TakeoverTask, items []model.TakeoverItem) {
+// runItems 后台执行给定明细并维护任务计数与终态；completed 以 baseCompleted 为基数累计
+func (s *TakeoverService) runItems(task *model.TakeoverTask, items []model.TakeoverItem, operator string, baseCompleted int, options model.TakeoverTaskOptions) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
-	var completed, failed int
+	completed, failed := baseCompleted, 0
 	for i := range items {
 		item := &items[i]
-		s.executeItem(ctx, item, task.EnvID, task.CreatedBy, task.Options)
+		s.executeItem(ctx, item, task.EnvID, operator, options)
 		switch item.Status {
 		case model.TakeoverStatusSuccess:
 			completed++

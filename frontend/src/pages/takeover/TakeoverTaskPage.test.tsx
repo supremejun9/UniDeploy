@@ -31,6 +31,7 @@ function detail(overrides: {
       total: 1,
       completed: itemStatus === 'success' ? 1 : 0,
       failed: itemStatus === 'failed' ? 1 : 0,
+      retry_count: 0,
       options: { auto_sync: true, create_mr: false, commit_message: '', overwrite: false },
       created_by: 'admin',
       created_at: '2026-09-23T00:00:00Z',
