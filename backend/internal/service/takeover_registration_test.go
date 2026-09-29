@@ -132,15 +132,24 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	defer tx.Rollback()
 	name := fmt.Sprintf("batch-reg-%d", time.Now().UnixNano())
 	cfg := takeover.ArgoAppConfig{Name: name + "-zh", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/values.yaml"}
+	missingAppName := name + "-missing-zh"
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.Method != "GET" || r.URL.Path != "/api/v1/applications/"+cfg.Name {
+		if r.Method != "GET" {
 			t.Errorf("unexpected external call: %s %s", r.Method, r.URL)
 			w.WriteHeader(404)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(takeover.RenderTakeoverApplication(cfg))
+		switch r.URL.Path {
+		case "/api/v1/applications/" + cfg.Name:
+			_ = json.NewEncoder(w).Encode(takeover.RenderTakeoverApplication(cfg))
+		case "/api/v1/applications/" + missingAppName:
+			w.WriteHeader(404)
+		default:
+			t.Errorf("unexpected external call: %s %s", r.Method, r.URL)
+			w.WriteHeader(404)
+		}
 	}))
 	defer server.Close()
 	env := model.Environment{Name: name, ArgoCDURL: server.URL, K8sClusterURL: "https://unused.invalid", IsActive: true}
@@ -149,20 +158,33 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	mustCreate(t, tx, &task)
 	registered := model.TakeoverItem{TaskID: task.ID, AppName: name + "-done", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: "unused-zh", ApplicationID: "existing-app"}
 	pending := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: cfg.Name}
+	missing := model.TakeoverItem{TaskID: task.ID, AppName: name + "-missing", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: missingAppName}
 	failed := model.TakeoverItem{TaskID: task.ID, AppName: name + "-fail", Namespace: "kr-local", Template: "generic", Status: "failed", ArgoCDAppName: "unused-fail-zh"}
 	mustCreate(t, tx, &registered)
 	mustCreate(t, tx, &pending)
+	mustCreate(t, tx, &missing)
 	mustCreate(t, tx, &failed)
 	svc := NewTakeoverService(repository.NewEnvironmentRepository(tx), nil, repository.NewTakeoverRepository(tx))
 	count, failures, err := svc.RegisterTaskFailedRegistrations(context.Background(), task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 || len(failures) != 0 {
+	if count != 1 || len(failures) != 1 {
 		t.Fatalf("registered=%d failures=%+v", count, failures)
 	}
-	if calls != 1 {
-		t.Fatalf("expected 1 ArgoCD verification, got %d", calls)
+	f := failures[0]
+	if f.ItemID != missing.ID || f.Reason == "" {
+		t.Fatalf("bad failure: %+v", f)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 ArgoCD verifications, got %d", calls)
+	}
+	var savedMissing model.TakeoverItem
+	if err := tx.First(&savedMissing, "id = ?", missing.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if savedMissing.ApplicationID != "" {
+		t.Fatalf("missing item touched: %s", savedMissing.ApplicationID)
 	}
 	var savedPending model.TakeoverItem
 	if err := tx.First(&savedPending, "id = ?", pending.ID).Error; err != nil {

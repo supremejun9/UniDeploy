@@ -263,6 +263,7 @@ func (h *TakeoverHandler) RollbackTask(c *gin.Context) {
 //	@Security		BearerAuth
 //	@Param			id	path		string	true	"任务 ID"
 //	@Success		200	{object}	response.Envelope
+//	@Failure		403	{object}	response.ErrorEnvelope	"非管理员"
 //	@Router			/api/v1/takeover/tasks/{id}/register-failed [post]
 func (h *TakeoverHandler) RegisterTaskFailed(c *gin.Context) {
 	if middleware.GetUser(c).Role != "admin" {

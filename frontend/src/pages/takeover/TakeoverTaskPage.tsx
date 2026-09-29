@@ -121,8 +121,12 @@ export default function TakeoverTaskPage() {
     mutationFn: () => registerTaskFailedRegistrations(id!),
     onSuccess: (result) => {
       message.success(`已补登记 ${result.registered} 个应用到应用管理`)
-      for (const f of result.failures) {
-        message.warning(`${f.app_name}：${f.reason}`)
+      if (result.failures.length > 0) {
+        const shown = result.failures.slice(0, 3)
+        const summary = shown.map((f) => `${f.app_name}：${f.reason}`).join('\n')
+        const suffix =
+          result.failures.length > 3 ? `\n等 ${result.failures.length} 项失败` : ''
+        message.warning(`${summary}${suffix}`)
       }
       invalidate()
       void queryClient.invalidateQueries({ queryKey: ['applications'] })

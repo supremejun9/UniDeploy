@@ -47,7 +47,7 @@ type RegisterFailure struct {
 }
 
 // RegisterTaskFailedRegistrations 对任务内 status=success 且 application_id 为空的明细逐个补登记,
-// 单项失败不阻断其他项;登记结果经 item.ApplicationID/RegistrationError 自然收敛,应用维度可见
+// 单项失败不阻断其他项;待补登记状态经 item.ApplicationID 为空保持可见,失败原因随本次响应返回,可重入重试
 func (s *TakeoverService) RegisterTaskFailedRegistrations(ctx context.Context, taskID string) (int, []RegisterFailure, error) {
 	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
 	if err != nil {
