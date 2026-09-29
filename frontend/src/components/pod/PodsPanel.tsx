@@ -61,7 +61,8 @@ export default function PodsPanel({ applicationId }: PodsPanelProps) {
 
   // 后端语义：日志/Shell 仅生产环境校验权限（dev 登录即可），网络测试全局要求 pods:exec。
   // 前端只做禁用提示，误判放行时后端仍以 403 兜底。
-  const { user, permissions } = useAuthStore()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
   const canLogs = hasPerm(user, permissions, PERM.PodsLogs)
   const canExec = hasPerm(user, permissions, PERM.PodsExec)
   const prodEnvs = useMemo(
