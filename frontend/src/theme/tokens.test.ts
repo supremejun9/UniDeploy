@@ -36,6 +36,11 @@ describe('tokens', () => {
     expect(radius.card).toBe(14)
   })
 
+  it('卡片阴影取主色深变体', () => {
+    expect(shadows.card).toContain('rgba(79, 70, 229')
+    expect(shadows.cardHover).toContain('rgba(79, 70, 229')
+  })
+
   it('等宽字体栈', () => {
     expect(fontMono).toContain('JetBrains Mono')
   })

@@ -22,12 +22,13 @@ export const gradients = {
   brandWide: `linear-gradient(90deg, ${colors.primary} 0%, ${colors.accent} 100%)`,
   // 全站背景皮肤：三段对角渐变（光斑由 motion.css 的伪元素叠加）
   page: 'linear-gradient(135deg, #EEF2FF 0%, #E0F2FE 55%, #F5F3FF 100%)',
-}
+} as const
 
+// 阴影取主色 indigo 的深变体（indigo-600 系），不随 colors.primary 联动
 export const shadows = {
   card: '0 8px 32px rgba(79, 70, 229, 0.08)',
   cardHover: '0 12px 40px rgba(79, 70, 229, 0.14)',
-}
+} as const
 
 export const radius = {
   card: 14,
