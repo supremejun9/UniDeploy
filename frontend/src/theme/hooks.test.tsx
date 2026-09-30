@@ -1,5 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
 import { useCountUp, useReveal } from './hooks'
 
 function CountUpProbe({ target }: { target: number }) {
@@ -17,8 +17,21 @@ describe('useCountUp', () => {
     await waitFor(() => expect(Number(el.textContent)).toBe(128), { timeout: 3000 })
   })
 
-  it('目标值变化后重新收敛到新值', async () => {
+  it('目标值变化后从当前值续滚到新值', async () => {
     const { rerender } = render(<CountUpProbe target={10} />)
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('10'))
+    rerender(<CountUpProbe target={12} />)
+    // 中间某刻不应回 0 重滚
+    await waitFor(() => {
+      const v = Number(screen.getByTestId('count').textContent)
+      expect(v).toBeGreaterThanOrEqual(10)
+    })
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('12'))
+  })
+
+  it('收敛后目标值下调也续滚收敛到新值', async () => {
+    const { rerender } = render(<CountUpProbe target={10} />)
+    await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('10'))
     rerender(<CountUpProbe target={0} />)
     await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('0'))
   })
@@ -74,10 +87,12 @@ describe('useReveal', () => {
       render(<Probe />)
       expect(observers).toHaveLength(1)
       // 模拟进入视口
-      observers[0].cb(
-        [{ isIntersecting: true } as IntersectionObserverEntry],
-        {} as IntersectionObserver,
-      )
+      act(() => {
+        observers[0].cb(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        )
+      })
       await waitFor(() =>
         expect(screen.getByTestId('box')).toHaveAttribute('data-visible', 'true'),
       )
@@ -85,7 +100,6 @@ describe('useReveal', () => {
       // @ts-expect-error 清理测试桩
       delete globalThis.IntersectionObserver
       observers.length = 0
-      vi.restoreAllMocks()
     }
   })
 })

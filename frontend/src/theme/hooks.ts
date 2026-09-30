@@ -22,19 +22,27 @@ export function useCountUp(
   const reduced = usePrefersReducedMotion()
   const duration = options?.duration ?? 800
   const enabled = options?.enabled ?? true
+  // 当前显示值：target 变化时从这里续滚，不回 0 重滚
+  const fromRef = useRef(0)
   const [value, setValue] = useState(enabled && !reduced ? 0 : target)
 
   useEffect(() => {
     if (!enabled || reduced) {
+      fromRef.current = target
       setValue(target)
       return
     }
     let raf = 0
-    const start = performance.now()
+    // 动画起点取首帧 rAF 时间戳：jsdom 与浏览器的 rAF/performance.now 基准可能不同
+    let start: number | null = null
+    const from = fromRef.current
     const tick = (now: number) => {
-      const p = Math.min((now - start) / duration, 1)
+      if (start === null) start = now
+      const p = Math.min(Math.max((now - start) / duration, 0), 1)
       const eased = 1 - Math.pow(1 - p, 3)
-      setValue(Math.round(target * eased))
+      const next = p < 1 ? Math.round(from + (target - from) * eased) : target
+      fromRef.current = next
+      setValue(next)
       if (p < 1) raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
