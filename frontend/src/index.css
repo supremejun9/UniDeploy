@@ -1,6 +1,18 @@
+/* frontend/src/index.css */
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+body {
+  font-family: -apple-system, 'PingFang SC', 'Inter', sans-serif;
+  color: #0f172a;
+  background: #eef2ff;
+}
+
+/* 玻璃 Card 统一覆盖：antd Card 无边框化 + 圆角对齐体系 */
+.ant-card.ud-glass {
+  border: 1px solid rgba(255, 255, 255, 0.85);
 }

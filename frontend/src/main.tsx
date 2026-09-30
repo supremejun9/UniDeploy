@@ -6,6 +6,7 @@ import 'dayjs/locale/zh-cn'
 import App from './App'
 import AntdTheme from './theme/AntdTheme'
 import './index.css'
+import './theme/motion.css'
 
 dayjs.locale('zh-cn')
 

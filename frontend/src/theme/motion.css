@@ -1,0 +1,184 @@
+/* frontend/src/theme/motion.css
+   浅色玻璃体系：CSS 变量、页面背景皮肤、玻璃工具类、动效 keyframes。
+   选择器全部收敛在本文件，业务代码只允许引用工具类，不允许手写主题样式。 */
+
+:root {
+  --ud-primary: #6366f1;
+  --ud-primary-secondary: #8b5cf6;
+  --ud-accent: #22d3ee;
+  --ud-text-primary: #0f172a;
+  --ud-text-secondary: #475569;
+  --ud-text-tertiary: #94a3b8;
+  --ud-success: #10b981;
+  --ud-running: #6366f1;
+  --ud-warning: #f59e0b;
+  --ud-error: #ef4444;
+  --ud-neutral: #64748b;
+  --ud-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  --ud-dur-fast: 150ms;
+  --ud-dur-base: 250ms;
+  --ud-dur-slow: 400ms;
+  --ud-glass-bg: rgba(255, 255, 255, 0.65);
+  --ud-glass-border: rgba(255, 255, 255, 0.85);
+  --ud-shadow-card: 0 8px 32px rgba(79, 70, 229, 0.08);
+  --ud-shadow-card-hover: 0 12px 40px rgba(79, 70, 229, 0.14);
+}
+
+/* ---- 页面背景皮肤：渐变基底 + 光斑（登录页/仪表盘共用） ---- */
+.ud-page-bg {
+  position: relative;
+  background:
+    radial-gradient(ellipse 55% 60% at 12% 15%, rgba(99, 102, 241, 0.1), transparent),
+    radial-gradient(ellipse 45% 55% at 88% 80%, rgba(34, 211, 238, 0.08), transparent),
+    linear-gradient(135deg, #eef2ff 0%, #e0f2fe 55%, #f5f3ff 100%);
+}
+
+/* 光斑呼吸：仅加在 .ud-page-bg::before 上，需要动效的页面挂 .ud-breathe */
+.ud-page-bg::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 30% 24% at 70% 8%, rgba(139, 92, 246, 0.12), transparent),
+    radial-gradient(ellipse 26% 20% at 30% 90%, rgba(34, 211, 238, 0.1), transparent);
+}
+
+.ud-breathe::before {
+  animation: ud-breathe 9s var(--ud-easing) infinite alternate;
+}
+
+@keyframes ud-breathe {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+
+/* ---- 玻璃工具类 ---- */
+.ud-glass {
+  background: var(--ud-glass-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--ud-glass-border);
+  box-shadow: var(--ud-shadow-card);
+  transition: box-shadow var(--ud-dur-base) var(--ud-easing),
+    transform var(--ud-dur-base) var(--ud-easing);
+}
+
+.ud-glass-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--ud-shadow-card-hover);
+}
+
+/* ---- 状态 pill（配合 StatusPill 组件的 --ud-pill-color） ---- */
+.ud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ud-pill-color, var(--ud-neutral));
+  background: color-mix(in srgb, var(--ud-pill-color, var(--ud-neutral)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ud-pill-color, var(--ud-neutral)) 24%, transparent);
+  white-space: nowrap;
+}
+
+.ud-pill-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ud-pill-color, var(--ud-neutral));
+}
+
+/* 进行中流光 */
+.ud-pill-pulsing .ud-pill-dot {
+  animation: ud-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ud-pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--ud-pill-color) 45%, transparent); }
+  50% { opacity: 0.6; box-shadow: 0 0 0 4px color-mix(in srgb, var(--ud-pill-color) 0%, transparent); }
+}
+
+/* ---- 入场动效（配合 useReveal） ---- */
+.ud-reveal {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.ud-reveal.ud-reveal-in {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--ud-dur-slow) var(--ud-easing),
+    transform var(--ud-dur-slow) var(--ud-easing);
+  transition-delay: var(--ud-reveal-delay, 0ms);
+}
+
+/* 页面切换淡入 */
+.ud-page-enter {
+  animation: ud-fade-up var(--ud-dur-slow) var(--ud-easing) both;
+}
+
+@keyframes ud-fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- 品牌元素 ---- */
+.ud-brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--ud-primary), var(--ud-accent));
+  color: #fff;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ---- 侧边菜单激活态：左缘渐变指示条 ---- */
+.ud-sider .ant-menu-item-selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 20%;
+  height: 60%;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--ud-primary), var(--ud-accent));
+}
+
+.ud-gradient-btn {
+  background: linear-gradient(135deg, var(--ud-primary) 0%, var(--ud-primary-secondary) 100%);
+  border: none;
+}
+
+.ud-gradient-btn:hover,
+.ud-gradient-btn:focus-visible {
+  background: linear-gradient(135deg, #5458ee 0%, #7c4cf0 100%);
+}
+
+/* ---- 数字等宽 ---- */
+.ud-mono {
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 降级：用户偏好减少动效时全部静止 ---- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .ud-reveal {
+    opacity: 1;
+    transform: none;
+  }
+}
