@@ -24,6 +24,13 @@ export const gradients = {
   page: 'linear-gradient(135deg, #EEF2FF 0%, #E0F2FE 55%, #F5F3FF 100%)',
 } as const
 
+// 主色的透明度变体（底色/表头等弱化场景）；浅色玻璃半透白档位也集中在此
+export const alpha = {
+  primarySoftBg: 'rgba(99, 102, 241, 0.06)',
+  container: 'rgba(255, 255, 255, 0.85)',
+  elevated: 'rgba(255, 255, 255, 0.92)',
+} as const
+
 // 阴影取主色 indigo 的深变体（indigo-600 系），不随 colors.primary 联动
 export const shadows = {
   card: '0 8px 32px rgba(79, 70, 229, 0.08)',

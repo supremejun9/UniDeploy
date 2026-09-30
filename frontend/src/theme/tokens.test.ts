@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { colors, durations, easing, fontMono, glass, gradients, radius, shadows } from './tokens'
+import { alpha, colors, durations, easing, fontMono, glass, gradients, radius, shadows } from './tokens'
 
 const HEX = /^#[0-9A-Fa-f]{6}$/
 
@@ -39,6 +39,12 @@ describe('tokens', () => {
   it('卡片阴影取主色深变体', () => {
     expect(shadows.card).toContain('rgba(79, 70, 229')
     expect(shadows.cardHover).toContain('rgba(79, 70, 229')
+  })
+
+  it('半透明体系档位', () => {
+    expect(alpha.primarySoftBg).toBe('rgba(99, 102, 241, 0.06)')
+    expect(alpha.container).toContain('0.85')
+    expect(alpha.elevated).toContain('0.92')
   })
 
   it('等宽字体栈', () => {
