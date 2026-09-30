@@ -91,7 +91,7 @@ frontend/src/
     tokens.ts        # 色板/圆角/阴影/动效时长唯一取色处
     AntdTheme.tsx    # ConfigProvider 封装（全局 token + 组件级 token）
     motion.css       # keyframes + 玻璃/渐变工具类
-    hooks.ts         # useReveal / useCountUp / usePageTransition
+    hooks.ts         # useReveal / useCountUp（页面切换淡入由 motion.css 的 .ud-page-enter + 路由 key 实现，无需独立 hook）
   components/ui/
     GlassCard.tsx  PageHeader.tsx  StatusPill.tsx
     StatCard.tsx   GradientButton.tsx
