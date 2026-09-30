@@ -61,6 +61,8 @@ type TakeoverTask struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	FinishedAt *time.Time `json:"finished_at"`
+	// Aggregated on read; it is not another persisted task state machine.
+	SyncStatus string `gorm:"-" json:"sync_status,omitempty"`
 }
 
 // TakeoverItem 接管任务明细（一个 Deployment 一条）
@@ -80,6 +82,10 @@ type TakeoverItem struct {
 	Error             string  `gorm:"column:error;type:text" json:"error"`
 	ArgoCDAppName     string  `gorm:"column:argocd_app_name;size:255" json:"argocd_app_name"`
 	GitCommitSHA      string  `gorm:"column:git_commit_sha;size:100" json:"git_commit_sha"`
+	// SyncStatus tracks the explicit post-takeover sync. Empty is a legacy row.
+	SyncStatus string     `gorm:"column:sync_status;size:24;not null;default:''" json:"sync_status"`
+	SyncError  string     `gorm:"column:sync_error;type:text" json:"sync_error"`
+	SyncedAt   *time.Time `gorm:"column:synced_at" json:"synced_at"`
 
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`

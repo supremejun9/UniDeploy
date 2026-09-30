@@ -212,12 +212,13 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.DELETE("/:id", perm.Require(model.PermApplicationsDelete), h.Application.Delete)
 			apps.GET("/:id/template-values", perm.Require(model.PermApplicationsView), h.Application.GetValues)
 			apps.PUT("/:id/template-values", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveValues)
+			apps.PUT("/:id/deployment-config", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveDeploymentConfig)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
 			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
-			// 应用维度 Pod 日志：namespace 锁定为应用名，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
+			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
 			// 应用成员（R01 归属模型）：读需 applications:view + 归属；增删由 handler 内 owner/admin 判定
 			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
@@ -256,6 +257,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		takeover := authed.Group("/takeover")
 		{
 			takeover.POST("/items/:itemID/register", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterApplication)
+			takeover.POST("/items/:itemID/sync", perm.Require(model.PermDeploymentsCreate), h.Takeover.SyncItem)
 			takeover.GET("/scan", perm.Require(model.PermEnvironmentsView), h.Takeover.Scan)
 			takeover.POST("/preview", perm.Require(model.PermDeploymentsCreate), h.Takeover.Preview)
 			takeover.POST("/execute", perm.Require(model.PermDeploymentsCreate), h.Takeover.Execute)

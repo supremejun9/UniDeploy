@@ -34,8 +34,18 @@ fi
 
 compose=("$docker_bin" compose -p unideploy-original -f docker-compose.yml -f compose.local.yml)
 if [ "$mode" = rebuild ]; then
-  echo "正在从 UniDeploy 当前本地代码构建，首次安装依赖可能需要几分钟……"
-  "${compose[@]}" build unideploy-backend unideploy-frontend
+  echo "正在从 UniDeploy 当前本地代码构建，首次填充编译缓存可能需要几分钟……"
+  # 本地 Docker 内存有限，依次构建避免 Go 与 Node 同时争用内存。
+  # BuildKit 的 Go/npm 缓存会跨源码修改保留，后续更新复用依赖和编译结果。
+  export DOCKER_BUILDKIT=1
+  echo "[1/2] 构建后端……"
+  task_build_started=$SECONDS
+  "${compose[@]}" build unideploy-backend
+  echo "后端构建完成，耗时 $((SECONDS - task_build_started)) 秒。"
+  echo "[2/2] 构建前端……"
+  task_build_started=$SECONDS
+  "${compose[@]}" build unideploy-frontend
+  echo "前端构建完成，耗时 $((SECONDS - task_build_started)) 秒。"
 else
   for image in unideploy/backend:latest unideploy/frontend:latest; do
     if ! "$docker_bin" image inspect "$image" >/dev/null 2>&1; then
@@ -46,17 +56,20 @@ fi
 
 echo "正在启动本地发布平台……"
 "${compose[@]}" up -d --no-build unideploy-backend unideploy-frontend
-echo "正在检查页面与数据库连接……"
+echo "正在检查页面资源与数据库连接……"
+frontend_error=""
 for ((attempt=0; attempt<60; attempt++)); do
   if curl --noproxy '*' -fsS --max-time 2 http://localhost:8080/readyz >/dev/null 2>&1 &&
-     curl --noproxy '*' -fsS --max-time 2 http://localhost/login >/dev/null 2>&1; then
+     frontend_error="$(bash ./check-frontend.sh 2>&1)"; then
     echo "启动成功：http://localhost"
-    if [ "${UNIDEPLOY_NO_BROWSER:-0}" != 1 ]; then open http://localhost; fi
+    # 避免浏览器首次修复前留下的旧 HTML 缓存，后续响应使用 no-store。
+    if [ "${UNIDEPLOY_NO_BROWSER:-0}" != 1 ]; then open "http://localhost/?startup=$(date +%s)"; fi
     exit 0
   fi
   sleep 2
 done
 echo "服务未能在等待时间内就绪。容器状态如下："
+[ -z "$frontend_error" ] || echo "$frontend_error"
 "${compose[@]}" ps
 echo "可使用相同 Compose 配置执行 logs --tail=80 查看错误。"
 exit 1

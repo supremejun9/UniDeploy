@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 接管执行 API 集成测试：完整流水线（扫描 → 反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建），
@@ -27,6 +28,9 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 	item := view.Items[idx]
 	if item.Status != "success" {
 		t.Fatalf("office-bpm 应 success: %+v", item)
+	}
+	if item.SyncStatus != "pending" || view.Task.SyncStatus != "pending" {
+		t.Fatalf("接管后应等待手动同步: item=%s task=%s", item.SyncStatus, view.Task.SyncStatus)
 	}
 	if item.RenderConsistent == nil || !*item.RenderConsistent {
 		t.Fatalf("office-bpm render_consistent 应为 true: %+v", item)
@@ -56,7 +60,7 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 		}
 	})
 
-	t.Run("ArgoCD Application 已创建且 auto-sync 已开启", func(t *testing.T) {
+	t.Run("ArgoCD Application 已创建但未同步", func(t *testing.T) {
 		if !fx.argo.Has("office-bpm-tk-exec") {
 			t.Fatal("ArgoCD 应存在 office-bpm-tk-exec")
 		}
@@ -75,11 +79,30 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 		if src0["path"] != "templates/java-springboot" {
 			t.Fatalf("source.path 应为 templates/java-springboot: %v", src0["path"])
 		}
-		if fx.argo.AutoSyncEnabled("office-bpm-tk-exec") != true {
-			t.Fatal("auto_sync 选项应已开启")
+		if fx.argo.AutoSyncEnabled("office-bpm-tk-exec") {
+			t.Fatal("接管时 auto-sync 必须关闭")
 		}
-		if fx.argo.createCount != 1 || fx.argo.syncCount < 1 || fx.argo.putCount < 1 {
+		if fx.argo.createCount != 1 || fx.argo.syncCount != 0 || fx.argo.putCount != 0 {
 			t.Fatalf("ArgoCD 调用次数不符合预期: create=%d sync=%d put=%d", fx.argo.createCount, fx.argo.syncCount, fx.argo.putCount)
+		}
+	})
+
+	t.Run("确认后才手动同步", func(t *testing.T) {
+		url := "/api/v1/takeover/items/" + item.ID + "/sync"
+		requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, url, adminTok, nil), http.StatusOK, 0)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			updated := getTaskView(t, fx.server, taskID)
+			if updated.Items[0].SyncStatus == "synced" {
+				if updated.Task.SyncStatus != "synced" || fx.argo.SyncCount() != 1 {
+					t.Fatalf("同步终态不一致: task=%s syncCount=%d", updated.Task.SyncStatus, fx.argo.SyncCount())
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("手动同步未完成: status=%s error=%s", updated.Items[0].SyncStatus, updated.Items[0].SyncError)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 	})
 
@@ -166,7 +189,7 @@ func TestTakeoverExecuteGitLabConflict(t *testing.T) {
 	}
 }
 
-func TestTakeoverExecuteArgoDegraded(t *testing.T) {
+func TestTakeoverExecuteDoesNotWaitForArgoHealth(t *testing.T) {
 	fx := newTakeoverFixtureWithMode(t, "tk-exec-degraded", "degraded",
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
 	)
@@ -174,15 +197,12 @@ func TestTakeoverExecuteArgoDegraded(t *testing.T) {
 	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
 	view := waitTaskDone(t, fx.server, taskID)
 
-	if view.Task.Status != "failed" || view.Task.Failed != 1 {
-		t.Fatalf("任务应 failed：status=%s failed=%d", view.Task.Status, view.Task.Failed)
+	if view.Task.Status != "success" || view.Task.SyncStatus != "pending" {
+		t.Fatalf("未手动同步前接管应成功：status=%s sync=%s", view.Task.Status, view.Task.SyncStatus)
 	}
 	item := view.Items[itemByName(t, view, "office-bpm")]
-	if item.Status != "failed" {
-		t.Fatalf("Degraded 场景 item 应 failed: %+v", item)
-	}
-	if !strings.Contains(item.Error, "Degraded") || !strings.Contains(item.Error, "已保留") {
-		t.Fatalf("错误信息应明确且说明 Application 保留: %q", item.Error)
+	if item.Status != "success" || item.SyncStatus != "pending" || fx.argo.syncCount != 0 {
+		t.Fatalf("ArgoCD 健康状态不应触发首次 Sync: %+v", item)
 	}
 	// Application 保留供人工排查；模板仓三件套已原子写入（可人工检查 diff）
 	if !fx.argo.Has("office-bpm-tk-exec-degraded") {

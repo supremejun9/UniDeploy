@@ -346,12 +346,16 @@ func upsertHelmParameter(source map[string]any, key, value string) (bool, error)
 }
 
 type ApplicationStatus struct {
-	Health string `json:"health"`
-	Sync   string `json:"sync"`
+	Images []string `json:"images,omitempty"`
+	Health string   `json:"health"`
+	Sync   string   `json:"sync"`
 }
 
 type applicationResponse struct {
 	Status struct {
+		Summary struct {
+			Images []string `json:"images"`
+		} `json:"summary"`
 		Health struct {
 			Status string `json:"status"`
 		} `json:"health"`
@@ -367,6 +371,7 @@ func (c *Client) GetApplicationStatus(ctx context.Context, name string) (*Applic
 		return nil, err
 	}
 	return &ApplicationStatus{
+		Images: app.Status.Summary.Images,
 		Health: orUnknown(app.Status.Health.Status),
 		Sync:   orUnknown(app.Status.Sync.Status),
 	}, nil
@@ -576,4 +581,9 @@ func orUnknown(s string) string {
 		return "Unknown"
 	}
 	return s
+}
+
+// RefreshApplication resolves the committed branch before requesting synchronization.
+func (c *Client) RefreshApplication(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodGet, "/api/v1/applications/"+name+"?refresh=hard", nil, nil)
 }

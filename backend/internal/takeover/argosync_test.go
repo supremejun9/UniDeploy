@@ -2,9 +2,8 @@ package takeover
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
-	"time"
 )
 
 // fakeArgoManager ArgoAppManager 测试替身
@@ -116,7 +115,7 @@ func TestRenderTakeoverApplication(t *testing.T) {
 	if _, has := policy["automated"]; has {
 		t.Fatalf("AutoSync=false 时创建态不应带 automated")
 	}
-	// AutoSync=true 渲染带 automated（仅用于回显完整配置；实际流程验证通过后才开启）
+	// 独立渲染函数仍可表达 automated；实际接管创建强制关闭。
 	m2 := RenderTakeoverApplication(testCfg(true))
 	policy2, _ := m2["spec"].(map[string]any)["syncPolicy"].(map[string]any)
 	automated, _ := policy2["automated"].(map[string]any)
@@ -127,15 +126,15 @@ func TestRenderTakeoverApplication(t *testing.T) {
 
 func TestEnsureTakeoverSuccess(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Healthy", syncStatus: "Synced", progressing: 2}
-	result, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true), 5*time.Second, time.Millisecond)
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true))
 	if err != nil {
-		t.Fatalf("首次同步应成功: %v", err)
+		t.Fatalf("创建 Application 应成功: %v", err)
 	}
-	if !result.AutoSyncEnabled || !mgr.autoSyncOn {
-		t.Fatalf("验证通过后应开启 auto-sync")
+	if mgr.autoSyncOn {
+		t.Fatalf("接管时不能开启 auto-sync")
 	}
-	if len(mgr.created) != 1 || mgr.synced != 1 {
-		t.Fatalf("应创建 1 次并 sync 1 次: created=%d synced=%d", len(mgr.created), mgr.synced)
+	if len(mgr.created) != 1 || mgr.synced != 0 || mgr.statusCalls != 0 {
+		t.Fatalf("只应创建 Application: created=%d synced=%d status=%d", len(mgr.created), mgr.synced, mgr.statusCalls)
 	}
 	// 创建态 manifest 不带 automated
 	policy, _ := mgr.created[0]["spec"].(map[string]any)["syncPolicy"].(map[string]any)
@@ -146,63 +145,31 @@ func TestEnsureTakeoverSuccess(t *testing.T) {
 
 func TestEnsureTakeoverAutoSyncOff(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Healthy", syncStatus: "Synced"}
-	result, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false), 5*time.Second, time.Millisecond)
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false))
 	if err != nil {
-		t.Fatalf("首次同步应成功: %v", err)
+		t.Fatalf("创建 Application 应成功: %v", err)
 	}
-	if result.AutoSyncEnabled || mgr.autoSyncOn {
-		t.Fatalf("auto_sync=false 时不应开启 automated")
+	if mgr.autoSyncOn || mgr.synced != 0 {
+		t.Fatalf("接管时不应同步或开启 automated")
 	}
 }
 
-// T2 幂等续管：同名残留 Application（上次接管失败遗留）应跳过创建、继续 Sync 验证
-func TestEnsureTakeoverApplicationResumesExisting(t *testing.T) {
-	mgr := &fakeArgoManager{exists: true, health: "Healthy", syncStatus: "Synced"}
-	_, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false), time.Second, time.Millisecond)
-	if err != nil {
-		t.Fatalf("同名残留 Application 应续管而非报错,实际: %v", err)
+func TestEnsureTakeoverAlreadyExists(t *testing.T) {
+	mgr := &fakeArgoManager{exists: true}
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false))
+	if !errors.Is(err, ErrArgoAppExists) {
+		t.Fatalf("Application 已存在应报 ErrArgoAppExists: %v", err)
 	}
 	if len(mgr.created) != 0 {
-		t.Fatalf("续管不应重复创建,调用: %d", len(mgr.created))
-	}
-	if mgr.synced != 1 {
-		t.Fatalf("续管应继续 Sync 验证,调用: %d", mgr.synced)
-	}
-}
-
-func TestEnsureTakeoverApplicationCreatesWhenAbsent(t *testing.T) {
-	mgr := &fakeArgoManager{health: "Healthy", syncStatus: "Synced"}
-	_, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false), time.Second, time.Millisecond)
-	if err != nil {
-		t.Fatalf("不存在时应创建,实际: %v", err)
-	}
-	if len(mgr.created) != 1 || mgr.synced != 1 {
-		t.Fatalf("应 Create+Sync 各一次,created=%d synced=%d", len(mgr.created), mgr.synced)
-	}
-}
-
-// T1 create_mr 模式：SkipFirstSync 时仅创建 Application，不触发首次 Sync（values 未合并前必 Degraded）
-func TestEnsureTakeoverApplicationSkipFirstSync(t *testing.T) {
-	mgr := &fakeArgoManager{}
-	cfg := testCfg(false)
-	cfg.SkipFirstSync = true
-	_, err := EnsureTakeoverApplication(context.Background(), mgr, cfg, time.Second, time.Millisecond)
-	if err != nil {
-		t.Fatalf("SkipFirstSync 应成功创建,实际: %v", err)
-	}
-	if len(mgr.created) != 1 {
-		t.Fatalf("应创建 Application,调用: %d", len(mgr.created))
-	}
-	if mgr.synced != 0 {
-		t.Fatalf("SkipFirstSync 不应触发 Sync(values 未合并),调用: %d", mgr.synced)
+		t.Fatalf("冲突时不应创建")
 	}
 }
 
 func TestEnsureTakeoverDegraded(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Degraded", syncStatus: "Synced"}
-	_, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true), 2*time.Second, time.Millisecond)
-	if err == nil {
-		t.Fatalf("Degraded 应失败")
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true))
+	if err != nil {
+		t.Fatalf("未执行 Sync 时不应按 Health 判定失败: %v", err)
 	}
 	if mgr.autoSyncOn {
 		t.Fatalf("Degraded 时不应开启 auto-sync")
@@ -211,9 +178,9 @@ func TestEnsureTakeoverDegraded(t *testing.T) {
 
 func TestEnsureTakeoverTimeout(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Progressing", syncStatus: "OutOfSync"}
-	_, err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true), 50*time.Millisecond, 10*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "超时") {
-		t.Fatalf("同步超时应报错: %v", err)
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true))
+	if err != nil || mgr.statusCalls != 0 {
+		t.Fatalf("接管创建后不等待同步: %v", err)
 	}
 	if mgr.autoSyncOn {
 		t.Fatalf("超时不应开启 auto-sync")

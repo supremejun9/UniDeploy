@@ -37,9 +37,7 @@ function ConsistencyTag({ item }: { item: TakeoverPreviewItem }) {
 }
 
 interface ExecuteFormValues {
-  auto_sync: boolean
   overwrite: boolean
-  create_mr: boolean
 }
 
 export default function TakeoverPreviewPage() {
@@ -62,8 +60,8 @@ export default function TakeoverPreviewPage() {
   const executeMutation = useMutation({
     mutationFn: ({ names, opts }: { names: string[]; opts: ExecuteFormValues }) =>
       executeTakeover(envId, names, {
-        auto_sync: opts.auto_sync,
-        create_mr: opts.create_mr,
+        auto_sync: false,
+        create_mr: false,
         commit_message: '',
         overwrite: opts.overwrite,
       }),
@@ -215,7 +213,7 @@ export default function TakeoverPreviewPage() {
       >
         <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
           有重大差异（major）的应用会被后端自动跳过；轻微差异与渲染一致的应用将写入模板仓并创建
-          ArgoCD Application。
+          ArgoCD Application；创建后等待手动同步。
         </Typography.Paragraph>
         <Typography.Paragraph style={{ fontSize: 13 }}>
           <Typography.Text strong>接管列表：</Typography.Text>
@@ -223,15 +221,9 @@ export default function TakeoverPreviewPage() {
             {(executeTarget ?? []).join('、')}
           </Typography.Paragraph>
         </Typography.Paragraph>
-        <Form form={executeForm} layout="vertical" initialValues={{ auto_sync: false, overwrite: false, create_mr: false }}>
-          <Form.Item name="auto_sync" valuePropName="checked" extra="接管过程仍会执行一次首次同步；不勾选时，后续 Git 变更需要手动同步。" style={{ marginBottom: 8 }}>
-            <Checkbox>接管完成后开启自动同步（可选）</Checkbox>
-          </Form.Item>
+        <Form form={executeForm} layout="vertical" initialValues={{ overwrite: false }}>
           <Form.Item name="overwrite" valuePropName="checked" style={{ marginBottom: 8 }}>
             <Checkbox>模板文件已存在时允许覆盖</Checkbox>
-          </Form.Item>
-          <Form.Item name="create_mr" valuePropName="checked" style={{ marginBottom: 0 }}>
-            <Checkbox>以 MR 方式写入模板仓</Checkbox>
           </Form.Item>
         </Form>
         {executeMutation.isError ? (

@@ -85,14 +85,17 @@ func TestTakeoverFullFlow(t *testing.T) {
 		t.Fatal("已纳管应用不应写入模板仓")
 	}
 
-	// 6. ArgoCD 断言：office-bpm-kr-local / another-app-kr-local，auto-sync 已开启
+	// 6. ArgoCD 断言：Application 已创建，尚未同步。
 	for _, appName := range []string{"office-bpm-kr-local", "another-app-kr-local"} {
 		if !fx.argo.Has(appName) {
 			t.Fatalf("ArgoCD 应存在 %s", appName)
 		}
-		if !fx.argo.AutoSyncEnabled(appName) {
-			t.Fatalf("%s 的 auto-sync 应已开启", appName)
+		if fx.argo.AutoSyncEnabled(appName) {
+			t.Fatalf("%s 的 auto-sync 应关闭", appName)
 		}
+	}
+	if fx.argo.syncCount != 0 {
+		t.Fatalf("接管不应触发 ArgoCD Sync: %d", fx.argo.syncCount)
 	}
 
 	// 7. 集群 Deployment 原样保留

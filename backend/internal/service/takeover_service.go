@@ -126,37 +126,6 @@ func (a argoAppManager) Create(ctx context.Context, manifest map[string]any) err
 	return a.client.PostApplication(ctx, manifest)
 }
 
-func (a argoAppManager) Sync(ctx context.Context, name string) error {
-	return a.client.SyncApplication(ctx, name)
-}
-
-func (a argoAppManager) Status(ctx context.Context, name string) (string, string, error) {
-	status, err := a.client.GetApplicationStatus(ctx, name)
-	if err != nil {
-		return "", "", err
-	}
-	return status.Health, status.Sync, nil
-}
-
-// EnableAutoSync 读-改-写开启 automated 同步（prune/selfHeal 保持 false）
-func (a argoAppManager) EnableAutoSync(ctx context.Context, name string) error {
-	app, err := a.client.GetApplication(ctx, name)
-	if err != nil {
-		return err
-	}
-	spec, ok := app["spec"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("Application %s 缺少 spec", name)
-	}
-	policy, _ := spec["syncPolicy"].(map[string]any)
-	if policy == nil {
-		policy = map[string]any{}
-	}
-	policy["automated"] = map[string]any{"prune": false, "selfHeal": false}
-	spec["syncPolicy"] = policy
-	return a.client.PutApplication(ctx, name, app)
-}
-
 func (a argoAppManager) Delete(ctx context.Context, name string) error {
 	err := a.client.DeleteApplication(ctx, name)
 	if errors.Is(err, argocd.ErrApplicationNotFound) {
@@ -230,6 +199,14 @@ type ExecuteRequest struct {
 // Execute 创建接管任务并异步执行。同步段完成扫描校验与 task/items 落库，
 // 返回后由后台 goroutine 逐项执行：反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建。
 func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, operator string) (*model.TakeoverTask, error) {
+	// The Application is always created with manual sync. A request from an older
+	// frontend must not silently turn automated sync back on.
+	if req.Options.AutoSync {
+		return nil, fmt.Errorf("接管后请在任务详情中手动确认同步，不支持自动同步")
+	}
+	if req.Options.CreateMR {
+		return nil, fmt.Errorf("接管前需将资源清单写入 ArgoCD 所引用的分支，暂不支持 MR 模式")
+	}
 	env, err := s.envRepo.FindByID(ctx, req.EnvID)
 	if err != nil {
 		return nil, err
@@ -273,6 +250,7 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 			Template:   d.Info.MatchedTemplate,
 			Confidence: d.Info.Confidence,
 			Status:     model.TakeoverStatusPending,
+			SyncStatus: "pending",
 		})
 	}
 	if err := s.takeoverRepo.CreateTask(ctx, task); err != nil {
@@ -417,21 +395,19 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	}
 	item.GitCommitSHA = writeResult.CommitSHA
 
-	// ArgoCD Application：创建 → 首次 Sync 验证 → 通过后按选项开启 auto-sync
+	// 创建 ArgoCD Application，不触发首次同步；人工确认后另行 Sync。
 	envName, err := s.envNameByID(ctx, envID)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
 	argoName := ArgoCDApplicationName(item.AppName, envName)
-	// 提前落名：Ensure 失败时 Application 可能已创建并被有意保留（argosync.go），
-	// 名字落库后回滚能删除残留、重试能走续管而不是死锁在"已存在"
-	item.ArgoCDAppName = argoName
-	_, err = s.ensureArgoApp(ctx, envID, envName, argoName, item.AppName, item.Namespace, item.Template, options.AutoSync, options.CreateMR)
+	err = s.ensureArgoApp(ctx, envID, argoName, item.AppName, item.Namespace, item.Template)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "ArgoCD 接管失败: "+err.Error())
 		return
 	}
+	item.ArgoCDAppName = argoName
 	// Persist the external success before registration so a registration failure can
 	// be retried independently without creating/syncing the ArgoCD app again.
 	item.Status = model.TakeoverStatusSuccess
@@ -458,15 +434,15 @@ func (s *TakeoverService) envNameByID(ctx context.Context, envID string) (string
 	return env.Name, nil
 }
 
-// ensureArgoApp 构造 Application 配置并执行创建-同步-验证流程（createMR 模式跳过首次 Sync）
-func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, _, argoName, appName, namespace, templateName string, autoSync, createMR bool) (*takeover.ArgoSyncResult, error) {
+// ensureArgoApp 构造并创建手动同步的 Application。
+func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, argoName, appName, namespace, templateName string) error {
 	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
 	if err != nil {
-		return nil, fmt.Errorf("未配置应用模板仓: %w", err)
+		return fmt.Errorf("未配置应用模板仓: %w", err)
 	}
 	env, err := s.envRepo.FindByID(ctx, envID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	mgr := argoAppManager{client: argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)}
 	cfg := takeover.ArgoAppConfig{
@@ -478,12 +454,8 @@ func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, _, argoName,
 		TemplateName:         templateName,
 		AppName:              appName,
 		ValuesPath:           fmt.Sprintf("apps/%s/values.yaml", appName),
-		// MR 合并前 auto-sync 无意义，create_mr 模式强制关闭并跳过首次 Sync
-		AutoSync:      autoSync && !createMR,
-		SkipFirstSync: createMR,
 	}
-	// 首次同步超时 5 分钟、3s 轮询
-	return takeover.EnsureTakeoverApplication(ctx, mgr, cfg, 5*time.Minute, 3*time.Second)
+	return takeover.EnsureTakeoverApplication(ctx, mgr, cfg)
 }
 
 // templateWriterFor 返回模板仓写入器（purpose=template 的 GitLab 仓库）
@@ -502,6 +474,9 @@ func (s *TakeoverService) templateWriterFor(ctx context.Context) (*takeover.Temp
 
 // GetTask 查询任务与明细
 func (s *TakeoverService) GetTask(ctx context.Context, taskID string) (*model.TakeoverTask, []model.TakeoverItem, error) {
+	if err := s.takeoverRepo.RecoverStaleItemSync(ctx); err != nil {
+		return nil, nil, err
+	}
 	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
 	if err != nil {
 		return nil, nil, err
@@ -510,12 +485,61 @@ func (s *TakeoverService) GetTask(ctx context.Context, taskID string) (*model.Ta
 	if err != nil {
 		return nil, nil, err
 	}
+	task.SyncStatus = takeoverTaskSyncStatus(items)
 	return task, items, nil
 }
 
 // ListTasks 任务列表
 func (s *TakeoverService) ListTasks(ctx context.Context, limit, offset int) ([]model.TakeoverTask, int64, error) {
-	return s.takeoverRepo.ListTasks(ctx, limit, offset)
+	if err := s.takeoverRepo.RecoverStaleItemSync(ctx); err != nil {
+		return nil, 0, err
+	}
+	tasks, total, err := s.takeoverRepo.ListTasks(ctx, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	ids := make([]string, len(tasks))
+	for i := range tasks {
+		ids[i] = tasks[i].ID
+	}
+	rows, err := s.takeoverRepo.ItemSyncSummaries(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	grouped := map[string][]model.TakeoverItem{}
+	for _, row := range rows {
+		grouped[row.TaskID] = append(grouped[row.TaskID], model.TakeoverItem{Status: row.Status, SyncStatus: row.SyncStatus})
+	}
+	for i := range tasks {
+		tasks[i].SyncStatus = takeoverTaskSyncStatus(grouped[tasks[i].ID])
+	}
+	return tasks, total, nil
+}
+
+func takeoverTaskSyncStatus(items []model.TakeoverItem) string {
+	var successes, waiting, syncing int
+	for _, item := range items {
+		if item.Status != model.TakeoverStatusSuccess {
+			continue
+		}
+		successes++
+		switch item.SyncStatus {
+		case "pending", "failed":
+			waiting++
+		case "syncing":
+			syncing++
+		}
+	}
+	if successes == 0 {
+		return ""
+	}
+	if waiting > 0 {
+		return "pending"
+	}
+	if syncing > 0 {
+		return "syncing"
+	}
+	return "synced"
 }
 
 // retryableItems 筛选可重试明细：failed 恒可重试；overwrite 冲突的 skipped 仅在显式开关下纳入
@@ -670,6 +694,11 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
 	if err != nil {
 		return nil, err
+	}
+	for _, item := range items {
+		if item.SyncStatus == "syncing" {
+			return nil, errx.Conflict("有应用正在同步，请等待同步结束后再回滚")
+		}
 	}
 	mgr, writer, err := s.rollbackTargets(ctx, task.EnvID)
 	if err != nil {

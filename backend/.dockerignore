@@ -1,0 +1,15 @@
+unideploy
+unideploy-reencrypt
+bin/
+tmp/
+coverage/
+coverage.out
+*.test
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.git/
+.DS_Store

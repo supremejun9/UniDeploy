@@ -231,13 +231,14 @@ func TestPipelineServiceWithInjectedProvider(t *testing.T) {
 	_, pipeline := seedPipelineFixture(t, db, model.ParamMap{"BRANCH": "main"})
 
 	fake := newFakePipelineProvider()
-	svc := NewPipelineService(nil, repo, fake)
+	svc := NewPipelineService(repository.NewApplicationRepository(db), repo, fake)
 
 	// 参数合并：流水线默认参数 + 手动覆盖
 	run, err := svc.TriggerBuild(context.Background(), pipeline.ID, model.ParamMap{"BRANCH": "release/1.0"}, "ut")
 	if err != nil {
 		t.Fatalf("触发构建失败: %v", err)
 	}
+	t.Cleanup(func() { svc.pollers.Drain(context.Background()) })
 	if run.Status != model.PipelineRunStatusPending {
 		t.Fatalf("触发后应为 pending，实际 %s", run.Status)
 	}
@@ -273,7 +274,7 @@ func TestPipelineServiceWithoutProviderRejectsTrigger(t *testing.T) {
 	repo := repository.NewPipelineRepository(db)
 	_, pipeline := seedPipelineFixture(t, db, nil)
 
-	svc := NewPipelineService(nil, repo, nil)
+	svc := NewPipelineService(repository.NewApplicationRepository(db), repo, nil)
 	if _, err := svc.TriggerBuild(context.Background(), pipeline.ID, nil, "ut"); err == nil {
 		t.Fatal("未配置构建引擎时应拒绝触发")
 	}

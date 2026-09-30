@@ -1,13 +1,13 @@
 export interface TakeoverBinding {
- status?: string
- environment_id: string
- namespace: string
- argocd_application: string
- project: string
- repo_url: string
- revision: string
- chart_path: string
- values_path: string
+  status?: string
+  environment_id: string
+  namespace: string
+  argocd_application: string
+  project: string
+  repo_url: string
+  revision: string
+  chart_path: string
+  values_path: string
 }
 
 // 应用的一次部署位置：环境 + 命名空间（同名应用可部署到多个环境/命名空间）
@@ -18,7 +18,9 @@ export interface DeploymentLocation {
 }
 
 export interface Application {
- takeover?: TakeoverBinding
+  deployment_config?: DeploymentConfig
+  deployment_config_error?: string
+  takeover?: TakeoverBinding
   // 列表接口装配的部署位置；详情等接口可能不带
   deployment_locations?: DeploymentLocation[]
   id: string
@@ -34,6 +36,11 @@ export interface Application {
   created_by: string
   created_at: string
   updated_at: string
+}
+
+export interface DeploymentConfig {
+  replicas: number
+  containers: { name: string; cpu_limit: string; memory_limit: string }[]
 }
 
 export interface ImageTagInfo {

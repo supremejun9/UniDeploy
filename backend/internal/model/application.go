@@ -30,7 +30,10 @@ type DeploymentLocation struct {
 }
 
 type Application struct {
-	Takeover *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
+	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
+	DeploymentConfig      *ApplicationDeploymentConfig `gorm:"-" json:"deployment_config,omitempty"`
+	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`
+	Takeover              *TakeoverBinding             `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
 	// DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
 	// 去重的环境（命名空间=应用名），接管应用取 binding（状态须为 registered）
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
@@ -49,6 +52,17 @@ type Application struct {
 	CreatedAt            time.Time      `json:"created_at"`
 	UpdatedAt            time.Time      `json:"updated_at"`
 	DeletedAt            gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+type ApplicationDeploymentConfig struct {
+	Replicas   int                         `json:"replicas"`
+	Containers []ApplicationContainerLimit `json:"containers"`
+}
+
+type ApplicationContainerLimit struct {
+	Name        string `json:"name"`
+	CPULimit    string `json:"cpu_limit"`
+	MemoryLimit string `json:"memory_limit"`
 }
 
 var validRegistryTypes = map[string]struct{}{

@@ -33,6 +33,17 @@ func (h *TakeoverHandler) RegisterApplication(c *gin.Context) {
 	response.OK(c, app)
 }
 
+// SyncItem starts the explicitly confirmed ArgoCD synchronization. Completion
+// is reported through the existing task detail polling endpoint.
+func (h *TakeoverHandler) SyncItem(c *gin.Context) {
+	item, err := h.svc.SyncItem(c.Request.Context(), c.Param("itemID"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, item)
+}
+
 // Scan
 //
 //	@Summary		扫描存量 Deployment

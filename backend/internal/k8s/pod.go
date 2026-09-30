@@ -7,6 +7,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // PodInfo Pod 列表项
@@ -37,8 +39,62 @@ func ListPods(ctx context.Context, kubeconfig []byte, namespace string, labelSel
 	if err != nil {
 		return nil, fmt.Errorf("列出 Pod 失败: %w", err)
 	}
-	out := make([]PodInfo, 0, len(pods.Items))
+	return podInfos(pods.Items), nil
+}
+
+// ListDeploymentPods follows Deployment → ReplicaSet → Pod controller ownership.
+// Shared namespaces must never fall back to listing another application's Pods.
+func ListDeploymentPods(ctx context.Context, kubeconfig []byte, namespace, deployment string) ([]PodInfo, error) {
+	if namespace == "" || deployment == "" {
+		return nil, fmt.Errorf("工作负载命名空间和名称不能为空")
+	}
+	clientset, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	dep, err := clientset.AppsV1().Deployments(namespace).Get(ctx, deployment, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("读取应用 Deployment 失败: %w", err)
+	}
+	if dep.UID == "" || dep.Spec.Selector == nil {
+		return nil, fmt.Errorf("应用 Deployment 缺少 UID 或 Pod 选择器")
+	}
+	selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+	if err != nil || selector.Empty() {
+		return nil, fmt.Errorf("应用 Deployment 的 Pod 选择器无效")
+	}
+	opts := metav1.ListOptions{LabelSelector: selector.String()}
+	replicas, err := clientset.AppsV1().ReplicaSets(namespace).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("读取应用 ReplicaSet 失败: %w", err)
+	}
+	owned := make(map[types.UID]bool)
+	for _, rs := range replicas.Items {
+		owner := metav1.GetControllerOf(&rs)
+		if owner != nil && owner.Kind == "Deployment" && owner.UID == dep.UID && rs.UID != "" {
+			owned[rs.UID] = true
+		}
+	}
+	if len(owned) == 0 {
+		return []PodInfo{}, nil
+	}
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("读取应用 Pod 失败: %w", err)
+	}
+	items := make([]corev1.Pod, 0, len(pods.Items))
 	for _, pod := range pods.Items {
+		owner := metav1.GetControllerOf(&pod)
+		if owner != nil && owner.Kind == "ReplicaSet" && owned[owner.UID] && selector.Matches(labels.Set(pod.Labels)) {
+			items = append(items, pod)
+		}
+	}
+	return podInfos(items), nil
+}
+
+func podInfos(pods []corev1.Pod) []PodInfo {
+	out := make([]PodInfo, 0, len(pods))
+	for _, pod := range pods {
 		status, reason := podPhase(pod)
 		out = append(out, PodInfo{
 			Name:       pod.Name,
@@ -52,7 +108,7 @@ func ListPods(ctx context.Context, kubeconfig []byte, namespace string, labelSel
 			Labels:     pod.Labels,
 		})
 	}
-	return out, nil
+	return out
 }
 
 func podPhase(pod corev1.Pod) (string, string) {

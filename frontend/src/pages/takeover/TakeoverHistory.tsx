@@ -62,9 +62,12 @@ export default function TakeoverHistory({
           {
             title: '状态',
             dataIndex: 'status',
-            render: (s: string) => (
-              <Tag color={s === 'success' ? 'success' : s === 'failed' ? 'error' : 'processing'}>
-                {labels[s] ?? s}
+            render: (s: string, task) => (
+              <Tag color={s === 'success' ? task.sync_status === 'pending' ? 'warning' : task.sync_status === 'syncing' ? 'processing' : 'success' : s === 'failed' ? 'error' : 'processing'}>
+                {s === 'success' && task.sync_status === 'pending' ? '已接管，未同步'
+                  : s === 'success' && task.sync_status === 'syncing' ? '已接管，同步中'
+                  : s === 'success' && task.sync_status === 'synced' ? '已接管，已同步'
+                  : labels[s] ?? s}
               </Tag>
             ),
           },

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DeploymentConsolePage from './DeploymentConsole'
@@ -9,6 +9,7 @@ import { listAllApplications, listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import type { Environment } from '../types/environment'
 import type { DeploymentRecord } from '../types/deployment'
+import { useAuthStore } from '../stores/authStore'
 
 vi.mock('../api/applications', () => ({
   listAllApplications: vi.fn(),
@@ -72,11 +73,22 @@ function makeRecord(overrides: Partial<DeploymentRecord>): DeploymentRecord {
   }
 }
 
+function CurrentURL() {
+  const location = useLocation()
+  return (
+    <span data-testid="current-url">
+      {location.pathname}
+      {location.search}
+    </span>
+  )
+}
+
 function renderConsole(initial = '/deployments') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initial]}>
+        <CurrentURL />
         <Routes>
           <Route path="/deployments" element={<DeploymentConsolePage />} />
         </Routes>
@@ -92,12 +104,17 @@ async function pickSelectOption(index: number, optionText: RegExp | string) {
   fireEvent.mouseDown(screen.getAllByRole('combobox')[index])
   const candidates = await screen.findAllByText(optionText)
   const target =
-    candidates.find((el) => el.className.includes('ant-select-item-option-content')) ?? candidates[0]
+    candidates.find((el) => el.className.includes('ant-select-item-option-content')) ??
+    candidates[0]
   fireEvent.click(target)
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  sessionStorage.clear()
+  useAuthStore
+    .getState()
+    .setAuth({ id: 'console-user', username: 'dev', email: '', role: 'developer' })
   mockedApps.mockResolvedValue([
     {
       id: 'app-1',
@@ -115,7 +132,9 @@ beforeEach(() => {
       updated_at: '2026-09-10T00:00:00Z',
     },
   ])
-  mockedImages.mockResolvedValue([{ tag: 'v9.9.9', created_at: '2026-09-10T00:00:00Z', size: 1024 }])
+  mockedImages.mockResolvedValue([
+    { tag: 'v9.9.9', created_at: '2026-09-10T00:00:00Z', size: 1024 },
+  ])
   mockedCreate.mockResolvedValue(makeRecord({ id: 'new-1', status: 'running' }))
   mockedStatus.mockResolvedValue({
     record: makeRecord({}),
@@ -125,6 +144,132 @@ beforeEach(() => {
 })
 
 describe('DeploymentConsole 部署发起', () => {
+  it('详情链接刷新后重新读取记录并恢复应用、镜像和环境', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    const first = renderConsole('/deployments?deployment=d1')
+    expect(await screen.findByText('部署状态')).toBeInTheDocument()
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'), { timeout: 5000 })
+    expect(sessionStorage.getItem('unideploy-last-deployment:console-user')).toBe('d1')
+    first.unmount()
+    renderConsole('/deployments?deployment=d1')
+    expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
+    await waitFor(() => expect(mockedStatus).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'), { timeout: 5000 })
+    expect(screen.getAllByRole('combobox')[0].closest('.ant-select')).toHaveTextContent(
+      'order-service',
+    )
+    expect(screen.getAllByRole('combobox')[1].closest('.ant-select')).toHaveTextContent('v9.9.9')
+    expect(screen.getAllByRole('combobox')[2].closest('.ant-select')).toHaveTextContent('dev')
+    expect(mockedCreate).not.toHaveBeenCalled()
+  })
+
+  it('从菜单重新进入控制台恢复最近详情，并补回 URL；收起后不再恢复', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    sessionStorage.setItem('unideploy-last-deployment:console-user', 'd1')
+    renderConsole()
+    expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
+    expect(screen.getByTestId('current-url')).toHaveTextContent('/deployments?deployment=d1')
+    await userEvent.click(screen.getByRole('button', { name: '收起详情' }))
+    await waitFor(() => expect(screen.queryByText('部署状态')).not.toBeInTheDocument())
+    expect(sessionStorage.getItem('unideploy-last-deployment:console-user')).toBeNull()
+    expect(screen.getByTestId('current-url').textContent).toBe('/deployments')
+    expect(mockedCreate).not.toHaveBeenCalled()
+  })
+
+  it('流水线预填新发布不恢复旧部署详情', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    sessionStorage.setItem('unideploy-last-deployment:console-user', 'd1')
+    renderConsole('/deployments?application=app-1&image=v9.9.9')
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'))
+    expect(screen.queryByText('部署状态')).not.toBeInTheDocument()
+    expect(mockedStatus).not.toHaveBeenCalled()
+  })
+
+  it('切换账号不会恢复其他账号的部署记录', async () => {
+    mockedEnvs.mockResolvedValue([])
+    sessionStorage.setItem('unideploy-last-deployment:other-user', 'd1')
+    renderConsole()
+    await waitFor(() => expect(mockedEnvs).toHaveBeenCalled())
+    expect(screen.queryByText('部署状态')).not.toBeInTheDocument()
+    expect(mockedStatus).not.toHaveBeenCalled()
+  })
+
+  it('详情读取失败显示错误并允许重试，不静默隐藏', async () => {
+    mockedEnvs.mockResolvedValue([])
+    mockedStatus.mockRejectedValueOnce(new Error('连接暂时失败'))
+    renderConsole('/deployments?deployment=d1')
+    expect(await screen.findByText(/部署详情加载失败/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /重\s*试/ }))
+    expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
+    expect(screen.getByTestId('current-url')).toHaveTextContent('deployment=d1')
+    expect(mockedCreate).not.toHaveBeenCalled()
+  })
+  async function withGitOpsApplication() {
+    const normal = (await mockedApps())[0]
+    mockedApps.mockResolvedValue([
+      normal,
+      {
+        ...normal,
+        id: 'gitops-app',
+        name: 'office-bpm',
+        takeover: {
+          status: 'registered',
+          environment_id: 'env-zh',
+          namespace: 'kr-local',
+          argocd_application: 'office-bpm-zh',
+          project: 'zh',
+          repo_url: 'https://git.example/config.git',
+          revision: 'master',
+          chart_path: 'templates/java-springboot',
+          values_path: 'apps/office-bpm/values.yaml',
+        },
+      },
+    ])
+    mockedEnvs.mockResolvedValue([makeEnv('env-zh', 'zh', false)])
+  }
+
+  it('接管应用保留镜像版本和环境选择，发布所选镜像', async () => {
+    await withGitOpsApplication()
+    mockedEnvs.mockResolvedValue([makeEnv('env-zh', 'zh', false), makeEnv('other', '其他', false)])
+    renderConsole()
+    await pickSelectOption(0, 'office-bpm')
+    expect(screen.getAllByRole('combobox')).toHaveLength(3)
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app'))
+    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, 'zh')
+    expect(screen.queryByText('其他')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '部 署' }))
+    await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1))
+    expect(mockedCreate.mock.calls[0][0]).toEqual({
+      application_id: 'gitops-app',
+      environment_id: 'env-zh',
+      image_tag: 'v9.9.9',
+      description: undefined,
+    })
+    expect(screen.getByTestId('current-url')).toHaveTextContent('deployment=new-1')
+  })
+
+  it('接管应用预填镜像链接可直接发布，切换应用清除镜像与环境', async () => {
+    await withGitOpsApplication()
+    renderConsole('/deployments?application=gitops-app&image=v9.9.9')
+    await waitFor(() => expect(screen.getByRole('button', { name: '部 署' })).toBeEnabled())
+    expect(screen.getAllByRole('combobox')).toHaveLength(3)
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app'))
+    await pickSelectOption(0, 'order-service')
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'))
+    expect(screen.getByRole('button', { name: '部 署' })).toBeDisabled()
+    expect(mockedCreate).not.toHaveBeenCalled()
+  })
+
+  it('绑定环境已停用时不能发起接管应用发布', async () => {
+    await withGitOpsApplication()
+    mockedEnvs.mockResolvedValue([makeEnv('other', '其他', false)])
+    renderConsole('/deployments?application=gitops-app&image=v9.9.9')
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app'))
+    expect(screen.getByRole('button', { name: '部 署' })).toBeDisabled()
+    expect(mockedCreate).not.toHaveBeenCalled()
+  })
+
   it('非 prod 环境点击部署直接发起，不弹确认框', async () => {
     const user = userEvent.setup()
     mockedEnvs.mockResolvedValue([makeEnv('env-dev', 'dev', false)])
@@ -189,7 +334,9 @@ describe('DeploymentConsole 部署发起', () => {
 
     // 失败记录 + 原位下钻面板（资源树表格被面板替代）
     expect(await screen.findByText('失败下钻')).toBeInTheDocument()
-    expect(screen.getByText('部署失败，可在此排查 Pod 状态、最近事件（Warning 优先）与容器日志')).toBeInTheDocument()
+    expect(
+      screen.getByText('部署失败，可在此排查 Pod 状态、最近事件（Warning 优先）与容器日志'),
+    ).toBeInTheDocument()
     expect(screen.getAllByRole('tab', { name: /最近事件/ }).length).toBeGreaterThan(0)
   })
 })

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -253,5 +254,54 @@ func TestDeleteApplicationCleanupArgo(t *testing.T) {
 	}
 	if exists, _ := svc.apps.ExistsByName(ctx, "ut-two-phase", ""); exists {
 		t.Fatal("应用应已软删")
+	}
+}
+
+func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	repo := repository.NewApplicationRepository(tx)
+	binding := model.TakeoverBinding{Status: "registered", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/repo-edit/values.yaml", Namespace: "existing-namespace"}
+	app := model.Application{Name: "repo-edit", CreatedBy: "admin", Takeover: &binding}
+	if err := repo.Create(context.Background(), &app); err != nil {
+		t.Fatal(err)
+	}
+	svc := &ApplicationService{apps: repo}
+	gitRepo, registryType, registryURL := "  https://git.example/source.git  ", "harbor", "https://harbor.example/team"
+	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &gitRepo, RegistryType: &registryType, RegistryURL: &registryURL}); err != nil {
+		t.Fatalf("repository edit rejected: %v", err)
+	}
+	saved, err := repo.FindByID(context.Background(), app.ID)
+	if err != nil || saved.GitRepo != strings.TrimSpace(gitRepo) || saved.RegistryType != registryType || saved.RegistryURL != registryURL {
+		t.Fatalf("repository configuration not persisted: %+v, %v", saved, err)
+	}
+	if !reflect.DeepEqual(saved.Takeover, &binding) || saved.DefaultReplicas != app.DefaultReplicas || saved.CPULimit != app.CPULimit || saved.MemoryLimit != app.MemoryLimit {
+		t.Fatal("repository edit changed deployment binding or resource configuration")
+	}
+	empty := ""
+	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &empty, RegistryType: &empty, RegistryURL: &empty, RegistryCredentialID: &empty}); err != nil {
+		t.Fatalf("clearing optional repository configuration rejected: %v", err)
+	}
+	saved, err = repo.FindByID(context.Background(), app.ID)
+	if err != nil || saved.GitRepo != "" || saved.RegistryType != "" || saved.RegistryURL != "" || saved.RegistryCredentialID != "" {
+		t.Fatalf("repository configuration not cleared: %+v, %v", saved, err)
+	}
+	name, dockerfile, cpu, unsupported := "renamed", "/Otherfile", "1", "unsupported"
+	replicas := 2
+	for _, input := range []UpdateApplicationInput{
+		{}, {Name: &name}, {DockerfilePath: &dockerfile}, {DefaultReplicas: &replicas}, {CPULimit: &cpu},
+		{RegistryType: &unsupported}, {RegistryType: &registryType, RegistryURL: &empty},
+	} {
+		if _, err := svc.Update(context.Background(), app.ID, input); err == nil || errx.Code(err) != 40001 {
+			t.Fatalf("invalid change accepted: %+v, %v", input, err)
+		}
+	}
+	saved, err = repo.FindByID(context.Background(), app.ID)
+	if err != nil || saved.Name != app.Name || !reflect.DeepEqual(saved.Takeover, &binding) || saved.RegistryType != "" {
+		t.Fatal("rejected changes altered the application")
 	}
 }

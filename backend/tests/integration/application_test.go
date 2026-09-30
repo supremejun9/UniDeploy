@@ -385,18 +385,22 @@ func TestApplicationLifecycle(t *testing.T) {
 		appID = result.Items[0].ID
 	})
 
-	t.Run("更新部署配置", func(t *testing.T) {
-		env := requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, developerTok, map[string]any{
+	t.Run("部署配置不能仅写入数据库", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, developerTok, map[string]any{
 			"default_replicas": 3,
 			"cpu_limit":        "1000m",
-			"memory_limit":     "2Gi",
-			"dockerfile_path":  "/build/Dockerfile",
+		}), http.StatusBadRequest, 40001)
+	})
+
+	t.Run("更新应用信息", func(t *testing.T) {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, developerTok, map[string]any{
+			"dockerfile_path": "/build/Dockerfile",
 		}), http.StatusOK, 0)
 		var updated model.Application
 		if err := json.Unmarshal(env.Data, &updated); err != nil {
 			t.Fatalf("解析更新结果失败: %v", err)
 		}
-		if updated.DefaultReplicas != 3 || updated.CPULimit != "1000m" || updated.MemoryLimit != "2Gi" || updated.DockerfilePath != "/build/Dockerfile" {
+		if updated.DefaultReplicas != 1 || updated.CPULimit != "250m" || updated.MemoryLimit != "512Mi" || updated.DockerfilePath != "/build/Dockerfile" {
 			t.Fatalf("更新未生效: %+v", updated)
 		}
 		if updated.Name != appName || updated.GitRepo != createBody["git_repo"] {

@@ -105,3 +105,7 @@ export function registerTaskFailedRegistrations(taskID: string): Promise<Registe
     )
     .then((res) => res.data)
 }
+
+export function syncTakeoverItem(itemID: string): Promise<void> {
+  return client.post(`/v1/takeover/items/${itemID}/sync`).then(() => undefined)
+}

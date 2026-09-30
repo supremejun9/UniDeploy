@@ -90,7 +90,7 @@ templates/ 下 deployment/service/ingress/_helpers）。
    - 三件套 Tab（values.yaml / Chart.yaml / meta.yaml）内容完整，values 含现网镜像与副本数；
    - 若出现黄色 **有轻微差异**（仅 labels/annotations）或红色 **有重大差异**，展开差异区核对字段路径与两侧取值；
 6. 回到接管页（或直接在预览页）点击 **批量接管 / 接管**，确认框中：
-   - 默认勾选 **创建后自动同步**；
+   - 确认创建 Application 后不会自动同步；
    - 模板文件冲突时如需覆盖，显式勾选 **模板文件已存在时允许覆盖**；
    - 点击 **开始接管**。
 
@@ -99,7 +99,7 @@ templates/ 下 deployment/service/ingress/_helpers）。
 接管后自动跳转任务页：
 
 - 进行中：进度条推进，应用状态为蓝色 **进行中** / 灰色 **等待中**（3 秒轮询自动刷新）；
-- 成功：绿色 **已接管**，ArgoCD 列出现可点击的 Application 链接；
+- 成功：**已接管，未同步**，ArgoCD 列出现可点击的 Application 链接；核对差异后点击 **同步** 并确认，观察状态转为 **同步中**、**已同步**；
 - 跳过：黄色 **已跳过** 并附原因（已纳管 / 被管理 / 渲染不一致（major））；
 - 失败：红色 **失败** 并附错误原因；终态后轮询停止；
 - 失败项可点 **重试失败应用**（重新执行完整流水线）；整批可点 **回滚**。
@@ -115,14 +115,14 @@ kubectl -n kr-local get deployment office-bpm -o jsonpath='{.spec.template.spec.
 #    同一次 commits API 提交产生，原子无半成品）
 #    GitLab UI: 仓库 → apps/office-bpm → 查看三个文件与提交历史（应为同一个 commit）
 
-# 3) ArgoCD Application 存在且 auto-sync 已开启
+# 3) ArgoCD Application 存在，但 auto-sync 关闭
 argocd app get office-bpm-kr-local
 # spec.sources[0].path == templates/java-springboot
 # spec.sources[0].helm.valueFiles == ["$values/apps/office-bpm/values.yaml"]
-# spec.syncPolicy.automated 已配置（prune=false, selfHeal=false）
-# 首次同步应为 Synced/Healthy 且无资源变更（渲染一致性验证已保证）
+# spec.syncPolicy.automated 不存在
+# 在任务详情确认前，不应出现由本次接管触发的 Sync 操作
 
-# 4) ArgoCD UI 中 office-bpm-kr-local 无 OutOfSync/Diff
+# 4) 核对 ArgoCD 差异，确认同步后检查任务状态“已接管，已同步”
 ```
 
 ## 7. 失败场景验证（可选）
@@ -131,7 +131,7 @@ argocd app get office-bpm-kr-local
 | --- | --- | --- |
 | 渲染重大不一致 | 给 Deployment 容器加模板无法表达的字段（如 `kubectl patch ... --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/stdin","value":true}]'`）后接管 | item **已跳过**，原因含「渲染不一致（major）」；GitLab 无该应用目录、ArgoCD 无 Application（不留半成品） |
 | GitLab 文件冲突 | 手动在 GitLab 预置 `apps/<应用>/values.yaml`（内容不同）后接管 | item **已跳过**，原因提示需 overwrite；无新提交 |
-| ArgoCD 首次同步失败 | 阻断 ArgoCD 与集群的同步（如临时撤销目标集群 secret）后接管 | item **失败**，原因含「Degraded / 已保留」；Application 保留供排查，三件套已原子写入 |
+| ArgoCD 手动同步失败 | 接管后在测试环境制造同步失败，再点击任务详情的“同步”并确认 | item 保持 **已接管**，同步状态显示 **失败**、原因可见；恢复后可点“重试同步” |
 | GitLab 认证失败 | 将模板仓 Token 改为无效后接管 | item **失败**，错误信息明确；无提交、未走到 ArgoCD |
 
 ## 8. 回滚验证
@@ -157,4 +157,4 @@ kubectl -n kr-local get deployment office-bpm   # 仍在，规格未变
 | 预览报「模板 <名> 不存在 / 拉取失败」 | 检查模板仓 `templates/<模板名>/` 是否已上传、分支是否正确 |
 | item 提示「需显式 overwrite」 | 确认模板仓中该应用三件套来源后，勾选覆盖重新接管 |
 | ArgoCD Application 已存在错误 | 该应用已被 ArgoCD 管理：先人工确认归属，删除冲突 Application 或放弃接管 |
-| 首次同步后 Degraded | 按 ArgoCD 页面错误排查（常见：values 引用的仓库分支不可达），处理后可重试失败应用 |
+| 手动同步后 Degraded | 在 ArgoCD 页面排查资源健康；“已同步”表示 Sync 操作成功且资源与 Git 一致，不等同于 Healthy |

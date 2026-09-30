@@ -85,6 +85,20 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		return nil, err
 	}
 	environment = strings.TrimSpace(environment)
+	if app.Takeover != nil {
+		env, err := s.takeoverEnv(ctx, app)
+		if err != nil {
+			return nil, err
+		}
+		if environment != "" && environment != "all" && environment != env.Name {
+			return []PodSummary{}, nil
+		}
+		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.Takeover.Namespace, app.Name)
+		if err != nil {
+			return nil, errx.ServiceUnavailable("读取接管应用 Pod 失败，请检查绑定环境的 K8s 连接和工作负载读取权限")
+		}
+		return summarizePods(pods, env.Name, status), nil
+	}
 	var envs []model.Environment
 	if environment != "" && environment != "all" {
 		env, err := s.resolveEnv(ctx, environment)
@@ -131,24 +145,40 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 				pods = all
 			}
 		}
-		for _, pod := range pods {
-			if status != "" && !strings.EqualFold(pod.Status, status) {
-				continue
-			}
-			out = append(out, PodSummary{
-				Name:        pod.Name,
-				Namespace:   pod.Namespace,
-				Environment: env.Name,
-				Status:      pod.Status,
-				Reason:      pod.Reason,
-				Node:        pod.Node,
-				Restarts:    pod.Restarts,
-				CreatedAt:   pod.CreatedAt,
-				Containers:  pod.Containers,
-			})
-		}
+		out = append(out, summarizePods(pods, env.Name, status)...)
 	}
 	return out, nil
+}
+
+func summarizePods(pods []k8s.PodInfo, environment, status string) []PodSummary {
+	out := make([]PodSummary, 0, len(pods))
+	for _, pod := range pods {
+		if status != "" && !strings.EqualFold(pod.Status, status) {
+			continue
+		}
+		out = append(out, PodSummary{Name: pod.Name, Namespace: pod.Namespace, Environment: environment,
+			Status: pod.Status, Reason: pod.Reason, Node: pod.Node, Restarts: pod.Restarts,
+			CreatedAt: pod.CreatedAt, Containers: pod.Containers})
+	}
+	return out
+}
+
+func (s *PodService) takeoverEnv(ctx context.Context, app *model.Application) (*model.Environment, error) {
+	b := app.Takeover
+	if b.Status != "registered" || b.EnvironmentID == "" || b.Namespace == "" {
+		return nil, errx.Validation("接管绑定未生效，请检查登记状态、环境和命名空间")
+	}
+	env, err := s.envs.FindByID(ctx, b.EnvironmentID)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("接管应用绑定的环境不存在")
+		}
+		return nil, err
+	}
+	if !env.IsActive {
+		return nil, errx.Validation("接管应用绑定的环境未启用")
+	}
+	return env, nil
 }
 
 // PodLogResult Pod 日志读取结果
@@ -170,15 +200,15 @@ func (s *PodService) GetPodLog(ctx context.Context, namespace string, pod string
 	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds)
 }
 
-// AppPodLog 应用维度读取 Pod 日志：校验应用存在且 namespace 与应用部署位置一致
-// （普通应用为应用名，接管应用为绑定 namespace），
+// AppPodLog 应用维度读取 Pod 日志：校验应用运行位置和 Pod 归属，
+// namespace 须与应用部署位置一致（普通应用为应用名，接管应用为绑定 namespace），
 // 供 developer 等无 pods:logs 权限的用户查看自己应用的 Pod 日志
 func (s *PodService) AppPodLog(ctx context.Context, appID string, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.resolveForPod(ctx, namespace, pod, env.Name); err != nil {
+	if err := s.requireApplicationPod(ctx, appID, env, namespace, pod); err != nil {
 		return nil, err
 	}
 	return s.podLogInEnv(ctx, env, namespace, pod, container, tailLines, sinceSeconds)
@@ -236,6 +266,27 @@ func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace s
 	return env, nil
 }
 
+func (s *PodService) requireApplicationPod(ctx context.Context, appID string, env *model.Environment, namespace, pod string) error {
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		return err
+	}
+	if app.Takeover == nil {
+		_, err := s.resolveForPod(ctx, namespace, pod, env.Name)
+		return err
+	}
+	pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
+	if err != nil {
+		return err
+	}
+	for _, p := range pods {
+		if p.Name == pod {
+			return nil
+		}
+	}
+	return errx.NotFound("Pod 不属于该应用的 Deployment")
+}
+
 // AppPodEnvName 校验应用与 namespace 归属并返回环境名与生产标记
 // （供 handler 做生产环境的条件授权；生产判定以 is_production 标记为准）
 func (s *PodService) AppPodEnvName(ctx context.Context, appID string, namespace string, environment string) (string, bool, error) {
@@ -284,13 +335,13 @@ func (s *PodService) ResolveExecTarget(ctx context.Context, namespace string, po
 }
 
 // ResolveAppExecTarget 应用维度解析 exec 目标：namespace 须与应用部署位置一致
-// （普通应用为应用名，接管应用为绑定 namespace）
+// （普通应用为应用名，接管应用为绑定 namespace），并校验 Pod 归属应用工作负载
 func (s *PodService) ResolveAppExecTarget(ctx context.Context, appID string, namespace string, pod string, container string, environment string) (*ExecTarget, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.resolveForPod(ctx, namespace, pod, env.Name); err != nil {
+	if err := s.requireApplicationPod(ctx, appID, env, namespace, pod); err != nil {
 		return nil, err
 	}
 	return s.execTarget(env, namespace, pod, container)

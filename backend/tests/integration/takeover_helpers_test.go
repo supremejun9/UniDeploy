@@ -335,7 +335,10 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			// 原子应用：先整体校验再一次性写入（GitLab commits API 语义）
-			type pending struct{ path, content string; del bool }
+			type pending struct {
+				path, content string
+				del           bool
+			}
 			ops := make([]pending, 0, len(body.Actions))
 			for _, a := range body.Actions {
 				if a.Action == "delete" {
@@ -396,9 +399,10 @@ type fakeArgo struct {
 }
 
 type argoApp struct {
-	manifest map[string]any
-	health   string
-	sync     string
+	manifest       map[string]any
+	health         string
+	sync           string
+	operationStart string
 }
 
 func (f *fakeArgo) Has(name string) bool {
@@ -406,6 +410,12 @@ func (f *fakeArgo) Has(name string) bool {
 	defer f.mu.Unlock()
 	_, ok := f.apps[name]
 	return ok
+}
+
+func (f *fakeArgo) SyncCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.syncCount
 }
 
 func (f *fakeArgo) AutoSyncEnabled(name string) bool {
@@ -500,6 +510,7 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 				return
 			}
 			f.syncCount++
+			app.operationStart = time.Now().UTC().Format(time.RFC3339Nano)
 			if f.mode == "degraded" {
 				app.health, app.sync = "Degraded", "Synced"
 			} else {
@@ -520,14 +531,15 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 		switch r.Method {
 		case http.MethodGet:
 			manifest := app.manifest
-			health, syncStatus := app.health, app.sync
+			health, syncStatus, operationStart := app.health, app.sync, app.operationStart
 			f.mu.Unlock()
 			out, _ := json.Marshal(manifest)
 			var m map[string]any
 			_ = json.Unmarshal(out, &m)
 			m["status"] = map[string]any{
-				"health": map[string]any{"status": health},
-				"sync":   map[string]any{"status": syncStatus},
+				"health":         map[string]any{"status": health},
+				"sync":           map[string]any{"status": syncStatus},
+				"operationState": map[string]any{"phase": "Succeeded", "startedAt": operationStart},
 			}
 			writeJSON(w, http.StatusOK, m)
 		case http.MethodPut:
@@ -561,12 +573,12 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 // ---------------------------------------------------------------------------
 
 type takeoverFixture struct {
-	server *gin.Engine
-	envID  string
+	server  *gin.Engine
+	envID   string
 	envName string
-	k8s    *fakeK8s
-	gl     *fakeGitLab
-	argo   *fakeArgo
+	k8s     *fakeK8s
+	gl      *fakeGitLab
+	argo    *fakeArgo
 }
 
 // newTakeoverFixture 组装一套完整的接管测试环境：
@@ -624,12 +636,13 @@ func newTakeoverFixtureWithMode(t *testing.T, envName, argoMode string, deps ...
 // takeoverTaskView GetTask 响应的解析结构
 type takeoverTaskView struct {
 	Task struct {
-		ID         string `json:"id"`
-		Status     string `json:"status"`
-		Total      int    `json:"total"`
-		Completed  int    `json:"completed"`
-		Failed     int    `json:"failed"`
-		CreatedBy  string `json:"created_by"`
+		ID         string  `json:"id"`
+		Status     string  `json:"status"`
+		Total      int     `json:"total"`
+		Completed  int     `json:"completed"`
+		Failed     int     `json:"failed"`
+		CreatedBy  string  `json:"created_by"`
+		SyncStatus string  `json:"sync_status"`
 		FinishedAt *string `json:"finished_at"`
 	} `json:"task"`
 	Items []struct {
@@ -638,6 +651,8 @@ type takeoverTaskView struct {
 		Namespace        string `json:"namespace"`
 		Template         string `json:"template"`
 		Status           string `json:"status"`
+		SyncStatus       string `json:"sync_status"`
+		SyncError        string `json:"sync_error"`
 		RenderConsistent *bool  `json:"render_consistent"`
 		Severity         string `json:"severity"`
 		Error            string `json:"error"`
@@ -691,7 +706,7 @@ func postExecute(t *testing.T, fx *takeoverFixture, deployments []string, overwr
 	t.Helper()
 	body := map[string]any{
 		"env_id": fx.envID, "deployments": deployments,
-		"options": map[string]any{"auto_sync": true, "overwrite": overwrite, "create_mr": false},
+		"options": map[string]any{"auto_sync": false, "overwrite": overwrite, "create_mr": false},
 	}
 	env := requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/execute", adminTok, body), http.StatusOK, 0)
 	var out struct {
@@ -712,8 +727,8 @@ func postScan(t *testing.T, fx *takeoverFixture) map[string]ScannedDeploymentVie
 	t.Helper()
 	env := requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/scan?env_id="+fx.envID, adminTok, nil), http.StatusOK, 0)
 	var out struct {
-		EnvID       string                     `json:"env_id"`
-		Deployments []ScannedDeploymentView    `json:"deployments"`
+		EnvID       string                  `json:"env_id"`
+		Deployments []ScannedDeploymentView `json:"deployments"`
 	}
 	if err := json.Unmarshal(env.Data, &out); err != nil {
 		t.Fatalf("解析扫描响应失败: %v", err)

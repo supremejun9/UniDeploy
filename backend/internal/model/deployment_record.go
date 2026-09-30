@@ -21,6 +21,7 @@ type DeploymentRecord struct {
 	ID                    string     `gorm:"primaryKey;type:uuid" json:"id"`
 	ApplicationID         string     `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
 	EnvironmentID         string     `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
+	GitOpsImage           string     `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
 	ImageTag              string     `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
 	Status                string     `gorm:"size:50;not null;default:pending;index" json:"status"`
 	Description           string     `gorm:"type:text" json:"description"`
