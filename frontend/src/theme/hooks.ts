@@ -47,7 +47,7 @@ export function useCountUp(
 // 入场可见性：进入视口后置 visible 一次（不回退）；observer 缺失时兜底立即可见
 export function useReveal<T extends HTMLElement>(options?: {
   threshold?: number
-}): { ref: RefObject<T | null>; visible: boolean } {
+}): { ref: RefObject<T>; visible: boolean } {
   const ref = useRef<T>(null)
   const [visible, setVisible] = useState(false)
 
