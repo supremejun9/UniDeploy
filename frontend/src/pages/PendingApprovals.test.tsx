@@ -29,6 +29,7 @@ function makePendingRecord(): DeploymentRecord {
     finished_at: null,
     duration_seconds: null,
     argocd_application_name: 'order-service-prod',
+    namespace: 'order-service',
     rollback_from: null,
     created_at: '2026-09-11T00:00:00Z',
     application: { id: 'app-1', name: 'order-service' },

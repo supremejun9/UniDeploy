@@ -10,12 +10,14 @@ import {
   Descriptions,
   Divider,
   Input,
+  Popconfirm,
   Row,
   Select,
   Space,
   Spin,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -25,6 +27,7 @@ import { listAllApplications } from '../api/applications'
 import { listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import {
+  cancelDeployment,
   createDeployment,
   getDeploymentApproval,
   getDeploymentStatus,
@@ -174,7 +177,7 @@ export default function DeploymentConsolePage() {
     data: status,
     isFetching: statusLoading,
     error: statusError,
-    refetch: reloadStatus,
+    refetch: refetchStatus,
   } = useQuery({
     queryKey: ['deployment-status', deploymentId],
     queryFn: () => getDeploymentStatus(deploymentId!),
@@ -212,6 +215,16 @@ export default function DeploymentConsolePage() {
   const syncMutation = useMutation({
     mutationFn: syncDeployment,
     onSuccess: () => message.success('已触发 ArgoCD 同步'),
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  // 取消在途部署（pending_approval → rejected / approved → failed），立即释放应用×环境互斥
+  const cancelMutation = useMutation({
+    mutationFn: cancelDeployment,
+    onSuccess: () => {
+      message.success('部署已取消')
+      refetchStatus()
+    },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
@@ -391,6 +404,22 @@ export default function DeploymentConsolePage() {
                   触发同步
                 </Button>
               )}
+              {(record?.status === 'pending_approval' || record?.status === 'approved') && (
+                <Popconfirm
+                  title="取消部署"
+                  description="取消后将释放该应用在此环境的在途互斥，确定取消？"
+                  okText="取消部署"
+                  okButtonProps={{ danger: true }}
+                  cancelText="返回"
+                  onConfirm={() => {
+                    if (deploymentId) cancelMutation.mutate(deploymentId)
+                  }}
+                >
+                  <Button size="small" danger loading={cancelMutation.isPending}>
+                    取消部署
+                  </Button>
+                </Popconfirm>
+              )}
             </Space>
           }
         >
@@ -400,7 +429,7 @@ export default function DeploymentConsolePage() {
               showIcon
               message={`部署详情加载失败：${extractErrorMessage(statusError)}`}
               action={
-                <Button size="small" onClick={() => reloadStatus()}>
+                <Button size="small" onClick={() => refetchStatus()}>
                   重试
                 </Button>
               }
@@ -445,8 +474,9 @@ export default function DeploymentConsolePage() {
                   {record.application?.name ?? record.application_id}
                 </Descriptions.Item>
                 <Descriptions.Item label="环境">
-                  {record.environment?.name ?? record.environment_id}
+                  {record.environment?.name ?? (record.environment_id ? <Tooltip title={record.environment_id}>环境已删除</Tooltip> : '-')}
                 </Descriptions.Item>
+                <Descriptions.Item label="命名空间">{record.namespace || record.application?.name || '-'}</Descriptions.Item>
                 <Descriptions.Item label="镜像版本">{record.image_tag}</Descriptions.Item>
                 <Descriptions.Item label="ArgoCD 应用">
                   {record.argocd_application_name}

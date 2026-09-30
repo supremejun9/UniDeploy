@@ -1,5 +1,5 @@
 import './takeover.css'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -15,8 +15,10 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Descriptions,
   Modal,
+  Popconfirm,
   Progress,
   Result,
   Space,
@@ -33,6 +35,7 @@ import {
   retryTakeoverTask,
   rollbackTakeoverTask,
   registerTakeoverApplication,
+  registerTaskFailedRegistrations,
   syncTakeoverItem,
 } from '../../api/takeover'
 import { listEnvironments } from '../../api/environments'
@@ -100,7 +103,8 @@ export default function TakeoverTaskPage() {
   })
 
   const retryMutation = useMutation({
-    mutationFn: () => retryTakeoverTask(id!),
+    mutationFn: (vars: { includeOverwriteSkipped: boolean }) =>
+      retryTakeoverTask(id!, { include_overwrite_skipped: vars.includeOverwriteSkipped }),
     onSuccess: () => {
       message.success('已开始重试失败应用')
       invalidate()
@@ -113,6 +117,23 @@ export default function TakeoverTaskPage() {
     onSuccess: () => {
       message.success('回滚已执行：ArgoCD Application 与模板仓文件已删除')
       invalidate()
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+
+  const registerFailedMutation = useMutation({
+    mutationFn: () => registerTaskFailedRegistrations(id!),
+    onSuccess: (result) => {
+      message.success(`已补登记 ${result.registered} 个应用到应用管理`)
+      if (result.failures.length > 0) {
+        const shown = result.failures.slice(0, 3)
+        const summary = shown.map((f) => `${f.app_name}：${f.reason}`).join('\n')
+        const suffix =
+          result.failures.length > 3 ? `\n等 ${result.failures.length} 项失败` : ''
+        message.warning(`${summary}${suffix}`)
+      }
+      invalidate()
+      void queryClient.invalidateQueries({ queryKey: ['applications'] })
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
@@ -134,12 +155,29 @@ export default function TakeoverTaskPage() {
     return c
   }, [items])
   const doneCount = items.length - counts.pending - counts.running
+  // overwrite 冲突跳过项数；前缀与后端 takeover.ErrFileConflict.Error() 对齐
+  const conflictSkipped = useMemo(
+    () =>
+      items.filter(
+        (it) => it.status === 'skipped' && it.error.startsWith('模板文件已存在且内容不同'),
+      ).length,
+    [items],
+  )
+  // 可重试项 = 失败项 + 勾选 overwrite 后可纳入的冲突跳过项
+  const retryableCount = counts.failed + conflictSkipped
+  const unregisteredCount = useMemo(
+    () => items.filter((it) => it.status === 'success' && !it.application_id).length,
+    [items],
+  )
   const successfulItems = items.filter((item) => item.status === 'success')
   const waitingForSync = successfulItems.filter((item) => item.sync_status === 'pending' || item.sync_status === 'failed').length
   const syncingCount = successfulItems.filter((item) => item.sync_status === 'syncing').length
 
   const env = (environments ?? []).find((e) => e.id === task?.env_id)
   const argocdBase = env?.argocd_url?.replace(/\/+$/, '') ?? ''
+
+  const [retryModalOpen, setRetryModalOpen] = useState(false)
+  const [retryOverwrite, setRetryOverwrite] = useState(false)
 
   const columns: ColumnsType<TakeoverTaskItem> = [
     {
@@ -313,21 +351,17 @@ export default function TakeoverTaskPage() {
         <Space wrap>
           {task && TERMINAL_TASK_STATUS.includes(task.status) && canTakeover ? (
             <>
-              <Tooltip title={counts.failed === 0 ? '没有失败应用' : '重新执行失败的应用'}>
+              <Tooltip
+                title={retryableCount === 0 ? '没有可重试的应用' : '重新执行失败/冲突的应用'}
+              >
                 <Button
                   icon={<SyncOutlined />}
                   loading={retryMutation.isPending}
-                  disabled={counts.failed === 0}
-                  onClick={() =>
-                    Modal.confirm({
-                      title: `重试 ${counts.failed} 个失败应用？`,
-                      content:
-                        '将重新执行完整流水线（反推 → 渲染验证 → 写入 → 创建 ArgoCD Application）。',
-                      okText: '重试',
-                      cancelText: '取消',
-                      onOk: () => retryMutation.mutateAsync(),
-                    })
-                  }
+                  disabled={retryableCount === 0}
+                  onClick={() => {
+                    setRetryOverwrite(false)
+                    setRetryModalOpen(true)
+                  }}
                 >
                   重试失败应用
                 </Button>
@@ -361,6 +395,26 @@ export default function TakeoverTaskPage() {
               </Tooltip>
             </>
           ) : null}
+          {task && TERMINAL_TASK_STATUS.includes(task.status) && user?.role === 'admin' ? (
+            <Popconfirm
+              title={`批量补登记 ${unregisteredCount} 个应用？`}
+              description="将对接管成功但未登记应用管理的应用逐个登记，失败的项不影响其他应用。"
+              okText="补登记"
+              cancelText="取消"
+              disabled={unregisteredCount === 0}
+              onConfirm={() => registerFailedMutation.mutateAsync()}
+            >
+              <Tooltip title={unregisteredCount === 0 ? '没有待登记的应用' : '登记接管成功但未入应用管理的应用'}>
+                <Button
+                  icon={<AppstoreOutlined />}
+                  loading={registerFailedMutation.isPending}
+                  disabled={unregisteredCount === 0}
+                >
+                  批量补登记
+                </Button>
+              </Tooltip>
+            </Popconfirm>
+          ) : null}
         </Space>
       </div>
 
@@ -372,6 +426,36 @@ export default function TakeoverTaskPage() {
           description={extractErrorMessage(error)}
         />
       ) : null}
+
+      <Modal
+        title={`重试 ${counts.failed + (retryOverwrite ? conflictSkipped : 0)} 个失败/冲突应用？`}
+        open={retryModalOpen}
+        okText="重试"
+        cancelText="取消"
+        confirmLoading={retryMutation.isPending}
+        onOk={() =>
+          retryMutation
+            .mutateAsync({ includeOverwriteSkipped: retryOverwrite })
+            .then(() => setRetryModalOpen(false))
+            .catch(() => {})
+        }
+        onCancel={() => setRetryModalOpen(false)}
+      >
+        <Space direction="vertical" size={8}>
+          <Typography.Text type="secondary">
+            将重新执行完整流水线（反推 → 渲染验证 → 写入 → 创建 ArgoCD Application）。
+          </Typography.Text>
+          <Checkbox
+            checked={retryOverwrite}
+            onChange={(e) => setRetryOverwrite(e.target.checked)}
+          >
+            同时覆盖已存在的模板文件（overwrite）
+          </Checkbox>
+          <Typography.Text type="warning" style={{ fontSize: 12 }}>
+            勾选后，模板文件冲突导致的跳过项也会以 overwrite 重新执行。每个任务最多重试 3 次。
+          </Typography.Text>
+        </Space>
+      </Modal>
 
       {isLoading ? (
         <Card loading />
@@ -416,6 +500,11 @@ export default function TakeoverTaskPage() {
                   },
                   { key: 'env', label: '环境', children: env?.name ?? task.env_id },
                   { key: 'by', label: '发起人', children: task.created_by },
+                  {
+                    key: 'retry',
+                    label: '重试次数',
+                    children: `重试 ${task.retry_count}/3`,
+                  },
                   {
                     key: 'time',
                     label: '创建时间',

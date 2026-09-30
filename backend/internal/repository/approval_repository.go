@@ -36,8 +36,10 @@ func (r *ApprovalRepository) publishEventTx(tx *gorm.DB, topic string, aggregate
 	return r.eventSink.PublishEventTx(tx, topic, model.AggregateApproval, aggregateID, payload)
 }
 
-// publishDeploymentCreatedTx 部署记录创建事件（审批路径与业务同事务）
-func (r *ApprovalRepository) publishDeploymentCreatedTx(tx *gorm.DB, record *model.DeploymentRecord) error {
+// publishDeploymentCreatedTx 部署记录创建事件（审批路径与业务同事务）。
+// app/env 为调用方作用域内已加载的关联，payload 补充应用名/环境名等可读字段，
+// 与免审批路径（deployment_service.publishDeploymentEvent）对齐（D9）
+func (r *ApprovalRepository) publishDeploymentCreatedTx(tx *gorm.DB, record *model.DeploymentRecord, app *model.Application, env *model.Environment) error {
 	payload := model.JSONValue{
 		"deployment_id":  record.ID,
 		"application_id": record.ApplicationID,
@@ -45,6 +47,15 @@ func (r *ApprovalRepository) publishDeploymentCreatedTx(tx *gorm.DB, record *mod
 		"image_tag":      record.ImageTag,
 		"operator":       record.Operator,
 		"status":         record.Status,
+		"namespace":      record.Namespace,
+	}
+	if app != nil {
+		payload["application_name"] = app.Name
+	} else {
+		payload["application_name"] = record.AppName()
+	}
+	if env != nil {
+		payload["environment_name"] = env.Name
 	}
 	if record.RollbackFrom != nil {
 		payload["rollback_from"] = *record.RollbackFrom
@@ -75,6 +86,8 @@ func (r *ApprovalRepository) CreateWithDeploymentTx(
 	ctx context.Context,
 	record *model.DeploymentRecord,
 	buildApproval func(record *model.DeploymentRecord) *model.DeploymentApproval,
+	app *model.Application,
+	env *model.Environment,
 	steps ...model.ApprovalStep,
 ) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -89,7 +102,7 @@ func (r *ApprovalRepository) CreateWithDeploymentTx(
 		if err := tx.Create(approval).Error; err != nil {
 			return err
 		}
-		if err := r.publishDeploymentCreatedTx(tx, record); err != nil {
+		if err := r.publishDeploymentCreatedTx(tx, record, app, env); err != nil {
 			return err
 		}
 		if err := r.publishApprovalRequestedTx(tx, record.ID, approval.Approvers); err != nil {

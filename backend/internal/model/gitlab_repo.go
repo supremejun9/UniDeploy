@@ -24,6 +24,12 @@ const (
 	TakeoverStatusRolledBack = "rolled_back"
 )
 
+// 接管绑定状态（Application.Takeover JSON 内，无常量先例故补齐）
+const (
+	TakeoverBindingStatusRegistered = "registered"
+	TakeoverBindingStatusRolledBack = "rolled_back"
+)
+
 // 渲染差异分级
 const (
 	TakeoverSeverityNone  = "none"

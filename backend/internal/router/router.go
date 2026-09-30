@@ -205,6 +205,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		apps := authed.Group("/applications")
 		{
 			apps.GET("", perm.Require(model.PermApplicationsView), h.Application.List)
+			apps.GET("/deployment-locations", perm.Require(model.PermApplicationsView), h.Application.ListDeploymentLocations)
 			apps.POST("", perm.Require(model.PermApplicationsCreate), h.Application.Create)
 			apps.GET("/:id", perm.Require(model.PermApplicationsView), h.Application.Get)
 			apps.PUT("/:id", perm.Require(model.PermApplicationsEdit), h.Application.Update)
@@ -213,6 +214,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.PUT("/:id/template-values", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveValues)
 			apps.PUT("/:id/deployment-config", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveDeploymentConfig)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
+			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
 			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
@@ -245,6 +247,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
 			deployments.POST("/:id/sync", perm.Require(model.PermDeploymentsCreate), h.Deployment.Sync)
 			deployments.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.Deployment.Rollback)
+			deployments.POST("/:id/cancel", perm.Require(model.PermDeploymentsCreate), h.Deployment.Cancel)
 			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
 			deployments.POST("/:id/approval/approve", perm.Require(model.PermApprovalsApprove), h.Approval.Approve)
 			deployments.POST("/:id/approval/reject", perm.Require(model.PermApprovalsReject), h.Approval.Reject)
@@ -262,6 +265,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			takeover.GET("/tasks/:id", perm.Require(model.PermDeploymentsView), h.Takeover.GetTask)
 			takeover.POST("/tasks/:id/retry", perm.Require(model.PermDeploymentsCreate), h.Takeover.RetryTask)
 			takeover.POST("/tasks/:id/rollback", perm.Require(model.PermDeploymentsCreate), h.Takeover.RollbackTask)
+			takeover.POST("/tasks/:id/register-failed", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterTaskFailed)
 		}
 
 		// ---- 流水线（pipelines:*）----
@@ -295,15 +299,15 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			artifacts.DELETE("/:id", perm.Require(model.PermArtifactsDelete), h.Artifact.Delete)
 		}
 
-		// ---- 仪表盘（登录即可，查看类）----
+		// ---- 仪表盘（查看类：部署/构建聚合需 deployments:view，环境面需 environments:view）----
 		dash := authed.Group("/dashboard")
 		{
-			dash.GET("/overview", h.Dashboard.Overview)
-			dash.GET("/activity", h.Dashboard.Activity)
-			dash.GET("/environments", h.Dashboard.Environments)
-			dash.GET("/trends", h.Dashboard.Trends)
-			dash.GET("/dora", h.Dashboard.DORA)
-			dash.GET("/drift", h.Dashboard.Drift)
+			dash.GET("/overview", perm.Require(model.PermDeploymentsView), h.Dashboard.Overview)
+			dash.GET("/activity", perm.Require(model.PermDeploymentsView), h.Dashboard.Activity)
+			dash.GET("/environments", perm.Require(model.PermEnvironmentsView), h.Dashboard.Environments)
+			dash.GET("/trends", perm.Require(model.PermDeploymentsView), h.Dashboard.Trends)
+			dash.GET("/dora", perm.Require(model.PermDeploymentsView), h.Dashboard.DORA)
+			dash.GET("/drift", perm.Require(model.PermEnvironmentsView), h.Dashboard.Drift)
 		}
 
 		// ---- Pod 运维（全局维度：任意 namespace，需 pods:logs / pods:exec）----

@@ -35,6 +35,16 @@ type Environment struct {
 	CreatedAt            time.Time      `json:"created_at"`
 	UpdatedAt            time.Time      `json:"updated_at"`
 	DeletedAt            gorm.DeletedAt `gorm:"index" json:"-"`
+	// Counts 环境关联统计（List 接口装配，非持久化）
+	Counts *EnvironmentCounts `gorm:"-" json:"counts,omitempty"`
+}
+
+// EnvironmentCounts 环境关联统计
+type EnvironmentCounts struct {
+	Applications        int64 `json:"applications"`         // 部署过(含历史)的去重应用数
+	Deployments         int64 `json:"deployments"`          // 总部署数
+	ActiveDeployments   int64 `json:"active_deployments"`   // 在途部署数(pending_approval/approved/pending/running)
+	RegisteredTakeovers int64 `json:"registered_takeovers"` // registered 接管绑定数
 }
 
 func (e *Environment) BeforeCreate(tx *gorm.DB) error {

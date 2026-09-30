@@ -218,17 +218,23 @@ func (h *TakeoverHandler) ListTasks(c *gin.Context) {
 // RetryTask
 //
 //	@Summary		重试失败项
-//	@Description	重试任务中 status=failed 的应用（重跑完整流水线）；skipped 不重试
+//	@Description	重试任务中 status=failed 的应用（重跑完整流水线）；include_overwrite_skipped=true 时将模板冲突的 skipped 项以 overwrite 重跑；每任务最多重试 3 次
 //	@Tags			存量接管
+//	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			id	path		string	true	"任务 ID"
+//	@Param			id		path		string	true	"任务 ID"
+//	@Param			body	body		object	false	"可选：include_overwrite_skipped"
 //	@Success		200	{object}	response.Envelope
 //	@Failure		400	{object}	response.ErrorEnvelope	"任务未结束或无失败项"
 //	@Router			/api/v1/takeover/tasks/{id}/retry [post]
 func (h *TakeoverHandler) RetryTask(c *gin.Context) {
+	var in struct {
+		IncludeOverwriteSkipped bool `json:"include_overwrite_skipped"`
+	}
+	_ = c.ShouldBindJSON(&in) // body 可选
 	operator := middleware.GetUser(c).Username
-	task, err := h.svc.RetryTask(c.Request.Context(), c.Param("id"), operator)
+	task, err := h.svc.RetryTask(c.Request.Context(), c.Param("id"), operator, in.IncludeOverwriteSkipped)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -262,5 +268,32 @@ func (h *TakeoverHandler) RollbackTask(c *gin.Context) {
 		"task_id": task.ID,
 		"status":  task.Status,
 		"total":   task.Total,
+	})
+}
+
+// RegisterTaskFailed
+//
+//	@Summary		批量补登记
+//	@Description	对任务内接管成功但未登记应用管理的明细逐个补登记；单项失败不阻断
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"任务 ID"
+//	@Success		200	{object}	response.Envelope
+//	@Failure		403	{object}	response.ErrorEnvelope	"非管理员"
+//	@Router			/api/v1/takeover/tasks/{id}/register-failed [post]
+func (h *TakeoverHandler) RegisterTaskFailed(c *gin.Context) {
+	if middleware.GetUser(c).Role != "admin" {
+		response.Fail(c, errx.Forbidden("仅管理员可补登记接管应用"))
+		return
+	}
+	registered, failures, err := h.svc.RegisterTaskFailedRegistrations(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{
+		"registered": registered,
+		"failures":   failures,
 	})
 }

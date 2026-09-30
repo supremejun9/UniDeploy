@@ -187,7 +187,8 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	envSvc := service.NewEnvironmentService(envRepo)
+	appSvc.SetPipelines(pipelineRepo)
+	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo)
 	permSvc := service.NewPermissionService(roleRepo, userRepo)
 	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
@@ -208,6 +209,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	tokenSvc.SetAudit(auditRepo)
 	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB))
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
+	takeoverSvc.SetApplicationRepository(appRepo)
 	return router.New(cfg, router.Handlers{
 		Auth:        handler.NewAuthHandler(cfg, authSvc),
 		Application: handler.NewApplicationHandler(appSvc, memberSvc),

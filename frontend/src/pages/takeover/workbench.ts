@@ -3,13 +3,15 @@ export const resourceKey = (d: ScannedDeployment) => `${d.namespace}/${d.name}`
 export const systemNamespace = (ns: string) =>
   /^(kube-|cattle-|fleet-|kubesphere-|argocd$|cert-manager$)/.test(ns)
 export const resourceStatus = (d: ScannedDeployment) =>
-  d.already_managed
-    ? 'managed'
-    : d.owner_referenced
-      ? 'owned'
-      : !d.matched_template
-        ? 'unmatched'
-        : 'ready'
+  d.platform_managed
+    ? 'platform'
+    : d.already_managed
+      ? 'managed'
+      : d.owner_referenced
+        ? 'owned'
+        : !d.matched_template
+          ? 'unmatched'
+          : 'ready'
 export interface Preferences {
   env?: string
   q: string
@@ -39,7 +41,7 @@ export function readPreferences(key: string): Preferences {
       env: typeof p.env === 'string' ? p.env : undefined,
       q: typeof p.q === 'string' ? p.q : '',
       namespace: typeof p.namespace === 'string' ? p.namespace : '',
-      status: ['', 'ready', 'managed', 'owned', 'unmatched'].includes(p.status) ? p.status : '',
+      status: ['', 'ready', 'managed', 'owned', 'unmatched', 'platform'].includes(p.status) ? p.status : '',
       template: typeof p.template === 'string' ? p.template : '',
       hideSystem: typeof p.hideSystem === 'boolean' ? p.hideSystem : true,
       page: Number.isInteger(p.page) && p.page > 0 ? p.page : 1,

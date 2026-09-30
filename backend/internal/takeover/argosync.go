@@ -89,7 +89,7 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) map[string]any {
 type ArgoAppManager interface {
 	// Has Application 是否存在
 	Has(ctx context.Context, name string) (bool, error)
-	// Create 创建 Application（已存在报 ErrArgoAppExists）
+	// Create 创建 Application（并发竞态下已存在时由底层报冲突，Ensure 侧按续管处理）
 	Create(ctx context.Context, manifest map[string]any) error
 	// Delete 删除 Application（不存在不报错）
 	Delete(ctx context.Context, name string) error

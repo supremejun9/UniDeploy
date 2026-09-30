@@ -43,6 +43,13 @@ func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*mode
 			return nil, nil, "", err
 		}
 	}
+	b := app.Takeover
+	if b.Status != model.TakeoverBindingStatusRegistered {
+		return nil, nil, "", errx.Conflict("应用尚未绑定有效的部署模板")
+	}
+	if b.ValuesPath != "apps/"+app.Name+"/values.yaml" || !strings.HasPrefix(b.ChartPath, "templates/") || strings.Contains(strings.TrimPrefix(b.ChartPath, "templates/"), "/") || strings.Contains(b.ChartPath, "..") || b.Revision == "" {
+		return nil, nil, "", errx.Conflict("部署模板绑定不完整或路径不受支持")
+	}
 	c, project, err := s.valuesClient(ctx, app)
 	return app, c, project, err
 }

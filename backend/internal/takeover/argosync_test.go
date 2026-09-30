@@ -28,9 +28,6 @@ func (f *fakeArgoManager) Has(ctx context.Context, name string) (bool, error) {
 }
 
 func (f *fakeArgoManager) Create(ctx context.Context, manifest map[string]any) error {
-	if f.exists {
-		return ErrArgoAppExists
-	}
 	f.created = append(f.created, manifest)
 	return nil
 }

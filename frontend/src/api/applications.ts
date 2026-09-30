@@ -7,6 +7,7 @@ import type {
   ApplicationMember,
   CreateApplicationPayload,
   DeploymentConfig,
+  DeploymentLocationOptions,
   ImageTagInfo,
   UpdateApplicationPayload,
 } from '../types/application'
@@ -16,6 +17,15 @@ export async function listApplications(params: ApplicationListParams): Promise<P
     '/v1/applications',
     { params },
   )
+  return res.data
+}
+
+// 应用部署位置筛选选项：环境下拉与命名空间下拉数据源
+export async function listDeploymentLocationOptions(): Promise<DeploymentLocationOptions> {
+  const res = await client.get<
+    ApiEnvelope<DeploymentLocationOptions>,
+    ApiEnvelope<DeploymentLocationOptions>
+  >('/v1/applications/deployment-locations')
   return res.data
 }
 
@@ -62,8 +72,22 @@ export async function updateApplication(
   return res.data
 }
 
-export async function deleteApplication(id: string): Promise<void> {
-  await client.delete(`/v1/applications/${id}`)
+export async function deleteApplication(id: string, cleanupArgo = false): Promise<void> {
+  await client.delete(`/v1/applications/${id}`, { data: { cleanup_argo: cleanupArgo } })
+}
+
+// 应用在管 ArgoCD Application（删除确认展示）：按部署记录聚合
+export interface ManagedArgoApp {
+  name: string
+  environment_id: string
+  environment_name: string
+}
+
+export async function listManagedArgoApps(id: string): Promise<ManagedArgoApp[]> {
+  const res = await client.get<ApiEnvelope<ManagedArgoApp[]>, ApiEnvelope<ManagedArgoApp[]>>(
+    `/v1/applications/${id}/managed-argo-apps`,
+  )
+  return res.data
 }
 
 export async function listApplicationImages(id: string, limit = 50): Promise<ImageTagInfo[]> {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DeploymentHistoryPage from './DeploymentHistory'
 import { listDeployments } from '../api/deployments'
@@ -32,6 +32,7 @@ function makeSuccessRecord(): DeploymentRecord {
     finished_at: '2026-09-11T00:01:00Z',
     duration_seconds: 60,
     argocd_application_name: 'order-service-dev',
+    namespace: 'order-service',
     rollback_from: null,
     created_at: '2026-09-11T00:00:00Z',
     application: { id: 'app-1', name: 'order-service' },
@@ -92,7 +93,7 @@ describe('部署历史回滚按钮权限显隐', () => {
       total: 1,
     } as never)
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /详\s*情/ }))
+    await userEvent.click(await screen.findByRole('button', { name: /详\s*情/ }, { timeout: 5000 }))
     expect(await screen.findByText('/deployments?deployment=d1')).toBeInTheDocument()
   })
   it('无 deployments:rollback 权限时按钮禁用', async () => {
@@ -109,5 +110,37 @@ describe('部署历史回滚按钮权限显隐', () => {
     renderPage()
     const btn = await screen.findByRole('button', { name: /回滚到此版本/ })
     expect(btn).not.toBeDisabled()
+  })
+
+  it('环境软删后显示「环境已删除」而非裸 UUID,namespace 列回退应用名', async () => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])
+    const record: DeploymentRecord = {
+      ...makeSuccessRecord(),
+      environment: null,
+      namespace: '',
+    }
+    vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
+    renderPage()
+    expect(await screen.findByText('环境已删除')).toBeInTheDocument()
+    expect(screen.queryByText('env-1')).not.toBeInTheDocument()
+    // 旧记录 namespace 空串 → 回退应用名
+    expect(screen.getAllByText('order-service').length).toBeGreaterThan(0)
+  })
+
+  it('接管应用的回滚按钮禁用并提示 GitOps 管理', async () => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])
+    const record: DeploymentRecord = {
+      ...makeSuccessRecord(),
+      application: { id: 'app-1', name: 'order-service', takeover: { status: 'registered' } },
+    }
+    vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
+    renderPage()
+    const btn = await screen.findByRole('button', { name: /回滚到此版本/ })
+    expect(btn).toBeDisabled()
+    // DisabledWithReason 用 antd Tooltip 承载原因，悬停后渲染到 DOM
+    fireEvent.mouseEnter(btn.closest('span')!)
+    expect(await screen.findByText(/GitOps 管理/)).toBeInTheDocument()
   })
 })

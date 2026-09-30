@@ -63,10 +63,14 @@ export function listTakeoverTasks(params?: {
   )
 }
 
-export function retryTakeoverTask(id: string): Promise<TakeoverExecuteResult> {
+export function retryTakeoverTask(
+  id: string,
+  opts?: { include_overwrite_skipped?: boolean },
+): Promise<TakeoverExecuteResult> {
   return client
     .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
       `/v1/takeover/tasks/${id}/retry`,
+      opts?.include_overwrite_skipped ? { include_overwrite_skipped: true } : undefined,
     )
     .then((res) => res.data)
 }
@@ -81,6 +85,25 @@ export function rollbackTakeoverTask(id: string): Promise<TakeoverExecuteResult>
 
 export function registerTakeoverApplication(itemID: string): Promise<Application> {
  return client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(`/v1/takeover/items/${itemID}/register`).then(res => res.data)
+}
+
+export interface RegisterTaskFailure {
+  item_id: string
+  app_name: string
+  reason: string
+}
+
+export interface RegisterTaskFailedResult {
+  registered: number
+  failures: RegisterTaskFailure[]
+}
+
+export function registerTaskFailedRegistrations(taskID: string): Promise<RegisterTaskFailedResult> {
+  return client
+    .post<ApiEnvelope<RegisterTaskFailedResult>, ApiEnvelope<RegisterTaskFailedResult>>(
+      `/v1/takeover/tasks/${taskID}/register-failed`,
+    )
+    .then((res) => res.data)
 }
 
 export function syncTakeoverItem(itemID: string): Promise<void> {

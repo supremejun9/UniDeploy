@@ -10,10 +10,19 @@ export interface TakeoverBinding {
   values_path: string
 }
 
+// 应用的一次部署位置：环境 + 命名空间（同名应用可部署到多个环境/命名空间）
+export interface DeploymentLocation {
+  environment_id: string
+  environment_name: string
+  namespace: string
+}
+
 export interface Application {
   deployment_config?: DeploymentConfig
   deployment_config_error?: string
   takeover?: TakeoverBinding
+  // 列表接口装配的部署位置；详情等接口可能不带
+  deployment_locations?: DeploymentLocation[]
   id: string
   name: string
   git_repo: string
@@ -55,8 +64,16 @@ export interface AddApplicationMemberPayload {
 
 export interface ApplicationListParams {
   q?: string
+  environment_id?: string
+  namespace?: string
   page?: number
   page_size?: number
+}
+
+// 应用部署位置筛选选项（环境下拉与命名空间下拉数据源）
+export interface DeploymentLocationOptions {
+  environments: { id: string; name: string }[]
+  namespaces: string[]
 }
 
 export interface CreateApplicationPayload {

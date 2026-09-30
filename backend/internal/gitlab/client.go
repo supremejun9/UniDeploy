@@ -29,6 +29,8 @@ var (
 	ErrNotFound = errors.New("gitlab 资源不存在")
 	// ErrConflict 资源冲突（HTTP 409，如分支/MR 已存在）
 	ErrConflict = errors.New("gitlab 资源冲突")
+	// ErrBadRequest 请求语义错误（HTTP 400，如 last_commit_id 不匹配、create 撞已存在文件、参数非法）
+	ErrBadRequest = errors.New("gitlab bad request")
 	// ErrServer GitLab 服务端错误（5xx，重试耗尽后返回）
 	ErrServer = errors.New("gitlab 服务错误")
 )
@@ -236,6 +238,8 @@ func (c *Client) doOnce(ctx context.Context, method, path string, payload []byte
 		return fmt.Errorf("%w: %s %s（HTTP 404）", ErrNotFound, method, path)
 	case resp.StatusCode == http.StatusConflict:
 		return fmt.Errorf("%w: %s %s（HTTP 409）: %s", ErrConflict, method, path, truncate(string(data), 256))
+	case resp.StatusCode == http.StatusBadRequest:
+		return fmt.Errorf("%w: %s %s（HTTP 400）: %s", ErrBadRequest, method, path, truncate(string(data), 512))
 	case resp.StatusCode >= 500:
 		return fmt.Errorf("%w: %s %s: HTTP %d: %s", ErrServer, method, path, resp.StatusCode, truncate(string(data), 512))
 	default:

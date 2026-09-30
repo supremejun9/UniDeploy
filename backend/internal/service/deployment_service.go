@@ -46,6 +46,11 @@ type DeploymentService struct {
 
 	// pollers 轮询生命周期管理（R10 收拢自本文件与 pipeline_service 的复制实现）
 	pollers *poller.Manager[string]
+	// pollingGate 轮询准入（D8 可选装配）：多副本非 leader 副本返回 false，
+	// 不本地拉起部署轮询（由 leader 消费部署事件经 EnsurePolling 拉起）；
+	// 单实例/leader off 不装配，保持本地轮询现状。事件链路延迟最多让
+	// 终态收敛慢一拍，正确性由条件写 UpdateStatusIfActive 兜底
+	pollingGate func() bool
 }
 
 func NewDeploymentService(
@@ -82,9 +87,36 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 	s.events = e
 }
 
+// SetPollingGate 装配轮询准入（D8）：多副本部署下仅 leader 副本本地拉起
+// 部署轮询，非 leader 副本请求路径直接返回（leader 消费部署事件拉起）；
+// 单实例/leader off 不装配，行为不变
+func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
+
+// EnsurePolling 在本副本拉起指定部署的状态轮询（幂等），供 leader 的
+// 部署事件订阅调用（deployment.created / deployment.rolled_back）：在途
+// 守卫命中时不重启（重启会重置轮询超时窗口与节拍）；事件重试与
+// RecoverActiveDeployments 并发到达时重复 Start 亦经替换语义收敛为一个
+func (s *DeploymentService) EnsurePolling(ctx context.Context, deploymentID string) error {
+	if s.pollers.Running(deploymentID) {
+		return nil
+	}
+	record, err := s.deploys.FindByID(ctx, deploymentID)
+	if err != nil {
+		return err
+	}
+	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
+	if err != nil {
+		return err
+	}
+	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	return nil
+}
+
 // publishDeploymentEvent 发布部署生命周期事件（R27）：事件写失败仅记日志，
-// 不影响部署主流程（分发订阅者的可靠性由事件总线重试保证）
-func (s *DeploymentService) publishDeploymentEvent(ctx context.Context, topic string, record *model.DeploymentRecord) {
+// 不影响部署主流程（分发订阅者的可靠性由事件总线重试保证）。
+// app/env 为调用点已加载的关联（Create/Rollback 传入；Terminal 记录已 Preload 可传 nil），
+// 用于 payload 补充应用名/环境名/命名空间等可读字段（D9）
+func (s *DeploymentService) publishDeploymentEvent(ctx context.Context, topic string, record *model.DeploymentRecord, app *model.Application, env *model.Environment) {
 	if s.events == nil {
 		return
 	}
@@ -95,6 +127,19 @@ func (s *DeploymentService) publishDeploymentEvent(ctx context.Context, topic st
 		"image_tag":      record.ImageTag,
 		"operator":       record.Operator,
 		"status":         record.Status,
+		"namespace":      record.Namespace,
+	}
+	if record.Application != nil {
+		payload["application_name"] = record.Application.Name
+	} else if app != nil {
+		payload["application_name"] = app.Name
+	} else {
+		payload["application_name"] = record.AppName()
+	}
+	if record.Environment != nil {
+		payload["environment_name"] = record.Environment.Name
+	} else if env != nil {
+		payload["environment_name"] = env.Name
 	}
 	if record.RollbackFrom != nil {
 		payload["rollback_from"] = *record.RollbackFrom
@@ -189,6 +234,15 @@ type DeploymentStatusResult struct {
 	Error     string                  `json:"error,omitempty"`
 }
 
+// rejectTakeoverTarget 接管应用的发布生命周期由 GitOps 管理，平台侧部署/回滚/同步
+// 会覆盖接管来的 ArgoCD Application 配置（镜像 patch 等），一律拒绝
+func rejectTakeoverTarget(app *model.Application) error {
+	if app != nil && app.Takeover != nil {
+		return errx.Conflict("接管应用由 GitOps 管理，不支持平台侧部署/回滚/同步")
+	}
+	return nil
+}
+
 func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeploymentInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
 	if strings.TrimSpace(in.EnvironmentID) == "" {
 		return nil, errx.Validation("请选择目标环境")
@@ -245,6 +299,13 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		}
 		targetRevision, path, argoName = app.Takeover.Revision, app.Takeover.ChartPath, app.Takeover.ArgoCDApplication
 	}
+	// 同集群同名环境软删重建后 argoName/path 与历史记录相同，仅告警提示人工核对归属
+	if hit, err := s.recreatedEnvHistoryExists(ctx, env, argoName); err != nil {
+		logger.L.Warn("同名环境软删重建检测失败", zap.String("env", env.Name), zap.Error(err))
+	} else if hit {
+		logger.L.Warn("检测到同名环境软删重建，历史记录与新环境共用 argoName/path，请核对 ArgoCD 应用归属",
+			zap.String("env", env.Name), zap.String("envID", env.ID), zap.String("argoName", argoName))
+	}
 
 	// 需要审批的环境：developer 发起后进入审批流，由审批人放行。
 	// 配置了审批链（approval_steps_config，R22）时按链展开；否则走单级 default_approvers
@@ -261,6 +322,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			Description:           in.Description,
 			Operator:              user.Username,
 			ArgoCDApplicationName: argoName,
+			Namespace:             app.Name,
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
 		}
@@ -277,7 +339,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 				Status:       model.ApprovalStatusPending,
 				ExpiresAt:    time.Now().Add(s.approvalExpire),
 			}
-		}, chainSteps...); err != nil {
+		}, app, env, chainSteps...); err != nil {
 			if repository.IsDuplicateActiveDeployment(err) {
 				return nil, errx.Conflict("该应用在此环境已有进行中的部署，请等待其结束后再发起")
 			}
@@ -315,6 +377,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		Operator:              user.Username,
 		StartedAt:             &now,
 		ArgoCDApplicationName: argoName,
+		Namespace:             app.Name,
 		TargetRevision:        &targetRevision,
 		Path:                  &path,
 	}
@@ -342,7 +405,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		}
 		return nil, errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", err)
 	}
-	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record)
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record, app, env)
 	s.startPolling(record.ID, argoName, env)
 	return record, nil
 }
@@ -361,6 +424,16 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	// 同步无意义且会覆盖终态语义；未知状态默认拒绝
 	if !model.CanTransition(model.DeploymentStatus(record.Status), model.DeploymentStatusRunning) {
 		return nil, errx.Conflict("部署记录当前状态为 " + record.Status + "，不允许手动同步")
+	}
+	app, err := s.apps.FindByID(ctx, record.ApplicationID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在，无法同步")
+		}
+		return nil, err
+	}
+	if err := rejectTakeoverTarget(app); err != nil {
+		return nil, err
 	}
 	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
 	if err != nil {
@@ -394,6 +467,35 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 
 type RollbackInput struct {
 	Reason string
+}
+
+// CancelDeployment 取消在途部署（pending_approval → rejected / approved → failed），
+// 立即释放 app+env 在途互斥，不再等 48h 审批超时扫描兜底；
+// 审批单本身不删，由既有孤儿清理兜底，取消动作经审计中间件落审计日志。
+// approved → failed 走 TransitionToFailed 落 finished_at + metrics（终态耗时统计依据），
+// 与 failApprovalExecution 同等处理；rejected 与既有审批拒绝路径一致不落 finished_at
+func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
+	record, err := s.deploys.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrDeploymentNotFound) {
+			return nil, errx.NotFound("部署记录不存在")
+		}
+		return nil, err
+	}
+	switch record.Status {
+	case model.DeploymentStatusPendingApproval:
+		if err := s.deploys.TransitionStatus(ctx, id, []string{model.DeploymentStatusPendingApproval}, model.DeploymentStatusRejected); err != nil {
+			return nil, err
+		}
+	case model.DeploymentStatusApproved:
+		if err := s.deploys.TransitionToFailed(ctx, id, []string{model.DeploymentStatusApproved}, time.Now()); err != nil {
+			return nil, err
+		}
+		s.publishTerminalEvent(id, model.DeploymentStatusFailed)
+	default:
+		return nil, errx.Conflict("仅待审批或已批准的部署可取消")
+	}
+	return s.deploys.FindByID(ctx, id)
 }
 
 // RollbackDeployment 将某个历史部署回滚到其镜像版本（与部署主路径一致的「先落库、失败补偿」顺序）：
@@ -445,10 +547,16 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 		return nil, err
 	}
+	if err := rejectTakeoverTarget(app); err != nil {
+		return nil, err
+	}
 
-	path := fmt.Sprintf("k8s/%s", env.Name)
-	if target.Path != nil && strings.TrimSpace(*target.Path) != "" {
+	path := ""
+	if target.Path != nil {
 		path = strings.TrimSpace(*target.Path)
+	}
+	if path == "" {
+		path = fmt.Sprintf("k8s/%s", env.Name) // 仅极老记录（path 列引入前）兜底
 	}
 	targetRevision := "main"
 	if target.TargetRevision != nil && strings.TrimSpace(*target.TargetRevision) != "" {
@@ -483,6 +591,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 			Description:           fmt.Sprintf("[回滚] %s", reason),
 			Operator:              user.Username,
 			ArgoCDApplicationName: target.ArgoCDApplicationName,
+			Namespace:             deploymentNamespace(target, app),
 			RollbackFrom:          &target.ID,
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
@@ -500,7 +609,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 				Status:       model.ApprovalStatusPending,
 				ExpiresAt:    now.Add(s.approvalExpire),
 			}
-		}, chainSteps...); err != nil {
+		}, app, env, chainSteps...); err != nil {
 			if repository.IsDuplicateActiveDeployment(err) {
 				return nil, errx.Conflict("该应用在此环境已有进行中的部署，不能回滚")
 			}
@@ -529,6 +638,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		Operator:              user.Username,
 		StartedAt:             &now,
 		ArgoCDApplicationName: target.ArgoCDApplicationName,
+		Namespace:             deploymentNamespace(target, app),
 		RollbackFrom:          &target.ID,
 		TargetRevision:        &targetRevision,
 		Path:                  &path,
@@ -548,7 +658,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
-		DestinationNamespace: app.Name,
+		DestinationNamespace: deploymentNamespace(record, app),
 		DestinationServer:    env.K8sClusterURL,
 		ImageTag:             target.ImageTag,
 		Replicas:             app.DefaultReplicas,
@@ -573,7 +683,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	}
 
 	// 第三步：回滚指令已送达 ArgoCD，进入现有异步轮询收敛终态
-	s.publishDeploymentEvent(ctx, model.TopicDeploymentRolledBack, record)
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentRolledBack, record, app, env)
 	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
 	logger.L.Info("发起回滚",
 		zap.String("deployment", record.ID),
@@ -678,6 +788,16 @@ func ArgoCDApplicationName(appName string, envName string) string {
 	return fmt.Sprintf("%s-%s", appName, envName)
 }
 
+// recreatedEnvHistoryExists 同集群同名环境软删重建后，新旧记录 argoName/path 相同，
+// 仅告警不阻断（ArgoCD 同名应用本就是同一对象，阻断会破坏合法重建流程）
+func (s *DeploymentService) recreatedEnvHistoryExists(ctx context.Context, env *model.Environment, argoName string) (bool, error) {
+	count, err := s.deploys.CountRecreatedEnvHistory(ctx, env.Name, env.K8sClusterURL, argoName, env.ID)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // LoadNotificationResources 加载部署当前运行环境的 K8s 工作负载树（Deployment → Pod → Container）
 func (s *DeploymentService) LoadWorkloadTree(ctx context.Context, deploymentID string) (any, error) {
 	return s.withEnvKubeconfig(ctx, deploymentID, func(kubeconfig []byte, namespace string) (any, error) {
@@ -704,7 +824,7 @@ func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string,
 	return text, nil
 }
 
-// withEnvKubeconfig 加载部署记录与其环境的解密 kubeconfig，namespace 取应用名
+// withEnvKubeconfig 加载部署记录与其环境的解密 kubeconfig，namespace 读记录落库值（旧记录回退应用名）
 func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID string, fn func(kubeconfig []byte, namespace string) (any, error)) (any, error) {
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {
@@ -727,14 +847,10 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 		}
 		return nil, err
 	}
-	namespace := app.Name
-	if app.Takeover != nil {
-		if app.Takeover.EnvironmentID != env.ID {
-			return nil, errx.Conflict("部署环境与当前应用绑定不一致")
-		}
-		namespace = app.Takeover.Namespace
+	if app.Takeover != nil && app.Takeover.EnvironmentID != env.ID {
+		return nil, errx.Conflict("部署环境与当前应用绑定不一致")
 	}
-	return fn([]byte(env.K8sKubeconfig), namespace)
+	return fn([]byte(env.K8sKubeconfig), deploymentNamespace(record, app))
 }
 
 // patchOrEnsureApplication 回滚/审批执行的目标应用写入策略：
@@ -813,14 +929,21 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		s.failApprovalExecution(ctx, record.ID, "应用已删除，无法执行部署")
 		return nil, errx.ServiceUnavailable("应用已删除，无法执行部署")
 	}
+	if err := rejectTakeoverTarget(app); err != nil {
+		s.failApprovalExecution(ctx, record.ID, err.Error())
+		return nil, err
+	}
 
 	targetRevision := "main"
 	if record.TargetRevision != nil && strings.TrimSpace(*record.TargetRevision) != "" {
 		targetRevision = strings.TrimSpace(*record.TargetRevision)
 	}
-	path := fmt.Sprintf("k8s/%s", env.Name)
-	if record.Path != nil && strings.TrimSpace(*record.Path) != "" {
+	path := ""
+	if record.Path != nil {
 		path = strings.TrimSpace(*record.Path)
+	}
+	if path == "" {
+		path = fmt.Sprintf("k8s/%s", env.Name) // 仅极老记录（path 列引入前）兜底
 	}
 
 	client := s.argo(env)
@@ -829,7 +952,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
-		DestinationNamespace: app.Name,
+		DestinationNamespace: deploymentNamespace(record, app),
 		DestinationServer:    env.K8sClusterURL,
 		ImageTag:             record.ImageTag,
 		Replicas:             app.DefaultReplicas,
@@ -886,7 +1009,7 @@ func (s *DeploymentService) publishTerminalEvent(recordID string, status string)
 		logger.L.Warn("加载部署记录失败，跳过终态事件发布", zap.String("deployment", recordID), zap.Error(err))
 		return
 	}
-	s.publishDeploymentEvent(ctx, terminalTopicOf(status), record)
+	s.publishDeploymentEvent(ctx, terminalTopicOf(status), record, nil, nil)
 }
 
 // terminalTopicOf 部署终态 → 事件主题
@@ -899,7 +1022,12 @@ func terminalTopicOf(status string) string {
 
 // startPolling 启动异步轮询；同一记录重复启动时会先取消旧轮询。
 // Webhook 先行收到终态时通过 stopPolling 取消轮询；若 60s 内 Webhook 未回调，轮询照常兜底。
+// gate（D8）：多副本非 leader 副本不本地拉起（leader 经部署事件 EnsurePolling），
+// 拦截先于 ArgoCD client 构造
 func (s *DeploymentService) startPolling(recordID string, argoName string, env *model.Environment) {
+	if s.pollingGate != nil && !s.pollingGate() {
+		return
+	}
 	client := s.argo(env)
 	s.pollers.Start(recordID, s.pollTimeout, func(ctx context.Context) error {
 		// deployment_id 透传至异步轮询：轮询内全部日志可按部署记录维度检索
@@ -1065,4 +1193,12 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 	} else {
 		logger.L.Info("部署结束", zap.String("deployment", recordID), zap.String("status", status))
 	}
+}
+
+// deploymentNamespace 部署目标 namespace：新记录读落库值，旧记录（namespace 为空）回退应用名
+func deploymentNamespace(record *model.DeploymentRecord, app *model.Application) string {
+	if record != nil && record.Namespace != "" {
+		return record.Namespace
+	}
+	return app.Name
 }

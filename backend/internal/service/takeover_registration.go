@@ -39,6 +39,35 @@ func (s *TakeoverService) RegisterApplication(ctx context.Context, itemID string
 	return s.takeoverRepo.RegisterApplication(ctx, item.ID, *binding)
 }
 
+// RegisterFailure 批量补登记的单项失败
+type RegisterFailure struct {
+	ItemID  string `json:"item_id"`
+	AppName string `json:"app_name"`
+	Reason  string `json:"reason"`
+}
+
+// RegisterTaskFailedRegistrations 对任务内 status=success 且 application_id 为空的明细逐个补登记,
+// 单项失败不阻断其他项;待补登记状态经 item.ApplicationID 为空保持可见,失败原因随本次响应返回,可重入重试
+func (s *TakeoverService) RegisterTaskFailedRegistrations(ctx context.Context, taskID string) (int, []RegisterFailure, error) {
+	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
+	if err != nil {
+		return 0, nil, err
+	}
+	registered, failures := 0, make([]RegisterFailure, 0)
+	for i := range items {
+		it := items[i]
+		if it.Status != model.TakeoverStatusSuccess || it.ApplicationID != "" {
+			continue
+		}
+		if _, err := s.RegisterApplication(ctx, it.ID); err != nil {
+			failures = append(failures, RegisterFailure{ItemID: it.ID, AppName: it.AppName, Reason: err.Error()})
+			continue
+		}
+		registered++
+	}
+	return registered, failures, nil
+}
+
 func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID string) (*model.TakeoverBinding, error) {
 	meta, _ := live["metadata"].(map[string]any)
 	labels, _ := meta["labels"].(map[string]any)
@@ -47,7 +76,7 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID string
 	if meta["name"] != item.ArgoCDAppName || labels[takeover.LabelManagedBy] != takeover.LabelManagedByValue || labels[takeover.LabelTakeover] != "true" || labels[takeover.LabelSourceDeployment] != item.AppName || dest["namespace"] != item.Namespace || dest["server"] != "https://kubernetes.default.svc" {
 		return nil, errx.Conflict("ArgoCD 应用与接管记录不匹配，未登记")
 	}
-	b := &model.TakeoverBinding{Status: "registered", EnvironmentID: envID, Namespace: item.Namespace, ArgoCDApplication: item.ArgoCDAppName}
+	b := &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, EnvironmentID: envID, Namespace: item.Namespace, ArgoCDApplication: item.ArgoCDAppName}
 	b.Project, _ = spec["project"].(string)
 	sources, _ := spec["sources"].([]any)
 	var valuesRepo, valuesRevision string

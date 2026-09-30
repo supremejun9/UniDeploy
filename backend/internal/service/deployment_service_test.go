@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"gorm.io/gorm"
 )
 
 // TestSyncDeploymentRejectsNonInFlightStatuses 状态机准入：
@@ -67,7 +69,7 @@ func TestSyncDeploymentAllowsPending(t *testing.T) {
 	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending,
 		"sync-user", argo.URL, nil)
 
-	svc := NewDeploymentService(nil,
+	svc := NewDeploymentService(repository.NewApplicationRepository(db),
 		repository.NewEnvironmentRepository(db),
 		repository.NewDeploymentRepository(db),
 		DefaultArgoCDClientFactory, nil, nil, time.Hour)
@@ -92,4 +94,361 @@ func TestSyncDeploymentAllowsPending(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	svc.DrainPollers(ctx)
+}
+
+// markAppTakeover takeover 化 seedDeploymentFixture 建出的应用：写入 registered 绑定
+func markAppTakeover(t *testing.T, db *gorm.DB, appID string, envID string) {
+	t.Helper()
+	var app model.Application
+	if err := db.First(&app, "id = ?", appID).Error; err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	binding := model.TakeoverBinding{Status: "registered", EnvironmentID: envID, Namespace: "ns-ut", ArgoCDApplication: app.Name + "-env-ut"}
+	if err := db.Model(&app).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
+		t.Fatalf("写入接管绑定失败: %v", err)
+	}
+}
+
+func TestRollbackRejectsTakeoverApplication(t *testing.T) {
+	db := testServiceDB(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-takeover", "", nil)
+	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	_, err := svc.RollbackDeployment(context.Background(), record.ID,
+		RollbackInput{Reason: "ut"}, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("接管应用回滚应被拒绝(409),实际: %v", err)
+	}
+}
+
+func TestSyncRejectsTakeoverApplication(t *testing.T) {
+	db := testServiceDB(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-takeover", "", nil)
+	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	_, err := svc.SyncDeployment(context.Background(), record.ID,
+		middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("接管应用同步应被拒绝(409),实际: %v", err)
+	}
+}
+
+func TestExecuteApprovedRejectsTakeoverApplication(t *testing.T) {
+	db := testServiceDB(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusApproved, "ut-takeover", "", model.StringList{"ut-approver"})
+	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	_, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID)
+	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("接管应用审批执行应被拒绝(409),实际: %v", err)
+	}
+	var after model.DeploymentRecord
+	if err := db.First(&after, "id = ?", record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != model.DeploymentStatusFailed {
+		t.Fatalf("拒绝后记录应收敛为 failed,实际: %s", after.Status)
+	}
+}
+
+func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
+	db := testServiceDB(t)
+	// 新记录:namespace 已落库
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-ns", "", nil)
+	if err := db.Model(record).Update("namespace", "custom-ns").Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+
+	var got string
+	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string) (any, error) {
+		got = ns
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "custom-ns" {
+		t.Fatalf("应读记录 namespace,实际: %q", got)
+	}
+
+	// 旧记录:namespace 为空,回退应用名
+	if err := db.Model(record).Update("namespace", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Preload("Application").First(record, "id = ?", record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string) (any, error) {
+		got = ns
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != record.Application.Name {
+		t.Fatalf("旧记录应回退应用名 %q,实际: %q", record.Application.Name, got)
+	}
+}
+
+func TestDeploymentNamespaceHelper(t *testing.T) {
+	app := &model.Application{Name: "order-service"}
+	if got := deploymentNamespace(&model.DeploymentRecord{Namespace: "legacy-ns"}, app); got != "legacy-ns" {
+		t.Fatalf("记录值优先,实际: %q", got)
+	}
+	if got := deploymentNamespace(&model.DeploymentRecord{}, app); got != "order-service" {
+		t.Fatalf("空记录回退应用名,实际: %q", got)
+	}
+}
+
+// TestCancelDeployment 取消在途部署：
+// pending_approval → rejected（释放 app+env 在途互斥）；终态记录拒绝取消（409）
+func TestCancelDeployment(t *testing.T) {
+	db := testServiceDB(t)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+	ctx := context.Background()
+
+	// pending_approval → rejected
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPendingApproval, "ut-cancel", "", model.StringList{"ut-approver"})
+	got, err := svc.CancelDeployment(ctx, record.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatalf("待审批部署应可取消,实际: %v", err)
+	}
+	if got.Status != model.DeploymentStatusRejected {
+		t.Fatalf("取消后应为 rejected,实际: %s", got.Status)
+	}
+
+	// 审批单本身不删（孤儿清理兜底），仅状态收敛
+	var approvals int64
+	if err := db.Model(&model.DeploymentApproval{}).Where("deployment_id = ?", record.ID).Count(&approvals).Error; err != nil {
+		t.Fatal(err)
+	}
+	if approvals != 1 {
+		t.Fatalf("取消后审批单应保留,实际: %d", approvals)
+	}
+
+	// approved → failed：终态落 finished_at（耗时统计依据，与 failApprovalExecution 对齐）
+	approved := seedDeploymentFixture(t, db, model.DeploymentStatusApproved, "ut-cancel", "", model.StringList{"ut-approver"})
+	gotApproved, err := svc.CancelDeployment(ctx, approved.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatalf("已批准部署应可取消,实际: %v", err)
+	}
+	if gotApproved.Status != model.DeploymentStatusFailed {
+		t.Fatalf("取消已批准部署后应为 failed,实际: %s", gotApproved.Status)
+	}
+	if gotApproved.FinishedAt == nil {
+		t.Fatalf("取消已批准部署后应落 finished_at")
+	}
+
+	// 终态拒绝
+	done := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-cancel", "", nil)
+	if _, err := svc.CancelDeployment(ctx, done.ID, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin}); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
+		t.Fatalf("终态部署应拒绝取消(409),实际: %v", err)
+	}
+}
+
+// TestStartPollingGate 轮询准入 gate（D8 轮询收敛 leader 单点）：
+// gate 返回 false（多副本非 leader 副本）不本地拉起轮询，且拦截先于
+// ArgoCD client 构造；gate 返回 true（leader）或未装配（单实例）照常拉起
+func TestStartPollingGate(t *testing.T) {
+	db := testServiceDB(t)
+	envRepo := repository.NewEnvironmentRepository(db)
+	argoCalls := 0
+	newSvc := func() *DeploymentService {
+		return NewDeploymentService(nil, envRepo,
+			repository.NewDeploymentRepository(db),
+			func(env *model.Environment) *argocd.Client {
+				argoCalls++
+				return nil
+			},
+			nil, nil, time.Hour)
+	}
+	drain := func(svc *DeploymentService) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		svc.DrainPollers(ctx)
+	}
+
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-gate", "", nil)
+	env, err := envRepo.FindByID(context.Background(), record.EnvironmentID)
+	if err != nil {
+		t.Fatalf("加载环境失败: %v", err)
+	}
+
+	// gate=false：非 leader 副本，不拉起、不构造 ArgoCD client
+	blocked := newSvc()
+	blocked.SetPollingGate(func() bool { return false })
+	blocked.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	if got := blocked.pollers.ActiveCount(); got != 0 {
+		t.Fatalf("gate=false 不应拉起轮询，实际在途 %d", got)
+	}
+	if argoCalls != 0 {
+		t.Fatalf("gate 拦截应先于 ArgoCD client 构造，实际已构造 %d 次", argoCalls)
+	}
+
+	// gate=true：leader，正常拉起
+	leader := newSvc()
+	leader.SetPollingGate(func() bool { return true })
+	leader.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	if got := leader.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("gate=true 应拉起轮询，实际在途 %d", got)
+	}
+	drain(leader)
+
+	// 未装配 gate：单实例行为不变
+	solo := newSvc()
+	solo.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	if got := solo.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("未装配 gate 应保持本地轮询现状，实际在途 %d", got)
+	}
+	drain(solo)
+}
+
+// TestEnsurePollingIdempotent EnsurePolling 幂等（leader 事件订阅入口）：
+// 同一记录重复拉起仅存活一个轮询；在途守卫使命中时不再重启（ArgoCD client
+// 不重复构造——替换式重启会重置超时窗口与轮询节拍，属于可观测副作用）
+func TestEnsurePollingIdempotent(t *testing.T) {
+	db := testServiceDB(t)
+	envRepo := repository.NewEnvironmentRepository(db)
+	argoCalls := 0
+	svc := NewDeploymentService(nil, envRepo,
+		repository.NewDeploymentRepository(db),
+		func(env *model.Environment) *argocd.Client {
+			argoCalls++
+			return nil
+		},
+		nil, nil, time.Hour)
+
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-ensure", "", nil)
+	ctx := context.Background()
+
+	if err := svc.EnsurePolling(ctx, record.ID); err != nil {
+		t.Fatalf("EnsurePolling 应成功，实际: %v", err)
+	}
+	if got := svc.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("首次 EnsurePolling 后应在途 1 个轮询，实际 %d", got)
+	}
+	if !svc.pollers.Running(record.ID) {
+		t.Fatalf("轮询应按记录 ID 在途")
+	}
+
+	if err := svc.EnsurePolling(ctx, record.ID); err != nil {
+		t.Fatalf("重复 EnsurePolling 应幂等成功，实际: %v", err)
+	}
+	if got := svc.pollers.ActiveCount(); got != 1 {
+		t.Fatalf("重复 EnsurePolling 后仍应在途 1 个轮询，实际 %d", got)
+	}
+	if argoCalls != 1 {
+		t.Fatalf("在途守卫应跳过重启，ArgoCD client 应仅构造 1 次，实际 %d", argoCalls)
+	}
+
+	ctx2, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	svc.DrainPollers(ctx2)
+}
+
+// TestCreateDeploymentWarnsOnRecreatedEnvironment 同集群同名环境软删重建检测：
+// 旧环境软删后同名重建，新旧记录 argoName/path 完全相同，检测应命中；
+// 环境名不同/集群 URL 不同/argoName 不同均不命中
+func TestCreateDeploymentWarnsOnRecreatedEnvironment(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
+
+	fixtureSeq++
+	app := &model.Application{
+		Name:      fmt.Sprintf("ut-app-%d", fixtureSeq),
+		GitRepo:   "https://git.example.com/team/ut-app.git",
+		CreatedBy: "ut-recreated",
+	}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+	})
+
+	envName := fmt.Sprintf("ut-env-%d", fixtureSeq)
+	clusterURL := "https://k8s-recreated.example.com:6443"
+	argoName := ArgoCDApplicationName(app.Name, envName)
+
+	// 旧环境 + 历史部署记录，随后软删旧环境
+	oldEnv := &model.Environment{
+		Name:          envName,
+		K8sClusterURL: clusterURL,
+		K8sKubeconfig: "fake-kubeconfig",
+		ArgoCDURL:     "https://argocd.example.com",
+		ArgoCDToken:   "fake-token",
+		RegistryURL:   "registry.example.com/team",
+		IsActive:      true,
+	}
+	if err := db.Create(oldEnv).Error; err != nil {
+		t.Fatalf("创建旧环境失败: %v", err)
+	}
+	oldPath := "k8s/" + envName
+	oldRecord := &model.DeploymentRecord{
+		ApplicationID:         app.ID,
+		EnvironmentID:         oldEnv.ID,
+		ImageTag:              "v0.0.1",
+		Status:                model.DeploymentStatusSuccess,
+		Operator:              "ut-recreated",
+		ArgoCDApplicationName: argoName,
+		Path:                  &oldPath,
+	}
+	if err := db.Create(oldRecord).Error; err != nil {
+		t.Fatalf("创建历史部署记录失败: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", oldRecord.ID).Delete(&model.DeploymentRecord{})
+		db.Unscoped().Where("id = ?", oldEnv.ID).Delete(&model.Environment{})
+	})
+	if err := db.Delete(oldEnv).Error; err != nil {
+		t.Fatalf("软删旧环境失败: %v", err)
+	}
+
+	// 同名环境重建（同集群 URL），历史记录应命中检测
+	recreated := &model.Environment{
+		Name:          envName,
+		K8sClusterURL: clusterURL,
+		K8sKubeconfig: "fake-kubeconfig",
+		ArgoCDURL:     "https://argocd.example.com",
+		ArgoCDToken:   "fake-token",
+		RegistryURL:   "registry.example.com/team",
+		IsActive:      true,
+	}
+	if err := db.Create(recreated).Error; err != nil {
+		t.Fatalf("重建环境失败: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", recreated.ID).Delete(&model.Environment{})
+	})
+
+	hit, err := svc.recreatedEnvHistoryExists(ctx, recreated, argoName)
+	if err != nil {
+		t.Fatalf("检测失败: %v", err)
+	}
+	if !hit {
+		t.Fatalf("同名软删重建应命中检测，实际未命中")
+	}
+
+	// 反例：环境名不同 / 集群 URL 不同 / argoName 不同 → 不命中
+	otherName := *recreated
+	otherName.Name = envName + "-other"
+	if hit, err := svc.recreatedEnvHistoryExists(ctx, &otherName, argoName); err != nil || hit {
+		t.Fatalf("环境名不同不应命中, hit=%v err=%v", hit, err)
+	}
+	otherCluster := *recreated
+	otherCluster.K8sClusterURL = clusterURL + "-x"
+	if hit, err := svc.recreatedEnvHistoryExists(ctx, &otherCluster, argoName); err != nil || hit {
+		t.Fatalf("集群 URL 不同不应命中, hit=%v err=%v", hit, err)
+	}
+	if hit, err := svc.recreatedEnvHistoryExists(ctx, recreated, argoName+"-x"); err != nil || hit {
+		t.Fatalf("argoName 不同不应命中, hit=%v err=%v", hit, err)
+	}
 }

@@ -34,6 +34,13 @@ export async function rollbackDeployment(id: string, reason: string): Promise<De
   return res.data
 }
 
+export async function cancelDeployment(id: string): Promise<DeploymentRecord> {
+  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+    `/v1/deployments/${id}/cancel`,
+  )
+  return res.data
+}
+
 export async function getDeploymentApproval(id: string): Promise<DeploymentApproval> {
   const res = await client.get<ApiEnvelope<DeploymentApproval>, ApiEnvelope<DeploymentApproval>>(
     `/v1/deployments/${id}/approval`,

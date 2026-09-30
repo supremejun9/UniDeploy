@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,146 @@ func TestDashboardDORA(t *testing.T) {
 	}
 }
 
+// TestDORAIncludesTakeoverItems E5：接管应用纳入 DORA 部署频率与逐日趋势。
+// 口径：接管 item 的 ArgoCD sync 成功（status='success' 且 argocd_app_name 非空）
+// 按 (task_id, app_name, namespace) 去重取 MIN(finished_at) 计入部署频率与逐日趋势；
+// rolled_back / 未到 ArgoCD 阶段（argocd_app_name=''）/ MR 模式（options.create_mr）排除；
+// lead time / MTTR / 变更失败率保持不含接管。
+func TestDORAIncludesTakeoverItems(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	server := newTestServer(t)
+	testDB.Exec(`TRUNCATE deployment_records, pipelines, pipeline_runs, deployment_approvals, notification_outbox, artifacts, applications, environments, takeover_items, takeover_tasks CASCADE`)
+
+	now := time.Now().UTC()
+	// 锚点：12 小时前的 UTC 时刻。不用「当日 01:00 UTC」这类当日确定点：
+	// 查询窗口上界为 now，00:00–01:00 UTC 运行时该点在未来会被过滤；
+	// 相对锚点则永不落窗外，且断言日期取锚点自身，与夹具恒同日，消除午夜 flaky。
+	anchor := now.Add(-12 * time.Hour)
+	app := &model.Application{Name: "dora-takeover-app", GitRepo: "https://git.example.com/team/dora-takeover.git", CreatedBy: "dora-user"}
+	if err := testDB.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	env := &model.Environment{
+		Name:          "dora-takeover-env",
+		K8sClusterURL: "https://k8s-dora-takeover.example.com:6443",
+		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		ArgoCDURL:     "https://argocd-dora-takeover.example.com",
+		ArgoCDToken:   "dora-token",
+		RegistryURL:   "registry.example.com/team",
+	}
+	if err := testDB.Create(env).Error; err != nil {
+		t.Fatalf("创建环境失败: %v", err)
+	}
+
+	// 平台基线：1 条 success 部署（锚点时刻）
+	if err := testDB.Create(&model.DeploymentRecord{
+		ApplicationID: app.ID,
+		EnvironmentID: env.ID,
+		ImageTag:      "v1.0.0",
+		Status:        model.DeploymentStatusSuccess,
+		Operator:      "dora-user",
+		CreatedAt:     anchor,
+	}).Error; err != nil {
+		t.Fatalf("创建部署记录失败: %v", err)
+	}
+
+	task := &model.TakeoverTask{
+		EnvID:      env.ID,
+		Status:     model.TakeoverStatusSuccess,
+		Options:    model.TakeoverTaskOptions{AutoSync: true},
+		FinishedAt: &anchor,
+	}
+	if err := testDB.Create(task).Error; err != nil {
+		t.Fatalf("创建接管任务失败: %v", err)
+	}
+	// MR 模式任务：首次 sync 在合并后，平台无感知，排除
+	mrTask := &model.TakeoverTask{
+		EnvID:      env.ID,
+		Status:     model.TakeoverStatusSuccess,
+		Options:    model.TakeoverTaskOptions{CreateMR: true},
+		FinishedAt: &anchor,
+	}
+	if err := testDB.Create(mrTask).Error; err != nil {
+		t.Fatalf("创建 MR 接管任务失败: %v", err)
+	}
+
+	finished := func(offset time.Duration) *time.Time {
+		ts := anchor.Add(offset)
+		return &ts
+	}
+	createItem := func(taskID, appName, status, argoApp string, finishedAt *time.Time) {
+		t.Helper()
+		if err := testDB.Create(&model.TakeoverItem{
+			TaskID:        taskID,
+			AppName:       appName,
+			Namespace:     "default",
+			Status:        status,
+			ArgoCDAppName: argoApp,
+			FinishedAt:    finishedAt,
+		}).Error; err != nil {
+			t.Fatalf("创建接管 item 失败: %v", err)
+		}
+	}
+	// item1：success + ArgoCD sync 成功 → 计入（去重组的 MIN，锚点当日）
+	createItem(task.ID, "takeover-app-1", model.TakeoverStatusSuccess, "takeover-app-1-default", finished(0))
+	// item2：同 (task, app, ns) 重复行（retry 重跑，finished_at 更晚）→ 与 item1 去重后计 1
+	createItem(task.ID, "takeover-app-1", model.TakeoverStatusSuccess, "takeover-app-1-default", finished(time.Minute))
+	// item3：rolled_back → 排除
+	createItem(task.ID, "takeover-app-2", model.TakeoverStatusRolledBack, "takeover-app-2-default", finished(0))
+	// item4：success 但未到 ArgoCD 阶段（argocd_app_name=''）→ 排除
+	createItem(task.ID, "takeover-app-3", model.TakeoverStatusSuccess, "", finished(0))
+	// item5：MR 模式任务的 sync 成功 → 排除
+	createItem(mrTask.ID, "takeover-app-4", model.TakeoverStatusSuccess, "takeover-app-4-default", finished(0))
+
+	resp := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/dashboard/dora?days=30", adminTok, nil), http.StatusOK, 0)
+	var dora struct {
+		DeploymentFrequency float64  `json:"deployment_frequency"`
+		LeadTimeSeconds     *float64 `json:"lead_time_seconds"`
+		MTTRSeconds         *float64 `json:"mttr_seconds"`
+		ChangeFailureRate   float64  `json:"change_failure_rate"`
+		Methodology         string   `json:"methodology"`
+		Daily               []struct {
+			Date        string `json:"date"`
+			Deployments int64  `json:"deployments"`
+		} `json:"daily"`
+	}
+	if err := json.Unmarshal(resp.Data, &dora); err != nil {
+		t.Fatalf("解析 DORA 响应失败: %v", err)
+	}
+	// 部署频率：平台 1 + 接管去重 1 = 2 次 / 30 天 = 0.07
+	if dora.DeploymentFrequency != 0.07 {
+		t.Fatalf("部署频率应 0.07（平台 1 + 接管去重 1）: %v", dora.DeploymentFrequency)
+	}
+	// 逐日趋势锚点日：平台 1 + 接管去重 1 = 2（日期取夹具锚点，与运行时刻解耦）
+	day := anchor.Format("2006-01-02")
+	found := false
+	for _, p := range dora.Daily {
+		if p.Date != day {
+			continue
+		}
+		found = true
+		if p.Deployments != 2 {
+			t.Fatalf("逐日趋势锚点日应 2（平台 1 + 接管去重 1）: %d", p.Deployments)
+		}
+	}
+	if !found {
+		t.Fatalf("逐日趋势缺少锚点日 %s", day)
+	}
+	// lead time / MTTR / 变更失败率保持不含接管
+	if dora.LeadTimeSeconds != nil || dora.MTTRSeconds != nil {
+		t.Fatalf("lead time / MTTR 不得含接管: %v / %v", dora.LeadTimeSeconds, dora.MTTRSeconds)
+	}
+	if dora.ChangeFailureRate != 0 {
+		t.Fatalf("变更失败率不得含接管: %v", dora.ChangeFailureRate)
+	}
+	// 口径声明必须显式含接管
+	if !strings.Contains(dora.Methodology, "接管") {
+		t.Fatalf("methodology 必须声明接管口径: %s", dora.Methodology)
+	}
+}
+
 // TestDashboardDrift R29：ArgoCD OutOfSync 应用聚合展示
 func TestDashboardDrift(t *testing.T) {
 	if testDB == nil {
@@ -175,5 +316,34 @@ func TestDashboardDrift(t *testing.T) {
 	}
 	if drift.Items[0].Application != "drift-app" || drift.Items[0].Environment != "drift-env" || drift.Items[0].SyncStatus != "OutOfSync" {
 		t.Fatalf("漂移条目不正确: %+v", drift.Items[0])
+	}
+
+	// 第二环境共享同一 ArgoCD 实例 + 同一集群：漂移汇总不得重复计数
+	envB := &model.Environment{
+		Name:          "drift-env-b",
+		K8sClusterURL: clusterURL,
+		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		ArgoCDURL:     fakeArgo.URL,
+		ArgoCDToken:   "drift-token-b",
+		RegistryURL:   "registry.example.com/team",
+	}
+	if err := testDB.Create(envB).Error; err != nil {
+		t.Fatalf("创建第二环境失败: %v", err)
+	}
+
+	resp = requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/dashboard/drift", adminTok, nil), http.StatusOK, 0)
+	if err := json.Unmarshal(resp.Data, &drift); err != nil {
+		t.Fatalf("解析漂移响应失败: %v", err)
+	}
+	// 同一 drifted app 只计一条:drift_apps 与单环境口径一致;
+	// synced-app 也不得跨环境重复计入 total_apps(否则为 3)
+	if drift.TotalApps != 2 {
+		t.Fatalf("共享 ArgoCD 的双环境本集群应用总数应去重为 2: %d", drift.TotalApps)
+	}
+	if drift.DriftApps != 1 || len(drift.Items) != 1 {
+		t.Fatalf("共享 ArgoCD 的双环境漂移应去重为 1: %d / %d", drift.DriftApps, len(drift.Items))
+	}
+	if drift.Items[0].Application != "drift-app" || drift.Items[0].Environment != "drift-env" {
+		t.Fatalf("去重后应保留首个命中环境条目: %+v", drift.Items[0])
 	}
 }

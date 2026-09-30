@@ -127,7 +127,11 @@ export default function DeploymentHistoryPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
   const envOptions = useMemo(
-    () => (environments ?? []).map((e) => ({ label: e.name, value: e.id })),
+    () =>
+      (environments ?? []).map((e) => ({
+        label: e.is_active ? e.name : `${e.name}（已停用）`,
+        value: e.id,
+      })),
     [environments],
   )
 
@@ -180,7 +184,17 @@ export default function DeploymentHistoryPage() {
       title: '环境',
       dataIndex: ['environment', 'name'],
       width: 110,
-      render: (_, r) => r.environment?.name ?? r.environment_id,
+      // 环境软删后 Preload 拿不到 environment，降级文案替代裸 UUID
+      render: (_, r) =>
+        r.environment?.name ?? (r.environment_id ? <Tooltip title={r.environment_id}>环境已删除</Tooltip> : '-'),
+    },
+    {
+      title: '命名空间',
+      dataIndex: 'namespace',
+      width: 130,
+      responsive: ['md'],
+      // 旧记录 namespace 为空串，回退应用名（对齐后端 deploymentNamespace 读取语义）
+      render: (_, r) => r.namespace || r.application?.name || '-',
     },
     {
       title: '镜像 Tag',
@@ -220,6 +234,33 @@ export default function DeploymentHistoryPage() {
       key: 'actions',
       width: 220,
       render: (_, r) => {
+        // 详情始终可点；回滚仅 success 状态且非接管应用且有权限时可用
+        const rollback = (() => {
+          if (r.status !== 'success') return null
+          if (r.application?.takeover) {
+            return (
+              <DisabledWithReason reason="接管应用由 GitOps 管理，不支持平台回滚">
+                <Button size="small" icon={<RollbackOutlined />} disabled>
+                  回滚到此版本
+                </Button>
+              </DisabledWithReason>
+            )
+          }
+          if (!canRollback) {
+            return (
+              <DisabledWithReason reason="当前账号无回滚权限（deployments:rollback），请联系管理员">
+                <Button size="small" icon={<RollbackOutlined />} disabled>
+                  回滚到此版本
+                </Button>
+              </DisabledWithReason>
+            )
+          }
+          return (
+            <Button size="small" icon={<RollbackOutlined />} onClick={() => openRollbackModal(r)}>
+              回滚到此版本
+            </Button>
+          )
+        })()
         return (
           <Space size={4}>
             <Button
@@ -229,22 +270,7 @@ export default function DeploymentHistoryPage() {
             >
               详情
             </Button>
-            {r.status === 'success' &&
-              (!canRollback ? (
-                <DisabledWithReason reason="当前账号无回滚权限（deployments:rollback），请联系管理员">
-                  <Button size="small" icon={<RollbackOutlined />} disabled>
-                    回滚到此版本
-                  </Button>
-                </DisabledWithReason>
-              ) : (
-                <Button
-                  size="small"
-                  icon={<RollbackOutlined />}
-                  onClick={() => openRollbackModal(r)}
-                >
-                  回滚到此版本
-                </Button>
-              ))}
+            {rollback}
           </Space>
         )
       },

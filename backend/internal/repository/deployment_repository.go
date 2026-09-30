@@ -123,6 +123,22 @@ func (r *DeploymentRepository) FindLatestActiveByArgoName(ctx context.Context, a
 	return &record, nil
 }
 
+// CountRecreatedEnvHistory 统计同集群同名软删环境下共用 argoName 的历史部署记录数。
+// 同名环境软删重建合法（部分唯一索引仅约束未软删环境），新旧记录 argoName/path 相同，
+// 仅用于告警提示，不阻断部署；软删环境经 Unscoped 绕过 GORM 默认过滤
+func (r *DeploymentRepository) CountRecreatedEnvHistory(ctx context.Context, envName string, clusterURL string, argoName string, currentEnvID string) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Unscoped().
+		Table("deployment_records AS dr").
+		Joins("JOIN environments AS e ON e.id = dr.environment_id").
+		Where("e.name = ? AND e.k8s_cluster_url = ?", envName, clusterURL).
+		Where("dr.argocd_application_name = ?", argoName).
+		Where("dr.environment_id <> ?", currentEnvID).
+		Where("e.deleted_at IS NOT NULL").
+		Count(&count).Error
+	return count, err
+}
+
 // ActiveDeploymentStatuses 在途状态集合：同应用同环境同时只允许一条
 func ActiveDeploymentStatuses() []string {
 	return []string{
@@ -280,15 +296,72 @@ func (r *DeploymentRepository) UpdateStartedAt(ctx context.Context, id string, s
 		}).Error
 }
 
+// CountActiveByEnvironment 统计环境内在途部署数（环境删除前置校验）
+func (r *DeploymentRepository) CountActiveByEnvironment(ctx context.Context, environmentID string) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("environment_id = ? AND status IN ?", environmentID, ActiveDeploymentStatuses()).
+		Count(&n).Error
+	return n, err
+}
+
+// EnvironmentDeployStats 环境维度部署统计聚合行
+type EnvironmentDeployStats struct {
+	EnvironmentID string
+	Total         int64
+	Applications  int64
+	Active        int64
+}
+
+// CountStatsByEnvironmentIDs 批量统计环境部署数据（环境列表装配 counts 用）：
+// 总部署数、部署过去重应用数、在途部署数，单条 GROUP BY 聚合一次取回
+func (r *DeploymentRepository) CountStatsByEnvironmentIDs(ctx context.Context, ids []string) (map[string]EnvironmentDeployStats, error) {
+	out := make(map[string]EnvironmentDeployStats, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []EnvironmentDeployStats
+	if err := r.db.WithContext(ctx).
+		Table("deployment_records").
+		Select("environment_id, COUNT(*) AS total, COUNT(DISTINCT application_id) AS applications, "+
+			"COUNT(*) FILTER (WHERE status IN ?) AS active", ActiveDeploymentStatuses()).
+		Where("environment_id IN ?", ids).
+		Group("environment_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.EnvironmentID] = row
+	}
+	return out, nil
+}
+
 // FindEnvironmentIDsByApplication 返回该应用部署过（含历史）的去重环境 ID，按首次部署时间排序
 func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Context, applicationID string) ([]string, error) {
 	var ids []string
 	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Select("environment_id").
 		Where("application_id = ?", applicationID).
-		Distinct("environment_id").
-		Order("environment_id").
+		Group("environment_id").
+		Order("MIN(created_at) ASC").
 		Pluck("environment_id", &ids).Error
 	return ids, err
+}
+
+// ManagedArgoAppRow 应用在管 ArgoCD Application 聚合行（删除确认展示用）
+type ManagedArgoAppRow struct {
+	Name          string `json:"name"`
+	EnvironmentID string `json:"environment_id"`
+}
+
+// ListArgoNamesByApplication 按部署记录聚合应用出现过的 ArgoCD Application 与环境
+func (r *DeploymentRepository) ListArgoNamesByApplication(ctx context.Context, applicationID string) ([]ManagedArgoAppRow, error) {
+	var rows []ManagedArgoAppRow
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Select("DISTINCT argocd_application_name AS name, environment_id").
+		Where("application_id = ? AND argocd_application_name <> ''", applicationID).
+		Scan(&rows).Error
+	return rows, err
 }
 
 // MarkLaterSuccessAsRolledBack 将同应用同环境下、晚于指定记录创建的成功部署标记为 rollback

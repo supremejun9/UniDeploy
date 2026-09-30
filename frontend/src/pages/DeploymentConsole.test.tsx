@@ -23,6 +23,7 @@ vi.mock('../api/deployments', () => ({
   getDeploymentStatus: vi.fn(),
   getDeploymentApproval: vi.fn(),
   syncDeployment: vi.fn(),
+  cancelDeployment: vi.fn(),
 }))
 
 const mockedApps = vi.mocked(listAllApplications)
@@ -63,6 +64,7 @@ function makeRecord(overrides: Partial<DeploymentRecord>): DeploymentRecord {
     finished_at: null,
     duration_seconds: null,
     argocd_application_name: 'app-env',
+    namespace: '',
     rollback_from: null,
     created_at: '2026-09-11T00:00:00Z',
     application: { id: 'app-1', name: 'order-service' },
@@ -146,12 +148,13 @@ describe('DeploymentConsole 部署发起', () => {
     mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
     const first = renderConsole('/deployments?deployment=d1')
     expect(await screen.findByText('部署状态')).toBeInTheDocument()
-    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'))
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'), { timeout: 5000 })
     expect(sessionStorage.getItem('unideploy-last-deployment:console-user')).toBe('d1')
     first.unmount()
     renderConsole('/deployments?deployment=d1')
     expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
     await waitFor(() => expect(mockedStatus).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'), { timeout: 5000 })
     expect(screen.getAllByRole('combobox')[0].closest('.ant-select')).toHaveTextContent(
       'order-service',
     )

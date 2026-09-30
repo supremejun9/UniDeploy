@@ -486,3 +486,34 @@ func TestHasApplicationProjectScoped(t *testing.T) {
 		})
 	}
 }
+
+func TestApplicationNamePathEscaped(t *testing.T) {
+	tests := []struct {
+		name     string
+		appName  string
+		wantPath string
+	}{
+		// `?` 等字符不会被 Go transport 自动转义,未编码时路径被截断语义改变
+		{name: "query-ish", appName: "app?dev", wantPath: "/api/v1/applications/app%3Fdev"},
+		{name: "space", appName: "app dev", wantPath: "/api/v1/applications/app%20dev"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.EscapedPath()
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, "token")
+			if _, err := c.GetApplication(context.Background(), tc.appName); err != nil {
+				t.Fatalf("请求失败: %v", err)
+			}
+			if gotPath != tc.wantPath {
+				t.Fatalf("应用名应 URL 编码,实际路径: %q,期望: %q", gotPath, tc.wantPath)
+			}
+		})
+	}
+}

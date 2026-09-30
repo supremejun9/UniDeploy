@@ -160,7 +160,7 @@ func (f *FeishuNotifier) approvalRequestCard(approvers []string, deployment *mod
 		mentions = append(mentions, "<at id="+name+"></at>")
 	}
 	return feishuCard(
-		"【审批待处理】申请部署 "+deployment.AppName(),
+		"【审批待处理】申请部署 "+deployment.AppName()+" @ "+deployment.EnvName(),
 		"orange",
 		[]string{
 			fmt.Sprintf("**应用:** %s  **镜像:** %s", deployment.AppName(), deployment.ImageTag),

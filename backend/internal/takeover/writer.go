@@ -76,6 +76,8 @@ func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts
 
 	// 基于目标分支探测现状，生成最小动作集
 	actions := make([]gitlab.CommitAction, 0, len(files.Files))
+	conflictPath := ""
+	conflictPathCreated := false // conflictPath 探测时是否不存在（create 动作）
 	for _, path := range sortedStringKeys(files.Files) {
 		content := files.Files[path]
 		existing, err := w.client.GetFile(ctx, w.projectID, path, targetBranch)
@@ -91,8 +93,17 @@ func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts
 			if !opts.Overwrite && !opts.CreateMR {
 				return nil, fmt.Errorf("%w: %s", ErrFileConflict, path)
 			}
-			actions = append(actions, gitlab.CommitAction{Action: "update", FilePath: path, Content: content})
+			// LastCommitID 乐观锁：GetFile 与提交之间文件被并发修改时 GitLab 返回 400
+			actions = append(actions, gitlab.CommitAction{Action: "update", FilePath: path, Content: content, LastCommitID: existing.LastCommitID})
+			if conflictPath == "" {
+				conflictPath = path
+			}
 		case errors.Is(err, gitlab.ErrNotFound):
+			// create 动作无法带锁（GitLab 限制），同名新建竞态由 GitLab 400 兜底
+			if conflictPath == "" {
+				conflictPath = path
+				conflictPathCreated = true
+			}
 			actions = append(actions, gitlab.CommitAction{Action: "create", FilePath: path, Content: content})
 		default:
 			// 探测失败（认证/网络等）如实上抛，避免误判为新建
@@ -106,6 +117,13 @@ func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts
 	message := fmt.Sprintf("chore(takeover): add app template for %s in %s", files.AppName, files.Namespace)
 	sha, err := w.client.CommitFiles(ctx, w.projectID, targetBranch, message, actions)
 	if err != nil {
+		// GitLab 400：LastCommitID 不匹配（update 并发修改）或同名新建竞态，转为可重试冲突
+		if isOptimisticLockConflict(err) {
+			if conflictPathCreated {
+				return nil, fmt.Errorf("%w: %s 同名文件已被并发创建,请重试 (%w)", ErrFileConflict, conflictPath, err)
+			}
+			return nil, fmt.Errorf("%w: %s 并发修改冲突,请重试 (%w)", ErrFileConflict, conflictPath, err)
+		}
 		return nil, fmt.Errorf("提交模板文件失败: %w", err)
 	}
 	result := &WriteResult{CommitSHA: sha, Branch: targetBranch}
@@ -125,12 +143,12 @@ func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts
 func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, appName string) (bool, error) {
 	actions := make([]gitlab.CommitAction, 0, 3)
 	for _, path := range AppFilePaths(appName) {
-		_, err := w.client.GetFile(ctx, w.projectID, path, w.branch)
+		existing, err := w.client.GetFile(ctx, w.projectID, path, w.branch)
 		switch {
 		case err == nil:
-			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: path})
+			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: path, LastCommitID: existing.LastCommitID})
 		case errors.Is(err, gitlab.ErrNotFound):
-			continue
+			continue // 已不存在，幂等跳过
 		default:
 			return false, fmt.Errorf("探测文件 %s 失败: %w", path, err)
 		}
@@ -143,6 +161,13 @@ func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, appName string) (bo
 		return false, fmt.Errorf("删除模板文件失败: %w", err)
 	}
 	return true, nil
+}
+
+// isOptimisticLockConflict 识别 GitLab 提交冲突的 HTTP 400（last_commit_id 不匹配、
+// create 撞并发新建的同名文件等），由 gitlab.ErrBadRequest 哨兵结构化判定，不耦合错误文案；
+// 其余错误（401/403/404/409/5xx 等）不在此列
+func isOptimisticLockConflict(err error) bool {
+	return errors.Is(err, gitlab.ErrBadRequest)
 }
 
 func sortedStringKeys(m map[string]string) []string {

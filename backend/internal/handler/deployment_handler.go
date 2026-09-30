@@ -216,6 +216,30 @@ func (h *DeploymentHandler) Rollback(c *gin.Context) {
 	response.Created(c, record)
 }
 
+// Cancel
+//
+//	@Summary		取消部署
+//	@Description	取消待审批或已批准的在途部署（pending_approval → rejected / approved → failed），释放应用×环境互斥
+//	@Tags			部署
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string											true	"部署记录 ID（UUID）"
+//	@Success		200		{object}	response.Envelope{data=model.DeploymentRecord}	"已取消"
+//	@Failure		404		{object}	response.ErrorEnvelope	"部署记录不存在"
+//	@Failure		409		{object}	response.ErrorEnvelope	"部署已处于终态，不可取消"
+//	@Router			/api/v1/deployments/{id}/cancel [post]
+func (h *DeploymentHandler) Cancel(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	record, err := h.svc.CancelDeployment(c.Request.Context(), c.Param("id"), middleware.GetUser(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, record)
+}
+
 // GetStatus
 //
 //	@Summary		部署状态

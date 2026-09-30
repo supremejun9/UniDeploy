@@ -1,14 +1,19 @@
-import { beforeEach, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import PodsPanel from './PodsPanel'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
+import { useAuthStore } from '../../stores/authStore'
 import type { Environment } from '../../types/environment'
 import type { PodSummary } from '../../types/pod'
 
-vi.mock('../../api/pods', () => ({ listApplicationPods: vi.fn() }))
+vi.mock('../../api/pods', () => ({
+  listApplicationPods: vi.fn(),
+  getPodLogs: vi.fn(),
+  runNetworkTest: vi.fn(),
+}))
 vi.mock('../../api/environments', () => ({ listEnvironments: vi.fn() }))
 vi.mock('./PodLogsDrawer', () => ({ default: ({ applicationId, pod }: { applicationId: string; pod: PodSummary | null }) => (
   pod ? <div>日志目标 {applicationId}/{pod.namespace}/{pod.name}/{pod.environment}</div> : null
@@ -16,38 +21,150 @@ vi.mock('./PodLogsDrawer', () => ({ default: ({ applicationId, pod }: { applicat
 vi.mock('./PodTerminalModal', () => ({ default: () => null }))
 vi.mock('./NetworkTestModal', () => ({ default: () => null }))
 
-beforeEach(() => {
-  vi.resetAllMocks()
-  vi.mocked(listEnvironments).mockResolvedValue([
-    { id: 'bound-env', name: 'zh' } as Environment, { id: 'other-env', name: 'other' } as Environment,
-  ])
-  vi.mocked(listApplicationPods).mockResolvedValue([{
-    name: 'office-bpm-pod', namespace: 'kr-local', environment: 'zh', status: 'Running', node: 'node-1',
-    restarts: 0, created_at: '', containers: [{ name: 'main', image: 'harbor.example/office:v1', ready: true, restarts: 0, state: 'Running', state_reason: '' }],
-  }])
-})
+const developerUser = { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' as const }
 
-function show(environmentId?: string) {
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <PodsPanel applicationId="app-1" environmentId={environmentId} />
-  </QueryClientProvider>)
+function makeEnv(name: string, is_production: boolean): Environment {
+  return {
+    id: `env-${name}`,
+    name,
+    k8s_cluster_url: 'https://k8s.example.com',
+    argocd_url: 'https://argocd.example.com',
+    registry_url: 'registry.example.com',
+    is_active: true,
+    require_approval: false,
+    default_approvers: [],
+    is_production,
+    rollback_require_approval: false,
+    last_connection_status: 'healthy',
+    last_connection_at: null,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-01T00:00:00Z',
+  }
 }
 
-it('显示接管应用的实际命名空间与 Pod，并将运行位置传给日志入口', async () => {
-  show('bound-env')
-  expect(await screen.findByText('kr-local')).toBeInTheDocument()
-  expect(screen.getByText('office-bpm-pod')).toBeInTheDocument()
-  expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'all', status: undefined })
-  await userEvent.click(screen.getByRole('button', { name: /日志/ }))
-  expect(screen.getByText('日志目标 app-1/kr-local/office-bpm-pod/zh')).toBeInTheDocument()
-  await userEvent.click(screen.getAllByRole('combobox')[0])
-  await waitFor(() => expect(screen.getByRole('option', { name: 'zh' })).toBeInTheDocument())
-  expect(screen.queryByText('other', { exact: true })).not.toBeInTheDocument()
+function makePod(name: string, environment: string): PodSummary {
+  return {
+    name,
+    namespace: environment,
+    environment,
+    status: 'Running',
+    node: 'node-1',
+    restarts: 0,
+    created_at: '2026-09-28T00:00:00Z',
+    containers: [],
+  }
+}
+
+function renderPanel() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <PodsPanel applicationId="a1" />
+    </QueryClientProvider>,
+  )
+}
+
+function rowOf(podName: string): HTMLElement {
+  const row = screen.getByText(podName).closest('tr')
+  if (!row) throw new Error(`未找到 Pod 行：${podName}`)
+  return row
+}
+
+describe('PodsPanel 操作按钮权限与环境显隐', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAuthStore.getState().logout()
+    vi.mocked(listEnvironments).mockResolvedValue([makeEnv('prod', true), makeEnv('dev', false)])
+    vi.mocked(listApplicationPods).mockResolvedValue([makePod('web-prod', 'prod'), makePod('web-dev', 'dev')])
+  })
+
+  it('developer 无 pods 权限:网络测试禁用提示 pods:exec,prod 日志/Shell 禁用,dev 可点', async () => {
+    useAuthStore.getState().setAuth(developerUser)
+    useAuthStore.getState().setPermissions(['applications:view'])
+    const user = userEvent.setup()
+    renderPanel()
+    await waitFor(() => expect(screen.getByText('web-prod')).toBeInTheDocument())
+
+    const prodRow = rowOf('web-prod')
+    const devRow = rowOf('web-dev')
+
+    // prod 行：日志/Shell 禁用，hover 经承接 span 出现权限提示
+    // antd 对两字按钮文案插空格（「日 志」），name 用正则匹配
+    const prodLogs = within(prodRow).getByRole('button', { name: /日\s*志/ })
+    const prodShell = within(prodRow).getByRole('button', { name: /Shell/ })
+    expect(prodLogs).toBeDisabled()
+    expect(prodShell).toBeDisabled()
+    await user.hover(prodLogs.parentElement as HTMLElement)
+    expect(await screen.findByText(/pods:logs/)).toBeInTheDocument()
+    await user.unhover(prodLogs.parentElement as HTMLElement)
+    await user.hover(prodShell.parentElement as HTMLElement)
+    expect(await screen.findByText(/pods:exec/)).toBeInTheDocument()
+    await user.unhover(prodShell.parentElement as HTMLElement)
+
+    // dev 行：登录即可操作
+    expect(within(devRow).getByRole('button', { name: /日\s*志/ })).not.toBeDisabled()
+    expect(within(devRow).getByRole('button', { name: /Shell/ })).not.toBeDisabled()
+
+    // 网络测试全局要求 pods:exec，与生产标记无关
+    const prodNettest = within(prodRow).getByRole('button', { name: /网络测试/ })
+    const devNettest = within(devRow).getByRole('button', { name: /网络测试/ })
+    expect(prodNettest).toBeDisabled()
+    expect(devNettest).toBeDisabled()
+    await user.hover(prodNettest.parentElement as HTMLElement)
+    expect(await screen.findByText(/网络测试需要 pods:exec/)).toBeInTheDocument()
+  })
+
+  it('持有 pods:logs/pods:exec 时三按钮全部可点', async () => {
+    useAuthStore.getState().setAuth(developerUser)
+    useAuthStore.getState().setPermissions(['applications:view', 'pods:logs', 'pods:exec'])
+    renderPanel()
+    await waitFor(() => expect(screen.getByText('web-prod')).toBeInTheDocument())
+
+    for (const podName of ['web-prod', 'web-dev']) {
+      const row = rowOf(podName)
+      expect(within(row).getByRole('button', { name: /日\s*志/ })).not.toBeDisabled()
+      expect(within(row).getByRole('button', { name: /Shell/ })).not.toBeDisabled()
+      expect(within(row).getByRole('button', { name: /网络测试/ })).not.toBeDisabled()
+    }
+  })
 })
 
-it('普通应用保留全部环境筛选', async () => {
-  show()
-  await screen.findByText('kr-local')
-  await userEvent.click(screen.getAllByRole('combobox')[0])
-  expect(await screen.findByText('other', { exact: true })).toBeInTheDocument()
+describe('PodsPanel 接管应用命名空间与环境筛选', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    useAuthStore.getState().setAuth(developerUser)
+    useAuthStore.getState().setPermissions(['applications:view', 'pods:logs', 'pods:exec'])
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'bound-env', name: 'zh' } as Environment, { id: 'other-env', name: 'other' } as Environment,
+    ])
+    vi.mocked(listApplicationPods).mockResolvedValue([{
+      name: 'office-bpm-pod', namespace: 'kr-local', environment: 'zh', status: 'Running', node: 'node-1',
+      restarts: 0, created_at: '', containers: [{ name: 'main', image: 'harbor.example/office:v1', ready: true, restarts: 0, state: 'Running', state_reason: '' }],
+    }])
+  })
+
+  function show(environmentId?: string) {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PodsPanel applicationId="app-1" environmentId={environmentId} />
+    </QueryClientProvider>)
+  }
+
+  it('显示接管应用的实际命名空间与 Pod，并将运行位置传给日志入口', async () => {
+    show('bound-env')
+    expect(await screen.findByText('kr-local')).toBeInTheDocument()
+    expect(screen.getByText('office-bpm-pod')).toBeInTheDocument()
+    expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'all', status: undefined })
+    await userEvent.click(screen.getByRole('button', { name: /日志/ }))
+    expect(screen.getByText('日志目标 app-1/kr-local/office-bpm-pod/zh')).toBeInTheDocument()
+    await userEvent.click(screen.getAllByRole('combobox')[0])
+    await waitFor(() => expect(screen.getByRole('option', { name: 'zh' })).toBeInTheDocument())
+    expect(screen.queryByText('other', { exact: true })).not.toBeInTheDocument()
+  })
+
+  it('普通应用保留全部环境筛选', async () => {
+    show()
+    await screen.findByText('kr-local')
+    await userEvent.click(screen.getAllByRole('combobox')[0])
+    expect(await screen.findByText('other', { exact: true })).toBeInTheDocument()
+  })
 })

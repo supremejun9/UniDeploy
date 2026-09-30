@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
 )
 
 func TestDashboardOverview(t *testing.T) {
@@ -435,5 +437,100 @@ func TestDashboardTrends(t *testing.T) {
 	// 中间无数据日期应补 0
 	if result.Builds[1].Count != 0 {
 		t.Fatalf("无数据日期应补 0，实际 %d", result.Builds[1].Count)
+	}
+}
+
+// TestDashboardPermission 验证 dashboard 6 接口按数据语义受权限控制：
+// overview/activity/trends/dora 需 deployments:view，environments/drift 需 environments:view。
+// 既有用例以 developer token 断言 200（developer 内置含两权限点）即正向覆盖。
+const noDashPermUserID = "00000000-0000-0000-0000-00000000a007"
+
+func TestDashboardPermission(t *testing.T) {
+	server := newTestServer(t)
+
+	// 自定义角色仅含 users:manage：显式角色并集非空（不触发内置 developer 回退），
+	// 且不含 deployments:view / environments:view → dashboard 全部 403
+	role := &model.Role{Name: "dash-noperm-role", Permissions: model.StringList{model.PermUsersManage}}
+	if err := testDB.Where("name = ?", role.Name).First(role).Error; err != nil {
+		if err := testDB.Create(role).Error; err != nil {
+			t.Fatalf("创建自定义角色失败: %v", err)
+		}
+	}
+	u := model.User{ID: noDashPermUserID, Username: "noperm-user", Role: "dash-noperm-role", AuthSource: model.AuthSourceLocal}
+	if err := testDB.Create(&u).Error; err != nil {
+		var count int64
+		if err := testDB.Model(&model.User{}).Where("id = ?", noDashPermUserID).Count(&count).Error; err != nil || count == 0 {
+			t.Fatalf("创建无权限用户失败: %v", err)
+		}
+	}
+	// 重建绑定，保证幂等且不受上次运行遗留关联影响
+	if err := testDB.Where("user_id = ?", noDashPermUserID).Delete(&model.UserRole{}).Error; err != nil {
+		t.Fatalf("清理旧角色绑定失败: %v", err)
+	}
+	if err := testDB.Create(&model.UserRole{UserID: noDashPermUserID, RoleID: role.ID}).Error; err != nil {
+		t.Fatalf("绑定自定义角色失败: %v", err)
+	}
+	tok, err := testJWT.Generate(noDashPermUserID, "noperm-user", "dash-noperm-role", 0)
+	if err != nil {
+		t.Fatalf("生成 Token 失败: %v", err)
+	}
+
+	for _, path := range []string{
+		"/api/v1/dashboard/overview",
+		"/api/v1/dashboard/activity",
+		"/api/v1/dashboard/trends",
+		"/api/v1/dashboard/dora",
+		"/api/v1/dashboard/environments",
+		"/api/v1/dashboard/drift",
+	} {
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, path, tok, nil), http.StatusForbidden, 40301)
+	}
+}
+
+// TestDashboardPermissionDeployViewOnly 锁定语义分组：仅持 deployments:view 的角色
+// 应可访问 overview/activity/trends/dora（200），environments/drift 仍 403。
+// 若路由权限点张冠李戴（environments/drift 挂 deployments:view）此用例将失败。
+const dashDeployViewUserID = "00000000-0000-0000-0000-00000000a008"
+
+func TestDashboardPermissionDeployViewOnly(t *testing.T) {
+	server := newTestServer(t)
+
+	role := &model.Role{Name: "dash-deployview-role", Permissions: model.StringList{model.PermDeploymentsView}}
+	if err := testDB.Where("name = ?", role.Name).First(role).Error; err != nil {
+		if err := testDB.Create(role).Error; err != nil {
+			t.Fatalf("创建自定义角色失败: %v", err)
+		}
+	}
+	u := model.User{ID: dashDeployViewUserID, Username: "deployview-user", Role: "dash-deployview-role", AuthSource: model.AuthSourceLocal}
+	if err := testDB.Create(&u).Error; err != nil {
+		var count int64
+		if err := testDB.Model(&model.User{}).Where("id = ?", dashDeployViewUserID).Count(&count).Error; err != nil || count == 0 {
+			t.Fatalf("创建仅 deployments:view 用户失败: %v", err)
+		}
+	}
+	if err := testDB.Where("user_id = ?", dashDeployViewUserID).Delete(&model.UserRole{}).Error; err != nil {
+		t.Fatalf("清理旧角色绑定失败: %v", err)
+	}
+	if err := testDB.Create(&model.UserRole{UserID: dashDeployViewUserID, RoleID: role.ID}).Error; err != nil {
+		t.Fatalf("绑定自定义角色失败: %v", err)
+	}
+	tok, err := testJWT.Generate(dashDeployViewUserID, "deployview-user", "dash-deployview-role", 0)
+	if err != nil {
+		t.Fatalf("生成 Token 失败: %v", err)
+	}
+
+	for _, path := range []string{
+		"/api/v1/dashboard/overview",
+		"/api/v1/dashboard/activity",
+		"/api/v1/dashboard/trends",
+		"/api/v1/dashboard/dora",
+	} {
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, path, tok, nil), http.StatusOK, 0)
+	}
+	for _, path := range []string{
+		"/api/v1/dashboard/environments",
+		"/api/v1/dashboard/drift",
+	} {
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, path, tok, nil), http.StatusForbidden, 40301)
 	}
 }

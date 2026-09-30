@@ -21,12 +21,23 @@ type TakeoverBinding struct {
 	ValuesPath        string `json:"values_path"`
 }
 
+// DeploymentLocation 应用的一次部署位置：环境 + 命名空间。
+// 同名应用可部署到多个环境/命名空间，因此一个应用对应多条位置记录
+type DeploymentLocation struct {
+	EnvironmentID   string `json:"environment_id"`
+	EnvironmentName string `json:"environment_name"`
+	Namespace       string `json:"namespace"`
+}
+
 type Application struct {
 	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
 	DeploymentConfig      *ApplicationDeploymentConfig `gorm:"-" json:"deployment_config,omitempty"`
 	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`
 	Takeover              *TakeoverBinding             `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
-	ID                    string                       `gorm:"primaryKey;type:uuid" json:"id"`
+	// DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
+	// 去重的环境（命名空间=应用名），接管应用取 binding（状态须为 registered）
+	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
+	ID                  string               `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name                 string         `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	GitRepo              string         `gorm:"column:git_repo;size:500;not null" json:"git_repo"`

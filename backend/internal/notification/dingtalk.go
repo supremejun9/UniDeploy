@@ -153,7 +153,7 @@ func (d *DingTalkNotifier) approvalRequestMsg(approvers []string, deployment *mo
 	return map[string]any{
 		"msgtype": "markdown",
 		"markdown": map[string]any{
-			"title": "【审批待处理】部署申请 - " + deployment.AppName(),
+			"title": "【审批待处理】部署申请 - " + deployment.AppName() + " @ " + deployment.EnvName(),
 			"text":  text,
 		},
 		"at": map[string]any{

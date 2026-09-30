@@ -15,9 +15,9 @@ import (
 
 var driftCache = make(map[string]cachedValue[driftSnapshot])
 
-// driftSnapshot 单环境的缓存载荷：应用总数 + OutOfSync 列表
+// driftSnapshot 单环境的缓存载荷：指向本集群的应用名列表 + OutOfSync 列表
 type driftSnapshot struct {
-	total int
+	names []string
 	items []DriftItem
 }
 
@@ -42,30 +42,47 @@ func (s *Service) GetDriftSummary(ctx context.Context) (*DriftSummary, error) {
 		return nil, err
 	}
 	summary := &DriftSummary{Items: []DriftItem{}}
+	seen := map[string]bool{}
 	for i := range envs {
 		env := &envs[i]
-		total, items := s.driftAppsOfEnv(ctx, env)
-		summary.TotalApps += total
-		summary.Items = append(summary.Items, items...)
+		names, items := s.driftAppsOfEnv(ctx, env)
+		drifted := make(map[string]DriftItem, len(items))
+		for _, it := range items {
+			drifted[it.Application] = it
+		}
+		// total_apps 与 items 用同一 (ArgoCDURL|appName) seen 集合去重：
+		// 每个 key 首次出现时计入 total，若为漂移应用同时产出条目，
+		// 共享 ArgoCD 的多环境下 synced 与 drifted 应用均不得重复计数
+		for _, name := range names {
+			key := env.ArgoCDURL + "|" + name
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			summary.TotalApps++
+			if it, ok := drifted[name]; ok {
+				summary.Items = append(summary.Items, it)
+			}
+		}
 	}
 	summary.DriftApps = len(summary.Items)
 	metrics.SetArgoCDDriftApps(summary.DriftApps)
 	return summary, nil
 }
 
-// driftAppsOfEnv 单环境的（应用总数, OutOfSync 列表）（60s 缓存；ArgoCD 拉取失败
-// 返回 0,nil 并写缓存，避免故障环境在仪表盘自动刷新下被打爆）
-func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment) (int, []DriftItem) {
+// driftAppsOfEnv 单环境的（指向本集群的应用名列表, OutOfSync 列表）（60s 缓存；
+// ArgoCD 拉取失败返回 nil,nil 并写缓存，避免故障环境在仪表盘自动刷新下被打爆）
+func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment) ([]string, []DriftItem) {
 	cacheKey := env.ID
 	externalMu.Lock()
 	if cached, ok := driftCache[cacheKey]; ok && time.Now().Before(cached.expires) {
 		externalMu.Unlock()
-		return cached.value.total, cached.value.items
+		return cached.value.names, cached.value.items
 	}
 	externalMu.Unlock()
 
 	items := []DriftItem{}
-	total := 0
+	var names []string
 	callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
 	defer cancel()
 	client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
@@ -75,7 +92,7 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment) (i
 			if app.DestinationServer != "" && app.DestinationServer != env.K8sClusterURL {
 				continue // 与环境健康统计同口径：只统计指向本集群的应用
 			}
-			total++
+			names = append(names, app.Name)
 			if app.Sync == "OutOfSync" {
 				items = append(items, DriftItem{
 					Application: app.Name,
@@ -88,9 +105,9 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment) (i
 	}
 	externalMu.Lock()
 	driftCache[cacheKey] = cachedValue[driftSnapshot]{
-		value:   driftSnapshot{total: total, items: items},
+		value:   driftSnapshot{names: names, items: items},
 		expires: time.Now().Add(externalCacheTTL),
 	}
 	externalMu.Unlock()
-	return total, items
+	return names, items
 }

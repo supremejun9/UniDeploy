@@ -191,7 +191,7 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	envSvc := service.NewEnvironmentService(envRepo)
+	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo)
 	permSvc := service.NewPermissionService(roleRepo, userRepo)
 	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)

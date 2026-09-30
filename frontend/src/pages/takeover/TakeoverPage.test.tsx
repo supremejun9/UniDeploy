@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TakeoverPage from './TakeoverPage'
 import { listEnvironments } from '../../api/environments'
@@ -209,6 +209,58 @@ describe('接管页', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /取.*消/ }))
     await userEvent.type(screen.getByRole('searchbox', { name: '搜索资源' }), 'other')
     expect(screen.getByRole('button', { name: /批量接管/ })).toBeDisabled()
+  })
+
+  const platformRow: ScannedDeployment = {
+    name: 'platform-app',
+    namespace: 'kr-local',
+    image: 'harbor.example.com/dist/p:1.0',
+    replicas: 1,
+    status: 'running',
+    already_managed: false,
+    owner_referenced: false,
+    matched_template: 'generic',
+    confidence: 0.7,
+    platform_managed: true,
+    platform_managed_env: 'prod',
+    platform_binding_status: 'registered',
+  }
+
+  it('平台已接管的应用显示占用标签且不可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: [platformRow] })
+    renderPage()
+    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    const row = screen.getByText('platform-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+    // Tooltip 悬停后提示接管所在环境
+    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    expect(await screen.findByText(/已被本平台接管（环境 prod）/)).toBeInTheDocument()
+  })
+
+  it('已回滚的历史接管记录提示先删除应用且不可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{ ...platformRow, name: 'rolled-app', platform_managed_env: undefined, platform_binding_status: 'rolled_back' }],
+    })
+    renderPage()
+    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    const row = screen.getByText('rolled-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    expect(await screen.findByText(/存在历史接管记录（已回滚）/)).toBeInTheDocument()
+  })
+
+  it('被普通应用占用的名称提示处理同名应用且不可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{ ...platformRow, name: 'plain-app', platform_managed_env: undefined, platform_binding_status: undefined }],
+    })
+    renderPage()
+    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    const row = screen.getByText('plain-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    expect(await screen.findByText(/已被本平台应用占用/)).toBeInTheDocument()
   })
 
   it('任务页签展示历史任务入口', async () => {

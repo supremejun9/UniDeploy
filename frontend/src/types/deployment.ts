@@ -48,9 +48,11 @@ export interface DeploymentRecord {
   finished_at: string | null
   duration_seconds: number | null
   argocd_application_name: string
+  /** 部署目标命名空间（旧记录为空串） */
+  namespace: string
   rollback_from: string | null
   created_at: string
-  application?: { id: string; name: string } | null
+  application?: { id: string; name: string; takeover?: { status?: string } | null } | null
   environment?: { id: string; name: string } | null
 }
 

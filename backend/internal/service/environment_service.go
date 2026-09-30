@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -27,11 +28,13 @@ var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 const probeHealthTimeout = 45 * time.Second
 
 type EnvironmentService struct {
-	envs *repository.EnvironmentRepository
+	envs    *repository.EnvironmentRepository
+	deploys *repository.DeploymentRepository
+	apps    *repository.ApplicationRepository
 }
 
-func NewEnvironmentService(envs *repository.EnvironmentRepository) *EnvironmentService {
-	return &EnvironmentService{envs: envs}
+func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repository.DeploymentRepository, apps *repository.ApplicationRepository) *EnvironmentService {
+	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps}
 }
 
 type CreateEnvironmentInput struct {
@@ -138,8 +141,38 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	return env, nil
 }
 
+// List 环境列表：查询后批量装配关联统计（仅 service 层 List；probe/dashboard 走
+// repository 层不受影响）。counts 为可选增量字段，装配失败不影响列表返回语义时仍上抛
 func (s *EnvironmentService) List(ctx context.Context, filter repository.EnvironmentListFilter) ([]model.Environment, error) {
-	return s.envs.List(ctx, filter)
+	envs, err := s.envs.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	if len(envs) == 0 {
+		return envs, nil
+	}
+	ids := make([]string, 0, len(envs))
+	for _, env := range envs {
+		ids = append(ids, env.ID)
+	}
+	deployStats, err := s.deploys.CountStatsByEnvironmentIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	takeoverCounts, err := s.apps.CountRegisteredTakeoverByEnvironmentIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range envs {
+		st := deployStats[envs[i].ID]
+		envs[i].Counts = &model.EnvironmentCounts{
+			Applications:        st.Applications,
+			Deployments:         st.Total,
+			ActiveDeployments:   st.Active,
+			RegisteredTakeovers: takeoverCounts[envs[i].ID],
+		}
+	}
+	return envs, nil
 }
 
 func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnvironmentInput) (*model.Environment, error) {
@@ -262,6 +295,25 @@ func (s *EnvironmentService) Delete(ctx context.Context, id string) error {
 			return errx.NotFound("环境不存在")
 		}
 		return err
+	}
+	// 环境删除前置校验：在途部署未收敛时静默删环境会让部署执行悬空
+	if n, err := s.deploys.CountActiveByEnvironment(ctx, id); err != nil {
+		return err
+	} else if n > 0 {
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 条在途部署（待审批/执行中），请先取消或等待完成后再删除", n))
+	}
+	// registered 接管绑定表示环境仍被 GitOps 通道管理，删除会破坏接管回滚链
+	if bound, err := s.apps.FindRegisteredTakeoverByEnvironment(ctx, id); err != nil {
+		return err
+	} else if len(bound) > 0 {
+		names := make([]string, 0, len(bound))
+		for _, a := range bound {
+			names = append(names, a.Name)
+		}
+		if len(names) > 5 {
+			names = append(names[:5], "…")
+		}
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 registered 接管应用（%s），请先整批回滚后再删除", len(bound), strings.Join(names, "、")))
 	}
 	if err := s.envs.Delete(ctx, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

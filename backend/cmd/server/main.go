@@ -110,7 +110,8 @@ func main() {
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	envSvc := service.NewEnvironmentService(envRepo)
+	appSvc.SetPipelines(pipelineRepo)
+	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo)
 	permSvc := service.NewPermissionService(roleRepo, userRepo)
 	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
@@ -195,6 +196,9 @@ func main() {
 		eventbus.NewNotificationBridge(outboxRepo),
 		eventbus.NewWebhookSubscriber(settingRepo),
 		sseHub,
+		// 部署轮询收敛（D8）：leader 消费在途部署事件幂等拉起轮询；
+		// 单实例下与本地 startPolling 经在途守卫互不重复，行为不变
+		eventbus.NewDeploymentPollSubscriber(deploySvc),
 	)
 
 	// 后台任务集中装配：仅 leader 执行的任务清单见 leader_tasks.go 文件头注释；
@@ -243,13 +247,22 @@ func main() {
 			identity = "unideploy-backend-" + cfg.Server.Port
 		}
 		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
+		// 轮询收敛（D8）：仅 leader 副本本地拉起部署轮询；onStarted/onStopped
+		// 先翻转 State 再执行任务启停，保证 RecoverActiveDeployments 执行时
+		// gate 已放行、失主副本在 DrainPollers 前已拒绝新拉起
+		state := &leader.State{}
+		deploySvc.SetPollingGate(state.IsLeader)
 		safego.Go("leader.election", func() {
 			leader.Run(rootCtx, lock, leader.Options{
 				Namespace: cfg.Leader.Namespace,
 				Identity:  identity,
 			},
-				func(leaderCtx context.Context) { startTasks(leaderCtx) },
+				func(leaderCtx context.Context) {
+					state.Set(true)
+					startTasks(leaderCtx)
+				},
 				func() {
+					state.Set(false)
 					drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
 					stopTasks(drainCtx)
 					drainCancel()
@@ -316,6 +329,7 @@ func main() {
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
 	deploySvc.SetApplicationService(appSvc)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
+	takeoverSvc.SetApplicationRepository(appRepo)
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
 
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
