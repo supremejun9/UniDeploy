@@ -12,7 +12,7 @@ body {
   background: #eef2ff;
 }
 
-/* 玻璃 Card 统一覆盖：antd Card 无边框化 + 圆角对齐体系 */
+/* 玻璃 Card：白色描边与体系玻璃边框保持一致（圆角由组件层统一设置） */
 .ant-card.ud-glass {
-  border: 1px solid rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--ud-glass-border);
 }

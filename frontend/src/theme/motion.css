@@ -151,14 +151,18 @@
   background: linear-gradient(180deg, var(--ud-primary), var(--ud-accent));
 }
 
-.ud-gradient-btn {
+/* 渐变主按钮：提升特异性压过 antd CSS-in-JS 的后置注入（.ant-btn-variant-solid） */
+.ant-btn.ud-gradient-btn {
   background: linear-gradient(135deg, var(--ud-primary) 0%, var(--ud-primary-secondary) 100%);
-  border: none;
 }
 
-.ud-gradient-btn:hover,
-.ud-gradient-btn:focus-visible {
-  background: linear-gradient(135deg, #5458ee 0%, #7c4cf0 100%);
+.ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):hover,
+.ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):focus-visible {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ud-primary) 90%, #000) 0%,
+    color-mix(in srgb, var(--ud-primary-secondary) 90%, #000) 100%
+  );
 }
 
 /* ---- 数字等宽 ---- */
