@@ -125,7 +125,7 @@ func TestDashboardDORA(t *testing.T) {
 // TestDORAIncludesTakeoverItems E5：接管应用纳入 DORA 部署频率与逐日趋势。
 // 口径：接管 item 的 ArgoCD sync 成功（status='success' 且 argocd_app_name 非空）
 // 按 (task_id, app_name, namespace) 去重取 MIN(finished_at) 计入部署频率与逐日趋势；
-// rolled_back / 未到 ArgoCD 阶段（argocd_app_name=''）/ MR 模式（options.create_mr）排除；
+// rolled_back / 未到 ArgoCD 阶段（argocd_app_name=”）/ MR 模式（options.create_mr）排除；
 // lead time / MTTR / 变更失败率保持不含接管。
 func TestDORAIncludesTakeoverItems(t *testing.T) {
 	if testDB == nil {

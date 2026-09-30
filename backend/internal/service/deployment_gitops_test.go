@@ -164,11 +164,13 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 	if err := db.AutoMigrate(&model.DeploymentRecord{}, &model.GitLabRepo{}, &model.RegistryCredential{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"deploy", "auto sync", "auto sync disabled", "sync failure", "approval", "rollback", "conflict", "binding changed", "wrong environment"} {
+	for _, scenario := range []string{"deploy", "auto sync", "auto sync disabled", "sync failure", "manual sync", "manual sync binding changed", "approval", "approval via sync", "approval binding changed", "rollback", "rollback approval", "conflict", "binding changed", "wrong environment"} {
 		t.Run(scenario, func(t *testing.T) {
 			tx := db.Begin()
 			t.Cleanup(func() { tx.Rollback() })
 			content, commits, syncs, valuesReads := "", 0, 0, 0
+			sourceChanged := false
+			approvalScenario := scenario == "approval" || scenario == "approval via sync" || scenario == "approval binding changed"
 			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				p, _ := url.PathUnescape(r.URL.EscapedPath())
@@ -253,7 +255,7 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 					}
 					live["spec"].(map[string]any)["syncPolicy"] = map[string]any{"automated": automated}
 				}
-				if scenario == "binding changed" {
+				if scenario == "binding changed" || sourceChanged {
 					live["spec"].(map[string]any)["project"] = "other"
 				}
 				live["status"] = map[string]any{"health": map[string]string{"status": "Healthy"}, "sync": map[string]string{"status": "Synced"}, "summary": map[string]any{"images": []string{liveImage}}}
@@ -274,7 +276,7 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			content = strings.ReplaceAll(configFixture, "office-bpm", app.Name)
-			if scenario == "approval" {
+			if approvalScenario {
 				if err := tx.Model(env).Updates(map[string]any{"require_approval": true, "default_approvers": model.StringList{"admin"}}).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -313,7 +315,7 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "approval" {
+			if approvalScenario {
 				if record.Status != model.DeploymentStatusPendingApproval || commits != 0 || syncs != 0 {
 					t.Fatal("wrote before approval")
 				}
@@ -323,15 +325,50 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 				if err := tx.Model(record).Update("status", model.DeploymentStatusApproved).Error; err != nil {
 					t.Fatal(err)
 				}
-				record, err = svc.ExecuteApprovedDeployment(context.Background(), record.ID)
+				if scenario == "approval binding changed" {
+					if err := tx.Model(record).Update("path", "templates/other").Error; err != nil {
+						t.Fatal(err)
+					}
+					if _, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID); errx.Code(err) != 40901 || commits != 0 || syncs != 0 {
+						t.Fatalf("changed binding executed: %v", err)
+					}
+					stored, err := deploys.FindByID(context.Background(), record.ID)
+					if err != nil || stored.Status != model.DeploymentStatusFailed {
+						t.Fatalf("invalid approved record was not failed: %+v %v", stored, err)
+					}
+					return
+				}
+				if scenario == "approval via sync" {
+					record, err = svc.SyncDeployment(context.Background(), record.ID, user)
+				} else {
+					record, err = svc.ExecuteApprovedDeployment(context.Background(), record.ID)
+				}
 				if err != nil {
 					t.Fatal(err)
+				}
+			}
+			if record.Namespace != binding.Namespace {
+				t.Fatalf("wrong deployment namespace: %q", record.Namespace)
+			}
+			if scenario == "manual sync" || scenario == "manual sync binding changed" {
+				sourceChanged = scenario == "manual sync binding changed"
+				synced, err := svc.SyncDeployment(context.Background(), record.ID, user)
+				if sourceChanged {
+					if errx.Code(err) != 40901 || commits != 1 || syncs != 1 {
+						t.Fatalf("changed live source was synchronized: %v", err)
+					}
+					return
+				}
+				if err != nil || synced.Status != model.DeploymentStatusRunning || commits != 1 {
+					t.Fatalf("manual sync failed or wrote Git again: %+v %v", synced, err)
 				}
 			}
 			expected := "example.com/" + app.Name + ":v2"
 			wantSyncs := 1
 			if scenario == "auto sync" {
 				wantSyncs = 0
+			} else if scenario == "manual sync" {
+				wantSyncs = 2
 			}
 			if record.GitOpsImage != expected || commits != 1 || syncs != wantSyncs || record.ArgoCDApplicationName != binding.ArgoCDApplication {
 				t.Fatalf("wrong deployment: image=%s commits=%d syncs=%d", record.GitOpsImage, commits, syncs)
@@ -345,9 +382,23 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 			if err != nil || !handled {
 				t.Fatalf("new image did not complete: %v", err)
 			}
-			if scenario == "rollback" {
+			if scenario == "rollback" || scenario == "rollback approval" {
 				content, _, _ = patchValuesImage(content, app.Name, binding.Namespace, "v3")
+				if scenario == "rollback approval" {
+					if err := tx.Model(env).Updates(map[string]any{"require_approval": true, "rollback_require_approval": true, "default_approvers": model.StringList{"admin"}}).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
 				rolled, e := svc.RollbackDeployment(context.Background(), record.ID, RollbackInput{Reason: "restore"}, user)
+				if scenario == "rollback approval" {
+					if e != nil || rolled.Status != model.DeploymentStatusPendingApproval || commits != 1 || syncs != 1 {
+						t.Fatalf("rollback bypassed approval: %+v %v", rolled, e)
+					}
+					if e = tx.Model(rolled).Update("status", model.DeploymentStatusApproved).Error; e != nil {
+						t.Fatal(e)
+					}
+					rolled, e = svc.ExecuteApprovedDeployment(context.Background(), rolled.ID)
+				}
 				if e != nil || rolled.GitOpsImage != expected || commits != 2 || syncs != 2 {
 					t.Fatalf("rollback must write values: %v", e)
 				}

@@ -223,6 +223,24 @@ func validateTakeoverEnvironment(app *model.Application, env *model.Environment)
 	return nil
 }
 
+// 接管应用仅允许操作当前 GitOps 绑定对应的发布记录，防止旧部署记录
+// 或绑定变化后的请求回退到普通 Helm 参数更新路径。
+func validateTakeoverDeployment(app *model.Application, env *model.Environment, record *model.DeploymentRecord) error {
+	if app.Takeover == nil {
+		return nil
+	}
+	if err := validateTakeoverEnvironment(app, env); err != nil {
+		return err
+	}
+	b := app.Takeover
+	if b.Revision == "" || b.ChartPath == "" || record.EnvironmentID != b.EnvironmentID ||
+		record.ArgoCDApplicationName != b.ArgoCDApplication || record.TargetRevision == nil ||
+		*record.TargetRevision != b.Revision || record.Path == nil || *record.Path != b.ChartPath {
+		return errx.Conflict("发布记录与当前 GitOps 绑定不一致")
+	}
+	return nil
+}
+
 // Check the live source before committing. Preserve all Argo configuration.
 func validateGitOpsSource(live map[string]any, b *model.TakeoverBinding) error {
 	spec, _ := live["spec"].(map[string]any)
@@ -287,13 +305,10 @@ func validateGitOpsSource(live map[string]any, b *model.TakeoverBinding) error {
 func (s *DeploymentService) deployGitOpsImage(ctx context.Context, app *model.Application, env *model.Environment, record *model.DeploymentRecord) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if err := validateTakeoverEnvironment(app, env); err != nil {
+	if err := validateTakeoverDeployment(app, env, record); err != nil {
 		return err
 	}
 	b := app.Takeover
-	if record.ArgoCDApplicationName != b.ArgoCDApplication || record.TargetRevision == nil || *record.TargetRevision != b.Revision || record.Path == nil || *record.Path != b.ChartPath {
-		return errx.Conflict("发布记录与当前 GitOps 绑定不一致")
-	}
 	if s.applicationSvc == nil {
 		return errx.ServiceUnavailable("GitOps 发布服务未配置")
 	}

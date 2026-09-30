@@ -17,13 +17,15 @@ import (
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/crypto"
+	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/logger"
 )
 
 var (
-	testDBOnce sync.Once
-	testDBConn *gorm.DB
-	testDBErr  error
+	testDBOnce         sync.Once
+	testDBConn         *gorm.DB
+	testDBErr          error
+	testDBMigrationErr error
 )
 
 // testServiceDB 返回服务层单元测试共用的 Postgres 连接。
@@ -60,8 +62,16 @@ func testServiceDB(t *testing.T) *gorm.DB {
 			testDBErr = err
 			return
 		}
+		if err := database.AutoMigrate(db); err != nil {
+			testDBMigrationErr = err
+			return
+		}
 		testDBConn = db
 	})
+	// 已连接测试库时迁移失败必须使测试失败，不能当作无库跳过。
+	if testDBMigrationErr != nil {
+		t.Fatalf("初始化服务层测试表结构失败: %v", testDBMigrationErr)
+	}
 	if testDBErr != nil {
 		t.Skipf("Postgres 测试库不可用，跳过（TEST_DB_URL）: %v", testDBErr)
 	}

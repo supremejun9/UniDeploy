@@ -76,13 +76,13 @@ func TestApplicationMemberIsolation(t *testing.T) {
 	// 创建者自动成为 owner：可操作自己的应用
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+appID, dev2Tok, nil), http.StatusOK, 0)
 	requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, dev2Tok, map[string]any{
-		"memory_limit": "1Gi",
+		"git_repo": "https://git.example.com/team/member-iso-updated.git",
 	}), http.StatusOK, 0)
 
 	// developer A（非成员）无法感知 developer B 的应用：统一 404 不泄露存在性
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+appID, developerTok, nil), http.StatusNotFound, 40401)
 	requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, developerTok, map[string]any{
-		"memory_limit": "2Gi",
+		"git_repo": "https://git.example.com/team/unauthorized.git",
 	}), http.StatusNotFound, 40401)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+appID+"/images", developerTok, nil), http.StatusNotFound, 40401)
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+appID+"/pods", developerTok, nil), http.StatusNotFound, 40401)

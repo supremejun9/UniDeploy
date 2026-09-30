@@ -111,6 +111,7 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 		}
 	}
 }
+
 // sseEventOf 事件总线 topic → SSE event 名与数据（任务书事件格式：
 // deployment 类统一 deployment.updated，pipeline 类统一 pipeline.updated）
 func sseEventOf(evt eventbus.Event) (string, sseEventData) {

@@ -109,7 +109,7 @@ func markAppTakeover(t *testing.T, db *gorm.DB, appID string, envID string) {
 	}
 }
 
-func TestRollbackRejectsTakeoverApplication(t *testing.T) {
+func TestRollbackRejectsLegacyTakeoverRecord(t *testing.T) {
 	db := testServiceDB(t)
 	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-takeover", "", nil)
 	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
@@ -118,11 +118,11 @@ func TestRollbackRejectsTakeoverApplication(t *testing.T) {
 	_, err := svc.RollbackDeployment(context.Background(), record.ID,
 		RollbackInput{Reason: "ut"}, middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
 	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
-		t.Fatalf("接管应用回滚应被拒绝(409),实际: %v", err)
+		t.Fatalf("旧部署记录不能用于接管应用回滚(409),实际: %v", err)
 	}
 }
 
-func TestSyncRejectsTakeoverApplication(t *testing.T) {
+func TestSyncRejectsLegacyTakeoverRecord(t *testing.T) {
 	db := testServiceDB(t)
 	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-takeover", "", nil)
 	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
@@ -131,11 +131,11 @@ func TestSyncRejectsTakeoverApplication(t *testing.T) {
 	_, err := svc.SyncDeployment(context.Background(), record.ID,
 		middleware.CurrentUser{Username: "ut", Role: model.RoleAdmin})
 	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
-		t.Fatalf("接管应用同步应被拒绝(409),实际: %v", err)
+		t.Fatalf("旧部署记录不能用于接管应用同步(409),实际: %v", err)
 	}
 }
 
-func TestExecuteApprovedRejectsTakeoverApplication(t *testing.T) {
+func TestExecuteApprovedRejectsLegacyTakeoverRecord(t *testing.T) {
 	db := testServiceDB(t)
 	record := seedDeploymentFixture(t, db, model.DeploymentStatusApproved, "ut-takeover", "", model.StringList{"ut-approver"})
 	markAppTakeover(t, db, record.ApplicationID, record.EnvironmentID)
@@ -143,7 +143,7 @@ func TestExecuteApprovedRejectsTakeoverApplication(t *testing.T) {
 		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
 	_, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID)
 	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
-		t.Fatalf("接管应用审批执行应被拒绝(409),实际: %v", err)
+		t.Fatalf("旧部署记录不能用于接管应用审批执行(409),实际: %v", err)
 	}
 	var after model.DeploymentRecord
 	if err := db.First(&after, "id = ?", record.ID).Error; err != nil {
@@ -202,6 +202,15 @@ func TestDeploymentNamespaceHelper(t *testing.T) {
 	}
 	if got := deploymentNamespace(&model.DeploymentRecord{}, app); got != "order-service" {
 		t.Fatalf("空记录回退应用名,实际: %q", got)
+	}
+	app.Takeover = &model.TakeoverBinding{Status: "registered", EnvironmentID: "bound-env", ArgoCDApplication: "bound-argo", Namespace: "shared-ns"}
+	record := &model.DeploymentRecord{EnvironmentID: "bound-env", ArgoCDApplicationName: "bound-argo", Namespace: app.Name}
+	if got := deploymentNamespace(record, app); got != "shared-ns" {
+		t.Fatalf("接管历史记录应使用绑定命名空间,实际: %q", got)
+	}
+	record.EnvironmentID = "other-env"
+	if got := deploymentNamespace(record, app); got != app.Name {
+		t.Fatalf("其他环境的记录不能套用接管绑定,实际: %q", got)
 	}
 }
 

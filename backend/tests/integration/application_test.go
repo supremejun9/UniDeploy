@@ -46,7 +46,7 @@ func TestMain(m *testing.M) {
 	defer logger.Sync()
 	dsn := os.Getenv("TEST_DB_URL")
 	if dsn == "" {
-		dsn = "host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC"
+		dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: gormlogger.Default.LogMode(gormlogger.Silent),

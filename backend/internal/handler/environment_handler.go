@@ -38,16 +38,16 @@ type CreateEnvironmentRequest struct {
 }
 
 type UpdateEnvironmentRequest struct {
-	Name             *string   `json:"name"`
-	K8sClusterURL    *string   `json:"k8s_cluster_url"`
-	Kubeconfig       *string   `json:"kubeconfig"`
-	ArgoCDURL        *string   `json:"argocd_url"`
-	ArgoCDToken      *string   `json:"argocd_token"`
-	RegistryURL      *string   `json:"registry_url"`
-	IsActive         *bool     `json:"is_active"`
-	RequireApproval  *bool     `json:"require_approval"`
-	DefaultApprovers        *[]string                       `json:"default_approvers"`
-	ApprovalStepsConfig     *model.ApprovalStepConfigList   `json:"approval_steps_config"`
+	Name                *string                       `json:"name"`
+	K8sClusterURL       *string                       `json:"k8s_cluster_url"`
+	Kubeconfig          *string                       `json:"kubeconfig"`
+	ArgoCDURL           *string                       `json:"argocd_url"`
+	ArgoCDToken         *string                       `json:"argocd_token"`
+	RegistryURL         *string                       `json:"registry_url"`
+	IsActive            *bool                         `json:"is_active"`
+	RequireApproval     *bool                         `json:"require_approval"`
+	DefaultApprovers    *[]string                     `json:"default_approvers"`
+	ApprovalStepsConfig *model.ApprovalStepConfigList `json:"approval_steps_config"`
 	// 回滚审批开关：显式传值才修改
 	RollbackRequireApproval *bool `json:"rollback_require_approval"`
 	// 生产环境标记：显式传值才修改

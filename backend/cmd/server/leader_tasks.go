@@ -30,8 +30,8 @@ import (
 	"github.com/unideploy/unideploy/pkg/safego"
 	"go.uber.org/zap"
 	clientset "k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 // newKubernetesClient 选主用 K8s 客户端：Pod 内走 ServiceAccount（InCluster），

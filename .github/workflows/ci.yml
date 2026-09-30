@@ -64,7 +64,7 @@ jobs:
           govulncheck ./...
       - name: 单元 + 集成测试（-race；覆盖率口径含集成路径，含迁移漂移比对；-p 1 串行避免两包共用测试库互相清表）
         env:
-          TEST_DB_URL: host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC
+          TEST_DB_URL: host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC
         run: go test -race -v -p 1 -timeout 400s -coverprofile=coverage.out -coverpkg=./internal/... ./internal/... ./tests/integration
       - name: 覆盖率门禁（阈值 55% 起步，随测试补齐逐步上调）
         run: |
@@ -75,7 +75,7 @@ jobs:
           }
       - name: 冒烟 E2E（-tags=e2e，创建→构建→审批→部署收敛→回滚）
         env:
-          TEST_DB_URL: host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC
+          TEST_DB_URL: host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC
         run: go test -race -tags=e2e ./tests/e2e -v -timeout 600s
 
   frontend:

@@ -130,7 +130,7 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		IsProduction:            inferProduction(name, in.IsProduction),
 	}
 	if err := in.ApprovalStepsConfig.Validate(); err != nil {
-		return nil, errx.Validation("审批链配置不合法: "+err.Error())
+		return nil, errx.Validation("审批链配置不合法: " + err.Error())
 	}
 	if env.RequireApproval && len(env.DefaultApprovers) == 0 && len(env.ApprovalStepsConfig) == 0 {
 		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）或审批链（approval_steps_config）")
@@ -242,7 +242,7 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	}
 	if in.ApprovalStepsConfig != nil {
 		if err := in.ApprovalStepsConfig.Validate(); err != nil {
-			return nil, errx.Validation("审批链配置不合法: "+err.Error())
+			return nil, errx.Validation("审批链配置不合法: " + err.Error())
 		}
 		env.ApprovalStepsConfig = *in.ApprovalStepsConfig
 	}

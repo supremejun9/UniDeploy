@@ -298,7 +298,7 @@ func TestIsSystemNamespace(t *testing.T) {
 		"kube-system": true, "kube-public": true, "argocd": true,
 		"cert-manager": true, "cattle-system": true, "fleet-system": true,
 		"kubesphere-system": true,
-		"argocd-prod": false, "cert-manager-webhook": false, "default": false,
+		"argocd-prod":       false, "cert-manager-webhook": false, "default": false,
 	}
 	for ns, want := range cases {
 		if got := isSystemNamespace(ns); got != want {

@@ -59,10 +59,10 @@ func (s *ApprovalService) GetApproval(ctx context.Context, deploymentID string) 
 }
 
 // Approve 审批通过：
-// 1. 校验当前用户在审批人列表中（403，用户名或角色匹配，链模式见 loadPendingApproval）
-// 2. 审批单 → approved + 部署记录 → approved（单事务，避免半途失败留下死局），
-//    approval.approved 事件随同一事务发布
-// 3. 异步执行实际部署（不绑定 HTTP ctx：客户端断开/刷新不中断部署）
+//  1. 校验当前用户在审批人列表中（403，用户名或角色匹配，链模式见 loadPendingApproval）
+//  2. 审批单 → approved + 部署记录 → approved（单事务，避免半途失败留下死局），
+//     approval.approved 事件随同一事务发布
+//  3. 异步执行实际部署（不绑定 HTTP ctx：客户端断开/刷新不中断部署）
 func (s *ApprovalService) Approve(ctx context.Context, deploymentID string, user middleware.CurrentUser, comment string) (*model.DeploymentRecord, error) {
 	if _, err := s.loadPendingApproval(ctx, deploymentID, user); err != nil {
 		return nil, err

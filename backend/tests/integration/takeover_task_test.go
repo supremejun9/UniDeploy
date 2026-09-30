@@ -15,6 +15,7 @@ func TestTakeoverTaskGuards(t *testing.T) {
 	fx := newTakeoverFixture(t, "tk-task-guard",
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
 	)
+	var taskID string
 
 	t.Run("查询不存在的任务返回错误", func(t *testing.T) {
 		w := doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/tasks/00000000-0000-0000-0000-00000000dead", adminTok, nil)
@@ -24,7 +25,7 @@ func TestTakeoverTaskGuards(t *testing.T) {
 	})
 
 	t.Run("任务列表包含创建的任务", func(t *testing.T) {
-		taskID := postExecute(t, fx, []string{"office-bpm"}, false)
+		taskID = postExecute(t, fx, []string{"office-bpm"}, false)
 		waitTaskDone(t, fx.server, taskID)
 		env := requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/tasks?limit=50", adminTok, nil), http.StatusOK, 0)
 		if !strings.Contains(string(env.Data), taskID) {
@@ -33,12 +34,19 @@ func TestTakeoverTaskGuards(t *testing.T) {
 	})
 
 	t.Run("无失败项时重试返回错误", func(t *testing.T) {
-		taskID := postExecute(t, fx, []string{"office-bpm"}, false)
-		waitTaskDone(t, fx.server, taskID) // success
+		if taskID == "" {
+			t.Fatal("前置接管任务未创建")
+		}
 		w := doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/retry", adminTok, nil)
 		if w.Code == http.StatusOK {
 			t.Fatalf("无失败项不应重试成功: %s", w.Body.String())
 		}
+	})
+
+	t.Run("成功接管后禁止重复接管", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/execute", adminTok, map[string]any{
+			"env_id": fx.envID, "deployments": []string{"office-bpm"},
+		}), http.StatusConflict, 40901)
 	})
 }
 

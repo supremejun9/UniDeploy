@@ -61,7 +61,7 @@ func TestMain(m *testing.M) {
 	defer logger.Sync()
 	dsn := os.Getenv("TEST_DB_URL")
 	if dsn == "" {
-		dsn = "host=localhost port=5432 user=unideploy password=unid*ploy dbname=test_db sslmode=disable TimeZone=UTC"
+		dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
@@ -79,7 +79,7 @@ func TestMain(m *testing.M) {
 	}
 	if err != nil {
 		fmt.Println("E2E 测试：无法连接测试数据库 test_db（", err, "）")
-		fmt.Println("提示：docker run -d -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unid*ploy -e POSTGRES_DB=test_db -p 5432:5432 postgres:15")
+		fmt.Println("提示：docker run -d -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unideploy -e POSTGRES_DB=test_db -p 5432:5432 postgres:15")
 		os.Exit(1)
 	}
 	if err := database.AutoMigrate(db); err != nil {
@@ -179,7 +179,6 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	roleRepo := repository.NewRoleRepository(testDB)
 	artifactRepo := repository.NewArtifactRepository(testDB)
 	credentialRepo := repository.NewRegistryCredentialRepository(testDB)
-	outboxRepo := repository.NewOutboxRepository(testDB)
 	auditRepo := repository.NewAuditRepository(testDB)
 	artifactStorage, storageErr := artifact.NewStorage("local", t.TempDir())
 	if storageErr != nil {

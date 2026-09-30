@@ -122,9 +122,9 @@ type ReversedValues struct {
 	NodeSelector     map[string]string             `json:"nodeSelector,omitempty"`
 	Affinity         *corev1.Affinity              `json:"affinity,omitempty"`
 	// ExtraMetaLabels Deployment 元数据上的用户标签（不进 Pod 模板）
-	ExtraMetaLabels  map[string]string             `json:"extraMetaLabels,omitempty"`
-	ExtraLabels      map[string]string             `json:"extraLabels,omitempty"`
-	ExtraAnnotations map[string]string             `json:"extraAnnotations,omitempty"`
+	ExtraMetaLabels  map[string]string `json:"extraMetaLabels,omitempty"`
+	ExtraLabels      map[string]string `json:"extraLabels,omitempty"`
+	ExtraAnnotations map[string]string `json:"extraAnnotations,omitempty"`
 	// ExtraSpec 逃生舱：通用模板未结构化覆盖的 Pod spec 字段平铺于此
 	// （hostNetwork/dnsPolicy/securityContext 等），模板原样并回渲染
 	ExtraSpec map[string]any `json:"extraSpec,omitempty"`

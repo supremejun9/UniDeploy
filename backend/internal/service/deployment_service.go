@@ -234,15 +234,6 @@ type DeploymentStatusResult struct {
 	Error     string                  `json:"error,omitempty"`
 }
 
-// rejectTakeoverTarget 接管应用的发布生命周期由 GitOps 管理，平台侧部署/回滚/同步
-// 会覆盖接管来的 ArgoCD Application 配置（镜像 patch 等），一律拒绝
-func rejectTakeoverTarget(app *model.Application) error {
-	if app != nil && app.Takeover != nil {
-		return errx.Conflict("接管应用由 GitOps 管理，不支持平台侧部署/回滚/同步")
-	}
-	return nil
-}
-
 func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeploymentInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
 	if strings.TrimSpace(in.EnvironmentID) == "" {
 		return nil, errx.Validation("请选择目标环境")
@@ -287,6 +278,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		path = fmt.Sprintf("k8s/%s", env.Name)
 	}
 	argoName := ArgoCDApplicationName(app.Name, env.Name)
+	namespace := app.Name
 	if app.Takeover != nil {
 		if err := validateTakeoverEnvironment(app, env); err != nil {
 			return nil, err
@@ -298,6 +290,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			return nil, errx.Validation("不能修改已绑定的部署配置来源")
 		}
 		targetRevision, path, argoName = app.Takeover.Revision, app.Takeover.ChartPath, app.Takeover.ArgoCDApplication
+		namespace = app.Takeover.Namespace
 	}
 	// 同集群同名环境软删重建后 argoName/path 与历史记录相同，仅告警提示人工核对归属
 	if hit, err := s.recreatedEnvHistoryExists(ctx, env, argoName); err != nil {
@@ -322,7 +315,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			Description:           in.Description,
 			Operator:              user.Username,
 			ArgoCDApplicationName: argoName,
-			Namespace:             app.Name,
+			Namespace:             namespace,
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
 		}
@@ -377,7 +370,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		Operator:              user.Username,
 		StartedAt:             &now,
 		ArgoCDApplicationName: argoName,
-		Namespace:             app.Name,
+		Namespace:             namespace,
 		TargetRevision:        &targetRevision,
 		Path:                  &path,
 	}
@@ -432,9 +425,6 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		}
 		return nil, err
 	}
-	if err := rejectTakeoverTarget(app); err != nil {
-		return nil, err
-	}
 	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
 	if err != nil {
 		if errors.Is(err, model.ErrEnvironmentNotFound) {
@@ -445,15 +435,25 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	if err := s.authorize(env, user); err != nil {
 		return nil, err
 	}
-	if record.Application != nil && record.Application.Takeover != nil {
+	if err := validateTakeoverDeployment(app, env, record); err != nil {
+		return nil, err
+	}
+	client := s.argo(env)
+	if app.Takeover != nil {
 		if record.Status == model.DeploymentStatusApproved {
 			return s.ExecuteApprovedDeployment(ctx, record.ID)
 		}
 		if record.GitOpsImage == "" {
 			return nil, errx.Conflict("GitOps 镜像配置尚未提交，不能同步")
 		}
+		live, err := client.GetApplication(ctx, app.Takeover.ArgoCDApplication)
+		if err != nil {
+			return nil, errx.ServiceUnavailable("无法读取已绑定的 ArgoCD 应用")
+		}
+		if err := validateGitOpsSource(live, app.Takeover); err != nil {
+			return nil, err
+		}
 	}
-	client := s.argo(env)
 	if err := client.SyncApplication(ctx, record.ArgoCDApplicationName); err != nil {
 		return nil, errx.ServiceUnavailableDetail("ArgoCD 同步失败: ", err)
 	}
@@ -547,7 +547,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 		return nil, err
 	}
-	if err := rejectTakeoverTarget(app); err != nil {
+	if err := validateTakeoverDeployment(app, env, target); err != nil {
 		return nil, err
 	}
 
@@ -929,7 +929,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		s.failApprovalExecution(ctx, record.ID, "应用已删除，无法执行部署")
 		return nil, errx.ServiceUnavailable("应用已删除，无法执行部署")
 	}
-	if err := rejectTakeoverTarget(app); err != nil {
+	if err := validateTakeoverDeployment(app, env, record); err != nil {
 		s.failApprovalExecution(ctx, record.ID, err.Error())
 		return nil, err
 	}
@@ -1195,8 +1195,13 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 	}
 }
 
-// deploymentNamespace 部署目标 namespace：新记录读落库值，旧记录（namespace 为空）回退应用名
+// 接管记录使用当前匹配的绑定命名空间，兼容早期误存应用名的记录；
+// 普通应用优先读落库值，旧记录（namespace 为空）回退应用名。
 func deploymentNamespace(record *model.DeploymentRecord, app *model.Application) string {
+	if record != nil && app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
+		app.Takeover.EnvironmentID == record.EnvironmentID && app.Takeover.ArgoCDApplication == record.ArgoCDApplicationName && app.Takeover.Namespace != "" {
+		return app.Takeover.Namespace
+	}
 	if record != nil && record.Namespace != "" {
 		return record.Namespace
 	}

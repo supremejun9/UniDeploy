@@ -10,12 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
-	"github.com/unideploy/unideploy/pkg/logger"
-	"go.uber.org/zap"
 )
 
 // LeaseName K8s Lease 资源名

@@ -193,9 +193,10 @@ func TestApplicationImagesFromRegistry(t *testing.T) {
 		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+missApp.ID+"/images", developerTok, nil), http.StatusNotFound, 40401)
 	})
 
-	t.Run("凭证错误返回 401", func(t *testing.T) {
+	t.Run("仓库凭证错误返回业务校验失败", func(t *testing.T) {
 		badSrv := newTestServer(t, withRegistryManager(registry.NewManager("wrong", "creds", "", "")))
-		requireEnvelope(t, doRequest(t, badSrv, http.MethodGet, "/api/v1/applications/"+app.ID+"/images", developerTok, nil), http.StatusUnauthorized, 40101)
+		// 当前平台会话仍有效，外部仓库凭证失败不能伪装成平台登录过期。
+		requireEnvelope(t, doRequest(t, badSrv, http.MethodGet, "/api/v1/applications/"+app.ID+"/images", developerTok, nil), http.StatusBadRequest, 40001)
 	})
 
 	t.Run("未配置镜像仓库返回 400", func(t *testing.T) {

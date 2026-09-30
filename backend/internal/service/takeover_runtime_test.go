@@ -27,6 +27,9 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 	tx := db.Begin()
 	defer tx.Rollback()
 	name := fmt.Sprintf("runtime-%d", time.Now().UnixNano())
+	// 确保缺省环境不能误选最早创建的启用环境。
+	unrelated := model.Environment{Name: name + "-unrelated", IsActive: true, CreatedAt: time.Now().Add(-time.Hour)}
+	mustCreate(t, tx, &unrelated)
 	controller := true
 	owner := func(kind string, uid types.UID) []metav1.OwnerReference {
 		return []metav1.OwnerReference{{Kind: kind, UID: uid, Controller: &controller}}
@@ -108,6 +111,7 @@ func TestTakeoverPodsUseBoundWorkload(t *testing.T) {
 	}
 	for _, tc := range []struct{ namespace, pod, environment string }{
 		{name, "own-running", env.Name}, {"kr-local", "own-running", "other"},
+		{"kr-local", "own-running", unrelated.Name},
 		{"kr-local", "foreign", env.Name}, {"kr-local", "orphan", env.Name}, {"kr-local", "wrong-labels", env.Name},
 	} {
 		if _, err := svc.AppPodLog(ctx, app.ID, tc.namespace, tc.pod, "main", tc.environment, 50, 0); err == nil {

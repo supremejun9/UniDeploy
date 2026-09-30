@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/model"
 )
 
 func tkInt32Ptr(i int32) *int32 { return &i }
@@ -630,6 +631,17 @@ func newTakeoverFixtureWithMode(t *testing.T, envName, argoMode string, deps ...
 		t.Fatalf("环境响应缺少 id: %v", created)
 	}
 	fx.envID = id
+	// 登记现在会创建真实应用与成员记录。清理本 fixture 的登记记录，
+	// 让下一个用例可以使用相同的 Deployment 名称而不被防重复校验拦截。
+	t.Cleanup(func() {
+		apps := testDB.Model(&model.Application{}).Select("id").Where("takeover->>'environment_id' = ?", fx.envID)
+		if err := testDB.Where("application_id IN (?)", apps).Delete(&model.ApplicationMember{}).Error; err != nil {
+			t.Errorf("清理接管测试成员失败: %v", err)
+		}
+		if err := testDB.Where("takeover->>'environment_id' = ?", fx.envID).Delete(&model.Application{}).Error; err != nil {
+			t.Errorf("清理接管测试应用失败: %v", err)
+		}
+	})
 	return fx
 }
 

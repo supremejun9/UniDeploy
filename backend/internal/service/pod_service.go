@@ -252,13 +252,22 @@ func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace s
 		}
 		return nil, err
 	}
-	env, err := s.resolveEnv(ctx, environment)
-	if err != nil {
-		return nil, err
-	}
 	want := app.Name
-	if binding := takeoverBindingForEnv(app, env); binding != nil && binding.Namespace != "" {
-		want = binding.Namespace
+	var env *model.Environment
+	if app.Takeover != nil {
+		env, err = s.takeoverEnv(ctx, app)
+		if err != nil {
+			return nil, err
+		}
+		if requested := strings.TrimSpace(environment); requested != "" && requested != env.Name {
+			return nil, errx.Forbidden("Pod 环境与应用接管绑定不一致")
+		}
+		want = app.Takeover.Namespace
+	} else {
+		env, err = s.resolveEnv(ctx, environment)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if namespace != want {
 		return nil, errx.Forbidden("Pod 不属于该应用（namespace 与应用部署位置不一致）")

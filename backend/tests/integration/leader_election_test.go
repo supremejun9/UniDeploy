@@ -87,15 +87,15 @@ func (f *fakeLock) Describe() string   { return "fake-lock:" + leader.LeaseName 
 // replica 副本模拟：独立 DeploymentService（共享测试 DB）+ 选主回调里执行启动恢复，
 // 与 main.go 的 leader-only 装配一致
 type replica struct {
-	id    string
-	lock  *fakeLock
-	svc   interface {
+	id   string
+	lock *fakeLock
+	svc  interface {
 		RecoverActiveDeployments(ctx context.Context) (int, int, error)
 	}
 	cancel context.CancelFunc
 
-	mu       sync.Mutex
-	leading  bool
+	mu        sync.Mutex
+	leading   bool
 	recovered int
 }
 

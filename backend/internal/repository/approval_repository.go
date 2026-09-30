@@ -559,10 +559,10 @@ func (r *ApprovalRepository) rejectChainStepTx(tx *gorm.DB, head *model.Deployme
 		return model.ErrNotAnApprover
 	}
 	stepUpdates := map[string]any{
-		"status":      model.StepStatusRejected,
-		"decided_by":  rejecter,
-		"decided_at":  time.Now(),
-		"updated_at":  time.Now(),
+		"status":     model.StepStatusRejected,
+		"decided_by": rejecter,
+		"decided_at": time.Now(),
+		"updated_at": time.Now(),
 	}
 	if comment != "" {
 		stepUpdates["comment"] = comment
