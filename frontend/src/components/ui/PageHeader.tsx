@@ -10,7 +10,7 @@ interface PageHeaderProps {
 
 export default function PageHeader({ title, subtitle, extra }: PageHeaderProps) {
   return (
-    <Row justify="space-between" align="end" style={{ marginBottom: 16 }}>
+    <Row justify="space-between" align="bottom" style={{ marginBottom: 16 }}>
       <Col>
         <Typography.Title level={4} style={{ margin: 0 }}>
           {title}

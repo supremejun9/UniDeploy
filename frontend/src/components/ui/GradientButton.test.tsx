@@ -12,4 +12,12 @@ describe('GradientButton', () => {
     await userEvent.click(btn)
     expect(onClick).toHaveBeenCalledTimes(1)
   })
+
+  it('调用方 className 与渐变类共存', () => {
+    render(<GradientButton className="w-full">共存</GradientButton>)
+    // antd 对两个汉字 children 自动插空格，渲染为「共 存」
+    const btn = screen.getByRole('button', { name: /共\s*存/ })
+    expect(btn).toHaveClass('ud-gradient-btn')
+    expect(btn).toHaveClass('w-full')
+  })
 })
