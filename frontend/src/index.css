@@ -16,3 +16,14 @@ body {
 .ant-card.ud-glass {
   border: 1px solid var(--ud-glass-border);
 }
+
+/* 登录页：窄屏隐藏品牌叙事区，单栏居中 */
+@media (max-width: 991px) {
+  .login-brand {
+    display: none;
+  }
+
+  .login-panel {
+    flex: 1 !important;
+  }
+}
