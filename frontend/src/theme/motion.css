@@ -69,6 +69,28 @@
   box-shadow: var(--ud-shadow-card-hover);
 }
 
+/* 玻璃变体：壳层（Sider/Header）用更实的白底保证可读性 */
+.ud-glass-strong {
+  background: rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.ud-sider-shell {
+  border-right: 1px solid var(--ud-glass-border);
+}
+
+.ud-header {
+  border-bottom: 1px solid var(--ud-glass-border);
+}
+
+.ud-avatar-ring {
+  display: inline-flex;
+  border-radius: 50%;
+  padding: 1.5px;
+  background: linear-gradient(135deg, var(--ud-primary), var(--ud-accent));
+}
+
 /* ---- 状态 pill（配合 StatusPill 组件的 --ud-pill-color） ---- */
 .ud-pill {
   display: inline-flex;

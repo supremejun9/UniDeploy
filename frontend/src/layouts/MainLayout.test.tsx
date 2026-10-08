@@ -41,6 +41,30 @@ describe('MainLayout', () => {
     expect(screen.getByTestId('page-title')).toHaveTextContent('部署历史')
   })
 
+  it('参数路由标题归入列表页（最长前缀匹配）', () => {
+    renderLayout('/applications/abc')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('应用管理')
+  })
+
+  it('窄屏下 Sider 强制折叠（响应式收起保留）', () => {
+    const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    try {
+      const { container } = renderLayout()
+      expect(container.querySelector('.ant-layout-sider-collapsed')).toBeInTheDocument()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('折叠按钮切换并写入 localStorage', async () => {
     renderLayout()
     const toggle = screen.getByTestId('sider-toggle')

@@ -89,8 +89,19 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
 
 const SIDER_COLLAPSE_KEY = 'ud.sider-collapsed'
 
+// 路由 → 页面标题（Header 左侧展示）；取最长前缀匹配，详情页归入其列表页标题
+function resolveTitle(pathname: string): string {
+  let best = ''
+  for (const key of Object.keys(pageTitles)) {
+    if ((pathname === key || pathname.startsWith(`${key}/`)) && key.length > best.length) {
+      best = key
+    }
+  }
+  return pageTitles[best] ?? 'UniDeploy'
+}
+
 // 窄屏（<992px）判定：与 antd Sider breakpoint="lg" 对齐；
-// collapsedWidth 依赖它区分「窄屏隐藏（0）」与「宽屏折叠图标栏（64）」
+// 受控 Sider 的响应式触发只回调 onCollapse，需 collapsed={collapsed || isMobile} 才能窄屏强制收起
 function useIsMobile(): boolean {
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 991px)').matches)
   useEffect(() => {
@@ -143,10 +154,7 @@ export default function MainLayout() {
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
   ]
 
-  const pageTitle =
-    selectedKey === '/settings' && location.pathname.startsWith('/takeover')
-      ? pageTitles['/settings']
-      : (pageTitles[selectedKey] ?? 'UniDeploy')
+  const pageTitle = resolveTitle(selectedKey)
 
   return (
     <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">
@@ -154,7 +162,7 @@ export default function MainLayout() {
         width={216}
         // 窄屏收起时完全隐藏（保留原 breakpoint 行为）；宽屏折叠为 64px 图标栏
         collapsedWidth={isMobile ? 0 : 64}
-        collapsed={collapsed}
+        collapsed={collapsed || isMobile}
         breakpoint="lg"
         onCollapse={(value, type) => {
           // 窄屏响应式收起不写偏好（避免污染宽屏记忆），手动切换才持久化
@@ -162,13 +170,8 @@ export default function MainLayout() {
         }}
         trigger={null}
         theme="light"
-        className="ud-glass"
+        className="ud-glass ud-glass-strong ud-sider-shell"
         style={{
-          // Sider 覆盖玻璃底：更实一些保证菜单可读性
-          background: 'rgba(255, 255, 255, 0.55)',
-          backdropFilter: 'blur(12px)',
-          WebkitBackdropFilter: 'blur(12px)',
-          borderRight: '1px solid rgba(255, 255, 255, 0.85)',
           position: 'sticky',
           top: 0,
           height: '100vh',
@@ -207,11 +210,8 @@ export default function MainLayout() {
       </Sider>
       <Layout style={{ background: 'transparent' }}>
         <Header
+          className="ud-glass-strong ud-header"
           style={{
-            background: 'rgba(255, 255, 255, 0.55)',
-            backdropFilter: 'blur(12px)',
-            WebkitBackdropFilter: 'blur(12px)',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.85)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -263,14 +263,7 @@ export default function MainLayout() {
               }}
             >
               {/* 渐变描边头像 */}
-              <span
-                style={{
-                  display: 'inline-flex',
-                  borderRadius: '50%',
-                  padding: 1.5,
-                  background: 'linear-gradient(135deg, #6366F1, #22D3EE)',
-                }}
-              >
+              <span className="ud-avatar-ring">
                 <Avatar size={26} icon={<UserOutlined />} />
               </span>
               {user?.username ?? '未知用户'}
