@@ -205,12 +205,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 部署历史回滚新记录行高亮（自页面内联 <style> 收编） */
-.deployment-row-highlight > td {
+/* 回滚/构建触发的新记录行高亮（部署历史与流水线共用，自页面内联 <style> 收编） */
+.deployment-row-highlight > td,
+.pipeline-row-highlight > td {
   background-color: color-mix(in srgb, var(--ud-success) 14%, transparent) !important;
 }
 
-.deployment-row-highlight:hover > td {
+.deployment-row-highlight:hover > td,
+.pipeline-row-highlight:hover > td {
   background-color: color-mix(in srgb, var(--ud-success) 22%, transparent) !important;
 }
 

@@ -9,7 +9,6 @@ import {
 } from '@ant-design/icons'
 import {
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -39,6 +38,9 @@ import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
+import GlassCard from '../components/ui/GlassCard'
+import GradientButton from '../components/ui/GradientButton'
+import PageHeader from '../components/ui/PageHeader'
 import type { Artifact, ArtifactRepository } from '../types/artifact'
 
 function formatSize(bytes: number): string {
@@ -166,13 +168,20 @@ export default function ArtifactsPage() {
       title: '版本',
       dataIndex: 'version',
       width: 140,
-      render: (v: string) => (v ? <Typography.Text code>{v}</Typography.Text> : '-'),
+      render: (v: string) =>
+        v ? (
+          <Typography.Text code className="ud-mono">
+            {v}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
     },
     {
       title: '大小',
       dataIndex: 'size',
       width: 110,
-      render: (v: number) => formatSize(v),
+      render: (v: number) => <span className="ud-mono">{formatSize(v)}</span>,
     },
     {
       title: '关联应用',
@@ -295,36 +304,38 @@ export default function ArtifactsPage() {
   const repos = useMemo(() => reposQuery.data ?? [], [reposQuery.data])
 
   return (
-    <Card
-      title="制品管理"
-      extra={
-        <Space>
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => reposQuery.refetch()}
-            loading={reposQuery.isFetching}
-          />
-          {canUpload ? (
+    <div>
+      <PageHeader
+        title="制品管理"
+        subtitle="制品仓库与版本化交付物"
+        extra={
+          <Space>
             <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => {
-                repoForm.resetFields()
-                setRepoModalOpen(true)
-              }}
-            >
-              新建仓库
-            </Button>
-          ) : (
-            <DisabledWithReason reason={uploadReason}>
-              <Button type="primary" icon={<PlusOutlined />} disabled>
+              icon={<ReloadOutlined />}
+              onClick={() => reposQuery.refetch()}
+              loading={reposQuery.isFetching}
+            />
+            {canUpload ? (
+              <GradientButton
+                icon={<PlusOutlined />}
+                onClick={() => {
+                  repoForm.resetFields()
+                  setRepoModalOpen(true)
+                }}
+              >
                 新建仓库
-              </Button>
-            </DisabledWithReason>
-          )}
-        </Space>
-      }
-    >
+              </GradientButton>
+            ) : (
+              <DisabledWithReason reason={uploadReason}>
+                <GradientButton icon={<PlusOutlined />} disabled>
+                  新建仓库
+                </GradientButton>
+              </DisabledWithReason>
+            )}
+          </Space>
+        }
+      />
+      <GlassCard>
       <Table<ArtifactRepository>
         rowKey="id"
         columns={repoColumns}
@@ -335,6 +346,7 @@ export default function ArtifactsPage() {
           expandedRowRender: (repo) => <ArtifactList repositoryId={repo.id} columns={artifactColumns} />,
         }}
       />
+      </GlassCard>
 
       <Modal
         title="新建制品仓库"
@@ -415,7 +427,7 @@ export default function ArtifactsPage() {
           </Form.Item>
         </Form>
       </Modal>
-    </Card>
+    </div>
   )
 }
 
