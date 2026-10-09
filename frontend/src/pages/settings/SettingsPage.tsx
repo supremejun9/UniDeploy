@@ -2,6 +2,8 @@ import { useSearchParams } from 'react-router-dom'
 import { Tabs } from 'antd'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
+import GlassCard from '../../components/ui/GlassCard'
+import PageHeader from '../../components/ui/PageHeader'
 import NotificationSettingsPage from './NotificationSettings'
 import LDAPSettingsPage from './LDAPSettings'
 import JenkinsSettingsPage from './JenkinsSettings'
@@ -58,5 +60,12 @@ export default function SettingsPage() {
     )
   }
 
-  return <Tabs activeKey={activeKey} items={tabs} onChange={setTab} destroyOnHidden={false} />
+  return (
+    <div>
+      <PageHeader title="系统设置" subtitle="通知、认证、流水线与访问控制" />
+      <GlassCard>
+        <Tabs activeKey={activeKey} items={tabs} onChange={setTab} destroyOnHidden={false} />
+      </GlassCard>
+    </div>
+  )
 }

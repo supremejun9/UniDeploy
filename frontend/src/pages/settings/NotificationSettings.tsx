@@ -10,6 +10,7 @@ import {
 import { Alert, Button, Card, Divider, Form, Input, Space, Spin, Switch, Tag, Typography, message } from 'antd'
 import { getNotificationSettings, updateNotificationSettings } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { colors } from '../../theme/tokens'
 import type { NotificationSettings } from '../../types/setting'
 
 interface FormValues {
@@ -99,7 +100,7 @@ export default function NotificationSettingsPage() {
 
             <Divider orientation="left" plain>
               <Space>
-                <DingdingOutlined style={{ color: '#1890ff' }} />
+                <DingdingOutlined style={{ color: colors.primary }} />
                 钉钉机器人
               </Space>
             </Divider>
@@ -123,7 +124,7 @@ export default function NotificationSettingsPage() {
 
             <Divider orientation="left" plain>
               <Space>
-                <SendOutlined style={{ color: '#1890ff' }} />
+                <SendOutlined style={{ color: colors.primary }} />
                 飞书机器人
               </Space>
             </Divider>
