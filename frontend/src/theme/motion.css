@@ -161,6 +161,18 @@
   flex-shrink: 0;
 }
 
+/* 品牌特性 chips（登录页叙事区），内联样式收编于此 */
+.ud-chip {
+  display: inline-block;
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px solid var(--ud-glass-border);
+  border-radius: 999px;
+  padding: 3px 12px;
+  margin: 4px 6px 0 0;
+  font-size: 13px;
+  color: var(--ud-text-secondary);
+}
+
 /* ---- 侧边菜单激活态：左缘渐变指示条 ---- */
 .ud-sider .ant-menu-item-selected::before {
   content: '';

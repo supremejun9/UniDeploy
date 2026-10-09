@@ -41,4 +41,10 @@ describe('motion.css 与 tokens 漂移护栏', () => {
       glass.border.replace(/^1px solid\s*/i, '').toLowerCase(),
     )
   })
+
+  it('收编工具类存在（部署历史行高亮 / 登录页 chips）与降级块', () => {
+    expect(css).toContain('.deployment-row-highlight')
+    expect(css).toContain('.ud-chip')
+    expect(css).toContain('@media (prefers-reduced-motion: reduce)')
+  })
 })
