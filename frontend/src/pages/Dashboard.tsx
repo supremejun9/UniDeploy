@@ -127,7 +127,10 @@ export default function DashboardPage() {
 
   return (
     // spec：光斑呼吸仅登录页与仪表盘（.ud-breathe 叠加在全局皮肤之上）
-    <div className="ud-breathe" style={{ position: 'relative' }}>
+    <div
+      className="ud-breathe"
+      style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 16 }}
+    >
       <PageHeader
         title="仪表盘"
         subtitle="全环境发布状态与交付效能一览"
@@ -525,7 +528,7 @@ function DoraSection({ query }: { query: QueryLike<DoraSummary> }) {
           )}
         </Space>
       }
-      style={{ marginBottom: 16 }}
+      style={{ marginBottom: 0 }}
     >
       {!data ? (
         <Spin style={{ display: 'block', margin: '24px auto' }} />
