@@ -20,8 +20,8 @@ export const colors = {
 export const gradients = {
   brand: `linear-gradient(135deg, ${colors.primary} 0%, ${colors.primarySecondary} 100%)`,
   brandWide: `linear-gradient(90deg, ${colors.primary} 0%, ${colors.accent} 100%)`,
-  // 全站背景皮肤：三段对角渐变，整体贴近白色、低跨度，仅保留极轻微的方向感（光斑由 motion.css 的伪元素叠加）
-  page: 'linear-gradient(135deg, #F7F8FD 0%, #F2F4FB 50%, #F8F6FD 100%)',
+  // 全站背景皮肤：三段对角渐变，中段保留可感知的品牌色但浅于早期版本；层次感由光斑承担（光斑由 motion.css 的伪元素叠加）
+  page: 'linear-gradient(135deg, #F5F7FE 0%, #EFF2FC 50%, #F7F4FE 100%)',
 } as const
 
 // 主色的透明度变体（底色/表头等弱化场景）；浅色玻璃半透白档位也集中在此
