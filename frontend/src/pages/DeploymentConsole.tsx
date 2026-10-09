@@ -5,7 +5,6 @@ import { AuditOutlined, SyncOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Col,
   Descriptions,
   Divider,
@@ -37,6 +36,11 @@ import { extractErrorMessage } from '../api/client'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
 import StatusTag from '../components/StatusTag'
+import GlassCard from '../components/ui/GlassCard'
+import GradientButton from '../components/ui/GradientButton'
+import PageHeader from '../components/ui/PageHeader'
+import StatusPill from '../components/ui/StatusPill'
+import { colors } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { ResourceNode } from '../types/deployment'
 
@@ -275,9 +279,9 @@ export default function DeploymentConsolePage() {
       dataIndex: 'health',
       width: 120,
       render: (h: string) => (
-        <Tag color={h === 'Healthy' ? 'success' : h === 'Degraded' ? 'error' : 'processing'}>
+        <StatusPill tone={h === 'Healthy' ? 'success' : h === 'Degraded' ? 'error' : 'running'}>
           {h}
-        </Tag>
+        </StatusPill>
       ),
     },
   ]
@@ -291,7 +295,11 @@ export default function DeploymentConsolePage() {
 
   return (
     <div>
-      <Card title="部署控制台">
+      <PageHeader
+        title="部署控制台"
+        subtitle="选择应用与镜像发起部署，全程跟踪发布状态"
+      />
+      <GlassCard title="发起部署">
         <Row gutter={[16, 16]}>
           <Col xs={24} md={6}>
             <div style={{ marginBottom: 8 }}>选择应用</div>
@@ -370,22 +378,21 @@ export default function DeploymentConsolePage() {
         )}
         <Divider style={{ margin: '16px 0' }} />
         <Space>
-          <Button
-            type="primary"
+          <GradientButton
             disabled={!canDeploy}
             loading={deployMutation.isPending}
             onClick={handleDeployClick}
           >
             部署
-          </Button>
-          <span style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12 }}>
+          </GradientButton>
+          <span style={{ color: colors.textTertiary, fontSize: 12 }}>
             镜像列表按推送时间倒序，来自应用镜像仓库
           </span>
         </Space>
-      </Card>
+      </GlassCard>
 
       {deploymentId && (
-        <Card
+        <GlassCard
           title="部署状态"
           style={{ marginTop: 16 }}
           extra={
@@ -495,28 +502,28 @@ export default function DeploymentConsolePage() {
               {status?.argocd && (
                 <Space style={{ margin: '16px 0 8px' }}>
                   <span>ArgoCD 实时状态：</span>
-                  <Tag
-                    color={
+                  <StatusPill
+                    tone={
                       status.argocd.health === 'Healthy'
                         ? 'success'
                         : status.argocd.health === 'Degraded'
                           ? 'error'
-                          : 'processing'
+                          : 'running'
                     }
                   >
                     Health: {status.argocd.health}
-                  </Tag>
-                  <Tag
-                    color={
+                  </StatusPill>
+                  <StatusPill
+                    tone={
                       status.argocd.sync === 'Synced'
                         ? 'success'
                         : status.argocd.sync === 'Unknown'
-                          ? 'default'
+                          ? 'neutral'
                           : 'warning'
                     }
                   >
                     Sync: {status.argocd.sync}
-                  </Tag>
+                  </StatusPill>
                 </Space>
               )}
               {record.status === 'failed' ? (
@@ -534,7 +541,7 @@ export default function DeploymentConsolePage() {
               )}
             </>
           )}
-        </Card>
+        </GlassCard>
       )}
 
       <ProdDeployConfirmModal

@@ -1,18 +1,19 @@
-import { Tag } from 'antd'
+import StatusPill from './ui/StatusPill'
+import type { PillTone } from './ui/StatusPill'
 
-// 全局统一的状态色（与设计规范一致）
-const STATUS_COLORS: Record<string, string> = {
-  success: '#52c41a',
-  failed: '#ff4d4f',
-  running: '#1890ff',
-  pending: '#1890ff',
-  pending_approval: '#faad14',
-  rollback: '#fa8c16',
-  rejected: '#8c8c8c',
-  expired: '#8c8c8c',
-  approved: '#13c2c2',
-  aborted: '#ff7a45',
-  queued: '#8c8c8c',
+// 语义总表（spec §3.1）：approved=已批准待执行归 running；rejected/expired/queued 为无风险终态归 neutral
+const STATUS_TONE: Record<string, PillTone> = {
+  success: 'success',
+  failed: 'error',
+  running: 'running',
+  pending: 'running',
+  pending_approval: 'warning',
+  rollback: 'warning',
+  rejected: 'neutral',
+  expired: 'neutral',
+  approved: 'running',
+  aborted: 'warning',
+  queued: 'neutral',
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -33,24 +34,26 @@ interface StatusTagProps {
   status: string
   /** 覆盖默认文案（如构建的 pending 显示“排队中”） */
   text?: string
+  /** 兼容旧签名：pill 自带同色描边，不再消费该 prop */
   bordered?: boolean
 }
 
 /**
- * 全局统一状态标签：部署/构建/审批共用一套色板。
- * 未知状态回退为灰色，避免各页面私自配色。
+ * 全局统一状态标签：部署/构建/审批共用一套语义 tone（pill 形态）。
+ * 未知状态回为 neutral，避免各页面私自配色。
  */
-export default function StatusTag({ status, text, bordered = true }: StatusTagProps) {
-  const color = STATUS_COLORS[status] ?? '#8c8c8c'
+export default function StatusTag({ status, text }: StatusTagProps) {
+  const tone = STATUS_TONE[status] ?? 'neutral'
   const label = text ?? STATUS_TEXT[status] ?? status
   return (
-    <Tag color={color} bordered={bordered} style={{ marginInlineEnd: 0 }}>
+    <StatusPill tone={tone} pulsing={status === 'running' || status === 'pending'}>
       {label}
-    </Tag>
+    </StatusPill>
   )
 }
 
 /** 资源健康状态 → StatusTag 状态的映射（K8s Pod/容器等） */
+// eslint-disable-next-line react-refresh/only-export-components
 export function k8sStatusToTag(status: string): { status: string; text: string } {
   switch (status) {
     case 'Running':

@@ -8,7 +8,6 @@ import {
 } from '@ant-design/icons'
 import {
   Button,
-  Card,
   Descriptions,
   Drawer,
   Form,
@@ -38,6 +37,10 @@ import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
+import GlassCard from '../components/ui/GlassCard'
+import PageHeader from '../components/ui/PageHeader'
+import StatusPill from '../components/ui/StatusPill'
+import { colors } from '../theme/tokens'
 import type { DeploymentRecord } from '../types/deployment'
 
 dayjs.extend(relativeTime)
@@ -133,12 +136,12 @@ function ApprovalDrawer({
             </DisabledWithReason>
           )}
           {canReject ? (
-            <Button style={{ background: '#ff4d4f', borderColor: '#ff4d4f', color: '#fff' }} icon={<CloseOutlined />} onClick={() => setRejectOpen(true)}>
+            <Button danger icon={<CloseOutlined />} onClick={() => setRejectOpen(true)}>
               拒绝
             </Button>
           ) : (
             <DisabledWithReason reason="当前账号无审批权限（approvals:reject），请联系管理员">
-              <Button style={{ background: '#ff4d4f', borderColor: '#ff4d4f', color: '#fff' }} icon={<CloseOutlined />} disabled>
+              <Button danger icon={<CloseOutlined />} disabled>
                 拒绝
               </Button>
             </DisabledWithReason>
@@ -171,7 +174,7 @@ function ApprovalDrawer({
             <Descriptions.Item label="剩余时间">
               {remaining && (
                 <Statistic
-                  valueStyle={{ fontSize: 16, color: remaining.urgent ? '#ff4d4f' : undefined }}
+                  valueStyle={{ fontSize: 16, color: remaining.urgent ? colors.error : undefined }}
                   value={remaining.text}
                   suffix="内需处理"
                 />
@@ -267,7 +270,11 @@ export default function PendingApprovalsPage() {
       title: '镜像 Tag',
       dataIndex: 'image_tag',
       width: 130,
-      render: (tag: string) => <Typography.Text code>{tag}</Typography.Text>,
+      render: (tag: string) => (
+        <Typography.Text code className="ud-mono">
+          {tag}
+        </Typography.Text>
+      ),
     },
     { title: '发起人', dataIndex: 'operator', width: 110 },
     {
@@ -287,20 +294,25 @@ export default function PendingApprovalsPage() {
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <AuditOutlined />
-          <span>待审批部署申请</span>
-          {items.length > 0 && <Tag color="purple">{items.length} 项待处理</Tag>}
-        </Space>
-      }
-      extra={
-        <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching}>
-          刷新
-        </Button>
-      }
-    >
+    <div>
+      <PageHeader
+        title="待审批"
+        subtitle="需要审批人放行的部署申请，批准后自动执行"
+        extra={
+          <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching}>
+            刷新
+          </Button>
+        }
+      />
+      <GlassCard
+        title={
+          <Space>
+            <AuditOutlined />
+            <span>待审批部署申请</span>
+            {items.length > 0 && <StatusPill tone="warning">{items.length} 项待处理</StatusPill>}
+          </Space>
+        }
+      >
       {items.length === 0 && !isFetching ? (
         <EmptyState
           description="当前没有待审批的申请，去【部署控制台】发起一个？"
@@ -322,6 +334,7 @@ export default function PendingApprovalsPage() {
         />
       )}
       {detail && <ApprovalDrawer record={detail} onClose={() => setDetail(null)} />}
-    </Card>
+      </GlassCard>
+    </div>
   )
 }
