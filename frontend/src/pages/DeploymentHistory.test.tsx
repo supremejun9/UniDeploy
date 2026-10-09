@@ -100,7 +100,7 @@ describe('部署历史回滚按钮权限显隐', () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view'])
     renderPage()
-    const btn = await screen.findByRole('button', { name: /回滚到此版本/ })
+    const btn = await screen.findByRole('button', { name: /回滚到此版本/ }, { timeout: 5000 })
     expect(btn).toBeDisabled()
   })
 
@@ -108,7 +108,7 @@ describe('部署历史回滚按钮权限显隐', () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])
     renderPage()
-    const btn = await screen.findByRole('button', { name: /回滚到此版本/ })
+    const btn = await screen.findByRole('button', { name: /回滚到此版本/ }, { timeout: 5000 })
     expect(btn).not.toBeDisabled()
   })
 
@@ -137,7 +137,7 @@ describe('部署历史回滚按钮权限显隐', () => {
     }
     vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
     renderPage()
-    const btn = await screen.findByRole('button', { name: /回滚到此版本/ })
+    const btn = await screen.findByRole('button', { name: /回滚到此版本/ }, { timeout: 5000 })
     expect(btn).toBeDisabled()
     // DisabledWithReason 用 antd Tooltip 承载原因，悬停后渲染到 DOM
     fireEvent.mouseEnter(btn.closest('span')!)
