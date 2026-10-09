@@ -65,6 +65,25 @@ describe('MainLayout', () => {
     }
   })
 
+  it('窄屏下 Menu 同步折叠态（inlineCollapsed 与 Sider 一致）', () => {
+    const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    try {
+      const { container } = renderLayout()
+      expect(container.querySelector('.ant-menu-inline-collapsed')).toBeInTheDocument()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('折叠按钮切换并写入 localStorage', async () => {
     renderLayout()
     const toggle = screen.getByTestId('sider-toggle')

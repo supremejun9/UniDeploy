@@ -200,7 +200,7 @@ export default function MainLayout() {
         </div>
         <Menu
           mode="inline"
-          inlineCollapsed={collapsed}
+          inlineCollapsed={collapsed || isMobile}
           className="ud-sider"
           selectedKeys={[selectedKey]}
           items={menuItems}
