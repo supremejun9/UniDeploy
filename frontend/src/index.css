@@ -9,7 +9,7 @@ body,
 body {
   font-family: -apple-system, 'PingFang SC', 'Inter', sans-serif;
   color: #0f172a;
-  background: #f4f4f5;
+  background: #f4f7f5;
 }
 
 /* 玻璃 Card：白色描边与体系玻璃边框保持一致（圆角由组件层统一设置） */

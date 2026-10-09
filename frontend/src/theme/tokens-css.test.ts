@@ -35,7 +35,7 @@ describe('motion.css 与 tokens 漂移护栏', () => {
     expect(cssVar('ud-dur-fast')).toBe(`${durations.fast}ms`)
     expect(cssVar('ud-dur-base')).toBe(`${durations.base}ms`)
     expect(cssVar('ud-dur-slow')).toBe(`${durations.slow}ms`)
-    expect(cssVar('ud-glass-bg')).toBe(glass.background)
+    expect(cssVar('ud-glass-bg').toLowerCase()).toBe(glass.background.toLowerCase())
     // CSS 变量只存颜色值，glass.border 是完整 border 简写，取其颜色部分比较
     expect(cssVar('ud-glass-border').toLowerCase()).toBe(
       glass.border.replace(/^1px solid\s*/i, '').toLowerCase(),

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { Flex, Row, Typography } from 'antd'
 import GlassCard from './GlassCard'
 import { useCountUp } from '../../theme/hooks'
@@ -25,6 +25,8 @@ interface StatCardProps {
   trend?: ReactNode
   /** 整卡可点击导航，自动获得 hover 浮起 */
   onClick?: () => void
+  /** 分组指标使用无外框布局，避免卡片嵌套。 */
+  variant?: 'card' | 'inline'
 }
 
 export default function StatCard({
@@ -35,16 +37,49 @@ export default function StatCard({
   tone = 'running',
   trend,
   onClick,
+  variant = 'card',
 }: StatCardProps) {
   const numeric = typeof value === 'number'
   const rolled = useCountUp(numeric ? value : 0, { enabled: numeric })
 
+  if (variant === 'inline') {
+    const content = (
+      <>
+        {icon && (
+          <span className="ud-stat-icon" aria-hidden="true">
+            {icon}
+          </span>
+        )}
+        <span className="ud-stat-copy">
+          <span className="ud-stat-label">{title}</span>
+          <span className="ud-stat-number" data-testid="stat-value">
+            {numeric ? rolled : value}
+            {suffix && <span className="ud-stat-suffix">{suffix}</span>}
+          </span>
+          {trend && <span className="ud-stat-trend">{trend}</span>}
+        </span>
+      </>
+    )
+    const style = { '--ud-stat-color': toneColor[tone] } as CSSProperties
+    return onClick ? (
+      <button
+        type="button"
+        className="ud-stat-inline"
+        style={style}
+        onClick={onClick}
+        aria-label={title}
+      >
+        {content}
+      </button>
+    ) : (
+      <div className="ud-stat-inline" style={style}>
+        {content}
+      </div>
+    )
+  }
+
   return (
-    <GlassCard
-      hoverable
-      onClick={onClick}
-      style={onClick ? { cursor: 'pointer' } : undefined}
-    >
+    <GlassCard hoverable onClick={onClick} style={onClick ? { cursor: 'pointer' } : undefined}>
       <Row align="middle" justify="space-between">
         <Typography.Text type="secondary">{title}</Typography.Text>
         {icon}
