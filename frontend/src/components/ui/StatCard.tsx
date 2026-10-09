@@ -21,14 +21,30 @@ interface StatCardProps {
   suffix?: string
   icon?: ReactNode
   tone?: StatTone
+  /** 数值下方的趋势行（如「较昨日 +25%」），色由调用方给 */
+  trend?: ReactNode
+  /** 整卡可点击导航，自动获得 hover 浮起 */
+  onClick?: () => void
 }
 
-export default function StatCard({ title, value, suffix, icon, tone = 'running' }: StatCardProps) {
+export default function StatCard({
+  title,
+  value,
+  suffix,
+  icon,
+  tone = 'running',
+  trend,
+  onClick,
+}: StatCardProps) {
   const numeric = typeof value === 'number'
   const rolled = useCountUp(numeric ? value : 0, { enabled: numeric })
 
   return (
-    <GlassCard hoverable>
+    <GlassCard
+      hoverable
+      onClick={onClick}
+      style={onClick ? { cursor: 'pointer' } : undefined}
+    >
       <Row align="middle" justify="space-between">
         <Typography.Text type="secondary">{title}</Typography.Text>
         {icon}
@@ -47,6 +63,7 @@ export default function StatCard({ title, value, suffix, icon, tone = 'running' 
           style={{ background: toneColor[tone], marginLeft: 8, display: 'inline-block' }}
         />
       </Flex>
+      {trend && <div style={{ marginTop: 2, fontSize: 12 }}>{trend}</div>}
     </GlassCard>
   )
 }

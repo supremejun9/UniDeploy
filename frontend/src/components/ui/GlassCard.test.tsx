@@ -21,4 +21,14 @@ describe('GlassCard', () => {
     const card = screen.getByText('透传').closest('.ant-card')
     expect(card).toHaveClass('extra')
   })
+
+  it('透传 antd Card 属性（title/extra）', () => {
+    render(
+      <GlassCard title="卡题" extra={<span data-testid="card-extra">操</span>}>
+        内容
+      </GlassCard>,
+    )
+    expect(screen.getByText('卡题')).toBeInTheDocument()
+    expect(screen.getByTestId('card-extra')).toBeInTheDocument()
+  })
 })
