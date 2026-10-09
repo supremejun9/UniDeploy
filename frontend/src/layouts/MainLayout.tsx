@@ -131,9 +131,7 @@ export default function MainLayout() {
   const menuItems = buildMenuItems(menuCtx)
   const isMobile = useIsMobile()
 
-  const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem(SIDER_COLLAPSE_KEY) === '1',
-  )
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDER_COLLAPSE_KEY) === '1')
   // 折叠偏好持久化
   useEffect(() => {
     localStorage.setItem(SIDER_COLLAPSE_KEY, collapsed ? '1' : '0')
@@ -159,7 +157,7 @@ export default function MainLayout() {
   return (
     <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">
       <Sider
-        width={216}
+        width={232}
         // 窄屏收起时完全隐藏（保留原 breakpoint 行为）；宽屏折叠为 64px 图标栏
         collapsedWidth={isMobile ? 0 : 64}
         collapsed={collapsed || isMobile}
@@ -170,7 +168,7 @@ export default function MainLayout() {
         }}
         trigger={null}
         theme="light"
-        className="ud-glass ud-glass-strong ud-sider-shell"
+        className="ud-sider-shell"
         style={{
           position: 'sticky',
           top: 0,
@@ -178,22 +176,15 @@ export default function MainLayout() {
           overflow: 'auto',
         }}
       >
-        <div
-          style={{
-            height: 56,
-            margin: 12,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: collapsed ? 'center' : 'flex-start',
-            gap: 8,
-            paddingInline: collapsed ? 0 : 8,
-          }}
-        >
-          <span className="ud-brand-mark" style={{ fontSize: 15 }}>
-            U
-          </span>
+        <div className={`ud-sider-brand${collapsed ? ' ud-sider-brand-collapsed' : ''}`}>
+          <span className="ud-brand-mark">U</span>
           {!collapsed && (
-            <Typography.Title level={5} style={{ margin: 0 }} ellipsis>
+            <Typography.Title
+              level={5}
+              className="ud-sider-wordmark"
+              style={{ margin: 0 }}
+              ellipsis
+            >
               UniDeploy
             </Typography.Title>
           )}
@@ -270,7 +261,7 @@ export default function MainLayout() {
             </span>
           </Dropdown>
         </Header>
-        <Content style={{ padding: 24, overflow: 'auto' }}>
+        <Content className="ud-main-content">
           <div className="ud-page-enter" key={location.pathname}>
             <ErrorBoundary>
               <Outlet />

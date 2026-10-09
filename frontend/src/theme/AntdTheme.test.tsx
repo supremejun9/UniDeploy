@@ -22,7 +22,7 @@ describe('AntdTheme', () => {
       </AntdTheme>,
     )
     // antd 内部会把 token 颜色统一规范化为小写
-    expect(screen.getByTestId('primary')).toHaveTextContent(/^#4f46e5$/i)
+    expect(screen.getByTestId('primary')).toHaveTextContent(/^#2563eb$/i)
     expect(screen.getByTestId('radius')).toHaveTextContent(/^8$/)
     expect(screen.getByRole('button', { name: '主按钮' })).toBeInTheDocument()
   })

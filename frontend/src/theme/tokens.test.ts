@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { alpha, colors, durations, easing, fontMono, glass, gradients, hexToRgba, radius, shadows } from './tokens'
+import {
+  alpha,
+  colors,
+  durations,
+  easing,
+  fontMono,
+  glass,
+  gradients,
+  hexToRgba,
+  radius,
+  shadows,
+} from './tokens'
 
 const HEX = /^#[0-9A-Fa-f]{6}$/
 
@@ -11,9 +22,9 @@ describe('tokens', () => {
   })
 
   it('关键取值与 spec 一致', () => {
-    expect(colors.primary).toBe('#4F46E5')
-    expect(colors.primarySecondary).toBe('#4338CA')
-    expect(colors.accent).toBe('#312E81')
+    expect(colors.primary).toBe('#2563EB')
+    expect(colors.primarySecondary).toBe('#1D4ED8')
+    expect(colors.accent).toBe('#1E40AF')
     expect(colors.success).toBe('#16A34A')
     expect(colors.warning).toBe('#D97706')
     expect(colors.error).toBe('#DC2626')
@@ -32,8 +43,8 @@ describe('tokens', () => {
 
   it('实色卡片规范', () => {
     expect(glass.background).toBe('#FFFFFF')
-    expect(glass.border).toBe('1px solid #E4E4E7')
-    expect(radius.card).toBe(12)
+    expect(glass.border).toBe('1px solid #E7EEEA')
+    expect(radius.card).toBe(16)
   })
 
   it('卡片阴影中性化', () => {
@@ -42,7 +53,7 @@ describe('tokens', () => {
   })
 
   it('半透明体系档位', () => {
-    expect(alpha.primarySoftBg).toBe('rgba(79, 70, 229, 0.06)')
+    expect(alpha.primarySoftBg).toBe('rgba(37, 99, 235, 0.06)')
     expect(alpha.container).toBe('#FFFFFF')
     expect(alpha.elevated).toBe('#FFFFFF')
   })
