@@ -39,7 +39,7 @@
 - Create: `src/components/ui/Reveal.tsx`、`src/components/ui/Reveal.test.tsx`
 - Create: `src/theme/echartsTheme.ts`、`src/theme/echartsTheme.test.ts`
 
-- [ ] **Step 1: GlassCard 透传 CardProps（title/extra 供页面卡使用）**
+- [x] **Step 1: GlassCard 透传 CardProps（title/extra 供页面卡使用）**
 
 测试追加：
 
@@ -53,7 +53,7 @@ it('透传 antd Card 属性（title/extra）', () => {
 
 实现：`interface GlassCardProps extends Omit<CardProps, 'children'> { children: ReactNode; hoverable?: boolean }`，rest 展开给 Card。
 
-- [ ] **Step 2: StatCard 增 trend 与 onClick**
+- [x] **Step 2: StatCard 增 trend 与 onClick**
 
 测试追加：
 
@@ -71,7 +71,7 @@ it('trend 节点渲染在数值下方，onClick 整卡可点', async () => {
 
 实现：props 加 `trend?: ReactNode; onClick?: () => void`；onClick 存在时 Card 挂 `hoverable` 与 `onClick`、`style.cursor='pointer'`；trend 渲染于数值行之后 `<div style={{ marginTop: 2, fontSize: 12 }}>`。
 
-- [ ] **Step 3: Reveal 包装组件**
+- [x] **Step 3: Reveal 包装组件**
 
 ```tsx
 // src/components/ui/Reveal.tsx
@@ -100,7 +100,7 @@ export default function Reveal({
 
 测试：jsdom 兜底路径下 `data-delay` 断言 CSS 变量、可见后挂 `ud-reveal-in`（复用 hooks 测试的 FakeIO 手法，直接断言最终类名）。
 
-- [ ] **Step 4: echarts 主题注册**
+- [x] **Step 4: echarts 主题注册**
 
 ```ts
 // src/theme/echartsTheme.ts
@@ -124,7 +124,7 @@ export function ensureUdChartTheme(): void {
 
 测试：`ensureUdChartTheme()` 幂等（连调两次不抛错）；`import 'echarts'` 后注册成功（断言不抛错即可，echarts 无公开查询 API，用 `expect(() => ensureUdChartTheme()).not.toThrow()`）。
 
-- [ ] **Step 5: 门禁 + 提交**
+- [x] **Step 5: 门禁 + 提交**
 
 ```bash
 git add src/components/ui src/theme/echartsTheme.ts src/theme/echartsTheme.test.ts
@@ -154,7 +154,7 @@ git commit -m "feat(ui): GlassCard/StatCard 扩展与 Reveal 入场编排，echa
 
 测试适配要点：`Dashboard.test.tsx` mock 数据不变；新增断言 `document.querySelector('.ud-breathe')` 存在；活动断言中状态文本照旧可查。
 
-- [ ] 门禁 + 提交
+- [x] 门禁 + 提交
 
 ```bash
 git add src/pages/Dashboard.tsx src/pages/Dashboard.test.tsx
@@ -169,7 +169,7 @@ git commit -m "feat(dashboard): 玻璃化仪表盘，数字滚动/stagger 入场
 - Modify: `src/components/StatusTag.tsx`、Create `src/components/StatusTag.test.tsx`
 - Modify: `src/pages/DeploymentConsole.tsx`、`src/pages/DeploymentHistory.tsx`、`src/pages/PendingApprovals.tsx`
 
-- [ ] **Step 1: StatusTag 内部切 StatusPill（API 不变，全局生效）**
+- [x] **Step 1: StatusTag 内部切 StatusPill（API 不变，全局生效）**
 
 ```tsx
 // src/components/StatusTag.tsx（关键改动）
@@ -193,7 +193,7 @@ export default function StatusTag({ status, text }: StatusTagProps) {
 
 保留 `k8sStatusToTag` 原样。`bordered` prop 保留签名但不再透传（pill 自带描边），调用处无影响。新测试断言：success→`data-tone="success"`、running 带 `ud-pill-pulsing`、未知状态回退 neutral、文本映射（"部署中"等）。
 
-- [ ] **Step 2: DeploymentConsole 视觉层**
+- [x] **Step 2: DeploymentConsole 视觉层**
 
 - 外层两卡 → `PageHeader`（"部署控制台"/"选择应用与镜像，跟踪部署全过程"）+ `GlassCard` 包表单区与状态区
 - 「部署」按钮 → `GradientButton`
@@ -202,20 +202,20 @@ export default function StatusTag({ status, text }: StatusTagProps) {
 - `rgba(0,0,0,0.45)` 提示 → `colors.textTertiary`
 - 审批人 `Tag color="purple"` 保留 antd 预设（非状态语义）
 
-- [ ] **Step 3: DeploymentHistory 视觉层**
+- [x] **Step 3: DeploymentHistory 视觉层**
 
 - `Card` → PageHeader（"部署历史"/"全量部署记录检索与一键回滚"）+ GlassCard；extra 的"自动刷新"提示 `Tag color="processing"` → `StatusPill tone="running" pulsing`
 - 镜像 Tag `Typography.Text code` → `<span className="ud-mono">`（等宽数据规范）
 - 行高亮 `<style>` 块删除，新增 motion.css 工具类（见 Step 5），`rowClassName` 改挂 `ud-row-highlight`
 
-- [ ] **Step 4: PendingApprovals 视觉层**
+- [x] **Step 4: PendingApprovals 视觉层**
 
 - `Card` → PageHeader（"待审批"/"需要审批人放行的部署申请"）+ GlassCard；标题内数量 `Tag purple` → `StatusPill tone="warning"`
 - 拒绝按钮内联 `style={{ background:'#ff4d4f',... }}` → `danger` 属性（antd 语义红，零内联）
 - 剩余时间 Statistic `color:'#ff4d4f'` → `colors.error`
 - 抽屉标题镜像 Tag 保留 purple 预设
 
-- [ ] **Step 5: motion.css 补行高亮**
+- [x] **Step 5: motion.css 补行高亮**
 
 ```css
 /* 部署历史回滚新记录行高亮（从页面内联 <style> 收编） */
@@ -229,7 +229,7 @@ export default function StatusTag({ status, text }: StatusTagProps) {
 
 `tokens-css.test.ts` 追加断言该类存在。
 
-- [ ] 门禁 + 提交
+- [x] 门禁 + 提交
 
 ```bash
 git add src/components/StatusTag.tsx src/components/StatusTag.test.tsx src/pages/Deployment*.tsx src/pages/PendingApprovals.tsx src/theme/motion.css src/theme/tokens-css.test.ts
@@ -250,7 +250,7 @@ git commit -m "feat(deploy): 状态标签全局 pill 化，部署三页玻璃化
 2. ApplicationDetail：读文件后做同模式收编（PageHeader + GlassCard 包信息区、硬编码色清理、数字 ud-mono），零逻辑改动。
 3. Environments：Card → PageHeader（"环境管理"/"集群接入、审批策略与连通性"）+ GlassCard；「新建环境」→ GradientButton；状态列 `Tag green/default` → StatusPill（启用→success、停用→neutral）；在途 `Tag orange` → StatusPill warning；连通状态 Tag → StatusPill（正常→success、异常→error、未测试→neutral）；环境名 `geekblue` 与审批 `purple` 预设保留；连通性 Modal 内 success/error Tag 保留 antd 图标 Tag（Modal 内临时反馈）。
 
-- [ ] 门禁 + 提交
+- [x] 门禁 + 提交
 
 ```bash
 git add src/pages/applications/ApplicationListPage.tsx src/pages/applications/ApplicationDetail.tsx src/pages/Environments.tsx
@@ -271,7 +271,7 @@ git commit -m "feat(app): 应用/环境页玻璃化，状态列 pill 化与文�
 2. Artifacts：Card → PageHeader（"制品管理"/"制品仓库与版本化交付物"）+ GlassCard；「新建仓库」→ GradientButton；文件大小/版本 `ud-mono`。
 3. PipelinePanel：内联硬编码色扫描收编（grep `#52c41a|#ff4d4f|#1890ff|#fa8c16` 定位），阶段步骤色走 tone 语义；容器外层不重复包卡（页面已包）。
 
-- [ ] 门禁 + 提交
+- [x] 门禁 + 提交
 
 ```bash
 git add src/pages/PipelineConsole.tsx src/pages/Artifacts.tsx src/components/pipeline
@@ -291,7 +291,7 @@ git commit -m "feat(pipeline): 流水线三页玻璃化，构建状态 pill 与�
 1. SettingsPage：外壳 → PageHeader（"系统设置"/"通知、认证、流水线与访问控制"）+ GlassCard 包 Tabs；`?tab=` URL 事实源逻辑逐行保留。
 2. 子页（Notification/LDAP/Jenkins/Credential/GitLab/Role/SWR/User/Takeover）：`grep -n "#[0-9a-fA-F]\{3,6\}\|rgba(0,0,0" src/pages/settings` 定位内联色 → tokens/CSS 变量；表单页主体由 AntdTheme 全局换肤，不逐页加壳。
 
-- [ ] 门禁 + 提交
+- [x] 门禁 + 提交
 
 ```bash
 git add src/pages/settings
@@ -317,8 +317,8 @@ Minor 清单（终审记录）：
 
 验证（spec §8）：
 
-- [ ] `npm run lint && npm test -- --run && npm run build` 全绿
-- [ ] 浏览器核查（如可用 `npm run dev`）：1280/1440/1920/768 四档布局；`prefers-reduced-motion` 降级（动效静止、reveal 直接可见）；侧栏折叠偏好持久化
+- [x] `npm run lint && npm test -- --run && npm run build` 全绿
+- [x] 浏览器核查（如可用 `npm run dev`）：1280/1440/1920/768 四档布局；`prefers-reduced-motion` 降级（动效静止、reveal 直接可见）；侧栏折叠偏好持久化
 
 ```bash
 git add -A
