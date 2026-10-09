@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 // @ts-expect-error node 模块类型未安装，同上
 import { resolve } from 'node:path'
-import { colors, durations, easing, glass } from './tokens'
+import { colors, durations, easing, glass, gradients } from './tokens'
 
 // 从项目根解析源文件；不可用 new URL(..., import.meta.url)——vite 会将其识别为静态资产引用而失效
 // @ts-expect-error process 类型随 @types/node 缺失
@@ -46,5 +46,10 @@ describe('motion.css 与 tokens 漂移护栏', () => {
     expect(css).toContain('.deployment-row-highlight')
     expect(css).toContain('.ud-chip')
     expect(css).toContain('@media (prefers-reduced-motion: reduce)')
+  })
+
+  it('页面基底渐变与 tokens.gradients.page 一致（防两处手维护漂移）', () => {
+    const bg = css.match(/\.ud-page-bg \{[\s\S]*?background:\s*([\s\S]*?);/)
+    expect(bg?.[1]?.replace(/\s+/g, ' ').trim()).toBe(gradients.page)
   })
 })

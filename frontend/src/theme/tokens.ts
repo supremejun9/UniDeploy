@@ -21,7 +21,8 @@ export const gradients = {
   brand: `linear-gradient(135deg, ${colors.primary} 0%, ${colors.primarySecondary} 100%)`,
   brandWide: `linear-gradient(90deg, ${colors.primary} 0%, ${colors.accent} 100%)`,
   // 全站背景皮肤：三段对角渐变（光斑由 motion.css 的伪元素叠加）
-  page: 'linear-gradient(135deg, #EEF2FF 0%, #E0F2FE 55%, #F5F3FF 100%)',
+  // 全站背景皮肤：三段对角渐变（中段取靛蓝系浅色，避免天蓝段与卡片反差过大）
+  page: 'linear-gradient(135deg, #EEF2FF 0%, #E9EDFD 50%, #F5F3FF 100%)',
 } as const
 
 // 主色的透明度变体（底色/表头等弱化场景）；浅色玻璃半透白档位也集中在此
