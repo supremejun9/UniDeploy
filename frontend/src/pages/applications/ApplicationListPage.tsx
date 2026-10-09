@@ -4,7 +4,6 @@ import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tansta
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import {
   Button,
-  Card,
   Checkbox,
   Input,
   Modal,
@@ -26,6 +25,10 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
+import GradientButton from '../../components/ui/GradientButton'
+import GlassCard from '../../components/ui/GlassCard'
+import PageHeader from '../../components/ui/PageHeader'
+import { colors } from '../../theme/tokens'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
 import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
@@ -85,7 +88,7 @@ export default function ApplicationListPage() {
     tagColor: string,
   ) => {
     const locs = record.deployment_locations ?? []
-    if (locs.length === 0) return <span style={{ color: '#bfbfbf' }}>未部署</span>
+    if (locs.length === 0) return <span style={{ color: colors.textTertiary }}>未部署</span>
     const values = [...new Set(locs.map(pick).filter(Boolean))]
     return (
       <Space size={4} wrap>
@@ -133,7 +136,7 @@ export default function ApplicationListPage() {
         repo ? (
           <TypographyLink text={repo} />
         ) : (
-          <span style={{ color: '#888' }}>未配置源码仓库</span>
+          <span style={{ color: colors.textTertiary }}>未配置源码仓库</span>
         ),
     },
     {
@@ -211,8 +214,9 @@ export default function ApplicationListPage() {
 
   return (
     <div>
-      <Card
+      <PageHeader
         title="应用管理"
+        subtitle="应用清单、部署位置与生命周期"
         extra={
           <Space wrap>
             <Input.Search
@@ -248,12 +252,13 @@ export default function ApplicationListPage() {
               options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
             />
             <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+            <GradientButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
               新建应用
-            </Button>
+            </GradientButton>
           </Space>
         }
-      >
+      />
+      <GlassCard>
         <Table<Application>
           rowKey="id"
           columns={columns}
@@ -262,7 +267,7 @@ export default function ApplicationListPage() {
           pagination={pagination}
           scroll={{ x: 1180 }}
         />
-      </Card>
+      </GlassCard>
       <CreateApplicationModal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
