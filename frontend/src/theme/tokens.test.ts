@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { alpha, colors, durations, easing, fontMono, glass, gradients, radius, shadows } from './tokens'
+import { alpha, colors, durations, easing, fontMono, glass, gradients, hexToRgba, radius, shadows } from './tokens'
 
 const HEX = /^#[0-9A-Fa-f]{6}$/
 
@@ -49,5 +49,10 @@ describe('tokens', () => {
 
   it('等宽字体栈', () => {
     expect(fontMono).toContain('JetBrains Mono')
+  })
+
+  it('hexToRgba 派生透明色', () => {
+    expect(hexToRgba('#6366F1', 0.18)).toBe('rgba(99, 102, 241, 0.18)')
+    expect(hexToRgba('#10B981', 0)).toBe('rgba(16, 185, 129, 0)')
   })
 })

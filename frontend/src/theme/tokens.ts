@@ -48,6 +48,12 @@ export const easing = 'cubic-bezier(0.22, 1, 0.36, 1)'
 export const fontSans = "-apple-system, 'PingFang SC', 'Inter', sans-serif"
 export const fontMono = "'JetBrains Mono', 'SF Mono', Consolas, monospace"
 
+/** #RRGGBB → rgba(r, g, b, alpha)，供图表渐变等非 CSS 场景派生透明色 */
+export function hexToRgba(hex: string, alpha: number): string {
+  const n = parseInt(hex.slice(1), 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+
 export const glass = {
   background: 'rgba(255, 255, 255, 0.65)',
   border: '1px solid rgba(255, 255, 255, 0.85)',
