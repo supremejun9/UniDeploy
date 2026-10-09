@@ -21,8 +21,8 @@ export const colors = {
 export const gradients = {
   brand: `linear-gradient(135deg, ${colors.primary} 0%, ${colors.primarySecondary} 100%)`,
   brandWide: `linear-gradient(90deg, ${colors.primary} 0%, ${colors.accent} 100%)`,
-  // 全站背景基底：纵向极微明度渐变，无色相偏移、无光斑
-  page: 'linear-gradient(180deg, #FBFBFC 0%, #F5F5F6 100%)',
+  // 全站背景基底：纵向明度渐变，比白卡深一档以撑出卡片轮廓
+  page: 'linear-gradient(180deg, #F4F4F5 0%, #EBEBEE 100%)',
 } as const
 
 // 主色的透明度变体（底色/表头等弱化场景）；容器档位为实色白

@@ -24,10 +24,10 @@
   --ud-shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 
-/* ---- 页面基底：纵向极微明度渐变，无色相偏移、无光斑 ---- */
+/* ---- 页面基底：纵向明度渐变，比白卡深一档以撑出卡片轮廓 ---- */
 .ud-page-bg {
   position: relative;
-  background: linear-gradient(180deg, #fbfbfc 0%, #f5f5f6 100%);
+  background: linear-gradient(180deg, #f4f4f5 0%, #ebebee 100%);
 }
 
 /* ---- 实色卡片工具类 ---- */
