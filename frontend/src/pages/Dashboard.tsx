@@ -196,11 +196,10 @@ export default function DashboardPage() {
           >
             <EnvironmentList query={environmentsQuery} />
             {showDrift && <DriftList summary={driftQuery.data} loading={driftQuery.isLoading} />}
+            <ResourceUsageCard query={resourcesQuery} />
           </GlassCard>
         </Reveal>
       </div>
-
-      <ResourceUsageCard query={resourcesQuery} />
 
       <Reveal delay={240}>
         <DoraSection query={doraQuery} />

@@ -297,7 +297,7 @@ describe('Dashboard activity pagination and process resources', () => {
     expect(screen.queryByTitle('2')).not.toBeInTheDocument()
   })
 
-  it('renders actual CPU and RSS values as bars with separate units', async () => {
+  it('renders compact CPU and RSS statistics with separate units', async () => {
     vi.mocked(getDashboardResources).mockResolvedValue({
       cpu_percent: 150,
       cpu_pending: false,
@@ -306,19 +306,10 @@ describe('Dashboard activity pagination and process resources', () => {
       sample_interval_seconds: 10,
     })
     renderPage()
-    expect(await screen.findByText('150.0%')).toBeInTheDocument()
-    expect(screen.getByText('128.0 MiB')).toBeInTheDocument()
-    await waitFor(() =>
-      expect(chartMock.setOption).toHaveBeenCalledWith(
-        expect.objectContaining({
-          series: [
-            expect.objectContaining({ type: 'bar', data: [150] }),
-            expect.objectContaining({ type: 'bar', data: [128] }),
-          ],
-          xAxis: [expect.objectContaining({ max: 200 }), expect.objectContaining({ name: 'MiB' })],
-        }),
-      ),
-    )
+    expect(await screen.findByText('150.0')).toBeInTheDocument()
+    expect(screen.getByText('128.0')).toBeInTheDocument()
+    expect(screen.getByText('MiB')).toBeInTheDocument()
+    expect(screen.getByText('CPU 使用率')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '刷新仪表盘' }))
     await waitFor(() => expect(getDashboardResources).toHaveBeenCalledTimes(2))
   })
@@ -339,6 +330,6 @@ describe('Dashboard activity pagination and process resources', () => {
   it('shows a resource request failure', async () => {
     vi.mocked(getDashboardResources).mockRejectedValue(new Error('unavailable'))
     renderPage()
-    expect(await screen.findByText('资源数据获取失败，请点击刷新重试')).toBeInTheDocument()
+    expect(await screen.findByText('刷新失败')).toBeInTheDocument()
   })
 })
