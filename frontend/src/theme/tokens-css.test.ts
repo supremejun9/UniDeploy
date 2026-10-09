@@ -49,7 +49,9 @@ describe('motion.css 与 tokens 漂移护栏', () => {
   })
 
   it('页面基底渐变与 tokens.gradients.page 一致（防两处手维护漂移）', () => {
+    // .ud-page-bg 的 background 由光斑 radial + 基底 linear 多层组成，取 linear 片段比较
     const bg = css.match(/\.ud-page-bg \{[\s\S]*?background:\s*([\s\S]*?);/)
-    expect(bg?.[1]?.replace(/\s+/g, ' ').trim()).toBe(gradients.page)
+    const linear = bg?.[1]?.match(/linear-gradient\([^)]*\)/)?.[0]
+    expect(linear?.replace(/\s+/g, ' ').toLowerCase()).toBe(gradients.page.toLowerCase())
   })
 })
