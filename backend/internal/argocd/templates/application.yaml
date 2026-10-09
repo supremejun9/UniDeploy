@@ -12,11 +12,22 @@ spec:
     targetRevision: "{{ .TargetRevision }}"
     path: "{{ .Path }}"
     helm:
+      {{- if .ReleaseName }}
+      releaseName: {{ printf "%q" .ReleaseName }}
+      {{- end }}
+      {{- if .ValuesFiles }}
+      valueFiles:
+      {{- range .ValuesFiles }}
+        - {{ printf "%q" . }}
+      {{- end }}
+      {{- end }}
       parameters:
         - name: image.tag
           value: "{{ .ImageTag }}"
+        {{- if not .UseValuesReplicas }}
         - name: "{{ .ReplicaParamKey }}"
           value: "{{ .Replicas }}"
+        {{- end }}
   destination:
     server: "{{ .DestinationServer }}"
     namespace: "{{ .DestinationNamespace }}"

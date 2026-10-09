@@ -24,6 +24,7 @@ import {
   Button,
   Col,
   Popover,
+  Pagination,
   Row,
   Space,
   Spin,
@@ -42,7 +43,9 @@ import {
   getDashboardEnvironments,
   getDashboardOverview,
   getDashboardTrends,
+  getDashboardResources,
 } from '../api/dashboard'
+import ResourceUsageCard from '../components/dashboard/ResourceUsageCard'
 import { formatDuration } from '../utils/format'
 import GlassCard from '../components/ui/GlassCard'
 import Reveal from '../components/ui/Reveal'
@@ -110,6 +113,11 @@ export default function DashboardPage() {
     queryFn: getDashboardActivity,
     refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
+  const resourcesQuery = useQuery({
+    queryKey: ['dashboard-resources'],
+    queryFn: getDashboardResources,
+    refetchInterval: autoRefresh ? 10000 : false,
+  })
   // R28：DORA 四指标（30 天窗口）与 R29 漂移列表
   const doraQuery = useQuery({
     queryKey: ['dashboard-dora'],
@@ -140,7 +148,7 @@ export default function DashboardPage() {
           <Typography.Text type="secondary">全环境发布状态与交付效能一览</Typography.Text>
         </div>
         <div className="ud-dashboard-refresh">
-          <span>自动刷新（60s）</span>
+          <span>自动刷新（资源 10s / 活动 60s）</span>
           <Switch
             size="small"
             aria-label="自动刷新"
@@ -155,6 +163,7 @@ export default function DashboardPage() {
               void trendsQuery.refetch()
               void environmentsQuery.refetch()
               void activityQuery.refetch()
+              void resourcesQuery.refetch()
             }}
           />
         </div>
@@ -190,6 +199,8 @@ export default function DashboardPage() {
           </GlassCard>
         </Reveal>
       </div>
+
+      <ResourceUsageCard query={resourcesQuery} />
 
       <Reveal delay={240}>
         <DoraSection query={doraQuery} />
@@ -519,55 +530,74 @@ function ActivityTimeline({
   loading: boolean
   onSelect: (item: DashboardActivity) => void
 }) {
+  const [page, setPage] = useState(1)
+  const list = useMemo(
+    () =>
+      [...(items ?? [])]
+        .sort((a, b) => dayjs(b.created_at).valueOf() - dayjs(a.created_at).valueOf())
+        .slice(0, 20),
+    [items],
+  )
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(list.length / 10)))
   if (loading) {
     return <Spin style={{ display: 'block', margin: '40px auto' }} />
   }
-  const list = items ?? []
   if (list.length === 0) {
     return <Typography.Text type="secondary">暂无活动记录</Typography.Text>
   }
   return (
-    <Timeline
-      items={list.map((item) => {
-        const meta = activityStatusMeta[item.status] ?? {
-          tone: 'neutral' as PillTone,
-          text: item.status,
-        }
-        const isBuild = item.type === 'build'
-        const verb = isBuild ? '构建' : '部署'
-        const target = item.image_tag
-          ? `${item.application_name} ${item.image_tag}${item.environment ? ` → ${item.environment}` : ''}`
-          : `${item.application_name}${item.build_number ? ` #${item.build_number}` : ''}`
-        return {
-          color: toneHex[meta.tone],
-          children: (
-            <span
-              style={{ cursor: 'pointer' }}
-              onClick={() => onSelect(item)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => e.key === 'Enter' && onSelect(item)}
-            >
-              <Typography.Text strong>{item.operator}</Typography.Text> {verb}{' '}
-              <Typography.Text code className="ud-mono">
-                {target}
-              </Typography.Text>{' '}
-              <StatusPill tone={meta.tone} pulsing={meta.tone === 'running'}>
-                {meta.text}
-              </StatusPill>{' '}
-              {item.duration_seconds !== null && (
-                <Typography.Text type="secondary" className="ud-mono">
-                  {formatDuration(item.duration_seconds)}
+    <>
+      <Timeline
+        items={list.slice((currentPage - 1) * 10, currentPage * 10).map((item) => {
+          const meta = activityStatusMeta[item.status] ?? {
+            tone: 'neutral' as PillTone,
+            text: item.status,
+          }
+          const isBuild = item.type === 'build'
+          const verb = isBuild ? '构建' : '部署'
+          const target = item.image_tag
+            ? `${item.application_name} ${item.image_tag}${item.environment ? ` → ${item.environment}` : ''}`
+            : `${item.application_name}${item.build_number ? ` #${item.build_number}` : ''}`
+          return {
+            color: toneHex[meta.tone],
+            children: (
+              <span
+                style={{ cursor: 'pointer' }}
+                onClick={() => onSelect(item)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelect(item)}
+              >
+                <Typography.Text strong>{item.operator}</Typography.Text> {verb}{' '}
+                <Typography.Text code className="ud-mono">
+                  {target}
+                </Typography.Text>{' '}
+                <StatusPill tone={meta.tone} pulsing={meta.tone === 'running'}>
+                  {meta.text}
+                </StatusPill>{' '}
+                {item.duration_seconds !== null && (
+                  <Typography.Text type="secondary" className="ud-mono">
+                    {formatDuration(item.duration_seconds)}
+                  </Typography.Text>
+                )}
+                <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+                  {dayjs(item.created_at).fromNow()}
                 </Typography.Text>
-              )}
-              <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
-                {dayjs(item.created_at).fromNow()}
-              </Typography.Text>
-            </span>
-          ),
-        }
-      })}
-    />
+              </span>
+            ),
+          }
+        })}
+      />
+      <Pagination
+        current={currentPage}
+        pageSize={10}
+        total={list.length}
+        onChange={setPage}
+        showSizeChanger={false}
+        showTotal={(total) => `最近 ${total} 条活动 · 每页 10 条`}
+        style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap' }}
+      />
+    </>
   )
 }
 

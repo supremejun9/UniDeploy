@@ -1,0 +1,128 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"gopkg.in/yaml.v3"
+)
+
+// initializeGitOps creates only the application's values; the shared Chart is never overwritten.
+// A valid pre-existing values file can be reused after an ambiguous Git/DB result, without modifying it.
+func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Application) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	binding, err := s.defaultValuesBinding(ctx, app)
+	if err != nil {
+		return err
+	}
+	copy := *app
+	copy.Takeover = binding
+	client, project, err := s.valuesClient(ctx, &copy)
+	if err != nil {
+		return err
+	}
+	// A missing branch or shared Chart must fail before trying to create values.
+	if _, err = client.GetBranch(ctx, project, binding.Revision); err != nil {
+		return valuesGitError(err)
+	}
+	if _, err = client.GetFile(ctx, project, binding.ChartPath+"/Chart.yaml", binding.Revision); err != nil {
+		return valuesGitError(err)
+	}
+	file, err := client.GetFile(ctx, project, binding.ValuesPath, binding.Revision)
+	if err == nil {
+		if err := validateBootstrapFile(file, app.Name); err != nil {
+			return err
+		}
+	} else if errors.Is(err, gitlab.ErrNotFound) {
+		defaults, err := client.GetFile(ctx, project, binding.ChartPath+"/values.yaml", binding.Revision)
+		if err != nil {
+			return valuesGitError(err)
+		}
+		content, err := defaults.DecodedContent()
+		if err != nil {
+			return errx.Validation("基础模板 values 无法解码")
+		}
+		imageURL := app.RegistryURL
+		if imageURL == "" && app.RegistryCredentialID != "" && s.creds != nil {
+			cred, err := s.creds.FindByID(ctx, app.RegistryCredentialID)
+			if err != nil {
+				return err
+			}
+			imageURL = cred.RegistryURL
+		}
+		content, err = bootstrapValues(content, app, imageURL)
+		if err != nil {
+			return err
+		}
+		_, err = client.CommitFiles(ctx, project, binding.Revision, "feat: initialize "+app.Name+" deployment values", []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
+		if err != nil {
+			// The request may have succeeded before a transport timeout; never overwrite or delete a file to retry.
+			existing, readErr := client.GetFile(ctx, project, binding.ValuesPath, binding.Revision)
+			if readErr != nil {
+				return valuesGitError(err)
+			}
+			if err := validateBootstrapFile(existing, app.Name); err != nil {
+				return err
+			}
+		}
+	} else {
+		return valuesGitError(err)
+	}
+	app.GitOps = &model.GitOpsBinding{RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath, ValuesPath: binding.ValuesPath}
+	return nil
+}
+
+func validateBootstrapFile(file *gitlab.File, name string) error {
+	content, err := file.DecodedContent()
+	if err != nil {
+		return errx.Validation("已有部署模板无法解码，未覆盖")
+	}
+	if _, err := readDeploymentConfig(content, name, name); err != nil {
+		return errx.Conflict("已有 values 文件与此应用不兼容，请核对模板；未覆盖原文件")
+	}
+	return nil
+}
+
+func bootstrapValues(defaults string, app *model.Application, imageURL string) (string, error) {
+	var values map[string]any
+	if err := yaml.Unmarshal([]byte(defaults), &values); err != nil || values == nil {
+		return "", errx.Validation("基础模板 values YAML 无效")
+	}
+	values["app"] = map[string]any{"name": app.Name, "namespace": app.Name}
+	imageRepo := app.Name
+	if imageURL != "" {
+		raw := imageURL
+		if !strings.Contains(raw, "://") {
+			raw = "https://" + raw
+		}
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return "", errx.Validation("镜像仓库地址无效")
+		}
+		prefix := strings.Trim(parsed.Path, "/")
+		if app.RegistryType == "dockerhub" {
+			imageRepo = registry.JoinRepo(prefix, app.Name)
+		} else {
+			imageRepo = parsed.Host + "/" + registry.JoinRepo(prefix, app.Name)
+		}
+	}
+	values["image"] = map[string]any{"repository": imageRepo, "tag": "latest", "pullPolicy": "IfNotPresent"}
+	values["replicas"] = app.DefaultReplicas
+	values["containers"] = []any{map[string]any{"name": app.Name, "resources": map[string]any{"limits": map[string]any{"cpu": app.CPULimit, "memory": app.MemoryLimit}}}}
+	content, err := yaml.Marshal(values)
+	if err != nil {
+		return "", err
+	}
+	if _, err := readDeploymentConfig(string(content), app.Name, app.Name); err != nil {
+		return "", err
+	}
+	return "# UniDeploy 自动初始化；部署时使用所选镜像 Tag。\n" + string(content), nil
+}

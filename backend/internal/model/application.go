@@ -21,6 +21,14 @@ type TakeoverBinding struct {
 	ValuesPath        string `json:"values_path"`
 }
 
+// GitOpsBinding pins a normal application's deployment source independently of its code repository.
+type GitOpsBinding struct {
+	RepoURL    string `json:"repo_url"`
+	Revision   string `json:"revision"`
+	ChartPath  string `json:"chart_path"`
+	ValuesPath string `json:"values_path"`
+}
+
 // DeploymentLocation 应用的一次部署位置：环境 + 命名空间。
 // 同名应用可部署到多个环境/命名空间，因此一个应用对应多条位置记录
 type DeploymentLocation struct {
@@ -30,6 +38,7 @@ type DeploymentLocation struct {
 }
 
 type Application struct {
+	GitOps *GitOpsBinding `gorm:"serializer:json;type:jsonb;column:gitops" json:"gitops,omitempty"`
 	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
 	DeploymentConfig      *ApplicationDeploymentConfig `gorm:"-" json:"deployment_config,omitempty"`
 	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`

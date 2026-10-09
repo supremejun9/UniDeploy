@@ -151,10 +151,25 @@ definitions:
         type: string
       default_replicas:
         type: integer
+      deployment_config:
+        allOf:
+        - $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.ApplicationDeploymentConfig'
+        description: GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
+      deployment_config_error:
+        type: string
+      deployment_locations:
+        description: |-
+          DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
+          去重的环境（命名空间=应用名），接管应用取 binding（状态须为 registered）
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentLocation'
+        type: array
       dockerfile_path:
         type: string
       git_repo:
         type: string
+      gitops:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.GitOpsBinding'
       id:
         type: string
       memory_limit:
@@ -168,8 +183,28 @@ definitions:
         type: string
       registry_url:
         type: string
+      takeover:
+        $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.TakeoverBinding'
       updated_at:
         type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.ApplicationContainerLimit:
+    properties:
+      cpu_limit:
+        type: string
+      memory_limit:
+        type: string
+      name:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.ApplicationDeploymentConfig:
+    properties:
+      containers:
+        items:
+          $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.ApplicationContainerLimit'
+        type: array
+      replicas:
+        type: integer
     type: object
   github_com_unideploy_unideploy_internal_model.ApprovalStep:
     properties:
@@ -293,6 +328,15 @@ definitions:
         type: string
       status_code:
         type: integer
+    type: object
+  github_com_unideploy_unideploy_internal_model.DeploymentLocation:
+    properties:
+      environment_id:
+        type: string
+      environment_name:
+        type: string
+      namespace:
+        type: string
     type: object
   github_com_unideploy_unideploy_internal_model.DeploymentRecord:
     properties:
@@ -442,6 +486,17 @@ definitions:
       url:
         type: string
     type: object
+  github_com_unideploy_unideploy_internal_model.GitOpsBinding:
+    properties:
+      chart_path:
+        type: string
+      repo_url:
+        type: string
+      revision:
+        type: string
+      values_path:
+        type: string
+    type: object
   github_com_unideploy_unideploy_internal_model.JSONValue:
     additionalProperties: {}
     type: object
@@ -576,6 +631,27 @@ definitions:
           type: string
         type: array
       updated_at:
+        type: string
+    type: object
+  github_com_unideploy_unideploy_internal_model.TakeoverBinding:
+    properties:
+      argocd_application:
+        type: string
+      chart_path:
+        type: string
+      environment_id:
+        type: string
+      namespace:
+        type: string
+      project:
+        type: string
+      repo_url:
+        type: string
+      revision:
+        type: string
+      status:
+        type: string
+      values_path:
         type: string
     type: object
   github_com_unideploy_unideploy_internal_model.User:
@@ -753,6 +829,15 @@ definitions:
         type: string
       user:
         $ref: '#/definitions/github_com_unideploy_unideploy_internal_model.User'
+    type: object
+  github_com_unideploy_unideploy_internal_service.ManagedArgoApp:
+    properties:
+      environment_id:
+        type: string
+      environment_name:
+        type: string
+      name:
+        type: string
     type: object
   github_com_unideploy_unideploy_internal_service.NetworkTestResult:
     properties:
@@ -981,6 +1066,19 @@ definitions:
         type: integer
       total_deployments_today:
         type: integer
+    type: object
+  internal_dashboard.ResourceUsage:
+    properties:
+      cpu_pending:
+        type: boolean
+      cpu_percent:
+        type: number
+      memory_rss_bytes:
+        type: number
+      sample_interval_seconds:
+        type: number
+      sampled_at:
+        type: string
     type: object
   internal_dashboard.TrendPoint:
     properties:
@@ -1240,6 +1338,13 @@ definitions:
     - purpose
     - token
     - url
+    type: object
+  internal_handler.DeleteApplicationRequest:
+    properties:
+      cleanup_argo:
+        description: CleanupArgo 同时删除在管 ArgoCD Application（默认 false，集群 Deployment
+          保留）
+        type: boolean
     type: object
   internal_handler.ExecuteRequest:
     properties:
@@ -1680,11 +1785,19 @@ info:
 paths:
   /api/v1/applications:
     get:
-      description: 分页返回应用列表，支持按名称 / Git 仓库模糊搜索；非 admin 仅返回自己参与的应用
+      description: 分页返回应用列表，支持按名称 / Git 仓库模糊搜索与部署环境、命名空间筛选；非 admin 仅返回自己参与的应用
       parameters:
       - description: 搜索关键字（名称或仓库地址）
         in: query
         name: q
+        type: string
+      - description: 按部署环境 ID 筛选（部署记录或接管绑定命中）
+        in: query
+        name: environment_id
+        type: string
+      - description: 按命名空间筛选（普通应用为应用名，接管应用取绑定）
+        in: query
+        name: namespace
         type: string
       - default: 1
         description: 页码
@@ -1720,7 +1833,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: 创建应用并设置默认部署配置，操作人取自 JWT
+      description: 创建应用及 owner，在配置的 GitOps 仓库初始化基础 values 并记录部署来源；已有兼容文件复用，操作人取自 JWT
       parameters:
       - description: 应用信息
         in: body
@@ -1759,13 +1872,20 @@ paths:
       - 应用
   /api/v1/applications/{id}:
     delete:
-      description: 软删除应用，保留历史部署数据用于审计；仅 admin/ops 可操作
+      consumes:
+      - application/json
+      description: 软删除应用并级联软删成员与流水线配置，保留历史部署数据用于审计；
       parameters:
       - description: 应用 ID（UUID）
         in: path
         name: id
         required: true
         type: string
+      - description: 删除参数（body 可选）
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/internal_handler.DeleteApplicationRequest'
       produces:
       - application/json
       responses:
@@ -1783,6 +1903,10 @@ paths:
             $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
         "404":
           description: 应用不存在
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+        "409":
+          description: ArgoCD Application 清理失败
           schema:
             $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
       security:
@@ -1915,6 +2039,42 @@ paths:
       security:
       - BearerAuth: []
       summary: 应用镜像 Tag 列表
+      tags:
+      - 应用
+  /api/v1/applications/{id}/managed-argo-apps:
+    get:
+      description: 按部署记录聚合应用出现过的 ArgoCD Application 与环境，供删除确认展示
+      parameters:
+      - description: 应用 ID（UUID）
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_unideploy_unideploy_internal_service.ManagedArgoApp'
+                  type: array
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+        "404":
+          description: 应用不存在
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 应用在管 ArgoCD 清单
       tags:
       - 应用
   /api/v1/applications/{id}/members:
@@ -2869,6 +3029,34 @@ paths:
       security:
       - BearerAuth: []
       summary: 仪表盘全局概览
+      tags:
+      - 仪表盘
+  /api/v1/dashboard/resources:
+    get:
+      description: 当前后端进程的 CPU 使用率（100% = 1 核）与 RSS 内存，5 秒采样缓存；不支持或采样失败的指标为 null
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 成功
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/internal_dashboard.ResourceUsage'
+              type: object
+        "401":
+          description: 未认证
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+        "403":
+          description: 无权访问
+          schema:
+            $ref: '#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope'
+      security:
+      - BearerAuth: []
+      summary: 程序资源使用情况
       tags:
       - 仪表盘
   /api/v1/dashboard/trends:

@@ -147,11 +147,13 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 	if err := s.validateCredentialLink(ctx, app.RegistryCredentialID, app.RegistryType); err != nil {
 		return nil, err
 	}
-	if err := s.apps.Create(ctx, app); err != nil {
-		return nil, err
-	}
-	// 创建者自动成为 owner（归属初始化；members 未装配属于装配错误，失败即返回）
-	if err := s.members.Add(ctx, app.ID, operatorID, model.AppMemberRoleOwner); err != nil {
+	if err := s.apps.CreateWithOwner(ctx, app, operatorID, func() error {
+		// The production service always has repositories configured; legacy isolated services may omit them.
+		if s.gitlabs == nil {
+			return nil
+		}
+		return s.initializeGitOps(ctx, app)
+	}); err != nil {
 		return nil, err
 	}
 	return app, nil
@@ -200,6 +202,9 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if app.Takeover != nil && (in.Name != nil || in.DockerfilePath != nil ||
 		(in.GitRepo == nil && in.RegistryType == nil && in.RegistryURL == nil && in.RegistryCredentialID == nil)) {
 		return nil, errx.Validation("接管应用仅支持修改源码仓库和镜像仓库配置")
+	}
+	if app.GitOps != nil && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
+		return nil, errx.Conflict("已初始化 GitOps 模板的应用不支持重命名")
 	}
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
@@ -293,28 +298,33 @@ func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApp
 }
 
 // cleanupArgoApplications 逐环境删除应用在管 ArgoCD Application（尽力逐个，任一失败即中止，
-// 应用保持未删，用户可重试）；环境已软删/缺失的环境跳过，ArgoCD 404 视为已清理
+// 应用保持未删，用户可重试）；环境不可读取时中止，ArgoCD 404 视为已清理
 func (s *ApplicationService) cleanupArgoApplications(ctx context.Context, app *model.Application) error {
 	rows, err := s.deploys.ListArgoNamesByApplication(ctx, app.ID)
 	if err != nil {
 		return err
 	}
-	if len(rows) == 0 || s.argo == nil {
+	if len(rows) == 0 {
 		return nil
+	}
+	if s.argo == nil {
+		return errx.ServiceUnavailable("ArgoCD 服务未配置，应用未删除")
 	}
 	envCache := map[string]*model.Environment{}
 	for _, r := range rows {
 		env, ok := envCache[r.EnvironmentID]
 		if !ok {
-			if e, err := s.envs.FindByID(ctx, r.EnvironmentID); err == nil {
-				env = e
+			e, err := s.envs.FindByID(ctx, r.EnvironmentID)
+			if err != nil {
+				return errx.Conflict("无法读取 ArgoCD 应用所属环境，应用未删除，请恢复环境后重试")
 			}
+			env = e
 			envCache[r.EnvironmentID] = env
 		}
 		if env == nil {
 			continue
 		}
-		if err := s.argo(env).DeleteApplication(ctx, r.Name); err != nil && !errors.Is(err, argocd.ErrApplicationNotFound) {
+		if err := s.argo(env).DeleteApplicationPreservingResources(ctx, r.Name); err != nil && !errors.Is(err, argocd.ErrApplicationNotFound) {
 			return errx.Conflict("清理 ArgoCD Application 失败（" + r.Name + "），应用未删除，请处理后重试: " + err.Error())
 		}
 	}

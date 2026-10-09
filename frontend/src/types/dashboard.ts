@@ -74,3 +74,11 @@ export interface DriftSummary {
   drift_apps: number
   items: DriftItem[]
 }
+
+export interface ResourceUsage {
+  cpu_percent: number | null
+  cpu_pending: boolean
+  memory_rss_bytes: number | null
+  sampled_at: string
+  sample_interval_seconds: number
+}

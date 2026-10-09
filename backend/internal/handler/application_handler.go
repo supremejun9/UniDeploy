@@ -129,7 +129,7 @@ func (h *ApplicationHandler) ListDeploymentLocations(c *gin.Context) {
 // Create
 //
 //	@Summary		创建应用
-//	@Description	创建应用并设置默认部署配置，操作人取自 JWT
+//	@Description	创建应用及 owner，在配置的 GitOps 仓库初始化基础 values 并记录部署来源；已有兼容文件复用，操作人取自 JWT
 //	@Tags			应用
 //	@Accept			json
 //	@Produce		json

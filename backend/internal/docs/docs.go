@@ -22,7 +22,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "分页返回应用列表，支持按名称 / Git 仓库模糊搜索；非 admin 仅返回自己参与的应用",
+                "description": "分页返回应用列表，支持按名称 / Git 仓库模糊搜索与部署环境、命名空间筛选；非 admin 仅返回自己参与的应用",
                 "produces": [
                     "application/json"
                 ],
@@ -35,6 +35,18 @@ const docTemplate = `{
                         "type": "string",
                         "description": "搜索关键字（名称或仓库地址）",
                         "name": "q",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按部署环境 ID 筛选（部署记录或接管绑定命中）",
+                        "name": "environment_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按命名空间筛选（普通应用为应用名，接管应用取绑定）",
+                        "name": "namespace",
                         "in": "query"
                     },
                     {
@@ -85,7 +97,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "创建应用并设置默认部署配置，操作人取自 JWT",
+                "description": "创建应用及 owner，在配置的 GitOps 仓库初始化基础 values 并记录部署来源；已有兼容文件复用，操作人取自 JWT",
                 "consumes": [
                     "application/json"
                 ],
@@ -289,7 +301,10 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "软删除应用，保留历史部署数据用于审计；仅 admin/ops 可操作",
+                "description": "软删除应用并级联软删成员与流水线配置，保留历史部署数据用于审计；",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -304,6 +319,14 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "删除参数（body 可选）",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.DeleteApplicationRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -327,6 +350,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "应用不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "ArgoCD Application 清理失败",
                         "schema": {
                             "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
@@ -401,6 +430,67 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "应用或镜像仓库不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/managed-argo-apps": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按部署记录聚合应用出现过的 ArgoCD Application 与环境，供删除确认展示",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "应用"
+                ],
+                "summary": "应用在管 ArgoCD 清单",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.ManagedArgoApp"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "应用不存在",
                         "schema": {
                             "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
@@ -1989,6 +2079,55 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/resources": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "当前后端进程的 CPU 使用率（100% = 1 核）与 RSS 内存，5 秒采样缓存；不支持或采样失败的指标为 null",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "程序资源使用情况",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_dashboard.ResourceUsage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "无权访问",
                         "schema": {
                             "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
@@ -6258,11 +6397,32 @@ const docTemplate = `{
                 "default_replicas": {
                     "type": "integer"
                 },
+                "deployment_config": {
+                    "description": "GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ApplicationDeploymentConfig"
+                        }
+                    ]
+                },
+                "deployment_config_error": {
+                    "type": "string"
+                },
+                "deployment_locations": {
+                    "description": "DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录\n去重的环境（命名空间=应用名），接管应用取 binding（状态须为 registered）",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.DeploymentLocation"
+                    }
+                },
                 "dockerfile_path": {
                     "type": "string"
                 },
                 "git_repo": {
                     "type": "string"
+                },
+                "gitops": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.GitOpsBinding"
                 },
                 "id": {
                     "type": "string"
@@ -6283,8 +6443,39 @@ const docTemplate = `{
                 "registry_url": {
                     "type": "string"
                 },
+                "takeover": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.TakeoverBinding"
+                },
                 "updated_at": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.ApplicationContainerLimit": {
+            "type": "object",
+            "properties": {
+                "cpu_limit": {
+                    "type": "string"
+                },
+                "memory_limit": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.ApplicationDeploymentConfig": {
+            "type": "object",
+            "properties": {
+                "containers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.ApplicationContainerLimit"
+                    }
+                },
+                "replicas": {
+                    "type": "integer"
                 }
             }
         },
@@ -6471,6 +6662,20 @@ const docTemplate = `{
                 },
                 "status_code": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.DeploymentLocation": {
+            "type": "object",
+            "properties": {
+                "environment_id": {
+                    "type": "string"
+                },
+                "environment_name": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
                 }
             }
         },
@@ -6679,6 +6884,23 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_unideploy_unideploy_internal_model.GitOpsBinding": {
+            "type": "object",
+            "properties": {
+                "chart_path": {
+                    "type": "string"
+                },
+                "repo_url": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "values_path": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_unideploy_unideploy_internal_model.JSONValue": {
             "type": "object",
             "additionalProperties": {}
@@ -6878,6 +7100,38 @@ const docTemplate = `{
                     }
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.TakeoverBinding": {
+            "type": "object",
+            "properties": {
+                "argocd_application": {
+                    "type": "string"
+                },
+                "chart_path": {
+                    "type": "string"
+                },
+                "environment_id": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "project": {
+                    "type": "string"
+                },
+                "repo_url": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "values_path": {
                     "type": "string"
                 }
             }
@@ -7146,6 +7400,20 @@ const docTemplate = `{
                 },
                 "user": {
                     "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.User"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.ManagedArgoApp": {
+            "type": "object",
+            "properties": {
+                "environment_id": {
+                    "type": "string"
+                },
+                "environment_name": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
                 }
             }
         },
@@ -7489,6 +7757,26 @@ const docTemplate = `{
                 },
                 "total_deployments_today": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.ResourceUsage": {
+            "type": "object",
+            "properties": {
+                "cpu_pending": {
+                    "type": "boolean"
+                },
+                "cpu_percent": {
+                    "type": "number"
+                },
+                "memory_rss_bytes": {
+                    "type": "number"
+                },
+                "sample_interval_seconds": {
+                    "type": "number"
+                },
+                "sampled_at": {
+                    "type": "string"
                 }
             }
         },
@@ -7851,6 +8139,15 @@ const docTemplate = `{
                 "url": {
                     "type": "string",
                     "example": "https://gitlab.example.com/devops/deploy-templates.git"
+                }
+            }
+        },
+        "internal_handler.DeleteApplicationRequest": {
+            "type": "object",
+            "properties": {
+                "cleanup_argo": {
+                    "description": "CleanupArgo 同时删除在管 ArgoCD Application（默认 false，集群 Deployment 保留）",
+                    "type": "boolean"
                 }
             }
         },

@@ -581,3 +581,11 @@ button.ud-stat-inline:focus-visible {
     font-size: 12px;
   }
 }
+
+.ud-resource-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 40px;
+  margin: 16px 0;
+  font-variant-numeric: tabular-nums;
+}

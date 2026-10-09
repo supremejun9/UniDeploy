@@ -277,6 +277,12 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if path == "" {
 		path = fmt.Sprintf("k8s/%s", env.Name)
 	}
+	if app.GitOps != nil {
+		if (in.Path != "" && in.Path != app.GitOps.ChartPath) || (in.TargetRevision != "" && in.TargetRevision != app.GitOps.Revision) {
+			return nil, errx.Validation("不能修改已初始化的 GitOps 部署来源")
+		}
+		targetRevision, path = app.GitOps.Revision, app.GitOps.ChartPath
+	}
 	argoName := ArgoCDApplicationName(app.Name, env.Name)
 	namespace := app.Name
 	if app.Takeover != nil {
@@ -356,6 +362,8 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		ImageTag:             imageTag,
 		Replicas:             app.DefaultReplicas,
 	}
+
+	applyApplicationGitOpsSpec(app, &spec)
 
 	// 先落库（pending）再调外部系统：本地创建失败时 ArgoCD 侧尚未变更，
 	// 不会产生「ArgoCD 已改镜像但平台无记录、无人跟踪」的孤儿；
@@ -663,6 +671,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		ImageTag:             target.ImageTag,
 		Replicas:             app.DefaultReplicas,
 	}
+	applyApplicationGitOpsSpec(app, &spec)
 	var rollbackErr error
 	if app.Takeover != nil {
 		rollbackErr = s.deployGitOpsImage(ctx, app, env, record)
@@ -957,6 +966,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		ImageTag:             record.ImageTag,
 		Replicas:             app.DefaultReplicas,
 	}
+	applyApplicationGitOpsSpec(app, &spec)
 	// 仅 patch 镜像参数：保留 live spec 的副本数等参数（详见 patchOrEnsureApplication），
 	// 应用不存在或缺少 Helm source 时方法内部回退完整创建
 	var executeErr error
@@ -1206,4 +1216,15 @@ func deploymentNamespace(record *model.DeploymentRecord, app *model.Application)
 		return record.Namespace
 	}
 	return app.Name
+}
+
+func applyApplicationGitOpsSpec(app *model.Application, spec *argocd.ApplicationSpec) {
+	if app.GitOps == nil {
+		return
+	}
+	b := app.GitOps
+	spec.RepoURL, spec.TargetRevision, spec.Path = b.RepoURL, b.Revision, b.ChartPath
+	spec.ValuesFiles = []string{"../../" + b.ValuesPath}
+	spec.ReleaseName = app.Name
+	spec.UseValuesReplicas = true
 }

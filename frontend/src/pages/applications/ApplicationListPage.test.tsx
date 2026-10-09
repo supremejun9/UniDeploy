@@ -1,10 +1,15 @@
 import { describe, expect, it, vi, beforeEach, beforeAll } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import ApplicationListPage from './ApplicationListPage'
-import { listApplications, listDeploymentLocationOptions } from '../../api/applications'
+import {
+  listApplications,
+  listDeploymentLocationOptions,
+  deleteApplication,
+  listManagedArgoApps,
+} from '../../api/applications'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application, DeploymentLocationOptions } from '../../types/application'
 
@@ -134,5 +139,38 @@ describe('应用列表部署环境与命名空间列', () => {
         expect.objectContaining({ namespace: 'ns-takeover', page: 1 }),
       ),
     )
+  })
+})
+
+describe('删除应用的 ArgoCD 选择', () => {
+  beforeEach(() => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({})],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    vi.mocked(listManagedArgoApps).mockResolvedValue([
+      { name: 'app-a-dev', environment_id: 'env-1', environment_name: 'dev' },
+    ])
+    vi.mocked(deleteApplication).mockResolvedValue(undefined)
+  })
+  it.each([false, true])('仅在用户勾选时删除 ArgoCD：%s', async (cleanup) => {
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }))
+    const dialog = await screen.findByRole('dialog')
+    const checkbox = within(dialog).getByRole('checkbox')
+    await waitFor(() => expect(checkbox).toBeEnabled())
+    expect(checkbox).not.toBeChecked()
+    if (cleanup) await userEvent.click(checkbox)
+    await userEvent.click(within(dialog).getByRole('button', { name: /删\s*除/ }))
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledWith('a1', cleanup))
+  })
+  it('清单读取失败时明确提示并禁用 ArgoCD 删除选项', async () => {
+    vi.mocked(listManagedArgoApps).mockRejectedValue(new Error('offline'))
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('ArgoCD 应用清单加载失败')
+    expect(screen.getByRole('checkbox')).toBeDisabled()
   })
 })

@@ -304,6 +304,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			dash.GET("/overview", perm.Require(model.PermDeploymentsView), h.Dashboard.Overview)
 			dash.GET("/activity", perm.Require(model.PermDeploymentsView), h.Dashboard.Activity)
+			dash.GET("/resources", perm.Require(model.PermDeploymentsView), h.Dashboard.Resources)
 			dash.GET("/environments", perm.Require(model.PermEnvironmentsView), h.Dashboard.Environments)
 			dash.GET("/trends", perm.Require(model.PermDeploymentsView), h.Dashboard.Trends)
 			dash.GET("/dora", perm.Require(model.PermDeploymentsView), h.Dashboard.DORA)
