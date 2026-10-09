@@ -42,7 +42,7 @@ export default function LoginPage() {
 
   return (
     <div
-      className="ud-page-bg ud-breathe"
+      className="ud-page-bg"
       style={{
         minHeight: '100vh',
         display: 'flex',

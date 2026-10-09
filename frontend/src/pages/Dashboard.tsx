@@ -126,9 +126,7 @@ export default function DashboardPage() {
   }, [autoRefresh])
 
   return (
-    // spec：光斑呼吸仅登录页与仪表盘（.ud-breathe 叠加在全局皮肤之上）
     <div
-      className="ud-breathe"
       style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 16 }}
     >
       <PageHeader

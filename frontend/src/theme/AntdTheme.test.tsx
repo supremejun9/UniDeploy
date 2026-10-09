@@ -15,15 +15,15 @@ function Probe() {
 }
 
 describe('AntdTheme', () => {
-  it('antd token 使用浅色玻璃主色与圆角', () => {
+  it('antd token 使用克制中性主色与圆角', () => {
     render(
       <AntdTheme>
         <Probe />
       </AntdTheme>,
     )
     // antd 内部会把 token 颜色统一规范化为小写
-    expect(screen.getByTestId('primary')).toHaveTextContent(/^#6366f1$/i)
-    expect(screen.getByTestId('radius')).toHaveTextContent(/^10$/)
+    expect(screen.getByTestId('primary')).toHaveTextContent(/^#4f46e5$/i)
+    expect(screen.getByTestId('radius')).toHaveTextContent(/^8$/)
     expect(screen.getByRole('button', { name: '主按钮' })).toBeInTheDocument()
   })
 

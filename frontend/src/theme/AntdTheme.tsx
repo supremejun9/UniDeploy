@@ -22,13 +22,13 @@ export default function AntdTheme({ children }: { children: ReactNode }) {
           colorTextTertiary: colors.textTertiary,
           borderRadius: radius.control,
           fontFamily: fontSans,
-          // 近实色的半透白容器：玻璃感由 motion.css 的页面渐变透出
+          // 实色白容器：层次由卡片边框与中性阴影承担
           colorBgContainer: alpha.container,
           colorBgElevated: alpha.elevated,
           wireframe: false,
         },
         components: {
-          // 菜单项用紧凑圆角（8px），区别于控件圆角 radius.control=10
+          // 菜单项圆角与控件圆角一致（radius.control=8）
           Menu: { itemBorderRadius: 8, itemMarginInline: 8 },
           Table: { headerBg: alpha.primarySoftBg, headerSplitColor: 'transparent' },
           Card: { paddingLG: 20 },
