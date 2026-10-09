@@ -2,8 +2,8 @@
 .takeover-page {
   box-sizing: border-box;
   padding: 24px;
-  background: #fff;
-  border: 1px solid #edf0f3;
+  background: var(--ud-glass-bg);
+  border: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
   border-radius: 12px;
 }
 .takeover-page > .ant-space-item {
@@ -13,14 +13,14 @@
   margin-bottom: 0;
 }
 .takeover-page .ant-card {
-  border-color: #edf0f3;
+  border-color: color-mix(in srgb, var(--ud-neutral) 16%, transparent);
   border-radius: 8px;
   box-shadow: none;
 }
 .takeover-page .ant-card-head {
   min-height: 52px;
   padding: 0 20px;
-  border-bottom-color: #edf0f3;
+  border-bottom-color: color-mix(in srgb, var(--ud-neutral) 16%, transparent);
 }
 .takeover-page .ant-card-body {
   padding: 20px;
@@ -29,11 +29,8 @@
   font-size: 15px;
   white-space: normal;
 }
-.takeover-page .ant-table-thead > tr > th {
-  background: #f7f9fc;
-}
 .takeover-page .ant-table-tbody > tr > td {
-  border-bottom-color: #f0f2f5;
+  border-bottom-color: color-mix(in srgb, var(--ud-neutral) 14%, transparent);
 }
 .takeover-page .ant-table-cell {
   overflow-wrap: anywhere;
@@ -48,7 +45,7 @@
 .takeover-stats {
   width: 100%;
   padding-top: 16px;
-  border-top: 1px solid #edf0f3;
+  border-top: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
 }
 .takeover-stats .ant-statistic-title {
   font-size: 13px;
@@ -85,11 +82,11 @@
 .task-breadcrumb {
   display: flex;
   gap: 12px;
-  color: #7b879b;
+  color: var(--ud-text-secondary);
   font-size: 13px;
 }
 .task-breadcrumb .ant-typography {
-  color: #7b879b;
+  color: var(--ud-text-secondary);
 }
 .task-heading {
   display: flex;
@@ -110,23 +107,23 @@
   gap: 16px;
   padding-bottom: 24px;
   margin-bottom: 24px;
-  border-bottom: 1px solid #edf0f3;
+  border-bottom: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
 }
 .task-outcome-icon {
   font-size: 38px;
-  color: #1677ff;
+  color: var(--ud-running);
 }
 .task-outcome-icon.success {
-  color: #16a34a;
+  color: var(--ud-success);
 }
 .task-outcome-icon.failure {
-  color: #ef4444;
+  color: var(--ud-error);
 }
 .takeover-task-detail .ant-card-body {
   padding: 24px;
 }
 .takeover-task-detail .ant-descriptions-item-label {
-  color: #7b879b;
+  color: var(--ud-text-secondary);
   min-width: 88px;
 }
 .takeover-task-detail .task-metrics {
@@ -136,14 +133,14 @@
 .task-metrics .ant-statistic {
   text-align: center;
   padding: 0 16px;
-  border-right: 1px solid #edf0f3;
+  border-right: 1px solid color-mix(in srgb, var(--ud-neutral) 16%, transparent);
 }
 .task-metrics .ant-statistic:last-child {
   border-right: 0;
 }
 .task-metrics .ant-statistic-title {
   font-size: 13px;
-  color: #68758b;
+  color: var(--ud-text-tertiary);
   margin-bottom: 12px;
 }
 .task-metrics .ant-statistic-content {

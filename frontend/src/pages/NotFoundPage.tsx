@@ -11,6 +11,7 @@ export default function NotFoundPage() {
         icon={
           <Typography.Title
             data-testid="notfound-404"
+            aria-hidden
             style={{
               fontSize: 96,
               margin: 0,

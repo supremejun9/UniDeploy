@@ -69,7 +69,7 @@ export default function LoginPage() {
           </Typography.Title>
         </div>
         <div>
-          <Typography.Title level={2} style={{ color: '#1E1B4B', lineHeight: 1.35 }}>
+          <Typography.Title level={2} className="login-brand-title" style={{ lineHeight: 1.35 }}>
             让每一次发布
             <br />
             优雅且可控
@@ -79,19 +79,7 @@ export default function LoginPage() {
           </Typography.Text>
           <div style={{ marginTop: 16 }}>
             {featureChips.map((chip) => (
-              <span
-                key={chip}
-                style={{
-                  display: 'inline-block',
-                  background: 'rgba(255, 255, 255, 0.55)',
-                  border: '1px solid rgba(255, 255, 255, 0.85)',
-                  borderRadius: 999,
-                  padding: '3px 12px',
-                  margin: '4px 6px 0 0',
-                  fontSize: 13,
-                  color: '#475569',
-                }}
-              >
+              <span key={chip} className="ud-chip">
                 ◉ {chip}
               </span>
             ))}

@@ -1,4 +1,5 @@
 import { Button, Empty } from 'antd'
+import { colors } from '../theme/tokens'
 import type { ReactNode } from 'react'
 
 interface EmptyStateProps {
@@ -19,7 +20,7 @@ export default function EmptyState({ description, action, children }: EmptyState
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         description={
-          <span style={{ color: 'rgba(0,0,0,0.45)' }}>
+          <span style={{ color: colors.textTertiary }}>
             {description}
             {children}
           </span>

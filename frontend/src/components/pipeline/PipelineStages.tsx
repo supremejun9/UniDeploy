@@ -4,6 +4,7 @@ import { Alert, Button, Empty, Space, Spin, Tag, Typography } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { getPipelineRunStages, getPipelineStageLog } from '../../api/pipelines'
 import { extractErrorMessage } from '../../api/client'
+import { colors } from '../../theme/tokens'
 import LogViewer from '../LogViewer'
 
 const statuses: Record<string, { text: string; color: string; background: string }> = {
@@ -64,13 +65,13 @@ export default function PipelineStages({ runId, active, hasBuild }: {
       )}
       <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 8 }}>
         {stages.data?.map((stage) => {
-          const meta = statuses[stage.status] ?? { text: stage.status || '未知', color: 'default', background: '#fafafa' }
+          const meta = statuses[stage.status] ?? { text: stage.status || '未知', color: 'default', background: 'rgba(148, 163, 184, 0.08)' }
           return (
             <button key={stage.id} type="button" aria-pressed={selectedId === stage.id}
               onClick={() => setSelectedId(stage.id)}
               style={{ minWidth: 150, maxWidth: 220, flexShrink: 0, cursor: 'pointer', borderRadius: 6,
-                padding: 16, background: meta.background, color: '#1f1f1f',
-                border: selectedId === stage.id ? '2px solid #1677ff' : '2px solid #d9d9d9' }}>
+                padding: 16, background: meta.background, color: colors.textPrimary,
+                border: selectedId === stage.id ? `2px solid ${colors.primary}` : '2px solid rgba(148, 163, 184, 0.5)' }}>
               <strong style={{ display: 'block', marginBottom: 12, overflowWrap: 'anywhere' }}>{stage.name}</strong>
               <Tag color={meta.color}>{meta.text}</Tag>
               <div style={{ marginTop: 8 }}>{(stage.durationMillis / 1000).toFixed(1)} 秒</div>

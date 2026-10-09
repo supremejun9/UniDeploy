@@ -12,6 +12,7 @@ import {
 } from '../../api/deployments'
 import LogViewer from '../LogViewer'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
+import { colors } from '../../theme/tokens'
 
 interface FailedDeploymentPanelProps {
   deploymentId: string
@@ -144,7 +145,7 @@ export default function FailedDeploymentPanel({ deploymentId }: FailedDeployment
       size="small"
       title={
         <Space>
-          <WarningOutlined style={{ color: '#faad14' }} />
+          <WarningOutlined style={{ color: colors.warning }} />
           <span>失败下钻</span>
           {warningCount > 0 && <Tag color="error">{warningCount} 条 Warning</Tag>}
         </Space>

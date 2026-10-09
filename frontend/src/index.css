@@ -27,3 +27,8 @@ body {
     flex: 1 !important;
   }
 }
+
+/* 品牌叙事标题：深靛墨色，自内联 #1E1B4B 收编为变量体系 */
+.login-brand-title.ant-typography {
+  color: #1e1b4b;
+}
