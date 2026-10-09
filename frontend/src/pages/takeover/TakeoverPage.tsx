@@ -25,6 +25,7 @@ import type { ColumnsType } from 'antd/es/table'
 import { listEnvironments } from '../../api/environments'
 import { executeTakeover, scanTakeoverDeployments } from '../../api/takeover'
 import { extractErrorMessage } from '../../api/client'
+import { colors } from '../../theme/tokens'
 import EmptyState from '../../components/EmptyState'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
@@ -179,7 +180,7 @@ function Workbench({ userID }: { userID: string }) {
           v
         ) : (
           <Tooltip title={blockReason(record)}>
-            <span style={{ color: '#595959' }}>{v}</span>
+            <span style={{ color: colors.textSecondary }}>{v}</span>
           </Tooltip>
         ),
     },

@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest'
+import { alpha, colors, durations, easing, fontMono, glass, gradients, hexToRgba, radius, shadows } from './tokens'
+
+const HEX = /^#[0-9A-Fa-f]{6}$/
+
+describe('tokens', () => {
+  it('色板全部为合法 6 位 hex', () => {
+    for (const v of Object.values(colors)) {
+      expect(v).toMatch(HEX)
+    }
+  })
+
+  it('关键取值与 spec 一致', () => {
+    expect(colors.primary).toBe('#4F46E5')
+    expect(colors.primarySecondary).toBe('#4338CA')
+    expect(colors.accent).toBe('#312E81')
+    expect(colors.success).toBe('#16A34A')
+    expect(colors.warning).toBe('#D97706')
+    expect(colors.error).toBe('#DC2626')
+    expect(colors.neutral).toBe('#71717A')
+  })
+
+  it('品牌渐变包含主色与辅色', () => {
+    expect(gradients.brand).toContain(colors.primary)
+    expect(gradients.brand).toContain(colors.primarySecondary)
+  })
+
+  it('动效时长与曲线', () => {
+    expect(durations).toEqual({ fast: 150, base: 250, slow: 400 })
+    expect(easing).toBe('cubic-bezier(0.22, 1, 0.36, 1)')
+  })
+
+  it('实色卡片规范', () => {
+    expect(glass.background).toBe('#FFFFFF')
+    expect(glass.border).toBe('1px solid #E4E4E7')
+    expect(radius.card).toBe(12)
+  })
+
+  it('卡片阴影中性化', () => {
+    expect(shadows.card).toContain('rgba(0, 0, 0')
+    expect(shadows.cardHover).toContain('rgba(0, 0, 0')
+  })
+
+  it('半透明体系档位', () => {
+    expect(alpha.primarySoftBg).toBe('rgba(79, 70, 229, 0.06)')
+    expect(alpha.container).toBe('#FFFFFF')
+    expect(alpha.elevated).toBe('#FFFFFF')
+  })
+
+  it('等宽字体栈', () => {
+    expect(fontMono).toContain('JetBrains Mono')
+  })
+
+  it('hexToRgba 派生透明色', () => {
+    expect(hexToRgba('#4F46E5', 0.18)).toBe('rgba(79, 70, 229, 0.18)')
+    expect(hexToRgba('#16A34A', 0)).toBe('rgba(22, 163, 74, 0)')
+  })
+})

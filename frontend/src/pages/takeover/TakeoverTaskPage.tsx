@@ -41,6 +41,7 @@ import {
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
+import { colors } from '../../theme/tokens'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverStatus, TakeoverTaskItem } from '../../types/takeover'
@@ -186,7 +187,7 @@ export default function TakeoverTaskPage() {
       width: '18%',
       render: (name: string) => (
         <Space>
-          <AppstoreOutlined style={{ color: '#1677ff' }} />
+          <AppstoreOutlined style={{ color: colors.running }} />
           <Typography.Text strong>{name}</Typography.Text>
         </Space>
       ),
@@ -533,22 +534,22 @@ export default function TakeoverTaskPage() {
               <Statistic
                 title="已接管"
                 value={counts.success}
-                valueStyle={{ color: counts.success ? '#16a34a' : '#8590a2' }}
+                valueStyle={{ color: counts.success ? colors.success : colors.textTertiary }}
               />
               <Statistic
                 title="失败"
                 value={counts.failed}
-                valueStyle={{ color: counts.failed ? '#ef4444' : '#8590a2' }}
+                valueStyle={{ color: counts.failed ? colors.error : colors.textTertiary }}
               />
               <Statistic
                 title="已跳过"
                 value={counts.skipped}
-                valueStyle={{ color: counts.skipped ? '#d99016' : '#8590a2' }}
+                valueStyle={{ color: counts.skipped ? colors.warning : colors.textTertiary }}
               />
               <Statistic
                 title="等待 / 进行中"
                 value={counts.pending + counts.running}
-                valueStyle={{ color: counts.pending + counts.running ? '#1677ff' : '#8590a2' }}
+                valueStyle={{ color: counts.pending + counts.running ? colors.running : colors.textTertiary }}
               />
             </div>
           </Card>

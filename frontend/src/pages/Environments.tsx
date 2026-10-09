@@ -12,7 +12,6 @@ import {
 } from '@ant-design/icons'
 import {
   Button,
-  Card,
   Form,
   Input,
   Modal,
@@ -39,6 +38,10 @@ import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
+import GradientButton from '../components/ui/GradientButton'
+import GlassCard from '../components/ui/GlassCard'
+import PageHeader from '../components/ui/PageHeader'
+import StatusPill from '../components/ui/StatusPill'
 import type {
   ApprovalStepConfig,
   ConnectionTestResult,
@@ -159,8 +162,10 @@ export default function EnvironmentsPage() {
         if (!c) return '-'
         return (
           <Space size={4}>
-            <span>{`${c.applications} 应用 · ${c.deployments} 部署`}</span>
-            {c.active_deployments > 0 && <Tag color="orange">{c.active_deployments} 在途</Tag>}
+            <span className="ud-mono">{`${c.applications} 应用 · ${c.deployments} 部署`}</span>
+            {c.active_deployments > 0 && (
+              <StatusPill tone="warning">{c.active_deployments} 在途</StatusPill>
+            )}
           </Space>
         )
       },
@@ -170,7 +175,7 @@ export default function EnvironmentsPage() {
       dataIndex: 'is_active',
       width: 80,
       render: (active: boolean) =>
-        active ? <Tag color="green">启用</Tag> : <Tag color="default">停用</Tag>,
+        active ? <StatusPill tone="success">启用</StatusPill> : <StatusPill tone="neutral">停用</StatusPill>,
     },
     {
       title: '审批',
@@ -206,11 +211,11 @@ export default function EnvironmentsPage() {
       width: 110,
       render: (_, record) => {
         const conn = connStates[record.id]
-        if (!conn) return <Tag>未测试</Tag>
-        if (conn.status === 'ok') return <Tag color="success">正常</Tag>
+        if (!conn) return <StatusPill tone="neutral">未测试</StatusPill>
+        if (conn.status === 'ok') return <StatusPill tone="success">正常</StatusPill>
         return (
           <Tooltip title={`${conn.result.k8s.message} / ${conn.result.argocd.message}`}>
-            <Tag color="error">异常</Tag>
+            <StatusPill tone="error">异常</StatusPill>
           </Tooltip>
         )
       },
@@ -280,8 +285,9 @@ export default function EnvironmentsPage() {
 
   return (
     <div>
-      <Card
+      <PageHeader
         title="环境管理"
+        subtitle="集群接入、审批策略与连通性"
         extra={
           <Space>
             <Select
@@ -296,19 +302,20 @@ export default function EnvironmentsPage() {
             />
             <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
             {canManage ? (
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              <GradientButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 新建环境
-              </Button>
+              </GradientButton>
             ) : (
               <DisabledWithReason reason="需要 environments:manage 权限">
-                <Button type="primary" icon={<PlusOutlined />} disabled>
+                <GradientButton icon={<PlusOutlined />} disabled>
                   新建环境
-                </Button>
+                </GradientButton>
               </DisabledWithReason>
             )}
           </Space>
         }
-      >
+      />
+      <GlassCard>
         <Table<Environment>
           rowKey="id"
           columns={columns}
@@ -317,7 +324,7 @@ export default function EnvironmentsPage() {
           pagination={false}
           scroll={{ x: 1000 }}
         />
-      </Card>
+      </GlassCard>
       <CreateEnvironmentModal
         open={createOpen}
         onClose={() => setCreateOpen(false)}

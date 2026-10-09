@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppstoreOutlined,
@@ -6,17 +6,18 @@ import {
   CloudServerOutlined,
   CodeOutlined,
   DashboardOutlined,
-  DeploymentUnitOutlined,
   HistoryOutlined,
   KeyOutlined,
   LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   RocketOutlined,
   SettingOutlined,
   UserOutlined,
   FileZipOutlined,
   LockOutlined,
 } from '@ant-design/icons'
-import { Avatar, Drawer, Dropdown, Layout, Menu, theme, Typography } from 'antd'
+import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -40,6 +41,19 @@ interface MenuContext {
 
 function can(ctx: MenuContext, perm: string): boolean {
   return hasPerm(ctx.user, ctx.permissions, perm)
+}
+
+// 路由 → 页面标题（Header 左侧展示）
+const pageTitles: Record<string, string> = {
+  '/dashboard': '仪表盘',
+  '/applications': '应用管理',
+  '/deployments': '部署控制台',
+  '/deployments/history': '部署历史',
+  '/deployments/pending-approvals': '待审批',
+  '/pipelines': '构建记录',
+  '/artifacts': '制品管理',
+  '/environments': '环境管理',
+  '/settings': '系统设置',
 }
 
 function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
@@ -73,13 +87,38 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
   return items
 }
 
+const SIDER_COLLAPSE_KEY = 'ud.sider-collapsed'
+
+// 路由 → 页面标题（Header 左侧展示）；取最长前缀匹配，详情页归入其列表页标题
+function resolveTitle(pathname: string): string {
+  let best = ''
+  for (const key of Object.keys(pageTitles)) {
+    if ((pathname === key || pathname.startsWith(`${key}/`)) && key.length > best.length) {
+      best = key
+    }
+  }
+  return pageTitles[best] ?? 'UniDeploy'
+}
+
+// 窄屏（<992px）判定：与 antd Sider breakpoint="lg" 对齐；
+// 受控 Sider 的响应式触发只回调 onCollapse，需 collapsed={collapsed || isMobile} 才能窄屏强制收起
+function useIsMobile(): boolean {
+  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 991px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 991px)')
+    const onChange = () => setMobile(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return mobile
+}
+
 export default function MainLayout() {
   const navigate = useNavigate()
   const location = useLocation()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const logout = useAuthStore((s) => s.logout)
-  const { token: themeToken } = theme.useToken()
 
   // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
   const selectedKey =
@@ -90,6 +129,18 @@ export default function MainLayout() {
         : location.pathname
   const menuCtx: MenuContext = { user, permissions }
   const menuItems = buildMenuItems(menuCtx)
+  const isMobile = useIsMobile()
+
+  const [collapsed, setCollapsed] = useState(
+    () => localStorage.getItem(SIDER_COLLAPSE_KEY) === '1',
+  )
+  // 折叠偏好持久化
+  useEffect(() => {
+    localStorage.setItem(SIDER_COLLAPSE_KEY, collapsed ? '1' : '0')
+  }, [collapsed])
+
+  const [pwdOpen, setPwdOpen] = useState(false)
+  const [tokensOpen, setTokensOpen] = useState(false)
 
   const userMenuItems: MenuProps['items'] = [
     {
@@ -103,46 +154,85 @@ export default function MainLayout() {
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
   ]
 
-  const [pwdOpen, setPwdOpen] = useState(false)
-  const [tokensOpen, setTokensOpen] = useState(false)
+  const pageTitle = resolveTitle(selectedKey)
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Sider breakpoint="lg" collapsedWidth="0" theme="light">
+    <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">
+      <Sider
+        width={216}
+        // 窄屏收起时完全隐藏（保留原 breakpoint 行为）；宽屏折叠为 64px 图标栏
+        collapsedWidth={isMobile ? 0 : 64}
+        collapsed={collapsed || isMobile}
+        breakpoint="lg"
+        onCollapse={(value, type) => {
+          // 窄屏响应式收起不写偏好（避免污染宽屏记忆），手动切换才持久化
+          if (type === 'clickTrigger') setCollapsed(value)
+        }}
+        trigger={null}
+        theme="light"
+        className="ud-glass ud-glass-strong ud-sider-shell"
+        style={{
+          position: 'sticky',
+          top: 0,
+          height: '100vh',
+          overflow: 'auto',
+        }}
+      >
         <div
           style={{
-            height: 48,
+            height: 56,
             margin: 12,
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'center',
+            justifyContent: collapsed ? 'center' : 'flex-start',
             gap: 8,
-            color: themeToken.colorPrimary,
+            paddingInline: collapsed ? 0 : 8,
           }}
         >
-          <DeploymentUnitOutlined style={{ fontSize: 22 }} />
-          <Typography.Title level={5} style={{ margin: 0 }} ellipsis>
-            UniDeploy
-          </Typography.Title>
+          <span className="ud-brand-mark" style={{ fontSize: 15 }}>
+            U
+          </span>
+          {!collapsed && (
+            <Typography.Title level={5} style={{ margin: 0 }} ellipsis>
+              UniDeploy
+            </Typography.Title>
+          )}
         </div>
         <Menu
           mode="inline"
+          inlineCollapsed={collapsed || isMobile}
+          className="ud-sider"
           selectedKeys={[selectedKey]}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
+          style={{ background: 'transparent', borderInlineEnd: 'none', paddingInline: 8 }}
         />
       </Sider>
-      <Layout>
+      <Layout style={{ background: 'transparent' }}>
         <Header
+          className="ud-glass-strong ud-header"
           style={{
-            background: themeToken.colorBgContainer,
             display: 'flex',
-            justifyContent: 'flex-end',
+            justifyContent: 'space-between',
             alignItems: 'center',
-            paddingInline: 24,
-            borderBottom: `1px solid ${themeToken.colorBorderSecondary}`,
+            paddingInline: 16,
+            position: 'sticky',
+            top: 0,
+            zIndex: 10,
           }}
         >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Button
+              type="text"
+              aria-pressed={collapsed}
+              data-testid="sider-toggle"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed((v) => !v)}
+            />
+            <Typography.Text strong data-testid="page-title">
+              {pageTitle}
+            </Typography.Text>
+          </div>
           <Dropdown
             menu={{
               items: userMenuItems,
@@ -162,16 +252,30 @@ export default function MainLayout() {
               },
             }}
           >
-            <span style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Avatar size="small" icon={<UserOutlined />} />
+            <span
+              style={{
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '4px 8px',
+                borderRadius: 8,
+              }}
+            >
+              {/* 渐变描边头像 */}
+              <span className="ud-avatar-ring">
+                <Avatar size={26} icon={<UserOutlined />} />
+              </span>
               {user?.username ?? '未知用户'}
             </span>
           </Dropdown>
         </Header>
         <Content style={{ padding: 24, overflow: 'auto' }}>
-          <ErrorBoundary>
-            <Outlet />
-          </ErrorBoundary>
+          <div className="ud-page-enter" key={location.pathname}>
+            <ErrorBoundary>
+              <Outlet />
+            </ErrorBoundary>
+          </div>
         </Content>
       </Layout>
       <ChangePasswordModal

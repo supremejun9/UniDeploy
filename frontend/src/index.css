@@ -1,6 +1,34 @@
+/* frontend/src/index.css */
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+body {
+  font-family: -apple-system, 'PingFang SC', 'Inter', sans-serif;
+  color: #0f172a;
+  background: #f4f4f5;
+}
+
+/* 玻璃 Card：白色描边与体系玻璃边框保持一致（圆角由组件层统一设置） */
+.ant-card.ud-glass {
+  border: 1px solid var(--ud-glass-border);
+}
+
+/* 登录页：窄屏隐藏品牌叙事区，单栏居中 */
+@media (max-width: 991px) {
+  .login-brand {
+    display: none;
+  }
+
+  .login-panel {
+    flex: 1 !important;
+  }
+}
+
+/* 品牌叙事标题：深靛墨色，自内联 #1E1B4B 收编为变量体系 */
+.login-brand-title.ant-typography {
+  color: #1e1b4b;
 }

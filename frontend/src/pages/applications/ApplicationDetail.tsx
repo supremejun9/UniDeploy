@@ -6,7 +6,7 @@ import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { ArrowLeftOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
+import { Alert, Button, Descriptions, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { getApplication } from '../../api/applications'
@@ -17,6 +17,9 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import StatusTag from '../../components/StatusTag'
 import EmptyState from '../../components/EmptyState'
+import GlassCard from '../../components/ui/GlassCard'
+import PageHeader from '../../components/ui/PageHeader'
+import { colors } from '../../theme/tokens'
 import { formatDuration } from '../../utils/format'
 import type { Paged } from '../../types/api'
 import type { Application, DeploymentLocation } from '../../types/application'
@@ -68,7 +71,11 @@ export default function ApplicationDetailPage() {
       title: '镜像 Tag',
       dataIndex: 'image_tag',
       width: 130,
-      render: (tag: string) => <Typography.Text code>{tag}</Typography.Text>,
+      render: (tag: string) => (
+        <Typography.Text code className="ud-mono">
+          {tag}
+        </Typography.Text>
+      ),
     },
     { title: '操作人', dataIndex: 'operator', width: 110 },
     {
@@ -86,15 +93,18 @@ export default function ApplicationDetailPage() {
   ]
 
   return (
-    <Card
-      title={
-        <Space>
-          <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => window.history.back()} />
-          {app.name}
-        </Space>
-      }
-    >
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <div>
+      <PageHeader
+        title={app.name}
+        subtitle="应用详情：配置、模板、发布与运行状态"
+        extra={
+          <Button icon={<ArrowLeftOutlined />} onClick={() => window.history.back()}>
+            返回
+          </Button>
+        }
+      />
+      <GlassCard>
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         {app.takeover ? (
           <>
             <Alert
@@ -130,7 +140,8 @@ export default function ApplicationDetailPage() {
           items={tabItems(app, tab, deploymentsQuery, deploymentColumns)}
         />
       </Space>
-    </Card>
+      </GlassCard>
+    </div>
   )
 }
 
@@ -147,7 +158,7 @@ function tabItems(
     tagColor: string,
   ) => {
     const locs = record.deployment_locations ?? []
-    if (locs.length === 0) return <span style={{ color: '#bfbfbf' }}>未部署</span>
+    if (locs.length === 0) return <span style={{ color: colors.textTertiary }}>未部署</span>
     const values = [...new Set(locs.map(pick).filter(Boolean))]
     return (
       <Space size={4} wrap>
@@ -201,7 +212,7 @@ function tabItems(
             </Descriptions.Item>
             <Descriptions.Item label="部署位置" span={2}>
               {(app.deployment_locations?.length ?? 0) === 0 ? (
-                <span style={{ color: '#bfbfbf' }}>未部署</span>
+                <span style={{ color: colors.textTertiary }}>未部署</span>
               ) : (
                 <Space size={8} wrap>
                   {renderLocations(app, (l) => l.environment_name, 'geekblue')}

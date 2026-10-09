@@ -2,11 +2,13 @@ import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { LockOutlined, UserOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Divider, Form, Input, Typography, message } from 'antd'
-import { login, oauth2LoginURL } from '../api/auth'
-import { fetchPublicConfig } from '../api/auth'
+import { Alert, Button, Divider, Form, Input, Typography, message } from 'antd'
+import { login, oauth2LoginURL, fetchPublicConfig } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
+
+// 登录页特性 chips（品牌叙事区）
+const featureChips = ['灰度发布', '一键回滚', 'DORA 度量']
 
 export default function LoginPage() {
   const navigate = useNavigate()
@@ -40,58 +42,125 @@ export default function LoginPage() {
 
   return (
     <div
+      className="ud-page-bg"
       style={{
         minHeight: '100vh',
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'linear-gradient(135deg, #f5f7fa 0%, #e4e9f2 100%)',
-        padding: 16,
+        overflow: 'hidden',
       }}
     >
-      <Card style={{ width: 380, boxShadow: '0 4px 16px rgba(0,0,0,0.08)' }}>
-        <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <Typography.Title level={3} style={{ marginBottom: 4 }}>
+      {/* 左侧品牌叙事区（≥992px 显示） */}
+      <div
+        className="login-brand"
+        style={{
+          flex: 1.2,
+          padding: '40px 48px',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          position: 'relative',
+          zIndex: 1,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="ud-brand-mark">U</span>
+          <Typography.Title level={4} style={{ margin: 0 }}>
             UniDeploy
           </Typography.Title>
-          <Typography.Text type="secondary">统一云原生交付平台</Typography.Text>
         </div>
-        <Form layout="vertical" onFinish={onFinish} autoComplete="off" size="large">
-          <Form.Item
-            name="username"
-            rules={[{ required: true, message: '请输入用户名' }]}
-          >
-            <Input prefix={<UserOutlined />} placeholder="用户名" />
-          </Form.Item>
-          <Form.Item
-            name="password"
-            rules={[{ required: true, message: '请输入密码' }]}
-          >
-            <Input.Password prefix={<LockOutlined />} placeholder="密码" />
-          </Form.Item>
-          <Form.Item style={{ marginBottom: 12 }}>
-            <Button type="primary" htmlType="submit" block loading={loading}>
-              登录
-            </Button>
-          </Form.Item>
-        </Form>
-        {publicConfig?.oauth2_enabled && (
-          <>
-            <Divider plain style={{ margin: '8px 0' }}>
-              或
-            </Divider>
-            <Button block href={oauth2LoginURL}>
-              使用 SSO 登录
-            </Button>
-          </>
-        )}
-        <Alert
-          style={{ marginTop: 16 }}
-          type="info"
-          showIcon
-          message="开发环境默认账号 admin / admin123"
-        />
-      </Card>
+        <div>
+          <Typography.Title level={2} className="login-brand-title" style={{ lineHeight: 1.35 }}>
+            让每一次发布
+            <br />
+            优雅且可控
+          </Typography.Title>
+          <Typography.Text type="secondary" style={{ fontSize: 15 }}>
+            应用 · 构建 · 审批 · 部署 · 回滚，一站式云原生交付平台
+          </Typography.Text>
+          <div style={{ marginTop: 16 }}>
+            {featureChips.map((chip) => (
+              <span key={chip} className="ud-chip">
+                ◉ {chip}
+              </span>
+            ))}
+          </div>
+        </div>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          © 2026 UniDeploy
+        </Typography.Text>
+      </div>
+
+      {/* 右侧玻璃表单卡 */}
+      <div
+        className="login-panel"
+        style={{
+          flex: 1,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 16,
+          position: 'relative',
+          zIndex: 1,
+        }}
+      >
+        <div
+          className="ud-glass"
+          style={{
+            width: 400,
+            maxWidth: '100%',
+            borderRadius: 16,
+            padding: 28,
+          }}
+        >
+          <div style={{ marginBottom: 20 }}>
+            <Typography.Title level={3} style={{ marginBottom: 2 }}>
+              欢迎回来
+            </Typography.Title>
+            <Typography.Text type="secondary">登录你的工作台</Typography.Text>
+          </div>
+          <Form layout="vertical" onFinish={onFinish} autoComplete="off" size="large">
+            <Form.Item
+              name="username"
+              rules={[{ required: true, message: '请输入用户名' }]}
+            >
+              <Input prefix={<UserOutlined />} placeholder="用户名" />
+            </Form.Item>
+            <Form.Item
+              name="password"
+              rules={[{ required: true, message: '请输入密码' }]}
+            >
+              <Input.Password prefix={<LockOutlined />} placeholder="密码" />
+            </Form.Item>
+            <Form.Item style={{ marginBottom: 12 }}>
+              <Button
+                type="primary"
+                htmlType="submit"
+                block
+                loading={loading}
+                className="ud-gradient-btn"
+              >
+                登 录
+              </Button>
+            </Form.Item>
+          </Form>
+          {publicConfig?.oauth2_enabled && (
+            <>
+              <Divider plain style={{ margin: '8px 0' }}>
+                或
+              </Divider>
+              <Button block href={oauth2LoginURL}>
+                企业 SSO（Keycloak）登录
+              </Button>
+            </>
+          )}
+          <Alert
+            style={{ marginTop: 16 }}
+            type="info"
+            showIcon
+            message="开发环境默认账号 admin / admin123"
+          />
+        </div>
+      </div>
     </div>
   )
 }

@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RollbackOutlined } from '@ant-design/icons'
 import {
   Button,
-  Card,
   DatePicker,
   Form,
   Input,
@@ -12,7 +11,6 @@ import {
   Select,
   Space,
   Table,
-  Tag,
   Tooltip,
   Typography,
   message,
@@ -29,6 +27,9 @@ import DisabledWithReason from '../components/DisabledWithReason'
 import DeploymentDetail from '../components/deployment/DeploymentDetail'
 import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
+import GlassCard from '../components/ui/GlassCard'
+import PageHeader from '../components/ui/PageHeader'
+import StatusPill from '../components/ui/StatusPill'
 import { formatDuration } from '../utils/format'
 import type { DeploymentRecord, DeploymentStatus } from '../types/deployment'
 
@@ -200,7 +201,11 @@ export default function DeploymentHistoryPage() {
       title: '镜像 Tag',
       dataIndex: 'image_tag',
       width: 130,
-      render: (tag: string) => <Typography.Text code>{tag}</Typography.Text>,
+      render: (tag: string) => (
+        <Typography.Text code className="ud-mono">
+          {tag}
+        </Typography.Text>
+      ),
     },
     {
       title: '操作人',
@@ -278,22 +283,27 @@ export default function DeploymentHistoryPage() {
   ]
 
   return (
-    <Card
-      title="部署历史"
-      extra={
-        hasActive ? (
-          <Tag color="processing">有部署进行中，列表自动刷新中…</Tag>
-        ) : (
-          <Button
-            icon={<RollbackOutlined />}
-            onClick={() => queryClient.invalidateQueries({ queryKey: ['deployments'] })}
-            loading={isFetching}
-          >
-            刷新
-          </Button>
-        )
-      }
-    >
+    <div>
+      <PageHeader
+        title="部署历史"
+        subtitle="全量部署记录检索、失败下钻与一键回滚"
+        extra={
+          hasActive ? (
+            <StatusPill tone="running" pulsing>
+              有部署进行中，列表自动刷新中…
+            </StatusPill>
+          ) : (
+            <Button
+              icon={<RollbackOutlined />}
+              onClick={() => queryClient.invalidateQueries({ queryKey: ['deployments'] })}
+              loading={isFetching}
+            >
+              刷新
+            </Button>
+          )
+        }
+      />
+      <GlassCard>
       <Space wrap style={{ marginBottom: 16 }}>
         <Select
           style={{ width: 220 }}
@@ -383,15 +393,6 @@ export default function DeploymentHistoryPage() {
         }}
       />
 
-      <style>{`
-        .deployment-row-highlight > td {
-          background-color: rgba(82, 196, 26, 0.15) !important;
-        }
-        .deployment-row-highlight:hover > td {
-          background-color: rgba(82, 196, 26, 0.25) !important;
-        }
-      `}</style>
-
       <Modal
         title="回滚确认"
         open={!!rollbackTarget}
@@ -432,6 +433,7 @@ export default function DeploymentHistoryPage() {
           </>
         )}
       </Modal>
-    </Card>
+      </GlassCard>
+    </div>
   )
 }

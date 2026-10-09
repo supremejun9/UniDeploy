@@ -1,0 +1,206 @@
+/* frontend/src/theme/motion.css
+   克制中性浅色体系：CSS 变量、页面基底、实色卡片工具类、动效 keyframes。
+   选择器全部收敛在本文件，业务代码只允许引用工具类，不允许手写主题样式。 */
+
+:root {
+  --ud-primary: #4f46e5;
+  --ud-primary-secondary: #4338ca;
+  --ud-accent: #312e81;
+  --ud-text-primary: #18181b;
+  --ud-text-secondary: #52525b;
+  --ud-text-tertiary: #a1a1aa;
+  --ud-success: #16a34a;
+  --ud-running: #4f46e5;
+  --ud-warning: #d97706;
+  --ud-error: #dc2626;
+  --ud-neutral: #71717a;
+  --ud-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  --ud-dur-fast: 150ms;
+  --ud-dur-base: 250ms;
+  --ud-dur-slow: 400ms;
+  --ud-glass-bg: #FFFFFF;
+  --ud-glass-border: #e4e4e7;
+  --ud-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --ud-shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+/* ---- 页面基底：纵向明度渐变，比白卡深一档以撑出卡片轮廓 ---- */
+.ud-page-bg {
+  position: relative;
+  background: linear-gradient(180deg, #f4f4f5 0%, #ebebee 100%);
+}
+
+/* ---- 实色卡片工具类 ---- */
+.ud-glass {
+  background: var(--ud-glass-bg);
+  border: 1px solid var(--ud-glass-border);
+  box-shadow: var(--ud-shadow-card);
+  transition: box-shadow var(--ud-dur-base) var(--ud-easing),
+    transform var(--ud-dur-base) var(--ud-easing);
+}
+
+.ud-glass-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--ud-shadow-card-hover);
+}
+
+/* 壳层（Sider/Header）同色实底，与卡片一致 */
+.ud-glass-strong {
+  background: #FFFFFF;
+}
+
+.ud-sider-shell {
+  border-right: 1px solid var(--ud-glass-border);
+}
+
+.ud-header {
+  border-bottom: 1px solid var(--ud-glass-border);
+}
+
+.ud-avatar-ring {
+  display: inline-flex;
+  border-radius: 50%;
+  padding: 1.5px;
+  background: linear-gradient(135deg, var(--ud-primary), var(--ud-accent));
+}
+
+/* ---- 状态 pill（配合 StatusPill 组件的 --ud-pill-color） ---- */
+.ud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ud-pill-color, var(--ud-neutral));
+  background: color-mix(in srgb, var(--ud-pill-color, var(--ud-neutral)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ud-pill-color, var(--ud-neutral)) 24%, transparent);
+  white-space: nowrap;
+}
+
+.ud-pill-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ud-pill-color, var(--ud-neutral));
+}
+
+/* 进行中流光 */
+.ud-pill-pulsing .ud-pill-dot {
+  animation: ud-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ud-pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--ud-pill-color) 45%, transparent); }
+  50% { opacity: 0.6; box-shadow: 0 0 0 4px color-mix(in srgb, var(--ud-pill-color) 0%, transparent); }
+}
+
+/* ---- 入场动效（配合 useReveal） ---- */
+.ud-reveal {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.ud-reveal.ud-reveal-in {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--ud-dur-slow) var(--ud-easing),
+    transform var(--ud-dur-slow) var(--ud-easing);
+  transition-delay: var(--ud-reveal-delay, 0ms);
+}
+
+/* 页面切换淡入 */
+.ud-page-enter {
+  animation: ud-fade-up var(--ud-dur-slow) var(--ud-easing) both;
+}
+
+@keyframes ud-fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- 品牌元素 ---- */
+.ud-brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--ud-primary), var(--ud-accent));
+  color: #fff;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* 品牌特性 chips（登录页叙事区），内联样式收编于此 */
+.ud-chip {
+  display: inline-block;
+  background: #FFFFFF;
+  border: 1px solid var(--ud-glass-border);
+  border-radius: 999px;
+  padding: 3px 12px;
+  margin: 4px 6px 0 0;
+  font-size: 13px;
+  color: var(--ud-text-secondary);
+}
+
+/* ---- 侧边菜单激活态：左缘渐变指示条 ---- */
+.ud-sider .ant-menu-item-selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 20%;
+  height: 60%;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--ud-primary), var(--ud-accent));
+}
+
+/* 渐变主按钮：提升特异性压过 antd CSS-in-JS 的后置注入（.ant-btn-variant-solid） */
+.ant-btn.ud-gradient-btn {
+  background: linear-gradient(135deg, var(--ud-primary) 0%, var(--ud-primary-secondary) 100%);
+}
+
+.ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):hover,
+.ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):focus-visible {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ud-primary) 90%, #000) 0%,
+    color-mix(in srgb, var(--ud-primary-secondary) 90%, #000) 100%
+  );
+}
+
+/* ---- 数字等宽 ---- */
+.ud-mono {
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 回滚/构建触发的新记录行高亮（部署历史与流水线共用，自页面内联 <style> 收编） */
+.deployment-row-highlight > td,
+.pipeline-row-highlight > td {
+  background-color: color-mix(in srgb, var(--ud-success) 14%, transparent) !important;
+}
+
+.deployment-row-highlight:hover > td,
+.pipeline-row-highlight:hover > td {
+  background-color: color-mix(in srgb, var(--ud-success) 22%, transparent) !important;
+}
+
+/* ---- 降级：用户偏好减少动效时全部静止 ---- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .ud-reveal {
+    opacity: 1;
+    transform: none;
+  }
+}

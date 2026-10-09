@@ -21,7 +21,6 @@ import {
   Space,
   Switch,
   Table,
-  Tag,
   Tooltip,
   Typography,
   message,
@@ -44,14 +43,25 @@ import LogViewer from '../LogViewer'
 import PipelineStages from './PipelineStages'
 import { formatDuration } from '../../utils/format'
 import StatusTag from '../StatusTag'
+import StatusPill from '../ui/StatusPill'
+import type { PillTone } from '../ui/StatusPill'
+import { colors } from '../../theme/tokens'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 
-const runStatusMeta: Record<PipelineRunStatus, { color: string; text: string }> = {
-  pending: { color: 'default', text: '排队中' },
-  running: { color: 'processing', text: '构建中' },
-  success: { color: 'success', text: '成功' },
-  failed: { color: 'error', text: '失败' },
-  aborted: { color: 'warning', text: '已中止' },
+const runStatusTone: Record<PipelineRunStatus, PillTone> = {
+  pending: 'neutral',
+  running: 'running',
+  success: 'success',
+  failed: 'error',
+  aborted: 'warning',
+}
+
+const runStatusText: Record<PipelineRunStatus, string> = {
+  pending: '排队中',
+  running: '构建中',
+  success: '成功',
+  failed: '失败',
+  aborted: '已中止',
 }
 
 interface ParamPair {
@@ -321,9 +331,9 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             </Descriptions.Item>
             <Descriptions.Item label="自动触发">
               {pipeline.auto_trigger ? (
-                <Tag color="success">Git push 自动构建</Tag>
+                <StatusPill tone="success">Git push 自动构建</StatusPill>
               ) : (
-                <Tag>仅手动触发</Tag>
+                <StatusPill tone="neutral">仅手动触发</StatusPill>
               )}
             </Descriptions.Item>
           </Descriptions>
@@ -347,15 +357,6 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           该应用尚未配置流水线{canManage ? '，点击右上角「配置流水线」关联 Jenkins Job' : '，请联系管理员配置'}
         </Typography.Text>
       )}
-
-      <style>{`
-        .pipeline-row-highlight > td {
-          background-color: rgba(82, 196, 26, 0.15) !important;
-        }
-        .pipeline-row-highlight:hover > td {
-          background-color: rgba(82, 196, 26, 0.25) !important;
-        }
-      `}</style>
 
       <Modal
         title={pipeline ? '修改流水线配置' : '配置流水线'}
@@ -428,7 +429,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         destroyOnClose
         width={560}
       >
-        <p style={{ color: 'rgba(0,0,0,0.45)' }}>
+        <p style={{ color: colors.textTertiary }}>
           留空的参数将使用流水线默认值：{pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
         </p>
         <Form<TriggerFormValues> form={triggerForm} layout="vertical" onFinish={(values) => triggerMutation.mutate(values)}>
@@ -569,7 +570,7 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActiveRun])
 
-  const meta = runStatusMeta[currentRun.status]
+  const meta = runStatusTone[currentRun.status]
   const detail = currentRun.failure_detail
   // 复制全部：失败诊断 + 追踪编号 + 构建日志
   const copyText = [...diagnostics, ...lines].join('\n')
@@ -579,9 +580,11 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
       title={
         <Space>
           <span>构建详情 · {currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
-          <Tag color={meta.color}>{meta.text}</Tag>
-          {!isActiveRun && <span style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)' }}>已结束（日志快照）</span>}
-          {isActiveRun && <span style={{ fontSize: 12, color: 'rgba(0,0,0,0.45)' }}>每 2s 自动刷新</span>}
+          <StatusPill tone={meta} pulsing={meta === 'running'}>
+            {runStatusText[currentRun.status]}
+          </StatusPill>
+          {!isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>已结束（日志快照）</span>}
+          {isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>每 2s 自动刷新</span>}
         </Space>
       }
       open
@@ -623,8 +626,8 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
       {diagnostics.length > 0 && (
         <pre
           style={{
-            background: 'rgba(255,77,79,0.06)',
-            border: '1px solid rgba(255,77,79,0.25)',
+            background: 'color-mix(in srgb, var(--ud-error) 6%, transparent)',
+            border: '1px solid color-mix(in srgb, var(--ud-error) 25%, transparent)',
             borderRadius: 6,
             padding: '8px 12px',
             fontSize: 12,

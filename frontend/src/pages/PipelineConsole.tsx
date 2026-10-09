@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { FileTextOutlined, RocketOutlined } from '@ant-design/icons'
-import { Button, Card, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Button, Select, Space, Table, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
@@ -10,6 +10,9 @@ import { listPipelineRuns } from '../api/pipelines'
 import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
 import StatusTag from '../components/StatusTag'
 import EmptyState from '../components/EmptyState'
+import GlassCard from '../components/ui/GlassCard'
+import PageHeader from '../components/ui/PageHeader'
+import StatusPill from '../components/ui/StatusPill'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { formatDuration } from '../utils/format'
@@ -85,7 +88,17 @@ export default function PipelineConsolePage() {
       },
     },
     { title: 'Jenkins Job', dataIndex: ['pipeline', 'jenkins_job_name'], ellipsis: true },
-    { title: '构建号', dataIndex: 'jenkins_build_id', width: 100, align: 'center', render: (id: number, record) => <Button type="link" onClick={() => setLogsRun(record)}>{id > 0 ? `#${id}` : '未创建构建'}</Button> },
+    {
+      title: '构建号',
+      dataIndex: 'jenkins_build_id',
+      width: 100,
+      align: 'center',
+      render: (id: number, record) => (
+        <Button type="link" className="ud-mono" onClick={() => setLogsRun(record)}>
+          {id > 0 ? `#${id}` : '未创建构建'}
+        </Button>
+      ),
+    },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
       title: '状态',
@@ -97,7 +110,7 @@ export default function PipelineConsolePage() {
       title: '耗时',
       dataIndex: 'duration_seconds',
       width: 90,
-      render: (v: number | null) => formatDuration(v),
+      render: (v: number | null) => <span className="ud-mono">{formatDuration(v)}</span>,
     },
     {
       title: '操作',
@@ -128,7 +141,11 @@ export default function PipelineConsolePage() {
 
   return (
     <div>
-      <Card title="构建记录">
+      <PageHeader
+        title="构建记录"
+        subtitle="流水线触发、日志下钻与交付跳转"
+      />
+      <GlassCard>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           <Space wrap>
             <Select
@@ -175,17 +192,19 @@ export default function PipelineConsolePage() {
             </Typography.Text>
           )}
         </Space>
-      </Card>
+      </GlassCard>
 
-      <Card
+      <GlassCard
         title="构建历史（全部应用）"
         style={{ marginTop: 16 }}
         extra={
           <Space>
-            {createdAfterParam && <Tag color="blue">仅看 {createdAfterParam.slice(0, 10)} 之后的构建</Tag>}
+            {createdAfterParam && <StatusPill tone="running">仅看 {createdAfterParam.slice(0, 10)} 之后的构建</StatusPill>}
             {statusParam && <StatusTag status={statusParam} />}
             {(allRuns?.items ?? []).some((r) => r.status === 'pending' || r.status === 'running') && (
-              <Tag color="processing">有构建进行中，自动刷新中…</Tag>
+              <StatusPill tone="running" pulsing>
+                有构建进行中，自动刷新中…
+              </StatusPill>
             )}
           </Space>
         }
@@ -208,7 +227,7 @@ export default function PipelineConsolePage() {
             ),
           }}
         />
-      </Card>
+      </GlassCard>
 
       {logsRun && (
         <BuildLogDrawer key={logsRun.id} run={logsRun} onClose={() => setLogsRun(null)} onRunUpdate={() => undefined} />

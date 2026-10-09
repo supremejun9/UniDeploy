@@ -26,3 +26,6 @@ frontend/playwright-report/
 
 # logs
 *.log
+
+# brainstorm visual companion
+.superpowers/
