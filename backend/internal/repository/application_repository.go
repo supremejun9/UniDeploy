@@ -58,10 +58,10 @@ func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilte
 		)
 	}
 	if f.Namespace != "" {
-		// 按命名空间筛选：接管应用取 binding.namespace；普通应用命名空间即应用名，且须实际部署过
+		// 按命名空间筛选：接管应用取 binding.namespace；普通应用命名空间取部署记录或 GitOps 绑定，且须实际部署过
 		query = query.Where(
 			"((applications.takeover IS NOT NULL AND applications.takeover->>'status' = 'registered' AND applications.takeover->>'namespace' = ?) "+
-				"OR (applications.takeover IS NULL AND applications.name = ? AND EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id)))",
+				"OR (applications.takeover IS NULL AND EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id AND COALESCE(NULLIF(dr.namespace, ''), NULLIF(applications.gitops->>'namespace', ''), applications.name) = ?)))",
 			f.Namespace, f.Namespace,
 		)
 	}
@@ -92,7 +92,7 @@ func (r *ApplicationRepository) List(ctx context.Context, f ApplicationListFilte
 }
 
 // attachDeploymentLocations 为本页应用装配部署位置（环境+命名空间，多值）：
-// 普通应用取部署记录去重环境（命名空间=应用名），接管应用仅取 registered 状态的 binding
+// 普通应用取部署记录去重环境（命名空间优先取部署记录，兼容旧应用名默认值），接管应用仅取 registered 状态的 binding
 func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, items []model.Application) error {
 	if len(items) == 0 {
 		return nil
@@ -111,8 +111,9 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 	type appEnv struct {
 		ApplicationID string
 		EnvironmentID string
+		Namespace     string
 	}
-	deployed := make(map[string][]string, len(items))
+	deployed := make(map[string][]appEnv, len(items))
 	nonTakeover := make([]string, 0, len(items))
 	for i := range items {
 		app := &items[i]
@@ -128,13 +129,13 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 	if len(nonTakeover) > 0 {
 		var pairs []appEnv
 		if err := r.db.WithContext(ctx).Table("deployment_records").
-			Select("DISTINCT application_id, environment_id").
+			Select("DISTINCT application_id, environment_id, namespace").
 			Where("application_id IN ?", nonTakeover).
 			Scan(&pairs).Error; err != nil {
 			return err
 		}
 		for _, p := range pairs {
-			deployed[p.ApplicationID] = append(deployed[p.ApplicationID], p.EnvironmentID)
+			deployed[p.ApplicationID] = append(deployed[p.ApplicationID], p)
 			addEnv(p.EnvironmentID)
 		}
 	}
@@ -161,11 +162,16 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 				})
 			}
 		} else {
-			for _, envID := range deployed[app.ID] {
+			for _, location := range deployed[app.ID] {
+				envID := location.EnvironmentID
+				namespace := location.Namespace
+				if namespace == "" {
+					namespace = app.DeploymentNamespace()
+				}
 				locs = append(locs, model.DeploymentLocation{
 					EnvironmentID:   envID,
 					EnvironmentName: envNames[envID],
-					Namespace:       app.Name,
+					Namespace:       namespace,
 				})
 			}
 		}
@@ -233,8 +239,9 @@ func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Contex
 	}
 	var nsRows []struct{ Namespace string }
 	nsQuery := r.db.WithContext(ctx).Table("applications a").
-		Select("DISTINCT a.name AS namespace").
-		Where("a.deleted_at IS NULL AND EXISTS (SELECT 1 FROM deployment_records d WHERE d.application_id = a.id)")
+		Select("DISTINCT COALESCE(NULLIF(d.namespace, ''), NULLIF(a.gitops->>'namespace', ''), a.name) AS namespace").
+		Joins("JOIN deployment_records d ON d.application_id = a.id").
+		Where("a.deleted_at IS NULL AND a.takeover IS NULL")
 	if memberScoped {
 		nsQuery = nsQuery.Where("EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = a.id AND m.user_id = ? AND m.deleted_at IS NULL)", memberUserID)
 	}

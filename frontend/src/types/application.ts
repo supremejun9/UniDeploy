@@ -21,7 +21,14 @@ export interface Application {
   deployment_config?: DeploymentConfig
   deployment_config_error?: string
   takeover?: TakeoverBinding
-  gitops?: { repo_url: string; revision: string; chart_path: string; values_path: string }
+  gitops?: {
+    repo_url: string
+    revision: string
+    chart_path: string
+    values_path: string
+    environment_id?: string
+    namespace?: string
+  }
   // 列表接口装配的部署位置；详情等接口可能不带
   deployment_locations?: DeploymentLocation[]
   id: string
@@ -78,6 +85,8 @@ export interface DeploymentLocationOptions {
 }
 
 export interface CreateApplicationPayload {
+  environment_id?: string
+  namespace?: string
   name: string
   git_repo: string
   dockerfile_path?: string

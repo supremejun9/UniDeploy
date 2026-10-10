@@ -23,10 +23,20 @@ type TakeoverBinding struct {
 
 // GitOpsBinding pins a normal application's deployment source independently of its code repository.
 type GitOpsBinding struct {
-	RepoURL    string `json:"repo_url"`
-	Revision   string `json:"revision"`
-	ChartPath  string `json:"chart_path"`
-	ValuesPath string `json:"values_path"`
+	EnvironmentID string `json:"environment_id,omitempty"`
+	Namespace     string `json:"namespace,omitempty"`
+	RepoURL       string `json:"repo_url"`
+	Revision      string `json:"revision"`
+	ChartPath     string `json:"chart_path"`
+	ValuesPath    string `json:"values_path"`
+}
+
+// DeploymentNamespace preserves the legacy app-name default for existing applications.
+func (a *Application) DeploymentNamespace() string {
+	if a.GitOps != nil && a.GitOps.Namespace != "" {
+		return a.GitOps.Namespace
+	}
+	return a.Name
 }
 
 // DeploymentLocation 应用的一次部署位置：环境 + 命名空间。
@@ -44,7 +54,7 @@ type Application struct {
 	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`
 	Takeover              *TakeoverBinding             `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
 	// DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
-	// 去重的环境（命名空间=应用名），接管应用取 binding（状态须为 registered）
+	// 去重的环境（命名空间优先取部署记录，兼容旧应用名默认值），接管应用取 binding（状态须为 registered）
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
 	ID                  string               `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）

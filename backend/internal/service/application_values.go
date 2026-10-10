@@ -59,7 +59,7 @@ func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*mode
 func (s *ApplicationService) defaultValuesBinding(ctx context.Context, app *model.Application) (*model.TakeoverBinding, error) {
 	if app.GitOps != nil {
 		b := app.GitOps
-		return &model.TakeoverBinding{Status: "registered", RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: app.Name}, nil
+		return &model.TakeoverBinding{Status: "registered", RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: app.DeploymentNamespace(), EnvironmentID: b.EnvironmentID}, nil
 	}
 	if s.gitlabs == nil {
 		return nil, errx.ServiceUnavailable("GitLab 仓库服务未配置")
@@ -78,12 +78,13 @@ func (s *ApplicationService) valuesRequireApproval(ctx context.Context, app *mod
 	var envIDs []string
 	if app.Takeover.EnvironmentID != "" {
 		envIDs = []string{app.Takeover.EnvironmentID}
-	} else if s.deploys != nil {
-		var err error
-		envIDs, err = s.deploys.FindEnvironmentIDsByApplication(ctx, app.ID)
+	}
+	if s.deploys != nil && (app.Takeover.EnvironmentID == "" || app.GitOps != nil) {
+		deployedEnvIDs, err := s.deploys.FindEnvironmentIDsByApplication(ctx, app.ID)
 		if err != nil {
 			return false, err
 		}
+		envIDs = append(envIDs, deployedEnvIDs...)
 	}
 	for _, envID := range envIDs {
 		if s.envs == nil {

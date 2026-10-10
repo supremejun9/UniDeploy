@@ -24,6 +24,8 @@ func NewApplicationHandler(svc *service.ApplicationService, members *service.App
 }
 
 type CreateApplicationRequest struct {
+	EnvironmentID        string `json:"environment_id"`
+	Namespace            string `json:"namespace"`
 	Name                 string `json:"name" binding:"required" example:"user-service"`
 	GitRepo              string `json:"git_repo" binding:"required" example:"https://git.example.com/team/user-service.git"`
 	DockerfilePath       string `json:"dockerfile_path" example:"/Dockerfile"`
@@ -152,6 +154,8 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		return
 	}
 	app, err := h.svc.Create(c.Request.Context(), service.CreateApplicationInput{
+		EnvironmentID:        req.EnvironmentID,
+		Namespace:            req.Namespace,
 		Name:                 req.Name,
 		GitRepo:              req.GitRepo,
 		DockerfilePath:       req.DockerfilePath,

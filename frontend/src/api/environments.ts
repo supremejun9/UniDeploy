@@ -15,6 +15,13 @@ export async function listEnvironments(params?: { is_active?: boolean }): Promis
   return res.data
 }
 
+export async function listEnvironmentNamespaces(id: string): Promise<string[]> {
+  const res = await client.get<ApiEnvelope<string[]>, ApiEnvelope<string[]>>(
+    `/v1/environments/${id}/namespaces`,
+  )
+  return res.data
+}
+
 export async function createEnvironment(payload: CreateEnvironmentPayload): Promise<Environment> {
   const res = await client.post<ApiEnvelope<Environment>, ApiEnvelope<Environment>>(
     '/v1/environments',
@@ -39,8 +46,9 @@ export async function deleteEnvironment(id: string): Promise<void> {
 }
 
 export async function testEnvironmentConnection(id: string): Promise<ConnectionTestResult> {
-  const res = await client.post<ApiEnvelope<ConnectionTestResult>, ApiEnvelope<ConnectionTestResult>>(
-    `/v1/environments/${id}/test-connection`,
-  )
+  const res = await client.post<
+    ApiEnvelope<ConnectionTestResult>,
+    ApiEnvelope<ConnectionTestResult>
+  >(`/v1/environments/${id}/test-connection`)
   return res.data
 }

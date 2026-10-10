@@ -16,13 +16,17 @@ import (
 
 // initializeGitOps creates only the application's values; the shared Chart is never overwritten.
 // A valid pre-existing values file can be reused after an ambiguous Git/DB result, without modifying it.
-func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Application) error {
+func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Application, environmentID, namespace string) error {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	binding, err := s.defaultValuesBinding(ctx, app)
 	if err != nil {
 		return err
 	}
+	if namespace != "" {
+		binding.Namespace = namespace
+	}
+	binding.EnvironmentID = environmentID
 	copy := *app
 	copy.Takeover = binding
 	client, project, err := s.valuesClient(ctx, &copy)
@@ -38,7 +42,7 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 	}
 	file, err := client.GetFile(ctx, project, binding.ValuesPath, binding.Revision)
 	if err == nil {
-		if err := validateBootstrapFile(file, app.Name); err != nil {
+		if err := validateBootstrapFile(file, app.Name, binding.Namespace); err != nil {
 			return err
 		}
 	} else if errors.Is(err, gitlab.ErrNotFound) {
@@ -58,7 +62,7 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 			}
 			imageURL = cred.RegistryURL
 		}
-		content, err = bootstrapValues(content, app, imageURL)
+		content, err = bootstrapValues(content, app, imageURL, binding.Namespace)
 		if err != nil {
 			return err
 		}
@@ -69,34 +73,34 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 			if readErr != nil {
 				return valuesGitError(err)
 			}
-			if err := validateBootstrapFile(existing, app.Name); err != nil {
+			if err := validateBootstrapFile(existing, app.Name, binding.Namespace); err != nil {
 				return err
 			}
 		}
 	} else {
 		return valuesGitError(err)
 	}
-	app.GitOps = &model.GitOpsBinding{RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath, ValuesPath: binding.ValuesPath}
+	app.GitOps = &model.GitOpsBinding{EnvironmentID: environmentID, Namespace: binding.Namespace, RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath, ValuesPath: binding.ValuesPath}
 	return nil
 }
 
-func validateBootstrapFile(file *gitlab.File, name string) error {
+func validateBootstrapFile(file *gitlab.File, name, namespace string) error {
 	content, err := file.DecodedContent()
 	if err != nil {
 		return errx.Validation("已有部署模板无法解码，未覆盖")
 	}
-	if _, err := readDeploymentConfig(content, name, name); err != nil {
-		return errx.Conflict("已有 values 文件与此应用不兼容，请核对模板；未覆盖原文件")
+	if _, err := readDeploymentConfig(content, name, namespace); err != nil {
+		return errx.Conflict("已有 values 文件与此应用或所选名称空间不兼容，请核对模板；未覆盖原文件")
 	}
 	return nil
 }
 
-func bootstrapValues(defaults string, app *model.Application, imageURL string) (string, error) {
+func bootstrapValues(defaults string, app *model.Application, imageURL, namespace string) (string, error) {
 	var values map[string]any
 	if err := yaml.Unmarshal([]byte(defaults), &values); err != nil || values == nil {
 		return "", errx.Validation("基础模板 values YAML 无效")
 	}
-	values["app"] = map[string]any{"name": app.Name, "namespace": app.Name}
+	values["app"] = map[string]any{"name": app.Name, "namespace": namespace}
 	imageRepo := app.Name
 	if imageURL != "" {
 		raw := imageURL
@@ -121,7 +125,7 @@ func bootstrapValues(defaults string, app *model.Application, imageURL string) (
 	if err != nil {
 		return "", err
 	}
-	if _, err := readDeploymentConfig(string(content), app.Name, app.Name); err != nil {
+	if _, err := readDeploymentConfig(string(content), app.Name, namespace); err != nil {
 		return "", err
 	}
 	return "# UniDeploy 自动初始化；部署时使用所选镜像 Tag。\n" + string(content), nil

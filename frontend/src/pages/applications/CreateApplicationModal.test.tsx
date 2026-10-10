@@ -1,0 +1,99 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApplication } from '../../api/applications'
+import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
+import { listCredentials } from '../../api/settings'
+import type { Environment } from '../../types/environment'
+import CreateApplicationModal from './CreateApplicationModal'
+
+vi.mock('../../api/applications', () => ({ createApplication: vi.fn() }))
+vi.mock('../../api/environments', () => ({
+  listEnvironments: vi.fn(),
+  listEnvironmentNamespaces: vi.fn(),
+}))
+vi.mock('../../api/settings', () => ({ listCredentials: vi.fn() }))
+
+function renderModal() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return render(
+    <QueryClientProvider client={client}>
+      <CreateApplicationModal open onClose={vi.fn()} onSuccess={vi.fn()} />
+    </QueryClientProvider>,
+  )
+}
+
+async function choose(label: string, text: string) {
+  fireEvent.mouseDown(screen.getByLabelText(label))
+  fireEvent.click(await screen.findByText(text, { selector: '.ant-select-item-option-content' }))
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(listEnvironments).mockResolvedValue([
+    { id: 'env-1', name: '测试环境' },
+    { id: 'env-2', name: '另一个环境' },
+  ] as Environment[])
+  vi.mocked(listEnvironmentNamespaces).mockImplementation(async (id) =>
+    id === 'env-1' ? ['kr-local'] : ['default'],
+  )
+  vi.mocked(listCredentials).mockResolvedValue([])
+})
+
+describe('创建应用名称空间', () => {
+  it('从所选环境读取名称空间并随创建请求提交', async () => {
+    renderModal()
+    expect(screen.getByLabelText('名称空间')).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('应用名称'), { target: { value: 'unideploy' } })
+    fireEvent.change(screen.getByLabelText('源码 Git 仓库地址'), {
+      target: { value: 'https://git.example/test.git' },
+    })
+    await choose('K8s 环境', '测试环境')
+    await waitFor(() => expect(screen.getByLabelText('名称空间')).not.toBeDisabled())
+    await choose('名称空间', 'kr-local')
+    fireEvent.click(screen.getByRole('button', { name: '创 建' }))
+    await waitFor(() =>
+      expect(createApplication).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environment_id: 'env-1',
+          namespace: 'kr-local',
+          name: 'unideploy',
+        }),
+        expect.anything(),
+      ),
+    )
+    expect(listEnvironmentNamespaces).toHaveBeenCalledWith('env-1')
+  })
+
+  it('切换环境后清空旧名称空间', async () => {
+    renderModal()
+    await choose('K8s 环境', '测试环境')
+    await waitFor(() => expect(screen.getByLabelText('名称空间')).not.toBeDisabled())
+    await choose('名称空间', 'kr-local')
+    await choose('K8s 环境', '另一个环境')
+    await waitFor(() => expect(listEnvironmentNamespaces).toHaveBeenCalledWith('env-2'))
+    expect(
+      document
+        .querySelector('#namespace')
+        ?.closest('.ant-select')
+        ?.querySelector('.ant-select-selection-item'),
+    ).toBeNull()
+    expect(createApplication).not.toHaveBeenCalled()
+  })
+
+  it('读取失败时禁止创建并提供刷新入口', async () => {
+    vi.mocked(listEnvironmentNamespaces).mockRejectedValue({
+      isAxiosError: true,
+      response: { data: { message: '集群不可达' } },
+    })
+    renderModal()
+    await choose('K8s 环境', '测试环境')
+    await screen.findByText('集群不可达')
+    expect(screen.getByLabelText('名称空间')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '创 建' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '刷新名称空间' })).toBeEnabled()
+    expect(createApplication).not.toHaveBeenCalled()
+  })
+})

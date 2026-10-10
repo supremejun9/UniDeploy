@@ -284,7 +284,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		targetRevision, path = app.GitOps.Revision, app.GitOps.ChartPath
 	}
 	argoName := ArgoCDApplicationName(app.Name, env.Name)
-	namespace := app.Name
+	namespace := app.DeploymentNamespace()
 	if app.Takeover != nil {
 		if err := validateTakeoverEnvironment(app, env); err != nil {
 			return nil, err
@@ -357,7 +357,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
-		DestinationNamespace: app.Name,
+		DestinationNamespace: namespace,
 		DestinationServer:    env.K8sClusterURL,
 		ImageTag:             imageTag,
 		Replicas:             app.DefaultReplicas,
@@ -1215,14 +1215,18 @@ func deploymentNamespace(record *model.DeploymentRecord, app *model.Application)
 	if record != nil && record.Namespace != "" {
 		return record.Namespace
 	}
-	return app.Name
+	return app.DeploymentNamespace()
 }
 
 func applyApplicationGitOpsSpec(app *model.Application, spec *argocd.ApplicationSpec) {
-	if app.GitOps == nil {
+	if app.Takeover != nil || app.GitOps == nil {
 		return
 	}
 	b := app.GitOps
+	// 与接管模板使用相同的 ArgoCD 集群内目标；环境的 K8sClusterURL 是
+	// 平台直连 API 的地址，不能用作 zh 项目登记的 destination.server。
+	// 创建、审批和回滚重建共用此处；接管应用保持已有绑定与发布流程。
+	spec.DestinationServer = "https://kubernetes.default.svc"
 	spec.RepoURL, spec.TargetRevision, spec.Path = b.RepoURL, b.Revision, b.ChartPath
 	spec.ValuesFiles = []string{"../../" + b.ValuesPath}
 	spec.ReleaseName = app.Name

@@ -57,6 +57,7 @@ export async function createApplication(payload: CreateApplicationPayload): Prom
   const res = await client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(
     '/v1/applications',
     payload,
+    { timeout: 30000 }, // K8s namespace validation followed by GitOps initialization.
   )
   return res.data
 }
