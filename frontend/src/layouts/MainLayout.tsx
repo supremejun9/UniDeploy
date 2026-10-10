@@ -4,7 +4,6 @@ import {
   AppstoreOutlined,
   AuditOutlined,
   CloudServerOutlined,
-  CodeOutlined,
   DashboardOutlined,
   HistoryOutlined,
   KeyOutlined,
@@ -48,9 +47,8 @@ const pageTitles: Record<string, string> = {
   '/dashboard': '仪表盘',
   '/applications': '应用管理',
   '/deployments': '部署控制台',
-  '/deployments/history': '部署历史',
+  '/records': '发布记录',
   '/deployments/pending-approvals': '待审批',
-  '/pipelines': '构建记录',
   '/artifacts': '制品管理',
   '/environments': '环境管理',
   '/settings': '系统设置',
@@ -63,7 +61,7 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
   }
   items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
   items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
-  items.push({ key: '/deployments/history', icon: <HistoryOutlined />, label: '部署历史' })
+  items.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
   if (can(ctx, PERM.ApprovalsView)) {
     items.push({
       key: '/deployments/pending-approvals',
@@ -71,7 +69,6 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
       label: '待审批',
     })
   }
-  items.push({ key: '/pipelines', icon: <CodeOutlined />, label: '构建记录' })
   items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
   if (can(ctx, PERM.EnvironmentsView)) {
     items.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })

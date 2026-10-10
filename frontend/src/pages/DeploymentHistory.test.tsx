@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DeploymentHistoryPage from './DeploymentHistory'
 import { listDeployments } from '../api/deployments'
@@ -128,7 +128,7 @@ describe('部署历史回滚按钮权限显隐', () => {
     expect(screen.getAllByText('order-service').length).toBeGreaterThan(0)
   })
 
-  it('接管应用的回滚按钮禁用并提示 GitOps 管理', async () => {
+  it('接管应用的回滚按钮可用（GitOps 改写 values 回滚）', async () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])
     const record: DeploymentRecord = {
@@ -138,9 +138,6 @@ describe('部署历史回滚按钮权限显隐', () => {
     vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
     renderPage()
     const btn = await screen.findByRole('button', { name: /回滚到此版本/ }, { timeout: 5000 })
-    expect(btn).toBeDisabled()
-    // DisabledWithReason 用 antd Tooltip 承载原因，悬停后渲染到 DOM
-    fireEvent.mouseEnter(btn.closest('span')!)
-    expect(await screen.findByText(/GitOps 管理/)).toBeInTheDocument()
+    expect(btn).toBeEnabled()
   })
 })

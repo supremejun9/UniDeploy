@@ -10,11 +10,10 @@ import NotFoundPage from '../pages/NotFoundPage'
 import ApplicationListPage from '../pages/applications/ApplicationListPage'
 import ApplicationDetailPage from '../pages/applications/ApplicationDetail'
 import DeploymentConsolePage from '../pages/DeploymentConsole'
-import DeploymentHistoryPage from '../pages/DeploymentHistory'
+import RecordsPage from '../pages/RecordsPage'
 import TakeoverPreviewPage from '../pages/takeover/TakeoverPreviewPage'
 import TakeoverTaskPage from '../pages/takeover/TakeoverTaskPage'
 import PendingApprovalsPage from '../pages/PendingApprovals'
-import PipelineConsolePage from '../pages/PipelineConsole'
 import ArtifactsPage from '../pages/Artifacts'
 import EnvironmentsPage from '../pages/Environments'
 import SettingsPage from '../pages/settings/SettingsPage'
@@ -34,7 +33,10 @@ export const router = createBrowserRouter([
           { path: 'applications', element: <ApplicationListPage /> },
           { path: 'applications/:id', element: <ApplicationDetailPage /> },
           { path: 'deployments', element: <DeploymentConsolePage /> },
-          { path: 'deployments/history', element: <DeploymentHistoryPage /> },
+          // 旧路由兼容：部署历史与构建记录合并为发布记录聚合页
+          { path: 'deployments/history', element: <Navigate to="/records?tab=deploys" replace /> },
+          { path: 'pipelines', element: <Navigate to="/records?tab=builds" replace /> },
+          { path: 'records', element: <RecordsPage /> },
           {
             path: 'takeover/tasks/:id',
             element: <PermRoute perm={PERM.DeploymentsView} />,
@@ -45,7 +47,6 @@ export const router = createBrowserRouter([
             element: <PermRoute perm={PERM.ApprovalsView} />,
             children: [{ index: true, element: <PendingApprovalsPage /> }],
           },
-          { path: 'pipelines', element: <PipelineConsolePage /> },
           { path: 'artifacts', element: <ArtifactsPage /> },
           {
             path: 'environments',

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { AuditOutlined, SyncOutlined } from '@ant-design/icons'
+import { AuditOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -30,7 +30,6 @@ import {
   createDeployment,
   getDeploymentApproval,
   getDeploymentStatus,
-  syncDeployment,
 } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
@@ -216,12 +215,6 @@ export default function DeploymentConsolePage() {
     refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
-  const syncMutation = useMutation({
-    mutationFn: syncDeployment,
-    onSuccess: () => message.success('已触发 ArgoCD 同步'),
-    onError: (error) => message.error(extractErrorMessage(error)),
-  })
-
   // 取消在途部署（pending_approval → rejected / approved → failed），立即释放应用×环境互斥
   const cancelMutation = useMutation({
     mutationFn: cancelDeployment,
@@ -287,11 +280,6 @@ export default function DeploymentConsolePage() {
   ]
 
   const record = status?.record
-  const terminal =
-    record?.status === 'success' ||
-    record?.status === 'failed' ||
-    record?.status === 'rollback' ||
-    record?.status === 'rejected'
 
   return (
     <div>
@@ -401,16 +389,6 @@ export default function DeploymentConsolePage() {
               <Button size="small" onClick={() => setDeploymentId(null)}>
                 收起详情
               </Button>
-              {record && !terminal && (
-                <Button
-                  size="small"
-                  icon={<SyncOutlined />}
-                  loading={syncMutation.isPending}
-                  onClick={() => syncMutation.mutate(deploymentId)}
-                >
-                  触发同步
-                </Button>
-              )}
               {(record?.status === 'pending_approval' || record?.status === 'approved') && (
                 <Popconfirm
                   title="取消部署"

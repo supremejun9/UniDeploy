@@ -107,12 +107,6 @@ export default function ApplicationDetailPage() {
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         {app.takeover ? (
           <>
-            <Alert
-              type="info"
-              showIcon
-              message="接管应用"
-              description="已关联现有 ArgoCD 应用。可在“流水线”中关联 Jenkins Job 并构建，在“Pods”中查看运行状态；发布通过“部署模板”中的 GitOps 配置完成。"
-            />
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label="登记状态">
                 {app.takeover.status === 'rolled_back' ? '接管已回滚（保留登记记录）' : '已登记'}

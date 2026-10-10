@@ -293,7 +293,7 @@ function OverviewCards({
       icon: <RocketOutlined />,
       tone: 'running' as PillTone,
       trend: depTrend,
-      target: `/deployments/history?start_time=${todayStart}&end_time=${tomorrowStart}`,
+      target: `/records?tab=deploys&start_time=${todayStart}&end_time=${tomorrowStart}`,
     },
     {
       title: '部署成功率',
@@ -302,7 +302,7 @@ function OverviewCards({
       icon: <PieChartOutlined />,
       tone: 'neutral' as PillTone,
       trend: null,
-      target: '/deployments/history?status=success',
+      target: '/records?tab=deploys&status=success',
     },
     {
       title: '今日构建',
@@ -310,7 +310,7 @@ function OverviewCards({
       icon: <CodeOutlined />,
       tone: 'running' as PillTone,
       trend: buildTrend,
-      target: `/pipelines?created_after=${todayStart}&end_time=${tomorrowStart}`,
+      target: `/records?tab=builds&created_after=${todayStart}&end_time=${tomorrowStart}`,
     },
     {
       title: '构建成功率',
@@ -319,7 +319,7 @@ function OverviewCards({
       icon: <PieChartOutlined />,
       tone: 'neutral' as PillTone,
       trend: null,
-      target: '/pipelines?status=success',
+      target: '/records?tab=builds&status=success',
     },
     {
       title: '平均部署耗时（30天）',
@@ -328,7 +328,7 @@ function OverviewCards({
       icon: <ClockCircleOutlined />,
       tone: 'neutral' as PillTone,
       trend: null,
-      target: '/deployments/history',
+      target: '/records?tab=deploys',
     },
   ]
 

@@ -18,7 +18,11 @@ import { PERM, hasPerm } from '../auth/permissions'
 import { formatDuration } from '../utils/format'
 import type { PipelineRun } from '../types/pipeline'
 
-export default function PipelineConsolePage() {
+export default function PipelineConsolePage({
+  embedded = false,
+}: {
+  embedded?: boolean
+} = {}) {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -141,10 +145,7 @@ export default function PipelineConsolePage() {
 
   return (
     <div>
-      <PageHeader
-        title="构建记录"
-        subtitle="流水线触发、日志下钻与交付跳转"
-      />
+      {!embedded && <PageHeader title="构建记录" subtitle="流水线触发、日志下钻与交付跳转" />}
       <GlassCard>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           <Space wrap>

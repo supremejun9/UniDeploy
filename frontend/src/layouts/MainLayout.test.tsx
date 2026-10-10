@@ -33,12 +33,12 @@ describe('MainLayout', () => {
     // /dashboard 下 Header 页面标题与菜单项文本相同，需用 All 变体
     expect(screen.getAllByText('仪表盘').length).toBeGreaterThan(0)
     expect(screen.getByText('部署控制台')).toBeInTheDocument()
-    expect(screen.getByText('部署历史')).toBeInTheDocument()
+    expect(screen.getByText('发布记录')).toBeInTheDocument()
   })
 
   it('Header 显示当前页面标题', () => {
-    renderLayout('/deployments/history')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('部署历史')
+    renderLayout('/records')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('发布记录')
   })
 
   it('参数路由标题归入列表页（最长前缀匹配）', () => {
