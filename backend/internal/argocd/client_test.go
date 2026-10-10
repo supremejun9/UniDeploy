@@ -517,3 +517,16 @@ func TestApplicationNamePathEscaped(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteApplicationPreservesWorkloads(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Query().Get("cascade") != "false" {
+			t.Errorf("expected explicit non-cascading delete: %s %s", r.Method, r.URL)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	if err := NewClient(srv.URL, "test").DeleteApplicationPreservingResources(context.Background(), "app-dev"); err != nil {
+		t.Fatal(err)
+	}
+}

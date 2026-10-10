@@ -7,6 +7,7 @@ import type {
   DoraSummary,
   DriftSummary,
   EnvironmentHealth,
+  ResourceUsage,
 } from '../types/dashboard'
 
 export async function getDashboardOverview(): Promise<DashboardOverview> {
@@ -48,6 +49,13 @@ export async function getDashboardDora(days = 30): Promise<DoraSummary> {
 export async function getDashboardDrift(): Promise<DriftSummary> {
   const res = await client.get<ApiEnvelope<DriftSummary>, ApiEnvelope<DriftSummary>>(
     '/v1/dashboard/drift',
+  )
+  return res.data
+}
+
+export async function getDashboardResources(): Promise<ResourceUsage> {
+  const res = await client.get<ApiEnvelope<ResourceUsage>, ApiEnvelope<ResourceUsage>>(
+    '/v1/dashboard/resources',
   )
   return res.data
 }

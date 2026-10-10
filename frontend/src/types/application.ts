@@ -21,6 +21,7 @@ export interface Application {
   deployment_config?: DeploymentConfig
   deployment_config_error?: string
   takeover?: TakeoverBinding
+  gitops?: { repo_url: string; revision: string; chart_path: string; values_path: string }
   // 列表接口装配的部署位置；详情等接口可能不带
   deployment_locations?: DeploymentLocation[]
   id: string

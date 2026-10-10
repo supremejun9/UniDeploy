@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import {
   getDashboardEnvironments,
   getDashboardOverview,
   getDashboardTrends,
+  getDashboardResources,
 } from '../api/dashboard'
 import type { DashboardTrends, DoraSummary } from '../types/dashboard'
 
@@ -31,6 +32,7 @@ vi.mock('../api/dashboard', () => ({
   getDashboardActivity: vi.fn(),
   getDashboardDora: vi.fn(),
   getDashboardDrift: vi.fn(),
+  getDashboardResources: vi.fn(() => new Promise(() => {})),
 }))
 
 const trendsData: DashboardTrends = {
@@ -79,9 +81,7 @@ describe('DashboardPage TrendChart（F-04）', () => {
     vi.mocked(getDashboardActivity).mockResolvedValue([])
     // DORA/漂移请求保持 pending：DoraSection 显示 Spin、DoraTrend 不渲染，
     // 既有用例的 echarts init 调用次数断言（仅 TrendChart）不受影响
-    vi.mocked(getDashboardDora).mockImplementation(
-      () => new Promise<DoraSummary>(() => {}),
-    )
+    vi.mocked(getDashboardDora).mockImplementation(() => new Promise<DoraSummary>(() => {}))
     vi.mocked(getDashboardDrift).mockResolvedValue({
       total_apps: 0,
       drift_apps: 0,
@@ -218,10 +218,118 @@ describe('DashboardPage DoraSection（R28）', () => {
     expect(screen.getByText('20.0')).toBeInTheDocument()
     // 迷你趋势图：DoraTrend 完成第二次 echarts init 并携带逐日数据 setOption
     await waitFor(() => expect(initMock).toHaveBeenCalledTimes(2))
-    const doraOption = chartMock.setOption.mock.calls[chartMock.setOption.mock.calls.length - 1][0] as {
+    const doraOption = chartMock.setOption.mock.calls[
+      chartMock.setOption.mock.calls.length - 1
+    ][0] as {
       series: { name: string; data: number[] }[]
     }
     expect(doraOption.series[0]).toMatchObject({ name: '成功部署', data: [2, 3] })
     expect(doraOption.series[1]).toMatchObject({ name: '失败部署', data: [1, 0] })
+  })
+})
+
+describe('Dashboard activity pagination and process resources', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(getDashboardOverview).mockResolvedValue({
+      total_applications: 1,
+      total_deployments_today: 0,
+      deployments_yesterday: 0,
+      deployment_success_rate: 0,
+      total_builds_today: 0,
+      builds_yesterday: 0,
+      build_success_rate: 0,
+      avg_deployment_duration: null,
+      avg_build_duration: null,
+    })
+    vi.mocked(getDashboardTrends).mockResolvedValue({ deployments: [], builds: [] })
+    vi.mocked(getDashboardEnvironments).mockResolvedValue([])
+    vi.mocked(getDashboardDrift).mockResolvedValue({ total_apps: 0, drift_apps: 0, items: [] })
+    vi.mocked(getDashboardDora).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(getDashboardResources).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(getDashboardActivity).mockResolvedValue([])
+  })
+
+  const activities = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: String(i),
+      type: 'deployment' as const,
+      application_name: `test-app-${i + 1}`,
+      environment: null,
+      image_tag: null,
+      status: 'success',
+      operator: 'admin',
+      duration_seconds: 5,
+      build_number: null,
+      created_at: new Date(Date.UTC(2026, 9, 9, 12, 0, count - i)).toISOString(),
+      detail_url: `/deployments/history?id=${i}`,
+    }))
+
+  it('sorts and caps at the latest 20 activities, showing 10 per page', async () => {
+    vi.mocked(getDashboardActivity).mockResolvedValue(activities(25).reverse())
+    renderPage()
+    expect(await screen.findByText('test-app-1')).toBeInTheDocument()
+    expect(screen.getByText('test-app-10')).toBeInTheDocument()
+    expect(screen.queryByText('test-app-11')).not.toBeInTheDocument()
+    expect(screen.getByText('最近 20 条活动 · 每页 10 条')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('2'))
+    expect(screen.getByText('test-app-11')).toBeInTheDocument()
+    expect(screen.getByText('test-app-20')).toBeInTheDocument()
+    expect(screen.queryByText('test-app-1')).not.toBeInTheDocument()
+    expect(screen.queryByText('test-app-21')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('3')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('1'))
+    expect(screen.getByText('test-app-1')).toBeInTheDocument()
+  })
+
+  it('supports a partial last page', async () => {
+    vi.mocked(getDashboardActivity).mockResolvedValue(activities(11))
+    renderPage()
+    await screen.findByText('test-app-1')
+    fireEvent.click(screen.getByTitle('2'))
+    expect(screen.getByText('test-app-11')).toBeInTheDocument()
+    expect(screen.queryByText('test-app-10')).not.toBeInTheDocument()
+  })
+
+  it('shows an empty activity state without pagination', async () => {
+    renderPage()
+    expect(await screen.findByText('暂无活动记录')).toBeInTheDocument()
+    expect(screen.queryByTitle('2')).not.toBeInTheDocument()
+  })
+
+  it('renders compact CPU and RSS statistics with separate units', async () => {
+    vi.mocked(getDashboardResources).mockResolvedValue({
+      cpu_percent: 150,
+      cpu_pending: false,
+      memory_rss_bytes: 128 * 1024 * 1024,
+      sampled_at: '2026-10-09T12:00:00Z',
+      sample_interval_seconds: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('150.0')).toBeInTheDocument()
+    expect(screen.getByText('128.0')).toBeInTheDocument()
+    expect(screen.getByText('MiB')).toBeInTheDocument()
+    expect(screen.getByText('CPU 使用率')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '刷新仪表盘' }))
+    await waitFor(() => expect(getDashboardResources).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows missing metrics as unavailable instead of zero', async () => {
+    vi.mocked(getDashboardResources).mockResolvedValue({
+      cpu_percent: null,
+      cpu_pending: false,
+      memory_rss_bytes: null,
+      sampled_at: '2026-10-09T12:00:00Z',
+      sample_interval_seconds: 0,
+    })
+    renderPage()
+    expect(await screen.findAllByText('暂不可用')).toHaveLength(2)
+    expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
+  })
+
+  it('shows a resource request failure', async () => {
+    vi.mocked(getDashboardResources).mockRejectedValue(new Error('unavailable'))
+    renderPage()
+    expect(await screen.findByText('刷新失败')).toBeInTheDocument()
   })
 })

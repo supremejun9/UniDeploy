@@ -581,3 +581,74 @@ button.ud-stat-inline:focus-visible {
     font-size: 12px;
   }
 }
+
+.ud-resource-summary {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ud-glass-border);
+}
+.ud-resource-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ud-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ud-resource-info {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ud-text-secondary);
+  cursor: help;
+}
+.ud-resource-info:focus-visible {
+  outline: 2px solid var(--ud-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.ud-resource-error {
+  margin-left: auto;
+  color: var(--ud-warning);
+  font-size: 11px;
+}
+.ud-resource-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 6px;
+}
+.ud-resource-metrics .ud-stat-inline {
+  padding: 8px 0;
+  gap: 10px;
+}
+.ud-resource-metrics .ud-stat-inline + .ud-stat-inline {
+  border-left: 1px solid var(--ud-glass-border);
+  padding-left: 16px;
+}
+.ud-resource-metrics .ud-stat-icon {
+  width: 32px;
+  height: 32px;
+  flex-basis: 32px;
+  font-size: 17px;
+}
+.ud-resource-metrics .ud-stat-copy {
+  gap: 5px;
+}
+.ud-resource-metrics .ud-stat-number {
+  font-size: 22px;
+}
+.ud-resource-metrics .ud-stat-suffix {
+  font-size: 12px;
+}
+@media (max-width: 560px) {
+  .ud-resource-metrics .ud-stat-icon {
+    display: none;
+  }
+  .ud-resource-metrics .ud-stat-number {
+    font-size: 18px;
+  }
+  .ud-resource-metrics .ud-stat-inline + .ud-stat-inline {
+    padding-left: 10px;
+  }
+}

@@ -2,18 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import {
-  Button,
-  Checkbox,
-  Input,
-  Modal,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Tooltip,
-  message,
-} from 'antd'
+import { Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
@@ -64,7 +53,11 @@ export default function ApplicationListPage() {
     staleTime: 60_000,
   })
 
-  const { data: managedApps, isFetching: managedLoading } = useQuery({
+  const {
+    data: managedApps,
+    isFetching: managedLoading,
+    isError: managedError,
+  } = useQuery({
     queryKey: ['managed-argo-apps', deleting?.id],
     queryFn: () => listManagedArgoApps(deleting!.id),
     enabled: !!deleting,
@@ -281,7 +274,11 @@ export default function ApplicationListPage() {
         open={!!deleting}
         onCancel={() => setDeleting(null)}
         okText="删除"
-        okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
+        okButtonProps={{
+          danger: true,
+          loading: deleteMutation.isPending,
+          disabled: cleanupArgo && (managedLoading || managedError),
+        }}
         onOk={() => {
           if (!deleting) return
           deleteMutation.mutate({ id: deleting.id, cleanupArgo })
@@ -301,15 +298,17 @@ export default function ApplicationListPage() {
                 { title: '部署环境', dataIndex: 'environment_name', width: 160 },
               ]}
             />
-            <Checkbox
-              checked={cleanupArgo}
-              onChange={(e) => setCleanupArgo(e.target.checked)}
-              style={{ marginTop: 12 }}
-            >
-              同时移除这些 ArgoCD Application（集群 Deployment 保留）
-            </Checkbox>
           </>
         )}
+        {managedError && <p role="alert">ArgoCD 应用清单加载失败，请关闭后重试。</p>}
+        <Checkbox
+          disabled={managedLoading || managedError}
+          checked={cleanupArgo}
+          onChange={(e) => setCleanupArgo(e.target.checked)}
+          style={{ marginTop: 12 }}
+        >
+          同时删除对应 ArgoCD 应用（保留集群工作负载）
+        </Checkbox>
       </Modal>
     </div>
   )

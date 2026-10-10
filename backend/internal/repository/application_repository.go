@@ -415,3 +415,23 @@ func (r *ApplicationRepository) ListAllApplications(ctx context.Context) ([]mode
 	}
 	return apps, nil
 }
+
+// CreateWithOwner reserves the unique application name before external initialization.
+// Git failures roll back both application and membership; retries reuse valid existing values.
+func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.Application, ownerID string, initialize func() error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(app).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&model.ApplicationMember{ApplicationID: app.ID, UserID: ownerID, Role: model.AppMemberRoleOwner}).Error; err != nil {
+			return err
+		}
+		if initialize != nil {
+			if err := initialize(); err != nil {
+				return err
+			}
+			return tx.Save(app).Error
+		}
+		return nil
+	})
+}

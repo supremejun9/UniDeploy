@@ -57,6 +57,10 @@ func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*mode
 // 普通应用使用唯一的部署配置仓库；多个仓库时拒绝猜测写入目标。
 // 绑定仅用于本次仓库操作，不改变应用类型或数据库中的 takeover 字段。
 func (s *ApplicationService) defaultValuesBinding(ctx context.Context, app *model.Application) (*model.TakeoverBinding, error) {
+	if app.GitOps != nil {
+		b := app.GitOps
+		return &model.TakeoverBinding{Status: "registered", RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: app.Name}, nil
+	}
 	if s.gitlabs == nil {
 		return nil, errx.ServiceUnavailable("GitLab 仓库服务未配置")
 	}

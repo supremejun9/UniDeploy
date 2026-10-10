@@ -1,0 +1,199 @@
+package service
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/repository"
+	"gopkg.in/yaml.v3"
+)
+
+func TestApplicationGitOpsBootstrap(t *testing.T) {
+	for _, mode := range []string{"create", "reuse", "incompatible", "forbidden", "ambiguous"} {
+		t.Run(mode, func(t *testing.T) {
+			db := testServiceDB(t).Begin()
+			defer db.Rollback()
+			var mu sync.Mutex
+			content := ""
+			writes := 0
+			if mode == "reuse" || mode == "incompatible" {
+				name := "bootstrap-app"
+				if mode == "incompatible" {
+					name = "other-app"
+				}
+				content = "# retained\napp: {name: " + name + ", namespace: bootstrap-app}\nreplicas: 3\ncontainers: [{name: bootstrap-app}]\n"
+			}
+			original := content
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if req.Header.Get("PRIVATE-TOKEN") != "test-token" {
+					t.Error("missing GitLab credential")
+				}
+				path := req.URL.Path
+				if strings.Contains(path, "/branches/") {
+					_ = json.NewEncoder(w).Encode(map[string]any{"name": "master"})
+					return
+				}
+				if strings.HasSuffix(path, "/commits") {
+					writes++
+					var body struct {
+						Branch  string `json:"branch"`
+						Actions []struct {
+							Action, Content string
+							FilePath        string `json:"file_path"`
+						} `json:"actions"`
+					}
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					if len(body.Actions) != 1 || body.Actions[0].Action != "create" || body.Actions[0].FilePath != "apps/bootstrap-app/values.yaml" || body.Branch != "master" {
+						t.Errorf("unsafe commit: %+v", body)
+					}
+					if mode == "forbidden" {
+						w.WriteHeader(403)
+						return
+					}
+					raw, _ := base64.StdEncoding.DecodeString(body.Actions[0].Content)
+					content = string(raw)
+					if mode == "ambiguous" {
+						w.WriteHeader(400)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"id": "commit"})
+					return
+				}
+				text := content
+				if strings.Contains(path, "templates/generic/Chart.yaml") {
+					text = "apiVersion: v2\nname: generic\nversion: 1.0.0\n"
+				}
+				if strings.Contains(path, "templates/generic/values.yaml") {
+					text = "service: {enabled: false}\n"
+				}
+				if text == "" {
+					w.WriteHeader(404)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(text)), "last_commit_id": "v1"})
+			}))
+			defer srv.Close()
+			repos := repository.NewGitLabRepoRepository(db)
+			if err := repos.Create(context.Background(), &model.GitLabRepo{Name: "bootstrap-repo", URL: srv.URL + "/devops/gitops-configs.git", DefaultBranch: "master", Purpose: "template", Token: "test-token"}); err != nil {
+				t.Fatal(err)
+			}
+			svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""), nil, nil, nil, repository.NewApplicationMemberRepository(db), nil)
+			svc.SetGitLabRepositories(repos)
+			app, err := svc.Create(context.Background(), CreateApplicationInput{Name: "bootstrap-app", GitRepo: "https://source.example/app.git", RegistryType: "harbor", RegistryURL: "https://harbor.example/team"}, "tester", "00000000-0000-0000-0000-00000000a001")
+			failed := mode == "forbidden" || mode == "incompatible"
+			if (err != nil) != failed {
+				t.Fatalf("unexpected result %v", err)
+			}
+			var count int64
+			db.Model(&model.Application{}).Where("name = ?", "bootstrap-app").Count(&count)
+			if failed {
+				if count != 0 {
+					t.Fatal("failed initialization must roll back application")
+				}
+				return
+			}
+			if app.GitOps == nil || app.GitOps.Revision != "master" || app.Takeover != nil || app.GitRepo != "https://source.example/app.git" {
+				t.Fatalf("wrong source binding: %+v", app)
+			}
+			saved, err := svc.apps.FindByID(context.Background(), app.ID)
+			if err != nil || saved.GitOps == nil || saved.GitOps.ValuesPath != "apps/bootstrap-app/values.yaml" {
+				t.Fatalf("binding not persisted: %v", err)
+			}
+			role, ok, err := svc.members.RoleOf(context.Background(), app.ID, "00000000-0000-0000-0000-00000000a001")
+			if err != nil || !ok || role != model.AppMemberRoleOwner {
+				t.Fatal("owner missing")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if mode == "reuse" {
+				if content != original || writes != 0 {
+					t.Fatal("existing values overwritten")
+				}
+				return
+			}
+			var values map[string]any
+			if err := yaml.Unmarshal([]byte(content), &values); err != nil {
+				t.Fatal(err)
+			}
+			if values["replicas"] != 1 || values["image"].(map[string]any)["repository"] != "harbor.example/team/bootstrap-app" {
+				t.Fatalf("incorrect defaults: %s", content)
+			}
+			if writes != 1 {
+				t.Fatalf("expected one atomic commit, got %d", writes)
+			}
+		})
+	}
+}
+
+func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
+	db := testServiceDB(t).Begin()
+	defer db.Rollback()
+	received := make(chan map[string]any, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/applications" {
+			var manifest map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&manifest)
+			received <- manifest
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer srv.Close()
+	app := &model.Application{Name: "bootstrap-deploy", GitRepo: "https://source.example/app.git", CreatedBy: "tester", GitOps: &model.GitOpsBinding{RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/bootstrap-deploy/values.yaml"}}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	env := &model.Environment{Name: "bootstrap-env", ArgoCDURL: srv.URL, ArgoCDToken: "test", K8sClusterURL: "https://cluster.example", IsActive: true}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
+	svc.SetPollingGate(func() bool { return false })
+	rec, err := svc.CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2"}, middleware.CurrentUser{Username: "tester", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Path == nil || *rec.Path != "templates/generic" || *rec.TargetRevision != "master" {
+		t.Fatalf("wrong recorded source: %+v", rec)
+	}
+	var manifest map[string]any
+	select {
+	case manifest = <-received:
+	case <-time.After(time.Second):
+		t.Fatal("ArgoCD application not created")
+	}
+	source := manifest["spec"].(map[string]any)["source"].(map[string]any)
+	helm := source["helm"].(map[string]any)
+	if source["repoURL"] != app.GitOps.RepoURL || source["path"] != "templates/generic" || helm["releaseName"] != app.Name {
+		t.Fatalf("wrong Helm source: %+v", source)
+	}
+	if helm["valueFiles"].([]any)[0] != "../../apps/bootstrap-deploy/values.yaml" {
+		t.Fatal("app values missing")
+	}
+	params := helm["parameters"].([]any)
+	if len(params) != 1 || params[0].(map[string]any)["value"] != "v2" {
+		t.Fatalf("must override only image tag, preserving YAML replicas: %+v", params)
+	}
+	// The same manifest builder is used when approval/rollback recreates a missing ArgoCD application.
+	spec := argocd.ApplicationSpec{Name: "bootstrap", ImageTag: "old"}
+	applyApplicationGitOpsSpec(app, &spec)
+	if spec.RepoURL != app.GitOps.RepoURL || !spec.UseValuesReplicas {
+		t.Fatal("recreation lost GitOps source")
+	}
+}

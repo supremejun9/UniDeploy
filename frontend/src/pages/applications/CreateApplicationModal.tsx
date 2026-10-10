@@ -33,7 +33,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const createMutation = useMutation({
     mutationFn: createApplication,
     onSuccess: async () => {
-      message.success('应用创建成功')
+      message.success('应用和基础部署模板已创建')
       await onSuccess()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -82,8 +82,9 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
           rules={[
             { required: true, message: '应用名称不能为空' },
             {
-              pattern: /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/,
-              message: '仅支持小写字母、数字、中划线和点',
+              pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
+              max: 63,
+              message: '仅支持小写字母、数字和中划线，最长 63 字符',
             },
           ]}
         >
@@ -91,7 +92,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
         </Form.Item>
         <Form.Item
           name="git_repo"
-          label="Git 仓库地址"
+          label="源码 Git 仓库地址"
           rules={[{ required: true, message: 'Git 仓库地址不能为空' }]}
         >
           <Input placeholder="https://git.example.com/team/user-service.git" />
@@ -102,8 +103,8 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
         <Alert
           type="info"
           showIcon
-          message="副本数和资源限制从部署配置仓库 YAML 读取"
-          description="请在部署配置仓库准备 apps/<应用名>/values.yaml；创建后可在应用详情中编辑并同步 Git。"
+          message="创建时自动生成基础部署模板"
+          description="自动在系统配置的 GitOps 仓库生成 apps/<应用名>/values.yaml，复用通用模板。已有配置不会覆盖；发起部署后自动创建 ArgoCD 应用。"
           style={{ marginBottom: 16 }}
         />
         <Form.Item name="registry_type" label="镜像仓库类型">

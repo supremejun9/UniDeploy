@@ -10,11 +10,12 @@ import (
 
 // Handler 仪表盘只读聚合接口（登录即可访问）
 type Handler struct {
-	svc *Service
+	svc       *Service
+	resources *resourceSampler
 }
 
 func NewHandler(svc *Service) *Handler {
-	return &Handler{svc: svc}
+	return &Handler{svc: svc, resources: newResourceSampler()}
 }
 
 // Overview
@@ -139,4 +140,19 @@ func (h *Handler) Drift(c *gin.Context) {
 		return
 	}
 	response.OK(c, result)
+}
+
+// Resources
+//
+// @Summary 程序资源使用情况
+// @Description 当前后端进程的 CPU 使用率（100% = 1 核）与 RSS 内存，5 秒采样缓存；不支持或采样失败的指标为 null
+// @Tags 仪表盘
+// @Produce json
+// @Security BearerAuth
+// @Success 200 {object} response.Envelope{data=dashboard.ResourceUsage} "成功"
+// @Failure 401 {object} response.ErrorEnvelope "未认证"
+// @Failure 403 {object} response.ErrorEnvelope "无权访问"
+// @Router /api/v1/dashboard/resources [get]
+func (h *Handler) Resources(c *gin.Context) {
+	response.OK(c, h.resources.sample())
 }

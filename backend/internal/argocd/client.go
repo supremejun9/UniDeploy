@@ -156,6 +156,9 @@ func appPath(name string) string {
 }
 
 type ApplicationSpec struct {
+	ValuesFiles          []string
+	ReleaseName          string
+	UseValuesReplicas    bool
 	Name                 string
 	RepoURL              string
 	TargetRevision       string
@@ -586,4 +589,9 @@ func orUnknown(s string) string {
 // RefreshApplication resolves the committed branch before requesting synchronization.
 func (c *Client) RefreshApplication(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodGet, "/api/v1/applications/"+name+"?refresh=hard", nil, nil)
+}
+
+// DeleteApplicationPreservingResources removes management without deleting cluster workloads.
+func (c *Client) DeleteApplicationPreservingResources(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, appPath(name)+"?cascade=false", nil, nil)
 }

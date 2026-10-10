@@ -478,6 +478,7 @@ func TestDashboardPermission(t *testing.T) {
 	for _, path := range []string{
 		"/api/v1/dashboard/overview",
 		"/api/v1/dashboard/activity",
+		"/api/v1/dashboard/resources",
 		"/api/v1/dashboard/trends",
 		"/api/v1/dashboard/dora",
 		"/api/v1/dashboard/environments",
@@ -522,6 +523,7 @@ func TestDashboardPermissionDeployViewOnly(t *testing.T) {
 	for _, path := range []string{
 		"/api/v1/dashboard/overview",
 		"/api/v1/dashboard/activity",
+		"/api/v1/dashboard/resources",
 		"/api/v1/dashboard/trends",
 		"/api/v1/dashboard/dora",
 	} {

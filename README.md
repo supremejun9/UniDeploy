@@ -591,3 +591,16 @@ WECOM_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
 - **实时日志**：`GET /api/v1/deployments/:id/pod-logs?pod=&container=`（2s 轮询 tail 500 行），支持自动跟随/暂停、滚动到底部、容器切换、复制
 
 构建日志抽屉同样支持自动跟随暂停、滚动到底部与一键复制全部日志。
+
+
+### 新建应用的 GitOps 自动初始化
+
+在系统设置中配置唯一的部署配置仓库（当前为 `https://gitlab.bitv-ex.com/devops/gitops-configs.git`，分支 `master`），仓库需包含 `templates/generic` 通用 Helm Chart，访问令牌需有仓库读取和提交权限。
+
+- 新建应用自动创建 `apps/<应用名>/values.yaml`，初始化应用名、命名空间、镜像仓库、副本数及资源限制；源码 Git 地址继续用于构建。
+- 已有且名称、命名空间兼容的 values 文件直接复用，不覆盖。初始化失败时回滚平台应用及 owner；可修复配置后重试。Git 提交已成功而数据库提交失败时保留该文件，供重试复用。
+- 新应用持久化 GitOps 仓库、分支、Chart 和 values 路径；更改系统默认仓库不会改变已有绑定。已初始化应用不支持直接改名。
+- 发起部署（审批环境须先通过审批）后自动创建或更新 `<应用名>-<环境名>` ArgoCD Application，加载通用 Chart 和对应 values，仅覆盖本次镜像 Tag。副本数及资源限制以 Git YAML 为准。原有接管及未绑定 GitOps 的历史应用沿用原部署流程。
+- 删除应用默认只删除平台记录。勾选“同时删除对应 ArgoCD 应用”后，通过 `cascade=false` 移除对应 ArgoCD Application，保留集群工作负载及 GitOps 文件；清理失败则保留平台记录以便重试。
+
+升级数据库：执行 `backend/migrations/0031_application_gitops.sql`；本地 Compose 的 `DB_AUTO_MIGRATE=true` 会自动增加此字段。
