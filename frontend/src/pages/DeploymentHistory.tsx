@@ -50,7 +50,11 @@ interface RollbackTarget {
   record: DeploymentRecord
 }
 
-export default function DeploymentHistoryPage() {
+export default function DeploymentHistoryPage({
+  embedded = false,
+}: {
+  embedded?: boolean
+} = {}) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -273,29 +277,29 @@ export default function DeploymentHistoryPage() {
     },
   ]
 
+  // 页头交互在嵌入模式（发布记录聚合页）下移入筛选行，避免双标题
+  const headerExtra = hasActive ? (
+    <StatusPill tone="running" pulsing>
+      有部署进行中，列表自动刷新中…
+    </StatusPill>
+  ) : (
+    <Button
+      icon={<RollbackOutlined />}
+      onClick={() => queryClient.invalidateQueries({ queryKey: ['deployments'] })}
+      loading={isFetching}
+    >
+      刷新
+    </Button>
+  )
+
   return (
     <div>
-      <PageHeader
-        title="部署历史"
-        subtitle="全量部署记录检索、失败下钻与一键回滚"
-        extra={
-          hasActive ? (
-            <StatusPill tone="running" pulsing>
-              有部署进行中，列表自动刷新中…
-            </StatusPill>
-          ) : (
-            <Button
-              icon={<RollbackOutlined />}
-              onClick={() => queryClient.invalidateQueries({ queryKey: ['deployments'] })}
-              loading={isFetching}
-            >
-              刷新
-            </Button>
-          )
-        }
-      />
+      {!embedded && (
+        <PageHeader title="部署历史" subtitle="全量部署记录检索、失败下钻与一键回滚" extra={headerExtra} />
+      )}
       <GlassCard>
       <Space wrap style={{ marginBottom: 16 }}>
+        {embedded && headerExtra}
         <Select
           style={{ width: 220 }}
           showSearch
