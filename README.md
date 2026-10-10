@@ -522,6 +522,24 @@ backend 支持 **2 副本部署**（prod 默认），职责分离：
 - **全部副本**：无状态服务 HTTP/WS/SSE，票据与登录限流经 Redis 共享
 - 未配置 `REDIS_ADDR` / 非 K8s 环境（无 `POD_NAMESPACE`）自动降级单实例模式，行为向后兼容
 
+### GitOps 并发写入防线
+
+多个应用并发写同一 GitOps 配置仓库（values.yaml / 接管三件套）时的保护机制：
+
+- **仓库级互斥锁**：`gitops:lock:<repo_url>`，所有 Git 写入（部署 patch image.tag、values 在线编辑、接管三件套、初始化）串行化。`REDIS_ADDR` 非空时用 Redis 分布式锁（SET NX + Lua 校验 token 释放，TTL 默认 30s，等待上限 10s）；未配置时降级进程内 Mutex——**仅单副本部署安全，多副本部署必须启用 Redis，否则跨副本并发写入不受保护**
+- **乐观锁冲突自动重试**：提交携带 `last_commit_id`（GitLab 端校验文件自读取后未被并发修改），冲突（HTTP 400）时基于最新内容重新应用改动重试，指数退避 100/200/400ms，最多 `GITOPS_RETRY_MAX` 次（默认 5）；重试只保留本次声明的改动，不覆盖他人对其余字段的修改
+- **冲突不收敛即明确报错**：绝不强制 push / 覆盖他人改动；values 在线编辑的乐观锁冲突仍要求用户重新加载（用户内容基于旧快照，自动重试等价覆盖）
+
+配置（均可选）：
+
+```bash
+REDIS_ADDR=localhost:6379      # GitOps 分布式锁 + 票据/限流共享（多副本必配）
+REDIS_PASSWORD=                # Redis 密码（可选）
+REDIS_DB=0                     # Redis 逻辑库（可选）
+GITOPS_RETRY_MAX=5             # 冲突最大提交尝试次数（含首次）
+GITOPS_LOCK_TIMEOUT=30s        # 锁 TTL，须大于单次提交耗时，操作更慢需调大
+```
+
 ## 审批流程与 IM 通知（Phase 3.5 + Phase 5.7）
 
 ### 审批流

@@ -17,6 +17,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -39,7 +40,14 @@ type TakeoverService struct {
 	chartMu      sync.Mutex
 	chartSource  takeover.ChartSource
 	chartRepoKey string
+
+	// gitOpsLocker GitOps 并发锁（可选装配，SetGitOpsLocker）：接管三件套写入
+	// 与部署 patch 同仓库互斥；未装配时仅靠 last_commit_id 乐观锁兜底
+	gitOpsLocker gitops.Locker
 }
+
+// SetGitOpsLocker 装配 GitOps 并发锁（main 装配点，多副本必须 Redis 锁）
+func (s *TakeoverService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
 
 func NewTakeoverService(envRepo *repository.EnvironmentRepository, gitlabRepoRepo *repository.GitLabRepoRepository, takeoverRepo *repository.TakeoverRepository) *TakeoverService {
 	return &TakeoverService{
@@ -469,7 +477,11 @@ func (s *TakeoverService) templateWriterFor(ctx context.Context) (*takeover.Temp
 		return nil, fmt.Errorf("模板仓地址非法: %w", err)
 	}
 	client := gitlab.NewClient(repo.URL, repo.Token)
-	return takeover.NewTemplateWriter(client, projectID, repo.DefaultBranch), nil
+	writer := takeover.NewTemplateWriter(client, projectID, repo.DefaultBranch)
+	if s.gitOpsLocker != nil {
+		writer.SetLocker(s.gitOpsLocker, repo.URL)
+	}
+	return writer, nil
 }
 
 // GetTask 查询任务与明细
@@ -773,6 +785,9 @@ func (s *TakeoverService) rollbackTargets(ctx context.Context, envID string) (ta
 	}
 	mgr := argoAppManager{client: argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)}
 	writer := takeover.NewTemplateWriter(gitlab.NewClient(repo.URL, repo.Token), projectID, repo.DefaultBranch)
+	if s.gitOpsLocker != nil {
+		writer.SetLocker(s.gitOpsLocker, repo.URL)
+	}
 	return mgr, writer, nil
 }
 

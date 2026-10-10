@@ -33,6 +33,12 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 	if err != nil {
 		return err
 	}
+	// 初始化写入纳入仓库锁：探测与 create 提交串行化，与部署 patch、接管写入互斥
+	release, lockErr := lockGitOpsRepo(ctx, s.gitOpsLocker, binding.RepoURL)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer release()
 	// A missing branch or shared Chart must fail before trying to create values.
 	if _, err = client.GetBranch(ctx, project, binding.Revision); err != nil {
 		return valuesGitError(err)

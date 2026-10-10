@@ -64,7 +64,7 @@ services:
       DB_SSLMODE: prefer
       DB_AUTO_MIGRATE: "true" # 首次启动建表；升级可保持 true（GORM AutoMigrate 幂等）
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
-      REDIS_ADDR: redis:6379 # 多副本：票据/限流共享存储；置空则退回单副本内存模式
+      REDIS_ADDR: redis:6379 # 多副本必配：票据/限流/GitOps 分布式锁共享存储；置空则退回单副本内存模式（GitOps 并发锁仅单副本安全）
     ports:
       # 范围映射支撑 --scale 2（compose 自动按序分配宿主端口 8080、8081）
       - "8080-8081:8080"

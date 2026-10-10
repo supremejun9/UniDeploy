@@ -13,6 +13,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
@@ -163,6 +164,8 @@ func main() {
 		// （票据 fail-closed、限流降级内存），不拖垮登录与 WS 握手路径
 		candidate := redis.NewClient(&redis.Options{
 			Addr:         cfg.Redis.Addr,
+			Password:     cfg.Redis.Password,
+			DB:           cfg.Redis.DB,
 			DialTimeout:  2 * time.Second,
 			ReadTimeout:  2 * time.Second,
 			WriteTimeout: 2 * time.Second,
@@ -172,6 +175,13 @@ func main() {
 		pingErr := candidate.Ping(pingCtx).Err()
 		pingCancel()
 		if pingErr != nil {
+			// 多副本形态（POD_NAMESPACE 非空）GitOps 分布式锁与票据/限流都依赖
+			// Redis：静默降级内存会让跨副本互斥静默失效（并发写可互相覆盖），
+			// 必须 Fatal 交由 K8s 重启重试；单实例保持 Warn 降级（行为向后兼容）
+			if cfg.Leader.Namespace != "" {
+				logger.L.Fatal("多副本部署下 Redis 连接失败，拒绝启动（GitOps 锁/票据/限流需 Redis 共享）",
+					zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
+			}
 			logger.L.Warn("Redis 连接失败，WS 票据与登录限流使用进程内存实现（各副本独立，多副本语义未启用）",
 				zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
 			_ = candidate.Close()
@@ -201,8 +211,40 @@ func main() {
 		eventbus.NewDeploymentPollSubscriber(deploySvc),
 	)
 
-	// 后台任务集中装配：仅 leader 执行的任务清单见 leader_tasks.go 文件头注释；
-	// 轮询不做分布式、outbox SKIP LOCKED 领取本就多副本安全的取舍见任务包 08 禁区
+	// ---- 服务互连（必须先于后台任务/选主启动：启动恢复链
+	// RecoverActiveDeployments → deployGitOpsImage 依赖 appSvc/锁已完整接线）----
+
+	// GitOps 并发锁：REDIS_ADDR 非空时用 Redis 分布式锁（多副本共享互斥）；
+	// 为空降级进程内 Mutex（仅单副本安全，多副本必须配置 Redis，否则跨副本
+	// 并发写同一仓库不受保护）
+	lockTTL := cfg.GitOps.LockTTL
+	if lockTTL <= 0 {
+		logger.L.Warn("GITOPS_LOCK_TIMEOUT 配置非法（<=0），回退默认 30s")
+		lockTTL = gitops.DefaultTTL
+	}
+	budget := lockTTL - gitops.LockBudgetMargin
+	if budget <= 0 {
+		logger.L.Warn("GITOPS_LOCK_TIMEOUT 过小，锁内操作预算钳制为 TTL 的一半",
+			zap.Duration("ttl", lockTTL))
+		budget = lockTTL / 2
+	}
+	gitOpsLocker := gitops.NewLocker(redisClient, lockTTL, gitops.DefaultWaitTimeout)
+	if redisClient == nil {
+		logger.L.Warn("REDIS_ADDR 未配置，GitOps 并发锁降级为进程内 Mutex（仅单副本部署安全；多副本部署必须启用 Redis）")
+	}
+	if cfg.GitOps.RetryMax <= 0 {
+		logger.L.Warn("GITOPS_RETRY_MAX 配置非法（<=0），回退默认 5 次冲突重试")
+	}
+	appSvc.SetGitOpsLocker(gitOpsLocker)
+	appSvc.SetGitOpsWriterPolicy(gitops.WriterPolicy{MaxAttempts: cfg.GitOps.RetryMax, LockBudget: budget})
+
+	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
+	appSvc.SetGitLabRepositories(gitlabRepoRepo)
+	deploySvc.SetApplicationService(appSvc)
+	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
+	takeoverSvc.SetApplicationRepository(appRepo)
+	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
+
 	leaderDeps := leaderTaskDeps{
 		cfg:              cfg,
 		deploySvc:        deploySvc,
@@ -325,11 +367,6 @@ func main() {
 	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
 	podHandler.SetAuditRepo(auditRepo)
 
-	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
-	appSvc.SetGitLabRepositories(gitlabRepoRepo)
-	deploySvc.SetApplicationService(appSvc)
-	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
-	takeoverSvc.SetApplicationRepository(appRepo)
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
 
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量

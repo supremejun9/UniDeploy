@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -51,7 +52,26 @@ type ApplicationService struct {
 	// pipelines 流水线配置仓储（应用删除级联软删；未装配时跳过）
 	pipelines *repository.PipelineRepository
 	argo      ArgoCDClientFactory
+	// gitOpsLocker GitOps 并发锁（可选装配）：values 编辑与初始化写入的
+	// 读-提交串行化。多副本部署必须装配 Redis 锁（gitops.NewLocker），
+	// 单副本可装配进程内 Mutex；未装配时仅靠 last_commit_id 乐观锁兜底
+	gitOpsLocker gitops.Locker
+	// gitOpsPolicy GitOps 写入器运行策略（重试上限 + 锁内操作预算）
+	gitOpsPolicy gitops.WriterPolicy
 }
+
+// SetGitOpsLocker 装配 GitOps 并发锁（main 装配点）。多副本部署必须启用
+// Redis 锁：REDIS_ADDR 未配置时锁退化为单副本语义，跨副本并发写入不受保护。
+func (s *ApplicationService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
+
+// SetGitOpsWriterPolicy 装配 GitOps 写入器运行策略（GITOPS_RETRY_MAX 与锁 TTL 派生的预算）
+func (s *ApplicationService) SetGitOpsWriterPolicy(p gitops.WriterPolicy) { s.gitOpsPolicy = p }
+
+// GitOpsLocker 供部署流程复用同一把锁（同仓库所有写入互斥）
+func (s *ApplicationService) GitOpsLocker() gitops.Locker { return s.gitOpsLocker }
+
+// GitOpsWriterPolicy 部署流程构造写入器时使用（未装配时用包默认值）
+func (s *ApplicationService) GitOpsWriterPolicy() gitops.WriterPolicy { return s.gitOpsPolicy }
 
 // 默认副本与资源限制通过部署配置仓库读写。
 func NewApplicationService(

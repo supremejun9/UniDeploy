@@ -26,6 +26,7 @@ type Config struct {
 	Pod          PodConfig
 	Retention    RetentionConfig
 	Redis        RedisConfig
+	GitOps       GitOpsConfig
 	Leader       LeaderConfig
 }
 
@@ -132,9 +133,21 @@ type RetentionConfig struct {
 }
 
 type RedisConfig struct {
-	// Addr REDIS_ADDR：非空时 WS 票据与登录限流迁 Redis（多副本共享）；
-	// 为空保持进程内存实现（单副本模式）
+	// Addr REDIS_ADDR：非空时 WS 票据、登录限流与 GitOps 分布式锁迁 Redis（多副本共享）；
+	// 为空保持进程内存实现（单副本模式）。多副本部署必须配置，否则 GitOps
+	// 并发写入退化为单副本语义（跨副本互斥失效）
 	Addr string
+	// Password REDIS_PASSWORD：Redis 认证密码（可选）
+	Password string
+	// DB REDIS_DB：Redis 逻辑库编号（默认 0）
+	DB int
+}
+
+type GitOpsConfig struct {
+	// RetryMax GITOPS_RETRY_MAX：乐观锁冲突的最大提交尝试次数（含首次，默认 5）
+	RetryMax int
+	// LockTTL GITOPS_LOCK_TIMEOUT：分布式锁 TTL（默认 30s，须大于单次提交耗时）
+	LockTTL time.Duration
 }
 
 type LeaderConfig struct {
@@ -286,7 +299,13 @@ func Load() *Config {
 			ArtifactDays: getEnvInt("ARTIFACT_RETENTION_DAYS", 0, release),
 		},
 		Redis: RedisConfig{
-			Addr: getEnvString("REDIS_ADDR", ""),
+			Addr:     getEnvString("REDIS_ADDR", ""),
+			Password: getEnvString("REDIS_PASSWORD", ""),
+			DB:       getEnvInt("REDIS_DB", 0, release),
+		},
+		GitOps: GitOpsConfig{
+			RetryMax: getEnvInt("GITOPS_RETRY_MAX", 5, release),
+			LockTTL:  getEnvDurationSeconds("GITOPS_LOCK_TIMEOUT", 30*time.Second, release),
 		},
 		Leader: LeaderConfig{
 			Mode:      strings.ToLower(getEnvString("LEADER_ELECTION", "auto")),
@@ -410,6 +429,27 @@ func getEnvDuration(key string, def time.Duration, release bool) time.Duration {
 		log.Fatalf("环境变量 %s=%q 不是合法时长（如 24h / 30m / 48），release 模式拒绝启动", key, v)
 	}
 	log.Printf("警告: 环境变量 %s=%q 不是合法时长（如 24h / 30m / 48），已使用默认值 %s", key, v, def)
+	return def
+}
+
+// getEnvDurationSeconds 解析秒级尺度时长环境变量（锁 TTL 等短时长配置）：
+// 裸数字按秒解释（"30" = 30s），与 getEnvDuration 的"裸数字按小时"语义区分——
+// 秒级配置沿用小时语义时，"5"（意图 5 秒）会被放大 3600 倍。fail-fast 同上
+func getEnvDurationSeconds(key string, def time.Duration, release bool) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	if d, err := time.ParseDuration(v); err == nil {
+		return d
+	}
+	if s, err := strconv.Atoi(v); err == nil {
+		return time.Duration(s) * time.Second
+	}
+	if release {
+		log.Fatalf("环境变量 %s=%q 不是合法时长（如 30s / 5m / 30），release 模式拒绝启动", key, v)
+	}
+	log.Printf("警告: 环境变量 %s=%q 不是合法时长（如 30s / 5m / 30），已使用默认值 %s", key, v, def)
 	return def
 }
 

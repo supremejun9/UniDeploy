@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"path"
 	"regexp"
@@ -9,6 +11,8 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -327,28 +331,32 @@ func (s *DeploymentService) deployGitOpsImage(ctx context.Context, app *model.Ap
 	if bound.Takeover == nil || *bound.Takeover != *b {
 		return errx.Conflict("应用绑定已变化，请重新发起发布")
 	}
-	f, err := c.GetFile(ctx, project, b.ValuesPath, b.Revision)
+	// 锁内读-改-写 image.tag：乐观锁冲突时基于最新内容重新 patch（只动本应用的
+	// image.tag，保留其他应用对文件其余字段的并发修改），最多 5 次；冲突不收敛
+	// 则明确报错，绝不强制覆盖
+	writer := gitops.NewGitLabWriter(c, project, s.applicationSvc.GitOpsLocker(), gitops.WithPolicy(s.applicationSvc.GitOpsWriterPolicy()))
+	_, _, err = writer.PatchFile(ctx, b.RepoURL, b.Revision, b.ValuesPath,
+		func(current string) (string, error) {
+			updated, img, err := patchValuesImage(current, app.Name, b.Namespace, record.ImageTag)
+			if err != nil {
+				return "", err
+			}
+			// patch 后内容仍是本应用的合法 values（image.tag 注入不得破坏结构）
+			if _, err := validateValues(updated, app.Name, b.Namespace); err != nil {
+				return "", err
+			}
+			// Persist the intended image before any external write, also surviving restart.
+			// 幂等刷新：冲突重试可能基于新内容得到不同 img（他人改了 repository 等），
+			// DB 与 record 必须跟随最终提交的内容，否则轮询匹配持续失败误判部署
+			if err := s.deploys.UpdateGitOpsImage(ctx, record.ID, img); err != nil {
+				return "", err
+			}
+			record.GitOpsImage = img
+			return updated, nil
+		},
+		fmt.Sprintf("Deploy %s image %s\n\nUpdated via UniDeploy by %s", app.Name, record.ImageTag, record.Operator))
 	if err != nil {
-		return valuesGitError(err)
-	}
-	content, err := f.DecodedContent()
-	if err != nil {
-		return errx.Validation("values 文件无法解码")
-	}
-	updated, image, err := patchValuesImage(content, app.Name, b.Namespace, record.ImageTag)
-	if err != nil {
-		return err
-	}
-	// Persist the intended image before any external write, also surviving restart.
-	if err = s.deploys.UpdateGitOpsImage(ctx, record.ID, image); err != nil {
-		return err
-	}
-	record.GitOpsImage = image
-	if updated != content {
-		_, err = saveValuesTarget(ctx, bound, c, project, SaveApplicationValues{Content: updated, LastCommitID: f.LastCommitID, Message: "Deploy " + app.Name + " image " + record.ImageTag}, record.Operator)
-		if err != nil {
-			return err
-		}
+		return gitOpsPatchError(err)
 	}
 	if err = client.RefreshApplication(ctx, b.ArgoCDApplication); err != nil {
 		return errx.Wrap(50301, "镜像配置已提交 GitLab，ArgoCD 刷新失败，请检查应用状态", 503, err)
@@ -369,8 +377,28 @@ func (s *DeploymentService) deployGitOpsImage(ctx context.Context, app *model.Ap
 	return nil
 }
 
-func gitOpsAutoSyncEnabled(live map[string]any) bool {
-	spec, _ := live["spec"].(map[string]any)
+// gitOpsPatchError PatchFile 错误映射为对外 API 语义；transform 内的校验错误
+// （errx 语义）原样透传
+func gitOpsPatchError(err error) error {
+	switch {
+	case errors.Is(err, gitops.ErrRetryExhausted):
+		return errx.Conflict("配置仓库并发修改冲突未收敛，请稍后重试；持续冲突请人工核对仓库状态")
+	case errors.Is(err, gitops.ErrLockBudgetExhausted):
+		return errx.ServiceUnavailable("GitOps 锁内操作超时，请稍后重试；持续出现请调大 GITOPS_LOCK_TIMEOUT")
+	case errors.Is(err, gitops.ErrLockTimeout):
+		return errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
+	case errors.Is(err, gitlab.ErrUnauthorized), errors.Is(err, gitlab.ErrForbidden):
+		return errx.Forbidden("GitLab 凭据无效或没有访问权限，请检查系统设置及分支保护")
+	case errors.Is(err, gitlab.ErrNotFound):
+		return errx.NotFound("GitLab 仓库、分支或 values 文件不存在")
+	case errors.Is(err, gitlab.ErrBadRequest):
+		return errx.Conflict("GitLab 文件已发生变化，请重新加载后合并修改")
+	default:
+		return err
+	}
+}
+
+func gitOpsAutoSyncEnabled(live map[string]any) bool {	spec, _ := live["spec"].(map[string]any)
 	policy, _ := spec["syncPolicy"].(map[string]any)
 	automated, ok := policy["automated"].(map[string]any)
 	if !ok {

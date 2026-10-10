@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/gitops"
 )
 
 // ErrFileConflict 模板文件已存在且内容不同（需显式 overwrite）
@@ -55,15 +56,51 @@ type TemplateWriter struct {
 	client    WriterClient
 	projectID string
 	branch    string
+	// locker + lockKey 并发防线（可选装配）：锁内完成探测与提交，同仓库的
+	// 接管写入与其他 GitOps 写入串行化。未装配时行为同旧版（仅乐观锁兜底），
+	// 生产装配见 SetLocker；多副本部署必须装配 Redis 锁（gitops.NewLocker）
+	locker  gitops.Locker
+	lockKey string
 }
 
 func NewTemplateWriter(client WriterClient, projectID, branch string) *TemplateWriter {
 	return &TemplateWriter{client: client, projectID: projectID, branch: branch}
 }
 
+// SetLocker 装配仓库级并发锁（可选）：repoURL 归一化为锁 key，与
+// gitops.Writer 共享同一把锁（gitops:lock:<canonical repoURL>）。
+func (w *TemplateWriter) SetLocker(locker gitops.Locker, repoURL string) {
+	w.locker = locker
+	w.lockKey = gitops.LockKey(repoURL)
+}
+
+// lock 锁内执行 fn；未装配锁时直接执行（单进程测试场景，生产必须装配）
+func (w *TemplateWriter) lock(ctx context.Context, fn func() error) error {
+	if w.locker == nil {
+		return fn()
+	}
+	release, err := w.locker.Lock(ctx, w.lockKey)
+	if err != nil {
+		return fmt.Errorf("等待模板仓库锁失败: %w", err)
+	}
+	defer release()
+	return fn()
+}
+
 // Write 把三件套写入模板仓（幂等：内容相同跳过；冲突默认报错）。
 // 复用现有分支时直接提交；CreateMR 时从 default_branch 切分支提交并创建 MR。
+// 探测与提交整体在仓库锁内执行（已装配锁时），消除读-提交间的并发窗口。
 func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts WriteOptions) (*WriteResult, error) {
+	var result *WriteResult
+	err := w.lock(ctx, func() error {
+		var err error
+		result, err = w.writeLocked(ctx, files, opts)
+		return err
+	})
+	return result, err
+}
+
+func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles, opts WriteOptions) (*WriteResult, error) {
 	targetBranch := w.branch
 	// MR 模式：分支名带时间戳避免冲突，创建失败（已存在等）如实报错
 	if opts.CreateMR {
@@ -139,8 +176,18 @@ func (w *TemplateWriter) Write(ctx context.Context, files AppTemplateFiles, opts
 }
 
 // DeleteAppFiles 删除应用三件套（单次 commits 提交；文件不存在时静默跳过）。
-// 返回值表示是否实际产生了删除提交。
+// 返回值表示是否实际产生了删除提交。探测与提交在仓库锁内执行（已装配锁时）。
 func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, appName string) (bool, error) {
+	var deleted bool
+	err := w.lock(ctx, func() error {
+		var err error
+		deleted, err = w.deleteAppFilesLocked(ctx, appName)
+		return err
+	})
+	return deleted, err
+}
+
+func (w *TemplateWriter) deleteAppFilesLocked(ctx context.Context, appName string) (bool, error) {
 	actions := make([]gitlab.CommitAction, 0, 3)
 	for _, path := range AppFilePaths(appName) {
 		existing, err := w.client.GetFile(ctx, w.projectID, path, w.branch)

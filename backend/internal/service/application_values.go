@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -213,11 +214,24 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	if requireApproval {
 		return "", errx.Forbidden("该环境要求审批，不能通过直接提交绕过部署审批")
 	}
-	return saveValuesTarget(ctx, app, c, project, in, operator)
+	return saveValuesTarget(ctx, app, c, project, in, operator, s.gitOpsLocker)
 }
 
-func saveValuesTarget(ctx context.Context, app *model.Application, c *gitlab.Client, project string, in SaveApplicationValues, operator string) (string, error) {
+// saveValuesTarget 校验并提交 values（在线编辑语义）。慢校验（chart 全量下载 +
+// Helm 渲染）在锁外执行——基于不可变 CommitID 快照，与提交的文件版本解耦；
+// 仓库锁（已装配时）只覆盖轻量的版本比对与提交，锁持有时长恒定，同仓库的
+// 其他 GitOps 写入（其他应用部署、接管三件套）在提交窗口串行化。
+// 乐观锁冲突（GitLab 400）时报错让用户重新加载——用户内容基于旧快照，
+// 自动重试等价于覆盖他人改动，禁止。
+//
+// 已知窗口：LastCommitID 未变仅证明 values 文件本身未变；chart 侧并发变更
+// （如接管写入更新 templates/）不经过该锁，渲染校验极端情况下基于旧 chart。
+// 提交的 values 不会损坏，ArgoCD 同步时会暴露渲染差异，可人工纠正。
+func saveValuesTarget(ctx context.Context, app *model.Application, c *gitlab.Client, project string, in SaveApplicationValues, operator string, locker gitops.Locker) (string, error) {
 	b := app.Takeover
+	// 锁外慢校验：结构校验 + 版本预检 + chart 下载渲染（chart 快照来自
+	// f0.CommitID，不可变；锁内重读以 LastCommitID 未变保证 values 文件未变，
+	// 从而 f0.CommitID 快照仍是用户所见版本的渲染依据）
 	values, err := validateValues(in.Content, app.Name, b.Namespace)
 	if err != nil {
 		return "", err
@@ -225,56 +239,109 @@ func saveValuesTarget(ctx context.Context, app *model.Application, c *gitlab.Cli
 	if in.LastCommitID == "" || len(in.Message) > 500 {
 		return "", errx.Validation("缺少文件版本或提交说明超过 500 字")
 	}
-	if _, err = c.GetBranch(ctx, project, b.Revision); err != nil {
-		return "", valuesGitError(err)
-	}
-	f, err := c.GetFile(ctx, project, b.ValuesPath, b.Revision)
+	f0, err := confirmValuesRevision(ctx, c, project, b.ValuesPath, b.Revision, in.LastCommitID)
 	if err != nil {
-		return "", valuesGitError(err)
+		return "", err
 	}
-	if f.CommitID == "" {
-		return "", errx.Conflict("无法确定 GitLab 仓库版本，未提交")
-	}
-	if f.LastCommitID != in.LastCommitID {
-		return "", errx.Conflict("values 已被他人更新，请先重新加载并合并修改")
-	}
-	old, err := f.DecodedContent()
+	old, err := f0.DecodedContent()
 	if err != nil {
 		return "", errx.Validation("原文件无法解码")
 	}
 	if old == in.Content {
 		return "", errx.Validation("values 没有变化，无需提交")
 	}
-	// Validate against the repository snapshot just read, preserving the user's YAML verbatim.
-	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: c, projectID: project, branch: f.CommitID})
+	if err := validateRenderedDeployment(ctx, app, c, project, values, f0.CommitID); err != nil {
+		return "", err
+	}
+
+	release, err := lockGitOpsRepo(ctx, locker, b.RepoURL)
 	if err != nil {
 		return "", err
 	}
-	defer source.Close()
-	dir, err := source.ChartDir(ctx, strings.TrimPrefix(b.ChartPath, "templates/"))
-	if err != nil {
-		return "", errx.ServiceUnavailable("无法读取 Chart，未提交")
+	defer release()
+
+	// 锁内操作限时：与 gitops.Writer 同款预算，防止 GitLab 半挂起时锁被
+	// TTL 回收后仍在无互斥状态下提交
+	opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+	defer cancel()
+
+	// 锁内重读确认版本未被并发修改（平台外写入者兜底）；分支可提交性检查
+	//（tag/detached SHA 不可直接提交）随后原子提交
+	if _, err := c.GetBranch(opCtx, project, b.Revision); err != nil {
+		return "", valuesGitError(err)
 	}
-	rendered, err := takeover.RenderChart(dir, values, app.Name, b.Namespace)
-	if err != nil {
-		return "", errx.Validation("values 未通过 Helm 渲染校验，请检查字段类型及模板约束")
-	}
-	deployment, err := takeover.ExtractRenderedDeployment(rendered, app.Name)
-	if err != nil {
-		return "", errx.Validation("渲染结果缺少绑定的 Deployment，未提交")
-	}
-	meta, _ := deployment["metadata"].(map[string]any)
-	if ns, _ := meta["namespace"].(string); ns != "" && ns != b.Namespace {
-		return "", errx.Validation("不能修改 Deployment 命名空间")
+	if _, err := confirmValuesRevision(opCtx, c, project, b.ValuesPath, b.Revision, in.LastCommitID); err != nil {
+		return "", err
 	}
 	msg := strings.TrimSpace(in.Message)
 	if msg == "" {
 		msg = "Update " + app.Name + " values"
 	}
 	msg += "\n\nUpdated via UniDeploy by " + operator
-	commit, err := c.CommitFiles(ctx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: in.Content, LastCommitID: in.LastCommitID}})
+	commit, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: in.Content, LastCommitID: in.LastCommitID}})
 	if err != nil {
 		return "", valuesGitError(err)
 	}
 	return commit, nil
+}
+
+// confirmValuesRevision 读取 values 文件并确认版本与期望一致（两阶段共用，
+// 错误语义单点定义）：GitLab 读取失败按语义映射；CommitID 缺失或 LastCommitID
+// 不匹配返回 Conflict 提示用户重新加载
+func confirmValuesRevision(ctx context.Context, c *gitlab.Client, project, path, revision, expect string) (*gitlab.File, error) {
+	f, err := c.GetFile(ctx, project, path, revision)
+	if err != nil {
+		return nil, valuesGitError(err)
+	}
+	if f.CommitID == "" {
+		return nil, errx.Conflict("无法确定 GitLab 仓库版本，未提交")
+	}
+	if f.LastCommitID != expect {
+		return nil, errx.Conflict("values 已被他人更新，请先重新加载并合并修改")
+	}
+	return f, nil
+}
+
+// lockGitOpsRepo service 层仓库锁包装：锁超时映射为明确文案，其余失败保留
+// errx 包装；locker 未装配（测试/单进程场景）时返回空释放函数
+func lockGitOpsRepo(ctx context.Context, locker gitops.Locker, repoURL string) (func(), error) {
+	if locker == nil {
+		return func() {}, nil
+	}
+	release, err := locker.Lock(ctx, gitops.LockKey(repoURL))
+	if err != nil {
+		if errors.Is(err, gitops.ErrLockTimeout) {
+			return nil, errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
+		}
+		return nil, errx.ServiceUnavailable("等待配置仓库锁失败，请稍后重试")
+	}
+	return release, nil
+}
+
+// validateRenderedDeployment 用不可变 CommitID 的 chart 快照渲染校验用户提交的
+// values（重操作：全量下载 chart + Helm 引擎渲染，禁止在仓库锁内执行）
+func validateRenderedDeployment(ctx context.Context, app *model.Application, c *gitlab.Client, project string, values map[string]any, chartRef string) error {
+	b := app.Takeover
+	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: c, projectID: project, branch: chartRef})
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	dir, err := source.ChartDir(ctx, strings.TrimPrefix(b.ChartPath, "templates/"))
+	if err != nil {
+		return errx.ServiceUnavailable("无法读取 Chart，未提交")
+	}
+	rendered, err := takeover.RenderChart(dir, values, app.Name, b.Namespace)
+	if err != nil {
+		return errx.Validation("values 未通过 Helm 渲染校验，请检查字段类型及模板约束")
+	}
+	deployment, err := takeover.ExtractRenderedDeployment(rendered, app.Name)
+	if err != nil {
+		return errx.Validation("渲染结果缺少绑定的 Deployment，未提交")
+	}
+	meta, _ := deployment["metadata"].(map[string]any)
+	if ns, _ := meta["namespace"].(string); ns != "" && ns != b.Namespace {
+		return errx.Validation("不能修改 Deployment 命名空间")
+	}
+	return nil
 }
