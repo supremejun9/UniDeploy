@@ -118,6 +118,14 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 	out := make([]PodSummary, 0, 8)
 	for i := range envs {
 		env := &envs[i]
+		if app.GitOps != nil {
+			pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.DeploymentNamespace(), app.Name)
+			if err != nil {
+				continue
+			}
+			out = append(out, summarizePods(pods, env.Name, status)...)
+			continue
+		}
 		// 环境交付单元过滤：多环境可共享同一集群，按「应用-环境」的工作负载标签
 		// （app=<ArgoCD 应用名>-demo，与部署 chart 约定一致）圈定各自的 Pod，避免同一
 		// Pod 被多个环境重复上报、环境间互相串显；
@@ -125,7 +133,7 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		// 接管应用改读绑定信息：ArgoCD 名与 namespace 以 takeover binding 为准
 		binding := takeoverBindingForEnv(app, env)
 		argocdName := ArgoCDApplicationName(app.Name, env.Name)
-		namespace := app.Name
+		namespace := app.DeploymentNamespace()
 		if binding != nil {
 			if binding.ArgoCDApplication != "" {
 				argocdName = binding.ArgoCDApplication
@@ -201,7 +209,7 @@ func (s *PodService) GetPodLog(ctx context.Context, namespace string, pod string
 }
 
 // AppPodLog 应用维度读取 Pod 日志：校验应用运行位置和 Pod 归属，
-// namespace 须与应用部署位置一致（普通应用为应用名，接管应用为绑定 namespace），
+// namespace 须与应用部署位置一致（普通应用为部署名称空间，接管应用为绑定 namespace），
 // 供 developer 等无 pods:logs 权限的用户查看自己应用的 Pod 日志
 func (s *PodService) AppPodLog(ctx context.Context, appID string, namespace string, pod string, container string, environment string, tailLines int64, sinceSeconds int64) (*PodLogResult, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
@@ -242,7 +250,7 @@ func takeoverBindingForEnv(app *model.Application, env *model.Environment) *mode
 }
 
 // appScopedEnv 校验 Pod 的 namespace 归属并解析环境：
-// 普通应用 namespace 必须等于应用名；接管应用必须等于绑定 namespace，
+// 普通应用 namespace 必须等于 GitOps 部署名称空间（旧应用回退应用名）；接管应用必须等于绑定 namespace，
 // 防止借应用入口越权访问其他命名空间
 func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace string, environment string) (*model.Environment, error) {
 	app, err := s.apps.FindByID(ctx, appID)
@@ -252,7 +260,7 @@ func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace s
 		}
 		return nil, err
 	}
-	want := app.Name
+	want := app.DeploymentNamespace()
 	var env *model.Environment
 	if app.Takeover != nil {
 		env, err = s.takeoverEnv(ctx, app)
@@ -280,7 +288,7 @@ func (s *PodService) requireApplicationPod(ctx context.Context, appID string, en
 	if err != nil {
 		return err
 	}
-	if app.Takeover == nil {
+	if app.Takeover == nil && app.GitOps == nil {
 		_, err := s.resolveForPod(ctx, namespace, pod, env.Name)
 		return err
 	}
@@ -344,7 +352,7 @@ func (s *PodService) ResolveExecTarget(ctx context.Context, namespace string, po
 }
 
 // ResolveAppExecTarget 应用维度解析 exec 目标：namespace 须与应用部署位置一致
-// （普通应用为应用名，接管应用为绑定 namespace），并校验 Pod 归属应用工作负载
+// （普通应用为部署名称空间，接管应用为绑定 namespace），并校验 Pod 归属应用工作负载
 func (s *PodService) ResolveAppExecTarget(ctx context.Context, appID string, namespace string, pod string, container string, environment string) (*ExecTarget, error) {
 	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
 	if err != nil {

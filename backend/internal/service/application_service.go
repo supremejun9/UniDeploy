@@ -67,6 +67,8 @@ func NewApplicationService(
 }
 
 type CreateApplicationInput struct {
+	EnvironmentID        string
+	Namespace            string
 	Name                 string
 	GitRepo              string
 	DockerfilePath       string
@@ -129,6 +131,28 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 	if exists {
 		return nil, errx.Conflict("应用名称已存在: " + in.Name)
 	}
+	in.EnvironmentID = strings.TrimSpace(in.EnvironmentID)
+	in.Namespace = strings.TrimSpace(in.Namespace)
+	// Keep older API clients compatible; new clients must send the pair together.
+	if in.EnvironmentID != "" || in.Namespace != "" {
+		if in.EnvironmentID == "" || in.Namespace == "" {
+			return nil, errx.Validation("请选择 K8s 环境和名称空间")
+		}
+		namespaces, err := listEnvironmentNamespaces(ctx, s.envs, in.EnvironmentID)
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, namespace := range namespaces {
+			if namespace == in.Namespace {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, errx.Validation("所选名称空间不存在或正在删除，请刷新后重新选择")
+		}
+	}
 	app := &model.Application{
 		Name:                 in.Name,
 		GitRepo:              in.GitRepo,
@@ -152,7 +176,7 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		if s.gitlabs == nil {
 			return nil
 		}
-		return s.initializeGitOps(ctx, app)
+		return s.initializeGitOps(ctx, app, in.EnvironmentID, in.Namespace)
 	}); err != nil {
 		return nil, err
 	}

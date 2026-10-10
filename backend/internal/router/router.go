@@ -230,6 +230,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		envs := authed.Group("/environments")
 		{
 			envs.GET("", perm.Require(model.PermEnvironmentsView), h.Environment.List)
+			envs.GET("/:id/namespaces", perm.Require(model.PermEnvironmentsView), h.Environment.ListNamespaces)
 			envs.POST("", perm.Require(model.PermEnvironmentsManage), h.Environment.Create)
 			envs.PUT("/:id", perm.Require(model.PermEnvironmentsManage), h.Environment.Update)
 			envs.DELETE("/:id", perm.Require(model.PermEnvironmentsManage), h.Environment.Delete)

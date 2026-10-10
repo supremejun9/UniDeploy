@@ -284,7 +284,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		targetRevision, path = app.GitOps.Revision, app.GitOps.ChartPath
 	}
 	argoName := ArgoCDApplicationName(app.Name, env.Name)
-	namespace := app.Name
+	namespace := app.DeploymentNamespace()
 	if app.Takeover != nil {
 		if err := validateTakeoverEnvironment(app, env); err != nil {
 			return nil, err
@@ -357,7 +357,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
-		DestinationNamespace: app.Name,
+		DestinationNamespace: namespace,
 		DestinationServer:    env.K8sClusterURL,
 		ImageTag:             imageTag,
 		Replicas:             app.DefaultReplicas,
@@ -1215,7 +1215,7 @@ func deploymentNamespace(record *model.DeploymentRecord, app *model.Application)
 	if record != nil && record.Namespace != "" {
 		return record.Namespace
 	}
-	return app.Name
+	return app.DeploymentNamespace()
 }
 
 func applyApplicationGitOpsSpec(app *model.Application, spec *argocd.ApplicationSpec) {

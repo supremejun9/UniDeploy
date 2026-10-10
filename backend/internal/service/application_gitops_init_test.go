@@ -12,12 +12,43 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"gopkg.in/yaml.v3"
 )
+
+func TestBootstrapValuesSelectedNamespace(t *testing.T) {
+	app := &model.Application{Name: "unideploy", DefaultReplicas: 1, CPULimit: "500m", MemoryLimit: "1Gi"}
+	content, err := bootstrapValues("service: {enabled: true}\n", app, "", "kr-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal([]byte(content), &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["app"].(map[string]any)["namespace"] != "kr-local" {
+		t.Fatalf("wrong namespace: %s", content)
+	}
+	file := &gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(content))}
+	if err := validateBootstrapFile(file, app.Name, "kr-local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateBootstrapFile(file, app.Name, app.Name); err == nil {
+		t.Fatal("different namespace must conflict instead of reusing existing values")
+	}
+	app.GitOps = &model.GitOpsBinding{Namespace: "kr-local", EnvironmentID: "env", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/unideploy/values.yaml"}
+	binding, err := (&ApplicationService{}).defaultValuesBinding(context.Background(), app)
+	if err != nil || binding.Namespace != "kr-local" {
+		t.Fatalf("namespace lost while reading saved binding: %v %v", binding, err)
+	}
+	if got := deploymentNamespace(&model.DeploymentRecord{}, app); got != "kr-local" {
+		t.Fatalf("wrong deployment namespace: %s", got)
+	}
+}
 
 func TestApplicationGitOpsBootstrap(t *testing.T) {
 	for _, mode := range []string{"create", "reuse", "incompatible", "forbidden", "ambiguous"} {
@@ -155,7 +186,7 @@ func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 		w.WriteHeader(404)
 	}))
 	defer srv.Close()
-	app := &model.Application{Name: "bootstrap-deploy", GitRepo: "https://source.example/app.git", CreatedBy: "tester", GitOps: &model.GitOpsBinding{RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/bootstrap-deploy/values.yaml"}}
+	app := &model.Application{Name: "bootstrap-deploy", GitRepo: "https://source.example/app.git", CreatedBy: "tester", GitOps: &model.GitOpsBinding{Namespace: "kr-local", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/bootstrap-deploy/values.yaml"}}
 	if err := db.Create(app).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +208,9 @@ func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 	case manifest = <-received:
 	case <-time.After(time.Second):
 		t.Fatal("ArgoCD application not created")
+	}
+	if rec.Namespace != "kr-local" || manifest["spec"].(map[string]any)["destination"].(map[string]any)["namespace"] != "kr-local" {
+		t.Fatal("selected namespace must reach both the deployment record and ArgoCD destination")
 	}
 	source := manifest["spec"].(map[string]any)["source"].(map[string]any)
 	helm := source["helm"].(map[string]any)

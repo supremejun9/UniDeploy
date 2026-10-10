@@ -19,6 +19,16 @@ func NewEnvironmentHandler(svc *service.EnvironmentService) *EnvironmentHandler 
 	return &EnvironmentHandler{svc: svc}
 }
 
+// ListNamespaces returns live namespaces from the selected environment.
+func (h *EnvironmentHandler) ListNamespaces(c *gin.Context) {
+	names, err := h.svc.ListNamespaces(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, names)
+}
+
 type CreateEnvironmentRequest struct {
 	Name             string   `json:"name" binding:"required" example:"dev"`
 	K8sClusterURL    string   `json:"k8s_cluster_url" binding:"required" example:"https://k8s-dev.example.com:6443"`

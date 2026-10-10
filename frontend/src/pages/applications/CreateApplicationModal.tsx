@@ -1,12 +1,15 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Alert, Form, Input, Modal, Select, message } from 'antd'
+import { Alert, Button, Form, Input, Modal, Select, message } from 'antd'
 import { createApplication } from '../../api/applications'
+import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
 import { listCredentials } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import type { RegistryCredential } from '../../types/setting'
 
 interface FormValues {
+  environment_id: string
+  namespace: string
   name: string
   git_repo: string
   dockerfile_path?: string
@@ -23,6 +26,20 @@ interface Props {
 
 export default function CreateApplicationModal({ open, onClose, onSuccess }: Props) {
   const [form] = Form.useForm<FormValues>()
+  const environmentId = Form.useWatch('environment_id', form)
+  const environmentsQuery = useQuery({
+    queryKey: ['environments', { is_active: true }],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled: open,
+    retry: false,
+  })
+  const namespacesQuery = useQuery({
+    queryKey: ['environment-namespaces', environmentId],
+    queryFn: () => listEnvironmentNamespaces(environmentId!),
+    enabled: open && !!environmentId,
+    staleTime: 0,
+    retry: false,
+  })
 
   useEffect(() => {
     if (open) {
@@ -41,7 +58,17 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
 
   const handleOk = async () => {
     const values = await form.validateFields()
+    if (
+      namespacesQuery.isFetching ||
+      namespacesQuery.isError ||
+      !namespacesQuery.data?.includes(values.namespace)
+    ) {
+      message.error('请刷新名称空间列表并重新选择')
+      return
+    }
     createMutation.mutate({
+      environment_id: values.environment_id,
+      namespace: values.namespace,
       name: values.name,
       git_repo: values.git_repo,
       dockerfile_path: values.dockerfile_path || undefined,
@@ -71,6 +98,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       onOk={handleOk}
       onCancel={onClose}
       confirmLoading={createMutation.isPending}
+      okButtonProps={{ disabled: namespacesQuery.isFetching || namespacesQuery.isError }}
       okText="创建"
       cancelText="取消"
       destroyOnClose
@@ -100,11 +128,78 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
         <Form.Item name="dockerfile_path" label="Dockerfile 路径" initialValue="/Dockerfile">
           <Input placeholder="/Dockerfile" />
         </Form.Item>
+        <Form.Item
+          name="environment_id"
+          label="K8s 环境"
+          rules={[{ required: true, message: '请选择 K8s 环境' }]}
+        >
+          <Select
+            showSearch
+            optionFilterProp="label"
+            placeholder="选择环境后读取名称空间"
+            loading={environmentsQuery.isFetching}
+            options={(environmentsQuery.data ?? []).map((env) => ({
+              value: env.id,
+              label: env.name,
+            }))}
+            onChange={() => form.setFieldValue('namespace', undefined)}
+            notFoundContent={environmentsQuery.isError ? '环境加载失败' : '暂无启用的环境'}
+          />
+        </Form.Item>
+        {environmentsQuery.isError && (
+          <Alert
+            type="error"
+            showIcon
+            message={extractErrorMessage(environmentsQuery.error)}
+            action={
+              <Button size="small" onClick={() => void environmentsQuery.refetch()}>
+                重试
+              </Button>
+            }
+            style={{ marginBottom: 16 }}
+          />
+        )}
+        <Form.Item
+          name="namespace"
+          label="名称空间"
+          rules={[{ required: true, message: '请选择名称空间' }]}
+        >
+          <Select
+            showSearch
+            optionFilterProp="label"
+            placeholder={environmentId ? '选择已有名称空间' : '请先选择 K8s 环境'}
+            disabled={!environmentId || namespacesQuery.isFetching || namespacesQuery.isError}
+            loading={namespacesQuery.isFetching}
+            options={(namespacesQuery.data ?? []).map((name) => ({ value: name, label: name }))}
+            notFoundContent="该环境暂无可用名称空间"
+          />
+        </Form.Item>
+        {environmentId && (
+          <Button
+            size="small"
+            loading={namespacesQuery.isFetching}
+            onClick={() => {
+              form.setFieldValue('namespace', undefined)
+              void namespacesQuery.refetch()
+            }}
+            style={{ marginBottom: 16 }}
+          >
+            刷新名称空间
+          </Button>
+        )}
+        {namespacesQuery.isError && (
+          <Alert
+            type="error"
+            showIcon
+            message={extractErrorMessage(namespacesQuery.error)}
+            style={{ marginBottom: 16 }}
+          />
+        )}
         <Alert
           type="info"
           showIcon
           message="创建时自动生成基础部署模板"
-          description="自动在系统配置的 GitOps 仓库生成 apps/<应用名>/values.yaml，复用通用模板。已有配置不会覆盖；发起部署后自动创建 ArgoCD 应用。"
+          description="自动在系统配置的 GitOps 仓库生成 apps/<应用名>/values.yaml，使用所选名称空间并复用通用模板。已有配置名称空间不匹配时会提示冲突；发起部署后自动创建 ArgoCD 应用。"
           style={{ marginBottom: 16 }}
         />
         <Form.Item name="registry_type" label="镜像仓库类型">
