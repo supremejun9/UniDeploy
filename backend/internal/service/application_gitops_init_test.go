@@ -212,6 +212,9 @@ func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 	if rec.Namespace != "kr-local" || manifest["spec"].(map[string]any)["destination"].(map[string]any)["namespace"] != "kr-local" {
 		t.Fatal("selected namespace must reach both the deployment record and ArgoCD destination")
 	}
+	if manifest["spec"].(map[string]any)["destination"].(map[string]any)["server"] != "https://kubernetes.default.svc" {
+		t.Fatal("new application must use the ArgoCD in-cluster destination, not the platform API address")
+	}
 	source := manifest["spec"].(map[string]any)["source"].(map[string]any)
 	helm := source["helm"].(map[string]any)
 	if source["repoURL"] != app.GitOps.RepoURL || source["path"] != "templates/generic" || helm["releaseName"] != app.Name {
@@ -225,9 +228,9 @@ func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 		t.Fatalf("must override only image tag, preserving YAML replicas: %+v", params)
 	}
 	// The same manifest builder is used when approval/rollback recreates a missing ArgoCD application.
-	spec := argocd.ApplicationSpec{Name: "bootstrap", ImageTag: "old"}
+	spec := argocd.ApplicationSpec{Name: "bootstrap", ImageTag: "old", DestinationServer: env.K8sClusterURL}
 	applyApplicationGitOpsSpec(app, &spec)
-	if spec.RepoURL != app.GitOps.RepoURL || !spec.UseValuesReplicas {
+	if spec.RepoURL != app.GitOps.RepoURL || !spec.UseValuesReplicas || spec.DestinationServer != "https://kubernetes.default.svc" {
 		t.Fatal("recreation lost GitOps source")
 	}
 }
