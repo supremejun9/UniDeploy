@@ -228,13 +228,53 @@
 /* 品牌特性 chips（登录页叙事区），内联样式收编于此 */
 .ud-chip {
   display: inline-block;
-  background: #ffffff;
+  background: #FFFFFF;
   border: 1px solid var(--ud-glass-border);
   border-radius: 999px;
   padding: 3px 12px;
   margin: 4px 6px 0 0;
   font-size: 13px;
   color: var(--ud-text-secondary);
+}
+
+/* ---- 登录页深色叙事面板：墨底 + 细网格 + indigo 微光 ---- */
+.login-brand {
+  background:
+    radial-gradient(ellipse 60% 50% at 22% 12%, rgba(79, 70, 229, 0.28), transparent),
+    linear-gradient(180deg, #18181b 0%, #1c1c21 100%);
+}
+
+.login-brand::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 32px 32px, 32px 32px;
+  mask-image: radial-gradient(ellipse 75% 65% at 25% 15%, #000 25%, transparent 80%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 65% at 25% 15%, #000 25%, transparent 80%);
+}
+
+.login-brand > * {
+  position: relative;
+  z-index: 1;
+}
+
+.login-brand .login-brand-title.ant-typography {
+  color: #fafafa;
+}
+
+.login-brand .ant-typography.ant-typography-secondary {
+  color: rgba(255, 255, 255, 0.55) !important;
+}
+
+.login-brand .ud-chip {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.72);
 }
 
 /* ---- 侧边菜单激活态：左缘渐变指示条 ---- */
@@ -249,24 +289,79 @@
   background: linear-gradient(180deg, var(--ud-primary), var(--ud-accent));
 }
 
-/* 渐变主按钮：提升特异性压过 antd CSS-in-JS 的后置注入（.ant-btn-variant-solid） */
+/* 主按钮：纯主色更利落（渐变仅保留给品牌 mark 等点缀元素），压过 antd CSS-in-JS 的后置注入 */
 .ant-btn.ud-gradient-btn {
-  background: linear-gradient(135deg, var(--ud-primary) 0%, var(--ud-primary-secondary) 100%);
+  background: var(--ud-primary);
 }
 
 .ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):hover,
 .ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):focus-visible {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--ud-primary) 90%, #000) 0%,
-    color-mix(in srgb, var(--ud-primary-secondary) 90%, #000) 100%
-  );
+  background: color-mix(in srgb, var(--ud-primary) 88%, #000);
 }
 
 /* ---- 数字等宽 ---- */
 .ud-mono {
   font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+/* ---- 视觉 Refresh 预览：排版/微交互/滚动条 ---- */
+
+/* 大数排版：收字距 + 加重，数字块的精致感来源 */
+.ud-stat-number {
+  letter-spacing: -0.02em;
+  font-weight: 650;
+}
+
+/* 页头标题字重层级 */
+.ud-page-title {
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+/* 按钮按压反馈：轻微下压 */
+.ant-btn {
+  transition: transform 0.1s var(--ud-easing), background 0.2s var(--ud-easing),
+    border-color 0.2s var(--ud-easing), box-shadow 0.2s var(--ud-easing);
+}
+
+.ant-btn:not(.ant-btn-text):not(.ant-btn-link):active {
+  transform: scale(0.98);
+}
+
+/* 表格行 hover：indigo 极淡统一高亮（压过 antd 默认灰） */
+.ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td {
+  background: color-mix(in srgb, var(--ud-primary) 4%, transparent) !important;
+}
+
+/* 可点击卡片键盘可达：聚焦描边 */
+.ud-glass[style*='cursor: pointer']:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ud-primary) 55%, transparent);
+  outline-offset: 2px;
+}
+
+/* 细灰滚动条（webkit / firefox） */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
 }
 
 /* 回滚/构建触发的新记录行高亮（部署历史与流水线共用，自页面内联 <style> 收编） */

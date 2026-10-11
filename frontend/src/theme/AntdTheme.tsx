@@ -28,8 +28,14 @@ export default function AntdTheme({ children }: { children: ReactNode }) {
           wireframe: false,
         },
         components: {
-          // 菜单项圆角与控件圆角一致（radius.control=8）
-          Menu: { itemBorderRadius: 8, itemMarginInline: 8 },
+          // 菜单选中底用主色极淡档（antd 默认蓝 #E6F4FF 与 indigo 体系冲突），圆角与控件一致（radius.control=8）
+          Menu: {
+            itemBorderRadius: 8,
+            itemMarginInline: 8,
+            itemSelectedBg: 'rgba(79, 70, 229, 0.08)',
+            itemSelectedColor: colors.primary,
+            activeBarBorderWidth: 0,
+          },
           Table: { headerBg: alpha.primarySoftBg, headerSplitColor: 'transparent' },
           Card: { paddingLG: 20 },
         },
