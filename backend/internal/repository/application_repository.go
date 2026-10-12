@@ -383,22 +383,29 @@ func (r *ApplicationRepository) Update(ctx context.Context, app *model.Applicati
 // UpdateDeploymentConfigSnapshot 持久化部署配置快照并同步派生三列
 // (default_replicas/cpu_limit/memory_limit 保持与快照一致,作展示回退与部署默认值)。
 // 通过 Select 指定列走 schema 序列化(jsonb),零值列也会写入。
+// 不更新 updated_at:后台周期全量刷新不应失真应用最近更新时间。
 func (r *ApplicationRepository) UpdateDeploymentConfigSnapshot(ctx context.Context, id string, cfg *model.ApplicationDeploymentConfig) error {
-	now := time.Now()
+	cols := []string{"deployment_config_snapshot", "deployment_config_synced_at", "default_replicas", "cpu_limit", "memory_limit"}
 	app := &model.Application{
 		ID:                       id,
 		DeploymentConfigSnapshot: cfg,
-		DeploymentConfigSyncedAt: &now,
 	}
 	if cfg != nil {
+		now := time.Now()
+		app.DeploymentConfigSyncedAt = &now
 		app.DefaultReplicas = cfg.Replicas
+		// 空 Containers 时保留旧 limits(当前调用链 readDeploymentConfig 保证非空,防御分支)
 		if len(cfg.Containers) > 0 {
 			app.CPULimit = cfg.Containers[0].CPULimit
 			app.MemoryLimit = cfg.Containers[0].MemoryLimit
 		}
+	} else {
+		// cfg==nil 表示清空快照:两列写 NULL,派生三列不动
+		cols = cols[:2]
+		app.DeploymentConfigSyncedAt = nil
 	}
 	return r.db.WithContext(ctx).Model(app).
-		Select("deployment_config_snapshot", "deployment_config_synced_at", "default_replicas", "cpu_limit", "memory_limit").
+		Select(cols).
 		Updates(app).Error
 }
 
