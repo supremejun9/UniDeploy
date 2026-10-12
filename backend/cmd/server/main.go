@@ -13,11 +13,11 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
-	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
 	"github.com/unideploy/unideploy/internal/eventbus"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/leader"
@@ -131,7 +131,6 @@ func main() {
 		logger.L.Info("Jenkins 配置已从系统设置回填",
 			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
 	}
-	swrSvc := service.NewSWRService(settingRepo, registryManager)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
 	pipelineSvc.SetEvents(eventRepo)
@@ -240,6 +239,7 @@ func main() {
 
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
+	pipelineSvc.SetGitLabRepos(gitlabRepoRepo)
 	deploySvc.SetApplicationService(appSvc)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
 	takeoverSvc.SetApplicationRepository(appRepo)
@@ -345,10 +345,6 @@ func main() {
 	if err := database.SeedSystemRoles(db); err != nil {
 		logger.L.Warn("内置角色初始化失败", zap.Error(err))
 	}
-	// 启动时加载库中的华为云 SWR 配置
-	if err := swrSvc.LoadOnStartup(ctx); err != nil {
-		logger.L.Warn("加载 SWR 配置失败", zap.Error(err))
-	}
 
 	authHandler := handler.NewAuthHandler(cfg, authSvc)
 	authHandler.SetPermissionService(permSvc)
@@ -385,7 +381,7 @@ func main() {
 		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token),
 		Dashboard:   dashboard.NewHandler(dashboardSvc),
 		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
+		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
 		Role:        handler.NewRoleHandler(roleSvc),
 		LDAP:        handler.NewLDAPHandler(ldapSvc),
 		Artifact:    handler.NewArtifactHandler(artifactSvc),
