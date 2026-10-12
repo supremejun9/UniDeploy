@@ -276,20 +276,21 @@ func (s *ApplicationService) loadDeploymentConfig(ctx context.Context, app *mode
 		app.DeploymentConfig = app.DeploymentConfigSnapshot
 		return
 	}
-	if err := s.syncDeploymentConfigSnapshot(ctx, app); err != nil {
+	cfg, err := s.syncDeploymentConfigSnapshot(ctx, app)
+	if err != nil {
 		app.DeploymentConfigError = notSyncedDeploymentConfigMessage
 		return
 	}
-	fresh, err := s.apps.FindByID(ctx, app.ID)
-	if err == nil && fresh.DeploymentConfigSnapshot != nil {
-		app.DeploymentConfig = fresh.DeploymentConfigSnapshot
-		app.DeploymentConfigSyncedAt = fresh.DeploymentConfigSyncedAt
-		app.DefaultReplicas = fresh.DefaultReplicas
-		app.CPULimit, app.MemoryLimit = fresh.CPULimit, fresh.MemoryLimit
-		return
+	// 直接装配同步结果,不再 FindByID 回读;synced_at 与落库时间同刻(库内由
+	// UpdateDeploymentConfigSnapshot 内部取 now,此处近似赋值,误差毫秒级)。
+	// 三列从 cfg 派生,口径与 repository 写入逻辑一致。
+	app.DeploymentConfig = cfg
+	now := time.Now()
+	app.DeploymentConfigSyncedAt = &now
+	app.DefaultReplicas = cfg.Replicas
+	if len(cfg.Containers) > 0 {
+		app.CPULimit, app.MemoryLimit = cfg.Containers[0].CPULimit, cfg.Containers[0].MemoryLimit
 	}
-	// 同步成功但回读失败或快照仍缺失:与同步失败同文案,不留中性无提示态
-	app.DeploymentConfigError = notSyncedDeploymentConfigMessage
 }
 
 func (s *ApplicationService) loadDeploymentConfigs(ctx context.Context, apps []model.Application) {

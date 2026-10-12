@@ -242,7 +242,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	configSyncDone := make(chan struct{})
 	safego.Go("application.configSnapshotSyncer", func() {
 		defer close(configSyncDone)
-		sync := func() {
+		runSync := func() {
 			syncCtx, syncCancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer syncCancel()
 			d.appSvc.SyncDeploymentConfigSnapshots(syncCtx)
@@ -252,7 +252,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			return
 		case <-time.After(time.Minute):
 		}
-		sync()
+		runSync()
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -260,7 +260,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				sync()
+				runSync()
 			}
 		}
 	})

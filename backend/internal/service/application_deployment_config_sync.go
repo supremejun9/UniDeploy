@@ -17,33 +17,37 @@ const notSyncedDeploymentConfigMessage = "部署配置尚未同步(读取 GitOps
 // 编辑入口(GetValues/SaveValues)仍实时读 GitLab 并依赖 last_commit_id 乐观锁,
 // 快照仅用于展示回退,不作为提交基线。
 
-// syncDeploymentConfigSnapshot 从 GitLab 读取 values 并持久化快照与派生三列。
-func (s *ApplicationService) syncDeploymentConfigSnapshot(ctx context.Context, app *model.Application) error {
+// syncDeploymentConfigSnapshot 从 GitLab 读取 values 并持久化快照与派生三列,
+// 返回解析出的配置供调用方直接装配(免去 FindByID 回读)。
+func (s *ApplicationService) syncDeploymentConfigSnapshot(ctx context.Context, app *model.Application) (*model.ApplicationDeploymentConfig, error) {
 	target := *app
 	if target.Takeover == nil {
 		b, err := s.defaultValuesBinding(ctx, &target)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		target.Takeover = b
 	}
 	c, project, err := s.valuesClient(ctx, &target)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	f, err := c.GetFile(ctx, project, target.Takeover.ValuesPath, target.Takeover.Revision)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	content, err := f.DecodedContent()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cfg, err := readDeploymentConfig(content, app.Name, target.Takeover.Namespace)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.apps.UpdateDeploymentConfigSnapshot(ctx, app.ID, cfg)
+	if err := s.apps.UpdateDeploymentConfigSnapshot(ctx, app.ID, cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // storeDeploymentConfigSnapshot 以已知 values 内容直接落快照(保存提交后调用,
@@ -81,7 +85,7 @@ func (s *ApplicationService) SyncDeploymentConfigSnapshots(ctx context.Context) 
 			}
 			syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			if err := s.syncDeploymentConfigSnapshot(syncCtx, app); err != nil {
+			if _, err := s.syncDeploymentConfigSnapshot(syncCtx, app); err != nil {
 				logger.L.Warn("部署配置快照刷新失败", zap.String("application", app.Name), zap.Error(err))
 			}
 		}(&apps[i])

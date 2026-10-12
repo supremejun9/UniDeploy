@@ -41,13 +41,26 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 		return nil, err
 	}
 	// 各位置并行读取：环境不可达时单次 GET 最长等满超时,串行时延迟随位置数叠加;
-	// results 按 index 回填,输出顺序与串行版一致
+	// 并发上限 4 与快照同步侧一致;results 按 index 回填,输出顺序与串行版一致
 	results := make([]ApplicationRuntimeConfig, len(app.DeploymentLocations))
 	var wg sync.WaitGroup
+	limit := make(chan struct{}, 4)
 	for i := range app.DeploymentLocations {
 		wg.Add(1)
 		go func(i int, loc model.DeploymentLocation) {
 			defer wg.Done()
+			select {
+			case limit <- struct{}{}:
+				defer func() { <-limit }()
+			case <-ctx.Done():
+				results[i] = ApplicationRuntimeConfig{
+					EnvironmentID:   loc.EnvironmentID,
+					EnvironmentName: loc.EnvironmentName,
+					Namespace:       loc.Namespace,
+					Error:           "读取集群 Deployment 超时，请刷新重试",
+				}
+				return
+			}
 			item := ApplicationRuntimeConfig{
 				EnvironmentID:   loc.EnvironmentID,
 				EnvironmentName: loc.EnvironmentName,
