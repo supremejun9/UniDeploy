@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -158,5 +161,124 @@ func TestSyncDeploymentConfigSnapshots(t *testing.T) {
 	if err != nil || saved.DeploymentConfigSnapshot == nil || saved.DeploymentConfigSnapshot.Replicas != 7 ||
 		saved.DeploymentConfigSyncedAt == nil || time.Since(*saved.DeploymentConfigSyncedAt) > time.Minute {
 		t.Fatalf("bulk sync failed: %+v %v", saved.DeploymentConfigSnapshot, err)
+	}
+}
+
+// SaveValues 全链路:提交成功后即时刷新快照
+func TestSaveValuesUpdatesSnapshot(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	name := "save-snap-app"
+	current := strings.ReplaceAll(configFixture, "office-bpm", name)
+	current = strings.Replace(current, "namespace: kr-local", "namespace: "+name, 1)
+	replicas := 3
+	content, err := patchDeploymentConfig(current, name, name, UpdateDeploymentConfig{Replicas: &replicas})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path, _ := url.PathUnescape(r.URL.EscapedPath())
+		switch {
+		case strings.Contains(path, "/repository/branches/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "master"})
+		case strings.HasSuffix(path, "/repository/commits"):
+			commits++
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "new-sha"})
+		case strings.HasSuffix(path, "/repository/tree"):
+			files := []map[string]string{}
+			err := filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.IsDir() {
+					return nil
+				}
+				rel, _ := filepath.Rel("../../../templates-seed/generic", p)
+				files = append(files, map[string]string{"type": "blob", "path": "templates/generic/" + filepath.ToSlash(rel)})
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			_ = json.NewEncoder(w).Encode(files)
+		case strings.Contains(path, "/repository/files/"):
+			filePath := strings.SplitN(path, "/repository/files/", 2)[1]
+			body, last := current, "file-sha"
+			if filePath != "apps/"+name+"/values.yaml" {
+				if r.URL.Query().Get("ref") != "repo-sha" {
+					t.Error("chart file not pinned")
+				}
+				b, err := os.ReadFile("../../../templates-seed/generic/" + strings.TrimPrefix(filePath, "templates/generic/"))
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(404)
+					return
+				}
+				body = string(b)
+			}
+			_ = json.NewEncoder(w).Encode(gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(body)), LastCommitID: last, CommitID: "repo-sha"})
+		default:
+			t.Errorf("unexpected Git request: %s", path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	repo := model.GitLabRepo{Name: "cfg4", URL: server.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "t"}
+	if err := tx.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	app := model.Application{Name: name, CreatedBy: "admin"}
+	if err := tx.Create(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx)}
+	commit, err := svc.SaveValues(context.Background(), app.ID, SaveApplicationValues{Content: content, LastCommitID: "file-sha", Message: "update replicas"}, "admin")
+	if err != nil || commit != "new-sha" {
+		t.Fatalf("save failed: commit=%s err=%v", commit, err)
+	}
+	if commits != 1 {
+		t.Fatalf("expected single commit, got %d", commits)
+	}
+	saved, err := repository.NewApplicationRepository(tx).FindByID(context.Background(), app.ID)
+	if err != nil || saved.DeploymentConfigSnapshot == nil || saved.DeploymentConfigSnapshot.Replicas != replicas || saved.DeploymentConfigSyncedAt == nil {
+		t.Fatalf("snapshot not refreshed after save: %+v %v", saved.DeploymentConfigSnapshot, err)
+	}
+}
+
+// List 展示路径:GitLab 可达时同步快照,不可达后回退库内快照且无错误提示
+func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	name := "list-snap-app"
+	server := newValuesGitServer(t, func(string) string { return valuesYAML(name, 5) })
+	repo := model.GitLabRepo{Name: "cfg5", URL: server.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "t"}
+	if err := tx.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	app := model.Application{Name: name, CreatedBy: "admin"}
+	if err := tx.Create(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	ctx := context.Background()
+	first, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10})
+	if err != nil || len(first.Items) == 0 || first.Items[0].DeploymentConfig == nil || first.Items[0].DeploymentConfig.Replicas != 5 {
+		t.Fatalf("first list should sync snapshot: %+v %v", first, err)
+	}
+	server.Close()
+	second, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10})
+	if err != nil || len(second.Items) == 0 || second.Items[0].DeploymentConfig == nil ||
+		second.Items[0].DeploymentConfig.Replicas != 5 || second.Items[0].DeploymentConfigError != "" {
+		t.Fatalf("list snapshot fallback failed: cfg=%+v err=%s listErr=%v", second.Items[0].DeploymentConfig, second.Items[0].DeploymentConfigError, err)
 	}
 }

@@ -10,6 +10,9 @@ import (
 	"go.uber.org/zap"
 )
 
+// notSyncedDeploymentConfigMessage 展示层部署配置未就绪的统一文案(快照缺失且同步失败)
+const notSyncedDeploymentConfigMessage = "部署配置尚未同步(读取 GitOps 仓库失败,稍后自动重试)"
+
 // 部署配置快照同步:展示层(列表/详情)读库内快照,后台任务与写路径负责刷新;
 // 编辑入口(GetValues/SaveValues)仍实时读 GitLab 并依赖 last_commit_id 乐观锁,
 // 快照仅用于展示回退,不作为提交基线。

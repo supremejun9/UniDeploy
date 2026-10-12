@@ -277,7 +277,7 @@ func (s *ApplicationService) loadDeploymentConfig(ctx context.Context, app *mode
 		return
 	}
 	if err := s.syncDeploymentConfigSnapshot(ctx, app); err != nil {
-		app.DeploymentConfigError = "部署配置尚未同步(读取 GitOps 仓库失败),请稍后刷新重试"
+		app.DeploymentConfigError = notSyncedDeploymentConfigMessage
 		return
 	}
 	fresh, err := s.apps.FindByID(ctx, app.ID)
@@ -286,7 +286,10 @@ func (s *ApplicationService) loadDeploymentConfig(ctx context.Context, app *mode
 		app.DeploymentConfigSyncedAt = fresh.DeploymentConfigSyncedAt
 		app.DefaultReplicas = fresh.DefaultReplicas
 		app.CPULimit, app.MemoryLimit = fresh.CPULimit, fresh.MemoryLimit
+		return
 	}
+	// 同步成功但回读失败或快照仍缺失:与同步失败同文案,不留中性无提示态
+	app.DeploymentConfigError = notSyncedDeploymentConfigMessage
 }
 
 func (s *ApplicationService) loadDeploymentConfigs(ctx context.Context, apps []model.Application) {
