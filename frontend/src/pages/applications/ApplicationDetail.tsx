@@ -2,6 +2,7 @@ import { useState } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
 import ApplicationEditor from './ApplicationEditor'
+import RuntimeConfigCard from './RuntimeConfigCard'
 import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
@@ -171,6 +172,7 @@ function tabItems(
       children: (
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           <ApplicationEditor app={app} />
+          <RuntimeConfigCard appId={app.id} />
           {app.deployment_config_error ? (
             <Alert type="warning" showIcon message={app.deployment_config_error} />
           ) : null}

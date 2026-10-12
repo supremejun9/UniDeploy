@@ -4,7 +4,12 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import ApplicationDetailPage from './ApplicationDetail'
-import { getApplication, getApplicationValues, updateApplication } from '../../api/applications'
+import {
+  getApplication,
+  getApplicationRuntimeConfig,
+  getApplicationValues,
+  updateApplication,
+} from '../../api/applications'
 import { listCredentials } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
@@ -14,6 +19,7 @@ vi.mock('../../api/applications', async (importOriginal) => ({
   getApplication: vi.fn(),
   getApplicationValues: vi.fn(),
   updateApplication: vi.fn(),
+  getApplicationRuntimeConfig: vi.fn(),
 }))
 vi.mock('../../api/settings', () => ({ listCredentials: vi.fn() }))
 vi.mock('./DeploymentTemplatePanel', () => ({ default: () => <div>部署配置面板</div> }))
@@ -88,6 +94,7 @@ beforeEach(() => {
   useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
   useAuthStore.getState().setPermissions(['applications:view', 'applications:edit'])
   vi.mocked(listCredentials).mockResolvedValue([])
+  vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([])
   vi.mocked(getApplicationValues).mockResolvedValue({
     repo_url: app.takeover!.repo_url,
     branch: 'master',

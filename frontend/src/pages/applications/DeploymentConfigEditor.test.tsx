@@ -116,6 +116,27 @@ describe('副本和资源配置', () => {
     render(<ResourceLimits app={{ ...app, deployment_config: undefined }} />)
     expect(screen.getByText('未同步')).toBeTruthy()
   })
+  it('副本无配置且无错误时显示未同步', () => {
+    render(<ReplicaValue app={{ ...app, deployment_config: undefined }} />)
+    expect(screen.getByText('未同步')).toBeInTheDocument()
+  })
+  it('副本 Tooltip 展示 GitOps 同步时间', async () => {
+    render(
+      <ReplicaValue
+        app={{
+          ...app,
+          deployment_config_synced_at: '2026-10-11T10:00:00Z',
+          deployment_config: {
+            replicas: 2,
+            containers: [{ name: 'app', cpu_limit: '500m', memory_limit: '1Gi' }],
+          },
+        }}
+      />,
+    )
+    fireEvent.mouseEnter(screen.getByText('2'))
+    const tooltip = await screen.findByText(/GitOps 配置同步于/)
+    expect(tooltip.closest('.ant-tooltip')).not.toBeNull()
+  })
   it.each(['普通应用', '接管应用'])('%s 从 YAML 填表并携带版本提交指定容器的修改', async (kind) => {
     vi.mocked(saveDeploymentConfig).mockResolvedValue({ commit_id: 'new-sha' })
     show(
