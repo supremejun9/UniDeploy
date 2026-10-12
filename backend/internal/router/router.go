@@ -215,6 +215,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.PUT("/:id/deployment-config", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveDeploymentConfig)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
+			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
 			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)

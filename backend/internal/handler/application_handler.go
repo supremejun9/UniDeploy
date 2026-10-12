@@ -306,6 +306,30 @@ func (h *ApplicationHandler) ManagedArgoApps(c *gin.Context) {
 	response.OK(c, apps)
 }
 
+// RuntimeConfigs
+//
+//	@Summary		应用实际运行配置
+//	@Description	按部署位置读取集群 Deployment 的实际副本数与资源限制(只读运维视角,与 GitOps 期望配置并排展示、互不替代)
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path	string								true	"应用 ID（UUID）"
+//	@Success		200		{object}	response.Envelope{data=[]service.ApplicationRuntimeConfig}	"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
+//	@Failure		404		{object}	response.ErrorEnvelope	"应用不存在"
+//	@Router			/api/v1/applications/{id}/runtime-config [get]
+func (h *ApplicationHandler) RuntimeConfigs(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	items, err := h.svc.RuntimeConfigs(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, items)
+}
+
 // ListImages
 //
 //	@Summary		应用镜像 Tag 列表
