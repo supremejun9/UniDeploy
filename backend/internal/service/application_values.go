@@ -214,7 +214,13 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	if requireApproval {
 		return "", errx.Forbidden("该环境要求审批，不能通过直接提交绕过部署审批")
 	}
-	return saveValuesTarget(ctx, app, c, project, in, operator, s.gitOpsLocker)
+	commit, err := saveValuesTarget(ctx, app, c, project, in, operator, s.gitOpsLocker)
+	if err != nil {
+		return "", err
+	}
+	// 提交成功后用已知内容即时刷新快照,编辑保存不必等后台周期
+	s.storeDeploymentConfigSnapshot(ctx, app, in.Content)
+	return commit, nil
 }
 
 // saveValuesTarget 校验并提交 values（在线编辑语义）。慢校验（chart 全量下载 +
