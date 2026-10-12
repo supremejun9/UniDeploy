@@ -255,6 +255,7 @@ func main() {
 		envSvc:           envSvc,
 		retentionSvc:     retentionSvc,
 		ldapSvc:          ldapSvc,
+		appSvc:           appSvc,
 		storageRoot:      storageRoot,
 	}
 	var taskMu sync.Mutex

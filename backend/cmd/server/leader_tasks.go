@@ -11,6 +11,7 @@ package main
 //  5. retention.cleaner —— 审计/发件箱/制品保留策略清理
 //  6. ldap.syncScheduler —— LDAP 定时同步
 //  7. artifact.storageMetrics —— 制品磁盘用量周期导出
+//  8. application.configSnapshotSyncer —— 应用部署配置快照周期刷新
 //
 // 部署/构建状态轮询（poller）本身不做分布式，仍由 leader 单点轮询：
 // 副本扩容是为 HTTP/WS 可用性，不是为水平扩展轮询吞吐（取舍见任务包 08 禁区）。
@@ -60,6 +61,7 @@ type leaderTaskDeps struct {
 	envSvc           *service.EnvironmentService
 	retentionSvc     *service.RetentionService
 	ldapSvc          *service.LDAPService
+	appSvc           *service.ApplicationService
 	// storageRoot 制品根目录（空字符串表示制品存储不可用，跳过磁盘用量导出）
 	storageRoot string
 }
@@ -234,6 +236,35 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		})
 	}
 
+	// 8. 应用部署配置快照刷新(每 5 分钟):展示层读库内快照,GitLab 抖动不影响
+	// 列表/详情;编辑入口(template-values)仍实时读 GitLab。
+	// 启动延迟 1 分钟错开启动高峰;快照缺失时 API 读取路径已有同步兜底
+	configSyncDone := make(chan struct{})
+	safego.Go("application.configSnapshotSyncer", func() {
+		defer close(configSyncDone)
+		sync := func() {
+			syncCtx, syncCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer syncCancel()
+			d.appSvc.SyncDeploymentConfigSnapshots(syncCtx)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
+		sync()
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sync()
+			}
+		}
+	})
+
 	// 排空：取消全部任务并等待在途工作退出（超时放弃，未完成部分由 leader 切换后恢复兜底）
 	return func(drainCtx context.Context) {
 		cancel()
@@ -246,6 +277,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			"审批超时扫描器": scannerDone,
 			"环境健康探活":  proberDone,
 			"保留策略清理":  retentionDone,
+			"配置快照刷新":  configSyncDone,
 		} {
 			select {
 			case <-done:
