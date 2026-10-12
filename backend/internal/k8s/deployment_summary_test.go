@@ -51,3 +51,31 @@ func TestGetDeploymentSummary(t *testing.T) {
 		t.Fatal("missing deployment should error (caller checks IsNotFound)")
 	}
 }
+
+func TestGetDeploymentSummaryDefaultReplicas(t *testing.T) {
+	dep := appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "bare", Namespace: "ns1"},
+		Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			},
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/apis/apps/v1/namespaces/ns1/deployments/bare" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(dep)
+	}))
+	defer server.Close()
+	kubeconfig := []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: " + server.URL + "\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\nusers:\n- name: u\n  user: {}\n")
+	out, err := GetDeploymentSummary(context.Background(), kubeconfig, "ns1", "bare")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Desired != 1 || out.Ready != 0 || out.Available != 0 {
+		t.Fatalf("wrong defaults: %+v", out)
+	}
+}
