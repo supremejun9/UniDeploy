@@ -93,8 +93,28 @@ describe('副本和资源配置', () => {
         <ResourceLimits app={{ ...app, deployment_config: undefined }} />
       </>,
     )
-    expect(screen.getAllByText('读取失败')).toHaveLength(2)
+    expect(screen.getByText('读取失败')).toBeInTheDocument()
+    expect(screen.getByText('未同步')).toBeInTheDocument()
     expect(screen.queryByText('99')).not.toBeInTheDocument()
+  })
+  it('有同步时间的快照正常渲染副本数', () => {
+    render(
+      <ReplicaValue
+        app={{
+          ...app,
+          deployment_config_synced_at: '2026-10-11T10:00:00Z',
+          deployment_config: {
+            replicas: 2,
+            containers: [{ name: 'app', cpu_limit: '500m', memory_limit: '1Gi' }],
+          },
+        }}
+      />,
+    )
+    expect(screen.getByText('2')).toBeTruthy()
+  })
+  it('无配置且无错误时显示未同步', () => {
+    render(<ResourceLimits app={{ ...app, deployment_config: undefined }} />)
+    expect(screen.getByText('未同步')).toBeTruthy()
   })
   it.each(['普通应用', '接管应用'])('%s 从 YAML 填表并携带版本提交指定容器的修改', async (kind) => {
     vi.mocked(saveDeploymentConfig).mockResolvedValue({ commit_id: 'new-sha' })

@@ -5,6 +5,7 @@ import type {
   Application,
   ApplicationListParams,
   ApplicationMember,
+  ApplicationRuntimeConfig,
   CreateApplicationPayload,
   DeploymentConfig,
   DeploymentLocationOptions,
@@ -50,6 +51,17 @@ export async function getApplication(id: string): Promise<Application> {
   const res = await client.get<ApiEnvelope<Application>, ApiEnvelope<Application>>(
     `/v1/applications/${id}`,
   )
+  return res.data
+}
+
+// 应用实际运行配置(集群 Deployment 只读读取,与 GitOps 期望配置互为对照)
+export async function getApplicationRuntimeConfig(
+  id: string,
+): Promise<ApplicationRuntimeConfig[]> {
+  const res = await client.get<
+    ApiEnvelope<ApplicationRuntimeConfig[]>,
+    ApiEnvelope<ApplicationRuntimeConfig[]>
+  >(`/v1/applications/${id}/runtime-config`)
   return res.data
 }
 
