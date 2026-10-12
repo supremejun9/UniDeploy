@@ -56,8 +56,8 @@ type Application struct {
 	// GitLab 刷新,读失败时列表/详情回退本快照;编辑入口仍实时读 GitLab,不作为提交基线
 	DeploymentConfigSnapshot *ApplicationDeploymentConfig `gorm:"serializer:json;type:jsonb;column:deployment_config_snapshot" json:"-"`
 	// DeploymentConfigSyncedAt 快照最近一次从 GitLab 同步成功的时间
-	DeploymentConfigSyncedAt *time.Time `gorm:"column:deployment_config_synced_at" json:"deployment_config_synced_at,omitempty"`
-	Takeover              *TakeoverBinding             `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
+	DeploymentConfigSyncedAt *time.Time       `gorm:"column:deployment_config_synced_at" json:"deployment_config_synced_at,omitempty"`
+	Takeover                 *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
 	// DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
 	// 去重的环境（命名空间优先取部署记录，兼容旧应用名默认值），接管应用取 binding（状态须为 registered）
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
