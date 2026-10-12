@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
@@ -376,6 +377,28 @@ func (r *ApplicationRepository) Create(ctx context.Context, app *model.Applicati
 func (r *ApplicationRepository) Update(ctx context.Context, app *model.Application) error {
 	return r.db.WithContext(ctx).Model(app).
 		Select("name", "git_repo", "dockerfile_path", "default_replicas", "cpu_limit", "memory_limit", "registry_type", "registry_url", "registry_credential_id", "updated_at").
+		Updates(app).Error
+}
+
+// UpdateDeploymentConfigSnapshot 持久化部署配置快照并同步派生三列
+// (default_replicas/cpu_limit/memory_limit 保持与快照一致,作展示回退与部署默认值)。
+// 通过 Select 指定列走 schema 序列化(jsonb),零值列也会写入。
+func (r *ApplicationRepository) UpdateDeploymentConfigSnapshot(ctx context.Context, id string, cfg *model.ApplicationDeploymentConfig) error {
+	now := time.Now()
+	app := &model.Application{
+		ID:                       id,
+		DeploymentConfigSnapshot: cfg,
+		DeploymentConfigSyncedAt: &now,
+	}
+	if cfg != nil {
+		app.DefaultReplicas = cfg.Replicas
+		if len(cfg.Containers) > 0 {
+			app.CPULimit = cfg.Containers[0].CPULimit
+			app.MemoryLimit = cfg.Containers[0].MemoryLimit
+		}
+	}
+	return r.db.WithContext(ctx).Model(app).
+		Select("deployment_config_snapshot", "deployment_config_synced_at", "default_replicas", "cpu_limit", "memory_limit").
 		Updates(app).Error
 }
 

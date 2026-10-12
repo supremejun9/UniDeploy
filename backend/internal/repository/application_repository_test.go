@@ -371,3 +371,28 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateDeploymentConfigSnapshot(t *testing.T) {
+	db := repoTestDB(t)
+	tx := db.Begin()
+	defer tx.Rollback()
+	app := &model.Application{Name: fmt.Sprintf("snap-%d", time.Now().UnixNano()), CreatedBy: "admin"}
+	if err := tx.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewApplicationRepository(tx)
+	cfg := &model.ApplicationDeploymentConfig{Replicas: 3, Containers: []model.ApplicationContainerLimit{{Name: "app", CPULimit: "500m", MemoryLimit: "1Gi"}}}
+	if err := repo.UpdateDeploymentConfigSnapshot(context.Background(), app.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := repo.FindByID(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.DeploymentConfigSnapshot == nil || saved.DeploymentConfigSnapshot.Replicas != 3 ||
+		saved.DeploymentConfigSnapshot.Containers[0].CPULimit != "500m" ||
+		saved.DeploymentConfigSyncedAt == nil ||
+		saved.DefaultReplicas != 3 || saved.CPULimit != "500m" || saved.MemoryLimit != "1Gi" {
+		t.Fatalf("snapshot not persisted: %+v synced=%v", saved.DeploymentConfigSnapshot, saved.DeploymentConfigSyncedAt)
+	}
+}
