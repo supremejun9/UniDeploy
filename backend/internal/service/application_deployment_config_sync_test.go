@@ -136,28 +136,33 @@ func TestSaveValuesRefreshesSnapshot(t *testing.T) {
 	}
 }
 
-// 全量刷新:后台任务入口,成功更新 synced_at
+// 全量刷新:后台任务入口,成功更新 synced_at。
+// SyncDeploymentConfigSnapshots 内部并发 4 goroutine 查询,须用连接池而非
+// 单连接事务(pgx 单连接不支持并发查询,会 index out of range panic);
+// 直写共享测试库,用 t.Cleanup 硬删清理。
 func TestSyncDeploymentConfigSnapshots(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
 		t.Fatal(err)
 	}
-	tx := db.Begin()
-	defer tx.Rollback()
 	name := "bulk-app"
 	server := newValuesGitServer(t, func(string) string { return valuesYAML(name, 7) })
 	defer server.Close()
 	repo := model.GitLabRepo{Name: "cfg3", URL: server.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "t"}
-	if err := tx.Create(&repo).Error; err != nil {
+	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
 	app := model.Application{Name: name, CreatedBy: "admin"}
-	if err := tx.Create(&app).Error; err != nil {
+	if err := db.Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", repo.ID).Delete(&model.GitLabRepo{})
+	})
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
 	svc.SyncDeploymentConfigSnapshots(context.Background())
-	saved, err := repository.NewApplicationRepository(tx).FindByID(context.Background(), app.ID)
+	saved, err := repository.NewApplicationRepository(db).FindByID(context.Background(), app.ID)
 	if err != nil || saved.DeploymentConfigSnapshot == nil || saved.DeploymentConfigSnapshot.Replicas != 7 ||
 		saved.DeploymentConfigSyncedAt == nil || time.Since(*saved.DeploymentConfigSyncedAt) > time.Minute {
 		t.Fatalf("bulk sync failed: %+v %v", saved.DeploymentConfigSnapshot, err)
@@ -251,34 +256,57 @@ func TestSaveValuesUpdatesSnapshot(t *testing.T) {
 	}
 }
 
-// List 展示路径:GitLab 可达时同步快照,不可达后回退库内快照且无错误提示
+// List 展示路径:GitLab 可达时同步快照,不可达后回退库内快照且无错误提示。
+// List 走 loadDeploymentConfigs 并发装配,同全量刷新测试须用连接池。
 func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
 		t.Fatal(err)
 	}
-	tx := db.Begin()
-	defer tx.Rollback()
 	name := "list-snap-app"
 	server := newValuesGitServer(t, func(string) string { return valuesYAML(name, 5) })
 	repo := model.GitLabRepo{Name: "cfg5", URL: server.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "t"}
-	if err := tx.Create(&repo).Error; err != nil {
+	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
 	app := model.Application{Name: name, CreatedBy: "admin"}
-	if err := tx.Create(&app).Error; err != nil {
+	if err := db.Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", repo.ID).Delete(&model.GitLabRepo{})
+	})
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
+	// 共享测试库含其他测试数据,按名定位目标应用,不依赖返回顺序
+	findItem := func(result *repository.ApplicationListResult) *model.Application {
+		for i := range result.Items {
+			if result.Items[i].Name == name {
+				return &result.Items[i]
+			}
+		}
+		return nil
+	}
 	ctx := context.Background()
 	first, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10})
-	if err != nil || len(first.Items) == 0 || first.Items[0].DeploymentConfig == nil || first.Items[0].DeploymentConfig.Replicas != 5 {
-		t.Fatalf("first list should sync snapshot: %+v %v", first, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstApp := findItem(first)
+	if firstApp == nil || firstApp.DeploymentConfig == nil || firstApp.DeploymentConfig.Replicas != 5 {
+		t.Fatalf("first list should sync snapshot: %+v %v", firstApp, err)
 	}
 	server.Close()
 	second, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10})
-	if err != nil || len(second.Items) == 0 || second.Items[0].DeploymentConfig == nil ||
-		second.Items[0].DeploymentConfig.Replicas != 5 || second.Items[0].DeploymentConfigError != "" {
-		t.Fatalf("list snapshot fallback failed: cfg=%+v err=%s listErr=%v", second.Items[0].DeploymentConfig, second.Items[0].DeploymentConfigError, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondApp := findItem(second)
+	if secondApp == nil || secondApp.DeploymentConfig == nil ||
+		secondApp.DeploymentConfig.Replicas != 5 || secondApp.DeploymentConfigError != "" {
+		if secondApp == nil {
+			t.Fatal("list snapshot fallback: target app missing in second list")
+		}
+		t.Fatalf("list snapshot fallback failed: cfg=%+v err=%s", secondApp.DeploymentConfig, secondApp.DeploymentConfigError)
 	}
 }
