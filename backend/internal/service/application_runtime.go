@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
@@ -39,35 +40,43 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 	if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
 		return nil, err
 	}
-	out := make([]ApplicationRuntimeConfig, 0, len(app.DeploymentLocations))
-	for _, loc := range app.DeploymentLocations {
-		item := ApplicationRuntimeConfig{
-			EnvironmentID:   loc.EnvironmentID,
-			EnvironmentName: loc.EnvironmentName,
-			Namespace:       loc.Namespace,
-		}
-		env, envErr := s.envs.FindByID(ctx, loc.EnvironmentID)
-		if envErr != nil {
-			item.Error = "环境不存在或已删除"
-			out = append(out, item)
-			continue
-		}
-		summary, getErr := k8s.GetDeploymentSummary(ctx, []byte(env.K8sKubeconfig), loc.Namespace, app.Name)
-		switch {
-		case getErr == nil:
-			item.DesiredReplicas = summary.Desired
-			item.ReadyReplicas = summary.Ready
-			for _, c := range summary.Containers {
-				item.Containers = append(item.Containers, model.ApplicationContainerLimit{
-					Name: c.Name, CPULimit: c.CPULimit, MemoryLimit: c.MemoryLimit,
-				})
+	// 各位置并行读取：环境不可达时单次 GET 最长等满超时,串行时延迟随位置数叠加;
+	// results 按 index 回填,输出顺序与串行版一致
+	results := make([]ApplicationRuntimeConfig, len(app.DeploymentLocations))
+	var wg sync.WaitGroup
+	for i := range app.DeploymentLocations {
+		wg.Add(1)
+		go func(i int, loc model.DeploymentLocation) {
+			defer wg.Done()
+			item := ApplicationRuntimeConfig{
+				EnvironmentID:   loc.EnvironmentID,
+				EnvironmentName: loc.EnvironmentName,
+				Namespace:       loc.Namespace,
 			}
-		case apierrors.IsNotFound(getErr):
-			item.NotFound = true
-		default:
-			item.Error = "读取集群 Deployment 失败，请检查环境连接"
-		}
-		out = append(out, item)
+			env, envErr := s.envs.FindByID(ctx, loc.EnvironmentID)
+			if envErr != nil {
+				item.Error = "环境不存在或已删除"
+				results[i] = item
+				return
+			}
+			summary, getErr := k8s.GetDeploymentSummary(ctx, []byte(env.K8sKubeconfig), loc.Namespace, app.Name)
+			switch {
+			case getErr == nil:
+				item.DesiredReplicas = summary.Desired
+				item.ReadyReplicas = summary.Ready
+				for _, c := range summary.Containers {
+					item.Containers = append(item.Containers, model.ApplicationContainerLimit{
+						Name: c.Name, CPULimit: c.CPULimit, MemoryLimit: c.MemoryLimit,
+					})
+				}
+			case apierrors.IsNotFound(getErr):
+				item.NotFound = true
+			default:
+				item.Error = "读取集群 Deployment 失败，请检查环境连接"
+			}
+			results[i] = item
+		}(i, app.DeploymentLocations[i])
 	}
-	return out, nil
+	wg.Wait()
+	return results, nil
 }

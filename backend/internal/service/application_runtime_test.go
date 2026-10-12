@@ -80,4 +80,13 @@ func TestApplicationRuntimeConfigs(t *testing.T) {
 	if err != nil || len(items) != 0 {
 		t.Fatalf("undeployed app should have no locations: %+v %v", items, err)
 	}
+
+	// binding 指向软删环境 → 该位置返回 Error,不阻断也不误报 NotFound
+	if err := tx.Delete(&model.Environment{}, "id = ?", env.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	items, err = svc.RuntimeConfigs(ctx, live.ID)
+	if err != nil || len(items) != 1 || items[0].Error != "环境不存在或已删除" || items[0].NotFound {
+		t.Fatalf("soft-deleted env not reported: %+v %v", items, err)
+	}
 }
