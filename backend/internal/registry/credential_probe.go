@@ -81,3 +81,31 @@ func ClientForCredential(cred CredentialParams) (Client, string, error) {
 		return nil, "", fmt.Errorf("不支持的镜像仓库类型: %s", cred.Type)
 	}
 }
+
+// ListCredentialProjects 拉取凭证对应仓库的项目/组织列表（应用表单项目下拉数据源）：
+// Harbor 返回项目名列表，华为云 SWR 返回组织名列表
+func ListCredentialProjects(ctx context.Context, cred CredentialParams) ([]string, error) {
+	switch cred.Type {
+	case CredentialTypeHarbor:
+		base, _ := SplitBaseAndPrefix(cred.RegistryURL)
+		if base == "" {
+			return nil, errors.New("Harbor 凭证需填写仓库地址（如 https://harbor.example.com）")
+		}
+		if err := ValidateEndpointURL(base); err != nil {
+			return nil, err
+		}
+		return NewHarborClient(base, cred.Username, cred.Secret).ListProjects(ctx)
+	case CredentialTypeHuaweiCloudSWR:
+		if err := ValidateSWRRegion(cred.Region); err != nil {
+			return nil, err
+		}
+		return NewSWRClient(SWRConfig{
+			Region:    cred.Region,
+			AccessKey: cred.Username,
+			SecretKey: cred.Secret,
+			ProjectID: cred.ProjectID,
+		}).ListNamespaces(ctx)
+	default:
+		return nil, fmt.Errorf("不支持的凭证类型: %s（仅 harbor / huaweicloud_swr 支持项目列表）", cred.Type)
+	}
+}

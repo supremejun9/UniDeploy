@@ -20,7 +20,10 @@ vi.mock('../../api/applications', () => ({
   updateApplication: vi.fn(),
 }))
 
-vi.mock('../../api/settings', () => ({ listCredentials: vi.fn(async () => []) }))
+vi.mock('../../api/settings', () => ({
+  listCredentialOptions: vi.fn(async () => []),
+  listCredentialProjects: vi.fn(async () => []),
+}))
 
 const config = {
   replicas: 0,
@@ -146,9 +149,11 @@ describe('副本和资源配置', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: '编辑应用' }))
     const cpus = await screen.findAllByRole('textbox', { name: 'CPU 限制' })
-    expect(cpus[0]).toHaveValue('500m')
-    expect(cpus[1]).toHaveValue('')
-    expect(screen.getByRole('spinbutton', { name: '默认副本数' })).toHaveValue('0')
+    await waitFor(() => {
+      expect(cpus[0]).toHaveValue('500m')
+      expect(cpus[1]).toHaveValue('')
+      expect(screen.getByRole('spinbutton', { name: '默认副本数' })).toHaveValue('0')
+    })
     fireEvent.change(cpus[1], { target: { value: '200m' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: '默认副本数' }), {
       target: { value: '3' },
@@ -196,7 +201,8 @@ describe('副本和资源配置', () => {
       git_repo: 'https://git.example/new-source.git',
       dockerfile_path: '/Dockerfile',
       registry_type: '',
-      registry_url: '',
+      registry_url: undefined,
+      registry_project: '',
       registry_credential_id: '',
     })
     expect(vi.mocked(updateApplication).mock.invocationCallOrder[0]).toBeLessThan(

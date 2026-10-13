@@ -42,14 +42,15 @@ export default function FailedDeploymentPanel({ deploymentId }: FailedDeployment
   const resourcesQuery = useQuery({
     queryKey: ['deployment-resources', deploymentId],
     queryFn: () => getDeploymentResources(deploymentId),
-    refetchInterval: 10000,
+    // 对齐平台「SSE 主驱动 + 60s 兜底轮询」约定：部署状态更新由 SSE 失效机制驱动刷新
+    refetchInterval: 60000,
   })
 
   // 事件按 Pod 维度全部拉取（不过滤），Warning 排前便于直击根因
   const eventsQuery = useQuery({
     queryKey: ['deployment-events', deploymentId],
     queryFn: () => getDeploymentEvents(deploymentId),
-    refetchInterval: 10000,
+    refetchInterval: 60000,
   })
 
   const events: PodEvent[] = useMemo(() => {

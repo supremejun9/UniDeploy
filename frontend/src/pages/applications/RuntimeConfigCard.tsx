@@ -11,13 +11,15 @@ export default function RuntimeConfigCard({ appId }: { appId: string }) {
   const { data, isLoading } = useQuery({
     queryKey: ['application-runtime-config', appId],
     queryFn: () => getApplicationRuntimeConfig(appId),
+    // 对齐平台「SSE 主驱动 + 60s 兜底轮询」约定；运行态无 SSE 主题，轮询即主刷新路径
+    refetchInterval: 60000,
   })
   const columns: ColumnsType<ApplicationRuntimeConfig> = [
     { title: '环境', dataIndex: 'environment_name', width: 120 },
     { title: '命名空间', dataIndex: 'namespace', width: 140 },
     {
       title: '实际副本',
-      width: 110,
+      width: 150,
       align: 'center',
       render: (_, r) =>
         r.not_found ? (
@@ -27,7 +29,7 @@ export default function RuntimeConfigCard({ appId }: { appId: string }) {
             <Tag color="error">读取失败</Tag>
           </Tooltip>
         ) : (
-          <span>
+          <span style={{ whiteSpace: 'nowrap' }}>
             {r.ready_replicas}/{r.desired_replicas}
             <Typography.Text type="secondary" style={{ marginLeft: 4, fontSize: 12 }}>
               ready/desired
@@ -37,20 +39,23 @@ export default function RuntimeConfigCard({ appId }: { appId: string }) {
     },
     {
       title: '容器资源限制',
-      render: (_, r) =>
-        r.containers.length === 0 ? (
+      render: (_, r) => {
+        // 未部署/读取失败记录的 containers 由后端 nil slice 序列化为 null
+        const containers = r.containers ?? []
+        return containers.length === 0 ? (
           <span style={{ color: colors.textTertiary }}>-</span>
         ) : (
           <Typography.Text code style={{ fontSize: 12 }}>
-            {r.containers
+            {containers
               .map(
                 (c) =>
-                  (r.containers.length > 1 ? `${c.name}: ` : '') +
+                  (containers.length > 1 ? `${c.name}: ` : '') +
                   `${c.cpu_limit || '未限制'} / ${c.memory_limit || '未限制'}`,
               )
               .join('；')}
           </Typography.Text>
-        ),
+        )
+      },
     },
   ]
   return (

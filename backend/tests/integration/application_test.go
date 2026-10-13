@@ -194,7 +194,6 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
 	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsTestClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
-	swrSvc := service.NewSWRService(settingRepo, registryManager)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
@@ -220,7 +219,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, testCfg.gitSecret, testCfg.jenkinsToken, testCfg.openCallbackToken),
 		Dashboard:   dashboard.NewHandler(dashboardSvc),
 		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
+		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
 		Role:        handler.NewRoleHandler(roleSvc),
 		LDAP:        handler.NewLDAPHandler(ldapSvc),
 		Artifact:    handler.NewArtifactHandler(artifactSvc),

@@ -196,7 +196,6 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
 	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
-	swrSvc := service.NewSWRService(settingRepo, registryManager)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, nil, 48*time.Hour)
@@ -218,7 +217,7 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, "", "", openCallbackToken),
 		Dashboard:   dashboard.NewHandler(dashboardSvc),
 		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc, swrSvc),
+		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
 		Role:        handler.NewRoleHandler(roleSvc),
 		LDAP:        handler.NewLDAPHandler(ldapSvc),
 		Artifact:    handler.NewArtifactHandler(artifactSvc),

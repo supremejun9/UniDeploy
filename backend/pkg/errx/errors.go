@@ -2,6 +2,7 @@ package errx
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
@@ -97,15 +98,21 @@ func ServiceUnavailable(message string) *AppError {
 	return New(50301, message, http.StatusServiceUnavailable)
 }
 
+// clientMessage 规范化脱敏文案：调用点 message 常以冒号空格结尾（供日志引出细节），
+// 拼接兜底文案前去掉，避免"调用失败: ，请稍后重试"式破相
+func clientMessage(message string) string {
+	return strings.TrimRight(message, ":： ")
+}
+
 // InternalDetail 记录内部错误细节到日志，返回不含细节的脱敏 500 消息。
 // 内部实现细节（连接串/存储键/第三方响应等）只进日志，不透传客户端。
 func InternalDetail(message string, err error) *AppError {
 	logger.L.Error(message, zap.Error(err))
-	return New(50001, message+"，请稍后重试或联系管理员", http.StatusInternalServerError)
+	return New(50001, clientMessage(message)+"，请稍后重试或联系管理员", http.StatusInternalServerError)
 }
 
 // ServiceUnavailableDetail 同 InternalDetail，用于下游依赖不可用（503）
 func ServiceUnavailableDetail(message string, err error) *AppError {
 	logger.L.Warn(message, zap.Error(err))
-	return New(50301, message+"，请稍后重试或联系管理员", http.StatusServiceUnavailable)
+	return New(50301, clientMessage(message)+"，请稍后重试或联系管理员", http.StatusServiceUnavailable)
 }

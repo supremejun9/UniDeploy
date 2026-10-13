@@ -50,6 +50,24 @@ describe('RuntimeConfigCard', () => {
     expect(await screen.findByText('未部署')).toBeTruthy()
   })
 
+  // 后端 Go nil slice 序列化为 null：未部署记录的 containers 是 null 而非空数组
+  it('未部署记录 containers 为 null 时不崩溃', async () => {
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
+      {
+        environment_id: 'env-1',
+        environment_name: 'demo',
+        namespace: 'x',
+        desired_replicas: 0,
+        ready_replicas: 0,
+        containers: null,
+        not_found: true,
+      } as never,
+    ])
+    renderCard()
+    expect(await screen.findByText('未部署')).toBeTruthy()
+    expect(screen.getByText('demo')).toBeTruthy()
+  })
+
   it('读取失败显示错误提示', async () => {
     vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
       {

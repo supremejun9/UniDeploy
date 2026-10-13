@@ -9,9 +9,8 @@ import (
 
 // DeploymentSummary Deployment 运行态摘要(实际副本与容器资源限制,只读运维视角)
 type DeploymentSummary struct {
-	Desired    int32                      `json:"desired"`   // spec.replicas(未设置按 1)
-	Ready      int32                      `json:"ready"`     // status.readyReplicas
-	Available  int32                      `json:"available"` // status.availableReplicas
+	Desired    int32                      `json:"desired"` // spec.replicas(未设置按 1)
+	Ready      int32                      `json:"ready"`   // status.readyReplicas
 	Containers []DeploymentContainerLimit `json:"containers"`
 }
 
@@ -32,7 +31,7 @@ func GetDeploymentSummary(ctx context.Context, kubeconfig []byte, namespace, nam
 	if err != nil {
 		return nil, err
 	}
-	out := &DeploymentSummary{Desired: 1, Ready: d.Status.ReadyReplicas, Available: d.Status.AvailableReplicas}
+	out := &DeploymentSummary{Desired: 1, Ready: d.Status.ReadyReplicas}
 	if d.Spec.Replicas != nil {
 		out.Desired = *d.Spec.Replicas
 	}

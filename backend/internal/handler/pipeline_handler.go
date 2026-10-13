@@ -184,6 +184,26 @@ func (h *PipelineHandler) TriggerBuild(c *gin.Context) {
 	response.Created(c, run)
 }
 
+// GetGitRefs
+//
+//	@Summary		应用源码仓分支/Tag 列表
+//	@Description	读取应用源码仓库的分支与 Tag 列表（触发构建的 TAG 下拉数据源），需平台配置对应 GitLab 接入
+//	@Tags			流水线
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string											true	"应用 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=service.GitRefs}	"成功"
+//	@Failure		400	{object}	response.ErrorEnvelope	"无法读取（未配置仓库地址或 GitLab 接入）"
+//	@Router			/api/v1/applications/{id}/git-refs [get]
+func (h *PipelineHandler) GetGitRefs(c *gin.Context) {
+	refs, err := h.svc.ListGitRefs(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, refs)
+}
+
 // ListRuns
 //
 //	@Summary		构建历史列表

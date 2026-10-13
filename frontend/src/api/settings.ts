@@ -5,7 +5,6 @@ import type {
   LDAPConfig,
   LDAPUser,
   LDAPSyncResult,
-  SWRConfig,
   JenkinsConfig,
   RegistryCredential,
   GitLabRepo,
@@ -67,23 +66,6 @@ export async function syncLDAPUsers(): Promise<LDAPSyncResult> {
 export async function listLDAPUsers(): Promise<LDAPUser[]> {
   const res = await client.get<ApiEnvelope<LDAPUser[]>, ApiEnvelope<LDAPUser[]>>(
     '/v1/settings/ldap/users',
-  )
-  return res.data
-}
-
-// ---- 华为云 SWR 配置 ----
-
-export async function getSWRConfig(): Promise<SWRConfig> {
-  const res = await client.get<ApiEnvelope<SWRConfig>, ApiEnvelope<SWRConfig>>(
-    '/v1/settings/registry-swr',
-  )
-  return res.data
-}
-
-export async function updateSWRConfig(payload: SWRConfig): Promise<SWRConfig> {
-  const res = await client.put<ApiEnvelope<SWRConfig>, ApiEnvelope<SWRConfig>>(
-    '/v1/settings/registry-swr',
-    payload,
   )
   return res.data
 }
@@ -164,6 +146,34 @@ export async function testCredential(id: string): Promise<{ ok: boolean; message
     ApiEnvelope<{ ok: boolean; message: string }>,
     ApiEnvelope<{ ok: boolean; message: string }>
   >(`/v1/credentials/${id}/test`)
+  return res.data
+}
+
+// ---- 应用表单镜像仓库选项（登录用户可读）----
+
+export interface CredentialOption {
+  id: string
+  name: string
+  type: string
+  username: string
+  registry_url?: string
+  region?: string
+  project_id?: string
+}
+
+export async function listCredentialOptions(): Promise<CredentialOption[]> {
+  const res = await client.get<
+    ApiEnvelope<CredentialOption[]>,
+    ApiEnvelope<CredentialOption[]>
+  >('/v1/registry/credential-options')
+  return res.data
+}
+
+// 凭证对应仓库的项目/组织列表（Harbor 项目、华为云 SWR 组织）
+export async function listCredentialProjects(credentialId: string): Promise<string[]> {
+  const res = await client.get<ApiEnvelope<string[]>, ApiEnvelope<string[]>>(
+    `/v1/registry/credentials/${credentialId}/projects`,
+  )
   return res.data
 }
 

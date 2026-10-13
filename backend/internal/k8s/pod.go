@@ -17,6 +17,7 @@ type PodInfo struct {
 	Namespace  string             `json:"namespace"`
 	Status     string             `json:"status"` // Running / Pending / Failed / Succeeded / Unknown
 	Reason     string             `json:"reason,omitempty"`
+	IP         string             `json:"ip,omitempty"`
 	Node       string             `json:"node"`
 	Restarts   int32              `json:"restarts"`
 	CreatedAt  time.Time          `json:"created_at"`
@@ -101,6 +102,7 @@ func podInfos(pods []corev1.Pod) []PodInfo {
 			Namespace:  pod.Namespace,
 			Status:     status,
 			Reason:     reason,
+			IP:         pod.Status.PodIP,
 			Node:       pod.Spec.NodeName,
 			Restarts:   totalRestarts(pod),
 			CreatedAt:  pod.CreationTimestamp.Time,

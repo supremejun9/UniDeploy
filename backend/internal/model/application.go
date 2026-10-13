@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -63,14 +64,17 @@ type Application struct {
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
 	ID                  string               `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
-	Name                 string         `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
-	GitRepo              string         `gorm:"column:git_repo;size:500;not null" json:"git_repo"`
-	DockerfilePath       string         `gorm:"column:dockerfile_path;size:255;default:/Dockerfile" json:"dockerfile_path"`
-	DefaultReplicas      int            `gorm:"column:default_replicas;default:1" json:"default_replicas"`
-	CPULimit             string         `gorm:"column:cpu_limit;size:50;default:500m" json:"cpu_limit"`
-	MemoryLimit          string         `gorm:"column:memory_limit;size:50;default:1Gi" json:"memory_limit"`
-	RegistryType         string         `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
-	RegistryURL          string         `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
+	Name            string `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
+	GitRepo         string `gorm:"column:git_repo;size:500;not null" json:"git_repo"`
+	DockerfilePath  string `gorm:"column:dockerfile_path;size:255;default:/Dockerfile" json:"dockerfile_path"`
+	DefaultReplicas int    `gorm:"column:default_replicas;default:1" json:"default_replicas"`
+	CPULimit        string `gorm:"column:cpu_limit;size:50;default:500m" json:"cpu_limit"`
+	MemoryLimit     string `gorm:"column:memory_limit;size:50;default:1Gi" json:"memory_limit"`
+	RegistryType    string `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
+	RegistryURL     string `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
+	// RegistryProject 应用表单选择的镜像仓库项目/组织：harbor 为项目名，huaweicloud_swr 为组织名；
+	// 保存时据此派生 registry_url，仅作回显与审计保留
+	RegistryProject      string         `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
 	RegistryCredentialID string         `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
 	CreatedBy            string         `gorm:"column:created_by;size:255;not null" json:"created_by"`
 	CreatedAt            time.Time      `json:"created_at"`
@@ -102,12 +106,30 @@ func IsValidRegistryType(t string) bool {
 }
 
 // ValidateRegistryConfig 校验应用的镜像仓库配置；harbor 必须提供 registry_url
+// （地址可由「凭证地址 + 所选项目」派生，保存时已回填）
 func ValidateRegistryConfig(registryType string, registryURL string) error {
 	if !IsValidRegistryType(registryType) {
 		return fmt.Errorf("不支持的镜像仓库类型: %s（可选 harbor / dockerhub）", registryType)
 	}
 	if registryType == "harbor" && strings.TrimSpace(registryURL) == "" {
 		return fmt.Errorf("harbor 类型必须配置 registry_url，如 https://harbor.example.com")
+	}
+	return nil
+}
+
+// registryProjectPattern 项目/组织名白名单：拼入仓库地址与 API 路径前先拒绝特殊字符
+var registryProjectPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// ValidateRegistryProject 校验应用表单选择的项目/组织名（harbor 项目名、SWR 组织名）
+func ValidateRegistryProject(registryType string, project string) error {
+	if project == "" {
+		return nil
+	}
+	if registryType != "harbor" && registryType != "huaweicloud_swr" {
+		return fmt.Errorf("镜像仓库类型 %s 不支持项目选择", registryType)
+	}
+	if !registryProjectPattern.MatchString(project) {
+		return fmt.Errorf("项目名包含非法字符（仅允许字母、数字与 . _ -）: %s", project)
 	}
 	return nil
 }

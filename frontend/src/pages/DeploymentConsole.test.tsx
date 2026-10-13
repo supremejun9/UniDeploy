@@ -126,6 +126,7 @@ beforeEach(() => {
       memory_limit: '512Mi',
       registry_type: 'harbor',
       registry_url: 'reg.example.com/team',
+      registry_project: '',
       registry_credential_id: '',
       created_by: 'admin',
       created_at: '2026-09-10T00:00:00Z',

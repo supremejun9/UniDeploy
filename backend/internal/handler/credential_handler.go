@@ -162,3 +162,42 @@ func (h *CredentialHandler) Test(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"ok": true, "message": "凭证验证通过"})
 }
+
+// ListOptions
+//
+//	@Summary		凭证轻量选项
+//	@Description	返回应用表单凭证下拉的轻量选项（不含密钥）；登录用户可读，供新建/编辑应用选择凭证
+//	@Tags			凭证管理
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=[]service.CredentialOption}	"成功"
+//	@Router			/api/v1/registry/credential-options [get]
+func (h *CredentialHandler) ListOptions(c *gin.Context) {
+	options, err := h.svc.ListOptions(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, options)
+}
+
+// ListProjects
+//
+//	@Summary		凭证仓库项目列表
+//	@Description	拉取凭证对应仓库的项目/组织列表（Harbor 项目、华为云 SWR 组织），应用表单项目下拉数据源
+//	@Tags			凭证管理
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string					true	"凭证 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=[]string}	"成功"
+//	@Failure		404	{object}	response.ErrorEnvelope	"凭证不存在"
+//	@Failure		400	{object}	response.ErrorEnvelope	"拉取失败"
+//	@Router			/api/v1/registry/credentials/{id}/projects [get]
+func (h *CredentialHandler) ListProjects(c *gin.Context) {
+	projects, err := h.svc.ListProjects(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, projects)
+}

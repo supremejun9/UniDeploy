@@ -115,6 +115,20 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       render: (s: string) => <StatusTag {...k8sStatusToTag(s)} />,
     },
     {
+      title: 'Pod IP',
+      dataIndex: 'ip',
+      width: 140,
+      ellipsis: true,
+      render: (ip?: string) =>
+        ip ? (
+          <Typography.Text copyable={{ text: ip, tooltips: ['复制 IP', '已复制'] }} className="pods-panel__ip">
+            {ip}
+          </Typography.Text>
+        ) : (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ),
+    },
+    {
       title: '镜像版本',
       key: 'image-version',
       width: 170,
@@ -244,7 +258,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
         size="middle"
         tableLayout="fixed"
-        scroll={{ x: 1420 }}
+        scroll={{ x: 1560 }}
         columns={columns}
         dataSource={pods}
         loading={podsQuery.isLoading}

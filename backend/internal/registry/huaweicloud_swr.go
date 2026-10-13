@@ -245,6 +245,63 @@ func (c *SWRClient) Ping(ctx context.Context) error {
 	return nil
 }
 
+type swrNamespaceListResponse struct {
+	Namespaces []json.RawMessage `json:"namespaces"`
+}
+
+// ListNamespaces 列出 SWR 组织（应用表单的项目下拉数据源）。
+// 组织名即镜像路径 {host}/{namespace}/{repo} 的首段；响应元素兼容字符串与 {name} 对象两种形态
+func (c *SWRClient) ListNamespaces(ctx context.Context) ([]string, error) {
+	token, err := c.fetchToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := c.swrHost() + "/v2/manage/namespaces?limit=100"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Auth-Token", token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: SWR 请求失败: %w", ErrRegistryConnectionFailed, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		c.mu.Lock()
+		c.token = ""
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%w: SWR 认证失败，请检查 AK/SK 与项目 ID", ErrUnauthorized)
+	default:
+		// 不回读响应体：SWR 错误详情不进入对外错误文案
+		return nil, fmt.Errorf("%w: SWR 组织列表接口返回 %d", ErrRegistryConnectionFailed, resp.StatusCode)
+	}
+	var list swrNamespaceListResponse
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("解析 SWR 组织列表失败: %w", err)
+	}
+	out := make([]string, 0, len(list.Namespaces))
+	for _, raw := range list.Namespaces {
+		var name string
+		if err := json.Unmarshal(raw, &name); err != nil {
+			var obj struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(raw, &obj); err != nil || obj.Name == "" {
+				continue
+			}
+			name = obj.Name
+		}
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
 func (c *SWRClient) tagDetail(ctx context.Context, token string, repo string, tag string) (*swrTagDetailResponse, error) {
 	escapedRepo, err := escapeRepoPath(repo)
 	if err != nil {

@@ -398,7 +398,8 @@ func gitOpsPatchError(err error) error {
 	}
 }
 
-func gitOpsAutoSyncEnabled(live map[string]any) bool {	spec, _ := live["spec"].(map[string]any)
+func gitOpsAutoSyncEnabled(live map[string]any) bool {
+	spec, _ := live["spec"].(map[string]any)
 	policy, _ := spec["syncPolicy"].(map[string]any)
 	automated, ok := policy["automated"].(map[string]any)
 	if !ok {

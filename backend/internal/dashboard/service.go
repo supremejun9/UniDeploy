@@ -4,6 +4,7 @@ package dashboard
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -96,109 +97,109 @@ type TrendsResult struct {
 	Builds      []TrendPoint `json:"builds"`
 }
 
+// overviewTableStats 单表聚合结果：一次扫描取回原本 4-5 条独立查询的全部指标。
+// 语义与拆分版一致——today/yesterday 按 created_at 窗口、status 计数无时间界（成功率口径）、
+// avg 按 30 天窗口且排除 NULL 时长
+type overviewTableStats struct {
+	Today     int64    `json:"today"`
+	Yesterday int64    `json:"yesterday"`
+	Success   int64    `json:"success"`
+	Failed    int64    `json:"failed"`
+	Rollback  int64    `json:"rollback"`
+	Aborted   int64    `json:"aborted"`
+	Avg       *float64 `json:"avg"`
+}
+
+// 扫描 overviewTableStats 的公共 SELECT 段：? 依次为 startOfDay、startOfYesterday、startOfDay、thirtyDaysAgo
+const overviewStatsSelect = `SELECT
+	COUNT(*) FILTER (WHERE created_at >= ?) AS today,
+	COUNT(*) FILTER (WHERE created_at >= ? AND created_at < ?) AS yesterday,
+	COUNT(*) FILTER (WHERE status = 'success') AS success,
+	COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+	COUNT(*) FILTER (WHERE status = 'rollback') AS rollback,
+	COUNT(*) FILTER (WHERE status = 'aborted') AS aborted,
+	AVG(duration_seconds) FILTER (WHERE duration_seconds IS NOT NULL AND created_at >= ?) AS avg
+FROM %s`
+
 func (s *Service) Overview(ctx context.Context) (*OverviewResult, error) {
 	result := &OverviewResult{}
 	startOfDay := time.Now().Truncate(24 * time.Hour)
 	startOfYesterday := startOfDay.Add(-24 * time.Hour)
 	thirtyDaysAgo := time.Now().Add(-30 * 24 * time.Hour)
 
-	if err := s.db.WithContext(ctx).
-		Model(&model.Application{}).
-		Count(&result.TotalApplications).Error; err != nil {
-		return nil, err
+	var deployStats, buildStats overviewTableStats
+	// 每表一条聚合 SQL：单请求连接占用峰值 3（原 9 路并行会打满 25 连接池），
+	// 整体耗时 ≈ 最慢一路；GORM 连接池并发安全，错误汇总到首个失败项
+	tasks := []struct {
+		name string
+		run  func() error
+	}{
+		{"total_applications", func() error {
+			return s.db.WithContext(ctx).Model(&model.Application{}).Count(&result.TotalApplications).Error
+		}},
+		{"deployment_stats", func() error {
+			return s.db.WithContext(ctx).Raw(
+				fmt.Sprintf(overviewStatsSelect, "deployment_records"),
+				startOfDay, startOfYesterday, startOfDay, thirtyDaysAgo,
+			).Scan(&deployStats).Error
+		}},
+		{"build_stats", func() error {
+			return s.db.WithContext(ctx).Raw(
+				fmt.Sprintf(overviewStatsSelect, "pipeline_runs"),
+				startOfDay, startOfYesterday, startOfDay, thirtyDaysAgo,
+			).Scan(&buildStats).Error
+		}},
 	}
-	if err := s.db.WithContext(ctx).
-		Model(&model.DeploymentRecord{}).
-		Where("created_at >= ?", startOfDay).
-		Count(&result.TotalDeploymentsToday).Error; err != nil {
-		return nil, err
+	var wg sync.WaitGroup
+	errMu := sync.Mutex{}
+	var firstErr error
+	for _, task := range tasks {
+		wg.Add(1)
+		go func(name string, run func() error) {
+			defer wg.Done()
+			if err := run(); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %w", name, err)
+				}
+				errMu.Unlock()
+			}
+		}(task.name, task.run)
 	}
-	if err := s.db.WithContext(ctx).
-		Model(&model.DeploymentRecord{}).
-		Where("created_at >= ? AND created_at < ?", startOfYesterday, startOfDay).
-		Count(&result.DeploymentsYesterday).Error; err != nil {
-		return nil, err
-	}
-	if err := s.db.WithContext(ctx).
-		Model(&model.PipelineRun{}).
-		Where("created_at >= ?", startOfDay).
-		Count(&result.TotalBuildsToday).Error; err != nil {
-		return nil, err
-	}
-	if err := s.db.WithContext(ctx).
-		Model(&model.PipelineRun{}).
-		Where("created_at >= ? AND created_at < ?", startOfYesterday, startOfDay).
-		Count(&result.BuildsYesterday).Error; err != nil {
-		return nil, err
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 
-	// 成功率 = success / (success + failed + rollback)，单条 GROUP BY 查询取回
-	deployStatusCounts, err := s.countByStatus(ctx, "deployment_records")
-	if err != nil {
-		return nil, err
-	}
-	result.DeploymentSuccessRate = successRate(deployStatusCounts["success"], deployStatusCounts)
+	result.TotalDeploymentsToday = deployStats.Today
+	result.DeploymentsYesterday = deployStats.Yesterday
+	result.TotalBuildsToday = buildStats.Today
+	result.BuildsYesterday = buildStats.Yesterday
 
-	buildStatusCounts, err := s.countByStatus(ctx, "pipeline_runs")
-	if err != nil {
-		return nil, err
-	}
-	result.BuildSuccessRate = successRate(buildStatusCounts["success"], buildStatusCounts)
-
-	result.AvgDeploymentDuration, err = s.avgDuration(ctx, "deployment_records", thirtyDaysAgo)
-	if err != nil {
-		return nil, err
-	}
-	result.AvgBuildDuration, err = s.avgDuration(ctx, "pipeline_runs", thirtyDaysAgo)
-	if err != nil {
-		return nil, err
-	}
+	// 成功率 = success / (success + failed + rollback + aborted)，口径与拆分版一致
+	result.DeploymentSuccessRate = successRateCounts(deployStats.Success, deployStats.Failed, deployStats.Rollback, deployStats.Aborted)
+	result.BuildSuccessRate = successRateCounts(buildStats.Success, buildStats.Failed, buildStats.Rollback, buildStats.Aborted)
+	result.AvgDeploymentDuration = avgDurationSeconds(deployStats.Avg)
+	result.AvgBuildDuration = avgDurationSeconds(buildStats.Avg)
 	return result, nil
 }
 
-func (s *Service) countByStatus(ctx context.Context, table string) (map[string]int64, error) {
-	var rows []struct {
-		Status string `json:"status"`
-		Count  int64  `json:"count"`
-	}
-	if err := s.db.WithContext(ctx).
-		Table(table).
-		Select("status, COUNT(*) AS count").
-		Group("status").
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	counts := make(map[string]int64, len(rows))
-	for _, row := range rows {
-		counts[row.Status] = row.Count
-	}
-	return counts, nil
-}
-
-func successRate(success int64, counts map[string]int64) float64 {
-	denominator := counts["success"] + counts["failed"] + counts["rollback"] + counts["aborted"]
+// successRateCounts 成功率 = success / (success + failed + rollback + aborted)
+func successRateCounts(success, failed, rollback, aborted int64) float64 {
+	denominator := success + failed + rollback + aborted
 	if denominator == 0 {
 		return 0
 	}
 	return round1(float64(success) / float64(denominator) * 100)
 }
 
-func (s *Service) avgDuration(ctx context.Context, table string, since time.Time) (*int, error) {
-	var row struct {
-		Avg *float64 `json:"avg"`
+// avgDurationSeconds AVG 秒数四舍五入为整数；NULL（窗口内无时长数据）返回 nil
+func avgDurationSeconds(avg *float64) *int {
+	if avg == nil {
+		return nil
 	}
-	if err := s.db.WithContext(ctx).
-		Table(table).
-		Select("AVG(duration_seconds) AS avg").
-		Where("duration_seconds IS NOT NULL AND created_at >= ?", since).
-		Scan(&row).Error; err != nil {
-		return nil, err
-	}
-	if row.Avg == nil {
-		return nil, nil
-	}
-	avg := int(*row.Avg + 0.5)
-	return &avg, nil
+	v := int(*avg + 0.5)
+	return &v
 }
 
 func (s *Service) Activity(ctx context.Context) ([]ActivityItem, error) {

@@ -193,7 +193,8 @@ func TestMutexLockCtxCancel(t *testing.T) {
 	}
 }
 
-func TestRedisLockWaitTimeout(t *testing.T) {	mr := miniredis.RunT(t)
+func TestRedisLockWaitTimeout(t *testing.T) {
+	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	locker := NewLocker(rdb, 30*time.Second, 100*time.Millisecond)
 

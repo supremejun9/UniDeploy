@@ -3,9 +3,8 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Alert, Button, Form, Input, Modal, Select, message } from 'antd'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
-import { listCredentials } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
-import type { RegistryCredential } from '../../types/setting'
+import RegistryRepoFields from '../../components/registry/RegistryRepoFields'
 
 interface FormValues {
   environment_id: string
@@ -15,6 +14,7 @@ interface FormValues {
   dockerfile_path?: string
   registry_type?: string
   registry_url?: string
+  registry_project?: string
   registry_credential_id?: string
 }
 
@@ -73,23 +73,12 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       git_repo: values.git_repo,
       dockerfile_path: values.dockerfile_path || undefined,
       registry_type: values.registry_type || undefined,
-      registry_url: values.registry_url || undefined,
+      // Harbor/SWR 地址由后端按「凭证地址 + 项目」派生，仅 Docker Hub 保留命名空间输入
+      registry_url: values.registry_type === 'dockerhub' ? values.registry_url || undefined : undefined,
+      registry_project: values.registry_project || undefined,
       registry_credential_id: values.registry_credential_id || undefined,
     })
   }
-
-  const registryType = Form.useWatch('registry_type', form)
-  // 凭证列表仅管理员可见（接口 Admin 权限）；加载失败时下拉禁用并提示
-  const credsQuery = useQuery({
-    queryKey: ['credentials'],
-    queryFn: listCredentials,
-    retry: false,
-  })
-  const credentialOptions = (credsQuery.data ?? []).map((c: RegistryCredential) => ({
-    value: c.id,
-    label: `${c.name}（${c.username}）`,
-  }))
-  const credsUnavailable = credsQuery.isError
 
   return (
     <Modal
@@ -202,53 +191,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
           description="自动在系统配置的 GitOps 仓库生成 apps/<应用名>/values.yaml，使用所选名称空间并复用通用模板。已有配置名称空间不匹配时会提示冲突；发起部署后自动创建 ArgoCD 应用。"
           style={{ marginBottom: 16 }}
         />
-        <Form.Item name="registry_type" label="镜像仓库类型">
-          <Select
-            allowClear
-            placeholder="选择镜像仓库（决定部署控制台的镜像列表来源）"
-            options={[
-              { label: 'Harbor', value: 'harbor' },
-              { label: 'Docker Hub', value: 'dockerhub' },
-              { label: '华为云 SWR', value: 'huaweicloud_swr' },
-            ]}
-          />
-        </Form.Item>
-        {registryType === 'harbor' && (
-          <Form.Item
-            name="registry_url"
-            label="Harbor 地址"
-            rules={[{ required: true, message: 'harbor 类型必须配置 registry_url' }]}
-          >
-            <Input placeholder="https://harbor.example.com/team" />
-          </Form.Item>
-        )}
-        {registryType === 'dockerhub' && (
-          <Form.Item name="registry_url" label="Docker Hub 命名空间（可选）">
-            <Input placeholder="https://hub.docker.com/myuser" />
-          </Form.Item>
-        )}
-        {registryType && (
-          <Form.Item
-            name="registry_credential_id"
-            label="镜像凭证"
-            extra={
-              credsUnavailable
-                ? '凭证列表需要管理员权限，或前往「系统设置 → 镜像凭证」管理'
-                : '选择已配置的仓库凭证（在「系统设置 → 镜像凭证」维护）'
-            }
-          >
-            <Select
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              disabled={credsUnavailable}
-              loading={credsQuery.isLoading}
-              placeholder="选择凭证（可选）"
-              options={credentialOptions}
-              notFoundContent={credsUnavailable ? '无权限查看凭证列表' : '暂无凭证'}
-            />
-          </Form.Item>
-        )}
+        <RegistryRepoFields form={form} />
       </Form>
     </Modal>
   )

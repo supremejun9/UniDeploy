@@ -8,7 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -50,12 +49,7 @@ func CheckConnectivity(ctx context.Context, kubeconfig []byte) (string, error) {
 
 // CountPods 统计集群全部命名空间的 Pod 数量（仪表盘用，调用方自行缓存）
 func CountPods(ctx context.Context, kubeconfig []byte) (int, error) {
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
-	if err != nil {
-		return 0, fmt.Errorf("kubeconfig 解析失败: %w", err)
-	}
-	config.Timeout = 5 * time.Second
-	clientset, err := kubernetes.NewForConfig(config)
+	clientset, err := newClientset(kubeconfig)
 	if err != nil {
 		return 0, fmt.Errorf("构造 K8s 客户端失败: %w", err)
 	}

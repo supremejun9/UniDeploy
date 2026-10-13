@@ -59,6 +59,27 @@ func (r *DeploymentRepository) FindByID(ctx context.Context, id string) (*model.
 	return &record, nil
 }
 
+// FindByIDs 批量加载部署记录（Preload 应用/环境），供通知派发等批处理避免逐条查询。
+// 不存在的 ID 静默跳过，返回 map 以 ID 为键。
+func (r *DeploymentRepository) FindByIDs(ctx context.Context, ids []string) (map[string]*model.DeploymentRecord, error) {
+	result := make(map[string]*model.DeploymentRecord, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var records []model.DeploymentRecord
+	if err := r.db.WithContext(ctx).
+		Preload("Application").
+		Preload("Environment").
+		Where("id IN ?", ids).
+		Find(&records).Error; err != nil {
+		return nil, err
+	}
+	for i := range records {
+		result[records[i].ID] = &records[i]
+	}
+	return result, nil
+}
+
 func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFilter) (*DeploymentListResult, error) {
 	filter.Page = ClampPage(filter.Page)
 	filter.PageSize = ClampPageSize(filter.PageSize, 10, 100)

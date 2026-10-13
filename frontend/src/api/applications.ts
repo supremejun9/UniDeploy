@@ -111,6 +111,20 @@ export async function listApplicationImages(id: string, limit = 50): Promise<Ima
   return res.data
 }
 
+// 应用源码仓分支/Tag 列表（流水线触发构建的 TAG 下拉数据源）
+export interface ApplicationGitRefs {
+  branches: string[]
+  tags: string[]
+}
+
+export async function listApplicationGitRefs(id: string): Promise<ApplicationGitRefs> {
+  const res = await client.get<
+    ApiEnvelope<ApplicationGitRefs>,
+    ApiEnvelope<ApplicationGitRefs>
+  >(`/v1/applications/${id}/git-refs`)
+  return res.data
+}
+
 // 应用成员管理（R01）：读需应用归属，增删仅 owner 与 admin（后端判定）
 export async function listApplicationMembers(id: string): Promise<ApplicationMember[]> {
   const res = await client.get<ApiEnvelope<ApplicationMember[]>, ApiEnvelope<ApplicationMember[]>>(

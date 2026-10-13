@@ -100,10 +100,12 @@ export default function DashboardPage() {
   const overviewQuery = useQuery({
     queryKey: ['dashboard-overview'],
     queryFn: getDashboardOverview,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   const trendsQuery = useQuery({
     queryKey: ['dashboard-trends'],
     queryFn: getDashboardTrends,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   const environmentsQuery = useQuery({
     queryKey: ['dashboard-environments'],
@@ -130,17 +132,6 @@ export default function DashboardPage() {
     queryFn: getDashboardDrift,
     refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
-
-  // overview / trends 跟随总开关：SSE 驱动为主，60s 兜底节流
-  useEffect(() => {
-    if (!autoRefresh) return
-    const timer = window.setInterval(() => {
-      void overviewQuery.refetch()
-      void trendsQuery.refetch()
-    }, POLL_FALLBACK_MS)
-    return () => window.clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRefresh])
 
   return (
     <div className="ud-dashboard">

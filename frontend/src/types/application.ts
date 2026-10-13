@@ -42,6 +42,7 @@ export interface Application {
   memory_limit: string
   registry_type: string
   registry_url: string
+  registry_project: string
   registry_credential_id: string
   created_by: string
   created_at: string
@@ -97,6 +98,7 @@ export interface CreateApplicationPayload {
   memory_limit?: string
   registry_type?: string
   registry_url?: string
+  registry_project?: string
   registry_credential_id?: string
 }
 
@@ -109,6 +111,7 @@ export interface UpdateApplicationPayload {
   memory_limit?: string
   registry_type?: string
   registry_url?: string
+  registry_project?: string
   registry_credential_id?: string
 }
 
@@ -119,7 +122,8 @@ export interface ApplicationRuntimeConfig {
   namespace: string
   desired_replicas: number
   ready_replicas: number
-  containers: { name: string; cpu_limit: string; memory_limit: string }[]
+  // 未部署/读取失败记录无容器信息,后端 nil slice 序列化为 null
+  containers: { name: string; cpu_limit: string; memory_limit: string }[] | null
   not_found: boolean
   error?: string
 }

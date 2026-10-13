@@ -75,7 +75,7 @@ func TestGetDeploymentSummaryDefaultReplicas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if out.Desired != 1 || out.Ready != 0 || out.Available != 0 {
+	if out.Desired != 1 || out.Ready != 0 {
 		t.Fatalf("wrong defaults: %+v", out)
 	}
 }

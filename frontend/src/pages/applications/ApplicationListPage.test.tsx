@@ -42,6 +42,7 @@ function app(overrides: Partial<Application>): Application {
     memory_limit: '1Gi',
     registry_type: '',
     registry_url: '',
+    registry_project: '',
     registry_credential_id: '',
     created_by: 'admin',
     created_at: '2026-09-24T00:00:00Z',

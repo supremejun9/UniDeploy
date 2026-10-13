@@ -229,7 +229,7 @@ func (w *gitLabWriter) PatchFile(ctx context.Context, repoURL, branch, path stri
 	if transform == nil {
 		return "", false, errors.New("GitOps patch transform 为空")
 	}
-	return w.withLockRetry(ctx, repoURL, "patch", func(opCtx context.Context, attempt int) (string, bool, error) {
+	sha, unchanged, err := w.withLockRetry(ctx, repoURL, "patch", func(opCtx context.Context, attempt int) (string, bool, error) {
 		existing, err := w.client.GetFile(opCtx, w.projectID, path, branch)
 		if err != nil && !errors.Is(err, gitlab.ErrNotFound) {
 			return "", false, fmt.Errorf("读取文件 %s 失败: %w", path, err)
@@ -257,6 +257,8 @@ func (w *gitLabWriter) PatchFile(ctx context.Context, repoURL, branch, path stri
 		sha, err := w.client.CommitFiles(opCtx, w.projectID, branch, message, []gitlab.CommitAction{{Action: action, FilePath: path, Content: updated, LastCommitID: lastCommitID}})
 		return sha, false, err
 	})
+	// withLockRetry 第二返回值为 unchanged（true=无变化），对外 changed 语义相反
+	return sha, !unchanged, err
 }
 
 func sortedPaths(files map[string]string) []string {

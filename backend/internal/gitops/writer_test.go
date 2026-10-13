@@ -272,7 +272,8 @@ func TestRetryStopsWithinLockBudget(t *testing.T) {
 	}
 }
 
-func TestLockFailureAbortsBeforeProbe(t *testing.T) {	repo := newFakeGitLab()
+func TestLockFailureAbortsBeforeProbe(t *testing.T) {
+	repo := newFakeGitLab()
 	w := NewGitLabWriter(repo, "team/repo", failingLocker{})
 	_, err := w.WriteFile(context.Background(), "https://git.example/team/repo.git", "main", "apps/a/values.yaml", "new", "deploy a")
 	if err == nil {
