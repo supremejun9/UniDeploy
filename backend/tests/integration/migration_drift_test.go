@@ -92,8 +92,16 @@ func TestMigrationDrift(t *testing.T) {
 		if err != nil {
 			t.Fatalf("读取 %s 失败: %v", m, err)
 		}
-		if err := dbA.Exec(string(buf)).Error; err != nil {
-			t.Fatalf("执行 %s 失败: %v", m, err)
+		// 逐语句执行：CREATE INDEX CONCURRENTLY 不能在事务块内运行，
+		// 而 lib/pq 对单次 Exec 的多语句脚本按隐式事务处理
+		for _, stmt := range strings.Split(string(buf), ";") {
+			trimmed := strings.TrimSpace(stmt)
+			if trimmed == "" {
+				continue
+			}
+			if err := dbA.Exec(trimmed).Error; err != nil {
+				t.Fatalf("执行 %s 失败: %v", m, err)
+			}
 		}
 	}
 

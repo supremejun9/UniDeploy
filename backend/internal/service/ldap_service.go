@@ -20,8 +20,7 @@ import (
 
 // 系统设置键
 const (
-	settingKeyLDAP        = "ldap"
-	settingKeyRegistrySWR = "registry_swr"
+	settingKeyLDAP = "ldap"
 )
 
 // LDAPService LDAP 配置、连通性测试、用户同步与登录认证

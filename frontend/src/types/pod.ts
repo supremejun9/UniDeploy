@@ -13,6 +13,7 @@ export interface PodSummary {
   environment: string
   status: string
   reason?: string
+  ip?: string
   node: string
   restarts: number
   created_at: string

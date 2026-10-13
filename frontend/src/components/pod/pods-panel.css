@@ -34,6 +34,11 @@
   margin-inline-end: 0;
 }
 
+.pods-panel__ip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+}
+
 .pods-panel__timestamp {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

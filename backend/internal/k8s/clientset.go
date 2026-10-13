@@ -32,6 +32,14 @@ func NewClientsetCache() *ClientsetCache {
 	}
 }
 
+// sharedClientsets 包级共享缓存：包内函数仅有 kubeconfig 可作标识，按其 SHA256 作 key。
+var sharedClientsets = NewClientsetCache()
+
+// newClientset 返回 kubeconfig 对应的共享 clientset（10 分钟 TTL，kubeconfig 变更自动重建）。
+func newClientset(kubeconfig []byte) (kubernetes.Interface, error) {
+	return sharedClientsets.Get(string(kubeconfig), kubeconfig)
+}
+
 // Get 返回 envID 对应的 clientset；kubeconfig 变更或缓存过期时重建。
 func (c *ClientsetCache) Get(envID string, kubeconfig []byte) (kubernetes.Interface, error) {
 	hash := sha256.Sum256(kubeconfig)
@@ -41,6 +49,14 @@ func (c *ClientsetCache) Get(envID string, kubeconfig []byte) (kubernetes.Interf
 		entry.configHash == hash &&
 		time.Since(entry.createdAt) < c.ttl {
 		return entry.clientset, nil
+	}
+	// 未命中（TTL 过期或 kubeconfig 变更）时顺带回收全部过期条目：
+	// 凭证轮换后旧 clientset（含连接池）不滞留内存
+	now := time.Now()
+	for id, e := range c.entries {
+		if id != envID && now.Sub(e.createdAt) >= c.ttl {
+			delete(c.entries, id)
+		}
 	}
 	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
 	if err != nil {

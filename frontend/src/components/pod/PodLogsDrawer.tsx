@@ -57,10 +57,12 @@ export default function PodLogsDrawer({ applicationId, pod, onClose }: PodLogsDr
     }
 
     void fetchLogs()
-    // 兜底 60s 拉取；部署事件经 SSE 触发立即刷新（subscribeEvents）
+    // 兜底 60s 拉取；本应用的部署事件经 SSE 触发立即刷新（无关应用事件不重拉日志）
     const timer = window.setInterval(fetchLogs, 60000)
-    const unsubscribe = subscribeEvents(() => {
-      if (!stopped) void fetchLogs()
+    const unsubscribe = subscribeEvents((evt) => {
+      if (stopped) return
+      if (evt.application_id && evt.application_id !== applicationId) return
+      void fetchLogs()
     })
     return () => {
       stopped = true

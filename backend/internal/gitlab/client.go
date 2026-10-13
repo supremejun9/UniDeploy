@@ -384,6 +384,20 @@ func (c *Client) ListBranches(ctx context.Context, projectID string) ([]Branch, 
 	return branches, nil
 }
 
+// Tag 项目标签（流水线构建 TAG 下拉数据源）
+type Tag struct {
+	Name string `json:"name"`
+}
+
+// ListTags 列出项目标签
+func (c *Client) ListTags(ctx context.Context, projectID string) ([]Tag, error) {
+	var tags []Tag
+	if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/tags", nil, nil, &tags); err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
 // CreateBranch 从 ref 创建分支（分支已存在返回 ErrConflict）
 func (c *Client) CreateBranch(ctx context.Context, projectID, branch, ref string) error {
 	q := url.Values{"branch": []string{branch}, "ref": []string{ref}}

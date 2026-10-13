@@ -111,3 +111,44 @@ func (c *HarborClient) Ping(ctx context.Context) error {
 		return fmt.Errorf("%w: harbor api HTTP %d", ErrRegistryConnectionFailed, resp.StatusCode)
 	}
 }
+
+type harborProject struct {
+	Name string `json:"name"`
+}
+
+// ListProjects 列出 Harbor 项目（应用表单的项目下拉数据源），按名称排序
+func (c *HarborClient) ListProjects(ctx context.Context) ([]string, error) {
+	endpoint := c.baseURL + "/api/v2.0/projects?page=1&page_size=100&sort=name"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.username != "" {
+		req.SetBasicAuth(c.username, c.password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: harbor api 调用失败: %w", ErrRegistryConnectionFailed, err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, ErrUnauthorized
+	default:
+		// 不回读响应体：下游错误响应内容不进入对外错误文案（半盲 SSRF 探测面收敛）
+		return nil, fmt.Errorf("%w: harbor api HTTP %d", ErrRegistryConnectionFailed, resp.StatusCode)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	var projects []harborProject
+	if err := json.Unmarshal(body, &projects); err != nil {
+		return nil, fmt.Errorf("解析 Harbor 项目列表失败: %w", err)
+	}
+	out := make([]string, 0, len(projects))
+	for _, p := range projects {
+		if p.Name != "" {
+			out = append(out, p.Name)
+		}
+	}
+	return out, nil
+}

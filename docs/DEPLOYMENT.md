@@ -7,6 +7,8 @@
 | 方式一：Docker Compose（推荐） | 单机快速上线、小团队 | 低 |
 | 方式二：原生二进制 + systemd + Nginx | 需要自定义目录/已有 PG 集群/离线环境 | 中 |
 
+> macOS 本地开发/演示环境不需要本手册：运行 `./deploy/start-local.sh` 一键构建并启动（自动拉起 Docker、构建前后端、等待健康检查、打开浏览器），自检用 `./deploy/check-frontend.sh`。
+
 统一组件与端口：
 
 | 组件 | 端口 | 说明 |
@@ -296,7 +298,7 @@ sudo systemctl restart unideploy
 cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideploy/
 ```
 
-数据库结构变更（GORM AutoMigrate）在启动时自动执行；如使用 `DB_AUTO_MIGRATE=false`，先手动执行 `backend/migrations/` 下新增的 SQL。
+数据库结构变更在启动时自动执行（`DB_AUTO_MIGRATE=true`）；生产 `DB_AUTO_MIGRATE=false` 时，先按文件名顺序手动执行 `backend/migrations/`（当前 0001~0036，全部幂等脚本，可重复执行）中新增的 SQL。0033 起的索引迁移使用 `CREATE INDEX CONCURRENTLY`（不锁写），**必须逐文件单语句执行、不能包在事务块中**，建议低峰执行。迁移与 GORM 模型有漂移门禁测试（`migration_drift_test`），CI 强制比对。
 
 ## K8s 镜像发布（CI 自举，R26）
 

@@ -34,6 +34,7 @@ type CreateApplicationRequest struct {
 	MemoryLimit          string `json:"memory_limit" example:"1Gi"`
 	RegistryType         string `json:"registry_type" example:"harbor"`
 	RegistryURL          string `json:"registry_url" example:"https://harbor.example.com/team"`
+	RegistryProject      string `json:"registry_project" example:"team"`
 	RegistryCredentialID string `json:"registry_credential_id" example:"c1b2c3d4-..."`
 }
 
@@ -46,6 +47,7 @@ type UpdateApplicationRequest struct {
 	MemoryLimit          *string `json:"memory_limit" example:"2Gi"`
 	RegistryType         *string `json:"registry_type" example:"harbor"`
 	RegistryURL          *string `json:"registry_url" example:"https://harbor.example.com/team"`
+	RegistryProject      *string `json:"registry_project" example:"team"`
 	RegistryCredentialID *string `json:"registry_credential_id" example:"c1b2c3d4-..."`
 }
 
@@ -164,6 +166,7 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		MemoryLimit:          req.MemoryLimit,
 		RegistryType:         req.RegistryType,
 		RegistryURL:          req.RegistryURL,
+		RegistryProject:      req.RegistryProject,
 		RegistryCredentialID: req.RegistryCredentialID,
 	}, user.Username, user.ID)
 	if err != nil {
@@ -236,6 +239,7 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 		MemoryLimit:          req.MemoryLimit,
 		RegistryType:         req.RegistryType,
 		RegistryURL:          req.RegistryURL,
+		RegistryProject:      req.RegistryProject,
 		RegistryCredentialID: req.RegistryCredentialID,
 	})
 	if err != nil {
@@ -304,6 +308,30 @@ func (h *ApplicationHandler) ManagedArgoApps(c *gin.Context) {
 		return
 	}
 	response.OK(c, apps)
+}
+
+// RuntimeConfigs
+//
+//	@Summary		应用实际运行配置
+//	@Description	按部署位置读取集群 Deployment 的实际副本数与资源限制(只读运维视角,与 GitOps 期望配置并排展示、互不替代)
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path	string								true	"应用 ID（UUID）"
+//	@Success		200		{object}	response.Envelope{data=[]service.ApplicationRuntimeConfig}	"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
+//	@Failure		404		{object}	response.ErrorEnvelope	"应用不存在"
+//	@Router			/api/v1/applications/{id}/runtime-config [get]
+func (h *ApplicationHandler) RuntimeConfigs(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	items, err := h.svc.RuntimeConfigs(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, items)
 }
 
 // ListImages

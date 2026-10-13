@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
 import ApplicationEditor from './ApplicationEditor'
+import RuntimeConfigCard from './RuntimeConfigCard'
 import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
@@ -105,29 +106,7 @@ export default function ApplicationDetailPage() {
       />
       <GlassCard>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        {app.takeover ? (
-          <>
-            <Descriptions bordered size="small" column={2}>
-              <Descriptions.Item label="登记状态">
-                {app.takeover.status === 'rolled_back' ? '接管已回滚（保留登记记录）' : '已登记'}
-              </Descriptions.Item>
-              <Descriptions.Item label="环境 ID">{app.takeover.environment_id}</Descriptions.Item>
-              <Descriptions.Item label="命名空间">{app.takeover.namespace}</Descriptions.Item>
-              <Descriptions.Item label="ArgoCD 项目">{app.takeover.project}</Descriptions.Item>
-              <Descriptions.Item label="ArgoCD 应用">
-                {app.takeover.argocd_application}
-              </Descriptions.Item>
-              <Descriptions.Item label="GitOps 仓库" span={2}>
-                {app.takeover.repo_url}
-              </Descriptions.Item>
-              <Descriptions.Item label="分支">{app.takeover.revision}</Descriptions.Item>
-              <Descriptions.Item label="Chart 路径">{app.takeover.chart_path}</Descriptions.Item>
-              <Descriptions.Item label="Values 路径" span={2}>
-                {app.takeover.values_path}
-              </Descriptions.Item>
-            </Descriptions>
-          </>
-        ) : null}
+        <GitOpsBindingSection app={app} />
         <Tabs
           activeKey={tab}
           onChange={setTab}
@@ -136,6 +115,61 @@ export default function ApplicationDetailPage() {
       </Space>
       </GlassCard>
     </div>
+  )
+}
+
+// GitOps 绑定信息：接管应用与平台新建应用统一展示。
+// 平台应用取 gitops 绑定，ArgoCD 应用名按「应用名-环境名」派生（部署时后端同规则创建）；
+// ArgoCD 项目仅接管应用展示——平台应用固定由后端模板写死 zh，无独立配置
+function GitOpsBindingSection({ app }: { app: Application }) {
+  const binding = app.takeover ?? app.gitops
+  if (!binding) return null
+  const envName = (id?: string) =>
+    app.deployment_locations?.find((l) => l.environment_id === id)?.environment_name ?? id
+  const items: Array<[label: string, content: ReactNode, span?: number]> = [
+    [
+      '管理方式',
+      app.takeover ? (
+        app.takeover.status === 'rolled_back' ? (
+          '接管已回滚（保留登记记录）'
+        ) : (
+          '已登记（接管）'
+        )
+      ) : (
+        '平台管理'
+      ),
+    ],
+    ['环境', envName(binding.environment_id)],
+    ['命名空间', binding.namespace || '-'],
+    ...(app.takeover
+      ? ([
+          ['ArgoCD 项目', app.takeover.project],
+          ['ArgoCD 应用', app.takeover.argocd_application],
+          ['分支', binding.revision],
+        ] as Array<[string, ReactNode]>)
+      : ([['ArgoCD 应用', `${app.name}-${envName(app.gitops?.environment_id) ?? ''}`]] as Array<
+          [string, ReactNode]
+        >)),
+    ['GitOps 仓库', binding.repo_url, 2],
+    ...(app.takeover
+      ? ([
+          ['Chart 路径', binding.chart_path],
+          ['Values 路径', binding.values_path],
+        ] as Array<[string, ReactNode]>)
+      : ([
+          ['分支', binding.revision],
+          ['Chart 路径', binding.chart_path],
+          ['Values 路径', binding.values_path],
+        ] as Array<[string, ReactNode]>)),
+  ]
+  return (
+    <Descriptions bordered size="small" column={2}>
+      {items.map(([label, content, span]) => (
+        <Descriptions.Item key={label} label={label} span={span}>
+          {content}
+        </Descriptions.Item>
+      ))}
+    </Descriptions>
   )
 }
 
@@ -171,10 +205,12 @@ function tabItems(
       children: (
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           <ApplicationEditor app={app} />
+          <RuntimeConfigCard appId={app.id} />
           {app.deployment_config_error ? (
             <Alert type="warning" showIcon message={app.deployment_config_error} />
           ) : null}
-          <Descriptions bordered size="small" column={{ xs: 1, sm: 2 }}>
+            {/* 固定两列：antd 响应式 column 对象在桌面断点回退默认 3 列，span=2 的长内容会被压缩错位 */}
+            <Descriptions bordered size="small" column={2}>
             <Descriptions.Item label="应用名称">{app.name}</Descriptions.Item>
             <Descriptions.Item label="创建人">{app.created_by}</Descriptions.Item>
             <Descriptions.Item label="Git 仓库" span={2}>
@@ -191,9 +227,6 @@ function tabItems(
             <Descriptions.Item label="资源限制">
               <ResourceLimits app={app} />
             </Descriptions.Item>
-            <Descriptions.Item label="创建时间">
-              {dayjs(app.created_at).format('YYYY-MM-DD HH:mm:ss')}
-            </Descriptions.Item>
             <Descriptions.Item label="镜像仓库">
               {app.registry_type ? (
                 <Space>
@@ -204,6 +237,7 @@ function tabItems(
                 <Tag>未配置</Tag>
               )}
             </Descriptions.Item>
+            {/* span=2 项前须为偶数累计位（column=2），否则被 antd 压缩并告警；创建时间置于末尾落单半行 */}
             <Descriptions.Item label="部署位置" span={2}>
               {(app.deployment_locations?.length ?? 0) === 0 ? (
                 <span style={{ color: colors.textTertiary }}>未部署</span>
@@ -213,6 +247,9 @@ function tabItems(
                   {renderLocations(app, (l) => l.namespace, 'purple')}
                 </Space>
               )}
+            </Descriptions.Item>
+            <Descriptions.Item label="创建时间">
+              {dayjs(app.created_at).format('YYYY-MM-DD HH:mm:ss')}
             </Descriptions.Item>
           </Descriptions>
         </Space>

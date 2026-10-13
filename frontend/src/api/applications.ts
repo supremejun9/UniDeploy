@@ -5,6 +5,7 @@ import type {
   Application,
   ApplicationListParams,
   ApplicationMember,
+  ApplicationRuntimeConfig,
   CreateApplicationPayload,
   DeploymentConfig,
   DeploymentLocationOptions,
@@ -53,6 +54,17 @@ export async function getApplication(id: string): Promise<Application> {
   return res.data
 }
 
+// 应用实际运行配置(集群 Deployment 只读读取,与 GitOps 期望配置互为对照)
+export async function getApplicationRuntimeConfig(
+  id: string,
+): Promise<ApplicationRuntimeConfig[]> {
+  const res = await client.get<
+    ApiEnvelope<ApplicationRuntimeConfig[]>,
+    ApiEnvelope<ApplicationRuntimeConfig[]>
+  >(`/v1/applications/${id}/runtime-config`)
+  return res.data
+}
+
 export async function createApplication(payload: CreateApplicationPayload): Promise<Application> {
   const res = await client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(
     '/v1/applications',
@@ -96,6 +108,20 @@ export async function listApplicationImages(id: string, limit = 50): Promise<Ima
     `/v1/applications/${id}/images`,
     { params: { limit } },
   )
+  return res.data
+}
+
+// 应用源码仓分支/Tag 列表（流水线触发构建的 TAG 下拉数据源）
+export interface ApplicationGitRefs {
+  branches: string[]
+  tags: string[]
+}
+
+export async function listApplicationGitRefs(id: string): Promise<ApplicationGitRefs> {
+  const res = await client.get<
+    ApiEnvelope<ApplicationGitRefs>,
+    ApiEnvelope<ApplicationGitRefs>
+  >(`/v1/applications/${id}/git-refs`)
   return res.data
 }
 

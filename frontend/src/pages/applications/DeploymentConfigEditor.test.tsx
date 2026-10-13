@@ -20,7 +20,10 @@ vi.mock('../../api/applications', () => ({
   updateApplication: vi.fn(),
 }))
 
-vi.mock('../../api/settings', () => ({ listCredentials: vi.fn(async () => []) }))
+vi.mock('../../api/settings', () => ({
+  listCredentialOptions: vi.fn(async () => []),
+  listCredentialProjects: vi.fn(async () => []),
+}))
 
 const config = {
   replicas: 0,
@@ -93,8 +96,49 @@ describe('副本和资源配置', () => {
         <ResourceLimits app={{ ...app, deployment_config: undefined }} />
       </>,
     )
-    expect(screen.getAllByText('读取失败')).toHaveLength(2)
+    expect(screen.getByText('读取失败')).toBeInTheDocument()
+    expect(screen.getByText('未同步')).toBeInTheDocument()
     expect(screen.queryByText('99')).not.toBeInTheDocument()
+  })
+  it('有同步时间的快照正常渲染副本数', () => {
+    render(
+      <ReplicaValue
+        app={{
+          ...app,
+          deployment_config_synced_at: '2026-10-11T10:00:00Z',
+          deployment_config: {
+            replicas: 2,
+            containers: [{ name: 'app', cpu_limit: '500m', memory_limit: '1Gi' }],
+          },
+        }}
+      />,
+    )
+    expect(screen.getByText('2')).toBeTruthy()
+  })
+  it('无配置且无错误时显示未同步', () => {
+    render(<ResourceLimits app={{ ...app, deployment_config: undefined }} />)
+    expect(screen.getByText('未同步')).toBeTruthy()
+  })
+  it('副本无配置且无错误时显示未同步', () => {
+    render(<ReplicaValue app={{ ...app, deployment_config: undefined }} />)
+    expect(screen.getByText('未同步')).toBeInTheDocument()
+  })
+  it('副本 Tooltip 展示 GitOps 同步时间', async () => {
+    render(
+      <ReplicaValue
+        app={{
+          ...app,
+          deployment_config_synced_at: '2026-10-11T10:00:00Z',
+          deployment_config: {
+            replicas: 2,
+            containers: [{ name: 'app', cpu_limit: '500m', memory_limit: '1Gi' }],
+          },
+        }}
+      />,
+    )
+    fireEvent.mouseEnter(screen.getByText('2'))
+    const tooltip = await screen.findByText(/GitOps 配置同步于/)
+    expect(tooltip.closest('.ant-tooltip')).not.toBeNull()
   })
   it.each(['普通应用', '接管应用'])('%s 从 YAML 填表并携带版本提交指定容器的修改', async (kind) => {
     vi.mocked(saveDeploymentConfig).mockResolvedValue({ commit_id: 'new-sha' })
@@ -105,9 +149,11 @@ describe('副本和资源配置', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: '编辑应用' }))
     const cpus = await screen.findAllByRole('textbox', { name: 'CPU 限制' })
-    expect(cpus[0]).toHaveValue('500m')
-    expect(cpus[1]).toHaveValue('')
-    expect(screen.getByRole('spinbutton', { name: '默认副本数' })).toHaveValue('0')
+    await waitFor(() => {
+      expect(cpus[0]).toHaveValue('500m')
+      expect(cpus[1]).toHaveValue('')
+      expect(screen.getByRole('spinbutton', { name: '默认副本数' })).toHaveValue('0')
+    })
     fireEvent.change(cpus[1], { target: { value: '200m' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: '默认副本数' }), {
       target: { value: '3' },
@@ -155,7 +201,8 @@ describe('副本和资源配置', () => {
       git_repo: 'https://git.example/new-source.git',
       dockerfile_path: '/Dockerfile',
       registry_type: '',
-      registry_url: '',
+      registry_url: undefined,
+      registry_project: '',
       registry_credential_id: '',
     })
     expect(vi.mocked(updateApplication).mock.invocationCallOrder[0]).toBeLessThan(

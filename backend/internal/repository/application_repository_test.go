@@ -371,3 +371,79 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateDeploymentConfigSnapshot(t *testing.T) {
+	db := repoTestDB(t)
+	tx := db.Begin()
+	defer tx.Rollback()
+	app := &model.Application{
+		Name:            fmt.Sprintf("snap-%d", time.Now().UnixNano()),
+		CreatedBy:       "admin",
+		DefaultReplicas: 2,
+		CPULimit:        "250m",
+		MemoryLimit:     "512Mi",
+	}
+	if err := tx.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewApplicationRepository(tx)
+	ctx := context.Background()
+
+	t.Run("正常快照同步派生列", func(t *testing.T) {
+		cfg := &model.ApplicationDeploymentConfig{Replicas: 3, Containers: []model.ApplicationContainerLimit{{Name: "app", CPULimit: "500m", MemoryLimit: "1Gi"}}}
+		if err := repo.UpdateDeploymentConfigSnapshot(ctx, app.ID, cfg); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := repo.FindByID(ctx, app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.DeploymentConfigSnapshot == nil || saved.DeploymentConfigSnapshot.Replicas != 3 {
+			t.Fatalf("snapshot not persisted: %+v", saved.DeploymentConfigSnapshot)
+		}
+		if len(saved.DeploymentConfigSnapshot.Containers) == 0 {
+			t.Fatalf("snapshot containers empty: %+v", saved.DeploymentConfigSnapshot)
+		}
+		if saved.DeploymentConfigSnapshot.Containers[0].CPULimit != "500m" ||
+			saved.DeploymentConfigSyncedAt == nil ||
+			saved.DefaultReplicas != 3 || saved.CPULimit != "500m" || saved.MemoryLimit != "1Gi" {
+			t.Fatalf("snapshot not persisted: %+v synced=%v", saved.DeploymentConfigSnapshot, saved.DeploymentConfigSyncedAt)
+		}
+	})
+
+	t.Run("零值配置同样写入", func(t *testing.T) {
+		cfg := &model.ApplicationDeploymentConfig{Replicas: 0, Containers: []model.ApplicationContainerLimit{{Name: "app", CPULimit: "", MemoryLimit: ""}}}
+		if err := repo.UpdateDeploymentConfigSnapshot(ctx, app.ID, cfg); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := repo.FindByID(ctx, app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.DefaultReplicas != 0 || saved.CPULimit != "" || saved.MemoryLimit != "" {
+			t.Fatalf("零值列未写入: replicas=%d cpu=%q mem=%q", saved.DefaultReplicas, saved.CPULimit, saved.MemoryLimit)
+		}
+	})
+
+	t.Run("nil 快照清空且派生列不动", func(t *testing.T) {
+		before, err := repo.FindByID(ctx, app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.UpdateDeploymentConfigSnapshot(ctx, app.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := repo.FindByID(ctx, app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.DeploymentConfigSnapshot != nil || saved.DeploymentConfigSyncedAt != nil {
+			t.Fatalf("快照未清空: %+v synced=%v", saved.DeploymentConfigSnapshot, saved.DeploymentConfigSyncedAt)
+		}
+		if saved.DefaultReplicas != before.DefaultReplicas || saved.CPULimit != before.CPULimit || saved.MemoryLimit != before.MemoryLimit {
+			t.Fatalf("派生列被改动: before=%d/%s/%s after=%d/%s/%s",
+				before.DefaultReplicas, before.CPULimit, before.MemoryLimit,
+				saved.DefaultReplicas, saved.CPULimit, saved.MemoryLimit)
+		}
+	})
+}

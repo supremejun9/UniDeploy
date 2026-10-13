@@ -130,15 +130,35 @@ func (d *OutboxDispatcher) ProcessOnce(ctx context.Context) {
 		logger.WithCtx(ctx).Error("领取待派发通知失败", zap.Error(err))
 		return
 	}
+	// 批量预载本批部署记录：同批常有多条通知指向同一部署，IN 查询替代逐条 FindByID；
+	// 预载失败降级为逐条查询，不阻断派发
+	records, loadErr := d.loadRecords(ctx, rows)
+	if loadErr != nil {
+		logger.WithCtx(ctx).Warn("批量加载部署记录失败，回退逐条查询", zap.Error(loadErr))
+	}
 	for i := range rows {
 		if ctx.Err() != nil {
 			return
 		}
-		d.dispatch(ctx, &rows[i])
+		d.dispatch(ctx, &rows[i], records)
 	}
 }
 
-func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.NotificationOutbox) {
+// loadRecords 去重后批量加载本批通知涉及的部署记录
+func (d *OutboxDispatcher) loadRecords(ctx context.Context, rows []model.NotificationOutbox) (map[string]*model.DeploymentRecord, error) {
+	seen := make(map[string]struct{}, len(rows))
+	ids := make([]string, 0, len(rows))
+	for i := range rows {
+		if _, ok := seen[rows[i].DeploymentID]; ok {
+			continue
+		}
+		seen[rows[i].DeploymentID] = struct{}{}
+		ids = append(ids, rows[i].DeploymentID)
+	}
+	return d.deploys.FindByIDs(ctx, ids)
+}
+
+func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.NotificationOutbox, records map[string]*model.DeploymentRecord) {
 	// 单条派发限时，避免单个下游挂起拖住整批；
 	// deployment_id 注入派发 ctx：单条通知的全部日志（加载/发送/回写）可按部署记录检索
 	sendCtx, cancel := context.WithTimeout(logger.WithDeploymentID(ctx, row.DeploymentID), 15*time.Second)
@@ -147,11 +167,11 @@ func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.Notification
 	var sendErr error
 	switch row.Topic {
 	case model.OutboxTopicApprovalRequest:
-		sendErr = d.sendApprovalRequest(sendCtx, row)
+		sendErr = d.sendApprovalRequest(sendCtx, row, records)
 	case model.OutboxTopicApprovalResult:
-		sendErr = d.sendApprovalResult(sendCtx, row)
+		sendErr = d.sendApprovalResult(sendCtx, row, records)
 	case model.OutboxTopicDeploymentStatus:
-		sendErr = d.sendDeploymentStatus(sendCtx, row)
+		sendErr = d.sendDeploymentStatus(sendCtx, row, records)
 	default:
 		logger.L.Warn("未知通知主题，直接标记失败", zap.String("topic", row.Topic), zap.String("id", row.ID))
 		sendErr = context.DeadlineExceeded
@@ -175,17 +195,22 @@ func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.Notification
 	)
 }
 
-// loadRecord 加载部署记录（Preload 应用/环境，通知模板依赖）
-func (d *OutboxDispatcher) loadRecord(ctx context.Context, row *model.NotificationOutbox) (*model.DeploymentRecord, error) {
+// loadRecord 优先取批量预载结果，缺失时回退单查（部署记录可能刚被清理）
+func (d *OutboxDispatcher) loadRecord(ctx context.Context, row *model.NotificationOutbox, records map[string]*model.DeploymentRecord) (*model.DeploymentRecord, error) {
+	if records != nil {
+		if record, ok := records[row.DeploymentID]; ok {
+			return record, nil
+		}
+	}
 	return d.deploys.FindByID(ctx, row.DeploymentID)
 }
 
-func (d *OutboxDispatcher) sendApprovalRequest(ctx context.Context, row *model.NotificationOutbox) error {
+func (d *OutboxDispatcher) sendApprovalRequest(ctx context.Context, row *model.NotificationOutbox, records map[string]*model.DeploymentRecord) error {
 	var payload struct {
 		Approvers []string `json:"approvers"`
 	}
 	decodeOutboxPayload(row.Payload, &payload)
-	record, err := d.loadRecord(ctx, row)
+	record, err := d.loadRecord(ctx, row, records)
 	if err != nil {
 		return err
 	}
@@ -200,13 +225,13 @@ func (d *OutboxDispatcher) sendApprovalRequest(ctx context.Context, row *model.N
 	})
 }
 
-func (d *OutboxDispatcher) sendApprovalResult(ctx context.Context, row *model.NotificationOutbox) error {
+func (d *OutboxDispatcher) sendApprovalResult(ctx context.Context, row *model.NotificationOutbox, records map[string]*model.DeploymentRecord) error {
 	var payload struct {
 		Status  string `json:"status"`
 		Comment string `json:"comment"`
 	}
 	decodeOutboxPayload(row.Payload, &payload)
-	record, err := d.loadRecord(ctx, row)
+	record, err := d.loadRecord(ctx, row, records)
 	if err != nil {
 		return err
 	}
@@ -218,8 +243,8 @@ func (d *OutboxDispatcher) sendApprovalResult(ctx context.Context, row *model.No
 	})
 }
 
-func (d *OutboxDispatcher) sendDeploymentStatus(ctx context.Context, row *model.NotificationOutbox) error {
-	record, err := d.loadRecord(ctx, row)
+func (d *OutboxDispatcher) sendDeploymentStatus(ctx context.Context, row *model.NotificationOutbox, records map[string]*model.DeploymentRecord) error {
+	record, err := d.loadRecord(ctx, row, records)
 	if err != nil {
 		return err
 	}

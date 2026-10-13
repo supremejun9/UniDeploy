@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -33,9 +32,6 @@ type Manager struct {
 	HarborPassword    string
 	DockerHubUsername string
 	DockerHubToken    string
-
-	mu        sync.Mutex
-	swrConfig *SWRConfig
 }
 
 func NewManager(harborUsername, harborPassword, dockerHubUsername, dockerHubToken string) *Manager {
@@ -45,19 +41,6 @@ func NewManager(harborUsername, harborPassword, dockerHubUsername, dockerHubToke
 		DockerHubUsername: dockerHubUsername,
 		DockerHubToken:    dockerHubToken,
 	}
-}
-
-// UpdateSWRConfig 热更新华为云 SWR 配置（系统设置保存后调用）
-func (m *Manager) UpdateSWRConfig(cfg SWRConfig) {
-	m.mu.Lock()
-	m.swrConfig = &cfg
-	m.mu.Unlock()
-}
-
-func (m *Manager) swr() *SWRConfig {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.swrConfig
 }
 
 func (m *Manager) ClientFor(registryType string, registryURL string) (Client, string, error) {
@@ -75,14 +58,8 @@ func (m *Manager) ClientFor(registryType string, registryURL string) (Client, st
 	case "dockerhub":
 		return NewDockerHubClient(m.DockerHubUsername, m.DockerHubToken), prefix, nil
 	case "huaweicloud_swr":
-		cfg := m.swr()
-		if cfg == nil {
-			return nil, "", errors.New("华为云 SWR 未配置，请先在系统设置中填写区域/AK/SK/项目 ID")
-		}
-		if err := ValidateSWRRegion(cfg.Region); err != nil {
-			return nil, "", err
-		}
-		return NewSWRClient(*cfg), prefix, nil
+		// 全局 SWR 设置已下线：SWR 统一走「系统设置 → 镜像凭证」并在应用上关联凭证
+		return nil, "", errors.New("华为云 SWR 未关联镜像凭证，请在应用中选择 SWR 凭证（系统设置 → 镜像凭证维护）")
 	default:
 		return nil, "", fmt.Errorf("不支持的镜像仓库类型: %s", registryType)
 	}

@@ -12,7 +12,7 @@ export default function PageHeader({ title, subtitle, extra }: PageHeaderProps) 
   return (
     <Row justify="space-between" align="bottom" style={{ marginBottom: 16 }}>
       <Col>
-        <Typography.Title level={4} style={{ margin: 0 }}>
+        <Typography.Title level={4} className="ud-page-title" style={{ margin: 0 }}>
           {title}
         </Typography.Title>
         {subtitle && (

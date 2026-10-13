@@ -135,7 +135,8 @@ export default function DeploymentTemplatePanel({
         message="编辑 GitOps 部署配置"
         description="同步 GitLab 只提交 values 文件，不主动执行 ArgoCD 同步。若 ArgoCD 已开启自动同步，本次提交可能自动部署到集群。"
       />
-      <Descriptions bordered size="small" column={{ xs: 1, md: 2 }}>
+      {/* 固定两列：antd 响应式 column 对象在桌面断点回退默认 3 列，span=2 的长内容会被压缩错位 */}
+      <Descriptions bordered size="small" column={2}>
         <Descriptions.Item label="GitOps 仓库" span={2}>
           {snapshot.repo_url}
         </Descriptions.Item>

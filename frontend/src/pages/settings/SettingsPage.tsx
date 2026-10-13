@@ -10,7 +10,6 @@ import JenkinsSettingsPage from './JenkinsSettings'
 import CredentialSettingsPage from './CredentialSettings'
 import GitLabRepoSettingsPage from './GitLabRepoSettings'
 import RoleManagementPage from './RoleManagement'
-import SWRSettingsPage from './SWRSettings'
 import UserManagementPage from './UserManagement'
 import TakeoverPage from '../takeover/TakeoverPage'
 
@@ -32,7 +31,6 @@ export default function SettingsPage() {
           { key: 'credentials', label: '镜像凭证', children: <CredentialSettingsPage /> },
           { key: 'gitlab', label: 'GitLab 仓库', children: <GitLabRepoSettingsPage /> },
           { key: 'roles', label: '角色管理', children: <RoleManagementPage /> },
-          { key: 'swr', label: '华为云 SWR', children: <SWRSettingsPage /> },
         ]
       : []),
     ...(canUsers

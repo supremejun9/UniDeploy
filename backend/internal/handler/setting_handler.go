@@ -3,7 +3,6 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/model"
-	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -12,11 +11,10 @@ import (
 type SettingHandler struct {
 	svc  *service.SettingService
 	ldap *service.LDAPService
-	swr  *service.SWRService
 }
 
-func NewSettingHandler(svc *service.SettingService, ldapSvc *service.LDAPService, swrSvc *service.SWRService) *SettingHandler {
-	return &SettingHandler{svc: svc, ldap: ldapSvc, swr: swrSvc}
+func NewSettingHandler(svc *service.SettingService, ldapSvc *service.LDAPService) *SettingHandler {
+	return &SettingHandler{svc: svc, ldap: ldapSvc}
 }
 
 type NotificationSettingsRequest struct {
@@ -74,66 +72,6 @@ func (h *SettingHandler) UpdateNotifications(c *gin.Context) {
 		FeishuWebhookURL:   req.FeishuWebhookURL,
 		FeishuSecret:       req.FeishuSecret,
 		WecomWebhookURL:    req.WecomWebhookURL,
-	})
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, saved)
-}
-
-// ---- 华为云 SWR 配置 ----
-
-type SWRConfigRequest struct {
-	Region    string `json:"region" binding:"required" example:"cn-north-4"`
-	AccessKey string `json:"access_key" example:"AK"`
-	SecretKey string `json:"secret_key" example:"SK"`
-	ProjectID string `json:"project_id" example:"0a1b2c3d"`
-}
-
-// GetSWRConfig
-//
-//	@Summary		华为云 SWR 配置
-//	@Description	返回 SWR 镜像仓库对接配置（AK/SK 脱敏为是否已配置由前端判断）
-//	@Tags			系统设置
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Success		200	{object}	response.Envelope{data=registry.SWRConfig}	"成功"
-//	@Failure		403	{object}	response.ErrorEnvelope	"仅管理员可访问"
-//	@Router			/api/v1/settings/registry-swr [get]
-func (h *SettingHandler) GetSWRConfig(c *gin.Context) {
-	cfg, err := h.swr.GetConfig(c.Request.Context())
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, cfg)
-}
-
-// UpdateSWRConfig
-//
-//	@Summary		更新华为云 SWR 配置
-//	@Description	保存区域/AK/SK/项目 ID，保存后立即生效（热更新）
-//	@Tags			系统设置
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			request	body		SWRConfigRequest							true	"SWR 配置"
-//	@Success		200		{object}	response.Envelope{data=registry.SWRConfig}	"成功"
-//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
-//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
-//	@Router			/api/v1/settings/registry-swr [put]
-func (h *SettingHandler) UpdateSWRConfig(c *gin.Context) {
-	var req SWRConfigRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
-		return
-	}
-	saved, err := h.swr.UpdateConfig(c.Request.Context(), &registry.SWRConfig{
-		Region:    req.Region,
-		AccessKey: req.AccessKey,
-		SecretKey: req.SecretKey,
-		ProjectID: req.ProjectID,
 	})
 	if err != nil {
 		response.Fail(c, err)

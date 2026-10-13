@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
@@ -33,6 +34,8 @@ type PipelineService struct {
 	provider PipelineProvider
 	// events 平台事件发布器（R27，可选）：构建终态事件写入 platform_events
 	events *repository.PlatformEventRepository
+	// gitlabRepos GitLab 仓库接入配置（可选）：读取应用源码仓分支/Tag 列表
+	gitlabRepos *repository.GitLabRepoRepository
 
 	pollInterval time.Duration
 	pollTimeout  time.Duration
@@ -73,8 +76,8 @@ type UpsertPipelineInput struct {
 // 不依赖 Jenkins 侧引用规范
 var branchNamePattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
-// BranchParamKeys 流水线参数中的分支名键：值一律走白名单校验
-var BranchParamKeys = []string{"BRANCH", "GIT_BRANCH"}
+// BranchParamKeys 流水线参数中的分支名键：值一律走白名单校验（TAG 为构建 Tag 参数）
+var BranchParamKeys = []string{"BRANCH", "GIT_BRANCH", "TAG"}
 
 // validateBranchParams 校验参数中的分支名（存在且非空时），含非法字符返回 400
 func validateBranchParams(params model.ParamMap) error {
@@ -146,6 +149,89 @@ func (s *PipelineService) GetForApplication(ctx context.Context, applicationID s
 
 func (s *PipelineService) ListPipelines(ctx context.Context) ([]model.Pipeline, error) {
 	return s.pipelines.ListPipelines(ctx)
+}
+
+// SetGitLabRepos 注入 GitLab 仓库接入配置（可选）：读取应用源码仓分支/Tag 列表
+func (s *PipelineService) SetGitLabRepos(r *repository.GitLabRepoRepository) { s.gitlabRepos = r }
+
+// GitRefs 应用源码仓库的分支与 Tag 列表（触发构建的 TAG 下拉数据源）
+type GitRefs struct {
+	Branches []string `json:"branches"`
+	Tags     []string `json:"tags"`
+}
+
+// gitRepoHost 提取 Git 仓库地址的 host（小写）：复用 NormalizeGitURL（首段即 host，
+// 兼容 scheme:// 与 git@host:path 两种形态）
+func gitRepoHost(raw string) string {
+	norm := NormalizeGitURL(raw)
+	if i := strings.Index(norm, "/"); i > 0 {
+		return norm[:i]
+	}
+	return norm
+}
+
+// ListGitRefs 读取应用源码仓库的分支与 Tag 列表：
+// 按仓库 host 匹配平台 GitLab 接入配置（系统设置 → GitLab 仓库），复用其 Token 调用 GitLab API
+func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string) (*GitRefs, error) {
+	app, err := s.apps.FindByID(ctx, applicationID)
+	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
+		return nil, err
+	}
+	if strings.TrimSpace(app.GitRepo) == "" {
+		return nil, errx.Validation("应用未配置源码 Git 仓库地址")
+	}
+	if s.gitlabRepos == nil {
+		return nil, errx.Validation("平台未配置 GitLab 仓库接入，无法读取分支/Tag 列表")
+	}
+	repos, err := s.gitlabRepos.List(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	host := gitRepoHost(app.GitRepo)
+	var matched *model.GitLabRepo
+	for i := range repos {
+		if repos[i].Token == "" {
+			continue
+		}
+		if gitRepoHost(repos[i].URL) == host {
+			matched = &repos[i]
+			break
+		}
+	}
+	if matched == nil {
+		return nil, errx.Validation("未找到该仓库所在 GitLab 实例的接入配置（系统设置 → GitLab 仓库），无法读取分支/Tag 列表")
+	}
+	projectID, err := gitlab.ParseProjectID(app.GitRepo)
+	if err != nil {
+		return nil, errx.Validation(err.Error())
+	}
+	client := gitlab.NewClient(matched.URL, matched.Token, gitlab.WithRetries(1))
+	branches, err := client.ListBranches(ctx, projectID)
+	if err != nil {
+		return nil, errx.Validation("拉取分支列表失败: " + err.Error())
+	}
+	tags, err := client.ListTags(ctx, projectID)
+	if err != nil {
+		return nil, errx.Validation("拉取 Tag 列表失败: " + err.Error())
+	}
+	out := &GitRefs{
+		Branches: make([]string, 0, len(branches)),
+		Tags:     make([]string, 0, len(tags)),
+	}
+	for _, b := range branches {
+		if b.Name != "" {
+			out.Branches = append(out.Branches, b.Name)
+		}
+	}
+	for _, t := range tags {
+		if t.Name != "" {
+			out.Tags = append(out.Tags, t.Name)
+		}
+	}
+	return out, nil
 }
 
 // TriggerBuild 手动触发构建：参数覆盖流水线默认值，创建 pending 运行记录并异步跟踪

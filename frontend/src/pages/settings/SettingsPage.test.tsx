@@ -11,7 +11,6 @@ vi.mock('./JenkinsSettings', () => ({ default: () => <div /> }))
 vi.mock('./CredentialSettings', () => ({ default: () => <div /> }))
 vi.mock('./GitLabRepoSettings', () => ({ default: () => <div /> }))
 vi.mock('./RoleManagement', () => ({ default: () => <div /> }))
-vi.mock('./SWRSettings', () => ({ default: () => <div /> }))
 vi.mock('./UserManagement', () => ({ default: () => ({}) }))
 vi.mock('../takeover/TakeoverPage', () => ({ default: () => <div>takeover-pane</div> }))
 

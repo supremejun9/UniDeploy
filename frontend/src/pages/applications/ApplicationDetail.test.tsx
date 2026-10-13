@@ -4,8 +4,13 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import ApplicationDetailPage from './ApplicationDetail'
-import { getApplication, getApplicationValues, updateApplication } from '../../api/applications'
-import { listCredentials } from '../../api/settings'
+import {
+  getApplication,
+  getApplicationRuntimeConfig,
+  getApplicationValues,
+  updateApplication,
+} from '../../api/applications'
+import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
 
@@ -14,8 +19,12 @@ vi.mock('../../api/applications', async (importOriginal) => ({
   getApplication: vi.fn(),
   getApplicationValues: vi.fn(),
   updateApplication: vi.fn(),
+  getApplicationRuntimeConfig: vi.fn(),
 }))
-vi.mock('../../api/settings', () => ({ listCredentials: vi.fn() }))
+vi.mock('../../api/settings', () => ({
+  listCredentialOptions: vi.fn(async () => []),
+  listCredentialProjects: vi.fn(async () => []),
+}))
 vi.mock('./DeploymentTemplatePanel', () => ({ default: () => <div>部署配置面板</div> }))
 vi.mock('../../components/pipeline/PipelinePanel', () => ({
   default: ({ applicationId, onDeploy }: { applicationId: string; onDeploy?: () => void }) => (
@@ -51,6 +60,7 @@ const app: Application = {
   memory_limit: '1Gi',
   registry_type: '',
   registry_url: '',
+  registry_project: '',
   registry_credential_id: '',
   created_by: 'admin',
   created_at: '2026-09-23T10:19:41Z',
@@ -87,7 +97,17 @@ beforeEach(() => {
   vi.resetAllMocks()
   useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
   useAuthStore.getState().setPermissions(['applications:view', 'applications:edit'])
-  vi.mocked(listCredentials).mockResolvedValue([])
+  vi.mocked(listCredentialOptions).mockResolvedValue([
+    {
+      id: 'cred-1',
+      name: 'harbor-main',
+      type: 'harbor',
+      username: 'robot',
+      registry_url: 'https://harbor.example.com',
+    },
+  ])
+  vi.mocked(listCredentialProjects).mockResolvedValue(['team-a'])
+  vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([])
   vi.mocked(getApplicationValues).mockResolvedValue({
     repo_url: app.takeover!.repo_url,
     branch: 'master',
@@ -126,15 +146,21 @@ describe('应用仓库编辑', () => {
     expect(screen.getByRole('tab', { name: '流水线' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('接管应用可只配置镜像仓库，提交不包含绑定、Dockerfile 或资源字段', async () => {
+  it('接管应用可只配置镜像仓库，地址按凭证与所选项目派生', async () => {
     show()
     await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
     expect(screen.queryByRole('textbox', { name: 'Dockerfile 路径' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByLabelText('镜像仓库类型'))
     await userEvent.click(await screen.findByText('Harbor', { exact: true }))
-    await userEvent.type(
-      screen.getByRole('textbox', { name: '仓库地址 / 命名空间' }),
-      'https://harbor.example/team',
+    await userEvent.click(screen.getByLabelText('镜像凭证'))
+    await userEvent.click(
+      await screen.findByText('harbor-main（robot）', {
+        selector: '.ant-select-item-option-content',
+      }),
+    )
+    await userEvent.click(screen.getByLabelText('Harbor 项目'))
+    await userEvent.click(
+      await screen.findByText('team-a', { selector: '.ant-select-item-option-content' }),
     )
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() =>
@@ -142,8 +168,9 @@ describe('应用仓库编辑', () => {
         git_repo: '',
         dockerfile_path: undefined,
         registry_type: 'harbor',
-        registry_url: 'https://harbor.example/team',
-        registry_credential_id: '',
+        registry_url: undefined,
+        registry_project: 'team-a',
+        registry_credential_id: 'cred-1',
       }),
     )
   })
@@ -161,7 +188,8 @@ describe('应用仓库编辑', () => {
         git_repo: 'https://git.example/source.git',
         dockerfile_path: kind === '普通应用' ? '/Dockerfile' : undefined,
         registry_type: '',
-        registry_url: '',
+        registry_url: undefined,
+        registry_project: '',
         registry_credential_id: '',
       }),
     )

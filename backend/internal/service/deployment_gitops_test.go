@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"github.com/unideploy/unideploy/internal/argocd"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -184,8 +185,19 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 						Actions []map[string]string
 					}
 					json.NewDecoder(r.Body).Decode(&payload)
-					if payload.Branch != "master" || len(payload.Actions) != 1 || payload.Actions[0]["last_commit_id"] != "old-sha" {
+					// conflict 场景：首次提交携带旧快照（old-sha）被 GitLab 400 拒绝，
+					// 写入器必须重读（得到 concurrent-sha）后重新 patch 提交，不得绕过乐观锁
+					expect := "old-sha"
+					if scenario == "conflict" && commits > 1 {
+						expect = "concurrent-sha"
+					}
+					if payload.Branch != "master" || len(payload.Actions) != 1 || payload.Actions[0]["last_commit_id"] != expect {
 						t.Error("unsafe commit")
+					}
+					if scenario == "conflict" && commits == 1 {
+						w.WriteHeader(http.StatusBadRequest)
+						w.Write([]byte(`{"message": "409 last_commit_id is stale"}`))
+						return
 					}
 					decoded, _ := base64.StdEncoding.DecodeString(payload.Actions[0]["content"])
 					content = string(decoded)
@@ -282,6 +294,8 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 				}
 			}
 			appSvc := &ApplicationService{apps: apps, gitlabs: repository.NewGitLabRepoRepository(tx)}
+			// GitOps 写入前置校验要求装配锁：NewLocker(nil) 退化为进程内 Mutex（单副本语义）
+			appSvc.SetGitOpsLocker(gitops.NewLocker(nil, 0, 0))
 			svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(tx), nil, time.Hour)
 			svc.SetApplicationService(appSvc)
 			svc.pollInterval = time.Hour
@@ -306,7 +320,15 @@ func TestGitOpsDeploymentLifecycle(t *testing.T) {
 				}
 				return
 			}
-			if scenario == "conflict" || scenario == "binding changed" || scenario == "wrong environment" {
+			if scenario == "conflict" {
+				// GitLab 400（乐观锁过期）触发写入器重读重试：第二次提交基于最新内容，
+				// 部署链路最终成功；提交必须恰好 2 次（无中间投机写入），同步恰好 1 次
+				if err != nil || commits != 2 || syncs != 1 {
+					t.Fatalf("conflict retry: err=%v commits=%d syncs=%d", err, commits, syncs)
+				}
+				return
+			}
+			if scenario == "binding changed" || scenario == "wrong environment" {
 				if err == nil || commits != 0 || syncs != 0 {
 					t.Fatalf("unsafe failure: commits %d syncs %d err %v", commits, syncs, err)
 				}

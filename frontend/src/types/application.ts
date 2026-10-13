@@ -20,6 +20,8 @@ export interface DeploymentLocation {
 export interface Application {
   deployment_config?: DeploymentConfig
   deployment_config_error?: string
+  // GitOps 配置快照同步时间;仅展示提示,编辑表单走 template-values 实时读
+  deployment_config_synced_at?: string
   takeover?: TakeoverBinding
   gitops?: {
     repo_url: string
@@ -40,6 +42,7 @@ export interface Application {
   memory_limit: string
   registry_type: string
   registry_url: string
+  registry_project: string
   registry_credential_id: string
   created_by: string
   created_at: string
@@ -95,6 +98,7 @@ export interface CreateApplicationPayload {
   memory_limit?: string
   registry_type?: string
   registry_url?: string
+  registry_project?: string
   registry_credential_id?: string
 }
 
@@ -107,5 +111,19 @@ export interface UpdateApplicationPayload {
   memory_limit?: string
   registry_type?: string
   registry_url?: string
+  registry_project?: string
   registry_credential_id?: string
+}
+
+// 应用实际运行配置(集群 Deployment 只读读取,与 GitOps 期望配置互为对照)
+export interface ApplicationRuntimeConfig {
+  environment_id: string
+  environment_name: string
+  namespace: string
+  desired_replicas: number
+  ready_replicas: number
+  // 未部署/读取失败记录无容器信息,后端 nil slice 序列化为 null
+  containers: { name: string; cpu_limit: string; memory_limit: string }[] | null
+  not_found: boolean
+  error?: string
 }

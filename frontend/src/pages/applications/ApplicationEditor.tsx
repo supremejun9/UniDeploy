@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { UseQueryResult } from '@tanstack/react-query'
 import { EditOutlined } from '@ant-design/icons'
 import {
   Alert,
@@ -10,7 +9,6 @@ import {
   Input,
   InputNumber,
   Modal,
-  Select,
   Space,
   Spin,
   Typography,
@@ -22,7 +20,6 @@ import {
   saveDeploymentConfig,
   updateApplication,
 } from '../../api/applications'
-import { listCredentials } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
@@ -31,25 +28,31 @@ import type {
   DeploymentConfig,
   UpdateApplicationPayload,
 } from '../../types/application'
-import type { RegistryCredential } from '../../types/setting'
+import RegistryRepoFields from '../../components/registry/RegistryRepoFields'
 
 interface EditValues {
   git_repo: string
   dockerfile_path?: string
   registry_type?: string
   registry_url?: string
+  registry_project?: string
   registry_credential_id?: string
   replicas?: number
   containers?: DeploymentConfig['containers']
 }
 
 function repositoryPayload(values: EditValues, takeover: boolean): UpdateApplicationPayload {
+  const registryType = values.registry_type ?? ''
   return {
     git_repo: (values.git_repo ?? '').trim(),
     dockerfile_path: takeover ? undefined : values.dockerfile_path,
-    registry_type: values.registry_type ?? '',
-    registry_url: values.registry_type ? (values.registry_url ?? '').trim() : '',
-    registry_credential_id: values.registry_type ? (values.registry_credential_id ?? '') : '',
+    registry_type: registryType,
+    // Harbor/SWR 地址由后端按「凭证地址 + 项目」派生（undefined 不改动已保存地址）；
+    // 仅 Docker Hub 保留命名空间输入
+    registry_url:
+      registryType === 'dockerhub' ? (values.registry_url ?? '').trim() : undefined,
+    registry_project: registryType ? (values.registry_project ?? '') : '',
+    registry_credential_id: registryType ? (values.registry_credential_id ?? '') : '',
   }
 }
 
@@ -78,12 +81,6 @@ export default function ApplicationEditor({ app }: { app: Application }) {
     queryKey: ['application-members', app.id, user?.id],
     queryFn: () => listApplicationMembers(app.id),
     enabled: open && user?.role !== 'admin',
-    retry: false,
-  })
-  const credentials = useQuery({
-    queryKey: ['credentials'],
-    queryFn: listCredentials,
-    enabled: open,
     retry: false,
   })
   const permitted =
@@ -188,6 +185,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
               dockerfile_path: app.dockerfile_path,
               registry_type: app.registry_type || undefined,
               registry_url: app.registry_url || undefined,
+              registry_project: app.registry_project || undefined,
               registry_credential_id: app.registry_credential_id || undefined,
             })
             setOriginalRepository(repositoryPayload(app, !!app.takeover))
@@ -217,7 +215,26 @@ export default function ApplicationEditor({ app }: { app: Application }) {
       >
         <Form form={form} layout="vertical" disabled={mutation.isPending}>
           <Divider orientation="left">仓库配置</Divider>
-          <RepositoryFields takeover={!!app.takeover} credentials={credentials} form={form} />
+          <Form.Item
+            name="git_repo"
+            label="源码 Git 仓库地址"
+            rules={[
+              {
+                required: !app.takeover,
+                whitespace: !app.takeover,
+                message: 'Git 仓库地址不能为空',
+              },
+            ]}
+            extra={app.takeover ? '可留空，单独配置镜像仓库。' : undefined}
+          >
+            <Input placeholder="https://git.example.com/team/user-service.git" />
+          </Form.Item>
+          {!app.takeover ? (
+            <Form.Item name="dockerfile_path" label="Dockerfile 路径">
+              <Input placeholder="/Dockerfile" />
+            </Form.Item>
+          ) : null}
+          <RegistryRepoFields form={form} />
           <Divider orientation="left">副本和资源</Divider>
           {query.isFetching ? (
             <Spin />
@@ -322,95 +339,6 @@ export default function ApplicationEditor({ app }: { app: Application }) {
           ) : null}
         </Form>
       </Modal>
-    </>
-  )
-}
-
-function RepositoryFields({
-  form,
-  takeover,
-  credentials,
-}: {
-  form: ReturnType<typeof Form.useForm<EditValues>>[0]
-  takeover: boolean
-  credentials: UseQueryResult<RegistryCredential[]>
-}) {
-  const registryType = Form.useWatch('registry_type', form)
-  return (
-    <>
-      <Form.Item
-        name="git_repo"
-        label="源码 Git 仓库地址"
-        rules={[{ required: !takeover, whitespace: !takeover, message: 'Git 仓库地址不能为空' }]}
-        extra={takeover ? '可留空，单独配置镜像仓库。' : undefined}
-      >
-        <Input placeholder="https://git.example.com/team/user-service.git" />
-      </Form.Item>
-      {!takeover ? (
-        <Form.Item name="dockerfile_path" label="Dockerfile 路径">
-          <Input placeholder="/Dockerfile" />
-        </Form.Item>
-      ) : null}
-      <Form.Item name="registry_type" label="镜像仓库类型">
-        <Select
-          allowClear
-          placeholder="选择镜像仓库"
-          options={[
-            { label: 'Harbor', value: 'harbor' },
-            { label: 'Docker Hub', value: 'dockerhub' },
-            { label: '华为云 SWR', value: 'huaweicloud_swr' },
-          ]}
-        />
-      </Form.Item>
-      {registryType ? (
-        <>
-          <Form.Item
-            name="registry_url"
-            label="仓库地址 / 命名空间"
-            rules={
-              registryType === 'harbor'
-                ? [{ required: true, message: 'harbor 类型必须配置 registry_url' }]
-                : []
-            }
-            extra={
-              registryType === 'huaweicloud_swr'
-                ? '填写 SWR 组织名（如 team-demo）；区域/AK/SK 在「系统设置 → 华为云 SWR」配置'
-                : undefined
-            }
-          >
-            <Input
-              placeholder={
-                registryType === 'huaweicloud_swr'
-                  ? '组织名，如 team-demo'
-                  : 'https://harbor.example.com/team'
-              }
-            />
-          </Form.Item>
-          <Form.Item
-            name="registry_credential_id"
-            label="镜像凭证"
-            extra={
-              credentials.isError
-                ? '凭证列表需要管理员权限，或前往「系统设置 → 镜像凭证」管理'
-                : '选择已配置的仓库凭证；留空使用全局仓库配置'
-            }
-          >
-            <Select
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              disabled={credentials.isError}
-              loading={credentials.isLoading}
-              placeholder="选择凭证（可选）"
-              options={(credentials.data ?? []).map((credential) => ({
-                value: credential.id,
-                label: `${credential.name}（${credential.username}）`,
-              }))}
-              notFoundContent={credentials.isError ? '无权限查看凭证列表' : '暂无凭证'}
-            />
-          </Form.Item>
-        </>
-      ) : null}
     </>
   )
 }

@@ -11,6 +11,7 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   RocketOutlined,
+  SearchOutlined,
   SettingOutlined,
   UserOutlined,
   FileZipOutlined,
@@ -23,6 +24,7 @@ import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
+import CommandPalette from '../components/CommandPalette'
 import ErrorBoundary from '../components/ErrorBoundary'
 
 const { Header, Sider, Content } = Layout
@@ -136,6 +138,7 @@ export default function MainLayout() {
 
   const [pwdOpen, setPwdOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
 
   const userMenuItems: MenuProps['items'] = [
     {
@@ -221,7 +224,34 @@ export default function MainLayout() {
               {pageTitle}
             </Typography.Text>
           </div>
-          <Dropdown
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <Button
+              type="text"
+              data-testid="command-palette-trigger"
+              onClick={() => setPaletteOpen(true)}
+              title="搜索（⌘K）"
+              style={{ color: 'var(--ud-text-tertiary)' }}
+              icon={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <SearchOutlined />
+                  <kbd
+                    style={{
+                      fontFamily: 'inherit',
+                      fontSize: 10,
+                      padding: '0 5px',
+                      borderRadius: 5,
+                      border: '1px solid var(--ud-glass-border)',
+                      background: 'rgba(0, 0, 0, 0.03)',
+                      color: 'var(--ud-text-tertiary)',
+                      lineHeight: '16px',
+                    }}
+                  >
+                    ⌘K
+                  </kbd>
+                </span>
+              }
+            />
+            <Dropdown
             menu={{
               items: userMenuItems,
               onClick: ({ key }) => {
@@ -257,6 +287,7 @@ export default function MainLayout() {
               {user?.username ?? '未知用户'}
             </span>
           </Dropdown>
+          </div>
         </Header>
         <Content className="ud-main-content">
           <div className="ud-page-enter" key={location.pathname}>
@@ -266,6 +297,11 @@ export default function MainLayout() {
           </div>
         </Content>
       </Layout>
+      <CommandPalette
+        open={paletteOpen}
+        onOpen={() => setPaletteOpen(true)}
+        onClose={() => setPaletteOpen(false)}
+      />
       <ChangePasswordModal
         open={pwdOpen}
         onClose={() => setPwdOpen(false)}

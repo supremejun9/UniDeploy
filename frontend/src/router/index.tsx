@@ -1,22 +1,27 @@
+import { lazy } from 'react'
 import { Navigate, createBrowserRouter } from 'react-router-dom'
 import ProtectedRoute from '../components/ProtectedRoute'
 import PermRoute from '../components/PermRoute'
+import LazyPage from '../components/LazyPage'
 import { PERM } from '../auth/permissions'
 import MainLayout from '../layouts/MainLayout'
 import LoginPage from '../pages/LoginPage'
 import OAuthCallbackPage from '../pages/OAuthCallbackPage'
-import DashboardPage from '../pages/Dashboard'
 import NotFoundPage from '../pages/NotFoundPage'
-import ApplicationListPage from '../pages/applications/ApplicationListPage'
-import ApplicationDetailPage from '../pages/applications/ApplicationDetail'
-import DeploymentConsolePage from '../pages/DeploymentConsole'
-import RecordsPage from '../pages/RecordsPage'
-import TakeoverPreviewPage from '../pages/takeover/TakeoverPreviewPage'
-import TakeoverTaskPage from '../pages/takeover/TakeoverTaskPage'
-import PendingApprovalsPage from '../pages/PendingApprovals'
-import ArtifactsPage from '../pages/Artifacts'
-import EnvironmentsPage from '../pages/Environments'
-import SettingsPage from '../pages/settings/SettingsPage'
+
+// 页面组件按路由懒加载：首屏只拉取当前页面代码，
+// echarts/xterm/设置分区等重依赖随对应 chunk 分散加载
+const DashboardPage = lazy(() => import('../pages/Dashboard'))
+const ApplicationListPage = lazy(() => import('../pages/applications/ApplicationListPage'))
+const ApplicationDetailPage = lazy(() => import('../pages/applications/ApplicationDetail'))
+const DeploymentConsolePage = lazy(() => import('../pages/DeploymentConsole'))
+const RecordsPage = lazy(() => import('../pages/RecordsPage'))
+const TakeoverPreviewPage = lazy(() => import('../pages/takeover/TakeoverPreviewPage'))
+const TakeoverTaskPage = lazy(() => import('../pages/takeover/TakeoverTaskPage'))
+const PendingApprovalsPage = lazy(() => import('../pages/PendingApprovals'))
+const ArtifactsPage = lazy(() => import('../pages/Artifacts'))
+const EnvironmentsPage = lazy(() => import('../pages/Environments'))
+const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'))
 
 export const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
@@ -28,30 +33,30 @@ export const router = createBrowserRouter([
       {
         element: <MainLayout />,
         children: [
-          { index: true, element: <DashboardPage /> },
-          { path: 'dashboard', element: <DashboardPage /> },
-          { path: 'applications', element: <ApplicationListPage /> },
-          { path: 'applications/:id', element: <ApplicationDetailPage /> },
-          { path: 'deployments', element: <DeploymentConsolePage /> },
+          { index: true, element: <LazyPage><DashboardPage /></LazyPage> },
+          { path: 'dashboard', element: <LazyPage><DashboardPage /></LazyPage> },
+          { path: 'applications', element: <LazyPage><ApplicationListPage /></LazyPage> },
+          { path: 'applications/:id', element: <LazyPage><ApplicationDetailPage /></LazyPage> },
+          { path: 'deployments', element: <LazyPage><DeploymentConsolePage /></LazyPage> },
           // 旧路由兼容：部署历史与构建记录合并为发布记录聚合页
           { path: 'deployments/history', element: <Navigate to="/records?tab=deploys" replace /> },
           { path: 'pipelines', element: <Navigate to="/records?tab=builds" replace /> },
-          { path: 'records', element: <RecordsPage /> },
+          { path: 'records', element: <LazyPage><RecordsPage /></LazyPage> },
           {
             path: 'takeover/tasks/:id',
             element: <PermRoute perm={PERM.DeploymentsView} />,
-            children: [{ index: true, element: <TakeoverTaskPage /> }],
+            children: [{ index: true, element: <LazyPage><TakeoverTaskPage /></LazyPage> }],
           },
           {
             path: 'deployments/pending-approvals',
             element: <PermRoute perm={PERM.ApprovalsView} />,
-            children: [{ index: true, element: <PendingApprovalsPage /> }],
+            children: [{ index: true, element: <LazyPage><PendingApprovalsPage /></LazyPage> }],
           },
-          { path: 'artifacts', element: <ArtifactsPage /> },
+          { path: 'artifacts', element: <LazyPage><ArtifactsPage /></LazyPage> },
           {
             path: 'environments',
             element: <PermRoute perm={PERM.EnvironmentsView} />,
-            children: [{ index: true, element: <EnvironmentsPage /> }],
+            children: [{ index: true, element: <LazyPage><EnvironmentsPage /></LazyPage> }],
           },
           {
             path: 'settings',
@@ -61,7 +66,7 @@ export const router = createBrowserRouter([
                 perms={[PERM.SettingsManage, PERM.UsersManage, PERM.DeploymentsCreate]}
               />
             ),
-            children: [{ index: true, element: <SettingsPage /> }],
+            children: [{ index: true, element: <LazyPage><SettingsPage /></LazyPage> }],
           },
           // 旧接管独立入口保留重定向：书签/旧链接收敛到系统设置分区；
           // preview 等子页面仍走独立路由（由设置分区内的工作台跳转进入）
@@ -70,7 +75,7 @@ export const router = createBrowserRouter([
             element: <PermRoute perm={PERM.DeploymentsCreate} />,
             children: [
               { index: true, element: <Navigate to="/settings?tab=takeover" replace /> },
-              { path: 'preview', element: <TakeoverPreviewPage /> },
+              { path: 'preview', element: <LazyPage><TakeoverPreviewPage /></LazyPage> },
             ],
           },
           // 旧设置子路径保留重定向：书签/分享链接统一收敛到聚合页对应分区
@@ -80,7 +85,8 @@ export const router = createBrowserRouter([
           },
           { path: 'settings/ldap', element: <Navigate to="/settings?tab=ldap" replace /> },
           { path: 'settings/roles', element: <Navigate to="/settings?tab=roles" replace /> },
-          { path: 'settings/swr', element: <Navigate to="/settings?tab=swr" replace /> },
+          // 华为云 SWR 独立设置已下线，统一收敛到镜像凭证
+          { path: 'settings/swr', element: <Navigate to="/settings?tab=credentials" replace /> },
           { path: 'settings/jenkins', element: <Navigate to="/settings?tab=jenkins" replace /> },
           {
             path: 'settings/credentials',

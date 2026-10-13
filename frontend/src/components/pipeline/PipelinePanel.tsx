@@ -18,6 +18,7 @@ import {
   Form,
   Input,
   Modal,
+  Select,
   Space,
   Switch,
   Table,
@@ -36,6 +37,8 @@ import {
   triggerPipelineBuild,
   upsertApplicationPipeline,
 } from '../../api/pipelines'
+import { listApplicationGitRefs } from '../../api/applications'
+import type { ApplicationGitRefs } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
@@ -88,7 +91,31 @@ interface PipelineFormValues {
 }
 
 interface TriggerFormValues {
+  /** 分支 / Tag 选择：非空时自动以 TAG 参数传给 Jenkins */
+  branch_tag?: string
   params: ParamPair[]
+}
+
+// 分支/Tag 下拉选项：Tag 与分支分组展示，同名条目以 Tag 优先（构建场景更常用）
+function buildGitRefGroups(refs: ApplicationGitRefs | undefined) {
+  const groups: { label: string; title: string; options: { value: string; label: string }[] }[] = [
+    { label: 'Tag', title: 'Tag', options: [] },
+    { label: '分支', title: '分支', options: [] },
+  ]
+  const seen = new Set<string>()
+  for (const tag of refs?.tags ?? []) {
+    if (tag && !seen.has(tag)) {
+      seen.add(tag)
+      groups[0].options.push({ value: tag, label: tag })
+    }
+  }
+  for (const branch of refs?.branches ?? []) {
+    if (branch && !seen.has(branch)) {
+      seen.add(branch)
+      groups[1].options.push({ value: branch, label: branch })
+    }
+  }
+  return groups.filter((g) => g.options.length > 0)
 }
 
 interface PipelinePanelProps {
@@ -139,6 +166,15 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     },
   })
 
+  // 分支/Tag 下拉数据源：弹窗打开时读取应用源码仓分支与 Tag 列表
+  const gitRefsQuery = useQuery({
+    queryKey: ['application-git-refs', applicationId],
+    queryFn: () => listApplicationGitRefs(applicationId),
+    enabled: triggerOpen && !!applicationId,
+    retry: false,
+  })
+  const gitRefGroups = buildGitRefGroups(gitRefsQuery.data)
+
   const saveMutation = useMutation({
     mutationFn: (values: PipelineFormValues) =>
       upsertApplicationPipeline(applicationId, {
@@ -156,8 +192,12 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   })
 
   const triggerMutation = useMutation({
-    mutationFn: (values: TriggerFormValues) =>
-      triggerPipelineBuild(pipeline!.id, pairsToRecord(values.params)),
+    mutationFn: (values: TriggerFormValues) => {
+      const params = pairsToRecord(values.params)
+      // 分支/Tag 下拉选择后自动以 TAG 参数传给 Jenkins，无需手动添加参数
+      if (values.branch_tag) params.TAG = values.branch_tag
+      return triggerPipelineBuild(pipeline!.id, params)
+    },
     onSuccess: async (run) => {
       message.success('构建已触发')
       setTriggerOpen(false)
@@ -207,7 +247,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   }
 
   const openTrigger = () => {
-    triggerForm.setFieldsValue({ params: [] })
+    triggerForm.setFieldsValue({ params: [], branch_tag: undefined })
     setTriggerOpen(true)
   }
 
@@ -430,9 +470,29 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         width={560}
       >
         <p style={{ color: colors.textTertiary }}>
-          留空的参数将使用流水线默认值：{pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
+          选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：
+          {pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
         </p>
         <Form<TriggerFormValues> form={triggerForm} layout="vertical" onFinish={(values) => triggerMutation.mutate(values)}>
+          <Form.Item
+            name="branch_tag"
+            label="分支 / Tag"
+            extra={
+              gitRefsQuery.isError
+                ? `分支/Tag 列表读取失败：${extractErrorMessage(gitRefsQuery.error)}；可在下方手动添加 TAG 参数`
+                : '从源码仓库分支与 Tag 中选择，选中值自动作为 TAG 构建参数'
+            }
+          >
+            <Select
+              showSearch
+              allowClear
+              optionFilterProp="label"
+              loading={gitRefsQuery.isFetching}
+              placeholder={gitRefsQuery.isFetching ? '正在读取分支/Tag 列表' : '选择分支或 Tag（可选）'}
+              options={gitRefGroups}
+              notFoundContent={gitRefsQuery.isFetching ? '加载中' : '暂无可选分支/Tag'}
+            />
+          </Form.Item>
           <Form.Item label="覆盖参数" style={{ marginBottom: 0 }}>
             <Form.List name="params">
               {(fields, { add, remove }) => (

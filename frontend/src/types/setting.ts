@@ -34,13 +34,6 @@ export interface LDAPSyncResult {
   skipped: number
 }
 
-export interface SWRConfig {
-  region: string
-  access_key: string
-  secret_key: string
-  project_id: string
-}
-
 export interface JenkinsConfig {
   url: string
   username: string

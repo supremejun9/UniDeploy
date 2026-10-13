@@ -27,6 +27,7 @@ import {
   Pagination,
   Row,
   Space,
+  Skeleton,
   Spin,
   Switch,
   Timeline,
@@ -48,6 +49,7 @@ import {
 import ResourceUsageCard from '../components/dashboard/ResourceUsageCard'
 import { formatDuration } from '../utils/format'
 import GlassCard from '../components/ui/GlassCard'
+import EmptyState from '../components/EmptyState'
 import Reveal from '../components/ui/Reveal'
 import StatCard from '../components/ui/StatCard'
 import StatusPill from '../components/ui/StatusPill'
@@ -98,10 +100,12 @@ export default function DashboardPage() {
   const overviewQuery = useQuery({
     queryKey: ['dashboard-overview'],
     queryFn: getDashboardOverview,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   const trendsQuery = useQuery({
     queryKey: ['dashboard-trends'],
     queryFn: getDashboardTrends,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   const environmentsQuery = useQuery({
     queryKey: ['dashboard-environments'],
@@ -128,17 +132,6 @@ export default function DashboardPage() {
     queryFn: getDashboardDrift,
     refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
-
-  // overview / trends 跟随总开关：SSE 驱动为主，60s 兜底节流
-  useEffect(() => {
-    if (!autoRefresh) return
-    const timer = window.setInterval(() => {
-      void overviewQuery.refetch()
-      void trendsQuery.refetch()
-    }, POLL_FALLBACK_MS)
-    return () => window.clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRefresh])
 
   return (
     <div className="ud-dashboard">
@@ -254,7 +247,7 @@ function OverviewCards({
   if (!data) {
     return (
       <GlassCard>
-        <Spin style={{ display: 'block', margin: '24px auto' }} />
+        <Skeleton.Input active size="small" />
       </GlassCard>
     )
   }
@@ -423,7 +416,6 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
       yAxis: {
         type: 'value',
         minInterval: 1,
-        splitLine: { lineStyle: { color: hexToRgba(colors.textTertiary, 0.16) } },
       },
       series: [
         {
@@ -476,10 +468,10 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
 function EnvironmentList({ query }: { query: QueryLike<EnvironmentHealth[]> }) {
   const envs = useMemo(() => query.data ?? [], [query.data])
   if (query.isLoading) {
-    return <Spin style={{ display: 'block', margin: '60px auto' }} />
+    return <Skeleton active paragraph={{ rows: 4 }} title={false} />
   }
   if (envs.length === 0) {
-    return <Typography.Text type="secondary">暂无环境，请先在「环境管理」中配置</Typography.Text>
+    return <EmptyState description="暂无环境，请先在「环境管理」中配置" />
   }
   const statusMeta: Record<string, { tone: PillTone; text: string }> = {
     healthy: { tone: 'success', text: '健康' },
@@ -539,10 +531,10 @@ function ActivityTimeline({
   )
   const currentPage = Math.min(page, Math.max(1, Math.ceil(list.length / 10)))
   if (loading) {
-    return <Spin style={{ display: 'block', margin: '40px auto' }} />
+    return <Skeleton active paragraph={{ rows: 5 }} title={false} />
   }
   if (list.length === 0) {
-    return <Typography.Text type="secondary">暂无活动记录</Typography.Text>
+    return <EmptyState description="暂无活动记录" />
   }
   return (
     <>

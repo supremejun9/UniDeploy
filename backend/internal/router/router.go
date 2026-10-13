@@ -166,8 +166,6 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
 			settings.POST("/ldap/sync", perm.Require(model.PermSettingsManage), h.LDAP.Sync)
 			settings.GET("/ldap/users", perm.Require(model.PermSettingsView), h.LDAP.ListLDAPUsers)
-			settings.GET("/registry-swr", perm.Require(model.PermSettingsView), h.Setting.GetSWRConfig)
-			settings.PUT("/registry-swr", perm.Require(model.PermSettingsManage), h.Setting.UpdateSWRConfig)
 
 			// ---- 出站 Webhook（R27 事件总线，settings:*）----
 			settings.GET("/webhooks", perm.Require(model.PermSettingsView), h.Setting.GetWebhookSettings)
@@ -196,6 +194,13 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			credentials.POST("/:id/test", h.Credential.Test)
 		}
 
+		// ---- 应用表单镜像仓库选项（登录即可访问：新建/编辑应用时选择凭证与项目）----
+		registryForm := authed.Group("/registry")
+		{
+			registryForm.GET("/credential-options", h.Credential.ListOptions)
+			registryForm.GET("/credentials/:id/projects", h.Credential.ListProjects)
+		}
+
 		// ---- LDAP 顶层别名（与 /settings/ldap/* 等价，符合接口文档路径）----
 		authed.POST("/ldap/test", perm.Require(model.PermSettingsManage), h.LDAP.Test)
 		authed.POST("/ldap/sync", perm.Require(model.PermSettingsManage), h.LDAP.Sync)
@@ -215,8 +220,11 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.PUT("/:id/deployment-config", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveDeploymentConfig)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
+			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
 			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)
+			// 源码仓分支/Tag 列表：触发构建的 TAG 下拉数据源
+			apps.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefs)
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
 			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)

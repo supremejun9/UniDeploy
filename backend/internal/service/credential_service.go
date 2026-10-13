@@ -204,6 +204,61 @@ func (s *CredentialService) Test(ctx context.Context, id string) error {
 	return nil
 }
 
+// CredentialOption 应用表单凭证下拉的轻量选项（不含密钥与审计字段，登录用户可读）
+type CredentialOption struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Username    string `json:"username"`
+	RegistryURL string `json:"registry_url,omitempty"`
+	Region      string `json:"region,omitempty"`
+	ProjectID   string `json:"project_id,omitempty"`
+}
+
+// ListOptions 返回应用表单凭证下拉的轻量选项（新建/编辑应用时普通用户也可读取）
+func (s *CredentialService) ListOptions(ctx context.Context) ([]CredentialOption, error) {
+	creds, err := s.creds.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CredentialOption, 0, len(creds))
+	for _, cred := range creds {
+		out = append(out, CredentialOption{
+			ID:          cred.ID,
+			Name:        cred.Name,
+			Type:        cred.Type,
+			Username:    cred.Username,
+			RegistryURL: cred.RegistryURL,
+			Region:      cred.Region,
+			ProjectID:   cred.ProjectID,
+		})
+	}
+	return out, nil
+}
+
+// ListProjects 拉取凭证对应仓库的项目/组织列表（应用表单项目下拉数据源）
+func (s *CredentialService) ListProjects(ctx context.Context, id string) ([]string, error) {
+	cred, err := s.creds.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrCredentialNotFound) {
+			return nil, errx.NotFound("凭证不存在")
+		}
+		return nil, err
+	}
+	projects, err := registry.ListCredentialProjects(ctx, registry.CredentialParams{
+		Type:        cred.Type,
+		RegistryURL: cred.RegistryURL,
+		Username:    cred.Username,
+		Secret:      cred.Secret,
+		Region:      cred.Region,
+		ProjectID:   cred.ProjectID,
+	})
+	if err != nil {
+		return nil, errx.Validation("拉取项目列表失败: " + err.Error())
+	}
+	return projects, nil
+}
+
 func trim(s string) string {
 	return strings.TrimSpace(s)
 }

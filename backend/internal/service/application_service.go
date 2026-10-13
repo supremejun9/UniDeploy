@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -38,6 +41,50 @@ func ValidateAppName(name string) error {
 	return nil
 }
 
+// imageTagCache 镜像 Tag 列表短 TTL 缓存：部署表单/详情页高频刷新时
+// 避免每次直连镜像仓库（外部 registry 拉取通常数百毫秒起）。
+type imageTagCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	entries map[string]imageTagCacheEntry
+}
+
+type imageTagCacheEntry struct {
+	tags      []registry.TagInfo
+	expiresAt time.Time
+}
+
+func newImageTagCache(ttl time.Duration) *imageTagCache {
+	return &imageTagCache{ttl: ttl, entries: map[string]imageTagCacheEntry{}}
+}
+
+func (c *imageTagCache) get(key string) ([]registry.TagInfo, bool) {
+	// nil 安全：测试等场景手工构造 ApplicationService 未装配缓存时静默跳过
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok || time.Now().After(e.expiresAt) {
+		return nil, false
+	}
+	return e.tags, true
+}
+
+func (c *imageTagCache) put(key string, tags []registry.TagInfo) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// 键空间为 应用×仓库×limit，量级极小；超限整体清空防膨胀
+	if len(c.entries) >= 512 {
+		c.entries = map[string]imageTagCacheEntry{}
+	}
+	c.entries[key] = imageTagCacheEntry{tags: tags, expiresAt: time.Now().Add(c.ttl)}
+}
+
 type ApplicationService struct {
 	gitlabs  *repository.GitLabRepoRepository
 	apps     *repository.ApplicationRepository
@@ -45,13 +92,34 @@ type ApplicationService struct {
 	creds    *repository.RegistryCredentialRepository
 	envs     *repository.EnvironmentRepository
 	deploys  *repository.DeploymentRepository
+	// tagCache 镜像 Tag 列表缓存（ListImageTags 专用，30s TTL）
+	tagCache *imageTagCache
 	// members 应用成员归属表（R01）：应用创建者自动写入 owner；
 	// 仅用于创建时的归属初始化，归属判定统一走 ApplicationMemberService
 	members *repository.ApplicationMemberRepository
 	// pipelines 流水线配置仓储（应用删除级联软删；未装配时跳过）
 	pipelines *repository.PipelineRepository
 	argo      ArgoCDClientFactory
+	// gitOpsLocker GitOps 并发锁（可选装配）：values 编辑与初始化写入的
+	// 读-提交串行化。多副本部署必须装配 Redis 锁（gitops.NewLocker），
+	// 单副本可装配进程内 Mutex；未装配时仅靠 last_commit_id 乐观锁兜底
+	gitOpsLocker gitops.Locker
+	// gitOpsPolicy GitOps 写入器运行策略（重试上限 + 锁内操作预算）
+	gitOpsPolicy gitops.WriterPolicy
 }
+
+// SetGitOpsLocker 装配 GitOps 并发锁（main 装配点）。多副本部署必须启用
+// Redis 锁：REDIS_ADDR 未配置时锁退化为单副本语义，跨副本并发写入不受保护。
+func (s *ApplicationService) SetGitOpsLocker(l gitops.Locker) { s.gitOpsLocker = l }
+
+// SetGitOpsWriterPolicy 装配 GitOps 写入器运行策略（GITOPS_RETRY_MAX 与锁 TTL 派生的预算）
+func (s *ApplicationService) SetGitOpsWriterPolicy(p gitops.WriterPolicy) { s.gitOpsPolicy = p }
+
+// GitOpsLocker 供部署流程复用同一把锁（同仓库所有写入互斥）
+func (s *ApplicationService) GitOpsLocker() gitops.Locker { return s.gitOpsLocker }
+
+// GitOpsWriterPolicy 部署流程构造写入器时使用（未装配时用包默认值）
+func (s *ApplicationService) GitOpsWriterPolicy() gitops.WriterPolicy { return s.gitOpsPolicy }
 
 // 默认副本与资源限制通过部署配置仓库读写。
 func NewApplicationService(
@@ -63,7 +131,7 @@ func NewApplicationService(
 	members *repository.ApplicationMemberRepository,
 	argo ArgoCDClientFactory,
 ) *ApplicationService {
-	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo}
+	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(30 * time.Second)}
 }
 
 type CreateApplicationInput struct {
@@ -77,6 +145,7 @@ type CreateApplicationInput struct {
 	MemoryLimit          string
 	RegistryType         string
 	RegistryURL          string
+	RegistryProject      string
 	RegistryCredentialID string
 }
 
@@ -89,6 +158,7 @@ type UpdateApplicationInput struct {
 	MemoryLimit          *string
 	RegistryType         *string
 	RegistryURL          *string
+	RegistryProject      *string
 	RegistryCredentialID *string
 }
 
@@ -106,6 +176,35 @@ func (s *ApplicationService) validateCredentialLink(ctx context.Context, credent
 	}
 	if registryType != "" && cred.Type != registryType {
 		return errx.Validation("镜像凭证类型（" + cred.Type + "）与镜像仓库类型（" + registryType + "）不匹配")
+	}
+	return nil
+}
+
+// applyRegistryProject 依据表单选择的项目/组织派生应用仓库地址：
+//   - harbor：registry_url = 凭证仓库根地址 + / + 项目名（应用不再手输 Harbor 地址）
+//   - huaweicloud_swr：registry_url = 组织名（SWR 无地址概念，组织即镜像路径首段）
+//
+// 未选项目时保留传入的 registry_url（兼容 Docker Hub 命名空间与 API 直连场景）。
+func (s *ApplicationService) applyRegistryProject(ctx context.Context, app *model.Application) error {
+	if app.RegistryProject == "" {
+		return nil
+	}
+	cred, err := s.creds.FindByID(ctx, app.RegistryCredentialID)
+	if err != nil {
+		if errors.Is(err, model.ErrCredentialNotFound) {
+			return errx.Validation("关联的镜像凭证不存在，请重新选择")
+		}
+		return err
+	}
+	switch app.RegistryType {
+	case "harbor":
+		base, _ := registry.SplitBaseAndPrefix(cred.RegistryURL)
+		if base == "" {
+			return errx.Validation("Harbor 凭证缺少仓库地址，请先在「系统设置 → 镜像凭证」补全")
+		}
+		app.RegistryURL = base + "/" + app.RegistryProject
+	case "huaweicloud_swr":
+		app.RegistryURL = app.RegistryProject
 	}
 	return nil
 }
@@ -162,14 +261,22 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		MemoryLimit:          in.MemoryLimit,
 		RegistryType:         strings.TrimSpace(in.RegistryType),
 		RegistryURL:          strings.TrimSpace(in.RegistryURL),
+		RegistryProject:      strings.TrimSpace(in.RegistryProject),
 		RegistryCredentialID: strings.TrimSpace(in.RegistryCredentialID),
 		CreatedBy:            operator,
 	}
-	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
+	if err := model.ValidateRegistryProject(app.RegistryType, app.RegistryProject); err != nil {
 		return nil, errx.Validation(err.Error())
 	}
 	if err := s.validateCredentialLink(ctx, app.RegistryCredentialID, app.RegistryType); err != nil {
 		return nil, err
+	}
+	// 项目选择派生仓库地址（凭证地址 + 项目），派生后再校验 harbor 地址必填
+	if err := s.applyRegistryProject(ctx, app); err != nil {
+		return nil, err
+	}
+	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
+		return nil, errx.Validation(err.Error())
 	}
 	if err := s.apps.CreateWithOwner(ctx, app, operatorID, func() error {
 		// The production service always has repositories configured; legacy isolated services may omit them.
@@ -224,7 +331,7 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 		return nil, err
 	}
 	if app.Takeover != nil && (in.Name != nil || in.DockerfilePath != nil ||
-		(in.GitRepo == nil && in.RegistryType == nil && in.RegistryURL == nil && in.RegistryCredentialID == nil)) {
+		(in.GitRepo == nil && in.RegistryType == nil && in.RegistryURL == nil && in.RegistryProject == nil && in.RegistryCredentialID == nil)) {
 		return nil, errx.Validation("接管应用仅支持修改源码仓库和镜像仓库配置")
 	}
 	if app.GitOps != nil && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
@@ -265,14 +372,24 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if in.RegistryURL != nil {
 		app.RegistryURL = strings.TrimSpace(*in.RegistryURL)
 	}
+	if in.RegistryProject != nil {
+		app.RegistryProject = strings.TrimSpace(*in.RegistryProject)
+	}
 	if in.RegistryCredentialID != nil {
 		app.RegistryCredentialID = strings.TrimSpace(*in.RegistryCredentialID)
 	}
-	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
+	if err := model.ValidateRegistryProject(app.RegistryType, app.RegistryProject); err != nil {
 		return nil, errx.Validation(err.Error())
 	}
 	if err := s.validateCredentialLink(ctx, app.RegistryCredentialID, app.RegistryType); err != nil {
 		return nil, err
+	}
+	// 项目选择派生仓库地址（凭证地址 + 项目），派生后再校验 harbor 地址必填
+	if err := s.applyRegistryProject(ctx, app); err != nil {
+		return nil, err
+	}
+	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
+		return nil, errx.Validation(err.Error())
 	}
 	if err := s.apps.Update(ctx, app); err != nil {
 		return nil, err
@@ -372,9 +489,13 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 	}
 	var client registry.Client
 	var prefix string
+	// clientKey 缓存键的后端标识：同一应用换绑凭证/全局仓库地址后，
+	// 即使派生 repo 名相同（如组织名未变），也绝不复用旧后端的 Tag 列表
+	var clientKey string
 	// 优先使用应用关联的凭证；未关联时回退到全局仓库配置
 	if app.Takeover != nil {
 		client, prefix, err = s.takeoverImageClient(ctx, app)
+		clientKey = "takeover|" + app.Takeover.RepoURL
 	} else if app.RegistryCredentialID != "" {
 		cred, credErr := s.creds.FindByID(ctx, app.RegistryCredentialID)
 		if credErr != nil {
@@ -395,8 +516,10 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 			Region:      cred.Region,
 			ProjectID:   cred.ProjectID,
 		})
+		clientKey = "cred|" + cred.ID
 	} else {
 		client, prefix, err = s.registry.ClientFor(app.RegistryType, app.RegistryURL)
+		clientKey = "global|" + app.RegistryType + "|" + app.RegistryURL
 	}
 	if err != nil {
 		return nil, errx.Validation(err.Error())
@@ -404,6 +527,10 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 	repo := registry.JoinRepo(prefix, app.Name)
 	if app.Takeover != nil {
 		repo = prefix
+	}
+	cacheKey := app.ID + "|" + clientKey + "|" + repo + "|" + strconv.Itoa(limit)
+	if cached, ok := s.tagCache.get(cacheKey); ok {
+		return cached, nil
 	}
 	tags, err := client.ListTags(ctx, repo, limit)
 	if err != nil {
@@ -416,6 +543,7 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 			return nil, errx.InternalDetail("拉取镜像 Tag 失败: ", err)
 		}
 	}
+	s.tagCache.put(cacheKey, tags)
 	return tags, nil
 }
 

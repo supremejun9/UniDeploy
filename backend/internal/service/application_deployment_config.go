@@ -267,34 +267,30 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 	return s.SaveValues(ctx, id, SaveApplicationValues{Content: content, LastCommitID: in.LastCommitID, Message: "Update " + app.Name + " replicas and resource limits"}, operator)
 }
 
+// loadDeploymentConfig 装配展示用部署配置:读库内快照,缺失时同步拉取一次。
+// GitLab 抖动时快照命中即正常返回;仅快照缺失且同步失败才提示"尚未同步"。
+// 编辑表单不走本函数——ApplicationEditor 打开时经 GetValues 实时读 GitLab。
+// 快照与 DeploymentConfig 有意共享指针:model 无写回路径,不存在写穿风险。
 func (s *ApplicationService) loadDeploymentConfig(ctx context.Context, app *model.Application) {
-	target := *app
-	var err error
-	if target.Takeover == nil {
-		target.Takeover, err = s.defaultValuesBinding(ctx, &target)
-	}
-	var clientErr error
-	client, project, clientErr := s.valuesClient(ctx, &target)
-	if err == nil {
-		err = clientErr
-	}
-	if err == nil {
-		file, readErr := client.GetFile(ctx, project, target.Takeover.ValuesPath, target.Takeover.Revision)
-		err = readErr
-		if err == nil {
-			content, decodeErr := file.DecodedContent()
-			err = decodeErr
-			if err == nil {
-				app.DeploymentConfig, err = readDeploymentConfig(content, app.Name, target.Takeover.Namespace)
-			}
-		}
-	}
-	if err != nil {
-		app.DeploymentConfigError = "读取 GitOps YAML 配置失败，请在部署模板中重新加载并检查仓库配置"
+	if app.DeploymentConfigSnapshot != nil {
+		app.DeploymentConfig = app.DeploymentConfigSnapshot
 		return
 	}
-	app.DefaultReplicas = app.DeploymentConfig.Replicas
-	app.CPULimit, app.MemoryLimit = app.DeploymentConfig.Containers[0].CPULimit, app.DeploymentConfig.Containers[0].MemoryLimit
+	cfg, err := s.syncDeploymentConfigSnapshot(ctx, app)
+	if err != nil {
+		app.DeploymentConfigError = notSyncedDeploymentConfigMessage
+		return
+	}
+	// 直接装配同步结果,不再 FindByID 回读;synced_at 与落库时间同刻(库内由
+	// UpdateDeploymentConfigSnapshot 内部取 now,此处近似赋值,误差毫秒级)。
+	// 三列从 cfg 派生,口径与 repository 写入逻辑一致。
+	app.DeploymentConfig = cfg
+	now := time.Now()
+	app.DeploymentConfigSyncedAt = &now
+	app.DefaultReplicas = cfg.Replicas
+	if len(cfg.Containers) > 0 {
+		app.CPULimit, app.MemoryLimit = cfg.Containers[0].CPULimit, cfg.Containers[0].MemoryLimit
+	}
 }
 
 func (s *ApplicationService) loadDeploymentConfigs(ctx context.Context, apps []model.Application) {

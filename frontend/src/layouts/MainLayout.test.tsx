@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MainLayout from './MainLayout'
 import { useAuthStore } from '../stores/authStore'
@@ -12,10 +13,14 @@ vi.mock('../components/ChangePasswordModal', () => ({
 vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
 
 function renderLayout(path = '/dashboard') {
+  // CommandPalette 内部 useQuery 需要 Provider（enabled: open，不发起请求）
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <MainLayout />
-    </MemoryRouter>,
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <MainLayout />
+      </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 

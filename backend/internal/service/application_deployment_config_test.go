@@ -283,7 +283,7 @@ func TestSaveConfigYAMLWithGitVersionAndChartValidation(t *testing.T) {
 			}))
 			defer server.Close()
 			app := &model.Application{Name: "office-bpm", Takeover: &model.TakeoverBinding{Namespace: "kr-local", Revision: "master", ValuesPath: "apps/office-bpm/values.yaml", ChartPath: "templates/generic"}}
-			commit, err := saveValuesTarget(context.Background(), app, gitlab.NewClient(server.URL, "token", gitlab.WithRetries(1)), "team/config", SaveApplicationValues{Content: content, LastCommitID: "old-sha"}, "admin")
+			commit, err := saveValuesTarget(context.Background(), app, gitlab.NewClient(server.URL, "token", gitlab.WithRetries(1)), "team/config", SaveApplicationValues{Content: content, LastCommitID: "old-sha"}, "admin", nil)
 			switch scenario {
 			case "success":
 				if err != nil || commit != "new-sha" || commits != 1 {

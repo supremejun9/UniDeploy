@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/k8s"
@@ -45,6 +46,7 @@ type PodSummary struct {
 	Environment string                 `json:"environment"`
 	Status      string                 `json:"status"`
 	Reason      string                 `json:"reason,omitempty"`
+	IP          string                 `json:"ip,omitempty"`
 	Node        string                 `json:"node"`
 	Restarts    int32                  `json:"restarts"`
 	CreatedAt   time.Time              `json:"created_at"`
@@ -116,46 +118,62 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		}
 	}
 	out := make([]PodSummary, 0, 8)
+	// 各环境并行查询：单环境一次 K8s 往返，串行时延迟随环境数线性叠加；
+	// 结果按环境顺序回填，输出顺序与串行版一致
+	results := make([][]PodSummary, len(envs))
+	var wg sync.WaitGroup
 	for i := range envs {
-		env := &envs[i]
-		if app.GitOps != nil {
-			pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.DeploymentNamespace(), app.Name)
-			if err != nil {
-				continue
-			}
-			out = append(out, summarizePods(pods, env.Name, status)...)
-			continue
-		}
-		// 环境交付单元过滤：多环境可共享同一集群，按「应用-环境」的工作负载标签
-		// （app=<ArgoCD 应用名>-demo，与部署 chart 约定一致）圈定各自的 Pod，避免同一
-		// Pod 被多个环境重复上报、环境间互相串显；
-		// 标签无命中时回退到未过滤列表，兼容非本平台 chart 约定的应用；
-		// 接管应用改读绑定信息：ArgoCD 名与 namespace 以 takeover binding 为准
-		binding := takeoverBindingForEnv(app, env)
-		argocdName := ArgoCDApplicationName(app.Name, env.Name)
-		namespace := app.DeploymentNamespace()
-		if binding != nil {
-			if binding.ArgoCDApplication != "" {
-				argocdName = binding.ArgoCDApplication
-			}
-			if binding.Namespace != "" {
-				namespace = binding.Namespace
-			}
-		}
-		selector := "app=" + argocdName + "-demo"
-		pods, err := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace, selector)
-		if err != nil {
-			// 单个集群不可达不阻断整体，前端可见对应环境无数据
-			continue
-		}
-		if len(pods) == 0 {
-			if all, listErr := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace); listErr == nil {
-				pods = all
-			}
-		}
-		out = append(out, summarizePods(pods, env.Name, status)...)
+		wg.Add(1)
+		go func(i int, env *model.Environment) {
+			defer wg.Done()
+			results[i] = s.podsForEnv(ctx, app, env, status)
+		}(i, &envs[i])
+	}
+	wg.Wait()
+	for _, pods := range results {
+		out = append(out, pods...)
 	}
 	return out, nil
+}
+
+// podsForEnv 查询单个环境的 Pod：GitOps 应用按 namespace+名称过滤，
+// 普通应用按「应用-环境」工作负载标签圈定，标签无命中回退全 namespace 列表
+func (s *PodService) podsForEnv(ctx context.Context, app *model.Application, env *model.Environment, status string) []PodSummary {
+	if app.GitOps != nil {
+		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.DeploymentNamespace(), app.Name)
+		if err != nil {
+			return nil
+		}
+		return summarizePods(pods, env.Name, status)
+	}
+	// 环境交付单元过滤：多环境可共享同一集群，按「应用-环境」的工作负载标签
+	// （app=<ArgoCD 应用名>-demo，与部署 chart 约定一致）圈定各自的 Pod，避免同一
+	// Pod 被多个环境重复上报、环境间互相串显；
+	// 标签无命中时回退到未过滤列表，兼容非本平台 chart 约定的应用；
+	// 接管应用改读绑定信息：ArgoCD 名与 namespace 以 takeover binding 为准
+	binding := takeoverBindingForEnv(app, env)
+	argocdName := ArgoCDApplicationName(app.Name, env.Name)
+	namespace := app.DeploymentNamespace()
+	if binding != nil {
+		if binding.ArgoCDApplication != "" {
+			argocdName = binding.ArgoCDApplication
+		}
+		if binding.Namespace != "" {
+			namespace = binding.Namespace
+		}
+	}
+	selector := "app=" + argocdName + "-demo"
+	pods, err := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace, selector)
+	if err != nil {
+		// 单个集群不可达不阻断整体，前端可见对应环境无数据
+		return nil
+	}
+	if len(pods) == 0 {
+		if all, listErr := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace); listErr == nil {
+			pods = all
+		}
+	}
+	return summarizePods(pods, env.Name, status)
 }
 
 func summarizePods(pods []k8s.PodInfo, environment, status string) []PodSummary {
@@ -165,7 +183,7 @@ func summarizePods(pods []k8s.PodInfo, environment, status string) []PodSummary 
 			continue
 		}
 		out = append(out, PodSummary{Name: pod.Name, Namespace: pod.Namespace, Environment: environment,
-			Status: pod.Status, Reason: pod.Reason, Node: pod.Node, Restarts: pod.Restarts,
+			Status: pod.Status, Reason: pod.Reason, IP: pod.IP, Node: pod.Node, Restarts: pod.Restarts,
 			CreatedAt: pod.CreatedAt, Containers: pod.Containers})
 	}
 	return out

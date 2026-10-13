@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
-import { listCredentials } from '../../api/settings'
+import { listCredentialOptions } from '../../api/settings'
 import type { Environment } from '../../types/environment'
 import CreateApplicationModal from './CreateApplicationModal'
 
@@ -12,7 +12,10 @@ vi.mock('../../api/environments', () => ({
   listEnvironments: vi.fn(),
   listEnvironmentNamespaces: vi.fn(),
 }))
-vi.mock('../../api/settings', () => ({ listCredentials: vi.fn() }))
+vi.mock('../../api/settings', () => ({
+  listCredentialOptions: vi.fn(async () => []),
+  listCredentialProjects: vi.fn(async () => []),
+}))
 
 function renderModal() {
   const client = new QueryClient({
@@ -39,7 +42,7 @@ beforeEach(() => {
   vi.mocked(listEnvironmentNamespaces).mockImplementation(async (id) =>
     id === 'env-1' ? ['kr-local'] : ['default'],
   )
-  vi.mocked(listCredentials).mockResolvedValue([])
+  vi.mocked(listCredentialOptions).mockResolvedValue([])
 })
 
 describe('创建应用名称空间', () => {
