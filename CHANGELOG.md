@@ -2,6 +2,17 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [Unreleased]
+
+### 安全
+
+- **移除 `repro-decrypt` 诊断工具**（P0-1）：该工具可将任意密文解密为明文直出 stdout，无审计/无确认/无访问控制。诊断场景改用"DB 查密文 + 一次性脚本解密"。
+
+### 修复
+
+- **合并 0028/0029 同号迁移文件**（P0-3）：`0028_deployment_and_takeover.sql`、`0029_gitops_and_retry.sql`，消除 golang-migrate 类工具 duplicate version 风险；全部语句幂等，已过漂移门禁
+- **README 迁移计数修正**（P0-4）：`0001~0036` → `0001~0038`，目录树与生产执行说明同步
+
 ## [1.2.0] - 2026-10-11
 
 ### 新增
