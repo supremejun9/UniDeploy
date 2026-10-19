@@ -498,6 +498,15 @@ kubectl -n unideploy delete job db-backup-manual
 | 现象 | 排查 |
 | --- | --- |
 | 后端启动报 `SECRET_ENCRYPT_KEY 必须为 32 字节` | 密钥解码后必须恰好 32 字节 |
+| 后端启动报 `SECRET_ENCRYPT_KEY 必须在 release 模式下显式配置` | `.env` 里该项是注释态（`# SECRET_ENCRYPT_KEY=`）——去掉注释填值；frontend 随 backend 起不来报 `host not found in upstream`，backend 修复后 1-2 分钟内自动恢复 |
+| `docker compose build` 报 `failed to parse platform : ""` | 经典 builder 不支持 BuildKit 语法：安装 `docker-buildx-plugin`（华为云服务器用 `repo.huaweicloud.com/docker-ce` 源）后重试 |
+| 登录"闪一下"回到登录页 | release 模式会话 Cookie 带 `Secure`，HTTP 访问下浏览器拒存——必须走 HTTPS（Nginx TLS 反代，`proxy_set_header Host $host` 透传原域名，`proxy_read_timeout 300s` 保 SSE） |
+| 凭证验证报 `域名解析到内网/回环地址` | SSRF 防线拦截：内网自建 Harbor 在 `.env` 加 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true` |
+| 容器访问内网服务（Harbor/LDAP）超时 | Docker 网段与公司内网冲突：`ip addr`/`route -n` 比对，`daemon.json` 配 `bip` + `default-address-pools` 迁到未占用段，`docker compose down && systemctl restart docker && docker compose up -d` 重建（仅 `up -d` 不会迁移已存在网络） |
+| Prometheus 抓取 `/metrics` 401 | 配置了 `METRICS_TOKEN` 后抓取侧需带同值：抓取配置 `unideploy-backend` job 加 `bearer_token` 后重启 prometheus |
+| 保存 LDAP 报 `Unknown scheme '<host>'` | 旧版本缺陷（已修复），确认镜像包含 commit `6aff6bee` 之后 |
+| 保存 LDAP 报 `Bind DN 认证失败 (49)` | Bind 密码不回显，每次保存需重新输入；用 `ldapsearch -x -H ldap://<host>:389 -D '<Bind DN>' -w '<密码>' -b '<Base DN>' '(uid=x)'` 独立验证凭据 |
+| LDAP 报 `请先配置 LDAP 服务器地址` | 「测试连接」只测已保存配置（不带表单值）——先「保存」成功后再测试 |
 | 登录后接口 401 | `JWT_SECRET` 与签发时不一致（更换后需重新登录） |
 | 页面空白/路由 404 | nginx 未配置 `try_files ... /index.html` 回退 |
 | CORS 报错 | `CORS_ORIGINS` 必须与浏览器访问地址完全一致（含协议/端口） |
