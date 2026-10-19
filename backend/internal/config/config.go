@@ -1,12 +1,15 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/unideploy/unideploy/pkg/crypto"
 )
 
 type Config struct {
@@ -24,6 +27,7 @@ type Config struct {
 	OpenCallback OpenCallbackConfig
 	Notify       NotifyConfig
 	Pod          PodConfig
+	Deployment   DeploymentConfig
 	Retention    RetentionConfig
 	Redis        RedisConfig
 	GitOps       GitOpsConfig
@@ -123,6 +127,13 @@ type PodConfig struct {
 	ProdOperationsEnabled bool
 }
 
+type DeploymentConfig struct {
+	// StaleActiveDays 在途部署清理阈值（天）：超过该天数仍停留在
+	// pending/running/approved 的记录由 leader 扫描器强制收敛为 failed 并发终态通知。
+	// 释放存量记录对 GitOpsImage 轮询匹配字段的依赖（0=关闭清理）
+	StaleActiveDays int
+}
+
 type RetentionConfig struct {
 	// AuditDays 审计日志保留天数（默认 180，合规下限）
 	AuditDays int
@@ -212,6 +223,28 @@ func (c *Config) ValidateJWTSecret() error {
 	return fmt.Errorf("JWT_SECRET 强度不足：当前 %d 字节，HS256 签名密钥要求至少 %d 字节（防离线爆破）", len(c.JWT.Secret), MinJWTSecretBytes)
 }
 
+// ValidateEncryptKey 校验已配置的 SECRET_ENCRYPT_KEY 格式：
+// 解析规则复用 crypto.ParseKey（base64 解码后 32 字节，或原文 32 字节），
+// 与启动时 crypto.Init 的行为严格一致；格式非法在两种运行模式下都拒绝启动
+func ValidateEncryptKey(key string) error {
+	if _, err := crypto.ParseKey(key); err != nil {
+		return fmt.Errorf("SECRET_ENCRYPT_KEY 格式非法（须为 base64 编码的 32 字节，或 32 字符原文）: %w", err)
+	}
+	return nil
+}
+
+// checkEncryptKey 环境加密密钥的组合校验：
+// release 未配置直接拒绝（环境密钥/kubeconfig 将明文落库）；已配置则校验格式（两模式一致拒绝）
+func (c *Config) checkEncryptKey() error {
+	if c.Security.EncryptKey == "" {
+		if c.IsRelease() {
+			return errors.New("SECRET_ENCRYPT_KEY 必须在 release 模式下显式配置（用于 AES-GCM 加密落库）")
+		}
+		return nil
+	}
+	return ValidateEncryptKey(c.Security.EncryptKey)
+}
+
 func Load() *Config {
 	mode := getEnvString("APP_MODE", "debug")
 	release := mode == "release"
@@ -293,6 +326,9 @@ func Load() *Config {
 		Pod: PodConfig{
 			ProdOperationsEnabled: getEnvBool("POD_PROD_OPERATIONS_ENABLED", false, release),
 		},
+		Deployment: DeploymentConfig{
+			StaleActiveDays: getEnvInt("DEPLOYMENT_STALE_THRESHOLD_DAYS", 7, release),
+		},
 		Retention: RetentionConfig{
 			AuditDays:    getEnvInt("AUDIT_RETENTION_DAYS", 180, release),
 			OutboxDays:   getEnvInt("OUTBOX_RETENTION_DAYS", 30, release),
@@ -339,9 +375,10 @@ func (c *Config) validate() {
 	if c.IsRelease() && c.Admin.Password == "admin123" {
 		log.Fatal("INIT_ADMIN_PASSWORD 为弱默认值 admin123，禁止在 release 模式启动；请配置强初始口令")
 	}
-	// 加密密钥缺失在 release 模式直接拒绝启动（环境密钥/kubeconfig 将明文落库）
-	if c.IsRelease() && c.Security.EncryptKey == "" {
-		log.Fatal("SECRET_ENCRYPT_KEY 必须在 release 模式下显式配置（用于 AES-GCM 加密落库）")
+	// 加密密钥：release 缺失直接拒绝启动（环境密钥/kubeconfig 将明文落库）；
+	// 格式非法两种模式都拒绝（与 main 启动时 crypto.Init 的校验同规则）
+	if err := c.checkEncryptKey(); err != nil {
+		log.Fatal(err)
 	}
 	// 通知 Webhook 必须 https：release 拒绝启动，开发环境告警放行
 	if err := ValidateNotifyWebhookURLs(c); err != nil {

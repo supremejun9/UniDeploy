@@ -1,6 +1,11 @@
 package config
 
-import "testing"
+import (
+	"encoding/base64"
+	"testing"
+
+	"github.com/unideploy/unideploy/pkg/crypto"
+)
 
 // JWT 签名密钥强度校验：HS256 下短密钥可被离线爆破，
 // release 模式据此拒绝启动（ValidateJWTSecret 只负责强度判定）
@@ -83,4 +88,70 @@ func TestValidateNotifyWebhookURLs(t *testing.T) {
 			t.Fatalf("未配置 webhook 不应报错: %v", err)
 		}
 	})
+}
+
+// SECRET_ENCRYPT_KEY 校验：release 缺失拒绝启动（防环境密钥明文落库）；
+// 格式非法（解码后非 32 字节）两种模式都拒绝，与启动时 crypto.Init 同规则
+func TestCheckEncryptKey(t *testing.T) {
+	validBase64 := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	validRaw := "01234567890123456789012345678901"
+	// .env.example 曾用占位串：43 字符，base64 解码 30 字节、原文也非 32 字节
+	badPlaceholder := "change-me-generate-with-openssl-rand-base64-24"
+
+	t.Run("release 未配置返回错误", func(t *testing.T) {
+		cfg := &Config{Server: ServerConfig{Mode: "release"}}
+		if err := cfg.checkEncryptKey(); err == nil {
+			t.Fatal("release 模式缺失 SECRET_ENCRYPT_KEY 应拒绝启动")
+		}
+	})
+	t.Run("release 错误格式返回错误", func(t *testing.T) {
+		cfg := &Config{Server: ServerConfig{Mode: "release"}, Security: SecurityConfig{EncryptKey: badPlaceholder}}
+		if err := cfg.checkEncryptKey(); err == nil {
+			t.Fatal("release 模式非法格式应拒绝启动")
+		}
+	})
+	t.Run("release 正确格式通过", func(t *testing.T) {
+		cfg := &Config{Server: ServerConfig{Mode: "release"}, Security: SecurityConfig{EncryptKey: validBase64}}
+		if err := cfg.checkEncryptKey(); err != nil {
+			t.Fatalf("release 模式合法 base64 密钥应通过: %v", err)
+		}
+	})
+	t.Run("dev 未配置放行", func(t *testing.T) {
+		cfg := &Config{Server: ServerConfig{Mode: "debug"}}
+		if err := cfg.checkEncryptKey(); err != nil {
+			t.Fatalf("dev 模式缺失 SECRET_ENCRYPT_KEY 应放行（明文落库 + Warn）: %v", err)
+		}
+	})
+	t.Run("dev 错误格式返回错误", func(t *testing.T) {
+		cfg := &Config{Server: ServerConfig{Mode: "debug"}, Security: SecurityConfig{EncryptKey: badPlaceholder}}
+		if err := cfg.checkEncryptKey(); err == nil {
+			t.Fatal("dev 模式非法格式也应拒绝启动")
+		}
+	})
+	t.Run("32 字节原文通过", func(t *testing.T) {
+		cfg := &Config{Server: ServerConfig{Mode: "debug"}, Security: SecurityConfig{EncryptKey: validRaw}}
+		if err := cfg.checkEncryptKey(); err != nil {
+			t.Fatalf("32 字节原文应通过: %v", err)
+		}
+	})
+}
+
+// ValidateEncryptKey 与 crypto.Init 的解析规则必须一致：
+// 启动前置校验（config）放行的密钥，运行时初始化（crypto.Init）不允许失败
+func TestValidateEncryptKeyMatchesCryptoInit(t *testing.T) {
+	cases := []string{
+		base64.StdEncoding.EncodeToString(make([]byte, 32)), // 合法 base64(32B)
+		"01234567890123456789012345678901",                  // 32 字节原文
+		"short",                                             // 短串
+		"change-me-generate-with-openssl-rand-base64-24",    // 旧占位串
+		base64.StdEncoding.EncodeToString(make([]byte, 16)), // base64(16B)，解码后不足 32
+		"line1\nline2",                                      // 含换行
+	}
+	for _, key := range cases {
+		cfgErr := ValidateEncryptKey(key)
+		initErr := crypto.Init(key)
+		if (cfgErr == nil) != (initErr == nil) {
+			t.Fatalf("校验结果不一致 key=%q: ValidateEncryptKey=%v, crypto.Init=%v", key, cfgErr, initErr)
+		}
+	}
 }

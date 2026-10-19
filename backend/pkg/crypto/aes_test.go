@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"bytes"
+	"encoding/base64"
 	"testing"
 )
 
@@ -12,6 +13,32 @@ func TestInitRejectsInvalidKey(t *testing.T) {
 	if err := Init(""); err != nil {
 		t.Fatalf("empty key should be allowed: %v", err)
 	}
+}
+
+func TestParseKey(t *testing.T) {
+	t.Run("32 字节原文", func(t *testing.T) {
+		key, err := ParseKey("01234567890123456789012345678901")
+		if err != nil || len(key) != 32 {
+			t.Fatalf("32 字节原文应通过: %v", err)
+		}
+	})
+	t.Run("base64 编码的 32 字节", func(t *testing.T) {
+		encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32))
+		key, err := ParseKey(encoded)
+		if err != nil || len(key) != 32 {
+			t.Fatalf("base64(32B) 应通过: %v", err)
+		}
+	})
+	t.Run("空串非法", func(t *testing.T) {
+		if _, err := ParseKey(""); err != ErrInvalidKey {
+			t.Fatalf("空串应返回 ErrInvalidKey: %v", err)
+		}
+	})
+	t.Run("解码后不足 32 字节", func(t *testing.T) {
+		if _, err := ParseKey(base64.StdEncoding.EncodeToString([]byte("too-short"))); err != ErrInvalidKey {
+			t.Fatalf("base64(短) 应返回 ErrInvalidKey: %v", err)
+		}
+	})
 }
 
 func TestEncryptDecryptRoundTrip(t *testing.T) {

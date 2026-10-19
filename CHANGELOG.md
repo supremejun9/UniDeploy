@@ -7,6 +7,7 @@
 ### 安全
 
 - **移除 `repro-decrypt` 诊断工具**（P0-1）：该工具可将任意密文解密为明文直出 stdout，无审计/无确认/无访问控制。诊断场景改用"DB 查密文 + 一次性脚本解密"。
+- **SECRET_ENCRYPT_KEY 格式校验前置**（P0-2）：新增 `crypto.ParseKey` 统一解析规则，config 启动校验复用之——格式非法（解码后非 32 字节）在 release/dev 两种模式都拒绝启动（与运行时 `crypto.Init` 行为一致）；release 缺失拒绝启动为既有行为，本次补齐可测化与文档（`.env.example` 占位值改注释态并修正生成命令）
 
 ### 修复
 

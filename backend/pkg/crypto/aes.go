@@ -23,6 +23,23 @@ var (
 	ErrInvalidKey     = errors.New("SECRET_ENCRYPT_KEY 必须为 32 字节（base64 或原文）")
 )
 
+// ParseKey 解析用户配置的加密密钥：优先按 base64 解码（须恰好 32 字节），
+// 否则回退原始字节（同样要求 32 字节）；非法格式返回 ErrInvalidKey。
+// Init 与 config.ValidateEncryptKey 共用此规则，保证启动校验与运行时解密行为一致
+func ParseKey(encodedKey string) ([]byte, error) {
+	if encodedKey == "" {
+		return nil, ErrInvalidKey
+	}
+	key, err := base64.StdEncoding.DecodeString(encodedKey)
+	if err != nil || len(key) != 32 {
+		key = []byte(encodedKey)
+	}
+	if len(key) != 32 {
+		return nil, ErrInvalidKey
+	}
+	return key, nil
+}
+
 func Init(encodedKey string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -30,12 +47,9 @@ func Init(encodedKey string) error {
 	if encodedKey == "" {
 		return nil
 	}
-	key, err := base64.StdEncoding.DecodeString(encodedKey)
-	if err != nil || len(key) != 32 {
-		key = []byte(encodedKey)
-	}
-	if len(key) != 32 {
-		return ErrInvalidKey
+	key, err := ParseKey(encodedKey)
+	if err != nil {
+		return err
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
