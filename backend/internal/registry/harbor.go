@@ -44,9 +44,12 @@ func (c *HarborClient) ListTags(ctx context.Context, repo string, limit int) ([]
 	if parts := strings.SplitN(repo, "/", 2); len(parts) == 2 {
 		project, name = parts[0], parts[1]
 	}
+	// Harbor v2 要求 repository_name 中的 / 双重编码为 %252F；
+	// 单层编码 %2F 会被服务端提前解成路径分隔符导致 404
+	escapedName := strings.ReplaceAll(url.PathEscape(name), "%2F", "%252F")
 	endpoint := fmt.Sprintf(
 		"%s/api/v2.0/projects/%s/repositories/%s/artifacts?page=1&page_size=%d&with_tag=true",
-		c.baseURL, url.PathEscape(project), url.PathEscape(name), limit,
+		c.baseURL, url.PathEscape(project), escapedName, limit,
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
