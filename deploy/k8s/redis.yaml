@@ -1,9 +1,13 @@
-# R08 多副本：Redis（backend 内部依赖，不对外暴露）。
-# 单实例部署，不做 Cluster/哨兵——存储的是 WS 一次性票据（60s TTL）与登录限流
-# 计数（15m TTL），均为可丢失的短生命周期数据：
+# R08 多副本：Redis（backend 内部依赖，不对外暴露，仅集群内 Service 可达）。
+# 单实例部署，不做 Cluster/哨兵——存储的是 WS 一次性票据（60s TTL）、登录限流
+# 计数（15m TTL）与 GitOps 分布式锁租约，均为可丢失的短生命周期数据：
 #   - Redis 重启/不可用时：WS 票据 fail-closed（前端重新换票即可），
-#     登录限流自动降级为各副本进程内存实现（限流能力保留，仅不再跨副本共享）；
-#   - 因此持久化用 emptyDir 即可，Pod 重建丢数据无业务影响
+#     登录限流自动降级为各副本进程内存实现（限流能力保留，仅不再跨副本共享），
+#     GitOps 锁等待超时快速失败（业务重试即可）；
+#   - 持久化：AOF（everysec）仅缩小进程重启的丢数据窗口；存储卷仍是 emptyDir，
+#     Pod 重建即丢全部数据，业务影响不变（见上）。数据可丢是明确的设计取舍
+#   - 认证：requirepass 必配（密码与 backend 同源 unideploy-secrets/REDIS_PASSWORD），
+#     防同集群内其他工作负载未授权访问
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,8 +43,18 @@ spec:
             # 非 root 运行：官方 entrypoint 检测到非 root 时跳过 chown 直接启动（兼容）
           command: ["redis-server"]
           args:
-            - --save ""
-            - --appendonly no # 无持久化需求（数据可丢失，见文件头注释）
+            # 密码经 Secret 注入环境变量，args 中 $(VAR) 由 kubelet 展开（非 shell）
+            - --requirepass
+            - "$(REDIS_PASSWORD)"
+            - --save "" # RDB 关闭：短生命周期数据用 AOF(everysec) 即可，避免双持久化语义
+            - --appendonly yes
+            - --appendfsync everysec
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: REDIS_PASSWORD
           ports:
             - name: redis
               containerPort: 6379
@@ -50,6 +64,8 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
+            # TCP 探针不校验认证（认证失败同样端口可达）；
+            # 密码错误导致的认证失败由 backend 侧 unideploy_redis_up 指标与告警暴露
             tcpSocket:
               port: redis
             initialDelaySeconds: 3

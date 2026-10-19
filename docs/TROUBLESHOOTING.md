@@ -1,0 +1,124 @@
+# UniDeploy 故障排查手册（TROUBLESHOOTING）
+
+> 按症状定位。当前覆盖：数据库备份与恢复、多副本问题；后续补充部署/通知等章节。
+
+## 备份与恢复
+
+### 备份 Job 失败（CronJob `unideploy-db-backup`）
+
+```bash
+kubectl -n <ns> get pods -l job-name --sort-by=.status.startTime | tail -5
+kubectl -n <ns> logs job/unideploy-db-backup-<id>
+```
+
+| 症状（日志关键词） | 原因 | 处置 |
+|:--|:--|:--|
+| `pg_dump: error: connection failed` | Postgres 不可达/密码错误 | 查 postgres StatefulSet 状态与 `DB_PASSWORD` Secret；`kubectl exec` 进 backup 镜像 `pg_isready` |
+| `pg_dump: error: server version mismatch` | pg_dump 15 与 PG 服务器大版本不一致 | CronJob 镜像与 PG 大版本必须一致（当前 15），升级 PG 时同步改镜像 |
+| `s5cmd: ... AccessDenied` / `NoSuchBucket` | S3 凭证/桶名错误 | 核对 `unideploy-secrets` 的 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `S3_BUCKET` / `S3_ENDPOINT`；MinIO/OSS 需正确的 endpoint |
+| `s5cmd: ... dial tcp ... i/o timeout` | endpoint 不可达/网络策略拦截 | 从 backup Pod 所在网络探测 endpoint 连通性；检查 NetworkPolicy/出网代理 |
+| PVC 写满（`No space left on device`） | 备份体积增长超 5Gi | 扩 PVC：`kubectl -n <ns> patch pvc unideploy-db-backup -p '{"spec":{"resources":{"requests":{"storage":"10Gi"}}}}'`（需 StorageClass 支持 online expand）；或确认对象存储上传已启用 |
+
+注意：**上传失败时本地 dump 不清理**（防丢备份），PVC 占用会上升直到人工补传/清理。
+
+### 恢复 Job（`unideploy-db-restore`）失败
+
+```bash
+kubectl -n <ns> logs job/unideploy-db-restore
+```
+
+| 症状 | 原因 | 处置 |
+|:--|:--|:--|
+| 立即 Failed，日志含「BACKUP_FILE 未指定」 | apply 时没替换占位值 | 按 manifest 头注释 sed 替换后重新 apply |
+| `备份文件不存在` | PVC 中无该文件名 | `kubectl run` 临时 Pod 挂 PVC `ls /backups` 确认文件名；或改用 `s3://` 路径 |
+| `pg_restore 失败` | 版本不匹配 / 备份损坏 / 扩展缺失 | 确认恢复镜像与备份时 PG 大版本一致；`pg_restore --list <file>` 可读性检查；换更早一份备份重试 |
+| 恢复成功但业务异常 | 备份点之后的写入丢失（预期行为） | 恢复是回滚到备份时刻，之后的部署记录/审批需重放；回滚保险在 PVC `/backups/pre_restore_<ts>.dump`，再走同一 Job 即可还原 |
+
+Job 不可变：**重跑前必须 `kubectl delete job unideploy-db-restore`**。
+
+### 备份文件清单确认
+
+```bash
+# PVC 内备份（挂载只读查看）
+kubectl -n <ns> run ls-backup --rm -it --restart=Never \
+  --overrides='{"spec":{"containers":[{"name":"ls","image":"postgres:15","command":["ls","-1t","/backups"],"volumeMounts":[{"name":"b","mountPath":"/backups"}]}],"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"unideploy-db-backup"}}]}}'
+# 对象存储内备份
+s5cmd ls s3://<bucket>/unideploy/
+```
+
+### 恢复演练（每月）
+
+```bash
+# 测试环境对最近一份备份走完整流程（恢复 Job 自带安全备份 + 验证），
+# 记录：备份文件名、耗时、表数量、users/roles 行数、执行人
+```
+
+完整策略见 `docs/DEPLOYMENT.md`「备份与恢复」。
+
+---
+
+## 多副本问题
+
+> 验证流程见 `docs/MULTI_REPLICA_VERIFICATION.md`；以下为验证失败时的逐项排查。
+
+### Lease 选主失败（后台任务不运行 / 双 leader）
+
+症状：`kubectl -n <ns> get lease unideploy-backend-leader` 不存在或长期不变；backend 日志反复出现 lease 操作报错。
+
+```bash
+kubectl -n $NS logs deploy/unideploy-backend | grep -iE "lease|leader|forbidden|cannot get" | tail -10
+```
+
+| 日志特征 | 原因 | 处置 |
+|:--|:--|:--|
+| `forbidden ... coordination.k8s.io` / `cannot get resource "leases"` | Pod 用默认 ServiceAccount，未授权 Lease 操作 | 确认已部署 `deploy/k8s/rbac.yaml` 且 backend 挂了 `serviceAccountName: unideploy-backend`（kustomization 已含，手工 apply 时勿漏）；`kubectl auth can-i get leases -n <ns> --as=system:serviceaccount:<ns>:unideploy-backend` 应为 yes |
+| `POD_NAMESPACE` 为空导致的选主静默未启用（日志无 leader 相关内容） | Deployment 未注入 `POD_NAMESPACE` | 确认 `backend-deployment.yaml` 的 `POD_NAMESPACE` fieldRef 存在；Compose 形态属预期（单实例无选主） |
+| leader 存在但后台任务日志缺失 | 任务装配异常 | leader Pod 日志搜 `safego` / `审批超时扫描` / `deployment.staleActiveCleaner`；对照验证手册验证 1 |
+
+回滚：无需回滚。修复 RBAC 后 leader 会在 15~30s 内完成选举，后台任务随新任期启动。
+
+### Redis 锁失效 / 泄漏（GitOps 并发写冲突或部署卡超时）
+
+锁语义：key `gitops:lock:<仓库地址>`，TTL 30s（须大于单次 Git 提交耗时），等待上限 10s（超时报 `ErrLockTimeout`）。持锁进程崩溃时锁在 TTL 到期后自动释放，无永久死锁。
+
+```bash
+# 查看当前锁与剩余 TTL
+redis-cli -a "$REDIS_PASS" --scan --pattern 'gitops:lock:*' | while read k; do
+  echo "$k ttl=$(redis-cli -a "$REDIS_PASS" ttl "$k")"
+done
+```
+
+| 症状 | 原因 | 处置 |
+|:--|:--|:--|
+| 并发部署报 Git 冲突 | 两副本未共享同一 Redis，或 Redis 未接入（内存锁仅单副本安全） | 确认两副本 `REDIS_ADDR` 一致且启动日志无降级 Warn；对照验证手册验证 2 |
+| 部署偶发锁等待超时 | 单次 Git 操作耗时超过 TTL，锁被提前过期后二次获取，或单锁被并发等待挤占 | 调大 `GITOPS_LOCK_TIMEOUT`（默认 30s，须覆盖最慢一次提交；锁内预算 = TTL - margin） |
+| 怀疑锁泄漏（锁键长期存在） | TTL 内操作未结束（卡死的网络 IO） | 键在 TTL 到期后自动消失；紧急处置可 `DEL` 该键（正在写 Git 的操作会被后续校验兜底，不会损坏仓库） |
+
+回滚：`redis-cli DEL <key>`；锁丢失的写操作由 Git 仓库实际状态兜底，重试部署即可。
+
+### WS 票据跨副本失败（握手 401）
+
+票据语义：`ws-ticket:<ticket>`，SETNX 写入 60s TTL，GETDEL 消费（一次性）。
+
+| 症状 | 原因 | 处置 |
+|:--|:--|:--|
+| A 副本签发的票据在 B 副本 401 | 副本连了不同 Redis（各退化为本地内存票据） | `redis-cli EXISTS ws-ticket:<ticket>` 应为 1；为 0 即两副本 Redis 不一致，核对 `REDIS_ADDR`/`REDIS_PASSWORD` |
+| 偶发 401，重试即成功 | 票据超过 60s TTL 或已被消费过一次（GETDEL 一次性语义） | 预期行为：前端过期自动重新换票；排查签发到消费之间超过 60s 的链路延迟 |
+| Redis 不可用期间全部握手 401 | fail-closed（设计行为，防票据伪造） | 恢复 Redis 后自愈；多副本形态 Redis 挂掉时 backend 会拒绝启动（见下） |
+
+### 限流计数不一致（B 副本未延续 A 副本的锁定）
+
+限流语义：`rl:<用户名>:<IP>` 计数 + `rl-lock:<用户名>:<IP>` 锁定键，5 次失败 / 15 分钟，跨副本共享。
+
+| 症状 | 原因 | 处置 |
+|:--|:--|:--|
+| A 副本锁了、B 副本还能登 | 两副本走了不同 Redis / 任一副本降级内存限流（各副本独立计数） | 日志搜「Redis 连接失败...进程内存实现」定位降级副本；核对 `REDIS_ADDR` 一致性 |
+| 锁定不解除 | 锁定键 TTL 未到（15 分钟） | 紧急解锁：`DEL "rl-lock:<用户名>:<IP>"`（键名用 `--scan --pattern 'rl:*'` 确认）；正常到期自动解除 |
+| Redis 故障期间锁定失效 | 降级为各副本内存实现（设计行为：不可用即放行等于关掉爆破防护，故降级而非放行） | 恢复 Redis 后计数回到 Redis；故障窗口的爆破成本仍受单副本内存限流约束 |
+
+### Redis 故障引发的启动问题
+
+| 症状 | 原因 | 处置 |
+|:--|:--|:--|
+| 多副本 backend CrashLoopBackOff，日志「多副本部署下 Redis 连接失败，拒绝启动」 | 设计行为：共享语义不可静默丢失 | 先恢复 Redis（`rollout restart deploy/unideploy-redis` 或检查其 PVC/资源），backend 自动恢复；不要通过清空 REDIS_ADDR 绕过 |
+| 指标 `unideploy_redis_up == 0` | backend 连不上 Redis（认证/网络/宕机），或配置了但启动降级 | `redis-cli -a "$REDIS_PASS" ping` 探活；认证错误查两侧密码同源（`unideploy-secrets` 的 `REDIS_PASSWORD`）；告警规则 `RedisDown` 见 `deploy/prometheus/alerts.yml` |

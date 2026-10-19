@@ -1,0 +1,43 @@
+# R08 多副本：backend 选主所需 RBAC（K8s Lease，coordination.k8s.io）。
+# 缺失时 leader.Run 每 2s 报「build K8s 客户端失败/lease 操作 403」，
+# 后台任务（恢复/扫描器/派发器）永不启动——多副本形态必须部署本文件。
+# 权限最小化：仅 unideploy namespace 内 leases 的 get/create/update
+# （client-go resourcelock 的 LeaseLock 所需全集，不含 delete/list/watch）
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: unideploy-backend
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: unideploy-backend-leader
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["unideploy-backend-leader"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: unideploy-backend-leader
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+subjects:
+  - kind: ServiceAccount
+    name: unideploy-backend
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: unideploy-backend-leader

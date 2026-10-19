@@ -21,6 +21,9 @@ spec:
         app.kubernetes.io/component: backend
         app.kubernetes.io/part-of: unideploy
     spec:
+      # 选主（R08）需操作 Lease：经 rbac.yaml 的 SA + Role 授权；
+      # 未挂 SA 时 Pod 用默认 SA，Lease 操作 403，多副本后台任务永不启动
+      serviceAccountName: unideploy-backend
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -69,7 +72,9 @@ spec:
               value: admin
             - name: REDIS_ADDR
               # R08 多副本：WS 票据与登录限流的共享存储（单实例 Redis，非 Cluster/哨兵）；
-              # Redis 不可用时票据 fail-closed（WS 暂不可用）、限流降级各副本内存实现
+              # Redis 不可用时票据 fail-closed（WS 暂不可用）、限流降级各副本内存实现。
+              # 认证密码经下方 envFrom(unideploy-secrets) 注入 REDIS_PASSWORD，与 redis
+              # 容器 requirepass 同源，两侧不得单独改动
               value: unideploy-redis:6379
             - name: POD_NAMESPACE
               # R08 多副本：选主 Lease（unideploy-backend-leader）所在命名空间；

@@ -1,0 +1,171 @@
+# 数据库恢复 Job（手动执行，用于误操作回滚与月度恢复演练）。
+#
+# 流程（幂等：pg_restore --clean --if-exists 对象级 drop 重建，同一份备份重复执行结果一致）：
+#   1. 安全备份：恢复前先把当前库完整 dump 到 PVC（pre_restore_<ts>.dump），防误操作
+#   2. 取备份文件：BACKUP_FILE 支持 PVC 文件名（unideploy_xxx.dump）或 s3:// 全路径
+#   3. pg_restore --clean --if-exists 恢复到主库
+#   4. 验证：public schema 业务表数量 + 关键表（users/roles）行数抽查，失败退出非零
+#
+# 执行方式（Job 不可变，重跑前必须先删旧 Job）：
+#   # 1) 用 PVC 内的备份恢复：
+#   sed 's|value: "CHANGE_ME.dump"|value: "unideploy_20260101_020000.dump"|' \
+#     deploy/k8s/restore-job.yaml | kubectl apply -n unideploy -f -
+#   # 2) 或用对象存储的备份恢复：
+#   sed 's|value: "CHANGE_ME.dump"|value: "s3://<bucket>/unideploy/unideploy_20260101_020000.dump"|' \
+#     deploy/k8s/restore-job.yaml | kubectl apply -n unideploy -f -
+#   # 3) 观察与收尾：
+#   kubectl -n unideploy logs -f job/unideploy-db-restore
+#   kubectl -n unideploy delete job unideploy-db-restore
+#
+# 警告：恢复会覆盖主库数据，生产执行前务必先读 docs/DEPLOYMENT.md「备份与恢复」；
+# 安全备份位于 PVC /backups/pre_restore_<ts>.dump，误恢复可再用同一 Job 回滚。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: unideploy-db-restore
+  labels:
+    app.kubernetes.io/name: unideploy-db-restore
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: unideploy
+spec:
+  backoffLimit: 0 # 恢复失败不自动重试：半恢复状态重跑须人工决策（安全备份可回滚）
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-db-restore
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: s5cmd
+          image: ghcr.io/peak/s5cmd:v2.3.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - cp /s5cmd /opt/bin/s5cmd && chmod 755 /opt/bin/s5cmd
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tools
+              mountPath: /opt/bin
+      containers:
+        - name: restore
+          image: postgres:15
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PGHOST
+              value: unideploy-postgres
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: unideploy
+            - name: PGDATABASE
+              value: unideploy
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: DB_PASSWORD
+            # 恢复源：PVC 文件名或 s3:// 全路径（CHANGE_ME 必须替换）
+            - name: BACKUP_FILE
+              value: "CHANGE_ME.dump"
+            - name: S3_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: S3_BUCKET
+            - name: S3_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: S3_ENDPOINT
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: AWS_SECRET_ACCESS_KEY
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              case "$BACKUP_FILE" in
+                CHANGE_ME*|"")
+                  echo "错误：BACKUP_FILE 未指定（仍为占位值），拒绝执行"; exit 1 ;;
+              esac
+
+              TS=$(date +%Y%m%d_%H%M%S)
+
+              # 1. 安全备份当前库：恢复的回滚保险，产出 PVC /backups/pre_restore_<ts>.dump
+              PRE="/backups/pre_restore_${TS}.dump"
+              echo "[1/4] 安全备份当前库 -> $PRE"
+              pg_dump --format=custom --file="$PRE"
+
+              # 2. 取备份文件：s3:// 前缀先经 s5cmd 下载到 PVC；否则直接用 PVC 内文件
+              case "$BACKUP_FILE" in
+                s3://*)
+                  echo "[2/4] 从对象存储拉取: $BACKUP_FILE"
+                  /opt/bin/s5cmd cp "$BACKUP_FILE" "/backups/restore_source.dump" ;;
+                *)
+                  echo "[2/4] 使用 PVC 内备份: $BACKUP_FILE"
+                  [ -f "/backups/$BACKUP_FILE" ] || { echo "备份文件不存在: /backups/$BACKUP_FILE"; exit 1; }
+                  cp "/backups/$BACKUP_FILE" /backups/restore_source.dump ;;
+              esac
+
+              # 3. 恢复：--clean --if-exists 对象级 drop 重建（幂等）；
+              #    --exit-on-error 任何 SQL 错误立即中止（部分恢复的库是坏的，不能继续）。
+              #    不经管道过滤输出，保证退出码如实传播（warning 留在日志）
+              echo "[3/4] pg_restore 恢复（--clean --if-exists）"
+              if ! pg_restore --dbname="$PGDATABASE" --clean --if-exists --exit-on-error --no-owner \
+                /backups/restore_source.dump; then
+                echo "pg_restore 失败，可回滚: $PRE"
+                exit 1
+              fi
+              rm -f /backups/restore_source.dump
+
+              # 4. 验证：业务表数量 + 关键表行数抽查（失败退出非零，Job 标记 Failed）
+              echo "[4/4] 恢复后验证"
+              table_count=$(psql -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")
+              echo "public schema 业务表数量: $table_count"
+              [ "$table_count" -gt 0 ] || { echo "验证失败：public 无业务表"; exit 1; }
+              for t in users roles applications deployment_records; do
+                n=$(psql -tAc "SELECT count(*) FROM $t" 2>/dev/null || echo "MISSING")
+                echo "  $t: $n"
+                [ "$n" != "MISSING" ] || { echo "验证失败：关键表 $t 缺失"; exit 1; }
+              done
+              echo "恢复完成且验证通过。回滚保险: $PRE（误恢复时以同一流程用该文件再恢复即可）"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: backups
+              mountPath: /backups
+            - name: tools
+              mountPath: /opt/bin
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        - name: backups
+          persistentVolumeClaim:
+            claimName: unideploy-db-backup
+        - name: tools
+          emptyDir: {}
