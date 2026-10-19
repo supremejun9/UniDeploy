@@ -417,7 +417,8 @@ kubectl -n unideploy rollout restart statefulset/unideploy-postgres deploy/unide
 cd deploy && docker compose up -d prometheus alertmanager
 curl -s http://127.0.0.1:9090/-/healthy && curl -s http://127.0.0.1:9093/-/healthy
 
-# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 6 条规则处于 inactive/pending 状态
+# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 12 条规则处于 inactive/pending 状态
+#    （platform_events 3 条覆盖事件总线健康：积压/滞留/派发失败）
 
 # 3) 制造 5xx：停掉 postgres，后端所有查库请求（如登录）将返回 500
 docker compose stop postgres

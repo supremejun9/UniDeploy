@@ -8,7 +8,9 @@
 | :--- | :--- |
 | `prometheus-compose.yml` | 抓取配置（Docker Compose 形态）：target 用 compose 服务名，`alerting` 段指向 compose 内 alertmanager |
 | `prometheus-k8s.yml` | 抓取配置（Kubernetes 形态）：K8s 部署时使用，上线前将 target 改为 Service DNS 名 |
-| `alerts.yml` | 6 条业务告警规则（通知积压、成功率、外部/HTTP 错误率、approved 滞留、Pod 重启） |
+| `prometheus-scrape.yml` | 抓取配置（K8s 无 Operator 手动方案）：kubernetes_sd 服务发现，直连 Pod IP |
+| `servicemonitor.yaml` | ServiceMonitor CR（Prometheus Operator 生态自动发现，未装 Operator 时不可用） |
+| `alerts.yml` | 12 条业务告警规则（通知积压、平台事件积压/滞留/派发失败、成功率、外部/HTTP 错误率、approved 滞留、Pod 重启、配置漂移、Redis 连通性） |
 
 `docker-compose.yml` 已将 prometheus + alertmanager 纳入部署拓扑（R03 告警闭环），
 `docker compose up -d` 即启动完整监控栈。
@@ -50,25 +52,92 @@ docker run -d --name unideploy-prometheus -p 9090:9090 \
 3. `alerting` 段指向实际 alertmanager 地址。
 4. `kubectl rollout restart` 或向 Prometheus 发送 `/-/reload`（需启动时带 `--web.enable-lifecycle`）。
 
-### 方式四：Kubernetes
+### 方式四：Kubernetes（接入现有监控栈，不自建）
 
-使用 `prometheus-k8s.yml`（K8s 下应把 target 改为 Service DNS 名后再上线），
-与 `alerts.yml` 一起制作成 ConfigMap 挂载到 Prometheus Pod：
+按集群现状三选一。前提：backend 已按 `deploy/overlays/prod` 部署（Service 端口名 `http`，`/metrics` 无鉴权，仅限内网抓取）。
+
+#### 接入方式 1：有 kube-prometheus-stack（Prometheus Operator）→ ServiceMonitor
+
+```bash
+kubectl apply -f deploy/prometheus/servicemonitor.yaml -n unideploy   # dev/prod 换对应 namespace
+```
+
+- Operator 自动发现并按 30s 间隔抓取；Pod 扩缩自动跟随，无需维护 target 列表
+- 文件内两处按实际环境调整：`metadata.labels["release"]`（须与 helm 安装 kube-prometheus-stack 的 release 名一致，否则 Operator 的 serviceMonitorSelector 匹配不到）、`namespaceSelector.matchNames`
+- **未安装 Operator（CRD 不存在）时本文件无法创建**，改用接入方式 2
+
+#### 接入方式 2：无 Operator → 手动抓取配置（kubernetes_sd）
+
+`prometheus-scrape.yml` 是可直接加载的完整配置（pod 角色服务发现，直连 Pod IP:8080，relabel 附加 pod/namespace 标签）：
+
+- 自建 Prometheus：把 `scrape_configs` 段并入主配置后 reload（需 `--web.enable-lifecycle`）或重启
+- kube-prometheus-stack 但不想用 ServiceMonitor：写入 `additionalScrapeConfigs` Secret
+
+  ```bash
+  # 追加到已有的 additional-scrape-configs（存在则先取出合并）
+  kubectl -n monitoring create secret generic additional-scrape-configs \
+    --from-file=prometheus-additional.yaml=prometheus-scrape.yml \
+    --dry-run=client -o yaml | kubectl apply -f -
+  # 并确认 Helm values 中 prometheus.prometheusSpec.additionalScrapeConfigs 已挂载该 Secret
+  ```
+
+#### 接入方式 3：集群完全没有监控栈
+
+建议先部署 kube-prometheus-stack（自带 Prometheus + Alertmanager + Operator + 常用告警），一行 Helm：
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update
+helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+  -n monitoring --create-namespace
+```
+
+部署后回到接入方式 1。本仓库不交付监控栈部署清单。
+
+### 告警规则加载（K8s）
+
+- **kube-prometheus-stack**：把 `alerts.yml` 的规则组转写为 `PrometheusRule` CRD（`spec.groups` 内容与 `alerts.yml` 的 `groups` 一致），并确认其 `release` 标签与 Operator 的 `ruleSelector` 匹配：
+
+  ```yaml
+  apiVersion: monitoring.coreos.com/v1
+  kind: PrometheusRule
+  metadata:
+    name: unideploy-alerts
+    labels:
+      release: kube-prometheus-stack # 与 ServiceMonitor 同规则
+  spec:
+    groups: [] # 粘贴 alerts.yml 的 groups 内容
+  ```
+
+- **自建 Prometheus**：`rule_files` 追加 `alerts.yml`（ConfigMap 挂载，见下），`alerting` 段指向实际 Alertmanager 地址（钉钉/飞书经 webhook 适配层，模板见 `deploy/alertmanager/alertmanager.yml.example`）
 
 ```bash
 kubectl -n unideploy create configmap unideploy-prometheus \
-  --from-file=prometheus-k8s.yml --from-file=alerts.yml
+  --from-file=prometheus-scrape.yml --from-file=alerts.yml
 ```
 
-若使用 kube-prometheus-stack，也可将 `alerts.yml` 中的规则组转写为 `PrometheusRule` CRD。
+### 验证抓取
+
+```bash
+# 1) 后端指标端点可达性（集群内）：
+kubectl -n unideploy run curl --rm -it --image=curlimages/curl --restart=Never -- \
+  curl -s http://unideploy-backend:8080/metrics | grep unideploy_
+
+# 2) Prometheus UI（kube-prometheus-stack）→ Status/Targets：
+#    出现 unideploy-backend 且 State=Up；Graph 查询 unideploy_redis_up 应返回 1
+```
+
+主要指标速览：`unideploy_redis_up`（Redis 连通性，驱动 RedisDown 告警）、`unideploy_http_requests_total`（驱动 5xx 告警）、`unideploy_deployment_result_total`（部署成功率）、`unideploy_outbox_pending`（通知积压）、`unideploy_argocd_drift_apps`（配置漂移）。完整清单见下表。
 
 ## 配置校验
 
 ```bash
 docker run --rm -v $(pwd):/check:ro prom/prometheus:latest \
   promtool check config /check/prometheus-compose.yml
-docker run --rm -v $(pwd):/check:ro prom/prometheus:latest \
-  promtool check rules /check/alerts.yml
+docker run --rm --entrypoint promtool -v $(pwd):/check:ro \
+  prom/prometheus:latest check config /check/prometheus-scrape.yml
+docker run --rm --entrypoint promtool -v $(pwd):/check:ro \
+  prom/prometheus:latest check rules /check/alerts.yml
 ```
 
 ## 指标清单（unideploy_*）
@@ -87,6 +156,8 @@ docker run --rm -v $(pwd):/check:ro prom/prometheus:latest \
 | `unideploy_http_requests_total{method,route,status}` | Counter | HTTP 请求总数（route 为路由模板，无高基数） |
 | `unideploy_http_request_duration_seconds{method,route}` | Histogram | HTTP 请求耗时 |
 | `unideploy_http_requests_inflight` | Gauge | 处理中 HTTP 请求数 |
+| `unideploy_redis_up` | Gauge | Redis 连通性（1=正常，0=异常；未配置 Redis 时恒为 1），驱动 `RedisDown` 告警，每副本独立暴露 |
+| `unideploy_argocd_drift_apps` | Gauge | ArgoCD OutOfSync 应用数，驱动 `ArgoCDDriftDetected` 告警 |
 
 标签约定：仅使用 `status/target/kind/method/route` 等低基数标签，不含应用 ID、环境 ID 等用户数据维度。
 
