@@ -126,8 +126,8 @@ type argoAppManager struct {
 	client *argocd.Client
 }
 
-func (a argoAppManager) Has(ctx context.Context, name string) (bool, error) {
-	return a.client.HasApplication(ctx, name)
+func (a argoAppManager) Has(ctx context.Context, name string, project string) (bool, error) {
+	return a.client.HasApplication(ctx, name, project)
 }
 
 func (a argoAppManager) Create(ctx context.Context, manifest map[string]any) error {
@@ -455,6 +455,7 @@ func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, argoName, ap
 	mgr := argoAppManager{client: argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)}
 	cfg := takeover.ArgoAppConfig{
 		Name:                 argoName,
+		Project:              env.Name,
 		SystemNamespace:      "argocd",
 		DestinationNamespace: namespace,
 		RepoURL:              repo.URL,
@@ -841,17 +842,8 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 		previews = append(previews, item)
 	}
 	// 请求了不存在的 Deployment 时给出明确错误，避免静默少预览
-	for _, name := range appNames {
-		found := false
-		for _, p := range previews {
-			if p.App == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, fmt.Errorf("Deployment %s 不存在", name)
-		}
+	if err := ensureRequestedResolved(selected, appNames); err != nil {
+		return nil, err
 	}
 	return previews, nil
 }
@@ -932,6 +924,26 @@ func (f *gitlabChartFetcher) Download(ctx context.Context, templateName, relPath
 }
 
 // Requests use namespace/name. Legacy names remain accepted only when unique.
+// ensureRequestedResolved 校验每个请求 key 都解析到了扫描结果（兜底防静默少预览）。
+// 匹配规则与 resolveTakeoverTargets 一致（纯名或 namespace/name）：严格按纯名相等
+// 会把带前缀的合法请求误报为「不存在」（页面以 ns/name 传参时必现 500）
+func ensureRequestedResolved(selected []takeover.DiscoveredDeployment, requested []string) error {
+	for _, key := range requested {
+		found := false
+		for i := range selected {
+			if key == selected[i].Info.Name ||
+				key == selected[i].Info.Namespace+"/"+selected[i].Info.Name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("Deployment %s 不存在", key)
+		}
+	}
+	return nil
+}
+
 func resolveTakeoverTargets(all []takeover.DiscoveredDeployment, requested []string) ([]takeover.DiscoveredDeployment, error) {
 	if len(requested) == 0 {
 		return nil, fmt.Errorf("请选择 Deployment")

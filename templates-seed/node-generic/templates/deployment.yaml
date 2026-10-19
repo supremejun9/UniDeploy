@@ -20,6 +20,11 @@ spec:
   {{- else }}
   replicas: 1
   {{- end }}
+  {{- /* revisionHistoryLimit：反推自现网（API 默认 10 由比对归一化对称剔除）；
+  未反推到时不渲染，保持 chart 默认行为 */}}
+  {{- if hasKey .Values "revisionHistoryLimit" }}
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  {{- end }}
   {{- /* keys 判空：strategy 默认为 {}（空 map 是 truthy，需显式判空） */}}
   {{- if and .Values.strategy (keys .Values.strategy) }}
   strategy:

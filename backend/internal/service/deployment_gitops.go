@@ -3,19 +3,17 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
-	"path"
 	"regexp"
 	"strings"
-	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/unideploy/unideploy/internal/argocd"
-	"github.com/unideploy/unideploy/internal/gitlab"
-	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"gopkg.in/yaml.v3"
 )
@@ -89,45 +87,6 @@ func imageRepository(image string) string {
 		image = image[:colon]
 	}
 	return image
-}
-
-func patchValuesImage(content, name, namespace, tag string) (string, string, error) {
-	if !imageTagPattern.MatchString(tag) {
-		return "", "", errx.Validation("镜像 Tag 格式无效")
-	}
-	doc, target, current, err := primaryImageNode(content, name, namespace)
-	if err != nil {
-		return "", "", err
-	}
-	repo := imageRepository(current)
-	if repo == "" || strings.ContainsAny(repo, " \t\n") {
-		return "", "", errx.Validation("values 镜像地址无效")
-	}
-	expected := repo + ":" + tag
-	if current == expected {
-		return content, expected, nil
-	}
-	if yamlField(target, "repository") != nil {
-		// Pinning by digest must be removed only from the selected image repository.
-		if err = setYAMLScalar(target, "repository", repo, "!!str"); err == nil {
-			err = setYAMLScalar(target, "tag", tag, "!!str")
-		}
-	} else {
-		err = setYAMLScalar(target, "image", expected, "!!str")
-	}
-	if err != nil {
-		return "", "", err
-	}
-	var out strings.Builder
-	encoder := yaml.NewEncoder(&out)
-	encoder.SetIndent(2)
-	if err = encoder.Encode(doc); err != nil {
-		return "", "", err
-	}
-	if err = encoder.Close(); err != nil {
-		return "", "", err
-	}
-	return out.String(), expected, nil
 }
 
 func registryImageLocation(image string) (string, string) {
@@ -245,178 +204,198 @@ func validateTakeoverDeployment(app *model.Application, env *model.Environment, 
 	return nil
 }
 
-// Check the live source before committing. Preserve all Argo configuration.
-func validateGitOpsSource(live map[string]any, b *model.TakeoverBinding) error {
+// takeoverUnified 应用已迁移到统一平台部署形态的判定：live spec 的 Helm source
+// 带 image.tag 参数（接管登记时是无参数 + 手动 Sync 形态）
+func liveHasImageTagParameter(live map[string]any) bool {
 	spec, _ := live["spec"].(map[string]any)
-	dest, _ := spec["destination"].(map[string]any)
-	if dest["namespace"] != b.Namespace || spec["project"] != b.Project {
-		return errx.Conflict("ArgoCD 环境绑定已改变，请重新关联应用")
-	}
 	sources, multi := spec["sources"].([]any)
 	if !multi {
-		sources = []any{spec["source"]}
-	}
-	var chart map[string]any
-	refs := map[string]map[string]any{}
-	canonical := func(v any) string { s, _ := v.(string); return strings.TrimSuffix(strings.TrimSuffix(s, "/"), ".git") }
-	for _, source := range sources {
-		s, ok := source.(map[string]any)
-		if !ok || canonical(s["repoURL"]) != canonical(b.RepoURL) || s["targetRevision"] != b.Revision {
-			return errx.Conflict("ArgoCD 仓库或分支与应用绑定不一致")
+		if spec["source"] != nil {
+			sources = []any{spec["source"]}
 		}
-		if s["path"] == b.ChartPath {
-			if chart != nil {
-				return errx.Conflict("ArgoCD 存在多个 Chart 来源")
+	}
+	for _, raw := range sources {
+		source, _ := raw.(map[string]any)
+		helm, _ := source["helm"].(map[string]any)
+		parameters, _ := helm["parameters"].([]any)
+		for _, p := range parameters {
+			if pm, ok := p.(map[string]any); ok && pm["name"] == "image.tag" {
+				return true
 			}
-			chart = s
-		} else if ref, ok := s["ref"].(string); ok && ref != "" && (s["path"] == nil || s["path"] == "") {
-			refs[ref] = s
-		} else {
-			return errx.Conflict("ArgoCD 包含未绑定的部署来源")
 		}
 	}
-	if chart == nil {
-		return errx.Conflict("ArgoCD Chart 与应用绑定不一致")
-	}
-	helm, _ := chart["helm"].(map[string]any)
-	if helm["values"] != nil && helm["values"] != "" {
-		return errx.Conflict("ArgoCD 存在内联 values 覆盖，请先在部署配置中统一镜像来源")
-	}
-	if v, ok := helm["valuesObject"].(map[string]any); ok && len(v) > 0 {
-		return errx.Conflict("ArgoCD 存在 valuesObject 覆盖")
-	}
-	for _, field := range []string{"parameters", "fileParameters"} {
-		if v, ok := helm[field].([]any); ok && len(v) > 0 {
-			return errx.Conflict("ArgoCD 存在 Helm 参数覆盖，请先统一 values 配置")
-		}
-	}
-	files, _ := helm["valueFiles"].([]any)
-	if len(files) != 1 {
-		return errx.Conflict("ArgoCD values 来源不唯一")
-	}
-	file, _ := files[0].(string)
-	if strings.HasPrefix(file, "$") {
-		parts := strings.SplitN(strings.TrimPrefix(file, "$"), "/", 2)
-		if len(parts) == 2 && refs[parts[0]] != nil && parts[1] == b.ValuesPath {
-			return nil
-		}
-	} else if path.Clean(path.Join(b.ChartPath, file)) == b.ValuesPath {
-		return nil
-	}
-	return errx.Conflict("ArgoCD 未引用此应用绑定的 values 文件")
+	return false
 }
 
-func (s *DeploymentService) deployGitOpsImage(ctx context.Context, app *model.Application, env *model.Environment, record *model.DeploymentRecord) error {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	if err := validateTakeoverDeployment(app, env, record); err != nil {
+// workloadDiffPaths 迁移安全校验关注的工作负载字段前缀：差异落在这些路径上
+// 意味着统一 spec 后 ArgoCD 会立即改写现有工作负载
+var workloadDiffPaths = []string{
+	"spec.replicas",
+	"spec.template.spec.containers",
+	"spec.template.spec.initContainers",
+	"spec.template.spec.volumes",
+	"spec.template.spec.nodeSelector",
+	"spec.template.spec.tolerations",
+	"spec.strategy",
+}
+
+// hasUnexpectedWorkloadChange 把渲染目标与 live 的工作负载差异分为两类：
+//   - 用户主动升级镜像：容器 image 变为目标镜像（本次部署请求的 image.tag 注入结果）→ 放行
+//   - 其余工作负载差异（replicas/env/resources/volumes/亲和容忍/策略等）：values/chart
+//     与 live 的非预期偏差，迁移后 auto-sync 会立即 patch 工作负载 → 拦截
+//
+// 返回需要确认的差异明细；空切片表示可安全迁移
+func hasUnexpectedWorkloadChange(details []takeover.DiffDetail, targetImage string) []takeover.DiffDetail {
+	unexpected := make([]takeover.DiffDetail, 0)
+	for _, d := range details {
+		hit := false
+		for _, prefix := range workloadDiffPaths {
+			if d.Path == prefix || strings.HasPrefix(d.Path, prefix+".") || strings.HasPrefix(d.Path, prefix+"[") {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			continue
+		}
+		// 用户主动升级的镜像差异：目标容器的 image 变为本次部署指定的镜像
+		if strings.HasSuffix(d.Path, ".image") && d.Rendered == targetImage {
+			continue
+		}
+		unexpected = append(unexpected, d)
+	}
+	return unexpected
+}
+
+// EnsureApplicationSafe 统一部署写入入口：接管应用迁移首部署（live 尚无 image.tag
+// 参数、本次 spec 将开启 auto-sync 并注入镜像参数）前做干跑安全校验——渲染目标与
+// live 工作负载存在非预期差异时返回 40901 + 差异详情，用户确认后带 force 重提交；
+// 其余场景（普通应用、已迁移、首次创建、用户已确认）直接 EnsureApplication upsert
+func (s *DeploymentService) EnsureApplicationSafe(ctx context.Context, client *argocd.Client, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec, force bool) error {
+	if app.Takeover == nil {
+		return client.EnsureApplication(ctx, spec)
+	}
+	live, err := client.GetApplication(ctx, spec.Name)
+	if err != nil {
+		if errors.Is(err, argocd.ErrApplicationNotFound) {
+			// 首次创建/被外部删除：无 live 工作负载可破坏，直接建（同步目标=用户指定镜像）
+			return client.EnsureApplication(ctx, spec)
+		}
+		return errx.ServiceUnavailableDetail("无法读取 ArgoCD 应用: ", err)
+	}
+	if force || liveHasImageTagParameter(live) {
+		return client.EnsureApplication(ctx, spec)
+	}
+	// 迁移首部署：spec 变化会触发 ArgoCD 立即 Sync，先干跑确认不会意外 patch
+	details, targetImage, err := s.dryRunWorkloadDiff(ctx, app, env, spec.ImageTag)
+	if err != nil {
 		return err
 	}
+	unexpected := hasUnexpectedWorkloadChange(details, targetImage)
+	if len(unexpected) == 0 {
+		return client.EnsureApplication(ctx, spec)
+	}
+	return errx.Conflict("接管应用迁移首次部署会变更工作负载，请核对差异详情后确认执行").WithDetail(WorkloadChangeDetail{
+		Type:        "workload_change_requires_confirmation",
+		TargetImage: targetImage,
+		Diff:        unexpected,
+	})
+}
+
+// WorkloadChangeDetail 迁移首部署安全校验失败的错误详情（40901 响应 detail 字段）
+type WorkloadChangeDetail struct {
+	Type        string                `json:"type"`
+	TargetImage string                `json:"target_image"`
+	Diff        []takeover.DiffDetail `json:"diff"`
+}
+
+// dryRunWorkloadDiff 迁移首部署干跑对比：读取最新 values + 模板仓 chart，
+// 注入 image.tag 参数渲染目标 Deployment，与集群 live Deployment 逐字段对比。
+// 返回差异明细与目标镜像（image.tag 参数注入后的主容器镜像，用于区分
+// 用户主动升级与其他工作负载差异）
+func (s *DeploymentService) dryRunWorkloadDiff(ctx context.Context, app *model.Application, env *model.Environment, imageTag string) ([]takeover.DiffDetail, string, error) {
 	b := app.Takeover
 	if s.applicationSvc == nil {
-		return errx.ServiceUnavailable("GitOps 发布服务未配置")
-	}
-	client := s.argo(env)
-	live, err := client.GetApplication(ctx, b.ArgoCDApplication)
-	if err != nil {
-		return errx.ServiceUnavailable("无法读取已绑定的 ArgoCD 应用")
-	}
-	if err = validateGitOpsSource(live, b); err != nil {
-		return err
+		return nil, "", errx.ServiceUnavailable("GitOps 发布服务未配置")
 	}
 	bound, c, project, err := s.applicationSvc.valuesTarget(ctx, app.ID)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	if bound.Takeover == nil || *bound.Takeover != *b {
-		return errx.Conflict("应用绑定已变化，请重新发起发布")
+		return nil, "", errx.Conflict("应用绑定已变化，请重新发起发布")
 	}
-	// 锁内读-改-写 image.tag：乐观锁冲突时基于最新内容重新 patch（只动本应用的
-	// image.tag，保留其他应用对文件其余字段的并发修改），最多 5 次；冲突不收敛
-	// 则明确报错，绝不强制覆盖
-	writer := gitops.NewGitLabWriter(c, project, s.applicationSvc.GitOpsLocker(), gitops.WithPolicy(s.applicationSvc.GitOpsWriterPolicy()))
-	_, _, err = writer.PatchFile(ctx, b.RepoURL, b.Revision, b.ValuesPath,
-		func(current string) (string, error) {
-			updated, img, err := patchValuesImage(current, app.Name, b.Namespace, record.ImageTag)
-			if err != nil {
-				return "", err
-			}
-			// patch 后内容仍是本应用的合法 values（image.tag 注入不得破坏结构）
-			if _, err := validateValues(updated, app.Name, b.Namespace); err != nil {
-				return "", err
-			}
-			// Persist the intended image before any external write, also surviving restart.
-			// 幂等刷新：冲突重试可能基于新内容得到不同 img（他人改了 repository 等），
-			// DB 与 record 必须跟随最终提交的内容，否则轮询匹配持续失败误判部署
-			if err := s.deploys.UpdateGitOpsImage(ctx, record.ID, img); err != nil {
-				return "", err
-			}
-			record.GitOpsImage = img
-			return updated, nil
-		},
-		fmt.Sprintf("Deploy %s image %s\n\nUpdated via UniDeploy by %s", app.Name, record.ImageTag, record.Operator))
+	f, err := c.GetFile(ctx, project, b.ValuesPath, b.Revision)
 	if err != nil {
-		return gitOpsPatchError(err)
+		return nil, "", valuesGitError(err)
 	}
-	if err = client.RefreshApplication(ctx, b.ArgoCDApplication); err != nil {
-		return errx.Wrap(50301, "镜像配置已提交 GitLab，ArgoCD 刷新失败，请检查应用状态", 503, err)
-	}
-	live, err = client.GetApplication(ctx, b.ArgoCDApplication)
+	content, err := f.DecodedContent()
 	if err != nil {
-		return errx.Wrap(50301, "镜像配置已提交 GitLab，无法确认 ArgoCD 同步方式，请检查应用状态", 503, err)
+		return nil, "", errx.Validation("values 文件无法解码")
 	}
-	// Auto-sync may already start during the hard refresh. A second Sync request
-	// would race with it and falsely fail the record after Git was committed.
-	// Keep polling the intended image and health instead of submitting a duplicate.
-	if gitOpsAutoSyncEnabled(live) {
-		return nil
+	// 镜像结构前置校验：image.tag 参数只能覆盖 repository/tag 分离结构，
+	// 整串镜像的定制 chart 需先拆分模板（迁移瞬间不得用默认镜像覆盖）
+	_, node, current, err := primaryImageNode(content, app.Name, b.Namespace)
+	if err != nil {
+		return nil, "", err
 	}
-	if err = client.SyncApplication(ctx, b.ArgoCDApplication); err != nil {
-		return errx.Wrap(50301, "镜像配置已提交 GitLab，ArgoCD 同步请求失败，请检查应用状态", 503, err)
+	if yamlField(node, "repository") == nil {
+		return nil, "", errx.Conflict("values 镜像为整串结构，image.tag 参数无法覆盖；请先将 chart 模板拆分为 image.repository/image.tag 分离结构")
 	}
-	return nil
-}
+	repo := imageRepository(current)
+	if repo == "" || strings.ContainsAny(repo, " \t\n") {
+		return nil, "", errx.Conflict("values 镜像地址无效")
+	}
+	targetImage := repo + ":" + imageTag
 
-// gitOpsPatchError PatchFile 错误映射为对外 API 语义；transform 内的校验错误
-// （errx 语义）原样透传
-func gitOpsPatchError(err error) error {
-	switch {
-	case errors.Is(err, gitops.ErrRetryExhausted):
-		return errx.Conflict("配置仓库并发修改冲突未收敛，请稍后重试；持续冲突请人工核对仓库状态")
-	case errors.Is(err, gitops.ErrLockBudgetExhausted):
-		return errx.ServiceUnavailable("GitOps 锁内操作超时，请稍后重试；持续出现请调大 GITOPS_LOCK_TIMEOUT")
-	case errors.Is(err, gitops.ErrLockTimeout):
-		return errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
-	case errors.Is(err, gitlab.ErrUnauthorized), errors.Is(err, gitlab.ErrForbidden):
-		return errx.Forbidden("GitLab 凭据无效或没有访问权限，请检查系统设置及分支保护")
-	case errors.Is(err, gitlab.ErrNotFound):
-		return errx.NotFound("GitLab 仓库、分支或 values 文件不存在")
-	case errors.Is(err, gitlab.ErrBadRequest):
-		return errx.Conflict("GitLab 文件已发生变化，请重新加载后合并修改")
-	default:
-		return err
+	values, err := validateValues(content, app.Name, b.Namespace)
+	if err != nil {
+		return nil, "", err
 	}
-}
+	image, _ := values["image"].(map[string]any)
+	image["tag"] = imageTag
 
-func gitOpsAutoSyncEnabled(live map[string]any) bool {
-	spec, _ := live["spec"].(map[string]any)
-	policy, _ := spec["syncPolicy"].(map[string]any)
-	automated, ok := policy["automated"].(map[string]any)
-	if !ok {
-		return false
+	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: c, projectID: project, branch: b.Revision})
+	if err != nil {
+		return nil, "", err
 	}
-	// ArgoCD treats an omitted/null enabled flag as enabled; explicit false
-	// keeps manual synchronization even when prune/selfHeal are configured.
-	if enabled, exists := automated["enabled"]; exists && enabled != nil {
-		flag, valid := enabled.(bool)
-		return valid && flag
+	defer source.Close()
+	dir, err := source.ChartDir(ctx, strings.TrimPrefix(b.ChartPath, "templates/"))
+	if err != nil {
+		return nil, "", errx.ServiceUnavailable("无法读取部署模板 Chart，请稍后重试")
 	}
-	return true
+	rendered, err := takeover.RenderChart(dir, values, app.Name, b.Namespace)
+	if err != nil {
+		return nil, "", errx.Validation("目标形态渲染失败，请检查部署模板与 values")
+	}
+	target, err := takeover.ExtractRenderedDeployment(rendered, app.Name)
+	if err != nil {
+		return nil, "", err
+	}
+	// 与 live 同一 typed 表达（Quantity 规范化等），避免字面差异误判
+	target, err = takeover.NormalizeDeploymentTyped(target)
+	if err != nil {
+		return nil, "", err
+	}
+	liveDep, err := k8s.GetDeployment(ctx, []byte(env.K8sKubeconfig), b.Namespace, app.Name)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// 集群无此工作负载：迁移不会 patch 任何现有资源
+			return nil, targetImage, nil
+		}
+		return nil, "", errx.ServiceUnavailableDetail("无法读取集群工作负载: ", err)
+	}
+	liveMap, err := takeover.DeploymentToMap(liveDep)
+	if err != nil {
+		return nil, "", err
+	}
+	return takeover.ValidateRendering(liveMap, target).Details, targetImage, nil
 }
 
 func matchesGitOpsImage(record *model.DeploymentRecord, status *argocd.ApplicationStatus) bool {
 	if record.GitOpsImage == "" {
-		return record.Application == nil || record.Application.Takeover == nil
+		// 统一后新部署不写 GitOpsImage：与普通应用一致按 summary 匹配
+		return false
 	}
 	for _, image := range status.Images {
 		if image == record.GitOpsImage {

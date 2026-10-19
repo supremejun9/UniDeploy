@@ -96,7 +96,7 @@ UniDeploy/
 │   │                             #   eventbus/poller/leader/dashboard/handler/service/
 │   │                             #   repository/model/router/middleware/metrics 等）
 │   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt）
-│   ├── migrations/0001~0036      # 全量建表与变更脚本（幂等；0033+ 为 CONCURRENTLY 索引，漂移门禁测试锁定）
+│   ├── migrations/0001~0038      # 全量建表与变更脚本（幂等；0033+ 为 CONCURRENTLY 索引，漂移门禁测试锁定）
 │   └── tests/                    # integration（真实 PG + 模拟 K8s/ArgoCD/Jenkins）/ e2e 冒烟
 ├── frontend/                     # React 前端（Vite 构建，src/{api,components,pages,router,stores,types}）
 ├── deploy/                       # 部署全套
@@ -194,8 +194,16 @@ cd frontend && npm run lint && npm test && npm run build
 ## 数据库迁移
 
 - 开发环境：`DB_AUTO_MIGRATE=true`（默认），GORM 自动建表
-- 生产环境：`DB_AUTO_MIGRATE=false`，按序执行 `backend/migrations/`（当前 0001~0036，全部幂等脚本；0033 起的索引迁移用 CONCURRENTLY 不锁写，需逐文件单语句执行，不能包在事务里）
+- 生产环境：`DB_AUTO_MIGRATE=false`，按序执行 `backend/migrations/`（当前 0001~0038，全部幂等脚本；0028、0029 已合并原同号文件，无重号；0033 起的索引迁移用 CONCURRENTLY 不锁写，需逐文件单语句执行，不能包在事务里）
 - 新增表/字段必须同时补迁移文件，漂移门禁测试与 CI 会拦截不同步的改动
+
+## 在途记录清理策略
+
+- 部署记录停留在 pending/running/approved 超过 `DEPLOYMENT_STALE_THRESHOLD_DAYS`（默认 7 天，0=关闭）即视为悬挂：进程多次重启后轮询跟踪已丢失，记录会永久占用「同应用同环境仅一条在途」互斥索引，导致该应用该环境无法再发起部署
+- leader 后台扫描器每 1 小时执行一轮（`deployment.staleActiveCleaner`）：超期记录强制收敛为 failed（条件写，与并发轮询/Webhook 先到者生效）、落 finished_at，并经 `deployment.failed` 事件发送终态通知（钉钉/飞书/Webhook/SSE 与正常终态同链路）
+- 超期基准取 `COALESCE(started_at, created_at)`：`started_at` 仅在真正开始执行后写入，审批中/待执行的记录按创建时间兜底判定
+- pending_approval 不在此清理范围：审批单由审批超时扫描（`APPROVAL_EXPIRE_HOURS`）按审批时限收敛
+- 该机制释放存量在途记录对 `git_ops_image` 轮询匹配字段的依赖（部署链路统一化第二步 C），新部署已不再写该字段
 
 ## 路线图
 

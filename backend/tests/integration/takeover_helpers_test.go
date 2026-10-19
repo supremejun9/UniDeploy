@@ -641,6 +641,15 @@ func newTakeoverFixtureWithMode(t *testing.T, envName, argoMode string, deps ...
 		if err := testDB.Where("takeover->>'environment_id' = ?", fx.envID).Delete(&model.Application{}).Error; err != nil {
 			t.Errorf("清理接管测试应用失败: %v", err)
 		}
+		// 模板仓记录与上述环境/应用同生命周期：fixture 创建的
+		// <envName>-templates 指向本进程 httptest 假 GitLab 端口，
+		// 测试结束端口即关闭，残留会让后续按 purpose=template 查询
+		// 「唯一模板仓」的用例（本包或其他包）命中死地址而失败。
+		// Unscoped 硬删：软删记录仍占 idx_gitlab_repos_name_active
+		// 部分唯一索引的名额（deleted_at IS NULL 才唯一，虽不冲突但持续膨胀）
+		if err := testDB.Unscoped().Where("name = ?", envName+"-templates").Delete(&model.GitLabRepo{}).Error; err != nil {
+			t.Errorf("清理接管测试模板仓失败: %v", err)
+		}
 	})
 	return fx
 }

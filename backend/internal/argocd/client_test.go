@@ -134,6 +134,7 @@ func newFakeArgoCD(t *testing.T) *fakeArgoCD {
 func testSpec() ApplicationSpec {
 	return ApplicationSpec{
 		Name:                 "user-service-dev",
+		Project:              "dev",
 		RepoURL:              "https://git.example.com/gitops/user-service.git",
 		TargetRevision:       "main",
 		Path:                 "k8s/dev",
@@ -150,7 +151,7 @@ func TestRenderApplicationManifest(t *testing.T) {
 	}
 	s := string(manifest)
 	for _, want := range []string{
-		"project: zh",
+		`project: "dev"`,
 		"name: \"user-service-dev\"",
 		"repoURL: \"https://git.example.com/gitops/user-service.git\"",
 		"targetRevision: \"main\"",
@@ -470,7 +471,7 @@ func TestHasApplicationProjectScoped(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v1/applications/office-bpm-zh" || r.URL.Query().Get("project") != "zh" {
+				if r.URL.Path != "/api/v1/applications/office-bpm-dev" || r.URL.Query().Get("project") != "dev" {
 					t.Errorf("unexpected application lookup: %s", r.URL)
 					w.WriteHeader(http.StatusForbidden)
 					return
@@ -479,7 +480,7 @@ func TestHasApplicationProjectScoped(t *testing.T) {
 				_, _ = w.Write([]byte(`{}`))
 			}))
 			defer server.Close()
-			exists, err := NewClient(server.URL, "test-token").HasApplication(context.Background(), "office-bpm-zh")
+			exists, err := NewClient(server.URL, "test-token").HasApplication(context.Background(), "office-bpm-dev", "dev")
 			if exists != tc.exists || (err != nil) != tc.wantErr {
 				t.Fatalf("HasApplication() = %v, %v; want exists=%v error=%v", exists, err, tc.exists, tc.wantErr)
 			}

@@ -111,6 +111,9 @@ type ReversedValues struct {
 		PullPolicy string `json:"pullPolicy,omitempty"`
 	} `json:"image"`
 	Replicas int32 `json:"replicas"`
+	// RevisionHistoryLimit 反推自现网 spec.revisionHistoryLimit（nil=未设置）；
+	// 模板按 hasKey 条件渲染，API 默认 10 由比对归一化对称剔除
+	RevisionHistoryLimit *int32 `json:"revisionHistoryLimit,omitempty"`
 	// Strategy 滚动更新策略：反推自现网 spec.strategy（含 API 补全的默认值）；
 	// 模板按此显式渲染，与 API-server 补全对称
 	Strategy         *appsv1.DeploymentStrategy    `json:"strategy,omitempty"`
@@ -276,11 +279,18 @@ func ReverseDeployment(d *appsv1.Deployment) (*ReversedValues, error) {
 	} else {
 		values.Replicas = *d.Spec.Replicas
 	}
+	values.RevisionHistoryLimit = d.Spec.RevisionHistoryLimit
 	// strategy：现网显式配置（如 maxSurge 100%/maxUnavailable 0）或 API 补全的默认值，
 	// 显式化到 values 保证渲染输出与 API 序列化对称（默认值由归一化对称剔除）
 	strategy := d.Spec.Strategy
 	values.Strategy = &strategy
 	values.Containers = convertContainers(podSpec.Containers)
+	// 主容器镜像由顶层 image.repository/tag 承载（镜像升级参数 image.tag 的唯一覆盖入口）；
+	// 容器自带整串 image 会遮蔽该参数（helper 优先取 $c.image），故主容器不输出 image 字段，
+	// 渲染时回退 unideploy.image 顶层拼装，输出与原整串等价（含引号），保持渲染对称
+	if len(values.Containers) > 0 {
+		values.Containers[0].Image = ""
+	}
 	values.InitContainers = convertContainers(podSpec.InitContainers)
 	values.Volumes = podSpec.Volumes
 	values.ImagePullSecrets = podSpec.ImagePullSecrets

@@ -214,6 +214,109 @@ func TestDeploymentNamespaceHelper(t *testing.T) {
 	}
 }
 
+// TestFailStaleActiveDeployments 在途部署清理（第二步 C）：
+// 超过阈值的 pending/running/approved 强制收敛 failed 并发终态事件；
+// 最近的在途记录、终态记录、pending_approval（审批流自有超时链路）不受影响
+func TestFailStaleActiveDeployments(t *testing.T) {
+	db := testServiceDB(t)
+	eventRepo := repository.NewPlatformEventRepository(db)
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, eventRepo, time.Hour)
+	ctx := context.Background()
+
+	// 回写记录时间为 age 之前（UpdateColumn 绕过 hooks，不触碰 updated_at）
+	ageRecord := func(t *testing.T, record *model.DeploymentRecord, age time.Duration, started bool) {
+		t.Helper()
+		past := time.Now().Add(-age)
+		updates := map[string]any{"created_at": past}
+		if started {
+			updates["started_at"] = past
+		}
+		if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID).UpdateColumns(updates).Error; err != nil {
+			t.Fatalf("回写记录时间失败: %v", err)
+		}
+	}
+	cleanupEvents := func(t *testing.T, deploymentID string) {
+		t.Helper()
+		t.Cleanup(func() {
+			db.Unscoped().Where("aggregate_id = ?", deploymentID).Delete(&model.PlatformEvent{})
+		})
+	}
+
+	// 超期 7 天的在途三条（覆盖三种目标状态；pending 无 started_at，验证 COALESCE 兜底）
+	stalePending := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-stale", "", nil)
+	ageRecord(t, stalePending, 8*24*time.Hour, false)
+	staleRunning := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "ut-stale", "", nil)
+	ageRecord(t, staleRunning, 8*24*time.Hour, true)
+	staleApproved := seedDeploymentFixture(t, db, model.DeploymentStatusApproved, "ut-stale", "", nil)
+	ageRecord(t, staleApproved, 8*24*time.Hour, false)
+	cleanupEvents(t, stalePending.ID)
+	cleanupEvents(t, staleRunning.ID)
+	cleanupEvents(t, staleApproved.ID)
+
+	// 最近在途（不受影响）
+	recentPending := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-stale", "", nil)
+
+	// 超期终态（不受影响）
+	oldSuccess := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-stale", "", nil)
+	ageRecord(t, oldSuccess, 8*24*time.Hour, true)
+
+	// 超期 pending_approval（审批流由 AutoExpire 按审批时限收敛，不在本清理范围）
+	oldPendingApproval := seedDeploymentFixture(t, db, model.DeploymentStatusPendingApproval, "ut-stale", "", model.StringList{"ut-approver"})
+	ageRecord(t, oldPendingApproval, 8*24*time.Hour, false)
+
+	converged, err := svc.FailStaleActiveDeployments(ctx, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("在途清理失败: %v", err)
+	}
+	if converged != 3 {
+		t.Fatalf("应收敛 3 条超期在途记录,实际: %d", converged)
+	}
+
+	statusOf := func(t *testing.T, id string) model.DeploymentRecord {
+		t.Helper()
+		var rec model.DeploymentRecord
+		if err := db.Where("id = ?", id).First(&rec).Error; err != nil {
+			t.Fatalf("查询部署记录失败: %v", err)
+		}
+		return rec
+	}
+	for _, id := range []string{stalePending.ID, staleRunning.ID, staleApproved.ID} {
+		rec := statusOf(t, id)
+		if rec.Status != model.DeploymentStatusFailed {
+			t.Fatalf("超期记录 %s 应为 failed,实际: %s", id, rec.Status)
+		}
+		if rec.FinishedAt == nil {
+			t.Fatalf("超期记录 %s 应落 finished_at", id)
+		}
+		var events int64
+		if err := db.Model(&model.PlatformEvent{}).
+			Where("aggregate_id = ? AND topic = ?", id, model.TopicDeploymentFailed).
+			Count(&events).Error; err != nil {
+			t.Fatal(err)
+		}
+		if events != 1 {
+			t.Fatalf("超期记录 %s 应发布 1 条 deployment.failed 事件,实际: %d", id, events)
+		}
+	}
+
+	if rec := statusOf(t, recentPending.ID); rec.Status != model.DeploymentStatusPending {
+		t.Fatalf("最近在途记录不应被清理,实际: %s", rec.Status)
+	}
+	if rec := statusOf(t, oldSuccess.ID); rec.Status != model.DeploymentStatusSuccess {
+		t.Fatalf("终态记录不应被清理,实际: %s", rec.Status)
+	}
+	if rec := statusOf(t, oldPendingApproval.ID); rec.Status != model.DeploymentStatusPendingApproval {
+		t.Fatalf("pending_approval 不在清理范围,实际: %s", rec.Status)
+	}
+
+	// 阈值 <=0 视为配置关闭，直接空转
+	n, err := svc.FailStaleActiveDeployments(ctx, 0)
+	if err != nil || n != 0 {
+		t.Fatalf("阈值 0 应关闭清理,实际: n=%d err=%v", n, err)
+	}
+}
+
 // TestCancelDeployment 取消在途部署：
 // pending_approval → rejected（释放 app+env 在途互斥）；终态记录拒绝取消（409）
 func TestCancelDeployment(t *testing.T) {

@@ -21,6 +21,7 @@ type Envelope struct {
 type ErrorEnvelope struct {
 	Code      int    `json:"code"`
 	Message   string `json:"message"`
+	Detail    any    `json:"detail,omitempty"`
 	Timestamp string `json:"timestamp"`
 }
 
@@ -42,7 +43,7 @@ func Fail(c *gin.Context, err error) {
 		logger.L.Error("internal error", zap.Error(err))
 		appErr = errx.Internal("服务器内部错误")
 	}
-	c.AbortWithStatusJSON(appErr.HTTPStatus, ErrorEnvelope{Code: appErr.Code, Message: appErr.Message, Timestamp: now()})
+	c.AbortWithStatusJSON(appErr.HTTPStatus, ErrorEnvelope{Code: appErr.Code, Message: appErr.Message, Detail: appErr.Detail, Timestamp: now()})
 }
 
 // FailWithData 错误响应附带安全的数据负载（如失败诊断与追踪编号），

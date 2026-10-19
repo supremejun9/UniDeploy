@@ -78,7 +78,11 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID string
 	}
 	b := &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, EnvironmentID: envID, Namespace: item.Namespace, ArgoCDApplication: item.ArgoCDAppName}
 	b.Project, _ = spec["project"].(string)
-	sources, _ := spec["sources"].([]any)
+	// 兼容两种形态：单 source（统一后的标准形态）与双 source（存量 $values ref）
+	sources, multi := spec["sources"].([]any)
+	if !multi && spec["source"] != nil {
+		sources = []any{spec["source"]}
+	}
 	var valuesRepo, valuesRevision string
 	for _, raw := range sources {
 		source, _ := raw.(map[string]any)
@@ -88,8 +92,12 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID string
 			b.Revision, _ = source["targetRevision"].(string)
 			helm, _ := source["helm"].(map[string]any)
 			files, _ := helm["valueFiles"].([]any)
-			if len(files) == 1 && files[0] == "$values/apps/"+item.AppName+"/values.yaml" {
-				b.ValuesPath = "apps/" + item.AppName + "/values.yaml"
+			want := "apps/" + item.AppName + "/values.yaml"
+			if len(files) == 1 {
+				// 双 source 以 $values ref 引用；单 source 以 chart path 相对路径引用
+				if file, _ := files[0].(string); file == "$values/"+want || file == "../../"+want {
+					b.ValuesPath = want
+				}
 			}
 		}
 		if source["ref"] == "values" {
@@ -97,7 +105,9 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID string
 			valuesRevision, _ = source["targetRevision"].(string)
 		}
 	}
-	if b.Project == "" || b.RepoURL == "" || b.Revision == "" || b.ChartPath == "" || b.ValuesPath == "" || valuesRepo != b.RepoURL || valuesRevision != b.Revision {
+	// 双 source 存量要求 ref source 与 chart 同仓同版本；单 source 无 ref 不校验
+	if b.Project == "" || b.RepoURL == "" || b.Revision == "" || b.ChartPath == "" || b.ValuesPath == "" ||
+		(valuesRepo != "" && (valuesRepo != b.RepoURL || valuesRevision != b.Revision)) {
 		return nil, errx.Conflict("ArgoCD 模板与 values 配置不完整或不匹配，未登记")
 	}
 	return b, nil

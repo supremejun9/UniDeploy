@@ -2,11 +2,13 @@ apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: "{{ .Name }}"
-  namespace: argocd
+  namespace: "{{ .SystemNamespace }}"
+  {{- if not .Takeover }}
   finalizers:
     - resources-finalizer.argocd.argoproj.io
+  {{- end }}
 spec:
-  project: zh
+  project: {{ printf "%q" .Project }}
   source:
     repoURL: "{{ .RepoURL }}"
     targetRevision: "{{ .TargetRevision }}"
@@ -21,6 +23,7 @@ spec:
         - {{ printf "%q" . }}
       {{- end }}
       {{- end }}
+      {{- if not .Takeover }}
       parameters:
         - name: image.tag
           value: "{{ .ImageTag }}"
@@ -28,12 +31,15 @@ spec:
         - name: "{{ .ReplicaParamKey }}"
           value: "{{ .Replicas }}"
         {{- end }}
+      {{- end }}
   destination:
     server: "{{ .DestinationServer }}"
     namespace: "{{ .DestinationNamespace }}"
   syncPolicy:
+    {{- if not .Takeover }}
     automated:
       prune: true
       selfHeal: true
+    {{- end }}
     syncOptions:
       - CreateNamespace=true

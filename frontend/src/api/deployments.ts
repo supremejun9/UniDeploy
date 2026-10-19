@@ -1,19 +1,39 @@
+import axios from 'axios'
 import { client } from './client'
-import type { ApiEnvelope, Paged } from '../types/api'
+import type { ApiEnvelope, ApiErrorEnvelope, Paged } from '../types/api'
 import type {
   CreateDeploymentPayload,
   DeploymentApproval,
   DeploymentListParams,
   DeploymentRecord,
   DeploymentStatusResult,
+  WorkloadChangeDetail,
 } from '../types/deployment'
 
-export async function createDeployment(payload: CreateDeploymentPayload): Promise<DeploymentRecord> {
+export async function createDeployment(
+  payload: CreateDeploymentPayload,
+): Promise<DeploymentRecord> {
   const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
     '/v1/deployments',
     payload,
   )
   return res.data
+}
+
+/**
+ * 提取接管应用迁移首部署的工作负载差异确认详情（40901）。
+ * 命中时调用方弹确认 Modal，用户确认后带 force: true 重提交；
+ * 其余错误返回 null，走常规错误提示。
+ */
+export function extractWorkloadChangeDetail(error: unknown): WorkloadChangeDetail | null {
+  if (!axios.isAxiosError(error)) return null
+  const body = error.response?.data as ApiErrorEnvelope | undefined
+  if (body?.code !== 40901) return null
+  const detail = body.detail as Partial<WorkloadChangeDetail> | undefined
+  if (detail?.type !== 'workload_change_requires_confirmation' || !Array.isArray(detail.diff)) {
+    return null
+  }
+  return detail as WorkloadChangeDetail
 }
 
 export async function listDeployments(

@@ -220,6 +220,8 @@ type CreateDeploymentInput struct {
 	TargetRevision string
 	Path           string
 	Description    string
+	// Force 用户确认接管应用迁移首部署的工作负载差异（40901 确认后重提交）
+	Force bool
 }
 
 type ArgoCDLiveStatus struct {
@@ -324,6 +326,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			Namespace:             namespace,
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
+			Force:                 in.Force,
 		}
 		// 审批头表 approvers = 全链成员并集（user_ids + roles，展示用；
 		// 权威校验在审批事务内按当前步骤细粒度判定）
@@ -354,6 +357,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 
 	spec := argocd.ApplicationSpec{
 		Name:                 argoName,
+		Project:              env.Name,
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
@@ -381,6 +385,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		Namespace:             namespace,
 		TargetRevision:        &targetRevision,
 		Path:                  &path,
+		Force:                 in.Force,
 	}
 	if err := s.deploys.Create(ctx, record); err != nil {
 		if repository.IsDuplicateActiveDeployment(err) {
@@ -389,22 +394,18 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		return nil, err
 	}
 	client := s.argo(env)
-	var deployErr error
-	if app.Takeover != nil {
-		deployErr = s.deployGitOpsImage(ctx, app, env, record)
-	} else {
-		deployErr = client.EnsureApplication(ctx, spec)
-	}
-	if err := deployErr; err != nil {
-		// ArgoCD 调用失败：记录立即收敛 failed（终态时间 + 通知 + 指标），
+	// 统一写入入口：接管应用迁移首部署由 EnsureApplicationSafe 干跑校验把关
+	deployErr := s.EnsureApplicationSafe(ctx, client, app, env, spec, in.Force)
+	if deployErr != nil {
+		// 40901 等业务错误原样透传；ArgoCD 调用类裸错误包装为 503。
+		// 记录立即收敛 failed（终态时间 + 通知 + 指标），
 		// 不悬挂占用 app+env 在途部署互斥索引
-		s.finish(record.ID, model.DeploymentStatusFailed, "ArgoCD 调用失败: "+err.Error())
-		if app.Takeover != nil {
-			// GitOps errors already carry a safe, stage-specific public message.
-			logger.L.Warn("GitOps 发布请求失败", zap.String("deployment", record.ID), zap.Error(err))
-			return nil, err
+		var appErr *errx.AppError
+		if !errors.As(deployErr, &appErr) {
+			deployErr = errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", deployErr)
 		}
-		return nil, errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", err)
+		s.finish(record.ID, model.DeploymentStatusFailed, "ArgoCD 调用失败: "+deployErr.Error())
+		return nil, deployErr
 	}
 	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record, app, env)
 	s.startPolling(record.ID, argoName, env)
@@ -446,22 +447,11 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	if err := validateTakeoverDeployment(app, env, record); err != nil {
 		return nil, err
 	}
-	client := s.argo(env)
-	if app.Takeover != nil {
-		if record.Status == model.DeploymentStatusApproved {
-			return s.ExecuteApprovedDeployment(ctx, record.ID)
-		}
-		if record.GitOpsImage == "" {
-			return nil, errx.Conflict("GitOps 镜像配置尚未提交，不能同步")
-		}
-		live, err := client.GetApplication(ctx, app.Takeover.ArgoCDApplication)
-		if err != nil {
-			return nil, errx.ServiceUnavailable("无法读取已绑定的 ArgoCD 应用")
-		}
-		if err := validateGitOpsSource(live, app.Takeover); err != nil {
-			return nil, err
-		}
+	// 审批通过的记录经手动同步入口触发执行（状态机准入在 Execute 内）
+	if record.Status == model.DeploymentStatusApproved {
+		return s.ExecuteApprovedDeployment(ctx, record.ID)
 	}
+	client := s.argo(env)
 	if err := client.SyncApplication(ctx, record.ArgoCDApplicationName); err != nil {
 		return nil, errx.ServiceUnavailableDetail("ArgoCD 同步失败: ", err)
 	}
@@ -663,6 +653,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	client := s.argo(env)
 	spec := argocd.ApplicationSpec{
 		Name:                 target.ArgoCDApplicationName,
+		Project:              env.Name,
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
@@ -674,7 +665,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	applyApplicationGitOpsSpec(app, &spec)
 	var rollbackErr error
 	if app.Takeover != nil {
-		rollbackErr = s.deployGitOpsImage(ctx, app, env, record)
+		rollbackErr = s.EnsureApplicationSafe(ctx, client, app, env, spec, false)
 	} else {
 		rollbackErr = s.patchOrEnsureApplication(ctx, client, spec, "ArgoCD 回滚失败: ")
 	}
@@ -718,7 +709,9 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 		}
 		return nil, false, err
 	}
-	if record.GitOpsImage != "" || record.Application != nil && record.Application.Takeover != nil {
+	// 仅存量在途接管记录带 GitOpsImage（values patch 时代的部署），
+	// 统一后的新部署与普通应用一致：Synced 即到达目标镜像
+	if record.GitOpsImage != "" {
 		env, e := s.envs.FindByID(ctx, record.EnvironmentID)
 		if e != nil {
 			return nil, false, e
@@ -869,7 +862,7 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 // 应用不存在（首次部署/被外部删除）或缺少 Helm source（非本平台创建的应用）时
 // 回退完整创建，保持旧全量行为。errMsg 为 503 响应前缀（回滚/执行文案不同）
 func (s *DeploymentService) patchOrEnsureApplication(ctx context.Context, client *argocd.Client, spec argocd.ApplicationSpec, errMsg string) error {
-	exists, err := client.HasApplication(ctx, spec.Name)
+	exists, err := client.HasApplication(ctx, spec.Name, spec.Project)
 	if err != nil {
 		return errx.ServiceUnavailableDetail(errMsg, err)
 	}
@@ -958,6 +951,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 	client := s.argo(env)
 	spec := argocd.ApplicationSpec{
 		Name:                 record.ArgoCDApplicationName,
+		Project:              env.Name,
 		RepoURL:              app.GitRepo,
 		TargetRevision:       targetRevision,
 		Path:                 path,
@@ -971,7 +965,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 	// 应用不存在或缺少 Helm source 时方法内部回退完整创建
 	var executeErr error
 	if app.Takeover != nil {
-		executeErr = s.deployGitOpsImage(ctx, app, env, record)
+		executeErr = s.EnsureApplicationSafe(ctx, client, app, env, spec, record.Force)
 	} else {
 		executeErr = s.patchOrEnsureApplication(ctx, client, spec, "ArgoCD 调用失败: ")
 	}
@@ -1062,13 +1056,18 @@ func (s *DeploymentService) startPolling(recordID string, argoName string, env *
 				if recordErr != nil {
 					continue
 				}
-				matched, imageErr := matchesDeploymentImage(ctx, record, status, env)
-				if !matched || imageErr != nil {
-					if current != model.DeploymentStatusRunning {
-						current = model.DeploymentStatusRunning
-						_, _ = s.deploys.UpdateStatusIfActive(ctx, recordID, current, nil)
+				// 统一链路新部署不写 GitOpsImage（values patch 时代遗留），
+				// 与普通应用一致按 health/sync 终态收敛；
+				// 仅存量在途记录带 GitOpsImage，仍需镜像匹配防误收敛
+				if record.GitOpsImage != "" {
+					matched, imageErr := matchesDeploymentImage(ctx, record, status, env)
+					if !matched || imageErr != nil {
+						if current != model.DeploymentStatusRunning {
+							current = model.DeploymentStatusRunning
+							_, _ = s.deploys.UpdateStatusIfActive(ctx, recordID, current, nil)
+						}
+						continue
 					}
-					continue
 				}
 				// 终态判定唯一权威：model.IsTerminal（与 Webhook 共用）
 				switch {
@@ -1180,6 +1179,44 @@ func (s *DeploymentService) FailStaleApprovedDeployments(ctx context.Context, ol
 	return s.deploys.ExpireStaleApproved(ctx, time.Now().Add(-olderThan))
 }
 
+// FailStaleActiveDeployments 在途部署清理（第二步 C）：将超过 olderThan 仍停留在
+// pending/running/approved 的部署记录强制收敛为 failed，并经平台事件发送终态通知。
+// 释放存量在途记录对 GitOpsImage 轮询匹配字段的依赖——超期未收敛即轮询链路已失效
+// （进程多次重启、ArgoCD 应用已删除等），继续悬挂只会永久占用 app+env 在途互斥索引。
+// 收敛为条件写（TransitionToFailed），与并发轮询/Webhook 写入互斥，先到者生效；
+// 建议由 leader 扫描器随周期调用（阈值经 DEPLOYMENT_STALE_THRESHOLD_DAYS 配置）
+func (s *DeploymentService) FailStaleActiveDeployments(ctx context.Context, olderThan time.Duration) (int64, error) {
+	if olderThan <= 0 {
+		return 0, nil
+	}
+	records, err := s.deploys.ListStaleActive(ctx, time.Now().Add(-olderThan))
+	if err != nil {
+		return 0, err
+	}
+	var converged int64
+	now := time.Now()
+	for i := range records {
+		record := &records[i]
+		// CAS 收敛：仅当仍处于查询时的在途状态时生效（扫描与轮询/Webhook 并发窗口）
+		if err := s.deploys.TransitionToFailed(ctx, record.ID, repository.StaleActiveDeploymentStatuses(), now); err != nil {
+			logger.L.Error("在途部署收敛失败",
+				zap.String("deployment", record.ID), zap.Error(err))
+			continue
+		}
+		converged++
+		metrics.ObserveDeploymentDuration(record.StartedAt, now)
+		// 终态事件（deployment.failed）：通知转写 → outbox → 钉钉/飞书，与正常终态同链路
+		s.publishTerminalEvent(record.ID, model.DeploymentStatusFailed)
+		logger.L.Warn("超期在途部署已收敛为 failed",
+			zap.String("deployment", record.ID),
+			zap.String("status", record.Status),
+			zap.String("argocd_app", record.ArgoCDApplicationName),
+			zap.Duration("threshold", olderThan),
+		)
+	}
+	return converged, nil
+}
+
 func (s *DeploymentService) finish(recordID string, status string, message string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1219,7 +1256,20 @@ func deploymentNamespace(record *model.DeploymentRecord, app *model.Application)
 }
 
 func applyApplicationGitOpsSpec(app *model.Application, spec *argocd.ApplicationSpec) {
-	if app.Takeover != nil || app.GitOps == nil {
+	// 接管应用：取绑定模板仓（源码仓可留空），渲染目标与平台 GitOps 应用完全一致
+	// （image.tag 参数 + auto-sync 由 Takeover=false 默认开启；首次迁移由
+	// EnsureApplicationSafe 校验把关）
+	if b := app.Takeover; b != nil {
+		// 与接管模板使用相同的 ArgoCD 集群内目标；环境的 K8sClusterURL 是
+		// 平台直连 API 的地址，不能用作 destination.server
+		spec.DestinationServer = "https://kubernetes.default.svc"
+		spec.RepoURL, spec.TargetRevision, spec.Path = b.RepoURL, b.Revision, b.ChartPath
+		spec.ValuesFiles = []string{"../../" + b.ValuesPath}
+		spec.ReleaseName = app.Name
+		spec.UseValuesReplicas = true
+		return
+	}
+	if app.GitOps == nil {
 		return
 	}
 	b := app.GitOps

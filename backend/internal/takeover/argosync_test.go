@@ -3,6 +3,8 @@ package takeover
 import (
 	"context"
 	"errors"
+	"path"
+	"strings"
 	"testing"
 )
 
@@ -23,7 +25,7 @@ type fakeArgoManager struct {
 	statusErr   error
 }
 
-func (f *fakeArgoManager) Has(ctx context.Context, name string) (bool, error) {
+func (f *fakeArgoManager) Has(ctx context.Context, name string, project string) (bool, error) {
 	return f.exists || len(f.created) > 0, nil
 }
 
@@ -62,9 +64,10 @@ func (f *fakeArgoManager) Delete(ctx context.Context, name string) error {
 	return nil
 }
 
-func testCfg(autoSync bool) ArgoAppConfig {
+func testCfg() ArgoAppConfig {
 	return ArgoAppConfig{
 		Name:                 "office-bpm-dev",
+		Project:              "dev",
 		SystemNamespace:      "argocd",
 		DestinationNamespace: "kr-local",
 		RepoURL:              "https://gitlab.example.com/team/gitops.git",
@@ -72,40 +75,49 @@ func testCfg(autoSync bool) ArgoAppConfig {
 		TemplateName:         "java-springboot",
 		AppName:              "office-bpm",
 		ValuesPath:           "apps/office-bpm/values.yaml",
-		AutoSync:             autoSync,
 	}
 }
 
 func TestRenderTakeoverApplication(t *testing.T) {
-	m := RenderTakeoverApplication(testCfg(false))
+	m, err := RenderTakeoverApplication(testCfg())
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
 	meta, ok := m["metadata"].(map[string]any)
 	if !ok || meta["name"] != "office-bpm-dev" || meta["namespace"] != "argocd" {
 		t.Fatalf("metadata 错误: %v", meta)
+	}
+	if _, has := meta["finalizers"]; has {
+		t.Fatalf("接管应用不应带级联删除 finalizer")
 	}
 	labels, _ := meta["labels"].(map[string]any)
 	if labels[LabelTakeover] != "true" || labels[LabelSourceDeployment] != "office-bpm" || labels[LabelManagedBy] != "unideploy" {
 		t.Fatalf("标签错误: %v", labels)
 	}
 	spec, _ := m["spec"].(map[string]any)
-	if spec["project"] != "zh" {
+	if spec["project"] != "dev" {
 		t.Fatalf("project 错误: %v", spec["project"])
 	}
-	sources, _ := spec["sources"].([]any)
-	if len(sources) != 2 {
-		t.Fatalf("应有两个 source: %d", len(sources))
+	if _, multi := spec["sources"]; multi {
+		t.Fatalf("接管应用应为单 source 形态")
 	}
-	first, _ := sources[0].(map[string]any)
-	if first["path"] != "templates/java-springboot" {
-		t.Fatalf("source path 错误: %v", first["path"])
+	source, _ := spec["source"].(map[string]any)
+	if source["path"] != "templates/java-springboot" {
+		t.Fatalf("source path 错误: %v", source["path"])
 	}
-	helm, _ := first["helm"].(map[string]any)
+	if source["repoURL"] != "https://gitlab.example.com/team/gitops.git" || source["targetRevision"] != "main" {
+		t.Fatalf("source repoURL/revision 错误: %v", source)
+	}
+	helm, _ := source["helm"].(map[string]any)
+	if helm["releaseName"] != "office-bpm" {
+		t.Fatalf("helm releaseName 错误: %v", helm)
+	}
 	valueFiles, _ := helm["valueFiles"].([]any)
-	if len(valueFiles) != 1 || valueFiles[0] != "$values/apps/office-bpm/values.yaml" {
+	if len(valueFiles) != 1 || valueFiles[0] != "../../apps/office-bpm/values.yaml" {
 		t.Fatalf("valueFiles 错误: %v", valueFiles)
 	}
-	second, _ := sources[1].(map[string]any)
-	if second["ref"] != "values" {
-		t.Fatalf("第二 source ref 错误: %v", second["ref"])
+	if _, has := helm["parameters"]; has {
+		t.Fatalf("接管应用不得注入 image.tag 等 Helm 参数")
 	}
 	dest, _ := spec["destination"].(map[string]any)
 	if dest["namespace"] != "kr-local" || dest["server"] != "https://kubernetes.default.svc" {
@@ -113,20 +125,138 @@ func TestRenderTakeoverApplication(t *testing.T) {
 	}
 	policy, _ := spec["syncPolicy"].(map[string]any)
 	if _, has := policy["automated"]; has {
-		t.Fatalf("AutoSync=false 时创建态不应带 automated")
+		t.Fatalf("接管形态必须关闭 automated")
 	}
-	// 独立渲染函数仍可表达 automated；实际接管创建强制关闭。
-	m2 := RenderTakeoverApplication(testCfg(true))
-	policy2, _ := m2["spec"].(map[string]any)["syncPolicy"].(map[string]any)
-	automated, _ := policy2["automated"].(map[string]any)
-	if automated["prune"] != false || automated["selfHeal"] != false {
-		t.Fatalf("automated 应为 prune=false selfHeal=false: %v", automated)
+}
+
+// legacyDualSourceManifest 重构前的双 source 渲染（$values ref 形态），
+// 作为渲染等价性对比基线
+func legacyDualSourceManifest(cfg ArgoAppConfig) map[string]any {
+	return map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata": map[string]any{
+			"name":      cfg.Name,
+			"namespace": cfg.SystemNamespace,
+			"labels": map[string]any{
+				LabelManagedBy:        LabelManagedByValue,
+				LabelTakeover:         "true",
+				LabelSourceDeployment: cfg.AppName,
+			},
+		},
+		"spec": map[string]any{
+			"project": cfg.Project,
+			"sources": []any{
+				map[string]any{
+					"repoURL":        cfg.RepoURL,
+					"targetRevision": cfg.Branch,
+					"path":           "templates/" + cfg.TemplateName,
+					"helm": map[string]any{
+						"valueFiles": []any{"$values/" + cfg.ValuesPath},
+					},
+				},
+				map[string]any{
+					"repoURL":        cfg.RepoURL,
+					"targetRevision": cfg.Branch,
+					"ref":            "values",
+				},
+			},
+			"destination": map[string]any{
+				"server":    "https://kubernetes.default.svc",
+				"namespace": cfg.DestinationNamespace,
+			},
+			"syncPolicy": map[string]any{
+				"syncOptions": []any{"CreateNamespace=true"},
+			},
+		},
+	}
+}
+
+// resolveValuesFile 把两种形态的 valueFiles 条目归一到 values 仓内路径：
+// 双 source 的 "$values/<path>" 去掉 ref 前缀；单 source 的相对路径
+// 以 chart path 为基准解析。两者必须指向同一个 values 文件
+func resolveValuesFile(chartPath, entry string) string {
+	if ref, ok := strings.CutPrefix(entry, "$"); ok {
+		_, rest, _ := strings.Cut(ref, "/")
+		return rest
+	}
+	return path.Clean(path.Join(chartPath, entry))
+}
+
+func TestRenderTakeoverSingleSourceEquivalentToDualSource(t *testing.T) {
+	cfg := testCfg()
+	legacy := legacyDualSourceManifest(cfg)
+	unified, err := RenderTakeoverApplication(cfg)
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+
+	legacySpec, _ := legacy["spec"].(map[string]any)
+	legacySources, _ := legacySpec["sources"].([]any)
+	legacyChart, _ := legacySources[0].(map[string]any)
+	legacyHelm, _ := legacyChart["helm"].(map[string]any)
+	legacyFiles, _ := legacyHelm["valueFiles"].([]any)
+
+	spec, _ := unified["spec"].(map[string]any)
+	source, _ := spec["source"].(map[string]any)
+	helm, _ := source["helm"].(map[string]any)
+	files, _ := helm["valueFiles"].([]any)
+
+	// source.path 一致（同 chart）
+	if source["path"] != legacyChart["path"] {
+		t.Fatalf("chart path 不一致: 单 source %v 双 source %v", source["path"], legacyChart["path"])
+	}
+	// valueFiles 指向同一个 values 文件（$values ref 与相对路径等价）
+	if len(files) != 1 || len(legacyFiles) != 1 ||
+		resolveValuesFile(source["path"].(string), files[0].(string)) !=
+			resolveValuesFile(legacyChart["path"].(string), legacyFiles[0].(string)) {
+		t.Fatalf("values 文件不一致: 单 source %v 双 source %v", files, legacyFiles)
+	}
+	// repoURL/revision 一致（同仓库同分支）
+	if source["repoURL"] != legacyChart["repoURL"] || source["targetRevision"] != legacyChart["targetRevision"] {
+		t.Fatalf("repoURL/revision 不一致: %v vs %v", source, legacyChart)
+	}
+	// destination 一致
+	legacyDest, _ := legacySpec["destination"].(map[string]any)
+	dest, _ := spec["destination"].(map[string]any)
+	if dest["server"] != legacyDest["server"] || dest["namespace"] != legacyDest["namespace"] {
+		t.Fatalf("destination 不一致: %v vs %v", dest, legacyDest)
+	}
+	// project 一致
+	if spec["project"] != legacySpec["project"] {
+		t.Fatalf("project 不一致: %v vs %v", spec["project"], legacySpec["project"])
+	}
+	// 接管标签保留
+	legacyLabels, _ := legacy["metadata"].(map[string]any)["labels"].(map[string]any)
+	labels, _ := unified["metadata"].(map[string]any)["labels"].(map[string]any)
+	for _, key := range []string{LabelManagedBy, LabelTakeover, LabelSourceDeployment} {
+		if labels[key] != legacyLabels[key] {
+			t.Fatalf("标签 %s 不一致: %v vs %v", key, labels[key], legacyLabels[key])
+		}
+	}
+	// 两形态均无 automated、无 Helm 参数 → 首次 Sync 对工作负载无操作
+	for name, m := range map[string]map[string]any{"单source": unified, "双source": legacy} {
+		s, _ := m["spec"].(map[string]any)
+		policy, _ := s["syncPolicy"].(map[string]any)
+		if _, has := policy["automated"]; has {
+			t.Fatalf("%s 不应带 automated", name)
+		}
+		var h map[string]any
+		if src, ok := s["source"].(map[string]any); ok {
+			h, _ = src["helm"].(map[string]any)
+		} else if sources, ok := s["sources"].([]any); ok {
+			first, _ := sources[0].(map[string]any)
+			h, _ = first["helm"].(map[string]any)
+		}
+		if _, has := h["parameters"]; has {
+			t.Fatalf("%s 不应带 Helm 参数", name)
+		}
 	}
 }
 
 func TestEnsureTakeoverSuccess(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Healthy", syncStatus: "Synced", progressing: 2}
-	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true))
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg())
 	if err != nil {
 		t.Fatalf("创建 Application 应成功: %v", err)
 	}
@@ -145,7 +275,7 @@ func TestEnsureTakeoverSuccess(t *testing.T) {
 
 func TestEnsureTakeoverAutoSyncOff(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Healthy", syncStatus: "Synced"}
-	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false))
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg())
 	if err != nil {
 		t.Fatalf("创建 Application 应成功: %v", err)
 	}
@@ -156,7 +286,7 @@ func TestEnsureTakeoverAutoSyncOff(t *testing.T) {
 
 func TestEnsureTakeoverAlreadyExists(t *testing.T) {
 	mgr := &fakeArgoManager{exists: true}
-	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(false))
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg())
 	if !errors.Is(err, ErrArgoAppExists) {
 		t.Fatalf("Application 已存在应报 ErrArgoAppExists: %v", err)
 	}
@@ -167,7 +297,7 @@ func TestEnsureTakeoverAlreadyExists(t *testing.T) {
 
 func TestEnsureTakeoverDegraded(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Degraded", syncStatus: "Synced"}
-	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true))
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg())
 	if err != nil {
 		t.Fatalf("未执行 Sync 时不应按 Health 判定失败: %v", err)
 	}
@@ -178,7 +308,7 @@ func TestEnsureTakeoverDegraded(t *testing.T) {
 
 func TestEnsureTakeoverTimeout(t *testing.T) {
 	mgr := &fakeArgoManager{health: "Progressing", syncStatus: "OutOfSync"}
-	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg(true))
+	err := EnsureTakeoverApplication(context.Background(), mgr, testCfg())
 	if err != nil || mgr.statusCalls != 0 {
 		t.Fatalf("接管创建后不等待同步: %v", err)
 	}
@@ -188,7 +318,7 @@ func TestEnsureTakeoverTimeout(t *testing.T) {
 }
 
 func TestRollbackTakeoverApplication(t *testing.T) {
-	// 已存在：删除
+	// 直接删除，不做存在性预检（存量应用可能挂在旧 project 下，预检会误判漏删）
 	mgr := &fakeArgoManager{exists: true}
 	if err := RollbackTakeoverApplication(context.Background(), mgr, "office-bpm-dev"); err != nil {
 		t.Fatalf("回滚应成功: %v", err)
@@ -196,12 +326,9 @@ func TestRollbackTakeoverApplication(t *testing.T) {
 	if mgr.deleted != 1 {
 		t.Fatalf("应删除 1 次: %d", mgr.deleted)
 	}
-	// 不存在：静默跳过
-	mgr2 := &fakeArgoManager{}
+	// 不存在：底层 404 由适配层静默，回滚仍应发出删除请求
+	mgr2 := &fakeArgoManager{deleteMissing: true}
 	if err := RollbackTakeoverApplication(context.Background(), mgr2, "office-bpm-dev"); err != nil {
-		t.Fatalf("Application 不存在应跳过: %v", err)
-	}
-	if mgr2.deleted != 0 {
-		t.Fatalf("不存在时不应调用删除")
+		t.Fatalf("Application 不存在应静默: %v", err)
 	}
 }

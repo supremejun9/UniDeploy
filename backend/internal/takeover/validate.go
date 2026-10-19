@@ -1,6 +1,7 @@
 package takeover
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -103,6 +104,21 @@ func DeploymentToMap(d *appsv1.Deployment) (map[string]any, error) {
 	return obj, nil
 }
 
+// NormalizeDeploymentTyped 渲染产物经 typed Deployment 往返规范化：
+// API 侧量值/字段表达被标准化（如 resources 0.1 ↔ 100m），与集群读取的
+// live 对象同一表达，避免字面差异被误判为工作负载变更
+func NormalizeDeploymentTyped(rendered map[string]any) (map[string]any, error) {
+	buf, err := json.Marshal(rendered)
+	if err != nil {
+		return nil, fmt.Errorf("序列化渲染产物失败: %w", err)
+	}
+	var dep appsv1.Deployment
+	if err := json.Unmarshal(buf, &dep); err != nil {
+		return nil, fmt.Errorf("解析渲染产物失败: %w", err)
+	}
+	return DeploymentToMap(&dep)
+}
+
 // ValidateRendering 对比现有 Deployment 与渲染产物，输出差异分级报告。
 // 系统字段与 API-server 补全的默认值在两侧对称剔除后再对比。
 func ValidateRendering(existing, rendered map[string]any) *ValidationResult {
@@ -185,6 +201,9 @@ func normalizeManifest(obj map[string]any) map[string]any {
 	}
 	tmplMeta, _ := tmpl["metadata"].(map[string]any)
 	if tmplMeta != nil {
+		// namespace 与 uid/creationTimestamp 同类：API server 注入字段，
+		// 模板渲染产物不含、live 对象带值，两侧对称剔除防假阳性 major
+		delete(tmplMeta, "namespace")
 		delete(tmplMeta, "creationTimestamp")
 		tmplMeta["annotations"] = filterSystemKeys(tmplMeta["annotations"])
 		tmplMeta["labels"] = filterSystemKeys(tmplMeta["labels"])
@@ -232,6 +251,9 @@ func normalizePodSpec(podSpec map[string]any) {
 			if cm["terminationMessagePolicy"] == "File" {
 				delete(cm, "terminationMessagePolicy")
 			}
+			if resourcesEmpty(cm["resources"]) {
+				delete(cm, "resources")
+			}
 			for _, probeKey := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
 				probe, _ := cm[probeKey].(map[string]any)
 				if probe == nil {
@@ -252,6 +274,26 @@ func normalizePodSpec(podSpec map[string]any) {
 			}
 		}
 	}
+}
+
+// resourcesEmpty typed 往返产生的 resources 是否为空结构（nil 或全空子键），
+// 两侧对称剔除
+func resourcesEmpty(v any) bool {
+	if v == nil {
+		return true
+	}
+	r, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"limits", "requests", "claims"} {
+		if s, exists := r[key]; exists && s != nil {
+			if m, isMap := s.(map[string]any); !isMap || len(m) > 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // removeNilKeys 递归删除 nil 值键（对象 marshal 产生的 null 字段，两侧语义等价于缺失）
@@ -334,7 +376,8 @@ func isSystemMetadataKey(key string) bool {
 	if key == "pod-template-hash" || key == "controller-revision-hash" {
 		return true
 	}
-	for _, prefix := range []string{"app.kubernetes.io/", "deployment.kubernetes.io/", "kubectl.kubernetes.io/", "cattle.io/"} {
+	// argocd.argoproj.io/：ArgoCD sync 运行时注入（如 tracking-id），渲染产物天然不含
+	for _, prefix := range []string{"app.kubernetes.io/", "deployment.kubernetes.io/", "kubectl.kubernetes.io/", "cattle.io/", "argocd.argoproj.io/"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}

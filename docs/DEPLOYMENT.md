@@ -210,6 +210,7 @@ INIT_ADMIN_PASSWORD=change-me-admin-password
 
 NOTIFICATION_PROVIDER=none
 APPROVAL_EXPIRE_HOURS=48
+DEPLOYMENT_STALE_THRESHOLD_DAYS=7
 EOF
 sudo chmod 600 /etc/unideploy/unideploy.env
 sudo chown unideploy /etc/unideploy/unideploy.env
@@ -280,6 +281,55 @@ sudo nginx -t && sudo systemctl enable --now nginx && sudo systemctl reload ngin
 ```
 
 HTTPS 同方式一第 6 步（certbot --nginx）。
+
+---
+
+## Redis（多副本必配）
+
+- **何时必须**：多副本部署（K8s `POD_NAMESPACE` 选主形态 / compose `--scale`）必须配置 `REDIS_ADDR`——WS 一次性票据、登录限流计数、GitOps 分布式锁都依赖跨副本共享；置空时退回单副本内存模式（GitOps 并发锁仅单副本安全）
+- **认证**：`REDIS_PASSWORD` 必配（生产），redis 服务端 `requirepass` 与 backend 连接同源同一变量。K8s 形态在 `deploy/k8s/secrets.yaml` 的 `REDIS_PASSWORD` 条目（redis 容器与 backend 经其注入，两侧自动一致）；compose 形态在 `deploy/.env`
+- **持久化语义（数据可丢，明确的设计取舍）**：Redis 只存短生命周期数据（票据 60s TTL、限流计数 15m TTL、锁租约），AOF（everysec）仅缩小进程重启的丢数据窗口；K8s 存储卷为 emptyDir，Pod 重建即丢全部数据，无业务影响
+- **不可用时的降级行为**：WS 票据 fail-closed（前端重新换票即可）；登录限流自动降级为各副本进程内存实现（限流能力保留，仅不再跨副本共享）；GitOps 锁等待超时快速失败（业务重试即可）
+
+### Redis 监控指标
+
+- **`unideploy_redis_up`**（Gauge，每副本独立暴露）：后端每 10 秒 Ping 一次 Redis 刷新，`1`=正常、`0`=异常
+- **指标语义**：
+  - `REDIS_ADDR` 未配置（单副本模式不需要 Redis）→ 恒为 `1`，不触发告警
+  - 配置了但不可用（含启动时 Ping 失败降级的单实例形态）→ `0`，如实反映故障
+- **告警规则**（`deploy/prometheus/alerts.yml` 的 `RedisDown`）：`unideploy_redis_up == 0` 持续 1 分钟，severity=critical——多副本部署下分布式锁失效意味着跨副本 GitOps 写互斥丢失，必须尽快恢复
+- **告警来源说明**：多副本（K8s）形态下 Redis 崩溃通常伴随 backend 连锁报错 + K8s 自愈重启，Prometheus 侧另有 target down 告警兜底；`unideploy_redis_up == 0` 覆盖的是「Redis 活着但 backend 连不上」（认证错误、网络分区、连接池耗尽）与单实例形态无外部兜底的场景，两层告警互补而非重复
+
+---
+
+## 备份与恢复
+
+### 备份策略
+
+| 层 | 频率 | 保留 | 载体 |
+|:--|:--|:--|:--|
+| PVC 本地 | 每日 02:00（Asia/Shanghai） | 最近 7 份 | `unideploy-db-backup` PVC（5Gi） |
+| 对象存储（可选） | 每日 02:00 备份后自动上传 | 30 天（按文件名日期前缀自动清理） | S3 兼容（AWS S3 / MinIO / OSS / COS，经 s5cmd） |
+
+- 实现见 `deploy/k8s/backup-cronjob.yaml`（`pg_dump -Fc` custom 格式，支持并行恢复）；备份失败 Job 标记 Failed，`backoffLimit: 0` 不重试堆积
+- **对象存储为可选降级设计**：`unideploy-secrets` 中 `S3_BUCKET` 为空 = 仅 PVC 备份；配置 `S3_ENDPOINT` / `S3_BUCKET` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` 后自动启用上传。生产务必配置——PVC 与数据库同集群，磁盘故障时两者可能一起丢失
+- 上传失败时本地文件保留（不进清理步骤）、Job 非零退出，人工从 PVC 补传即可
+- 单机/Compose 形态用根目录 `scripts/db-backup/`（backup.sh / restore.sh / verify.sh）
+
+### 恢复流程（手动 Job）
+
+见 `deploy/k8s/restore-job.yaml`（文件头注释含完整命令）：
+
+1. `sed` 替换 `BACKUP_FILE`（PVC 文件名或 `s3://` 全路径）后 `kubectl apply`——Job 创建前自动先做**安全备份**当前库（`pre_restore_<ts>.dump` 落 PVC，误恢复可回滚）
+2. `pg_restore --clean --if-exists --exit-on-error` 恢复（对象级 drop 重建，**幂等**：同一份备份重复执行结果一致）
+3. 自动验证：public schema 表数量 + users/roles/applications/deployment_records 关键表抽查
+4. 演练完 `kubectl delete job unideploy-db-restore`（Job 不可变，重跑前必须删）
+
+### 演练要求
+
+- **建议每月一次**：对最近一份备份在测试环境走完整恢复 + 验证；备份不演练等于没有备份
+- 演练记录留存：备份文件名、恢复耗时、抽查表数与行数、执行人
+- 恢复期间平台只读（恢复覆盖主库数据）；演练库与生产库隔离
 
 ---
 
@@ -367,7 +417,8 @@ kubectl -n unideploy rollout restart statefulset/unideploy-postgres deploy/unide
 cd deploy && docker compose up -d prometheus alertmanager
 curl -s http://127.0.0.1:9090/-/healthy && curl -s http://127.0.0.1:9093/-/healthy
 
-# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 6 条规则处于 inactive/pending 状态
+# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 12 条规则处于 inactive/pending 状态
+#    （platform_events 3 条覆盖事件总线健康：积压/滞留/派发失败）
 
 # 3) 制造 5xx：停掉 postgres，后端所有查库请求（如登录）将返回 500
 docker compose stop postgres
@@ -417,6 +468,21 @@ kubectl -n unideploy exec statefulset/unideploy-postgres -- dropdb -U unideploy 
 kubectl -n unideploy delete job db-backup-manual
 ```
 
+## /metrics 鉴权与网络隔离
+
+`/metrics` 端点不做 JWT 鉴权（抓取器无法携带会话），生产环境建议按纵深防御配置：
+
+1. **配置 `METRICS_TOKEN`**（低成本兜底）：配置后无 `Authorization: Bearer <token>` 的请求一律 401；`release` 模式未配置会在启动日志 Warn
+2. **如果集群 CNI 支持 NetworkPolicy**（Calico/Cilium 等）：叠加 Ingress-only 网络策略，仅放行 Prometheus 与 Ingress Controller 来源（纵深防御）
+3. 两者都做最安全；集群 CNI 不支持时（如 flannel、kindnet——NetworkPolicy 会静默不生效），只能靠 Token 鉴权
+
+配置方式：
+
+- **Token**：`deploy/k8s/secrets.yaml` 加 `METRICS_TOKEN`（`openssl rand -hex 32`），Prometheus 侧对应配置：
+  - ServiceMonitor（Operator）：endpoints 加 `bearerTokenSecret`（见 `deploy/prometheus/servicemonitor.yaml` 注释示例）
+  - 手动抓取配置：`bearer_token`（见 `deploy/prometheus/prometheus-scrape.yml` 注释示例）
+- **NetworkPolicy**：待集群 CNI 支持后启用，方案要点——Ingress-only（Egress 不收紧：平台出站目标全是运行时配置的任意外部 URL，白名单不可枚举），仅放行 Prometheus namespace 与 Ingress Controller namespace 访问 backend:8080
+
 ## 安全清单
 
 - [ ] 修改初始管理员密码（默认 admin/admin123 仅首次登录）
@@ -425,6 +491,7 @@ kubectl -n unideploy delete job db-backup-manual
 - [ ] 生产环境 `APP_MODE=release`（Swagger 自动关闭）
 - [ ] 配置 HTTPS（certbot）后更新 `CORS_ORIGINS`
 - [ ] 集成密钥（ArgoCD Webhook Token / Jenkins Token / Git Webhook Secret）均为随机值
+- [ ] 配置 `METRICS_TOKEN`（/metrics 端点鉴权，见上节）
 
 ## 常见问题
 

@@ -71,13 +71,20 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 			t.Fatalf("Application 平台标签缺失: %v", labels)
 		}
 		spec, _ := m["spec"].(map[string]any)
-		sources, _ := spec["sources"].([]any)
-		if len(sources) != 2 {
-			t.Fatalf("Application 应为双 source 形态: %v", spec["sources"])
+		if _, multi := spec["sources"]; multi {
+			t.Fatalf("Application 应为单 source 形态: %v", spec)
 		}
-		src0, _ := sources[0].(map[string]any)
-		if src0["path"] != "templates/java-springboot" {
-			t.Fatalf("source.path 应为 templates/java-springboot: %v", src0["path"])
+		src, _ := spec["source"].(map[string]any)
+		if src["path"] != "templates/java-springboot" {
+			t.Fatalf("source.path 应为 templates/java-springboot: %v", src)
+		}
+		helm, _ := src["helm"].(map[string]any)
+		files, _ := helm["valueFiles"].([]any)
+		if len(files) != 1 || files[0] != "../../apps/office-bpm/values.yaml" {
+			t.Fatalf("valueFiles 应为相对路径引用 values: %v", files)
+		}
+		if _, has := helm["parameters"]; has {
+			t.Fatalf("接管 Application 不应注入 Helm 参数: %v", helm)
 		}
 		if fx.argo.AutoSyncEnabled("office-bpm-tk-exec") {
 			t.Fatal("接管时 auto-sync 必须关闭")

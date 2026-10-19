@@ -135,6 +135,12 @@ var (
 		Name: "unideploy_argocd_drift_apps",
 		Help: "ArgoCD 处于 OutOfSync 状态的应用数量",
 	})
+	// RedisUp Redis 连通性（1=正常，0=异常）：StartRedisProbe 周期探测刷新；
+	// REDIS_ADDR 未配置（单副本模式不需要）时恒为 1，不参与告警
+	RedisUp = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_redis_up",
+		Help: "Redis 连通性（1=正常，0=异常；未配置 Redis 时恒为 1）",
+	})
 )
 
 // ObserveExternalCall 记录一次外部系统调用：耗时 + 失败计数
@@ -229,6 +235,15 @@ func SetArtifactStorageBytes(bytes int64) {
 // SetArgoCDDriftApps 更新 ArgoCD OutOfSync 应用数
 func SetArgoCDDriftApps(n int) {
 	ArgoCDDriftApps.Set(float64(n))
+}
+
+// SetRedisUp 写入 Redis 连通性指标（1=正常，0=异常）
+func SetRedisUp(up bool) {
+	if up {
+		RedisUp.Set(1)
+		return
+	}
+	RedisUp.Set(0)
 }
 
 // SetDBPoolStats 连接池指标快照：InUse/MaxOpen 直接 Set；

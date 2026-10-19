@@ -328,3 +328,30 @@ func TestLocalChartSourceMissing(t *testing.T) {
 		t.Fatalf("目录不应为空")
 	}
 }
+
+// TestValidateRenderingIgnoresPodTemplateNamespace pod template 的 namespace
+// 是 API server 注入字段（live 带、渲染产物不带），不得判为差异
+func TestValidateRenderingIgnoresPodTemplateNamespace(t *testing.T) {
+	existing := map[string]any{
+		"metadata": map[string]any{"name": "demo", "namespace": "custody"},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"namespace": "custody", "labels": map[string]any{"app": "demo"}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "demo:v1"}}},
+			},
+		},
+	}
+	rendered := map[string]any{
+		"metadata": map[string]any{"name": "demo", "namespace": "custody"},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "demo"}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "demo:v1"}}},
+			},
+		},
+	}
+	result := ValidateRendering(existing, rendered)
+	if !result.Consistent {
+		t.Fatalf("namespace 注入字段不应判为差异: %v", result.Diff)
+	}
+}

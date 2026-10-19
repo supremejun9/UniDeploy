@@ -12,6 +12,7 @@ package main
 //  6. ldap.syncScheduler —— LDAP 定时同步
 //  7. artifact.storageMetrics —— 制品磁盘用量周期导出
 //  8. application.configSnapshotSyncer —— 应用部署配置快照周期刷新
+//  9. deployment.staleActiveCleaner —— 超期在途部署记录强制收敛 failed（第二步 C）
 //
 // 部署/构建状态轮询（poller）本身不做分布式，仍由 leader 单点轮询：
 // 副本扩容是为 HTTP/WS 可用性，不是为水平扩展轮询吞吐（取舍见任务包 08 禁区）。
@@ -265,6 +266,47 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		}
 	})
 
+	// 9. 超期在途部署清理（每 1 小时）：超过 DEPLOYMENT_STALE_THRESHOLD_DAYS
+	// （默认 7 天，0=关闭）仍停留在 pending/running/approved 的记录强制收敛为
+	// failed 并发终态通知（deployment.failed → 通知转写 → outbox → 钉钉/飞书）。
+	// 释放存量在途记录对 GitOpsImage 轮询匹配字段的依赖（第二步 C）——悬挂记录
+	// 会永久占用 app+env 在途互斥索引。启动立即执行一轮（恢复逻辑先于本任务
+	// 完成，7 天阈值远大于恢复收敛窗口，不会误杀刚被恢复跟踪的记录）
+	staleCleanDone := make(chan struct{})
+	safego.Go("deployment.staleActiveCleaner", func() {
+		defer close(staleCleanDone)
+		staleDays := d.cfg.Deployment.StaleActiveDays
+		if staleDays <= 0 {
+			return // 0=关闭清理
+		}
+		threshold := time.Duration(staleDays) * 24 * time.Hour
+		run := func() {
+			// 单轮超时兜底意外挂死（逐条 CAS+事件写，量级极小）
+			runCtx, runCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer runCancel()
+			n, err := d.deploySvc.FailStaleActiveDeployments(runCtx, threshold)
+			if err != nil {
+				logger.L.Error("超期在途部署清理失败", zap.Error(err))
+				return
+			}
+			if n > 0 {
+				logger.L.Warn("超期在途部署清理完成",
+					zap.Int64("converged", n), zap.Duration("threshold", threshold))
+			}
+		}
+		run()
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	})
+
 	// 排空：取消全部任务并等待在途工作退出（超时放弃，未完成部分由 leader 切换后恢复兜底）
 	return func(drainCtx context.Context) {
 		cancel()
@@ -278,6 +320,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			"环境健康探活":  proberDone,
 			"保留策略清理":  retentionDone,
 			"配置快照刷新":  configSyncDone,
+			"在途部署清理":  staleCleanDone,
 		} {
 			select {
 			case <-done:

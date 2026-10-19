@@ -15,89 +15,13 @@ import (
 
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
-	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
 )
-
-func TestPatchValuesImagePreservesOtherConfiguration(t *testing.T) {
-	for _, fixture := range []string{configFixture, strings.Replace(configFixture, "  - name: office-bpm", "  - name: office-bpm\n    image: registry.example:5000/dist/service@sha256:abcdef # keep image comment", 1)} {
-		updated, expected, err := patchValuesImage(fixture, "office-bpm", "kr-local", "v2")
-		if err != nil {
-			t.Fatal(err)
-		}
-		before, _ := validateValues(fixture, "office-bpm", "kr-local")
-		after, _ := validateValues(updated, "office-bpm", "kr-local")
-		bc := before["containers"].([]any)[0].(map[string]any)
-		ac := after["containers"].([]any)[0].(map[string]any)
-		delete(bc, "image")
-		delete(ac, "image")
-		delete(before, "image")
-		delete(after, "image")
-		b, _ := json.Marshal(before)
-		a, _ := json.Marshal(after)
-		if string(a) != string(b) || !strings.Contains(updated, "# CPU comment") {
-			t.Fatalf("changed unrelated values:\n%s", updated)
-		}
-		if strings.Contains(fixture, "@sha256") && (expected != "registry.example:5000/dist/service:v2" || !strings.Contains(updated, "# keep image comment")) {
-			t.Fatalf("lost registry port/comment: %s", expected)
-		}
-		same, _, err := patchValuesImage(updated, "office-bpm", "kr-local", "v2")
-		if err != nil || same != updated {
-			t.Fatal("same version must be idempotent")
-		}
-	}
-	for _, tag := range []string{"", "bad tag", "repo:v2", "@sha256:abc", strings.Repeat("a", 129)} {
-		if _, _, err := patchValuesImage(configFixture, "office-bpm", "kr-local", tag); err == nil {
-			t.Fatalf("accepted invalid tag %q", tag)
-		}
-	}
-	ambiguous := strings.Replace(configFixture, "name: office-bpm\n    env", "name: other\n    env", 1)
-	if _, _, err := patchValuesImage(ambiguous, "office-bpm", "kr-local", "v2"); err == nil {
-		t.Fatal("changed ambiguous container")
-	}
-}
-
-func testGitOpsLive(b *model.TakeoverBinding) map[string]any {
-	return map[string]any{"spec": map[string]any{
-		"project": b.Project, "destination": map[string]any{"namespace": b.Namespace, "server": "https://kubernetes.default.svc"},
-		"sources": []any{
-			map[string]any{"repoURL": b.RepoURL, "targetRevision": b.Revision, "path": b.ChartPath, "helm": map[string]any{"valueFiles": []any{"$values/" + b.ValuesPath}}},
-			map[string]any{"repoURL": b.RepoURL, "targetRevision": b.Revision, "ref": "values"},
-		},
-	}}
-}
-
-func TestValidateGitOpsSource(t *testing.T) {
-	b := &model.TakeoverBinding{Namespace: "kr-local", Project: "zh", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/office-bpm/values.yaml"}
-	if err := validateGitOpsSource(testGitOpsLive(b), b); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"repoURL", "targetRevision", "path", "valueFiles", "parameters", "valuesObject", "namespace"} {
-		live := testGitOpsLive(b)
-		spec := live["spec"].(map[string]any)
-		chart := spec["sources"].([]any)[0].(map[string]any)
-		helm := chart["helm"].(map[string]any)
-		switch field {
-		case "valueFiles":
-			helm[field] = []any{"$values/apps/other/values.yaml"}
-		case "parameters":
-			helm[field] = []any{map[string]any{"name": "image.tag", "value": "override"}}
-		case "valuesObject":
-			helm[field] = map[string]any{"image": "override"}
-		case "namespace":
-			spec["destination"].(map[string]any)[field] = "other"
-		default:
-			chart[field] = "other"
-		}
-		if err := validateGitOpsSource(live, b); err == nil {
-			t.Fatalf("accepted mismatched %s", field)
-		}
-	}
-}
 
 func TestGitOpsMissingImageSummaryFallsBackToBoundDeployment(t *testing.T) {
 	calls := 0
@@ -136,296 +60,6 @@ func TestGitOpsMissingImageSummaryFallsBackToBoundDeployment(t *testing.T) {
 	before := calls
 	if matched, _ := matchesDeploymentImage(context.Background(), record, status, env); matched || calls != before {
 		t.Fatal("masked an explicit old-image summary")
-	}
-}
-
-func TestGitOpsAutoSyncEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		policy any
-		want   bool
-	}{
-		{"missing", nil, false},
-		{"null automated", map[string]any{"automated": nil}, false},
-		{"empty automated", map[string]any{"automated": map[string]any{}}, true},
-		{"null flag", map[string]any{"automated": map[string]any{"enabled": nil}}, true},
-		{"enabled", map[string]any{"automated": map[string]any{"enabled": true}}, true},
-		{"disabled", map[string]any{"automated": map[string]any{"enabled": false, "selfHeal": true}}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := gitOpsAutoSyncEnabled(map[string]any{"spec": map[string]any{"syncPolicy": tc.policy}}); got != tc.want {
-				t.Fatalf("enabled = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestGitOpsDeploymentLifecycle(t *testing.T) {
-	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.DeploymentRecord{}, &model.GitLabRepo{}, &model.RegistryCredential{}); err != nil {
-		t.Fatal(err)
-	}
-	for _, scenario := range []string{"deploy", "auto sync", "auto sync disabled", "sync failure", "manual sync", "manual sync binding changed", "approval", "approval via sync", "approval binding changed", "rollback", "rollback approval", "conflict", "binding changed", "wrong environment"} {
-		t.Run(scenario, func(t *testing.T) {
-			tx := db.Begin()
-			t.Cleanup(func() { tx.Rollback() })
-			content, commits, syncs, valuesReads := "", 0, 0, 0
-			sourceChanged := false
-			approvalScenario := scenario == "approval" || scenario == "approval via sync" || scenario == "approval binding changed"
-			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				p, _ := url.PathUnescape(r.URL.EscapedPath())
-				switch {
-				case strings.Contains(p, "/repository/branches/"):
-					json.NewEncoder(w).Encode(map[string]string{"name": "master"})
-				case strings.HasSuffix(p, "/repository/commits"):
-					commits++
-					var payload struct {
-						Branch  string
-						Actions []map[string]string
-					}
-					json.NewDecoder(r.Body).Decode(&payload)
-					// conflict 场景：首次提交携带旧快照（old-sha）被 GitLab 400 拒绝，
-					// 写入器必须重读（得到 concurrent-sha）后重新 patch 提交，不得绕过乐观锁
-					expect := "old-sha"
-					if scenario == "conflict" && commits > 1 {
-						expect = "concurrent-sha"
-					}
-					if payload.Branch != "master" || len(payload.Actions) != 1 || payload.Actions[0]["last_commit_id"] != expect {
-						t.Error("unsafe commit")
-					}
-					if scenario == "conflict" && commits == 1 {
-						w.WriteHeader(http.StatusBadRequest)
-						w.Write([]byte(`{"message": "409 last_commit_id is stale"}`))
-						return
-					}
-					decoded, _ := base64.StdEncoding.DecodeString(payload.Actions[0]["content"])
-					content = string(decoded)
-					json.NewEncoder(w).Encode(map[string]string{"id": "new-sha"})
-				case strings.HasSuffix(p, "/repository/tree"):
-					if r.URL.Query().Get("ref") != "repo-sha" {
-						t.Error("unpinned Chart")
-					}
-					files := []map[string]string{}
-					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, e error) error {
-						if e != nil {
-							return e
-						}
-						if !d.IsDir() {
-							files = append(files, map[string]string{"type": "blob", "path": "templates/generic/" + strings.TrimPrefix(p, "../../../templates-seed/generic/")})
-						}
-						return nil
-					})
-					json.NewEncoder(w).Encode(files)
-				case strings.Contains(p, "/repository/files/"):
-					file := strings.SplitN(p, "/repository/files/", 2)[1]
-					body, last := content, "old-sha"
-					if strings.HasPrefix(file, "templates/generic/") {
-						b, e := os.ReadFile("../../../templates-seed/generic/" + strings.TrimPrefix(file, "templates/generic/"))
-						if e != nil {
-							t.Error(e)
-							w.WriteHeader(404)
-							return
-						}
-						body = string(b)
-					} else {
-						valuesReads++
-						if scenario == "conflict" && valuesReads > 1 {
-							last = "concurrent-sha"
-						}
-					}
-					json.NewEncoder(w).Encode(gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(body)), LastCommitID: last, CommitID: "repo-sha"})
-				default:
-					t.Errorf("unexpected Git request %s %s", r.Method, p)
-					w.WriteHeader(404)
-				}
-			}))
-			t.Cleanup(git.Close)
-			var binding *model.TakeoverBinding
-			liveImage := "example.com/office-bpm:current"
-			argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync") {
-					syncs++
-					if scenario == "auto sync" || scenario == "sync failure" {
-						w.WriteHeader(http.StatusBadRequest)
-						w.Write([]byte(`{"code":9,"message":"another operation is already in progress"}`))
-						return
-					}
-					w.Write([]byte(`{}`))
-					return
-				}
-				if r.Method != http.MethodGet {
-					t.Errorf("must not replace live Argo spec: %s", r.Method)
-					w.WriteHeader(500)
-					return
-				}
-				live := testGitOpsLive(binding)
-				if scenario == "auto sync" || scenario == "auto sync disabled" {
-					automated := map[string]any{}
-					if scenario == "auto sync disabled" {
-						automated["enabled"] = false
-					}
-					live["spec"].(map[string]any)["syncPolicy"] = map[string]any{"automated": automated}
-				}
-				if scenario == "binding changed" || sourceChanged {
-					live["spec"].(map[string]any)["project"] = "other"
-				}
-				live["status"] = map[string]any{"health": map[string]string{"status": "Healthy"}, "sync": map[string]string{"status": "Synced"}, "summary": map[string]any{"images": []string{liveImage}}}
-				json.NewEncoder(w).Encode(live)
-			}))
-			t.Cleanup(argo.Close)
-			seed := seedDeploymentFixture(t, tx, model.DeploymentStatusSuccess, "admin", argo.URL, nil)
-			apps, envs, deploys := repository.NewApplicationRepository(tx), repository.NewEnvironmentRepository(tx), repository.NewDeploymentRepository(tx)
-			app, _ := apps.FindByID(context.Background(), seed.ApplicationID)
-			env, _ := envs.FindByID(context.Background(), seed.EnvironmentID)
-			repo := model.GitLabRepo{Name: "config-" + app.Name, URL: git.URL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
-			if err := tx.Create(&repo).Error; err != nil {
-				t.Fatal(err)
-			}
-			binding = &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "kr-local", ArgoCDApplication: seed.ArgoCDApplicationName, Project: "zh", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + app.Name + "/values.yaml"}
-			app.Takeover = binding
-			if err := tx.Save(app).Error; err != nil {
-				t.Fatal(err)
-			}
-			content = strings.ReplaceAll(configFixture, "office-bpm", app.Name)
-			if approvalScenario {
-				if err := tx.Model(env).Updates(map[string]any{"require_approval": true, "default_approvers": model.StringList{"admin"}}).Error; err != nil {
-					t.Fatal(err)
-				}
-			}
-			appSvc := &ApplicationService{apps: apps, gitlabs: repository.NewGitLabRepoRepository(tx)}
-			// GitOps 写入前置校验要求装配锁：NewLocker(nil) 退化为进程内 Mutex（单副本语义）
-			appSvc.SetGitOpsLocker(gitops.NewLocker(nil, 0, 0))
-			svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(tx), nil, time.Hour)
-			svc.SetApplicationService(appSvc)
-			svc.pollInterval = time.Hour
-			t.Cleanup(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				defer cancel()
-				svc.DrainPollers(ctx)
-			})
-			user := middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin}
-			input := CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2"}
-			if scenario == "wrong environment" {
-				input.EnvironmentID = "00000000-0000-0000-0000-000000000001"
-			}
-			record, err := svc.CreateDeployment(context.Background(), input, user)
-			if scenario == "sync failure" {
-				if err == nil || commits != 1 || syncs != 1 || !strings.Contains(err.Error(), "another operation is already in progress") {
-					t.Fatalf("lost sync cause: %v", err)
-				}
-				var public *errx.AppError
-				if !errx.As(err, &public) || !strings.Contains(public.Message, "镜像配置已提交 GitLab") || strings.Contains(public.Message, "another operation") {
-					t.Fatalf("unsafe or generic public error: %v", err)
-				}
-				return
-			}
-			if scenario == "conflict" {
-				// GitLab 400（乐观锁过期）触发写入器重读重试：第二次提交基于最新内容，
-				// 部署链路最终成功；提交必须恰好 2 次（无中间投机写入），同步恰好 1 次
-				if err != nil || commits != 2 || syncs != 1 {
-					t.Fatalf("conflict retry: err=%v commits=%d syncs=%d", err, commits, syncs)
-				}
-				return
-			}
-			if scenario == "binding changed" || scenario == "wrong environment" {
-				if err == nil || commits != 0 || syncs != 0 {
-					t.Fatalf("unsafe failure: commits %d syncs %d err %v", commits, syncs, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if approvalScenario {
-				if record.Status != model.DeploymentStatusPendingApproval || commits != 0 || syncs != 0 {
-					t.Fatal("wrote before approval")
-				}
-				if _, err := svc.SyncDeployment(context.Background(), record.ID, user); err == nil {
-					t.Fatal("sync bypassed approval")
-				}
-				if err := tx.Model(record).Update("status", model.DeploymentStatusApproved).Error; err != nil {
-					t.Fatal(err)
-				}
-				if scenario == "approval binding changed" {
-					if err := tx.Model(record).Update("path", "templates/other").Error; err != nil {
-						t.Fatal(err)
-					}
-					if _, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID); errx.Code(err) != 40901 || commits != 0 || syncs != 0 {
-						t.Fatalf("changed binding executed: %v", err)
-					}
-					stored, err := deploys.FindByID(context.Background(), record.ID)
-					if err != nil || stored.Status != model.DeploymentStatusFailed {
-						t.Fatalf("invalid approved record was not failed: %+v %v", stored, err)
-					}
-					return
-				}
-				if scenario == "approval via sync" {
-					record, err = svc.SyncDeployment(context.Background(), record.ID, user)
-				} else {
-					record, err = svc.ExecuteApprovedDeployment(context.Background(), record.ID)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			if record.Namespace != binding.Namespace {
-				t.Fatalf("wrong deployment namespace: %q", record.Namespace)
-			}
-			if scenario == "manual sync" || scenario == "manual sync binding changed" {
-				sourceChanged = scenario == "manual sync binding changed"
-				synced, err := svc.SyncDeployment(context.Background(), record.ID, user)
-				if sourceChanged {
-					if errx.Code(err) != 40901 || commits != 1 || syncs != 1 {
-						t.Fatalf("changed live source was synchronized: %v", err)
-					}
-					return
-				}
-				if err != nil || synced.Status != model.DeploymentStatusRunning || commits != 1 {
-					t.Fatalf("manual sync failed or wrote Git again: %+v %v", synced, err)
-				}
-			}
-			expected := "example.com/" + app.Name + ":v2"
-			wantSyncs := 1
-			if scenario == "auto sync" {
-				wantSyncs = 0
-			} else if scenario == "manual sync" {
-				wantSyncs = 2
-			}
-			if record.GitOpsImage != expected || commits != 1 || syncs != wantSyncs || record.ArgoCDApplicationName != binding.ArgoCDApplication {
-				t.Fatalf("wrong deployment: image=%s commits=%d syncs=%d", record.GitOpsImage, commits, syncs)
-			}
-			_, handled, err := svc.HandleArgoCDStatusChange(context.Background(), binding.ArgoCDApplication, "Healthy", "Synced")
-			if err != nil || handled {
-				t.Fatal("old image health completed new release")
-			}
-			liveImage = expected
-			_, handled, err = svc.HandleArgoCDStatusChange(context.Background(), binding.ArgoCDApplication, "Healthy", "Synced")
-			if err != nil || !handled {
-				t.Fatalf("new image did not complete: %v", err)
-			}
-			if scenario == "rollback" || scenario == "rollback approval" {
-				content, _, _ = patchValuesImage(content, app.Name, binding.Namespace, "v3")
-				if scenario == "rollback approval" {
-					if err := tx.Model(env).Updates(map[string]any{"require_approval": true, "rollback_require_approval": true, "default_approvers": model.StringList{"admin"}}).Error; err != nil {
-						t.Fatal(err)
-					}
-				}
-				rolled, e := svc.RollbackDeployment(context.Background(), record.ID, RollbackInput{Reason: "restore"}, user)
-				if scenario == "rollback approval" {
-					if e != nil || rolled.Status != model.DeploymentStatusPendingApproval || commits != 1 || syncs != 1 {
-						t.Fatalf("rollback bypassed approval: %+v %v", rolled, e)
-					}
-					if e = tx.Model(rolled).Update("status", model.DeploymentStatusApproved).Error; e != nil {
-						t.Fatal(e)
-					}
-					rolled, e = svc.ExecuteApprovedDeployment(context.Background(), rolled.ID)
-				}
-				if e != nil || rolled.GitOpsImage != expected || commits != 2 || syncs != 2 {
-					t.Fatalf("rollback must write values: %v", e)
-				}
-			}
-		})
 	}
 }
 
@@ -472,4 +106,463 @@ func TestGitOpsImageTagsUseValuesRepositoryAndMatchingCredential(t *testing.T) {
 	if _, err := svc.ListImageTags(context.Background(), app.ID, 10); err == nil || registryCalls != 1 {
 		t.Fatal("sent credential to mismatched host")
 	}
+}
+
+// TestGitOpsUnifiedDeploymentLifecycle 统一部署链路（接管应用与普通应用同走
+// EnsureApplicationSafe → EnsureApplication upsert，不再 patch values）：
+//   - migrate clean：渲染目标与 live 仅差目标镜像 → 放行 upsert（spec 带 image.tag + automated）
+//   - migrate workload change：values 与 live 有工作负载差异 → 40901 + 差异详情，不写 ArgoCD
+//   - migrate workload change force：用户确认后 force 重提交 → upsert
+//   - already migrated：live 已带 image.tag 参数 → 直接 upsert（无需干跑）
+//   - manual sync / binding changed / wrong environment：记录与绑定一致性
+func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.DeploymentRecord{}, &model.GitLabRepo{}, &model.RegistryCredential{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []string{"migrate clean", "migrate workload change", "migrate workload change force", "already migrated", "manual sync", "binding changed", "wrong environment"} {
+		t.Run(scenario, func(t *testing.T) {
+			tx := db.Begin()
+			t.Cleanup(func() { tx.Rollback() })
+			workloadChanged := scenario == "migrate workload change" || scenario == "migrate workload change force"
+			force := scenario == "migrate workload change force"
+			alreadyMigrated := scenario == "already migrated"
+
+			// ---- 假 GitLab：模板仓 chart（templates-seed）+ 应用 values ----
+			var valuesContent string
+			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				p, _ := url.PathUnescape(r.URL.EscapedPath())
+				switch {
+				case strings.HasSuffix(p, "/repository/tree"):
+					files := []map[string]string{}
+					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, e error) error {
+						if e != nil {
+							return e
+						}
+						if !d.IsDir() {
+							files = append(files, map[string]string{"type": "blob", "path": "templates/generic/" + strings.TrimPrefix(p, "../../../templates-seed/generic/")})
+						}
+						return nil
+					})
+					json.NewEncoder(w).Encode(files)
+				case strings.Contains(p, "/repository/files/"):
+					file := strings.SplitN(p, "/repository/files/", 2)[1]
+					body := valuesContent
+					if strings.HasPrefix(file, "templates/generic/") {
+						b, e := os.ReadFile("../../../templates-seed/generic/" + strings.TrimPrefix(file, "templates/generic/"))
+						if e != nil {
+							t.Error(e)
+							w.WriteHeader(404)
+							return
+						}
+						body = string(b)
+					}
+					json.NewEncoder(w).Encode(gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(body)), LastCommitID: "repo-sha", CommitID: "repo-sha"})
+				default:
+					t.Errorf("unexpected Git request %s %s", r.Method, p)
+					w.WriteHeader(404)
+				}
+			}))
+			t.Cleanup(git.Close)
+
+			// ---- 假集群：live Deployment = 旧 values（replicas=0, 镜像 current）渲染产物 ----
+			var liveDep []byte
+			liveAppName := ""
+
+			// ---- 假 ArgoCD：live 应用 + upsert（POST 409 → GET → PUT）----
+			var stored map[string]any
+			puts := 0
+			liveImage := "example.com/" + liveAppName + ":current"
+			argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/applications" {
+					w.WriteHeader(http.StatusConflict)
+					w.Write([]byte(`{"message": "existing application"}`))
+					return
+				}
+				if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/applications/") {
+					var body map[string]any
+					json.NewDecoder(r.Body).Decode(&body)
+					stored = body["spec"].(map[string]any)
+					puts++
+					liveImage = "example.com/office-bpm:" + storedImageTag(stored)
+					return
+				}
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync") {
+					w.Write([]byte(`{}`))
+					return
+				}
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected Argo request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(500)
+					return
+				}
+				spec := map[string]any{
+					"project": "dev",
+					"source": map[string]any{
+						"repoURL": git.URL + "/team/config.git", "targetRevision": "master", "path": "templates/generic",
+						"helm": map[string]any{"releaseName": liveAppName, "valueFiles": []any{"../../apps/" + liveAppName + "/values.yaml"}},
+					},
+					"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "kr-local"},
+					"syncPolicy":  map[string]any{"syncOptions": []any{"CreateNamespace=true"}},
+				}
+				if alreadyMigrated || stored != nil {
+					src := spec["source"].(map[string]any)
+					helm := src["helm"].(map[string]any)
+					helm["parameters"] = []any{map[string]any{"name": "image.tag", "value": liveImage[strings.LastIndex(liveImage, ":")+1:]}}
+					spec["syncPolicy"] = map[string]any{"automated": map[string]any{"prune": true, "selfHeal": true}, "syncOptions": []any{"CreateNamespace=true"}}
+				}
+				json.NewEncoder(w).Encode(map[string]any{
+					"metadata": map[string]any{"name": strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")},
+					"spec":     spec,
+					"status":   map[string]any{"health": map[string]string{"status": "Healthy"}, "sync": map[string]string{"status": "Synced"}, "summary": map[string]any{"images": []string{liveImage}}},
+				})
+			}))
+			t.Cleanup(argo.Close)
+
+			seed := seedDeploymentFixture(t, tx, model.DeploymentStatusSuccess, "admin", argo.URL, nil)
+			apps, envs := repository.NewApplicationRepository(tx), repository.NewEnvironmentRepository(tx)
+			app, _ := apps.FindByID(context.Background(), seed.ApplicationID)
+			env, _ := envs.FindByID(context.Background(), seed.EnvironmentID)
+
+			repo := model.GitLabRepo{Name: "config-" + app.Name, URL: git.URL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
+			if err := tx.Create(&repo).Error; err != nil {
+				t.Fatal(err)
+			}
+			binding := &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "kr-local", ArgoCDApplication: seed.ArgoCDApplicationName, Project: "zh", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + app.Name + "/values.yaml"}
+			app.Takeover = binding
+			if err := tx.Save(app).Error; err != nil {
+				t.Fatal(err)
+			}
+			valuesContent = strings.ReplaceAll(configFixture, "office-bpm", app.Name)
+			if workloadChanged {
+				valuesContent = strings.Replace(valuesContent, "replicas: 0", "replicas: 1", 1)
+			}
+			// live Deployment = 集群现状（旧配置 replicas=0）；target 渲染读新 values
+			liveDep = renderFixtureDeployment(t, app.Name, strings.ReplaceAll(configFixture, "office-bpm", app.Name))
+			liveAppName = app.Name
+			kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + k8sFakeURL(t, liveDep, app.Name) + "\ncontexts:\n- name: local\n  context: {cluster: local, user: reader}\ncurrent-context: local\nusers:\n- name: reader\n  user: {}\n"
+			if err := tx.Model(env).Update("k8s_kubeconfig", kubeconfig).Error; err != nil {
+				t.Fatal(err)
+			}
+			appSvc := &ApplicationService{apps: apps, gitlabs: repository.NewGitLabRepoRepository(tx)}
+			svc := NewDeploymentService(apps, envs, repository.NewDeploymentRepository(tx), DefaultArgoCDClientFactory, repository.NewApprovalRepository(tx), nil, time.Hour)
+			svc.SetApplicationService(appSvc)
+			svc.pollInterval = time.Hour
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				svc.DrainPollers(ctx)
+			})
+			user := middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin}
+			input := CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2", Force: force}
+			if scenario == "wrong environment" {
+				input.EnvironmentID = "00000000-0000-0000-0000-000000000001"
+			}
+			record, err := svc.CreateDeployment(context.Background(), input, user)
+			switch scenario {
+			case "migrate workload change":
+				if errx.Code(err) != 40901 || puts != 0 {
+					t.Fatalf("expected workload-change 409 without upsert: err=%v puts=%d", err, puts)
+				}
+				var appErr *errx.AppError
+				if !errx.As(err, &appErr) || appErr.Detail == nil {
+					t.Fatalf("missing diff detail: %v", err)
+				}
+				detail, ok := appErr.Detail.(WorkloadChangeDetail)
+				if !ok || detail.Type != "workload_change_requires_confirmation" || len(detail.Diff) == 0 {
+					t.Fatalf("bad detail: %+v", appErr.Detail)
+				}
+				// CreateDeployment 失败路径返回 nil record；终态以库为准
+				var failed int64
+				tx.Unscoped().Model(&model.DeploymentRecord{}).Where("application_id = ? AND status = ?", app.ID, model.DeploymentStatusFailed).Count(&failed)
+				if failed != 1 {
+					t.Fatalf("record should be failed: %d", failed)
+				}
+				return
+			case "wrong environment":
+				if err == nil || puts != 0 {
+					t.Fatalf("unsafe failure: puts %d err %v", puts, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if puts != 1 || record.GitOpsImage != "" {
+				t.Fatalf("expected single upsert without GitOpsImage: puts=%d gitops=%q", puts, record.GitOpsImage)
+			}
+			src, _ := stored["source"].(map[string]any)
+			helm, _ := src["helm"].(map[string]any)
+			params, _ := helm["parameters"].([]any)
+			if len(params) != 1 || params[0].(map[string]any)["value"] != "v2" {
+				t.Fatalf("upserted spec must inject image.tag=v2: %v", helm)
+			}
+			policy, _ := stored["syncPolicy"].(map[string]any)
+			if _, has := policy["automated"]; !has {
+				t.Fatalf("upserted spec must enable automated: %v", policy)
+			}
+			if record.Status != model.DeploymentStatusPending {
+				t.Fatalf("record should stay pending until sync converges: %s", record.Status)
+			}
+			if scenario == "manual sync" || scenario == "binding changed" {
+				if scenario == "binding changed" {
+					if err := tx.Model(record).Update("path", "templates/other").Error; err != nil {
+						t.Fatal(err)
+					}
+					if _, err := svc.SyncDeployment(context.Background(), record.ID, user); errx.Code(err) != 40901 {
+						t.Fatalf("changed binding must be rejected: %v", err)
+					}
+					return
+				}
+				synced, err := svc.SyncDeployment(context.Background(), record.ID, user)
+				if err != nil || synced.Status != model.DeploymentStatusRunning {
+					t.Fatalf("manual sync failed: %+v %v", synced, err)
+				}
+			}
+			// 迁移后自动同步把工作负载拉到目标镜像：状态收敛 success
+			liveImage = "example.com/" + liveAppName + ":v2"
+			_, handled, err := svc.HandleArgoCDStatusChange(context.Background(), binding.ArgoCDApplication, "Healthy", "Synced")
+			if err != nil || !handled {
+				t.Fatalf("new image did not complete: %v", err)
+			}
+		})
+	}
+}
+
+func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.DeploymentRecord{}, &model.GitLabRepo{}, &model.RegistryCredential{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []string{"rollback", "approval", "approval workload change"} {
+		t.Run(scenario, func(t *testing.T) {
+			tx := db.Begin()
+			t.Cleanup(func() { tx.Rollback() })
+			var valuesContent string
+			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				p, _ := url.PathUnescape(r.URL.EscapedPath())
+				switch {
+				case strings.HasSuffix(p, "/repository/tree"):
+					files := []map[string]string{}
+					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, e error) error {
+						if e != nil {
+							return e
+						}
+						if !d.IsDir() {
+							files = append(files, map[string]string{"type": "blob", "path": "templates/generic/" + strings.TrimPrefix(p, "../../../templates-seed/generic/")})
+						}
+						return nil
+					})
+					json.NewEncoder(w).Encode(files)
+				case strings.Contains(p, "/repository/files/"):
+					file := strings.SplitN(p, "/repository/files/", 2)[1]
+					body := valuesContent
+					if strings.HasPrefix(file, "templates/generic/") {
+						b, e := os.ReadFile("../../../templates-seed/generic/" + strings.TrimPrefix(file, "templates/generic/"))
+						if e != nil {
+							t.Error(e)
+							w.WriteHeader(404)
+							return
+						}
+						body = string(b)
+					}
+					json.NewEncoder(w).Encode(gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(body)), LastCommitID: "repo-sha", CommitID: "repo-sha"})
+				default:
+					t.Errorf("unexpected Git request %s %s", r.Method, p)
+					w.WriteHeader(404)
+				}
+			}))
+			t.Cleanup(git.Close)
+
+			var liveDep []byte
+			var stored map[string]any
+			puts := 0
+			liveImage := ""
+			liveAppName := ""
+			argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/applications" {
+					w.WriteHeader(http.StatusConflict)
+					w.Write([]byte(`{}`))
+					return
+				}
+				if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/applications/") {
+					var body map[string]any
+					json.NewDecoder(r.Body).Decode(&body)
+					stored = body["spec"].(map[string]any)
+					puts++
+					return
+				}
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected Argo request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(500)
+					return
+				}
+				helm := map[string]any{"releaseName": liveAppName, "valueFiles": []any{"../../apps/" + liveAppName + "/values.yaml"}}
+				if stored != nil {
+					helm["parameters"] = []any{map[string]any{"name": "image.tag", "value": "v2"}}
+				}
+				json.NewEncoder(w).Encode(map[string]any{
+					"metadata": map[string]any{"name": strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")},
+					"spec": map[string]any{
+						"project":     "dev",
+						"source":      map[string]any{"repoURL": git.URL + "/team/config.git", "targetRevision": "master", "path": "templates/generic", "helm": helm},
+						"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "kr-local"},
+					},
+					"status": map[string]any{"health": map[string]string{"status": "Healthy"}, "sync": map[string]string{"status": "Synced"}, "summary": map[string]any{"images": []string{liveImage}}},
+				})
+			}))
+			t.Cleanup(argo.Close)
+
+			seed := seedDeploymentFixture(t, tx, model.DeploymentStatusSuccess, "admin", argo.URL, nil)
+			apps, envs := repository.NewApplicationRepository(tx), repository.NewEnvironmentRepository(tx)
+			app, _ := apps.FindByID(context.Background(), seed.ApplicationID)
+			env, _ := envs.FindByID(context.Background(), seed.EnvironmentID)
+			repo := model.GitLabRepo{Name: "config-" + app.Name, URL: git.URL + "/team/config.git", Purpose: model.GitLabRepoPurposeTemplate, Token: "fixture-token", DefaultBranch: "master"}
+			if err := tx.Create(&repo).Error; err != nil {
+				t.Fatal(err)
+			}
+			binding := &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "kr-local", ArgoCDApplication: seed.ArgoCDApplicationName, Project: "zh", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + app.Name + "/values.yaml"}
+			app.Takeover = binding
+			if err := tx.Save(app).Error; err != nil {
+				t.Fatal(err)
+			}
+			valuesContent = strings.ReplaceAll(configFixture, "office-bpm", app.Name)
+			if scenario == "approval workload change" {
+				valuesContent = strings.Replace(valuesContent, "replicas: 0", "replicas: 1", 1)
+			}
+			// live Deployment = 集群现状（旧配置）
+			liveDep = renderFixtureDeployment(t, app.Name, strings.ReplaceAll(configFixture, "office-bpm", app.Name))
+			liveImage = "example.com/" + app.Name + ":v2"
+			liveAppName = app.Name
+			// rollback 场景 live 已迁移（带 image.tag 参数）；approval 场景保持未迁移
+			//（验证审批执行触达干跑校验）
+			if scenario == "rollback" {
+				stored = map[string]any{"project": "dev"}
+			}
+			kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + k8sFakeURL(t, liveDep, app.Name) + "\ncontexts:\n- name: local\n  context: {cluster: local, user: reader}\ncurrent-context: local\nusers:\n- name: reader\n  user: {}\n"
+			updates := map[string]any{"k8s_kubeconfig": kubeconfig}
+			if scenario != "rollback" {
+				updates["require_approval"] = true
+				updates["default_approvers"] = model.StringList{"admin"}
+			}
+			if err := tx.Model(env).Updates(updates).Error; err != nil {
+				t.Fatal(err)
+			}
+			appSvc := &ApplicationService{apps: apps, gitlabs: repository.NewGitLabRepoRepository(tx)}
+			svc := NewDeploymentService(apps, envs, repository.NewDeploymentRepository(tx), DefaultArgoCDClientFactory, repository.NewApprovalRepository(tx), nil, time.Hour)
+			svc.SetApplicationService(appSvc)
+			svc.pollInterval = time.Hour
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				svc.DrainPollers(ctx)
+			})
+			user := middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin}
+			record, err := svc.CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v3"}, user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "rollback" {
+				// 首次部署（已迁移 live 直通 upsert）收敛成功后作为回滚目标
+				if puts != 1 {
+					t.Fatalf("initial deploy should upsert once: puts=%d", puts)
+				}
+				if err := tx.Model(record).Update("status", model.DeploymentStatusSuccess).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "approval workload change" {
+				// 审批发起不触达 ArgoCD；执行时干跑拦截
+				if record.Status != model.DeploymentStatusPendingApproval || puts != 0 {
+					t.Fatalf("approval should not touch ArgoCD: %s puts=%d", record.Status, puts)
+				}
+				if err := tx.Model(record).Update("status", model.DeploymentStatusApproved).Error; err != nil {
+					t.Fatal(err)
+				}
+				if _, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID); errx.Code(err) != 40901 || puts != 0 {
+					t.Fatalf("workload change must block execution: %v puts=%d", err, puts)
+				}
+				return
+			}
+			if scenario == "approval" {
+				if record.Status != model.DeploymentStatusPendingApproval {
+					t.Fatalf("expected pending_approval: %s", record.Status)
+				}
+				if err := tx.Model(record).Update("status", model.DeploymentStatusApproved).Error; err != nil {
+					t.Fatal(err)
+				}
+				record, err = svc.ExecuteApprovedDeployment(context.Background(), record.ID)
+			} else {
+				record, err = svc.RollbackDeployment(context.Background(), record.ID, RollbackInput{Reason: "restore"}, user)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPuts := 2
+			if scenario == "approval" {
+				wantPuts = 1 // 审批发起不触达 ArgoCD，仅执行时 upsert
+			}
+			if puts != wantPuts || record.Status != model.DeploymentStatusPending {
+				t.Fatalf("unified write failed: puts=%d status=%s err=%v", puts, record.Status, err)
+			}
+		})
+	}
+}
+
+// ---- 测试辅助 ----
+
+// renderFixtureDeployment 用当前 values 渲染 generic chart，产出假集群的 live Deployment JSON
+func renderFixtureDeployment(t *testing.T, appName, values string) []byte {
+	t.Helper()
+	parsed, err := validateValues(values, appName, "kr-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.Abs("../../../templates-seed/generic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := takeover.RenderChart(dir, parsed, appName, "kr-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep, err := takeover.ExtractRenderedDeployment(files, appName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(dep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// k8sFakeURL 返回一个只读 Deployment 的假集群地址
+func k8sFakeURL(t *testing.T, liveDep []byte, name string) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/apis/apps/v1/namespaces/kr-local/deployments/"+name, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(liveDep)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func storedImageTag(spec map[string]any) string {
+	src, _ := spec["source"].(map[string]any)
+	helm, _ := src["helm"].(map[string]any)
+	params, _ := helm["parameters"].([]any)
+	for _, p := range params {
+		if pm, ok := p.(map[string]any); ok && pm["name"] == "image.tag" {
+			v, _ := pm["value"].(string)
+			return v
+		}
+	}
+	return ""
 }

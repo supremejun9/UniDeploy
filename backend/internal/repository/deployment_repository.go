@@ -170,6 +170,17 @@ func ActiveDeploymentStatuses() []string {
 	}
 }
 
+// StaleActiveDeploymentStatuses 在途清理的目标状态集合：pending/running/approved。
+// pending_approval 不在其中——它由审批超时扫描（AutoExpire）按审批时限收敛，
+// 7 天的清理阈值不应覆盖审批流程自身的生命周期
+func StaleActiveDeploymentStatuses() []string {
+	return []string{
+		model.DeploymentStatusPending,
+		model.DeploymentStatusRunning,
+		model.DeploymentStatusApproved,
+	}
+}
+
 // FindActiveByAppAndEnv 查询同应用同环境的在途部署（含审批流）；
 // 无在途记录返回 (nil, nil)。部署并发互斥的第一道防线（硬约束为部分唯一索引）。
 func (r *DeploymentRepository) FindActiveByAppAndEnv(ctx context.Context, applicationID string, environmentID string) (*model.DeploymentRecord, error) {
@@ -200,6 +211,20 @@ func (r *DeploymentRepository) ListByStatuses(ctx context.Context, statuses []st
 	var items []model.DeploymentRecord
 	err := r.db.WithContext(ctx).
 		Where("status IN ?", statuses).
+		Order("created_at ASC").
+		Find(&items).Error
+	return items, err
+}
+
+// ListStaleActive 查询超过 cutoff 仍在途（pending/running/approved）的部署记录：
+// 存量记录轮询匹配依赖 GitOpsImage 字段，超期未收敛即轮询链路已失效的悬挂记录
+// （第二步 C 在途清理）。超期基准与 RecoverActiveDeployments 一致取
+// COALESCE(started_at, created_at)：started_at 仅在真正开始执行后写入，
+// pending_approval/approved 阶段为 NULL，纯 started_at 判定会漏掉未开跑的记录
+func (r *DeploymentRepository) ListStaleActive(ctx context.Context, cutoff time.Time) ([]model.DeploymentRecord, error) {
+	var items []model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("status IN ? AND COALESCE(started_at, created_at) < ?", StaleActiveDeploymentStatuses(), cutoff).
 		Order("created_at ASC").
 		Find(&items).Error
 	return items, err

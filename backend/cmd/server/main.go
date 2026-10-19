@@ -21,6 +21,7 @@ import (
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/leader"
+	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -276,6 +277,22 @@ func main() {
 		}
 	}
 	rootCtx, rootCancel := context.WithCancel(context.Background())
+
+	// Redis 连通性指标（unideploy_redis_up）：每副本独立探测（非 leader-only）。
+	//   - 已连接（启动 Ping 通过）：周期探测，断连/恢复经状态翻转记日志；
+	//   - 配置了但启动 Ping 失败降级（仅单实例形态）：真实故障，恒置 0 供告警；
+	//   - REDIS_ADDR 未配置（单副本模式不需要）：恒置 1，不参与告警
+	switch {
+	case redisClient != nil:
+		metrics.StartRedisProbe(rootCtx, metrics.PingFunc(func(pingCtx context.Context) error {
+			return redisClient.Ping(pingCtx).Err()
+		}), 10*time.Second)
+	case cfg.Redis.Addr != "":
+		metrics.SetRedisUp(false)
+	default:
+		metrics.SetRedisUp(true)
+	}
+
 	if cfg.Leader.Namespace != "" && cfg.Leader.Mode != "off" {
 		// 多副本（R08）：K8s Lease 选主（lease unideploy-backend-leader@POD_NAMESPACE，
 		// 15s/10s/2s，主动退出即释放）；仅 leader 执行后台任务，非 leader 副本

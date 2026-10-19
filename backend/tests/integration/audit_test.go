@@ -10,7 +10,10 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 )
 
-// waitForAuditLog 审计写入为异步（goroutine），轮询等待目标审计记录落库
+// waitForAuditLog 审计写入为异步（goroutine），轮询等待目标审计记录落库。
+// 创建类路由的审计 resource_id 为空（响应体 ID 未回填），不能按 resource_id
+// 匹配本次记录；退化为 action + created_at DESC 取最新一条，避免命中其他
+// 测试留下的同 action 旧记录
 func waitForAuditLog(t *testing.T, action string, resourceID string) model.AuditLog {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -20,7 +23,7 @@ func waitForAuditLog(t *testing.T, action string, resourceID string) model.Audit
 		if resourceID != "" {
 			q = q.Where("resource_id = ?", resourceID)
 		}
-		if err := q.First(&entry).Error; err == nil {
+		if err := q.Order("created_at DESC").First(&entry).Error; err == nil {
 			return entry
 		}
 		time.Sleep(100 * time.Millisecond)

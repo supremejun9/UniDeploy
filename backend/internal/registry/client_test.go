@@ -206,6 +206,15 @@ func TestHarborClientListTags(t *testing.T) {
 		t.Fatalf("时间不符合预期: %v", tags[0].CreatedAt)
 	}
 
+	// 嵌套仓库路径（如 dist/custody/app）：repository_name 中的 / 必须双重编码 %252F，
+	// 单层 %2F 会被 Harbor 服务端解成路径分隔符导致 404
+	if _, err := client.ListTags(context.Background(), "dist/custody/capol-external-db-server", 50); err != nil {
+		t.Fatalf("nested repo list tags: %v", err)
+	}
+	if !strings.HasSuffix(gotPath, "/api/v2.0/projects/dist/repositories/custody%2Fcapol-external-db-server/artifacts") {
+		t.Fatalf("嵌套仓库路径未双重编码，服务端收到: %s", gotPath)
+	}
+
 	noAuth := NewHarborClient(server.URL, "", "")
 	if _, err := noAuth.ListTags(context.Background(), "team/user-service", 50); err != ErrUnauthorized {
 		t.Fatalf("期望 ErrUnauthorized，实际 %v", err)

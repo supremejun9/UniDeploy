@@ -44,7 +44,8 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.Takeo
 	if err != nil {
 		return nil, err
 	}
-	if binding.Project != "zh" {
+	if binding.Project != "zh" && binding.Project != env.Name {
+		// zh 为存量接管应用的历史项目；平台与接管应用统一按环境名派生 project
 		return nil, errx.Conflict("Application 项目与接管配置不一致，未同步")
 	}
 	spec, _ := live["spec"].(map[string]any)

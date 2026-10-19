@@ -24,6 +24,36 @@ groups:
           summary: "通知发件箱存在长期滞留消息"
           description: "最老待派发消息已滞留 {{ $value | humanizeDuration }}（阈值 10 分钟），审批提醒可能未送达"
 
+      # 1c. 平台事件积压深度（R27 事件总线：SSE 推送 / 出站 Webhook / 通知转写的上游）
+      - alert: PlatformEventsPendingBacklog
+        expr: unideploy_platform_events_pending > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "平台事件积压"
+          description: "待派发事件超过 50 条（当前 {{ $value }}），事件总线可能有消费延迟，SSE 推送/出站 Webhook/通知转写会延迟"
+
+      # 1d. 最老平台事件滞留超时（比积压条数更早暴露"停摆"）
+      - alert: PlatformEventsOldestPendingTooOld
+        expr: unideploy_platform_events_oldest_pending_age_seconds > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "平台最老待处理事件滞留"
+          description: "最老 pending 事件已滞留 {{ $value | humanizeDuration }}（阈值 10 分钟），事件总线可能停摆，需排查消费者（SSE hub / Webhook dispatcher）"
+
+      # 1e. 平台事件派发失败率（10m 窗口累计失败 > 10）
+      - alert: PlatformEventsDispatchFailuresHigh
+        expr: increase(unideploy_platform_events_dispatch_failures_total[10m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "平台事件派发失败率高"
+          description: "最近 10 分钟事件派发失败 {{ $value }} 次（阈值 10），需排查下游（Webhook 目标不可达等）"
+
       # 2. 部署成功率（6h 窗口 < 80%）
       - alert: DeploymentSuccessRateLow
         expr: |
@@ -95,3 +125,16 @@ groups:
         annotations:
           summary: "ArgoCD 检测到配置漂移"
           description: "{{ $value }} 个应用持续处于 OutOfSync 状态超过 30 分钟，请核查是否绕过平台的手工集群变更"
+
+      # 8. Redis 连通性（每副本独立探测，后端周期 Ping 刷新 unideploy_redis_up）。
+      # REDIS_ADDR 未配置时指标恒为 1（单副本模式不需要，不触发本告警）。
+      # 票据 fail-closed / 限流降级内存本身可容忍，多副本部署下分布式锁失效
+      # 会导致跨副本 GitOps 并发写互斥丢失，必须尽快恢复
+      - alert: RedisDown
+        expr: unideploy_redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis 连接失败"
+          description: "实例 {{ $labels.instance }} 的 Redis 已连续 1 分钟不可用，多副本部署时分布式锁会失效（跨副本 GitOps 写互斥丢失），WS 票据 fail-closed"
