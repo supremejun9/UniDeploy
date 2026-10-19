@@ -8,6 +8,7 @@
 
 - **移除 `repro-decrypt` 诊断工具**（P0-1）：该工具可将任意密文解密为明文直出 stdout，无审计/无确认/无访问控制。诊断场景改用"DB 查密文 + 一次性脚本解密"。
 - **SECRET_ENCRYPT_KEY 格式校验前置**（P0-2）：新增 `crypto.ParseKey` 统一解析规则，config 启动校验复用之——格式非法（解码后非 32 字节）在 release/dev 两种模式都拒绝启动（与运行时 `crypto.Init` 行为一致）；release 缺失拒绝启动为既有行为，本次补齐可测化与文档（`.env.example` 占位值改注释态并修正生成命令）
+- **/metrics 加可选 Token 鉴权**（P0-5）：新增 `METRICS_TOKEN`，配置后无 `Authorization: Bearer <token>` 的请求一律 401（常量时间比较防时序）；未配置保持网络层隔离假设（release 启动 Warn）。原 NetworkPolicy 方案因集群 CNI（kindnet）不支持策略引擎降级为 Token 兜底，网络隔离增强方案在 `docs/DEPLOYMENT.md` 留痕
 
 ### 修复
 

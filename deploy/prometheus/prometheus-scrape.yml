@@ -1,0 +1,42 @@
+# UniDeploy Prometheus 抓取配置 —— 无 Prometheus Operator 时的手动方案。
+# 以 kubernetes_sd（pod 角色服务发现）自动发现 unideploy namespace 内的 backend Pod，
+# 直连 Pod IP:8080 抓取 /metrics（不依赖 Service，副本扩缩自动跟随）。
+#
+# 用法（二选一）：
+#   1) 合并进现有 Prometheus：把 scrape_configs 段并入主配置后 reload；
+#   2) kube-prometheus-stack：经 additionalScrapeConfigs Secret 注入（见 README 接入方式二）。
+#
+# 语法校验（本文件是可直接加载的完整配置）：
+#   docker run --rm --entrypoint promtool -v $(pwd):/check:ro \
+#     prom/prometheus:latest check config /check/prometheus-scrape.yml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: unideploy-backend
+    metrics_path: /metrics
+    # backend 配置了 METRICS_TOKEN 时取消下行注释并填入同一令牌值；
+    # 未配置（端点不鉴权）时保持注释
+    # bearer_token: <METRICS_TOKEN 值>
+    # /metrics 不做 JWT 鉴权；网络隔离可用时（CNI 支持 NetworkPolicy）叠加
+    # Ingress-only 网络策略做纵深防御，见 docs/DEPLOYMENT.md「/metrics 鉴权与网络隔离」
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - unideploy # dev/prod overlay 为 unideploy-dev / unideploy-prod，按需调整
+    relabel_configs:
+      # 仅保留 backend Pod（label 点/斜杠在元数据标签中转写为下划线）
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: unideploy-backend
+        action: keep
+      # 直连 Pod IP:8080（backend 容器端口）
+      - source_labels: [__meta_kubernetes_pod_ip]
+        target_label: __address__
+        replacement: ${1}:8080
+      # 附加可读标识：告警 annotation 可用 {{ $labels.pod }} / {{ $labels.namespace }}
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace

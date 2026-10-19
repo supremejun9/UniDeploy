@@ -82,6 +82,10 @@ type OAuth2Config struct {
 
 type SecurityConfig struct {
 	EncryptKey string
+	// MetricsToken METRICS_TOKEN：/metrics 抓取端点的可选共享令牌（Authorization: Bearer）。
+	// 配置后无凭证请求一律 401（Prometheus bearer_token 原生支持）；
+	// 未配置时端点不鉴权，依赖网络层隔离（集群 CNI 不支持 NetworkPolicy 时的兜底是配置本令牌）
+	MetricsToken string
 }
 
 type LogConfig struct {
@@ -288,7 +292,8 @@ func Load() *Config {
 			FrontendURL:         strings.TrimRight(getEnvString("FRONTEND_URL", "http://localhost:5173"), "/"),
 		},
 		Security: SecurityConfig{
-			EncryptKey: getEnvString("SECRET_ENCRYPT_KEY", ""),
+			EncryptKey:   getEnvString("SECRET_ENCRYPT_KEY", ""),
+			MetricsToken: getEnvString("METRICS_TOKEN", ""),
 		},
 		Log: LogConfig{
 			Level: getEnvString("LOG_LEVEL", "info"),
@@ -386,6 +391,11 @@ func (c *Config) validate() {
 			log.Fatal(err)
 		}
 		log.Println("警告: " + err.Error() + "（开发环境放行）")
+	}
+	// /metrics 无 Token 时仅靠网络层隔离：release 提示配置 METRICS_TOKEN
+	// （不阻断——无监控部署不应因此无法启动；指标可读属低危信息暴露）
+	if c.IsRelease() && c.Security.MetricsToken == "" {
+		log.Println("警告: METRICS_TOKEN 未配置，/metrics 端点无鉴权（仅网络层隔离；建议配置共享令牌）")
 	}
 	if c.OAuth2.Enabled {
 		missing := make([]string, 0)

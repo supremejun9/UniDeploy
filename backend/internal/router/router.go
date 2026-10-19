@@ -115,9 +115,12 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	// readiness 探针：检查数据库连通性，DB 不可用返回 503 让负载均衡摘除流量，
 	// 避免 Pod 被视为健康而继续接收必然失败的请求
 	r.GET("/readyz", readinessHandler(h.DBPing))
-	// Prometheus 抓取端点：不做 JWT 鉴权（抓取器无法携带），
-	// 依靠网络层隔离（仅内网/127.0.0.1 可达），敏感部署见 deploy 文档
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	// Prometheus 抓取端点：不做 JWT 鉴权（抓取器无法携带）。
+	// 配置 METRICS_TOKEN 后要求 Authorization: Bearer <token>（Prometheus
+	// bearer_token / ServiceMonitor bearerTokenSecret 原生支持）；未配置时
+	// 依赖网络层隔离。集群 CNI 支持 NetworkPolicy 时可叠加 Ingress-only
+	// 网络策略做纵深防御（见 docs/DEPLOYMENT.md「/metrics 鉴权与网络隔离」）
+	r.GET("/metrics", middleware.MetricsToken(cfg.Security.MetricsToken), gin.WrapH(promhttp.Handler()))
 
 	if cfg.Server.DocsEnabled {
 		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))

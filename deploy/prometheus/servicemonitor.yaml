@@ -1,0 +1,40 @@
+# ServiceMonitor（Prometheus Operator 生态）：让 kube-prometheus-stack 等
+# Operator 管理的 Prometheus 自动发现并抓取 UniDeploy 后端指标。
+#
+# 前置条件：集群已安装 prometheus-operator CRD（kube-prometheus-stack 默认包含）。
+# 未安装 Operator 时本文件无法创建（CRD 不存在），改用 prometheus-scrape.yml
+# 的手动抓取配置（见 README「接入方式二」）。
+#
+# 不纳入 deploy/k8s/kustomization.yaml：避免无 Operator 集群 kubectl apply -k 整体失败，
+# 按需单独 kubectl apply -f 本文件。
+#
+# 部署（与 backend Service 同 namespace）：
+#   kubectl apply -f deploy/prometheus/servicemonitor.yaml -n <namespace>
+#
+# metadata.labels 的 release=<helm release 名> 需与实际 Prometheus Operator 的
+# serviceMonitorSelector 匹配（kube-prometheus-stack 默认按 release 标签筛选），
+# 与安装时的 release 名不一致时 Operator 不会发现本文件。
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: unideploy-backend
+  labels:
+    release: kube-prometheus-stack # 按实际 helm release 名调整
+spec:
+  # 匹配 backend Service 的标签（deploy/k8s/backend-deployment.yaml）
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-backend
+  namespaceSelector:
+    matchNames:
+      - unideploy # 按实际 namespace 调整（dev/prod overlay 为 unideploy-dev / unideploy-prod）
+  endpoints:
+    - port: http # backend Service 端口名（8080）
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      # backend 配置了 METRICS_TOKEN 时须携带 Bearer 凭证：
+      #   bearerTokenSecret:
+      #     name: unideploy-secrets # 与 backend 同 namespace 的 Secret
+      #     key: METRICS_TOKEN
+      # 未配置 METRICS_TOKEN（端点不鉴权）时删除本段注释即可
