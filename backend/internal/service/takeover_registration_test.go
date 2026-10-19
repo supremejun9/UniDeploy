@@ -18,6 +18,13 @@ import (
 
 func TestTakeoverBindingValidation(t *testing.T) {
 	item := &model.TakeoverItem{AppName: "office-bpm", Namespace: "kr-local", Template: "java-springboot", ArgoCDAppName: "office-bpm-zh"}
+	render := func() map[string]any {
+		live, rerr := takeover.RenderTakeoverApplication(takeover.ArgoAppConfig{Name: item.ArgoCDAppName, Project: "dev", AppName: item.AppName, SystemNamespace: "argocd", DestinationNamespace: item.Namespace, TemplateName: item.Template, RepoURL: "https://git.example.com/gitops.git", Branch: "master", ValuesPath: "apps/office-bpm/values.yaml"})
+		if rerr != nil {
+			t.Fatalf("渲染失败: %v", rerr)
+		}
+		return live
+	}
 	for _, tc := range []struct {
 		name    string
 		mutate  func(map[string]any)
@@ -31,22 +38,44 @@ func TestTakeoverBindingValidation(t *testing.T) {
 			delete(m["metadata"].(map[string]any)["labels"].(map[string]any), takeover.LabelTakeover)
 		}, true},
 		{"wrong values source", func(m map[string]any) {
-			m["spec"].(map[string]any)["sources"].([]any)[1].(map[string]any)["repoURL"] = "https://other/repo.git"
+			m["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valueFiles"].([]any)[0] = "../../apps/other/values.yaml"
 		}, true},
-		{"missing sources", func(m map[string]any) { delete(m["spec"].(map[string]any), "sources") }, true},
+		{"missing source", func(m map[string]any) { delete(m["spec"].(map[string]any), "source") }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			live := takeover.RenderTakeoverApplication(takeover.ArgoAppConfig{Name: item.ArgoCDAppName, AppName: item.AppName, SystemNamespace: "argocd", DestinationNamespace: item.Namespace, TemplateName: item.Template, RepoURL: "https://git.example.com/gitops.git", Branch: "master", ValuesPath: "apps/office-bpm/values.yaml"})
+			live := render()
 			tc.mutate(live)
 			b, err := takeoverBinding(live, item, "env-id")
 			if (err != nil) != tc.invalid {
 				t.Fatalf("binding=%+v err=%v", b, err)
 			}
-			if !tc.invalid && (b.Project != "zh" || b.Namespace != "kr-local" || b.ValuesPath != "apps/office-bpm/values.yaml") {
+			if !tc.invalid && (b.Project != "dev" || b.Namespace != "kr-local" || b.ValuesPath != "apps/office-bpm/values.yaml") {
 				t.Fatalf("wrong binding: %+v", b)
 			}
 		})
 	}
+	// 存量双 source 形态（$values ref）登记必须继续兼容
+	t.Run("legacy dual source", func(t *testing.T) {
+		live := render()
+		spec := live["spec"].(map[string]any)
+		source := spec["source"].(map[string]any)
+		helm := source["helm"].(map[string]any)
+		delete(spec, "source")
+		helm["valueFiles"] = []any{"$values/apps/office-bpm/values.yaml"}
+		spec["sources"] = []any{
+			map[string]any{"repoURL": source["repoURL"], "targetRevision": source["targetRevision"], "path": source["path"], "helm": helm},
+			map[string]any{"repoURL": source["repoURL"], "targetRevision": source["targetRevision"], "ref": "values"},
+		}
+		b, err := takeoverBinding(live, item, "env-id")
+		if err != nil || b.ValuesPath != "apps/office-bpm/values.yaml" || b.ChartPath != "templates/java-springboot" {
+			t.Fatalf("legacy binding=%+v err=%v", b, err)
+		}
+		// ref source 与 chart 不同仓的存量 live 仍须拒绝
+		spec["sources"].([]any)[1].(map[string]any)["repoURL"] = "https://other/repo.git"
+		if _, err := takeoverBinding(live, item, "env-id"); err == nil {
+			t.Fatal("accepted mismatched values repo")
+		}
+	})
 }
 
 func TestTakeoverRegistrationPersistence(t *testing.T) {
@@ -131,7 +160,7 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	tx := db.Begin()
 	defer tx.Rollback()
 	name := fmt.Sprintf("batch-reg-%d", time.Now().UnixNano())
-	cfg := takeover.ArgoAppConfig{Name: name + "-zh", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/values.yaml"}
+	cfg := takeover.ArgoAppConfig{Name: name + "-zh", Project: "dev", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/values.yaml"}
 	missingAppName := name + "-missing-zh"
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +172,11 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/applications/" + cfg.Name:
-			_ = json.NewEncoder(w).Encode(takeover.RenderTakeoverApplication(cfg))
+			manifest, merr := takeover.RenderTakeoverApplication(cfg)
+			if merr != nil {
+				t.Errorf("渲染失败: %v", merr)
+			}
+			_ = json.NewEncoder(w).Encode(manifest)
 		case "/api/v1/applications/" + missingAppName:
 			w.WriteHeader(404)
 		default:
@@ -224,7 +257,7 @@ func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 	tx := db.Begin()
 	defer tx.Rollback()
 	name := fmt.Sprintf("read-only-%d", time.Now().UnixNano())
-	cfg := takeover.ArgoAppConfig{Name: name + "-zh", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/values.yaml"}
+	cfg := takeover.ArgoAppConfig{Name: name + "-zh", Project: "dev", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/values.yaml"}
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -233,7 +266,11 @@ func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(takeover.RenderTakeoverApplication(cfg))
+		manifest, merr := takeover.RenderTakeoverApplication(cfg)
+		if merr != nil {
+			t.Errorf("渲染失败: %v", merr)
+		}
+		_ = json.NewEncoder(w).Encode(manifest)
 	}))
 	defer server.Close()
 	env := model.Environment{Name: name, ArgoCDURL: server.URL, K8sClusterURL: "https://unused.invalid", IsActive: true}

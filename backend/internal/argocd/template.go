@@ -19,6 +19,12 @@ func RenderApplicationManifest(spec ApplicationSpec) ([]byte, error) {
 	if spec.ReplicaParamKey == "" {
 		spec.ReplicaParamKey = DefaultReplicaParamKey
 	}
+	if spec.Project == "" {
+		return nil, fmt.Errorf("Application 的 project 不能为空（按环境名派生）")
+	}
+	if spec.SystemNamespace == "" {
+		spec.SystemNamespace = "argocd"
+	}
 	tmpl, err := template.ParseFS(templateFS, "templates/application.yaml")
 	if err != nil {
 		return nil, fmt.Errorf("加载 Application 模板失败: %w", err)

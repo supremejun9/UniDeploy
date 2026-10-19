@@ -18,7 +18,9 @@ vi.mock('../api/applications', () => ({
 vi.mock('../api/environments', () => ({
   listEnvironments: vi.fn(),
 }))
-vi.mock('../api/deployments', () => ({
+// extractWorkloadChangeDetail 保留真实实现：40901 用例依赖它解析 axios 错误
+vi.mock('../api/deployments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/deployments')>()),
   createDeployment: vi.fn(),
   getDeploymentStatus: vi.fn(),
   getDeploymentApproval: vi.fn(),
@@ -339,5 +341,83 @@ describe('DeploymentConsole 部署发起', () => {
       screen.getByText('部署失败，可在此排查 Pod 状态、最近事件（Warning 优先）与容器日志'),
     ).toBeInTheDocument()
     expect(screen.getAllByRole('tab', { name: /最近事件/ }).length).toBeGreaterThan(0)
+  })
+
+  it('接管应用迁移首部署 40901 弹差异确认，确认后带 force 重提交', async () => {
+    const axiosError = Object.assign(new Error('Request failed with status code 409'), {
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          code: 40901,
+          message: '接管应用迁移首次部署会变更工作负载，请核对差异详情后确认执行',
+          detail: {
+            type: 'workload_change_requires_confirmation',
+            target_image: 'reg.example.com/team/order-service:v9.9.9',
+            diff: [{ path: 'spec.replicas', existing: 3, rendered: 2 }],
+          },
+        },
+      },
+    })
+    mockedEnvs.mockResolvedValue([makeEnv('env-dev', 'dev', false)])
+    mockedCreate.mockRejectedValueOnce(axiosError)
+    renderConsole()
+
+    await pickSelectOption(0, 'order-service')
+    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, 'dev')
+    await userEvent.click(await screen.findByRole('button', { name: '部 署' }))
+
+    // 首次提交 40901 → 弹差异确认 Modal（含 diff），未发起第二次请求
+    expect(await screen.findByText('迁移首部署工作负载差异确认')).toBeInTheDocument()
+    expect(screen.getByText('spec.replicas')).toBeInTheDocument()
+    expect(mockedCreate).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: '确认执行部署' }))
+    await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(2))
+    expect(mockedCreate.mock.calls[1][0]).toEqual({
+      application_id: 'app-1',
+      environment_id: 'env-dev',
+      image_tag: 'v9.9.9',
+      description: undefined,
+      force: true,
+    })
+    // 确认后 Modal 关闭并进入部署跟踪
+    await waitFor(() =>
+      expect(screen.queryByText('迁移首部署工作负载差异确认')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByTestId('current-url')).toHaveTextContent('deployment=new-1')
+  })
+
+  it('迁移差异确认 Modal 点取消关闭，不带 force 重复提交', async () => {
+    const axiosError = Object.assign(new Error('Request failed with status code 409'), {
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          code: 40901,
+          message: '接管应用迁移首次部署会变更工作负载，请核对差异详情后确认执行',
+          detail: {
+            type: 'workload_change_requires_confirmation',
+            target_image: 'reg.example.com/team/order-service:v9.9.9',
+            diff: [{ path: 'spec.replicas', existing: 3, rendered: 2 }],
+          },
+        },
+      },
+    })
+    mockedEnvs.mockResolvedValue([makeEnv('env-dev', 'dev', false)])
+    mockedCreate.mockRejectedValueOnce(axiosError)
+    renderConsole()
+
+    await pickSelectOption(0, 'order-service')
+    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, 'dev')
+    await userEvent.click(await screen.findByRole('button', { name: '部 署' }))
+    await screen.findByText('迁移首部署工作负载差异确认')
+    await userEvent.click(screen.getByRole('button', { name: '取 消' }))
+    await waitFor(() =>
+      expect(screen.queryByText('迁移首部署工作负载差异确认')).not.toBeInTheDocument(),
+    )
+    expect(mockedCreate).toHaveBeenCalledTimes(1)
   })
 })

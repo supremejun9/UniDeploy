@@ -30,6 +30,8 @@ type CreateDeploymentRequest struct {
 	TargetRevision string `json:"target_revision" example:"main"`
 	Path           string `json:"path" example:"k8s/dev"`
 	Description    string `json:"description" example:"修复登录超时问题"`
+	// Force 用户确认接管应用迁移首部署的工作负载差异（40901 确认后重提交）
+	Force bool `json:"force" example:"false"`
 }
 
 // requireAppVisible deployments:create 的归属判定（R01）：目标应用不存在或无归属统一 404
@@ -73,6 +75,7 @@ func (h *DeploymentHandler) Create(c *gin.Context) {
 		TargetRevision: req.TargetRevision,
 		Path:           req.Path,
 		Description:    req.Description,
+		Force:          req.Force,
 	}, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)

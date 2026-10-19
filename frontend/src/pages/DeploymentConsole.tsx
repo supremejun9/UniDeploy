@@ -28,12 +28,14 @@ import { listEnvironments } from '../api/environments'
 import {
   cancelDeployment,
   createDeployment,
+  extractWorkloadChangeDetail,
   getDeploymentApproval,
   getDeploymentStatus,
 } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
+import WorkloadChangeConfirmModal from '../components/deployment/WorkloadChangeConfirmModal'
 import StatusTag from '../components/StatusTag'
 import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
@@ -41,7 +43,7 @@ import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
 import { colors } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
-import type { ResourceNode } from '../types/deployment'
+import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
 
 export default function DeploymentConsolePage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -68,6 +70,9 @@ export default function DeploymentConsolePage() {
   const [description, setDescription] = useState('')
   // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // 40901 工作负载差异确认：接管应用迁移首部署需用户核对 diff 后带 force 重提交
+  const [workloadChange, setWorkloadChange] = useState<WorkloadChangeDetail | null>(null)
+  const lastDeployPayload = useRef<CreateDeploymentPayload | null>(null)
   // deploymentId 写入 URL 查询参数：刷新页面/分享链接后仍能继续跟踪在途部署
   const urlDeploymentId = searchParams.get('deployment')
   const deploymentId = urlDeploymentId ?? resumedDeploymentId
@@ -161,19 +166,40 @@ export default function DeploymentConsolePage() {
     onSuccess: (record) => {
       message.success('部署已发起，正在跟踪状态')
       setConfirmOpen(false)
+      setWorkloadChange(null)
       setDeploymentId(record.id)
     },
-    onError: (error) => message.error(extractErrorMessage(error)),
+    onError: (error) => {
+      // 接管应用迁移首部署的安全校验（40901）：弹差异确认，而非普通报错
+      const change = extractWorkloadChangeDetail(error)
+      if (change) {
+        setConfirmOpen(false)
+        setWorkloadChange(change)
+        return
+      }
+      message.error(extractErrorMessage(error))
+    },
   })
 
   const submitDeployment = () => {
     if (!(applicationId && targetEnvironmentId && imageTag) || !selectedApp) return
-    deployMutation.mutate({
+    const payload: CreateDeploymentPayload = {
       application_id: applicationId,
       environment_id: targetEnvironmentId,
       image_tag: imageTag,
       description: description || undefined,
-    })
+    }
+    lastDeployPayload.current = payload
+    deployMutation.mutate(payload)
+  }
+
+  // 用户核对 40901 差异后确认：带 force 重提交同一请求
+  const confirmWorkloadChange = () => {
+    if (!lastDeployPayload.current) {
+      setWorkloadChange(null)
+      return
+    }
+    deployMutation.mutate({ ...lastDeployPayload.current, force: true })
   }
 
   const {
@@ -532,6 +558,14 @@ export default function DeploymentConsolePage() {
         loading={deployMutation.isPending}
         onConfirm={submitDeployment}
         onCancel={() => setConfirmOpen(false)}
+      />
+
+      <WorkloadChangeConfirmModal
+        open={workloadChange !== null}
+        detail={workloadChange}
+        loading={deployMutation.isPending}
+        onConfirm={confirmWorkloadChange}
+        onCancel={() => setWorkloadChange(null)}
       />
     </div>
   )

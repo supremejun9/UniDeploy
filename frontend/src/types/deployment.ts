@@ -73,6 +73,22 @@ export interface CreateDeploymentPayload {
   target_revision?: string
   path?: string
   description?: string
+  /** 用户确认接管应用迁移首部署的工作负载差异后重提交（40901 确认链路） */
+  force?: boolean
+}
+
+/** 40901 detail.diff 单条差异：JSON 路径 + 集群现有值 / 渲染目标值 */
+export interface WorkloadDiffEntry {
+  path: string
+  existing: unknown
+  rendered: unknown
+}
+
+/** 40901 detail：接管应用迁移首部署将变更工作负载，需用户确认后带 force 重提交 */
+export interface WorkloadChangeDetail {
+  type: 'workload_change_requires_confirmation'
+  target_image: string
+  diff: WorkloadDiffEntry[]
 }
 
 export interface ArgoCDLiveStatus {

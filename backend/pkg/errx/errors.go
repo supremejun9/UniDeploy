@@ -12,7 +12,16 @@ type AppError struct {
 	Code       int    `json:"code"`
 	Message    string `json:"message"`
 	HTTPStatus int    `json:"-"`
-	cause      error
+	// Detail 附加结构化信息（如工作负载差异详情），随错误响应透传客户端；
+	// 内容由调用方保证已脱敏
+	Detail any `json:"-"`
+	cause  error
+}
+
+// WithDetail 附加结构化详情（链式）
+func (e *AppError) WithDetail(detail any) *AppError {
+	e.Detail = detail
+	return e
 }
 
 func (e *AppError) Error() string {

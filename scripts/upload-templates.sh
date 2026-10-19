@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ -f .env.deploy-templates ] && source .env.deploy-templates
+[ -f .env.deploy-templates ] && set -a && source .env.deploy-templates && set +a
 
 : "${GITLAB_URL:?请设置 GITLAB_URL（GitLab 实例地址）}"
 : "${GITLAB_PROJECT:?请设置 GITLAB_PROJECT（如 devops/deploy-templates）}"

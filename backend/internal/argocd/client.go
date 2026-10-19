@@ -160,9 +160,16 @@ type ApplicationSpec struct {
 	ReleaseName          string
 	UseValuesReplicas    bool
 	Name                 string
-	RepoURL              string
-	TargetRevision       string
-	Path                 string
+	// Project ArgoCD AppProject 名：平台与接管应用统一按环境名派生（环境 dev → project dev）
+	Project string
+	// SystemNamespace Application 自身所在命名空间；空值渲染为 argocd
+	SystemNamespace string
+	RepoURL         string
+	TargetRevision  string
+	Path            string
+	// Takeover 接管形态开关：不渲染 finalizer、syncPolicy.automated 与
+	// image.tag 参数（接管瞬间不得突变工作负载，三项由接管渲染方追加标签）
+	Takeover             bool
 	DestinationNamespace string
 	DestinationServer    string
 	ImageTag             string
@@ -245,12 +252,12 @@ func (c *Client) EnsureApplication(ctx context.Context, spec ApplicationSpec) er
 // HasApplication 判断 ArgoCD Application 是否已存在：
 // 回滚/审批执行以「仅 patch 镜像参数」为首选路径的前置判断，
 // 应用不存在（首次部署/被外部删除）时由调用方回退完整创建
-func (c *Client) HasApplication(ctx context.Context, name string) (bool, error) {
+func (c *Client) HasApplication(ctx context.Context, name string, project string) (bool, error) {
 	var app map[string]any
-	// 平台创建的 Application 使用 zh 项目。显式指定项目，ArgoCD
-	// 才会对不存在的应用返回 404；未指定时可能返回用于隐藏存在性的 403。
+	// 显式指定项目，ArgoCD 才会对不属于该项目的应用返回 404；
+	// 未指定时可能返回用于隐藏存在性的 403。
 	// 真正的权限不足仍应返回错误，不能将所有 403 当作不存在。
-	if err := c.do(ctx, http.MethodGet, appPath(name)+"?project=zh", nil, &app); err != nil {
+	if err := c.do(ctx, http.MethodGet, appPath(name)+"?project="+url.QueryEscape(project), nil, &app); err != nil {
 		if errors.Is(err, ErrApplicationNotFound) {
 			return false, nil
 		}

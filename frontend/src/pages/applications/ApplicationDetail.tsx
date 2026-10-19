@@ -118,14 +118,17 @@ export default function ApplicationDetailPage() {
   )
 }
 
-// GitOps 绑定信息：接管应用与平台新建应用统一展示。
-// 平台应用取 gitops 绑定，ArgoCD 应用名按「应用名-环境名」派生（部署时后端同规则创建）；
-// ArgoCD 项目仅接管应用展示——平台应用固定由后端模板写死 zh，无独立配置
+// GitOps 绑定信息：接管应用与平台新建应用统一展示（管理体验无差别）。
+// 平台应用取 gitops 绑定，ArgoCD 项目按环境名派生（与后端部署模板一致）、
+// ArgoCD 应用按「应用名-环境名」派生（部署时后端同规则创建）
 function GitOpsBindingSection({ app }: { app: Application }) {
   const binding = app.takeover ?? app.gitops
   if (!binding) return null
   const envName = (id?: string) =>
     app.deployment_locations?.find((l) => l.environment_id === id)?.environment_name ?? id
+  const boundEnv = envName(binding.environment_id) ?? ''
+  const argoProject = app.takeover ? app.takeover.project : boundEnv
+  const argoApp = app.takeover ? app.takeover.argocd_application : `${app.name}-${boundEnv}`
   const items: Array<[label: string, content: ReactNode, span?: number]> = [
     [
       '管理方式',
@@ -139,28 +142,14 @@ function GitOpsBindingSection({ app }: { app: Application }) {
         '平台管理'
       ),
     ],
-    ['环境', envName(binding.environment_id)],
+    ['环境', boundEnv],
     ['命名空间', binding.namespace || '-'],
-    ...(app.takeover
-      ? ([
-          ['ArgoCD 项目', app.takeover.project],
-          ['ArgoCD 应用', app.takeover.argocd_application],
-          ['分支', binding.revision],
-        ] as Array<[string, ReactNode]>)
-      : ([['ArgoCD 应用', `${app.name}-${envName(app.gitops?.environment_id) ?? ''}`]] as Array<
-          [string, ReactNode]
-        >)),
+    ['ArgoCD 项目', argoProject],
+    ['ArgoCD 应用', argoApp],
+    ['分支', binding.revision],
     ['GitOps 仓库', binding.repo_url, 2],
-    ...(app.takeover
-      ? ([
-          ['Chart 路径', binding.chart_path],
-          ['Values 路径', binding.values_path],
-        ] as Array<[string, ReactNode]>)
-      : ([
-          ['分支', binding.revision],
-          ['Chart 路径', binding.chart_path],
-          ['Values 路径', binding.values_path],
-        ] as Array<[string, ReactNode]>)),
+    ['Chart 路径', binding.chart_path],
+    ['Values 路径', binding.values_path],
   ]
   return (
     <Descriptions bordered size="small" column={2}>

@@ -9,15 +9,20 @@ import (
 
 // DeploymentHasImage is a read-only fallback when ArgoCD omits summary.images.
 func DeploymentHasImage(ctx context.Context, kubeconfig []byte, namespace, name, image string, requireReady bool) (bool, error) {
-	client, err := newClientset(kubeconfig)
-	if err != nil {
-		return false, err
-	}
-	deployment, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+	deployment, err := GetDeployment(ctx, kubeconfig, namespace, name)
 	if err != nil {
 		return false, err
 	}
 	return deploymentHasImage(deployment, image, requireReady), nil
+}
+
+// GetDeployment 读取单个 Deployment 完整对象（不存在返回 k8s API 原生错误）
+func GetDeployment(ctx context.Context, kubeconfig []byte, namespace, name string) (*appsv1.Deployment, error) {
+	client, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 }
 
 func deploymentHasImage(d *appsv1.Deployment, image string, requireReady bool) bool {
