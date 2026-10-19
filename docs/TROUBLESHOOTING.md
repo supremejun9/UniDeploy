@@ -1,6 +1,55 @@
 # UniDeploy 故障排查手册（TROUBLESHOOTING）
 
-> 按症状定位。当前覆盖：数据库备份与恢复、多副本问题；后续补充部署/通知等章节。
+> 按症状定位。当前覆盖：数据库备份与恢复、多副本问题、Docker Compose 部署网络；后续补充通知等章节。
+
+## Docker Compose 部署网络
+
+### 容器访问内网服务超时（Harbor / LDAP / GitLab 等内网域名）
+
+Docker 网桥网段与公司内网真实网段重叠时，容器发出的包会被本机直连路由截进网桥黑洞，表现为超时而 DNS/放行开关均正常。
+
+```bash
+route -n                          # 看 docker0 / br-xxx 占用的网段
+dig +short <内网服务域名>          # 看服务真实 IP
+ip addr show                      # 全部本地接口网段
+```
+
+**判断**：服务真实 IP 落在任一 docker 接口的网段内即冲突。处理（示例迁到 10.201，须避开公司内网全部已用段）：
+
+```bash
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "bip": "10.200.0.1/24",
+  "default-address-pools": [
+    {"base": "10.201.0.0/16", "size": 24}
+  ]
+}
+EOF
+cd <deploy 目录> && docker compose down    # down 才会删除旧 compose 网络（仅 up -d 不会重新分配网段）
+systemctl restart docker && docker compose up -d
+
+# 容器内验证通路（backend 镜像自带 nc）
+docker compose exec unideploy-backend nc -zv -w3 <内网服务域名> <端口>
+```
+
+注意：`bip` 管 docker0，`default-address-pools` 管新建网络；两者都要避开冲突段。
+
+### 内网 Harbor 凭证验证报「域名解析到内网/回环地址」
+
+SSRF 防线：release 模式默认拒绝解析到私网/回环的仓库端点。内网自建 Harbor 是预期场景，在 `.env` 加 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true` 后 `docker compose up -d` 放行。开关仅作用于镜像仓库链路（ListTags/凭证探测）；拉取镜像发生在目标集群节点上，不经本开关。
+
+## LDAP 登录排查
+
+按报错分层：
+
+| 报错 | 层次 | 处置 |
+|:--|:--|:--|
+| `请先配置 LDAP 服务器地址` | 未保存 | 「测试连接」只读已保存配置（不带表单值）——先「保存」成功再测试 |
+| `Unknown scheme '<host>'` | 客户端缺陷 | 镜像需包含 commit `6aff6bee`（dialURL 补 scheme）之后 |
+| `连接 LDAP 服务器失败`（超时） | 网络 | 容器内 `nc -zv -w3 <host> 389`；不通按上文网段冲突排查；宿主机 nc 通而容器不通即防火墙按源 IP 拦截，放行 docker 网段 |
+| `Bind DN 认证失败 (49)` | 凭据 | Bind 密码不回显，每次保存需重新输入；宿主机 `ldapsearch -x -H ldap://<host>:389 -D '<Bind DN>' -w '<密码>' -b '<Base DN>' '(uid=x)'` 独立验证；49 亦可能是账号锁定/过期（FreeIPA 密码策略） |
+
+配置口径：端口 389 + 不勾 TLS = 明文/StartTLS；LDAPS 用 636 + 勾选 TLS；服务器为自签证书时勾选跳过证书校验（SkipVerify）。
 
 ## 备份与恢复
 
