@@ -100,8 +100,19 @@ func (c *Client) connect() (*ldap.Conn, error) {
 	return conn, nil
 }
 
+// dialURL 拼接 go-ldap DialURL 要求的带 scheme 地址：
+// UseTLS 走 ldaps://（636 直连 TLS），否则 ldap://（389 明文）。
+// DialURL 对裸 host:port 会把主机名整段当作 scheme 解析（Unknown scheme 错误）
+func (c *Config) dialURL() string {
+	scheme := "ldap"
+	if c.UseTLS {
+		scheme = "ldaps"
+	}
+	return fmt.Sprintf("%s://%s:%d", scheme, c.Host, c.Port)
+}
+
 func (c *Client) dial() (*ldap.Conn, error) {
-	address := fmt.Sprintf("%s:%d", c.cfg.Host, c.cfg.Port)
+	address := c.cfg.dialURL()
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	opts := []ldap.DialOpt{ldap.DialWithDialer(dialer)}
 	if c.cfg.UseTLS {
