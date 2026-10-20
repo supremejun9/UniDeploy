@@ -20,9 +20,12 @@ const { chartMock, initMock } = vi.hoisted(() => ({
   initMock: vi.fn(),
 }))
 
-vi.mock('echarts', () => ({
-  init: initMock.mockImplementation(() => chartMock),
-  registerTheme: vi.fn(),
+vi.mock('../theme/echartsTheme', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../theme/echartsTheme')>()),
+  echarts: {
+    init: initMock.mockImplementation(() => chartMock),
+    registerTheme: vi.fn(),
+  },
 }))
 
 vi.mock('../api/dashboard', () => ({

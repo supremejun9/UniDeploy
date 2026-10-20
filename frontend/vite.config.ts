@@ -14,14 +14,18 @@ export default defineConfig({
     },
   },
   build: {
-    // 大体积三方库独立分包：稳定依赖长效缓存，业务代码变更不失效 vendor 缓存
+    // 大体积三方库独立分包：稳定依赖长效缓存，业务代码变更不失效 vendor 缓存。
+    // 函数式分组：echarts 按需引入后入口为 echarts/core 等子路径，数组形式无法归组
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom', 'react-router-dom'],
-          antd: ['antd', '@ant-design/icons'],
-          echarts: ['echarts'],
-          xterm: ['@xterm/xterm', '@xterm/addon-fit'],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('echarts')) return 'echarts'
+          if (id.includes('@xterm')) return 'xterm'
+          if (id.includes('antd') || id.includes('@ant-design')) return 'antd'
+          if (id.includes('/react') || id.includes('react-dom') || id.includes('react-router')) {
+            return 'react'
+          }
         },
       },
     },

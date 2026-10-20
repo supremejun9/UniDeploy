@@ -485,7 +485,7 @@ export default function TakeoverTaskPage() {
                 </Typography.Text>
               </div>
             </div>
-            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
               <Descriptions
                 size="small"
                 column={{ xs: 1, md: 2 }}

@@ -36,8 +36,14 @@ export default function AntdTheme({ children }: { children: ReactNode }) {
             itemSelectedColor: colors.primary,
             activeBarBorderWidth: 0,
           },
-          Table: { headerBg: alpha.primarySoftBg, headerSplitColor: 'transparent' },
-          Card: { paddingLG: 20 },
+          // 信息密度：表格与卡片统一中密度（B 端信息密集场景），与 pill/圆角同体系
+          Table: {
+            headerBg: alpha.primarySoftBg,
+            headerSplitColor: 'transparent',
+            cellPaddingBlock: 12,
+            cellPaddingInline: 12,
+          },
+          Card: { bodyPadding: 20, paddingLG: 20 },
         },
       }}
     >

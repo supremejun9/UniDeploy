@@ -248,7 +248,7 @@ export default function DeploymentTemplatePanel({
         onCancel={() => setReview(false)}
         onOk={() => mutation.mutate()}
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+        <Space direction="vertical" style={{ width: '100%' }} size={16}>
           <Alert
             type="warning"
             showIcon

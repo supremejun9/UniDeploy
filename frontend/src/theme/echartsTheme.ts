@@ -1,5 +1,15 @@
-import * as echarts from 'echarts'
+// echarts 按需注册：仅折线图 + 用到的组件，替代全量引入（全量 min 后约占 1MB）
+import * as echarts from 'echarts/core'
+import { LineChart } from 'echarts/charts'
+import {
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+} from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import { colors, fontSans } from './tokens'
+
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
 let registered = false
 
@@ -38,3 +48,5 @@ export function ensureUdChartTheme(): void {
   })
   registered = true
 }
+
+export { echarts }
