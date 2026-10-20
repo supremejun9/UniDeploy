@@ -39,7 +39,7 @@ describe('LoginPage', () => {
 
   it('渲染品牌区与表单', () => {
     renderPage()
-    expect(screen.getByText('UniDeploy')).toBeInTheDocument()
+    expect(screen.getAllByText('UniDeploy').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/让每一次发布/)).toBeInTheDocument()
     expect(screen.getByPlaceholderText('用户名')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('密码')).toBeInTheDocument()

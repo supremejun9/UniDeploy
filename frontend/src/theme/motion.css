@@ -277,6 +277,26 @@
   color: rgba(255, 255, 255, 0.72);
 }
 
+/* 右侧表单区：浅色网格 + indigo 微光，与左侧深色面板同语言呼应 */
+.login-panel {
+  background:
+    radial-gradient(ellipse 50% 40% at 80% 85%, rgba(79, 70, 229, 0.07), transparent),
+    linear-gradient(rgba(24, 24, 27, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(24, 24, 27, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 32px 32px, 32px 32px;
+}
+
+/* 登录卡：焦点元素用更明确的悬浮阴影 */
+.login-card {
+  width: 400px;
+  max-width: 100%;
+  border-radius: 16px;
+  padding: 32px;
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.06),
+    0 12px 40px rgba(0, 0, 0, 0.08);
+}
+
 /* ---- 侧边菜单激活态：左缘渐变指示条 ---- */
 .ud-sider .ant-menu-item-selected::before {
   content: '';

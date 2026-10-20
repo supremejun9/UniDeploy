@@ -90,7 +90,7 @@ export default function LoginPage() {
         </Typography.Text>
       </div>
 
-      {/* 右侧玻璃表单卡 */}
+      {/* 右侧表单区 */}
       <div
         className="login-panel"
         style={{
@@ -103,15 +103,13 @@ export default function LoginPage() {
           zIndex: 1,
         }}
       >
-        <div
-          className="ud-glass"
-          style={{
-            width: 400,
-            maxWidth: '100%',
-            borderRadius: 16,
-            padding: 28,
-          }}
-        >
+        <div className="ud-glass login-card">
+          <div style={{ marginBottom: 24, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="ud-brand-mark">U</span>
+            <Typography.Text strong style={{ fontSize: 15 }}>
+              UniDeploy
+            </Typography.Text>
+          </div>
           <div style={{ marginBottom: 20 }}>
             <Typography.Title level={3} style={{ marginBottom: 2 }}>
               欢迎回来
