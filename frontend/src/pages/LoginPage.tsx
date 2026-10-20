@@ -130,8 +130,10 @@ export default function LoginPage() {
           padding: 16,
           position: 'relative',
           zIndex: 1,
+          overflow: 'hidden',
         }}
       >
+        <span className="login-orbit" aria-hidden="true" />
         <div className="ud-glass login-card">
           <div style={{ marginBottom: 24, display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="ud-brand-mark">U</span>

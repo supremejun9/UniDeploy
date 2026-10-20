@@ -348,17 +348,58 @@
   50% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
 }
 
-/* 右侧表单区：浅色网格 + indigo 微光，与左侧深色面板同语言呼应 */
+/* 右侧表单区：浅色网格 + 卡片背光（indigo 光晕衬在白卡正后方） */
 .login-panel {
   background:
-    radial-gradient(ellipse 50% 40% at 80% 85%, rgba(79, 70, 229, 0.07), transparent),
+    radial-gradient(ellipse 42% 34% at 50% 46%, rgba(79, 70, 229, 0.09), transparent),
     linear-gradient(rgba(24, 24, 27, 0.035) 1px, transparent 1px),
     linear-gradient(90deg, rgba(24, 24, 27, 0.035) 1px, transparent 1px);
   background-size: 100% 100%, 32px 32px, 32px 32px;
 }
 
-/* 登录卡：焦点元素用更明确的悬浮阴影 */
+/* 右下轨道弧：部署轨道语义，一个 indigo 点缓慢公转 */
+.login-orbit {
+  position: absolute;
+  right: -110px;
+  bottom: -110px;
+  width: 420px;
+  height: 420px;
+  border: 1px solid rgba(212, 212, 216, 0.7);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.login-orbit::before {
+  content: '';
+  position: absolute;
+  inset: 70px;
+  border: 1px solid rgba(165, 180, 252, 0.35);
+  border-radius: 50%;
+}
+
+.login-orbit::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: #6366f1;
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.15);
+  transform-origin: 4px 214px;
+  animation: ud-orbit 24s linear infinite;
+}
+
+@keyframes ud-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* 登录卡：焦点元素用更明确的悬浮阴影 + 顶边品牌线 */
 .login-card {
+  position: relative;
   width: 400px;
   max-width: 100%;
   border-radius: 16px;
@@ -366,6 +407,17 @@
   box-shadow:
     0 4px 16px rgba(0, 0, 0, 0.06),
     0 12px 40px rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+
+.login-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #6366f1, #312e81 70%, transparent);
 }
 
 /* ---- 侧边菜单激活态：左缘渐变指示条 ---- */
