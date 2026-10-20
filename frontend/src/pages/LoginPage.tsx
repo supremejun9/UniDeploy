@@ -80,11 +80,40 @@ export default function LoginPage() {
           <div style={{ marginTop: 16 }}>
             {featureChips.map((chip) => (
               <span key={chip} className="ud-chip">
-                ◉ {chip}
+                {chip}
               </span>
             ))}
           </div>
+          <div className="login-status" style={{ marginTop: 20 }}>
+            <span className="login-status-dot" aria-hidden="true" />
+            all systems operational
+          </div>
         </div>
+        {/* 节点拓扑点缀：集群连线语义 */}
+        <svg
+          width="380"
+          height="190"
+          viewBox="0 0 380 190"
+          fill="none"
+          aria-hidden="true"
+          style={{ position: 'absolute', top: '9%', right: '6%', opacity: 0.85 }}
+        >
+          <path
+            d="M50 150 L130 85 L225 115 L330 45 M130 85 L200 32"
+            stroke="rgba(129, 140, 248, 0.22)"
+            strokeWidth="1"
+          />
+          <circle className="login-node-halo" cx="50" cy="150" r="11" fill="#818CF8" />
+          <circle cx="50" cy="150" r="3" fill="#A5B4FC" />
+          <circle className="login-node-halo" cx="130" cy="85" r="11" fill="#818CF8" />
+          <circle cx="130" cy="85" r="3" fill="#A5B4FC" />
+          <circle className="login-node-halo" cx="225" cy="115" r="11" fill="#818CF8" />
+          <circle cx="225" cy="115" r="3" fill="#A5B4FC" />
+          <circle className="login-node-halo" cx="330" cy="45" r="11" fill="#818CF8" />
+          <circle cx="330" cy="45" r="3" fill="#A5B4FC" />
+          <circle className="login-node-halo" cx="200" cy="32" r="11" fill="#818CF8" />
+          <circle cx="200" cy="32" r="3" fill="#A5B4FC" />
+        </svg>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           © 2026 UniDeploy
         </Typography.Text>

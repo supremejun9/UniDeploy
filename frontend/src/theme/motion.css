@@ -277,6 +277,77 @@
   color: rgba(255, 255, 255, 0.72);
 }
 
+/* chips 前缀：indigo 方点替代 ◉ 字符 */
+.login-brand .ud-chip::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: #818cf8;
+  margin-right: 7px;
+  vertical-align: 2px;
+}
+
+/* 扫描光带：低透明度斜向光周期性横扫深色面板 */
+.login-brand::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 42%,
+    rgba(129, 140, 248, 0.09) 50%,
+    transparent 58%
+  );
+  background-size: 300% 100%;
+  animation: ud-sweep 9s var(--ud-easing) infinite;
+}
+
+@keyframes ud-sweep {
+  0% { background-position: 120% 0; }
+  55%, 100% { background-position: -120% 0; }
+}
+
+/* 节点拓扑：光晕错峰呼吸 */
+.login-node-halo {
+  animation: ud-node-pulse 3.2s ease-in-out infinite;
+}
+
+.login-node-halo:nth-of-type(2n) { animation-delay: 0.9s; }
+.login-node-halo:nth-of-type(3n) { animation-delay: 1.7s; }
+
+@keyframes ud-node-pulse {
+  0%, 100% { opacity: 0.15; }
+  50% { opacity: 0.65; }
+}
+
+/* 系统状态行：等宽 + 绿点脉冲 */
+.login-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.login-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  animation: ud-status-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes ud-status-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.5); }
+  50% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
+}
+
 /* 右侧表单区：浅色网格 + indigo 微光，与左侧深色面板同语言呼应 */
 .login-panel {
   background:
