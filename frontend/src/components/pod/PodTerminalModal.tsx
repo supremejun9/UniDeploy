@@ -5,6 +5,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { buildExecWebSocketUrl, fetchWsTicket } from '../../api/pods'
 import type { PodSummary } from '../../types/pod'
+import { terminal } from '../../theme/tokens'
 
 interface PodTerminalModalProps {
   applicationId: string
@@ -61,8 +62,8 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
       fontSize: 13,
       cursorBlink: true,
       theme: {
-        background: '#0d1117',
-        foreground: '#c9d1d9',
+        background: terminal.background,
+        foreground: terminal.foreground,
       },
       scrollback: 5000,
     })
@@ -329,7 +330,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
     >
       <div
         ref={hostRef}
-        style={{ background: '#0d1117', borderRadius: 8, height: '60vh', padding: 4 }}
+        style={{ background: terminal.background, borderRadius: 8, height: '60vh', padding: 4 }}
       />
     </Modal>
   )

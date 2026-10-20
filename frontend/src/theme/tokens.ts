@@ -66,5 +66,11 @@ export function hexToRgba(hex: string, alpha: number): string {
 // 实色白卡：细灰边代替玻璃模糊
 export const glass = {
   background: '#FFFFFF',
-  border: '1px solid #E7EEEA',
+  border: '1px solid #E4E4E7',
+} as const
+
+// 终端/日志深底档：Pod 终端、日志查看器、YAML 预览共用（GitHub 深色语义，非品牌色）
+export const terminal = {
+  background: '#0D1117',
+  foreground: '#C9D1D9',
 } as const

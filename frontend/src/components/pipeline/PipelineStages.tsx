@@ -1,23 +1,29 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Button, Empty, Space, Spin, Tag, Typography } from 'antd'
+import { Alert, Button, Space, Spin, Typography } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { getPipelineRunStages, getPipelineStageLog } from '../../api/pipelines'
 import { extractErrorMessage } from '../../api/client'
 import { colors } from '../../theme/tokens'
 import LogViewer from '../LogViewer'
+import StatusPill from '../ui/StatusPill'
+import type { PillTone } from '../ui/StatusPill'
+import EmptyState from '../EmptyState'
 
-const statuses: Record<string, { text: string; color: string; background: string }> = {
-  SUCCESS: { text: '成功', color: 'success', background: '#f6ffed' },
-  FAILED: { text: '失败', color: 'error', background: '#fff2f0' },
-  FAILURE: { text: '失败', color: 'error', background: '#fff2f0' },
-  IN_PROGRESS: { text: '执行中', color: 'processing', background: '#e6f4ff' },
-  RUNNING: { text: '执行中', color: 'processing', background: '#e6f4ff' },
-  PAUSED_PENDING_INPUT: { text: '等待人工确认', color: 'warning', background: '#fffbe6' },
-  UNSTABLE: { text: '不稳定', color: 'warning', background: '#fffbe6' },
-  ABORTED: { text: '已中止', color: 'default', background: '#fafafa' },
-  NOT_EXECUTED: { text: '未执行', color: 'default', background: '#fafafa' },
-  SKIPPED: { text: '已跳过', color: 'default', background: '#fafafa' },
+// 阶段底色与 pill 同语言：状态色 color-mix 派生，全部走 token 变量
+const toneBg = (v: string) => `color-mix(in srgb, ${v} 8%, transparent)`
+
+const statuses: Record<string, { text: string; tone: PillTone; background: string }> = {
+  SUCCESS: { text: '成功', tone: 'success', background: toneBg('var(--ud-success)') },
+  FAILED: { text: '失败', tone: 'error', background: toneBg('var(--ud-error)') },
+  FAILURE: { text: '失败', tone: 'error', background: toneBg('var(--ud-error)') },
+  IN_PROGRESS: { text: '执行中', tone: 'running', background: toneBg('var(--ud-running)') },
+  RUNNING: { text: '执行中', tone: 'running', background: toneBg('var(--ud-running)') },
+  PAUSED_PENDING_INPUT: { text: '等待人工确认', tone: 'warning', background: toneBg('var(--ud-warning)') },
+  UNSTABLE: { text: '不稳定', tone: 'warning', background: toneBg('var(--ud-warning)') },
+  ABORTED: { text: '已中止', tone: 'neutral', background: toneBg('var(--ud-neutral)') },
+  NOT_EXECUTED: { text: '未执行', tone: 'neutral', background: toneBg('var(--ud-neutral)') },
+  SKIPPED: { text: '已跳过', tone: 'neutral', background: toneBg('var(--ud-neutral)') },
 }
 
 export default function PipelineStages({ runId, active, hasBuild }: {
@@ -61,19 +67,19 @@ export default function PipelineStages({ runId, active, hasBuild }: {
       {stages.isError && <Alert type="warning" showIcon message={extractErrorMessage(stages.error)} />}
       {stages.isLoading && <Spin />}
       {!stages.isLoading && !stages.isError && !stages.data?.length && (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Jenkins 尚未返回阶段；可先查看完整构建日志" />
+        <EmptyState description="Jenkins 尚未返回阶段；可先查看完整构建日志" />
       )}
       <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 8 }}>
         {stages.data?.map((stage) => {
-          const meta = statuses[stage.status] ?? { text: stage.status || '未知', color: 'default', background: 'rgba(148, 163, 184, 0.08)' }
+          const meta = statuses[stage.status] ?? { text: stage.status || '未知', tone: 'neutral' as PillTone, background: toneBg('var(--ud-neutral)') }
           return (
             <button key={stage.id} type="button" aria-pressed={selectedId === stage.id}
               onClick={() => setSelectedId(stage.id)}
               style={{ minWidth: 150, maxWidth: 220, flexShrink: 0, cursor: 'pointer', borderRadius: 6,
                 padding: 16, background: meta.background, color: colors.textPrimary,
-                border: selectedId === stage.id ? `2px solid ${colors.primary}` : '2px solid rgba(148, 163, 184, 0.5)' }}>
+                border: selectedId === stage.id ? `2px solid ${colors.primary}` : '2px solid var(--ud-glass-border)' }}>
               <strong style={{ display: 'block', marginBottom: 12, overflowWrap: 'anywhere' }}>{stage.name}</strong>
-              <Tag color={meta.color}>{meta.text}</Tag>
+              <StatusPill tone={meta.tone}>{meta.text}</StatusPill>
               <div style={{ marginTop: 8 }}>{(stage.durationMillis / 1000).toFixed(1)} 秒</div>
             </button>
           )

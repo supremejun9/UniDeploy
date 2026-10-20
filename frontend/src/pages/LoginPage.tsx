@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { LockOutlined, UserOutlined } from '@ant-design/icons'
-import { Alert, Button, Divider, Form, Input, Typography, message } from 'antd'
+import { Button, Divider, Form, Input, Typography, message } from 'antd'
 import { login, oauth2LoginURL, fetchPublicConfig } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
@@ -182,12 +182,6 @@ export default function LoginPage() {
               </Button>
             </>
           )}
-          <Alert
-            style={{ marginTop: 16 }}
-            type="info"
-            showIcon
-            message="开发环境默认账号 admin / admin123"
-          />
         </div>
       </div>
     </div>

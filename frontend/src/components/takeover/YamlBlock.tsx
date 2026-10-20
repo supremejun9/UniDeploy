@@ -1,4 +1,5 @@
 import { Typography } from 'antd'
+import { terminal } from '../../theme/tokens'
 
 interface YamlBlockProps {
   /** 展示的 YAML 文本 */
@@ -20,8 +21,8 @@ export default function YamlBlock({ value, maxHeight = 420 }: YamlBlockProps) {
           maxHeight,
           overflow: 'auto',
           borderRadius: 6,
-          background: '#282c34',
-          color: '#abb2bf',
+          background: terminal.background,
+          color: terminal.foreground,
           fontSize: 12,
           lineHeight: 1.6,
           fontFamily:

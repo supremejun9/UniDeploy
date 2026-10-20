@@ -4,6 +4,7 @@ import { ThunderboltOutlined } from '@ant-design/icons'
 import { runNetworkTest } from '../../api/pods'
 import { extractErrorMessage } from '../../api/client'
 import type { NetworkTestResult, PodSummary } from '../../types/pod'
+import { terminal } from '../../theme/tokens'
 
 interface NetworkTestModalProps {
   pod: PodSummary | null
@@ -132,8 +133,8 @@ export default function NetworkTestModal({ pod, onClose }: NetworkTestModalProps
           </Space>
           <pre
             style={{
-              background: '#0d1117',
-              color: '#c9d1d9',
+              background: terminal.background,
+              color: terminal.foreground,
               padding: 12,
               borderRadius: 8,
               maxHeight: 220,

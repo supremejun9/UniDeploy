@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { VerticalAlignBottomOutlined } from '@ant-design/icons'
 import { Button, Space, Typography, message } from 'antd'
+import { terminal } from '../theme/tokens'
 
 interface LogViewerProps {
   lines: string[]
@@ -87,8 +88,8 @@ export default function LogViewer({ lines, emptyText, height = 420, extra, follo
         ref={boxRef}
         onScroll={handleScroll}
         style={{
-          background: '#0d1117',
-          color: '#c9d1d9',
+          background: terminal.background,
+          color: terminal.foreground,
           padding: 16,
           borderRadius: 8,
           height,
