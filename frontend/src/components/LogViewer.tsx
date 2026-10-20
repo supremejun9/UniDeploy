@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { VerticalAlignBottomOutlined } from '@ant-design/icons'
-import { Button, Space, Typography, message } from 'antd'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { DownloadOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons'
+import { Button, Input, Space, Typography, message } from 'antd'
+import dayjs from 'dayjs'
 import { terminal } from '../theme/tokens'
+import { parseAnsiLine } from '../utils/ansi'
 
 interface LogViewerProps {
   lines: string[]
@@ -15,18 +17,31 @@ interface LogViewerProps {
   follow?: boolean
   /** 一键复制的文本（默认 lines 拼接；可传入诊断+日志的合并文本） */
   copyText?: string
+  /** 下载文件名（默认带时间戳） */
+  downloadName?: string
 }
 
 /**
  * 共享日志查看器：
+ * - ANSI 颜色码渲染（Jenkins 构建日志彩色输出）
+ * - 关键词搜索：匹配行整行高亮并计数
  * - 内容变化时自动滚动到底部（受控模式下由 follow 决定）
  * - 用户手动上滚后暂停自动跟随，出现“滚动到底部”按钮
- * - 一键复制全部日志
+ * - 一键复制 / 下载全部日志
  */
-export default function LogViewer({ lines, emptyText, height = 420, extra, follow, copyText }: LogViewerProps) {
+export default function LogViewer({
+  lines,
+  emptyText,
+  height = 420,
+  extra,
+  follow,
+  copyText,
+  downloadName,
+}: LogViewerProps) {
   const boxRef = useRef<HTMLPreElement>(null)
   const followRef = useRef(true)
   const [showJump, setShowJump] = useState(false)
+  const [keyword, setKeyword] = useState('')
 
   useEffect(() => {
     if (follow !== undefined) {
@@ -57,31 +72,77 @@ export default function LogViewer({ lines, emptyText, height = 420, extra, follo
     setShowJump(false)
   }
 
+  const plainText = useMemo(() => copyText ?? lines.join('\n'), [copyText, lines])
+
+  const matchCount = useMemo(() => {
+    const kw = keyword.trim().toLowerCase()
+    if (!kw) return 0
+    return lines.filter((l) => l.toLowerCase().includes(kw)).length
+  }, [lines, keyword])
+
   const copyAll = async () => {
-    const text = copyText ?? lines.join('\n')
-    if (!text) {
+    if (!plainText) {
       message.warning('暂无可复制的内容')
       return
     }
     try {
-      await navigator.clipboard.writeText(text)
+      await navigator.clipboard.writeText(plainText)
       message.success('已复制全部内容')
     } catch {
       message.error('复制失败，请手动选择复制')
     }
   }
 
+  const download = () => {
+    if (!plainText) {
+      message.warning('暂无可下载的内容')
+      return
+    }
+    const blob = new Blob([plainText], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = downloadName ?? `unideploy-log-${dayjs().format('YYYYMMDD-HHmmss')}.txt`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const kw = keyword.trim().toLowerCase()
+
   return (
     <div style={{ position: 'relative' }}>
-      <Space style={{ position: 'absolute', top: 8, right: 12, zIndex: 2 }}>
+      <Space style={{ position: 'absolute', top: 8, right: 12, zIndex: 2 }} size={8}>
+        {kw !== '' && (
+          <span
+            style={{
+              fontSize: 12,
+              color: 'rgba(201,209,217,0.7)',
+              fontFamily: "'JetBrains Mono', 'SF Mono', Consolas, monospace",
+            }}
+          >
+            {matchCount} 行匹配
+          </span>
+        )}
+        <Input
+          size="small"
+          allowClear
+          placeholder="搜索日志…"
+          prefix={<Typography.Text style={{ fontSize: 12, color: 'rgba(201,209,217,0.45)' }}>⌕</Typography.Text>}
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          style={{ width: 180 }}
+        />
         {extra}
         {showJump && (
           <Button size="small" icon={<VerticalAlignBottomOutlined />} onClick={scrollToBottom}>
             滚动到底部
           </Button>
         )}
-        <Button size="small" onClick={copyAll} disabled={(copyText ?? lines.join('\n')) === ''}>
+        <Button size="small" onClick={copyAll} disabled={plainText === ''}>
           复制全部
+        </Button>
+        <Button size="small" icon={<DownloadOutlined />} onClick={download} disabled={plainText === ''}>
+          下载
         </Button>
       </Space>
       <pre
@@ -91,6 +152,7 @@ export default function LogViewer({ lines, emptyText, height = 420, extra, follo
           background: terminal.background,
           color: terminal.foreground,
           padding: 16,
+          paddingTop: 40,
           borderRadius: 8,
           height,
           overflow: 'auto',
@@ -101,11 +163,35 @@ export default function LogViewer({ lines, emptyText, height = 420, extra, follo
           wordBreak: 'break-all',
         }}
       >
-        {lines.length > 0 ? lines.join('\n') : (
-          <Typography.Text type="secondary" style={{ color: 'rgba(201,209,217,0.6)' }}>
-            {emptyText ?? '暂无日志输出…'}
-          </Typography.Text>
-        )}
+        {lines.length > 0
+          ? lines.map((line, i) => {
+              const hit = kw !== '' && line.toLowerCase().includes(kw)
+              return (
+                <div
+                  key={i}
+                  style={
+                    hit
+                      ? { background: 'rgba(229, 192, 123, 0.14)', borderRadius: 2 }
+                      : undefined
+                  }
+                >
+                  {parseAnsiLine(line).map((span, j) => (
+                    <span
+                      key={j}
+                      style={span.color ? { color: span.color } : undefined}
+                    >
+                      {span.text}
+                    </span>
+                  ))}
+                  {'\n'}
+                </div>
+              )
+            })
+          : (
+            <Typography.Text style={{ color: 'rgba(201,209,217,0.6)' }}>
+              {emptyText ?? '暂无日志输出…'}
+            </Typography.Text>
+          )}
       </pre>
     </div>
   )
