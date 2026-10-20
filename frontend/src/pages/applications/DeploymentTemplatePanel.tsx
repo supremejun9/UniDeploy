@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Descriptions, Input, Modal, Space, Spin, Tag, Typography } from 'antd'
+import { Alert, Button, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
 import {
   getApplicationValues,
   saveApplicationValues,
@@ -117,7 +117,7 @@ export default function DeploymentTemplatePanel({
         description="接管绑定已失效，请先核对 GitOps 仓库和登记状态。"
       />
     )
-  if (query.isLoading && !snapshot) return <Spin />
+  if (query.isLoading && !snapshot) return <Skeleton active paragraph={{ rows: 4 }} title={false} />
   if (!snapshot)
     return (
       <Alert

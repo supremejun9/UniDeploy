@@ -518,6 +518,83 @@
   background-color: color-mix(in srgb, var(--ud-success) 22%, transparent) !important;
 }
 
+/* ---- 部署拓扑：环境节点 → 应用节点分层 DAG ---- */
+.topo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.topo-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.topo-env {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 150px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ud-text-primary);
+}
+
+.topo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.topo-pods {
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ud-text-tertiary);
+}
+
+.topo-link {
+  height: 1px;
+  flex: 0 0 32px;
+  background: var(--ud-glass-border);
+}
+
+.topo-apps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.topo-app {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ud-glass-border);
+  background: #ffffff;
+  font-size: 12px;
+  color: var(--ud-text-secondary);
+  cursor: pointer;
+  transition: border-color var(--ud-dur-fast) var(--ud-easing),
+    color var(--ud-dur-fast) var(--ud-easing);
+}
+
+.topo-app:hover {
+  border-color: color-mix(in srgb, var(--ud-primary) 40%, transparent);
+  color: var(--ud-primary);
+}
+
+.topo-empty {
+  font-size: 12px;
+  color: var(--ud-text-tertiary);
+}
+
 /* ---- 降级：用户偏好减少动效时全部静止 ---- */
 @media (prefers-reduced-motion: reduce) {
   *,

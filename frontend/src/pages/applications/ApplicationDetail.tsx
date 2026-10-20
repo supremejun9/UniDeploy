@@ -7,7 +7,7 @@ import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { ArrowLeftOutlined } from '@ant-design/icons'
-import { Alert, Button, Descriptions, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
+import { Alert, Button, Descriptions, Space, Table, Tabs, Tag, Typography, Skeleton } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { getApplication } from '../../api/applications'
@@ -49,7 +49,7 @@ export default function ApplicationDetailPage() {
   })
 
   if (appQuery.isLoading) {
-    return <Spin style={{ display: 'block', margin: '80px auto' }} />
+    return <Skeleton active paragraph={{ rows: 8 }} title />
   }
   if (!app) {
     return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>

@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { echarts } from '../theme/echartsTheme'
 import {
   AppstoreOutlined,
+  ApartmentOutlined,
   BarChartOutlined,
   ClockCircleOutlined,
   CloudServerOutlined,
@@ -47,6 +48,7 @@ import {
   getDashboardResources,
 } from '../api/dashboard'
 import ResourceUsageCard from '../components/dashboard/ResourceUsageCard'
+import TopologyCard from '../components/dashboard/TopologyCard'
 import { formatDuration } from '../utils/format'
 import GlassCard from '../components/ui/GlassCard'
 import EmptyState from '../components/EmptyState'
@@ -196,6 +198,12 @@ export default function DashboardPage() {
 
       <Reveal delay={240}>
         <DoraSection query={doraQuery} />
+      </Reveal>
+
+      <Reveal delay={300}>
+        <GlassCard title={<PanelTitle icon={<ApartmentOutlined />}>部署拓扑</PanelTitle>}>
+          <TopologyCard environments={environmentsQuery.data} loading={environmentsQuery.isLoading} />
+        </GlassCard>
       </Reveal>
 
       <Reveal delay={300}>
@@ -612,7 +620,7 @@ function DoraSection({ query }: { query: QueryLike<DoraSummary> }) {
       style={{ marginBottom: 0 }}
     >
       {!data ? (
-        <Spin style={{ display: 'block', margin: '24px auto' }} />
+        <Skeleton active paragraph={{ rows: 3 }} title={false} />
       ) : (
         <Row gutter={[16, 16]}>
           <Col xs={12} md={6}>
@@ -700,6 +708,8 @@ function DoraTrend({
 
   useEffect(() => {
     if (!chartInstance.current || !daily) return
+    // 全零周期无信息量：渲染空态而不是空坐标系
+    if (daily.every((p) => p.deployments === 0 && p.failures === 0)) return
     chartInstance.current.setOption({
       tooltip: { trigger: 'axis' },
       legend: { data: ['成功部署', '失败部署'], top: 0 },
@@ -728,13 +738,21 @@ function DoraTrend({
     })
   }, [daily])
 
+  const empty = daily.every((p) => p.deployments === 0 && p.failures === 0)
+  if (empty) {
+    return (
+      <div style={{ height: 180, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <EmptyState description="暂无部署数据" />
+      </div>
+    )
+  }
   return <div ref={chartRef} style={{ height: 180 }} />
 }
 
 // DriftList 漂移应用列表（R29）：环境健康角标点击展开，仅在有漂移数据时渲染内容
 function DriftList({ summary, loading }: { summary?: DriftSummary; loading: boolean }) {
   if (loading) {
-    return <Spin style={{ display: 'block', margin: '16px auto' }} />
+    return <Skeleton active paragraph={{ rows: 2 }} title={false} />
   }
   const items = summary?.items ?? []
   if (items.length === 0) {

@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiOutlined, LinkOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Form, Input, Space, Spin, Typography, message } from 'antd'
+import { Alert, Button, Card, Form, Input, Space, Typography, message, Skeleton } from 'antd'
 import {
   getJenkinsConfig,
   testJenkinsConnection,
@@ -81,7 +81,7 @@ export default function JenkinsSettingsPage() {
       }
     >
       {configQuery.isLoading ? (
-        <Spin style={{ display: 'block', margin: '48px auto' }} />
+        <Skeleton active paragraph={{ rows: 5 }} title={false} />
       ) : (
         <>
           <Alert
