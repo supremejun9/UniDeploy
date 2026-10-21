@@ -1,3 +1,4 @@
+import ResizableTable from '../components/ui/ResizableTable'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -20,7 +21,6 @@ import {
   Select,
   Space,
   Switch,
-  Table,
   Tag,
   Tooltip,
   message,
@@ -138,18 +138,21 @@ export default function EnvironmentsPage() {
     {
       title: 'K8s 集群',
       dataIndex: 'k8s_cluster_url',
+      width: 200,
       ellipsis: true,
       responsive: ['md'],
     },
     {
       title: 'ArgoCD',
       dataIndex: 'argocd_url',
+      width: 200,
       ellipsis: true,
       responsive: ['lg'],
     },
     {
       title: '镜像仓库',
       dataIndex: 'registry_url',
+      width: 200,
       ellipsis: true,
       responsive: ['lg'],
     },
@@ -173,7 +176,7 @@ export default function EnvironmentsPage() {
     {
       title: '状态',
       dataIndex: 'is_active',
-      width: 80,
+      width: 100,
       render: (active: boolean) =>
         active ? <StatusPill tone="success">启用</StatusPill> : <StatusPill tone="neutral">停用</StatusPill>,
     },
@@ -229,7 +232,8 @@ export default function EnvironmentsPage() {
     {
       title: '操作',
       key: 'action',
-      width: 260,
+      fixed: 'right' as const,
+      width: 280,
       render: (_, record) => (
         <Space>
           {canManage ? (
@@ -316,13 +320,13 @@ export default function EnvironmentsPage() {
         }
       />
       <GlassCard>
-        <Table<Environment>
+        <ResizableTable<Environment>
           rowKey="id"
           columns={columns}
           dataSource={data ?? []}
           loading={isFetching}
           pagination={false}
-          scroll={{ x: 1000 }}
+
         />
       </GlassCard>
       <CreateEnvironmentModal

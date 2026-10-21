@@ -81,6 +81,7 @@ export default function PodLogsDrawer({ applicationId, pod, onClose }: PodLogsDr
 
   return (
     <Drawer
+      className="ud-pod-log-drawer"
       title={
         <Space size="small" wrap>
           <Typography.Text strong>日志</Typography.Text>

@@ -1,3 +1,4 @@
+import ResizableTable from '../components/ui/ResizableTable'
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -10,7 +11,6 @@ import {
   Modal,
   Select,
   Space,
-  Table,
   Tooltip,
   Typography,
   message,
@@ -177,12 +177,13 @@ export default function DeploymentHistoryPage({
     {
       title: '部署时间',
       dataIndex: 'created_at',
-      width: 170,
+      width: 180,
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '应用',
       dataIndex: ['application', 'name'],
+      width: 160,
       render: (_, r) => r.application?.name ?? r.application_id,
     },
     {
@@ -231,6 +232,7 @@ export default function DeploymentHistoryPage({
     {
       title: '说明',
       dataIndex: 'description',
+      width: 180,
       ellipsis: true,
       render: (v: string, r) => (
         <Tooltip title={r.rollback_from ? `回滚自记录 ${r.rollback_from}：${v}` : v}>
@@ -241,6 +243,7 @@ export default function DeploymentHistoryPage({
     {
       title: '操作',
       key: 'actions',
+      fixed: 'right' as const,
       width: 220,
       render: (_, r) => {
         // 详情始终可点；回滚仅 success 状态且有权限时可用（接管应用走 GitOps 改写 values 回滚）
@@ -352,7 +355,7 @@ export default function DeploymentHistoryPage({
         />
       </Space>
 
-      <Table<DeploymentRecord>
+      <ResizableTable<DeploymentRecord>
         rowKey="id"
         size="middle"
         columns={columns}

@@ -20,7 +20,6 @@ import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { listAllApplications } from '../api/applications'
 import { listEnvironments } from '../api/environments'
-import { colors } from '../theme/tokens'
 
 interface CommandItem {
   key: string
@@ -66,6 +65,8 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
   const [active, setActive] = useState(0)
   const inputRef = useRef<InputRef>(null)
   const activeRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const keyboardSelection = useRef(false)
 
   // 全局快捷键 ⌘K / Ctrl+K 开面板
   useEffect(() => {
@@ -124,11 +125,21 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
     if (open) {
       setKeyword('')
       setActive(0)
+      if (listRef.current) listRef.current.scrollTop = 0
     }
   }, [open])
   useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: 'nearest' })
-  }, [active, filtered.length])
+    // 只滚动结果列表；鼠标悬停不触发滚动，避免弹层内容跳动或带动页面。
+    if (!open || !keyboardSelection.current) return
+    keyboardSelection.current = false
+    const list = listRef.current
+    const item = activeRef.current
+    if (!list || !item) return
+    const listBox = list.getBoundingClientRect()
+    const itemBox = item.getBoundingClientRect()
+    if (itemBox.top < listBox.top) list.scrollTop -= listBox.top - itemBox.top
+    else if (itemBox.bottom > listBox.bottom) list.scrollTop += itemBox.bottom - listBox.bottom
+  }, [active, filtered.length, open])
 
   const run = (item: CommandItem | undefined) => {
     if (!item) return
@@ -139,9 +150,11 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
+      keyboardSelection.current = true
       setActive((i) => (filtered.length ? (i + 1) % filtered.length : 0))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
+      keyboardSelection.current = true
       setActive((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
@@ -158,6 +171,12 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
     <Modal
       open={open}
       onCancel={onClose}
+      afterOpenChange={(visible) => {
+        if (visible) {
+          inputRef.current?.focus({ preventScroll: true })
+          if (listRef.current) listRef.current.scrollTop = 0
+        }
+      }}
       footer={null}
       closable={false}
       width={560}
@@ -169,17 +188,16 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
           ref={inputRef}
           size="large"
           variant="borderless"
-          autoFocus
-          prefix={<SearchOutlined style={{ color: colors.textTertiary }} />}
+          prefix={<SearchOutlined style={{ color: 'var(--ud-text-tertiary)' }} />}
           placeholder="搜索页面、应用、环境…（↑↓ 选择，Enter 跳转）"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           onKeyDown={onKeyDown}
         />
       </div>
-      <div style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}>
+      <div ref={listRef} data-testid="command-results" style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}>
         {groups.length === 0 && (
-          <div style={{ padding: '24px 0', textAlign: 'center', color: colors.textTertiary, fontSize: 13 }}>
+          <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--ud-text-tertiary)', fontSize: 13 }}>
             无匹配结果
           </div>
         )}
@@ -189,7 +207,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
               style={{
                 padding: '8px 12px 4px',
                 fontSize: 12,
-                color: colors.textTertiary,
+                color: 'var(--ud-text-tertiary)',
                 fontWeight: 500,
               }}
             >
@@ -212,11 +230,11 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
                     borderRadius: 8,
                     cursor: 'pointer',
                     fontSize: 13,
-                    color: isActive ? colors.primary : colors.textPrimary,
+                    color: isActive ? 'var(--ud-primary)' : 'var(--ud-text-primary)',
                     background: isActive ? 'rgba(79, 70, 229, 0.06)' : 'transparent',
                   }}
                 >
-                  <span style={{ color: colors.textTertiary, display: 'inline-flex' }}>{item.icon}</span>
+                  <span style={{ color: 'var(--ud-text-tertiary)', display: 'inline-flex' }}>{item.icon}</span>
                   <span data-testid="command-label">{item.label}</span>
                 </div>
               )

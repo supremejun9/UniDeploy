@@ -1,3 +1,4 @@
+import ResizableTable from '../ui/ResizableTable'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -21,7 +22,6 @@ import {
   Select,
   Space,
   Switch,
-  Table,
   Tooltip,
   Typography,
   message,
@@ -48,7 +48,6 @@ import { formatDuration } from '../../utils/format'
 import StatusTag from '../StatusTag'
 import StatusPill from '../ui/StatusPill'
 import type { PillTone } from '../ui/StatusPill'
-import { colors } from '../../theme/tokens'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 
 const runStatusTone: Record<PipelineRunStatus, PillTone> = {
@@ -296,6 +295,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     {
       title: '操作',
       key: 'actions',
+      fixed: 'right' as const,
       width: 190,
       render: (_, record) => (
         <Space size={4}>
@@ -377,7 +377,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
               )}
             </Descriptions.Item>
           </Descriptions>
-          <Table<PipelineRun>
+          <ResizableTable<PipelineRun>
             rowKey="id"
             size="middle"
             columns={columns}
@@ -469,7 +469,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         destroyOnClose
         width={560}
       >
-        <p style={{ color: colors.textTertiary }}>
+        <p style={{ color: 'var(--ud-text-tertiary)' }}>
           选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：
           {pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
         </p>
@@ -637,14 +637,15 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
 
   return (
     <Drawer
+      className="ud-build-log-drawer"
       title={
         <Space>
           <span>构建详情 · {currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
           <StatusPill tone={meta} pulsing={meta === 'running'}>
             {runStatusText[currentRun.status]}
           </StatusPill>
-          {!isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>已结束（日志快照）</span>}
-          {isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>每 2s 自动刷新</span>}
+          {!isActiveRun && <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>已结束（日志快照）</span>}
+          {isActiveRun && <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>每 2s 自动刷新</span>}
         </Space>
       }
       open

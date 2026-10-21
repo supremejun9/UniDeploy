@@ -41,7 +41,6 @@ import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
-import { colors } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
 
@@ -399,7 +398,7 @@ export default function DeploymentConsolePage() {
           >
             部署
           </GradientButton>
-          <span style={{ color: colors.textTertiary, fontSize: 12 }}>
+          <span style={{ color: 'var(--ud-text-tertiary)', fontSize: 12 }}>
             镜像列表按推送时间倒序，来自应用镜像仓库
           </span>
         </Space>

@@ -4,7 +4,6 @@ import type { ColumnsType } from 'antd/es/table'
 import { getApplicationRuntimeConfig } from '../../api/applications'
 import type { ApplicationRuntimeConfig } from '../../types/application'
 import GlassCard from '../../components/ui/GlassCard'
-import { colors } from '../../theme/tokens'
 
 // 实际运行配置(集群只读视角):与 GitOps 期望配置并排展示、互不替代
 export default function RuntimeConfigCard({ appId }: { appId: string }) {
@@ -23,7 +22,7 @@ export default function RuntimeConfigCard({ appId }: { appId: string }) {
       align: 'center',
       render: (_, r) =>
         r.not_found ? (
-          <span style={{ color: colors.textTertiary }}>未部署</span>
+          <span style={{ color: 'var(--ud-text-tertiary)' }}>未部署</span>
         ) : r.error ? (
           <Tooltip title={r.error}>
             <Tag color="error">读取失败</Tag>
@@ -43,7 +42,7 @@ export default function RuntimeConfigCard({ appId }: { appId: string }) {
         // 未部署/读取失败记录的 containers 由后端 nil slice 序列化为 null
         const containers = r.containers ?? []
         return containers.length === 0 ? (
-          <span style={{ color: colors.textTertiary }}>-</span>
+          <span style={{ color: 'var(--ud-text-tertiary)' }}>-</span>
         ) : (
           <Typography.Text code style={{ fontSize: 12 }}>
             {containers

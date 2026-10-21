@@ -55,7 +55,8 @@ import StatCard from '../components/ui/StatCard'
 import StatusPill from '../components/ui/StatusPill'
 import type { PillTone } from '../components/ui/StatusPill'
 import { ensureUdChartTheme } from '../theme/echartsTheme'
-import { colors, hexToRgba } from '../theme/tokens'
+import { colors, darkColors, hexToRgba } from '../theme/tokens'
+import { useThemeStore } from '../stores/themeStore'
 import type {
   DashboardActivity,
   DashboardOverview,
@@ -293,7 +294,7 @@ function OverviewCards({
       value: data.deployment_success_rate,
       suffix: '%',
       icon: <PieChartOutlined />,
-      tone: 'neutral' as PillTone,
+      tone: 'running' as PillTone,
       trend: null,
       target: '/records?tab=deploys&status=success',
     },
@@ -310,7 +311,7 @@ function OverviewCards({
       value: data.build_success_rate,
       suffix: '%',
       icon: <PieChartOutlined />,
-      tone: 'neutral' as PillTone,
+      tone: 'running' as PillTone,
       trend: null,
       target: '/records?tab=builds&status=success',
     },
@@ -319,7 +320,7 @@ function OverviewCards({
       value:
         data.avg_deployment_duration === null ? '-' : formatDuration(data.avg_deployment_duration),
       icon: <ClockCircleOutlined />,
-      tone: 'neutral' as PillTone,
+      tone: 'running' as PillTone,
       trend: null,
       target: '/records?tab=deploys',
     },
@@ -379,6 +380,7 @@ function fadeArea(hex: string, from = 0.18) {
 }
 
 function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
+  const mode = useThemeStore((state) => state.mode)
   const chartRef = useRef<HTMLDivElement>(null)
   const chartInstance = useRef<echarts.ECharts | null>(null)
   const trends = query.data
@@ -404,18 +406,29 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
     if (!chartInstance.current || !trends) return
     const dates = trends.deployments.map((p) => p.date.slice(5))
     chartInstance.current.setOption({
-      tooltip: { trigger: 'axis' },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: mode === 'dark' ? darkColors.elevated : '#FFFFFF',
+        borderColor: mode === 'dark' ? darkColors.border : '#E4E4E7',
+        textStyle: { color: mode === 'dark' ? darkColors.textPrimary : colors.textPrimary },
+      },
       legend: {
         data: ['部署', '构建'],
         top: 0,
         right: 0,
-        textStyle: { color: colors.textSecondary },
+        textStyle: { color: mode === 'dark' ? darkColors.textSecondary : colors.textSecondary },
       },
       grid: { left: 40, right: 16, top: 32, bottom: 24 },
-      xAxis: { type: 'category', data: dates, boundaryGap: false },
+      xAxis: {
+        type: 'category', data: dates, boundaryGap: false,
+        axisLabel: { color: mode === 'dark' ? darkColors.textTertiary : colors.textTertiary },
+        axisLine: { lineStyle: { color: mode === 'dark' ? darkColors.border : '#E4E4E7' } },
+      },
       yAxis: {
         type: 'value',
         minInterval: 1,
+        axisLabel: { color: mode === 'dark' ? darkColors.textTertiary : colors.textTertiary },
+        splitLine: { lineStyle: { color: mode === 'dark' ? darkColors.border : '#F4F4F5' } },
       },
       series: [
         {
@@ -438,7 +451,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         },
       ],
     })
-  }, [trends])
+  }, [trends, mode])
 
   return (
     <div className="ud-trend-chart">
@@ -683,6 +696,7 @@ function DoraTrend({
 }: {
   daily: { date: string; deployments: number; failures: number }[]
 }) {
+  const mode = useThemeStore((state) => state.mode)
   const chartRef = useRef<HTMLDivElement>(null)
   const chartInstance = useRef<echarts.ECharts | null>(null)
 
@@ -701,11 +715,27 @@ function DoraTrend({
   useEffect(() => {
     if (!chartInstance.current || !daily) return
     chartInstance.current.setOption({
-      tooltip: { trigger: 'axis' },
-      legend: { data: ['成功部署', '失败部署'], top: 0 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: mode === 'dark' ? darkColors.elevated : '#FFFFFF',
+        borderColor: mode === 'dark' ? darkColors.border : '#E4E4E7',
+        textStyle: { color: mode === 'dark' ? darkColors.textPrimary : colors.textPrimary },
+      },
+      legend: {
+        data: ['成功部署', '失败部署'], top: 0,
+        textStyle: { color: mode === 'dark' ? darkColors.textSecondary : colors.textSecondary },
+      },
       grid: { left: 40, right: 16, top: 32, bottom: 24 },
-      xAxis: { type: 'category', data: daily.map((p) => p.date.slice(5)), boundaryGap: false },
-      yAxis: { type: 'value', minInterval: 1 },
+      xAxis: {
+        type: 'category', data: daily.map((p) => p.date.slice(5)), boundaryGap: false,
+        axisLabel: { color: mode === 'dark' ? darkColors.textTertiary : colors.textTertiary },
+        axisLine: { lineStyle: { color: mode === 'dark' ? darkColors.border : '#E4E4E7' } },
+      },
+      yAxis: {
+        type: 'value', minInterval: 1,
+        axisLabel: { color: mode === 'dark' ? darkColors.textTertiary : colors.textTertiary },
+        splitLine: { lineStyle: { color: mode === 'dark' ? darkColors.border : '#F4F4F5' } },
+      },
       series: [
         {
           name: '成功部署',
@@ -726,7 +756,7 @@ function DoraTrend({
         },
       ],
     })
-  }, [daily])
+  }, [daily, mode])
 
   return <div ref={chartRef} style={{ height: 180 }} />
 }

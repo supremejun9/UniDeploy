@@ -288,29 +288,51 @@ export default function ApplicationEditor({ app }: { app: Application }) {
                     />
                   </Form.Item>
                   <Form.List name="containers">
-                    {(fields) =>
-                      fields.map((field) => (
-                        <div key={field.key}>
-                          <Typography.Text strong>
-                            容器：{snapshot.deployment_config?.containers[field.name].name}
-                          </Typography.Text>
-                          <Space align="baseline" wrap>
-                            <Form.Item name={[field.name, 'cpu_limit']} label="CPU 限制">
-                              <Input
-                                disabled={resourceFieldsDisabled}
-                                placeholder="500m；留空为未限制"
-                              />
-                            </Form.Item>
-                            <Form.Item name={[field.name, 'memory_limit']} label="内存限制">
-                              <Input
-                                disabled={resourceFieldsDisabled}
-                                placeholder="1Gi；留空为未限制"
-                              />
-                            </Form.Item>
-                          </Space>
-                        </div>
-                      ))
-                    }
+                    {(fields) => (
+                      <div className="ud-resource-editor-table">
+                        <table aria-label="容器资源限制">
+                          <colgroup>
+                            <col style={{ width: '40%' }} />
+                            <col style={{ width: '30%' }} />
+                            <col style={{ width: '30%' }} />
+                          </colgroup>
+                          <thead>
+                            <tr>
+                              <th scope="col">容器名称</th>
+                              <th scope="col">CPU 限制</th>
+                              <th scope="col">内存限制</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {fields.map((field) => (
+                              <tr key={field.key}>
+                                <th scope="row">
+                                  {snapshot.deployment_config?.containers[field.name].name}
+                                </th>
+                                <td>
+                                  <Form.Item name={[field.name, 'cpu_limit']}>
+                                    <Input
+                                      aria-label="CPU 限制"
+                                      disabled={resourceFieldsDisabled}
+                                      placeholder="500m；留空为未限制"
+                                    />
+                                  </Form.Item>
+                                </td>
+                                <td>
+                                  <Form.Item name={[field.name, 'memory_limit']}>
+                                    <Input
+                                      aria-label="内存限制"
+                                      disabled={resourceFieldsDisabled}
+                                      placeholder="1Gi；留空为未限制"
+                                    />
+                                  </Form.Item>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </Form.List>
                 </>
               ) : null}

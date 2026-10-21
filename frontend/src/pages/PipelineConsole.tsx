@@ -1,8 +1,9 @@
+import ResizableTable from '../components/ui/ResizableTable'
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { FileTextOutlined, RocketOutlined } from '@ant-design/icons'
-import { Button, Select, Space, Table, Tooltip, Typography } from 'antd'
+import { Button, Select, Space, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
@@ -79,7 +80,7 @@ export default function PipelineConsolePage({
     {
       title: '触发时间',
       dataIndex: 'created_at',
-      width: 165,
+      width: 180,
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
@@ -91,7 +92,7 @@ export default function PipelineConsolePage({
         return name ?? '-'
       },
     },
-    { title: 'Jenkins Job', dataIndex: ['pipeline', 'jenkins_job_name'], ellipsis: true },
+    { title: 'Jenkins Job', dataIndex: ['pipeline', 'jenkins_job_name'], width: 220, ellipsis: true },
     {
       title: '构建号',
       dataIndex: 'jenkins_build_id',
@@ -119,7 +120,8 @@ export default function PipelineConsolePage({
     {
       title: '操作',
       key: 'actions',
-      width: 190,
+      fixed: 'right' as const,
+      width: 210,
       render: (_, record) => (
         <Space size={4}>
           <Button size="small" icon={<FileTextOutlined />} onClick={() => setLogsRun(record)}>
@@ -210,7 +212,7 @@ export default function PipelineConsolePage({
           </Space>
         }
       >
-        <Table<PipelineRun>
+        <ResizableTable<PipelineRun>
           rowKey="id"
           size="middle"
           columns={columns}

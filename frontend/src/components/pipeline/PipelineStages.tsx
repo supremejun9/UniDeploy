@@ -8,16 +8,16 @@ import { colors } from '../../theme/tokens'
 import LogViewer from '../LogViewer'
 
 const statuses: Record<string, { text: string; color: string; background: string }> = {
-  SUCCESS: { text: '成功', color: 'success', background: '#f6ffed' },
-  FAILED: { text: '失败', color: 'error', background: '#fff2f0' },
-  FAILURE: { text: '失败', color: 'error', background: '#fff2f0' },
-  IN_PROGRESS: { text: '执行中', color: 'processing', background: '#e6f4ff' },
-  RUNNING: { text: '执行中', color: 'processing', background: '#e6f4ff' },
-  PAUSED_PENDING_INPUT: { text: '等待人工确认', color: 'warning', background: '#fffbe6' },
-  UNSTABLE: { text: '不稳定', color: 'warning', background: '#fffbe6' },
-  ABORTED: { text: '已中止', color: 'default', background: '#fafafa' },
-  NOT_EXECUTED: { text: '未执行', color: 'default', background: '#fafafa' },
-  SKIPPED: { text: '已跳过', color: 'default', background: '#fafafa' },
+  SUCCESS: { text: '成功', color: 'success', background: 'color-mix(in srgb, var(--ud-success) 10%, var(--ud-glass-bg))' },
+  FAILED: { text: '失败', color: 'error', background: 'color-mix(in srgb, var(--ud-error) 10%, var(--ud-glass-bg))' },
+  FAILURE: { text: '失败', color: 'error', background: 'color-mix(in srgb, var(--ud-error) 10%, var(--ud-glass-bg))' },
+  IN_PROGRESS: { text: '执行中', color: 'processing', background: 'color-mix(in srgb, var(--ud-running) 10%, var(--ud-glass-bg))' },
+  RUNNING: { text: '执行中', color: 'processing', background: 'color-mix(in srgb, var(--ud-running) 10%, var(--ud-glass-bg))' },
+  PAUSED_PENDING_INPUT: { text: '等待人工确认', color: 'warning', background: 'color-mix(in srgb, var(--ud-warning) 10%, var(--ud-glass-bg))' },
+  UNSTABLE: { text: '不稳定', color: 'warning', background: 'color-mix(in srgb, var(--ud-warning) 10%, var(--ud-glass-bg))' },
+  ABORTED: { text: '已中止', color: 'default', background: 'color-mix(in srgb, var(--ud-neutral) 10%, var(--ud-glass-bg))' },
+  NOT_EXECUTED: { text: '未执行', color: 'default', background: 'color-mix(in srgb, var(--ud-neutral) 10%, var(--ud-glass-bg))' },
+  SKIPPED: { text: '已跳过', color: 'default', background: 'color-mix(in srgb, var(--ud-neutral) 10%, var(--ud-glass-bg))' },
 }
 
 export default function PipelineStages({ runId, active, hasBuild }: {
@@ -70,7 +70,7 @@ export default function PipelineStages({ runId, active, hasBuild }: {
             <button key={stage.id} type="button" aria-pressed={selectedId === stage.id}
               onClick={() => setSelectedId(stage.id)}
               style={{ minWidth: 150, maxWidth: 220, flexShrink: 0, cursor: 'pointer', borderRadius: 6,
-                padding: 16, background: meta.background, color: colors.textPrimary,
+                padding: 16, background: meta.background, color: 'var(--ud-text-primary)',
                 border: selectedId === stage.id ? `2px solid ${colors.primary}` : '2px solid rgba(148, 163, 184, 0.5)' }}>
               <strong style={{ display: 'block', marginBottom: 12, overflowWrap: 'anywhere' }}>{stage.name}</strong>
               <Tag color={meta.color}>{meta.text}</Tag>

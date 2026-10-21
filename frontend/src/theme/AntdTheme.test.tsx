@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { Button, Pagination, theme } from 'antd'
 import { describe, expect, it } from 'vitest'
 import AntdTheme from './AntdTheme'
+import { useThemeStore } from '../stores/themeStore'
 
 function Probe() {
   const { token } = theme.useToken()
@@ -9,12 +10,29 @@ function Probe() {
     <div>
       <span data-testid="primary">{token.colorPrimary}</span>
       <span data-testid="radius">{token.borderRadius}</span>
+      <span data-testid="container">{token.colorBgContainer}</span>
       <Button type="primary">主按钮</Button>
     </div>
   )
 }
 
 describe('AntdTheme', () => {
+  it('深浅色切换同步组件与页面主题，并保存偏好', () => {
+    useThemeStore.setState({ mode: 'light' })
+    render(
+      <AntdTheme>
+        <Probe />
+      </AntdTheme>,
+    )
+    act(() => useThemeStore.getState().toggle())
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(screen.getByTestId('container')).toHaveTextContent(/^#222228$/i)
+    expect(localStorage.getItem('ud.theme-mode')).toBe('dark')
+    act(() => useThemeStore.getState().toggle())
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(screen.getByTestId('container')).toHaveTextContent(/^#ffffff$/i)
+    expect(localStorage.getItem('ud.theme-mode')).toBe('light')
+  })
   it('antd token 使用克制中性主色与圆角', () => {
     render(
       <AntdTheme>

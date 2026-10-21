@@ -6,18 +6,13 @@ import {
   CloudServerOutlined,
   DashboardOutlined,
   HistoryOutlined,
-  KeyOutlined,
-  LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   RocketOutlined,
-  SearchOutlined,
   SettingOutlined,
-  UserOutlined,
   FileZipOutlined,
-  LockOutlined,
 } from '@ant-design/icons'
-import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
+import { Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -26,6 +21,8 @@ import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
 import CommandPalette from '../components/CommandPalette'
 import ErrorBoundary from '../components/ErrorBoundary'
+import { useThemeStore } from '../stores/themeStore'
+import HeaderIcon from '../components/ui/HeaderIcon'
 
 const { Header, Sider, Content } = Layout
 
@@ -113,6 +110,8 @@ function useIsMobile(): boolean {
 }
 
 export default function MainLayout() {
+  const themeMode = useThemeStore((state) => state.mode)
+  const toggleTheme = useThemeStore((state) => state.toggle)
   const navigate = useNavigate()
   const location = useLocation()
   const user = useAuthStore((s) => s.user)
@@ -139,17 +138,29 @@ export default function MainLayout() {
   const [pwdOpen, setPwdOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const [emailName, emailDomain] = (user?.email ?? '').split('@')
 
   const userMenuItems: MenuProps['items'] = [
     {
       key: 'profile',
-      label: `${user?.username ?? ''}（${roleLabels[user?.role ?? 'developer'] ?? user?.role ?? ''}）`,
+      className: 'ud-account-profile',
+      label: (
+        <div>
+          <strong>{user?.username ?? '未知用户'}</strong>
+          <span>
+            {emailDomain
+              ? `${emailName.slice(0, 3)}****@${emailDomain}`
+              : (roleLabels[user?.role ?? 'developer'] ?? user?.role)}
+          </span>
+        </div>
+      ),
       disabled: true,
     },
     { type: 'divider' },
-    { key: 'change-password', icon: <LockOutlined />, label: '修改密码' },
-    { key: 'api-tokens', icon: <KeyOutlined />, label: 'API Token' },
-    { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
+    { key: 'change-password', label: '修改密码' },
+    { key: 'api-tokens', label: 'API Token' },
+    { key: 'logout', label: '退出登录' },
   ]
 
   const pageTitle = resolveTitle(selectedKey)
@@ -224,69 +235,59 @@ export default function MainLayout() {
               {pageTitle}
             </Typography.Text>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="ud-header-actions">
             <Button
               type="text"
+              className="ud-header-action ud-search-trigger"
+              aria-label="搜索"
               data-testid="command-palette-trigger"
               onClick={() => setPaletteOpen(true)}
               title="搜索（⌘K）"
-              style={{ color: 'var(--ud-text-tertiary)' }}
-              icon={
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <SearchOutlined />
-                  <kbd
-                    style={{
-                      fontFamily: 'inherit',
-                      fontSize: 10,
-                      padding: '0 5px',
-                      borderRadius: 5,
-                      border: '1px solid var(--ud-glass-border)',
-                      background: 'rgba(0, 0, 0, 0.03)',
-                      color: 'var(--ud-text-tertiary)',
-                      lineHeight: '16px',
-                    }}
-                  >
-                    ⌘K
-                  </kbd>
-                </span>
-              }
+              icon={<HeaderIcon kind="search" />}
+            />
+            <Button
+              type="text"
+              className="ud-header-action"
+              aria-label={themeMode === 'light' ? '切换到深色模式' : '切换到浅色模式'}
+              title={themeMode === 'light' ? '切换到深色模式' : '切换到浅色模式'}
+              icon={<HeaderIcon kind={themeMode === 'light' ? 'moon' : 'sun'} />}
+              onClick={toggleTheme}
             />
             <Dropdown
-            menu={{
-              items: userMenuItems,
-              onClick: ({ key }) => {
-                if (key === 'logout') {
-                  // 先清服务端会话 Cookie（失败不阻塞本地登出）
-                  void apiLogout().catch(() => undefined)
-                  logout()
-                  navigate('/login', { replace: true })
-                }
-                if (key === 'change-password') {
-                  setPwdOpen(true)
-                }
-                if (key === 'api-tokens') {
-                  setTokensOpen(true)
-                }
-              },
-            }}
-          >
-            <span
-              style={{
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '4px 8px',
-                borderRadius: 8,
+              overlayClassName="ud-account-dropdown"
+              transitionName=""
+              getPopupContainer={(trigger) => trigger.parentElement!}
+              placement="bottomRight"
+              trigger={['click']}
+              open={userMenuOpen}
+              onOpenChange={setUserMenuOpen}
+              menu={{
+                items: userMenuItems,
+                onClick: ({ key }) => {
+                  if (key === 'logout') {
+                    // 先清服务端会话 Cookie（失败不阻塞本地登出）
+                    void apiLogout().catch(() => undefined)
+                    logout()
+                    navigate('/login', { replace: true })
+                  }
+                  if (key === 'change-password') {
+                    setPwdOpen(true)
+                  }
+                  if (key === 'api-tokens') {
+                    setTokensOpen(true)
+                  }
+                },
               }}
             >
-              {/* 渐变描边头像 */}
-              <span className="ud-avatar-ring">
-                <Avatar size={26} icon={<UserOutlined />} />
-              </span>
-              {user?.username ?? '未知用户'}
-            </span>
-          </Dropdown>
+              <Button
+                type="text"
+                className="ud-header-action ud-user-trigger"
+                aria-label="用户菜单"
+                aria-haspopup="menu"
+                aria-expanded={userMenuOpen}
+                icon={<HeaderIcon kind="user" />}
+              />
+            </Dropdown>
           </div>
         </Header>
         <Content className="ud-main-content">

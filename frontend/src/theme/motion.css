@@ -56,7 +56,7 @@
 
 /* 壳层（Sider/Header）同色实底，与卡片一致 */
 .ud-glass-strong {
-  background: #ffffff;
+  background: var(--ud-glass-bg);
 }
 
 .ant-layout-sider.ud-sider-shell {
@@ -290,8 +290,9 @@
 }
 
 /* 主按钮：纯主色更利落（渐变仅保留给品牌 mark 等点缀元素），压过 antd CSS-in-JS 的后置注入 */
-.ant-btn.ud-gradient-btn {
+.ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled) {
   background: var(--ud-primary);
+  color: #fff;
 }
 
 .ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):hover,
@@ -457,12 +458,12 @@
   flex-shrink: 0;
   border-radius: 50%;
   color: var(--ud-primary);
-  background: color-mix(in srgb, var(--ud-primary) 7%, white);
+  background: color-mix(in srgb, var(--ud-primary) 7%, var(--ud-glass-bg));
   font-size: 21px;
 }
 .ud-panel-icon-green {
   color: var(--ud-panel-green);
-  background: color-mix(in srgb, var(--ud-panel-green-soft) 24%, white);
+  background: color-mix(in srgb, var(--ud-panel-green-soft) 24%, var(--ud-glass-bg));
 }
 .ud-overview-groups {
   display: grid;
@@ -498,7 +499,7 @@ button.ud-stat-inline {
   border-radius: 10px;
 }
 button.ud-stat-inline:hover {
-  background: color-mix(in srgb, var(--ud-primary) 4%, white);
+  background: color-mix(in srgb, var(--ud-primary) 4%, var(--ud-glass-bg));
 }
 button.ud-stat-inline:focus-visible {
   outline: 2px solid var(--ud-primary);
@@ -516,7 +517,7 @@ button.ud-stat-inline:focus-visible {
   flex: 0 0 42px;
   border-radius: 50%;
   color: var(--ud-stat-color);
-  background: color-mix(in srgb, var(--ud-stat-color) 7%, white);
+  background: color-mix(in srgb, var(--ud-stat-color) 7%, var(--ud-glass-bg));
   font-size: 22px;
 }
 .ud-stat-copy {
@@ -746,4 +747,321 @@ button.ud-stat-inline:focus-visible {
   .ud-resource-metrics .ud-stat-inline + .ud-stat-inline {
     padding-left: 10px;
   }
+}
+
+/* 深浅模式共用语义变量，业务界面随主题切换。 */
+:root[data-theme='dark'] {
+  --ud-primary: #7aa7ff;
+  --ud-primary-secondary: #5b8def;
+  --ud-accent: #315fbc;
+  --ud-text-primary: #f4f4f5;
+  --ud-text-secondary: #c3c3cb;
+  --ud-text-tertiary: #92929d;
+  --ud-success: #4ade80;
+  --ud-running: #7aa7ff;
+  --ud-warning: #fbbf24;
+  --ud-error: #f87171;
+  --ud-neutral: #a1a1aa;
+  --ud-sidebar-start: #19191f;
+  --ud-sidebar-end: #19191f;
+  --ud-sidebar-selected: #29284b;
+  --ud-sidebar-hover: #2d2d33;
+  --ud-sidebar-text: #f4f4f5;
+  --ud-sidebar-brand: #a5a0ff;
+  --ud-sidebar-brand-end: #635dc4;
+  --ud-panel-green: #6ee7b7;
+  --ud-panel-green-soft: #22664e;
+  --ud-glass-bg: #222228;
+  --ud-glass-border: #35353e;
+  --ud-shadow-card: 0 3px 16px rgba(0, 0, 0, 0.12);
+  --ud-shadow-card-hover: 0 5px 18px rgba(0, 0, 0, 0.2);
+}
+:root[data-theme='dark'] body,
+:root[data-theme='dark'] .ud-page-bg {
+  background: #19191f;
+  color: var(--ud-text-primary);
+}
+:root[data-theme='dark'] .ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled) {
+  background: #2563eb;
+}
+:root[data-theme='dark'] .ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):hover {
+  background: #3b73ed;
+}
+.ud-overview-metrics .ud-stat-label {
+  min-height: 3.2em;
+  display: flex;
+  align-items: flex-start;
+}
+.ud-overview-metrics .ud-stat-number {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  font-size: clamp(22px, 2vw, 28px);
+}
+.ud-header-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ud-header-actions .ud-header-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 12px;
+  color: var(--ud-text-secondary);
+  box-shadow: none;
+}
+.ud-header-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.ud-header-actions .ud-header-action:hover,
+.ud-header-actions .ud-header-action:focus-visible {
+  color: #4263ff !important;
+  background: transparent !important;
+  box-shadow: none;
+}
+.ud-header-actions .ud-user-trigger:hover,
+.ud-header-actions .ud-user-trigger[aria-expanded='true'] {
+  color: var(--ud-text-primary) !important;
+  background: color-mix(in srgb, var(--ud-text-primary) 6%, var(--ud-glass-bg)) !important;
+}
+:root[data-theme='dark'] .ud-header-actions .ud-user-trigger:hover,
+:root[data-theme='dark'] .ud-header-actions .ud-user-trigger[aria-expanded='true'] {
+  background: #101012 !important;
+}
+.ud-account-dropdown .ant-dropdown-menu {
+  min-width: 208px;
+  max-width: calc(100vw - 32px);
+  padding: 8px;
+  border: 1px solid var(--ud-glass-border);
+  border-radius: 16px;
+  background: var(--ud-glass-bg);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.14);
+}
+/* 账户菜单锚定顶栏按钮组，避免全页滚动与门户测量造成偏移。 */
+.ud-header-actions > .ud-account-dropdown {
+  inset: calc(100% + 8px) 0 auto auto !important;
+}
+.ud-account-dropdown .ant-dropdown-menu {
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+}
+:root[data-theme='dark'] .ud-account-dropdown .ant-dropdown-menu {
+  background: #303033;
+  border-color: #3b3b40;
+}
+.ud-account-dropdown .ant-dropdown-menu-item {
+  padding: 9px 12px;
+  border-radius: 8px;
+  color: var(--ud-text-secondary);
+  font-size: 15px;
+}
+.ud-account-dropdown .ant-dropdown-menu-item-divider {
+  background: color-mix(in srgb, var(--ud-text-tertiary) 20%, transparent);
+  margin: 8px 0;
+}
+.ud-account-dropdown .ant-dropdown-menu-item.ud-account-profile {
+  padding: 8px 12px;
+  cursor: default;
+  color: var(--ud-text-primary);
+}
+.ud-account-profile strong,
+.ud-account-profile span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.ud-account-profile strong {
+  color: var(--ud-text-primary);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.ud-account-profile span {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--ud-text-tertiary);
+}
+.ud-build-log-drawer .ant-drawer-header-title,
+.ud-pod-log-drawer .ant-drawer-header-title {
+  flex-direction: row-reverse;
+  gap: 16px;
+}
+.ud-build-log-drawer .ant-drawer-close,
+.ud-pod-log-drawer .ant-drawer-close {
+  margin-inline-end: 0;
+}
+.ud-resource-editor-table {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--ud-glass-border);
+  border-radius: 8px;
+}
+.ud-resource-editor-table table {
+  width: 100%;
+  min-width: 480px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  color: var(--ud-text-primary);
+}
+.ud-resource-editor-table th,
+.ud-resource-editor-table td {
+  padding: 12px 16px;
+  text-align: left;
+  vertical-align: middle;
+  border-inline-end: 1px solid var(--ud-glass-border);
+}
+.ud-resource-editor-table th:last-child,
+.ud-resource-editor-table td:last-child {
+  border-inline-end: 0;
+}
+.ud-resource-editor-table thead th {
+  background: color-mix(in srgb, var(--ud-primary) 4%, var(--ud-glass-bg));
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ud-resource-editor-table tbody th,
+.ud-resource-editor-table tbody td {
+  border-top: 1px solid var(--ud-glass-border);
+}
+.ud-resource-editor-table tbody th {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.ud-resource-editor-table .ant-form-item {
+  margin-bottom: 0;
+}
+.ud-resizable-table {
+  min-width: 0;
+  max-width: 100%;
+}
+.ud-resizable-table .ant-table-content,
+.ud-resizable-table .ant-table-body {
+  overflow-anchor: none;
+}
+.ud-resizable-table .ant-table-cell.ud-table-space {
+  padding: 0;
+  border-inline: 0;
+  pointer-events: none;
+}
+.ud-resizable-table .ud-table-space::before {
+  display: none;
+}
+/* 手动缩窄后不强制撑满容器，防止浏览器按比例放大其他列。 */
+.ud-table-manual-widths .ant-table-content > table,
+.ud-table-manual-widths .ant-table-body > table,
+.ud-table-manual-widths .ant-table-header > table {
+  min-width: 0 !important;
+}
+.ud-resizable-table .ant-table-thead > tr > th {
+  position: relative;
+  white-space: nowrap;
+  overflow: visible;
+  background: color-mix(in srgb, var(--ud-primary) 6%, var(--ud-glass-bg));
+}
+.ud-resizable-table .ant-table-tbody > tr > td:not(.ant-table-expanded-row-cell) {
+  white-space: nowrap;
+}
+.ud-column-header-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ud-resizable-table .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-right {
+  background: color-mix(in srgb, var(--ud-primary) 4%, var(--ud-glass-bg)) !important;
+}
+.ud-column-resizer {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: -5px;
+  width: 10px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.ud-column-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  height: 16px;
+  left: 4px;
+  border-left: 1px solid var(--ud-text-tertiary);
+  opacity: 0.22;
+  transform: translateY(-50%);
+  transition: opacity 120ms, border-color 120ms;
+}
+.ud-column-resizer:hover::after,
+.ud-column-resizer:focus-visible::after,
+.ud-column-resizing::after {
+  border-color: var(--ud-primary);
+  border-left-width: 2px;
+  opacity: 1;
+}
+.ud-column-resizer:focus-visible {
+  outline: 1px solid var(--ud-primary);
+}
+@media (max-width: 575px) {
+  .ud-header-actions { gap: 6px; }
+  .ud-overview-metrics .ud-stat-label { min-height: auto; }
+}
+
+/* 登录：40% 品牌区，60% 表单区；窄屏完整保留登录表单。 */
+.ud-header-actions.ud-login-actions {
+  position: fixed;
+  z-index: 10;
+  top: 0;
+  right: 16px;
+  height: 64px;
+  padding-right: 52px;
+}
+@media (max-width: 575px) {
+  .ud-header-actions.ud-login-actions { padding-right: 46px; }
+}
+.ud-login-page .login-brand {
+  box-sizing: border-box;
+  flex: 0 0 40%;
+  min-width: 0;
+  padding: 40px clamp(32px, 4vw, 64px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 32px;
+  position: relative;
+  z-index: 1;
+}
+.login-brand .login-wordmark.ant-typography {
+  color: #fafafa;
+}
+.ud-login-page .login-panel {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  padding: 40px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 1;
+}
+.login-card {
+  box-sizing: border-box;
+  width: 440px;
+  max-width: 100%;
+  border-radius: 16px;
+  padding: 32px;
+}
+@media (max-width: 991px) {
+  .ud-login-page .login-brand { display: none; }
+}
+@media (max-width: 575px) {
+  .ud-login-page .login-panel { padding: 24px 16px; }
+  .login-card { padding: 24px; }
 }

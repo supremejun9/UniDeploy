@@ -2,21 +2,20 @@ import type { CSSProperties, ReactNode } from 'react'
 import { Flex, Row, Typography } from 'antd'
 import GlassCard from './GlassCard'
 import { useCountUp } from '../../theme/hooks'
-import { colors } from '../../theme/tokens'
 
 type StatTone = 'success' | 'running' | 'warning' | 'error' | 'neutral'
 
 const toneColor: Record<StatTone, string> = {
-  success: colors.success,
-  running: colors.running,
-  warning: colors.warning,
-  error: colors.error,
-  neutral: colors.neutral,
+  success: 'var(--ud-success)',
+  running: 'var(--ud-running)',
+  warning: 'var(--ud-warning)',
+  error: 'var(--ud-error)',
+  neutral: 'var(--ud-neutral)',
 }
 
 interface StatCardProps {
   title: string
-  /** 数字自动滚动；字符串（如 "--"）直接展示 */
+  /** 数字自动滚动（百分比保留一位小数）；字符串如 "--" 直接展示 */
   value: number | string
   suffix?: string
   icon?: ReactNode
@@ -40,7 +39,11 @@ export default function StatCard({
   variant = 'card',
 }: StatCardProps) {
   const numeric = typeof value === 'number'
-  const rolled = useCountUp(numeric ? value : 0, { enabled: numeric })
+  const rolled = useCountUp(numeric ? value : 0, {
+    enabled: numeric,
+    precision: suffix === '%' ? 1 : 0,
+  })
+  const displayed = numeric ? rolled : value
 
   if (variant === 'inline') {
     const content = (
@@ -53,7 +56,7 @@ export default function StatCard({
         <span className="ud-stat-copy">
           <span className="ud-stat-label">{title}</span>
           <span className="ud-stat-number" data-testid="stat-value">
-            {numeric ? rolled : value}
+            {displayed}
             {suffix && <span className="ud-stat-suffix">{suffix}</span>}
           </span>
           {trend && <span className="ud-stat-trend">{trend}</span>}
@@ -90,7 +93,7 @@ export default function StatCard({
           className="ud-mono"
           style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.2 }}
         >
-          {numeric ? rolled : value}
+          {displayed}
         </span>
         {suffix && <span style={{ color: toneColor[tone], fontWeight: 600 }}>{suffix}</span>}
         <span

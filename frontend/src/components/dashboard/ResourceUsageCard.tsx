@@ -59,7 +59,7 @@ export default function ResourceUsageCard({
           icon={<DatabaseOutlined />}
           value={memory === null ? missing : (memory / 1024 / 1024).toFixed(1)}
           suffix={memory === null ? undefined : 'MiB'}
-          tone="neutral"
+          tone="running"
         />
       </div>
     </section>

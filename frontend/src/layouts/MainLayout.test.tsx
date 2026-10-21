@@ -1,10 +1,11 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MainLayout from './MainLayout'
 import { useAuthStore } from '../stores/authStore'
+import { logout as apiLogout } from '../api/auth'
 
 vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('../components/ChangePasswordModal', () => ({
@@ -44,6 +45,19 @@ describe('MainLayout', () => {
   it('Header 显示当前页面标题', () => {
     renderLayout('/records')
     expect(screen.getByTestId('page-title')).toHaveTextContent('发布记录')
+  })
+
+  it('用户图标内展示账户信息和原有菜单，退出仍清除会话', async () => {
+    renderLayout()
+    expect(screen.queryByText('admin')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '用户菜单' }))
+    await waitFor(() => expect(screen.getByText('admin')).toBeVisible())
+    expect(screen.getByText('adm****@example.com')).toBeVisible()
+    expect(screen.getByRole('menuitem', { name: '修改密码' })).toBeVisible()
+    expect(screen.getByRole('menuitem', { name: 'API Token' })).toBeVisible()
+    await userEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
+    expect(apiLogout).toHaveBeenCalled()
+    expect(useAuthStore.getState().user).toBeNull()
   })
 
   it('参数路由标题归入列表页（最长前缀匹配）', () => {

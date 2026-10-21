@@ -1,3 +1,4 @@
+import ResizableTable from '../../components/ui/ResizableTable'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -17,7 +18,6 @@ import { PERM, hasPerm } from '../../auth/permissions'
 import GradientButton from '../../components/ui/GradientButton'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
-import { colors } from '../../theme/tokens'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
 import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
@@ -81,7 +81,7 @@ export default function ApplicationListPage() {
     tagColor: string,
   ) => {
     const locs = record.deployment_locations ?? []
-    if (locs.length === 0) return <span style={{ color: colors.textTertiary }}>未部署</span>
+    if (locs.length === 0) return <span style={{ color: 'var(--ud-text-tertiary)' }}>未部署</span>
     const values = [...new Set(locs.map(pick).filter(Boolean))]
     return (
       <Space size={4} wrap>
@@ -98,7 +98,7 @@ export default function ApplicationListPage() {
     {
       title: '部署环境',
       dataIndex: 'deployment_locations',
-      width: 130,
+      width: 110,
       responsive: ['md'],
       render: (_, record) => renderLocations(record, (l) => l.environment_name, 'geekblue'),
     },
@@ -112,7 +112,7 @@ export default function ApplicationListPage() {
     {
       title: '应用名称',
       dataIndex: 'name',
-      width: 180,
+      width: 160,
       render: (_, record) => (
         <Tooltip title={record.id}>
           <Link to={`/applications/${record.id}`} style={{ fontWeight: 500 }}>
@@ -124,12 +124,13 @@ export default function ApplicationListPage() {
     {
       title: 'Git 仓库',
       dataIndex: 'git_repo',
+      width: 220,
       ellipsis: true,
       render: (repo: string) =>
         repo ? (
           <TypographyLink text={repo} />
         ) : (
-          <span style={{ color: colors.textTertiary }}>未配置源码仓库</span>
+          <span style={{ color: 'var(--ud-text-tertiary)' }}>未配置源码仓库</span>
         ),
     },
     {
@@ -170,7 +171,8 @@ export default function ApplicationListPage() {
           {
             title: '操作',
             key: 'action',
-            width: 150,
+      fixed: 'right' as const,
+            width: 180,
             render: (_: unknown, record: Application) => (
               <Space>
                 <Link to={`/applications/${record.id}`}>
@@ -252,13 +254,13 @@ export default function ApplicationListPage() {
         }
       />
       <GlassCard>
-        <Table<Application>
+        <ResizableTable<Application>
           rowKey="id"
           columns={columns}
           dataSource={data?.items ?? []}
           loading={isFetching}
           pagination={pagination}
-          scroll={{ x: 1180 }}
+
         />
       </GlassCard>
       <CreateApplicationModal

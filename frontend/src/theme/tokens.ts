@@ -16,6 +16,18 @@ export const colors = {
   neutral: '#71717A',
 } as const
 
+// 中性炭灰底色，与深色页面及 Canvas 图表共用。
+export const darkColors = {
+  page: '#19191F',
+  container: '#222228',
+  elevated: '#2D2D33',
+  border: '#35353E',
+  tableHeader: '#28282F',
+  textPrimary: '#F4F4F5',
+  textSecondary: '#C3C3CB',
+  textTertiary: '#92929D',
+} as const
+
 export const sidebar = {
   backgroundStart: '#FFFFFF',
   backgroundEnd: '#FFFFFF',
