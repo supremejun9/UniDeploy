@@ -17,6 +17,118 @@ const (
 	PipelineRunStatusAborted = "aborted"
 )
 
+// 构建引擎类型（pipelines.provider / pipeline_runs.provider）
+const (
+	PipelineProviderJenkins = "jenkins"
+	PipelineProviderNative  = "native"
+	PipelineProviderDAG     = "dag"
+)
+
+// IsValidPipelineProvider 校验构建引擎类型
+func IsValidPipelineProvider(p string) bool {
+	switch p {
+	case PipelineProviderJenkins, PipelineProviderNative, PipelineProviderDAG:
+		return true
+	}
+	return false
+}
+
+// DAG 节点类型（pipeline_nodes.node_type），与 pipeline/executors 的执行器注册一致
+const (
+	NodeTypeShell        = "shell"         // 通用脚本节点（单容器 K8s Job，主容器 main）
+	NodeTypeBuildKit     = "buildkit"      // 镜像构建节点（复用 native 构建链路，git-clone → buildkit 两容器）
+	NodeTypeArgoCDDeploy = "argocd_deploy" // 部署节点（走部署记录链路，无 K8s Job 日志流）
+)
+
+// IsValidNodeType 校验节点类型合法性（编排保存时的白名单）
+func IsValidNodeType(t string) bool {
+	switch t {
+	case NodeTypeShell, NodeTypeBuildKit, NodeTypeArgoCDDeploy:
+		return true
+	}
+	return false
+}
+
+// DAG 节点运行状态（pipeline_run_nodes.status）
+const (
+	NodeStatusPending = "pending"
+	NodeStatusRunning = "running"
+	NodeStatusSuccess = "success"
+	NodeStatusFailed  = "failed"
+	NodeStatusSkipped = "skipped"
+	NodeStatusAborted = "aborted"
+)
+
+// JSONMap 任意结构 JSONB 集合：节点 config / 节点 outputs / 流水线 variables 使用
+type JSONMap map[string]any
+
+func (m JSONMap) Value() (driver.Value, error) {
+	if m == nil {
+		return "{}", nil
+	}
+	buf, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	return string(buf), nil
+}
+
+func (m *JSONMap) Scan(value any) error {
+	if value == nil {
+		*m = JSONMap{}
+		return nil
+	}
+	var bytes []byte
+	switch v := value.(type) {
+	case []byte:
+		bytes = v
+	case string:
+		bytes = []byte(v)
+	default:
+		return fmt.Errorf("无法将 %T 解析为 JSON 映射", value)
+	}
+	if len(bytes) == 0 {
+		*m = JSONMap{}
+		return nil
+	}
+	return json.Unmarshal(bytes, m)
+}
+
+// StringSlice 字符串数组 JSONB：pipeline_nodes.depends_on 使用
+type StringSlice []string
+
+func (s StringSlice) Value() (driver.Value, error) {
+	if s == nil {
+		return "[]", nil
+	}
+	buf, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	return string(buf), nil
+}
+
+func (s *StringSlice) Scan(value any) error {
+	if value == nil {
+		*s = StringSlice{}
+		return nil
+	}
+	var bytes []byte
+	switch v := value.(type) {
+	case []byte:
+		bytes = v
+	case string:
+		bytes = []byte(v)
+	default:
+		return fmt.Errorf("无法将 %T 解析为字符串数组", value)
+	}
+	if len(bytes) == 0 {
+		*s = StringSlice{}
+		return nil
+	}
+	return json.Unmarshal(bytes, s)
+}
+
 // ParamMap 以 JSONB 形式存放在 Postgres 中的字符串参数集合
 type ParamMap map[string]string
 
@@ -53,14 +165,20 @@ func (p *ParamMap) Scan(value any) error {
 }
 
 type Pipeline struct {
-	ID            string         `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID string         `gorm:"column:application_id;type:uuid;not null;uniqueIndex" json:"application_id"`
-	JenkinsJob    string         `gorm:"column:jenkins_job_name;size:255;not null" json:"jenkins_job_name"`
-	JenkinsParams ParamMap       `gorm:"column:jenkins_params;type:jsonb;default:'{}'" json:"jenkins_params"`
-	AutoTrigger   bool           `gorm:"column:auto_trigger;default:false" json:"auto_trigger"`
-	CreatedAt     time.Time      `json:"created_at"`
-	UpdatedAt     time.Time      `json:"updated_at"`
-	DeletedAt     gorm.DeletedAt `gorm:"index" json:"-"`
+	ID            string   `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID string   `gorm:"column:application_id;type:uuid;not null;uniqueIndex" json:"application_id"`
+	JenkinsJob    string   `gorm:"column:jenkins_job_name;size:255;not null" json:"jenkins_job_name"`
+	JenkinsParams ParamMap `gorm:"column:jenkins_params;type:jsonb;default:'{}'" json:"jenkins_params"`
+	// Provider 构建引擎选型：jenkins / native / dag（见 PipelineProviderJenkins 等常量）
+	Provider string `gorm:"column:provider;size:20;not null;default:jenkins" json:"provider"`
+	// NativeConfig native 引擎私有配置（context_dir、build_args 等），空对象即全默认
+	NativeConfig ParamMap `gorm:"column:native_config;type:jsonb;default:'{}'" json:"native_config"`
+	// Variables DAG 流水线全局变量：节点 Variables 的基底（触发参数与上游 outputs 依次覆盖）
+	Variables   JSONMap        `gorm:"column:variables;type:jsonb;default:'{}'" json:"variables"`
+	AutoTrigger bool           `gorm:"column:auto_trigger;default:false" json:"auto_trigger"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
+	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
 
 	Application *Application `gorm:"foreignKey:ApplicationID" json:"application,omitempty"`
 }
@@ -71,6 +189,93 @@ func (p *Pipeline) BeforeCreate(tx *gorm.DB) error {
 	}
 	if p.JenkinsParams == nil {
 		p.JenkinsParams = ParamMap{}
+	}
+	if p.Provider == "" {
+		p.Provider = PipelineProviderJenkins
+	}
+	if p.NativeConfig == nil {
+		p.NativeConfig = ParamMap{}
+	}
+	if p.Variables == nil {
+		p.Variables = JSONMap{}
+	}
+	return nil
+}
+
+// PipelineNode DAG 节点定义：一条流水线的编排骨架（活数据，可反复编辑）
+type PipelineNode struct {
+	ID         string `gorm:"primaryKey;type:uuid" json:"id"`
+	PipelineID string `gorm:"column:pipeline_id;type:uuid;not null;uniqueIndex:uk_pipeline_nodes,priority:1;index" json:"pipeline_id"`
+	NodeName   string `gorm:"column:node_name;size:64;not null;uniqueIndex:uk_pipeline_nodes,priority:2" json:"node_name"`
+	NodeType   string `gorm:"column:node_type;size:32;not null" json:"node_type"`
+	// Config 节点类型私有参数（镜像、命令、目标环境等），结构由 node_type 决定
+	Config JSONMap `gorm:"column:config;type:jsonb;default:'{}'" json:"config"`
+	// DependsOn 前置节点 node_name 数组；[] 即根节点，可立即调度
+	DependsOn      StringSlice `gorm:"column:depends_on;type:jsonb;default:'[]'" json:"depends_on"`
+	TimeoutSeconds *int        `gorm:"column:timeout_seconds" json:"timeout_seconds,omitempty"`
+	PositionX      *int        `gorm:"column:position_x" json:"position_x,omitempty"`
+	PositionY      *int        `gorm:"column:position_y" json:"position_y,omitempty"`
+	// Archived 编排保存时被运行节点外键引用而无法物理删除的行置 true：
+	// 执行链路与画布视图一律过滤，仅为保持 pipeline_run_nodes.node_id 外键完整
+	Archived  bool      `gorm:"column:archived;not null;default:false" json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	Pipeline *Pipeline `gorm:"foreignKey:PipelineID" json:"pipeline,omitempty"`
+}
+
+func (n *PipelineNode) BeforeCreate(tx *gorm.DB) error {
+	if n.ID == "" {
+		n.ID = NewUUID()
+	}
+	if n.Config == nil {
+		n.Config = JSONMap{}
+	}
+	if n.DependsOn == nil {
+		n.DependsOn = StringSlice{}
+	}
+	return nil
+}
+
+// PipelineRunNode 运行时节点状态（死数据）：name/type/config 冗余快照，
+// 保证运行期间编辑节点定义不影响进行中运行与历史回看
+type PipelineRunNode struct {
+	ID             string  `gorm:"primaryKey;type:uuid" json:"id"`
+	RunID          string  `gorm:"column:run_id;type:uuid;not null;index" json:"run_id"`
+	NodeID         string  `gorm:"column:node_id;type:uuid;not null" json:"node_id"`
+	NodeName       string  `gorm:"column:node_name;size:64;not null" json:"node_name"`
+	NodeType       string  `gorm:"column:node_type;size:32;not null" json:"node_type"`
+	ConfigSnapshot JSONMap `gorm:"column:config_snapshot;type:jsonb;default:'{}'" json:"config_snapshot"`
+	// Status 节点状态：pending/running/success/failed/skipped/aborted（见 NodeStatus* 常量）
+	Status          string     `gorm:"size:20;not null;default:pending;index" json:"status"`
+	ExternalRef     string     `gorm:"column:external_ref;size:255;not null;default:''" json:"external_ref"`
+	StartedAt       *time.Time `gorm:"column:started_at" json:"started_at"`
+	FinishedAt      *time.Time `gorm:"column:finished_at" json:"finished_at"`
+	DurationSeconds *int       `gorm:"column:duration_seconds" json:"duration_seconds"`
+	LogSnapshot     *string    `gorm:"column:log_snapshot;type:text" json:"-"`
+	// FailureDetail 失败诊断，结构复用 pipeline_runs.failure_detail
+	FailureDetail *FailureDetail `gorm:"column:failure_detail;type:jsonb" json:"failure_detail,omitempty"`
+	// Outputs 节点产出（如 IMAGE_REF），调度后继前合并进其 Variables
+	Outputs   JSONMap   `gorm:"column:outputs;type:jsonb;default:'{}'" json:"outputs"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	Run  *PipelineRun  `gorm:"foreignKey:RunID" json:"-"`
+	Node *PipelineNode `gorm:"foreignKey:NodeID" json:"-"`
+}
+
+func (n *PipelineRunNode) BeforeCreate(tx *gorm.DB) error {
+	if n.ID == "" {
+		n.ID = NewUUID()
+	}
+	if n.Status == "" {
+		n.Status = NodeStatusPending
+	}
+	if n.ConfigSnapshot == nil {
+		n.ConfigSnapshot = JSONMap{}
+	}
+	if n.Outputs == nil {
+		n.Outputs = JSONMap{}
 	}
 	return nil
 }
@@ -176,9 +381,13 @@ func (f *FailureDetail) FormatLines(runID string, jobName string) []string {
 }
 
 type PipelineRun struct {
-	ID              string     `gorm:"primaryKey;type:uuid" json:"id"`
-	PipelineID      string     `gorm:"column:pipeline_id;type:uuid;not null;index" json:"pipeline_id"`
-	JenkinsBuildID  int        `gorm:"column:jenkins_build_id;default:0" json:"jenkins_build_id"`
+	ID             string `gorm:"primaryKey;type:uuid" json:"id"`
+	PipelineID     string `gorm:"column:pipeline_id;type:uuid;not null;index" json:"pipeline_id"`
+	JenkinsBuildID int    `gorm:"column:jenkins_build_id;default:0" json:"jenkins_build_id"`
+	// Provider 触发时的引擎快照：引擎切换后历史记录仍按原引擎解释（回看日志、恢复轮询）
+	Provider string `gorm:"column:provider;size:20;not null;default:jenkins" json:"provider"`
+	// ExternalRef 引擎侧外部引用：native 存 namespace/job-name，jenkins 为空串
+	ExternalRef     string     `gorm:"column:external_ref;size:255;not null;default:''" json:"external_ref"`
 	Status          string     `gorm:"size:50;not null;default:pending;index" json:"status"`
 	TriggeredBy     string     `gorm:"column:triggered_by;size:255" json:"triggered_by"`
 	Parameters      ParamMap   `gorm:"column:parameters;type:jsonb" json:"parameters"`
@@ -201,6 +410,9 @@ func (r *PipelineRun) BeforeCreate(tx *gorm.DB) error {
 	}
 	if r.Status == "" {
 		r.Status = PipelineRunStatusPending
+	}
+	if r.Provider == "" {
+		r.Provider = PipelineProviderJenkins
 	}
 	return nil
 }

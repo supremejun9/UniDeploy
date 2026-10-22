@@ -168,17 +168,17 @@ func newFakePipelineProvider() *fakePipelineProvider {
 func (f *fakePipelineProvider) ProviderName() string { return "fake" }
 func (f *fakePipelineProvider) Configured() bool     { return true }
 
-func (f *fakePipelineProvider) TriggerBuild(ctx context.Context, job string, params map[string]string) (int, error) {
+func (f *fakePipelineProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*TriggerResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.triggerErr != nil {
-		return 0, f.triggerErr
+		return nil, f.triggerErr
 	}
 	f.nextBuild++
 	for k, v := range params {
 		f.lastParams[k] = v
 	}
-	return f.nextBuild, nil
+	return &TriggerResult{BuildID: f.nextBuild}, nil
 }
 
 func (f *fakePipelineProvider) GetBuildStatus(ctx context.Context, job string, buildID int) (string, error) {

@@ -63,10 +63,10 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
 }
 
-// 实色白卡：细灰边代替玻璃模糊
+// 实色白卡：品牌淡绿细边代替玻璃模糊（与 motion.css --ud-glass-border 对齐）
 export const glass = {
   background: '#FFFFFF',
-  border: '1px solid #E4E4E7',
+  border: '1px solid #E7EEEA',
 } as const
 
 // 终端/日志深底档：Pod 终端、日志查看器、YAML 预览共用（GitHub 深色语义，非品牌色）

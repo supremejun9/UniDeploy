@@ -348,7 +348,7 @@ sudo systemctl restart unideploy
 cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideploy/
 ```
 
-数据库结构变更在启动时自动执行（`DB_AUTO_MIGRATE=true`）；生产 `DB_AUTO_MIGRATE=false` 时，先按文件名顺序手动执行 `backend/migrations/`（当前 0001~0038，0028、0029 为合并后的同号修复版，全部幂等脚本，可重复执行）中新增的 SQL。0033 起的索引迁移使用 `CREATE INDEX CONCURRENTLY`（不锁写），**必须逐文件单语句执行、不能包在事务块中**，建议低峰执行。迁移与 GORM 模型有漂移门禁测试（`migration_drift_test`），CI 强制比对。
+数据库结构变更在启动时自动执行（`DB_AUTO_MIGRATE=true`）；生产 `DB_AUTO_MIGRATE=false` 时，先按文件名顺序手动执行 `backend/migrations/`（当前 0001~0041，0028、0029 为合并后的同号修复版，全部幂等脚本，可重复执行）中新增的 SQL。0033 起的索引迁移使用 `CREATE INDEX CONCURRENTLY`（不锁写），**必须逐文件单语句执行、不能包在事务块中**，建议低峰执行。迁移与 GORM 模型有漂移门禁测试（`migration_drift_test`），CI 强制比对。
 
 ## K8s 镜像发布（CI 自举，R26）
 
@@ -368,11 +368,51 @@ kubectl apply -k .
 # 3) GHCR 私有时为集群配置拉取凭证（imagePullSecrets，按集群现状接入）
 kubectl create secret docker-registry ghcr-pull \
   --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT>
+
+# 4) Native Builder 清单（仅启用原生构建引擎时需要；新集群首次部署或清单变更时执行，
+#    日常滚动更新无需重复 apply）
+kubectl apply -f deploy/k8s/native-builder-rbac.yaml
+kubectl apply -f deploy/k8s/native-builder.yaml
 ```
 
 - `<org>` 为 GitHub 组织/用户名的小写形式（GHCR 路径必须全小写）。
 - base 清单（`deploy/k8s/`）中的 `IMAGE_TAG_PLACEHOLDER` 仅为占位，禁止直接 apply base。
 - CI 的 `build-images` job 仅在 `main` 分支 push 触发；PR 阶段只跑测试与配置扫描，不产镜像。
+
+## Native Builder 构建引擎
+
+平台流水线支持 Jenkins 与原生构建（Native Builder）双引擎，按应用在流水线配置中选择。**仅 K8s 部署形态可用**（构建集群 = 平台所在集群）；Docker Compose / 二进制部署没有集群支撑，原生构建按钮会因引擎未就绪报错，此类部署请继续使用 Jenkins 引擎。
+
+### 工作原理
+
+- 引擎实现位于 `backend/internal/native`：每次构建渲染为一个 K8s Job（init 容器 `alpine/git` 浅克隆代码 → 主容器 `moby/buildkit:buildx-stable-1-rootless` 经 `buildctl-daemonless.sh` 构建并推送镜像），日志即容器日志，由平台轮询聚合。
+- **构建集群 = 平台所在集群**（in-cluster），不读取应用环境表的 kubeconfig；本地开发经 `BUILDER_KUBECONFIG` 指定 kubeconfig 文件。
+- Job 语义：`backoffLimit: 0`（失败不重试，重试归平台）、`activeDeadlineSeconds` 与平台轮询超时对齐、`ttlSecondsAfterFinished: 3600`（集群侧自清理）；构建凭证 Secret 由平台创建、构建结束即删除。
+- 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`GIT_CLONE_IMAGE`、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
+
+### 前置要求
+
+1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 jobs、pods/log、secrets）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。两文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。
+2. **Harbor 凭证**：应用绑定镜像凭证（系统设置 → 镜像凭证），平台生成 `dockerconfigjson` Secret 挂载给 buildkitd 推送认证。Harbor 走 HTTP 或自签证书时必须配置 `BUILDKITD_TOML`。
+3. **GitLab 授权**：仓库需在系统设置 → GitLab 仓库中接入（按 host 匹配注入克隆 Token，GIT_URL 经 Secret 注入 init 容器）。**暂不支持 GitHub 私有仓**——未接入的仓库触发构建直接拒绝。
+
+### 安全约束
+
+- **特权模式**：BuildKit 以 `privileged: true` 运行（init 克隆容器同），等同节点 root。爆炸半径隔离依赖构建命名空间的三层围栏：
+  - `ResourceQuota`：命名空间总量封顶（pods/CPU/内存），PVC 数量为 0；
+  - `LimitRange`：未声明资源的容器自动补默认 request/limit；
+  - 单次构建自身限额（job.go：request 500m/512Mi、limit 2C/2Gi、workspace 2Gi、cache 5Gi emptyDir）。
+  - 建议按集群现状追加 `NetworkPolicy`，将构建 Pod 的出口收敛到 GitLab 与 Harbor 地址段，阻断对平台数据库/Redis 网段的访问。
+- **Rootless 为何不可用**：默认镜像虽为 rootless 变体，但实机验证部分宿主机内核未开启 user namespaces（`unpriv_userns` 限制/禁用），buildkitd rootless 运行直接失败，故回落特权模式并以配额隔离补偿。
+
+### 超时联动警告
+
+`BUILD_TIMEOUT_MINUTES` 必须**小于等于** `PipelineService.pollTimeout`（当前硬编码 30 分钟，backend/internal/service/pipeline_service.go:59）。该值同时约束 Job 的 `activeDeadlineSeconds`；调大后若不同步调大轮询超时，轮询会先于 Job 超时，平台把仍在运行的构建误判为 failed 并触发回调归档。
+
+### 排障指南
+
+- **Job 报 `OOMKilled`**：`kubectl -n unideploy-builds get pods -l unideploy.ai/pipeline-id=<id>` 查看构建 Pod，`kubectl -n unideploy-builds describe pod <pod>` 确认 `Last State: Terminated, Reason: OOMKilled`。构建内存超限，优先检查 Dockerfile 是否存在巨量层缓存或超大上下文；确认命名空间 `LimitRange`/`ResourceQuota` 未收紧后，调大 job.go 中 buildResourceRequests 的 memory limit（当前 2Gi）。
+- **拉取镜像 `401`**：构建日志出现 `failed to resolve ... 401 unauthorized`，排查顺序：① 应用是否绑定了目标 registry 的镜像凭证；② 凭证内 `auth` 字段是否为 `user:password` 的 base64（平台生成侧无需人工处理，重点查凭证是否过期/密码轮换）；③ Harbor 走 HTTP/自签证书时 `BUILDKITD_TOML` 是否含 `[registry."harbor地址"] http = true` 或 CA 配置；④ 用凭证手工 `docker login` 验证账号本身有效性。
 
 ## 备份与恢复
 

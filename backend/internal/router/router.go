@@ -49,6 +49,10 @@ type Handlers struct {
 	Takeover  *handler.TakeoverHandler
 	// GitLabRepo GitLab 仓库接入配置（模板仓等，settings:*）
 	GitLabRepo *handler.GitLabRepoHandler
+	// BuildCredential Native 构建凭证（Maven/NPM/Git 私仓，settings:*）
+	BuildCredential *handler.BuildCredentialHandler
+	// BaseImage Native 基础镜像库（settings:*）
+	BaseImage  *handler.BaseImageHandler
 	Permission *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
@@ -185,7 +189,25 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
 			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
 			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
+
+			// ---- Native 构建凭证（settings:*，仅 admin / settings:manage）----
+			settings.GET("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.List)
+			settings.POST("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.Create)
+			settings.PUT("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Update)
+			settings.DELETE("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Delete)
+
+			// ---- Native 基础镜像库（settings:*，仅 admin / settings:manage）----
+			settings.GET("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.List)
+			settings.POST("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.Create)
+			settings.PUT("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Update)
+			settings.DELETE("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Delete)
 		}
+
+		// ---- 流水线配置构建凭证下拉（轻量选项不含 Secret，登录即可读取）----
+		authed.GET("/settings/build-credential-options", h.BuildCredential.ListOptions)
+
+		// ---- 流水线配置基础镜像下拉（轻量选项，登录即可读取）----
+		authed.GET("/settings/base-image-options", h.BaseImage.ListOptions)
 
 		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
 		credentials := authed.Group("/credentials", perm.Require(model.PermSettingsManage))
@@ -285,6 +307,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			pipelines.POST("/:id/build", perm.Require(model.PermPipelinesTrigger), h.Pipeline.TriggerBuild)
 			pipelines.GET("/:id/runs", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
+			pipelines.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.ListNodes)
+			pipelines.PUT("/:id/nodes", perm.Require(model.PermPipelinesConfigure), h.Pipeline.SaveNodes)
 		}
 
 		pipelineRuns := authed.Group("/pipeline-runs")
@@ -292,6 +316,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			pipelineRuns.GET("", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
 			pipelineRuns.GET("/:id/status", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStatus)
 			pipelineRuns.GET("/:id/logs", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunLogs)
+			pipelineRuns.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunNodes)
 			pipelineRuns.GET("/:id/stages", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStages)
 			pipelineRuns.GET("/:id/stages/:stageID/log", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStageLog)
 		}
@@ -345,6 +370,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	// 全局维度 exec 需 pods:exec；应用维度 exec 锁定应用 namespace，prod 额外要求 pods:exec（handler 内校验）
 	wsAuthed := v1.Group("", middleware.AuthWS(jwtMgr, h.TokenUser, h.WSTickets))
 	{
+		// 构建日志实时流（native 直连集群；jenkins 推 ws_unsupported 由前端降级轮询）
+		wsAuthed.GET("/pipeline-runs/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamRunLogsWS)
+		// DAG 节点日志实时流（按 run_node.external_ref 直连集群；无 Job 类型推 ws_unsupported）
+		wsAuthed.GET("/pipeline-run-nodes/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamNodeLogsWS)
 		wsAuthed.GET("/pods/:namespace/:name/exec", perm.Require(model.PermPodsExec), h.Pod.Exec)
 		wsAuthed.GET("/applications/:id/pods/:namespace/:name/exec", perm.Require(model.PermApplicationsView), h.Pod.AppExec)
 		// SSE 事件推送（R31）：登录态 + 按用户可见应用过滤（不挂权限点）；

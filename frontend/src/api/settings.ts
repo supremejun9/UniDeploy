@@ -8,6 +8,11 @@ import type {
   JenkinsConfig,
   RegistryCredential,
   GitLabRepo,
+  BuildCredential,
+  BuildCredentialOption,
+  BuildCredentialType,
+  BaseImage,
+  BaseImageOption,
 } from '../types/setting'
 import type { Role } from '../types/role'
 
@@ -255,4 +260,100 @@ export async function updateRole(
 
 export async function deleteRole(id: string): Promise<void> {
   await client.delete(`/v1/roles/${id}`)
+}
+
+// ---- Native 构建凭证（Maven settings.xml / NPM .npmrc / Git 私仓令牌）----
+
+export async function listBuildCredentials(): Promise<BuildCredential[]> {
+  const res = await client.get<
+    ApiEnvelope<BuildCredential[]>,
+    ApiEnvelope<BuildCredential[]>
+  >('/v1/settings/build-credentials')
+  return res.data
+}
+
+export interface BuildCredentialPayload {
+  name: string
+  type: BuildCredentialType
+  /** 编辑时留空表示沿用已保存内容 */
+  secret?: string
+  /** git_token 专用：私仓 host（如 gitlab.company.com） */
+  host?: string
+  remarks?: string
+}
+
+export async function createBuildCredential(payload: BuildCredentialPayload): Promise<BuildCredential> {
+  const res = await client.post<
+    ApiEnvelope<BuildCredential>,
+    ApiEnvelope<BuildCredential>
+  >('/v1/settings/build-credentials', payload)
+  return res.data
+}
+
+export async function updateBuildCredential(
+  id: string,
+  payload: Partial<BuildCredentialPayload>,
+): Promise<BuildCredential> {
+  const res = await client.put<
+    ApiEnvelope<BuildCredential>,
+    ApiEnvelope<BuildCredential>
+  >(`/v1/settings/build-credentials/${id}`, payload)
+  return res.data
+}
+
+export async function deleteBuildCredential(id: string): Promise<void> {
+  await client.delete(`/v1/settings/build-credentials/${id}`)
+}
+
+export async function listBuildCredentialOptions(): Promise<BuildCredentialOption[]> {
+  const res = await client.get<
+    ApiEnvelope<BuildCredentialOption[]>,
+    ApiEnvelope<BuildCredentialOption[]>
+  >('/v1/settings/build-credential-options')
+  return res.data
+}
+
+// ---- Native 基础镜像库（系统设置集中维护，流水线下拉选择）----
+
+export async function listBaseImages(): Promise<BaseImage[]> {
+  const res = await client.get<ApiEnvelope<BaseImage[]>, ApiEnvelope<BaseImage[]>>(
+    '/v1/settings/base-images',
+  )
+  return res.data
+}
+
+export interface BaseImagePayload {
+  name: string
+  image_ref: string
+  remarks?: string
+}
+
+export async function createBaseImage(payload: BaseImagePayload): Promise<BaseImage> {
+  const res = await client.post<ApiEnvelope<BaseImage>, ApiEnvelope<BaseImage>>(
+    '/v1/settings/base-images',
+    payload,
+  )
+  return res.data
+}
+
+export async function updateBaseImage(
+  id: string,
+  payload: Partial<BaseImagePayload>,
+): Promise<BaseImage> {
+  const res = await client.put<ApiEnvelope<BaseImage>, ApiEnvelope<BaseImage>>(
+    `/v1/settings/base-images/${id}`,
+    payload,
+  )
+  return res.data
+}
+
+export async function deleteBaseImage(id: string): Promise<void> {
+  await client.delete(`/v1/settings/base-images/${id}`)
+}
+
+export async function listBaseImageOptions(): Promise<BaseImageOption[]> {
+  const res = await client.get<ApiEnvelope<BaseImageOption[]>, ApiEnvelope<BaseImageOption[]>>(
+    '/v1/settings/base-image-options',
+  )
+  return res.data
 }

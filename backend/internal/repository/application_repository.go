@@ -370,6 +370,19 @@ func (r *ApplicationRepository) FindByID(ctx context.Context, id string) (*model
 	return &app, nil
 }
 
+// FindByName 按应用名定位（DAG 部署节点按 config.app_name 解析目标应用；
+// name 有软删感知唯一索引 idx_applications_name 兜底不重名）
+func (r *ApplicationRepository) FindByName(ctx context.Context, name string) (*model.Application, error) {
+	var app model.Application
+	if err := r.db.WithContext(ctx).Where("name = ?", name).First(&app).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrApplicationNotFound
+		}
+		return nil, err
+	}
+	return &app, nil
+}
+
 func (r *ApplicationRepository) Create(ctx context.Context, app *model.Application) error {
 	return r.db.WithContext(ctx).Create(app).Error
 }

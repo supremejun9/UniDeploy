@@ -50,6 +50,10 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/credentials":                      {"credential.create", "credential"},
 	"PUT /api/v1/credentials/:id":                   {"credential.update", "credential"},
 	"DELETE /api/v1/credentials/:id":                {"credential.delete", "credential"},
+	// Native 构建凭证（Maven/NPM/Git 私仓）生命周期
+	"POST /api/v1/settings/build-credentials":       {"build_credential.create", "setting"},
+	"PUT /api/v1/settings/build-credentials/:id":    {"build_credential.update", "setting"},
+	"DELETE /api/v1/settings/build-credentials/:id": {"build_credential.delete", "setting"},
 	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
 	"POST /api/v1/login":                              {"login", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},

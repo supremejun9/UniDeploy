@@ -1,0 +1,289 @@
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { PlusOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import {
+  Alert,
+  Button,
+  Card,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
+import {
+  createBuildCredential,
+  deleteBuildCredential,
+  listBuildCredentials,
+  updateBuildCredential,
+} from '../../api/settings'
+import { extractErrorMessage } from '../../api/client'
+import EmptyState from '../../components/EmptyState'
+import type { BuildCredential, BuildCredentialType } from '../../types/setting'
+
+const typeLabels: Record<BuildCredentialType, string> = {
+  maven_settings: 'Maven Settings',
+  npmrc: 'NPMRC',
+  git_token: 'Git Token',
+}
+
+const typeTagColors: Record<BuildCredentialType, string> = {
+  maven_settings: 'purple',
+  npmrc: 'geekblue',
+  git_token: 'cyan',
+}
+
+const typeOptions = (Object.keys(typeLabels) as BuildCredentialType[]).map((value) => ({
+  value,
+  label: typeLabels[value],
+}))
+
+const placeholderByType: Record<BuildCredentialType, string> = {
+  maven_settings: '<?xml version="1.0"?>\n<settings>…</settings>（粘贴 settings.xml 全文）',
+  npmrc: 'registry=…\n//npm.company.com/:_authToken=…（粘贴 .npmrc 全文）',
+  git_token: 'Git 私仓访问令牌（如 glpat-xxx）',
+}
+
+interface BuildCredentialFormValues {
+  name: string
+  type: BuildCredentialType
+  secret?: string
+  host?: string
+  remarks?: string
+}
+
+export default function BuildCredentialSettingsPage() {
+  const queryClient = useQueryClient()
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editing, setEditing] = useState<BuildCredential | null>(null)
+  const [form] = Form.useForm<BuildCredentialFormValues>()
+  const credType = Form.useWatch('type', form)
+
+  const listQuery = useQuery({
+    queryKey: ['build-credentials'],
+    queryFn: listBuildCredentials,
+  })
+
+  useEffect(() => {
+    if (editing) {
+      form.setFieldsValue({
+        name: editing.name,
+        type: editing.type,
+        secret: undefined,
+        host: editing.host,
+        remarks: editing.remarks,
+      })
+    } else {
+      form.resetFields()
+    }
+  }, [editing, form, modalOpen])
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['build-credentials'] })
+
+  const saveMutation = useMutation({
+    mutationFn: async (values: BuildCredentialFormValues) => {
+      const payload = {
+        name: values.name.trim(),
+        type: values.type,
+        secret: values.secret ?? '',
+        host: values.type === 'git_token' ? values.host?.trim() || undefined : undefined,
+        remarks: values.remarks?.trim() || undefined,
+      }
+      if (editing) {
+        return updateBuildCredential(editing.id, payload)
+      }
+      return createBuildCredential(payload)
+    },
+    onSuccess: () => {
+      message.success(editing ? '构建凭证已更新' : '构建凭证已创建')
+      setModalOpen(false)
+      setEditing(null)
+      void invalidate()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteBuildCredential(id),
+    onSuccess: () => {
+      message.success('构建凭证已删除')
+      void invalidate()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const columns: ColumnsType<BuildCredential> = [
+    { title: '名称', dataIndex: 'name', width: 220 },
+    {
+      title: '类型',
+      dataIndex: 'type',
+      width: 150,
+      render: (t: BuildCredentialType) => (
+        <Tag color={typeTagColors[t] ?? 'default'}>{typeLabels[t] ?? t}</Tag>
+      ),
+    },
+    {
+      title: 'Host',
+      dataIndex: 'host',
+      render: (v: string | undefined, r) => (r.type === 'git_token' ? v || '-' : '-'),
+    },
+    {
+      title: '备注',
+      dataIndex: 'remarks',
+      ellipsis: true,
+      render: (v: string | undefined) => v || '-',
+    },
+    {
+      title: '状态',
+      key: 'status',
+      width: 100,
+      render: () => <Tag color="green">已配置</Tag>,
+    },
+    {
+      title: '更新时间',
+      dataIndex: 'updated_at',
+      width: 165,
+      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 150,
+      render: (_, record) => (
+        <Space>
+          <Button
+            size="small"
+            onClick={() => {
+              setEditing(record)
+              setModalOpen(true)
+            }}
+          >
+            编辑
+          </Button>
+          <Popconfirm
+            title="确认删除该构建凭证？"
+            description="已被流水线绑定的凭证无法删除"
+            onConfirm={() => deleteMutation.mutate(record.id)}
+            okText="删除"
+            cancelText="取消"
+          >
+            <Button size="small" danger loading={deleteMutation.isPending}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ]
+
+  return (
+    <Card
+      title={
+        <Space>
+          <SafetyCertificateOutlined />
+          <span>构建凭证</span>
+        </Space>
+      }
+      extra={
+        <Space>
+          <Button icon={<ReloadOutlined />} onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setEditing(null)
+              setModalOpen(true)
+            }}
+          >
+            新增凭证
+          </Button>
+        </Space>
+      }
+    >
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="管理 Native 构建的私有依赖库凭证（Maven settings.xml / NPM .npmrc / Git 私仓令牌），构建触发时挂载进构建容器；应用可在流水线配置中绑定"
+      />
+      <Table<BuildCredential>
+        rowKey="id"
+        size="middle"
+        columns={columns}
+        dataSource={listQuery.data ?? []}
+        loading={listQuery.isLoading}
+        pagination={false}
+        locale={{ emptyText: <EmptyState description="还没有构建凭证" /> }}
+      />
+
+      <Modal
+        title={editing ? '编辑构建凭证' : '新增构建凭证'}
+        open={modalOpen}
+        onCancel={() => {
+          setModalOpen(false)
+          setEditing(null)
+        }}
+        onOk={async () => {
+          try {
+            const values = await form.validateFields()
+            saveMutation.mutate(values)
+          } catch (error) {
+            if (error && typeof error === 'object' && 'errorFields' in error) return
+          }
+        }}
+        confirmLoading={saveMutation.isPending}
+        okText={editing ? '保存' : '创建'}
+        cancelText="取消"
+        destroyOnClose
+        width={640}
+      >
+        <Form form={form} layout="vertical" autoComplete="off" initialValues={{ type: 'maven_settings' }}>
+          <Form.Item name="name" label="名称" rules={[{ required: true, message: '名称不能为空' }]}>
+            <Input placeholder="如 nexus-maven" />
+          </Form.Item>
+          <Form.Item name="type" label="类型" rules={[{ required: true, message: '请选择类型' }]}>
+            <Select options={typeOptions} />
+          </Form.Item>
+          {credType === 'git_token' && (
+            <Form.Item
+              name="host"
+              label="私仓 Host"
+              rules={[{ required: true, message: 'Git 令牌必须填写私仓 Host' }]}
+              extra="例如 gitlab.company.com；构建期访问该 host 的地址将自动携带令牌"
+            >
+              <Input placeholder="gitlab.company.com" />
+            </Form.Item>
+          )}
+          <Form.Item
+            name="secret"
+            label="凭证内容"
+            rules={editing ? [] : [{ required: true, message: '凭证内容不能为空' }]}
+            extra={
+              editing
+                ? '留空表示沿用已保存内容；内容将加密存储，保存后不可见'
+                : '内容将加密存储，保存后不可见'
+            }
+          >
+            <Input.TextArea
+              rows={10}
+              placeholder={placeholderByType[credType ?? 'maven_settings']}
+            />
+          </Form.Item>
+          <Form.Item name="remarks" label="备注（可选）">
+            <Input placeholder="用途说明，如公司 Nexus 私服账号" />
+          </Form.Item>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            Maven 凭证请粘贴 settings.xml 全文；NPM 凭证请粘贴 .npmrc 全文；Git 令牌配合 Host 在构建期自动重写仓库地址
+          </Typography.Text>
+        </Form>
+      </Modal>
+    </Card>
+  )
+}

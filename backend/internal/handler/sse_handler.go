@@ -36,12 +36,15 @@ const (
 )
 
 // sseEventData SSE 推送体：统一 event 名（deployment.updated / pipeline.updated），
-// topic 保留原始事件名供前端区分细粒度语义
+// topic 保留原始事件名供前端区分细粒度语义；
+// run_id/node_run_id 仅流水线节点事件携带（DAG 运行画布按节点定位更新）
 type sseEventData struct {
 	ID            string `json:"id"`
 	Status        string `json:"status,omitempty"`
 	Topic         string `json:"topic"`
 	ApplicationID string `json:"application_id,omitempty"`
+	RunID         string `json:"run_id,omitempty"`
+	NodeRunID     string `json:"node_run_id,omitempty"`
 }
 
 // Stream SSE 事件流。鉴权走 AuthWS 同款（Authorization 头或 /ws-ticket 换取的
@@ -102,12 +105,12 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 			if !write(": ping\n\n") {
 				return
 			}
-		case evt := <-events:
-			name, data := sseEventOf(evt)
-			if !write("event: %s\ndata: {\"id\":%q,\"status\":%q,\"topic\":%q,\"application_id\":%q}\n\n",
-				name, data.ID, data.Status, data.Topic, data.ApplicationID) {
-				return
-			}
+	case evt := <-events:
+		name, data := sseEventOf(evt)
+		if !write("event: %s\ndata: {\"id\":%q,\"status\":%q,\"topic\":%q,\"application_id\":%q,\"run_id\":%q,\"node_run_id\":%q}\n\n",
+			name, data.ID, data.Status, data.Topic, data.ApplicationID, data.RunID, data.NodeRunID) {
+			return
+		}
 		}
 	}
 }
@@ -121,6 +124,12 @@ func sseEventOf(evt eventbus.Event) (string, sseEventData) {
 	}
 	if s, ok := evt.Payload["application_id"].(string); ok {
 		data.ApplicationID = s
+	}
+	if s, ok := evt.Payload["run_id"].(string); ok {
+		data.RunID = s
+	}
+	if s, ok := evt.Payload["node_run_id"].(string); ok {
+		data.NodeRunID = s
 	}
 	name := "deployment.updated"
 	if len(evt.Topic) > 9 && evt.Topic[:9] == "pipeline." {

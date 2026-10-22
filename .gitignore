@@ -29,3 +29,6 @@ frontend/playwright-report/
 
 # brainstorm visual companion
 .superpowers/
+
+# 根目录误跑工具产生的缓存
+node_modules/

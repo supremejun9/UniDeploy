@@ -23,6 +23,7 @@ type Config struct {
 	ArgoCD       ArgoCDConfig
 	Registry     RegistryConfig
 	Jenkins      JenkinsConfig
+	Build        BuildConfig
 	GitHook      GitHookConfig
 	OpenCallback OpenCallbackConfig
 	Notify       NotifyConfig
@@ -113,6 +114,27 @@ type JenkinsConfig struct {
 	// WebhookToken Jenkins 回调共享令牌（Header X-UniDeploy-Token）。
 	// 未配置时回调路由仍注册但一律 401（fail-closed），防止伪造构建状态
 	WebhookToken string
+}
+
+// BuildConfig Native Builder（内建构建引擎）配置。
+// 构建集群固定为平台所在集群（in-cluster），不读取环境表 kubeconfig；
+// 本地开发经 BUILDER_KUBECONFIG 指定 kubeconfig 文件（native.Client 直接消费该环境变量）
+type BuildConfig struct {
+	// Namespace 构建专用命名空间（BUILD_NAMESPACE，默认 unideploy-builds）
+	Namespace string
+	// BuildkitImage 构建镜像（BUILDKIT_IMAGE，默认 moby/buildkit:buildx-stable-1-rootless）
+	BuildkitImage string
+	// GitCloneImage 代码克隆镜像（GIT_CLONE_IMAGE，默认 alpine/git:latest）
+	GitCloneImage string
+	// BuildkitdToml buildkitd 守护进程配置（BUILDKITD_TOML 整段注入）：
+	// 私有 registry 的 http/insecure 与 mirror 配置，空则使用默认配置
+	BuildkitdToml string
+	// TimeoutMinutes 构建超时（分钟，BUILD_TIMEOUT_MINUTES，默认 30）：
+	// 同步约束 K8s Job activeDeadlineSeconds 与平台轮询超时。
+	// TODO（步骤 6 运维文档）：调整本值超过 30 时必须同步调大
+	// PipelineService.pollTimeout（当前硬编码 30min），否则轮询先于 Job 超时，
+	// 平台会把仍在运行的构建误判为 failed
+	TimeoutMinutes int
 }
 
 type GitHookConfig struct {
@@ -313,6 +335,13 @@ func Load() *Config {
 			Username:     getEnvString("JENKINS_USERNAME", ""),
 			APIToken:     getEnvString("JENKINS_API_TOKEN", ""),
 			WebhookToken: getEnvString("JENKINS_WEBHOOK_TOKEN", ""),
+		},
+		Build: BuildConfig{
+			Namespace:      getEnvString("BUILD_NAMESPACE", "unideploy-builds"),
+			BuildkitImage:  getEnvString("BUILDKIT_IMAGE", ""),
+			GitCloneImage:  getEnvString("GIT_CLONE_IMAGE", ""),
+			BuildkitdToml:  getEnvString("BUILDKITD_TOML", ""),
+			TimeoutMinutes: getEnvInt("BUILD_TIMEOUT_MINUTES", 30, release),
 		},
 		GitHook: GitHookConfig{
 			Secret: getEnvString("GIT_WEBHOOK_SECRET", ""),

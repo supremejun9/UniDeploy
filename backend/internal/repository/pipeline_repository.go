@@ -45,6 +45,8 @@ func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipelin
 	}
 	existing.JenkinsJob = pipeline.JenkinsJob
 	existing.JenkinsParams = pipeline.JenkinsParams
+	existing.Provider = pipeline.Provider
+	existing.NativeConfig = pipeline.NativeConfig
 	existing.AutoTrigger = pipeline.AutoTrigger
 	return false, r.db.WithContext(ctx).Save(&existing).Error
 }
@@ -185,6 +187,17 @@ func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id str
 		return false, res.Error
 	}
 	return res.RowsAffected > 0, nil
+}
+
+// UpdateRunExternalRef 回填引擎侧外部引用（native 构建的 namespace/job-name）。
+// 触发成功后调用，与构建号回填同级别的轻量补偿写；native 轮询/日志定位以此为准
+func (r *PipelineRepository) UpdateRunExternalRef(ctx context.Context, id string, ref string) error {
+	return r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"external_ref": ref,
+			"updated_at":   time.Now(),
+		}).Error
 }
 
 // ListRunsByStatuses 按状态集合查询构建记录（进程重启后恢复在途构建用）

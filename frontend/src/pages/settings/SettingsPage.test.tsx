@@ -9,6 +9,8 @@ vi.mock('./NotificationSettings', () => ({ default: () => <div>notifications-pan
 vi.mock('./LDAPSettings', () => ({ default: () => <div /> }))
 vi.mock('./JenkinsSettings', () => ({ default: () => <div /> }))
 vi.mock('./CredentialSettings', () => ({ default: () => <div /> }))
+vi.mock('./BuildCredentialSettings', () => ({ default: () => <div>build-credential-pane</div> }))
+vi.mock('./BaseImageSettings', () => ({ default: () => <div>base-image-pane</div> }))
 vi.mock('./GitLabRepoSettings', () => ({ default: () => <div /> }))
 vi.mock('./RoleManagement', () => ({ default: () => <div /> }))
 vi.mock('./UserManagement', () => ({ default: () => ({}) }))
@@ -60,5 +62,19 @@ describe('系统设置接管存量分区', () => {
     expect(screen.queryByRole('tab', { name: '接管存量应用' })).not.toBeInTheDocument()
     // 无权限访问请求的分区时回退到第一个可见分区
     expect(screen.getByRole('tab', { name: '通知配置' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('settings:manage 权限时渲染构建凭证分区', () => {
+    useAuthStore.getState().setPermissions(['settings:manage'])
+    renderPage('?tab=build-credentials')
+    expect(screen.getByRole('tab', { name: '构建凭证' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('build-credential-pane')).toBeInTheDocument()
+  })
+
+  it('settings:manage 权限时渲染基础镜像分区', () => {
+    useAuthStore.getState().setPermissions(['settings:manage'])
+    renderPage('?tab=base-images')
+    expect(screen.getByRole('tab', { name: '基础镜像' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('base-image-pane')).toBeInTheDocument()
   })
 })

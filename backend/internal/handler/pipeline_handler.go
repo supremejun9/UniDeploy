@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/internal/webhook"
@@ -28,6 +30,12 @@ type PipelineHandler struct {
 	jenkinsToken string
 	// openCallbackToken 通用 CI 回调共享令牌（Header X-UniDeploy-Token）
 	openCallbackToken string
+	// guard 权限断言（WS 日志流内的自洽校验用）
+	guard *middleware.PermissionGuard
+	// wsUpgrader 构建日志 WebSocket 升级器（SetWSUpgrader 注入，未注入时 WS 路由不可用）
+	wsUpgrader websocket.Upgrader
+	// nativeLogs native 构建日志数据面（SetNativeClient 注入；nil 时 native 构建也降级）
+	nativeLogs nativeLogSource
 }
 
 func NewPipelineHandler(svc *service.PipelineService, members *service.ApplicationMemberService, gitWebhookSecret string, jenkinsWebhookToken string, openCallbackToken string) *PipelineHandler {
@@ -38,10 +46,34 @@ func NewPipelineHandler(svc *service.PipelineService, members *service.Applicati
 	return h
 }
 
+// SetGuard 注入权限守卫（router 组装时调用）
+func (h *PipelineHandler) SetGuard(guard *middleware.PermissionGuard) { h.guard = guard }
+
+// SetNativeClient 注入 native 构建日志数据面（router 组装时调用）
+func (h *PipelineHandler) SetNativeClient(client *native.Client) {
+	if client != nil {
+		h.nativeLogs = client
+	}
+}
+
+// SetWSUpgrader 注入带跨域白名单的 WebSocket 升级器（router 组装时调用）
+func (h *PipelineHandler) SetWSUpgrader(upgrader websocket.Upgrader) { h.wsUpgrader = upgrader }
+
 type UpsertPipelineRequest struct {
-	JenkinsJob    string            `json:"jenkins_job_name" binding:"required" example:"user-service/build"`
+	JenkinsJob    string            `json:"jenkins_job_name" binding:"-" example:"user-service/build"`
 	JenkinsParams map[string]string `json:"jenkins_params" example:"BRANCH:main"`
-	AutoTrigger   bool              `json:"auto_trigger" example:"true"`
+	// Provider 构建引擎：空视为 jenkins（向后兼容）
+	Provider string `json:"provider" example:"native"`
+	// NativeDockerfilePath native 引擎的 Dockerfile 路径（仓库内绝对路径），
+	// 空时回退应用的 dockerfile_path 配置
+	NativeDockerfilePath string `json:"native_dockerfile_path" example:"/Dockerfile"`
+	// NativeBaseImage native 引擎的平台指定基础镜像：注入 build-arg BUILD_BASE_IMAGE，
+	// 要求 Dockerfile 首行为 FROM ${BUILD_BASE_IMAGE}；空则不注入
+	NativeBaseImage string `json:"native_base_image" example:"harbor.example.com/base/jdk:17"`
+	// NativeBuildCredentialIDs 绑定的构建凭证 ID 列表（Maven/NPM/Git 私仓），
+	// 触发构建时渲染为 deps Secret 挂载；空则不挂载（向后兼容）
+	NativeBuildCredentialIDs []string `json:"native_build_credential_ids"`
+	AutoTrigger              bool     `json:"auto_trigger" example:"true"`
 }
 
 // requireAppVisible 应用流水线接口的归属判定（R01）：应用不存在或无归属统一 404
@@ -78,9 +110,35 @@ func (h *PipelineHandler) UpsertForApplication(c *gin.Context) {
 	if !h.requireAppVisible(c, c.Param("id")) {
 		return
 	}
+	nativeConfig := model.ParamMap{}
+	if strings.TrimSpace(req.NativeDockerfilePath) != "" {
+		nativeConfig["dockerfile_path"] = strings.TrimSpace(req.NativeDockerfilePath)
+	}
+	if strings.TrimSpace(req.NativeBaseImage) != "" {
+		nativeConfig["base_image"] = strings.TrimSpace(req.NativeBaseImage)
+	}
+	// 凭证 ID 串行化：ParamMap 值仅支持 string，逗号连接（去空去重保序）
+	seenIDs := make(map[string]struct{}, len(req.NativeBuildCredentialIDs))
+	credIDs := make([]string, 0, len(req.NativeBuildCredentialIDs))
+	for _, id := range req.NativeBuildCredentialIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seenIDs[id]; dup {
+			continue
+		}
+		seenIDs[id] = struct{}{}
+		credIDs = append(credIDs, id)
+	}
+	if len(credIDs) > 0 {
+		nativeConfig["build_credential_ids"] = strings.Join(credIDs, ",")
+	}
 	pipeline, created, err := h.svc.UpsertForApplication(c.Request.Context(), c.Param("id"), service.UpsertPipelineInput{
+		Provider:      req.Provider,
 		JenkinsJob:    req.JenkinsJob,
 		JenkinsParams: req.JenkinsParams,
+		NativeConfig:  nativeConfig,
 		AutoTrigger:   req.AutoTrigger,
 	})
 	if err != nil {
@@ -466,4 +524,85 @@ func (h *PipelineHandler) GetRunStageLog(c *gin.Context) {
 		return
 	}
 	response.OK(c, result)
+}
+
+// ListNodes
+//
+//	@Summary		流水线编排节点列表
+//	@Description	返回 DAG 编排的全部节点定义（类型、config、依赖、画布坐标）
+//	@Tags			流水线
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string					true	"流水线 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=[]model.PipelineNode}	"成功"
+//	@Failure		404	{object}	response.ErrorEnvelope	"流水线不存在"
+//	@Router			/api/v1/pipelines/{id}/nodes [get]
+func (h *PipelineHandler) ListNodes(c *gin.Context) {
+	if !h.requirePipelineVisible(c, c.Param("id")) {
+		return
+	}
+	nodes, err := h.svc.ListPipelineNodes(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nodes)
+}
+
+// SaveNodes
+//
+//	@Summary		全量保存流水线编排
+//	@Description	以请求体为唯一事实源保存画布节点（坐标、依赖、config）；
+//	@Description	保存前做拓扑校验（重名/幽灵依赖/成环），非法整体拒绝。
+//	@Description	同名节点沿用原 ID 更新；被运行记录引用的删除节点转为归档
+//	@Tags			流水线
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string											true	"流水线 ID（UUID）"
+//	@Param			request	body		service.SaveNodesInput{}						true	"节点数组（wrapper.nodes）"
+//	@Success		200		{object}	response.Envelope{data=[]model.PipelineNode}	"保存后的全量编排"
+//	@Failure		400		{object}	response.ErrorEnvelope	"编排校验失败"
+//	@Failure		404		{object}	response.ErrorEnvelope	"流水线不存在"
+//	@Router			/api/v1/pipelines/{id}/nodes [put]
+func (h *PipelineHandler) SaveNodes(c *gin.Context) {
+	var req struct {
+		Nodes []service.SaveNodesInput `json:"nodes" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if !h.requirePipelineVisible(c, c.Param("id")) {
+		return
+	}
+	nodes, err := h.svc.SavePipelineNodes(c.Request.Context(), c.Param("id"), req.Nodes)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nodes)
+}
+
+// GetRunNodes
+//
+//	@Summary		运行节点视图
+//	@Description	返回一次运行的全部节点状态与定义侧依赖/坐标，前端据此初始化运行画布
+//	@Tags			流水线
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string										true	"运行记录 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=[]service.RunNodeView}	"成功"
+//	@Failure		404	{object}	response.ErrorEnvelope	"运行记录不存在"
+//	@Router			/api/v1/pipeline-runs/{id}/nodes [get]
+func (h *PipelineHandler) GetRunNodes(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
+	views, err := h.svc.GetRunNodeViews(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, views)
 }

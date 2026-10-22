@@ -46,8 +46,10 @@ export function parseAnsiLine(line: string): AnsiSpan[] {
   }
   for (const m of line.matchAll(ANSI_RE)) {
     const start = m.index ?? 0
-    // SGR 序列截断文本段并更新样式状态；其余序列直接剥离、不断开文本段
+    // SGR 序列截断文本段并更新样式状态；其余序列剥离但同样断开文本段，避免序列残留在文本中
     if (m[1] === undefined) {
+      push(line.slice(last, start))
+      last = start + m[0].length
       continue
     }
     push(line.slice(last, start))
@@ -69,5 +71,12 @@ export function parseAnsiLine(line: string): AnsiSpan[] {
     last = start + m[0].length
   }
   push(line.slice(last))
-  return spans
+  // 相邻同款 span 合并：非 SGR 序列剥离后不产生多余分段
+  const merged: AnsiSpan[] = []
+  for (const s of spans) {
+    const prev = merged[merged.length - 1]
+    if (prev && prev.color === s.color && !!prev.bold === !!s.bold) prev.text += s.text
+    else merged.push({ ...s })
+  }
+  return merged
 }

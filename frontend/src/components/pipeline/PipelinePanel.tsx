@@ -5,12 +5,16 @@ import {
   CaretRightOutlined,
   DownOutlined,
   EditOutlined,
+  PartitionOutlined,
   ReloadOutlined,
   RocketOutlined,
   FileTextOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
+  Badge,
+  Radio,
+  Tag,
   Button,
   Card,
   Descriptions,
@@ -29,6 +33,7 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
+  buildRunLogsWebSocketUrl,
   getApplicationPipeline,
   extractTriggerFailure,
   getPipelineRunLogs,
@@ -36,16 +41,19 @@ import {
   listPipelineRuns,
   triggerPipelineBuild,
   upsertApplicationPipeline,
+  type RunLogFrame,
 } from '../../api/pipelines'
+import { fetchWsTicket } from '../../api/pods'
 import { listApplicationGitRefs } from '../../api/applications'
 import type { ApplicationGitRefs } from '../../api/applications'
+import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import LogViewer from '../LogViewer'
 import PipelineStages from './PipelineStages'
 import { formatDuration } from '../../utils/format'
-import StatusTag from '../StatusTag'
+import StatusTag, { BUILD_STATUS_TEXT } from '../StatusTag'
 import StatusPill from '../ui/StatusPill'
 import type { PillTone } from '../ui/StatusPill'
 import { colors } from '../../theme/tokens'
@@ -85,8 +93,12 @@ function recordToPairs(record: Record<string, string> | undefined): ParamPair[] 
 }
 
 interface PipelineFormValues {
+  provider: 'jenkins' | 'native' | 'dag'
   jenkins_job_name: string
   params: ParamPair[]
+  native_dockerfile_path: string
+  native_base_image: string
+  native_build_credential_ids: string[]
   auto_trigger: boolean
 }
 
@@ -175,11 +187,48 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   })
   const gitRefGroups = buildGitRefGroups(gitRefsQuery.data)
 
+  // 构建凭证下拉数据源：弹窗打开时读取全局凭证库轻量选项（不含内容）
+  const buildCredOptionsQuery = useQuery({
+    queryKey: ['build-credential-options'],
+    queryFn: listBuildCredentialOptions,
+    enabled: configOpen,
+    retry: false,
+  })
+  const buildCredTypeLabels: Record<string, string> = {
+    maven_settings: 'Maven',
+    npmrc: 'NPM',
+    git_token: 'Git Token',
+  }
+
+  // 基础镜像下拉数据源：弹窗打开时读取全局镜像库轻量选项；
+  // 只展示名称（镜像地址对用户不可见），存量手填的非库内地址补兜底项回显
+  const baseImageOptionsQuery = useQuery({
+    queryKey: ['base-image-options'],
+    queryFn: listBaseImageOptions,
+    enabled: configOpen,
+    retry: false,
+  })
+  const [legacyBaseImage, setLegacyBaseImage] = useState('')
+  const baseImageOptions = (() => {
+    const opts = (baseImageOptionsQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
+    if (legacyBaseImage && !opts.some((o) => o.value === legacyBaseImage)) {
+      opts.push({ value: legacyBaseImage, label: legacyBaseImage })
+    }
+    return opts
+  })()
+
+  // 「进入编排画布」时置位：保存成功后先落库引擎切换，再跳转画布路由
+  const canvasRedirectRef = useRef(false)
+
   const saveMutation = useMutation({
     mutationFn: (values: PipelineFormValues) =>
       upsertApplicationPipeline(applicationId, {
-        jenkins_job_name: values.jenkins_job_name,
+        jenkins_job_name: values.jenkins_job_name ?? '',
         jenkins_params: pairsToRecord(values.params),
+        provider: values.provider ?? 'jenkins',
+        native_dockerfile_path: values.native_dockerfile_path ?? '',
+        native_base_image: values.native_base_image ?? '',
+        native_build_credential_ids: values.native_build_credential_ids ?? [],
         auto_trigger: values.auto_trigger ?? false,
       }),
     onSuccess: async () => {
@@ -187,6 +236,10 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       setConfigOpen(false)
       await queryClient.invalidateQueries({ queryKey: ['pipeline', applicationId] })
       await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+      if (canvasRedirectRef.current) {
+        canvasRedirectRef.current = false
+        navigate(`/pipelines/dag/${pipeline?.id}/edit`)
+      }
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -238,9 +291,18 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   })
 
   const openConfig = () => {
+    const baseImageValue = pipeline?.native_config?.base_image ?? ''
+    setLegacyBaseImage(baseImageValue)
     configForm.setFieldsValue({
+      provider: pipeline?.provider ?? 'jenkins',
       jenkins_job_name: pipeline?.jenkins_job_name ?? '',
       params: recordToPairs(pipeline?.jenkins_params),
+      native_dockerfile_path: pipeline?.native_config?.dockerfile_path ?? '',
+      native_base_image: baseImageValue,
+      native_build_credential_ids: (pipeline?.native_config?.build_credential_ids ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
       auto_trigger: pipeline?.auto_trigger ?? false,
     })
     setConfigOpen(true)
@@ -263,7 +325,29 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       dataIndex: 'jenkins_build_id',
       width: 100,
       align: 'center',
-      render: (v: number, record) => <Button type="link" onClick={() => setLogsRun(record)}>{v > 0 ? `#${v}` : '未创建构建'}</Button>,
+      render: (v: number, record) => (
+        <Button type="link" onClick={() => setLogsRun(record)}>
+          {record.provider === 'native'
+            ? 'Job 日志'
+            : v > 0
+              ? `#${v}`
+              : '未创建构建'}
+        </Button>
+      ),
+    },
+    {
+      title: '来源',
+      dataIndex: 'provider',
+      width: 80,
+      align: 'center',
+      render: (p: PipelineRun['provider']) =>
+        p === 'native' ? (
+          <Tag color="green">Native</Tag>
+        ) : p === 'dag' ? (
+          <Tag color="purple">DAG</Tag>
+        ) : (
+          <Tag color="blue">Jenkins</Tag>
+        ),
     },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
@@ -285,7 +369,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       title: '状态',
       dataIndex: 'status',
       width: 100,
-      render: (s: PipelineRunStatus) => <StatusTag status={s} />,
+      render: (s: PipelineRunStatus) => <StatusTag status={s} text={BUILD_STATUS_TEXT[s]} />,
     },
     {
       title: '耗时',
@@ -306,6 +390,15 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           >
             阶段 / 日志
           </Button>
+          {record.provider === 'dag' && (
+            <Button
+              size="small"
+              icon={<PartitionOutlined />}
+              onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+            >
+              查看 DAG
+            </Button>
+          )}
           {canDeploy && record.status === 'success' && (
             <Tooltip title={onDeploy ? '前往部署模板，通过 GitOps 发布镜像' : '已构建产物可交付：前往部署控制台'}>
               <Button
@@ -336,6 +429,11 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           {pipeline && canManage && (
             <Button icon={<EditOutlined />} onClick={openConfig}>
               修改配置
+            </Button>
+          )}
+          {pipeline?.provider === 'dag' && canManage && (
+            <Button icon={<PartitionOutlined />} onClick={() => navigate(`/pipelines/dag/${pipeline.id}/edit`)}>
+              编排画布
             </Button>
           )}
           {pipeline && canTrigger && (
@@ -415,13 +513,121 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           initialValues={{ auto_trigger: false }}
           onFinish={(values) => saveMutation.mutate(values)}
         >
-          <Form.Item
-            name="jenkins_job_name"
-            label="Jenkins Job 名"
-            rules={[{ required: true, message: 'Jenkins Job 名不能为空' }]}
-            extra="支持文件夹路径，如 team/user-service"
-          >
-            <Input placeholder="user-service/build" />
+          <Form.Item name="provider" label="构建引擎">
+            <Radio.Group
+              disabled={!canManage}
+              options={[
+                { value: 'jenkins', label: 'Jenkins' },
+                { value: 'native', label: '原生构建' },
+                { value: 'dag', label: '可视化编排 (DAG)' },
+              ]}
+            />
+          </Form.Item>
+          {pipeline && (
+            <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
+              可切换引擎：切换后新构建走新引擎，历史构建记录仍按各自引擎回看
+            </Typography.Text>
+          )}
+          <Form.Item noStyle shouldUpdate={(p, c) => p.provider !== c.provider}>
+            {({ getFieldValue }) => {
+              if (getFieldValue('provider') === 'native')
+                return (
+                <>
+                  <Form.Item
+                    name="native_dockerfile_path"
+                    label="Dockerfile 路径"
+                    extra="仓库内绝对路径；留空使用应用配置的 Dockerfile 路径"
+                  >
+                    <Input placeholder="/Dockerfile" />
+                  </Form.Item>
+                  <Form.Item
+                    name="native_base_image"
+                    label="基础镜像"
+                    extra={
+                      baseImageOptionsQuery.isError
+                        ? '镜像库暂不可用，请稍后重试或联系管理员'
+                        : '从系统设置 → 基础镜像库中选择；需 Dockerfile 第一行为 FROM ${BUILD_BASE_IMAGE}，留空使用 Dockerfile 自带的 FROM'
+                    }
+                  >
+                    <Select
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder={
+                        baseImageOptionsQuery.isError
+                          ? '镜像库暂不可用'
+                          : baseImageOptions.length > 0
+                            ? '选择基础镜像'
+                            : '镜像库为空，请到系统设置 → 基础镜像中添加'
+                      }
+                      loading={baseImageOptionsQuery.isLoading}
+                      options={baseImageOptions}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    name="native_build_credential_ids"
+                    label="构建凭证"
+                    extra="私有依赖库凭证（Maven settings.xml / NPM .npmrc / Git 私仓令牌），构建期挂载进构建容器；在系统设置 → 构建凭证中维护"
+                  >
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder={buildCredOptionsQuery.isError ? '构建凭证库暂不可用' : '选择依赖库凭证'}
+                      loading={buildCredOptionsQuery.isLoading}
+                      options={(buildCredOptionsQuery.data ?? []).map((o) => ({
+                        value: o.id,
+                        label: `${o.name} (${buildCredTypeLabels[o.type] ?? o.type})`,
+                      }))}
+                    />
+                  </Form.Item>
+                  <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 16 }}
+                    message="原生构建在平台集群内执行（BuildKit），从应用配置的 Git 仓库拉取代码并推送镜像"
+                  />
+                </>
+              )
+              if (getFieldValue('provider') === 'dag')
+                return (
+                  <>
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginBottom: 16 }}
+                      message="DAG 流水线的节点与依赖关系在编排画布中维护，此处无需填写构建配置"
+                    />
+                    <Button
+                      type="primary"
+                      size="large"
+                      block
+                      icon={<PartitionOutlined />}
+                      disabled={!canManage}
+                      onClick={() => {
+                        canvasRedirectRef.current = true
+                        configForm.submit()
+                      }}
+                    >
+                      进入编排画布
+                    </Button>
+                    <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+                      将先保存引擎配置，再打开画布编辑节点与连线
+                    </Typography.Text>
+                  </>
+                )
+              return (
+                <Form.Item
+                  name="jenkins_job_name"
+                  label="Jenkins Job 名"
+                  rules={[{ required: true, message: 'Jenkins Job 名不能为空' }]}
+                  extra="支持文件夹路径，如 team/user-service"
+                >
+                  <Input placeholder="user-service/build" />
+                </Form.Item>
+              )
+            }}
           </Form.Item>
           <Form.Item label="默认构建参数" style={{ marginBottom: 0 }}>
             <Form.List name="params">
@@ -584,6 +790,23 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
   const pollingRef = useRef(false)
 
   const isActiveRun = currentRun.status === 'pending' || currentRun.status === 'running'
+  // native 构建优先走 WS 实时流；失败/降级（ws_unsupported）回退增量轮询
+  const [wsFailed, setWsFailed] = useState(false)
+  const wsRef = useRef<WebSocket | null>(null)
+  const useNativeWS = currentRun.provider === 'native' && isActiveRun && !wsFailed
+  // 日志流模式徽标：实时（WS 已接管）/ 轮询中（WS 不可用或已降级）
+  const liveBadge =
+    currentRun.provider === 'native' && isActiveRun ? (
+      wsFailed ? (
+        <span>
+          <Badge color="gold" text="轮询中" />
+        </span>
+      ) : (
+        <span>
+          <Badge color="green" text="实时" />
+        </span>
+      )
+    ) : null
 
   const poll = useCallback(async () => {
     if (pollingRef.current) return
@@ -612,6 +835,7 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
   useEffect(() => {
     offsetRef.current = 0
     setLines([])
+    setWsFailed(false)
     setDiagnostics(run.failure_detail ? formatFailureLines(run.failure_detail, run.id) : [])
     setStatus(run.status)
     void poll()
@@ -619,10 +843,77 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
   }, [run.id])
 
   useEffect(() => {
-    if (!isActiveRun) return
+    if (!isActiveRun || useNativeWS) return
     const timer = window.setInterval(() => void poll(), 2000)
     return () => window.clearInterval(timer)
-  }, [isActiveRun, poll])
+  }, [isActiveRun, useNativeWS, poll])
+
+  // native 构建的 WS 实时日志：log 帧追加、status 帧同步状态、done 帧补取
+  // 快照与诊断后关闭；握手失败/收到 error 帧一律回退轮询（jenkins 降级同路径）
+  useEffect(() => {
+    if (!useNativeWS) return
+    let disposed = false
+    let socket: WebSocket | null = null
+    const fallback = () => {
+      if (!disposed) setWsFailed(true)
+    }
+    ;(async () => {
+      try {
+        const ticket = await fetchWsTicket()
+        if (disposed) return
+        socket = new WebSocket(buildRunLogsWebSocketUrl(run.id, ticket))
+        wsRef.current = socket
+        socket.onmessage = (event) => {
+          let frame: RunLogFrame
+          try {
+            frame = JSON.parse(event.data as string) as RunLogFrame
+          } catch {
+            return
+          }
+          switch (frame.type) {
+            case 'log':
+              if (frame.content !== undefined && frame.content !== '') {
+                setLines((prev) => [...prev, frame.content as string])
+              }
+              break
+            case 'status':
+              if (frame.status) {
+                setStatus(frame.status)
+                onRunUpdate({ ...run, status: frame.status })
+              }
+              break
+            case 'done':
+              if (frame.status) {
+                setStatus(frame.status)
+                onRunUpdate({ ...run, status: frame.status })
+              }
+              if (frame.status !== 'success' && frame.status !== 'failed' && frame.status !== 'aborted') {
+                // done 但未收敛终态（如容器流提前结束）：降级轮询兜底，黄点“轮询中”
+                setWsFailed(true)
+              }
+              void poll() // 终态补取日志快照与失败诊断
+              socket?.close()
+              break
+            case 'error':
+              fallback()
+              socket?.close()
+              break
+          }
+        }
+        socket.onerror = () => {
+          fallback()
+        }
+      } catch {
+        fallback()
+      }
+    })()
+    return () => {
+      disposed = true
+      wsRef.current = null
+      if (socket && socket.readyState <= WebSocket.OPEN) socket.close()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useNativeWS, run.id])
 
   useEffect(() => {
     if (!isActiveRun) void poll()
@@ -644,9 +935,12 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
             {runStatusText[currentRun.status]}
           </StatusPill>
           {!isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>已结束（日志快照）</span>}
-          {isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>每 2s 自动刷新</span>}
+          {isActiveRun && currentRun.provider !== 'native' && (
+            <span style={{ fontSize: 12, color: colors.textTertiary }}>每 2s 自动刷新</span>
+          )}
         </Space>
       }
+      extra={liveBadge}
       open
       onClose={onClose}
       width="min(1100px, 95vw)"

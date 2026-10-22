@@ -1,14 +1,14 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { FileTextOutlined, RocketOutlined } from '@ant-design/icons'
-import { Button, Select, Space, Table, Tooltip, Typography } from 'antd'
+import { FileTextOutlined, PartitionOutlined, RocketOutlined } from '@ant-design/icons'
+import { Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
 import { listPipelineRuns } from '../api/pipelines'
 import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
-import StatusTag from '../components/StatusTag'
+import StatusTag, { BUILD_STATUS_TEXT } from '../components/StatusTag'
 import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
@@ -99,16 +99,34 @@ export default function PipelineConsolePage({
       align: 'center',
       render: (id: number, record) => (
         <Button type="link" className="ud-mono" onClick={() => setLogsRun(record)}>
-          {id > 0 ? `#${id}` : '未创建构建'}
+          {record.provider === 'native'
+            ? 'Job 日志'
+            : id > 0
+              ? `#${id}`
+              : '未创建构建'}
         </Button>
       ),
+    },
+    {
+      title: '来源',
+      dataIndex: 'provider',
+      width: 90,
+      align: 'center',
+      render: (p: PipelineRun['provider']) =>
+        p === 'native' ? (
+          <Tag color="green">Native</Tag>
+        ) : p === 'dag' ? (
+          <Tag color="purple">DAG</Tag>
+        ) : (
+          <Tag color="blue">Jenkins</Tag>
+        ),
     },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
       title: '状态',
       dataIndex: 'status',
       width: 100,
-      render: (s: string) => <StatusTag status={s} />,
+      render: (s: string) => <StatusTag status={s} text={BUILD_STATUS_TEXT[s]} />,
     },
     {
       title: '耗时',
@@ -125,6 +143,15 @@ export default function PipelineConsolePage({
           <Button size="small" icon={<FileTextOutlined />} onClick={() => setLogsRun(record)}>
             阶段 / 日志
           </Button>
+          {record.provider === 'dag' && (
+            <Button
+              size="small"
+              icon={<PartitionOutlined />}
+              onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+            >
+              查看 DAG
+            </Button>
+          )}
           {canDeploy && record.status === 'success' && (
             <Tooltip title="已构建产物可交付：前往部署控制台并预填该应用">
               <Button

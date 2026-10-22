@@ -4,7 +4,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Skeleton } from 'antd'
 import { NodeIndexOutlined } from '@ant-design/icons'
 import { listAllApplications } from '../../api/applications'
-import type { Application, EnvironmentHealth } from '../../types/dashboard'
+import type { Application } from '../../types/application'
+import type { EnvironmentHealth } from '../../types/dashboard'
 import EmptyState from '../EmptyState'
 
 const STATUS_COLOR: Record<EnvironmentHealth['cluster_status'], string> = {

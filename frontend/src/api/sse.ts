@@ -7,6 +7,9 @@ export interface SSEEvent {
   status?: string
   topic: string
   application_id?: string
+  /** 流水线事件携带：run_id 定位运行，node_run_id 定位 DAG 节点 */
+  run_id?: string
+  node_run_id?: string
 }
 
 type SSEListener = (evt: SSEEvent) => void

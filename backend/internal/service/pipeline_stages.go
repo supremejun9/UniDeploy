@@ -44,8 +44,14 @@ func (s *PipelineService) stageRun(ctx context.Context, id string) (*model.Pipel
 	if err != nil {
 		return nil, nil, err
 	}
-	provider, ok := s.provider.(stageProvider)
-	if !ok || s.provider == nil || !s.provider.Configured() {
+	// 阶段视图是 Jenkins 专属能力：按记录引擎选路后做能力断言，
+	// native 等不支持阶段视图的引擎统一返回不可用提示
+	base := s.providerFor(run.Provider)
+	if base == nil || !base.Configured() {
+		return nil, nil, errx.Validation("当前构建引擎未配置或不支持阶段视图")
+	}
+	provider, ok := base.(stageProvider)
+	if !ok {
 		return nil, nil, errx.Validation("当前构建引擎未配置或不支持阶段视图")
 	}
 	if run.Pipeline == nil {

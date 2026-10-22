@@ -7,7 +7,7 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 | 能力 | 说明 |
 | --- | --- |
 | 应用部署 | 选择应用与镜像 Tag 一键部署；ArgoCD Application 自动创建/更新，部署状态 5s 轮询 + SSE 秒级回传，资源树 / Pod 日志 / Web 终端原位排查 |
-| 流水线构建 | Jenkins 集成：手动触发 / Git push 自动构建（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
+| 流水线构建 | 支持 Jenkins 与原生构建双引擎（应用流水线配置自由切换）：手动触发 / Git push 自动构建（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
 | 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 rollback_from 新记录） |
 | 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，生产环境角色限制 |
 | 审批流 | 单级 / 多级审批链（any/all 模式）、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |

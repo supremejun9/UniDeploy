@@ -8,10 +8,21 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 )
 
+// TriggerResult 触发构建的结果：BuildID 为引擎侧数字构建号（Jenkins 语义，
+// 无法立即解析时为 0，由 GetLastBuild 兜底）；ExternalRef 为引擎侧外部引用
+// （native 存 namespace/job-name，jenkins 为空串），PipelineService 据此回填
+// pipeline_runs 的 jenkins_build_id / external_ref 两列
+type TriggerResult struct {
+	BuildID     int
+	ExternalRef string
+}
+
 // PipelineProvider 构建引擎抽象：PipelineService 只面向该接口编程，
 // Jenkins / GitLab CI / Tekton 等引擎以适配器形式注入，互不感知。
 // 约定：
-//   - TriggerBuild 返回引擎侧构建号（无法立即解析时返回 0，由 GetLastBuild 兜底）
+//   - TriggerBuild 返回引擎侧构建标识（见 TriggerResult）
+//   - GetBuildStatus/GetBuildLogs/GetBuildLog 的 job 参数为引擎侧定位符：
+//     Jenkins 传 Job 名，native 传 external_ref
 //   - GetBuildStatus 返回标准状态：BuildStatusQueued / Running / Success / Failure / Aborted
 //   - GetBuildLogs 按 since 字节偏移增量返回新增日志行与下一次偏移
 type PipelineProvider interface {
@@ -19,8 +30,10 @@ type PipelineProvider interface {
 	ProviderName() string
 	// Configured 引擎连接配置是否就绪；未就绪时触发构建应被拒绝
 	Configured() bool
-	// TriggerBuild 触发一次参数化构建，返回引擎侧构建号
-	TriggerBuild(ctx context.Context, job string, params map[string]string) (int, error)
+	// TriggerBuild 触发一次参数化构建，返回引擎侧构建标识。
+	// pipeline 携带引擎选型与配置（native 引擎经此读取应用/凭证等关联数据），
+	// runID 为本地运行记录 ID（native 引擎据此派生 Job 名与资源标签）
+	TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*TriggerResult, error)
 	// GetBuildStatus 查询构建状态（标准状态常量）
 	GetBuildStatus(ctx context.Context, job string, buildID int) (string, error)
 	// GetBuildLogs 增量拉取构建日志：返回新增行与下一次偏移
@@ -81,8 +94,12 @@ func (p *JenkinsProvider) Configured() bool {
 	return p.client != nil && p.client.Configured()
 }
 
-func (p *JenkinsProvider) TriggerBuild(ctx context.Context, job string, params map[string]string) (int, error) {
-	return p.client.BuildJob(ctx, job, params)
+func (p *JenkinsProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*TriggerResult, error) {
+	buildID, err := p.client.BuildJob(ctx, pipeline.JenkinsJob, params)
+	if err != nil {
+		return nil, err
+	}
+	return &TriggerResult{BuildID: buildID}, nil
 }
 
 func (p *JenkinsProvider) GetBuildStatus(ctx context.Context, job string, buildID int) (string, error) {

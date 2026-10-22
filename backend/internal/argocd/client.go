@@ -156,10 +156,10 @@ func appPath(name string) string {
 }
 
 type ApplicationSpec struct {
-	ValuesFiles          []string
-	ReleaseName          string
-	UseValuesReplicas    bool
-	Name                 string
+	ValuesFiles       []string
+	ReleaseName       string
+	UseValuesReplicas bool
+	Name              string
 	// Project ArgoCD AppProject 名：平台与接管应用统一按环境名派生（环境 dev → project dev）
 	Project string
 	// SystemNamespace Application 自身所在命名空间；空值渲染为 argocd

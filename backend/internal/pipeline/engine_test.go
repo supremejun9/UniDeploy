@@ -1,0 +1,550 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/unideploy/unideploy/internal/model"
+)
+
+// ---------- mock RunStore：内存版，状态读写都经锁，供测试断言 ----------
+
+type memStore struct {
+	mu           sync.Mutex
+	runs         map[uuid.UUID]*model.PipelineRun
+	pipelineDefs map[string][]*model.PipelineNode // pipeline_id → 节点定义
+	runNodes     map[uuid.UUID][]*model.PipelineRunNode
+	logs         map[uuid.UUID][]string
+}
+
+func newMemStore(defs []*model.PipelineNode) *memStore {
+	runID := uuid.New()
+	pipelineID := uuid.NewString()
+	run := &model.PipelineRun{ID: runID.String(), PipelineID: pipelineID, Status: model.PipelineRunStatusPending}
+	nodes := make([]*model.PipelineRunNode, 0, len(defs))
+	for _, d := range defs {
+		nodes = append(nodes, &model.PipelineRunNode{
+			ID:             uuid.NewString(),
+			RunID:          runID.String(),
+			NodeID:         uuid.NewString(),
+			NodeName:       d.NodeName,
+			NodeType:       d.NodeType,
+			ConfigSnapshot: model.JSONMap{},
+			Status:         model.NodeStatusPending,
+		})
+	}
+	return &memStore{
+		runs:         map[uuid.UUID]*model.PipelineRun{runID: run},
+		pipelineDefs: map[string][]*model.PipelineNode{pipelineID: defs},
+		runNodes:     map[uuid.UUID][]*model.PipelineRunNode{runID: nodes},
+		logs:         map[uuid.UUID][]string{},
+	}
+}
+
+// statusMap 返回节点状态快照（name → status）
+func (m *memStore) statusMap(runID uuid.UUID) map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]string{}
+	for _, rn := range m.runNodes[runID] {
+		out[rn.NodeName] = rn.Status
+	}
+	return out
+}
+
+func (m *memStore) runStatus(t *testing.T, runID uuid.UUID) string {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok {
+		t.Fatal("run 不存在")
+	}
+	return run.Status
+}
+
+func (m *memStore) LogLines(_ context.Context, nodeRunID uuid.UUID) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.logs[nodeRunID]...)
+}
+
+func (m *memStore) LoadRunGraph(_ context.Context, runID uuid.UUID) (*model.PipelineRun, []*model.PipelineNode, []*model.PipelineRunNode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok {
+		return nil, nil, nil, ErrRunNotFound
+	}
+	return run, m.pipelineDefs[run.PipelineID], m.runNodes[runID], nil
+}
+
+func (m *memStore) MarkRunStarted(_ context.Context, runID uuid.UUID, startedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run := m.runs[runID]
+	if run.Status == model.PipelineRunStatusRunning {
+		return nil
+	}
+	if run.Status != model.PipelineRunStatusPending {
+		return errors.New("run 已终态，不可启动")
+	}
+	run.Status = model.PipelineRunStatusRunning
+	run.StartedAt = &startedAt
+	return nil
+}
+
+func (m *memStore) UpdateNodeStatus(_ context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rn := range m.runNodes {
+		for _, n := range rn {
+			if n.ID != nodeRunID.String() {
+				continue
+			}
+			n.Status = status
+			if startedAt != nil {
+				n.StartedAt = startedAt
+			}
+			if finishedAt != nil {
+				n.FinishedAt = finishedAt
+			}
+			if externalRef != "" {
+				n.ExternalRef = externalRef
+			}
+			return nil
+		}
+	}
+	return errors.New("run node 不存在")
+}
+
+func (m *memStore) AppendNodeLog(_ context.Context, nodeRunID uuid.UUID, content string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs[nodeRunID] = append(m.logs[nodeRunID], content)
+	return nil
+}
+
+func (m *memStore) SaveNodeOutputs(_ context.Context, nodeRunID uuid.UUID, outputs model.JSONMap) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rn := range m.runNodes {
+		for _, n := range rn {
+			if n.ID == nodeRunID.String() {
+				n.Outputs = outputs
+				return nil
+			}
+		}
+	}
+	return errors.New("run node 不存在")
+}
+
+func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs[runID].Status = status
+	return nil
+}
+
+// ---------- mock RunEventSink：事件记录 + 等待同步点 ----------
+
+type sinkEvent struct {
+	nodeRunID uuid.UUID
+	status    string
+}
+
+type memSink struct {
+	mu     sync.Mutex
+	events []sinkEvent
+}
+
+func (s *memSink) NodeStatusChanged(_ context.Context, _ uuid.UUID, nodeRunID uuid.UUID, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, sinkEvent{nodeRunID: nodeRunID, status: status})
+}
+
+func (s *memSink) LogAppended(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ string) {}
+
+// waitForStatus 阻塞直到指定节点出现目标状态事件，超时 fail
+func (s *memSink) waitForStatus(t *testing.T, nodeRunID uuid.UUID, status string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		for _, e := range s.events {
+			if e.nodeRunID == nodeRunID && e.status == status {
+				s.mu.Unlock()
+				return
+			}
+		}
+		s.mu.Unlock()
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("等待节点 %s 状态 %s 超时", nodeRunID, status)
+}
+
+func (s *memSink) count(status string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, e := range s.events {
+		if e.status == status {
+			n++
+		}
+	}
+	return n
+}
+
+// ---------- mock TaskExecutor：行为注入 + 执行时间线记录 ----------
+
+type traceEntry struct {
+	node  string
+	phase string // start / end
+	at    time.Time
+}
+
+type trace struct {
+	mu      sync.Mutex
+	entries []traceEntry
+}
+
+func (t *trace) add(node, phase string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.entries = append(t.entries, traceEntry{node: node, phase: phase, at: time.Now()})
+}
+
+func (t *trace) span(node string) (start, end time.Time, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, e := range t.entries {
+		if e.node != node {
+			continue
+		}
+		if e.phase == "start" {
+			start, ok = e.at, true
+		} else {
+			end = e.at
+		}
+	}
+	return start, end, ok
+}
+
+type mockExecutor struct {
+	typ string
+	tr  *trace
+	run func(ctx context.Context, tc *TaskContext) error
+}
+
+func (m *mockExecutor) Type() string { return m.typ }
+
+func (m *mockExecutor) Execute(ctx context.Context, tc *TaskContext) error {
+	m.tr.add(tc.Node.NodeName, "start")
+	err := m.run(ctx, tc)
+	m.tr.add(tc.Node.NodeName, "end")
+	return err
+}
+
+// sleepRun ctx 感知睡眠：到时成功，被取消返回 ctx.Err()
+func sleepRun(d time.Duration) func(ctx context.Context, tc *TaskContext) error {
+	return func(ctx context.Context, _ *TaskContext) error {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// ---------- 测试辅助 ----------
+
+func def(name, typ string, deps ...string) *model.PipelineNode {
+	return &model.PipelineNode{NodeName: name, NodeType: typ, DependsOn: model.StringSlice(deps)}
+}
+
+type fixture struct {
+	store  *memStore
+	sink   *memSink
+	tr     *trace
+	engine Engine
+	runID  uuid.UUID
+}
+
+// newFixture 组装引擎：execByNode 按节点名给行为，类型统一 shell
+func newFixture(defs []*model.PipelineNode, execByNode map[string]func(ctx context.Context, tc *TaskContext) error) *fixture {
+	f := &fixture{store: newMemStore(defs), sink: &memSink{}, tr: &trace{}}
+	f.engine = NewEngine(f.store, f.sink)
+	f.engine.RegisterExecutor(&mockExecutor{typ: "shell", tr: f.tr, run: func(ctx context.Context, tc *TaskContext) error {
+		if fn, ok := execByNode[tc.Node.NodeName]; ok {
+			return fn(ctx, tc)
+		}
+		return nil
+	}})
+	// 取回 memStore 生成的 runID
+	for id := range f.store.runs {
+		f.runID = id
+	}
+	return f
+}
+
+func (f *fixture) nodeRunID(name string) uuid.UUID {
+	for _, rn := range f.store.runNodes[f.runID] {
+		if rn.NodeName == name {
+			return uuid.MustParse(rn.ID)
+		}
+	}
+	panic("节点不存在: " + name)
+}
+
+func (f *fixture) status(name string) string { return f.store.statusMap(f.runID)[name] }
+
+// ---------- 场景 1：全成功菱形图，B/C 并发 ----------
+
+func TestEngineRunAllSuccess(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell", "a"),
+		def("c", "shell", "a"),
+		def("d", "shell", "b", "c"),
+	}
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": sleepRun(10 * time.Millisecond),
+		"b": sleepRun(50 * time.Millisecond),
+		"c": sleepRun(50 * time.Millisecond),
+		"d": func(_ context.Context, tc *TaskContext) error {
+			tc.WriteLog("d 开始")
+			tc.SetExternalRef("ns/job-d")
+			tc.ReportOutput("IMAGE_REF", "harbor/app:v1")
+			return nil
+		},
+	})
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusSuccess {
+		t.Errorf("run status = %q, want success", got)
+	}
+	for name, st := range f.store.statusMap(f.runID) {
+		if st != model.NodeStatusSuccess {
+			t.Errorf("节点 %s status = %q, want success", name, st)
+		}
+	}
+
+	// D 必须等 B、C 都结束才开始
+	dStart, _, dOK := f.tr.span("d")
+	_, bEnd, bOK := f.tr.span("b")
+	_, cEnd, cOK := f.tr.span("c")
+	if !dOK || !bOK || !cOK {
+		t.Fatal("时间线缺失")
+	}
+	if dStart.Before(bEnd) || dStart.Before(cEnd) {
+		t.Error("d 应在 b 与 c 全部结束后才启动")
+	}
+
+	// B、C 应几乎同时启动（并发），相差远小于各自 50ms 睡眠
+	bStart, _, _ := f.tr.span("b")
+	cStart, _, _ := f.tr.span("c")
+	if gap := bStart.Sub(cStart); gap > 40*time.Millisecond && gap < -40*time.Millisecond {
+		t.Errorf("b/c 启动间隔 %v 过大，疑似串行", gap)
+	}
+
+	// 日志与外部引用落库
+	if lines := f.store.LogLines(context.Background(), f.nodeRunID("d")); len(lines) == 0 {
+		t.Error("d 的节点日志未落库")
+	}
+}
+
+// ---------- 场景 2：B 失败 → fail-fast 掐断 C，D 级联 skipped，run=failed ----------
+
+func TestEngineRunFailFast(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell", "a"),
+		def("c", "shell", "a"),
+		def("d", "shell", "b", "c"),
+	}
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": sleepRun(10 * time.Millisecond),
+		"b": func(_ context.Context, _ *TaskContext) error { return errors.New("boom") },
+		"c": sleepRun(300 * time.Millisecond), // 足够长，确保被 fail-fast 掐断
+		"d": sleepRun(10 * time.Millisecond),
+	})
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusFailed {
+		t.Errorf("run status = %q, want failed", got)
+	}
+	st := f.store.statusMap(f.runID)
+	if st["a"] != model.NodeStatusSuccess {
+		t.Errorf("a = %q, want success", st["a"])
+	}
+	if st["b"] != model.NodeStatusFailed {
+		t.Errorf("b = %q, want failed", st["b"])
+	}
+	if st["c"] != model.NodeStatusAborted {
+		t.Errorf("c = %q, want aborted（fail-fast 取消）", st["c"])
+	}
+	if st["d"] != model.NodeStatusSkipped {
+		t.Errorf("d = %q, want skipped", st["d"])
+	}
+	if _, _, ok := f.tr.span("d"); ok {
+		t.Error("d 不应被执行")
+	}
+	if lines := f.store.LogLines(context.Background(), f.nodeRunID("b")); len(lines) == 0 {
+		t.Error("b 的失败原因应写入节点日志")
+	}
+}
+
+// ---------- 场景 3：运行中主动 Cancel → 在跑节点 aborted，未跑节点 skipped ----------
+
+func TestEngineCancel(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell", "a"),
+		def("c", "shell", "b"),
+	}
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": sleepRun(30 * time.Millisecond),
+		"b": sleepRun(10 * time.Second), // 长跑，等待被取消
+		"c": sleepRun(10 * time.Millisecond),
+	})
+
+	type result struct {
+		err error
+	}
+	done := make(chan result, 1)
+	go func() { done <- result{err: f.engine.Run(context.Background(), f.runID)} }()
+
+	bID := f.nodeRunID("b")
+	f.sink.waitForStatus(t, bID, model.NodeStatusRunning) // b 已在跑
+
+	if err := f.engine.Cancel(context.Background(), f.runID); err != nil {
+		t.Fatalf("Cancel() error = %v", err)
+	}
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Run() error = %v", r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run 未在取消后收尾")
+	}
+
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusAborted {
+		t.Errorf("run status = %q, want aborted", got)
+	}
+	st := f.store.statusMap(f.runID)
+	if st["a"] != model.NodeStatusSuccess {
+		t.Errorf("a = %q, want success（取消前已完成）", st["a"])
+	}
+	if st["b"] != model.NodeStatusAborted {
+		t.Errorf("b = %q, want aborted", st["b"])
+	}
+	if st["c"] != model.NodeStatusSkipped {
+		t.Errorf("c = %q, want skipped", st["c"])
+	}
+
+	// 运行结束注销取消句柄：再取消应报运行不存在
+	if err := f.engine.Cancel(context.Background(), f.runID); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("二次 Cancel error = %v, want ErrRunNotFound", err)
+	}
+}
+
+// ---------- 边界：终态运行重放拒绝 ----------
+
+func TestEngineRunNotRunnable(t *testing.T) {
+	defs := []*model.PipelineNode{def("a", "shell")}
+	f := newFixture(defs, nil)
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("首次 Run() error = %v", err)
+	}
+	if err := f.engine.Run(context.Background(), f.runID); !errors.Is(err, ErrRunNotRunnable) {
+		t.Errorf("重放 Run error = %v, want ErrRunNotRunnable", err)
+	}
+}
+
+// ---------- 传值链实证：节点 outputs → 下游 Variables ----------
+// buildkit 节点 ReportOutput("IMAGE_REF") → argocd 节点 Variables 消费，
+// 同时验证触发参数（run.Parameters）进入 Variables 基底
+func TestEngineVariablesCarryOutputs(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("build", "shell"),
+		def("deploy", "shell", "build"),
+	}
+	var gotRef, gotBranch string
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"build": func(_ context.Context, tc *TaskContext) error {
+			tc.WriteLog("产出镜像")
+			tc.ReportOutput("IMAGE_REF", "harbor.local/dist/app:v9")
+			return nil
+		},
+		"deploy": func(_ context.Context, tc *TaskContext) error {
+			gotRef = tc.Variables["IMAGE_REF"]
+			gotBranch = tc.Variables["BRANCH"]
+			return nil
+		},
+	})
+	// 模拟触发参数进入基底
+	f.store.mu.Lock()
+	f.store.runs[f.runID].Parameters = model.ParamMap{"BRANCH": "main"}
+	f.store.mu.Unlock()
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if gotRef != "harbor.local/dist/app:v9" {
+		t.Errorf("下游 Variables[IMAGE_REF] = %q, want 上游产出值", gotRef)
+	}
+	if gotBranch != "main" {
+		t.Errorf("下游 Variables[BRANCH] = %q, want 触发参数基底", gotBranch)
+	}
+}
+
+// ---------- 日志缓冲实证：60 行日志经阈值刷盘 + 终态强制刷盘后完整落库 ----------
+func TestEngineLogBufferFlush(t *testing.T) {
+	defs := []*model.PipelineNode{def("a", "shell")}
+	const total = 60 // 超过 logFlushLines(50)，覆盖阈值刷盘与终态刷盘两条路径
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": func(_ context.Context, tc *TaskContext) error {
+			for i := 1; i <= total; i++ {
+				tc.WriteLog(fmt.Sprintf("line-%d", i))
+			}
+			return nil
+		},
+	})
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	lines := f.store.LogLines(context.Background(), f.nodeRunID("a"))
+	var all string
+	for _, l := range lines {
+		all += l
+	}
+	for i := 1; i <= total; i++ {
+		if want := fmt.Sprintf("line-%d", i); !strings.Contains(all, want) {
+			t.Fatalf("log_snapshot 缺失 %s：缓冲刷盘丢失日志", want)
+		}
+	}
+	// 写库次数 = 阈值刷盘(50 行) + 终态刷盘(10 行) = 2 次，而非 60 次
+	if got := len(lines); got != 2 {
+		t.Errorf("AppendNodeLog 调用次数 = %d, want 2（缓冲合并生效）", got)
+	}
+}

@@ -23,7 +23,10 @@ import (
 	"github.com/unideploy/unideploy/internal/leader"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/unideploy/unideploy/internal/pipeline/executors"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
@@ -241,6 +244,51 @@ func main() {
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
 	pipelineSvc.SetGitLabRepos(gitlabRepoRepo)
+	// Native Builder：平台所在集群 in-cluster 构建（unideploy-builds 命名空间）；
+	// 本地开发经 BUILDER_KUBECONFIG 指定 kubeconfig 文件（native.Client 消费）。
+	// 同一 client 实例同时供构建触发与 WS 日志流使用
+	nativeBuilderClient := native.NewClient(cfg.Build.Namespace)
+	// Native 构建凭证库（Maven/NPM/Git 私仓）：provider 接线与凭证 CRUD 共用同一 repo
+	buildCredentialRepo := repository.NewBuildCredentialRepository(db)
+	nativeProvider := service.NewNativeProvider(
+		nativeBuilderClient,
+		appRepo,
+		credentialRepo,
+		gitlabRepoRepo,
+		service.NativeProviderConfig{
+			BuildkitImage:  cfg.Build.BuildkitImage,
+			GitCloneImage:  cfg.Build.GitCloneImage,
+			BuildkitdToml:  cfg.Build.BuildkitdToml,
+			TimeoutMinutes: cfg.Build.TimeoutMinutes,
+		},
+	)
+	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
+	nativeProvider.SetBuildCredentials(buildCredentialRepo)
+	pipelineSvc.RegisterProvider(nativeProvider)
+
+	// DAG 流水线引擎：pipeline 仓库即 RunStore（run_nodes 快照/日志拼接写），
+	// 节点事件经平台事件总线广播（SSE 画布刷新 + Webhook）。
+	// 执行器复用 native 构建链路与部署服务，注册表按 node_type 选路
+	dagEngine := pipeline.NewEngine(pipelineRepo, eventbus.NewPipelineEventSink(
+		eventRepo,
+		sseHub,
+		func(ctx context.Context, runID string) string {
+			run, err := pipelineRepo.FindRunByID(ctx, runID)
+			if err != nil || run.Pipeline == nil {
+				return ""
+			}
+			return run.Pipeline.ApplicationID
+		},
+	))
+	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo))
+	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
+	pipelineSvc.SetDAGEngine(dagEngine)
+
+	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)
+	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
+	pipelineHandler.SetNativeClient(nativeBuilderClient)
+	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
 	deploySvc.SetApplicationService(appSvc)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
 	takeoverSvc.SetApplicationRepository(appRepo)
@@ -383,6 +431,10 @@ func main() {
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
 
+	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
+	baseImageRepo := repository.NewBaseImageRepository(db)
+	baseImageSvc := service.NewBaseImageService(baseImageRepo)
+
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
 	sqlDB, sqlDBErr := db.DB()
 	if sqlDBErr != nil {
@@ -390,32 +442,34 @@ func main() {
 	}
 
 	engine := router.New(cfg, router.Handlers{
-		Auth:        authHandler,
-		Application: handler.NewApplicationHandler(appSvc, memberSvc),
-		User:        handler.NewUserHandler(userSvc, roleSvc),
-		Environment: handler.NewEnvironmentHandler(envSvc),
-		Deployment:  handler.NewDeploymentHandler(deploySvc, memberSvc),
-		Webhook:     handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
-		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token),
-		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:        handler.NewRoleHandler(roleSvc),
-		LDAP:        handler.NewLDAPHandler(ldapSvc),
-		Artifact:    handler.NewArtifactHandler(artifactSvc),
-		Credential:  handler.NewCredentialHandler(credentialSvc),
-		Pod:         podHandler,
-		Audit:       handler.NewAuditHandler(auditRepo),
-		Token:       handler.NewTokenHandler(tokenSvc),
-		SSE:         handler.NewSSEHandler(sseHub, memberSvc),
-		Takeover:    handler.NewTakeoverHandler(takeoverSvc),
-		GitLabRepo:  handler.NewGitLabRepoHandler(gitlabRepoSvc),
-		AuditRepo:   auditRepo,
-		Permission:  permSvc,
-		WSTickets:   wsTickets,
-		TokenUser:   service.NewTokenValidator(userRepo),
-		TokenAuth:   tokenSvc,
-		DBPing:      sqlDB.PingContext,
+		Auth:            authHandler,
+		Application:     handler.NewApplicationHandler(appSvc, memberSvc),
+		User:            handler.NewUserHandler(userSvc, roleSvc),
+		Environment:     handler.NewEnvironmentHandler(envSvc),
+		Deployment:      handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:         handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
+		Pipeline:        pipelineHandler,
+		Dashboard:       dashboard.NewHandler(dashboardSvc),
+		Approval:        handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:         handler.NewSettingHandler(settingSvc, ldapSvc),
+		Role:            handler.NewRoleHandler(roleSvc),
+		LDAP:            handler.NewLDAPHandler(ldapSvc),
+		Artifact:        handler.NewArtifactHandler(artifactSvc),
+		Credential:      handler.NewCredentialHandler(credentialSvc),
+		Pod:             podHandler,
+		Audit:           handler.NewAuditHandler(auditRepo),
+		Token:           handler.NewTokenHandler(tokenSvc),
+		SSE:             handler.NewSSEHandler(sseHub, memberSvc),
+		Takeover:        handler.NewTakeoverHandler(takeoverSvc),
+		GitLabRepo:      handler.NewGitLabRepoHandler(gitlabRepoSvc),
+		BuildCredential: handler.NewBuildCredentialHandler(buildCredentialSvc),
+		BaseImage:       handler.NewBaseImageHandler(baseImageSvc),
+		AuditRepo:       auditRepo,
+		Permission:      permSvc,
+		WSTickets:       wsTickets,
+		TokenUser:       service.NewTokenValidator(userRepo),
+		TokenAuth:       tokenSvc,
+		DBPing:          sqlDB.PingContext,
 	}, jwtMgr)
 
 	srv := &http.Server{

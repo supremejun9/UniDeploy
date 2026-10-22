@@ -3,18 +3,24 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/poller"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
 	"go.uber.org/zap"
 )
 
@@ -30,12 +36,15 @@ const (
 type PipelineService struct {
 	apps      *repository.ApplicationRepository
 	pipelines *repository.PipelineRepository
-	// provider 构建引擎抽象：Jenkins / GitLab CI / Tekton 经适配器注入
-	provider PipelineProvider
+	// providers 构建引擎注册表：按 pipelines.provider 选路（"jenkins" / "native"），
+	// PipelineService 内部不出现按引擎名的分支逻辑
+	providers map[string]PipelineProvider
 	// events 平台事件发布器（R27，可选）：构建终态事件写入 platform_events
 	events *repository.PlatformEventRepository
 	// gitlabRepos GitLab 仓库接入配置（可选）：读取应用源码仓分支/Tag 列表
 	gitlabRepos *repository.GitLabRepoRepository
+	// dagEngine DAG 调度引擎（可选，main 装配）：provider=dag 的运行由此接管
+	dagEngine pipeline.Engine
 
 	pollInterval time.Duration
 	pollTimeout  time.Duration
@@ -49,14 +58,48 @@ func NewPipelineService(
 	pipelines *repository.PipelineRepository,
 	provider PipelineProvider,
 ) *PipelineService {
-	return &PipelineService{
+	s := &PipelineService{
 		apps:         apps,
 		pipelines:    pipelines,
-		provider:     provider,
+		providers:    make(map[string]PipelineProvider),
 		pollInterval: 5 * time.Second,
 		pollTimeout:  30 * time.Minute,
 		pollers:      poller.NewManager[string]("build"),
 	}
+	// 第三参数为默认引擎（现行部署形态单引擎，按其 ProviderName 注册；
+	// 其余引擎经 RegisterProvider 在构造期注入）
+	if provider != nil {
+		s.RegisterProvider(provider)
+	}
+	return s
+}
+
+// RegisterProvider 注册构建引擎（构造期注入；同名覆盖，最新注册生效）
+func (s *PipelineService) RegisterProvider(p PipelineProvider) {
+	if p == nil {
+		return
+	}
+	s.providers[p.ProviderName()] = p
+}
+
+// providerFor 按引擎名选路：空名兜底 jenkins（旧数据兼容）。
+// 注册表仅有一个引擎时直接服务——单引擎部署形态下记录的引擎名与注册名
+// 可能不一致（如测试注入的 fake）；多引擎注册后严格按名匹配，
+// 未注册的非默认引擎（如 native）返回 nil 而不是静默换引擎，
+// 由调用方给出该引擎对应的未就绪提示
+func (s *PipelineService) providerFor(name string) PipelineProvider {
+	if name == "" {
+		name = model.PipelineProviderJenkins
+	}
+	if p, ok := s.providers[name]; ok {
+		return p
+	}
+	if name == model.PipelineProviderJenkins && len(s.providers) == 1 {
+		for _, p := range s.providers {
+			return p
+		}
+	}
+	return nil
 }
 
 // SetEvents 注入平台事件发布器（R27，可选）：未注入时跳过（部分测试场景）
@@ -64,10 +107,19 @@ func (s *PipelineService) SetEvents(e *repository.PlatformEventRepository) {
 	s.events = e
 }
 
+// SetDAGEngine 注入 DAG 调度引擎（main 装配）：provider=dag 的触发由此接管
+func (s *PipelineService) SetDAGEngine(e pipeline.Engine) {
+	s.dagEngine = e
+}
+
 type UpsertPipelineInput struct {
+	// Provider 构建引擎选型：空视为 jenkins（向后兼容）
+	Provider      string
 	JenkinsJob    string
 	JenkinsParams model.ParamMap
-	AutoTrigger   bool
+	// NativeConfig native 引擎私有配置（provider=jenkins 时忽略）
+	NativeConfig model.ParamMap
+	AutoTrigger  bool
 }
 
 // branchNamePattern 分支名白名单：仅字母/数字/点/下划线/斜杠/连字符。
@@ -105,18 +157,32 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 	if err := validateBranchParams(in.JenkinsParams); err != nil {
 		return nil, false, err
 	}
+	provider := in.Provider
+	if provider == "" {
+		provider = model.PipelineProviderJenkins
+	}
+	if !model.IsValidPipelineProvider(provider) {
+		return nil, false, errx.Validation("不支持的构建引擎: " + provider)
+	}
+	// 引擎按名分流仅在入口校验处：jenkins 依赖外部 Job 名，native 由平台自建
 	job := strings.TrimSpace(in.JenkinsJob)
-	if job == "" {
+	if provider == model.PipelineProviderJenkins && job == "" {
 		return nil, false, errx.Validation("Jenkins Job 名不能为空")
 	}
 	params := in.JenkinsParams
 	if params == nil {
 		params = model.ParamMap{}
 	}
+	nativeConfig := in.NativeConfig
+	if nativeConfig == nil {
+		nativeConfig = model.ParamMap{}
+	}
 	pipeline := &model.Pipeline{
 		ApplicationID: app.ID,
 		JenkinsJob:    job,
 		JenkinsParams: params,
+		Provider:      provider,
+		NativeConfig:  nativeConfig,
 		AutoTrigger:   in.AutoTrigger,
 	}
 	created, err := s.pipelines.Upsert(ctx, pipeline)
@@ -307,13 +373,26 @@ func buildTriggerFailureDetail(err error, requestID string) *model.FailureDetail
 	return detail
 }
 
+// providerUnavailableMessage 按引擎区分未就绪提示：native 流水线不应误报 Jenkins 环境变量
+func providerUnavailableMessage(providerName string) string {
+	if providerName == model.PipelineProviderNative {
+		return "原生构建引擎未就绪，请确认集群访问凭证（in-cluster ServiceAccount 或 BUILDER_KUBECONFIG）已配置"
+	}
+	return "构建引擎未配置，请先设置 JENKINS_URL / JENKINS_USERNAME / JENKINS_API_TOKEN"
+}
+
 func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	// DAG 编排流水线不走单构建引擎链路：落 run 后由调度引擎异步接管
+	if pipeline.Provider == model.PipelineProviderDAG {
+		return s.startDAGBuild(ctx, pipeline, paramOverrides, triggeredBy)
+	}
 	if _, err := s.apps.FindByID(ctx, pipeline.ApplicationID); err != nil {
 		return nil, err
 	}
 
-	if s.provider == nil || !s.provider.Configured() {
-		return nil, errx.ServiceUnavailable("构建引擎未配置，请先设置 JENKINS_URL / JENKINS_USERNAME / JENKINS_API_TOKEN")
+	provider := s.providerFor(pipeline.Provider)
+	if provider == nil || !provider.Configured() {
+		return nil, errx.ServiceUnavailable(providerUnavailableMessage(pipeline.Provider))
 	}
 	merged := model.ParamMap{}
 	for k, v := range pipeline.JenkinsParams {
@@ -333,17 +412,18 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	run := &model.PipelineRun{
 		PipelineID:  pipeline.ID,
 		Status:      model.PipelineRunStatusPending,
+		Provider:    pipeline.Provider,
 		TriggeredBy: triggeredBy,
 		Parameters:  merged,
 		StartedAt:   &now,
 	}
-	// 先落库（pending）再触发 Jenkins：本地创建失败时 Jenkins 侧未被触发，
-	// 不会产生「Jenkins 已构建但平台无记录」的构建孤儿；
+	// 先落库（pending）再触发引擎：本地创建失败时引擎侧未被触发，
+	// 不会产生「引擎已构建但平台无记录」的构建孤儿；
 	// 触发失败时记录已存在，走下方补偿路径收敛为 failed
 	if err := s.pipelines.CreateRun(ctx, run); err != nil {
 		return nil, err
 	}
-	buildID, err := s.provider.TriggerBuild(ctx, pipeline.JenkinsJob, merged)
+	result, err := provider.TriggerBuild(ctx, pipeline, run.ID, merged)
 	if err != nil {
 		// 引擎触发失败：记录收敛 failed（终态时间与失败诊断同一次落库），
 		// 不留孤儿 pending；构建号未知（buildID=nil），原因随后续日志接口可回看
@@ -367,24 +447,35 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 		case errors.Is(err, jenkins.ErrUnauthorized):
 			appErr = errx.Validation("Jenkins 认证或权限校验失败，请检查用户名、API Token 与 Job 权限")
 		default:
-			// 原因摘要来自 Jenkins 原文（已脱敏），可安全返回前端
+			// 原因摘要来自引擎原文（已脱敏），可安全返回前端
 			appErr = errx.ServiceUnavailable("触发构建失败: " + detail.Summary)
 		}
 		return nil, &PipelineTriggerError{RunID: run.ID, RequestID: requestID, Detail: detail, appErr: appErr}
 	}
-	// 回填 Jenkins 构建号（触发成功后才能获得）：状态保持 pending 仅补构建号
-	if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &buildID, nil, nil); err != nil {
-		logger.L.Warn("回填 Jenkins 构建号失败", zap.String("run", run.ID), zap.Error(err))
+	// 回填引擎侧构建标识（触发成功后才能获得）：状态保持 pending 仅补标识。
+	// Jenkins 补构建号，native 补 external_ref（轮询/日志定位的生命线）
+	if result.BuildID > 0 {
+		if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &result.BuildID, nil, nil); err != nil {
+			logger.L.Warn("回填构建号失败", zap.String("run", run.ID), zap.Error(err))
+		}
+		run.JenkinsBuildID = result.BuildID
 	}
-	run.JenkinsBuildID = buildID
+	if result.ExternalRef != "" {
+		if err := s.pipelines.UpdateRunExternalRef(ctx, run.ID, result.ExternalRef); err != nil {
+			logger.L.Warn("回填外部引用失败", zap.String("run", run.ID), zap.Error(err))
+		}
+		run.ExternalRef = result.ExternalRef
+	}
 	// 关联对象随返回值透出（TriggerBuild 的调用方拿到完整 run，
 	// 后续 refreshRun 等路径依赖 run.Pipeline.JobName）
 	run.Pipeline = pipeline
 	s.startPolling(run.ID)
 	logger.L.Info("流水线构建已触发",
 		zap.String("run", run.ID),
+		zap.String("provider", pipeline.Provider),
 		zap.String("job", pipeline.JenkinsJob),
-		zap.Int("build", buildID),
+		zap.Int("build", result.BuildID),
+		zap.String("external_ref", result.ExternalRef),
 		zap.String("triggered_by", triggeredBy),
 	)
 	return run, nil
@@ -392,6 +483,76 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 
 func (s *PipelineService) ListRuns(ctx context.Context, filter repository.PipelineRunListFilter) (*repository.PipelineRunListResult, error) {
 	return s.pipelines.ListRuns(ctx, filter)
+}
+
+// startDAGBuild DAG 流水线触发：仅落 run（pending）后交调度引擎异步接管
+// （初始化 run_nodes 快照、拓扑并发调度、节点状态与日志落库、事件广播）。
+// 触发前预检编排合法性（无节点/成环/幽灵依赖），引擎内 BuildGraph 二次兜底；
+// 引擎与 HTTP 请求生命周期解耦：请求 ctx 随响应取消，Run 用脱离取消的派生 ctx
+func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	if s.dagEngine == nil {
+		return nil, errx.ServiceUnavailable("DAG 调度引擎未就绪")
+	}
+	if _, err := s.apps.FindByID(ctx, dag.ApplicationID); err != nil {
+		return nil, err
+	}
+	defs, err := s.pipelines.FindNodesByPipeline(ctx, dag.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(defs) == 0 {
+		return nil, errx.Validation("流水线尚未配置编排节点，无法触发")
+	}
+	if _, err := pipeline.BuildGraph(defs); err != nil {
+		return nil, errx.Validation("流水线编排非法: " + err.Error())
+	}
+	// 参数基底：pipeline.variables（转字符串）+ 触发参数覆盖
+	merged := model.ParamMap{}
+	for k, v := range dag.Variables {
+		merged[k] = fmt.Sprintf("%v", v)
+	}
+	for k, v := range paramOverrides {
+		if v != "" {
+			merged[k] = v
+		}
+	}
+	if err := validateBranchParams(merged); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	run := &model.PipelineRun{
+		PipelineID:  dag.ID,
+		Status:      model.PipelineRunStatusPending,
+		Provider:    model.PipelineProviderDAG,
+		TriggeredBy: triggeredBy,
+		Parameters:  merged,
+		StartedAt:   &now,
+	}
+	if err := s.pipelines.CreateRun(ctx, run); err != nil {
+		return nil, err
+	}
+	run.Pipeline = dag
+	runID, perr := uuid.Parse(run.ID)
+	if perr != nil {
+		return nil, fmt.Errorf("运行记录 ID 非法: %s", run.ID)
+	}
+	safego.Go("pipeline.dag", func() {
+		engineCtx := context.WithoutCancel(ctx)
+		if err := s.dagEngine.Run(engineCtx, runID); err != nil {
+			logger.L.Error("DAG 流水线执行失败", zap.String("run", run.ID), zap.Error(err))
+		}
+		// 复用构建终态通知链路：pipeline.succeeded/failed 事件 + 指标 + 通知
+		if fresh, ferr := s.pipelines.FindRunByID(engineCtx, run.ID); ferr == nil {
+			s.publishRunFinished(engineCtx, fresh, fresh.Status)
+		}
+	})
+	logger.L.Info("DAG 流水线已触发",
+		zap.String("run", run.ID),
+		zap.String("pipeline", dag.ID),
+		zap.Int("nodes", len(defs)),
+		zap.String("triggered_by", triggeredBy),
+	)
+	return run, nil
 }
 
 // RunLogsResult 增量日志结果；Next 为下次请求应携带的偏移。
@@ -458,6 +619,10 @@ func (s *PipelineService) GetRunLogs(ctx context.Context, runID string, since in
 		if since >= len(snapshot) {
 			return result, nil
 		}
+		// 字节偏移落在 UTF-8 多字节字符中间时前跳到字符起点，避免切割出乱码
+		for since < len(snapshot) && !utf8.RuneStart(snapshot[since]) {
+			since++
+		}
 		text := strings.TrimSuffix(snapshot[since:], "\n")
 		if text != "" {
 			result.Lines = strings.Split(text, "\n")
@@ -465,10 +630,20 @@ func (s *PipelineService) GetRunLogs(ctx context.Context, runID string, since in
 		result.Next = len(snapshot)
 		return result, nil
 	}
-	if s.provider == nil || !s.provider.Configured() || run.JenkinsBuildID == 0 {
+	provider := s.providerFor(run.Provider)
+	if provider == nil || !provider.Configured() {
 		return result, nil
 	}
-	lines, next, err := s.provider.GetBuildLogs(ctx, run.Pipeline.JenkinsJob, run.JenkinsBuildID, since)
+	// 引擎侧定位符：native 为 external_ref，jenkins 回退 pipeline 的 Job 名
+	locator := run.ExternalRef
+	if locator == "" {
+		locator = run.Pipeline.JenkinsJob
+	}
+	// 无任何引擎侧定位符时无法拉取：明确返回空结果而非报错
+	if locator == "" || (run.JenkinsBuildID == 0 && run.ExternalRef == "") {
+		return result, nil
+	}
+	lines, next, err := provider.GetBuildLogs(ctx, locator, run.JenkinsBuildID, since)
 	if err != nil {
 		// 拉取失败明确返回原因，不伪装成“暂无日志”
 		logger.L.Warn("拉取构建日志失败", zap.String("run", run.ID), zap.Error(err))
@@ -554,18 +729,26 @@ func (s *PipelineService) HandleCICallback(ctx context.Context, pipelineID strin
 
 // refreshRun 同步刷新一次运行状态（轮询 /status 接口时调用）
 func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun) bool {
-	if s.provider == nil || !s.provider.Configured() {
+	provider := s.providerFor(run.Provider)
+	if provider == nil || !provider.Configured() {
 		return false
 	}
 	buildID := run.JenkinsBuildID
-	if buildID == 0 {
-		latest, _, err := s.provider.GetLastBuild(ctx, run.Pipeline.JenkinsJob)
+	if buildID == 0 && run.ExternalRef == "" {
+		// 仅 jenkins 语义：触发后未获得构建号时按 Job 最新构建兜底；
+		// native 的定位符在 external_ref，不走该兜底
+		latest, _, err := provider.GetLastBuild(ctx, run.Pipeline.JenkinsJob)
 		if err != nil || latest == 0 {
 			return false
 		}
 		buildID = latest
 	}
-	status, err := s.provider.GetBuildStatus(ctx, run.Pipeline.JenkinsJob, buildID)
+	// 引擎侧定位符：native 为 external_ref，jenkins 为 pipeline 的 Job 名
+	locator := run.ExternalRef
+	if locator == "" {
+		locator = run.Pipeline.JenkinsJob
+	}
+	status, err := provider.GetBuildStatus(ctx, locator, buildID)
 	if err != nil {
 		return false
 	}
@@ -601,33 +784,35 @@ func (s *PipelineService) finishRun(ctx context.Context, runID string, status st
 	if err != nil || !updated {
 		return updated, err
 	}
-	// R13：构建终态打点（结果计数 + 耗时）；回查 started_at，查询失败只跳过耗时维度
+	// R13：构建终态打点（结果计数 + 耗时）；同一查询同时决定快照回拉目标：
+	// native 按 external_ref、jenkins 按 Job 名 + 构建号
 	if run, rerr := s.pipelines.FindRunByID(ctx, runID); rerr == nil {
 		metrics.ObservePipelineRunResult(status, run.StartedAt, now)
 		s.publishRunFinished(ctx, run, status)
-	}
-	s.stopPolling(runID)
-	if s.provider != nil && s.provider.Configured() && buildID != nil && *buildID > 0 {
-		// 保存日志快照（截断到最大长度），供终态后回看
-		goSafe("pipeline.logSnapshot", func() {
-			snapCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			jobName := s.jobNameFor(runID)
-			if jobName == "" {
-				return
+		if provider := s.providerFor(run.Provider); provider != nil && provider.Configured() {
+			locator := run.ExternalRef
+			if locator == "" && run.Pipeline != nil {
+				locator = run.Pipeline.JenkinsJob
 			}
-			log, err := s.provider.GetBuildLog(snapCtx, jobName, *buildID)
-			if err != nil {
-				logger.L.Warn("拉取构建日志快照失败", zap.String("run", runID), zap.Error(err))
-				return
+			if locator != "" && (run.JenkinsBuildID > 0 || run.ExternalRef != "") {
+				// 保存日志快照（截断到最大长度），供终态后回看
+				goSafe("pipeline.logSnapshot", func() {
+					snapCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					log, err := provider.GetBuildLog(snapCtx, locator, run.JenkinsBuildID)
+					if err != nil {
+						logger.L.Warn("拉取构建日志快照失败", zap.String("run", runID), zap.Error(err))
+						return
+					}
+					if len(log) > logSnapshotMaxBytes {
+						log = log[len(log)-logSnapshotMaxBytes:]
+					}
+					if err := s.pipelines.SaveRunLogSnapshot(snapCtx, runID, log); err != nil {
+						logger.L.Warn("保存日志快照失败", zap.String("run", runID), zap.Error(err))
+					}
+				})
 			}
-			if len(log) > logSnapshotMaxBytes {
-				log = log[len(log)-logSnapshotMaxBytes:]
-			}
-			if err := s.pipelines.SaveRunLogSnapshot(snapCtx, runID, log); err != nil {
-				logger.L.Warn("保存日志快照失败", zap.String("run", runID), zap.Error(err))
-			}
-		})
+		}
 	}
 	logger.L.Info("流水线构建结束", zap.String("run", runID), zap.String("status", status))
 	return true, nil
@@ -657,11 +842,19 @@ func (s *PipelineService) publishRunFinished(ctx context.Context, run *model.Pip
 	}
 }
 
-func (s *PipelineService) jobNameFor(runID string) string {
+// locatorFor 运行记录的引擎侧定位符（日志与诊断展示用）：
+// native 为 external_ref，jenkins 为 pipeline 的 Job 名；查询失败返回空串
+func (s *PipelineService) locatorFor(runID string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	run, err := s.pipelines.FindRunByID(ctx, runID)
-	if err != nil || run.Pipeline == nil {
+	if err != nil {
+		return ""
+	}
+	if run.ExternalRef != "" {
+		return run.ExternalRef
+	}
+	if run.Pipeline == nil {
 		return ""
 	}
 	return run.Pipeline.JenkinsJob
@@ -725,7 +918,8 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 	}
 	for i := range runs {
 		run := &runs[i]
-		if s.provider == nil || !s.provider.Configured() || time.Now().After(run.CreatedAt.Add(s.pollTimeout)) {
+		provider := s.providerFor(run.Provider)
+		if provider == nil || !provider.Configured() || time.Now().After(run.CreatedAt.Add(s.pollTimeout)) {
 			detail := &model.FailureDetail{
 				Stage:      "恢复在途构建",
 				Category:   "timeout",
@@ -734,7 +928,7 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 				Source:     model.SourcePlatform,
 				OccurredAt: time.Now(),
 			}
-			if s.provider == nil || !s.provider.Configured() {
+			if provider == nil || !provider.Configured() {
 				detail.Category = "unconfigured"
 				detail.Summary = "构建引擎未配置或已断开，无法继续跟踪构建"
 				detail.Suggestion = "配置 Jenkins 连接后重新触发构建"
@@ -749,7 +943,7 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 		}
 		s.startPolling(run.ID)
 		recovered++
-		logger.L.Info("恢复在途构建轮询", zap.String("run", run.ID), zap.String("job", s.jobNameFor(run.ID)))
+		logger.L.Info("恢复在途构建轮询", zap.String("run", run.ID), zap.String("provider", run.Provider), zap.String("locator", s.locatorFor(run.ID)))
 	}
 	return recovered, expired, nil
 }

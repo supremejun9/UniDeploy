@@ -3,6 +3,10 @@ export interface Pipeline {
   application_id: string
   jenkins_job_name: string
   jenkins_params: Record<string, string>
+  /** 构建引擎：jenkins（默认）/ native（平台内建构建）/ dag（DAG 编排引擎） */
+  provider?: 'jenkins' | 'native' | 'dag'
+  /** native 引擎私有配置：dockerfile_path（流水线级覆盖）、context_dir 等 */
+  native_config?: Record<string, string>
   auto_trigger: boolean
   created_at: string
   updated_at: string
@@ -11,26 +15,14 @@ export interface Pipeline {
 
 export type PipelineRunStatus = 'pending' | 'running' | 'success' | 'failed' | 'aborted'
 
-/** 失败诊断：source=jenkins 时摘要来自 Jenkins 原文；platform 为平台推断 */
-export interface PipelineFailureDetail {
-  stage: string
-  category: string
-  summary: string
-  evidence?: string
-  suggestion?: string
-  upstream_status?: number
-  method?: string
-  path?: string
-  request_id?: string
-  source: 'jenkins' | 'platform'
-  truncated?: boolean
-  occurred_at: string
-}
-
 export interface PipelineRun {
   id: string
   pipeline_id: string
   jenkins_build_id: number
+  /** 触发时的引擎快照：native 构建走 WS 日志流，jenkins 走增量轮询 */
+  provider?: 'jenkins' | 'native' | 'dag'
+  /** 引擎侧外部引用：native 存 K8s Job 名，jenkins 为空串 */
+  external_ref?: string
   status: PipelineRunStatus
   triggered_by: string
   parameters: Record<string, string>
@@ -70,5 +62,76 @@ export interface TriggerFailureData {
 export interface UpsertPipelinePayload {
   jenkins_job_name: string
   jenkins_params?: Record<string, string>
+  /** 构建引擎：空视为 jenkins（向后兼容）；dag 时表单需原样回传避免引擎被改写 */
+  provider?: 'jenkins' | 'native' | 'dag'
+  /** native 引擎 Dockerfile 路径（仓库内绝对路径），jenkins 引擎忽略 */
+  native_dockerfile_path?: string
+  /** native 引擎基础镜像：注入 build-arg BUILD_BASE_IMAGE，Dockerfile 首行须为 FROM ${BUILD_BASE_IMAGE} */
+  native_base_image?: string
+  /** 绑定的构建凭证 ID 列表（Maven/NPM/Git 私仓），触发构建时挂载为 deps Secret */
+  native_build_credential_ids?: string[]
   auto_trigger?: boolean
+}
+
+/** DAG 节点类型（与后端 model 常量、executors 执行器注册一致） */
+export type PipelineNodeType = 'shell' | 'buildkit' | 'argocd_deploy'
+
+/** DAG 节点定义（pipeline_nodes 行，画布编排的持久化形态） */
+export interface PipelineNodeDef {
+  id: string
+  pipeline_id: string
+  node_name: string
+  node_type: PipelineNodeType
+  /** 节点类型私有参数，结构由 node_type 决定 */
+  config: Record<string, unknown>
+  /** 前置节点 node_name 数组；[] 即根节点 */
+  depends_on: string[]
+  timeout_seconds?: number | null
+  position_x?: number | null
+  position_y?: number | null
+  created_at: string
+  updated_at: string
+}
+
+/** 编排全量保存请求体：nodes 即画布上的全部节点（后端以请求体为唯一事实源） */
+export interface SavePipelineNodesPayload {
+  nodes: Array<{
+    node_name: string
+    node_type: PipelineNodeType
+    config: Record<string, unknown>
+    depends_on: string[]
+    timeout_seconds?: number | null
+    position_x?: number | null
+    position_y?: number | null
+  }>
+}
+
+/** DAG 节点运行状态（与后端 NodeStatus* 常量一致） */
+export type PipelineNodeRunStatus =
+  | 'pending'
+  | 'running'
+  | 'success'
+  | 'failed'
+  | 'skipped'
+  | 'aborted'
+
+/** 运行节点视图：运行时状态行 + 定义侧 depends_on/画布坐标（一次请求初始化运行画布） */
+export interface PipelineRunNodeView {
+  id: string
+  run_id: string
+  node_id: string
+  node_name: string
+  node_type: PipelineNodeType
+  config_snapshot: Record<string, unknown>
+  status: PipelineNodeRunStatus
+  /** K8s Job 名（shell/buildkit）或部署记录 ID（argocd_deploy），日志流定位用 */
+  external_ref: string
+  started_at: string | null
+  finished_at: string | null
+  duration_seconds: number | null
+  outputs: Record<string, unknown>
+  failure_detail?: PipelineFailureDetail | null
+  depends_on?: string[] | null
+  position_x?: number | null
+  position_y?: number | null
 }

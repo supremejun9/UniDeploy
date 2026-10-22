@@ -101,3 +101,52 @@
 2. **原子提交**：三件套必须来自同一次 commits API 提交（`writer.Write` 单请求多 action），杜绝"values 写了 Chart 没写"的半成品。
 3. **失败即中止**：渲染 major / GitLab 冲突 / ArgoCD 创建失败均不产生集群变更；ArgoCD 创建失败时 Application 保留（便于排查），回滚可整体清理。
 4. **回滚保留 Deployment**：`RollbackTakeoverApplication` 只删 Application + Git 三件套目录（一个删除提交），集群负载原样保留。
+
+## DAG 流水线引擎（Phase 6）
+
+> 多阶段构建编排：节点（shell / buildkit / argocd_deploy）按 `depends_on` 组成有向无环图，同层并发、逐层推进。设计细节见 [PIPELINE_DAG_DESIGN.md](PIPELINE_DAG_DESIGN.md)。
+
+### 模块分层
+
+```
+前端（React Flow 画布）                    后端（backend/internal）
+┌────────────────────────┐   REST   ┌─────────────────────────────────────┐
+│ editor/ 编排画布          │ ───────▶ │ handler/pipeline_handler.go         │
+│  节点库/属性面板/dagre 排版 │          │  PUT/GET nodes, GET run-node-views  │
+│ view/ 运行视图            │ ◀─────── │ handler/pipeline_log_ws.go          │
+│  SSE 状态 + 节点 WS 日志   │  SSE/WS  │  节点日志 WebSocket（实时流/快照回放）  │
+└────────────────────────┘          ├─────────────────────────────────────┘
+                                    │ service/pipeline_dag_nodes.go        │
+                                    │  编排全量保存（同名保留 ID/归档/复活）    │
+                                    │ engine/ 调度引擎 + 执行器容器           │
+                                    │  拓扑调度 / errgroup 并发 / fail-fast │
+                                    ├─────────────────────────────────────┘
+                                    │ repository/pipeline_dag_store.go     │
+                                    └──────────────┬──────────────────────┘
+                                                   ▼
+                                              PostgreSQL
+                                    (pipeline_nodes / pipeline_run_nodes)
+```
+
+### 调度流程
+
+```mermaid
+flowchart TB
+    A[触发 Run: pipeline_runs 落 pending + 按 defs 生成 run_nodes 全 pending] --> B[加载图: 校验 depends_on 引用与成环]
+    B -->|非法| Z1[run=failed, failure_detail=图错误]
+    B -->|合法| C[就绪队列 = 入度 0 节点]
+    C --> D{就绪节点并发执行<br/>executor.Execute → K8s Job}
+    D --> E[节点终态落库 + eventbus 广播<br/>SSE 推送 run_id/node_run_id]
+    E -->|success| F[outputs 合并至后继 Variables<br/>后继入度-1, 归零入队]
+    F --> C
+    E -->|failed| G[fail-fast: cancel 其余在跑节点]
+    G --> H[在跑节点→aborted<br/>未跑下游→skipped 递归]
+    E -->|全节点终态| I[聚合 run 状态落库<br/>failed / aborted / success]
+```
+
+### 关键设计约束
+
+1. **定义与运行隔离**：画布编辑改 `pipeline_nodes`；触发时快照到 `pipeline_run_nodes`（`node_id` 外键），历史运行不受后续编排修改影响；
+2. **全量保存软删**：同名节点沿用旧 ID 原位更新，被运行引用的删除节点置 `archived=true`，无引用才物理删除——`pipeline_run_nodes.node_id` 外键永不悬空；
+3. **fail-fast**：首个节点 failed 即取消在跑节点，未跑下游级联 skipped；run 级 aborted 语义与单节点引擎一致；
+4. **日志双通道**：活跃节点走节点级 WebSocket 实时流（按节点类型选容器：shell→main，buildkit→git-clone+buildkit），终态节点由后端回放 `log_snapshot`；WS 复用 `/ws-ticket` 一次性票据鉴权。
