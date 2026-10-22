@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { Position, ReactFlowProvider } from '@xyflow/react'
+import { MarkerType, Position, ReactFlowProvider } from '@xyflow/react'
 import RunNode, { type RunNodeData } from './RunNode'
 import { toFlowModels } from './PipelineRunView'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
@@ -92,7 +92,14 @@ describe('toFlowModels（运行视图数据转换）', () => {
     ])
     expect(nodes.map((n) => n.id)).toEqual(['rn-build', 'rn-deploy'])
     expect(edges).toEqual([
-      { id: 'rn-build->rn-deploy', source: 'rn-build', target: 'rn-deploy', type: 'smoothstep', style: { strokeWidth: 1.8 } },
+      {
+        id: 'rn-build->rn-deploy',
+        source: 'rn-build',
+        target: 'rn-deploy',
+        type: 'smoothstep',
+        style: { strokeWidth: 1.8, stroke: '#94a3b8' },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#94a3b8' },
+      },
     ])
   })
 

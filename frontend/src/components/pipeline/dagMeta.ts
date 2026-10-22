@@ -1,3 +1,5 @@
+import { MarkerType } from '@xyflow/react'
+import type { Edge as DagFlowEdgeShape } from '@xyflow/react'
 import {
   CodeOutlined,
   DeploymentUnitOutlined,
@@ -71,4 +73,16 @@ export function nextNodeName(existing: string[], type: PipelineNodeType): string
     if (m) max = Math.max(max, Number(m[1]))
   }
   return `${prefix}-${max + 1}`
+}
+
+/** DAG 边统一视觉：平滑阶梯线 + 指向下游的箭头（依赖方向自上而下） */
+export function makeDagEdge(id: string, source: string, target: string): DagFlowEdgeShape {
+  return {
+    id,
+    source,
+    target,
+    type: 'smoothstep',
+    style: { strokeWidth: 1.8, stroke: '#94a3b8' },
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#94a3b8' },
+  }
 }

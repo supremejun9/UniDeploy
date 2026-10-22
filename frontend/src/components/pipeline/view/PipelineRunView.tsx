@@ -17,6 +17,7 @@ import { Button, Space, Spin, Tag, Typography } from 'antd'
 import { getPipelineRunNodes, getPipelineRunStatus } from '../../../api/pipelines'
 import { subscribeEvents } from '../../../api/sse'
 import { autoLayout } from '../editor/layout'
+import { makeDagEdge } from '../dagMeta'
 import RunNode, { type RunNodeData } from './RunNode'
 import NodeLogDrawer from './NodeLogDrawer'
 import GlassCard from '../../ui/GlassCard'
@@ -50,13 +51,7 @@ export function toFlowModels(views: PipelineRunNodeView[]): { nodes: RunFlowNode
     for (const dep of v.depends_on ?? []) {
       const upstream = byName.get(dep)
       if (!upstream) continue // 依赖已被归档/更名：跳过该边，画布仍可读
-      edges.push({
-        id: `${upstream.id}->${v.id}`,
-        source: upstream.id,
-        target: v.id,
-        type: 'smoothstep',
-        style: { strokeWidth: 1.8 },
-      })
+      edges.push(makeDagEdge(`${upstream.id}->${v.id}`, upstream.id, v.id))
     }
   }
   return { nodes, edges }

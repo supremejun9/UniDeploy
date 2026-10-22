@@ -10,7 +10,8 @@ export function autoLayout<T extends Node>(nodes: T[], edges: Edge[]): T[] {
   if (nodes.length === 0) return nodes
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
-  g.setGraph({ rankdir: 'TB', nodesep: 56, ranksep: 88, marginx: 24, marginy: 24 })
+  // nodesep 同层并行节点水平间距（A/B 并排不堆叠），ranksep 层间垂直间距
+  g.setGraph({ rankdir: 'TB', nodesep: 80, ranksep: 88, marginx: 24, marginy: 24 })
   for (const node of nodes) {
     g.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT })
   }

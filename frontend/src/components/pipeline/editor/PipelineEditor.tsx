@@ -17,7 +17,7 @@ import { ArrowLeftOutlined, BgColorsOutlined, SaveOutlined } from '@ant-design/i
 import { Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
 import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
-import { NODE_TYPE_META, NODE_WIDTH, nextNodeName } from '../dagMeta'
+import { NODE_TYPE_META, NODE_WIDTH, makeDagEdge, nextNodeName } from '../dagMeta'
 import { autoLayout } from './layout'
 import CanvasNode from './CanvasNode'
 import NodePalette from './NodePalette'
@@ -28,13 +28,8 @@ import type { PipelineNodeType } from '../../../types/pipeline'
 const nodeTypes = { dagNode: CanvasNode }
 
 /** 依赖边统一视觉：直角平滑折线（方向自上而下即依赖方向） */
-const makeEdge = (source: string, target: string): DagFlowEdge => ({
-  id: `${source}->${target}`,
-  source,
-  target,
-  type: 'smoothstep',
-  style: { strokeWidth: 1.8 },
-})
+const makeEdge = (source: string, target: string): DagFlowEdge =>
+  makeDagEdge(`${source}->${target}`, source, target)
 
 interface PipelineEditorProps {
   pipelineId: string
