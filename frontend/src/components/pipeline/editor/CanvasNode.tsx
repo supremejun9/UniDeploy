@@ -1,7 +1,17 @@
+import type { CSSProperties } from 'react'
 import { Handle, Position } from '@xyflow/react'
 import { Typography } from 'antd'
 import { NODE_TYPE_META, NODE_HEIGHT, NODE_WIDTH } from '../dagMeta'
 import type { DagNodeData } from './types'
+
+const handleStyle = (color: string): CSSProperties => ({
+  width: 12,
+  height: 12,
+  background: color,
+  border: '2px solid #fff',
+  boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
+  zIndex: 10,
+})
 
 /**
  * 编辑器自定义节点：圆角卡片 + 类型图标 + 名称/类型标签。
@@ -14,6 +24,7 @@ export default function CanvasNode({ data, selected }: { data: DagNodeData; sele
     <div
       data-testid="dag-editor-node"
       style={{
+        position: 'relative',
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
         borderRadius: 12,
@@ -54,8 +65,8 @@ export default function CanvasNode({ data, selected }: { data: DagNodeData; sele
           {meta.label}
         </Typography.Text>
       </div>
-      <Handle type="target" position={Position.Top} style={{ background: meta.color }} />
-      <Handle type="source" position={Position.Bottom} style={{ background: meta.color }} />
+      <Handle type="target" position={Position.Top} className="dag-handle" style={handleStyle(meta.color)} />
+      <Handle type="source" position={Position.Bottom} className="dag-handle" style={handleStyle(meta.color)} />
     </div>
   )
 }

@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { Handle, Position } from '@xyflow/react'
 import { LoadingOutlined } from '@ant-design/icons'
 import { Tag, Typography } from 'antd'
@@ -11,6 +12,15 @@ export interface RunNodeData extends Record<string, unknown> {
   durationSeconds?: number | null
 }
 
+const handleStyle = (color: string): CSSProperties => ({
+  width: 12,
+  height: 12,
+  background: color,
+  border: '2px solid #fff',
+  boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
+  zIndex: 10,
+})
+
 /** 运行视图自定义节点：状态驱动配色（pending 灰 / running 蓝+转圈 / success 绿 /
  * failed 红 / skipped 灰虚线 / aborted 橙） */
 export default function RunNode({ data, selected }: { data: RunNodeData; selected?: boolean }) {
@@ -22,6 +32,7 @@ export default function RunNode({ data, selected }: { data: RunNodeData; selecte
       data-testid="dag-run-node"
       data-status={data.status}
       style={{
+        position: 'relative',
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
         borderRadius: 12,
@@ -79,8 +90,8 @@ export default function RunNode({ data, selected }: { data: RunNodeData; selecte
       >
         {data.status}
       </Tag>
-      <Handle type="target" position={Position.Top} style={{ background: status.color }} />
-      <Handle type="source" position={Position.Bottom} style={{ background: status.color }} />
+      <Handle type="target" position={Position.Top} style={handleStyle(status.color)} />
+      <Handle type="source" position={Position.Bottom} style={handleStyle(status.color)} />
     </div>
   )
 }

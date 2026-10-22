@@ -32,3 +32,12 @@ body {
 .login-brand-title.ant-typography {
   color: #1e1b4b;
 }
+
+/* DAG 画布节点连接手柄：hover 光圈提示可拖拽连线 */
+.react-flow__handle.dag-handle {
+  transition: box-shadow 150ms ease;
+}
+
+.react-flow__handle.dag-handle:hover {
+  box-shadow: 0 0 0 4px rgba(22, 119, 255, 0.25);
+}
