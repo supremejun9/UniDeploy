@@ -15,6 +15,22 @@ export interface Pipeline {
 
 export type PipelineRunStatus = 'pending' | 'running' | 'success' | 'failed' | 'aborted'
 
+/** 失败诊断：后端 FailureDetail 的前端镜像 */
+export interface PipelineFailureDetail {
+  stage: string
+  category: string
+  summary: string
+  evidence?: string
+  suggestion?: string
+  upstream_status?: number
+  method?: string
+  path?: string
+  request_id?: string
+  source: 'jenkins' | 'platform'
+  truncated?: boolean
+  occurred_at: string
+}
+
 export interface PipelineRun {
   id: string
   pipeline_id: string
