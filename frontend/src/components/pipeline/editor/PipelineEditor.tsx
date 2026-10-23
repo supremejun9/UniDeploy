@@ -4,12 +4,14 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  Panel,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
   useNodesState,
   useReactFlow,
   type Connection,
+  type FinalConnectionState,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -47,7 +49,7 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
   const [edges, setEdges, onEdgesChange] = useEdgesState<DagFlowEdge>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
-  const { screenToFlowPosition } = useReactFlow()
+  const { screenToFlowPosition, fitView } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
 
   const defsQuery = useQuery({
@@ -76,7 +78,8 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
     const needLayout = defs.some((d) => d.position_x == null || d.position_y == null)
     setNodes(needLayout ? autoLayout(flowNodes, flowEdges) : flowNodes)
     setEdges(flowEdges)
-  }, [defsQuery.data, setNodes, setEdges])
+    if (needLayout) window.setTimeout(() => fitView({ padding: 0.15, duration: 200 }), 50)
+  }, [defsQuery.data, setNodes, setEdges, fitView])
 
   const selected = useMemo(
     () => nodes.find((n) => n.id === selectedId) ?? null,
@@ -85,16 +88,30 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
 
   const onConnect = useCallback(
     (connection: Connection) => {
-      if (connection.source === connection.target) return
+      if (connection.source === connection.target) {
+        messageApi.warning('节点不能依赖自己')
+        return
+      }
       setEdges((eds) => {
         const dup = eds.some(
           (e) => e.source === connection.source && e.target === connection.target,
         )
-        if (dup || !connection.source || !connection.target) return eds
+        if (dup || !connection.source || !connection.target) {
+          if (dup) messageApi.warning('两个节点之间已有一条连线')
+          return eds
+        }
         return addEdge(makeEdge(connection.source, connection.target), eds)
       })
     },
-    [setEdges],
+    [setEdges, messageApi],
+  )
+
+  // 拖线松手但未落在目标节点手柄上：明确提示，避免"以为连上了"
+  const onConnectEnd = useCallback(
+    (_: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+      if (!state.isValid) messageApi.info('连线未建立：请从节点底部圆点拖到目标节点顶部圆点')
+    },
+    [messageApi],
   )
 
   const onDrop = useCallback(
@@ -171,7 +188,11 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
           <Button
             icon={<BgColorsOutlined />}
             data-testid="auto-layout"
-            onClick={() => setNodes((nds) => autoLayout(nds, edges))}
+            onClick={() => {
+              // dagre 结果整体覆盖节点坐标（全新对象触发重绘），再 fitView 跟随视口
+              setNodes((nds) => autoLayout(nds, edges))
+              window.setTimeout(() => fitView({ padding: 0.15, duration: 200 }), 50)
+            }}
           >
             自动排版
           </Button>
@@ -224,6 +245,7 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
               }}
               onNodeClick={(_, node) => setSelectedId(node.id)}
               onPaneClick={() => setSelectedId(null)}
+              onConnectEnd={onConnectEnd}
               nodeTypes={nodeTypes}
               fitView
               deleteKeyCode={['Backspace', 'Delete']}
@@ -231,6 +253,11 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
             >
               <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
               <Controls showInteractive={false} />
+              <Panel position="bottom-center">
+                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                  连线：从节点底部圆点拖到目标节点顶部圆点 · 删除：点选节点或连线后按 Delete · 改完点「保存编排」
+                </Typography.Text>
+              </Panel>
             </ReactFlow>
           )}
         </div>
