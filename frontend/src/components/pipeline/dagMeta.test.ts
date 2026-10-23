@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { NODE_STATUS_STYLE, NODE_TYPE_META, nextNodeName } from './dagMeta'
+import { NODE_STATUS_STYLE, NODE_TYPE_META, makeDagEdge, nextNodeName, nodeSummary } from './dagMeta'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
 
 describe('nextNodeName', () => {
@@ -44,5 +44,29 @@ describe('节点元数据与状态样式完备性', () => {
     expect(NODE_STATUS_STYLE.skipped.dashed).toBe(true)
     expect(NODE_STATUS_STYLE.running.spinning).toBe(true)
     expect(NODE_STATUS_STYLE.failed.dashed).toBe(false)
+  })
+})
+
+describe('nodeSummary（节点卡片执行摘要）', () => {
+  it('shell 显示脚本首个非空行，超长截断', () => {
+    expect(nodeSummary('shell', { script: '\n  mvn -B package -DskipTests\n' })).toBe('mvn -B package -DskipTests')
+    const long = 'a'.repeat(40)
+    expect(nodeSummary('shell', { script: long })?.endsWith('…')).toBe(true)
+    expect(nodeSummary('shell', { script: '' })).toBeUndefined()
+  })
+
+  it('buildkit 显示 Target 标签，argocd 显示 应用·环境', () => {
+    expect(nodeSummary('buildkit', { image_tag: 'harbor/app:v1' })).toBe('Target: harbor/app:v1')
+    expect(nodeSummary('argocd_deploy', { app_name: 'office-bpm', env_name: 'dev' })).toBe('office-bpm · dev')
+    expect(nodeSummary('argocd_deploy', {})).toBeUndefined()
+  })
+})
+
+describe('makeDagEdge（连线视觉）', () => {
+  it('smoothstep + 浅灰描边 + 指向下游的箭头', () => {
+    const e = makeDagEdge('a->b', 'a', 'b')
+    expect(e.type).toBe('smoothstep')
+    expect(e.style?.stroke).toBe('#CBD5E1')
+    expect(e.markerEnd).toMatchObject({ color: '#94A3B8' })
   })
 })

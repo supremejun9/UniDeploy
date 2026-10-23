@@ -8,6 +8,7 @@ import {
   useEdgesState,
   useNodesState,
   type Node,
+  type EdgeTypes,
   type NodeTypes,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -18,6 +19,7 @@ import { getPipelineRunNodes, getPipelineRunStatus } from '../../../api/pipeline
 import { subscribeEvents } from '../../../api/sse'
 import { autoLayout } from '../editor/layout'
 import { makeDagEdge } from '../dagMeta'
+import DagStatusEdge from './DagStatusEdge'
 import RunNode, { type RunNodeData } from './RunNode'
 import NodeLogDrawer from './NodeLogDrawer'
 import GlassCard from '../../ui/GlassCard'
@@ -26,6 +28,7 @@ import type { DagFlowEdge } from '../editor/types'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
 
 const nodeTypes: NodeTypes = { runNode: RunNode }
+const edgeTypes: EdgeTypes = { statusEdge: DagStatusEdge }
 
 type RunFlowNode = Node<RunNodeData>
 
@@ -44,6 +47,7 @@ export function toFlowModels(views: PipelineRunNodeView[]): { nodes: RunFlowNode
       nodeType: v.node_type,
       status: v.status,
       durationSeconds: v.duration_seconds,
+      config: v.config_snapshot,
     },
   }))
   const edges: DagFlowEdge[] = []
@@ -51,7 +55,12 @@ export function toFlowModels(views: PipelineRunNodeView[]): { nodes: RunFlowNode
     for (const dep of v.depends_on ?? []) {
       const upstream = byName.get(dep)
       if (!upstream) continue // 依赖已被归档/更名：跳过该边，画布仍可读
-      edges.push(makeDagEdge(`${upstream.id}->${v.id}`, upstream.id, v.id))
+      // 边携带下游状态：中点圆点随 SSE 实时变色
+      edges.push({
+        ...makeDagEdge(`${upstream.id}->${v.id}`, upstream.id, v.id),
+        type: 'statusEdge',
+        data: { targetStatus: v.status },
+      })
     }
   }
   return { nodes, edges }
@@ -165,6 +174,7 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
               onNodeClick={(_, node) => {
                 const view = (viewsQuery.data ?? []).find((v) => v.id === node.id)
                 if (view) setLogNode(view)

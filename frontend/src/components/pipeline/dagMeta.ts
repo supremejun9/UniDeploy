@@ -8,7 +8,7 @@ import {
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
 
 /** 节点在画布上的固定尺寸（dagre 布局与命中计算共用） */
-export const NODE_WIDTH = 216
+export const NODE_WIDTH = 240
 export const NODE_HEIGHT = 64
 
 interface NodeTypeMeta {
@@ -75,14 +75,39 @@ export function nextNodeName(existing: string[], type: PipelineNodeType): string
   return `${prefix}-${max + 1}`
 }
 
-/** DAG 边统一视觉：平滑阶梯线 + 指向下游的箭头（依赖方向自上而下） */
+/** DAG 边统一视觉：平滑阶梯线 + 指向下游的箭头（依赖方向自左向右） */
 export function makeDagEdge(id: string, source: string, target: string): DagFlowEdgeShape {
   return {
     id,
     source,
     target,
     type: 'smoothstep',
-    style: { strokeWidth: 1.8, stroke: '#94a3b8' },
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#94a3b8' },
+    style: { strokeWidth: 1.8, stroke: '#CBD5E1' },
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#94A3B8' },
   }
+}
+
+/** 节点卡片第二行执行摘要：按类型提取关键配置，空配置返回 undefined（卡片省略该行） */
+export function nodeSummary(
+  nodeType: PipelineNodeType,
+  config: Record<string, unknown>,
+): string | undefined {
+  const str = (key: string) => {
+    const v = config[key]
+    return typeof v === 'string' ? v.trim() : ''
+  }
+  if (nodeType === 'shell') {
+    // 脚本首行预览，超长截断
+    const first = str('script').split('\n').find((l) => l.trim() !== '')
+    if (!first) return undefined
+    return first.length > 34 ? `${first.slice(0, 34)}…` : first
+  }
+  if (nodeType === 'buildkit') {
+    const tag = str('image_tag')
+    return tag ? `Target: ${tag}` : undefined
+  }
+  const app = str('app_name')
+  const env = str('env_name')
+  if (!app && !env) return undefined
+  return [app, env].filter(Boolean).join(' · ')
 }

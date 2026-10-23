@@ -41,3 +41,19 @@ body {
 .react-flow__handle.dag-handle:hover {
   box-shadow: 0 0 0 4px rgba(22, 119, 255, 0.25);
 }
+
+/* DAG 画布「+」快捷添加钮：默认淡显，hover 节点/选中时强调 */
+.dag-add-btn {
+  opacity: 0.55;
+  transition: opacity 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.dag-node:hover .dag-add-btn,
+.dag-node.selected .dag-add-btn {
+  opacity: 1;
+}
+
+.dag-add-btn:hover {
+  color: #2563eb;
+  border-color: #2563eb;
+}

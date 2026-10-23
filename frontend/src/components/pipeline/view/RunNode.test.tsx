@@ -59,7 +59,31 @@ describe('RunNode 状态样式', () => {
     )
     fireEvent.click(container.querySelector('[data-testid="dag-run-node"]') as HTMLElement)
     expect(clicked).toBe(true)
-    expect(Position.Top).toBeDefined()
+    expect(Position.Left).toBeDefined()
+    expect(Position.Right).toBeDefined()
+  })
+
+  it('节点卡片含顶部状态条，成功为绿色', () => {
+    const { container } = renderNode('success')
+    const bar = container.querySelector('[data-testid="run-node-status-bar"]') as HTMLElement
+    expect(bar).not.toBeNull()
+    expect(bar.style.background).toContain('22, 163, 74')
+  })
+
+  it('config_snapshot 有内容时卡片显示执行摘要（buildkit Target 标签）', () => {
+    const { container } = render(
+      <ReactFlowProvider>
+        <RunNode
+          data={{
+            nodeName: 'build-1',
+            nodeType: 'buildkit',
+            status: 'success',
+            config: { image_tag: 'harbor/app:v2' },
+          }}
+        />
+      </ReactFlowProvider>,
+    )
+    expect(container.textContent).toContain('Target: harbor/app:v2')
   })
 })
 
@@ -96,9 +120,10 @@ describe('toFlowModels（运行视图数据转换）', () => {
         id: 'rn-build->rn-deploy',
         source: 'rn-build',
         target: 'rn-deploy',
-        type: 'smoothstep',
-        style: { strokeWidth: 1.8, stroke: '#94a3b8' },
-        markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#94a3b8' },
+        type: 'statusEdge',
+        style: { strokeWidth: 1.8, stroke: '#CBD5E1' },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#94A3B8' },
+        data: { targetStatus: 'running' },
       },
     ])
   })

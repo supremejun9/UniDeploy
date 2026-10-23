@@ -3,15 +3,15 @@ import type { Edge, Node } from '@xyflow/react'
 import { NODE_HEIGHT, NODE_WIDTH } from '../dagMeta'
 
 /**
- * dagre 自动排版：按依赖边（source=上游）自上而下分层，
- * 解决手拖节点杂乱问题。返回新节点数组（原对象不变），坐标取整对齐像素。
+ * dagre 自动排版：按依赖边（source=上游）自左向右分层，
+ * 并行节点同层垂直并排。返回新节点数组（原对象不变），坐标取整对齐像素。
  */
 export function autoLayout<T extends Node>(nodes: T[], edges: Edge[]): T[] {
   if (nodes.length === 0) return nodes
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
-  // nodesep 同层并行节点水平间距（A/B 并排不堆叠），ranksep 层间垂直间距
-  g.setGraph({ rankdir: 'TB', nodesep: 80, ranksep: 88, marginx: 24, marginy: 24 })
+  // LR 横向水流：ranksep 为层间水平距离，nodesep 为同层并行节点的垂直间距
+  g.setGraph({ rankdir: 'LR', nodesep: 40, ranksep: 96, marginx: 24, marginy: 24 })
   for (const node of nodes) {
     g.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT })
   }
