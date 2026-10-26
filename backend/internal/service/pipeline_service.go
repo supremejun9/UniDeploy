@@ -423,7 +423,7 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	if err := s.pipelines.CreateRun(ctx, run); err != nil {
 		return nil, err
 	}
-	result, err := provider.TriggerBuild(ctx, pipeline, run.ID, merged)
+	result, err := provider.TriggerBuild(ctx, pipeline, run.ID, merged, "")
 	if err != nil {
 		// 引擎触发失败：记录收敛 failed（终态时间与失败诊断同一次落库），
 		// 不留孤儿 pending；构建号未知（buildID=nil），原因随后续日志接口可回看

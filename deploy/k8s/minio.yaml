@@ -1,0 +1,107 @@
+# 对象存储（S3 兼容，MinIO）：DAG git_clone 节点的工作区中转
+# （clone 打包上传 → 下游构建节点经 presigned URL 下载），与数据库备份
+# 上传（backup-cronjob）共用本实例。集群内部署、仅 Service 可达不对外；
+# 凭证同源 unideploy-secrets 的 S3_ACCESS_KEY/S3_SECRET_KEY（backend 与本
+# 清单 StatefulSet 共用，两侧不得单独改动）。数据持久化走 PVC（默认
+# StorageClass）：工作区对象在 run 生命周期内由平台终态回收，备份对象长期保留
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: unideploy-minio
+  labels:
+    app.kubernetes.io/name: unideploy-minio
+    app.kubernetes.io/component: backend-dependency
+    app.kubernetes.io/part-of: unideploy
+spec:
+  replicas: 1 # 单实例：工作区中转与备份场景无需分布式模式
+  serviceName: unideploy-minio
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-minio
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unideploy-minio
+        app.kubernetes.io/component: backend-dependency
+        app.kubernetes.io/part-of: unideploy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        # 镜像以 uid 1000(minio) 运行，fsGroup 保证 PVC 挂载点可写
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: minio
+          # 本地构建镜像（deploy/docker/minio.Dockerfile，基于官方 GitHub Release
+          # 二进制）：minio/minio 官方容器镜像 2025 年起已下架，不可直接 pull；
+          # 集群部署前需 push 到集群可达的 registry 并同步修改此引用
+          image: unideploy/minio:RELEASE.2025-04-22T22-12-26Z
+          imagePullPolicy: IfNotPresent
+          args:
+            - server
+            - /data
+            - --console-address
+            - ":9001"
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: S3_ACCESS_KEY
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: S3_SECRET_KEY
+          ports:
+            - name: s3
+              containerPort: 9000
+            - name: console
+              containerPort: 9001
+          livenessProbe:
+            httpGet:
+              path: /minio/health/live
+              port: s3
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /minio/health/ready
+              port: s3
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: unideploy-minio
+  labels:
+    app.kubernetes.io/name: unideploy-minio
+    app.kubernetes.io/component: backend-dependency
+    app.kubernetes.io/part-of: unideploy
+spec:
+  selector:
+    app.kubernetes.io/name: unideploy-minio
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3

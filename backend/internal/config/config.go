@@ -33,6 +33,7 @@ type Config struct {
 	Redis        RedisConfig
 	GitOps       GitOpsConfig
 	Leader       LeaderConfig
+	S3           S3Config
 }
 
 type ServerConfig struct {
@@ -192,6 +193,23 @@ type LeaderConfig struct {
 	Mode string
 	// Namespace POD_NAMESPACE：K8s Lease 所在命名空间，同时是多副本启用的判定依据
 	Namespace string
+}
+
+// S3Config 对象存储（S3 兼容，平台自带 MinIO）：
+// DAG git_clone 节点的工作区中转（clone 打包上传 → 下游构建节点下载）。
+// 全部缺省时对象存储关闭，平台其余功能不受影响（git_clone 节点执行时报配置缺失）
+type S3Config struct {
+	// Endpoint 服务地址（S3_ENDPOINT，如 minio:9000，允许 http(s):// 前缀）
+	Endpoint string
+	// AccessKey 访问密钥（S3_ACCESS_KEY）
+	AccessKey string
+	// SecretKey 私有密钥（S3_SECRET_KEY）
+	SecretKey string
+	// BucketWorkspace 工作区桶名（S3_BUCKET_WORKSPACE，默认 unideploy-workspace）
+	BucketWorkspace string
+	// Secure 是否 TLS（S3_SECURE，默认 false——compose/集群内网明文；
+	// endpoint 显式带 https:// 前缀时强制 true）
+	Secure bool
 }
 
 type NotifyConfig struct {
@@ -380,6 +398,13 @@ func Load() *Config {
 		Leader: LeaderConfig{
 			Mode:      strings.ToLower(getEnvString("LEADER_ELECTION", "auto")),
 			Namespace: getEnvString("POD_NAMESPACE", ""),
+		},
+		S3: S3Config{
+			Endpoint:        strings.TrimRight(getEnvString("S3_ENDPOINT", ""), "/"),
+			AccessKey:       getEnvString("S3_ACCESS_KEY", ""),
+			SecretKey:       getEnvString("S3_SECRET_KEY", ""),
+			BucketWorkspace: getEnvString("S3_BUCKET_WORKSPACE", "unideploy-workspace"),
+			Secure:          getEnvBool("S3_SECURE", false, release),
 		},
 	}
 	cfg.validate()

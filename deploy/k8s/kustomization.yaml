@@ -8,6 +8,7 @@ resources:
   - backend-pdb.yaml
   - rbac.yaml
   - redis.yaml
+  - minio.yaml
   - frontend-deployment.yaml
   - postgres-statefulset.yaml
   - backup-cronjob.yaml

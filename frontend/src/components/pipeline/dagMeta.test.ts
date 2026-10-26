@@ -1,17 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { NODE_STATUS_STYLE, NODE_TYPE_META, makeDagEdge, nextNodeName, nodeSummary } from './dagMeta'
+import {
+  NODE_STATUS_STYLE,
+  NODE_TYPE_META,
+  PALETTE_GROUPS,
+  PALETTE_ITEM_MAP,
+  buildNotifyScript,
+  makeDagEdge,
+  metaOfNode,
+  nextNodeName,
+  nodeSummary,
+  shellQuote,
+  specOfItemType,
+  specOfNodeType,
+} from './dagMeta'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
 
 describe('nextNodeName', () => {
-  it('按类型前缀递增编号', () => {
+  it('按前缀递增编号', () => {
     expect(nextNodeName([], 'shell')).toBe('shell-1')
     expect(nextNodeName(['shell-1', 'buildkit-1'], 'shell')).toBe('shell-2')
     expect(nextNodeName(['shell-3', 'shell-7'], 'shell')).toBe('shell-8')
   })
 
-  it('argocd_deploy 使用 deploy 前缀且不与 shell 计数混淆', () => {
-    expect(nextNodeName(['shell-1', 'shell-2'], 'argocd_deploy')).toBe('deploy-1')
-    expect(nextNodeName(['deploy-4'], 'argocd_deploy')).toBe('deploy-5')
+  it('变体使用各自前缀且计数互不混淆', () => {
+    expect(nextNodeName(['shell-1', 'shell-2'], 'notify')).toBe('notify-1')
+    expect(nextNodeName(['test-4'], 'test')).toBe('test-5')
   })
 
   it('非匹配命名的节点不影响编号', () => {
@@ -19,9 +32,48 @@ describe('nextNodeName', () => {
   })
 })
 
-describe('节点元数据与状态样式完备性', () => {
-  it('三种节点类型都有展示元数据与默认 config', () => {
-    const types: PipelineNodeType[] = ['shell', 'buildkit', 'argocd_deploy']
+describe('节点库分类', () => {
+  it('三个分类：基础任务/构建与测试/部署，条目 key 唯一', () => {
+    expect(PALETTE_GROUPS.map((g) => g.title)).toEqual(['基础任务', '构建与测试', '部署'])
+    const keys = PALETTE_GROUPS.flatMap((g) => g.items).map((i) => i.key)
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  it('shell 变体（通知/单测/静态检查）node_type 仍为 shell，预填命令就绪', () => {
+    const shellVariants = PALETTE_GROUPS.flatMap((g) => g.items).filter((i) => i.type === 'shell')
+    expect(shellVariants.map((i) => i.key)).toEqual(['shell', 'notify', 'unit-test', 'lint'])
+    expect(PALETTE_ITEM_MAP['unit-test'].defaultConfig.script).toContain('go test')
+    expect(PALETTE_ITEM_MAP['lint'].defaultConfig.script).toContain('golangci-lint run')
+    expect(PALETTE_ITEM_MAP['notify'].defaultConfig.preset).toBe('notify')
+  })
+
+  it('specOfItemType/specOfNodeType 产出拖入规格；未知 preset 回退 null', () => {
+    const spec = specOfItemType('unit-test')
+    expect(spec).toMatchObject({ type: 'shell', prefix: 'test' })
+    expect(spec!.defaultConfig.script).toContain('go test')
+    expect(specOfItemType('nope')).toBeNull()
+    expect(specOfNodeType('argocd_deploy').prefix).toBe('deploy')
+  })
+
+  it('metaOfNode：有 preset 用变体元数据，无 preset 回退类型元数据', () => {
+    expect(metaOfNode('shell', { preset: 'notify' }).label).toBe('消息通知')
+    expect(metaOfNode('shell', {}).label).toBe('Shell 脚本')
+    expect(metaOfNode('shell', { preset: 'broken' }).label).toBe('Shell 脚本')
+    expect(metaOfNode('buildkit', null).label).toContain('BuildKit')
+  })
+
+  it('git_clone 进构建分组且产出克隆规格（prefix=clone，ref 缺省留触发参数推导）', () => {
+    const buildGroup = PALETTE_GROUPS.find((g) => g.key === 'build')!
+    expect(buildGroup.items[0].key).toBe('git_clone')
+    expect(PALETTE_ITEM_MAP['git_clone'].type).toBe('git_clone')
+    expect(PALETTE_ITEM_MAP['git_clone'].defaultConfig.git_ref).toBe('')
+    const spec = specOfItemType('git_clone')!
+    expect(spec).toMatchObject({ type: 'git_clone', prefix: 'clone' })
+    expect(specOfNodeType('git_clone').prefix).toBe('clone')
+  })
+
+  it('四种后端节点类型都有展示元数据与默认 config', () => {
+    const types: PipelineNodeType[] = ['shell', 'git_clone', 'buildkit', 'argocd_deploy', 'ssh_deploy']
     for (const t of types) {
       expect(NODE_TYPE_META[t]).toBeTruthy()
       expect(NODE_TYPE_META[t].label).not.toBe('')
@@ -29,6 +81,42 @@ describe('节点元数据与状态样式完备性', () => {
     }
   })
 
+  it('ssh_deploy 预填常用镜像变量与端口映射，拖入即可执行', () => {
+    const cfg = PALETTE_ITEM_MAP['ssh_deploy'].defaultConfig
+    expect(cfg.image).toBe('${IMAGE_REF}')
+    expect(cfg.port).toBe('22')
+    expect(cfg.ports).toBe('8080:80')
+    expect(cfg.auth_type).toBe('password')
+    expect(specOfItemType('ssh_deploy')!.prefix).toBe('ssh')
+    expect(specOfNodeType('ssh_deploy').prefix).toBe('ssh')
+  })
+})
+
+describe('buildNotifyScript（通知变体脚本合成）', () => {
+  it('合成 curl POST JSON，URL 单引号包裹', () => {
+    const s = buildNotifyScript('https://hook.example.com/a?k=1', '构建成功')
+    expect(s).toContain('curl -sS -X POST')
+    expect(s).toContain("-H 'Content-Type: application/json'")
+    expect(s).toContain(`'https://hook.example.com/a?k=1'`)
+    expect(s).toContain('"msg_type":"text"')
+    expect(s).toContain('"构建成功"')
+  })
+
+  it('消息中的单引号做 shell 转义，双引号由 JSON 转义，两重互不破坏', () => {
+    const s = buildNotifyScript('https://h', "it's a \"test\"")
+    // JSON 层：双引号转义
+    expect(s).toContain('\\"test\\"')
+    // shell 层：单引号以 '\'' 续接
+    expect(s).toContain(`'\\''`)
+  })
+
+  it('shellQuote 包裹与转义', () => {
+    expect(shellQuote('abc')).toBe(`'abc'`)
+    expect(shellQuote("a'b")).toBe(`'a'\\''b'`)
+  })
+})
+
+describe('节点元数据与状态样式完备性', () => {
   it('全部运行状态都有视觉映射，skipped 为虚线、running 带动画', () => {
     const statuses: PipelineNodeRunStatus[] = [
       'pending',
@@ -55,10 +143,21 @@ describe('nodeSummary（节点卡片执行摘要）', () => {
     expect(nodeSummary('shell', { script: '' })).toBeUndefined()
   })
 
-  it('buildkit 显示 Target 标签，argocd 显示 应用·环境', () => {
+  it('通知变体显示 Webhook 主机', () => {
+    expect(nodeSummary('shell', { preset: 'notify', webhook_url: 'https://hook.example.com/x' })).toBe(
+      'Webhook: hook.example.com',
+    )
+    expect(nodeSummary('shell', { preset: 'notify', webhook_url: '' })).toBeUndefined()
+    expect(nodeSummary('shell', { preset: 'notify', webhook_url: '::bad::' })).toBe('Webhook: 未配置')
+  })
+
+  it('buildkit 显示 Target 标签，argocd 显示 应用·环境，ssh 显示 主机·容器', () => {
     expect(nodeSummary('buildkit', { image_tag: 'harbor/app:v1' })).toBe('Target: harbor/app:v1')
     expect(nodeSummary('argocd_deploy', { app_name: 'office-bpm', env_name: 'dev' })).toBe('office-bpm · dev')
     expect(nodeSummary('argocd_deploy', {})).toBeUndefined()
+    expect(nodeSummary('ssh_deploy', { host: '192.168.1.10', container_name: 'my-app' })).toBe('192.168.1.10 · my-app')
+    expect(nodeSummary('ssh_deploy', { container_name: 'my-app' })).toBe('my-app')
+    expect(nodeSummary('ssh_deploy', {})).toBeUndefined()
   })
 })
 

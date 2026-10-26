@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import { Handle, Position } from '@xyflow/react'
 import { LoadingOutlined } from '@ant-design/icons'
 import { Tag, Typography } from 'antd'
-import { NODE_STATUS_STYLE, NODE_TYPE_META, NODE_HEIGHT, NODE_WIDTH, nodeSummary } from '../dagMeta'
+import { NODE_STATUS_STYLE, NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../../types/pipeline'
 
 export interface RunNodeData extends Record<string, unknown> {
@@ -27,7 +27,7 @@ const handleStyle = (color: string): CSSProperties => ({
  * failed 红 / skipped 灰虚线 / aborted 橙）；顶部状态条 + 执行摘要 */
 export default function RunNode({ data, selected }: { data: RunNodeData; selected?: boolean }) {
   const status = NODE_STATUS_STYLE[data.status] ?? NODE_STATUS_STYLE.pending
-  const meta = NODE_TYPE_META[data.nodeType]
+  const meta = metaOfNode(data.nodeType, data.config)
   const Icon = meta.icon
   const summary = data.config ? nodeSummary(data.nodeType, data.config) : undefined
   return (

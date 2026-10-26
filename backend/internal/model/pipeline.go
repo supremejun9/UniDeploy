@@ -38,12 +38,14 @@ const (
 	NodeTypeShell        = "shell"         // 通用脚本节点（单容器 K8s Job，主容器 main）
 	NodeTypeBuildKit     = "buildkit"      // 镜像构建节点（复用 native 构建链路，git-clone → buildkit 两容器）
 	NodeTypeArgoCDDeploy = "argocd_deploy" // 部署节点（走部署记录链路，无 K8s Job 日志流）
+	NodeTypeSSHDeploy    = "ssh_deploy"    // SSH 部署节点（K8s Job 内 ssh 客户端连目标机 docker 部署）
+	NodeTypeGitClone     = "git_clone"     // 源码克隆节点（clone 后打包经对象存储中转给下游构建）
 )
 
 // IsValidNodeType 校验节点类型合法性（编排保存时的白名单）
 func IsValidNodeType(t string) bool {
 	switch t {
-	case NodeTypeShell, NodeTypeBuildKit, NodeTypeArgoCDDeploy:
+	case NodeTypeShell, NodeTypeBuildKit, NodeTypeArgoCDDeploy, NodeTypeSSHDeploy, NodeTypeGitClone:
 		return true
 	}
 	return false

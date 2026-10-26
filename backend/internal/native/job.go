@@ -54,6 +54,11 @@ const (
 	defaultDockerfile = "Dockerfile"
 	jobNamePatternReg = `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	maxJobNameLength  = 253
+
+	// upstream 模式：预签名下载 URL 经 env 注入（短时效凭证不进命令行），
+	// 压缩包落 init 容器根 fs 临时路径（/workspace 为共享卷，不留中间文件）
+	envSourceArchiveURLVar = "SOURCE_ARCHIVE_URL"
+	workspaceArchivePath   = "/tmp/workspace.tar.gz"
 )
 
 // 资源配额：单次构建的用量上限，防止构建挤占平台负载
@@ -82,8 +87,13 @@ type BuildInput struct {
 	// RunID / PipelineID 注入标签：轮询定位与构建历史回查
 	RunID      string
 	PipelineID string
-	// GitSecretName 必填：含 GIT_URL（可含凭证重写）的 Secret
+	// GitSecretName git 模式必填：含 GIT_URL（可含凭证重写）的 Secret；
+	// upstream 模式（SourceArchiveURL 非空）留空
 	GitSecretName string
+	// SourceArchiveURL 上游工作区压缩包的预签名下载 URL（buildkit source=upstream）。
+	// 非空时 init 容器改为下载解包、不再 git clone，GitSecretName 可留空；
+	// URL 为短时效凭证，经 env 注入不进命令行
+	SourceArchiveURL string
 	// GitRef 克隆分支/Tag（空 = 仓库默认分支）
 	GitRef string
 	// GitCloneImage 克隆镜像（空 → DefaultGitCloneImage）
@@ -201,8 +211,8 @@ func validateInput(in BuildInput) error {
 		return fmt.Errorf("RunID 不能为空")
 	case in.PipelineID == "":
 		return fmt.Errorf("PipelineID 不能为空")
-	case in.GitSecretName == "":
-		return fmt.Errorf("GitSecretName 不能为空")
+	case in.SourceArchiveURL == "" && in.GitSecretName == "":
+		return fmt.Errorf("GitSecretName 与 SourceArchiveURL 必须配置其一（git 克隆或上游工作区）")
 	case in.RegistrySecretName == "":
 		return fmt.Errorf("RegistrySecretName 不能为空")
 	case in.ImageRef == "":
@@ -270,26 +280,45 @@ func buildVolumes(in BuildInput) []corev1.Volume {
 	return volumes
 }
 
-// buildInitContainer git 浅克隆：GIT_URL 经 Secret 注入（避免命令行暴露凭证）。
+// buildInitContainer 源码就绪容器，双模式：
+//   - git 模式（SourceArchiveURL 为空）：浅克隆，GIT_URL 经 Secret 注入
+//   - upstream 模式：wget 下载上游工作区压缩包并解包（presigned URL 经 env
+//     注入，不进命令行；alpine 基底 busybox wget 即可，无需装 curl）
+//
 // 特权模式（实机验证结论：部分宿主机内核不支持 rootless user namespaces）
 func buildInitContainer(in BuildInput) corev1.Container {
 	image := in.GitCloneImage
 	if image == "" {
 		image = DefaultGitCloneImage
 	}
+	script := gitCloneScript(in.GitRef)
+	env := gitCloneEnv(in.GitRef)
+	envFrom := []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: in.GitSecretName}}}}
+	if in.SourceArchiveURL != "" {
+		script = upstreamFetchScript()
+		env = []corev1.EnvVar{{Name: envSourceArchiveURLVar, Value: in.SourceArchiveURL}}
+		envFrom = nil // 上游模式无 Git 凭证
+	}
 	return corev1.Container{
 		Name:         gitCloneContainer,
 		Image:        image,
 		Command:      []string{"sh", "-c"},
-		Args:         []string{gitCloneScript(in.GitRef)},
+		Args:         []string{script},
 		WorkingDir:   workspaceMountPath,
-		Env:          gitCloneEnv(in.GitRef),
-		EnvFrom:      []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: in.GitSecretName}}}},
+		Env:          env,
+		EnvFrom:      envFrom,
 		VolumeMounts: []corev1.VolumeMount{{Name: workspaceVolumeName, MountPath: workspaceMountPath}},
 		SecurityContext: &corev1.SecurityContext{
 			Privileged: boolPtr(true),
 		},
 	}
+}
+
+// upstreamFetchScript 下载解包脚本：先落盘再解压（流式解压失败会留半截
+// 工作区；落盘校验完整后才展开），失败即退出由 Job 终态暴露
+func upstreamFetchScript() string {
+	return fmt.Sprintf("set -e && wget -q -O %s \"$%s\" && tar -xzf %s -C %s && rm -f %s",
+		workspaceArchivePath, envSourceArchiveURLVar, workspaceArchivePath, workspaceMountPath, workspaceArchivePath)
 }
 
 // gitCloneScript 浅克隆脚本：%q 转义分支名（service 层已白名单校验，此处双保险）

@@ -90,7 +90,7 @@ export interface UpsertPipelinePayload {
 }
 
 /** DAG 节点类型（与后端 model 常量、executors 执行器注册一致） */
-export type PipelineNodeType = 'shell' | 'buildkit' | 'argocd_deploy'
+export type PipelineNodeType = 'shell' | 'git_clone' | 'buildkit' | 'argocd_deploy' | 'ssh_deploy'
 
 /** DAG 节点定义（pipeline_nodes 行，画布编排的持久化形态） */
 export interface PipelineNodeDef {

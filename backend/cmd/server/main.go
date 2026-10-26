@@ -31,6 +31,7 @@ import (
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/storage"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/jwtx"
@@ -266,6 +267,25 @@ func main() {
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
 	pipelineSvc.RegisterProvider(nativeProvider)
 
+	// 对象存储（S3 兼容，git_clone 工作区中转）：未配置时降级为 Disabled，
+	// 平台其余功能不受影响；桶缺失尽力创建（失败仅告警，执行时再暴露）
+	storeClient, err := storage.New(storage.Config{
+		Endpoint:  cfg.S3.Endpoint,
+		AccessKey: cfg.S3.AccessKey,
+		SecretKey: cfg.S3.SecretKey,
+		Bucket:    cfg.S3.BucketWorkspace,
+		Secure:    cfg.S3.Secure,
+	})
+	if err != nil {
+		logger.L.Warn("对象存储初始化失败，git_clone 节点不可用", zap.Error(err))
+		storeClient = &storage.Client{}
+	}
+	if storeClient.Enabled() {
+		if err := storeClient.EnsureBucket(context.Background()); err != nil {
+			logger.L.Warn("工作区桶不可用（git_clone 执行时将失败）", zap.String("bucket", storeClient.Bucket()), zap.Error(err))
+		}
+	}
+
 	// DAG 流水线引擎：pipeline 仓库即 RunStore（run_nodes 快照/日志拼接写），
 	// 节点事件经平台事件总线广播（SSE 画布刷新 + Webhook）。
 	// 执行器复用 native 构建链路与部署服务，注册表按 node_type 选路
@@ -281,8 +301,10 @@ func main() {
 		},
 	))
 	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient))
-	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo))
+	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo, storeClient))
 	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
+	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeBuilderClient, pipelineRepo, nativeProvider, storeClient))
 	pipelineSvc.SetDAGEngine(dagEngine)
 
 	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)

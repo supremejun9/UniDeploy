@@ -481,3 +481,66 @@ func assertPrivilegedSC(t *testing.T, sc *corev1.SecurityContext, who string) {
 		t.Errorf("%s 容器应为 privileged: true（特权模式实机验证结论）", who)
 	}
 }
+
+// upstream 模式渲染：init 容器改为下载解包（wget 脚本 + URL 经 env 注入），
+// 不再 git clone、不挂 Git 凭证 Secret；主容器与卷不受影响
+func TestBuildJobSpecUpstreamSource(t *testing.T) {
+	in := validBuildInput()
+	in.GitSecretName = ""
+	in.SourceArchiveURL = "http://minio:9000/unideploy-workspace/runs/550e8400-e29b-41d4-a716-446655440000/ws.tar.gz?X-Amz-Signature=abc"
+	job, err := BuildJobSpec(in)
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	initC := job.Spec.Template.Spec.InitContainers[0]
+	script := strings.Join(initC.Args, " ")
+	for _, want := range []string{"wget", "tar -xzf", "SOURCE_ARCHIVE_URL"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("upstream init 脚本缺 %q: %s", want, script)
+		}
+	}
+	if strings.Contains(script, "git clone") {
+		t.Errorf("upstream 模式不应出现 git clone: %s", script)
+	}
+	if len(initC.EnvFrom) != 0 {
+		t.Errorf("upstream 模式不应挂 Git 凭证 Secret, got %v", initC.EnvFrom)
+	}
+	envs := envMap(initC.Env)
+	if !strings.Contains(envs["SOURCE_ARCHIVE_URL"], "X-Amz-Signature=abc") {
+		t.Errorf("下载 URL 应经 env 完整注入, got %q", envs["SOURCE_ARCHIVE_URL"])
+	}
+	// 主容器构建逻辑不变
+	main := job.Spec.Template.Spec.Containers[0]
+	if !strings.Contains(strings.Join(main.Args, " "), "dockerfile.v0") {
+		t.Error("upstream 模式主容器构建参数不应变化")
+	}
+}
+
+// git 模式（SourceArchiveURL 空）渲染保持原状：git clone 脚本 + Secret envFrom
+func TestBuildJobSpecGitModeUnchanged(t *testing.T) {
+	job, err := BuildJobSpec(validBuildInput())
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	initC := job.Spec.Template.Spec.InitContainers[0]
+	script := strings.Join(initC.Args, " ")
+	if !strings.Contains(script, "git clone") || strings.Contains(script, "wget") {
+		t.Errorf("git 模式 init 脚本应保持克隆逻辑: %s", script)
+	}
+	if len(initC.EnvFrom) != 1 || initC.EnvFrom[0].SecretRef.Name != "gitcred-test" {
+		t.Errorf("git 模式应挂 Git 凭证 Secret, got %v", initC.EnvFrom)
+	}
+}
+
+// 校验：GitSecretName 与 SourceArchiveURL 双空拒绝；upstream 模式 GitSecretName 可空
+func TestBuildJobSpecSourceValidation(t *testing.T) {
+	in := validBuildInput()
+	in.GitSecretName = ""
+	if _, err := BuildJobSpec(in); err == nil || !strings.Contains(err.Error(), "必须配置其一") {
+		t.Errorf("双空应拒绝, got %v", err)
+	}
+	in.SourceArchiveURL = "http://minio:9000/x"
+	if _, err := BuildJobSpec(in); err != nil {
+		t.Errorf("upstream 模式 GitSecretName 留空应合法, got %v", err)
+	}
+}

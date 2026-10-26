@@ -66,7 +66,7 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		}
 		seen[name] = struct{}{}
 		if !model.IsValidNodeType(in.NodeType) {
-			return nil, errx.Validation(fmt.Sprintf("节点 %q 的类型 %q 非法（仅支持 shell/buildkit/argocd_deploy）", name, in.NodeType))
+			return nil, errx.Validation(fmt.Sprintf("节点 %q 的类型 %q 非法（仅支持 shell/buildkit/argocd_deploy/ssh_deploy/git_clone）", name, in.NodeType))
 		}
 		// 依赖去空去重保序：画布重复连线不应造成脏数据
 		deps := make([]string, 0, len(in.DependsOn))

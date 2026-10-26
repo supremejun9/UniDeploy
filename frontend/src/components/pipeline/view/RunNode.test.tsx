@@ -3,6 +3,8 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { MarkerType, Position, ReactFlowProvider } from '@xyflow/react'
 import RunNode, { type RunNodeData } from './RunNode'
 import { toFlowModels } from './PipelineRunView'
+import { STAGE_PAD_X, localYOfRow } from '../editor/stageModel'
+import type { RunStageFlowNode } from './PipelineRunView'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 
 function renderNode(status: RunNodeData['status']) {
@@ -108,13 +110,27 @@ function view(partial: Partial<PipelineRunNodeView>): PipelineRunNodeView {
   }
 }
 
-describe('toFlowModels（运行视图数据转换）', () => {
-  it('节点 id 用 node_run_id，边按 node_name 关联上下游', () => {
+describe('toFlowModels（运行视图泳道数据转换）', () => {
+  it('旧数据无 stage_name：单列「默认阶段」，业务节点挂 parentId 且按行槽等距排布', () => {
     const { nodes, edges } = toFlowModels([
       view({ id: 'rn-build', node_name: 'build-1' }),
       view({ id: 'rn-deploy', node_name: 'deploy-1', node_type: 'argocd_deploy', depends_on: ['build-1'] }),
     ])
-    expect(nodes.map((n) => n.id)).toEqual(['rn-build', 'rn-deploy'])
+    // 列 group 在前，业务节点其后
+    expect(nodes[0].type).toBe('stage')
+    const stage = nodes[0] as RunStageFlowNode
+    expect(stage.data.name).toBe('默认阶段')
+    expect(stage.data.childCount).toBe(2)
+    expect(stage.position.x).toBe(0)
+
+    const runNodes = nodes.filter((n) => n.type === 'runNode')
+    expect(runNodes.map((n) => n.id)).toEqual(['rn-build', 'rn-deploy'])
+    expect(runNodes.every((n) => n.parentId === stage.id)).toBe(true)
+    expect(runNodes[0].position).toEqual({ x: STAGE_PAD_X, y: localYOfRow(0) })
+    expect(runNodes[1].position).toEqual({ x: STAGE_PAD_X, y: localYOfRow(1) })
+    expect(runNodes.every((n) => n.draggable === false)).toBe(true)
+
+    // 边按 node_run_id 关联并携带下游状态（中点圆点 SSE 变色数据源）
     expect(edges).toEqual([
       {
         id: 'rn-build->rn-deploy',
@@ -126,6 +142,19 @@ describe('toFlowModels（运行视图数据转换）', () => {
         data: { targetStatus: 'running' },
       },
     ])
+  })
+
+  it('config_snapshot 带 stage_name 时按泳道分列，列序按 position_x', () => {
+    const { nodes } = toFlowModels([
+      view({ id: 'rn-b', node_name: 'build-1', config_snapshot: { stage_name: '构建' }, position_x: 300 }),
+      view({ id: 'rn-s', node_name: 'src-1', node_type: 'shell', config_snapshot: { stage_name: '源' }, position_x: 10 }),
+    ])
+    const stages = nodes.filter((n) => n.type === 'stage') as RunStageFlowNode[]
+    expect(stages.map((s) => s.data.name)).toEqual(['源', '构建'])
+    const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
+    const src = byId['rn-s']
+    const build = byId['rn-b']
+    expect(src.parentId).not.toBe(build.parentId)
   })
 
   it('幽灵依赖（定义已归档/更名）跳过边而非崩溃', () => {

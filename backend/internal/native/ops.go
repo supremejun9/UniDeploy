@@ -66,6 +66,20 @@ func (c *Client) DeleteSecretsByRun(ctx context.Context, runID string) error {
 	return nil
 }
 
+// DeleteSecret 按名删除单个 Secret（幂等：NotFound 视为成功）。
+// 供 SSH 部署节点回收自己的凭证——同 run 并行节点共用 run-id 标签，
+// 不能走 DeleteSecretsByRun 连带误删其他节点的凭证
+func (c *Client) DeleteSecret(ctx context.Context, name string) error {
+	err := c.clientset.CoreV1().Secrets(c.namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if k8serrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("删除 Secret 失败: %w", err)
+	}
+	return nil
+}
+
 // JobPod 返回构建 Job 的 Pod（backoffLimit=0 且 restartPolicy=Never，至多一个；
 // 多个时取最新创建的）
 func (c *Client) JobPod(ctx context.Context, jobName string) (*corev1.Pod, error) {

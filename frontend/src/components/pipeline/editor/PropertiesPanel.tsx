@@ -1,20 +1,20 @@
-import { Card, Form, Input, InputNumber, Typography } from 'antd'
-import { NODE_TYPE_META } from '../dagMeta'
+import { Card, Form, Input, InputNumber, Select, Typography } from 'antd'
+import { buildNotifyScript, metaOfNode } from '../dagMeta'
+import type { Stage } from './stageModel'
 import type { DagFlowNode, DagNodeData } from './types'
 
 interface PropertiesPanelProps {
   selected: DagFlowNode | null
   /** 属性变更即回写画布节点 data（保存时统一转换提交） */
   onChange: (patch: Partial<DagNodeData>) => void
+  /** 泳道阶段候选与当前所属列：提供后显示「所属阶段」下拉 */
+  stages?: Stage[]
+  stageId?: string | null
+  onStageChange?: (stageId: string) => void
 }
 
-const stringConfig = (config: Record<string, unknown>, key: string): string => {
-  const v = config[key]
-  return typeof v === 'string' ? v : ''
-}
-
-/** 右侧属性面板：按节点类型渲染对应 config 表单，变更实时同步画布 */
-export default function PropertiesPanel({ selected, onChange }: PropertiesPanelProps) {
+/** 右侧属性面板：按节点类型/变体渲染对应 config 表单 + 所属阶段下拉，变更实时同步画布 */
+export default function PropertiesPanel({ selected, onChange, stages, stageId, onStageChange }: PropertiesPanelProps) {
   if (!selected) {
     return (
       <Card size="small" title="属性" style={{ width: 280, flexShrink: 0 }}>
@@ -24,10 +24,23 @@ export default function PropertiesPanel({ selected, onChange }: PropertiesPanelP
       </Card>
     )
   }
-  const meta = NODE_TYPE_META[selected.data.nodeType]
   const config = selected.data.config
+  const meta = metaOfNode(selected.data.nodeType, config)
+  const isNotify = config.preset === 'notify'
+  const str = (key: string): string => {
+    const v = config[key]
+    return typeof v === 'string' ? v : ''
+  }
   const setConfig = (key: string, value: unknown) =>
     onChange({ config: { ...config, [key]: value } })
+  // 通知变体：Webhook/消息内容变更时同步合成执行脚本（后端 ShellExecutor 只认 config.script）
+  const setNotify = (patch: { webhook_url?: string; message?: string }) => {
+    const webhook_url = patch.webhook_url ?? str('webhook_url')
+    const message = patch.message ?? str('message')
+    onChange({
+      config: { ...config, webhook_url, message, script: buildNotifyScript(webhook_url, message) },
+    })
+  }
 
   return (
     <Card size="small" title={`属性 · ${selected.data.nodeName}`} style={{ width: 280, flexShrink: 0 }}>
@@ -35,13 +48,53 @@ export default function PropertiesPanel({ selected, onChange }: PropertiesPanelP
         {meta.hint}
       </Typography.Paragraph>
       <Form layout="vertical" size="small" component={false}>
-        {selected.data.nodeType === 'shell' && (
+        {stages && onStageChange && (
+          <Form.Item label="所属阶段（列）" style={{ marginBottom: 10 }}>
+            <Select
+              data-testid="prop-stage"
+              value={stageId ?? undefined}
+              onChange={onStageChange}
+              options={stages.map((s) => ({ value: s.id, label: s.name }))}
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+        )}
+        {selected.data.nodeType === 'shell' && isNotify && (
+          <>
+            <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-notify-webhook"
+                placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"
+                value={str('webhook_url')}
+                onChange={(e) => setNotify({ webhook_url: e.target.value })}
+              />
+            </Form.Item>
+            <Form.Item label="消息内容" required style={{ marginBottom: 10 }}>
+              <Input.TextArea
+                data-testid="prop-notify-message"
+                rows={5}
+                placeholder={'构建成功：{{app}} 已发布到 prod'}
+                value={str('message')}
+                onChange={(e) => setNotify({ message: e.target.value })}
+              />
+            </Form.Item>
+            <Form.Item label="镜像" style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-shell-image"
+                placeholder="curlimages/curl:8.12.1"
+                value={str('image')}
+                onChange={(e) => setConfig('image', e.target.value)}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'shell' && !isNotify && (
           <>
             <Form.Item label="镜像" style={{ marginBottom: 10 }}>
               <Input
                 data-testid="prop-shell-image"
                 placeholder="alpine:3.20"
-                value={stringConfig(config, 'image')}
+                value={str('image')}
                 onChange={(e) => setConfig('image', e.target.value)}
               />
             </Form.Item>
@@ -50,21 +103,78 @@ export default function PropertiesPanel({ selected, onChange }: PropertiesPanelP
                 data-testid="prop-shell-script"
                 rows={8}
                 placeholder={'set -e\necho hello'}
-                value={stringConfig(config, 'script')}
+                value={str('script')}
                 onChange={(e) => setConfig('script', e.target.value)}
               />
             </Form.Item>
           </>
         )}
+        {selected.data.nodeType === 'git_clone' && (
+          <>
+            <Form.Item label="分支 / Tag" style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-clone-ref"
+                placeholder="留空则取触发参数 TAG，再回退 BRANCH 或仓库默认分支"
+                value={str('git_ref')}
+                onChange={(e) => setConfig('git_ref', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="克隆深度" style={{ marginBottom: 10 }}>
+              <InputNumber
+                data-testid="prop-clone-depth"
+                min={1}
+                max={1000}
+                style={{ width: '100%' }}
+                placeholder="1"
+                value={str('depth') ? Number(str('depth')) : undefined}
+                onChange={(v) => setConfig('depth', v == null ? '' : String(v))}
+              />
+            </Form.Item>
+            <Form.Item label="拉取子模块" style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-clone-submodules"
+                value={str('submodules') === 'true'}
+                options={[
+                  { value: false, label: '不拉取' },
+                  { value: true, label: '初始化并拉取（--recurse）' },
+                ]}
+                onChange={(v) => setConfig('submodules', v ? 'true' : '')}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+          </>
+        )}
         {selected.data.nodeType === 'buildkit' && (
-          <Form.Item label="镜像 Tag" style={{ marginBottom: 10 }}>
-            <Input
-              data-testid="prop-buildkit-tag"
-              placeholder="留空则由触发参数 TAG 推导"
-              value={stringConfig(config, 'image_tag')}
-              onChange={(e) => setConfig('image_tag', e.target.value)}
-            />
-          </Form.Item>
+          <>
+            <Form.Item label="源码来源" style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-buildkit-source"
+                value={str('source') || 'git'}
+                options={[
+                  { value: 'git', label: '原生 Git 拉取（流水线仓库）' },
+                  { value: 'upstream', label: '上游节点提供（git_clone 产出）' },
+                ]}
+                onChange={(v) => setConfig('source', v === 'git' ? '' : v)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            {(str('source') || 'git') === 'upstream' && (
+              <Form.Item label="上游工作区" style={{ marginBottom: 10 }}>
+                <Input
+                  value="WORKSPACE_REF（由上游 git_clone 节点产出，自动注入）"
+                  disabled
+                />
+              </Form.Item>
+            )}
+            <Form.Item label="镜像 Tag" style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-buildkit-tag"
+                placeholder="留空则由触发参数 TAG 推导"
+                value={str('image_tag')}
+                onChange={(e) => setConfig('image_tag', e.target.value)}
+              />
+            </Form.Item>
+          </>
         )}
         {selected.data.nodeType === 'argocd_deploy' && (
           <>
@@ -72,7 +182,7 @@ export default function PropertiesPanel({ selected, onChange }: PropertiesPanelP
               <Input
                 data-testid="prop-deploy-app"
                 placeholder="应用名（平台内注册名）"
-                value={stringConfig(config, 'app_name')}
+                value={str('app_name')}
                 onChange={(e) => setConfig('app_name', e.target.value)}
               />
             </Form.Item>
@@ -80,8 +190,92 @@ export default function PropertiesPanel({ selected, onChange }: PropertiesPanelP
               <Input
                 data-testid="prop-deploy-env"
                 placeholder="环境名（如 prod）"
-                value={stringConfig(config, 'env_name')}
+                value={str('env_name')}
                 onChange={(e) => setConfig('env_name', e.target.value)}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'ssh_deploy' && (
+          <>
+            <Form.Item label="主机 IP" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-ssh-host"
+                placeholder="192.168.1.10 或 deploy.example.com"
+                value={str('host')}
+                onChange={(e) => setConfig('host', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="SSH 端口" style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-ssh-port"
+                placeholder="22"
+                value={str('port')}
+                onChange={(e) => setConfig('port', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="用户名" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-ssh-username"
+                placeholder="root"
+                value={str('username')}
+                onChange={(e) => setConfig('username', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="认证方式" required style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-ssh-auth-type"
+                value={str('auth_type') || 'password'}
+                options={[
+                  { value: 'password', label: '密码' },
+                  { value: 'private_key', label: '私钥' },
+                ]}
+                onChange={(v) => setConfig('auth_type', v)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            {(str('auth_type') || 'password') === 'password' ? (
+              <Form.Item label="密码" required style={{ marginBottom: 10 }}>
+                <Input.Password
+                  data-testid="prop-ssh-password"
+                  placeholder="目标机登录密码（经 K8s Secret 挂载，不落日志）"
+                  value={str('password')}
+                  onChange={(e) => setConfig('password', e.target.value)}
+                />
+              </Form.Item>
+            ) : (
+              <Form.Item label="私钥内容" required style={{ marginBottom: 10 }}>
+                <Input.TextArea
+                  data-testid="prop-ssh-private-key"
+                  rows={5}
+                  placeholder={'-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----'}
+                  value={str('private_key')}
+                  onChange={(e) => setConfig('private_key', e.target.value)}
+                />
+              </Form.Item>
+            )}
+            <Form.Item label="镜像地址" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-ssh-image"
+                placeholder="harbor.local/dist/app:v1 或 ${IMAGE_REF}"
+                value={str('image')}
+                onChange={(e) => setConfig('image', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="容器名" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-ssh-container"
+                placeholder="my-app"
+                value={str('container_name')}
+                onChange={(e) => setConfig('container_name', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="端口映射" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-ssh-ports"
+                placeholder="8080:80"
+                value={str('ports')}
+                onChange={(e) => setConfig('ports', e.target.value)}
               />
             </Form.Item>
           </>

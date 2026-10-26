@@ -4,7 +4,7 @@ import { buildNodeLogsWebSocketUrl, type NodeLogFrame } from '../../../api/pipel
 import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
 import LogViewer from '../../LogViewer'
-import { NODE_STATUS_STYLE, NODE_TYPE_META } from '../dagMeta'
+import { NODE_STATUS_STYLE, metaOfNode } from '../dagMeta'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 
 interface NodeLogDrawerProps {
@@ -91,7 +91,7 @@ export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
   }, [node])
 
   const statusStyle = node ? (NODE_STATUS_STYLE[node.status] ?? NODE_STATUS_STYLE.pending) : null
-  const nodeMeta = node ? NODE_TYPE_META[node.node_type] : null
+  const nodeMeta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
 
   return (
     <Drawer

@@ -168,7 +168,7 @@ func newFakePipelineProvider() *fakePipelineProvider {
 func (f *fakePipelineProvider) ProviderName() string { return "fake" }
 func (f *fakePipelineProvider) Configured() bool     { return true }
 
-func (f *fakePipelineProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*TriggerResult, error) {
+func (f *fakePipelineProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*TriggerResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.triggerErr != nil {

@@ -6,32 +6,90 @@ import (
 	"maps"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/storage"
+)
+
+// buildkit 源码来源：config.source 合法值（缺省 = 原生 git 克隆，向后兼容老流水线）
+const (
+	buildSourceGit      = "git"
+	buildSourceUpstream = "upstream"
+
+	// upstreamDownloadTTL 上游工作区下载凭证时效：覆盖 2Gi 级解压构建全程的一半，
+	// 短于 git_clone 上传 TTL（凭证各司其职、最小暴露面）
+	upstreamDownloadTTL = 30 * time.Minute
 )
 
 // BuildKitExecutor 镜像构建节点：直接复用 NativeProvider 的构建链路
 // （git/registry 凭证 Secret 渲染、BuildKit 特权 Job、两容器增量日志）。
 // 构建成功后 ReportOutput("IMAGE_REF", ...)，下游部署节点经 Variables 消费；
 // 上报值与 Job 实际推送镜像同参同源推导，必然一致。
-// config: image_tag（可选，注入 TAG 参数决定产物 tag；缺省走触发参数/应用配置推导）
+// config: source（git=原生克隆[默认] | upstream=消费上游 WORKSPACE_REF 压缩包）、
+// image_tag（可选，注入 TAG 参数决定产物 tag；缺省走触发参数/应用配置推导）
 type BuildKitExecutor struct {
 	provider *service.NativeProvider
 	runs     *repository.PipelineRepository
+	store    *storage.Client
 }
 
 // 编译期接口满足性检查
 var _ pipeline.TaskExecutor = (*BuildKitExecutor)(nil)
 
-func NewBuildKitExecutor(provider *service.NativeProvider, runs *repository.PipelineRepository) *BuildKitExecutor {
-	return &BuildKitExecutor{provider: provider, runs: runs}
+func NewBuildKitExecutor(provider *service.NativeProvider, runs *repository.PipelineRepository, store *storage.Client) *BuildKitExecutor {
+	return &BuildKitExecutor{provider: provider, runs: runs, store: store}
 }
 
 func (e *BuildKitExecutor) Type() string { return "buildkit" }
 
+// buildSource 校验后的源码来源配置
+type buildSource struct {
+	mode      string // git | upstream
+	objectKey string // upstream 模式：上游产出的对象键
+}
+
+// parseBuildSource 解析并校验 config.source 与上游产出变量：
+// 非法取值直接拒绝（防笔误静默回落 git 模式构建了错误源码）；
+// upstream 模式缺失 WORKSPACE_REF 或键非法时立即报错（节点失败），
+// 而不是等 init 容器下载 404 才暴露
+func parseBuildSource(cfg model.JSONMap, vars map[string]string) (*buildSource, error) {
+	switch configStr(cfg, "source") {
+	case "", buildSourceGit:
+		return &buildSource{mode: buildSourceGit}, nil
+	case buildSourceUpstream:
+		key := vars["WORKSPACE_REF"]
+		if key == "" {
+			return nil, fmt.Errorf("源码来源为上游节点，但未获取到 WORKSPACE_REF（请确认上游 git_clone 节点已成功执行并产出该变量）")
+		}
+		if err := storage.ValidateObjectKey(key); err != nil {
+			return nil, fmt.Errorf("上游工作区引用非法: %w", err)
+		}
+		return &buildSource{mode: buildSourceUpstream, objectKey: key}, nil
+	default:
+		return nil, fmt.Errorf("source 取值非法（仅允许 git / upstream）: %s", configStr(cfg, "source"))
+	}
+}
+
 func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
+	// 源码来源判定先行：upstream 模式的变量/键校验在创建任何集群资源前完成
+	src, err := parseBuildSource(tc.Node.Config, tc.Variables)
+	if err != nil {
+		return err
+	}
+	var downloadURL string
+	if src.mode == buildSourceUpstream {
+		if !e.store.Enabled() {
+			return fmt.Errorf("平台未配置对象存储（S3_ENDPOINT 等），无法下载上游工作区")
+		}
+		downloadURL, err = e.store.PresignGetObjectTTL(ctx, src.objectKey, upstreamDownloadTTL)
+		if err != nil {
+			return fmt.Errorf("生成上游工作区下载签名失败: %w", err)
+		}
+		tc.WriteLog("源码来源: 上游工作区 " + src.objectKey)
+	}
 	// 定位 run → pipeline（native 触发链路按 pipeline 维度渲染凭证与参数）
 	run, err := e.runs.FindRunByID(ctx, tc.RunID.String())
 	if err != nil {
@@ -53,8 +111,9 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 		return fmt.Errorf("推导产物镜像引用失败: %w", err)
 	}
 
-	// 触发构建：nodeRunID 作为 Job 命名与凭证 Secret 回收的关联键
-	result, err := e.provider.TriggerBuild(ctx, run.Pipeline, tc.NodeRunID.String(), params)
+	// 触发构建：nodeRunID 作为 Job 命名与凭证 Secret 回收的关联键；
+	// upstream 模式传预签名下载 URL（构建侧不再解析 Git 凭证）
+	result, err := e.provider.TriggerBuild(ctx, run.Pipeline, tc.NodeRunID.String(), params, downloadURL)
 	if err != nil {
 		return err
 	}

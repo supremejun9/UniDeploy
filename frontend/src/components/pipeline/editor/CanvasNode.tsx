@@ -1,8 +1,9 @@
 import type { CSSProperties } from 'react'
-import { Handle, Position, useReactFlow } from '@xyflow/react'
+import { Handle, Position } from '@xyflow/react'
 import { PlusOutlined } from '@ant-design/icons'
 import { Typography } from 'antd'
-import { NODE_TYPE_META, NODE_HEIGHT, NODE_WIDTH, makeDagEdge, nodeSummary, nextNodeName } from '../dagMeta'
+import { NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
+import { useOptionalStagedFlow } from './useStagedFlow'
 import type { DagNodeData } from './types'
 
 const handleStyle = (color: string): CSSProperties => ({
@@ -34,46 +35,15 @@ const addBtnBase: CSSProperties = {
 
 /**
  * 编辑器自定义节点：圆角卡片 + 类型图标 + 名称/类型 + 执行摘要。
- * 左侧 target 手柄接上游，右侧 source 手柄连下游（依赖方向自左向右）。
- * 右缘「+」= 串行下游并自动连线；下缘「+并行」= 复制当前入边形成并行分支。
+ * 左侧 target 手柄接上游，右侧 source 手柄连下游（依赖方向自左向右，跨阶段列）。
+ * 右缘「+」= 右侧新建阶段并串行连线；下缘「+并行」= 同列末行复制入边形成并行分支。
+ * 泳道操作经 StagedFlowContext 下发；无 Provider（复用场景）时隐藏快捷钮。
  */
 export default function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean }) {
-  const meta = NODE_TYPE_META[data.nodeType]
+  const meta = metaOfNode(data.nodeType, data.config)
   const Icon = meta.icon
-  const { setNodes, setEdges, getNodes, getEdges } = useReactFlow()
+  const ctx = useOptionalStagedFlow()
   const summary = nodeSummary(data.nodeType, data.config)
-
-  const addNode = (parallel: boolean) => {
-    const nodes = getNodes()
-    const name = nextNodeName(nodes.map((n) => n.id), data.nodeType)
-    const origin = nodes.find((n) => n.id === data.nodeName)?.position ?? { x: 0, y: 0 }
-    setNodes((nds) => [
-      ...nds,
-      {
-        id: name,
-        type: 'dagNode' as const,
-        // 串行：右侧新层；并行：正下方同层
-        position: parallel
-          ? { x: origin.x, y: origin.y + NODE_HEIGHT + 40 }
-          : { x: origin.x + NODE_WIDTH + 96, y: origin.y },
-        data: {
-          nodeName: name,
-          nodeType: data.nodeType,
-          config: { ...NODE_TYPE_META[data.nodeType].defaultConfig },
-          timeoutSeconds: null,
-        },
-      },
-    ])
-    if (parallel) {
-      const incoming = getEdges().filter((e) => e.target === data.nodeName)
-      setEdges((eds) => [
-        ...eds,
-        ...incoming.map((e) => makeDagEdge(`${e.source}->${name}`, e.source, name)),
-      ])
-    } else {
-      setEdges((eds) => [...eds, makeDagEdge(`${data.nodeName}->${name}`, data.nodeName, name)])
-    }
-  }
 
   return (
     <div
@@ -133,39 +103,43 @@ export default function CanvasNode({ data, selected }: { data: DagNodeData; sele
       )}
       <Handle type="target" position={Position.Left} className="dag-handle" style={handleStyle(meta.color)} />
       <Handle type="source" position={Position.Right} className="dag-handle" style={handleStyle(meta.color)} />
-      <span
-        data-testid="add-serial"
-        className="dag-add-btn"
-        title="在右侧添加串行节点并自动连线"
-        style={{
-          ...addBtnBase,
-          right: -40,
-          top: '50%',
-          transform: 'translateY(-50%)',
-          width: 26,
-          height: 26,
-          justifyContent: 'center',
-          padding: 0,
-        }}
-        onClick={(e) => {
-          e.stopPropagation()
-          addNode(false)
-        }}
-      >
-        <PlusOutlined style={{ fontSize: 11 }} />
-      </span>
-      <span
-        data-testid="add-parallel"
-        className="dag-add-btn"
-        title="在下方添加并行节点（共享当前上游）"
-        style={{ ...addBtnBase, bottom: -28, left: '50%', transform: 'translateX(-50%)', padding: '1px 8px' }}
-        onClick={(e) => {
-          e.stopPropagation()
-          addNode(true)
-        }}
-      >
-        <PlusOutlined style={{ fontSize: 10 }} /> 并行
-      </span>
+      {ctx && (
+        <>
+          <span
+            data-testid="add-serial"
+            className="dag-add-btn nodrag"
+            title="在右侧新建阶段并串行连线"
+            style={{
+              ...addBtnBase,
+              right: -40,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              width: 26,
+              height: 26,
+              justifyContent: 'center',
+              padding: 0,
+            }}
+            onClick={(e) => {
+              e.stopPropagation()
+              ctx.addSerialDownstream(data.nodeName)
+            }}
+          >
+            <PlusOutlined style={{ fontSize: 11 }} />
+          </span>
+          <span
+            data-testid="add-parallel"
+            className="dag-add-btn nodrag"
+            title="在本阶段末尾添加并行节点（共享当前上游）"
+            style={{ ...addBtnBase, bottom: -28, left: '50%', transform: 'translateX(-50%)', padding: '1px 8px' }}
+            onClick={(e) => {
+              e.stopPropagation()
+              ctx.addParallelSibling(data.nodeName)
+            }}
+          >
+            <PlusOutlined style={{ fontSize: 10 }} /> 并行
+          </span>
+        </>
+      )}
     </div>
   )
 }

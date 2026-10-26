@@ -94,14 +94,18 @@ func (p *NativeProvider) Configured() bool {
 }
 
 // TriggerBuild 创建构建凭证 Secret×2~3 与构建 Job，返回 Job 名作为外部引用。
-// 失败路径回收已建资源，避免留下带凭证的孤儿 Secret
-func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*TriggerResult, error) {
-	input, err := p.buildInput(ctx, pipeline, runID, params)
+// 失败路径回收已建资源，避免留下带凭证的孤儿 Secret。
+// sourceArchiveURL 非空走 upstream 模式：不建 Git 凭证 Secret，
+// init 容器改为下载上游工作区压缩包（见 native.BuildInput.SourceArchiveURL）
+func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*TriggerResult, error) {
+	input, err := p.buildInput(ctx, pipeline, runID, params, sourceArchiveURL)
 	if err != nil {
 		return nil, err
 	}
-	if err := p.client.CreateSecret(ctx, input.gitSecret); err != nil {
-		return nil, errx.ServiceUnavailable("创建 Git 凭证 Secret 失败: " + err.Error())
+	if input.gitSecret != nil {
+		if err := p.client.CreateSecret(ctx, input.gitSecret); err != nil {
+			return nil, errx.ServiceUnavailable("创建 Git 凭证 Secret 失败: " + err.Error())
+		}
 	}
 	if err := p.client.CreateSecret(ctx, input.registrySecret); err != nil {
 		p.cleanupSecrets(input.runID)
@@ -136,23 +140,29 @@ type nativeBuild struct {
 	dependencySecret *corev1.Secret
 }
 
-// buildInput 从应用、凭证与参数推导构建输入；任何缺失前置拒绝（不产生半成品资源）
-func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*nativeBuild, error) {
+// buildInput 从应用、凭证与参数推导构建输入；任何缺失前置拒绝（不产生半成品资源）。
+// sourceArchiveURL 非空（upstream 模式）时跳过 Git 仓库解析与凭证——
+// 源码来自上游节点产物，仅镜像仓库凭证与构建参数仍按原链路推导
+func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*nativeBuild, error) {
 	app, err := p.apps.FindByID(ctx, pipeline.ApplicationID)
 	if err != nil {
 		return nil, errx.NotFound("应用不存在")
 	}
-	if strings.TrimSpace(app.GitRepo) == "" {
-		return nil, errx.Validation("应用未配置源码 Git 仓库地址，无法执行 Native 构建")
-	}
-	// MVP 边界：仅支持已接入 GitLab 的仓库（按 host 匹配平台 GitLab 接入配置）
-	gitToken, err := p.resolveGitToken(ctx, app.GitRepo)
-	if err != nil {
-		return nil, err
-	}
-	gitURL, err := rewriteGitURL(app.GitRepo, gitToken)
-	if err != nil {
-		return nil, errx.Validation("Git 仓库地址无法解析: " + err.Error())
+	var gitURL string
+	var gitSecretSpec *corev1.Secret
+	if sourceArchiveURL == "" {
+		if strings.TrimSpace(app.GitRepo) == "" {
+			return nil, errx.Validation("应用未配置源码 Git 仓库地址，无法执行 Native 构建")
+		}
+		// MVP 边界：仅支持已接入 GitLab 的仓库（按 host 匹配平台 GitLab 接入配置）
+		gitToken, err := p.resolveGitToken(ctx, app.GitRepo)
+		if err != nil {
+			return nil, err
+		}
+		gitURL, err = rewriteGitURL(app.GitRepo, gitToken)
+		if err != nil {
+			return nil, errx.Validation("Git 仓库地址无法解析: " + err.Error())
+		}
 	}
 	if app.RegistryCredentialID == "" {
 		return nil, errx.Validation("应用未配置镜像仓库凭证，无法执行 Native 构建")
@@ -202,7 +212,8 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		JobName:              jobName,
 		RunID:                runID,
 		PipelineID:           pipeline.ID,
-		GitSecretName:        native.SecretName(jobName, "git"),
+		GitSecretName:        "",
+		SourceArchiveURL:     sourceArchiveURL,
 		GitRef:               gitRef,
 		GitCloneImage:        p.gitCloneImage,
 		RegistrySecretName:   native.SecretName(jobName, "reg"),
@@ -216,10 +227,14 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		DependencyMounts:     depMounts,
 		TimeoutSeconds:       timeoutSeconds,
 	}
+	if sourceArchiveURL == "" {
+		spec.GitSecretName = native.SecretName(jobName, "git")
+		gitSecretSpec = gitSecret(spec.GitSecretName, pipeline, runID, gitURL)
+	}
 	return &nativeBuild{
 		runID:            runID,
 		spec:             spec,
-		gitSecret:        gitSecret(spec.GitSecretName, pipeline, runID, gitURL),
+		gitSecret:        gitSecretSpec,
 		registrySecret:   registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
 		dependencySecret: depSecret,
 	}, nil
@@ -544,12 +559,44 @@ func (p *NativeProvider) cleanupSecrets(runID string) {
 	}
 }
 
+// ResolveGitURL 解析流水线绑定应用的克隆地址（含 token 重写）。
+// DAG git_clone 节点与 native 构建同源：仓库唯一来源是应用配置 app.GitRepo，
+// 仅支持平台已接入 GitLab 的仓库（按 host 匹配 token）。与 buildInput 的
+// 解析段刻意保持同链路（resolveGitToken + rewriteGitURL），不共用代码段——
+// native 构建的 source=git 路径保持绝对不动
+func (p *NativeProvider) ResolveGitURL(ctx context.Context, pipeline *model.Pipeline) (string, error) {
+	app, err := p.apps.FindByID(ctx, pipeline.ApplicationID)
+	if err != nil {
+		return "", errx.NotFound("应用不存在")
+	}
+	if strings.TrimSpace(app.GitRepo) == "" {
+		return "", errx.Validation("应用未配置源码 Git 仓库地址，无法执行源码克隆")
+	}
+	gitToken, err := p.resolveGitToken(ctx, app.GitRepo)
+	if err != nil {
+		return "", err
+	}
+	gitURL, err := rewriteGitURL(app.GitRepo, gitToken)
+	if err != nil {
+		return "", errx.Validation("Git 仓库地址无法解析: " + err.Error())
+	}
+	return gitURL, nil
+}
+
+// GitCloneImage 暴露配置的克隆镜像（git_clone 节点 Job 与 native 构建同源）
+func (p *NativeProvider) GitCloneImage() string {
+	if p.gitCloneImage != "" {
+		return p.gitCloneImage
+	}
+	return native.DefaultGitCloneImage
+}
+
 // ResolveImageRef 推导一次构建的产物镜像引用（与 buildInput 同源规则：
 // registry host/project + 应用名派生 + tag 清洗），供 DAG 构建节点在触发前
 // 获得 IMAGE_REF 供下游部署节点消费。复用全量推导含 git/registry 前置校验，
 // 不创建任何集群资源（runID 仅参与命名推导，传空串安全）
 func (p *NativeProvider) ResolveImageRef(ctx context.Context, pipeline *model.Pipeline, params map[string]string) (string, error) {
-	input, err := p.buildInput(ctx, pipeline, "", params)
+	input, err := p.buildInput(ctx, pipeline, "", params, "")
 	if err != nil {
 		return "", err
 	}

@@ -143,7 +143,7 @@ func TestNativeProviderTriggerBuild(t *testing.T) {
 	)
 	pipeline := &model.Pipeline{ID: "pipeline-uuid-1", ApplicationID: app.ID, Provider: model.PipelineProviderNative}
 
-	result, err := p.TriggerBuild(context.Background(), pipeline, "550e8400-e29b-41d4-a716-446655440000", model.ParamMap{"BRANCH": "main"})
+	result, err := p.TriggerBuild(context.Background(), pipeline, "550e8400-e29b-41d4-a716-446655440000", model.ParamMap{"BRANCH": "main"}, "")
 	if err != nil {
 		t.Fatalf("触发失败: %v", err)
 	}
@@ -203,6 +203,66 @@ func TestNativeProviderTriggerBuild(t *testing.T) {
 	}
 }
 
+// ResolveGitURL：git_clone 节点与 native 构建同源的克隆地址解析。
+// 正常路径（GitLab 接入匹配 → token 重写）与无仓库/未接入的拒绝分支
+func TestNativeProviderResolveGitURL(t *testing.T) {
+	db := testServiceDB(t)
+	app := &model.Application{
+		Name:           "clone-app",
+		GitRepo:        "https://gitlab.example.com/team/clone-app.git",
+		DockerfilePath: "/Dockerfile",
+		RegistryURL:    "https://harbor.example.com",
+		CreatedBy:      "ut",
+	}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(app) })
+	repo := &model.GitLabRepo{
+		Name: fmt.Sprintf("ut-gl-clone-%d", time.Now().UnixNano()),
+		URL:  "https://gitlab.example.com",
+	}
+	repo.Token = "glpat-token"
+	if err := db.Create(repo).Error; err != nil {
+		t.Fatalf("创建 GitLab 接入失败: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(repo) })
+
+	p := NewNativeProvider(
+		native.NewClientWithClientset("", fake.NewSimpleClientset()),
+		repository.NewApplicationRepository(db),
+		nil,
+		repository.NewGitLabRepoRepository(db),
+		NativeProviderConfig{},
+	)
+	pipeline := &model.Pipeline{ID: "pipeline-uuid-1", ApplicationID: app.ID, Provider: model.PipelineProviderDAG}
+
+	gitURL, err := p.ResolveGitURL(context.Background(), pipeline)
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if !strings.Contains(gitURL, "oauth2:glpat-token@gitlab.example.com") {
+		t.Errorf("URL 应含 token 重写: %s", gitURL)
+	}
+
+	// 未配置仓库 → 拒绝
+	if err := db.Model(app).Update("git_repo", " ").Error; err != nil {
+		t.Fatalf("更新应用失败: %v", err)
+	}
+	noRepo := &model.Pipeline{ID: "pipeline-uuid-2", ApplicationID: app.ID, Provider: model.PipelineProviderDAG}
+	if _, err := p.ResolveGitURL(context.Background(), noRepo); err == nil || !strings.Contains(err.Error(), "Git 仓库") {
+		t.Errorf("应用无仓库应报错, got %v", err)
+	}
+
+	// GitLab 未接入的 host → 拒绝
+	if err := db.Model(app).Update("git_repo", "https://github.com/team/x.git").Error; err != nil {
+		t.Fatalf("更新应用失败: %v", err)
+	}
+	if _, err := p.ResolveGitURL(context.Background(), noRepo); err == nil {
+		t.Error("未接入 host 应拒绝")
+	}
+}
+
 // GitLab 未接入的仓库触发前拒绝（MVP 决策：明确报错不静默），且不产生任何资源
 func TestNativeProviderRejectsUnmatchedGitHost(t *testing.T) {
 	db := testServiceDB(t)
@@ -227,7 +287,7 @@ func TestNativeProviderRejectsUnmatchedGitHost(t *testing.T) {
 		repository.NewGitLabRepoRepository(db),
 		NativeProviderConfig{},
 	)
-	_, err := p.TriggerBuild(context.Background(), &model.Pipeline{ApplicationID: app.ID}, "run-1", nil)
+	_, err := p.TriggerBuild(context.Background(), &model.Pipeline{ApplicationID: app.ID}, "run-1", nil, "")
 	if err == nil {
 		t.Fatal("未接入仓库应被拒绝")
 	}
@@ -396,7 +456,7 @@ func TestNativeProviderDependencyCredentials(t *testing.T) {
 			"build_credential_ids": maven.ID + ", " + gitCred.ID,
 		},
 	}
-	result, err := p.TriggerBuild(context.Background(), pipeline, "660e8400-e29b-41d4-a716-446655440000", model.ParamMap{"BRANCH": "main"})
+	result, err := p.TriggerBuild(context.Background(), pipeline, "660e8400-e29b-41d4-a716-446655440000", model.ParamMap{"BRANCH": "main"}, "")
 	if err != nil {
 		t.Fatalf("触发失败: %v", err)
 	}
@@ -505,7 +565,7 @@ func TestNativeProviderRejectsMissingBuildCredentials(t *testing.T) {
 		Provider:      model.PipelineProviderNative,
 		NativeConfig:  model.ParamMap{"build_credential_ids": "00000000-0000-0000-0000-000000000000"},
 	}
-	_, err := p.TriggerBuild(context.Background(), pipeline, "770e8400-e29b-41d4-a716-446655440000", nil)
+	_, err := p.TriggerBuild(context.Background(), pipeline, "770e8400-e29b-41d4-a716-446655440000", nil, "")
 	if err == nil {
 		t.Fatal("绑定不存在的凭证应被拒绝")
 	}
@@ -625,5 +685,84 @@ func TestProviderUnavailableMessage(t *testing.T) {
 	}
 	if msg := providerUnavailableMessage(model.PipelineProviderJenkins); !strings.Contains(msg, "JENKINS_URL") {
 		t.Fatalf("jenkins 未就绪提示应包含 JENKINS_URL: %s", msg)
+	}
+}
+
+// upstream 模式构建：app 无 GitRepo、平台无 GitLab 接入也能触发（源码来自
+// 上游产物）；仅建 registry Secret，Job init 容器走下载解包而非 git clone
+func TestNativeProviderTriggerBuildUpstreamSource(t *testing.T) {
+	db := testServiceDB(t)
+	app := &model.Application{
+		Name:           "upstream-app",
+		DockerfilePath: "/Dockerfile",
+		RegistryType:   model.CredentialTypeHarbor,
+		RegistryURL:    "https://harbor.example.com",
+		RegistryProject: "team-a",
+		CreatedBy:      "ut",
+	}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(app) })
+	cred := &model.RegistryCredential{
+		Name:        fmt.Sprintf("ut-cred-%d", time.Now().UnixNano()),
+		Type:        model.CredentialTypeHarbor,
+		Username:    "harbor-user",
+		Secret:      "harbor-pass",
+		RegistryURL: "https://harbor.example.com",
+	}
+	if err := db.Create(cred).Error; err != nil {
+		t.Fatalf("创建凭证失败: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(cred) })
+	app.RegistryCredentialID = cred.ID
+	if err := db.Save(app).Error; err != nil {
+		t.Fatalf("回填应用凭证引用失败: %v", err)
+	}
+
+	cs := fake.NewSimpleClientset()
+	p := NewNativeProvider(
+		native.NewClientWithClientset("", cs),
+		repository.NewApplicationRepository(db),
+		repository.NewRegistryCredentialRepository(db),
+		repository.NewGitLabRepoRepository(db),
+		NativeProviderConfig{},
+	)
+	pipeline := &model.Pipeline{ID: "pipeline-uuid-9", ApplicationID: app.ID, Provider: model.PipelineProviderNative}
+	ctx := context.Background()
+
+	// upstream 模式 + 无 GitRepo：不解析 Git 凭证，直接触发成功
+	downloadURL := "http://minio:9000/unideploy-workspace/runs/770e8400-e29b-41d4-a716-446655440000/ws.tar.gz?X-Amz-Signature=tok"
+	result, err := p.TriggerBuild(ctx, pipeline, "770e8400-e29b-41d4-a716-446655440000", model.ParamMap{"BRANCH": "main"}, downloadURL)
+	if err != nil {
+		t.Fatalf("upstream 触发失败: %v", err)
+	}
+	secrets, err := cs.CoreV1().Secrets(native.DefaultNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("列出 Secret 失败: %v", err)
+	}
+	if len(secrets.Items) != 1 || secrets.Items[0].Type != corev1.SecretTypeDockerConfigJson {
+		t.Fatalf("upstream 模式应只建 registry Secret, got %+v", secrets.Items)
+	}
+	job, err := cs.BatchV1().Jobs(native.DefaultNamespace).Get(ctx, result.ExternalRef, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Job 未创建: %v", err)
+	}
+	initC := job.Spec.Template.Spec.InitContainers[0]
+	script := strings.Join(initC.Args, " ")
+	if !strings.Contains(script, "wget") || strings.Contains(script, "git clone") {
+		t.Errorf("upstream init 脚本应为下载解包: %s", script)
+	}
+	envs := map[string]string{}
+	for _, e := range initC.Env {
+		envs[e.Name] = e.Value
+	}
+	if envs["SOURCE_ARCHIVE_URL"] != downloadURL {
+		t.Errorf("SOURCE_ARCHIVE_URL 注入不符: %q", envs["SOURCE_ARCHIVE_URL"])
+	}
+
+	// 回归确认：同环境 git 模式（URL 空 + 无 GitRepo）仍被拒绝
+	if _, err := p.TriggerBuild(ctx, pipeline, "880e8400-e29b-41d4-a716-446655440000", nil, ""); err == nil {
+		t.Error("git 模式缺 GitRepo 应拒绝")
 	}
 }

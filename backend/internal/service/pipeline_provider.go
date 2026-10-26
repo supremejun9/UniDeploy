@@ -32,8 +32,10 @@ type PipelineProvider interface {
 	Configured() bool
 	// TriggerBuild 触发一次参数化构建，返回引擎侧构建标识。
 	// pipeline 携带引擎选型与配置（native 引擎经此读取应用/凭证等关联数据），
-	// runID 为本地运行记录 ID（native 引擎据此派生 Job 名与资源标签）
-	TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*TriggerResult, error)
+	// runID 为本地运行记录 ID（native 引擎据此派生 Job 名与资源标签）；
+	// sourceArchiveURL 非空时走上游工作区模式（DAG git_clone 产出的压缩包
+	// 预签名下载 URL），空串保持原生 git 克隆行为
+	TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*TriggerResult, error)
 	// GetBuildStatus 查询构建状态（标准状态常量）
 	GetBuildStatus(ctx context.Context, job string, buildID int) (string, error)
 	// GetBuildLogs 增量拉取构建日志：返回新增行与下一次偏移
@@ -94,7 +96,7 @@ func (p *JenkinsProvider) Configured() bool {
 	return p.client != nil && p.client.Configured()
 }
 
-func (p *JenkinsProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string) (*TriggerResult, error) {
+func (p *JenkinsProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*TriggerResult, error) {
 	buildID, err := p.client.BuildJob(ctx, pipeline.JenkinsJob, params)
 	if err != nil {
 		return nil, err
