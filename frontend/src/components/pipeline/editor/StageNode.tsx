@@ -5,6 +5,7 @@ import { Button, Dropdown, Input, Tag, Tooltip } from 'antd'
 import { COL_WIDTH } from './stageModel'
 import { NODE_TYPE_META } from '../dagMeta'
 import { NODE_CARD_RADIUS } from '../nodeCardStyle'
+import { colors } from '../../../theme/tokens'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { StageFlowNode } from './types'
 
@@ -116,7 +117,7 @@ export default function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               disabled={data.childCount > 0}
               icon={<DeleteOutlined style={{ fontSize: 12 }} />}
               onClick={() => ctx?.removeStage(id)}
-              style={{ color: data.childCount > 0 ? undefined : '#DC2626' }}
+              style={{ color: data.childCount > 0 ? undefined : colors.error }}
             />
           </Tooltip>
         )}

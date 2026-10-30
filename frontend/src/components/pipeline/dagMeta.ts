@@ -205,16 +205,13 @@ export interface NodeStatusVisual {
   spinning: boolean
 }
 
-const statusVisual = (key: keyof typeof pipelineStatus): Pick<NodeStatusVisual, 'color' | 'softBg'> =>
-  pipelineStatus[key]
-
 export const NODE_STATUS_STYLE: Record<PipelineNodeRunStatus, NodeStatusVisual> = {
-  pending: { ...statusVisual('pending'), text: '等待中', dashed: false, spinning: false },
-  running: { ...statusVisual('running'), text: '运行中', dashed: false, spinning: true },
-  success: { ...statusVisual('success'), text: '成功', dashed: false, spinning: false },
-  failed: { ...statusVisual('failed'), text: '失败', dashed: false, spinning: false },
-  skipped: { ...statusVisual('skipped'), text: '已跳过', dashed: true, spinning: false },
-  aborted: { ...statusVisual('aborted'), text: '已中止', dashed: false, spinning: false },
+  pending: { color: pipelineStatus.pending.color, softBg: pipelineStatus.pending.softBg, text: '等待中', dashed: false, spinning: false },
+  running: { color: pipelineStatus.running.color, softBg: pipelineStatus.running.softBg, text: '运行中', dashed: false, spinning: true },
+  success: { color: pipelineStatus.success.color, softBg: pipelineStatus.success.softBg, text: '成功', dashed: false, spinning: false },
+  failed: { color: pipelineStatus.failed.color, softBg: pipelineStatus.failed.softBg, text: '失败', dashed: false, spinning: false },
+  skipped: { color: pipelineStatus.skipped.color, softBg: pipelineStatus.skipped.softBg, text: '已跳过', dashed: true, spinning: false },
+  aborted: { color: pipelineStatus.aborted.color, softBg: pipelineStatus.aborted.softBg, text: '已中止', dashed: false, spinning: false },
 }
 
 /** 画布卡片/属性面板展示元数据：优先按 config.preset 反查变体，回退 node_type 基础元数据 */
