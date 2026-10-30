@@ -40,12 +40,23 @@ describe('节点库分类', () => {
     expect(new Set(keys).size).toBe(keys.length)
   })
 
-  it('shell 变体（通知/单测/静态检查）node_type 仍为 shell，预填命令就绪', () => {
+  it('shell 变体（curl 通知/单测/静态检查）node_type 仍为 shell，预填命令就绪', () => {
     const shellVariants = PALETTE_GROUPS.flatMap((g) => g.items).filter((i) => i.type === 'shell')
-    expect(shellVariants.map((i) => i.key)).toEqual(['shell', 'notify', 'unit-test', 'lint'])
+    expect(shellVariants.map((i) => i.key)).toEqual(['shell', 'webhook-curl', 'unit-test', 'lint'])
     expect(PALETTE_ITEM_MAP['unit-test'].defaultConfig.script).toContain('go test')
     expect(PALETTE_ITEM_MAP['lint'].defaultConfig.script).toContain('golangci-lint run')
-    expect(PALETTE_ITEM_MAP['notify'].defaultConfig.preset).toBe('notify')
+    expect(PALETTE_ITEM_MAP['webhook-curl'].defaultConfig.preset).toBe('notify')
+  })
+
+  it('notify/approval 原生条目进基础任务分组，类型与默认 config 就绪', () => {
+    const basicGroup = PALETTE_GROUPS.find((g) => g.key === 'basic')!
+    expect(basicGroup.items.map((i) => i.key)).toEqual(['shell', 'notify', 'approval', 'webhook-curl'])
+    expect(PALETTE_ITEM_MAP['notify'].type).toBe('notify')
+    expect(PALETTE_ITEM_MAP['notify'].defaultConfig.format).toBe('wecom')
+    expect(PALETTE_ITEM_MAP['approval'].type).toBe('approval')
+    expect(PALETTE_ITEM_MAP['approval'].defaultConfig.timeout_hours).toBe('48')
+    const spec = specOfItemType('approval')!
+    expect(spec).toMatchObject({ type: 'approval', prefix: 'approval' })
   })
 
   it('specOfItemType/specOfNodeType 产出拖入规格；未知 preset 回退 null', () => {
@@ -73,8 +84,8 @@ describe('节点库分类', () => {
     expect(specOfNodeType('git_clone').prefix).toBe('clone')
   })
 
-  it('四种后端节点类型都有展示元数据与默认 config', () => {
-    const types: PipelineNodeType[] = ['shell', 'git_clone', 'buildkit', 'argocd_deploy', 'ssh_deploy']
+  it('全部后端节点类型都有展示元数据与默认 config', () => {
+    const types: PipelineNodeType[] = ['shell', 'git_clone', 'buildkit', 'argocd_deploy', 'ssh_deploy', 'notify', 'approval']
     for (const t of types) {
       expect(NODE_TYPE_META[t]).toBeTruthy()
       expect(NODE_TYPE_META[t].label).not.toBe('')

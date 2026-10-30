@@ -26,8 +26,8 @@ const statuses: Record<string, { text: string; tone: PillTone; background: strin
   SKIPPED: { text: '已跳过', tone: 'neutral', background: toneBg('var(--ud-neutral)') },
 }
 
-export default function PipelineStages({ runId, active, hasBuild }: {
-  runId: string; active: boolean; hasBuild: boolean
+export default function PipelineStages({ runId, active, hasBuild, provider }: {
+  runId: string; active: boolean; hasBuild: boolean; provider?: 'jenkins' | 'native' | 'dag'
 }) {
   const [selectedId, setSelectedId] = useState<string>()
   const stages = useQuery({
@@ -53,7 +53,14 @@ export default function PipelineStages({ runId, active, hasBuild }: {
       if (selectedId) void refreshLogs()
     }
   }, [active, hasBuild, selectedId, refreshStages, refreshLogs])
-  if (!hasBuild) return <Alert showIcon type="info" message={active ? '构建正在排队，分配构建号后显示阶段' : '未创建 Jenkins 构建，请查看下方失败诊断'} />
+  if (!hasBuild) {
+    // 阶段视图仅 Jenkins 引擎提供；DAG/Native 运行无构建号概念，文案按引擎区分
+    const queued = active ? '构建正在排队，分配构建号后显示阶段' : undefined
+    const message = queued ?? (provider && provider !== 'jenkins'
+      ? `${provider === 'dag' ? 'DAG' : 'Native'} 构建无 Jenkins 阶段视图，请查看下方节点日志与失败诊断`
+      : '未创建 Jenkins 构建，请查看下方失败诊断')
+    return <Alert showIcon type="info" message={message} />
+  }
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%', marginBottom: 16 }}>
       <Space>

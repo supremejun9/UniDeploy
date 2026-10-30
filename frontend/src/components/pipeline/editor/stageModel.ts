@@ -217,6 +217,35 @@ export function checkStageConnection(
 }
 
 /**
+ * 全量边方向校验（搬移/换列后把关）：要求每条边 from 列序 < to 列序（跨多列合法）。
+ * 返回第一条违例边；null 表示全部合法。搬移提交前调用，违例即拒绝提交。
+ */
+export function firstEdgeDirectionViolation(
+  stages: Stage[],
+  nodes: StagedNode[],
+  edgePairs: EdgePair[],
+): EdgePair | null {
+  const colOf = new Map(nodes.map((n) => [n.id, stages.findIndex((s) => s.id === n.stageId)]))
+  for (const e of edgePairs) {
+    const si = colOf.get(e.source)
+    const ti = colOf.get(e.target)
+    if (si == null || ti == null || si < 0 || ti < 0) continue
+    if (si >= ti) return e
+  }
+  return null
+}
+
+/** 节点名白名单（与后端 pipeline_dag_nodes.go nodeNamePattern 一致） */
+export const NODE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+/** 节点名校验：非空 + 白名单字符集 + 不与其它节点重名 */
+export function isValidNodeName(name: string, otherNames: string[]): boolean {
+  const trimmed = name.trim()
+  if (!trimmed || !NODE_NAME_PATTERN.test(trimmed)) return false
+  return !otherNames.includes(trimmed)
+}
+
+/**
  * 列内拓扑排序（自动排版）：同阶段内按依赖深度升序稳定重排，
  * 跨列顺序不变。脏依赖（指向未知节点）与环不参与深度计算。
  */

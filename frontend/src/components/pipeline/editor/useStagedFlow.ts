@@ -5,18 +5,23 @@ import {
   COL_WIDTH,
   STAGE_PAD_X,
   insertNodeAtRow,
+  isValidNodeName,
   localYOfRow,
   reorderRowsByDepth,
   stageHeight,
   uniqueStageName,
   xOfStage,
 } from './stageModel'
+import { firstEdgeDirectionViolation } from './stageModel'
 import type { StageModel, StagedNode } from './stageModel'
 import type { DagFlowEdge, EditorFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
 
-/** 业务节点松手提交结果：snap=列内吸附 / move=跨列 / escape=落点在列外弹回 */
-export type NodeDropResult = 'snap' | 'move' | 'escape'
+/** 业务节点松手提交结果：snap=列内吸附 / move=跨列 / escape=落点在列外弹回 / blocked=与既有连线方向冲突被拒 */
+export type NodeDropResult = 'snap' | 'move' | 'escape' | 'blocked'
+
+/** undo 栈深度上限：超出丢弃最早快照 */
+const UNDO_LIMIT = 50
 
 /**
  * 泳道画布状态中枢：stages/nodes/edgePairs 是唯一事实源，
@@ -27,8 +32,13 @@ export type NodeDropResult = 'snap' | 'move' | 'escape'
 export function useStagedFlow() {
   const [model, setModel] = useState<StageModel>({ stages: [], nodes: [], edgePairs: [] })
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [dirty, setDirty] = useState(false)
   const dragPositions = useRef(new Map<string, XYPosition>())
   const [dragTick, bumpDrag] = useReducer((x: number) => x + 1, 0)
+  // undo/redo 快照栈：深拷贝入栈；histTick 仅用于在栈变化后触发重渲染（canUndo/canRedo 读 ref）
+  const undoStack = useRef<StageModel[]>([])
+  const redoStack = useRef<StageModel[]>([])
+  const [, bumpHist] = useReducer((x: number) => x + 1, 0)
   const seq = useRef(0)
 
   const newStageId = () => {
@@ -37,6 +47,40 @@ export function useStagedFlow() {
   }
 
   const { stages, nodes, edgePairs } = model
+
+  /** 唯一提交入口：模型变化时深拷贝快照入 undo 栈、清空 redo 栈并置 dirty；无变化返回 false */
+  const apply = (fn: (m: StageModel) => StageModel): boolean => {
+    const next = fn(model)
+    if (next === model) return false
+    undoStack.current.push(structuredClone(model))
+    if (undoStack.current.length > UNDO_LIMIT) undoStack.current.shift()
+    redoStack.current = []
+    setModel(next)
+    setDirty(true)
+    bumpHist()
+    return true
+  }
+
+  /** 撤销：弹出上一快照，当前模型入 redo 栈 */
+  const undo = (): void => {
+    const prev = undoStack.current.pop()
+    if (!prev) return
+    redoStack.current.push(structuredClone(model))
+    setModel(prev)
+    bumpHist()
+  }
+
+  /** 重做：与 undo 对称 */
+  const redo = (): void => {
+    const next = redoStack.current.pop()
+    if (!next) return
+    undoStack.current.push(structuredClone(model))
+    setModel(next)
+    bumpHist()
+  }
+
+  const canUndo = undoStack.current.length > 0
+  const canRedo = redoStack.current.length > 0
 
   // —— 派生：React Flow 节点数组（stage group + 业务节点，拖动中用覆盖位置）
   const flowNodes = useMemo<EditorFlowNode[]>(() => {
@@ -96,24 +140,27 @@ export function useStagedFlow() {
     bumpDrag()
   }
 
-  /** 松手提交（列节点）：按拖放后的 x 稳定重排列序，坐标随派生归一化 */
-  const commitStageDrop = (nodeId: string, draggedX: number | undefined): boolean => {
-    const xs = new Map<string, number>()
-    stages.forEach((s, i) =>
-      xs.set(
-        s.id,
-        s.id === nodeId
-          ? (draggedX ?? xOfStage(i))
-          : (dragPositions.current.get(s.id)?.x ?? xOfStage(i)),
-      ),
-    )
-    const sorted = [...stages].sort((a, b) => (xs.get(a.id) ?? 0) - (xs.get(b.id) ?? 0))
-    const changed = sorted.some((s, i) => s.id !== stages[i].id)
-    if (changed) setModel((m) => ({ ...m, stages: sorted }))
-    return changed
-  }
+  /** 松手提交（列节点）：按拖放后的 x 稳定重排列序，坐标随派生归一化；无位移返回 false */
+  const commitStageDrop = (nodeId: string, draggedX: number | undefined): boolean =>
+    apply((m) => {
+      const xs = new Map<string, number>()
+      m.stages.forEach((s, i) =>
+        xs.set(
+          s.id,
+          s.id === nodeId
+            ? (draggedX ?? xOfStage(i))
+            : (dragPositions.current.get(s.id)?.x ?? xOfStage(i)),
+        ),
+      )
+      const sorted = [...m.stages].sort((a, b) => (xs.get(a.id) ?? 0) - (xs.get(b.id) ?? 0))
+      const changed = sorted.some((s, i) => s.id !== m.stages[i].id)
+      return changed ? { ...m, stages: sorted } : m
+    })
 
-  /** 松手提交（业务节点）：按落点绝对 x 找目标列 → 行吸附或跨列归列；列外返回 escape（弹回原位） */
+  /**
+   * 松手提交（业务节点）：按落点绝对 x 找目标列 → 行吸附或跨列归列。
+   * escape=落点在列外；blocked=移动后与既有连线方向冲突，拒绝提交（模型不动，弹回原位）
+   */
   const commitNodeDrop = (node: {
     id: string
     parentId?: string | null
@@ -127,11 +174,18 @@ export function useStagedFlow() {
     const hit = stages.findIndex((_, i) => absX >= xOfStage(i) && absX < xOfStage(i) + COL_WIDTH)
     if (hit < 0) return 'escape'
     const target = stages[hit]
-    setModel((m) => ({
-      ...m,
-      nodes: insertNodeAtRow(m.nodes, node.id, target.id, node.position.y),
-    }))
-    return target.id === parentId ? 'snap' : 'move'
+    let result: NodeDropResult = 'snap'
+    apply((m) => {
+      const next = { ...m, nodes: insertNodeAtRow(m.nodes, node.id, target.id, node.position.y) }
+      // 方向把关：搬移后任一边 from 列序 ≥ to 列序即违例，回滚本次提交
+      if (firstEdgeDirectionViolation(next.stages, next.nodes, next.edgePairs)) {
+        result = 'blocked'
+        return m
+      }
+      result = target.id !== parentId ? 'move' : 'snap'
+      return next
+    })
+    return result
   }
 
   const select = setSelectedId
@@ -140,7 +194,7 @@ export function useStagedFlow() {
     const id = newStageId()
     const base = name?.trim() || `阶段 ${stages.length + 1}`
     const finalName = uniqueStageName(stages.map((s) => s.name), base)
-    setModel((m) => ({ ...m, stages: [...m.stages, { id, name: finalName }] }))
+    apply((m) => ({ ...m, stages: [...m.stages, { id, name: finalName }] }))
     return id
   }
 
@@ -149,21 +203,19 @@ export function useStagedFlow() {
     if (!trimmed) return false
     // 改名后与其它列同名会在保存时按名合并成一列，直接拒绝
     if (stages.some((s) => s.id !== id && s.name === trimmed)) return false
-    setModel((m) => ({
+    return apply((m) => ({
       ...m,
       stages: m.stages.map((s) => (s.id === id ? { ...s, name: trimmed } : s)),
     }))
-    return true
   }
 
   const removeStage = (id: string): boolean => {
     if (nodes.some((n) => n.stageId === id)) return false
-    setModel((m) => ({ ...m, stages: m.stages.filter((s) => s.id !== id) }))
-    return true
+    return apply((m) => ({ ...m, stages: m.stages.filter((s) => s.id !== id) }))
   }
 
   const moveStage = (id: string, toIndex: number): void => {
-    setModel((m) => {
+    apply((m) => {
       const from = m.stages.findIndex((s) => s.id === id)
       if (from < 0) return m
       const next = [...m.stages]
@@ -192,11 +244,11 @@ export function useStagedFlow() {
       : specOfNodeType(spec.type)
     if (!resolved) return null
     const node = makeNode(resolved, stageId)
-    setModel((m) => ({ ...m, nodes: [...m.nodes, node] }))
+    apply((m) => ({ ...m, nodes: [...m.nodes, node] }))
     return node.id
   }
 
-  /** 串行下游：右侧新建阶段列 + 新节点 + 连线（沿用源节点的变体预设） */
+  /** 串行下游：右侧新建阶段列 + 新节点 + 连线（完整复制源节点 config，保留用户已改配置） */
   const addSerialDownstream = (sourceId: string): string | null => {
     const src = nodes.find((n) => n.id === sourceId)
     if (!src) return null
@@ -205,8 +257,8 @@ export function useStagedFlow() {
     const presetKey = typeof src.config.preset === 'string' ? src.config.preset : undefined
     const spec = presetKey ? specOfItemType(presetKey) ?? specOfNodeType(src.nodeType) : specOfNodeType(src.nodeType)
     if (!spec) return null
-    const node = makeNode(spec, id)
-    setModel((m) => ({
+    const node: StagedNode = { ...makeNode(spec, id), config: structuredClone(src.config) }
+    apply((m) => ({
       stages: [...m.stages, { id, name: finalName }],
       nodes: [...m.nodes, node],
       edgePairs: [...m.edgePairs, { source: sourceId, target: node.id }],
@@ -214,15 +266,15 @@ export function useStagedFlow() {
     return node.id
   }
 
-  /** 并行兄弟：同列末尾 + 复制当前入边（沿用源节点的变体预设） */
+  /** 并行兄弟：同列末尾 + 复制当前入边（完整复制源节点 config，保留用户已改配置） */
   const addParallelSibling = (sourceId: string): string | null => {
     const src = nodes.find((n) => n.id === sourceId)
     if (!src) return null
     const presetKey = typeof src.config.preset === 'string' ? src.config.preset : undefined
     const spec = presetKey ? specOfItemType(presetKey) ?? specOfNodeType(src.nodeType) : specOfNodeType(src.nodeType)
     if (!spec) return null
-    const node = makeNode(spec, src.stageId)
-    setModel((m) => ({
+    const node: StagedNode = { ...makeNode(spec, src.stageId), config: structuredClone(src.config) }
+    apply((m) => ({
       ...m,
       nodes: [...m.nodes, node],
       edgePairs: [
@@ -239,13 +291,12 @@ export function useStagedFlow() {
     if (sourceId === targetId) return false
     if (!nodes.some((n) => n.id === sourceId) || !nodes.some((n) => n.id === targetId)) return false
     if (edgePairs.some((e) => e.source === sourceId && e.target === targetId)) return false
-    setModel((m) => ({ ...m, edgePairs: [...m.edgePairs, { source: sourceId, target: targetId }] }))
-    return true
+    return apply((m) => ({ ...m, edgePairs: [...m.edgePairs, { source: sourceId, target: targetId }] }))
   }
 
   const removeNodes = (ids: string[]): void => {
     const set = new Set(ids)
-    setModel((m) => ({
+    apply((m) => ({
       ...m,
       nodes: m.nodes.filter((n) => !set.has(n.id)),
       edgePairs: m.edgePairs.filter((e) => !set.has(e.source) && !set.has(e.target)),
@@ -255,7 +306,7 @@ export function useStagedFlow() {
 
   /** 属性面板回写：只更新目标节点的 config/超时，保持引用稳定 */
   const updateNode = (nodeId: string, patch: { config?: Record<string, unknown>; timeoutSeconds?: number | null }): void => {
-    setModel((m) => ({
+    apply((m) => ({
       ...m,
       nodes: m.nodes.map((n) =>
         n.id === nodeId
@@ -269,31 +320,56 @@ export function useStagedFlow() {
     }))
   }
 
-  /** 属性面板换列：追加到目标列末尾 */
-  const assignToStage = (nodeId: string, stageId: string): void => {
-    setModel((m) => ({
+  /** 属性面板换列：追加到目标列末尾；换列后与既有连线方向冲突时拒绝（返回 false，模型不动） */
+  const assignToStage = (nodeId: string, stageId: string): boolean =>
+    apply((m) => {
+      const next = { ...m, nodes: insertNodeAtRow(m.nodes, nodeId, stageId, Number.MAX_SAFE_INTEGER) }
+      if (firstEdgeDirectionViolation(next.stages, next.nodes, next.edgePairs)) return m
+      return next
+    })
+
+  /** 节点重命名：同步更新 nodes 的 id 与 edgePairs 两端引用；非法/重名拒绝（返回 false） */
+  const renameNode = (oldId: string, newId: string): boolean => {
+    const id = newId.trim()
+    if (id === oldId) return true
+    if (!isValidNodeName(id, nodes.map((n) => n.id))) return false
+    const ok = apply((m) => ({
       ...m,
-      nodes: insertNodeAtRow(m.nodes, nodeId, stageId, Number.MAX_SAFE_INTEGER),
+      nodes: m.nodes.map((n) => (n.id === oldId ? { ...n, id } : n)),
+      edgePairs: m.edgePairs.map((e) => ({
+        source: e.source === oldId ? id : e.source,
+        target: e.target === oldId ? id : e.target,
+      })),
     }))
+    if (ok && selectedId === oldId) setSelectedId(id)
+    return ok
   }
 
   /** 自动排版：列内按依赖深度稳定重排（跨列顺序不变） */
   const reorderRowsByDeps = (): void => {
-    setModel((m) => ({ ...m, nodes: reorderRowsByDepth(m.nodes, m.edgePairs) }))
+    apply((m) => ({ ...m, nodes: reorderRowsByDepth(m.nodes, m.edgePairs) }))
   }
 
-  /** 加载（反序列化结果）：整体重置画布 */
+  /** 加载（反序列化结果）：整体重置画布，同时清空撤销栈与 dirty 标记 */
   const load = (m: StageModel): void => {
     dragPositions.current.clear()
+    undoStack.current = []
+    redoStack.current = []
     setModel(m)
+    setDirty(false)
     setSelectedId(null)
+  }
+
+  /** 保存成功后由外层调用：清除 dirty 标记（当前模型已是已保存状态） */
+  const clearDirty = (): void => {
+    setDirty(false)
   }
 
   /** 受控边变更：删除边同步回 edgePairs（唯一事实源），其余（选中）忽略 */
   const onEdgesChange: OnEdgesChange<DagFlowEdge> = (changes) => {
     for (const c of changes) {
       if (c.type === 'remove') {
-        setModel((m) => ({
+        apply((m) => ({
           ...m,
           edgePairs: m.edgePairs.filter((e) => `${e.source}->${e.target}` !== c.id),
         }))
@@ -310,8 +386,14 @@ export function useStagedFlow() {
     flowNodes,
     flowEdges,
     selectedId,
+    dirty,
+    canUndo,
+    canRedo,
     select,
     load,
+    clearDirty,
+    undo,
+    redo,
     addStage,
     renameStage,
     removeStage,
@@ -320,6 +402,7 @@ export function useStagedFlow() {
     addSerialDownstream,
     addParallelSibling,
     assignToStage,
+    renameNode,
     updateNode,
     connect,
     removeNodes,

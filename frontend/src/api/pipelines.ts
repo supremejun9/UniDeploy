@@ -1,8 +1,10 @@
 import axios from 'axios'
 import { apiBaseUrl, client } from './client'
 import type { ApiEnvelope } from '../types/api'
+import type { ApplicationGitRefs } from './applications'
 import type {
   Pipeline,
+  PipelineNodeApproval,
   PipelineNodeDef,
   PipelineRun,
   PipelineRunListResult,
@@ -13,6 +15,19 @@ import type {
   TriggerFailureData,
   UpsertPipelinePayload,
 } from '../types/pipeline'
+
+/** 编排保存请求体：在既有节点集合上附带乐观锁版本（后端比对 updated_at，冲突回 409） */
+export interface SavePipelineNodesRequest extends SavePipelineNodesPayload {
+  /** 页面加载到的编排版本；首次加载拿不到时传空（undefined），保存成功后从响应记忆 */
+  expected_updated_at?: string
+}
+
+/** 编排保存响应：保存后的全量定义 + 新版本号 + 非致命告警（如空阶段忽略） */
+export interface SavePipelineNodesResult {
+  nodes: PipelineNodeDef[]
+  updated_at: string
+  warnings?: string[]
+}
 
 /** 从触发构建的失败响应中提取安全数据负载（run_id 与失败诊断） */
 export function extractTriggerFailure(error: unknown): TriggerFailureData | null {
@@ -143,14 +158,39 @@ export async function listPipelineNodes(pipelineId: string): Promise<PipelineNod
   return res.data
 }
 
-/** 编排全量保存：以画布当前节点集合为唯一事实源提交 */
+/** 流水线应用源码仓分支/Tag 列表（编辑器 git_clone 节点下拉数据源；复用应用 git-refs 链路） */
+export async function listPipelineGitRefs(pipelineId: string): Promise<ApplicationGitRefs> {
+  const res = await client.get<ApiEnvelope<ApplicationGitRefs>, ApiEnvelope<ApplicationGitRefs>>(
+    `/v1/pipelines/${pipelineId}/git-refs`,
+  )
+  return res.data
+}
+
+/** 编排全量保存：以画布当前节点集合为唯一事实源提交（携带乐观锁版本，冲突回 409） */
 export async function savePipelineNodes(
   pipelineId: string,
-  payload: SavePipelineNodesPayload,
-): Promise<PipelineNodeDef[]> {
-  const res = await client.put<ApiEnvelope<PipelineNodeDef[]>, ApiEnvelope<PipelineNodeDef[]>>(
+  payload: SavePipelineNodesRequest,
+): Promise<SavePipelineNodesResult> {
+  const res = await client.put<ApiEnvelope<SavePipelineNodesResult | PipelineNodeDef[]>, ApiEnvelope<SavePipelineNodesResult | PipelineNodeDef[]>>(
     `/v1/pipelines/${pipelineId}/nodes`,
     payload,
+  )
+  // 兼容旧响应形态（裸数组）：升级窗口期内按无版本号处理
+  if (Array.isArray(res.data)) return { nodes: res.data, updated_at: '' }
+  return res.data
+}
+
+/** 取消运行：仅 pending/running 状态可调（后端校验，其余状态回错误） */
+export async function cancelPipelineRun(runId: string): Promise<void> {
+  await client.post<ApiEnvelope<null>, ApiEnvelope<null>>(
+    `/v1/pipeline-runs/${encodeURIComponent(runId)}/cancel`,
+  )
+}
+
+/** 重试运行：仅 failed/aborted 可调；后端断点续跑已成功节点 */
+export async function retryPipelineRun(runId: string): Promise<PipelineRun> {
+  const res = await client.post<ApiEnvelope<PipelineRun>, ApiEnvelope<PipelineRun>>(
+    `/v1/pipeline-runs/${encodeURIComponent(runId)}/retry`,
   )
   return res.data
 }
@@ -174,4 +214,35 @@ export function buildNodeLogsWebSocketUrl(nodeRunId: string, ticket: string): st
     ? apiBaseUrl.replace(/^http/, 'ws')
     : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}${apiBaseUrl}`
   return `${base}/v1/pipeline-run-nodes/${encodeURIComponent(nodeRunId)}/logs/ws?${qs.toString()}`
+}
+
+/** DAG approval 节点审批单详情 */
+export async function getNodeApproval(runId: string, nodeRunId: string): Promise<PipelineNodeApproval> {
+  const res = await client.get<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
+    `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval`,
+  )
+  return res.data
+}
+
+/** 审批通过：流水线继续执行下游节点 */
+export async function approveNodeApproval(runId: string, nodeRunId: string, comment?: string): Promise<PipelineNodeApproval> {
+  const res = await client.post<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
+    `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval/approve`,
+    { comment: comment ?? '' },
+  )
+  return res.data
+}
+
+/** 审批拒绝：节点转 failed（意见必填，后端校验） */
+export async function rejectNodeApproval(runId: string, nodeRunId: string, comment: string): Promise<PipelineNodeApproval> {
+  const res = await client.post<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
+    `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval/reject`,
+    { comment },
+  )
+  return res.data
+}
+
+/** 通知节点测试发送（编辑器配置时直发一次验证 Webhook 可达性） */
+export async function testNotifyWebhook(payload: { webhook_url: string; format: string; message: string }): Promise<void> {
+  await client.post<ApiEnvelope<null>, ApiEnvelope<null>>('/v1/pipelines/notify/test', payload)
 }

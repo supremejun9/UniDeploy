@@ -8,6 +8,7 @@ import {
   CodeOutlined,
   DeploymentUnitOutlined,
   ExperimentOutlined,
+  SafetyCertificateOutlined,
   ToolOutlined,
 } from '@ant-design/icons'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
@@ -81,6 +82,22 @@ export const NODE_TYPE_META: Record<PipelineNodeType, NodeTypeMeta> = {
     },
     hint: '在集群内拉起临时容器经 SSH 连目标机执行 docker 滚动替换（pull → stop/rm → run）；凭证经 K8s Secret 挂载，不落日志',
   },
+  notify: {
+    type: 'notify',
+    label: '消息通知',
+    icon: BellOutlined,
+    color: '#D97706',
+    defaultConfig: { webhook_url: '', message: '', format: 'wecom' },
+    hint: '进程内向企业微信/钉钉/飞书群机器人推送文本消息，不拉 K8s Job；message 支持 ${VAR} 引用上游产出，超 4000 字符截断',
+  },
+  approval: {
+    type: 'approval',
+    label: '人工审批',
+    icon: SafetyCertificateOutlined,
+    color: '#9333EA',
+    defaultConfig: { approvers: '', timeout_hours: '48' },
+    hint: '运行到该节点时流水线挂起，审批人在运行详情页通过/拒绝后继续或失败；超时未审批转失败，产出 APPROVED_BY/APPROVAL_COMMENT 供下游引用',
+  },
 }
 
 /** 拖入/复制节点的构造规格：type 存后端 node_type，prefix 派生 node_name，defaultConfig 预填表单 */
@@ -107,10 +124,12 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
     title: '基础任务',
     items: [
       item({ key: 'shell', type: 'shell', label: 'Shell 脚本', prefix: 'shell', icon: CodeOutlined, color: '#2563EB', defaultConfig: { image: 'alpine:3.20', script: '' }, hint: NODE_TYPE_META.shell.hint }),
+      item({ key: 'notify', type: 'notify', label: '消息通知', prefix: 'notify', icon: BellOutlined, color: '#D97706', defaultConfig: { ...NODE_TYPE_META.notify.defaultConfig }, hint: NODE_TYPE_META.notify.hint }),
+      item({ key: 'approval', type: 'approval', label: '人工审批', prefix: 'approval', icon: SafetyCertificateOutlined, color: '#9333EA', defaultConfig: { ...NODE_TYPE_META.approval.defaultConfig }, hint: NODE_TYPE_META.approval.hint }),
       item({
-        key: 'notify',
+        key: 'webhook-curl',
         type: 'shell',
-        label: '消息通知',
+        label: 'Webhook 通知 (curl)',
         prefix: 'notify',
         icon: BellOutlined,
         color: '#D97706',
@@ -270,6 +289,19 @@ export function nodeSummary(
     const ref = str('git_ref')
     if (!ref) return undefined
     return `ref: ${ref}`
+  }
+  if (nodeType === 'notify') {
+    const url = str('webhook_url')
+    if (!url) return undefined
+    try {
+      return `Webhook: ${new URL(url).host}`
+    } catch {
+      return 'Webhook: 未配置'
+    }
+  }
+  if (nodeType === 'approval') {
+    const approvers = str('approvers')
+    return approvers ? `审批: ${approvers}` : undefined
   }
   if (nodeType === 'buildkit') {
     const tag = str('image_tag')

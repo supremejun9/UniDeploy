@@ -111,7 +111,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
         depends_on: ['b-1'],
       }),
     ])
-    vi.mocked(savePipelineNodes).mockResolvedValue([])
+    vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: '2026-01-01T00:00:00Z', warnings: [] })
     show()
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('save-pipeline'))
@@ -150,5 +150,120 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
       expect(c.y).toBeGreaterThan(b.y)
       expect(a.x).toBe(b.x)
     })
+  })
+
+  it('保存携带乐观锁版本：首次不带 expected_updated_at，成功后从响应记忆，再次保存携带', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', config: { stage_name: '构建' } })])
+    vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: 'ver-2', warnings: [] })
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    const confirmSave = async (callIndex: number) => {
+      fireEvent.click(screen.getByTestId('save-pipeline'))
+      fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+      await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(callIndex + 1))
+    }
+    await confirmSave(0)
+    expect((vi.mocked(savePipelineNodes).mock.calls[0][1] as { expected_updated_at?: string }).expected_updated_at).toBeUndefined()
+    await confirmSave(1)
+    expect((vi.mocked(savePipelineNodes).mock.calls[1][1] as { expected_updated_at?: string }).expected_updated_at).toBe('ver-2')
+  })
+
+  it('保存响应 warnings 逐条 toast 提示', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', config: { stage_name: '构建' } })])
+    vi.mocked(savePipelineNodes).mockResolvedValue({
+      nodes: [],
+      updated_at: 'ver-3',
+      warnings: ['空阶段「草稿」已忽略', '节点 x 配置缺失，按默认执行'],
+    })
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    fireEvent.click(screen.getByTestId('save-pipeline'))
+    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    expect(await screen.findByText('空阶段「草稿」已忽略')).toBeInTheDocument()
+    expect(screen.getByText('节点 x 配置缺失，按默认执行')).toBeInTheDocument()
+  })
+
+  it('撤销/重做：添加阶段后可撤销移除，重做恢复；按钮 disabled 跟随栈空', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', config: { stage_name: '构建' } })])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    const undoBtn = screen.getByTestId('undo') as HTMLButtonElement
+    const redoBtn = screen.getByTestId('redo') as HTMLButtonElement
+    expect(undoBtn.disabled).toBe(true)
+    expect(redoBtn.disabled).toBe(true)
+    // 新操作：添加阶段 → 撤销可用、重做清空
+    fireEvent.click(screen.getByTestId('add-stage'))
+    expect(await screen.findByTestId('stage-title-阶段 2')).toBeInTheDocument()
+    expect(undoBtn.disabled).toBe(false)
+    expect(redoBtn.disabled).toBe(true)
+    fireEvent.click(undoBtn)
+    await waitFor(() => expect(screen.queryByTestId('stage-title-阶段 2')).not.toBeInTheDocument())
+    expect(redoBtn.disabled).toBe(false)
+    fireEvent.click(redoBtn)
+    await waitFor(() => expect(screen.getByTestId('stage-title-阶段 2')).toBeInTheDocument())
+    expect(undoBtn.disabled).toBe(false)
+  })
+
+  it('dirty：模型变更后 beforeunload 拦截，保存成功后放行', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', config: { stage_name: '构建' } })])
+    vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: 'ver-4', warnings: [] })
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    const dispatchUnload = () => {
+      const evt = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(evt)
+      return evt.defaultPrevented
+    }
+    expect(dispatchUnload()).toBe(false)
+    fireEvent.click(screen.getByTestId('add-stage'))
+    await screen.findByTestId('stage-title-阶段 2')
+    expect(dispatchUnload()).toBe(true)
+    fireEvent.click(screen.getByTestId('save-pipeline'))
+    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    await waitFor(() => expect(dispatchUnload()).toBe(false))
+  })
+
+  it('换列方向冲突：把被下游依赖的节点换到下游同列被拒绝并提示，模型不变', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'a-1', config: { stage_name: '源' }, position_x: 0 }),
+      def({ node_name: 'c-1', config: { stage_name: '部署' }, position_x: 600, depends_on: ['a-1'] }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    // 选中 a-1 → 属性面板换列到「部署」（a-1→c-1 将变同列，方向违例）
+    fireEvent.click(document.querySelector('.react-flow__node[data-id="a-1"]')!)
+    expect(await screen.findByTestId('prop-stage')).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByTestId('prop-stage').querySelector('.ant-select-selector')!)
+    fireEvent.click(await screen.findByTitle('部署'))
+    expect(await screen.findByText(/节点 a-1 移动后与既有连线方向冲突/)).toBeInTheDocument()
+    // 模型未变：所属阶段仍为「源」（受控下拉值来自编排模型）
+    await waitFor(() =>
+      expect(screen.getByTestId('prop-stage').querySelector('.ant-select-selection-item')!.textContent).toBe('源'),
+    )
+  })
+
+  it('节点重命名：属性面板改名后画布节点与连线引用同步更新', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'a-1', config: { stage_name: '源' }, position_x: 0 }),
+      def({ node_name: 'c-1', config: { stage_name: '部署' }, position_x: 600, depends_on: ['a-1'] }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    fireEvent.click(document.querySelector('.react-flow__node[data-id="a-1"]')!)
+    const input = (await screen.findByTestId('prop-node-name')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'a-2' } })
+    fireEvent.blur(input)
+    expect(await screen.findByText('节点已重命名为 a-2')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(document.querySelector('.react-flow__node[data-id="a-2"]')).not.toBeNull()
+      expect(document.querySelector('.react-flow__node[data-id="a-1"]')).toBeNull()
+    })
+    // 保存时 depends_on 引用新名
+    vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: 'ver-5', warnings: [] })
+    fireEvent.click(screen.getByTestId('save-pipeline'))
+    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
+    const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as { nodes: Array<{ node_name: string; depends_on: string[] }> }
+    expect(payload.nodes.find((n) => n.node_name === 'c-1')!.depends_on).toEqual(['a-2'])
   })
 })

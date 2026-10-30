@@ -10,10 +10,16 @@ import {
   type NodeTypes,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { useQuery } from '@tanstack/react-query'
-import { ArrowLeftOutlined } from '@ant-design/icons'
-import { Button, Space, Spin, Tag, Typography } from 'antd'
-import { getPipelineRunNodes, getPipelineRunStatus } from '../../../api/pipelines'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { ArrowLeftOutlined, RedoOutlined, StopOutlined } from '@ant-design/icons'
+import { Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
+import {
+  cancelPipelineRun,
+  getPipelineRunNodes,
+  getPipelineRunStatus,
+  retryPipelineRun,
+} from '../../../api/pipelines'
+import { extractErrorMessage } from '../../../api/client'
 import { subscribeEvents } from '../../../api/sse'
 import { COL_WIDTH, STAGE_PAD_X, loadStageModel, localYOfRow, stageHeight, xOfStage } from '../editor/stageModel'
 import StageNode from '../editor/StageNode'
@@ -36,6 +42,12 @@ export type RunViewNode = RunFlowNode | RunStageFlowNode
 
 const isTerminalNodeStatus = (s: PipelineNodeRunStatus): boolean =>
   s === 'success' || s === 'failed' || s === 'skipped' || s === 'aborted'
+
+/** SSE 状态覆盖项：带接收时刻，用于与轮询快照按时间先后裁决 */
+interface StatusOverride {
+  status: PipelineNodeRunStatus
+  at: number
+}
 
 /**
  * 运行节点视图 → 泳道 React Flow 模型（复用编辑器 stageModel 反序列化）：
@@ -130,8 +142,8 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
   const [logNode, setLogNode] = useState<PipelineRunNodeView | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
-  // SSE 状态推进先于轮询到达时直接生效：node_run_id → 最新状态（覆盖查询快照）
-  const [statusOverride, setStatusOverride] = useState<Record<string, PipelineNodeRunStatus>>({})
+  // SSE 状态推进先于轮询到达时直接生效：node_run_id → { 状态, 接收时刻 }（覆盖查询快照）
+  const [statusOverride, setStatusOverride] = useState<Record<string, StatusOverride>>({})
 
   const runQuery = useQuery({
     queryKey: ['pipeline-run', runId],
@@ -153,28 +165,35 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
     () =>
       subscribeEvents((evt) => {
         if (evt.run_id !== runId || evt.topic !== 'pipeline.node_status' || !evt.node_run_id) return
+        const status = (evt.status ?? 'pending') as PipelineNodeRunStatus
         setStatusOverride((prev) => ({
           ...prev,
-          [evt.node_run_id as string]: (evt.status ?? 'pending') as PipelineNodeRunStatus,
+          [evt.node_run_id as string]: { status, at: Date.now() },
         }))
       }),
     [runId],
   )
 
-  // 画布模型派生（查询快照 + SSE 覆盖），坐标全部来自 stageModel 布局函数
+  // 画布模型派生（查询快照 + SSE 覆盖），坐标全部来自 stageModel 布局函数。
+  // 覆盖裁决：轮询响应到达时刻（dataUpdatedAt）晚于 SSE 覆盖接收时刻 → 以轮询为准；
+  // 覆盖生效时，轮询已到的终态不被迟到的非终态（running/pending）事件打回。
   const models = useMemo(() => {
     const views = viewsQuery.data
     if (!views) return { nodes: [], edges: [] }
+    const pollAt = viewsQuery.dataUpdatedAt
     const merged = views.map((v) => {
-      const status = statusOverride[v.id]
-      return status ? { ...v, status } : v
+      const ov = statusOverride[v.id]
+      if (!ov) return v
+      if (pollAt > ov.at) return v
+      if (isTerminalNodeStatus(v.status) && !isTerminalNodeStatus(ov.status)) return v
+      return { ...v, status: ov.status }
     })
     const { nodes, edges } = toFlowModels(merged)
     return {
       nodes: nodes.map((n) => (n.id === selectedId ? { ...n, selected: true } : n)),
       edges: edges.map((e) => (e.id === selectedEdgeId ? { ...e, selected: true } : e)),
     }
-  }, [viewsQuery.data, statusOverride, selectedId, selectedEdgeId])
+  }, [viewsQuery.data, viewsQuery.dataUpdatedAt, statusOverride, selectedId, selectedEdgeId])
 
   // 日志抽屉持有的节点快照跟随最新视图状态（运行中节点状态推进）
   useEffect(() => {
@@ -188,6 +207,26 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
     [viewsQuery.data],
   )
   const run = runQuery.data
+
+  // 运行级操作：pending/running 可取消，failed/aborted 可重试；成功后刷新运行与节点状态
+  const cancelMutation = useMutation({
+    mutationFn: () => cancelPipelineRun(runId),
+    onSuccess: () => {
+      message.success('已请求取消，运行即将中止')
+      void Promise.all([runQuery.refetch(), viewsQuery.refetch()])
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+  const retryMutation = useMutation({
+    mutationFn: () => retryPipelineRun(runId),
+    onSuccess: () => {
+      message.success('已发起重试，已成功节点将断点续跑')
+      void Promise.all([runQuery.refetch(), viewsQuery.refetch()])
+    },
+    onError: (err) => message.error(extractErrorMessage(err)),
+  })
+  const canCancel = run?.status === 'running' || run?.status === 'pending'
+  const canRetry = run?.status === 'failed' || run?.status === 'aborted'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -205,6 +244,36 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {activeCount} 个节点执行中，状态实时同步
           </Typography.Text>
+        )}
+        {canCancel && (
+          <Popconfirm
+            title="取消该运行？"
+            description="运行中的节点将被中止，未执行节点标记为跳过"
+            okText="确认取消"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => cancelMutation.mutate()}
+          >
+            <Button
+              danger
+              size="small"
+              icon={<StopOutlined />}
+              loading={cancelMutation.isPending}
+              data-testid="run-cancel"
+            >
+              取消运行
+            </Button>
+          </Popconfirm>
+        )}
+        {canRetry && (
+          <Button
+            size="small"
+            icon={<RedoOutlined />}
+            loading={retryMutation.isPending}
+            data-testid="run-retry"
+            onClick={() => retryMutation.mutate()}
+          >
+            重试
+          </Button>
         )}
       </Space>
 
@@ -250,7 +319,7 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
         </div>
       </GlassCard>
 
-      <NodeLogDrawer node={logNode} onClose={() => setLogNode(null)} />
+      <NodeLogDrawer node={logNode} onClose={() => setLogNode(null)} onApprovalChanged={() => void viewsQuery.refetch()} />
     </div>
   )
 }

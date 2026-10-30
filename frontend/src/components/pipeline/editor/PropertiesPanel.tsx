@@ -1,5 +1,11 @@
-import { Card, Form, Input, InputNumber, Select, Typography } from 'antd'
+import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Button, Card, Form, Input, InputNumber, Select, Spin, Typography, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
+import { testNotifyWebhook } from '../../../api/pipelines'
+import { listUsers } from '../../../api/users'
+import { extractErrorMessage } from '../../../api/client'
+import GitRefSelect from './GitRefSelect'
 import type { Stage } from './stageModel'
 import type { DagFlowNode, DagNodeData } from './types'
 
@@ -11,10 +17,30 @@ interface PropertiesPanelProps {
   stages?: Stage[]
   stageId?: string | null
   onStageChange?: (stageId: string) => void
+  /** 所属流水线：git_clone 节点拉取真实分支/Tag 列表用 */
+  pipelineId?: string
+  /** 节点重命名回调（编辑器模式提供；返回是否成功）；缺省时隐藏改名输入框（如只读复用场景） */
+  onRename?: (newName: string) => boolean
 }
 
+/** 审批人候选中的可选项角色（与平台内置角色一致，value 即角色名） */
+const APPROVER_ROLE_OPTIONS = ['admin', 'ops', 'developer']
+
 /** 右侧属性面板：按节点类型/变体渲染对应 config 表单 + 所属阶段下拉，变更实时同步画布 */
-export default function PropertiesPanel({ selected, onChange, stages, stageId, onStageChange }: PropertiesPanelProps) {
+export default function PropertiesPanel({ selected, onChange, stages, stageId, onStageChange, pipelineId, onRename }: PropertiesPanelProps) {
+  const [testing, setTesting] = useState(false)
+  // 节点名输入框草稿：切换选中节点时同步为当前名，失焦/回车提交校验
+  const [nameDraft, setNameDraft] = useState(selected?.data.nodeName ?? '')
+  useEffect(() => {
+    setNameDraft(selected?.data.nodeName ?? '')
+  }, [selected?.data.nodeName])
+  // 审批人候选：平台用户搜索选择（能编辑流水线的角色均有 users:view 权限）
+  const usersQuery = useQuery({
+    queryKey: ['users'],
+    queryFn: () => listUsers(),
+    enabled: selected?.data.nodeType === 'approval',
+    retry: false,
+  })
   if (!selected) {
     return (
       <Card size="small" title="属性" style={{ width: 280, flexShrink: 0 }}>
@@ -48,6 +74,19 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         {meta.hint}
       </Typography.Paragraph>
       <Form layout="vertical" size="small" component={false}>
+        {onRename && (
+          <Form.Item label="节点名" style={{ marginBottom: 10 }}>
+            <Input
+              data-testid="prop-node-name"
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onBlur={() => {
+                if (nameDraft.trim() !== selected.data.nodeName) onRename(nameDraft)
+              }}
+              onPressEnter={(e) => (e.target as HTMLInputElement).blur()}
+            />
+          </Form.Item>
+        )}
         {stages && onStageChange && (
           <Form.Item label="所属阶段（列）" style={{ marginBottom: 10 }}>
             <Select
@@ -58,6 +97,108 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
               style={{ width: '100%' }}
             />
           </Form.Item>
+        )}
+        {selected.data.nodeType === 'notify' && (
+          <>
+            <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-notify-webhook"
+                placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"
+                value={str('webhook_url')}
+                onChange={(e) => setConfig('webhook_url', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="消息格式" style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-notify-format"
+                value={str('format') || 'wecom'}
+                options={[
+                  { value: 'wecom', label: '企业微信' },
+                  { value: 'dingtalk', label: '钉钉' },
+                  { value: 'feishu', label: '飞书' },
+                ]}
+                onChange={(v) => setConfig('format', v)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item label="消息内容" required style={{ marginBottom: 10 }}>
+              <Input.TextArea
+                data-testid="prop-notify-message"
+                rows={5}
+                placeholder={'部署完成：${APP} 已发布（镜像 ${IMAGE_REF}）'}
+                value={str('message')}
+                onChange={(e) => setConfig('message', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item style={{ marginBottom: 10 }}>
+              <Button
+                data-testid="prop-notify-test"
+                size="small"
+                loading={testing}
+                onClick={async () => {
+                  if (!str('webhook_url') || !str('message')) {
+                    message.warning('请先填写 Webhook URL 与消息内容')
+                    return
+                  }
+                  setTesting(true)
+                  try {
+                    await testNotifyWebhook({ webhook_url: str('webhook_url'), format: str('format') || 'wecom', message: str('message') })
+                    message.success('测试消息已发送，请到群内确认')
+                  } catch (err) {
+                    message.error(`测试发送失败：${extractErrorMessage(err)}`)
+                  } finally {
+                    setTesting(false)
+                  }
+                }}
+              >
+                测试发送
+              </Button>
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'approval' && (
+          <>
+            <Form.Item label="审批人（用户或角色）" required style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-approval-approvers"
+                mode="multiple"
+                showSearch
+                allowClear
+                optionFilterProp="label"
+                placeholder="搜索并选择平台用户或角色"
+                loading={usersQuery.isLoading}
+                notFoundContent={usersQuery.isLoading ? <Spin size="small" /> : '无匹配用户'}
+                options={[
+                  {
+                    label: '用户',
+                    title: '用户',
+                    options: (usersQuery.data ?? []).map((u) => ({
+                      value: u.username,
+                      label: `${u.username}（${u.role}）`,
+                    })),
+                  },
+                  {
+                    label: '角色',
+                    title: '角色',
+                    options: APPROVER_ROLE_OPTIONS.map((r) => ({ value: r, label: r })),
+                  },
+                ]}
+                value={str('approvers').split(',').map((s) => s.trim()).filter(Boolean)}
+                onChange={(v) => setConfig('approvers', v.join(', '))}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item label="审批时限（小时，超时转失败）" style={{ marginBottom: 10 }}>
+              <InputNumber
+                data-testid="prop-approval-timeout"
+                min={1}
+                style={{ width: '100%' }}
+                placeholder="48"
+                value={str('timeout_hours') ? Number(str('timeout_hours')) : undefined}
+                onChange={(v) => setConfig('timeout_hours', v == null ? '' : String(v))}
+              />
+            </Form.Item>
+          </>
         )}
         {selected.data.nodeType === 'shell' && isNotify && (
           <>
@@ -73,7 +214,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
               <Input.TextArea
                 data-testid="prop-notify-message"
                 rows={5}
-                placeholder={'构建成功：{{app}} 已发布到 prod'}
+                placeholder={'构建成功：${APP} 已发布'}
                 value={str('message')}
                 onChange={(e) => setNotify({ message: e.target.value })}
               />
@@ -112,12 +253,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         {selected.data.nodeType === 'git_clone' && (
           <>
             <Form.Item label="分支 / Tag" style={{ marginBottom: 10 }}>
-              <Input
-                data-testid="prop-clone-ref"
-                placeholder="留空则取触发参数 TAG，再回退 BRANCH 或仓库默认分支"
-                value={str('git_ref')}
-                onChange={(e) => setConfig('git_ref', e.target.value)}
-              />
+              <GitRefSelect pipelineId={pipelineId} value={str('git_ref')} onChange={(v) => setConfig('git_ref', v)} />
             </Form.Item>
             <Form.Item label="克隆深度" style={{ marginBottom: 10 }}>
               <InputNumber
@@ -280,7 +416,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             </Form.Item>
           </>
         )}
-        <Form.Item label="超时（秒，留空用引擎默认 30min）" style={{ marginBottom: 0 }}>
+        <Form.Item label="超时（秒，留空按节点类型默认）" style={{ marginBottom: 0 }}>
           <InputNumber
             data-testid="prop-timeout"
             min={1}

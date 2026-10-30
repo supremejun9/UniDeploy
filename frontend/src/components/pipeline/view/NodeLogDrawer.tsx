@@ -5,11 +5,14 @@ import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
 import LogViewer from '../../LogViewer'
 import { NODE_STATUS_STYLE, metaOfNode } from '../dagMeta'
+import ApprovalPanel from './ApprovalPanel'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 
 interface NodeLogDrawerProps {
   node: PipelineRunNodeView | null
   onClose: () => void
+  /** 审批动作成功后回调（运行画布刷新节点状态） */
+  onApprovalChanged?: () => void
 }
 
 const RECONNECT_DELAY_MS = 3000
@@ -19,7 +22,7 @@ const RECONNECT_DELAY_MS = 3000
  * 活跃节点流式跟随容器）。ws_unsupported（argocd 等无 K8s Job 类型）与
  * missing_external_ref（Job 尚未拉起）显示明确提示，后者自动延迟重连。
  */
-export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
+export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: NodeLogDrawerProps) {
   const [lines, setLines] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
@@ -115,6 +118,9 @@ export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
     >
       {node && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {node.node_type === 'approval' && (
+            <ApprovalPanel runId={node.run_id} nodeRunId={node.id} onChanged={onApprovalChanged} />
+          )}
           {notice && <Alert type="info" showIcon message={notice} data-testid="node-log-notice" />}
           {nodeMeta && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>

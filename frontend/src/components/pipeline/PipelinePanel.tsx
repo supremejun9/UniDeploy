@@ -329,9 +329,11 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         <Button type="link" onClick={() => setLogsRun(record)}>
           {record.provider === 'native'
             ? 'Job 日志'
-            : v > 0
-              ? `#${v}`
-              : '未创建构建'}
+            : record.provider === 'dag'
+              ? 'DAG 日志'
+              : v > 0
+                ? `#${v}`
+                : '未创建构建'}
         </Button>
       ),
     },
@@ -457,9 +459,11 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             column={{ xs: 1, sm: 2, md: 3 }}
             style={{ marginBottom: 16 }}
           >
-            <Descriptions.Item label="Jenkins Job">
-              <Typography.Text code>{pipeline.jenkins_job_name}</Typography.Text>
-            </Descriptions.Item>
+            {pipeline?.provider !== 'dag' && (
+              <Descriptions.Item label="Jenkins Job">
+                <Typography.Text code>{pipeline.jenkins_job_name}</Typography.Text>
+              </Descriptions.Item>
+            )}
             <Descriptions.Item label="默认参数">
               {Object.entries(pipeline.jenkins_params ?? {}).length === 0
                 ? '-'
@@ -676,7 +680,9 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         width={560}
       >
         <p style={{ color: colors.textTertiary }}>
-          选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：
+          {pipeline?.provider === 'dag'
+            ? '选择分支/Tag 后自动以 TAG 触发参数传递（流水线内 TAG → BRANCH → 默认分支依次回退）：'
+            : '选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：'}
           {pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
         </p>
         <Form<TriggerFormValues> form={triggerForm} layout="vertical" onFinish={(values) => triggerMutation.mutate(values)}>
@@ -818,8 +824,14 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
       }
       setFetchError(result.log_fetch_error ?? '')
       if (result.lines.length > 0) {
-        setLines((prev) => [...prev, ...result.lines])
-        offsetRef.current = result.next
+        if (run.provider === 'dag') {
+          // DAG 聚合日志非前缀稳定，后端运行中每次全量返回：替换而非追加，
+          // 避免节点日志增长导致重复行；终态快照仍走增量
+          setLines(result.lines)
+        } else {
+          setLines((prev) => [...prev, ...result.lines])
+          offsetRef.current = result.next
+        }
       }
       if (result.status !== status) {
         setStatus(result.status)
@@ -930,7 +942,7 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
     <Drawer
       title={
         <Space>
-          <span>构建详情 · {currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
+          <span>构建详情 · {currentRun.provider === 'dag' ? 'DAG 运行' : currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
           <StatusPill tone={meta} pulsing={meta === 'running'}>
             {runStatusText[currentRun.status]}
           </StatusPill>
@@ -947,7 +959,7 @@ export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProp
       destroyOnClose
     >
       {runQuery.isError && <Alert type="warning" message={extractErrorMessage(runQuery.error)} />}
-      <PipelineStages key={run.id} runId={run.id} active={isActiveRun} hasBuild={currentRun.jenkins_build_id > 0} />
+      <PipelineStages key={run.id} runId={run.id} active={isActiveRun} hasBuild={currentRun.jenkins_build_id > 0} provider={currentRun.provider} />
       <Typography.Title level={5}>完整构建日志</Typography.Title>
       {detail && (
         <Alert

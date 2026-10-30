@@ -1,8 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import PipelineRunView from './PipelineRunView'
-import { getPipelineRunNodes, getPipelineRunStatus } from '../../../api/pipelines'
+import { cancelPipelineRun, getPipelineRunNodes, getPipelineRunStatus, retryPipelineRun } from '../../../api/pipelines'
 import { subscribeEvents } from '../../../api/sse'
 import type { PipelineRun, PipelineRunNodeView } from '../../../types/pipeline'
 
@@ -10,6 +10,8 @@ vi.mock('../../../api/pipelines', async (original) => ({
   ...(await original<typeof import('../../../api/pipelines')>()),
   getPipelineRunStatus: vi.fn(),
   getPipelineRunNodes: vi.fn(),
+  cancelPipelineRun: vi.fn(),
+  retryPipelineRun: vi.fn(),
 }))
 
 const sseListeners: Array<(evt: Record<string, unknown>) => void> = []
@@ -53,12 +55,15 @@ function show() {
   )
 }
 
-const runRow = { id: 'run-1', pipeline_id: 'p1', jenkins_build_id: 0, status: 'running', triggered_by: 'u1', parameters: {}, started_at: null, finished_at: null, duration_seconds: null, created_at: '' } as unknown as PipelineRun
+const runRow = (status: string) =>
+  ({ id: 'run-1', pipeline_id: 'p1', jenkins_build_id: 0, status, triggered_by: 'u1', parameters: {}, started_at: null, finished_at: null, duration_seconds: null, created_at: '' }) as unknown as PipelineRun
 
 beforeEach(() => {
   vi.clearAllMocks()
   sseListeners.length = 0
-  vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow)
+  vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('running'))
+  vi.mocked(cancelPipelineRun).mockResolvedValue(undefined)
+  vi.mocked(retryPipelineRun).mockResolvedValue(runRow('running'))
 })
 
 describe('PipelineRunView 泳道只读画布（组件级）', () => {
@@ -121,5 +126,86 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     show()
     await screen.findByText('该运行没有 DAG 节点（可能为非编排引擎构建）')
     expect(subscribeEvents).toHaveBeenCalled()
+  })
+
+  it('迟到的 running SSE 不把已 success 的节点打回 running（终态保护）', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-build', node_name: 'build-1', status: 'success' }),
+    ])
+    show()
+    const nodeOf = () =>
+      screen
+        .getAllByTestId('dag-run-node')
+        .find((el) => el.textContent?.includes('build-1')) as HTMLElement
+    await waitFor(() => expect(nodeOf()).toHaveAttribute('data-status', 'success'))
+    // 轮询快照之后到达的 running SSE：非终态不允许覆盖轮询终态
+    await act(async () => {
+      sseListeners.forEach((fn) =>
+        fn({ run_id: 'run-1', topic: 'pipeline.node_status', node_run_id: 'rn-build', status: 'running' }),
+      )
+    })
+    await waitFor(() => expect(nodeOf()).toHaveAttribute('data-status', 'success'))
+  })
+
+  it('轮询响应晚于 SSE 覆盖时以轮询为准', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-build', node_name: 'build-1', status: 'running' }),
+    ])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PipelineRunView runId="run-1" />
+      </QueryClientProvider>,
+    )
+    const nodeOf = () =>
+      screen
+        .getAllByTestId('dag-run-node')
+        .find((el) => el.textContent?.includes('build-1')) as HTMLElement
+    await waitFor(() => expect(nodeOf()).toHaveAttribute('data-status', 'running'))
+    // SSE 先推 pending（覆盖生效），随后更晚到达的轮询快照为 success → 以轮询为准
+    await act(async () => {
+      sseListeners.forEach((fn) =>
+        fn({ run_id: 'run-1', topic: 'pipeline.node_status', node_run_id: 'rn-build', status: 'pending' }),
+      )
+    })
+    await waitFor(() => expect(nodeOf()).toHaveAttribute('data-status', 'pending'))
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-build', node_name: 'build-1', status: 'success' }),
+    ])
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['pipeline-run-nodes', 'run-1'] })
+    })
+    await waitFor(() => expect(nodeOf()).toHaveAttribute('data-status', 'success'))
+  })
+
+  it('running 运行显示取消按钮：Popconfirm 确认后调用 cancelPipelineRun', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ status: 'running' })])
+    show()
+    expect(await screen.findByTestId('run-cancel')).toBeInTheDocument()
+    expect(screen.queryByTestId('run-retry')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('run-cancel'))
+    fireEvent.click(await screen.findByRole('button', { name: /确 认 取 消|确认取消/ }))
+    await waitFor(() => expect(cancelPipelineRun).toHaveBeenCalledWith('run-1'))
+    expect(await screen.findByText('已请求取消，运行即将中止')).toBeInTheDocument()
+  })
+
+  it('failed 运行显示重试按钮：点击后调用 retryPipelineRun', async () => {
+    vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('failed'))
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ status: 'failed' })])
+    show()
+    expect(await screen.findByTestId('run-retry')).toBeInTheDocument()
+    expect(screen.queryByTestId('run-cancel')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('run-retry'))
+    await waitFor(() => expect(retryPipelineRun).toHaveBeenCalledWith('run-1'))
+    expect(await screen.findByText('已发起重试，已成功节点将断点续跑')).toBeInTheDocument()
+  })
+
+  it('终态运行（success）不渲染取消/重试按钮', async () => {
+    vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('success'))
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ status: 'success' })])
+    show()
+    await screen.findAllByTestId('dag-run-node')
+    expect(screen.queryByTestId('run-cancel')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('run-retry')).not.toBeInTheDocument()
   })
 })

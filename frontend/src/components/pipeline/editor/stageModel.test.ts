@@ -4,7 +4,9 @@ import {
   DEFAULT_STAGE_NAME,
   STAGE_COL_GAP,
   checkStageConnection,
+  firstEdgeDirectionViolation,
   insertNodeAtRow,
+  isValidNodeName,
   loadStageModel,
   localYOfRow,
   reorderRowsByDepth,
@@ -148,6 +150,54 @@ describe('checkStageConnection 连线校验', () => {
 
   it('左 → 右允许', () => {
     expect(checkStageConnection(stages, nodes, 'a-1', 'b-1')).toBeNull()
+  })
+})
+
+describe('firstEdgeDirectionViolation 全量方向校验', () => {
+  const model = loadStageModel([
+    def({ node_name: 'a-1', config: { stage_name: '源' }, position_x: 0, position_y: 0 }),
+    def({ node_name: 'b-1', config: { stage_name: '构建' }, position_x: 300, position_y: 0 }),
+    def({ node_name: 'c-1', config: { stage_name: '部署' }, position_x: 600, position_y: 0, depends_on: ['b-1'] }),
+  ])
+  const { stages, nodes, edgePairs } = model
+
+  it('自左向右（含跨多列）合法：返回 null', () => {
+    expect(firstEdgeDirectionViolation(stages, nodes, [...edgePairs, { source: 'a-1', target: 'c-1' }])).toBeNull()
+  })
+
+  it('from 列序 ≥ to 列序即违例：返回该边', () => {
+    expect(firstEdgeDirectionViolation(stages, nodes, [{ source: 'c-1', target: 'a-1' }])).toEqual({
+      source: 'c-1',
+      target: 'a-1',
+    })
+    // 同列边（理论上有 checkStageConnection 前置，这里防御性视为违例）
+    expect(firstEdgeDirectionViolation(stages, nodes, [{ source: 'b-1', target: 'b-1' }])).toEqual({
+      source: 'b-1',
+      target: 'b-1',
+    })
+  })
+
+  it('指向未知节点的脏边不参与校验', () => {
+    expect(firstEdgeDirectionViolation(stages, nodes, [{ source: 'ghost', target: 'a-1' }])).toBeNull()
+  })
+})
+
+describe('isValidNodeName 节点名校验（与后端白名单一致）', () => {
+  const others = ['shell-1', 'build-1']
+  it('合法名通过：字母/数字开头 + ._- 组合，≤64 字符', () => {
+    expect(isValidNodeName('deploy.v2_beta-x', others)).toBe(true)
+    expect(isValidNodeName('a', others)).toBe(true)
+    expect(isValidNodeName(`a${'b'.repeat(63)}`, others)).toBe(true)
+  })
+
+  it('非法名拒绝：空/空白、非法字符、数字开头超长、与他节点重名', () => {
+    expect(isValidNodeName('', others)).toBe(false)
+    expect(isValidNodeName('  ', others)).toBe(false)
+    expect(isValidNodeName('-lead', others)).toBe(false)
+    expect(isValidNodeName('bad name', others)).toBe(false)
+    expect(isValidNodeName('名字', others)).toBe(false)
+    expect(isValidNodeName(`a${'b'.repeat(64)}`, others)).toBe(false)
+    expect(isValidNodeName('shell-1', others)).toBe(false)
   })
 })
 

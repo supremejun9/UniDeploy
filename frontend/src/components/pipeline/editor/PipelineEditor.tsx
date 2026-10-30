@@ -12,7 +12,14 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowLeftOutlined, BgColorsOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import {
+  ArrowLeftOutlined,
+  BgColorsOutlined,
+  PlusOutlined,
+  RedoOutlined,
+  SaveOutlined,
+  UndoOutlined,
+} from '@ant-design/icons'
 import { Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
 import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
@@ -33,6 +40,8 @@ interface PipelineEditorProps {
   pipelineId: string
   applicationName?: string
   onBack?: () => void
+  /** dirty 状态上抛：宿主页据此做路由离开拦截（useBlocker） */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 /**
@@ -41,12 +50,14 @@ interface PipelineEditorProps {
  * 业务节点通过 parentId 挂在阶段列下，坐标全部由布局函数派生；
  * 保存时 toSavePayload 把列名快照写入 config.stage_name、列序/行序写入坐标。
  */
-function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProps) {
+function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: PipelineEditorProps) {
   const flow = useStagedFlow()
   const wrapperRef = useRef<HTMLDivElement>(null)
   const { screenToFlowPosition, fitView } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
   const pendingDropped = useRef<string[]>([])
+  // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
+  const savedVersion = useRef<string | null>(null)
 
   const defsQuery = useQuery({
     queryKey: ['pipeline-nodes', pipelineId],
@@ -62,6 +73,20 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
     window.setTimeout(() => fitView({ padding: 0.15, duration: 200 }), 50)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在数据到达时初始化一次
   }, [defsQuery.data])
+
+  // dirty 状态上抛宿主页（路由拦截），并挂 beforeunload 兜底（刷新/关页提示）
+  useEffect(() => {
+    onDirtyChange?.(flow.dirty)
+  }, [flow.dirty, onDirtyChange])
+  useEffect(() => {
+    if (!flow.dirty) return
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [flow.dirty])
 
   const selected = useMemo(
     () => flow.flowNodes.find((n) => n.id === flow.selectedId && n.type === 'dagNode') as DagFlowNode | undefined,
@@ -117,7 +142,7 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
     [stages, screenToFlowPosition, flow],
   )
 
-  // 松手提交：列节点→按 x 重排列序；业务节点→行吸附/跨列归列，列外弹回
+  // 松手提交：列节点→按 x 重排列序；业务节点→行吸附/跨列归列，列外弹回、方向冲突拒绝
   const onNodeDragStop = useCallback(
     (
       _: MouseEvent | TouchEvent,
@@ -126,13 +151,30 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
       if (node.type === 'stage') {
         flow.commitStageDrop(node.id, node.position.x)
       } else if (node.type === 'dagNode') {
-        if (flow.commitNodeDrop(node) === 'escape') {
+        const result = flow.commitNodeDrop(node)
+        if (result === 'escape') {
           messageApi.info('节点已弹回原位：请拖入某个阶段列内')
+        } else if (result === 'blocked') {
+          messageApi.warning(`节点 ${node.id} 移动后与既有连线方向冲突`)
         }
       }
       flow.endDrag()
     },
     [flow, messageApi],
+  )
+
+  // undo/redo 快捷键（画布聚焦时生效）：Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做
+  const onCanvasKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey
+      if (!mod) return
+      const key = e.key.toLowerCase()
+      if (key !== 'z' && key !== 'y') return
+      e.preventDefault()
+      if (key === 'y' || e.shiftKey) flow.redo()
+      else flow.undo()
+    },
+    [flow],
   )
 
   const saveMutation = useMutation({
@@ -142,13 +184,20 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
       if (payloadNodes.length === 0) {
         return Promise.reject(new Error('画布为空：至少添加一个节点'))
       }
-      return savePipelineNodes(pipelineId, { nodes: payloadNodes })
+      return savePipelineNodes(pipelineId, {
+        nodes: payloadNodes,
+        expected_updated_at: savedVersion.current ?? undefined,
+      })
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      // 记忆新版本号，后续保存携带做乐观锁；后端 409 冲突时文案经 extractErrorMessage 展示
+      if (result.updated_at) savedVersion.current = result.updated_at
       if (pendingDropped.current.length > 0) {
         messageApi.info(`空阶段不会被保存（已忽略）：${pendingDropped.current.join('、')}`)
       }
+      for (const w of result.warnings ?? []) messageApi.warning(w)
       messageApi.success('编排已保存')
+      flow.clearDirty()
     },
     onError: (err) => messageApi.error(extractErrorMessage(err)),
   })
@@ -169,6 +218,24 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
           </Typography.Title>
         </Space>
         <Space>
+          <Button
+            icon={<UndoOutlined />}
+            disabled={!flow.canUndo}
+            data-testid="undo"
+            title="撤销（Ctrl+Z）"
+            onClick={flow.undo}
+          >
+            撤销
+          </Button>
+          <Button
+            icon={<RedoOutlined />}
+            disabled={!flow.canRedo}
+            data-testid="redo"
+            title="重做（Ctrl+Shift+Z / Ctrl+Y）"
+            onClick={flow.redo}
+          >
+            重做
+          </Button>
           <Button
             icon={<PlusOutlined />}
             data-testid="add-stage"
@@ -208,6 +275,8 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
         <div
           ref={wrapperRef}
           data-testid="dag-canvas"
+          tabIndex={0}
+          onKeyDown={onCanvasKeyDown}
           style={{
             flex: 1,
             height: 620,
@@ -258,6 +327,7 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
         </div>
         <PropertiesPanel
           selected={selected ?? null}
+          pipelineId={pipelineId}
           onChange={(patch) => {
             if (!flow.selectedId) return
             flow.updateNode(flow.selectedId, {
@@ -267,7 +337,18 @@ function EditorInner({ pipelineId, applicationName, onBack }: PipelineEditorProp
           }}
           stages={stages}
           stageId={selected ? nodes.find((n) => n.id === selected.id)?.stageId ?? null : null}
-          onStageChange={(stageId) => flow.selectedId && flow.assignToStage(flow.selectedId, stageId)}
+          onStageChange={(stageId) => {
+            if (!flow.selectedId) return
+            const ok = flow.assignToStage(flow.selectedId, stageId)
+            if (!ok) messageApi.warning(`节点 ${flow.selectedId} 移动后与既有连线方向冲突`)
+          }}
+          onRename={(newName) => {
+            if (!flow.selectedId) return false
+            const ok = flow.renameNode(flow.selectedId, newName)
+            if (ok) messageApi.success(`节点已重命名为 ${newName}`)
+            else messageApi.warning('节点名需以字母或数字开头，仅含字母/数字/._-，长度不超过 64，且不与其他节点重名')
+            return ok
+          }}
         />
       </div>
     </div>

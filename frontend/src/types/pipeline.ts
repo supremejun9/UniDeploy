@@ -90,7 +90,14 @@ export interface UpsertPipelinePayload {
 }
 
 /** DAG 节点类型（与后端 model 常量、executors 执行器注册一致） */
-export type PipelineNodeType = 'shell' | 'git_clone' | 'buildkit' | 'argocd_deploy' | 'ssh_deploy'
+export type PipelineNodeType =
+  | 'shell'
+  | 'git_clone'
+  | 'buildkit'
+  | 'argocd_deploy'
+  | 'ssh_deploy'
+  | 'notify'
+  | 'approval'
 
 /** DAG 节点定义（pipeline_nodes 行，画布编排的持久化形态） */
 export interface PipelineNodeDef {
@@ -150,4 +157,19 @@ export interface PipelineRunNodeView {
   depends_on?: string[] | null
   position_x?: number | null
   position_y?: number | null
+}
+
+/** DAG approval 节点的审批单（pipeline_approvals 行） */
+export interface PipelineNodeApproval {
+  id: string
+  run_id: string
+  node_run_id: string
+  status: 'pending' | 'approved' | 'rejected' | 'expired'
+  approvers: string[]
+  approved_by: string | null
+  rejected_by: string | null
+  comment: string | null
+  expires_at: string
+  created_at: string
+  updated_at: string
 }
