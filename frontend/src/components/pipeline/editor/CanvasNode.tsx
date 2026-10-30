@@ -3,17 +3,9 @@ import { Handle, Position } from '@xyflow/react'
 import { PlusOutlined } from '@ant-design/icons'
 import { Typography } from 'antd'
 import { NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
+import { dagHandleStyle, nodeCardShell, nodeIconBadge } from '../nodeCardStyle'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { DagNodeData } from './types'
-
-const handleStyle = (color: string): CSSProperties => ({
-  width: 12,
-  height: 12,
-  background: color,
-  border: '2px solid #fff',
-  boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
-  zIndex: 10,
-})
 
 /** 「+」快捷添加钮：虚线胶囊，淡显常驻，hover 强调 */
 const addBtnBase: CSSProperties = {
@@ -53,11 +45,7 @@ export default function CanvasNode({ data, selected }: { data: DagNodeData; sele
         position: 'relative',
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
-        borderRadius: 12,
-        border: `1.5px solid ${selected ? meta.color : 'rgba(0,0,0,0.10)'}`,
-        boxShadow: selected ? `0 0 0 3px ${meta.color}22` : '0 3px 16px rgba(0,0,0,0.06)',
-        background: 'rgba(255,255,255,0.94)',
-        backdropFilter: 'blur(6px)',
+        ...nodeCardShell(meta.color, selected ?? false, { mutedBorder: 'rgba(0,0,0,0.10)' }),
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'center',
@@ -67,20 +55,7 @@ export default function CanvasNode({ data, selected }: { data: DagNodeData; sele
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
-        <span
-          style={{
-            width: 30,
-            height: 30,
-            borderRadius: 8,
-            background: `${meta.color}14`,
-            color: meta.color,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: 15,
-            flexShrink: 0,
-          }}
-        >
+        <span style={nodeIconBadge(meta.color)}>
           <Icon />
         </span>
         <div style={{ minWidth: 0, flex: 1 }}>
@@ -101,8 +76,8 @@ export default function CanvasNode({ data, selected }: { data: DagNodeData; sele
           {summary}
         </Typography.Text>
       )}
-      <Handle type="target" position={Position.Left} className="dag-handle" style={handleStyle(meta.color)} />
-      <Handle type="source" position={Position.Right} className="dag-handle" style={handleStyle(meta.color)} />
+      <Handle type="target" position={Position.Left} className="dag-handle" style={dagHandleStyle(meta.color)} />
+      <Handle type="source" position={Position.Right} className="dag-handle" style={dagHandleStyle(meta.color)} />
       {ctx && (
         <>
           <span

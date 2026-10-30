@@ -1,8 +1,8 @@
-import type { CSSProperties } from 'react'
 import { Handle, Position } from '@xyflow/react'
 import { LoadingOutlined } from '@ant-design/icons'
 import { Tag, Typography } from 'antd'
 import { NODE_STATUS_STYLE, NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
+import { dagHandleStyle, nodeCardShell, nodeIconBadge } from '../nodeCardStyle'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../../types/pipeline'
 
 export interface RunNodeData extends Record<string, unknown> {
@@ -13,15 +13,6 @@ export interface RunNodeData extends Record<string, unknown> {
   /** 定义快照：节点卡片摘要从中提取 */
   config?: Record<string, unknown>
 }
-
-const handleStyle = (color: string): CSSProperties => ({
-  width: 12,
-  height: 12,
-  background: color,
-  border: '2px solid #fff',
-  boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
-  zIndex: 10,
-})
 
 /** 运行视图自定义节点：状态驱动配色（pending 灰 / running 蓝+转圈 / success 绿 /
  * failed 红 / skipped 灰虚线 / aborted 橙）；顶部状态条 + 执行摘要 */
@@ -38,13 +29,10 @@ export default function RunNode({ data, selected }: { data: RunNodeData; selecte
         position: 'relative',
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
-        borderRadius: 12,
-        border: status.dashed
-          ? `1.5px dashed ${status.color}99`
-          : `1.5px solid ${selected ? status.color : `${status.color}55`}`,
-        boxShadow: selected ? `0 0 0 3px ${status.color}22` : '0 3px 16px rgba(0,0,0,0.05)',
-        background: data.status === 'running' ? `${status.color}0D` : 'rgba(255,255,255,0.94)',
-        backdropFilter: 'blur(6px)',
+        ...nodeCardShell(status.color, selected ?? false, {
+          dashed: status.dashed,
+          background: data.status === 'running' ? status.softBg : undefined,
+        }),
         display: 'flex',
         alignItems: 'center',
         gap: 10,
@@ -67,20 +55,7 @@ export default function RunNode({ data, selected }: { data: RunNodeData; selecte
           opacity: data.status === 'pending' ? 0.35 : 0.9,
         }}
       />
-      <span
-        style={{
-          width: 30,
-          height: 30,
-          borderRadius: 8,
-          background: `${status.color}14`,
-          color: status.color,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontSize: 15,
-          flexShrink: 0,
-        }}
-      >
+      <span style={nodeIconBadge(status.color)}>
         {status.spinning ? <LoadingOutlined spin /> : <Icon />}
       </span>
       <div style={{ minWidth: 0, flex: 1 }}>
@@ -111,8 +86,8 @@ export default function RunNode({ data, selected }: { data: RunNodeData; selecte
       >
         {data.status}
       </Tag>
-      <Handle type="target" position={Position.Left} style={handleStyle(status.color)} />
-      <Handle type="source" position={Position.Right} style={handleStyle(status.color)} />
+      <Handle type="target" position={Position.Left} style={dagHandleStyle(status.color)} />
+      <Handle type="source" position={Position.Right} style={dagHandleStyle(status.color)} />
     </div>
   )
 }

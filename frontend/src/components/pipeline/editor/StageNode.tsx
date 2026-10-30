@@ -4,6 +4,7 @@ import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Dropdown, Input, Tag, Tooltip } from 'antd'
 import { COL_WIDTH } from './stageModel'
 import { NODE_TYPE_META } from '../dagMeta'
+import { NODE_CARD_RADIUS } from '../nodeCardStyle'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { StageFlowNode } from './types'
 
@@ -53,7 +54,7 @@ export default function StageNode({ id, data }: NodeProps<StageFlowNode>) {
       style={{
         width: COL_WIDTH,
         height: data.height,
-        borderRadius: 14,
+        borderRadius: NODE_CARD_RADIUS,
         border: '1.5px dashed rgba(100,116,139,0.38)',
         background: 'rgba(241,245,249,0.66)',
         display: 'flex',
@@ -131,7 +132,7 @@ export default function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               data-testid={`stage-add-${data.name}`}
               style={{
                 height: 44,
-                borderRadius: 10,
+                borderRadius: 8,
                 border: '1.5px dashed rgba(100,116,139,0.45)',
                 display: 'flex',
                 alignItems: 'center',
