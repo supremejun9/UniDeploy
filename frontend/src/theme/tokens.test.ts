@@ -8,6 +8,8 @@ import {
   glass,
   gradients,
   hexToRgba,
+  pipelineNodeTypes,
+  pipelineStatus,
   radius,
   shadows,
 } from './tokens'
@@ -65,5 +67,33 @@ describe('tokens', () => {
   it('hexToRgba 派生透明色', () => {
     expect(hexToRgba('#4F46E5', 0.18)).toBe('rgba(79, 70, 229, 0.18)')
     expect(hexToRgba('#16A34A', 0)).toBe('rgba(22, 163, 74, 0)')
+  })
+
+  it('流水线状态色：合法 hex + softBg 合法 rgba', () => {
+    const KEYS = ['pending', 'running', 'success', 'failed', 'skipped', 'aborted', 'approval'] as const
+    for (const k of KEYS) {
+      expect(pipelineStatus[k].color).toMatch(HEX)
+      expect(pipelineStatus[k].softBg).toMatch(/^rgba\(/)
+    }
+  })
+
+  it('流水线状态色：skipped 与 pending 视觉可区分', () => {
+    expect(pipelineStatus.skipped.color).not.toBe(pipelineStatus.pending.color)
+  })
+
+  it('流水线状态色：关键取值锚定（与全局语义色同源）', () => {
+    expect(pipelineStatus.running.color).toBe(colors.running)
+    expect(pipelineStatus.success.color).toBe(colors.success)
+    expect(pipelineStatus.failed.color).toBe(colors.error)
+    expect(pipelineStatus.aborted.color).toBe(colors.warning)
+    expect(pipelineStatus.pending.color).toBe(colors.neutral)
+    expect(pipelineStatus.approval.color).toBe('#9333EA')
+  })
+
+  it('流水线节点类型色：合法 hex 且七种类型齐备', () => {
+    const KEYS = ['shell', 'gitClone', 'buildkit', 'argocd', 'ssh', 'notify', 'approval'] as const
+    for (const k of KEYS) {
+      expect(pipelineNodeTypes[k]).toMatch(HEX)
+    }
   })
 })
