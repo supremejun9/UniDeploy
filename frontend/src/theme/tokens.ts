@@ -77,16 +77,16 @@ export const terminal = {
 
 // ── 流水线模块 token（画布节点/运行视图/甘特时间线共用）──────────────
 
-/** 节点运行状态视觉：主色 + 浅底色；skipped 用浅一档灰与 pending 区分 */
+/** 节点运行状态视觉：主色 + 浅底色；色值由全局语义色派生，skipped 用浅一档灰与 pending 区分 */
 export const pipelineStatus = {
-  pending: { color: '#71717A', softBg: 'rgba(113, 113, 122, 0.08)' },
-  running: { color: '#2563EB', softBg: 'rgba(37, 99, 235, 0.05)' },
-  success: { color: '#16A34A', softBg: 'rgba(22, 163, 74, 0.08)' },
-  failed: { color: '#DC2626', softBg: 'rgba(220, 38, 38, 0.08)' },
-  skipped: { color: '#94A3B8', softBg: 'rgba(148, 163, 184, 0.08)' },
-  aborted: { color: '#D97706', softBg: 'rgba(217, 119, 6, 0.08)' },
+  pending: { color: colors.neutral, softBg: hexToRgba(colors.neutral, 0.08) },
+  running: { color: colors.running, softBg: hexToRgba(colors.running, 0.05) },
+  success: { color: colors.success, softBg: hexToRgba(colors.success, 0.08) },
+  failed: { color: colors.error, softBg: hexToRgba(colors.error, 0.08) },
+  skipped: { color: '#94A3B8', softBg: hexToRgba('#94A3B8', 0.08) },
+  aborted: { color: colors.warning, softBg: hexToRgba(colors.warning, 0.08) },
   /** 预留：审批挂起高亮（甘特时间线/状态条用，与 approval 节点类型色呼应） */
-  approval: { color: '#9333EA', softBg: 'rgba(147, 51, 234, 0.08)' },
+  approval: { color: '#9333EA', softBg: hexToRgba('#9333EA', 0.08) },
 } as const
 
 export type PipelineStatusKey = keyof typeof pipelineStatus

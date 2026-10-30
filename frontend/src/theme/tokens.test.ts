@@ -79,6 +79,7 @@ describe('tokens', () => {
 
   it('流水线状态色：skipped 与 pending 视觉可区分', () => {
     expect(pipelineStatus.skipped.color).not.toBe(pipelineStatus.pending.color)
+    expect(pipelineStatus.skipped.color).toBe('#94A3B8')
   })
 
   it('流水线状态色：关键取值锚定（与全局语义色同源）', () => {
