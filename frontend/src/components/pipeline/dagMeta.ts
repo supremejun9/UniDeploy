@@ -11,6 +11,7 @@ import {
   ToolOutlined,
 } from '@ant-design/icons'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
+import { pipelineStatus } from '../../theme/tokens'
 
 /** 节点在画布上的固定尺寸（布局函数与命中计算共用） */
 export const NODE_WIDTH = 240
@@ -175,17 +176,26 @@ export function specOfItemType(key: string): NodeSpec | null {
   return { type: i.type, prefix: i.prefix, defaultConfig: { ...i.defaultConfig } }
 }
 
-/** 节点运行状态 → 画布节点视觉（颜色/文案/虚线），运行视图专用 */
-export const NODE_STATUS_STYLE: Record<
-  PipelineNodeRunStatus,
-  { color: string; text: string; dashed: boolean; spinning: boolean }
-> = {
-  pending: { color: '#71717A', text: '等待中', dashed: false, spinning: false },
-  running: { color: '#2563EB', text: '运行中', dashed: false, spinning: true },
-  success: { color: '#16A34A', text: '成功', dashed: false, spinning: false },
-  failed: { color: '#DC2626', text: '失败', dashed: false, spinning: false },
-  skipped: { color: '#71717A', text: '已跳过', dashed: true, spinning: false },
-  aborted: { color: '#D97706', text: '已中止', dashed: false, spinning: false },
+/** 节点运行状态 → 画布节点视觉（颜色/浅底/文案/虚线），取值派生自设计 token */
+export interface NodeStatusVisual {
+  color: string
+  /** 状态浅底色（运行中卡片背景、甘特条底衬） */
+  softBg: string
+  text: string
+  dashed: boolean
+  spinning: boolean
+}
+
+const statusVisual = (key: keyof typeof pipelineStatus): Pick<NodeStatusVisual, 'color' | 'softBg'> =>
+  pipelineStatus[key]
+
+export const NODE_STATUS_STYLE: Record<PipelineNodeRunStatus, NodeStatusVisual> = {
+  pending: { ...statusVisual('pending'), text: '等待中', dashed: false, spinning: false },
+  running: { ...statusVisual('running'), text: '运行中', dashed: false, spinning: true },
+  success: { ...statusVisual('success'), text: '成功', dashed: false, spinning: false },
+  failed: { ...statusVisual('failed'), text: '失败', dashed: false, spinning: false },
+  skipped: { ...statusVisual('skipped'), text: '已跳过', dashed: true, spinning: false },
+  aborted: { ...statusVisual('aborted'), text: '已中止', dashed: false, spinning: false },
 }
 
 /** 画布卡片/属性面板展示元数据：优先按 config.preset 反查变体，回退 node_type 基础元数据 */

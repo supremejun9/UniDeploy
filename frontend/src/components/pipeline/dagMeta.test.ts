@@ -13,6 +13,7 @@ import {
   specOfItemType,
   specOfNodeType,
 } from './dagMeta'
+import { pipelineStatus } from '../../theme/tokens'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
 
 describe('nextNodeName', () => {
@@ -132,6 +133,25 @@ describe('节点元数据与状态样式完备性', () => {
     expect(NODE_STATUS_STYLE.skipped.dashed).toBe(true)
     expect(NODE_STATUS_STYLE.running.spinning).toBe(true)
     expect(NODE_STATUS_STYLE.failed.dashed).toBe(false)
+  })
+
+  it('状态样式色值全部派生自 pipelineStatus token', () => {
+    const map: Record<string, keyof typeof pipelineStatus> = {
+      pending: 'pending',
+      running: 'running',
+      success: 'success',
+      failed: 'failed',
+      skipped: 'skipped',
+      aborted: 'aborted',
+    }
+    for (const [status, key] of Object.entries(map)) {
+      expect(NODE_STATUS_STYLE[status as keyof typeof NODE_STATUS_STYLE].color).toBe(pipelineStatus[key].color)
+      expect(NODE_STATUS_STYLE[status as keyof typeof NODE_STATUS_STYLE].softBg).toBe(pipelineStatus[key].softBg)
+    }
+  })
+
+  it('skipped 与 pending 颜色可区分（浅一档灰）', () => {
+    expect(NODE_STATUS_STYLE.skipped.color).not.toBe(NODE_STATUS_STYLE.pending.color)
   })
 })
 
