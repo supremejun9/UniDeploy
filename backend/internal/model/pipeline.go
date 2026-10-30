@@ -40,12 +40,14 @@ const (
 	NodeTypeArgoCDDeploy = "argocd_deploy" // 部署节点（走部署记录链路，无 K8s Job 日志流）
 	NodeTypeSSHDeploy    = "ssh_deploy"    // SSH 部署节点（K8s Job 内 ssh 客户端连目标机 docker 部署）
 	NodeTypeGitClone     = "git_clone"     // 源码克隆节点（clone 后打包经对象存储中转给下游构建）
+	NodeTypeNotify       = "notify"        // 消息通知节点（进程内 Webhook POST，无 K8s Job）
+	NodeTypeApproval     = "approval"      // 人工审批节点（阻塞轮询审批单，支持重启重放）
 )
 
 // IsValidNodeType 校验节点类型合法性（编排保存时的白名单）
 func IsValidNodeType(t string) bool {
 	switch t {
-	case NodeTypeShell, NodeTypeBuildKit, NodeTypeArgoCDDeploy, NodeTypeSSHDeploy, NodeTypeGitClone:
+	case NodeTypeShell, NodeTypeBuildKit, NodeTypeArgoCDDeploy, NodeTypeSSHDeploy, NodeTypeGitClone, NodeTypeNotify, NodeTypeApproval:
 		return true
 	}
 	return false
@@ -415,6 +417,36 @@ func (r *PipelineRun) BeforeCreate(tx *gorm.DB) error {
 	}
 	if r.Provider == "" {
 		r.Provider = PipelineProviderJenkins
+	}
+	return nil
+}
+
+// PipelineApproval 流水线审批单（DAG approval 节点挂起等待的人工审批）；
+// node_run_id 唯一：一次节点运行一张审批单，执行器重启重放幂等复用
+type PipelineApproval struct {
+	ID        string `gorm:"primaryKey;type:uuid" json:"id"`
+	RunID     string `gorm:"column:run_id;type:uuid;not null;index" json:"run_id"`
+	NodeRunID string `gorm:"column:node_run_id;type:uuid;not null;uniqueIndex:uk_pipeline_approvals_node_run" json:"node_run_id"`
+	// Status 复用部署审批状态常量：pending/approved/rejected/expired
+	Status     string     `gorm:"size:20;not null;default:pending;index" json:"status"`
+	Approvers  StringList `gorm:"column:approvers;type:jsonb;not null" json:"approvers"`
+	ApprovedBy *string    `gorm:"column:approved_by;size:255" json:"approved_by"`
+	RejectedBy *string    `gorm:"column:rejected_by;size:255" json:"rejected_by"`
+	Comment    *string    `gorm:"column:comment;type:text" json:"comment"`
+	ExpiresAt  time.Time  `gorm:"column:expires_at;not null" json:"expires_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// TableName 固定物理表名与 migrations/0044 一致
+func (PipelineApproval) TableName() string { return "pipeline_approvals" }
+
+func (a *PipelineApproval) BeforeCreate(tx *gorm.DB) error {
+	if a.ID == "" {
+		a.ID = NewUUID()
+	}
+	if a.Status == "" {
+		a.Status = ApprovalStatusPending
 	}
 	return nil
 }

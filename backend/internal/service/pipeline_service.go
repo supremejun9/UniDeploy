@@ -300,6 +300,20 @@ func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string)
 	return out, nil
 }
 
+// ListGitRefsForPipeline 按流水线 ID 返回其应用源码仓的分支与 Tag：
+// DAG 编排编辑器只持有 pipelineId，经此转发复用 ListGitRefs 全链路
+// （GitLab 接入匹配、host 校验与错误文案完全一致）
+func (s *PipelineService) ListGitRefsForPipeline(ctx context.Context, pipelineID string) (*GitRefs, error) {
+	pipeline, err := s.pipelines.FindByID(ctx, pipelineID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineNotFound) {
+			return nil, errx.NotFound("流水线不存在")
+		}
+		return nil, err
+	}
+	return s.ListGitRefs(ctx, pipeline.ApplicationID)
+}
+
 // TriggerBuild 手动触发构建：参数覆盖流水线默认值，创建 pending 运行记录并异步跟踪
 func (s *PipelineService) TriggerBuild(ctx context.Context, pipelineID string, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
 	pipeline, err := s.pipelines.FindByID(ctx, pipelineID)
@@ -612,22 +626,20 @@ func (s *PipelineService) GetRunLogs(ctx context.Context, runID string, since in
 	}
 	// 终态且已有快照：直接切片返回，避免依赖 Jenkins 可用性
 	if result.Finished && run.LogSnapshot != nil {
-		snapshot := *run.LogSnapshot
-		if since < 0 {
-			since = 0
+		appendLogSlice(result, *run.LogSnapshot, since)
+		return result, nil
+	}
+	// DAG 运行：无外部引擎，日志即各节点日志按执行顺序聚合。
+	// 聚合文本随节点日志原位追加而非前缀稳定（前序节点段变长会使后序段头
+	// 整体后移），字节偏移增量协议不成立——运行中每次全量返回，由前端按
+	// provider 替换渲染；终态后节点日志不再变化，走快照增量分支
+	if run.Provider == model.PipelineProviderDAG {
+		text, err := s.aggregateDAGRunLog(ctx, runID)
+		if err != nil {
+			return nil, err
 		}
-		if since >= len(snapshot) {
-			return result, nil
-		}
-		// 字节偏移落在 UTF-8 多字节字符中间时前跳到字符起点，避免切割出乱码
-		for since < len(snapshot) && !utf8.RuneStart(snapshot[since]) {
-			since++
-		}
-		text := strings.TrimSuffix(snapshot[since:], "\n")
-		if text != "" {
-			result.Lines = strings.Split(text, "\n")
-		}
-		result.Next = len(snapshot)
+		result.Lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+		result.Next = len(text)
 		return result, nil
 	}
 	provider := s.providerFor(run.Provider)
@@ -776,6 +788,50 @@ func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun
 	}
 }
 
+// appendLogSlice 把 text 自 since 字节偏移起的增量按行写入 result（前缀稳定的
+// 文本专用，如终态快照）：越界返回空增量；偏移落在 UTF-8 多字节字符中间时前跳
+// 到字符起点，避免切割出乱码；result.Next 置为 len(text) 供下一轮增量
+func appendLogSlice(result *RunLogsResult, text string, since int) {
+	if since < 0 {
+		since = 0
+	}
+	if since >= len(text) {
+		return
+	}
+	for since < len(text) && !utf8.RuneStart(text[since]) {
+		since++
+	}
+	part := strings.TrimSuffix(text[since:], "\n")
+	if part != "" {
+		result.Lines = strings.Split(part, "\n")
+	}
+	result.Next = len(text)
+}
+
+// aggregateDAGRunLog 聚合 DAG 运行的节点日志：按节点创建顺序拼接，
+// 节点间以分段头分隔（无日志的节点保留占位行，保持执行顺序可读）
+func (s *PipelineService) aggregateDAGRunLog(ctx context.Context, runID string) (string, error) {
+	nodes, err := s.pipelines.FindRunNodesByRun(ctx, runID)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for i := range nodes {
+		n := nodes[i]
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(fmt.Sprintf("===== 节点 %s（%s）=====\n", n.NodeName, n.NodeType))
+		if n.LogSnapshot != nil && *n.LogSnapshot != "" {
+			b.WriteString(strings.TrimRight(*n.LogSnapshot, "\n"))
+			b.WriteString("\n")
+		} else {
+			b.WriteString("（暂无日志）\n")
+		}
+	}
+	return b.String(), nil
+}
+
 // finishRun 写入终态（带 pending/running 守卫）；detail 非空时与状态同一次更新落库；
 // 成功写入时保存日志快照、取消轮询并发布构建终态事件（R27）
 func (s *PipelineService) finishRun(ctx context.Context, runID string, status string, buildID *int, detail *model.FailureDetail) (bool, error) {
@@ -789,6 +845,25 @@ func (s *PipelineService) finishRun(ctx context.Context, runID string, status st
 	if run, rerr := s.pipelines.FindRunByID(ctx, runID); rerr == nil {
 		metrics.ObservePipelineRunResult(status, run.StartedAt, now)
 		s.publishRunFinished(ctx, run, status)
+		// DAG 运行：聚合节点日志为 run 级快照（终态后节点日志不再变化）
+		if run.Provider == model.PipelineProviderDAG {
+			goSafe("pipeline.dagLogSnapshot", func() {
+				snapCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				log, err := s.aggregateDAGRunLog(snapCtx, runID)
+				if err != nil {
+					logger.L.Warn("聚合 DAG 节点日志失败", zap.String("run", runID), zap.Error(err))
+					return
+				}
+				if len(log) > logSnapshotMaxBytes {
+					log = log[len(log)-logSnapshotMaxBytes:]
+				}
+				if err := s.pipelines.SaveRunLogSnapshot(snapCtx, runID, log); err != nil {
+					logger.L.Warn("保存日志快照失败", zap.String("run", runID), zap.Error(err))
+				}
+			})
+			return updated, nil
+		}
 		if provider := s.providerFor(run.Provider); provider != nil && provider.Configured() {
 			locator := run.ExternalRef
 			if locator == "" && run.Pipeline != nil {
@@ -906,8 +981,9 @@ func (s *PipelineService) startPolling(runID string) {
 }
 
 // RecoverActiveRuns 进程重启后的在途构建恢复：
-// - Jenkins 已配置时重新拉起轮询（从当前状态收敛）
-// - 未配置 Jenkins 或已超轮询超时：直接收敛为 failed，避免记录永久悬挂
+// - dag 运行交 DAG 引擎重放恢复（engine.Run 支持 running 状态重入）；引擎未装配则收敛失败
+// - Jenkins/Native 已配置时重新拉起轮询（从当前状态收敛）
+// - 未配置引擎或已超轮询超时：直接收敛为 failed，避免记录永久悬挂
 func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int, expired int, err error) {
 	runs, err := s.pipelines.ListRunsByStatuses(ctx, []string{
 		model.PipelineRunStatusPending,
@@ -918,26 +994,34 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 	}
 	for i := range runs {
 		run := &runs[i]
+		if run.Provider == model.PipelineProviderDAG {
+			if s.dagEngine == nil {
+				s.expireRun(ctx, run, "DAG 调度引擎未装配，无法恢复运行，请重新触发构建", "unconfigured", "重启后端服务后重新触发构建")
+				expired++
+				continue
+			}
+			runID, parseErr := uuid.Parse(run.ID)
+			if parseErr != nil {
+				logger.L.Warn("恢复 DAG 运行失败：非法 run id", zap.String("run", run.ID), zap.Error(parseErr))
+				expired++
+				continue
+			}
+			go func() { _ = s.dagEngine.Run(context.Background(), runID) }()
+			recovered++
+			logger.L.Info("恢复 DAG 运行（引擎重放）", zap.String("run", run.ID))
+			continue
+		}
 		provider := s.providerFor(run.Provider)
 		if provider == nil || !provider.Configured() || time.Now().After(run.CreatedAt.Add(s.pollTimeout)) {
-			detail := &model.FailureDetail{
-				Stage:      "恢复在途构建",
-				Category:   "timeout",
-				Summary:    "平台重启后超过跟踪时限仍未终态，已收敛为失败",
-				Suggestion: triggerSuggestions["timeout"],
-				Source:     model.SourcePlatform,
-				OccurredAt: time.Now(),
-			}
+			summary := "平台重启后超过跟踪时限仍未终态，已收敛为失败"
+			category := "timeout"
+			suggestion := triggerSuggestions["timeout"]
 			if provider == nil || !provider.Configured() {
-				detail.Category = "unconfigured"
-				detail.Summary = "构建引擎未配置或已断开，无法继续跟踪构建"
-				detail.Suggestion = "配置 Jenkins 连接后重新触发构建"
+				category = "unconfigured"
+				summary = "构建引擎未配置或已断开，无法继续跟踪构建"
+				suggestion = "配置 Jenkins 连接后重新触发构建"
 			}
-			finishCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if _, err := s.finishRun(finishCtx, run.ID, model.PipelineRunStatusFailed, nil, detail); err != nil {
-				logger.L.Warn("收敛在途构建失败", zap.String("run", run.ID), zap.Error(err))
-			}
-			cancel()
+			s.expireRun(ctx, run, summary, category, suggestion)
 			expired++
 			continue
 		}
@@ -946,6 +1030,28 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 		logger.L.Info("恢复在途构建轮询", zap.String("run", run.ID), zap.String("provider", run.Provider), zap.String("locator", s.locatorFor(run.ID)))
 	}
 	return recovered, expired, nil
+}
+
+// expireRun 恢复阶段将悬挂运行收敛为 failed（供引擎未配置/超时/DAG 引擎缺失场景复用）
+func (s *PipelineService) expireRun(ctx context.Context, run *model.PipelineRun, summary string, categoryAndSuggestion ...string) {
+	category := "timeout"
+	suggestion := triggerSuggestions["timeout"]
+	if len(categoryAndSuggestion) == 2 {
+		category, suggestion = categoryAndSuggestion[0], categoryAndSuggestion[1]
+	}
+	detail := &model.FailureDetail{
+		Stage:      "恢复在途构建",
+		Category:   category,
+		Summary:    summary,
+		Suggestion: suggestion,
+		Source:     model.SourcePlatform,
+		OccurredAt: time.Now(),
+	}
+	finishCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if _, err := s.finishRun(finishCtx, run.ID, model.PipelineRunStatusFailed, nil, detail); err != nil {
+		logger.L.Warn("收敛在途构建失败", zap.String("run", run.ID), zap.Error(err))
+	}
+	cancel()
 }
 
 // HandleGitPush 由 Git Webhook 调用：按仓库 URL 匹配应用，触发开启 auto_trigger 的流水线。

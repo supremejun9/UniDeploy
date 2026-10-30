@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -37,13 +39,14 @@ func nodeInput(name string, nodeType string, deps []string, x float64) SaveNodes
 // 合法 DAG 保存成功：返回定义带落库 ID，坐标取整落库，依赖保序
 func TestSavePipelineNodesValid(t *testing.T) {
 	_, svc, pipeline := seedNodesFixture(t)
-	saved, err := svc.SavePipelineNodes(context.Background(), pipeline.ID, []SaveNodesInput{
+	result, err := svc.SavePipelineNodes(context.Background(), pipeline.ID, []SaveNodesInput{
 		nodeInput("build", model.NodeTypeBuildKit, nil, 120.7),
 		nodeInput("deploy", model.NodeTypeArgoCDDeploy, []string{"build"}, 240.2),
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("保存编排失败: %v", err)
 	}
+	saved := result.Nodes
 	if len(saved) != 2 {
 		t.Fatalf("期望 2 个节点，实际 %d", len(saved))
 	}
@@ -59,6 +62,9 @@ func TestSavePipelineNodesValid(t *testing.T) {
 	}
 	if len(byName["deploy"].DependsOn) != 1 || byName["deploy"].DependsOn[0] != "build" {
 		t.Fatalf("依赖应保序保存，实际 %v", byName["deploy"].DependsOn)
+	}
+	if result.UpdatedAt.IsZero() {
+		t.Fatal("保存响应应携带新的编排版本号 updated_at")
 	}
 }
 
@@ -90,7 +96,7 @@ func TestSavePipelineNodesValidation(t *testing.T) {
 		{"空编排", nil},
 	}
 	for _, tc := range cases {
-		if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, tc.nodes); err == nil {
+		if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, tc.nodes, ""); err == nil {
 			t.Fatalf("%s: 应拒绝保存", tc.name)
 		} else if errx.Code(err) != 40001 {
 			t.Fatalf("%s: 应为参数错误，实际 %v", tc.name, err)
@@ -101,6 +107,166 @@ func TestSavePipelineNodesValidation(t *testing.T) {
 	}
 }
 
+// 乐观锁保存：expected_updated_at 不匹配返回 409；匹配或为空正常保存并返回新版本
+func TestSavePipelineNodesOptimisticLock(t *testing.T) {
+	_, svc, pipeline := seedNodesFixture(t)
+	ctx := context.Background()
+	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 0),
+	}, "")
+	if err != nil {
+		t.Fatalf("首次保存失败: %v", err)
+	}
+	stale := first.UpdatedAt.Add(-time.Minute).Format(time.RFC3339Nano)
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 1),
+	}, stale); errx.Code(err) != 40901 {
+		t.Fatalf("过期版本应 409 冲突，实际 %v", err)
+	}
+	// 空 expected：跳过校验（旧客户端兼容），并取得当前最新版本
+	current, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 2),
+	}, "")
+	if err != nil {
+		t.Fatalf("空 expected 应回退为无锁保存: %v", err)
+	}
+	// 正确 expected：保存成功且版本推进
+	second, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 3),
+	}, current.UpdatedAt.Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatalf("携带最新版本应保存成功: %v", err)
+	}
+	if !second.UpdatedAt.After(first.UpdatedAt) {
+		t.Fatalf("保存应推进编排版本: %v → %v", first.UpdatedAt, second.UpdatedAt)
+	}
+	// 刚返回的版本再保存仍有效（并发窗口外）
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 4),
+	}, second.UpdatedAt.Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("最新版本应可再次保存: %v", err)
+	}
+}
+
+// ${VAR} 静态校验：不可达引用生成警告（保存不失败），合法来源不告警
+func TestSavePipelineNodesVarWarnings(t *testing.T) {
+	_, svc, pipeline := seedNodesFixture(t)
+	ctx := context.Background()
+	// pipeline.variables 预置全局变量 MY_VAR
+	db := testServiceDB(t)
+	if err := db.Model(&model.Pipeline{}).Where("id = ?", pipeline.ID).
+		Update("variables", model.JSONMap{"MY_VAR": "x"}).Error; err != nil {
+		t.Fatalf("预置全局变量失败: %v", err)
+	}
+	cfg := func(script string) model.JSONMap { return model.JSONMap{"script": script} }
+	result, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		{NodeName: "clone", NodeType: model.NodeTypeGitClone, Config: cfg("git clone")},
+		{NodeName: "build", NodeType: model.NodeTypeBuildKit, DependsOn: []string{"clone"}, Config: cfg("echo ${WORKSPACE_REF} ${BRANCH} ${MY_VAR}")},
+		{NodeName: "deploy", NodeType: model.NodeTypeShell, DependsOn: []string{"build"}, Config: cfg("deploy ${IMAGE_REF} ${GHOST}")},
+		{NodeName: "notify", NodeType: model.NodeTypeNotify, Config: cfg("msg ${BRANCH} ${ALONE}")},
+	}, "")
+	if err != nil {
+		t.Fatalf("警告不应阻塞保存: %v", err)
+	}
+	joined := strings.Join(result.Warnings, "\n")
+	// 合法来源：触发参数 BRANCH、全局变量 MY_VAR、直接/间接上游产出 WORKSPACE_REF、IMAGE_REF
+	for _, ghost := range []string{"GHOST", "ALONE"} {
+		if !strings.Contains(joined, "${"+ghost+"}") {
+			t.Fatalf("应警告不可达变量 ${%s}，实际 %v", ghost, result.Warnings)
+		}
+		if !strings.Contains(joined, "节点 ") {
+			t.Fatalf("警告应带节点名前缀，实际 %v", result.Warnings)
+		}
+	}
+	if strings.Count(joined, "\n")+1 != 2 {
+		t.Fatalf("应恰好 2 条警告（合法引用不告警），实际 %v", result.Warnings)
+	}
+}
+
+// 敏感字段打码：读路径掩码（编辑器加载 + 运行视图快照），写路径掩码回退库中原值
+func TestSensitiveConfigMasking(t *testing.T) {
+	repo, svc, pipeline := seedNodesFixture(t)
+	ctx := context.Background()
+	sshNode := func(pw, key string) SaveNodesInput {
+		return SaveNodesInput{
+			NodeName: "ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.1", "password": pw, "private_key": key},
+		}
+	}
+	// 首次保存真实凭证；响应即掩码
+	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{sshNode("s3cret", "pk-1")}, "")
+	if err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	if got := first.Nodes[0].Config["password"]; got != sensitiveMask {
+		t.Fatalf("保存响应密码应掩码，实际 %v", got)
+	}
+	// 编辑器加载路径同样掩码
+	nodes, err := svc.ListPipelineNodes(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("加载编排失败: %v", err)
+	}
+	if got := nodes[0].Config["password"]; got != sensitiveMask {
+		t.Fatalf("列表密码应掩码，实际 %v", got)
+	}
+	if got := nodes[0].Config["host"]; got != "10.0.0.1" {
+		t.Fatalf("非敏感键不应掩码，实际 %v", got)
+	}
+	// 运行视图的 config 快照掩码
+	db := testServiceDB(t)
+	run := newPendingRun(t, repo, pipeline.ID)
+	nodeRun := &model.PipelineRunNode{
+		RunID: run.ID, NodeID: first.Nodes[0].ID, NodeName: "ssh", NodeType: model.NodeTypeSSHDeploy,
+		ConfigSnapshot: model.JSONMap{"password": "s3cret"}, Status: model.NodeStatusSuccess,
+	}
+	if err := db.Create(nodeRun).Error; err != nil {
+		t.Fatalf("初始化运行节点失败: %v", err)
+	}
+	views, err := svc.GetRunNodeViews(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("运行视图查询失败: %v", err)
+	}
+	if got := views[0].ConfigSnapshot["password"]; got != sensitiveMask {
+		t.Fatalf("运行视图密码应掩码，实际 %v", got)
+	}
+	// 写路径：掩码值回退库中原值（执行器拿到的仍是真实凭证）
+	second, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{sshNode(sensitiveMask, "")}, "")
+	if err != nil {
+		t.Fatalf("掩码回写保存失败: %v", err)
+	}
+	if got := second.Nodes[0].Config["password"]; got != sensitiveMask {
+		t.Fatalf("回写后响应仍应掩码，实际 %v", got)
+	}
+	raw, err := repo.FindNodesByPipeline(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("读库失败: %v", err)
+	}
+	if got := raw[0].Config["password"]; got != "s3cret" {
+		t.Fatalf("库中密码应回退为原值，实际 %v", got)
+	}
+	// 原值为空（private_key 首存即掩码）时回退空串而非掩码字面量
+	if got := raw[0].Config["private_key"]; got != "" {
+		t.Fatalf("原值为空应存空串，实际 %v", got)
+	}
+}
+
+// 类型白名单错误文案：列出全部 7 种合法类型（由 allNodeTypes 生成，不漂移）
+func TestSavePipelineNodesTypeMessage(t *testing.T) {
+	_, svc, pipeline := seedNodesFixture(t)
+	_, err := svc.SavePipelineNodes(context.Background(), pipeline.ID, []SaveNodesInput{
+		nodeInput("a", "kubectl", nil, 0),
+	}, "")
+	if err == nil {
+		t.Fatal("非法类型应拒绝保存")
+	}
+	for _, want := range allNodeTypes {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误文案应包含类型 %q，实际 %v", want, err)
+		}
+	}
+}
+
 // 全量保存的替换语义：同名节点沿用旧 ID；无引用的删除节点物理消失
 func TestSavePipelineNodesReplaceSemantics(t *testing.T) {
 	_, svc, pipeline := seedNodesFixture(t)
@@ -108,25 +274,25 @@ func TestSavePipelineNodesReplaceSemantics(t *testing.T) {
 	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
 		nodeInput("build", model.NodeTypeBuildKit, nil, 0),
 		nodeInput("old-deploy", model.NodeTypeArgoCDDeploy, []string{"build"}, 0),
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("首次保存失败: %v", err)
 	}
 	oldID := map[string]string{}
-	for _, n := range first {
+	for _, n := range first.Nodes {
 		oldID[n.NodeName] = n.ID
 	}
 
 	second, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
-		nodeInput("build", model.NodeTypeBuildKit, nil, 50), // 同名：ID 不变
+		nodeInput("build", model.NodeTypeBuildKit, nil, 50),                   // 同名：ID 不变
 		nodeInput("deploy", model.NodeTypeArgoCDDeploy, []string{"build"}, 0), // 新增
 		// old-deploy 消失：无运行节点引用 → 物理删除
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("二次保存失败: %v", err)
 	}
 	byName := map[string]*model.PipelineNode{}
-	for _, n := range second {
+	for _, n := range second.Nodes {
 		byName[n.NodeName] = n
 	}
 	if byName["build"].ID != oldID["build"] {
@@ -149,7 +315,7 @@ func TestGetRunNodeViews(t *testing.T) {
 	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
 		nodeInput("build", model.NodeTypeBuildKit, nil, 10),
 		nodeInput("deploy", model.NodeTypeArgoCDDeploy, []string{"build"}, 20),
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatalf("保存编排失败: %v", err)
 	}
 	run := newPendingRun(t, repo, pipeline.ID)

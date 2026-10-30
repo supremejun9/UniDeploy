@@ -262,6 +262,28 @@ func (h *PipelineHandler) GetGitRefs(c *gin.Context) {
 	response.OK(c, refs)
 }
 
+// GetGitRefsForPipeline
+//
+//	@Summary		流水线源码仓分支/Tag 列表
+//	@Description	按流水线定位其应用源码仓库后返回分支与 Tag 列表（DAG 编排编辑器的 git_clone 节点数据源），需流水线可见
+//	@Tags			流水线
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"流水线 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=service.GitRefs}	"成功"
+//	@Router			/api/v1/pipelines/{id}/git-refs [get]
+func (h *PipelineHandler) GetGitRefsForPipeline(c *gin.Context) {
+	if !h.requirePipelineVisible(c, c.Param("id")) {
+		return
+	}
+	refs, err := h.svc.ListGitRefsForPipeline(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, refs)
+}
+
 // ListRuns
 //
 //	@Summary		构建历史列表
@@ -554,21 +576,24 @@ func (h *PipelineHandler) ListNodes(c *gin.Context) {
 //	@Summary		全量保存流水线编排
 //	@Description	以请求体为唯一事实源保存画布节点（坐标、依赖、config）；
 //	@Description	保存前做拓扑校验（重名/幽灵依赖/成环），非法整体拒绝。
-//	@Description	同名节点沿用原 ID 更新；被运行记录引用的删除节点转为归档
+//	@Description	同名节点沿用原 ID 更新；被运行记录引用的删除节点转为归档。
+//	@Description	乐观锁契约：expected_updated_at 为上次保存响应返回的 updated_at，
+//	@Description	非空且不等于当前编排版本时返回 409（他人已保存）；空值跳过校验（兼容旧客户端）。
+//	@Description	响应 data.nodes.config 中 password/private_key 恒为掩码 ******，
+//	@Description	保存时回传掩码值表示保持原值；warnings 为 ${VAR} 不可达引用警告（非阻塞）
 //	@Tags			流水线
 //	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			id		path		string											true	"流水线 ID（UUID）"
-//	@Param			request	body		service.SaveNodesInput{}						true	"节点数组（wrapper.nodes）"
-//	@Success		200		{object}	response.Envelope{data=[]model.PipelineNode}	"保存后的全量编排"
+//	@Param			id		path		string												true	"流水线 ID（UUID）"
+//	@Param			request	body		saveNodesRequest									true	"节点数组（wrapper.nodes）"
+//	@Success		200		{object}	response.Envelope{data=service.SaveNodesResult}		"保存后的全量编排、新版本号与警告"
 //	@Failure		400		{object}	response.ErrorEnvelope	"编排校验失败"
 //	@Failure		404		{object}	response.ErrorEnvelope	"流水线不存在"
+//	@Failure		409		{object}	response.ErrorEnvelope	"编排版本冲突（expected_updated_at 不匹配）"
 //	@Router			/api/v1/pipelines/{id}/nodes [put]
 func (h *PipelineHandler) SaveNodes(c *gin.Context) {
-	var req struct {
-		Nodes []service.SaveNodesInput `json:"nodes" binding:"required"`
-	}
+	var req saveNodesRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
@@ -576,12 +601,19 @@ func (h *PipelineHandler) SaveNodes(c *gin.Context) {
 	if !h.requirePipelineVisible(c, c.Param("id")) {
 		return
 	}
-	nodes, err := h.svc.SavePipelineNodes(c.Request.Context(), c.Param("id"), req.Nodes)
+	result, err := h.svc.SavePipelineNodes(c.Request.Context(), c.Param("id"), req.Nodes, req.ExpectedUpdatedAt)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, nodes)
+	response.OK(c, result)
+}
+
+// saveNodesRequest 编排全量保存请求：nodes 即画布全部节点；
+// expected_updated_at 乐观锁版本（上次保存响应的 updated_at，空值跳过校验）
+type saveNodesRequest struct {
+	Nodes             []service.SaveNodesInput `json:"nodes" binding:"required"`
+	ExpectedUpdatedAt string                   `json:"expected_updated_at" example:"2026-01-01T00:00:00Z"`
 }
 
 // GetRunNodes

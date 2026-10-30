@@ -1,0 +1,117 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
+)
+
+// seedNodeApprovalFixture 迁移所需表并创建 run + node_run + 审批单
+func seedNodeApprovalFixture(t *testing.T, status string, approvers model.StringList) *model.PipelineApproval {
+	t.Helper()
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.PipelineRun{}, &model.PipelineRunNode{}, &model.PipelineApproval{}); err != nil {
+		t.Fatalf("迁移表失败: %v", err)
+	}
+	_, pipeline := seedPipelineFixture(t, db, nil)
+	def := &model.PipelineNode{PipelineID: pipeline.ID, NodeName: "approval-1", NodeType: model.NodeTypeApproval}
+	if err := db.Create(def).Error; err != nil {
+		t.Fatalf("创建节点定义失败: %v", err)
+	}
+	run := &model.PipelineRun{PipelineID: pipeline.ID, Provider: model.PipelineProviderDAG, Status: model.PipelineRunStatusRunning}
+	if err := db.Create(run).Error; err != nil {
+		t.Fatalf("创建运行失败: %v", err)
+	}
+	node := &model.PipelineRunNode{RunID: run.ID, NodeID: def.ID, NodeName: "approval-1", NodeType: model.NodeTypeApproval, Status: model.NodeStatusRunning}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatalf("创建运行节点失败: %v", err)
+	}
+	approval := &model.PipelineApproval{
+		RunID: run.ID, NodeRunID: node.ID, Status: status,
+		Approvers: approvers, ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := db.Create(approval).Error; err != nil {
+		t.Fatalf("创建审批单失败: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", approval.ID).Delete(&model.PipelineApproval{})
+		db.Unscoped().Where("run_id = ?", run.ID).Delete(&model.PipelineRunNode{})
+		db.Unscoped().Where("id = ?", run.ID).Delete(&model.PipelineRun{})
+		db.Unscoped().Where("id = ?", def.ID).Delete(&model.PipelineNode{})
+	})
+	return approval
+}
+
+func newNodeApprovalService(t *testing.T) *PipelineApprovalService {
+	t.Helper()
+	db := testServiceDB(t)
+	return NewPipelineApprovalService(repository.NewPipelineApprovalRepository(db), repository.NewPipelineRepository(db))
+}
+
+func TestApproveNodeApprovalChecks(t *testing.T) {
+	svc := newNodeApprovalService(t)
+	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice", "ops"})
+	ctx := context.Background()
+
+	// 归属 404：nodeRun 与 run 不匹配
+	if _, err := svc.ApproveNode(ctx, "not-this-run", approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40401 {
+		t.Errorf("run 不匹配应 404，got %v", err)
+	}
+	// 非审批人 403
+	if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "mallory"}, ""); errx.Code(err) != 40301 {
+		t.Errorf("非审批人应 403，got %v", err)
+	}
+	// 角色命中放行
+	got, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "wang", Role: "ops"}, "ok")
+	if err != nil {
+		t.Fatalf("角色命中应通过，got %v", err)
+	}
+	if got.Status != model.ApprovalStatusApproved || *got.ApprovedBy != "wang" {
+		t.Errorf("应为 approved/wang，got %s/%v", got.Status, got.ApprovedBy)
+	}
+	// 已处理 409
+	if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+		t.Errorf("重复审批应 409，got %v", err)
+	}
+}
+
+func TestRejectNodeRequiresComment(t *testing.T) {
+	svc := newNodeApprovalService(t)
+	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+	if _, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "  "); errx.Code(err) != 40001 {
+		t.Errorf("拒绝无意见应校验失败，got %v", err)
+	}
+	got, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "风险高")
+	if err != nil {
+		t.Fatalf("合法拒绝应成功，got %v", err)
+	}
+	if got.Status != model.ApprovalStatusRejected || *got.Comment != "风险高" {
+		t.Errorf("应为 rejected/风险高，got %s/%v", got.Status, got.Comment)
+	}
+}
+
+func TestGetNodeApprovalNotFound(t *testing.T) {
+	svc := newNodeApprovalService(t)
+	if _, err := svc.GetNodeApproval(context.Background(), "run-x", "node-x"); errx.Code(err) != 40401 {
+		t.Errorf("缺失节点应 404，got %v", err)
+	}
+}
+
+func TestNotifyFormatValidation(t *testing.T) {
+	svc := newNodeApprovalService(t)
+	if err := svc.TestNotify(context.Background(), TestNotifyRequest{WebhookURL: "http://x", Format: "sms", Message: "hi"}); errx.Code(err) != 40001 {
+		t.Errorf("非法 format 应校验失败，got %v", err)
+	}
+	if err := svc.TestNotify(context.Background(), TestNotifyRequest{WebhookURL: "http://x", Format: "wecom", Message: " "}); errx.Code(err) != 40001 {
+		t.Errorf("空消息应校验失败，got %v", err)
+	}
+	if !notification.IsValidWebhookFormat(notification.WebhookFormatFeishu) {
+		t.Error("feishu 应为合法格式")
+	}
+}

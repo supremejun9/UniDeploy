@@ -29,15 +29,19 @@ type Config struct {
 	Bucket     string
 	Secure     bool
 	PresignTTL time.Duration // 零值取 presignTTL
+	// PresignEndpoint 预签名 URL 独立端点（S3_PRESIGN_ENDPOINT，空=Endpoint）：
+	// 消费方（集群内 Job/Pod）与平台不在同一网络时指向消费方可达地址
+	PresignEndpoint string
 }
 
 // Client S3 兼容对象存储客户端。S3 未配置（Endpoint 为空）时返回
 // Disabled 实例：平台其余功能不受影响，仅 git_clone 节点执行时报配置缺失
 type Client struct {
-	mc       *minio.Client
-	bucket   string
-	ttl      time.Duration
-	disabled bool
+	mc        *minio.Client
+	presignMC *minio.Client
+	bucket    string
+	ttl       time.Duration
+	disabled  bool
 }
 
 // ErrDisabled S3 未启用时调用的统一错误（executor 层转成可诊断的配置提示）
@@ -69,19 +73,55 @@ func New(cfg Config) (*Client, error) {
 	mc, err := minio.New(strings.TrimRight(endpoint, "/"), &minio.Options{
 		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
 		Secure: secure,
+		// 显式 region（MinIO 部署默认 us-east-1）：Presign 不再发起 GetBucketLocation
+		// 探测——预签名退化为纯本地签名，presign 端点无需平台侧网络可达
+		Region: "us-east-1",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("初始化对象存储客户端失败: %w", err)
+	}
+	// presign 端点：预签名 URL 的 host 决定了消费方（集群内 Job/Pod）能否连通。
+	// 平台与 MinIO 同网络时与主端点一致；跨网络形态（如平台在 compose、消费方在
+	// k3d Pod）经 S3_PRESIGN_ENDPOINT 指向消费方可达地址，签名 host 随之切换
+	presignMC := mc
+	if p := strings.TrimSpace(cfg.PresignEndpoint); p != "" {
+		pSecure := secure
+		pEndpoint := p
+		switch {
+		case strings.HasPrefix(pEndpoint, "https://"):
+			pSecure = true
+			pEndpoint = strings.TrimPrefix(pEndpoint, "https://")
+		case strings.HasPrefix(pEndpoint, "http://"):
+			pSecure = false
+			pEndpoint = strings.TrimPrefix(pEndpoint, "http://")
+		}
+		pmc, perr := minio.New(strings.TrimRight(pEndpoint, "/"), &minio.Options{
+			Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+			Secure: pSecure,
+			Region: "us-east-1",
+		})
+		if perr != nil {
+			return nil, fmt.Errorf("初始化预签名端点客户端失败: %w", perr)
+		}
+		presignMC = pmc
 	}
 	ttl := cfg.PresignTTL
 	if ttl <= 0 {
 		ttl = presignTTL
 	}
-	return &Client{mc: mc, bucket: cfg.Bucket, ttl: ttl}, nil
+	return &Client{mc: mc, presignMC: presignMC, bucket: cfg.Bucket, ttl: ttl}, nil
 }
 
 // Enabled S3 是否可用（Disabled/零值实例的所有操作返回 ErrDisabled）
 func (c *Client) Enabled() bool { return !c.disabled && c.mc != nil }
+
+// presignClient 预签名专用客户端：未配置独立端点时即主客户端
+func (c *Client) presignClient() *minio.Client {
+	if c.presignMC != nil {
+		return c.presignMC
+	}
+	return c.mc
+}
 
 // Bucket 工作区桶名（诊断信息用）
 func (c *Client) Bucket() string { return c.bucket }
@@ -128,7 +168,7 @@ func (c *Client) PresignGetObject(ctx context.Context, key string) (string, erro
 }
 
 // PresignGetObjectTTL 同 PresignGetObject，但允许调用方指定 TTL
-//（如 buildkit upstream 模式的 30min 下载凭证；ttl<=0 回落默认 presignTTL）
+// （如 buildkit upstream 模式的 30min 下载凭证；ttl<=0 回落默认 presignTTL）
 func (c *Client) PresignGetObjectTTL(ctx context.Context, key string, ttl time.Duration) (string, error) {
 	return c.presign(ctx, http.MethodGet, key, ttl)
 }
@@ -149,7 +189,7 @@ func (c *Client) presign(ctx context.Context, method, key string, ttl time.Durat
 	if ttl <= 0 {
 		ttl = c.ttl
 	}
-	u, err := c.mc.Presign(ctx, method, c.bucket, key, ttl, nil)
+	u, err := c.presignClient().Presign(ctx, method, c.bucket, key, ttl, nil)
 	if err != nil {
 		return "", fmt.Errorf("生成预签名 URL 失败: %w", err)
 	}

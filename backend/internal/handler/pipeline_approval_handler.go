@@ -1,0 +1,123 @@
+package handler
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+// PipelineApprovalHandler DAG approval/notify 节点的运行期接口：
+// 审批单详情与通过/拒绝（权限复用 approvals:*），通知节点测试发送
+type PipelineApprovalHandler struct {
+	svc *service.PipelineApprovalService
+}
+
+func NewPipelineApprovalHandler(svc *service.PipelineApprovalService) *PipelineApprovalHandler {
+	return &PipelineApprovalHandler{svc: svc}
+}
+
+// GetNodeApproval
+//
+//	@Summary		流水线节点审批单详情
+//	@Description	返回 DAG approval 节点的审批单：状态、审批人列表、审批/拒绝人与截止时间
+//	@Tags			流水线审批
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			runId		path		string										true	"运行记录 ID（UUID）"
+//	@Param			nodeRunId	path		string										true	"运行节点 ID（UUID）"
+//	@Success		200			{object}	response.Envelope{data=model.PipelineApproval}	"成功"
+//	@Failure		404			{object}	response.ErrorEnvelope	"运行节点或审批单不存在"
+//	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval [get]
+func (h *PipelineApprovalHandler) GetNodeApproval(c *gin.Context) {
+	approval, err := h.svc.GetNodeApproval(c.Request.Context(), c.Param("runId"), c.Param("nodeRunId"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, approval)
+}
+
+type PipelineApprovalActionRequest struct {
+	Comment string `json:"comment" example:"LGTM"`
+}
+
+// ApproveNode
+//
+//	@Summary		流水线节点审批通过
+//	@Description	审批人通过 DAG approval 节点，流水线继续执行；仅审批人列表内的用户可操作
+//	@Tags			流水线审批
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			runId		path		string											true	"运行记录 ID（UUID）"
+//	@Param			nodeRunId	path		string											true	"运行节点 ID（UUID）"
+//	@Param			body		body		handler.PipelineApprovalActionRequest			false	"审批意见"
+//	@Success		200			{object}	response.Envelope{data=model.PipelineApproval}	"成功"
+//	@Failure		403			{object}	response.ErrorEnvelope	"当前用户不在审批人列表中"
+//	@Failure		404			{object}	response.ErrorEnvelope	"运行节点或审批单不存在"
+//	@Failure		409			{object}	response.ErrorEnvelope	"审批已处理"
+//	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval/approve [post]
+func (h *PipelineApprovalHandler) ApproveNode(c *gin.Context) {
+	var req PipelineApprovalActionRequest
+	_ = c.ShouldBindJSON(&req)
+	approval, err := h.svc.ApproveNode(c.Request.Context(), c.Param("runId"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, approval)
+}
+
+// RejectNode
+//
+//	@Summary		流水线节点审批拒绝
+//	@Description	审批人拒绝 DAG approval 节点，节点转 failed；意见必填
+//	@Tags			流水线审批
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			runId		path		string											true	"运行记录 ID（UUID）"
+//	@Param			nodeRunId	path		string											true	"运行节点 ID（UUID）"
+//	@Param			body		body		handler.PipelineApprovalActionRequest			true	"拒绝原因"
+//	@Success		200			{object}	response.Envelope{data=model.PipelineApproval}	"成功"
+//	@Failure		400			{object}	response.ErrorEnvelope	"拒绝时必须填写原因"
+//	@Failure		403			{object}	response.ErrorEnvelope	"当前用户不在审批人列表中"
+//	@Failure		404			{object}	response.ErrorEnvelope	"运行节点或审批单不存在"
+//	@Failure		409			{object}	response.ErrorEnvelope	"审批已处理"
+//	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval/reject [post]
+func (h *PipelineApprovalHandler) RejectNode(c *gin.Context) {
+	var req PipelineApprovalActionRequest
+	_ = c.ShouldBindJSON(&req)
+	approval, err := h.svc.RejectNode(c.Request.Context(), c.Param("runId"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, approval)
+}
+
+// TestNotify
+//
+//	@Summary		通知节点测试发送
+//	@Description	编辑器配置通知节点时直发一次文本消息验证 Webhook 可达性
+//	@Tags			流水线审批
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			body	body		service.TestNotifyRequest		true	"Webhook 地址 / 格式 / 消息内容"
+//	@Success		200		{object}	response.Envelope				"发送成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数非法或发送失败"
+//	@Router			/api/v1/pipelines/notify/test [post]
+func (h *PipelineApprovalHandler) TestNotify(c *gin.Context) {
+	var req service.TestNotifyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if err := h.svc.TestNotify(c.Request.Context(), req); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nil)
+}

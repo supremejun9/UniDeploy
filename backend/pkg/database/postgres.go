@@ -87,6 +87,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.PipelineRun{},
 		&model.PipelineNode{},
 		&model.PipelineRunNode{},
+		&model.PipelineApproval{},
 		&model.DeploymentApproval{},
 		&model.ApprovalStep{},
 		&model.SystemSetting{},

@@ -131,7 +131,8 @@ func (d *OutboxDispatcher) ProcessOnce(ctx context.Context) {
 		return
 	}
 	// 批量预载本批部署记录：同批常有多条通知指向同一部署，IN 查询替代逐条 FindByID；
-	// 预载失败降级为逐条查询，不阻断派发
+	// 预载失败降级为逐条查询，不阻断派发。
+	// 流水线审批通知无部署记录（deployment_id 承载 run ID），不参与预载
 	records, loadErr := d.loadRecords(ctx, rows)
 	if loadErr != nil {
 		logger.WithCtx(ctx).Warn("批量加载部署记录失败，回退逐条查询", zap.Error(loadErr))
@@ -149,6 +150,9 @@ func (d *OutboxDispatcher) loadRecords(ctx context.Context, rows []model.Notific
 	seen := make(map[string]struct{}, len(rows))
 	ids := make([]string, 0, len(rows))
 	for i := range rows {
+		if rows[i].Topic == model.OutboxTopicPipelineApprovalRequest {
+			continue // 流水线审批通知无部署记录，跳过批量预载
+		}
 		if _, ok := seen[rows[i].DeploymentID]; ok {
 			continue
 		}
@@ -172,6 +176,9 @@ func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.Notification
 		sendErr = d.sendApprovalResult(sendCtx, row, records)
 	case model.OutboxTopicDeploymentStatus:
 		sendErr = d.sendDeploymentStatus(sendCtx, row, records)
+	case model.OutboxTopicPipelineApprovalRequest:
+		// 流水线审批申请：无部署记录，直接按 payload 渲染
+		sendErr = d.sendPipelineApprovalRequest(sendCtx, row)
 	default:
 		logger.L.Warn("未知通知主题，直接标记失败", zap.String("topic", row.Topic), zap.String("id", row.ID))
 		sendErr = context.DeadlineExceeded
@@ -251,6 +258,29 @@ func (d *OutboxDispatcher) sendDeploymentStatus(ctx context.Context, row *model.
 	return d.notifier.Send(ctx, notification.NotificationPayload{
 		Topic:      model.OutboxTopicDeploymentStatus,
 		Deployment: record,
+	})
+}
+
+// sendPipelineApprovalRequest 流水线审批节点申请通知：DAG approval 节点无部署记录，
+// payload 直接携带流水线名/运行 ID/节点名/审批人/截止时间，渠道按流水线维度渲染
+func (d *OutboxDispatcher) sendPipelineApprovalRequest(ctx context.Context, row *model.NotificationOutbox) error {
+	var payload struct {
+		PipelineName string   `json:"pipeline_name"`
+		RunID        string   `json:"run_id"`
+		NodeName     string   `json:"node_name"`
+		Approvers    []string `json:"approvers"`
+		ExpiresAt    string   `json:"expires_at"`
+	}
+	decodeOutboxPayload(row.Payload, &payload)
+	return d.notifier.Send(ctx, notification.NotificationPayload{
+		Topic:     model.OutboxTopicPipelineApprovalRequest,
+		Approvers: payload.Approvers,
+		Pipeline: &notification.PipelineApprovalNotice{
+			PipelineName: payload.PipelineName,
+			RunID:        payload.RunID,
+			NodeName:     payload.NodeName,
+			ExpiresAt:    payload.ExpiresAt,
+		},
 	})
 }
 

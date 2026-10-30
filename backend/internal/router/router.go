@@ -33,17 +33,19 @@ type Handlers struct {
 	Deployment  *handler.DeploymentHandler
 	Webhook     *handler.WebhookHandler
 	Pipeline    *handler.PipelineHandler
-	Dashboard   *dashboard.Handler
-	Approval    *handler.ApprovalHandler
-	Setting     *handler.SettingHandler
-	Role        *handler.RoleHandler
-	LDAP        *handler.LDAPHandler
-	Artifact    *handler.ArtifactHandler
-	Credential  *handler.CredentialHandler
-	Pod         *handler.PodHandler
-	Audit       *handler.AuditHandler
-	Token       *handler.TokenHandler
-	SSE         *handler.SSEHandler
+	// PipelineApproval DAG approval/notify 节点运行期接口（审批单详情/通过/拒绝、通知测试发送）
+	PipelineApproval *handler.PipelineApprovalHandler
+	Dashboard        *dashboard.Handler
+	Approval         *handler.ApprovalHandler
+	Setting          *handler.SettingHandler
+	Role             *handler.RoleHandler
+	LDAP             *handler.LDAPHandler
+	Artifact         *handler.ArtifactHandler
+	Credential       *handler.CredentialHandler
+	Pod              *handler.PodHandler
+	Audit            *handler.AuditHandler
+	Token            *handler.TokenHandler
+	SSE              *handler.SSEHandler
 	// AuditRepo 审计日志写入器（nil 时跳过审计中间件，如部分集成测试场景）
 	AuditRepo *repository.AuditRepository
 	Takeover  *handler.TakeoverHandler
@@ -308,17 +310,25 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			pipelines.POST("/:id/build", perm.Require(model.PermPipelinesTrigger), h.Pipeline.TriggerBuild)
 			pipelines.GET("/:id/runs", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
 			pipelines.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.ListNodes)
+			pipelines.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefsForPipeline)
 			pipelines.PUT("/:id/nodes", perm.Require(model.PermPipelinesConfigure), h.Pipeline.SaveNodes)
+			pipelines.POST("/notify/test", perm.Require(model.PermPipelinesConfigure), h.PipelineApproval.TestNotify)
 		}
 
 		pipelineRuns := authed.Group("/pipeline-runs")
 		{
+			pipelineRuns.POST("/:id/cancel", perm.Require(model.PermPipelinesTrigger), h.Pipeline.CancelRun)
+			pipelineRuns.POST("/:id/retry", perm.Require(model.PermPipelinesTrigger), h.Pipeline.RetryRun)
 			pipelineRuns.GET("", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
 			pipelineRuns.GET("/:id/status", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStatus)
 			pipelineRuns.GET("/:id/logs", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunLogs)
 			pipelineRuns.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunNodes)
 			pipelineRuns.GET("/:id/stages", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStages)
 			pipelineRuns.GET("/:id/stages/:stageID/log", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStageLog)
+			// ---- DAG 节点审批（复用 approvals:* 权限）----
+			pipelineRuns.GET("/:id/nodes/:nodeRunId/approval", perm.Require(model.PermApprovalsView), h.PipelineApproval.GetNodeApproval)
+			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/approve", perm.Require(model.PermApprovalsApprove), h.PipelineApproval.ApproveNode)
+			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/reject", perm.Require(model.PermApprovalsReject), h.PipelineApproval.RejectNode)
 		}
 
 		// ---- 制品库（artifacts:*）----

@@ -81,12 +81,18 @@ type RunStore interface {
 	SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap) error
 	// FinishRun 聚合终态落 pipeline_runs（status ∈ success/failed/aborted）
 	FinishRun(ctx context.Context, runID uuid.UUID, status string) error
+	// PrepareRunRetry 失败重试前置：run 置回 running、清 failure_detail，
+	// 并把非 success 的 run_nodes 重置为 pending（清日志/产出/外部引用/起止时间）。
+	// 返回是否发生重置；仅 failed/aborted 的 run 可重试
+	PrepareRunRetry(ctx context.Context, runID uuid.UUID) (bool, error)
 }
 
 // Engine DAG 调度器
 type Engine interface {
 	// Run 执行整条流水线：拓扑解析 → 就绪层并发调度 → 聚合终态。
-	// 幂等约束：重复 Run 或终态运行重放返回 ErrRunNotRunnable
+	// 可接受的状态：pending（首次执行）、running（重启重放：已 success 节点复用
+	// 产出跳过、已 failed/aborted 直接收敛）、failed/aborted（重试：仅重跑未成功节点）。
+	// 重复 Run（success/skipped 等终态或未知状态）返回 ErrRunNotRunnable
 	Run(ctx context.Context, runID uuid.UUID) error
 	// RegisterExecutor 注册节点执行器（按 Type() 去重，后注册覆盖先注册）
 	RegisterExecutor(executor TaskExecutor)

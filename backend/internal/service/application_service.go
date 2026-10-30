@@ -106,6 +106,14 @@ type ApplicationService struct {
 	gitOpsLocker gitops.Locker
 	// gitOpsPolicy GitOps 写入器运行策略（重试上限 + 锁内操作预算）
 	gitOpsPolicy gitops.WriterPolicy
+	// pullSecretRefresher 换绑镜像凭证后的拉取 Secret 刷新回调（可选装配）：
+	// 由部署服务实现，尽力刷新该应用各环境的 unideploy-regcred-<app> Secret
+	pullSecretRefresher func(context.Context, *model.Application)
+}
+
+// SetPullSecretRefresher 装配换绑凭证后的拉取 Secret 刷新回调（main 装配点）
+func (s *ApplicationService) SetPullSecretRefresher(f func(context.Context, *model.Application)) {
+	s.pullSecretRefresher = f
 }
 
 // SetGitOpsLocker 装配 GitOps 并发锁（main 装配点）。多副本部署必须启用
@@ -178,6 +186,11 @@ func (s *ApplicationService) validateCredentialLink(ctx context.Context, credent
 		return errx.Validation("镜像凭证类型（" + cred.Type + "）与镜像仓库类型（" + registryType + "）不匹配")
 	}
 	return nil
+}
+
+// FindRegistryCredential 供部署链路读取应用绑定的镜像凭证（Secret 已解密）
+func (s *ApplicationService) FindRegistryCredential(ctx context.Context, id string) (*model.RegistryCredential, error) {
+	return s.creds.FindByID(ctx, id)
 }
 
 // applyRegistryProject 依据表单选择的项目/组织派生应用仓库地址：
@@ -375,6 +388,8 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if in.RegistryProject != nil {
 		app.RegistryProject = strings.TrimSpace(*in.RegistryProject)
 	}
+	// 换绑凭证检测：更新前快照旧值，保存成功后触发各环境拉取 Secret 刷新
+	credentialChanged := in.RegistryCredentialID != nil && strings.TrimSpace(*in.RegistryCredentialID) != app.RegistryCredentialID
 	if in.RegistryCredentialID != nil {
 		app.RegistryCredentialID = strings.TrimSpace(*in.RegistryCredentialID)
 	}
@@ -393,6 +408,11 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	if err := s.apps.Update(ctx, app); err != nil {
 		return nil, err
+	}
+	// 换绑凭证后各环境存量 Secret 仍是旧凭证内容，旧账号吊销即拉取失败：
+	// 保存已生效，刷新失败仅告警（不回滚换绑，环境随下次部署收敛）
+	if credentialChanged && s.pullSecretRefresher != nil {
+		s.pullSecretRefresher(ctx, app)
 	}
 	s.loadDeploymentConfig(ctx, app)
 	return app, nil

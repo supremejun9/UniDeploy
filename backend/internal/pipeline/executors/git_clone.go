@@ -31,7 +31,7 @@ const (
 )
 
 // gitRefPattern ref 白名单：分支/Tag 常见字符集，杜绝 ref 进 shell
-//（含空白、$、;、--upload-pack= 等注入载荷；脚本内另有引号包裹双保险）
+// （含空白、$、;、--upload-pack= 等注入载荷；脚本内另有引号包裹双保险）
 var gitRefPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 
 // gitCommitLine 脚本固定输出行（stdout 日志）→ GIT_COMMIT 捕获
@@ -186,15 +186,18 @@ func parseCloneConfig(cfg model.JSONMap, vars map[string]string) (*cloneConfig, 
 
 // cloneScript 渲染主容器脚本：GIT_URL/UPLOAD_URL 经 envFrom Secret 注入，
 // 脚本仅按变量引用（含 token 的 URL 与签名不进命令行、不落日志）。
+// 镜像自带 git+curl（脚本不 apk 装包——集群 Pod 解析不了外网软件源）；
+// git clone 带 3 次重试吸收集群上游 DNS 的瞬时抖动；
 // 打包排除 .git 目录减小体积；curl -T 走 presigned PUT，失败即退出
 func cloneScript(cfg *cloneConfig) string {
 	var b strings.Builder
-	b.WriteString("set -e\napk add --no-cache curl\n")
-	b.WriteString("git clone --depth " + strconv.Itoa(cfg.depth))
+	b.WriteString("set -e\n")
+	b.WriteString("clone_once() { git clone --depth " + strconv.Itoa(cfg.depth))
 	if cfg.ref != "" {
 		b.WriteString(" --branch " + shQuote(cfg.ref))
 	}
-	b.WriteString(" \"$GIT_URL\" /workspace\n")
+	b.WriteString(" \"$GIT_URL\" /workspace; }\n")
+	b.WriteString("clone_once || (sleep 2 && rm -rf /workspace && clone_once) || (sleep 5 && rm -rf /workspace && clone_once)\n")
 	if cfg.submodules {
 		b.WriteString("git -C /workspace submodule update --init --recursive\n")
 	}
@@ -283,6 +286,7 @@ func watchJobWithCapture(ctx context.Context, client *native.Client, jobName str
 
 	ticker := time.NewTicker(executorPollEvery)
 	defer ticker.Stop()
+	guard := &jobPollGuard{target: jobName}
 	for {
 		select {
 		case <-ctx.Done():
@@ -291,9 +295,13 @@ func watchJobWithCapture(ctx context.Context, client *native.Client, jobName str
 		case <-ticker.C:
 			job, err := client.GetJob(ctx, jobName)
 			if err != nil {
-				// Job 尚未可见（对象传播延迟）不视为失败，继续等
+				// 瞬时抖动/传播延迟继续等；连续失败超阈值判死，防节点无限悬挂
+				if ferr := guard.onErr(err); ferr != nil {
+					return fmt.Errorf("%s Job 状态查询失败: %w", stagePrefix, ferr)
+				}
 				continue
 			}
+			guard.ok()
 			switch native.MapJobStatus(job) {
 			case native.BuildStatusSuccess:
 				waitLogDrain(logDone)
@@ -339,5 +347,10 @@ func streamPodLogs(ctx context.Context, client *native.Client, jobName string, t
 		if onLine != nil {
 			onLine(line)
 		}
+	}
+	// 扫描异常退出（如超长行外的 IO 错误）不静默：写一行告警便于排查
+	// （GIT_COMMIT 捕获可能因此缺失，节点日志留痕）
+	if err := scanner.Err(); err != nil {
+		tc.WriteLog("日志流读取异常终止: " + err.Error())
 	}
 }

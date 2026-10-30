@@ -29,12 +29,21 @@ const (
 	sshJobDeadline        = int64(1800) // 与 shell/native 构建 Job 超时对齐（30min）
 	sshSecretSuffix       = "ssh"
 	sshContainerName      = shellContainerName // 单容器 main：日志 WS 按该名跟读
+	// sshJobImage 运行镜像定版 alpine:3.20：容器启动后 apk add 需可达外网软件源
+	// （alpine 官方源），定版避免 latest 漂移引入不兼容
+	sshJobImage = "alpine:3.20"
 )
 
-// sshOptions ssh 客户端公共选项：跳过主机指纹确认（目标机指纹未预登记）、
+// sshOptions ssh 客户端公共选项（默认指纹未登记模式）：跳过主机指纹确认、
 // 已知主机写 /dev/null、连接与探活超时
 var sshOptions = fmt.Sprintf(
 	"-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=%d -o ServerAliveInterval=%d -o ServerAliveCountMax=%d",
+	sshConnectTimeoutSecs, sshKeepAliveSecs, sshKeepAliveMax)
+
+// sshOptionsHostKeyPinned known_hosts 预登记模式：严格指纹校验（不匹配即失败），
+// 已知主机文件指向 Secret 挂载路径；不再跳过确认、不再写 /dev/null
+var sshOptionsHostKeyPinned = fmt.Sprintf(
+	"-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts -o ConnectTimeout=%d -o ServerAliveInterval=%d -o ServerAliveCountMax=%d",
 	sshConnectTimeoutSecs, sshKeepAliveSecs, sshKeepAliveMax)
 
 // 配置白名单：目标机地址、用户名、容器名、镜像引用全部限定安全字符集，
@@ -56,7 +65,8 @@ var (
 // pull 新镜像 → stop/rm 旧容器 → run 新容器。标准输出/错误实时上报 WriteLog，
 // 成功后产出 DEPLOY_STATUS=success 供下游节点消费。
 // config: host/username/auth_type(password|private_key)/password/private_key/
-// image（支持 ${IMAGE_REF} 变量）/container_name/ports（如 "8080:80"，空格分隔多条）
+// image（支持 ${IMAGE_REF} 变量）/container_name/ports（如 "8080:80"，空格分隔多条）/
+// known_hosts（可选多行，非空时启用严格主机指纹校验）
 type SSHDeployExecutor struct {
 	client *native.Client
 }
@@ -81,6 +91,7 @@ type sshConfig struct {
 	image         string
 	containerName string
 	ports         []string // 已校验的端口映射段
+	knownHosts    string   // 非空时写入 Secret 并启用严格主机指纹校验
 }
 
 func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
@@ -136,6 +147,7 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 
 	ticker := time.NewTicker(executorPollEvery)
 	defer ticker.Stop()
+	guard := &jobPollGuard{target: jobName}
 	for {
 		select {
 		case <-ctx.Done():
@@ -144,9 +156,13 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 		case <-ticker.C:
 			job, err := e.client.GetJob(ctx, jobName)
 			if err != nil {
-				// Job 尚未可见（对象传播延迟）不视为失败，继续等
+				// 瞬时抖动/传播延迟继续等；连续失败超阈值判死，防节点无限悬挂
+				if ferr := guard.onErr(err); ferr != nil {
+					return fmt.Errorf("SSH 部署 Job 状态查询失败: %w", ferr)
+				}
 				continue
 			}
+			guard.ok()
 			switch native.MapJobStatus(job) {
 			case native.BuildStatusSuccess:
 				waitLogDrain(logDone)
@@ -188,6 +204,10 @@ func (e *SSHDeployExecutor) streamLogs(ctx context.Context, jobName string, tc *
 	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	for scanner.Scan() {
 		tc.WriteLog(scanner.Text())
+	}
+	// 扫描异常退出（如超长行外的 IO 错误）不静默：写一行告警便于排查
+	if err := scanner.Err(); err != nil {
+		tc.WriteLog("日志流读取异常终止: " + err.Error())
 	}
 }
 
@@ -247,6 +267,9 @@ func parseSSHConfig(cfg model.JSONMap, vars map[string]string) (*sshConfig, erro
 	if c.ports, err = parsePortMappings(configStr(cfg, "ports")); err != nil {
 		return nil, err
 	}
+	// known_hosts 可选：多行原文写入 Secret 挂载为 known_hosts 文件，
+	// 不进命令行（ssh 参数只传挂载路径），无需白名单
+	c.knownHosts = configStr(cfg, "known_hosts")
 	return c, nil
 }
 
@@ -309,7 +332,7 @@ func shQuote(s string) string {
 
 // containerScript 渲染 Pod 主容器脚本：安装 ssh 客户端（密码模式加 sshpass），
 // 经挂载的凭证连接目标机执行远端命令。exec 前置让 ssh 成为 PID 1，
-// 退出码即容器退出码
+// 退出码即容器退出码。known_hosts 非空时切换严格指纹校验选项
 func containerScript(cfg *sshConfig) string {
 	authPrefix := "ssh -i /root/.ssh/private_key"
 	pkgs := "openssh-client"
@@ -317,8 +340,12 @@ func containerScript(cfg *sshConfig) string {
 		pkgs += " sshpass"
 		authPrefix = "sshpass -f /root/.ssh/password ssh"
 	}
+	opts := sshOptions
+	if cfg.knownHosts != "" {
+		opts = sshOptionsHostKeyPinned
+	}
 	return fmt.Sprintf("set -e\napk add --no-cache %s\nexec %s %s -p %d %s@%s %s\n",
-		pkgs, authPrefix, sshOptions, cfg.port, cfg.username, cfg.host, shQuote(remoteCommand(cfg)))
+		pkgs, authPrefix, opts, cfg.port, cfg.username, cfg.host, shQuote(remoteCommand(cfg)))
 }
 
 type sshJobInput struct {
@@ -357,7 +384,7 @@ func sshJobSpec(in sshJobInput) *batchv1.Job {
 					}},
 					Containers: []corev1.Container{{
 						Name:    sshContainerName,
-						Image:   "alpine:latest",
+						Image:   sshJobImage,
 						Command: []string{"/bin/sh", "-c", containerScript(in.cfg)},
 						VolumeMounts: []corev1.VolumeMount{{
 							Name:      "ssh-auth",
@@ -381,13 +408,17 @@ func sshJobSpec(in sshJobInput) *batchv1.Job {
 	}
 }
 
-// sshSecretSpec SSH 凭证 Secret：密码或私钥二选一，打 run 标签便于审计与排查
+// sshSecretSpec SSH 凭证 Secret：密码或私钥二选一；known_hosts 非空时一并写入
+// （同 Secret 机制，随 /root/.ssh/ 只读挂载为 known_hosts 文件），打 run 标签便于审计与排查
 func sshSecretSpec(name, pipelineID, runID string, cfg *sshConfig) *corev1.Secret {
 	data := map[string][]byte{}
 	if cfg.authType == "password" {
 		data["password"] = []byte(cfg.password)
 	} else {
 		data["private_key"] = []byte(cfg.privateKey)
+	}
+	if cfg.knownHosts != "" {
+		data["known_hosts"] = []byte(cfg.knownHosts)
 	}
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{

@@ -201,6 +201,9 @@ type LeaderConfig struct {
 type S3Config struct {
 	// Endpoint 服务地址（S3_ENDPOINT，如 minio:9000，允许 http(s):// 前缀）
 	Endpoint string
+	// PresignEndpoint 预签名 URL 独立端点（S3_PRESIGN_ENDPOINT，空=Endpoint）：
+	// 工作区消费方（集群内 Job/Pod）与平台不在同一网络时指向消费方可达地址
+	PresignEndpoint string
 	// AccessKey 访问密钥（S3_ACCESS_KEY）
 	AccessKey string
 	// SecretKey 私有密钥（S3_SECRET_KEY）
@@ -401,6 +404,7 @@ func Load() *Config {
 		},
 		S3: S3Config{
 			Endpoint:        strings.TrimRight(getEnvString("S3_ENDPOINT", ""), "/"),
+			PresignEndpoint: strings.TrimRight(getEnvString("S3_PRESIGN_ENDPOINT", ""), "/"),
 			AccessKey:       getEnvString("S3_ACCESS_KEY", ""),
 			SecretKey:       getEnvString("S3_SECRET_KEY", ""),
 			BucketWorkspace: getEnvString("S3_BUCKET_WORKSPACE", "unideploy-workspace"),

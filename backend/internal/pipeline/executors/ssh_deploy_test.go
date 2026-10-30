@@ -293,8 +293,8 @@ func TestSSHDeployExecutorPasswordSecretContent(t *testing.T) {
 	if mount.MountPath != "/root/.ssh" || !mount.ReadOnly {
 		t.Errorf("挂载点应为 /root/.ssh 只读, got %+v", mount)
 	}
-	if job.Spec.Template.Spec.Containers[0].Image != "alpine:latest" {
-		t.Errorf("基础镜像应为 alpine:latest, got %s", job.Spec.Template.Spec.Containers[0].Image)
+	if job.Spec.Template.Spec.Containers[0].Image != sshJobImage {
+		t.Errorf("基础镜像应为定版 %s, got %s", sshJobImage, job.Spec.Template.Spec.Containers[0].Image)
 	}
 	if job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != sshJobDeadline {
 		t.Errorf("Job 应带超时兜底, got %v", job.Spec.ActiveDeadlineSeconds)
@@ -316,6 +316,45 @@ func TestSSHDeployExecutorPrivateKeyContent(t *testing.T) {
 	}
 	if _, ok := secret.Data["password"]; ok {
 		t.Error("私钥模式不应写入密码键")
+	}
+}
+
+// TestSSHDeployKnownHostsConfig known_hosts 可选项：非空启用严格指纹校验并
+// 随 Secret 挂载；为空保持默认（跳过确认）且不写 known_hosts 键
+func TestSSHDeployKnownHostsConfig(t *testing.T) {
+	cfg := validSSHConfig()
+	cfg["known_hosts"] = "10.0.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest"
+	c, err := parseSSHConfig(cfg, nil)
+	if err != nil {
+		t.Fatalf("含 known_hosts 配置解析失败: %v", err)
+	}
+	script := containerScript(c)
+	if !strings.Contains(script, "UserKnownHostsFile=/root/.ssh/known_hosts") {
+		t.Errorf("known_hosts 模式应指向挂载路径: %s", script)
+	}
+	if strings.Contains(script, "StrictHostKeyChecking=no") || strings.Contains(script, "/dev/null") {
+		t.Errorf("known_hosts 模式不应再跳过指纹确认: %s", script)
+	}
+	if !strings.Contains(script, "StrictHostKeyChecking=yes") {
+		t.Errorf("known_hosts 模式应严格校验指纹: %s", script)
+	}
+	secret := sshSecretSpec("ssh-secret", "p1", "run-1", c)
+	if string(secret.Data["known_hosts"]) != cfg["known_hosts"] {
+		t.Errorf("Secret 应原样承载 known_hosts, got %q", secret.Data["known_hosts"])
+	}
+
+	// 缺省：保持旧行为
+	c2, err := parseSSHConfig(validSSHConfig(), nil)
+	if err != nil {
+		t.Fatalf("缺省配置解析失败: %v", err)
+	}
+	script2 := containerScript(c2)
+	if !strings.Contains(script2, "StrictHostKeyChecking=no") {
+		t.Errorf("缺省应保持跳过指纹确认: %s", script2)
+	}
+	secret2 := sshSecretSpec("ssh-secret", "p1", "run-1", c2)
+	if _, ok := secret2.Data["known_hosts"]; ok {
+		t.Error("缺省不应写入 known_hosts 键")
 	}
 }
 

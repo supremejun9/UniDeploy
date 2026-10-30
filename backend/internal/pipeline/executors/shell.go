@@ -75,6 +75,7 @@ func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.
 
 	ticker := time.NewTicker(executorPollEvery)
 	defer ticker.Stop()
+	guard := &jobPollGuard{target: jobName}
 	for {
 		select {
 		case <-ctx.Done():
@@ -83,9 +84,13 @@ func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.
 		case <-ticker.C:
 			job, err := e.client.GetJob(ctx, jobName)
 			if err != nil {
-				// Job 尚未可见（对象传播延迟）不视为失败，继续等
+				// 瞬时抖动/传播延迟继续等；连续失败超阈值判死，防节点无限悬挂
+				if ferr := guard.onErr(err); ferr != nil {
+					return fmt.Errorf("脚本 Job 状态查询失败: %w", ferr)
+				}
 				continue
 			}
+			guard.ok()
 			switch native.MapJobStatus(job) {
 			case native.BuildStatusSuccess:
 				waitLogDrain(logDone)
@@ -127,6 +132,10 @@ func (e *ShellExecutor) streamLogs(ctx context.Context, jobName string, tc *pipe
 	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	for scanner.Scan() {
 		tc.WriteLog(scanner.Text())
+	}
+	// 扫描异常退出（如超长行外的 IO 错误）不静默：写一行告警便于排查
+	if err := scanner.Err(); err != nil {
+		tc.WriteLog("日志流读取异常终止: " + err.Error())
 	}
 }
 

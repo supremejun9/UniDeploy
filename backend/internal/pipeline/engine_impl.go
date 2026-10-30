@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -47,8 +48,20 @@ func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	// 仅 pending（首次执行）与 running（重放恢复）可跑
-	if run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
+	// 重试模式：failed/aborted 的 run 先重置非 success 节点再进入调度
+	// （断点续跑由 scheduler 恢复逻辑承担：success 节点复用产出跳过）
+	retry := run.Status == model.PipelineRunStatusFailed || run.Status == model.PipelineRunStatusAborted
+	if retry {
+		if _, err := e.store.PrepareRunRetry(ctx, runID); err != nil {
+			return err
+		}
+		// 重置后内存快照里的非 success 状态已过期，统一按 pending 处理
+		for _, rn := range runNodes {
+			if rn.Status != model.NodeStatusSuccess {
+				rn.Status = model.NodeStatusPending
+			}
+		}
+	} else if run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
 		return fmt.Errorf("%w: run %s 状态为 %q", ErrRunNotRunnable, runID, run.Status)
 	}
 	graph, err := BuildGraph(defs)
@@ -57,10 +70,8 @@ func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
 		_ = e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusFailed)
 		return err
 	}
-	if run.Status == model.PipelineRunStatusPending {
-		if err := e.store.MarkRunStarted(ctx, runID, time.Now()); err != nil {
-			return err
-		}
+	if err := e.store.MarkRunStarted(ctx, runID, time.Now()); err != nil {
+		return err
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -93,6 +104,10 @@ func (e *engine) Cancel(_ context.Context, runID uuid.UUID) error {
 	return nil
 }
 
+// maxConcurrentNodes 单 run 同时在跑节点上限：无节流时根层/宽层会瞬时拉起
+// 大量并发 Job 压垮集群与 API Server，超出部分在信号量上排队
+const maxConcurrentNodes = 8
+
 // scheduler 单次运行的调度状态机：内存态是唯一真相源，落库跟随内存态。
 // 持锁约定：mu 保护 indegree/nodeStatus/outputs/终态标记与 spawn；
 // 所有 store/sink I/O 一律在锁外执行
@@ -106,6 +121,7 @@ type scheduler struct {
 	runID     uuid.UUID
 	nodeRunID map[string]uuid.UUID
 	baseVars  map[string]string // run.Parameters（含 pipeline.variables 合并结果）
+	sem       chan struct{}     // 并发在跑节点上限
 
 	mu         sync.Mutex
 	indegree   map[string]int           // 运行态入度（Graph.Indegree 的拷贝）
@@ -117,6 +133,9 @@ type scheduler struct {
 	// logMu/logBufs 节点日志缓冲（独立锁：高频写日志不与调度状态互斥）
 	logMu   sync.Mutex
 	logBufs map[uuid.UUID]*logBuf
+
+	// restoredSkips 恢复即失败场景下需落库 skipped 的节点（构造期收集，runLoop 开头落库）
+	restoredSkips []string
 
 	wg     sync.WaitGroup
 	runCtx context.Context
@@ -147,10 +166,40 @@ func newScheduler(
 	indegree := make(map[string]int, len(graph.Indegree))
 	maps.Copy(indegree, graph.Indegree)
 	status := make(map[string]string, len(runNodes))
+	outputs := make(map[string]model.JSONMap)
+	// 恢复重放（进程重启 / running 重入）：run_nodes 已有终态为事实源——
+	// success 复用产出并递减后继入度；failed/aborted 标记聚合终态；
+	// skipped 保持；pending/running（重启前在跑或未跑）重置 pending 重跑
+	restoredFailed := false
+	restoredAborted := false
 	for _, rn := range runNodes {
-		status[rn.NodeName] = model.NodeStatusPending
+		name := rn.NodeName
+		switch rn.Status {
+		case model.NodeStatusSuccess:
+			status[name] = model.NodeStatusSuccess
+			if len(rn.Outputs) > 0 {
+				out := model.JSONMap{}
+				for k, v := range rn.Outputs {
+					out[k] = v
+				}
+				outputs[name] = out
+			}
+			for _, succ := range graph.Children[name] {
+				indegree[succ]--
+			}
+		case model.NodeStatusFailed:
+			status[name] = model.NodeStatusFailed
+			restoredFailed = true
+		case model.NodeStatusAborted:
+			status[name] = model.NodeStatusAborted
+			restoredAborted = true
+		case model.NodeStatusSkipped:
+			status[name] = model.NodeStatusSkipped
+		default:
+			status[name] = model.NodeStatusPending
+		}
 	}
-	return &scheduler{
+	s := &scheduler{
 		store:      store,
 		sink:       sink,
 		executors:  executors,
@@ -160,21 +209,74 @@ func newScheduler(
 		runID:      runID,
 		nodeRunID:  nodeRunID,
 		baseVars:   baseVars,
+		sem:        make(chan struct{}, maxConcurrentNodes),
 		indegree:   indegree,
 		nodeStatus: status,
-		outputs:    make(map[string]model.JSONMap),
+		outputs:    outputs,
 		logBufs:    make(map[uuid.UUID]*logBuf),
 		runCtx:     runCtx,
 		cancel:     cancel,
 	}
+	// 恢复时已有失败/中止：fail-fast 语义下 run 注定失败收敛，
+	// 不再启动任何新节点——剩余 pending 全部级联 skip 并落库
+	if restoredFailed || restoredAborted {
+		s.hasFailed = restoredFailed
+		s.hasAborted = restoredAborted
+		s.restoredSkips = s.collectRestoredSkipsLocked()
+	}
+	return s
+}
+
+// collectRestoredSkipsLocked 恢复即失败场景：BFS 收集全部仍 pending 的节点置 skipped。
+// 与运行期不同，这里不限失败节点的下游——进程重启前 fail-fast 已掐断全图，
+// 独立分支的在跑节点同样死掉了，没有值得继续执行的分支。调用方持有 s.mu
+func (s *scheduler) collectRestoredSkipsLocked() []string {
+	skipped := make([]string, 0)
+	for _, node := range s.graph.Nodes {
+		if s.nodeStatus[node.NodeName] != model.NodeStatusPending {
+			continue
+		}
+		s.nodeStatus[node.NodeName] = model.NodeStatusSkipped
+		skipped = append(skipped, node.NodeName)
+	}
+	return skipped
 }
 
 // runLoop 调度主循环：播下根节点 → 等全部节点终态 → 聚合 run 终态
 func (s *scheduler) runLoop() error {
 	// 收尾 I/O 不随外部取消中断：日志与终态落库用不可取消的派生 ctx
+	ctx := context.WithoutCancel(s.runCtx)
+	// 恢复即失败：重启前 run 已被 fail-fast 掐断，直接收敛，不再启动新节点
+	if s.hasFailed || s.hasAborted {
+		now := time.Now()
+		s.mu.Lock()
+		restored := append([]string(nil), s.restoredSkips...)
+		s.mu.Unlock()
+		for _, name := range restored {
+			id := s.nodeRunID[name]
+			_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "")
+			s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+		}
+		final := model.PipelineRunStatusAborted
+		if s.hasFailed {
+			final = model.PipelineRunStatusFailed
+		}
+		return s.store.FinishRun(ctx, s.runID, final)
+	}
+
 	s.mu.Lock()
 	for _, root := range s.graph.Roots {
-		s.spawnLocked(root.NodeName)
+		// 重试/恢复场景下根节点可能已 success/skipped，仅播仍 pending 的
+		if s.nodeStatus[root.NodeName] == model.NodeStatusPending {
+			s.spawnLocked(root.NodeName)
+		}
+	}
+	// 恢复场景：非根节点的入度可能因上游 success 恢复而已归零，
+	// 但它们不在 Roots 里——补扫一次防漏调度
+	for _, node := range s.graph.Nodes {
+		if s.nodeStatus[node.NodeName] == model.NodeStatusPending && s.indegree[node.NodeName] == 0 {
+			s.spawnLocked(node.NodeName)
+		}
 	}
 	s.mu.Unlock()
 
@@ -202,6 +304,10 @@ func (s *scheduler) spawnLocked(name string) {
 
 func (s *scheduler) executeNode(name string) {
 	defer s.wg.Done()
+	// 并发节流：超过 maxConcurrentNodes 的就绪节点在信号量排队
+	s.sem <- struct{}{}
+	defer func() { <-s.sem }()
+
 	node, _ := s.graph.Node(name)
 	nodeRunID := s.nodeRunID[name]
 	startedAt := time.Now()
@@ -210,7 +316,15 @@ func (s *scheduler) executeNode(name string) {
 	_ = s.store.UpdateNodeStatus(ctx, nodeRunID, model.NodeStatusRunning, &startedAt, nil, "")
 	s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, model.NodeStatusRunning)
 
-	execErr, externalRef, outputs := s.runExecutor(node, nodeRunID)
+	// 节点级超时：config.timeout_seconds > 0 时生效；留空由执行器各自默认兜底
+	execCtx := s.runCtx
+	if node != nil && node.TimeoutSeconds != nil && *node.TimeoutSeconds > 0 {
+		var timeoutCancel context.CancelFunc
+		execCtx, timeoutCancel = context.WithTimeout(s.runCtx, time.Duration(*node.TimeoutSeconds)*time.Second)
+		defer timeoutCancel()
+	}
+
+	execErr, externalRef, outputs := s.runExecutorSafe(node, nodeRunID, execCtx)
 
 	status := s.resolveTerminal(execErr)
 	finishedAt := time.Now()
@@ -263,8 +377,19 @@ func (s *scheduler) executeNode(name string) {
 	}
 }
 
-// runExecutor 定位执行器并运行；未注册类型按 failed 处理
-func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID) (execErr error, externalRef string, outputs model.JSONMap) {
+// runExecutorSafe 带 panic 防护：执行器缺陷转为节点错误，不致崩整个进程
+func (s *scheduler) runExecutorSafe(node *model.PipelineNode, nodeRunID uuid.UUID, execCtx context.Context) (execErr error, externalRef string, outputs model.JSONMap) {
+	defer func() {
+		if r := recover(); r != nil {
+			execErr = fmt.Errorf("节点执行器 panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	return s.runExecutor(node, nodeRunID, execCtx)
+}
+
+// runExecutor 定位执行器并运行；未注册类型按 failed 处理。
+// execCtx 为节点级执行上下文（已挂 run 取消 + 可选节点超时）
+func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, execCtx context.Context) (execErr error, externalRef string, outputs model.JSONMap) {
 	exec, ok := s.executors[node.NodeType]
 	if !ok {
 		return fmt.Errorf("未注册节点类型 %q 的执行器", node.NodeType), "", nil
@@ -283,7 +408,7 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID) (
 		},
 		ReportOutput: func(key, value string) { outputs[key] = value },
 	}
-	return exec.Execute(s.runCtx, taskCtx), externalRef, outputs
+	return exec.Execute(execCtx, taskCtx), externalRef, outputs
 }
 
 // buildVariables 合并变量：基底（全局变量+触发参数）→ 直接前置 outputs（覆盖同名键）
@@ -320,7 +445,8 @@ func (s *scheduler) reportStatusFunc(nodeRunID uuid.UUID) func(status string) {
 func (s *scheduler) writeLogFunc(nodeRunID uuid.UUID) func(content string) {
 	return func(content string) {
 		ctx := context.WithoutCancel(s.runCtx)
-		line := fmt.Sprintf("[%s] %s", time.Now().Format("2006-01-02 15:04:05"), content)
+		// 脱敏前置：执行器脚本误打的密码/token 键值对不落库、不进日志流
+		line := fmt.Sprintf("[%s] %s", time.Now().Format("2006-01-02 15:04:05"), RedactLine(content))
 		// SSE 实时推送不缓冲（前端日志流实时性优先）；落库走缓冲合并刷盘，
 		// 历史回看由终态强制 flush 兜底完整
 		s.sink.LogAppended(ctx, s.runID, nodeRunID, line)
@@ -359,7 +485,9 @@ func (s *scheduler) flushNodeLog(ctx context.Context, nodeRunID uuid.UUID) {
 }
 
 // resolveTerminal 执行返回值 → 节点终态：nil 即成功；
-// 取消（含执行器包装的 context.Canceled 与外部父 ctx 超时）即 aborted，其余 failed
+// run 级取消（含执行器包装的 context.Canceled）即 aborted；
+// 节点级超时（DeadlineExceeded）与业务错误即 failed——超时是节点自身配额耗尽，
+// 不是 run 被取消，归 failed 才能驱动 fail-fast 与重试
 func (s *scheduler) resolveTerminal(execErr error) string {
 	if execErr == nil {
 		return model.NodeStatusSuccess

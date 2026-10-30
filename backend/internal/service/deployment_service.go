@@ -369,6 +369,14 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 
 	applyApplicationGitOpsSpec(app, &spec)
 
+	// 应用绑定镜像凭证时先下发 dockerconfigjson Secret，再以 Helm 参数注入
+	// imagePullSecrets（模板 imagePullSecrets 条件渲染）；未绑定返回空串不注入
+	pullSecret, pullErr := s.ensureRegistryPullSecret(ctx, app, env, namespace)
+	if pullErr != nil {
+		return nil, pullErr
+	}
+	spec.ImagePullSecret = pullSecret
+
 	// 先落库（pending）再调外部系统：本地创建失败时 ArgoCD 侧尚未变更，
 	// 不会产生「ArgoCD 已改镜像但平台无记录、无人跟踪」的孤儿；
 	// 外部调用失败时记录已存在，走下方补偿路径收敛为 failed
@@ -663,6 +671,12 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		Replicas:             app.DefaultReplicas,
 	}
 	applyApplicationGitOpsSpec(app, &spec)
+	pullSecret, pullErr := s.ensureRegistryPullSecret(ctx, app, env, deploymentNamespace(record, app))
+	if pullErr != nil {
+		s.finish(record.ID, model.DeploymentStatusFailed, pullErr.Error())
+		return nil, pullErr
+	}
+	spec.ImagePullSecret = pullSecret
 	var rollbackErr error
 	if app.Takeover != nil {
 		rollbackErr = s.EnsureApplicationSafe(ctx, client, app, env, spec, false)
@@ -753,6 +767,12 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 		}
 	}
 	return record, true, nil
+}
+
+// FindDeploymentRecord 按 ID 只读加载部署记录（含应用/环境关联），
+// 供 DAG 部署节点轮询部署状态；记录不存在返回 model.ErrDeploymentNotFound
+func (s *DeploymentService) FindDeploymentRecord(ctx context.Context, id string) (*model.DeploymentRecord, error) {
+	return s.deploys.FindByID(ctx, id)
 }
 
 func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) (*DeploymentStatusResult, error) {
@@ -867,7 +887,12 @@ func (s *DeploymentService) patchOrEnsureApplication(ctx context.Context, client
 		return errx.ServiceUnavailableDetail(errMsg, err)
 	}
 	if exists {
-		if perr := client.UpdateHelmParameter(ctx, spec.Name, "image.tag", spec.ImageTag); perr == nil {
+		// 单次读改写同时收敛 image.tag 与镜像拉取凭证参数：
+		// 绑定→注入，解绑→参数删除（value 空串走删除分支）
+		if perr := client.SetHelmParameters(ctx, spec.Name, map[string]string{
+			"image.tag":                    spec.ImageTag,
+			argocd.ImagePullSecretParamKey: spec.ImagePullSecret,
+		}); perr == nil {
 			return nil
 		} else if !errors.Is(perr, argocd.ErrMissingHelmSource) {
 			return errx.ServiceUnavailableDetail(errMsg, perr)
@@ -961,6 +986,12 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		Replicas:             app.DefaultReplicas,
 	}
 	applyApplicationGitOpsSpec(app, &spec)
+	pullSecret, pullErr := s.ensureRegistryPullSecret(ctx, app, env, deploymentNamespace(record, app))
+	if pullErr != nil {
+		s.failApprovalExecution(ctx, record.ID, pullErr.Error())
+		return nil, pullErr
+	}
+	spec.ImagePullSecret = pullSecret
 	// 仅 patch 镜像参数：保留 live spec 的副本数等参数（详见 patchOrEnsureApplication），
 	// 应用不存在或缺少 Helm source 时方法内部回退完整创建
 	var executeErr error

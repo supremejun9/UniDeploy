@@ -23,6 +23,7 @@ import (
 	"github.com/unideploy/unideploy/internal/leader"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/pipeline"
@@ -270,11 +271,12 @@ func main() {
 	// 对象存储（S3 兼容，git_clone 工作区中转）：未配置时降级为 Disabled，
 	// 平台其余功能不受影响；桶缺失尽力创建（失败仅告警，执行时再暴露）
 	storeClient, err := storage.New(storage.Config{
-		Endpoint:  cfg.S3.Endpoint,
-		AccessKey: cfg.S3.AccessKey,
-		SecretKey: cfg.S3.SecretKey,
-		Bucket:    cfg.S3.BucketWorkspace,
-		Secure:    cfg.S3.Secure,
+		Endpoint:        cfg.S3.Endpoint,
+		PresignEndpoint: cfg.S3.PresignEndpoint,
+		AccessKey:       cfg.S3.AccessKey,
+		SecretKey:       cfg.S3.SecretKey,
+		Bucket:          cfg.S3.BucketWorkspace,
+		Secure:          cfg.S3.Secure,
 	})
 	if err != nil {
 		logger.L.Warn("对象存储初始化失败，git_clone 节点不可用", zap.Error(err))
@@ -305,13 +307,28 @@ func main() {
 	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
 	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient))
 	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeBuilderClient, pipelineRepo, nativeProvider, storeClient))
+	// 消息通知与人工审批：进程内 Webhook 直发 / 审批单轮询（重启重放幂等）
+	pipelineApprovalRepo := repository.NewPipelineApprovalRepository(db)
+	pipelineApprovalSvc := service.NewPipelineApprovalService(pipelineApprovalRepo, pipelineRepo)
+	dagEngine.RegisterExecutor(executors.NewNotifyExecutor())
+	dagEngine.RegisterExecutor(executors.NewApprovalExecutor(pipelineApprovalRepo, outboxRepo, pipelineRepo, appRepo))
 	pipelineSvc.SetDAGEngine(dagEngine)
 
 	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)
 	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
 	pipelineHandler.SetNativeClient(nativeBuilderClient)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
+	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc)
 	deploySvc.SetApplicationService(appSvc)
+	// 换绑凭证后的拉取 Secret 刷新异步执行：多环境串行下发不应阻塞应用更新
+	// 响应（慢集群 15s/环境）；WithoutCancel 隔离请求 ctx 取消，总预算兜底
+	appSvc.SetPullSecretRefresher(func(ctx context.Context, app *model.Application) {
+		go func() {
+			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+			deploySvc.RefreshRegistryPullSecrets(refreshCtx, app)
+		}()
+	})
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
 	takeoverSvc.SetApplicationRepository(appRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
@@ -464,34 +481,35 @@ func main() {
 	}
 
 	engine := router.New(cfg, router.Handlers{
-		Auth:            authHandler,
-		Application:     handler.NewApplicationHandler(appSvc, memberSvc),
-		User:            handler.NewUserHandler(userSvc, roleSvc),
-		Environment:     handler.NewEnvironmentHandler(envSvc),
-		Deployment:      handler.NewDeploymentHandler(deploySvc, memberSvc),
-		Webhook:         handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
-		Pipeline:        pipelineHandler,
-		Dashboard:       dashboard.NewHandler(dashboardSvc),
-		Approval:        handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:         handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:            handler.NewRoleHandler(roleSvc),
-		LDAP:            handler.NewLDAPHandler(ldapSvc),
-		Artifact:        handler.NewArtifactHandler(artifactSvc),
-		Credential:      handler.NewCredentialHandler(credentialSvc),
-		Pod:             podHandler,
-		Audit:           handler.NewAuditHandler(auditRepo),
-		Token:           handler.NewTokenHandler(tokenSvc),
-		SSE:             handler.NewSSEHandler(sseHub, memberSvc),
-		Takeover:        handler.NewTakeoverHandler(takeoverSvc),
-		GitLabRepo:      handler.NewGitLabRepoHandler(gitlabRepoSvc),
-		BuildCredential: handler.NewBuildCredentialHandler(buildCredentialSvc),
-		BaseImage:       handler.NewBaseImageHandler(baseImageSvc),
-		AuditRepo:       auditRepo,
-		Permission:      permSvc,
-		WSTickets:       wsTickets,
-		TokenUser:       service.NewTokenValidator(userRepo),
-		TokenAuth:       tokenSvc,
-		DBPing:          sqlDB.PingContext,
+		Auth:             authHandler,
+		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
+		User:             handler.NewUserHandler(userSvc, roleSvc),
+		Environment:      handler.NewEnvironmentHandler(envSvc),
+		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:          handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
+		Pipeline:         pipelineHandler,
+		PipelineApproval: pipelineApprovalHandler,
+		Dashboard:        dashboard.NewHandler(dashboardSvc),
+		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
+		Role:             handler.NewRoleHandler(roleSvc),
+		LDAP:             handler.NewLDAPHandler(ldapSvc),
+		Artifact:         handler.NewArtifactHandler(artifactSvc),
+		Credential:       handler.NewCredentialHandler(credentialSvc),
+		Pod:              podHandler,
+		Audit:            handler.NewAuditHandler(auditRepo),
+		Token:            handler.NewTokenHandler(tokenSvc),
+		SSE:              handler.NewSSEHandler(sseHub, memberSvc),
+		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
+		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
+		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),
+		BaseImage:        handler.NewBaseImageHandler(baseImageSvc),
+		AuditRepo:        auditRepo,
+		Permission:       permSvc,
+		WSTickets:        wsTickets,
+		TokenUser:        service.NewTokenValidator(userRepo),
+		TokenAuth:        tokenSvc,
+		DBPing:           sqlDB.PingContext,
 	}, jwtMgr)
 
 	srv := &http.Server{

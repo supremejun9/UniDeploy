@@ -18,6 +18,29 @@ func configStr(cfg model.JSONMap, key string) string {
 	return strings.TrimSpace(v)
 }
 
+// jobPollMaxFailures Job/记录状态轮询连续失败容忍上限：
+// 阈值内视为对象传播延迟或瞬时抖动继续等待，连续超阈值判节点失败，防无限悬挂
+const jobPollMaxFailures = 5
+
+// jobPollGuard 轮询查询连续失败计数器（shell/git_clone/ssh_deploy/argocd 共用）
+type jobPollGuard struct {
+	target string // 排查定位用：Job 名或部署记录 ID
+	count  int
+}
+
+// onErr 记一次查询失败：连续达到阈值返回带最后误差的错误（节点据此报 failed），
+// 未达阈值返回 nil 继续等待
+func (g *jobPollGuard) onErr(err error) error {
+	g.count++
+	if g.count >= jobPollMaxFailures {
+		return fmt.Errorf("查询 %s 连续 %d 次失败，最后误差: %v，放弃等待", g.target, g.count, err)
+	}
+	return nil
+}
+
+// ok 查询成功时清零计数（偶发抖动不累计）
+func (g *jobPollGuard) ok() { g.count = 0 }
+
 // requireConfig 必填字段缺失报配置错误
 func requireConfig(cfg model.JSONMap, key string) (string, error) {
 	v := configStr(cfg, key)

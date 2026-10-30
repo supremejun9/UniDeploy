@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,16 +103,24 @@ func (r *PipelineRepository) UpdateNodeStatus(ctx context.Context, nodeRunID uui
 		Updates(updates).Error
 }
 
+// logSnapshotMaxChars 节点日志快照字符上限：超限后保留尾部（最新日志对排障价值更高），
+// 防止失控刷屏的节点把单行 JSONB 撑爆（PG 字段无限制，读端与前端才是受害者）
+const logSnapshotMaxChars = 262144
+
 // AppendNodeLog 节点日志追加：单条 UPDATE 原位拼接（log_snapshot || ?），
-// 不读回快照，避免读改写竞态与整段重写放大。
-// content 原样追加（调用方保证批次以换行结尾）——引擎侧按批次缓冲合并刷盘
-// （阈值行数 + 节点终态强制），写库频率从每行一次降为每批次一次
+// 不读回快照，避免读改写竞态与整段重写放大；
+// 超过 logSnapshotMaxChars 后滚动保留尾部。content 原样追加（调用方保证批次以换行结尾）
 func (r *PipelineRepository) AppendNodeLog(ctx context.Context, nodeRunID uuid.UUID, content string) error {
 	return r.db.WithContext(ctx).Model(&model.PipelineRunNode{}).
 		Where("id = ?", nodeRunID.String()).
 		Updates(map[string]any{
-			"log_snapshot": gorm.Expr("COALESCE(log_snapshot, '') || ?", content),
-			"updated_at":   time.Now(),
+			"log_snapshot": gorm.Expr(
+				"CASE WHEN COALESCE(LENGTH(log_snapshot), 0) + LENGTH(?) > ? "+
+					"THEN RIGHT(COALESCE(log_snapshot, '') || ?, ?) "+
+					"ELSE COALESCE(log_snapshot, '') || ? END",
+				content, logSnapshotMaxChars, content, logSnapshotMaxChars, content,
+			),
+			"updated_at": time.Now(),
 		}).Error
 }
 
@@ -125,11 +135,96 @@ func (r *PipelineRepository) SaveNodeOutputs(ctx context.Context, nodeRunID uuid
 }
 
 // FinishRun 聚合终态落 pipeline_runs（仅 pending/running 可收敛，幂等防覆盖）；
-// duration_seconds 由 finished_at - started_at 推算
+// duration_seconds 由 finished_at - started_at 推算。
+// failed 时从首个失败节点日志提取 [失败] 摘要生成 FailureDetail，供前端失败诊断展示
 func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, status string) error {
 	now := time.Now()
-	_, err := r.UpdateRunStatusIfActive(ctx, runID.String(), status, nil, &now, nil)
+	var detail *model.FailureDetail
+	if status == model.PipelineRunStatusFailed {
+		detail = r.dagFailureDetail(ctx, runID.String())
+	}
+	_, err := r.UpdateRunStatusIfActive(ctx, runID.String(), status, nil, &now, detail)
 	return err
+}
+
+// PrepareRunRetry 失败重试前置：run 置回 running 并清 failure_detail；
+// 非 success 的 run_nodes 重置为 pending（清日志/产出/外部引用/起止时间），
+// 使重试后的失败诊断只反映本轮执行。success 节点原样保留（断点续跑的事实源）。
+// 仅 failed/aborted 的 run 生效，返回是否发生重置
+func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var run model.PipelineRun
+	if err := r.db.WithContext(ctx).Where("id = ?", runID.String()).First(&run).Error; err != nil {
+		return false, err
+	}
+	if run.Status != model.PipelineRunStatusFailed && run.Status != model.PipelineRunStatusAborted {
+		return false, nil
+	}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.PipelineRunNode{}).
+			Where("run_id = ? AND status <> ?", runID.String(), model.NodeStatusSuccess).
+			Updates(map[string]any{
+				"status":          model.NodeStatusPending,
+				"log_snapshot":    nil,
+				"outputs":         model.JSONMap{},
+				"external_ref":    "",
+				"started_at":      nil,
+				"finished_at":     nil,
+				"duration_seconds": nil,
+				"updated_at":      time.Now(),
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		return tx.Model(&model.PipelineRun{}).
+			Where("id = ? AND status IN ?", runID.String(), []string{
+				model.PipelineRunStatusFailed,
+				model.PipelineRunStatusAborted,
+			}).
+			Updates(map[string]any{
+				"status":         model.PipelineRunStatusRunning,
+				"failure_detail": nil,
+				"updated_at":     time.Now(),
+			}).Error
+	})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// dagFailureDetail 聚合 DAG 失败详情：取最早终态的失败节点，
+// 摘要取节点日志最后一行 [失败] 前缀（执行器统一写入格式），缺失时退化为节点名提示
+func (r *PipelineRepository) dagFailureDetail(ctx context.Context, runID string) *model.FailureDetail {
+	var nodes []model.PipelineRunNode
+	if err := r.db.WithContext(ctx).
+		Where("run_id = ? AND status = ?", runID, model.NodeStatusFailed).
+		Order("finished_at ASC NULLS LAST, created_at ASC").
+		Limit(1).
+		Find(&nodes).Error; err != nil || len(nodes) == 0 {
+		return nil
+	}
+	n := nodes[0]
+	summary := ""
+	logText := ""
+	if n.LogSnapshot != nil {
+		logText = *n.LogSnapshot
+	}
+	for _, line := range strings.Split(logText, "\n") {
+		if s := strings.TrimSpace(line); strings.HasPrefix(s, "[失败]") {
+			summary = strings.TrimSpace(strings.TrimPrefix(s, "[失败]"))
+		}
+	}
+	if summary == "" {
+		summary = "节点 " + n.NodeName + " 执行失败，详情见节点日志"
+	}
+	return &model.FailureDetail{
+		Stage:      "执行节点 " + n.NodeName,
+		Category:   "server",
+		Summary:    summary,
+		Suggestion: "查看该节点的完整日志定位根因，修正后重新触发构建",
+		Source:     model.SourcePlatform,
+		OccurredAt: time.Now(),
+	}
 }
 
 // FindNodesByPipeline 返回流水线的节点定义（编排预检与 LoadRunGraph 共用）；
@@ -155,8 +250,15 @@ func (r *PipelineRepository) FindRunNodesByRun(ctx context.Context, runID string
 
 // FindRunNodeByID 按运行节点 ID 取单行（节点日志 WS 定位用）
 func (r *PipelineRepository) FindRunNodeByID(ctx context.Context, id string) (*model.PipelineRunNode, error) {
+	// 非法 UUID（路径参数伪造）直接按不存在处理，避免 PG 类型错误穿透为 500
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, model.ErrPipelineRunNodeNotFound
+	}
 	var item model.PipelineRunNode
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&item).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrPipelineRunNodeNotFound
+		}
 		return nil, err
 	}
 	return &item, nil

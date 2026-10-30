@@ -79,6 +79,12 @@ services:
     ports:
       # Console 仅本机访问；S3 API 走集群内网不对外
       - "127.0.0.1:9001:9001"
+    networks:
+      default: {}
+      # 接入 k3d/kind 管理网（固定 IP）：集群内 git_clone/buildkit Job 经
+      # S3_PRESIGN_ENDPOINT 直连工作区桶；k3d 集群未创建时本文件无法启动
+      unideploy-mgmt:
+        ipv4_address: 172.21.0.9
 
   # 多副本验证（R08）：docker compose up -d --scale unideploy-backend=2
   # 端口映射为范围（8080/8081），两个副本分别经宿主机 8080/8081 访问；
@@ -115,6 +121,9 @@ services:
       # 对象存储（git_clone 工作区中转）：compose 内网明文，S3_SECURE 留空即 http；
       # 桶名默认 unideploy-workspace，平台启动时自动创建
       S3_ENDPOINT: minio:9000
+      # 集群内消费方（git_clone 上传 / buildkit 下载）经 mgmt 网固定 IP 访问桶：
+      # 预签名 URL 的 host 必须是 Pod 可达地址（与平台侧 S3_ENDPOINT 不同）
+      S3_PRESIGN_ENDPOINT: http://172.21.0.9:9000
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-unideploy}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-change-me-strong-password}
       S3_BUCKET_WORKSPACE: ${S3_BUCKET_WORKSPACE:-unideploy-workspace}
@@ -124,7 +133,10 @@ services:
       # 原生构建 Init 镜像走本地 Harbor：kind 节点 containerd 已配 harbor.test 的
       # plain-http mirror（指向宿主 8443），避免节点直连 Docker Hub 拉取缓慢；
       # 生产留空使用平台默认公共镜像
-      GIT_CLONE_IMAGE: ${GIT_CLONE_IMAGE:-harbor.test/library/alpine/git:latest}
+      # 克隆镜像需自带 git+curl（curl -T 上传工作区；alpine 官方源需换国内镜像站构建）：
+      #   docker build -t unideploy/git-curl:v1 <(printf 'FROM alpine/git\nRUN sed -i "s/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g" /etc/apk/repositories && apk add --no-cache curl\n')
+      #   kind load docker-image unideploy/git-curl:v1 --name unideploy
+      GIT_CLONE_IMAGE: ${GIT_CLONE_IMAGE:-unideploy/git-curl:v1}
       BUILDKIT_IMAGE: ${BUILDKIT_IMAGE:-harbor.test/library/moby/buildkit:buildx-stable-1-rootless}
       # buildkitd 守护进程配置：harbor.test 为 plain-http registry（BuildKit 拉基础镜像
       # 与推送产物共用）；生产留空使用 buildkitd 默认配置
@@ -191,3 +203,8 @@ volumes:
   prometheus_data:
   alertmanager_data:
   minio_data:
+
+# k3d/kind 管理网（集群创建时存在）：MinIO 经此网段向集群内 Job/Pod 暴露工作区桶
+networks:
+  unideploy-mgmt:
+    external: true

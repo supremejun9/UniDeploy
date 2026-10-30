@@ -52,7 +52,11 @@ func (f *FeishuNotifier) sign() (ts string, sign string, err error) {
 // 编码失败 / 加签失败 / 网络错误 / HTTP 非 200 / 业务 code 非 0 均返回 error
 func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	if payload.Deployment == nil {
-		return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
+		// 流水线审批通知无部署记录，按流水线维度渲染
+		if payload.Pipeline == nil {
+			return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
+		}
+		return f.send(ctx, f.pipelineApprovalRequestCard(payload.Pipeline, payload.Approvers))
 	}
 	var card map[string]any
 	switch payload.Topic {
@@ -167,6 +171,25 @@ func (f *FeishuNotifier) approvalRequestCard(approvers []string, deployment *mod
 			fmt.Sprintf("**环境:** %s  **发起人:** %s", deployment.EnvName(), deployment.Operator),
 			"**审批人:** " + strings.Join(mentions, " "),
 			"请前往 UniDeploy 平台「待审批」处理。",
+		},
+	)
+}
+
+// pipelineApprovalRequestCard 流水线审批节点申请卡片：文案明确是 DAG 流水线
+// 节点审批（而非部署审批），审批人在运行详情页处理
+func (f *FeishuNotifier) pipelineApprovalRequestCard(n *PipelineApprovalNotice, approvers []string) map[string]any {
+	mentions := make([]string, 0, len(approvers))
+	for _, name := range approvers {
+		mentions = append(mentions, "<at id="+name+"></at>")
+	}
+	return feishuCard(
+		"【审批待处理】流水线节点审批 "+n.PipelineName,
+		"orange",
+		[]string{
+			fmt.Sprintf("**流水线:** %s  **节点:** %s", n.PipelineName, n.NodeName),
+			fmt.Sprintf("**运行:** %s  **截止:** %s", n.RunID, n.ExpiresAt),
+			"**审批人:** " + strings.Join(mentions, " "),
+			"请前往 UniDeploy 平台流水线运行详情页处理。",
 		},
 	)
 }

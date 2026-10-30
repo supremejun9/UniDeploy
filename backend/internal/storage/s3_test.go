@@ -86,8 +86,10 @@ func TestPresignShape(t *testing.T) {
 	if !strings.Contains(get, "X-Amz-Signature") {
 		t.Errorf("GET URL 应含签名参数: %s", get)
 	}
-	if locationHits == 0 {
-		t.Error("region 探测请求未到达假 S3（测试失效）")
+	// 显式 region 后 Presign 为纯本地签名：零网络请求（presign 端点不要求平台侧可达，
+	// 集群内消费方与平台网络隔离时也不受影响）
+	if locationHits != 0 {
+		t.Errorf("region 已显式配置，预签名不应发起探测请求，实际 %d 次", locationHits)
 	}
 }
 
@@ -152,8 +154,8 @@ func TestValidateKey(t *testing.T) {
 		"",
 		"ws.tar.gz",
 		"other/550e8400-e29b-41d4-a716-446655440000/ws.tar.gz",
-		"runs/not-a-uuid/ws.tar.gz",                    // runID 段非 uuid
-		"runs/550e8400-e29b-41d4-a716-44665544000/../..", // 路径穿越
+		"runs/not-a-uuid/ws.tar.gz",                       // runID 段非 uuid
+		"runs/550e8400-e29b-41d4-a716-44665544000/../..",  // 路径穿越
 		"runs/550e8400e29b41d4a716446655440000/ws.tar.gz", // 无连字符
 	}
 	for _, k := range invalid {

@@ -17,11 +17,14 @@ const podLogTailLines = 5000
 
 // CreateJob 创建构建 Job（幂等：已存在视为创建成功，重试路径安全）
 func (c *Client) CreateJob(ctx context.Context, job *batchv1.Job) error {
-	_, err := c.clientset.BatchV1().Jobs(c.namespace).Create(ctx, job, metav1.CreateOptions{})
-	if k8serrors.IsAlreadyExists(err) {
-		return nil
-	}
+	cs, err := c.Clientset()
 	if err != nil {
+		return fmt.Errorf("创建构建 Job 失败: %w", err)
+	}
+	if _, err := cs.BatchV1().Jobs(c.namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
+		if k8serrors.IsAlreadyExists(err) {
+			return nil
+		}
 		return fmt.Errorf("创建构建 Job 失败: %w", err)
 	}
 	return nil
@@ -29,7 +32,11 @@ func (c *Client) CreateJob(ctx context.Context, job *batchv1.Job) error {
 
 // GetJob 按名查询构建 Job；NotFound 原样透出（调用方决定语义）
 func (c *Client) GetJob(ctx context.Context, name string) (*batchv1.Job, error) {
-	job, err := c.clientset.BatchV1().Jobs(c.namespace).Get(ctx, name, metav1.GetOptions{})
+	cs, err := c.Clientset()
+	if err != nil {
+		return nil, fmt.Errorf("查询构建 Job 失败: %w", err)
+	}
+	job, err := cs.BatchV1().Jobs(c.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("查询构建 Job 失败: %w", err)
 	}
@@ -38,8 +45,12 @@ func (c *Client) GetJob(ctx context.Context, name string) (*batchv1.Job, error) 
 
 // CreateSecret 创建构建凭证 Secret（幂等：已存在视为创建成功）
 func (c *Client) CreateSecret(ctx context.Context, secret *corev1.Secret) error {
+	cs, err := c.Clientset()
+	if err != nil {
+		return fmt.Errorf("创建构建凭证 Secret 失败: %w", err)
+	}
 	secret.Namespace = c.namespace
-	_, err := c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, secret, metav1.CreateOptions{})
+	_, err = cs.CoreV1().Secrets(c.namespace).Create(ctx, secret, metav1.CreateOptions{})
 	if k8serrors.IsAlreadyExists(err) {
 		return nil
 	}
@@ -52,14 +63,18 @@ func (c *Client) CreateSecret(ctx context.Context, secret *corev1.Secret) error 
 // DeleteSecretsByRun 按 run-id 标签清理本次构建的凭证 Secret（终态后调用，幂等）：
 // Job 有 TTLSecondsAfterFinished 自清理，Secret 没有，必须由平台显式回收
 func (c *Client) DeleteSecretsByRun(ctx context.Context, runID string) error {
+	cs, err := c.Clientset()
+	if err != nil {
+		return fmt.Errorf("列出构建凭证 Secret 失败: %w", err)
+	}
 	selector := LabelRunID + "=" + runID
-	secrets, err := c.clientset.CoreV1().Secrets(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	secrets, err := cs.CoreV1().Secrets(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return fmt.Errorf("列出构建凭证 Secret 失败: %w", err)
 	}
 	for i := range secrets.Items {
 		name := secrets.Items[i].Name
-		if err := c.clientset.CoreV1().Secrets(c.namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
+		if err := cs.CoreV1().Secrets(c.namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
 			return fmt.Errorf("删除构建凭证 Secret 失败: %w", err)
 		}
 	}
@@ -70,7 +85,11 @@ func (c *Client) DeleteSecretsByRun(ctx context.Context, runID string) error {
 // 供 SSH 部署节点回收自己的凭证——同 run 并行节点共用 run-id 标签，
 // 不能走 DeleteSecretsByRun 连带误删其他节点的凭证
 func (c *Client) DeleteSecret(ctx context.Context, name string) error {
-	err := c.clientset.CoreV1().Secrets(c.namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	cs, err := c.Clientset()
+	if err != nil {
+		return fmt.Errorf("删除 Secret 失败: %w", err)
+	}
+	err = cs.CoreV1().Secrets(c.namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	if k8serrors.IsNotFound(err) {
 		return nil
 	}
@@ -83,8 +102,12 @@ func (c *Client) DeleteSecret(ctx context.Context, name string) error {
 // JobPod 返回构建 Job 的 Pod（backoffLimit=0 且 restartPolicy=Never，至多一个；
 // 多个时取最新创建的）
 func (c *Client) JobPod(ctx context.Context, jobName string) (*corev1.Pod, error) {
+	cs, err := c.Clientset()
+	if err != nil {
+		return nil, fmt.Errorf("查询构建 Pod 失败: %w", err)
+	}
 	// Job controller 为 Pod 自动打 job-name 标签
-	pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{
+	pods, err := cs.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: "job-name=" + jobName,
 	})
 	if err != nil {
@@ -105,8 +128,12 @@ func (c *Client) JobPod(ctx context.Context, jobName string) (*corev1.Pod, error
 // ContainerLog 读取构建 Pod 指定容器的尾部日志；读不到（容器未启动/已回收）
 // 返回空串而非错误——日志是尽力而为的观测数据，不应阻断状态轮询
 func (c *Client) ContainerLog(ctx context.Context, podName string, container string) (string, error) {
+	cs, err := c.Clientset()
+	if err != nil {
+		return "", nil // 集群不可达等场景：空日志，不视为故障
+	}
 	tail := int64(podLogTailLines)
-	req := c.clientset.CoreV1().Pods(c.namespace).GetLogs(podName, &corev1.PodLogOptions{
+	req := cs.CoreV1().Pods(c.namespace).GetLogs(podName, &corev1.PodLogOptions{
 		Container: container,
 		TailLines: &tail,
 	})
@@ -120,8 +147,12 @@ func (c *Client) ContainerLog(ctx context.Context, podName string, container str
 // FollowContainerLog 流式跟随构建 Pod 指定容器日志（follow=true）：
 // 容器终止且日志排空后流关闭（EOF）。调用方负责关闭 ReadCloser
 func (c *Client) FollowContainerLog(ctx context.Context, podName string, container string) (io.ReadCloser, error) {
+	cs, err := c.Clientset()
+	if err != nil {
+		return nil, fmt.Errorf("打开容器日志流失败: %w", err)
+	}
 	tail := int64(podLogTailLines)
-	stream, err := c.clientset.CoreV1().Pods(c.namespace).GetLogs(podName, &corev1.PodLogOptions{
+	stream, err := cs.CoreV1().Pods(c.namespace).GetLogs(podName, &corev1.PodLogOptions{
 		Container: container,
 		Follow:    true,
 		TailLines: &tail,
@@ -134,7 +165,11 @@ func (c *Client) FollowContainerLog(ctx context.Context, podName string, contain
 
 // DeleteJob 立即删除构建 Job（取消构建场景，MVP 预留）
 func (c *Client) DeleteJob(ctx context.Context, name string, propagation metav1.DeletionPropagation) error {
-	err := c.clientset.BatchV1().Jobs(c.namespace).Delete(ctx, name, metav1.DeleteOptions{
+	cs, err := c.Clientset()
+	if err != nil {
+		return fmt.Errorf("删除构建 Job 失败: %w", err)
+	}
+	err = cs.BatchV1().Jobs(c.namespace).Delete(ctx, name, metav1.DeleteOptions{
 		PropagationPolicy: &propagation,
 	})
 	if k8serrors.IsNotFound(err) {

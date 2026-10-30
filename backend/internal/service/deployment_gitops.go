@@ -105,6 +105,14 @@ func credentialRegistryHost(c model.RegistryCredential) string {
 	if c.Type == "dockerhub" {
 		return "docker.io"
 	}
+	// SWR 无 RegistryURL 概念（认证走 Region），拉取端点按 Region 派生，
+	// 与 registry.SWRClient.swrHost 同构
+	if c.Type == model.CredentialTypeHuaweiCloudSWR {
+		if c.Region == "" {
+			return ""
+		}
+		return strings.ToLower("swr." + c.Region + ".myhuaweicloud.com")
+	}
 	base, _ := registry.SplitBaseAndPrefix(c.RegistryURL)
 	u, err := url.Parse(base)
 	if err != nil {
@@ -354,6 +362,12 @@ func (s *DeploymentService) dryRunWorkloadDiff(ctx context.Context, app *model.A
 	}
 	image, _ := values["image"].(map[string]any)
 	image["tag"] = imageTag
+
+	// 干跑渲染目标与实际部署对齐：绑定凭证的应用部署时会注入
+	// imagePullSecrets 参数，渲染 values 同步补齐，避免差异误报
+	if app.RegistryCredentialID != "" {
+		values["imagePullSecrets"] = []any{map[string]any{"name": registryPullSecretName(app.Name)}}
+	}
 
 	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: c, projectID: project, branch: b.Revision})
 	if err != nil {

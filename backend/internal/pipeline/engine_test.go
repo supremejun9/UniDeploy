@@ -153,6 +153,22 @@ func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string) 
 	return nil
 }
 
+func (m *memStore) PrepareRunRetry(_ context.Context, runID uuid.UUID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run := m.runs[runID]
+	if run.Status != model.PipelineRunStatusFailed && run.Status != model.PipelineRunStatusAborted {
+		return false, nil
+	}
+	run.Status = model.PipelineRunStatusRunning
+	for _, rn := range m.runNodes[runID] {
+		if rn.Status != model.NodeStatusSuccess {
+			rn.Status = model.NodeStatusPending
+		}
+	}
+	return true, nil
+}
+
 // ---------- mock RunEventSink：事件记录 + 等待同步点 ----------
 
 type sinkEvent struct {
@@ -546,5 +562,171 @@ func TestEngineLogBufferFlush(t *testing.T) {
 	// 写库次数 = 阈值刷盘(50 行) + 终态刷盘(10 行) = 2 次，而非 60 次
 	if got := len(lines); got != 2 {
 		t.Errorf("AppendNodeLog 调用次数 = %d, want 2（缓冲合并生效）", got)
+	}
+}
+
+// ---------- 恢复重放：断点续跑 ----------
+
+// seedResumableRun 构造指定状态分布的 run 快照（模拟进程重启后的现场）
+func (f *fixture) seedResumableRun(t *testing.T, runStatus string, states map[string]string, outputs map[string]model.JSONMap) {
+	t.Helper()
+	f.store.mu.Lock()
+	f.store.runs[f.runID].Status = runStatus
+	for _, rn := range f.store.runNodes[f.runID] {
+		if st, ok := states[rn.NodeName]; ok {
+			rn.Status = st
+		}
+		if out, ok := outputs[rn.NodeName]; ok {
+			rn.Outputs = out
+		}
+	}
+	f.store.mu.Unlock()
+}
+
+func TestEngineResumeSkipsSuccessNodes(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell", "a"),
+	}
+	f := newFixture(defs, nil)
+	// 重启现场：a 已成功且产出 WORKSPACE_REF，b 未跑
+	f.seedResumableRun(t, model.PipelineRunStatusRunning,
+		map[string]string{"a": model.NodeStatusSuccess},
+		map[string]model.JSONMap{"a": {"WORKSPACE_REF": "s3://ws/a"}})
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusSuccess {
+		t.Errorf("run status = %q, want success", got)
+	}
+	if _, _, ok := f.tr.span("a"); ok {
+		t.Error("已 success 的 a 不应重跑")
+	}
+	if _, _, ok := f.tr.span("b"); !ok {
+		t.Error("pending 的 b 应被执行")
+	}
+	// b 的 Variables 应合并 a 的历史产出（跨重启传递）
+	if f.status("b") != model.NodeStatusSuccess {
+		t.Errorf("b status = %q, want success", f.status("b"))
+	}
+}
+
+func TestEngineResumeConvergesFailed(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell", "a"),
+		def("c", "shell", "b"),
+	}
+	f := newFixture(defs, nil)
+	f.seedResumableRun(t, model.PipelineRunStatusRunning,
+		map[string]string{
+			"a": model.NodeStatusSuccess,
+			"b": model.NodeStatusFailed,
+		}, nil)
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusFailed {
+		t.Errorf("run status = %q, want failed（恢复时已有失败应直接收敛）", got)
+	}
+	if st := f.status("c"); st != model.NodeStatusSkipped {
+		t.Errorf("c status = %q, want skipped（失败节点下游级联跳过）", st)
+	}
+	if _, _, ok := f.tr.span("a"); ok {
+		t.Error("恢复即失败场景不应启动任何节点")
+	}
+}
+
+func TestEngineRetryRerunsFailedOnly(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell", "a"),
+	}
+	failing := true
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"b": func(_ context.Context, _ *TaskContext) error {
+			if failing {
+				return errors.New("boom")
+			}
+			return nil
+		},
+	})
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("首轮 Run() error = %v", err)
+	}
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusFailed {
+		t.Fatalf("首轮 run status = %q, want failed", got)
+	}
+
+	// 重试：b 修复后仅 b 重跑，a 复用首轮成果
+	failing = false
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("重试 Run() error = %v", err)
+	}
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusSuccess {
+		t.Errorf("重试后 run status = %q, want success", got)
+	}
+	aStart, _, aOK := f.tr.span("a")
+	if !aOK {
+		t.Fatal("a 时间线缺失")
+	}
+	aRuns := 0
+	f.tr.mu.Lock()
+	for _, e := range f.tr.entries {
+		if e.node == "a" && e.phase == "start" {
+			aRuns++
+		}
+	}
+	f.tr.mu.Unlock()
+	if aRuns != 1 {
+		t.Errorf("a 启动次数 = %d, want 1（重试不应重跑成功节点）", aRuns)
+	}
+	_ = aStart
+}
+
+// ---------- 节点级 timeout_seconds ----------
+
+func TestEngineNodeTimeoutFails(t *testing.T) {
+	timeout := 1
+	defs := []*model.PipelineNode{{NodeName: "slow", NodeType: "shell", TimeoutSeconds: &timeout}}
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"slow": sleepRun(3 * time.Second),
+	})
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if st := f.status("slow"); st != model.NodeStatusFailed {
+		t.Errorf("slow status = %q, want failed（节点超时归失败而非中止）", st)
+	}
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusFailed {
+		t.Errorf("run status = %q, want failed", got)
+	}
+}
+
+// ---------- 并发上限 ----------
+
+func TestEngineConcurrencyCap(t *testing.T) {
+	const total = maxConcurrentNodes + 4
+	defs := make([]*model.PipelineNode, 0, total)
+	execByNode := make(map[string]func(ctx context.Context, tc *TaskContext) error, total)
+	for i := 0; i < total; i++ {
+		name := fmt.Sprintf("n%d", i)
+		defs = append(defs, def(name, "shell"))
+		execByNode[name] = func(ctx context.Context, _ *TaskContext) error { return sleepRun(80*time.Millisecond)(ctx, nil) }
+	}
+	f := newFixture(defs, execByNode)
+
+	start := time.Now()
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	elapsed := time.Since(start)
+	// total 个 80ms 任务在 8 并发下至少跑两波（>=160ms）；无上限时约 80ms
+	if elapsed < 150*time.Millisecond {
+		t.Errorf("总耗时 %v 过短，疑似未生效并发上限 %d", elapsed, maxConcurrentNodes)
 	}
 }

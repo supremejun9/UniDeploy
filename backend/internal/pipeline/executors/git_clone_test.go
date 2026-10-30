@@ -84,8 +84,9 @@ func TestCloneScript(t *testing.T) {
 	cfg := &cloneConfig{ref: "v1.0", depth: 5, submodules: true}
 	s := cloneScript(cfg)
 	for _, want := range []string{
-		"apk add --no-cache curl",
-		`git clone --depth 5 --branch 'v1.0' "$GIT_URL" /workspace`,
+		// 镜像自带 git+curl，脚本不再 apk 装包（集群 Pod 解析不了外网软件源）
+		`clone_once() { git clone --depth 5 --branch 'v1.0' "$GIT_URL" /workspace; }`,
+		"clone_once || (sleep 2 && rm -rf /workspace && clone_once) || (sleep 5 && rm -rf /workspace && clone_once)",
 		"git -C /workspace submodule update --init --recursive",
 		`echo "GIT_COMMIT=$(git -C /workspace rev-parse HEAD)"`,
 		"tar -czf /tmp/ws.tar.gz --exclude=.git -C /workspace .",

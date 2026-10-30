@@ -144,6 +144,34 @@ func (r *DeploymentRepository) FindLatestActiveByArgoName(ctx context.Context, a
 	return &record, nil
 }
 
+// LatestNamespaceByApplication 按环境返回应用最近一次部署记录的命名空间
+// （换绑镜像凭证后逐环境刷新拉取 Secret 的目标定位）。
+// 记录 namespace 为空（极老记录）时由调用方回退应用默认命名空间
+func (r *DeploymentRepository) LatestNamespaceByApplication(ctx context.Context, applicationID string) (map[string]string, error) {
+	type row struct {
+		EnvironmentID string
+		Namespace     string
+	}
+	var rows []row
+	// DISTINCT ON 取每环境 created_at 最新一条；环境软删后 kubeconfig 不可得，
+	// 仅返回仍活跃环境的命名空间
+	err := r.db.WithContext(ctx).
+		Table("deployment_records AS dr").
+		Select("DISTINCT ON (dr.environment_id) dr.environment_id, dr.namespace").
+		Joins("JOIN environments AS e ON e.id = dr.environment_id AND e.deleted_at IS NULL").
+		Where("dr.application_id = ?", applicationID).
+		Order("dr.environment_id, dr.created_at DESC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]string, len(rows))
+	for _, r := range rows {
+		result[r.EnvironmentID] = r.Namespace
+	}
+	return result, nil
+}
+
 // CountRecreatedEnvHistory 统计同集群同名软删环境下共用 argoName 的历史部署记录数。
 // 同名环境软删重建合法（部分唯一索引仅约束未软删环境），新旧记录 argoName/path 相同，
 // 仅用于告警提示，不阻断部署；软删环境经 Unscoped 绕过 GORM 默认过滤

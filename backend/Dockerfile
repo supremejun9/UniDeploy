@@ -4,6 +4,9 @@ FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS builder
 # 国内网络可保持默认 goproxy.cn；海外构建可传 --build-arg GOPROXY=https://proxy.golang.org,direct
 ARG GOPROXY=https://goproxy.cn,direct
 ENV GOPROXY=${GOPROXY}
+# go.mod 要求 go >= 1.26：镜像基线为 1.25 时经 GOPROXY 自动拉取工具链
+#（GOTOOLCHAIN=local 会直接拒绝构建）；工具链模块与依赖同走 GOPROXY 缓存
+ENV GOTOOLCHAIN=auto
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /app
