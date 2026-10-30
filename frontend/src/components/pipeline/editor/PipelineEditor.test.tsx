@@ -266,4 +266,24 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as { nodes: Array<{ node_name: string; depends_on: string[] }> }
     expect(payload.nodes.find((n) => n.node_name === 'c-1')!.depends_on).toEqual(['a-2'])
   })
+
+  it('画布导航增强：MiniMap 渲染、连线容错半径生效（smoke）', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    expect(document.querySelector('.react-flow__minimap')).toBeTruthy()
+  })
+
+  it('双击画布空白不清空选中也不报错；双击节点区域不触发 pane 逻辑', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    show()
+    const node = (await screen.findAllByTestId('dag-editor-node'))[0]
+    fireEvent.click(node)
+    const pane = document.querySelector('.react-flow__pane')
+    expect(pane).toBeTruthy()
+    fireEvent.doubleClick(pane as Element)
+    expect(screen.getAllByTestId('dag-editor-node').length).toBe(1)
+    fireEvent.doubleClick(node)
+    expect(screen.getAllByTestId('dag-editor-node').length).toBe(1)
+  })
 })

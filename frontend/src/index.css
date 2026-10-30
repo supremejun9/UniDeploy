@@ -57,3 +57,9 @@ body {
   color: #2563eb;
   border-color: #2563eb;
 }
+
+/* 连线进行中：可落点的目标手柄强调（xyflow 连接开始时给有效手柄加 connectionindicator 类） */
+.react-flow__handle.connectionindicator {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
+}

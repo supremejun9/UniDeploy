@@ -3,6 +3,7 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  MiniMap,
   Panel,
   ReactFlow,
   ReactFlowProvider,
@@ -31,6 +32,7 @@ import CanvasNode from './CanvasNode'
 import StageNode from './StageNode'
 import NodePalette from './NodePalette'
 import PropertiesPanel from './PropertiesPanel'
+import { metaOfNode } from '../dagMeta'
 import type { DagFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
 
@@ -53,7 +55,7 @@ interface PipelineEditorProps {
 function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: PipelineEditorProps) {
   const flow = useStagedFlow()
   const wrapperRef = useRef<HTMLDivElement>(null)
-  const { screenToFlowPosition, fitView } = useReactFlow()
+  const { screenToFlowPosition, fitView, setCenter, getZoom } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
   const pendingDropped = useRef<string[]>([])
   // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
@@ -101,6 +103,17 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
       if (!state.isValid) messageApi.info('连线未建立：请从节点右侧圆点拖到目标节点左侧圆点')
     },
     [messageApi],
+  )
+
+  // 双击画布空白：以点击点为中心平移视口（节点/阶段列上的双击不触发——重命名等交互优先）
+  const onCanvasDoubleClick = useCallback(
+    (e: React.MouseEvent) => {
+      const target = e.target as HTMLElement
+      if (!target.closest('.react-flow__pane')) return
+      const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY })
+      setCenter(pos.x, pos.y, { zoom: getZoom(), duration: 300 })
+    },
+    [screenToFlowPosition, setCenter, getZoom],
   )
 
   // 连线校验（泳道语义）：只允许自左向右跨阶段；同列即并行，禁止连线
@@ -246,12 +259,13 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
           <Button
             icon={<BgColorsOutlined />}
             data-testid="auto-layout"
+            title="按依赖深度整理各阶段列内行序"
             onClick={() => {
               flow.reorderRowsByDeps()
               window.setTimeout(() => fitView({ padding: 0.15, duration: 200 }), 50)
             }}
           >
-            列内排序
+            整理布局
           </Button>
           <Popconfirm
             title="以画布当前内容全量保存编排？"
@@ -277,6 +291,7 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
           data-testid="dag-canvas"
           tabIndex={0}
           onKeyDown={onCanvasKeyDown}
+          onDoubleClick={onCanvasDoubleClick}
           style={{
             flex: 1,
             height: 620,
@@ -310,15 +325,28 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
                 onPaneClick={() => flow.select(null)}
                 nodeTypes={nodeTypes}
                 fitView
+                connectionRadius={48}
                 deleteKeyCode={['Backspace', 'Delete']}
                 defaultEdgeOptions={{ type: 'smoothstep' }}
               >
                 <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
                 <Controls showInteractive={false} />
+                <MiniMap
+                  pannable
+                  zoomable
+                  bgColor="rgba(241,245,249,0.85)"
+                  maskColor="rgba(226,232,240,0.55)"
+                  nodeColor={(n) =>
+                    n.type === 'dagNode'
+                      ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
+                          .color
+                      : '#E2E8F0'
+                  }
+                  nodeStrokeWidth={2}
+                />
                 <Panel position="bottom-center">
                   <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                    连线：从节点右侧圆点拖到目标节点左侧圆点（仅限自左向右跨阶段）· 同列节点即并行 ·
-                    双击阶段名重命名 · 拖动列头换位 · 删除：点选后按 Delete
+                    连线：从节点右侧圆点拖到目标节点左侧圆点（仅限自左向右跨阶段）· 点击 ? 查看全部快捷键
                   </Typography.Text>
                 </Panel>
               </ReactFlow>
