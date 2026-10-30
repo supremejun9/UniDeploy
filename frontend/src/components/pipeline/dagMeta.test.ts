@@ -13,7 +13,7 @@ import {
   specOfItemType,
   specOfNodeType,
 } from './dagMeta'
-import { pipelineStatus } from '../../theme/tokens'
+import { pipelineNodeTypes, pipelineStatus } from '../../theme/tokens'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
 
 describe('nextNodeName', () => {
@@ -163,6 +163,28 @@ describe('节点元数据与状态样式完备性', () => {
 
   it('skipped 与 pending 颜色可区分（浅一档灰）', () => {
     expect(NODE_STATUS_STYLE.skipped.color).not.toBe(NODE_STATUS_STYLE.pending.color)
+  })
+
+  it('节点库与类型元数据的 color 全部来自 pipelineNodeTypes token', () => {
+    const allowed = new Set<string>(Object.values(pipelineNodeTypes))
+    for (const meta of Object.values(NODE_TYPE_META)) {
+      expect(allowed.has(meta.color)).toBe(true)
+    }
+    for (const group of PALETTE_GROUPS) {
+      for (const item of group.items) {
+        expect(allowed.has(item.color)).toBe(true)
+      }
+    }
+  })
+
+  it('节点类型色与 token 一一对应（锚定映射）', () => {
+    expect(NODE_TYPE_META.shell.color).toBe(pipelineNodeTypes.shell)
+    expect(NODE_TYPE_META.git_clone.color).toBe(pipelineNodeTypes.gitClone)
+    expect(NODE_TYPE_META.buildkit.color).toBe(pipelineNodeTypes.buildkit)
+    expect(NODE_TYPE_META.argocd_deploy.color).toBe(pipelineNodeTypes.argocd)
+    expect(NODE_TYPE_META.ssh_deploy.color).toBe(pipelineNodeTypes.ssh)
+    expect(NODE_TYPE_META.notify.color).toBe(pipelineNodeTypes.notify)
+    expect(NODE_TYPE_META.approval.color).toBe(pipelineNodeTypes.approval)
   })
 })
 
