@@ -105,11 +105,11 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
     [messageApi],
   )
 
-  // 双击画布空白：以点击点为中心平移视口（节点/阶段列上的双击不触发——重命名等交互优先）
+  // 双击画布空白：以点击点为中心平移视口（pane 是 viewport 的父容器，节点/阶段列双击会冒泡经过，
+  // 必须判定 target 就是 pane 本身才触发——节点/列头上的双击如重命名等交互优先）
   const onCanvasDoubleClick = useCallback(
     (e: React.MouseEvent) => {
-      const target = e.target as HTMLElement
-      if (!target.closest('.react-flow__pane')) return
+      if (!(e.target as HTMLElement).classList.contains('react-flow__pane')) return
       const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY })
       setCenter(pos.x, pos.y, { zoom: getZoom(), duration: 300 })
     },
@@ -326,6 +326,8 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
                 nodeTypes={nodeTypes}
                 fitView
                 connectionRadius={48}
+                // 禁用内置双击缩放，双击空白行为统一由 setCenter 接管
+                zoomOnDoubleClick={false}
                 deleteKeyCode={['Backspace', 'Delete']}
                 defaultEdgeOptions={{ type: 'smoothstep' }}
               >
