@@ -15,7 +15,7 @@ DAG 流水线功能（编排引擎、画布编辑器、运行视图）已交付�
 
 **目标**：状态色与节点卡片样式收敛为单一来源，供后续三批共用。纯视觉，无行为变化。
 
-- `src/theme/tokens.ts` 新增 `pipelineStatus` 组：`running / success / failed / aborted / pending / skipped / approval` 七态的主色 + 浅背景色（浅色玻璃观感下可读），收敛现有散落的 antd Tag color 与 dagMeta 硬编码 hex；提供 light/dark 两套值，跟随 AntdTheme 机制
+- `src/theme/tokens.ts` 新增 `pipelineStatus` 组：`running / success / failed / aborted / pending / skipped / approval` 七态的主色 + 浅背景色（浅色玻璃观感下可读），收敛现有散落的 antd Tag color 与 dagMeta 硬编码 hex；~~提供 light/dark 两套值，跟随 AntdTheme 机制~~ **实现偏差（终审记录）：项目为纯浅色体系（AntdTheme 无 dark 分支），dark 两套值按 YAGNI 砍除；落单套浅色值，五态由 colors 语义色 + hexToRgba 派生**
 - `dagMeta.ts` 节点类型色改为引用 token
 - `StatusTag.tsx`（全局组件）与 DAG 运行态色统一映射，消除同一状态两套色值
 - 节点卡片规范：`CanvasNode / StageNode / RunNode` 统一圆角、内边距、图标徽标尺寸、边框规则（默认灰 → 悬停主色 → 选中加粗），抽共享样式对象
