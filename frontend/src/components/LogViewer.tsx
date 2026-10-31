@@ -19,6 +19,8 @@ interface LogViewerProps {
   copyText?: string
   /** 下载文件名（默认带时间戳） */
   downloadName?: string
+  /** 每行前置行号（节点日志用；折行行不重复计数） */
+  showLineNumbers?: boolean
 }
 
 /**
@@ -37,6 +39,7 @@ export default function LogViewer({
   follow,
   copyText,
   downloadName,
+  showLineNumbers,
 }: LogViewerProps) {
   const boxRef = useRef<HTMLPreElement>(null)
   const followRef = useRef(true)
@@ -171,18 +174,35 @@ export default function LogViewer({
                   key={i}
                   style={
                     hit
-                      ? { background: 'rgba(229, 192, 123, 0.14)', borderRadius: 2 }
-                      : undefined
+                      ? { background: 'rgba(229, 192, 123, 0.14)', borderRadius: 2, display: 'flex' }
+                      : { display: 'flex' }
                   }
                 >
-                  {parseAnsiLine(line).map((span, j) => (
+                  {showLineNumbers && (
                     <span
-                      key={j}
-                      style={span.color ? { color: span.color } : undefined}
+                      className="ud-log-lineno"
+                      style={{
+                        flexShrink: 0,
+                        width: 44,
+                        textAlign: 'right',
+                        marginRight: 12,
+                        color: 'rgba(201,209,217,0.35)',
+                        userSelect: 'none',
+                      }}
                     >
-                      {span.text}
+                      {i + 1}
                     </span>
-                  ))}
+                  )}
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    {parseAnsiLine(line).map((span, j) => (
+                      <span
+                        key={j}
+                        style={span.color ? { color: span.color } : undefined}
+                      >
+                        {span.text}
+                      </span>
+                    ))}
+                  </span>
                   {'\n'}
                 </div>
               )

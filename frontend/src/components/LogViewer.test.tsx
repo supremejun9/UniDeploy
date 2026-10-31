@@ -33,6 +33,20 @@ describe('LogViewer', () => {
     expect(row).not.toBeNull()
   })
 
+  it('showLineNumbers：每行前置行号且内容不变', () => {
+    render(<LogViewer lines={['alpha', 'beta']} showLineNumbers height={200} />)
+    expect(screen.getByText('1')).toBeInTheDocument()
+    expect(screen.getByText('alpha')).toBeInTheDocument()
+    expect(screen.getByText('2')).toBeInTheDocument()
+    expect(screen.getByText('beta')).toBeInTheDocument()
+  })
+
+  it('默认不显示行号', () => {
+    render(<LogViewer lines={['alpha']} height={200} />)
+    expect(document.querySelector('pre')?.textContent).toContain('alpha')
+    expect(screen.queryByText('1')).toBeNull()
+  })
+
   it('下载按钮触发 Blob 下载', () => {
     const createObjectURL = vi.mocked(URL.createObjectURL)
     const clickSpy = vi

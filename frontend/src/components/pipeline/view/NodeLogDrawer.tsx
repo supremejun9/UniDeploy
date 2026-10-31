@@ -121,6 +121,21 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
           {node.node_type === 'approval' && (
             <ApprovalPanel runId={node.run_id} nodeRunId={node.id} onChanged={onApprovalChanged} />
           )}
+          {node.status === 'failed' && node.failure_detail && (
+            <Alert
+              type="error"
+              showIcon
+              data-testid="node-failure-summary"
+              message={node.failure_detail.summary}
+              description={
+                <div style={{ fontSize: 12 }}>
+                  {node.failure_detail.category ? <div>类别：{node.failure_detail.category}</div> : null}
+                  {node.failure_detail.evidence ? <div>证据：{node.failure_detail.evidence}</div> : null}
+                  {node.failure_detail.suggestion ? <div>建议：{node.failure_detail.suggestion}</div> : null}
+                </div>
+              }
+            />
+          )}
           {notice && <Alert type="info" showIcon message={notice} data-testid="node-log-notice" />}
           {nodeMeta && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -131,6 +146,7 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
           <LogViewer
             lines={lines}
             height={520}
+            showLineNumbers
             emptyText={closed ? '该节点没有产生日志' : '等待日志输出…'}
             downloadName={`node-${node.node_name}.log`}
           />
