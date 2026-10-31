@@ -285,6 +285,21 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(document.querySelector('[data-testid^="stage-rename-input-"]')).toBeTruthy()
   })
 
+  it('空编排画布显示拖入引导且不阻断交互层', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([])
+    show()
+    // findBy 直接等待 defsQuery 解析后进入画布分支（isLoading 时渲染的是 Spin，无覆盖层）
+    expect(await screen.findByTestId('canvas-empty-guide')).toBeInTheDocument()
+    expect(screen.getByText(/从左侧面板拖入第一个节点/)).toBeInTheDocument()
+  })
+
+  it('非空编排不显示引导', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    expect(screen.queryByTestId('canvas-empty-guide')).toBeNull()
+  })
+
   it('? 键打开快捷键速查，工具栏按钮同样可打开', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
     show()

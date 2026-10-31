@@ -25,6 +25,7 @@ import {
 import { Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
 import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
+import EmptyState from '../../EmptyState'
 import { checkStageConnection, loadStageModel, toSavePayload } from './stageModel'
 import { COL_WIDTH, xOfStage } from './stageModel'
 import { useStagedFlow } from './useStagedFlow'
@@ -323,7 +324,24 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
             </div>
           ) : (
             <StagedFlowProvider value={flow}>
-              <ReactFlow
+              <div style={{ position: 'relative', height: '100%' }}>
+                {stages.length === 0 && (
+                  <div
+                    data-testid="canvas-empty-guide"
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      pointerEvents: 'none',
+                      zIndex: 5,
+                    }}
+                  >
+                    <EmptyState description="从左侧面板拖入第一个节点，或在「添加阶段」后于阶段列内添加节点" />
+                  </div>
+                )}
+                <ReactFlow
                 nodes={flow.flowNodes}
                 edges={flow.flowEdges}
                 onNodesChange={flow.onNodesChange}
@@ -368,6 +386,7 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
                   </Typography.Text>
                 </Panel>
               </ReactFlow>
+              </div>
             </StagedFlowProvider>
           )}
         </div>
