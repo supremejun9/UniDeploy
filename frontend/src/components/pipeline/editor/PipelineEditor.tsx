@@ -354,6 +354,8 @@ function EditorInner({
             icon={<RocketOutlined />}
             data-testid="trigger-build"
             loading={triggerMutation.isPending}
+            disabled={flow.dirty}
+            title={flow.dirty ? '有未保存的修改，请先保存编排再触发' : '以服务端已保存的编排触发一次运行'}
             onClick={() => triggerMutation.mutate()}
           >
             触发构建

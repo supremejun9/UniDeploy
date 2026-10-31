@@ -345,9 +345,19 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     const onTriggered = vi.fn()
     show({ onTriggered })
     await screen.findAllByTestId('dag-editor-node')
+    expect(screen.getByTestId('trigger-build')).not.toBeDisabled()
     fireEvent.click(screen.getByTestId('trigger-build'))
     await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1'))
     expect(onTriggered).toHaveBeenCalledWith('run-77')
+  })
+
+  it('dirty 未保存时触发构建禁用（防触发旧版编排）', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    // 做一次模型变更置 dirty（添加阶段）
+    fireEvent.click(screen.getByTestId('add-stage'))
+    expect(screen.getByTestId('trigger-build')).toBeDisabled()
   })
 
   it('触发失败展示错误信息不回调', async () => {
