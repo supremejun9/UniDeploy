@@ -55,7 +55,11 @@ interface StatusOverride {
  * - 节点 id = node_run_id（SSE 定位与 WS 日志共用），边按 node_name 关联；
  * - 完全只读：业务节点/阶段列均不可拖动，交互仅剩点击查看日志。
  */
-export function toFlowModels(views: PipelineRunNodeView[]): { nodes: RunViewNode[]; edges: DagFlowEdge[] } {
+export function toFlowModels(views: PipelineRunNodeView[]): {
+  nodes: RunViewNode[]
+  edges: DagFlowEdge[]
+  timeline: Array<{ name: string; nodeRunIds: string[] }>
+} {
   const model = loadStageModel(
     views.map((v) => ({
       id: v.id,
@@ -89,11 +93,15 @@ export function toFlowModels(views: PipelineRunNodeView[]): { nodes: RunViewNode
 
   const runNodes: RunFlowNode[] = []
   const rowOfStage = new Map<string, number>()
+  const stageNodeRunIds = new Map<string, string[]>()
   for (const n of model.nodes) {
     const row = rowOfStage.get(n.stageId) ?? 0
     rowOfStage.set(n.stageId, row + 1)
     const v = byName.get(n.id)
     if (!v) continue
+    const ids = stageNodeRunIds.get(n.stageId) ?? []
+    ids.push(v.id)
+    stageNodeRunIds.set(n.stageId, ids)
     runNodes.push({
       id: v.id,
       type: 'runNode',
@@ -125,7 +133,11 @@ export function toFlowModels(views: PipelineRunNodeView[]): { nodes: RunViewNode
     })
     .filter((e): e is DagFlowEdge => e !== null)
 
-  return { nodes: [...stageNodes, ...runNodes], edges }
+  return {
+    nodes: [...stageNodes, ...runNodes],
+    edges,
+    timeline: model.stages.map((s) => ({ name: s.name, nodeRunIds: stageNodeRunIds.get(s.id) ?? [] })),
+  }
 }
 
 interface PipelineRunViewProps {
