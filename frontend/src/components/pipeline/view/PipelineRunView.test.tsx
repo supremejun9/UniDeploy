@@ -253,10 +253,16 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(screen.queryByTestId('run-timeline')).toBeNull()
   })
 
-  it('运行视图提供查看编排入口（dag 运行）', async () => {
+  it('运行视图提供查看编排入口并回传 pipeline_id', async () => {
+    vi.mocked(getPipelineRunStatus).mockResolvedValue({
+      ...runRow('running'),
+      pipeline_id: 'pl-77',
+    } as PipelineRun)
     vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', status: 'success', node_name: 'build-1' })])
-    show({ onOpenEditor: vi.fn() })
-    await screen.findByTestId('dag-run-canvas')
+    const onOpenEditor = vi.fn()
+    show({ onOpenEditor })
     expect(await screen.findByTestId('open-editor')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('open-editor'))
+    expect(onOpenEditor).toHaveBeenCalledWith('pl-77')
   })
 })

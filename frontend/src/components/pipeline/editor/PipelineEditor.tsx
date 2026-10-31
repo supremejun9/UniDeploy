@@ -48,6 +48,13 @@ import type { PipelineNodeType } from '../../../types/pipeline'
 
 const nodeTypes = { dagNode: CanvasNode, stage: StageNode }
 
+/** 从后端保存警告文本提取节点名（格式固定：节点 %s 引用了不可达变量 ${%s}…），不匹配返回 null */
+// eslint-disable-next-line react-refresh/only-export-components -- 保存警告定位用纯函数，随组件导出便于单测
+export function extractNodeFromWarning(w: string): string | null {
+  const m = /节点 (\S+?) 引用了不可达变量/.exec(w)
+  return m ? m[1] : null
+}
+
 export interface PipelineEditorProps {
   pipelineId: string
   applicationName?: string
@@ -82,12 +89,8 @@ function EditorInner({
   const pendingDropped = useRef<string[]>([])
   // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
   const savedVersion = useRef<string | null>(null)
-  // 保存返回的变量引用警告：警告条逐条列出并可点击定位（后端文本格式：节点 %s 引用了不可达变量 ${%s}…）
+  // 保存返回的变量引用警告：警告条逐条列出并可点击定位（后端文本格式见 extractNodeFromWarning）
   const [saveWarnings, setSaveWarnings] = useState<string[]>([])
-  const extractNodeFromWarning = useCallback((w: string): string | null => {
-    const m = /节点 (\S+?) 引用了不可达变量/.exec(w)
-    return m ? m[1] : null
-  }, [])
 
   const defsQuery = useQuery({
     queryKey: ['pipeline-nodes', pipelineId],
@@ -273,9 +276,13 @@ function EditorInner({
     onError: (err) => setTriggerError(extractErrorMessage(err)),
   })
 
-  // 查看最近运行：点击时手动查询（避免挂载即拉数据），无记录用 message 提示，查询失败落 Alert
+  // 查看最近运行：点击时手动查询（避免挂载即拉数据），无记录用 message 提示，查询失败落 Alert；
+  // in-flight 守卫防连点重复请求
   const [lastRunError, setLastRunError] = useState<string | null>(null)
+  const [lastRunLoading, setLastRunLoading] = useState(false)
   const openLastRun = useCallback(async () => {
+    if (lastRunLoading) return
+    setLastRunLoading(true)
     setLastRunError(null)
     try {
       const res = await listPipelineRuns({ pipeline_id: pipelineId, page_size: 1 })
@@ -287,8 +294,10 @@ function EditorInner({
       onOpenRun?.(latest.id)
     } catch (err) {
       setLastRunError(extractErrorMessage(err))
+    } finally {
+      setLastRunLoading(false)
     }
-  }, [pipelineId, onOpenRun, messageApi])
+  }, [lastRunLoading, pipelineId, onOpenRun, messageApi])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -360,7 +369,13 @@ function EditorInner({
           >
             触发构建
           </Button>
-          <Button icon={<HistoryOutlined />} data-testid="open-last-run" onClick={() => void openLastRun()}>
+          <Button
+            icon={<HistoryOutlined />}
+            data-testid="open-last-run"
+            loading={lastRunLoading}
+            disabled={lastRunLoading}
+            onClick={() => void openLastRun()}
+          >
             最近运行
           </Button>
           <Popconfirm
@@ -475,50 +490,50 @@ function EditorInner({
                   </div>
                 )}
                 <ReactFlow
-                nodes={flow.flowNodes}
-                edges={flow.flowEdges}
-                onNodesChange={flow.onNodesChange}
-                onEdgesChange={flow.onEdgesChange}
-                onNodesDelete={flow.onNodesDelete}
-                onConnect={onConnect}
-                onConnectEnd={onConnectEnd}
-                onDrop={onDrop}
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
-                }}
-                onNodeClick={(_, node) => flow.select(node.type === 'dagNode' ? node.id : null)}
-                onNodeDragStop={onNodeDragStop}
-                onPaneClick={() => flow.select(null)}
-                nodeTypes={nodeTypes}
-                fitView
-                connectionRadius={48}
-                // 禁用内置双击缩放，双击空白行为统一由 setCenter 接管
-                zoomOnDoubleClick={false}
-                deleteKeyCode={['Backspace', 'Delete']}
-                defaultEdgeOptions={{ type: 'smoothstep' }}
-              >
-                <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-                <Controls showInteractive={false} />
-                <MiniMap
-                  pannable
-                  zoomable
-                  bgColor="rgba(241,245,249,0.85)"
-                  maskColor="rgba(226,232,240,0.55)"
-                  nodeColor={(n) =>
-                    n.type === 'dagNode'
-                      ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
-                          .color
-                      : '#E2E8F0'
-                  }
-                  nodeStrokeWidth={2}
-                />
-                <Panel position="bottom-center">
-                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                    连线：从节点右侧圆点拖到目标节点左侧圆点（仅限自左向右跨阶段）· 点击 ? 查看全部快捷键
-                  </Typography.Text>
-                </Panel>
-              </ReactFlow>
+                  nodes={flow.flowNodes}
+                  edges={flow.flowEdges}
+                  onNodesChange={flow.onNodesChange}
+                  onEdgesChange={flow.onEdgesChange}
+                  onNodesDelete={flow.onNodesDelete}
+                  onConnect={onConnect}
+                  onConnectEnd={onConnectEnd}
+                  onDrop={onDrop}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                  }}
+                  onNodeClick={(_, node) => flow.select(node.type === 'dagNode' ? node.id : null)}
+                  onNodeDragStop={onNodeDragStop}
+                  onPaneClick={() => flow.select(null)}
+                  nodeTypes={nodeTypes}
+                  fitView
+                  connectionRadius={48}
+                  // 禁用内置双击缩放，双击空白行为统一由 setCenter 接管
+                  zoomOnDoubleClick={false}
+                  deleteKeyCode={['Backspace', 'Delete']}
+                  defaultEdgeOptions={{ type: 'smoothstep' }}
+                >
+                  <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+                  <Controls showInteractive={false} />
+                  <MiniMap
+                    pannable
+                    zoomable
+                    bgColor="rgba(241,245,249,0.85)"
+                    maskColor="rgba(226,232,240,0.55)"
+                    nodeColor={(n) =>
+                      n.type === 'dagNode'
+                        ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
+                            .color
+                        : '#E2E8F0'
+                    }
+                    nodeStrokeWidth={2}
+                  />
+                  <Panel position="bottom-center">
+                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                      连线：从节点右侧圆点拖到目标节点左侧圆点（仅限自左向右跨阶段）· 点击 ? 查看全部快捷键
+                    </Typography.Text>
+                  </Panel>
+                </ReactFlow>
               </div>
             </StagedFlowProvider>
           )}

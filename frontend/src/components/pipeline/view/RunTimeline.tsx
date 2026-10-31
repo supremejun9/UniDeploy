@@ -85,8 +85,9 @@ export function computeTimeline(
   })
   if (starts.length === 0) return null
   const minMs = Math.min(...starts)
+  // maxMs 为真实最晚时刻；span 兜底 1s 防除零——瞬间完成时末刻度（ticksMs[4]）会外扩到 minMs+1000，早于该时刻的条不受影响
   const maxMs = Math.max(...ends, minMs)
-  const span = Math.max(maxMs - minMs, 1000) // span 至少 1s，防除零
+  const span = Math.max(maxMs - minMs, 1000)
   for (const row of rows) {
     for (const bar of row.bars) {
       bar.leftPct = ((bar.startMs - minMs) / span) * 100
@@ -130,7 +131,7 @@ export default function RunTimeline({
               fontSize: 10,
               lineHeight: '12px',
               color: '#94A3B8',
-              transform: i === 4 ? 'translateX(-100%)' : undefined,
+              transform: i === 0 ? undefined : i === 4 ? 'translateX(-100%)' : 'translateX(-50%)',
             }}
           >
             {fmt(ms)}
@@ -138,8 +139,9 @@ export default function RunTimeline({
         ))}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
-        {timeline.rows.map((row) => (
-          <div key={row.stageName} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {timeline.rows.map((row, rowIdx) => (
+          // 行按 stage 顺序整组重算，index key 安全（stage 无稳定 id，同名阶段已由模型层去重）
+          <div key={rowIdx} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ width: 72, flexShrink: 0, fontSize: 11, color: '#64748B', textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {row.stageName}
             </span>

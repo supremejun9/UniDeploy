@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import PipelineEditor, { type PipelineEditorProps } from './PipelineEditor'
+import PipelineEditor, { extractNodeFromWarning, type PipelineEditorProps } from './PipelineEditor'
 import { savePipelineNodes, listPipelineNodes, triggerPipelineBuild, listPipelineRuns } from '../../../api/pipelines'
 import { useAuthStore } from '../../../stores/authStore'
 import { COL_WIDTH, STAGE_COL_GAP, xOfStage } from './stageModel'
@@ -382,5 +382,30 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('open-last-run'))
     await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith('run-9'))
+  })
+
+  it('查看最近运行：无记录时提示先触发构建且不回调', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    vi.mocked(listPipelineRuns).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 1 } as never)
+    const onOpenRun = vi.fn()
+    show({ onOpenRun })
+    await screen.findAllByTestId('dag-editor-node')
+    fireEvent.click(screen.getByTestId('open-last-run'))
+    await waitFor(() => expect(screen.getByText(/还没有运行记录/)).toBeTruthy())
+    expect(onOpenRun).not.toHaveBeenCalled()
+    expect(listPipelineRuns).toHaveBeenCalledWith({ pipeline_id: 'pipe-1', page_size: 1 })
+  })
+})
+
+describe('extractNodeFromWarning', () => {
+  it('从后端警告文本提取节点名', () => {
+    expect(
+      extractNodeFromWarning('节点 a-1 引用了不可达变量 ${GHOST}（可来自：全局变量、触发参数、上游节点产出）'),
+    ).toBe('a-1')
+  })
+
+  it('非警告文本返回 null', () => {
+    expect(extractNodeFromWarning('编排已保存')).toBeNull()
+    expect(extractNodeFromWarning('')).toBeNull()
   })
 })
