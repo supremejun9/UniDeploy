@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -13,6 +13,7 @@ import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeftOutlined, RedoOutlined, StopOutlined } from '@ant-design/icons'
 import { Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
+import dayjs from 'dayjs'
 import {
   cancelPipelineRun,
   getPipelineRunNodes,
@@ -26,6 +27,7 @@ import StageNode from '../editor/StageNode'
 import { makeDagEdge } from '../dagMeta'
 import DagStatusEdge from './DagStatusEdge'
 import RunNode, { type RunNodeData } from './RunNode'
+import RunTimeline from './RunTimeline'
 import NodeLogDrawer from './NodeLogDrawer'
 import GlassCard from '../../ui/GlassCard'
 import { BUILD_STATUS_TEXT } from '../../StatusTag'
@@ -191,7 +193,7 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
   // 覆盖生效时，轮询已到的终态不被迟到的非终态（running/pending）事件打回。
   const models = useMemo(() => {
     const views = viewsQuery.data
-    if (!views) return { nodes: [], edges: [] }
+    if (!views) return { nodes: [], edges: [], timeline: [] }
     const pollAt = viewsQuery.dataUpdatedAt
     const merged = views.map((v) => {
       const ov = statusOverride[v.id]
@@ -200,10 +202,11 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
       if (isTerminalNodeStatus(v.status) && !isTerminalNodeStatus(ov.status)) return v
       return { ...v, status: ov.status }
     })
-    const { nodes, edges } = toFlowModels(merged)
+    const { nodes, edges, timeline } = toFlowModels(merged)
     return {
       nodes: nodes.map((n) => (n.id === selectedId ? { ...n, selected: true } : n)),
       edges: edges.map((e) => (e.id === selectedEdgeId ? { ...e, selected: true } : e)),
+      timeline,
     }
   }, [viewsQuery.data, viewsQuery.dataUpdatedAt, statusOverride, selectedId, selectedEdgeId])
 
@@ -219,6 +222,38 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
     [viewsQuery.data],
   )
   const run = runQuery.data
+
+  const runActive = (viewsQuery.data ?? []).some((v) => !isTerminalNodeStatus(v.status))
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  useEffect(() => {
+    if (!runActive) return
+    const timer = setInterval(() => setNowTick(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [runActive])
+
+  const openLogDrawer = useCallback(
+    (nodeRunId: string) => {
+      const view = (viewsQuery.data ?? []).find((v) => v.id === nodeRunId)
+      if (view) {
+        setSelectedId(nodeRunId)
+        setLogNode(view)
+      }
+    },
+    [viewsQuery.data],
+  )
+
+  const doneCount = useMemo(
+    () => (viewsQuery.data ?? []).filter((v) => isTerminalNodeStatus(v.status)).length,
+    [viewsQuery.data],
+  )
+  const totalCount = (viewsQuery.data ?? []).length
+  const elapsedText = useMemo(() => {
+    const startMs = run?.started_at ? dayjs(run.started_at).valueOf() : null
+    if (startMs === null) return null
+    const endMs = run?.finished_at ? dayjs(run.finished_at).valueOf() : nowTick
+    const secs = Math.max(0, Math.round((endMs - startMs) / 1000))
+    return secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`
+  }, [run, nowTick])
 
   // 运行级操作：pending/running 可取消，failed/aborted 可重试；成功后刷新运行与节点状态
   const cancelMutation = useMutation({
@@ -257,6 +292,17 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
             {activeCount} 个节点执行中，状态实时同步
           </Typography.Text>
         )}
+        {totalCount > 0 && (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="run-progress">
+            已完成 {doneCount}/{totalCount}
+          </Typography.Text>
+        )}
+        {elapsedText && (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="run-elapsed">
+            总耗时 {elapsedText}
+            {runActive ? '（进行中）' : ''}
+          </Typography.Text>
+        )}
         {canCancel && (
           <Popconfirm
             title="取消该运行？"
@@ -290,6 +336,12 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
       </Space>
 
       <GlassCard styles={{ body: { padding: 12 } }}>
+        <RunTimeline
+          views={viewsQuery.data ?? []}
+          stages={models.timeline}
+          nowMs={nowTick}
+          onSelectNodeRunId={openLogDrawer}
+        />
         <div
           data-testid="dag-run-canvas"
           style={{ height: 560, borderRadius: 10, overflow: 'hidden', background: 'rgba(255,255,255,0.55)' }}
@@ -310,9 +362,7 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
               edgeTypes={edgeTypes}
               onNodeClick={(_, node) => {
                 if (node.type !== 'runNode') return
-                setSelectedId(node.id)
-                const view = (viewsQuery.data ?? []).find((v) => v.id === node.id)
-                if (view) setLogNode(view)
+                openLogDrawer(node.id)
               }}
               onPaneClick={() => {
                 setSelectedId(null)

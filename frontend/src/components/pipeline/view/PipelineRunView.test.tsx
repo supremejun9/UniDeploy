@@ -208,4 +208,39 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(screen.queryByTestId('run-cancel')).not.toBeInTheDocument()
     expect(screen.queryByTestId('run-retry')).not.toBeInTheDocument()
   })
+
+  it('甘特时间线：已开始节点出条，点击条打开日志抽屉', async () => {
+    const t0 = '2026-01-01T00:00:00Z'
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-1', node_name: 'build-1', status: 'success', started_at: t0, finished_at: '2026-01-01T00:01:00Z' }),
+      view({ id: 'rn-2', node_name: 'deploy-1', node_type: 'argocd_deploy', status: 'running', started_at: '2026-01-01T00:01:00Z', depends_on: ['build-1'] }),
+    ])
+    show()
+    const bars = await screen.findAllByTestId(/timeline-bar-/)
+    expect(bars.length).toBe(2)
+    fireEvent.click(screen.getByTestId('timeline-bar-rn-1'))
+    await waitFor(() => expect(screen.getByText(/节点日志 · build-1/)).toBeTruthy())
+  })
+
+  it('进度计数与总耗时：活跃运行显示 已完成 n/m 与实时耗时', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-1', status: 'success', started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:01:00Z', duration_seconds: 60 }),
+      view({ id: 'rn-2', status: 'running', started_at: '2026-01-01T00:01:00Z' }),
+    ])
+    vi.mocked(getPipelineRunStatus).mockResolvedValue({
+      ...runRow('running'),
+      started_at: '2026-01-01T00:00:00Z',
+    } as PipelineRun)
+    show()
+    await screen.findAllByTestId(/timeline-bar-/)
+    expect(screen.getByTestId('run-progress').textContent).toMatch(/1\/2/)
+    expect(screen.getByTestId('run-elapsed')).toBeTruthy()
+  })
+
+  it('全部未开始时隐藏甘特条', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', status: 'pending' })])
+    show()
+    await screen.findByTestId('dag-run-canvas')
+    expect(screen.queryByTestId('run-timeline')).toBeNull()
+  })
 })
