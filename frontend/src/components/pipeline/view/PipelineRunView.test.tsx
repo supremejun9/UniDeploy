@@ -200,6 +200,15 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(await screen.findByText('已发起重试，已成功节点将断点续跑')).toBeInTheDocument()
   })
 
+  it('failed 运行顶部提示条内嵌重试按钮（原标题行按钮迁移）', async () => {
+    vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('failed'))
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ status: 'failed' })])
+    show()
+    const alert = await screen.findByTestId('retry-alert')
+    expect(alert.textContent).toContain('断点续跑')
+    expect(alert.contains(screen.getByTestId('run-retry'))).toBe(true)
+  })
+
   it('终态运行（success）不渲染取消/重试按钮', async () => {
     vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('success'))
     vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ status: 'success' })])

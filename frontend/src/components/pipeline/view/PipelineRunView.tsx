@@ -12,7 +12,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeftOutlined, RedoOutlined, StopOutlined } from '@ant-design/icons'
-import { Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
+import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import {
   cancelPipelineRun,
@@ -330,18 +330,28 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
             </Button>
           </Popconfirm>
         )}
-        {canRetry && (
-          <Button
-            size="small"
-            icon={<RedoOutlined />}
-            loading={retryMutation.isPending}
-            data-testid="run-retry"
-            onClick={() => retryMutation.mutate()}
-          >
-            重试
-          </Button>
-        )}
       </Space>
+
+      {canRetry && (
+        <Alert
+          type="warning"
+          showIcon
+          data-testid="retry-alert"
+          message={`该运行已${run?.status === 'aborted' ? '中止' : '失败'}`}
+          description="重试将断点续跑：已成功节点复用产出跳过，仅重跑失败/中止节点及其下游"
+          action={
+            <Button
+              size="small"
+              icon={<RedoOutlined />}
+              loading={retryMutation.isPending}
+              data-testid="run-retry"
+              onClick={() => retryMutation.mutate()}
+            >
+              重试
+            </Button>
+          }
+        />
+      )}
 
       <GlassCard styles={{ body: { padding: 12 } }}>
         <RunTimeline
