@@ -22,7 +22,7 @@ import {
   SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
-import { Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
+import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
 import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
@@ -64,6 +64,12 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
   const pendingDropped = useRef<string[]>([])
   // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
   const savedVersion = useRef<string | null>(null)
+  // 保存返回的变量引用警告：警告条逐条列出并可点击定位（后端文本格式：节点 %s 引用了不可达变量 ${%s}…）
+  const [saveWarnings, setSaveWarnings] = useState<string[]>([])
+  const extractNodeFromWarning = useCallback((w: string): string | null => {
+    const m = /节点 (\S+?) 引用了不可达变量/.exec(w)
+    return m ? m[1] : null
+  }, [])
 
   const defsQuery = useQuery({
     queryKey: ['pipeline-nodes', pipelineId],
@@ -199,6 +205,15 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
     [flow],
   )
 
+  // 保存警告定位：选中目标节点并把视口动画聚焦到它（xyflow fitView 支持 nodes 过滤，免手算坐标）
+  const focusNode = useCallback(
+    (nodeName: string) => {
+      flow.select(nodeName)
+      void fitView({ nodes: [{ id: nodeName }], duration: 300, maxZoom: 1.2, padding: 0.4 })
+    },
+    [flow, fitView],
+  )
+
   const saveMutation = useMutation({
     mutationFn: () => {
       const { nodes: payloadNodes, droppedStages } = toSavePayload(flow.model)
@@ -217,8 +232,12 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
       if (pendingDropped.current.length > 0) {
         messageApi.info(`空阶段不会被保存（已忽略）：${pendingDropped.current.join('、')}`)
       }
-      for (const w of result.warnings ?? []) messageApi.warning(w)
-      messageApi.success('编排已保存')
+      setSaveWarnings(result.warnings ?? [])
+      if ((result.warnings ?? []).length > 0) {
+        messageApi.warning(`编排已保存，存在 ${result.warnings.length} 条变量引用警告，可在保存按钮下方逐条定位`)
+      } else {
+        messageApi.success('编排已保存')
+      }
       flow.clearDirty()
     },
     onError: (err) => messageApi.error(extractErrorMessage(err)),
@@ -300,6 +319,39 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
           </Popconfirm>
         </Space>
       </Space>
+
+      {saveWarnings.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          closable
+          data-testid="save-warnings"
+          message="变量引用警告：以下引用在编排内不可达，运行时将解析为空"
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {saveWarnings.map((w, i) => {
+                const nodeName = extractNodeFromWarning(w)
+                return (
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 12 }}>{w}</span>
+                    {nodeName && (
+                      <Button
+                        type="link"
+                        size="small"
+                        data-testid={`warning-locate-${nodeName}`}
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={() => focusNode(nodeName)}
+                      >
+                        定位节点
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          }
+        />
+      )}
 
       <div style={{ display: 'flex', gap: 12, alignItems: 'stretch' }}>
         <NodePalette />

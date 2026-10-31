@@ -183,6 +183,27 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(screen.getByText('节点 x 配置缺失，按默认执行')).toBeInTheDocument()
   })
 
+  it('保存 warnings 聚合为警告条：逐条列出并可点击定位到节点', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'a-1', config: { stage_name: '构建' }, position_x: 0, position_y: 40 }),
+    ])
+    vi.mocked(savePipelineNodes).mockResolvedValue({
+      nodes: [],
+      updated_at: 'ver-9',
+      warnings: ['节点 a-1 引用了不可达变量 ${GHOST}（可来自：全局变量、触发参数、上游节点产出）'],
+    })
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    fireEvent.click(screen.getByTestId('save-pipeline'))
+    expect(await screen.findByText('以画布当前内容全量保存编排？')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    const warningBar = await screen.findByTestId('save-warnings')
+    expect(warningBar.textContent).toContain('${GHOST}')
+    fireEvent.click(screen.getByTestId('warning-locate-a-1'))
+    // fitView 行为 jsdom 不可观测，断言定位点击无异常且节点仍渲染（选中态可后续人工验证）
+    expect(screen.getAllByTestId('dag-editor-node').length).toBeGreaterThan(0)
+  })
+
   it('撤销/重做：添加阶段后可撤销移除，重做恢复；按钮 disabled 跟随栈空', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', config: { stage_name: '构建' } })])
     show()
