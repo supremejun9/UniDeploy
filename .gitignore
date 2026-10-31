@@ -36,3 +36,6 @@ node_modules/
 # MinIO 官方镜像已下架，本地构建（deploy/docker/minio.Dockerfile）所需的
 # GitHub Release 二进制体积大且可再下载，不入库
 deploy/docker/minio
+
+# 制品本地存储宿主目录（compose 挂载，不入库）
+deploy/data/

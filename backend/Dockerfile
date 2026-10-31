@@ -27,6 +27,9 @@ ARG APK_MIRROR=mirrors.aliyun.com
 RUN sed -i "s/dl-cdn.alpinelinux.org/${APK_MIRROR}/g" /etc/apk/repositories \
 	&& apk add --no-cache ca-certificates tzdata
 RUN addgroup -S app && adduser -S app -G app
+# 制品本地存储默认路径（storage.go 未配 ARTIFACT_STORAGE_DIR 时）：非 root 用户需预建属主目录，
+# 否则启动时 mkdir permission denied、制品功能不可用
+RUN mkdir -p /var/lib/unideploy/artifacts && chown -R app:app /var/lib/unideploy
 COPY --from=builder /out/unideploy /usr/local/bin/unideploy
 COPY --from=builder /out/unideploy-reencrypt /usr/local/bin/unideploy-reencrypt
 USER app

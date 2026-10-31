@@ -82,9 +82,16 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: ARTIFACT_STORAGE_DIR
+              # 制品本地存储：写入下方 PVC 挂载点（多副本下仍建议切 MinIO/S3 后端，
+              # 本地卷仅为单副本或过渡形态兜底）
+              value: /var/lib/unideploy/artifacts
           envFrom:
             - secretRef:
                 name: unideploy-secrets
+          volumeMounts:
+            - name: artifacts
+              mountPath: /var/lib/unideploy/artifacts
           livenessProbe:
             # 存活探针：/healthz 仅证明进程存活，不查依赖（DB 抖动不应触发容器重启）
             httpGet:
@@ -111,6 +118,10 @@ spec:
             limits:
               cpu: "1"
               memory: 512Mi
+      volumes:
+        - name: artifacts
+          persistentVolumeClaim:
+            claimName: unideploy-backend-artifacts
 ---
 apiVersion: v1
 kind: Service
@@ -127,3 +138,20 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+---
+# 制品持久卷：RWO 即可（单 Deployment 多副本共享同一 PVC 需存储类支持 RWX；
+# 多副本生产形态建议直接切 MinIO/S3 制品后端，本地卷为单副本/过渡形态）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: unideploy-backend-artifacts
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi

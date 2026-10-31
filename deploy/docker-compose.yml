@@ -143,10 +143,15 @@ services:
       BUILDKITD_TOML: |
         [registry."harbor.test"]
           http = true
+      # 制品本地存储：挂持久卷（artifacts_data），容器重建不丢；未配 ARTIFACT_LOCAL_TTL
+      # 时仅观测磁盘用量不做回收（回收开关见 config）
+      ARTIFACT_STORAGE_DIR: /var/lib/unideploy/artifacts
     volumes:
       # 本地构建凭证：deploy/builder-kubeconfig.local 由运维生成（.gitignore 保护），
       # 生产环境无此文件时 Docker 会挂载空目录，因变量为空不会被读取
       - ./builder-kubeconfig.local:/kubeconfig/builder-kubeconfig.local:ro
+      # 制品持久卷：宿主绑定目录（便于备份脚本直接 pg_dump 同机覆盖制品归档）
+      - ./data/artifacts:/var/lib/unideploy/artifacts
     ports:
       # 范围映射支撑 --scale 2（compose 自动按序分配宿主端口 8080、8081）
       - "8080-8081:8080"
