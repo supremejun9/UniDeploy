@@ -225,7 +225,7 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
   it('进度计数与总耗时：活跃运行显示 已完成 n/m 与实时耗时', async () => {
     vi.mocked(getPipelineRunNodes).mockResolvedValue([
       view({ id: 'rn-1', status: 'success', started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:01:00Z', duration_seconds: 60 }),
-      view({ id: 'rn-2', status: 'running', started_at: '2026-01-01T00:01:00Z' }),
+      view({ id: 'rn-2', node_name: 'deploy-1', node_type: 'argocd_deploy', status: 'running', started_at: '2026-01-01T00:01:00Z' }),
     ])
     vi.mocked(getPipelineRunStatus).mockResolvedValue({
       ...runRow('running'),
