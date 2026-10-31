@@ -6,12 +6,12 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/unideploy/unideploy/migrations"
 	"github.com/unideploy/unideploy/pkg/database"
 )
 
@@ -75,34 +75,15 @@ func TestMigrationDrift(t *testing.T) {
 		return db, cleanup, nil
 	}
 
-	// ---- drift_a：SQL 迁移 ----
+	// ---- drift_a：SQL 迁移（生产 DB_AUTO_MIGRATE=false 路径，复用迁移执行器本身）----
 	dbA, cleanupA, err := openFresh("drift_a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanupA()
 
-	migrations, err := filepath.Glob("../../migrations/*.sql")
-	if err != nil || len(migrations) == 0 {
-		t.Fatalf("读取迁移脚本失败: %v", err)
-	}
-	sort.Strings(migrations)
-	for _, m := range migrations {
-		buf, err := os.ReadFile(m)
-		if err != nil {
-			t.Fatalf("读取 %s 失败: %v", m, err)
-		}
-		// 逐语句执行：CREATE INDEX CONCURRENTLY 不能在事务块内运行，
-		// 而 lib/pq 对单次 Exec 的多语句脚本按隐式事务处理
-		for _, stmt := range strings.Split(string(buf), ";") {
-			trimmed := strings.TrimSpace(stmt)
-			if trimmed == "" {
-				continue
-			}
-			if err := dbA.Exec(trimmed).Error; err != nil {
-				t.Fatalf("执行 %s 失败: %v", m, err)
-			}
-		}
+	if _, _, err := database.RunMigrationsFS(migrations.FS, ".", withDBName(baseDSN, "drift_a")); err != nil {
+		t.Fatalf("迁移执行器执行 migrations 失败: %v", err)
 	}
 
 	// ---- drift_b：AutoMigrate ----
@@ -120,7 +101,9 @@ func TestMigrationDrift(t *testing.T) {
 			TableName  string `gorm:"column:table_name"`
 			ColumnName string `gorm:"column:column_name"`
 		}
-		err := db.Raw(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`).Scan(&rows).Error
+		// 排除迁移执行器的版本表：它属于执行器而非业务 schema，
+		// AutoMigrate 侧不产出该表，参与比对必然误报漂移
+		err := db.Raw(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name <> 'schema_migrations'`).Scan(&rows).Error
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +157,7 @@ func TestMigrationDrift(t *testing.T) {
 		var rows []struct {
 			IndexDef string `gorm:"column:indexdef"`
 		}
-		if err := db.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'`).Scan(&rows).Error; err != nil {
+		if err := db.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename <> 'schema_migrations'`).Scan(&rows).Error; err != nil {
 			return nil, err
 		}
 		norm := func(s string) string {

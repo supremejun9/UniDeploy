@@ -348,7 +348,18 @@ sudo systemctl restart unideploy
 cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideploy/
 ```
 
-数据库结构变更在启动时自动执行（`DB_AUTO_MIGRATE=true`）；生产 `DB_AUTO_MIGRATE=false` 时，先按文件名顺序手动执行 `backend/migrations/`（当前 0001~0041，0028、0029 为合并后的同号修复版，全部幂等脚本，可重复执行）中新增的 SQL。0033 起的索引迁移使用 `CREATE INDEX CONCURRENTLY`（不锁写），**必须逐文件单语句执行、不能包在事务块中**，建议低峰执行。迁移与 GORM 模型有漂移门禁测试（`migration_drift_test`），CI 强制比对。
+### 数据库迁移
+
+- **开发 / compose**（`DB_AUTO_MIGRATE=true`）：启动时 GORM AutoMigrate 建表与改列，行为不变。
+- **生产 K8s**（`DB_AUTO_MIGRATE=false` + `DB_MIGRATE_ENABLED=true`，backend-deployment.yaml 已配置）：后端启动时自动执行内嵌的 `backend/migrations/*.sql`（go:embed 打进二进制，与镜像版本严格配套）。执行器（`pkg/database/migrator.go`）语义：
+  - 按 `schema_migrations` 版本表比对文件名前缀版本号，只执行未应用文件；重复启动跳过已应用版本，幂等；
+  - 每文件单事务原子应用：DDL 与版本记录同事务提交，失败整体回滚、版本不落库，不存在半执行状态，重启自动重放（迁移脚本全部 `IF NOT EXISTS` / `IF EXISTS` 幂等）；
+  - 0033~0036 的 `CREATE INDEX CONCURRENTLY`（不锁写）不能进事务块，执行器自动对该类文件逐语句非事务执行；新增含 CONCURRENTLY 的迁移须保持单语句简单结构；
+  - Postgres advisory lock 互斥（try-lock 轮询）：滚动更新双副本同时启动时后到者等待先到者完成，不会并发竞争；
+  - 存量库（人工 psql 时代已建表、无版本表）首次开启时重放全部历史迁移，脚本幂等故无副作用，此后版本表接管增量；
+  - 迁移失败进程 Fatal 退出（K8s 重启重试），schema 未就绪不起服务。
+- **手动 fallback（应急）**：`psql -f backend/migrations/NNNN_xxx.sql` 按文件名顺序逐文件执行；CONCURRENTLY 文件不得包在事务中。手动执行后须补录版本表 `INSERT INTO schema_migrations (version, name) VALUES (NNNN, 'NNNN_xxx.sql');`，否则下次启动会重放该文件（幂等，安全）。
+- **新增迁移规范**：文件名 `NNNN_描述.sql` 版本号递增；只增不删；语句必须幂等；严禁修改已发布的历史迁移文件。迁移与 GORM 模型有漂移门禁测试（`migration_drift_test`）与执行器集成测试（`migration_executor_test`），CI 强制比对。
 
 ## K8s 镜像发布（CI 自举，R26）
 

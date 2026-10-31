@@ -68,6 +68,13 @@ spec:
               value: require
             - name: DB_AUTO_MIGRATE
               value: "false"
+            - name: DB_MIGRATE_ENABLED
+              # 生产 schema 迁移改为启动时自动执行（取代人工 psql）：按 backend/migrations
+              # 内嵌脚本与 schema_migrations 版本表比对，只执行未应用版本；每文件单事务
+              # 原子应用（含 CREATE INDEX CONCURRENTLY 的 0033~0036 自动逐语句非事务执行）；
+              # Postgres advisory lock 互斥，滚动更新多副本同时启动时后到者等待先到者，
+              # 幂等可重放。迁移失败进程退出交由 K8s 重启，schema 未就绪不起服务
+              value: "true"
             - name: INIT_ADMIN_USERNAME
               value: admin
             - name: REDIS_ADDR

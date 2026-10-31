@@ -1,0 +1,227 @@
+package integration
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/unideploy/unideploy/migrations"
+	"github.com/unideploy/unideploy/pkg/database"
+)
+
+// 迁移执行器集成测试：复用 drift 测试的独立库模式（DROP/CREATE 独立数据库，
+// 管理操作走 TestMain 的 testDB 连接），每用例互不污染
+
+// migrateTestDSN 基于 TEST_DB_URL 派生指向 dbname 的 DSN
+func migrateTestDSN(t *testing.T, dbname string) string {
+	t.Helper()
+	base := os.Getenv("TEST_DB_URL")
+	if base == "" {
+		base = "host=127.0.0.1 port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
+	}
+	return strings.Replace(base, "dbname=test_db", "dbname="+dbname, 1)
+}
+
+// freshMigrateDB 建独立库并返回已连接的 *sql.DB，用例结束自动清理
+func freshMigrateDB(t *testing.T, dbname string) *sql.DB {
+	t.Helper()
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err := testDB.Exec("DROP DATABASE IF EXISTS " + dbname + " WITH (FORCE)").Error; err == nil &&
+			testDB.Exec("CREATE DATABASE " + dbname).Error == nil {
+			break
+		}
+		if attempt == 3 {
+			t.Fatalf("创建独立库 %s 失败", dbname)
+		}
+		time.Sleep(time.Second)
+	}
+	cc, err := pgx.ParseConfig(migrateTestDSN(t, dbname))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := stdlib.OpenDB(*cc)
+	t.Cleanup(func() {
+		_ = db.Close()
+		_ = testDB.Exec("DROP DATABASE IF EXISTS " + dbname + " WITH (FORCE)").Error
+	})
+	return db
+}
+
+func countMigrations(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	n := 0
+	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("查询 %s 失败: %v", query, err)
+	}
+	return n
+}
+
+// TestMigrateExecutorFreshAndIdempotent 空库全量执行（覆盖多语句文件 0039/0042/0044
+// 的产物断言），二次执行幂等跳过
+func TestMigrateExecutorFreshAndIdempotent(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	db := freshMigrateDB(t, "migrator_a")
+	dsn := migrateTestDSN(t, "migrator_a")
+
+	applied, skipped, err := database.RunMigrationsFS(migrations.FS, ".", dsn)
+	if err != nil {
+		t.Fatalf("空库全量执行失败: %v", err)
+	}
+	if applied == 0 || skipped != 0 {
+		t.Fatalf("空库首次执行应 applied>0/skipped=0，实际 applied=%d skipped=%d", applied, skipped)
+	}
+	if total := countMigrations(t, db, "SELECT COUNT(*) FROM schema_migrations"); total != applied {
+		t.Fatalf("版本表行数 %d 与 applied %d 不一致", total, applied)
+	}
+
+	// 多语句文件产物抽验：0039 单 Exec 多 ALTER、0042 建表+索引、0044 建表+唯一索引
+	for _, probe := range []string{
+		"SELECT 1 FROM information_schema.columns WHERE table_name='pipelines' AND column_name='variables'",
+		"SELECT 1 FROM information_schema.tables WHERE table_name='pipeline_nodes'",
+		"SELECT 1 FROM pg_indexes WHERE indexname='uk_pipeline_approvals_node_run'",
+		"SELECT 1 FROM pg_indexes WHERE indexname='idx_pipeline_run_nodes_status'", // 0042 第二条索引（多语句次序）
+	} {
+		if n := countMigrations(t, db, "SELECT COUNT(*) FROM ("+probe+") q"); n != 1 {
+			t.Fatalf("多语句迁移产物缺失: %s", probe)
+		}
+	}
+
+	// 二次执行：全部跳过，版本表行数不变
+	applied2, skipped2, err := database.RunMigrationsFS(migrations.FS, ".", dsn)
+	if err != nil {
+		t.Fatalf("二次执行失败: %v", err)
+	}
+	if applied2 != 0 || skipped2 != applied {
+		t.Fatalf("二次执行应全跳过，实际 applied=%d skipped=%d（首次 applied=%d）", applied2, skipped2, applied)
+	}
+}
+
+// TestMigrateExecutorFailFast 中途失败报错且不跳过：事务文件失败回滚、版本不落库，
+// 修复后重放成功（脏状态自愈，无需人工 force）
+func TestMigrateExecutorFailFast(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	db := freshMigrateDB(t, "migrator_b")
+	dsn := migrateTestDSN(t, "migrator_b")
+
+	broken := fstest.MapFS{
+		"0001_good.sql": &fstest.MapFile{Data: []byte("CREATE TABLE IF NOT EXISTS migrator_t1 (id INT PRIMARY KEY);")},
+		"0002_bad.sql":  &fstest.MapFile{Data: []byte("INSERT INTO migrator_missing_table VALUES (1);")},
+		// CONCURRENTLY 文件走非事务路径：第一条成功、第二条失败
+		"0003_conc.sql": &fstest.MapFile{Data: []byte("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_migrator_t1_id ON migrator_t1 (id); INSERT INTO migrator_missing_table VALUES (1);")},
+	}
+
+	applied, _, err := database.RunMigrationsFS(broken, ".", dsn)
+	if err == nil {
+		t.Fatal("坏迁移应返回错误，实际执行成功")
+	}
+	if !strings.Contains(err.Error(), "0002_bad.sql") {
+		t.Fatalf("错误信息应定位失败文件，实际: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("0001 应已应用，实际 applied=%d", applied)
+	}
+	// 0001 提交、0002 回滚：t1 存在；0002/0003 版本不落库（不跳过，可重放）
+	if n := countMigrations(t, db, `SELECT COUNT(*) FROM information_schema.tables WHERE table_name='migrator_t1'`); n != 1 {
+		t.Fatal("已提交的 0001 产物 migrator_t1 应存在")
+	}
+	if n := countMigrations(t, db, "SELECT COUNT(*) FROM schema_migrations WHERE version IN (2, 3)"); n != 0 {
+		t.Fatal("失败迁移的版本不得记录（记录即跳过，违背 fail-fast）")
+	}
+
+	// 修复 0002/0003 后重放：从失败版本继续而非从头开始
+	fixed := fstest.MapFS{
+		"0001_good.sql": &fstest.MapFile{Data: []byte("CREATE TABLE IF NOT EXISTS migrator_t1 (id INT PRIMARY KEY);")},
+		"0002_bad.sql":  &fstest.MapFile{Data: []byte("INSERT INTO migrator_t1 VALUES (1);")},
+		"0003_conc.sql": &fstest.MapFile{Data: []byte("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_migrator_t1_id ON migrator_t1 (id);")},
+	}
+	applied, _, err = database.RunMigrationsFS(fixed, ".", dsn)
+	if err != nil {
+		t.Fatalf("修复后重放失败: %v", err)
+	}
+	if applied != 2 {
+		t.Fatalf("重放应只执行 0002/0003，实际 applied=%d", applied)
+	}
+	if n := countMigrations(t, db, "SELECT COUNT(*) FROM schema_migrations"); n != 3 {
+		t.Fatalf("版本表应有 3 行，实际 %d", n)
+	}
+}
+
+// TestMigrateExecutorConcurrent 双执行器并发跑同一库：advisory lock 串行化，
+// 两边都成功且应用集恰好互补（合计等于全量，无重复应用）
+func TestMigrateExecutorConcurrent(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	freshMigrateDB(t, "migrator_c")
+	dsn := migrateTestDSN(t, "migrator_c")
+
+	type result struct {
+		applied, skipped int
+		err              error
+	}
+	done := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			a, s, err := database.RunMigrationsFS(migrations.FS, ".", dsn)
+			done <- result{a, s, err}
+		}()
+	}
+	total := 0
+	var errs []error
+	for i := 0; i < 2; i++ {
+		select {
+		case r := <-done:
+			if r.err != nil {
+				errs = append(errs, r.err)
+			}
+			total += r.applied
+		case <-time.After(5 * time.Minute):
+			t.Fatal("并发执行超时")
+		}
+	}
+	if len(errs) > 0 {
+		for _, err := range errs {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) {
+				t.Errorf("并发执行失败: %v | detail=%s", err, pgErr.Detail)
+			} else {
+				t.Errorf("并发执行失败: %v", err)
+			}
+		}
+		t.FailNow()
+	}
+	if total != appliedTotal(t, dsn) {
+		t.Fatalf("两次 applied 合计 %d 应等于版本表全量", total)
+	}
+}
+
+// appliedTotal 并发用例的基准：版本表实际行数
+func appliedTotal(t *testing.T, dsn string) int {
+	t.Helper()
+	cc, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := stdlib.OpenDB(*cc)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}

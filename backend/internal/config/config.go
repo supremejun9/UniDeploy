@@ -51,6 +51,10 @@ type DatabaseConfig struct {
 	Name        string
 	SSLMode     string
 	AutoMigrate bool
+	// MigrateEnabled DB_MIGRATE_ENABLED：仅 DB_AUTO_MIGRATE=false 时生效，启动时按
+	// schema_migrations 版本表执行内嵌 SQL 迁移（pkg/database.RunMigrations），
+	// 取代生产人工 psql。默认 false 保持既有部署行为不变；AutoMigrate=true 时忽略本开关
+	MigrateEnabled bool
 }
 
 type JWTConfig struct {
@@ -310,6 +314,8 @@ func Load() *Config {
 			Name:        getEnvString("DB_NAME", "unideploy"),
 			SSLMode:     ResolveDBSSLMode(os.Getenv("DB_SSLMODE"), release),
 			AutoMigrate: getEnvBool("DB_AUTO_MIGRATE", true, release),
+			// 默认关闭：生产灰度开启，compose/开发走 AutoMigrate 不受影响
+			MigrateEnabled: getEnvBool("DB_MIGRATE_ENABLED", false, release),
 		},
 		JWT: JWTConfig{
 			Secret: getEnvString("JWT_SECRET", ""),
