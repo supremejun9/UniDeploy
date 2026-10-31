@@ -1,4 +1,5 @@
 import { apiBaseUrl, client } from './client'
+import { useAuthStore } from '../stores/authStore'
 import type { ApiEnvelope } from '../types/api'
 
 /** SSE 推送体（与后端 handler/sse_handler.go sseEventData 对齐） */
@@ -24,15 +25,22 @@ type SSEListener = (evt: SSEEvent) => void
  * 连接管理：
  * - 浏览器 EventSource 无法自定义请求头，走 /ws-ticket 换一次性票据（与 WS 终端同款）
  * - 票据一次性，原生自动重连会复用已消费的票据导致 401 循环——onerror 时
- *   关闭连接并延迟 3s 换新票据重建
+ *   关闭连接并按指数退避换新票据重建（3s 起，倍增至上限 60s，成功后复位）
+ * - 未登录（authStore.user 为空）不连接：/ws-ticket 在鉴权组内，未登录必 401，
+ *   避免登录页 401 循环；登录后自动恢复，登出主动断开并停止重试
  * - 页面隐藏时主动断开（后台标签页不重连），回到前台立即重建
  * - 引用计数：无订阅者时释放连接
  */
+
+/** 重试退避：初始 3s，每次失败倍增，上限 60s；连接成功后复位 */
+const RETRY_BASE_MS = 3000
+const RETRY_MAX_MS = 60000
 
 let es: EventSource | null = null
 let connecting = false
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let visibilityHooked = false
+let retryDelay = RETRY_BASE_MS
 const listeners = new Set<SSEListener>()
 
 async function fetchTicket(): Promise<string> {
@@ -56,10 +64,24 @@ function teardown() {
     es = null
   }
   connecting = false
+  retryDelay = RETRY_BASE_MS
+}
+
+/** 失败后按当前退避延迟安排重连，并立即翻倍（封顶上限）；登出时不排程 */
+function scheduleReconnect() {
+  if (reconnectTimer) return
+  if (!useAuthStore.getState().user) return
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null
+    void connect()
+  }, retryDelay)
+  retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS)
 }
 
 async function connect() {
   if (es || connecting || listeners.size === 0 || document.hidden) return
+  // 未登录不连接：票据接口必 401，且会触发 client 全局登出逻辑
+  if (!useAuthStore.getState().user) return
   connecting = true
   try {
     const ticket = await fetchTicket()
@@ -79,19 +101,16 @@ async function connect() {
       if (es === source) {
         teardown()
         if (!document.hidden && listeners.size > 0) {
-          reconnectTimer = setTimeout(() => {
-            void connect()
-          }, 3000)
+          scheduleReconnect()
         }
       }
     }
     es = source
+    retryDelay = RETRY_BASE_MS
   } catch {
-    // ticket 签发失败：3s 后重试（登录过期等场景由 client 统一处理）
+    // ticket 签发失败：指数退避后重试（登录过期等场景由 client 统一处理）
     if (!document.hidden && listeners.size > 0) {
-      reconnectTimer = setTimeout(() => {
-        void connect()
-      }, 3000)
+      scheduleReconnect()
     }
   } finally {
     connecting = false
@@ -109,6 +128,15 @@ function ensureVisibilityHook() {
     }
   })
 }
+
+// 登录态变化：登出（user→null）主动断开并停止重试；登录（null→user）自动恢复连接
+useAuthStore.subscribe((state, prev) => {
+  if (!state.user && prev.user) {
+    teardown()
+  } else if (state.user && !prev.user && listeners.size > 0 && !document.hidden) {
+    void connect()
+  }
+})
 
 /**
  * 订阅 SSE 推送；返回取消订阅函数。

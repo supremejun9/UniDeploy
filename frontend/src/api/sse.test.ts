@@ -8,6 +8,26 @@ vi.mock('./client', () => ({
   },
 }))
 
+// 登录态可控的 authStore mock：user 可置空/赋值，subscribe 收集回调供测试触发
+type MockAuthState = { user: { id: string } | null }
+let authUser: { id: string } | null = null
+const authSubscribers = new Set<(state: MockAuthState, prev: MockAuthState) => void>()
+vi.mock('../stores/authStore', () => ({
+  useAuthStore: {
+    getState: () => ({ user: authUser }),
+    subscribe: (fn: (state: MockAuthState, prev: MockAuthState) => void) => {
+      authSubscribers.add(fn)
+      return () => authSubscribers.delete(fn)
+    },
+  },
+}))
+
+function notifyAuthChange(next: { id: string } | null) {
+  const prev = authUser
+  authUser = next
+  authSubscribers.forEach((fn) => fn({ user: next }, { user: prev }))
+}
+
 class MockEventSource {
   static instances: MockEventSource[] = []
   url: string
@@ -34,6 +54,8 @@ describe('sse', () => {
   beforeEach(() => {
     vi.resetModules()
     MockEventSource.instances = []
+    authUser = { id: 'u1' }
+    authSubscribers.clear()
     originalES = globalThis.EventSource
     globalThis.EventSource = MockEventSource as unknown as typeof EventSource
   })
@@ -77,5 +99,71 @@ describe('sse', () => {
     expect(MockEventSource.instances[0].url).toBe(
       '/api/v1/events/stream?ticket=ticket-1',
     )
+  })
+
+  it('未登录时不发起 ticket 请求也不创建连接', async () => {
+    authUser = null
+    const { subscribeEvents: sub } = await import('./sse')
+    const clientMod = await import('./client')
+    const off = sub(() => {})
+    await new Promise((r) => setTimeout(r, 10))
+    expect(clientMod.client.get).not.toHaveBeenCalled()
+    expect(MockEventSource.instances).toHaveLength(0)
+    off()
+  })
+
+  it('登录后自动建立连接', async () => {
+    authUser = null
+    const { subscribeEvents: sub } = await import('./sse')
+    const off = sub(() => {})
+    await new Promise((r) => setTimeout(r, 10))
+    expect(MockEventSource.instances).toHaveLength(0)
+    notifyAuthChange({ id: 'u1' })
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+    off()
+  })
+
+  it('ticket 连续失败时重试间隔指数退避 3s→6s→12s', async () => {
+    vi.useFakeTimers()
+    try {
+      const clientMod = await import('./client')
+      vi.mocked(clientMod.client.get).mockRejectedValue(new Error('boom'))
+      const { subscribeEvents: sub } = await import('./sse')
+      const off = sub(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(clientMod.client.get).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(2999)
+      expect(clientMod.client.get).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(clientMod.client.get).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(clientMod.client.get).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(12000)
+      expect(clientMod.client.get).toHaveBeenCalledTimes(4)
+      off()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('登出后关闭连接且不再重试', async () => {
+    vi.useFakeTimers()
+    try {
+      const clientMod = await import('./client')
+      const { subscribeEvents: sub } = await import('./sse')
+      const off = sub(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(MockEventSource.instances).toHaveLength(1)
+      // 登出（401 拦截器触发）→ 主动断开
+      notifyAuthChange(null)
+      expect(MockEventSource.instances[0].closed).toBe(true)
+      // 即使此后连接报错也不应再换票据重连
+      MockEventSource.instances[0].onerror?.()
+      await vi.advanceTimersByTimeAsync(120000)
+      expect(clientMod.client.get).toHaveBeenCalledTimes(1)
+      off()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
