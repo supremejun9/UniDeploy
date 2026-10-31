@@ -248,9 +248,10 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
   )
   const totalCount = (viewsQuery.data ?? []).length
   const elapsedText = useMemo(() => {
-    const startMs = run?.started_at ? dayjs(run.started_at).valueOf() : null
-    if (startMs === null) return null
+    const startMs = run?.started_at ? dayjs(run.started_at).valueOf() : NaN
     const endMs = run?.finished_at ? dayjs(run.finished_at).valueOf() : nowTick
+    // 非法时间串（NaN）直接不显示，避免渲染 NaNs
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null
     const secs = Math.max(0, Math.round((endMs - startMs) / 1000))
     return secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`
   }, [run, nowTick])
