@@ -168,7 +168,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect((vi.mocked(savePipelineNodes).mock.calls[1][1] as { expected_updated_at?: string }).expected_updated_at).toBe('ver-2')
   })
 
-  it('保存响应 warnings 逐条 toast 提示', async () => {
+  it('保存响应 warnings 渲染于警告条（逐条列出）', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', config: { stage_name: '构建' } })])
     vi.mocked(savePipelineNodes).mockResolvedValue({
       nodes: [],
