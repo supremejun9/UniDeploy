@@ -1,16 +1,18 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import PipelineEditor from './PipelineEditor'
-import { savePipelineNodes, listPipelineNodes } from '../../../api/pipelines'
+import PipelineEditor, { type PipelineEditorProps } from './PipelineEditor'
+import { savePipelineNodes, listPipelineNodes, triggerPipelineBuild, listPipelineRuns } from '../../../api/pipelines'
 import { useAuthStore } from '../../../stores/authStore'
 import { COL_WIDTH, STAGE_COL_GAP, xOfStage } from './stageModel'
-import type { PipelineNodeDef } from '../../../types/pipeline'
+import type { PipelineNodeDef, PipelineRun } from '../../../types/pipeline'
 
 vi.mock('../../../api/pipelines', async (original) => ({
   ...(await original<typeof import('../../../api/pipelines')>()),
   listPipelineNodes: vi.fn(),
   savePipelineNodes: vi.fn(),
+  triggerPipelineBuild: vi.fn(),
+  listPipelineRuns: vi.fn(),
 }))
 
 function def(partial: Partial<PipelineNodeDef>): PipelineNodeDef {
@@ -49,10 +51,10 @@ function stagePos(name: string): { x: number; y: number } {
   return { x: Number(m![1]), y: Number(m![2]) }
 }
 
-function show() {
+function show(props?: Partial<PipelineEditorProps>) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <PipelineEditor pipelineId="pipe-1" applicationName="demo" />
+      <PipelineEditor pipelineId="pipe-1" applicationName="demo" {...props} />
     </QueryClientProvider>,
   )
 }
@@ -335,5 +337,40 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await waitFor(() => expect(modalBody()).toHaveStyle({ display: 'none' }))
     fireEvent.click(screen.getByTestId('open-shortcuts'))
     expect(modalBody()).not.toHaveStyle({ display: 'none' })
+  })
+
+  it('工具栏触发构建：调用 triggerPipelineBuild 并以返回 run 回调宿主', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    vi.mocked(triggerPipelineBuild).mockResolvedValue({ id: 'run-77' } as PipelineRun)
+    const onTriggered = vi.fn()
+    show({ onTriggered })
+    await screen.findAllByTestId('dag-editor-node')
+    fireEvent.click(screen.getByTestId('trigger-build'))
+    await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1'))
+    expect(onTriggered).toHaveBeenCalledWith('run-77')
+  })
+
+  it('触发失败展示错误信息不回调', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    vi.mocked(triggerPipelineBuild).mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 400, data: { message: '流水线尚未配置编排节点，无法触发' } },
+    })
+    const onTriggered = vi.fn()
+    show({ onTriggered })
+    await screen.findAllByTestId('dag-editor-node')
+    fireEvent.click(screen.getByTestId('trigger-build'))
+    await waitFor(() => expect(screen.getByTestId('trigger-error').textContent).toContain('尚未配置编排节点'))
+    expect(onTriggered).not.toHaveBeenCalled()
+  })
+
+  it('查看最近运行：有记录回调宿主，无记录提示', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{ id: 'run-9' }], total: 1, page: 1, page_size: 1 } as never)
+    const onOpenRun = vi.fn()
+    show({ onOpenRun })
+    await screen.findAllByTestId('dag-editor-node')
+    fireEvent.click(screen.getByTestId('open-last-run'))
+    await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith('run-9'))
   })
 })

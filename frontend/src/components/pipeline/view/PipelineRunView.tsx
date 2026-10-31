@@ -142,9 +142,11 @@ export function toFlowModels(views: PipelineRunNodeView[]): {
   }
 }
 
-interface PipelineRunViewProps {
+export interface PipelineRunViewProps {
   runId: string
   onBack?: () => void
+  /** 查看编排回调（宿主按 run.pipeline_id 组装编辑页路径跳转） */
+  onOpenEditor?: (pipelineId: string) => void
 }
 
 /**
@@ -152,7 +154,7 @@ interface PipelineRunViewProps {
  * 状态主通道为 SSE（pipeline.node_status 携带 run_id/node_run_id），
  * 活跃运行 10s 轮询兜底（断线/丢推送补偿）；点击节点弹出日志抽屉（节点 WS）。
  */
-function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
+function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   const [logNode, setLogNode] = useState<PipelineRunNodeView | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
@@ -282,6 +284,11 @@ function RunViewInner({ runId, onBack }: PipelineRunViewProps) {
         {onBack && (
           <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
             返回
+          </Button>
+        )}
+        {run && onOpenEditor && (
+          <Button size="small" data-testid="open-editor" onClick={() => onOpenEditor(run.pipeline_id)}>
+            查看编排
           </Button>
         )}
         <Typography.Title level={4} style={{ margin: 0 }}>

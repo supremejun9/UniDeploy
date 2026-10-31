@@ -16,14 +16,21 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined,
   BgColorsOutlined,
+  HistoryOutlined,
   PlusOutlined,
   QuestionOutlined,
   RedoOutlined,
+  RocketOutlined,
   SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
-import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
+import {
+  listPipelineNodes,
+  listPipelineRuns,
+  savePipelineNodes,
+  triggerPipelineBuild,
+} from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
 import { checkStageConnection, loadStageModel, toSavePayload } from './stageModel'
@@ -41,12 +48,16 @@ import type { PipelineNodeType } from '../../../types/pipeline'
 
 const nodeTypes = { dagNode: CanvasNode, stage: StageNode }
 
-interface PipelineEditorProps {
+export interface PipelineEditorProps {
   pipelineId: string
   applicationName?: string
   onBack?: () => void
   /** dirty 状态上抛：宿主页据此做路由离开拦截（useBlocker） */
   onDirtyChange?: (dirty: boolean) => void
+  /** 触发成功回调（宿主跳转运行详情页） */
+  onTriggered?: (runId: string) => void
+  /** 查看某次运行回调（宿主跳转运行详情页） */
+  onOpenRun?: (runId: string) => void
 }
 
 /**
@@ -55,7 +66,14 @@ interface PipelineEditorProps {
  * 业务节点通过 parentId 挂在阶段列下，坐标全部由布局函数派生；
  * 保存时 toSavePayload 把列名快照写入 config.stage_name、列序/行序写入坐标。
  */
-function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: PipelineEditorProps) {
+function EditorInner({
+  pipelineId,
+  applicationName,
+  onBack,
+  onDirtyChange,
+  onTriggered,
+  onOpenRun,
+}: PipelineEditorProps) {
   const flow = useStagedFlow()
   const wrapperRef = useRef<HTMLDivElement>(null)
   const { screenToFlowPosition, fitView, setCenter, getZoom } = useReactFlow()
@@ -243,6 +261,35 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
     onError: (err) => messageApi.error(extractErrorMessage(err)),
   })
 
+  // 触发构建：成功回调宿主跳运行详情；失败信息落 Alert（如未配编排节点/成环/幽灵依赖的后端 400）
+  const [triggerError, setTriggerError] = useState<string | null>(null)
+  const triggerMutation = useMutation({
+    mutationFn: () => triggerPipelineBuild(pipelineId),
+    onSuccess: (run) => {
+      setTriggerError(null)
+      messageApi.success('已触发运行，即将打开运行视图')
+      onTriggered?.(run.id)
+    },
+    onError: (err) => setTriggerError(extractErrorMessage(err)),
+  })
+
+  // 查看最近运行：点击时手动查询（避免挂载即拉数据），无记录用 message 提示，查询失败落 Alert
+  const [lastRunError, setLastRunError] = useState<string | null>(null)
+  const openLastRun = useCallback(async () => {
+    setLastRunError(null)
+    try {
+      const res = await listPipelineRuns({ pipeline_id: pipelineId, page_size: 1 })
+      const latest = res.items[0]
+      if (!latest) {
+        messageApi.info('该流水线还没有运行记录，先触发一次构建吧')
+        return
+      }
+      onOpenRun?.(latest.id)
+    } catch (err) {
+      setLastRunError(extractErrorMessage(err))
+    }
+  }, [pipelineId, onOpenRun, messageApi])
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {contextHolder}
@@ -303,6 +350,17 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
           >
             整理布局
           </Button>
+          <Button
+            icon={<RocketOutlined />}
+            data-testid="trigger-build"
+            loading={triggerMutation.isPending}
+            onClick={() => triggerMutation.mutate()}
+          >
+            触发构建
+          </Button>
+          <Button icon={<HistoryOutlined />} data-testid="open-last-run" onClick={() => void openLastRun()}>
+            最近运行
+          </Button>
           <Popconfirm
             title="以画布当前内容全量保存编排？"
             description="阶段名写入节点配置；空阶段不会被保存；删除的节点若已被运行引用将归档保留"
@@ -350,6 +408,27 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
               })}
             </div>
           }
+        />
+      )}
+
+      {triggerError && (
+        <Alert
+          type="error"
+          showIcon
+          closable
+          data-testid="trigger-error"
+          message={triggerError}
+          onClose={() => setTriggerError(null)}
+        />
+      )}
+      {lastRunError && (
+        <Alert
+          type="error"
+          showIcon
+          closable
+          data-testid="last-run-error"
+          message={lastRunError}
+          onClose={() => setLastRunError(null)}
         />
       )}
 

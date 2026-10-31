@@ -10,7 +10,11 @@ export default function PipelineDagRunPage() {
   return (
     <div>
       <PageHeader title="DAG 运行详情" subtitle="节点状态实时同步；点击节点查看实时日志" />
-      <PipelineRunView runId={runId} onBack={() => navigate(-1)} />
+      <PipelineRunView
+        runId={runId}
+        onBack={() => navigate(-1)}
+        onOpenEditor={(pid) => navigate(`/pipelines/dag/${pid}/edit`)}
+      />
     </div>
   )
 }

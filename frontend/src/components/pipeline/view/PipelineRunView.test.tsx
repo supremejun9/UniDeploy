@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import PipelineRunView from './PipelineRunView'
+import PipelineRunView, { type PipelineRunViewProps } from './PipelineRunView'
 import { cancelPipelineRun, getPipelineRunNodes, getPipelineRunStatus, retryPipelineRun } from '../../../api/pipelines'
 import { subscribeEvents } from '../../../api/sse'
 import type { PipelineRun, PipelineRunNodeView } from '../../../types/pipeline'
@@ -47,10 +47,10 @@ function view(partial: Partial<PipelineRunNodeView>): PipelineRunNodeView {
   }
 }
 
-function show() {
+function show(props?: Partial<PipelineRunViewProps>) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <PipelineRunView runId="run-1" />
+      <PipelineRunView runId="run-1" {...props} />
     </QueryClientProvider>,
   )
 }
@@ -242,5 +242,12 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     show()
     await screen.findByTestId('dag-run-canvas')
     expect(screen.queryByTestId('run-timeline')).toBeNull()
+  })
+
+  it('运行视图提供查看编排入口（dag 运行）', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', status: 'success', node_name: 'build-1' })])
+    show({ onOpenEditor: vi.fn() })
+    await screen.findByTestId('dag-run-canvas')
+    expect(await screen.findByTestId('open-editor')).toBeTruthy()
   })
 })

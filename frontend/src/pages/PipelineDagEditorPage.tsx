@@ -35,7 +35,13 @@ export default function PipelineDagEditorPage() {
   return (
     <div>
       <PageHeader title="流水线编排" subtitle="拖拽节点、连线依赖、配置参数后全量保存" />
-      <PipelineEditor pipelineId={pipelineId} onDirtyChange={setDirty} onBack={() => navigate(-1)} />
+      <PipelineEditor
+        pipelineId={pipelineId}
+        onDirtyChange={setDirty}
+        onBack={() => navigate(-1)}
+        onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
+        onOpenRun={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
+      />
     </div>
   )
 }
