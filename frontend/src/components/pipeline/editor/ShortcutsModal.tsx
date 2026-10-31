@@ -11,7 +11,7 @@ const SHORTCUTS: Array<{ keys: string; desc: string }> = [
   { keys: '节点右侧「+」', desc: '右侧新建阶段并串行连线' },
   { keys: '节点下方「+ 并行」', desc: '同列并行节点（共享上游）' },
   { keys: '双击阶段名', desc: '重命名阶段' },
-  { keys: '拖动列头', desc: '调整阶段顺序' },
+  { keys: '拖动阶段列空白处', desc: '左右拖动调整阶段顺序' },
   { keys: '双击画布空白', desc: '双击画布空白居中该点' },
 ]
 
