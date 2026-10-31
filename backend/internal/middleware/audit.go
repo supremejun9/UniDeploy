@@ -16,6 +16,11 @@ import (
 
 // auditRoute 审计动作映射：写操作路由模板 → (动作, 资源类型)。
 // 未命中的路由不审计（只读接口不产生审计事件）
+//
+// 维护约定：router.go 新增写路由（POST/PUT/DELETE）时必须同步本表，
+// 否则该路由静默脱离审计。键为 "METHOD " + gin 注册模板（:param 风格），
+// 与 c.FullPath() 精确匹配；:id 资源 ID 自动提取，:itemID 等其他参数见 Audit 内 fallback。
+// 最近与 router.go 对照日期：2026-10-31
 var auditRoutes = map[string]struct {
 	Action       string
 	ResourceType string
@@ -33,23 +38,38 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/applications":                     {"application.create", "application"},
 	"PUT /api/v1/applications/:id":                  {"application.update", "application"},
 	"DELETE /api/v1/applications/:id":               {"application.delete", "application"},
-	"POST /api/v1/users":                            {"user.invite", "user"},
-	"PUT /api/v1/users/:id/role":                    {"user.update_role", "user"},
-	"PUT /api/v1/users/:id/roles":                   {"user.update_roles", "user"},
-	"DELETE /api/v1/users/:id":                      {"user.delete", "user"},
-	"POST /api/v1/roles":                            {"role.create", "role"},
-	"PUT /api/v1/roles/:id":                         {"role.update", "role"},
-	"DELETE /api/v1/roles/:id":                      {"role.delete", "role"},
-	"PUT /api/v1/settings/notifications":            {"setting.update_notifications", "setting"},
-	"PUT /api/v1/settings/ldap":                     {"setting.update_ldap", "setting"},
-	"PUT /api/v1/settings/registry-swr":             {"setting.update_swr", "setting"},
-	"PUT /api/v1/settings/jenkins":                  {"setting.update_jenkins", "setting"},
-	"POST /api/v1/settings/ldap/sync":               {"setting.ldap_sync", "setting"},
-	"POST /api/v1/applications/:id/pipeline":        {"pipeline.configure", "pipeline"},
-	"POST /api/v1/pipelines/:id/build":              {"pipeline.build", "pipeline"},
-	"POST /api/v1/credentials":                      {"credential.create", "credential"},
-	"PUT /api/v1/credentials/:id":                   {"credential.update", "credential"},
-	"DELETE /api/v1/credentials/:id":                {"credential.delete", "credential"},
+	// 应用编排配置：模板渲染值与部署配置直写发布链路
+	"PUT /api/v1/applications/:id/template-values":   {"application.update_template_values", "application"},
+	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
+	"POST /api/v1/users":                             {"user.invite", "user"},
+	"PUT /api/v1/users/:id/role":                     {"user.update_role", "user"},
+	"PUT /api/v1/users/:id/roles":                    {"user.update_roles", "user"},
+	"DELETE /api/v1/users/:id":                       {"user.delete", "user"},
+	"POST /api/v1/roles":                             {"role.create", "role"},
+	"PUT /api/v1/roles/:id":                          {"role.update", "role"},
+	"DELETE /api/v1/roles/:id":                       {"role.delete", "role"},
+	"PUT /api/v1/settings/notifications":             {"setting.update_notifications", "setting"},
+	"PUT /api/v1/settings/webhooks":                  {"setting.update_webhooks", "setting"},
+	"PUT /api/v1/settings/ldap":                      {"setting.update_ldap", "setting"},
+	"PUT /api/v1/settings/jenkins":                   {"setting.update_jenkins", "setting"},
+	"POST /api/v1/settings/ldap/sync":                {"setting.ldap_sync", "setting"},
+	// GitLab 仓库接入配置（模板仓等，含出站凭据）
+	"POST /api/v1/settings/gitlab/repos":       {"gitlab_repo.create", "gitlab_repo"},
+	"PUT /api/v1/settings/gitlab/repos/:id":    {"gitlab_repo.update", "gitlab_repo"},
+	"DELETE /api/v1/settings/gitlab/repos/:id": {"gitlab_repo.delete", "gitlab_repo"},
+	// Native 基础镜像库（与 build-credentials 同构的 settings CUD）
+	"POST /api/v1/settings/base-images":       {"base_image.create", "setting"},
+	"PUT /api/v1/settings/base-images/:id":    {"base_image.update", "setting"},
+	"DELETE /api/v1/settings/base-images/:id": {"base_image.delete", "setting"},
+	"POST /api/v1/applications/:id/pipeline":  {"pipeline.configure", "pipeline"},
+	"PUT /api/v1/pipelines/:id/nodes":         {"pipeline.configure_nodes", "pipeline"},
+	"POST /api/v1/pipelines/:id/build":        {"pipeline.build", "pipeline"},
+	// 流水线运行实例的编排操作
+	"POST /api/v1/pipeline-runs/:id/cancel": {"pipeline_run.cancel", "pipeline_run"},
+	"POST /api/v1/pipeline-runs/:id/retry":  {"pipeline_run.retry", "pipeline_run"},
+	"POST /api/v1/credentials":              {"credential.create", "credential"},
+	"PUT /api/v1/credentials/:id":           {"credential.update", "credential"},
+	"DELETE /api/v1/credentials/:id":        {"credential.delete", "credential"},
 	// Native 构建凭证（Maven/NPM/Git 私仓）生命周期
 	"POST /api/v1/settings/build-credentials":       {"build_credential.create", "setting"},
 	"PUT /api/v1/settings/build-credentials/:id":    {"build_credential.update", "setting"},
@@ -60,6 +80,18 @@ var auditRoutes = map[string]struct {
 	// R21 个人 API Token 生命周期（使用审计由认证路径首次使用记录）
 	"POST /api/v1/tokens":       {"token.create", "api_token"},
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
+	// 存量接管：execute/retry/rollback 直写 GitOps 仓库（preview 为只读预览，不审计）
+	"POST /api/v1/takeover/execute":                   {"takeover.execute", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/retry":           {"takeover.task_retry", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/rollback":        {"takeover.task_rollback", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
+	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},
+	"POST /api/v1/takeover/items/:itemID/sync":        {"takeover.sync", "takeover_item"},
+	// 制品库：仓库生命周期与制品上传/删除
+	"POST /api/v1/artifact-repositories":               {"artifact_repository.create", "artifact_repository"},
+	"DELETE /api/v1/artifact-repositories/:id":         {"artifact_repository.delete", "artifact_repository"},
+	"POST /api/v1/artifact-repositories/:id/artifacts": {"artifact.upload", "artifact"},
+	"DELETE /api/v1/artifacts/:id":                     {"artifact.delete", "artifact"},
 }
 
 // redactedValue 敏感字段打码后的占位值
@@ -196,9 +228,12 @@ func Audit(rec interface {
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
 		}
-		// network-test 无 :id 参数，资源 ID 用 namespace/name 拼接
+		// 无 :id 参数的路由资源 ID fallback：network-test 用 namespace/name 拼接，
+		// takeover items 用 :itemID（param 名非 id，需显式兼容）
 		if entry.ResourceID == "" {
-			if ns, name := c.Param("namespace"), c.Param("name"); ns != "" || name != "" {
+			if itemID := c.Param("itemID"); itemID != "" {
+				entry.ResourceID = itemID
+			} else if ns, name := c.Param("namespace"), c.Param("name"); ns != "" || name != "" {
 				entry.ResourceID = ns + "/" + name
 			}
 		}
