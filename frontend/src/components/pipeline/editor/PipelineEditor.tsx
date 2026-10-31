@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -17,6 +17,7 @@ import {
   ArrowLeftOutlined,
   BgColorsOutlined,
   PlusOutlined,
+  QuestionOutlined,
   RedoOutlined,
   SaveOutlined,
   UndoOutlined,
@@ -32,6 +33,7 @@ import CanvasNode from './CanvasNode'
 import StageNode from './StageNode'
 import NodePalette from './NodePalette'
 import PropertiesPanel from './PropertiesPanel'
+import ShortcutsModal from './ShortcutsModal'
 import { metaOfNode } from '../dagMeta'
 import type { DagFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
@@ -57,6 +59,7 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
   const wrapperRef = useRef<HTMLDivElement>(null)
   const { screenToFlowPosition, fitView, setCenter, getZoom } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const pendingDropped = useRef<string[]>([])
   // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
   const savedVersion = useRef<string | null>(null)
@@ -179,6 +182,11 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
   // undo/redo 快捷键（画布聚焦时生效）：Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做
   const onCanvasKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (e.key === '?' || e.key === '？') {
+        e.preventDefault()
+        setShortcutsOpen(true)
+        return
+      }
       const mod = e.ctrlKey || e.metaKey
       if (!mod) return
       const key = e.key.toLowerCase()
@@ -248,6 +256,14 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
             onClick={flow.redo}
           >
             重做
+          </Button>
+          <Button
+            icon={<QuestionOutlined />}
+            data-testid="open-shortcuts"
+            title="画布快捷键（?）"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            快捷键
           </Button>
           <Button
             icon={<PlusOutlined />}
@@ -381,6 +397,7 @@ function EditorInner({ pipelineId, applicationName, onBack, onDirtyChange }: Pip
           }}
         />
       </div>
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   )
 }

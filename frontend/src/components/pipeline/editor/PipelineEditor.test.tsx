@@ -284,4 +284,20 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     // 双击列头应进入重命名（Input 出现），而不是仅做视口平移
     expect(document.querySelector('[data-testid^="stage-rename-input-"]')).toBeTruthy()
   })
+
+  it('? 键打开快捷键速查，工具栏按钮同样可打开', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    const canvas = screen.getByTestId('dag-canvas')
+    // jsdom 不派发动画事件：antd Modal appear 卡在 opacity:0、关闭后 root 不卸载，
+    // 故以 .ant-modal 内联 display:none 作为开/关断言（testid 定位保证是本 Modal）
+    const modalBody = () => screen.getByTestId('shortcuts-modal').querySelector('.ant-modal')!
+    fireEvent.keyDown(canvas, { key: '?' })
+    expect(modalBody()).not.toHaveStyle({ display: 'none' })
+    fireEvent.click(screen.getByRole('button', { name: /close|关闭/i }))
+    await waitFor(() => expect(modalBody()).toHaveStyle({ display: 'none' }))
+    fireEvent.click(screen.getByTestId('open-shortcuts'))
+    expect(modalBody()).not.toHaveStyle({ display: 'none' })
+  })
 })
