@@ -238,7 +238,22 @@ func (n *PipelineNode) BeforeCreate(tx *gorm.DB) error {
 	if n.DependsOn == nil {
 		n.DependsOn = StringSlice{}
 	}
+	if err := EncryptConfigSecrets(n.Config); err != nil {
+		return err
+	}
 	return nil
+}
+
+// BeforeUpdate 对象路径保存（Save/Updates 结构体）时加密敏感键；
+// config 内 password/private_key 与 PipelineRunNode.ConfigSnapshot 共用同一 helper
+func (n *PipelineNode) BeforeUpdate(tx *gorm.DB) error {
+	return EncryptConfigSecrets(n.Config)
+}
+
+// AfterFind 读取路径解密敏感键：历史明文（无 enc:v1: 前缀）原样返回，
+// executor 与画布视图拿到的是明文，出接口掩码由 service 层负责
+func (n *PipelineNode) AfterFind(tx *gorm.DB) error {
+	return DecryptConfigSecrets(n.Config)
 }
 
 // PipelineRunNode 运行时节点状态（死数据）：name/type/config 冗余快照，
@@ -281,7 +296,17 @@ func (n *PipelineRunNode) BeforeCreate(tx *gorm.DB) error {
 	if n.Outputs == nil {
 		n.Outputs = JSONMap{}
 	}
+	// 快照来源为节点定义（已由 AfterFind 解密的明文 config），落库前同样加密
+	if err := EncryptConfigSecrets(n.ConfigSnapshot); err != nil {
+		return err
+	}
 	return nil
+}
+
+// AfterFind 读取路径解密快照敏感键：LoadRunGraph（executor 消费 config）与
+// 运行视图查询拿到明文，运行视图出接口掩码由 service 层负责
+func (n *PipelineRunNode) AfterFind(tx *gorm.DB) error {
+	return DecryptConfigSecrets(n.ConfigSnapshot)
 }
 
 // 失败原因来源：jenkins=上游原文提取；platform=平台推断（证据不足时不冒充上游原文）

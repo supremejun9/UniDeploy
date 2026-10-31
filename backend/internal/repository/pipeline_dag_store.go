@@ -42,18 +42,31 @@ func (r *PipelineRepository) LoadRunGraph(ctx context.Context, runID uuid.UUID) 
 	if len(runNodes) == 0 {
 		created := make([]*model.PipelineRunNode, 0, len(defs))
 		for _, def := range defs {
+			// 顶层克隆：ConfigSnapshot 与 def.Config 脱离引用关系——落库加密钩子
+			// 就地改 map，共享引用会把刚解密的定义 config 逆向污染回密文
+			snapshot := make(model.JSONMap, len(def.Config))
+			for k, v := range def.Config {
+				snapshot[k] = v
+			}
 			created = append(created, &model.PipelineRunNode{
 				RunID:          run.ID,
 				NodeID:         def.ID,
 				NodeName:       def.NodeName,
 				NodeType:       def.NodeType,
-				ConfigSnapshot: def.Config,
+				ConfigSnapshot: snapshot,
 				Status:         model.NodeStatusPending,
 				Outputs:        model.JSONMap{},
 			})
 		}
 		if err := r.db.WithContext(ctx).Create(&created).Error; err != nil {
 			return nil, nil, nil, err
+		}
+		// BeforeCreate 钩子已就地把快照加密落库；返回的 runNodes 与重读路径
+		// （Find 触发 AfterFind 解密）保持同一明文语义
+		for _, rn := range created {
+			if err := model.DecryptConfigSecrets(rn.ConfigSnapshot); err != nil {
+				return nil, nil, nil, err
+			}
 		}
 		runNodes = created
 	}
@@ -284,6 +297,11 @@ func (r *PipelineRepository) ReplaceNodes(ctx context.Context, pipelineID string
 		for _, def := range defs {
 			if old, ok := byName[def.NodeName]; ok {
 				def.ID = old.ID // 沿用旧 ID，走更新分支
+				// map Updates 携带的接收者为空结构体，BeforeUpdate 钩子摸不到 config，
+				// 落库加密在此显式执行（幂等，掩码回退的已密文原值不会二次加密）
+				if err := model.EncryptConfigSecrets(def.Config); err != nil {
+					return err
+				}
 				updates := map[string]any{
 					"node_type":       def.NodeType,
 					"config":          def.Config,

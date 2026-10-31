@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/errx"
 )
 
@@ -371,5 +374,113 @@ func TestGetRunNodeViewsEmptyAndMissing(t *testing.T) {
 	}
 	if _, err := svc.GetRunNodeViews(ctx, "00000000-0000-0000-0000-000000000000"); errx.Code(err) != 40401 {
 		t.Fatalf("不存在的运行应 404，实际 %v", err)
+	}
+}
+
+// rawNodeConfig 绕过模型钩子直查节点行原始 config（断言落库密文用）
+func rawNodeConfig(t *testing.T, query string, id string) model.JSONMap {
+	t.Helper()
+	db := testServiceDB(t)
+	var raw string
+	if err := db.Raw(query, id).Scan(&raw).Error; err != nil {
+		t.Fatalf("直查原始行失败: %v", err)
+	}
+	cfg := model.JSONMap{}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("解析原始 config 失败: %v", err)
+	}
+	return cfg
+}
+
+// 落库加密：保存后直查 DB，config 中 password/private_key 为密文（恰一层前缀），
+// 非敏感键明文原样；掩码回退后的原值不得二次加密；读取接口掩码不变
+func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
+	_, svc, pipeline := seedNodesFixture(t)
+	ctx := context.Background()
+	sshNode := func(pw, key string) SaveNodesInput {
+		return SaveNodesInput{
+			NodeName: "ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.1", "password": pw, "private_key": key},
+		}
+	}
+	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{sshNode("s3cret", "pk-1")}, "")
+	if err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	nodeID := first.Nodes[0].ID
+	cfg := rawNodeConfig(t, "SELECT config FROM pipeline_nodes WHERE id = ?", nodeID)
+	for _, key := range []string{"password", "private_key"} {
+		s, _ := cfg[key].(string)
+		if !strings.HasPrefix(s, "enc:v1:") {
+			t.Fatalf("库中 %s 应为密文，实际 %q", key, s)
+		}
+		if strings.Count(s, "enc:v1:") != 1 {
+			t.Fatalf("库中 %s 应恰一层密文前缀，实际 %q", key, s)
+		}
+	}
+	want := map[string]string{"password": "s3cret", "private_key": "pk-1"}
+	for key, plain := range want {
+		got, err := crypto.DecryptIfEncrypted(cfg[key].(string))
+		if err != nil || got != plain {
+			t.Fatalf("库中 %s 解密应得原值 %q，实际 %q (err=%v)", key, plain, got, err)
+		}
+	}
+	if cfg["host"] != "10.0.0.1" {
+		t.Fatalf("非敏感键应明文原样，实际 %v", cfg["host"])
+	}
+
+	// 掩码回退保存：password 带 ****** 回退原值，库中不得出现双重加密
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{sshNode(sensitiveMask, "")}, ""); err != nil {
+		t.Fatalf("掩码回写保存失败: %v", err)
+	}
+	cfg = rawNodeConfig(t, "SELECT config FROM pipeline_nodes WHERE id = ?", nodeID)
+	pwd, _ := cfg["password"].(string)
+	if !strings.HasPrefix(pwd, "enc:v1:") || strings.Count(pwd, "enc:v1:") != 1 {
+		t.Fatalf("掩码回退后库中密码应保持单层密文，实际 %q", pwd)
+	}
+	if got, err := crypto.DecryptIfEncrypted(pwd); err != nil || got != "s3cret" {
+		t.Fatalf("掩码回退后库中密码解密应得原值，实际 %q (err=%v)", got, err)
+	}
+	if got := cfg["private_key"]; got != "" {
+		t.Fatalf("原值为空应存空串，实际 %v", got)
+	}
+}
+
+// 执行链路：LoadRunGraph 的 defs 与 run_nodes 均为解密明文（executor 消费），
+// 而 run_nodes.config_snapshot 落库为密文
+func TestLoadRunGraphSnapshotPlaintextForExecutor(t *testing.T) {
+	repo, svc, pipeline := seedNodesFixture(t)
+	ctx := context.Background()
+	in := SaveNodesInput{
+		NodeName: "ssh",
+		NodeType: model.NodeTypeSSHDeploy,
+		Config:   model.JSONMap{"host": "10.0.0.1", "password": "s3cret"},
+	}
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{in}, ""); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	run := newPendingRun(t, repo, pipeline.ID)
+	runUUID, err := uuid.Parse(run.ID)
+	if err != nil {
+		t.Fatalf("运行 ID 非法: %v", err)
+	}
+	_, defs, runNodes, err := repo.LoadRunGraph(ctx, runUUID)
+	if err != nil {
+		t.Fatalf("加载运行图失败: %v", err)
+	}
+	if got := defs[0].Config["password"]; got != "s3cret" {
+		t.Fatalf("executor 读 defs 应得明文密码，实际 %v", got)
+	}
+	if got := runNodes[0].ConfigSnapshot["password"]; got != "s3cret" {
+		t.Fatalf("executor 读快照应得明文密码，实际 %v", got)
+	}
+	cfg := rawNodeConfig(t, "SELECT config_snapshot FROM pipeline_run_nodes WHERE id = ?", runNodes[0].ID)
+	pwd, _ := cfg["password"].(string)
+	if !strings.HasPrefix(pwd, "enc:v1:") {
+		t.Fatalf("库中 config_snapshot 密码应为密文，实际 %q", pwd)
+	}
+	if got, err := crypto.DecryptIfEncrypted(pwd); err != nil || got != "s3cret" {
+		t.Fatalf("库中 config_snapshot 解密应得原值，实际 %q (err=%v)", got, err)
 	}
 }
