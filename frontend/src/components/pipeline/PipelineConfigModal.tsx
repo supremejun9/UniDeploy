@@ -1,0 +1,224 @@
+import { DownOutlined, PartitionOutlined } from '@ant-design/icons'
+import { Alert, Button, Form, Input, Modal, Radio, Select, Space, Switch, Typography } from 'antd'
+import type { FormInstance } from 'antd'
+import type { Pipeline } from '../../types/pipeline'
+import type { ParamPair } from './panelParamUtils'
+
+export interface PipelineFormValues {
+  provider: 'jenkins' | 'native' | 'dag'
+  jenkins_job_name: string
+  params: ParamPair[]
+  native_dockerfile_path: string
+  native_base_image: string
+  native_build_credential_ids: string[]
+  auto_trigger: boolean
+}
+
+const buildCredTypeLabels: Record<string, string> = {
+  maven_settings: 'Maven',
+  npmrc: 'NPM',
+  git_token: 'Git Token',
+}
+
+interface PipelineConfigModalProps {
+  open: boolean
+  pipeline?: Pipeline
+  canManage: boolean
+  submitting: boolean
+  /** Form 实例由 Panel 持有：打开前回显配置 */
+  form: FormInstance<PipelineFormValues>
+  baseImageOptions: { value: string; label: string }[]
+  baseImageLoading: boolean
+  baseImageError: boolean
+  buildCredentialOptions: { id: string; name: string; type: string }[]
+  buildCredentialLoading: boolean
+  buildCredentialError: boolean
+  onCancel: () => void
+  onSubmit: (values: PipelineFormValues) => void
+  /** 「进入编排画布」：先置位跳转标记再走保存提交，成功后由 Panel 跳画布 */
+  onEnterCanvas: () => void
+}
+
+export default function PipelineConfigModal({
+  open,
+  pipeline,
+  canManage,
+  submitting,
+  form,
+  baseImageOptions,
+  baseImageLoading,
+  baseImageError,
+  buildCredentialOptions,
+  buildCredentialLoading,
+  buildCredentialError,
+  onCancel,
+  onSubmit,
+  onEnterCanvas,
+}: PipelineConfigModalProps) {
+  return (
+    <Modal
+      title={pipeline ? '修改流水线配置' : '配置流水线'}
+      open={open}
+      onCancel={onCancel}
+      onOk={() => form.submit()}
+      confirmLoading={submitting}
+      okText="保存"
+      cancelText="取消"
+      destroyOnClose
+      width={560}
+    >
+      <Form<PipelineFormValues>
+        form={form}
+        layout="vertical"
+        initialValues={{ auto_trigger: false }}
+        onFinish={onSubmit}
+      >
+        <Form.Item name="provider" label="构建引擎">
+          <Radio.Group
+            disabled={!canManage}
+            options={[
+              { value: 'jenkins', label: 'Jenkins' },
+              { value: 'native', label: '原生构建' },
+              { value: 'dag', label: '可视化编排 (DAG)' },
+            ]}
+          />
+        </Form.Item>
+        {pipeline && (
+          <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
+            可切换引擎：切换后新构建走新引擎，历史构建记录仍按各自引擎回看
+          </Typography.Text>
+        )}
+        <Form.Item noStyle shouldUpdate={(p, c) => p.provider !== c.provider}>
+          {({ getFieldValue }) => {
+            if (getFieldValue('provider') === 'native')
+              return (
+              <>
+                <Form.Item
+                  name="native_dockerfile_path"
+                  label="Dockerfile 路径"
+                  extra="仓库内绝对路径；留空使用应用配置的 Dockerfile 路径"
+                >
+                  <Input placeholder="/Dockerfile" />
+                </Form.Item>
+                <Form.Item
+                  name="native_base_image"
+                  label="基础镜像"
+                  extra={
+                    baseImageError
+                      ? '镜像库暂不可用，请稍后重试或联系管理员'
+                      : '从系统设置 → 基础镜像库中选择；需 Dockerfile 第一行为 FROM ${BUILD_BASE_IMAGE}，留空使用 Dockerfile 自带的 FROM'
+                  }
+                >
+                  <Select
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder={
+                      baseImageError
+                        ? '镜像库暂不可用'
+                        : baseImageOptions.length > 0
+                          ? '选择基础镜像'
+                          : '镜像库为空，请到系统设置 → 基础镜像中添加'
+                    }
+                    loading={baseImageLoading}
+                    options={baseImageOptions}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name="native_build_credential_ids"
+                  label="构建凭证"
+                  extra="私有依赖库凭证（Maven settings.xml / NPM .npmrc / Git 私仓令牌），构建期挂载进构建容器；在系统设置 → 构建凭证中维护"
+                >
+                  <Select
+                    mode="multiple"
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder={buildCredentialError ? '构建凭证库暂不可用' : '选择依赖库凭证'}
+                    loading={buildCredentialLoading}
+                    options={buildCredentialOptions.map((o) => ({
+                      value: o.id,
+                      label: `${o.name} (${buildCredTypeLabels[o.type] ?? o.type})`,
+                    }))}
+                  />
+                </Form.Item>
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 16 }}
+                  message="原生构建在平台集群内执行（BuildKit），从应用配置的 Git 仓库拉取代码并推送镜像"
+                />
+              </>
+            )
+            if (getFieldValue('provider') === 'dag')
+              return (
+                <>
+                  <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 16 }}
+                    message="DAG 流水线的节点与依赖关系在编排画布中维护，此处无需填写构建配置"
+                  />
+                  <Button
+                    type="primary"
+                    size="large"
+                    block
+                    icon={<PartitionOutlined />}
+                    disabled={!canManage}
+                    onClick={onEnterCanvas}
+                  >
+                    进入编排画布
+                  </Button>
+                  <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+                    将先保存引擎配置，再打开画布编辑节点与连线
+                  </Typography.Text>
+                </>
+              )
+            return (
+              <Form.Item
+                name="jenkins_job_name"
+                label="Jenkins Job 名"
+                rules={[{ required: true, message: 'Jenkins Job 名不能为空' }]}
+                extra="支持文件夹路径，如 team/user-service"
+              >
+                <Input placeholder="user-service/build" />
+              </Form.Item>
+            )
+          }}
+        </Form.Item>
+        <Form.Item label="默认构建参数" style={{ marginBottom: 0 }}>
+          <Form.List name="params">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map((field) => (
+                  <Space key={field.key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
+                    <Form.Item name={[field.name, 'key']} noStyle>
+                      <Input placeholder="参数名，如 BRANCH" style={{ width: 180 }} />
+                    </Form.Item>
+                    <Form.Item name={[field.name, 'value']} noStyle>
+                      <Input placeholder="值，如 main" style={{ width: 220 }} />
+                    </Form.Item>
+                    <Button type="text" danger onClick={() => remove(field.name)}>
+                      删除
+                    </Button>
+                  </Space>
+                ))}
+                <Button type="dashed" block icon={<DownOutlined />} onClick={() => add({ key: '', value: '' })}>
+                  添加参数
+                </Button>
+              </>
+            )}
+          </Form.List>
+        </Form.Item>
+        <Form.Item
+          name="auto_trigger"
+          label="Git push 自动触发"
+          valuePropName="checked"
+          extra="开启后，代码推送到匹配的仓库时自动触发构建（需平台配置 Git Webhook）"
+        >
+          <Switch />
+        </Form.Item>
+      </Form>
+    </Modal>
+  )
+}
