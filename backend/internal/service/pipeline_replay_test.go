@@ -33,11 +33,11 @@ func (e *blockingReplayEngine) Run(ctx context.Context, runID uuid.UUID) error {
 	return nil
 }
 
-func (e *blockingReplayEngine) RegisterExecutor(pipeline.TaskExecutor) {}
+func (e *blockingReplayEngine) RegisterExecutor(pipeline.TaskExecutor)  {}
 func (e *blockingReplayEngine) Cancel(context.Context, uuid.UUID) error { return nil }
 
 // TestStartReplayDAGRun 恢复重放生命周期：重放 goroutine 使用调用方注入的 ctx
-//（leader 任期派生），ctx 取消后 goroutine 退出、DrainReplays 归零；
+// （leader 任期派生），ctx 取消后 goroutine 退出、DrainReplays 归零；
 // ctx 未取消时排空等待不误放行
 func TestStartReplayDAGRun(t *testing.T) {
 	svc := NewPipelineService(nil, nil, nil)
