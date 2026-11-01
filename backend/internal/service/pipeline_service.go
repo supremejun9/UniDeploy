@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -51,6 +52,10 @@ type PipelineService struct {
 
 	// pollers 轮询生命周期管理（R10 收拢自 deployment/pipeline 两份复制实现）
 	pollers *poller.Manager[string]
+
+	// replayWg 在途 DAG 恢复重放 goroutine 计数（RecoverActiveRuns 拉起）：
+	// 失主排空等待归零，防止分区失主的旧重放与新 leader 恢复双拉起同一 run
+	replayWg sync.WaitGroup
 }
 
 func NewPipelineService(
@@ -984,7 +989,12 @@ func (s *PipelineService) startPolling(runID string) {
 // - dag 运行交 DAG 引擎重放恢复（engine.Run 支持 running 状态重入）；引擎未装配则收敛失败
 // - Jenkins/Native 已配置时重新拉起轮询（从当前状态收敛）
 // - 未配置引擎或已超轮询超时：直接收敛为 failed，避免记录永久悬挂
-func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int, expired int, err error) {
+//
+// ctx 约束扫描查询；replayCtx 承载重放 goroutine 生命周期——必须为 leader
+// 任期派生 ctx（startLeaderTasks 传入），失主取消后引擎把在跑节点收敛 aborted，
+// 新 leader 只恢复 pending/running，已终态 run 不再重放，避免双拉起双发 Job/通知。
+// 用户请求路径的异步（TriggerBuild/RetryDAGRun）不受此约束，仍用 WithoutCancel
+func (s *PipelineService) RecoverActiveRuns(ctx context.Context, replayCtx context.Context) (recovered int, expired int, err error) {
 	runs, err := s.pipelines.ListRunsByStatuses(ctx, []string{
 		model.PipelineRunStatusPending,
 		model.PipelineRunStatusRunning,
@@ -1006,7 +1016,7 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 				expired++
 				continue
 			}
-			go func() { _ = s.dagEngine.Run(context.Background(), runID) }()
+			s.startReplayDAGRun(replayCtx, runID)
 			recovered++
 			logger.L.Info("恢复 DAG 运行（引擎重放）", zap.String("run", run.ID))
 			continue
@@ -1030,6 +1040,37 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context) (recovered int,
 		logger.L.Info("恢复在途构建轮询", zap.String("run", run.ID), zap.String("provider", run.Provider), zap.String("locator", s.locatorFor(run.ID)))
 	}
 	return recovered, expired, nil
+}
+
+// startReplayDAGRun 拉起 DAG 引擎恢复重放 goroutine：ctx 由调用方给定（leader
+// 任期派生，失主取消），计入 replayWg 供失主排空等待。与触发路径（WithoutCancel）
+// 区分：仅 leader 恢复重放需要绑定 leader 生命周期。引擎对 ctx 取消的语义为
+// 在跑节点转 aborted、run 经 FinishRun（WithoutCancel）收敛 aborted 终态，
+// aborted 支持断点续跑重试，与用户主动取消同语义
+func (s *PipelineService) startReplayDAGRun(ctx context.Context, runID uuid.UUID) {
+	s.replayWg.Add(1)
+	safego.Go("pipeline.dagReplay", func() {
+		defer s.replayWg.Done()
+		if err := s.dagEngine.Run(ctx, runID); err != nil {
+			logger.L.Error("DAG 流水线恢复重放失败", zap.String("run", runID.String()), zap.Error(err))
+		}
+	})
+}
+
+// DrainReplays 优雅关停：等待在途 DAG 恢复重放 goroutine 退出（重放 ctx 随
+// leader ctx 取消，引擎收敛 aborted 终态后归零；受 ctx 超时约束，超时放弃告警，
+// 未完成部分由新 leader 恢复兜底）
+func (s *PipelineService) DrainReplays(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		s.replayWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		logger.L.Warn("等待 DAG 恢复重放退出超时", zap.Error(ctx.Err()))
+	}
 }
 
 // expireRun 恢复阶段将悬挂运行收敛为 failed（供引擎未配置/超时/DAG 引擎缺失场景复用）

@@ -4,6 +4,8 @@ package main
 //
 // 仅 leader 执行的后台任务完整清单（非 leader 副本只服务 HTTP/WS，读接口无状态）：
 //  1. RecoverActiveDeployments / RecoverActiveRuns —— 启动时在途部署/构建恢复
+//     （DAG 重放 goroutine 绑定本任期 leader ctx：失主取消 → 引擎收敛 aborted
+//     终态，新 leader 不再重放同一 run，排空时经 DrainReplays 等待退出）
 //  2. approval.autoExpireScanner —— 审批超时扫描与孤儿审批单清理
 //  3. outbox.dispatcher —— 通知发件箱派发（领取为 SKIP LOCKED，本就多副本安全，
 //     收敛到 leader 执行是为减少重复投递尝试）
@@ -77,13 +79,15 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 不恢复则 pending/running 的部署/构建记录永久悬挂（滚动更新场景必现）。
 	// 同步执行：单实例形态保持「恢复完成才起 HTTP」的原行为；
 	// 选主形态在 OnStartedLeading 的独立 goroutine 内执行，不阻塞选主循环
+	// 恢复扫描用 30s 超时 ctx；重放 goroutine 用本任期 leader ctx：
+	// 失主取消后引擎把在跑 run 收敛 aborted 终态，新 leader 不再重放同一 run
 	recCtx, recCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if recovered, expired, err := d.deploySvc.RecoverActiveDeployments(recCtx); err != nil {
 		logger.L.Warn("恢复在途部署失败", zap.Error(err))
 	} else if recovered > 0 || expired > 0 {
 		logger.L.Info("在途部署恢复完成", zap.Int("recovered", recovered), zap.Int("expired", expired))
 	}
-	if recovered, expired, err := d.pipelineSvc.RecoverActiveRuns(recCtx); err != nil {
+	if recovered, expired, err := d.pipelineSvc.RecoverActiveRuns(recCtx, ctx); err != nil {
 		logger.L.Warn("恢复在途构建失败", zap.Error(err))
 	} else if recovered > 0 || expired > 0 {
 		logger.L.Info("在途构建恢复完成", zap.Int("recovered", recovered), zap.Int("expired", expired))
@@ -315,9 +319,11 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 排空：取消全部任务并等待在途工作退出（超时放弃，未完成部分由 leader 切换后恢复兜底）
 	return func(drainCtx context.Context) {
 		cancel()
-		// 轮询/发件箱/事件分发在途 goroutine 排空：硬杀会丢失终态收敛与投递时机
+		// 轮询/发件箱/事件分发在途 goroutine 排空：硬杀会丢失终态收敛与投递时机；
+		// DAG 恢复重放随 leader ctx 取消收敛 aborted，此处等待其退出
 		d.deploySvc.DrainPollers(drainCtx)
 		d.pipelineSvc.DrainPollers(drainCtx)
+		d.pipelineSvc.DrainReplays(drainCtx)
 		d.outboxDispatcher.GracefulStop(drainCtx)
 		d.eventDispatcher.GracefulStop(drainCtx)
 		for name, done := range map[string]chan struct{}{
