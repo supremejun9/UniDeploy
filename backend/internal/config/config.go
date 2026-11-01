@@ -172,6 +172,17 @@ type RetentionConfig struct {
 	OutboxDays int
 	// ArtifactDays 制品记录保留天数（默认 0=关闭 TTL 清理）
 	ArtifactDays int
+	// RunDays 终态构建运行（success/failed/aborted）保留天数（默认 90，保守取值）：
+	// pipeline_run_nodes 随 run 级联删除，节点日志快照最大 256K 字符/节点，
+	// 是膨胀最快的业务表之一
+	RunDays int
+	// PlatformEventDays 已终态平台事件（sent/failed）保留天数（默认 30）：
+	// 每次部署/审批/节点状态变更均写入，增长最快的表（默认保留期最短）
+	PlatformEventDays int
+	// DeploymentDays 终态部署记录（含关联审批单）保留天数（默认 180）：
+	// 部署历史是运维回溯与审计依据，保留期取保守值
+	DeploymentDays int
+	// 0 = 关闭对应表的清理（各字段独立生效）
 }
 
 type RedisConfig struct {
@@ -391,9 +402,12 @@ func Load() *Config {
 			StaleActiveDays: getEnvInt("DEPLOYMENT_STALE_THRESHOLD_DAYS", 7, release),
 		},
 		Retention: RetentionConfig{
-			AuditDays:    getEnvInt("AUDIT_RETENTION_DAYS", 180, release),
-			OutboxDays:   getEnvInt("OUTBOX_RETENTION_DAYS", 30, release),
-			ArtifactDays: getEnvInt("ARTIFACT_RETENTION_DAYS", 0, release),
+			AuditDays:         getEnvInt("AUDIT_RETENTION_DAYS", 180, release),
+			OutboxDays:        getEnvInt("OUTBOX_RETENTION_DAYS", 30, release),
+			ArtifactDays:      getEnvInt("ARTIFACT_RETENTION_DAYS", 0, release),
+			RunDays:           getEnvInt("RETENTION_RUN_DAYS", 90, release),
+			PlatformEventDays: getEnvInt("RETENTION_PLATFORM_EVENT_DAYS", 30, release),
+			DeploymentDays:    getEnvInt("RETENTION_DEPLOYMENT_DAYS", 180, release),
 		},
 		Redis: RedisConfig{
 			Addr:     getEnvString("REDIS_ADDR", ""),

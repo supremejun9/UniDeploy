@@ -495,3 +495,41 @@ func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff t
 func (r *DeploymentRepository) UpdateGitOpsImage(ctx context.Context, id, image string) error {
 	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).Where("id = ?", id).Update("git_ops_image", image).Error
 }
+
+// DeleteTerminalRecordsBefore 分批删除 created_at 早于 cutoff 的终态部署记录及其关联审批单。
+// deployment_approvals.deployment_id 外键无级联（migrations/0006）且带软删：
+// 须先 Unscoped 物理删审批行（软删行同样占用外键引用，不删则记录删除违反外键），
+// 同一事务内再删记录；非终态（pending/running/approved）记录不清理。
+// 返回删除的记录数（审批行不计入）
+func (r *DeploymentRepository) DeleteTerminalRecordsBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	var deleted int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Model(&model.DeploymentRecord{}).
+			Select("id").
+			Where("status IN ? AND created_at < ?", []string{
+				model.DeploymentStatusSuccess, model.DeploymentStatusFailed,
+				model.DeploymentStatusRollback, model.DeploymentStatusRejected,
+			}, cutoff).
+			Order("created_at").
+			Limit(batchLimit).
+			Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Unscoped().
+			Where("deployment_id IN ?", ids).
+			Delete(&model.DeploymentApproval{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id IN ?", ids).Delete(&model.DeploymentRecord{})
+		deleted = res.RowsAffected
+		return res.Error
+	})
+	return deleted, err
+}

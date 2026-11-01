@@ -152,7 +152,9 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		}
 	})
 
-	// 5. 数据保留策略（R07）：audit_logs（默认 180 天）/ outbox 终态（默认 30 天）/ 制品 TTL（默认关闭）。
+	// 5. 数据保留策略（R07）：audit_logs（默认 180 天）/ outbox 终态（默认 30 天）/
+	// 制品 TTL（默认关闭）/ platform_events 已终态事件（默认 30 天）/
+	// 终态 pipeline_runs 含节点与审批单（默认 90 天）/ 终态部署记录含审批单（默认 180 天）。
 	// 启动后随机抖动 0-30 分钟再执行首轮，之后每 24 小时一轮；
 	// 分批幂等删除，重复执行安全（leader-only 后抖动仅是错峰价值）
 	retentionDone := make(chan struct{})
@@ -176,6 +178,9 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 				{"audit_logs", d.cfg.Retention.AuditDays, d.retentionSvc.CleanAuditLogs},
 				{"notification_outbox", d.cfg.Retention.OutboxDays, d.retentionSvc.CleanOutbox},
 				{"artifacts", d.cfg.Retention.ArtifactDays, d.retentionSvc.CleanArtifacts},
+				{"platform_events", d.cfg.Retention.PlatformEventDays, d.retentionSvc.CleanPlatformEvents},
+				{"pipeline_runs", d.cfg.Retention.RunDays, d.retentionSvc.CleanPipelineRuns},
+				{"deployment_records", d.cfg.Retention.DeploymentDays, d.retentionSvc.CleanDeploymentRecords},
 			}
 			for _, j := range jobs {
 				if j.days <= 0 {

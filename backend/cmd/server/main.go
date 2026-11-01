@@ -203,7 +203,7 @@ func main() {
 		logger.L.Warn("REDIS_ADDR 未配置，WS 票据与登录限流使用进程内存实现（单副本模式）")
 	}
 
-	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo)
+	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo, eventRepo, pipelineRepo, deployRepo)
 
 	// 通知发件箱派发器（Start 在 leader-only 装配内调用）
 	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)

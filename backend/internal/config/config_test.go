@@ -155,3 +155,33 @@ func TestValidateEncryptKeyMatchesCryptoInit(t *testing.T) {
 		}
 	}
 }
+
+// Retention 保留期配置：默认值（run 90/平台事件 30/部署 180）与 env 覆盖，
+// 0 = 关闭对应表清理（leader 任务按 days<=0 跳过）
+func TestRetentionConfigEnv(t *testing.T) {
+	t.Run("默认值", func(t *testing.T) {
+		// 置空串：getEnvInt 对空值返回默认值，避免宿主环境变量干扰断言
+		t.Setenv("RETENTION_RUN_DAYS", "")
+		t.Setenv("RETENTION_PLATFORM_EVENT_DAYS", "")
+		t.Setenv("RETENTION_DEPLOYMENT_DAYS", "")
+		cfg := Load()
+		if cfg.Retention.RunDays != 90 {
+			t.Fatalf("RETENTION_RUN_DAYS 默认应为 90，实际 %d", cfg.Retention.RunDays)
+		}
+		if cfg.Retention.PlatformEventDays != 30 {
+			t.Fatalf("RETENTION_PLATFORM_EVENT_DAYS 默认应为 30，实际 %d", cfg.Retention.PlatformEventDays)
+		}
+		if cfg.Retention.DeploymentDays != 180 {
+			t.Fatalf("RETENTION_DEPLOYMENT_DAYS 默认应为 180，实际 %d", cfg.Retention.DeploymentDays)
+		}
+	})
+	t.Run("env 覆盖与 0 关闭", func(t *testing.T) {
+		t.Setenv("RETENTION_RUN_DAYS", "7")
+		t.Setenv("RETENTION_PLATFORM_EVENT_DAYS", "0")
+		t.Setenv("RETENTION_DEPLOYMENT_DAYS", "365")
+		cfg := Load()
+		if cfg.Retention.RunDays != 7 || cfg.Retention.PlatformEventDays != 0 || cfg.Retention.DeploymentDays != 365 {
+			t.Fatalf("env 覆盖未生效: %+v", cfg.Retention)
+		}
+	})
+}

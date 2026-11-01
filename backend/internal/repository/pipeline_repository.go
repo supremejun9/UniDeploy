@@ -277,3 +277,45 @@ func (r *PipelineRepository) FindLatestActiveByPipeline(ctx context.Context, pip
 	}
 	return &run, nil
 }
+
+// DeleteFinishedRunsBefore 分批删除 created_at 早于 cutoff 的终态（success/failed/aborted）运行。
+// pipeline_run_nodes（含最大 256K 字符/节点的日志快照）与 pipeline_approvals 的
+// run_id 外键为 ON DELETE CASCADE（migrations/0042、0044），删 run 即级联清理；
+// pending/running 运行不清理（可能仍待恢复/跟踪）
+// DeleteFinishedRunsBefore 分批删除 created_at 早于 cutoff 的终态（success/failed/aborted）运行，
+// 同批先删其运行节点（含最大 256K 字符/节点的日志快照）与审批单，返回删除的 run 数。
+// 子表外键不依赖数据库级联：model 标签无 OnDelete（AutoMigrate 建的约束为 RESTRICT），
+// 仅 migrations/0042、0044 的 SQL 声明 CASCADE，显式删除对两类 schema 都安全；
+// pending/running 运行不清理（可能仍待恢复/跟踪）
+func (r *PipelineRepository) DeleteFinishedRunsBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	var deleted int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Model(&model.PipelineRun{}).
+			Select("id").
+			Where("status IN ? AND created_at < ?", []string{
+				model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted,
+			}, cutoff).
+			Order("created_at").
+			Limit(batchLimit).
+			Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Where("run_id IN ?", ids).Delete(&model.PipelineApproval{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("run_id IN ?", ids).Delete(&model.PipelineRunNode{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id IN ?", ids).Delete(&model.PipelineRun{})
+		deleted = res.RowsAffected
+		return res.Error
+	})
+	return deleted, err
+}

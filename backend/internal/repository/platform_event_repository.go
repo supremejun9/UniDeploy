@@ -96,6 +96,23 @@ func (r *PlatformEventRepository) ClaimPending(ctx context.Context, limit int) (
 	return rows, nil
 }
 
+// DeleteTerminalBefore 分批删除 created_at 早于 cutoff 的已终态（sent/failed）事件。
+// pending/sending 在途事件不清理（可能仍待重试分发），
+// 供保留策略周期清理（platform_events 每次部署/审批/节点状态变更都写入，无限增长）
+func (r *PlatformEventRepository) DeleteTerminalBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	res := r.db.WithContext(ctx).
+		Where("id IN (?)", r.db.Model(&model.PlatformEvent{}).
+			Select("id").
+			Where("status IN ? AND created_at < ?", []string{model.EventStatusSent, model.EventStatusFailed}, cutoff).
+			Order("created_at").
+			Limit(batchLimit)).
+		Delete(&model.PlatformEvent{})
+	return res.RowsAffected, res.Error
+}
+
 // MarkSent 分发成功
 func (r *PlatformEventRepository) MarkSent(ctx context.Context, id string) error {
 	now := time.Now()
