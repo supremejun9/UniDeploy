@@ -34,6 +34,7 @@ type Config struct {
 	GitOps       GitOpsConfig
 	Leader       LeaderConfig
 	S3           S3Config
+	Artifact     ArtifactConfig
 }
 
 type ServerConfig struct {
@@ -225,9 +226,19 @@ type S3Config struct {
 	SecretKey string
 	// BucketWorkspace 工作区桶名（S3_BUCKET_WORKSPACE，默认 unideploy-workspace）
 	BucketWorkspace string
+	// BucketArtifacts 制品库桶名（S3_BUCKET_ARTIFACTS，默认 unideploy-artifacts）：
+	// 独立于工作区桶，仅 ARTIFACT_STORAGE_BACKEND=s3 时使用
+	BucketArtifacts string
 	// Secure 是否 TLS（S3_SECURE，默认 false——compose/集群内网明文；
 	// endpoint 显式带 https:// 前缀时强制 true）
 	Secure bool
+}
+
+// ArtifactConfig 制品库配置
+type ArtifactConfig struct {
+	// StorageBackend 制品存储后端（ARTIFACT_STORAGE_BACKEND）：
+	// "local"（默认，容器内文件系统）/ "s3"（S3 兼容对象存储，多副本共享一致视图）
+	StorageBackend string
 }
 
 type NotifyConfig struct {
@@ -428,7 +439,11 @@ func Load() *Config {
 			AccessKey:       getEnvString("S3_ACCESS_KEY", ""),
 			SecretKey:       getEnvString("S3_SECRET_KEY", ""),
 			BucketWorkspace: getEnvString("S3_BUCKET_WORKSPACE", "unideploy-workspace"),
+			BucketArtifacts: getEnvString("S3_BUCKET_ARTIFACTS", "unideploy-artifacts"),
 			Secure:          getEnvBool("S3_SECURE", false, release),
+		},
+		Artifact: ArtifactConfig{
+			StorageBackend: strings.ToLower(strings.TrimSpace(getEnvString("ARTIFACT_STORAGE_BACKEND", "local"))),
 		},
 	}
 	cfg.validate()

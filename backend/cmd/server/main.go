@@ -7,6 +7,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -150,18 +151,37 @@ func main() {
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
-	// 制品存储：本地文件系统（ARTIFACT_STORAGE_DIR 可覆盖根目录），OSS 后端预留
-	artifactStorage, artifactStorageErr := artifact.NewStorage("local", os.Getenv("ARTIFACT_STORAGE_DIR"))
+	// 制品存储：后端按 ARTIFACT_STORAGE_BACKEND 选择（local 默认 / s3）；
+	// s3 复用 S3_* 连接配置（同一 MinIO 集群），桶独立于 git_clone 工作区桶。
+	// 初始化失败仅告警，制品功能不可用（与 local 后端失败路径一致）
+	var artifactS3Opts artifact.S3Options
+	if strings.EqualFold(strings.TrimSpace(cfg.Artifact.StorageBackend), "s3") {
+		artifactS3Opts = artifact.S3Options{
+			Endpoint:  cfg.S3.Endpoint,
+			AccessKey: cfg.S3.AccessKey,
+			SecretKey: cfg.S3.SecretKey,
+			Bucket:    cfg.S3.BucketArtifacts,
+			Secure:    cfg.S3.Secure,
+		}
+	}
+	artifactStorage, artifactStorageErr := artifact.NewStorage(cfg.Artifact.StorageBackend, os.Getenv("ARTIFACT_STORAGE_DIR"), artifactS3Opts)
 	if artifactStorageErr != nil {
-		logger.L.Warn("制品本地存储初始化失败，制品功能将不可用", zap.Error(artifactStorageErr))
+		logger.L.Warn("制品存储初始化失败，制品功能将不可用", zap.Error(artifactStorageErr))
+	}
+	if s3Store, ok := artifactStorage.(*artifact.S3Storage); ok {
+		if err := s3Store.EnsureBucket(context.Background()); err != nil {
+			logger.L.Warn("制品桶不可用（制品上传/下载将失败）", zap.String("bucket", s3Store.Bucket()), zap.Error(err))
+		}
 	}
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 
-	// R13 制品磁盘用量导出（leader-only，见 leader_tasks.go）的扫描根目录；
-	// 制品存储不可用时为空，导出任务跳过
-	storageRoot := ""
-	if localStore, ok := artifactStorage.(*artifact.LocalStorage); ok {
-		storageRoot = localStore.Root()
+	// R13 制品用量导出（leader-only，见 leader_tasks.go）的统计入口：
+	// 按后端分派（local 目录扫描 / s3 桶聚合）；制品存储不可用时为 nil，导出任务跳过
+	var artifactUsage artifact.UsageReporter
+	if artifactStorage != nil {
+		if reporter, ok := artifactStorage.(artifact.UsageReporter); ok {
+			artifactUsage = reporter
+		}
 	}
 	authSvc.SetLDAP(ldapSvc)
 
@@ -350,7 +370,7 @@ func main() {
 		retentionSvc:     retentionSvc,
 		ldapSvc:          ldapSvc,
 		appSvc:           appSvc,
-		storageRoot:      storageRoot,
+		artifactUsage:    artifactUsage,
 	}
 	var taskMu sync.Mutex
 	var drainLeaderTasks func(context.Context)

@@ -127,6 +127,10 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-unideploy}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-change-me-strong-password}
       S3_BUCKET_WORKSPACE: ${S3_BUCKET_WORKSPACE:-unideploy-workspace}
+      # 制品存储后端（local 默认，容器内文件系统；s3 = S3_BUCKET_ARTIFACTS 桶，
+      # 多副本/Pod 重建下制品一致不丢，复用上方 S3_* 连接配置，桶自动创建）：
+      # ARTIFACT_STORAGE_BACKEND: s3
+      # S3_BUCKET_ARTIFACTS: ${S3_BUCKET_ARTIFACTS:-unideploy-artifacts}
       # 原生构建引擎凭证：本地 compose 形态指向容器内 kubeconfig（server 已改写为
       # host.docker.internal）；生产 K8s 内该文件不存在但变量默认为空，走 in-cluster ServiceAccount
       BUILDER_KUBECONFIG: ${BUILDER_KUBECONFIG:-/kubeconfig/builder-kubeconfig.local}

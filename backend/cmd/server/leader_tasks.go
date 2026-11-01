@@ -21,11 +21,10 @@ package main
 
 import (
 	"context"
-	"io/fs"
 	"math/rand"
-	"path/filepath"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/eventbus"
 	"github.com/unideploy/unideploy/internal/metrics"
@@ -65,8 +64,9 @@ type leaderTaskDeps struct {
 	retentionSvc     *service.RetentionService
 	ldapSvc          *service.LDAPService
 	appSvc           *service.ApplicationService
-	// storageRoot 制品根目录（空字符串表示制品存储不可用，跳过磁盘用量导出）
-	storageRoot string
+	// artifactUsage 制品用量统计入口（按后端分派：local 目录扫描 / s3 桶聚合；
+	// nil 表示制品存储不可用，跳过用量导出）
+	artifactUsage artifact.UsageReporter
 }
 
 // startLeaderTasks 启动全部 leader-only 后台任务（任务生命周期随 ctx 取消结束），
@@ -215,22 +215,15 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 6. LDAP 定时同步（按配置周期，30s 粒度检查）：ctx 取消即退出（无在途排空语义）
 	d.ldapSvc.StartSyncScheduler(ctx)
 
-	// 7. 制品磁盘用量周期导出（R13，每 10 分钟全量扫描根目录；制品目录规模小，全扫成本可接受）
-	if d.storageRoot != "" {
-		storageRoot := d.storageRoot
+	// 7. 制品存储用量周期导出（R13，每 10 分钟全量统计；制品规模小，全量成本可接受）：
+	// 统计按后端分派到 UsageReporter（local WalkDir / s3 ListObjects 聚合）
+	if d.artifactUsage != nil {
+		usage := d.artifactUsage
 		safego.Go("artifact.storageMetrics", func() {
 			scan := func() {
-				var total int64
-				_ = filepath.WalkDir(storageRoot, func(_ string, entry fs.DirEntry, err error) error {
-					if err != nil || entry.IsDir() {
-						return nil // 跳过不可读条目，不影响其余部分累计
-					}
-					if info, ierr := entry.Info(); ierr == nil {
-						total += info.Size()
-					}
-					return nil
-				})
-				metrics.SetArtifactStorageBytes(total)
+				if total, err := usage.UsageBytes(ctx); err == nil {
+					metrics.SetArtifactStorageBytes(total)
+				}
 			}
 			scan()
 			ticker := time.NewTicker(10 * time.Minute)

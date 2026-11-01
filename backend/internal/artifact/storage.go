@@ -9,12 +9,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 var ErrUnsupportedStorage = errors.New("不支持的存储后端")
+
+// 编译期接口满足性确认
+var (
+	_ Storage       = (*LocalStorage)(nil)
+	_ UsageReporter = (*LocalStorage)(nil)
+)
+
+// UsageReporter 制品存储用量统计（leader_tasks 用量导出按后端分派：
+// LocalStorage 走本地目录 WalkDir，S3Storage 走桶内 ListObjects 聚合）
+type UsageReporter interface {
+	// UsageBytes 返回当前制品占用的总字节数
+	UsageBytes(ctx context.Context) (int64, error)
+}
 
 // Storage 制品存储接口
 type Storage interface {
@@ -31,9 +45,10 @@ type LocalStorage struct {
 	root string
 }
 
-// NewStorage 按类型构造存储；backend 为 "local"（storagePath 为根目录）
-// OSS/S3 后端预留：传入 oss:// 前缀或 type=oss 时返回 ErrUnsupportedStorage
-func NewStorage(backend string, storagePath string) (Storage, error) {
+// NewStorage 按类型构造存储：backend 为 "local"（默认，storagePath 为根目录）
+// 或 "s3"（S3Options 提供连接参数，桶独立于 git_clone 工作区桶）；
+// 其余取值返回 ErrUnsupportedStorage
+func NewStorage(backend string, storagePath string, s3Opts ...S3Options) (Storage, error) {
 	switch strings.ToLower(backend) {
 	case "", "local":
 		root := strings.TrimSpace(storagePath)
@@ -44,9 +59,11 @@ func NewStorage(backend string, storagePath string) (Storage, error) {
 			return nil, fmt.Errorf("创建制品存储目录失败: %w", err)
 		}
 		return &LocalStorage{root: root}, nil
-	case "oss", "s3":
-		// TODO: 接入对象存储后端（保留扩展点）
-		return nil, fmt.Errorf("%w: %s", ErrUnsupportedStorage, backend)
+	case "s3":
+		if len(s3Opts) == 0 {
+			return nil, fmt.Errorf("%w: s3（缺少 S3 连接参数）", ErrUnsupportedStorage)
+		}
+		return NewS3Storage(s3Opts[0])
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedStorage, backend)
 	}
@@ -126,4 +143,23 @@ func (s *LocalStorage) Delete(ctx context.Context, key string) error {
 		return nil
 	}
 	return err
+}
+
+// UsageBytes 本地目录制品总大小（leader_tasks 磁盘用量导出；
+// 逻辑自 leader_tasks.go 的 WalkDir 扫描收编，两种后端统一分派）
+func (s *LocalStorage) UsageBytes(ctx context.Context) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(s.root, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil // 跳过不可读条目，不影响其余部分累计
+		}
+		if info, ierr := entry.Info(); ierr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
 }
