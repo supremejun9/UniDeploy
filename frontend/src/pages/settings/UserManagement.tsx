@@ -57,6 +57,7 @@ export default function UserManagementPage() {
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteForm] = Form.useForm<InviteFormValues>()
   const [initialPassword, setInitialPassword] = useState<{ username: string; password: string } | null>(null)
+  const [roleDraft, setRoleDraft] = useState<{ record: User; roles: string[] } | null>(null)
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['users', roleFilter],
@@ -149,12 +150,13 @@ export default function UserManagementPage() {
             value={roles}
             options={allRoleOptions}
             maxTagCount="responsive"
-            onChange={(value) =>
-              roleMutation.mutate({
-                id: record.id,
-                roles: value.length ? value : [record.role],
-              })
-            }
+            onChange={(value) => {
+              if (!value.length) {
+                message.warning('至少保留一个角色')
+                return
+              }
+              setRoleDraft({ record, roles: value })
+            }}
             loading={roleMutation.isPending}
           />
         )
@@ -221,6 +223,31 @@ export default function UserManagementPage() {
         loading={isFetching && !data}
         pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
       />
+
+      <Modal
+        title="确认变更角色？"
+        open={!!roleDraft}
+        onCancel={() => setRoleDraft(null)}
+        onOk={() => {
+          if (!roleDraft) return
+          roleMutation.mutate({ id: roleDraft.record.id, roles: roleDraft.roles })
+          setRoleDraft(null)
+        }}
+        confirmLoading={roleMutation.isPending}
+        okText="确认变更"
+        cancelText="取消"
+      >
+        <Typography.Paragraph>
+          将把 <Typography.Text strong>{roleDraft?.record.username}</Typography.Text> 的角色变更为：
+        </Typography.Paragraph>
+        <Space size={4} wrap>
+          {(roleDraft?.roles ?? []).map((r) => (
+            <Tag key={r} color={roleMeta[r as UserRole]?.color ?? 'purple'}>
+              {roleMeta[r as UserRole]?.text ?? r}
+            </Tag>
+          ))}
+        </Space>
+      </Modal>
 
       <Modal
         title="邀请用户"
