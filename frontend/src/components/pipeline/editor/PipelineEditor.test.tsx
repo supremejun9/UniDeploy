@@ -163,6 +163,10 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
       fireEvent.click(screen.getByTestId('save-pipeline'))
       fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
       await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(callIndex + 1))
+      // onConfirm 返回 Promise（mutateAsync），气泡在 Promise settle 后才关闭；等关闭后再进行下一次保存
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /OK|确 定/ })).not.toBeInTheDocument(),
+      )
     }
     await confirmSave(0)
     expect((vi.mocked(savePipelineNodes).mock.calls[0][1] as { expected_updated_at?: string }).expected_updated_at).toBeUndefined()

@@ -266,9 +266,14 @@ export default function EnvironmentsPage() {
               description={deleteDescription(record)}
               okText="删除"
               okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
-              onConfirm={() => deleteMutation.mutate(record.id)}
+              onConfirm={() => deleteMutation.mutateAsync(record.id).catch(() => undefined)}
             >
-              <Button danger size="small" icon={<DeleteOutlined />}>
+              <Button
+                danger
+                size="small"
+                icon={<DeleteOutlined />}
+                loading={deleteMutation.isPending}
+              >
                 删除
               </Button>
             </Popconfirm>
