@@ -5,14 +5,24 @@ import type { InputRef } from 'antd'
 import {
   AppstoreOutlined,
   AuditOutlined,
+  BlockOutlined,
+  BranchesOutlined,
+  CaretRightOutlined,
+  CloudOutlined,
   CloudServerOutlined,
   DashboardOutlined,
   EnvironmentOutlined,
   FileZipOutlined,
   HistoryOutlined,
+  ImportOutlined,
+  KeyOutlined,
   RocketOutlined,
+  SafetyOutlined,
   SearchOutlined,
   SettingOutlined,
+  TeamOutlined,
+  ToolOutlined,
+  UserOutlined,
 } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -24,7 +34,7 @@ import { colors } from '../theme/tokens'
 
 interface CommandItem {
   key: string
-  group: '页面' | '应用' | '环境'
+  group: '动作' | '页面' | '应用' | '环境' | '设置'
   icon: ReactNode
   label: string
   path: string
@@ -48,9 +58,20 @@ const PAGE_ITEMS: CommandItem[] = [
     path: '/settings',
     permAny: [PERM.SettingsManage, PERM.UsersManage],
   },
+  { key: 'act-deploy', group: '动作', icon: <RocketOutlined />, label: '发起部署', path: '/deployments', permAny: [PERM.DeploymentsCreate] },
+  { key: 'act-build', group: '动作', icon: <CaretRightOutlined />, label: '触发构建', path: '/pipelines', permAny: [PERM.PipelinesTrigger] },
+  { key: 'set-users', group: '设置', icon: <UserOutlined />, label: '用户管理', path: '/settings?tab=users', permAny: [PERM.UsersManage] },
+  { key: 'set-roles', group: '设置', icon: <TeamOutlined />, label: '角色管理', path: '/settings?tab=roles', permAny: [PERM.SettingsManage] },
+  { key: 'set-ldap', group: '设置', icon: <CloudOutlined />, label: 'LDAP 配置', path: '/settings?tab=ldap', permAny: [PERM.SettingsManage] },
+  { key: 'set-jenkins', group: '设置', icon: <ToolOutlined />, label: 'Jenkins 配置', path: '/settings?tab=jenkins', permAny: [PERM.SettingsManage] },
+  { key: 'set-gitlab', group: '设置', icon: <BranchesOutlined />, label: 'GitLab 仓库', path: '/settings?tab=gitlab', permAny: [PERM.SettingsManage] },
+  { key: 'set-credentials', group: '设置', icon: <KeyOutlined />, label: '镜像凭证', path: '/settings?tab=credentials', permAny: [PERM.SettingsManage] },
+  { key: 'set-build-cred', group: '设置', icon: <SafetyOutlined />, label: '构建凭证', path: '/settings?tab=build-credentials', permAny: [PERM.SettingsManage] },
+  { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
+  { key: 'set-takeover', group: '设置', icon: <ImportOutlined />, label: '接管存量应用', path: '/settings?tab=takeover', permAny: [PERM.DeploymentsCreate] },
 ]
 
-const GROUP_ORDER: CommandItem['group'][] = ['页面', '应用', '环境']
+const GROUP_ORDER: CommandItem['group'][] = ['动作', '页面', '应用', '环境', '设置']
 
 interface CommandPaletteProps {
   open: boolean
@@ -107,7 +128,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
       group: '环境',
       icon: <EnvironmentOutlined />,
       label: e.name,
-      path: '/environments',
+      path: `/environments?highlight=${e.id}`,
     }))
     return [...visiblePages, ...appItems, ...envItems]
   }, [user, permissions, apps.data, envs.data])
@@ -149,7 +170,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
     }
   }
 
-  // 分组渲染：保持 页面 → 应用 → 环境 顺序，组内为过滤后子集
+  // 分组渲染：保持 动作 → 页面 → 应用 → 环境 → 设置 顺序，组内为过滤后子集
   const groups = GROUP_ORDER.map((g) => ({ group: g, list: filtered.filter((it) => it.group === g) })).filter(
     (g) => g.list.length > 0,
   )
@@ -171,7 +192,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
           variant="borderless"
           autoFocus
           prefix={<SearchOutlined style={{ color: colors.textTertiary }} />}
-          placeholder="搜索页面、应用、环境…（↑↓ 选择，Enter 跳转）"
+          placeholder="搜索动作、页面、应用、环境…（↑↓ 选择，Enter 跳转）"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           onKeyDown={onKeyDown}
