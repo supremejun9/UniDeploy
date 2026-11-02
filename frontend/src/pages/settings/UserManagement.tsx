@@ -57,6 +57,10 @@ export default function UserManagementPage() {
   const [roleFilter, setRoleFilter] = useState<string | undefined>(undefined)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteForm] = Form.useForm<InviteFormValues>()
+  const openInvite = () => {
+    inviteForm.resetFields()
+    setInviteOpen(true)
+  }
   const [initialPassword, setInitialPassword] = useState<{ username: string; password: string } | null>(null)
   const [roleDraft, setRoleDraft] = useState<{ record: User; roles: string[] } | null>(null)
 
@@ -209,10 +213,7 @@ export default function UserManagementPage() {
             options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
           />
           <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching} />
-          <Button type="primary" icon={<UserAddOutlined />} onClick={() => {
-            inviteForm.resetFields()
-            setInviteOpen(true)
-          }}>
+          <Button type="primary" icon={<UserAddOutlined />} onClick={openInvite}>
             邀请用户
           </Button>
         </Space>
@@ -230,10 +231,7 @@ export default function UserManagementPage() {
               description="还没有用户，邀请第一位成员加入"
               action={{
                 label: '邀请用户',
-                onClick: () => {
-                  inviteForm.resetFields()
-                  setInviteOpen(true)
-                },
+                onClick: openInvite,
               }}
             />
           ),

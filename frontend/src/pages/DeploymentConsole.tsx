@@ -540,6 +540,7 @@ export default function DeploymentConsolePage() {
                   size="small"
                   columns={resourceColumns}
                   dataSource={status?.resources ?? []}
+                  loading={statusLoading && !status}
                   pagination={false}
                   locale={{
                     emptyText: (
