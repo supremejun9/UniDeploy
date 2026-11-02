@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { FileTextOutlined, PartitionOutlined, RocketOutlined } from '@ant-design/icons'
 import { Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -16,6 +16,7 @@ import StatusPill from '../components/ui/StatusPill'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { formatDuration } from '../utils/format'
+import { pageParam } from '../utils/params'
 import type { PipelineRun } from '../types/pipeline'
 
 export default function PipelineConsolePage({
@@ -34,7 +35,7 @@ export default function PipelineConsolePage({
   const endTimeParam = searchParams.get('end_time') ?? undefined
   // 应用选择与历史分页写入 URL，刷新/分享可还原
   const applicationId = searchParams.get('application_id') ?? undefined
-  const page = Number(searchParams.get('page') ?? 1)
+  const page = pageParam(searchParams, 'page', 1)
   const pageSize = 20
   const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
 
@@ -73,6 +74,8 @@ export default function PipelineConsolePage({
         page,
         page_size: pageSize,
       }),
+    // 切换应用/翻页时保留上一页数据，避免表格闪空
+    placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
@@ -238,11 +241,17 @@ export default function PipelineConsolePage({
 
       <GlassCard
         title={
-          applicationId
-            ? appNameById.get(applicationId)
-              ? `构建历史 · ${appNameById.get(applicationId)}`
-              : '构建历史'
-            : '构建历史（全部应用）'
+          // 应用名未入库（列表未加载）时标题先行「构建历史」；应用无流水线（404）时
+          // 历史表实为全量，标题回落「全部应用」避免归因误导
+          applicationId && !pipelineForFilter.isError ? (
+            appNameById.get(applicationId) ? (
+              `构建历史 · ${appNameById.get(applicationId)}`
+            ) : (
+              '构建历史'
+            )
+          ) : (
+            '构建历史（全部应用）'
+          )
         }
         style={{ marginTop: 16 }}
         extra={

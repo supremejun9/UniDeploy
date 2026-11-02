@@ -19,6 +19,7 @@ import GradientButton from '../../components/ui/GradientButton'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
 import { colors } from '../../theme/tokens'
+import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
 import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
@@ -35,8 +36,8 @@ export default function ApplicationListPage() {
     q: searchParams.get('q') ?? '',
     environment_id: searchParams.get('environment_id') ?? undefined,
     namespace: searchParams.get('namespace') ?? undefined,
-    page: Number(searchParams.get('page') ?? 1),
-    page_size: Number(searchParams.get('page_size') ?? 10),
+    page: pageParam(searchParams, 'page', 1),
+    page_size: pageParam(searchParams, 'page_size', 10),
   }
   const setParams = (updater: (p: typeof params) => typeof params) => {
     const next = updater(params)

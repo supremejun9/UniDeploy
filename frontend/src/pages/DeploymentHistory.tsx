@@ -31,6 +31,7 @@ import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
 import { formatDuration } from '../utils/format'
+import { pageParam } from '../utils/params'
 import type { DeploymentRecord, DeploymentStatus } from '../types/deployment'
 
 const statusOptions = [
@@ -69,8 +70,8 @@ export default function DeploymentHistoryPage({
   // 应用/环境/分页同样写入 URL，与 status 等共用一套 updateFilters 行为
   const applicationId = searchParams.get('application_id') ?? undefined
   const environmentId = searchParams.get('environment_id') ?? undefined
-  const page = Number(searchParams.get('page') ?? 1)
-  const pageSize = Number(searchParams.get('page_size') ?? 10)
+  const page = pageParam(searchParams, 'page', 1)
+  const pageSize = pageParam(searchParams, 'page_size', 10)
   const [rollbackTarget, setRollbackTarget] = useState<RollbackTarget | null>(null)
   const [rollbackSubmitting, setRollbackSubmitting] = useState(false)
   const [highlightId, setHighlightId] = useState<string | null>(null)
