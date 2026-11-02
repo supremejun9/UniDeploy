@@ -91,6 +91,7 @@ export default function UserManagementPage() {
   const roleMutation = useMutation({
     mutationFn: ({ id, roles }: { id: string; roles: string[] }) => setUserRoles(id, roles),
     onSuccess: async () => {
+      setRoleDraft(null)
       message.success('角色已更新')
       await invalidate()
     },
@@ -230,8 +231,8 @@ export default function UserManagementPage() {
         onCancel={() => setRoleDraft(null)}
         onOk={() => {
           if (!roleDraft) return
+          // onSuccess 里才关弹窗：失败时保持打开保留上下文，confirmLoading 真正生效
           roleMutation.mutate({ id: roleDraft.record.id, roles: roleDraft.roles })
-          setRoleDraft(null)
         }}
         confirmLoading={roleMutation.isPending}
         okText="确认变更"
