@@ -1,7 +1,8 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { Profiler } from 'react'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import PipelineRunView, { type PipelineRunViewProps } from './PipelineRunView'
+import PipelineRunView, { ElapsedTicker, type PipelineRunViewProps } from './PipelineRunView'
 import { cancelPipelineRun, getPipelineRunNodes, getPipelineRunStatus, retryPipelineRun } from '../../../api/pipelines'
 import { subscribeEvents } from '../../../api/sse'
 import type { PipelineRun, PipelineRunNodeView } from '../../../types/pipeline'
@@ -264,5 +265,52 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(await screen.findByTestId('open-editor')).toBeTruthy()
     fireEvent.click(screen.getByTestId('open-editor'))
     expect(onOpenEditor).toHaveBeenCalledWith('pl-77')
+  })
+})
+
+describe('ElapsedTicker（每秒 tick 下沉叶子组件）', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('活跃运行每秒自增：0s → 2s', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    render(<ElapsedTicker startedAt="2026-01-01T00:00:00Z" />)
+    expect(screen.getByText('0s')).toBeTruthy()
+    await act(async () => vi.advanceTimersByTime(2000))
+    expect(screen.getByText('2s')).toBeTruthy()
+  })
+
+  it('tick 只重渲染叶子自身：相邻静态兄弟不随秒重渲染', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    let siblingRenders = 0
+    render(
+      <>
+        <Profiler
+          id="sibling"
+          onRender={() => {
+            siblingRenders += 1
+          }}
+        >
+          <span data-testid="static-sibling">static</span>
+        </Profiler>
+        <ElapsedTicker startedAt="2026-01-01T00:00:00Z" />
+      </>,
+    )
+    siblingRenders = 0 // 排除挂载初始 commit
+    await act(async () => vi.advanceTimersByTime(2200))
+    expect(screen.getByText('2s')).toBeTruthy()
+    expect(siblingRenders).toBe(0)
+  })
+
+  it('终态显示固定时长，不再自增', async () => {
+    render(<ElapsedTicker startedAt="2026-01-01T00:00:00Z" finishedAt="2026-01-01T00:01:05Z" />)
+    expect(screen.getByText('1m5s')).toBeTruthy()
+    await act(async () => vi.advanceTimersByTime(3000))
+    expect(screen.getByText('1m5s')).toBeTruthy()
+  })
+
+  it('started_at 缺失时渲染为空', () => {
+    const { container } = render(<ElapsedTicker />)
+    expect(container.textContent).toBe('')
   })
 })

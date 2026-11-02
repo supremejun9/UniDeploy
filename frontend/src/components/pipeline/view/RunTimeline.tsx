@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Tooltip } from 'antd'
 import dayjs from 'dayjs'
 import { NODE_STATUS_STYLE } from '../dagMeta'
@@ -105,19 +105,28 @@ const durationText = (bar: TimelineBar) => {
   return secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`
 }
 
-/** 甘特时间轴条：进度条底 + 4 刻度；hover 显示节点/状态/耗时；点击与画布一致打开日志抽屉 */
+/**
+ * 甘特时间轴条：进度条底 + 4 刻度；hover 显示节点/状态/耗时；点击与画布一致打开日志抽屉。
+ * 每秒 nowMs 由内部 ticker 提供（仅存在未结束条时启动）：
+ * 只有 running 条右端延伸消费 nowMs，终态行几何不随秒变化，顶层无需为时间线整秒重渲染。
+ */
 export default function RunTimeline({
   views,
   stages,
-  nowMs,
   onSelectNodeRunId,
 }: {
   views: PipelineRunNodeView[]
   stages: TimelineStage[]
-  nowMs: number
   onSelectNodeRunId: (nodeRunId: string) => void
 }) {
-  const timeline = useMemo(() => computeTimeline(views, stages, nowMs), [views, stages, nowMs])
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const hasActiveBar = views.some((v) => parseMs(v.started_at) !== null && parseMs(v.finished_at) === null)
+  useEffect(() => {
+    if (!hasActiveBar) return
+    const timer = setInterval(() => setNowTick(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [hasActiveBar])
+  const timeline = useMemo(() => computeTimeline(views, stages, nowTick), [views, stages, nowTick])
   if (!timeline) return null
   return (
     <div data-testid="run-timeline" style={{ padding: '8px 12px 4px', borderBottom: '1px dashed rgba(100,116,139,0.25)' }}>

@@ -150,6 +150,26 @@ export interface PipelineRunViewProps {
 }
 
 /**
+ * 每秒自 tick 的运行耗时文本（叶子组件）：把 1s 重渲染隔离在自身，
+ * 避免运行页整页（含 ReactFlow 画布）每秒重绘。
+ */
+export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; finishedAt?: string }) {
+  const [, setTick] = useState(0)
+  const active = !finishedAt
+  useEffect(() => {
+    if (!active || !startedAt) return
+    const timer = setInterval(() => setTick((t) => t + 1), 1000)
+    return () => clearInterval(timer)
+  }, [active, startedAt])
+  const startMs = startedAt ? dayjs(startedAt).valueOf() : NaN
+  const endMs = finishedAt ? dayjs(finishedAt).valueOf() : Date.now()
+  // 非法时间串（NaN）直接不显示，避免渲染 NaNs
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null
+  const secs = Math.max(0, Math.round((endMs - startMs) / 1000))
+  return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
+}
+
+/**
  * DAG 运行视图（只读泳道画布）：节点配色随状态实时变化。
  * 状态主通道为 SSE（pipeline.node_status 携带 run_id/node_run_id），
  * 活跃运行 10s 轮询兜底（断线/丢推送补偿）；点击节点弹出日志抽屉（节点 WS）。
@@ -226,12 +246,6 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   const run = runQuery.data
 
   const runActive = (viewsQuery.data ?? []).some((v) => !isTerminalNodeStatus(v.status))
-  const [nowTick, setNowTick] = useState(() => Date.now())
-  useEffect(() => {
-    if (!runActive) return
-    const timer = setInterval(() => setNowTick(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [runActive])
 
   const openLogDrawer = useCallback(
     (nodeRunId: string) => {
@@ -249,14 +263,6 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     [viewsQuery.data],
   )
   const totalCount = (viewsQuery.data ?? []).length
-  const elapsedText = useMemo(() => {
-    const startMs = run?.started_at ? dayjs(run.started_at).valueOf() : NaN
-    const endMs = run?.finished_at ? dayjs(run.finished_at).valueOf() : nowTick
-    // 非法时间串（NaN）直接不显示，避免渲染 NaNs
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null
-    const secs = Math.max(0, Math.round((endMs - startMs) / 1000))
-    return secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`
-  }, [run, nowTick])
 
   // 运行级操作：pending/running 可取消，failed/aborted 可重试；成功后刷新运行与节点状态
   const cancelMutation = useMutation({
@@ -305,9 +311,9 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
             已完成 {doneCount}/{totalCount}
           </Typography.Text>
         )}
-        {elapsedText && (
+        {run?.started_at && (
           <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="run-elapsed">
-            总耗时 {elapsedText}
+            总耗时 <ElapsedTicker startedAt={run.started_at} finishedAt={run.finished_at} />
             {runActive ? '（进行中）' : ''}
           </Typography.Text>
         )}
@@ -357,7 +363,6 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
         <RunTimeline
           views={viewsQuery.data ?? []}
           stages={models.timeline}
-          nowMs={nowTick}
           onSelectNodeRunId={openLogDrawer}
         />
         <div
