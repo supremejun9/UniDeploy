@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CaretRightOutlined,
@@ -47,6 +48,11 @@ import PipelineConfigModal, { type PipelineFormValues } from './PipelineConfigMo
 import TriggerBuildModal, { type TriggerFormValues } from './TriggerBuildModal'
 
 export { default as BuildLogDrawer } from './BuildLogDrawer'
+
+/** 后端 404 表示应用未配置流水线，属正常业务空态而非加载错误 */
+function isNotFound(error: unknown): boolean {
+  return axios.isAxiosError(error) && error.response?.status === 404
+}
 
 interface PipelinePanelProps {
   applicationId: string
@@ -131,6 +137,10 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
 
   // 「进入编排画布」时置位：保存成功后先落库引擎切换，再跳转画布路由
   const canvasRedirectRef = useRef(false)
+
+  const emptyPipelineHint = canManage
+    ? '该应用尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG'
+    : '该应用尚未配置流水线，请联系管理员配置'
 
   const saveMutation = useMutation({
     mutationFn: (values: PipelineFormValues) =>
@@ -366,17 +376,21 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       {pipelineQuery.isLoading ? (
         <Skeleton active paragraph={{ rows: 4 }} />
       ) : pipelineQuery.isError ? (
-        <Alert
-          type="error"
-          showIcon
-          message="流水线加载失败"
-          description={extractErrorMessage(pipelineQuery.error)}
-          action={
-            <Button size="small" onClick={() => void pipelineQuery.refetch()}>
-              重试
-            </Button>
-          }
-        />
+        isNotFound(pipelineQuery.error) ? (
+          <EmptyState description={emptyPipelineHint} />
+        ) : (
+          <Alert
+            type="error"
+            showIcon
+            message="流水线加载失败"
+            description={extractErrorMessage(pipelineQuery.error)}
+            action={
+              <Button size="small" onClick={() => void pipelineQuery.refetch()}>
+                重试
+              </Button>
+            }
+          />
+        )
       ) : pipeline ? (
         <>
           <Descriptions
@@ -421,13 +435,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           />
         </>
       ) : (
-        <EmptyState
-          description={
-            canManage
-              ? '该应用尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG'
-              : '该应用尚未配置流水线，请联系管理员配置'
-          }
-        />
+        <EmptyState description={emptyPipelineHint} />
       )}
 
       <PipelineConfigModal

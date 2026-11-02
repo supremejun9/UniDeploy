@@ -222,3 +222,12 @@ it('接口报错时显示错误与重试，不误报"尚未配置"', async () =>
   fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }))
   expect(await screen.findByText('team/office-bpm')).toBeInTheDocument()
 })
+
+it('后端 404 视为未配置流水线，走空态引导而非错误告警', async () => {
+  vi.mocked(getApplicationPipeline).mockRejectedValueOnce(
+    Object.assign(new Error('Not Found'), { isAxiosError: true, response: { status: 404 } }),
+  )
+  show()
+  expect(await screen.findByText(/尚未配置流水线/)).toBeInTheDocument()
+  expect(screen.queryByText('流水线加载失败')).not.toBeInTheDocument()
+})
