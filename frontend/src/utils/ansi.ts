@@ -80,3 +80,16 @@ export function parseAnsiLine(line: string): AnsiSpan[] {
   }
   return merged
 }
+
+const parseCache = new Map<string, AnsiSpan[]>()
+const PARSE_CACHE_MAX = 20000
+
+/** 带缓存的行解析：日志行内容不可变，同串命中缓存；超限整体清空防膨胀 */
+export function parseAnsiLineCached(line: string): AnsiSpan[] {
+  const hit = parseCache.get(line)
+  if (hit) return hit
+  const parsed = parseAnsiLine(line)
+  if (parseCache.size >= PARSE_CACHE_MAX) parseCache.clear()
+  parseCache.set(line, parsed)
+  return parsed
+}

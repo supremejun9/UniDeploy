@@ -1,9 +1,63 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { DownloadOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons'
 import { Button, Input, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { terminal } from '../theme/tokens'
-import { parseAnsiLine } from '../utils/ansi'
+import { LINE_HEIGHT, visibleRange } from '../utils/logWindowing'
+import { parseAnsiLineCached } from '../utils/ansi'
+
+interface LogRowProps {
+  line: string
+  index: number
+  hit: boolean
+  showLineNumbers?: boolean
+}
+
+/** 搜索匹配计数扫描上限：超长日志只统计前 50000 行 */
+const MATCH_SCAN_LIMIT = 50000
+
+/** 单行：props 稳定时 memo 跳过重渲染；ANSI 解析走缓存 */
+const LogRow = memo(function LogRow({ line, index, hit, showLineNumbers }: LogRowProps) {
+  return (
+    <div
+      data-log-row={index}
+      style={{
+        position: 'absolute',
+        top: index * LINE_HEIGHT,
+        left: 0,
+        width: 'max-content',
+        minWidth: '100%',
+        height: LINE_HEIGHT,
+        display: 'flex',
+        whiteSpace: 'pre',
+        ...(hit ? { background: 'rgba(229, 192, 123, 0.14)', borderRadius: 2 } : {}),
+      }}
+    >
+      {showLineNumbers && (
+        <span
+          className="ud-log-lineno"
+          style={{
+            flexShrink: 0,
+            width: 44,
+            textAlign: 'right',
+            marginRight: 12,
+            color: 'rgba(201,209,217,0.35)',
+            userSelect: 'none',
+          }}
+        >
+          {index + 1}
+        </span>
+      )}
+      <span style={{ flex: 1, minWidth: 0 }}>
+        {parseAnsiLineCached(line).map((span, j) => (
+          <span key={j} style={span.color ? { color: span.color } : undefined}>
+            {span.text}
+          </span>
+        ))}
+      </span>
+    </div>
+  )
+})
 
 interface LogViewerProps {
   lines: string[]
@@ -19,16 +73,18 @@ interface LogViewerProps {
   copyText?: string
   /** 下载文件名（默认带时间戳） */
   downloadName?: string
-  /** 每行前置行号（节点日志用；折行行不重复计数） */
+  /** 每行前置行号 */
   showLineNumbers?: boolean
 }
 
 /**
- * 共享日志查看器：
- * - ANSI 颜色码渲染（Jenkins 构建日志彩色输出）
- * - 关键词搜索：匹配行整行高亮并计数
+ * 共享日志查看器（虚拟滚动）：
+ * - 等高 windowing：只渲染可视行 + overscan，万行级日志实时流不再整表重渲染
+ * - 长行不折行（whiteSpace: pre），容器横向滚动——终端语义，行号依赖等高对齐
+ * - ANSI 颜色码渲染走 parseAnsiLineCached，解析结果按行内容缓存
+ * - 关键词搜索 200ms debounce；匹配计数封顶前 50000 行
  * - 内容变化时自动滚动到底部（受控模式下由 follow 决定）
- * - 用户手动上滚后暂停自动跟随，出现“滚动到底部”按钮
+ * - 用户手动上滚后暂停自动跟随，出现"滚动到底部"按钮
  * - 一键复制 / 下载全部日志
  */
 export default function LogViewer({
@@ -44,7 +100,10 @@ export default function LogViewer({
   const boxRef = useRef<HTMLPreElement>(null)
   const followRef = useRef(true)
   const [showJump, setShowJump] = useState(false)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportH, setViewportH] = useState(0)
   const [keyword, setKeyword] = useState('')
+  const [deferredKw, setDeferredKw] = useState('')
 
   useEffect(() => {
     if (follow !== undefined) {
@@ -52,18 +111,33 @@ export default function LogViewer({
     }
   }, [follow])
 
+  // 关键词 200ms debounce：流式日志下每击键全量计数太贵
+  useEffect(() => {
+    const t = setTimeout(() => setDeferredKw(keyword), 200)
+    return () => clearTimeout(t)
+  }, [keyword])
+
+  // 挂载后补测一次视口高（首帧 ref 未挂载时拿不到 clientHeight）
   useEffect(() => {
     const el = boxRef.current
-    if (el && followRef.current) {
+    if (el) setViewportH(el.clientHeight)
+  }, [])
+
+  // 自动跟随：仅行数变化时滚动（依赖收窄到长度，避免每帧触发）
+  useEffect(() => {
+    const el = boxRef.current
+    if (el && followRef.current && lines.length > 0) {
       el.scrollTop = el.scrollHeight
     }
-  }, [lines])
+  }, [lines.length])
 
   const handleScroll = () => {
     const el = boxRef.current
     if (!el) return
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
     followRef.current = follow !== undefined ? follow && atBottom : atBottom
+    setScrollTop(el.scrollTop)
+    setViewportH(el.clientHeight)
     setShowJump(!atBottom)
   }
 
@@ -71,17 +145,47 @@ export default function LogViewer({
     const el = boxRef.current
     if (!el) return
     followRef.current = true
-    el.scrollTop = el.scrollHeight
+    el.scrollTop = lines.length * LINE_HEIGHT
+    setScrollTop(el.scrollTop)
     setShowJump(false)
   }
 
   const plainText = useMemo(() => copyText ?? lines.join('\n'), [copyText, lines])
 
-  const matchCount = useMemo(() => {
-    const kw = keyword.trim().toLowerCase()
-    if (!kw) return 0
-    return lines.filter((l) => l.toLowerCase().includes(kw)).length
-  }, [lines, keyword])
+  const kw = deferredKw.trim().toLowerCase()
+
+  // 可视区间：clientHeight 是布局值，从 ref 读取，scrollTop/挂载后变化驱动重算
+  const range = useMemo(
+    () => visibleRange(scrollTop, viewportH, lines.length),
+    [scrollTop, viewportH, lines.length],
+  )
+
+  const rows = useMemo(() => {
+    const out: React.ReactNode[] = []
+    for (let i = range.start; i < range.end; i++) {
+      out.push(
+        <LogRow
+          key={i}
+          index={i}
+          line={lines[i]}
+          hit={kw !== '' && lines[i].toLowerCase().includes(kw)}
+          showLineNumbers={showLineNumbers}
+        />,
+      )
+    }
+    return out
+  }, [range, lines, kw, showLineNumbers])
+
+  // 匹配计数封顶：超长日志只扫前 50000 行
+  const match = useMemo(() => {
+    if (!kw) return { count: 0, capped: false }
+    const n = Math.min(lines.length, MATCH_SCAN_LIMIT)
+    let count = 0
+    for (let i = 0; i < n; i++) {
+      if (lines[i].toLowerCase().includes(kw)) count++
+    }
+    return { count, capped: lines.length > MATCH_SCAN_LIMIT }
+  }, [lines, kw])
 
   const copyAll = async () => {
     if (!plainText) {
@@ -110,8 +214,6 @@ export default function LogViewer({
     URL.revokeObjectURL(url)
   }
 
-  const kw = keyword.trim().toLowerCase()
-
   return (
     <div style={{ position: 'relative' }}>
       <Space style={{ position: 'absolute', top: 8, right: 12, zIndex: 2 }} size={8}>
@@ -123,7 +225,7 @@ export default function LogViewer({
               fontFamily: "'JetBrains Mono', 'SF Mono', Consolas, monospace",
             }}
           >
-            {matchCount} 行匹配
+            {match.count} 行匹配{match.capped ? `（前 ${MATCH_SCAN_LIMIT} 行）` : ''}
           </span>
         )}
         <Input
@@ -160,58 +262,18 @@ export default function LogViewer({
           height,
           overflow: 'auto',
           fontSize: 12,
-          lineHeight: 1.7,
+          lineHeight: '20px',
           margin: 0,
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-all',
+          whiteSpace: 'pre',
         }}
       >
-        {lines.length > 0
-          ? lines.map((line, i) => {
-              const hit = kw !== '' && line.toLowerCase().includes(kw)
-              return (
-                <div
-                  key={i}
-                  style={
-                    hit
-                      ? { background: 'rgba(229, 192, 123, 0.14)', borderRadius: 2, display: 'flex' }
-                      : { display: 'flex' }
-                  }
-                >
-                  {showLineNumbers && (
-                    <span
-                      className="ud-log-lineno"
-                      style={{
-                        flexShrink: 0,
-                        width: 44,
-                        textAlign: 'right',
-                        marginRight: 12,
-                        color: 'rgba(201,209,217,0.35)',
-                        userSelect: 'none',
-                      }}
-                    >
-                      {i + 1}
-                    </span>
-                  )}
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    {parseAnsiLine(line).map((span, j) => (
-                      <span
-                        key={j}
-                        style={span.color ? { color: span.color } : undefined}
-                      >
-                        {span.text}
-                      </span>
-                    ))}
-                  </span>
-                  {'\n'}
-                </div>
-              )
-            })
-          : (
-            <Typography.Text style={{ color: 'rgba(201,209,217,0.6)' }}>
-              {emptyText ?? '暂无日志输出…'}
-            </Typography.Text>
-          )}
+        {lines.length > 0 ? (
+          <div style={{ position: 'relative', height: lines.length * LINE_HEIGHT }}>{rows}</div>
+        ) : (
+          <Typography.Text style={{ color: 'rgba(201,209,217,0.6)' }}>
+            {emptyText ?? '暂无日志输出…'}
+          </Typography.Text>
+        )}
       </pre>
     </div>
   )

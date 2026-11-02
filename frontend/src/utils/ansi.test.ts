@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseAnsiLine } from './ansi'
+import { parseAnsiLine, parseAnsiLineCached } from './ansi'
 
 describe('parseAnsiLine', () => {
   it('纯文本无转义：单 span 无色', () => {
@@ -48,5 +48,21 @@ describe('parseAnsiLine', () => {
       { text: 'x', bold: true },
       { text: 'y' },
     ])
+  })
+})
+
+describe('parseAnsiLineCached', () => {
+  it('同输入二次调用返回同一引用（缓存命中）', () => {
+    const a = parseAnsiLineCached('\x1b[32mcached-ok\x1b[0m')
+    const b = parseAnsiLineCached('\x1b[32mcached-ok\x1b[0m')
+    expect(b).toBe(a)
+  })
+
+  it('缓存超 2 万条整体清空后重算', () => {
+    const first = parseAnsiLineCached('cache-evict-probe')
+    for (let i = 0; i < 20000; i++) parseAnsiLineCached(`evict-row-${i}`)
+    const second = parseAnsiLineCached('cache-evict-probe')
+    expect(second).not.toBe(first)
+    expect(second).toEqual(first)
   })
 })
