@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
+import type { NodeChange } from '@xyflow/react'
 import { useStagedFlow } from './useStagedFlow'
-import { COL_WIDTH, STAGE_COL_GAP, loadStageModel } from './stageModel'
+import { COL_WIDTH, STAGE_COL_GAP, STAGE_PAD_X, loadStageModel, localYOfRow } from './stageModel'
+import type { EditorFlowNode } from './types'
 import type { PipelineNodeDef } from '../../../types/pipeline'
 
 function def(partial: Partial<PipelineNodeDef>): PipelineNodeDef {
@@ -204,5 +206,67 @@ describe('useStagedFlow 泳道状态中枢', () => {
     expect(nodes[2].config).not.toBe(nodes[0].config)
     // 串行下游连线建立；并行兄弟复制入边（shell-1 无入边，不新增）
     expect(result.current.model.edgePairs).toEqual([{ source: 'shell-1', target: nodes[1].id }])
+  })
+
+  it('拖动中仅被拖节点引用变化，其余节点与 data 引用保持；同位重复 set 不触发重算', () => {
+    const { result } = renderHook(() => useStagedFlow())
+    act(() => result.current.load(loadTwoColumns()))
+    const before = result.current.flowNodes
+    act(() => {
+      result.current.onNodesChange([{ type: 'position', id: 'a-1', position: { x: 99, y: 88 } } as NodeChange<EditorFlowNode>])
+    })
+    const after = result.current.flowNodes
+    // 被拖节点：新引用 + 新位置，data 引用保持
+    const dragged = after.find((n) => n.id === 'a-1')!
+    expect(dragged.position).toEqual({ x: 99, y: 88 })
+    expect(dragged).not.toBe(before.find((n) => n.id === 'a-1'))
+    expect(dragged.data).toBe(before.find((n) => n.id === 'a-1')!.data)
+    // 其余业务节点与 stage 列节点：数组元素引用相等（React Flow 内部可跳过重渲染）
+    const other = after.find((n) => n.id === 'c-1')!
+    expect(other).toBe(before.find((n) => n.id === 'c-1'))
+    expect(other.data).toBe(before.find((n) => n.id === 'c-1')!.data)
+    const stageId = result.current.model.stages[0].id
+    expect(after.find((n) => n.id === stageId)).toBe(before.find((n) => n.id === stageId))
+    // 同位置重复 set：applyDrag 无变化返回原数组引用 → setFlowNodes 同引用跳过
+    act(() => {
+      result.current.onNodesChange([{ type: 'position', id: 'a-1', position: { x: 99, y: 88 } } as NodeChange<EditorFlowNode>])
+    })
+    expect(result.current.flowNodes).toBe(after)
+  })
+
+  it('endDrag 后画布坐标回归模型派生值：snap 归一化与 blocked 弹回', () => {
+    const { result } = renderHook(() => useStagedFlow())
+    act(() => result.current.load(loadTwoColumns()))
+    const stageOf = (name: string) => result.current.model.stages.find((s) => s.name === name)!.id
+    // snap：a-1 原地松手 → 模型行序不变，画布坐标归一化为布局派生值（覆盖位置丢弃）
+    act(() => {
+      result.current.onNodesChange([{ type: 'position', id: 'a-1', position: { x: 99, y: 88 } } as NodeChange<EditorFlowNode>])
+      expect(
+        result.current.commitNodeDrop({ id: 'a-1', parentId: stageOf('源'), position: { x: 20, y: 0 } }),
+      ).toBe('snap')
+      result.current.endDrag()
+    })
+    expect(result.current.flowNodes.find((n) => n.id === 'a-1')!.position).toEqual({
+      x: STAGE_PAD_X,
+      y: localYOfRow(0),
+    })
+    // blocked：c-1 拖回「源」列方向冲突被拒（模型不动）→ endDrag 清覆盖后画布弹回部署列原位
+    act(() => {
+      result.current.onNodesChange([
+        { type: 'position', id: 'c-1', position: { x: -(COL_WIDTH + STAGE_COL_GAP), y: 0 } } as NodeChange<EditorFlowNode>,
+      ])
+      expect(
+        result.current.commitNodeDrop({
+          id: 'c-1',
+          parentId: stageOf('构建'),
+          position: { x: -(COL_WIDTH + STAGE_COL_GAP), y: 0 },
+        }),
+      ).toBe('blocked')
+      result.current.endDrag()
+    })
+    expect(result.current.flowNodes.find((n) => n.id === 'c-1')!.position).toEqual({
+      x: STAGE_PAD_X,
+      y: localYOfRow(0),
+    })
   })
 })

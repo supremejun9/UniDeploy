@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { memo, type CSSProperties } from 'react'
 import { Handle, Position } from '@xyflow/react'
 import { PlusOutlined } from '@ant-design/icons'
 import { Typography } from 'antd'
@@ -30,8 +30,9 @@ const addBtnBase: CSSProperties = {
  * 左侧 target 手柄接上游，右侧 source 手柄连下游（依赖方向自左向右，跨阶段列）。
  * 右缘「+」= 右侧新建阶段并串行连线；下缘「+并行」= 同列末行复制入边形成并行分支。
  * 泳道操作经 StagedFlowContext 下发；无 Provider（复用场景）时隐藏快捷钮。
+ * memo：配合拖动层引用保持，被拖节点外其余节点 data 引用不变时跳过重渲染。
  */
-export default function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean }) {
+function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean }) {
   const meta = metaOfNode(data.nodeType, data.config)
   const Icon = meta.icon
   const ctx = useOptionalStagedFlow()
@@ -118,3 +119,5 @@ export default function CanvasNode({ data, selected }: { data: DagNodeData; sele
     </div>
   )
 }
+
+export default memo(CanvasNode)

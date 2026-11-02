@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useReducer, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { NodeChange, OnEdgesChange, OnNodesDelete, XYPosition } from '@xyflow/react'
 import { makeDagEdge, nextNodeName, specOfItemType, specOfNodeType } from '../dagMeta'
 import {
@@ -34,6 +34,7 @@ export function useStagedFlow() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
   const dragPositions = useRef(new Map<string, XYPosition>())
+  // dragTick 仅在 endDrag 清空覆盖层后 bump：模型未变的弹回/拒绝场景靠它强制重算 flowNodes
   const [dragTick, bumpDrag] = useReducer((x: number) => x + 1, 0)
   // undo/redo 快照栈：深拷贝入栈；histTick 仅用于在栈变化后触发重渲染（canUndo/canRedo 读 ref）
   const undoStack = useRef<StageModel[]>([])
@@ -82,8 +83,8 @@ export function useStagedFlow() {
   const canUndo = undoStack.current.length > 0
   const canRedo = redoStack.current.length > 0
 
-  // —— 派生：React Flow 节点数组（stage group + 业务节点，拖动中用覆盖位置）
-  const flowNodes = useMemo<EditorFlowNode[]>(() => {
+  // —— 基础派生：模型/选中变化时全量重建（低频）；拖动中走 applyDrag 仅换被拖节点引用
+  const computeBaseNodes = useCallback((): EditorFlowNode[] => {
     const stageNodes: EditorFlowNode[] = stages.map((stage, i) => {
       const childCount = nodes.filter((n) => n.stageId === stage.id).length
       const height = stageHeight(childCount)
@@ -115,15 +116,33 @@ export function useStagedFlow() {
       }
     })
     return [...stageNodes, ...dagNodes]
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- dragTick 仅用于触发覆盖位置重算
-  }, [stages, nodes, selectedId, dragTick])
+  }, [stages, nodes, selectedId])
+
+  const [flowNodes, setFlowNodes] = useState<EditorFlowNode[]>(() => computeBaseNodes())
+  // 模型/选中变化或松手清覆盖（dragTick）后全量重算；拖动中的 tick 更新不经过这里
+  useEffect(() => {
+    setFlowNodes(computeBaseNodes())
+  }, [computeBaseNodes, dragTick])
 
   const flowEdges = useMemo<DagFlowEdge[]>(
     () => edgePairs.map((e) => makeDagEdge(`${e.source}->${e.target}`, e.source, e.target)),
     [edgePairs],
   )
 
-  // —— 拖动过程：只记覆盖位置，不改模型（坐标不变量由松手提交维持）
+  /** 拖动覆盖：仅被拖节点换引用（data 保持），无变化返回原数组引用（同引用 setState React 跳过重渲染） */
+  const applyDrag = (prev: EditorFlowNode[]): EditorFlowNode[] => {
+    let changed = false
+    const next = prev.map((n) => {
+      const pos = dragPositions.current.get(n.id)
+      if (!pos) return n
+      if (n.position.x === pos.x && n.position.y === pos.y) return n
+      changed = true
+      return { ...n, position: pos }
+    })
+    return changed ? next : prev
+  }
+
+  // —— 拖动过程：只记覆盖位置并局部换引用，不改模型（坐标不变量由松手提交维持）
   const onNodesChange = (changes: NodeChange<EditorFlowNode>[]) => {
     let touched = false
     for (const c of changes) {
@@ -132,9 +151,10 @@ export function useStagedFlow() {
         touched = true
       }
     }
-    if (touched) bumpDrag()
+    if (touched) setFlowNodes(applyDrag)
   }
 
+  /** 松手：清空覆盖层并 bump——模型已变由 effect 全量重算，模型未变（弹回/拒绝）靠 dragTick 强制重算 */
   const endDrag = () => {
     dragPositions.current.clear()
     bumpDrag()
