@@ -1,7 +1,7 @@
 import { Profiler } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import PipelineRunView, {
   ElapsedTicker,
   applySelection,
@@ -317,6 +317,38 @@ describe('deriveFlowModels 引用保持（SSE 推送局部重建）', () => {
     const first = deriveFlowModels(views, {}, 0)
     const second = deriveFlowModels(views, { 'rn-a': { status: 'success', at: 1 } }, 0, first)
     expect(second.nodes.find((n) => n.type === 'stage')).toBe(first.nodes.find((n) => n.type === 'stage'))
+  })
+
+  it('前提：structuralSharing 内容不变时轮询响应保持 view 引用（main.tsx 未禁用）', async () => {
+    // 两次 queryFn 返回内容相同但对象引用不同的快照（模拟轮询）
+    const first = [view({ id: 'rn-a', node_name: 'a' })]
+    let call = 0
+    vi.mocked(getPipelineRunNodes).mockImplementation(() =>
+      call++ === 0 ? Promise.resolve(first) : Promise.resolve([{ ...first[0] }]),
+    )
+    let data: PipelineRunNodeView[] | undefined
+    function Probe() {
+      const q = useQuery({
+        queryKey: ['pipeline-run-nodes', 'run-1'],
+        queryFn: () => getPipelineRunNodes('run-1'),
+        refetchInterval: false,
+      })
+      data = q.data
+      return null
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <Probe />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(data).toBe(first))
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['pipeline-run-nodes', 'run-1'] })
+    })
+    // structuralSharing 默认开启（main.tsx QueryClient 配置未禁用）：数组与元素引用均保持
+    expect(data).toBe(first)
+    expect(data?.[0]).toBe(first[0])
   })
 })
 

@@ -1,4 +1,3 @@
-import { Profiler } from 'react'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MarkerType, Position, ReactFlowProvider } from '@xyflow/react'
@@ -90,30 +89,29 @@ describe('RunNode 状态样式', () => {
   })
 
   it('相同 props 重渲染跳过（memo），selected 变化仍渲染', () => {
-    const data: RunNodeData = { nodeName: 'build-1', nodeType: 'buildkit', status: 'running' }
-    let renders = 0
-    const onRender = () => {
-      renders += 1
+    // 渲染探针：RunNode 函数体必读 data.status（NODE_STATUS_STYLE 查表），读取即计数
+    let reads = 0
+    const data: RunNodeData = {
+      nodeName: 'build-1',
+      nodeType: 'buildkit',
+      get status() {
+        reads += 1
+        return 'running'
+      },
     }
-    // Profiler 子树元素引用不变 → 父级重渲染时整棵子树 bailout；仅 selected 变化时重建
-    let subtree = (
-      <Profiler id="run-node" onRender={onRender}>
-        <RunNode data={data} />
-      </Profiler>
+    const ui = (selected?: boolean) => (
+      <ReactFlowProvider>
+        <RunNode data={data} selected={selected} />
+      </ReactFlowProvider>
     )
-    const ui = () => <ReactFlowProvider>{subtree}</ReactFlowProvider>
     const { rerender } = render(ui())
-    renders = 0 // 排除挂载初始 commit
-    rerender(ui()) // 子树元素引用相同 → memo 拦截，无 commit
-    expect(renders).toBe(0)
-    subtree = (
-      <Profiler id="run-node" onRender={onRender}>
-        <RunNode data={data} selected />
-      </Profiler>
-    )
+    const before = reads
+    // 元素每次新建、props 浅相等 → memo 拦截，函数体不执行
     rerender(ui())
-    // selected 变化 → 重渲染恢复（并发渲染可能多次 commit，onRender 随 commit 计数）
-    expect(renders).toBeGreaterThan(0)
+    expect(reads).toBe(before)
+    // selected 变化 → memo 比较失败，函数体执行
+    rerender(ui(true))
+    expect(reads).toBeGreaterThan(before)
   })
 })
 
