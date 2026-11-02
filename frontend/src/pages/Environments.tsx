@@ -265,7 +265,7 @@ export default function EnvironmentsPage() {
               title="确认删除该环境？"
               description={deleteDescription(record)}
               okText="删除"
-              okButtonProps={{ danger: true }}
+              okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
               onConfirm={() => deleteMutation.mutate(record.id)}
             >
               <Button danger size="small" icon={<DeleteOutlined />}>

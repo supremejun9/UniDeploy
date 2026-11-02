@@ -381,6 +381,7 @@ function EditorInner({
           <Popconfirm
             title="以画布当前内容全量保存编排？"
             description="阶段名写入节点配置；空阶段不会被保存；删除的节点若已被运行引用将归档保留"
+            okButtonProps={{ loading: saveMutation.isPending }}
             onConfirm={() => saveMutation.mutate()}
           >
             <Button
