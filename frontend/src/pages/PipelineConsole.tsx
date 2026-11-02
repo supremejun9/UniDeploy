@@ -6,7 +6,7 @@ import { Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
-import { listPipelineRuns } from '../api/pipelines'
+import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
 import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
 import StatusTag, { BUILD_STATUS_TEXT } from '../components/StatusTag'
 import EmptyState from '../components/EmptyState'
@@ -32,22 +32,44 @@ export default function PipelineConsolePage({
   const statusParam = searchParams.get('status') ?? undefined
   const createdAfterParam = searchParams.get('created_after') ?? undefined
   const endTimeParam = searchParams.get('end_time') ?? undefined
-  const [applicationId, setApplicationId] = useState<string>()
-  const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
-  const [page, setPage] = useState(1)
+  // 应用选择与历史分页写入 URL，刷新/分享可还原
+  const applicationId = searchParams.get('application_id') ?? undefined
+  const page = Number(searchParams.get('page') ?? 1)
   const pageSize = 20
+  const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
+
+  const updateParams = (patch: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(searchParams)
+    for (const [key, value] of Object.entries(patch)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    }
+    setSearchParams(next, { replace: true })
+  }
 
   const { data: apps } = useQuery({
     queryKey: ['applications-for-pipeline'],
     queryFn: listAllApplications,
   })
 
+  // 选中应用时解析其流水线 id（queryKey 与 PipelinePanel 共享缓存），供历史表按应用过滤
+  const pipelineForFilter = useQuery({
+    queryKey: ['pipeline', applicationId],
+    queryFn: () => getApplicationPipeline(applicationId!),
+    enabled: !!applicationId,
+    retry: false,
+  })
+
   const { data: allRuns } = useQuery({
-    queryKey: ['pipeline-runs-all', { statusParam, createdAfterParam, endTimeParam, page }],
+    queryKey: [
+      'pipeline-runs-all',
+      { statusParam, createdAfterParam, endTimeParam, pipelineId: pipelineForFilter.data?.id, page },
+    ],
     queryFn: () =>
       listPipelineRuns({
         status: statusParam,
         created_after: createdAfterParam,
+        pipeline_id: pipelineForFilter.data?.id, // undefined 即全量（未解析完成或无流水线应用）
         page,
         page_size: pageSize,
       }),
@@ -181,13 +203,7 @@ export default function PipelineConsolePage({
               allowClear
               placeholder="按状态筛选"
               value={statusParam}
-              onChange={(v) => {
-                const next = new URLSearchParams(searchParams)
-                if (v) next.set('status', v)
-                else next.delete('status')
-                setPage(1)
-                setSearchParams(next, { replace: true })
-              }}
+              onChange={(v) => updateParams({ status: v, page: undefined })}
               options={[
                 { label: '成功', value: 'success' },
                 { label: '失败', value: 'failed' },
@@ -203,12 +219,10 @@ export default function PipelineConsolePage({
               optionFilterProp="label"
               placeholder="选择应用以配置 / 触发流水线"
               value={applicationId}
-              onChange={(v) => {
-                setApplicationId(v)
-                setPage(1)
-              }}
+              // 变更应用回到第 1 页，且历史表同步按该应用过滤
+              onChange={(v) => updateParams({ application_id: v, page: undefined })}
               allowClear
-              onClear={() => setApplicationId(undefined)}
+              onClear={() => updateParams({ application_id: undefined, page: undefined })}
               options={appOptions}
             />
           </Space>
@@ -223,7 +237,13 @@ export default function PipelineConsolePage({
       </GlassCard>
 
       <GlassCard
-        title="构建历史（全部应用）"
+        title={
+          applicationId
+            ? appNameById.get(applicationId)
+              ? `构建历史 · ${appNameById.get(applicationId)}`
+              : '构建历史'
+            : '构建历史（全部应用）'
+        }
         style={{ marginTop: 16 }}
         extra={
           <Space>
@@ -247,7 +267,7 @@ export default function PipelineConsolePage({
             pageSize,
             total: allRuns?.total ?? 0,
             showTotal: (t) => `共 ${t} 次构建`,
-            onChange: (p) => setPage(p),
+            onChange: (p) => updateParams({ page: p === 1 ? undefined : String(p) }),
           }}
           locale={{
             emptyText: (

@@ -454,6 +454,7 @@ function ArtifactList({
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [search, setSearch] = useState('')
+  const [searchInput, setSearchInput] = useState('')
   const { data, isFetching } = useQuery({
     queryKey: ['repository-artifacts', repositoryId, page, pageSize, search],
     queryFn: () => listArtifacts(repositoryId, { page, page_size: pageSize, search }),
@@ -465,6 +466,15 @@ function ArtifactList({
         allowClear
         placeholder="搜索文件名/版本"
         style={{ maxWidth: 280, marginBottom: 12 }}
+        value={searchInput}
+        onChange={(e) => {
+          setSearchInput(e.target.value)
+          // allowClear 点 × 只触发 onChange：清空时同步重置过滤条件
+          if (!e.target.value) {
+            setPage(1)
+            setSearch('')
+          }
+        }}
         onSearch={(v) => {
           setPage(1)
           setSearch(v.trim())

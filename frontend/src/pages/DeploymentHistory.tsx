@@ -59,8 +59,6 @@ export default function DeploymentHistoryPage({
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   // 支持从仪表盘等页面带筛选参数跳转（status/start_time/end_time）
-  const [applicationId, setApplicationId] = useState<string>()
-  const [environmentId, setEnvironmentId] = useState<string>()
   const [status, setStatus] = useState<string | undefined>(searchParams.get('status') ?? undefined)
   const [startTime, setStartTime] = useState<string | undefined>(
     searchParams.get('start_time') ?? undefined,
@@ -68,8 +66,11 @@ export default function DeploymentHistoryPage({
   const [endTime, setEndTime] = useState<string | undefined>(
     searchParams.get('end_time') ?? undefined,
   )
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
+  // 应用/环境/分页同样写入 URL，与 status 等共用一套 updateFilters 行为
+  const applicationId = searchParams.get('application_id') ?? undefined
+  const environmentId = searchParams.get('environment_id') ?? undefined
+  const page = Number(searchParams.get('page') ?? 1)
+  const pageSize = Number(searchParams.get('page_size') ?? 10)
   const [rollbackTarget, setRollbackTarget] = useState<RollbackTarget | null>(null)
   const [rollbackSubmitting, setRollbackSubmitting] = useState(false)
   const [highlightId, setHighlightId] = useState<string | null>(null)
@@ -307,10 +308,7 @@ export default function DeploymentHistoryPage({
           allowClear
           placeholder="按应用筛选"
           value={applicationId}
-          onChange={(v) => {
-            setApplicationId(v)
-            setPage(1)
-          }}
+          onChange={(v) => updateFilters({ application_id: v, page: undefined })}
           options={appOptions}
         />
         <Select
@@ -318,10 +316,7 @@ export default function DeploymentHistoryPage({
           allowClear
           placeholder="按环境筛选"
           value={environmentId}
-          onChange={(v) => {
-            setEnvironmentId(v)
-            setPage(1)
-          }}
+          onChange={(v) => updateFilters({ environment_id: v, page: undefined })}
           options={envOptions}
         />
         <Select
@@ -331,8 +326,7 @@ export default function DeploymentHistoryPage({
           value={status}
           onChange={(v) => {
             setStatus(v)
-            setPage(1)
-            updateFilters({ status: v })
+            updateFilters({ status: v, page: undefined })
           }}
           options={statusOptions}
         />
@@ -346,8 +340,7 @@ export default function DeploymentHistoryPage({
             const end = range?.[1]?.toISOString()
             setStartTime(start)
             setEndTime(end)
-            setPage(1)
-            updateFilters({ start_time: start, end_time: end })
+            updateFilters({ start_time: start, end_time: end, page: undefined })
           }}
         />
       </Space>
@@ -382,8 +375,10 @@ export default function DeploymentHistoryPage({
           showSizeChanger: true,
           showTotal: (t) => `共 ${t} 条`,
           onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
+            updateFilters({
+              page: p === 1 ? undefined : String(p),
+              page_size: ps === 10 ? undefined : String(ps),
+            })
           },
         }}
       />

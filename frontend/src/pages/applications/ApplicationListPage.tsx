@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
@@ -29,21 +29,47 @@ export default function ApplicationListPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
 
-  const [params, setParams] = useState<{
-    q: string
-    environment_id?: string
-    namespace?: string
-    page: number
-    page_size: number
-  }>({ q: '', page: 1, page_size: 10 })
-  const [searchText, setSearchText] = useState('')
+  // 筛选状态 URL 化：q/environment_id/namespace/page/page_size 写入地址栏，刷新/分享可还原
+  const [searchParams, setSearchParams] = useSearchParams()
+  const params = {
+    q: searchParams.get('q') ?? '',
+    environment_id: searchParams.get('environment_id') ?? undefined,
+    namespace: searchParams.get('namespace') ?? undefined,
+    page: Number(searchParams.get('page') ?? 1),
+    page_size: Number(searchParams.get('page_size') ?? 10),
+  }
+  const setParams = (updater: (p: typeof params) => typeof params) => {
+    const next = updater(params)
+    const sp = new URLSearchParams(searchParams)
+    const entries: Record<string, string | undefined> = {
+      q: next.q || undefined,
+      environment_id: next.environment_id,
+      namespace: next.namespace,
+      page: next.page === 1 ? undefined : String(next.page),
+      page_size: next.page_size === 10 ? undefined : String(next.page_size),
+    }
+    for (const [k, v] of Object.entries(entries)) {
+      if (v) sp.set(k, v)
+      else sp.delete(k)
+    }
+    setSearchParams(sp, { replace: true })
+  }
+  const [searchText, setSearchText] = useState(() => searchParams.get('q') ?? '')
   const [createOpen, setCreateOpen] = useState(false)
   // 两段式删除确认：Modal 打开时拉取在管 ArgoCD 清单，勾选清理后才删 ArgoCD 侧应用
   const [deleting, setDeleting] = useState<Application | null>(null)
   const [cleanupArgo, setCleanupArgo] = useState(false)
 
   const { data, isFetching, refetch } = useQuery({
-    queryKey: ['applications', params],
+    // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
+    queryKey: [
+      'applications',
+      params.q,
+      params.environment_id,
+      params.namespace,
+      params.page,
+      params.page_size,
+    ],
     queryFn: () => listApplications(params),
     placeholderData: keepPreviousData,
   })
@@ -218,7 +244,11 @@ export default function ApplicationListPage() {
               allowClear
               style={{ width: 220 }}
               value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
+              onChange={(e) => {
+                setSearchText(e.target.value)
+                // allowClear 点 × 只触发 onChange：输入框清空时同步重置过滤条件
+                if (!e.target.value) setParams((p) => ({ ...p, q: '', page: 1 }))
+              }}
               onSearch={(q) => setParams((p) => ({ ...p, q, page: 1 }))}
             />
             <Select
