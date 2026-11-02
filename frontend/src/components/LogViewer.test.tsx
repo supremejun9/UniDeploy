@@ -1,11 +1,16 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import LogViewer from './LogViewer'
 import { LINE_HEIGHT, visibleRange } from '../utils/logWindowing'
 
-/** jsdom 无真实布局：mock 视口高度让 windowing 可测 */
-const mockViewport = (h: number) =>
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(h)
+let viewportSpy: MockInstance | undefined
+
+/** jsdom 无真实布局：mock 视口高度让 windowing 可测；spy 统一在 afterEach 恢复 */
+const mockViewport = (h: number) => {
+  viewportSpy?.mockRestore()
+  viewportSpy = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(h)
+  return viewportSpy
+}
 
 describe('visibleRange', () => {
   it('顶部：可见 20 行 + 下 overscan 10', () => {
@@ -32,6 +37,11 @@ describe('LogViewer', () => {
       createObjectURL: vi.fn(() => 'blob:mock'),
       revokeObjectURL: vi.fn(),
     })
+  })
+
+  afterEach(() => {
+    viewportSpy?.mockRestore()
+    viewportSpy = undefined
   })
 
   it('空日志显示占位文案', () => {
@@ -62,12 +72,15 @@ describe('LogViewer', () => {
     vi.useRealTimers()
   })
 
-  it('showLineNumbers：每行前置行号且内容不变', () => {
+  it('showLineNumbers：每行前置行号且内容不变，行号列 sticky 恒可见', () => {
     render(<LogViewer lines={['alpha', 'beta']} showLineNumbers height={200} />)
     expect(screen.getByText('1')).toBeInTheDocument()
     expect(screen.getByText('alpha')).toBeInTheDocument()
     expect(screen.getByText('2')).toBeInTheDocument()
     expect(screen.getByText('beta')).toBeInTheDocument()
+    const lineno = screen.getByText('1')
+    expect(lineno).toHaveStyle({ position: 'sticky', left: 0 })
+    expect(lineno).toHaveClass('ud-log-lineno')
   })
 
   it('默认不显示行号', () => {
@@ -97,6 +110,28 @@ describe('LogViewer', () => {
     expect(container.querySelectorAll('[data-log-row]').length).toBeLessThanOrEqual(42)
     // 窗口内行内容正确
     expect(screen.getByText('line-15000')).toBeInTheDocument()
+  })
+
+  it('容器 resize：ResizeObserver 触发后视口高度重算，卸载时 disconnect', () => {
+    let roCallback: ResizeObserverCallback | undefined
+    const disconnect = vi.fn()
+    const roSpy = vi.spyOn(window, 'ResizeObserver').mockImplementation((callback) => {
+      roCallback = callback
+      return { observe: vi.fn(), unobserve: vi.fn(), disconnect } as unknown as ResizeObserver
+    })
+    mockViewport(400)
+    const { container, unmount } = render(
+      <LogViewer lines={Array.from({ length: 100 }, (_, i) => `r-${i}`)} />,
+    )
+    expect(container.querySelectorAll('[data-log-row]').length).toBe(30)
+    mockViewport(800)
+    act(() => {
+      roCallback?.([], {} as ResizeObserver)
+    })
+    expect(container.querySelectorAll('[data-log-row]').length).toBe(50)
+    unmount()
+    expect(disconnect).toHaveBeenCalled()
+    roSpy.mockRestore()
   })
 
   it('follow 模式追加行自动滚到底；手动上滚出现按钮，点击回底', () => {

@@ -37,11 +37,15 @@ const LogRow = memo(function LogRow({ line, index, hit, showLineNumbers }: LogRo
         <span
           className="ud-log-lineno"
           style={{
+            position: 'sticky',
+            left: 0,
+            zIndex: 1,
             flexShrink: 0,
             width: 44,
             textAlign: 'right',
             marginRight: 12,
             color: 'rgba(201,209,217,0.35)',
+            background: terminal.background,
             userSelect: 'none',
           }}
         >
@@ -86,6 +90,7 @@ interface LogViewerProps {
  * - 内容变化时自动滚动到底部（受控模式下由 follow 决定）
  * - 用户手动上滚后暂停自动跟随，出现"滚动到底部"按钮
  * - 一键复制 / 下载全部日志
+ * - 虚拟滚动限制：鼠标选区复制仅覆盖可视窗口行；全量复制请用「复制全部」按钮
  */
 export default function LogViewer({
   lines,
@@ -117,10 +122,16 @@ export default function LogViewer({
     return () => clearTimeout(t)
   }, [keyword])
 
-  // 挂载后补测一次视口高（首帧 ref 未挂载时拿不到 clientHeight）
+  // 视口高度：挂载后补测一次（首帧 ref 未挂载时拿不到 clientHeight），
+  // 并随容器 resize 重算（抽屉高度/窗口尺寸变化）
   useEffect(() => {
     const el = boxRef.current
-    if (el) setViewportH(el.clientHeight)
+    if (!el) return
+    setViewportH(el.clientHeight)
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => setViewportH(el.clientHeight))
+    ro.observe(el)
+    return () => ro.disconnect()
   }, [])
 
   // 自动跟随：仅行数变化时滚动（依赖收窄到长度，避免每帧触发）
