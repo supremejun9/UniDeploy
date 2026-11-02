@@ -218,3 +218,38 @@ export function parseAnsiLineCached(line: string): AnsiSpan[] {
 - Task 6 的「长行不折行」是唯一用户可感知的行为变更（等高 windowing 前提）；若不可接受，备选方案是放弃自实现、引入 virtua（~2KB）支持动态行高——执行时先按不折行实现，报告里显著标注。
 - Task 4/5 都改 xyflow 数据流，先做 4（读多写少）再做 5（高频拖拽），两者测试互相保护。
 - Task 2 的 10s 去抖窗口意味着 SSE 驱动的 Dashboard 更新延迟最多 10s——可感知度低（聚合图表本就 60s 级），记录在执行记录。
+
+---
+
+## 执行记录（2026-11-02 完成）
+
+10 commits（1c97632c..cfaa7abe），全部通过合并审查 + 整批终审（除收尾文档外 READY）。
+验证：vitest 444/444、tsc 0 错、eslint 0 error / 3 既有 warning（无新增）。
+
+### 超出 plan 的正确增强
+- StagedFlow context value getter 稳定壳（ref 快照）：审查发现 context 广播击穿 memo，已修并双向变异验证（67843567）
+- structuralSharing 性能前提固化为显式用例（1184ef4e）
+- RunNode memo 断言修正（原断言验证 React bailout 而非 memo，变异自检红→绿）
+- 日志视口 ResizeObserver + 行号 sticky（cfaa7abe）
+- pipeline-runs-all keepPreviousData、标题归因修正（随批次 1 Task 6 修复带入）
+
+### 用户可感知行为变更（部署后验证重点）
+- **日志长行不再折行**：`white-space: pre` + 横向滚动（等高虚拟滚动前提）；行号恒可见（sticky）
+- **虚拟滚动限制**：鼠标选区复制仅覆盖可视窗口行，全量复制用「复制全部」按钮（组件注释已标注）
+- Dashboard 聚合 SSE 驱动更新延迟最多 10s（去抖窗口）；SSE 断开时走 60s 兜底
+- SSE 健康时兜底轮询 2-3s → 15s（断线自动恢复 2-3s 高频）
+
+### 遗留（非阻塞）
+1. BuildLogDrawer 轮询频率为 effect 建立时快照，抽屉存续期内 SSE 健康翻转不重判（刷新恢复）
+2. TakeoverHistory 漏 `sync_status === 'pending'` 轮询判定（方向保守：少轮询，待同步推进需手动刷新）
+3. timeline 数组未享引用保持（RunTimeline 行数少，代价可忽略）
+4. DagStatusEdge 未包 memo（xyflow v12 per-edge 订阅已隔离，一致性可选）
+
+### 部署后手动验证清单（jsdom 无法覆盖）
+1. 大 DAG（15+ 节点）运行页 ReactDevTools Highlight：SSE 推送仅点亮变化节点
+2. 大编排（50+ 节点）拖动帧率；松手吸附/弹回/blocked 动画
+3. 万行 ANSI 日志：打开流畅度、长行横向滚动、行号 sticky 对齐、实时流 CPU 占用
+4. SSE 断线→恢复：兜底轮询 2s↔15s 真实切换
+5. 批量发布：Dashboard 聚合 10s 窗口后仅一次重拉
+6. 抽屉拉伸/窗口缩放后日志视口重算（ResizeObserver 真实布局）
+7. BuildLogDrawer 全程：运行中→终态轮询停止、快照无重复行
