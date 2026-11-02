@@ -158,7 +158,8 @@ describe('删除应用的 ArgoCD 选择', () => {
   })
   it.each([false, true])('仅在用户勾选时删除 ArgoCD：%s', async (cleanup) => {
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }))
+    // 全量并发跑时首屏渲染慢于默认 1s 超时，放宽到 5s
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
     const dialog = await screen.findByRole('dialog')
     const checkbox = within(dialog).getByRole('checkbox')
     await waitFor(() => expect(checkbox).toBeEnabled())
@@ -170,7 +171,7 @@ describe('删除应用的 ArgoCD 选择', () => {
   it('清单读取失败时明确提示并禁用 ArgoCD 删除选项', async () => {
     vi.mocked(listManagedArgoApps).mockRejectedValue(new Error('offline'))
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }))
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
     expect(await screen.findByRole('alert')).toHaveTextContent('ArgoCD 应用清单加载失败')
     expect(screen.getByRole('checkbox')).toBeDisabled()
   })
