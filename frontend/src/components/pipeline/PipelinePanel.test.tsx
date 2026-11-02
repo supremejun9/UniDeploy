@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -211,4 +211,14 @@ it('仅查看权限不显示配置或构建按钮', async () => {
   await screen.findByText('team/office-bpm')
   expect(screen.queryByRole('button', { name: /立即构建/ })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /修改配置/ })).not.toBeInTheDocument()
+})
+
+it('接口报错时显示错误与重试，不误报"尚未配置"', async () => {
+  vi.mocked(getApplicationPipeline).mockRejectedValueOnce(new Error('boom'))
+  show()
+  expect(await screen.findByText('流水线加载失败')).toBeInTheDocument()
+  expect(screen.queryByText(/尚未配置流水线/)).not.toBeInTheDocument()
+  vi.mocked(getApplicationPipeline).mockResolvedValueOnce(pipeline)
+  fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }))
+  expect(await screen.findByText('team/office-bpm')).toBeInTheDocument()
 })

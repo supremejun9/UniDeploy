@@ -10,10 +10,12 @@ import {
   FileTextOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Card,
   Descriptions,
   Form,
+  Skeleton,
   Space,
   Table,
   Tag,
@@ -38,6 +40,7 @@ import { PERM, hasPerm } from '../../auth/permissions'
 import { formatDuration } from '../../utils/format'
 import StatusTag, { BUILD_STATUS_TEXT } from '../StatusTag'
 import StatusPill from '../ui/StatusPill'
+import EmptyState from '../EmptyState'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 import { pairsToRecord, recordToPairs, type ParamPair } from './panelParamUtils'
 import PipelineConfigModal, { type PipelineFormValues } from './PipelineConfigModal'
@@ -360,7 +363,21 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         </Space>
       }
     >
-      {pipelineQuery.isLoading ? null : pipeline ? (
+      {pipelineQuery.isLoading ? (
+        <Skeleton active paragraph={{ rows: 4 }} />
+      ) : pipelineQuery.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="流水线加载失败"
+          description={extractErrorMessage(pipelineQuery.error)}
+          action={
+            <Button size="small" onClick={() => void pipelineQuery.refetch()}>
+              重试
+            </Button>
+          }
+        />
+      ) : pipeline ? (
         <>
           <Descriptions
             bordered
@@ -400,13 +417,17 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
               hideOnSinglePage: true,
               showTotal: (t) => `共 ${t} 次构建`,
             }}
-            locale={{ emptyText: '暂无构建记录' }}
+            locale={{ emptyText: <EmptyState description="暂无构建记录，点击右上角「立即构建」触发第一次构建" /> }}
           />
         </>
       ) : (
-        <Typography.Text type="secondary">
-          该应用尚未配置流水线{canManage ? '，点击右上角「配置流水线」关联 Jenkins Job' : '，请联系管理员配置'}
-        </Typography.Text>
+        <EmptyState
+          description={
+            canManage
+              ? '该应用尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG'
+              : '该应用尚未配置流水线，请联系管理员配置'
+          }
+        />
       )}
 
       <PipelineConfigModal
