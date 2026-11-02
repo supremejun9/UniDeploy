@@ -29,9 +29,11 @@ function notifyAuthChange(next: { id: string } | null) {
 }
 
 class MockEventSource {
+  static OPEN = 1
   static instances: MockEventSource[] = []
   url: string
   closed = false
+  readyState = 0
   handlers = new Map<string, (e: unknown) => void>()
   onerror: (() => void) | null = null
   constructor(url: string) {
@@ -165,5 +167,46 @@ describe('sse', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('isSSEHealthy', () => {
+    it('连接就绪态 → true', async () => {
+      const { subscribeEvents: sub, isSSEHealthy } = await import('./sse')
+      const off = sub(() => {})
+      await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+      expect(isSSEHealthy()).toBe(false) // readyState=CONNECTING 且无消息记录
+      MockEventSource.instances[0].readyState = MockEventSource.OPEN
+      expect(isSSEHealthy()).toBe(true)
+      off()
+    })
+
+    it('断开且 30s 内收到过消息 → true', async () => {
+      const { subscribeEvents: sub, isSSEHealthy } = await import('./sse')
+      const off = sub(() => {})
+      await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+      const es = MockEventSource.instances[0]
+      es.readyState = 2 // CLOSED
+      expect(isSSEHealthy()).toBe(false)
+      es.emit('deployment.updated', { id: 'dep-1', topic: 'deployment.succeeded' })
+      expect(isSSEHealthy()).toBe(true)
+      off()
+    })
+
+    it('断开且超 30s 无消息 → false', async () => {
+      vi.useFakeTimers()
+      try {
+        const { subscribeEvents: sub, isSSEHealthy } = await import('./sse')
+        const off = sub(() => {})
+        await vi.advanceTimersByTimeAsync(0)
+        const es = MockEventSource.instances[0]
+        es.readyState = 2 // CLOSED
+        es.emit('pipeline.updated', { id: 'r1', topic: 'pipeline.updated' })
+        vi.advanceTimersByTime(30_001)
+        expect(isSSEHealthy()).toBe(false)
+        off()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 })

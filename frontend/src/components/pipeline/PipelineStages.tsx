@@ -4,6 +4,7 @@ import { Alert, Button, Space, Spin, Typography } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { getPipelineRunStages, getPipelineStageLog } from '../../api/pipelines'
 import { extractErrorMessage } from '../../api/client'
+import { isSSEHealthy } from '../../api/sse'
 import { colors } from '../../theme/tokens'
 import LogViewer from '../LogViewer'
 import StatusPill from '../ui/StatusPill'
@@ -34,7 +35,7 @@ export default function PipelineStages({ runId, active, hasBuild, provider }: {
     queryKey: ['pipeline-stages', runId],
     queryFn: () => getPipelineRunStages(runId),
     enabled: hasBuild,
-    refetchInterval: active ? 3000 : false,
+    refetchInterval: active ? (isSSEHealthy() ? 15000 : 3000) : false,
     retry: false,
   })
   const selected = stages.data?.find((stage) => stage.id === selectedId)
@@ -42,7 +43,7 @@ export default function PipelineStages({ runId, active, hasBuild, provider }: {
     queryKey: ['pipeline-stage-log', runId, selectedId],
     queryFn: () => getPipelineStageLog(runId, selectedId!),
     enabled: !!selected,
-    refetchInterval: active ? 3000 : false,
+    refetchInterval: active ? (isSSEHealthy() ? 15000 : 3000) : false,
     retry: false,
   })
   const refreshStages = stages.refetch

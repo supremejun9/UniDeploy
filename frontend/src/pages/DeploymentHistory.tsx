@@ -21,6 +21,7 @@ import { listAllApplications } from '../api/applications'
 import { listDeployments, rollbackDeployment } from '../api/deployments'
 import { listEnvironments } from '../api/environments'
 import { extractErrorMessage } from '../api/client'
+import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
@@ -120,7 +121,7 @@ export default function DeploymentHistoryPage({
           r.status === 'pending_approval' ||
           r.status === 'approved',
       )
-      return hasActive ? 3000 : false
+      return hasActive ? (isSSEHealthy() ? 15000 : 3000) : false
     },
   })
 

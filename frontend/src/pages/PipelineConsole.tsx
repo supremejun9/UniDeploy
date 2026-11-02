@@ -7,6 +7,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
 import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
+import { isSSEHealthy } from '../api/sse'
 import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
 import StatusTag, { BUILD_STATUS_TEXT } from '../components/StatusTag'
 import EmptyState from '../components/EmptyState'
@@ -79,7 +80,7 @@ export default function PipelineConsolePage({
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
-      return hasActive ? 3000 : false
+      return hasActive ? (isSSEHealthy() ? 15000 : 3000) : false
     },
   })
 

@@ -43,6 +43,11 @@ let visibilityHooked = false
 let retryDelay = RETRY_BASE_MS
 const listeners = new Set<SSEListener>()
 
+/** 断开后近该窗口内收到过消息仍视为健康（供兜底轮询降频判定） */
+const SSE_HEALTHY_WINDOW_MS = 30_000
+
+let lastEventAt = 0
+
 async function fetchTicket(): Promise<string> {
   const res = await client.get<ApiEnvelope<{ ticket: string }>, ApiEnvelope<{ ticket: string }>>(
     '/v1/ws-ticket',
@@ -88,6 +93,7 @@ async function connect() {
     const source = new EventSource(streamUrl(ticket))
     for (const name of ['deployment.updated', 'pipeline.updated']) {
       source.addEventListener(name, (e) => {
+        lastEventAt = Date.now()
         try {
           const evt = JSON.parse((e as MessageEvent).data) as SSEEvent
           listeners.forEach((fn) => fn(evt))
@@ -137,6 +143,15 @@ useAuthStore.subscribe((state, prev) => {
     void connect()
   }
 })
+
+/**
+ * SSE 是否健康：连接就绪或近 30s 内收到过消息
+ * （调用方据此降低兜底轮询频率：健康 15s，异常维持原高频）
+ */
+export function isSSEHealthy(): boolean {
+  if (es && es.readyState === EventSource.OPEN) return true
+  return Date.now() - lastEventAt < SSE_HEALTHY_WINDOW_MS
+}
 
 /**
  * 订阅 SSE 推送；返回取消订阅函数。

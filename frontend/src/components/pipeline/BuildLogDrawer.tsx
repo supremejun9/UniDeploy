@@ -9,6 +9,7 @@ import {
 } from '../../api/pipelines'
 import { fetchWsTicket } from '../../api/pods'
 import { extractErrorMessage } from '../../api/client'
+import { isSSEHealthy } from '../../api/sse'
 import LogViewer from '../LogViewer'
 import PipelineStages from './PipelineStages'
 import StatusPill from '../ui/StatusPill'
@@ -139,7 +140,9 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
 
   useEffect(() => {
     if (!isActiveRun || useNativeWS) return
-    const timer = window.setInterval(() => void poll(), 2000)
+    // SSE 主导时降频兜底轮询，异常时维持原频率补偿
+    const interval = isSSEHealthy() ? 15000 : 2000
+    const timer = window.setInterval(() => void poll(), interval)
     return () => window.clearInterval(timer)
   }, [isActiveRun, useNativeWS, poll])
 
