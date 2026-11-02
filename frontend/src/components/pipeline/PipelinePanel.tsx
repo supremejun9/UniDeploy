@@ -385,7 +385,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             message="流水线加载失败"
             description={extractErrorMessage(pipelineQuery.error)}
             action={
-              <Button size="small" onClick={() => void pipelineQuery.refetch()}>
+              <Button size="small" loading={pipelineQuery.isFetching} onClick={() => void pipelineQuery.refetch()}>
                 重试
               </Button>
             }
