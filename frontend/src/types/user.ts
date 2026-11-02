@@ -6,6 +6,8 @@ export interface User {
   email: string
   role: UserRole
   roles: string[]
+  /** 认证来源：local / ldap / oauth（后端 model.User.auth_source） */
+  auth_source: string
   created_at: string
   updated_at: string
 }

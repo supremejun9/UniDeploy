@@ -8,6 +8,8 @@ export interface Pipeline {
   /** native 引擎私有配置：dockerfile_path（流水线级覆盖）、context_dir 等 */
   native_config?: Record<string, string>
   auto_trigger: boolean
+  /** 流水线级变量（触发时并入参数基底，后端 pipeline.variables） */
+  variables: Record<string, unknown>
   created_at: string
   updated_at: string
   application?: { id: string; name: string } | null
@@ -47,6 +49,7 @@ export interface PipelineRun {
   duration_seconds: number | null
   failure_detail?: PipelineFailureDetail | null
   created_at: string
+  updated_at: string
   pipeline?: Pipeline | null
 }
 

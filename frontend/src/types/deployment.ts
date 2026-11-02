@@ -51,7 +51,16 @@ export interface DeploymentRecord {
   /** 部署目标命名空间（旧记录为空串） */
   namespace: string
   rollback_from: string | null
+  /** GitOps 提交的镜像引用（GitOps 形态，omitempty） */
+  gitops_image?: string
+  /** GitOps 提交目标 revision（ArgoCD 形态，可空） */
+  target_revision?: string | null
+  /** GitOps 仓库内应用路径（ArgoCD 形态，可空） */
+  path?: string | null
+  /** 工作负载差异确认后强制提交（40901 链路，omitempty） */
+  force?: boolean
   created_at: string
+  updated_at: string
   application?: { id: string; name: string; takeover?: { status?: string } | null } | null
   environment?: { id: string; name: string } | null
 }
