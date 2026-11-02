@@ -8,7 +8,7 @@ import (
 	"github.com/unideploy/unideploy/pkg/database"
 )
 
-// 批次 3 索引补充（spec 3.6）：独立库全量迁移后验证 0045 产物，
+// 批次 3 索引补充（spec 3.6）：独立库全量迁移后验证 0045~0047 产物，
 // 并以 EXPLAIN 断言部署列表「应用+环境过滤 + created_at DESC 排序」命中复合索引
 
 func TestBatch3Indexes(t *testing.T) {
@@ -21,14 +21,14 @@ func TestBatch3Indexes(t *testing.T) {
 		t.Fatalf("全量迁移失败: %v", err)
 	}
 
-	t.Run("0045 三个索引均落库", func(t *testing.T) {
+	t.Run("0045~0047 三个索引均落库", func(t *testing.T) {
 		for _, idx := range []string{
 			"idx_platform_events_status_created",
 			"idx_platform_events_created",
 			"idx_deployments_app_env_created",
 		} {
 			if n := countMigrations(t, db, "SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND indexname='"+idx+"'"); n != 1 {
-				t.Fatalf("0045 产物索引缺失: %s", idx)
+				t.Fatalf("批次3 产物索引缺失: %s", idx)
 			}
 		}
 	})
