@@ -1,6 +1,18 @@
 import { useEffect } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { subscribeEvents, type SSEEvent } from './sse'
+
+let dashboardDebounceTimer: ReturnType<typeof setTimeout> | null = null
+/** dashboard 聚合失效 10s 去抖：部署生命周期连发多条事件时合并为一次重拉 */
+function invalidateDashboardDebounced(queryClient: QueryClient): void {
+  if (dashboardDebounceTimer) return // 窗口内已有待执行失效，合并
+  dashboardDebounceTimer = setTimeout(() => {
+    dashboardDebounceTimer = null
+    for (const key of ['dashboard-overview', 'dashboard-activity', 'dashboard-trends', 'dashboard-dora']) {
+      void queryClient.invalidateQueries({ queryKey: [key] })
+    }
+  }, 10_000)
+}
 
 /**
  * SSE → react-query 失效桥（R31）：订阅全局事件流，按事件主题失效
@@ -8,6 +20,7 @@ import { subscribeEvents, type SSEEvent } from './sse'
  * （断线、多副本丢推送时的补偿路径）。
  *
  * 在应用根部挂载一次即可（App.tsx）。
+ * dashboard 聚合类 key 走 10s 去抖（部署生命周期连发多条事件时合并为一次重拉）。
  */
 export function useSSEInvalidation(): void {
   const queryClient = useQueryClient()
@@ -30,10 +43,7 @@ export function useSSEInvalidation(): void {
           queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
           queryClient.invalidateQueries({ queryKey: ['deployments'] })
           queryClient.invalidateQueries({ queryKey: ['application-detail-deployments'] })
-          queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] })
-          queryClient.invalidateQueries({ queryKey: ['dashboard-activity'] })
-          queryClient.invalidateQueries({ queryKey: ['dashboard-trends'] })
-          queryClient.invalidateQueries({ queryKey: ['dashboard-dora'] })
+          invalidateDashboardDebounced(queryClient)
         } else if (evt.topic.startsWith('pipeline.')) {
           queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
           queryClient.invalidateQueries({ queryKey: ['pipeline-runs-all'] })
