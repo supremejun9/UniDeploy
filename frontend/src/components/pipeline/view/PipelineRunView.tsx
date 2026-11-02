@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -46,9 +46,118 @@ const isTerminalNodeStatus = (s: PipelineNodeRunStatus): boolean =>
   s === 'success' || s === 'failed' || s === 'skipped' || s === 'aborted'
 
 /** SSE 状态覆盖项：带接收时刻，用于与轮询快照按时间先后裁决 */
-interface StatusOverride {
+export interface StatusOverride {
   status: PipelineNodeRunStatus
   at: number
+}
+
+/** 画布派生模型；sourceById 为引用保持缓存（id → 生成该节点的 merged view 引用），供下一版派生比较 */
+export interface RunFlowModels {
+  nodes: RunViewNode[]
+  edges: DagFlowEdge[]
+  timeline: Array<{ name: string; nodeRunIds: string[] }>
+  sourceById: Map<string, PipelineRunNodeView>
+}
+
+const EMPTY_RUN_MODELS: RunFlowModels = { nodes: [], edges: [], timeline: [], sourceById: new Map() }
+
+/**
+ * 画布模型派生（查询快照 + SSE 覆盖）：在 toFlowModels 之上做引用保持——
+ * merged view 引用与上一版相同的节点复用上版对象（含 data），边按下游状态值相等复用，
+ * 使 SSE 单节点推送/点击选中不再触发全画布重渲染（memo 生效前提是 props 引用稳定）。
+ * prev 传上一版返回值即可，首次传 null 全量新建。
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- 供引用保持单测直接验证派生逻辑
+export function deriveFlowModels(
+  views: PipelineRunNodeView[],
+  statusOverride: Record<string, StatusOverride> = {},
+  pollAt = 0,
+  prev?: RunFlowModels | null,
+): RunFlowModels {
+  // 覆盖裁决：轮询响应到达时刻（pollAt）晚于 SSE 覆盖接收时刻 → 以轮询为准；
+  // 覆盖生效时，轮询已到的终态不被迟到的非终态（running/pending）事件打回。
+  const merged = views.map((v) => {
+    const ov = statusOverride[v.id]
+    if (!ov) return v
+    if (pollAt > ov.at) return v
+    if (isTerminalNodeStatus(v.status) && !isTerminalNodeStatus(ov.status)) return v
+    return { ...v, status: ov.status }
+  })
+  const fresh = toFlowModels(merged)
+
+  const prevNodeById = new Map<string, RunViewNode>()
+  for (const n of prev?.nodes ?? []) prevNodeById.set(n.id, n)
+  const prevEdgeById = new Map<string, DagFlowEdge>()
+  for (const e of prev?.edges ?? []) prevEdgeById.set(e.id, e)
+  const prevSourceById = prev?.sourceById ?? new Map<string, PipelineRunNodeView>()
+
+  const mergedById = new Map(merged.map((v) => [v.id, v]))
+  const sourceById = new Map<string, PipelineRunNodeView>()
+  const nodes = fresh.nodes.map((n) => {
+    if (n.type !== 'runNode') {
+      // 阶段列无对应 view：关键字段浅相等即复用（childCount 不变时引用稳定）
+      const prevStage = prevNodeById.get(n.id)
+      if (
+        prevStage &&
+        prevStage.type === 'stage' &&
+        n.type === 'stage' &&
+        prevStage.data.name === n.data.name &&
+        prevStage.data.childCount === n.data.childCount &&
+        prevStage.data.height === n.data.height &&
+        prevStage.position.x === n.position.x &&
+        prevStage.position.y === n.position.y
+      )
+        return prevStage
+      return n
+    }
+    const v = mergedById.get(n.id)
+    if (!v) return n
+    sourceById.set(n.id, v)
+    const prevNode = prevNodeById.get(n.id)
+    // view 引用未变 → 上版节点对象（含 data）原样复用
+    return prevNode && prevSourceById.get(n.id) === v ? prevNode : n
+  })
+  // 边内容仅由上下游 id 与下游状态决定，二者均未变即复用（id 作 Map 键已保证）
+  const edges = fresh.edges.map((e) => {
+    const prevEdge = prevEdgeById.get(e.id)
+    return prevEdge && prevEdge.data?.targetStatus === e.data?.targetStatus ? prevEdge : e
+  })
+
+  return { nodes, edges, timeline: fresh.timeline, sourceById }
+}
+
+/**
+ * 选中态脱离数据派生单独应用：仅选中的节点/边换新引用，其余原样返回，
+ * selectedId/selectedEdgeId 变化不打破 models 的引用保持，反之数据推送不清选中。
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- 供选中态独立应用单测直接验证
+export function applySelection(
+  models: RunFlowModels,
+  selectedId: string | null,
+  selectedEdgeId: string | null,
+): RunFlowModels {
+  if (!selectedId && !selectedEdgeId) return models
+  let nodesChanged = false
+  const nodes = models.nodes.map((n) => {
+    if (n.type !== 'runNode') return n
+    const want = n.id === selectedId
+    if ((n.selected ?? false) === want) return n
+    nodesChanged = true
+    return { ...n, selected: want }
+  })
+  let edgesChanged = false
+  const edges = models.edges.map((e) => {
+    const want = e.id === selectedEdgeId
+    if ((e.selected ?? false) === want) return e
+    edgesChanged = true
+    return { ...e, selected: want }
+  })
+  if (!nodesChanged && !edgesChanged) return models
+  return {
+    ...models,
+    nodes: nodesChanged ? nodes : models.nodes,
+    edges: edgesChanged ? edges : models.edges,
+  }
 }
 
 /**
@@ -211,26 +320,20 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   )
 
   // 画布模型派生（查询快照 + SSE 覆盖），坐标全部来自 stageModel 布局函数。
-  // 覆盖裁决：轮询响应到达时刻（dataUpdatedAt）晚于 SSE 覆盖接收时刻 → 以轮询为准；
-  // 覆盖生效时，轮询已到的终态不被迟到的非终态（running/pending）事件打回。
+  // 仅依赖数据：SSE 推送只重建状态变化节点（deriveFlowModels 引用保持），未变化节点跳过重渲染。
+  const modelsCacheRef = useRef<RunFlowModels | null>(null)
   const models = useMemo(() => {
     const views = viewsQuery.data
-    if (!views) return { nodes: [], edges: [], timeline: [] }
-    const pollAt = viewsQuery.dataUpdatedAt
-    const merged = views.map((v) => {
-      const ov = statusOverride[v.id]
-      if (!ov) return v
-      if (pollAt > ov.at) return v
-      if (isTerminalNodeStatus(v.status) && !isTerminalNodeStatus(ov.status)) return v
-      return { ...v, status: ov.status }
-    })
-    const { nodes, edges, timeline } = toFlowModels(merged)
-    return {
-      nodes: nodes.map((n) => (n.id === selectedId ? { ...n, selected: true } : n)),
-      edges: edges.map((e) => (e.id === selectedEdgeId ? { ...e, selected: true } : e)),
-      timeline,
-    }
-  }, [viewsQuery.data, viewsQuery.dataUpdatedAt, statusOverride, selectedId, selectedEdgeId])
+    if (!views) return EMPTY_RUN_MODELS
+    const next = deriveFlowModels(views, statusOverride, viewsQuery.dataUpdatedAt, modelsCacheRef.current)
+    modelsCacheRef.current = next
+    return next
+  }, [viewsQuery.data, viewsQuery.dataUpdatedAt, statusOverride])
+  // 选中态二次应用：与数据派生解耦，选中/取消选中只换选中项引用
+  const flowModels = useMemo(
+    () => applySelection(models, selectedId, selectedEdgeId),
+    [models, selectedId, selectedEdgeId],
+  )
 
   // 日志抽屉持有的节点快照跟随最新视图状态（运行中节点状态推进）
   useEffect(() => {
@@ -379,8 +482,8 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
             </div>
           ) : (
             <ReactFlow
-              nodes={models.nodes}
-              edges={models.edges}
+              nodes={flowModels.nodes}
+              edges={flowModels.edges}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
               onNodeClick={(_, node) => {

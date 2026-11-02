@@ -2,7 +2,12 @@ import { Profiler } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import PipelineRunView, { ElapsedTicker, type PipelineRunViewProps } from './PipelineRunView'
+import PipelineRunView, {
+  ElapsedTicker,
+  applySelection,
+  deriveFlowModels,
+  type PipelineRunViewProps,
+} from './PipelineRunView'
 import { cancelPipelineRun, getPipelineRunNodes, getPipelineRunStatus, retryPipelineRun } from '../../../api/pipelines'
 import { subscribeEvents } from '../../../api/sse'
 import type { PipelineRun, PipelineRunNodeView } from '../../../types/pipeline'
@@ -265,6 +270,90 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(await screen.findByTestId('open-editor')).toBeTruthy()
     fireEvent.click(screen.getByTestId('open-editor'))
     expect(onOpenEditor).toHaveBeenCalledWith('pl-77')
+  })
+})
+
+describe('deriveFlowModels 引用保持（SSE 推送局部重建）', () => {
+  const twoViews = () => [
+    view({ id: 'rn-a', node_name: 'a' }),
+    view({ id: 'rn-b', node_name: 'b', node_type: 'argocd_deploy', depends_on: ['a'] }),
+  ]
+
+  it('状态推送仅重建状态变化节点，其余节点引用保持', () => {
+    const views = twoViews()
+    const first = deriveFlowModels(views, {}, 0)
+    const second = deriveFlowModels(views, { 'rn-a': { status: 'success', at: 1 } }, 0, first)
+    const a1 = first.nodes.find((n) => n.id === 'rn-a')
+    const a2 = second.nodes.find((n) => n.id === 'rn-a')
+    expect(a2).not.toBe(a1)
+    expect(a2 && a2.type === 'runNode' && a2.data.status).toBe('success')
+    expect(second.nodes.find((n) => n.id === 'rn-b')).toBe(first.nodes.find((n) => n.id === 'rn-b'))
+    expect(second.nodes.find((n) => n.id === 'rn-a') && second.nodes.find((n) => n.id === 'rn-b')).toBeTruthy()
+  })
+
+  it('下游状态未变的边引用保持；下游状态变化时边重建', () => {
+    const views = twoViews()
+    const first = deriveFlowModels(views, {}, 0)
+    // a 状态推进不影响边（边只携带下游 b 的状态）
+    const second = deriveFlowModels(views, { 'rn-a': { status: 'success', at: 1 } }, 0, first)
+    expect(second.edges).toHaveLength(first.edges.length)
+    expect(second.edges[0]).toBe(first.edges[0])
+    // b 状态变化 → 携带该状态的边重建
+    const third = deriveFlowModels(views, { 'rn-b': { status: 'success', at: 2 } }, 0, second)
+    expect(third.edges[0]).not.toBe(second.edges[0])
+    expect(third.edges[0].data?.targetStatus).toBe('success')
+  })
+
+  it('迟到的非终态覆盖被裁决恢复：view 引用保持 → 节点复用', () => {
+    const views = [view({ id: 'rn-a', node_name: 'a', status: 'success' })]
+    const first = deriveFlowModels(views, {}, 0)
+    // 轮询时刻（10）晚于覆盖接收时刻（1）→ 覆盖失效，merged 引用不变
+    const second = deriveFlowModels(views, { 'rn-a': { status: 'running', at: 1 } }, 10, first)
+    expect(second.nodes.find((n) => n.id === 'rn-a')).toBe(first.nodes.find((n) => n.id === 'rn-a'))
+  })
+
+  it('阶段列 childCount 不变时引用保持', () => {
+    const views = twoViews()
+    const first = deriveFlowModels(views, {}, 0)
+    const second = deriveFlowModels(views, { 'rn-a': { status: 'success', at: 1 } }, 0, first)
+    expect(second.nodes.find((n) => n.type === 'stage')).toBe(first.nodes.find((n) => n.type === 'stage'))
+  })
+})
+
+describe('applySelection 选中态独立应用', () => {
+  it('仅选中项换新引用，清空选中时返回原 models', () => {
+    const models = deriveFlowModels(
+      [
+        view({ id: 'rn-a', node_name: 'a' }),
+        view({ id: 'rn-b', node_name: 'b', node_type: 'argocd_deploy', depends_on: ['a'] }),
+      ],
+      {},
+      0,
+    )
+    const withA = applySelection(models, 'rn-a', null)
+    expect(applySelection(models, null, null)).toBe(models)
+    expect(withA.nodes.find((n) => n.id === 'rn-a')?.selected).toBe(true)
+    expect(withA.nodes.find((n) => n.id === 'rn-b')).toBe(models.nodes.find((n) => n.id === 'rn-b'))
+    // 幂等：重复应用同一选中不再换引用
+    expect(applySelection(withA, 'rn-a', null)).toBe(withA)
+    // 切换选中：旧选中恢复原引用（去 selected），新选中换新
+    const withB = applySelection(models, 'rn-b', null)
+    expect(withB.nodes.find((n) => n.id === 'rn-a')).toBe(models.nodes.find((n) => n.id === 'rn-a'))
+    expect(withB.nodes.find((n) => n.id === 'rn-b')?.selected).toBe(true)
+  })
+
+  it('边选中仅换该边引用', () => {
+    const models = deriveFlowModels(
+      [
+        view({ id: 'rn-a', node_name: 'a' }),
+        view({ id: 'rn-b', node_name: 'b', node_type: 'argocd_deploy', depends_on: ['a'] }),
+      ],
+      {},
+      0,
+    )
+    const withEdge = applySelection(models, null, 'rn-a->rn-b')
+    expect(withEdge.edges[0].selected).toBe(true)
+    expect(withEdge.nodes).toBe(models.nodes)
   })
 })
 

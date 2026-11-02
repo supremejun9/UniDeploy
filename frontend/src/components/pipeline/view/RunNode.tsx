@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Handle, Position } from '@xyflow/react'
 import { LoadingOutlined } from '@ant-design/icons'
 import { Tag, Typography } from 'antd'
@@ -15,8 +16,9 @@ export interface RunNodeData extends Record<string, unknown> {
 }
 
 /** 运行视图自定义节点：状态驱动配色（pending 灰 / running 蓝+转圈 / success 绿 /
- * failed 红 / skipped 灰虚线 / aborted 橙）；顶部状态条 + 执行摘要 */
-export default function RunNode({ data, selected }: { data: RunNodeData; selected?: boolean }) {
+ * failed 红 / skipped 灰虚线 / aborted 橙）；顶部状态条 + 执行摘要。
+ * memo：配合画布层引用保持，状态推送只重渲染状态变化的节点。 */
+function RunNode({ data, selected }: { data: RunNodeData; selected?: boolean }) {
   const status = NODE_STATUS_STYLE[data.status] ?? NODE_STATUS_STYLE.pending
   const meta = metaOfNode(data.nodeType, data.config)
   const Icon = meta.icon
@@ -91,3 +93,5 @@ export default function RunNode({ data, selected }: { data: RunNodeData; selecte
     </div>
   )
 }
+
+export default memo(RunNode)

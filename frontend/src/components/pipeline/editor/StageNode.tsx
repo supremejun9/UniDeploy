@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Dropdown, Input, Tag, Tooltip } from 'antd'
@@ -14,8 +14,9 @@ import type { StageFlowNode } from './types'
  * 业务节点通过 parentId 叠放其上，松手后由 useStagedFlow 归一化吸附到行槽。
  * 列头/按钮区域带 nodrag，避免交互误触发整列拖动。
  * 无 StagedFlowProvider 时（运行视图复用）自动只读：隐藏重命名/删除/添加入口。
+ * memo：运行视图中阶段列数据不变时跳过重渲染。
  */
-export default function StageNode({ id, data }: NodeProps<StageFlowNode>) {
+function StageNode({ id, data }: NodeProps<StageFlowNode>) {
   const ctx = useOptionalStagedFlow()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(data.name)
@@ -155,3 +156,5 @@ export default function StageNode({ id, data }: NodeProps<StageFlowNode>) {
     </div>
   )
 }
+
+export default memo(StageNode)

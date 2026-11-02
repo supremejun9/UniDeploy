@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MarkerType, Position, ReactFlowProvider } from '@xyflow/react'
@@ -86,6 +87,33 @@ describe('RunNode 状态样式', () => {
       </ReactFlowProvider>,
     )
     expect(container.textContent).toContain('Target: harbor/app:v2')
+  })
+
+  it('相同 props 重渲染跳过（memo），selected 变化仍渲染', () => {
+    const data: RunNodeData = { nodeName: 'build-1', nodeType: 'buildkit', status: 'running' }
+    let renders = 0
+    const onRender = () => {
+      renders += 1
+    }
+    // Profiler 子树元素引用不变 → 父级重渲染时整棵子树 bailout；仅 selected 变化时重建
+    let subtree = (
+      <Profiler id="run-node" onRender={onRender}>
+        <RunNode data={data} />
+      </Profiler>
+    )
+    const ui = () => <ReactFlowProvider>{subtree}</ReactFlowProvider>
+    const { rerender } = render(ui())
+    renders = 0 // 排除挂载初始 commit
+    rerender(ui()) // 子树元素引用相同 → memo 拦截，无 commit
+    expect(renders).toBe(0)
+    subtree = (
+      <Profiler id="run-node" onRender={onRender}>
+        <RunNode data={data} selected />
+      </Profiler>
+    )
+    rerender(ui())
+    // selected 变化 → 重渲染恢复（并发渲染可能多次 commit，onRender 随 commit 计数）
+    expect(renders).toBeGreaterThan(0)
   })
 })
 
