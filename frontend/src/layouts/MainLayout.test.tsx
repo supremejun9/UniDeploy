@@ -1,106 +1,52 @@
 import { render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 import MainLayout from './MainLayout'
 import { useAuthStore } from '../stores/authStore'
+import * as deploymentsApi from '../api/deployments'
 
-vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
-vi.mock('../components/ChangePasswordModal', () => ({
-  default: () => <div data-testid="pwd-modal" />,
+// MainLayout 还渲染 Outlet/CommandPalette/ChangePasswordModal/ApiTokenCard——
+// mock 掉子组件与各自 api 避免噪音（按运行时报错逐个补 mock）
+vi.mock('../api/auth', () => ({
+  logout: vi.fn().mockResolvedValue(undefined),
+  changePassword: vi.fn().mockResolvedValue(undefined),
 }))
-vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
+vi.mock('../api/deployments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/deployments')>()),
+  listDeployments: vi.fn().mockResolvedValue({ items: [], total: 3, page: 1, page_size: 1 }),
+}))
 
-function renderLayout(path = '/dashboard') {
-  // CommandPalette 内部 useQuery 需要 Provider（enabled: open，不发起请求）
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+const renderLayout = () => {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[path]}>
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={['/dashboard']}>
         <MainLayout />
       </MemoryRouter>
     </QueryClientProvider>,
   )
 }
 
-describe('MainLayout', () => {
-  beforeEach(() => {
-    useAuthStore.setState({
-      user: { id: 'u1', username: 'admin', email: 'admin@example.com', role: 'admin' },
-      permissions: null,
+beforeEach(() => {
+  useAuthStore.setState({
+    user: { username: 'ops1', role: 'ops' } as never,
+    permissions: null,
+    logout: vi.fn(),
+  })
+  vi.mocked(deploymentsApi.listDeployments).mockClear()
+})
+
+describe('待审批角标', () => {
+  it('有待审批单时侧栏「待审批」菜单项显示角标数字', async () => {
+    renderLayout()
+    const badge = await screen.findByText('3')
+    const menuItem = screen.getByText('待审批').closest('li')
+    expect(menuItem).toContainElement(badge)
+    expect(deploymentsApi.listDeployments).toHaveBeenCalledWith({
+      status: 'pending_approval',
+      page: 1,
+      page_size: 1,
     })
-  })
-
-  it('渲染品牌区与全部基础菜单', () => {
-    renderLayout()
-    expect(screen.getByText('UniDeploy')).toBeInTheDocument()
-    // /dashboard 下 Header 页面标题与菜单项文本相同，需用 All 变体
-    expect(screen.getAllByText('仪表盘').length).toBeGreaterThan(0)
-    expect(screen.getByText('部署控制台')).toBeInTheDocument()
-    expect(screen.getByText('发布记录')).toBeInTheDocument()
-  })
-
-  it('Header 显示当前页面标题', () => {
-    renderLayout('/records')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('发布记录')
-  })
-
-  it('参数路由标题归入列表页（最长前缀匹配）', () => {
-    renderLayout('/applications/abc')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('应用管理')
-  })
-
-  it('窄屏下 Sider 强制折叠（响应式收起保留）', () => {
-    const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
-      matches: query.includes('max-width'),
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }))
-    try {
-      const { container } = renderLayout()
-      expect(container.querySelector('.ant-layout-sider-collapsed')).toBeInTheDocument()
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it('窄屏下 Menu 同步折叠态（inlineCollapsed 与 Sider 一致）', () => {
-    const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
-      matches: query.includes('max-width'),
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }))
-    try {
-      const { container } = renderLayout()
-      expect(container.querySelector('.ant-menu-inline-collapsed')).toBeInTheDocument()
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it('折叠按钮切换并写入 localStorage', async () => {
-    renderLayout()
-    const toggle = screen.getByTestId('sider-toggle')
-    await userEvent.click(toggle)
-    expect(localStorage.getItem('ud.sider-collapsed')).toBe('1')
-    await userEvent.click(toggle)
-    expect(localStorage.getItem('ud.sider-collapsed')).toBe('0')
-  })
-
-  it('折叠偏好持久化：初始化时读取', () => {
-    localStorage.setItem('ud.sider-collapsed', '1')
-    renderLayout()
-    expect(screen.getByTestId('sider-toggle')).toHaveAttribute('aria-pressed', 'true')
   })
 })

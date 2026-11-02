@@ -17,11 +17,13 @@ import {
   FileZipOutlined,
   LockOutlined,
 } from '@ant-design/icons'
-import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
+import { Avatar, Badge, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
 import type { MenuProps } from 'antd'
+import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
+import { listDeployments } from '../api/deployments'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
 import CommandPalette from '../components/CommandPalette'
@@ -56,7 +58,7 @@ const pageTitles: Record<string, string> = {
   '/settings': '系统设置',
 }
 
-function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
+function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuProps['items'] {
   const items: MenuProps['items'] = []
   if (can(ctx, PERM.DeploymentsView)) {
     items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' })
@@ -68,7 +70,14 @@ function buildMenuItems(ctx: MenuContext): MenuProps['items'] {
     items.push({
       key: '/deployments/pending-approvals',
       icon: <AuditOutlined />,
-      label: '待审批',
+      label:
+        (pendingApprovalCount ?? 0) > 0 ? (
+          <Badge count={pendingApprovalCount} size="small" offset={[8, 0]}>
+            <span>待审批</span>
+          </Badge>
+        ) : (
+          '待审批'
+        ),
     })
   }
   items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
@@ -127,7 +136,19 @@ export default function MainLayout() {
         ? '/settings'
         : location.pathname
   const menuCtx: MenuContext = { user, permissions }
-  const menuItems = buildMenuItems(menuCtx)
+  // 待审批全局角标：SSE 失效映射（useSSEInvalidation）不含本 key，60s 轮询即兜底；
+  // 审批动作后 PendingApprovals 页的 invalidateQueries 不影响本 key，由轮询 ≤60s 收敛。
+  const canApprove = can(menuCtx, PERM.ApprovalsView)
+  const pendingApprovalCount = useQuery({
+    queryKey: ['pending-approvals-count'],
+    queryFn: async () => {
+      const res = await listDeployments({ status: 'pending_approval', page: 1, page_size: 1 })
+      return res.total
+    },
+    enabled: canApprove,
+    refetchInterval: 60_000,
+  })
+  const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data)
   const isMobile = useIsMobile()
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDER_COLLAPSE_KEY) === '1')
