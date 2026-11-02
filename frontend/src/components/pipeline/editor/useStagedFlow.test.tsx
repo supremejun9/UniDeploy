@@ -234,8 +234,9 @@ describe('useStagedFlow 泳道状态中枢', () => {
     expect(result.current.flowNodes).toBe(after)
   })
 
-  it('endDrag 后画布坐标回归模型派生值：snap 归一化与 blocked 弹回', () => {
+  it('endDrag 后画布坐标回归模型派生值：snap 归一化、move 跨列与 blocked 弹回', () => {
     const { result } = renderHook(() => useStagedFlow())
+    const shell = result.current
     act(() => result.current.load(loadTwoColumns()))
     const stageOf = (name: string) => result.current.model.stages.find((s) => s.name === name)!.id
     // snap：a-1 原地松手 → 模型行序不变，画布坐标归一化为布局派生值（覆盖位置丢弃）
@@ -250,6 +251,23 @@ describe('useStagedFlow 泳道状态中枢', () => {
       x: STAGE_PAD_X,
       y: localYOfRow(0),
     })
+    // move：a-1 拖到「构建」列松手 → 模型归列，画布坐标为新列派生位置
+    act(() => {
+      result.current.onNodesChange([
+        { type: 'position', id: 'a-1', position: { x: COL_WIDTH + STAGE_COL_GAP, y: 10 } } as NodeChange<EditorFlowNode>,
+      ])
+      expect(
+        result.current.commitNodeDrop({
+          id: 'a-1',
+          parentId: stageOf('源'),
+          position: { x: COL_WIDTH + STAGE_COL_GAP, y: 10 },
+        }),
+      ).toBe('move')
+      result.current.endDrag()
+    })
+    const moved = result.current.flowNodes.find((n) => n.id === 'a-1')!
+    expect(moved.position).toEqual({ x: STAGE_PAD_X, y: localYOfRow(0) })
+    expect(moved.type === 'dagNode' && moved.parentId).toBe(stageOf('构建'))
     // blocked：c-1 拖回「源」列方向冲突被拒（模型不动）→ endDrag 清覆盖后画布弹回部署列原位
     act(() => {
       result.current.onNodesChange([
@@ -268,5 +286,7 @@ describe('useStagedFlow 泳道状态中枢', () => {
       x: STAGE_PAD_X,
       y: localYOfRow(0),
     })
+    // 稳定壳：多次模型变更后返回对象引用不变 → context value 恒定，不随渲染广播
+    expect(result.current).toBe(shell)
   })
 })

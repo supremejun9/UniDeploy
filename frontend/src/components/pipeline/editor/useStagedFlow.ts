@@ -20,6 +20,44 @@ import type { PipelineNodeType } from '../../../types/pipeline'
 /** 业务节点松手提交结果：snap=列内吸附 / move=跨列 / escape=落点在列外弹回 / blocked=与既有连线方向冲突被拒 */
 export type NodeDropResult = 'snap' | 'move' | 'escape' | 'blocked'
 
+/** 泳道状态中枢对外 API：状态字段由稳定壳以 getter 实时暴露，方法转发到最新渲染快照 */
+export interface StagedFlowApi {
+  readonly model: StageModel
+  readonly flowNodes: EditorFlowNode[]
+  readonly flowEdges: DagFlowEdge[]
+  readonly selectedId: string | null
+  readonly dirty: boolean
+  readonly canUndo: boolean
+  readonly canRedo: boolean
+  select: (id: string | null) => void
+  load: (m: StageModel) => void
+  clearDirty: () => void
+  undo: () => void
+  redo: () => void
+  addStage: (name?: string) => string
+  renameStage: (id: string, name: string) => boolean
+  removeStage: (id: string) => boolean
+  moveStage: (id: string, toIndex: number) => void
+  addNodeToStage: (
+    stageId: string,
+    spec: { type: PipelineNodeType; prefix?: string; defaultConfig?: Record<string, unknown>; presetKey?: string },
+  ) => string | null
+  addSerialDownstream: (sourceId: string) => string | null
+  addParallelSibling: (sourceId: string) => string | null
+  assignToStage: (nodeId: string, stageId: string) => boolean
+  renameNode: (oldId: string, newId: string) => boolean
+  updateNode: (nodeId: string, patch: { config?: Record<string, unknown>; timeoutSeconds?: number | null }) => void
+  connect: (sourceId: string, targetId: string) => boolean
+  removeNodes: (ids: string[]) => void
+  reorderRowsByDeps: () => void
+  commitStageDrop: (nodeId: string, draggedX: number | undefined) => boolean
+  commitNodeDrop: (node: { id: string; parentId?: string | null; position: XYPosition }) => NodeDropResult
+  endDrag: () => void
+  onNodesChange: (changes: NodeChange<EditorFlowNode>[]) => void
+  onEdgesChange: OnEdgesChange<DagFlowEdge>
+  onNodesDelete: OnNodesDelete<EditorFlowNode>
+}
+
 /** undo 栈深度上限：超出丢弃最早快照 */
 const UNDO_LIMIT = 50
 
@@ -36,6 +74,8 @@ export function useStagedFlow() {
   const dragPositions = useRef(new Map<string, XYPosition>())
   // dragTick 仅在 endDrag 清空覆盖层后 bump：模型未变的弹回/拒绝场景靠它强制重算 flowNodes
   const [dragTick, bumpDrag] = useReducer((x: number) => x + 1, 0)
+  // 每渲染刷新的完整 API 快照：稳定壳的方法转发/getter 都以它为数据源
+  const apiRef = useRef<StagedFlowApi | null>(null)
   // undo/redo 快照栈：深拷贝入栈；histTick 仅用于在栈变化后触发重渲染（canUndo/canRedo 读 ref）
   const undoStack = useRef<StageModel[]>([])
   const redoStack = useRef<StageModel[]>([])
@@ -401,7 +441,7 @@ export function useStagedFlow() {
     removeNodes(deleted.filter((n) => n.type === 'dagNode').map((n) => n.id))
   }
 
-  return {
+  apiRef.current = {
     model,
     flowNodes,
     flowEdges,
@@ -434,9 +474,60 @@ export function useStagedFlow() {
     onEdgesChange,
     onNodesDelete,
   }
-}
 
-export type StagedFlowApi = ReturnType<typeof useStagedFlow>
+  // 稳定壳：对象引用恒定 → context value 不随渲染变化，拖动 tick 不再广播全画布。
+  // 状态字段走 getter（读取即实时），方法一次性箭头函数转发到最新快照。
+  return useMemo<StagedFlowApi>(
+    () => ({
+      get model() {
+        return apiRef.current!.model
+      },
+      get flowNodes() {
+        return apiRef.current!.flowNodes
+      },
+      get flowEdges() {
+        return apiRef.current!.flowEdges
+      },
+      get selectedId() {
+        return apiRef.current!.selectedId
+      },
+      get dirty() {
+        return apiRef.current!.dirty
+      },
+      get canUndo() {
+        return apiRef.current!.canUndo
+      },
+      get canRedo() {
+        return apiRef.current!.canRedo
+      },
+      select: (...args) => apiRef.current!.select(...args),
+      load: (...args) => apiRef.current!.load(...args),
+      clearDirty: () => apiRef.current!.clearDirty(),
+      undo: () => apiRef.current!.undo(),
+      redo: () => apiRef.current!.redo(),
+      addStage: (...args) => apiRef.current!.addStage(...args),
+      renameStage: (...args) => apiRef.current!.renameStage(...args),
+      removeStage: (...args) => apiRef.current!.removeStage(...args),
+      moveStage: (...args) => apiRef.current!.moveStage(...args),
+      addNodeToStage: (...args) => apiRef.current!.addNodeToStage(...args),
+      addSerialDownstream: (...args) => apiRef.current!.addSerialDownstream(...args),
+      addParallelSibling: (...args) => apiRef.current!.addParallelSibling(...args),
+      assignToStage: (...args) => apiRef.current!.assignToStage(...args),
+      renameNode: (...args) => apiRef.current!.renameNode(...args),
+      updateNode: (...args) => apiRef.current!.updateNode(...args),
+      connect: (...args) => apiRef.current!.connect(...args),
+      removeNodes: (...args) => apiRef.current!.removeNodes(...args),
+      reorderRowsByDeps: () => apiRef.current!.reorderRowsByDeps(),
+      commitStageDrop: (...args) => apiRef.current!.commitStageDrop(...args),
+      commitNodeDrop: (...args) => apiRef.current!.commitNodeDrop(...args),
+      endDrag: () => apiRef.current!.endDrag(),
+      onNodesChange: (...args) => apiRef.current!.onNodesChange(...args),
+      onEdgesChange: (...args) => apiRef.current!.onEdgesChange(...args),
+      onNodesDelete: (...args) => apiRef.current!.onNodesDelete(...args),
+    }),
+    [],
+  )
+}
 
 export const StagedFlowContext = createContext<StagedFlowApi | null>(null)
 
