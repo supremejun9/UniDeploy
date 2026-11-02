@@ -599,3 +599,23 @@ Expected: tsc 0 错误；vitest 全过（≥401 + 新增用例）；eslint ≤2 
 - [ ] **Step 3: 汇报批次完成**
 
 无 commit（各任务已独立提交）。
+
+---
+
+## 执行记录（2026-11-02 完成）
+
+15 commits（3662d9de..affb7c7f），全部通过双阶段审查 + 整批终审 READY。
+验证：vitest 411/411（两次全量稳定）、tsc 0 错、eslint 0 error / 3 既有 warning。
+
+### 超 plan 的正确增强
+- PipelinePanel 404（未配置流水线）走 EmptyState 引导而非错误告警（9b655033）
+- 角色确认弹窗改 onSuccess 异步关闭——失败保持上下文可重试（2e801cff）
+- 确认气泡 mutateAsync 化——loading 真实生效（8d5a8a20）
+- 审批角标接 SSE 即时失效（8ba8173b）；URL 分页参数守卫 utils/params.ts（3049be48）
+
+### 遗留（非阻塞，供批次 4 或后续处理）
+1. 登出未 queryClient.clear()：跨账号缓存残留（审批角标/主列表同病，属全局行为改动）
+2. eslint warning 基线实为 3 个（RunTimeline.tsx:49 为历史漏计，非本批引入）
+3. pageParam 只守下限，page_size 无上限守卫
+4. DeploymentHistory status/startTime/endTime useState+URL 双源冗余，浏览器后退 UI 与 URL 脱节
+5. spec 1.5「发起部署携带 application 参数」裁剪为纯导航（应用项本就直达详情页）；环境 highlight 参数先行、页面本期不消费
