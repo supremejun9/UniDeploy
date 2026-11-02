@@ -20,6 +20,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { createRole, deleteRole, listRoles, updateRole } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import EmptyState from '../../components/EmptyState'
 import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../../types/role'
 import type { Role } from '../../types/role'
 
@@ -233,6 +234,9 @@ export default function RoleManagementPage() {
         dataSource={roles}
         loading={isFetching && !data}
         pagination={false}
+        locale={{
+          emptyText: <EmptyState description="还没有自定义角色，系统角色已覆盖常用场景" />,
+        }}
       />
 
       <Modal

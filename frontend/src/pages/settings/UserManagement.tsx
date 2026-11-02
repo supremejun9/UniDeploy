@@ -22,6 +22,7 @@ import { deleteUser, inviteUser, listUsers, setUserRoles } from '../../api/users
 import { listRoles } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
+import EmptyState from '../../components/EmptyState'
 import type { User, UserRole } from '../../types/user'
 import type { Role } from '../../types/role'
 
@@ -223,6 +224,20 @@ export default function UserManagementPage() {
         dataSource={users}
         loading={isFetching && !data}
         pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
+        locale={{
+          emptyText: (
+            <EmptyState
+              description="还没有用户，邀请第一位成员加入"
+              action={{
+                label: '邀请用户',
+                onClick: () => {
+                  inviteForm.resetFields()
+                  setInviteOpen(true)
+                },
+              }}
+            />
+          ),
+        }}
       />
 
       <Modal

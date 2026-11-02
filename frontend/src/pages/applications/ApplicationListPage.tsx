@@ -14,6 +14,7 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
+import EmptyState from '../../components/EmptyState'
 import GradientButton from '../../components/ui/GradientButton'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
@@ -259,6 +260,14 @@ export default function ApplicationListPage() {
           loading={isFetching}
           pagination={pagination}
           scroll={{ x: 1180 }}
+          locale={{
+            emptyText: (
+              <EmptyState
+                description="还没有应用，从新建第一个应用开始"
+                action={{ label: '新建应用', onClick: () => setCreateOpen(true) }}
+              />
+            ),
+          }}
         />
       </GlassCard>
       <CreateApplicationModal

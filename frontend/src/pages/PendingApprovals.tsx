@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AuditOutlined,
@@ -243,6 +244,7 @@ function ApprovalDrawer({
 }
 
 export default function PendingApprovalsPage() {
+  const navigate = useNavigate()
   const [detail, setDetail] = useState<DeploymentRecord | null>(null)
 
   const { data, isFetching, refetch } = useQuery({
@@ -316,7 +318,7 @@ export default function PendingApprovalsPage() {
       {items.length === 0 && !isFetching ? (
         <EmptyState
           description="当前没有待审批的申请，去【部署控制台】发起一个？"
-          action={{ label: '前往部署控制台', onClick: () => window.location.assign('/deployments') }}
+          action={{ label: '前往部署控制台', onClick: () => navigate('/deployments') }}
         />
       ) : (
         <Table<DeploymentRecord>

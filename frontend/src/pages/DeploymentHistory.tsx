@@ -370,7 +370,7 @@ export default function DeploymentHistoryPage({
               description="还没有部署记录，去【部署控制台】试试？"
               action={{
                 label: '前往部署控制台',
-                onClick: () => window.location.assign('/deployments'),
+                onClick: () => navigate('/deployments'),
               }}
             />
           ),

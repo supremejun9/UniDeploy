@@ -38,6 +38,7 @@ import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
+import EmptyState from '../components/EmptyState'
 import GradientButton from '../components/ui/GradientButton'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
@@ -323,6 +324,18 @@ export default function EnvironmentsPage() {
           loading={isFetching}
           pagination={false}
           scroll={{ x: 1000 }}
+          locale={{
+            emptyText: (
+              <EmptyState
+                description="还没有环境，先接入一个 K8s 集群才能部署"
+                action={
+                  canManage
+                    ? { label: '新建环境', onClick: () => setCreateOpen(true) }
+                    : undefined
+                }
+              />
+            ),
+          }}
         />
       </GlassCard>
       <CreateEnvironmentModal

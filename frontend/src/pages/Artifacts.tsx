@@ -38,6 +38,7 @@ import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
+import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
 import PageHeader from '../components/ui/PageHeader'
@@ -345,6 +346,18 @@ export default function ArtifactsPage() {
         expandable={{
           expandedRowRender: (repo) => <ArtifactList repositoryId={repo.id} columns={artifactColumns} />,
         }}
+        locale={{
+          emptyText: (
+            <EmptyState
+              description="还没有制品仓库，先创建一个仓库再上传制品"
+              action={
+                canUpload
+                  ? { label: '新建仓库', onClick: () => setRepoModalOpen(true) }
+                  : undefined
+              }
+            />
+          ),
+        }}
       />
       </GlassCard>
 
@@ -463,6 +476,9 @@ function ArtifactList({
         columns={columns}
         dataSource={data?.items ?? []}
         loading={isFetching && !data}
+        locale={{
+          emptyText: <EmptyState description="该仓库还没有制品，点击上传制品或触发一次构建" />,
+        }}
         pagination={{
           current: page,
           pageSize,

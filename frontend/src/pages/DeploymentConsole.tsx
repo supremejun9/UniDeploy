@@ -36,6 +36,7 @@ import { extractErrorMessage } from '../api/client'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
 import WorkloadChangeConfirmModal from '../components/deployment/WorkloadChangeConfirmModal'
+import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
 import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
@@ -540,7 +541,11 @@ export default function DeploymentConsolePage() {
                   columns={resourceColumns}
                   dataSource={status?.resources ?? []}
                   pagination={false}
-                  locale={{ emptyText: '资源树暂无数据' }}
+                  locale={{
+                    emptyText: (
+                      <EmptyState description="该部署暂无资源树，部署开始后自动出现" />
+                    ),
+                  }}
                 />
               )}
             </>
