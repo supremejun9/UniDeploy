@@ -27,6 +27,7 @@ export function useSSEInvalidation(): void {
           queryClient.invalidateQueries({ queryKey: ['application-pods'] })
           }
           queryClient.invalidateQueries({ queryKey: ['pending-approvals'] })
+          queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
           queryClient.invalidateQueries({ queryKey: ['deployments'] })
           queryClient.invalidateQueries({ queryKey: ['application-detail-deployments'] })
           queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] })

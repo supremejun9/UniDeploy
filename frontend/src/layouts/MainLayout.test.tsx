@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -143,5 +143,25 @@ describe('待审批角标', () => {
     await Promise.resolve()
     expect(screen.queryByText('待审批')).toBeNull()
     expect(deploymentsApi.listDeployments).not.toHaveBeenCalled()
+  })
+
+  it('无待审批单时渲染纯文本菜单项，不出现角标数字', async () => {
+    vi.mocked(deploymentsApi.listDeployments).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 1,
+    })
+    renderLayout()
+    await waitFor(() =>
+      expect(deploymentsApi.listDeployments).toHaveBeenCalledWith({
+        status: 'pending_approval',
+        page: 1,
+        page_size: 1,
+      }),
+    )
+    expect(screen.getByText('待审批')).toBeInTheDocument()
+    expect(screen.queryByText('3')).toBeNull()
+    expect(document.querySelector('.ant-badge-count')).toBeNull()
   })
 })

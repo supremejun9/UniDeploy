@@ -67,12 +67,15 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
   items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
   items.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
   if (can(ctx, PERM.ApprovalsView)) {
+    const count = pendingApprovalCount ?? 0
     items.push({
       key: '/deployments/pending-approvals',
       icon: <AuditOutlined />,
+      // 折叠态 tooltip 用 string title 显示纯文本，避免浮层渲染整个 Badge 节点
+      title: '待审批',
       label:
-        (pendingApprovalCount ?? 0) > 0 ? (
-          <Badge count={pendingApprovalCount} size="small" offset={[8, 0]}>
+        count > 0 ? (
+          <Badge count={count} size="small" offset={[8, 0]}>
             <span>待审批</span>
           </Badge>
         ) : (
@@ -136,8 +139,8 @@ export default function MainLayout() {
         ? '/settings'
         : location.pathname
   const menuCtx: MenuContext = { user, permissions }
-  // 待审批全局角标：SSE 失效映射（useSSEInvalidation）不含本 key，60s 轮询即兜底；
-  // 审批动作后 PendingApprovals 页的 invalidateQueries 不影响本 key，由轮询 ≤60s 收敛。
+  // 待审批全局角标：deployment.* SSE 事件即时失效，60s 轮询兜底
+  // （断线、多副本丢推送时的补偿路径）。
   const canApprove = can(menuCtx, PERM.ApprovalsView)
   const pendingApprovalCount = useQuery({
     queryKey: ['pending-approvals-count'],
