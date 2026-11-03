@@ -140,7 +140,7 @@ func (r *DeploymentRepository) QueuePositions(ctx context.Context) (map[string]i
 	var ids []string
 	if err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 		Where("status = ? AND started_at IS NULL", model.DeploymentStatusPending).
-		Order("created_at ASC").
+		Order("created_at ASC, id ASC").
 		Pluck("id", &ids).Error; err != nil {
 		return nil, err
 	}

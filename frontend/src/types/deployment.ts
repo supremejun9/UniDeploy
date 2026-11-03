@@ -77,6 +77,14 @@ export interface DeploymentListParams {
   page_size?: number
 }
 
+/** 排队位次展示文案（批次 3.5）：仅 pending 且未开始执行时返回「排队中 #N」，
+ *  其余（含 queue_position 为 0/undefined）返回 undefined 走默认文案 */
+export function queuePositionText(r: DeploymentRecord): string | undefined {
+  return r.status === 'pending' && r.started_at == null && r.queue_position
+    ? `排队中 #${r.queue_position}`
+    : undefined
+}
+
 export interface CreateDeploymentPayload {
   application_id: string
   environment_id: string

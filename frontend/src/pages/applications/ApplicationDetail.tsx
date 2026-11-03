@@ -25,6 +25,7 @@ import { formatDuration } from '../../utils/format'
 import type { Paged } from '../../types/api'
 import type { Application, DeploymentLocation } from '../../types/application'
 import type { DeploymentRecord, DeploymentStatus } from '../../types/deployment'
+import { queuePositionText } from '../../types/deployment'
 
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -84,14 +85,7 @@ export default function ApplicationDetailPage() {
       dataIndex: 'status',
       width: 100,
       render: (s: DeploymentStatus, record) => (
-        <StatusTag
-          status={s}
-          text={
-            s === 'pending' && record.started_at == null && record.queue_position
-              ? `排队中 #${record.queue_position}`
-              : undefined
-          }
-        />
+        <StatusTag status={s} text={queuePositionText(record)} />
       ),
     },
     {

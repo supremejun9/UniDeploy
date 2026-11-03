@@ -34,6 +34,7 @@ import StatusPill from '../components/ui/StatusPill'
 import { formatDuration } from '../utils/format'
 import { pageParam } from '../utils/params'
 import type { DeploymentRecord, DeploymentStatus } from '../types/deployment'
+import { queuePositionText } from '../types/deployment'
 
 const statusOptions = [
   { label: '等待中', value: 'pending' },
@@ -224,14 +225,7 @@ export default function DeploymentHistoryPage({
       dataIndex: 'status',
       width: 100,
       render: (s: DeploymentStatus, record) => (
-        <StatusTag
-          status={s}
-          text={
-            s === 'pending' && record.started_at == null && record.queue_position
-              ? `排队中 #${record.queue_position}`
-              : undefined
-          }
-        />
+        <StatusTag status={s} text={queuePositionText(record)} />
       ),
     },
     {

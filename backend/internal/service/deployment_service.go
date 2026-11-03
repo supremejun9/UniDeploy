@@ -97,7 +97,9 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 // 单实例/leader off 不装配，行为不变
 func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
 
-// SetMaxInflight 装配全局并发执行上限（0 或负数 = 不限流）
+// SetMaxInflight 装配全局并发执行上限（0 或负数 = 不限流）。
+// 仅限启动期（main.go）与测试装配调用：运行期重装配会替换 channel，
+// 仍阻塞在旧 channel 上的 acquire 将永久挂起（无迁移机制，见 spec 3.5）
 func (s *DeploymentService) SetMaxInflight(n int) {
 	if n <= 0 {
 		s.inflight = nil
@@ -1026,7 +1028,10 @@ func (s *DeploymentService) authorizeRollback(env *model.Environment, user middl
 }
 
 // ExecuteApprovedDeployment 执行已批准的部署（审批通过后由 ApprovalService 调用）：
-// 用审批时保存的参数组装 ArgoCD Application 并启动轮询；ArgoCD 调用失败则记录置为 failed
+// 用审批时保存的参数组装 ArgoCD Application 并启动轮询；ArgoCD 调用失败则记录置为 failed。
+// 有意不经全局信号量（批次 3.5）：审批执行低频且经用户显式确认，排队等待反而
+// 让「已批准」状态产生不可预期的额外延迟；与受理路径的排队语义刻意区分，
+// 后续维护者勿误补 acquireInflight
 func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deploymentID string) (*model.DeploymentRecord, error) {
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {

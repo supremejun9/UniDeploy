@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -172,7 +173,9 @@ func TestDeploymentGlobalQueue(t *testing.T) {
 		cleanupDeploymentRecord(t, r.id)
 	}
 
-	// 稳定态：恰好 2 条进入执行（started_at 非空），其余 2 条排队
+	// 稳定态：恰好 2 条进入执行（started_at 非空），其余 2 条排队。
+	// 并发受理下 created_at 序与 acquire 序无因果关系：不跨集合断言顺序，
+	// 仅动态按 started_at 划分集合
 	deadline := time.Now().Add(10 * time.Second)
 	var started int64
 	for time.Now().Before(deadline) {
@@ -189,38 +192,45 @@ func TestDeploymentGlobalQueue(t *testing.T) {
 		t.Fatalf("应恰好 2 条进入执行，实际 %d", started)
 	}
 	var recs []model.DeploymentRecord
-	if err := testDB.Where("id IN ?", ids).Order("created_at ASC").Find(&recs).Error; err != nil {
+	if err := testDB.Where("id IN ?", ids).Find(&recs).Error; err != nil {
 		t.Fatalf("查询部署记录失败: %v", err)
 	}
 	if len(recs) != 4 {
 		t.Fatalf("应查到 4 条受理记录，实际 %d", len(recs))
 	}
-	for i, rec := range recs[:2] {
+	var queuedRecs []model.DeploymentRecord
+	for _, rec := range recs {
 		if rec.StartedAt == nil {
-			t.Fatalf("受理序第 %d 位应已进入执行（started_at 非空）", i+1)
+			queuedRecs = append(queuedRecs, rec)
 		}
 	}
-	for i, rec := range recs[2:] {
-		if rec.StartedAt != nil {
-			t.Fatalf("受理序第 %d 位应仍在排队（started_at 为空）", i+3)
-		}
+	if len(queuedRecs) != 2 {
+		t.Fatalf("应恰好 2 条排队记录，实际 %d", len(queuedRecs))
 	}
+	// 排队集合按 created_at 升序（同微秒插入以 id 决胜，与 QueuePositions 排序口径一致），
+	// 相对序即位次 1、2；不要求与受理响应顺序或 acquire 顺序一致
+	sort.Slice(queuedRecs, func(i, j int) bool {
+		if queuedRecs[i].CreatedAt.Equal(queuedRecs[j].CreatedAt) {
+			return queuedRecs[i].ID < queuedRecs[j].ID
+		}
+		return queuedRecs[i].CreatedAt.Before(queuedRecs[j].CreatedAt)
+	})
 
-	// 排队位次：全局 FIFO 序（跨应用），受理序第 3、4 位即位次 1、2
+	// 排队位次：全局序（跨应用），排队集合相对序对应位次 1、2
 	deployRepo := repository.NewDeploymentRepository(testDB)
 	positions, err := deployRepo.QueuePositions(context.Background())
 	if err != nil {
 		t.Fatalf("查询排队位次失败: %v", err)
 	}
-	if got := positions[recs[2].ID]; got != 1 {
-		t.Fatalf("受理序第 3 位排队位次应为 1，实际 %d", got)
+	if got := positions[queuedRecs[0].ID]; got != 1 {
+		t.Fatalf("排队记录（created_at 较早）位次应为 1，实际 %d", got)
 	}
-	if got := positions[recs[3].ID]; got != 2 {
-		t.Fatalf("受理序第 4 位排队位次应为 2，实际 %d", got)
+	if got := positions[queuedRecs[1].ID]; got != 2 {
+		t.Fatalf("排队记录（created_at 较晚）位次应为 2，实际 %d", got)
 	}
 	// 列表装配：List 为排队记录装配同一全局位次（member JOIN 场景位次仍为全局序）
 	listed, err := deployRepo.List(context.Background(), repository.DeploymentListFilter{
-		ApplicationID: recs[2].ApplicationID, Page: 1, PageSize: 10,
+		ApplicationID: queuedRecs[0].ApplicationID, Page: 1, PageSize: 10,
 	})
 	if err != nil {
 		t.Fatalf("列表查询失败: %v", err)
@@ -236,11 +246,10 @@ func TestDeploymentGlobalQueue(t *testing.T) {
 		t.Fatalf("应恰好 2 个 ensure 请求阻塞，实际 %d（%v）", len(order), order)
 	}
 
-	// FIFO 接替（弱断言）：并发受理下 goroutine 到达 acquire 的顺序与
-	// created_at 序无因果关系，不断言具体接替者；放行一个执行位后 1s 内
+	// FIFO 接替（弱断言）：不断言具体接替者；放行一个执行位后 1s 内
 	// 有且仅有一个排队记录获得执行位（其余仍排队——接替者的 ensure 阻塞
 	// 在闸门上，持有槽位不放）
-	queuedIDs := []string{recs[2].ID, recs[3].ID}
+	queuedIDs := []string{queuedRecs[0].ID, queuedRecs[1].ID}
 	gate.release(order[0])
 	started = 0
 	deadline = time.Now().Add(1 * time.Second)

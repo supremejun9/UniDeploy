@@ -45,6 +45,7 @@ import StatusPill from '../components/ui/StatusPill'
 import { colors } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
+import { queuePositionText } from '../types/deployment'
 
 export default function DeploymentConsolePage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -480,14 +481,7 @@ export default function DeploymentConsolePage() {
             <>
               <Descriptions bordered size="small" column={{ xs: 1, sm: 2, md: 3 }}>
                 <Descriptions.Item label="状态">
-                  <StatusTag
-                    status={record.status}
-                    text={
-                      record.status === 'pending' && record.started_at == null && record.queue_position
-                        ? `排队中 #${record.queue_position}`
-                        : undefined
-                    }
-                  />
+                  <StatusTag status={record.status} text={queuePositionText(record)} />
                 </Descriptions.Item>
                 <Descriptions.Item label="应用">
                   {record.application?.name ?? record.application_id}

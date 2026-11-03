@@ -25,6 +25,7 @@ import {
   type WorkloadDeployment,
 } from '../../api/deployments'
 import type { DeploymentRecord } from '../../types/deployment'
+import { queuePositionText } from '../../types/deployment'
 import LogViewer from '../LogViewer'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 
@@ -73,14 +74,7 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
         <Space>
           <Typography.Text strong>Application</Typography.Text>
           <Typography.Text code>{record.application?.name ?? record.application_id}</Typography.Text>
-          <StatusTag
-            status={record.status}
-            text={
-              record.status === 'pending' && record.started_at == null && record.queue_position
-                ? `排队中 #${record.queue_position}`
-                : undefined
-            }
-          />
+          <StatusTag status={record.status} text={queuePositionText(record)} />
         </Space>
       ),
       key: 'app',
