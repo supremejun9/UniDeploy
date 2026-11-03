@@ -1217,35 +1217,35 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 			)
 			continue
 		}
-	// 批次 3.1：started_at 为空的 pending 是尚未开始执行的受理记录（ArgoCD 未写入），
-	// startPolling 会拿 ArgoCD 旧状态误收敛——重建 spec 重新走后台执行链；
-	// created_at 超过轮询超时的排队残留直接收敛 failed（防永久占用在途互斥索引）
-	if record.Status == model.DeploymentStatusPending && record.StartedAt == nil {
-		if time.Since(record.CreatedAt) > s.pollTimeout {
-			s.finish(record.ID, model.DeploymentStatusFailed, "受理后长时间未开始执行（超过 "+
-				s.pollTimeout.String()+"），已收敛为 failed")
-			expired++
-			continue
-		}
-		app, appErr := s.apps.FindByID(ctx, record.ApplicationID)
-		if appErr != nil {
-			s.finish(record.ID, model.DeploymentStatusFailed, "应用已删除，无法恢复执行")
+		// 批次 3.1：started_at 为空的 pending 是尚未开始执行的受理记录（ArgoCD 未写入），
+		// startPolling 会拿 ArgoCD 旧状态误收敛——重建 spec 重新走后台执行链；
+		// created_at 超过轮询超时的排队残留直接收敛 failed（防永久占用在途互斥索引）
+		if record.Status == model.DeploymentStatusPending && record.StartedAt == nil {
+			if time.Since(record.CreatedAt) > s.pollTimeout {
+				s.finish(record.ID, model.DeploymentStatusFailed, "受理后长时间未开始执行（超过 "+
+					s.pollTimeout.String()+"），已收敛为 failed")
+				expired++
+				continue
+			}
+			app, appErr := s.apps.FindByID(ctx, record.ApplicationID)
+			if appErr != nil {
+				s.finish(record.ID, model.DeploymentStatusFailed, "应用已删除，无法恢复执行")
+				recovered++
+				continue
+			}
+			spec := s.rebuildSpecForRecord(record, app, env)
+			s.goExecuteDeployment(record.ID, app, env, spec)
 			recovered++
+			logger.L.Info("恢复待执行的受理部署",
+				zap.String("deployment", record.ID),
+				zap.String("argocd_app", record.ArgoCDApplicationName),
+			)
 			continue
 		}
-		spec := s.rebuildSpecForRecord(record, app, env)
-		s.goExecuteDeployment(record.ID, app, env, spec)
-		recovered++
-		logger.L.Info("恢复待执行的受理部署",
-			zap.String("deployment", record.ID),
-			zap.String("argocd_app", record.ArgoCDApplicationName),
-		)
-		continue
-	}
-	// 超时基准：审批部署的 created_at 是提交审批时刻，审批等待可能远超轮询超时窗口；
-	// 以 created_at 判定会把「审批耗时长、刚批准开跑」的部署误判为超时收敛 failed。
-	// 执行开始后以 started_at（真实部署起点）为准；
-	// started_at 为 nil（尚未开始执行的异常残留）时退回 created_at 兜底
+		// 超时基准：审批部署的 created_at 是提交审批时刻，审批等待可能远超轮询超时窗口；
+		// 以 created_at 判定会把「审批耗时长、刚批准开跑」的部署误判为超时收敛 failed。
+		// 执行开始后以 started_at（真实部署起点）为准；
+		// started_at 为 nil（尚未开始执行的异常残留）时退回 created_at 兜底
 		basis := record.CreatedAt
 		if record.StartedAt != nil {
 			basis = *record.StartedAt
