@@ -406,8 +406,8 @@ func (s *DeploymentService) goExecuteDeployment(recordID string, app *model.Appl
 	ctx, cancel := context.WithTimeout(context.Background(), s.pollTimeout+30*time.Second)
 	safego.Go("deployment.execute", func() {
 		defer cancel()
-		ctx = logger.WithDeploymentID(ctx, recordID)
-		if err := s.executeDeployment(ctx, recordID, app, env, spec); err != nil {
+		chainCtx := logger.WithDeploymentID(ctx, recordID)
+		if err := s.executeDeployment(chainCtx, recordID, app, env, spec); err != nil {
 			s.finish(recordID, model.DeploymentStatusFailed, err.Error())
 		}
 	})
@@ -439,10 +439,10 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	if deployErr != nil {
 		var appErr *errx.AppError
 		if errors.As(deployErr, &appErr) {
-			// 接管迁移首部署的工作负载差异（40901）在后台链中无法弹差异确认：
-			// 收敛文案直接给出改走「失败详情 → 勾选强制执行重发」的指引
+			// 接管迁移首部署的工作负载差异（40901）在后台链中不落差异详情：
+			// 收敛文案直接给出「勾选强制执行后重新发起」的重发指引
 			if appErr.Code == 40901 {
-				return errx.Conflict("接管应用迁移首部署会变更工作负载，请在失败详情核对差异后勾选强制执行重新发起")
+				return errx.Conflict("接管应用迁移首次部署会变更工作负载，请勾选强制执行后重新发起")
 			}
 			return deployErr
 		}
@@ -1230,7 +1230,14 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 			app, appErr := s.apps.FindByID(ctx, record.ApplicationID)
 			if appErr != nil {
 				s.finish(record.ID, model.DeploymentStatusFailed, "应用已删除，无法恢复执行")
-				recovered++
+				expired++
+				continue
+			}
+			// 接管应用在受理与重启之间可能换绑/解绑：恢复执行前校验发布记录
+			// 与当前 GitOps 绑定一致（与 ExecuteApprovedDeployment 同口径），防错配写入
+			if err := validateTakeoverDeployment(app, env, record); err != nil {
+				s.finish(record.ID, model.DeploymentStatusFailed, err.Error())
+				expired++
 				continue
 			}
 			spec := s.rebuildSpecForRecord(record, app, env)

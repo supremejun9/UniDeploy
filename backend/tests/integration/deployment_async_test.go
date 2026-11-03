@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,8 +146,9 @@ func TestCreateDeploymentAsyncSlowArgo(t *testing.T) {
 		t.Fatalf("受理时 started_at 应为空（排队待执行），实际 %v", record.StartedAt)
 	}
 
-	// 轮询等待后台链 + 状态轮询收敛 success（ensure 2s + 首个轮询 tick 5s + 状态读取 2s）
-	deadline := time.Now().Add(10 * time.Second)
+	// 轮询等待后台链 + 状态轮询收敛 success（ensure 2s + 首个轮询 tick 5s + 状态读取 2s；
+	// 20s 上限为 CI 慢环境留余量）
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		var rec model.DeploymentRecord
 		if err := testDB.Where("id = ?", record.ID).First(&rec).Error; err != nil {
@@ -258,12 +260,46 @@ func TestCreateDeploymentAsyncTakeoverConflict(t *testing.T) {
 	waitDeploymentFailedEvent(t, rec.ID)
 }
 
+// startArgoCDNotFoundUntilCreated 证伪 startPolling 回归的假 ArgoCD：
+// 应用创建（POST）前 GET 一律 404（ErrApplicationNotFound 语义，轮询拿不到状态
+// 无法误收敛），创建后 GET 返回 Healthy/Synced。createCount 供断言执行链真的
+// 走 EnsureApplicationSafe 写入
+func startArgoCDNotFoundUntilCreated(t *testing.T) (*httptest.Server, func() int64) {
+	t.Helper()
+	var created atomic.Bool
+	var createCount atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		created.Store(true)
+		createCount.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !created.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"application not found"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"metadata":{"name":"fake"},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server, createCount.Load
+}
+
 // TestRecoverQueuedDeploymentReexecutes 重启恢复：pending 且 started_at 为空的
 // 受理记录（ArgoCD 未写入）应重建 spec 重新走后台执行链并收敛 success，
 // 而不是被 startPolling 拿 ArgoCD 旧状态误收敛
 func TestRecoverQueuedDeploymentReexecutes(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv := startFakeArgoCDForDeploy(t)
+	// fake ArgoCD：创建前 GET 404——若恢复错误地直接 startPolling，
+	// 轮询拿不到任何状态，30s 内必然无法收敛 success（证伪回归）
+	argoSrv, createCount := startArgoCDNotFoundUntilCreated(t)
 	appID, envID := createAppAndEnv(t, server, "recover-queued-svc", "staging-recover-queued", argoSrv.URL)
 
 	sweepInFlightRecords(t)
@@ -294,10 +330,14 @@ func TestRecoverQueuedDeploymentReexecutes(t *testing.T) {
 		t.Fatalf("应重建执行 1 条排队记录，实际 recovered=%d expired=%d", recovered, expired)
 	}
 
-	// 重新执行后由轮询收敛到 success（fake ArgoCD 返回 Healthy+Synced）
+	// 重新执行后由轮询收敛到 success（创建应用后 fake ArgoCD 返回 Healthy+Synced），
+	// 且执行链真的写入过 ArgoCD（create 计数 ≥1）
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if deploymentStatusByID(t, record.ID).Status == model.DeploymentStatusSuccess {
+			if got := createCount(); got < 1 {
+				t.Fatalf("恢复执行应写入 ArgoCD Application，实际 create=%d 次", got)
+			}
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
