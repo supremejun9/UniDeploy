@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -210,4 +212,81 @@ func podNameOf(t *testing.T, server *gin.Engine, deploymentID string) string {
 		t.Fatal("资源树为空")
 	}
 	return tree[0].Pods[0].Name
+}
+
+// TestDeploymentStatusCacheHits 验证部署状态 ArgoCD 双调缓存（spec 3.2）：
+// 4s TTL 内连续两次 GetDeploymentStatus，fake ArgoCD 的 applications/{name} GET 计数==1；
+// 停掉 fake 后（模拟抖动）过期+回源失败仍返回缓存 health（stale 保留 30s）
+func TestDeploymentStatusCacheHits(t *testing.T) {
+	var statusGets int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
+		parts := strings.Split(rest, "/")
+		name := parts[0]
+		action := ""
+		if len(parts) > 1 {
+			action = parts[1]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case action == "" && r.Method == http.MethodGet:
+			atomic.AddInt32(&statusGets, 1)
+			_, _ = w.Write([]byte(`{"metadata":{"name":"` + name + `"},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"},"history":[]}}`))
+		case action == "resource-tree" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"nodes":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+	argoSrv := httptest.NewServer(mux)
+	t.Cleanup(argoSrv.Close)
+
+	server := newTestServer(t)
+	appID, envID := createAppAndEnv(t, server, "status-cache-svc", "staging-status-cache", argoSrv.URL)
+	recordID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.3")
+
+	// 部署轮询已消耗部分回源；先等 4.2s 让轮询期写入的缓存过期，
+	// 再重置计数发起 4s TTL 内连续两次 /status，断言只回源一次
+	time.Sleep(4200 * time.Millisecond)
+	atomic.StoreInt32(&statusGets, 0)
+	for i := 0; i < 2; i++ {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/status", developerTok, nil), http.StatusOK, 0)
+		var result struct {
+			Argocd *struct {
+				Health string `json:"health"`
+				Sync   string `json:"sync"`
+			} `json:"argocd"`
+		}
+		if err := json.Unmarshal(env.Data, &result); err != nil {
+			t.Fatalf("解析状态失败: %v", err)
+		}
+		if result.Argocd == nil || result.Argocd.Health != "Healthy" || result.Argocd.Sync != "Synced" {
+			t.Fatalf("第 %d 次状态应为 Healthy/Synced，实际 %+v", i+1, result.Argocd)
+		}
+	}
+	if got := atomic.LoadInt32(&statusGets); got != 1 {
+		t.Fatalf("TTL 内连续两次查询应只回源一次，applications/{name} GET 计数实际 %d", got)
+	}
+
+	// 停掉 fake ArgoCD 模拟抖动：等 4.2s 过期后回源失败，stale 保留期内仍返回缓存 health
+	argoSrv.Close()
+	time.Sleep(4200 * time.Millisecond)
+	env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/status", developerTok, nil), http.StatusOK, 0)
+	var result struct {
+		Argocd *struct {
+			Health string `json:"health"`
+			Sync   string `json:"sync"`
+		} `json:"argocd"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(env.Data, &result); err != nil {
+		t.Fatalf("解析状态失败: %v", err)
+	}
+	if result.Error != "" {
+		t.Fatalf("stale 保留期内不应暴露回源错误，实际 %q", result.Error)
+	}
+	if result.Argocd == nil || result.Argocd.Health != "Healthy" || result.Argocd.Sync != "Synced" {
+		t.Fatalf("回源失败时应返回缓存快照，实际 %+v", result.Argocd)
+	}
 }

@@ -56,6 +56,9 @@ type DeploymentService struct {
 	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
 	// 见 spec 风险对策）。nil = 不限流（未装配/显式置 0）
 	inflight chan struct{}
+	// statusCache 部署状态页 ArgoCD 双调缓存（spec 3.2）：详情页高频刷新
+	// 不再每次实时打 ArgoCD；record/环境加载不缓存
+	statusCache *argoStatusCache
 }
 
 func NewDeploymentService(
@@ -81,6 +84,7 @@ func NewDeploymentService(
 		pollTimeout:    10 * time.Minute,
 		approvalExpire: approvalExpire,
 		pollers:        poller.NewManager[string]("deployment"),
+		statusCache:    newArgoStatusCache(4 * time.Second),
 	}
 }
 
@@ -891,16 +895,25 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 		return result, nil
 	}
 	client := s.argo(env)
-	live, err := client.GetApplicationStatus(ctx, record.ArgoCDApplicationName)
+	// 外部双调经短 TTL 缓存（spec 3.2）：key 含 envID，跨环境同名 argoName 不串
+	snap, err := s.statusCache.get(env.ID+"|"+record.ArgoCDApplicationName, func() (*argoStatusSnapshot, error) {
+		live, err := client.GetApplicationStatus(ctx, record.ArgoCDApplicationName)
+		if err != nil {
+			return nil, err
+		}
+		snap := &argoStatusSnapshot{live: &ArgoCDLiveStatus{Health: live.Health, Sync: live.Sync}}
+		// 资源树失败与现状一致：忽略不阻断，resources 留零值
+		if resources, err := client.GetResourceTree(ctx, record.ArgoCDApplicationName); err == nil {
+			snap.resources = resources
+		}
+		return snap, nil
+	})
 	if err != nil {
 		result.Error = "获取 ArgoCD 状态失败: " + err.Error()
 		return result, nil
 	}
-	result.Argocd = &ArgoCDLiveStatus{Health: live.Health, Sync: live.Sync}
-	resources, err := client.GetResourceTree(ctx, record.ArgoCDApplicationName)
-	if err == nil {
-		result.Resources = resources
-	}
+	result.Argocd = snap.live
+	result.Resources = snap.resources
 	return result, nil
 }
 

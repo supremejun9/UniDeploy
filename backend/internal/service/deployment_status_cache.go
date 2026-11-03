@@ -1,0 +1,99 @@
+package service
+
+import (
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/argocd"
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	// argoStatusCacheStaleTTL 回源失败时旧快照的保留期：
+	// ArgoCD 抖动窗口内详情页继续展示上次成功状态而非报错
+	argoStatusCacheStaleTTL = 30 * time.Second
+	// argoStatusCacheMaxKeys 键上限，超限整体清空防膨胀（键为 envID|argoName，量级极小）
+	argoStatusCacheMaxKeys = 512
+)
+
+// argoStatusSnapshot 部署状态外部双调（GetApplicationStatus + GetResourceTree）的合并快照。
+// 资源树随快照一并缓存：40901 工作负载 diff 确认流程依赖它，不拆接口
+type argoStatusSnapshot struct {
+	live      *ArgoCDLiveStatus
+	resources []argocd.ResourceNode
+}
+
+// argoStatusCache 部署状态页 ArgoCD 短 TTL 缓存：详情页高频刷新不再每次
+// 实时双调 ArgoCD；过期回源经 singleflight 合并，避免并发刷新打穿；
+// 回源失败时在 stale 保留期内退回旧快照
+type argoStatusCache struct {
+	mu       sync.Mutex
+	ttl      time.Duration
+	staleTTL time.Duration
+	entries  map[string]argoStatusEntry
+	sf       singleflight.Group
+}
+
+type argoStatusEntry struct {
+	snapshot *argoStatusSnapshot
+	expires  time.Time // 新鲜期截止：now+ttl
+	staleAt  time.Time // 旧值保留期截止：now+ttl+staleTTL
+}
+
+func newArgoStatusCache(ttl time.Duration) *argoStatusCache {
+	return &argoStatusCache{
+		ttl:      ttl,
+		staleTTL: argoStatusCacheStaleTTL,
+		entries:  map[string]argoStatusEntry{},
+	}
+}
+
+// get 返回 key 对应快照：TTL 内直接命中；miss/过期经 singleflight 合并回源；
+// 回源失败时若 stale 保留期内有旧值则返回旧值（nil error），否则透传错误。
+// 失败结果不写入缓存，只缓存成功快照
+func (c *argoStatusCache) get(key string, fetch func() (*argoStatusSnapshot, error)) (*argoStatusSnapshot, error) {
+	if c == nil {
+		return fetch()
+	}
+	c.mu.Lock()
+	e, ok := c.entries[key]
+	c.mu.Unlock()
+	if ok && time.Now().Before(e.expires) {
+		return e.snapshot, nil
+	}
+
+	v, err, _ := c.sf.Do(key, func() (any, error) {
+		snap, ferr := fetch()
+		if ferr != nil {
+			return nil, ferr
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if len(c.entries) >= argoStatusCacheMaxKeys {
+			c.entries = map[string]argoStatusEntry{}
+		}
+		now := time.Now()
+		c.entries[key] = argoStatusEntry{
+			snapshot: snap,
+			expires:  now.Add(c.ttl),
+			staleAt:  now.Add(c.ttl + c.staleTTL),
+		}
+		return snap, nil
+	})
+	if err == nil {
+		// singleflight.Do 返回 any，comma-ok 断言防 panic（正常路径必命中）
+		if snap, isSnap := v.(*argoStatusSnapshot); isSnap && snap != nil {
+			return snap, nil
+		}
+		return nil, errors.New("argoStatusCache: unexpected snapshot type")
+	}
+
+	// 回源失败：stale 保留期内退回旧快照
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ok && time.Now().Before(e.staleAt) {
+		return e.snapshot, nil
+	}
+	return nil, err
+}
