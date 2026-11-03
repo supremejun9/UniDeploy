@@ -122,12 +122,18 @@ type testServerConfig struct {
 	dbPing func(ctx context.Context) error
 	// deployGitOpsServices 装配部署链路的 GitOps 服务依赖（接管干跑校验用）
 	deployGitOpsServices bool
+	// deploySvcHook 部署服务装配钩子（并发上限等非路由配置的测试注入点）
+	deploySvcHook func(*service.DeploymentService)
 }
 
 type testServerOption func(*testServerConfig)
 
 func withDeployGitOpsServices() testServerOption {
 	return func(c *testServerConfig) { c.deployGitOpsServices = true }
+}
+
+func withDeploySvcHook(hook func(*service.DeploymentService)) testServerOption {
+	return func(c *testServerConfig) { c.deploySvcHook = hook }
 }
 
 func withRegistryManager(m *registry.Manager) testServerOption {
@@ -203,6 +209,9 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
+	if testCfg.deploySvcHook != nil {
+		testCfg.deploySvcHook(deploySvc)
+	}
 	if testCfg.deployGitOpsServices {
 		// 接管应用部署链路专用装配（对齐 main.go 生产装配）：
 		// 干跑校验依赖 GitOps 发布服务与模板仓配置；普通测试场景不装配，

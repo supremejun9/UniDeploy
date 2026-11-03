@@ -83,7 +83,16 @@ export default function ApplicationDetailPage() {
       title: '状态',
       dataIndex: 'status',
       width: 100,
-      render: (s: DeploymentStatus) => <StatusTag status={s} />,
+      render: (s: DeploymentStatus, record) => (
+        <StatusTag
+          status={s}
+          text={
+            s === 'pending' && record.started_at == null && record.queue_position
+              ? `排队中 #${record.queue_position}`
+              : undefined
+          }
+        />
+      ),
     },
     {
       title: '耗时',

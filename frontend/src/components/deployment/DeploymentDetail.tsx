@@ -73,7 +73,14 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
         <Space>
           <Typography.Text strong>Application</Typography.Text>
           <Typography.Text code>{record.application?.name ?? record.application_id}</Typography.Text>
-          <StatusTag status={record.status} />
+          <StatusTag
+            status={record.status}
+            text={
+              record.status === 'pending' && record.started_at == null && record.queue_position
+                ? `排队中 #${record.queue_position}`
+                : undefined
+            }
+          />
         </Space>
       ),
       key: 'app',

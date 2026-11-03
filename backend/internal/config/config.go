@@ -164,6 +164,9 @@ type DeploymentConfig struct {
 	// pending/running/approved 的记录由 leader 扫描器强制收敛为 failed 并发终态通知。
 	// 释放存量记录对 GitOpsImage 轮询匹配字段的依赖（0=关闭清理）
 	StaleActiveDays int
+	// MaxInflight 部署全局并发执行上限（DEPLOYMENT_MAX_INFLIGHT，默认 10，0=不限）：
+	// 进程级信号量（单副本语义），超限的受理记录在后台链排队等待执行槽位
+	MaxInflight int
 }
 
 type RetentionConfig struct {
@@ -411,6 +414,7 @@ func Load() *Config {
 		},
 		Deployment: DeploymentConfig{
 			StaleActiveDays: getEnvInt("DEPLOYMENT_STALE_THRESHOLD_DAYS", 7, release),
+			MaxInflight:     getEnvInt("DEPLOYMENT_MAX_INFLIGHT", 10, release),
 		},
 		Retention: RetentionConfig{
 			AuditDays:         getEnvInt("AUDIT_RETENTION_DAYS", 180, release),

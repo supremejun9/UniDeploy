@@ -39,9 +39,12 @@ type DeploymentRecord struct {
 	Path           *string `gorm:"column:path;size:255" json:"path"`
 	// Force 用户已确认迁移首部署的工作负载差异（跳过 EnsureApplicationSafe 干跑校验）；
 	// 审批链路随记录持久化，审批执行时透传
-	Force     bool      `gorm:"column:force;not null;default:false" json:"force,omitempty"`
-	CreatedAt time.Time `gorm:"index:idx_deployments_created_at,sort:desc" json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Force bool `gorm:"column:force;not null;default:false" json:"force,omitempty"`
+	// QueuePosition 排队位次（批次 3.5，非持久化）：status=pending 且
+	// started_at 为空时由列表/详情装配，1 起始；0=非排队记录
+	QueuePosition int       `gorm:"-" json:"queue_position,omitempty"`
+	CreatedAt     time.Time `gorm:"index:idx_deployments_created_at,sort:desc" json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 
 	Application *Application `gorm:"foreignKey:ApplicationID" json:"application,omitempty"`
 	Environment *Environment `gorm:"foreignKey:EnvironmentID" json:"environment,omitempty"`

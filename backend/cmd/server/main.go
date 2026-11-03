@@ -145,6 +145,8 @@ func main() {
 			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
 	}
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
+	// 全局并发执行上限（批次 3.5）：超限受理在后台链排队（0=不限流）
+	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
 	pipelineSvc.SetEvents(eventRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)

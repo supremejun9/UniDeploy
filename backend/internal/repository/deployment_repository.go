@@ -123,7 +123,32 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 		Find(&items).Error; err != nil {
 		return nil, err
 	}
+	// 排队位次装配（批次 3.5）：全局序（跨应用），member JOIN 过滤不改变位次语义。
+	// 查询失败降级不装配（位次仅展示用途，列表可用性优先）
+	if positions, err := r.QueuePositions(ctx); err == nil {
+		for i := range items {
+			items[i].QueuePosition = positions[items[i].ID]
+		}
+	}
 	return &DeploymentListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
+}
+
+// QueuePositions 全局排队位次（批次 3.5）：status=pending 且 started_at 为空的
+// 受理记录按 created_at 升序编号（1 起始），与全局执行信号量的 FIFO 消费序一致；
+// 仅查询不落库，调用方装配到非持久化字段 QueuePosition
+func (r *DeploymentRepository) QueuePositions(ctx context.Context) (map[string]int, error) {
+	var ids []string
+	if err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("status = ? AND started_at IS NULL", model.DeploymentStatusPending).
+		Order("created_at ASC").
+		Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(ids))
+	for i, id := range ids {
+		out[id] = i + 1
+	}
+	return out, nil
 }
 
 func (r *DeploymentRepository) FindLatestActiveByArgoName(ctx context.Context, argoName string) (*model.DeploymentRecord, error) {

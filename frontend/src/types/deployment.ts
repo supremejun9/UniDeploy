@@ -59,6 +59,8 @@ export interface DeploymentRecord {
   path?: string | null
   /** 工作负载差异确认后强制提交（40901 链路，omitempty） */
   force?: boolean
+  /** 排队位次（仅 pending 且未开始执行时非 0，批次 3.5） */
+  queue_position?: number
   created_at: string
   updated_at: string
   application?: { id: string; name: string; takeover?: { status?: string } | null } | null

@@ -52,6 +52,10 @@ type DeploymentService struct {
 	// 单实例/leader off 不装配，保持本地轮询现状。事件链路延迟最多让
 	// 终态收敛慢一拍，正确性由条件写 UpdateStatusIfActive 兜底
 	pollingGate func() bool
+	// inflight 全局执行信号量（批次 3.5）：并发执行上限，超出的受理记录在后台链
+	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
+	// 见 spec 风险对策）。nil = 不限流（未装配/显式置 0）
+	inflight chan struct{}
 }
 
 func NewDeploymentService(
@@ -92,6 +96,38 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 // 部署轮询，非 leader 副本请求路径直接返回（leader 消费部署事件拉起）；
 // 单实例/leader off 不装配，行为不变
 func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
+
+// SetMaxInflight 装配全局并发执行上限（0 或负数 = 不限流）
+func (s *DeploymentService) SetMaxInflight(n int) {
+	if n <= 0 {
+		s.inflight = nil
+		return
+	}
+	s.inflight = make(chan struct{}, n)
+}
+
+// acquireInflight 获取全局执行槽位：未装配信号量（不限流）时零开销直通。
+// 等待上限为调用方的后台链 ctx 预算（pollTimeout+30s），超预算返回 ctx 错误，
+// 由 executeDeployment 翻译为「排队超时」的 409 语义
+func (s *DeploymentService) acquireInflight(ctx context.Context) error {
+	if s.inflight == nil {
+		return nil
+	}
+	select {
+	case s.inflight <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// releaseInflight 释放执行槽位：仅在 acquire 成功后的 defer 中调用
+func (s *DeploymentService) releaseInflight() {
+	if s.inflight == nil {
+		return
+	}
+	<-s.inflight
+}
 
 // EnsurePolling 在本副本拉起指定部署的状态轮询（幂等），供 leader 的
 // 部署事件订阅调用（deployment.created / deployment.rolled_back）：在途
@@ -396,7 +432,21 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	// 受理即返回（spec 3.1）：镜像拉取 Secret 下发与 ArgoCD 写入转后台补偿链，
 	// 失败统一收敛 failed 并推送终态事件，不悬挂占用 app+env 在途互斥索引
 	s.goExecuteDeployment(record.ID, app, env, spec)
+	// 受理响应即含排队位次（批次 3.5）：并发受理窗口内为临时快照，
+	// 权威值随列表/详情接口刷新
+	s.attachQueuePosition(ctx, record)
 	return record, nil
+}
+
+// attachQueuePosition 为排队中的受理记录装配全局位次（批次 3.5，仅展示用途）：
+// 仅命中 status=pending 且 started_at 为空的记录；查询失败忽略（位次缺省不展示）
+func (s *DeploymentService) attachQueuePosition(ctx context.Context, record *model.DeploymentRecord) {
+	if record.Status != model.DeploymentStatusPending || record.StartedAt != nil {
+		return
+	}
+	if positions, err := s.deploys.QueuePositions(ctx); err == nil {
+		record.QueuePosition = positions[record.ID]
+	}
 }
 
 // goExecuteDeployment 受理后的后台执行链：脱离请求生命周期（请求返回后仍需完成
@@ -417,6 +467,13 @@ func (s *DeploymentService) goExecuteDeployment(recordID string, app *model.Appl
 // （接管迁移首部署干跑校验把关）→ 发布 created 事件 → 启动状态轮询。
 // 业务错误（40901 等）原样收敛；ArgoCD 调用类裸错误包装为 503 语义
 func (s *DeploymentService) executeDeployment(ctx context.Context, recordID string, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec) error {
+	// 全局并发上限（批次 3.5）：排队等待发生在 UpdateStartedAt 之前，等待中的
+	// 记录保持 pending 且 started_at 为空（列表按此装配「排队中 #N」位次）；
+	// 排队超过后台链预算（pollTimeout+30s）即放弃，收敛 failed
+	if err := s.acquireInflight(ctx); err != nil {
+		return errx.Conflict("部署并发已满，排队超时，请稍后重试")
+	}
+	defer s.releaseInflight()
 	record, err := s.deploys.FindByID(ctx, recordID)
 	if err != nil {
 		return err
@@ -821,6 +878,7 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 		}
 		return nil, err
 	}
+	s.attachQueuePosition(ctx, record)
 	result := &DeploymentStatusResult{Record: record}
 	if record.ArgoCDApplicationName == "" {
 		return result, nil
