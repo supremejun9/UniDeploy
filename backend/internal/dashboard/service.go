@@ -10,6 +10,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
@@ -27,6 +29,10 @@ var (
 	externalMu sync.Mutex
 	podCache   = make(map[string]cachedValue[int])
 	argoCache  = make(map[string]cachedValue[argoHealth])
+	// singleflight 合并 TTL 过期瞬间的并发刷新，防缓存击穿；
+	// 失败不传播——与「失败缓存 0」的现有语义一致
+	podGroup  singleflight.Group
+	argoGroup singleflight.Group
 )
 
 type Service struct {
@@ -268,79 +274,108 @@ func (s *Service) Environments(ctx context.Context) ([]EnvironmentHealth, error)
 		statByEnv[st.EnvironmentID] = st
 	}
 
-	result := make([]EnvironmentHealth, 0, len(envs))
-	for _, env := range envs {
-		health := EnvironmentHealth{
-			Environment:   env.Name,
-			IsActive:      env.IsActive,
-			ClusterStatus: env.LastConnectionStatus,
-		}
-		if health.ClusterStatus == "" {
-			health.ClusterStatus = "unknown"
-		}
-		if st, ok := statByEnv[env.ID]; ok {
-			health.DeploymentsLast24h = st.Total
-			if st.Total > 0 {
-				health.DeploymentSuccessRate = round1(float64(st.Success) / float64(st.Total) * 100)
+	// 外部调用并行装配：环境不可达时单侧调用最长等满超时，串行时延迟随环境数叠加；
+	// 并发上限 4 与快照同步/运行时读取侧一致；healths 按 index 回填，输出顺序与串行版一致。
+	// 循环体的外部调用自带 3s 超时；ctx 取消时不再排队新任务并尽快返回空结果
+	result := make([]EnvironmentHealth, len(envs))
+	var wg sync.WaitGroup
+	limit := make(chan struct{}, 4)
+	for i := range envs {
+		wg.Add(1)
+		go func(i int, env model.Environment) {
+			defer wg.Done()
+			select {
+			case limit <- struct{}{}:
+				defer func() { <-limit }()
+			case <-ctx.Done():
+				return
 			}
-		}
-		// 外部调用带缓存，避免自动刷新打爆集群/ArgoCD
-		health.TotalPods = s.podCount(ctx, &env)
-		health.DegradedApps = s.degradedApps(ctx, &env)
-		result = append(result, health)
+			health := EnvironmentHealth{
+				Environment:   env.Name,
+				IsActive:      env.IsActive,
+				ClusterStatus: env.LastConnectionStatus,
+			}
+			if health.ClusterStatus == "" {
+				health.ClusterStatus = "unknown"
+			}
+			if st, ok := statByEnv[env.ID]; ok {
+				health.DeploymentsLast24h = st.Total
+				if st.Total > 0 {
+					health.DeploymentSuccessRate = round1(float64(st.Success) / float64(st.Total) * 100)
+				}
+			}
+			health.TotalPods = s.podCount(ctx, &env)
+			health.DegradedApps = s.degradedApps(ctx, &env)
+			result[i] = health
+		}(i, envs[i])
 	}
+	wg.Wait()
 	return result, nil
 }
 
 func (s *Service) podCount(ctx context.Context, env *model.Environment) int {
-	cacheKey := env.ID
-	externalMu.Lock()
-	if cached, ok := podCache[cacheKey]; ok && time.Now().Before(cached.expires) {
+	// 缓存查询+外部调用+缓存写回经 singleflight 合并：TTL 过期瞬间同环境的
+	// 并发请求只回源一次（失败也写缓存 0，现状语义保留）
+	v, _, _ := podGroup.Do("pod|"+env.ID, func() (any, error) {
+		cacheKey := env.ID
+		externalMu.Lock()
+		if cached, ok := podCache[cacheKey]; ok && time.Now().Before(cached.expires) {
+			externalMu.Unlock()
+			return cached.value, nil
+		}
 		externalMu.Unlock()
-		return cached.value
-	}
-	externalMu.Unlock()
 
-	count := 0
-	callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
-	defer cancel()
-	if n, err := k8s.CountPods(callCtx, []byte(env.K8sKubeconfig)); err == nil && n >= 0 {
-		count = n
+		count := 0
+		callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
+		defer cancel()
+		if n, err := k8s.CountPods(callCtx, []byte(env.K8sKubeconfig)); err == nil && n >= 0 {
+			count = n
+		}
+		externalMu.Lock()
+		podCache[cacheKey] = cachedValue[int]{value: count, expires: time.Now().Add(externalCacheTTL)}
+		externalMu.Unlock()
+		return count, nil
+	})
+	if count, ok := v.(int); ok {
+		return count
 	}
-	externalMu.Lock()
-	podCache[cacheKey] = cachedValue[int]{value: count, expires: time.Now().Add(externalCacheTTL)}
-	externalMu.Unlock()
-	return count
+	return 0
 }
 
 func (s *Service) degradedApps(ctx context.Context, env *model.Environment) int {
-	cacheKey := env.ID
-	externalMu.Lock()
-	if cached, ok := argoCache[cacheKey]; ok && time.Now().Before(cached.expires) {
+	v, _, _ := argoGroup.Do("argo|"+env.ID, func() (any, error) {
+		cacheKey := env.ID
+		externalMu.Lock()
+		if cached, ok := argoCache[cacheKey]; ok && time.Now().Before(cached.expires) {
+			externalMu.Unlock()
+			return cached.value.degraded, nil
+		}
 		externalMu.Unlock()
-		return cached.value.degraded
-	}
-	externalMu.Unlock()
 
-	health := argoHealth{}
-	callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
-	defer cancel()
-	client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
-	if apps, err := client.ListApplications(callCtx); err == nil {
-		for _, app := range apps {
-			if app.DestinationServer != "" && app.DestinationServer != env.K8sClusterURL {
-				continue
-			}
-			health.total++
-			if app.Health == "Degraded" {
-				health.degraded++
+		health := argoHealth{}
+		callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
+		defer cancel()
+		client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
+		if apps, err := client.ListApplications(callCtx); err == nil {
+			for _, app := range apps {
+				if app.DestinationServer != "" && app.DestinationServer != env.K8sClusterURL {
+					continue
+				}
+				health.total++
+				if app.Health == "Degraded" {
+					health.degraded++
+				}
 			}
 		}
+		externalMu.Lock()
+		argoCache[cacheKey] = cachedValue[argoHealth]{value: health, expires: time.Now().Add(externalCacheTTL)}
+		externalMu.Unlock()
+		return health.degraded, nil
+	})
+	if degraded, ok := v.(int); ok {
+		return degraded
 	}
-	externalMu.Lock()
-	argoCache[cacheKey] = cachedValue[argoHealth]{value: health, expires: time.Now().Add(externalCacheTTL)}
-	externalMu.Unlock()
-	return health.degraded
+	return 0
 }
 
 func (s *Service) Trends(ctx context.Context) (*TrendsResult, error) {
