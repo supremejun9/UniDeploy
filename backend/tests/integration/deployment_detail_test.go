@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/service"
 )
 
 // newMockK8sServer 构造指向 httptest 的 kubeconfig，并模拟 Deployment/RS/Pod/Events/Log API
@@ -242,13 +243,19 @@ func TestDeploymentStatusCacheHits(t *testing.T) {
 	argoSrv := httptest.NewServer(mux)
 	t.Cleanup(argoSrv.Close)
 
-	server := newTestServer(t)
-	appID, envID := createAppAndEnv(t, server, "status-cache-svc", "staging-status-cache", argoSrv.URL)
+	server := newTestServer(t, withDeploySvcHook(func(svc *service.DeploymentService) {
+		// 短 TTL 注入替代生产 4s：断言语义不变，消除长 sleep 等待
+		svc.SetStatusCacheTTLForTest(200 * time.Millisecond)
+	}))
+	appID, envID := createAppAndEnv(t, server,
+		fmt.Sprintf("status-cache-svc-%d", time.Now().UnixNano()),
+		fmt.Sprintf("staging-status-cache-%d", time.Now().UnixNano()),
+		argoSrv.URL)
 	recordID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.3")
 
-	// 部署轮询已消耗部分回源；先等 4.2s 让轮询期写入的缓存过期，
-	// 再重置计数发起 4s TTL 内连续两次 /status，断言只回源一次
-	time.Sleep(4200 * time.Millisecond)
+	// 部署轮询已消耗部分回源；先等 300ms 让轮询期写入的缓存过期，
+	// 再重置计数发起 TTL 内连续两次 /status，断言只回源一次
+	time.Sleep(300 * time.Millisecond)
 	atomic.StoreInt32(&statusGets, 0)
 	for i := 0; i < 2; i++ {
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/status", developerTok, nil), http.StatusOK, 0)
@@ -269,9 +276,10 @@ func TestDeploymentStatusCacheHits(t *testing.T) {
 		t.Fatalf("TTL 内连续两次查询应只回源一次，applications/{name} GET 计数实际 %d", got)
 	}
 
-	// 停掉 fake ArgoCD 模拟抖动：等 4.2s 过期后回源失败，stale 保留期内仍返回缓存 health
+	// 停掉 fake ArgoCD 模拟抖动：等 300ms（>200ms TTL）过期后回源失败，
+	// stale 保留期内仍返回缓存 health
 	argoSrv.Close()
-	time.Sleep(4200 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 	env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/status", developerTok, nil), http.StatusOK, 0)
 	var result struct {
 		Argocd *struct {

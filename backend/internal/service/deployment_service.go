@@ -101,6 +101,14 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 // 单实例/leader off 不装配，行为不变
 func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
 
+// SetStatusCacheTTLForTest 仅测试装配：覆盖状态缓存 TTL，
+// 集成测试用短 TTL（如 200ms）替代生产 4s，消除长 sleep 等待
+func (s *DeploymentService) SetStatusCacheTTLForTest(ttl time.Duration) {
+	if s.statusCache != nil {
+		s.statusCache.ttl = ttl
+	}
+}
+
 // SetMaxInflight 装配全局并发执行上限（0 或负数 = 不限流）。
 // 仅限启动期（main.go）与测试装配调用：运行期重装配会替换 channel，
 // 仍阻塞在旧 channel 上的 acquire 将永久挂起（无迁移机制，见 spec 3.5）

@@ -68,6 +68,10 @@ func (c *argoStatusCache) get(key string, fetch func() (*argoStatusSnapshot, err
 		if ferr != nil {
 			return nil, ferr
 		}
+		// 防御 (nil,nil)：通用 fetch 契约下缓存 nil 快照等于投毒，拒绝写入并透传错误
+		if snap == nil {
+			return nil, errors.New("argo status fetch returned nil")
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if len(c.entries) >= argoStatusCacheMaxKeys {
