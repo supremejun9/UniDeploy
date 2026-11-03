@@ -189,6 +189,26 @@ func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id str
 	return res.RowsAffected > 0, nil
 }
 
+// UpdateRunBuildIDIfEmpty 仅当运行记录处于进行中且尚无构建号时写入构建号（批次 3.3
+// 先到先得守卫）：后台队列解析回填与轮询 GetLastBuild 兜底并发时，先写入者生效，
+// 后写者不得覆盖既有值。返回是否有行被更新
+func (r *PipelineRepository) UpdateRunBuildIDIfEmpty(ctx context.Context, id string, buildID int) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ? AND status IN ? AND (jenkins_build_id = 0 OR jenkins_build_id IS NULL)", id, []string{
+			model.PipelineRunStatusPending,
+			model.PipelineRunStatusRunning,
+		}).
+		Updates(map[string]any{
+			"jenkins_build_id": buildID,
+			"started_at":       time.Now(),
+			"updated_at":       time.Now(),
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
 // UpdateRunExternalRef 回填引擎侧外部引用（native 构建的 namespace/job-name）。
 // 触发成功后调用，与构建号回填同级别的轻量补偿写；native 轮询/日志定位以此为准
 func (r *PipelineRepository) UpdateRunExternalRef(ctx context.Context, id string, ref string) error {

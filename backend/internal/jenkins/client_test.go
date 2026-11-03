@@ -302,7 +302,8 @@ func TestSubmitBuildReturnsQueueURLImmediately(t *testing.T) {
 	if buildID != 42 {
 		t.Fatalf("应解析出构建号 42，实际 %d", buildID)
 	}
-	if atomic.LoadInt32(&queueHits) == 0 {
-		t.Fatal("ResolveQueue 应请求 queue api/json")
+	// 首次轮询即返回 executable=42，应停止轮询（恰好 1 次请求）
+	if got := atomic.LoadInt32(&queueHits); got != 1 {
+		t.Fatalf("ResolveQueue 应恰好请求 1 次 queue api/json，实际 %d", got)
 	}
 }

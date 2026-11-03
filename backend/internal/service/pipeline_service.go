@@ -63,6 +63,7 @@ func (c *gitRefsCache) get(key string) (*GitRefs, bool) {
 	if !ok || time.Now().After(e.expiresAt) {
 		return nil, false
 	}
+	// 返回 *GitRefs 共享指针：调用方只读，不得 append/修改（缓存内引用同一底层数组）
 	return e.refs, true
 }
 
@@ -824,7 +825,20 @@ func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun
 		if err != nil || latest == 0 {
 			return false
 		}
-		buildID = latest
+		// 先到先得（批次 3.3）：仅当库中仍无构建号时占位兜底值——后台 ResolveQueue
+		// 已回填正确构建号时以库中值为准，兜底值弃用
+		if ok, perr := s.pipelines.UpdateRunBuildIDIfEmpty(ctx, run.ID, latest); perr == nil && !ok {
+			if fresh, ferr := s.pipelines.FindRunByID(ctx, run.ID); ferr == nil && fresh.JenkinsBuildID > 0 {
+				buildID = fresh.JenkinsBuildID
+				run.JenkinsBuildID = fresh.JenkinsBuildID
+			}
+		} else if perr == nil {
+			buildID = latest
+			run.JenkinsBuildID = latest
+		}
+		// 已知限制（残余错绑窗口）：兜底值占位先于后台解析完成、且记录随后由本路径
+		// 推进 running 时，BackfillBuildID 的 pending CAS 不再命中，错绑保留——
+		// 仅「同 Job 并发触发 × 排队 × 详情页轮询」同时发生才触发，此处不修
 	}
 	// 引擎侧定位符：native 为 external_ref，jenkins 为 pipeline 的 Job 名
 	locator := run.ExternalRef
@@ -838,7 +852,8 @@ func (s *PipelineService) refreshRun(ctx context.Context, run *model.PipelineRun
 	switch NormalizeCIStatus(status) {
 	case model.PipelineRunStatusPending: // QUEUED：仅补全构建号，状态保持 pending
 		if run.JenkinsBuildID == 0 && buildID != 0 {
-			_, _ = s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusPending, &buildID, nil, nil)
+			// 空值守卫：库中已被后台回填时不覆盖（先到先得）
+			_, _ = s.pipelines.UpdateRunBuildIDIfEmpty(ctx, run.ID, buildID)
 			run.JenkinsBuildID = buildID
 		}
 		return true
