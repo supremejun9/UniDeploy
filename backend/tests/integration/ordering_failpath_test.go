@@ -103,8 +103,9 @@ func TestCreateDeploymentLocalFailureSkipsExternal(t *testing.T) {
 	}
 }
 
-// 场景 B（部署）：外部系统（ArgoCD）调用失败时，已落库的 pending 记录
-// 必须收敛为 failed（终态时间落库），不留悬挂 pending 占用在途互斥索引
+// 场景 B（部署）：外部系统（ArgoCD）调用失败时，受理返回的 pending 记录
+// 由后台链补偿收敛为 failed（终态时间落库），不留悬挂 pending 占用在途互斥索引。
+// 批次 3.1 异步化后受理即返回 201，失败不再同步暴露给调用方
 func TestCreateDeploymentExternalFailureConverged(t *testing.T) {
 	server := newTestServer(t)
 	// fake ArgoCD：Application upsert 一律 500
@@ -117,21 +118,33 @@ func TestCreateDeploymentExternalFailureConverged(t *testing.T) {
 
 	appID, envID := createAppAndEnv(t, server, "extfail-svc", "staging-extfail", argoSrv.URL)
 
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
+	created := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
 		"application_id": appID,
 		"environment_id": envID,
 		"image_tag":      "v2.0.0",
 		"description":    "外部系统故障场景",
-	}), http.StatusServiceUnavailable, 50301)
-
-	// 记录已存在且收敛为 failed（旧顺序下此处无记录——外部失败先于落库）
-	var rec model.DeploymentRecord
-	if err := testDB.Where("application_id = ? AND environment_id = ?", appID, envID).
-		Order("created_at DESC").First(&rec).Error; err != nil {
-		t.Fatalf("外部失败后应有部署记录: %v", err)
+	}), http.StatusCreated, 0)
+	var accepted struct {
+		ID string `json:"id"`
 	}
-	if rec.Status != model.DeploymentStatusFailed {
-		t.Fatalf("外部调用失败后记录应收敛为 failed，实际 %s", rec.Status)
+	if err := json.Unmarshal(created.Data, &accepted); err != nil {
+		t.Fatalf("解析受理记录失败: %v", err)
+	}
+
+	// 后台链补偿收敛：failed 且终态时间落库（互斥索引释放）
+	deadline := time.Now().Add(30 * time.Second)
+	var rec model.DeploymentRecord
+	for {
+		if err := testDB.Where("id = ?", accepted.ID).First(&rec).Error; err != nil {
+			t.Fatalf("查询部署记录失败: %v", err)
+		}
+		if rec.Status == model.DeploymentStatusFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("后台链应在 30s 内收敛 failed，实际 %s", rec.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if rec.FinishedAt == nil {
 		t.Fatal("收敛为 failed 时应写入 finished_at")

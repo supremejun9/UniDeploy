@@ -17,6 +17,7 @@ import (
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
 	"go.uber.org/zap"
 )
 
@@ -369,18 +370,10 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 
 	applyApplicationGitOpsSpec(app, &spec)
 
-	// 应用绑定镜像凭证时先下发 dockerconfigjson Secret，再以 Helm 参数注入
-	// imagePullSecrets（模板 imagePullSecrets 条件渲染）；未绑定返回空串不注入
-	pullSecret, pullErr := s.ensureRegistryPullSecret(ctx, app, env, namespace)
-	if pullErr != nil {
-		return nil, pullErr
-	}
-	spec.ImagePullSecret = pullSecret
-
-	// 先落库（pending）再调外部系统：本地创建失败时 ArgoCD 侧尚未变更，
+	// 先落库（pending）再触发执行：本地创建失败时 ArgoCD 侧尚未变更，
 	// 不会产生「ArgoCD 已改镜像但平台无记录、无人跟踪」的孤儿；
-	// 外部调用失败时记录已存在，走下方补偿路径收敛为 failed
-	now := time.Now()
+	// StartedAt 为空兼作两层判据：列表侧「排队/待执行」推导 +
+	// 重启恢复「尚未开始执行、需重建执行链」的判定（见 RecoverActiveDeployments）
 	record := &model.DeploymentRecord{
 		ApplicationID:         app.ID,
 		EnvironmentID:         env.ID,
@@ -388,7 +381,6 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		Status:                model.DeploymentStatusPending,
 		Description:           in.Description,
 		Operator:              user.Username,
-		StartedAt:             &now,
 		ArgoCDApplicationName: argoName,
 		Namespace:             namespace,
 		TargetRevision:        &targetRevision,
@@ -401,23 +393,69 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		}
 		return nil, err
 	}
-	client := s.argo(env)
-	// 统一写入入口：接管应用迁移首部署由 EnsureApplicationSafe 干跑校验把关
-	deployErr := s.EnsureApplicationSafe(ctx, client, app, env, spec, in.Force)
-	if deployErr != nil {
-		// 40901 等业务错误原样透传；ArgoCD 调用类裸错误包装为 503。
-		// 记录立即收敛 failed（终态时间 + 通知 + 指标），
-		// 不悬挂占用 app+env 在途部署互斥索引
-		var appErr *errx.AppError
-		if !errors.As(deployErr, &appErr) {
-			deployErr = errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", deployErr)
-		}
-		s.finish(record.ID, model.DeploymentStatusFailed, "ArgoCD 调用失败: "+deployErr.Error())
-		return nil, deployErr
-	}
-	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record, app, env)
-	s.startPolling(record.ID, argoName, env)
+	// 受理即返回（spec 3.1）：镜像拉取 Secret 下发与 ArgoCD 写入转后台补偿链，
+	// 失败统一收敛 failed 并推送终态事件，不悬挂占用 app+env 在途互斥索引
+	s.goExecuteDeployment(record.ID, app, env, spec)
 	return record, nil
+}
+
+// goExecuteDeployment 受理后的后台执行链：脱离请求生命周期（请求返回后仍需完成
+// ArgoCD 写入），总预算 pollTimeout+30s 兜底；safego.Go 隔离 panic 防止拖垮进程。
+// 执行失败统一 finish(failed) 补偿收敛（终态时间 + 事件 + 打点）
+func (s *DeploymentService) goExecuteDeployment(recordID string, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.pollTimeout+30*time.Second)
+	safego.Go("deployment.execute", func() {
+		defer cancel()
+		ctx = logger.WithDeploymentID(ctx, recordID)
+		if err := s.executeDeployment(ctx, recordID, app, env, spec); err != nil {
+			s.finish(recordID, model.DeploymentStatusFailed, err.Error())
+		}
+	})
+}
+
+// executeDeployment 受理记录的后台执行：镜像拉取 Secret 下发 → ArgoCD 统一写入
+// （接管迁移首部署干跑校验把关）→ 发布 created 事件 → 启动状态轮询。
+// 业务错误（40901 等）原样收敛；ArgoCD 调用类裸错误包装为 503 语义
+func (s *DeploymentService) executeDeployment(ctx context.Context, recordID string, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec) error {
+	record, err := s.deploys.FindByID(ctx, recordID)
+	if err != nil {
+		return err
+	}
+	// 执行起点落库：耗时统计（finish/轮询终态与 Webhook 快速终态的 duration_seconds
+	// 均以 started_at 为基准）+ 记录脱离「排队」态（重启恢复改走轮询跟踪而非重建执行链）
+	if err := s.deploys.UpdateStartedAt(ctx, recordID, time.Now()); err != nil {
+		return err
+	}
+	// 应用绑定镜像凭证时先下发 dockerconfigjson Secret，再以 Helm 参数注入
+	// imagePullSecrets（与受理路径原同步语义一致）；未绑定返回空串不注入
+	pullSecret, pullErr := s.ensureRegistryPullSecret(ctx, app, env, spec.DestinationNamespace)
+	if pullErr != nil {
+		return pullErr
+	}
+	spec.ImagePullSecret = pullSecret
+
+	client := s.argo(env)
+	deployErr := s.EnsureApplicationSafe(ctx, client, app, env, spec, record.Force)
+	if deployErr != nil {
+		var appErr *errx.AppError
+		if errors.As(deployErr, &appErr) {
+			// 接管迁移首部署的工作负载差异（40901）在后台链中无法弹差异确认：
+			// 收敛文案直接给出改走「失败详情 → 勾选强制执行重发」的指引
+			if appErr.Code == 40901 {
+				return errx.Conflict("接管应用迁移首部署会变更工作负载，请在失败详情核对差异后勾选强制执行重新发起")
+			}
+			return deployErr
+		}
+		return errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", deployErr)
+	}
+	// created 事件保持既有时机：ArgoCD 写入成功后发布（不提前到受理时）
+	created, err := s.deploys.FindByID(ctx, recordID)
+	if err != nil {
+		return err
+	}
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, created, app, env)
+	s.startPolling(recordID, spec.Name, env)
+	return nil
 }
 
 func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
@@ -1179,10 +1217,35 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 			)
 			continue
 		}
-		// 超时基准：审批部署的 created_at 是提交审批时刻，审批等待可能远超轮询超时窗口；
-		// 以 created_at 判定会把「审批耗时长、刚批准开跑」的部署误判为超时收敛 failed。
-		// 执行开始后以 started_at（真实部署起点）为准；
-		// started_at 为 nil（尚未开始执行的异常残留）时退回 created_at 兜底
+	// 批次 3.1：started_at 为空的 pending 是尚未开始执行的受理记录（ArgoCD 未写入），
+	// startPolling 会拿 ArgoCD 旧状态误收敛——重建 spec 重新走后台执行链；
+	// created_at 超过轮询超时的排队残留直接收敛 failed（防永久占用在途互斥索引）
+	if record.Status == model.DeploymentStatusPending && record.StartedAt == nil {
+		if time.Since(record.CreatedAt) > s.pollTimeout {
+			s.finish(record.ID, model.DeploymentStatusFailed, "受理后长时间未开始执行（超过 "+
+				s.pollTimeout.String()+"），已收敛为 failed")
+			expired++
+			continue
+		}
+		app, appErr := s.apps.FindByID(ctx, record.ApplicationID)
+		if appErr != nil {
+			s.finish(record.ID, model.DeploymentStatusFailed, "应用已删除，无法恢复执行")
+			recovered++
+			continue
+		}
+		spec := s.rebuildSpecForRecord(record, app, env)
+		s.goExecuteDeployment(record.ID, app, env, spec)
+		recovered++
+		logger.L.Info("恢复待执行的受理部署",
+			zap.String("deployment", record.ID),
+			zap.String("argocd_app", record.ArgoCDApplicationName),
+		)
+		continue
+	}
+	// 超时基准：审批部署的 created_at 是提交审批时刻，审批等待可能远超轮询超时窗口；
+	// 以 created_at 判定会把「审批耗时长、刚批准开跑」的部署误判为超时收敛 failed。
+	// 执行开始后以 started_at（真实部署起点）为准；
+	// started_at 为 nil（尚未开始执行的异常残留）时退回 created_at 兜底
 		basis := record.CreatedAt
 		if record.StartedAt != nil {
 			basis = *record.StartedAt
@@ -1201,6 +1264,36 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 		)
 	}
 	return recovered, expired, nil
+}
+
+// rebuildSpecForRecord 从落库记录重建 ArgoCD Application spec（重启恢复场景）：
+// 受理记录的目标参数在受理时已校验落库，重建规则与 ExecuteApprovedDeployment 一致
+// （targetRevision 兜底 main、path 兜底 k8s/{env}、接管应用由绑定模板覆盖源与目标）
+func (s *DeploymentService) rebuildSpecForRecord(record *model.DeploymentRecord, app *model.Application, env *model.Environment) argocd.ApplicationSpec {
+	targetRevision := "main"
+	if record.TargetRevision != nil && strings.TrimSpace(*record.TargetRevision) != "" {
+		targetRevision = strings.TrimSpace(*record.TargetRevision)
+	}
+	path := ""
+	if record.Path != nil {
+		path = strings.TrimSpace(*record.Path)
+	}
+	if path == "" {
+		path = fmt.Sprintf("k8s/%s", env.Name) // 仅极老记录（path 列引入前）兜底
+	}
+	spec := argocd.ApplicationSpec{
+		Name:                 record.ArgoCDApplicationName,
+		Project:              env.Name,
+		RepoURL:              app.GitRepo,
+		TargetRevision:       targetRevision,
+		Path:                 path,
+		DestinationNamespace: deploymentNamespace(record, app),
+		DestinationServer:    env.K8sClusterURL,
+		ImageTag:             record.ImageTag,
+		Replicas:             app.DefaultReplicas,
+	}
+	applyApplicationGitOpsSpec(app, &spec)
+	return spec
 }
 
 // FailStaleApprovedDeployments 扫描器兜底：将超过 olderThan 仍停留在 approved 的部署记录

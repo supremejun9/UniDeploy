@@ -149,6 +149,28 @@ func startFakeK8sWithDeployments(t *testing.T, deps ...*appsv1.Deployment) *fake
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(list)
 	})
+	// 单个 Deployment 读取（client-go GET .../namespaces/{ns}/deployments/{name}）：
+	// 接管应用部署的干跑校验（dryRunWorkloadDiff → k8s.GetDeployment）走此路径
+	mux.HandleFunc("/apis/apps/v1/namespaces/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		// parts: apis/apps/v1/namespaces/{ns}/deployments/{name}
+		if len(parts) != 7 || parts[3] != "namespaces" || parts[5] != "deployments" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		ns, name := parts[4], parts[6]
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for i := range f.deployments {
+			d := &f.deployments[i]
+			if d.Namespace == ns && d.Name == name {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(d)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
 	f.server = httptest.NewTLSServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
@@ -592,7 +614,7 @@ func newTakeoverFixture(t *testing.T, envName string, deps ...*appsv1.Deployment
 
 func newTakeoverFixtureWithMode(t *testing.T, envName, argoMode string, deps ...*appsv1.Deployment) *takeoverFixture {
 	t.Helper()
-	server := newTestServer(t)
+	server := newTestServer(t, withDeployGitOpsServices())
 	fx := &takeoverFixture{
 		server:  server,
 		envName: envName,

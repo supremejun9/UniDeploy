@@ -120,9 +120,15 @@ type testServerConfig struct {
 	openCallbackToken string
 	// dbPing readiness 探针的数据库检查函数；nil 时用测试库真实连接池
 	dbPing func(ctx context.Context) error
+	// deployGitOpsServices 装配部署链路的 GitOps 服务依赖（接管干跑校验用）
+	deployGitOpsServices bool
 }
 
 type testServerOption func(*testServerConfig)
+
+func withDeployGitOpsServices() testServerOption {
+	return func(c *testServerConfig) { c.deployGitOpsServices = true }
+}
 
 func withRegistryManager(m *registry.Manager) testServerOption {
 	return func(c *testServerConfig) { c.registryMgr = m }
@@ -197,6 +203,13 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
+	if testCfg.deployGitOpsServices {
+		// 接管应用部署链路专用装配（对齐 main.go 生产装配）：
+		// 干跑校验依赖 GitOps 发布服务与模板仓配置；普通测试场景不装配，
+		// 避免应用创建路径引入 GitOps 初始化副作用
+		appSvc.SetGitLabRepositories(repository.NewGitLabRepoRepository(testDB))
+		deploySvc.SetApplicationService(appSvc)
+	}
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsTestClient))
 	pipelineSvc.SetEvents(repository.NewPlatformEventRepository(testDB))
 	podSvc := service.NewPodService(appRepo, envRepo, false)

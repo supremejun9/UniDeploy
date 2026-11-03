@@ -2280,7 +2280,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "按「应用-环境」组装 ArgoCD Application（{app_name}-{env_name}），创建或更新后写入 pending 部署记录并异步轮询状态；生产环境对 developer 关闭",
+                "description": "受理部署请求：立即返回 pending 记录（started_at 为空表示排队/待执行），ArgoCD 写入后台执行；失败自动收敛 failed 并推送事件。生产环境对 developer 关闭",
                 "consumes": [
                     "application/json"
                 ],
