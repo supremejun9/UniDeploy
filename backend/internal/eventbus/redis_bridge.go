@@ -51,7 +51,8 @@ func (b *RedisSSEBridge) Publish(evt Event) {
 }
 
 // Start 阻塞订阅循环（调用方以 safego.Go 启动，ctx 取消即退出）：
-// 连接断开 5s 重连，重连窗口内错过的广播由 Last-Event-ID 断线重放兜底
+// 连接断开 5s 重连，重连窗口内丢失的广播由前端 60s 兜底轮询补偿
+// （SSE 客户端连接未断，不会触发 Last-Event-ID 重放）
 func (b *RedisSSEBridge) Start(ctx context.Context) {
 	for {
 		if ctx.Err() != nil {
@@ -73,7 +74,8 @@ func (b *RedisSSEBridge) Start(ctx context.Context) {
 func (b *RedisSSEBridge) subscribeOnce(ctx context.Context) bool {
 	sub := b.rdb.Subscribe(ctx, RedisSSEChannel)
 	defer func() { _ = sub.Close() }()
-	// 等订阅确认再进消息循环：确认前发布的广播不补送，避免启动窗口丢事件
+	// sub.Receive 确认订阅后再进入消息循环：确认前的广播无法补送（Redis
+	// Pub/Sub 无离线队列，丢失由上述 60s 轮询兜底），确认后消息保证进入本地 fanout
 	if _, err := sub.Receive(ctx); err != nil {
 		logger.L.Warn("SSE 跨副本订阅失败，5s 后重试", zap.Error(err))
 		return false

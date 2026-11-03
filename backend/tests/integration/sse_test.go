@@ -227,11 +227,11 @@ func TestSSELastEventIDReplay(t *testing.T) {
 	}
 
 	reader := bufio.NewReader(resp.Body)
-	got := map[string]bool{}
-	for len(got) < 2 {
+	replayIDs := []string{}
+	for len(replayIDs) < 2 {
 		line, err := reader.ReadString('\n')
 		if err != nil {
-			t.Fatalf("读取重放流失败（已收 id=%v）: %v", got, err)
+			t.Fatalf("读取重放流失败（已收 id=%v）: %v", replayIDs, err)
 		}
 		line = strings.TrimRight(line, "\n")
 		if !strings.HasPrefix(line, "id: ") {
@@ -240,10 +240,14 @@ func TestSSELastEventIDReplay(t *testing.T) {
 		id := strings.TrimPrefix(line, "id: ")
 		switch id {
 		case ids[1], ids[2]:
-			got[id] = true
+			replayIDs = append(replayIDs, id)
 		case ids[0]:
 			t.Fatalf("重放不应包含 anchor 自身: %s", id)
 		}
+	}
+	// 补发顺序应与查询排序一致：created_at ASC（ids[1] 先于 ids[2]）
+	if replayIDs[0] != ids[1] || replayIDs[1] != ids[2] {
+		t.Fatalf("补发顺序应按 created_at ASC，实际 %v（期望 %v, %v）", replayIDs, ids[1], ids[2])
 	}
 
 	// 补发事件与实时推送同格式：event 名 + data 携带原始 topic

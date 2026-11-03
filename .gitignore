@@ -39,3 +39,6 @@ deploy/docker/minio
 
 # 制品本地存储宿主目录（compose 挂载，不入库）
 deploy/data/
+
+# go build ./... 本地产物（cmd/server）
+backend/server

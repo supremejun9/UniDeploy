@@ -149,7 +149,10 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 	// 断线重放（批次 3.4）：客户端重连携带 EventSource 记录的 Last-Event-ID，
 	// 补发 anchor 之后窗口内事件（走 hub 通道与实时事件同一可见性/丢弃语义）；
 	// 头为空、非法 ID（anchor 已清理）、replayer 未装配或查询失败均静默跳过
-	// ——重放尽力而为，60s 兜底轮询补偿
+	// ——重放尽力而为，60s 兜底轮询补偿。
+	// Subscribe 先于重放查询：查询窗口内到达的实时事件会重放+实时双发
+	// （前端 react-query 幂等失效兜底），乱序回退 lastEventId 也可能扩大重复
+	// 窗口——均为接受的尽力而为语义
 	if after := strings.TrimSpace(c.GetHeader("Last-Event-ID")); after != "" && h.replayer != nil {
 		events, err := h.replayer.ReplayAfter(c.Request.Context(), after, sseReplayWindow, sseReplayLimit)
 		if err != nil {
