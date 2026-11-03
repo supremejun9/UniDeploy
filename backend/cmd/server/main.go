@@ -147,7 +147,10 @@ func main() {
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
 	// 全局并发执行上限（批次 3.5）：超限受理在后台链排队（0=不限流）
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
-	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
+	// 拆出 provider 变量：装配构建号后台回填回调（批次 3.3 快返回）
+	jenkinsProvider := service.NewJenkinsProvider(jenkinsClient)
+	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
+	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
 	pipelineSvc.SetEvents(eventRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)

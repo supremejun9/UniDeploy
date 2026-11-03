@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,6 +93,17 @@ func (m *mockJenkinsServer) handler() http.Handler {
 	})
 	mux.HandleFunc("/queue/item/", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"executable": {"number": ` + strings.Split(strings.Trim(r.URL.Path, "/"), "/")[2] + `}}`))
+	})
+	// lastBuild：触发快返回后 refreshRun 无构建号时的兜底数据源（返回最新构建号，无构建时 404）
+	mux.HandleFunc("/job/integration-job/lastBuild/api/json", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		next := m.next
+		m.mu.Unlock()
+		if next == 0 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"number": ` + strconv.Itoa(next) + `, "building": true, "result": null}`))
 	})
 	mux.HandleFunc("/job/integration-job/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/job/integration-job/")
@@ -261,7 +273,20 @@ func TestPipelineConfigAndBuild(t *testing.T) {
 			t.Fatalf("解析运行记录失败: %v", err)
 		}
 		runID = run.ID
-		buildID = run.JenkinsBuildID
+		// 快返回（批次 3.3）：构建号由后台 ResolveQueue 异步回填，响应只保证 pending run；
+		// 此处轮询等待回填，验证「最终构建号正确回填」
+		deadline := time.Now()
+		for {
+			got := getRunStatus(t, server, runID)
+			if v, _ := got["jenkins_build_id"].(float64); int(v) > 0 {
+				buildID = int(v)
+				break
+			}
+			if time.Since(deadline) > 10*time.Second {
+				t.Fatalf("10 秒内未回填构建号: %v", got["jenkins_build_id"])
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 		if run.Status != "pending" {
 			t.Fatalf("初始状态应为 pending，实际 %s", run.Status)
 		}
@@ -386,8 +411,17 @@ func TestJenkinsCallbackWebhook(t *testing.T) {
 		JenkinsBuildID int    `json:"jenkins_build_id"`
 	}
 	_ = json.Unmarshal(env.Data, &run)
-
-	// 构造带 X-UniDeploy-Token 的 Jenkins 回调请求
+	// 快返回（批次 3.3）：构建号后台异步回填，等回填后再用真实构建号构造回调
+	deadline := time.Now()
+	for run.JenkinsBuildID == 0 {
+		if time.Since(deadline) > 10*time.Second {
+			t.Fatalf("10 秒内未回填构建号")
+		}
+		time.Sleep(100 * time.Millisecond)
+		got := getRunStatus(t, server, run.ID)
+		v, _ := got["jenkins_build_id"].(float64)
+		run.JenkinsBuildID = int(v)
+	}
 	jenkinsNotify := func(t *testing.T, payload map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/jenkins", payload, "")
@@ -597,5 +631,116 @@ func TestGitWebhookDisabledWithoutSecret(t *testing.T) {
 	w := doRawRequest(t, server, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("未配置密钥时路由不应存在，期望 404，实际 %d", w.Code)
+	}
+}
+
+// TestTriggerBuildFastReturnWithQueuedJenkins Jenkins 排队（executable 恒 null）时
+// TriggerBuild <1s 返回 pending run（BuildID=0）；后台 resolveQueue 超时 →
+// 轮询 GetLastBuild 兜底回填构建号（job/lastBuild/api/json number=7）
+func TestTriggerBuildFastReturnWithQueuedJenkins(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/job/integration-job/buildWithParameters", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/queue/item/99/")
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/queue/item/99/api/json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"executable": null}`))
+	})
+	mux.HandleFunc("/job/integration-job/lastBuild/api/json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"number": 7, "building": true, "result": null}`))
+	})
+	server := newPipelineTestServer(t, mux)
+	appID, _ := createAppAndEnv(t, server, "fast-queue-svc", "staging-fastq", "http://argocd-unused")
+	pipelineID := createPipelineForApp(t, server, appID, map[string]any{
+		"jenkins_job_name": "integration-job",
+		"jenkins_params":   map[string]string{"BRANCH": "main"},
+	})
+
+	start := time.Now()
+	env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipelines/"+pipelineID+"/build", developerTok, map[string]any{
+		"parameters": map[string]string{"BRANCH": "main"},
+	}), http.StatusCreated, 0)
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("Jenkins 排队时触发接口应 <1s 返回，实际 %v", elapsed)
+	}
+	var run struct {
+		ID             string `json:"id"`
+		Status         string `json:"status"`
+		JenkinsBuildID int    `json:"jenkins_build_id"`
+	}
+	if err := json.Unmarshal(env.Data, &run); err != nil {
+		t.Fatalf("解析运行记录失败: %v", err)
+	}
+	if run.Status != "pending" {
+		t.Fatalf("排队时应保持 pending，实际 %s", run.Status)
+	}
+	if run.JenkinsBuildID != 0 {
+		t.Fatalf("排队时构建号应为 0（待后台回填），实际 %d", run.JenkinsBuildID)
+	}
+
+	// 轮询 /status 触发 GetLastBuild 兜底：回填构建号 7；构建 building 中应保持 pending
+	deadline := time.Now()
+	for {
+		got := getRunStatus(t, server, run.ID)
+		buildID, _ := got["jenkins_build_id"].(float64)
+		if int(buildID) == 7 {
+			if got["status"] != "pending" {
+				t.Fatalf("构建 building 中应保持 pending，实际 %v", got["status"])
+			}
+			break
+		}
+		if time.Since(deadline) > 15*time.Second {
+			t.Fatalf("15 秒内未回填构建号 7，实际 %v", got["jenkins_build_id"])
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// TestGitRefsCacheSingleGitLabCall 两次打开分支下拉（ListGitRefs）只打一次 GitLab：
+// 45s 短 TTL 缓存命中路径不触 GitLab（branches/tags 请求计数各 ==1）
+func TestGitRefsCacheSingleGitLabCall(t *testing.T) {
+	var branchesHits, tagsHits int32
+	glMux := http.NewServeMux()
+	glMux.HandleFunc("/api/v4/projects/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/repository/branches") {
+			atomic.AddInt32(&branchesHits, 1)
+			_, _ = w.Write([]byte(`[{"name": "main"}, {"name": "develop"}]`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/repository/tags") {
+			atomic.AddInt32(&tagsHits, 1)
+			_, _ = w.Write([]byte(`[{"name": "v1.0.0"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	glSrv := httptest.NewServer(glMux)
+	t.Cleanup(glSrv.Close)
+
+	server := newPipelineTestServer(t, newMockJenkinsServer().handler())
+	appEnv := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications", developerTok, map[string]any{
+		"name":     "gitrefs-cache-svc",
+		"git_repo": glSrv.URL + "/team/gitrefs-cache-svc.git",
+	}), http.StatusCreated, 0)
+	var app struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(appEnv.Data, &app); err != nil {
+		t.Fatalf("解析应用失败: %v", err)
+	}
+	// GitLab 接入 URL 与应用 git_repo 同 host（127.0.0.1:port）；URL 带项目路径以满足接入校验
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos", adminTok, map[string]any{
+		"name": "gitrefs-fake-gl", "url": glSrv.URL + "/templates/deploy.git", "token": "glpat-secret",
+		"default_branch": "main", "purpose": "template",
+	}), http.StatusCreated, 0)
+
+	for i := 0; i < 2; i++ {
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+app.ID+"/git-refs", developerTok, nil), http.StatusOK, 0)
+	}
+	if got := atomic.LoadInt32(&branchesHits); got != 1 {
+		t.Fatalf("两次 ListGitRefs 分支接口应只调用 1 次，实际 %d", got)
+	}
+	if got := atomic.LoadInt32(&tagsHits); got != 1 {
+		t.Fatalf("两次 ListGitRefs Tag 接口应只调用 1 次，实际 %d", got)
 	}
 }

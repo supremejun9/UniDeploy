@@ -242,8 +242,16 @@ func TestStartBuildOrderPreservesHappyPath(t *testing.T) {
 	if run.Status != "pending" {
 		t.Fatalf("初始状态应为 pending，实际 %s", run.Status)
 	}
-	if run.JenkinsBuildID == 0 {
-		t.Fatal("响应应回填 Jenkins 构建号")
+	// 快返回（批次 3.3）：构建号由后台 ResolveQueue 异步回填，轮询等待最终回填
+	backfillDeadline := time.Now()
+	for run.JenkinsBuildID == 0 {
+		if time.Since(backfillDeadline) > 10*time.Second {
+			t.Fatal("10 秒内未回填 Jenkins 构建号")
+		}
+		time.Sleep(100 * time.Millisecond)
+		got := getRunStatus(t, server, run.ID)
+		v, _ := got["jenkins_build_id"].(float64)
+		run.JenkinsBuildID = int(v)
 	}
 	// 轮询正常收敛（mock 构建置为成功）
 	mock.finish(run.JenkinsBuildID, "SUCCESS", "Finished: SUCCESS\n")

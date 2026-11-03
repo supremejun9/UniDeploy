@@ -34,6 +34,51 @@ const (
 	logSnapshotMaxBytes = 200 << 10
 )
 
+// gitRefsCache 分支/Tag 列表短 TTL 缓存（批次 3.3）：触发构建页高频打开
+// TAG 下拉时避免每次直连 GitLab（分支+Tag 双请求，外部 API 通常数百毫秒起）。
+// 语义与 imageTagCache 一致：nil 安全、超限整体清空
+type gitRefsCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	entries map[string]gitRefsCacheEntry
+}
+
+type gitRefsCacheEntry struct {
+	refs      *GitRefs
+	expiresAt time.Time
+}
+
+func newGitRefsCache(ttl time.Duration) *gitRefsCache {
+	return &gitRefsCache{ttl: ttl, entries: map[string]gitRefsCacheEntry{}}
+}
+
+func (c *gitRefsCache) get(key string) (*GitRefs, bool) {
+	// nil 安全：测试等场景手工构造 PipelineService 未装配缓存时静默跳过
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok || time.Now().After(e.expiresAt) {
+		return nil, false
+	}
+	return e.refs, true
+}
+
+func (c *gitRefsCache) put(key string, refs *GitRefs) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// 键空间为 应用×GitLab 实例×project，量级极小；超限整体清空防膨胀
+	if len(c.entries) >= 512 {
+		c.entries = map[string]gitRefsCacheEntry{}
+	}
+	c.entries[key] = gitRefsCacheEntry{refs: refs, expiresAt: time.Now().Add(c.ttl)}
+}
+
 type PipelineService struct {
 	apps      *repository.ApplicationRepository
 	pipelines *repository.PipelineRepository
@@ -44,6 +89,8 @@ type PipelineService struct {
 	events *repository.PlatformEventRepository
 	// gitlabRepos GitLab 仓库接入配置（可选）：读取应用源码仓分支/Tag 列表
 	gitlabRepos *repository.GitLabRepoRepository
+	// gitRefsCache 分支/Tag 列表缓存（ListGitRefs 专用，45s TTL）
+	gitRefsCache *gitRefsCache
 	// dagEngine DAG 调度引擎（可选，main 装配）：provider=dag 的运行由此接管
 	dagEngine pipeline.Engine
 
@@ -70,6 +117,7 @@ func NewPipelineService(
 		pollInterval: 5 * time.Second,
 		pollTimeout:  30 * time.Minute,
 		pollers:      poller.NewManager[string]("build"),
+		gitRefsCache: newGitRefsCache(45 * time.Second),
 	}
 	// 第三参数为默认引擎（现行部署形态单引擎，按其 ProviderName 注册；
 	// 其余引擎经 RegisterProvider 在构造期注入）
@@ -85,6 +133,17 @@ func (s *PipelineService) RegisterProvider(p PipelineProvider) {
 		return
 	}
 	s.providers[p.ProviderName()] = p
+}
+
+// BackfillBuildID Jenkins 队列解析后台回填构建号（批次 3.3）：
+// 仅 pending 且无构建号时写入（UpdateRunStatusIfActive CAS 守卫防覆盖终态）；
+// 独立 5s ctx，失败仅告警（轮询 GetLastBuild 仍可兜底）
+func (s *PipelineService) BackfillBuildID(runID string, buildID int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, runID, model.PipelineRunStatusPending, &buildID, nil, nil); err != nil {
+		logger.L.Warn("后台回填构建号失败", zap.String("run", runID), zap.Int("build", buildID), zap.Error(err))
+	}
 }
 
 // providerFor 按引擎名选路：空名兜底 jenkins（旧数据兼容）。
@@ -279,6 +338,12 @@ func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string)
 	if err != nil {
 		return nil, errx.Validation(err.Error())
 	}
+	// 缓存命中直接返回（批次 3.3）：键含 GitLab 实例标识与 projectID，
+	// 同应用换 GitLab 接入的低频场景可接受 45s 陈旧
+	cacheKey := app.ID + "|" + matched.URL + "|" + projectID
+	if cached, ok := s.gitRefsCache.get(cacheKey); ok {
+		return cached, nil
+	}
 	client := gitlab.NewClient(matched.URL, matched.Token, gitlab.WithRetries(1))
 	branches, err := client.ListBranches(ctx, projectID)
 	if err != nil {
@@ -302,6 +367,7 @@ func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string)
 			out.Tags = append(out.Tags, t.Name)
 		}
 	}
+	s.gitRefsCache.put(cacheKey, out)
 	return out, nil
 }
 

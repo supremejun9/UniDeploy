@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/safego"
 )
 
 // TriggerResult 触发构建的结果：BuildID 为引擎侧数字构建号（Jenkins 语义，
@@ -79,6 +81,9 @@ func NormalizeCIStatus(status string) string {
 // 后续接入 GitLab CI / Tekton 时按同样方式实现 PipelineProvider 即可注入。
 type JenkinsProvider struct {
 	client *jenkins.Client
+	// onBuildResolved 构建号后台解析完成回调（批次 3.3）：main 装配为
+	// PipelineService.BackfillBuildID；nil = 不回填（仅轮询 GetLastBuild 兜底）
+	onBuildResolved func(runID string, buildID int)
 }
 
 // 编译期接口满足性检查
@@ -96,12 +101,35 @@ func (p *JenkinsProvider) Configured() bool {
 	return p.client != nil && p.client.Configured()
 }
 
+// SetBuildResolver 装配构建号异步回填回调（main 装配为 PipelineService.BackfillBuildID）
+func (p *JenkinsProvider) SetBuildResolver(fn func(runID string, buildID int)) {
+	p.onBuildResolved = fn
+}
+
 func (p *JenkinsProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*TriggerResult, error) {
-	buildID, err := p.client.BuildJob(ctx, pipeline.JenkinsJob, params)
+	// 快返回（批次 3.3）：SubmitBuild 拿到 queue URL 即认为提交成功，立即返回 pending run，
+	// 构建号由后台解析或轮询 GetLastBuild 兜底回填，触发接口不再阻塞在 queue→executable
+	queueURL, err := p.client.SubmitBuild(ctx, pipeline.JenkinsJob, params)
 	if err != nil {
 		return nil, err
 	}
-	return &TriggerResult{BuildID: buildID}, nil
+	if queueURL != "" {
+		// 后台只对该 queue URL 解析构建号（不得重新 BuildJob——会二次触发构建）；
+		// 独立 ctx：请求返回后仍需解析，请求取消不影响后台
+		safego.Go("pipeline.jenkins.resolveQueue", func() {
+			resolveCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			buildID, err := p.client.ResolveQueue(resolveCtx, queueURL)
+			if err != nil || buildID <= 0 {
+				// 解析失败/超时：交由轮询 GetLastBuild 兜底
+				return
+			}
+			if p.onBuildResolved != nil {
+				p.onBuildResolved(runID, buildID)
+			}
+		})
+	}
+	return &TriggerResult{BuildID: 0}, nil
 }
 
 func (p *JenkinsProvider) GetBuildStatus(ctx context.Context, job string, buildID int) (string, error) {

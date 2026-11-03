@@ -219,8 +219,13 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		appSvc.SetGitLabRepositories(repository.NewGitLabRepoRepository(testDB))
 		deploySvc.SetApplicationService(appSvc)
 	}
-	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsTestClient))
+	// 对齐 main.go 生产装配：Jenkins 触发快返回后由后台回调回填构建号（批次 3.3）
+	jenkinsProvider := service.NewJenkinsProvider(jenkinsTestClient)
+	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
+	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
 	pipelineSvc.SetEvents(repository.NewPlatformEventRepository(testDB))
+	// GitLab 仓库接入：ListGitRefs（分支/Tag 下拉）测试数据源；未配置记录时接口按未配置拒绝
+	pipelineSvc.SetGitLabRepos(repository.NewGitLabRepoRepository(testDB))
 	podSvc := service.NewPodService(appRepo, envRepo, false)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
