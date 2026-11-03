@@ -104,29 +104,18 @@ func startBlockingFakeArgoCD(t *testing.T, gate *queueGate) *httptest.Server {
 	return server
 }
 
-// waitStartedAt 轮询等待记录进入执行（started_at 非空）
-func waitStartedAt(t *testing.T, id string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		var rec model.DeploymentRecord
-		if err := testDB.Where("id = ?", id).First(&rec).Error; err != nil {
-			t.Fatalf("查询部署记录失败: %v", err)
-		}
-		if rec.StartedAt != nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("10 秒内记录 %s 未进入执行（started_at 仍为空）", id)
-}
-
 func TestDeploymentGlobalQueue(t *testing.T) {
 	// 共享测试库清场：位次按全表 pending+started_at IS NULL 计算，
 	// 其他用例遗留的在途记录会使位次偏移
 	sweepInFlightRecords(t)
 	gate := newQueueGate()
 	argoSrv := startBlockingFakeArgoCD(t, gate)
+	// 失败路径防挂死：任何 t.Fatalf 退出前先放行阻塞中的 ensure handler，
+	// 否则 Server.Cleanup 等待 active 连接直至测试进程 timeout。
+	// cleanup 按 LIFO 执行：注册须晚于 Server（此处紧跟 startBlockingFakeArgoCD），
+	// releaseAll 先放行 handler，Server.Close 才能收尾。releaseAll 幂等
+	//（open 已置位且 chans 为空时重复调用安全）
+	t.Cleanup(gate.releaseAll)
 
 	var deploySvc *service.DeploymentService
 	server := newTestServer(t, withDeploySvcHook(func(s *service.DeploymentService) { deploySvc = s }))
@@ -134,9 +123,12 @@ func TestDeploymentGlobalQueue(t *testing.T) {
 
 	appIDs := make([]string, 4)
 	envIDs := make([]string, 4)
+	// 应用名全局唯一且无跨轮清理：挂纳秒后缀避免共享库遗留同名应用导致 409
+	nameSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	for i := 0; i < 4; i++ {
 		appIDs[i], envIDs[i] = createAppAndEnv(t, server,
-			fmt.Sprintf("queue-svc-%d", i), fmt.Sprintf("staging-queue-%d", i), argoSrv.URL)
+			fmt.Sprintf("queue-svc-%s-%d", nameSuffix, i),
+			fmt.Sprintf("staging-queue-%s-%d", nameSuffix, i), argoSrv.URL)
 	}
 
 	// 并发 4 个受理（不同 app+env 组合避开在途互斥索引）：
@@ -238,13 +230,33 @@ func TestDeploymentGlobalQueue(t *testing.T) {
 			len(listed.Items), listed.Items[0].QueuePosition)
 	}
 
-	// FIFO 接替：放行最先到达 ensure 的部署，位次 1（受理序第 3 位）先接替执行
+	// 稳定态下应恰好 2 个 ensure 请求阻塞在闸门（两个执行位各一）
 	order := gate.arrivedOrder()
 	if len(order) != 2 {
 		t.Fatalf("应恰好 2 个 ensure 请求阻塞，实际 %d（%v）", len(order), order)
 	}
+
+	// FIFO 接替（弱断言）：并发受理下 goroutine 到达 acquire 的顺序与
+	// created_at 序无因果关系，不断言具体接替者；放行一个执行位后 1s 内
+	// 有且仅有一个排队记录获得执行位（其余仍排队——接替者的 ensure 阻塞
+	// 在闸门上，持有槽位不放）
+	queuedIDs := []string{recs[2].ID, recs[3].ID}
 	gate.release(order[0])
-	waitStartedAt(t, recs[2].ID)
+	started = 0
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := testDB.Model(&model.DeploymentRecord{}).
+			Where("id IN ? AND started_at IS NOT NULL", queuedIDs).Count(&started).Error; err != nil {
+			t.Fatalf("统计排队接替记录失败: %v", err)
+		}
+		if started == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if started != 1 {
+		t.Fatalf("放行一个执行位后应有且仅有一个排队记录接替，实际 %d", started)
+	}
 
 	// 放行全部闸门：4 个部署依次完成 ensure 并经轮询收敛 success
 	gate.releaseAll()
