@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -111,6 +112,41 @@ func (r *PlatformEventRepository) DeleteTerminalBefore(ctx context.Context, cuto
 			Limit(batchLimit)).
 		Delete(&model.PlatformEvent{})
 	return res.RowsAffected, res.Error
+}
+
+// ListSSEReplayAfter SSE 断线重放窗口查询（批次 3.4）：anchor 事件之后、时间窗内的
+// deployment./pipeline. 主题事件，created_at ASC 上限 limit（上限 500 默认 200）。
+// anchor 不存在（已清理/非法）返回空切片；window 防重放大范围补发。
+// created_at 过滤走 0046 idx_platform_events_created 索引
+func (r *PlatformEventRepository) ListSSEReplayAfter(ctx context.Context, afterEventID string, window time.Duration, limit int) ([]model.PlatformEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var anchor model.PlatformEvent
+	err := r.db.WithContext(ctx).
+		Select("created_at").
+		Where("id = ?", afterEventID).
+		Take(&anchor).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return []model.PlatformEvent{}, nil
+		}
+		return nil, err
+	}
+	since := anchor.CreatedAt
+	if floor := time.Now().Add(-window); floor.After(since) {
+		since = floor
+	}
+	rows := make([]model.PlatformEvent, 0, limit)
+	err = r.db.WithContext(ctx).
+		Where("created_at > ? AND (topic LIKE ? OR topic LIKE ?)", since, "deployment.%", "pipeline.%").
+		Order("created_at ASC").
+		Limit(limit).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // MarkSent 分发成功

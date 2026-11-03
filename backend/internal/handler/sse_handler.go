@@ -1,31 +1,77 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/eventbus"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
 	"github.com/unideploy/unideploy/pkg/response"
+	"go.uber.org/zap"
 )
 
 // SSEHandler 服务端事件推送（R31）：GET /api/v1/events/stream
 // 订阅事件总线的 deployment/pipeline topic，按用户可见应用过滤。
 //
-// 多副本行为声明（任务包 09 禁区）：不做跨副本广播，客户端可能收不到
-// 其他副本的推送，前端以 60s 兜底轮询补偿。
+// 多副本行为（批次 3.4）：跨副本推送由 SSEHub 的 Redis 桥承担（main 装配），
+// 本 handler 逐条写 id: 行并支持 Last-Event-ID 断线重放；Redis 未配置时
+// 客户端可能收不到其他副本的推送，前端以 60s 兜底轮询补偿。
 type SSEHandler struct {
-	hub     *eventbus.SSEHub
-	members *service.ApplicationMemberService
+	hub      *eventbus.SSEHub
+	members  *service.ApplicationMemberService
+	replayer SSEEventReplayer
 }
 
-func NewSSEHandler(hub *eventbus.SSEHub, members *service.ApplicationMemberService) *SSEHandler {
-	return &SSEHandler{hub: hub, members: members}
+// SSEEventReplayer SSE 断线重放依赖抽象（批次 3.4）：与
+// *repository.PlatformEventRepository.ListSSEReplayAfter 方法集一致，
+// main 经 platformEventReplayer 适配注入（nil = 不启用重放，行为向后兼容）
+type SSEEventReplayer interface {
+	ReplayAfter(ctx context.Context, afterEventID string, window time.Duration, limit int) ([]eventbus.Event, error)
+}
+
+func NewSSEHandler(hub *eventbus.SSEHub, members *service.ApplicationMemberService, replayer SSEEventReplayer) *SSEHandler {
+	return &SSEHandler{hub: hub, members: members, replayer: replayer}
+}
+
+// platformEventReplayer PlatformEventRepository → SSEEventReplayer 适配器：
+// 适配器放 handler 包（依赖接口在本包声明，仓储字段到 eventbus.Event 的转换
+// 是 handler 的装配细节，main 无需感知转换逻辑）
+type platformEventReplayer struct {
+	repo *repository.PlatformEventRepository
+}
+
+func (p *platformEventReplayer) ReplayAfter(ctx context.Context, afterEventID string, window time.Duration, limit int) ([]eventbus.Event, error) {
+	rows, err := p.repo.ListSSEReplayAfter(ctx, afterEventID, window, limit)
+	if err != nil {
+		return nil, err
+	}
+	events := make([]eventbus.Event, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		events = append(events, eventbus.Event{
+			ID:            r.ID,
+			Topic:         r.Topic,
+			AggregateType: r.AggregateType,
+			AggregateID:   r.AggregateID,
+			Payload:       r.Payload,
+			CreatedAt:     r.CreatedAt,
+		})
+	}
+	return events, nil
+}
+
+// NewPlatformEventReplayer SSE 断线重放器装配：platform_events 仓储查询适配为重放接口
+func NewPlatformEventReplayer(repo *repository.PlatformEventRepository) SSEEventReplayer {
+	return &platformEventReplayer{repo: repo}
 }
 
 const (
@@ -33,6 +79,11 @@ const (
 	sseHeartbeatInterval = 15 * time.Second
 	// sseWriteTimeout 单次写超时：客户端停止读取时断开连接释放资源
 	sseWriteTimeout = 10 * time.Second
+	// sseReplayWindow 断线重放时间窗：仅补发最近 5 分钟内的窗口事件（批次 3.4），
+	// 防异常 anchor 触发大范围重放
+	sseReplayWindow = 5 * time.Minute
+	// sseReplayLimit 断线重放条数上限（与仓储默认一致）
+	sseReplayLimit = 200
 )
 
 // sseEventData SSE 推送体：统一 event 名（deployment.updated / pipeline.updated），
@@ -95,6 +146,21 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 		return
 	}
 
+	// 断线重放（批次 3.4）：客户端重连携带 EventSource 记录的 Last-Event-ID，
+	// 补发 anchor 之后窗口内事件（走 hub 通道与实时事件同一可见性/丢弃语义）；
+	// 头为空、非法 ID（anchor 已清理）、replayer 未装配或查询失败均静默跳过
+	// ——重放尽力而为，60s 兜底轮询补偿
+	if after := strings.TrimSpace(c.GetHeader("Last-Event-ID")); after != "" && h.replayer != nil {
+		events, err := h.replayer.ReplayAfter(c.Request.Context(), after, sseReplayWindow, sseReplayLimit)
+		if err != nil {
+			logger.L.Warn("SSE 断线重放查询失败，跳过补发", zap.String("after", after), zap.Error(err))
+		} else {
+			for _, evt := range events {
+				h.hub.ReplayToConn(conn, evt)
+			}
+		}
+	}
+
 	heartbeat := time.NewTicker(sseHeartbeatInterval)
 	defer heartbeat.Stop()
 	for {
@@ -105,12 +171,14 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 			if !write(": ping\n\n") {
 				return
 			}
-	case evt := <-events:
-		name, data := sseEventOf(evt)
-		if !write("event: %s\ndata: {\"id\":%q,\"status\":%q,\"topic\":%q,\"application_id\":%q,\"run_id\":%q,\"node_run_id\":%q}\n\n",
-			name, data.ID, data.Status, data.Topic, data.ApplicationID, data.RunID, data.NodeRunID) {
-			return
-		}
+		case evt := <-events:
+			name, data := sseEventOf(evt)
+			// id: 行记录 platform_events 事件 ID：EventSource 断线重连时经
+			// Last-Event-ID 头回传，服务端据此补发窗口内缺失事件（批次 3.4）
+			if !write("id: %s\nevent: %s\ndata: {\"id\":%q,\"status\":%q,\"topic\":%q,\"application_id\":%q,\"run_id\":%q,\"node_run_id\":%q}\n\n",
+				evt.ID, name, data.ID, data.Status, data.Topic, data.ApplicationID, data.RunID, data.NodeRunID) {
+				return
+			}
 		}
 	}
 }

@@ -13,12 +13,13 @@ import (
 // SSEHub 进程内 fanout 订阅者（R31）：把事件总线的 deployment/pipeline 事件
 // 推送给本副本的活跃 SSE 连接。
 //
-// 多副本行为声明（任务包 09 禁区）：不做跨副本广播——事件由 leader 分发，
-// 仅与 leader 建立的 SSE 连接能收到推送；其他副本的客户端依赖前端 60s
-// 兜底轮询补偿。Redis Pub/Sub 广播待任务包 08 落地后按需加。
+// 多副本行为（批次 3.4）：事件仍由 leader 分发器投递本副本 hub；装配 RedisSSEBridge
+// 后经 publish 钩子广播至全部副本，连非 leader 副本的 SSE 客户端实时可收。
+// Redis 未配置时不装配 bridge，退化为仅 leader 副本推送 + 前端 60s 兜底轮询。
 type SSEHub struct {
-	mu    sync.RWMutex
-	conns map[*sseConn]struct{}
+	mu      sync.RWMutex
+	conns   map[*sseConn]struct{}
+	publish func(Event)
 }
 
 // sseConn 单条 SSE 连接的订阅状态：
@@ -31,6 +32,13 @@ type sseConn struct {
 
 func NewSSEHub() *SSEHub {
 	return &SSEHub{conns: make(map[*sseConn]struct{})}
+}
+
+// SetPublisher 设置跨副本发布钩子（批次 3.4）：Redis bridge 装配时注入，
+// OnEvent 在本地 fanout 后经其广播至其他副本；nil 保持单副本行为不变。
+// 装配须在分发循环启动前完成（main 顺序段），无并发写
+func (h *SSEHub) SetPublisher(fn func(Event)) {
+	h.publish = fn
 }
 
 // Subscribe 注册连接：apps 为用户可见应用 ID 集合（nil=全量）；返回连接句柄与事件通道
@@ -55,12 +63,41 @@ func (h *SSEHub) Unsubscribe(conn *sseConn) {
 func (h *SSEHub) Name() string { return "sse" }
 
 // OnEvent fanout：只转发 deployment./pipeline. 前缀事件，按各连接的应用可见性
-// 快照过滤，非阻塞投递。永不返回 error——SSE 是尽力而为推送，失败不应触发
-// 整条事件退避重试（重试语义只属于落库订阅者：通知/Webhook）
+// 快照过滤，非阻塞投递；装配了跨副本发布钩子时广播至其他副本。永不返回
+// error——SSE 是尽力而为推送，失败不应触发整条事件退避重试（重试语义只属于
+// 落库订阅者：通知/Webhook）
 func (h *SSEHub) OnEvent(_ context.Context, evt Event) error {
 	if !strings.HasPrefix(evt.Topic, "deployment.") && !strings.HasPrefix(evt.Topic, "pipeline.") {
 		return nil
 	}
+	h.onEventLocal(evt)
+	if h.publish != nil {
+		h.publish(evt)
+	}
+	return nil
+}
+
+// LocalFanout 仅本地 fanout（bridge 订阅端回调：远端事件不再转发回 Redis）
+func (h *SSEHub) LocalFanout(evt Event) { h.onEventLocal(evt) }
+
+// ReplayToConn 断线重放（批次 3.4）：按连接可见性过滤后非阻塞投递，与实时事件
+// 同一通道同一丢弃语义（满则计 SSEEventsDroppedTotal）。返回是否入队
+func (h *SSEHub) ReplayToConn(conn *sseConn, evt Event) bool {
+	if !conn.visible(evt) {
+		return true
+	}
+	select {
+	case conn.ch <- evt:
+		return true
+	default:
+		metrics.SSEEventsDroppedTotal.Inc()
+		logger.L.Debug("SSE 断线重放通道已满，事件被丢弃",
+			zap.String("topic", evt.Topic), zap.String("event", evt.ID))
+		return false
+	}
+}
+
+func (h *SSEHub) onEventLocal(evt Event) {
 	h.mu.RLock()
 	conns := make([]*sseConn, 0, len(h.conns))
 	for conn := range h.conns {
@@ -80,7 +117,6 @@ func (h *SSEHub) OnEvent(_ context.Context, evt Event) error {
 				zap.String("topic", evt.Topic), zap.String("event", evt.ID))
 		}
 	}
-	return nil
 }
 
 // visible 应用可见性判定：快照为 nil（admin）全量放行；

@@ -425,6 +425,15 @@ func main() {
 			identity = "unideploy-backend-" + cfg.Server.Port
 		}
 		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
+		// SSE 跨副本桥（批次 3.4）：事件到达任一副本 hub 后广播至全部副本，
+		// 连非 leader 副本的 SSE 客户端实时可收；Redis 未配置/不可用时退化为
+		// 现行为（leader-only 推送 + 前端 60s 兜底轮询）。装配须先于选主启动
+		// （SetPublisher 写对 leader 分发 goroutine 的 OnEvent 读先行可见）
+		if redisClient != nil {
+			sseBridge := eventbus.NewRedisSSEBridge(sseHub, redisClient, identity)
+			sseHub.SetPublisher(sseBridge.Publish)
+			safego.Go("sse.redisBridge", func() { sseBridge.Start(rootCtx) })
+		}
 		// 轮询收敛（D8）：仅 leader 副本本地拉起部署轮询；onStarted/onStopped
 		// 先翻转 State 再执行任务启停，保证 RecoverActiveDeployments 执行时
 		// gate 已放行、失主副本在 DrainPollers 前已拒绝新拉起
@@ -530,7 +539,7 @@ func main() {
 		Pod:              podHandler,
 		Audit:            handler.NewAuditHandler(auditRepo),
 		Token:            handler.NewTokenHandler(tokenSvc),
-		SSE:              handler.NewSSEHandler(sseHub, memberSvc),
+		SSE:              handler.NewSSEHandler(sseHub, memberSvc, handler.NewPlatformEventReplayer(eventRepo)),
 		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
 		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
 		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),

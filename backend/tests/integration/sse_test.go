@@ -19,10 +19,11 @@ import (
 )
 
 // newSSEEngine 独立装配 SSE 路由（newTestServer 不含 hub）：
-// AuthWS 鉴权 + /events/stream，与生产路由挂载方式一致
-func newSSEEngine(hub *eventbus.SSEHub) *gin.Engine {
+// AuthWS 鉴权 + /events/stream，与生产路由挂载方式一致；
+// replayer 为 nil 时不启用断线重放（单副本旧行为）
+func newSSEEngine(hub *eventbus.SSEHub, replayer handler.SSEEventReplayer) *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	h := handler.NewSSEHandler(hub, newApplicationMemberService())
+	h := handler.NewSSEHandler(hub, newApplicationMemberService(), replayer)
 	r := gin.New()
 	v1 := r.Group("/api/v1", middleware.AuthWS(testJWT, nil, nil))
 	v1.GET("/events/stream", h.Stream)
@@ -68,7 +69,7 @@ func TestSSEStreamPushesDeploymentEvents(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 	hub := eventbus.NewSSEHub()
-	srv := &http.Server{Handler: newSSEEngine(hub)}
+	srv := &http.Server{Handler: newSSEEngine(hub, nil)}
 	// 清空事件表：全量跑时前序测试的 pending 事件会先于本测试造数被分发，
 	// 混入「第一条推送」断言
 	cleanEventBusTables(t)
@@ -167,5 +168,87 @@ func TestSSEStreamPushesDeploymentEvents(t *testing.T) {
 	case line := <-found:
 		t.Fatalf("非成员连接不应收到事件推送，实际 %s", line)
 	case <-time.After(2 * time.Second):
+	}
+}
+
+// TestSSELastEventIDReplay 断线重放（批次 3.4）：platform_events 预置 3 条时间
+// 递增的 deployment.created 事件 → GET stream 带 Last-Event-ID=<第1条> →
+// 响应含第 2、3 条的 id: 行（anchor 自身不补发）
+func TestSSELastEventIDReplay(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	hub := eventbus.NewSSEHub()
+	srv := &http.Server{Handler: newSSEEngine(hub, handler.NewPlatformEventReplayer(repository.NewPlatformEventRepository(testDB)))}
+	// 清空事件表：重放直接查表，前序测试残留事件会混入补发断言
+	cleanEventBusTables(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("启动 SSE 测试服务失败: %v", err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	baseURL := "http://" + ln.Addr().String() + "/api/v1/events/stream"
+
+	// 造数：3 条 deployment.created，created_at 显式递增（避免时钟粒度并列被 > 过滤）
+	visibleApp := "00000000-0000-0000-0000-00000000ce01"
+	base := time.Now().Add(-time.Minute)
+	ids := []string{model.NewUUID(), model.NewUUID(), model.NewUUID()}
+	for i, id := range ids {
+		row := model.PlatformEvent{
+			ID:            id,
+			Topic:         model.TopicDeploymentCreated,
+			AggregateType: model.AggregateDeployment,
+			AggregateID:   "00000000-0000-0000-0000-00000000de10",
+			Payload:       model.JSONValue{"application_id": visibleApp, "status": "building"},
+			Status:        model.EventStatusSent,
+			NextAttemptAt: base,
+			CreatedAt:     base.Add(time.Duration(i) * time.Second),
+			UpdatedAt:     base,
+		}
+		if err := testDB.Create(&row).Error; err != nil {
+			t.Fatalf("写入重放测试事件失败: %v", err)
+		}
+	}
+
+	// Last-Event-ID = 第 1 条（anchor），重连后应补发第 2、3 条
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL, nil)
+	req.Header.Set("Authorization", "Bearer "+developerTok)
+	req.Header.Set("Last-Event-ID", ids[0])
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE 重放连接失败: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE 应返回 200，实际 %d", resp.StatusCode)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	got := map[string]bool{}
+	for len(got) < 2 {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("读取重放流失败（已收 id=%v）: %v", got, err)
+		}
+		line = strings.TrimRight(line, "\n")
+		if !strings.HasPrefix(line, "id: ") {
+			continue
+		}
+		id := strings.TrimPrefix(line, "id: ")
+		switch id {
+		case ids[1], ids[2]:
+			got[id] = true
+		case ids[0]:
+			t.Fatalf("重放不应包含 anchor 自身: %s", id)
+		}
+	}
+
+	// 补发事件与实时推送同格式：event 名 + data 携带原始 topic
+	event, data := readSSEEvent(t, reader)
+	if event != "deployment.updated" || !strings.Contains(data, "00000000-0000-0000-0000-00000000de10") {
+		t.Fatalf("重放事件格式异常: event=%s data=%s", event, data)
 	}
 }
