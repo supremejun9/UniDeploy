@@ -206,7 +206,7 @@ export default function TakeoverTaskPage() {
             <Button
               type="link"
               size="small"
-              loading={registerMutation.isPending}
+              loading={registerMutation.isPending && registerMutation.variables === record.id}
               onClick={() => registerMutation.mutate(record.id)}
             >
               登记到应用管理
@@ -275,7 +275,10 @@ export default function TakeoverTaskPage() {
       key: 'sync-action',
       width: 120,
       render: (_, record) => record.status === 'success' && (record.sync_status === 'pending' || record.sync_status === 'failed') && canTakeover ? (
-        <Button type="link" loading={syncMutation.isPending} onClick={() => Modal.confirm({
+        <Button
+          type="link"
+          loading={syncMutation.isPending && syncMutation.variables === record.id}
+          onClick={() => Modal.confirm({
           title: `确认同步 ${record.app_name}？`,
           content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
           okText: '确认同步',

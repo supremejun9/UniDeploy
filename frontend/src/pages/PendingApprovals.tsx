@@ -47,12 +47,19 @@ import type { DeploymentRecord } from '../types/deployment'
 dayjs.extend(relativeTime)
 dayjs.locale('zh-cn')
 
-function remainingText(expiresAt: string): { text: string; urgent: boolean } {
+const URGENT_THRESHOLD_MS = 4 * 3600000
+
+function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
   const ms = dayjs(expiresAt).diff(dayjs())
-  if (ms <= 0) return { text: '已超时', urgent: true }
-  const hours = Math.floor(ms / 3600000)
-  const minutes = Math.floor((ms % 3600000) / 60000)
-  return { text: `${hours}h ${minutes}m`, urgent: hours < 4 }
+  if (ms <= 0) return <Typography.Text type="danger">已超时</Typography.Text>
+  return (
+    <Statistic.Countdown
+      value={dayjs(expiresAt).valueOf()}
+      format="HH:mm:ss"
+      suffix="内需处理"
+      valueStyle={{ fontSize: 14, color: ms < URGENT_THRESHOLD_MS ? colors.error : undefined }}
+    />
+  )
 }
 
 function ApprovalDrawer({
@@ -101,8 +108,6 @@ function ApprovalDrawer({
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
-
-  const remaining = approval ? remainingText(approval.expires_at) : null
 
   return (
     <Drawer
@@ -173,13 +178,7 @@ function ApprovalDrawer({
               </Space>
             </Descriptions.Item>
             <Descriptions.Item label="剩余时间">
-              {remaining && (
-                <Statistic
-                  valueStyle={{ fontSize: 16, color: remaining.urgent ? colors.error : undefined }}
-                  value={remaining.text}
-                  suffix="内需处理"
-                />
-              )}
+              {approval && <ApprovalCountdown expiresAt={approval.expires_at} />}
             </Descriptions.Item>
           </>
         )}
