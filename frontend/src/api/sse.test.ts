@@ -46,8 +46,8 @@ class MockEventSource {
   close() {
     this.closed = true
   }
-  emit(name: string, data: unknown) {
-    this.handlers.get(name)?.({ data: JSON.stringify(data) })
+  emit(name: string, data: unknown, lastEventId?: string) {
+    this.handlers.get(name)?.({ data: JSON.stringify(data), lastEventId })
   }
 }
 
@@ -101,6 +101,43 @@ describe('sse', () => {
     expect(MockEventSource.instances[0].url).toBe(
       '/api/v1/events/stream?ticket=ticket-1',
     )
+  })
+
+  it('收到事件后重建连接携带 last_event_id 触发服务端重放', async () => {
+    vi.useFakeTimers()
+    try {
+      const { subscribeEvents: sub } = await import('./sse')
+      const off = sub(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      const first = MockEventSource.instances[0]
+      // 收到携带 id: 行的事件（MessageEvent.lastEventId），客户端记录重放锚点
+      first.emit('deployment.updated', { id: 'dep-1', topic: 'deployment.succeeded' }, 'evt-42')
+      first.onerror?.()
+      await vi.advanceTimersByTimeAsync(3000) // 退避 3s 后换票据重建
+      expect(MockEventSource.instances).toHaveLength(2)
+      expect(MockEventSource.instances[1].url).toBe(
+        '/api/v1/events/stream?ticket=ticket-1&last_event_id=evt-42',
+      )
+      off()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('未收到任何事件时重建连接不携带 last_event_id', async () => {
+    vi.useFakeTimers()
+    try {
+      const { subscribeEvents: sub } = await import('./sse')
+      const off = sub(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      MockEventSource.instances[0].onerror?.()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(MockEventSource.instances).toHaveLength(2)
+      expect(MockEventSource.instances[1].url).toBe('/api/v1/events/stream?ticket=ticket-1')
+      off()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('未登录时不发起 ticket 请求也不创建连接', async () => {

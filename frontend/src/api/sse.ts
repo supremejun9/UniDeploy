@@ -43,6 +43,14 @@ let visibilityHooked = false
 let retryDelay = RETRY_BASE_MS
 const listeners = new Set<SSEListener>()
 
+/**
+ * 客户端已跟踪的最后事件 ID（来自 MessageEvent.lastEventId）：重建 EventSource
+ * 时拼到连接 query（last_event_id=）传回服务端触发窗口重放——换票据新建实例
+ * 后浏览器不会自动回传 Last-Event-ID 头，query 是唯一的重放触发通道；
+ * 空串表示从未收到事件（不拼参数）。teardown 不清空，重连续传
+ */
+let lastEventId = ''
+
 /** 断开后近该窗口内收到过消息仍视为健康（供兜底轮询降频判定） */
 const SSE_HEALTHY_WINDOW_MS = 30_000
 
@@ -56,7 +64,9 @@ async function fetchTicket(): Promise<string> {
 }
 
 function streamUrl(ticket: string): string {
-  return `${apiBaseUrl}/v1/events/stream?ticket=${encodeURIComponent(ticket)}`
+  const q = new URLSearchParams({ ticket: ticket })
+  if (lastEventId) q.set('last_event_id', lastEventId)
+  return `${apiBaseUrl}/v1/events/stream?${q.toString()}`
 }
 
 function teardown() {
@@ -94,8 +104,11 @@ async function connect() {
     for (const name of ['deployment.updated', 'pipeline.updated']) {
       source.addEventListener(name, (e) => {
         lastEventAt = Date.now()
+        // 推进重放锚点：服务端 id: 行的值，重建连接时经 query 回传触发断点续传
+        const msg = e as MessageEvent
+        if (msg.lastEventId) lastEventId = msg.lastEventId
         try {
-          const evt = JSON.parse((e as MessageEvent).data) as SSEEvent
+          const evt = JSON.parse(msg.data) as SSEEvent
           listeners.forEach((fn) => fn(evt))
         } catch {
           // 单条 data 解析失败忽略：流仍在，由兜底轮询补偿

@@ -14,6 +14,18 @@ function invalidateDashboardDebounced(queryClient: QueryClient): void {
   }, 10_000)
 }
 
+let pipelineDebounceTimer: ReturnType<typeof setTimeout> | null = null
+/** pipeline 列表聚合失效 10s 去抖：运行期节点状态/日志事件连发时合并为一次重拉 */
+function invalidatePipelineDebounced(queryClient: QueryClient): void {
+  if (pipelineDebounceTimer) return // 窗口内已有待执行失效，合并
+  pipelineDebounceTimer = setTimeout(() => {
+    pipelineDebounceTimer = null
+    for (const key of ['pipeline-runs', 'pipeline-runs-all', 'pipeline']) {
+      void queryClient.invalidateQueries({ queryKey: [key] })
+    }
+  }, 10_000)
+}
+
 /**
  * SSE → react-query 失效桥（R31）：订阅全局事件流，按事件主题失效
  * 对应查询，页面数据即时刷新；各页 refetchInterval 降为 60s 兜底轮询
@@ -45,9 +57,15 @@ export function useSSEInvalidation(): void {
           queryClient.invalidateQueries({ queryKey: ['application-detail-deployments'] })
           invalidateDashboardDebounced(queryClient)
         } else if (evt.topic.startsWith('pipeline.')) {
-          queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
-          queryClient.invalidateQueries({ queryKey: ['pipeline-runs-all'] })
-          queryClient.invalidateQueries({ queryKey: ['pipeline'] })
+          // 节点日志每行一条且无前端消费者（实时日志走 WebSocket），SSE 失效
+          // 纯属请求风暴开销，跳过（历史回看走 log_snapshot 接口）
+          if (evt.topic === 'pipeline.node_log') return
+          if (evt.run_id) {
+            // run 级查询即时失效（runId 不同不合并）：DAG 运行页终态不再冻结
+            void queryClient.invalidateQueries({ queryKey: ['pipeline-run', evt.run_id] })
+          }
+          // 列表类粗失效走 10s 去抖（比照 dashboard 分支），合并运行期连发事件
+          invalidatePipelineDebounced(queryClient)
         }
       }),
     [queryClient],

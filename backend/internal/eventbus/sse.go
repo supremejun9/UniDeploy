@@ -80,9 +80,11 @@ func (h *SSEHub) OnEvent(_ context.Context, evt Event) error {
 // LocalFanout 仅本地 fanout（bridge 订阅端回调：远端事件不再转发回 Redis）
 func (h *SSEHub) LocalFanout(evt Event) { h.onEventLocal(evt) }
 
-// ReplayToConn 断线重放（批次 3.4）：按连接可见性过滤后非阻塞投递，与实时事件
-// 同一通道同一丢弃语义（满则计 SSEEventsDroppedTotal）。返回是否已处理
-// （入队或不可见跳过；仅通道满未入队返回 false）
+// ReplayToConn 断线重放（批次 3.4）：按连接可见性过滤后投递，与实时事件
+// 同一通道同一丢弃语义。通道满（实时事件积压未消费）时返回 false 不入队——
+// 调用方收到 false 应停止本连接重放，客户端 lastEventId 停在最后送达事件，
+// 下次重连从断点续传；重放是尽力而为，窗口内缺口由 60s 兜底轮询补偿。
+// 返回是否已处理（入队或不可见跳过；仅通道满未入队返回 false）
 func (h *SSEHub) ReplayToConn(conn *sseConn, evt Event) bool {
 	if !conn.visible(evt) {
 		return true

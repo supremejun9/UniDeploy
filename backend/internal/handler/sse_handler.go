@@ -153,13 +153,28 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 	// Subscribe 先于重放查询：查询窗口内到达的实时事件会重放+实时双发
 	// （前端 react-query 幂等失效兜底），乱序回退 lastEventId 也可能扩大重复
 	// 窗口——均为接受的尽力而为语义
-	if after := strings.TrimSpace(c.GetHeader("Last-Event-ID")); after != "" && h.replayer != nil {
+	//
+	// anchor 取值 header 优先、last_event_id query 兜底：前端换票据重建
+	// EventSource 实例（一次性票据原生自动重连必 401，见前端 sse.ts），新实例
+	// 不会自动回传 Last-Event-ID 头，前端把已跟踪的最后事件 ID 拼在 query，
+	// 保证每次重建都能触发窗口重放
+	after := strings.TrimSpace(c.GetHeader("Last-Event-ID"))
+	if after == "" {
+		after = strings.TrimSpace(c.Query("last_event_id"))
+	}
+	if after != "" && h.replayer != nil {
 		events, err := h.replayer.ReplayAfter(c.Request.Context(), after, sseReplayWindow, sseReplayLimit)
 		if err != nil {
 			logger.L.Warn("SSE 断线重放查询失败，跳过补发", zap.String("after", after), zap.Error(err))
 		} else {
 			for _, evt := range events {
-				h.hub.ReplayToConn(conn, evt)
+				// 通道满即停止本连接重放（ReplayToConn 返回 false）：重放上限
+				// 200 大于连接通道容量 32，超发部分静默丢弃无意义；已入队部分
+				// 随主循环送出，客户端 lastEventId 停在最后送达事件，下次重连
+				// 从断点续传——重放尽力而为，缺口由 60s 兜底轮询补偿
+				if !h.hub.ReplayToConn(conn, evt) {
+					break
+				}
 			}
 		}
 	}

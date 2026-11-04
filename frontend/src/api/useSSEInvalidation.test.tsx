@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSSEInvalidation } from './useSSEInvalidation'
 
 // 假订阅器：绕开 EventSource，测试里直接向回调投递事件
-const sseHandlers = vi.hoisted(() => new Set<(evt: { topic: string; id?: string }) => void>())
+const sseHandlers = vi.hoisted(() => new Set<(evt: { topic: string; id?: string; run_id?: string }) => void>())
 vi.mock('./sse', () => ({
-  subscribeEvents: (fn: (evt: { topic: string; id?: string }) => void) => {
+  subscribeEvents: (fn: (evt: { topic: string; id?: string; run_id?: string }) => void) => {
     sseHandlers.add(fn)
     return () => {
       sseHandlers.delete(fn)
@@ -15,8 +15,8 @@ vi.mock('./sse', () => ({
   },
 }))
 
-function emit(topic: string, id = 'dep-1'): void {
-  sseHandlers.forEach((fn) => fn({ topic, id }))
+function emit(topic: string, id = 'dep-1', runId?: string): void {
+  sseHandlers.forEach((fn) => fn({ topic, id, run_id: runId }))
 }
 
 function setup() {
@@ -90,6 +90,48 @@ describe('useSSEInvalidation dashboard 去抖', () => {
     })
     expect(countCalls(spy, 'dashboard-overview')).toBe(0)
     expect(countCalls(spy, 'pipeline-runs')).toBe(1)
+    unmount()
+  })
+
+  it('pipeline.node_log 被跳过：不触发任何失效（日志流走 WS，SSE 失效纯属开销）', () => {
+    const { spy, unmount } = setup()
+    emit('pipeline.node_log', 'dep-1', 'run-1')
+    expect(spy).not.toHaveBeenCalled()
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(spy).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('pipeline 粗 key 走 10s 去抖：连发节点状态事件合并为一次失效', () => {
+    const { spy, unmount } = setup()
+    emit('pipeline.node_status', 'dep-1', 'run-1')
+    emit('pipeline.node_status', 'dep-1', 'run-2')
+    emit('pipeline.node_status', 'dep-1', 'run-3')
+    expect(countCalls(spy, 'pipeline-runs')).toBe(0)
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(countCalls(spy, 'pipeline-runs')).toBe(1)
+    expect(countCalls(spy, 'pipeline')).toBe(1)
+    unmount()
+  })
+
+  it('事件携带 run_id 时 run 级查询即时失效，不等待去抖窗口', () => {
+    const { spy, unmount } = setup()
+    emit('pipeline.node_status', 'dep-1', 'run-9')
+    expect(countCalls(spy, 'pipeline-run')).toBe(1)
+    const filters = spy.mock.calls.find((args) => {
+      const f = args[0] as { queryKey?: unknown[] } | undefined
+      return f?.queryKey?.[0] === 'pipeline-run'
+    })
+    const key = (filters?.[0] as { queryKey?: unknown[] }).queryKey
+    expect(key).toEqual(['pipeline-run', 'run-9'])
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(countCalls(spy, 'pipeline-run')).toBe(1)
     unmount()
   })
 

@@ -180,6 +180,32 @@ func TestSSELastEventIDReplay(t *testing.T) {
 	}
 	hub := eventbus.NewSSEHub()
 	srv := &http.Server{Handler: newSSEEngine(hub, handler.NewPlatformEventReplayer(repository.NewPlatformEventRepository(testDB)))}
+	runReplayCase(t, srv, func(baseURL string, ids []string) *http.Request {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL, nil)
+		req.Header.Set("Last-Event-ID", ids[0])
+		return req
+	})
+}
+
+// TestSSELastEventIDReplayViaQuery query 兜底重放：前端换票据重建 EventSource
+// 不回传 Last-Event-ID 头，改为把锚点拼在 last_event_id query 上，服务端
+// header 优先、query 兜底，重放语义与头通道一致
+func TestSSELastEventIDReplayViaQuery(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	hub := eventbus.NewSSEHub()
+	srv := &http.Server{Handler: newSSEEngine(hub, handler.NewPlatformEventReplayer(repository.NewPlatformEventRepository(testDB)))}
+	runReplayCase(t, srv, func(baseURL string, ids []string) *http.Request {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"?last_event_id="+ids[0], nil)
+		return req
+	})
+}
+
+// runReplayCase 重放公共链路：清表造 3 条时间递增事件 → 按 reqFn 构造携带
+// anchor 的请求连接 → 断言补发第 2、3 条（顺序 created_at ASC，不含 anchor）
+func runReplayCase(t *testing.T, srv *http.Server, reqFn func(baseURL string, ids []string) *http.Request) {
+	t.Helper()
 	// 清空事件表：重放直接查表，前序测试残留事件会混入补发断言
 	cleanEventBusTables(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -211,12 +237,12 @@ func TestSSELastEventIDReplay(t *testing.T) {
 		}
 	}
 
-	// Last-Event-ID = 第 1 条（anchor），重连后应补发第 2、3 条
+	// anchor = 第 1 条，重连后应补发第 2、3 条
+	req := reqFn(baseURL, ids)
+	req.Header.Set("Authorization", "Bearer "+developerTok)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL, nil)
-	req.Header.Set("Authorization", "Bearer "+developerTok)
-	req.Header.Set("Last-Event-ID", ids[0])
+	req = req.WithContext(ctx)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("SSE 重放连接失败: %v", err)
