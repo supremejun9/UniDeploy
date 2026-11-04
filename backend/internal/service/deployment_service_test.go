@@ -96,6 +96,93 @@ func TestSyncDeploymentAllowsPending(t *testing.T) {
 	svc.DrainPollers(ctx)
 }
 
+// TestExecuteDeploymentSkipsConvergedRecord 执行前复核（排队窗口防误执行）：
+// 记录在排队等待期间已脱离 pending（如 Webhook 携带外部 sync 旧终态误收敛）时，
+// 获得执行槽位后放弃执行——不触达 ArgoCD、不写 started_at，防止终态记录被二次执行
+func TestExecuteDeploymentSkipsConvergedRecord(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	// 模拟排队窗口内记录被误收敛为终态：status=success（started_at 仍为空）
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-recheck", "", nil)
+	app, err := repository.NewApplicationRepository(db).FindByID(ctx, record.ApplicationID)
+	if err != nil {
+		t.Fatalf("加载应用失败: %v", err)
+	}
+	env, err := repository.NewEnvironmentRepository(db).FindByID(ctx, record.EnvironmentID)
+	if err != nil {
+		t.Fatalf("加载环境失败: %v", err)
+	}
+	argoCalls := 0
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db),
+		func(_ *model.Environment) *argocd.Client {
+			argoCalls++
+			return nil
+		},
+		nil, nil, time.Hour)
+
+	err = svc.executeDeployment(ctx, record.ID, app, env, argocd.ApplicationSpec{Name: record.ArgoCDApplicationName})
+	if err != nil {
+		t.Fatalf("复核放弃执行应静默返回，实际: %v", err)
+	}
+	if argoCalls != 0 {
+		t.Fatalf("放弃执行不应触达 ArgoCD，实际构造 client %d 次", argoCalls)
+	}
+	var after model.DeploymentRecord
+	if err := db.First(&after, "id = ?", record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != model.DeploymentStatusSuccess {
+		t.Fatalf("终态记录不应被改写，实际 %s", after.Status)
+	}
+	if after.StartedAt != nil {
+		t.Fatalf("放弃执行不应写 started_at，实际 %v", after.StartedAt)
+	}
+}
+
+// TestSyncDeploymentPublishesCreatedEvent 手动同步成功发起 ArgoCD 写入后
+// 与受理路径同构发布 deployment.created：多副本非 leader 副本 startPolling
+// 被 gate 拦截，轮询由 leader 消费该事件拉起，记录不悬挂
+func TestSyncDeploymentPublishesCreatedEvent(t *testing.T) {
+	db := testServiceDB(t)
+	argo := startFakeArgoCDInstantSuccess(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending,
+		"sync-user", argo.URL, nil)
+	db.Unscoped().Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{})
+
+	svc := NewDeploymentService(repository.NewApplicationRepository(db),
+		repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db),
+		DefaultArgoCDClientFactory, nil, repository.NewPlatformEventRepository(db), time.Hour)
+
+	user := middleware.CurrentUser{ID: "00000000-0000-0000-0000-00000000f003", Username: "sync-user", Role: model.RoleAdmin}
+	updated, err := svc.SyncDeployment(context.Background(), record.ID, user)
+	if err != nil {
+		t.Fatalf("在途记录应允许同步，实际: %v", err)
+	}
+	if updated.Status != model.DeploymentStatusRunning {
+		t.Fatalf("同步后记录应为 running，实际 %s", updated.Status)
+	}
+
+	var evt model.PlatformEvent
+	if err := db.Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, record.ID).
+		First(&evt).Error; err != nil {
+		t.Fatal("手动同步成功后应发布 deployment.created 事件")
+	}
+	if evt.Payload["status"] != model.DeploymentStatusRunning {
+		t.Fatalf("created 事件 payload status 应为 running: %v", evt.Payload)
+	}
+	if evt.Payload["deployment_id"] != record.ID {
+		t.Fatalf("created 事件 payload deployment_id 不正确: %v", evt.Payload)
+	}
+
+	// 收尾：取消轮询 goroutine 并清理事件，避免污染共享测试库
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	svc.DrainPollers(ctx)
+	db.Unscoped().Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{})
+}
+
 // markAppTakeover takeover 化 seedDeploymentFixture 建出的应用：写入 registered 绑定
 func markAppTakeover(t *testing.T, db *gorm.DB, appID string, envID string) {
 	t.Helper()

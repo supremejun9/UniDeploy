@@ -492,6 +492,14 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	if err != nil {
 		return err
 	}
+	// 执行前复核（批次 3.5 排队窗口防误执行）：排队等待期间记录可能已脱离
+	// pending（如 Webhook 携带外部 sync 旧终态误收敛），已非 pending 时放弃
+	// 执行——不写 ArgoCD、不写 started_at、不发布事件，防止终态记录被二次执行
+	if record.Status != model.DeploymentStatusPending {
+		logger.L.Info("部署记录已脱离排队态，放弃执行",
+			zap.String("deployment", recordID), zap.String("status", record.Status))
+		return nil
+	}
 	// 执行起点落库：耗时统计（finish/轮询终态与 Webhook 快速终态的 duration_seconds
 	// 均以 started_at 为基准）+ 记录脱离「排队」态（重启恢复改走轮询跟踪而非重建执行链）
 	if err := s.deploys.UpdateStartedAt(ctx, recordID, time.Now()); err != nil {
@@ -576,6 +584,10 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		return nil, err
 	}
 	record.Status = model.DeploymentStatusRunning
+	// 多副本非 leader 副本 startPolling 被 gate 拦截，轮询由 leader 消费部署
+	// 事件拉起（D8）：手动同步成功发起 ArgoCD 写入后与受理路径同构发布 created
+	// 事件，记录不悬挂；失败路径不发布（与受理路径语义一致）
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record, app, env)
 	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
 	return record, nil
 }
@@ -831,6 +843,13 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 			return nil, false, nil
 		}
 		return nil, false, err
+	}
+	// 排队中的受理记录（pending 且 started_at 为空）不消费 Webhook：等待执行
+	// 槽位的窗口内 ArgoCD 侧状态属同应用外部 sync，不代表本次部署——旧终态
+	// 会把排队记录误收敛，非终态会把 started_at 仍为空的记录误推 running；
+	// 等执行链真正写入 ArgoCD（started_at 落库）后再收敛
+	if record.Status == model.DeploymentStatusPending && record.StartedAt == nil {
+		return nil, false, nil
 	}
 	// 仅存量在途接管记录带 GitOpsImage（values patch 时代的部署），
 	// 统一后的新部署与普通应用一致：Synced 即到达目标镜像
@@ -1135,12 +1154,20 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 	if err := s.deploys.UpdateStartedAt(ctx, record.ID, now); err != nil {
 		return nil, err
 	}
+	// 多副本非 leader 副本 startPolling 被 gate 拦截，轮询由 leader 消费部署
+	// 事件拉起（D8）：审批执行成功发起 ArgoCD 写入后与受理路径同构发布 created
+	// 事件，记录不悬挂；失败路径仅发终态 failed（failApprovalExecution），不发布 created
+	executed, err := s.deploys.FindByID(ctx, record.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, executed, app, env)
 	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
 	logger.L.Info("审批通过的部署已执行",
 		zap.String("deployment", record.ID),
 		zap.String("image_tag", record.ImageTag),
 	)
-	return s.deploys.FindByID(ctx, record.ID)
+	return executed, nil
 }
 
 func (s *DeploymentService) failApprovalExecution(ctx context.Context, recordID string, message string) {

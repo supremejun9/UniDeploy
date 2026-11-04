@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/service"
 )
 
 // respond 写入延迟与故障状态；返回 true 表示已写响应状态（调用方不再重复写）
@@ -349,3 +350,110 @@ func TestRecoverQueuedDeploymentReexecutes(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+// TestQueuedDeploymentIgnoresArgoCDWebhook 排队中受理记录（pending 且 started_at
+// 为空）不消费 ArgoCD Webhook：等待执行槽位的窗口内同应用外部 sync 触发的
+// 状态推送不代表本次部署——旧终态不得误收敛排队记录，非终态不得把 started_at
+// 仍为空的记录误推 running；放行执行位后记录照常执行并收敛 success
+func TestQueuedDeploymentIgnoresArgoCDWebhook(t *testing.T) {
+	gate := newQueueGate()
+	argoSrv := startBlockingFakeArgoCD(t, gate)
+	t.Cleanup(gate.releaseAll)
+
+	var deploySvc *service.DeploymentService
+	server := newTestServer(t,
+		withWebhookToken("whs-secret"),
+		withDeploySvcHook(func(s *service.DeploymentService) { deploySvc = s }))
+	deploySvc.SetMaxInflight(1)
+
+	nameSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	appID, envID := createAppAndEnv(t, server,
+		fmt.Sprintf("queue-wh-hold-%s", nameSuffix),
+		fmt.Sprintf("staging-queue-wh-hold-%s", nameSuffix), argoSrv.URL)
+	queuedAppID, queuedEnvID := createAppAndEnv(t, server,
+		fmt.Sprintf("queue-wh-queued-%s", nameSuffix),
+		fmt.Sprintf("staging-queue-wh-queued-%s", nameSuffix), argoSrv.URL)
+
+	// 第一个受理占满唯一执行位（ensure 阻塞在闸门，started_at 已落库）
+	hold := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
+		"application_id": appID,
+		"environment_id": envID,
+		"image_tag":      "v1.0.0",
+	}), http.StatusCreated, 0)
+	var holdRec struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(hold.Data, &holdRec)
+	cleanupDeploymentRecord(t, holdRec.ID)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var started int64
+		if err := testDB.Model(&model.DeploymentRecord{}).
+			Where("id = ? AND started_at IS NOT NULL", holdRec.ID).Count(&started).Error; err != nil {
+			t.Fatalf("查询执行位记录失败: %v", err)
+		}
+		if started == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 第二个受理进入排队（pending 且 started_at 为空）
+	queued := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
+		"application_id": queuedAppID,
+		"environment_id": queuedEnvID,
+		"image_tag":      "v2.0.0",
+	}), http.StatusCreated, 0)
+	var queuedRec struct {
+		ID   string `json:"id"`
+		Name string `json:"argocd_application_name"`
+	}
+	if err := json.Unmarshal(queued.Data, &queuedRec); err != nil {
+		t.Fatalf("解析排队记录失败: %v", err)
+	}
+	cleanupDeploymentRecord(t, queuedRec.ID)
+	assertStillQueued(t, queuedRec.ID)
+
+	postArgoWebhook := func(health string, sync string) {
+		t.Helper()
+		w := doRawRequest(t, server, httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
+			"type": "ApplicationStatusChanged",
+			"application": map[string]any{
+				"metadata": map[string]any{"name": queuedRec.Name},
+				"status": map[string]any{
+					"health": map[string]any{"status": health},
+					"sync":   map[string]any{"status": sync},
+				},
+			},
+		}, "whs-secret"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("Webhook 应返回 200，实际 %d，响应: %s", w.Code, w.Body.String())
+		}
+	}
+
+	// 旧终态事件（外部 sync 已达 Healthy/Synced）不得收敛排队记录
+	postArgoWebhook("Healthy", "Synced")
+	assertStillQueued(t, queuedRec.ID)
+	// 非终态事件不得把排队记录误推 running
+	postArgoWebhook("Progressing", "Progressing")
+	assertStillQueued(t, queuedRec.ID)
+
+	// 放行全部闸门：排队记录获得执行位，照常写入 ArgoCD 并经轮询收敛 success
+	gate.releaseAll()
+	waitDeploymentConverged(t, queuedRec.ID, model.DeploymentStatusSuccess)
+}
+
+// assertStillQueued 断言记录停留排队态：status=pending 且 started_at 为空
+func assertStillQueued(t *testing.T, id string) {
+	t.Helper()
+	var rec model.DeploymentRecord
+	if err := testDB.Where("id = ?", id).First(&rec).Error; err != nil {
+		t.Fatalf("查询部署记录失败: %v", err)
+	}
+	if rec.Status != model.DeploymentStatusPending {
+		t.Fatalf("排队记录不应被 Webhook 推进，期望仍 pending，实际 %s", rec.Status)
+	}
+	if rec.StartedAt != nil {
+		t.Fatalf("排队记录 started_at 应为空，实际 %v", rec.StartedAt)
+	}
+}
