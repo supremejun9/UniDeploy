@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons'
 import {
   Button,
+  Divider,
   Form,
   Input,
   Modal,
@@ -611,7 +612,9 @@ function CreateEnvironmentModal({
         layout="vertical"
         autoComplete="off"
         initialValues={{ is_active: true, require_approval: false, default_approvers: [] }}
+        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
       >
+        <Divider plain orientation="left">集群连接</Divider>
         <Form.Item
           name="name"
           label="环境名称"
@@ -647,6 +650,10 @@ function CreateEnvironmentModal({
         >
           <Input.TextArea rows={5} placeholder="base64 编码的 kubeconfig 内容" />
         </Form.Item>
+        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+          <Switch />
+        </Form.Item>
+        <Divider plain orientation="left">ArgoCD</Divider>
         <Form.Item
           name="argocd_url"
           label="ArgoCD 地址"
@@ -664,6 +671,7 @@ function CreateEnvironmentModal({
         >
           <Input.TextArea rows={2} placeholder="ArgoCD 项目/账户 Token" />
         </Form.Item>
+        <Divider plain orientation="left">镜像仓库</Divider>
         <Form.Item
           name="registry_url"
           label="镜像仓库地址"
@@ -671,9 +679,7 @@ function CreateEnvironmentModal({
         >
           <Input placeholder="registry.example.com/team" />
         </Form.Item>
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
+        <Divider plain orientation="left">审批策略</Divider>
         <ApprovalFields requireApproval={requireApproval} />
       </Form>
     </Modal>
@@ -754,7 +760,9 @@ function EditEnvironmentModal({
               }
             : undefined
         }
+        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
       >
+        <Divider plain orientation="left">集群连接</Divider>
         <Form.Item
           name="name"
           label="环境名称"
@@ -779,6 +787,10 @@ function EditEnvironmentModal({
         >
           <Input.TextArea rows={5} placeholder="已配置，留空则不修改；填写新值请粘贴 base64 或 YAML" />
         </Form.Item>
+        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+          <Switch />
+        </Form.Item>
+        <Divider plain orientation="left">ArgoCD</Divider>
         <Form.Item
           name="argocd_url"
           label="ArgoCD 地址"
@@ -796,6 +808,7 @@ function EditEnvironmentModal({
         >
           <Input.TextArea rows={2} placeholder="已配置，留空则不修改；粘贴新 Token 将覆盖旧值" />
         </Form.Item>
+        <Divider plain orientation="left">镜像仓库</Divider>
         <Form.Item
           name="registry_url"
           label="镜像仓库地址"
@@ -803,9 +816,7 @@ function EditEnvironmentModal({
         >
           <Input placeholder="registry.example.com/team" />
         </Form.Item>
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
+        <Divider plain orientation="left">审批策略</Divider>
         <ApprovalFields requireApproval={requireApproval} />
       </Form>
     </Modal>
