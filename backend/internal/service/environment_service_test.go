@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -134,5 +135,83 @@ func TestListEnvironmentCounts(t *testing.T) {
 	}
 	if got.RegisteredTakeovers != 1 {
 		t.Errorf("registered_takeovers = %d, 期望 1", got.RegisteredTakeovers)
+	}
+}
+
+func TestEnvironmentCountsCacheReusesAndExpires(t *testing.T) {
+	db := testServiceDB(t)
+	// 短 TTL（80ms）注入：直接构造服务替换缓存，压缩过期等待
+	svc := &EnvironmentService{
+		envs:        repository.NewEnvironmentRepository(db),
+		deploys:     repository.NewDeploymentRepository(db),
+		apps:        repository.NewApplicationRepository(db),
+		countsCache: newEnvCountsCache(80 * time.Millisecond),
+	}
+	ctx := context.Background()
+
+	env := &model.Environment{Name: time.Now().Format("150405") + "-ut-cc-env", K8sClusterURL: "https://k8s.example.com", K8sKubeconfig: "k", ArgoCDURL: "https://argo.example.com", ArgoCDToken: "t", RegistryURL: "https://reg.example.com"}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(env) })
+	app := &model.Application{Name: "ut-cc-app-" + env.ID[:8], GitRepo: "https://git.example.com/t/cc.git"}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(app) })
+	mkRec := func(tag string) {
+		rec := &model.DeploymentRecord{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: tag, Status: model.DeploymentStatusSuccess, Operator: "ut"}
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Unscoped().Delete(rec) })
+	}
+	mkRec("1.0")
+
+	listCounts := func() *model.EnvironmentCounts {
+		t.Helper()
+		envs, err := svc.List(ctx, repository.EnvironmentListFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range envs {
+			if envs[i].ID == env.ID {
+				return envs[i].Counts
+			}
+		}
+		t.Fatal("List 未返回目标环境")
+		return nil
+	}
+
+	// 首次 List 回源
+	first := listCounts()
+	if first == nil || first.Deployments != 1 {
+		t.Fatalf("首次 List deployments = %v, 期望 1", first)
+	}
+
+	// 插入新部署后立即 List：数据已变而结果不变，证明第二次命中缓存未回源计数
+	mkRec("1.1")
+	if cached := listCounts(); cached.Deployments != 1 {
+		t.Fatalf("TTL 内二次 List 应命中缓存，deployments = %d, 期望 1（缓存旧值）", cached.Deployments)
+	}
+
+	// TTL 过期后回源：反映新数据
+	time.Sleep(100 * time.Millisecond)
+	if refreshed := listCounts(); refreshed.Deployments != 2 {
+		t.Fatalf("TTL 过期后 List 应回源，deployments = %d, 期望 2", refreshed.Deployments)
+	}
+}
+
+func TestEnvironmentCountsCacheLimit(t *testing.T) {
+	c := newEnvCountsCache(time.Minute)
+	for i := 0; i < 512; i++ {
+		c.put(strconv.Itoa(i), &model.EnvironmentCounts{})
+	}
+	if len(c.entries) != 512 {
+		t.Fatalf("应保留 512 个键，实际 %d", len(c.entries))
+	}
+	c.put("overflow", &model.EnvironmentCounts{})
+	if len(c.entries) != 1 {
+		t.Fatalf("超限应整体清空后仅保留新键，实际 %d", len(c.entries))
 	}
 }

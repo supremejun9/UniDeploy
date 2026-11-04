@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -27,14 +28,61 @@ var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // 避免单个环境网络挂死拖住整轮探活
 const probeHealthTimeout = 45 * time.Second
 
+// envCountsCache 环境列表 counts 短 TTL 进程级缓存：环境列表页高频刷新时
+// 避免每次执行两个批量计数 SQL。语义与 imageTagCache 一致：nil 安全、
+// 超限整体清空；查询失败不上抛缓存（put 仅在计数成功后调用）
+type envCountsCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	entries map[string]cachedCounts
+}
+
+type cachedCounts struct {
+	counts  *model.EnvironmentCounts
+	expires time.Time
+}
+
+func newEnvCountsCache(ttl time.Duration) *envCountsCache {
+	return &envCountsCache{ttl: ttl, entries: map[string]cachedCounts{}}
+}
+
+func (c *envCountsCache) get(key string) (*model.EnvironmentCounts, bool) {
+	// nil 安全：测试等场景手工构造 EnvironmentService 未装配缓存时静默跳过
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok || time.Now().After(e.expires) {
+		return nil, false
+	}
+	return e.counts, true
+}
+
+func (c *envCountsCache) put(key string, counts *model.EnvironmentCounts) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// 键空间为环境 ID，量级极小；超限整体清空防膨胀
+	if len(c.entries) >= 512 {
+		c.entries = map[string]cachedCounts{}
+	}
+	c.entries[key] = cachedCounts{counts: counts, expires: time.Now().Add(c.ttl)}
+}
+
 type EnvironmentService struct {
 	envs    *repository.EnvironmentRepository
 	deploys *repository.DeploymentRepository
 	apps    *repository.ApplicationRepository
+	// countsCache 环境列表 counts 装配缓存（List 专用，60s TTL）
+	countsCache *envCountsCache
 }
 
 func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repository.DeploymentRepository, apps *repository.ApplicationRepository) *EnvironmentService {
-	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps}
+	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps, countsCache: newEnvCountsCache(60 * time.Second)}
 }
 
 type CreateEnvironmentInput struct {
@@ -142,7 +190,8 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 }
 
 // List 环境列表：查询后批量装配关联统计（仅 service 层 List；probe/dashboard 走
-// repository 层不受影响）。counts 为可选增量字段，装配失败不影响列表返回语义时仍上抛
+// repository 层不受影响）。counts 为可选增量字段，装配失败不影响列表返回语义时仍上抛。
+// counts 走 60s 进程级缓存：命中直接用，仅对 miss 子集回源两个批量计数
 func (s *EnvironmentService) List(ctx context.Context, filter repository.EnvironmentListFilter) ([]model.Environment, error) {
 	envs, err := s.envs.List(ctx, filter)
 	if err != nil {
@@ -151,19 +200,30 @@ func (s *EnvironmentService) List(ctx context.Context, filter repository.Environ
 	if len(envs) == 0 {
 		return envs, nil
 	}
-	ids := make([]string, 0, len(envs))
-	for _, env := range envs {
-		ids = append(ids, env.ID)
+	// hit/miss 分流：命中缓存直接装配，miss 集合保持批量查询
+	miss := make([]string, 0, len(envs))
+	for i := range envs {
+		if cached, ok := s.countsCache.get(envs[i].ID); ok {
+			envs[i].Counts = cached
+		} else {
+			miss = append(miss, envs[i].ID)
+		}
 	}
-	deployStats, err := s.deploys.CountStatsByEnvironmentIDs(ctx, ids)
+	if len(miss) == 0 {
+		return envs, nil
+	}
+	deployStats, err := s.deploys.CountStatsByEnvironmentIDs(ctx, miss)
 	if err != nil {
 		return nil, err
 	}
-	takeoverCounts, err := s.apps.CountRegisteredTakeoverByEnvironmentIDs(ctx, ids)
+	takeoverCounts, err := s.apps.CountRegisteredTakeoverByEnvironmentIDs(ctx, miss)
 	if err != nil {
 		return nil, err
 	}
 	for i := range envs {
+		if envs[i].Counts != nil {
+			continue // 已从缓存装配
+		}
 		st := deployStats[envs[i].ID]
 		envs[i].Counts = &model.EnvironmentCounts{
 			Applications:        st.Applications,
@@ -171,6 +231,7 @@ func (s *EnvironmentService) List(ctx context.Context, filter repository.Environ
 			ActiveDeployments:   st.Active,
 			RegisteredTakeovers: takeoverCounts[envs[i].ID],
 		}
+		s.countsCache.put(envs[i].ID, envs[i].Counts)
 	}
 	return envs, nil
 }
