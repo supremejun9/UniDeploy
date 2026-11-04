@@ -72,8 +72,9 @@ type ArtifactPage struct {
 	PageSize int              `json:"page_size"`
 }
 
-// ListArtifacts 制品分页列表（可按文件名/版本模糊过滤；默认 20 条/页，上限 100）
-func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string, page int, pageSize int) (*ArtifactPage, error) {
+// ListArtifacts 制品分页列表（可按文件名/版本模糊过滤；批次 3.9 支持 application_id
+// 过滤：应用详情制品页服务端过滤，替代全量拉取后前端 filter；默认 20 条/页，上限 100）
+func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string, applicationID string, page int, pageSize int) (*ArtifactPage, error) {
 	page = ClampPage(page)
 	pageSize = ClampPageSize(pageSize, 20, 100)
 	query := r.db.WithContext(ctx).Model(&model.Artifact{}).
@@ -82,6 +83,9 @@ func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID str
 	if search != "" {
 		like := "%" + search + "%"
 		query = query.Where("file_name ILIKE ? OR version ILIKE ?", like, like)
+	}
+	if applicationID != "" {
+		query = query.Where("application_id = ?", applicationID)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {

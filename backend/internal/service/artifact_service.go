@@ -120,15 +120,16 @@ func (s *ArtifactService) deletePhysical(ctx context.Context, key string) error 
 	return s.storage.Delete(ctx, key)
 }
 
-// ListArtifacts 制品分页列表（支持文件名/版本模糊过滤；默认 20 条/页，上限 100）
-func (s *ArtifactService) ListArtifacts(ctx context.Context, repositoryID string, search string, page int, pageSize int) (*repository.ArtifactPage, error) {
+// ListArtifacts 制品分页列表（支持文件名/版本模糊过滤与 application_id 关联过滤；
+// 默认 20 条/页，上限 100）
+func (s *ArtifactService) ListArtifacts(ctx context.Context, repositoryID string, search string, applicationID string, page int, pageSize int) (*repository.ArtifactPage, error) {
 	if _, err := s.repos.FindByID(ctx, repositoryID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errx.NotFound("制品仓库不存在")
 		}
 		return nil, err
 	}
-	return s.repos.ListArtifacts(ctx, repositoryID, strings.TrimSpace(search), page, pageSize)
+	return s.repos.ListArtifacts(ctx, repositoryID, strings.TrimSpace(search), strings.TrimSpace(applicationID), page, pageSize)
 }
 
 type UploadArtifactInput struct {

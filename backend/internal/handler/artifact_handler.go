@@ -100,12 +100,13 @@ func (h *ArtifactHandler) DeleteRepository(c *gin.Context) {
 // ListArtifacts
 //
 //	@Summary		制品列表
-//	@Description	分页返回仓库内制品，支持按文件名/版本模糊搜索
+//	@Description	分页返回仓库内制品，支持按文件名/版本模糊搜索与关联应用过滤
 //	@Tags			制品库
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			id		path		string								true	"仓库 ID（UUID）"
 //	@Param			search	query		string								false	"文件名/版本模糊搜索"
+//	@Param			application_id	query	string							false	"关联应用过滤"
 //	@Param			page	query		int									false	"页码"	default(1)
 //	@Param			page_size	query	int								false	"每页数量（默认 20，上限 100）"	default(20)
 //	@Success		200		{object}	response.Envelope{data=github_com_unideploy_unideploy_internal_repository.ArtifactPage}	"成功"
@@ -122,7 +123,7 @@ func (h *ArtifactHandler) ListArtifacts(c *gin.Context) {
 		response.Fail(c, errx.Validation("page_size 必须为正整数"))
 		return
 	}
-	result, err := h.svc.ListArtifacts(c.Request.Context(), c.Param("id"), c.Query("search"), page, pageSize)
+	result, err := h.svc.ListArtifacts(c.Request.Context(), c.Param("id"), c.Query("search"), c.Query("application_id"), page, pageSize)
 	if err != nil {
 		response.Fail(c, err)
 		return
