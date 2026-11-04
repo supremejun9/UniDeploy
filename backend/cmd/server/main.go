@@ -349,7 +349,7 @@ func main() {
 	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
 	pipelineHandler.SetNativeClient(nativeBuilderClient)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
-	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc)
+	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
 	deploySvc.SetApplicationService(appSvc)
 	// 换绑凭证后的拉取 Secret 刷新异步执行：多环境串行下发不应阻塞应用更新
 	// 响应（慢集群 15s/环境）；WithoutCancel 隔离请求 ctx 取消，总预算兜底

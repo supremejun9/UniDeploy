@@ -57,10 +57,32 @@ func (s *PipelineApprovalService) GetNodeApproval(ctx context.Context, runID, no
 	return s.loadNodeApproval(ctx, runID, nodeRunID)
 }
 
-// ApproveNode 审批通过：校验审批人 → pending 条件更新；已处理报 409
+// ensureNotRunTrigger 自审批防护：审批人是运行发起人（pipeline_runs.triggered_by
+// 存 username）时拒绝通过操作，文案对齐部署审批先例
+func (s *PipelineApprovalService) ensureNotRunTrigger(ctx context.Context, runID string, user middleware.CurrentUser) error {
+	run, err := s.pipelines.FindRunByID(ctx, runID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineRunNotFound) {
+			return errx.NotFound("流水线运行记录不存在")
+		}
+		return err
+	}
+	if run.TriggeredBy == user.Username {
+		return errx.Forbidden("不允许审批自己发起的流水线运行")
+	}
+	return nil
+}
+
+// ApproveNode 审批通过：校验审批人 → pending 条件更新；已处理报 409。
+// 自审批防护对齐部署审批基线（operator != approver）：发起人不可通过自己
+// 发起的运行，校验先于 approvers 命中判定，username 与 role 两条命中路径
+// 均被拦截。reject 无此限制（部署审批 Reject 语义允许发起人拒绝）
 func (s *PipelineApprovalService) ApproveNode(ctx context.Context, runID, nodeRunID string, user middleware.CurrentUser, comment string) (*model.PipelineApproval, error) {
 	approval, err := s.loadNodeApproval(ctx, runID, nodeRunID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureNotRunTrigger(ctx, runID, user); err != nil {
 		return nil, err
 	}
 	if !approval.Approvers.Contains(user.Username) && !approval.Approvers.Contains(user.Role) {

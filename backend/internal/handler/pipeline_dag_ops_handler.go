@@ -19,6 +19,9 @@ import (
 //	@Failure		404	{object}	response.ErrorEnvelope	"运行记录不存在"
 //	@Router			/api/v1/pipeline-runs/{id}/cancel [post]
 func (h *PipelineHandler) CancelRun(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
 	run, err := h.svc.CancelDAGRun(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)
@@ -40,6 +43,9 @@ func (h *PipelineHandler) CancelRun(c *gin.Context) {
 //	@Failure		404	{object}	response.ErrorEnvelope	"运行记录不存在"
 //	@Router			/api/v1/pipeline-runs/{id}/retry [post]
 func (h *PipelineHandler) RetryRun(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
 	run, err := h.svc.RetryDAGRun(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)

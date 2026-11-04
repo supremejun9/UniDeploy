@@ -252,8 +252,12 @@ func (h *PipelineHandler) TriggerBuild(c *gin.Context) {
 //	@Param			id	path		string											true	"应用 ID（UUID）"
 //	@Success		200	{object}	response.Envelope{data=service.GitRefs}	"成功"
 //	@Failure		400	{object}	response.ErrorEnvelope	"无法读取（未配置仓库地址或 GitLab 接入）"
+//	@Failure		404	{object}	response.ErrorEnvelope	"应用不存在或无归属"
 //	@Router			/api/v1/applications/{id}/git-refs [get]
 func (h *PipelineHandler) GetGitRefs(c *gin.Context) {
+	if !h.requireAppVisible(c, c.Param("id")) {
+		return
+	}
 	refs, err := h.svc.ListGitRefs(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)

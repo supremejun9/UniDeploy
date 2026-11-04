@@ -227,6 +227,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	pipelineSvc.SetEvents(repository.NewPlatformEventRepository(testDB))
 	// GitLab 仓库接入：ListGitRefs（分支/Tag 下拉）测试数据源；未配置记录时接口按未配置拒绝
 	pipelineSvc.SetGitLabRepos(repository.NewGitLabRepoRepository(testDB))
+	pipelineApprovalSvc := service.NewPipelineApprovalService(repository.NewPipelineApprovalRepository(testDB), pipelineRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, false)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
@@ -238,30 +239,31 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	takeoverSvc.SetApplicationRepository(appRepo)
 	return router.New(cfg, router.Handlers{
-		Auth:        handler.NewAuthHandler(cfg, authSvc),
-		Application: handler.NewApplicationHandler(appSvc, memberSvc),
-		User:        handler.NewUserHandler(userSvc, roleSvc),
-		Environment: handler.NewEnvironmentHandler(envSvc),
-		Deployment:  handler.NewDeploymentHandler(deploySvc, memberSvc),
-		Webhook:     handler.NewWebhookHandler(deploySvc, testCfg.webhookToken),
-		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, testCfg.gitSecret, testCfg.jenkinsToken, testCfg.openCallbackToken),
-		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:        handler.NewRoleHandler(roleSvc),
-		LDAP:        handler.NewLDAPHandler(ldapSvc),
-		Artifact:    handler.NewArtifactHandler(artifactSvc),
-		Credential:  handler.NewCredentialHandler(credentialSvc),
-		Pod:         handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
-		Audit:       handler.NewAuditHandler(auditRepo),
-		Token:       handler.NewTokenHandler(tokenSvc),
-		GitLabRepo:  handler.NewGitLabRepoHandler(gitlabRepoSvc),
-		Takeover:    handler.NewTakeoverHandler(takeoverSvc),
-		AuditRepo:   auditRepo,
-		Permission:  permSvc,
-		TokenUser:   service.NewTokenValidator(userRepo),
-		TokenAuth:   tokenSvc,
-		DBPing:      testCfg.dbPing,
+		Auth:             handler.NewAuthHandler(cfg, authSvc),
+		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
+		User:             handler.NewUserHandler(userSvc, roleSvc),
+		Environment:      handler.NewEnvironmentHandler(envSvc),
+		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:          handler.NewWebhookHandler(deploySvc, testCfg.webhookToken),
+		Pipeline:         handler.NewPipelineHandler(pipelineSvc, memberSvc, testCfg.gitSecret, testCfg.jenkinsToken, testCfg.openCallbackToken),
+		PipelineApproval: handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc),
+		Dashboard:        dashboard.NewHandler(dashboardSvc),
+		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
+		Role:             handler.NewRoleHandler(roleSvc),
+		LDAP:             handler.NewLDAPHandler(ldapSvc),
+		Artifact:         handler.NewArtifactHandler(artifactSvc),
+		Credential:       handler.NewCredentialHandler(credentialSvc),
+		Pod:              handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
+		Audit:            handler.NewAuditHandler(auditRepo),
+		Token:            handler.NewTokenHandler(tokenSvc),
+		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
+		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
+		AuditRepo:        auditRepo,
+		Permission:       permSvc,
+		TokenUser:        service.NewTokenValidator(userRepo),
+		TokenAuth:        tokenSvc,
+		DBPing:           testCfg.dbPing,
 	}, testJWT)
 }
 

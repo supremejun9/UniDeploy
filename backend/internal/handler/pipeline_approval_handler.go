@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/response"
 )
@@ -10,11 +11,23 @@ import (
 // PipelineApprovalHandler DAG approval/notify 节点的运行期接口：
 // 审批单详情与通过/拒绝（权限复用 approvals:*），通知节点测试发送
 type PipelineApprovalHandler struct {
-	svc *service.PipelineApprovalService
+	svc     *service.PipelineApprovalService
+	members *service.ApplicationMemberService
 }
 
-func NewPipelineApprovalHandler(svc *service.PipelineApprovalService) *PipelineApprovalHandler {
-	return &PipelineApprovalHandler{svc: svc}
+func NewPipelineApprovalHandler(svc *service.PipelineApprovalService, members *service.ApplicationMemberService) *PipelineApprovalHandler {
+	return &PipelineApprovalHandler{svc: svc, members: members}
+}
+
+// requirePipelineRunVisible 审批接口的归属判定（R01）：
+// 运行记录不存在或对应应用无归属统一 404（先于审批人判定）
+func (h *PipelineApprovalHandler) requirePipelineRunVisible(c *gin.Context, runID string) bool {
+	user := middleware.GetUser(c)
+	if err := h.members.RequirePipelineRunVisible(c.Request.Context(), runID, user.ID, user.Role == model.RoleAdmin); err != nil {
+		response.Fail(c, err)
+		return false
+	}
+	return true
 }
 
 // GetNodeApproval
@@ -30,7 +43,10 @@ func NewPipelineApprovalHandler(svc *service.PipelineApprovalService) *PipelineA
 //	@Failure		404			{object}	response.ErrorEnvelope	"运行节点或审批单不存在"
 //	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval [get]
 func (h *PipelineApprovalHandler) GetNodeApproval(c *gin.Context) {
-	approval, err := h.svc.GetNodeApproval(c.Request.Context(), c.Param("runId"), c.Param("nodeRunId"))
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
+	approval, err := h.svc.GetNodeApproval(c.Request.Context(), c.Param("id"), c.Param("nodeRunId"))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -59,9 +75,12 @@ type PipelineApprovalActionRequest struct {
 //	@Failure		409			{object}	response.ErrorEnvelope	"审批已处理"
 //	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval/approve [post]
 func (h *PipelineApprovalHandler) ApproveNode(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
 	var req PipelineApprovalActionRequest
 	_ = c.ShouldBindJSON(&req)
-	approval, err := h.svc.ApproveNode(c.Request.Context(), c.Param("runId"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
+	approval, err := h.svc.ApproveNode(c.Request.Context(), c.Param("id"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -87,9 +106,12 @@ func (h *PipelineApprovalHandler) ApproveNode(c *gin.Context) {
 //	@Failure		409			{object}	response.ErrorEnvelope	"审批已处理"
 //	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval/reject [post]
 func (h *PipelineApprovalHandler) RejectNode(c *gin.Context) {
+	if !h.requirePipelineRunVisible(c, c.Param("id")) {
+		return
+	}
 	var req PipelineApprovalActionRequest
 	_ = c.ShouldBindJSON(&req)
-	approval, err := h.svc.RejectNode(c.Request.Context(), c.Param("runId"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
+	approval, err := h.svc.RejectNode(c.Request.Context(), c.Param("id"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
 	if err != nil {
 		response.Fail(c, err)
 		return
