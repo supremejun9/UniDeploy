@@ -1,12 +1,18 @@
 package integration
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/service"
 )
 
 // 任务进度查询、重试、回滚 API 集成测试。
@@ -137,4 +143,77 @@ func TestTakeoverTaskRollback(t *testing.T) {
 			t.Fatalf("集群 Deployment 应原样保留: %+v", d)
 		}
 	}
+}
+
+// TestTakeoverListNoStaleWriteSideEffect 读路径无写副作用（spec 4.16）：
+// stale syncing 明细不再被 ListTasks/GetTask 隐式写收敛，仅 leader 周期扫描
+// RecoverStaleItemSync（测试直接调 service 方法模拟）将其收敛为 failed
+func TestTakeoverListNoStaleWriteSideEffect(t *testing.T) {
+	fx := newTakeoverFixture(t, "tk-task-stale",
+		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
+	)
+	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
+	view := waitTaskDone(t, fx.server, taskID)
+	itemID := view.Items[itemByName(t, view, "office-bpm")].ID
+	if itemID == "" {
+		t.Fatalf("接管明细缺少 id: %+v", view.Items)
+	}
+
+	// 构造 stale syncing 明细：同步进程 6 分钟 deadline，超 10 分钟未更新即进程中断
+	markStaleSyncing := func() {
+		t.Helper()
+		res := testDB.Model(&model.TakeoverItem{}).
+			Where("id = ?", itemID).
+			Updates(map[string]any{
+				"sync_status": "syncing", "sync_error": "",
+				"updated_at": time.Now().Add(-11 * time.Minute),
+			})
+		if res.Error != nil || res.RowsAffected != 1 {
+			t.Fatalf("构造 stale syncing 明细失败: rows=%d err=%v", res.RowsAffected, res.Error)
+		}
+	}
+	readItemSyncStatus := func() string {
+		t.Helper()
+		var got string
+		if err := testDB.Model(&model.TakeoverItem{}).
+			Select("sync_status").Where("id = ?", itemID).
+			Scan(&got).Error; err != nil {
+			t.Fatalf("读取明细 sync_status 失败: %v", err)
+		}
+		return got
+	}
+
+	markStaleSyncing()
+
+	t.Run("ListTasks 无写副作用", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/tasks?page=1&page_size=50", adminTok, nil), http.StatusOK, 0)
+		if got := readItemSyncStatus(); got != "syncing" {
+			t.Fatalf("任务列表读后 stale 明细状态不应被写，仍应 syncing: %s", got)
+		}
+	})
+
+	t.Run("GetTask 无写副作用", func(t *testing.T) {
+		after := getTaskView(t, fx.server, taskID)
+		item := after.Items[itemByName(t, after, "office-bpm")]
+		if item.SyncStatus != "syncing" {
+			t.Fatalf("任务详情读后 stale 明细状态不应被写，仍应 syncing: %+v", item)
+		}
+		if got := readItemSyncStatus(); got != "syncing" {
+			t.Fatalf("任务详情读后 stale 明细状态不应被写，仍应 syncing: %s", got)
+		}
+	})
+
+	t.Run("leader 扫描收敛 stale 明细", func(t *testing.T) {
+		tkSvc := service.NewTakeoverService(
+			repository.NewEnvironmentRepository(testDB),
+			repository.NewGitLabRepoRepository(testDB),
+			repository.NewTakeoverRepository(testDB),
+		)
+		if err := tkSvc.RecoverStaleItemSync(context.Background()); err != nil {
+			t.Fatalf("leader 扫描 RecoverStaleItemSync 失败: %v", err)
+		}
+		if got := readItemSyncStatus(); got != "failed" {
+			t.Fatalf("leader 扫描后 stale 明细应收敛 failed: %s", got)
+		}
+	})
 }

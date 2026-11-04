@@ -15,6 +15,8 @@ package main
 //  7. artifact.storageMetrics —— 制品磁盘用量周期导出
 //  8. application.configSnapshotSyncer —— 应用部署配置快照周期刷新
 //  9. deployment.staleActiveCleaner —— 超期在途部署记录强制收敛 failed（第二步 C）
+//  10. takeover.staleSyncRecover —— 中断/超时的接管同步明细周期恢复
+//      （原挂在任务列表读接口上，读路径隐式写收敛为 leader 单点周期任务）
 //
 // 部署/构建状态轮询（poller）本身不做分布式，仍由 leader 单点轮询：
 // 副本扩容是为 HTTP/WS 可用性，不是为水平扩展轮询吞吐（取舍见任务包 08 禁区）。
@@ -64,6 +66,7 @@ type leaderTaskDeps struct {
 	retentionSvc     *service.RetentionService
 	ldapSvc          *service.LDAPService
 	appSvc           *service.ApplicationService
+	takeoverSvc      *service.TakeoverService
 	// artifactUsage 制品用量统计入口（按后端分派：local 目录扫描 / s3 桶聚合；
 	// nil 表示制品存储不可用，跳过用量导出）
 	artifactUsage artifact.UsageReporter
@@ -309,6 +312,36 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		}
 	})
 
+	// 10. 接管 stale 同步明细周期恢复（每 5 分钟）：sync_status=syncing 且
+	// 超过 10 分钟未更新的明细收敛为 failed（sync 进程自带 6 分钟 deadline，
+	// 超窗即进程已中断），使其回到可重试态。原挂在 takeover 读接口
+	// （ListTasks/GetTask）上——读路径隐式写在多副本下非 leader 副本也会
+	// 触发写，现收敛为 leader 单点周期任务；无 stale 行时 UPDATE 空转成本可忽略
+	staleSyncDone := make(chan struct{})
+	safego.Go("takeover.staleSyncRecover", func() {
+		defer close(staleSyncDone)
+		run := func() {
+			// 单轮超时兜底意外挂死（单条批量 UPDATE，量级极小）
+			runCtx, runCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer runCancel()
+			if err := d.takeoverSvc.RecoverStaleItemSync(runCtx); err != nil {
+				logger.L.Error("接管 stale 同步明细恢复失败", zap.Error(err))
+			}
+		}
+		// 启动立即恢复一轮：滚动更新后尽快把上次任期中断的 syncing 明细收敛
+		run()
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	})
+
 	// 排空：取消全部任务并等待在途工作退出（超时放弃，未完成部分由 leader 切换后恢复兜底）
 	return func(drainCtx context.Context) {
 		cancel()
@@ -325,6 +358,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			"保留策略清理":  retentionDone,
 			"配置快照刷新":  configSyncDone,
 			"在途部署清理":  staleCleanDone,
+			"接管同步恢复":  staleSyncDone,
 		} {
 			select {
 			case <-done:

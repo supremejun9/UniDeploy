@@ -375,6 +375,7 @@ func main() {
 		retentionSvc:     retentionSvc,
 		ldapSvc:          ldapSvc,
 		appSvc:           appSvc,
+		takeoverSvc:      takeoverSvc,
 		artifactUsage:    artifactUsage,
 	}
 	var taskMu sync.Mutex
