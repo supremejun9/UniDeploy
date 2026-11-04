@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -182,6 +183,14 @@ func (h *TakeoverHandler) GetTask(c *gin.Context) {
 	response.OK(c, gin.H{"task": task, "items": items})
 }
 
+// takeoverTaskListResult 接管任务列表统一分页信封（与 deployment/artifact 列表同字段名）
+type takeoverTaskListResult struct {
+	Items    []model.TakeoverTask `json:"items"`
+	Total    int64                `json:"total"`
+	Page     int                  `json:"page"`
+	PageSize int                  `json:"page_size"`
+}
+
 // ListTasks
 //
 //	@Summary		接管任务列表
@@ -189,30 +198,30 @@ func (h *TakeoverHandler) GetTask(c *gin.Context) {
 //	@Tags			存量接管
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			limit	query		int		false	"每页数量（默认 20）"
-//	@Param			offset	query		int		false	"偏移量"
-//	@Success		200		{object}	response.Envelope
+//	@Param			page		query		int		false	"页码（默认 1）"
+//	@Param			page_size	query		int		false	"每页数量（默认 20，上限 100）"
+//	@Success		200			{object}	response.Envelope{data=handler.takeoverTaskListResult}	"成功"
 //	@Router			/api/v1/takeover/tasks [get]
 func (h *TakeoverHandler) ListTasks(c *gin.Context) {
-	limit, offset := 20, 0
-	if v := c.Query("limit"); v != "" {
-		if _, err := fmt.Sscanf(v, "%d", &limit); err != nil || limit <= 0 || limit > 100 {
-			response.Fail(c, errx.Validation("limit 非法"))
+	page, pageSize := 1, 20
+	if v := c.Query("page"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &page); err != nil || page <= 0 {
+			response.Fail(c, errx.Validation("page 非法"))
 			return
 		}
 	}
-	if v := c.Query("offset"); v != "" {
-		if _, err := fmt.Sscanf(v, "%d", &offset); err != nil || offset < 0 {
-			response.Fail(c, errx.Validation("offset 非法"))
+	if v := c.Query("page_size"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &pageSize); err != nil || pageSize <= 0 || pageSize > 100 {
+			response.Fail(c, errx.Validation("page_size 非法"))
 			return
 		}
 	}
-	tasks, total, err := h.svc.ListTasks(c.Request.Context(), limit, offset)
+	tasks, total, err := h.svc.ListTasks(c.Request.Context(), pageSize, (page-1)*pageSize)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, gin.H{"tasks": tasks, "total": total})
+	response.OK(c, takeoverTaskListResult{Items: tasks, Total: total, Page: page, PageSize: pageSize})
 }
 
 // RetryTask

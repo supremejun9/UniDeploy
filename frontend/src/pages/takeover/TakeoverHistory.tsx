@@ -16,10 +16,10 @@ export default function TakeoverHistory({
   const navigate = useNavigate()
   const query = useQuery({
     queryKey: ['takeover-history', userID, page],
-    queryFn: () => listTakeoverTasks({ limit: 20, offset: (page - 1) * 20 }),
+    queryFn: () => listTakeoverTasks({ page, pageSize: 20 }),
     // 仅存在进行中的任务时按需轮询（pending/running/同步中），其余静止不轮询
     refetchInterval: (query) => {
-      const tasks = query.state.data?.tasks ?? []
+      const tasks = query.state.data?.items ?? []
       const hasRunning = tasks.some(
         (t) => t.status === 'pending' || t.status === 'running' || t.sync_status === 'syncing',
       )
@@ -47,7 +47,7 @@ export default function TakeoverHistory({
       <Table<TakeoverTask>
         rowKey="id"
         loading={query.isFetching}
-        dataSource={query.data?.tasks ?? []}
+        dataSource={query.data?.items ?? []}
         pagination={{
           current: page,
           pageSize: 20,

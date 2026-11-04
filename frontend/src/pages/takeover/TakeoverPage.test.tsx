@@ -265,10 +265,10 @@ describe('接管页', () => {
 
   it('任务页签展示历史任务入口', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
-    vi.mocked(listTakeoverTasks).mockResolvedValue({ tasks: [], total: 0 })
+    vi.mocked(listTakeoverTasks).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
     renderPage()
     await userEvent.click(screen.getByRole('tab', { name: '接管任务' }))
     expect(await screen.findByText('全部环境的接管任务')).toBeInTheDocument()
-    await waitFor(() => expect(listTakeoverTasks).toHaveBeenCalledWith({ limit: 20, offset: 0 }))
+    await waitFor(() => expect(listTakeoverTasks).toHaveBeenCalledWith({ page: 1, pageSize: 20 }))
   })
 })

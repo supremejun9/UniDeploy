@@ -45,9 +45,15 @@ func NewPermissionService(roles *repository.RoleRepository, users *repository.Us
 // PermissionsOf 返回用户的有效权限集合
 func (s *PermissionService) PermissionsOf(ctx context.Context, userID string, fallbackRole string) (map[string]struct{}, error) {
 	s.mu.Lock()
-	if cached, ok := s.cache[userID]; ok && time.Now().Before(cached.expires) {
-		s.mu.Unlock()
-		return cached.perms, nil
+	if cached, ok := s.cache[userID]; ok {
+		if time.Now().Before(cached.expires) {
+			s.mu.Unlock()
+			return cached.perms, nil
+		}
+		// 懒清理：读路径命中过期条目时就地删除，随后走下方重新加载。
+		// 取舍：不引入 sweep goroutine（YAGNI）——懒清理已阻止过期条目无限累积，
+		// 已删除用户的残留条目在其下次访问时清除，写路径不受影响。
+		delete(s.cache, userID)
 	}
 	s.mu.Unlock()
 

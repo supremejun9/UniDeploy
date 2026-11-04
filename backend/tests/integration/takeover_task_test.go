@@ -27,7 +27,10 @@ func TestTakeoverTaskGuards(t *testing.T) {
 	t.Run("任务列表包含创建的任务", func(t *testing.T) {
 		taskID = postExecute(t, fx, []string{"office-bpm"}, false)
 		waitTaskDone(t, fx.server, taskID)
-		env := requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/tasks?limit=50", adminTok, nil), http.StatusOK, 0)
+		env := requireEnvelope(t, doRequest(t, fx.server, http.MethodGet, "/api/v1/takeover/tasks?page=1&page_size=50", adminTok, nil), http.StatusOK, 0)
+		if !strings.Contains(string(env.Data), `"items"`) || !strings.Contains(string(env.Data), `"total"`) {
+			t.Fatalf("任务列表应使用统一分页信封(items/total): %s", env.Data)
+		}
 		if !strings.Contains(string(env.Data), taskID) {
 			t.Fatalf("任务列表应包含 %s: %s", taskID, env.Data)
 		}
