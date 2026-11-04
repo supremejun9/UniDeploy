@@ -477,8 +477,9 @@
   background: color-mix(in srgb, var(--ud-primary) 4%, transparent) !important;
 }
 
-/* 可点击卡片键盘可达：聚焦描边 */
-.ud-glass[style*='cursor: pointer']:focus-visible {
+/* 可点击卡片键盘可达：聚焦描边（class 化，与内联 cursor 样式解耦；
+   使用处：StatCard 点击态、Dashboard 活动流条目等，加 className="ud-clickable"） */
+.ud-clickable:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--ud-primary) 55%, transparent);
   outline-offset: 2px;
 }

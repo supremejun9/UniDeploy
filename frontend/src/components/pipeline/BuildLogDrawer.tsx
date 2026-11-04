@@ -12,26 +12,9 @@ import { extractErrorMessage } from '../../api/client'
 import { isSSEHealthy } from '../../api/sse'
 import LogViewer from '../LogViewer'
 import PipelineStages from './PipelineStages'
-import StatusPill from '../ui/StatusPill'
-import type { PillTone } from '../ui/StatusPill'
+import StatusTag, { BUILD_STATUS_TEXT } from '../StatusTag'
 import { colors } from '../../theme/tokens'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
-
-const runStatusTone: Record<PipelineRunStatus, PillTone> = {
-  pending: 'neutral',
-  running: 'running',
-  success: 'success',
-  failed: 'error',
-  aborted: 'warning',
-}
-
-const runStatusText: Record<PipelineRunStatus, string> = {
-  pending: '排队中',
-  running: '构建中',
-  success: '成功',
-  failed: '失败',
-  aborted: '已中止',
-}
 
 export interface BuildLogDrawerProps {
   run: PipelineRun
@@ -219,7 +202,6 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActiveRun])
 
-  const meta = runStatusTone[currentRun.status]
   const detail = currentRun.failure_detail
   // 复制全部：失败诊断 + 追踪编号 + 构建日志
   const copyText = [...diagnostics, ...lines].join('\n')
@@ -229,9 +211,7 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
       title={
         <Space>
           <span>构建详情 · {currentRun.provider === 'dag' ? 'DAG 运行' : currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
-          <StatusPill tone={meta} pulsing={meta === 'running'}>
-            {runStatusText[currentRun.status]}
-          </StatusPill>
+          <StatusTag status={currentRun.status} text={BUILD_STATUS_TEXT[currentRun.status]} />
           {!isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>已结束（日志快照）</span>}
           {isActiveRun && currentRun.provider !== 'native' && (
             <span style={{ fontSize: 12, color: colors.textTertiary }}>每 2s 自动刷新</span>

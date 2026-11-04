@@ -53,6 +53,11 @@ const pageTitles: Record<string, string> = {
   '/deployments': '部署控制台',
   '/records': '发布记录',
   '/deployments/pending-approvals': '待审批',
+  // DAG 流水线详情族：/dag 前缀只命中编排页，不误吞 /dag-runs（后续以 - 相连）
+  '/deployments/pipelines/dag': '流水线编排',
+  '/deployments/pipelines/dag-runs': 'DAG 运行详情',
+  '/takeover/tasks': '接管任务详情',
+  '/takeover/preview': '反推结果预览',
   '/artifacts': '制品管理',
   '/environments': '环境管理',
   '/settings': '系统设置',
@@ -176,7 +181,9 @@ export default function MainLayout() {
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
   ]
 
-  const pageTitle = resolveTitle(selectedKey)
+  // 标题按真实 pathname 解析：takeover 子页（tasks/preview）不走 selectedKey 的设置折叠，
+  // 才能命中各自条目；根路径与菜单高亮一样归入仪表盘
+  const pageTitle = resolveTitle(location.pathname === '/' ? '/dashboard' : location.pathname)
 
   return (
     <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">

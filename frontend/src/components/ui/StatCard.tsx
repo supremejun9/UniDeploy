@@ -79,7 +79,12 @@ export default function StatCard({
   }
 
   return (
-    <GlassCard hoverable onClick={onClick} style={onClick ? { cursor: 'pointer' } : undefined}>
+    <GlassCard
+      hoverable
+      onClick={onClick}
+      className={onClick ? 'ud-clickable' : undefined}
+      style={onClick ? { cursor: 'pointer' } : undefined}
+    >
       <Row align="middle" justify="space-between">
         <Typography.Text type="secondary">{title}</Typography.Text>
         {icon}
