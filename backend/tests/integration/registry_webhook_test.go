@@ -2,17 +2,42 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 )
+
+// waitDeploymentStarted 轮询等待后台链开始执行（started_at 落库）。批次 3 异步化后
+// 受理即返回 pending，后台链写入 started_at 之前的 webhook 属部署前残留状态，
+// 服务端会正确跳过——测试须等真正开跑后再推送
+func waitDeploymentStarted(t *testing.T, id string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var rec model.DeploymentRecord
+		if err := testDB.Where("id = ?", id).First(&rec).Error; err != nil {
+			t.Fatalf("查询部署记录失败: %v", err)
+		}
+		if rec.StartedAt != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("10s 内后台链未开始执行（started_at 仍为空），当前 %s", rec.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 func TestArgoCDWebhook(t *testing.T) {
 	server := newTestServer(t, withWebhookToken("whs-secret"))
 	argocdSrv, _ := startFakeArgoCDForRollback(t)
-	appID, envID := createAppAndEnv(t, server, "webhook-svc", "staging-wh", argocdSrv.URL)
+	// 应用/环境名带运行内唯一后缀：-count=N 重跑时固定名会撞共享库唯一约束
+	uniq := fmt.Sprintf("%d", time.Now().UnixNano())
+	appID, envID := createAppAndEnv(t, server, "webhook-svc-"+uniq, "staging-wh-"+uniq, argocdSrv.URL)
 
 	env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
 		"application_id": appID,
@@ -46,6 +71,7 @@ func TestArgoCDWebhook(t *testing.T) {
 
 	t.Run("Webhook 推送 Healthy+Synced 快速置为 success", func(t *testing.T) {
 		start := time.Now()
+		waitDeploymentStarted(t, record.ID)
 		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
 			"type": "ApplicationStatusChanged",
 			"application": map[string]any{
@@ -93,6 +119,7 @@ func TestArgoCDWebhook(t *testing.T) {
 			Name string `json:"argocd_application_name"`
 		}
 		_ = json.Unmarshal(env.Data, &rec)
+		waitDeploymentStarted(t, rec.ID)
 		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
 			"application": map[string]any{
 				"metadata": map[string]any{"name": rec.Name},
