@@ -3,11 +3,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSSEInvalidation } from './useSSEInvalidation'
+import type { Paged } from '../types/api'
+import type { DeploymentRecord, DeploymentStatusResult } from '../types/deployment'
 
 // 假订阅器：绕开 EventSource，测试里直接向回调投递事件
-const sseHandlers = vi.hoisted(() => new Set<(evt: { topic: string; id?: string; run_id?: string }) => void>())
+const sseHandlers = vi.hoisted(() => new Set<(evt: Record<string, unknown>) => void>())
 vi.mock('./sse', () => ({
-  subscribeEvents: (fn: (evt: { topic: string; id?: string; run_id?: string }) => void) => {
+  subscribeEvents: (fn: (evt: Record<string, unknown>) => void) => {
     sseHandlers.add(fn)
     return () => {
       sseHandlers.delete(fn)
@@ -15,8 +17,8 @@ vi.mock('./sse', () => ({
   },
 }))
 
-function emit(topic: string, id = 'dep-1', runId?: string): void {
-  sseHandlers.forEach((fn) => fn({ topic, id, run_id: runId }))
+function emit(topic: string, id = 'dep-1', runId?: string, fields: Record<string, unknown> = {}): void {
+  sseHandlers.forEach((fn) => fn({ topic, id, run_id: runId, ...fields }))
 }
 
 function setup() {
@@ -26,7 +28,7 @@ function setup() {
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   )
   const { unmount } = renderHook(() => useSSEInvalidation(), { wrapper })
-  return { spy, unmount }
+  return { spy, queryClient, unmount }
 }
 
 function countCalls(
@@ -145,3 +147,156 @@ describe('useSSEInvalidation dashboard 去抖', () => {
     expect(countCalls(spy, 'dashboard-overview')).toBe(1)
   })
 })
+
+describe('useSSEInvalidation deployment 行内 patch（批次 4.14）', () => {
+  beforeEach(() => {
+    sseHandlers.clear()
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    // 冲掉 deployment 分支启动的模块级 debounce timer，避免污染后续用例
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('deployment 事件 payload patch 列表匹配行与详情 record，不匹配行保持原引用', () => {
+    const queryClient = new QueryClient()
+    const listKey = ['deployments', { applicationId: 'app-1', page: 1 }]
+    const matchRow: DeploymentRecord = {
+      id: 'dep-1',
+      application_id: 'app-1',
+      environment_id: 'env-1',
+      image_tag: 'registry.local/demo:v1',
+      status: 'running',
+      description: '',
+      operator: 'alice',
+      started_at: null,
+      finished_at: null,
+      duration_seconds: null,
+      argocd_application_name: 'demo',
+      namespace: 'ns-old',
+      created_at: '2026-11-04T00:00:00Z',
+      updated_at: '2026-11-04T00:00:00Z',
+    }
+    const untouchedRow = { ...matchRow, id: 'dep-2', operator: 'bob' }
+    queryClient.setQueryData<Paged<DeploymentRecord>>(listKey, {
+      items: [matchRow, untouchedRow],
+      total: 2,
+    })
+    const detail: DeploymentStatusResult = {
+      record: { ...matchRow },
+      argocd: { health: 'Progressing', sync: 'Syncing' },
+    }
+    queryClient.setQueryData<DeploymentStatusResult>(['deployment-status', 'dep-1'], detail)
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { unmount } = renderHook(() => useSSEInvalidation(), { wrapper })
+
+    act(() => {
+      emit('deployment.succeeded', 'dep-1', undefined, {
+        deployment_id: 'dep-1',
+        status: 'success',
+        image_tag: 'registry.local/demo:v2',
+        operator: 'carol',
+        namespace: 'ns-new',
+      })
+    })
+
+    const list = queryClient.getQueryData<Paged<DeploymentRecord>>(listKey)
+    // 匹配行被 merge：payload 四字段全部更新
+    expect(list?.items[0]).toMatchObject({
+      id: 'dep-1',
+      status: 'success',
+      image_tag: 'registry.local/demo:v2',
+      operator: 'carol',
+      namespace: 'ns-new',
+    })
+    // 不匹配行不动：值与对象引用均保持（不触发额外重渲染）
+    expect(list?.items[1]).toBe(untouchedRow)
+    // 单条详情 record 同步，其余字段（argocd 等）保留
+    const patchedDetail = queryClient.getQueryData<DeploymentStatusResult>(['deployment-status', 'dep-1'])
+    expect(patchedDetail?.record).toMatchObject({
+      id: 'dep-1',
+      status: 'success',
+      image_tag: 'registry.local/demo:v2',
+      operator: 'carol',
+      namespace: 'ns-new',
+    })
+    expect(patchedDetail?.argocd).toEqual({ health: 'Progressing', sync: 'Syncing' })
+    unmount()
+  })
+
+  it('payload 无可 patch 字段时不写任何缓存', () => {
+    const queryClient = new QueryClient()
+    const listKey = ['deployments', { page: 1 }]
+    const listData: Paged<DeploymentRecord> = {
+      items: [{ ...baseRow(), id: 'dep-1' }],
+      total: 1,
+    }
+    queryClient.setQueryData(listKey, listData)
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { unmount } = renderHook(() => useSSEInvalidation(), { wrapper })
+
+    act(() => {
+      // 仅 topic/id（服务端 payload 缺业务字段的防御路径）
+      emit('deployment.updated', 'dep-1')
+    })
+
+    expect(queryClient.getQueryData(listKey)).toBe(listData)
+    unmount()
+  })
+
+  it('列表与详情均无匹配行时缓存不变', () => {
+    const queryClient = new QueryClient()
+    const listKey = ['deployments', { page: 1 }]
+    const listData: Paged<DeploymentRecord> = {
+      items: [{ ...baseRow(), id: 'dep-other' }],
+      total: 1,
+    }
+    queryClient.setQueryData(listKey, listData)
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { unmount } = renderHook(() => useSSEInvalidation(), { wrapper })
+
+    act(() => {
+      emit('deployment.failed', 'dep-1', undefined, {
+        deployment_id: 'dep-1',
+        status: 'failed',
+        image_tag: 'registry.local/demo:v3',
+        operator: 'carol',
+        namespace: 'ns-new',
+      })
+    })
+
+    expect(queryClient.getQueryData(listKey)).toBe(listData)
+    expect(queryClient.getQueryData(['deployment-status', 'dep-1'])).toBeUndefined()
+    unmount()
+  })
+})
+
+/** 最小 DeploymentRecord 造数基线（patch 用例复用） */
+function baseRow(): DeploymentRecord {
+  return {
+    id: 'dep-x',
+    application_id: 'app-1',
+    environment_id: 'env-1',
+    image_tag: 'registry.local/demo:v1',
+    status: 'running',
+    description: '',
+    operator: 'alice',
+    started_at: null,
+    finished_at: null,
+    duration_seconds: null,
+    argocd_application_name: 'demo',
+    namespace: 'ns-old',
+    created_at: '2026-11-04T00:00:00Z',
+    updated_at: '2026-11-04T00:00:00Z',
+  }
+}

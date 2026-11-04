@@ -2,7 +2,7 @@ import { apiBaseUrl, client } from './client'
 import { useAuthStore } from '../stores/authStore'
 import type { ApiEnvelope } from '../types/api'
 
-/** SSE 推送体（与后端 handler/sse_handler.go sseEventData 对齐） */
+/** SSE 推送体（与后端 handler/sse_handler.go 全量透传的事件 payload 对齐） */
 export interface SSEEvent {
   id: string
   status?: string
@@ -11,6 +11,12 @@ export interface SSEEvent {
   /** 流水线事件携带：run_id 定位运行，node_run_id 定位 DAG 节点 */
   run_id?: string
   node_run_id?: string
+  /** 批次 4.14：deployment 事件 payload 全量透传字段（行内 patch 数据源） */
+  deployment_id?: string
+  image_tag?: string
+  operator?: string
+  namespace?: string
+  environment_name?: string
 }
 
 type SSEListener = (evt: SSEEvent) => void

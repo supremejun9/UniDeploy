@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -86,16 +87,30 @@ const (
 	sseReplayLimit = 200
 )
 
-// sseEventData SSE 推送体：统一 event 名（deployment.updated / pipeline.updated），
-// topic 保留原始事件名供前端区分细粒度语义；
-// run_id/node_run_id 仅流水线节点事件携带（DAG 运行画布按节点定位更新）
-type sseEventData struct {
-	ID            string `json:"id"`
-	Status        string `json:"status,omitempty"`
-	Topic         string `json:"topic"`
-	ApplicationID string `json:"application_id,omitempty"`
-	RunID         string `json:"run_id,omitempty"`
-	NodeRunID     string `json:"node_run_id,omitempty"`
+// sseEventOf 事件总线 topic → SSE event 名与 data（任务书事件格式：
+// deployment 类统一 deployment.updated，pipeline 类统一 pipeline.updated）
+// 批次 4.14：data 由白名单字段放开为事件 payload 全量透传（仅覆盖 id/topic
+// 元字段保证前端解析契约稳定）——事件经 hub 连接级可见性快照过滤后才到达本
+// handler（sse.go visible），payload 构造处不含密钥字段（eventbus 包注释约定），
+// 全量透传无泄露面扩大；前端据此用 payload 直接 patch 行数据省一次 RTT
+func sseEventOf(evt eventbus.Event) (string, string) {
+	name := "deployment.updated"
+	if len(evt.Topic) > 9 && evt.Topic[:9] == "pipeline." {
+		name = "pipeline.updated"
+	}
+	data := make(model.JSONValue, len(evt.Payload)+2)
+	for k, v := range evt.Payload {
+		data[k] = v
+	}
+	data["id"] = evt.AggregateID
+	data["topic"] = evt.Topic
+	b, err := json.Marshal(data)
+	if err != nil {
+		// 不可达兜底：payload 值均为 JSON 反序列化产物或字面量；保底最小 data
+		// 保证 id/topic 元字段仍在（前端解析不悬挂）
+		b, _ = json.Marshal(model.JSONValue{"id": evt.AggregateID, "topic": evt.Topic})
+	}
+	return name, string(b)
 }
 
 // Stream SSE 事件流。鉴权走 AuthWS 同款（Authorization 头或 /ws-ticket 换取的
@@ -193,33 +208,10 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 			name, data := sseEventOf(evt)
 			// id: 行记录 platform_events 事件 ID：EventSource 断线重连时经
 			// Last-Event-ID 头回传，服务端据此补发窗口内缺失事件（批次 3.4）
-			if !write("id: %s\nevent: %s\ndata: {\"id\":%q,\"status\":%q,\"topic\":%q,\"application_id\":%q,\"run_id\":%q,\"node_run_id\":%q}\n\n",
-				evt.ID, name, data.ID, data.Status, data.Topic, data.ApplicationID, data.RunID, data.NodeRunID) {
+			if !write("id: %s\nevent: %s\ndata: %s\n\n", evt.ID, name, data) {
 				return
 			}
 		}
 	}
 }
 
-// sseEventOf 事件总线 topic → SSE event 名与数据（任务书事件格式：
-// deployment 类统一 deployment.updated，pipeline 类统一 pipeline.updated）
-func sseEventOf(evt eventbus.Event) (string, sseEventData) {
-	data := sseEventData{ID: evt.AggregateID, Topic: evt.Topic}
-	if s, ok := evt.Payload["status"].(string); ok {
-		data.Status = s
-	}
-	if s, ok := evt.Payload["application_id"].(string); ok {
-		data.ApplicationID = s
-	}
-	if s, ok := evt.Payload["run_id"].(string); ok {
-		data.RunID = s
-	}
-	if s, ok := evt.Payload["node_run_id"].(string); ok {
-		data.NodeRunID = s
-	}
-	name := "deployment.updated"
-	if len(evt.Topic) > 9 && evt.Topic[:9] == "pipeline." {
-		name = "pipeline.updated"
-	}
-	return name, data
-}

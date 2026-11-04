@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { subscribeEvents, type SSEEvent } from './sse'
+import type { Paged } from '../types/api'
+import type { DeploymentRecord, DeploymentStatusResult } from '../types/deployment'
 
 let dashboardDebounceTimer: ReturnType<typeof setTimeout> | null = null
 /** dashboard 聚合失效 10s 去抖：部署生命周期连发多条事件时合并为一次重拉 */
@@ -26,6 +28,42 @@ function invalidatePipelineDebounced(queryClient: QueryClient): void {
   }, 10_000)
 }
 
+/** deployment 事件 payload 中可安全 merge 进 DeploymentRecord 行的字段
+ *  （字段名与 types/deployment.ts 的 snake_case 对齐；environment_name 不是
+ *  record 顶层字段、duration/finished_at 等终态字段不在 payload 内，均不参与 patch） */
+const DEPLOYMENT_PATCH_FIELDS = ['status', 'image_tag', 'operator', 'namespace'] as const
+
+/**
+ * 批次 4.14 行内 patch：用事件 payload 直接改写 react-query 缓存中的部署行，
+ * 省一次列表重拉 RTT。与失效通道并存——patch 覆盖 payload 携带的有限字段，
+ * 其余字段由既有失效重拉保最终一致（双通道语义）。
+ */
+function patchDeploymentCaches(queryClient: QueryClient, evt: SSEEvent): void {
+  const id = evt.deployment_id ?? evt.id
+  if (!id) return
+  const patch: Partial<DeploymentRecord> = {}
+  for (const key of DEPLOYMENT_PATCH_FIELDS) {
+    const value = evt[key]
+    if (value != null) {
+      // payload 为服务端原样字符串，status 合法值域即 DeploymentStatus
+      ;(patch as Record<string, string>)[key] = value
+    }
+  }
+  if (Object.keys(patch).length === 0) return
+  // 列表缓存（['deployments', filters] → Paged<DeploymentRecord>）：遍历该前缀
+  // 全部 query，items 中匹配行 merge patch，不匹配行保持原引用（不触发重渲染）
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['deployments'] })) {
+    queryClient.setQueryData<Paged<DeploymentRecord>>(query.queryKey, (old) => {
+      if (!old?.items?.some((r) => r.id === id)) return old
+      return { ...old, items: old.items.map((r) => (r.id === id ? { ...r, ...patch } : r)) }
+    })
+  }
+  // 单条详情（['deployment-status', id] → DeploymentStatusResult）：record 同步
+  queryClient.setQueryData<DeploymentStatusResult>(['deployment-status', id], (old) =>
+    old?.record ? { ...old, record: { ...old.record, ...patch } } : old,
+  )
+}
+
 /**
  * SSE → react-query 失效桥（R31）：订阅全局事件流，按事件主题失效
  * 对应查询，页面数据即时刷新；各页 refetchInterval 降为 60s 兜底轮询
@@ -40,6 +78,8 @@ export function useSSEInvalidation(): void {
     () =>
       subscribeEvents((evt: SSEEvent) => {
         if (evt.topic.startsWith('deployment.')) {
+          // 批次 4.14：先行内 patch（零 RTT 即时性），失效机制保留兜底
+          patchDeploymentCaches(queryClient, evt)
           // 部署状态/审批/历史/详情类查询；带记录 ID 的精确失效 + 列表粗失效
           if (evt.topic !== 'deployment.created') {
             queryClient.invalidateQueries({ queryKey: ['deployment-status', evt.id] })

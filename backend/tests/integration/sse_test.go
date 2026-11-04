@@ -3,6 +3,7 @@ package integration
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
@@ -168,6 +169,85 @@ func TestSSEStreamPushesDeploymentEvents(t *testing.T) {
 	case line := <-found:
 		t.Fatalf("非成员连接不应收到事件推送，实际 %s", line)
 	case <-time.After(2 * time.Second):
+	}
+}
+
+// TestSSEDeploymentPayloadFieldsTransparency 批次 4.14：SSE data 全量透传
+// 事件 payload——发布含 image_tag/operator/namespace/environment_name 等
+// 可读字段的 deployment.succeeded 事件，SSE data JSON 应包含全部字段
+// （前端据此直接 patch 行数据省一次 RTT）
+func TestSSEDeploymentPayloadFieldsTransparency(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	hub := eventbus.NewSSEHub()
+	srv := &http.Server{Handler: newSSEEngine(hub, nil)}
+	cleanEventBusTables(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("启动 SSE 测试服务失败: %v", err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	baseURL := "http://" + ln.Addr().String() + "/api/v1/events/stream"
+
+	// 造数：dev-user 可见应用的 deployment.succeeded 事件，payload 字段与
+	// deployment_service.publishDeploymentEvent 构造形状一致
+	eventsRepo := repository.NewPlatformEventRepository(testDB)
+	visibleApp := "00000000-0000-0000-0000-00000000ce01"
+	dep := "00000000-0000-0000-0000-00000000de20"
+	if err := eventsRepo.Publish(context.Background(), model.TopicDeploymentSucceeded, model.AggregateDeployment, dep, model.JSONValue{
+		"deployment_id":    dep,
+		"application_id":   visibleApp,
+		"environment_id":   "00000000-0000-0000-0000-00000000ea01",
+		"image_tag":        "registry.local/demo:v2",
+		"operator":         "ops2-user",
+		"status":           "success",
+		"namespace":        "demo-ns",
+		"application_name": "demo-app",
+		"environment_name": "生产环境",
+	}); err != nil {
+		t.Fatalf("发布测试事件失败: %v", err)
+	}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL, nil)
+	req.Header.Set("Authorization", "Bearer "+developerTok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE 连接失败: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	reader := bufio.NewReader(resp.Body)
+	if retry, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(retry, "retry: ") {
+		t.Fatalf("SSE 首帧应为 retry 提示，实际 %q err=%v", retry, err)
+	}
+
+	dispatcher := eventbus.NewDispatcher(eventsRepo, hub)
+	runEventDispatch(t, dispatcher)
+
+	event, data := readSSEEvent(t, reader)
+	if event != "deployment.updated" {
+		t.Fatalf("SSE event 名应为 deployment.updated，实际 %s", event)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(data), &got); err != nil {
+		t.Fatalf("SSE data 应为合法 JSON: %v data=%s", err, data)
+	}
+	for field, want := range map[string]any{
+		"id":               dep,
+		"topic":            model.TopicDeploymentSucceeded,
+		"deployment_id":    dep,
+		"application_id":   visibleApp,
+		"image_tag":        "registry.local/demo:v2",
+		"operator":         "ops2-user",
+		"status":           "success",
+		"namespace":        "demo-ns",
+		"application_name": "demo-app",
+		"environment_name": "生产环境",
+	} {
+		if got[field] != want {
+			t.Fatalf("SSE data 字段 %s 应为 %v，实际 %v（data=%s）", field, want, got[field], data)
+		}
 	}
 }
 
