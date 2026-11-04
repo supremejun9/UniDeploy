@@ -36,7 +36,7 @@ func freshMigrateDB(t *testing.T, dbname string) *sql.DB {
 	t.Helper()
 	for attempt := 1; attempt <= 3; attempt++ {
 		if err := testDB.Exec("DROP DATABASE IF EXISTS " + dbname + " WITH (FORCE)").Error; err == nil &&
-			testDB.Exec("CREATE DATABASE " + dbname).Error == nil {
+			testDB.Exec("CREATE DATABASE "+dbname).Error == nil {
 			break
 		}
 		if attempt == 3 {
@@ -157,6 +157,101 @@ func TestMigrateExecutorFailFast(t *testing.T) {
 	if n := countMigrations(t, db, "SELECT COUNT(*) FROM schema_migrations"); n != 3 {
 		t.Fatalf("版本表应有 3 行，实际 %d", n)
 	}
+}
+
+// TestMigrateExecutorConcurrentIndexValid CIC 迁移正常执行：索引 valid、版本落库
+func TestMigrateExecutorConcurrentIndexValid(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	freshMigrateDB(t, "migrator_cic_ok")
+	dsn := migrateTestDSN(t, "migrator_cic_ok")
+	files := fstest.MapFS{
+		"0001_table.sql": &fstest.MapFile{Data: []byte("CREATE TABLE IF NOT EXISTS cic_t (id INT PRIMARY KEY);")},
+		"0002_cic.sql":   &fstest.MapFile{Data: []byte("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cic_ok ON cic_t (id);")},
+	}
+
+	applied, _, err := database.RunMigrationsFS(files, ".", dsn)
+	if err != nil {
+		t.Fatalf("CIC 迁移执行失败: %v", err)
+	}
+	if applied != 2 {
+		t.Fatalf("应应用 2 个迁移，实际 %d", applied)
+	}
+
+	db := connectMigrateDB(t, dsn)
+	defer db.Close()
+	var valid bool
+	if err := db.QueryRow("SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='idx_cic_ok'").Scan(&valid); err != nil {
+		t.Fatalf("查询索引有效性失败: %v", err)
+	}
+	if !valid {
+		t.Fatal("正常 CIC 构建的索引应 indisvalid=true")
+	}
+	if n := countMigrations(t, db, "SELECT COUNT(*) FROM schema_migrations WHERE version=2"); n != 1 {
+		t.Fatal("校验通过后版本应落库")
+	}
+}
+
+// TestMigrateExecutorConcurrentIndexInvalid 预置 INVALID 残留索引（模拟 CIC 被中断）：
+// IF NOT EXISTS 重放"成功"但校验拦截——报错提示 DROP、版本不落库；DROP 后重放自愈
+func TestMigrateExecutorConcurrentIndexInvalid(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	freshMigrateDB(t, "migrator_cic_bad")
+	dsn := migrateTestDSN(t, "migrator_cic_bad")
+	cic := fstest.MapFS{
+		"0001_cic.sql": &fstest.MapFile{Data: []byte("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cic_bad ON cic_t (id);")},
+	}
+
+	db := connectMigrateDB(t, dsn)
+	defer db.Close()
+	// 场景铺垫：表已建、同名 INVALID 索引已存在（CIC 中断残留），版本表为空
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS cic_t (id INT PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE INDEX idx_cic_bad ON cic_t (id)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_cic_bad'::regclass"); err != nil {
+		t.Fatalf("预置 INVALID 索引失败（需库 owner 权限）: %v", err)
+	}
+
+	applied, _, err := database.RunMigrationsFS(cic, ".", dsn)
+	if err == nil {
+		t.Fatal("INVALID 残留索引应拦截迁移，实际重放成功")
+	}
+	if !strings.Contains(err.Error(), "DROP INDEX IF EXISTS idx_cic_bad") {
+		t.Fatalf("错误信息应给出修复动作，实际: %v", err)
+	}
+	if applied != 0 {
+		t.Fatalf("校验失败版本不得落库，实际 applied=%d", applied)
+	}
+	if n := countMigrations(t, db, "SELECT COUNT(*) FROM schema_migrations"); n != 0 {
+		t.Fatal("校验失败版本不得记录（记录即永久跳过修复）")
+	}
+
+	// 修复（DROP 残留）后重放成功：自愈路径闭环
+	if _, err := db.Exec("DROP INDEX IF EXISTS idx_cic_bad"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.RunMigrationsFS(cic, ".", dsn); err != nil {
+		t.Fatalf("DROP 残留后重放应成功: %v", err)
+	}
+	if n := countMigrations(t, db, "SELECT COUNT(*) FROM schema_migrations"); n != 1 {
+		t.Fatalf("重放后版本表应有 1 行，实际 %d", n)
+	}
+}
+
+// connectMigrateDB 直连迁移目标库（独立于 freshMigrateDB 的连接生命周期）
+func connectMigrateDB(t *testing.T, dsn string) *sql.DB {
+	t.Helper()
+	cc, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stdlib.OpenDB(*cc)
 }
 
 // TestMigrateExecutorConcurrent 双执行器并发跑同一库：advisory lock 串行化，

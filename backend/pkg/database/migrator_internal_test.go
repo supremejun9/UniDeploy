@@ -57,3 +57,27 @@ func TestLoadMigrations(t *testing.T) {
 		t.Fatal("空迁移集应报错而非静默成功")
 	}
 }
+
+func TestConcurrentIndexName(t *testing.T) {
+	cases := []struct {
+		name string
+		stmt string
+		want string
+	}{
+		{"裸名 CIC IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_a ON t (c);", "idx_a"},
+		{"裸名 CIC 无 IF NOT EXISTS", "CREATE INDEX CONCURRENTLY idx_b ON t (c);", "idx_b"},
+		{"UNIQUE CIC", "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uk_c ON t (c);", "uk_c"},
+		{"双引号引用名", `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx d" ON t (c);`, "idx d"},
+		{"方括号引用名", "CREATE INDEX CONCURRENTLY IF NOT EXISTS [idx e] ON t (c);", "idx e"},
+		{"前导注释与换行", "-- 注释\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_f\n  ON t (c)", "idx_f"},
+		{"普通 CREATE INDEX 不匹配", "CREATE INDEX idx_g ON t (c);", ""},
+		{"DROP INDEX 不匹配", "DROP INDEX IF EXISTS idx_h;", ""},
+		{"非索引语句含 CONCURRENTLY 字样不匹配", "-- CONCURRENTLY 不锁写\nSELECT 1;", ""},
+		{"真实迁移文件形态（0045 拆片段）", "-- Phase: 索引补充\n-- CONCURRENTLY 不锁写\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_platform_events_status_created\n    ON platform_events (status, created_at)", "idx_platform_events_status_created"},
+	}
+	for _, c := range cases {
+		if got := concurrentIndexName(c.stmt); got != c.want {
+			t.Errorf("%s: concurrentIndexName = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

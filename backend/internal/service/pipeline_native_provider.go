@@ -559,6 +559,19 @@ func (p *NativeProvider) cleanupSecrets(runID string) {
 	}
 }
 
+// CancelBuild 删除已提交的构建 Job（DAG 取消路径）：调用方 ctx 已被取消，
+// 删除走独立短超时 ctx；Job 可能尚未创建成功，DeleteJob 幂等容 NotFound。
+// 失败仅记日志不报错——节点终态归 aborted，Job 残留由 TTL 兜底回收
+func (p *NativeProvider) CancelBuild(ctx context.Context, jobName string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := p.client.DeleteJob(cctx, jobName, metav1.DeletePropagationBackground); err != nil {
+		logger.L.Warn("取消构建删除 Job 失败（等待 TTL 兜底回收）", zap.String("job", jobName), zap.Error(err))
+		return
+	}
+	logger.L.Info("取消构建已删除 Job", zap.String("job", jobName))
+}
+
 // ResolveGitURL 解析流水线绑定应用的克隆地址（含 token 重写）。
 // DAG git_clone 节点与 native 构建同源：仓库唯一来源是应用配置 app.GitRepo，
 // 仅支持平台已接入 GitLab 的仓库（按 host 匹配 token）。与 buildInput 的

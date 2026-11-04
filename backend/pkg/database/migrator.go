@@ -31,7 +31,9 @@ import (
 //     CREATE TABLE + CREATE INDEX、$$ 函数体、字符串内分号都天然正确
 //     （psycopg 风格 multi-statement；pgx 默认 extended protocol 不支持单 Exec 多语句）
 //   - 含 CREATE INDEX CONCURRENTLY 的文件不能进事务块：自动降级为逐语句非事务执行，
-//     失败即报错返回（版本不记录），迁移脚本全部幂等，重启重放安全
+//     失败即报错返回（版本不记录），迁移脚本全部幂等，重启重放安全；
+//     CIC 执行后校验 indisvalid——中断残留的 INVALID 同名索引会挡住重放落库，
+//     避免坏索引随"重放成功"永久留存
 //   - 会话级 advisory lock 互斥：滚动更新多副本同时启动时后到者阻塞等待，不并发竞争
 //
 // 存量库（人工 psql 已建表但无版本表）首次开启时重放全部历史迁移——迁移脚本
@@ -42,6 +44,10 @@ var (
 	migrationFileName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 	// concurrentIndexRe 含 CONCURRENTLY 的迁移文件不能包事务（Postgres 限制）
 	concurrentIndexRe = regexp.MustCompile(`(?i)\bCONCURRENTLY\b`)
+	// concurrentIndexNameRe 从语句提取 CREATE INDEX CONCURRENTLY 的索引名
+	// （裸名/双引号/方括号引用三种形态）；非 CIC 的 CREATE INDEX 不匹配
+	concurrentIndexNameRe = regexp.MustCompile(
+		`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|\[([^\]]+)\]|([A-Za-z_][\w$]*))`)
 )
 
 // migrationLockKey advisory lock 键（会话级）。写死常量而非 hashtext()：
@@ -240,7 +246,10 @@ func applyInTransaction(ctx context.Context, conn *sql.Conn, m migration) error 
 
 // applyNonTransaction CONCURRENTLY 路径：CREATE INDEX CONCURRENTLY 不能在事务块内
 // 运行，逐语句执行；版本记录在语句全部成功后单独写入——执行与记录间的间隙崩溃
-// 会触发重启重放，迁移幂等（IF NOT EXISTS）故无害
+// 会触发重启重放，迁移幂等（IF NOT EXISTS）故无害。
+// CIC 执行成功后逐个校验索引有效性：CIC 被中断会残留 indisvalid=false 的同名
+// 索引，IF NOT EXISTS 只查名字存在性，重放会"成功"跳过并把版本落库，INVALID
+// 索引永久留存（优化器不用但写入持续维护）——校验失败报错，版本不落库
 func applyNonTransaction(ctx context.Context, conn *sql.Conn, m migration) error {
 	for i, stmt := range strings.Split(string(m.body), ";") {
 		trimmed := strings.TrimSpace(stmt)
@@ -250,10 +259,47 @@ func applyNonTransaction(ctx context.Context, conn *sql.Conn, m migration) error
 		if _, err := conn.ExecContext(ctx, trimmed); err != nil {
 			return fmt.Errorf("第 %d 条语句失败: %w", i+1, err)
 		}
+		if idx := concurrentIndexName(trimmed); idx != "" {
+			if err := verifyConcurrentIndex(ctx, conn, idx); err != nil {
+				return fmt.Errorf("第 %d 条语句: %w", i+1, err)
+			}
+		}
 	}
 	if _, err := conn.ExecContext(ctx,
 		"INSERT INTO schema_migrations (version, name) VALUES ($1, $2)", m.version, m.name); err != nil {
 		return fmt.Errorf("记录版本失败: %w", err)
+	}
+	return nil
+}
+
+// concurrentIndexName 提取语句中 CREATE INDEX CONCURRENTLY 的索引名；
+// 非 CIC 语句返回空串（普通 CREATE INDEX 随事务回滚，无 invalid 残留问题）
+func concurrentIndexName(stmt string) string {
+	groups := concurrentIndexNameRe.FindStringSubmatch(stmt)
+	if groups == nil {
+		return ""
+	}
+	for _, g := range groups[1:] {
+		if g != "" {
+			return g
+		}
+	}
+	return ""
+}
+
+// verifyConcurrentIndex 校验同名索引存在且 indisvalid：无行（不存在）或任一
+// invalid 均视为失败，错误信息给出修复动作（DROP 后重试迁移）
+func verifyConcurrentIndex(ctx context.Context, conn *sql.Conn, index string) error {
+	var valid bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT COALESCE(bool_and(i.indisvalid), false)
+		   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+		  WHERE c.relname = $1`, index).Scan(&valid); err != nil {
+		return fmt.Errorf("校验索引 %s 有效性失败: %w", index, err)
+	}
+	if !valid {
+		return fmt.Errorf("索引 %s 不存在或无效（indisvalid=false，CONCURRENTLY 构建曾被中断的残留），"+
+			"请执行 DROP INDEX IF EXISTS %s 后重试迁移", index, index)
 	}
 	return nil
 }

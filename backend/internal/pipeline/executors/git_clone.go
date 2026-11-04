@@ -291,6 +291,7 @@ func watchJobWithCapture(ctx context.Context, client *native.Client, jobName str
 		select {
 		case <-ctx.Done():
 			<-logDone
+			deleteJobOnCancel(ctx, client, jobName, tc, stagePrefix)
 			return ctx.Err()
 		case <-ticker.C:
 			job, err := client.GetJob(ctx, jobName)
@@ -316,6 +317,19 @@ func watchJobWithCapture(ctx context.Context, client *native.Client, jobName str
 			}
 		}
 	}
+}
+
+// deleteJobOnCancel 取消路径删除已提交的 Job：ctx 已取消，删除走独立短超时 ctx；
+// Job 可能尚未创建成功（CreateJob 前 ctx 已 Done），DeleteJob 幂等容 NotFound。
+// 失败仅写节点日志不报错——节点终态归 aborted，Job 由 TTLSecondsAfterFinished 兜底回收
+func deleteJobOnCancel(ctx context.Context, client *native.Client, jobName string, tc *pipeline.TaskContext, stagePrefix string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := client.DeleteJob(cctx, jobName, metav1.DeletePropagationBackground); err != nil {
+		tc.WriteLog("回收" + stagePrefix + " Job 失败（等待 TTL 兜底回收）: " + err.Error())
+		return
+	}
+	tc.WriteLog(stagePrefix + "已取消，已删除 Job: " + jobName)
 }
 
 // streamPodLogs 等 Pod 出现后跟读主容器日志逐行上报并回调 onLine；

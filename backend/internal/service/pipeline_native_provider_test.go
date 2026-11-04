@@ -693,12 +693,12 @@ func TestProviderUnavailableMessage(t *testing.T) {
 func TestNativeProviderTriggerBuildUpstreamSource(t *testing.T) {
 	db := testServiceDB(t)
 	app := &model.Application{
-		Name:           "upstream-app",
-		DockerfilePath: "/Dockerfile",
-		RegistryType:   model.CredentialTypeHarbor,
-		RegistryURL:    "https://harbor.example.com",
+		Name:            "upstream-app",
+		DockerfilePath:  "/Dockerfile",
+		RegistryType:    model.CredentialTypeHarbor,
+		RegistryURL:     "https://harbor.example.com",
 		RegistryProject: "team-a",
-		CreatedBy:      "ut",
+		CreatedBy:       "ut",
 	}
 	if err := db.Create(app).Error; err != nil {
 		t.Fatalf("创建应用失败: %v", err)
@@ -765,4 +765,25 @@ func TestNativeProviderTriggerBuildUpstreamSource(t *testing.T) {
 	if _, err := p.TriggerBuild(ctx, pipeline, "880e8400-e29b-41d4-a716-446655440000", nil, ""); err == nil {
 		t.Error("git 模式缺 GitRepo 应拒绝")
 	}
+}
+
+// 取消构建：DeleteJob 删除已提交 Job；Job 不存在幂等；调用方 ctx 已取消仍能删除
+func TestNativeProviderCancelBuild(t *testing.T) {
+	cs := fake.NewSimpleClientset(&batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "build-c1", Namespace: native.DefaultNamespace},
+	})
+	p := NewNativeProvider(native.NewClientWithClientset(native.DefaultNamespace, cs), nil, nil, nil, NativeProviderConfig{})
+
+	p.CancelBuild(context.Background(), "build-c1")
+	if _, err := cs.BatchV1().Jobs(native.DefaultNamespace).Get(context.Background(), "build-c1", metav1.GetOptions{}); err == nil {
+		t.Fatal("取消后构建 Job 应已被删除")
+	}
+
+	// Job 不存在（尚未创建成功即取消）不报错
+	p.CancelBuild(context.Background(), "build-none")
+
+	// 调用方 ctx 已取消：删除走独立短超时 ctx，仍成功
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.CancelBuild(canceled, "build-c2")
 }

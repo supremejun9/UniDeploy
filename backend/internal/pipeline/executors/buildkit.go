@@ -128,6 +128,10 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	for {
 		select {
 		case <-ctx.Done():
+			// 取消路径删除已提交的构建 Job：只删本 run 的 Job（ExternalRef 即 Job 名，
+			// TriggerBuild 成功后才进入轮询）；删除失败由 Job TTL 兜底回收
+			e.provider.CancelBuild(ctx, jobName)
+			tc.WriteLog("构建已取消，已删除构建 Job: " + jobName)
 			return ctx.Err()
 		case <-ticker.C:
 			since = e.drainLogs(ctx, jobName, since, tc)
