@@ -377,8 +377,9 @@ type ApplicationOption struct {
 	Name string `json:"name"`
 }
 
-// ListOptions 应用选项列表（批次 3.8）：单请求返回（上限 1000，应用数超限时
-// 前端回退搜索），归属过滤与 List 同口径（R01）
+// ListOptions 应用选项列表（批次 3.8）：单请求返回，应用数超 1000 时仅返回前
+// 1000 条，前端对已返回条目做本地过滤，超出部分不可达（既定取舍），
+// 归属过滤与 List 同口径（R01）
 func (r *ApplicationRepository) ListOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) ([]ApplicationOption, error) {
 	query := r.db.WithContext(ctx).Model(&model.Application{}).
 		// 列带表前缀：JOIN application_members（同样有 id 列）时避免 PostgreSQL 歧义列报错

@@ -336,8 +336,8 @@ func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context, 
 }
 
 // ListOptions 应用下拉选项（批次 3.8）：权限过滤与列表接口一致
-func (s *ApplicationService) ListOptions(ctx context.Context, userID string, isAdmin bool) ([]repository.ApplicationOption, error) {
-	return s.apps.ListOptions(ctx, userID, isAdmin)
+func (s *ApplicationService) ListOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) ([]repository.ApplicationOption, error) {
+	return s.apps.ListOptions(ctx, memberUserID, memberIsAdmin)
 }
 
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {

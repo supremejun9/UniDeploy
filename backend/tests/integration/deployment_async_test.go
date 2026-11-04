@@ -8,6 +8,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -211,7 +212,9 @@ func mutateFakeDeployment(t *testing.T, f *fakeK8s, name string, mutate func(*ap
 // TestCreateDeploymentAsyncTakeoverConflict 接管迁移首部署干跑发现工作负载差异（40901）：
 // 受理后后台链拒绝写入（ArgoCD 无 patch），记录收敛 failed，用户改走强制执行重发
 func TestCreateDeploymentAsyncTakeoverConflict(t *testing.T) {
-	fx := newTakeoverFixture(t, "tk-async-40901",
+	// 环境名带运行内唯一后缀：fixture 不清理环境记录，固定名在共享测试库
+	// 上 -count=2 重跑会撞 idx_environments_name_active 唯一约束
+	fx := newTakeoverFixture(t, fmt.Sprintf("tk-async-%d", time.Now().UnixNano()),
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
 	)
 	// 完成接管绑定：ArgoCD Application 已创建（无 image.tag 参数）
