@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import ApplicationDetailPage from './ApplicationDetail'
 import {
   getApplication,
@@ -203,5 +203,49 @@ describe('应用仓库编辑', () => {
     show()
     await screen.findByText('未配置源码仓库')
     expect(screen.queryByRole('button', { name: /编辑应用/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('tab 进 URL 与错误态（spec 4.4）', () => {
+  // MemoryRouter 的 location 与 jsdom window.location 无关，用探针读取内部 URL
+  function LocationProbe({ onChange }: { onChange: (search: string) => void }) {
+    const { search } = useLocation()
+    onChange(search)
+    return null
+  }
+
+  it('切 tab 写入 ?tab=，切回基本信息清参数', async () => {
+    let search = ''
+    vi.mocked(getApplication).mockResolvedValue(app)
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/applications/app-1']}>
+          <Routes>
+            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+          </Routes>
+          <LocationProbe onChange={(s) => (search = s)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await screen.findByText('未配置源码仓库')
+    await userEvent.click(screen.getByRole('tab', { name: '流水线' }))
+    expect(search).toContain('tab=pipeline')
+    await userEvent.click(screen.getByRole('tab', { name: '基本信息' }))
+    expect(search).not.toContain('tab=')
+  })
+
+  it('加载失败渲染错误 Alert 并支持重试与返回', async () => {
+    vi.mocked(getApplication).mockRejectedValueOnce(new Error('network down'))
+    show()
+    expect(await screen.findByText('应用详情加载失败')).toBeInTheDocument()
+    // antd 两字按钮文本自动插空格，accessible name 带空格
+    const retryBtn = screen.getByRole('button', { name: /^重\s?试$/ })
+    expect(screen.getByRole('button', { name: /^返\s?回$/ })).toBeInTheDocument()
+    expect(screen.queryByText('应用不存在或已删除')).toBeNull()
+    // 重试命中队列后续的 resolved mock，恢复详情渲染
+    await userEvent.click(retryBtn)
+    expect(await screen.findByText('未配置源码仓库')).toBeInTheDocument()
   })
 })

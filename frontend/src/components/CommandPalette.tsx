@@ -75,11 +75,11 @@ const GROUP_ORDER: CommandItem['group'][] = ['动作', '页面', '应用', '环�
 
 interface CommandPaletteProps {
   open: boolean
-  onOpen: () => void
   onClose: () => void
 }
 
-export default function CommandPalette({ open, onOpen, onClose }: CommandPaletteProps) {
+// 全局 ⌘K / Ctrl+K 监听在 MainLayout（open 状态源，spec 4.6）：本组件只消费 open/onClose，无二义
+export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -87,18 +87,6 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
   const [active, setActive] = useState(0)
   const inputRef = useRef<InputRef>(null)
   const activeRef = useRef<HTMLDivElement>(null)
-
-  // 全局快捷键 ⌘K / Ctrl+K 开面板
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        onOpen()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onOpen])
 
   const apps = useQuery({
     queryKey: ['palette-applications'],

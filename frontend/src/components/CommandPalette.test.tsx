@@ -42,12 +42,12 @@ describe('CommandPalette', () => {
   }
 
   it('关闭态不渲染面板内容', () => {
-    renderWithClient(<CommandPalette open={false} onOpen={vi.fn()} onClose={vi.fn()} />)
+    renderWithClient(<CommandPalette open={false} onClose={vi.fn()} />)
     expect(screen.queryByPlaceholderText(/搜索动作、页面/)).toBeNull()
   })
 
   it('打开后展示分组命令（动作/页面/应用/环境/设置）', async () => {
-    renderWithClient(<CommandPalette open onOpen={vi.fn()} onClose={vi.fn()} />)
+    renderWithClient(<CommandPalette open onClose={vi.fn()} />)
     expect(screen.getByPlaceholderText(/搜索动作、页面/)).toBeInTheDocument()
     await waitFor(() => {
       expect(screen.getByText('order-service')).toBeInTheDocument()
@@ -57,7 +57,7 @@ describe('CommandPalette', () => {
   })
 
   it('输入关键词即时过滤分组结果', async () => {
-    renderWithClient(<CommandPalette open onOpen={vi.fn()} onClose={vi.fn()} />)
+    renderWithClient(<CommandPalette open onClose={vi.fn()} />)
     await waitFor(() => screen.getByText('order-service'))
     fireEvent.change(screen.getByPlaceholderText(/搜索动作、页面/), {
       target: { value: 'order' },
@@ -69,7 +69,7 @@ describe('CommandPalette', () => {
 
   it('Enter 跳转当前高亮项并关闭', async () => {
     const onClose = vi.fn()
-    renderWithClient(<CommandPalette open onOpen={vi.fn()} onClose={onClose} />)
+    renderWithClient(<CommandPalette open onClose={onClose} />)
     await waitFor(() => screen.getByText('order-service'))
     fireEvent.change(screen.getByPlaceholderText(/搜索动作、页面/), {
       target: { value: 'prod' },
@@ -85,7 +85,7 @@ describe('CommandPalette', () => {
 
   it('点击应用项跳应用详情并关闭', async () => {
     const onClose = vi.fn()
-    renderWithClient(<CommandPalette open onOpen={vi.fn()} onClose={onClose} />)
+    renderWithClient(<CommandPalette open onClose={onClose} />)
     await waitFor(() => screen.getByText('order-service'))
     fireEvent.click(screen.getByText('order-service'))
     expect(navigateMock).toHaveBeenCalledWith('/applications/app-1')
@@ -93,7 +93,7 @@ describe('CommandPalette', () => {
   })
 
   it('支持动作与设置子分区直达', async () => {
-    renderWithClient(<CommandPalette open onOpen={vi.fn()} onClose={vi.fn()} />)
+    renderWithClient(<CommandPalette open onClose={vi.fn()} />)
     await waitFor(() => screen.getByText('order-service'))
     const input = screen.getByPlaceholderText(/搜索动作、页面/)
     // 搜「发起部署」→ 动作组直达部署控制台

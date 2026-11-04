@@ -105,6 +105,9 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
 
 const SIDER_COLLAPSE_KEY = 'ud.sider-collapsed'
 
+// ⌘K 展示按平台区分（spec 4.6）：Mac 系显示 ⌘K，其余平台显示 Ctrl K
+const PALETTE_KBD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
+
 // 路由 → 页面标题（Header 左侧展示）；取最长前缀匹配，详情页归入其列表页标题
 function resolveTitle(pathname: string): string {
   let best = ''
@@ -168,6 +171,18 @@ export default function MainLayout() {
   const [pwdOpen, setPwdOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+
+  // ⌘K / Ctrl+K 全局 toggle（spec 4.6）：open 状态源唯一在此，再按一次关闭
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const userMenuItems: MenuProps['items'] = [
     {
@@ -260,7 +275,7 @@ export default function MainLayout() {
               type="text"
               data-testid="command-palette-trigger"
               onClick={() => setPaletteOpen(true)}
-              title="搜索（⌘K）"
+              title={`搜索（${PALETTE_KBD}）`}
               style={{ color: 'var(--ud-text-tertiary)' }}
               icon={
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -277,7 +292,7 @@ export default function MainLayout() {
                       lineHeight: '16px',
                     }}
                   >
-                    ⌘K
+                    {PALETTE_KBD}
                   </kbd>
                 </span>
               }
@@ -328,11 +343,7 @@ export default function MainLayout() {
           </div>
         </Content>
       </Layout>
-      <CommandPalette
-        open={paletteOpen}
-        onOpen={() => setPaletteOpen(true)}
-        onClose={() => setPaletteOpen(false)}
-      />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <ChangePasswordModal
         open={pwdOpen}
         onClose={() => setPwdOpen(false)}

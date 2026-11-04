@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
 import ApplicationEditor from './ApplicationEditor'
 import RuntimeConfigCard from './RuntimeConfigCard'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { ArrowLeftOutlined } from '@ant-design/icons'
@@ -29,7 +29,10 @@ import { queuePositionText } from '../../types/deployment'
 
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const [tab, setTab] = useState('info')
+  const navigate = useNavigate()
+  // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = searchParams.get('tab') ?? 'info'
 
   const appQuery = useQuery({
     queryKey: ['application', id],
@@ -51,6 +54,27 @@ export default function ApplicationDetailPage() {
 
   if (appQuery.isLoading) {
     return <Skeleton active paragraph={{ rows: 8 }} title />
+  }
+  if (appQuery.isError) {
+    // 错误态（spec 4.4）：可重试可返回，替代裸文案
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message="应用详情加载失败"
+        description="网络异常或服务暂不可用，请稍后重试。"
+        action={
+          <Space>
+            <Button size="small" danger onClick={() => void appQuery.refetch()}>
+              重试
+            </Button>
+            <Button size="small" onClick={() => navigate(-1)}>
+              返回
+            </Button>
+          </Space>
+        }
+      />
+    )
   }
   if (!app) {
     return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
@@ -112,7 +136,7 @@ export default function ApplicationDetailPage() {
         <GitOpsBindingSection app={app} />
         <Tabs
           activeKey={tab}
-          onChange={setTab}
+          onChange={(k) => setSearchParams(k === 'info' ? {} : { tab: k })}
           items={tabItems(app, tab, deploymentsQuery, deploymentColumns)}
         />
       </Space>

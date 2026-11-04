@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -108,6 +108,24 @@ describe('MainLayout', () => {
     localStorage.setItem('ud.sider-collapsed', '1')
     renderLayout()
     expect(screen.getByTestId('sider-toggle')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('⌘K 打开命令面板，再按一次关闭（toggle，spec 4.6）', async () => {
+    renderLayout()
+    // 未打开过：面板不渲染
+    expect(screen.queryByPlaceholderText(/搜索动作、页面/)).toBeNull()
+    const pressK = (mods: { metaKey?: boolean; ctrlKey?: boolean }) =>
+      fireEvent.keyDown(window, { key: 'k', ...mods })
+    pressK({ metaKey: true })
+    expect(screen.getByPlaceholderText(/搜索动作、页面/)).toBeInTheDocument()
+    // 已开时再按关闭：Modal 关闭动画结束后 wrap 隐藏
+    pressK({ metaKey: true })
+    const getWrap = () => document.querySelector<HTMLElement>('.ant-modal-wrap')
+    await waitFor(() => expect(getWrap()).toHaveStyle({ display: 'none' }))
+    // 关闭态下 Ctrl+K（Windows/Linux 语义）可再次打开
+    pressK({ ctrlKey: true })
+    await waitFor(() => expect(getWrap()!.style.display).not.toBe('none'))
+    expect(screen.getByPlaceholderText(/搜索动作、页面/)).toBeInTheDocument()
   })
 })
 
