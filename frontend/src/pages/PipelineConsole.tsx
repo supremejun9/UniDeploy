@@ -5,7 +5,7 @@ import { FileTextOutlined, PartitionOutlined, RocketOutlined } from '@ant-design
 import { Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
 import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
@@ -51,7 +51,7 @@ export default function PipelineConsolePage({
 
   const { data: apps } = useQuery({
     queryKey: ['applications-for-pipeline'],
-    queryFn: listAllApplications,
+    queryFn: listApplicationOptions,
   })
 
   // 选中应用时解析其流水线 id（queryKey 与 PipelinePanel 共享缓存），供历史表按应用过滤

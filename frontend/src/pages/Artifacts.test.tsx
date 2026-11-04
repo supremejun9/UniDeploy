@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { render, screen, waitFor } from '@testing-library/react'
 import ArtifactsPage from './Artifacts'
 import { listArtifactRepositories } from '../api/artifacts'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { useAuthStore } from '../stores/authStore'
 import type { ArtifactRepository } from '../types/artifact'
 
@@ -17,7 +17,7 @@ vi.mock('../api/artifacts', () => ({
   listArtifacts: vi.fn(),
   uploadArtifact: vi.fn(),
 }))
-vi.mock('../api/applications', () => ({ listAllApplications: vi.fn() }))
+vi.mock('../api/applications', () => ({ listApplicationOptions: vi.fn() }))
 
 const developer = { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' as const }
 
@@ -44,7 +44,7 @@ function renderPage() {
 
 beforeEach(async () => {
   vi.clearAllMocks()
-  vi.mocked(listAllApplications).mockResolvedValue([])
+  vi.mocked(listApplicationOptions).mockResolvedValue([])
   vi.mocked(listArtifactRepositories).mockResolvedValue([repo])
 })
 

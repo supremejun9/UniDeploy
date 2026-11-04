@@ -370,6 +370,31 @@ func (r *ApplicationRepository) FindByID(ctx context.Context, id string) (*model
 	return &app, nil
 }
 
+// ApplicationOption 应用下拉选项（批次 3.8）：仅 id+name，避免详情页下拉
+// 拉全量 Application（gitops/takeover JSONB 大字段）
+type ApplicationOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListOptions 应用选项列表（批次 3.8）：单请求返回（上限 1000，应用数超限时
+// 前端回退搜索），归属过滤与 List 同口径（R01）
+func (r *ApplicationRepository) ListOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) ([]ApplicationOption, error) {
+	query := r.db.WithContext(ctx).Model(&model.Application{}).
+		// 列带表前缀：JOIN application_members（同样有 id 列）时避免 PostgreSQL 歧义列报错
+		Select("applications.id", "applications.name")
+	if !memberIsAdmin {
+		query = query.Joins(
+			"JOIN application_members ON application_members.application_id = applications.id "+
+				"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
+			memberUserID,
+		)
+	}
+	var out []ApplicationOption
+	err := query.Order("applications.name ASC").Limit(1000).Scan(&out).Error
+	return out, err
+}
+
 // FindByName 按应用名定位（DAG 部署节点按 config.app_name 解析目标应用；
 // name 有软删感知唯一索引 idx_applications_name 兜底不重名）
 func (r *ApplicationRepository) FindByName(ctx context.Context, name string) (*model.Application, error) {

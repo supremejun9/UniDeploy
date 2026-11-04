@@ -17,7 +17,7 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { type Dayjs } from 'dayjs'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { listDeployments, rollbackDeployment } from '../api/deployments'
 import { listEnvironments } from '../api/environments'
 import { extractErrorMessage } from '../api/client'
@@ -90,7 +90,7 @@ export default function DeploymentHistoryPage({
 
   const { data: apps } = useQuery({
     queryKey: ['applications-for-history'],
-    queryFn: listAllApplications,
+    queryFn: listApplicationOptions,
   })
 
   const { data: environments } = useQuery({

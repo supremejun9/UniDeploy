@@ -130,6 +130,26 @@ func (h *ApplicationHandler) ListDeploymentLocations(c *gin.Context) {
 	response.OK(c, opts)
 }
 
+// Options
+//
+//	@Summary		应用下拉选项
+//	@Description	返回 id+name 轻量应用列表（上限 1000），按用户归属过滤；供各页应用下拉数据源，替代客户端串行分页遍历
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=[]repository.ApplicationOption}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope									"未认证"
+//	@Router			/api/v1/applications/options [get]
+func (h *ApplicationHandler) Options(c *gin.Context) {
+	user := middleware.GetUser(c)
+	opts, err := h.svc.ListOptions(c.Request.Context(), user.ID, user.Role == model.RoleAdmin)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, opts)
+}
+
 // Create
 //
 //	@Summary		创建应用

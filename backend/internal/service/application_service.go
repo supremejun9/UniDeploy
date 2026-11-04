@@ -335,6 +335,11 @@ func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context, 
 	return s.apps.ListDeploymentLocationOptions(ctx, memberUserID, memberIsAdmin)
 }
 
+// ListOptions 应用下拉选项（批次 3.8）：权限过滤与列表接口一致
+func (s *ApplicationService) ListOptions(ctx context.Context, userID string, isAdmin bool) ([]repository.ApplicationOption, error) {
+	return s.apps.ListOptions(ctx, userID, isAdmin)
+}
+
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {
 	if in.DefaultReplicas != nil || in.CPULimit != nil || in.MemoryLimit != nil {
 		return nil, errx.Validation("副本数和资源限制请通过部署配置表单修改并同步到 Git YAML")

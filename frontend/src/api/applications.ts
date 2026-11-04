@@ -5,6 +5,7 @@ import type {
   Application,
   ApplicationListParams,
   ApplicationMember,
+  ApplicationOption,
   ApplicationRuntimeConfig,
   CreateApplicationPayload,
   DeploymentConfig,
@@ -27,6 +28,14 @@ export async function listDeploymentLocationOptions(): Promise<DeploymentLocatio
     ApiEnvelope<DeploymentLocationOptions>,
     ApiEnvelope<DeploymentLocationOptions>
   >('/v1/applications/deployment-locations')
+  return res.data
+}
+
+/** 应用下拉选项（批次 3.8）：后端轻量接口，替代全量串行分页遍历 */
+export async function listApplicationOptions(): Promise<ApplicationOption[]> {
+  const res = await client.get<ApiEnvelope<ApplicationOption[]>, ApiEnvelope<ApplicationOption[]>>(
+    '/v1/applications/options',
+  )
   return res.data
 }
 

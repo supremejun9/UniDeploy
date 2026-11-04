@@ -33,7 +33,7 @@ import {
   listArtifacts,
   uploadArtifact,
 } from '../api/artifacts'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
@@ -89,8 +89,8 @@ export default function ArtifactsPage() {
   })
   const appsQuery = useQuery({
     queryKey: ['applications-options'],
-    // 分页遍历拉全量应用，替代单页 page_size:200（应用数超单页上限时会丢数据）
-    queryFn: listAllApplications,
+    // 后端轻量接口仅返回 id+name（批次 3.8），单请求替代分页遍历
+    queryFn: listApplicationOptions,
   })
 
   const invalidate = async () => {

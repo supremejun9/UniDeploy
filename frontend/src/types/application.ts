@@ -87,6 +87,12 @@ export interface DeploymentLocationOptions {
   namespaces: string[]
 }
 
+/** 应用下拉选项（批次 3.8）：后端轻量接口返回的 id+name */
+export interface ApplicationOption {
+  id: string
+  name: string
+}
+
 export interface CreateApplicationPayload {
   environment_id?: string
   namespace?: string

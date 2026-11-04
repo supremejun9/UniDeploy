@@ -238,6 +238,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			apps.GET("", perm.Require(model.PermApplicationsView), h.Application.List)
 			apps.GET("/deployment-locations", perm.Require(model.PermApplicationsView), h.Application.ListDeploymentLocations)
+			apps.GET("/options", perm.Require(model.PermApplicationsView), h.Application.Options)
 			apps.POST("", perm.Require(model.PermApplicationsCreate), h.Application.Create)
 			apps.GET("/:id", perm.Require(model.PermApplicationsView), h.Application.Get)
 			apps.PUT("/:id", perm.Require(model.PermApplicationsEdit), h.Application.Update)

@@ -28,7 +28,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import { colors } from '../theme/tokens'
 
@@ -102,7 +102,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
 
   const apps = useQuery({
     queryKey: ['palette-applications'],
-    queryFn: listAllApplications,
+    queryFn: listApplicationOptions,
     enabled: open,
   })
   const envs = useQuery({

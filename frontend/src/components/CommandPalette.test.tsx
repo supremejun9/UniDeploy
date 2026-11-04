@@ -14,7 +14,7 @@ vi.mock('../stores/authStore', () => ({
 }))
 
 vi.mock('../api/applications', () => ({
-  listAllApplications: vi.fn().mockResolvedValue([
+  listApplicationOptions: vi.fn().mockResolvedValue([
     { id: 'app-1', name: 'order-service' },
     { id: 'app-2', name: 'user-center' },
   ]),

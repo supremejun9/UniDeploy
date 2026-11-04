@@ -5,7 +5,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DeploymentHistoryPage from './DeploymentHistory'
 import { listDeployments } from '../api/deployments'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import { useAuthStore } from '../stores/authStore'
 import type { DeploymentRecord } from '../types/deployment'
@@ -14,7 +14,7 @@ vi.mock('../api/deployments', () => ({
   listDeployments: vi.fn(),
   rollbackDeployment: vi.fn(),
 }))
-vi.mock('../api/applications', () => ({ listAllApplications: vi.fn() }))
+vi.mock('../api/applications', () => ({ listApplicationOptions: vi.fn() }))
 vi.mock('../api/environments', () => ({ listEnvironments: vi.fn() }))
 
 const developer = { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' as const }
@@ -66,7 +66,7 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(listAllApplications).mockResolvedValue([])
+  vi.mocked(listApplicationOptions).mockResolvedValue([])
   vi.mocked(listEnvironments).mockResolvedValue([])
   vi.mocked(listDeployments).mockResolvedValue({
     items: [makeSuccessRecord()],

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -472,6 +473,90 @@ func TestApplicationLifecycle(t *testing.T) {
 		}
 		if n != 2 {
 			t.Fatalf("底层应保留 2 条记录（1 软删除 + 1 新建），实际 %d", n)
+		}
+	})
+}
+
+// 批次 3.8：options 轻量接口仅返回 id+name 字段、按权限过滤（非成员应用不可见）、软删应用不出现
+func TestApplicationOptions(t *testing.T) {
+	server := newTestServer(t)
+	prefix := "opts-"
+
+	createApp := func(t *testing.T, token, name string) string {
+		t.Helper()
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications", token, map[string]any{
+			"name":     name,
+			"git_repo": "https://git.example.com/team/" + name + ".git",
+		}), http.StatusCreated, 0)
+		var created model.Application
+		if err := json.Unmarshal(env.Data, &created); err != nil {
+			t.Fatalf("解析创建结果失败: %v", err)
+		}
+		return created.ID
+	}
+
+	alphaID := createApp(t, developerTok, prefix+"alpha")
+	betaID := createApp(t, developerTok, prefix+"beta")
+	// admin 创建的应用 owner 是 admin，developer 非成员
+	gammaID := createApp(t, adminTok, prefix+"gamma")
+	deltaID := createApp(t, developerTok, prefix+"delta")
+
+	// collect 拉取 options 并按名字前缀过滤出本测试应用：同时断言每个元素字段集恰为 {id,name}
+	collect := func(t *testing.T, token string) map[string]string {
+		t.Helper()
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/options", token, nil), http.StatusOK, 0)
+		var rows []map[string]any
+		if err := json.Unmarshal(env.Data, &rows); err != nil {
+			t.Fatalf("解析 options 失败: %v", err)
+		}
+		out := map[string]string{}
+		for _, row := range rows {
+			if len(row) != 2 {
+				t.Fatalf("options 每项应仅含 id/name 字段，实际: %v", row)
+			}
+			if _, hasID := row["id"]; !hasID {
+				t.Fatalf("options 缺少 id 字段: %v", row)
+			}
+			if _, hasName := row["name"]; !hasName {
+				t.Fatalf("options 缺少 name 字段: %v", row)
+			}
+			id, _ := row["id"].(string)
+			name, _ := row["name"].(string)
+			if strings.HasPrefix(name, prefix) {
+				out[id] = name
+			}
+		}
+		return out
+	}
+
+	t.Run("admin全量应用且字段仅id加name", func(t *testing.T) {
+		opts := collect(t, adminTok)
+		if len(opts) != 4 {
+			t.Fatalf("admin 应见 4 个 opts-* 应用，实际 %d: %v", len(opts), opts)
+		}
+		if opts[alphaID] != prefix+"alpha" || opts[betaID] != prefix+"beta" || opts[gammaID] != prefix+"gamma" || opts[deltaID] != prefix+"delta" {
+			t.Fatalf("id→name 映射不符: %v", opts)
+		}
+	})
+
+	t.Run("member仅参与应用", func(t *testing.T) {
+		opts := collect(t, developerTok)
+		// developer 是 alpha/beta/delta 的 owner 成员；gamma 非成员不可见
+		if len(opts) != 3 {
+			t.Fatalf("dev 应见 3 个参与应用，实际 %d: %v", len(opts), opts)
+		}
+		if _, ok := opts[gammaID]; ok {
+			t.Fatal("非成员应用不应出现在 options")
+		}
+	})
+
+	t.Run("软删应用不出现", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/applications/"+deltaID, adminTok, nil), http.StatusOK, 0)
+		for _, tok := range []string{adminTok, developerTok} {
+			opts := collect(t, tok)
+			if _, ok := opts[deltaID]; ok {
+				t.Fatalf("软删应用不应出现在 options: %v", opts)
+			}
 		}
 	})
 }
