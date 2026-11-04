@@ -11,11 +11,15 @@ import (
 )
 
 type PipelineRunListFilter struct {
-	PipelineID   string
-	Status       string
-	CreatedAfter *time.Time // 仅返回此时间之后创建的构建（仪表盘跳转/时间筛选）
-	Page         int
-	PageSize     int
+	PipelineID string
+	// ApplicationIDs 可见应用集合过滤（聚合列表资源级隔离）：非 nil 时仅返回
+	// 归属这些应用的流水线 run（经 pipelines 表关联）；空 slice 即无可见应用，
+	// 返回空列表。nil 表示不过滤（admin 全量）
+	ApplicationIDs []string
+	Status         string
+	CreatedAfter   *time.Time // 仅返回此时间之后创建的构建（仪表盘跳转/时间筛选）
+	Page           int
+	PageSize       int
 }
 
 type PipelineRunListResult struct {
@@ -129,9 +133,23 @@ func (r *PipelineRepository) ListPipelines(ctx context.Context) ([]model.Pipelin
 func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunListFilter) (*PipelineRunListResult, error) {
 	filter.Page = ClampPage(filter.Page)
 	filter.PageSize = ClampPageSize(filter.PageSize, 10, 100)
+	paged := func() (*PipelineRunListResult, error) {
+		return &PipelineRunListResult{Items: []model.PipelineRun{}, Total: 0, Page: filter.Page, PageSize: filter.PageSize}, nil
+	}
+	// 可见应用集合过滤（聚合列表资源级隔离）：run 经 pipeline_id 关联应用，
+	// 子查询限定归属；非 nil 空 slice 即无可见应用，直接空列表（列表语义，不 404）
+	if filter.ApplicationIDs != nil {
+		if len(filter.ApplicationIDs) == 0 {
+			return paged()
+		}
+	}
 	query := r.db.WithContext(ctx).Model(&model.PipelineRun{})
 	if filter.PipelineID != "" {
 		query = query.Where("pipeline_id = ?", filter.PipelineID)
+	}
+	if filter.ApplicationIDs != nil {
+		query = query.Where("pipeline_id IN (?)", r.db.Model(&model.Pipeline{}).
+			Select("id").Where("application_id IN ?", filter.ApplicationIDs))
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)

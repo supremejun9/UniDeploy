@@ -291,7 +291,7 @@ func (h *PipelineHandler) GetGitRefsForPipeline(c *gin.Context) {
 // ListRuns
 //
 //	@Summary		构建历史列表
-//	@Description	分页返回流水线构建记录；/pipelines/{id}/runs 返回单条流水线的构建，/pipeline-runs 聚合返回全部（可按 pipeline_id/status 筛选）
+//	@Description	分页返回流水线构建记录；/pipelines/{id}/runs 返回单条流水线的构建，/pipeline-runs 聚合返回全部（可按 pipeline_id/status 筛选）。聚合路由按用户可见应用集合过滤（admin 全量，非成员不可见）
 //	@Tags			流水线
 //	@Produce		json
 //	@Security		BearerAuth
@@ -310,15 +310,32 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 		pipelineID = c.Query("pipeline_id")
 	}
 	// 单流水线构建历史（/pipelines/:id/runs）：按 pipeline→应用归属校验；
-	// 聚合路由（/pipeline-runs 无 pipeline_id）维持 pipelines:view 权限语义
-	if pipelineID != "" && !h.requirePipelineVisible(c, pipelineID) {
-		return
-	}
+	// 聚合路由（/pipeline-runs 无 pipeline_id）按用户可见应用集合过滤（R01
+	// 资源级隔离，与 SSE 可见性同口径 VisibleApplicationIDs），防止持
+	// pipelines:view 的用户翻页枚举全部应用的 run 元数据
 	filter := repository.PipelineRunListFilter{
 		PipelineID: pipelineID,
 		Status:     c.Query("status"),
 		Page:       page,
 		PageSize:   pageSize,
+	}
+	if pipelineID == "" {
+		user := middleware.GetUser(c)
+		if user.Role != model.RoleAdmin {
+			visible, err := h.members.VisibleApplicationIDs(c.Request.Context(), user.ID)
+			if err != nil {
+				response.Fail(c, errx.Internal("加载应用可见性失败"))
+				return
+			}
+			ids := make([]string, 0, len(visible))
+			for id := range visible {
+				ids = append(ids, id)
+			}
+			// 非 nil 即开启过滤：空集由 repo 层返回空列表（列表语义，不 404）
+			filter.ApplicationIDs = ids
+		}
+	} else if !h.requirePipelineVisible(c, pipelineID) {
+		return
 	}
 	if v := c.Query("created_after"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
