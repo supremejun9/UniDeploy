@@ -36,8 +36,6 @@ import {
   Typography,
 } from 'antd'
 import dayjs from 'dayjs'
-import relativeTime from 'dayjs/plugin/relativeTime'
-import 'dayjs/locale/zh-cn'
 import {
   getDashboardActivity,
   getDashboardDrift,
@@ -52,6 +50,7 @@ import TopologyCard from '../components/dashboard/TopologyCard'
 import { formatDuration } from '../utils/format'
 import GlassCard from '../components/ui/GlassCard'
 import EmptyState from '../components/EmptyState'
+import RelativeTime from '../components/ui/RelativeTime'
 import Reveal from '../components/ui/Reveal'
 import StatCard from '../components/ui/StatCard'
 import StatusPill from '../components/ui/StatusPill'
@@ -67,8 +66,6 @@ import type {
   EnvironmentHealth,
 } from '../types/dashboard'
 
-dayjs.extend(relativeTime)
-dayjs.locale('zh-cn')
 ensureUdChartTheme()
 // SSE 推送常态驱动刷新（useSSEInvalidation），轮询仅作断线/丢推送的 60s 兜底
 const POLL_FALLBACK_MS = 60000
@@ -561,6 +558,7 @@ function ActivityTimeline({
             color: toneHex[meta.tone],
             children: (
               <span
+                className="ud-clickable"
                 style={{ cursor: 'pointer' }}
                 onClick={() => onSelect(item)}
                 role="button"
@@ -580,7 +578,7 @@ function ActivityTimeline({
                   </Typography.Text>
                 )}
                 <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
-                  {dayjs(item.created_at).fromNow()}
+                  <RelativeTime value={item.created_at} />
                 </Typography.Text>
               </span>
             ),
@@ -782,7 +780,7 @@ function DriftList({ summary, loading }: { summary?: DriftSummary; loading: bool
             <StatusPill tone="neutral">{item.environment}</StatusPill>
           </Space>
           <Typography.Text type="secondary">
-            {dayjs(item.checked_at).fromNow()} 检出
+            <RelativeTime value={item.checked_at} suffix=" 检出" />
           </Typography.Text>
         </div>
       ))}

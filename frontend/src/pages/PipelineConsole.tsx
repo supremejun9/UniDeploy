@@ -4,7 +4,6 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { FileTextOutlined, PartitionOutlined, RocketOutlined } from '@ant-design/icons'
 import { Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
 import { listApplicationOptions } from '../api/applications'
 import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
@@ -13,6 +12,7 @@ import StatusTag, { BUILD_STATUS_TEXT } from '../components/StatusTag'
 import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
+import RelativeTime from '../components/ui/RelativeTime'
 import StatusPill from '../components/ui/StatusPill'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -106,7 +106,7 @@ export default function PipelineConsolePage({
       title: '触发时间',
       dataIndex: 'created_at',
       width: 165,
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      render: (v) => <RelativeTime value={v} />,
     },
     {
       title: '应用',

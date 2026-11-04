@@ -30,6 +30,7 @@ import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
+import RelativeTime from '../components/ui/RelativeTime'
 import StatusPill from '../components/ui/StatusPill'
 import { formatDuration } from '../utils/format'
 import { pageParam } from '../utils/params'
@@ -182,7 +183,7 @@ export default function DeploymentHistoryPage({
       title: '部署时间',
       dataIndex: 'created_at',
       width: 170,
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      render: (v) => <RelativeTime value={v} />,
     },
     {
       title: '应用',

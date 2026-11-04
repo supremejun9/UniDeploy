@@ -4,7 +4,6 @@ import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tansta
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
-import dayjs from 'dayjs'
 import {
   deleteApplication,
   listApplications,
@@ -18,6 +17,7 @@ import EmptyState from '../../components/EmptyState'
 import GradientButton from '../../components/ui/GradientButton'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
+import RelativeTime from '../../components/ui/RelativeTime'
 import { colors } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
@@ -191,7 +191,7 @@ export default function ApplicationListPage() {
       title: '创建时间',
       dataIndex: 'created_at',
       width: 160,
-      render: (t: string) => dayjs(t).format('YYYY-MM-DD HH:mm'),
+      render: (t) => <RelativeTime value={t} />,
     },
     ...(canDelete
       ? [
