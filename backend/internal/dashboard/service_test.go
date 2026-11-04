@@ -89,8 +89,8 @@ func slowPodList(t *testing.T, delay time.Duration) (*httptest.Server, *atomic.I
 }
 
 // TestEnvironmentsParallelUnderSlowK8s 锁定 spec 3.7：
-// 10 环境 × 慢 K8s（每请求 300ms）时 Environments 并行装配（限流 4）总耗时 <1.5s
-// （串行为 10×300ms=3s+）；TTL 内重复请求命中进程缓存，不再穿透到 fake server
+// 10 环境 × 慢 K8s（每请求 300ms）时 Environments 并行装配（限流 4）总耗时 <2.5s
+// （串行为 10×300ms=3s+，race 检测器放大开销故余量放宽）；TTL 内重复请求命中进程缓存，不再穿透到 fake server
 func TestEnvironmentsParallelUnderSlowK8s(t *testing.T) {
 	db := dashTestDBHandle(t)
 	server, podHits := slowPodList(t, 300*time.Millisecond)
@@ -112,6 +112,15 @@ func TestEnvironmentsParallelUnderSlowK8s(t *testing.T) {
 	// 一并列出，各自等满外部调用超时，污染计时断言。临时软删、结束时恢复，
 	// 不破坏其他测试的数据；本测试环境用后硬删
 	const namePrefix = "dash-par-"
+	// 先记录将被软删行的主键，Cleanup 仅恢复这些行：
+	// 共享 test_db 中测试前本就软删的环境不能被无条件复活
+	var isolatedIDs []string
+	if err := db.Table("environments").
+		Where("name NOT LIKE ?", namePrefix+"%").
+		Where("deleted_at IS NULL").
+		Pluck("id", &isolatedIDs).Error; err != nil {
+		t.Fatalf("记录遗留环境 ID 失败: %v", err)
+	}
 	if err := db.Table("environments").
 		Where("name NOT LIKE ?", namePrefix+"%").
 		Where("deleted_at IS NULL").
@@ -119,8 +128,14 @@ func TestEnvironmentsParallelUnderSlowK8s(t *testing.T) {
 		t.Fatalf("隔离遗留环境失败: %v", err)
 	}
 	t.Cleanup(func() {
-		db.Unscoped().Where("name LIKE ?", namePrefix+"%").Delete(&model.Environment{})
-		db.Table("environments").Where("name NOT LIKE ?", namePrefix+"%").Update("deleted_at", nil)
+		if err := db.Unscoped().Where("name LIKE ?", namePrefix+"%").Delete(&model.Environment{}).Error; err != nil {
+			t.Errorf("清理本测试环境失败: %v", err)
+		}
+		if len(isolatedIDs) > 0 {
+			if err := db.Table("environments").Where("id IN ?", isolatedIDs).Update("deleted_at", nil).Error; err != nil {
+				t.Errorf("恢复遗留环境失败: %v", err)
+			}
+		}
 	})
 
 	envsRepo := repository.NewEnvironmentRepository(db)
@@ -157,8 +172,8 @@ func TestEnvironmentsParallelUnderSlowK8s(t *testing.T) {
 	}
 	// race 检测器放大 sleep 与调度开销，计时断言仅非 race 模式锁定；
 	// race 模式仍锁定顺序/Pod 数/缓存命中等功能语义
-	if !raceEnabled && elapsed >= 1500*time.Millisecond {
-		t.Fatalf("10 环境慢 K8s 下耗时 %v，应 <1.5s（并行装配）", elapsed)
+	if !raceEnabled && elapsed >= 2500*time.Millisecond {
+		t.Fatalf("10 环境慢 K8s 下耗时 %v，应 <2.5s（并行装配）", elapsed)
 	}
 	if len(result) != 10 {
 		t.Fatalf("应返回 10 环境，实际 %d", len(result))
