@@ -119,11 +119,12 @@ var (
 		Name: "unideploy_sse_clients",
 		Help: "当前活跃的 SSE 事件推送连接数量",
 	})
-	// SSEEventsDroppedTotal SSE 慢客户端事件丢弃计数：
-	// 客户端消费通道满时事件被丢弃（不阻塞分发器），依赖前端兜底轮询补偿
+	// SSEEventsDroppedTotal SSE 事件丢弃计数（三种来源聚合，无 label 区分）：
+	// 实时 fanout 慢客户端、断线重放队满、Redis bridge 发布队满，
+	// 依赖前端兜底轮询补偿
 	SSEEventsDroppedTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "unideploy_sse_events_dropped_total",
-		Help: "SSE 推送因客户端消费过慢被丢弃的事件数量",
+		Help: "SSE dropped events total (slow client fanout, replay queue full, redis bridge publish queue full)",
 	})
 	// ArtifactStorageBytes 制品存储占用磁盘字节数（周期扫描根目录累计）
 	ArtifactStorageBytes = promauto.NewGauge(prometheus.GaugeOpts{
