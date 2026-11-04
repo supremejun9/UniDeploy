@@ -39,10 +39,22 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
             page_size: 100,
             application_id: applicationId,
           })
-          return res.items
+          return { name: repo.name, items: res.items, total: res.total }
         }),
       )
-      return perRepo.flat().sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+      // 单页 100 条保护上限：某仓库 items 少于 total 说明被截断，去重后一次性提示
+      const truncated = new Set<string>()
+      for (const repo of perRepo) {
+        if (repo.items.length < repo.total) truncated.add(repo.name)
+      }
+      if (truncated.size > 0) {
+        message.warning(
+          `仓库 ${[...truncated].join('、')} 关联制品超过 100 条，仅显示前 100 条`,
+        )
+      }
+      return perRepo
+        .flatMap((repo) => repo.items)
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
     },
     enabled: !!reposQuery.data,
   })

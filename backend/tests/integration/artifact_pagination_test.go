@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"testing"
 )
 
@@ -212,11 +213,18 @@ func TestListArtifactsApplicationFilter(t *testing.T) {
 		upload(repo2ID, uploads2)
 	})
 
-	fetch := func(repoID string, applicationID string) (versions []string, appIDs []string, total int64) {
+	fetch := func(repoID string, applicationID string, search string) (versions []string, appIDs []string, total int64) {
 		t.Helper()
-		query := ""
+		params := url.Values{}
 		if applicationID != "" {
-			query = "?application_id=" + applicationID
+			params.Set("application_id", applicationID)
+		}
+		if search != "" {
+			params.Set("search", search)
+		}
+		query := ""
+		if len(params) > 0 {
+			query = "?" + params.Encode()
 		}
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet,
 			"/api/v1/artifact-repositories/"+repoID+"/artifacts"+query, adminTok, nil), http.StatusOK, 0)
@@ -240,7 +248,7 @@ func TestListArtifactsApplicationFilter(t *testing.T) {
 	}
 
 	t.Run("应用 A 过滤仅返回关联制品", func(t *testing.T) {
-		versions, appIDs, total := fetch(repo1ID, appAID)
+		versions, appIDs, total := fetch(repo1ID, appAID, "")
 		if len(versions) != 2 || total != 2 {
 			t.Fatalf("repo1 过滤应用 A 应返回 2 条 + total=2，实际 %v + total=%d", versions, total)
 		}
@@ -251,13 +259,13 @@ func TestListArtifactsApplicationFilter(t *testing.T) {
 		}
 	})
 	t.Run("过滤后 total 为过滤计数而非仓库总数", func(t *testing.T) {
-		_, _, total := fetch(repo1ID, appBID)
+		_, _, total := fetch(repo1ID, appBID, "")
 		if total != 1 {
 			t.Fatalf("repo1 过滤应用 B 应 total=1，实际 %d", total)
 		}
 	})
 	t.Run("与其他仓库制品隔离", func(t *testing.T) {
-		versions, _, _ := fetch(repo1ID, appAID)
+		versions, _, _ := fetch(repo1ID, appAID, "")
 		for _, v := range versions {
 			if len(v) >= 3 && v[:2] == "f2" {
 				t.Fatalf("repo1 过滤结果不应包含 repo2 制品: %s", v)
@@ -265,9 +273,22 @@ func TestListArtifactsApplicationFilter(t *testing.T) {
 		}
 	})
 	t.Run("不带 application_id 时行为不变", func(t *testing.T) {
-		versions, _, total := fetch(repo1ID, "")
+		versions, _, total := fetch(repo1ID, "", "")
 		if len(versions) != 4 || total != 4 {
 			t.Fatalf("不带过滤应返回全量 4 条 + total=4，实际 %v + total=%d", versions, total)
+		}
+	})
+	t.Run("search 与 application_id 组合过滤", func(t *testing.T) {
+		// search=f1-a 独立命中版本 f1-a1/f1-a2（文件名固定 app.tar.gz 不参与命中），
+		// 组合应用 A 过滤后仍应为同两条，且 application_id 逐条为 appA
+		versions, appIDs, total := fetch(repo1ID, appAID, "f1-a")
+		if len(versions) != 2 || total != 2 {
+			t.Fatalf("search=f1-a + 应用 A 过滤应返回 2 条 + total=2，实际 %v + total=%d", versions, total)
+		}
+		for _, id := range appIDs {
+			if id != appAID {
+				t.Fatalf("组合过滤结果应全部 application_id==appA，实际含 %s", id)
+			}
 		}
 	})
 }
