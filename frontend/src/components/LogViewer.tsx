@@ -87,6 +87,7 @@ interface LogViewerProps {
  * - 长行不折行（whiteSpace: pre），容器横向滚动——终端语义，行号依赖等高对齐
  * - ANSI 颜色码渲染走 parseAnsiLineCached，解析结果按行内容缓存
  * - 关键词搜索 200ms debounce；匹配计数封顶前 50000 行
+ * - Enter（搜索框）跳当前视口之后下一条匹配，末尾回绕
  * - 内容变化时自动滚动到底部（受控模式下由 follow 决定）
  * - 用户手动上滚后暂停自动跟随，出现"滚动到底部"按钮
  * - 一键复制 / 下载全部日志
@@ -187,16 +188,28 @@ export default function LogViewer({
     return out
   }, [range, lines, kw, showLineNumbers])
 
-  // 匹配计数封顶：超长日志只扫前 50000 行
+  // 匹配扫描封顶：超长日志只扫前 50000 行；行号数组供 Enter 跳转复用
   const match = useMemo(() => {
-    if (!kw) return { count: 0, capped: false }
+    if (!kw) return { count: 0, capped: false, lineIdxs: [] as number[] }
     const n = Math.min(lines.length, MATCH_SCAN_LIMIT)
-    let count = 0
+    const lineIdxs: number[] = []
     for (let i = 0; i < n; i++) {
-      if (lines[i].toLowerCase().includes(kw)) count++
+      if (lines[i].toLowerCase().includes(kw)) lineIdxs.push(i)
     }
-    return { count, capped: lines.length > MATCH_SCAN_LIMIT }
+    return { count: lineIdxs.length, capped: lines.length > MATCH_SCAN_LIMIT, lineIdxs }
   }, [lines, kw])
+
+  // Enter 跳转：定位当前视口之后的下一条匹配，末尾回绕到第一条；无匹配不动作
+  const jumpToNextMatch = () => {
+    const el = boxRef.current
+    if (!el || match.lineIdxs.length === 0) return
+    const currentLine = Math.floor(el.scrollTop / LINE_HEIGHT)
+    const next = match.lineIdxs.find((i) => i > currentLine) ?? match.lineIdxs[0]
+    followRef.current = false
+    el.scrollTop = next * LINE_HEIGHT
+    setScrollTop(el.scrollTop)
+    setShowJump(true)
+  }
 
   const copyAll = async () => {
     if (!plainText) {
@@ -239,14 +252,15 @@ export default function LogViewer({
             {match.count} 行匹配{match.capped ? `（前 ${MATCH_SCAN_LIMIT} 行）` : ''}
           </span>
         )}
-        <Input
+        <Input.Search
           size="small"
           allowClear
           placeholder="搜索日志…"
           prefix={<Typography.Text style={{ fontSize: 12, color: 'rgba(201,209,217,0.45)' }}>⌕</Typography.Text>}
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
-          style={{ width: 180 }}
+          onSearch={jumpToNextMatch}
+          style={{ width: 200 }}
         />
         {extra}
         {showJump && (

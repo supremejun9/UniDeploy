@@ -150,6 +150,51 @@ describe('LogViewer', () => {
     scrollSpy.mockRestore()
   })
 
+  it('Enter 跳当前视口之后下一条匹配，末尾回绕第一条', () => {
+    vi.useFakeTimers()
+    mockViewport(400)
+    const lines = Array.from({ length: 60 }, (_, i) =>
+      i === 5 || i === 20 || i === 40 ? 'hit here' : `row-${i}`,
+    )
+    const { container } = render(<LogViewer lines={lines} />)
+    const pre = container.querySelector('pre') as HTMLElement
+    const input = screen.getByPlaceholderText('搜索日志…')
+    fireEvent.change(input, { target: { value: 'hit' } })
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(screen.getByText('3 行匹配')).toBeInTheDocument()
+    // antd 底层 rc-input 以 keyUp Enter 复位 keyLock，模拟真实键盘需成对派发
+    const pressEnter = () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+      fireEvent.keyUp(input, { key: 'Enter' })
+    }
+    pressEnter()
+    expect(pre.scrollTop).toBe(5 * LINE_HEIGHT)
+    pressEnter()
+    expect(pre.scrollTop).toBe(20 * LINE_HEIGHT)
+    pressEnter()
+    expect(pre.scrollTop).toBe(40 * LINE_HEIGHT)
+    // 已到最后一条匹配：回绕到第一条
+    pressEnter()
+    expect(pre.scrollTop).toBe(5 * LINE_HEIGHT)
+    vi.useRealTimers()
+  })
+
+  it('无匹配时 Enter 不动作', () => {
+    vi.useFakeTimers()
+    render(<LogViewer lines={['alpha', 'beta']} />)
+    const input = screen.getByPlaceholderText('搜索日志…')
+    fireEvent.change(input, { target: { value: 'zzz' } })
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.keyUp(input, { key: 'Enter' })
+    expect((document.querySelector('pre') as HTMLElement).scrollTop).toBe(0)
+    vi.useRealTimers()
+  })
+
   it('超长行不折行：行与容器均 whiteSpace pre，容器可横向滚动', () => {
     const long = 'x'.repeat(2000)
     const { container } = render(<LogViewer lines={[long]} />)

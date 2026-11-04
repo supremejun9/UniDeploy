@@ -4,6 +4,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { FileTextOutlined, PartitionOutlined, RocketOutlined } from '@ant-design/icons'
 import { Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
 import { listApplicationOptions } from '../api/applications'
 import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
@@ -106,6 +107,9 @@ export default function PipelineConsolePage({
       title: '触发时间',
       dataIndex: 'created_at',
       width: 165,
+      // 仅客户端排序当前页（服务端分页语义不变）
+      sorter: (a, b) => dayjs(a.created_at).valueOf() - dayjs(b.created_at).valueOf(),
+      defaultSortOrder: 'descend',
       render: (v) => <RelativeTime value={v} />,
     },
     {
@@ -158,6 +162,7 @@ export default function PipelineConsolePage({
       title: '耗时',
       dataIndex: 'duration_seconds',
       width: 90,
+      sorter: (a, b) => (a.duration_seconds ?? 0) - (b.duration_seconds ?? 0),
       render: (v: number | null) => <span className="ud-mono">{formatDuration(v)}</span>,
     },
     {

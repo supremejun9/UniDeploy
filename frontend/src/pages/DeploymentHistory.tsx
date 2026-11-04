@@ -183,6 +183,9 @@ export default function DeploymentHistoryPage({
       title: '部署时间',
       dataIndex: 'created_at',
       width: 170,
+      // 仅客户端排序当前页（服务端分页语义不变）
+      sorter: (a, b) => dayjs(a.created_at).valueOf() - dayjs(b.created_at).valueOf(),
+      defaultSortOrder: 'descend',
       render: (v) => <RelativeTime value={v} />,
     },
     {
@@ -233,6 +236,7 @@ export default function DeploymentHistoryPage({
       title: '耗时',
       dataIndex: 'duration_seconds',
       width: 90,
+      sorter: (a, b) => (a.duration_seconds ?? 0) - (b.duration_seconds ?? 0),
       render: (v: number | null) => formatDuration(v),
     },
     {
