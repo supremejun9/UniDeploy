@@ -54,8 +54,8 @@ const pageTitles: Record<string, string> = {
   '/records': '发布记录',
   '/deployments/pending-approvals': '待审批',
   // DAG 流水线详情族：/dag 前缀只命中编排页，不误吞 /dag-runs（后续以 - 相连）
-  '/deployments/pipelines/dag': '流水线编排',
-  '/deployments/pipelines/dag-runs': 'DAG 运行详情',
+  '/pipelines/dag': '流水线编排',
+  '/pipelines/dag-runs': 'DAG 运行详情',
   '/takeover/tasks': '接管任务详情',
   '/takeover/preview': '反推结果预览',
   '/artifacts': '制品管理',

@@ -31,7 +31,7 @@ function invalidatePipelineDebounced(queryClient: QueryClient): void {
 /** deployment 事件 payload 中可安全 merge 进 DeploymentRecord 行的字段
  *  （字段名与 types/deployment.ts 的 snake_case 对齐；environment_name 不是
  *  record 顶层字段、duration/finished_at 等终态字段不在 payload 内，均不参与 patch） */
-const DEPLOYMENT_PATCH_FIELDS = ['status', 'image_tag', 'operator', 'namespace'] as const
+const DEPLOYMENT_PATCH_FIELDS = ['status', 'image_tag', 'operator', 'namespace', 'rollback_from'] as const
 
 /**
  * 批次 4.14 行内 patch：用事件 payload 直接改写 react-query 缓存中的部署行，

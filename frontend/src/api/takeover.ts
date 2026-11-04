@@ -57,7 +57,7 @@ export function listTakeoverTasks(params?: {
     '/v1/takeover/tasks',
     {
       ...(params?.page != null ? { page: String(params.page) } : {}),
-      ...(params?.pageSize != null ? { pageSize: String(params.pageSize) } : {}),
+      ...(params?.pageSize != null ? { page_size: String(params.pageSize) } : {}),
     },
     15_000,
   )

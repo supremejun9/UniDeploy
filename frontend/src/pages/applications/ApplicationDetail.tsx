@@ -32,7 +32,10 @@ export default function ApplicationDetailPage() {
   const navigate = useNavigate()
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净
   const [searchParams, setSearchParams] = useSearchParams()
-  const tab = searchParams.get('tab') ?? 'info'
+  // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
+  const VALID_TABS = ['info', 'template', 'deployments', 'pipeline', 'pods', 'artifacts', 'members']
+  const rawTab = searchParams.get('tab') ?? 'info'
+  const tab = VALID_TABS.includes(rawTab) ? rawTab : 'info'
 
   const appQuery = useQuery({
     queryKey: ['application', id],
