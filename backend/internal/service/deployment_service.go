@@ -481,7 +481,7 @@ func (s *DeploymentService) goExecuteDeployment(recordID string, app *model.Appl
 // （接管迁移首部署干跑校验把关）→ 发布 created 事件 → 启动状态轮询。
 // 业务错误（40901 等）原样收敛；ArgoCD 调用类裸错误包装为 503 语义
 func (s *DeploymentService) executeDeployment(ctx context.Context, recordID string, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec) error {
-	// 全局并发上限（批次 3.5）：排队等待发生在 UpdateStartedAt 之前，等待中的
+	// 全局并发上限（批次 3.5）：排队等待发生在 started_at 写入之前，等待中的
 	// 记录保持 pending 且 started_at 为空（列表按此装配「排队中 #N」位次）；
 	// 排队超过后台链预算（pollTimeout+30s）即放弃，收敛 failed
 	if err := s.acquireInflight(ctx); err != nil {
@@ -492,18 +492,28 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	if err != nil {
 		return err
 	}
-	// 执行前复核（批次 3.5 排队窗口防误执行）：排队等待期间记录可能已脱离
-	// pending（如 Webhook 携带外部 sync 旧终态误收敛），已非 pending 时放弃
-	// 执行——不写 ArgoCD、不写 started_at、不发布事件，防止终态记录被二次执行
+	// 执行前复核（批次 3.5 排队窗口防误执行，第一道防线）：排队等待期间记录可能
+	// 已脱离 pending（如 Webhook 携带外部 sync 旧终态误收敛），已非 pending 时
+	// 快速放弃执行——不写 ArgoCD、不写 started_at、不发布事件，同时省信号量占用
 	if record.Status != model.DeploymentStatusPending {
 		logger.L.Info("部署记录已脱离排队态，放弃执行",
 			zap.String("deployment", recordID), zap.String("status", record.Status))
 		return nil
 	}
-	// 执行起点落库：耗时统计（finish/轮询终态与 Webhook 快速终态的 duration_seconds
-	// 均以 started_at 为基准）+ 记录脱离「排队」态（重启恢复改走轮询跟踪而非重建执行链）
-	if err := s.deploys.UpdateStartedAt(ctx, recordID, time.Now()); err != nil {
+	// 执行起点落库（第二道防线，TOCTOU 条件写闭环）：仅当记录仍为 pending 且
+	// started_at 为空时写入——覆盖复核通过后、ArgoCD 写入前 Webhook 将记录标
+	// 终态的并发窗口；耗时统计（finish/轮询终态与 Webhook 快速终态的
+	// duration_seconds 均以 started_at 为基准）+ 记录脱离「排队」态（重启恢复
+	// 改走轮询跟踪而非重建执行链）。命中 0 行即记录已脱离可执行态，放弃执行
+	// （不写 ArgoCD、不 finish），与复核失败路径同处理
+	started, err := s.deploys.UpdateStartedAtIfPending(ctx, recordID, time.Now())
+	if err != nil {
 		return err
+	}
+	if !started {
+		logger.L.Info("部署记录已脱离排队态（条件写未命中），放弃执行",
+			zap.String("deployment", recordID))
+		return nil
 	}
 	// 应用绑定镜像凭证时先下发 dockerconfigjson Secret，再以 Helm 参数注入
 	// imagePullSecrets（与受理路径原同步语义一致）；未绑定返回空串不注入

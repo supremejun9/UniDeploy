@@ -395,6 +395,22 @@ func (r *DeploymentRepository) UpdateStartedAt(ctx context.Context, id string, s
 		}).Error
 }
 
+// UpdateStartedAtIfPending 条件写开始时间（TOCTOU 闭环）：仅当记录仍为 pending
+// 且 started_at 为空时写入，返回是否有行被更新——后台执行链复核通过后、ArgoCD
+// 写入前记录被 Webhook 标终态的并发窗口内命中 0 行，调用方据此放弃执行
+func (r *DeploymentRepository) UpdateStartedAtIfPending(ctx context.Context, id string, startedAt time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ? AND status = ? AND started_at IS NULL", id, model.DeploymentStatusPending).
+		Updates(map[string]any{
+			"started_at": startedAt,
+			"updated_at": time.Now(),
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
 // CountActiveByEnvironment 统计环境内在途部署数（环境删除前置校验）
 func (r *DeploymentRepository) CountActiveByEnvironment(ctx context.Context, environmentID string) (int64, error) {
 	var n int64
