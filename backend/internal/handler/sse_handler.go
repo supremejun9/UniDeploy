@@ -214,4 +214,3 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 		}
 	}
 }
-

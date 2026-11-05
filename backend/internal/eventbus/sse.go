@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/unideploy/unideploy/internal/metrics"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
 )
@@ -67,6 +68,16 @@ func (h *SSEHub) Name() string { return "sse" }
 // error——SSE 是尽力而为推送，失败不应触发整条事件退避重试（重试语义只属于
 // 落库订阅者：通知/Webhook）
 func (h *SSEHub) OnEvent(_ context.Context, evt Event) error {
+	// pipeline.node_log 在 hub 层整体跳过：SSE 通道对该 topic 零消费方
+	// （实时日志走 WebSocket、历史回看走 log_snapshot API）；node_log 的
+	// content 透传经 visible 的空 application_id fail-open 有泄露面（DAG
+	// 取消后 resolver 返回空 ID 时全量放行），且一次性 uuid 写入 SSE id:
+	// 行会污染 Last-Event-ID 重放锚点。OnEvent 是 hub fanout 唯一入口
+	// （publish 钩子仅此处调用，bridge 订阅端 LocalFanout 的消息源头即该
+	// publish），单点 return 同时切断本地 fanout 与 Redis bridge 广播
+	if evt.Topic == model.TopicPipelineNodeLog {
+		return nil
+	}
 	if !strings.HasPrefix(evt.Topic, "deployment.") && !strings.HasPrefix(evt.Topic, "pipeline.") {
 		return nil
 	}

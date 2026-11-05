@@ -7,10 +7,12 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/eventbus"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/middleware"
@@ -169,6 +171,124 @@ func TestSSEStreamPushesDeploymentEvents(t *testing.T) {
 	case line := <-found:
 		t.Fatalf("非成员连接不应收到事件推送，实际 %s", line)
 	case <-time.After(2 * time.Second):
+	}
+}
+
+// TestSSEStreamSkipsPipelineNodeLog node_log 通道隔离（hub 层跳过验收）：
+// 走 PipelineEventSink.LogAppended 真实链路直推 node_log（resolver 故意返回
+// 空 application_id，复现 finding 中 fail-open 泄露场景），随后经事件表分发
+// 一条 pipeline.node_status 状态事件——SSE 流应只送达状态事件，node_log 零帧；
+// bridge publish 钩子（跨副本广播路径）同样不得出现 node_log
+func TestSSEStreamSkipsPipelineNodeLog(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	hub := eventbus.NewSSEHub()
+	// 记录经跨副本 publish 钩子广播的 topic（OnEvent 跳过须同时覆盖该路径）
+	var pubMu sync.Mutex
+	var published []string
+	hub.SetPublisher(func(evt eventbus.Event) {
+		pubMu.Lock()
+		published = append(published, evt.Topic)
+		pubMu.Unlock()
+	})
+	srv := &http.Server{Handler: newSSEEngine(hub, nil)}
+	cleanEventBusTables(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("启动 SSE 测试服务失败: %v", err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	baseURL := "http://" + ln.Addr().String() + "/api/v1/events/stream"
+
+	// 造数：连接用户（ops-user）对 visibleApp 持成员记录（可见性快照依据，
+	// 独立用户避免与既有用例的成员记录冲突）
+	visibleApp := "00000000-0000-0000-0000-00000000ce01"
+	viewerTok, _ := testJWT.Generate("00000000-0000-0000-0000-00000000a003", "ops-user", model.RoleOps, 0)
+	if err := testDB.Create(&model.ApplicationMember{
+		ApplicationID: visibleApp,
+		UserID:        "00000000-0000-0000-0000-00000000a003",
+		Role:          "owner",
+	}).Error; err != nil {
+		t.Fatalf("创建成员记录失败: %v", err)
+	}
+
+	// 连接先行（成员用户视角；node_log 空 application_id 时 visible 本会
+	// fail-open 放行——修复后 hub 层直接跳过，任何视角零帧）
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL, nil)
+	req.Header.Set("Authorization", "Bearer "+viewerTok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE 连接失败: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	reader := bufio.NewReader(resp.Body)
+	if retry, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(retry, "retry: ") {
+		t.Fatalf("SSE 首帧应为 retry 提示，实际 %q err=%v", retry, err)
+	}
+
+	// node_log 直推（先于状态事件入队：若回归，首帧即 node_log）
+	runID, _ := uuid.Parse("00000000-0000-0000-0000-00000000pr01")
+	nodeRunID, _ := uuid.Parse("00000000-0000-0000-0000-00000000nd01")
+	sink := eventbus.NewPipelineEventSink(
+		repository.NewPlatformEventRepository(testDB), hub,
+		func(context.Context, string) string { return "" }, // 模拟 resolver ctx 取消/DB 错误
+	)
+	sink.LogAppended(t.Context(), runID, nodeRunID, "secret build line leaked-2026")
+
+	// 状态事件走事件表 + dispatcher 分发（与真实链路一致）
+	eventsRepo := repository.NewPlatformEventRepository(testDB)
+	if err := eventsRepo.Publish(t.Context(), model.TopicPipelineNodeStatus, model.AggregatePipeline, runID.String(), model.JSONValue{
+		"run_id":         runID.String(),
+		"node_run_id":    nodeRunID.String(),
+		"status":         "succeeded",
+		"application_id": visibleApp,
+	}); err != nil {
+		t.Fatalf("发布节点状态事件失败: %v", err)
+	}
+	runEventDispatch(t, eventbus.NewDispatcher(eventsRepo, hub))
+
+	// 首帧必为状态事件：data 携带原始 topic，不得是 node_log 的 content
+	event, data := readSSEEvent(t, reader)
+	if event != "pipeline.updated" || !strings.Contains(data, model.TopicPipelineNodeStatus) {
+		t.Fatalf("首帧应为 pipeline.node_status 状态事件，实际 event=%s data=%s", event, data)
+	}
+	if strings.Contains(data, model.TopicPipelineNodeLog) || strings.Contains(data, "leaked-2026") {
+		t.Fatalf("node_log 不应进入 SSE 通道: event=%s data=%s", event, data)
+	}
+
+	// 后续 2 秒窗口内不应再有帧（node_log 零帧；读阻塞独立 goroutine，
+	// Cleanup 关闭连接后随读错误退出）
+	frames := make(chan string, 4)
+	go func() {
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(line, "event: ") {
+				frames <- line
+				return
+			}
+		}
+	}()
+	select {
+	case line := <-frames:
+		t.Fatalf("node_log 之后不应有额外 SSE 帧，实际 %s", line)
+	case <-time.After(2 * time.Second):
+	}
+
+	// bridge 广播路径：publish 钩子只见状态事件，node_log 不应被广播
+	pubMu.Lock()
+	defer pubMu.Unlock()
+	for _, topic := range published {
+		if topic == model.TopicPipelineNodeLog {
+			t.Fatalf("node_log 不应经 bridge publish 广播（已广播: %v）", published)
+		}
+	}
+	if len(published) != 1 || published[0] != model.TopicPipelineNodeStatus {
+		t.Fatalf("publish 钩子应仅广播 1 条 node_status，实际 %v", published)
 	}
 }
 
