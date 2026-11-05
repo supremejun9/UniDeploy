@@ -4,29 +4,33 @@ import { subscribeEvents, type SSEEvent } from './sse'
 import type { Paged } from '../types/api'
 import type { DeploymentRecord, DeploymentStatusResult } from '../types/deployment'
 
-let dashboardDebounceTimer: ReturnType<typeof setTimeout> | null = null
-/** dashboard 聚合失效 10s 去抖：部署生命周期连发多条事件时合并为一次重拉 */
-function invalidateDashboardDebounced(queryClient: QueryClient): void {
-  if (dashboardDebounceTimer) return // 窗口内已有待执行失效，合并
-  dashboardDebounceTimer = setTimeout(() => {
-    dashboardDebounceTimer = null
-    for (const key of ['dashboard-overview', 'dashboard-activity', 'dashboard-trends', 'dashboard-dora']) {
-      void queryClient.invalidateQueries({ queryKey: [key] })
-    }
-  }, 10_000)
+/** SSE 失效去抖（窗口内多事件合并一次 refetch）：同窗后续调用直接合并，窗口结算自动复位 timer */
+function debounceInvalidate(
+  keys: readonly string[],
+  ms: number,
+): (queryClient: QueryClient) => void {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  return (queryClient) => {
+    if (timer) return // 窗口内已有待执行失效，合并
+    timer = setTimeout(() => {
+      timer = null
+      for (const key of keys) {
+        void queryClient.invalidateQueries({ queryKey: [key] })
+      }
+    }, ms)
+  }
 }
 
-let pipelineDebounceTimer: ReturnType<typeof setTimeout> | null = null
+/** dashboard 聚合失效 10s 去抖：部署生命周期连发多条事件时合并为一次重拉 */
+const invalidateDashboardDebounced = debounceInvalidate(
+  ['dashboard-overview', 'dashboard-activity', 'dashboard-trends', 'dashboard-dora'],
+  10_000,
+)
 /** pipeline 列表聚合失效 10s 去抖：运行期节点状态/日志事件连发时合并为一次重拉 */
-function invalidatePipelineDebounced(queryClient: QueryClient): void {
-  if (pipelineDebounceTimer) return // 窗口内已有待执行失效，合并
-  pipelineDebounceTimer = setTimeout(() => {
-    pipelineDebounceTimer = null
-    for (const key of ['pipeline-runs', 'pipeline-runs-all', 'pipeline']) {
-      void queryClient.invalidateQueries({ queryKey: [key] })
-    }
-  }, 10_000)
-}
+const invalidatePipelineDebounced = debounceInvalidate(
+  ['pipeline-runs', 'pipeline-runs-all', 'pipeline'],
+  10_000,
+)
 
 /** deployment 事件 payload 中可安全 merge 进 DeploymentRecord 行的字段
  *  （字段名与 types/deployment.ts 的 snake_case 对齐；environment_name 不是
@@ -87,9 +91,9 @@ export function useSSEInvalidation(): void {
             queryClient.invalidateQueries({ queryKey: ['approval-detail', evt.id] })
             queryClient.invalidateQueries({ queryKey: ['approval-steps', evt.id] })
             queryClient.invalidateQueries({ queryKey: ['deployment-resources', evt.id] })
-          queryClient.invalidateQueries({ queryKey: ['deployment-events', evt.id] })
-          queryClient.invalidateQueries({ queryKey: ['deployment-pod-log', evt.id] })
-          queryClient.invalidateQueries({ queryKey: ['application-pods'] })
+            queryClient.invalidateQueries({ queryKey: ['deployment-events', evt.id] })
+            queryClient.invalidateQueries({ queryKey: ['deployment-pod-log', evt.id] })
+            queryClient.invalidateQueries({ queryKey: ['application-pods'] })
           }
           queryClient.invalidateQueries({ queryKey: ['pending-approvals'] })
           queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })

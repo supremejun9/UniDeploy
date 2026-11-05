@@ -16,7 +16,7 @@ export interface SSEEvent {
   image_tag?: string
   operator?: string
   namespace?: string
-  environment_name?: string
+  rollback_from?: string
 }
 
 type SSEListener = (evt: SSEEvent) => void

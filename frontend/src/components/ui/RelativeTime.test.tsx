@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import dayjs from 'dayjs'
+import { describe, expect, it } from 'vitest'
 import RelativeTime from './RelativeTime'
 
 describe('RelativeTime', () => {

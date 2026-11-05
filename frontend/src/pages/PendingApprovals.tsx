@@ -19,14 +19,11 @@ import {
   Steps,
   Table,
   Tag,
-  Tooltip,
   Typography,
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import relativeTime from 'dayjs/plugin/relativeTime'
-import 'dayjs/locale/zh-cn'
 import EmptyState from '../components/EmptyState'
 import {
   approveDeployment,
@@ -41,11 +38,9 @@ import DisabledWithReason from '../components/DisabledWithReason'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
+import RelativeTime from '../components/ui/RelativeTime'
 import { colors } from '../theme/tokens'
 import type { DeploymentRecord } from '../types/deployment'
-
-dayjs.extend(relativeTime)
-dayjs.locale('zh-cn')
 
 const URGENT_THRESHOLD_MS = 4 * 3600000
 
@@ -163,7 +158,7 @@ function ApprovalDrawer({
         </Descriptions.Item>
         <Descriptions.Item label="发起人">{record.operator}</Descriptions.Item>
         <Descriptions.Item label="发起时间">
-          {dayjs(record.created_at).format('YYYY-MM-DD HH:mm:ss')}（{dayjs(record.created_at).fromNow()}）
+          <RelativeTime value={record.created_at} />
         </Descriptions.Item>
         <Descriptions.Item label="申请说明">{record.description || '-'}</Descriptions.Item>
         {approval && (
@@ -282,9 +277,7 @@ export default function PendingApprovalsPage() {
       title: '发起时间',
       dataIndex: 'created_at',
       width: 170,
-      render: (v: string) => (
-        <Tooltip title={dayjs(v).format('YYYY-MM-DD HH:mm:ss')}>{dayjs(v).fromNow()}</Tooltip>
-      ),
+      render: (v: string) => <RelativeTime value={v} />,
     },
     {
       title: '申请说明',
