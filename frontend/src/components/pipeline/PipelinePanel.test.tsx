@@ -22,7 +22,7 @@ vi.mock('../../api/settings', async (original) => ({
 
 const pipeline: Pipeline = {
   id: 'pipe-1', application_id: 'app-1', jenkins_job_name: 'team/office-bpm',
-  jenkins_params: { BRANCH: 'main' }, auto_trigger: false, created_at: '', updated_at: '',
+  jenkins_params: { BRANCH: 'main' }, variables: {}, auto_trigger: false, created_at: '', updated_at: '',
 }
 
 function show(onDeploy?: () => void) {
@@ -178,12 +178,12 @@ it('构建历史展示来源徽标：Jenkins 蓝色 / Native 绿色', async () =
   vi.mocked(listPipelineRuns).mockResolvedValue({ items: [
     {
       id: 'run-j', pipeline_id: 'pipe-1', jenkins_build_id: 9, status: 'success', triggered_by: 'owner',
-      parameters: {}, started_at: null, finished_at: null, duration_seconds: 5, created_at: '',
+      parameters: {}, started_at: null, finished_at: null, duration_seconds: 5, created_at: '', updated_at: '',
     },
     {
       id: 'run-n', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'native', status: 'running',
       triggered_by: 'owner', parameters: {}, started_at: null, finished_at: null,
-      duration_seconds: null, created_at: '',
+      duration_seconds: null, created_at: '', updated_at: '',
     },
   ], total: 2, page: 1, page_size: 20 })
   show()
@@ -197,7 +197,7 @@ it('构建成功后使用接管应用的 GitOps 发布入口', async () => {
   const onDeploy = vi.fn()
   vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{
     id: 'run-1', pipeline_id: 'pipe-1', jenkins_build_id: 12, status: 'success', triggered_by: 'owner',
-    parameters: {}, started_at: null, finished_at: null, duration_seconds: 10, created_at: '',
+    parameters: {}, started_at: null, finished_at: null, duration_seconds: 10, created_at: '', updated_at: '',
   }], total: 1, page: 1, page_size: 20 })
   show(onDeploy)
   expect(await screen.findByText('#12')).toBeInTheDocument()

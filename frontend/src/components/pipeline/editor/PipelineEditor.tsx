@@ -253,9 +253,10 @@ function EditorInner({
       if (pendingDropped.current.length > 0) {
         messageApi.info(`空阶段不会被保存（已忽略）：${pendingDropped.current.join('、')}`)
       }
-      setSaveWarnings(result.warnings ?? [])
-      if ((result.warnings ?? []).length > 0) {
-        messageApi.warning(`编排已保存，存在 ${result.warnings.length} 条变量引用警告，可在保存按钮下方逐条定位`)
+      const warnings = result.warnings ?? []
+      setSaveWarnings(warnings)
+      if (warnings.length > 0) {
+        messageApi.warning(`编排已保存，存在 ${warnings.length} 条变量引用警告，可在保存按钮下方逐条定位`)
       } else {
         messageApi.success('编排已保存')
       }

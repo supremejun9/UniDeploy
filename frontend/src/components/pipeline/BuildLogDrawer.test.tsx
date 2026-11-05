@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import BuildLogDrawer from './BuildLogDrawer'
 import { getPipelineRunLogs, getPipelineRunStatus } from '../../api/pipelines'
-import type { PipelineRun, PipelineRunLogs } from '../../types/pipeline'
+import type { PipelineRun } from '../../types/pipeline'
 
 vi.mock('../../api/pipelines', async (original) => ({
   ...(await original<typeof import('../../api/pipelines')>()),
@@ -39,7 +39,12 @@ afterEach(() => {
 
 function show(run: PipelineRun) {
   vi.mocked(getPipelineRunStatus).mockResolvedValue(run)
-  vi.mocked(getPipelineRunLogs).mockResolvedValue({ lines: [], next: 0, status: run.status } as PipelineRunLogs)
+  vi.mocked(getPipelineRunLogs).mockResolvedValue({
+    lines: [],
+    next: 0,
+    status: run.status,
+    finished: run.status !== 'running' && run.status !== 'pending',
+  })
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <BuildLogDrawer run={run} onClose={() => {}} onRunUpdate={() => undefined} />
@@ -58,7 +63,8 @@ const nativeRunning: PipelineRun = {
   started_at: null,
   finished_at: null,
   duration_seconds: null,
-  created_at: '',
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
 }
 
 describe('BuildLogDrawer 渲染', () => {

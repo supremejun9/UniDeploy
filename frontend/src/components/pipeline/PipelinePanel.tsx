@@ -46,8 +46,9 @@ import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 import { pairsToRecord, recordToPairs, type ParamPair } from './panelParamUtils'
 import PipelineConfigModal, { type PipelineFormValues } from './PipelineConfigModal'
 import TriggerBuildModal, { type TriggerFormValues } from './TriggerBuildModal'
+import BuildLogDrawer from './BuildLogDrawer'
 
-export { default as BuildLogDrawer } from './BuildLogDrawer'
+export { BuildLogDrawer }
 
 /** 后端 404 表示应用未配置流水线，属正常业务空态而非加载错误 */
 function isNotFound(error: unknown): boolean {
@@ -192,6 +193,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         setTriggerOpen(false)
         setHighlightRunId(failure.run_id)
         window.setTimeout(() => setHighlightRunId(null), 30000)
+        const now = new Date().toISOString()
         setLogsRun({
           id: failure.run_id,
           pipeline_id: pipeline?.id ?? '',
@@ -200,10 +202,11 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           triggered_by: user?.username ?? '',
           parameters: pairsToRecord(triggerForm.getFieldValue('params') as ParamPair[]),
           started_at: null,
-          finished_at: new Date().toISOString(),
+          finished_at: now,
           duration_seconds: null,
           failure_detail: failure.failure_detail ?? null,
-          created_at: new Date().toISOString(),
+          created_at: now,
+          updated_at: now,
         })
         await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
         return

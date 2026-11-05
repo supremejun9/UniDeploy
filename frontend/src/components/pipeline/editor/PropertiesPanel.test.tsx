@@ -160,8 +160,8 @@ describe('PropertiesPanel 属性面板', () => {
   it('approval 节点审批人从用户列表搜索选择并回写 config', async () => {
     const { listUsers } = await import('../../../api/users')
     vi.mocked(listUsers).mockResolvedValue([
-      { id: 'u1', username: 'alice', email: '', role: 'admin', roles: ['admin'], created_at: '', updated_at: '' },
-      { id: 'u2', username: 'bob', email: '', role: 'ops', roles: ['ops'], created_at: '', updated_at: '' },
+      { id: 'u1', username: 'alice', email: '', role: 'admin', roles: ['admin'], auth_source: 'local', created_at: '', updated_at: '' },
+      { id: 'u2', username: 'bob', email: '', role: 'ops', roles: ['ops'], auth_source: 'local', created_at: '', updated_at: '' },
     ])
     const onChange = vi.fn()
     withClient(

@@ -262,7 +262,7 @@ export interface PipelineRunViewProps {
  * 每秒自 tick 的运行耗时文本（叶子组件）：把 1s 重渲染隔离在自身，
  * 避免运行页整页（含 ReactFlow 画布）每秒重绘。
  */
-export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; finishedAt?: string }) {
+export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; finishedAt?: string | null }) {
   const [, setTick] = useState(0)
   const active = !finishedAt
   useEffect(() => {

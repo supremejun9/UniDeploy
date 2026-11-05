@@ -96,7 +96,7 @@ describe('RunNode 状态样式', () => {
       nodeType: 'buildkit',
       get status() {
         reads += 1
-        return 'running'
+        return 'running' as const
       },
     }
     const ui = (selected?: boolean) => (

@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { useSSEInvalidation } from './useSSEInvalidation'
 import type { Paged } from '../types/api'
 import type { DeploymentRecord, DeploymentStatusResult } from '../types/deployment'
@@ -32,7 +32,7 @@ function setup() {
 }
 
 function countCalls(
-  spy: ReturnType<typeof vi.spyOn>,
+  spy: MockInstance<QueryClient['invalidateQueries']>,
   key: string,
 ): number {
   return spy.mock.calls.filter((args) => {
@@ -40,11 +40,6 @@ function countCalls(
     return filters?.queryKey?.[0] === key
   }).length
 }
-
-// countCalls 形参为宽 MockInstance 签名，与具体 invalidateQueries spy 的泛型
-// 不兼容（基线存量瑕疵，存量用例不动）；新增用例经此对齐类型
-const asCountSpy = (spy: ReturnType<typeof setup>['spy']): Parameters<typeof countCalls>[0] =>
-  spy as unknown as Parameters<typeof countCalls>[0]
 
 describe('useSSEInvalidation dashboard 去抖', () => {
   beforeEach(() => {
@@ -112,8 +107,7 @@ describe('useSSEInvalidation dashboard 去抖', () => {
   })
 
   it('pipeline 粗 key 走 10s 去抖：连发节点状态事件合并为一次失效', () => {
-    const { spy: rawSpy, unmount } = setup()
-    const spy = asCountSpy(rawSpy)
+    const { spy, unmount } = setup()
     emit('pipeline.node_status', 'dep-1', 'run-1')
     emit('pipeline.node_status', 'dep-1', 'run-2')
     emit('pipeline.node_status', 'dep-1', 'run-3')
@@ -127,8 +121,7 @@ describe('useSSEInvalidation dashboard 去抖', () => {
   })
 
   it('事件携带 run_id 时 run 级查询即时失效，不等待去抖窗口', () => {
-    const { spy: rawSpy, unmount } = setup()
-    const spy = asCountSpy(rawSpy)
+    const { spy, unmount } = setup()
     emit('pipeline.node_status', 'dep-1', 'run-9')
     expect(countCalls(spy, 'pipeline-run')).toBe(1)
     const filters = spy.mock.calls.find((args) => {
