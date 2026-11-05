@@ -385,18 +385,7 @@ func TestQueuedDeploymentIgnoresArgoCDWebhook(t *testing.T) {
 	}
 	_ = json.Unmarshal(hold.Data, &holdRec)
 	cleanupDeploymentRecord(t, holdRec.ID)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		var started int64
-		if err := testDB.Model(&model.DeploymentRecord{}).
-			Where("id = ? AND started_at IS NOT NULL", holdRec.ID).Count(&started).Error; err != nil {
-			t.Fatalf("查询执行位记录失败: %v", err)
-		}
-		if started == 1 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitDeploymentStarted(t, holdRec.ID)
 
 	// 第二个受理进入排队（pending 且 started_at 为空）
 	queued := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{

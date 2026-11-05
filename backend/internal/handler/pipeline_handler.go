@@ -188,14 +188,20 @@ func (h *PipelineHandler) requirePipelineVisible(c *gin.Context, pipelineID stri
 	return true
 }
 
-// requirePipelineRunVisible 按构建记录 ID 操作接口的归属判定（R01）：run→pipeline→应用无归属统一 404
-func (h *PipelineHandler) requirePipelineRunVisible(c *gin.Context, runID string) bool {
+// requirePipelineRunVisible 校验当前用户可见该 pipeline run（R01 应用成员归属，
+// 非成员 404）。两个 handler 共用（批次4 复核收敛重复谓词）。
+func requirePipelineRunVisible(c *gin.Context, members *service.ApplicationMemberService, runID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequirePipelineRunVisible(c.Request.Context(), runID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := members.RequirePipelineRunVisible(c.Request.Context(), runID, user.ID, user.Role == model.RoleAdmin); err != nil {
 		response.Fail(c, err)
 		return false
 	}
 	return true
+}
+
+// requirePipelineRunVisible 按构建记录 ID 操作接口的归属判定（R01）：run→pipeline→应用无归属统一 404
+func (h *PipelineHandler) requirePipelineRunVisible(c *gin.Context, runID string) bool {
+	return requirePipelineRunVisible(c, h.members, runID)
 }
 
 // TriggerBuild

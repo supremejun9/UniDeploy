@@ -57,6 +57,11 @@ GITLAB_BRANCH=main \
 - 每个条目附带：模板名、渲染一致性（none/minor/major + diff）、GitLab commit SHA、ArgoCD Application 名、错误原因；
 - 任务页 3s 轮询，任务到达终态后停止。
 
+**破坏性变更**（无版本化，外部直调脚本需同步修改）：
+
+- 分页参数：`limit/offset` → `page/page_size`（`page` 从 1 起，`page_size` 默认 20、上限 100）；
+- 响应体：`{"tasks": [...]}` → `{"items": [...], "total", "page", "page_size"}`，取列表由 `data.tasks` 改读 `data.items`，总数改读 `data.total`。
+
 ### 2.2 告警建议
 
 现有 Prometheus 规则无接管专项指标，上线初期建议人工巡检 + 以下临时手段：

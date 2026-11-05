@@ -3,7 +3,6 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
-	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/response"
 )
@@ -22,12 +21,7 @@ func NewPipelineApprovalHandler(svc *service.PipelineApprovalService, members *s
 // requirePipelineRunVisible 审批接口的归属判定（R01）：
 // 运行记录不存在或对应应用无归属统一 404（先于审批人判定）
 func (h *PipelineApprovalHandler) requirePipelineRunVisible(c *gin.Context, runID string) bool {
-	user := middleware.GetUser(c)
-	if err := h.members.RequirePipelineRunVisible(c.Request.Context(), runID, user.ID, user.Role == model.RoleAdmin); err != nil {
-		response.Fail(c, err)
-		return false
-	}
-	return true
+	return requirePipelineRunVisible(c, h.members, runID)
 }
 
 // GetNodeApproval
