@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -41,48 +40,10 @@ func ValidateAppName(name string) error {
 	return nil
 }
 
-// imageTagCache 镜像 Tag 列表短 TTL 缓存：部署表单/详情页高频刷新时
-// 避免每次直连镜像仓库（外部 registry 拉取通常数百毫秒起）。
-type imageTagCache struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	entries map[string]imageTagCacheEntry
-}
-
-type imageTagCacheEntry struct {
-	tags      []registry.TagInfo
-	expiresAt time.Time
-}
-
-func newImageTagCache(ttl time.Duration) *imageTagCache {
-	return &imageTagCache{ttl: ttl, entries: map[string]imageTagCacheEntry{}}
-}
-
-func (c *imageTagCache) get(key string) ([]registry.TagInfo, bool) {
-	// nil 安全：测试等场景手工构造 ApplicationService 未装配缓存时静默跳过
-	if c == nil {
-		return nil, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok || time.Now().After(e.expiresAt) {
-		return nil, false
-	}
-	return e.tags, true
-}
-
-func (c *imageTagCache) put(key string, tags []registry.TagInfo) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// 键空间为 应用×仓库×limit，量级极小；超限整体清空防膨胀
-	if len(c.entries) >= 512 {
-		c.entries = map[string]imageTagCacheEntry{}
-	}
-	c.entries[key] = imageTagCacheEntry{tags: tags, expiresAt: time.Now().Add(c.ttl)}
+// imageTagCache 镜像 Tag 列表短 TTL 缓存（simpleTTLCache 实例，30s TTL）：
+// 部署表单/详情页高频刷新时避免每次直连镜像仓库（外部 registry 拉取通常数百毫秒起）
+func newImageTagCache() *simpleTTLCache[[]registry.TagInfo] {
+	return newSimpleTTLCache[[]registry.TagInfo](30*time.Second, 512)
 }
 
 type ApplicationService struct {
@@ -92,8 +53,8 @@ type ApplicationService struct {
 	creds    *repository.RegistryCredentialRepository
 	envs     *repository.EnvironmentRepository
 	deploys  *repository.DeploymentRepository
-	// tagCache 镜像 Tag 列表缓存（ListImageTags 专用，30s TTL）
-	tagCache *imageTagCache
+	// tagCache 镜像 Tag 列表缓存（ListImageTags 专用）
+	tagCache *simpleTTLCache[[]registry.TagInfo]
 	// members 应用成员归属表（R01）：应用创建者自动写入 owner；
 	// 仅用于创建时的归属初始化，归属判定统一走 ApplicationMemberService
 	members *repository.ApplicationMemberRepository
@@ -139,7 +100,7 @@ func NewApplicationService(
 	members *repository.ApplicationMemberRepository,
 	argo ArgoCDClientFactory,
 ) *ApplicationService {
-	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(30 * time.Second)}
+	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache()}
 }
 
 type CreateApplicationInput struct {

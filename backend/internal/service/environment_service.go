@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -28,61 +27,18 @@ var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // 避免单个环境网络挂死拖住整轮探活
 const probeHealthTimeout = 45 * time.Second
 
-// envCountsCache 环境列表 counts 短 TTL 进程级缓存：环境列表页高频刷新时
-// 避免每次执行两个批量计数 SQL。语义与 imageTagCache 一致：nil 安全、
-// 超限整体清空；查询失败不上抛缓存（put 仅在计数成功后调用）
-type envCountsCache struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	entries map[string]cachedCounts
-}
-
-type cachedCounts struct {
-	counts  *model.EnvironmentCounts
-	expires time.Time
-}
-
-func newEnvCountsCache(ttl time.Duration) *envCountsCache {
-	return &envCountsCache{ttl: ttl, entries: map[string]cachedCounts{}}
-}
-
-func (c *envCountsCache) get(key string) (*model.EnvironmentCounts, bool) {
-	// nil 安全：测试等场景手工构造 EnvironmentService 未装配缓存时静默跳过
-	if c == nil {
-		return nil, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok || time.Now().After(e.expires) {
-		return nil, false
-	}
-	return e.counts, true
-}
-
-func (c *envCountsCache) put(key string, counts *model.EnvironmentCounts) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// 键空间为环境 ID，量级极小；超限整体清空防膨胀
-	if len(c.entries) >= 512 {
-		c.entries = map[string]cachedCounts{}
-	}
-	c.entries[key] = cachedCounts{counts: counts, expires: time.Now().Add(c.ttl)}
-}
-
 type EnvironmentService struct {
 	envs    *repository.EnvironmentRepository
 	deploys *repository.DeploymentRepository
 	apps    *repository.ApplicationRepository
-	// countsCache 环境列表 counts 装配缓存（List 专用，60s TTL）
-	countsCache *envCountsCache
+	// countsCache 环境列表 counts 装配缓存（List 专用，60s TTL）：环境列表页
+	// 高频刷新时避免每次执行两个批量计数 SQL。查询失败不上抛缓存
+	// （put 仅在计数成功后调用）
+	countsCache *simpleTTLCache[*model.EnvironmentCounts]
 }
 
 func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repository.DeploymentRepository, apps *repository.ApplicationRepository) *EnvironmentService {
-	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps, countsCache: newEnvCountsCache(60 * time.Second)}
+	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps, countsCache: newSimpleTTLCache[*model.EnvironmentCounts](60*time.Second, 512)}
 }
 
 type CreateEnvironmentInput struct {

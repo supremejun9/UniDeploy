@@ -34,50 +34,11 @@ const (
 	logSnapshotMaxBytes = 200 << 10
 )
 
-// gitRefsCache 分支/Tag 列表短 TTL 缓存（批次 3.3）：触发构建页高频打开
-// TAG 下拉时避免每次直连 GitLab（分支+Tag 双请求，外部 API 通常数百毫秒起）。
-// 语义与 imageTagCache 一致：nil 安全、超限整体清空
-type gitRefsCache struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	entries map[string]gitRefsCacheEntry
-}
-
-type gitRefsCacheEntry struct {
-	refs      *GitRefs
-	expiresAt time.Time
-}
-
-func newGitRefsCache(ttl time.Duration) *gitRefsCache {
-	return &gitRefsCache{ttl: ttl, entries: map[string]gitRefsCacheEntry{}}
-}
-
-func (c *gitRefsCache) get(key string) (*GitRefs, bool) {
-	// nil 安全：测试等场景手工构造 PipelineService 未装配缓存时静默跳过
-	if c == nil {
-		return nil, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok || time.Now().After(e.expiresAt) {
-		return nil, false
-	}
-	// 返回 *GitRefs 共享指针：调用方只读，不得 append/修改（缓存内引用同一底层数组）
-	return e.refs, true
-}
-
-func (c *gitRefsCache) put(key string, refs *GitRefs) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// 键空间为 应用×GitLab 实例×project，量级极小；超限整体清空防膨胀
-	if len(c.entries) >= 512 {
-		c.entries = map[string]gitRefsCacheEntry{}
-	}
-	c.entries[key] = gitRefsCacheEntry{refs: refs, expiresAt: time.Now().Add(c.ttl)}
+// gitRefsCache 分支/Tag 列表短 TTL 缓存（simpleTTLCache 实例，45s TTL）：
+// 触发构建页高频打开 TAG 下拉时避免每次直连 GitLab（分支+Tag 双请求，外部 API
+// 通常数百毫秒起）
+func newGitRefsCache() *simpleTTLCache[*GitRefs] {
+	return newSimpleTTLCache[*GitRefs](45*time.Second, 512)
 }
 
 type PipelineService struct {
@@ -90,8 +51,9 @@ type PipelineService struct {
 	events *repository.PlatformEventRepository
 	// gitlabRepos GitLab 仓库接入配置（可选）：读取应用源码仓分支/Tag 列表
 	gitlabRepos *repository.GitLabRepoRepository
-	// gitRefsCache 分支/Tag 列表缓存（ListGitRefs 专用，45s TTL）
-	gitRefsCache *gitRefsCache
+	// gitRefsCache 分支/Tag 列表缓存（ListGitRefs 专用）：get 命中返回共享指针，
+	// 调用方只读，不得 append/修改（缓存内引用同一底层数组）
+	gitRefsCache *simpleTTLCache[*GitRefs]
 	// dagEngine DAG 调度引擎（可选，main 装配）：provider=dag 的运行由此接管
 	dagEngine pipeline.Engine
 
@@ -118,7 +80,7 @@ func NewPipelineService(
 		pollInterval: 5 * time.Second,
 		pollTimeout:  30 * time.Minute,
 		pollers:      poller.NewManager[string]("build"),
-		gitRefsCache: newGitRefsCache(45 * time.Second),
+		gitRefsCache: newGitRefsCache(),
 	}
 	// 第三参数为默认引擎（现行部署形态单引擎，按其 ProviderName 注册；
 	// 其余引擎经 RegisterProvider 在构造期注入）

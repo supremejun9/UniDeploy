@@ -145,7 +145,7 @@ func TestEnvironmentCountsCacheReusesAndExpires(t *testing.T) {
 		envs:        repository.NewEnvironmentRepository(db),
 		deploys:     repository.NewDeploymentRepository(db),
 		apps:        repository.NewApplicationRepository(db),
-		countsCache: newEnvCountsCache(80 * time.Millisecond),
+		countsCache: newSimpleTTLCache[*model.EnvironmentCounts](80*time.Millisecond, 512),
 	}
 	ctx := context.Background()
 
@@ -203,7 +203,7 @@ func TestEnvironmentCountsCacheReusesAndExpires(t *testing.T) {
 }
 
 func TestEnvironmentCountsCacheLimit(t *testing.T) {
-	c := newEnvCountsCache(time.Minute)
+	c := newSimpleTTLCache[*model.EnvironmentCounts](time.Minute, 512)
 	for i := 0; i < 512; i++ {
 		c.put(strconv.Itoa(i), &model.EnvironmentCounts{})
 	}
