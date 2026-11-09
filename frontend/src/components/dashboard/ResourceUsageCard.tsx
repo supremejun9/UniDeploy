@@ -1,8 +1,10 @@
-import { Spin, Tooltip } from 'antd'
-import { DashboardOutlined, DatabaseOutlined, InfoCircleOutlined } from '@ant-design/icons'
+import { Tooltip } from 'antd'
+import { InfoCircleOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import StatCard from '../ui/StatCard'
 import type { ResourceUsage } from '../../types/dashboard'
+
+// CPU > 80% 数值拉预警色
+const CPU_WARN = 80
 
 export default function ResourceUsageCard({
   query,
@@ -12,7 +14,8 @@ export default function ResourceUsageCard({
   const data = query.data
   const cpu = data?.cpu_percent ?? null
   const memory = data?.memory_rss_bytes ?? null
-  const missing = query.isLoading ? '—' : '暂不可用'
+  const cpuText = cpu === null ? (data?.cpu_pending ? '采样中' : '—') : cpu.toFixed(1)
+
   return (
     <section className="ud-resource-summary" aria-label="程序资源使用情况">
       <div className="ud-resource-heading">
@@ -20,7 +23,8 @@ export default function ResourceUsageCard({
         <Tooltip
           title={
             <>
-              当前 UniDeploy 后端实例；CPU 100% 表示占用 1 个核心，内存为实际驻留内存（RSS）。
+              口径：当前 UniDeploy 后端实例。CPU 100% 表示占用 1 个核心，内存为实际驻留内存（RSS）；
+              集群级分配使用率需接入 K8s allocatable 指标，暂未提供。
               {data && (
                 <div>
                   更新于 {dayjs(data.sampled_at).format('HH:mm:ss')}
@@ -35,7 +39,6 @@ export default function ResourceUsageCard({
             <InfoCircleOutlined />
           </button>
         </Tooltip>
-        {query.isLoading && <Spin size="small" />}
         {query.isError && (
           <Tooltip title="资源数据获取失败，请点击顶部刷新按钮重试。已有数值为上次成功获取的数据。">
             <span className="ud-resource-error" role="alert">
@@ -45,22 +48,23 @@ export default function ResourceUsageCard({
         )}
       </div>
       <div className="ud-resource-metrics">
-        <StatCard
-          variant="inline"
-          title="CPU 使用率"
-          icon={<DashboardOutlined />}
-          value={cpu === null ? (data?.cpu_pending ? '采样中' : missing) : cpu.toFixed(1)}
-          suffix={cpu === null ? undefined : '%'}
-          tone="running"
-        />
-        <StatCard
-          variant="inline"
-          title="内存"
-          icon={<DatabaseOutlined />}
-          value={memory === null ? missing : (memory / 1024 / 1024).toFixed(1)}
-          suffix={memory === null ? undefined : 'MiB'}
-          tone="neutral"
-        />
+        <div className="ud-resource-cell">
+          <span className="ud-resource-name">CPU 使用率</span>
+          <span
+            className="ud-resource-val"
+            style={cpu !== null && cpu > CPU_WARN ? { color: 'var(--ud-error)' } : undefined}
+          >
+            {cpuText}
+            {cpu !== null && <span className="ud-resource-unit">%</span>}
+          </span>
+        </div>
+        <div className="ud-resource-cell">
+          <span className="ud-resource-name">内存</span>
+          <span className="ud-resource-val">
+            {memory === null ? '—' : (memory / 1024 / 1024).toFixed(1)}
+            {memory !== null && <span className="ud-resource-unit"> MiB</span>}
+          </span>
+        </div>
       </div>
     </section>
   )

@@ -16,6 +16,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined,
   BgColorsOutlined,
+  CodeSandboxOutlined,
   HistoryOutlined,
   PlusOutlined,
   QuestionOutlined,
@@ -24,7 +25,7 @@ import {
   SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
+import { Alert, Button, Popconfirm, Space, Spin, Tag, message } from 'antd'
 import {
   listPipelineNodes,
   listPipelineRuns,
@@ -42,6 +43,7 @@ import StageNode from './StageNode'
 import NodePalette from './NodePalette'
 import PropertiesPanel from './PropertiesPanel'
 import ShortcutsModal from './ShortcutsModal'
+import SpecifyImageModal, { type ImageTagTarget } from './SpecifyImageModal'
 import { metaOfNode } from '../dagMeta'
 import type { DagFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
@@ -300,23 +302,52 @@ function EditorInner({
     }
   }, [lastRunLoading, pipelineId, onOpenRun, messageApi])
 
+  // 指定镜像：面向画布上全部 buildkit 节点的镜像 Tag 批量/逐个回写（image_tag 写入节点 config）
+  const [specifyImageOpen, setSpecifyImageOpen] = useState(false)
+  const imageTargets = useMemo<ImageTagTarget[]>(
+    () =>
+      nodes
+        .filter((n) => n.nodeType === 'buildkit')
+        .map((n) => ({ nodeName: n.id, imageTag: typeof n.config.image_tag === 'string' ? n.config.image_tag : '' })),
+    [nodes],
+  )
+  const applyImageTag = useCallback(
+    (nodeName: string, imageTag: string) => {
+      const node = nodes.find((n) => n.id === nodeName)
+      if (!node) return
+      flow.updateNode(nodeName, { config: { ...node.config, image_tag: imageTag } })
+    },
+    [nodes, flow],
+  )
+  const openSpecifyImage = useCallback(() => {
+    if (imageTargets.length === 0) {
+      messageApi.info('画布上暂无镜像构建（BuildKit）节点：先从左侧节点库拖入一个')
+      return
+    }
+    setSpecifyImageOpen(true)
+  }, [imageTargets.length, messageApi])
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="ud-editor-page">
       {contextHolder}
-      <Space style={{ justifyContent: 'space-between', width: '100%' }}>
-        <Space>
+      <div className="ud-editor-toolbar">
+        <div className="ud-editor-toolbar-left">
           {onBack && (
-            <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
+            <Button className="ud-editor-btn" data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack}>
               返回
             </Button>
           )}
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            编排画布
-            {applicationName ? <Tag style={{ marginLeft: 8 }}>{applicationName}</Tag> : null}
-          </Typography.Title>
-        </Space>
-        <Space>
+          <div>
+            <div className="ud-editor-title">
+              编排画布
+              {applicationName ? <Tag style={{ marginLeft: 8 }}>{applicationName}</Tag> : null}
+            </div>
+            <div className="ud-editor-subtitle">拖拽节点、连线依赖，配置参数后全量保存</div>
+          </div>
+        </div>
+        <Space size={8} wrap>
           <Button
+            className="ud-editor-btn"
             icon={<UndoOutlined />}
             disabled={!flow.canUndo}
             data-testid="undo"
@@ -326,6 +357,7 @@ function EditorInner({
             撤销
           </Button>
           <Button
+            className="ud-editor-btn"
             icon={<RedoOutlined />}
             disabled={!flow.canRedo}
             data-testid="redo"
@@ -335,6 +367,7 @@ function EditorInner({
             重做
           </Button>
           <Button
+            className="ud-editor-btn"
             icon={<QuestionOutlined />}
             data-testid="open-shortcuts"
             title="画布快捷键（?）"
@@ -343,6 +376,7 @@ function EditorInner({
             快捷键
           </Button>
           <Button
+            className="ud-editor-btn"
             icon={<PlusOutlined />}
             data-testid="add-stage"
             onClick={() => flow.addStage()}
@@ -350,6 +384,7 @@ function EditorInner({
             添加阶段
           </Button>
           <Button
+            className="ud-editor-btn"
             icon={<BgColorsOutlined />}
             data-testid="auto-layout"
             title="按依赖深度整理各阶段列内行序"
@@ -361,6 +396,16 @@ function EditorInner({
             整理布局
           </Button>
           <Button
+            className="ud-editor-btn"
+            icon={<CodeSandboxOutlined />}
+            data-testid="specify-image"
+            title="批量设置画布上 BuildKit 节点的镜像 Tag"
+            onClick={openSpecifyImage}
+          >
+            指定镜像
+          </Button>
+          <Button
+            className="ud-editor-btn"
             icon={<RocketOutlined />}
             data-testid="trigger-build"
             loading={triggerMutation.isPending}
@@ -371,6 +416,7 @@ function EditorInner({
             触发构建
           </Button>
           <Button
+            className="ud-editor-btn"
             icon={<HistoryOutlined />}
             data-testid="open-last-run"
             loading={lastRunLoading}
@@ -395,7 +441,7 @@ function EditorInner({
             </Button>
           </Popconfirm>
         </Space>
-      </Space>
+      </div>
 
       {saveWarnings.length > 0 && (
         <Alert
@@ -451,22 +497,15 @@ function EditorInner({
         />
       )}
 
-      <div style={{ display: 'flex', gap: 12, alignItems: 'stretch' }}>
+      <div className="ud-editor-main">
         <NodePalette />
         <div
           ref={wrapperRef}
           data-testid="dag-canvas"
+          className="ud-editor-canvas"
           tabIndex={0}
           onKeyDown={onCanvasKeyDown}
           onDoubleClick={onCanvasDoubleClick}
-          style={{
-            flex: 1,
-            height: 620,
-            border: '1px solid rgba(0,0,0,0.08)',
-            borderRadius: 12,
-            overflow: 'hidden',
-            background: 'rgba(255,255,255,0.55)',
-          }}
         >
           {defsQuery.isLoading ? (
             <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
@@ -515,9 +554,10 @@ function EditorInner({
                   deleteKeyCode={['Backspace', 'Delete']}
                   defaultEdgeOptions={{ type: 'smoothstep' }}
                 >
-                  <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-                  <Controls showInteractive={false} />
+                  <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#CBD5E1" />
+                  <Controls showInteractive={false} className="ud-canvas-controls" />
                   <MiniMap
+                    position="top-right"
                     pannable
                     zoomable
                     bgColor="rgba(241,245,249,0.85)"
@@ -530,10 +570,11 @@ function EditorInner({
                     }
                     nodeStrokeWidth={2}
                   />
-                  <Panel position="bottom-center">
-                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                      连线：从节点右侧圆点拖到目标节点左侧圆点（仅限自左向右跨阶段）· 点击 ? 查看全部快捷键
-                    </Typography.Text>
+                  <Panel position="bottom-right">
+                    <div className="ud-canvas-tip">
+                      💡 <b>提示</b>：从节点右侧圆点拖到目标节点左侧圆点连线（仅限自左向右）；选中连线按
+                      Delete 断开。点击 <span className="ud-canvas-tip-key">?</span> 查看全部快捷键
+                    </div>
                   </Panel>
                 </ReactFlow>
               </div>
@@ -567,6 +608,15 @@ function EditorInner({
         />
       </div>
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <SpecifyImageModal
+        open={specifyImageOpen}
+        targets={imageTargets}
+        onCancel={() => setSpecifyImageOpen(false)}
+        onApply={(nodeName, imageTag) => {
+          applyImageTag(nodeName, imageTag)
+          messageApi.success(`已更新节点 ${nodeName} 的镜像 Tag`)
+        }}
+      />
     </div>
   )
 }

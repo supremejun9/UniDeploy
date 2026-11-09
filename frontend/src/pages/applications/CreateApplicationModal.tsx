@@ -84,6 +84,8 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     <Modal
       title="新建应用"
       open={open}
+      centered
+      width={520}
       onOk={handleOk}
       onCancel={onClose}
       confirmLoading={createMutation.isPending}
@@ -91,8 +93,16 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       okText="创建"
       cancelText="取消"
       destroyOnClose
+      styles={{
+        mask: { background: 'rgba(0, 0, 0, 0.45)', backdropFilter: 'blur(4px)' },
+      }}
     >
-      <Form form={form} layout="vertical" autoComplete="off">
+      <Form
+        form={form}
+        layout="vertical"
+        autoComplete="off"
+        initialValues={{ dockerfile_path: '/Dockerfile', registry_type: 'harbor' }}
+      >
         <Form.Item
           name="name"
           label="应用名称"
@@ -114,7 +124,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
         >
           <Input placeholder="https://git.example.com/team/user-service.git" />
         </Form.Item>
-        <Form.Item name="dockerfile_path" label="Dockerfile 路径" initialValue="/Dockerfile">
+        <Form.Item name="dockerfile_path" label="Dockerfile 路径">
           <Input placeholder="/Dockerfile" />
         </Form.Item>
         <Form.Item

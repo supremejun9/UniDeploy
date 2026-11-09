@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -13,8 +13,6 @@ import {
 import {
   Alert,
   Button,
-  Card,
-  Descriptions,
   Form,
   Skeleton,
   Space,
@@ -39,10 +37,11 @@ import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { formatDuration } from '../../utils/format'
+import { colors, radius } from '../../theme/tokens'
 import StatusTag, { BUILD_STATUS_TEXT } from '../StatusTag'
 import StatusPill from '../ui/StatusPill'
 import EmptyState from '../EmptyState'
-import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
+import type { Pipeline, PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 import { pairsToRecord, recordToPairs, type ParamPair } from './panelParamUtils'
 import PipelineConfigModal, { type PipelineFormValues } from './PipelineConfigModal'
 import TriggerBuildModal, { type TriggerFormValues } from './TriggerBuildModal'
@@ -53,6 +52,63 @@ export { BuildLogDrawer }
 /** 后端 404 表示应用未配置流水线，属正常业务空态而非加载错误 */
 function isNotFound(error: unknown): boolean {
   return axios.isAxiosError(error) && error.response?.status === 404
+}
+
+/** 触发规则栏：左键值对 + 右对齐触发方式胶囊；DAG 引擎无 Jenkins Job 字段，保持规范四列 */
+function RulesBar({ pipeline }: { pipeline: Pipeline }) {
+  const entries = Object.entries(pipeline.jenkins_params ?? {})
+  const pairs: { label: string; value: ReactNode }[] = []
+  if (pipeline.provider !== 'dag') {
+    pairs.push({
+      label: 'Jenkins Job',
+      value: (
+        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
+          {pipeline.jenkins_job_name}
+        </Typography.Text>
+      ),
+    })
+  }
+  pairs.push({
+    label: '默认参数',
+    value:
+      entries.length === 0 ? (
+        <Typography.Text type="secondary">-</Typography.Text>
+      ) : (
+        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
+          {entries.map(([k, v]) => `${k}=${v}`).join(' ')}
+        </Typography.Text>
+      ),
+  })
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '8px 40px',
+        padding: '10px 16px',
+        marginBottom: 16,
+        fontSize: 13,
+        background: '#F8FAFC',
+        border: '1px solid rgba(226, 232, 240, 0.8)',
+        borderRadius: radius.control,
+      }}
+    >
+      {pairs.map((p) => (
+        <span key={p.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <span style={{ color: colors.textSecondary, flexShrink: 0 }}>{p.label}</span>
+          {p.value}
+        </span>
+      ))}
+      <span style={{ marginLeft: 'auto' }}>
+        {pipeline.auto_trigger ? (
+          <StatusPill tone="success">Git push 自动构建</StatusPill>
+        ) : (
+          <StatusPill tone="neutral">仅手动触发</StatusPill>
+        )}
+      </span>
+    </div>
+  )
 }
 
 interface PipelinePanelProps {
@@ -307,9 +363,13 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     {
       title: '操作',
       key: 'actions',
-      width: 190,
+      width: 260,
+      align: 'right',
       render: (_, record) => (
-        <Space size={4}>
+        <Space
+          size={4}
+          style={{ display: 'flex', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}
+        >
           <Button
             size="small"
             icon={<FileTextOutlined />}
@@ -345,14 +405,30 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   ]
 
   return (
-    <Card
-      title={`流水线${applicationName ? ` · ${applicationName}` : ''}`}
-      extra={
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => {
-            void queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
-            void pipelineQuery.refetch()
-          }} />
+    <div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          marginBottom: 16,
+        }}
+      >
+        <Typography.Text strong style={{ fontSize: 14, color: colors.textPrimary }}>
+          流水线{applicationName ? ` · ${applicationName}` : ''}
+        </Typography.Text>
+        <Space wrap>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => {
+              void queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+              void pipelineQuery.refetch()
+            }}
+          >
+            刷新
+          </Button>
           {pipeline && canManage && (
             <Button icon={<EditOutlined />} onClick={openConfig}>
               修改配置
@@ -374,8 +450,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             </Button>
           )}
         </Space>
-      }
-    >
+      </div>
       {pipelineQuery.isLoading ? (
         <Skeleton active paragraph={{ rows: 4 }} />
       ) : pipelineQuery.isError ? (
@@ -396,38 +471,14 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         )
       ) : pipeline ? (
         <>
-          <Descriptions
-            bordered
-            size="small"
-            column={{ xs: 1, sm: 2, md: 3 }}
-            style={{ marginBottom: 16 }}
-          >
-            {pipeline?.provider !== 'dag' && (
-              <Descriptions.Item label="Jenkins Job">
-                <Typography.Text code>{pipeline.jenkins_job_name}</Typography.Text>
-              </Descriptions.Item>
-            )}
-            <Descriptions.Item label="默认参数">
-              {Object.entries(pipeline.jenkins_params ?? {}).length === 0
-                ? '-'
-                : Object.entries(pipeline.jenkins_params)
-                    .map(([k, v]) => `${k}=${v}`)
-                    .join(' ')}
-            </Descriptions.Item>
-            <Descriptions.Item label="自动触发">
-              {pipeline.auto_trigger ? (
-                <StatusPill tone="success">Git push 自动构建</StatusPill>
-              ) : (
-                <StatusPill tone="neutral">仅手动触发</StatusPill>
-              )}
-            </Descriptions.Item>
-          </Descriptions>
+          <RulesBar pipeline={pipeline} />
           <Table<PipelineRun>
             rowKey="id"
             size="middle"
             columns={columns}
             dataSource={runsQuery.data?.items ?? []}
             loading={runsQuery.isFetching && !runsQuery.data}
+            scroll={{ x: 'max-content' }}
             rowClassName={(r) => (r.id === highlightRunId ? 'pipeline-row-highlight' : '')}
             pagination={{
               pageSize: 20,
@@ -486,6 +537,6 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           }}
         />
       )}
-    </Card>
+    </div>
   )
 }

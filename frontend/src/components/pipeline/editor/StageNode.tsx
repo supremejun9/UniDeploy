@@ -1,10 +1,9 @@
 import { memo, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
-import { Button, Dropdown, Input, Tag, Tooltip } from 'antd'
+import { Button, Dropdown, Input, Tooltip } from 'antd'
 import { COL_WIDTH } from './stageModel'
 import { NODE_TYPE_META } from '../dagMeta'
-import { NODE_CARD_RADIUS } from '../nodeCardStyle'
 import { colors } from '../../../theme/tokens'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { StageFlowNode } from './types'
@@ -56,12 +55,12 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
       style={{
         width: COL_WIDTH,
         height: data.height,
-        borderRadius: NODE_CARD_RADIUS,
-        border: '1.5px dashed rgba(100,116,139,0.38)',
-        background: 'rgba(241,245,249,0.66)',
+        borderRadius: 16,
+        border: '1px solid rgba(226,232,240,0.9)',
+        background: 'rgba(255,255,255,0.92)',
         display: 'flex',
         flexDirection: 'column',
-        boxShadow: 'inset 0 1px 6px rgba(148,163,184,0.12)',
+        boxShadow: '0 1px 2px rgba(15,23,42,0.05)',
       }}
     >
       {/* 列头：名称 + 节点数 + 删除 */}
@@ -73,7 +72,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
           alignItems: 'center',
           gap: 6,
           padding: '0 8px 0 14px',
-          borderBottom: '1px dashed rgba(100,116,139,0.28)',
+          borderBottom: '1px solid #F1F5F9',
         }}
       >
         {editing ? (
@@ -95,9 +94,9 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               style={{
                 flex: 1,
                 minWidth: 0,
-                fontWeight: 600,
-                fontSize: 13,
-                color: '#334155',
+                fontWeight: 700,
+                fontSize: 12,
+                color: '#0F172A',
                 cursor: 'text',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -108,7 +107,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
             </span>
           </Tooltip>
         )}
-        <Tag style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>{data.childCount}</Tag>
+        <span style={{ fontSize: 10, color: '#94A3B8', flexShrink: 0 }}>{data.childCount} 任务</span>
         {interactive && (
           <Tooltip title={data.childCount > 0 ? '请先移走或删除列内节点' : '删除该空阶段'}>
             <Button
@@ -132,18 +131,16 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
           <Dropdown menu={menu} trigger={['click']}>
             <div
               data-testid={`stage-add-${data.name}`}
+              className="ud-stage-add"
               style={{
-                height: 44,
-                borderRadius: 8,
-                border: '1.5px dashed rgba(100,116,139,0.45)',
+                height: 36,
+                borderRadius: 10,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 4,
-                color: '#64748B',
                 fontSize: 12,
                 cursor: 'pointer',
-                background: 'rgba(255,255,255,0.5)',
                 userSelect: 'none',
               }}
             >

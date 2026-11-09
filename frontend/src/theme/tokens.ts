@@ -19,18 +19,19 @@ export const colors = {
 export const sidebar = {
   backgroundStart: '#FFFFFF',
   backgroundEnd: '#FFFFFF',
-  selected: '#F3EFFF',
-  hover: '#F5F5F5',
-  text: '#18181B',
-  brand: '#4F46E5',
-  brandEnd: '#312E81',
+  // 菜单激活态：蓝底 blue-50 + 亮蓝 brand；未激活 slate-600，悬停 slate-100
+  selected: '#EFF6FF',
+  hover: '#F1F5F9',
+  text: '#475569',
+  brand: '#2563EB',
+  brandEnd: '#1D4ED8',
 } as const
 
 export const gradients = {
   brand: `linear-gradient(135deg, ${colors.primary} 0%, ${colors.primarySecondary} 100%)`,
   brandWide: `linear-gradient(90deg, ${colors.primary} 0%, ${colors.accent} 100%)`,
-  // 全站背景基底：纵向明度渐变，比白卡深一档以撑出卡片轮廓
-  page: 'linear-gradient(180deg, #F4F7F5 0%, #EEF3F0 100%)',
+  // 全站背景基底：纯白大背景，白卡靠细边框与双层阴影区分轮廓
+  page: 'linear-gradient(180deg, #FFFFFF 0%, #FFFFFF 100%)',
 } as const
 
 // 主色的透明度变体（底色/表头等弱化场景）；容器档位为实色白
@@ -40,10 +41,10 @@ export const alpha = {
   elevated: '#FFFFFF',
 } as const
 
-// 阴影中性化：极轻双层常态 + 悬浮单层加深，不染品牌色
+// 阴影：slate 细边框 + 双层（近距 shadow-sm 撑边界 + 远距软阴影撑体积），不染品牌色
 export const shadows = {
-  card: '0 3px 16px rgba(0, 0, 0, 0.025)',
-  cardHover: '0 5px 18px rgba(0, 0, 0, 0.06)',
+  card: '0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 16px rgba(15, 23, 42, 0.03)',
+  cardHover: '0 2px 4px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.08)',
 } as const
 
 export const radius = {
@@ -63,10 +64,10 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
 }
 
-// 实色白卡：品牌淡绿细边代替玻璃模糊（与 motion.css --ud-glass-border 对齐）
+// 实色白卡：slate-200/80 细边在纯白底上撑出边界（与 motion.css --ud-glass-border 对齐）
 export const glass = {
   background: '#FFFFFF',
-  border: '1px solid #E7EEEA',
+  border: '1px solid rgba(226, 232, 240, 0.8)',
 } as const
 
 // 终端/日志深底档：Pod 终端、日志查看器、YAML 预览共用（GitHub 深色语义，非品牌色）

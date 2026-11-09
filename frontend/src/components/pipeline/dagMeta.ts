@@ -113,6 +113,8 @@ export interface PaletteItem extends NodeTypeMeta {
   key: string
   /** node_name 前缀（notify-1 / test-1 / lint-1 …） */
   prefix: string
+  /** 节点库卡片一句话说明（画布卡片摘要走 nodeSummary，与此互不复用） */
+  desc: string
 }
 
 const item = (p: PaletteItem): PaletteItem => p
@@ -123,14 +125,15 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
     key: 'basic',
     title: '基础任务',
     items: [
-      item({ key: 'shell', type: 'shell', label: 'Shell 脚本', prefix: 'shell', icon: CodeOutlined, color: pipelineNodeTypes.shell, defaultConfig: { image: 'alpine:3.20', script: '' }, hint: NODE_TYPE_META.shell.hint }),
-      item({ key: 'notify', type: 'notify', label: '消息通知', prefix: 'notify', icon: BellOutlined, color: pipelineNodeTypes.notify, defaultConfig: { ...NODE_TYPE_META.notify.defaultConfig }, hint: NODE_TYPE_META.notify.hint }),
-      item({ key: 'approval', type: 'approval', label: '人工审批', prefix: 'approval', icon: SafetyCertificateOutlined, color: pipelineNodeTypes.approval, defaultConfig: { ...NODE_TYPE_META.approval.defaultConfig }, hint: NODE_TYPE_META.approval.hint }),
+      item({ key: 'shell', type: 'shell', label: 'Shell 脚本', prefix: 'shell', desc: '执行自定义 Shell 命令', icon: CodeOutlined, color: pipelineNodeTypes.shell, defaultConfig: { image: 'alpine:3.20', script: '' }, hint: NODE_TYPE_META.shell.hint }),
+      item({ key: 'notify', type: 'notify', label: '消息通知', prefix: 'notify', desc: '推送企微 / 钉钉 / 飞书群机器人', icon: BellOutlined, color: pipelineNodeTypes.notify, defaultConfig: { ...NODE_TYPE_META.notify.defaultConfig }, hint: NODE_TYPE_META.notify.hint }),
+      item({ key: 'approval', type: 'approval', label: '人工审批', prefix: 'approval', desc: '流水线卡点人工确认', icon: SafetyCertificateOutlined, color: pipelineNodeTypes.approval, defaultConfig: { ...NODE_TYPE_META.approval.defaultConfig }, hint: NODE_TYPE_META.approval.hint }),
       item({
         key: 'webhook-curl',
         type: 'shell',
         label: 'Webhook 通知 (curl)',
         prefix: 'notify',
+        desc: '向 Webhook 推送 JSON 消息',
         icon: BellOutlined,
         color: pipelineNodeTypes.notify,
         defaultConfig: { image: 'curlimages/curl:8.12.1', webhook_url: '', message: '', preset: 'notify', script: '' },
@@ -142,13 +145,14 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
     key: 'build',
     title: '构建与测试',
     items: [
-      item({ key: 'git_clone', type: 'git_clone', label: '源码克隆', prefix: 'clone', icon: BranchesOutlined, color: pipelineNodeTypes.gitClone, defaultConfig: { ...NODE_TYPE_META.git_clone.defaultConfig }, hint: NODE_TYPE_META.git_clone.hint }),
-      item({ key: 'buildkit', type: 'buildkit', label: '镜像构建 (BuildKit)', prefix: 'buildkit', icon: ToolOutlined, color: pipelineNodeTypes.buildkit, defaultConfig: { image_tag: '' }, hint: NODE_TYPE_META.buildkit.hint }),
+      item({ key: 'git_clone', type: 'git_clone', label: '源码克隆', prefix: 'clone', desc: '拉取 Git 仓库源码', icon: BranchesOutlined, color: pipelineNodeTypes.gitClone, defaultConfig: { ...NODE_TYPE_META.git_clone.defaultConfig }, hint: NODE_TYPE_META.git_clone.hint }),
+      item({ key: 'buildkit', type: 'buildkit', label: '镜像构建 (BuildKit)', prefix: 'buildkit', desc: '多架构容器镜像编译', icon: ToolOutlined, color: pipelineNodeTypes.buildkit, defaultConfig: { image_tag: '' }, hint: NODE_TYPE_META.buildkit.hint }),
       item({
         key: 'unit-test',
         type: 'shell',
         label: '单元测试',
         prefix: 'test',
+        desc: '执行自动化单元测试',
         icon: ExperimentOutlined,
         color: pipelineNodeTypes.gitClone,
         defaultConfig: { image: 'golang:1.25', script: 'go test ./...\n', preset: 'unit-test' },
@@ -159,6 +163,7 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
         type: 'shell',
         label: '静态检查',
         prefix: 'lint',
+        desc: '运行代码质量扫描',
         icon: BugOutlined,
         color: pipelineNodeTypes.buildkit,
         defaultConfig: { image: 'golangci/golangci-lint:v2.1-alpine', script: 'golangci-lint run\n', preset: 'lint' },
@@ -170,8 +175,8 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
     key: 'deploy',
     title: '部署',
     items: [
-      item({ key: 'argocd_deploy', type: 'argocd_deploy', label: 'ArgoCD 部署', prefix: 'deploy', icon: DeploymentUnitOutlined, color: pipelineNodeTypes.argocd, defaultConfig: { app_name: '', env_name: '' }, hint: NODE_TYPE_META.argocd_deploy.hint }),
-      item({ key: 'ssh_deploy', type: 'ssh_deploy', label: 'SSH 主机部署', prefix: 'ssh', icon: CloudServerOutlined, color: pipelineNodeTypes.ssh, defaultConfig: { ...NODE_TYPE_META.ssh_deploy.defaultConfig }, hint: NODE_TYPE_META.ssh_deploy.hint }),
+      item({ key: 'argocd_deploy', type: 'argocd_deploy', label: 'ArgoCD 部署', prefix: 'deploy', desc: 'ArgoCD 应用发布', icon: DeploymentUnitOutlined, color: pipelineNodeTypes.argocd, defaultConfig: { app_name: '', env_name: '' }, hint: NODE_TYPE_META.argocd_deploy.hint }),
+      item({ key: 'ssh_deploy', type: 'ssh_deploy', label: 'SSH 主机部署', prefix: 'ssh', desc: 'SSH 目标机滚动替换', icon: CloudServerOutlined, color: pipelineNodeTypes.ssh, defaultConfig: { ...NODE_TYPE_META.ssh_deploy.defaultConfig }, hint: NODE_TYPE_META.ssh_deploy.hint }),
     ],
   },
 ]

@@ -32,7 +32,7 @@ vi.mock('../../../api/users', () => ({
 describe('PropertiesPanel 属性面板', () => {
   it('未选中节点显示占位提示', () => {
     withClient(<PropertiesPanel selected={null} onChange={vi.fn()} />)
-    expect(screen.getByText(/选中画布上的节点后可编辑其配置/)).toBeInTheDocument()
+    expect(screen.getByText(/选中画布上的节点可编辑其配置参数/)).toBeInTheDocument()
   })
 
   it('shell 节点渲染镜像与脚本字段并回写 config', () => {

@@ -121,7 +121,6 @@ export default function PipelineConsolePage({
         return name ?? '-'
       },
     },
-    { title: 'Jenkins Job', dataIndex: ['pipeline', 'jenkins_job_name'], ellipsis: true },
     {
       title: '构建号',
       dataIndex: 'jenkins_build_id',
@@ -168,7 +167,8 @@ export default function PipelineConsolePage({
     {
       title: '操作',
       key: 'actions',
-      width: 190,
+      width: 330,
+      fixed: 'right',
       render: (_, record) => (
         <Space size={4}>
           <Button size="small" icon={<FileTextOutlined />} onClick={() => setLogsRun(record)}>
@@ -277,6 +277,8 @@ export default function PipelineConsolePage({
           size="middle"
           columns={columns}
           dataSource={allRuns?.items ?? []}
+          // 列总宽超过卡片内容区时在卡内横向滚动，避免溢出裁切（操作列固定右侧）
+          scroll={{ x: 1035 }}
           pagination={{
             current: page,
             pageSize,

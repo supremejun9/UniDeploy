@@ -2,10 +2,9 @@ import { useEffect, useState } from 'react'
 import { Modal } from 'antd'
 import { useBlocker, useNavigate, useParams } from 'react-router-dom'
 import PipelineEditor from '../components/pipeline/editor/PipelineEditor'
-import PageHeader from '../components/ui/PageHeader'
 
 /**
- * DAG 编排画布页：React Flow 三栏编辑器。
+ * DAG 编排画布页：React Flow 三栏编辑器，占满内容区高度（MainLayout 面包屑已标识页面）。
  * dirty 时统一拦截离开：返回按钮/路由跳转经 useBlocker（data router）弹确认，
  * 刷新/关页由编辑器内 beforeunload 兜底。
  */
@@ -33,15 +32,12 @@ export default function PipelineDagEditorPage() {
 
   if (!pipelineId) return null
   return (
-    <div>
-      <PageHeader title="流水线编排" subtitle="拖拽节点、连线依赖、配置参数后全量保存" />
-      <PipelineEditor
-        pipelineId={pipelineId}
-        onDirtyChange={setDirty}
-        onBack={() => navigate(-1)}
-        onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
-        onOpenRun={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
-      />
-    </div>
+    <PipelineEditor
+      pipelineId={pipelineId}
+      onDirtyChange={setDirty}
+      onBack={() => navigate(-1)}
+      onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
+      onOpenRun={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
+    />
   )
 }

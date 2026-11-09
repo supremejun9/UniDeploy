@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Badge, Drawer, Space, Typography } from 'antd'
+import { Alert, Badge, Space } from 'antd'
 import {
   buildRunLogsWebSocketUrl,
   getPipelineRunLogs,
@@ -10,10 +10,9 @@ import {
 import { fetchWsTicket } from '../../api/pods'
 import { extractErrorMessage } from '../../api/client'
 import { isSSEHealthy } from '../../api/sse'
-import LogViewer from '../LogViewer'
+import BuildLogModal from '../BuildLogModal'
 import PipelineStages from './PipelineStages'
-import StatusTag, { BUILD_STATUS_TEXT } from '../StatusTag'
-import { colors } from '../../theme/tokens'
+import { BUILD_STATUS_TEXT } from '../StatusTag'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 
 export interface BuildLogDrawerProps {
@@ -207,31 +206,23 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
   const copyText = [...diagnostics, ...lines].join('\n')
 
   return (
-    <Drawer
-      title={
-        <Space>
-          <span>构建详情 · {currentRun.provider === 'dag' ? 'DAG 运行' : currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
-          <StatusTag status={currentRun.status} text={BUILD_STATUS_TEXT[currentRun.status]} />
-          {!isActiveRun && <span style={{ fontSize: 12, color: colors.textTertiary }}>已结束（日志快照）</span>}
-          {isActiveRun && currentRun.provider !== 'native' && (
-            <span style={{ fontSize: 12, color: colors.textTertiary }}>每 2s 自动刷新</span>
-          )}
-        </Space>
-      }
-      extra={liveBadge}
-      open
+    <BuildLogModal
+      isOpen
       onClose={onClose}
-      width="min(1100px, 95vw)"
-      destroyOnClose
+      title={`构建详情 · ${currentRun.provider === 'dag' ? 'DAG 运行' : currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}`}
+      status={currentRun.status}
+      statusText={BUILD_STATUS_TEXT[currentRun.status]}
+      liveBadge={liveBadge}
+      logs={lines}
+      copyText={copyText}
     >
       {runQuery.isError && <Alert type="warning" message={extractErrorMessage(runQuery.error)} />}
       <PipelineStages key={run.id} runId={run.id} active={isActiveRun} hasBuild={currentRun.jenkins_build_id > 0} provider={currentRun.provider} />
-      <Typography.Title level={5}>完整构建日志</Typography.Title>
       {detail && (
         <Alert
           type="error"
           showIcon
-          style={{ marginBottom: 12 }}
+          style={{ marginBottom: 0 }}
           message={detail.summary || '构建失败'}
           description={
             <Space direction="vertical" size={2}>
@@ -251,7 +242,7 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
         <Alert
           type="warning"
           showIcon
-          style={{ marginBottom: 12 }}
+          style={{ marginBottom: 0 }}
           message={`拉取构建日志失败：${fetchError}`}
         />
       )}
@@ -265,13 +256,12 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
             fontSize: 12,
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-all',
-            marginBottom: 12,
+            margin: 0,
           }}
         >
           {diagnostics.join('\n')}
         </pre>
       )}
-      <LogViewer lines={lines} copyText={copyText} height="calc(100vh - 160px)" />
-    </Drawer>
+    </BuildLogModal>
   )
 }

@@ -45,13 +45,13 @@ describe('tokens', () => {
 
   it('实色卡片规范', () => {
     expect(glass.background).toBe('#FFFFFF')
-    expect(glass.border).toBe('1px solid #E7EEEA')
+    expect(glass.border).toBe('1px solid rgba(226, 232, 240, 0.8)')
     expect(radius.card).toBe(16)
   })
 
-  it('卡片阴影中性化', () => {
-    expect(shadows.card).toContain('rgba(0, 0, 0')
-    expect(shadows.cardHover).toContain('rgba(0, 0, 0')
+  it('卡片阴影：slate 中性双层', () => {
+    expect(shadows.card).toContain('rgba(15, 23, 42')
+    expect(shadows.cardHover).toContain('rgba(15, 23, 42')
   })
 
   it('半透明体系档位', () => {

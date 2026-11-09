@@ -5,14 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DashboardPage from './Dashboard'
 import {
   getDashboardActivity,
-  getDashboardDrift,
   getDashboardDora,
   getDashboardEnvironments,
   getDashboardOverview,
   getDashboardTrends,
   getDashboardResources,
 } from '../api/dashboard'
-import type { DashboardTrends, DoraSummary } from '../types/dashboard'
+import { listAllApplications } from '../api/applications'
+import type { DashboardTrends, DoraSummary, EnvironmentHealth } from '../types/dashboard'
 
 // jsdom 无 canvas：mock echarts 实例与初始化入口
 const { chartMock, initMock } = vi.hoisted(() => ({
@@ -34,9 +34,24 @@ vi.mock('../api/dashboard', () => ({
   getDashboardEnvironments: vi.fn(),
   getDashboardActivity: vi.fn(),
   getDashboardDora: vi.fn(),
-  getDashboardDrift: vi.fn(),
   getDashboardResources: vi.fn(() => new Promise(() => {})),
 }))
+
+vi.mock('../api/applications', () => ({
+  listAllApplications: vi.fn(() => Promise.resolve([])),
+}))
+
+const overviewData = {
+  total_applications: 4,
+  total_deployments_today: 0,
+  deployments_yesterday: 0,
+  deployment_success_rate: 0,
+  total_builds_today: 0,
+  builds_yesterday: 0,
+  build_success_rate: 0,
+  avg_deployment_duration: null,
+  avg_build_duration: null,
+}
 
 const trendsData: DashboardTrends = {
   deployments: [
@@ -47,6 +62,26 @@ const trendsData: DashboardTrends = {
     { date: '2026-09-05', count: 3 },
     { date: '2026-09-06', count: 7 },
   ],
+}
+
+const doraData: DoraSummary = {
+  days: 30,
+  deployment_frequency: 0.23,
+  lead_time_seconds: 3600,
+  mttr_seconds: 7200,
+  change_failure_rate: 0.89,
+  methodology: '口径说明',
+  daily: [],
+}
+
+const devEnv: EnvironmentHealth = {
+  environment: 'dev',
+  is_active: true,
+  cluster_status: 'healthy',
+  total_pods: 435,
+  deployments_last_24h: 0,
+  deployment_success_rate: 0,
+  degraded_apps: 0,
 }
 
 function renderPage() {
@@ -69,27 +104,11 @@ describe('DashboardPage TrendChart（F-04）', () => {
     // 只清调用记录，不清 mock 实现（echarts mock 工厂只执行一次，
     // restoreAllMocks 会把 vi.fn 的实现一并清除，导致后续用例 init 返回 undefined）
     vi.clearAllMocks()
-    vi.mocked(getDashboardOverview).mockResolvedValue({
-      total_applications: 1,
-      total_deployments_today: 0,
-      deployments_yesterday: 0,
-      deployment_success_rate: 0,
-      total_builds_today: 0,
-      builds_yesterday: 0,
-      build_success_rate: 0,
-      avg_deployment_duration: null,
-      avg_build_duration: null,
-    })
+    vi.mocked(getDashboardOverview).mockResolvedValue(overviewData)
     vi.mocked(getDashboardEnvironments).mockResolvedValue([])
     vi.mocked(getDashboardActivity).mockResolvedValue([])
-    // DORA/漂移请求保持 pending：DoraSection 显示 Spin、DoraTrend 不渲染，
-    // 既有用例的 echarts init 调用次数断言（仅 TrendChart）不受影响
+    // DORA 请求保持 pending：指标卡停留在 Skeleton，不影响趋势图断言
     vi.mocked(getDashboardDora).mockImplementation(() => new Promise<DoraSummary>(() => {}))
-    vi.mocked(getDashboardDrift).mockResolvedValue({
-      total_apps: 0,
-      drift_apps: 0,
-      items: [],
-    })
     // 趋势请求保持 pending，由用例手动放行，模拟「数据未就绪 → 就绪」的时序
     vi.mocked(getDashboardTrends).mockImplementation(
       () =>
@@ -99,17 +118,24 @@ describe('DashboardPage TrendChart（F-04）', () => {
     )
   })
 
+  it('请求携带近 7 天窗口参数', async () => {
+    renderPage()
+    await waitFor(() => expect(getDashboardTrends).toHaveBeenCalledWith(7))
+    expect(getDashboardDora).toHaveBeenCalledWith(30)
+  })
+
   it('数据未就绪时图表容器已挂载并完成 init，不触发 setOption', async () => {
     renderPage()
 
     await waitFor(() => {
-      expect(initMock).toHaveBeenCalledTimes(1)
+      // 页面含趋势图与 DORA 复合图两个图表实例
+      expect(initMock).toHaveBeenCalledTimes(2)
     })
     expect(initMock.mock.calls[0][0]).toBeInstanceOf(HTMLDivElement)
     expect(chartMock.setOption).not.toHaveBeenCalled()
   })
 
-  it('趋势数据就绪后应触发 setOption 且携带 7 天趋势数据', async () => {
+  it('趋势数据就绪后应触发 setOption 且携带趋势数据', async () => {
     renderPage()
     await waitFor(() => expect(initMock).toHaveBeenCalled())
 
@@ -142,7 +168,7 @@ describe('DashboardPage TrendChart（F-04）', () => {
 
     unmount()
 
-    expect(chartMock.dispose).toHaveBeenCalledTimes(1)
+    expect(chartMock.dispose).toHaveBeenCalled()
     // 卸载后再触发 resize：监听已移除，实例不应再收到 resize
     chartMock.resize.mockClear()
     window.dispatchEvent(new Event('resize'))
@@ -155,102 +181,130 @@ describe('DashboardPage TrendChart（F-04）', () => {
   })
 })
 
-// R28：DORA 区块渲染断言——数据就绪后渲染四个指标数值与迷你趋势
-describe('DashboardPage DoraSection（R28）', () => {
-  let resolveDora!: (v: DoraSummary) => void
-
+// DORA 面板：4 盒指标（失败率超阈值浅红预警）
+describe('DashboardPage DoraPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(getDashboardOverview).mockResolvedValue({
-      total_applications: 1,
-      total_deployments_today: 0,
-      deployments_yesterday: 0,
-      deployment_success_rate: 0,
-      total_builds_today: 0,
-      builds_yesterday: 0,
-      build_success_rate: 0,
-      avg_deployment_duration: null,
-      avg_build_duration: null,
-    })
+    vi.mocked(getDashboardOverview).mockResolvedValue(overviewData)
+    vi.mocked(getDashboardTrends).mockResolvedValue({ deployments: [], builds: [] })
     vi.mocked(getDashboardEnvironments).mockResolvedValue([])
     vi.mocked(getDashboardActivity).mockResolvedValue([])
-    vi.mocked(getDashboardTrends).mockResolvedValue({
-      deployments: [],
-      builds: [],
-    })
-    vi.mocked(getDashboardDrift).mockResolvedValue({
-      total_apps: 0,
-      drift_apps: 0,
-      items: [],
-    })
-    vi.mocked(getDashboardDora).mockImplementation(
-      () =>
-        new Promise<DoraSummary>((resolve) => {
-          resolveDora = resolve
-        }),
-    )
+    vi.mocked(getDashboardResources).mockImplementation(() => new Promise(() => {}))
   })
 
-  it('DORA 数据就绪后渲染四个指标数值与逐日趋势', async () => {
+  it('DORA 数据就绪后渲染 4 盒指标，失败率超阈值触发预警样式', async () => {
+    vi.mocked(getDashboardDora).mockResolvedValue(doraData)
     renderPage()
 
-    expect(screen.queryByText('部署频率')).not.toBeInTheDocument()
-    resolveDora({
-      days: 30,
-      deployment_frequency: 1.5,
-      lead_time_seconds: 3600,
-      mttr_seconds: 7200,
-      change_failure_rate: 0.2,
-      methodology: '口径说明',
-      daily: [
-        { date: '2026-09-05', deployments: 2, failures: 1 },
-        { date: '2026-09-06', deployments: 3, failures: 0 },
-      ],
-    })
-
-    expect(await screen.findByText('DORA 指标（30 天）')).toBeInTheDocument()
-    // resolve 传播到 React Query 缓存触发重渲染存在微任务延迟，用 waitFor 包裹数据区断言
-    await waitFor(() => expect(screen.getByText('部署频率')).toBeInTheDocument())
-    expect(screen.getByText('变更前置时长（中位）')).toBeInTheDocument()
-    expect(screen.getByText('MTTR（中位）')).toBeInTheDocument()
-    expect(screen.getByText('变更失败率')).toBeInTheDocument()
-    // 数值断言：频率 1.5 次/天；lead time 3600s → 60m；MTTR 7200s → 120m；失败率 20.0%
-    expect(screen.getByText('1.5')).toBeInTheDocument()
+    expect(await screen.findByText('DORA 指标 (30 天)')).toBeInTheDocument()
+    // 数据就绪后：频率两位小数 + 次/天；前置时长 3600s → 60m；MTTR 7200s → 120m；失败率 89.0%
+    expect(await screen.findByText('0.23')).toBeInTheDocument()
+    expect(screen.getByText('部署频率')).toBeInTheDocument()
+    expect(screen.getByText('0.23')).toBeInTheDocument()
+    expect(screen.getByText('次/天')).toBeInTheDocument()
+    expect(screen.getByText('变更前置时长 (中位数)')).toBeInTheDocument()
     expect(screen.getByText('60m')).toBeInTheDocument()
+    expect(screen.getByText('MTTR (中位数)')).toBeInTheDocument()
     expect(screen.getByText('120m')).toBeInTheDocument()
-    expect(screen.getByText('20.0')).toBeInTheDocument()
-    // 迷你趋势图：DoraTrend 完成第二次 echarts init 并携带逐日数据 setOption
-    await waitFor(() => expect(initMock).toHaveBeenCalledTimes(2))
-    const doraOption = chartMock.setOption.mock.calls[
-      chartMock.setOption.mock.calls.length - 1
-    ][0] as {
-      series: { name: string; data: number[] }[]
-    }
-    expect(doraOption.series[0]).toMatchObject({ name: '成功部署', data: [2, 3] })
-    expect(doraOption.series[1]).toMatchObject({ name: '失败部署', data: [1, 0] })
+    expect(screen.getByText('变更失败率')).toBeInTheDocument()
+    expect(screen.getByText('89.0')).toBeInTheDocument()
+    // 仅失败率盒带预警样式
+    expect(document.querySelectorAll('.ud-dora-metric-alert')).toHaveLength(1)
+  })
+
+  it('失败率低于阈值时不带预警样式，平均耗时缺数据显示占位符', async () => {
+    vi.mocked(getDashboardDora).mockResolvedValue({ ...doraData, change_failure_rate: 0.032 })
+    renderPage()
+
+    expect(await screen.findByText('变更失败率')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('3.2')).toBeInTheDocument())
+    expect(document.querySelectorAll('.ud-dora-metric-alert')).toHaveLength(0)
+    expect(screen.getByText('--')).toBeInTheDocument()
   })
 })
 
-describe('Dashboard activity pagination and process resources', () => {
+// 第一排双等宽卡：发布概览 / 构建与效率
+describe('DashboardPage OverviewGroups', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(getDashboardOverview).mockResolvedValue({
-      total_applications: 1,
-      total_deployments_today: 0,
-      deployments_yesterday: 0,
-      deployment_success_rate: 0,
-      total_builds_today: 0,
-      builds_yesterday: 0,
-      build_success_rate: 0,
-      avg_deployment_duration: null,
-      avg_build_duration: null,
-    })
+    vi.mocked(getDashboardOverview).mockResolvedValue(overviewData)
     vi.mocked(getDashboardTrends).mockResolvedValue({ deployments: [], builds: [] })
     vi.mocked(getDashboardEnvironments).mockResolvedValue([])
-    vi.mocked(getDashboardDrift).mockResolvedValue({ total_apps: 0, drift_apps: 0, items: [] })
+    vi.mocked(getDashboardActivity).mockResolvedValue([])
+    vi.mocked(getDashboardResources).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(getDashboardDora).mockResolvedValue(doraData)
+  })
+
+  it('渲染发布概览与构建与效率双卡及 6 项指标', async () => {
+    renderPage()
+
+    expect(await screen.findByText('发布概览')).toBeInTheDocument()
+    expect(screen.getByText('构建与效率')).toBeInTheDocument()
+    expect(screen.getByText('应用总数')).toBeInTheDocument()
+    expect(screen.getByText('今日部署')).toBeInTheDocument()
+    expect(screen.getByText('部署成功率')).toBeInTheDocument()
+    expect(screen.getByText('今日构建')).toBeInTheDocument()
+    expect(screen.getByText('构建成功率')).toBeInTheDocument()
+    expect(screen.getByText('平均部署耗时 (30天)')).toBeInTheDocument()
+    // 数字滚动到位后展示应用总数 4
+    await waitFor(() => expect(screen.getByText('4')).toBeInTheDocument())
+    // 平均部署耗时缺数据 → 占位符（DORA 前置/MTTR 有值，仅此一处 --）
+    expect(screen.getByText('--')).toBeInTheDocument()
+  })
+})
+
+// 第二排右卡：环境健康
+describe('DashboardPage EnvironmentPanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(getDashboardOverview).mockResolvedValue(overviewData)
+    vi.mocked(getDashboardTrends).mockResolvedValue({ deployments: [], builds: [] })
+    vi.mocked(getDashboardActivity).mockResolvedValue([])
+    vi.mocked(getDashboardResources).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(getDashboardDora).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(getDashboardEnvironments).mockResolvedValue([devEnv])
+  })
+
+  it('渲染环境卡：健康徽标 + pods / 24h 部署 / 成功率', async () => {
+    renderPage()
+
+    expect(await screen.findByText('环境健康')).toBeInTheDocument()
+    expect(await screen.findByText('dev')).toBeInTheDocument()
+    expect(screen.getByText('健康')).toBeInTheDocument()
+    expect(screen.getByText('435 pods')).toBeInTheDocument()
+    expect(screen.getByText('24h 部署 0')).toBeInTheDocument()
+    expect(screen.getByText('成功率 0%')).toBeInTheDocument()
+    expect(screen.queryByText('个应用处于降级状态')).not.toBeInTheDocument()
+  })
+
+  it('降级环境展示异常徽标与降级提示', async () => {
+    vi.mocked(getDashboardEnvironments).mockResolvedValue([
+      { ...devEnv, cluster_status: 'unhealthy', degraded_apps: 2 },
+    ])
+    renderPage()
+
+    expect(await screen.findByText('异常')).toBeInTheDocument()
+    expect(screen.getByText('2 个应用处于降级状态')).toBeInTheDocument()
+  })
+
+  it('无环境数据时展示空状态', async () => {
+    vi.mocked(getDashboardEnvironments).mockResolvedValue([])
+    renderPage()
+
+    expect(await screen.findByText('暂无环境数据')).toBeInTheDocument()
+  })
+})
+
+describe('Dashboard activity filter and process resources', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(getDashboardOverview).mockResolvedValue(overviewData)
+    vi.mocked(getDashboardTrends).mockResolvedValue({ deployments: [], builds: [] })
+    vi.mocked(getDashboardEnvironments).mockResolvedValue([])
     vi.mocked(getDashboardDora).mockImplementation(() => new Promise(() => {}))
     vi.mocked(getDashboardResources).mockImplementation(() => new Promise(() => {}))
     vi.mocked(getDashboardActivity).mockResolvedValue([])
+    vi.mocked(listAllApplications).mockResolvedValue([])
   })
 
   const activities = (count: number) =>
@@ -264,6 +318,7 @@ describe('Dashboard activity pagination and process resources', () => {
       operator: 'admin',
       duration_seconds: 5,
       build_number: null,
+      error_summary: null,
       created_at: new Date(Date.UTC(2026, 9, 9, 12, 0, count - i)).toISOString(),
       detail_url: `/deployments/history?id=${i}`,
     }))
@@ -274,7 +329,7 @@ describe('Dashboard activity pagination and process resources', () => {
     expect(await screen.findByText('test-app-1')).toBeInTheDocument()
     expect(screen.getByText('test-app-10')).toBeInTheDocument()
     expect(screen.queryByText('test-app-11')).not.toBeInTheDocument()
-    expect(screen.getByText('最近 20 条活动 · 每页 10 条')).toBeInTheDocument()
+    expect(screen.getByText('最近 20 条活动，每页 10 条')).toBeInTheDocument()
     fireEvent.click(screen.getByTitle('2'))
     expect(screen.getByText('test-app-11')).toBeInTheDocument()
     expect(screen.getByText('test-app-20')).toBeInTheDocument()
@@ -285,13 +340,63 @@ describe('Dashboard activity pagination and process resources', () => {
     expect(screen.getByText('test-app-1')).toBeInTheDocument()
   })
 
-  it('supports a partial last page', async () => {
-    vi.mocked(getDashboardActivity).mockResolvedValue(activities(11))
+  it('仅失败筛选后只显示失败/中止项并展示失败计数', async () => {
+    const mixed = [
+      ...activities(3),
+      {
+        ...activities(1)[0],
+        id: 'f-1',
+        application_name: 'fail-app',
+        status: 'failed',
+        error_summary: 'ArgoCD 同步超时',
+      },
+      { ...activities(1)[0], id: 'a-1', application_name: 'abort-app', status: 'aborted' },
+    ]
+    vi.mocked(getDashboardActivity).mockResolvedValue(mixed)
     renderPage()
-    await screen.findByText('test-app-1')
-    fireEvent.click(screen.getByTitle('2'))
-    expect(screen.getByText('test-app-11')).toBeInTheDocument()
-    expect(screen.queryByText('test-app-10')).not.toBeInTheDocument()
+    expect(await screen.findByText('fail-app')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('仅失败'))
+
+    expect(await screen.findByText('2 条失败记录，每页 10 条')).toBeInTheDocument()
+    expect(screen.getByText('fail-app')).toBeInTheDocument()
+    expect(screen.getByText('abort-app')).toBeInTheDocument()
+    expect(screen.queryByText('test-app-1')).not.toBeInTheDocument()
+  })
+
+  it('失败项可展开查看错误简报', async () => {
+    const failed = [
+      ...activities(2),
+      {
+        ...activities(1)[0],
+        id: 'f-1',
+        application_name: 'fail-app',
+        status: 'failed',
+        error_summary: 'ArgoCD 同步超时',
+      },
+    ]
+    vi.mocked(getDashboardActivity).mockResolvedValue(failed)
+    renderPage()
+    expect(await screen.findByText('fail-app')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '展开错误简报' }))
+    expect(await screen.findByRole('note')).toHaveTextContent('ArgoCD 同步超时')
+
+    // 再点收起，简报消失
+    fireEvent.click(screen.getByRole('button', { name: '收起错误简报' }))
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  })
+
+  it('失败项无简报时展开展示兜底文案', async () => {
+    const failed = [
+      { ...activities(1)[0], id: 'f-1', application_name: 'fail-app', status: 'failed' },
+    ]
+    vi.mocked(getDashboardActivity).mockResolvedValue(failed)
+    renderPage()
+    expect(await screen.findByText('fail-app')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '展开错误简报' }))
+    expect(await screen.findByRole('note')).toHaveTextContent('暂无错误简报')
   })
 
   it('shows an empty activity state without pagination', async () => {
@@ -311,13 +416,12 @@ describe('Dashboard activity pagination and process resources', () => {
     renderPage()
     expect(await screen.findByText('150.0')).toBeInTheDocument()
     expect(screen.getByText('128.0')).toBeInTheDocument()
-    expect(screen.getByText('MiB')).toBeInTheDocument()
-    expect(screen.getByText('CPU 使用率')).toBeInTheDocument()
+    expect(screen.getByText('内存')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '刷新仪表盘' }))
     await waitFor(() => expect(getDashboardResources).toHaveBeenCalledTimes(2))
   })
 
-  it('shows missing metrics as unavailable instead of zero', async () => {
+  it('shows missing metrics as em-dash instead of zero', async () => {
     vi.mocked(getDashboardResources).mockResolvedValue({
       cpu_percent: null,
       cpu_pending: false,
@@ -326,7 +430,7 @@ describe('Dashboard activity pagination and process resources', () => {
       sample_interval_seconds: 0,
     })
     renderPage()
-    expect(await screen.findAllByText('暂不可用')).toHaveLength(2)
+    expect(await screen.findAllByText('—')).toHaveLength(2)
     expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
   })
 

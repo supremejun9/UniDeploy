@@ -29,6 +29,15 @@ type ApplicationListResult struct {
 	Total    int64               `json:"total"`
 	Page     int                 `json:"page"`
 	PageSize int                 `json:"page_size"`
+	// StatusCounts with_runtime 路径回填的全量健康计数（unknown 仅计入 Total）
+	StatusCounts *ApplicationStatusCounts `json:"status_counts,omitempty"`
+}
+
+// ApplicationStatusCounts 列表页状态 Tab 计数：基于 q/环境/命名空间过滤后的全量应用
+type ApplicationStatusCounts struct {
+	Total     int64 `json:"total"`
+	Healthy   int64 `json:"healthy"`
+	Unhealthy int64 `json:"unhealthy"`
 }
 
 type ApplicationRepository struct {

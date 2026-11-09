@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
-import { listCredentialOptions } from '../../api/settings'
+import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import type { Environment } from '../../types/environment'
 import CreateApplicationModal from './CreateApplicationModal'
 
@@ -42,7 +42,10 @@ beforeEach(() => {
   vi.mocked(listEnvironmentNamespaces).mockImplementation(async (id) =>
     id === 'env-1' ? ['kr-local'] : ['default'],
   )
-  vi.mocked(listCredentialOptions).mockResolvedValue([])
+  vi.mocked(listCredentialOptions).mockResolvedValue([
+    { id: 'cred-1', name: 'harbor 主仓库', type: 'harbor', username: 'admin' },
+  ])
+  vi.mocked(listCredentialProjects).mockResolvedValue(['team'])
 })
 
 describe('创建应用名称空间', () => {
@@ -56,6 +59,8 @@ describe('创建应用名称空间', () => {
     await choose('K8s 环境', '测试环境')
     await waitFor(() => expect(screen.getByLabelText('名称空间')).not.toBeDisabled())
     await choose('名称空间', 'kr-local')
+    await choose('镜像凭证', 'harbor 主仓库（admin）')
+    await choose('Harbor 项目', 'team')
     fireEvent.click(screen.getByRole('button', { name: '创 建' }))
     await waitFor(() =>
       expect(createApplication).toHaveBeenCalledWith(
@@ -63,6 +68,9 @@ describe('创建应用名称空间', () => {
           environment_id: 'env-1',
           namespace: 'kr-local',
           name: 'unideploy',
+          registry_type: 'harbor',
+          registry_credential_id: 'cred-1',
+          registry_project: 'team',
         }),
         expect.anything(),
       ),

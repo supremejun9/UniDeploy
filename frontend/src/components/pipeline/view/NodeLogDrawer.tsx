@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Drawer, Typography } from 'antd'
+import { Alert, Typography } from 'antd'
 import { buildNodeLogsWebSocketUrl, type NodeLogFrame } from '../../../api/pipelines'
 import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
-import LogViewer from '../../LogViewer'
+import BuildLogModal from '../../BuildLogModal'
 import { NODE_STATUS_STYLE, metaOfNode } from '../dagMeta'
 import ApprovalPanel from './ApprovalPanel'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
@@ -97,27 +97,20 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
   const nodeMeta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
 
   return (
-    <Drawer
-      open={!!node}
+    <BuildLogModal
+      isOpen={!!node}
       onClose={onClose}
-      width={680}
-      title={
-        node ? (
-          <Typography.Text strong>
-            节点日志 · {node.node_name}
-            {statusStyle && (
-              <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
-                {statusStyle.text}
-              </Typography.Text>
-            )}
-          </Typography.Text>
-        ) : (
-          ''
-        )
-      }
+      title={node ? `节点日志 · ${node.node_name}` : '节点日志'}
+      status={node?.status ?? 'pending'}
+      statusText={statusStyle?.text}
+      logs={lines}
+      banner={notice ? <Alert type="info" showIcon message={notice} data-testid="node-log-notice" /> : undefined}
+      showLineNumbers
+      emptyText={closed ? '该节点没有产生日志' : '等待日志输出…'}
+      downloadName={`node-${node?.node_name ?? 'node'}.log`}
     >
       {node && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <>
           {node.node_type === 'approval' && (
             <ApprovalPanel runId={node.run_id} nodeRunId={node.id} onChanged={onApprovalChanged} />
           )}
@@ -136,22 +129,14 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
               }
             />
           )}
-          {notice && <Alert type="info" showIcon message={notice} data-testid="node-log-notice" />}
           {nodeMeta && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {nodeMeta.label}
               {node.external_ref ? ` · ref: ${node.external_ref}` : ''}
             </Typography.Text>
           )}
-          <LogViewer
-            lines={lines}
-            height={520}
-            showLineNumbers
-            emptyText={closed ? '该节点没有产生日志' : '等待日志输出…'}
-            downloadName={`node-${node.node_name}.log`}
-          />
-        </div>
+        </>
       )}
-    </Drawer>
+    </BuildLogModal>
   )
 }

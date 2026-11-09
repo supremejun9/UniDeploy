@@ -222,18 +222,16 @@ export default function DeploymentTemplatePanel({
         </Button>
         {dirty ? <Tag color="orange">未提交修改</Tag> : <Tag>与已加载版本一致</Tag>}
       </Space>
+      {/* 原型：暗色主题 YAML 代码块，预览与编辑共用同一视觉 */}
       <Input.TextArea
         aria-label="values YAML"
+        className="ud-yaml-dark"
         value={content}
         readOnly={!editing || mutation.isPending}
         spellCheck={false}
         onChange={(e) => setContent(e.target.value)}
         autoSize={{ minRows: 22, maxRows: 40 }}
-        style={{
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-          fontSize: 13,
-          tabSize: 2,
-        }}
+        style={{ tabSize: 2 }}
       />
       <Modal
         title="确认同步 GitLab"

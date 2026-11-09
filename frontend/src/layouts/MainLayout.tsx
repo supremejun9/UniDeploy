@@ -17,13 +17,14 @@ import {
   FileZipOutlined,
   LockOutlined,
 } from '@ant-design/icons'
-import { Avatar, Badge, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
+import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
 import type { MenuProps } from 'antd'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
+import type { Application } from '../types/application'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
 import CommandPalette from '../components/CommandPalette'
@@ -80,9 +81,28 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
       title: '待审批',
       label:
         count > 0 ? (
-          <Badge count={count} size="small" offset={[8, 0]}>
+          // 原型：琥珀色圆角胶囊角标（w-5 h-5 bg-amber-100 text-amber-700 rounded-full）
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <span>待审批</span>
-          </Badge>
+            <span
+              data-testid="pending-approval-badge"
+              style={{
+                minWidth: 20,
+                height: 20,
+                padding: '0 6px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 12,
+                fontWeight: 700,
+                background: '#FEF3C7',
+                color: '#B45309',
+                borderRadius: 999,
+              }}
+            >
+              {count}
+            </span>
+          </span>
         ) : (
           '待审批'
         ),
@@ -135,17 +155,19 @@ function useIsMobile(): boolean {
 export default function MainLayout() {
   const navigate = useNavigate()
   const location = useLocation()
+  const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const logout = useAuthStore((s) => s.logout)
 
+  // 应用详情页面包屑（spec：顶栏 应用管理 / 应用名，可点击返回列表）；
+  // 应用名读详情页已缓存的 query，无数据时回退显示路由 id
+  const detailAppId = /^\/applications\/([^/]+)$/.exec(location.pathname)?.[1]
+  const detailAppName = detailAppId
+    ? queryClient.getQueryData<Application>(['application', detailAppId])?.name
+    : undefined
+
   // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
-  const selectedKey =
-    location.pathname === '/'
-      ? '/dashboard'
-      : location.pathname.startsWith('/takeover')
-        ? '/settings'
-        : location.pathname
   const menuCtx: MenuContext = { user, permissions }
   // 待审批全局角标：deployment.* SSE 事件即时失效，60s 轮询兜底
   // （断线、多副本丢推送时的补偿路径）。
@@ -160,6 +182,20 @@ export default function MainLayout() {
     refetchInterval: 60_000,
   })
   const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data)
+  const menuKeys = (menuItems ?? []).map((it) => String(it?.key ?? ''))
+  // 子页（如应用详情）按最长前缀归入列表页菜单选中态
+  const resolveMenuKey = (pathname: string): string => {
+    const hit = [...menuKeys]
+      .sort((a, b) => b.length - a.length)
+      .find((k) => k && (pathname === k || pathname.startsWith(`${k}/`)))
+    return hit ?? pathname
+  }
+  const selectedKey =
+    location.pathname === '/'
+      ? '/dashboard'
+      : location.pathname.startsWith('/takeover')
+        ? '/settings'
+        : resolveMenuKey(location.pathname)
   const isMobile = useIsMobile()
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDER_COLLAPSE_KEY) === '1')
@@ -203,7 +239,8 @@ export default function MainLayout() {
   return (
     <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">
       <Sider
-        width={232}
+        /* 原型：w-64（256px） */
+        width={256}
         // 窄屏收起时完全隐藏（保留原 breakpoint 行为）；宽屏折叠为 64px 图标栏
         collapsedWidth={isMobile ? 0 : 64}
         collapsed={collapsed || isMobile}
@@ -225,14 +262,17 @@ export default function MainLayout() {
         <div className={`ud-sider-brand${collapsed ? ' ud-sider-brand-collapsed' : ''}`}>
           <span className="ud-brand-mark">U</span>
           {!collapsed && (
-            <Typography.Title
-              level={5}
-              className="ud-sider-wordmark"
-              style={{ margin: 0 }}
-              ellipsis
-            >
-              UniDeploy
-            </Typography.Title>
+            <div style={{ minWidth: 0 }}>
+              <Typography.Title
+                level={5}
+                className="ud-sider-wordmark"
+                style={{ margin: 0 }}
+                ellipsis
+              >
+                UniDeploy
+              </Typography.Title>
+              <div className="ud-sider-subtitle">CLOUD NATIVE PLATFORM</div>
+            </div>
           )}
         </div>
         <Menu
@@ -242,7 +282,7 @@ export default function MainLayout() {
           selectedKeys={[selectedKey]}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
-          style={{ background: 'transparent', borderInlineEnd: 'none', paddingInline: 8 }}
+          style={{ background: 'transparent', borderInlineEnd: 'none', paddingInline: 12 }}
         />
       </Sider>
       <Layout style={{ background: 'transparent' }}>
@@ -266,9 +306,24 @@ export default function MainLayout() {
               icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
               onClick={() => setCollapsed((v) => !v)}
             />
-            <Typography.Text strong data-testid="page-title">
-              {pageTitle}
-            </Typography.Text>
+            {detailAppId ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/applications')}>
+                  应用管理
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title" ellipsis style={{ maxWidth: 320 }}>
+                  {detailAppName ?? detailAppId}
+                </Typography.Text>
+              </nav>
+            ) : (
+              <Typography.Text strong data-testid="page-title">
+                {pageTitle}
+              </Typography.Text>
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <Button

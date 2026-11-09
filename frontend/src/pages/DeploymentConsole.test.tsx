@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DeploymentConsolePage from './DeploymentConsole'
-import { createDeployment, getDeploymentStatus } from '../api/deployments'
+import { createDeployment, getDeploymentStatus, getDeploymentResources, getDeploymentEvents, getDeploymentPodLog } from '../api/deployments'
 import { listAllApplications, listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import type { Environment } from '../types/environment'
@@ -26,6 +26,9 @@ vi.mock('../api/deployments', async (importOriginal) => ({
   getDeploymentApproval: vi.fn(),
   syncDeployment: vi.fn(),
   cancelDeployment: vi.fn(),
+  getDeploymentResources: vi.fn(),
+  getDeploymentEvents: vi.fn(),
+  getDeploymentPodLog: vi.fn(),
 }))
 
 const mockedApps = vi.mocked(listAllApplications)
@@ -33,6 +36,9 @@ const mockedImages = vi.mocked(listApplicationImages)
 const mockedEnvs = vi.mocked(listEnvironments)
 const mockedCreate = vi.mocked(createDeployment)
 const mockedStatus = vi.mocked(getDeploymentStatus)
+const mockedResources = vi.mocked(getDeploymentResources)
+const mockedEvents = vi.mocked(getDeploymentEvents)
+const mockedPodLog = vi.mocked(getDeploymentPodLog)
 
 function makeEnv(id: string, name: string, isProduction: boolean): Environment {
   return {
@@ -242,7 +248,7 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(1, /v9\.9\.9/)
     await pickSelectOption(2, 'zh')
     expect(screen.queryByText('其他')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '部 署' }))
+    await userEvent.click(screen.getByRole('button', { name: '🚀 发起部署' }))
     await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1))
     expect(mockedCreate.mock.calls[0][0]).toEqual({
       application_id: 'gitops-app',
@@ -256,12 +262,12 @@ describe('DeploymentConsole 部署发起', () => {
   it('接管应用预填镜像链接可直接发布，切换应用清除镜像与环境', async () => {
     await withGitOpsApplication()
     renderConsole('/deployments?application=gitops-app&image=v9.9.9')
-    await waitFor(() => expect(screen.getByRole('button', { name: '部 署' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeEnabled())
     expect(screen.getAllByRole('combobox')).toHaveLength(3)
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app'))
     await pickSelectOption(0, 'order-service')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1'))
-    expect(screen.getByRole('button', { name: '部 署' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeDisabled()
     expect(mockedCreate).not.toHaveBeenCalled()
   })
 
@@ -270,7 +276,7 @@ describe('DeploymentConsole 部署发起', () => {
     mockedEnvs.mockResolvedValue([makeEnv('other', '其他', false)])
     renderConsole('/deployments?application=gitops-app&image=v9.9.9')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app'))
-    expect(screen.getByRole('button', { name: '部 署' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeDisabled()
     expect(mockedCreate).not.toHaveBeenCalled()
   })
 
@@ -282,8 +288,8 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(0, 'order-service')
     await pickSelectOption(1, /v9\.9\.9/)
     await pickSelectOption(2, 'dev')
-    // antd Button 两个汉字间自动插入空格，accessible name 为「部 署」
-    await user.click(await screen.findByRole('button', { name: '部 署' }))
+    // antd Button 按钮文案「🚀 发起部署」为 accessible name
+    await user.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
 
     await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1))
     // useMutation 的 mutationFn 会附加 react-query 执行上下文作为第二参数
@@ -305,7 +311,7 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(1, /v9\.9\.9/)
     await pickSelectOption(2, 'prod')
 
-    await user.click(await screen.findByRole('button', { name: '部 署' }))
+    await user.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
 
     // 弹出确认框并展示关键信息，此时尚未发起部署
     expect(await screen.findByText('生产环境部署确认')).toBeInTheDocument()
@@ -367,7 +373,7 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(0, 'order-service')
     await pickSelectOption(1, /v9\.9\.9/)
     await pickSelectOption(2, 'dev')
-    await userEvent.click(await screen.findByRole('button', { name: '部 署' }))
+    await userEvent.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
 
     // 首次提交 40901 → 弹差异确认 Modal（含 diff），未发起第二次请求
     expect(await screen.findByText('迁移首部署工作负载差异确认')).toBeInTheDocument()
@@ -413,12 +419,121 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(0, 'order-service')
     await pickSelectOption(1, /v9\.9\.9/)
     await pickSelectOption(2, 'dev')
-    await userEvent.click(await screen.findByRole('button', { name: '部 署' }))
+    await userEvent.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
     await screen.findByText('迁移首部署工作负载差异确认')
     await userEvent.click(screen.getByRole('button', { name: '取 消' }))
     await waitFor(() =>
       expect(screen.queryByText('迁移首部署工作负载差异确认')).not.toBeInTheDocument(),
     )
     expect(mockedCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('部署详情展示四阶段步骤条、关键信息网格与资源诊断入口', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    mockedStatus.mockResolvedValue({
+      record: makeRecord({
+        status: 'running',
+        started_at: '2026-11-09T14:49:45Z',
+        namespace: 'default',
+        argocd_application_name: 'unideploy-dev',
+        description: '修复登录超时问题',
+      }),
+      argocd: { health: 'Degraded', sync: 'Unknown' },
+      resources: [
+        { group: 'apps', kind: 'Deployment', namespace: 'default', name: 'unideploy', health: 'Degraded' },
+      ],
+    })
+    renderConsole('/deployments?deployment=d1')
+
+    // 步骤条：发起部署 → GitOps 提交 → ArgoCD 同步 → Pod 就绪
+    expect(await screen.findByText('GitOps 提交')).toBeInTheDocument()
+    expect(screen.getByText('发起部署')).toBeInTheDocument()
+    expect(screen.getByText('ArgoCD 同步')).toBeInTheDocument()
+    expect(screen.getByText('Pod 就绪')).toBeInTheDocument()
+    // 关键信息网格（描述、ArgoCD 应用等独有字段）
+    expect(screen.getByText('修复登录超时问题')).toBeInTheDocument()
+    expect(screen.getByText('unideploy-dev')).toBeInTheDocument()
+    // ArgoCD 顶部状态标签
+    expect(screen.getByText('Health: Degraded')).toBeInTheDocument()
+    expect(screen.getByText('Sync: Unknown')).toBeInTheDocument()
+    // 资源表快捷诊断按钮
+    expect(screen.getByRole('button', { name: '📄 查看日志' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '🕸 查看 Events' })).toBeInTheDocument()
+  })
+
+  it('资源表「查看日志」打开诊断弹层，选择 Pod 后拉取日志', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    mockedStatus.mockResolvedValue({
+      record: makeRecord({ status: 'running', started_at: '2026-11-09T14:49:45Z' }),
+      argocd: { health: 'Healthy', sync: 'Synced' },
+      resources: [
+        { group: 'apps', kind: 'Deployment', namespace: 'default', name: 'unideploy', health: 'Healthy' },
+      ],
+    })
+    mockedResources.mockResolvedValue([
+      {
+        name: 'unideploy',
+        replicas: 1,
+        ready: 1,
+        available: 1,
+        pods: [
+          {
+            name: 'unideploy-abc',
+            status: 'Running',
+            restarts: 0,
+            start_time: null,
+            containers: [
+              { name: 'app', image: 'img', ready: true, restarts: 0, state: 'Running' },
+            ],
+          },
+        ],
+      },
+    ])
+    mockedEvents.mockResolvedValue([])
+    mockedPodLog.mockResolvedValue({
+      pod: 'unideploy-abc',
+      container: 'app',
+      fetched_at: '2026-11-09T15:00:00Z',
+      log: 'hello\nworld',
+    })
+    renderConsole('/deployments?deployment=d1')
+
+    expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '📄 查看日志' }))
+    expect(await screen.findByText('部署诊断')).toBeInTheDocument()
+    // 弹层内 Pod 下拉为第 4 个 combobox（前 3 个为表单应用/镜像/环境）
+    await pickSelectOption(3, 'unideploy-abc')
+    await waitFor(() => expect(mockedPodLog).toHaveBeenCalledWith('d1', 'unideploy-abc'))
+    expect(await screen.findByText('hello')).toBeInTheDocument()
+  })
+
+  it('资源表「查看 Events」打开诊断弹层展示事件明细', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
+    mockedStatus.mockResolvedValue({
+      record: makeRecord({ status: 'running', started_at: '2026-11-09T14:49:45Z' }),
+      argocd: { health: 'Degraded', sync: 'Synced' },
+      resources: [
+        { group: 'apps', kind: 'Deployment', namespace: 'default', name: 'unideploy', health: 'Degraded' },
+      ],
+    })
+    mockedResources.mockResolvedValue([])
+    mockedEvents.mockResolvedValue([
+      {
+        first_seen: '2026-11-09T14:50:00Z',
+        last_seen: '2026-11-09T14:51:00Z',
+        type: 'Warning',
+        reason: 'BackOff',
+        message: 'Back-off restarting failed container',
+        count: 3,
+        object_name: 'unideploy-abc',
+      },
+    ])
+    renderConsole('/deployments?deployment=d1')
+
+    expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '🕸 查看 Events' }))
+    expect(await screen.findByText('部署诊断')).toBeInTheDocument()
+    expect(screen.getByText('BackOff')).toBeInTheDocument()
+    expect(screen.getByText('Back-off restarting failed container')).toBeInTheDocument()
   })
 })

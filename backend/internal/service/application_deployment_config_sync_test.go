@@ -288,7 +288,7 @@ func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 		return nil
 	}
 	ctx := context.Background()
-	first, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10})
+	first, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10}, ApplicationListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 		t.Fatalf("first list should sync snapshot: %+v %v", firstApp, err)
 	}
 	server.Close()
-	second, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10})
+	second, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10}, ApplicationListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

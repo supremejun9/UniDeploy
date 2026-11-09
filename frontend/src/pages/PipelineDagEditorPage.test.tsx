@@ -12,7 +12,6 @@ vi.mock('../components/pipeline/editor/PipelineEditor', () => ({
     return <div data-testid="editor-stub" />
   },
 }))
-vi.mock('../components/ui/PageHeader', () => ({ default: () => <div data-testid="page-header" /> }))
 
 function renderPage() {
   const router = createMemoryRouter(

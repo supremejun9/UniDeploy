@@ -86,6 +86,23 @@ func (h *ApplicationHandler) requireManageable(c *gin.Context, applicationID str
 //	@Success		200				{object}	response.Envelope{data=repository.ApplicationListResult}	"成功"
 //	@Failure		401				{object}	response.ErrorEnvelope									"未认证"
 //	@Router			/api/v1/applications [get]
+// List
+//
+//	@Summary		应用列表
+//	@Description	分页返回应用清单；with_runtime=true 时附带各部署位置聚合运行状态（ready/desired 副本与健康状态，15s 缓存）及全量健康计数，status 可按 healthy/unhealthy 过滤（内存分页）
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			q				query	string	false	"按名称/仓库模糊搜索"
+//	@Param			environment_id	query	string	false	"按部署环境筛选"
+//	@Param			namespace		query	string	false	"按命名空间筛选"
+//	@Param			with_runtime	query	bool	false	"装配运行状态与健康计数"
+//	@Param			status			query	string	false	"按健康状态过滤：healthy / unhealthy"
+//	@Param			page			query	int		false	"页码"
+//	@Param			page_size		query	int		false	"每页条数"
+//	@Success		200	{object}	response.Envelope{data=repository.ApplicationListResult}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope										"未认证"
+//	@Router			/api/v1/applications [get]
 func (h *ApplicationHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
@@ -102,7 +119,9 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 	if !isAdmin {
 		filter.MemberUserID = user.ID
 	}
-	result, err := h.svc.List(c.Request.Context(), filter)
+	withRuntime, _ := strconv.ParseBool(c.DefaultQuery("with_runtime", "false"))
+	opts := service.ApplicationListOptions{WithRuntime: withRuntime, Status: c.Query("status")}
+	result, err := h.svc.List(c.Request.Context(), filter, opts)
 	if err != nil {
 		response.Fail(c, err)
 		return

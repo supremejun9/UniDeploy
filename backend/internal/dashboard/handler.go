@@ -78,15 +78,25 @@ func (h *Handler) Environments(c *gin.Context) {
 // Trends
 //
 //	@Summary		部署/构建趋势
-//	@Description	近 7 天部署与构建数量按天分组，无数据日期补 0
+//	@Description	近 N 天部署与构建数量按天分组，无数据日期补 0（默认 7 天，范围 1-30）
 //	@Tags			仪表盘
 //	@Produce		json
 //	@Security		BearerAuth
+//	@Param			days	query	int	false	"统计天数（默认 7，范围 1-30）"
 //	@Success		200	{object}	response.Envelope{data=dashboard.TrendsResult}	"成功"
 //	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/dashboard/trends [get]
 func (h *Handler) Trends(c *gin.Context) {
-	result, err := h.svc.Trends(c.Request.Context())
+	days := defaultTrendDays
+	if raw := c.Query("days"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			response.Fail(c, errx.Validation("days 必须为正整数"))
+			return
+		}
+		days = n
+	}
+	result, err := h.svc.Trends(c.Request.Context(), days)
 	if err != nil {
 		response.Fail(c, err)
 		return

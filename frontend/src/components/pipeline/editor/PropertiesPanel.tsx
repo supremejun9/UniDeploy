@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Button, Card, Form, Input, InputNumber, Select, Spin, Typography, message } from 'antd'
+import { SettingOutlined } from '@ant-design/icons'
+import { Button, Form, Input, InputNumber, Select, Spin, Typography, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
@@ -43,11 +44,16 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
   })
   if (!selected) {
     return (
-      <Card size="small" title="属性" style={{ width: 280, flexShrink: 0 }}>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          选中画布上的节点后可编辑其配置
-        </Typography.Text>
-      </Card>
+      <aside className="ud-properties" data-testid="properties-empty">
+        <div className="ud-properties-head">
+          <span>属性配置</span>
+          <span className="ud-properties-status">未选中节点</span>
+        </div>
+        <div className="ud-properties-empty">
+          <SettingOutlined />
+          <p>选中画布上的节点可编辑其配置参数</p>
+        </div>
+      </aside>
     )
   }
   const config = selected.data.config
@@ -69,7 +75,11 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
   }
 
   return (
-    <Card size="small" title={`属性 · ${selected.data.nodeName}`} style={{ width: 280, flexShrink: 0 }}>
+    <aside className="ud-properties">
+      <div className="ud-properties-head">
+        <span>属性配置</span>
+        <span className="ud-properties-status">{selected.data.nodeName}</span>
+      </div>
       <Typography.Paragraph type="secondary" style={{ fontSize: 11, marginBottom: 12 }}>
         {meta.hint}
       </Typography.Paragraph>
@@ -426,6 +436,6 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
           />
         </Form.Item>
       </Form>
-    </Card>
+    </aside>
   )
 }

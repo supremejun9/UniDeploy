@@ -1,9 +1,10 @@
 import { client } from './client'
-import type { ApiEnvelope, Paged } from '../types/api'
+import type { ApiEnvelope } from '../types/api'
 import type {
   AddApplicationMemberPayload,
   Application,
   ApplicationListParams,
+  ApplicationListResult,
   ApplicationMember,
   ApplicationOption,
   ApplicationRuntimeConfig,
@@ -14,11 +15,13 @@ import type {
   UpdateApplicationPayload,
 } from '../types/application'
 
-export async function listApplications(params: ApplicationListParams): Promise<Paged<Application>> {
-  const res = await client.get<ApiEnvelope<Paged<Application>>, ApiEnvelope<Paged<Application>>>(
-    '/v1/applications',
-    { params },
-  )
+export async function listApplications(
+  params: ApplicationListParams,
+): Promise<ApplicationListResult> {
+  const res = await client.get<
+    ApiEnvelope<ApplicationListResult>,
+    ApiEnvelope<ApplicationListResult>
+  >('/v1/applications', { params })
   return res.data
 }
 

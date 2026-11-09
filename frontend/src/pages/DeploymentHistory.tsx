@@ -252,7 +252,8 @@ export default function DeploymentHistoryPage({
     {
       title: '操作',
       key: 'actions',
-      width: 220,
+      width: 240,
+      fixed: 'right',
       render: (_, r) => {
         // 详情始终可点；回滚仅 success 状态且有权限时可用（接管应用走 GitOps 改写 values 回滚）
         const rollback = (() => {
@@ -367,6 +368,8 @@ export default function DeploymentHistoryPage({
           rowExpandable: () => true,
           expandRowByClick: false,
         }}
+        // 列总宽超过卡片内容区时在卡内横向滚动，避免溢出裁切（操作列固定右侧）
+        scroll={{ x: 1300 }}
         locale={{
           emptyText: (
             <EmptyState

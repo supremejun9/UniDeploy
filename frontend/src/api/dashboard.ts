@@ -31,9 +31,10 @@ export async function getDashboardEnvironments(): Promise<EnvironmentHealth[]> {
   return res.data
 }
 
-export async function getDashboardTrends(): Promise<DashboardTrends> {
+export async function getDashboardTrends(days = 30): Promise<DashboardTrends> {
   const res = await client.get<ApiEnvelope<DashboardTrends>, ApiEnvelope<DashboardTrends>>(
     '/v1/dashboard/trends',
+    { params: { days } },
   )
   return res.data
 }

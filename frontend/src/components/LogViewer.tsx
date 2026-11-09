@@ -10,6 +10,8 @@ interface LogRowProps {
   line: string
   index: number
   hit: boolean
+  /** 关键行高亮（如 SUCCESS / 构建完成）：绿色底纹，与搜索命中黄色底纹区分 */
+  keyHit: boolean
   showLineNumbers?: boolean
 }
 
@@ -17,7 +19,7 @@ interface LogRowProps {
 const MATCH_SCAN_LIMIT = 50000
 
 /** 单行：props 稳定时 memo 跳过重渲染；ANSI 解析走缓存 */
-const LogRow = memo(function LogRow({ line, index, hit, showLineNumbers }: LogRowProps) {
+const LogRow = memo(function LogRow({ line, index, hit, keyHit, showLineNumbers }: LogRowProps) {
   return (
     <div
       data-log-row={index}
@@ -30,6 +32,7 @@ const LogRow = memo(function LogRow({ line, index, hit, showLineNumbers }: LogRo
         height: LINE_HEIGHT,
         display: 'flex',
         whiteSpace: 'pre',
+        ...(keyHit ? { background: 'rgba(52, 211, 153, 0.12)', borderRadius: 2 } : {}),
         ...(hit ? { background: 'rgba(229, 192, 123, 0.14)', borderRadius: 2 } : {}),
       }}
     >
@@ -79,6 +82,8 @@ interface LogViewerProps {
   downloadName?: string
   /** 每行前置行号 */
   showLineNumbers?: boolean
+  /** 关键行高亮关键词：日志行包含任一关键词即整行绿色底纹（如 SUCCESS / 构建完成） */
+  highlightKeywords?: string[]
 }
 
 /**
@@ -102,6 +107,7 @@ export default function LogViewer({
   copyText,
   downloadName,
   showLineNumbers,
+  highlightKeywords,
 }: LogViewerProps) {
   const boxRef = useRef<HTMLPreElement>(null)
   const followRef = useRef(true)
@@ -181,12 +187,13 @@ export default function LogViewer({
           index={i}
           line={lines[i]}
           hit={kw !== '' && lines[i].toLowerCase().includes(kw)}
+          keyHit={!!highlightKeywords?.some((k) => k !== '' && lines[i].includes(k))}
           showLineNumbers={showLineNumbers}
         />,
       )
     }
     return out
-  }, [range, lines, kw, showLineNumbers])
+  }, [range, lines, kw, showLineNumbers, highlightKeywords])
 
   // 匹配扫描封顶：超长日志只扫前 50000 行；行号数组供 Enter 跳转复用
   const match = useMemo(() => {

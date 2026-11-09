@@ -335,7 +335,7 @@ export default function TakeoverTaskPage() {
             icon={<ArrowLeftOutlined />}
             onClick={() => navigate('/takeover')}
           />
-          <Typography.Title level={3} style={{ margin: 0 }}>
+          <Typography.Title level={3} style={{ margin: 0, fontSize: 18, lineHeight: '26px' }}>
             接管任务详情
           </Typography.Title>
           {task ? (

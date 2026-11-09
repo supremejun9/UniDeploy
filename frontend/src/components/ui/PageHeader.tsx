@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import { Col, Row, Typography } from 'antd'
+import { Col, Row } from 'antd'
+import { colors } from '../../theme/tokens'
 
 interface PageHeaderProps {
   title: string
@@ -12,13 +13,12 @@ export default function PageHeader({ title, subtitle, extra }: PageHeaderProps) 
   return (
     <Row justify="space-between" align="bottom" style={{ marginBottom: 16 }}>
       <Col>
-        <Typography.Title level={4} className="ud-page-title" style={{ margin: 0 }}>
+        {/* 原型字号：页面标题 18px（text-lg）粗体，副标题 12px（text-xs） */}
+        <div style={{ fontSize: 18, fontWeight: 700, lineHeight: '26px', color: colors.textPrimary }}>
           {title}
-        </Typography.Title>
+        </div>
         {subtitle && (
-          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-            {subtitle}
-          </Typography.Text>
+          <div style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>{subtitle}</div>
         )}
       </Col>
       {extra && <Col>{extra}</Col>}

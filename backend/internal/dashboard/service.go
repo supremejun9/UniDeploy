@@ -5,6 +5,7 @@ package dashboard
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +22,8 @@ import (
 const (
 	externalCacheTTL    = 60 * time.Second
 	externalCallTimeout = 3 * time.Second
-	trendDays           = 7
+	defaultTrendDays    = 7
+	maxTrendDays        = 30
 )
 
 // 外部调用（K8s / ArgoCD）缓存为进程级：仪表盘高频刷新不会穿透到集群
@@ -48,6 +50,7 @@ type cachedValue[T any] struct {
 type argoHealth struct {
 	degraded int
 	total    int
+	names    []string
 }
 
 func NewService(db *gorm.DB, envs *repository.EnvironmentRepository) *Service {
@@ -81,6 +84,9 @@ type ActivityItem struct {
 	BuildNumber     *int      `json:"build_number"`
 	CreatedAt       time.Time `json:"created_at"`
 	DetailURL       string    `json:"detail_url"`
+	// ErrorSummary 失败简报：部署取 description、构建取 failure_detail.summary，
+	// 仅终态失败/中止时非空，供仪表盘活动流失败项展开展示
+	ErrorSummary *string `json:"error_summary,omitempty"`
 }
 
 type EnvironmentHealth struct {
@@ -91,6 +97,8 @@ type EnvironmentHealth struct {
 	DeploymentsLast24h    int64   `json:"deployments_last_24h"`
 	DeploymentSuccessRate float64 `json:"deployment_success_rate"`
 	DegradedApps          int     `json:"degraded_apps"`
+	// DegradedAppNames Degraded 应用的平台名（ArgoCD 应用名剥去 -{env} 后缀映射）
+	DegradedAppNames []string `json:"degraded_app_names,omitempty"`
 }
 
 type TrendPoint struct {
@@ -217,7 +225,8 @@ func (s *Service) Activity(ctx context.Context) ([]ActivityItem, error) {
 	err := s.db.WithContext(ctx).Raw(`
 SELECT * FROM (
 	SELECT d.id, 'deployment' AS type, a.name AS application_name, e.name AS environment,
-	       d.image_tag, d.status, d.operator, d.duration_seconds, NULL::int AS build_number, d.created_at
+	       d.image_tag, d.status, d.operator, d.duration_seconds, NULL::int AS build_number, d.created_at,
+	       CASE WHEN d.status IN ('failed','aborted') THEN NULLIF(TRIM(d.description), '') END AS error_summary
 	FROM deployment_records d
 	JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL
 	LEFT JOIN environments e ON e.id = d.environment_id
@@ -227,7 +236,8 @@ SELECT * FROM (
 UNION ALL
 SELECT * FROM (
 	SELECT r.id, 'build', a.name, NULL::varchar, NULL::varchar, r.status, r.triggered_by,
-	       r.duration_seconds, r.jenkins_build_id, r.created_at
+	       r.duration_seconds, r.jenkins_build_id, r.created_at,
+	       CASE WHEN r.status = 'failed' THEN r.failure_detail->>'summary' END AS error_summary
 	FROM pipeline_runs r
 	JOIN pipelines p ON p.id = r.pipeline_id AND p.deleted_at IS NULL
 	JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL
@@ -305,7 +315,7 @@ func (s *Service) Environments(ctx context.Context) ([]EnvironmentHealth, error)
 				}
 			}
 			health.TotalPods = s.podCount(ctx, &env)
-			health.DegradedApps = s.degradedApps(ctx, &env)
+			health.DegradedApps, health.DegradedAppNames = s.degradedApps(ctx, &env)
 			result[i] = health
 		}(i, envs[i])
 	}
@@ -342,13 +352,13 @@ func (s *Service) podCount(ctx context.Context, env *model.Environment) int {
 	return 0
 }
 
-func (s *Service) degradedApps(ctx context.Context, env *model.Environment) int {
+func (s *Service) degradedApps(ctx context.Context, env *model.Environment) (int, []string) {
 	v, _, _ := argoGroup.Do("argo|"+env.ID, func() (any, error) {
 		cacheKey := env.ID
 		externalMu.Lock()
 		if cached, ok := argoCache[cacheKey]; ok && time.Now().Before(cached.expires) {
 			externalMu.Unlock()
-			return cached.value.degraded, nil
+			return cached.value, nil
 		}
 		externalMu.Unlock()
 
@@ -364,34 +374,44 @@ func (s *Service) degradedApps(ctx context.Context, env *model.Environment) int 
 				health.total++
 				if app.Health == "Degraded" {
 					health.degraded++
+					// ArgoCD 应用名约定为 {appName}-{envName}（deployment_service.ArgoCDApplicationName），
+					// 剥后缀映射回平台应用名；后缀不匹配的（手工/接管应用）保留原名
+					health.names = append(health.names, strings.TrimSuffix(app.Name, "-"+env.Name))
 				}
 			}
 		}
 		externalMu.Lock()
 		argoCache[cacheKey] = cachedValue[argoHealth]{value: health, expires: time.Now().Add(externalCacheTTL)}
 		externalMu.Unlock()
-		return health.degraded, nil
+		return health, nil
 	})
-	if degraded, ok := v.(int); ok {
-		return degraded
+	if health, ok := v.(argoHealth); ok {
+		return health.degraded, health.names
 	}
-	return 0
+	return 0, nil
 }
 
-func (s *Service) Trends(ctx context.Context) (*TrendsResult, error) {
-	start := time.Now().AddDate(0, 0, -(trendDays - 1)).Truncate(24 * time.Hour)
-	deployments, err := s.trendCounts(ctx, "deployment_records", start)
+func (s *Service) Trends(ctx context.Context, days int) (*TrendsResult, error) {
+	// days 由 handler 校验为正整数后传入，这里只做上限收敛（1-30 天）
+	if days <= 0 {
+		days = 7
+	}
+	if days > 30 {
+		days = 30
+	}
+	start := time.Now().AddDate(0, 0, -(days - 1)).Truncate(24 * time.Hour)
+	deployments, err := s.trendCounts(ctx, "deployment_records", start, days)
 	if err != nil {
 		return nil, err
 	}
-	builds, err := s.trendCounts(ctx, "pipeline_runs", start)
+	builds, err := s.trendCounts(ctx, "pipeline_runs", start, days)
 	if err != nil {
 		return nil, err
 	}
 	return &TrendsResult{Deployments: deployments, Builds: builds}, nil
 }
 
-func (s *Service) trendCounts(ctx context.Context, table string, start time.Time) ([]TrendPoint, error) {
+func (s *Service) trendCounts(ctx context.Context, table string, start time.Time, days int) ([]TrendPoint, error) {
 	var rows []struct {
 		Day   string `json:"day"`
 		Count int64  `json:"count"`
@@ -408,8 +428,8 @@ func (s *Service) trendCounts(ctx context.Context, table string, start time.Time
 	for _, row := range rows {
 		byDay[row.Day] = row.Count
 	}
-	points := make([]TrendPoint, 0, trendDays)
-	for i := 0; i < trendDays; i++ {
+	points := make([]TrendPoint, 0, days)
+	for i := 0; i < days; i++ {
 		day := start.AddDate(0, 0, i).Format("2006-01-02")
 		points = append(points, TrendPoint{Date: day, Count: byDay[day]})
 	}

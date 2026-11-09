@@ -55,6 +55,8 @@ type ApplicationService struct {
 	deploys  *repository.DeploymentRepository
 	// tagCache 镜像 Tag 列表缓存（ListImageTags 专用）
 	tagCache *simpleTTLCache[[]registry.TagInfo]
+	// runtimeCache 部署位置运行状态缓存（列表页 with_runtime 装配专用）
+	runtimeCache *simpleTTLCache[deploymentState]
 	// members 应用成员归属表（R01）：应用创建者自动写入 owner；
 	// 仅用于创建时的归属初始化，归属判定统一走 ApplicationMemberService
 	members *repository.ApplicationMemberRepository
@@ -100,7 +102,7 @@ func NewApplicationService(
 	members *repository.ApplicationMemberRepository,
 	argo ArgoCDClientFactory,
 ) *ApplicationService {
-	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache()}
+	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(), runtimeCache: newRuntimeStateCache()}
 }
 
 type CreateApplicationInput struct {
@@ -282,13 +284,76 @@ func (s *ApplicationService) Get(ctx context.Context, id string) (*model.Applica
 	return app, nil
 }
 
-func (s *ApplicationService) List(ctx context.Context, filter repository.ApplicationListFilter) (*repository.ApplicationListResult, error) {
-	result, err := s.apps.List(ctx, filter)
-	if err != nil {
-		return nil, err
+// ApplicationListOptions 列表装配选项：with_runtime 开启运行状态装配（含全局健康计数），
+// status 进一步按健康状态过滤（healthy / unhealthy，须与 with_runtime 同用）
+type ApplicationListOptions struct {
+	WithRuntime bool
+	Status      string
+}
+
+func (s *ApplicationService) List(ctx context.Context, filter repository.ApplicationListFilter, opts ApplicationListOptions) (*repository.ApplicationListResult, error) {
+	if !opts.WithRuntime {
+		result, err := s.apps.List(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		s.loadDeploymentConfigs(ctx, result.Items)
+		return result, nil
 	}
-	s.loadDeploymentConfigs(ctx, result.Items)
-	return result, nil
+	if opts.Status != "" && opts.Status != model.RuntimeHealthy && opts.Status != model.RuntimeUnhealthy {
+		return nil, errx.Validation("status 仅支持 healthy / unhealthy")
+	}
+	// 运行时路径：状态过滤与健康计数都需要全量集群状态，故拉全量后在内存分页。
+	// 应用总量受 options 接口同款千级上限约束，仓储单页 clamp 100 分页拉取
+	allFilter := filter
+	allFilter.Page, allFilter.PageSize = 1, 100
+	items := make([]model.Application, 0, allFilter.PageSize)
+	var total int64
+	for page := 1; page <= 20; page++ {
+		allFilter.Page = page
+		res, err := s.apps.List(ctx, allFilter)
+		if err != nil {
+			return nil, err
+		}
+		total = res.Total
+		items = append(items, res.Items...)
+		if int64(len(items)) >= total || len(res.Items) == 0 {
+			break
+		}
+	}
+	s.loadDeploymentConfigs(ctx, items)
+	s.attachRuntimeStatuses(ctx, items)
+	counts := &repository.ApplicationStatusCounts{Total: int64(len(items))}
+	filtered := items[:0]
+	for i := range items {
+		st := model.RuntimeUnknown
+		if items[i].RuntimeStatus != nil {
+			st = items[i].RuntimeStatus.Status
+		}
+		switch st {
+		case model.RuntimeHealthy:
+			counts.Healthy++
+		case model.RuntimeUnhealthy:
+			counts.Unhealthy++
+		}
+		if opts.Status == "" || st == opts.Status {
+			filtered = append(filtered, items[i])
+		}
+	}
+	page := repository.ClampPage(filter.Page)
+	pageSize := repository.ClampPageSize(filter.PageSize, 10, 100)
+	start := (page - 1) * pageSize
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	end := min(start+pageSize, len(filtered))
+	return &repository.ApplicationListResult{
+		Items:        filtered[start:end],
+		Total:        int64(len(filtered)),
+		Page:         page,
+		PageSize:     pageSize,
+		StatusCounts: counts,
+	}, nil
 }
 
 // ListDeploymentLocationOptions 应用部署位置筛选选项（应用管理下拉数据源）

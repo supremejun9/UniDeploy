@@ -8,8 +8,10 @@ body,
 
 body {
   font-family: -apple-system, 'PingFang SC', 'Inter', sans-serif;
+  /* 信息密度基准对齐设计原型：全局 12px（原 text-xs），antd token 同步 fontSize:12 */
+  font-size: 12px;
   color: #0f172a;
-  background: #f4f7f5;
+  background: #ffffff;
 }
 
 /* 玻璃 Card：白色描边与体系玻璃边框保持一致（圆角由组件层统一设置） */
@@ -17,14 +19,29 @@ body {
   border: 1px solid var(--ud-glass-border);
 }
 
-/* 登录页：窄屏隐藏品牌叙事区，单栏居中 */
+/* 登录页：窄屏上下堆叠（品牌区压缩在上、表单在下），整体可滚动 */
 @media (max-width: 991px) {
+  .login-root {
+    flex-direction: column;
+    height: auto;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+
   .login-brand {
+    flex: none;
+    padding: 28px 24px;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .login-brand .login-pipeline-card {
     display: none;
   }
 
   .login-panel {
-    flex: 1 !important;
+    flex: 1;
+    padding: 32px 24px;
   }
 }
 
@@ -62,4 +79,325 @@ body {
 .react-flow__handle.connectionindicator {
   border-color: #2563eb;
   box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
+}
+
+/* ─── 流水线编排画布页：全高三栏 + 灰底胶囊工具栏（对齐设计原型） ─── */
+.ud-editor-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /* MainLayout header 64px + 内容区上下 padding 48px */
+  height: calc(100vh - 112px);
+  overflow: hidden;
+}
+
+.ud-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ud-editor-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ud-editor-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+}
+
+.ud-editor-subtitle {
+  font-size: 11px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+/* 工具栏胶囊按钮：灰底无边框，hover 加深；保存编排保持 antd primary 蓝不加此类 */
+.ud-editor-btn.ant-btn {
+  background: #f1f5f9;
+  border-color: transparent;
+  box-shadow: none;
+  color: #475569;
+}
+
+.ud-editor-btn.ant-btn:not(:disabled):hover {
+  background: #e2e8f0 !important;
+  border-color: transparent !important;
+  color: #334155;
+}
+
+.ud-editor-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.ud-editor-canvas {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+/* 左侧节点库：白底 + 右分隔线，平铺分组 */
+.ud-palette {
+  width: 288px;
+  flex-shrink: 0;
+  padding: 14px 16px;
+  background: #fff;
+  border-right: 1px solid #eef2f6;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.ud-palette-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.ud-palette-head > span:first-child {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.ud-palette-head-hint {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.ud-palette-group {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  letter-spacing: 0.05em;
+  margin: 14px 0 8px;
+}
+
+.ud-palette section:first-child .ud-palette-group {
+  margin-top: 10px;
+}
+
+.ud-palette-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ud-palette-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  cursor: grab;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.ud-palette-card:hover {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.ud-palette-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.ud-palette-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.ud-palette-desc {
+  font-size: 10px;
+  color: #94a3b8;
+  margin-top: 1px;
+}
+
+/* 右侧属性配置面板 */
+.ud-properties {
+  width: 320px;
+  flex-shrink: 0;
+  padding: 14px 20px;
+  background: #fff;
+  border-left: 1px solid #eef2f6;
+  overflow-y: auto;
+}
+
+.ud-properties-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #f1f5f9;
+  margin-bottom: 12px;
+}
+
+.ud-properties-head > span:first-child {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.ud-properties-status {
+  font-size: 10px;
+  color: #94a3b8;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ud-properties-empty {
+  height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #94a3b8;
+  font-size: 12px;
+  text-align: center;
+}
+
+.ud-properties-empty span {
+  font-size: 30px;
+}
+
+/* 阶段列底部「添加节点」占位框 */
+.ud-stage-add {
+  border: 1.5px dashed #cbd5e1;
+  color: #64748b;
+  background: rgba(255, 255, 255, 0.6);
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.ud-stage-add:hover {
+  color: #2563eb;
+  border-color: #2563eb;
+}
+
+/* 画布右下提示气泡 */
+.ud-canvas-tip {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  padding: 8px 14px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.ud-canvas-tip-key {
+  color: #2563eb;
+  font-weight: 700;
+  padding: 0 2px;
+}
+
+/* 画布左下缩放控件：白卡圆角风格 */
+.react-flow__controls.ud-canvas-controls {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.react-flow__controls.ud-canvas-controls .react-flow__controls-button {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  width: 32px;
+  height: 32px;
+  color: #475569;
+}
+
+.react-flow__controls.ud-canvas-controls .react-flow__controls-button:hover {
+  background: #f1f5f9;
+}
+
+/* 详情信息行：悬停浅色高亮（原型 .row:hover） */
+.ud-info-row {
+  transition: background 120ms ease;
+}
+
+.ud-info-row:hover {
+  background: rgba(15, 23, 42, 0.025);
+}
+
+/* 对比表异常行：浅红背景（原型 tr.bad） */
+.ant-table .ud-row-bad > td {
+  background: #fdf4f4;
+}
+
+/* 应用列表运行状态灯：healthy 绿点、unhealthy 红点呼吸扩散、unknown 灰点 */
+.app-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  display: inline-block;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.app-status-dot.is-healthy {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+}
+
+.app-status-dot.is-unhealthy {
+  background: #f43f5e;
+  box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.16);
+}
+
+.app-status-dot.is-unhealthy::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: app-dot-pulse 1.6s ease-out infinite;
+}
+
+.app-status-dot.is-unknown {
+  background: #94a3b8;
+}
+
+@keyframes app-dot-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+
+/* 应用列表异常行悬停加深（常态背景复用 .ud-row-bad） */
+.ant-table .ud-row-bad:hover > td {
+  background: #fce8e8;
 }

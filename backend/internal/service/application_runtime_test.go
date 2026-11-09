@@ -90,3 +90,80 @@ func TestApplicationRuntimeConfigs(t *testing.T) {
 		t.Fatalf("soft-deleted env not reported: %+v %v", items, err)
 	}
 }
+
+// List with_runtime 路径：全量装配运行状态、聚合健康计数、status 过滤与内存分页
+func TestApplicationListWithRuntime(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	seq := time.Now().UnixNano()
+	badName, okName := fmt.Sprintf("rt-lst-bad-%d", seq), fmt.Sprintf("rt-lst-ok-%d", seq)
+	// bad 应用：期望 1 副本 0 就绪 → unhealthy；ok 应用：集群无 Deployment → 0/0 healthy
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/apps/v1/namespaces/rt-ns/deployments/"+badName {
+			bad := appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: badName, Namespace: "rt-ns"},
+				Spec:   appsv1.DeploymentSpec{Replicas: &[]int32{1}[0]},
+				Status: appsv1.DeploymentStatus{ReadyReplicas: 0}}
+			_ = json.NewEncoder(w).Encode(bad)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	kubeconfig := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: %s\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\nusers:\n- name: u\n  user: {}\n", server.URL)
+	env := model.Environment{Name: fmt.Sprintf("rt-lst-env-%d", seq), K8sKubeconfig: kubeconfig, IsActive: true}
+	if err := tx.Create(&env).Error; err != nil {
+		t.Fatal(err)
+	}
+	bad := model.Application{Name: badName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
+	ok := model.Application{Name: okName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
+	for _, a := range []*model.Application{&bad, &ok} {
+		if err := tx.Create(a).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	ctx := context.Background()
+
+	// 测试库为多用例共享：用名称前缀过滤隔离本用例数据（q 命中 name ILIKE）
+	filter := repository.ApplicationListFilter{Query: "rt-lst-", Page: 1, PageSize: 10}
+	res, err := svc.List(ctx, filter, ApplicationListOptions{WithRuntime: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCounts == nil || res.StatusCounts.Total != 2 || res.StatusCounts.Healthy != 1 || res.StatusCounts.Unhealthy != 1 {
+		t.Fatalf("wrong status counts: %+v", res.StatusCounts)
+	}
+	byName := map[string]*model.Application{}
+	for i := range res.Items {
+		byName[res.Items[i].Name] = &res.Items[i]
+	}
+	if rs := byName[badName].RuntimeStatus; rs == nil || rs.Status != model.RuntimeUnhealthy ||
+		rs.ReadyReplicas != 0 || rs.DesiredReplicas != 1 {
+		t.Fatalf("bad app runtime status: %+v", rs)
+	}
+	if rs := byName[okName].RuntimeStatus; rs == nil || rs.Status != model.RuntimeHealthy || !rs.Locations[0].NotFound {
+		t.Fatalf("ok app runtime status: %+v", rs)
+	}
+
+	// status=unhealthy 过滤：内存分页仅返回异常应用，计数仍统计全量
+	res, err = svc.List(ctx, filter, ApplicationListOptions{WithRuntime: true, Status: model.RuntimeUnhealthy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].Name != badName {
+		t.Fatalf("unhealthy filter result: total=%d items=%+v", res.Total, res.Items)
+	}
+	if res.StatusCounts == nil || res.StatusCounts.Total != 2 || res.StatusCounts.Healthy != 1 {
+		t.Fatalf("filtered result should keep full counts: %+v", res.StatusCounts)
+	}
+
+	// 非法 status 参数拒绝
+	if _, err = svc.List(ctx, repository.ApplicationListFilter{}, ApplicationListOptions{WithRuntime: true, Status: "bogus"}); err == nil {
+		t.Fatal("bogus status should be rejected")
+	}
+}

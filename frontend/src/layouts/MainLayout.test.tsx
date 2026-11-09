@@ -52,9 +52,11 @@ describe('MainLayout', () => {
     expect(screen.getByTestId('page-title')).toHaveTextContent('发布记录')
   })
 
-  it('参数路由标题归入列表页（最长前缀匹配）', () => {
+  it('应用详情页顶栏渲染面包屑（应用管理可返回列表）', () => {
     renderLayout('/applications/abc')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('应用管理')
+    // 无应用缓存时面包屑当前级回退显示路由 id；「应用管理」链接可点击返回
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('应用管理')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('abc')
   })
 
   it('窄屏下 Sider 强制折叠（响应式收起保留）', () => {

@@ -176,3 +176,94 @@ describe('删除应用的 ArgoCD 选择', () => {
     expect(screen.getByRole('checkbox')).toBeDisabled()
   })
 })
+
+describe('状态 Tab 与运行副本列', () => {
+  it('Tab 计数来自 status_counts，点击后请求携带 status 参数', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({})],
+      total: 4,
+      page: 1,
+      page_size: 10,
+      status_counts: { total: 4, healthy: 3, unhealthy: 1 },
+    })
+    renderPage()
+    const user = userEvent.setup()
+    expect(await screen.findByText('全部应用 (4)')).toBeInTheDocument()
+    expect(screen.getByText('运行正常 (3)')).toBeInTheDocument()
+    expect(screen.getByText('异常告警 (1)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /异常告警/ }))
+    await waitFor(() =>
+      expect(listApplications).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'unhealthy', page: 1, with_runtime: true }),
+      ),
+    )
+  })
+
+  it('未提供 status_counts 时 Tab 不显示计数', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({})],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText(/全部应用/)).toBeInTheDocument()
+    expect(screen.queryByText(/全部应用 \(/)).not.toBeInTheDocument()
+  })
+
+  it('异常应用 Ready 红色高亮且整行带告警背景，健康应用绿色显示', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({
+          id: 'a-bad',
+          name: 'unideploy',
+          runtime_status: {
+            desired_replicas: 1,
+            ready_replicas: 0,
+            status: 'unhealthy',
+            locations: [
+              {
+                environment_name: 'dev',
+                namespace: 'default',
+                desired_replicas: 1,
+                ready_replicas: 0,
+                not_found: false,
+              },
+            ],
+          },
+        }),
+        app({
+          id: 'a-ok',
+          name: 'office-bpm',
+          runtime_status: {
+            desired_replicas: 1,
+            ready_replicas: 1,
+            status: 'healthy',
+            locations: [
+              {
+                environment_name: 'dev',
+                namespace: 'kr-local',
+                desired_replicas: 1,
+                ready_replicas: 1,
+                not_found: false,
+              },
+            ],
+          },
+        }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('0 / 1')).toBeInTheDocument()
+    expect(screen.getByText('1 / 1')).toBeInTheDocument()
+    const badRow = screen.getByText('unideploy').closest('tr')
+    expect(badRow).toHaveClass('ud-row-bad')
+    // 状态灯：异常红点呼吸 + 健康绿点
+    expect(badRow!.querySelector('.app-status-dot.is-unhealthy')).not.toBeNull()
+    expect(screen.getByText('office-bpm').closest('tr')!.querySelector('.app-status-dot.is-healthy')).not.toBeNull()
+    // 请求默认携带运行状态装配参数
+    expect(listApplications).toHaveBeenCalledWith(expect.objectContaining({ with_runtime: true }))
+  })
+})
