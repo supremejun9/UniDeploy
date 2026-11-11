@@ -11,8 +11,12 @@ import (
 	"context"
 	"time"
 
+	"go.uber.org/zap"
+
+	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/logger"
 )
 
 // retentionBatchSize 单批删除行数：过大造成长事务锁表，过小浪费往返
@@ -25,12 +29,15 @@ type RetentionService struct {
 	events   *repository.PlatformEventRepository
 	runs     *repository.PipelineRepository
 	deploy   *repository.DeploymentRepository
+	// storage 制品物理存储（D2：TTL 清理与墓碑 GC 的物理删除通道）；可为 nil（存储初始化失败形态）
+	storage artifact.Storage
 }
 
 func NewRetentionService(audit *repository.AuditRepository, outbox *repository.OutboxRepository,
 	artifact *repository.ArtifactRepository, events *repository.PlatformEventRepository,
-	runs *repository.PipelineRepository, deploy *repository.DeploymentRepository) *RetentionService {
-	return &RetentionService{audit: audit, outbox: outbox, artifact: artifact, events: events, runs: runs, deploy: deploy}
+	runs *repository.PipelineRepository, deploy *repository.DeploymentRepository,
+	storage artifact.Storage) *RetentionService {
+	return &RetentionService{audit: audit, outbox: outbox, artifact: artifact, events: events, runs: runs, deploy: deploy, storage: storage}
 }
 
 // CleanAuditLogs 分批删除 created_at 早于 cutoff（now-olderThan）的审计日志，返回删除总数。
@@ -47,11 +54,20 @@ func (s *RetentionService) CleanOutbox(ctx context.Context, olderThan time.Durat
 		s.outbox.DeleteTerminalBefore)
 }
 
-// CleanArtifacts 分批软删 created_at 早于 cutoff 的制品记录，返回删除总数。
-// TTL 默认关闭（ARTIFACT_RETENTION_DAYS=0 时调用方不触发本方法）
+// artifactGCGrace 墓碑 GC 宽限期：软删满该时长才对账物理删除，
+// 给「记录误删恢复」留窗口；物理失败下轮重试
+const artifactGCGrace = 24 * time.Hour
+
+// CleanArtifacts 分批软删 created_at 早于 cutoff 的制品记录并同步物理删除本批对象（D2），
+// 返回软删总数。TTL 默认关闭（ARTIFACT_RETENTION_DAYS=0 时调用方不触发本方法）。
+// 物理删除逐 key 尽力而为：失败降级告警（对象成为孤儿，由 GcArtifactTombstones
+// 下轮按墓碑对账重试），不影响记录软删结果
 func (s *RetentionService) CleanArtifacts(ctx context.Context, olderThan time.Duration) (int64, error) {
-	return s.cleanBatch(ctx, "artifacts", time.Now().Add(-olderThan),
-		s.artifact.DeleteArtifactsCreatedBefore)
+	total, keys, err := s.cleanBatchKeys(ctx, time.Now().Add(-olderThan), s.artifact.DeleteArtifactsCreatedBefore)
+	if len(keys) > 0 && s.storage != nil {
+		s.deleteKeysBestEffort(ctx, keys)
+	}
+	return total, err
 }
 
 // CleanPlatformEvents 分批删除 created_at 早于 cutoff 的已终态（sent/failed）平台事件。
@@ -75,6 +91,78 @@ func (s *RetentionService) CleanPipelineRuns(ctx context.Context, olderThan time
 func (s *RetentionService) CleanDeploymentRecords(ctx context.Context, olderThan time.Duration) (int64, error) {
 	return s.cleanBatch(ctx, "deployment_records", time.Now().Add(-olderThan),
 		s.deploy.DeleteTerminalRecordsBefore)
+}
+
+// GcArtifactTombstones 墓碑对账 GC（D2）：对软删超过宽限期的制品记录逐条物理删除，
+// 成功即硬删墓碑行（下轮不再扫描），失败保留等下轮重试。返回硬删的墓碑数。
+// 兜底对象：TTL 清理/手动删除/覆盖上传历史中物理删除失败的残留对象
+func (s *RetentionService) GcArtifactTombstones(ctx context.Context) (int64, error) {
+	if s.storage == nil {
+		return 0, nil
+	}
+	cutoff := time.Now().Add(-artifactGCGrace)
+	var gcTotal int64
+	for {
+		tombs, err := s.artifact.FindArtifactTombstonesBefore(ctx, cutoff, retentionBatchSize)
+		if err != nil {
+			return gcTotal, err
+		}
+		if len(tombs) == 0 {
+			return gcTotal, nil
+		}
+		var hardened []string
+		for _, tb := range tombs {
+			if err := s.storage.Delete(ctx, tb.StorageKey); err != nil {
+				// 墓碑保留，下轮重试；不中断其余对象的对账
+				continue
+			}
+			hardened = append(hardened, tb.ID)
+		}
+		if len(hardened) > 0 {
+			n, err := s.artifact.HardDeleteArtifactsByID(ctx, hardened)
+			gcTotal += n
+			if n > 0 {
+				metrics.AddRetentionDeleted("artifacts_tombstones", n)
+			}
+			if err != nil {
+				return gcTotal, err
+			}
+		}
+		if len(tombs) < retentionBatchSize {
+			return gcTotal, nil
+		}
+	}
+}
+
+// deleteKeysBestEffort 逐 key 物理删除，失败仅告警（对象残留由墓碑 GC 兜底）
+func (s *RetentionService) deleteKeysBestEffort(ctx context.Context, keys []string) {
+	for _, key := range keys {
+		if err := s.storage.Delete(ctx, key); err != nil {
+			// logger 由调用侧统一注入？retention 在 service 包内直接用全局 logger
+			logger.L.Warn("制品物理删除失败（对象残留，等待墓碑 GC 重试）", zap.String("storage_key", key), zap.Error(err))
+		}
+	}
+}
+
+// cleanBatchKeys 与 cleanBatch 同构，额外收集每批软删记录的存储键（供物理删除）
+func (s *RetentionService) cleanBatchKeys(ctx context.Context, cutoff time.Time,
+	del func(ctx context.Context, cutoff time.Time, batchLimit int) (int64, []string, error)) (int64, []string, error) {
+	var total int64
+	var allKeys []string
+	for {
+		n, keys, err := del(ctx, cutoff, retentionBatchSize)
+		total += n
+		allKeys = append(allKeys, keys...)
+		if n > 0 {
+			metrics.AddRetentionDeleted("artifacts", n)
+		}
+		if err != nil {
+			return total, allKeys, err
+		}
+		if n < retentionBatchSize {
+			return total, allKeys, nil
+		}
+	}
 }
 
 // cleanBatch 循环分批删除直到清完（每批 retentionBatchSize 行，单批失败立即返回已删数与错误）

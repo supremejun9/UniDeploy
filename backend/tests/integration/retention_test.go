@@ -102,7 +102,9 @@ func TestRetention(t *testing.T) {
 		repository.NewPlatformEventRepository(testDB),
 		repository.NewPipelineRepository(testDB),
 		repository.NewDeploymentRepository(testDB),
+		nil,
 	)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -444,5 +446,6 @@ func newLifecycleRetentionSvc(t *testing.T) *service.RetentionService {
 		repository.NewPlatformEventRepository(testDB),
 		repository.NewPipelineRepository(testDB),
 		repository.NewDeploymentRepository(testDB),
+		nil,
 	)
 }

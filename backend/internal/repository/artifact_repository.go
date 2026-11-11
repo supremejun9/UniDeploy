@@ -178,20 +178,62 @@ func (r *ArtifactRepository) DeleteArtifact(ctx context.Context, id string) erro
 	return r.db.WithContext(ctx).Delete(&model.Artifact{}, "id = ?", id).Error
 }
 
+// ArtifactTombstone 已软删制品的对账锚点（D2 墓碑 GC：物理删除成功后硬删行）
+type ArtifactTombstone struct {
+	ID         string
+	StorageKey string
+}
+
 // DeleteArtifactsCreatedBefore 制品 TTL 清理（R07，默认关闭）：软删 created_at 早于
-// cutoff 的制品记录；文件实体由对象存储生命周期策略或人工处理，此处仅清元数据。
-// 单批最多 batchLimit 行，返回本批删除数
-func (r *ArtifactRepository) DeleteArtifactsCreatedBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+// cutoff 的制品记录并返回本批存储键（D2：调用方同步物理删除对象，失败由墓碑 GC 兜底）。
+// 单批最多 batchLimit 行，返回本批删除数与存储键
+func (r *ArtifactRepository) DeleteArtifactsCreatedBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, []string, error) {
 	if batchLimit <= 0 {
 		batchLimit = 1000
 	}
-	res := r.db.WithContext(ctx).
-		Where("id IN (?)", r.db.Model(&model.Artifact{}).
-			Select("id").
-			Where("created_at < ?", cutoff).
-			Order("created_at").
-			Limit(batchLimit)).
-		Delete(&model.Artifact{})
+	var rows []model.Artifact
+	if err := r.db.WithContext(ctx).
+		Where("created_at < ?", cutoff).
+		Order("created_at").
+		Limit(batchLimit).
+		Find(&rows).Error; err != nil {
+		return 0, nil, err
+	}
+	if len(rows) == 0 {
+		return 0, nil, nil
+	}
+	ids := make([]string, 0, len(rows))
+	keys := make([]string, 0, len(rows))
+	for _, a := range rows {
+		ids = append(ids, a.ID)
+		keys = append(keys, a.StorageKey)
+	}
+	res := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.Artifact{})
+	return res.RowsAffected, keys, res.Error
+}
+
+// FindArtifactTombstonesBefore 软删时间早于 cutoff 的墓碑行（D2 墓碑 GC 对账锚点）
+func (r *ArtifactRepository) FindArtifactTombstonesBefore(ctx context.Context, cutoff time.Time, batchLimit int) ([]ArtifactTombstone, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	var tombs []ArtifactTombstone
+	err := r.db.WithContext(ctx).Unscoped().
+		Model(&model.Artifact{}).
+		Where("deleted_at IS NOT NULL AND deleted_at < ?", cutoff).
+		Select("id", "storage_key").
+		Order("deleted_at").
+		Limit(batchLimit).
+		Scan(&tombs).Error
+	return tombs, err
+}
+
+// HardDeleteArtifactsByID 物理删除成功的墓碑行硬删（下轮 GC 不再扫描）
+func (r *ArtifactRepository) HardDeleteArtifactsByID(ctx context.Context, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := r.db.WithContext(ctx).Unscoped().Where("id IN ?", ids).Delete(&model.Artifact{})
 	return res.RowsAffected, res.Error
 }
 

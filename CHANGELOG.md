@@ -48,6 +48,7 @@
 
 ### 修复
 
+- **P0-A 设计审查修复四件**（docs/DESIGN_REVIEW_FIX_PLAN.md 第 1 批）：①**4.7 节点状态落库错误上抛**——引擎对 UpdateNodeStatus/SaveNodeOutputs 三处 `_ =` 静默吞错改为带重试上抛：执行前 running 写失败拒绝执行节点（防副作用后断跟踪重复执行）、终态写失败收敛 failed 显式暴露、产出写失败先存产出后落终态（产出失败→节点 failed→重试重跑再生产出，防 DB 已 success 而产出缺失下游变量静默为空）；②**D2 制品物理清理闭环**——TTL 清理（CleanArtifacts）同步物理删除本批软删对象（原只软删 DB 行，S3/PVC 对象永久累积），新增 `GcArtifactTombstones` 墓碑对账 GC（软删满 24h 宽限期的记录逐条物理删除、成功即硬删墓碑、失败保留下轮重试），接保留策略周期任务（与 TTL 开关无关）；③**4.6 制品删除顺序**——`Delete`/`DeleteRepository` 改先软删记录后物理清理（原先删物理文件后删记录，DB 删除失败即「记录在文件无」永久 404；物理失败降级告警不阻塞用户意图）；④**D3 密钥轮换盲区**——reencrypt 补 build_credentials.secret（0040 AES-GCM 落库，原轮换即全部构建凭证不可解密），新增 `CoveredColumns` 覆盖注册表防复发；reencrypt 包补测试基建（每测试专属临时库隔离）
 - **运行视图 API 错误兜底 + 审批节点画布高亮 + SSH 表单校验与连通测试**（P0 三项体验修复）：
   - **运行视图加载失败误导性空态**：viewsQuery/runQuery 报错时此前直接落入「没有 DAG 节点」空态文案，网络抖动被误读为流水线未编排。改为 Result warning「加载失败」+ 重试按钮（refetch 自愈）；runQuery 失败单独以 Alert 提示且画布仍以最近一次数据渲染；画布区域包 ErrorBoundary（key epoch 重挂载恢复渲染错误），节点 data 补 run_id 供审批倒计时拉单
   - **审批节点挂起不可感知**：approval+running 的画布节点此前与普通运行节点无差别，审批人不知道在哪等。新增黄色呼吸灯动画（`.ud-approval-pulse`，CSS 动画覆盖内联样式）与真实倒计时文案（「剩余 X 小时 Y 分钟」/「审批已超时」），RunNode 内轻量轮询审批单（10s 重试节流，30s 时钟），不依赖 react-query 以兼容裸渲染测试

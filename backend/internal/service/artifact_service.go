@@ -105,12 +105,18 @@ func (s *ArtifactService) DeleteRepository(ctx context.Context, id string) error
 	if err != nil {
 		return err
 	}
+	// 先软删仓库与制品记录（4.6：记录是意图载体与外键锚点），物理清理尽力而为，
+	// 失败残留对象由墓碑 GC 兜底
+	if err := s.repos.Delete(ctx, id); err != nil {
+		return err
+	}
 	for _, key := range storageKeys {
 		if err := s.deletePhysical(ctx, key); err != nil {
-			return errx.InternalDetail("清理制品文件失败: ", err)
+			logger.WithCtx(ctx).Warn("制品仓库物理清理失败（对象残留，等待墓碑 GC 重试）",
+				zap.String("storage_key", key), zap.Error(err))
 		}
 	}
-	return s.repos.Delete(ctx, id)
+	return nil
 }
 
 func (s *ArtifactService) deletePhysical(ctx context.Context, key string) error {
@@ -350,7 +356,8 @@ func (s *ArtifactService) Download(ctx context.Context, id string) (*model.Artif
 	return artifact, reader, nil
 }
 
-// Delete 删除制品（含物理文件）
+// Delete 删除制品（4.6：先软删记录后物理清理）——记录删除是用户意图与在途互斥的
+// 载体，必须先达成；物理删除尽力而为，失败降级告警，残留对象由墓碑 GC 兜底
 func (s *ArtifactService) Delete(ctx context.Context, id string) error {
 	artifact, err := s.repos.FindArtifactByID(ctx, id)
 	if err != nil {
@@ -359,8 +366,12 @@ func (s *ArtifactService) Delete(ctx context.Context, id string) error {
 		}
 		return err
 	}
-	if err := s.deletePhysical(ctx, artifact.StorageKey); err != nil {
-		return errx.InternalDetail("删除制品文件失败: ", err)
+	if err := s.repos.DeleteArtifact(ctx, id); err != nil {
+		return err
 	}
-	return s.repos.DeleteArtifact(ctx, id)
+	if err := s.deletePhysical(ctx, artifact.StorageKey); err != nil {
+		logger.WithCtx(ctx).Warn("制品物理删除失败（对象残留，等待墓碑 GC 重试）",
+			zap.String("storage_key", artifact.StorageKey), zap.Error(err))
+	}
+	return nil
 }

@@ -108,6 +108,12 @@ func (e *engine) Cancel(_ context.Context, runID uuid.UUID) error {
 // 大量并发 Job 压垮集群与 API Server，超出部分在信号量上排队
 const maxConcurrentNodes = 8
 
+// 节点状态/产出落库重试：DB 是恢复真相源，瞬时抖动重试消化，持续失败走 failpath
+const (
+	nodePersistAttempts      = 3
+	nodePersistRetryInterval = 100 * time.Millisecond
+)
+
 // scheduler 单次运行的调度状态机：内存态是唯一真相源，落库跟随内存态。
 // 持锁约定：mu 保护 indegree/nodeStatus/outputs/终态标记与 spawn；
 // 所有 store/sink I/O 一律在锁外执行
@@ -313,7 +319,13 @@ func (s *scheduler) executeNode(name string) {
 	startedAt := time.Now()
 	ctx := context.WithoutCancel(s.runCtx)
 
-	_ = s.store.UpdateNodeStatus(ctx, nodeRunID, model.NodeStatusRunning, &startedAt, nil, "")
+	// 状态落库失败即拒绝执行：DB 是恢复的真相源，跟踪断裂时执行副作用节点，
+	// 重启恢复会重跑已执行节点（如重复 deploy）；恢复侧以 DB 态为准
+	if err := s.persistNodeStatus(ctx, nodeRunID, model.NodeStatusRunning, &startedAt, nil, ""); err != nil {
+		s.failNodeBeforeExecute(name, nodeRunID, ctx, startedAt,
+			fmt.Errorf("节点状态落库失败，拒绝执行: %w", err))
+		return
+	}
 	s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, model.NodeStatusRunning)
 
 	// 节点级超时：config.timeout_seconds > 0 时生效；留空由执行器各自默认兜底
@@ -328,9 +340,21 @@ func (s *scheduler) executeNode(name string) {
 
 	status := s.resolveTerminal(execErr)
 	finishedAt := time.Now()
-	_ = s.store.UpdateNodeStatus(ctx, nodeRunID, status, &startedAt, &finishedAt, externalRef)
+	// 先存产出后落终态：产出写失败时节点落 failed（DB 可重置重跑、产出可再生成），
+	// 若顺序颠倒则 DB 已 success 而产出缺失，重试将跳过本节点、下游变量静默为空
 	if status == model.NodeStatusSuccess && len(outputs) > 0 {
-		_ = s.store.SaveNodeOutputs(ctx, nodeRunID, outputs)
+		if err := s.persistNodeOutputs(ctx, nodeRunID, outputs); err != nil {
+			execErr = fmt.Errorf("节点产出落库失败: %w", err)
+			status = model.NodeStatusFailed
+			s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
+		}
+	}
+	if err := s.persistNodeStatus(ctx, nodeRunID, status, &startedAt, &finishedAt, externalRef); err != nil {
+		// 终态写失败：内存/DB 必分叉（DB 仍 running，恢复会重跑本节点），
+		// 按 failed 收敛并显式暴露，而非静默谎报成功
+		execErr = fmt.Errorf("节点终态落库失败: %w", err)
+		status = model.NodeStatusFailed
+		s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
 	}
 	if status == model.NodeStatusFailed && execErr != nil {
 		// 失败原因进节点日志（独立日志流可回看）；FailureDetail 落库归 repository 阶段
@@ -372,6 +396,61 @@ func (s *scheduler) executeNode(name string) {
 	for _, skipped := range toSkip {
 		id := s.nodeRunID[skipped]
 		now := finishedAt
+		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "")
+		s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+	}
+}
+
+// persistNodeStatus 带重试落节点状态：DB 是恢复的真相源，瞬时抖动重试消化，
+// 持续失败上抛由调用方走 failpath 显式暴露
+func (s *scheduler) persistNodeStatus(ctx context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string) error {
+	var err error
+	for i := 0; i < nodePersistAttempts; i++ {
+		if err = s.store.UpdateNodeStatus(ctx, nodeRunID, status, startedAt, finishedAt, externalRef); err == nil {
+			return nil
+		}
+		select {
+		case <-time.After(nodePersistRetryInterval):
+		case <-s.runCtx.Done():
+			return err
+		}
+	}
+	return err
+}
+
+// persistNodeOutputs 带重试保存节点产出（与状态同等的恢复真相源）
+func (s *scheduler) persistNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap) error {
+	var err error
+	for i := 0; i < nodePersistAttempts; i++ {
+		if err = s.store.SaveNodeOutputs(ctx, nodeRunID, outputs); err == nil {
+			return nil
+		}
+		select {
+		case <-time.After(nodePersistRetryInterval):
+		case <-s.runCtx.Done():
+			return err
+		}
+	}
+	return err
+}
+
+// failNodeBeforeExecute 状态落库失败时的执行前失败收敛：复用既有 failed 簿记
+// （fail-fast 取消 + 级联 skip），节点不执行、run 收敛 failed、原因进节点日志
+func (s *scheduler) failNodeBeforeExecute(name string, nodeRunID uuid.UUID, ctx context.Context, now time.Time, persistErr error) {
+	s.bufferNodeLog(nodeRunID, "[失败] "+persistErr.Error())
+	s.flushNodeLog(ctx, nodeRunID)
+	s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, model.NodeStatusFailed)
+
+	var toSkip []string
+	s.mu.Lock()
+	s.nodeStatus[name] = model.NodeStatusFailed
+	s.hasFailed = true
+	s.cancel()
+	toSkip = s.collectSkippableLocked(name)
+	s.mu.Unlock()
+
+	for _, skipped := range toSkip {
+		id := s.nodeRunID[skipped]
 		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "")
 		s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
 	}

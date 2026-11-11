@@ -211,6 +211,14 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 				}
 				logger.L.Info("保留策略清理完成", zap.String("table", j.table), zap.Int64("deleted", n))
 			}
+			// 制品墓碑 GC（D2）：物理清理失败/历史遗留的软删对象对账回收；
+			// 与 TTL 开关无关（手动删除/覆盖上传同样产生墓碑）
+			gc, err := d.retentionSvc.GcArtifactTombstones(runCtx)
+			if err != nil {
+				logger.L.Error("制品墓碑 GC 失败", zap.Int64("gc", gc), zap.Error(err))
+			} else if gc > 0 {
+				logger.L.Info("制品墓碑 GC 完成", zap.Int64("gc", gc))
+			}
 			return nil
 		})
 
