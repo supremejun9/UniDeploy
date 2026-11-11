@@ -3,7 +3,7 @@ import { Button, Form, Input, Modal, Select, Space } from 'antd'
 import type { FormInstance } from 'antd'
 import type { ApplicationGitRefs } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
-import { colors } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 import type { Pipeline } from '../../types/pipeline'
 import type { ParamPair } from './panelParamUtils'
 
@@ -72,7 +72,7 @@ export default function TriggerBuildModal({
       destroyOnClose
       width={560}
     >
-      <p style={{ color: colors.textTertiary }}>
+      <p style={{ color: ui.textTertiary }}>
         {pipeline?.provider === 'dag'
           ? '选择分支/Tag 后自动以 TAG 触发参数传递（流水线内 TAG → BRANCH → 默认分支依次回退）：'
           : '选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：'}

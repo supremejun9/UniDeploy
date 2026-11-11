@@ -425,6 +425,67 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 - **Job 报 `OOMKilled`**：`kubectl -n unideploy-builds get pods -l unideploy.ai/pipeline-id=<id>` 查看构建 Pod，`kubectl -n unideploy-builds describe pod <pod>` 确认 `Last State: Terminated, Reason: OOMKilled`。构建内存超限，优先检查 Dockerfile 是否存在巨量层缓存或超大上下文；确认命名空间 `LimitRange`/`ResourceQuota` 未收紧后，调大 job.go 中 buildResourceRequests 的 memory limit（当前 2Gi）。
 - **拉取镜像 `401`**：构建日志出现 `failed to resolve ... 401 unauthorized`，排查顺序：① 应用是否绑定了目标 registry 的镜像凭证；② 凭证内 `auth` 字段是否为 `user:password` 的 base64（平台生成侧无需人工处理，重点查凭证是否过期/密码轮换）；③ Harbor 走 HTTP/自签证书时 `BUILDKITD_TOML` 是否含 `[registry."harbor地址"] http = true` 或 CA 配置；④ 用凭证手工 `docker login` 验证账号本身有效性。
 
+## 制品存储切换（local → S3）
+
+多副本（`replicas>1`）部署必须使用 s3 制品后端：RWO PVC 跨节点挂载会导致扩缩/滚动更新卡死，且副本间文件不一致、Pod 重建丢制品。切换是一次性操作，工具与清单已就绪（`cmd/artifact-migrate`、`deploy/k8s/backend-deployment.yaml`）。
+
+### 前置检查（不停机）
+
+```bash
+# 1) 制品量级（DB 为对账锚点）
+kubectl -n unideploy exec statefulset/unideploy-postgres -- \
+  psql -U unideploy -c "SELECT count(*), pg_size_pretty(sum(size)::bigint) FROM artifacts;"
+
+# 2) MinIO 容量 >= 制品量 + 工作区峰值 + 备份余量（minio.yaml 数据卷默认 10Gi）
+kubectl -n unideploy get pvc data-unideploy-minio-0
+
+# 3) secrets 连通性：unideploy-secrets 已填 S3_ENDPOINT=http://unideploy-minio:9000
+#    与 S3_ACCESS_KEY/S3_SECRET_KEY（S3_BUCKET_ARTIFACTS 缺省 unideploy-artifacts，自动创建）
+```
+
+### 迁移（停机窗口 30 分钟内）
+
+```bash
+# 1) 停平台释放 RWO 卷
+kubectl -n unideploy scale deploy/unideploy-backend --replicas=0
+
+# 2) 迁移 Job（一次性，挂同一 PVC）：先 dry-run 看清单，再正式执行，最后 verify-only 复核
+kubectl -n unideploy delete job artifact-migrate --ignore-not-found
+kubectl -n unideploy apply -f - <<'EOF'
+apiVersion: batch/v1
+kind: Job
+metadata: { name: artifact-migrate }
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ghcr.io/<org>/unideploy-backend:IMAGE_TAG_PLACEHOLDER
+          # DB_PASSWORD/S3_* 全部来自 unideploy-secrets（envFrom），DSN 在 sh 内组装，
+          # 密码不落命令行明文；ARTIFACT_STORAGE_DIR 缺省即 /var/lib/unideploy/artifacts
+          command: ["sh","-c","export DATABASE_URL=\"host=$DB_HOST port=$DB_PORT user=$DB_USER password=$DB_PASSWORD dbname=$DB_NAME sslmode=${DB_SSLMODE:-prefer}\" && unideploy-artifact-migrate --dry-run && unideploy-artifact-migrate && unideploy-artifact-migrate --verify-only"]
+          envFrom: [{ secretRef: { name: unideploy-secrets } }]
+          volumeMounts: [{ name: artifacts, mountPath: /var/lib/unideploy/artifacts }]
+      volumes:
+        - name: artifacts
+          persistentVolumeClaim: { claimName: unideploy-backend-artifacts }
+EOF
+#    注意：password 不写进 DATABASE_URL 明文，在 sh -c 里用 $DB_PASSWORD 展开
+#    （unideploy-secrets 同时含 DB_PASSWORD 与 S3_*）。
+
+# 3) 验收判据（工具输出）：错误 0、本地缺失 0、桶内不一致 0、verify-only 全部跳过
+```
+
+### 切换与回滚
+
+- **切换**：`deploy/k8s/backend-deployment.yaml` 当前已是 `ARTIFACT_STORAGE_BACKEND=s3` + 无 PVC 挂载（PVC 对象保留未删）；`kubectl apply -k deploy/k8s` 后 `replicas=2`。验收：双副本各自下载同一制品内容一致、重启 Pod 后制品仍在、经 ingress 上传（需 ingress 已配 `proxy-body-size: 512m`）。
+- **回滚**（切换后未产生新写入时）：PVC 重新挂载 + `ARTIFACT_STORAGE_BACKEND` 改回 local，先 `replicas=1` apply 再扩 2（避免 RWO 跨节点同时挂载）。已产生新写入时，新对象只在桶里，需反向迁移后再回滚——因此切换后 24h 内不安排回滚。
+
+### 观察期与收尾
+
+1~2 周无回滚诉求后，单独执行 `kubectl -n unideploy delete pvc unideploy-backend-artifacts`（不可逆；删前再跑一次 `unideploy-artifact-migrate --verify-only` 留档）。
+
 ## 备份与恢复
 
 ```bash
@@ -460,7 +521,10 @@ kubectl -n unideploy rollout restart statefulset/unideploy-postgres deploy/unide
 
 ## 告警验证（Docker Compose 形态）
 
-监控栈随 `docker compose up -d` 一起启动（prometheus:9090 / alertmanager:9093，均仅绑定 127.0.0.1）。
+监控栈随 `docker compose up -d` 一起启动（prometheus:9090 / alertmanager:9093 / grafana:3000，均仅绑定 127.0.0.1）。
+Grafana 数据源与「UniDeploy 总览」仪表盘经 provisioning 自动装配（`deploy/grafana/`），
+覆盖 5xx 错误率、SSE 连接、DB 连接池、部署/流水线结果、outbox 与事件积压、外部 API 时延等面板；
+凭据 admin / `GRAFANA_ADMIN_PASSWORD`（缺省 `unideploy-grafana-dev`，生产经 `.env` 覆盖）。
 在测试环境按以下步骤验证告警能真正发出（会短暂中断数据库，勿在生产执行）：
 
 ```bash
@@ -468,8 +532,8 @@ kubectl -n unideploy rollout restart statefulset/unideploy-postgres deploy/unide
 cd deploy && docker compose up -d prometheus alertmanager
 curl -s http://127.0.0.1:9090/-/healthy && curl -s http://127.0.0.1:9093/-/healthy
 
-# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 12 条规则处于 inactive/pending 状态
-#    （platform_events 3 条覆盖事件总线健康：积压/滞留/派发失败）
+# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 14 条规则处于 inactive/pending 状态
+#    （platform_events 3 条覆盖事件总线健康：积压/滞留/派发失败；outbox 2 条覆盖重试耗尽）
 
 # 3) 制造 5xx：停掉 postgres，后端所有查库请求（如登录）将返回 500
 docker compose stop postgres
@@ -523,7 +587,7 @@ kubectl -n unideploy delete job db-backup-manual
 
 `/metrics` 端点不做 JWT 鉴权（抓取器无法携带会话），生产环境建议按纵深防御配置：
 
-1. **配置 `METRICS_TOKEN`**（低成本兜底）：配置后无 `Authorization: Bearer <token>` 的请求一律 401；`release` 模式未配置会在启动日志 Warn
+1. **配置 `METRICS_TOKEN`**（release 模式必填）：配置后无 `Authorization: Bearer <token>` 的请求一律 401；`release` 模式未配置会**拒绝启动**（fail-fast），dev 模式可选
 2. **如果集群 CNI 支持 NetworkPolicy**（Calico/Cilium 等）：叠加 Ingress-only 网络策略，仅放行 Prometheus 与 Ingress Controller 来源（纵深防御）
 3. 两者都做最安全；集群 CNI 不支持时（如 flannel、kindnet——NetworkPolicy 会静默不生效），只能靠 Token 鉴权
 

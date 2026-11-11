@@ -71,6 +71,8 @@ export interface DeploymentListParams {
   application_id?: string
   environment_id?: string
   status?: string
+  /** 模糊匹配操作人/镜像 Tag/revision/说明（部署历史工具栏搜索框） */
+  search?: string
   start_time?: string
   end_time?: string
   page?: number

@@ -36,6 +36,7 @@ class MockEventSource {
   readyState = 0
   handlers = new Map<string, (e: unknown) => void>()
   onerror: (() => void) | null = null
+  onopen: (() => void) | null = null
   constructor(url: string) {
     this.url = url
     MockEventSource.instances.push(this)
@@ -244,6 +245,53 @@ describe('sse', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe('连接状态外露（断线重连 UI 数据源）', () => {
+    it('初始 disconnected，连接打开 → connected，断线重连 → reconnecting，退订 → disconnected', async () => {
+      const { subscribeEvents: sub, getSSEConnectionStatus, subscribeSSEStatus } = await import('./sse')
+      expect(getSSEConnectionStatus()).toBe('disconnected')
+      const seen: string[] = []
+      const offStatus = subscribeSSEStatus((s) => seen.push(s))
+      const off = sub(() => {})
+      await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+      MockEventSource.instances[0].onopen?.()
+      expect(getSSEConnectionStatus()).toBe('connected')
+      // 断线：关闭旧连接并安排重连 → reconnecting
+      MockEventSource.instances[0].onerror?.()
+      expect(getSSEConnectionStatus()).toBe('reconnecting')
+      // 退订释放连接 → disconnected
+      off()
+      expect(getSSEConnectionStatus()).toBe('disconnected')
+      // onerror 先 teardown（瞬态 disconnected）再排程重连；横幅只消费 reconnecting，瞬态无影响
+      expect(seen).toEqual(['connected', 'disconnected', 'reconnecting', 'disconnected'])
+      offStatus()
+    })
+
+    it('状态无变化时不重复通知订阅者', async () => {
+      const { subscribeEvents: sub, subscribeSSEStatus } = await import('./sse')
+      const off = sub(() => {})
+      await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+      const es = MockEventSource.instances[0]
+      es.onopen?.()
+      const seen: string[] = []
+      const offStatus = subscribeSSEStatus((s) => seen.push(s))
+      // 重复置 connected（无变化）不通知
+      es.onopen?.()
+      expect(seen).toEqual([])
+      offStatus()
+      off()
+    })
+
+    it('ticket 失败进入退避 → reconnecting', async () => {
+      const clientMod = await import('./client')
+      vi.mocked(clientMod.client.get).mockRejectedValue(new Error('boom'))
+      const { subscribeEvents: sub, getSSEConnectionStatus } = await import('./sse')
+      const off = sub(() => {})
+      await new Promise((r) => setTimeout(r, 10))
+      expect(getSSEConnectionStatus()).toBe('reconnecting')
+      off()
     })
   })
 })

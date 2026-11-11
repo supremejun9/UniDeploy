@@ -38,7 +38,6 @@ const (
 )
 
 var ErrGitLabRepoNotFound = errors.New("gitlab repo not found")
-var ErrTakeoverTaskNotFound = errors.New("takeover task not found")
 
 // GitLabRepo GitLab 仓库配置（token AES 加密存储）
 type GitLabRepo struct {

@@ -15,7 +15,7 @@ vi.mock('../../api/pods', () => ({
   runNetworkTest: vi.fn(),
 }))
 vi.mock('../../api/environments', () => ({ listEnvironments: vi.fn() }))
-vi.mock('./PodLogsDrawer', () => ({ default: ({ applicationId, pod }: { applicationId: string; pod: PodSummary | null }) => (
+vi.mock('./PodLogsModal', () => ({ default: ({ applicationId, pod }: { applicationId: string; pod: PodSummary | null }) => (
   pod ? <div>日志目标 {applicationId}/{pod.namespace}/{pod.name}/{pod.environment}</div> : null
 ) }))
 vi.mock('./PodTerminalModal', () => ({ default: () => null }))

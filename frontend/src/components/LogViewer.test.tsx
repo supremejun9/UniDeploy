@@ -1,6 +1,8 @@
+import { createRef } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import LogViewer from './LogViewer'
+import type { LogViewerHandle } from './LogViewer'
 import { LINE_HEIGHT, visibleRange } from '../utils/logWindowing'
 
 let viewportSpy: MockInstance | undefined
@@ -220,6 +222,43 @@ describe('LogViewer', () => {
       vi.advanceTimersByTime(200)
     })
     expect(screen.getByText('1 行匹配（前 50000 行）')).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+})
+
+describe('LogViewer 外部工具栏模式（PodLogsModal 沉浸式终端）', () => {
+  it('toolbar=false：无内嵌搜索/按钮，受控 keyword 高亮命中行，句柄可跳转下一匹配', () => {
+    vi.useFakeTimers()
+    const onMatchCount = vi.fn()
+    const ref = createRef<LogViewerHandle>()
+    const lines = ['INFO a error', 'INFO b', 'ERROR mid error', 'INFO c']
+    const { container } = render(
+      <LogViewer
+        ref={ref}
+        lines={lines}
+        toolbar={false}
+        keyword="error"
+        onMatchCount={onMatchCount}
+        height={200}
+      />,
+    )
+    // 内嵌工具栏收敛到外部：搜索框 / 复制 / 下载按钮均不再渲染
+    expect(screen.queryByPlaceholderText('搜索日志…')).toBeNull()
+    expect(screen.queryByRole('button', { name: /复制全部/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /下载/ })).toBeNull()
+    // 终端铺满容器：无预留工具栏的顶部 padding
+    expect(container.querySelector('pre')).toHaveStyle({ paddingTop: '12px' })
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    // 匹配计数经 onMatchCount 上报（外部工具栏展示），命中行黄色底纹
+    expect(onMatchCount).toHaveBeenCalledWith(2, false)
+    const row = screen.getByText('ERROR mid error').closest('[data-log-row]')
+    expect(row).toHaveStyle({ background: 'rgba(229, 192, 123, 0.14)' })
+    // 命令句柄：从视口行 0 跳到下一条匹配（行 2）
+    const pre = container.querySelector('pre') as HTMLElement
+    ref.current?.jumpToNextMatch()
+    expect(pre.scrollTop).toBe(2 * LINE_HEIGHT)
     vi.useRealTimers()
   })
 })

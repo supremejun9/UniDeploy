@@ -30,6 +30,8 @@ type PipelineHandler struct {
 	jenkinsToken string
 	// openCallbackToken 通用 CI 回调共享令牌（Header X-UniDeploy-Token）
 	openCallbackToken string
+	// replay webhook 投递一次性消费判定（评测 P1-1 重放防护）
+	replay *webhook.ReplayGuard
 	// guard 权限断言（WS 日志流内的自洽校验用）
 	guard *middleware.PermissionGuard
 	// wsUpgrader 构建日志 WebSocket 升级器（SetWSUpgrader 注入，未注入时 WS 路由不可用）
@@ -39,7 +41,7 @@ type PipelineHandler struct {
 }
 
 func NewPipelineHandler(svc *service.PipelineService, members *service.ApplicationMemberService, gitWebhookSecret string, jenkinsWebhookToken string, openCallbackToken string) *PipelineHandler {
-	h := &PipelineHandler{svc: svc, members: members}
+	h := &PipelineHandler{svc: svc, members: members, replay: webhook.NewReplayGuard(webhook.DefaultReplayTTL)}
 	h.gitSecret = gitWebhookSecret
 	h.jenkinsToken = jenkinsWebhookToken
 	h.openCallbackToken = openCallbackToken
@@ -74,6 +76,9 @@ type UpsertPipelineRequest struct {
 	// 触发构建时渲染为 deps Secret 挂载；空则不挂载（向后兼容）
 	NativeBuildCredentialIDs []string `json:"native_build_credential_ids"`
 	AutoTrigger              bool     `json:"auto_trigger" example:"true"`
+	// Variables 流水线全局变量（节点 config 中以 ${KEY} 插值，触发参数优先级更高）；
+	// 字段缺省表示不修改存量变量（向后兼容），传 {} 即清空
+	Variables map[string]string `json:"variables" example:"IMAGE_REF:harbor.local/app:v1"`
 }
 
 // requireAppVisible 应用流水线接口的归属判定（R01）：应用不存在或无归属统一 404
@@ -134,12 +139,19 @@ func (h *PipelineHandler) UpsertForApplication(c *gin.Context) {
 	if len(credIDs) > 0 {
 		nativeConfig["build_credential_ids"] = strings.Join(credIDs, ",")
 	}
+	// 变量：JSON 字段缺省（nil map）→ service nil 指针语义（保留存量）；携带即全量覆盖
+	var inputVariables *model.ParamMap
+	if req.Variables != nil {
+		pm := model.ParamMap(req.Variables)
+		inputVariables = &pm
+	}
 	pipeline, created, err := h.svc.UpsertForApplication(c.Request.Context(), c.Param("id"), service.UpsertPipelineInput{
 		Provider:      req.Provider,
 		JenkinsJob:    req.JenkinsJob,
 		JenkinsParams: req.JenkinsParams,
 		NativeConfig:  nativeConfig,
 		AutoTrigger:   req.AutoTrigger,
+		Variables:     inputVariables,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -428,6 +440,13 @@ func (h *PipelineHandler) JenkinsCallback(c *gin.Context) {
 		c.AbortWithStatusJSON(401, gin.H{"code": 40101, "message": "Jenkins 回调令牌无效"})
 		return
 	}
+	// 自研回调方可选投递去重（评测 P1-1）：Jenkins Notification 插件无法自定义
+	// 头，重放防线由回调幂等语义兜底（只推进在途构建）；模板化回调方携带
+	// X-UniDeploy-Delivery 时窗口内二次投递直接忽略
+	if id := webhook.DeliveryID(c.Request.Header); id != "" && h.replay.Seen(id) {
+		c.JSON(200, gin.H{"code": 0, "message": "duplicate delivery ignored"})
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 	if err != nil {
 		c.AbortWithStatusJSON(400, gin.H{"code": 40001, "message": "读取请求体失败"})
@@ -486,6 +505,12 @@ func (h *PipelineHandler) OpenCallback(c *gin.Context) {
 		c.AbortWithStatusJSON(401, gin.H{"code": 40101, "message": "通用 CI 回调令牌无效"})
 		return
 	}
+	// 可选投递去重（评测 P1-1）：携带 X-UniDeploy-Delivery 的回调窗口内二次投递直接忽略；
+	// 未携带头部的存量调用方行为不变（重放由"只推进在途构建"的幂等语义兜底）
+	if id := webhook.DeliveryID(c.Request.Header); id != "" && h.replay.Seen(id) {
+		c.JSON(200, gin.H{"code": 0, "message": "duplicate delivery ignored"})
+		return
+	}
 	var req OpenCICallbackRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.AbortWithStatusJSON(400, gin.H{"code": 40001, "message": "参数校验失败: " + err.Error()})
@@ -532,6 +557,11 @@ func (h *PipelineHandler) GitWebhook(c *gin.Context) {
 	}
 	if err := webhook.ValidateGitWebhook(h.gitSecret, body, c.Request.Header); err != nil {
 		c.AbortWithStatusJSON(401, gin.H{"code": 40101, "message": "Git Webhook 签名校验失败"})
+		return
+	}
+	// 投递一次性消费（评测 P1-1）：GitHub/GitLab 投递 ID 窗口内二次消费即拒绝
+	if id := webhook.DeliveryID(c.Request.Header); id != "" && h.replay.Seen(id) {
+		c.JSON(200, gin.H{"code": 0, "message": "duplicate delivery ignored", "data": gin.H{"triggered": 0}})
 		return
 	}
 	event, err := webhook.ParseGitPushPayload(body)

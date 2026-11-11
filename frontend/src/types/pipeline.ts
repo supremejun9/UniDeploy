@@ -90,6 +90,9 @@ export interface UpsertPipelinePayload {
   /** 绑定的构建凭证 ID 列表（Maven/NPM/Git 私仓），触发构建时挂载为 deps Secret */
   native_build_credential_ids?: string[]
   auto_trigger?: boolean
+  /** 流水线全局变量（节点 config 以 ${KEY} 插值，触发参数优先级更高）；
+   * 缺省表示不修改存量变量（向后兼容），传 {} 即清空 */
+  variables?: Record<string, string>
 }
 
 /** DAG 节点类型（与后端 model 常量、executors 执行器注册一致） */

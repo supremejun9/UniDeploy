@@ -1,5 +1,5 @@
 import { Button } from 'antd'
-import { colors } from '../theme/tokens'
+import { ui } from '../theme/tokens'
 import type { ReactNode } from 'react'
 
 interface EmptyStateProps {
@@ -36,7 +36,7 @@ export default function EmptyState({ description, action, children }: EmptyState
   return (
     <div style={{ padding: '28px 0', textAlign: 'center' }}>
       <LineArt />
-      <div style={{ marginTop: 8, fontSize: 13, color: colors.textTertiary }}>
+      <div style={{ marginTop: 8, fontSize: 13, color: ui.textTertiary }}>
         {description}
         {children}
       </div>

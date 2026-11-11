@@ -39,5 +39,22 @@ export default defineConfig({
     // Worker 数压半 + 放宽单用例超时，用少量总时长换全量跑稳定
     maxWorkers: '50%',
     testTimeout: 30000,
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: [
+        'src/**/*.test.{ts,tsx}',
+        'src/test/**',
+        // 类型定义与纯常量不可执行
+        'src/types/**',
+      ],
+      // 评测 P2-4：先落 40% 起步门禁（当前覆盖未精确盘点，待确认后逐季收紧）
+      thresholds: {
+        statements: 40,
+        branches: 40,
+        functions: 40,
+        lines: 40,
+      },
+    },
   },
 })

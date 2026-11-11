@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { alpha } from '../../theme/tokens'
 
 /**
  * 三类节点卡片共享视觉规范（底座批收敛，避免 CanvasNode/RunNode/StageNode 三处手写漂移）。
@@ -48,7 +49,7 @@ export function dagHandleStyle(color: string): CSSProperties {
     width: 12,
     height: 12,
     background: color,
-    border: '2px solid #fff',
+    border: `2px solid ${alpha.container}`,
     boxShadow: '0 1px 4px rgba(0, 0, 0, 0.3)',
     zIndex: 10,
   }

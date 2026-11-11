@@ -67,6 +67,10 @@ func TestOutboxMetrics(t *testing.T) {
 	if after := testutil.ToFloat64(OutboxDispatchFailuresTotal); after-before != 1 {
 		t.Fatalf("派发失败计数应增加 1，实际 %v → %v", before, after)
 	}
+	SetOutboxFailed(3)
+	if v := testutil.ToFloat64(OutboxFailed); v != 3 {
+		t.Fatalf("OutboxFailed 应为 3，实际 %v", v)
+	}
 }
 
 func TestActivePollers(t *testing.T) {

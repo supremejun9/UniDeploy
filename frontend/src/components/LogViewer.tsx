@@ -1,4 +1,12 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  forwardRef,
+  memo,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { DownloadOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons'
 import { Button, Input, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
@@ -66,6 +74,13 @@ const LogRow = memo(function LogRow({ line, index, hit, keyHit, showLineNumbers 
   )
 })
 
+/** 命令式句柄：外部统一工具栏接管复制/下载/跳转下一匹配时经 ref 调用 */
+export interface LogViewerHandle {
+  jumpToNextMatch: () => void
+  copyAll: () => void
+  download: () => void
+}
+
 interface LogViewerProps {
   lines: string[]
   /** 内容为空时的占位文案 */
@@ -84,6 +99,12 @@ interface LogViewerProps {
   showLineNumbers?: boolean
   /** 关键行高亮关键词：日志行包含任一关键词即整行绿色底纹（如 SUCCESS / 构建完成） */
   highlightKeywords?: string[]
+  /** 关闭内置悬浮工具栏：操作收敛到外部统一工具栏时使用（默认 true 保持内嵌工具栏） */
+  toolbar?: boolean
+  /** 受控搜索关键字（与 toolbar=false 搭配；未传入时用内部输入态） */
+  keyword?: string
+  /** 匹配计数上报：供外部工具栏展示「N 行匹配」 */
+  onMatchCount?: (count: number, capped: boolean) => void
 }
 
 /**
@@ -98,23 +119,31 @@ interface LogViewerProps {
  * - 一键复制 / 下载全部日志
  * - 虚拟滚动限制：鼠标选区复制仅覆盖可视窗口行；全量复制请用「复制全部」按钮
  */
-export default function LogViewer({
-  lines,
-  emptyText,
-  height = 420,
-  extra,
-  follow,
-  copyText,
-  downloadName,
-  showLineNumbers,
-  highlightKeywords,
-}: LogViewerProps) {
+const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer(
+  {
+    lines,
+    emptyText,
+    height = 420,
+    extra,
+    follow,
+    copyText,
+    downloadName,
+    showLineNumbers,
+    highlightKeywords,
+    toolbar = true,
+    keyword: keywordProp,
+    onMatchCount,
+  },
+  ref,
+) {
   const boxRef = useRef<HTMLPreElement>(null)
   const followRef = useRef(true)
   const [showJump, setShowJump] = useState(false)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportH, setViewportH] = useState(0)
-  const [keyword, setKeyword] = useState('')
+  const [ownKeyword, setOwnKeyword] = useState('')
+  const keyword = keywordProp ?? ownKeyword
+  const setKeyword = setOwnKeyword
   const [deferredKw, setDeferredKw] = useState('')
 
   useEffect(() => {
@@ -206,6 +235,11 @@ export default function LogViewer({
     return { count: lineIdxs.length, capped: lines.length > MATCH_SCAN_LIMIT, lineIdxs }
   }, [lines, kw])
 
+  // 匹配计数上报：外部统一工具栏展示「N 行匹配」
+  useEffect(() => {
+    onMatchCount?.(match.count, match.capped)
+  }, [match.count, match.capped, onMatchCount])
+
   // Enter 跳转：定位当前视口之后的下一条匹配，末尾回绕到第一条；无匹配不动作
   const jumpToNextMatch = () => {
     const el = boxRef.current
@@ -245,53 +279,62 @@ export default function LogViewer({
     URL.revokeObjectURL(url)
   }
 
+  useImperativeHandle(ref, () => ({
+    jumpToNextMatch,
+    copyAll,
+    download,
+  }))
+
   return (
-    <div style={{ position: 'relative' }}>
-      <Space style={{ position: 'absolute', top: 8, right: 12, zIndex: 2 }} size={8}>
-        {kw !== '' && (
-          <span
-            style={{
-              fontSize: 12,
-              color: 'rgba(201,209,217,0.7)',
-              fontFamily: "'JetBrains Mono', 'SF Mono', Consolas, monospace",
-            }}
-          >
-            {match.count} 行匹配{match.capped ? `（前 ${MATCH_SCAN_LIMIT} 行）` : ''}
-          </span>
-        )}
-        <Input.Search
-          size="small"
-          allowClear
-          placeholder="搜索日志…"
-          prefix={<Typography.Text style={{ fontSize: 12, color: 'rgba(201,209,217,0.45)' }}>⌕</Typography.Text>}
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-          onSearch={jumpToNextMatch}
-          style={{ width: 200 }}
-        />
-        {extra}
-        {showJump && (
-          <Button size="small" icon={<VerticalAlignBottomOutlined />} onClick={scrollToBottom}>
-            滚动到底部
+    <div style={{ position: 'relative', height }}>
+      {toolbar && (
+        <Space style={{ position: 'absolute', top: 8, right: 12, zIndex: 2 }} size={8}>
+          {kw !== '' && (
+            <span
+              style={{
+                fontSize: 12,
+                color: 'rgba(201,209,217,0.7)',
+                fontFamily: "'JetBrains Mono', 'SF Mono', Consolas, monospace",
+              }}
+            >
+              {match.count} 行匹配{match.capped ? `（前 ${MATCH_SCAN_LIMIT} 行）` : ''}
+            </span>
+          )}
+          <Input.Search
+            size="small"
+            allowClear
+            placeholder="搜索日志…"
+            prefix={<Typography.Text style={{ fontSize: 12, color: 'rgba(201,209,217,0.45)' }}>⌕</Typography.Text>}
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            onSearch={jumpToNextMatch}
+            style={{ width: 200 }}
+          />
+          {extra}
+          {showJump && (
+            <Button size="small" icon={<VerticalAlignBottomOutlined />} onClick={scrollToBottom}>
+              滚动到底部
+            </Button>
+          )}
+          <Button size="small" onClick={copyAll} disabled={plainText === ''}>
+            复制全部
           </Button>
-        )}
-        <Button size="small" onClick={copyAll} disabled={plainText === ''}>
-          复制全部
-        </Button>
-        <Button size="small" icon={<DownloadOutlined />} onClick={download} disabled={plainText === ''}>
-          下载
-        </Button>
-      </Space>
+          <Button size="small" icon={<DownloadOutlined />} onClick={download} disabled={plainText === ''}>
+            下载
+          </Button>
+        </Space>
+      )}
       <pre
         ref={boxRef}
         onScroll={handleScroll}
         style={{
           background: terminal.background,
           color: terminal.foreground,
-          padding: 16,
-          paddingTop: 40,
-          borderRadius: 8,
-          height,
+          boxSizing: 'border-box',
+          padding: toolbar ? 16 : 12,
+          paddingTop: toolbar ? 40 : 12,
+          borderRadius: toolbar ? 8 : 0,
+          height: '100%',
           overflow: 'auto',
           fontSize: 12,
           lineHeight: '20px',
@@ -309,4 +352,6 @@ export default function LogViewer({
       </pre>
     </div>
   )
-}
+})
+
+export default LogViewer

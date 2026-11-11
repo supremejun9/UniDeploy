@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   alpha,
+  amber,
   colors,
   durations,
   easing,
@@ -11,7 +12,9 @@ import {
   pipelineNodeTypes,
   pipelineStatus,
   radius,
+  rose,
   shadows,
+  slate,
 } from './tokens'
 
 const HEX = /^#[0-9A-Fa-f]{6}$/
@@ -23,14 +26,17 @@ describe('tokens', () => {
     }
   })
 
-  it('关键取值与 spec 一致', () => {
+  it('关键取值与 spec 一致（clean cloud-native 规范：emerald/amber/rose/blue/slate）', () => {
     expect(colors.primary).toBe('#2563EB')
     expect(colors.primarySecondary).toBe('#1D4ED8')
     expect(colors.accent).toBe('#1E40AF')
-    expect(colors.success).toBe('#16A34A')
+    expect(colors.textPrimary).toBe('#0F172A')
+    expect(colors.textSecondary).toBe('#64748B')
+    expect(colors.textTertiary).toBe('#94A3B8')
+    expect(colors.success).toBe('#059669')
     expect(colors.warning).toBe('#D97706')
-    expect(colors.error).toBe('#DC2626')
-    expect(colors.neutral).toBe('#71717A')
+    expect(colors.error).toBe('#E11D48')
+    expect(colors.neutral).toBe('#64748B')
   })
 
   it('品牌渐变包含主色与辅色', () => {
@@ -96,5 +102,26 @@ describe('tokens', () => {
     for (const k of KEYS) {
       expect(pipelineNodeTypes[k]).toMatch(HEX)
     }
+  })
+
+  it('slate/amber/rose 色阶锚定（Tailwind 原值，组件灰系与深档语义色共用）', () => {
+    expect(slate[50]).toBe('#F8FAFC')
+    expect(slate[100]).toBe('#F1F5F9')
+    expect(slate[200]).toBe('#E2E8F0')
+    expect(slate[300]).toBe('#CBD5E1')
+    expect(slate[400]).toBe('#94A3B8')
+    expect(slate[500]).toBe('#64748B')
+    expect(slate[600]).toBe('#475569')
+    expect(slate[700]).toBe('#334155')
+    expect(slate[900]).toBe('#0F172A')
+    expect(amber[600]).toBe('#D97706')
+    expect(amber[700]).toBe('#B45309')
+    expect(amber[800]).toBe('#92400E')
+    expect(rose[700]).toBe('#BE123C')
+    // 文本三档与 neutral 自 slate 派生，不另存第二份取值
+    expect(colors.textPrimary).toBe(slate[900])
+    expect(colors.textSecondary).toBe(slate[500])
+    expect(colors.textTertiary).toBe(slate[400])
+    expect(colors.neutral).toBe(slate[500])
   })
 })

@@ -15,10 +15,12 @@ type DeploymentListFilter struct {
 	ApplicationID string
 	EnvironmentID string
 	Status        string
-	StartTime     *time.Time
-	EndTime       *time.Time
-	Page          int
-	PageSize      int
+	// Search 模糊匹配操作人/镜像 Tag/目标 revision/说明（部署历史工具栏搜索框）
+	Search    string
+	StartTime *time.Time
+	EndTime   *time.Time
+	Page      int
+	PageSize  int
 	// MemberUserID 归属过滤（R01）：非 admin 仅返回其参与应用的部署记录
 	MemberUserID string
 	// MemberIsAdmin 为 true 时跳过归属过滤（admin 全量）
@@ -93,6 +95,16 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
+	}
+	if filter.Search != "" {
+		like := "%" + filter.Search + "%"
+		query = query.Where(
+			"deployment_records.operator ILIKE ? "+
+				"OR deployment_records.image_tag ILIKE ? "+
+				"OR COALESCE(deployment_records.target_revision, '') ILIKE ? "+
+				"OR deployment_records.description ILIKE ?",
+			like, like, like, like,
+		)
 	}
 	if filter.StartTime != nil {
 		// JOIN application_members 后 created_at 在两表同名，须显式限定表名

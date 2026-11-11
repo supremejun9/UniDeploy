@@ -246,3 +246,13 @@ export async function rejectNodeApproval(runId: string, nodeRunId: string, comme
 export async function testNotifyWebhook(payload: { webhook_url: string; format: string; message: string }): Promise<void> {
   await client.post<ApiEnvelope<null>, ApiEnvelope<null>>('/v1/pipelines/notify/test', payload)
 }
+
+/** SSH 部署节点连通性测试：后端起临时 K8s Job 试连一次目标机（探测最长 2 分钟，超时单独放宽） */
+export async function testSSHConnection(config: Record<string, string>): Promise<{ success: boolean }> {
+  const res = await client.post<ApiEnvelope<{ success: boolean }>, ApiEnvelope<{ success: boolean }>>(
+    '/v1/pipelines/ssh/test',
+    { config },
+    { timeout: 150000 },
+  )
+  return res.data
+}

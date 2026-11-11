@@ -49,6 +49,12 @@ var (
 		Name: "unideploy_outbox_dispatch_failures_total",
 		Help: "通知派发失败次数",
 	})
+	// OutboxFailed 终态 failed 通知条数（重试耗尽放弃）：
+	// 积压/滞留类告警只覆盖 pending，failed 行无人重试，超限即通知已永久丢失
+	OutboxFailed = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_outbox_failed",
+		Help: "通知发件箱中终态 failed（重试耗尽放弃）的消息数量",
+	})
 	// PlatformEventsPending 平台事件分发积压深度（pending 状态条数，R27）
 	PlatformEventsPending = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "unideploy_platform_events_pending",
@@ -179,6 +185,11 @@ func SetOutboxOldestPendingAge(seconds float64) {
 // IncOutboxDispatchFailures 通知派发失败计数（含仍将重试与最终放弃）
 func IncOutboxDispatchFailures() {
 	OutboxDispatchFailuresTotal.Inc()
+}
+
+// SetOutboxFailed 更新终态 failed 通知条数
+func SetOutboxFailed(count int64) {
+	OutboxFailed.Set(float64(count))
 }
 
 // SetPlatformEventsPending 更新平台事件分发积压深度

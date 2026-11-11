@@ -12,7 +12,7 @@ import {
   ToolOutlined,
 } from '@ant-design/icons'
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
-import { pipelineNodeTypes, pipelineStatus } from '../../theme/tokens'
+import { pipelineNodeTypes, pipelineStatus, slate } from '../../theme/tokens'
 
 /** 节点在画布上的固定尺寸（布局函数与命中计算共用） */
 export const NODE_WIDTH = 240
@@ -208,15 +208,17 @@ export interface NodeStatusVisual {
   text: string
   dashed: boolean
   spinning: boolean
+  /** 缓慢呼吸动画（pending 专属）：与 skipped 的静态虚线拉开「等待 vs 不执行」的视觉差 */
+  breathing: boolean
 }
 
 export const NODE_STATUS_STYLE: Record<PipelineNodeRunStatus, NodeStatusVisual> = {
-  pending: { color: pipelineStatus.pending.color, softBg: pipelineStatus.pending.softBg, text: '等待中', dashed: false, spinning: false },
-  running: { color: pipelineStatus.running.color, softBg: pipelineStatus.running.softBg, text: '运行中', dashed: false, spinning: true },
-  success: { color: pipelineStatus.success.color, softBg: pipelineStatus.success.softBg, text: '成功', dashed: false, spinning: false },
-  failed: { color: pipelineStatus.failed.color, softBg: pipelineStatus.failed.softBg, text: '失败', dashed: false, spinning: false },
-  skipped: { color: pipelineStatus.skipped.color, softBg: pipelineStatus.skipped.softBg, text: '已跳过', dashed: true, spinning: false },
-  aborted: { color: pipelineStatus.aborted.color, softBg: pipelineStatus.aborted.softBg, text: '已中止', dashed: false, spinning: false },
+  pending: { color: pipelineStatus.pending.color, softBg: pipelineStatus.pending.softBg, text: '等待中', dashed: false, spinning: false, breathing: true },
+  running: { color: pipelineStatus.running.color, softBg: pipelineStatus.running.softBg, text: '运行中', dashed: false, spinning: true, breathing: false },
+  success: { color: pipelineStatus.success.color, softBg: pipelineStatus.success.softBg, text: '成功', dashed: false, spinning: false, breathing: false },
+  failed: { color: pipelineStatus.failed.color, softBg: pipelineStatus.failed.softBg, text: '失败', dashed: false, spinning: false, breathing: false },
+  skipped: { color: pipelineStatus.skipped.color, softBg: pipelineStatus.skipped.softBg, text: '已跳过', dashed: true, spinning: false, breathing: false },
+  aborted: { color: pipelineStatus.aborted.color, softBg: pipelineStatus.aborted.softBg, text: '已中止', dashed: false, spinning: false, breathing: false },
 }
 
 /** 画布卡片/属性面板展示元数据：优先按 config.preset 反查变体，回退 node_type 基础元数据 */
@@ -257,8 +259,8 @@ export function makeDagEdge(id: string, source: string, target: string): DagFlow
     source,
     target,
     type: 'smoothstep',
-    style: { strokeWidth: 1.8, stroke: '#CBD5E1' },
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: '#94A3B8' },
+    style: { strokeWidth: 1.8, stroke: slate[300] },
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: slate[400] },
   }
 }
 

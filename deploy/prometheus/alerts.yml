@@ -54,6 +54,26 @@ groups:
           summary: "平台事件派发失败率高"
           description: "最近 10 分钟事件派发失败 {{ $value }} 次（阈值 10），需排查下游（Webhook 目标不可达等）"
 
+      # 1f. 通知派发失败率（10m 窗口累计失败 > 10；含仍将重试的失败）
+      - alert: OutboxDispatchFailuresHigh
+        expr: increase(unideploy_outbox_dispatch_failures_total[10m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "通知派发失败率高"
+          description: "最近 10 分钟通知派发失败 {{ $value }} 次（阈值 10），审批提醒/部署通知可能未送达，需排查 IM Webhook 下游"
+
+      # 1g. 终态 failed 通知超限（重试耗尽放弃，无人再投递）
+      - alert: OutboxFailedBacklog
+        expr: unideploy_outbox_failed > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "通知发件箱终态失败超限"
+          description: "重试耗尽放弃的通知超过 20 条（当前 {{ $value }}），这些通知已永久丢失，需排查下游故障并人工补发"
+
       # 2. 部署成功率（6h 窗口 < 80%）
       - alert: DeploymentSuccessRateLow
         expr: |

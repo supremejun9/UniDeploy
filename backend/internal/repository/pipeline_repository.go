@@ -52,6 +52,11 @@ func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipelin
 	existing.Provider = pipeline.Provider
 	existing.NativeConfig = pipeline.NativeConfig
 	existing.AutoTrigger = pipeline.AutoTrigger
+	// Variables 仅在本次提交显式携带（非 nil）时覆盖：不带 variables 字段的
+	// 旧调用方保存配置不会误清空存量全局变量
+	if pipeline.Variables != nil {
+		existing.Variables = pipeline.Variables
+	}
 	return false, r.db.WithContext(ctx).Save(&existing).Error
 }
 

@@ -7,6 +7,9 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    # 制品上传请求体上限：ingress 默认 1m 会把大制品挡在平台之外
+    # （与后端 ARTIFACT_MAX_SIZE_MB 默认 512MB 对齐，超限仍由后端判 413）
+    nginx.ingress.kubernetes.io/proxy-body-size: "512m"
 spec:
   ingressClassName: nginx
   tls:

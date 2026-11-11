@@ -458,6 +458,37 @@ func (c *Config) IsRelease() bool {
 	return c.Server.Mode == "release"
 }
 
+// IsLeaderElectionEnabled 选主是否启用（与 cmd/server main.go:415 判定保持一致）：
+// off 显式禁用；其余模式（auto 默认）检测到 POD_NAMESPACE 即启用
+func (c *Config) IsLeaderElectionEnabled() bool {
+	return c.Leader.Namespace != "" && c.Leader.Mode != "off"
+}
+
+// ValidateMetricsToken /metrics 共享令牌：release 模式强制配置——
+// 指标含部署量/队列深度/存储字节数等业务面，端点默认无鉴权仅靠网络隔离，
+// 端口误暴露即泄露（k8s 部署经 envFrom unideploy-secrets 注入，不受影响）
+func (c *Config) ValidateMetricsToken() error {
+	if c.IsRelease() && c.Security.MetricsToken == "" {
+		return errors.New("METRICS_TOKEN 必须在 release 模式下显式配置（/metrics 抓取端点鉴权；Prometheus 侧同步配 bearer_token）")
+	}
+	return nil
+}
+
+// ValidateRedisRequirement 多副本共享原语（WS 票据/登录限流/GitOps 分布式锁）依赖 Redis：
+// release 模式下启用选主的多副本部署未配置 REDIS_ADDR 直接拒绝启动——
+// 静默降级进程内存会让登录限流阈值、跨副本 WS 票据、并发写仓互斥全部失效
+// 且无任何运行时症状（平台照常工作，防线已被抽空）
+func (c *Config) ValidateRedisRequirement() error {
+	if !c.IsRelease() || c.Redis.Addr != "" {
+		return nil
+	}
+	if c.IsLeaderElectionEnabled() {
+		return errors.New("多副本部署（POD_NAMESPACE 已配置）必须配置 REDIS_ADDR：" +
+			"WS 票据/登录限流/GitOps 分布式锁需 Redis 共享，缺失将静默降级为进程内存（跨副本互斥失效）")
+	}
+	return nil
+}
+
 func (c *Config) validate() {
 	if c.JWT.Secret == "" {
 		if c.IsRelease() {
@@ -489,10 +520,14 @@ func (c *Config) validate() {
 		}
 		log.Println("警告: " + err.Error() + "（开发环境放行）")
 	}
-	// /metrics 无 Token 时仅靠网络层隔离：release 提示配置 METRICS_TOKEN
-	// （不阻断——无监控部署不应因此无法启动；指标可读属低危信息暴露）
-	if c.IsRelease() && c.Security.MetricsToken == "" {
-		log.Println("警告: METRICS_TOKEN 未配置，/metrics 端点无鉴权（仅网络层隔离；建议配置共享令牌）")
+	// /metrics 鉴权令牌：release 强制配置（指标含部署量/队列深度等业务面，
+	// 端点误暴露即泄露；无监控部署应显式生成随机令牌而非裸奔）
+	if err := c.ValidateMetricsToken(); err != nil {
+		log.Fatal(err)
+	}
+	// 多副本共享原语校验：release + 选主多副本未配 Redis 直接拒绝启动
+	if err := c.ValidateRedisRequirement(); err != nil {
+		log.Fatal(err)
 	}
 	if c.OAuth2.Enabled {
 		missing := make([]string, 0)

@@ -51,14 +51,14 @@ beforeEach(() => {
 describe('创建应用名称空间', () => {
   it('从所选环境读取名称空间并随创建请求提交', async () => {
     renderModal()
-    expect(screen.getByLabelText('名称空间')).toBeDisabled()
+    expect(screen.getByLabelText('命名空间')).toBeDisabled()
     fireEvent.change(screen.getByLabelText('应用名称'), { target: { value: 'unideploy' } })
-    fireEvent.change(screen.getByLabelText('源码 Git 仓库地址'), {
+    fireEvent.change(screen.getByLabelText('源码 Git 地址'), {
       target: { value: 'https://git.example/test.git' },
     })
     await choose('K8s 环境', '测试环境')
-    await waitFor(() => expect(screen.getByLabelText('名称空间')).not.toBeDisabled())
-    await choose('名称空间', 'kr-local')
+    await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
+    await choose('命名空间', 'kr-local')
     await choose('镜像凭证', 'harbor 主仓库（admin）')
     await choose('Harbor 项目', 'team')
     fireEvent.click(screen.getByRole('button', { name: '创 建' }))
@@ -81,8 +81,8 @@ describe('创建应用名称空间', () => {
   it('切换环境后清空旧名称空间', async () => {
     renderModal()
     await choose('K8s 环境', '测试环境')
-    await waitFor(() => expect(screen.getByLabelText('名称空间')).not.toBeDisabled())
-    await choose('名称空间', 'kr-local')
+    await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
+    await choose('命名空间', 'kr-local')
     await choose('K8s 环境', '另一个环境')
     await waitFor(() => expect(listEnvironmentNamespaces).toHaveBeenCalledWith('env-2'))
     expect(
@@ -102,9 +102,9 @@ describe('创建应用名称空间', () => {
     renderModal()
     await choose('K8s 环境', '测试环境')
     await screen.findByText('集群不可达')
-    expect(screen.getByLabelText('名称空间')).toBeDisabled()
+    expect(screen.getByLabelText('命名空间')).toBeDisabled()
     expect(screen.getByRole('button', { name: '创 建' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '刷新名称空间' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /刷新名称空间/ })).toBeEnabled()
     expect(createApplication).not.toHaveBeenCalled()
   })
 })

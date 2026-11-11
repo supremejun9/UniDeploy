@@ -1,19 +1,40 @@
 // UniDeploy 浅色设计体系：白底紫色导航、白色卡片与蓝色操作强调。
 // 主题取色统一维护于此，并与 motion.css 的变量保持一致。
 
+// slate 灰阶（Tailwind 原值）：组件内不再散落硬编码灰系
+export const slate = {
+  50: '#F8FAFC',
+  100: '#F1F5F9',
+  200: '#E2E8F0',
+  300: '#CBD5E1',
+  400: '#94A3B8',
+  500: '#64748B',
+  600: '#475569',
+  700: '#334155',
+  900: '#0F172A',
+} as const
+
+// amber 深档：审批/中止等警告语义的边框与文字加深色
+export const amber = { 600: '#D97706', 700: '#B45309', 800: '#92400E' } as const
+
+// rose 深档：失败语义的边框与文字加深色（600 档即 colors.error 之外的一档）
+export const rose = { 700: '#BE123C' } as const
+
 export const colors = {
   primary: '#2563EB',
   primarySecondary: '#1D4ED8',
   accent: '#1E40AF',
-  textPrimary: '#182A24',
-  textSecondary: '#617183',
-  textTertiary: '#81918B',
-  // 状态语义色（统一 600 档降饱和）
-  success: '#16A34A',
+  // 文本三档对齐 slate：900/500/400（clean cloud-native 规范）
+  textPrimary: slate[900],
+  textSecondary: slate[500],
+  textTertiary: slate[400],
+  // 状态语义色对齐 Tailwind 系列：success=emerald-600 / warning=amber-600 / error=rose-600 /
+  // running=blue-600 / neutral=slate-500，600 档降饱和
+  success: '#059669',
   running: '#2563EB',
   warning: '#D97706',
-  error: '#DC2626',
-  neutral: '#71717A',
+  error: '#E11D48',
+  neutral: slate[500],
 } as const
 
 export const sidebar = {
@@ -95,10 +116,24 @@ export const pipelineStatus = {
   running: { color: colors.running, softBg: hexToRgba(colors.running, 0.05) },
   success: { color: colors.success, softBg: hexToRgba(colors.success, 0.08) },
   failed: { color: colors.error, softBg: hexToRgba(colors.error, 0.08) },
-  skipped: { color: '#94A3B8', softBg: hexToRgba('#94A3B8', 0.08) },
+  skipped: { color: slate[400], softBg: hexToRgba(slate[400], 0.08) },
   aborted: { color: colors.warning, softBg: hexToRgba(colors.warning, 0.08) },
   /** 预留：审批挂起高亮（甘特时间线/状态条用，复用 approval 节点类型色） */
   approval: { color: pipelineNodeTypes.approval, softBg: hexToRgba(pipelineNodeTypes.approval, 0.08) },
 } as const
 
 export type PipelineStatusKey = keyof typeof pipelineStatus
+
+// ── 内联样式专用（P1-5 暗黑模式）──────────────────────────────
+// DOM 内联样式引用 CSS 变量，暗色经 motion.css :root[data-theme='dark'] 自动适配；
+// antd ConfigProvider / echarts 等非 DOM 场景仍直接使用上方 hex（算法自行派生深色）。
+export const ui = {
+  textPrimary: 'var(--ud-text-primary)',
+  textSecondary: 'var(--ud-text-secondary)',
+  textTertiary: 'var(--ud-text-tertiary)',
+  neutral: 'var(--ud-neutral)',
+  containerBg: 'var(--ud-glass-bg)',
+  border: '1px solid var(--ud-glass-border)',
+  subtleBg: 'var(--ud-bg-subtle)',
+  faintBg: 'var(--ud-bg-faint)',
+} as const

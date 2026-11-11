@@ -2,9 +2,9 @@ import { memo, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Dropdown, Input, Tooltip } from 'antd'
-import { COL_WIDTH } from './stageModel'
+import { COL_WIDTH, STAGE_HEADER_H } from './stageModel'
 import { NODE_TYPE_META } from '../dagMeta'
-import { colors } from '../../../theme/tokens'
+import { colors, slate } from '../../../theme/tokens'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { StageFlowNode } from './types'
 
@@ -49,6 +49,57 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
     onClick: ({ key }: { key: string }) => ctx?.addNodeToStage(id, { type: key as never }),
   }
 
+  // 只读（运行视图）：无实体容器，点阵网格穿透，仅悬浮标题胶囊
+  if (!interactive) {
+    return (
+      <div
+        data-testid={`stage-col-${data.name}`}
+        style={{ width: COL_WIDTH, height: data.height, position: 'relative' }}
+      >
+        <div
+          className="nodrag"
+          style={{
+            height: STAGE_HEADER_H,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '0 14px',
+          }}
+        >
+          <span
+            data-testid={`stage-title-${data.name}`}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'baseline',
+              gap: 6,
+              padding: '4px 12px',
+              borderRadius: 999,
+              background: 'rgba(255, 255, 255, 0.78)',
+              backdropFilter: 'blur(6px)',
+              border: '1px solid rgba(226, 232, 240, 0.7)',
+              maxWidth: '100%',
+              overflow: 'hidden',
+            }}
+          >
+            <span
+              style={{
+                fontWeight: 700,
+                fontSize: 12,
+                color: slate[900],
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {data.name}
+            </span>
+            <span style={{ fontSize: 10, color: slate[400], flexShrink: 0 }}>{data.childCount} 任务</span>
+          </span>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       data-testid={`stage-col-${data.name}`}
@@ -72,7 +123,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
           alignItems: 'center',
           gap: 6,
           padding: '0 8px 0 14px',
-          borderBottom: '1px solid #F1F5F9',
+          borderBottom: `1px solid ${slate[100]}`,
         }}
       >
         {editing ? (
@@ -96,7 +147,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
                 minWidth: 0,
                 fontWeight: 700,
                 fontSize: 12,
-                color: '#0F172A',
+                color: slate[900],
                 cursor: 'text',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -107,7 +158,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
             </span>
           </Tooltip>
         )}
-        <span style={{ fontSize: 10, color: '#94A3B8', flexShrink: 0 }}>{data.childCount} 任务</span>
+        <span style={{ fontSize: 10, color: slate[400], flexShrink: 0 }}>{data.childCount} 任务</span>
         {interactive && (
           <Tooltip title={data.childCount > 0 ? '请先移走或删除列内节点' : '删除该空阶段'}>
             <Button

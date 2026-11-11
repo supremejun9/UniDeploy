@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { Flex, Row, Typography } from 'antd'
 import GlassCard from './GlassCard'
 import { useCountUp } from '../../theme/hooks'
-import { colors } from '../../theme/tokens'
+import { colors, ui } from '../../theme/tokens'
 
 type StatTone = 'success' | 'running' | 'warning' | 'error' | 'neutral'
 
@@ -11,7 +11,7 @@ const toneColor: Record<StatTone, string> = {
   running: colors.running,
   warning: colors.warning,
   error: colors.error,
-  neutral: colors.neutral,
+  neutral: ui.neutral,
 }
 
 interface StatCardProps {

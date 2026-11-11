@@ -13,6 +13,8 @@ import type { DeploymentRecord } from '../types/deployment'
 vi.mock('../api/deployments', () => ({
   listDeployments: vi.fn(),
   rollbackDeployment: vi.fn(),
+  createDeployment: vi.fn(),
+  extractWorkloadChangeDetail: vi.fn(() => null),
 }))
 vi.mock('../api/applications', () => ({ listApplicationOptions: vi.fn() }))
 vi.mock('../api/environments', () => ({ listEnvironments: vi.fn() }))
@@ -94,7 +96,7 @@ describe('部署历史回滚按钮权限显隐', () => {
       total: 1,
     } as never)
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /详\s*情/ }, { timeout: 5000 }))
+    await userEvent.click(await screen.findByRole('button', { name: /查看日志/ }, { timeout: 5000 }))
     expect(await screen.findByText('/deployments?deployment=d1')).toBeInTheDocument()
   })
   it('无 deployments:rollback 权限时按钮禁用', async () => {
@@ -123,7 +125,7 @@ describe('部署历史回滚按钮权限显隐', () => {
     }
     vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
     renderPage()
-    expect(await screen.findByText('环境已删除')).toBeInTheDocument()
+    expect(await screen.findByText(/环境已删除/)).toBeInTheDocument()
     expect(screen.queryByText('env-1')).not.toBeInTheDocument()
     // 旧记录 namespace 空串 → 回退应用名
     expect(screen.getAllByText('order-service').length).toBeGreaterThan(0)

@@ -7,6 +7,7 @@ import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
+import { colors, ui } from '../../theme/tokens'
 
 interface ExpectedVsActualCardProps {
   app: Application
@@ -202,7 +203,7 @@ export default function ExpectedVsActualCard({
           className="ud-mono"
           style={{
             fontSize: 12.5,
-            color: row.bad ? '#D93A3F' : undefined,
+            color: row.bad ? colors.error : undefined,
             fontWeight: row.bad ? 600 : undefined,
             wordBreak: 'break-all',
           }}
@@ -226,7 +227,7 @@ export default function ExpectedVsActualCard({
           style={{
             fontSize: 12.5,
             whiteSpace: 'nowrap',
-            color: row.bad ? '#D93A3F' : v === '一致' ? '#18935A' : '#8F96A3',
+            color: row.bad ? colors.error : v === '一致' ? colors.success : ui.textTertiary,
             fontWeight: row.bad ? 600 : undefined,
           }}
         >

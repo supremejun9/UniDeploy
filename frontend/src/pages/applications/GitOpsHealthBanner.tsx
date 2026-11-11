@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, Button, List, Modal, Spin, Tag, Typography } from 'antd'
 import { getDeploymentEvents } from '../../api/deployments'
-import { radius } from '../../theme/tokens'
+import { radius, colors } from '../../theme/tokens'
 import RelativeTime from '../../components/ui/RelativeTime'
 import type { ApplicationRuntimeConfig } from '../../types/application'
 import type { PodSummary } from '../../types/pod'
@@ -221,8 +221,8 @@ export default function GitOpsHealthBanner({
         description={
           <div>
             <span style={{ display: 'block' }}>
-              期望 <Typography.Text strong style={{ color: '#D93A3F' }}>{totalDesired}</Typography.Text> 个副本，
-              实际 <Typography.Text strong style={{ color: '#D93A3F' }}>{totalReady}</Typography.Text>{' '}
+              期望 <Typography.Text strong style={{ color: colors.error }}>{totalDesired}</Typography.Text> 个副本，
+              实际 <Typography.Text strong style={{ color: colors.error }}>{totalReady}</Typography.Text>{' '}
               个就绪
               {badPod ? (
                 <>
@@ -231,7 +231,7 @@ export default function GitOpsHealthBanner({
                     {badPod.name}
                   </Typography.Text>{' '}
                   处于{' '}
-                  <Typography.Text strong style={{ color: '#D93A3F' }}>
+                  <Typography.Text strong style={{ color: colors.error }}>
                     {badReason || badPod.status}
                   </Typography.Text>
                 </>

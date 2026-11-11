@@ -55,9 +55,42 @@ it('未关联流水线时可配置已有 Jenkins Job', async () => {
   await userEvent.type(screen.getByRole('textbox', { name: 'Jenkins Job 名' }), 'team/office-bpm')
   await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
   await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', {
-    jenkins_job_name: 'team/office-bpm', jenkins_params: {}, provider: 'jenkins',
+    jenkins_job_name: 'team/office-bpm', jenkins_params: {}, variables: {}, provider: 'jenkins',
     native_dockerfile_path: '', native_base_image: '', native_build_credential_ids: [], auto_trigger: false,
   }))
+})
+
+it('流水线变量回显并可编辑后随保存提交', async () => {
+  vi.mocked(getApplicationPipeline).mockResolvedValue({ ...pipeline, variables: { BRANCH: 'main', IMAGE_REF: 'app:v1' } })
+  show()
+  await userEvent.click(await screen.findByRole('button', { name: /修改配置/ }))
+  // 已有变量按 key/value 行回显
+  const nameInputs = screen.getAllByPlaceholderText('变量名，如 IMAGE_REF')
+  expect(nameInputs).toHaveLength(2)
+  expect(nameInputs[0]).toHaveValue('BRANCH')
+  // 值 main 同时出现在默认参数行与变量行；app:v1 为变量行独有
+  expect(screen.getAllByDisplayValue('main')).toHaveLength(2)
+  // 编辑变量值后保存：variables 全量随 payload 提交
+  const editInput = screen.getByDisplayValue('app:v1')
+  await userEvent.clear(editInput)
+  await userEvent.type(editInput, 'app:v2')
+  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
+  await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', expect.objectContaining({
+    variables: { BRANCH: 'main', IMAGE_REF: 'app:v2' },
+  })))
+})
+
+it('可新增流水线变量行并随保存提交', async () => {
+  show()
+  await userEvent.click(await screen.findByRole('button', { name: /修改配置/ }))
+  await userEvent.click(screen.getByRole('button', { name: /添加变量/ }))
+  await userEvent.type(screen.getByPlaceholderText('变量名，如 IMAGE_REF'), 'IMAGE_REF')
+  await userEvent.type(screen.getByPlaceholderText('值，如 harbor.example.com/app:v1'), 'harbor.example.com/team/app:v9')
+  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
+  await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', expect.objectContaining({
+    jenkins_params: { BRANCH: 'main' },
+    variables: { IMAGE_REF: 'harbor.example.com/team/app:v9' },
+  })))
 })
 
 it('选择原生构建时展示 Dockerfile 路径并隐藏 Jenkins Job 名', async () => {
@@ -70,7 +103,7 @@ it('选择原生构建时展示 Dockerfile 路径并隐藏 Jenkins Job 名', asy
   await userEvent.type(dockerfileInput, '/docker/Dockerfile')
   await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
   await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', {
-    jenkins_job_name: '', jenkins_params: {}, provider: 'native',
+    jenkins_job_name: '', jenkins_params: {}, variables: {}, provider: 'native',
     native_dockerfile_path: '/docker/Dockerfile', native_base_image: '', native_build_credential_ids: [], auto_trigger: false,
   }))
 })

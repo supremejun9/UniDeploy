@@ -54,12 +54,12 @@ UniDeploy/
 ├── backend/
 │   ├── cmd/
 │   │   ├── server/          # 主服务入口（main.go 467 行 + leader_tasks.go 332 行）
-│   │   ├── reencrypt/       # 📌 密钥轮换工具（67 行）
-│   │   └── repro-decrypt/   # 📌 密文诊断解密工具（22 行）
+│   │   ├── artifact-migrate/ # 📌 制品存储 local→S3 迁移工具（DB 记录为对账锚点，dry-run/verify-only）
+│   │   └── reencrypt/       # 📌 密钥轮换工具（67 行）
 │   ├── internal/            # 24 个业务包（见「三、模块清单」）
 │   ├── pkg/                 # 8 个基础工具包（crypto/database/errx/jwtx/logger/response/rt/safego）
-│   ├── migrations/          # 38 个 SQL 迁移（0001~0038）
-│   └── tests/               # e2e 1 + integration 52 + k6 压测脚本 3
+│   ├── migrations/          # 48 个 SQL 迁移（0001~0048）
+│   └── tests/               # e2e 1 + integration 52 + k6 压测脚本 7（含造数 setup/）
 ├── frontend/
 │   ├── src/                 # api/auth/components/layouts/pages/router/stores/test/theme/types/utils
 │   ├── e2e/                 # Playwright 冒烟（smoke.spec.ts）
@@ -116,9 +116,9 @@ UniDeploy/
 |:---|:---:|:---|
 | `cmd/server/` | 2 | 主入口：依赖装配、Redis 降级矩阵（票据/限流/GitOps 锁）、pprof 诊断端口 📌、leader 任务 |
 | `cmd/reencrypt/` 📌 | 1 | 密钥轮换 CLI：`--dry-run` 校验→单事务回写，完成后提示更新 SECRET_ENCRYPT_KEY |
-| `cmd/repro-decrypt/` 📌 | 1 | 诊断 CLI：读 SECRET_ENCRYPT_KEY 环境变量，将 argv[1] 密文**解密为明文打印 stdout**（见「十二、标注汇总」🐛1） |
-| `pkg/` | 15 | crypto(AES-GCM enc:v1)、postgres、errx、jwtx、logger(zap+trace)、response、rt(重试)、safego(panic 隔离 goroutine) |
-| `migrations/` | 38 | 0001~0038；⚠️ 0028、0029 各有 2 个同号文件（🐛3） |
+| `cmd/artifact-migrate/` 📌 | 1 | 制品存储 local→S3 迁移 CLI：DB artifacts 记录为对账锚点，`--dry-run`/`--verify-only` 三态、逐对象 sha256 校验（runbook 见 docs/DEPLOYMENT.md） |
+| `pkg/` | 15 | crypto(AES-GCM enc:v1)、database、errx、jwtx、logger(zap+trace)、response、rt(重试)、safego(panic 隔离 goroutine) |
+| `migrations/` | 48 | 0001~0048；0028/0029 重号文件已拆分修复（🐛3 已闭）；0039~0044 Native 构建+凭证+基础镜像+DAG 编排/审批，0045~0048 性能索引（CONCURRENTLY 不锁写，不能在事务块内执行） |
 
 ### 前端 / 部署 / 其他
 
@@ -146,7 +146,6 @@ UniDeploy/
 | `leader` | leader.go 注释（R08） | 多副本形态的正确性关键：失主排空、任务重启全靠它 |
 | `poller` | poller.go 注释（R10） | 部署/构建状态收敛的生命周期底座；文档完全未提 |
 | `reencrypt` | reencrypt.go 注释（R02） | 密钥轮换运维工具链（配套 cmd/reencrypt） |
-| `cmd/repro-decrypt` | main.go 注释"解密指定密文并输出明文(诊断用)" | ⚠️ 敏感诊断工具，能解出库内任意密文（kubeconfig/Token/凭证） |
 | `middleware/ws_ticket` + `redis_ticket_store` | router.go:53 注释 | WS/SSE 鉴权的一次性票据机制（60s、SET NX+GETDEL），文档未单列 |
 | pprof 诊断端口 | main.go:433-448 | `UNIDEPLOY_PPROF_ADDR` 开启，默认关闭 |
 
@@ -197,9 +196,9 @@ UniDeploy/
 | | 用户管理（邀请/改角色/删） | UserManagement | /users（5 个） | ✅ |
 | | 审计日志（30+ 写路由留痕 + WS 会话元数据） | **📌 无前端页面** | /audit-logs、/export | ⚠️ |
 | | 数据保留策略（审计 180d/outbox 30d/制品 TTL） | — | leader_tasks 5 | ✅ |
-| | 密钥轮换 + 诊断解密 CLI | — | cmd/reencrypt、repro-decrypt | ✅ |
+| | 密钥轮换 CLI（诊断解密工具已按 P0-1 移除） | — | cmd/reencrypt | ✅ |
 | | 多副本：Lease 选主、Redis 锁/票据/限流共享 | — | leader_tasks.go | ✅ |
-| | 制品 OSS/S3 存储 | — | artifact/storage.go:48 TODO | ⚠️ ❌ |
+| | 制品存储可切换 local/S3 + 迁移工具 | artifactmigrate 单测 7 例 | cmd/artifact-migrate、ARTIFACT_STORAGE_BACKEND | ✅ |
 | | 接管 MR 模式（直写分支替代） | — | takeover_service.go:216 | ⚠️ ❌ |
 
 ### 对账记录（功能清单）
@@ -674,8 +673,7 @@ api 层 3（artifacts/client/sse）、stores 1、theme 4、components 16（含 C
 |:---|:---:|:---|
 | RecordsPage（发布记录聚合页）**零测试** | ⚠️ 高 | 核心页面：部署历史+构建记录+回滚入口（🐛7） |
 | 设置 7 分区（通知/LDAP/Jenkins/凭证/GitLab 仓/角色/用户）仅 SettingsPage 冒烟 | ⚠️ 中 | 分区交互（表单校验/测试连接按钮）无组件级测试 |
-| OAuthCallbackPage、ApplicationEditor、TakeoverHistory、Pod 日志/终端/网络测试 3 组件 | ⚠️ 中 | 无测试；Pod 终端（xterm+WS）是高交互风险面 |
-| `cmd/repro-decrypt` 无任何测试 | 低 | 22 行诊断工具 |
+| OAuthCallbackPage、ApplicationEditor、TakeoverHistory、Pod 日志/终端/网络测试 3 组件 | ⚠️ 中 | 无测试；Pod 终端（xterm+WS）是高交互风险面（OAuthCallbackPage 已补测，其余待确认） |
 | k8s exec（SPDY/WS 升级）、Ingress 链路、真实集群行为 | ⚠️ | 集成测试用 fake/内存形态，真集群仅靠 e2e 冒烟 |
 | platform_events 订阅者（Webhook 签名验证） | 低 | eventbus_test 覆盖投递，HMAC 签名校验逻辑未见独立断言（**需人工确认**） |
 
@@ -743,30 +741,29 @@ prometheus（compose/k8s 静态/k8s SD/ServiceMonitor 4 形态 + alerts.yml 9 �
 
 | # | 位置 | 内容 |
 |:--|:---|:---|
-| 1 | artifact/storage.go:48 | OSS/S3 制品存储后端 TODO（显式 ErrUnsupportedStorage） |
+| 1 | artifact/storage.go:48 | OSS/S3 制品存储后端 TODO（显式 ErrUnsupportedStorage）——已落地 `ARTIFACT_STORAGE_BACKEND` 切换，本条待复核 |
 | 2 | takeover_service.go:216 | 接管不支持 MR 模式（直写分支替代） |
 | 3 | application_values.go:161 | values >1MiB 不支持在线编辑 |
 | 4 | main.go:344-358 | 三个 Webhook Token 未配置时路由静默不注册（启动有 Warn） |
-| 5 | 前端 16 页面/组件 | 无测试（RecordsPage、设置 7 分区、OAuthCallback、ApplicationEditor、TakeoverHistory、Pod 三组件等） |
+| 5 | 前端 16 页面/组件 | 无测试（RecordsPage、设置 7 分区、ApplicationEditor、TakeoverHistory、Pod 三组件等；OAuthCallbackPage 已补测） |
 | 6 | credentials 表 | 预留表（制品存储凭证），当前空转 |
 | 7 | model/artifact.go:58 | Credential 仅注释级预留（local/oss/s3） |
 
-### 📌 文档未提及（12 项，代码有、文档无）
+### 📌 文档未提及（11 项，代码有、文档无）
 
 | # | 内容 |
 |:--|:---|
 | 1 | `poller` 包：轮询生命周期管理器（R10） |
-| 2 | `cmd/repro-decrypt` 诊断解密工具 |
-| 3 | WS/SSE 一次性票据机制（ws_ticket + redis_ticket_store，60s GETDEL） |
-| 4 | Pod 网络连通性测试 API（POST /pods/:ns/:name/network-test） |
-| 5 | 环境命名空间列举 API（GET /environments/:id/namespaces） |
-| 6 | 审计日志查询/导出 API（/audit-logs、/export） |
-| 7 | 部署手动同步 API（POST /deployments/:id/sync） |
-| 8 | pprof 诊断端口（UNIDEPLOY_PPROF_ADDR） |
-| 9 | deploy/macos 本地形态、templates-seed 5 类模板种子（README 目录未单列） |
-| 10 | 前端命令面板（CommandPalette ⌘K） |
-| 11 | credentials 预留表与 Credential model |
-| 12 | gitops/takeover JSONB 扩展列（applications 表 0031/0026） |
+| 2 | WS/SSE 一次性票据机制（ws_ticket + redis_ticket_store，60s GETDEL） |
+| 3 | Pod 网络连通性测试 API（POST /pods/:ns/:name/network-test） |
+| 4 | 环境命名空间列举 API（GET /environments/:id/namespaces） |
+| 5 | 审计日志查询/导出 API（/audit-logs、/export） |
+| 6 | 部署手动同步 API（POST /deployments/:id/sync） |
+| 7 | pprof 诊断端口（UNIDEPLOY_PPROF_ADDR） |
+| 8 | deploy/macos 本地形态、templates-seed 5 类模板种子（README 目录未单列） |
+| 9 | 前端命令面板（CommandPalette ⌘K） |
+| 10 | credentials 预留表与 Credential model |
+| 11 | gitops/takeover JSONB 扩展列（applications 表 0031/0026） |
 
 ---
 
@@ -785,18 +782,18 @@ prometheus（compose/k8s 静态/k8s SD/ServiceMonitor 4 形态 + alerts.yml 9 �
 
 ---
 
-## 十四、上生产前必做（P0）
+## 十四、上生产前必做（P0）——已全部闭环（2026-11-10 逐项复核）
 
-| # | 任务 | 对应标注 | 工作量 |
-|:---:|:---|:---:|:---:|
-| 1 | 加固 `repro-decrypt`：加确认交互 + 审计留痕 + 限制仅运维角色可用（或直接移除） | 🐛1 | 0.5 天 |
-| 2 | SECRET_ENCRYPT_KEY 缺失时 fail-fast（生产模式拒绝启动），并给出明文存量的清理/轮换指引 | 🐛2 | 0.5 天 |
-| 3 | 修复迁移版本号重复：将 0028/0029 各重号文件之一改为 0039+（保持幂等语义），并验证漂移门禁 | 🐛3 | 0.5 天 |
-| 4 | README「数据库迁移」计数修正（0001~0038）+ 补充 0028/0029 重号说明 | 🐛8 | 0.1 天 |
-| 5 | NetworkPolicy 限制 /metrics 仅 Prometheus 命名空间可达（或为 /metrics 增加独立鉴权） | 🐛4 | 0.5 天 |
-| 6 | alerts.yml 增加 PlatformEventsBacklog / PlatformEventsOldestPendingTooOld 告警规则（复用 outbox 模板） | 🐛6 | 0.5 天 |
+| # | 任务 | 对应标注 | 状态 |
+|:---:|:---|:---:|:---|
+| 1 | 加固/移除 `repro-decrypt` | 🐛1 | ✅ 工具已移除（cmd/ 仅剩 server/reencrypt/artifact-migrate） |
+| 2 | SECRET_ENCRYPT_KEY 缺失 fail-fast | 🐛2 | ✅ `checkEncryptKey` release 拒绝启动 + 占位串校验（config_test.go TestCheckEncryptKey） |
+| 3 | 修复迁移版本号重复 | 🐛3 | ✅ 已合并为单一 0028/0029 文件 |
+| 4 | README 迁移计数修正 | 🐛8 | ✅ 已修正；本轮再同步至 0001~0048 |
+| 5 | /metrics 鉴权 | 🐛4 | ✅ release 强制 METRICS_TOKEN（P1-6），Prometheus/ServiceMonitor bearer 已接线 |
+| 6 | platform_events 告警规则 | 🐛6 | ✅ PlatformEventsPendingBacklog / OldestPendingTooOld / DispatchFailuresHigh 在位（alerts.yml 现 14 条） |
 
-**合计约 2.6 天；完成后安全与数据正确性短板清零，可上生产。**（🐛5 审计前端入口、🐛7 RecordsPage 测试建议列入上线后第一批迭代，不阻塞发布。）
+**合计 2.6 天的 P0 清单已清零**（🐛5 审计前端入口、🐛7 RecordsPage 测试仍开放，不阻塞发布）。
 
 ---
 

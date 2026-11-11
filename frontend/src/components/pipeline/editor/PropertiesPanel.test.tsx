@@ -23,6 +23,7 @@ function withClient(ui: React.ReactElement) {
 vi.mock('../../../api/pipelines', () => ({
   listPipelineGitRefs: vi.fn(),
   testNotifyWebhook: vi.fn(),
+  testSSHConnection: vi.fn(),
 }))
 
 vi.mock('../../../api/users', () => ({
@@ -206,5 +207,107 @@ describe('PropertiesPanel 属性面板', () => {
     )
     expect(screen.getByText('alice')).toBeInTheDocument()
     expect(screen.getByText('bob')).toBeInTheDocument()
+  })
+})
+
+function sshNode(config: Record<string, unknown>): DagFlowNode {
+  return node({ nodeName: 'ssh-1', nodeType: 'ssh_deploy', config })
+}
+
+describe('PropertiesPanel ssh_deploy 即时校验与连通测试', () => {
+  it('空主机/用户名失焦显示必填错误', () => {
+    withClient(<PropertiesPanel selected={sshNode({ host: '', username: '' })} onChange={vi.fn()} />)
+    fireEvent.blur(screen.getByTestId('prop-ssh-host'))
+    expect(screen.getByText('请输入主机')).toBeInTheDocument()
+    fireEvent.blur(screen.getByTestId('prop-ssh-username'))
+    expect(screen.getByText('请输入用户名')).toBeInTheDocument()
+  })
+
+  it('非法主机格式与越界端口失焦显示格式错误', () => {
+    withClient(<PropertiesPanel selected={sshNode({ host: '192.168.1.', port: '70000', username: 'root', password: 'x' })} onChange={vi.fn()} />)
+    fireEvent.blur(screen.getByTestId('prop-ssh-host'))
+    expect(screen.getByText('主机需为合法域名或 IPv4')).toBeInTheDocument()
+    fireEvent.blur(screen.getByTestId('prop-ssh-port'))
+    expect(screen.getByText('端口需为 1-65535 的数字')).toBeInTheDocument()
+  })
+
+  it('密码认证缺密码、私钥认证缺私钥分别显示必填错误', () => {
+    const { rerender } = withClient(
+      <PropertiesPanel selected={sshNode({ host: 'h1', username: 'root', password: '' })} onChange={vi.fn()} />,
+    )
+    fireEvent.blur(screen.getByTestId('prop-ssh-password'))
+    expect(screen.getByText('请输入密码')).toBeInTheDocument()
+
+    rerender(
+      <PropertiesPanel selected={sshNode({ host: 'h1', username: 'root', auth_type: 'private_key', private_key: '' })} onChange={vi.fn()} />,
+    )
+    fireEvent.blur(screen.getByTestId('prop-ssh-private-key'))
+    expect(screen.getByText('请输入私钥内容')).toBeInTheDocument()
+  })
+
+  it('测试连接：校验不通过时阻断调用并提示', async () => {
+    const { testSSHConnection } = await import('../../../api/pipelines')
+    withClient(<PropertiesPanel selected={sshNode({ host: 'bad host!', username: 'root', password: 'x' })} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('prop-ssh-test'))
+    expect(await screen.findByText('请先修正表单校验错误')).toBeInTheDocument()
+    expect(testSSHConnection).not.toHaveBeenCalled()
+    expect(screen.getByText('主机需为合法域名或 IPv4')).toBeInTheDocument()
+  })
+
+  it('测试连接：合法配置调用接口并提示成功', async () => {
+    const { testSSHConnection } = await import('../../../api/pipelines')
+    vi.mocked(testSSHConnection).mockResolvedValueOnce({ success: true })
+    withClient(
+      <PropertiesPanel
+        selected={sshNode({ host: '192.168.1.10', port: '2222', username: 'root', auth_type: 'password', password: 'secret' })}
+        onChange={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('prop-ssh-test'))
+    await waitFor(() =>
+      expect(testSSHConnection).toHaveBeenCalledWith(
+        expect.objectContaining({ host: '192.168.1.10', port: '2222', username: 'root', auth_type: 'password', password: 'secret' }),
+      ),
+    )
+    expect(await screen.findByText('SSH 连接成功')).toBeInTheDocument()
+  })
+
+  it('测试连接：接口失败展示后端原因', async () => {
+    const { testSSHConnection } = await import('../../../api/pipelines')
+    vi.mocked(testSSHConnection).mockRejectedValueOnce(new Error('boom'))
+    withClient(<PropertiesPanel selected={sshNode({ host: '192.168.1.10', username: 'root', password: 'x' })} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('prop-ssh-test'))
+    expect(await screen.findByText('连接测试失败：请求失败，请稍后重试')).toBeInTheDocument()
+  })
+
+  it('ssh_deploy 表单按 连接/认证/部署目标 分组折叠', () => {
+    withClient(
+      <PropertiesPanel
+        selected={sshNode({ host: '192.168.1.10', username: 'root', password: 'x', image: 'app:v1', container_name: 'app', ports: '8080:80' })}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('连接')).toBeInTheDocument()
+    expect(screen.getByText('认证')).toBeInTheDocument()
+    expect(screen.getByText('部署目标')).toBeInTheDocument()
+    // 默认全展开：字段直接可见
+    expect(screen.getByTestId('prop-ssh-host')).toBeInTheDocument()
+    expect(screen.getByTestId('prop-ssh-password')).toBeInTheDocument()
+    expect(screen.getByTestId('prop-ssh-ports')).toBeInTheDocument()
+  })
+
+  it('凭证已填时显示「已配置」掩码标记，清空后消失', () => {
+    const props = (password: string) => (
+      <PropertiesPanel selected={sshNode({ host: 'h1', username: 'root', password })} onChange={vi.fn()} />
+    )
+    const { rerender } = withClient(props('secret'))
+    expect(screen.getByTestId('prop-ssh-cred-configured')).toBeInTheDocument()
+    rerender(props(''))
+    expect(screen.queryByTestId('prop-ssh-cred-configured')).not.toBeInTheDocument()
+  })
+
+  it('凭证为空时不显示已配置标记', () => {
+    withClient(<PropertiesPanel selected={sshNode({ host: 'h1', username: 'root', password: '' })} onChange={vi.fn()} />)
+    expect(screen.queryByTestId('prop-ssh-cred-configured')).not.toBeInTheDocument()
   })
 })

@@ -42,6 +42,7 @@ import CanvasNode from './CanvasNode'
 import StageNode from './StageNode'
 import NodePalette from './NodePalette'
 import PropertiesPanel from './PropertiesPanel'
+import { hexToRgba, slate } from '../../../theme/tokens'
 import ShortcutsModal from './ShortcutsModal'
 import SpecifyImageModal, { type ImageTagTarget } from './SpecifyImageModal'
 import { metaOfNode } from '../dagMeta'
@@ -554,19 +555,19 @@ function EditorInner({
                   deleteKeyCode={['Backspace', 'Delete']}
                   defaultEdgeOptions={{ type: 'smoothstep' }}
                 >
-                  <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#CBD5E1" />
+                  <Background variant={BackgroundVariant.Dots} gap={24} size={1} color={slate[300]} />
                   <Controls showInteractive={false} className="ud-canvas-controls" />
                   <MiniMap
                     position="top-right"
                     pannable
                     zoomable
-                    bgColor="rgba(241,245,249,0.85)"
-                    maskColor="rgba(226,232,240,0.55)"
+                    bgColor={hexToRgba(slate[100], 0.85)}
+                    maskColor={hexToRgba(slate[200], 0.55)}
                     nodeColor={(n) =>
                       n.type === 'dagNode'
                         ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
                             .color
-                        : '#E2E8F0'
+                        : slate[200]
                     }
                     nodeStrokeWidth={2}
                   />

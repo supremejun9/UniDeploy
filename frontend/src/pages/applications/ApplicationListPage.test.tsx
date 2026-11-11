@@ -69,13 +69,13 @@ beforeEach(() => {
   useAuthStore.getState().setPermissions(['applications:view', 'applications:delete'])
 })
 
-// 全局 stub 的 matchMedia 恒为 false，responsive 列（md 断点）会被隐藏；
-// 此处按 min-width 命中规则覆盖，保证 md 列正常渲染
+// 全局 stub 的 matchMedia 恒为 false，responsive 列（md/lg 断点）会被隐藏；
+// 此处按 min-width 命中规则覆盖，保证 md/lg 列（含资源限制列 LimitsCell）正常渲染
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     value: (query: string) => ({
-      matches: /min-width:\s*(576|768)px/.test(query),
+      matches: /min-width:\s*(576|768|992)px/.test(query),
       media: query,
       onchange: null,
       addListener: () => {},
@@ -265,5 +265,37 @@ describe('状态 Tab 与运行副本列', () => {
     expect(screen.getByText('office-bpm').closest('tr')!.querySelector('.app-status-dot.is-healthy')).not.toBeNull()
     // 请求默认携带运行状态装配参数
     expect(listApplications).toHaveBeenCalledWith(expect.objectContaining({ with_runtime: true }))
+  })
+})
+
+describe('资源限制列对残缺快照的容错', () => {
+  // 库内快照可能残缺（如空对象 `{}`，Go 序列化后 containers=null）：
+  // LimitsCell 不能假定 containers 字段存在，整页崩溃（ErrorBoundary 兜底）是回归
+  it('deployment_config.containers 为 null 时显示未同步，不崩溃', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({ deployment_config: { replicas: 1, containers: null as unknown as [] } }),
+        app({ id: 'a2', name: 'app-b' }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    expect(screen.getByText('app-b')).toBeInTheDocument()
+    expect(screen.getAllByText('未同步').length).toBeGreaterThan(0)
+  })
+
+  it('快照缺失（undefined）时同样显示未同步', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({})],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    expect(screen.getByText('未同步')).toBeInTheDocument()
   })
 })

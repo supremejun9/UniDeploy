@@ -16,9 +16,9 @@ global:
 scrape_configs:
   - job_name: unideploy-backend
     metrics_path: /metrics
-    # backend 配置了 METRICS_TOKEN 时取消下行注释并填入同一令牌值；
-    # 未配置（端点不鉴权）时保持注释
-    # bearer_token: <METRICS_TOKEN 值>
+    # release 模式后端强制 METRICS_TOKEN，抓取须携带同一令牌：
+    # 把 unideploy-secrets 的 METRICS_TOKEN 挂载为文件后指向它（勿明文写配置）
+    bearer_token_file: /etc/prometheus/metrics_token
     # /metrics 不做 JWT 鉴权；网络隔离可用时（CNI 支持 NetworkPolicy）叠加
     # Ingress-only 网络策略做纵深防御，见 docs/DEPLOYMENT.md「/metrics 鉴权与网络隔离」
     kubernetes_sd_configs:

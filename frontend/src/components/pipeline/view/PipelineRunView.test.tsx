@@ -32,6 +32,12 @@ vi.mock('../../../api/sse', () => ({
   }),
 }))
 
+const mockSSEStatus = vi.hoisted(() => ({ value: 'disconnected' as string }))
+
+vi.mock('../../../api/useSSEStatus', () => ({
+  useSSEStatus: () => mockSSEStatus.value,
+}))
+
 function view(partial: Partial<PipelineRunNodeView>): PipelineRunNodeView {
   return {
     id: 'rn-1',
@@ -271,6 +277,22 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     fireEvent.click(screen.getByTestId('open-editor'))
     expect(onOpenEditor).toHaveBeenCalledWith('pl-77')
   })
+
+  it('HUD Commit 胶囊：git_clone 节点产出 GIT_COMMIT 时展示短哈希', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-clone', node_name: 'clone-1', node_type: 'git_clone', status: 'success', outputs: { GIT_COMMIT: '0123456789abcdef' } }),
+    ])
+    show()
+    const pill = await screen.findByTestId('run-commit')
+    expect(pill.textContent).toContain('01234567')
+  })
+
+  it('无 git_clone 产出时不渲染 Commit 胶囊', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', status: 'success' })])
+    show()
+    await screen.findAllByTestId('dag-run-node')
+    expect(screen.queryByTestId('run-commit')).toBeNull()
+  })
 })
 
 describe('deriveFlowModels 引用保持（SSE 推送局部重建）', () => {
@@ -433,5 +455,57 @@ describe('ElapsedTicker（每秒 tick 下沉叶子组件）', () => {
   it('started_at 缺失时渲染为空', () => {
     const { container } = render(<ElapsedTicker />)
     expect(container.textContent).toBe('')
+  })
+})
+
+describe('运行视图加载失败兜底', () => {
+  it('节点列表接口失败时显示加载失败与重试按钮，不再误报“没有 DAG 节点”', async () => {
+    vi.mocked(getPipelineRunNodes).mockRejectedValue(new Error('internal error'))
+    show()
+    expect(await screen.findByText('加载失败')).toBeInTheDocument()
+    expect(screen.getByText('可能是网络波动或后端服务未响应，请稍后重试')).toBeInTheDocument()
+    expect(screen.queryByText('该运行没有 DAG 节点（可能为非编排引擎构建）')).toBeNull()
+    expect(screen.getByTestId('run-reload')).toBeInTheDocument()
+  })
+
+  it('点击重试重新拉取，恢复后画布正常渲染', async () => {
+    vi.mocked(getPipelineRunNodes)
+      .mockRejectedValueOnce(new Error('internal error'))
+      .mockResolvedValue([view({ id: 'rn-1', node_name: 'build-1' })])
+    show()
+    expect(await screen.findByText('加载失败')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('run-reload'))
+    expect(await screen.findByTestId('dag-run-node')).toBeInTheDocument()
+    expect(screen.queryByText('加载失败')).toBeNull()
+  })
+
+  it('运行状态接口失败时顶部出现可重试告警，画布数据不受牵连照常渲染', async () => {
+    vi.mocked(getPipelineRunStatus).mockRejectedValue(new Error('internal error'))
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', node_name: 'build-1' })])
+    show()
+    expect(await screen.findByTestId('run-load-error')).toBeInTheDocument()
+    expect(screen.getByTestId('run-reload')).toBeInTheDocument()
+    expect(await screen.findByTestId('dag-run-node')).toBeInTheDocument()
+  })
+})
+
+describe('SSE 断线重连提示', () => {
+  it('SSE 重连中时显示实时连接断开横幅', async () => {
+    mockSSEStatus.value = 'reconnecting'
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', node_name: 'build-1' })])
+    show()
+    expect(await screen.findByTestId('sse-reconnecting')).toBeInTheDocument()
+    expect(screen.getByText(/实时连接已断开/)).toBeInTheDocument()
+  })
+
+  it('连接正常或未连接时不显示横幅', async () => {
+    mockSSEStatus.value = 'connected'
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', node_name: 'build-1' })])
+    show()
+    expect(await screen.findByTestId('dag-run-node')).toBeInTheDocument()
+    expect(screen.queryByTestId('sse-reconnecting')).toBeNull()
+
+    mockSSEStatus.value = 'disconnected'
+    expect(screen.queryByTestId('sse-reconnecting')).toBeNull()
   })
 })

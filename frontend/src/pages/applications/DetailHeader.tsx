@@ -13,6 +13,7 @@ import { rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import RelativeTime from '../../components/ui/RelativeTime'
+import { colors, hexToRgba, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 
@@ -57,28 +58,28 @@ const statusPill = (text: string, color: string, bg: string) => (
 )
 
 const healthMeta: Record<string, { text: string; color: string; bg: string }> = {
-  Healthy: { text: 'Healthy', color: '#18935A', bg: 'rgba(24, 147, 90, 0.08)' },
-  Degraded: { text: 'Degraded', color: '#D93A3F', bg: 'rgba(217, 58, 63, 0.08)' },
-  Progressing: { text: 'Progressing', color: '#2563EB', bg: 'rgba(37, 99, 235, 0.08)' },
-  Missing: { text: 'Missing', color: '#D97A06', bg: 'rgba(217, 122, 6, 0.08)' },
-  Suspended: { text: 'Suspended', color: '#D97A06', bg: 'rgba(217, 122, 6, 0.08)' },
-  Unknown: { text: 'Unknown', color: '#617183', bg: 'rgba(97, 113, 131, 0.08)' },
+  Healthy: { text: 'Healthy', color: colors.success, bg: hexToRgba(colors.success, 0.08) },
+  Degraded: { text: 'Degraded', color: colors.error, bg: hexToRgba(colors.error, 0.08) },
+  Progressing: { text: 'Progressing', color: colors.running, bg: hexToRgba(colors.running, 0.08) },
+  Missing: { text: 'Missing', color: colors.warning, bg: hexToRgba(colors.warning, 0.08) },
+  Suspended: { text: 'Suspended', color: colors.warning, bg: hexToRgba(colors.warning, 0.08) },
+  Unknown: { text: 'Unknown', color: ui.neutral, bg: hexToRgba(ui.neutral, 0.08) },
 }
 
 const syncMeta: Record<string, { text: string; color: string; bg: string }> = {
-  Synced: { text: 'Synced', color: '#18935A', bg: 'rgba(24, 147, 90, 0.08)' },
-  OutOfSync: { text: 'OutOfSync', color: '#D97A06', bg: 'rgba(217, 122, 6, 0.08)' },
-  Progressing: { text: 'Progressing', color: '#2563EB', bg: 'rgba(37, 99, 235, 0.08)' },
-  Unknown: { text: 'Unknown', color: '#617183', bg: 'rgba(97, 113, 131, 0.08)' },
+  Synced: { text: 'Synced', color: colors.success, bg: hexToRgba(colors.success, 0.08) },
+  OutOfSync: { text: 'OutOfSync', color: colors.warning, bg: hexToRgba(colors.warning, 0.08) },
+  Progressing: { text: 'Progressing', color: colors.running, bg: hexToRgba(colors.running, 0.08) },
+  Unknown: { text: 'Unknown', color: ui.neutral, bg: hexToRgba(ui.neutral, 0.08) },
 }
 
 // 环境标签语义着色（prod 红 / staging 橙 / dev 蓝 / 其余中性灰），命名空间与分支一律中性灰
 function envPillMeta(name: string): { color: string; bg: string } {
   const n = name.toLowerCase()
-  if (n.includes('prod')) return { color: '#D93A3F', bg: 'rgba(217, 58, 63, 0.08)' }
-  if (n.includes('stag')) return { color: '#D97A06', bg: 'rgba(217, 122, 6, 0.08)' }
-  if (n.includes('dev')) return { color: '#2563EB', bg: 'rgba(37, 99, 235, 0.08)' }
-  return { color: '#617183', bg: 'rgba(97, 113, 131, 0.08)' }
+  if (n.includes('prod')) return { color: colors.error, bg: hexToRgba(colors.error, 0.08) }
+  if (n.includes('stag')) return { color: colors.warning, bg: hexToRgba(colors.warning, 0.08) }
+  if (n.includes('dev')) return { color: colors.running, bg: hexToRgba(colors.running, 0.08) }
+  return { color: ui.neutral, bg: hexToRgba(ui.neutral, 0.08) }
 }
 
 // Commit 短哈希跳转链接：按 GitLab 仓库规则拼 {repo}/-/commit/{sha}；非 GitLab 仓库不做跳转
@@ -197,12 +198,12 @@ export default function DetailHeader({
             )
           })}
           {namespaces.map((ns) => (
-            <span key={ns} style={pillStyle('#617183', 'rgba(97, 113, 131, 0.08)')}>
+            <span key={ns} style={pillStyle(ui.neutral, hexToRgba(ui.neutral, 0.08))}>
               ns: {ns}
             </span>
           ))}
           {branch ? (
-            <span style={pillStyle('#617183', 'rgba(97, 113, 131, 0.08)')}>
+            <span style={pillStyle(ui.neutral, hexToRgba(ui.neutral, 0.08))}>
               <BranchesOutlined style={{ fontSize: 13 }} />
               {branch}
             </span>

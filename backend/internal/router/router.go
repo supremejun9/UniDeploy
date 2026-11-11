@@ -2,7 +2,9 @@ package router
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -35,6 +37,8 @@ type Handlers struct {
 	Pipeline    *handler.PipelineHandler
 	// PipelineApproval DAG approval/notify 节点运行期接口（审批单详情/通过/拒绝、通知测试发送）
 	PipelineApproval *handler.PipelineApprovalHandler
+	// PipelineSSH ssh_deploy 节点连通性测试（集群内探测 Job）
+	PipelineSSH *handler.PipelineSSHHandler
 	Dashboard        *dashboard.Handler
 	Approval         *handler.ApprovalHandler
 	Setting          *handler.SettingHandler
@@ -87,6 +91,21 @@ func readinessHandler(ping func(ctx context.Context) error) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	}
+}
+
+// DrainAwarePing 包装 DB 探针并叠加排空标志（评测 P1-8）：SIGTERM 置位后
+// /readyz 立即 503 让 LB/Service 摘流，未排空时保持原 DB 连通性语义。
+// 摘流必须先于 srv.Shutdown——Shutdown 只等在途请求，期间新请求仍会被路由进来
+func DrainAwarePing(ping func(ctx context.Context) error, draining *atomic.Bool) func(ctx context.Context) error {
+	if ping == nil {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		if draining != nil && draining.Load() {
+			return errors.New("server is shutting down")
+		}
+		return ping(ctx)
 	}
 }
 
@@ -256,6 +275,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
 			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
+			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
+			apps.GET("/:id/pods/:namespace/:name/events", perm.Require(model.PermApplicationsView), h.Pod.AppPodEvents)
 			// 应用成员（R01 归属模型）：读需 applications:view + 归属；增删由 handler 内 owner/admin 判定
 			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
 			apps.POST("/:id/members", perm.Require(model.PermApplicationsView), h.Application.AddMember)
@@ -314,6 +335,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			pipelines.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefsForPipeline)
 			pipelines.PUT("/:id/nodes", perm.Require(model.PermPipelinesConfigure), h.Pipeline.SaveNodes)
 			pipelines.POST("/notify/test", perm.Require(model.PermPipelinesConfigure), h.PipelineApproval.TestNotify)
+			pipelines.POST("/ssh/test", perm.Require(model.PermPipelinesConfigure), h.PipelineSSH.TestConnection)
 		}
 
 		pipelineRuns := authed.Group("/pipeline-runs")
@@ -418,5 +440,12 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	r.NoRoute(func(c *gin.Context) {
 		response.Fail(c, errx.NotFound("接口不存在"))
 	})
+
+	// 审计覆盖自检（评测 P1-2）：写路由未同步审计表且未显式豁免时启动即告警，
+	// 消除 auditRoutes 与路由注册靠注释人工同步的漂移风险
+	if missing := middleware.ValidateAuditCoverage(r.Routes()); len(missing) > 0 {
+		logger.L.Warn("以下写路由未纳入审计且未显式豁免，请同步 middleware/audit.go 的 auditRoutes 或豁免表",
+			zap.Strings("routes", missing))
+	}
 	return r
 }

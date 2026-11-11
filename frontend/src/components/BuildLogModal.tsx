@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Modal, Space, Typography } from 'antd'
 import LogViewer from './LogViewer'
 import StatusTag, { BUILD_STATUS_TEXT } from './StatusTag'
-import { colors } from '../theme/tokens'
+import { ui } from '../theme/tokens'
 
 /** 终态集合：进入终态后头部显示「已结束（日志快照）」 */
 const TERMINAL_STATUSES = new Set(['success', 'failed', 'aborted', 'skipped', 'rollback'])
@@ -73,7 +73,7 @@ export default function BuildLogModal({
           <span>{title}</span>
           <StatusTag status={status} text={label} />
           {ended && (
-            <Typography.Text type="secondary" style={{ fontSize: 12, color: colors.textTertiary }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12, color: ui.textTertiary }}>
               已结束（日志快照）
             </Typography.Text>
           )}

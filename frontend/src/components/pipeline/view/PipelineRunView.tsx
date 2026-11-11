@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -12,7 +12,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeftOutlined, RedoOutlined, StopOutlined } from '@ant-design/icons'
-import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd'
+import { Alert, Button, Popconfirm, Result, Space, Spin, Tag, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import {
   cancelPipelineRun,
@@ -22,18 +22,21 @@ import {
 } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
 import { subscribeEvents } from '../../../api/sse'
+import { useSSEStatus } from '../../../api/useSSEStatus'
 import { COL_WIDTH, STAGE_PAD_X, loadStageModel, localYOfRow, stageHeight, xOfStage } from '../editor/stageModel'
 import StageNode from '../editor/StageNode'
 import { makeDagEdge } from '../dagMeta'
 import DagStatusEdge from './DagStatusEdge'
-import RunNode, { type RunNodeData } from './RunNode'
+import RunNode, { RunNodeActionsContext, type RunNodeData } from './RunNode'
 import RunTimeline from './RunTimeline'
 import NodeLogDrawer from './NodeLogDrawer'
 import GlassCard from '../../ui/GlassCard'
+import ErrorBoundary from '../../ErrorBoundary'
 import { BUILD_STATUS_TEXT } from '../../StatusTag'
 import type { StageFlowNode } from '../editor/types'
 import type { DagFlowEdge } from '../editor/types'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
+import { alpha, amber, hexToRgba, slate } from '../../../theme/tokens'
 
 const nodeTypes: NodeTypes = { runNode: RunNode, stage: StageNode }
 const edgeTypes: EdgeTypes = { statusEdge: DagStatusEdge }
@@ -224,8 +227,10 @@ export function toFlowModels(views: PipelineRunNodeView[]): {
         nodeName: v.node_name,
         nodeType: v.node_type,
         status: v.status,
+        runId: v.run_id,
         durationSeconds: v.duration_seconds,
         config: v.config_snapshot,
+        failureDetail: v.failure_detail ?? null,
       },
     })
   }
@@ -278,6 +283,33 @@ export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; f
   return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
 }
 
+/** HUD 状态胶囊：运行详情顶部全局核心指标（耗时/进度/Commit），slate 浅底小圆角 */
+function HudPill({ testid, children, title }: { testid?: string; children: ReactNode; title?: string }) {
+  return (
+    <span
+      data-testid={testid}
+      title={title}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        height: 26,
+        padding: '0 11px',
+        borderRadius: 999,
+        background: hexToRgba(slate[100], 0.85),
+        border: `1px solid ${hexToRgba(slate[200], 0.9)}`,
+        fontSize: 12,
+        lineHeight: '24px',
+        color: slate[600],
+        whiteSpace: 'nowrap',
+        fontVariantNumeric: 'tabular-nums',
+      }}
+    >
+      {children}
+    </span>
+  )
+}
+
 /**
  * DAG 运行视图（只读泳道画布）：节点配色随状态实时变化。
  * 状态主通道为 SSE（pipeline.node_status 携带 run_id/node_run_id），
@@ -289,6 +321,8 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   // SSE 状态推进先于轮询到达时直接生效：node_run_id → { 状态, 接收时刻 }（覆盖查询快照）
   const [statusOverride, setStatusOverride] = useState<Record<string, StatusOverride>>({})
+  // 画布 ErrorBoundary 重挂载纪元：渲染异常恢复后从干净状态重建画布子树
+  const [boundaryEpoch, setBoundaryEpoch] = useState(0)
 
   const runQuery = useQuery({
     queryKey: ['pipeline-run', runId],
@@ -361,11 +395,20 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     [viewsQuery.data],
   )
 
-  const doneCount = useMemo(
-    () => (viewsQuery.data ?? []).filter((v) => isTerminalNodeStatus(v.status)).length,
+  const successCount = useMemo(
+    () => (viewsQuery.data ?? []).filter((v) => v.status === 'success').length,
     [viewsQuery.data],
   )
   const totalCount = (viewsQuery.data ?? []).length
+
+  // HUD Commit 哈希：取 git_clone 节点产出的 GIT_COMMIT（节点图里首个非空值）
+  const commitSha = useMemo(() => {
+    for (const v of viewsQuery.data ?? []) {
+      const c = v.outputs?.GIT_COMMIT
+      if (typeof c === 'string' && c !== '') return c
+    }
+    return null
+  }, [viewsQuery.data])
 
   // 运行级操作：pending/running 可取消，failed/aborted 可重试；成功后刷新运行与节点状态
   const cancelMutation = useMutation({
@@ -387,9 +430,28 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   const canCancel = run?.status === 'running' || run?.status === 'pending'
   const canRetry = run?.status === 'failed' || run?.status === 'aborted'
 
+  // 加载失败兜底：节点列表失败 → 画布区 Result；运行状态失败 → 顶部告警（画布数据不受牵连）
+  const viewsError = viewsQuery.isError
+  const runError = runQuery.isError
+  const sseStatus = useSSEStatus()
+  const reload = useCallback(() => {
+    if (viewsError) void viewsQuery.refetch()
+    if (runError) void runQuery.refetch()
+  }, [viewsError, runError, viewsQuery.refetch, runQuery.refetch])
+
+  // 节点卡片快捷操作（hover 悬浮按钮）：引用保持依赖 mutate/openLogDrawer 稳定性，避免画布整体重渲染
+  const nodeActions = useMemo(
+    () => ({
+      openLog: openLogDrawer,
+      retryRun: () => retryMutation.mutate(),
+      canRetry,
+    }),
+    [openLogDrawer, retryMutation.mutate, canRetry],
+  )
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <Space>
+      <Space wrap>
         {onBack && (
           <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
             返回
@@ -409,16 +471,22 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
             {activeCount} 个节点执行中，状态实时同步
           </Typography.Text>
         )}
-        {totalCount > 0 && (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="run-progress">
-            已完成 {doneCount}/{totalCount}
-          </Typography.Text>
-        )}
+        {/* HUD 指标胶囊组：全局核心指标一眼可读 */}
         {run?.started_at && (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="run-elapsed">
-            总耗时 <ElapsedTicker startedAt={run.started_at} finishedAt={run.finished_at} />
+          <HudPill testid="run-elapsed" title="运行总耗时">
+            ⏱️ <ElapsedTicker startedAt={run.started_at} finishedAt={run.finished_at} />
             {runActive ? '（进行中）' : ''}
-          </Typography.Text>
+          </HudPill>
+        )}
+        {totalCount > 0 && (
+          <HudPill testid="run-progress" title="节点进度">
+            📦 {successCount}/{totalCount} 成功
+          </HudPill>
+        )}
+        {commitSha && (
+          <HudPill testid="run-commit" title={commitSha}>
+            🏷️ <span className="ud-mono">{commitSha.slice(0, 8)}</span>
+          </HudPill>
         )}
         {canCancel && (
           <Popconfirm
@@ -441,71 +509,137 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
         )}
       </Space>
 
-      {canRetry && (
-        <Alert
-          type="warning"
-          showIcon
-          data-testid="retry-alert"
-          message={`该运行已${run?.status === 'aborted' ? '中止' : '失败'}`}
-          description="重试将断点续跑：已成功节点复用产出跳过，仅重跑失败/中止节点及其下游"
-          action={
+      <RunNodeActionsContext.Provider value={nodeActions}>
+        {sseStatus === 'reconnecting' && (
+          <Alert
+            type="warning"
+            showIcon
+            data-testid="sse-reconnecting"
+            message="实时连接已断开，正在重连…"
+            description="状态更新可能延迟，已自动按退避间隔换票重建连接"
+            style={{ marginBottom: 12 }}
+          />
+        )}
+        {runError && !viewsError && (
+          <Alert
+            type="warning"
+            showIcon
+            data-testid="run-load-error"
+            message="运行状态加载失败"
+            description="可能是网络波动或后端服务未响应，节点状态暂以最近一次数据展示"
+            action={
+              <Button size="small" data-testid="run-reload" onClick={reload}>
+                重试
+              </Button>
+            }
+          />
+        )}
+        {canRetry && (
+          // 浮动通知卡：不贯穿通栏，琥珀浅底圆角浮层，避免硬切页面背景
+          <div
+            data-testid="retry-alert"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '9px 14px 9px 16px',
+              borderRadius: 12,
+              background: 'rgba(255, 251, 235, 0.92)',
+              border: '1px solid rgba(253, 230, 138, 0.8)',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
+              fontSize: 12,
+              lineHeight: '20px',
+              color: amber[800],
+            }}
+          >
+            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              ⚠️ <strong style={{ color: amber[700] }}>断点续跑已就绪：</strong>
+              已成功节点复用产出跳过，仅重跑失败/中止节点及其下游
+            </span>
             <Button
               size="small"
               icon={<RedoOutlined />}
               loading={retryMutation.isPending}
               data-testid="run-retry"
               onClick={() => retryMutation.mutate()}
+              style={{
+                flexShrink: 0,
+                borderRadius: 8,
+                borderColor: 'rgba(252, 211, 77, 0.9)',
+                color: amber[800],
+                background: alpha.container,
+              }}
             >
-              重试
+              一键重试
             </Button>
-          }
-        />
-      )}
+          </div>
+        )}
 
-      <GlassCard styles={{ body: { padding: 12 } }}>
-        <RunTimeline
-          views={viewsQuery.data ?? []}
-          stages={models.timeline}
-          onSelectNodeRunId={openLogDrawer}
-        />
-        <div
-          data-testid="dag-run-canvas"
-          style={{ height: 560, borderRadius: 10, overflow: 'hidden', background: 'rgba(255,255,255,0.55)' }}
-        >
-          {viewsQuery.isLoading ? (
-            <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-              <Spin />
-            </div>
-          ) : (viewsQuery.data ?? []).length === 0 ? (
-            <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-              <Typography.Text type="secondary">该运行没有 DAG 节点（可能为非编排引擎构建）</Typography.Text>
-            </div>
-          ) : (
-            <ReactFlow
-              nodes={flowModels.nodes}
-              edges={flowModels.edges}
-              nodeTypes={nodeTypes}
-              edgeTypes={edgeTypes}
-              onNodeClick={(_, node) => {
-                if (node.type !== 'runNode') return
-                openLogDrawer(node.id)
-              }}
-              onPaneClick={() => {
-                setSelectedId(null)
-                setSelectedEdgeId(null)
-              }}
-              onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
-              nodesDraggable={false}
-              nodesConnectable={false}
-              edgesFocusable={false}
-              fitView
-            >
-              <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-              <Controls showInteractive={false} />
-            </ReactFlow>
-          )}
-        </div>
-      </GlassCard>
+        <GlassCard styles={{ body: { padding: 12 } }}>
+          <ErrorBoundary
+            key={boundaryEpoch}
+            onReset={() => setBoundaryEpoch((e) => e + 1)}
+            resetLabel="重试画布"
+          >
+          <RunTimeline
+            views={viewsQuery.data ?? []}
+            stages={models.timeline}
+            onSelectNodeRunId={openLogDrawer}
+          />
+          <div
+            data-testid="dag-run-canvas"
+            style={{ height: 560, borderRadius: 10, overflow: 'hidden', background: 'transparent' }}
+          >
+            {viewsQuery.isLoading ? (
+              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+                <Spin />
+              </div>
+            ) : viewsError ? (
+              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+                <Result
+                  status="warning"
+                  title="加载失败"
+                  subTitle="可能是网络波动或后端服务未响应，请稍后重试"
+                  extra={
+                    <Button type="primary" data-testid="run-reload" onClick={reload}>
+                      重试
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (viewsQuery.data ?? []).length === 0 ? (
+              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+                <Typography.Text type="secondary">该运行没有 DAG 节点（可能为非编排引擎构建）</Typography.Text>
+              </div>
+            ) : (
+              <ReactFlow
+                nodes={flowModels.nodes}
+                edges={flowModels.edges}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                onNodeClick={(_, node) => {
+                  if (node.type !== 'runNode') return
+                  openLogDrawer(node.id)
+                }}
+                onPaneClick={() => {
+                  setSelectedId(null)
+                  setSelectedEdgeId(null)
+                }}
+                onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
+                nodesDraggable={false}
+                nodesConnectable={false}
+                edgesFocusable={false}
+                fitView
+              >
+                <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+                <Controls showInteractive={false} />
+              </ReactFlow>
+            )}
+          </div>
+          </ErrorBoundary>
+        </GlassCard>
+      </RunNodeActionsContext.Provider>
 
       <NodeLogDrawer node={logNode} onClose={() => setLogNode(null)} onApprovalChanged={() => void viewsQuery.refetch()} />
     </div>

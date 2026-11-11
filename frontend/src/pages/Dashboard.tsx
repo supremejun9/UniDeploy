@@ -43,7 +43,7 @@ import RelativeTime from '../components/ui/RelativeTime'
 import Reveal from '../components/ui/Reveal'
 import StatusPill from '../components/ui/StatusPill'
 import type { PillTone } from '../components/ui/StatusPill'
-import { colors, hexToRgba } from '../theme/tokens'
+import { colors, hexToRgba, ui } from '../theme/tokens'
 import type {
   DashboardActivity,
   DashboardOverview,
@@ -76,7 +76,7 @@ const toneHex: Record<PillTone, string> = {
   running: colors.running,
   warning: colors.warning,
   error: colors.error,
-  neutral: colors.neutral,
+  neutral: ui.neutral,
 }
 
 export default function DashboardPage() {
@@ -422,7 +422,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         data: ['部署', '构建'],
         top: 0,
         right: 0,
-        textStyle: { color: colors.textSecondary },
+        textStyle: { color: ui.textSecondary },
       },
       grid: { left: 40, right: 16, top: 32, bottom: 24 },
       xAxis: {
@@ -510,7 +510,7 @@ function DoraChart({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
         top: 0,
         left: 'center',
         icon: 'circle',
-        textStyle: { color: colors.textSecondary },
+        textStyle: { color: ui.textSecondary },
       },
       grid: { left: 40, right: 16, top: 32, bottom: 24 },
       xAxis: {

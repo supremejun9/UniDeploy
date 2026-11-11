@@ -165,6 +165,15 @@ describe('节点元数据与状态样式完备性', () => {
     expect(NODE_STATUS_STYLE.skipped.color).not.toBe(NODE_STATUS_STYLE.pending.color)
   })
 
+  it('pending 独有呼吸动画标记（breathing），与 skipped 的静态虚线拉开视觉差', () => {
+    expect(NODE_STATUS_STYLE.pending.breathing).toBe(true)
+    expect(NODE_STATUS_STYLE.skipped.breathing).toBe(false)
+    expect(NODE_STATUS_STYLE.running.breathing).toBe(false)
+    expect(NODE_STATUS_STYLE.success.breathing).toBe(false)
+    expect(NODE_STATUS_STYLE.failed.breathing).toBe(false)
+    expect(NODE_STATUS_STYLE.aborted.breathing).toBe(false)
+  })
+
   it('节点库与类型元数据的 color 全部来自 pipelineNodeTypes token', () => {
     const allowed = new Set<string>(Object.values(pipelineNodeTypes))
     for (const meta of Object.values(NODE_TYPE_META)) {

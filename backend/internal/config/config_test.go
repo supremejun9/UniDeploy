@@ -185,3 +185,81 @@ func TestRetentionConfigEnv(t *testing.T) {
 		}
 	})
 }
+
+// 多副本共享原语（WS 票据/登录限流/GitOps 锁）Redis 强制化：
+// release + 选主多副本未配 REDIS_ADDR 必须拒绝；单副本/开发模式放行（P0-1）
+func TestValidateRedisRequirement(t *testing.T) {
+	base := func(mode string) *Config {
+		return &Config{Server: ServerConfig{Mode: mode}}
+	}
+	cases := []struct {
+		name    string
+		cfg     *Config
+		wantErr bool
+	}{
+		{"release多副本未配Redis拒绝", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "auto", Namespace: "prod"}
+			return c
+		}(), true},
+		{"release多副本配Redis放行", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "auto", Namespace: "prod"}
+			c.Redis = RedisConfig{Addr: "redis:6379"}
+			return c
+		}(), false},
+		{"release单副本未配Redis放行", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "auto"}
+			return c
+		}(), false},
+		{"release显式off未配Redis放行", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "off", Namespace: "prod"}
+			return c
+		}(), false},
+		{"dev多副本未配Redis放行", func() *Config {
+			c := base("debug")
+			c.Leader = LeaderConfig{Mode: "auto", Namespace: "dev"}
+			return c
+		}(), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.cfg.ValidateRedisRequirement()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v，期望 wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("选主启用判定与main一致", func(t *testing.T) {
+		c := base("release")
+		c.Leader = LeaderConfig{Mode: "auto", Namespace: "ns"}
+		if !c.IsLeaderElectionEnabled() {
+			t.Fatal("auto+Namespace 应启用选主")
+		}
+		c.Leader.Mode = "off"
+		if c.IsLeaderElectionEnabled() {
+			t.Fatal("off 应禁用选主")
+		}
+		c.Leader.Mode = "auto"
+		c.Leader.Namespace = ""
+		if c.IsLeaderElectionEnabled() {
+			t.Fatal("无 Namespace 不应启用选主")
+		}
+	})
+}
+
+// /metrics 共享令牌：release 强制配置，dev 放行（P1-6）
+func TestValidateMetricsToken(t *testing.T) {
+	if err := (&Config{Server: ServerConfig{Mode: "release"}}).ValidateMetricsToken(); err == nil {
+		t.Fatal("release 未配置 METRICS_TOKEN 应拒绝")
+	}
+	if err := (&Config{Server: ServerConfig{Mode: "release"}, Security: SecurityConfig{MetricsToken: "tok"}}).ValidateMetricsToken(); err != nil {
+		t.Fatalf("release 配置后应放行: %v", err)
+	}
+	if err := (&Config{Server: ServerConfig{Mode: "debug"}}).ValidateMetricsToken(); err != nil {
+		t.Fatalf("dev 未配置应放行: %v", err)
+	}
+}

@@ -137,6 +137,19 @@ describe('useSSEInvalidation dashboard 去抖', () => {
     unmount()
   })
 
+  it('事件携带 run_id 时 DAG 节点列表查询同步即时失效（画布不靠 10s 轮询兜底）', () => {
+    const { spy, unmount } = setup()
+    emit('pipeline.node_status', 'dep-1', 'run-9')
+    expect(countCalls(spy, 'pipeline-run-nodes')).toBe(1)
+    const filters = spy.mock.calls.find((args) => {
+      const f = args[0] as { queryKey?: unknown[] } | undefined
+      return f?.queryKey?.[0] === 'pipeline-run-nodes'
+    })
+    const key = (filters?.[0] as { queryKey?: unknown[] }).queryKey
+    expect(key).toEqual(['pipeline-run-nodes', 'run-9'])
+    unmount()
+  })
+
   it('unmount 后去抖窗口照常结算：queryClient 是全局单例，invalidate 只标记 stale，无挂载 observer 时不产生重拉', () => {
     const { spy, unmount } = setup()
     emit('deployment.updated')

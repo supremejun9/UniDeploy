@@ -49,6 +49,29 @@ let visibilityHooked = false
 let retryDelay = RETRY_BASE_MS
 const listeners = new Set<SSEListener>()
 
+/** 连接状态外露：运行视图据此显示「断线重连中」横幅（P1-1） */
+export type SSEConnectionStatus = 'connected' | 'reconnecting' | 'disconnected'
+
+let connectionStatus: SSEConnectionStatus = 'disconnected'
+const statusListeners = new Set<(s: SSEConnectionStatus) => void>()
+
+function setConnectionStatus(next: SSEConnectionStatus) {
+  if (next === connectionStatus) return
+  connectionStatus = next
+  statusListeners.forEach((fn) => fn(next))
+}
+
+export function getSSEConnectionStatus(): SSEConnectionStatus {
+  return connectionStatus
+}
+
+export function subscribeSSEStatus(fn: (s: SSEConnectionStatus) => void): () => void {
+  statusListeners.add(fn)
+  return () => {
+    statusListeners.delete(fn)
+  }
+}
+
 /**
  * 客户端已跟踪的最后事件 ID（来自 MessageEvent.lastEventId）：重建 EventSource
  * 时拼到连接 query（last_event_id=）传回服务端触发窗口重放——换票据新建实例
@@ -86,12 +109,14 @@ function teardown() {
   }
   connecting = false
   retryDelay = RETRY_BASE_MS
+  setConnectionStatus('disconnected')
 }
 
 /** 失败后按当前退避延迟安排重连，并立即翻倍（封顶上限）；登出时不排程 */
 function scheduleReconnect() {
   if (reconnectTimer) return
   if (!useAuthStore.getState().user) return
+  setConnectionStatus('reconnecting')
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
     void connect()
@@ -121,6 +146,7 @@ async function connect() {
         }
       })
     }
+    source.onopen = () => setConnectionStatus('connected')
     source.onerror = () => {
       // 票据已消费：原生重连必然 401，关闭后换新票据重建
       if (es === source) {

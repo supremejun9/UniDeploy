@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MainLayout from './MainLayout'
 import { useAuthStore } from '../stores/authStore'
+import { useThemeStore } from '../stores/themeStore'
 import * as deploymentsApi from '../api/deployments'
 
 vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
@@ -36,6 +37,19 @@ describe('MainLayout', () => {
       user: { id: 'u1', username: 'admin', email: 'admin@example.com', role: 'admin' },
       permissions: null,
     })
+    useThemeStore.setState({ mode: 'light' })
+    document.documentElement.removeAttribute('data-theme')
+    localStorage.clear()
+  })
+
+  it('主题切换按钮：点击后 html data-theme 切暗色并持久化，再点恢复浅色', async () => {
+    renderLayout()
+    await userEvent.click(screen.getByTestId('theme-toggle'))
+    expect(useThemeStore.getState().mode).toBe('dark')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    await userEvent.click(screen.getByTestId('theme-toggle'))
+    expect(useThemeStore.getState().mode).toBe('light')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
   })
 
   it('渲染品牌区与全部基础菜单', () => {

@@ -15,11 +15,12 @@ RUN --mount=type=cache,id=unideploy-go-mod,target=/go/pkg/mod,sharing=locked \
     go mod download
 COPY . .
 # 缓存独立于 COPY 源码层：修改业务代码后复用已编译依赖，按目标架构隔离。
-# 两个入口在同一构建步骤中共享缓存，包含密钥轮换工具（R02）。
+# 三个入口在同一构建步骤中共享缓存：服务、密钥轮换工具（R02）、制品迁移工具（P1-5）。
 RUN --mount=type=cache,id=unideploy-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=unideploy-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/unideploy ./cmd/server \
-    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/unideploy-reencrypt ./cmd/reencrypt
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/unideploy-reencrypt ./cmd/reencrypt \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/unideploy-artifact-migrate ./cmd/artifact-migrate
 
 FROM alpine:3.20
 # Alpine apk 使用国内镜像源；海外构建可传 --build-arg APK_MIRROR=dl-cdn.alpinelinux.org
@@ -32,6 +33,7 @@ RUN addgroup -S app && adduser -S app -G app
 RUN mkdir -p /var/lib/unideploy/artifacts && chown -R app:app /var/lib/unideploy
 COPY --from=builder /out/unideploy /usr/local/bin/unideploy
 COPY --from=builder /out/unideploy-reencrypt /usr/local/bin/unideploy-reencrypt
+COPY --from=builder /out/unideploy-artifact-migrate /usr/local/bin/unideploy-artifact-migrate
 USER app
 EXPOSE 8080
 ENTRYPOINT ["unideploy"]

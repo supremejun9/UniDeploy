@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { SettingOutlined } from '@ant-design/icons'
-import { Button, Form, Input, InputNumber, Select, Spin, Typography, message } from 'antd'
+import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Tag, Typography, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
-import { testNotifyWebhook } from '../../../api/pipelines'
+import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
 import { extractErrorMessage } from '../../../api/client'
 import GitRefSelect from './GitRefSelect'
@@ -27,9 +27,40 @@ interface PropertiesPanelProps {
 /** 审批人候选中的可选项角色（与平台内置角色一致，value 即角色名） */
 const APPROVER_ROLE_OPTIONS = ['admin', 'ops', 'developer']
 
+// 与后端 executors/ssh_deploy.go 白名单同源，前端先拦一道减少无效提交
+const SSH_HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
+const SSH_USER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/
+
+/** ssh_deploy 字段即时校验：返回 { 字段名: 错误文案 }，无错误为空对象（端口可缺省默认 22） */
+function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {
+  const strOf = (key: string): string => {
+    const v = config[key]
+    return typeof v === 'string' ? v : ''
+  }
+  const errors: Record<string, string> = {}
+  if (!strOf('host')) errors.host = '请输入主机'
+  else if (!SSH_HOST_RE.test(strOf('host'))) errors.host = '主机需为合法域名或 IPv4'
+  const port = strOf('port')
+  if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) errors.port = '端口需为 1-65535 的数字'
+  if (!strOf('username')) errors.username = '请输入用户名'
+  else if (!SSH_USER_RE.test(strOf('username'))) errors.username = '用户名仅允许字母、数字与 . _ -'
+  if ((strOf('auth_type') || 'password') === 'password') {
+    if (!strOf('password')) errors.password = '请输入密码'
+  } else if (!strOf('private_key')) {
+    errors.private_key = '请输入私钥内容'
+  }
+  return errors
+}
+
 /** 右侧属性面板：按节点类型/变体渲染对应 config 表单 + 所属阶段下拉，变更实时同步画布 */
 export default function PropertiesPanel({ selected, onChange, stages, stageId, onStageChange, pipelineId, onRename }: PropertiesPanelProps) {
   const [testing, setTesting] = useState(false)
+  const [sshTesting, setSshTesting] = useState(false)
+  // ssh_deploy 字段失焦后才显示对应错误（避免一进来满屏红），点「测试连接」时全量展示
+  const [sshTouched, setSshTouched] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    setSshTouched({})
+  }, [selected?.id])
   // 节点名输入框草稿：切换选中节点时同步为当前名，失焦/回车提交校验
   const [nameDraft, setNameDraft] = useState(selected?.data.nodeName ?? '')
   useEffect(() => {
@@ -73,6 +104,15 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
       config: { ...config, webhook_url, message, script: buildNotifyScript(webhook_url, message) },
     })
   }
+  const sshErrors = selected.data.nodeType === 'ssh_deploy' ? sshFieldErrors(config) : {}
+  const sshItemProps = (key: string) =>
+    sshTouched[key] && sshErrors[key]
+      ? ({ validateStatus: 'error' as const, help: sshErrors[key] } as const)
+      : {}
+  const touchSsh = (key: string) => setSshTouched((t) => ({ ...t, [key]: true }))
+  // 「已配置」掩码标记：当前认证方式对应的凭证非空即视为已配置（不展示明文）
+  const sshCredConfigured =
+    ((str('auth_type') || 'password') === 'password' ? str('password') : str('private_key')).trim().length > 0
 
   return (
     <aside className="ud-properties">
@@ -343,88 +383,168 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
           </>
         )}
         {selected.data.nodeType === 'ssh_deploy' && (
-          <>
-            <Form.Item label="主机 IP" required style={{ marginBottom: 10 }}>
-              <Input
-                data-testid="prop-ssh-host"
-                placeholder="192.168.1.10 或 deploy.example.com"
-                value={str('host')}
-                onChange={(e) => setConfig('host', e.target.value)}
-              />
-            </Form.Item>
-            <Form.Item label="SSH 端口" style={{ marginBottom: 10 }}>
-              <Input
-                data-testid="prop-ssh-port"
-                placeholder="22"
-                value={str('port')}
-                onChange={(e) => setConfig('port', e.target.value)}
-              />
-            </Form.Item>
-            <Form.Item label="用户名" required style={{ marginBottom: 10 }}>
-              <Input
-                data-testid="prop-ssh-username"
-                placeholder="root"
-                value={str('username')}
-                onChange={(e) => setConfig('username', e.target.value)}
-              />
-            </Form.Item>
-            <Form.Item label="认证方式" required style={{ marginBottom: 10 }}>
-              <Select
-                data-testid="prop-ssh-auth-type"
-                value={str('auth_type') || 'password'}
-                options={[
-                  { value: 'password', label: '密码' },
-                  { value: 'private_key', label: '私钥' },
-                ]}
-                onChange={(v) => setConfig('auth_type', v)}
-                style={{ width: '100%' }}
-              />
-            </Form.Item>
-            {(str('auth_type') || 'password') === 'password' ? (
-              <Form.Item label="密码" required style={{ marginBottom: 10 }}>
-                <Input.Password
-                  data-testid="prop-ssh-password"
-                  placeholder="目标机登录密码（经 K8s Secret 挂载，不落日志）"
-                  value={str('password')}
-                  onChange={(e) => setConfig('password', e.target.value)}
-                />
-              </Form.Item>
-            ) : (
-              <Form.Item label="私钥内容" required style={{ marginBottom: 10 }}>
-                <Input.TextArea
-                  data-testid="prop-ssh-private-key"
-                  rows={5}
-                  placeholder={'-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----'}
-                  value={str('private_key')}
-                  onChange={(e) => setConfig('private_key', e.target.value)}
-                />
-              </Form.Item>
-            )}
-            <Form.Item label="镜像地址" required style={{ marginBottom: 10 }}>
-              <Input
-                data-testid="prop-ssh-image"
-                placeholder="harbor.local/dist/app:v1 或 ${IMAGE_REF}"
-                value={str('image')}
-                onChange={(e) => setConfig('image', e.target.value)}
-              />
-            </Form.Item>
-            <Form.Item label="容器名" required style={{ marginBottom: 10 }}>
-              <Input
-                data-testid="prop-ssh-container"
-                placeholder="my-app"
-                value={str('container_name')}
-                onChange={(e) => setConfig('container_name', e.target.value)}
-              />
-            </Form.Item>
-            <Form.Item label="端口映射" required style={{ marginBottom: 10 }}>
-              <Input
-                data-testid="prop-ssh-ports"
-                placeholder="8080:80"
-                value={str('ports')}
-                onChange={(e) => setConfig('ports', e.target.value)}
-              />
-            </Form.Item>
-          </>
+          <Collapse
+            size="small"
+            defaultActiveKey={['conn', 'auth', 'target']}
+            items={[
+              {
+                key: 'conn',
+                label: '连接',
+                children: (
+                  <>
+                    <Form.Item label="主机 IP" required style={{ marginBottom: 10 }} {...sshItemProps('host')}>
+                      <Input
+                        data-testid="prop-ssh-host"
+                        placeholder="192.168.1.10 或 deploy.example.com"
+                        value={str('host')}
+                        onChange={(e) => setConfig('host', e.target.value)}
+                        onBlur={() => touchSsh('host')}
+                      />
+                    </Form.Item>
+                    <Form.Item label="SSH 端口" style={{ marginBottom: 10 }} {...sshItemProps('port')}>
+                      <Input
+                        data-testid="prop-ssh-port"
+                        placeholder="22"
+                        value={str('port')}
+                        onChange={(e) => setConfig('port', e.target.value)}
+                        onBlur={() => touchSsh('port')}
+                      />
+                    </Form.Item>
+                    <Form.Item label="用户名" required style={{ marginBottom: 10 }} {...sshItemProps('username')}>
+                      <Input
+                        data-testid="prop-ssh-username"
+                        placeholder="root"
+                        value={str('username')}
+                        onChange={(e) => setConfig('username', e.target.value)}
+                        onBlur={() => touchSsh('username')}
+                      />
+                    </Form.Item>
+                    <Form.Item style={{ marginBottom: 10 }}>
+                      <Button
+                        data-testid="prop-ssh-test"
+                        size="small"
+                        loading={sshTesting}
+                        onClick={async () => {
+                          const errs = sshFieldErrors(config)
+                          const keys = Object.keys(errs)
+                          if (keys.length > 0) {
+                            setSshTouched(Object.fromEntries(keys.map((k) => [k, true])))
+                            message.warning('请先修正表单校验错误')
+                            return
+                          }
+                          setSshTesting(true)
+                          try {
+                            await testSSHConnection({
+                              host: str('host'),
+                              ...(str('port') ? { port: str('port') } : {}),
+                              username: str('username'),
+                              auth_type: str('auth_type') || 'password',
+                              ...((str('auth_type') || 'password') === 'password' ? { password: str('password') } : { private_key: str('private_key') }),
+                              ...(str('known_hosts') ? { known_hosts: str('known_hosts') } : {}),
+                            })
+                            message.success('SSH 连接成功')
+                          } catch (err) {
+                            message.error(`连接测试失败：${extractErrorMessage(err)}`)
+                          } finally {
+                            setSshTesting(false)
+                          }
+                        }}
+                      >
+                        测试连接
+                      </Button>
+                    </Form.Item>
+                  </>
+                ),
+              },
+              {
+                key: 'auth',
+                label: (
+                  <span>
+                    认证
+                    {sshCredConfigured && (
+                      <Tag
+                        color="success"
+                        data-testid="prop-ssh-cred-configured"
+                        style={{ marginLeft: 8, fontSize: 10, lineHeight: '16px', padding: '0 6px', marginRight: 0 }}
+                      >
+                        已配置
+                      </Tag>
+                    )}
+                  </span>
+                ),
+                children: (
+                  <>
+                    <Form.Item label="认证方式" required style={{ marginBottom: 10 }}>
+                      <Select
+                        data-testid="prop-ssh-auth-type"
+                        value={str('auth_type') || 'password'}
+                        options={[
+                          { value: 'password', label: '密码' },
+                          { value: 'private_key', label: '私钥' },
+                        ]}
+                        onChange={(v) => setConfig('auth_type', v)}
+                        style={{ width: '100%' }}
+                      />
+                    </Form.Item>
+                    {(str('auth_type') || 'password') === 'password' ? (
+                      <Form.Item label="密码" required style={{ marginBottom: 10 }} {...sshItemProps('password')}>
+                        <Input.Password
+                          data-testid="prop-ssh-password"
+                          placeholder="目标机登录密码（经 K8s Secret 挂载，不落日志）"
+                          value={str('password')}
+                          onChange={(e) => setConfig('password', e.target.value)}
+                          onBlur={() => touchSsh('password')}
+                        />
+                      </Form.Item>
+                    ) : (
+                      <Form.Item label="私钥内容" required style={{ marginBottom: 10 }} {...sshItemProps('private_key')}>
+                        <Input.TextArea
+                          data-testid="prop-ssh-private-key"
+                          rows={5}
+                          placeholder={'-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----'}
+                          value={str('private_key')}
+                          onChange={(e) => setConfig('private_key', e.target.value)}
+                          onBlur={() => touchSsh('private_key')}
+                        />
+                      </Form.Item>
+                    )}
+                  </>
+                ),
+              },
+              {
+                key: 'target',
+                label: '部署目标',
+                children: (
+                  <>
+                    <Form.Item label="镜像地址" required style={{ marginBottom: 10 }}>
+                      <Input
+                        data-testid="prop-ssh-image"
+                        placeholder="harbor.local/dist/app:v1 或 ${IMAGE_REF}"
+                        value={str('image')}
+                        onChange={(e) => setConfig('image', e.target.value)}
+                      />
+                    </Form.Item>
+                    <Form.Item label="容器名" required style={{ marginBottom: 10 }}>
+                      <Input
+                        data-testid="prop-ssh-container"
+                        placeholder="my-app"
+                        value={str('container_name')}
+                        onChange={(e) => setConfig('container_name', e.target.value)}
+                      />
+                    </Form.Item>
+                    <Form.Item label="端口映射" required style={{ marginBottom: 10 }}>
+                      <Input
+                        data-testid="prop-ssh-ports"
+                        placeholder="8080:80"
+                        value={str('ports')}
+                        onChange={(e) => setConfig('ports', e.target.value)}
+                      />
+                    </Form.Item>
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
         <Form.Item label="超时（秒，留空按节点类型默认）" style={{ marginBottom: 0 }}>
           <InputNumber

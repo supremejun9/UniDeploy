@@ -44,7 +44,7 @@ import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
-import { colors, fontMono, glass } from '../theme/tokens'
+import { fontMono, ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
 import { queuePositionText } from '../types/deployment'
@@ -60,7 +60,7 @@ const DEPLOY_STEP_ITEMS = [
 const formLabelStyle: CSSProperties = {
   fontSize: 12,
   fontWeight: 500,
-  color: colors.textSecondary,
+  color: ui.textSecondary,
   marginBottom: 8,
 }
 
@@ -70,19 +70,19 @@ const metaGridStyle: CSSProperties = {
   gap: '16px 24px',
   padding: 16,
   background: '#F8FAFC',
-  border: glass.border,
+  border: ui.border,
   borderRadius: 12,
 }
 
 function MetaItem({ label, mono, children }: { label: string; mono?: boolean; children: ReactNode }) {
   return (
     <div>
-      <div style={{ fontSize: 12, color: colors.textTertiary, marginBottom: 4 }}>{label}</div>
+      <div style={{ fontSize: 12, color: ui.textTertiary, marginBottom: 4 }}>{label}</div>
       <div
         style={{
           fontSize: 13,
           fontWeight: 600,
-          color: colors.textPrimary,
+          color: ui.textPrimary,
           fontFamily: mono ? fontMono : undefined,
         }}
       >
@@ -413,7 +413,7 @@ export default function DeploymentConsolePage() {
           <Col xs={24} md={8}>
             <div style={formLabelStyle}>
               镜像版本
-              <span style={{ fontSize: 11, fontWeight: 400, color: colors.textTertiary, marginLeft: 8 }}>
+              <span style={{ fontSize: 11, fontWeight: 400, color: ui.textTertiary, marginLeft: 8 }}>
                 来自应用镜像仓库，按推送时间倒序
               </span>
             </div>

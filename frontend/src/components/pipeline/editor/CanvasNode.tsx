@@ -3,6 +3,7 @@ import { Handle, Position } from '@xyflow/react'
 import { PlusOutlined } from '@ant-design/icons'
 import { Typography } from 'antd'
 import { NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
+import { alpha, slate } from '../../../theme/tokens'
 import { dagHandleStyle, nodeCardShell, nodeIconBadge } from '../nodeCardStyle'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { DagNodeData } from './types'
@@ -14,9 +15,9 @@ const addBtnBase: CSSProperties = {
   alignItems: 'center',
   gap: 3,
   borderRadius: 999,
-  border: '1.5px dashed #94A3B8',
-  background: '#fff',
-  color: '#64748B',
+  border: `1.5px dashed ${slate[400]}`,
+  background: alpha.container,
+  color: slate[500],
   fontSize: 11,
   lineHeight: '16px',
   cursor: 'pointer',
@@ -72,7 +73,7 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
         <Typography.Text
           type="secondary"
           ellipsis
-          style={{ display: 'block', maxWidth: NODE_WIDTH - 24, fontSize: 11, lineHeight: '15px', color: '#94A3B8' }}
+          style={{ display: 'block', maxWidth: NODE_WIDTH - 24, fontSize: 11, lineHeight: '15px', color: slate[400] }}
         >
           {summary}
         </Typography.Text>

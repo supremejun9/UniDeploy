@@ -147,6 +147,9 @@ type UpsertPipelineInput struct {
 	// NativeConfig native 引擎私有配置（provider=jenkins 时忽略）
 	NativeConfig model.ParamMap
 	AutoTrigger  bool
+	// Variables 流水线全局变量（${VAR} 插值基底，触发参数优先级更高）；
+	// nil 表示本次提交不携带变量（保留存量，向后兼容旧客户端），非 nil 全量覆盖
+	Variables *model.ParamMap
 }
 
 // branchNamePattern 分支名白名单：仅字母/数字/点/下划线/斜杠/连字符。
@@ -204,6 +207,18 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 	if nativeConfig == nil {
 		nativeConfig = model.ParamMap{}
 	}
+	// 变量：nil 不动存量；非 nil 全量覆盖（空 key 拒绝，防配置期写入不可引用的哑变量）
+	pipelineVariables := model.JSONMap(nil)
+	if in.Variables != nil {
+		pipelineVariables = model.JSONMap{}
+		for k, v := range *in.Variables {
+			key := strings.TrimSpace(k)
+			if key == "" {
+				return nil, false, errx.Validation("变量名不能为空")
+			}
+			pipelineVariables[key] = v
+		}
+	}
 	pipeline := &model.Pipeline{
 		ApplicationID: app.ID,
 		JenkinsJob:    job,
@@ -211,6 +226,7 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 		Provider:      provider,
 		NativeConfig:  nativeConfig,
 		AutoTrigger:   in.AutoTrigger,
+		Variables:     pipelineVariables,
 	}
 	created, err := s.pipelines.Upsert(ctx, pipeline)
 	if err != nil {

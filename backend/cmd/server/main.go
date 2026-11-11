@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/pipeline/executors"
+	"github.com/unideploy/unideploy/internal/pipeline/sshtest"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
@@ -52,6 +54,9 @@ import (
 // @in							header
 // @name						Authorization
 // @description				JWT Bearer 认证，格式: Bearer {token}
+// shuttingDown 排空标志：SIGTERM 置位后 /readyz 立即 503 摘流（评测 P1-8）
+var shuttingDown atomic.Bool
+
 func main() {
 	_ = godotenv.Load()
 	cfg := config.Load()
@@ -211,10 +216,10 @@ func main() {
 		pingErr := candidate.Ping(pingCtx).Err()
 		pingCancel()
 		if pingErr != nil {
-			// 多副本形态（POD_NAMESPACE 非空）GitOps 分布式锁与票据/限流都依赖
+			// 多副本形态（选主启用）GitOps 分布式锁与票据/限流都依赖
 			// Redis：静默降级内存会让跨副本互斥静默失效（并发写可互相覆盖），
 			// 必须 Fatal 交由 K8s 重启重试；单实例保持 Warn 降级（行为向后兼容）
-			if cfg.Leader.Namespace != "" {
+			if cfg.IsLeaderElectionEnabled() {
 				logger.L.Fatal("多副本部署下 Redis 连接失败，拒绝启动（GitOps 锁/票据/限流需 Redis 共享）",
 					zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
 			}
@@ -350,6 +355,7 @@ func main() {
 	pipelineHandler.SetNativeClient(nativeBuilderClient)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
 	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
+	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient))
 	deploySvc.SetApplicationService(appSvc)
 	// 换绑凭证后的拉取 Secret 刷新异步执行：多环境串行下发不应阻塞应用更新
 	// 响应（慢集群 15s/环境）；WithoutCancel 隔离请求 ctx 取消，总预算兜底
@@ -530,6 +536,7 @@ func main() {
 		Webhook:          handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
 		Pipeline:         pipelineHandler,
 		PipelineApproval: pipelineApprovalHandler,
+		PipelineSSH:      pipelineSSHHandler,
 		Dashboard:        dashboard.NewHandler(dashboardSvc),
 		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
@@ -550,7 +557,7 @@ func main() {
 		WSTickets:        wsTickets,
 		TokenUser:        service.NewTokenValidator(userRepo),
 		TokenAuth:        tokenSvc,
-		DBPing:           sqlDB.PingContext,
+		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),
 	}, jwtMgr)
 
 	srv := &http.Server{
@@ -585,7 +592,11 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
-	logger.L.Info("正在关闭服务...")
+	// 先摘流再排空（评测 P1-8）：SIGTERM 即翻转 readiness 为 503，LB/Service
+	// 摘除本副本流量；preStop 的 sleep 与此配合覆盖端点收敛窗口。
+	// 直接 srv.Shutdown 只等在途请求完成，期间新请求仍可能被路由进来造成瞬窗 502
+	shuttingDown.Store(true)
+	logger.L.Info("正在关闭服务...", zap.Bool("readiness_draining", true))
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {

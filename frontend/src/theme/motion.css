@@ -6,14 +6,14 @@
   --ud-primary: #2563eb;
   --ud-primary-secondary: #1d4ed8;
   --ud-accent: #1e40af;
-  --ud-text-primary: #182a24;
-  --ud-text-secondary: #617183;
-  --ud-text-tertiary: #81918b;
-  --ud-success: #16a34a;
+  --ud-text-primary: #0f172a;
+  --ud-text-secondary: #64748b;
+  --ud-text-tertiary: #94a3b8;
+  --ud-success: #059669;
   --ud-running: #2563eb;
   --ud-warning: #d97706;
-  --ud-error: #dc2626;
-  --ud-neutral: #71717a;
+  --ud-error: #e11d48;
+  --ud-neutral: #64748b;
   --ud-sidebar-start: #ffffff;
   --ud-sidebar-end: #ffffff;
   --ud-sidebar-selected: #eff6ff;
@@ -31,12 +31,55 @@
   --ud-glass-border: rgba(226, 232, 240, 0.8);
   --ud-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 16px rgba(15, 23, 42, 0.03);
   --ud-shadow-card-hover: 0 2px 4px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.08);
+  /* 语义表面（P1-5 暗黑模式切换面） */
+  --ud-bg-page: #ffffff;
+  --ud-page-gradient: linear-gradient(180deg, #ffffff 0%, #ffffff 100%);
+  --ud-bg-subtle: #f1f5f9;
+  --ud-bg-faint: #f8fafc;
+  --ud-bg-hover-strong: #e2e8f0;
+  --ud-border: #e2e8f0;
+  --ud-border-soft: #eef2f6;
+  --ud-border-strong: #cbd5e1;
+  --ud-text-secondary-hover: #334155;
+  /* color-mix 混合基底：浅色混白、暗色混深底（icon 圆底/行 hover 等） */
+  --ud-mix-base: #ffffff;
+  --ud-scrollbar: #d4d4d8;
+  --ud-scrollbar-hover: #a1a1aa;
+}
+
+/* ---- 暗黑模式（P1-5）：html[data-theme='dark'] 时全量互换表面与文本档 ---- */
+:root[data-theme='dark'] {
+  --ud-text-primary: #e2e8f0;
+  --ud-text-secondary: #94a3b8;
+  --ud-text-tertiary: #64748b;
+  --ud-neutral: #94a3b8;
+  --ud-sidebar-start: #101a2e;
+  --ud-sidebar-end: #101a2e;
+  --ud-sidebar-selected: rgba(37, 99, 235, 0.22);
+  --ud-sidebar-hover: #1e293b;
+  --ud-sidebar-text: #94a3b8;
+  --ud-glass-bg: #1a2438;
+  --ud-glass-border: rgba(51, 65, 85, 0.7);
+  --ud-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 16px rgba(0, 0, 0, 0.3);
+  --ud-shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.45), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --ud-bg-page: #0b1120;
+  --ud-page-gradient: linear-gradient(180deg, #0b1120 0%, #0b1120 100%);
+  --ud-bg-subtle: #1e293b;
+  --ud-bg-faint: #162032;
+  --ud-bg-hover-strong: #334155;
+  --ud-border: #2b3a55;
+  --ud-border-soft: #22304a;
+  --ud-border-strong: #475569;
+  --ud-text-secondary-hover: #cbd5e1;
+  --ud-mix-base: #0f172a;
+  --ud-scrollbar: #334155;
+  --ud-scrollbar-hover: #475569;
 }
 
 /* ---- 页面基底：纯白大背景，白卡靠 slate 细边框与双层阴影区分轮廓 ---- */
 .ud-page-bg {
   position: relative;
-  background: linear-gradient(180deg, #ffffff 0%, #ffffff 100%);
+  background: var(--ud-page-gradient);
 }
 
 /* ---- 实色卡片工具类 ---- */
@@ -54,15 +97,43 @@
   box-shadow: var(--ud-shadow-card-hover);
 }
 
+/* 部署历史卡片列表项：slate-50 实底 + 悬停加深（对齐设计 mockup 的列表行卡） */
+.ud-deploy-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  background: var(--ud-bg-faint);
+  border: 1px solid var(--ud-glass-border);
+  border-radius: 12px;
+  transition: background var(--ud-dur-fast) var(--ud-easing);
+}
+
+.ud-deploy-item:hover {
+  background: var(--ud-bg-subtle);
+}
+
+/* mockup 风格的行内 code 徽标：白底细边（Commit/revision 短哈希用） */
+.ud-code-chip {
+  padding: 1px 6px;
+  background: var(--ud-glass-bg);
+  border: 1px solid var(--ud-border);
+  border-radius: 6px;
+  font-family: var(--ud-mono, monospace);
+  font-size: 11px;
+  color: var(--ud-text-secondary);
+}
+
 /* 壳层（Sider/Header）同色实底，与卡片一致 */
 .ud-glass-strong {
-  background: #ffffff;
+  background: var(--ud-glass-bg);
 }
 
 .ant-layout-sider.ud-sider-shell {
   /* 原型：白底 + slate-200 右分隔线 */
   background: var(--ud-sidebar-start);
-  border-right: 1px solid #e2e8f0;
+  border-right: 1px solid var(--ud-border);
 }
 
 .ud-sider-brand {
@@ -72,7 +143,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid var(--ud-bg-subtle);
   flex-shrink: 0;
 }
 
@@ -91,13 +162,13 @@
 }
 .ud-sider-brand .ud-sider-wordmark {
   /* 原型：text-sm 粗体 slate-900 */
-  color: #0f172a;
+  color: var(--ud-text-primary);
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.3px;
 }
 .ud-sider-brand .ud-sider-subtitle {
-  color: #94a3b8;
+  color: var(--ud-text-tertiary);
   font-size: 10px;
   letter-spacing: 0.5px;
   line-height: 14px;
@@ -589,7 +660,7 @@
 /* 细灰滚动条（webkit / firefox） */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #d4d4d8 transparent;
+  scrollbar-color: var(--ud-scrollbar) transparent;
 }
 
 ::-webkit-scrollbar {
@@ -602,12 +673,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d4d4d8;
+  background: var(--ud-scrollbar);
   border-radius: 8px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #a1a1aa;
+  background: var(--ud-scrollbar-hover);
 }
 
 /* 回滚/构建触发的新记录行高亮（部署历史与流水线共用，自页面内联 <style> 收编） */
@@ -718,12 +789,12 @@
   flex-shrink: 0;
   border-radius: 50%;
   color: var(--ud-primary);
-  background: color-mix(in srgb, var(--ud-primary) 7%, white);
+  background: color-mix(in srgb, var(--ud-primary) 7%, var(--ud-mix-base));
   font-size: 21px;
 }
 .ud-panel-icon-green {
   color: var(--ud-panel-green);
-  background: color-mix(in srgb, var(--ud-panel-green-soft) 24%, white);
+  background: color-mix(in srgb, var(--ud-panel-green-soft) 24%, var(--ud-mix-base));
 }
 .ud-overview-groups {
   display: grid;
@@ -786,7 +857,7 @@ button.ud-stat-inline {
   border-radius: 10px;
 }
 button.ud-stat-inline:hover {
-  background: color-mix(in srgb, var(--ud-primary) 4%, white);
+  background: color-mix(in srgb, var(--ud-primary) 4%, var(--ud-mix-base));
 }
 button.ud-stat-inline:focus-visible {
   outline: 2px solid var(--ud-primary);
@@ -801,7 +872,7 @@ button.ud-stat-inline:focus-visible {
   flex: 0 0 42px;
   border-radius: 50%;
   color: var(--ud-stat-color);
-  background: color-mix(in srgb, var(--ud-stat-color) 7%, white);
+  background: color-mix(in srgb, var(--ud-stat-color) 7%, var(--ud-mix-base));
   font-size: 22px;
 }
 .ud-stat-copy {
@@ -870,7 +941,7 @@ button.ud-stat-inline:focus-visible {
   border: 1px solid var(--ud-glass-border);
   border-radius: 12px;
   padding: 20px;
-  background: #f8fafc;
+  background: var(--ud-bg-faint);
 }
 .ud-environment-head {
   display: flex;
@@ -906,7 +977,7 @@ button.ud-stat-inline:focus-visible {
   padding: 14px 16px;
   border: 1px solid var(--ud-glass-border);
   border-radius: 10px;
-  background: rgba(248, 250, 252, 0.6);
+  background: color-mix(in srgb, var(--ud-bg-faint) 60%, transparent);
 }
 .ud-dora-label {
   font-size: 12px;
@@ -1060,10 +1131,12 @@ button.ud-stat-inline:focus-visible {
 }
 .ud-dora-metric-alert {
   border-color: rgba(225, 29, 72, 0.35);
-  background: #fff1f2;
+  /* mix-base 随主题互换：浅色≈#fff1f2，暗色≈深底玫瑰 tint */
+  background: color-mix(in srgb, var(--ud-error) 8%, var(--ud-mix-base));
 }
 .ud-dora-metric-alert .ud-dora-value {
-  color: #be123c;
+  /* 浅色≈#be123c，暗色自动提亮为偏浅的玫瑰 */
+  color: color-mix(in srgb, var(--ud-error) 85%, var(--ud-text-primary));
 }
 .ud-dora-chart {
   position: relative;
@@ -1163,4 +1236,39 @@ button.ud-stat-inline:focus-visible {
   gap: 8px;
   align-items: flex-start;
   word-break: break-all;
+}
+
+/* ---- DAG 审批挂起呼吸灯（运行画布节点卡）：琥珀黄向外扩散光环 ----
+ * CSS 动画优先级高于行内样式，可覆盖卡片 boxShadow/borderColor 行内值 */
+.ud-approval-pulse {
+  animation: ud-approval-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes ud-approval-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.4);
+    border-color: rgba(217, 119, 6, 0.9);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(217, 119, 6, 0);
+    border-color: rgba(217, 119, 6, 0.45);
+  }
+}
+
+/* ---- DAG pending 等待呼吸（运行画布节点卡）：slate 慢速呼吸，与审批的琥珀急促呼吸、
+ * skipped 的静态虚线拉开「等待调度 vs 不执行」的视觉差（P1-7）----
+ * 3.5s 更缓、幅度更小，避免多 pending 节点同屏时过于喧闹 */
+.ud-status-breathe {
+  animation: ud-status-breathe 3.5s ease-in-out infinite;
+}
+
+@keyframes ud-status-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(100, 116, 139, 0.22);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(100, 116, 139, 0);
+  }
 }

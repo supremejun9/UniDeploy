@@ -1,0 +1,403 @@
+package middleware
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/jwtx"
+	"github.com/unideploy/unideploy/pkg/response"
+)
+
+var errRevoked = errors.New("user revoked")
+
+const testJWTSecret = "ut-secret-0123456789abcdef0123456789abcdef"
+
+func newTestJWTManager() *jwtx.Manager {
+	return jwtx.NewManager(testJWTSecret, "ut-issuer", 15*time.Minute)
+}
+
+// fakeUserValidator 以函数注入方式模拟回查（吊销=返回 error）
+type fakeUserValidator func(ctx context.Context, userID string, tokenVersion int) (string, string, error)
+
+func (f fakeUserValidator) ValidateTokenUser(ctx context.Context, userID string, tokenVersion int) (string, string, error) {
+	return f(ctx, userID, tokenVersion)
+}
+
+type fakeTokenAuthenticator struct {
+	principal TokenPrincipal
+	err       error
+	recordCh  chan TokenPrincipal
+}
+
+func (f *fakeTokenAuthenticator) AuthenticateToken(_ context.Context, _ string) (TokenPrincipal, error) {
+	return f.principal, f.err
+}
+
+func (f *fakeTokenAuthenticator) RecordUse(_ context.Context, p TokenPrincipal, _, _ string) {
+	f.recordCh <- p
+}
+
+// fakeTicketStore 内存一次性票据
+type fakeTicketStore struct{ m map[string][3]string }
+
+func (f *fakeTicketStore) Issue(userID, username, role string) (string, error) {
+	t := "tk-" + username + "-" + time.Now().Format("150405.000000000")
+	f.m[t] = [3]string{userID, username, role}
+	return t, nil
+}
+
+func (f *fakeTicketStore) Consume(ticket string) (string, string, string, bool) {
+	v, ok := f.m[ticket]
+	if !ok {
+		return "", "", "", false
+	}
+	delete(f.m, ticket)
+	return v[0], v[1], v[2], true
+}
+
+type authProbe struct {
+	User   CurrentUser `json:"user"`
+	Scopes []string    `json:"scopes"`
+	Called bool        `json:"called"`
+}
+
+// probeRouter 注册指定方法+路径，挂载给定中间件，终局回显认证上下文
+func probeRouter(method, path string, middlewares ...gin.HandlerFunc) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	handlers := append(append([]gin.HandlerFunc{}, middlewares...), func(c *gin.Context) {
+		c.JSON(http.StatusOK, authProbe{
+			User:   GetUser(c),
+			Scopes: c.GetStringSlice(CtxTokenScopes),
+			Called: true,
+		})
+	})
+	r.Handle(method, path, handlers...)
+	return r
+}
+
+func doProbe(t *testing.T, r http.Handler, method, target string, token string, useCookie bool) (*httptest.ResponseRecorder, authProbe) {
+	t.Helper()
+	req := httptest.NewRequest(method, target, nil)
+	if token != "" {
+		if useCookie {
+			req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
+		} else {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	var probe authProbe
+	_ = json.Unmarshal(w.Body.Bytes(), &probe)
+	return w, probe
+}
+
+func assertStatus(t *testing.T, w *httptest.ResponseRecorder, want int, ctx string) {
+	t.Helper()
+	if w.Code != want {
+		t.Fatalf("%s: 状态码期望 %d 实际 %d body=%s", ctx, want, w.Code, w.Body.String())
+	}
+}
+
+func assertErrCode(t *testing.T, w *httptest.ResponseRecorder, wantCode int) {
+	t.Helper()
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("响应非错误信封: %v body=%s", err, w.Body.String())
+	}
+	if env.Code != wantCode {
+		t.Fatalf("错误码期望 %d 实际 %d body=%s", wantCode, env.Code, w.Body.String())
+	}
+}
+
+// okValidator：仅接受 u1@ver3，其余一律吊销
+func okValidator(version int) fakeUserValidator {
+	return func(_ context.Context, userID string, tokenVersion int) (string, string, error) {
+		if userID == "u1" && tokenVersion == version {
+			return "alice", "admin", nil
+		}
+		return "", "", errRevoked
+	}
+}
+
+func TestAuthRequiresCredentials(t *testing.T) {
+	r := probeRouter(http.MethodGet, "/probe", Auth(newTestJWTManager(), okValidator(3), nil))
+	w, _ := doProbe(t, r, http.MethodGet, "/probe", "", false)
+	assertStatus(t, w, http.StatusUnauthorized, "无凭证")
+	assertErrCode(t, w, 40101)
+}
+
+func TestAuthAcceptsValidJWT(t *testing.T) {
+	m := newTestJWTManager()
+	token, err := m.Generate("u1", "alice", "admin", 3)
+	if err != nil {
+		t.Fatalf("签发失败: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		cookie bool
+	}{
+		{"Authorization头", false},
+		{"会话Cookie", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := probeRouter(http.MethodGet, "/probe", Auth(m, okValidator(3), nil))
+			w, probe := doProbe(t, r, http.MethodGet, "/probe", token, tc.cookie)
+			assertStatus(t, w, http.StatusOK, tc.name)
+			if !probe.Called || probe.User.ID != "u1" || probe.User.Username != "alice" || probe.User.Role != "admin" {
+				t.Fatalf("认证上下文不符: %+v", probe)
+			}
+		})
+	}
+
+	t.Run("回查以服务端角色覆盖claims", func(t *testing.T) {
+		// token 里 role=viewer，服务端回查返回 admin：以服务端为准（防旧 claims 提权残留）
+		token2, _ := m.Generate("u1", "alice", "viewer", 3)
+		r := probeRouter(http.MethodGet, "/probe", Auth(m,
+			fakeUserValidator(func(_ context.Context, _ string, _ int) (string, string, error) {
+				return "alice", "admin", nil
+			}), nil))
+		w, probe := doProbe(t, r, http.MethodGet, "/probe", token2, false)
+		assertStatus(t, w, http.StatusOK, "服务端角色覆盖")
+		if probe.User.Role != "admin" {
+			t.Fatalf("应以服务端回查角色为准: %+v", probe.User)
+		}
+	})
+}
+
+func TestAuthRejectsBadJWT(t *testing.T) {
+	m := newTestJWTManager()
+	t.Run("垃圾token", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/probe", Auth(m, okValidator(3), nil))
+		w, _ := doProbe(t, r, http.MethodGet, "/probe", "garbage.token.value", false)
+		assertStatus(t, w, http.StatusUnauthorized, "垃圾token")
+		assertErrCode(t, w, 40101)
+	})
+	t.Run("错密钥签名token", func(t *testing.T) {
+		other := jwtx.NewManager("another-secret-0123456789abcdef0123", "ut-issuer", 15*time.Minute)
+		token, _ := other.Generate("u1", "alice", "admin", 3)
+		r := probeRouter(http.MethodGet, "/probe", Auth(m, okValidator(3), nil))
+		w, _ := doProbe(t, r, http.MethodGet, "/probe", token, false)
+		assertStatus(t, w, http.StatusUnauthorized, "错密钥")
+	})
+}
+
+func TestAuthRejectsRevokedUser(t *testing.T) {
+	m := newTestJWTManager()
+	// 旧 token version=2，当前版本已递增到 3（改密吊销语义）
+	token, _ := m.Generate("u1", "alice", "admin", 2)
+	r := probeRouter(http.MethodGet, "/probe", Auth(m, okValidator(3), nil))
+	w, _ := doProbe(t, r, http.MethodGet, "/probe", token, false)
+	assertStatus(t, w, http.StatusUnauthorized, "版本吊销")
+	assertErrCode(t, w, 40101)
+}
+
+func TestAuthAPITokenPath(t *testing.T) {
+	m := newTestJWTManager()
+	principal := TokenPrincipal{
+		UserID: "u9", Username: "bot", Role: "deployer",
+		Scopes: []string{model.TokenScopeRead}, TokenID: "t1", TokenPrefix: "unid_abcd",
+	}
+	fake := &fakeTokenAuthenticator{principal: principal, recordCh: make(chan TokenPrincipal, 1)}
+
+	t.Run("合法APItoken注入scope上下文并异步记录使用", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/probe", Auth(m, okValidator(3), fake))
+		w, probe := doProbe(t, r, http.MethodGet, "/probe", model.TokenPrefix+"abcdef12", false)
+		assertStatus(t, w, http.StatusOK, "API token")
+		if !probe.Called || probe.User.ID != "u9" || probe.User.Role != "deployer" {
+			t.Fatalf("API token 上下文不符: %+v", probe)
+		}
+		if len(probe.Scopes) != 1 || probe.Scopes[0] != model.TokenScopeRead {
+			t.Fatalf("scope 上下文不符: %+v", probe.Scopes)
+		}
+		select {
+		case p := <-fake.recordCh:
+			if p.TokenID != "t1" {
+				t.Fatalf("RecordUse 收到错误主体: %+v", p)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("RecordUse 未被异步调用")
+		}
+	})
+
+	t.Run("非法APItoken拒绝", func(t *testing.T) {
+		// 生产实现（service.TokenService）查表失败返回 errx.Unauthorized
+		bad := &fakeTokenAuthenticator{err: errx.Unauthorized("API Token 无效"), recordCh: make(chan TokenPrincipal, 1)}
+		r := probeRouter(http.MethodGet, "/probe", Auth(m, okValidator(3), bad))
+		w, _ := doProbe(t, r, http.MethodGet, "/probe", model.TokenPrefix+"zzzzzzzz", false)
+		assertStatus(t, w, http.StatusUnauthorized, "非法API token")
+	})
+}
+
+func TestTokenScopeGate(t *testing.T) {
+	// scope 白名单匹配的是路由模板（FullPath），带参路由须按 :id 模板注册
+	cases := []struct {
+		name   string
+		scopes []string
+		method string
+		route  string
+		target string
+		want   int
+	}{
+		{"JWT登录请求不受限", nil, http.MethodPost, "/api/v1/deployments", "/api/v1/deployments", http.StatusOK},
+		{"read放行GET", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/applications", "/api/v1/applications", http.StatusOK},
+		{"read拒绝部署提交", []string{model.TokenScopeRead}, http.MethodPost, "/api/v1/deployments", "/api/v1/deployments", http.StatusForbidden},
+		{"deploy放行部署提交", []string{model.TokenScopeDeploy}, http.MethodPost, "/api/v1/deployments", "/api/v1/deployments", http.StatusOK},
+		{"deploy放行回滚", []string{model.TokenScopeDeploy}, http.MethodPost, "/api/v1/deployments/:id/rollback", "/api/v1/deployments/d1/rollback", http.StatusOK},
+		{"deploy放行审批通过", []string{model.TokenScopeDeploy}, http.MethodPost, "/api/v1/deployments/:id/approval/approve", "/api/v1/deployments/d1/approval/approve", http.StatusOK},
+		{"deploy放行审批驳回", []string{model.TokenScopeDeploy}, http.MethodPost, "/api/v1/deployments/:id/approval/reject", "/api/v1/deployments/d1/approval/reject", http.StatusOK},
+		{"deploy拒绝非白名单POST", []string{model.TokenScopeDeploy}, http.MethodPost, "/api/v1/applications", "/api/v1/applications", http.StatusForbidden},
+		{"deploy拒绝DELETE", []string{model.TokenScopeDeploy}, http.MethodDelete, "/api/v1/applications/:id", "/api/v1/applications/a1", http.StatusForbidden},
+		{"deploy拒绝改配置POST", []string{model.TokenScopeDeploy}, http.MethodPost, "/api/v1/applications/:id/sync", "/api/v1/applications/a1/sync", http.StatusForbidden},
+		{"双scope放行GET", []string{model.TokenScopeRead, model.TokenScopeDeploy}, http.MethodGet, "/api/v1/applications", "/api/v1/applications", http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			gate := func(c *gin.Context) { c.Set(CtxTokenScopes, tc.scopes); c.Next() }
+			r.Handle(tc.method, tc.route, gate, TokenScopeGate(), func(c *gin.Context) {
+				c.JSON(http.StatusOK, gin.H{"ok": true})
+			})
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(tc.method, tc.target, nil))
+			assertStatus(t, w, tc.want, tc.name)
+		})
+	}
+}
+
+func TestAuthWS(t *testing.T) {
+	m := newTestJWTManager()
+	token, _ := m.Generate("u1", "alice", "admin", 3)
+	tickets := &fakeTicketStore{m: map[string][3]string{}}
+	validTicket, _ := tickets.Issue("u7", "ws-user", "viewer")
+
+	t.Run("Bearer头放行", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
+		w, probe := doProbe(t, r, http.MethodGet, "/ws", token, false)
+		assertStatus(t, w, http.StatusOK, "WS Bearer")
+		if probe.User.ID != "u1" {
+			t.Fatalf("上下文不符: %+v", probe.User)
+		}
+	})
+
+	t.Run("一次性ticket放行且用后即焚", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
+		w, probe := doProbe(t, r, http.MethodGet, "/ws?ticket="+validTicket, "", false)
+		assertStatus(t, w, http.StatusOK, "WS ticket")
+		if probe.User.ID != "u7" || probe.User.Role != "viewer" {
+			t.Fatalf("ticket 上下文不符: %+v", probe.User)
+		}
+		w2, _ := doProbe(t, r, http.MethodGet, "/ws?ticket="+validTicket, "", false)
+		assertStatus(t, w2, http.StatusUnauthorized, "票据重放")
+	})
+
+	t.Run("无效ticket拒绝", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
+		w, _ := doProbe(t, r, http.MethodGet, "/ws?ticket=forged", "", false)
+		assertStatus(t, w, http.StatusUnauthorized, "无效ticket")
+	})
+
+	t.Run("无凭证拒绝", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
+		w, _ := doProbe(t, r, http.MethodGet, "/ws", "", false)
+		assertStatus(t, w, http.StatusUnauthorized, "WS无凭证")
+	})
+}
+
+func TestRequireRoles(t *testing.T) {
+	mk := func(role string) *gin.Engine {
+		gin.SetMode(gin.TestMode)
+		r := gin.New()
+		r.GET("/probe", func(c *gin.Context) { c.Set(CtxUserRole, role); c.Next() },
+			RequireRoles("admin", "deployer"), func(c *gin.Context) {
+				c.JSON(http.StatusOK, gin.H{"ok": true})
+			})
+		return r
+	}
+	w := httptest.NewRecorder()
+	mk("admin").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/probe", nil))
+	assertStatus(t, w, http.StatusOK, "admin放行")
+
+	w = httptest.NewRecorder()
+	mk("viewer").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/probe", nil))
+	assertStatus(t, w, http.StatusForbidden, "viewer拒绝")
+	assertErrCode(t, w, 40301)
+}
+
+type fakePermissionChecker struct {
+	ok  bool
+	err error
+}
+
+func (f *fakePermissionChecker) HasPermission(_ context.Context, _, _, _ string) (bool, error) {
+	return f.ok, f.err
+}
+
+func TestPermissionGuardRequire(t *testing.T) {
+	build := func(svc PermissionChecker) *gin.Engine {
+		gin.SetMode(gin.TestMode)
+		r := gin.New()
+		r.GET("/probe", func(c *gin.Context) {
+			c.Set(CtxUserID, "u1")
+			c.Set(CtxUserRole, "viewer")
+			c.Next()
+		}, NewPermissionGuard(svc).Require("deployments:create"), func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+		return r
+	}
+
+	t.Run("有权限放行", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		build(&fakePermissionChecker{ok: true}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/probe", nil))
+		assertStatus(t, w, http.StatusOK, "放行")
+	})
+
+	t.Run("无权限403", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		build(&fakePermissionChecker{ok: false}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/probe", nil))
+		assertStatus(t, w, http.StatusForbidden, "拒绝")
+		assertErrCode(t, w, 40301)
+		if !strings.Contains(w.Body.String(), "deployments:create") {
+			t.Fatalf("403 应指明缺失权限: %s", w.Body.String())
+		}
+	})
+
+	t.Run("底层错误500且不透传内部信息", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		build(&fakePermissionChecker{err: context.DeadlineExceeded}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/probe", nil))
+		assertStatus(t, w, http.StatusInternalServerError, "服务异常")
+		if strings.Contains(w.Body.String(), "context") || strings.Contains(w.Body.String(), "DeadlineExceeded") {
+			t.Fatalf("不应透传底层错误细节: %s", w.Body.String())
+		}
+	})
+}
+
+func TestPermissionGuardHas(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Set(CtxUserID, "u1")
+	c.Set(CtxUserRole, "viewer")
+
+	g := NewPermissionGuard(&fakePermissionChecker{ok: true})
+	if !g.Has(c, "any") {
+		t.Fatal("有权限应返回 true")
+	}
+	gErr := NewPermissionGuard(&fakePermissionChecker{ok: true, err: context.DeadlineExceeded})
+	if gErr.Has(c, "any") {
+		t.Fatal("底层错误时 Has 应返回 false（fail-closed）")
+	}
+}

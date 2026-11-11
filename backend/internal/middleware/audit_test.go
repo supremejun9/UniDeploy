@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -232,5 +234,158 @@ func TestAuditWebhookSecretRedacted(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), redactedValue) {
 		t.Fatalf("secret 字段应被打码为 %s: %s", redactedValue, raw)
+	}
+}
+
+// 评测 P1-2 盲区修补：改密/成员增删/流水线节点审批必须产生审计
+func TestAuditBlindSpotRoutes(t *testing.T) {
+	t.Run("改密留痕且密码打码", func(t *testing.T) {
+		repo := newFakeAuditRepo()
+		r := newAuditTestRouter(repo, http.MethodPut, "/api/v1/profile/password")
+		doAuditRequest(t, r, http.MethodPut, "/api/v1/profile/password",
+			`{"old_password":"Old@123","new_password":"New@456"}`)
+		entry := repo.waitEntry(t)
+		if entry.Action != "profile.change_password" || entry.ResourceType != "profile" {
+			t.Fatalf("审计动作不符: %+v", entry)
+		}
+		if entry.Detail == nil {
+			t.Fatalf("Detail 应为请求体摘要: %+v", entry.Detail)
+		} else if entry.Detail["new_password"] != redactedValue || entry.Detail["old_password"] != redactedValue {
+			t.Fatalf("密码未打码: %+v", entry.Detail)
+		}
+		repo.assertNoEntry(t)
+	})
+
+	t.Run("应用成员增删留痕", func(t *testing.T) {
+		repo := newFakeAuditRepo()
+		r := newAuditTestRouter(repo, http.MethodPost, "/api/v1/applications/:id/members")
+		doAuditRequest(t, r, http.MethodPost, "/api/v1/applications/a-1/members", `{"user_id":"u2"}`)
+		entry := repo.waitEntry(t)
+		if entry.Action != "application.add_member" || entry.ResourceID != "a-1" {
+			t.Fatalf("成员新增审计不符: %+v", entry)
+		}
+
+		r2 := newAuditTestRouter(repo, http.MethodDelete, "/api/v1/applications/:id/members/:userId")
+		doAuditRequest(t, r2, http.MethodDelete, "/api/v1/applications/a-1/members/u2", "")
+		entry = repo.waitEntry(t)
+		if entry.Action != "application.remove_member" || entry.ResourceID != "a-1" {
+			t.Fatalf("成员移除审计不符: %+v", entry)
+		}
+		repo.assertNoEntry(t)
+	})
+
+	t.Run("流水线节点审批留痕", func(t *testing.T) {
+		repo := newFakeAuditRepo()
+		r := newAuditTestRouter(repo, http.MethodPost, "/api/v1/pipeline-runs/:id/nodes/:nodeRunId/approval/approve")
+		doAuditRequest(t, r, http.MethodPost, "/api/v1/pipeline-runs/run-1/nodes/nr-7/approval/approve", `{}`)
+		entry := repo.waitEntry(t)
+		if entry.Action != "approval.node_approve" || entry.ResourceType != "pipeline_approval" {
+			t.Fatalf("节点审批审计不符: %+v", entry)
+		}
+		if entry.ResourceID != "run-1" {
+			t.Fatalf("资源 ID 应取运行 ID: %s", entry.ResourceID)
+		}
+	})
+}
+
+// 启动覆盖 diff：未同步审计表且未豁免的写路由必须被列出
+func TestValidateAuditCoverage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/v1/applications", func(c *gin.Context) {})       // 已审计
+	r.POST("/api/v1/logout", func(c *gin.Context) {})             // 显式豁免
+	r.GET("/api/v1/applications", func(c *gin.Context) {})        // 只读不算
+	r.POST("/api/v1/brand-new-write", func(c *gin.Context) {})    // 漂移路由
+	r.PUT("/api/v1/another-missing/:id", func(c *gin.Context) {}) // 漂移路由
+
+	missing := ValidateAuditCoverage(r.Routes())
+	if len(missing) != 2 {
+		t.Fatalf("应恰好发现 2 条脱审路由，实际 %v", missing)
+	}
+	set := map[string]bool{}
+	for _, m := range missing {
+		set[m] = true
+	}
+	if !set["POST /api/v1/brand-new-write"] || !set["PUT /api/v1/another-missing/:id"] {
+		t.Fatalf("漂移路由清单不符: %v", missing)
+	}
+}
+
+// TestAuditBodyPassthrough 审计摘要只消费前缀，但请求体必须完整交还 handler：
+// 历史实现把 Body 换成 64KB 截断缓冲，>64KB 的制品 multipart 与大 JSON 会在
+// handler 侧解析失败（实测制品上传 400「缺少制品文件」）
+func TestAuditBodyPassthrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newFakeAuditRepo()
+	r := gin.New()
+	r.Use(Audit(repo))
+	r.POST("/api/v1/artifact-repositories/:id/artifacts", func(c *gin.Context) {
+		fh, err := c.FormFile("file")
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"name": fh.Filename, "size": fh.Size})
+	})
+	r.POST("/api/v1/deployments", func(c *gin.Context) {
+		var payload struct {
+			Notes string `json:"notes"`
+		}
+		if err := c.ShouldBindJSON(&payload); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"notes_len": len(payload.Notes)})
+	})
+
+	payload := bytes.Repeat([]byte("a"), 128<<10)
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("file", "release.tar.gz")
+	if err != nil {
+		t.Fatalf("构造 multipart 失败: %v", err)
+	}
+	if _, err := part.Write(payload); err != nil {
+		t.Fatalf("写入文件段失败: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("关闭 multipart 失败: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/artifact-repositories/r-1/artifacts", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("128KB multipart 上传应成功，实际 %d: %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if got.Size != int64(len(payload)) {
+		t.Fatalf("handler 收到的文件被截断: want %d, got %d", len(payload), got.Size)
+	}
+
+	notes := strings.Repeat("x", 100<<10)
+	body := `{"notes":"` + notes + `"}`
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", strings.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("100KB JSON 应成功，实际 %d: %s", w2.Code, w2.Body.String())
+	}
+	var got2 struct {
+		NotesLen int `json:"notes_len"`
+	}
+	if err := json.Unmarshal(w2.Body.Bytes(), &got2); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if got2.NotesLen != len(notes) {
+		t.Fatalf("JSON 请求体被截断: want %d, got %d", len(notes), got2.NotesLen)
 	}
 }

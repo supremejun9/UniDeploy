@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -77,6 +78,12 @@ var auditRoutes = map[string]struct {
 	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
 	"POST /api/v1/login":                              {"login", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
+	// 评测 P1-2 盲区修补：改密、应用成员增删、流水线节点审批
+	"PUT /api/v1/profile/password":                                     {"profile.change_password", "profile"},
+	"POST /api/v1/applications/:id/members":                            {"application.add_member", "application"},
+	"DELETE /api/v1/applications/:id/members/:userId":                  {"application.remove_member", "application"},
+	"POST /api/v1/pipeline-runs/:id/nodes/:nodeRunId/approval/approve": {"approval.node_approve", "pipeline_approval"},
+	"POST /api/v1/pipeline-runs/:id/nodes/:nodeRunId/approval/reject":  {"approval.node_reject", "pipeline_approval"},
 	// R21 个人 API Token 生命周期（使用审计由认证路径首次使用记录）
 	"POST /api/v1/tokens":       {"token.create", "api_token"},
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
@@ -92,6 +99,43 @@ var auditRoutes = map[string]struct {
 	"DELETE /api/v1/artifact-repositories/:id":         {"artifact_repository.delete", "artifact_repository"},
 	"POST /api/v1/artifact-repositories/:id/artifacts": {"artifact.upload", "artifact"},
 	"DELETE /api/v1/artifacts/:id":                     {"artifact.delete", "artifact"},
+}
+
+// auditIgnoredWriteRoutes 显式豁免审计的写路由（键与 auditRoutes 同格式）：
+// 外部回调（无用户上下文，鉴权走 webhook 令牌）与无状态连通性探测
+var auditIgnoredWriteRoutes = map[string]struct{}{
+	"POST /api/v1/logout":                         {},
+	"POST /api/v1/webhooks/argocd":                {},
+	"POST /api/v1/webhooks/jenkins":               {},
+	"POST /api/v1/webhooks/git":                   {},
+	"POST /api/v1/open/pipelines/callback":        {},
+	"POST /api/v1/settings/ldap/test":             {},
+	"POST /api/v1/settings/jenkins/test":          {},
+	"POST /api/v1/settings/gitlab/repos/:id/test": {},
+	"POST /api/v1/settings/pipelines/notify/test": {},
+	"POST /api/v1/pipelines/ssh/test":             {},
+	"POST /api/v1/credentials/:id/test":           {},
+}
+
+// ValidateAuditCoverage 启动时审计覆盖 diff：扫描全部已注册路由，
+// 返回未进 auditRoutes 且未显式豁免的写路由。新增写路由忘记同步审计表时
+// 启动日志即暴露，消除"注释人工同步"的漂移风险（评测 P1-2）
+func ValidateAuditCoverage(routes gin.RoutesInfo) []string {
+	missing := make([]string, 0)
+	for _, route := range routes {
+		if route.Method == http.MethodGet || route.Method == http.MethodHead || route.Method == http.MethodOptions {
+			continue
+		}
+		key := route.Method + " " + route.Path
+		if _, ok := auditRoutes[key]; ok {
+			continue
+		}
+		if _, ok := auditIgnoredWriteRoutes[key]; ok {
+			continue
+		}
+		missing = append(missing, key)
+	}
+	return missing
 }
 
 // redactedValue 敏感字段打码后的占位值
@@ -192,12 +236,18 @@ func Audit(rec interface {
 			return
 		}
 
-		// 请求体已被 handler 消费前缓存一份用于审计摘要
+		// 请求体已被 handler 消费前缓存一份用于审计摘要：只缓存前 64KB 做摘要，
+		// 剩余部分必须原样接回——直接把 Body 换成截断缓冲会让超过该阈值的请求体
+		// （大 JSON、制品 multipart）在 handler 侧解析失败。
+		// multipart 整体跳过：文件二进制对审计摘要无信息量，且 c.FormFile 依赖完整流。
 		var body []byte
-		if c.Request.Body != nil {
-			body, _ = io.ReadAll(io.LimitReader(c.Request.Body, 64<<10))
-			_ = c.Request.Body.Close()
-			c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+		if c.Request.Body != nil && !strings.HasPrefix(c.ContentType(), "multipart/") {
+			original := c.Request.Body
+			body, _ = io.ReadAll(io.LimitReader(original, 64<<10))
+			c.Request.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), original), original}
 		}
 
 		c.Next()
@@ -229,10 +279,13 @@ func Audit(rec interface {
 			entry.Detail = sanitizeForAudit(body)
 		}
 		// 无 :id 参数的路由资源 ID fallback：network-test 用 namespace/name 拼接，
-		// takeover items 用 :itemID（param 名非 id，需显式兼容）
+		// takeover items 用 :itemID（param 名非 id，需显式兼容），
+		// 流水线节点审批用 :nodeRunId
 		if entry.ResourceID == "" {
 			if itemID := c.Param("itemID"); itemID != "" {
 				entry.ResourceID = itemID
+			} else if nodeRunID := c.Param("nodeRunId"); nodeRunID != "" {
+				entry.ResourceID = nodeRunID
 			} else if ns, name := c.Param("namespace"), c.Param("name"); ns != "" || name != "" {
 				entry.ResourceID = ns + "/" + name
 			}

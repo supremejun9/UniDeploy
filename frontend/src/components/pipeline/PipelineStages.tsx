@@ -5,7 +5,7 @@ import { ReloadOutlined } from '@ant-design/icons'
 import { getPipelineRunStages, getPipelineStageLog } from '../../api/pipelines'
 import { extractErrorMessage } from '../../api/client'
 import { isSSEHealthy } from '../../api/sse'
-import { colors } from '../../theme/tokens'
+import { colors, ui } from '../../theme/tokens'
 import LogViewer from '../LogViewer'
 import StatusPill from '../ui/StatusPill'
 import type { PillTone } from '../ui/StatusPill'
@@ -84,7 +84,7 @@ export default function PipelineStages({ runId, active, hasBuild, provider }: {
             <button key={stage.id} type="button" aria-pressed={selectedId === stage.id}
               onClick={() => setSelectedId(stage.id)}
               style={{ minWidth: 150, maxWidth: 220, flexShrink: 0, cursor: 'pointer', borderRadius: 6,
-                padding: 16, background: meta.background, color: colors.textPrimary,
+                padding: 16, background: meta.background, color: ui.textPrimary,
                 border: selectedId === stage.id ? `2px solid ${colors.primary}` : '2px solid var(--ud-glass-border)' }}>
               <strong style={{ display: 'block', marginBottom: 12, overflowWrap: 'anywhere' }}>{stage.name}</strong>
               <StatusPill tone={meta.tone}>{meta.text}</StatusPill>

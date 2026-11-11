@@ -14,7 +14,9 @@ export default defineConfig({
   retries: 0,
   reporter: 'list',
   use: {
-    baseURL: 'http://localhost:5173',
+    // 默认本地 vite dev server；CI/复用已部署栈时经 E2E_BASE_URL 覆盖
+    // （如对 compose nginx:80 直接跑，需同时设 E2E_NO_WEBSERVER=1）
+    baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:5173',
     trace: 'retain-on-failure',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],

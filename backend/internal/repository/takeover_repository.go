@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"gorm.io/gorm"
 )
 
@@ -25,7 +26,9 @@ func (r *TakeoverRepository) FindTaskByID(ctx context.Context, id string) (*mode
 	var task model.TakeoverTask
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&task).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, model.ErrTakeoverTaskNotFound
+			// errx.AppError 直接映射 404：GetTask/RollbackTask/RetryTask 等全部消费方
+			// 一次到位（此前裸 error 经 response.Fail 兜 500，契约测试发现）
+			return nil, errx.NotFound("接管任务不存在")
 		}
 		return nil, err
 	}
@@ -66,7 +69,7 @@ func (r *TakeoverRepository) FindItemByID(ctx context.Context, id string) (*mode
 	var item model.TakeoverItem
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&item).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, model.ErrTakeoverTaskNotFound
+			return nil, errx.NotFound("接管条目不存在")
 		}
 		return nil, err
 	}

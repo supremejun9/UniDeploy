@@ -1,10 +1,12 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Alert, Button, Form, Input, Modal, Select, message } from 'antd'
+import { Alert, Button, Col, Form, Input, Modal, Row, Select, message } from 'antd'
+import { ReloadOutlined } from '@ant-design/icons'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
+import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
-import RegistryRepoFields from '../../components/registry/RegistryRepoFields'
+import { colors } from '../../theme/tokens'
 
 interface FormValues {
   environment_id: string
@@ -24,9 +26,22 @@ interface Props {
   onSuccess: () => void | Promise<void>
 }
 
+const registryTypeOptions = [
+  { label: 'Harbor', value: 'harbor' },
+  { label: 'Docker Hub', value: 'dockerhub' },
+  { label: '华为云 SWR', value: 'huaweicloud_swr' },
+]
+
+// 双列字段排布（设计稿）：左列 应用名称/K8s 环境/镜像凭证，右列 Git 地址/命名空间/项目；
+// 仓库类型与 Dockerfile 路径为次级可选项收进次行，消灭弹窗内纵向滚动
+const itemStyle = { marginBottom: 14 } as const
+
 export default function CreateApplicationModal({ open, onClose, onSuccess }: Props) {
   const [form] = Form.useForm<FormValues>()
   const environmentId = Form.useWatch('environment_id', form)
+  const registryType = Form.useWatch('registry_type', form)
+  const credentialId = Form.useWatch('registry_credential_id', form)
+  const matchedType = registryType === 'harbor' || registryType === 'huaweicloud_swr'
   const environmentsQuery = useQuery({
     queryKey: ['environments', { is_active: true }],
     queryFn: () => listEnvironments({ is_active: true }),
@@ -40,6 +55,21 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     staleTime: 0,
     retry: false,
   })
+  const credentialsQuery = useQuery({
+    queryKey: ['credential-options'],
+    queryFn: listCredentialOptions,
+    retry: false,
+  })
+  const projectsQuery = useQuery({
+    queryKey: ['credential-projects', credentialId],
+    queryFn: () => listCredentialProjects(credentialId!),
+    enabled: matchedType && !!credentialId,
+    retry: false,
+  })
+  const credentialOptions = (credentialsQuery.data ?? [])
+    .filter((c) => !registryType || c.type === registryType)
+    .map((c) => ({ value: c.id, label: `${c.name}（${c.username}）` }))
+  const projectLabel = registryType === 'huaweicloud_swr' ? 'SWR 组织（项目）' : 'Harbor 项目'
 
   useEffect(() => {
     if (open) {
@@ -85,7 +115,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       title="新建应用"
       open={open}
       centered
-      width={520}
+      width={720}
       onOk={handleOk}
       onCancel={onClose}
       confirmLoading={createMutation.isPending}
@@ -103,48 +133,154 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
         autoComplete="off"
         initialValues={{ dockerfile_path: '/Dockerfile', registry_type: 'harbor' }}
       >
-        <Form.Item
-          name="name"
-          label="应用名称"
-          rules={[
-            { required: true, message: '应用名称不能为空' },
-            {
-              pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
-              max: 63,
-              message: '仅支持小写字母、数字和中划线，最长 63 字符',
-            },
-          ]}
-        >
-          <Input placeholder="如 user-service" />
-        </Form.Item>
-        <Form.Item
-          name="git_repo"
-          label="源码 Git 仓库地址"
-          rules={[{ required: true, message: 'Git 仓库地址不能为空' }]}
-        >
-          <Input placeholder="https://git.example.com/team/user-service.git" />
-        </Form.Item>
-        <Form.Item name="dockerfile_path" label="Dockerfile 路径">
-          <Input placeholder="/Dockerfile" />
-        </Form.Item>
-        <Form.Item
-          name="environment_id"
-          label="K8s 环境"
-          rules={[{ required: true, message: '请选择 K8s 环境' }]}
-        >
-          <Select
-            showSearch
-            optionFilterProp="label"
-            placeholder="选择环境后读取名称空间"
-            loading={environmentsQuery.isFetching}
-            options={(environmentsQuery.data ?? []).map((env) => ({
-              value: env.id,
-              label: env.name,
-            }))}
-            onChange={() => form.setFieldValue('namespace', undefined)}
-            notFoundContent={environmentsQuery.isError ? '环境加载失败' : '暂无启用的环境'}
-          />
-        </Form.Item>
+        <Row gutter={16}>
+          {/* 左列：应用名称 / K8s 环境 / 镜像凭证 */}
+          <Col span={12}>
+            <Form.Item
+              name="name"
+              label="应用名称"
+              style={itemStyle}
+              rules={[
+                { required: true, message: '应用名称不能为空' },
+                {
+                  pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
+                  max: 63,
+                  message: '仅支持小写字母、数字和中划线，最长 63 字符',
+                },
+              ]}
+            >
+              <Input placeholder="如 user-service" />
+            </Form.Item>
+            <Form.Item
+              name="environment_id"
+              label="K8s 环境"
+              style={itemStyle}
+              rules={[{ required: true, message: '请选择 K8s 环境' }]}
+            >
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择环境后读取名称空间"
+                loading={environmentsQuery.isFetching}
+                options={(environmentsQuery.data ?? []).map((env) => ({
+                  value: env.id,
+                  label: env.name,
+                }))}
+                onChange={() => form.setFieldValue('namespace', undefined)}
+                notFoundContent={environmentsQuery.isError ? '环境加载失败' : '暂无启用的环境'}
+              />
+            </Form.Item>
+            <Form.Item
+              name="registry_credential_id"
+              label="镜像凭证"
+              style={itemStyle}
+              extra={
+                credentialsQuery.isError
+                  ? '凭证列表加载失败，请刷新重试'
+                  : '在「系统设置 → 镜像凭证」维护'
+              }
+              rules={[{ required: !!registryType, message: '请选择镜像凭证' }]}
+            >
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                loading={credentialsQuery.isLoading}
+                placeholder="选择镜像凭证"
+                options={credentialOptions}
+                onChange={() => form.setFieldValue('registry_project', undefined)}
+                notFoundContent={credentialsQuery.isError ? '凭证列表加载失败' : '暂无可用凭证'}
+              />
+            </Form.Item>
+          </Col>
+          {/* 右列：源码 Git 地址 / 命名空间 / Harbor 项目 */}
+          <Col span={12}>
+            <Form.Item
+              name="git_repo"
+              label="源码 Git 地址"
+              style={itemStyle}
+              rules={[{ required: true, message: 'Git 仓库地址不能为空' }]}
+            >
+              <Input placeholder="https://git.example.com/team/user-service.git" />
+            </Form.Item>
+            <Form.Item
+              name="namespace"
+              label="命名空间"
+              style={itemStyle}
+              rules={[{ required: true, message: '请选择名称空间' }]}
+            >
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder={environmentId ? '选择已有名称空间' : '请先选择 K8s 环境'}
+                disabled={!environmentId || namespacesQuery.isFetching || namespacesQuery.isError}
+                loading={namespacesQuery.isFetching}
+                options={(namespacesQuery.data ?? []).map((name) => ({ value: name, label: name }))}
+                notFoundContent="该环境暂无可用名称空间"
+              />
+            </Form.Item>
+            {matchedType ? (
+              <Form.Item
+                name="registry_project"
+                label={projectLabel}
+                style={itemStyle}
+                extra="镜像地址自动取自凭证地址 + 项目"
+                rules={[{ required: true, message: '请选择项目' }]}
+              >
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  loading={projectsQuery.isFetching}
+                  disabled={!credentialId}
+                  placeholder={credentialId ? '选择项目（自动读取项目列表）' : '请先选择镜像凭证'}
+                  options={(projectsQuery.data ?? []).map((name) => ({ value: name, label: name }))}
+                  notFoundContent={
+                    !credentialId
+                      ? '请先选择镜像凭证'
+                      : projectsQuery.isError
+                        ? extractErrorMessage(projectsQuery.error)
+                        : '该凭证下暂无项目'
+                  }
+                />
+              </Form.Item>
+            ) : (
+              // 未选 Harbor/SWR 时占位对齐三行高度（dockerhub 命名空间/留白）
+              registryType === 'dockerhub' ? (
+                <Form.Item
+                  name="registry_url"
+                  label="Docker Hub 命名空间（可选）"
+                  style={itemStyle}
+                >
+                  <Input placeholder="https://hub.docker.com/myuser" />
+                </Form.Item>
+              ) : null
+            )}
+          </Col>
+        </Row>
+
+        {/* 次级可选行：仓库类型 / Dockerfile 路径（各半宽，弱化视觉权重） */}
+        <Row gutter={16}>
+          <Col span={12}>
+            <Form.Item name="registry_type" label="仓库类型（可选，默认 Harbor）" style={itemStyle}>
+              <Select
+                allowClear
+                placeholder="Harbor / Docker Hub / SWR"
+                options={registryTypeOptions}
+                onChange={() => {
+                  form.setFieldValue('registry_credential_id', undefined)
+                  form.setFieldValue('registry_project', undefined)
+                  form.setFieldValue('registry_url', undefined)
+                }}
+              />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item name="dockerfile_path" label="Dockerfile 路径（可选）" style={itemStyle}>
+              <Input placeholder="/Dockerfile" />
+            </Form.Item>
+          </Col>
+        </Row>
+
         {environmentsQuery.isError && (
           <Alert
             type="error"
@@ -155,53 +291,55 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                 重试
               </Button>
             }
-            style={{ marginBottom: 16 }}
+            style={{ marginBottom: 12 }}
           />
-        )}
-        <Form.Item
-          name="namespace"
-          label="名称空间"
-          rules={[{ required: true, message: '请选择名称空间' }]}
-        >
-          <Select
-            showSearch
-            optionFilterProp="label"
-            placeholder={environmentId ? '选择已有名称空间' : '请先选择 K8s 环境'}
-            disabled={!environmentId || namespacesQuery.isFetching || namespacesQuery.isError}
-            loading={namespacesQuery.isFetching}
-            options={(namespacesQuery.data ?? []).map((name) => ({ value: name, label: name }))}
-            notFoundContent="该环境暂无可用名称空间"
-          />
-        </Form.Item>
-        {environmentId && (
-          <Button
-            size="small"
-            loading={namespacesQuery.isFetching}
-            onClick={() => {
-              form.setFieldValue('namespace', undefined)
-              void namespacesQuery.refetch()
-            }}
-            style={{ marginBottom: 16 }}
-          >
-            刷新名称空间
-          </Button>
         )}
         {namespacesQuery.isError && (
           <Alert
             type="error"
             showIcon
             message={extractErrorMessage(namespacesQuery.error)}
-            style={{ marginBottom: 16 }}
+            style={{ marginBottom: 12 }}
           />
         )}
-        <Alert
-          type="info"
-          showIcon
-          message="创建时自动生成基础部署模板"
-          description="自动在系统配置的 GitOps 仓库生成 apps/<应用名>/values.yaml，使用所选名称空间并复用通用模板。已有配置名称空间不匹配时会提示冲突；发起部署后自动创建 ArgoCD 应用。"
-          style={{ marginBottom: 16 }}
-        />
-        <RegistryRepoFields form={form} />
+        {environmentId && (
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={namespacesQuery.isFetching}
+            onClick={() => {
+              form.setFieldValue('namespace', undefined)
+              void namespacesQuery.refetch()
+            }}
+            style={{ marginBottom: 12 }}
+          >
+            刷新名称空间
+          </Button>
+        )}
+
+        {/* 精简后的单行提示条（设计稿：蓝底圆角条，突出 GitOps 自动化行为） */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 8,
+            padding: '10px 12px',
+            background: '#EFF6FF',
+            border: '1px solid #DBEAFE',
+            borderRadius: 12,
+            fontSize: 12,
+            color: '#1E40AF',
+          }}
+        >
+          <span style={{ fontWeight: 700, color: colors.primary }}>ⓘ</span>
+          <span>
+            系统将在 GitOps 仓库自动生成{' '}
+            <code style={{ background: 'rgba(255,255,255,0.8)', padding: '0 4px', borderRadius: 4 }}>
+              apps/应用名/values.yaml
+            </code>
+            ，发起部署后自动创建 ArgoCD 应用。
+          </span>
+        </div>
       </Form>
     </Modal>
   )

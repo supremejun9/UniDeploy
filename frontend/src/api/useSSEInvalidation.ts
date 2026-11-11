@@ -105,8 +105,11 @@ export function useSSEInvalidation(): void {
           // 纯属请求风暴开销，跳过（历史回看走 log_snapshot 接口）
           if (evt.topic === 'pipeline.node_log') return
           if (evt.run_id) {
-            // run 级查询即时失效（runId 不同不合并）：DAG 运行页终态不再冻结
+            // run 级查询即时失效（runId 不同不合并）：DAG 运行页终态不再冻结；
+            // 节点列表同失效——全部终态后 10s 轮询兜底会停止，断网窗口丢的事件
+            // 若不失效画布将与库内终态长期不一致（P1-2）
             void queryClient.invalidateQueries({ queryKey: ['pipeline-run', evt.run_id] })
+            void queryClient.invalidateQueries({ queryKey: ['pipeline-run-nodes', evt.run_id] })
           }
           // 列表类粗失效走 10s 去抖（比照 dashboard 分支），合并运行期连发事件
           invalidatePipelineDebounced(queryClient)

@@ -10,9 +10,11 @@ import {
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  MoonOutlined,
   RocketOutlined,
   SearchOutlined,
   SettingOutlined,
+  SunOutlined,
   UserOutlined,
   FileZipOutlined,
   LockOutlined,
@@ -21,6 +23,7 @@ import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd
 import type { MenuProps } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/authStore'
+import { useThemeStore } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
@@ -159,6 +162,8 @@ export default function MainLayout() {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const logout = useAuthStore((s) => s.logout)
+  const themeMode = useThemeStore((s) => s.mode)
+  const toggleTheme = useThemeStore((s) => s.toggle)
 
   // 应用详情页面包屑（spec：顶栏 应用管理 / 应用名，可点击返回列表）；
   // 应用名读详情页已缓存的 query，无数据时回退显示路由 id
@@ -326,6 +331,15 @@ export default function MainLayout() {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <Button
+              type="text"
+              data-testid="theme-toggle"
+              aria-label="切换主题"
+              title={themeMode === 'light' ? '切换暗色主题' : '切换浅色主题'}
+              icon={themeMode === 'light' ? <MoonOutlined /> : <SunOutlined />}
+              onClick={toggleTheme}
+              style={{ color: 'var(--ud-text-tertiary)' }}
+            />
             <Button
               type="text"
               data-testid="command-palette-trigger"

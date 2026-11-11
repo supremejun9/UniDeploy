@@ -33,8 +33,7 @@ spec:
       path: /metrics
       interval: 30s
       scrapeTimeout: 10s
-      # backend 配置了 METRICS_TOKEN 时须携带 Bearer 凭证：
-      #   bearerTokenSecret:
-      #     name: unideploy-secrets # 与 backend 同 namespace 的 Secret
-      #     key: METRICS_TOKEN
-      # 未配置 METRICS_TOKEN（端点不鉴权）时删除本段注释即可
+      # release 模式后端强制 METRICS_TOKEN（未配置拒绝启动），抓取必须携带同一令牌
+      bearerTokenSecret:
+        name: unideploy-secrets # 与 backend 同 namespace 的 Secret
+        key: METRICS_TOKEN

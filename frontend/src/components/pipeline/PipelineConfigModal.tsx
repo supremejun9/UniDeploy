@@ -8,6 +8,7 @@ export interface PipelineFormValues {
   provider: 'jenkins' | 'native' | 'dag'
   jenkins_job_name: string
   params: ParamPair[]
+  variables: ParamPair[]
   native_dockerfile_path: string
   native_base_image: string
   native_build_credential_ids: string[]
@@ -72,6 +73,7 @@ export default function PipelineConfigModal({
         layout="vertical"
         initialValues={{ auto_trigger: false }}
         onFinish={onSubmit}
+        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
       >
         <Form.Item name="provider" label="构建引擎">
           <Radio.Group
@@ -205,6 +207,34 @@ export default function PipelineConfigModal({
                 ))}
                 <Button type="dashed" block icon={<DownOutlined />} onClick={() => add({ key: '', value: '' })}>
                   添加参数
+                </Button>
+              </>
+            )}
+          </Form.List>
+        </Form.Item>
+        <Form.Item
+          label="流水线变量"
+          style={{ marginBottom: 0 }}
+          extra="全局变量：节点 config 中以 ${KEY} 引用（如 ${IMAGE_REF}），触发参数优先级更高；随保存全量覆盖，删除行即移除该变量"
+        >
+          <Form.List name="variables">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map((field) => (
+                  <Space key={field.key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
+                    <Form.Item name={[field.name, 'key']} noStyle>
+                      <Input placeholder="变量名，如 IMAGE_REF" style={{ width: 180 }} />
+                    </Form.Item>
+                    <Form.Item name={[field.name, 'value']} noStyle>
+                      <Input placeholder="值，如 harbor.example.com/app:v1" style={{ width: 220 }} />
+                    </Form.Item>
+                    <Button type="text" danger onClick={() => remove(field.name)}>
+                      删除
+                    </Button>
+                  </Space>
+                ))}
+                <Button type="dashed" block icon={<DownOutlined />} onClick={() => add({ key: '', value: '' })}>
+                  添加变量
                 </Button>
               </>
             )}

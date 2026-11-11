@@ -32,4 +32,27 @@ describe('NodePalette 分类节点库', () => {
     expect(set).toHaveBeenCalledWith('application/unideploy-node-type', 'argocd_deploy')
     expect(set).toHaveBeenCalledWith('application/unideploy-node-preset', 'argocd_deploy')
   })
+
+  it('搜索框按名称/描述过滤条目，无命中的分组整体隐藏', () => {
+    render(<NodePalette />)
+    fireEvent.change(screen.getByTestId('palette-search'), { target: { value: 'SSH' } })
+    expect(screen.getByTestId('palette-ssh_deploy')).toBeInTheDocument()
+    expect(screen.queryByTestId('palette-shell')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('palette-buildkit')).not.toBeInTheDocument()
+    expect(screen.queryByText('构建与测试')).not.toBeInTheDocument()
+    // 大小写不敏感 + 描述命中：清空恢复全量
+    fireEvent.change(screen.getByTestId('palette-search'), { target: { value: '机器人' } })
+    expect(screen.getByTestId('palette-notify')).toBeInTheDocument()
+    expect(screen.queryByTestId('palette-shell')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('palette-search'), { target: { value: '' } })
+    expect(screen.getByTestId('palette-shell')).toBeInTheDocument()
+    expect(screen.getByText('构建与测试')).toBeInTheDocument()
+  })
+
+  it('搜索无命中时显示空态提示', () => {
+    render(<NodePalette />)
+    fireEvent.change(screen.getByTestId('palette-search'), { target: { value: '不存在的节点类型' } })
+    expect(screen.getByText(/无匹配节点/)).toBeInTheDocument()
+    expect(screen.queryByTestId('palette-shell')).not.toBeInTheDocument()
+  })
 })

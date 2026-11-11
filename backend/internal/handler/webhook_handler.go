@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/webhook"
 	"github.com/unideploy/unideploy/pkg/logger"
 	_ "github.com/unideploy/unideploy/pkg/response"
 	"go.uber.org/zap"
@@ -15,12 +16,13 @@ import (
 // WebhookHandler 接收 ArgoCD Webhook，快速更新部署记录状态；
 // 轮询保留为降级方案：Webhook 未到达时由异步轮询兜底。
 type WebhookHandler struct {
-	svc   *service.DeploymentService
-	token string
+	svc    *service.DeploymentService
+	token  string
+	replay *webhook.ReplayGuard
 }
 
 func NewWebhookHandler(svc *service.DeploymentService, token string) *WebhookHandler {
-	return &WebhookHandler{svc: svc, token: token}
+	return &WebhookHandler{svc: svc, token: token, replay: webhook.NewReplayGuard(webhook.DefaultReplayTTL)}
 }
 
 // ArgoCD
@@ -38,6 +40,12 @@ func NewWebhookHandler(svc *service.DeploymentService, token string) *WebhookHan
 func (h *WebhookHandler) ArgoCD(c *gin.Context) {
 	if !argocd.ValidateWebhookToken(c.GetHeader("X-ArgoCD-Webhook-Token"), h.token) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 40101, "message": "Webhook 令牌校验失败"})
+		return
+	}
+	// 投递一次性消费（评测 P1-1）：ArgoCD 转发上游 GitHub/GitLab 投递 ID，
+	// 重放请求携带相同 ID，窗口内第二次消费直接拒绝
+	if id := webhook.DeliveryID(c.Request.Header); id != "" && h.replay.Seen(id) {
+		c.JSON(http.StatusOK, gin.H{"code": 0, "message": "duplicate delivery ignored"})
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))

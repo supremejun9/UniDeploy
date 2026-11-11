@@ -70,6 +70,17 @@ func (r *OutboxRepository) OutboxBacklog(ctx context.Context) (count int64, olde
 	return row.Count, row.OldestAge, nil
 }
 
+// OutboxFailedCount 终态 failed（重试耗尽放弃）通知条数：
+// pending 类指标只覆盖积压，failed 行无人重试，超限即通知已永久丢失
+func (r *OutboxRepository) OutboxFailedCount(ctx context.Context) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT COUNT(*) FROM notification_outbox
+		WHERE deleted_at IS NULL AND status = ?
+	`, model.OutboxStatusFailed).Scan(&count).Error
+	return count, err
+}
+
 // ClaimPending 领取到期待派发通知（FOR UPDATE SKIP LOCKED，多副本安全）：
 // - pending 且到达重试时间
 // - sending 且停滞超过 5 分钟（派发进程崩溃遗留，重新领取）

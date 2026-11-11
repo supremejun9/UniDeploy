@@ -34,7 +34,7 @@ describe('nodeCardStyle', () => {
       width: 12,
       height: 12,
       background: '#DC2626',
-      border: '2px solid #fff',
+      border: '2px solid #FFFFFF',
       zIndex: 10,
     })
   })

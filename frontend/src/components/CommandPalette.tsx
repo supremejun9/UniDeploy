@@ -30,7 +30,7 @@ import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
-import { colors } from '../theme/tokens'
+import { alpha, colors, ui } from '../theme/tokens'
 
 interface CommandItem {
   key: string
@@ -179,7 +179,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
           size="large"
           variant="borderless"
           autoFocus
-          prefix={<SearchOutlined style={{ color: colors.textTertiary }} />}
+          prefix={<SearchOutlined style={{ color: ui.textTertiary }} />}
           placeholder="搜索动作、页面、应用、环境…（↑↓ 选择，Enter 跳转）"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
@@ -188,7 +188,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       </div>
       <div style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}>
         {groups.length === 0 && (
-          <div style={{ padding: '24px 0', textAlign: 'center', color: colors.textTertiary, fontSize: 13 }}>
+          <div style={{ padding: '24px 0', textAlign: 'center', color: ui.textTertiary, fontSize: 13 }}>
             无匹配结果
           </div>
         )}
@@ -198,7 +198,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
               style={{
                 padding: '8px 12px 4px',
                 fontSize: 12,
-                color: colors.textTertiary,
+                color: ui.textTertiary,
                 fontWeight: 500,
               }}
             >
@@ -221,11 +221,11 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
                     borderRadius: 8,
                     cursor: 'pointer',
                     fontSize: 13,
-                    color: isActive ? colors.primary : colors.textPrimary,
-                    background: isActive ? 'rgba(79, 70, 229, 0.06)' : 'transparent',
+                    color: isActive ? colors.primary : ui.textPrimary,
+                    background: isActive ? alpha.primarySoftBg : 'transparent',
                   }}
                 >
-                  <span style={{ color: colors.textTertiary, display: 'inline-flex' }}>{item.icon}</span>
+                  <span style={{ color: ui.textTertiary, display: 'inline-flex' }}>{item.icon}</span>
                   <span data-testid="command-label">{item.label}</span>
                 </div>
               )

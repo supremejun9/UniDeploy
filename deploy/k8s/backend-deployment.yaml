@@ -89,24 +89,21 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: ARTIFACT_STORAGE_BACKEND
+              # 制品存储后端 s3（P1-5 多副本切换）：桶独立于 git_clone 工作区桶
+              # （S3_BUCKET_ARTIFACTS 默认 unideploy-artifacts，启动自动创建），
+              # 连接信息复用 secrets 注入的 S3_ENDPOINT/S3_ACCESS_KEY/S3_SECRET_KEY。
+              # 切换前提：先经 unideploy-artifact-migrate 完成 local→s3 迁移并通过
+              # --verify-only（runbook 见 docs/DEPLOYMENT.md「制品存储切换」）；
+              # 回滚 = 改回 local + 恢复下方 PVC 挂载（PVC 对象保留未删）
+              value: s3
             - name: ARTIFACT_STORAGE_DIR
-              # 制品本地存储：写入下方 PVC 挂载点（多副本下仍建议切 MinIO/S3 后端，
-              # 本地卷仅为单副本或过渡形态兜底）
+              # s3 后端下该目录仅作为回滚数据源保留路径语义（PVC 已解除挂载），
+              # 平台不再读写；执行回滚时重新挂载即可读回迁移前的本地制品
               value: /var/lib/unideploy/artifacts
-            # 制品存储后端示例（默认 local，取值见上）；s3 后端复用 secrets 注入的
-            # S3_ENDPOINT/S3_ACCESS_KEY/S3_SECRET_KEY（同一 MinIO 集群），
-            # 桶独立于工作区桶（S3_BUCKET_ARTIFACTS，默认 unideploy-artifacts，自动创建），
-            # 多副本 replicas>1 时消除副本间文件不一致与 Pod 重建丢制品
-            # - name: ARTIFACT_STORAGE_BACKEND
-            #   value: s3
-            # - name: S3_BUCKET_ARTIFACTS
-            #   value: unideploy-artifacts
           envFrom:
             - secretRef:
                 name: unideploy-secrets
-          volumeMounts:
-            - name: artifacts
-              mountPath: /var/lib/unideploy/artifacts
           livenessProbe:
             # 存活探针：/healthz 仅证明进程存活，不查依赖（DB 抖动不应触发容器重启）
             httpGet:
@@ -123,20 +120,29 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
-          # 优雅关停：SIGTERM 后 HTTP 排空（10s）+ 后台任务排空（5s）需要约 15s，
-          # 高于默认 30s 留出余量
+          # 优雅关停：SIGTERM 后应用先翻转 /readyz 为 503 摘流（DrainAwarePing），
+          # preStop sleep 给 LB/endpoint 同步留收敛窗口，再走 HTTP 排空（10s）
+          # + 后台任务排空（5s）；高于默认 30s 留出余量
           terminationGracePeriodSeconds: 40
+          lifecycle:
+            preStop:
+              exec:
+                # 摘流信号传播窗口：与 readinessProbe periodSeconds 5s 对齐
+                sleep: 6
           resources:
             requests:
               cpu: 100m
               memory: 128Mi
+              # s3 制品上传先落容器 /tmp 临时文件再 PutObject（上限 ARTIFACT_MAX_SIZE_MB
+              # 默认 512MB）：不设临时盘限额，大制品上传可能触发节点驱逐
+              ephemeral-storage: 1Gi
             limits:
               cpu: "1"
               memory: 512Mi
-      volumes:
-        - name: artifacts
-          persistentVolumeClaim:
-            claimName: unideploy-backend-artifacts
+              ephemeral-storage: 2Gi
+      # s3 制品后端（P1-5）下不再挂载 PVC：RWO 卷跨节点挂载正是 2 副本扩缩/滚动
+      # 更新卡死的根因。下方 PVC 对象保留未删，作为回滚数据源（回滚步骤见
+      # docs/DEPLOYMENT.md「制品存储切换」）；观察期结束前不得 kubectl delete
 ---
 apiVersion: v1
 kind: Service
@@ -154,8 +160,10 @@ spec:
       port: 8080
       targetPort: http
 ---
-# 制品持久卷：RWO 即可（单 Deployment 多副本共享同一 PVC 需存储类支持 RWX；
-# 多副本生产形态建议直接切 MinIO/S3 制品后端，本地卷为单副本/过渡形态）
+# 制品持久卷（回滚数据源）：backend 已切换 s3 制品后端，本 PVC 不再被任何
+# Pod 挂载，仅保留 local 时代的制品文件供回滚（改回 local + 恢复挂载）。
+# 观察期（建议 1~2 周）结束且确认无需回滚后，单独执行 kubectl delete pvc
+# ——删除不可逆，且须先确认迁移报告与 verify-only 通过
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

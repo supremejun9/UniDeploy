@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
 )
 
@@ -52,6 +54,35 @@ func TestReadinessProbe(t *testing.T) {
 			return errors.New("数据库挂了")
 		}))
 		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/healthz", "", nil), http.StatusOK, 0)
+	})
+
+	t.Run("排空标志置位后 readiness 立即 503（SIGTERM 摘流）", func(t *testing.T) {
+		// 评测 P1-8：DB 健康 + 排空标志 → 503 摘流，避免滚动更新瞬窗 502
+		var draining atomic.Bool
+		server := newTestServer(t, withDBPing(router.DrainAwarePing(func(ctx context.Context) error {
+			return nil // DB 健康
+		}, &draining)))
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/readyz", "", nil), http.StatusOK, 0)
+
+		draining.Store(true)
+		w := doRequest(t, server, http.MethodGet, "/readyz", "", nil)
+		requireEnvelope(t, w, http.StatusServiceUnavailable, 50301)
+	})
+
+	t.Run("排空标志置位但 DB 故障仍 503（语义叠加）", func(t *testing.T) {
+		var draining atomic.Bool
+		draining.Store(true)
+		server := newTestServer(t, withDBPing(router.DrainAwarePing(func(ctx context.Context) error {
+			return errors.New("dial tcp: connect refused")
+		}, &draining)))
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/readyz", "", nil), http.StatusServiceUnavailable, 50301)
+	})
+
+	t.Run("排空标志 nil 兼容原 DB 语义", func(t *testing.T) {
+		server := newTestServer(t, withDBPing(router.DrainAwarePing(func(ctx context.Context) error {
+			return nil
+		}, nil)))
+		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/readyz", "", nil), http.StatusOK, 0)
 	})
 }
 

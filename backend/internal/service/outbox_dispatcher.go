@@ -125,6 +125,12 @@ func (d *OutboxDispatcher) ProcessOnce(ctx context.Context) {
 		metrics.SetOutboxPending(count)
 		metrics.SetOutboxOldestPendingAge(oldestAge)
 	}
+	// 终态 failed 条数单独刷新：pending 类告警不覆盖重试耗尽的行，超限即通知已永久丢失
+	if failed, err := d.outbox.OutboxFailedCount(ctx); err != nil {
+		logger.L.Warn("统计通知终态失败数失败", zap.Error(err))
+	} else {
+		metrics.SetOutboxFailed(failed)
+	}
 	rows, err := d.outbox.ClaimPending(ctx, 50)
 	if err != nil {
 		logger.WithCtx(ctx).Error("领取待派发通知失败", zap.Error(err))

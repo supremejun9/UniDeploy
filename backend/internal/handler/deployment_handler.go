@@ -147,6 +147,7 @@ func (h *DeploymentHandler) List(c *gin.Context) {
 		ApplicationID: c.Query("application_id"),
 		EnvironmentID: c.Query("environment_id"),
 		Status:        c.Query("status"),
+		Search:        c.Query("search"),
 		Page:          page,
 		PageSize:      pageSize,
 		MemberUserID:  user.ID,

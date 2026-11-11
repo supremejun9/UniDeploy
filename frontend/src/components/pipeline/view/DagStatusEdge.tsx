@@ -1,6 +1,6 @@
 import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react'
 import { NODE_STATUS_STYLE } from '../dagMeta'
-import { colors } from '../../../theme/tokens'
+import { alpha, colors, slate } from '../../../theme/tokens'
 
 export interface DagStatusEdgeData extends Record<string, unknown> {
   /** 下游节点状态：决定中点圆点颜色（success 绿 / failed 红 / running 蓝…） */
@@ -25,7 +25,7 @@ export default function DagStatusEdge(props: EdgeProps<DagStatusEdge>) {
         id={id}
         path={path}
         style={{
-          stroke: selected ? colors.primary : '#CBD5E1',
+          stroke: selected ? colors.primary : slate[300],
           strokeWidth: selected ? 2.4 : 1.8,
         }}
       />
@@ -40,7 +40,7 @@ export default function DagStatusEdge(props: EdgeProps<DagStatusEdge>) {
             height: 8,
             borderRadius: '50%',
             background: color,
-            border: '1.5px solid #fff',
+            border: `1.5px solid ${alpha.container}`,
             boxShadow: '0 0 3px rgba(0,0,0,0.2)',
             pointerEvents: 'none',
             transition: 'background 200ms ease',

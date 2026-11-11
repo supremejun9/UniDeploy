@@ -37,7 +37,7 @@ import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { formatDuration } from '../../utils/format'
-import { colors, radius } from '../../theme/tokens'
+import { radius, slate, ui } from '../../theme/tokens'
 import StatusTag, { BUILD_STATUS_TEXT } from '../StatusTag'
 import StatusPill from '../ui/StatusPill'
 import EmptyState from '../EmptyState'
@@ -89,14 +89,14 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
         padding: '10px 16px',
         marginBottom: 16,
         fontSize: 13,
-        background: '#F8FAFC',
-        border: '1px solid rgba(226, 232, 240, 0.8)',
+        background: slate[50],
+        border: ui.border,
         borderRadius: radius.control,
       }}
     >
       {pairs.map((p) => (
         <span key={p.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-          <span style={{ color: colors.textSecondary, flexShrink: 0 }}>{p.label}</span>
+          <span style={{ color: ui.textSecondary, flexShrink: 0 }}>{p.label}</span>
           {p.value}
         </span>
       ))}
@@ -204,6 +204,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       upsertApplicationPipeline(applicationId, {
         jenkins_job_name: values.jenkins_job_name ?? '',
         jenkins_params: pairsToRecord(values.params),
+        variables: pairsToRecord(values.variables),
         provider: values.provider ?? 'jenkins',
         native_dockerfile_path: values.native_dockerfile_path ?? '',
         native_base_image: values.native_base_image ?? '',
@@ -278,6 +279,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       provider: pipeline?.provider ?? 'jenkins',
       jenkins_job_name: pipeline?.jenkins_job_name ?? '',
       params: recordToPairs(pipeline?.jenkins_params),
+      variables: recordToPairs(pipeline?.variables as Record<string, string>),
       native_dockerfile_path: pipeline?.native_config?.dockerfile_path ?? '',
       native_base_image: baseImageValue,
       native_build_credential_ids: (pipeline?.native_config?.build_credential_ids ?? '')
@@ -416,7 +418,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           marginBottom: 16,
         }}
       >
-        <Typography.Text strong style={{ fontSize: 14, color: colors.textPrimary }}>
+        <Typography.Text strong style={{ fontSize: 14, color: ui.textPrimary }}>
           流水线{applicationName ? ` · ${applicationName}` : ''}
         </Typography.Text>
         <Space wrap>

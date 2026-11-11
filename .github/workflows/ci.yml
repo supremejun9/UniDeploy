@@ -62,6 +62,15 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+      - name: trivy 仓库扫描（评测 P2-5：HIGH/CRITICAL 且存在修复版本即阻断；先开 vuln，misconfig 待基线清理后启用）
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: true
+          scanners: vuln
       - name: 单元 + 集成测试（-race；覆盖率口径含集成路径，含迁移漂移比对；-p 1 串行避免两包共用测试库互相清表）
         env:
           TEST_DB_URL: host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC
@@ -93,14 +102,71 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: 安装依赖
         run: npm ci
-      - name: 依赖审计（只报告不阻断；依赖基线稳定后再收紧为 --audit-level=high 阻断）
-        run: npm audit --omit=dev --audit-level=high || true
+      - name: 依赖审计（阻断：HIGH+ 即失败；评测 P2-5 收紧）
+        run: npm audit --omit=dev --audit-level=high
       - name: eslint
         run: npm run lint
       - name: vitest 单元测试
         run: npm test
       - name: 类型检查 + 构建
         run: npm run build
+
+  e2e:
+    name: Playwright 冒烟（登录→部署→审批→回滚链路）
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: unideploy
+          POSTGRES_PASSWORD: unideploy
+          POSTGRES_DB: unideploy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U unideploy"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 启动后端（dev 模式：AutoMigrate + SeedAdmin admin/admin123，端口对齐 vite 代理 8081）
+        env:
+          # CI 是干净 checkout，没有本地 backend/.env（godotenv 落空即回退默认 8080），
+          # 端口必须显式声明对齐健康检查与 vite 代理
+          SERVER_PORT: 8081
+        run: |
+          cd backend
+          nohup go run ./cmd/server > /tmp/backend.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8081/healthz && exit 0
+            sleep 2
+          done
+          echo "后端启动失败"; cat /tmp/backend.log; exit 1
+      - name: 安装依赖与浏览器
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Playwright 冒烟
+        working-directory: frontend
+        run: npm run test:e2e
+      - name: 上传失败 trace
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-trace
+          path: frontend/test-results/
+          retention-days: 7
 
   config-scan:
     name: 配置扫描（promtool/kubeconform）

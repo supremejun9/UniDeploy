@@ -20,7 +20,7 @@ import { useAuthStore } from '../../stores/authStore'
 import DisabledWithReason from '../DisabledWithReason'
 import EmptyState from '../EmptyState'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
-import PodLogsDrawer from './PodLogsDrawer'
+import PodLogsModal from './PodLogsModal'
 import PodTerminalModal from './PodTerminalModal'
 import NetworkTestModal from './NetworkTestModal'
 import type { PodSummary } from '../../types/pod'
@@ -276,7 +276,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         }}
       />
 
-      <PodLogsDrawer
+      <PodLogsModal
         applicationId={applicationId}
         pod={target?.kind === 'logs' ? target.pod : null}
         onClose={() => setTarget(null)}

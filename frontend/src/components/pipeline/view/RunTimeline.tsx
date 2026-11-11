@@ -3,6 +3,7 @@ import { Tooltip } from 'antd'
 import dayjs from 'dayjs'
 import { NODE_STATUS_STYLE } from '../dagMeta'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
+import { hexToRgba, slate } from '../../../theme/tokens'
 
 /** 甘特条时间线行：阶段列一行，行内为该列节点的横条几何 */
 export interface TimelineRow {
@@ -139,7 +140,7 @@ export default function RunTimeline({
               left: `${(i / 4) * 100}%`,
               fontSize: 10,
               lineHeight: '12px',
-              color: '#94A3B8',
+              color: slate[400],
               transform: i === 0 ? undefined : i === 4 ? 'translateX(-100%)' : 'translateX(-50%)',
             }}
           >
@@ -151,10 +152,10 @@ export default function RunTimeline({
         {timeline.rows.map((row, rowIdx) => (
           // 行按 stage 顺序整组重算，index key 安全（stage 无稳定 id，同名阶段已由模型层去重）
           <div key={rowIdx} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ width: 72, flexShrink: 0, fontSize: 11, color: '#64748B', textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ width: 72, flexShrink: 0, fontSize: 11, color: slate[500], textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {row.stageName}
             </span>
-            <div style={{ position: 'relative', flex: 1, height: 12, background: 'rgba(241,245,249,0.9)', borderRadius: 6 }}>
+            <div style={{ position: 'relative', flex: 1, height: 12, background: hexToRgba(slate[100], 0.9), borderRadius: 6 }}>
               {row.bars.map((bar) => {
                 const st = NODE_STATUS_STYLE[bar.status] ?? NODE_STATUS_STYLE.pending
                 return (

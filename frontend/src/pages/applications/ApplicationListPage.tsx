@@ -17,7 +17,7 @@ import EmptyState from '../../components/EmptyState'
 import GradientButton from '../../components/ui/GradientButton'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
-import { alpha, colors, fontMono, glass, shadows } from '../../theme/tokens'
+import { alpha, colors, fontMono, shadows, ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
@@ -131,7 +131,7 @@ export default function ApplicationListPage() {
     tagColor: (v: string) => string,
   ) => {
     const locs = record.deployment_locations ?? []
-    if (locs.length === 0) return <span style={{ color: colors.textTertiary }}>未部署</span>
+    if (locs.length === 0) return <span style={{ color: ui.textTertiary }}>未部署</span>
     const values = [...new Set(locs.map(pick).filter(Boolean))]
     return (
       <Space size={4} wrap>
@@ -188,12 +188,12 @@ export default function ApplicationListPage() {
             target="_blank"
             rel="noreferrer"
             title={repo}
-            style={{ ...monoText, color: colors.textSecondary }}
+            style={{ ...monoText, color: ui.textSecondary }}
           >
             {repo.replace(/^https?:\/\//, '')}
           </a>
         ) : (
-          <span style={{ color: colors.textTertiary }}>未配置源码仓库</span>
+          <span style={{ color: ui.textTertiary }}>未配置源码仓库</span>
         ),
     },
     {
@@ -203,9 +203,9 @@ export default function ApplicationListPage() {
       responsive: ['md'],
       render: (v: string, record: Application) =>
         record.takeover || !v ? (
-          <span style={{ color: colors.textTertiary }}>未配置</span>
+          <span style={{ color: ui.textTertiary }}>未配置</span>
         ) : (
-          <span style={{ ...monoText, color: colors.textSecondary }}>{v}</span>
+          <span style={{ ...monoText, color: ui.textSecondary }}>{v}</span>
         ),
     },
     {
@@ -279,8 +279,8 @@ export default function ApplicationListPage() {
       {/* 原型结构：标题块与工具栏同卡（bg-white p-4 rounded-xl border shadow-sm） */}
       <div
         style={{
-          background: glass.background,
-          border: glass.border,
+          background: ui.containerBg,
+          border: ui.border,
           borderRadius: 12,
           padding: 16,
           boxShadow: shadows.card,
@@ -293,10 +293,10 @@ export default function ApplicationListPage() {
         }}
       >
         <div>
-          <div style={{ fontSize: 18, fontWeight: 700, lineHeight: '26px', color: colors.textPrimary }}>
+          <div style={{ fontSize: 18, fontWeight: 700, lineHeight: '26px', color: ui.textPrimary }}>
             应用管理
           </div>
-          <div style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: ui.textSecondary, marginTop: 2 }}>
             应用清单、部署位置与生命周期管理
           </div>
         </div>
@@ -359,7 +359,7 @@ export default function ApplicationListPage() {
                 fontWeight: active ? 700 : 500,
                 borderColor: active ? tone : undefined,
                 background: active ? (tab.danger ? '#FEF2F2' : alpha.primarySoftBg) : undefined,
-                color: tab.danger ? colors.error : active ? tone : colors.textSecondary,
+                color: tab.danger ? colors.error : active ? tone : ui.textSecondary,
               }}
             >
               {tab.danger && (
@@ -471,7 +471,7 @@ function RuntimeDot({ app }: { app: Application }) {
 // ReadyCell 运行副本：ready / desired；异常红色加粗，未知灰显
 function ReadyCell({ app }: { app: Application }) {
   const rs = app.runtime_status
-  if (!rs) return <span style={{ color: colors.textTertiary }}>—</span>
+  if (!rs) return <span style={{ color: ui.textTertiary }}>—</span>
   const text = `${rs.ready_replicas} / ${rs.desired_replicas}`
   if (rs.status === 'unhealthy') {
     return (
@@ -494,7 +494,7 @@ function ReadyCell({ app }: { app: Application }) {
   if (rs.status === 'unknown') {
     return (
       <Tooltip title="集群读取失败，运行状态未知">
-        <span style={{ ...monoText, color: colors.textTertiary, fontWeight: 600 }}>{text}</span>
+        <span style={{ ...monoText, color: ui.textTertiary, fontWeight: 600 }}>{text}</span>
       </Tooltip>
     )
   }
@@ -503,7 +503,7 @@ function ReadyCell({ app }: { app: Application }) {
       style={{
         ...monoText,
         fontWeight: 600,
-        color: rs.desired_replicas === 0 ? colors.textSecondary : colors.success,
+        color: rs.desired_replicas === 0 ? ui.textSecondary : colors.success,
       }}
     >
       {text}
@@ -514,10 +514,11 @@ function ReadyCell({ app }: { app: Application }) {
 // LimitsCell 资源限制：单容器直接展示 CPU / 内存，多容器在 Tooltip 展开
 function LimitsCell({ app }: { app: Application }) {
   const cfg = app.deployment_config
-  if (!cfg || cfg.containers.length === 0) {
+  // containers 可能缺失/为 null（库内快照残缺，如空对象），不能假定字段存在
+  if (!cfg || !cfg.containers || cfg.containers.length === 0) {
     return (
       <Tooltip title={app.deployment_config_error || '部署配置尚未同步'}>
-        <span style={{ color: colors.textTertiary }}>未同步</span>
+        <span style={{ color: ui.textTertiary }}>未同步</span>
       </Tooltip>
     )
   }
@@ -537,7 +538,7 @@ function LimitsCell({ app }: { app: Application }) {
         ) : undefined
       }
     >
-      <span style={{ ...monoText, color: colors.textSecondary }}>{text}</span>
+      <span style={{ ...monoText, color: ui.textSecondary }}>{text}</span>
     </Tooltip>
   )
 }

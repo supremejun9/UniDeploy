@@ -49,9 +49,20 @@ describe('motion.css 与 tokens 漂移护栏', () => {
   })
 
   it('页面基底渐变与 tokens.gradients.page 一致（防两处手维护漂移）', () => {
-    // .ud-page-bg 的 background 由光斑 radial + 基底 linear 多层组成，取 linear 片段比较
-    const bg = css.match(/\.ud-page-bg \{[\s\S]*?background:\s*([\s\S]*?);/)
-    const linear = bg?.[1]?.match(/linear-gradient\([^)]*\)/)?.[0]
-    expect(linear?.replace(/\s+/g, ' ').toLowerCase()).toBe(gradients.page.toLowerCase())
+    // .ud-page-bg 经 var(--ud-page-gradient) 引用，浅色值锁在 :root 与 tokens 同源
+    expect(css).toMatch(/\.ud-page-bg \{[^}]*background:\s*var\(--ud-page-gradient\)/)
+    expect(cssVar('ud-page-gradient').replace(/\s+/g, ' ').toLowerCase()).toBe(gradients.page.toLowerCase())
+  })
+
+  it('暗黑模式变量块存在且表面/文本档全量互换（P1-5）', () => {
+    expect(css).toContain(":root[data-theme='dark']")
+    const dark = css.slice(css.indexOf(":root[data-theme='dark']"))
+    for (const name of [
+      'ud-bg-page', 'ud-page-gradient', 'ud-bg-subtle', 'ud-bg-faint', 'ud-border',
+      'ud-text-primary', 'ud-text-secondary', 'ud-text-tertiary',
+      'ud-glass-bg', 'ud-glass-border', 'ud-sidebar-start', 'ud-sidebar-selected',
+    ]) {
+      expect(dark).toContain(`--${name}:`)
+    }
   })
 })
