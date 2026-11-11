@@ -8,8 +8,8 @@
 
 | 批次 | 内容 | 任务数 | 工作量 | 门槛 |
 |---|---|:---:|---|---|
-| P0-A（第 1 天） | 资产泄漏/轮换盲区/删除顺序/状态错误 | 4 | ~1 天 | 🔴 上线必修 |
-| P0-B（第 2 天） | 回滚补偿/先落库后调外部/Cancel 授权/token scope/RBAC | 5 | ~1 天 | 🔴 上线必修 |
+| P0-A（第 1 天） | 资产泄漏/轮换盲区/删除顺序/状态错误 | 4 | ~1 天 | 🔴 上线必修 ✅ 已完成（35cc86a9）|
+| P0-B（第 2 天） | 回滚补偿/先落库后调外部/Cancel 授权/token scope/RBAC | 5 | ~1 天 | 🔴 上线必修 ✅ 已完成（待提交）|
 | P1（第 3 天） | 镜像走 Git 双写/备份告警/compose 默认凭证 | 3 | ~1 天 | 🟡 上线后首周 |
 | P2（上线后首月） | 快照同步/引擎统一/环境模型/网络隔离/终态收敛等（含 4 项方案替换：审计走 outbox、会话吊销、迁移路径统一、备份异地） | 11 | 按周排 | 🟢 持续 |
 | 发布流程专项（跨批次） | GitOps 名实相符改造：双写 → digest 钉扎/promote 模型/MR 化 → 渐进式交付/预览环境 | 4 期 | 一期 ~1 天，余按需 | 一期即 P1-D1，余上线后排 |
@@ -18,28 +18,28 @@
 
 ## P0-A：资产级缺陷（第 1 天，🔴 上线必修）
 
-### [ ] D2. 制品保留策略泄漏物理文件
+### [x] D2. 制品保留策略泄漏物理文件
 
 - **问题**：`CleanArtifacts` 只软删 DB 行，从不调 `storage.Delete`；`DeleteObject` 全仓库零调用，物理对象永久累积；TTL 仅按 created_at 不看引用。✅实证
 - **证据**：`backend/internal/service/retention_service.go:52`、`backend/internal/storage/s3.go:200`
 - **修法**：软删后异步物理清理；补每日孤儿 GC（复用 artifact-migrate 的对账锚点思路）
 - **验收**：软删制品 → GC 后物理对象消失；存量孤儿可一次性清点并清理；单测覆盖「软删→清理→对象不存在」
 
-### [ ] D3. 密钥轮换遗漏 build_credentials
+### [x] D3. 密钥轮换遗漏 build_credentials
 
 - **问题**：reencrypt 覆盖 environments/registry_credentials/system_settings/pipeline_nodes/pipeline_run_nodes，唯独缺 `build_credentials.secret`（0040，AES-GCM 经 model hook 落库）。✅实证
 - **证据**：`backend/internal/reencrypt/reencrypt.go:4-5` vs `backend/internal/model/build_credential.go:81`
 - **修法**：reencrypt 表清单补 build_credentials；加轮换覆盖自检（参照 ValidateAuditCoverage 模式：加密字段清单与轮换清单启动比对）
 - **验收**：dry-run 能识别 build_credentials 存量密文；轮换演练后构建凭证仍可用；自检测试存在
 
-### [ ] 4.6. 制品删除顺序颠倒
+### [x] 4.6. 制品删除顺序颠倒
 
 - **问题**：先删物理文件后删记录，DB 删除失败即「记录在、文件无」的永久 404。✅实证
 - **证据**：`backend/internal/service/artifact_service.go:362-365`（deletePhysical 在前、repos.DeleteArtifact 在后）
 - **修法**：先软删后异步清理（与 D2 同一机制，一并修）
 - **验收**：删除中断（模拟 DB 失败）后记录仍可访问或可被 GC 兜底
 
-### [ ] 4.7. 节点状态落库错误被忽略
+### [x] 4.7. 节点状态落库错误被忽略
 
 - **问题**：engine_impl 对节点状态写库错误全部 `_ =` 丢弃（UpdateNodeStatus ×2 + SaveNodeOutputs），DB 抖动时内存 success/库 running 分叉，重启恢复重跑已成功节点（如重复 deploy）。✅实证
 - **证据**：`backend/internal/pipeline/engine_impl.go:316,331,333`
@@ -50,35 +50,35 @@
 
 ## P0-B：主链路语义（第 2 天，🔴 上线必修）
 
-### [ ] 3.1. 回滚历史预污染
+### [x] 3.1. 回滚历史预污染
 
 - **问题**：CreateRollbackTx 在调用 ArgoCD 前就把其后 success 记录改写为 rollback；ArgoCD 失败后旧版本仍在运行而历史永久显示 rollback，无补偿回写。◇（事务内容 ✅实证）
 - **证据**：`backend/internal/repository/deployment_repository.go:519`
 - **修法**：回滚收敛到 success 终态后再改写历史，或失败时补偿回写
 - **验收**：failpath 测试：ArgoCD 调用失败后历史记录不变、在途互斥正确释放
 
-### [ ] 3.3. 审批执行违背「先落库后调外部」
+### [x] 3.3. 审批执行违背「先落库后调外部」
 
 - **问题**：approved 执行先写 ArgoCD（patchOrEnsureApplication）再改状态（approved→pending）；状态迁移失败时部署已实际发生但返回错误、轮询不启动。✅实证（1150-1163 行顺序）
 - **证据**：`backend/internal/service/deployment_service.go:1150-1163`（对照 423 行自述原则）
 - **修法**：先落库后调 ArgoCD；0 行命中改为显式失败并告警
 - **验收**：契约测试锁定「先落库」顺序；0 行命中返回错误
 
-### [ ] 3.2. Cancel 无环境授权
+### [x] 3.2. Cancel 无环境授权
 
 - **问题**：CancelDeployment 仅校验成员+deployments:create，无 authorize(env)——developer 可取消他人已 approved 的生产部署、可把 pending_approval 置 rejected 绕过审批人。◇
 - **证据**：`backend/internal/service/deployment_service.go:614`
 - **修法**：Cancel 补环境授权；approved 态取消限管理员或原审批人
 - **验收**：权限契约测试：无环境权限用户取消被拒；审计已落（现状有）
 
-### [ ] 5.1. API token read scope 过粗
+### [x] 5.1. API token read scope 过粗
 
 - **问题**：read scope 放行全部 GET（代码注释自述），含用户列表、审计日志、凭据读取——只读 token 即可横读全平台。✅实证
 - **证据**：`backend/internal/middleware/auth.go:121-141`
 - **修法**：read scope 收敛为业务只读清单；敏感 GET（用户/审计/凭证）需独立 scope
 - **验收**：只读 token 访问 /users、/audit-logs 返回 403；既有集成测试回归全绿
 
-### [ ] 5.4. RBAC 未知角色 fail-open
+### [x] 5.4. RBAC 未知角色 fail-open
 
 - **问题**：未知角色回退 developer 全套权限（含 rollback/applications:edit），且**无任何角色的用户同样回退 developer**——新用户/角色被清空即默认拿到全功权限；权限不区分 prod/dev 环境。✅实证
 - **证据**：`backend/internal/model/role.go:86-91`（未知角色→developer）+ `backend/internal/service/permission_service.go:73`（len(perms)==0 也回退）

@@ -619,6 +619,13 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 		}
 		return nil, err
 	}
+	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeCancel(ctx, env, record, user); err != nil {
+		return nil, err
+	}
 	switch record.Status {
 	case model.DeploymentStatusPendingApproval:
 		if err := s.deploys.TransitionStatus(ctx, id, []string{model.DeploymentStatusPendingApproval}, model.DeploymentStatusRejected); err != nil {
@@ -633,6 +640,32 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 		return nil, errx.Conflict("仅待审批或已批准的部署可取消")
 	}
 	return s.deploys.FindByID(ctx, id)
+}
+
+// authorizeCancel 取消授权（3.2）：取消是审批链的旁路动作，门槛不得低于对应操作本身——
+//   - pending_approval（撤回待审申请）：发起人本人，或通过环境部署授权
+//     （s.authorize 与发起同门槛；审批人拒绝走既有 reject 入口）
+//   - approved（撤销已批准待执行的部署=否决审批）：仅管理员/运维或该部署的审批人，
+//     developer 不得取消他人的已批准部署
+func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Environment, record *model.DeploymentRecord, user middleware.CurrentUser) error {
+	if user.Role == model.RoleAdmin || user.Role == model.RoleOps {
+		return nil
+	}
+	if record.Status == model.DeploymentStatusPendingApproval {
+		if record.Operator == user.Username {
+			return nil
+		}
+		return s.authorize(env, user)
+	}
+	approval, err := s.approvals.FindByDeploymentID(ctx, record.ID)
+	if err == nil && approval != nil {
+		for _, approver := range approval.Approvers {
+			if approver == user.Username {
+				return nil
+			}
+		}
+	}
+	return errx.Forbidden("仅管理员、运维或审批人可取消已批准的部署")
 }
 
 // RollbackDeployment 将某个历史部署回滚到其镜像版本（与部署主路径一致的「先落库、失败补偿」顺序）：
@@ -780,7 +813,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		TargetRevision:        &targetRevision,
 		Path:                  &path,
 	}
-	if err := s.deploys.CreateRollbackTx(ctx, record, target.ApplicationID, target.EnvironmentID, target); err != nil {
+	if err := s.deploys.CreateRollbackTx(ctx, record); err != nil {
 		if repository.IsDuplicateActiveDeployment(err) {
 			return nil, errx.Conflict("该应用在此环境已有进行中的部署，不能回滚")
 		}
@@ -890,6 +923,9 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 		if updated {
 			metrics.ObserveDeploymentDuration(record.StartedAt, now)
 			s.stopPolling(record.ID)
+			// Webhook 收敛终态与轮询同权：回滚记录收敛 success 后同样改写历史（3.1）
+			record.Status = status
+			s.settleRollbackHistory(ctx, record)
 			logger.L.Info("Webhook 推送部署终态",
 				zap.String("deployment", record.ID),
 				zap.String("argocd_app", appName),
@@ -1143,6 +1179,18 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		return nil, pullErr
 	}
 	spec.ImagePullSecret = pullSecret
+
+	// 3.3：先落库后调外部——approved→pending 单条 CAS（兼执行互斥：并发重复执行
+	// 仅一个命中；0 行说明记录已被取消或已执行，绝不能再触碰集群），同时写 started_at
+	now := time.Now()
+	accepted, err := s.deploys.TransitionApprovedToPending(ctx, record.ID, now)
+	if err != nil {
+		return nil, err
+	}
+	if !accepted {
+		return nil, errx.Conflict("部署记录已不在审批通过状态（可能已取消或已执行），放弃本次执行")
+	}
+
 	// 仅 patch 镜像参数：保留 live spec 的副本数等参数（详见 patchOrEnsureApplication），
 	// 应用不存在或缺少 Helm source 时方法内部回退完整创建
 	var executeErr error
@@ -1152,21 +1200,13 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		executeErr = s.patchOrEnsureApplication(ctx, client, spec, "ArgoCD 调用失败: ")
 	}
 	if err := executeErr; err != nil {
+		// 记录已转 pending：失败收敛 pending→failed（failApprovalExecution 兼容双来源状态）
 		s.failApprovalExecution(ctx, record.ID, err.Error())
 		return nil, err
 	}
 
-	// approved → pending，写入开始时间并启动轮询
-	now := time.Now()
-	if err := s.deploys.TransitionStatus(ctx, record.ID, []string{model.DeploymentStatusApproved}, model.DeploymentStatusPending); err != nil {
-		return nil, err
-	}
-	if err := s.deploys.UpdateStartedAt(ctx, record.ID, now); err != nil {
-		return nil, err
-	}
-	// 多副本非 leader 副本 startPolling 被 gate 拦截，轮询由 leader 消费部署
-	// 事件拉起（D8）：审批执行成功发起 ArgoCD 写入后与受理路径同构发布 created
-	// 事件，记录不悬挂；失败路径仅发终态 failed（failApprovalExecution），不发布 created
+	// 外部系统已受理：与受理路径同构发布 created 事件并由 leader 拉起轮询
+	// （多副本非 leader 副本 startPolling 被 gate 拦截）
 	executed, err := s.deploys.FindByID(ctx, record.ID)
 	if err != nil {
 		return nil, err
@@ -1182,7 +1222,10 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 
 func (s *DeploymentService) failApprovalExecution(ctx context.Context, recordID string, message string) {
 	now := time.Now()
-	if err := s.deploys.TransitionToFailed(ctx, recordID, []string{model.DeploymentStatusApproved}, now); err != nil {
+	// 3.3：执行失败可能发生在 approved（受理前置校验）或 pending（先落库后调外部，
+	// ArgoCD 调用失败时记录已转 pending），双来源状态一并接受
+	if err := s.deploys.TransitionToFailed(ctx, recordID,
+		[]string{model.DeploymentStatusApproved, model.DeploymentStatusPending}, now); err != nil {
 		logger.L.Error("标记审批部署失败时出错", zap.String("deployment", recordID), zap.Error(err))
 		return
 	}
@@ -1324,8 +1367,15 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 				expired++
 				continue
 			}
-			// 重新执行：与审批通过路径共用同一幂等入口
+			// 重新执行：与审批通过路径共用同一幂等入口。
+			// 3.3 后受理是 CAS：冲突说明另一副本已受理执行（记录转 pending），
+			// 属正常并发而非失败，不应记入 expired
 			if _, execErr := s.ExecuteApprovedDeployment(ctx, record.ID); execErr != nil {
+				if errx.Code(execErr) == 40901 {
+					logger.L.Info("审批部署已由其他执行者受理，跳过恢复",
+						zap.String("deployment", record.ID))
+					continue
+				}
 				logger.L.Warn("恢复审批部署失败，记录已收敛为 failed",
 					zap.String("deployment", record.ID), zap.Error(execErr))
 				expired++
@@ -1469,6 +1519,27 @@ func (s *DeploymentService) FailStaleActiveDeployments(ctx context.Context, olde
 	return converged, nil
 }
 
+// settleRollbackHistory 回滚历史改写（3.1 补偿重构）：仅当回滚记录（RollbackFrom 非空）
+// 真实收敛 success 后，才把同应用同环境下晚于回滚目标的成功部署标记为 rollback。
+// 回滚失败时历史保持原样——旧版本实际仍在运行，杜绝「失败的历史显示已回滚」。
+// 历史改写失败仅告警不回滚部署结果：真实回滚已生效，台账可通过人工修正或
+// 重新回滚对齐（幂等 patch）
+func (s *DeploymentService) settleRollbackHistory(ctx context.Context, record *model.DeploymentRecord) {
+	if record.RollbackFrom == nil || record.Status != model.DeploymentStatusSuccess {
+		return
+	}
+	target, err := s.deploys.FindByID(ctx, *record.RollbackFrom)
+	if err != nil {
+		logger.L.Warn("回滚历史改写跳过：回滚目标记录不存在",
+			zap.String("deployment", record.ID), zap.String("rollback_from", *record.RollbackFrom), zap.Error(err))
+		return
+	}
+	if err := s.deploys.MarkLaterSuccessAsRolledBack(ctx, record.ApplicationID, record.EnvironmentID, target, record.ID); err != nil {
+		logger.L.Error("回滚历史改写失败",
+			zap.String("deployment", record.ID), zap.String("rollback_from", *record.RollbackFrom), zap.Error(err))
+	}
+}
+
 func (s *DeploymentService) finish(recordID string, status string, message string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1485,6 +1556,7 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 	// 耗时观测：低频兜底路径多一次主键查询，换取统一覆盖轮询/超时/恢复收敛的耗时分布
 	if record, err := s.deploys.FindByID(ctx, recordID); err == nil {
 		metrics.ObserveDeploymentDuration(record.StartedAt, now)
+		s.settleRollbackHistory(ctx, record)
 	}
 	s.publishTerminalEvent(recordID, status)
 	if message != "" {

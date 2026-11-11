@@ -401,9 +401,9 @@ func TestDeploymentCreateRollbackTx(t *testing.T) {
 	ctx := context.Background()
 	r := NewDeploymentRepository(db)
 
-	t.Run("事务成功：建回滚记录并撤销其后成功部署", func(t *testing.T) {
+	t.Run("只建回滚记录，不预写历史（3.1）", func(t *testing.T) {
 		app, env, before := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
-		// after 记录：晚于 before 的成功部署，应被标 rollback
+		// after 记录：晚于 before 的成功部署——回滚尚未发生，必须保持 success
 		afterCreated := time.Now()
 		after := &model.DeploymentRecord{
 			ApplicationID: app.ID, EnvironmentID: env.ID,
@@ -418,21 +418,18 @@ func TestDeploymentCreateRollbackTx(t *testing.T) {
 			ImageTag: before.ImageTag, Status: model.DeploymentStatusPending,
 			Operator: "ut", Description: "rollback to v1.0.0",
 		}
-		if err := r.CreateRollbackTx(ctx, rb, app.ID, env.ID, before); err != nil {
+		if err := r.CreateRollbackTx(ctx, rb); err != nil {
 			t.Fatalf("CreateRollbackTx 失败: %v", err)
 		}
 		if got := reloadStateRecord(t, db, rb.ID); got.Status != model.DeploymentStatusPending {
 			t.Fatalf("回滚记录应落库为 pending: %+v", got)
 		}
-		if got := reloadStateRecord(t, db, after.ID); got.Status != model.DeploymentStatusRollback {
-			t.Fatalf("其后成功部署应被撤销为 rollback: %s", got.Status)
-		}
-		if got := reloadStateRecord(t, db, before.ID); got.Status != model.DeploymentStatusSuccess {
-			t.Fatalf("回滚目标本身不应被标 rollback: %s", got.Status)
+		if got := reloadStateRecord(t, db, after.ID); got.Status != model.DeploymentStatusSuccess {
+			t.Fatalf("回滚未收敛前历史不得预写（3.1）: %s", got.Status)
 		}
 	})
 
-	t.Run("互斥冲突整体回滚不留痕", func(t *testing.T) {
+	t.Run("互斥冲突落库失败不留痕", func(t *testing.T) {
 		mustCreateActiveUniqueIndex(t, db)
 
 		app, env, before := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
@@ -457,17 +454,48 @@ func TestDeploymentCreateRollbackTx(t *testing.T) {
 			ApplicationID: app.ID, EnvironmentID: env.ID,
 			ImageTag: before.ImageTag, Status: model.DeploymentStatusPending, Operator: "ut",
 		}
-		err := r.CreateRollbackTx(ctx, rb, app.ID, env.ID, before)
-		if err == nil {
+		if err := r.CreateRollbackTx(ctx, rb); err == nil {
 			t.Fatalf("占用在途互斥时应冲突失败")
 		}
 		if got := reloadStateRecord(t, db, after.ID); got.Status != model.DeploymentStatusSuccess {
-			t.Fatalf("事务应整体回滚，其后成功部署不应被标 rollback: %s", got.Status)
+			t.Fatalf("历史不应被改写: %s", got.Status)
 		}
 		var cnt int64
 		db.Model(&model.DeploymentRecord{}).Where("id = ?", rb.ID).Count(&cnt)
 		if cnt != 0 {
 			t.Fatalf("回滚记录不应落库")
+		}
+	})
+
+	t.Run("MarkLaterSuccessAsRolledBack 收敛后改写且排除自身", func(t *testing.T) {
+		app, env, before := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+		later := &model.DeploymentRecord{
+			ApplicationID: app.ID, EnvironmentID: env.ID,
+			ImageTag: "v1.0.2", Status: model.DeploymentStatusSuccess, Operator: "ut", CreatedAt: time.Now(),
+		}
+		if err := db.Create(later).Error; err != nil {
+			t.Fatalf("创建 later 失败: %v", err)
+		}
+		// 回滚记录自身：晚于 target 创建且已 success——必须被排除，否则自我改写
+		self := &model.DeploymentRecord{
+			ApplicationID: app.ID, EnvironmentID: env.ID,
+			ImageTag: before.ImageTag, Status: model.DeploymentStatusSuccess, Operator: "ut", CreatedAt: time.Now(),
+		}
+		if err := db.Create(self).Error; err != nil {
+			t.Fatalf("创建回滚记录失败: %v", err)
+		}
+
+		if err := r.MarkLaterSuccessAsRolledBack(ctx, app.ID, env.ID, before, self.ID); err != nil {
+			t.Fatalf("MarkLaterSuccessAsRolledBack 失败: %v", err)
+		}
+		if got := reloadStateRecord(t, db, later.ID); got.Status != model.DeploymentStatusRollback {
+			t.Fatalf("回滚目标之后的历史应标记 rollback: %s", got.Status)
+		}
+		if got := reloadStateRecord(t, db, self.ID); got.Status != model.DeploymentStatusSuccess {
+			t.Fatalf("回滚记录自身不得被改写（excludeID）: %s", got.Status)
+		}
+		if got := reloadStateRecord(t, db, before.ID); got.Status != model.DeploymentStatusSuccess {
+			t.Fatalf("回滚目标本身不应被标 rollback: %s", got.Status)
 		}
 	})
 }

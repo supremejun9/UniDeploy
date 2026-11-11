@@ -128,7 +128,7 @@ func assertActiveReleased(t *testing.T, appID, envID string) {
 }
 
 // 场景一：ArgoCD patch 失败（PUT 500）——回滚记录已先落库，故障后补偿收敛 failed，
-// 被撤销的历史标记保留，活跃互斥释放
+// 历史不被预污染（3.1），活跃互斥释放
 func TestRollbackPatchFailureConverged(t *testing.T) {
 	server := newTestServer(t)
 	argoSrv, fake := startFailpathArgoCD(t)
@@ -145,8 +145,8 @@ func TestRollbackPatchFailureConverged(t *testing.T) {
 
 	assertRollbackFailpathConsistency(t, appID, envID, targetID, marker)
 
-	// 第一步事务内已标记的历史撤销不回退：v1.2.3 保持 rollback
-	assertLaterMarkedRollback(t, appID, envID, "v1.2.3")
+	// 3.1：回滚失败历史不被预污染——v1.2.3 实际仍在运行，保持 success
+	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
 // 场景二：ArgoCD sync 失败（POST sync 500）——patch 已到达 ArgoCD 但同步未触发，
@@ -175,7 +175,8 @@ func TestRollbackSyncFailureConverged(t *testing.T) {
 	if syncs != 0 {
 		t.Fatalf("sync 注入故障时不应有成功的 sync 调用，实际 %d 次", syncs)
 	}
-	assertLaterMarkedRollback(t, appID, envID, "v1.2.3")
+	// 3.1：sync 失败=同步未触发，集群仍运行 v1.2.3，历史同样不被预污染
+	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
 // 场景三：本地落库失败（触发器注入）——改序后落库先于 ArgoCD：
@@ -238,5 +239,19 @@ func assertLaterMarkedRollback(t *testing.T, appID, envID, imageTag string) {
 	}
 	if rec.Status != model.DeploymentStatusRollback {
 		t.Fatalf("%s 应已标记为 rollback，实际 %s", imageTag, rec.Status)
+	}
+}
+
+// assertLaterNotMarkedRollback 断言指定镜像的历史记录保持 success（3.1：
+// 回滚失败时历史不被预污染——旧版本实际仍在运行，改写只反映已证实的结果）
+func assertLaterNotMarkedRollback(t *testing.T, appID, envID, imageTag string) {
+	t.Helper()
+	var rec model.DeploymentRecord
+	if err := testDB.Where("application_id = ? AND environment_id = ? AND image_tag = ?", appID, envID, imageTag).
+		Order("created_at DESC").First(&rec).Error; err != nil {
+		t.Fatalf("查询 %s 记录失败: %v", imageTag, err)
+	}
+	if rec.Status != model.DeploymentStatusSuccess {
+		t.Fatalf("%s 应保持 success（回滚失败不得预污染历史），实际 %s", imageTag, rec.Status)
 	}
 }

@@ -261,6 +261,15 @@ func TestTokenScopeGate(t *testing.T) {
 		{"deploy拒绝DELETE", []string{model.TokenScopeDeploy}, http.MethodDelete, "/api/v1/applications/:id", "/api/v1/applications/a1", http.StatusForbidden},
 		{"deploy拒绝改配置POST", []string{model.TokenScopeDeploy}, http.MethodPost, "/api/v1/applications/:id/sync", "/api/v1/applications/a1/sync", http.StatusForbidden},
 		{"双scope放行GET", []string{model.TokenScopeRead, model.TokenScopeDeploy}, http.MethodGet, "/api/v1/applications", "/api/v1/applications", http.StatusOK},
+		// 5.1：read scope 收敛——管理面/合规面 GET 对 API Token 一律拒绝
+		//（API Token 服务自动化集成，用户/审计/凭证/系统设置属管理面，不应经 token 触达）
+		{"read拒绝用户列表", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/users", "/api/v1/users", http.StatusForbidden},
+		{"read拒绝审计日志", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/audit-logs", "/api/v1/audit-logs", http.StatusForbidden},
+		{"read拒绝审计导出", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/audit-logs/export", "/api/v1/audit-logs/export", http.StatusForbidden},
+		{"read拒绝角色列表", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/roles", "/api/v1/roles", http.StatusForbidden},
+		{"read拒绝系统设置", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/settings/ldap", "/api/v1/settings/ldap", http.StatusForbidden},
+		{"read拒绝凭证列表", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/credentials", "/api/v1/credentials", http.StatusForbidden},
+		{"read拒绝Token列表", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/tokens", "/api/v1/tokens", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

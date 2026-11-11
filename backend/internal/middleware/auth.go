@@ -112,7 +112,8 @@ func Auth(m *jwtx.Manager, validator UserValidator, tokens TokenAuthenticator) g
 
 // TokenScopeGate API Token scope 准入门（R21）：
 // JWT 登录请求（无 scope 上下文）不受限；API Token 请求按两档 scope 放行：
-//   - read：全部 GET
+//   - read：业务只读 GET（5.1 收敛：管理面/合规面 GET 对 API Token 一律拒绝，
+//     见 sensitiveReadPrefixes——用户/审计/凭证/系统设置不应经自动化 token 触达）
 //   - deploy：部署提交 / 回滚 / 审批操作（POST）
 //
 // 其余写操作（PUT/DELETE/其他 POST）对 API Token 一律 403（最小权限默认拒绝）。
@@ -126,7 +127,7 @@ func TokenScopeGate() gin.HandlerFunc {
 		}
 		allowed := false
 		if c.Request.Method == http.MethodGet {
-			allowed = hasScope(scopes, model.TokenScopeRead)
+			allowed = hasScope(scopes, model.TokenScopeRead) && !isSensitiveReadPath(c.FullPath())
 		} else if isDeployScopeRoute(c.Request.Method, c.FullPath()) {
 			allowed = hasScope(scopes, model.TokenScopeDeploy)
 		}
@@ -136,6 +137,27 @@ func TokenScopeGate() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// sensitiveReadPrefixes API Token 不可触达的管理面/合规面 GET 前缀（5.1）：
+// 用户、角色、审计、系统设置（含 LDAP/Jenkins/构建凭证）、制品库凭证、Token 管理。
+// 有意不新增「管理 scope」——API Token 面向自动化集成，管理操作应经人登入执行
+var sensitiveReadPrefixes = []string{
+	"/api/v1/users",
+	"/api/v1/roles",
+	"/api/v1/settings",
+	"/api/v1/audit-logs",
+	"/api/v1/credentials",
+	"/api/v1/tokens",
+}
+
+func isSensitiveReadPath(fullPath string) bool {
+	for _, prefix := range sensitiveReadPrefixes {
+		if strings.HasPrefix(fullPath, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // isDeployScopeRoute deploy scope 允许的写路由（FullPath 为路由模板）

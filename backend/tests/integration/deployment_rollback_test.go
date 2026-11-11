@@ -192,6 +192,10 @@ func TestRollbackPreservesLiveReplicas(t *testing.T) {
 		t.Fatalf("解析回滚记录失败: %v", err)
 	}
 
+	// 3.1：回滚发起时历史不被预污染——v1.2.3 保持 success，
+	// 直到回滚记录真实收敛 success 后才改写
+	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
+
 	// 回滚应走 patch 路径（PUT），且应用已存在时不应有 upsert POST
 	if len(*putBodies) == 0 {
 		t.Fatal("应用已存在时回滚应通过 PUT patch 镜像参数")
@@ -209,6 +213,10 @@ func TestRollbackPreservesLiveReplicas(t *testing.T) {
 
 	// 镜像切换后部署正常收敛
 	waitForDeploymentStatus(t, server, developerTok, rollback.ID, "success")
+
+	// 3.1：历史改写只发生在回滚收敛 success 之后——发起时未标记（上方已断言），
+	// 成功后 v1.2.3 才被标记为 rollback
+	assertLaterMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
 // 场景：审批通过的部署执行同理——应用已存在时仅 patch 镜像参数，
