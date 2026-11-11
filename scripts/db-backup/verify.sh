@@ -32,10 +32,13 @@ else
     VERIFY_TARGET="$VERIFY_DB"
 fi
 
-# 无论成败都尝试删除临时库，避免演练残留
+# 无论成败都尝试删除临时库，避免演练残留。
+# 用 psql DROP ... WITH (FORCE)（与建库同一连接方式）而非 dropdb URI 形态：
+# dropdb 位置参数遇带查询串（?sslmode=...）的 URI 会回落本地 socket 连不上（PG15 实测）
 cleanup() {
     echo "清理临时库 $VERIFY_DB ..."
-    if ! dropdb --force "$VERIFY_TARGET" >/dev/null 2>&1; then
+    if ! psql "$MAINT_TARGET" -v ON_ERROR_STOP=1 \
+        -c "DROP DATABASE IF EXISTS \"$VERIFY_DB\" WITH (FORCE)" >/dev/null 2>&1; then
         echo "警告: 临时库 $VERIFY_DB 删除失败，请手动清理" >&2
     fi
 }

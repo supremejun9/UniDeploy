@@ -18,8 +18,9 @@ mkdir -p "$BACKUP_DIR"
 
 # 文件名标签：优先取库名
 if [[ -n "${DATABASE_URL:-}" ]]; then
-    # 去掉 URL 查询串后取路径尾段作为库名
-    DB_LABEL="$(basename "${DATABASE_URL%%\?}")"
+    # 去掉 URL 查询串后取路径尾段作为库名（%%\?* 剥离 "?..." 整段；
+    # 原 %%\? 仅匹配单字符 "?" 后缀，带 sslmode 查询串时查询串会漏进文件名）
+    DB_LABEL="$(basename "${DATABASE_URL%%\?*}")"
 else
     : "${DB_HOST:?缺少 DB_HOST（或改用 DATABASE_URL）}"
     : "${DB_NAME:?缺少 DB_NAME（或改用 DATABASE_URL）}"

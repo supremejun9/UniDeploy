@@ -48,6 +48,7 @@
 
 ### 修复
 
+- **备份恢复演练首次全流程通过**（上线判定门槛达成）：compose 网络内一次性 postgres:15 容器挂载真实三脚本（backup→verify→restore --clean）对开发库全量演练——28 张业务表恢复+逐表行数一致、restore --clean 幂等重放通过、演练库零残留，记录落 docs/RESTORE_DRILL.md（季度演练制）。**演练当场揪出两个脚本真缺陷并修复**：①backup.sh 库名提取 `${DATABASE_URL%%\?}` 仅匹配单字符后缀，带 `?sslmode=disable` 查询串时漏进备份文件名（改 `%%\?*`）；②verify.sh `dropdb` 位置参数遇带查询串 URI 回落本地 socket 致临时库残留（改 psql `DROP DATABASE WITH (FORCE)` 与建库同连接方式）；backups/ 入 .gitignore
 - **5.1 API token read scope 收敛**（P0-B）：原实现 read scope 放行全部 GET——只读 token 即可横读用户列表/审计日志/系统设置/凭证等管理合规面。改为 `sensitiveReadPrefixes` 管理面/合规面 GET 前缀清单（/users、/roles、/settings、/audit-logs、/credentials、/tokens）对 API Token 一律 403；业务只读（应用/环境/部署/流水线/制品等）不受影响。有意不新增「管理 scope」：API Token 面向自动化集成，管理操作应经人登入执行（偏离清单原文「独立 scope」方案，更简更严）。scope 门单测补 7 例
 - **5.4 RBAC 未知角色 fail-closed**（P0-B）：`BuiltinPermissions` 对未知角色原回退 developer 全套 11 项权限——未知角色只可能来自数据旁路（直改库/JWT 篡改），fail-open 使旁路身份获得全功权限。改为返回空权限集并拒绝；合法主角色恒为内置四角色，自定义角色走 user_roles 显式分配不受影响（fallbackRole=users.Role 主角色列的合法解析路径保留）
 - **3.2 Cancel 环境授权与审批人校验**（P0-B）：原实现仅路由层 PermDeploymentsCreate+成员可见性——developer 可取消他人已 approved 的生产部署（否决审批的旁路）。新增 `authorizeCancel`：approved 取消限管理员/运维/该部署审批人（403）；pending_approval 发起人本人可撤回、他人需过环境部署授权（与发起同门槛）。集成测试锁定 developer 拒绝→管理员放行→互斥释放全链路
