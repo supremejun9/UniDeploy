@@ -6,6 +6,8 @@
 
 ### 安全
 
+- **compose 内置凭证缺省收紧**（P1-5.7）：docker-compose.yml 中 POSTGRES_PASSWORD/REDIS_PASSWORD/METRICS_TOKEN 三类 7 处插值从 `${VAR:-dev默认}` 改为 `${VAR:?拒绝启动}`——未在 deploy/.env 配置即拒绝启动，杜绝「忘了配就带着弱默认上生产」；.env.example 补三变量说明（本地开发公开默认值 `change-me-strong-password`/`unideploy-redis-dev`/`unideploy-metrics-dev`，生产必须覆盖）。`docker compose config` 双向验证（带 .env 通过/不带报缺失）
+
 - **LDAP 集成级测试**（P2-8）：内置最小 LDAP 协议 fake server（BER 编解码，Bind/Search/Unbind，真实 TCP 往返不 mock 客户端内部），覆盖认证全链路——服务账号→(uid=%s) 搜索→用户 DN 两段式绑定语义、属性回填、用户密码错误统一文案、未知用户、空密码前置拒绝（防匿名 Bind 旁路）、服务账号密码失败、连通性测试、同步列表、连接拒绝退避重试，共 8 例；`go-asn1-ber` 随测试转直接依赖
 
 - **SSRF 拨号时刻复查**（P2-1）：registry http.Client 在 release 模式替换 DialContext 为 `guardedDialContext`——URL 校验与实际建连之间的 DNS rebinding TOCTOU 窗口，在 dial 时刻对候选 IP 重过黑名单，任一命中整体拒绝（不静默跳到下一候选）；IP 字面量目标无 DNS 环节不做复查（入口校验已覆盖），TLS SNI/证书校验不受影响；`isBlockedIP` 补 CGNAT（100.64/10）、IETF 基准段（198.18/15）、0.0.0.0/8 与组播网段；dev 模式保持直连语义（本地 Harbor 形态不变）
@@ -37,6 +39,8 @@
 
 ### 新增
 
+- **备份任务失败/停滞告警**（P1-5.2）：prometheus 新增 `unideploy-backup` 告警组——`DatabaseBackupJobFailed`（kube_job_status_failed 10m，critical）与 `DatabaseBackupStale`（CronJob 26h 未调度，warning）；S3 备份在 DEPLOYMENT.md 升级为「生产必配」。备份脚本三件套此前只能静默失败，告警是「恢复能力可信」的最后一环（备份演练已验证脚本本身可用，见修复段）。promtool 校验 16 条规则通过
+
 - **前端暗黑模式**（P1-5）：全局主题切换（顶栏「切换主题」按钮，`data-theme` 落 localStorage 刷新保持）+ Ant Design dark algorithm 接入 ThemeContext；落地方式为 `--ud-mix-base` 随主题互换（浅色纯白/暗色深板岩），既有 `color-mix(... var(--ud-mix-base))` 的 tint 背景（表格斑马纹、pill 底色、卡片渐层等）零改动自动适配；暗色下逐页排查修补硬编码浅色残留（DORA 变更失败率告警卡改 color-mix 随主题自适应；登录页按设计保持浅色）。前端全量 546 用例 + `tsc -b --force` 全绿，镜像重建后浏览器实测：暗色文字/菜单/状态色对比正常、主题刷新持久化、浅暗双向切换
 - **Grafana 总览仪表盘**（观测栈收尾，评估结论：24+ 指标族已全量暴露但零消费面，最小落地为 provisioning 自动装配）：compose 新增 grafana 服务（127.0.0.1:3000，`GRAFANA_ADMIN_PASSWORD` 缺省 `unideploy-grafana-dev`），数据源与「UniDeploy 总览」仪表盘开箱即用（`deploy/grafana/`）——5xx 错误率、SSE 连接、DB 连接池、HTTP/部署/流水线速率、部署耗时与外部 API p95、outbox/platform_events 积压、ArgoCD 漂移、Redis 存活共 14 面板；compose 实测面板渲染正常（HTTP 面板可见 k6 压测尖峰）
 - **文档再同步**（P2 文档漂移修复，评测遗留最后一项）：PLATFORM_SNAPSHOT 迁移计数 38→48、repro-decrypt 残留引用清理（工具已移除）、制品存储 S3 现状与 artifact-migrate 入表、「上生产前必做」P0 六项逐项复核后全部标记闭环（🐛1/2/3/4/6/8 均已修，含本会话的 METRICS_TOKEN 与告警规则）；DEPLOYMENT.md 监控栈段落补 Grafana 与告警规则 12→14 条；CHANGELOG 补迁移 0039~0048 台账（原「缺 0040+」缺口闭环）
@@ -48,6 +52,7 @@
 
 ### 修复
 
+- **镜像变更 Git 双写一期（D1，发布流程改造 R-一期）**：部署/回滚/审批执行此前只把 `image.tag` 写入 ArgoCD Helm 参数——Git 里 `apps/<app>/values.yaml` 停在旧 tag，Git 与 live spec 持续漂移（「按 Git 重建得旧版本」「ArgoCD 对 image 永久 drift」）。新增 `CommitImageTag`：ArgoCD 写入成功后 best-effort 提交同一 tag 到 values 文件（仓库锁 + last_commit_id 乐观锁与在线编辑/接管写入互斥；YAML Node 原地改 tag，注释/键序/其余字段保留；tag 已一致 no-op）。提交失败不回滚部署——ArgoCD 参数仍是事实来源（patch 优先、双写为对账），仅告警日志提示 values 落后。单测 3 例（分离结构/整串镜像/no-op）+ 部署/回滚/审批三条链路集成断言
 - **备份恢复演练首次全流程通过**（上线判定门槛达成）：compose 网络内一次性 postgres:15 容器挂载真实三脚本（backup→verify→restore --clean）对开发库全量演练——28 张业务表恢复+逐表行数一致、restore --clean 幂等重放通过、演练库零残留，记录落 docs/RESTORE_DRILL.md（季度演练制）。**演练当场揪出两个脚本真缺陷并修复**：①backup.sh 库名提取 `${DATABASE_URL%%\?}` 仅匹配单字符后缀，带 `?sslmode=disable` 查询串时漏进备份文件名（改 `%%\?*`）；②verify.sh `dropdb` 位置参数遇带查询串 URI 回落本地 socket 致临时库残留（改 psql `DROP DATABASE WITH (FORCE)` 与建库同连接方式）；backups/ 入 .gitignore
 - **5.1 API token read scope 收敛**（P0-B）：原实现 read scope 放行全部 GET——只读 token 即可横读用户列表/审计日志/系统设置/凭证等管理合规面。改为 `sensitiveReadPrefixes` 管理面/合规面 GET 前缀清单（/users、/roles、/settings、/audit-logs、/credentials、/tokens）对 API Token 一律 403；业务只读（应用/环境/部署/流水线/制品等）不受影响。有意不新增「管理 scope」：API Token 面向自动化集成，管理操作应经人登入执行（偏离清单原文「独立 scope」方案，更简更严）。scope 门单测补 7 例
 - **5.4 RBAC 未知角色 fail-closed**（P0-B）：`BuiltinPermissions` 对未知角色原回退 developer 全套 11 项权限——未知角色只可能来自数据旁路（直改库/JWT 篡改），fail-open 使旁路身份获得全功权限。改为返回空权限集并拒绝；合法主角色恒为内置四角色，自定义角色走 user_roles 显式分配不受影响（fallbackRole=users.Role 主角色列的合法解析路径保留）

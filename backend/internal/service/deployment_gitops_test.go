@@ -130,10 +130,12 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 
 			// ---- 假 GitLab：模板仓 chart（templates-seed）+ 应用 values ----
 			var valuesContent string
+			var gitCommits []map[string]any
 			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				p, _ := url.PathUnescape(r.URL.EscapedPath())
 				switch {
+				case gitCommitsHandler(t, &gitCommits, r, p, w):
 				case strings.HasSuffix(p, "/repository/tree"):
 					files := []map[string]string{}
 					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, e error) error {
@@ -288,6 +290,9 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 					t.Fatal("workload change must not upsert")
 				default:
 				}
+				if len(gitCommits) != 0 {
+					t.Fatalf("blocked deployment must not commit values: %d", len(gitCommits))
+				}
 				return
 			case "wrong environment":
 				if err == nil || len(upserted) != 0 {
@@ -343,6 +348,8 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 			if err != nil || !handled {
 				t.Fatalf("new image did not complete: %v", err)
 			}
+			// D1 一期：ArgoCD 镜像参数写入后 values 文件双写新 tag（Git 期望与 live 对齐）
+			committedValuesTag(t, gitCommits, "apps/"+app.Name+"/values.yaml", "tag: v2", "tag: current")
 		})
 	}
 }
@@ -357,10 +364,12 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 			tx := db.Begin()
 			t.Cleanup(func() { tx.Rollback() })
 			var valuesContent string
+			var gitCommits []map[string]any
 			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				p, _ := url.PathUnescape(r.URL.EscapedPath())
 				switch {
+				case gitCommitsHandler(t, &gitCommits, r, p, w):
 				case strings.HasSuffix(p, "/repository/tree"):
 					files := []map[string]string{}
 					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, e error) error {
@@ -512,6 +521,9 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 				if _, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID); errx.Code(err) != 40901 || puts != 0 {
 					t.Fatalf("workload change must block execution: %v puts=%d", err, puts)
 				}
+				if len(gitCommits) != 0 {
+					t.Fatalf("blocked execution must not commit values: %d", len(gitCommits))
+				}
 				return
 			}
 			if scenario == "approval" {
@@ -534,6 +546,17 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 			}
 			if puts != wantPuts || record.Status != model.DeploymentStatusPending {
 				t.Fatalf("unified write failed: puts=%d status=%s err=%v", puts, record.Status, err)
+			}
+			// D1 一期：镜像变更路径（部署 v3 / 审批执行 v3 / 回滚重放目标记录镜像）
+			// 都双写 values；回滚目标即 v3 记录，假 Git 无状态故两次提交同为 v3
+			switch scenario {
+			case "rollback":
+				if len(gitCommits) != 2 {
+					t.Fatalf("rollback flow should commit values twice (deploy+rollback): %d", len(gitCommits))
+				}
+				committedValuesTag(t, gitCommits[len(gitCommits)-1:], "apps/"+app.Name+"/values.yaml", "tag: v3", "tag: current")
+			default:
+				committedValuesTag(t, gitCommits, "apps/"+app.Name+"/values.yaml", "tag: v3", "tag: current")
 			}
 		})
 	}

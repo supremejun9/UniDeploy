@@ -542,6 +542,7 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	if err != nil {
 		return err
 	}
+	s.commitImageTagGit(ctx, app, recordID, spec.ImageTag, record.Operator)
 	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, created, app, env)
 	s.startPolling(recordID, spec.Name, env)
 	return nil
@@ -861,6 +862,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	}
 
 	// 第三步：回滚指令已送达 ArgoCD，进入现有异步轮询收敛终态
+	s.commitImageTagGit(ctx, app, record.ID, spec.ImageTag, user.Username)
 	s.publishDeploymentEvent(ctx, model.TopicDeploymentRolledBack, record, app, env)
 	s.startPolling(record.ID, record.ArgoCDApplicationName, env)
 	logger.L.Info("发起回滚",
@@ -1088,6 +1090,27 @@ func (s *DeploymentService) patchOrEnsureApplication(ctx context.Context, client
 	return nil
 }
 
+// commitImageTagGit 镜像变更 Git 双写（D1 一期）：ArgoCD 镜像参数写入成功后，
+// 把新 tag 提交到 values 文件（Git 期望与 live spec 对齐，按 Git 重建即得当前
+// 版本）。best-effort：Git 提交失败不回滚部署——ArgoCD 参数仍是事实来源
+// （patch 优先，双写为对账），仅告警日志提示 values 落后于 live
+func (s *DeploymentService) commitImageTagGit(ctx context.Context, app *model.Application, recordID, imageTag, operator string) {
+	if s.applicationSvc == nil || app == nil || imageTag == "" {
+		return
+	}
+	committed, err := s.applicationSvc.CommitImageTag(ctx, app.ID, imageTag, operator, recordID)
+	switch {
+	case err != nil:
+		logger.L.Warn("镜像变更 Git 双写失败（ArgoCD 参数已生效，values 文件仍为旧 tag）",
+			zap.String("deployment", recordID), zap.String("app", app.Name),
+			zap.String("image_tag", imageTag), zap.Error(err))
+	case committed:
+		logger.L.Info("镜像变更已双写 Git values",
+			zap.String("deployment", recordID), zap.String("app", app.Name),
+			zap.String("image_tag", imageTag))
+	}
+}
+
 func (s *DeploymentService) authorize(env *model.Environment, user middleware.CurrentUser) error {
 	if env.IsProduction && user.Role == model.RoleDeveloper {
 		// 环境开启审批流时允许 developer 发起（由审批人把关），否则维持角色限制
@@ -1207,6 +1230,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 
 	// 外部系统已受理：与受理路径同构发布 created 事件并由 leader 拉起轮询
 	// （多副本非 leader 副本 startPolling 被 gate 拦截）
+	s.commitImageTagGit(ctx, app, record.ID, spec.ImageTag, record.Operator)
 	executed, err := s.deploys.FindByID(ctx, record.ID)
 	if err != nil {
 		return nil, err

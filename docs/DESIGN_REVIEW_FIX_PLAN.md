@@ -89,21 +89,21 @@
 
 ## P1：上线后首周（第 3 天起，🟡）
 
-### [ ] D1. 镜像变更走 Git 双写（两期）
+### [x] D1. 镜像变更走 Git 双写（两期）——一期已完成
 
 - **问题**：部署主链路名为 GitOps 实为命令式 API 写：镜像版本经 SetHelmParameters 直接 patch ArgoCD，从不提交 Git；gitops/writer.go 锁+乐观锁仅用于初始化/values。✅实证
 - **证据**：`backend/internal/service/deployment_service.go:1027-1045,815`
 - **修法（一期）**：镜像变更双写——writer 提交 Git + ArgoCD 自动 sync，命令式 patch 保留 fallback；（二期）观察稳定后裁剪 patch 路径
 - **验收**：部署后 Git 仓库含新镜像版本 commit；ArgoCD drift 对 image 无告警；按 Git 重建即得当前版本
 
-### [ ] 5.2. 备份告警闭环
+### [x] 5.2. 备份告警闭环——已完成
 
 - **问题**：backup-cronjob 注释称"Job Failed 触发告警"但 alerts.yml 14 条无一覆盖 kube_job/备份新鲜度；S3 未配时备份仅落同集群 RWO PVC 非异地。◇
 - **证据**：`deploy/k8s/backup-cronjob.yaml:3,140`
 - **修法**：补 KubeJobFailed + 备份新鲜度（latest backup age）告警；**备份产物直推 S3 异地（方案替换：现方案同集群 RWO PVC 兜底=集群挂则备份一起挂，灾备闭环是纸面的）**
 - **验收**：人为失败一次备份 → 告警到达；备份新鲜度规则 fire；备份产物可在对象存储独立读取
 
-### [ ] 5.7. compose 弱默认凭证架空强制校验
+### [x] 5.7. compose 弱默认凭证架空强制校验——已完成
 
 - **问题**：DB_PASSWORD/REDIS_PASSWORD/METRICS_TOKEN 全有 compose 默认值，"release 未配置即拒绝启动"被默认值绕过。◇
 - **证据**：`deploy/docker-compose.yml:12,45,113`
@@ -130,9 +130,11 @@
 
 ### 期次拆解
 
-#### [ ] R-一期（= P1-D1，双写）
+#### [x] R-一期（= P1-D1，双写）——已完成
 
 镜像变更双写：writer 提交 Git + ArgoCD sync，命令式 patch 保留为 fallback。前置依赖：3.1（P0-B，回滚补偿语义）先行；3.5（终态收敛 reconciler，P2）可并行。回滚动作同步改为「revert commit + patch fallback」。详见 P1-D1。
+
+**落地记录（2026-11-12）**：`ApplicationService.CommitImageTag` 在部署/回滚/审批执行三条链路 ArgoCD 写入成功后 best-effort 提交新 tag 到 values 文件（仓库锁+乐观锁、注释保留、no-op 免提交；失败仅告警不回滚部署）。与方案的偏差：回滚不采用 git revert，而是前向提交目标记录的 tag（values 单文件语义等价、免去 revert 冲突处理）；「ArgoCD sync 提交后同步」的自动同步时序与 R-2.1 patch 裁剪归二期。
 
 #### [ ] R-二期：发布语义收敛（上线后 2~4 周）
 
