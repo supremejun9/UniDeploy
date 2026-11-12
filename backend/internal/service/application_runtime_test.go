@@ -97,11 +97,9 @@ func TestApplicationListWithRuntime(t *testing.T) {
 	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
 		t.Fatal(err)
 	}
-	tx := db.Begin()
-	defer tx.Rollback()
 	seq := time.Now().UnixNano()
 	badName, okName := fmt.Sprintf("rt-lst-bad-%d", seq), fmt.Sprintf("rt-lst-ok-%d", seq)
-	// bad 应用：期望 1 副本 0 就绪 → unhealthy；ok 应用：集群无 Deployment → 0/0 healthy
+	// List 走 SWR 快照装配,缺失时异步补齐 goroutine 查库,须用连接池而非单连接 tx
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/apis/apps/v1/namespaces/rt-ns/deployments/"+badName {
@@ -116,17 +114,21 @@ func TestApplicationListWithRuntime(t *testing.T) {
 	defer server.Close()
 	kubeconfig := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: %s\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\nusers:\n- name: u\n  user: {}\n", server.URL)
 	env := model.Environment{Name: fmt.Sprintf("rt-lst-env-%d", seq), K8sKubeconfig: kubeconfig, IsActive: true}
-	if err := tx.Create(&env).Error; err != nil {
+	if err := db.Create(&env).Error; err != nil {
 		t.Fatal(err)
 	}
 	bad := model.Application{Name: badName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
 	ok := model.Application{Name: okName, CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: env.ID, Namespace: "rt-ns"}}
 	for _, a := range []*model.Application{&bad, &ok} {
-		if err := tx.Create(a).Error; err != nil {
+		if err := db.Create(a).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id IN ?", []string{bad.ID, ok.ID}).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
+	})
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), envs: repository.NewEnvironmentRepository(db)}
 	ctx := context.Background()
 
 	// 测试库为多用例共享：用名称前缀过滤隔离本用例数据（q 命中 name ILIKE）

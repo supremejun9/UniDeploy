@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -267,50 +266,27 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 	return s.SaveValues(ctx, id, SaveApplicationValues{Content: content, LastCommitID: in.LastCommitID, Message: "Update " + app.Name + " replicas and resource limits"}, operator)
 }
 
-// loadDeploymentConfig 装配展示用部署配置:读库内快照,缺失时同步拉取一次。
-// GitLab 抖动时快照命中即正常返回;仅快照缺失且同步失败才提示"尚未同步"。
+// loadDeploymentConfig 装配展示用部署配置(4.2 stale-while-revalidate):
+// 只读库内快照即时返回,请求路径零 GitLab 往返——快照缺失时标记"尚未同步"并
+// 触发异步补齐,过期(超 deploymentConfigSnapshotTTL)时先返回旧值再异步刷新。
+// 此前缺失时同步拉 Git,不可达仓库把列表/详情拖满 10s 超时(k6 K2 p95 坑)。
 // 编辑表单不走本函数——ApplicationEditor 打开时经 GetValues 实时读 GitLab。
 // 快照与 DeploymentConfig 有意共享指针:model 无写回路径,不存在写穿风险。
 func (s *ApplicationService) loadDeploymentConfig(ctx context.Context, app *model.Application) {
 	if app.DeploymentConfigSnapshot != nil {
 		app.DeploymentConfig = app.DeploymentConfigSnapshot
-		return
-	}
-	cfg, err := s.syncDeploymentConfigSnapshot(ctx, app)
-	if err != nil {
+	} else {
 		app.DeploymentConfigError = notSyncedDeploymentConfigMessage
-		return
 	}
-	// 直接装配同步结果,不再 FindByID 回读;synced_at 与落库时间同刻(库内由
-	// UpdateDeploymentConfigSnapshot 内部取 now,此处近似赋值,误差毫秒级)。
-	// 三列从 cfg 派生,口径与 repository 写入逻辑一致。
-	app.DeploymentConfig = cfg
-	now := time.Now()
-	app.DeploymentConfigSyncedAt = &now
-	app.DefaultReplicas = cfg.Replicas
-	if len(cfg.Containers) > 0 {
-		app.CPULimit, app.MemoryLimit = cfg.Containers[0].CPULimit, cfg.Containers[0].MemoryLimit
+	if snapshotNeedsRefresh(app) {
+		s.scheduleSnapshotRefresh(app.ID)
 	}
 }
 
+// loadDeploymentConfigs 装配列表部署配置:全部读库内快照(内存操作),
+// 缺失/过期的异步补齐由 scheduleSnapshotRefresh single-flight 去重
 func (s *ApplicationService) loadDeploymentConfigs(ctx context.Context, apps []model.Application) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var wg sync.WaitGroup
-	// 限制并发与总读取时间，单个仓库失败不影响其他应用的显示。
-	limit := make(chan struct{}, 4)
 	for i := range apps {
-		wg.Add(1)
-		go func(app *model.Application) {
-			defer wg.Done()
-			select {
-			case limit <- struct{}{}:
-				defer func() { <-limit }()
-				s.loadDeploymentConfig(ctx, app)
-			case <-ctx.Done():
-				app.DeploymentConfigError = "读取 GitOps YAML 配置超时，请刷新重试"
-			}
-		}(&apps[i])
+		s.loadDeploymentConfig(ctx, &apps[i])
 	}
-	wg.Wait()
 }

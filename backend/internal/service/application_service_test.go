@@ -262,14 +262,16 @@ func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	if err := db.AutoMigrate(&model.Application{}); err != nil {
 		t.Fatal(err)
 	}
-	tx := db.Begin()
-	defer tx.Rollback()
-	repo := repository.NewApplicationRepository(tx)
+	// Update 尾部 loadDeploymentConfig 会异步补齐快照(goroutine 查库),须用连接池而非单连接 tx
+	repo := repository.NewApplicationRepository(db)
 	binding := model.TakeoverBinding{Status: "registered", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/repo-edit/values.yaml", Namespace: "existing-namespace"}
 	app := model.Application{Name: "repo-edit", CreatedBy: "admin", Takeover: &binding}
 	if err := repo.Create(context.Background(), &app); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+	})
 	svc := &ApplicationService{apps: repo}
 	gitRepo, registryType, registryURL := "  https://git.example/source.git  ", "harbor", "https://harbor.example/team"
 	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &gitRepo, RegistryType: &registryType, RegistryURL: &registryURL}); err != nil {

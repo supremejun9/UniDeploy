@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
@@ -55,7 +60,8 @@ func newValuesGitServer(t *testing.T, body func(name string) string) *httptest.S
 	}))
 }
 
-// 快照命中:GitLab 已不可达时 Get 仍返回配置,不再报读取失败
+// 快照命中:GitLab 已不可达时 Get 仍返回配置,不再报读取失败。
+// 4.2 SWR 后请求路径不再同步拉取,快照由本测试预先落库。
 func TestGetFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
@@ -74,10 +80,12 @@ func TestGetFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	app.Takeover = &model.TakeoverBinding{Status: "registered", Namespace: name}
+	svc.storeDeploymentConfigSnapshot(context.Background(), &app, valuesYAML(name, 4))
 	ctx := context.Background()
 	first, err := svc.Get(ctx, app.ID)
-	if err != nil || first.DeploymentConfig == nil || first.DeploymentConfig.Replicas != 4 {
-		t.Fatalf("first load should sync snapshot: %+v %v", first, err)
+	if err != nil || first.DeploymentConfig == nil || first.DeploymentConfig.Replicas != 4 || first.DeploymentConfigError != "" {
+		t.Fatalf("snapshot hit should serve config: %+v %v", first.DeploymentConfig, err)
 	}
 	if first.DeploymentConfigSyncedAt == nil {
 		t.Fatal("synced_at missing after sync")
@@ -89,24 +97,26 @@ func TestGetFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 	}
 }
 
-// 快照缺失且 GitLab 不可达:给出"尚未同步"文案
+// 快照缺失且 GitLab 不可达:给出"尚未同步"文案,请求不被仓库拖住(SWR 异步补齐)
 func TestGetWithoutSnapshotAndUnreachableGitLab(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
 		t.Fatal(err)
 	}
-	tx := db.Begin()
-	defer tx.Rollback()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
 	repo := model.GitLabRepo{Name: "cfg2", URL: server.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "t"}
-	if err := tx.Create(&repo).Error; err != nil {
+	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
 	app := model.Application{Name: "orphan-app", CreatedBy: "admin"}
-	if err := tx.Create(&app).Error; err != nil {
+	if err := db.Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", repo.ID).Delete(&model.GitLabRepo{})
+	})
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
 	got, err := svc.Get(context.Background(), app.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -256,8 +266,9 @@ func TestSaveValuesUpdatesSnapshot(t *testing.T) {
 	}
 }
 
-// List 展示路径:GitLab 可达时同步快照,不可达后回退库内快照且无错误提示。
-// List 走 loadDeploymentConfigs 并发装配,同全量刷新测试须用连接池。
+// List 展示路径:快照命中即使 GitLab 不可达也无错误提示。
+// 4.2 SWR 后快照由本测试预先落库,请求路径零 Git 往返。
+// List 走 loadDeploymentConfigs 装配,须用连接池。
 func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
@@ -278,6 +289,8 @@ func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 		db.Unscoped().Where("id = ?", repo.ID).Delete(&model.GitLabRepo{})
 	})
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
+	app.Takeover = &model.TakeoverBinding{Status: "registered", Namespace: name}
+	svc.storeDeploymentConfigSnapshot(context.Background(), &app, valuesYAML(name, 5))
 	// 共享测试库含其他测试数据,按名定位目标应用,不依赖返回顺序
 	findItem := func(result *repository.ApplicationListResult) *model.Application {
 		for i := range result.Items {
@@ -293,8 +306,8 @@ func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstApp := findItem(first)
-	if firstApp == nil || firstApp.DeploymentConfig == nil || firstApp.DeploymentConfig.Replicas != 5 {
-		t.Fatalf("first list should sync snapshot: %+v %v", firstApp, err)
+	if firstApp == nil || firstApp.DeploymentConfig == nil || firstApp.DeploymentConfig.Replicas != 5 || firstApp.DeploymentConfigError != "" {
+		t.Fatalf("snapshot hit should serve config: %+v %v", firstApp, err)
 	}
 	server.Close()
 	second, err := svc.List(ctx, repository.ApplicationListFilter{Page: 1, PageSize: 10}, ApplicationListOptions{})
@@ -308,5 +321,156 @@ func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 			t.Fatal("list snapshot fallback: target app missing in second list")
 		}
 		t.Fatalf("list snapshot fallback failed: cfg=%+v err=%s", secondApp.DeploymentConfig, secondApp.DeploymentConfigError)
+	}
+}
+
+// ---- 4.2 stale-while-revalidate ----
+
+// swrSlowGitServer Git 端点每请求 sleep delay 才返回(模拟不可达/慢仓库),
+// values 文件 GET 按 app 名计数(其余请求 404)
+func swrSlowGitServer(t *testing.T, delay time.Duration) (*httptest.Server, func(name string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	counts := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		w.Header().Set("Content-Type", "application/json")
+		// r.URL.Path 已解码(%2F→/)
+		p := r.URL.Path
+		if i := strings.Index(p, "files/apps/"); i >= 0 && r.Method == http.MethodGet {
+			name := strings.TrimSuffix(strings.TrimPrefix(p[i:], "files/apps/"), "/values.yaml")
+			mu.Lock()
+			counts[name]++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(gitlab.File{Content: base64.StdEncoding.EncodeToString([]byte(valuesYAML(name, 9))), LastCommitID: "file-sha", CommitID: "repo-sha"})
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	t.Cleanup(server.Close)
+	return server, func(name string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return counts[name]
+	}
+}
+
+var swrNameSeq atomic.Int64
+
+func newSWRService(t *testing.T, gitURL string) (*ApplicationService, *model.Application, *gorm.DB) {
+	t.Helper()
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}); err != nil {
+		t.Fatal(err)
+	}
+	seq := swrNameSeq.Add(1)
+	repo := model.GitLabRepo{Name: fmt.Sprintf("swr-config-%d", seq), URL: gitURL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "t"}
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	app := model.Application{Name: fmt.Sprintf("swr-app-%d", seq), CreatedBy: "admin"}
+	if err := db.Create(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	// storeDeploymentConfigSnapshot 契约要求 Takeover 非空(读 Namespace)
+	app.Takeover = &model.TakeoverBinding{Status: "registered", Namespace: app.Name}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", repo.ID).Delete(&model.GitLabRepo{})
+	})
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
+	return svc, &app, db
+}
+
+// 快照缺失:请求路径零 Git 往返即时返回(缺失提示),异步补齐落库
+func TestSnapshotBackfillDoesNotBlockRequest(t *testing.T) {
+	server, _ := swrSlowGitServer(t, 3*time.Second)
+	svc, app, _ := newSWRService(t, server.URL)
+	items := []model.Application{*app}
+	start := time.Now()
+	svc.loadDeploymentConfigs(context.Background(), items)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("request path must not block on Git: %v", elapsed)
+	}
+	if items[0].DeploymentConfig != nil || !strings.Contains(items[0].DeploymentConfigError, "尚未同步") {
+		t.Fatalf("missing snapshot should flag not-synced: %+v err=%q", items[0].DeploymentConfig, items[0].DeploymentConfigError)
+	}
+	// 异步补齐:慢 Git(3s)完成落库
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		saved, err := svc.apps.FindByID(context.Background(), app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.DeploymentConfigSnapshot != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("async backfill did not persist snapshot within 8s")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// 快照过期:立即返回旧值,过期异步刷新
+func TestSnapshotStaleServedImmediately(t *testing.T) {
+	server, _ := swrSlowGitServer(t, 3*time.Second)
+	svc, app, db := newSWRService(t, server.URL)
+	svc.storeDeploymentConfigSnapshot(context.Background(), app, valuesYAML(app.Name, 2))
+	stale := time.Now().Add(-25 * time.Hour)
+	if err := db.Model(&model.Application{}).Where("id = ?", app.ID).Update("deployment_config_synced_at", stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	// store 只落库不回填内存,重载使快照/synced_at 就位
+	saved, err := svc.apps.FindByID(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*app = *saved
+	items := []model.Application{*app}
+	start := time.Now()
+	svc.loadDeploymentConfigs(context.Background(), items)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("stale snapshot must serve without waiting Git: %v", elapsed)
+	}
+	if items[0].DeploymentConfig == nil || items[0].DeploymentConfig.Replicas != 2 || items[0].DeploymentConfigError != "" {
+		t.Fatalf("stale snapshot should serve old value: %+v err=%q", items[0].DeploymentConfig, items[0].DeploymentConfigError)
+	}
+	// 异步刷新:synced_at 更新到阈值内
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		saved, err := svc.apps.FindByID(context.Background(), app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.DeploymentConfigSyncedAt != nil && time.Since(*saved.DeploymentConfigSyncedAt) < deploymentConfigSnapshotTTL {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("async refresh did not update synced_at within 8s")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// 后台全量刷新只拉缺失/过期应用,新鲜快照跳过
+func TestSyncDeploymentConfigSnapshotsSkipsFresh(t *testing.T) {
+	server, countFor := swrSlowGitServer(t, 0)
+	svc, fresh, db := newSWRService(t, server.URL)
+	svc.storeDeploymentConfigSnapshot(context.Background(), fresh, valuesYAML(fresh.Name, 1))
+	stale := model.Application{Name: fresh.Name + "-stale", CreatedBy: "admin"}
+	if err := db.Create(&stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", stale.ID).Delete(&model.Application{})
+	})
+	svc.SyncDeploymentConfigSnapshots(context.Background())
+	if got := countFor(fresh.Name); got != 0 {
+		t.Fatalf("fresh snapshot must be skipped by background sync: %d requests", got)
+	}
+	saved, err := svc.apps.FindByID(context.Background(), stale.ID)
+	if err != nil || saved.DeploymentConfigSnapshot == nil {
+		t.Fatalf("stale app must be synced: %+v %v", saved.DeploymentConfigSnapshot, err)
 	}
 }

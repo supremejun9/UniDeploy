@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -72,6 +73,10 @@ type ApplicationService struct {
 	// pullSecretRefresher 换绑镜像凭证后的拉取 Secret 刷新回调（可选装配）：
 	// 由部署服务实现，尽力刷新该应用各环境的 unideploy-regcred-<app> Secret
 	pullSecretRefresher func(context.Context, *model.Application)
+	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
+	// 同一应用并发触发只保留一个在跑，防列表请求风暴打爆 GitLab
+	snapshotRefreshMu      sync.Mutex
+	snapshotRefreshRunning map[string]struct{}
 }
 
 // SetPullSecretRefresher 装配换绑凭证后的拉取 Secret 刷新回调（main 装配点）

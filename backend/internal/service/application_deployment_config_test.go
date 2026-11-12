@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
@@ -136,8 +137,7 @@ func TestApplicationGitConfigSourceAndApproval(t *testing.T) {
 	if err := db.AutoMigrate(&model.Application{}, &model.GitLabRepo{}, &model.Environment{}); err != nil {
 		t.Fatal(err)
 	}
-	tx := db.Begin()
-	defer tx.Rollback()
+	// 4.2 SWR:Get 只读快照,缺失异步补齐 —— goroutine 走库,须用连接池而非单连接 tx
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/repository/branches/") {
 			_, _ = w.Write([]byte(`{"name":"master"}`))
@@ -155,25 +155,46 @@ func TestApplicationGitConfigSourceAndApproval(t *testing.T) {
 	}))
 	defer server.Close()
 	repo := model.GitLabRepo{Name: "config", URL: server.URL + "/team/config.git", DefaultBranch: "master", Purpose: model.GitLabRepoPurposeTemplate, Token: "test-token"}
-	if err := tx.Create(&repo).Error; err != nil {
+	if err := db.Create(&repo).Error; err != nil {
 		t.Fatal(err)
 	}
 	env := model.Environment{Name: "approval-env", ArgoCDURL: "https://unused", RequireApproval: true}
-	if err := tx.Create(&env).Error; err != nil {
+	if err := db.Create(&env).Error; err != nil {
 		t.Fatal(err)
 	}
 	ordinary := model.Application{Name: "ordinary-app", GitRepo: "https://source/repo.git", DefaultReplicas: 99, CPULimit: "wrong", MemoryLimit: "wrong", CreatedBy: "admin"}
 	adopted := model.Application{Name: "adopted-app", CreatedBy: "admin", Takeover: &model.TakeoverBinding{Status: "registered", RepoURL: repo.URL, Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/adopted-app/values.yaml", Namespace: "kr-local", EnvironmentID: env.ID}}
 	for _, app := range []*model.Application{&ordinary, &adopted} {
-		if err := tx.Create(app).Error; err != nil {
+		if err := db.Create(app).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id IN ?", []string{ordinary.ID, adopted.ID}).Delete(&model.Application{})
+		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
+		db.Unscoped().Where("id IN ?", []string{repo.ID}).Delete(&model.GitLabRepo{})
+	})
+	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
 	for _, app := range []*model.Application{&ordinary, &adopted} {
-		read, err := svc.Get(context.Background(), app.ID)
-		if err != nil || read.DeploymentConfig == nil || read.DefaultReplicas != 0 || read.CPULimit != "500m" {
-			t.Fatalf("did not use YAML: %+v %v", read, err)
+		// 快照缺失时请求不阻塞,轮询等待异步补齐后验证 YAML 来源
+		deadline := time.Now().Add(5 * time.Second)
+		var read *model.Application
+		for {
+			var err error
+			read, err = svc.Get(context.Background(), app.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read.DeploymentConfig != nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("snapshot not backfilled: %+v", read)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if read.DefaultReplicas != 0 || read.CPULimit != "500m" {
+			t.Fatalf("did not use YAML: %+v", read)
 		}
 		if (read.Takeover == nil) != (app.Takeover == nil) {
 			t.Fatal("repository resolution changed application type")
@@ -191,9 +212,12 @@ func TestApplicationGitConfigSourceAndApproval(t *testing.T) {
 		t.Fatalf("stale snapshot accepted: %v", err)
 	}
 	secondRepo := model.GitLabRepo{Name: "second-config", URL: server.URL + "/team/other.git", Purpose: model.GitLabRepoPurposeTemplate}
-	if err := tx.Create(&secondRepo).Error; err != nil {
+	if err := db.Create(&secondRepo).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", secondRepo.ID).Delete(&model.GitLabRepo{})
+	})
 	if _, err := svc.GetValues(context.Background(), ordinary.ID); errx.Code(err) != 40901 {
 		t.Fatalf("ambiguous normal repository selected: %v", err)
 	}
