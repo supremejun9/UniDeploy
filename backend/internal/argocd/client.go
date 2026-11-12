@@ -380,6 +380,52 @@ func removeHelmParameter(source map[string]any, key string) (bool, bool) {
 	return removed, true
 }
 
+// HelmParameterValue 读取应用清单 source / sources[].helm.parameters 中的参数值，
+// 多 source 时返回首个命中；未配置返回空串（Webhook 收敛前比对目标镜像用）
+func HelmParameterValue(app map[string]any, name string) string {
+	spec, _ := app["spec"].(map[string]any)
+	read := func(source map[string]any) string {
+		helm, ok := source["helm"].(map[string]any)
+		if !ok {
+			return ""
+		}
+		params, ok := helm["parameters"].([]any)
+		if !ok {
+			return ""
+		}
+		for _, p := range params {
+			param, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if key, _ := param["name"].(string); key == name {
+				value, _ := param["value"].(string)
+				return value
+			}
+		}
+		return ""
+	}
+	if source, ok := spec["source"].(map[string]any); ok {
+		if v := read(source); v != "" {
+			return v
+		}
+	}
+	sources, ok := spec["sources"].([]any)
+	if !ok {
+		return ""
+	}
+	for _, s := range sources {
+		source, ok := s.(map[string]any)
+		if !ok {
+			continue
+		}
+		if v := read(source); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // upsertHelmParameter 在单个 source 的 helm.parameters 中更新或追加参数；
 // source 无 helm 配置时补齐。返回是否命中了可写的 source
 func upsertHelmParameter(source map[string]any, key, value string) (bool, error) {

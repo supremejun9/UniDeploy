@@ -1,0 +1,86 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+)
+
+// 3.4: started_at 已写、ArgoCD 镜像参数未写完成的窗口内，外部 sync 的旧
+// Healthy/Synced Webhook 不得直接收敛 success——收敛前比对 ArgoCD 应用
+// image.tag 参数与记录目标镜像，防止「目标镜像未部署即标成功」
+func TestWebhookSuccessRequiresTargetImageParam(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	var paramTag atomic.Value
+	paramTag.Store("current")
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/v1/applications/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		tag, _ := paramTag.Load().(string)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]any{"name": strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")},
+			"spec": map[string]any{
+				"source": map[string]any{
+					"repoURL": "https://git.example.com/config.git", "targetRevision": "master", "path": "templates/generic",
+					"helm": map[string]any{"parameters": []any{map[string]any{"name": "image.tag", "value": tag}}},
+				},
+			},
+			"status": map[string]any{
+				"health":  map[string]string{"status": "Healthy"},
+				"sync":    map[string]string{"status": "Synced"},
+				"summary": map[string]any{"images": []string{"registry.example.com/team/app:" + tag}},
+			},
+		})
+	}))
+	t.Cleanup(argo.Close)
+
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", argo.URL, nil)
+	now := time.Now()
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID).
+		Updates(map[string]any{"image_tag": "v2", "started_at": &now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	apps := repository.NewApplicationRepository(db)
+	envs := repository.NewEnvironmentRepository(db)
+	deploys := repository.NewDeploymentRepository(db)
+	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
+
+	// Argocd 应用 image.tag 仍为旧镜像（外部 sync 滞后窗口）：不得收敛 success
+	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || handled {
+		t.Fatalf("stale external sync must not converge success: handled=%v err=%v", handled, err)
+	}
+	saved, err := deploys.FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusRunning {
+		t.Fatalf("record must stay running until target image deployed: %s", saved.Status)
+	}
+
+	// ArgoCD 参数写入目标镜像后，Healthy/Synced 正常收敛 success
+	paramTag.Store("v2")
+	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || !handled {
+		t.Fatalf("target image param must converge success: handled=%v err=%v", handled, err)
+	}
+	saved, err = deploys.FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusSuccess {
+		t.Fatalf("record should converge success: %s", saved.Status)
+	}
+}

@@ -630,3 +630,39 @@ func storedImageTag(spec map[string]any) string {
 	}
 	return ""
 }
+
+// 3.6: 回滚审批开关独立判定——rollback_require_approval=true 单独开启时
+// 回滚必须进入审批流（旧实现要求 RequireApproval && RollbackRequireApproval，
+// 只开回滚审批的配置被静默忽略，回滚直接执行）
+func TestRollbackApprovalFlagIndependent(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.DeploymentApproval{}); err != nil {
+		t.Fatal(err)
+	}
+	target := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "admin", "https://argo-unused.example.com", nil)
+	// 失败路径也要清残留：fixture 名随进程内计数器复用，残留会让重跑撞唯一名
+	t.Cleanup(func() {
+		db.Unscoped().Where("deployment_id NOT IN (SELECT id FROM deployment_records)").Delete(&model.DeploymentApproval{})
+		db.Unscoped().Where("environment_id = ?", target.EnvironmentID).Delete(&model.DeploymentRecord{})
+		db.Unscoped().Where("id = ?", target.EnvironmentID).Delete(&model.Environment{})
+		db.Unscoped().Where("id = ?", target.ApplicationID).Delete(&model.Application{})
+	})
+	if err := db.Model(&model.Environment{}).Where("id = ?", target.EnvironmentID).
+		Updates(map[string]any{"rollback_require_approval": true, "default_approvers": model.StringList{"ops-approver"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDeploymentService(
+		repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory,
+		repository.NewApprovalRepository(db), nil, time.Hour)
+	record, err := svc.RollbackDeployment(context.Background(), target.ID, RollbackInput{Reason: "回归排查"}, middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatalf("rollback with standalone approval flag should enter approval flow: %v", err)
+	}
+	if record.Status != model.DeploymentStatusPendingApproval {
+		t.Fatalf("standalone rollback approval flag ignored, status: %s", record.Status)
+	}
+	if record.RollbackFrom == nil || *record.RollbackFrom != target.ID {
+		t.Fatalf("rollback intent must link source record: %+v", record.RollbackFrom)
+	}
+}

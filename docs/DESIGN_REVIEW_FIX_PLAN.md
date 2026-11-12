@@ -171,8 +171,9 @@
 
 ## P2：上线后首月（🟢 按周排）
 
-### [ ] 4.2. 快照同步改 stale-while-revalidate
+### [x] 4.2. 快照同步改 stale-while-revalidate
 请求路径同步拉 Git 阻塞列表（application_service.go:283/300/324）+ 后台每 5 分钟对全部应用无差别全量拉取（application_deployment_config_sync.go:68）。列表只读快照，缺失/过期异步补，synced_at 过滤。◇
+落地：loadDeploymentConfig(s) 只读快照（内存装配），缺失返回「尚未同步」+ scheduleSnapshotRefresh 异步补齐（single-flight、30s 超时、失败仅日志）；TTL 24h（snapshotNeedsRefresh），后台周期任务跳过新鲜快照。测试：SWR 三态（缺失不阻塞/过期即时返回旧值+后台刷新/全量任务跳过新鲜）；3 个 tx 单连接旧测试转连接池+清理（goroutine 查库与 tx 冲突）。
 
 ### [ ] 4.3. Executor 统一 Cancel 语义
 buildkit 删 Job 而 shell/ssh_deploy 不删（取消后资源最长滞留 1.5h），三引擎取消/恢复各自实现。统一接口 Cancel。◇（buildkit.go:133 vs shell.go:81/ssh_deploy.go:153）
@@ -183,14 +184,17 @@ is_production 靠名字含 "prod" 推断（environment_service.go:302）；构�
 ### [ ] 3.5. 终态收敛 reconciler
 pollTimeout 固定 10 分钟，超时判 failed 即停止跟踪，其后集群实际成功无对齐。对齐 ExpireStaleApproved 模式补 reconciler。◇（deployment_service.go:84）
 
-### [ ] 3.4. Webhook 收敛校验目标镜像
+### [x] 3.4. Webhook 收敛校验目标镜像
 started_at 已写、ArgoCD 未写完成的窗口内，外部 sync 旧 Healthy 即标 success，且不校验 GitOpsImage。收敛时比对目标镜像。◇（deployment_service.go:861,884）
+落地：success 收敛前读 ArgoCD 应用清单 `image.tag` 参数与记录 ImageTag 比对（argocd.HelmParameterValue，source/sources 双形态），不匹配视为外部 sync 不收敛；存量 GitOpsImage 记录维持 live 镜像校验路径。
 
-### [ ] 3.6. 回滚审批开关独立判定
+### [x] 3.6. 回滚审批开关独立判定
 `RequireApproval && RollbackRequireApproval` 使"只开回滚审批"配置静默失效。◇（deployment_service.go:717,1074）
+落地：审批流入口与 authorizeRollback（developer 生产回滚申请）两处改 `env.RollbackRequireApproval` 独立判定；默认免审批与 ops/admin 快速通道语义不变。
 
-### [ ] 3.7. 审批链 order 校验
+### [x] 3.7. 审批链 order 校验
 CurrentStep > 0 判链 + order=0 旁路即整链退化单级。迁移校验 order ≥ 1。◇（approval_repository.go:244）
+落地：ApproveTx/RejectTx 改按 approval_steps 行存在性判链（hasApprovalStepsTx，current_step 值不可信）；迁移 0049 将含 order ≤ 0 的存量 approval_steps_config 置空回退单级（写入侧 Validate 本就要求正整数）。
 
 ### [ ] 5.3. NetworkPolicy + HPA
 全仓库无 NetworkPolicy（/metrics、Redis 6379 无策略兜底）；副本硬编码 2 无 HPA。◇

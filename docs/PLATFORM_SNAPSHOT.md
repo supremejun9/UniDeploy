@@ -58,7 +58,7 @@ UniDeploy/
 │   │   └── reencrypt/       # 📌 密钥轮换工具（67 行）
 │   ├── internal/            # 24 个业务包（见「三、模块清单」）
 │   ├── pkg/                 # 8 个基础工具包（crypto/database/errx/jwtx/logger/response/rt/safego）
-│   ├── migrations/          # 48 个 SQL 迁移（0001~0048）
+│   ├── migrations/          # 49 个 SQL 迁移（0001~0049）
 │   └── tests/               # e2e 1 + integration 52 + k6 压测脚本 7（含造数 setup/）
 ├── frontend/
 │   ├── src/                 # api/auth/components/layouts/pages/router/stores/test/theme/types/utils
@@ -118,7 +118,7 @@ UniDeploy/
 | `cmd/reencrypt/` 📌 | 1 | 密钥轮换 CLI：`--dry-run` 校验→单事务回写，完成后提示更新 SECRET_ENCRYPT_KEY |
 | `cmd/artifact-migrate/` 📌 | 1 | 制品存储 local→S3 迁移 CLI：DB artifacts 记录为对账锚点，`--dry-run`/`--verify-only` 三态、逐对象 sha256 校验（runbook 见 docs/DEPLOYMENT.md） |
 | `pkg/` | 15 | crypto(AES-GCM enc:v1)、database、errx、jwtx、logger(zap+trace)、response、rt(重试)、safego(panic 隔离 goroutine) |
-| `migrations/` | 48 | 0001~0048；0028/0029 重号文件已拆分修复（🐛3 已闭）；0039~0044 Native 构建+凭证+基础镜像+DAG 编排/审批，0045~0048 性能索引（CONCURRENTLY 不锁写，不能在事务块内执行） |
+| `migrations/` | 49 | 0001~0049；0028/0029 重号文件已拆分修复（🐛3 已闭）；0039~0044 Native 构建+凭证+基础镜像+DAG 编排/审批，0045~0048 性能索引（CONCURRENTLY 不锁写，不能在事务块内执行），0049 审批链 order 校验清理（3.7） |
 
 ### 前端 / 部署 / 其他
 
@@ -789,7 +789,7 @@ prometheus（compose/k8s 静态/k8s SD/ServiceMonitor 4 形态 + alerts.yml 9 �
 | 1 | 加固/移除 `repro-decrypt` | 🐛1 | ✅ 工具已移除（cmd/ 仅剩 server/reencrypt/artifact-migrate） |
 | 2 | SECRET_ENCRYPT_KEY 缺失 fail-fast | 🐛2 | ✅ `checkEncryptKey` release 拒绝启动 + 占位串校验（config_test.go TestCheckEncryptKey） |
 | 3 | 修复迁移版本号重复 | 🐛3 | ✅ 已合并为单一 0028/0029 文件 |
-| 4 | README 迁移计数修正 | 🐛8 | ✅ 已修正；本轮再同步至 0001~0048 |
+| 4 | README 迁移计数修正 | 🐛8 | ✅ 已修正；本轮再同步至 0001~0049 |
 | 5 | /metrics 鉴权 | 🐛4 | ✅ release 强制 METRICS_TOKEN（P1-6），Prometheus/ServiceMonitor bearer 已接线 |
 | 6 | platform_events 告警规则 | 🐛6 | ✅ PlatformEventsPendingBacklog / OldestPendingTooOld / DispatchFailuresHigh 在位（alerts.yml 现 14 条） |
 

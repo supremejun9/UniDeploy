@@ -747,8 +747,9 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	// 回滚审批独立开关（rollback_require_approval，默认 false）：
 	// 回滚是故障恢复动作而非变更动作，默认免审批以保证 MTTR；
 	// reason 记录在 description 与操作日志中（审计），rollback_from 关联原始记录。
-	// 强管控环境可显式开启，此时回滚与部署同样走审批流（含审批链，R22）
-	if env.RequireApproval && env.RollbackRequireApproval {
+	// 独立于部署审批开关（require_approval）判定（3.6）：只开回滚审批的
+	// 环境回滚同样走审批流（含审批链，R22）
+	if env.RollbackRequireApproval {
 		chainSteps := expandApprovalChain(env)
 		if len(chainSteps) == 0 && len(env.DefaultApprovers) == 0 {
 			return nil, errx.Validation("该环境已开启审批，但未配置审批人（default_approvers 或审批链）")
@@ -917,6 +918,22 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 		health, sync = liveStatus.Health, liveStatus.Sync
 	}
 	if status := argocd.IsTerminalArgoStatus(health, sync); status != "" {
+		// 3.4: started_at 已写、ArgoCD 镜像参数未写完成的窗口内，外部 sync 的旧
+		// Healthy/Synced 不得直接收敛 success——收敛前比对应用 image.tag 参数
+		// 与记录目标镜像（带 GitOpsImage 的存量记录已在上方按 live 镜像校验）
+		if status == model.DeploymentStatusSuccess && record.GitOpsImage == "" {
+			env, e := s.envs.FindByID(ctx, record.EnvironmentID)
+			if e != nil {
+				return nil, false, e
+			}
+			manifest, e := s.argo(env).GetApplication(ctx, appName)
+			if e != nil {
+				return nil, false, e
+			}
+			if argocd.HelmParameterValue(manifest, "image.tag") != record.ImageTag {
+				return record, false, nil
+			}
+		}
 		now := time.Now()
 		updated, err := s.deploys.UpdateStatusIfActive(ctx, record.ID, status, &now)
 		if err != nil {
@@ -1130,7 +1147,8 @@ func (s *DeploymentService) authorizeRollback(env *model.Environment, user middl
 	if !env.IsProduction || user.Role != model.RoleDeveloper {
 		return nil
 	}
-	if env.RequireApproval && env.RollbackRequireApproval {
+	// 3.6: 回滚审批开关独立判定，不再叠加 require_approval
+	if env.RollbackRequireApproval {
 		return nil
 	}
 	return errx.Forbidden("生产环境回滚需要运维或管理员权限（或由管理员为环境开启回滚审批后发起申请）")
