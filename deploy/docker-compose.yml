@@ -9,7 +9,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: unideploy
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——本地开发请在 deploy/.env 设 DB_PASSWORD=change-me-strong-password，生产配置强值（未配置即拒绝启动，P1-5.7）}
       POSTGRES_DB: unideploy
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -42,10 +42,10 @@ services:
       - --requirepass
       # dev 默认密码仅隔离本机 compose 网络；生产必须经 .env 的 REDIS_PASSWORD 覆盖
       # （k8s 形态 requirepass 必配，见 deploy/k8s/redis.yaml）
-      - "${REDIS_PASSWORD:-unideploy-redis-dev}"
+      - "${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}"
     environment:
       # healthcheck 认证用（redis-cli -a）
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-unideploy-redis-dev}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
@@ -110,12 +110,12 @@ services:
       APP_MODE: release
       # /metrics 抓取鉴权：release 模式启动强制校验（未配置即拒绝启动）；
       # 与 prometheus-compose.yml 的 __METRICS_TOKEN__ 渲染占位同源，生产改 .env
-      METRICS_TOKEN: ${METRICS_TOKEN:-unideploy-metrics-dev}
+      METRICS_TOKEN: ${METRICS_TOKEN:?缺少 METRICS_TOKEN——本地开发请在 deploy/.env 设 METRICS_TOKEN=unideploy-metrics-dev，生产配置强值（release 未配置拒绝启动，P1-5.7）}
       SERVER_PORT: "8080"
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: unideploy
-      DB_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      DB_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——本地开发请在 deploy/.env 设 DB_PASSWORD=change-me-strong-password，生产配置强值（未配置即拒绝启动，P1-5.7）}
       DB_NAME: unideploy
       # compose 内网明文可接受：prefer 先尝试 SSL、失败自动回退，不得使用 disable
       DB_SSLMODE: prefer
@@ -123,7 +123,7 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       REDIS_ADDR: redis:6379 # 多副本必配：票据/限流/GitOps 分布式锁共享存储；置空则退回单副本内存模式（GitOps 并发锁仅单副本安全）
       # 与 redis 服务 requirepass 同源，两侧须一致（dev 缺省 unideploy-redis-dev，生产改 .env）
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-unideploy-redis-dev}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}
       # 对象存储（git_clone 工作区中转）：compose 内网明文，S3_SECURE 留空即 http；
       # 桶名默认 unideploy-workspace，平台启动时自动创建
       S3_ENDPOINT: minio:9000
@@ -190,7 +190,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        sed "s|__METRICS_TOKEN__|${METRICS_TOKEN:-unideploy-metrics-dev}|g" \
+        sed "s|__METRICS_TOKEN__|${METRICS_TOKEN:?缺少 METRICS_TOKEN——本地开发请在 deploy/.env 设 METRICS_TOKEN=unideploy-metrics-dev，生产配置强值（release 未配置拒绝启动，P1-5.7）}|g" \
             /etc/prometheus/prometheus.yml.example > /tmp/prometheus.yml
         exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.retention.time=15d
     volumes:

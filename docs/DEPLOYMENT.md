@@ -309,10 +309,10 @@ HTTPS 同方式一第 6 步（certbot --nginx）。
 | 层 | 频率 | 保留 | 载体 |
 |:--|:--|:--|:--|
 | PVC 本地 | 每日 02:00（Asia/Shanghai） | 最近 7 份 | `unideploy-db-backup` PVC（5Gi） |
-| 对象存储（可选） | 每日 02:00 备份后自动上传 | 30 天（按文件名日期前缀自动清理） | S3 兼容（AWS S3 / MinIO / OSS / COS，经 s5cmd） |
+| 对象存储（**生产必配**） | 每日 02:00 备份后自动上传 | 30 天（按文件名日期前缀自动清理） | S3 兼容（AWS S3 / MinIO / OSS / COS，经 s5cmd） |
 
-- 实现见 `deploy/k8s/backup-cronjob.yaml`（`pg_dump -Fc` custom 格式，支持并行恢复）；备份失败 Job 标记 Failed，`backoffLimit: 0` 不重试堆积
-- **对象存储为可选降级设计**：`unideploy-secrets` 中 `S3_BUCKET` 为空 = 仅 PVC 备份；配置 `S3_ENDPOINT` / `S3_BUCKET` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` 后自动启用上传。生产务必配置——PVC 与数据库同集群，磁盘故障时两者可能一起丢失
+- 实现见 `deploy/k8s/backup-cronjob.yaml`（`pg_dump -Fc` custom 格式，支持并行恢复）；备份失败 Job 标记 Failed，`backoffLimit: 0` 不重试堆积；**失败与停摆告警见 `deploy/prometheus/alerts.yml` 的 `unideploy-backup` 组**（DatabaseBackupJobFailed / DatabaseBackupStale，依赖 kube-state-metrics，5.2）
+- **对象存储机制保留可选降级**（本地/演示形态可不配），但**生产环境必配**（P1-5.2）：PVC 与数据库同集群，磁盘故障时两者可能一起丢失——`unideploy-secrets` 中 `S3_BUCKET` 为空 = 仅 PVC 备份；配置 `S3_ENDPOINT` / `S3_BUCKET` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` 后自动启用异地上传
 - 上传失败时本地文件保留（不进清理步骤）、Job 非零退出，人工从 PVC 补传即可
 - 单机/Compose 形态用根目录 `scripts/db-backup/`（backup.sh / restore.sh / verify.sh）
 

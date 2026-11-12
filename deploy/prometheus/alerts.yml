@@ -158,3 +158,29 @@ groups:
         annotations:
           summary: "Redis 连接失败"
           description: "实例 {{ $labels.instance }} 的 Redis 已连续 1 分钟不可用，多副本部署时分布式锁会失效（跨副本 GitOps 写互斥丢失），WS 票据 fail-closed"
+
+  - name: unideploy-backup
+    rules:
+      # 9. 数据库备份 Job 失败（5.2 闭环）：backup-cronjob 失败时容器非零退出、Job 标记
+      # Failed（backoffLimit: 0 不重试堆积），此前无任何规则消费该信号——备份失败静默。
+      # 指标来源 kube-state-metrics（kube_job_*），未部署 KSM 时本组规则不生效，
+      # 属部署前置件（与 P2-5 网络隔离等 k8s 侧增强同批规划）
+      - alert: DatabaseBackupJobFailed
+        expr: kube_job_status_failed{job_name=~"unideploy-db-backup.*"} > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "数据库备份 Job 失败"
+          description: "备份 Job {{ $labels.job_name }} 处于 Failed 状态超过 10 分钟（backoffLimit=0 不重试），灾备链路中断，请查看 Job 日志（常见：数据库不可达 / 对象存储上传失败）"
+
+      # 10. 备份新鲜度（5.2 闭环）：每日 02:00 一轮，26 小时无新调度即视为备份停摆
+      # （容忍一次调度抖动）；覆盖「CronJob 被暂停/删除/调度器故障」等 Job Failed 抓不到的静默失效
+      - alert: DatabaseBackupStale
+        expr: time() - kube_cronjob_status_last_schedule_time{cronjob="unideploy-db-backup"} > 26 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "数据库备份超期未调度"
+          description: "备份 CronJob 已 {{ $value | humanizeDuration }} 未产生新调度（阈值 26 小时），检查 CronJob 是否被暂停/删除或 kube-scheduler 异常"
