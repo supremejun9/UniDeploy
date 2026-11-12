@@ -104,6 +104,13 @@ spec:
           envFrom:
             - secretRef:
                 name: unideploy-secrets
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 132
           livenessProbe:
             # 存活探针：/healthz 仅证明进程存活，不查依赖（DB 抖动不应触发容器重启）
             httpGet:

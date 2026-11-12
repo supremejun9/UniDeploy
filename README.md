@@ -193,8 +193,9 @@ cd frontend && npm run lint && npm test && npm run build
 
 ## 数据库迁移
 
-- 开发环境：`DB_AUTO_MIGRATE=true`（默认），GORM 自动建表
-- 生产环境：`DB_AUTO_MIGRATE=false`，按序执行 `backend/migrations/`（当前 0001~0038，全部幂等脚本；0028、0029 已合并原同号文件，无重号；0033 起的索引迁移用 CONCURRENTLY 不锁写，需逐文件单语句执行，不能包在事务里）
+- 开发、compose、生产统一使用内嵌 SQL 迁移：默认 `DB_AUTO_MIGRATE=false`、`DB_MIGRATE_ENABLED=true`，启动时按 `schema_migrations` 只执行未应用版本；多副本启动由数据库 advisory lock 串行化
+- `DB_AUTO_MIGRATE=true` 会拒绝启动；GORM AutoMigrate 仅供测试建库与模型漂移比对。仅当 schema 由外部流程管理时，才显式设置 `DB_MIGRATE_ENABLED=false`
+- 无版本表的存量库首次接管会重放全部历史 SQL，包括数据回填；升级前备份并在数据库副本演练，详见部署文档「数据库迁移」
 - 新增表/字段必须同时补迁移文件，漂移门禁测试与 CI 会拦截不同步的改动
 
 ## 在途记录清理策略

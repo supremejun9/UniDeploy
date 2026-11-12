@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 
 	"github.com/unideploy/unideploy/migrations"
 	"github.com/unideploy/unideploy/pkg/database"
@@ -65,8 +67,42 @@ func countMigrations(t *testing.T, db *sql.DB, query string, args ...any) int {
 	return n
 }
 
-// TestMigrateExecutorFreshAndIdempotent 空库全量执行（覆盖多语句文件 0039/0042/0044
-// 的产物断言），二次执行幂等跳过
+func TestMigrateExecutorAdoptsAutoMigrateSchema(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	db := freshMigrateDB(t, "migrator_adopt")
+	legacy, err := gorm.Open(postgres.New(postgres.Config{Conn: db}), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.AutoMigrate(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO environments (id, name, k8s_cluster_url, k8s_kubeconfig, argocd_url, argocd_token, registry_url, is_production)
+		VALUES ('00000000-0000-0000-0000-000000000511', 'legacy-dev', '', '', '', '', '', false),
+		('00000000-0000-0000-0000-000000000512', 'legacy-prod', '', '', '', '', '', false)`); err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped, err := database.RunMigrationsFS(migrations.FS, ".", migrateTestDSN(t, "migrator_adopt"))
+	if err != nil {
+		t.Fatalf("存量 AutoMigrate 库接管失败: %v", err)
+	}
+	if applied == 0 || skipped != 0 {
+		t.Fatalf("首次接管 applied=%d skipped=%d", applied, skipped)
+	}
+	if n := countMigrations(t, db, "SELECT count(*) FROM environments WHERE name='legacy-dev' AND NOT is_production"); n != 1 {
+		t.Fatal("普通环境数据应保留")
+	}
+	if n := countMigrations(t, db, "SELECT count(*) FROM environments WHERE name='legacy-prod' AND is_production"); n != 1 {
+		t.Fatal("历史 0015 迁移应执行生产环境回填")
+	}
+	applied2, skipped2, err := database.RunMigrationsFS(migrations.FS, ".", migrateTestDSN(t, "migrator_adopt"))
+	if err != nil || applied2 != 0 || skipped2 != applied {
+		t.Fatalf("二次启动应全部跳过: applied=%d skipped=%d err=%v", applied2, skipped2, err)
+	}
+}
+
 func TestMigrateExecutorFreshAndIdempotent(t *testing.T) {
 	if testDB == nil {
 		t.Skip("集成测试未初始化")

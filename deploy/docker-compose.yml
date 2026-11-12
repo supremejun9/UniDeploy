@@ -119,7 +119,8 @@ services:
       DB_NAME: unideploy
       # compose 内网明文可接受：prefer 先尝试 SSL、失败自动回退，不得使用 disable
       DB_SSLMODE: prefer
-      DB_AUTO_MIGRATE: "true" # 首次启动建表；升级可保持 true（GORM AutoMigrate 幂等）
+      DB_AUTO_MIGRATE: "false"
+      DB_MIGRATE_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       REDIS_ADDR: redis:6379 # 多副本必配：票据/限流/GitOps 分布式锁共享存储；置空则退回单副本内存模式（GitOps 并发锁仅单副本安全）
       # 与 redis 服务 requirepass 同源，两侧须一致（dev 缺省 unideploy-redis-dev，生产改 .env）

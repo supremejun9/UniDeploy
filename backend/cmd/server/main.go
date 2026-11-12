@@ -74,13 +74,8 @@ func main() {
 	if err != nil {
 		logger.L.Fatal("连接数据库失败", zap.Error(err))
 	}
-	if cfg.Database.AutoMigrate {
-		if err := database.AutoMigrate(db); err != nil {
-			logger.L.Fatal("数据库自动迁移失败", zap.Error(err))
-		}
-	} else if cfg.Database.MigrateEnabled {
-		// 生产 SQL 迁移路径：启动时按 schema_migrations 版本表执行未应用迁移。
-		// 失败 Fatal 退出（K8s 重启重试），绝不带着未完成的 schema 起服务
+	if cfg.Database.MigrateEnabled {
+		// 迁移失败必须退出，不能带着未完成的 schema 起服务。
 		if err := database.RunMigrations(cfg); err != nil {
 			logger.L.Fatal("SQL 迁移执行失败", zap.Error(err))
 		}

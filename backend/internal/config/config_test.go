@@ -7,6 +7,29 @@ import (
 	"github.com/unideploy/unideploy/pkg/crypto"
 )
 
+func TestDatabaseMigrationDefaults(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("DB_AUTO_MIGRATE", "")
+	t.Setenv("DB_MIGRATE_ENABLED", "")
+	cfg := Load()
+	if cfg.Database.AutoMigrate || !cfg.Database.MigrateEnabled {
+		t.Fatalf("启动应默认使用 SQL 迁移: %+v", cfg.Database)
+	}
+}
+
+func TestValidateDatabaseMigration(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := &Config{Database: DatabaseConfig{AutoMigrate: true, MigrateEnabled: enabled}}
+		if err := cfg.ValidateDatabaseMigration(); err == nil {
+			t.Fatal("运行时不得启用 AutoMigrate")
+		}
+	}
+	cfg := &Config{Database: DatabaseConfig{MigrateEnabled: true}}
+	if err := cfg.ValidateDatabaseMigration(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // JWT 签名密钥强度校验：HS256 下短密钥可被离线爆破，
 // release 模式据此拒绝启动（ValidateJWTSecret 只负责强度判定）
 func TestValidateJWTSecret(t *testing.T) {

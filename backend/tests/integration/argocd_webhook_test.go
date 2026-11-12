@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +37,55 @@ func waitDeploymentStarted(t *testing.T, id string) {
 
 func TestArgoCDWebhook(t *testing.T) {
 	server := newTestServer(t, withWebhookToken("whs-secret"))
-	argocdSrv, _ := startFakeArgoCDForRollback(t)
+	var mu sync.Mutex
+	applications := make(map[string]map[string]any)
+	written := make(chan struct{}, 2)
+	argocdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/applications":
+			var application map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&application); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			metadata := application["metadata"].(map[string]any)
+			applications[metadata["name"].(string)] = application
+			written <- struct{}{}
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut:
+			var application map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&application); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
+			applications[name] = application
+			written <- struct{}{}
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet:
+			name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
+			application, ok := applications[name]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(application)
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(argocdSrv.Close)
+	waitWritten := func() {
+		t.Helper()
+		select {
+		case <-written:
+		case <-time.After(10 * time.Second):
+			t.Fatal("ArgoCD 应用清单未在 10 秒内写入")
+		}
+	}
 	// 应用/环境名带运行内唯一后缀：-count=N 重跑时固定名会撞共享库唯一约束
 	uniq := fmt.Sprintf("%d", time.Now().UnixNano())
 	appID, envID := createAppAndEnv(t, server, "webhook-svc-"+uniq, "staging-wh-"+uniq, argocdSrv.URL)
@@ -70,8 +121,9 @@ func TestArgoCDWebhook(t *testing.T) {
 	})
 
 	t.Run("Webhook 推送 Healthy+Synced 快速置为 success", func(t *testing.T) {
-		start := time.Now()
 		waitDeploymentStarted(t, record.ID)
+		waitWritten()
+		start := time.Now()
 		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
 			"type": "ApplicationStatusChanged",
 			"application": map[string]any{
@@ -120,6 +172,7 @@ func TestArgoCDWebhook(t *testing.T) {
 		}
 		_ = json.Unmarshal(env.Data, &rec)
 		waitDeploymentStarted(t, rec.ID)
+		waitWritten()
 		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
 			"application": map[string]any{
 				"metadata": map[string]any{"name": rec.Name},

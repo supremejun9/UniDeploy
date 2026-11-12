@@ -52,9 +52,7 @@ type DatabaseConfig struct {
 	Name        string
 	SSLMode     string
 	AutoMigrate bool
-	// MigrateEnabled DB_MIGRATE_ENABLED：仅 DB_AUTO_MIGRATE=false 时生效，启动时按
-	// schema_migrations 版本表执行内嵌 SQL 迁移（pkg/database.RunMigrations），
-	// 取代生产人工 psql。默认 false 保持既有部署行为不变；AutoMigrate=true 时忽略本开关
+	// SQL 迁移默认启用；仅由外部管理 schema 时显式关闭。
 	MigrateEnabled bool
 }
 
@@ -332,15 +330,14 @@ func Load() *Config {
 			DocsEnabled: getEnvBool("SWAGGER_ENABLED", mode != "release", release),
 		},
 		Database: DatabaseConfig{
-			Host:        getEnvString("DB_HOST", "localhost"),
-			Port:        getEnvString("DB_PORT", "5432"),
-			User:        getEnvString("DB_USER", "unideploy"),
-			Password:    getEnvString("DB_PASSWORD", "unideploy"),
-			Name:        getEnvString("DB_NAME", "unideploy"),
-			SSLMode:     ResolveDBSSLMode(os.Getenv("DB_SSLMODE"), release),
-			AutoMigrate: getEnvBool("DB_AUTO_MIGRATE", true, release),
-			// 默认关闭：生产灰度开启，compose/开发走 AutoMigrate 不受影响
-			MigrateEnabled: getEnvBool("DB_MIGRATE_ENABLED", false, release),
+			Host:           getEnvString("DB_HOST", "localhost"),
+			Port:           getEnvString("DB_PORT", "5432"),
+			User:           getEnvString("DB_USER", "unideploy"),
+			Password:       getEnvString("DB_PASSWORD", "unideploy"),
+			Name:           getEnvString("DB_NAME", "unideploy"),
+			SSLMode:        ResolveDBSSLMode(os.Getenv("DB_SSLMODE"), release),
+			AutoMigrate:    getEnvBool("DB_AUTO_MIGRATE", false, release),
+			MigrateEnabled: getEnvBool("DB_MIGRATE_ENABLED", true, release),
 		},
 		JWT: JWTConfig{
 			Secret: getEnvString("JWT_SECRET", ""),
@@ -489,7 +486,17 @@ func (c *Config) ValidateRedisRequirement() error {
 	return nil
 }
 
+func (c *Config) ValidateDatabaseMigration() error {
+	if c.Database.AutoMigrate {
+		return fmt.Errorf("DB_AUTO_MIGRATE=true 不再支持服务启动；请设置 DB_AUTO_MIGRATE=false、DB_MIGRATE_ENABLED=true 使用 SQL 迁移")
+	}
+	return nil
+}
+
 func (c *Config) validate() {
+	if err := c.ValidateDatabaseMigration(); err != nil {
+		log.Fatal(err)
+	}
 	if c.JWT.Secret == "" {
 		if c.IsRelease() {
 			log.Fatal("JWT_SECRET 必须在 release 模式下显式配置")

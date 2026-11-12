@@ -21,7 +21,7 @@ import (
 	"github.com/unideploy/unideploy/pkg/logger"
 )
 
-// 生产 DB_AUTO_MIGRATE=false 的 SQL 迁移执行器：替代人工 psql。
+// 所有运行环境共用的版本化 SQL 迁移执行器。
 //
 // 语义：
 //   - 版本表 schema_migrations 记录已应用版本，按文件名前缀版本号升序只执行未应用文件
@@ -36,8 +36,7 @@ import (
 //     避免坏索引随"重放成功"永久留存
 //   - 会话级 advisory lock 互斥：滚动更新多副本同时启动时后到者阻塞等待，不并发竞争
 //
-// 存量库（人工 psql 已建表但无版本表）首次开启时重放全部历史迁移——迁移脚本
-// 全部 IF NOT EXISTS / IF EXISTS 幂等，重放无副作用，此后版本表接管增量。
+// 无版本表的存量库首次开启会重放历史迁移，包括数据回填；接管前须备份并在副本演练。
 
 var (
 	// migrationFileName 迁移文件名规范：0001_init.sql → version=1
@@ -63,8 +62,7 @@ const lockPollInterval = 200 * time.Millisecond
 // migrationTimeout 全量重放（存量库首次开启 44+ 个文件，含 CONCURRENTLY 索引构建）的预算
 const migrationTimeout = 10 * time.Minute
 
-// RunMigrations 用当前配置的数据库连接执行内嵌迁移。AutoMigrate 优先于本函数：
-// 调用方（cmd/server）保证两者互斥，AutoMigrate=true 时不会走到这里
+// RunMigrations 用当前配置的数据库连接执行内嵌 SQL 迁移。
 func RunMigrations(cfg *config.Config) error {
 	_, _, err := RunMigrationsFS(migrations.FS, ".", config.DSN(cfg))
 	return err

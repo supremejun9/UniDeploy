@@ -17,7 +17,7 @@ import (
 
 // TestMigrationDrift schema 漂移门禁：
 // 独立数据库 drift_a 执行 migrations/*.sql（生产 DB_AUTO_MIGRATE=false 路径），
-// 独立数据库 drift_b 执行 AutoMigrate（开发/测试路径），
+// 独立数据库 drift_b 执行 AutoMigrate（仅测试建库路径），
 // 以 AutoMigrate 产物为基准逐表比对列集合，任何漂移都会让测试（与 CI）失败。
 func TestMigrationDrift(t *testing.T) {
 	if testDB == nil {
