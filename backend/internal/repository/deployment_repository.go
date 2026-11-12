@@ -295,6 +295,18 @@ func (r *DeploymentRepository) ListStaleActive(ctx context.Context, cutoff time.
 	return items, err
 }
 
+// ListRunningStale 查询 started_at 超过 cutoff 仍停留 running 的部署记录
+// （3.5 终态收敛 reconciler：轮询超时停止跟踪后按集群实际状态收敛的候选）
+func (r *DeploymentRepository) ListRunningStale(ctx context.Context, cutoff time.Time) ([]model.DeploymentRecord, error) {
+	var items []model.DeploymentRecord
+	err := r.db.WithContext(ctx).
+		Where("status = ? AND started_at IS NOT NULL AND started_at < ?", model.DeploymentStatusRunning, cutoff).
+		Order("started_at ASC").
+		Limit(50).
+		Find(&items).Error
+	return items, err
+}
+
 // UpdateStatus 更新部署状态；finishedAt 非空时视为终态并计算 duration_seconds
 func (r *DeploymentRepository) UpdateStatus(ctx context.Context, id string, status string, finishedAt *time.Time) error {
 	updates := map[string]any{

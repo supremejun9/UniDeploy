@@ -124,6 +124,10 @@ func trySeedDeploymentFixture(
 	if err := db.Create(app).Error; err != nil {
 		return nil, err
 	}
+	// 逐对象立即注册清理：后续 create 失败进入重试时不泄漏已落库对象
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
+	})
 	env := &model.Environment{
 		Name:          fmt.Sprintf("ut-env-%d", fixtureSeq),
 		K8sClusterURL: "https://k8s-ut.example.com:6443",
@@ -136,6 +140,9 @@ func trySeedDeploymentFixture(
 	if err := db.Create(env).Error; err != nil {
 		return nil, err
 	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
+	})
 	record := &model.DeploymentRecord{
 		ApplicationID:         app.ID,
 		EnvironmentID:         env.ID,
@@ -147,6 +154,10 @@ func trySeedDeploymentFixture(
 	if err := db.Create(record).Error; err != nil {
 		return nil, err
 	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("deployment_id = ?", record.ID).Delete(&model.DeploymentApproval{})
+		db.Unscoped().Where("id = ?", record.ID).Delete(&model.DeploymentRecord{})
+	})
 	if approvers != nil {
 		approval := &model.DeploymentApproval{
 			DeploymentID: record.ID,
@@ -158,12 +169,6 @@ func trySeedDeploymentFixture(
 			return nil, err
 		}
 	}
-	t.Cleanup(func() {
-		db.Unscoped().Where("deployment_id = ?", record.ID).Delete(&model.DeploymentApproval{})
-		db.Unscoped().Where("id = ?", record.ID).Delete(&model.DeploymentRecord{})
-		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
-		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
-	})
 	return record, nil
 }
 

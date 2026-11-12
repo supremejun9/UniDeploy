@@ -84,3 +84,80 @@ func TestWebhookSuccessRequiresTargetImageParam(t *testing.T) {
 		t.Fatalf("record should converge success: %s", saved.Status)
 	}
 }
+
+// 3.5: 轮询超时即判 failed 停止跟踪后，集群实际收敛无对齐——reconciler 对
+// started_at 超过 pollTimeout+宽限仍 running 的记录按 ArgoCD 实际状态收敛：
+// 达到目标镜像且 Healthy/Synced 补收敛 success，其余收敛 failed，不可达跳过
+func TestReconcileTimedOutDeployments(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	var paramTag atomic.Value
+	paramTag.Store("v2")
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		tag, _ := paramTag.Load().(string)
+		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/v1/applications/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]any{"name": strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")},
+			"spec": map[string]any{
+				"source": map[string]any{
+					"repoURL": "https://git.example.com/config.git", "targetRevision": "master", "path": "templates/generic",
+					"helm": map[string]any{"parameters": []any{map[string]any{"name": "image.tag", "value": tag}}},
+				},
+			},
+			"status": map[string]any{
+				"health":  map[string]string{"status": "Healthy"},
+				"sync":    map[string]string{"status": "Synced"},
+				"summary": map[string]any{"images": []string{"registry.example.com/team/app:" + tag}},
+			},
+		})
+	}))
+	t.Cleanup(argo.Close)
+
+	apps := repository.NewApplicationRepository(db)
+	envs := repository.NewEnvironmentRepository(db)
+	deploys := repository.NewDeploymentRepository(db)
+	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
+
+	stale := time.Now().Add(-30 * time.Minute)
+	reached := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", argo.URL, nil)
+	notReached := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", argo.URL, nil)
+	unreachable := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", "https://argo-unreachable.invalid", nil)
+	for _, rec := range []*model.DeploymentRecord{reached, notReached, unreachable} {
+		if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", rec.ID).
+			Update("started_at", stale).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", reached.ID).
+		Update("image_tag", "v2").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", notReached.ID).
+		Update("image_tag", "v3").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.ReconcileTimedOutDeployments(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, want := range map[string]string{
+		reached.ID:     model.DeploymentStatusSuccess,
+		notReached.ID:  model.DeploymentStatusFailed,
+		unreachable.ID: model.DeploymentStatusRunning,
+	} {
+		saved, err := deploys.FindByID(context.Background(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.Status != want {
+			t.Fatalf("record %s reconciled to %s, want %s", saved.ID, saved.Status, want)
+		}
+	}
+}

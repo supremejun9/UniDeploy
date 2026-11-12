@@ -919,18 +919,18 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 	}
 	if status := argocd.IsTerminalArgoStatus(health, sync); status != "" {
 		// 3.4: started_at 已写、ArgoCD 镜像参数未写完成的窗口内，外部 sync 的旧
-		// Healthy/Synced 不得直接收敛 success——收敛前比对应用 image.tag 参数
-		// 与记录目标镜像（带 GitOpsImage 的存量记录已在上方按 live 镜像校验）
+		// Healthy/Synced 不得直接收敛 success——收敛前比对目标镜像
+		//（带 GitOpsImage 的存量记录已在上方按 live 镜像校验）
 		if status == model.DeploymentStatusSuccess && record.GitOpsImage == "" {
 			env, e := s.envs.FindByID(ctx, record.EnvironmentID)
 			if e != nil {
 				return nil, false, e
 			}
-			manifest, e := s.argo(env).GetApplication(ctx, appName)
+			matched, e := s.recordReachedTargetImage(ctx, record, env, appName, nil)
 			if e != nil {
 				return nil, false, e
 			}
-			if argocd.HelmParameterValue(manifest, "image.tag") != record.ImageTag {
+			if !matched {
 				return record, false, nil
 			}
 		}
@@ -1514,6 +1514,84 @@ func (s *DeploymentService) rebuildSpecForRecord(record *model.DeploymentRecord,
 	}
 	applyApplicationGitOpsSpec(app, &spec)
 	return spec
+}
+
+// recordReachedTargetImage 判定记录的目标镜像是否已在 ArgoCD 侧生效
+// （3.4 Webhook 收敛 / 3.5 reconciler 共用）：存量 GitOpsImage 记录按 live
+// 镜像列表匹配（status 传非空）；统一链路记录读应用 image.tag 参数比对
+func (s *DeploymentService) recordReachedTargetImage(ctx context.Context, record *model.DeploymentRecord, env *model.Environment, appName string, status *argocd.ApplicationStatus) (bool, error) {
+	if record.GitOpsImage != "" {
+		if status == nil {
+			return false, errors.New("存量 GitOpsImage 记录需要 live 状态参与匹配")
+		}
+		return matchesDeploymentImage(ctx, record, status, env)
+	}
+	manifest, err := s.argo(env).GetApplication(ctx, appName)
+	if err != nil {
+		return false, err
+	}
+	return argocd.HelmParameterValue(manifest, "image.tag") == record.ImageTag, nil
+}
+
+// ReconcileTimedOutDeployments 终态收敛 reconciler（3.5）：轮询 pollTimeout 超时
+// 即判 failed 停止跟踪，其后集群实际收敛无对齐——成功被永久记为 failed。
+// 对 started_at 超过 pollTimeout+宽限仍停留 running 的记录查询 ArgoCD 实际状态：
+// 达到目标镜像且 Healthy/Synced → CAS 收敛 success（补回滚历史改写与终态事件）；
+// 其余（未收敛/镜像不匹配/Degraded）→ CAS 收敛 failed；ArgoCD 不可达跳过留待
+// 下轮（超期兜底仍由 FailStaleActiveDeployments 覆盖）。建议由 leader 周期调用
+func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (int64, error) {
+	cutoff := time.Now().Add(-s.pollTimeout - 5*time.Minute)
+	records, err := s.deploys.ListRunningStale(ctx, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	var converged int64
+	now := time.Now()
+	for i := range records {
+		record := &records[i]
+		env, envErr := s.envs.FindByID(ctx, record.EnvironmentID)
+		if envErr != nil {
+			if err := s.deploys.TransitionToFailed(ctx, record.ID, []string{model.DeploymentStatusRunning}, now); err == nil {
+				converged++
+				s.publishTerminalEvent(record.ID, model.DeploymentStatusFailed)
+			}
+			continue
+		}
+		status, statusErr := s.argo(env).GetApplicationStatus(ctx, record.ArgoCDApplicationName)
+		if statusErr != nil {
+			logger.L.Warn("终态收敛 reconciler 读取 ArgoCD 状态失败，跳过留待下轮",
+				zap.String("deployment", record.ID), zap.Error(statusErr))
+			continue
+		}
+		matched, matchErr := s.recordReachedTargetImage(ctx, record, env, record.ArgoCDApplicationName, status)
+		if matchErr != nil {
+			logger.L.Warn("终态收敛 reconciler 目标镜像校验失败，按 failed 收敛",
+				zap.String("deployment", record.ID), zap.Error(matchErr))
+		}
+		terminal := model.DeploymentStatusFailed
+		if matchErr == nil && matched &&
+			argocd.IsTerminalArgoStatus(status.Health, status.Sync) == model.DeploymentStatusSuccess {
+			terminal = model.DeploymentStatusSuccess
+		}
+		updated, updErr := s.deploys.UpdateStatusIfActive(ctx, record.ID, terminal, &now)
+		if updErr != nil || !updated {
+			continue
+		}
+		converged++
+		metrics.ObserveDeploymentDuration(record.StartedAt, now)
+		record.Status = terminal
+		if terminal == model.DeploymentStatusSuccess {
+			// 与 Webhook 收敛同权：回滚记录补收敛 success 后改写历史（3.1）
+			s.settleRollbackHistory(ctx, record)
+		}
+		s.publishTerminalEvent(record.ID, terminal)
+		logger.L.Info("超时部署按集群实际状态收敛",
+			zap.String("deployment", record.ID),
+			zap.String("status", terminal),
+			zap.String("argocd_app", record.ArgoCDApplicationName),
+		)
+	}
+	return converged, nil
 }
 
 // FailStaleApprovedDeployments 扫描器兜底：将超过 olderThan 仍停留在 approved 的部署记录

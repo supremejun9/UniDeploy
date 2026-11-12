@@ -284,6 +284,23 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		return nil
 	})
 
+	// 11. 部署终态收敛 reconciler（3.5，每 10 分钟）：轮询 pollTimeout 超时即判
+	// failed 停止跟踪，其后集群实际收敛无对齐（成功被永久记为 failed）。对
+	// started_at 超过 pollTimeout+5min 宽限仍 running 的记录查询 ArgoCD 实际
+	// 状态补收敛（success 补回滚历史改写与终态事件 / 其余 failed；ArgoCD 不可达
+	// 跳过留待下轮，超期兜底仍由在途清理覆盖）。单轮超时兜底意外挂死
+	drainTasks["部署终态收敛"] = startLeaderTicker(ctx, "deployment.terminalReconciler", time.Minute, 10*time.Minute, 5*time.Minute, func(runCtx context.Context) error {
+		n, err := d.deploySvc.ReconcileTimedOutDeployments(runCtx)
+		if err != nil {
+			logger.L.Error("部署终态收敛 reconciler 失败", zap.Error(err))
+			return nil
+		}
+		if n > 0 {
+			logger.L.Info("部署终态收敛 reconciler 完成", zap.Int64("converged", n))
+		}
+		return nil
+	})
+
 	// 排空：取消全部任务并等待在途工作退出（超时放弃，未完成部分由 leader 切换后恢复兜底）
 	return func(drainCtx context.Context) {
 		cancel()

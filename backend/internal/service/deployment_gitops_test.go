@@ -640,8 +640,10 @@ func TestRollbackApprovalFlagIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "admin", "https://argo-unused.example.com", nil)
-	// 失败路径也要清残留：fixture 名随进程内计数器复用，残留会让重跑撞唯一名
+	// 失败路径也要清残留：fixture 名随进程内计数器复用，残留会让重跑撞唯一名。
+	// 顺序敏感：先删本环境记录的审批单再删记录，否则 FK 挡删、全链残留
 	t.Cleanup(func() {
+		db.Unscoped().Where("deployment_id IN (SELECT id FROM deployment_records WHERE environment_id = ?)", target.EnvironmentID).Delete(&model.DeploymentApproval{})
 		db.Unscoped().Where("deployment_id NOT IN (SELECT id FROM deployment_records)").Delete(&model.DeploymentApproval{})
 		db.Unscoped().Where("environment_id = ?", target.EnvironmentID).Delete(&model.DeploymentRecord{})
 		db.Unscoped().Where("id = ?", target.EnvironmentID).Delete(&model.Environment{})

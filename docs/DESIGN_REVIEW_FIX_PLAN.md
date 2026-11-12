@@ -181,8 +181,9 @@ buildkit 删 Job 而 shell/ssh_deploy 不删（取消后资源最长滞留 1.5h�
 ### [ ] 4.5. 环境模型强化
 is_production 靠名字含 "prod" 推断（environment_service.go:302）；构建凭证全局共享、dev/prod 无隔离。显式字段迁移 + 环境级凭证绑定。◇
 
-### [ ] 3.5. 终态收敛 reconciler
+### [x] 3.5. 终态收敛 reconciler
 pollTimeout 固定 10 分钟，超时判 failed 即停止跟踪，其后集群实际成功无对齐。对齐 ExpireStaleApproved 模式补 reconciler。◇（deployment_service.go:84）
+落地：新增 ReconcileTimedOutDeployments 领导者周期任务（启动延迟 1min、每 10min、超时 5min）——running 且 started_at 超过 pollTimeout+5min 宽限的记录，按 ArgoCD 实际状态补收敛：目标镜像匹配且 live 终态 success → CAS success（settleRollbackHistory + 终态事件 + 耗时指标），否则 CAS failed；ArgoCD 不可达跳过本轮；7 天 FailStaleActiveDeployments 保留为最终兜底。
 
 ### [x] 3.4. Webhook 收敛校验目标镜像
 started_at 已写、ArgoCD 未写完成的窗口内，外部 sync 旧 Healthy 即标 success，且不校验 GitOpsImage。收敛时比对目标镜像。◇（deployment_service.go:861,884）
