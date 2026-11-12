@@ -47,7 +47,8 @@ if [ "$mode" = rebuild ]; then
   "${compose[@]}" build unideploy-frontend
   echo "前端构建完成，耗时 $((SECONDS - task_build_started)) 秒。"
 else
-  for image in unideploy/backend:latest unideploy/frontend:latest; do
+  tag="${UNIDEPLOY_IMAGE_TAG:-local}"
+  for image in "unideploy/backend:$tag" "unideploy/frontend:$tag"; do
     if ! "$docker_bin" image inspect "$image" >/dev/null 2>&1; then
       echo "缺少 $image，请双击“更新代码并启动.command”完成首次构建。"; exit 1
     fi

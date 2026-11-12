@@ -27,13 +27,6 @@ spec:
                 name: unideploy-backend
                 port:
                   number: 8080
-          - path: /swagger
-            pathType: Prefix
-            backend:
-              service:
-                name: unideploy-backend
-                port:
-                  number: 8080
           - path: /
             pathType: Prefix
             backend:

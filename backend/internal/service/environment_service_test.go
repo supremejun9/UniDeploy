@@ -69,6 +69,36 @@ func TestDeleteEnvironmentGuards(t *testing.T) {
 	}
 }
 
+func TestUpdateEnvironmentRollbackApprovalRequiresApprovers(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Environment{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	svc := NewEnvironmentService(repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), repository.NewApplicationRepository(db))
+	env := &model.Environment{Name: time.Now().Format("150405") + "-ut-rb-approval", K8sClusterURL: "https://k8s.example.com", K8sKubeconfig: "k", ArgoCDURL: "https://argo.example.com", ArgoCDToken: "t", RegistryURL: "https://reg.example.com"}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(env) })
+	ctx := context.Background()
+	on := true
+
+	_, err := svc.Update(ctx, env.ID, UpdateEnvironmentInput{RollbackRequireApproval: &on})
+	if err == nil || errx.Code(err) != errx.Code(errx.Validation("")) {
+		t.Fatalf("仅开回滚审批且无审批人应拒绝保存(校验错误)，实际: %v", err)
+	}
+
+	approvers := []string{"ops-approver"}
+	updated, err := svc.Update(ctx, env.ID, UpdateEnvironmentInput{RollbackRequireApproval: &on, DefaultApprovers: &approvers})
+	if err != nil {
+		t.Fatalf("配置审批人后应允许开启回滚审批: %v", err)
+	}
+	if !updated.RollbackRequireApproval || updated.RequireApproval {
+		t.Fatalf("回滚审批应独立开启且不影响部署审批: rollback=%v deploy=%v", updated.RollbackRequireApproval, updated.RequireApproval)
+	}
+}
+
 func TestListEnvironmentCounts(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Environment{}, &model.Application{}, &model.DeploymentRecord{}); err != nil {
