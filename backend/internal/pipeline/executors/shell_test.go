@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -119,8 +120,8 @@ func TestShellExecute_CreateJobFailure(t *testing.T) {
 }
 
 // TestShellExecute_SetsExternalRef Job 创建成功后回写外部引用（日志流定位依据）。
-// 提交后立即取消执行（fake clientset 无终态），仅断言引用与日志留痕；
-// 取消路径的排空语义由 waitLogDrain 超时上限兜底，不在此测
+// 提交后先断言 Job 落集群与 image 生效，再取消执行——取消路径删除已提交的
+// Job（4.3 统一 Cancel 语义），排空由 waitLogDrain 超时上限兜底，不在此测
 func TestShellExecute_SetsExternalRef(t *testing.T) {
 	cs := k8sfake.NewSimpleClientset()
 	client := native.NewClientWithClientset(native.DefaultNamespace, cs)
@@ -141,11 +142,23 @@ func TestShellExecute_SetsExternalRef(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	execDone := make(chan error, 1)
 	go func() { execDone <- e.Execute(ctx, tc) }()
-	// 等 Job 创建 + ExternalRef 回写后取消，watch 进入排空路径
-	deadline := 100
-	for deadline > 0 && externalRef == "" {
-		deadline--
+	// 等 Job 创建 + ExternalRef 回写（轮询带超时；fake clientset 不校验 ctx，
+	// 自旋固定次数会与 goroutine 竞速导致必现抖动），取消前先断言 Job 规格与 image
+	deadline := time.Now().Add(2 * time.Second)
+	for externalRef == "" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
+	if externalRef == "" {
+		t.Fatal("等待 Job 创建超时")
+	}
+	created, _ := cs.BatchV1().Jobs(native.DefaultNamespace).List(context.Background(), metav1.ListOptions{})
+	if len(created.Items) != 1 {
+		t.Fatalf("应恰好创建 1 个 Job: %d", len(created.Items))
+	}
+	if created.Items[0].Spec.Template.Spec.Containers[0].Image != "busybox:1.36" {
+		t.Fatalf("自定义 image 未生效: %s", created.Items[0].Spec.Template.Spec.Containers[0].Image)
+	}
+
 	cancel()
 	if err := <-execDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("取消后应返回 ctx 错误: %v", err)
@@ -156,12 +169,9 @@ func TestShellExecute_SetsExternalRef(t *testing.T) {
 	if !strings.Contains(strings.Join(*logs, "\n"), "脚本 Job 已创建") {
 		t.Fatalf("Job 创建应留痕日志: %v", *logs)
 	}
-
-	created, _ := cs.BatchV1().Jobs(native.DefaultNamespace).List(context.Background(), metav1.ListOptions{})
-	if len(created.Items) != 1 {
-		t.Fatalf("应恰好创建 1 个 Job: %d", len(created.Items))
-	}
-	if created.Items[0].Spec.Template.Spec.Containers[0].Image != "busybox:1.36" {
-		t.Fatalf("自定义 image 未生效: %s", created.Items[0].Spec.Template.Spec.Containers[0].Image)
+	// 4.3：取消后已提交的 Job 被回收，不再滞留至 ActiveDeadline/TTL
+	after, _ := cs.BatchV1().Jobs(native.DefaultNamespace).List(context.Background(), metav1.ListOptions{})
+	if len(after.Items) != 0 {
+		t.Fatalf("取消后脚本 Job 应已被删除: %d", len(after.Items))
 	}
 }

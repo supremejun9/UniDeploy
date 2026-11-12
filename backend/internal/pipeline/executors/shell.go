@@ -39,6 +39,12 @@ func NewShellExecutor(client *native.Client) *ShellExecutor {
 
 func (e *ShellExecutor) Type() string { return "shell" }
 
+// CancelExternal 恢复重放路径回收孤儿脚本 Job（统一 Cancel 接口）：
+// 进程重启前在跑的 Job watch 已消亡，引擎凭落库 ExternalRef 代调删除
+func (e *ShellExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
+	deleteJobOnCancel(ctx, e.client, externalRef, tc, "脚本")
+}
+
 func (e *ShellExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
 	script, err := requireConfig(tc.Node.Config, "script")
 	if err != nil {
@@ -80,6 +86,7 @@ func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.
 		select {
 		case <-ctx.Done():
 			<-logDone
+			deleteJobOnCancel(ctx, e.client, jobName, tc, "脚本")
 			return ctx.Err()
 		case <-ticker.C:
 			job, err := e.client.GetJob(ctx, jobName)

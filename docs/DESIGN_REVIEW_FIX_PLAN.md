@@ -175,8 +175,9 @@
 请求路径同步拉 Git 阻塞列表（application_service.go:283/300/324）+ 后台每 5 分钟对全部应用无差别全量拉取（application_deployment_config_sync.go:68）。列表只读快照，缺失/过期异步补，synced_at 过滤。◇
 落地：loadDeploymentConfig(s) 只读快照（内存装配），缺失返回「尚未同步」+ scheduleSnapshotRefresh 异步补齐（single-flight、30s 超时、失败仅日志）；TTL 24h（snapshotNeedsRefresh），后台周期任务跳过新鲜快照。测试：SWR 三态（缺失不阻塞/过期即时返回旧值+后台刷新/全量任务跳过新鲜）；3 个 tx 单连接旧测试转连接池+清理（goroutine 查库与 tx 冲突）。
 
-### [ ] 4.3. Executor 统一 Cancel 语义
+### [x] 4.3. Executor 统一 Cancel 语义
 buildkit 删 Job 而 shell/ssh_deploy 不删（取消后资源最长滞留 1.5h），三引擎取消/恢复各自实现。统一接口 Cancel。◇（buildkit.go:133 vs shell.go:81/ssh_deploy.go:153）
+落地：①取消路径对齐——shell/ssh_deploy 的 watch 在 ctx.Done 改调与 git_clone 同款的 deleteJobOnCancel（WithoutCancel 独立短超时 + 幂等容 NotFound），取消即回收已提交 Job，不再滞留至 ActiveDeadline/TTL；②恢复重放统一接口——新增可选 ResourceCanceler（CancelExternal），引擎在重放恢复（重启前节点 running）时凭落库 ExternalRef 代调一次回收孤儿 Job，shell/ssh_deploy/git_clone/buildkit 四执行器统一实现，执行器未实现接口或未注册时静默跳过由 TTL 兜底。
 
 ### [ ] 4.5. 环境模型强化
 is_production 靠名字含 "prod" 推断（environment_service.go:302）；构建凭证全局共享、dev/prod 无隔离。显式字段迁移 + 环境级凭证绑定。◇

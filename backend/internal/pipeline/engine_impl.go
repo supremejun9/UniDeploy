@@ -143,6 +143,10 @@ type scheduler struct {
 	// restoredSkips 恢复即失败场景下需落库 skipped 的节点（构造期收集，runLoop 开头落库）
 	restoredSkips []string
 
+	// restoredExternal 重启前处于 running 的节点（watch goroutine 已随进程消亡，
+	// 其拉起的外部资源成孤儿）：runLoop 开头凭落库 ExternalRef 统一回收
+	restoredExternal []*model.PipelineRunNode
+
 	wg     sync.WaitGroup
 	runCtx context.Context
 	cancel context.CancelFunc
@@ -178,6 +182,7 @@ func newScheduler(
 	// skipped 保持；pending/running（重启前在跑或未跑）重置 pending 重跑
 	restoredFailed := false
 	restoredAborted := false
+	var restoredExternal []*model.PipelineRunNode
 	for _, rn := range runNodes {
 		name := rn.NodeName
 		switch rn.Status {
@@ -201,27 +206,32 @@ func newScheduler(
 			restoredAborted = true
 		case model.NodeStatusSkipped:
 			status[name] = model.NodeStatusSkipped
+		case model.NodeStatusRunning:
+			// 重启前在跑：孤儿外部资源待回收，节点重置 pending 重跑
+			status[name] = model.NodeStatusPending
+			restoredExternal = append(restoredExternal, rn)
 		default:
 			status[name] = model.NodeStatusPending
 		}
 	}
 	s := &scheduler{
-		store:      store,
-		sink:       sink,
-		executors:  executors,
-		run:        run,
-		graph:      graph,
-		nodeRun:    nodeRun,
-		runID:      runID,
-		nodeRunID:  nodeRunID,
-		baseVars:   baseVars,
-		sem:        make(chan struct{}, maxConcurrentNodes),
-		indegree:   indegree,
-		nodeStatus: status,
-		outputs:    outputs,
-		logBufs:    make(map[uuid.UUID]*logBuf),
-		runCtx:     runCtx,
-		cancel:     cancel,
+		store:            store,
+		sink:             sink,
+		executors:        executors,
+		run:              run,
+		graph:            graph,
+		nodeRun:          nodeRun,
+		runID:            runID,
+		nodeRunID:        nodeRunID,
+		baseVars:         baseVars,
+		sem:              make(chan struct{}, maxConcurrentNodes),
+		indegree:         indegree,
+		nodeStatus:       status,
+		outputs:          outputs,
+		logBufs:          make(map[uuid.UUID]*logBuf),
+		restoredExternal: restoredExternal,
+		runCtx:           runCtx,
+		cancel:           cancel,
 	}
 	// 恢复时已有失败/中止：fail-fast 语义下 run 注定失败收敛，
 	// 不再启动任何新节点——剩余 pending 全部级联 skip 并落库
@@ -231,6 +241,36 @@ func newScheduler(
 		s.restoredSkips = s.collectRestoredSkipsLocked()
 	}
 	return s
+}
+
+// cancelRestoredExternal 恢复重放前置：凭落库 ExternalRef 经执行器统一 Cancel
+// 接口回收重启前拉起的孤儿外部资源。执行器未注册或未实现接口时静默跳过
+// （资源由 TTL/Deadline 兜底回收）；回收动作经 WriteLog 进节点日志留痕
+func (s *scheduler) cancelRestoredExternal(ctx context.Context) {
+	for _, rn := range s.restoredExternal {
+		if rn.ExternalRef == "" {
+			continue
+		}
+		node, _ := s.graph.Node(rn.NodeName)
+		if node == nil {
+			continue
+		}
+		exec, ok := s.executors[node.NodeType]
+		if !ok {
+			continue
+		}
+		canceler, ok := exec.(ResourceCanceler)
+		if !ok {
+			continue
+		}
+		nodeRunID := s.nodeRunID[rn.NodeName]
+		canceler.CancelExternal(ctx, &TaskContext{
+			RunID:     s.runID,
+			NodeRunID: nodeRunID,
+			Node:      node,
+			WriteLog:  s.writeLogFunc(nodeRunID),
+		}, rn.ExternalRef)
+	}
 }
 
 // collectRestoredSkipsLocked 恢复即失败场景：BFS 收集全部仍 pending 的节点置 skipped。
@@ -252,6 +292,9 @@ func (s *scheduler) collectRestoredSkipsLocked() []string {
 func (s *scheduler) runLoop() error {
 	// 收尾 I/O 不随外部取消中断：日志与终态落库用不可取消的派生 ctx
 	ctx := context.WithoutCancel(s.runCtx)
+	// 恢复前置：重启前 running 节点的孤儿外部资源先统一回收（4.3），
+	// 再进入收敛或重跑路径
+	s.cancelRestoredExternal(ctx)
 	// 恢复即失败：重启前 run 已被 fail-fast 掐断，直接收敛，不再启动新节点
 	if s.hasFailed || s.hasAborted {
 		now := time.Now()

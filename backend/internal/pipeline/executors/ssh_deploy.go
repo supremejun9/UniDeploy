@@ -80,6 +80,12 @@ func NewSSHDeployExecutor(client *native.Client) *SSHDeployExecutor {
 
 func (e *SSHDeployExecutor) Type() string { return "ssh_deploy" }
 
+// CancelExternal 恢复重放路径回收孤儿 SSH 部署 Job（统一 Cancel 接口）。
+// 取消中断远端 docker 滚动替换属预期语义：目标机状态以重跑节点为准
+func (e *SSHDeployExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
+	deleteJobOnCancel(ctx, e.client, externalRef, tc, "SSH 部署")
+}
+
 // sshConfig 校验后的节点配置
 type sshConfig struct {
 	host          string
@@ -152,6 +158,7 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 		select {
 		case <-ctx.Done():
 			<-logDone
+			deleteJobOnCancel(ctx, e.client, jobName, tc, "SSH 部署")
 			return ctx.Err()
 		case <-ticker.C:
 			job, err := e.client.GetJob(ctx, jobName)

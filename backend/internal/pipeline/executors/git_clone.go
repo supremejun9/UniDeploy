@@ -60,6 +60,11 @@ func NewGitCloneExecutor(client *native.Client, runs *repository.PipelineReposit
 
 func (e *GitCloneExecutor) Type() string { return "git_clone" }
 
+// CancelExternal 恢复重放路径回收孤儿克隆 Job（统一 Cancel 接口）
+func (e *GitCloneExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
+	deleteJobOnCancel(ctx, e.client, externalRef, tc, "源码克隆")
+}
+
 // cloneConfig 校验后的节点配置
 type cloneConfig struct {
 	ref        string // 空 = 仓库默认分支

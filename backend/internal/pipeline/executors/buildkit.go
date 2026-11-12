@@ -45,6 +45,13 @@ func NewBuildKitExecutor(provider *service.NativeProvider, runs *repository.Pipe
 
 func (e *BuildKitExecutor) Type() string { return "buildkit" }
 
+// CancelExternal 恢复重放路径回收孤儿构建 Job（统一 Cancel 接口）：
+// 复用 provider.CancelBuild（自带独立短超时与幂等容 NotFound）
+func (e *BuildKitExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
+	e.provider.CancelBuild(ctx, externalRef)
+	tc.WriteLog("已回收构建 Job: " + externalRef)
+}
+
 // buildSource 校验后的源码来源配置
 type buildSource struct {
 	mode      string // git | upstream

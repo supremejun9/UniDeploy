@@ -483,6 +483,77 @@ func TestEngineCancel(t *testing.T) {
 	}
 }
 
+// ---------- 场景 4：恢复重放（4.3 统一 Cancel）——重启前 running 节点的
+// 孤儿外部资源凭落库 ExternalRef 经统一 Cancel 接口回收，节点随后重跑 ----------
+
+type recordingCanceler struct {
+	mockExecutor
+	mu      sync.Mutex
+	cancels []string
+}
+
+func (c *recordingCanceler) CancelExternal(_ context.Context, tc *TaskContext, ref string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancels = append(c.cancels, ref)
+	if tc.WriteLog != nil {
+		tc.WriteLog("回收外部资源: " + ref)
+	}
+}
+
+func TestEngineReplayCancelsOrphanExternalRefs(t *testing.T) {
+	defs := []*model.PipelineNode{def("a", "shell")}
+	f := newFixture(defs, nil)
+	// 模拟重启现场：run=running、节点 a=running 且带孤儿 Job 引用
+	f.store.runs[f.runID].Status = model.PipelineRunStatusRunning
+	rn := f.store.runNodes[f.runID][0]
+	rn.Status = model.NodeStatusRunning
+	rn.ExternalRef = "orphan-job"
+
+	rec := &recordingCanceler{mockExecutor: mockExecutor{
+		typ: "shell", tr: f.tr,
+		run: func(ctx context.Context, tc *TaskContext) error {
+			tc.SetExternalRef("new-job")
+			return nil
+		},
+	}}
+	f.engine.RegisterExecutor(rec) // 覆盖默认 shell executor
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	rec.mu.Lock()
+	cancels := append([]string(nil), rec.cancels...)
+	rec.mu.Unlock()
+	if len(cancels) != 1 || cancels[0] != "orphan-job" {
+		t.Fatalf("恢复重放应凭落库引用回收孤儿资源, got %v", cancels)
+	}
+	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusSuccess {
+		t.Errorf("run status = %q, want success（节点重跑收敛）", got)
+	}
+	if lines := f.store.LogLines(context.Background(), f.nodeRunID("a")); len(lines) == 0 {
+		t.Error("回收动作应写入节点日志")
+	}
+}
+
+// TestEngineReplayNoCancelForFreshRun 全新 run 无恢复回收：接口不误触发
+func TestEngineReplayNoCancelForFreshRun(t *testing.T) {
+	defs := []*model.PipelineNode{def("a", "shell")}
+	f := newFixture(defs, nil)
+	rec := &recordingCanceler{mockExecutor: mockExecutor{typ: "shell", tr: f.tr, run: func(ctx context.Context, tc *TaskContext) error { return nil }}}
+	f.engine.RegisterExecutor(rec)
+
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.cancels) != 0 {
+		t.Errorf("全新 run 不应触发恢复回收, got %v", rec.cancels)
+	}
+}
+
 // ---------- 边界：终态运行重放拒绝 ----------
 
 func TestEngineRunNotRunnable(t *testing.T) {

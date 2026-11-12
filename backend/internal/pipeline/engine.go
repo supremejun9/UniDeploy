@@ -37,6 +37,14 @@ type TaskExecutor interface {
 	Execute(ctx context.Context, taskCtx *TaskContext) error
 }
 
+// ResourceCanceler 执行器可选实现的统一取消接口。执行器内部 watch 循环的取消
+// 自清理不经此接口（各自在 ctx.Done 分支处理）；引擎在恢复重放（进程重启前
+// 节点处于 running）时凭落库 ExternalRef 代调一次，回收重启前拉起的孤儿外部
+// 资源（如 K8s Job）。实现须自带短超时且幂等容资源不存在
+type ResourceCanceler interface {
+	CancelExternal(ctx context.Context, taskCtx *TaskContext, externalRef string)
+}
+
 // TaskContext 节点执行所需的全部上下文
 type TaskContext struct {
 	RunID     uuid.UUID

@@ -96,3 +96,59 @@ func TestWatchJobCancelDeletesJob(t *testing.T) {
 		t.Fatal("取消后 Job 应已被删除")
 	}
 }
+
+// ---------- 4.3：shell / ssh_deploy 取消路径与 git_clone 对齐（删除已提交 Job） ----------
+
+// TestShellWatchCancelDeletesJob shell watch 收到取消信号后删除已提交的脚本 Job，
+// 不再滞留至 ActiveDeadline/TTL
+func TestShellWatchCancelDeletesJob(t *testing.T) {
+	cs := k8sfake.NewSimpleClientset(&batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "sh-j1", Namespace: native.DefaultNamespace},
+	})
+	e := NewShellExecutor(native.NewClientWithClientset(native.DefaultNamespace, cs))
+	tc, logs := cancelTestContext()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := e.watch(ctx, "sh-j1", tc)
+	if err == nil {
+		t.Fatal("已取消的 ctx 应返回错误")
+	}
+	if _, err := cs.BatchV1().Jobs(native.DefaultNamespace).Get(context.Background(), "sh-j1", metav1.GetOptions{}); err == nil {
+		t.Fatal("取消后脚本 Job 应已被删除")
+	}
+	if len(*logs) == 0 {
+		t.Fatal("取消动作应写节点日志留痕")
+	}
+}
+
+// TestSSHDeployWatchCancelDeletesJob ssh_deploy watch 收到取消信号后删除已提交的部署 Job
+func TestSSHDeployWatchCancelDeletesJob(t *testing.T) {
+	cs := k8sfake.NewSimpleClientset(&batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "ssh-j1", Namespace: native.DefaultNamespace},
+	})
+	e := NewSSHDeployExecutor(native.NewClientWithClientset(native.DefaultNamespace, cs))
+	tc, logs := cancelTestContext()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := e.watch(ctx, "ssh-j1", tc)
+	if err == nil {
+		t.Fatal("已取消的 ctx 应返回错误")
+	}
+	if _, err := cs.BatchV1().Jobs(native.DefaultNamespace).Get(context.Background(), "ssh-j1", metav1.GetOptions{}); err == nil {
+		t.Fatal("取消后 SSH 部署 Job 应已被删除")
+	}
+	if len(*logs) == 0 {
+		t.Fatal("取消动作应写节点日志留痕")
+	}
+}
+
+// TestExecutorsImplementResourceCanceler 三类 Job 执行器实现统一 Cancel 接口，
+// 供引擎恢复重放凭落库 ExternalRef 回收孤儿 Job
+func TestExecutorsImplementResourceCanceler(t *testing.T) {
+	client := native.NewClientWithClientset(native.DefaultNamespace, k8sfake.NewSimpleClientset())
+	_ = pipeline.ResourceCanceler(NewShellExecutor(client))
+	_ = pipeline.ResourceCanceler(NewSSHDeployExecutor(client))
+	_ = pipeline.ResourceCanceler(NewGitCloneExecutor(client, nil, nil, nil))
+}
