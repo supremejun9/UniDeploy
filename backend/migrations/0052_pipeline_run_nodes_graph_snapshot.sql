@@ -15,3 +15,5 @@ WHERE a.run_id = b.run_id AND a.node_name = b.node_name
   AND (a.updated_at, a.id) < (b.updated_at, b.id);
 CREATE UNIQUE INDEX IF NOT EXISTS uk_pipeline_run_nodes_run_node
     ON pipeline_run_nodes (run_id, node_name);
+
+-- 对称回滚: DROP INDEX IF EXISTS uk_pipeline_run_nodes_run_node; ALTER TABLE pipeline_run_nodes DROP COLUMN IF EXISTS timeout_seconds, DROP COLUMN IF EXISTS depends_on;
