@@ -105,6 +105,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.TakeoverItem{},
 		&model.BuildCredential{},
 		&model.BaseImage{},
+		&model.UserIdentity{},
 	); err != nil {
 		return err
 	}

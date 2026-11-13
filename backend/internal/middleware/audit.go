@@ -99,6 +99,9 @@ var auditRoutes = map[string]struct {
 	"DELETE /api/v1/artifact-repositories/:id":         {"artifact_repository.delete", "artifact_repository"},
 	"POST /api/v1/artifact-repositories/:id/artifacts": {"artifact.upload", "artifact"},
 	"DELETE /api/v1/artifacts/:id":                     {"artifact.delete", "artifact"},
+	// SSO 身份绑定/解绑（存量账号迁移路径，issuer/subject 由 handler 经 CtxAuditDetail 补入）
+	"POST /api/v1/users/:id/oauth-identity":   {"user.bind_oauth_identity", "user"},
+	"DELETE /api/v1/users/:id/oauth-identity": {"user.unbind_oauth_identity", "user"},
 }
 
 // auditIgnoredWriteRoutes 显式豁免审计的写路由（键与 auditRoutes 同格式）：
@@ -137,6 +140,10 @@ func ValidateAuditCoverage(routes gin.RoutesInfo) []string {
 	}
 	return missing
 }
+
+// CtxAuditDetail handler 补充的审计详情（map[string]any）：请求体之外由服务端
+// 决定的关键字段（如固定取配置的 issuer），合并进 Detail，同样经敏感字段打码
+const CtxAuditDetail = "audit.detail"
 
 // redactedValue 敏感字段打码后的占位值
 const redactedValue = "[REDACTED]"
@@ -277,6 +284,16 @@ func Audit(rec interface {
 		}
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
+		}
+		if extra, ok := c.Get(CtxAuditDetail); ok {
+			if m, ok := extra.(map[string]any); ok {
+				if entry.Detail == nil {
+					entry.Detail = model.JSONValue{}
+				}
+				for k, v := range sanitizeValue(m).(map[string]any) {
+					entry.Detail[k] = v
+				}
+			}
 		}
 		// 无 :id 参数的路由资源 ID fallback：network-test 用 namespace/name 拼接，
 		// takeover items 用 :itemID（param 名非 id，需显式兼容），

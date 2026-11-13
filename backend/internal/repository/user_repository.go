@@ -90,6 +90,14 @@ func (r *UserRepository) ExistsByName(ctx context.Context, username string, excl
 	return n > 0, err
 }
 
+// Delete 删除用户（软删除）并在同一事务清理 SSO 身份绑定：
+// 软删不触发 user_identities 的 ON DELETE CASCADE，残留绑定会让该 subject
+// 永久 403 且无法重新绑定到其他账号（唯一索引仍占用）
 func (r *UserRepository) Delete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Delete(&model.User{}, "id = ?", id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&model.User{}, "id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Where("user_id = ?", id).Delete(&model.UserIdentity{}).Error
+	})
 }

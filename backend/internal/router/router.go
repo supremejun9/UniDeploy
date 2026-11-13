@@ -177,6 +177,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		authed.PUT("/users/:id/role", perm.Require(model.PermUsersManage), h.User.UpdateRole)
 		authed.PUT("/users/:id/roles", perm.Require(model.PermUsersManage), h.User.SetRoles)
 		authed.DELETE("/users/:id", perm.Require(model.PermUsersManage), h.User.Delete)
+		// SSO 身份绑定（B11）：存量账号不按同名自动合并，由管理员受审计绑定
+		authed.POST("/users/:id/oauth-identity", perm.Require(model.PermUsersManage), h.Auth.BindOAuthIdentity)
+		authed.DELETE("/users/:id/oauth-identity", perm.Require(model.PermUsersManage), h.Auth.UnbindOAuthIdentity)
 
 		// ---- 角色管理（settings:*）----
 		authed.GET("/roles", perm.Require(model.PermSettingsView), h.Role.List)
