@@ -24,6 +24,10 @@ spec:
       # 选主（R08）需操作 Lease：经 rbac.yaml 的 SA + Role 授权；
       # 未挂 SA 时 Pod 用默认 SA，Lease 操作 403，多副本后台任务永不启动
       serviceAccountName: unideploy-backend
+      # 优雅关停时序：Pod 进入 Terminating 即开始从 endpoints 摘除 → preStop sleep 6s
+      # 等待 endpoint/LB 收敛 → 发送 SIGTERM → 应用翻转 /readyz 为 503（兜底）→ HTTP
+      # 排空 10s → 后台任务排空 5s；宽限期 40s 包含 preStop 时长并留余量（Pod 级字段）
+      terminationGracePeriodSeconds: 40
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -127,15 +131,12 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
-          # 优雅关停：SIGTERM 后应用先翻转 /readyz 为 503 摘流（DrainAwarePing），
-          # preStop sleep 给 LB/endpoint 同步留收敛窗口，再走 HTTP 排空（10s）
-          # + 后台任务排空（5s）；高于默认 30s 留出余量
-          terminationGracePeriodSeconds: 40
           lifecycle:
             preStop:
               exec:
-                # 摘流信号传播窗口：与 readinessProbe periodSeconds 5s 对齐
-                sleep: 6
+                # 推迟 SIGTERM：等待 endpoint 摘除传播到 kube-proxy/Ingress 的窗口
+                # （后端镜像基于 alpine，busybox 提供 sleep）
+                command: ["sleep", "6"]
           resources:
             requests:
               cpu: 100m

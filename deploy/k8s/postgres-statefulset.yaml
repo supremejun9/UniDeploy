@@ -36,6 +36,10 @@ spec:
                 path: tls.crt
               - key: POSTGRES_SSL_KEY
                 path: tls.key
+                # Secret 卷文件属主 root、属组为 fsGroup(999)；PostgreSQL 要求 root 属主的
+                # 私钥权限不高于 0640（u=rw,g=r），默认 0644 会拒绝启动；0640 使 postgres
+                # (999) 经组权限可读、其他用户不可读
+                mode: 0640
       containers:
         - name: postgres
           image: postgres:15
