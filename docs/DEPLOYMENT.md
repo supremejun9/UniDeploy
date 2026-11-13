@@ -72,6 +72,12 @@ openssl rand -hex 16   # -> SECRET_ENCRYPT_KEY（32 字符原文）
 - `INIT_ADMIN_PASSWORD`：初始管理员密码（仅首次启动生效）
 - `CORS_ORIGINS`：浏览器访问地址，如 `http://10.0.0.10` 或 `https://unideploy.example.com`
 
+以下变量 compose 对未设置/空值直接拒绝 `up`（`${VAR:?}`），模板 `.env.example` 内置的均为**本地开发默认值，生产必须替换强值**（生成：`openssl rand -hex 16`）：
+
+- `METRICS_TOKEN`（/metrics 抓取鉴权）、`REDIS_PASSWORD`（Redis 认证）
+- `S3_ACCESS_KEY` / `S3_SECRET_KEY`：同一对凭证供 minio 服务与 backend/备份上传共用
+- `GRAFANA_ADMIN_PASSWORD`（Grafana 管理员）
+
 ### 3. 构建并启动
 
 ```bash
@@ -136,6 +142,47 @@ sudo certbot --nginx -d unideploy.example.com
 | ArgoCD 状态回传 | `https://<域名>/api/v1/webhooks/argocd` | 通知转发服务/脚本，Header `X-ArgoCD-Webhook-Token` = `ARGOCD_WEBHOOK_TOKEN` |
 | Jenkins 构建回调 | `https://<域名>/api/v1/webhooks/jenkins` | Jenkins Job → Notification Plugin（JSON 格式） |
 | Git push 自动构建 | `https://<域名>/api/v1/webhooks/git` | GitHub/GitLab Webhook，Secret = `GIT_WEBHOOK_SECRET` |
+
+### 8. 数据库 TLS 与证书（Compose 形态）
+
+compose 中 postgres 以 `ssl=on` 启动，`pg_hba.conf` 仅放行 `hostssl`（非 TLS 的 TCP 连接一律拒绝；本地 socket 保留给容器内健康检查/运维）。证书文件缺失时容器无法启动，本地开发由 `deploy/start-local.sh` 自动生成，生产按下述命令生成：
+
+```bash
+cd deploy/data/postgres-tls
+# CN/SAN 必须是 compose 服务名 postgres——verify-full 靠它校验主机名
+openssl req -new -x509 -days 3650 -nodes -subj "/CN=postgres" \
+  -addext "subjectAltName=DNS:postgres" \
+  -keyout server.key -out server.crt
+# 官方镜像要求私钥属主 postgres(uid 999) 且 0600（Linux 生产执行；
+# compose 已在容器启动前复制并修正属主/权限，此步为纵深防御）
+chown 999 server.key && chmod 600 server.key
+```
+
+- 证书/私钥本地生成，不入库（.gitignore 保护）；`pg_hba.conf` 入库（`deploy/data/postgres-tls/pg_hba.conf`），仅放行 TLS + `scram-sha-256`。
+- backend 默认 `DB_SSLMODE=require`（加密传输、不校验证书）。
+
+**生产推荐**：改用 `verify-full`（强制校验服务器证书链与主机名），在 `deploy/.env` 配置：
+
+```bash
+DB_SSLMODE=verify-full
+DB_SSLROOT_CERT=/etc/ssl/db-ca.crt
+```
+
+并在 `docker-compose.override.yml`（新建）中为 backend 服务加 CA 挂载：
+
+```yaml
+- ./data/postgres-tls/ca.crt:/etc/ssl/db-ca.crt:ro
+```
+
+自签名场景可直接用 `server.crt` 充当 CA（它既是证书又是签发者）。验证（密码经 `PGPASSWORD` 传入，不进 shell history / ps）：
+
+```bash
+PGPASSWORD="$(grep '^DB_PASSWORD=' .env | cut -d= -f2-)" \
+docker compose exec postgres psql "host=postgres user=unideploy dbname=unideploy sslmode=verify-full sslrootcert=/etc/ssl/db-ca.crt" \
+  -c "select ssl, version from pg_stat_ssl where pid = pg_backend_pid()"   # 期望 ssl = t
+```
+
+> 不要直接改 `docker-compose.yml`（产物文件，升级会被覆盖）：放行 CA 挂载等本地调整写 `docker-compose.override.yml`，compose 会自动叠加。
 
 ---
 
@@ -551,8 +598,10 @@ docker compose start postgres
 ```
 
 > 通知投递地址在 `deploy/.env` 的 `ALERTMANAGER_WEBHOOK_URL` /
-> `ALERTMANAGER_ONCALL_WEBHOOK_URL` 配置（alertmanager 启动时 sed 渲染模板）；
-> 未配置时告警仅进入 AM UI，不送达外部。
+> `ALERTMANAGER_ONCALL_WEBHOOK_URL` 配置（alertmanager 启动时 sed 渲染模板，值为
+> `host:port`，不带 scheme）。**未配置时 alertmanager 拒绝启动**：不可达的占位地址
+> 等于告警静默丢弃；本地无网关设 `host.docker.internal:5001`（告警进 AM UI，投递失败有日志）。
+> 生产必须配置真实网关并按上方步骤实测收到告警与恢复通知（规则语法正确 ≠ 链路可用）。
 
 ## 备份恢复演练（K8s 方式）
 
@@ -563,7 +612,8 @@ docker compose start postgres
 # 1) 手动触发一次备份
 kubectl -n unideploy create job --from=cronjob/unideploy-db-backup db-backup-manual
 
-# 2) 等待完成并确认日志输出"备份完成: ... .dump"及保留份数（失败时 Pod 非零退出，Job 标记 Failed）
+# 2) 等待完成并确认日志输出"本地备份成功"（及"远端备份成功"= 已上对象存储）；失败时 Pod 非零退出，Job 标记 Failed
+#    空文件 dump 同样按失败处理；S3 配了 endpoint/凭证但缺 bucket 会拒绝执行（防止静默丢失远端备份）
 kubectl -n unideploy wait --for=condition=complete job/db-backup-manual --timeout=300s
 kubectl -n unideploy logs job/db-backup-manual
 
@@ -575,7 +625,8 @@ kubectl -n unideploy run db-restore-check --rm -it --restart=Never \
 kubectl -n unideploy exec statefulset/unideploy-postgres -- \
   createdb -U unideploy unideploy_restore_test
 kubectl -n unideploy run db-restore --rm -it --restart=Never \
-  --image=postgres:15 --env=PGPASSWORD='<DB_PASSWORD>' \
+  --image=postgres:15 \
+  --env="PGPASSWORD=$(kubectl -n unideploy get secret unideploy-secrets -o jsonpath='{.data.DB_PASSWORD}' | base64 -d)" \
   --overrides='{"spec":{"containers":[{"name":"db-restore","image":"postgres:15","command":["sh","-c","pg_restore -h unideploy-postgres -U unideploy -d unideploy_restore_test /backups/$(ls -1t /backups | head -1)"],"volumeMounts":[{"name":"backups","mountPath":"/backups"}]}],"volumes":[{"name":"backups","persistentVolumeClaim":{"claimName":"unideploy-db-backup"}}]}}'
 
 # 5) 清理演练资源
@@ -617,6 +668,8 @@ kubectl -n unideploy delete job db-backup-manual
 | `docker compose build` 报 `failed to parse platform : ""` | 经典 builder 不支持 BuildKit 语法：安装 `docker-buildx-plugin`（华为云服务器用 `repo.huaweicloud.com/docker-ce` 源）后重试 |
 | 登录"闪一下"回到登录页 | release 模式会话 Cookie 带 `Secure`，HTTP 访问下浏览器拒存——必须走 HTTPS（Nginx TLS 反代，`proxy_set_header Host $host` 透传原域名，`proxy_read_timeout 300s` 保 SSE） |
 | 凭证验证报 `域名解析到内网/回环地址` | SSRF 防线拦截：内网自建 Harbor 在 `.env` 加 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true` |
+| 保存通知/出站 Webhook 或流水线通知节点报 `出站目标地址不允许` | 出站 Webhook SSRF 防线（所有模式生效，无全局开关）：确需通知内网目标时在 `.env` 加 `OUTBOUND_WEBHOOK_ALLOWLIST=10.20.0.0/16,hook.corp.example.com`（逗号分隔 CIDR/IP/精确主机名，按最小范围放行；非法条目拒绝启动） |
+| SSO 登录报 `该用户名已被现有账号占用，需管理员绑定 SSO 身份后登录` | SSO 身份按 `(issuer, subject)` 绑定，不再按同名账号自动合并（升级前经 SSO 开通的存量账号同样需绑定一次）。从后端 Warn 日志 `OAuth2 登录被拒` 取 `subject`，核实身份后由具备 `users:manage` 权限的管理员调用 `POST /api/v1/users/<用户ID>/oauth-identity`，请求体 `{"subject":"<subject>"}`（操作入审计；解绑用 `DELETE` 同路径）。issuer 默认取 `OAUTH2_AUTH_URL` 的 `scheme://host`，可用 `OAUTH2_ISSUER` 显式指定；**更换 issuer 后全部既有绑定失效**，需重新绑定 |
 | 容器访问内网服务（Harbor/LDAP）超时 | Docker 网段与公司内网冲突：`ip addr`/`route -n` 比对，`daemon.json` 配 `bip` + `default-address-pools` 迁到未占用段，`docker compose down && systemctl restart docker && docker compose up -d` 重建（仅 `up -d` 不会迁移已存在网络） |
 | Prometheus 抓取 `/metrics` 401 | 配置了 `METRICS_TOKEN` 后抓取侧需带同值：抓取配置 `unideploy-backend` job 加 `bearer_token` 后重启 prometheus |
 | 保存 LDAP 报 `Unknown scheme '<host>'` | 旧版本缺陷（已修复），确认镜像包含 commit `6aff6bee` 之后 |
