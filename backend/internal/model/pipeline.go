@@ -259,11 +259,11 @@ func (n *PipelineNode) AfterFind(tx *gorm.DB) error {
 // PipelineRunNode 运行时节点状态（死数据）：name/type/config 冗余快照，
 // 保证运行期间编辑节点定义不影响进行中运行与历史回看
 type PipelineRunNode struct {
-	ID             string  `gorm:"primaryKey;type:uuid" json:"id"`
-	RunID          string  `gorm:"column:run_id;type:uuid;not null;uniqueIndex:uk_pipeline_run_nodes_run_node,priority:1;index" json:"run_id"`
-	NodeID         string  `gorm:"column:node_id;type:uuid;not null" json:"node_id"`
-	NodeName       string  `gorm:"column:node_name;size:64;not null;uniqueIndex:uk_pipeline_run_nodes_run_node,priority:2" json:"node_name"`
-	NodeType       string  `gorm:"column:node_type;size:32;not null" json:"node_type"`
+	ID       string `gorm:"primaryKey;type:uuid" json:"id"`
+	RunID    string `gorm:"column:run_id;type:uuid;not null;uniqueIndex:uk_pipeline_run_nodes_run_node,priority:1;index" json:"run_id"`
+	NodeID   string `gorm:"column:node_id;type:uuid;not null" json:"node_id"`
+	NodeName string `gorm:"column:node_name;size:64;not null;uniqueIndex:uk_pipeline_run_nodes_run_node,priority:2" json:"node_name"`
+	NodeType string `gorm:"column:node_type;size:32;not null" json:"node_type"`
 	// ConfigSnapshot 节点类型私有参数快照（与 def.Config 脱离引用的克隆）
 	ConfigSnapshot JSONMap `gorm:"column:config_snapshot;type:jsonb;default:'{}'" json:"config_snapshot"`
 	// DependsOnSnapshot 前置依赖快照（node_name 数组）：随首次加载与 config 一并冻结，
@@ -434,6 +434,14 @@ type PipelineRun struct {
 	LogSnapshot     *string    `gorm:"column:log_snapshot;type:text" json:"-"`
 	// FailureDetail 失败诊断（触发失败/轮询超时等无日志场景的原因回看）
 	FailureDetail *FailureDetail `gorm:"column:failure_detail;type:jsonb" json:"failure_detail,omitempty"`
+	// DAG 租约三列（migrations/0053）：单执行者约束。lease_owner 空串/租约过期 = 可认领；
+	// 认领/续租/过期判断一律用数据库 now()，这些字段仅供读回展示与测试断言
+	LeaseOwner      string     `gorm:"column:lease_owner;size:80" json:"-"`
+	LeaseGeneration int64      `gorm:"column:lease_generation;not null;default:0" json:"-"`
+	LeaseExpiresAt  *time.Time `gorm:"column:lease_expires_at" json:"-"`
+	// CancelRequested 跨副本取消请求：落库后由 owner 副本心跳观察收敛 aborted，
+	// 消费（FinishRun 落终态）时清回 false
+	CancelRequested bool `gorm:"column:cancel_requested;not null;default:false" json:"-"`
 	// 构建创建时间：构建列表按时间倒序，索引对齐 migrations/0019
 	CreatedAt time.Time `gorm:"index:idx_pipeline_runs_created_at,sort:desc" json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

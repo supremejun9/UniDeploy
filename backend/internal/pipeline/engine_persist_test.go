@@ -23,26 +23,26 @@ type failPersistStore struct {
 	failOutputs      bool // 产出写失败
 }
 
-func (m *failPersistStore) UpdateNodeStatus(ctx context.Context, id uuid.UUID, status string, startedAt, finishedAt *time.Time, ref string) error {
+func (m *failPersistStore) UpdateNodeStatus(ctx context.Context, id uuid.UUID, status string, startedAt, finishedAt *time.Time, ref string, lease RunLease) error {
 	if m.failRunningWrite && status == model.NodeStatusRunning && ref == "" {
 		return errors.New("db jitter")
 	}
 	if m.failTerminal && status != model.NodeStatusRunning {
 		return errors.New("db jitter")
 	}
-	return m.memStore.UpdateNodeStatus(ctx, id, status, startedAt, finishedAt, ref)
+	return m.memStore.UpdateNodeStatus(ctx, id, status, startedAt, finishedAt, ref, lease)
 }
 
-func (m *failPersistStore) SaveNodeOutputs(ctx context.Context, id uuid.UUID, outputs model.JSONMap) error {
+func (m *failPersistStore) SaveNodeOutputs(ctx context.Context, id uuid.UUID, outputs model.JSONMap, lease RunLease) error {
 	if m.failOutputs {
 		return errors.New("db jitter")
 	}
-	return m.memStore.SaveNodeOutputs(ctx, id, outputs)
+	return m.memStore.SaveNodeOutputs(ctx, id, outputs, lease)
 }
 
 // withStore 用指定 RunStore 重建引擎（执行器接线与 newFixture 一致）
 func withStore(f *fixture, store RunStore, execByNode map[string]func(ctx context.Context, tc *TaskContext) error) {
-	f.engine = NewEngine(store, f.sink)
+	f.engine = NewEngine(store, f.sink, LeaseConfig{})
 	f.engine.RegisterExecutor(&mockExecutor{typ: "shell", tr: f.tr, run: func(ctx context.Context, tc *TaskContext) error {
 		if fn, ok := execByNode[tc.Node.NodeName]; ok {
 			return fn(ctx, tc)

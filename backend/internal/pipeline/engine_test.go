@@ -22,6 +22,11 @@ type memStore struct {
 	pipelineDefs map[string][]*model.PipelineNode // pipeline_id → 节点定义
 	runNodes     map[uuid.UUID][]*model.PipelineRunNode
 	logs         map[uuid.UUID][]string
+	// renewHook RenewRunLease 注入点（nil = 默认续租成功）；租约/取消用例据此
+	// 模拟失租、取消请求、DB 错误
+	renewHook func() (renewed bool, cancelRequested bool, err error)
+	// claimDeny 非空时 ClaimRun 一律返回该错误（模拟他人持有）
+	claimDeny error
 }
 
 func newMemStore(defs []*model.PipelineNode) *memStore {
@@ -86,7 +91,43 @@ func (m *memStore) LoadRunGraph(_ context.Context, runID uuid.UUID) (*model.Pipe
 	return run, m.pipelineDefs[run.PipelineID], m.runNodes[runID], nil
 }
 
-func (m *memStore) MarkRunStarted(_ context.Context, runID uuid.UUID, startedAt time.Time) error {
+func (m *memStore) ClaimRun(_ context.Context, runID uuid.UUID, owner string, ttl time.Duration) (RunLease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok {
+		return RunLease{}, ErrRunNotFound
+	}
+	if m.claimDeny != nil {
+		return RunLease{}, m.claimDeny
+	}
+	if run.LeaseExpiresAt != nil && time.Now().Before(*run.LeaseExpiresAt) && run.LeaseOwner != owner {
+		return RunLease{}, ErrLeaseHeld
+	}
+	run.LeaseOwner = owner
+	run.LeaseGeneration++
+	exp := time.Now().Add(ttl)
+	run.LeaseExpiresAt = &exp
+	return RunLease{Owner: owner, Generation: run.LeaseGeneration}, nil
+}
+
+func (m *memStore) RenewRunLease(_ context.Context, runID uuid.UUID, lease RunLease, _ time.Duration) (bool, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.renewHook != nil {
+		renewed, cancelReq, err := m.renewHook()
+		if err == nil && renewed {
+			if run := m.runs[runID]; run != nil && run.LeaseOwner == lease.Owner {
+				exp := time.Now().Add(30 * time.Second)
+				run.LeaseExpiresAt = &exp
+			}
+		}
+		return renewed, cancelReq, err
+	}
+	return true, false, nil
+}
+
+func (m *memStore) MarkRunStarted(_ context.Context, runID uuid.UUID, startedAt time.Time, _ RunLease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	run := m.runs[runID]
@@ -101,7 +142,7 @@ func (m *memStore) MarkRunStarted(_ context.Context, runID uuid.UUID, startedAt 
 	return nil
 }
 
-func (m *memStore) UpdateNodeStatus(_ context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string) error {
+func (m *memStore) UpdateNodeStatus(_ context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string, _ RunLease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, rn := range m.runNodes {
@@ -125,14 +166,14 @@ func (m *memStore) UpdateNodeStatus(_ context.Context, nodeRunID uuid.UUID, stat
 	return errors.New("run node 不存在")
 }
 
-func (m *memStore) AppendNodeLog(_ context.Context, nodeRunID uuid.UUID, content string) error {
+func (m *memStore) AppendNodeLog(_ context.Context, nodeRunID uuid.UUID, content string, _ RunLease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.logs[nodeRunID] = append(m.logs[nodeRunID], content)
 	return nil
 }
 
-func (m *memStore) SaveNodeOutputs(_ context.Context, nodeRunID uuid.UUID, outputs model.JSONMap) error {
+func (m *memStore) SaveNodeOutputs(_ context.Context, nodeRunID uuid.UUID, outputs model.JSONMap, _ RunLease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, rn := range m.runNodes {
@@ -146,10 +187,12 @@ func (m *memStore) SaveNodeOutputs(_ context.Context, nodeRunID uuid.UUID, outpu
 	return errors.New("run node 不存在")
 }
 
-func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string) error {
+func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string, _ RunLease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.runs[runID].Status = status
+	run := m.runs[runID]
+	run.Status = status
+	run.CancelRequested = false
 	return nil
 }
 
@@ -300,7 +343,7 @@ type fixture struct {
 // newFixture 组装引擎：execByNode 按节点名给行为，类型统一 shell
 func newFixture(defs []*model.PipelineNode, execByNode map[string]func(ctx context.Context, tc *TaskContext) error) *fixture {
 	f := &fixture{store: newMemStore(defs), sink: &memSink{}, tr: &trace{}}
-	f.engine = NewEngine(f.store, f.sink)
+	f.engine = NewEngine(f.store, f.sink, LeaseConfig{})
 	f.engine.RegisterExecutor(&mockExecutor{typ: "shell", tr: f.tr, run: func(ctx context.Context, tc *TaskContext) error {
 		if fn, ok := execByNode[tc.Node.NodeName]; ok {
 			return fn(ctx, tc)

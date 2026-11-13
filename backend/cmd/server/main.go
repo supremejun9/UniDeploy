@@ -15,6 +15,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
@@ -330,7 +331,9 @@ func main() {
 
 	// DAG 流水线引擎：pipeline 仓库即 RunStore（run_nodes 快照/日志拼接写），
 	// 节点事件经平台事件总线广播（SSE 画布刷新 + Webhook）。
-	// 执行器复用 native 构建链路与部署服务，注册表按 node_type 选路
+	// 执行器复用 native 构建链路与部署服务，注册表按 node_type 选路。
+	// 租约 owner 用进程级随机 UUID：多副本同 run 仅一方调度（A7 单执行者）；
+	// 心跳/TTL 走引擎生产默认（10s/30s，双副本演练确认前不调整）
 	dagEngine := pipeline.NewEngine(pipelineRepo, eventbus.NewPipelineEventSink(
 		eventRepo,
 		sseHub,
@@ -341,7 +344,7 @@ func main() {
 			}
 			return run.Pipeline.ApplicationID
 		},
-	))
+	), pipeline.LeaseConfig{Owner: uuid.NewString()})
 	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient))
 	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo, storeClient))
 	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))

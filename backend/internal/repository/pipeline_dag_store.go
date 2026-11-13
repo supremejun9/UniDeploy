@@ -26,6 +26,10 @@ var ErrRunSnapshotIncomplete = errors.New("pipeline run snapshot incomplete")
 // 判定并发双写）：调用方改走快照重建路径，不视为错误
 var errRunNodesInitialized = errors.New("pipeline run nodes already initialized")
 
+// errRunRetryTaken 主行 CAS 命中 0 行：并发另一方已抢到重试执行权（内部哨兵，
+// 对外收敛为 false 不视为错误）
+var errRunRetryTaken = errors.New("pipeline run retry already taken")
+
 // LoadRunGraph 加载运行记录、节点定义与运行时节点行。
 // run_nodes 为空（首次执行）时按 defs 初始化全部行：pending + name/type/config/
 // depends_on/timeout 全量快照，并把合并参数（触发参数打底 pipeline.variables）
@@ -264,15 +268,52 @@ func (r *PipelineRepository) rebuildDefsFromRunNodes(ctx context.Context, run *m
 	return defs, nil
 }
 
-// MarkRunStarted pending → running（幂等：已 running/终态时无行更新，视为成功）
-func (r *PipelineRepository) MarkRunStarted(ctx context.Context, runID uuid.UUID, startedAt time.Time) error {
-	_, err := r.UpdateRunStatusIfActive(ctx, runID.String(), model.PipelineRunStatusRunning, nil, nil, nil)
-	return err
+// MarkRunStarted pending → running（fencing：owner/generation 不匹配或已终态 0 行 →
+// ErrLeaseLost；started_at 已有值时保留原值——重放场景不重置计时起点）
+func (r *PipelineRepository) MarkRunStarted(ctx context.Context, runID uuid.UUID, startedAt time.Time, lease pipeline.RunLease) error {
+	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ? AND lease_owner = ? AND lease_generation = ? AND status IN ?",
+			runID.String(), lease.Owner, lease.Generation, []string{
+				model.PipelineRunStatusPending,
+				model.PipelineRunStatusRunning,
+			}).
+		Updates(map[string]any{
+			"status":     model.PipelineRunStatusRunning,
+			"started_at": gorm.Expr("COALESCE(started_at, ?)", startedAt),
+			"updated_at": time.Now(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: run %s MarkRunStarted", pipeline.ErrLeaseLost, runID)
+	}
+	return nil
 }
 
-// UpdateNodeStatus 落节点状态；startedAt/finishedAt 非 nil 才更新，
+// leaseFence 节点表 fencing 谓词：经 pipeline_runs 主行校验 owner/generation
+func leaseFence(lease pipeline.RunLease) string {
+	return "EXISTS (SELECT 1 FROM pipeline_runs pr " +
+		"WHERE pr.id = pipeline_run_nodes.run_id AND pr.lease_owner = ? AND pr.lease_generation = ?)"
+}
+
+// fencedNodeUpdate 执行带 fencing 的节点行更新：0 行（失租）返回 ErrLeaseLost
+func (r *PipelineRepository) fencedNodeUpdate(ctx context.Context, nodeRunID uuid.UUID, lease pipeline.RunLease, updates map[string]any) error {
+	res := r.db.WithContext(ctx).Model(&model.PipelineRunNode{}).
+		Where("id = ? AND "+leaseFence(lease), nodeRunID.String(), lease.Owner, lease.Generation).
+		Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: node %s 落库被拒（owner/generation 不匹配）", pipeline.ErrLeaseLost, nodeRunID)
+	}
+	return nil
+}
+
+// UpdateNodeStatus 落节点状态（fencing）；startedAt/finishedAt 非 nil 才更新，
 // externalRef 非空才覆盖；duration_seconds 由起止时间在 SQL 内推算
-func (r *PipelineRepository) UpdateNodeStatus(ctx context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string) error {
+func (r *PipelineRepository) UpdateNodeStatus(ctx context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string, lease pipeline.RunLease) error {
 	updates := map[string]any{
 		"status":     status,
 		"updated_at": time.Now(),
@@ -290,59 +331,84 @@ func (r *PipelineRepository) UpdateNodeStatus(ctx context.Context, nodeRunID uui
 	if externalRef != "" {
 		updates["external_ref"] = externalRef
 	}
-	return r.db.WithContext(ctx).Model(&model.PipelineRunNode{}).
-		Where("id = ?", nodeRunID.String()).
-		Updates(updates).Error
+	return r.fencedNodeUpdate(ctx, nodeRunID, lease, updates)
 }
 
 // logSnapshotMaxChars 节点日志快照字符上限：超限后保留尾部（最新日志对排障价值更高），
 // 防止失控刷屏的节点把单行 JSONB 撑爆（PG 字段无限制，读端与前端才是受害者）
 const logSnapshotMaxChars = 262144
 
-// AppendNodeLog 节点日志追加：单条 UPDATE 原位拼接（log_snapshot || ?），
+// AppendNodeLog 节点日志追加（fencing）：单条 UPDATE 原位拼接（log_snapshot || ?），
 // 不读回快照，避免读改写竞态与整段重写放大；
 // 超过 logSnapshotMaxChars 后滚动保留尾部。content 原样追加（调用方保证批次以换行结尾）
-func (r *PipelineRepository) AppendNodeLog(ctx context.Context, nodeRunID uuid.UUID, content string) error {
-	return r.db.WithContext(ctx).Model(&model.PipelineRunNode{}).
-		Where("id = ?", nodeRunID.String()).
-		Updates(map[string]any{
-			"log_snapshot": gorm.Expr(
-				"CASE WHEN COALESCE(LENGTH(log_snapshot), 0) + LENGTH(?) > ? "+
-					"THEN RIGHT(COALESCE(log_snapshot, '') || ?, ?) "+
-					"ELSE COALESCE(log_snapshot, '') || ? END",
-				content, logSnapshotMaxChars, content, logSnapshotMaxChars, content,
-			),
-			"updated_at": time.Now(),
-		}).Error
+func (r *PipelineRepository) AppendNodeLog(ctx context.Context, nodeRunID uuid.UUID, content string, lease pipeline.RunLease) error {
+	return r.fencedNodeUpdate(ctx, nodeRunID, lease, map[string]any{
+		"log_snapshot": gorm.Expr(
+			"CASE WHEN COALESCE(LENGTH(log_snapshot), 0) + LENGTH(?) > ? "+
+				"THEN RIGHT(COALESCE(log_snapshot, '') || ?, ?) "+
+				"ELSE COALESCE(log_snapshot, '') || ? END",
+			content, logSnapshotMaxChars, content, logSnapshotMaxChars, content,
+		),
+		"updated_at": time.Now(),
+	})
 }
 
-// SaveNodeOutputs 覆盖写节点产出（引擎在节点终态时一次性写）
-func (r *PipelineRepository) SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap) error {
-	return r.db.WithContext(ctx).Model(&model.PipelineRunNode{}).
-		Where("id = ?", nodeRunID.String()).
-		Updates(map[string]any{
-			"outputs":    outputs,
-			"updated_at": time.Now(),
-		}).Error
+// SaveNodeOutputs 覆盖写节点产出（引擎在节点终态时一次性写；fencing）
+func (r *PipelineRepository) SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap, lease pipeline.RunLease) error {
+	return r.fencedNodeUpdate(ctx, nodeRunID, lease, map[string]any{
+		"outputs":    outputs,
+		"updated_at": time.Now(),
+	})
 }
 
-// FinishRun 聚合终态落 pipeline_runs（仅 pending/running 可收敛，幂等防覆盖）；
+// FinishRun 聚合终态落 pipeline_runs（fencing：仅本租约持有者且 active 可收敛，
+// 幂等防覆盖）；同时消费持久化取消请求（cancel_requested 清 false）并释放租约。
 // duration_seconds 由 finished_at - started_at 推算。
 // failed 时从首个失败节点日志提取 [失败] 摘要生成 FailureDetail，供前端失败诊断展示
-func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, status string) error {
+func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, status string, lease pipeline.RunLease) error {
 	now := time.Now()
 	var detail *model.FailureDetail
 	if status == model.PipelineRunStatusFailed {
 		detail = r.dagFailureDetail(ctx, runID.String())
 	}
-	_, err := r.UpdateRunStatusIfActive(ctx, runID.String(), status, nil, &now, detail)
-	return err
+	updates := map[string]any{
+		"status":           status,
+		"finished_at":      now,
+		"duration_seconds": gorm.Expr(
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) ELSE NULL END",
+			now,
+		),
+		// 消费取消请求 + 释放租约：终态即最终事实，owner/expires 清空、代次保留供审计
+		"cancel_requested": false,
+		"lease_owner":      nil,
+		"lease_expires_at": nil,
+		"updated_at":       now,
+	}
+	if detail != nil {
+		updates["failure_detail"] = *detail
+	}
+	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ? AND lease_owner = ? AND lease_generation = ? AND status IN ?",
+			runID.String(), lease.Owner, lease.Generation, []string{
+				model.PipelineRunStatusPending,
+				model.PipelineRunStatusRunning,
+			}).
+		Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: run %s FinishRun(%s)", pipeline.ErrLeaseLost, runID, status)
+	}
+	return nil
 }
 
 // PrepareRunRetry 失败重试前置：run 置回 running 并清 failure_detail；
 // 非 success 的 run_nodes 重置为 pending（清日志/产出/外部引用/起止时间），
 // 使重试后的失败诊断只反映本轮执行。success 节点原样保留（断点续跑的事实源）。
-// 仅 failed/aborted 的 run 生效，返回是否发生重置
+// 仅 failed/aborted 的 run 生效，返回是否发生重置。
+// 主行 CAS 先行且 RowsAffected 必须为 1，为 0（并发另一方已抢到重试）整体回滚、
+// 节点一字不动返回 false——重试的唯一执行权由本 CAS 裁定
 func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUID) (bool, error) {
 	var run model.PipelineRun
 	if err := r.db.WithContext(ctx).Where("id = ?", runID.String()).First(&run).Error; err != nil {
@@ -352,22 +418,8 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 		return false, nil
 	}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&model.PipelineRunNode{}).
-			Where("run_id = ? AND status <> ?", runID.String(), model.NodeStatusSuccess).
-			Updates(map[string]any{
-				"status":          model.NodeStatusPending,
-				"log_snapshot":    nil,
-				"outputs":         model.JSONMap{},
-				"external_ref":    "",
-				"started_at":      nil,
-				"finished_at":     nil,
-				"duration_seconds": nil,
-				"updated_at":      time.Now(),
-			})
-		if res.Error != nil {
-			return res.Error
-		}
-		return tx.Model(&model.PipelineRun{}).
+		// 主行 CAS 先行：锁序统一「先主行后节点」，与认领/终态写入不构成环
+		res := tx.Model(&model.PipelineRun{}).
 			Where("id = ? AND status IN ?", runID.String(), []string{
 				model.PipelineRunStatusFailed,
 				model.PipelineRunStatusAborted,
@@ -376,9 +428,31 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 				"status":         model.PipelineRunStatusRunning,
 				"failure_detail": nil,
 				"updated_at":     time.Now(),
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			// 并发另一方已抢到重试：整体回滚，不动其已重置的节点
+			return errRunRetryTaken
+		}
+		return tx.Model(&model.PipelineRunNode{}).
+			Where("run_id = ? AND status <> ?", runID.String(), model.NodeStatusSuccess).
+			Updates(map[string]any{
+				"status":           model.NodeStatusPending,
+				"log_snapshot":     nil,
+				"outputs":          model.JSONMap{},
+				"external_ref":     "",
+				"started_at":       nil,
+				"finished_at":      nil,
+				"duration_seconds": nil,
+				"updated_at":       time.Now(),
 			}).Error
 	})
 	if err != nil {
+		if errors.Is(err, errRunRetryTaken) {
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil

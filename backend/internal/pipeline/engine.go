@@ -19,6 +19,14 @@ var (
 	ErrRunNotRunnable = errors.New("pipeline run not runnable")
 	// ErrRunNotFound 运行记录不存在
 	ErrRunNotFound = errors.New("pipeline run not found")
+	// ErrRunAlreadyRunning 同一 engine 实例对该 run 重入：执行权已被本实例持有，
+	// 二次 Run 拒绝且不得覆盖/注销首次执行的取消句柄
+	ErrRunAlreadyRunning = errors.New("pipeline run already running on this engine")
+	// ErrLeaseHeld 租约认领冲突：run 已被其他实例持有且租约未过期
+	ErrLeaseHeld = errors.New("pipeline run lease held by another owner")
+	// ErrLeaseLost 租约 fencing 拒绝：落库 WHERE 的 owner/generation 不匹配
+	//（失租后旧主的节点/终态写入），调用方必须停止调度而非重试
+	ErrLeaseLost = errors.New("pipeline run lease lost")
 	// ErrCycleDetected 节点依赖成环（含自依赖）
 	ErrCycleDetected = errors.New("pipeline node dependency cycle detected")
 	// ErrUnknownDependency depends_on 引用了未定义的节点名
@@ -28,6 +36,24 @@ var (
 	// ErrInvalidNode 节点结构性非法（空节点名等）
 	ErrInvalidNode = errors.New("pipeline node invalid")
 )
+
+// RunLease 租约凭据：ClaimRun 认领时取得，之后所有落库凭它 fencing——
+// 实现方 WHERE 校验 owner/generation，0 行即失租（ErrLeaseLost）
+type RunLease struct {
+	Owner      string
+	Generation int64
+}
+
+// LeaseConfig 租约参数。Owner 必须区分进程实例（装配层注入进程级随机 UUID，
+// 留空则引擎自生成）；间隔零值走生产默认，测试注入毫秒级短周期。
+// 生产默认值（10s/30s/连续 2 次）待真实双副本演练确认前不调整
+type LeaseConfig struct {
+	Owner             string
+	HeartbeatInterval time.Duration
+	LeaseTTL          time.Duration
+	// MaxMissedHeartbeats 连续续租失败（DB 错误）容忍次数，达到即失租自杀
+	MaxMissedHeartbeats int
+}
 
 // TaskExecutor 每种节点类型的执行器（插件化扩展点）
 type TaskExecutor interface {
@@ -71,7 +97,9 @@ type RunEventSink interface {
 	LogAppended(ctx context.Context, runID uuid.UUID, nodeRunID uuid.UUID, line string)
 }
 
-// RunStore 引擎所需的持久化契约（实现落 repository 层）
+// RunStore 引擎所需的持久化契约（实现落 repository 层）。
+// 带 lease 参数的方法均为租约 fencing 写：实现方 WHERE 校验 owner/generation，
+// 0 行必须返回 ErrLeaseLost 类错误（失租后旧主落库被拒，禁止覆盖接管方状态）
 type RunStore interface {
 	// LoadRunGraph 加载运行记录、节点定义与运行时节点行（run_nodes 已按 defs 快照生成）。
 	// 恢复重放/重试基于 run_nodes 的不可变快照重建 defs，不再读活定义；
@@ -80,20 +108,30 @@ type RunStore interface {
 	// 重放只读冻结值，不吸收后续图级变量修改
 	LoadRunGraph(ctx context.Context, runID uuid.UUID) (
 		run *model.PipelineRun, defs []*model.PipelineNode, runNodes []*model.PipelineRunNode, err error)
-	// MarkRunStarted 启动运行：置 running 并落 started_at；已 running 时幂等返回 nil
-	MarkRunStarted(ctx context.Context, runID uuid.UUID, startedAt time.Time) error
-	// UpdateNodeStatus 落节点状态；startedAt/finishedAt 非 nil 才更新对应时间，
+	// ClaimRun 认领租约（数据库 now() 判过期）：pending/running 且无有效租约的 run
+	// 原子置 owner/generation+1/到期时间；已被他人持有返回 ErrLeaseHeld。
+	// 认领成功是启动调度与一切外部副作用的前置条件
+	ClaimRun(ctx context.Context, runID uuid.UUID, owner string, ttl time.Duration) (RunLease, error)
+	// RenewRunLease 续租并回收取消请求：owner/generation 匹配且 status=running 才生效。
+	// renewed=false 表示租约已失（他人接管或已终态）；cancelRequested=true 表示
+	// 存在未消费的持久化取消请求，引擎须取消运行并以 aborted 收敛（FinishRun 清位）
+	RenewRunLease(ctx context.Context, runID uuid.UUID, lease RunLease, ttl time.Duration) (renewed bool, cancelRequested bool, err error)
+	// MarkRunStarted 启动运行：置 running 并落 started_at（fencing）
+	MarkRunStarted(ctx context.Context, runID uuid.UUID, startedAt time.Time, lease RunLease) error
+	// UpdateNodeStatus 落节点状态（fencing）；startedAt/finishedAt 非 nil 才更新对应时间，
 	// externalRef 非空才覆盖外部引用；duration_seconds 由实现方按起止时间推算
-	UpdateNodeStatus(ctx context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string) error
-	// AppendNodeLog 追加节点日志内容
-	AppendNodeLog(ctx context.Context, nodeRunID uuid.UUID, content string) error
-	// SaveNodeOutputs 覆盖写节点产出
-	SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap) error
-	// FinishRun 聚合终态落 pipeline_runs（status ∈ success/failed/aborted）
-	FinishRun(ctx context.Context, runID uuid.UUID, status string) error
+	UpdateNodeStatus(ctx context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string, lease RunLease) error
+	// AppendNodeLog 追加节点日志内容（fencing）
+	AppendNodeLog(ctx context.Context, nodeRunID uuid.UUID, content string, lease RunLease) error
+	// SaveNodeOutputs 覆盖写节点产出（fencing）
+	SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap, lease RunLease) error
+	// FinishRun 聚合终态落 pipeline_runs（fencing；仅 active 可收敛，幂等防覆盖），
+	// 同时消费持久化取消请求（cancel_requested 清 false）并释放租约
+	FinishRun(ctx context.Context, runID uuid.UUID, status string, lease RunLease) error
 	// PrepareRunRetry 失败重试前置：run 置回 running、清 failure_detail，
 	// 并把非 success 的 run_nodes 重置为 pending（清日志/产出/外部引用/起止时间）。
-	// 返回是否发生重置；仅 failed/aborted 的 run 可重试
+	// 返回是否发生重置；主行 CAS RowsAffected==1 才动节点——并发重试唯一执行权
+	// 由本 CAS 裁定，false 即另一方已抢到，调用方不得继续调度
 	PrepareRunRetry(ctx context.Context, runID uuid.UUID) (bool, error)
 }
 

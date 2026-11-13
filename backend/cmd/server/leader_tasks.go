@@ -144,6 +144,21 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	}
 	recCancel()
 
+	// 1.5 DAG 过期租约接管（A7）：owner 副本崩溃但本 leader 存活时，租约过期的
+	// 在途 DAG run 仍会被周期扫描自动接管（启动恢复只覆盖进程重启场景）。
+	// 已带取消请求的 stale 运行直接落 aborted（取消与接管互斥，见服务层注释）。
+	// 扫描周期 30s ≈ 一个租约 TTL；生产值待双副本演练确认
+	drainTasks["DAG过期接管"] = startLeaderTicker(ctx, "pipeline.dagTakeoverScanner", 30*time.Second, 30*time.Second, 30*time.Second, func(runCtx context.Context) error {
+		taken, aborted, err := d.pipelineSvc.TakeOverStaleDAGRuns(runCtx, ctx)
+		if err != nil {
+			return err
+		}
+		if taken > 0 || aborted > 0 {
+			logger.L.Info("DAG 过期租约扫描完成", zap.Int("taken", taken), zap.Int("aborted", aborted))
+		}
+		return nil
+	})
+
 	// 2. 审批超时扫描器：每 10 分钟将超时未审批的部署申请自动拒绝；
 	// 同时清理无审批单的孤儿 pending_approval 记录（占用并发互斥索引）。
 	// 首轮与 ticker 同周期（原 NewTicker 到点语义）；扫描的 DB 操作用独立

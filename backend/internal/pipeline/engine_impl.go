@@ -20,17 +20,41 @@ import (
 type engine struct {
 	store RunStore
 	sink  RunEventSink
+	lease LeaseConfig
 
 	mu        sync.RWMutex
 	executors map[string]TaskExecutor
 	cancels   map[uuid.UUID]context.CancelFunc // 活跃运行 → 一键取消函数
 }
 
-// NewEngine 构造调度引擎；store 与 sink 由接线层提供（repository / eventbus 适配）
-func NewEngine(store RunStore, sink RunEventSink) Engine {
+// 租约生产默认值：心跳 10s、TTL 30s（≈可容忍 2 个心跳周期 DB 故障）、
+// 连续 2 次续租失败即失租自杀。真实双副本演练确认前不调整
+const (
+	defaultHeartbeatInterval = 10 * time.Second
+	defaultLeaseTTL          = 30 * time.Second
+	defaultMaxMissed         = 2
+)
+
+// NewEngine 构造调度引擎；store 与 sink 由接线层提供（repository / eventbus 适配）。
+// leaseCfg.Owner 留空时按引擎实例生成随机 UUID（每实例 = 一执行者身份，
+// 满足跨进程唯一即可，不依赖主机名）
+func NewEngine(store RunStore, sink RunEventSink, leaseCfg LeaseConfig) Engine {
+	if leaseCfg.Owner == "" {
+		leaseCfg.Owner = uuid.NewString()
+	}
+	if leaseCfg.HeartbeatInterval <= 0 {
+		leaseCfg.HeartbeatInterval = defaultHeartbeatInterval
+	}
+	if leaseCfg.LeaseTTL <= 0 {
+		leaseCfg.LeaseTTL = defaultLeaseTTL
+	}
+	if leaseCfg.MaxMissedHeartbeats <= 0 {
+		leaseCfg.MaxMissedHeartbeats = defaultMaxMissed
+	}
 	return &engine{
 		store:     store,
 		sink:      sink,
+		lease:     leaseCfg,
 		executors: make(map[string]TaskExecutor),
 		cancels:   make(map[uuid.UUID]context.CancelFunc),
 	}
@@ -44,38 +68,13 @@ func (e *engine) RegisterExecutor(executor TaskExecutor) {
 }
 
 func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
-	run, defs, runNodes, err := e.store.LoadRunGraph(ctx, runID)
-	if err != nil {
-		return err
-	}
-	// 重试模式：failed/aborted 的 run 先重置非 success 节点再进入调度
-	// （断点续跑由 scheduler 恢复逻辑承担：success 节点复用产出跳过）
-	retry := run.Status == model.PipelineRunStatusFailed || run.Status == model.PipelineRunStatusAborted
-	if retry {
-		if _, err := e.store.PrepareRunRetry(ctx, runID); err != nil {
-			return err
-		}
-		// 重置后内存快照里的非 success 状态已过期，统一按 pending 处理
-		for _, rn := range runNodes {
-			if rn.Status != model.NodeStatusSuccess {
-				rn.Status = model.NodeStatusPending
-			}
-		}
-	} else if run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
-		return fmt.Errorf("%w: run %s 状态为 %q", ErrRunNotRunnable, runID, run.Status)
-	}
-	graph, err := BuildGraph(defs)
-	if err != nil {
-		// 图非法（触发前预检被绕过）：落终态防止 run 悬挂，错误原样上抛
-		_ = e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusFailed)
-		return err
-	}
-	if err := e.store.MarkRunStarted(ctx, runID, time.Now()); err != nil {
-		return err
-	}
-
-	runCtx, cancel := context.WithCancel(ctx)
+	// 本地执行权占位与重入拒绝同一临界区：二次 Run 不覆盖、不注销首次的取消句柄
 	e.mu.Lock()
+	if _, dup := e.cancels[runID]; dup {
+		e.mu.Unlock()
+		return fmt.Errorf("%w: run %s", ErrRunAlreadyRunning, runID)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
 	e.cancels[runID] = cancel
 	executors := make(map[string]TaskExecutor, len(e.executors))
 	maps.Copy(executors, e.executors) // Run 期注册表快照，调度器无锁读
@@ -87,16 +86,114 @@ func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
 		e.mu.Unlock()
 	}()
 
-	s := newScheduler(e.store, e.sink, executors, run, graph, runNodes, runCtx, cancel)
+	run, defs, runNodes, err := e.store.LoadRunGraph(ctx, runID)
+	if err != nil {
+		return err
+	}
+	// 重试模式：failed/aborted 的 run 先重置非 success 节点再进入调度
+	// （断点续跑由 scheduler 恢复逻辑承担：success 节点复用产出跳过）。
+	// 主行 CAS 裁定重试唯一执行权：false 即并发另一方已抢到，不得继续调度
+	retry := run.Status == model.PipelineRunStatusFailed || run.Status == model.PipelineRunStatusAborted
+	if retry {
+		ok, err := e.store.PrepareRunRetry(ctx, runID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: run %s 重试执行权已被并发请求取得", ErrRunNotRunnable, runID)
+		}
+		// 重置后内存快照里的非 success 状态已过期，统一按 pending 处理
+		for _, rn := range runNodes {
+			if rn.Status != model.NodeStatusSuccess {
+				rn.Status = model.NodeStatusPending
+			}
+		}
+	} else if run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
+		return fmt.Errorf("%w: run %s 状态为 %q", ErrRunNotRunnable, runID, run.Status)
+	}
+
+	// 租约认领：单执行者的总闸。冲突（他人持有未过期）直接返回，
+	// 不调度任何节点、不产生任何外部副作用
+	lease, err := e.store.ClaimRun(ctx, runID, e.lease.Owner, e.lease.LeaseTTL)
+	if err != nil {
+		return err
+	}
+
+	graph, err := BuildGraph(defs)
+	if err != nil {
+		// 图非法（触发前预检被绕过）：落终态防止 run 悬挂，错误原样上抛
+		_ = e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusFailed, lease)
+		return err
+	}
+	if err := e.store.MarkRunStarted(ctx, runID, time.Now(), lease); err != nil {
+		return err
+	}
+
+	// 心跳守护：续租 + 观察持久化取消。失租（他人接管 / 连续续租失败达阈值）
+	// 即取消 runCtx 自杀——停止调度新节点，在跑节点收敛，落库凭 fencing 由接管方裁决
+	go e.heartbeatLoop(runCtx, runID, lease)
+
+	s := newScheduler(e.store, e.sink, executors, run, graph, runNodes, runCtx, cancel, lease)
 	return s.runLoop()
 }
 
-// Cancel 请求取消运行：在跑节点经 ctx 传递转 aborted，未跑节点级联 skipped。
-// 异步生效，Run 自行收尾聚合；运行不在进行中时返回 ErrRunNotFound
-func (e *engine) Cancel(_ context.Context, runID uuid.UUID) error {
+// heartbeatLoop 周期续租：renewed=false（他人接管）或持久化取消请求 → 取消 runCtx；
+// DB 错误按连续失败计数，达 MaxMissedHeartbeats 视同失租自杀（DB 不可用期间
+// 绝不绕过所有权继续调度外部任务）。runCtx 结束即退出
+func (e *engine) heartbeatLoop(runCtx context.Context, runID uuid.UUID, lease RunLease) {
+	ticker := time.NewTicker(e.lease.HeartbeatInterval)
+	defer ticker.Stop()
+	misses := 0
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+		}
+		renewed, cancelRequested, err := e.store.RenewRunLease(runCtx, runID, lease, e.lease.LeaseTTL)
+		switch {
+		case err != nil:
+			// DB 错误与「失租」区别对待：计数容忍短故障，达阈值视同失租自杀
+			misses++
+			if misses >= e.lease.MaxMissedHeartbeats {
+				e.cancelRun(runID)
+				return
+			}
+		case !renewed:
+			// 失租：他人已接管，本实例立即退出调度
+			e.cancelRun(runID)
+			return
+		case cancelRequested:
+			// 持久化取消请求（可能来自其他副本）：取消运行，引擎以 aborted 收敛，
+			// FinishRun 时清 cancel_requested 位
+			e.cancelRun(runID)
+			return
+		default:
+			misses = 0
+		}
+	}
+}
+
+// lookupCancel / cancelRun 经注册表触发 run 取消（心跳守护不直接持有 cancel 闭包：
+// 注册表是唯一事实源，Run 退出时的 defer delete 与此天然互斥）
+func (e *engine) lookupCancel(runID uuid.UUID) (context.CancelFunc, bool) {
 	e.mu.RLock()
+	defer e.mu.RUnlock()
 	cancel, ok := e.cancels[runID]
-	e.mu.RUnlock()
+	return cancel, ok
+}
+
+func (e *engine) cancelRun(runID uuid.UUID) {
+	if cancel, ok := e.lookupCancel(runID); ok {
+		cancel()
+	}
+}
+
+// Cancel 请求取消运行：在跑节点经 ctx 传递转 aborted，未跑节点级联 skipped。
+// 异步生效，Run 自行收尾聚合；运行不在本实例进行中时返回 ErrRunNotFound
+// （跨副本取消由持久化 cancel_requested + owner 心跳观察承担，不经此路径）
+func (e *engine) Cancel(_ context.Context, runID uuid.UUID) error {
+	cancel, ok := e.lookupCancel(runID)
 	if !ok {
 		return fmt.Errorf("%w: run %s 未在运行", ErrRunNotFound, runID)
 	}
@@ -127,6 +224,7 @@ type scheduler struct {
 	runID     uuid.UUID
 	nodeRunID map[string]uuid.UUID
 	baseVars  map[string]string // run.Parameters（含 pipeline.variables 合并结果）
+	lease     RunLease          // 租约凭据：全部落库经它 fencing，失租即 0 行
 	sem       chan struct{}     // 并发在跑节点上限
 
 	mu         sync.Mutex
@@ -161,6 +259,7 @@ func newScheduler(
 	runNodes []*model.PipelineRunNode,
 	runCtx context.Context,
 	cancel context.CancelFunc,
+	lease RunLease,
 ) *scheduler {
 	runID := uuid.MustParse(run.ID)
 	nodeRun := make(map[string]*model.PipelineRunNode, len(runNodes))
@@ -224,6 +323,7 @@ func newScheduler(
 		runID:            runID,
 		nodeRunID:        nodeRunID,
 		baseVars:         baseVars,
+		lease:            lease,
 		sem:              make(chan struct{}, maxConcurrentNodes),
 		indegree:         indegree,
 		nodeStatus:       status,
@@ -303,14 +403,14 @@ func (s *scheduler) runLoop() error {
 		s.mu.Unlock()
 		for _, name := range restored {
 			id := s.nodeRunID[name]
-			_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "")
+			_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease)
 			s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
 		}
 		final := model.PipelineRunStatusAborted
 		if s.hasFailed {
 			final = model.PipelineRunStatusFailed
 		}
-		return s.store.FinishRun(ctx, s.runID, final)
+		return s.store.FinishRun(ctx, s.runID, final, s.lease)
 	}
 
 	s.mu.Lock()
@@ -340,7 +440,7 @@ func (s *scheduler) runLoop() error {
 		final = model.PipelineRunStatusAborted
 	}
 	s.mu.Unlock()
-	return s.store.FinishRun(context.WithoutCancel(s.runCtx), s.runID, final)
+	return s.store.FinishRun(context.WithoutCancel(s.runCtx), s.runID, final, s.lease)
 }
 
 // spawnLocked 就绪节点转 running 并起 goroutine；调用方必须持有 s.mu。
@@ -439,7 +539,7 @@ func (s *scheduler) executeNode(name string) {
 	for _, skipped := range toSkip {
 		id := s.nodeRunID[skipped]
 		now := finishedAt
-		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "")
+		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease)
 		s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
 	}
 }
@@ -449,7 +549,7 @@ func (s *scheduler) executeNode(name string) {
 func (s *scheduler) persistNodeStatus(ctx context.Context, nodeRunID uuid.UUID, status string, startedAt, finishedAt *time.Time, externalRef string) error {
 	var err error
 	for i := 0; i < nodePersistAttempts; i++ {
-		if err = s.store.UpdateNodeStatus(ctx, nodeRunID, status, startedAt, finishedAt, externalRef); err == nil {
+		if err = s.store.UpdateNodeStatus(ctx, nodeRunID, status, startedAt, finishedAt, externalRef, s.lease); err == nil {
 			return nil
 		}
 		select {
@@ -465,7 +565,7 @@ func (s *scheduler) persistNodeStatus(ctx context.Context, nodeRunID uuid.UUID, 
 func (s *scheduler) persistNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap) error {
 	var err error
 	for i := 0; i < nodePersistAttempts; i++ {
-		if err = s.store.SaveNodeOutputs(ctx, nodeRunID, outputs); err == nil {
+		if err = s.store.SaveNodeOutputs(ctx, nodeRunID, outputs, s.lease); err == nil {
 			return nil
 		}
 		select {
@@ -494,7 +594,7 @@ func (s *scheduler) failNodeBeforeExecute(name string, nodeRunID uuid.UUID, ctx 
 
 	for _, skipped := range toSkip {
 		id := s.nodeRunID[skipped]
-		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "")
+		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease)
 		s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
 	}
 }
@@ -526,7 +626,7 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 		WriteLog:     s.writeLogFunc(nodeRunID),
 		SetExternalRef: func(ref string) {
 			externalRef = ref
-			_ = s.store.UpdateNodeStatus(context.WithoutCancel(s.runCtx), nodeRunID, model.NodeStatusRunning, nil, nil, ref)
+			_ = s.store.UpdateNodeStatus(context.WithoutCancel(s.runCtx), nodeRunID, model.NodeStatusRunning, nil, nil, ref, s.lease)
 		},
 		ReportOutput: func(key, value string) { outputs[key] = value },
 	}
@@ -559,7 +659,7 @@ type logBuf struct {
 func (s *scheduler) reportStatusFunc(nodeRunID uuid.UUID) func(status string) {
 	return func(status string) {
 		ctx := context.WithoutCancel(s.runCtx)
-		_ = s.store.UpdateNodeStatus(ctx, nodeRunID, status, nil, nil, "")
+		_ = s.store.UpdateNodeStatus(ctx, nodeRunID, status, nil, nil, "", s.lease)
 		s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, status)
 	}
 }
@@ -603,7 +703,7 @@ func (s *scheduler) flushNodeLog(ctx context.Context, nodeRunID uuid.UUID) {
 	batch := strings.Join(buf.lines, "\n") + "\n"
 	buf.lines = buf.lines[:0]
 	s.logMu.Unlock()
-	_ = s.store.AppendNodeLog(ctx, nodeRunID, batch)
+	_ = s.store.AppendNodeLog(ctx, nodeRunID, batch, s.lease)
 }
 
 // resolveTerminal 执行返回值 → 节点终态：nil 即成功；

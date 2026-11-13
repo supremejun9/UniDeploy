@@ -16,8 +16,10 @@ import (
 )
 
 // CancelDAGRun 取消 DAG 运行：在跑节点收取消信号转 aborted，pending 节点级联 skipped。
-// 仅 provider=dag 且处于 pending/running 的运行可取消；
-// pending（引擎尚未接管）直接落 aborted 终态
+// 仅 provider=dag 且处于 pending/running 的运行可取消。
+// 跨副本语义（A7）：先落持久化取消请求（cancel_requested），本副本恰为 owner 时再
+// ctx 直取（快路径）；请求在另一副本时由 owner 心跳（≤一个心跳周期）观察后收敛
+// aborted 并清位——不再直接改终态制造「状态 aborted 但他副本仍在跑」的幽灵运行
 func (s *PipelineService) CancelDAGRun(ctx context.Context, runID string) (*model.PipelineRun, error) {
 	if s.dagEngine == nil {
 		return nil, errx.ServiceUnavailable("DAG 调度引擎未就绪")
@@ -35,21 +37,26 @@ func (s *PipelineService) CancelDAGRun(ctx context.Context, runID string) (*mode
 	switch run.Status {
 	case model.PipelineRunStatusPending:
 		// 引擎尚未接管（异步 goroutine 未跑）：直接落 aborted；
-		// 与引擎启动竞态时 FinishRun 的 active 守卫保证终态不被覆盖
+		// 与引擎启动竞态时 FinishRun 的 fencing 守卫保证终态不被覆盖
 		if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, runID, model.PipelineRunStatusAborted, nil, nil, nil); err != nil {
 			return nil, err
 		}
 	case model.PipelineRunStatusRunning:
+		// 先落持久化取消请求（幂等）：无论 owner 在哪个副本，请求都是权威信号。
+		// false = 已终态（并发收敛），按已结束处理
+		requested, err := s.pipelines.RequestRunCancel(ctx, runID)
+		if err != nil {
+			return nil, err
+		}
+		if !requested {
+			return nil, errx.Validation("运行已结束，无法取消")
+		}
 		if err := s.dagEngine.Cancel(ctx, mustRunUUID(runID)); err != nil {
-			// 运行不在内存（如进程重启后尚未重放）：落 aborted 终态兜底，
-			// 重放调度器看到终态 run 会自行退出
-			if errors.Is(err, pipeline.ErrRunNotFound) {
-				if _, uerr := s.pipelines.UpdateRunStatusIfActive(ctx, runID, model.PipelineRunStatusAborted, nil, nil, nil); uerr != nil {
-					return nil, uerr
-				}
-			} else {
+			if !errors.Is(err, pipeline.ErrRunNotFound) {
 				return nil, err
 			}
+			// 运行由其他副本持有（或本副本尚未重放）：请求已落库，
+			// owner 心跳周期内观察后以 aborted 收敛——如实返回当前 running 态
 		}
 	default:
 		return nil, errx.Validation("运行已结束，无法取消")
@@ -58,7 +65,12 @@ func (s *PipelineService) CancelDAGRun(ctx context.Context, runID string) (*mode
 	if err != nil {
 		return nil, err
 	}
-	logger.L.Info("DAG 运行已请求取消", zap.String("run", runID), zap.String("status", fresh.Status))
+	if fresh.Status == model.PipelineRunStatusRunning && fresh.CancelRequested {
+		logger.L.Info("DAG 运行取消请求已提交，等待执行副本收敛",
+			zap.String("run", runID), zap.String("owner", fresh.LeaseOwner))
+	} else {
+		logger.L.Info("DAG 运行已请求取消", zap.String("run", runID), zap.String("status", fresh.Status))
+	}
 	return fresh, nil
 }
 
@@ -106,4 +118,42 @@ func mustRunUUID(runID string) uuid.UUID {
 		panic(fmt.Sprintf("运行记录 ID 非法: %s", runID))
 	}
 	return id
+}
+
+// TakeOverStaleDAGRuns 周期接管扫描（leader ticker 驱动）：owner 崩溃但 leader
+// 存活时，租约过期的 DAG 在途 run 仍会被自动接管继续推进——启动时的
+// RecoverActiveRuns 只覆盖进程重启场景，覆盖不了「owner 副本死、本副本不重启」。
+// 已带取消请求的 stale 运行不重放（认领 WHERE 排除 cancel_requested），
+// 直接落 aborted 终态——取消是权威信号，接管不得复活被取消的运行。
+// replayCtx 承载重放 goroutine 生命周期（leader 任期派生，沿用 replayWg 排空）
+func (s *PipelineService) TakeOverStaleDAGRuns(ctx context.Context, replayCtx context.Context) (taken int, aborted int, err error) {
+	if s.dagEngine == nil {
+		return 0, 0, nil
+	}
+	runs, err := s.pipelines.ListStaleActiveDAGRuns(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, run := range runs {
+		if run.CancelRequested {
+			ok, uerr := s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusAborted, nil, nil, nil)
+			if uerr != nil {
+				logger.L.Warn("DAG 取消中运行落终态失败", zap.String("run", run.ID), zap.Error(uerr))
+				continue
+			}
+			if ok {
+				aborted++
+			}
+			continue
+		}
+		runID, parseErr := uuid.Parse(run.ID)
+		if parseErr != nil {
+			logger.L.Warn("接管 DAG 运行失败：非法 run id", zap.String("run", run.ID), zap.Error(parseErr))
+			continue
+		}
+		s.startReplayDAGRun(replayCtx, runID)
+		taken++
+		logger.L.Info("接管过期租约的 DAG 运行", zap.String("run", run.ID), zap.String("prev_owner", run.LeaseOwner))
+	}
+	return taken, aborted, nil
 }
