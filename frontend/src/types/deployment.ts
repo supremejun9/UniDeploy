@@ -59,6 +59,8 @@ export interface DeploymentRecord {
   path?: string | null
   /** 工作负载差异确认后强制提交（40901 链路，omitempty） */
   force?: boolean
+  /** DAG 部署节点创建幂等键 dag:<node_run_id>:<attempt>（普通部署为空，omitempty） */
+  idempotency_key?: string
   /** 排队位次（仅 pending 且未开始执行时非 0，批次 3.5） */
   queue_position?: number
   created_at: string
