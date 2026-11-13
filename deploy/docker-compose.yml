@@ -7,12 +7,40 @@ services:
     image: postgres:15
     container_name: unideploy-postgres
     restart: unless-stopped
+    # 数据库 TLS（D20）：ssl=on 且 hba_file 仅放行 hostssl——非 TLS 的 TCP 连接
+    # 一律拒绝。证书生成见 docs/DEPLOYMENT.md（CN/SAN 必须是服务名 postgres，
+    # verify-full 靠它校验主机名）
+    # 官方镜像要求 ssl 私钥属主 postgres(uid 999) 且 0600：只读挂载无法在原位
+    # chown（macOS 宿主也无 uid 999），故挂只读目录、启动前由 entrypoint 复制
+    # 到可写路径并修正属主/权限（Linux 生产同样适用，无需宿主机 chown 999）
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir -p /var/lib/postgresql/tls
+        cp /var/lib/postgresql/tls-ro/server.crt /var/lib/postgresql/tls-ro/pg_hba.conf /var/lib/postgresql/tls/
+        cp /var/lib/postgresql/tls-ro/server.key /var/lib/postgresql/tls/server.key
+        chown postgres:postgres /var/lib/postgresql/tls/server.key
+        chmod 600 /var/lib/postgresql/tls/server.key
+        exec docker-entrypoint.sh "$$@"
+      - --
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/lib/postgresql/tls/server.crt
+      - -c
+      - ssl_key_file=/var/lib/postgresql/tls/server.key
+      - -c
+      - hba_file=/var/lib/postgresql/tls/pg_hba.conf
     environment:
       POSTGRES_USER: unideploy
       POSTGRES_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——本地开发请在 deploy/.env 设 DB_PASSWORD=change-me-strong-password，生产配置强值（未配置即拒绝启动，P1-5.7）}
       POSTGRES_DB: unideploy
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./data/postgres-tls:/var/lib/postgresql/tls-ro:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U unideploy -d unideploy"]
       interval: 10s
@@ -68,8 +96,8 @@ services:
       - --console-address
       - ":9001"
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-unideploy}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-change-me-strong-password}
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——本地开发请在 deploy/.env 设 S3_ACCESS_KEY=unideploy，生产配置强值}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——本地开发请在 deploy/.env 设 S3_SECRET_KEY=change-me-strong-password，生产配置强值（生成：openssl rand -hex 16）}
     volumes:
       - minio_data:/data
     healthcheck:
@@ -117,8 +145,12 @@ services:
       DB_USER: unideploy
       DB_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——本地开发请在 deploy/.env 设 DB_PASSWORD=change-me-strong-password，生产配置强值（未配置即拒绝启动，P1-5.7）}
       DB_NAME: unideploy
-      # compose 内网明文可接受：prefer 先尝试 SSL、失败自动回退，不得使用 disable
-      DB_SSLMODE: prefer
+      # compose 内数据库强制 TLS（postgres ssl=on + hostssl，见 postgres 服务）；
+      # require = 加密传输但不校验证书；生产推荐 verify-full + DB_SSLROOT_CERT
+      # （CA 挂载示例见下方 volumes 注释）
+      DB_SSLMODE: require
+      # verify-full 时指向容器内 CA 路径（如 /etc/ssl/db-ca.crt）；默认空 = 不校验
+      DB_SSLROOT_CERT: ${DB_SSLROOT_CERT:-}
       DB_AUTO_MIGRATE: "false"
       DB_MIGRATE_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
@@ -131,8 +163,8 @@ services:
       # 集群内消费方（git_clone 上传 / buildkit 下载）经 mgmt 网固定 IP 访问桶：
       # 预签名 URL 的 host 必须是 Pod 可达地址（与平台侧 S3_ENDPOINT 不同）
       S3_PRESIGN_ENDPOINT: http://172.21.0.9:9000
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-unideploy}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-change-me-strong-password}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——本地开发请在 deploy/.env 设 S3_ACCESS_KEY=unideploy，生产配置强值}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——本地开发请在 deploy/.env 设 S3_SECRET_KEY=change-me-strong-password，生产配置强值（生成：openssl rand -hex 16）}
       S3_BUCKET_WORKSPACE: ${S3_BUCKET_WORKSPACE:-unideploy-workspace}
       # 制品存储后端（默认 local，容器内文件系统；s3 = S3_BUCKET_ARTIFACTS 桶，
       # 多副本/Pod 重建下制品一致不丢，复用上方 S3_* 连接配置，桶自动创建）。
@@ -162,6 +194,9 @@ services:
       # 本地构建凭证：deploy/builder-kubeconfig.local 由运维生成（.gitignore 保护），
       # 生产环境无此文件时 Docker 会挂载空目录，因变量为空不会被读取
       - ./builder-kubeconfig.local:/kubeconfig/builder-kubeconfig.local:ro
+      # 数据库 CA（可选，verify-full 时启用）：生成见 docs/DEPLOYMENT.md——
+      # 挂载后在 .env 设 DB_SSLROOT_CERT=/etc/ssl/db-ca.crt 并改 DB_SSLMODE=verify-full
+      # - ./data/postgres-tls/ca.crt:/etc/ssl/db-ca.crt:ro
       # 制品持久卷：宿主绑定目录（便于备份脚本直接 pg_dump 同机覆盖制品归档）
       - ./data/artifacts:/var/lib/unideploy/artifacts
     ports:
@@ -210,8 +245,8 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        sed -e "s|__ALERTMANAGER_WEBHOOK_URL__|${ALERTMANAGER_WEBHOOK_URL:-127.0.0.1:5001}|g" \
-            -e "s|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|${ALERTMANAGER_ONCALL_WEBHOOK_URL:-127.0.0.1:5001}|g" \
+        sed -e "s|__ALERTMANAGER_WEBHOOK_URL__|${ALERTMANAGER_WEBHOOK_URL:?缺少 ALERTMANAGER_WEBHOOK_URL——告警通知网关地址（host:port，企业微信/钉钉/飞书适配层），本地无网关时设 host.docker.internal:5001（告警仅进 AM UI，投递失败有日志）}|g" \
+            -e "s|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|${ALERTMANAGER_ONCALL_WEBHOOK_URL:?缺少 ALERTMANAGER_ONCALL_WEBHOOK_URL——值班通道网关地址（host:port），本地开发与 ALERTMANAGER_WEBHOOK_URL 设同值即可}|g" \
             /etc/alertmanager/alertmanager.yml.example > /etc/alertmanager/alertmanager.yml
         exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager
     volumes:
@@ -228,7 +263,7 @@ services:
     restart: unless-stopped
     environment:
       - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-unideploy-grafana-dev}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?缺少 GRAFANA_ADMIN_PASSWORD——本地开发请在 deploy/.env 设 GRAFANA_ADMIN_PASSWORD=unideploy-grafana-dev，生产配置强值}
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
