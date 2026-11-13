@@ -4,6 +4,7 @@
 #
 # 对象存储为可选降级设计：unideploy-secrets 中 S3_BUCKET 为空 = 仅 PVC 备份；
 # 配置 S3_ENDPOINT / S3_BUCKET / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 后自动启用。
+# 部分配置（配了 endpoint/凭证但缺 bucket）拒绝执行——静默降级会掩盖"以为有远端备份"。
 # 远程清理按文件名日期前缀（unideploy_YYYYMMDD_HHMMSS.dump）删除 30 天前的对象——
 # 不用通配前缀删除，避免「30 天前那一天」之外的更早备份被遗漏。
 apiVersion: v1
@@ -115,32 +116,46 @@ spec:
               command: ["/bin/sh", "-ec"]
               args:
                 - |
+                  # 0. S3 部分配置拒绝：配了 endpoint/凭证却漏 bucket，等于运维以为有
+                  #    远端备份而实际只有本地——静默降级比失败更危险，直接 Fail 暴露
+                  if [ -z "$S3_BUCKET" ] && [ -n "$S3_ENDPOINT$AWS_ACCESS_KEY_ID$AWS_SECRET_ACCESS_KEY" ]; then
+                    echo "错误: S3_ENDPOINT/凭证已配置但 S3_BUCKET 为空——远端备份配置不完整，拒绝降级为仅本地备份" >&2
+                    exit 1
+                  fi
                   TS=$(date +%Y%m%d_%H%M%S)
                   OUT="/backups/unideploy_${TS}.dump"
                   # 1. 全量备份：pg_dump 失败立即非零退出，Pod 标记 Failed 触发告警/排障
                   pg_dump --format=custom --file="$OUT"
-                  echo "备份完成: $OUT ($(du -h "$OUT" | cut -f1))"
+                  # dump 非空校验：custom 格式归档至少含 header+toc，零字节=静默丢备份
+                  if [ ! -s "$OUT" ]; then
+                    echo "错误: pg_dump 产出为空文件 $OUT，按失败处理" >&2
+                    exit 1
+                  fi
+                  echo "本地备份成功: $OUT ($(du -h "$OUT" | cut -f1))"
 
                   # 2. 上传对象存储（可选降级）：S3_BUCKET 为空 = 仅 PVC。
                   #    上传失败保留本地文件（不进清理步骤）并退出非零，Job Failed 待人工补传
                   if [ -n "$S3_BUCKET" ]; then
                     /opt/bin/s5cmd cp "$OUT" "s3://${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
-                    echo "已上传: s3://${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
+                    echo "远端备份成功: s3://${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
 
-                    # 3. 远程保留 30 天：按文件名日期前缀比较（避免通配前缀遗漏更早对象）
+                    # 3. 远程保留 30 天：按文件名日期前缀比较（避免通配前缀遗漏更早对象）。
+                    #    清理只发生在本次上传确认成功之后；清理失败只告警不染红——
+                    #    备份本身有效，染色会误导值班去查备份而非保留策略
                     CUTOFF=$(date -d '30 days ago' +%Y%m%d)
                     s5cmd_ls=$(/opt/bin/s5cmd ls "s3://${S3_BUCKET}/unideploy/" 2>/dev/null || true)
                     echo "$s5cmd_ls" | awk -v cutoff="$CUTOFF" '
                       { name=$NF; d=substr(name, 11, 8); if (d ~ /^[0-9]{8}$/ && d < cutoff) print name }' \
                     | while IFS= read -r old; do
                         echo "清理过期远程备份: $old"
-                        /opt/bin/s5cmd rm "s3://${S3_BUCKET}/unideploy/${old}"
+                        /opt/bin/s5cmd rm "s3://${S3_BUCKET}/unideploy/${old}" \
+                          || echo "警告: 清理过期远程备份失败（不影响本次备份有效性）: $old"
                       done
                   else
                     echo "S3_BUCKET 未配置，跳过对象存储上传（仅 PVC 保留 7 份）"
                   fi
 
-                  # 4. 本地保留最近 7 份，其余删除
+                  # 4. 本地保留最近 7 份，其余删除（同样只在有效备份确认之后执行）
                   ls -1t /backups/unideploy_*.dump 2>/dev/null | tail -n +8 | xargs -r rm -f --
                   echo "本地保留 $(ls -1 /backups/unideploy_*.dump 2>/dev/null | wc -l | tr -d ' ') 份"
               securityContext:

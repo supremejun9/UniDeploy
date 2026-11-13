@@ -28,8 +28,9 @@ scrape_configs:
     metrics_path: /metrics
     bearer_token_file: /etc/prometheus/metrics_token
     static_configs:
-      # K8s 下应改用 backend Service DNS 名，如 unideploy-backend.unideploy.svc:8080
-      - targets: ["backend:8080"]
+      # Service 名与 deploy/k8s/backend-deployment.yaml 一致（同 Namespace 短名可解析；
+      # 跨 Namespace 部署时改完整 Service DNS：unideploy-backend.<ns>.svc:8080）
+      - targets: ["unideploy-backend:8080"]
 
   # kube-state-metrics（F-19）：BackendPodRestarting 告警依赖的
   # kube_pod_container_status_restarts_total 指标数据源；
