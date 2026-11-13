@@ -45,6 +45,16 @@ func (r *PlatformEventRepository) Publish(ctx context.Context, topic string, agg
 	})
 }
 
+// CountByAggregate 按 topic+聚合统计既有事件数：恢复重放链路的 created 事件
+// 判重依赖（DeploymentService.applyAndTrack 重放时避免重复发布）
+func (r *PlatformEventRepository) CountByAggregate(ctx context.Context, topic string, aggregateType string, aggregateID string) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&model.PlatformEvent{}).
+		Where("topic = ? AND aggregate_type = ? AND aggregate_id = ?", topic, aggregateType, aggregateID).
+		Count(&count).Error
+	return count, err
+}
+
 // Backlog 分发积压统计：pending 事件数量与最老事件滞留秒数，供积压指标使用
 func (r *PlatformEventRepository) Backlog(ctx context.Context) (count int64, oldestAgeSeconds float64, err error) {
 	var row struct {

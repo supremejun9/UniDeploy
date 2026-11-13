@@ -41,6 +41,7 @@ type DeploymentService struct {
 	approvals      *repository.ApprovalRepository
 	argo           ArgoCDClientFactory
 	events         *repository.PlatformEventRepository
+	perms          *PermissionService
 	pollInterval   time.Duration
 	pollTimeout    time.Duration
 	approvalExpire time.Duration
@@ -89,6 +90,11 @@ func NewDeploymentService(
 }
 
 func (s *DeploymentService) SetApplicationService(apps *ApplicationService) { s.applicationSvc = apps }
+
+// SetPermissionService 装配权限解析（B9 可选注入）：生产环境下自定义角色的
+// 部署/回滚发起需经显式权限判定；未装配时生产环境对自定义角色 fail-closed
+// （内置 admin/ops/developer 语义不依赖本装配，行为不变）
+func (s *DeploymentService) SetPermissionService(p *PermissionService) { s.perms = p }
 
 // SetEvents 注入平台事件发布器（R27，可选）：注入后部署生命周期事件写入
 // platform_events（通知/Webhook/SSE 订阅者消费）；未注入时跳过（部分测试场景）
@@ -312,7 +318,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 	if !env.IsActive {
 		return nil, errx.Validation("环境已停用: " + env.Name)
 	}
-	if err := s.authorize(env, user); err != nil {
+	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
 	// 部署并发互斥：同应用同环境只允许一条在途部署（审批流/执行中均算在途）
@@ -477,8 +483,8 @@ func (s *DeploymentService) goExecuteDeployment(recordID string, app *model.Appl
 	})
 }
 
-// executeDeployment 受理记录的后台执行：镜像拉取 Secret 下发 → ArgoCD 统一写入
-// （接管迁移首部署干跑校验把关）→ 发布 created 事件 → 启动状态轮询。
+// executeDeployment 受理记录的后台执行：首次启动 CAS（复核 + started_at 条件写，
+// 非幂等入口）→ 幂等 apply-and-track 链（applyAndTrack）。
 // 业务错误（40901 等）原样收敛；ArgoCD 调用类裸错误包装为 503 语义
 func (s *DeploymentService) executeDeployment(ctx context.Context, recordID string, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec) error {
 	// 全局并发上限（批次 3.5）：排队等待发生在 started_at 写入之前，等待中的
@@ -504,8 +510,8 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	// started_at 为空时写入——覆盖复核通过后、ArgoCD 写入前 Webhook 将记录标
 	// 终态的并发窗口；耗时统计（finish/轮询终态与 Webhook 快速终态的
 	// duration_seconds 均以 started_at 为基准）+ 记录脱离「排队」态（重启恢复
-	// 改走轮询跟踪而非重建执行链）。命中 0 行即记录已脱离可执行态，放弃执行
-	// （不写 ArgoCD、不 finish），与复核失败路径同处理
+	// 改走幂等 apply-and-track 而非仅重挂轮询）。命中 0 行即记录已脱离可执行态，
+	// 放弃执行（不写 ArgoCD、不 finish），与复核失败路径同处理
 	started, err := s.deploys.UpdateStartedAtIfPending(ctx, recordID, time.Now())
 	if err != nil {
 		return err
@@ -515,6 +521,15 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 			zap.String("deployment", recordID))
 		return nil
 	}
+	return s.applyAndTrack(ctx, record, app, env, spec)
+}
+
+// applyAndTrack 幂等 apply-and-track 链（受理执行与重启恢复共用）：
+// 镜像拉取 Secret 下发 → ArgoCD 统一写入（EnsureApplication 幂等 upsert，
+// 接管迁移首部署干跑校验把关）→ created 事件（按既有平台事件判重，重放链路
+// 不重复发布）→ 启动状态轮询（pollers.Start 同 key 替换语义幂等）。
+// 恢复重放场景整链可重入：已写入的应用重复 Ensure 无副作用，事件与轮询幂等
+func (s *DeploymentService) applyAndTrack(ctx context.Context, record *model.DeploymentRecord, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec) error {
 	// 应用绑定镜像凭证时先下发 dockerconfigjson Secret，再以 Helm 参数注入
 	// imagePullSecrets（与受理路径原同步语义一致）；未绑定返回空串不注入
 	pullSecret, pullErr := s.ensureRegistryPullSecret(ctx, app, env, spec.DestinationNamespace)
@@ -537,15 +552,35 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 		}
 		return errx.ServiceUnavailableDetail("ArgoCD 调用失败: ", deployErr)
 	}
-	// created 事件保持既有时机：ArgoCD 写入成功后发布（不提前到受理时）
-	created, err := s.deploys.FindByID(ctx, recordID)
+	// created 事件保持既有时机：ArgoCD 写入成功后发布（不提前到受理时）；
+	// Git 双写 best-effort（失败不回滚部署，ArgoCD 参数仍是事实来源）
+	s.commitImageTagGit(ctx, app, record.ID, spec.ImageTag, record.Operator)
+	created, err := s.deploys.FindByID(ctx, record.ID)
 	if err != nil {
 		return err
 	}
-	s.commitImageTagGit(ctx, app, recordID, spec.ImageTag, record.Operator)
-	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, created, app, env)
-	s.startPolling(recordID, spec.Name, env)
+	if !s.deploymentEventPublished(ctx, record.ID, model.TopicDeploymentCreated) {
+		s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, created, app, env)
+	}
+	s.startPolling(record.ID, spec.Name, env)
 	return nil
+}
+
+// deploymentEventPublished created 事件判重（恢复重放链路的事件幂等约束）：
+// 查询既有平台事件，已发布过则跳过，杜绝恢复重放重复发 created。
+// 事件仓库未装配时视为已发布（publishDeploymentEvent 本身空转）；
+// 判重查询失败按未发布处理（重复发布由订阅侧幂等兜底，丢失发布危害更大）
+func (s *DeploymentService) deploymentEventPublished(ctx context.Context, recordID string, topic string) bool {
+	if s.events == nil {
+		return true
+	}
+	count, err := s.events.CountByAggregate(ctx, topic, model.AggregateDeployment, recordID)
+	if err != nil {
+		logger.L.Warn("部署事件判重查询失败，按未发布处理",
+			zap.String("deployment", recordID), zap.String("topic", topic), zap.Error(err))
+		return false
+	}
+	return count > 0
 }
 
 func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
@@ -577,7 +612,7 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		}
 		return nil, err
 	}
-	if err := s.authorize(env, user); err != nil {
+	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
 	if err := validateTakeoverDeployment(app, env, record); err != nil {
@@ -656,7 +691,7 @@ func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Envi
 		if record.Operator == user.Username {
 			return nil
 		}
-		return s.authorize(env, user)
+		return s.authorize(ctx, env, user)
 	}
 	approval, err := s.approvals.FindByDeploymentID(ctx, record.ID)
 	if err == nil && approval != nil {
@@ -699,7 +734,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 		return nil, err
 	}
-	if err := s.authorizeRollback(env, user); err != nil {
+	if err := s.authorizeRollback(ctx, env, user); err != nil {
 		return nil, err
 	}
 	// 回滚前同样检查并发互斥：已有在途部署时禁止回滚，避免状态互相覆盖
@@ -919,9 +954,12 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 	}
 	if status := argocd.IsTerminalArgoStatus(health, sync); status != "" {
 		// 3.4: started_at 已写、ArgoCD 镜像参数未写完成的窗口内，外部 sync 的旧
-		// Healthy/Synced 不得直接收敛 success——收敛前比对目标镜像
+		// Healthy/Synced 不得直接收敛 success，旧镜像上的 Degraded 也不得归因尚未
+		// 落地的目标部署（与轮询/reconciler 同口径：Degraded 仅在目标镜像到达后
+		// 判失败）——终态收敛前统一比对目标镜像；未到达（或校验失败）保持 running，
+		// 由轮询/pollTimeout reconciler 兜底收敛
 		//（带 GitOpsImage 的存量记录已在上方按 live 镜像校验）
-		if status == model.DeploymentStatusSuccess && record.GitOpsImage == "" {
+		if record.GitOpsImage == "" {
 			env, e := s.envs.FindByID(ctx, record.EnvironmentID)
 			if e != nil {
 				return nil, false, e
@@ -1128,30 +1166,80 @@ func (s *DeploymentService) commitImageTagGit(ctx context.Context, app *model.Ap
 	}
 }
 
-func (s *DeploymentService) authorize(env *model.Environment, user middleware.CurrentUser) error {
-	if env.IsProduction && user.Role == model.RoleDeveloper {
+// authorize 生产部署发起授权（B9）：
+//   - 非生产环境不额外限制（行为不变）；
+//   - admin/ops 放行（现状不变）；
+//   - developer 保持审批开关语义（RequireApproval 开 → 允许发起，由审批人把关）；
+//   - 其他角色（自定义角色）默认拒绝（fail-closed）：仅当显式持有 deployments:create
+//     且环境开启 RequireApproval 时允许发起——有权限只意味着「可发起申请」，
+//     生产执行仍走审批链。PermissionService 未装配或权限查询失败一律拒绝并告警，
+//     避免漏装配静默放行
+func (s *DeploymentService) authorize(ctx context.Context, env *model.Environment, user middleware.CurrentUser) error {
+	if !env.IsProduction {
+		return nil
+	}
+	switch user.Role {
+	case model.RoleAdmin, model.RoleOps:
+		return nil
+	case model.RoleDeveloper:
 		// 环境开启审批流时允许 developer 发起（由审批人把关），否则维持角色限制
 		if env.RequireApproval {
 			return nil
 		}
 		return errx.Forbidden("生产环境部署需要运维或管理员权限（或由管理员为环境开启审批流后发起）")
 	}
+	// 自定义角色（含未知角色值）：显式权限 + 审批开关双重条件
+	if !s.hasPermFailClosed(ctx, user, model.PermDeploymentsCreate) {
+		return errx.Forbidden("生产环境部署需要运维或管理员权限（或由管理员为环境开启审批流后发起）")
+	}
+	if !env.RequireApproval {
+		return errx.Forbidden("生产环境部署需为环境开启审批流后，方可由自定义角色发起申请")
+	}
 	return nil
 }
 
-// authorizeRollback 回滚授权（与部署授权独立）：
+// hasPermFailClosed 生产环境自定义角色的显式权限判定：PermissionService 未装配
+// 或查询失败均视为无权限（fail-closed）并记录 warn，杜绝静默放行
+func (s *DeploymentService) hasPermFailClosed(ctx context.Context, user middleware.CurrentUser, perm string) bool {
+	if s.perms == nil {
+		logger.L.Warn("生产环境自定义角色鉴权：PermissionService 未装配，fail-closed 拒绝",
+			zap.String("user", user.Username), zap.String("role", user.Role), zap.String("perm", perm))
+		return false
+	}
+	allowed, err := s.perms.HasPermission(ctx, user.ID, user.Role, perm)
+	if err != nil {
+		logger.L.Warn("生产环境自定义角色权限查询失败，fail-closed 拒绝",
+			zap.String("user", user.Username), zap.String("role", user.Role),
+			zap.String("perm", perm), zap.Error(err))
+		return false
+	}
+	return allowed
+}
+
+// authorizeRollback 回滚授权（与部署授权独立，B9 同构收紧自定义角色）：
 //   - 非生产环境与 ops/admin 不受额外限制（ops/admin 即免审批快速通道的使用者）；
 //   - developer 对生产环境：仅在环境开启回滚审批（rollback_require_approval=true）时
-//     可发起回滚申请（由审批人把关）；回滚免审批的默认路径不对 developer 开放
-func (s *DeploymentService) authorizeRollback(env *model.Environment, user middleware.CurrentUser) error {
-	if !env.IsProduction || user.Role != model.RoleDeveloper {
+//     可发起回滚申请（由审批人把关）；回滚免审批的默认路径不对 developer 开放；
+//   - 自定义角色默认拒绝：显式持有 deployments:rollback 且回滚审批开启时允许发起；
+//     PermissionService 未装配或查询失败 fail-closed
+func (s *DeploymentService) authorizeRollback(ctx context.Context, env *model.Environment, user middleware.CurrentUser) error {
+	if !env.IsProduction || user.Role == model.RoleAdmin || user.Role == model.RoleOps {
 		return nil
 	}
-	// 3.6: 回滚审批开关独立判定，不再叠加 require_approval
-	if env.RollbackRequireApproval {
-		return nil
+	if user.Role == model.RoleDeveloper {
+		// 3.6: 回滚审批开关独立判定，不再叠加 require_approval
+		if env.RollbackRequireApproval {
+			return nil
+		}
+		return errx.Forbidden("生产环境回滚需要运维或管理员权限（或由管理员为环境开启回滚审批后发起申请）")
 	}
-	return errx.Forbidden("生产环境回滚需要运维或管理员权限（或由管理员为环境开启回滚审批后发起申请）")
+	if !s.hasPermFailClosed(ctx, user, model.PermDeploymentsRollback) {
+		return errx.Forbidden("生产环境回滚需要运维或管理员权限（或由管理员为环境开启回滚审批后发起申请）")
+	}
+	if !env.RollbackRequireApproval {
+		return errx.Forbidden("生产环境回滚需为环境开启回滚审批后，方可由自定义角色发起申请")
+	}
+	return nil
 }
 
 // ExecuteApprovedDeployment 执行已批准的部署（审批通过后由 ApprovalService 调用）：
@@ -1331,18 +1419,25 @@ func (s *DeploymentService) startPolling(recordID string, argoName string, env *
 				if recordErr != nil {
 					continue
 				}
-				// 统一链路新部署不写 GitOpsImage（values patch 时代遗留），
-				// 与普通应用一致按 health/sync 终态收敛；
-				// 仅存量在途记录带 GitOpsImage，仍需镜像匹配防误收敛
-				if record.GitOpsImage != "" {
-					matched, imageErr := matchesDeploymentImage(ctx, record, status, env)
-					if !matched || imageErr != nil {
-						if current != model.DeploymentStatusRunning {
-							current = model.DeploymentStatusRunning
-							_, _ = s.deploys.UpdateStatusIfActive(ctx, recordID, current, nil)
+				// 目标镜像校验唯一口径（与 Webhook 3.4 / reconciler 3.5 共用
+				// recordReachedTargetImage）：存量 GitOpsImage 记录按 live 镜像列表
+				// 匹配；统一链路记录比对 ArgoCD image.tag 参数与记录目标镜像。
+				// 目标未到达（或校验失败）时旧镜像上的 Healthy/Degraded 均与本次
+				// 部署无关——旧镜像 Healthy 不得收敛 success（healthy ≠ 目标镜像），
+				// 旧镜像 Degraded 不得归因本次部署（目标从未落地）；保持 running
+				// 继续等待，仅目标镜像生效后才按健康/同步状态判终态
+				matched, matchErr := s.recordReachedTargetImage(ctx, record, env, argoName, status)
+				if matchErr != nil {
+					logger.WithCtx(ctx).Warn("轮询目标镜像校验失败，暂缓终态判定", zap.Error(matchErr))
+				}
+				if matchErr != nil || !matched {
+					if current != model.DeploymentStatusRunning {
+						current = model.DeploymentStatusRunning
+						if _, err := s.deploys.UpdateStatusIfActive(ctx, recordID, current, nil); err != nil {
+							logger.WithCtx(ctx).Warn("更新部署状态失败", zap.Error(err))
 						}
-						continue
 					}
+					continue
 				}
 				// 终态判定唯一权威：model.IsTerminal（与 Webhook 共用）
 				switch {
@@ -1380,7 +1475,9 @@ func (s *DeploymentService) DrainPollers(ctx context.Context) {
 // 轮询 goroutine 存活于进程内存，重启即丢失；不恢复则 pending/running 记录永久悬挂。
 //   - created_at 距今超过轮询超时：按超时收敛为 failed（收敛写入经 UpdateStatusIfActive/
 //     TransitionToFailed 的状态机校验，防并发覆盖与非法转移）
-//   - 其余：重新拉起 ArgoCD 状态轮询（pending_approval 属审批流，不在本方法范围）
+//   - 其余：重建 spec 经幂等 apply-and-track 链恢复（pending_approval 属审批流，
+//     不在本方法范围）——覆盖 started_at 已写、ArgoCD 未写入的写入前中断窗口
+//     （仅重挂轮询拿旧镜像状态永远收敛不到目标），已写入/已跟踪记录重放无副作用
 //   - approved（审批已通过、执行 goroutine 尚未运行/运行中被 kill）：重新执行
 //     （EnsureApplication 幂等，重复调用安全）；超过 ApprovedExecuteTimeout 则收敛 failed，
 //     防止该记录永久占用 app+env 在途部署互斥索引
@@ -1476,9 +1573,32 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 			expired++
 			continue
 		}
-		s.startPolling(record.ID, record.ArgoCDApplicationName, env)
+		// 写入前/写入后/跟踪前的中断窗口统一恢复（A3）：不再仅重挂轮询——旧实现
+		// 对 started_at 已写、ArgoCD 目标未写入的记录拿旧镜像状态永远收敛不到
+		// 目标（且旧镜像 Healthy 会被误收敛）。改走与受理路径同一幂等
+		// apply-and-track 链：EnsureApplication 幂等 upsert、created 事件判重、
+		// 轮询同 key 替换，已写入/已跟踪的记录重放无副作用
+		app, appErr := s.apps.FindByID(ctx, record.ApplicationID)
+		if appErr != nil {
+			s.finish(record.ID, model.DeploymentStatusFailed, "应用已删除，无法恢复部署执行链")
+			expired++
+			continue
+		}
+		// 接管应用在崩溃与重启之间可能换绑/解绑：恢复执行链前校验发布记录
+		// 与当前 GitOps 绑定一致（与重执行分支同口径），防错配写入
+		if err := validateTakeoverDeployment(app, env, record); err != nil {
+			s.finish(record.ID, model.DeploymentStatusFailed, err.Error())
+			expired++
+			continue
+		}
+		spec := s.rebuildSpecForRecord(record, app, env)
+		if trackErr := s.applyAndTrack(ctx, record, app, env, spec); trackErr != nil {
+			s.finish(record.ID, model.DeploymentStatusFailed, "恢复部署执行链失败: "+trackErr.Error())
+			expired++
+			continue
+		}
 		recovered++
-		logger.L.Info("恢复在途部署轮询",
+		logger.L.Info("恢复在途部署执行链",
 			zap.String("deployment", record.ID),
 			zap.String("argocd_app", record.ArgoCDApplicationName),
 		)

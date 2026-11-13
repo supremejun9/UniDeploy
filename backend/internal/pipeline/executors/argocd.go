@@ -13,8 +13,9 @@ import (
 	"github.com/unideploy/unideploy/internal/service"
 )
 
-// pipelineOperator DAG 部署节点的系统操作人身份：admin 角色越过生产环境
-// 角色限制，审批流仍按环境配置独立生效（CreateDeployment 内部落部署记录）
+// pipelineOperator DAG 部署节点的系统操作人身份：admin 角色仅为满足服务层
+// 鉴权（非生产环境），不意味着越过生产限制——生产环境由执行器以
+// productionDeployGate 强制要求开启部署审批，经审批人放行后才会执行
 var pipelineOperator = middleware.CurrentUser{Username: "pipeline", Role: model.RoleAdmin}
 
 const (
@@ -89,6 +90,9 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 	if err != nil {
 		return fmt.Errorf("目标环境不存在: %s", envName)
 	}
+	if err := productionDeployGate(env); err != nil {
+		return err
+	}
 
 	record, err := e.deploys.CreateDeployment(ctx, service.CreateDeploymentInput{
 		ApplicationID: app.ID,
@@ -107,6 +111,17 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 		return nil
 	}
 	return e.waitForTerminal(ctx, tc, record.ID, waitHours)
+}
+
+// productionDeployGate 流水线生产部署门禁：流水线以系统 admin 身份提交，
+// 服务层 authorize 对 admin 直接放行，任何能触发运行的人都可借此直达生产；
+// 因此生产环境必须开启部署审批（CreateDeployment 对所有角色落 pending_approval），
+// 否则节点失败且不创建部署记录
+func productionDeployGate(env *model.Environment) error {
+	if env.IsProduction && !env.RequireApproval {
+		return fmt.Errorf("生产环境 %s 需开启部署审批后流水线才能部署（流水线以系统身份提交，必须经审批人放行）", env.Name)
+	}
+	return nil
 }
 
 // waitForTerminal 轮询部署记录直至终态：success → 节点成功；
