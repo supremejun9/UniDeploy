@@ -1,6 +1,6 @@
 # UniDeploy 生产就绪总路线图
 
-日期：2026-11-12。状态：待确认开工；本文件不是已完成声明。
+日期：2026-11-12（2026-11-14 更新批次 A 落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交、未推送；真实环境演练与部署门槛（第 2 项目标镜像启动、E1～E7）未执行，本文件仍不是已完成声明。
 
 ## 1. 范围与结论
 
@@ -32,6 +32,7 @@
 - 证据：`deploy/k8s/backend-deployment.yaml` 的容器与 lifecycle 配置。
 - 修法：40 秒宽限期移到 Pod spec；preStop 使用 `exec.command: ["sleep", "6"]`，确认镜像包含该命令并与实际服务排空预算一致。
 - 验收：所有 overlay 渲染后通过严格 schema 校验；滚动更新期间长连接断开、请求排空和进程退出符合预算。
+- 落地状态（2026-11-14）：实现+提交 fd6f7a19；测试 kubeconform 严格校验 dev/prod/base 各 19/19 通过（并已入 CI）；审查 随批次独立审查；演练 未执行（滚动更新排空属 E5）；部署 未执行——此项保持未勾。
 
 ### [ ] 2. PostgreSQL TLS 私钥权限与实际启动验证
 - 来源：审计、补充。
@@ -39,6 +40,7 @@
 - 证据：`deploy/k8s/postgres-statefulset.yaml` 的 tls.key 挂载项。
 - 修法：结合现有 fsGroup 和镜像身份，为私钥配置合法权限；优先验证 root 属主、postgres 组可读的 0640 方案，不盲目硬编码 UID/GID。
 - 验收：用目标 postgres:15 镜像及实际挂载权限成功启动，并通过证书校验连接。Compose 数据库 TLS 单独归第 20 项。
+- 落地状态（2026-11-14）：实现+提交 fd6f7a19（fsGroup/0640 私钥权限）+ 92c58939（Compose TLS 通路）；测试 Compose 链路实活验证通过（TLSv1.3、verify-full、hba 拒绝明文）；审查 随批次独立审查；目标 postgres:15 镜像实际挂载启动验证 未执行——此项保持未勾。
 
 ### [ ] 3. 统一轮询目标镜像校验与中断恢复
 - 来源：审计、补充。
@@ -46,6 +48,7 @@
 - 证据：`backend/internal/service/deployment_service.go` 的 startPolling、executeDeployment、RecoverActiveDeployments、recordReachedTargetImage。
 - 修法：轮询、Webhook、reconciler 统一目标镜像判定；旧版本健康不收敛成功。拆分首次启动 CAS 与幂等 apply-and-track 链路；恢复时重建部署 spec 并补执行必要写入，保留审批和终态边界。
 - 验收：旧镜像 Healthy 不成功；切到目标才成功；目标 Degraded 失败；写入前、写入后、跟踪前分别模拟中断，最终不漏发、不误报、不覆盖终态。
+- 落地状态（2026-11-14）：实现+提交 b6ca6433 + 496cce96（集成 fake 对齐后用例由红转绿）；测试 部署链路集成回归全绿；审查 随批次独立审查；真实集群中断注入演练 未执行（属 E5）。
 
 ### [ ] 4. 封闭 API Token → WebSocket ticket 权限旁路
 - 来源：审计。
@@ -53,6 +56,7 @@
 - 证据：`backend/internal/middleware/auth.go`、`ws_ticket.go`、`redis_ticket_store.go` 及 WSTicket handler。
 - 修法：ws-ticket 加入敏感 GET 拒绝列表，handler 再拒绝 API Token；ticket 携带 JWT token version；消费时重新 ValidateTokenUser，使用最新名称与角色。
 - 验收：read/deploy Token 均无法换 ticket；禁用、删除、改密后旧 ticket 无效；ticket 单次消费和过期行为不退化。
+- 落地状态（2026-11-14）：实现+提交 ac7e087e；测试 拒绝列表/单次消费/过期/用户状态重校验回归全绿；审查 随批次独立审查；部署 未执行。
 
 ### [ ] 5. DAG 运行定义冻结，不随编辑漂移
 - 来源：审计、补充。
@@ -60,6 +64,7 @@
 - 证据：`backend/internal/repository/pipeline_dag_store.go:23`；`backend/internal/model/pipeline.go`。
 - 修法：运行节点补 depends_on、timeout_seconds 快照，已有 name/type/config 一并用于重建图；显式区分历史 NULL 与合法空依赖。运行变量也必须核对是否已冻结，不再在重试时混入最新图级变量。
 - 验收：触发后编辑、删除、归档节点或修改变量，原运行恢复与重试仍按快照执行；历史行有明确兼容与退出策略。
+- 落地状态（2026-11-14）：实现+提交 c0ff2310（含 0052 修复：对称回滚只注释不可执行；冻结收敛进 init 事务，重放不再吸收活定义变量）；测试 触发后编辑/恢复/重试按快照执行 + MigrationDrift 全绿；审查 修复轮核查前轮 Importants 清零；主会话内联实现，未派独立审查（按用户偏好）——如需补审可另行安排。
 
 ### [ ] 6. ArgoCD 节点恢复复用原部署记录
 - 来源：审计。
@@ -67,6 +72,7 @@
 - 证据：`backend/internal/pipeline/executors/argocd.go`；`backend/internal/pipeline/engine_impl.go` 的 restoredExternal 路径。
 - 修法：增加明确的可恢复执行器契约和 ResumeRef；argocd_deploy 有原引用时恢复等待，不再次创建；Job 执行器保持既有回收后重跑语义。另核对创建部署成功但 ExternalRef 未持久化的窗口，以节点运行标识实现创建幂等。
 - 验收：已有记录复用并输出原 DEPLOYMENT_ID；成功/失败/审批中状态语义一致；在创建和引用落库之间崩溃也不产生第二条发布。
+- 落地状态（2026-11-14）：实现+提交 d22879ce（ResourceResumer 分流 + 幂等键 dag:<node_run_id>:<attempt> 唯一索引 0054 + 归属校验）；测试 恢复四状态矩阵/崩溃窗口查回/代次稳定回归全绿；审查 未派独立审查（主会话内联实现）——如需补审可另行安排；真实重启恢复演练 属 E5。
 
 ### [ ] 7. DAG 单执行者、并发重试与跨副本取消
 - 来源：审计、补充。
@@ -74,6 +80,7 @@
 - 证据：`backend/internal/repository/pipeline_dag_store.go:89`、`:167`；`backend/internal/pipeline/engine_impl.go`；`backend/internal/service/pipeline_dag_ops.go`。
 - 修法：重试事务先 CAS 主记录并核对 RowsAffected，再重置节点；引擎拒绝本机重复 Run。引入数据库 owner/heartbeat 与租约代次，原子认领、续租、失租停止写入；状态和节点写入必须校验代次，不能只加心跳。活动执行者观察持久化取消状态。恢复任务只接管过期租约，并周期运行，不能只在 leader 启动时扫描。
 - 验收：两副本并发重试仅一方成功；取消任意副本生效；原 owner 暂停后复活不能覆盖新 owner；进程崩溃后能自动接管；取消与成功竞争不覆盖终态。
+- 落地状态（2026-11-14）：实现+提交 33b6e1dc（租约三列 0053、generation CAS 认领、五通道 fencing、心跳自杀、跨副本取消持久化收敛、leader 周期接管）；测试 双引擎认领/失租不可落库/跨副本取消/周期接管确定性用例 + -race 全绿；审查 未派独立审查（主会话内联实现）——如需补审可另行安排；生产租约参数（10s/30s/2）待真实双副本杀进程演练确认，属 E5。
 
 ### [ ] 8. 制品覆盖上传避免重复消费 Reader
 - 来源：审计。
@@ -81,6 +88,16 @@
 - 证据：`backend/internal/service/artifact_service.go:220`、`:247`、`:308`。
 - 修法：每次请求唯一 key，物理内容只 Save 一次；事务重试只做锁仓库、软删旧行、插入新行，复用 size/hash/key；失败只删除自己的文件；事务成功后清理已提交的旧 key。
 - 验收：非 seek Reader 在竞争、覆盖、事务重试下字节数和 SHA-256 正确；失败者不删除胜者内容，事务回滚不删除仍有效旧文件。
+- 落地状态（2026-11-14）：实现+提交 9d5b32e5（Save 恰好一次移出事务、覆盖函数接收定版元数据、仅提交成功事务的旧对象提交后清理）；测试 确定性唯一冲突重试（外部未提交行+锁等待探测）RED→GREEN + 集成 8-worker 并发/混合并发回归全绿；审查 ecc:go-reviewer 通过（0 Critical/Important，3 零风险 Minor 已修，3 Minor 已记录缓议）；部署 未执行。
+
+### 批次 A 整体门槛核查（2026-11-14）
+
+- 全量 `go test -p 1 ./...`、`go vet ./...`、`go build ./...` 通过；`-race` 覆盖引擎改动（internal/pipeline/...、internal/repository 全绿；service 包 -race 无数据竞争，GitOps 生命周期子例在插桩负载下 5s 收敛超时为时序 flaky，隔离复跑通过）。
+- 全量首轮曾红：TestFrontendContractDrift 检出 A6 给 DeploymentRecord 新增的 idempotency_key 未同步前端类型——属门槛测试按设计拦截，补 frontend/src/types/deployment.ts 后 integration 全包复跑通过。
+- overlay（dev/prod/base）kubeconform -strict 全部通过；Compose 缺必填变量正确拒绝、带 .env 校验通过。
+- T1～T8 均有 RED 复现与修复后通过证据（见各项落地状态与 SDD 台账）；无未解决高优先级审查发现。
+- 第 2 项目标镜像实际启动、滚动更新/杀副本演练、租约生产参数确认仍属真实环境门槛（E2/E5），未提前勾掉。
+- 全部批次提交已入库（fd6f7a19…9d5b32e5），未推送；契约漂移修复（前端类型一行）待提交确认。
 
 ## 4. 批次 B：安全与环境边界
 

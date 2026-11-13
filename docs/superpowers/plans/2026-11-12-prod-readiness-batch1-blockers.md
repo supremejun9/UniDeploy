@@ -190,11 +190,11 @@ TestRunRecovery_PeriodicTakeover
 
 ## 首批整体完成门槛
 
-- [ ] T1～T7 每项有失败复现和修复后通过证据，没有未解决高优先级审查发现。
-- [ ] 所有 overlay 严格 schema 校验通过；目标 PostgreSQL 镜像权限验证通过。
-- [ ] 在 backend 执行 `go test -p 1 ./... -count=1`、`go vet ./...`、`go build ./...`；race 至少覆盖修改的引擎代码。
-- [ ] 检查 git diff，只有授权范围内变更；不自动 git add、commit 或 push。
-- [ ] 更新总路线图时分别记录“实现/审查/测试/演练/部署”，不提前勾掉真实环境门槛。
+- [x] T1～T7 每项有失败复现和修复后通过证据，没有未解决高优先级审查发现。（各项 RED→GREEN 证据与审查结论见 PRODUCTION_READINESS_PLAN.md 批次 A 落地状态及 SDD 台账；A8 由 ecc:go-reviewer 通过，0 Critical/Important）
+- [ ] 所有 overlay 严格 schema 校验通过；目标 PostgreSQL 镜像权限验证通过。（overlay kubeconform -strict dev/prod/base 19/19 通过、已入 CI；目标镜像实际启动验证属真实环境门槛，未执行）
+- [x] 在 backend 执行 `go test -p 1 ./... -count=1`、`go vet ./...`、`go build ./...`；race 至少覆盖修改的引擎代码。（2026-11-14 全过；首轮全量曾红：契约漂移测试拦截 A6 新增 idempotency_key 未同步前端类型，修复后 integration 全包复跑通过；-race pipeline/repository/executors 全绿）
+- [x] 检查 git diff，只有授权范围内变更；不自动 git add、commit 或 push。（工作区干净，批次提交 fd6f7a19…9d5b32e5 + 契约漂移修复待确认）
+- [x] 更新总路线图时分别记录”实现/审查/测试/演练/部署”，不提前勾掉真实环境门槛。（批次 A 第 1～8 项各加落地状态行 + 整体门槛核查小节）
 
 ## 执行方式建议
 
