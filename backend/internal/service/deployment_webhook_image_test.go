@@ -85,6 +85,46 @@ func TestWebhookSuccessRequiresTargetImageParam(t *testing.T) {
 	}
 }
 
+// 3.4 补充回归：旧镜像仍在线且 Degraded 时，Degraded Webhook 不得归因尚未落地
+// 的目标部署（与轮询 A3 同口径：Degraded 仅在目标镜像到达后判失败）；
+// 目标镜像生效后的 Degraded 才收敛 failed
+func TestWebhookDegradedRequiresTargetImageParam(t *testing.T) {
+	db := testServiceDB(t)
+	// fake 初始旧镜像 current + Degraded：模拟「目标 v2 从未落地、旧镜像 Degraded」
+	argo, keeper := newFakeArgoWriter(t, "current", "Degraded", "Synced")
+	record := seedStartedFixture(t, db, argo.URL)
+
+	apps := repository.NewApplicationRepository(db)
+	envs := repository.NewEnvironmentRepository(db)
+	deploys := repository.NewDeploymentRepository(db)
+	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
+
+	// ArgoCD image.tag 仍为旧镜像：Degraded Webhook 不得收敛 failed
+	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Degraded", "Synced"); err != nil || handled {
+		t.Fatalf("stale Degraded on old image must not converge failed: handled=%v err=%v", handled, err)
+	}
+	saved, err := deploys.FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusRunning {
+		t.Fatalf("record must stay running while old image Degraded: %s", saved.Status)
+	}
+
+	// 目标镜像 v2 生效后 Degraded：归因本次部署，收敛 failed
+	keeper.setImageTag("v2")
+	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Degraded", "Synced"); err != nil || !handled {
+		t.Fatalf("Degraded after target image reached must converge failed: handled=%v err=%v", handled, err)
+	}
+	saved, err = deploys.FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusFailed {
+		t.Fatalf("record should converge failed after target image reached: %s", saved.Status)
+	}
+}
+
 // 3.5: 轮询超时即判 failed 停止跟踪后，集群实际收敛无对齐——reconciler 对
 // started_at 超过 pollTimeout+宽限仍 running 的记录按 ArgoCD 实际状态收敛：
 // 达到目标镜像且 Healthy/Synced 补收敛 success，其余收敛 failed，不可达跳过
