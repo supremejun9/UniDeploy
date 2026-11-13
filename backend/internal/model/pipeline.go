@@ -260,11 +260,19 @@ func (n *PipelineNode) AfterFind(tx *gorm.DB) error {
 // 保证运行期间编辑节点定义不影响进行中运行与历史回看
 type PipelineRunNode struct {
 	ID             string  `gorm:"primaryKey;type:uuid" json:"id"`
-	RunID          string  `gorm:"column:run_id;type:uuid;not null;index" json:"run_id"`
+	RunID          string  `gorm:"column:run_id;type:uuid;not null;uniqueIndex:uk_pipeline_run_nodes_run_node,priority:1;index" json:"run_id"`
 	NodeID         string  `gorm:"column:node_id;type:uuid;not null" json:"node_id"`
-	NodeName       string  `gorm:"column:node_name;size:64;not null" json:"node_name"`
+	NodeName       string  `gorm:"column:node_name;size:64;not null;uniqueIndex:uk_pipeline_run_nodes_run_node,priority:2" json:"node_name"`
 	NodeType       string  `gorm:"column:node_type;size:32;not null" json:"node_type"`
+	// ConfigSnapshot 节点类型私有参数快照（与 def.Config 脱离引用的克隆）
 	ConfigSnapshot JSONMap `gorm:"column:config_snapshot;type:jsonb;default:'{}'" json:"config_snapshot"`
+	// DependsOnSnapshot 前置依赖快照（node_name 数组）：随首次加载与 config 一并冻结，
+	// 恢复重放不再读活定义。nil = 迁移前历史行（无快照，重放回退定义行）；
+	// 非 nil（含空数组）= 触发时的真实依赖，空数组即快照声明「根节点」，不可当缺失处理
+	DependsOnSnapshot *StringSlice `gorm:"column:depends_on;type:jsonb" json:"depends_on_snapshot,omitempty"`
+	// TimeoutSecondsSnapshot 单节点超时快照；NULL 语义以 DependsOnSnapshot 是否为 nil
+	// 判行级快照代次（本列为 nil 只表示「快照声明无超时」或「历史行」，由读端区分）
+	TimeoutSecondsSnapshot *int `gorm:"column:timeout_seconds" json:"timeout_seconds_snapshot,omitempty"`
 	// Status 节点状态：pending/running/success/failed/skipped/aborted（见 NodeStatus* 常量）
 	Status          string     `gorm:"size:20;not null;default:pending;index" json:"status"`
 	ExternalRef     string     `gorm:"column:external_ref;size:255;not null;default:''" json:"external_ref"`

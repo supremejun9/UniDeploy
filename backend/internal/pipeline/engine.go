@@ -74,8 +74,10 @@ type RunEventSink interface {
 // RunStore 引擎所需的持久化契约（实现落 repository 层）
 type RunStore interface {
 	// LoadRunGraph 加载运行记录、节点定义与运行时节点行（run_nodes 已按 defs 快照生成）。
-	// 返回的 run.Parameters 是节点 Variables 的基底：实现方应已将 pipeline.variables
-	// 合并其中（触发参数与上游 outputs 优先级更高，由引擎依次覆盖）
+	// 恢复重放/重试基于 run_nodes 的不可变快照重建 defs，不再读活定义；
+	// 返回的 run.Parameters 是节点 Variables 的冻结基底：实现方在首次执行时把
+	// pipeline.variables 合并其中并落库（触发参数优先级更高，上游 outputs 由引擎依次覆盖），
+	// 重放只读冻结值，不吸收后续图级变量修改
 	LoadRunGraph(ctx context.Context, runID uuid.UUID) (
 		run *model.PipelineRun, defs []*model.PipelineNode, runNodes []*model.PipelineRunNode, err error)
 	// MarkRunStarted 启动运行：置 running 并落 started_at；已 running 时幂等返回 nil
