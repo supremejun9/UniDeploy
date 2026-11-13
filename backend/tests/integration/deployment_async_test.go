@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,17 +39,24 @@ type slowArgoResponder struct {
 }
 
 // startSlowFakeArgoCD 每个请求先 sleep delay 再响应（模拟慢 ArgoCD）：
-// failStatus 为 0 时 POST 建应用返回 201、GET 返回 Healthy/Synced；
+// failStatus 为 0 时 POST 建应用返回 201（manifest 存入 live 存储，GET 返回其
+// spec 含 image.tag——部署轮询比对目标镜像收敛 success，T2 语义）；
 // 否则全部请求返回 failStatus（故障注入）
 func startSlowFakeArgoCD(t *testing.T, delay time.Duration, failStatus int) *httptest.Server {
 	t.Helper()
 	r := slowArgoResponder{delay: delay, failStatus: failStatus}
+	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			r.respond(w)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
+		}
+		var manifest map[string]any
+		_ = json.NewDecoder(req.Body).Decode(&manifest)
+		if failStatus == 0 {
+			store.put(manifest)
 		}
 		if !r.respond(w) {
 			w.WriteHeader(http.StatusCreated)
@@ -57,7 +65,12 @@ func startSlowFakeArgoCD(t *testing.T, delay time.Duration, failStatus int) *htt
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, req *http.Request) {
 		r.respond(w)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"metadata":{"name":"fake"},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}`))
+		name := strings.TrimPrefix(req.URL.Path, "/api/v1/applications/")
+		status := map[string]any{
+			"health": map[string]string{"status": "Healthy"},
+			"sync":   map[string]string{"status": "Synced"},
+		}
+		_ = json.NewEncoder(w).Encode(store.response(name, status))
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -272,12 +285,17 @@ func startArgoCDNotFoundUntilCreated(t *testing.T) (*httptest.Server, func() int
 	t.Helper()
 	var created atomic.Bool
 	var createCount atomic.Int64
+	// 创建（POST）后的 manifest 存入 live 存储，GET 返回其 spec 含 image.tag
+	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		var manifest map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&manifest)
+		store.put(manifest)
 		created.Store(true)
 		createCount.Add(1)
 		w.WriteHeader(http.StatusCreated)
@@ -289,7 +307,12 @@ func startArgoCDNotFoundUntilCreated(t *testing.T) (*httptest.Server, func() int
 			_, _ = w.Write([]byte(`{"message":"application not found"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"metadata":{"name":"fake"},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}`))
+		name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
+		status := map[string]any{
+			"health": map[string]string{"status": "Healthy"},
+			"sync":   map[string]string{"status": "Synced"},
+		}
+		_ = json.NewEncoder(w).Encode(store.response(name, status))
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)

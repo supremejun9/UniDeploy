@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -78,27 +79,30 @@ func (g *queueGate) arrivedOrder() []string {
 }
 
 // startBlockingFakeArgoCD ensure 创建请求按应用名阻塞在各自闸门；其余请求
-// 立即返回（创建后 GET Healthy/Synced 供状态轮询收敛 success）
+// 立即返回。POST 提交的 manifest 存入 live 存储，GET 返回其 spec（含 image.tag）
+// + Healthy/Synced 供部署轮询比对目标镜像后收敛 success（T2 语义）
 func startBlockingFakeArgoCD(t *testing.T, gate *queueGate) *httptest.Server {
 	t.Helper()
+	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		var body struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		<-gate.arrive(body.Metadata.Name)
+		var manifest map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&manifest)
+		<-gate.arrive(store.put(manifest))
 		w.WriteHeader(http.StatusCreated)
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/applications/"), "/sync")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"metadata":{"name":"fake"},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}`))
+		status := map[string]any{
+			"health": map[string]string{"status": "Healthy"},
+			"sync":   map[string]string{"status": "Synced"},
+		}
+		_ = json.NewEncoder(w).Encode(store.response(name, status))
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)

@@ -74,7 +74,7 @@ func injectRunCreateFailure(t *testing.T, branchMarker string) {
 // 否则 ArgoCD Application 已变更但平台无记录、无人跟踪、无通知
 func TestCreateDeploymentLocalFailureSkipsExternal(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, upsertSpecs := startFakeArgoCDForRollback(t)
+	argoSrv, upsertSpecs, _ := startFakeArgoCDForRollback(t)
 	appID, envID := createAppAndEnv(t, server, "order-deploy-svc", "staging-order", argoSrv.URL)
 
 	const marker = "fail-inject-deployment"

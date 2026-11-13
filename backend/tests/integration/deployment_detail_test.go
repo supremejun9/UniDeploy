@@ -80,7 +80,7 @@ users:
 }
 
 func TestDeploymentRuntimeDetail(t *testing.T) {
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	kubeconfig, _ := newMockK8sServer(t, "k8s-detail-svc")
 	server := newTestServer(t)
 
@@ -220,7 +220,19 @@ func podNameOf(t *testing.T, server *gin.Engine, deploymentID string) string {
 // 停掉 fake 后（模拟抖动）过期+回源失败仍返回缓存 health（stale 保留 30s）
 func TestDeploymentStatusCacheHits(t *testing.T) {
 	var statusGets int32
+	// live 存储：POST upsert 提交的 spec 在 GET 中反映（轮询比对 image.tag 收敛）
+	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var manifest map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&manifest)
+		store.put(manifest)
+		w.WriteHeader(http.StatusCreated)
+	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
 		parts := strings.Split(rest, "/")
@@ -233,7 +245,12 @@ func TestDeploymentStatusCacheHits(t *testing.T) {
 		switch {
 		case action == "" && r.Method == http.MethodGet:
 			atomic.AddInt32(&statusGets, 1)
-			_, _ = w.Write([]byte(`{"metadata":{"name":"` + name + `"},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"},"history":[]}}`))
+			status := map[string]any{
+				"health":  map[string]string{"status": "Healthy"},
+				"sync":    map[string]string{"status": "Synced"},
+				"history": []any{},
+			}
+			_ = json.NewEncoder(w).Encode(store.response(name, status))
 		case action == "resource-tree" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"nodes":[]}`))
 		default:

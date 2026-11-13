@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ type failpathArgo struct {
 	puts     int
 	syncs    int
 	upserts  int
+	store    *fakeArgoAppStore
 }
 
 func (f *failpathArgo) setFailMode(mode string) {
@@ -36,8 +38,10 @@ func (f *failpathArgo) counts() (puts, syncs, upserts int) {
 }
 
 func (f *failpathArgo) handler() http.Handler {
-	// GET 恒返回带 Helm source 的 Healthy/Synced live 应用：
-	// 部署轮询立即收敛 success；回滚走「应用已存在 → 仅 patch 镜像参数」路径
+	// live 应用存储：PUT（镜像参数 patch）后的 spec 在 GET 中反映——部署/回滚
+	// 轮询以 GET spec 的 image.tag 与记录目标镜像比对收敛 success（T2 语义）；
+	// 未 PATCH 过时返回模板 live 应用（image.tag=v1.2.3、replicaCount=5）
+	f.store = newFakeArgoAppStore()
 	liveApp := func(name string) string {
 		return fmt.Sprintf(`{"metadata":{"name":%q},"spec":{"source":{"repoURL":"https://git.example.com/team/x.git",`+
 			`"targetRevision":"main","path":"k8s/x","helm":{"parameters":[{"name":"image.tag","value":"v1.2.3"}]}}},`+
@@ -45,9 +49,14 @@ func (f *failpathArgo) handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		f.upserts++
-		f.mu.Unlock()
+		if r.Method == http.MethodPost {
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			f.mu.Lock()
+			f.upserts++
+			f.mu.Unlock()
+			f.store.put(payload)
+		}
 		w.WriteHeader(http.StatusCreated)
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +78,14 @@ func (f *failpathArgo) handler() http.Handler {
 			f.syncs++
 			_, _ = w.Write([]byte(`{}`))
 		case action == "" && r.Method == http.MethodGet:
+			if f.store.hasSpec(name) {
+				resp := f.store.response(name, map[string]any{
+					"health": map[string]string{"status": "Healthy"},
+					"sync":   map[string]string{"status": "Synced"},
+				})
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			}
 			_, _ = w.Write([]byte(liveApp(name)))
 		case action == "" && r.Method == http.MethodPut:
 			if f.failMode == "patch" {
@@ -76,6 +93,9 @@ func (f *failpathArgo) handler() http.Handler {
 				return
 			}
 			f.puts++
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			f.store.putNamed(name, payload)
 			_, _ = w.Write([]byte(`{}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))

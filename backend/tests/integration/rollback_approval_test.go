@@ -54,7 +54,7 @@ func approveToSuccess(t *testing.T, server *gin.Engine, appID string, envID stri
 // ops 回滚免审批直接执行（MTTR 快速通道），developer 仍被拒绝
 func TestRollbackWithoutApproval(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "rb-free-svc", "staging-rbf", argoSrv.URL)
 	envID := createRollbackApprovalEnv(t, server, "prod-rbf", argoSrv.URL, false)
 
@@ -101,7 +101,7 @@ func TestRollbackWithoutApproval(t *testing.T) {
 // developer 可发起回滚申请（进入审批流），ops 回滚同样需要审批
 func TestRollbackWithApproval(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "rb-strict-svc", "staging-rbs", argoSrv.URL)
 	envID := createRollbackApprovalEnv(t, server, "prod-rbs", argoSrv.URL, true)
 

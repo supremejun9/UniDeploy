@@ -81,7 +81,7 @@ func createPendingApprovalDeployment(t *testing.T, server *gin.Engine, appID str
 
 func TestApprovalFlow(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "approval-svc", "staging-approval-base", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-approval", argoSrv.URL)
 
@@ -179,7 +179,7 @@ func TestApprovalFlow(t *testing.T) {
 
 func TestApprovalAutoExpire(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "expire-svc", "staging-expire", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-expire", argoSrv.URL)
 

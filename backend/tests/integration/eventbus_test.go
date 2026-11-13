@@ -186,7 +186,7 @@ func TestEventBusDeploymentToWebhook(t *testing.T) {
 func TestEventBusApprovalEvents(t *testing.T) {
 	cleanEventBusTables(t)
 	server := newTestServer(t)
-	argocdSrv, _ := startFakeArgoCDForRollback(t)
+	argocdSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "eventbus-approval-svc", "staging-eventbus", argocdSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-eventbus", argocdSrv.URL)
 
