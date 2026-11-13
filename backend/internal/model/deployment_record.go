@@ -40,6 +40,10 @@ type DeploymentRecord struct {
 	// Force 用户已确认迁移首部署的工作负载差异（跳过 EnsureApplicationSafe 干跑校验）；
 	// 审批链路随记录持久化，审批执行时透传
 	Force bool `gorm:"column:force;not null;default:false" json:"force,omitempty"`
+	// IdempotencyKey DAG 部署节点的创建幂等键（dag:<node_run_id>:<attempt>）：
+	// 崩溃窗口（创建成功、SetExternalRef 落库前进程死）后凭它查回原部署，
+	// 不新增第二条记录；人工/非 DAG 部署为 NULL，唯一索引不约束
+	IdempotencyKey *string `gorm:"column:idempotency_key;size:120;uniqueIndex:uk_deployment_records_idempotency_key" json:"idempotency_key,omitempty"`
 	// QueuePosition 排队位次（批次 3.5，非持久化）：status=pending 且
 	// started_at 为空时由列表/详情装配，1 起始；0=非排队记录
 	QueuePosition int       `gorm:"-" json:"queue_position,omitempty"`

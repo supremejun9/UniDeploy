@@ -207,6 +207,7 @@ func (m *memStore) PrepareRunRetry(_ context.Context, runID uuid.UUID) (bool, er
 	for _, rn := range m.runNodes[runID] {
 		if rn.Status != model.NodeStatusSuccess {
 			rn.Status = model.NodeStatusPending
+			rn.Attempt++
 		}
 	}
 	return true, nil

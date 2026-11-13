@@ -242,8 +242,14 @@ type scheduler struct {
 	restoredSkips []string
 
 	// restoredExternal 重启前处于 running 的节点（watch goroutine 已随进程消亡，
-	// 其拉起的外部资源成孤儿）：runLoop 开头凭落库 ExternalRef 统一回收
+	// 其拉起的外部资源成孤儿）：不可恢复执行器的行收集进此列表，
+	// runLoop 开头凭落库 ExternalRef 统一回收
 	restoredExternal []*model.PipelineRunNode
+
+	// resumedRefs 可恢复执行器（ResourceResumer）的 running 节点：
+	// node_name → 落库 ExternalRef，重跑时携入 TaskContext.ResumeRef
+	//（部署记录不能回收，复用原记录继续等待终态）
+	resumedRefs map[string]string
 
 	wg     sync.WaitGroup
 	runCtx context.Context
@@ -282,6 +288,7 @@ func newScheduler(
 	restoredFailed := false
 	restoredAborted := false
 	var restoredExternal []*model.PipelineRunNode
+	var resumedRefs map[string]string
 	for _, rn := range runNodes {
 		name := rn.NodeName
 		switch rn.Status {
@@ -306,9 +313,18 @@ func newScheduler(
 		case model.NodeStatusSkipped:
 			status[name] = model.NodeStatusSkipped
 		case model.NodeStatusRunning:
-			// 重启前在跑：孤儿外部资源待回收，节点重置 pending 重跑
+			// 重启前在跑：按执行器恢复能力分流——可恢复执行器（部署类，
+			// 外部资源不能回收重跑）携 ResumeRef 重跑复用原资源；
+			// 其余（Job 类）回收孤儿外部资源后重跑
 			status[name] = model.NodeStatusPending
-			restoredExternal = append(restoredExternal, rn)
+			if rn.ExternalRef != "" && executorResumable(executors, rn.NodeType) {
+				if resumedRefs == nil {
+					resumedRefs = make(map[string]string)
+				}
+				resumedRefs[name] = rn.ExternalRef
+			} else {
+				restoredExternal = append(restoredExternal, rn)
+			}
 		default:
 			status[name] = model.NodeStatusPending
 		}
@@ -330,6 +346,7 @@ func newScheduler(
 		outputs:          outputs,
 		logBufs:          make(map[uuid.UUID]*logBuf),
 		restoredExternal: restoredExternal,
+		resumedRefs:      resumedRefs,
 		runCtx:           runCtx,
 		cancel:           cancel,
 	}
@@ -341,6 +358,17 @@ func newScheduler(
 		s.restoredSkips = s.collectRestoredSkipsLocked()
 	}
 	return s
+}
+
+// executorResumable 节点类型的执行器是否支持凭 ResumeRef 恢复
+// （未注册或未实现 ResourceResumer 一律按不可恢复处理）
+func executorResumable(executors map[string]TaskExecutor, nodeType string) bool {
+	exec, ok := executors[nodeType]
+	if !ok {
+		return false
+	}
+	resumer, ok := exec.(ResourceResumer)
+	return ok && resumer.Resumable()
 }
 
 // cancelRestoredExternal 恢复重放前置：凭落库 ExternalRef 经执行器统一 Cancel
@@ -617,11 +645,18 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 		return fmt.Errorf("未注册节点类型 %q 的执行器", node.NodeType), "", nil
 	}
 	outputs = model.JSONMap{}
+	rn := s.nodeRun[node.NodeName]
+	attempt := 0
+	if rn != nil {
+		attempt = rn.Attempt
+	}
 	taskCtx := &TaskContext{
 		RunID:        s.runID,
 		NodeRunID:    nodeRunID,
 		Node:         node,
 		Variables:    s.buildVariables(node),
+		ResumeRef:    s.resumedRefs[node.NodeName],
+		Attempt:      attempt,
 		ReportStatus: s.reportStatusFunc(nodeRunID),
 		WriteLog:     s.writeLogFunc(nodeRunID),
 		SetExternalRef: func(ref string) {

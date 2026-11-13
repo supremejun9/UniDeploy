@@ -279,6 +279,24 @@ type CreateDeploymentInput struct {
 	Description    string
 	// Force 用户确认接管应用迁移首部署的工作负载差异（40901 确认后重提交）
 	Force bool
+	// IdempotencyKey DAG 部署节点的创建幂等键（dag:<node_run_id>:<attempt>）：
+	// 非空时随记录落库，崩溃窗口后凭键查回原部署，不产生第二条记录
+	IdempotencyKey string
+}
+
+// idempotencyKeyPtr 幂等键入参 → 模型指针：空串落 NULL（人工部署不受唯一索引约束）
+func idempotencyKeyPtr(key string) *string {
+	if strings.TrimSpace(key) == "" {
+		return nil
+	}
+	k := strings.TrimSpace(key)
+	return &k
+}
+
+// FindDeploymentRecordByIdempotencyKey 凭 DAG 部署幂等键查回原部署记录
+// （崩溃窗口恢复）；不存在返回 ErrDeploymentNotFound
+func (s *DeploymentService) FindDeploymentRecordByIdempotencyKey(ctx context.Context, key string) (*model.DeploymentRecord, error) {
+	return s.deploys.FindByIdempotencyKey(ctx, key)
 }
 
 type ArgoCDLiveStatus struct {
@@ -384,6 +402,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 			TargetRevision:        &targetRevision,
 			Path:                  &path,
 			Force:                 in.Force,
+			IdempotencyKey:        idempotencyKeyPtr(in.IdempotencyKey),
 		}
 		// 审批头表 approvers = 全链成员并集（user_ids + roles，展示用；
 		// 权威校验在审批事务内按当前步骤细粒度判定）
@@ -442,6 +461,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		TargetRevision:        &targetRevision,
 		Path:                  &path,
 		Force:                 in.Force,
+		IdempotencyKey:        idempotencyKeyPtr(in.IdempotencyKey),
 	}
 	if err := s.deploys.Create(ctx, record); err != nil {
 		if repository.IsDuplicateActiveDeployment(err) {

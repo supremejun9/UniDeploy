@@ -274,8 +274,12 @@ type PipelineRunNode struct {
 	// 判行级快照代次（本列为 nil 只表示「快照声明无超时」或「历史行」，由读端区分）
 	TimeoutSecondsSnapshot *int `gorm:"column:timeout_seconds" json:"timeout_seconds_snapshot,omitempty"`
 	// Status 节点状态：pending/running/success/failed/skipped/aborted（见 NodeStatus* 常量）
-	Status          string     `gorm:"size:20;not null;default:pending;index" json:"status"`
-	ExternalRef     string     `gorm:"column:external_ref;size:255;not null;default:''" json:"external_ref"`
+	Status      string `gorm:"size:20;not null;default:pending;index" json:"status"`
+	ExternalRef string `gorm:"column:external_ref;size:255;not null;default:''" json:"external_ref"`
+	// Attempt 节点执行代次：失败重试重置节点时 +1（PrepareRunRetry）。
+	// 部署幂等键 dag:<node_run_id>:<attempt> 凭它区分重试——重跑生成新键，
+	// 不复用上一代的失败部署；恢复重放（进程重启）不改代次，幂等键稳定可查回
+	Attempt         int        `gorm:"column:attempt;not null;default:0" json:"attempt"`
 	StartedAt       *time.Time `gorm:"column:started_at" json:"started_at"`
 	FinishedAt      *time.Time `gorm:"column:finished_at" json:"finished_at"`
 	DurationSeconds *int       `gorm:"column:duration_seconds" json:"duration_seconds"`

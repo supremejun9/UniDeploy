@@ -38,6 +38,8 @@ type ArgoCDDeployExecutor struct {
 	PollInterval time.Duration
 	// queryRecord 部署记录查询钩子（默认走 DeploymentService.FindDeploymentRecord；测试注入 fake）
 	queryRecord func(ctx context.Context, id string) (*model.DeploymentRecord, error)
+	// findByIdempotencyKey 幂等键查询钩子（默认走 DeploymentService；测试注入 fake）
+	findByIdempotencyKey func(ctx context.Context, key string) (*model.DeploymentRecord, error)
 }
 
 // 编译期接口满足性检查
@@ -50,10 +52,22 @@ func NewArgoCDDeployExecutor(
 ) *ArgoCDDeployExecutor {
 	e := &ArgoCDDeployExecutor{deploys: deploys, apps: apps, envs: envs, PollInterval: argoCDDeployPollInterval}
 	e.queryRecord = deploys.FindDeploymentRecord
+	e.findByIdempotencyKey = deploys.FindDeploymentRecordByIdempotencyKey
 	return e
 }
 
 func (e *ArgoCDDeployExecutor) Type() string { return "argocd_deploy" }
+
+// Resumable 可恢复执行器：重启前 running 的部署节点凭落库 ExternalRef
+// 复用原部署记录继续等待终态，不回收（部署不能删了重发）、不新建
+func (e *ArgoCDDeployExecutor) Resumable() bool { return true }
+
+// deployIdempotencyKey 部署创建幂等键：dag:<node_run_id>:<attempt>。
+// attempt 由引擎按重试代次透传——恢复重放代次不变（同键查回原记录），
+// 失败重试代次 +1（新键新建部署，不复用上一代失败记录）
+func deployIdempotencyKey(tc *pipeline.TaskContext) string {
+	return fmt.Sprintf("dag:%s:%d", tc.NodeRunID, tc.Attempt)
+}
 
 func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) error {
 	appName, err := requireConfig(tc.Node.Config, "app_name")
@@ -94,23 +108,70 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 		return err
 	}
 
-	record, err := e.deploys.CreateDeployment(ctx, service.CreateDeploymentInput{
-		ApplicationID: app.ID,
-		EnvironmentID: env.ID,
-		ImageTag:      tag,
-		Description:   fmt.Sprintf("DAG 流水线节点 %q 自动部署（run %s）", tc.Node.NodeName, tc.RunID),
-	}, pipelineOperator)
-	if err != nil {
-		return fmt.Errorf("创建部署失败: %w", err)
+	// 三分支取部署记录：恢复引用 → 幂等键查回（崩溃窗口）→ 新建。
+	// 复用路径绝不 CreateDeployment（恢复/查回语义下重复创建即重复部署）
+	var record *model.DeploymentRecord
+	reused := false
+	switch {
+	case tc.ResumeRef != "":
+		record, err = e.queryRecord(ctx, tc.ResumeRef)
+		if err != nil {
+			return fmt.Errorf("恢复部署节点失败：原部署记录 %s 不可读: %w", tc.ResumeRef, err)
+		}
+		// 归属校验：跨节点/跨应用/环境的引用一律拒绝，不复用他人部署
+		if record.ApplicationID != app.ID || record.EnvironmentID != env.ID {
+			return fmt.Errorf("原部署记录 %s 归属不符（目标为应用 %s / 环境 %s），拒绝复用他人引用", tc.ResumeRef, appName, envName)
+		}
+		tc.WriteLog(fmt.Sprintf("恢复：复用原部署记录 %s（状态 %s），不重复创建", record.ID, record.Status))
+		reused = true
+	default:
+		key := deployIdempotencyKey(tc)
+		if rec, ferr := e.findByIdempotencyKey(ctx, key); ferr == nil {
+			// 崩溃窗口：创建成功但 SetExternalRef 落库前进程死——凭幂等键查回
+			if rec.ApplicationID != app.ID || rec.EnvironmentID != env.ID {
+				return fmt.Errorf("幂等键 %s 命中的部署记录归属不符，拒绝复用他人引用", key)
+			}
+			record = rec
+			tc.WriteLog(fmt.Sprintf("崩溃窗口恢复：凭幂等键查回原部署记录 %s（状态 %s）", rec.ID, rec.Status))
+			reused = true
+		}
+	}
+	if record == nil {
+		record, err = e.deploys.CreateDeployment(ctx, service.CreateDeploymentInput{
+			ApplicationID:  app.ID,
+			EnvironmentID:  env.ID,
+			ImageTag:       tag,
+			Description:    fmt.Sprintf("DAG 流水线节点 %q 自动部署（run %s）", tc.Node.NodeName, tc.RunID),
+			IdempotencyKey: deployIdempotencyKey(tc),
+		}, pipelineOperator)
+		if err != nil {
+			return fmt.Errorf("创建部署失败: %w", err)
+		}
 	}
 	tc.SetExternalRef(record.ID)
-	tc.WriteLog(fmt.Sprintf("部署记录 %s 已创建（应用 %s / 环境 %s / 镜像 %s，状态 %s）",
-		record.ID, appName, envName, imageRef, record.Status))
+	tc.WriteLog(fmt.Sprintf("部署记录 %s 已%s（应用 %s / 环境 %s / 镜像 %s，状态 %s）",
+		record.ID, map[bool]string{true: "复用", false: "创建"}[reused], appName, envName, imageRef, record.Status))
 	tc.ReportOutput("DEPLOYMENT_ID", record.ID)
 	if waitHours == 0 {
+		// 「提交即成功」语义对复用路径收敛为「查一次终态」：已终态按终态收敛
+		//（成功/失败如实暴露），仍在途（审批中/执行中）与新建路径一致返回成功
+		if reused {
+			if fresh, ferr := e.queryRecord(ctx, record.ID); ferr == nil && model.IsTerminalDeploymentStatus(fresh.Status) {
+				return e.terminalOutcome(tc, fresh)
+			}
+		}
 		return nil
 	}
 	return e.waitForTerminal(ctx, tc, record.ID, waitHours)
+}
+
+// terminalOutcome 终态裁决：success → 节点成功；其余终态报错（含状态与语义说明）
+func (e *ArgoCDDeployExecutor) terminalOutcome(tc *pipeline.TaskContext, record *model.DeploymentRecord) error {
+	if record.Status == model.DeploymentStatusSuccess {
+		tc.WriteLog("部署完成")
+		return nil
+	}
+	return fmt.Errorf("部署 %s 以状态 %s 结束（%s）", record.ID, record.Status, deploymentTerminalSummary(record.Status))
 }
 
 // productionDeployGate 流水线生产部署门禁：流水线以系统 admin 身份提交，

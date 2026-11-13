@@ -446,7 +446,9 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 				"started_at":       nil,
 				"finished_at":      nil,
 				"duration_seconds": nil,
-				"updated_at":       time.Now(),
+				// 代次 +1：部署幂等键含代次，重试不复用上一代失败部署
+				"attempt":   gorm.Expr("attempt + 1"),
+				"updated_at": time.Now(),
 			}).Error
 	})
 	if err != nil {

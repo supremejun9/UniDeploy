@@ -63,6 +63,22 @@ func (r *DeploymentRepository) FindByID(ctx context.Context, id string) (*model.
 
 // FindByIDs 批量加载部署记录（Preload 应用/环境），供通知派发等批处理避免逐条查询。
 // 不存在的 ID 静默跳过，返回 map 以 ID 为键。
+// FindByIdempotencyKey 凭 DAG 部署幂等键查记录（崩溃窗口恢复）；不存在返回 ErrDeploymentNotFound
+func (r *DeploymentRepository) FindByIdempotencyKey(ctx context.Context, key string) (*model.DeploymentRecord, error) {
+	var record model.DeploymentRecord
+	if err := r.db.WithContext(ctx).
+		Preload("Application").
+		Preload("Environment").
+		Where("idempotency_key = ?", key).
+		First(&record).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrDeploymentNotFound
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
 func (r *DeploymentRepository) FindByIDs(ctx context.Context, ids []string) (map[string]*model.DeploymentRecord, error) {
 	result := make(map[string]*model.DeploymentRecord, len(ids))
 	if len(ids) == 0 {

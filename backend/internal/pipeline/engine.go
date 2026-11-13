@@ -71,6 +71,15 @@ type ResourceCanceler interface {
 	CancelExternal(ctx context.Context, taskCtx *TaskContext, externalRef string)
 }
 
+// ResourceResumer 可恢复执行器标记接口：实现者声明支持凭落库 ExternalRef
+// 恢复进行中的外部资源（而非回收后重跑）。恢复重放时引擎据此分流：
+// 可恢复执行器的 running 节点携 TaskContext.ResumeRef 重跑（部署记录不能删，
+// 重跑即重复部署）；不可恢复的（Job 类）维持 cancelRestoredExternal 回收语义
+type ResourceResumer interface {
+	// Resumable 报告执行器能否凭 ResumeRef 恢复（持久能力，恒定返回值）
+	Resumable() bool
+}
+
 // TaskContext 节点执行所需的全部上下文
 type TaskContext struct {
 	RunID     uuid.UUID
@@ -78,6 +87,12 @@ type TaskContext struct {
 	Node      *model.PipelineNode
 	// Variables 全局变量 + 触发参数 + 上游节点 outputs 的合并视图（后者覆盖前者）
 	Variables map[string]string
+	// ResumeRef 恢复重放时携带的重启前外部引用（仅可恢复执行器的 running 节点
+	// 非空）：执行器凭它复用原外部资源（如原部署记录）而非新建；其余场景恒空
+	ResumeRef string
+	// Attempt 节点执行代次（失败重试重置时 +1，恢复重放不变）：
+	// 部署幂等键 dag:<node_run_id>:<attempt> 的代次成分
+	Attempt int
 	// ReportStatus 上报节点状态：running/success/failed/aborted
 	// （skipped 由引擎在未调度时直接落库，不经执行器）
 	ReportStatus func(status string)

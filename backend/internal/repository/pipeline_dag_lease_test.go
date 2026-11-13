@@ -410,3 +410,29 @@ func TestListStaleActiveDAGRuns(t *testing.T) {
 		t.Fatal("过期租约的运行应出现在接管扫描列表")
 	}
 }
+
+// 重试代次：PrepareRunRetry 重置非 success 节点时 attempt+1（部署幂等键随代次
+// 变化——重试生成新部署，不复用上一代失败记录）；success 节点保留原代次
+func TestPrepareRunRetryBumpsAttempt(t *testing.T) {
+	f := newLeaseFixture(t, model.PipelineRunStatusFailed,
+		model.NodeStatusSuccess, model.NodeStatusFailed)
+
+	ok, err := f.repo.PrepareRunRetry(context.Background(), f.runID)
+	if err != nil || !ok {
+		t.Fatalf("PrepareRunRetry = (%v, %v), want (true, nil)", ok, err)
+	}
+	var nodes []model.PipelineRunNode
+	if err := f.db.Where("run_id = ?", f.runID.String()).Order("node_name ASC").Find(&nodes).Error; err != nil {
+		t.Fatalf("回读节点失败: %v", err)
+	}
+	byName := map[string]int{}
+	for _, n := range nodes {
+		byName[n.NodeName] = n.Attempt
+	}
+	if byName["n0"] != 0 {
+		t.Errorf("success 节点 attempt = %d, want 0（断点续跑不升代次）", byName["n0"])
+	}
+	if byName["n1"] != 1 {
+		t.Errorf("重置节点 attempt = %d, want 1（幂等键随代次变化）", byName["n1"])
+	}
+}
