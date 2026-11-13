@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,14 +128,16 @@ func TestShellExecute_SetsExternalRef(t *testing.T) {
 	client := native.NewClientWithClientset(native.DefaultNamespace, cs)
 	e := NewShellExecutor(client)
 	logs := &[]string{}
+	var refMu sync.Mutex
 	externalRef := ""
+	loadRef := func() string { refMu.Lock(); defer refMu.Unlock(); return externalRef }
 	tc := &pipeline.TaskContext{
 		RunID:          uuid.New(),
 		NodeRunID:      uuid.New(),
 		Node:           &model.PipelineNode{NodeName: "sh-1", NodeType: "shell", PipelineID: "p-1", Config: model.JSONMap{"script": "echo hi", "image": "busybox:1.36"}},
 		Variables:      map[string]string{},
 		ReportStatus:   func(string) {},
-		SetExternalRef: func(ref string) { externalRef = ref },
+		SetExternalRef: func(ref string) { refMu.Lock(); externalRef = ref; refMu.Unlock() },
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(string, string) {},
 	}
@@ -145,10 +148,10 @@ func TestShellExecute_SetsExternalRef(t *testing.T) {
 	// 等 Job 创建 + ExternalRef 回写（轮询带超时；fake clientset 不校验 ctx，
 	// 自旋固定次数会与 goroutine 竞速导致必现抖动），取消前先断言 Job 规格与 image
 	deadline := time.Now().Add(2 * time.Second)
-	for externalRef == "" && time.Now().Before(deadline) {
+	for loadRef() == "" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if externalRef == "" {
+	if loadRef() == "" {
 		t.Fatal("等待 Job 创建超时")
 	}
 	created, _ := cs.BatchV1().Jobs(native.DefaultNamespace).List(context.Background(), metav1.ListOptions{})
