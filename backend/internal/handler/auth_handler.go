@@ -163,15 +163,24 @@ type WSTicketResponse struct {
 //	@Security		BearerAuth
 //	@Success		200	{object}	response.Envelope{data=WSTicketResponse}	"成功"
 //	@Failure		401	{object}	response.ErrorEnvelope						"未认证"
+//	@Failure		403	{object}	response.ErrorEnvelope						"API Token 无权签发"
 //	@Router			/api/v1/ws-ticket [get]
 func (h *AuthHandler) WSTicket(c *gin.Context) {
+	// A4：WS 票据仅面向 JWT 登录态签发。票据负载无 scope 概念，API Token 持票
+	// 即可桥接进 WS/SSE 终端（部署/日志/容器 exec），与 TokenScopeGate 的
+	// sensitiveReadPrefixes 拒绝互为纵深：此处按 scope 上下文再拒一次
+	if len(c.GetStringSlice(middleware.CtxTokenScopes)) > 0 {
+		response.Fail(c, errx.Forbidden("当前 Token scope 不足以执行该操作"))
+		return
+	}
 	user := middleware.GetUser(c)
 	if h.wsTickets == nil {
 		response.Fail(c, errx.Internal("票据服务未初始化"))
 		return
 	}
-	// Redis 票据存储不可用时签发失败 fail-closed（客户端重试），不静默发无效票据
-	ticket, err := h.wsTickets.Issue(user.ID, user.Username, user.Role)
+	// Redis 票据存储不可用时签发失败 fail-closed（客户端重试），不静默发无效票据。
+	// 票据随签发时刻的 token_version 存储，消费端回查校验（改密/吊销后旧票据即拒）
+	ticket, err := h.wsTickets.Issue(user.ID, user.Username, user.Role, c.GetInt(middleware.CtxTokenVersion))
 	if err != nil {
 		logger.L.Warn("WS 票据签发失败", zap.String("user_id", user.ID), zap.Error(err))
 		response.Fail(c, errx.Internal("票据签发失败，请稍后重试"))

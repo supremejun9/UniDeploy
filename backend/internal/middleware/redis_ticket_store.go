@@ -29,8 +29,11 @@ func NewRedisTicketStore(rdb *redis.Client, ttl time.Duration) TicketStore {
 
 // Issue 为已认证用户签发一次性票据；票据由 256 位随机熵构成，
 // NX 写入碰撞概率可忽略，碰撞时换票重试（上限 3 次）
-func (s *redisTicketStore) Issue(userID, username, role string) (string, error) {
-	value, err := json.Marshal(wsTicketPayload{UserID: userID, Username: username, Role: role})
+func (s *redisTicketStore) Issue(userID, username, role string, tokenVersion int) (string, error) {
+	value, err := json.Marshal(wsTicketPayload{
+		UserID: userID, Username: username, Role: role,
+		Version: ticketVersionPtr(tokenVersion),
+	})
 	if err != nil {
 		return "", err
 	}
@@ -54,19 +57,24 @@ func (s *redisTicketStore) Issue(userID, username, role string) (string, error) 
 
 // Consume 消费票据（一次性）：GETDEL 原子取出并删除，
 // 并发/跨副本同时消费同一票据恰好一次成功
-func (s *redisTicketStore) Consume(ticket string) (userID, username, role string, ok bool) {
+func (s *redisTicketStore) Consume(ticket string) (userID, username, role string, tokenVersion int, ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	value, err := s.rdb.GetDel(ctx, ticketKey(ticket)).Result()
 	if err != nil {
 		// redis.Nil=票据不存在/已消费/已过期；其余为存储故障——一律 fail-closed
-		return "", "", "", false
+		return "", "", "", 0, false
 	}
 	var payload wsTicketPayload
 	if err := json.Unmarshal([]byte(value), &payload); err != nil {
-		return "", "", "", false
+		return "", "", "", 0, false
 	}
-	return payload.UserID, payload.Username, payload.Role, true
+	if payload.Version == nil {
+		// 旧格式票据（无 v）：60s TTL 下仅为滚动升级窗口内的遗留负载，
+		// 不得默认为当前合法版本绕过消费端回查——fail-closed
+		return "", "", "", 0, false
+	}
+	return payload.UserID, payload.Username, payload.Role, *payload.Version, true
 }
 
 // ticketKey 票据键前缀：与登录限流键空间隔离

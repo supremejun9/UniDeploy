@@ -20,6 +20,9 @@ const (
 	CtxUserRole = "auth.role"
 	// CtxTokenScopes API Token 的 scope 列表（JWT 登录请求该值为空，R21）
 	CtxTokenScopes = "auth.tokenScopes"
+	// CtxTokenVersion JWT 签发时的用户 token_version（A4：签发 WS 票据时随票据存储，
+	// 消费端回查校验；API Token 路径不设置——票据签发对 API Token 直接拒绝）
+	CtxTokenVersion = "auth.tokenVersion"
 )
 
 type CurrentUser struct {
@@ -149,6 +152,9 @@ var sensitiveReadPrefixes = []string{
 	"/api/v1/audit-logs",
 	"/api/v1/credentials",
 	"/api/v1/tokens",
+	// A4：ws-ticket 是进入 WS/SSE 终端的凭证铸造点，票据本身无 scope 概念，
+	// API Token（read/deploy 任一 scope）一律不得签发
+	"/api/v1/ws-ticket",
 }
 
 func isSensitiveReadPath(fullPath string) bool {
@@ -207,8 +213,21 @@ func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore) gin.H
 				response.Fail(c, errx.Unauthorized("票据服务未初始化"))
 				return
 			}
-			userID, username, role, ok := tickets.Consume(t)
+			userID, _, _, tokenVersion, ok := tickets.Consume(t)
 			if !ok {
+				response.Fail(c, errx.Unauthorized("连接票据无效或已过期，请重新获取"))
+				return
+			}
+			// A4：票据负载中的用户名/角色是签发时刻的快照，不可信——
+			// 消费端必须回查：禁用/删除/token_version 递增即拒，
+			// 并以回查到的最新用户名与角色注入上下文（防签发后角色变更残留旧权限）。
+			// validator 不可用视为无法重新鉴权，fail-closed 拒绝握手
+			if validator == nil {
+				response.Fail(c, errx.Unauthorized("连接票据无效或已过期，请重新获取"))
+				return
+			}
+			username, role, err := validator.ValidateTokenUser(c.Request.Context(), userID, tokenVersion)
+			if err != nil {
 				response.Fail(c, errx.Unauthorized("连接票据无效或已过期，请重新获取"))
 				return
 			}
@@ -254,6 +273,8 @@ func setAuthContext(c *gin.Context, claims *jwtx.Claims) {
 	c.Set(CtxUserID, claims.UserID)
 	c.Set(CtxUsername, claims.Username)
 	c.Set(CtxUserRole, claims.Role)
+	// A4：token_version 随上下文携带，供 WS 票据签发端写入票据负载
+	c.Set(CtxTokenVersion, claims.TokenVersion)
 }
 
 func GetUser(c *gin.Context) CurrentUser {

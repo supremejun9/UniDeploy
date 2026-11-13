@@ -47,22 +47,29 @@ func (f *fakeTokenAuthenticator) RecordUse(_ context.Context, p TokenPrincipal, 
 	f.recordCh <- p
 }
 
-// fakeTicketStore 内存一次性票据
-type fakeTicketStore struct{ m map[string][3]string }
+// fakeTicketStore 内存一次性票据（携带签发时 token_version）
+type fakeTicketStore struct{ m map[string]wsFakeTicket }
 
-func (f *fakeTicketStore) Issue(userID, username, role string) (string, error) {
+type wsFakeTicket struct {
+	userID   string
+	username string
+	role     string
+	version  int
+}
+
+func (f *fakeTicketStore) Issue(userID, username, role string, tokenVersion int) (string, error) {
 	t := "tk-" + username + "-" + time.Now().Format("150405.000000000")
-	f.m[t] = [3]string{userID, username, role}
+	f.m[t] = wsFakeTicket{userID: userID, username: username, role: role, version: tokenVersion}
 	return t, nil
 }
 
-func (f *fakeTicketStore) Consume(ticket string) (string, string, string, bool) {
+func (f *fakeTicketStore) Consume(ticket string) (string, string, string, int, bool) {
 	v, ok := f.m[ticket]
 	if !ok {
-		return "", "", "", false
+		return "", "", "", 0, false
 	}
 	delete(f.m, ticket)
-	return v[0], v[1], v[2], true
+	return v.userID, v.username, v.role, v.version, true
 }
 
 type authProbe struct {
@@ -270,6 +277,10 @@ func TestTokenScopeGate(t *testing.T) {
 		{"read拒绝系统设置", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/settings/ldap", "/api/v1/settings/ldap", http.StatusForbidden},
 		{"read拒绝凭证列表", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/credentials", "/api/v1/credentials", http.StatusForbidden},
 		{"read拒绝Token列表", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/tokens", "/api/v1/tokens", http.StatusForbidden},
+		// A4：ws-ticket 是进入 WS/SSE 终端的凭证铸造点，API Token（read/deploy/双 scope）一律不得签发
+		{"read拒绝ws-ticket签发", []string{model.TokenScopeRead}, http.MethodGet, "/api/v1/ws-ticket", "/api/v1/ws-ticket", http.StatusForbidden},
+		{"deploy拒绝ws-ticket签发", []string{model.TokenScopeDeploy}, http.MethodGet, "/api/v1/ws-ticket", "/api/v1/ws-ticket", http.StatusForbidden},
+		{"双scope拒绝ws-ticket签发", []string{model.TokenScopeRead, model.TokenScopeDeploy}, http.MethodGet, "/api/v1/ws-ticket", "/api/v1/ws-ticket", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,8 +300,14 @@ func TestTokenScopeGate(t *testing.T) {
 func TestAuthWS(t *testing.T) {
 	m := newTestJWTManager()
 	token, _ := m.Generate("u1", "alice", "admin", 3)
-	tickets := &fakeTicketStore{m: map[string][3]string{}}
-	validTicket, _ := tickets.Issue("u7", "ws-user", "viewer")
+	tickets := &fakeTicketStore{m: map[string]wsFakeTicket{}}
+	// u7@v3 有效（票据消费回查语义：以 DB 权威用户名/角色为准）
+	u7Validator := fakeUserValidator(func(_ context.Context, userID string, v int) (string, string, error) {
+		if userID == "u7" && v == 3 {
+			return "ws-user", "viewer", nil
+		}
+		return "", "", errRevoked
+	})
 
 	t.Run("Bearer头放行", func(t *testing.T) {
 		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
@@ -302,7 +319,11 @@ func TestAuthWS(t *testing.T) {
 	})
 
 	t.Run("一次性ticket放行且用后即焚", func(t *testing.T) {
-		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, u7Validator, tickets))
+		validTicket, err := tickets.Issue("u7", "ws-user", "viewer", 3)
+		if err != nil {
+			t.Fatalf("签发票据失败: %v", err)
+		}
 		w, probe := doProbe(t, r, http.MethodGet, "/ws?ticket="+validTicket, "", false)
 		assertStatus(t, w, http.StatusOK, "WS ticket")
 		if probe.User.ID != "u7" || probe.User.Role != "viewer" {
@@ -313,15 +334,81 @@ func TestAuthWS(t *testing.T) {
 	})
 
 	t.Run("无效ticket拒绝", func(t *testing.T) {
-		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, u7Validator, tickets))
 		w, _ := doProbe(t, r, http.MethodGet, "/ws?ticket=forged", "", false)
 		assertStatus(t, w, http.StatusUnauthorized, "无效ticket")
 	})
 
 	t.Run("无凭证拒绝", func(t *testing.T) {
-		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, okValidator(3), tickets))
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, u7Validator, tickets))
 		w, _ := doProbe(t, r, http.MethodGet, "/ws", "", false)
 		assertStatus(t, w, http.StatusUnauthorized, "WS无凭证")
+	})
+}
+
+// TestAuthWSTicketRevalidation A4：票据消费必须重新鉴权——
+// 签发后用户被禁用/删除、token_version 递增都须拒绝握手；
+// 角色变更后以回查到的最新角色注入上下文；validator 不可用 fail-closed
+func TestAuthWSTicketRevalidation(t *testing.T) {
+	m := newTestJWTManager()
+	tickets := &fakeTicketStore{m: map[string]wsFakeTicket{}}
+	// current 模拟票据签发后的用户态（默认 u7@v3 有效，角色 viewer）
+	current := struct {
+		valid   bool
+		version int
+		role    string
+	}{valid: true, version: 3, role: "viewer"}
+	validator := fakeUserValidator(func(_ context.Context, userID string, v int) (string, string, error) {
+		if userID != "u7" || !current.valid || v != current.version {
+			return "", "", errRevoked
+		}
+		return "ws-user", current.role, nil
+	})
+	issue := func(t *testing.T) string {
+		t.Helper()
+		tk, err := tickets.Issue("u7", "ws-user", "viewer", 3)
+		if err != nil {
+			t.Fatalf("签发票据失败: %v", err)
+		}
+		return tk
+	}
+
+	t.Run("签发后用户被禁用或删除则握手拒绝", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, validator, tickets))
+		tk := issue(t)
+		current.valid = false
+		w, _ := doProbe(t, r, http.MethodGet, "/ws?ticket="+tk, "", false)
+		assertStatus(t, w, http.StatusUnauthorized, "禁用用户票据")
+	})
+
+	t.Run("签发后token_version递增则握手拒绝", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, validator, tickets))
+		tk := issue(t)
+		current.valid = true
+		current.version = 4
+		defer func() { current.version = 3 }()
+		w, _ := doProbe(t, r, http.MethodGet, "/ws?ticket="+tk, "", false)
+		assertStatus(t, w, http.StatusUnauthorized, "版本递增票据")
+	})
+
+	t.Run("角色变更后使用回查到的最新角色", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, validator, tickets))
+		tk := issue(t)
+		current.valid = true
+		current.role = "admin"
+		defer func() { current.role = "viewer" }()
+		w, probe := doProbe(t, r, http.MethodGet, "/ws?ticket="+tk, "", false)
+		assertStatus(t, w, http.StatusOK, "角色变更")
+		if probe.User.ID != "u7" || probe.User.Username != "ws-user" || probe.User.Role != "admin" {
+			t.Fatalf("应以回查到的最新角色为准（票据负载角色不可信）: %+v", probe.User)
+		}
+	})
+
+	t.Run("validator不可用时拒绝（fail-closed）", func(t *testing.T) {
+		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, nil, tickets))
+		tk := issue(t)
+		w, _ := doProbe(t, r, http.MethodGet, "/ws?ticket="+tk, "", false)
+		assertStatus(t, w, http.StatusUnauthorized, "validator不可用")
 	})
 }
 
