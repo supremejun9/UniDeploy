@@ -9,6 +9,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -148,5 +149,10 @@ func (s *PipelineApprovalService) TestNotify(ctx context.Context, req TestNotify
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	return notification.SendWebhookText(ctx, format, req.WebhookURL, msg)
+	err := notification.SendWebhookText(ctx, format, req.WebhookURL, msg)
+	if errors.Is(err, netguard.ErrNotAllowed) {
+		// 用户可纠正的目标配置问题，返回 400；固定文案不回显解析出的 IP
+		return errx.Validation("Webhook 目标地址不允许：不得指向内网/回环/链路本地/云元数据地址（含重定向目标）；如确需访问，请联系运维配置 OUTBOUND_WEBHOOK_ALLOWLIST")
+	}
+	return err
 }

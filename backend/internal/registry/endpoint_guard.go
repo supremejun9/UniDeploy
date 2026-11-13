@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/unideploy/unideploy/internal/netguard"
 )
 
 // ErrRegistryConnectionFailed 仓库连接失败的统一对外错误：
@@ -228,22 +230,9 @@ func guardedDialContext(ctx context.Context, network, addr string) (net.Conn, er
 	return nil, fmt.Errorf("%w: 目标域名无可用连接地址: %s", ErrRegistryConnectionFailed, host)
 }
 
+// isBlockedIP 黑名单单一来源：委托 netguard（与出站 Webhook 防护同一网段集合）
 func isBlockedIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-		return true
-	}
-	// IsPrivate 不覆盖的特殊网段：CGNAT（运营商级 NAT，含部分云内网段）、
-	// IETF 基准测试保留段、0.0.0.0/8（"本网络"历史语义）
-	if v4 := ip.To4(); v4 != nil {
-		for _, cidr := range []string{"100.64.0.0/10", "198.18.0.0/15", "0.0.0.0/8"} {
-			_, network, _ := net.ParseCIDR(cidr)
-			if network.Contains(v4) {
-				return true
-			}
-		}
-	}
-	return false
+	return netguard.IsBlockedIP(ip)
 }
 
 // swrRegionPattern 华为云 SWR 区域合法格式：region 会被拼进

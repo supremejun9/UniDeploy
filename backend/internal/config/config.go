@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -51,6 +52,10 @@ type DatabaseConfig struct {
 	Password    string
 	Name        string
 	SSLMode     string
+	// SSLRootCert CA 证书路径（DB_SSLROOT_CERT，默认空）：
+	// sslmode=verify-full 时 libpq 据此校验服务器证书链与主机名；
+	// require 模式加密但不校验证书，留空即可
+	SSLRootCert string
 	AutoMigrate bool
 	// SQL 迁移默认启用；仅由外部管理 schema 时显式关闭。
 	MigrateEnabled bool
@@ -83,6 +88,52 @@ type OAuth2Config struct {
 	JITEnabled bool
 	// AllowedEmailDomains JIT 邮箱域名白名单（逗号分隔）；为空表示不限制域名
 	AllowedEmailDomains []string
+	// Issuer OAUTH2_ISSUER：外部身份绑定 (issuer, subject) 的 issuer 标识；
+	// 为空时取 AuthURL 的 scheme://host。更换后既有绑定全部失效（需重新绑定）
+	Issuer string
+}
+
+// EffectiveIssuer 规范化后的 issuer：优先 OAUTH2_ISSUER，否则取 AuthURL 的
+// scheme://host；scheme/host 小写、去尾斜杠。无法解析时返回空串（调用方拒绝登录/绑定）
+func (o OAuth2Config) EffectiveIssuer() string {
+	raw := strings.TrimSpace(o.Issuer)
+	fromAuthURL := raw == ""
+	if fromAuthURL {
+		raw = strings.TrimSpace(o.AuthURL)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	path := ""
+	if !fromAuthURL {
+		path = strings.TrimRight(u.EscapedPath(), "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Host)
+	if (scheme == "https" && u.Port() == "443") || (scheme == "http" && u.Port() == "80") {
+		host = strings.ToLower(u.Hostname())
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+	}
+	return scheme + "://" + host + path
+}
+
+// ValidateOAuth2Issuer release 模式启用 OAuth2 时必须显式配置 OAUTH2_ISSUER：
+// AuthURL 回退只取 scheme://host，同主机多 realm/tenant 会得到同一 issuer，
+// 切换 realm 后旧绑定仍生效（不同租户的同值 subject 串号）
+func (c *Config) ValidateOAuth2Issuer() error {
+	if !c.OAuth2.Enabled {
+		return nil
+	}
+	if c.IsRelease() && strings.TrimSpace(c.OAuth2.Issuer) == "" {
+		return errors.New("OAUTH2_ISSUER 必须在 release 模式下显式配置（SSO 身份按 issuer+subject 绑定，取 IdP 的 issuer 值，如 https://sso.example.com/realms/corp）")
+	}
+	if c.OAuth2.EffectiveIssuer() == "" {
+		return errors.New("OAuth2 已启用但无法确定 issuer：请配置合法的 OAUTH2_ISSUER 或 OAUTH2_AUTH_URL（需含 scheme://host）")
+	}
+	return nil
 }
 
 type SecurityConfig struct {
@@ -91,6 +142,12 @@ type SecurityConfig struct {
 	// 配置后无凭证请求一律 401（Prometheus bearer_token 原生支持）；
 	// 未配置时端点不鉴权，依赖网络层隔离（集群 CNI 不支持 NetworkPolicy 时的兜底是配置本令牌）
 	MetricsToken string
+	// OutboundWebhookAllowlist OUTBOUND_WEBHOOK_ALLOWLIST：出站 Webhook（流水线通知节点、
+	// 钉钉/飞书/企微通知渠道、平台事件 Webhook）SSRF 防护的显式放行清单，逗号分隔，
+	// 元素为 CIDR（如 10.20.0.0/16）、单个 IP 或精确主机名（不支持通配符），默认空。
+	// 内网/回环/链路本地/云元数据地址在所有运行模式下默认拒绝，确需通知内网目标时
+	// 按最小范围放行，不提供全局开关
+	OutboundWebhookAllowlist []string
 }
 
 type LogConfig struct {
@@ -336,6 +393,7 @@ func Load() *Config {
 			Password:       getEnvString("DB_PASSWORD", "unideploy"),
 			Name:           getEnvString("DB_NAME", "unideploy"),
 			SSLMode:        ResolveDBSSLMode(os.Getenv("DB_SSLMODE"), release),
+			SSLRootCert:    getEnvString("DB_SSLROOT_CERT", ""),
 			AutoMigrate:    getEnvBool("DB_AUTO_MIGRATE", false, release),
 			MigrateEnabled: getEnvBool("DB_MIGRATE_ENABLED", true, release),
 		},
@@ -360,11 +418,13 @@ func Load() *Config {
 			AdminGroups:         splitCSV(getEnvString("OAUTH2_ADMIN_GROUPS", "")),
 			JITEnabled:          getEnvBool("OAUTH2_JIT_ENABLED", false, release),
 			AllowedEmailDomains: splitCSV(getEnvString("OAUTH2_ALLOWED_EMAIL_DOMAINS", "")),
+			Issuer:              getEnvString("OAUTH2_ISSUER", ""),
 			FrontendURL:         strings.TrimRight(getEnvString("FRONTEND_URL", "http://localhost:5173"), "/"),
 		},
 		Security: SecurityConfig{
-			EncryptKey:   getEnvString("SECRET_ENCRYPT_KEY", ""),
-			MetricsToken: getEnvString("METRICS_TOKEN", ""),
+			EncryptKey:               getEnvString("SECRET_ENCRYPT_KEY", ""),
+			MetricsToken:             getEnvString("METRICS_TOKEN", ""),
+			OutboundWebhookAllowlist: splitCSV(getEnvString("OUTBOUND_WEBHOOK_ALLOWLIST", "")),
 		},
 		Log: LogConfig{
 			Level: getEnvString("LOG_LEVEL", "info"),
@@ -471,6 +531,29 @@ func (c *Config) ValidateMetricsToken() error {
 	return nil
 }
 
+// ValidateArtifactS3Backend release 模式选择 s3 制品存储后端时必须显式配置 S3 连接：
+// 缺失时 storage.New 静默降级 Disabled，仅一条 Warn 症状（制品功能不可用），
+// 生产环境应启动即失败而不是上线后才发现制品库瘫痪；backend=local 不校验
+func (c *Config) ValidateArtifactS3Backend() error {
+	if !strings.EqualFold(strings.TrimSpace(c.Artifact.StorageBackend), "s3") {
+		return nil
+	}
+	missing := make([]string, 0, 3)
+	if strings.TrimSpace(c.S3.Endpoint) == "" {
+		missing = append(missing, "S3_ENDPOINT")
+	}
+	if strings.TrimSpace(c.S3.AccessKey) == "" {
+		missing = append(missing, "S3_ACCESS_KEY")
+	}
+	if strings.TrimSpace(c.S3.SecretKey) == "" {
+		missing = append(missing, "S3_SECRET_KEY")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("ARTIFACT_STORAGE_BACKEND=s3 必须显式配置 S3 连接，缺少: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // ValidateRedisRequirement 多副本共享原语（WS 票据/登录限流/GitOps 分布式锁）依赖 Redis：
 // release 模式下启用选主的多副本部署未配置 REDIS_ADDR 直接拒绝启动——
 // 静默降级进程内存会让登录限流阈值、跨副本 WS 票据、并发写仓互斥全部失效
@@ -515,6 +598,13 @@ func (c *Config) validate() {
 	if c.IsRelease() && c.Admin.Password == "admin123" {
 		log.Fatal("INIT_ADMIN_PASSWORD 为弱默认值 admin123，禁止在 release 模式启动；请配置强初始口令")
 	}
+	// 制品存储 s3 后端：release 连接配置缺失直接拒绝启动；
+	// dev 模式不调用（保持 Warn 降级，本地开发不配 S3 是合法形态）
+	if c.IsRelease() {
+		if err := c.ValidateArtifactS3Backend(); err != nil {
+			log.Fatal(err)
+		}
+	}
 	// 加密密钥：release 缺失直接拒绝启动（环境密钥/kubeconfig 将明文落库）；
 	// 格式非法两种模式都拒绝（与 main 启动时 crypto.Init 的校验同规则）
 	if err := c.checkEncryptKey(); err != nil {
@@ -552,6 +642,9 @@ func (c *Config) validate() {
 		if len(missing) > 0 {
 			log.Fatalf("OAuth2 已启用但缺少配置: %s", strings.Join(missing, ", "))
 		}
+		if err := c.ValidateOAuth2Issuer(); err != nil {
+			log.Fatal(err)
+		}
 		if c.OAuth2.JITEnabled {
 			log.Println("提示: OAuth2 JIT 自动开通已开启" + func() string {
 				if len(c.OAuth2.AllowedEmailDomains) > 0 {
@@ -567,10 +660,20 @@ func (c *Config) validate() {
 }
 
 func DSN(c *Config) string {
-	return fmt.Sprintf(
+	dsn := fmt.Sprintf(
 		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s TimeZone=UTC",
 		c.Database.Host, c.Database.Port, c.Database.User, c.Database.Password, c.Database.Name, c.Database.SSLMode,
 	)
+	// verify-full 通路：显式 CA 时 libpq 据此校验服务器证书链与主机名（CN/SAN）。
+	// DSN 是空格分隔的 key=value：路径必须单引号包裹并转义内嵌反斜杠/单引号，
+	// 否则含空格路径既解析失败，也可借"值内空格 + 重复 key 后者生效"注入
+	// sslmode=disable 之类的参数降级 TLS
+	if root := strings.TrimSpace(c.Database.SSLRootCert); root != "" {
+		quoted := strings.ReplaceAll(root, `\`, `\\`)
+		quoted = strings.ReplaceAll(quoted, `'`, `\'`)
+		dsn += fmt.Sprintf(" sslrootcert='%s'", quoted)
+	}
+	return dsn
 }
 
 func getEnvString(key, def string) string {

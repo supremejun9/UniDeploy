@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/pkg/rt"
 )
 
@@ -32,7 +34,7 @@ func NewDingTalkNotifier(webhookURL string, secret string) *DingTalkNotifier {
 	return &DingTalkNotifier{
 		WebhookURL: webhookURL,
 		Secret:     secret,
-		client:     &http.Client{Timeout: dingtalkHTTPTimeout},
+		client:     netguard.NewClient(dingtalkHTTPTimeout),
 	}
 }
 
@@ -86,6 +88,10 @@ func (d *DingTalkNotifier) send(ctx context.Context, payload map[string]any) err
 }
 
 func (d *DingTalkNotifier) post(ctx context.Context, body []byte) error {
+	// SSRF 拦截属配置错误，不进入网络错误重试
+	if err := netguard.ValidateURL(d.WebhookURL); err != nil {
+		return fmt.Errorf("dingtalk 通知目标被拒绝: %w", err)
+	}
 	endpoint := d.WebhookURL
 	if ts, sign := d.sign(); ts != "" {
 		sep := "&"
@@ -101,7 +107,8 @@ func (d *DingTalkNotifier) post(ctx context.Context, body []byte) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := d.client.Do(req)
 	if err != nil {
-		if rt.RetryableTransport(err) {
+		// 重定向/拨号层的 SSRF 拦截同样经 url.Error 返回，属配置错误不重试
+		if !errors.Is(err, netguard.ErrNotAllowed) && rt.RetryableTransport(err) {
 			return rt.Mark(fmt.Errorf("dingtalk 通知网络错误: %w", err))
 		}
 		return fmt.Errorf("dingtalk 通知网络错误: %w", err)

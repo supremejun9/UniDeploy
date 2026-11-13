@@ -2,11 +2,17 @@ package service
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -113,5 +119,49 @@ func TestNotifyFormatValidation(t *testing.T) {
 	}
 	if !notification.IsValidWebhookFormat(notification.WebhookFormatFeishu) {
 		t.Error("feishu 应为合法格式")
+	}
+}
+
+// rebindDNS 首次解析返回公网、之后返回内网（入口校验通过、拨号层拦截）；
+// internal.example.com 恒解析到内网
+type rebindDNS struct{ calls atomic.Int32 }
+
+func (r *rebindDNS) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if host == "rebind.example.com" && r.calls.Add(1) == 1 {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+	}
+	return []net.IPAddr{{IP: net.ParseIP("10.0.0.5")}}, nil
+}
+
+// TestNotifyBlockedTargetIsValidationError 测试发送命中 SSRF 防护（入口、重定向、
+// 拨号三处）返回 400 并指引 allowlist，而非笼统 500；不回显解析出的内网 IP
+func TestNotifyBlockedTargetIsValidationError(t *testing.T) {
+	t.Cleanup(netguard.SetResolverForTest(&rebindDNS{}))
+	t.Cleanup(netguard.SetAllowlistForTest([]string{"127.0.0.1/32"}))
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	svc := &PipelineApprovalService{}
+	for name, target := range map[string]string{
+		"入口 IP 字面量":  "http://10.0.0.1/hook",
+		"入口域名解析":     "http://internal.example.com/hook",
+		"重定向到元数据":    redirector.URL,
+		"拨号时 rebind": "http://rebind.example.com/hook",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := svc.TestNotify(context.Background(), TestNotifyRequest{WebhookURL: target, Format: "wecom", Message: "hi"})
+			var appErr *errx.AppError
+			if !errx.As(err, &appErr) || appErr.HTTPStatus != http.StatusBadRequest {
+				t.Fatalf("SSRF 拦截应返回 400 参数校验错误，实际 %v", err)
+			}
+			if !strings.Contains(appErr.Message, "OUTBOUND_WEBHOOK_ALLOWLIST") {
+				t.Errorf("提示应指引 allowlist 配置: %s", appErr.Message)
+			}
+			if strings.Contains(err.Error(), "10.0.0.5") {
+				t.Errorf("不得回显解析出的内网 IP: %v", err)
+			}
+		})
 	}
 }

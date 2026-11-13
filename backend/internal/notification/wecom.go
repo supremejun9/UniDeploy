@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 )
 
 const wecomHTTPTimeout = 10 * time.Second
@@ -24,7 +25,7 @@ type WecomNotifier struct {
 func NewWecomNotifier(webhookURL string) *WecomNotifier {
 	return &WecomNotifier{
 		WebhookURL: webhookURL,
-		client:     &http.Client{Timeout: wecomHTTPTimeout},
+		client:     netguard.NewClient(wecomHTTPTimeout),
 	}
 }
 
@@ -67,6 +68,9 @@ func (w *WecomNotifier) send(ctx context.Context, content string, mentioned []st
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("wecom 通知编码失败: %w", err)
+	}
+	if err := netguard.ValidateURL(w.WebhookURL); err != nil {
+		return fmt.Errorf("wecom 通知目标被拒绝: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.WebhookURL, bytes.NewReader(body))
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -41,6 +43,13 @@ var (
 	developerTok string
 	adminTok     string
 )
+
+// publicDNSResolver 集成测试 DNS：任意域名解析到公网地址
+type publicDNSResolver struct{}
+
+func (publicDNSResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+}
 
 func TestMain(m *testing.M) {
 	logger.Init("test", "error")
@@ -87,6 +96,14 @@ func TestMain(m *testing.M) {
 		fmt.Println("初始化加密组件失败:", err)
 		os.Exit(1)
 	}
+	// 出站 Webhook SSRF 防护会拦截环回地址：集成测试的假通知/事件 Webhook 均为
+	// httptest（127.0.0.1），按生产同一机制经 allowlist 显式放行；
+	// 设置入口对真实机器人域名做 DNS 复查，这里固定解析到公网地址，不依赖外部 DNS
+	if err := netguard.SetAllowlist([]string{"127.0.0.1/32"}); err != nil {
+		fmt.Println("设置出站 Webhook allowlist 失败:", err)
+		os.Exit(1)
+	}
+	netguard.SetResolverForTest(publicDNSResolver{})
 	if err := database.SeedSystemRoles(db); err != nil {
 		fmt.Println("内置角色 seed 失败:", err)
 		os.Exit(1)
@@ -125,6 +142,8 @@ type testServerConfig struct {
 	deployGitOpsServices bool
 	// deploySvcHook 部署服务装配钩子（并发上限等非路由配置的测试注入点）
 	deploySvcHook func(*service.DeploymentService)
+	// oauth2 OAuth2 配置（SSO 身份绑定接口测试）；nil 时 OAuth2 未启用
+	oauth2 *config.OAuth2Config
 }
 
 type testServerOption func(*testServerConfig)
@@ -178,6 +197,9 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	cfg.Jenkins.URL = testCfg.jenkinsURL
 	cfg.GitHook.Secret = testCfg.gitSecret
 	cfg.OpenCallback.Token = testCfg.openCallbackToken
+	if testCfg.oauth2 != nil {
+		cfg.OAuth2 = *testCfg.oauth2
+	}
 	userRepo := repository.NewUserRepository(testDB)
 	appRepo := repository.NewApplicationRepository(testDB)
 	envRepo := repository.NewEnvironmentRepository(testDB)

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/pkg/rt"
 )
 
@@ -31,7 +33,7 @@ func NewFeishuNotifier(webhookURL string, secret string) *FeishuNotifier {
 	return &FeishuNotifier{
 		WebhookURL: webhookURL,
 		Secret:     secret,
-		client:     &http.Client{Timeout: feishuHTTPTimeout},
+		client:     netguard.NewClient(feishuHTTPTimeout),
 	}
 }
 
@@ -97,6 +99,10 @@ func (f *FeishuNotifier) send(ctx context.Context, card map[string]any) error {
 }
 
 func (f *FeishuNotifier) post(ctx context.Context, body []byte) error {
+	// SSRF 拦截属配置错误，不进入网络错误重试
+	if err := netguard.ValidateURL(f.WebhookURL); err != nil {
+		return fmt.Errorf("feishu 通知目标被拒绝: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.WebhookURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("feishu 通知构造请求失败: %w", err)
@@ -104,7 +110,8 @@ func (f *FeishuNotifier) post(ctx context.Context, body []byte) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := f.client.Do(req)
 	if err != nil {
-		if rt.RetryableTransport(err) {
+		// 重定向/拨号层的 SSRF 拦截同样经 url.Error 返回，属配置错误不重试
+		if !errors.Is(err, netguard.ErrNotAllowed) && rt.RetryableTransport(err) {
 			return rt.Mark(fmt.Errorf("feishu 通知网络错误: %w", err))
 		}
 		return fmt.Errorf("feishu 通知网络错误: %w", err)

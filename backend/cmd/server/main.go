@@ -27,6 +27,7 @@ import (
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/pipeline/executors"
@@ -117,6 +118,11 @@ func main() {
 	// SSRF 端点白名单开关：release 默认禁止仓库端点指向内网/回环地址
 	// （内网 Harbor 部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行）
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
+	// 出站 Webhook SSRF 防护无开发模式放行：确需通知内网目标时经
+	// OUTBOUND_WEBHOOK_ALLOWLIST 显式放行（非法条目拒绝启动）
+	if err := netguard.SetAllowlist(cfg.Security.OutboundWebhookAllowlist); err != nil {
+		logger.L.Fatal("出站 Webhook allowlist 配置非法", zap.Error(err))
+	}
 	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
 	// 个人 API Token（R21）：认证中间件查表路径 + 个人 CRUD；创建/删除/首次使用入审计
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
@@ -145,6 +151,9 @@ func main() {
 			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
 	}
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
+	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
+	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
+	deploySvc.SetPermissionService(permSvc)
 	// 全局并发执行上限（批次 3.5）：超限受理在后台链排队（0=不限流）
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
 	// 拆出 provider 变量：装配构建号后台回填回调（批次 3.3 快返回）

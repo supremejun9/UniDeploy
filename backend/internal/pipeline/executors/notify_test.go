@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/pipeline"
 )
@@ -33,10 +34,12 @@ func newTaskContext(cfg model.JSONMap, vars map[string]string) (*pipeline.TaskCo
 }
 
 // startFakeWebhook 捕获请求报文的假 Webhook：返回服务器与请求体读取通道。
-// httptest 监听环回地址，SSRF 防护会拦截，故测试内临时放行 URL 校验
+// httptest 监听环回地址，SSRF 防护（入口校验 + 拨号层复查）会拦截，
+// 故测试内临时放行 URL 校验并把 127.0.0.1 加入 netguard allowlist
 func startFakeWebhook(t *testing.T, status int, body string) (*httptest.Server, func() map[string]any) {
 	t.Helper()
 	t.Cleanup(notification.SetWebhookURLGuardForTest(func(string) error { return nil }))
+	t.Cleanup(netguard.SetAllowlistForTest([]string{"127.0.0.1/32"}))
 	var got map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dec := json.NewDecoder(r.Body)
