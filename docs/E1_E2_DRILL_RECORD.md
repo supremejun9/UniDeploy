@@ -155,3 +155,32 @@ hostssl-only pg_hba，k8s 清单漏配同款语义）。修复 `deploy/k8s/postg
 
 **阶段三通过**：生产规模数据（含 200 万审计日志最大表）灌注完成、判据全过；
 接口在 50k 部署 / 2M 审计日志规模下热查询均在 200ms 内。该库留作 E3 备份演练数据源。
+
+## 阶段四：2026-11-15 升级路径预演（dump 回灌 + 0053/0054 对称回滚）
+
+按方案 §6 以「dump 回灌 + 手工降级」等效覆盖增量迁移接管路径。dump 留存
+`/tmp/drill-e1/unideploy-stage3.dump`（`pg_dump -Fc`，174 MB，16.3s，含阶段三全量数据）。
+
+### 步骤与结果
+
+| 步骤 | 操作 | 结果 |
+| --- | --- | --- |
+| 全量备份 | `pg_dump -Fc` 演练库（1034 MB） | ✅ 174 MB / 16.3s |
+| 副本库回灌 | `createdb unideploy_restore` + `pg_restore -j2 --exit-on-error`（dump 拷入 Pod 内文件执行） | ✅ 15 表行数逐一 MATCH（部署 50,005 / 审批 5k / 流水线 20k+80k / audit_logs 2,000,026 / 制品 5k / platform_events 200,503 / users 50 / apps 300 / envs 30 …），schema_migrations=53 |
+| 手工降级 | 副本库执行 0053/0054 注释内对称回滚 SQL（DROP `cancel_requested`/`lease_expires_at`/`lease_generation`/`lease_owner`、DROP `uk_deployment_records_idempotency_key`、DROP `idempotency_key`、DROP `attempt`）+ `DELETE FROM schema_migrations WHERE version IN (53,54)` | ✅ 剩 51 个迁移记录 |
+| 升级接管 | backend `DB_NAME=unideploy_restore` 重启（当前版本镜像） | ✅ 第一副本日志 `迁移已应用 53 0053_pipeline_run_lease.sql`、`迁移已应用 54 0054_deploy_idempotency.sql`、**`applied=2 skipped=51`**；第二副本 `applied=0 skipped=53` |
+| 数据无损 | 重灌后行数 + 回填默认值抽查 | ✅ deployment_records 50,005 / pipeline_runs 20,000 与降级前一致；`idempotency_key` 全 NULL、`lease_owner`/`lease_expires_at` 全 NULL、`lease_generation`/`attempt` 全 0、`cancel_requested` 全 false |
+| 功能抽查 | 部署列表 / DAG 运行列表 / 制品列表 | ✅ 三接口 200（0.05s / 0.02s / 0.01s），total 分别 50,005 / 67 / 5,000 |
+| 现场恢复 | `DB_NAME=unideploy` 切回主库重启 | ✅ 两副本均 `applied=0 skipped=53` |
+
+### 演练发现
+
+8. **`pg_restore -j2` 不支持 stdin 输入**：并行恢复要求 dump 为文件；首试 `kubectl exec -i …
+   pg_restore -j2 < dump` 静默失败（且 stderr 流经 kubectl websocket 断流被吞，险些误判成功）。
+   正确姿势：先 `kubectl cp` dump 入 Pod 再从文件恢复。备份 runbook 应固化该顺序。
+
+### 结论
+
+**阶段四通过**：E1「升级路径预演」达成——降级形态被当前版本迁移器完整接管，恰好两个增量
+文件重放，数据与默认值回填无损。副本库 `unideploy_restore`（898 MB）暂留作 F-1/F-2 故障
+注入备用；制度化路径（第二次发布起恢复真实 dump 用新版本镜像升级）成立。
