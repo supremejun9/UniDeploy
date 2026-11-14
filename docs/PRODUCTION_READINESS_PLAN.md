@@ -34,13 +34,13 @@
 - 验收：所有 overlay 渲染后通过严格 schema 校验；滚动更新期间长连接断开、请求排空和进程退出符合预算。
 - 落地状态（2026-11-14）：实现+提交 fd6f7a19；测试 kubeconform 严格校验 dev/prod/base 各 19/19 通过（并已入 CI）；审查 随批次独立审查；演练 未执行（滚动更新排空属 E5）；部署 未执行——此项保持未勾。
 
-### [ ] 2. PostgreSQL TLS 私钥权限与实际启动验证
+### [x] 2. PostgreSQL TLS 私钥权限与实际启动验证
 - 来源：审计、补充。
 - 问题：Secret 挂载的私钥权限可能不满足 PostgreSQL 的启动要求。
 - 证据：`deploy/k8s/postgres-statefulset.yaml` 的 tls.key 挂载项。
 - 修法：结合现有 fsGroup 和镜像身份，为私钥配置合法权限；优先验证 root 属主、postgres 组可读的 0640 方案，不盲目硬编码 UID/GID。
 - 验收：用目标 postgres:15 镜像及实际挂载权限成功启动，并通过证书校验连接。Compose 数据库 TLS 单独归第 20 项。
-- 落地状态（2026-11-14）：实现+提交 fd6f7a19（fsGroup/0640 私钥权限）+ 92c58939（Compose TLS 通路）；测试 Compose 链路实活验证通过（TLSv1.3、verify-full、hba 拒绝明文）；审查 随批次独立审查；目标 postgres:15 镜像实际挂载启动验证 未执行——此项保持未勾。
+- 落地状态（2026-11-14）：实现+提交 fd6f7a19（fsGroup/0640 私钥权限）+ 92c58939（Compose TLS 通路）；**演练通过（kind 预演，见 docs/E1_E2_DRILL_RECORD.md 阶段一）**：postgres:15 TLSv1.3 启动、tls.key 0640 root:postgres 实活核验、verify-full 证书校验连接、明文连接被 pg_hba 拒绝；演练发现 k8s 形态缺 hostssl-only pg_hba（compose 有、k8s 漏），已补 ConfigMap 强制 TLS。生产集群首次安装时按同款判据复查。
 
 ### [ ] 3. 统一轮询目标镜像校验与中断恢复
 - 来源：审计、补充。
