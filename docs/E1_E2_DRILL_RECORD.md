@@ -110,3 +110,48 @@ hostssl-only pg_hba，k8s 清单漏配同款语义）。修复 `deploy/k8s/postg
 53 个迁移全量应用且模型漂移抽查一致，初始管理员登录与真实 GitLab→UniDeploy→ArgoCD→Pod 部署链路端到端打通。
 两个清单级缺陷（runAsNonRoot UID、leader RBAC resourceNames）在官方镜像/真集群上同样会命中，
 已修复入库（1c49ae6f、05a12382）。
+
+## 阶段三：2026-11-15 仿真数据灌注（生产规模）
+
+脚本入库留存：`scripts/drill/phase3_seed.sql`（generate_series 批量生成，幂等护栏：
+检测到 `drill-user-*` 即中止；全部生成数据为终态 success/failed/cancelled，避免
+后端派发器/租约恢复任务拾取在途记录）。执行方式：`kubectl exec -i` 经 stdin 送入 psql，
+`ON_ERROR_STOP=1`，`\timing` 逐步计时。
+
+### 目标行数 vs 实际
+
+| 表 | 目标 | 实际 | 说明 |
+| --- | --- | --- | --- |
+| users | 50（含自定义角色） | 50 | 新增 3 个自定义角色（drill-qa/sre/release-manager）+ 11 条 user_roles 绑定 |
+| applications | 300 | 300 | 含既有 demo-app |
+| environments | 30 | 30 | 含既有 e2-drill；前 5 个标记 is_production |
+| deployment_records | 50k（各状态分布） | 50,005 | success 35,001 / failed 10,004 / cancelled 5,000（≈70/20/10）+ 冒烟 5 条 |
+| deployment_approvals | 5k | 5,000 | approved 70% / rejected 20% / 已过期 pending 10% |
+| pipeline_runs | 20k（终态/失败分布） | 20,000 | success 80% / failed 10% / cancelled 10% |
+| pipeline_run_nodes | 80k | 80,000 | 每运行 4 节点，节点状态随运行状态推导（失败节点带 failure_detail） |
+| audit_logs | 200 万（最大表） | 2,000,026 | 20 批 × 100k 分批灌注，防大事务 |
+| artifacts | 5k（无物理文件） | 5,000 | 仅元数据，storage_key 指向不存在的对象 |
+| platform_events | 200k | ~200k | done 95% / failed 5%；failed 行 next_attempt_at 推远 +365 天防派发器重试 |
+
+### 判据核验
+
+| 判据 | 结果 | 状态 |
+| --- | --- | --- |
+| 核心列表/详情接口抽 3 个页面响应正常 | 部署列表 200（0.06s，total=50005）；部署详情 status 200（0.03s，ArgoCD 资源健康态实活返回）；应用列表 200（0.04s，total=300）；审计日志 200（热查询 0.19s，total=2000026；首查 4.1s 为冷缓存 + 全量 count） | ✅ |
+| vacuum analyze 完成 | 全部 16 张表 VACUUM ANALYZE 完成 | ✅ |
+| 记录灌注耗时与库体积 | 数据灌注主体约 2.5 分钟（部署记录 19.5s、审计日志 20 批合计 ~70s、平台事件 47.7s）；VACUUM ANALYZE ~3s。整库 **1034 MB**，其中 audit_logs 894 MB、platform_events 66 MB、deployment_records 27 MB。该库作为后续 E3 备份演练的数据源 | ✅ |
+
+### 演练发现
+
+6. **容器 /dev/shm 默认 64MB 撞并行 vacuum**：audit_logs（2M 行、5 个索引）VACUUM ANALYZE
+   时并行 worker 需 64MB 动态共享内存，`could not resize shared memory segment ... No space
+   left on device`。无需重启容器，`SET max_parallel_maintenance_workers = 0` 后重跑通过；
+   修复已固化进脚本。生产如遇同类问题可调大容器 shm 或在维护窗口禁用并行。
+7. **合成应用触发部署配置快照异步补齐 warn**：应用列表接口会异步为每应用补齐
+   deployment_config_snapshot，合成应用无 GitLab values 文件 → 每应用一条 404 warn 日志。
+   不影响接口响应（列表 38ms 返回），属合成数据的预期噪声；真实环境不会出现。
+
+### 结论
+
+**阶段三通过**：生产规模数据（含 200 万审计日志最大表）灌注完成、判据全过；
+接口在 50k 部署 / 2M 审计日志规模下热查询均在 200ms 内。该库留作 E3 备份演练数据源。
