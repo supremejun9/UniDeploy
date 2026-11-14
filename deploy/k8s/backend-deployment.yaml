@@ -30,6 +30,13 @@ spec:
       terminationGracePeriodSeconds: 40
       securityContext:
         runAsNonRoot: true
+        # 镜像 USER app（alpine adduser -S：uid=100/gid=101）。runAsNonRoot 要求
+        # 显式数字 UID 才能通过 kubelet 校验（非数字 USER 会报
+        # "cannot verify user is non-root" 拒绝启动，2026-11-14 演练实测）；
+        # fsGroup 保证 artifacts PVC 挂载点对 gid 101 可写
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
         seccompProfile:
           type: RuntimeDefault
       # 反亲和（preferred，按 hostname）：双副本尽量分散到不同节点，

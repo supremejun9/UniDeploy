@@ -27,7 +27,10 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
-        # 镜像以 uid 1000(minio) 运行，fsGroup 保证 PVC 挂载点可写
+        # 镜像 USER minio（非数字）必须显式数字 UID 才能过 runAsNonRoot 校验；
+        # fsGroup 保证 PVC 挂载点可写
+        runAsUser: 1000
+        runAsGroup: 1000
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
