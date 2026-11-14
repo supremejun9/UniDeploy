@@ -23,7 +23,10 @@ metadata:
 rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
-    resourceNames: ["unideploy-backend-leader"]
+    # 注意不能加 resourceNames 锁定 lease 名：apiserver 对 create 请求先授权后
+    # 解析 body，授权时拿不到对象名，resourceNames 会让 create 一律 403
+    # （选主永不启动，2026-11-14 E1/E2 演练实测）；namespaced Role 已把范围
+    # 收敛到单 namespace，保持 get/create/update 最小全集
     verbs: ["get", "create", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
