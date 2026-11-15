@@ -68,7 +68,8 @@ openssl rand -hex 16   # -> SECRET_ENCRYPT_KEY（32 字符原文）
 
 - `DB_PASSWORD`：数据库强密码
 - `JWT_SECRET`：JWT 签名密钥
-- `SECRET_ENCRYPT_KEY`：kubeconfig / ArgoCD Token 的加密密钥（**一旦有环境数据后不可更换**，请妥善备份）
+- `SECRET_ENCRYPT_KEY`：kubeconfig / ArgoCD Token / GitLab 与镜像仓库凭据等落库敏感字段的加密密钥
+  （**必须妥善备份**；更换须走重加密流程，见「加密密钥与 JWT 密钥（生产必查）」，直接换值会让存量密文全部读不出）
 - `INIT_ADMIN_PASSWORD`：初始管理员密码（仅首次启动生效）
 - `CORS_ORIGINS`：浏览器访问地址，如 `http://10.0.0.10` 或 `https://unideploy.example.com`
 
@@ -600,6 +601,115 @@ kubectl -n unideploy exec unideploy-postgres-0 -- sh -c \
 - `verify-full` 目前只在 Compose 形态内置（`DB_SSLMODE` + `DB_SSLROOT_CERT`）；K8s 清单内置的是
   `DB_SSLMODE=require`，改用 verify-full 需自行挂载 CA 并补 `DB_SSLROOT_CERT`，届时换 CA 必须同步更新，
   否则旧 CA 签发的证书校验失败（另见 `docs/PRODUCTION_READINESS_PLAN.md` 第 9 节 E2 待落地项）。
+
+## 数据库最小权限角色（生产必查）
+
+backend **不需要超级用户**。演练实测（`docs/E1_E2_DRILL_RECORD.md` 阶段六 E2-2）两种形态都能跑完
+53 个迁移并正常提供业务（登录、列表、制品建仓/上传/下载/删除）：
+
+| 形态 | 授权 | pgcrypto |
+|---|---|---|
+| A. 应用角色拥有库（推荐，安装最简单） | `CREATE DATABASE unideploy OWNER unideploy_app` | 迁移自动装（PG13+ pgcrypto 属 trusted 扩展，库属主可装） |
+| B. 库属 DBA，应用角色只有 schema 权限 | `GRANT USAGE, CREATE ON SCHEMA public TO unideploy_app` | **必须由 DBA 预装** `CREATE EXTENSION pgcrypto` |
+
+```sql
+-- 角色本身：不给超级用户/建库/建角色/复制
+CREATE ROLE unideploy_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '<strong>';
+-- 形态 B 另需：DBA 先装扩展，再授 schema 权限
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+GRANT USAGE, CREATE ON SCHEMA public TO unideploy_app;
+-- 纵深防御：PG 默认 PUBLIC 对所有库有 CONNECT，应用角色仍能连到别的库（只是读不到表）
+REVOKE CONNECT ON DATABASE unideploy FROM PUBLIC;
+GRANT CONNECT ON DATABASE unideploy TO unideploy_app;
+```
+
+- **形态 B 漏装 pgcrypto 会启动即失败**（实测）：`迁移 0001_0001_init.sql 执行失败: … permission denied
+  to create extension "pgcrypto" (SQLSTATE 42501)`，容器 exitCode=1，不会半迁移静默运行。
+  只有 schema 权限不足以装扩展——要么 DBA 预装，要么改用形态 A。
+- 迁移建的表/序列属主是应用角色（实测两种形态各 30 张表均属 `unideploy_app`），后续升级迁移不受影响。
+- 隔离边界实测：应用角色读其他库的表 → `permission denied for table users`；`CREATE ROLE` /
+  `CREATE DATABASE` → `permission denied`；`pg_user.usesuper = f`。
+- 备份/恢复用的 `pg_dump`/`pg_restore` 需要读全部表：形态 B 下若 DBA 用另一个角色备份，
+  须授予该角色相应读权限（或直接用库属主备份），否则备份会漏表。
+
+## 加密密钥与 JWT 密钥（生产必查）
+
+两把密钥职责分离（演练实测：`docs/E1_E2_DRILL_RECORD.md` 阶段六 E2-5）：
+
+| 密钥 | 管什么 | 换错的后果 |
+|---|---|---|
+| `SECRET_ENCRYPT_KEY` | 落库密文：环境 kubeconfig / ArgoCD token、GitLab token、镜像仓库与构建凭据 | 存量密文解不开：环境列表/测试连接、GitLab 仓列表等接口 **500**，日志 `cipher: message authentication failed` |
+| `JWT_SECRET` | 登录态签名（与密文无关） | 旧 token 全部 **401「Token 无效或已过期」**，全员需重新登录；密文不受影响 |
+
+**同密钥重启是安全的**：实测 `rollout restart` 换掉两副本后，重启前签发的 JWT 仍可用、库内密文 md5
+逐字节不变、环境 test-connection 与 GitLab 读配置均正常——重启不重加密，也不需要重新登录。
+改密与删除账号会即时吊销该用户的旧 token 与尚未消费的 WS/SSE 票据（实测 401）。
+
+`SECRET_ENCRYPT_KEY` 轮换（工具 `backend/cmd/reencrypt`）：
+
+```bash
+# 1) 先备份数据库与旧密钥（恢复旧备份必须配套旧密钥）
+# 2) dry-run：只校验全部加密字段可用旧密钥解密，不写库
+OLD_ENCRYPT_KEY=<旧密钥> NEW_ENCRYPT_KEY=<新密钥> \
+  DATABASE_URL="host=… port=5432 user=… password=… dbname=unideploy sslmode=require" \
+  go run ./cmd/reencrypt --dry-run
+# 3) 正式执行（单事务回写；失败则库未做任何变更）
+OLD_ENCRYPT_KEY=<旧密钥> NEW_ENCRYPT_KEY=<新密钥> DATABASE_URL="…" go run ./cmd/reencrypt
+# 4) 更新 Secret / .env 的 SECRET_ENCRYPT_KEY 并重启服务
+# 5) 复验：环境 test-connection 双绿 + GitLab 读配置 200 + 旧备份仍能用旧密钥恢复
+```
+
+- 轮换实跑与失败恢复属路线图第 19a 项，**尚未演练**；生产轮换前先在隔离副本走一遍。
+- `JWT_SECRET` 轮换不需要重加密，但要安排全员重新登录（选低峰窗口），且各副本必须同时换。
+- 备份与密钥必须配套：dump 里的密文只能用**备份当时**的密钥解开（另见「备份与恢复」）。
+
+错配排障：
+
+| 症状 | 定位 | 处置 |
+|---|---|---|
+| 接口 `500 / 50001 服务器内部错误`，日志 `cipher: message authentication failed` | `SECRET_ENCRYPT_KEY` 与落库时不一致 | 换回原密钥，或按上文重加密。**客户端只见通用 500，必须查服务端日志** |
+| 登录后接口 `401 Token 无效或已过期` | `JWT_SECRET` 不一致、token 过期、改密或账号被删 | 核对各副本密钥一致后重新登录 |
+| 通知 / LDAP 配置显示「已设置」但不生效 | 这两类字段解密失败目前被静默忽略（保留密文原值） | 不能靠接口判断，查日志确认密钥 |
+
+## 模板仓 chart 版本与私有镜像拉取（生产必查）
+
+**模板仓 chart 落后会让私有镜像拉取静默失效**：平台已下发 pull Secret 与 Helm 参数，但旧 chart
+不消费 `.Values.imagePullSecrets`，渲染出的 Deployment 没有 `imagePullSecrets` → Pod
+`no basic auth credentials` → ImagePullBackOff，而部署记录仍 `success`、ArgoCD 仍 `Synced`
+（演练实证：`docs/E1_E2_DRILL_RECORD.md` 阶段六 E2-4 / 发现 16）。首次安装与每次升级平台后都要核对：
+
+```bash
+# 1) 模板仓 chart 必须含 imagePullSecrets 消费块与 _helpers.tpl（缺任一即为旧版）
+curl -s -H "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+  "$GITLAB_URL/api/v4/projects/<urlencoded-project>/repository/files/templates%2Fgeneric%2Ftemplates%2Fdeployment.yaml/raw?ref=main" \
+  | grep -A2 'with .Values.imagePullSecrets'      # 期望命中；无输出说明是旧 chart
+# 2) 用当前仓库的 templates-seed/ 同步（单次原子提交，自动探测 create/update）
+GITLAB_URL=… GITLAB_PROJECT=… GITLAB_TOKEN=… ./scripts/upload-templates.sh
+```
+
+- `scripts/upload-templates.sh` 会无条件 `source .env.deploy-templates`；该文件有语法错误时脚本
+  在 `set -euo pipefail` 下直接退出（演练踩到）。同步前先 `bash -n .env.deploy-templates` 自查。
+- 同步后对已存在应用执行一次 sync（或等 auto-sync），再确认 Deployment pod spec 出现
+  `imagePullSecrets: [{name: unideploy-regcred-<app>}]`，不能只看 ArgoCD 参数齐全。
+
+私有镜像拉取链路：应用绑定镜像仓库凭据 → 平台在目标命名空间派生 Secret `unideploy-regcred-<app>`
+（`kubernetes.io/dockerconfigjson`）→ 注入 Helm 参数 `imagePullSecrets[0].name` → chart 消费。
+凭据 `registry_url` 的 host 必须与镜像 registry host 一致（dockerhub 归一为 `docker.io`、
+华为 SWR 为 `swr.<region>.myhuaweicloud.com`），否则 auths 键不匹配、kubelet 视为匿名拉取。
+换绑凭据会即时刷新该 Secret。
+
+排障对照：
+
+| Pod 事件 | 含义 | 处置 |
+|---|---|---|
+| `no basic auth credentials` | Deployment 没有 imagePullSecrets（多为旧 chart） | 按上文同步模板仓 + sync |
+| `401 Unauthorized` | Secret 已下发但用户名/口令错误 | 核对凭据；平台 `/deployments/:id/resources` 可见 ImagePullBackOff |
+| 拉取长时间停滞、无网络请求 | 节点 containerd ingest 状态残留（演练踩到） | 重启节点 containerd（运行中容器由 shim 维持） |
+
+- **应用删除不回收 pull Secret**：删除走「保留资源」语义，ArgoCD Application 删除但
+  Deployment/RS/Pod 与 `unideploy-regcred-<app>` 全部留在目标命名空间，平台无该 Secret 的回收路径。
+  应用下线后须手工清理（`kubectl -n <ns> delete secret unideploy-regcred-<app>`），
+  否则镜像仓库凭据长期滞留在业务命名空间。
 
 ## 告警验证（Docker Compose 形态）
 

@@ -236,3 +236,199 @@ hostssl-only pg_hba，k8s 清单漏配同款语义）。修复 `deploy/k8s/postg
 **阶段五通过**：迁移器崩溃接管（F-1）、依赖故障重启自愈（F-2）、二次启动幂等（F-3）、
 依赖故障快速收敛不悬挂（F-4）全部达成。E1/E2 演练五个阶段全部完成；
 F-2 挖出的 Secret TLS 材料缺失是本轮演练最高价值发现（生产必查项）。
+
+## 阶段六：2026-11-15 E2 剩余五项补验
+
+> 阶段一～五覆盖了 E2 矩阵的一部分，路线图 E2 仍列五项「待验证」。本阶段逐项补齐，
+> 环境同一套 kind `unideploy` / ns `unideploy-drill`，主库 `unideploy`（1034 MB）。
+> 探针 Pod 用现网 backend Deployment 的 pod template 派生（`envFrom: unideploy-secrets`
+> 保持不变，只叠加待验环境变量、去掉探针与 lifecycle、`LEADER_ELECTION=off` 不争抢选主），
+> 验完即删。
+
+### E2-1 缺 OAUTH2_ISSUER 的 release fail-fast ✅
+
+门槛代码：`backend/internal/config/config.go:645` 调 `ValidateOAuth2Issuer()`（`:126`），
+仅在 `OAUTH2_ENABLED=true` 且 `APP_MODE=release` 时要求显式 issuer。
+
+| 用例 | 配置 | 结果 |
+|---|---|---|
+| 负向 | `OAUTH2_ENABLED=true` + 五项 OAuth2 配置齐全（dummy https URL）、**不设 `OAUTH2_ISSUER`** | ✅ 容器 `exitCode=1 reason=Error`，日志恰为 `OAUTH2_ISSUER 必须在 release 模式下显式配置（SSO 身份按 issuer+subject 绑定，取 IdP 的 issuer 值，如 https://sso.example.com/realms/corp）`，未进入迁移与监听 |
+| 正向对照 | 同上 + `OAUTH2_ISSUER=https://sso.example.com/realms/corp` | ✅ 正常启动：`SQL 迁移执行完成 applied=0 skipped=53`、`UniDeploy 后端启动 addr=:8080 mode=release`，restarts=0 |
+
+结论：该门槛真实存在且生效，不是只有单测（`config_test.go:417`）。生产启用 SSO 时必须配
+IdP 的 issuer 原值；未启用 OAuth2 时不受此门槛约束（`Enabled=false` 直接跳过）。
+
+### E2-2 backend DB 角色非超级用户、仅拥有本 schema ✅
+
+此前演练一直用 `unideploy` 超级用户连库，最小权限形态未验。本轮建角色
+`unideploy_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`（口令随机生成、
+只落 `/tmp` 600 文件与临时 Secret，不进 argv、不回显），三档实测：
+
+| 档 | 库与授权 | 结果 |
+|---|---|---|
+| A 角色拥有库 | `CREATE DATABASE unideploy_e2 OWNER unideploy_app` | ✅ `applied=53 skipped=0`（含 0001 的 `CREATE EXTENSION pgcrypto`，PG15 trusted 扩展库属主可装）、release 启动；业务探针全绿：登录 200、应用/环境列表 200、建仓 201、上传 1 MiB 201、下载 200 且 SHA 与 `X-Artifact-Sha256` 头三方一致、删制品/删仓 200 |
+| B 库属 DBA + 只有 schema 权限 | `unideploy_e2b OWNER unideploy`（超级用户），DBA 预装 pgcrypto，`GRANT USAGE, CREATE ON SCHEMA public TO unideploy_app` | ✅ `applied=53 skipped=0`、release 启动；同一套业务探针全绿（登录/列表/建仓/上传/下载 SHA 一致/删除） |
+| C 负向：B 但漏装 pgcrypto | `unideploy_e2c OWNER unideploy`，只授 schema 权限、不预装扩展 | ✅ 按预期失败：`迁移 0001_0001_init.sql 执行失败: … permission denied to create extension "pgcrypto" (SQLSTATE 42501)`，`level=fatal`、容器 `exitCode=1`，不半迁移静默运行 |
+
+隔离边界与属主核验：
+
+- `pg_user.usesuper = f`；`CREATE ROLE` → `permission denied to create role`；`CREATE DATABASE` →
+  `permission denied to create database`。
+- 用应用角色连**主库** `unideploy` 读 `users` → `permission denied for table users`。
+- A/B 两库 `public` 各 30 张表，属主全部是 `unideploy_app`（后续升级迁移不受影响）。
+- **PG 默认 `PUBLIC` 对所有库有 `CONNECT`**：应用角色能连上主库（只是读不到表）。纵深防御应
+  `REVOKE CONNECT ON DATABASE … FROM PUBLIC` 再按需授予，已写进部署文档。
+
+结论：backend 不需要超级用户，两种最小权限形态都可用；**库属 DBA 时必须由 DBA 预装 pgcrypto**，
+否则启动即失败。授权清单、负向证据与备份角色读权限提醒已写入 `docs/DEPLOYMENT.md`
+「数据库最小权限角色（生产必查）」。验完三档探针 Pod、三个演练库、角色与临时 Secret 均已删除，
+主库 `unideploy` 与现网负载未受影响。
+
+### E2-3 Git 只读账号负向推送被拒 ✅
+
+此前演练用 GitLab CE **root PAT**（Owner 级），只读凭据未验。本轮在演练 GitLab
+（`localhost:3480`，项目 `root/gitops-templates`）建普通用户 + **Reporter(20)** 成员 +
+**`api` scope PAT**——故意给足 token scope，让拒绝来自**账号权限**而不是 token scope。
+平台侧把唯一模板仓（`drill-gitops-templates`）的凭据临时换成该只读 PAT，验完还原 root。
+
+| 步骤 | 结果 |
+|---|---|
+| 只读账号直连 GitLab 读 | ✅ `GET /projects/1` 200、`GET /repository/tree` 200 |
+| 只读账号直连 GitLab 写 | ✅ `POST /repository/commits` **403** `403 Forbidden - You are not allowed to push into this branch` |
+| 平台「测试连接」（读路径） | ✅ 200 `GitLab 连接成功 ok=true`——只读凭据能通过连通性检查，**不能据此认为可发布** |
+| 平台读部署配置 | ✅ `GET /applications/demo-app/template-values` 200，257 字节、带 `last_commit_id` |
+| **平台写部署配置（负向）** | ✅ `PUT …/template-values` **HTTP 403 / code 40301**，message=`GitLab 凭据无效或没有访问权限，请检查系统设置及分支保护`——错误可见可处置，不静默成功 |
+| 探针文件未落仓 | ✅ `apps/_e2_readonly_probe.yaml` 查询 404 |
+| root 正向对照 | ✅ 还原 root 凭据后同一变更 `PUT` 200 success——证明写路径本身正常，前一步的拒绝确实来自权限 |
+| 现场还原 | ✅ 原始 values 内容写回（257 字节，逐字节一致）、模板仓凭据还原 root、测试连接 200、项目成员只剩 root |
+
+演练发现：
+
+13. **负向写测试必须提交「有变更」的内容**：`PUT template-values` 内容与仓库一致时会被
+    `400 / 40001 values 没有变化，无需提交` 短路，根本不会打到 GitLab——第一次跑就踩了这个坑，
+    误以为已验到写权限。判据要看到 GitLab 侧的 403，不是平台的无变化提示。
+14. **只读凭据能通过「测试连接」**：`Test` 只做读校验（`gitlabrepo_service.go:140`），
+    Reporter 凭据显示「连接成功」。生产交付只读账号时不能把测试连接绿灯当作可发布证据，
+    必须另验一次写（或以 403 为预期）。
+15. GitLab CE 的 `DELETE /users/:id?hard_delete=true` 返回 204 但账号可能停在 `blocked`
+    （异步 worker），且邮箱唯一性短期仍被占用 → 立刻用同邮箱重建会 409。本轮只读账号
+    已移出项目成员、状态 blocked（无法认证、无任何项目权限），重建时改用随机用户名/邮箱。
+
+### E2-4 私有镜像 + imagePullSecret 部署冒烟 ✅
+
+此前部署用的 `demo-app:drill` 是本地注入镜像，拉取凭据链路未验。本轮搭一次性私有仓库：
+本机 Harbor 全栈两周前已退出（仅 harbor-log 在跑）、公网镜像源被 Cloudflare 拦，故用本地
+`goharbor/registry-photon:v2.12.2` 内的 upstream distribution v2.8.3 二进制起 registry
+（htpasswd/bcrypt 认证、宿主 8443、存储与口令只在 `/tmp`），复用节点**已有**的
+`harbor.test → http://host.docker.internal:8443` mirror，不改 containerd 配置。
+素材 `nginx:1.27-alpine` 推为 `harbor.test/e2/e2-private:1.0`。平台侧建 harbor 类型凭据
+（`registry_url=http://harbor.test`）+ 应用 `e2-private`（目标 ns 同名），平台自动派生
+`image.repository: harbor.test/e2/e2-private`，部署 tag `1.0`。
+
+| 判据 | 方法 | 结果 |
+|---|---|---|
+| 仓库确为私有 | 匿名 / 带凭据取 manifest | ✅ 匿名 **401**、带凭据 200 |
+| 凭据下发目标集群 | 部署后查目标 ns | ✅ Secret `unideploy-regcred-e2-private`（`kubernetes.io/dockerconfigjson`，auths 键 = `harbor.test`） |
+| Helm 参数注入 | ArgoCD Application `spec.source.helm.parameters` | ✅ `image.tag=1.0` + `imagePullSecrets[0].name=unideploy-regcred-e2-private` |
+| 参数落到工作负载 | Deployment pod spec | ✅ `imagePullSecrets=[{name: unideploy-regcred-e2-private}]`（**首轮为空，根因见发现 16**） |
+| 真实私有拉取 | 先确认节点无该镜像，再看 kubelet 事件 | ✅ `Successfully pulled … in 817ms`、21.8 MB 落节点；Pod **1/1 Running** |
+| 平台终态 | 部署记录 + ArgoCD | ✅ `status=success`；Synced / **Healthy** |
+| **负向：错误口令** | 换绑错误凭据 → 删节点镜像 → 重建 Pod | ✅ Secret auth 摘要随之变为错误口令（换绑即刷新）；Pod `401 Unauthorized` → ErrImagePull / **ImagePullBackOff** |
+| 负向可见性 | 平台接口 | ✅ `/deployments/:id/resources` 返回 ready=0 / available=0 + 容器态 `ImagePullBackOff`；`/status` 的 `argocd.health=Progressing`（部署记录仍 success，见发现 20） |
+| 还原自愈 | 换回正确凭据 + 重建 Pod | ✅ Secret auth 摘要还原；`Successfully pulled … in 756ms`；Pod 1/1 Running；Synced / Healthy |
+
+演练发现：
+
+16. **模板仓 chart 版本落后会让 imagePullSecret 静默失效（本轮最高价值发现）**：演练 GitLab 仓的
+    `templates/generic` 是早期极简版（`deployment.yaml` 23 行、无 `_helpers.tpl`、**不消费
+    `.Values.imagePullSecrets`**），而平台已正确下发 Secret 与 Helm 参数。结果：ArgoCD 参数齐全、
+    渲染出的 Deployment 却没有 `imagePullSecrets` → Pod `no basic auth credentials` → ImagePullBackOff，
+    **平台侧全程无错**（部署记录 success、ArgoCD Synced），故障只在 Pod 事件里可见。
+    用当前 `templates-seed/` 同步模板仓（commit `650f2ac4`，24 文件）后一次通过。
+    **生产前置检查必须校验模板仓 chart 与平台版本匹配**，已写入 `docs/DEPLOYMENT.md`。
+17. **`scripts/upload-templates.sh` 被 `.env.deploy-templates` 语法错误卡死**：脚本无条件
+    `source` 该文件，本机既有文件第 3 行语法错误 + `set -euo pipefail` → 模板同步直接退出。
+    本轮按同语义直调 `repository/commits` API 完成（单次原子提交、create/update 自动探测）。
+    脚本健壮性待修（非法 env 文件应告警跳过而非致命）。
+18. **kind 节点 containerd 拉取状态泄漏**：resolve 成功（mirror HEAD 200）后 fetch 永久停滞、
+    **零网络请求、`bytes read=0`**，换镜像 digest、加/撤 hosts 均无效；节点留有 24 h 前未完成
+    ingest。`systemctl restart containerd` 后残留 ingest 清空、拉取 817 ms 成功。运行中容器由
+    shim 维持不重启，本轮演练负载 0 重启、Pod 状态逐一比对无变化。生产遇同类停滞可重启节点运行时。
+19. **节点 DNS 只解析 `host.docker.internal`**：其它域名 SERVFAIL/超时（Docker Desktop DNS 代理），
+    公网镜像拉取不可用（`docker.io` mirror 对照实验即因此快速失败）。演练镜像须本地注入或走宿主机仓库。
+20. **部署记录终态不回填后续漂移**：换绑错误凭据后 Pod 已 ImagePullBackOff，部署记录仍是 `success`
+    （该次部署确实成功）。实时可见性在 `/resources` 与 `/status` 的 argocd 健康态。与发现 11 同类，
+    属语义/体验提示：判断「现在是否健康」不能只看部署记录终态。
+21. **平台下发的拉取 Secret 不随应用删除回收**：`DELETE /applications/:id`（`cleanup_argo=true`）
+    走 `DeleteApplicationPreservingResources`，ArgoCD Application 删除但 Deployment/RS/Pod 与
+    `unideploy-regcred-<app>` Secret **全部保留**（两段式设计，资源不级联）。代码中无拉取 Secret
+    的回收路径，凭据会长期留在目标命名空间。本轮连同命名空间一并删除；生产下线应用需手工清理该 Secret。
+
+现场还原：应用与两个凭据已删、ArgoCD Application 已删、`e2-private` 命名空间已删（含残留 Secret）、
+模板仓内 `apps/e2-private/values.yaml` 已删（commit 保留）、节点两个演练镜像已 `crictl rmi`、
+一次性 registry 容器与本地 tag 已删、`docker logout` 已执行、`/tmp` 内口令与仓库数据已清除；
+节点 `/etc/hosts` 与改动前备份**逐字节一致**；`unideploy-drill` 七个 Pod 全 Running 0 重启，
+`demo-app` 状态与演练前一致。**模板仓 chart 升级（发现 16 的修复）保留**。
+
+### E2-5 加密密钥 / JWT 跨重启一致性 ✅
+
+三腿：同密钥跨重启、改密/删除吊销、错配密钥可见性。主库 `unideploy` 30 个环境（`e2-drill`
+是真实 kubeconfig + ArgoCD token 密文，其余 29 为仿真行）。
+
+**A. 同密钥跨重启**（`rollout restart deployment/unideploy-backend`，两副本全换，Secret 未改任何键）
+
+| 判据 | 方法 | 结果 |
+|---|---|---|
+| 旧 JWT 跨重启仍有效 | 重启前登录取 token，重启后**复用旧 token 不重新登录** | ✅ `/environments` 200（30 条）、`/profile` 200、`/ws-ticket` 200 |
+| 库内密文不被改写 | 重启前后比对 `md5(k8s_kubeconfig)/md5(argocd_token)` | ✅ 全 30 环境聚合 `349a209b…`、`e2-drill` 单行 `5a6305ce…/04051455…` **前后一致**（重启不重加密、不回写） |
+| 环境密文仍可解 | `POST /environments/:id/test-connection` | ✅ k8s **v1.34.0** + ArgoCD 双绿（重启前后各一次） |
+| GitLab token 密文仍可解 | `GET /applications/demo-app/template-values` | ✅ 200、722 字节、带 `last_commit_id` |
+| 滚动重启本身 | `rollout status` | ✅ successfully rolled out，新两副本 ready、restarts=0 |
+
+**B. 改密 / 删除吊销**（临时用户 `e2key-<rand>`，developer 角色，验完删除）
+
+| 判据 | 结果 |
+|---|---|
+| 票据单次消费 | ✅ 同一 ticket：第一次 SSE 握手 **200**、第二次 **401** |
+| 改密吊销旧 token | ✅ `PUT /profile/password` 200 后，旧 token `/profile` → **401「Token 无效或已过期」** |
+| 改密吊销旧票据 | ✅ 改密前签发、**尚未消费**的 ticket → SSE **401** |
+| 正向对照 | ✅ 新口令登录 200、新票据 SSE 200（证明拒绝来自吊销，不是链路坏） |
+| 删除用户吊销 | ✅ `DELETE /users/:id` 200 后：旧 token 401、未消费票据 401、旧 token 换新票据 401 |
+| 现场清理 | ✅ 用户列表无 `e2key-*` 残留；初始/新口令只落 `/tmp` 600 文件，验完删除 |
+
+**C. 错配密钥**（两个一次性探针 Pod，由现网 pod template 派生：`DB_MIGRATE_ENABLED=false` 只读、
+`LEADER_ELECTION=off`、标签独立不进 Service；错误密钥随机生成，只落临时 Secret 与 `/tmp` 600）
+
+| 探针 / 用例 | 配置 | 结果 |
+|---|---|---|
+| P1 加密密钥错配 | `SECRET_ENCRYPT_KEY` 换另一把**合法** 32 字节密钥，`JWT_SECRET` 不变 | ✅ 登录 200；`/environments`、`/settings/gitlab/repos`、`test-connection` 全 **500/50001**；日志 `cipher: message authentication failed`（`environment_repository.go:30/:38`、`gitlab_repo_repository.go:25`，共 303 条）——**不静默返回空值或明文** |
+| P1 短 TTL 过期 | `JWT_TTL=10s` | ✅ 12 s 后同一 token 在探针与主实例**双双 401** |
+| JWT 跨实例一致 | 同 `JWT_SECRET` | ✅ 主实例接受探针签发的 token（200），探针接受主实例 token（200） |
+| P2 JWT 密钥错配 | `JWT_SECRET` 换另一把，`SECRET_ENCRYPT_KEY` 不变 | ✅ 主实例 token 在探针 **401**、探针 token 在主实例 **401**；探针自身登录 200 且 `/environments` **200 可解**——两把密钥职责分离、互不影响 |
+| 现网未受影响 | 主实例两副本日志 + 密文指纹 | ✅ **0 条**解密失败；密文聚合 md5 探针前后一致（探针只读未改写） |
+
+结论：`SECRET_ENCRYPT_KEY` 与 `JWT_SECRET` 职责分离且跨重启稳定——同密钥重启后旧登录态与库内密文
+全部可用，改密/删除即时吊销 token 与未消费票据，密钥错配 fail-visible（接口 500 + 日志明确）。
+**真密钥轮换实跑未执行**（`cmd/reencrypt` 工具存在，属第 19a 项，见发现 25）。
+
+演练发现：
+
+22. **密钥错配的客户端可见性弱**：接口只回通用 `500 / 50001 服务器内部错误`，真因
+    `cipher: message authentication failed` 只在服务端日志。排障必须查日志才能定位到密钥；
+    建议把解密失败映射为可处置提示（如「环境密钥解密失败，请核对 SECRET_ENCRYPT_KEY 是否与落库时一致」）。
+    属可诊断性优化，不阻塞上线。
+23. **通知 / LDAP 配置的解密失败被静默吞掉**（代码核对，本轮未动态触发）：
+    `setting_service.go:43-55`、`ldap_service.go:52` 用 `if err == nil` 忽略解密错误，密钥错配时
+    这些字段保留密文原值（对外是掩码与 `*_set` 标记），用户看不出异常——与环境/GitLab 凭据的
+    fail-visible 行为不一致。建议统一为可见错误。
+24. **`LEADER_ELECTION=off` 不关启动恢复扫描**：探针启动即执行 `takeover_items` /
+    `deployment_records` 的恢复 UPDATE（本轮 `rows:0`，无副作用）。在有活动行的库上跑探针会把
+    syncing/running 行判为中断失败；E5 多副本演练需核对启动恢复扫描的互斥边界。
+25. **部署文档与轮换工具矛盾**：`docs/DEPLOYMENT.md` 原写「`SECRET_ENCRYPT_KEY` 一旦有环境数据后
+    不可更换」，但仓库已有 `backend/cmd/reencrypt`（`--dry-run` 先校验旧密钥可解、正式执行单事务回写）。
+    本轮已把轮换步骤补进部署文档；**轮换实跑与失败恢复属第 19a 项，未执行**。
+26. `GET /environments/:id` **路由不存在**（只有列表与 `/:id/namespaces`）。按 REST 惯例猜路径会拿到
+    `404 / 40401 接口不存在`，容易被误读成解密失败——本轮踩到，判据要用列表或 test-connection。
+
+现场还原：两个探针 Pod、临时 Secret `e2-key-probe`、`/tmp` 内两把错误密钥与临时用户口令文件均已删除；
+主库密文指纹与演练前一致，`unideploy-drill` 七个 Pod 全 Running 0 重启（backend 为重启后的新两副本）。

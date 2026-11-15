@@ -1,6 +1,6 @@
 # UniDeploy 生产就绪总路线图
 
-日期：2026-11-12（2026-11-15 更新 E1/E2/E3 演练落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交，E1/E2 收口前的 30 条已推送 `origin/xueyanjun`（至 `2de20400`），E3 演练提交待推；第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节），E2 仅部分覆盖、保持未勾，E3 备份→对象存储→下载→产品恢复 Job 全链路通过，「存量制品可下载」经用户裁定接受新上传等效变形覆盖，「真异地」未达成、E3 保持未勾，E4～E7 未执行，本文件仍不是已完成声明。
+日期：2026-11-12（2026-11-15 更新 E1/E2/E3 演练落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交，E1/E2 收口前的 30 条已推送 `origin/xueyanjun`（至 `2de20400`），E3 演练与 E2 阶段六的文档提交按 git 实际状态核对（部分待推/待提交）；第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节），E2 阶段六五项补验（E2-1～E2-5）全部通过、仅证书来源待部署方企业 CA，保持未勾，E3 备份→对象存储→下载→产品恢复 Job 全链路通过，「存量制品可下载」经用户裁定接受新上传等效变形覆盖，「真异地」未达成、E3 保持未勾，E4～E7 未执行，本文件仍不是已完成声明。
 
 ## 1. 范围与结论
 
@@ -263,7 +263,7 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 
 ### [ ] E2. Secret、证书与外部依赖验证
 由部署方提供真实 Secret、TLS 链、对象存储、Git、镜像仓库与 ArgoCD 权限；验证最小权限，确保没有示例密码或空 endpoint。
-- 落地状态（2026-11-15）：**部分覆盖，保持未勾**。kind 演练已按方案 §8 矩阵验证一部分（docs/E1_E2_DRILL_RECORD.md 阶段一/二/五），剩余项在真实部署方材料到位后才能判：
+- 落地状态（2026-11-15）：**部分覆盖，保持未勾**。kind 演练已按方案 §8 矩阵验证一部分（docs/E1_E2_DRILL_RECORD.md 阶段一/二/五）；阶段六补齐 E2-1～E2-5 五项（OAUTH2_ISSUER fail-fast、DB 最小权限角色、Git 只读账号负向推送、私有镜像 pull 凭据、加密密钥/JWT 跨重启一致性）**全部通过**。**唯一剩余项是证书来源**：本轮 TLS 材料是演练自签 CA，须由部署方提供企业 CA 后复验。
 
 | E2 子项 | 演练证据 | 状态 |
 |---|---|---|
@@ -272,11 +272,11 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 | 对象存储 | MinIO 就绪后 `unideploy-artifacts` / `unideploy-workspace` 双桶自动创建，制品上传探测通过 | 通过 |
 | ArgoCD 最小权限 | RBAC 两轮收紧：越权操作 403 → 绑定内置 role 后复跑通过；真实部署链路端到端打通 | 通过 |
 | metrics 与选主 | `METRICS_TOKEN` 无票 401 / 有票 200；Lease 选主在去掉 `resourceNames` 后正常 | 通过 |
-| OAUTH2_ISSUER fail-fast | 三档只覆盖 JWT/初始口令/S3，**缺 `OAUTH2_ISSUER` 拒绝启动未验证** | 待验证 |
-| backend DB 角色非超级用户、仅拥有本 schema | 演练库连接用的是 `unideploy` 超级用户角色，最小权限角色未建也未测 | 待验证 |
-| Git 只读账号负向推送被拒 | 演练用 GitLab CE root PAT，只读 deploy key/账号未验证 | 待验证 |
-| 镜像仓库 pull 凭据 | 私有镜像 + `imagePullSecret` 部署冒烟未执行（demo-app 用可公开拉取镜像） | 待验证 |
-| 加密密钥跨重启一致性 | 制品跨重启取回 SHA 一致、token 过期/改密失效未单列验证 | 待验证 |
+| OAUTH2_ISSUER fail-fast | 阶段六 E2-1：`OAUTH2_ENABLED=true` + release 缺 issuer → 容器 `exitCode=1`、日志命中门槛文案；配 issuer 的正向对照正常启动（`applied=0 skipped=53`） | 通过 |
+| backend DB 角色非超级用户、仅拥有本 schema | 阶段六 E2-2：`unideploy_app`（NOSUPERUSER/NOCREATEDB/NOCREATEROLE）三档实测——角色拥有库、DBA 库 + 仅 schema 权限均 `applied=53 skipped=0` 且业务探针全绿；漏装 pgcrypto 的负向档启动即 `exitCode=1`；跨库读表/建库/建角色均被拒，30 张表属主为应用角色 | 通过 |
+| Git 只读账号负向推送被拒 | 阶段六 E2-3：Reporter(20) + `api` scope PAT 直连 commit **403**；平台测试连接与读配置 200，写 `PUT template-values` → **403/40301**「凭据无效或没有访问权限」错误可见；root 正向对照 200，内容与凭据已还原。**注意测试连接绿灯只代表可读**（发现 14） | 通过 |
+| 镜像仓库 pull 凭据 | 阶段六 E2-4：一次性私有 registry（匿名 401）+ 平台 harbor 凭据 → Secret `unideploy-regcred-e2-private` 下发、Helm 参数注入、kubelet 私有拉取 817ms 成功、ArgoCD Synced Healthy；错误口令换绑负向 ImagePullBackOff（`401 Unauthorized`）且平台 `/resources` 可见、换回即自愈。**演练发现模板仓 chart 落后会静默丢弃 imagePullSecrets（发现 16），已修并写入部署必查** | 通过 |
+| 加密密钥跨重启一致性 | 阶段六 E2-5：同密钥 `rollout restart` 后旧 JWT 仍 200、库内密文 md5 前后逐字节一致、环境 test-connection 与 GitLab token 解密双绿；改密/删除即时吊销旧 token 与未消费票据（401）、票据单次消费 200→401；错配 `SECRET_ENCRYPT_KEY` → 接口 500 + 日志 `cipher: message authentication failed`，错配 `JWT_SECRET` → 跨实例 401，`JWT_TTL=10s` 过期双实例一致拒绝。**真密钥轮换实跑属 19a，未执行** | 通过 |
 | 证书来源 | 本轮 TLS 材料是演练自签 CA（30 天，SAN 覆盖 svc 全名），非企业 CA | 需替换 |
 
   演练新增阻塞项（阶段五发现 10）：`deploy/k8s/secrets.yaml` 全为 placeholder，`kubectl apply` 会把集群内已填好的真值覆盖成占位/空值，运行中的 PG 不重读证书所以当时不暴露，节点重启或删 Pod 后加载空文件即 `no start line` 进入 CrashLoopBackOff。已在 docs/DEPLOYMENT.md「PostgreSQL 传输加密（K8s 方式）」写入 apply 前 provisioning 与安装后校验 Secret 非空的必查项，生产首次安装必须执行。
