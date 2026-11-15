@@ -566,6 +566,41 @@ kubectl -n unideploy patch secret unideploy-secrets \
 kubectl -n unideploy rollout restart statefulset/unideploy-postgres deploy/unideploy-backend
 ```
 
+**生产必查（E1/E2 阶段五演练发现，PG 重启即挂的根因）**：`deploy/k8s/secrets.yaml` 里所有值是
+placeholder，`kubectl apply -f` 会把集群内已经填好的真值一并覆盖成占位串或空值。PostgreSQL 运行中
+不重读证书文件，覆盖当场没有任何症状；一旦节点重启或删除 Pod，加载空证书即报
+`could not access private key file ... no start line` 进入 CrashLoopBackOff，整个平台随数据库失联。
+
+- 顺序要求：**先准备 TLS 材料与真实 Secret 值，再 apply 清单**；若必须先 apply 全量清单，则 apply 后
+  立即按上面第 2 步 patch 回真值，然后再让 PG 首次启动。
+- 私钥属主/权限按清单既有约定（root 属主、`0640`、fsGroup 999 组可读），不要改成 0644 或 0600 无组。
+- 证书 CN/SAN 必须覆盖 Service 全名（`unideploy-postgres.<namespace>.svc`），否则客户端校验主机名失败。
+- 安装后与每次 overlay 变更后校验 Secret 非空、非占位，并复验握手：
+
+```bash
+# 关键键：非空且不含 placeholder（逐键解码核对，任何 空值/占位值未替换 都要先补齐再启动）
+for k in DB_PASSWORD POSTGRES_SSL_CERT POSTGRES_SSL_KEY JWT_SECRET SECRET_ENCRYPT_KEY INIT_ADMIN_PASSWORD; do
+  v=$(kubectl -n unideploy get secret unideploy-secrets -o jsonpath="{.data.$k}" | base64 -d)
+  case "$v" in
+    "") printf '%s: 空值\n' "$k" ;;
+    *placeholder*) printf '%s: 占位值未替换\n' "$k" ;;
+    *) printf '%s: ok（%s 字节）\n' "$k" "${#v}" ;;
+  esac
+done
+
+# 端到端复验：TLS 生效（期望输出 on）
+kubectl -n unideploy exec unideploy-postgres-0 -- sh -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" psql "host=127.0.0.1 user=unideploy dbname=unideploy sslmode=require" -Atc "SHOW ssl"'
+
+# 明文必须被拒（期望 FATAL: no pg_hba.conf entry ... no encryption，hostssl-only 生效）
+kubectl -n unideploy exec unideploy-postgres-0 -- sh -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" psql "host=127.0.0.1 user=unideploy dbname=unideploy sslmode=disable" -Atc "SELECT 1"'
+```
+
+- `verify-full` 目前只在 Compose 形态内置（`DB_SSLMODE` + `DB_SSLROOT_CERT`）；K8s 清单内置的是
+  `DB_SSLMODE=require`，改用 verify-full 需自行挂载 CA 并补 `DB_SSLROOT_CERT`，届时换 CA 必须同步更新，
+  否则旧 CA 签发的证书校验失败（另见 `docs/PRODUCTION_READINESS_PLAN.md` 第 9 节 E2 待落地项）。
+
 ## 告警验证（Docker Compose 形态）
 
 监控栈随 `docker compose up -d` 一起启动（prometheus:9090 / alertmanager:9093 / grafana:3000，均仅绑定 127.0.0.1）。
@@ -658,6 +693,7 @@ kubectl -n unideploy delete job db-backup-manual
 - [ ] 配置 HTTPS（certbot）后更新 `CORS_ORIGINS`
 - [ ] 集成密钥（ArgoCD Webhook Token / Jenkins Token / Git Webhook Secret）均为随机值
 - [ ] 配置 `METRICS_TOKEN`（/metrics 端点鉴权，见上节）
+- [ ] K8s 形态：TLS 材料与真实 Secret 值在 apply overlay 之前就位，apply 后逐键校验非空非占位并复验 TLS 握手（见「PostgreSQL 传输加密（K8s 方式）」生产必查；演练已复现占位值覆盖真值致 PG 重启即 CrashLoopBackOff）
 
 ## 常见问题
 

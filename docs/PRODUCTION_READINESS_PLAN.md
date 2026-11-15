@@ -1,6 +1,6 @@
 # UniDeploy 生产就绪总路线图
 
-日期：2026-11-12（2026-11-14 更新批次 A 落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交、未推送；真实环境演练与部署门槛（第 2 项目标镜像启动、E1～E7）未执行，本文件仍不是已完成声明。
+日期：2026-11-12（2026-11-15 更新 E1/E2 演练落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交、未推送（含演练提交共 27 条待推 `origin/xueyanjun`）；第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节），E2 仅部分覆盖、保持未勾，E3～E7 未执行，本文件仍不是已完成声明。
 
 ## 1. 范围与结论
 
@@ -246,11 +246,40 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 
 ## 9. 必须在真实环境完成的发布门槛
 
-### [ ] E1. 现用数据库副本升级演练
+### [x] E1. 现用数据库副本升级演练
 备份现用库，在隔离副本恢复并执行内嵌 SQL 接管；核对历史回填、唯一约束、迁移记录、二次启动及失败恢复。记录版本、耗时、结果与恢复点，不直接拿生产库试错。
+- 落地状态（2026-11-15）：**演练通过（kind 真实集群，见 docs/E1_E2_DRILL_RECORD.md 阶段二～五）**。形态裁定（2026-11-14）：当前无存量生产库，E1 变形为「灌满仿真库 → dump 回灌隔离副本 → 0053/0054 对称回滚模拟旧版本 → 当前版本迁移器接管」，与 E1 各判据对应如下：
+
+| E1 判据 | 演练证据 | 结果 |
+|---|---|---|
+| 备份与隔离副本恢复 | `pg_dump -Fc` 174 MB / 16.3 s（源库 1034 MB：deployment_records 50,005、audit_logs 2,000,026）；dump 拷入 Pod 后 `pg_restore -j2` 恢复至 `unideploy_restore`，行数比对一致 | 通过 |
+| 内嵌 SQL 接管升级路径 | 回滚 0053/0054 并删除对应 `schema_migrations` 行后，backend 连副本库启动恰为 `applied=2 skipped=51` | 通过 |
+| 历史回填与唯一约束 | `idempotency_key` 回 NULL 后重放回填、0054 唯一索引重建、租约三列回默认值；部署/DAG 运行/制品列表功能抽查通过 | 通过 |
+| 二次启动幂等 | 两副本均 `applied=0 skipped=53`（主库与 F-1/F-2 库各验一轮） | 通过 |
+| 失败恢复 | F-1 迁移中强杀 backend、F-2 迁移中杀 postgres：替换实例均接管续跑至 `applied=53 skipped=0`，版本表无重复；advisory lock 随会话消亡自动释放无死锁残留 | 通过 |
+| 版本/耗时/恢复点记录 | 阶段四、阶段五记录含版本、耗时与库体积；副本库 `unideploy_restore`（898 MB）暂留待清理 | 通过 |
+
+  坑（代码里查不到）：`pg_restore -j2` 不能从 stdin 读 dump，必须先落文件；advisory lock 按数据库隔离，占锁会话须连目标库。**生产首次上线仍要用真实存量库 dump 复查同款判据**（本轮为仿真数据）；自第二次发布起按制度化路径用真实 dump + 新版本镜像做升级演练。
 
 ### [ ] E2. Secret、证书与外部依赖验证
 由部署方提供真实 Secret、TLS 链、对象存储、Git、镜像仓库与 ArgoCD 权限；验证最小权限，确保没有示例密码或空 endpoint。
+- 落地状态（2026-11-15）：**部分覆盖，保持未勾**。kind 演练已按方案 §8 矩阵验证一部分（docs/E1_E2_DRILL_RECORD.md 阶段一/二/五），剩余项在真实部署方材料到位后才能判：
+
+| E2 子项 | 演练证据 | 状态 |
+|---|---|---|
+| DB 凭据与 TLS 链 | postgres:15 TLSv1.3 启动、tls.key 0640 root:postgres 实活核验、verify-full 校验、明文连接被 hostssl-only pg_hba 拒绝 | 通过 |
+| 无示例口令/空 endpoint | release fail-fast 三档逐级拒绝：缺 `JWT_SECRET`、`INIT_ADMIN_PASSWORD` 为弱默认 `admin123`、`ARTIFACT_STORAGE_BACKEND=s3` 缺 S3 三键（逐项列出缺失项） | 通过 |
+| 对象存储 | MinIO 就绪后 `unideploy-artifacts` / `unideploy-workspace` 双桶自动创建，制品上传探测通过 | 通过 |
+| ArgoCD 最小权限 | RBAC 两轮收紧：越权操作 403 → 绑定内置 role 后复跑通过；真实部署链路端到端打通 | 通过 |
+| metrics 与选主 | `METRICS_TOKEN` 无票 401 / 有票 200；Lease 选主在去掉 `resourceNames` 后正常 | 通过 |
+| OAUTH2_ISSUER fail-fast | 三档只覆盖 JWT/初始口令/S3，**缺 `OAUTH2_ISSUER` 拒绝启动未验证** | 待验证 |
+| backend DB 角色非超级用户、仅拥有本 schema | 演练库连接用的是 `unideploy` 超级用户角色，最小权限角色未建也未测 | 待验证 |
+| Git 只读账号负向推送被拒 | 演练用 GitLab CE root PAT，只读 deploy key/账号未验证 | 待验证 |
+| 镜像仓库 pull 凭据 | 私有镜像 + `imagePullSecret` 部署冒烟未执行（demo-app 用可公开拉取镜像） | 待验证 |
+| 加密密钥跨重启一致性 | 制品跨重启取回 SHA 一致、token 过期/改密失效未单列验证 | 待验证 |
+| 证书来源 | 本轮 TLS 材料是演练自签 CA（30 天，SAN 覆盖 svc 全名），非企业 CA | 需替换 |
+
+  演练新增阻塞项（阶段五发现 10）：`deploy/k8s/secrets.yaml` 全为 placeholder，`kubectl apply` 会把集群内已填好的真值覆盖成占位/空值，运行中的 PG 不重读证书所以当时不暴露，节点重启或删 Pod 后加载空文件即 `no start line` 进入 CrashLoopBackOff。已在 docs/DEPLOYMENT.md「PostgreSQL 传输加密（K8s 方式）」写入 apply 前 provisioning 与安装后校验 Secret 非空的必查项，生产首次安装必须执行。
 
 ### [ ] E3. 异地备份恢复与密钥配套
 真实下载异地备份，恢复 PostgreSQL 与必要对象；验证加密配置可解密、制品可下载，记录 RPO/RTO。只有“备份 Job 成功”不算通过。
@@ -272,6 +301,7 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 - KMS/Vault：长期方向，当前优先完成现有密钥轮换和备份恢复闭环。
 - R3/R4：保留路线，不作为本轮生产准入必需的新功能；各自先独立设计，不塞进阻断修复。
 - 不顺手重构全仓，不为尚未确认的功能引入新平台依赖。
+- 部署记录进入终态后 `/status` 仍轮询 ArgoCD 附加实时状态（E1/E2 阶段五发现 11）：依赖不可达时记录已 failed 但接口持续报「获取 ArgoCD 状态失败」，前端表现为反复错误刷新。属体验优化，不涉及状态机正确性，暂缓。
 
 ## 11. 建议怎么开工
 
