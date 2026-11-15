@@ -89,6 +89,12 @@ spec:
                 secretKeyRef:
                   name: unideploy-secrets
                   key: S3_ENDPOINT
+            # s5cmd 只认 S3_ENDPOINT_URL；漏映射会从 AWS 官方端点拉备份而不是平台对象存储
+            - name: S3_ENDPOINT_URL
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: S3_ENDPOINT
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:

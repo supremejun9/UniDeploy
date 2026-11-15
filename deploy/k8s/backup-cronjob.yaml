@@ -92,13 +92,18 @@ spec:
                       name: unideploy-secrets
                       key: DB_PASSWORD
                 # S3 四项来自同一 Secret：全部为空 = 仅 PVC 备份（降级）；S3_BUCKET 非空 = 启用上传。
-                # s5cmd 原生识别 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / S3_ENDPOINT 环境变量
+                # s5cmd 只认 S3_ENDPOINT_URL，不认平台的 S3_ENDPOINT；漏映射会静默回落 AWS 官方端点
                 - name: S3_BUCKET
                   valueFrom:
                     secretKeyRef:
                       name: unideploy-secrets
                       key: S3_BUCKET
                 - name: S3_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: unideploy-secrets
+                      key: S3_ENDPOINT
+                - name: S3_ENDPOINT_URL
                   valueFrom:
                     secretKeyRef:
                       name: unideploy-secrets
