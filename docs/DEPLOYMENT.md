@@ -804,6 +804,7 @@ kubectl -n unideploy delete job db-backup-manual
 - [ ] 集成密钥（ArgoCD Webhook Token / Jenkins Token / Git Webhook Secret）均为随机值
 - [ ] 配置 `METRICS_TOKEN`（/metrics 端点鉴权，见上节）
 - [ ] K8s 形态：TLS 材料与真实 Secret 值在 apply overlay 之前就位，apply 后逐键校验非空非占位并复验 TLS 握手（见「PostgreSQL 传输加密（K8s 方式）」生产必查；演练已复现占位值覆盖真值致 PG 重启即 CrashLoopBackOff）
+- [ ] K8s 多副本：配「租约 `renewTime` 陈旧 > 15 s」与「无 leader」告警，**不要只用 `leaseTransitions` 计切换次数**（进程崩溃后同名重获，该计数不变，E5-2 发现 31）；并知悉失主但未重启的副本永不再参选，处置是重启该副本（E5-2 发现 30，见 `MULTI_REPLICA_VERIFICATION.md` 验证 1）
 
 ## 常见问题
 
