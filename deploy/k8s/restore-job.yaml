@@ -29,6 +29,9 @@ metadata:
     app.kubernetes.io/part-of: unideploy
 spec:
   backoffLimit: 0 # 恢复失败不自动重试：半恢复状态重跑须人工决策（安全备份可回滚）
+  # 兜底超时：init 拉镜像卡住时 Job 无终态、告警不触发（E3 演练发现 1）。
+  # 到点强制 Failed；恢复是人工决策操作，超时后由操作者查日志再决定重跑
+  activeDeadlineSeconds: 3600
   template:
     metadata:
       labels:
@@ -45,12 +48,12 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        - name: s5cmd
-          image: ghcr.io/peak/s5cmd:v2.3.0
+        - name: rclone
+          image: rclone/rclone:1.76.0
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-ec"]
           args:
-            - cp /s5cmd /opt/bin/s5cmd && chmod 755 /opt/bin/s5cmd
+            - cp /usr/local/bin/rclone /opt/bin/rclone && chmod 755 /opt/bin/rclone
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -89,12 +92,7 @@ spec:
                 secretKeyRef:
                   name: unideploy-secrets
                   key: S3_ENDPOINT
-            # s5cmd 只认 S3_ENDPOINT_URL；漏映射会从 AWS 官方端点拉备份而不是平台对象存储
-            - name: S3_ENDPOINT_URL
-              valueFrom:
-                secretKeyRef:
-                  name: unideploy-secrets
-                  key: S3_ENDPOINT
+            # endpoint 在脚本内显式写入 rclone 配置，不依赖客户端默认端点推断
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
@@ -113,6 +111,19 @@ spec:
                   echo "错误：BACKUP_FILE 未指定（仍为占位值），拒绝执行"; exit 1 ;;
               esac
 
+              # rclone 远端配置：全部走环境变量（凭证不进 argv）。显式 endpoint + path-style
+              # 指向 S3 兼容服务；endpoint 为空才用 AWS 默认端点
+              export HOME=/tmp XDG_CACHE_HOME=/tmp/.cache RCLONE_CONFIG=/dev/null
+              export RCLONE_CONFIG_BACKUP_TYPE=s3
+              export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
+              export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
+              export RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true
+              if [ -n "$S3_ENDPOINT" ]; then
+                export RCLONE_CONFIG_BACKUP_ENDPOINT="$S3_ENDPOINT"
+                export RCLONE_CONFIG_BACKUP_PROVIDER=Other
+                export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true
+              fi
+
               TS=$(date +%Y%m%d_%H%M%S)
 
               # 1. 安全备份当前库：恢复的回滚保险，产出 PVC /backups/pre_restore_<ts>.dump
@@ -120,11 +131,16 @@ spec:
               echo "[1/4] 安全备份当前库 -> $PRE"
               pg_dump --format=custom --file="$PRE"
 
-              # 2. 取备份文件：s3:// 前缀先经 s5cmd 下载到 PVC；否则直接用 PVC 内文件
+              # 2. 取备份文件：s3:// 前缀先经 rclone 下载到 PVC；否则直接用 PVC 内文件
               case "$BACKUP_FILE" in
                 s3://*)
                   echo "[2/4] 从对象存储拉取: $BACKUP_FILE"
-                  /opt/bin/s5cmd cp "$BACKUP_FILE" "/backups/restore_source.dump" ;;
+                  # s3://<bucket>/<key> → rclone 远端路径 backup:<bucket>/<key>
+                  s3path="${BACKUP_FILE#s3://}"
+                  s3bucket="${s3path%%/*}"
+                  s3key="${s3path#*/}"
+                  [ -n "$s3bucket" ] && [ -n "$s3key" ] || { echo "错误：s3:// 路径需含桶名与对象键: $BACKUP_FILE"; exit 1; }
+                  /opt/bin/rclone copyto "backup:${s3bucket}/${s3key}" /backups/restore_source.dump ;;
                 *)
                   echo "[2/4] 使用 PVC 内备份: $BACKUP_FILE"
                   [ -f "/backups/$BACKUP_FILE" ] || { echo "备份文件不存在: /backups/$BACKUP_FILE"; exit 1; }

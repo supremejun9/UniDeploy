@@ -1,12 +1,17 @@
 # 数据库每日自动备份（R04）：CronJob 每天 02:00 用 pg_dump 产出 custom 格式 dump 到 PVC，
-# 保留最近 7 份；可选上传对象存储（S3 兼容，s5cmd），远程保留 30 天。
+# 保留最近 7 份；可选上传对象存储（S3 兼容，rclone），远程保留 30 天。
 # pg_dump / 上传失败时容器非零退出，Job 标记 Failed 触发告警/排障。
 #
 # 对象存储为可选降级设计：unideploy-secrets 中 S3_BUCKET 为空 = 仅 PVC 备份；
 # 配置 S3_ENDPOINT / S3_BUCKET / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 后自动启用。
 # 部分配置（配了 endpoint/凭证但缺 bucket）拒绝执行——静默降级会掩盖"以为有远端备份"。
-# 远程清理按文件名日期前缀（unideploy_YYYYMMDD_HHMMSS.dump）删除 30 天前的对象——
-# 不用通配前缀删除，避免「30 天前那一天」之外的更早备份被遗漏。
+# 远程清理用 rclone --min-age 30d（按对象修改时间，覆盖全部过期对象，只匹配 unideploy_*.dump），
+# 不再按文件名日期前缀比对——前缀法会遗漏「30 天前那一天」之外的更早备份。
+#
+# 客户端为什么是 rclone：s5cmd 只发布在 ghcr（受限网络拉不动，E3 演练实测 init 长期 Pulling）；
+# MinIO 官方已归档开源 Server/mc 并停止分发（dl.min.io 返回 410 Gone，Docker Hub 与 quay
+# 的 minio 仓库均不可匿名拉取，2026-11-15 实测）。rclone 是公开维护的静态单二进制，
+# 可沿用「init 拷二进制 → postgres:15 主容器」架构（pg_dump 大版本必须与 PG 一致）。
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -40,6 +45,10 @@ spec:
     spec:
       # 备份失败不重试堆积，保留失败 Job 便于排障
       backoffLimit: 0
+      # 兜底超时：init 拉镜像卡住时 Job 既不 Complete 也不 Failed，KubeJobFailed 不会触发
+      # （E3 演练发现 1，实测卡 4 分钟以上无任何终态）。到点强制 Failed 让告警可见；
+      # 正常一轮 dump + 上传约 1 分钟，1800s 足够覆盖大库与慢链路
+      activeDeadlineSeconds: 1800
       template:
         metadata:
           labels:
@@ -56,20 +65,21 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           initContainers:
-            # s5cmd 单二进制拷入共享 emptyDir（postgres:15 镜像不含 s5cmd；
+            # rclone 静态单二进制拷入共享 emptyDir（postgres:15 镜像不含 S3 客户端；
             # pg_dump 版本必须与 PG 大版本一致，主容器不能换镜像）。
             # 版本固定，升级需显式修改
-            - name: s5cmd
-              image: ghcr.io/peak/s5cmd:v2.3.0
+            - name: rclone
+              image: rclone/rclone:1.76.0
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-ec"]
               args:
-                - cp /s5cmd /opt/bin/s5cmd && chmod 755 /opt/bin/s5cmd
+                - cp /usr/local/bin/rclone /opt/bin/rclone && chmod 755 /opt/bin/rclone
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:
                   drop: ["ALL"]
-              # s5cmd 官方镜像以 root 运行，拷贝需读自身文件系统；写 /opt/bin 依赖 fsGroup 权限
+              # 镜像默认 root，但 Pod 强制 runAsUser 999：二进制 world-readable 可读，
+              # 写 /opt/bin 依赖 fsGroup 权限
               volumeMounts:
                 - name: tools
                   mountPath: /opt/bin
@@ -92,18 +102,13 @@ spec:
                       name: unideploy-secrets
                       key: DB_PASSWORD
                 # S3 四项来自同一 Secret：全部为空 = 仅 PVC 备份（降级）；S3_BUCKET 非空 = 启用上传。
-                # s5cmd 只认 S3_ENDPOINT_URL，不认平台的 S3_ENDPOINT；漏映射会静默回落 AWS 官方端点
+                # endpoint 在脚本内显式写入 rclone 配置，绝不依赖客户端的默认端点推断
                 - name: S3_BUCKET
                   valueFrom:
                     secretKeyRef:
                       name: unideploy-secrets
                       key: S3_BUCKET
                 - name: S3_ENDPOINT
-                  valueFrom:
-                    secretKeyRef:
-                      name: unideploy-secrets
-                      key: S3_ENDPOINT
-                - name: S3_ENDPOINT_URL
                   valueFrom:
                     secretKeyRef:
                       name: unideploy-secrets
@@ -127,6 +132,19 @@ spec:
                     echo "错误: S3_ENDPOINT/凭证已配置但 S3_BUCKET 为空——远端备份配置不完整，拒绝降级为仅本地备份" >&2
                     exit 1
                   fi
+                  # 0.5 rclone 远端配置：全部走环境变量（凭证不进 argv）。显式 endpoint +
+                  #     path-style 指向 S3 兼容服务；endpoint 为空才用 AWS 默认端点。
+                  #     RCLONE_CONFIG=/dev/null 避免去读镜像内不存在的配置文件
+                  export HOME=/tmp XDG_CACHE_HOME=/tmp/.cache RCLONE_CONFIG=/dev/null
+                  export RCLONE_CONFIG_BACKUP_TYPE=s3
+                  export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
+                  export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
+                  export RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true
+                  if [ -n "$S3_ENDPOINT" ]; then
+                    export RCLONE_CONFIG_BACKUP_ENDPOINT="$S3_ENDPOINT"
+                    export RCLONE_CONFIG_BACKUP_PROVIDER=Other
+                    export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true
+                  fi
                   TS=$(date +%Y%m%d_%H%M%S)
                   OUT="/backups/unideploy_${TS}.dump"
                   # 1. 全量备份：pg_dump 失败立即非零退出，Pod 标记 Failed 触发告警/排障
@@ -141,21 +159,17 @@ spec:
                   # 2. 上传对象存储（可选降级）：S3_BUCKET 为空 = 仅 PVC。
                   #    上传失败保留本地文件（不进清理步骤）并退出非零，Job Failed 待人工补传
                   if [ -n "$S3_BUCKET" ]; then
-                    /opt/bin/s5cmd cp "$OUT" "s3://${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
+                    # rclone copyto 上传后校验大小与哈希，不一致即非零退出
+                    /opt/bin/rclone copyto "$OUT" "backup:${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
                     echo "远端备份成功: s3://${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
 
-                    # 3. 远程保留 30 天：按文件名日期前缀比较（避免通配前缀遗漏更早对象）。
+                    # 3. 远程保留 30 天：--min-age 按对象修改时间筛，覆盖全部过期对象；
+                    #    --include 限定备份文件名，避免误删同前缀下的其他对象。
                     #    清理只发生在本次上传确认成功之后；清理失败只告警不染红——
                     #    备份本身有效，染色会误导值班去查备份而非保留策略
-                    CUTOFF=$(date -d '30 days ago' +%Y%m%d)
-                    s5cmd_ls=$(/opt/bin/s5cmd ls "s3://${S3_BUCKET}/unideploy/" 2>/dev/null || true)
-                    echo "$s5cmd_ls" | awk -v cutoff="$CUTOFF" '
-                      { name=$NF; d=substr(name, 11, 8); if (d ~ /^[0-9]{8}$/ && d < cutoff) print name }' \
-                    | while IFS= read -r old; do
-                        echo "清理过期远程备份: $old"
-                        /opt/bin/s5cmd rm "s3://${S3_BUCKET}/unideploy/${old}" \
-                          || echo "警告: 清理过期远程备份失败（不影响本次备份有效性）: $old"
-                      done
+                    /opt/bin/rclone delete --min-age 30d --include "unideploy_*.dump" \
+                      "backup:${S3_BUCKET}/unideploy/" \
+                      || echo "警告: 清理过期远程备份失败（不影响本次备份有效性）"
                   else
                     echo "S3_BUCKET 未配置，跳过对象存储上传（仅 PVC 保留 7 份）"
                   fi
