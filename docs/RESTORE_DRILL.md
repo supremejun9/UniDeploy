@@ -38,12 +38,17 @@
 
 **备份可恢复，三脚本全链路（backup → verify → restore --clean）通过。上线判定中的「备份恢复演练」门槛达成。**
 
-## 演练二：2026-11-15（K8s + 对象存储形态，部分通过）
+## 演练二：2026-11-15（K8s + 对象存储形态，链路全绿 / 真异地待补）
 
 > 对应路线图 E3「异地备份恢复与密钥配套」。演练一已覆盖 compose 形态三脚本；本轮补 K8s CronJob
 > 备份 → 对象存储 → 真实下载 → 隔离库恢复 → 解密与制品可下载 → RPO/RTO。
-> **当前状态：恢复侧全绿（备份产物 → 隔离库恢复 → 30 表行数一致 → 迁移幂等 → 密文可解密 → 制品上传下载 SHA 一致）；
-> 对象存储上传/下载腿未通过，阻塞在 s5cmd 镜像的内网来源**（见发现 1 与待办）。E3 整体保持未勾。
+> **当前状态：全链路通过**——备份 Job 18 s Complete（PVC + MinIO 双产物）→ 对象存储真实下载 1 s、
+> SHA 与原件一致 → **产品 `restore-job.yaml` 走 `s3://` 路径**恢复到隔离库 52 s、30/30 表行数一致
+> → 迁移 `applied=0 skipped=53` → 环境 test-connection 双绿（密文可解密）→ 制品上传下载 SHA 与字节级一致
+> → 30 天清理选择逻辑 dry-run 验证。
+> **E3 仍保持未勾**，两项未达成：①对象存储是**集群内 MinIO**，与 DB 同故障域，不构成真异地；
+> ②存量 5,000 条仿真制品行无真实对象，「存量制品可下载」只能用新上传等效验证（发现 4）。
+> 是否接受这两项变形覆盖（如 E1 那样由用户裁定）待定。
 
 ### 环境与对象
 
@@ -52,9 +57,10 @@
 | 环境 | kind `unideploy` / ns `unideploy-drill`（E1/E2 演练同一套） |
 | 源库 | `unideploy` 1034 MB（阶段三仿真数据，经 retention 清理后现值见下表） |
 | 对象存储 | 集群内 MinIO，`S3_ENDPOINT=http://unideploy-minio:9000`，`S3_BUCKET=unideploy-artifacts`，备份前缀 `unideploy/` |
-| 备份入口 | `kubectl create job --from=cronjob/unideploy-db-backup unideploy-db-backup-e3` |
+| 备份入口 | `kubectl -n unideploy-drill create job --from=cronjob/unideploy-db-backup unideploy-db-backup-e3b` |
+| S3 客户端 | **rclone v1.76.0**（`rclone/rclone:1.76.0`，公网拉取，digest `sha256:7cbeec24a44f…`）；原 s5cmd 与拟用的 minio/mc 均不可得，见发现 1 / 6 |
 | 隔离恢复目标 | 新库 `unideploy_e3`（不复用 `unideploy_restore`，便于与 E1 副本对照） |
-| 恢复方式 | 一次性 Pod `e3-restore`（postgres:15 + PVC `unideploy-db-backup`），执行**与 `restore-job.yaml` 完全同款**的 `pg_restore --clean --if-exists --exit-on-error --no-owner` |
+| 恢复方式 | 两轮：①一次性 Pod `e3-restore`（postgres:15 + PVC）执行与 `restore-job.yaml` 同款 flags，源为 PVC 内 dump；②**产品 Job 本体** `unideploy-db-restore-e3`（由 `restore-job.yaml` 渲染，仅改 `BACKUP_FILE=s3://…` 与 `PGDATABASE=unideploy_e3`，不覆盖主库） |
 | 验证副本 | Deployment `unideploy-backend-e3`（镜像 `unideploy/backend:drill`，`DB_NAME=unideploy_e3`、`LEADER_ELECTION=off` 不与现网争抢选主）+ 同名 Service，port-forward 18099 |
 
 ### 步骤与结果
@@ -71,29 +77,39 @@
 | 8. 登录 + 环境 test-connection | 18:59:03 | ✅ admin 登录成功（JWT_SECRET 与 users 口令哈希均可用）；`e2-drill` 环境 **k8s `ok=true` v1.34.0 + ArgoCD `ok=true`（42 ms）双绿** → 库内 kubeconfig / ArgoCD token 密文用现网 `SECRET_ENCRYPT_KEY` 可解密 |
 | 9. 制品上传 → 下载 | 18:59:46 → 18:59:52 | ✅ 2 MiB 随机文件经恢复库 backend 上传（201，90 ms）→ 下载（200，54 ms），sha256 `4406a93bccdbbc329784c21ebc31a972b608482d116a3293c6c952235c98e48c` **上传/下载/原文件三方一致，`cmp` 字节级一致**；演练制品已 DELETE 清理 |
 | 10. 存量仿真制品行下载 | 19:00:12 | ⚠️ 404 `40401 制品文件不存在或已被清理`——阶段三只灌了 DB 行、MinIO 无对应对象（发现 4）。产品降级正确，非恢复缺陷 |
-| 11. 对象存储真实下载 → 恢复 | — | ❌ 未执行：上传腿未打通，桶内无本轮备份对象（阻塞项） |
+| 11. 换 rclone 后重跑备份 Job | 19:25:16 → 19:25:34 | ✅ **18 s Complete**：本地 `/backups/unideploy_20261115_112518.dump`（172 MB）+ **远端上传成功** `s3://unideploy-artifacts/unideploy/unideploy_20261115_112518.dump`；30 天清理无过期对象（空操作，无报错） |
+| 12. 对象存储独立下载 + SHA 比对 | 19:27 | ✅ Pod `e3-s3-verify`：桶内对象 179,724,916 字节，**下载 1 s**，sha256 `b1c0a100673ad77b6696a003e8690f7da5aaa6b06fc71996064ff415e3719550` **与 PVC 本地原件逐字节一致**；`rclone lsl` 修改时间 11:25:30Z 与上传时刻吻合 |
+| 13. **产品恢复 Job 走 s3:// 路径** | 19:26:44 → 19:27:36 | ✅ **52 s Complete**，分项：安全备份当前库 11 s（19:26:46→19:26:57）→ rclone 下载 **1 s**（→19:26:58）→ `pg_restore --clean --if-exists --exit-on-error --no-owner` **34 s**（→19:27:32）→ 验证 30 表、users 50 / roles 6 / applications 300 / deployment_records 27,162；回滚保险 `pre_restore_20261115_112646.dump` 已产出 |
+| 14. S3 恢复库逐表比对 | 19:28 | ✅ **30/30 与源库一致**，且与步骤 5（PVC 源恢复）结果**零差异**——两条取回路径等价 |
+| 15. 30 天清理选择逻辑 | 19:28:57 | ✅ `--min-age 30d` 实跑无过期对象、无报错；`--min-age 0s --dry-run` 精确选中 `unideploy_20261115_112518.dump`；同前缀放入 `keep_me.txt` 后**不被选中**（`--include "unideploy_*.dump"` 生效），探针已删 |
+| 16. S3 恢复库上复验业务 | 19:29:09 → 19:30 | ✅ 重启临时 backend：**迁移 `applied=0 skipped=53`**；admin 登录 200；`e2-drill` test-connection **k8s v1.34.0 + ArgoCD 双绿（21 ms）**；制品上传 201 → 下载 200，sha256 `4406a93b…` 三方一致 + `cmp` 字节级一致，演练制品已删 |
 
 ### 演练发现
 
-1. **备份链路硬依赖外部镜像，受限网络下静默不产出**：`backup-cronjob.yaml` 与 `restore-job.yaml`
-   的 init 容器都取 `ghcr.io/peak/s5cmd:v2.3.0`。本轮实测该地址在节点内拉不动（宿主机 Docker
+1. **备份链路硬依赖外部镜像，受限网络下静默不产出（已修）**：`backup-cronjob.yaml` 与 `restore-job.yaml`
+   的 init 容器原取 `ghcr.io/peak/s5cmd:v2.3.0`。本轮实测该地址在节点内拉不动（宿主机 Docker
    加速器只代理 docker.io，ghcr 直连 EOF；DaoCloud ghcr 代理不在白名单），init 容器长时间
    `Pulling`——Job **既不 Complete 也不 Failed**，`KubeJobFailed` 告警不会触发，只有备份新鲜度
-   告警能兜底。该 CronJob 自 2026-11-14 创建以来 `LAST SCHEDULE` 一直为空，即从未成功产出备份。
-   **生产必须把 s5cmd 镜像收入私有仓库或安装时预加载**，不能依赖公网 ghcr。
-   - 本轮偏差（已获用户纠正）：为打通链路曾从 GitHub Releases 取官方 v2.3.0 二进制
-     （`s5cmd version` = v2.3.0-991c9fb，静态 ELF aarch64；该 release 无 checksums 资产）
-     以节点已有 alpine 为底自建镜像并 `kind load`。**用户要求不使用 GitHub**，该自建镜像待撤换为
-     内网镜像源后重跑，本轮上传结果不作为 E3 通过证据。
-2. **s5cmd 不认 `S3_ENDPOINT`，备份被发往 AWS（缺陷，已修）**：清单只注入平台的 `S3_ENDPOINT`，
-   而 s5cmd 认的是 `--endpoint-url` / **`S3_ENDPOINT_URL`**（`s5cmd --help` 实测）。结果请求打到
+   告警能兜底。CronJob 02:00 的调度产物同样卡死（演练中见 `unideploy-db-backup-29911320` 长期
+   Running 0/1，`concurrencyPolicy: Forbid` 下后续调度全被跳过）。
+   - 修复：①客户端换成公开可得的 `rclone/rclone:1.76.0`（见发现 6）；②两份清单加
+     `activeDeadlineSeconds`（备份 1800 s / 恢复 3600 s），拉镜像卡死到点强制 Failed，让
+     `KubeJobFailed` 能触发；③`TROUBLESHOOTING.md` 补 `Init:0/1` 长期 Pulling 症状行。
+   - **生产仍须把客户端镜像收入私有仓库或安装时预加载**——公网可得 ≠ 受限网络可得，本轮 kind
+     节点也是 `kind load` 预加载后才跑通。
+   - 本轮偏差（已撤销）：为打通链路曾从 GitHub Releases 取 s5cmd v2.3.0 二进制自建镜像并 `kind load`。
+     **用户要求不使用 GitHub**；该自建镜像已从宿主机 `docker rmi` 与节点 `crictl rmi` 双侧删除，
+     `/tmp` 下二进制/压缩包/Dockerfile 一并清除，其结果不作为 E3 证据。
+2. **S3 客户端未拿到自定义 endpoint，备份被发往 AWS（缺陷，已修并复验）**：原清单只注入平台的
+   `S3_ENDPOINT`，而 s5cmd 认的是 `--endpoint-url` / `S3_ENDPOINT_URL`。结果请求打到
    `https://unideploy-artifacts.s3.amazonaws.com/unideploy/...`，报 `fetching region failed` /
    `EOF`，Job Failed。两重风险：配了真 AWS 凭据时**内网备份会被传到 AWS**；日志先打
    「本地备份成功」，值班易误判已有异地备份。原注释「s5cmd 原生识别 S3_ENDPOINT 环境变量」是错的。
-   - 修复：`backup-cronjob.yaml`、`restore-job.yaml` 均把 Secret 的 `S3_ENDPOINT` 同时注入为
-     `S3_ENDPOINT_URL`（一处映射覆盖 cp/ls/rm 全部调用），纠正注释，`TROUBLESHOOTING.md` 补症状行。
-     两份清单 `kubectl apply --dry-run=server` 通过，渲染结果确认各含 1 处 `S3_ENDPOINT_URL`。
-   - 待验证：修复后重跑备份，确认对象落在 MinIO 而非 AWS，且 `ls`/30 天清理同样走自定义 endpoint。
+   - 修复：换 rclone 后在脚本内**显式导出** `RCLONE_CONFIG_BACKUP_ENDPOINT="$S3_ENDPOINT"`，
+     endpoint 非空时同时设 `PROVIDER=Other` + `FORCE_PATH_STYLE=true`（S3 兼容服务），
+     为空才走 AWS 默认；凭证全部经环境变量传入，不进 argv。上传/列举/删除/下载共用同一套配置。
+   - 复验通过：步骤 11 对象落在 MinIO（`rclone ls` 可见、`lsl` 时间吻合），步骤 12 下载 SHA 一致，
+     步骤 15 的 `delete --dry-run` 同样走自定义 endpoint，全程无任何 AWS 端点请求。
 3. **备份与制品共用一个桶**：`S3_BUCKET=unideploy-artifacts`，备份走 `unideploy/` 前缀。两者保留
    策略不同（备份 30 天自动清理 vs 制品按业务生命周期），同桶易互相影响，建议生产用独立备份桶。
 4. **仿真制品行没有真实对象，制品校验必须用「新上传→下载」**：阶段三灌注的 5,000 条 artifacts 只有
@@ -104,34 +120,54 @@
    24 h 一轮 + 0~30 min 抖动）已按保留策略裁剪老化仿真数据，deployment_records 从 50,005 降到 27,162、
    audit_logs 从 2,000,026 降到 1,991,516。**这不是丢数据**，比对基线必须取 dump 时刻的源库快照
    （本轮取两次快照确认无漂移）。
+6. **MinIO 官方已归档开源版并停止分发（选型级风险，需决策）**：用户指定改用 `minio/mc` 从公网取，
+   实测**取不到**——`https://dl.min.io/client/mc/release/linux-arm64/mc` 返回 **410 Gone**，正文明确
+   「The open-source MinIO Server, MinIO Client (mc) and MinIO KES projects are archived and no longer
+   maintained. MinIO does not provide product support, security updates, or security advisories for them」；
+   Docker Hub `minio/mc` 匿名拉取 denied、`quay.io/minio/mc` 与 `quay.io/minio/minio` unauthorized
+   （对照组 `library/postgres` 正常，排除工具/网络因素）；`mirror.gcr.io/minio/mc` 仓库存在但标签为空，
+   dockerproxy / 1ms.run / DaoCloud 均无缓存。
+   - 处置：改用 **`rclone/rclone:1.76.0`**（公开维护、静态单二进制 78 MB、Alpine 带 sh，
+     可原样沿用「init 拷二进制 → postgres:15 主容器」架构，不需要改主容器镜像）。
+   - **连带风险（超出 E3 范围，须单独决策）**：演练与生产清单里的对象存储服务端
+     `minio:RELEASE.2025-04-22T22-12-26Z` 同属已归档的开源 MinIO——**上游不再提供安全更新与漏洞公告**。
+     生产要么接受该风险并锁定版本 + 网络隔离，要么换托管对象存储 / 仍在维护的 S3 兼容实现。
+     已登记到路线图 E6（有状态组件可用性决策）。
 
 ### RPO / RTO（本轮实测分项）
 
 | 分项 | 实测 | 说明 |
 |---|---|---|
 | RPO（数据丢失窗口） | **最坏 24 h** | CronJob `0 2 * * *` Asia/Shanghai，每日一份；未做 WAL 归档/PITR。要压到分钟级需另上连续归档（本轮未实施） |
-| 备份产出 `pg_dump` | **约 11 s** | 1034 MB 库 → 172 MB custom dump（17:41:47 → 17:41:58） |
-| 取回备份 | **未实测** | 对象存储下载腿阻塞；PVC 内取文件为本地 cp，可忽略 |
-| 恢复 `pg_restore` | **33 s** | 产品同款 `--clean --if-exists --exit-on-error --no-owner`，172 MB dump → 30 表，0 warning |
-| 起服务到 ready | **6 s** | 临时 backend 含迁移 `applied=0 skipped=53`、DB 连接池与路由装配 |
+| 备份 Job 端到端 | **18 s** | 19:25:16 创建 → 19:25:34 Complete：`pg_dump` 约 11 s（1034 MB 库 → 172 MB dump）+ rclone 上传约 1 s（对象 mtime 11:25:30Z）+ 清理与收尾 |
+| 取回备份（对象存储下载） | **1 s** | 179,724,916 字节，集群内 MinIO → PVC；SHA 与原件一致。**异地/跨网带宽下会显著变长，本轮不代表生产取回耗时** |
+| 产品恢复 Job 端到端 | **52 s** | 19:26:44 → 19:27:36：安全备份当前库 11 s + 下载 1 s + `pg_restore` 34 s + 验证 2 s + 调度启动约 4 s |
+| 起服务到 ready | **6 s** | 临时 backend 含迁移 `applied=0 skipped=53`、连接池与路由装配 |
 | 业务可用性验证 | **约 1 min** | 登录 + 环境双绿 + 制品上传下载（人工操作时间，非系统耗时） |
-| **恢复侧合计** | **约 40 s + 取回时间** | 不含建库/改连接串/切流等人工步骤 |
+| **恢复侧合计（隔离库路径）** | **约 59 s** | 取回 1 s + 恢复 Job 52 s + 起服务 6 s；不含建库/改连接串/切流等人工步骤 |
 
 口径提醒：以上是**「隔离库恢复 + 临时副本验证」**路径的实测值，不是生产 in-place 恢复的 RTO。
-生产走 `restore-job.yaml` 覆盖主库时还要加上：停写/摘流、Job 调度与镜像拉取、安全备份（恢复前
-`pg_dump` 当前库，约 11 s）、恢复后前端与 Ingress 复位。这些本轮未实测，**不得把 40 s 当作承诺 RTO**。
+生产走 `restore-job.yaml` 覆盖主库时还要加上：停写/摘流、恢复后前端与 Ingress 复位、以及真实异地
+对象存储的取回耗时（本轮 1 s 是同集群内网值，不可外推）。安全备份 11 s 已计入 Job 的 52 s。
+**不得把 59 s 当作承诺 RTO。**
 
-### 待办（阻塞项与后续判据）
+### 待办（剩余判据与收尾）
 
-- **阻塞**：取得内网 s5cmd（或 `minio/mc`）镜像地址 → 改两份清单 image → 撤掉 GitHub 来源自建镜像
-  （宿主机 + kind 节点各一份）→ 重跑备份。
-- 已完成（本轮）：PVC 备份产物核对（大小/SHA）→ 恢复至 `unideploy_e3` → 30 表行数与源库一致
-  → 临时 backend 迁移 `applied=0 skipped=53`、加密配置可解密（环境 test-connection 双绿）、
-  制品上传下载 SHA 与字节级一致 → RPO/RTO 分项记录。
-- 待补判据：对象存储**真实下载** dump（记录耗时/大小/SHA，与上传前 SHA 比对）→ 用下载回来的文件
-  再走一次恢复（证明异地副本本身可恢复，而非只证明 PVC 内文件可恢复）→ 确认 `ls`/30 天清理同样
-  走自定义 endpoint（发现 2 修复的完整验证）。
-- 异地属性打折：本轮对象存储是**集群内 MinIO**，与数据库同集群，只验证了「离开 PG 存储 + 经对象存储
-  取回」的链路，不构成真异地；真异地需生产对象存储到位后补一轮（与 E2 同款部分覆盖标注）。
-- 演练残留（收尾时清理，需确认）：库 `unideploy_e3`、Pod `e3-restore`、Deployment/Service
-  `unideploy-backend-e3`、Failed 的备份 Job；主库 `unideploy` 保留作后续演练源。
+- 本轮已全部完成：备份 Job Complete（PVC + MinIO 双产物）→ 对象存储真实下载（1 s / SHA 一致）
+  → **产品恢复 Job 走 `s3://` 路径**恢复到 `unideploy_e3`（52 s）→ 30/30 表行数与源库一致，
+  且与 PVC 源恢复结果零差异 → 迁移 `applied=0 skipped=53`、环境 test-connection 双绿、
+  制品上传下载 SHA 与字节级一致 → 30 天清理选择逻辑 dry-run 验证 → RPO/RTO 分项记录。
+- **未达成（E3 保持未勾的原因）**：
+  1. **真异地**：对象存储是集群内 MinIO，与 DB 同故障域。需生产对象存储（跨集群/跨机房）到位后
+     补一轮，并重测取回耗时（本轮 1 s 不可外推）。
+  2. **存量制品可下载**：仿真行无真实对象（发现 4），需生产用真实制品重验。
+  3. 是否接受上述变形覆盖（如 E1 由用户裁定「不以真实存量库为前提」）待用户决定。
+- **需决策（发现 6 连带）**：开源 MinIO 已归档、上游无安全更新——生产对象存储选型须单独拍板
+  （接受并锁版本 + 网络隔离 / 换托管 S3 / 换仍在维护的实现），已登记路线图 E6。
+- 生产安装必做：客户端镜像 `rclone/rclone:1.76.0` 收入私有仓库或预加载（公网可得 ≠ 受限网络可得）；
+  备份桶与制品桶分离（发现 3）。
+- 演练残留（收尾时清理，需确认）：库 `unideploy_e3`；Pod `e3-restore` / `e3-rclone-probe` /
+  `e3-s3-verify` / `e3-retention-check`；Deployment + Service `unideploy-backend-e3`；
+  Job `unideploy-db-backup-e3b`（Complete）/ `unideploy-db-restore-e3`（Complete）；
+  PVC 内 `e3_verify.dump`、`pre_restore_20261115_112646.dump` 与两份 `unideploy_*.dump`；
+  旧残留库 `unideploy_f1` / `unideploy_f2` / `unideploy_restore`。主库 `unideploy` 保留作后续演练源。

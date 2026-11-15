@@ -64,9 +64,10 @@ kubectl -n <ns> logs job/unideploy-db-backup-<id>
 |:--|:--|:--|
 | `pg_dump: error: connection failed` | Postgres 不可达/密码错误 | 查 postgres StatefulSet 状态与 `DB_PASSWORD` Secret；`kubectl exec` 进 backup 镜像 `pg_isready` |
 | `pg_dump: error: server version mismatch` | pg_dump 15 与 PG 服务器大版本不一致 | CronJob 镜像与 PG 大版本必须一致（当前 15），升级 PG 时同步改镜像 |
-| `s5cmd: ... AccessDenied` / `NoSuchBucket` | S3 凭证/桶名错误 | 核对 `unideploy-secrets` 的 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `S3_BUCKET` / `S3_ENDPOINT`；MinIO/OSS 需正确的 endpoint |
-| `s5cmd: ... dial tcp ... i/o timeout` | endpoint 不可达/网络策略拦截 | 从 backup Pod 所在网络探测 endpoint 连通性；检查 NetworkPolicy/出网代理 |
-| `fetching region failed` + 请求打到 `<bucket>.s3.amazonaws.com` | s5cmd 只认 `S3_ENDPOINT_URL`，不认平台的 `S3_ENDPOINT`；漏映射即回落 AWS 官方端点（E3 演练实测，配了真 AWS 凭据会把内网备份传出去） | 清单已把 Secret 的 `S3_ENDPOINT` 同时注入为 `S3_ENDPOINT_URL`（backup-cronjob / restore-job）；自建或旧清单核对 `kubectl get cronjob unideploy-db-backup -o yaml \| grep S3_ENDPOINT_URL`，或给 s5cmd 显式加 `--endpoint-url` |
+| `rclone: ... AccessDenied` / `NoSuchBucket` | S3 凭证/桶名错误 | 核对 `unideploy-secrets` 的 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `S3_BUCKET` / `S3_ENDPOINT`；MinIO/OSS 需正确的 endpoint |
+| `rclone: ... dial tcp ... i/o timeout` | endpoint 不可达/网络策略拦截 | 从 backup Pod 所在网络探测 endpoint 连通性；检查 NetworkPolicy/出网代理 |
+| 请求打到 `<bucket>.s3.amazonaws.com` / `fetching region failed` | S3 客户端没拿到自定义 endpoint，回落 AWS 官方端点（E3 演练用 s5cmd 实测：它只认 `S3_ENDPOINT_URL`，不认平台的 `S3_ENDPOINT`；配了真 AWS 凭据会把内网备份传出去） | 现清单改用 rclone 并在脚本内显式导出 `RCLONE_CONFIG_BACKUP_ENDPOINT`（endpoint 非空时同时设 `PROVIDER=Other` + `FORCE_PATH_STYLE=true`）。核对：`kubectl get cronjob unideploy-db-backup -o yaml \| grep RCLONE_CONFIG_BACKUP_ENDPOINT` 应有命中；自建客户端务必显式传 endpoint，别信默认推断 |
+| `Init:0/1` 长期 `Pulling`，Job 既不 Complete 也不 Failed | 客户端镜像拉不到：s5cmd 只发布在 ghcr（受限网络不通）；MinIO 官方已归档开源 Server/mc 并停止分发（`dl.min.io` 返回 410 Gone，Docker Hub/quay 的 minio 仓库不可匿名拉取，2026-11-15 实测） | 现清单用 `rclone/rclone:1.76.0`（公开维护、静态单二进制）。受限网络须预加载或收入私有仓库；两份清单已加 `activeDeadlineSeconds`（备份 1800s / 恢复 3600s），到点强制 Failed 让 `KubeJobFailed` 能触发 |
 | PVC 写满（`No space left on device`） | 备份体积增长超 5Gi | 扩 PVC：`kubectl -n <ns> patch pvc unideploy-db-backup -p '{"spec":{"resources":{"requests":{"storage":"10Gi"}}}}'`（需 StorageClass 支持 online expand）；或确认对象存储上传已启用 |
 
 注意：**上传失败时本地 dump 不清理**（防丢备份），PVC 占用会上升直到人工补传/清理。
@@ -92,8 +93,13 @@ Job 不可变：**重跑前必须 `kubectl delete job unideploy-db-restore`**。
 # PVC 内备份（挂载只读查看）
 kubectl -n <ns> run ls-backup --rm -it --restart=Never \
   --overrides='{"spec":{"containers":[{"name":"ls","image":"postgres:15","command":["ls","-1t","/backups"],"volumeMounts":[{"name":"b","mountPath":"/backups"}]}],"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"unideploy-db-backup"}}]}}'
-# 对象存储内备份
-s5cmd ls s3://<bucket>/unideploy/
+# 对象存储内备份（rclone 远端配置走环境变量，凭证不进 argv；与两份清单同一套配置）
+export RCLONE_CONFIG=/dev/null RCLONE_CONFIG_BACKUP_TYPE=s3
+export RCLONE_CONFIG_BACKUP_ENDPOINT="$S3_ENDPOINT" RCLONE_CONFIG_BACKUP_PROVIDER=Other
+export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true
+export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
+export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
+rclone ls "backup:<bucket>/unideploy/"
 ```
 
 ### 恢复演练（每月）

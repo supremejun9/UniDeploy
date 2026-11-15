@@ -1,6 +1,6 @@
 # UniDeploy 生产就绪总路线图
 
-日期：2026-11-12（2026-11-15 更新 E1/E2/E3 演练落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交，E1/E2 收口前的 30 条已推送 `origin/xueyanjun`（至 `2de20400`），E3 演练另有 2 条本地提交待推；第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节），E2 仅部分覆盖、保持未勾，E3 恢复侧全绿但对象存储腿阻塞、保持未勾，E4～E7 未执行，本文件仍不是已完成声明。
+日期：2026-11-12（2026-11-15 更新 E1/E2/E3 演练落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交，E1/E2 收口前的 30 条已推送 `origin/xueyanjun`（至 `2de20400`），E3 演练提交待推；第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节），E2 仅部分覆盖、保持未勾，E3 备份→对象存储→下载→产品恢复 Job 全链路通过但「真异地」与「存量制品可下载」两项未达成、保持未勾，E4～E7 未执行，本文件仍不是已完成声明。
 
 ## 1. 范围与结论
 
@@ -284,21 +284,29 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 ### [ ] E3. 异地备份恢复与密钥配套
 真实下载异地备份，恢复 PostgreSQL 与必要对象；验证加密配置可解密、制品可下载，记录 RPO/RTO。只有“备份 Job 成功”不算通过。
 
-2026-11-15 演练二（kind `unideploy-drill`，源库 1034 MB）：**恢复侧全绿，对象存储腿阻塞，保持未勾**。详见 `docs/RESTORE_DRILL.md`「演练二」。
+2026-11-15 演练二（kind `unideploy-drill`，源库 1034 MB）：**全链路通过，两项判据未达成，保持未勾**。详见 `docs/RESTORE_DRILL.md`「演练二」。
 
 | 判据 | 状态 | 证据 |
 |---|---|---|
-| 备份产物可核对 | ✅ | PVC `unideploy_20261115_094147.dump`，179,724,909 字节，sha256 `9cb746f7…cff1a`；`pg_dump` 约 11 s |
-| 恢复到隔离库 | ✅ | `unideploy_e3`，产品同款 `pg_restore --clean --if-exists --exit-on-error --no-owner`，33 s、0 warning、30 表 |
-| 逐表行数一致 | ✅ | 30/30 与源库完全一致；源库两次快照无漂移（基线不能用阶段三目标值，retention 已裁剪，见演练发现 5） |
-| 迁移幂等接管 | ✅ | 临时 backend 日志 `applied=0 skipped=53`，6 s ready |
-| 加密配置可解密 | ✅ | `e2-drill` 环境 test-connection **k8s v1.34.0 + ArgoCD 双绿**（kubeconfig / ArgoCD token 密文用现网 `SECRET_ENCRYPT_KEY` 解开） |
-| 制品可下载 | ⚠️ 部分 | 新上传 2 MiB → 下载 SHA `4406a93b…` 三方一致、`cmp` 字节级一致；**存量 5,000 条仿真制品行无真实对象，下载 404**（演练发现 4），生产须用真实制品重验 |
-| RPO/RTO | ⚠️ 部分 | RPO 最坏 24 h（每日 02:00，无 PITR）；恢复侧实测约 40 s（dump 11 s + restore 33 s + 起服务 6 s），**不含取回备份与切流，不是承诺 RTO** |
-| 异地备份真实下载 | ❌ | 上传腿未打通：s5cmd 镜像取不到内网来源（发现 1）+ `S3_ENDPOINT` 未被 s5cmd 识别导致打往 AWS（发现 2，清单已修待复验）。桶内无本轮备份对象 |
-| 真异地属性 | ❌ | 本轮对象存储是集群内 MinIO，与 DB 同集群，不构成异地；生产对象存储到位后补一轮 |
+| 备份 Job 成功且产物可核对 | ✅ | 换 rclone 后 **18 s Complete**：PVC `unideploy_20261115_112518.dump` + MinIO 对象 179,724,916 字节，sha256 `b1c0a100…9550` |
+| 异地备份真实下载 | ✅ | 从 MinIO 下载 **1 s**，SHA 与 PVC 原件逐字节一致；`rclone lsl` 修改时间与上传时刻吻合（**同集群内网值，不可外推到真异地**） |
+| 恢复到隔离库（产品路径） | ✅ | **产品 `restore-job.yaml` 本体走 `s3://` 路径**（仅改 `BACKUP_FILE` 与 `PGDATABASE=unideploy_e3`）：**52 s Complete** = 安全备份 11 s + 下载 1 s + `pg_restore --clean --if-exists --exit-on-error --no-owner` 34 s + 验证 2 s |
+| 逐表行数一致 | ✅ | 30/30 与源库一致，且与 PVC 源恢复结果**零差异**（两条取回路径等价）；基线不能用阶段三目标值，retention 已裁剪（演练发现 5） |
+| 迁移幂等接管 | ✅ | 临时 backend 两次启动均 `applied=0 skipped=53`，首次 6 s ready |
+| 加密配置可解密 | ✅ | `e2-drill` 环境 test-connection **k8s v1.34.0 + ArgoCD 双绿**（42 ms / 21 ms 两次），库内 kubeconfig 与 ArgoCD token 密文用现网 `SECRET_ENCRYPT_KEY` 可解 |
+| 制品可下载 | ⚠️ 部分 | 新上传 2 MiB → 下载 SHA `4406a93b…` 三方一致、`cmp` 字节级一致（PVC 源与 S3 源恢复后各验一次）；**存量 5,000 条仿真制品行无真实对象，下载 404**（演练发现 4），生产须用真实制品重验 |
+| 远程保留策略 | ✅ | `--min-age 30d` 实跑无过期对象无报错；`--min-age 0s --dry-run` 精确选中备份对象，同前缀 `keep_me.txt` **不被误选** |
+| RPO/RTO | ⚠️ 部分 | RPO 最坏 24 h（每日 02:00，无 PITR）；恢复侧约 59 s（取回 1 s + 恢复 Job 52 s + 起服务 6 s），**不含切流与真异地取回，不是承诺 RTO** |
+| 真异地属性 | ❌ | 对象存储是集群内 MinIO，与 DB 同故障域；生产对象存储到位后补一轮并重测取回耗时 |
 
-阻塞项：内网 s5cmd（或 `minio/mc`）镜像地址 → 改 `backup-cronjob.yaml` / `restore-job.yaml` 的 init image → 撤掉 GitHub 来源自建镜像 → 重跑备份并验证对象落在 MinIO（含 `ls`/30 天清理走自定义 endpoint）→ 用下载回来的 dump 再恢复一次。
+未达成项：①真异地（同上）；②存量制品可下载（仿真数据无对象）。**是否接受这两项变形覆盖需用户裁定**（参照 E1「不以真实存量库为前提」的先例）。
+
+本轮修复与决策：
+- 客户端由 s5cmd 换为 **`rclone/rclone:1.76.0`**（公开维护、静态单二进制，沿用 init 拷贝架构）。原因：s5cmd 只发布在 ghcr（受限网络拉不动）；用户指定的 `minio/mc` **官方已归档停止分发**（`dl.min.io` 410 Gone，Docker Hub/quay 均不可匿名拉取，多镜像站无缓存）。GitHub 来源自建 s5cmd 镜像已从宿主机与节点双侧删除。
+- 端点缺陷修复并复验：脚本内显式导出 `RCLONE_CONFIG_BACKUP_ENDPOINT`（非空时 `PROVIDER=Other` + `FORCE_PATH_STYLE=true`），凭证走环境变量不进 argv；上传/列举/删除/下载全程无 AWS 端点请求。
+- 两份清单加 `activeDeadlineSeconds`（备份 1800 s / 恢复 3600 s）：init 拉镜像卡死时到点强制 Failed，让 `KubeJobFailed` 能触发（原先既不 Complete 也不 Failed，告警盲区）。
+- 30 天清理由「文件名日期前缀比对」改为 `rclone delete --min-age 30d --include "unideploy_*.dump"`，覆盖全部过期对象且不误删同前缀其他文件。
+- **新增选型级风险（转 E6 决策）**：开源 MinIO Server/mc/KES 已归档，上游不再提供安全更新与漏洞公告，而平台对象存储服务端正是开源 MinIO。
 
 ### [ ] E4. 告警送达与处置
 按第 22 项制造可控故障，确认通知送达实际值班接收端；明确负责人、升级路径和恢复通知。
@@ -308,6 +316,8 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 
 ### [ ] E6. 有状态组件可用性决策
 核对 PostgreSQL、MinIO、Redis 单副本和 Redis emptyDir 的风险。若接受单点，必须明确业务等级、停机预算和恢复方法；若要求高可用，先采用托管或经过验证的 HA 方案。不能把后端两副本等同于系统高可用。
+
+新增决策项（E3 演练发现 6，2026-11-15）：**开源 MinIO Server / mc / KES 已被上游归档**，`dl.min.io` 返回 410 Gone 并明示不再提供产品支持、安全更新与漏洞公告，Docker Hub 与 quay 的 minio 仓库均不可匿名拉取。平台对象存储服务端（`minio:RELEASE.2025-04-22T22-12-26Z`）与制品/备份链路都建立在它上面。须明确选一条：①接受风险——锁定版本、私有仓库留存镜像、网络隔离 + 补偿性监控；②换托管对象存储（S3/OSS/COS）；③换仍在维护的 S3 兼容实现。备份客户端已先行换为公开维护的 `rclone/rclone:1.76.0`，服务端选型未定前不得声称对象存储层生产就绪。
 
 ### [ ] E7. 正式变更窗口与恢复方案
 演练通过后单独确认部署授权、窗口、操作者、版本和恢复步骤；数据库迁移后的恢复不能仅靠回滚镜像。生产写操作不由本计划自动授权。
