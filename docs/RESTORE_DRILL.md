@@ -166,8 +166,15 @@
   （接受并锁版本 + 网络隔离 / 换托管 S3 / 换仍在维护的实现），已登记路线图 E6。
 - 生产安装必做：客户端镜像 `rclone/rclone:1.76.0` 收入私有仓库或预加载（公网可得 ≠ 受限网络可得）；
   备份桶与制品桶分离（发现 3）。
-- 演练残留（收尾时清理，需确认）：库 `unideploy_e3`；Pod `e3-restore` / `e3-rclone-probe` /
-  `e3-s3-verify` / `e3-retention-check`；Deployment + Service `unideploy-backend-e3`；
-  Job `unideploy-db-backup-e3b`（Complete）/ `unideploy-db-restore-e3`（Complete）；
-  PVC 内 `e3_verify.dump`、`pre_restore_20261115_112646.dump` 与两份 `unideploy_*.dump`；
-  旧残留库 `unideploy_f1` / `unideploy_f2` / `unideploy_restore`。主库 `unideploy` 保留作后续演练源。
+- **演练残留已清理（2026-11-15，用户授权）**：库 `unideploy_e3`（882 MB）/ `unideploy_f1` /
+  `unideploy_f2` / `unideploy_restore`（898 MB）已 `DROP DATABASE … WITH (FORCE)`；
+  Deployment + Service `unideploy-backend-e3`、Pod `e3-restore` / `e3-rclone-probe` /
+  `e3-s3-verify` / `e3-retention-check` / `pg-jumper`、Job `unideploy-db-backup-e3b` /
+  `unideploy-db-restore-e3`、port-forward 18099 全部删除；PVC 内 4 份 dump 与 MinIO 内
+  `unideploy_20261115_112518.dump` 已删（桶内对象数归零，制品对象未受影响）。
+  清理后核对：`pg_database` 只剩 `unideploy`（1034 MB）+ 系统库；主库 users 50 /
+  applications 300 / deployment_records 27,162 / schema_migrations 53 不变；
+  backend×2 `readyz`/`healthz` 200；CronJob `unideploy-db-backup`（rclone 版）与 PVC 保留。
+  - 清理坑：s5cmd 时代的两个备份 Pod 在镜像被 `crictl rmi` 后**长期卡 Terminating**
+    （deletionTimestamp 已过 2 h、init 容器仍 `PodInitializing`、无 Events），常规删除无效，
+    须 `--grace-period=0 --force`；容器从未启动，强删无写路径风险。
