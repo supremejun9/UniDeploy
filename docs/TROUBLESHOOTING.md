@@ -66,6 +66,7 @@ kubectl -n <ns> logs job/unideploy-db-backup-<id>
 | `pg_dump: error: server version mismatch` | pg_dump 15 与 PG 服务器大版本不一致 | CronJob 镜像与 PG 大版本必须一致（当前 15），升级 PG 时同步改镜像 |
 | `s5cmd: ... AccessDenied` / `NoSuchBucket` | S3 凭证/桶名错误 | 核对 `unideploy-secrets` 的 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `S3_BUCKET` / `S3_ENDPOINT`；MinIO/OSS 需正确的 endpoint |
 | `s5cmd: ... dial tcp ... i/o timeout` | endpoint 不可达/网络策略拦截 | 从 backup Pod 所在网络探测 endpoint 连通性；检查 NetworkPolicy/出网代理 |
+| `fetching region failed` + 请求打到 `<bucket>.s3.amazonaws.com` | s5cmd 只认 `S3_ENDPOINT_URL`，不认平台的 `S3_ENDPOINT`；漏映射即回落 AWS 官方端点（E3 演练实测，配了真 AWS 凭据会把内网备份传出去） | 清单已把 Secret 的 `S3_ENDPOINT` 同时注入为 `S3_ENDPOINT_URL`（backup-cronjob / restore-job）；自建或旧清单核对 `kubectl get cronjob unideploy-db-backup -o yaml \| grep S3_ENDPOINT_URL`，或给 s5cmd 显式加 `--endpoint-url` |
 | PVC 写满（`No space left on device`） | 备份体积增长超 5Gi | 扩 PVC：`kubectl -n <ns> patch pvc unideploy-db-backup -p '{"spec":{"resources":{"requests":{"storage":"10Gi"}}}}'`（需 StorageClass 支持 online expand）；或确认对象存储上传已启用 |
 
 注意：**上传失败时本地 dump 不清理**（防丢备份），PVC 占用会上升直到人工补传/清理。
