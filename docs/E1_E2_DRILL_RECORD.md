@@ -184,3 +184,55 @@ hostssl-only pg_hba，k8s 清单漏配同款语义）。修复 `deploy/k8s/postg
 **阶段四通过**：E1「升级路径预演」达成——降级形态被当前版本迁移器完整接管，恰好两个增量
 文件重放，数据与默认值回填无损。副本库 `unideploy_restore`（898 MB）暂留作 F-1/F-2 故障
 注入备用；制度化路径（第二次发布起恢复真实 dump 用新版本镜像升级）成立。
+
+## 阶段五：2026-11-15 故障注入（F-1~F-4）
+
+### F-1 迁移中途杀 backend ✅
+
+- **方法**：全新库 `unideploy_f1` + 占住迁移 advisory lock（`pg_try_advisory_lock(0x5544424D)`）
+  将 backend 钉在「锁轮询等待」中，强杀（`--force --grace-period=0`）该 Pod，随后释放锁。
+- **结果**：替换 Pod 接管，日志 `版本表为空：空库全量执行` → `applied=53 skipped=0`；
+  `schema_migrations` 53 行 / 53 个 distinct version / max=54，无重复版本；应用正常。
+
+### F-2 迁移中杀 postgres ✅
+
+- **方法**：全新库 `unideploy_f2` + 切 `DB_NAME` + 占锁让 backend 停在迁移等待，`--force` 删 postgres Pod。
+- **结果**：backend 数据库连接失败进入重试循环（重试 6 次 + readiness 失败，**无 panic**，错误日志
+  逐次可见）；PG Pod 自恢复后，持锁会话随 Pod 消亡、**advisory lock 自动释放无死锁残留**，
+  backend 下一轮启动接管迁移 `applied=53 skipped=0`，版本无重复。
+- **附带发现（重要，见发现 10）**：PG 重建后 CrashLoopBackOff——TLS Secret 三键被历史 apply 清空。
+
+### F-3 二次启动幂等 ✅
+
+- 正常完成迁移后重启 backend：两副本均 `applied=0 skipped=53`（主库与 F-1/F-2 库各验一轮）。
+
+### F-4 依赖故障可见性 ✅（注入方式偏差，见发现 12）
+
+- **方法**：原方案「改错 ArgoCD token」因凭据操作限制改为等效注入——将演练环境
+  `argocd_url` 改为不可达地址（`http://127.0.0.1:1`）后触发部署。
+- **结果**：部署记录 `pending → failed`，**1 秒收敛**（duration_seconds=1，不悬挂）；
+  `platform_events` 落 `deployment.failed` 事件且 status=sent；恢复 URL 后
+  test-connection 双绿（K8s v1.34.0 + ArgoCD 服务可达）。
+
+### 演练发现
+
+9. **53 个迁移文件全量重放仅 ~200ms**：靠时间窗口轮询 `pg_stat_activity` 抓迁移中状态不可行
+   （轮询间隔即 ~400ms）。确定性注入方案：占住迁移 advisory lock 钉住迁移进程再杀。
+   另注意 **advisory lock 按数据库隔离**——运维会话占锁必须连到目标库，连默认库拦不住迁移。
+10. **占位 Secret 覆盖真值导致 PG 重启即挂（演练发现 5 的实锤复发）**：`unideploy-secrets`
+    的 `POSTGRES_SSL_CERT/KEY/DB_TLS_CA` 被清成空值（历史 apply 覆盖），运行中的 PG 不重读
+    证书文件所以未暴露，节点重启/删除 Pod 后加载空文件报 `no start line` 进入 CrashLoopBackOff。
+    **生产 runbook 必须在 apply overlay 前 provisioning TLS 材料，且安装后校验 Secret 非空。**
+    本次已重新生成演练 CA+证书（30 天，SAN 覆盖 svc 全名）patch 修复，TLSv1.3 握手复验通过；
+    `DB_TLS_CA` 已同步更新（旧 CA 的 verify-full 配置需换新 CA）。原方案 scale argocd-server
+    因属存量共享负载被正确拦截，未执行。
+11. `/status` 接口在依赖不可达时持续报「获取 ArgoCD 状态失败」：记录已 failed 但实时状态附加
+    仍轮询依赖，前端会持续看到错误刷新。建议失败终态后停止实时状态附加（体验优化项，非缺陷）。
+12. F-4 注入方式偏差已获准：凭据类注入（改 token）与停存量 ArgoCD 均被约束/拦截，
+    改用环境行 `argocd_url` 指向不可达地址，语义等效（ArgoCD 不可达）。
+
+### 结论
+
+**阶段五通过**：迁移器崩溃接管（F-1）、依赖故障重启自愈（F-2）、二次启动幂等（F-3）、
+依赖故障快速收敛不悬挂（F-4）全部达成。E1/E2 演练五个阶段全部完成；
+F-2 挖出的 Secret TLS 材料缺失是本轮演练最高价值发现（生产必查项）。
