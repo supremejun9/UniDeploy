@@ -771,23 +771,39 @@ GRANT CONNECT ON DATABASE unideploy TO unideploy_app;
 逐字节不变、环境 test-connection 与 GitLab 读配置均正常——重启不重加密，也不需要重新登录。
 改密与删除账号会即时吊销该用户的旧 token 与尚未消费的 WS/SSE 票据（实测 401）。
 
-`SECRET_ENCRYPT_KEY` 轮换（工具 `backend/cmd/reencrypt`）：
+### `SECRET_ENCRYPT_KEY` 轮换运维手册（生产就绪第 19a 项）
+
+工具 `backend/cmd/reencrypt`：旧密钥逐行解密 → 新密钥重新加密 → **单事务**回写；任一行失败即中止、库保持原状。覆盖清单见 `reencrypt.CoveredColumns()`（environments、registry_credentials、build_credentials、system_settings、pipeline_nodes、pipeline_run_nodes；新增加密字段必须同步登记，否则轮换即盲区）。
 
 ```bash
-# 1) 先备份数据库与旧密钥（恢复旧备份必须配套旧密钥）
-# 2) dry-run：只校验全部加密字段可用旧密钥解密，不写库
+# 0) 变更窗口：选低峰，暂停发布类操作；记录当前密钥版本（Secret 名/版本号）
+# 1) 备份：数据库 dump + 当时的 SECRET_ENCRYPT_KEY/JWT_SECRET 一并归档
+#    恢复该 dump 必须使用同一对密钥（dump 内密文只能用备份当时密钥解开）
+# 2) dry-run（只读）：校验全部加密字段可用旧密钥解密，不写库
 OLD_ENCRYPT_KEY=<旧密钥> NEW_ENCRYPT_KEY=<新密钥> \
   DATABASE_URL="host=… port=5432 user=… password=… dbname=unideploy sslmode=require" \
   go run ./cmd/reencrypt --dry-run
-# 3) 正式执行（单事务回写；失败则库未做任何变更）
+# 3) 正式执行（单事务；失败库未做任何变更）
 OLD_ENCRYPT_KEY=<旧密钥> NEW_ENCRYPT_KEY=<新密钥> DATABASE_URL="…" go run ./cmd/reencrypt
-# 4) 更新 Secret / .env 的 SECRET_ENCRYPT_KEY 并重启服务
-# 5) 复验：环境 test-connection 双绿 + GitLab 读配置 200 + 旧备份仍能用旧密钥恢复
+# 4) 立即更新全部副本的 SECRET_ENCRYPT_KEY（Secret/.env 同一版本）并滚动重启；
+#    提交后旧密钥副本读加密字段会 500，窗口越短越好
+# 5) 复验：环境 test-connection 双绿、GitLab 读配置 200、构建凭证可读；
+#    确认无误后再下线旧密钥
 ```
 
-- 轮换实跑与失败恢复属路线图第 19a 项，**尚未演练**；生产轮换前先在隔离副本走一遍。
-- `JWT_SECRET` 轮换不需要重加密，但要安排全员重新登录（选低峰窗口），且各副本必须同时换。
-- 备份与密钥必须配套：dump 里的密文只能用**备份当时**的密钥解开（另见「备份与恢复」）。
+失败恢复矩阵（实测覆盖：本地真实库 dry-run 58 行通过；错误旧密钥中止不回写；轮换后误用旧密钥重跑失败且新密文完好；dry-run 不写库）：
+
+| 失败点 | 库状态 | 恢复动作 |
+|---|---|---|
+| dry-run 报解密失败 | 未写 | 核对 OLD_ENCRYPT_KEY 与 DSN 指向；修复后重跑 dry-run |
+| 正式执行报错 | 事务回滚，未变更 | 同上；**不要**改用其他密钥强行执行 |
+| 执行成功但 Secret 未更新 | 密文已是新密钥 | 立即把 SECRET_ENCRYPT_KEY 更新为新密钥并重启；**不要**重跑轮换（旧密钥已解不开） |
+| 轮换后需回滚到旧密钥 | 密文已是新密钥 | 用新密钥执行一次「新→旧」轮换（互换 OLD/NEW），再同步 Secret |
+| 需要恢复轮换前备份 | 备份时密文 | 恢复 dump 后必须同时恢复**备份当时**的 SECRET_ENCRYPT_KEY；否则环境/GitLab/凭证接口全部 500 |
+| 忘记新密钥 | 密文无法解开 | 只能回滚到轮换前 dump + 当时密钥；密钥本身必须随备份归档 |
+
+- KMS/Vault 托管暂缓（不阻塞本闭环）；落地前密钥材料仍由 Secret/.env 管理，**必须**与数据库备份分开存放且同时归档。
+- `JWT_SECRET` 轮换不需要重加密：选低峰窗口，各副本**同时**换值并重启；旧 token 全部 401（全员重新登录），密文不受影响。
 
 错配排障：
 

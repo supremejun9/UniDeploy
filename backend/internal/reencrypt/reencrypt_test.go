@@ -124,3 +124,94 @@ func TestCoveredColumnsIncludeBuildCredentials(t *testing.T) {
 		t.Errorf("build_credentials 覆盖列 = %v, want 含 secret", cols)
 	}
 }
+
+// 失败恢复（19a）：旧密钥错误时全量中止，库保持原状——原密文仍可用真实旧密钥解开
+func TestWrongOldKeyLeavesDataIntact(t *testing.T) {
+	db := reencryptTestDB(t)
+	plain := "kubeconfig-content-keep-me"
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	cred := &model.RegistryCredential{Name: "rot-intact", Type: "harbor", RegistryURL: "https://harbor.example.com", Username: "u", Secret: plain}
+	if err := db.Create(cred).Error; err != nil {
+		t.Fatalf("种子凭证写入失败: %v", err)
+	}
+
+	if _, err := Run(db, "ffffffffffffffffffffffffffffffff", reencryptNewKey, false); err == nil {
+		t.Fatal("错误旧密钥应失败")
+	}
+
+	var raw struct{ Secret string }
+	if err := db.Table("registry_credentials").Select("secret").Where("id = ?", cred.ID).Scan(&raw).Error; err != nil {
+		t.Fatalf("读回密文失败: %v", err)
+	}
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	got, err := crypto.Decrypt(raw.Secret)
+	if err != nil {
+		t.Fatalf("失败回滚后原密文应仍可用旧密钥解密: %v", err)
+	}
+	if got != plain {
+		t.Errorf("明文不匹配: got %q want %q", got, plain)
+	}
+}
+
+// 失败恢复（19a）：已轮换后误用旧密钥重跑——必须失败且新密文保持可用新密钥解密；
+// 恢复动作是「继续使用新密钥」，而不是再次轮换
+func TestRerunAfterRotationFailsWithoutCorruption(t *testing.T) {
+	db := reencryptTestDB(t)
+	plain := "post-rotation-secret"
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	cred := &model.BuildCredential{Name: "rot-rerun", Type: model.BuildCredentialTypeNpmrc, Secret: plain}
+	if err := db.Create(cred).Error; err != nil {
+		t.Fatalf("种子凭证写入失败: %v", err)
+	}
+	if _, err := Run(db, reencryptOldKey, reencryptNewKey, false); err != nil {
+		t.Fatalf("首次轮换失败: %v", err)
+	}
+
+	if _, err := Run(db, reencryptOldKey, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false); err == nil {
+		t.Fatal("旧密钥已失效，重跑必须失败")
+	}
+
+	var raw struct{ Secret string }
+	if err := db.Table("build_credentials").Select("secret").Where("id = ?", cred.ID).Scan(&raw).Error; err != nil {
+		t.Fatalf("读回密文失败: %v", err)
+	}
+	if err := crypto.Init(reencryptNewKey); err != nil {
+		t.Fatalf("新密钥非法: %v", err)
+	}
+	got, err := crypto.Decrypt(raw.Secret)
+	if err != nil || got != plain {
+		t.Fatalf("重跑失败不得损坏已轮换密文: got %q err=%v", got, err)
+	}
+}
+
+// dry-run 不写库：通过校验但原密文仍只能用旧密钥解开
+func TestDryRunDoesNotWrite(t *testing.T) {
+	db := reencryptTestDB(t)
+	plain := "dry-run-secret"
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	cred := &model.BuildCredential{Name: "rot-dry", Type: model.BuildCredentialTypeNpmrc, Secret: plain}
+	if err := db.Create(cred).Error; err != nil {
+		t.Fatalf("种子凭证写入失败: %v", err)
+	}
+	if _, err := Run(db, reencryptOldKey, reencryptNewKey, true); err != nil {
+		t.Fatalf("dry-run 应通过: %v", err)
+	}
+	var raw struct{ Secret string }
+	if err := db.Table("build_credentials").Select("secret").Where("id = ?", cred.ID).Scan(&raw).Error; err != nil {
+		t.Fatalf("读回密文失败: %v", err)
+	}
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	if got, err := crypto.Decrypt(raw.Secret); err != nil || got != plain {
+		t.Fatalf("dry-run 不得写库: got %q err=%v", got, err)
+	}
+}
