@@ -195,11 +195,17 @@ func NewTokenValidator(users *repository.UserRepository) *TokenValidator {
 }
 
 // ValidateTokenUser 校验 Token 所属用户当前是否有效；无效返回 error。
-// 返回最新用户名与角色（以 DB 为准，避免旧 Token 携带过期角色）
+// 返回最新用户名与角色（以 DB 为准，避免旧 Token 携带过期角色）。
+// 错误语义区分（E5 发现 43）：用户不存在/版本不符是认证失败（401），
+// 存储不可达是依赖故障（503）——后者伪装成 token 失效会引导客户端
+// 无意义重登录、监控误算认证失败率
 func (v *TokenValidator) ValidateTokenUser(ctx context.Context, userID string, tokenVersion int) (string, string, error) {
 	user, err := v.users.FindByID(ctx, userID)
 	if err != nil {
-		return "", "", errx.Unauthorized("用户不存在或已被禁用")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", "", errx.Unauthorized("用户不存在或已被禁用")
+		}
+		return "", "", errx.ServiceUnavailableDetail("认证回查存储不可用", err)
 	}
 	if user.TokenVersion != tokenVersion {
 		return "", "", errx.Unauthorized("凭证已失效（密码已修改或会话已吊销），请重新登录")

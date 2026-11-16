@@ -226,9 +226,11 @@ func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore) gin.H
 				response.Fail(c, errx.Unauthorized("连接票据无效或已过期，请重新获取"))
 				return
 			}
+			// 透传 validator 错误：用户不存在/版本不符 401，存储故障 503
+			//（E5 发现 43：存储故障不得伪装成票据失效）
 			username, role, err := validator.ValidateTokenUser(c.Request.Context(), userID, tokenVersion)
 			if err != nil {
-				response.Fail(c, errx.Unauthorized("连接票据无效或已过期，请重新获取"))
+				response.Fail(c, err)
 				return
 			}
 			c.Set(CtxUserID, userID)
@@ -254,14 +256,16 @@ func parseBearer(c *gin.Context, m *jwtx.Manager, token string) (*jwtx.Claims, b
 	return claims, true
 }
 
-// checkTokenUser 回查用户存在性与 Token 版本（吊销语义），失败时已写入响应
+// checkTokenUser 回查用户存在性与 Token 版本（吊销语义），失败时已写入响应。
+// 透传 validator 错误：认证失败 401、存储故障 503（E5 发现 43，
+// 存储故障伪装成「Token 无效或已过期」会误导客户端重登录与监控归因）
 func checkTokenUser(c *gin.Context, validator UserValidator, claims *jwtx.Claims) bool {
 	if validator == nil {
 		return true
 	}
 	username, role, err := validator.ValidateTokenUser(c.Request.Context(), claims.UserID, claims.TokenVersion)
 	if err != nil {
-		response.Fail(c, errx.Unauthorized("Token 无效或已过期"))
+		response.Fail(c, err)
 		return false
 	}
 	claims.Username = username

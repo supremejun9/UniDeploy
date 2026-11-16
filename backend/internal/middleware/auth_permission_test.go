@@ -18,7 +18,9 @@ import (
 	"github.com/unideploy/unideploy/pkg/response"
 )
 
-var errRevoked = errors.New("user revoked")
+// errRevoked 模拟生产 TokenValidator 的「用户不存在/版本不符」语义：
+// 必须是 401 AppError（发现 43 后中间件透传 validator 错误，裸 error 会变 500）
+var errRevoked = errx.Unauthorized("用户不存在或已被禁用")
 
 const testJWTSecret = "ut-secret-0123456789abcdef0123456789abcdef"
 
@@ -208,6 +210,36 @@ func TestAuthRejectsRevokedUser(t *testing.T) {
 	w, _ := doProbe(t, r, http.MethodGet, "/probe", token, false)
 	assertStatus(t, w, http.StatusUnauthorized, "版本吊销")
 	assertErrCode(t, w, 40101)
+}
+
+// 发现 43：回查存储故障回 503 而非伪装成 token 失效（401）
+func TestAuthStorageOutageReturns503(t *testing.T) {
+	m := newTestJWTManager()
+	outage := fakeUserValidator(func(_ context.Context, _ string, _ int) (string, string, error) {
+		return "", "", errx.ServiceUnavailableDetail("认证回查存储不可用", errors.New("dial tcp: connection refused"))
+	})
+	token, _ := m.Generate("u1", "alice", "admin", 3)
+	r := probeRouter(http.MethodGet, "/probe", Auth(m, outage, nil))
+	w, _ := doProbe(t, r, http.MethodGet, "/probe", token, false)
+	assertStatus(t, w, http.StatusServiceUnavailable, "Bearer存储故障")
+	assertErrCode(t, w, 50301)
+}
+
+// 发现 43：WS 票据回查存储故障同样 503，不伪装成票据失效
+func TestAuthWSStorageOutageReturns503(t *testing.T) {
+	m := newTestJWTManager()
+	tickets := &fakeTicketStore{m: map[string]wsFakeTicket{}}
+	outage := fakeUserValidator(func(_ context.Context, _ string, _ int) (string, string, error) {
+		return "", "", errx.ServiceUnavailableDetail("认证回查存储不可用", errors.New("dial tcp: connection refused"))
+	})
+	tk, err := tickets.Issue("u7", "ws-user", "viewer", 3)
+	if err != nil {
+		t.Fatalf("签发票据失败: %v", err)
+	}
+	r := probeRouter(http.MethodGet, "/ws", AuthWS(m, outage, tickets))
+	w, _ := doProbe(t, r, http.MethodGet, "/ws?ticket="+tk, "", false)
+	assertStatus(t, w, http.StatusServiceUnavailable, "票据存储故障")
+	assertErrCode(t, w, 50301)
 }
 
 func TestAuthAPITokenPath(t *testing.T) {
