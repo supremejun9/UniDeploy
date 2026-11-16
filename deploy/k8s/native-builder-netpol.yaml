@@ -1,0 +1,81 @@
+# 构建命名空间网络边界：默认拒绝全部出入站，仅放行 DNS 与公网（80/443/22）。
+#
+# 注意：本文件不纳入 deploy/k8s/kustomization.yaml 的 base（同 native-builder.yaml/-
+# rbac.yaml 的原因：命名空间独立，kustomize 的 namespace transformer 会误改写）。
+# 部署方式：kubectl apply -f deploy/k8s/native-builder-netpol.yaml
+#
+# 边界语义：
+# - 入站全拒：构建 Pod 不需要任何入站（日志/状态由后端经 apiserver 读取）。
+# - 出站默认拒绝后放行：DNS（kube-system:53）+ 公网 22/80/443。私有网段
+#   （10/8、172.16/12、192.168/16）、链路本地（169.254/16，含云元数据）与
+#   CGNAT（100.64/10）被 except 排除——构建 Pod 无法访问集群内平台 DB/Redis/
+#   管理接口/K8s API Service，也无法触碰节点与云元数据。
+# - 需要内网镜像仓库/Nexus 的集群，按 docs/DEPLOYMENT.md「构建网络边界」追加
+#   显式 ipBlock（记录在案，属于有意放行）。
+#
+# 局限（必须与策略一起理解）：
+# - NetworkPolicy 只约束 Pod 网络。构建 Pod 以 privileged 运行（BuildKit 需要），
+#   等同节点 root，可经 hostNetwork/节点文件系统绕过 Pod 网络边界；本策略缩小
+#   横向移动面，不等于「特权容器安全」。可信范围仍以构建命名空间 + 独立节点池
+#   为边界，见 docs/DEPLOYMENT.md。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-builds-default-deny
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-builds-allow-dns
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 公网出站：Git/镜像仓库/包管理器（22/80/443）。
+# 私有网段与链路本地地址被排除（见文件头），集群内目标一律不可达
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-builds-allow-public-egress
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 22
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

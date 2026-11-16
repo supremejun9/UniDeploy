@@ -14,6 +14,7 @@ resources:
   - backup-cronjob.yaml
   - secrets.yaml
   - ingress.yaml
+  - networkpolicy.yaml
 
 # R26 CI 自举：镜像由 CI 构建并推送 GHCR；tag 由 overlays 的 images 字段替换，
 # base 保留占位符（手工改 tag 的旧流程作废）

@@ -1,0 +1,143 @@
+# 集群内网络边界（平台命名空间）：默认拒绝入站，按真实流量矩阵逐条放行。
+#
+# 设计要点：
+# - 数据库/缓存/对象存储只接受平台后端与备份/恢复作业入站，构建命名空间
+#   （unideploy-builds）不在任何放行来源内——被入侵的构建 Pod 无法横向访问
+#   平台 DB/Redis/管理接口（构建侧另有默认拒绝的出站策略，见 native-builder-netpol.yaml）。
+# - 出站**有意不设默认拒绝**：后端需要访问用户配置的外部目标（Git/镜像仓库、
+#   Webhook、ArgoCD、SMTP/LDAP/OAuth IdP），逐个白名单不现实。对应风险由
+#   SSRF 防护（registry/endpoint_guard + webhook 校验）与下方数据面的入站矩阵
+#   承担；构建 Pod 的出站则在构建命名空间默认拒绝。
+# - ingress-nginx / monitoring 以外的命名空间默认不能访问平台 Pod。
+# - CNI 必须实际执行 NetworkPolicy（Calico/Cilium/Antrea 等）；不执行的 CNI
+#   会让本文件静默失效，部署后务必按 docs/DEPLOYMENT.md「网络边界验证」实测。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-default-deny-ingress
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# 入口：Ingress Controller → 前端 / 后端（二者容器端口均为 8080；
+# Service 的 80 是映射端口，NetworkPolicy 按 Pod 端口匹配）。
+# 控制面路径 /api 直连后端，前端只服务静态资源
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-ingress-controller
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["unideploy-frontend", "unideploy-backend"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# 监控：Prometheus（monitoring 命名空间）抓取后端 /metrics（同端口 8080）。
+# 后端允许同命名空间内组件互访（运维探针/单测形态），显式列出避免放宽成全网
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-backend-metrics
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-backend
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# PostgreSQL：仅平台后端与备份/恢复作业
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-postgres
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-backend
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-backup
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-restore
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# Redis：仅平台后端（票据/限流/会话吊销名单/分布式锁）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-redis
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-redis
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-backend
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+# 对象存储（S3 API 9000）：仅平台后端与备份作业（异地备份上传）。
+# 9001 控制台不设入站（kubectl port-forward 运维使用，不经 Pod 网络入口）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-allow-minio
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unideploy-minio
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-backend
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-db-backup
+      ports:
+        - protocol: TCP
+          port: 9000
