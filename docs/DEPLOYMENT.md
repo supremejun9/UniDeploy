@@ -410,6 +410,53 @@ kubectl -n unideploy-builds run netcheck-pub --rm -i --restart=Never \
 
 ---
 
+## 容量与弹性（HPA）
+
+### 连接预算（先于扩缩容确定）
+
+| 资源 | 单副本上限 | 副本上限 | 总量 | 服务端上限 | 余量 |
+|:--|:--|:--|:--|:--|:--|
+| PostgreSQL 连接 | `DB_MAX_OPEN_CONNS=20` | HPA max 4 | 80 | `max_connections=100`（StatefulSet args 锚定） | 20：备份 pg_dump、恢复、迁移、人工 psql |
+| Redis 连接 | go-redis 单客户端池（CPU limit 1 → 约 10） | 4 | ~40 | Redis `maxclients`（默认 10000） | 充裕；锁/票据/限流共用同一客户端 |
+| 构建并发 | ResourceQuota pods 8 / 4 并发 | — | 与平台副本独立 | 节点容量 | 构建不受后端 HPA 影响 |
+
+调整 HPA `maxReplicas` 或 `DB_MAX_OPEN_CONNS` 时必须复核 `maxReplicas × DB_MAX_OPEN_CONNS < 100 − 运维余量`；备份/恢复 CronJob 与迁移 Job 也占用连接。
+
+### HPA 配置（仅 prod）
+
+`deploy/overlays/prod/hpa.yaml`：后端与前端各 min 2 / max 4，CPU 目标 70%（相对 requests）；扩容窗口 0s（一次最多翻倍或 +2），缩容 300s 稳定窗口且每 60s 最多缩 1 副本——避免 SSE/WS 长连接集中断开与毛刺震荡。
+
+- **前置**：集群须部署 metrics-server（`kubectl top pods -n unideploy-prod` 有数据）。没有指标时 HPA 保持 `minReplicas`，不会破坏运行，但也**不会扩容**——此时按下方人工扩容方案执行。
+- **后台任务不重复**：恢复扫描、审计补派、清理等后台任务经 K8s Lease 选主（`POD_NAMESPACE`）收敛到单副本，扩缩容只影响 HTTP/WS 承载副本，长任务不会随副本数重复执行。滚动更新期间新旧 leader 有续约/接管语义，最长接管窗口见 `docs/E5_DRILL_RECORD.md` 的选主演练。
+- **滚动更新**：`backend-pdb.yaml` 维持 `minAvailable=1`（至少 1 副本在线），配合 40s 宽限期与 preStop 摘流，扩缩容与发布互不抢占。
+
+### 验证
+
+```bash
+kubectl -n unideploy-prod get hpa
+kubectl -n unideploy-prod top pods
+# 连接实测（不超过预算）
+kubectl -n unideploy-prod exec statefulset/unideploy-postgres -- \
+  psql -U unideploy -d unideploy -c \
+  "SELECT state, count(*) FROM pg_stat_activity GROUP BY state;"
+```
+
+扩容验证：对 staging 施加阶梯负载（k6/hey 打 `/api/v1/dashboard` 与一次部署提交），记录 HPA 触发时的 QPS、p95 延迟与 CPU；缩容验证：停止负载后观察 5 分钟内逐副本回落到 min。
+
+### 容量基线与人工扩容方案
+
+- **现状**：生产默认 2 副本（HPA min），单副本 requests 250m/256Mi、limits 1C/512Mi。该配置保证可用性与滚动更新，不代表已压测饱和点。
+- **压测基线（发布前在 staging 记录后回填）**：读路径 QPS@p95、部署提交吞吐、SSE/WS 并发连接数、PostgreSQL `pg_stat_activity` 峰值、Redis `INFO clients` 峰值。没有这组数据时**不要**调大 maxReplicas。
+- **人工扩容（metrics-server 不可用或压测表明 CPU 非瓶颈时）**：
+  ```bash
+  kubectl -n unideploy-prod scale deploy/unideploy-backend --replicas=<N>
+  kubectl -n unideploy-prod scale deploy/unideploy-frontend --replicas=<N>
+  ```
+  扩容前确认节点剩余 CPU/内存 ≥ N × requests，并复核连接预算不等式；扩容后确认 `/readyz` 与 `/metrics` 均正常。
+- **长连接注意**：SSE/WS 客户端在副本切换时会重连；缩容窗口已按 5 分钟稳定 + 每分钟 1 副本设计，突发流量下优先扩容而非缩容。
+
+---
+
 ## 备份与恢复
 
 ### 备份策略
