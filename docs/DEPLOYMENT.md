@@ -363,6 +363,53 @@ HTTPS 同方式一第 6 步（certbot --nginx）。
 
 ---
 
+## 网络边界（NetworkPolicy）
+
+平台命名空间清单 `deploy/k8s/networkpolicy.yaml`（已纳入 base，dev/prod overlay 自动跟随目标命名空间）：
+
+| 来源 | 目标 | 端口 | 说明 |
+|:--|:--|:--|:--|
+| `ingress-nginx` 命名空间 | frontend / backend | 8080（两者容器端口） | 唯一外部入口；`/api` 直连后端 |
+| `monitoring` 命名空间 | backend | 8080 | Prometheus 抓取 `/metrics`（路径无法在 L3/4 策略中区分，视为受信监控面） |
+| backend、backup、restore Pod | postgres | 5432 | 数据面写/读与备份恢复 |
+| backend | redis | 6379 | 票据/限流/会话吊销名单/GitOps 锁 |
+| backend、backup Pod | minio | 9000 | 制品存储 / 异地备份上传（9001 控制台不开放入站） |
+| 其余来源 | 全部平台 Pod | — | 默认拒绝（`unideploy-default-deny-ingress`） |
+
+- **出站有意不设默认拒绝**：后端必须访问用户配置的外部系统（Git/镜像仓库、Webhook、ArgoCD、SMTP/LDAP/OAuth IdP），逐个白名单不现实。风险由 SSRF 校验（Webhook/端点守卫）与上表数据面入站矩阵承担；构建 Pod 的出站独立默认拒绝。
+- **构建网络边界**（`deploy/k8s/native-builder-netpol.yaml`）：`unideploy-builds` 命名空间默认拒绝全部出入站；仅放行 DNS（kube-system:53）与公网 22/80/443，`except` 排除 10/8、172.16/12、192.168/16、169.254/16（云元数据）、100.64/10（Service/集群网段常见区间）。被入侵的构建 Pod **不能**访问平台 DB、Redis、后端接口或 K8s API。
+- **内网 Git/镜像仓库（常见）**：GitLab/Harbor 在私有网段时，构建默认拉不到——按需在 `unideploy-builds-allow-public-egress` 增加 `ipBlock`（如 `192.168.10.0/24`）并在变更记录注明「有意放行」，不要整体放开私网。
+- **监控命名空间**：Prometheus 不在 `monitoring` 时，调整 `unideploy-allow-backend-metrics` 的 `namespaceSelector`。
+- **CNI 必须执行策略**：Calico/Cilium/Antrea 等支持；不执行 NetworkPolicy 的 CNI（如未装策略控制器的 flannel）会让本清单静默失效——这不是「看起来配了就行」的配置。
+
+### 网络边界验证
+
+```bash
+# 1) 策略已下发
+kubectl -n unideploy get networkpolicy
+kubectl -n unideploy-builds get networkpolicy
+
+# 2) 合法路径：后端 → postgres/redis 必须通
+kubectl -n unideploy exec deploy/unideploy-backend -- sh -c \
+  'nc -z -w3 unideploy-postgres 5432 && nc -z -w3 unideploy-redis 6379 && echo OK'
+
+# 3) 构建 Pod 横向访问必须被拒（输出应为超时/拒绝，而不是连接成功）
+kubectl -n unideploy-builds run netcheck --rm -i --restart=Never \
+  --image=busybox:1.36 -- sh -c \
+  'nc -z -w3 unideploy-postgres 5432; echo "postgres exit=$?"; \
+   nc -z -w3 unideploy-redis 6379; echo "redis exit=$?"; \
+   wget -q -T3 -O- http://unideploy-backend:8080/healthz; echo "backend exit=$?"'
+
+# 4) 构建 Pod 公网出站必须通（拉依赖/镜像）
+kubectl -n unideploy-builds run netcheck-pub --rm -i --restart=Never \
+  --image=busybox:1.36 -- wget -q -T5 -O- https://example.com | head -1
+```
+
+- **探针例外**：kubelet 探针来自节点本地，主流 CNI 不把其纳入 Pod 网络策略；若集群 CNI 版本较旧导致探针被拒，需为节点网段补入站放行（记录在变更单）。
+- **IPv6**：构建出站规则仅含 IPv4 公网段，双栈集群的 IPv6-only 目标默认拒绝；需要时追加 `ipBlock`。
+
+---
+
 ## 备份与恢复
 
 ### 备份策略
@@ -443,6 +490,7 @@ kubectl create secret docker-registry ghcr-pull \
 # 4) Native Builder 清单（仅启用原生构建引擎时需要；新集群首次部署或清单变更时执行，
 #    日常滚动更新无需重复 apply）
 kubectl apply -f deploy/k8s/native-builder-rbac.yaml
+kubectl apply -f deploy/k8s/native-builder-netpol.yaml
 kubectl apply -f deploy/k8s/native-builder.yaml
 ```
 
@@ -463,7 +511,7 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 
 ### 前置要求
 
-1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 jobs、pods/log、secrets）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。两文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。
+1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 jobs、pods/log、secrets）、`kubectl apply -f deploy/k8s/native-builder-netpol.yaml`（构建命名空间默认拒绝出入站，见「网络边界（NetworkPolicy）」）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。这些文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。
 2. **Harbor 凭证**：应用绑定镜像凭证（系统设置 → 镜像凭证），平台生成 `dockerconfigjson` Secret 挂载给 buildkitd 推送认证。Harbor 走 HTTP 或自签证书时必须配置 `BUILDKITD_TOML`。
 3. **GitLab 授权**：仓库需在系统设置 → GitLab 仓库中接入（按 host 匹配注入克隆 Token，GIT_URL 经 Secret 注入 init 容器）。**暂不支持 GitHub 私有仓**——未接入的仓库触发构建直接拒绝。
 
@@ -473,7 +521,11 @@ kubectl apply -f deploy/k8s/native-builder.yaml
   - `ResourceQuota`：命名空间总量封顶（pods/CPU/内存），PVC 数量为 0；
   - `LimitRange`：未声明资源的容器自动补默认 request/limit；
   - 单次构建自身限额（job.go：request 500m/512Mi、limit 2C/2Gi、workspace 2Gi、cache 5Gi emptyDir）。
-  - 建议按集群现状追加 `NetworkPolicy`，将构建 Pod 的出口收敛到 GitLab 与 Harbor 地址段，阻断对平台数据库/Redis 网段的访问。
+  - `NetworkPolicy`：构建命名空间默认拒绝全部出入站，仅放行 DNS 与公网 22/80/443，私有网段（含平台 DB/Redis/管理接口/K8s API）默认不可达；内网 GitLab/Harbor 需按「构建网络边界」显式加白。
+- **可信构建范围（请据此划定安全边界）**：构建 Pod 以 privileged 运行等同节点 root——可经 hostNetwork/节点文件系统绕过 Pod 网络策略，NetworkPolicy 只能阻断「未逃逸」的横向移动。因此可信范围是**整个构建节点**而非单个 Pod：
+  - 生产建议为构建命名空间绑定独立节点池（taint + 仅构建 Pod 容忍），平台副本不调度到该池；
+  - 构建命名空间的 RBAC 已是后端所需最小集（jobs、pods、pods/log、secrets），构建 Pod 自身不挂 ServiceAccount Token（见 `internal/native/job.go` 的 `automountServiceAccountToken: false`），无法调用 K8s API；
+  - 不要把平台数据库/Redis/对象存储/管理组件部署到构建节点池；节点池内任何同类工作负载都视为同一可信域。
 - **Rootless 为何不可用**：默认镜像虽为 rootless 变体，但实机验证部分宿主机内核未开启 user namespaces（`unpriv_userns` 限制/禁用），buildkitd rootless 运行直接失败，故回落特权模式并以配额隔离补偿。
 
 ### 超时联动警告
