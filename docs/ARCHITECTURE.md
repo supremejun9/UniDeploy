@@ -168,6 +168,30 @@ stateDiagram-v2
 
 **关键假设**：终态写入全部带 CAS；失租旧主的 `FinishRun(failed)` 会被租约代次拒绝。
 
+## 5.1 审批链状态机（部署审批 + DAG 审批节点共用语义）
+
+**图型**：stateDiagram。**说明**：审批单生命周期；链配置存于环境 `approval_steps_config`（order 升序推进，每步 mode=any 一人通过即过 / all 全员通过，审批人 = user_ids ∪ roles 并集，[approval_step.go:18-67](../backend/internal/model/approval_step.go#L18)）。
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending : 部署受理（需审批）或 DAG 节点到审批卡点
+    pending --> approved : 当前步通过（any=一人 / all=全员），<br/>全部步通过则整单 approved
+    pending --> rejected : 任一步拒绝即整单 rejected
+    pending --> expired : 超时（部署默认 48h / DAG 节点 timeout_hours）
+    pending --> expired : run 终态孤儿清理（SweepTerminalRunOrphans）
+    approved --> [*] : 部署 approved→pending CAS 执行<br/>DAG 节点 success（产出 APPROVED_BY）
+    rejected --> [*] : 部署取消 / DAG 节点 failed
+    expired --> [*] : 部署 cancelled / DAG 节点 failed
+    note right of pending
+        ensureDecidable 守卫：run/节点已终态 → 409，
+        过期先落 expired 再 409（不翻死单）
+        失败重试：ResetPending 清决策重新开放审批
+        恢复重放：终态快返，不改写历史决策
+    end note
+```
+
+**关键假设**：链判定按步骤行存在性（order ≤ 0 存量已被 0049 清理）；审批创建/结果经通知 outbox 推送；同一 `node_run_id` 仅一张审批单（重启重放续等/快返，不重复建单）。
+
 ## 6. DAG 流水线执行与租约接管
 
 **图型**：sequenceDiagram。**说明**：DAG 引擎单执行者语义：租约认领 → 节点执行 → 心跳续租 → 崩溃后新副本接管重放（fencing 防双写）。
@@ -358,10 +382,11 @@ flowchart LR
 | 2 | 组件分层 | flowchart | §3 |
 | 3 | 部署链路时序 | sequenceDiagram | §4 |
 | 4 | 部署记录状态机 | stateDiagram | §5 |
-| 5 | DAG 执行与租约接管 | sequenceDiagram | §6 |
-| 6 | 构建工作流数据流 | flowchart | §7 |
-| 7 | 存量应用接管流程 | flowchart | §8 |
-| 8 | 核心 ER | erDiagram | §9 |
-| 9 | K8s 部署拓扑 | flowchart | §10 |
-| 10 | Compose 部署拓扑 | flowchart | §11 |
-| 11 | 备份恢复与告警链 | flowchart | §12 |
+| 5 | 审批链状态机 | stateDiagram | §5.1 |
+| 6 | DAG 执行与租约接管 | sequenceDiagram | §6 |
+| 7 | 构建工作流数据流 | flowchart | §7 |
+| 8 | 存量应用接管流程 | flowchart | §8 |
+| 9 | 核心 ER | erDiagram | §9 |
+| 10 | K8s 部署拓扑 | flowchart | §10 |
+| 11 | Compose 部署拓扑 | flowchart | §11 |
+| 12 | 备份恢复与告警链 | flowchart | §12 |

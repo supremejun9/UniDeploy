@@ -133,10 +133,16 @@
 | 文档 | 说明 |
 |---|---|
 | [README.md](../README.md) | 平台总览 / 快速开始 / API 速览 |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构 + 11 张 mermaid 图 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构 + 12 张 mermaid 图 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 部署/升级/备份/告警/TLS/安全清单 |
 | [UAT_LAUNCH_PLAN.md](UAT_LAUNCH_PLAN.md) | UAT 投产线（当前优先） |
 | [PRODUCTION_READINESS_PLAN.md](PRODUCTION_READINESS_PLAN.md) | 生产门槛 E1–E7 与逐项落地状态 |
+| [APP_ONBOARDING.md](APP_ONBOARDING.md) | 应用接入 Onboarding |
+| [WEBHOOK_EVENTS.md](WEBHOOK_EVENTS.md) | 出站 Webhook / 事件契约 |
+| [UPGRADE_RUNBOOK.md](UPGRADE_RUNBOOK.md) | 平台自身升级 Runbook |
+| [DAG_NODE_REFERENCE.md](DAG_NODE_REFERENCE.md) | DAG 节点 config 参考 |
+| [../CONTRIBUTING.md](../CONTRIBUTING.md) | 开发与提交规范 |
+| [../frontend/DESIGN.md](../frontend/DESIGN.md) | 前端设计规范 |
 | [PIPELINE_DAG_DESIGN.md](PIPELINE_DAG_DESIGN.md) | DAG 设计（已实现） |
 | [MULTI_REPLICA_VERIFICATION.md](MULTI_REPLICA_VERIFICATION.md) | 多副本验证手册 |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 故障排查 |
