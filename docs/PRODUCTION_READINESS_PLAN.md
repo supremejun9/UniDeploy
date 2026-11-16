@@ -42,7 +42,7 @@
 - 验收：用目标 postgres:15 镜像及实际挂载权限成功启动，并通过证书校验连接。Compose 数据库 TLS 单独归第 20 项。
 - 落地状态（2026-11-14）：实现+提交 fd6f7a19（fsGroup/0640 私钥权限）+ 92c58939（Compose TLS 通路）；**演练通过（kind 预演，见 docs/E1_E2_DRILL_RECORD.md 阶段一）**：postgres:15 TLSv1.3 启动、tls.key 0640 root:postgres 实活核验、verify-full 证书校验连接、明文连接被 pg_hba 拒绝；演练发现 k8s 形态缺 hostssl-only pg_hba（compose 有、k8s 漏），已补 ConfigMap 强制 TLS。生产集群首次安装时按同款判据复查。
 
-### [ ] 3. 统一轮询目标镜像校验与中断恢复
+### [x] 3. 统一轮询目标镜像校验与中断恢复
 - 来源：审计、补充。
 - 问题：普通部署轮询仍可能把旧版本 Healthy 当作目标成功；started_at 已落库但写入未完成时，恢复不能只跟踪旧状态。
 - 证据：`backend/internal/service/deployment_service.go` 的 startPolling、executeDeployment、RecoverActiveDeployments、recordReachedTargetImage。
@@ -50,6 +50,7 @@
 - 验收：旧镜像 Healthy 不成功；切到目标才成功；目标 Degraded 失败；写入前、写入后、跟踪前分别模拟中断，最终不漏发、不误报、不覆盖终态。
 - 落地状态（2026-11-14）：实现+提交 b6ca6433 + 496cce96（集成 fake 对齐后用例由红转绿）；测试 部署链路集成回归全绿；审查 随批次独立审查；真实集群中断注入演练 未执行（属 E5）。
 - 落地状态（2026-11-16）：E5-4 真实集群演练完成，**发现必修缺陷 41，本项回退为未达成**。中断注入四窗口全过（W1/写入前/写入后/跟踪中：恢复分支正确、new_records=1、事件不重不漏、终态不被覆盖；详见 `docs/E5_DRILL_RECORD.md`）。但验收「旧镜像 Healthy 不成功/切到目标才成功」**被证伪**：`recordReachedTargetImage` 统一链路只比对平台自写的 ArgoCD spec `image.tag` 参数、不校验 live 工作负载，叠加 ArgoCD 写入后约 20 s 陈旧 Healthy/Synced，成功判定系统性提前 14~24 s（坏镜像时为永久假成功且 `deployment.succeeded` 已外发；10 Hz 采样证据）。Degraded→failed 分支本身正确（ArgoCD 已 Degraded 时首轮即 failed），但因 41 几乎不可达。修复方向：目标镜像判定回补 live 工作负载口径（参照存量 GitOpsImage 路径的 live 镜像列表匹配）。
+- 落地状态（2026-11-16）：**发现 41 已修复（提交 8f7988d4），本项据此勾选**。`recordReachedTargetImage` 统一链路收敛改为「image.tag 参数命中 **且** status.summary.images（live 镜像列表）含目标 tag」，Webhook 3.4 / 轮询 / reconciler 3.5 三入口共用；fake ArgoCD summary 与 spec 参数解耦，新增陈旧窗口不收敛回归。kind 双副本真集群回归：健康镜像收敛推迟到 live 真切换后（+45.1s，旧 +17s）；不可拉取镜像 +70s 仍 running、+529s 经 pollTimeout 收敛 failed，created/failed 事件各恰一条、无 succeeded 误发。验收五判据（旧镜像 Healthy 不成功/切到目标才成功/目标 Degraded 失败/三窗口中断不漏发不误报不覆盖终态）全部达成。
 
 ### [ ] 4. 封闭 API Token → WebSocket ticket 权限旁路
 - 来源：审计。
@@ -84,6 +85,7 @@
 - 验收：两副本并发重试仅一方成功；取消任意副本生效；原 owner 暂停后复活不能覆盖新 owner；进程崩溃后能自动接管；取消与成功竞争不覆盖终态。
 - 落地状态（2026-11-14）：实现+提交 33b6e1dc（租约三列 0053、generation CAS 认领、五通道 fencing、心跳自杀、跨副本取消持久化收敛、leader 周期接管）；测试 双引擎认领/失租不可落库/跨副本取消/周期接管确定性用例 + -race 全绿；审查 未派独立审查（主会话内联实现）——如需补审可另行安排；生产租约参数（10s/30s/2）已由 E5-3 实测确认 10 s/30 s（MaxMissed=2 属 E5-5），见下条。
 - E5-2 补充（2026-11-15）：已实测的是**另一套** k8s 选主租约（15 s/10 s/2 s）与杀进程/冻结接管时延，不构成本项 DAG 租约参数的验收。同时发现必修缺陷「失主副本永久退出选主循环」（`docs/E5_DRILL_RECORD.md` 发现 30）：本项的「周期接管过期租约」是 leader-only 任务，缺陷未修前，一旦 leader 因卡顿失主且未重启，接管扫描就在两副本上都不再运行。E5-3 可在两副本均为新选主循环的干净状态下验收常规路径，但**「leader 失主后周期接管」这一场景须在缺陷修复后补测**，否则本项不得勾选。
+- E5-2 补充（2026-11-16）：**发现 30 已修复（提交 091c9610）**——`leader.Run` 内层退避重试，失主副本失去 leadership 后重新参选且不抢占未过期租约；`internal/leader` 新增两回归（故障失主恢复后重新当选、不抢新鲜租约且其过期后接管）。kind 双副本两轮冻结注入验证：解冻后的失主副本在现任 leader 再被冻结时 **17.2 s 重新参选并接管**（旧实现 leaderless 停摆）。发现 38 仍待修，本项保持未勾。
 - E5-3 补充（2026-11-15）：kind 双副本六条腿实测，**本项五条验收全部达成**——并发重试仅一方成功（gen 只 +1、败方显式报「重试执行权已被并发请求取得」）、非 owner 副本取消 4.96 s 收敛、SIGKILL 后 48.05 s 自动接管（SIGSTOP 40.12 s）、失租旧主 `FinishRun(failed)` 被 fencing 拒绝且 DB 全字段未被覆盖、取消与成功竞争双向均不覆盖终态（终态后取消/重试全 400）。租约参数实测心跳 10 s、TTL 30 s；接管时延上界 ~60 s 由 30 s 扫描周期的相位等待决定，非租约参数问题。**但本项仍保持未勾**，两个原因：① 发现 30 的「leader 失主后周期接管」场景未补测；② 新增**必修缺陷 38**——fencing 只保住 DB，失租旧主仍向 `platform_events` 发布与 DB 矛盾的节点终态与 `pipeline.failed`（payload.status=running）且全部 `sent`，外部 Webhook/通知订阅者会收到假失败，实测矛盾窗口 13.63 s。另有应修缺陷 39（审批接口不校验 run 终态与过期，实测对 aborted 运行的 gate 审批返回 200；`pipeline_approvals` 无清理器，5 条 pending 孤儿滞留）、40（重试复用既有审批决策即绕过重新审批，且复用分支不回填 `external_ref`）。详见 `docs/E5_DRILL_RECORD.md` E5-3 节。
 
 ### [ ] 8. 制品覆盖上传避免重复消费 Reader

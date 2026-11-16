@@ -330,11 +330,31 @@ config `app_name=demo-app / env_name=e2-drill / wait_timeout_hours=1`），`IMAG
 结论：**第 3 项恢复/不漏发/不覆盖判据达成，第 6 项全部判据达成**；但发现 41（误报成功，违反
 「旧镜像 Healthy 不成功/不误报」）与发现 42（悬挂+互斥占用）均为必修，**E5 整体保持未勾**。
 
+### 演练后修复与回归（2026-11-16）
+
+**发现 41 修复（8f7988d4）**：`recordReachedTargetImage` 统一链路收敛改为
+「image.tag 参数命中 **且** live 镜像列表（status.summary.images）含目标 tag」，三个收敛入口共用。
+fake ArgoCD 的 summary 镜像与 spec 参数解耦为独立字段以复现陈旧窗口；新增回归
+`TestWebhookSuccessRequiresLiveTargetImage`（陈旧窗口不收敛、live 切换后收敛）。
+kind 双副本真集群回归：健康镜像部署收敛从旧 +17s 推迟到 **+45.1s**（live 真切换后）；
+不可拉取镜像 +70s 仍 running（旧代码 +17s 假成功），**+529s 经 pollTimeout 收敛 failed**，
+`deployment.created`/`deployment.failed` 各恰一条，无 succeeded 误发。
+
+**发现 30 修复（091c9610）**：`leader.Run` 外层加重试——client-go 在失去 leadership 后返回，
+失主副本原实现永久退出选主。现退避 RetryPeriod 重新参选，期间不抢占未过期租约（过期由
+client-go 按观察时间判定）。新增 `internal/leader` 回归×2（故障失主→恢复重新当选；
+不抢新鲜租约、其过期后接管，fake 锁含资源变更检测语义）。kind 双副本两轮冻结注入：
+①冻结现任 leader → 另一副本 21.2s 接管；②解冻失主副本（不抢租约）→ ②再冻结现任
+leader → **失主副本重新参选并在 17.2s 接管**（日志可见重新「选主启动 → acquired lease」）——
+旧实现此场景 leaderless 停摆。
+
 ### 演练后清理
 
 drill values/generic chart 临时改动（Recreate、progressDeadlineSeconds）已 revert；工作负载已
 恢复 RollingUpdate + 健康镜像（两 Pod Ready）；节点临时镜像 tag（dep/e5crash/e5good*~e5good8/
-e5missing*/e5dag1~7）已移除；审批开关已还原。
+e5missing*/e5dag1~7）已移除；审批开关已还原。修复回归轮（2026-11-16）镜像
+e5fix41/fix30 已上双副本，临时 tag（e5p1bad/e5p2bad/e5p3/e5p3b/e5p4/e5load/e5appr*/e5fixbad/
+e5fixmissing）已清，工作负载终态 demo-app:e5good。
 
 ### 工具产物
 
