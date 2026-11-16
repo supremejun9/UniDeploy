@@ -71,10 +71,10 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
           scanners: vuln
-      - name: 单元 + 集成测试（-race；覆盖率口径含集成路径，含迁移漂移比对；-p 1 串行避免两包共用测试库互相清表）
+      - name: 单元 + 集成测试（-race；每包独立 schema，默认并行；覆盖率口径含集成路径，含迁移漂移比对）
         env:
           TEST_DB_URL: host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC
-        run: go test -race -v -p 1 -timeout 400s -coverprofile=coverage.out -coverpkg=./internal/... ./internal/... ./tests/integration
+        run: go test -race -v -timeout 900s -coverprofile=coverage.out -coverpkg=./internal/... ./internal/... ./tests/integration
       - name: 覆盖率门禁（阈值 55% 起步，随测试补齐逐步上调）
         run: |
           total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$3); print $3}')
