@@ -159,6 +159,21 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		return nil
 	})
 
+	// 1.7 部署孤儿恢复扫描（发现 42）：启动恢复只覆盖「本进程重启」——follower
+	// 执行中断等无重启的孤儿记录此前无人恢复，只能等 stale 清理（7 天）且期间
+	// 占用 app+env 在途互斥（新部署全 409）。周期 60s、initialDelay 60s 错开
+	// 启动恢复；扫描跳过本实例在执行/跟踪的记录（见 SweepOrphanedDeployments）
+	drainTasks["部署孤儿恢复"] = startLeaderTicker(ctx, "deployment.recoveryScanner", 60*time.Second, 60*time.Second, 60*time.Second, func(runCtx context.Context) error {
+		recovered, expired, err := d.deploySvc.SweepOrphanedDeployments(runCtx)
+		if err != nil {
+			return err
+		}
+		if recovered > 0 || expired > 0 {
+			logger.L.Info("部署孤儿恢复扫描完成", zap.Int("recovered", recovered), zap.Int("expired", expired))
+		}
+		return nil
+	})
+
 	// 2. 审批超时扫描器：每 10 分钟将超时未审批的部署申请自动拒绝；
 	// 同时清理无审批单的孤儿 pending_approval 记录（占用并发互斥索引）。
 	// 首轮与 ticker 同周期（原 NewTicker 到点语义）；扫描的 DB 操作用独立

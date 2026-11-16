@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -57,6 +58,9 @@ type DeploymentService struct {
 	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
 	// 见 spec 风险对策）。nil = 不限流（未装配/显式置 0）
 	inflight chan struct{}
+	// executing 本实例正在后台执行的记录（发现 42 周期孤儿恢复的本地跳过集）：
+	// goExecuteDeployment 启动时登记、执行 goroutine 退出时清除
+	executing sync.Map // recordID -> struct{}
 	// statusCache 部署状态页 ArgoCD 双调缓存（spec 3.2）：详情页高频刷新
 	// 不再每次实时打 ArgoCD；record/环境加载不缓存
 	statusCache *argoStatusCache
@@ -494,8 +498,10 @@ func (s *DeploymentService) attachQueuePosition(ctx context.Context, record *mod
 // 执行失败统一 finish(failed) 补偿收敛（终态时间 + 事件 + 打点）
 func (s *DeploymentService) goExecuteDeployment(recordID string, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.pollTimeout+30*time.Second)
+	s.executing.Store(recordID, struct{}{})
 	safego.Go("deployment.execute", func() {
 		defer cancel()
+		defer s.executing.Delete(recordID)
 		chainCtx := logger.WithDeploymentID(ctx, recordID)
 		if err := s.executeDeployment(chainCtx, recordID, app, env, spec); err != nil {
 			s.finish(recordID, model.DeploymentStatusFailed, err.Error())
@@ -1500,7 +1506,30 @@ func (s *DeploymentService) DrainPollers(ctx context.Context) {
 //   - approved（审批已通过、执行 goroutine 尚未运行/运行中被 kill）：重新执行
 //     （EnsureApplication 幂等，重复调用安全）；超过 ApprovedExecuteTimeout 则收敛 failed，
 //     防止该记录永久占用 app+env 在途部署互斥索引
+//
+// RecoverActiveDeployments 启动恢复：进程重启后在途部署全量重入（含本实例
+// 正在启动执行的记录——启动恢复早于任何受理，无本地跳过的必要）
 func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recovered int, expired int, err error) {
+	return s.recoverActiveDeployments(ctx, false)
+}
+
+// SweepOrphanedDeployments 周期孤儿恢复（发现 42）：leader 存活期间由
+// deployment.recoveryScanner 周期调用。启动恢复只覆盖「本进程重启」——follower
+// 执行中断等无重启的孤儿记录此前无人恢复，只能等 stale 清理（7 天）且期间
+// 占用 app+env 在途互斥索引（新部署全部 409）。与启动恢复的差异：
+//   - 跳过本实例正在执行（executing）/跟踪（pollers）的记录，防周期扫描与
+//     本地执行链重复；
+//   - started_at 为空的 pending 不重执行——受理 ms 内即写 started_at，无
+//     started_at 超过 pollTimeout 只剩两种形态：执行者已死的孤儿（收敛 failed
+//     释放互斥）或本实例排队中的记录（保持排队，队列语义不受扫描干扰）。
+//     两类都由超时收敛路径处理，不区分（无跨副本归属信息，收敛 failed 是安全侧）。
+//   - 其余形态与启动恢复同口径：apply-and-track 链幂等可重入，其他副本在途的
+//     记录被重放亦无副作用（终态经 UpdateStatusIfActive 单赢家收敛）
+func (s *DeploymentService) SweepOrphanedDeployments(ctx context.Context) (recovered int, expired int, err error) {
+	return s.recoverActiveDeployments(ctx, true)
+}
+
+func (s *DeploymentService) recoverActiveDeployments(ctx context.Context, sweepMode bool) (recovered int, expired int, err error) {
 	records, err := s.deploys.ListByStatuses(ctx, []string{
 		model.DeploymentStatusPending,
 		model.DeploymentStatusRunning,
@@ -1511,6 +1540,14 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 	}
 	for i := range records {
 		record := &records[i]
+		if sweepMode {
+			if _, busy := s.executing.Load(record.ID); busy {
+				continue
+			}
+			if s.pollers.Running(record.ID) {
+				continue
+			}
+		}
 		env, envErr := s.envs.FindByID(ctx, record.EnvironmentID)
 		if envErr != nil {
 			s.finish(record.ID, model.DeploymentStatusFailed, "环境已不存在，无法继续跟踪部署")
@@ -1554,6 +1591,12 @@ func (s *DeploymentService) RecoverActiveDeployments(ctx context.Context) (recov
 				s.finish(record.ID, model.DeploymentStatusFailed, "受理后长时间未开始执行（超过 "+
 					s.pollTimeout.String()+"），已收敛为 failed")
 				expired++
+				continue
+			}
+			if sweepMode {
+				// 周期扫描不重执行未启动的受理记录：排队中（并发满）与孤儿
+				// （执行者已死）形态相同且无跨副本归属信息，保持排队语义，
+				// 孤儿由上方超时路径在 pollTimeout 后收敛释放互斥
 				continue
 			}
 			app, appErr := s.apps.FindByID(ctx, record.ApplicationID)

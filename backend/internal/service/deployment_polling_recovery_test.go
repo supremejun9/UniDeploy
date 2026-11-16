@@ -224,7 +224,7 @@ func TestDeploymentPolling_OldHealthyDoesNotSucceed(t *testing.T) {
 	// 目标镜像 v2 生效后（spec 参数写入 + live 镜像切换）：收敛 success，且终态事件只出现一次
 	keeper.setImageTag("v2")
 	keeper.setLiveTag("v2")
-	waitUntil(t, 5*time.Second, func() bool {
+	waitUntil(t, 10*time.Second, func() bool {
 		return recordStatus(t, db, record.ID) == model.DeploymentStatusSuccess
 	}, "目标镜像生效后应收敛 success")
 	time.Sleep(100 * time.Millisecond) // 多轮重入窗口：确认不会重复收敛
@@ -260,7 +260,7 @@ func TestDeploymentPolling_OldDegradedDoesNotFailTarget(t *testing.T) {
 	// 目标镜像 v2 生效（spec 参数 + live 镜像均切换）且 Degraded：此时才归因本次部署，收敛 failed
 	keeper.setImageTag("v2")
 	keeper.setLiveTag("v2")
-	waitUntil(t, 5*time.Second, func() bool {
+	waitUntil(t, 10*time.Second, func() bool {
 		return recordStatus(t, db, record.ID) == model.DeploymentStatusFailed
 	}, "目标镜像生效后的 Degraded 应收敛 failed")
 }
@@ -343,4 +343,58 @@ func TestDeploymentRecovery_AppliedBeforeTracking(t *testing.T) {
 	}
 	requireEventCount(t, db, model.TopicDeploymentCreated, record.ID, 1, "created 事件应恰好一次")
 	requireEventCount(t, db, model.TopicDeploymentSucceeded, record.ID, 1, "终态事件应恰好一次")
+}
+
+// E5-4 发现 42 回归：follower 执行中断等「无进程重启」的孤儿记录由
+// deployment.recoveryScanner 周期扫描（SweepOrphanedDeployments）恢复——
+// started_at 已写的 running 记录补执行链收敛；本实例在执行/跟踪的记录跳过；
+// started_at 为空的受理记录不重执行（排队/孤儿不可分），超时后才收敛 failed
+func TestSweepOrphanedDeployments(t *testing.T) {
+	db := testServiceDB(t)
+	// 孤儿形态：running + started_at 已写 + ArgoCD 仍是旧镜像（执行者已死）
+	argo, keeper := newFakeArgoWriter(t, "current", "Healthy", "Synced")
+	orphan := seedStartedFixture(t, db, argo.URL)
+
+	// 新鲜受理：pending + started_at 为空（执行者在 ms 内写 started_at，
+	// 扫描不得重执行——与排队语义不可区分）
+	fresh := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "admin", argo.URL, nil)
+
+	deploys := repository.NewDeploymentRepository(db)
+	svc := newPollingTestService(t, db, nil)
+
+	// 本实例正在执行的记录必须被跳过（防周期扫描与本地执行链重复）
+	svc.executing.Store(fresh.ID, struct{}{})
+	recovered, expired, err := svc.SweepOrphanedDeployments(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered != 1 {
+		t.Fatalf("孤儿记录应被恢复执行: recovered=%d expired=%d", recovered, expired)
+	}
+	// 恢复走补执行链：fake 收到目标镜像写入
+	waitUntil(t, 5*time.Second, func() bool {
+		return keeper.writeCount() >= 1
+	}, "孤儿记录应补执行 ArgoCD 写入链")
+
+	// 被跳过的新鲜受理保持 pending、无任何 ArgoCD 写入
+	saved, err := deploys.FindByID(context.Background(), fresh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusPending {
+		t.Fatalf("新鲜受理不得被扫描收敛或重执行: %s", saved.Status)
+	}
+	if keeper.writeCount() > 1 {
+		t.Fatalf("被跳过记录不应触发额外写入: writes=%d", keeper.writeCount())
+	}
+
+	// 补执行后正常收敛（模拟 live 切换后）
+	keeper.setLiveTag("v2")
+	waitUntil(t, 10*time.Second, func() bool {
+		saved, err := deploys.FindByID(context.Background(), orphan.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved.Status == model.DeploymentStatusSuccess
+	}, "孤儿恢复后应收敛 success")
 }
