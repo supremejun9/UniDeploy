@@ -66,6 +66,9 @@ type Handlers struct {
 	TokenUser middleware.UserValidator
 	// TokenAuth API Token 认证器（R21，nil 时 API Token 路径禁用，如部分测试场景）
 	TokenAuth middleware.TokenAuthenticator
+	// Sessions JWT 会话吊销名单（生产就绪第 16 项）：启用后登出即时 401；
+	// nil 时仅 token_version 全局吊销生效（部分测试场景）
+	Sessions middleware.SessionStore
 	// DBPing readiness 探针的数据库连通性检查（nil 时 /readyz 退化为轻量响应，如部分测试场景）
 	DBPing func(ctx context.Context) error
 }
@@ -160,8 +163,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		v1.GET("/auth/oauth2/callback", h.Auth.OAuth2Callback)
 	}
 
-	authed := v1.Group("", middleware.Auth(jwtMgr, h.TokenUser, h.TokenAuth), middleware.TokenScopeGate())
+	authed := v1.Group("", middleware.Auth(jwtMgr, h.TokenUser, h.TokenAuth, h.Sessions), middleware.TokenScopeGate())
 	{
+		authed.POST("/auth/refresh", h.Auth.Refresh)
 		authed.GET("/profile", h.Auth.Profile)
 		authed.PUT("/profile/password", h.Auth.ChangePassword)
 		authed.GET("/ws-ticket", h.Auth.WSTicket)
@@ -404,7 +408,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	// WebSocket 终端：浏览器 WebSocket 无法携带 Authorization 头，走 AuthWS
 	// （Authorization 头，或先调 /ws-ticket 换取的 60 秒一次性 ticket 查询参数）
 	// 全局维度 exec 需 pods:exec；应用维度 exec 锁定应用 namespace，prod 额外要求 pods:exec（handler 内校验）
-	wsAuthed := v1.Group("", middleware.AuthWS(jwtMgr, h.TokenUser, h.WSTickets))
+	wsAuthed := v1.Group("", middleware.AuthWS(jwtMgr, h.TokenUser, h.WSTickets, h.Sessions))
 	{
 		// 构建日志实时流（native 直连集群；jenkins 推 ws_unsupported 由前端降级轮询）
 		wsAuthed.GET("/pipeline-runs/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamRunLogsWS)

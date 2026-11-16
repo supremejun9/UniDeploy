@@ -521,6 +521,12 @@ func main() {
 		wsTickets = middleware.NewRedisTicketStore(redisClient, 60*time.Second)
 	}
 	authHandler.SetWSTickets(wsTickets)
+	// JWT 会话吊销名单：登出即时 401、续期 jti 轮换；多副本须 Redis 共享
+	sessionStore := middleware.SessionStore(middleware.NewMemorySessionStore())
+	if redisClient != nil {
+		sessionStore = middleware.NewRedisSessionStore(redisClient)
+	}
+	authSvc.SetSessions(sessionStore)
 	// 登录限流：REDIS_ADDR 非空时迁 Redis（失败计数跨副本共享）
 	if redisClient != nil {
 		authHandler.SetLoginLimiter(service.NewRedisLoginLimiter(redisClient, 5, 15*time.Minute, 15*time.Minute))
@@ -569,6 +575,7 @@ func main() {
 		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,
+		Sessions:         sessionStore,
 		TokenUser:        service.NewTokenValidator(userRepo),
 		TokenAuth:        tokenSvc,
 		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),

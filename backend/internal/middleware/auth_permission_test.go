@@ -57,21 +57,22 @@ type wsFakeTicket struct {
 	username string
 	role     string
 	version  int
+	jti      string
 }
 
-func (f *fakeTicketStore) Issue(userID, username, role string, tokenVersion int) (string, error) {
+func (f *fakeTicketStore) Issue(userID, username, role string, tokenVersion int, jti string) (string, error) {
 	t := "tk-" + username + "-" + time.Now().Format("150405.000000000")
-	f.m[t] = wsFakeTicket{userID: userID, username: username, role: role, version: tokenVersion}
+	f.m[t] = wsFakeTicket{userID: userID, username: username, role: role, version: tokenVersion, jti: jti}
 	return t, nil
 }
 
-func (f *fakeTicketStore) Consume(ticket string) (string, string, string, int, bool) {
+func (f *fakeTicketStore) Consume(ticket string) (string, string, string, int, string, bool) {
 	v, ok := f.m[ticket]
 	if !ok {
-		return "", "", "", 0, false
+		return "", "", "", 0, "", false
 	}
 	delete(f.m, ticket)
-	return v.userID, v.username, v.role, v.version, true
+	return v.userID, v.username, v.role, v.version, v.jti, true
 }
 
 type authProbe struct {
@@ -232,7 +233,7 @@ func TestAuthWSStorageOutageReturns503(t *testing.T) {
 	outage := fakeUserValidator(func(_ context.Context, _ string, _ int) (string, string, error) {
 		return "", "", errx.ServiceUnavailableDetail("认证回查存储不可用", errors.New("dial tcp: connection refused"))
 	})
-	tk, err := tickets.Issue("u7", "ws-user", "viewer", 3)
+	tk, err := tickets.Issue("u7", "ws-user", "viewer", 3, "")
 	if err != nil {
 		t.Fatalf("签发票据失败: %v", err)
 	}
@@ -352,7 +353,7 @@ func TestAuthWS(t *testing.T) {
 
 	t.Run("一次性ticket放行且用后即焚", func(t *testing.T) {
 		r := probeRouter(http.MethodGet, "/ws", AuthWS(m, u7Validator, tickets))
-		validTicket, err := tickets.Issue("u7", "ws-user", "viewer", 3)
+		validTicket, err := tickets.Issue("u7", "ws-user", "viewer", 3, "")
 		if err != nil {
 			t.Fatalf("签发票据失败: %v", err)
 		}
@@ -398,7 +399,7 @@ func TestAuthWSTicketRevalidation(t *testing.T) {
 	})
 	issue := func(t *testing.T) string {
 		t.Helper()
-		tk, err := tickets.Issue("u7", "ws-user", "viewer", 3)
+		tk, err := tickets.Issue("u7", "ws-user", "viewer", 3, "")
 		if err != nil {
 			t.Fatalf("签发票据失败: %v", err)
 		}

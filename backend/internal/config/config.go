@@ -400,7 +400,7 @@ func Load() *Config {
 		JWT: JWTConfig{
 			Secret: getEnvString("JWT_SECRET", ""),
 			Issuer: getEnvString("JWT_ISSUER", "unideploy"),
-			TTL:    getEnvDuration("JWT_TTL", 24*time.Hour, release),
+			TTL:    getEnvDuration("JWT_TTL", 8*time.Hour, release),
 		},
 		Admin: AdminConfig{
 			Username: getEnvString("INIT_ADMIN_USERNAME", "admin"),

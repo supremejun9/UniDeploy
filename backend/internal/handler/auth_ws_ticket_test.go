@@ -83,7 +83,7 @@ func TestWSTicketIssuesForJWTLogin(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Data.Ticket == "" {
 		t.Fatalf("应返回票据: body=%s", w.Body.String())
 	}
-	if _, _, _, v, ok := store.Consume(env.Data.Ticket); !ok || v != 3 {
+	if _, _, _, v, _, ok := store.Consume(env.Data.Ticket); !ok || v != 3 {
 		t.Fatalf("票据应携带签发时 token_version=3: v=%d ok=%v", v, ok)
 	}
 }

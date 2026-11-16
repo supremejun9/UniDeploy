@@ -77,6 +77,7 @@ var auditRoutes = map[string]struct {
 	"DELETE /api/v1/settings/build-credentials/:id": {"build_credential.delete", "setting"},
 	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
 	"POST /api/v1/login":                              {"login", "auth"},
+	"POST /api/v1/auth/refresh":                       {"session.refresh", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
 	// 评测 P1-2 盲区修补：改密、应用成员增删、流水线节点审批
 	"PUT /api/v1/profile/password":                                     {"profile.change_password", "profile"},

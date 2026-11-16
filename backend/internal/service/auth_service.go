@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/unideploy/unideploy/internal/config"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -28,6 +29,9 @@ type AuthService struct {
 	jwt   *jwtx.Manager
 	oauth *oauth2.Config
 	ldap  *LDAPService
+	// sessions JWT 会话吊销名单（生产就绪第 16 项）：登出撤销当前 jti。
+	// 未注入（单测/旧装配）时登出仅清 Cookie，由 token_version 承担全局吊销
+	sessions middleware.SessionStore
 }
 
 // SetLDAP 注入 LDAP 服务（登录时启用 LDAP 认证 + auto-provision）
@@ -122,8 +126,63 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (*Lo
 	return &LoginResult{Token: token, User: user}, nil
 }
 
+// SetSessions 注入 JWT 会话吊销名单（Redis 多副本 / 内存单副本）
+func (s *AuthService) SetSessions(store middleware.SessionStore) {
+	s.sessions = store
+}
+
 func (s *AuthService) IssueToken(user *model.User) (string, error) {
 	return s.jwt.Generate(user.ID, user.Username, user.Role, user.TokenVersion)
+}
+
+// RevokeCurrentToken 登出吊销：把当前凭据的 jti 写入吊销名单直至其自然过期，
+// 仅影响当前会话（其他设备不受影响）。签名无效/已过期的凭据本就不被接受，
+// 无需登记；吊销存储故障返回 503 并保留 Cookie 由客户端重试——静默「假登出」
+// 会让已泄漏的凭据继续可用
+func (s *AuthService) RevokeCurrentToken(ctx context.Context, token string) error {
+	if s.sessions == nil || token == "" {
+		return nil
+	}
+	claims, err := s.jwt.Parse(token)
+	if err != nil {
+		return nil
+	}
+	if claims.ID == "" {
+		return nil
+	}
+	ttl := middleware.RevokedSessionTTL
+	if claims.ExpiresAt != nil {
+		ttl = time.Until(claims.ExpiresAt.Time)
+	}
+	if err := s.sessions.Revoke(ctx, claims.ID, ttl); err != nil {
+		return errx.ServiceUnavailableDetail("会话吊销失败，请稍后重试", err)
+	}
+	return nil
+}
+
+// RefreshSession 会话续期（jti 轮换）：校验用户当前有效后签发新 JWT，
+// 旧 jti 立即进入吊销名单——旧凭据续期后不可再用（防「续期即无限展期」）。
+// 先吊销后签发：新凭据未签发时宁可要求重新登录，也不留下双活会话
+func (s *AuthService) RefreshSession(ctx context.Context, userID, jti string) (string, error) {
+	if userID == "" {
+		return "", errx.Unauthorized("缺少认证凭证")
+	}
+	user, err := s.users.FindByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", errx.Unauthorized("用户不存在或已被禁用")
+		}
+		return "", err
+	}
+	if s.sessions != nil {
+		if jti == "" {
+			return "", errx.Unauthorized("会话标识缺失，请重新登录")
+		}
+		if err := s.sessions.Revoke(ctx, jti, middleware.RevokedSessionTTL); err != nil {
+			return "", errx.ServiceUnavailableDetail("会话续期失败，请稍后重试", err)
+		}
+	}
+	return s.IssueToken(user)
 }
 
 // ChangePassword 修改本地账号密码：校验旧密码与密码策略，成功后递增 token_version

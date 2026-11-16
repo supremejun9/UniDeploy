@@ -23,6 +23,9 @@ const (
 	// CtxTokenVersion JWT 签发时的用户 token_version（A4：签发 WS 票据时随票据存储，
 	// 消费端回查校验；API Token 路径不设置——票据签发对 API Token 直接拒绝）
 	CtxTokenVersion = "auth.tokenVersion"
+	// CtxTokenJTI JWT 会话标识：登吊销名单按 jti 逐会话撤销（token_version 负责全局撤销）；
+	// WS 票据负载携带该值，消费端一致回查
+	CtxTokenJTI = "auth.tokenJTI"
 )
 
 type CurrentUser struct {
@@ -61,7 +64,10 @@ type TokenAuthenticator interface {
 // JS 不可读（防 XSS 窃取）；集成测试/CLI 可改用 Authorization 头
 const SessionCookieName = "unideploy_token"
 
-func Auth(m *jwtx.Manager, validator UserValidator, tokens TokenAuthenticator) gin.HandlerFunc {
+// Auth JWT/API Token 认证中间件。sessions 可选：启用后每个 JWT 请求回查
+// 会话吊销名单（登出即时失效）；未启用（单测/旧装配）时仅 token_version 全局吊销生效
+func Auth(m *jwtx.Manager, validator UserValidator, tokens TokenAuthenticator, sessions ...SessionStore) gin.HandlerFunc {
+	store := firstSessionStore(sessions)
 	return func(c *gin.Context) {
 		// 凭证顺序：Authorization 头（非浏览器客户端）→ 会话 Cookie（浏览器）
 		header := c.GetHeader("Authorization")
@@ -108,9 +114,38 @@ func Auth(m *jwtx.Manager, validator UserValidator, tokens TokenAuthenticator) g
 		if !checkTokenUser(c, validator, claims) {
 			return
 		}
+		if !checkSessionRevoked(c, store, claims.ID) {
+			return
+		}
 		setAuthContext(c, claims)
 		c.Next()
 	}
+}
+
+// firstSessionStore 取可选会话存储（多参数为装配兼容；仅第一个生效）
+func firstSessionStore(sessions []SessionStore) SessionStore {
+	if len(sessions) > 0 {
+		return sessions[0]
+	}
+	return nil
+}
+
+// checkSessionRevoked 回查 jti 吊销名单：已撤销 401；存储故障 503 fail-closed
+// （缓存不可用时宁拒勿放——否则登出后旧会话仍可继续访问）
+func checkSessionRevoked(c *gin.Context, store SessionStore, jti string) bool {
+	if store == nil || jti == "" {
+		return true
+	}
+	revoked, err := store.IsRevoked(c.Request.Context(), jti)
+	if err != nil {
+		response.Fail(c, errx.ServiceUnavailableDetail("会话状态校验失败，请稍后重试", err))
+		return false
+	}
+	if revoked {
+		response.Fail(c, errx.Unauthorized("会话已登出，请重新登录"))
+		return false
+	}
+	return true
 }
 
 // TokenScopeGate API Token scope 准入门（R21）：
@@ -194,7 +229,9 @@ func hasScope(scopes []string, want string) bool {
 // 凭证顺序：1) Authorization 头（服务端客户端/集成测试）；
 // 2) ticket 查询参数（浏览器 WS 两步握手：先调 /ws-ticket 换一次性票据）。
 // 不再接受 URL 中的长期 JWT——URL 凭证会泄漏到访问日志/代理/浏览器历史
-func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore) gin.HandlerFunc {
+// AuthWS 同 Auth：sessions 可选，启用后 JWT 头与票据负载的 jti 均回查吊销名单
+func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore, sessions ...SessionStore) gin.HandlerFunc {
+	store := firstSessionStore(sessions)
 	return func(c *gin.Context) {
 		if header := c.GetHeader("Authorization"); strings.HasPrefix(header, "Bearer ") {
 			claims, ok := parseBearer(c, m, strings.TrimPrefix(header, "Bearer "))
@@ -202,6 +239,9 @@ func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore) gin.H
 				return
 			}
 			if !checkTokenUser(c, validator, claims) {
+				return
+			}
+			if !checkSessionRevoked(c, store, claims.ID) {
 				return
 			}
 			setAuthContext(c, claims)
@@ -213,7 +253,7 @@ func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore) gin.H
 				response.Fail(c, errx.Unauthorized("票据服务未初始化"))
 				return
 			}
-			userID, _, _, tokenVersion, ok := tickets.Consume(t)
+			userID, _, _, tokenVersion, jti, ok := tickets.Consume(t)
 			if !ok {
 				response.Fail(c, errx.Unauthorized("连接票据无效或已过期，请重新获取"))
 				return
@@ -231,6 +271,10 @@ func AuthWS(m *jwtx.Manager, validator UserValidator, tickets TicketStore) gin.H
 			username, role, err := validator.ValidateTokenUser(c.Request.Context(), userID, tokenVersion)
 			if err != nil {
 				response.Fail(c, err)
+				return
+			}
+			// 票据签发后用户可能已登出：jti 吊销即拒，与 JWT 头路径一致校验
+			if !checkSessionRevoked(c, store, jti) {
 				return
 			}
 			c.Set(CtxUserID, userID)
@@ -279,6 +323,7 @@ func setAuthContext(c *gin.Context, claims *jwtx.Claims) {
 	c.Set(CtxUserRole, claims.Role)
 	// A4：token_version 随上下文携带，供 WS 票据签发端写入票据负载
 	c.Set(CtxTokenVersion, claims.TokenVersion)
+	c.Set(CtxTokenJTI, claims.ID)
 }
 
 func GetUser(c *gin.Context) CurrentUser {

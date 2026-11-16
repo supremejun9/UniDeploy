@@ -20,12 +20,12 @@ func newTestTicketStore(ttl time.Duration) *memoryTicketStore {
 // TestWSTicketConsumeOnce 票据一次性语义：首次消费成功，二次消费必须失败
 func TestWSTicketConsumeOnce(t *testing.T) {
 	store := newTestTicketStore(time.Minute)
-	ticket, err := store.Issue("u-1", "alice", "admin", 3)
+	ticket, err := store.Issue("u-1", "alice", "admin", 3, "")
 	if err != nil {
 		t.Fatalf("签发票据失败: %v", err)
 	}
 
-	userID, username, role, version, ok := store.Consume(ticket)
+	userID, username, role, version, _, ok := store.Consume(ticket)
 	if !ok {
 		t.Fatal("首次消费有效票据应成功")
 	}
@@ -33,7 +33,7 @@ func TestWSTicketConsumeOnce(t *testing.T) {
 		t.Fatalf("消费返回的用户信息不正确: %s %s %s v=%d", userID, username, role, version)
 	}
 
-	if _, _, _, _, ok := store.Consume(ticket); ok {
+	if _, _, _, _, _, ok := store.Consume(ticket); ok {
 		t.Fatal("同一票据二次消费应失败（一次性语义）")
 	}
 }
@@ -44,11 +44,11 @@ func TestWSTicketConsumeOnce(t *testing.T) {
 func TestWSTicketVersionRoundtrip(t *testing.T) {
 	store := newTestTicketStore(time.Minute)
 	for _, v := range []int{0, 1, 42} {
-		ticket, err := store.Issue("u-1", "alice", "admin", v)
+		ticket, err := store.Issue("u-1", "alice", "admin", v, "")
 		if err != nil {
 			t.Fatalf("签发票据失败 v=%d: %v", v, err)
 		}
-		gotID, _, _, gotV, ok := store.Consume(ticket)
+		gotID, _, _, gotV, _, ok := store.Consume(ticket)
 		if !ok {
 			t.Fatalf("v=%d 票据消费应成功", v)
 		}
@@ -71,7 +71,7 @@ func TestWSTicketLegacyPayloadWithoutVersionFailClosed(t *testing.T) {
 	}
 	store.mu.Unlock()
 
-	if _, _, _, _, ok := store.Consume("legacy-ticket"); ok {
+	if _, _, _, _, _, ok := store.Consume("legacy-ticket"); ok {
 		t.Fatal("缺 v 的旧格式票据应 fail-closed 拒绝")
 	}
 }
@@ -79,13 +79,13 @@ func TestWSTicketLegacyPayloadWithoutVersionFailClosed(t *testing.T) {
 // TestWSTicketExpired 过期票据必须拒绝
 func TestWSTicketExpired(t *testing.T) {
 	store := newTestTicketStore(10 * time.Millisecond)
-	ticket, err := store.Issue("u-1", "alice", "admin", 3)
+	ticket, err := store.Issue("u-1", "alice", "admin", 3, "")
 	if err != nil {
 		t.Fatalf("签发票据失败: %v", err)
 	}
 
 	time.Sleep(30 * time.Millisecond)
-	if _, _, _, _, ok := store.Consume(ticket); ok {
+	if _, _, _, _, _, ok := store.Consume(ticket); ok {
 		t.Fatal("过期票据消费应失败")
 	}
 }
@@ -93,7 +93,7 @@ func TestWSTicketExpired(t *testing.T) {
 // TestWSTicketUnknown 未知票据必须拒绝
 func TestWSTicketUnknown(t *testing.T) {
 	store := newTestTicketStore(time.Minute)
-	if _, _, _, _, ok := store.Consume("not-exist"); ok {
+	if _, _, _, _, _, ok := store.Consume("not-exist"); ok {
 		t.Fatal("未知票据消费应失败")
 	}
 }
@@ -162,7 +162,7 @@ func TestAuthWSInvalidTicketStandardJSON(t *testing.T) {
 // TestAuthWSValidTicket 有效票据放行并注入回查到的用户上下文；重放同一票据被拒绝
 func TestAuthWSValidTicket(t *testing.T) {
 	r, store := setupAuthWSRouter(t, permissiveWSValidator())
-	ticket, err := store.Issue("u-9", "bob", "ops", 2)
+	ticket, err := store.Issue("u-9", "bob", "ops", 2, "")
 	if err != nil {
 		t.Fatalf("签发票据失败: %v", err)
 	}

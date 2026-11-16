@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -136,15 +137,55 @@ func (h *AuthHandler) clearSessionCookie(c *gin.Context) {
 	c.SetCookie(SessionCookieName, "", -1, "/", "", h.cfg.IsRelease(), true)
 }
 
+// sessionToken 取当前请求的原始会话凭据（Authorization 头优先，其次 Cookie），
+// 与鉴权中间件的凭证顺序保持一致
+func sessionToken(c *gin.Context) string {
+	if header := c.GetHeader("Authorization"); strings.HasPrefix(header, "Bearer ") {
+		return strings.TrimPrefix(header, "Bearer ")
+	}
+	token, _ := c.Cookie(SessionCookieName)
+	return token
+}
+
 // Logout
 //
 //	@Summary		退出登录
-//	@Description	清除会话 Cookie（JWT 本身仍有效至过期，服务端无状态；如需即时吊销请修改密码触发 token_version 递增）
+//	@Description	吊销当前会话（jti 进入吊销名单，旧凭据立即 401）并清除会话 Cookie；
+//	@Description	其他设备的会话不受影响，全部吊销请修改密码（token_version 递增）
 //	@Tags			认证
 //	@Success		200	{object}	response.Envelope	"成功"
+//	@Failure		503	{object}	response.ErrorEnvelope	"会话吊销存储不可用"
 //	@Router			/api/v1/logout [post]
 func (h *AuthHandler) Logout(c *gin.Context) {
+	// 吊销失败（吊销存储不可用）时不清 Cookie：客户端可重试，避免「浏览器已登出、
+	// 凭据仍可用」的错觉。鉴权链路此时同样 503，不会出现隐式授权
+	if err := h.svc.RevokeCurrentToken(c.Request.Context(), sessionToken(c)); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	h.clearSessionCookie(c)
+	response.OK(c, gin.H{"ok": true})
+}
+
+// Refresh
+//
+//	@Summary		续期当前会话（jti 轮换）
+//	@Description	为当前登录用户签发新 JWT 并吊销旧会话标识，旧凭据立即失效；
+//	@Description	短效 JWT（默认 8h）下用于长会话保活，须以 Cookie 承载
+//	@Tags			认证
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope	"会话已失效"
+//	@Failure		503	{object}	response.ErrorEnvelope	"会话续期存储不可用"
+//	@Router			/api/v1/auth/refresh [post]
+func (h *AuthHandler) Refresh(c *gin.Context) {
+	token, err := h.svc.RefreshSession(c.Request.Context(),
+		c.GetString(middleware.CtxUserID), c.GetString(middleware.CtxTokenJTI))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	h.setSessionCookie(c, token)
 	response.OK(c, gin.H{"ok": true})
 }
 
@@ -180,7 +221,8 @@ func (h *AuthHandler) WSTicket(c *gin.Context) {
 	}
 	// Redis 票据存储不可用时签发失败 fail-closed（客户端重试），不静默发无效票据。
 	// 票据随签发时刻的 token_version 存储，消费端回查校验（改密/吊销后旧票据即拒）
-	ticket, err := h.wsTickets.Issue(user.ID, user.Username, user.Role, c.GetInt(middleware.CtxTokenVersion))
+	ticket, err := h.wsTickets.Issue(user.ID, user.Username, user.Role,
+		c.GetInt(middleware.CtxTokenVersion), c.GetString(middleware.CtxTokenJTI))
 	if err != nil {
 		logger.L.Warn("WS 票据签发失败", zap.String("user_id", user.ID), zap.Error(err))
 		response.Fail(c, errx.Internal("票据签发失败，请稍后重试"))
