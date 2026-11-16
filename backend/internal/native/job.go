@@ -174,10 +174,13 @@ func BuildJobSpec(in BuildInput) (*batchv1.Job, error) {
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: BuildResourceLabels(in.PipelineID, in.RunID)},
 				Spec: corev1.PodSpec{
-					RestartPolicy:  corev1.RestartPolicyNever,
-					Volumes:        buildVolumes(in),
-					InitContainers: []corev1.Container{buildInitContainer(in)},
-					Containers:     []corev1.Container{buildMainContainer(in)},
+					RestartPolicy: corev1.RestartPolicyNever,
+					// 构建 Pod 不挂载 ServiceAccount Token：特权容器持 K8s API
+					// 凭据等于把节点级权限放大到集群控制面（生产就绪第 17 项）
+					AutomountServiceAccountToken: boolPtr(false),
+					Volumes:                      buildVolumes(in),
+					InitContainers:               []corev1.Container{buildInitContainer(in)},
+					Containers:                   []corev1.Container{buildMainContainer(in)},
 				},
 			},
 		},

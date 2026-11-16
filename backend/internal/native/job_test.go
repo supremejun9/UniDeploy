@@ -67,6 +67,10 @@ func TestBuildJobSpecFull(t *testing.T) {
 	if job.Spec.Template.Spec.RestartPolicy != corev1.RestartPolicyNever {
 		t.Error("restartPolicy 应为 Never（失败即终态）")
 	}
+	// 特权构建 Pod 不得持 K8s API 凭据（NetworkPolicy 之外的最小权限）
+	if job.Spec.Template.Spec.AutomountServiceAccountToken == nil || *job.Spec.Template.Spec.AutomountServiceAccountToken {
+		t.Error("构建 Pod 应关闭 automountServiceAccountToken")
+	}
 
 	// 卷：两个 sizeLimit 的 emptyDir、tmp、Harbor 凭证 Secret
 	vols := map[string]corev1.Volume{}
