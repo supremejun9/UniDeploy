@@ -1,6 +1,8 @@
 # 数据库每日自动备份（R04）：CronJob 每天 02:00 用 pg_dump 产出 custom 格式 dump 到 PVC，
 # 保留最近 7 份；可选上传对象存储（S3 兼容，rclone），远程保留 30 天。
 # pg_dump / 上传失败时容器非零退出，Job 标记 Failed 触发告警/排障。
+# 备份逻辑在 db-backup-cronjob.sh（configMapGenerator 打包为 unideploy-db-backup-script），
+# 本地/异地成功记录分开写入 PVC（last_local_success / last_remote_success）。
 #
 # 对象存储为可选降级设计：unideploy-secrets 中 S3_BUCKET 为空 = 仅 PVC 备份；
 # 配置 S3_ENDPOINT / S3_BUCKET / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 后自动启用。
@@ -123,60 +125,10 @@ spec:
                     secretKeyRef:
                       name: unideploy-secrets
                       key: AWS_SECRET_ACCESS_KEY
-              command: ["/bin/sh", "-ec"]
-              args:
-                - |
-                  # 0. S3 部分配置拒绝：配了 endpoint/凭证却漏 bucket，等于运维以为有
-                  #    远端备份而实际只有本地——静默降级比失败更危险，直接 Fail 暴露
-                  if [ -z "$S3_BUCKET" ] && [ -n "$S3_ENDPOINT$AWS_ACCESS_KEY_ID$AWS_SECRET_ACCESS_KEY" ]; then
-                    echo "错误: S3_ENDPOINT/凭证已配置但 S3_BUCKET 为空——远端备份配置不完整，拒绝降级为仅本地备份" >&2
-                    exit 1
-                  fi
-                  # 0.5 rclone 远端配置：全部走环境变量（凭证不进 argv）。显式 endpoint +
-                  #     path-style 指向 S3 兼容服务；endpoint 为空才用 AWS 默认端点。
-                  #     RCLONE_CONFIG=/dev/null 避免去读镜像内不存在的配置文件
-                  export HOME=/tmp XDG_CACHE_HOME=/tmp/.cache RCLONE_CONFIG=/dev/null
-                  export RCLONE_CONFIG_BACKUP_TYPE=s3
-                  export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
-                  export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
-                  export RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true
-                  if [ -n "$S3_ENDPOINT" ]; then
-                    export RCLONE_CONFIG_BACKUP_ENDPOINT="$S3_ENDPOINT"
-                    export RCLONE_CONFIG_BACKUP_PROVIDER=Other
-                    export RCLONE_CONFIG_BACKUP_FORCE_PATH_STYLE=true
-                  fi
-                  TS=$(date +%Y%m%d_%H%M%S)
-                  OUT="/backups/unideploy_${TS}.dump"
-                  # 1. 全量备份：pg_dump 失败立即非零退出，Pod 标记 Failed 触发告警/排障
-                  pg_dump --format=custom --file="$OUT"
-                  # dump 非空校验：custom 格式归档至少含 header+toc，零字节=静默丢备份
-                  if [ ! -s "$OUT" ]; then
-                    echo "错误: pg_dump 产出为空文件 $OUT，按失败处理" >&2
-                    exit 1
-                  fi
-                  echo "本地备份成功: $OUT ($(du -h "$OUT" | cut -f1))"
-
-                  # 2. 上传对象存储（可选降级）：S3_BUCKET 为空 = 仅 PVC。
-                  #    上传失败保留本地文件（不进清理步骤）并退出非零，Job Failed 待人工补传
-                  if [ -n "$S3_BUCKET" ]; then
-                    # rclone copyto 上传后校验大小与哈希，不一致即非零退出
-                    /opt/bin/rclone copyto "$OUT" "backup:${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
-                    echo "远端备份成功: s3://${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
-
-                    # 3. 远程保留 30 天：--min-age 按对象修改时间筛，覆盖全部过期对象；
-                    #    --include 限定备份文件名，避免误删同前缀下的其他对象。
-                    #    清理只发生在本次上传确认成功之后；清理失败只告警不染红——
-                    #    备份本身有效，染色会误导值班去查备份而非保留策略
-                    /opt/bin/rclone delete --min-age 30d --include "unideploy_*.dump" \
-                      "backup:${S3_BUCKET}/unideploy/" \
-                      || echo "警告: 清理过期远程备份失败（不影响本次备份有效性）"
-                  else
-                    echo "S3_BUCKET 未配置，跳过对象存储上传（仅 PVC 保留 7 份）"
-                  fi
-
-                  # 4. 本地保留最近 7 份，其余删除（同样只在有效备份确认之后执行）
-                  ls -1t /backups/unideploy_*.dump 2>/dev/null | tail -n +8 | xargs -r rm -f --
-                  echo "本地保留 $(ls -1 /backups/unideploy_*.dump 2>/dev/null | wc -l | tr -d ' ') 份"
+              # 脚本独立成 deploy/k8s/db-backup-cronjob.sh（ConfigMap 挂载）：
+              # 失败语义与成功记录可单独 shellcheck/回归，见 scripts/tests/test-db-backup-cronjob.sh
+              command: ["/bin/sh"]
+              args: ["/opt/scripts/db-backup-cronjob.sh"]
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:
@@ -186,6 +138,9 @@ spec:
                   mountPath: /backups
                 - name: tools
                   mountPath: /opt/bin
+                - name: scripts
+                  mountPath: /opt/scripts
+                  readOnly: true
               resources:
                 requests:
                   cpu: 50m
@@ -199,3 +154,7 @@ spec:
                 claimName: unideploy-db-backup
             - name: tools
               emptyDir: {}
+            - name: scripts
+              configMap:
+                name: unideploy-db-backup-script
+                defaultMode: 0555

@@ -193,11 +193,17 @@
   - 文档：`docs/DEPLOYMENT.md`「数据库 TLS」补验收矩阵、「生产配置强校验」表列出 release 启动拒绝条件；`deploy/k8s/secrets.yaml` 与 `backend-deployment.yaml` 注释同步。错误输出只含变量名，不含凭据值。
   - 注：Grafana 默认口令不在 backend 启动路径（compose 已用 `${GRAFANA_ADMIN_PASSWORD:?}` 强制必填）；K8s 清单未内置 Grafana。
 
-### [ ] 21. 备份任务失败必须可见
+### [x] 21. 备份任务失败必须可见
 - 来源：审计。
 - 证据：`deploy/k8s/backup-cronjob.yaml` 中远端上传与 `|| true`。
 - 修法：缺 bucket/凭证或上传失败必须非零退出；本地备份和异地成功分开记录，清理不得先于有效备份确认。
 - 验收：空配置、权限拒绝、网络故障均触发失败与告警；成功备份在隔离环境实际恢复并校验历史数据。
+- 落地状态（2026-11-16）：
+  - 失败可见：历史提交 `e57969bb` 已去掉远端上传的 `|| true`，S3 部分配置拒绝执行、空 dump 失败、清理失败只告警。本轮把脚本从 YAML block scalar 抽出为 `deploy/k8s/db-backup-cronjob.sh`（base `configMapGenerator` 打包 `unideploy-db-backup-script`，CronJob 挂载 `/opt/scripts` 执行），补齐"bucket 已配但缺 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` 直接失败"（此前会进入 rclone 失败路径，错误信息不指向配置）。
+  - 分开记录：PVC 写 `last_local_success` / `last_remote_success`（时间戳/对象/大小），上传失败时本地记录保留、远端记录不写，且不执行远程清理；本地只保留 7 份发生在上传确认之后。
+  - 自动化回归：`scripts/tests/test-db-backup-cronjob.sh` 22 项断言全过（仅本地成功、缺 bucket、缺凭据、pg_dump 失败、空 dump、上传失败/权限拒绝、清理失败不染红、本地 7 份保留、告警日志）；`kubectl kustomize deploy/overlays/{dev,prod}` 均构建通过并含 ConfigMap。
+  - 恢复验证：`docs/RESTORE_DRILL.md` 演练一（compose 三脚本，28 表行数一致）与演练二（K8s CronJob → 对象存储 → `restore-job.yaml` s3:// 路径恢复隔离库，30/30 表行数一致、耗时 52s）已通过，满足"隔离环境实际恢复并校验历史数据"。
+  - 告警：Job Failed / 最近一次成功时间 / absent 规则见 `deploy/prometheus/alerts.yml` 的 `unideploy-backup` 组（第 22 项继续验证真实接收端）。
 
 ### [ ] 22. 打通告警链与备份新鲜度监控
 - 来源：审计。

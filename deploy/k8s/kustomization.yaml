@@ -3,6 +3,15 @@ kind: Kustomization
 
 namespace: unideploy
 
+# 备份脚本作为 ConfigMap 挂载（生产就绪第 21 项）：脚本独立成文件便于
+# shellcheck/回归测试，避免把关键失败语义埋在 YAML block scalar 里
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: unideploy-db-backup-script
+    files:
+      - db-backup-cronjob.sh
+
 resources:
   - backend-deployment.yaml
   - backend-pdb.yaml

@@ -501,6 +501,9 @@ kubectl -n unideploy-prod exec statefulset/unideploy-postgres -- \
 - 实现见 `deploy/k8s/backup-cronjob.yaml`（`pg_dump -Fc` custom 格式，支持并行恢复）；备份失败 Job 标记 Failed，`backoffLimit: 0` 不重试堆积；**失败与停摆告警见 `deploy/prometheus/alerts.yml` 的 `unideploy-backup` 组**（DatabaseBackupJobFailed / DatabaseBackupStale，依赖 kube-state-metrics，5.2）
 - **对象存储机制保留可选降级**（本地/演示形态可不配），但**生产环境必配**（P1-5.2）：PVC 与数据库同集群，磁盘故障时两者可能一起丢失——`unideploy-secrets` 中 `S3_BUCKET` 为空 = 仅 PVC 备份；配置 `S3_ENDPOINT` / `S3_BUCKET` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` 后自动启用异地上传
 - 上传失败时本地文件保留（不进清理步骤）、Job 非零退出，人工从 PVC 补传即可
+- **失败语义（生产就绪第 21 项）**：脚本独立为 `deploy/k8s/db-backup-cronjob.sh`，经 base kustomization 的 `configMapGenerator` 挂载到 `/opt/scripts`。以下情况一律非零退出、Job Failed、不写成功记录：S3 配了 endpoint/凭证但缺 bucket；配了 bucket 但缺 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`；`pg_dump` 失败；dump 为空；上传失败（权限拒绝/网络故障同路径，且不执行远程清理）。远程清理失败只告警不染红（备份本身有效）。
+- **成功分开记录**：PVC 下 `last_local_success`（时间戳/文件名/大小）与 `last_remote_success`（时间戳/URI/大小）分别写入，便于恢复时选择与排障核对"本地成功但异地失败"。
+- 回归：`scripts/tests/test-db-backup-cronjob.sh`（22 项断言，桩 `pg_dump`/`rclone` 覆盖上述全部失败路径与 7 份保留策略）；变更脚本后必须重跑。
 - 单机/Compose 形态用根目录 `scripts/db-backup/`（backup.sh / restore.sh / verify.sh）
 
 ### 恢复流程（手动 Job）
