@@ -578,6 +578,9 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 
 - `<org>` 为 GitHub 组织/用户名的小写形式（GHCR 路径必须全小写）。
 - base 清单（`deploy/k8s/`）中的 `IMAGE_TAG_PLACEHOLDER` 仅为占位，禁止直接 apply base。
+- **发布门禁（生产就绪第 23 项）**：`build-images` 的 `needs` 为 `backend`、`frontend`、`e2e`（Playwright 冒烟）、`config-scan`，并仅限 `push` 到 `main`。任一依赖失败、取消或因条件跳过，GitHub Actions 默认跳过下游 job——不会在测试未过时产出镜像（不写 `if: always()` 是刻意的）。
+- `config-scan` 内容：`promtool check config`（compose/k8s 配置，规则文件按容器内绝对路径挂载、k8s bearer token 用占位文件）与 `check rules`（`alerts.yml` + `alerts-k8s.yml`）；`kubeconform -strict` 覆盖 base 与 `deploy/overlays/*` 全部渲染结果，并带未知字段负向样例——若 strict 未拒绝该样例则构建失败，防止"严格校验"空转。
+- 备份脚本回归（`scripts/tests/test-db-backup-cronjob.sh`）同属 config-scan，备份失败语义变更必须同步更新断言。
 - CI 的 `build-images` job 仅在 `main` 分支 push 触发；PR 阶段只跑测试与配置扫描，不产镜像。
 
 ## Native Builder 构建引擎

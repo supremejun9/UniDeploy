@@ -216,10 +216,16 @@
   - 文档：`docs/DEPLOYMENT.md`「告警链实测记录」表与 compose/K8s 加载差异；`deploy/prometheus/README.md` 文件清单与加载方式同步。
   - 历史修复沿用：`e57969bb`（新鲜度按最近成功时间、absent 守卫、compose receiver 缺省拒绝、k8s backend target 修正）。
 
-### [ ] 23. CI 清单严格校验与 E2E 发布门禁
+### [x] 23. CI 清单严格校验与 E2E 发布门禁
 - 来源：审计、补充。
 - 修法：kubeconform 加 -strict，覆盖所有 overlay；生产镜像构建/发布依赖对应 E2E 门禁，检查 needs、if 和分支条件，防止失败或跳过仍发布。
 - 验收：插入未知字段的负向样例被拒；E2E 失败阻止发布；允许的非发布构建行为保持明确。严格校验作为 A1/A2 的前置子步骤提前完成，不重复计工。
+- 落地状态（2026-11-16）：
+  - 发布门禁：`build-images` 的 `needs` 从 `[backend, frontend, config-scan]` 增加 `e2e`（Playwright 登录→部署→审批→回滚），仍限定 `push` 到 `main`；任一依赖失败/取消/条件跳过时 Actions 默认跳过下游，不会产出镜像。PR 与 `xueyanjun` 等分支只跑检查不发布，行为明确。
+  - 严格校验：`kubeconform -strict` 从固定 base/dev/prod 改为遍历 `deploy/k8s` + 全部 `deploy/overlays/*`；本地实测 83 个资源 Valid 83 / Invalid 0。新增负向样例步骤：向 Deployment 容器注入未知字段，若 `-strict` 未拒绝则 CI 失败（本地实测被拒：`additionalProperties 'unknownFieldForStrictCheck' not allowed`）。
+  - promtool 由"必然失败"修好：规则文件是容器内绝对路径（`/etc/prometheus/alerts*.yml`），原命令挂载 `/check` 导致 `check config` 报文件不存在；改为复制到临时目录挂到 `/etc/prometheus`，并用占位 `metrics_token` 通过 k8s 配置的 bearer token 校验。`check rules` 同时校验 `alerts.yml` 与 `alerts-k8s.yml`（14+5 条）。本地 compose/k8s 配置校验均 SUCCESS。
+  - 备份脚本 22 项回归纳入 config-scan，避免失败语义回退。
+  - 文档：`docs/DEPLOYMENT.md`「K8s 镜像发布」补发布门禁与 config-scan 内容说明。
 
 ### [ ] 24. 测试数据库隔离
 - 来源：清单、补充。
