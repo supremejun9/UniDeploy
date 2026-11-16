@@ -357,6 +357,14 @@ kind 双副本回归（leader 不动、PID 不变）：击杀 follower 后孤儿
 （created+succeeded 各恰一条）、互斥释放（新受理 201）、扫描日志 `recovered=1`、
 启动恢复在跑的记录被正确跳过（无重复恢复日志）。
 
+**发现 38 修复（012762e8）**：事件发布纳入租约 fencing。引擎侧终态/级联 skip 事件仅在
+fenced 落库成功后发布，`ErrLeaseLost` 一律静默且不再空重试；服务侧触发 goroutine 只在
+run 已终态时发布终态事件（修复「以 running 状态发假 pipeline.failed」的根因），接管重放
+按同一终态守卫补发布（对偶修复：接管完成的 run 此前无人发 succeeded），终态事件按 run
+判重防双发。kind 双副本回归：触发落 follower、冻结 owner → leader 接管（37.7 s，gen=2）→
+解冻，run 收敛 success ↔ 事件**恰一条 `pipeline.succeeded`**（running×2+success×2），
+零 failed/skipped 假事件——E5-3 的 13.63 s 矛盾窗口消除。
+
 ### 演练后清理
 
 drill values/generic chart 临时改动（Recreate、progressDeadlineSeconds）已 revert；工作负载已
