@@ -127,16 +127,16 @@ func TestParseSSHConfig(t *testing.T) {
 	})
 }
 
-func TestExpandVars(t *testing.T) {
+func TestExpandVarsSSH(t *testing.T) {
 	vars := map[string]string{"IMAGE_REF": "app:v1"}
-	if got := expandVars("${IMAGE_REF}", vars); got != "app:v1" {
-		t.Errorf("expandVars = %q, want app:v1", got)
+	if got, err := ExpandVars("${IMAGE_REF}", vars); err != nil || got != "app:v1" {
+		t.Errorf("ExpandVars = %q, %v; want app:v1", got, err)
 	}
-	if got := expandVars("harbor/${NOPE}:v1", vars); got != "harbor/${NOPE}:v1" {
-		t.Errorf("未匹配占位符应原样保留, got %q", got)
+	if _, err := ExpandVars("harbor/${NOPE}:v1", vars); err == nil {
+		t.Error("未定义变量必须失败（19d：不再原样保留）")
 	}
-	if got := expandVars("no-vars", vars); got != "no-vars" {
-		t.Errorf("无占位符应原样返回, got %q", got)
+	if got, err := ExpandVars("no-vars", vars); err != nil || got != "no-vars" {
+		t.Errorf("无占位符应原样返回, got %q err=%v", got, err)
 	}
 }
 

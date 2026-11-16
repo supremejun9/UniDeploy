@@ -654,6 +654,58 @@ func TestEngineVariablesCarryOutputs(t *testing.T) {
 	}
 }
 
+// ---------- 19d：并行上游同名产出冲突 ----------
+// 同名键同值可合并；不同值必须显式失败并指明冲突节点，不得按依赖顺序静默择一
+func TestEngineVariablesParallelConflict(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell"),
+		def("join", "shell", "a", "b"),
+	}
+	sameVal := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": func(_ context.Context, tc *TaskContext) error {
+			tc.ReportOutput("IMAGE_REF", "harbor/dist/app:v1")
+			return nil
+		},
+		"b": func(_ context.Context, tc *TaskContext) error {
+			tc.ReportOutput("IMAGE_REF", "harbor/dist/app:v1")
+			return nil
+		},
+		"join": func(_ context.Context, tc *TaskContext) error { return nil },
+	})
+	if err := sameVal.engine.Run(context.Background(), sameVal.runID); err != nil {
+		t.Fatalf("同名同值不应失败: %v", err)
+	}
+	if got := sameVal.store.runStatus(t, sameVal.runID); got != model.PipelineRunStatusSuccess {
+		t.Errorf("同名同值 run status = %q, want success", got)
+	}
+
+	diff := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": func(_ context.Context, tc *TaskContext) error {
+			tc.ReportOutput("IMAGE_REF", "harbor/dist/app:v1")
+			return nil
+		},
+		"b": func(_ context.Context, tc *TaskContext) error {
+			tc.ReportOutput("IMAGE_REF", "harbor/dist/app:v2")
+			return nil
+		},
+		"join": func(_ context.Context, tc *TaskContext) error { return nil },
+	})
+	if err := diff.engine.Run(context.Background(), diff.runID); err != nil {
+		t.Fatalf("Run() 应返回 nil（节点失败收敛为 state），got %v", err)
+	}
+	if got := diff.store.runStatus(t, diff.runID); got != model.PipelineRunStatusFailed {
+		t.Fatalf("冲突 run status = %q, want failed", got)
+	}
+	var all string
+	for _, l := range diff.store.LogLines(context.Background(), diff.nodeRunID("join")) {
+		all += l
+	}
+	if !strings.Contains(all, "IMAGE_REF") || !strings.Contains(all, "冲突") {
+		t.Errorf("冲突应显式日志指明变量与节点, got %q", all)
+	}
+}
+
 // ---------- 日志缓冲实证：60 行日志经阈值刷盘 + 终态强制刷盘后完整落库 ----------
 func TestEngineLogBufferFlush(t *testing.T) {
 	defs := []*model.PipelineNode{def("a", "shell")}

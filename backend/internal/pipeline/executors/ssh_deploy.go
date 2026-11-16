@@ -56,7 +56,6 @@ var (
 	// 不含任何 shell 元字符（空白/引号/;/&/|/$/` 均被拒绝）
 	imageRefChars = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$`)
 	portSegRe     = regexp.MustCompile(`^([0-9]{1,5})(:[0-9]{1,5})?(/[a-z]+)?$`)
-	varRefRe      = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 )
 
 // SSHDeployExecutor SSH 部署节点：平台后端不直连目标机，而是在集群内拉起
@@ -258,7 +257,9 @@ func parseSSHConfig(cfg model.JSONMap, vars map[string]string) (*sshConfig, erro
 	default:
 		return nil, fmt.Errorf("auth_type 仅支持 password/private_key: %q", c.authType)
 	}
-	c.image = expandVars(c.image, vars)
+	if c.image, err = ExpandVars(c.image, vars); err != nil {
+		return nil, fmt.Errorf("镜像变量解析失败: %w", err)
+	}
 	if !sshHostPattern.MatchString(c.host) {
 		return nil, fmt.Errorf("host 非法（仅允许域名或 IPv4）: %s", c.host)
 	}
@@ -278,16 +279,6 @@ func parseSSHConfig(cfg model.JSONMap, vars map[string]string) (*sshConfig, erro
 	// 不进命令行（ssh 参数只传挂载路径），无需白名单
 	c.knownHosts = configStr(cfg, "known_hosts")
 	return c, nil
-}
-
-// expandVars 将 ${KEY} 替换为 Variables 同名值；无对应变量的占位符原样保留
-func expandVars(s string, vars map[string]string) string {
-	return varRefRe.ReplaceAllStringFunc(s, func(m string) string {
-		if v, ok := vars[m[2:len(m)-1]]; ok {
-			return v
-		}
-		return m
-	})
 }
 
 // parsePortMappings 校验端口映射串（"8080:80 443:443/udp"），返回规范化段列表
@@ -332,7 +323,7 @@ func remoteCommand(cfg *sshConfig) string {
 	return b.String()
 }
 
-// shQuote shell 单引号安全包裹：内部单引号以 '\'' 续接（与前端 shellQuote 同规则）
+// shQuote shell 单引号安全包裹：内部单引号以 '\” 续接（与前端 shellQuote 同规则）
 func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

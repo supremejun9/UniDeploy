@@ -51,13 +51,19 @@ func startFakeWebhook(t *testing.T, status int, body string) (*httptest.Server, 
 	return server, func() map[string]any { return got }
 }
 
-func TestInterpolateVars(t *testing.T) {
-	got := interpolateVars("发布 ${APP} 到 ${ENV}，镜像 ${IMAGE_REF}", map[string]string{
-		"APP": "demo", "IMAGE_REF": "harbor/dist/demo:v1",
+func TestExpandVarsNotify(t *testing.T) {
+	got, err := ExpandVars("发布 ${APP} 到 ${ENV}，镜像 ${IMAGE_REF}", map[string]string{
+		"APP": "demo", "ENV": "prod", "IMAGE_REF": "harbor/dist/demo:v1",
 	})
-	want := "发布 demo 到 ${ENV}，镜像 harbor/dist/demo:v1"
+	if err != nil {
+		t.Fatalf("全部变量已定义应成功: %v", err)
+	}
+	want := "发布 demo 到 prod，镜像 harbor/dist/demo:v1"
 	if got != want {
-		t.Errorf("interpolateVars = %q, want %q（未定义占位保持原样）", got, want)
+		t.Errorf("ExpandVars = %q, want %q", got, want)
+	}
+	if _, err := ExpandVars("发布到 ${ENV}", map[string]string{"APP": "demo"}); err == nil {
+		t.Fatal("引用未定义变量必须失败（19d）")
 	}
 }
 

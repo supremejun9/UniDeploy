@@ -670,11 +670,15 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 	if rn != nil {
 		attempt = rn.Attempt
 	}
+	vars, varErr := s.buildVariables(node)
+	if varErr != nil {
+		return varErr, "", nil
+	}
 	taskCtx := &TaskContext{
 		RunID:        s.runID,
 		NodeRunID:    nodeRunID,
 		Node:         node,
-		Variables:    s.buildVariables(node),
+		Variables:    vars,
 		ResumeRef:    s.resumedRefs[node.NodeName],
 		Attempt:      attempt,
 		ReportStatus: s.reportStatusFunc(nodeRunID),
@@ -688,18 +692,38 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 	return exec.Execute(execCtx, taskCtx), externalRef, outputs
 }
 
-// buildVariables 合并变量：基底（全局变量+触发参数）→ 直接前置 outputs（覆盖同名键）
-func (s *scheduler) buildVariables(node *model.PipelineNode) map[string]string {
+// buildVariables 合并变量（生产就绪第 19d 项，优先级从低到高）：
+// 全局变量 < 触发参数（两者在 run 创建时已合并进 baseVars）< 直接上游 outputs。
+// 并行上游产出同名键且值不同时显式失败，而不是按依赖顺序静默择一——
+// 后者会让下游拿到不可预期的值且无法追溯来源
+func (s *scheduler) buildVariables(node *model.PipelineNode) (map[string]string, error) {
 	vars := make(map[string]string, len(s.baseVars))
 	maps.Copy(vars, s.baseVars)
+	producer := map[string]string{}
+	var conflict error
 	s.mu.Lock()
 	for _, dep := range node.DependsOn {
 		for k, v := range s.outputs[dep] {
-			vars[k] = fmt.Sprintf("%v", v)
+			val := fmt.Sprintf("%v", v)
+			if prev, ok := producer[k]; ok {
+				if vars[k] != val {
+					conflict = fmt.Errorf("节点 %s 的上游变量 %s 冲突：%s 与 %s 产出不同值（%q vs %q），请在上游改名",
+						node.NodeName, k, prev, dep, vars[k], val)
+				}
+				continue
+			}
+			producer[k] = dep
+			vars[k] = val
+		}
+		if conflict != nil {
+			break
 		}
 	}
 	s.mu.Unlock()
-	return vars
+	if conflict != nil {
+		return nil, conflict
+	}
+	return vars, nil
 }
 
 // logFlushLines 节点日志缓冲阈值：达到即刷盘一次（终态强制刷盘另计）。

@@ -163,7 +163,7 @@ type TaskContext struct {
 	RunID       uuid.UUID
 	NodeRunID   uuid.UUID          // ➕ 定位 pipeline_run_nodes 行（上报/日志/外部引用都挂它）
 	Node        *model.PipelineNode
-	Variables   map[string]string  // 全局变量 + 触发参数 + 上游节点 outputs（键冲突时后者覆盖前者）
+	Variables   map[string]string  // 全局变量 < 触发参数 < 直接上游 outputs；并行上游同名产出冲突显式失败（见 §8）
 	ReportStatus func(status string)   // running/success/failed/aborted（skipped 由引擎写，不经执行器）
 	WriteLog     func(content string)  // 引擎侧加时间戳前缀、截断、落 log_snapshot 并推 WS
 	SetExternalRef func(ref string)    // ➕ 执行器拉起 K8s Job 后回报，前端日志流凭它定位
@@ -314,3 +314,15 @@ flowchart TB
 
 - 本期：迁移 SQL、GORM model、engine.go 接口与类型、repository 契约、拓扑预检函数。
 - 不做：Engine 调度循环实现、四种执行器实现、前端编排画布、`on_failure` 失败策略建模。
+
+## 8. 变量解析与冲突（生产就绪第 19d 项）
+
+优先级（低 → 高，后者覆盖前者）：
+
+1. 全局变量 `pipelines.variables`；
+2. 触发参数（run 创建时合并进 `run.Parameters`，仅非空值覆盖）；
+3. 直接上游节点 `outputs`（`ReportOutput`，无论值是否为空均覆盖）。
+
+并行上游产出同名键时，值相同可合并；值不同则下游节点派发前**显式失败**，错误信息指明下游节点、变量名与两个上游节点及各自值。不按 `depends_on` 顺序静默择一——那会让下游拿到不可预期值且无法追溯来源。
+
+执行器插值统一走 `executors.ExpandVars`（`${NAME}`，`[A-Za-z_][A-Za-z0-9_]*`）：引用未定义变量立即失败并列出缺失变量名，不再把 `${...}` 原样带进镜像引用/通知消息。`notify` 与 `ssh_deploy`（镜像字段）均已切换到该函数，新增执行器应复用之。
