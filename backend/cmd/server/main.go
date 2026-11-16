@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
-	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
@@ -307,6 +307,8 @@ func main() {
 	)
 	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
+	// 流水线保存期同样校验绑定凭证存在（生产就绪第 12 项，与执行期解析同源）
+	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
 	pipelineSvc.RegisterProvider(nativeProvider)
 
 	// 对象存储（S3 兼容，git_clone 工作区中转）：未配置时降级为 Disabled，

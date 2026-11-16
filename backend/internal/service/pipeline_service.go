@@ -51,6 +51,9 @@ type PipelineService struct {
 	events *repository.PlatformEventRepository
 	// gitlabRepos GitLab 仓库接入配置（可选）：读取应用源码仓分支/Tag 列表
 	gitlabRepos *repository.GitLabRepoRepository
+	// buildCreds 构建凭证库（可选，main 装配）：native 流水线保存时校验绑定凭证存在，
+	// 与触发/执行期的凭证解析保持同一授权事实（撤权后重试在解析处拒绝）
+	buildCreds *repository.BuildCredentialRepository
 	// gitRefsCache 分支/Tag 列表缓存（ListGitRefs 专用）：get 命中返回共享指针，
 	// 调用方只读，不得 append/修改（缓存内引用同一底层数组）
 	gitRefsCache *simpleTTLCache[*GitRefs]
@@ -88,6 +91,31 @@ func NewPipelineService(
 		s.RegisterProvider(provider)
 	}
 	return s
+}
+
+// SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
+func (s *PipelineService) SetBuildCredentials(r *repository.BuildCredentialRepository) {
+	s.buildCreds = r
+}
+
+// validateBuildCredentials 保存期校验绑定的构建凭证存在（生产就绪第 12 项）：
+// 与触发/执行期解析同一事实来源，缺失/已删直接拒绝，避免配置期写入注定失败的绑定
+func (s *PipelineService) validateBuildCredentials(ctx context.Context, nativeConfig model.ParamMap) error {
+	ids := splitIDs(strings.TrimSpace(nativeConfig["build_credential_ids"]))
+	if len(ids) == 0 {
+		return nil
+	}
+	if s.buildCreds == nil {
+		return errx.ServiceUnavailable("构建凭证库不可用，无法校验流水线绑定")
+	}
+	creds, err := s.buildCreds.FindByIDs(ctx, ids)
+	if err != nil {
+		return errx.ServiceUnavailable("读取构建凭证失败，请稍后重试")
+	}
+	if len(creds) != len(ids) {
+		return errx.Validation("绑定的构建凭证不存在或已被删除: " + strings.Join(missingIDs(ids, creds), ", "))
+	}
+	return nil
 }
 
 // RegisterProvider 注册构建引擎（构造期注入；同名覆盖，最新注册生效）
@@ -206,6 +234,11 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 	nativeConfig := in.NativeConfig
 	if nativeConfig == nil {
 		nativeConfig = model.ParamMap{}
+	}
+	if provider == model.PipelineProviderNative {
+		if err := s.validateBuildCredentials(ctx, nativeConfig); err != nil {
+			return nil, false, err
+		}
 	}
 	// 变量：nil 不动存量；非 nil 全量覆盖（空 key 拒绝，防配置期写入不可引用的哑变量）
 	pipelineVariables := model.JSONMap(nil)
