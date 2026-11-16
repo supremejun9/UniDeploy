@@ -363,6 +363,9 @@ func (r *PipelineRepository) SaveNodeOutputs(ctx context.Context, nodeRunID uuid
 
 // FinishRun 聚合终态落 pipeline_runs（fencing：仅本租约持有者且 active 可收敛，
 // 幂等防覆盖）；同时消费持久化取消请求（cancel_requested 清 false）并释放租约。
+// 同事务收敛附属状态（发现 44）：仍 pending/running 的节点行按引擎级联语义
+// 收敛（pending → skipped、running → aborted）、未决审批单收敛 expired——
+// 自杀/取消路径的收敛写库可能撞上 DB 故障丢失，终态写入点做最后一道兜底。
 // duration_seconds 由 finished_at - started_at 推算。
 // failed 时从首个失败节点日志提取 [失败] 摘要生成 FailureDetail，供前端失败诊断展示
 func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, status string, lease pipeline.RunLease) error {
@@ -371,36 +374,110 @@ func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, sta
 	if status == model.PipelineRunStatusFailed {
 		detail = r.dagFailureDetail(ctx, runID.String())
 	}
-	updates := map[string]any{
-		"status":           status,
-		"finished_at":      now,
-		"duration_seconds": gorm.Expr(
-			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) ELSE NULL END",
-			now,
-		),
-		// 消费取消请求 + 释放租约：终态即最终事实，owner/expires 清空、代次保留供审计
-		"cancel_requested": false,
-		"lease_owner":      nil,
-		"lease_expires_at": nil,
-		"updated_at":       now,
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		updates := map[string]any{
+			"status":           status,
+			"finished_at":      now,
+			"duration_seconds": gorm.Expr(
+				"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) ELSE NULL END",
+				now,
+			),
+			// 消费取消请求 + 释放租约：终态即最终事实，owner/expires 清空、代次保留供审计
+			"cancel_requested": false,
+			"lease_owner":      nil,
+			"lease_expires_at": nil,
+			"updated_at":       now,
+		}
+		if detail != nil {
+			updates["failure_detail"] = *detail
+		}
+		res := tx.Model(&model.PipelineRun{}).
+			Where("id = ? AND lease_owner = ? AND lease_generation = ? AND status IN ?",
+				runID.String(), lease.Owner, lease.Generation, []string{
+					model.PipelineRunStatusPending,
+					model.PipelineRunStatusRunning,
+				}).
+			Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return fmt.Errorf("%w: run %s FinishRun(%s)", pipeline.ErrLeaseLost, runID, status)
+		}
+		return convergeRunSideState(tx, runID.String(), now)
+	})
+	return err
+}
+
+// convergeRunSideState 运行终态的附属状态收敛（事务内复用，发现 44）：
+// ① 节点行 pending → skipped、running → aborted（带 finished_at/时长）；
+// ② 未决审批单 → expired。正常路径两者均 0 行命中，仅兜底自杀/取消/接管
+// 直落终态时遗留的悬挂行
+func convergeRunSideState(tx *gorm.DB, runID string, now time.Time) error {
+	if err := tx.Exec(
+		`UPDATE pipeline_run_nodes SET status = ?, finished_at = ?,
+		        duration_seconds = GREATEST(0,
+		            EXTRACT(EPOCH FROM (?::timestamptz - COALESCE(started_at, created_at)))::int),
+		        updated_at = ?
+		 WHERE run_id = ? AND status = ?`,
+		model.NodeStatusSkipped, now, now, now, runID, model.NodeStatusPending).Error; err != nil {
+		return err
 	}
-	if detail != nil {
-		updates["failure_detail"] = *detail
+	if err := tx.Exec(
+		`UPDATE pipeline_run_nodes SET status = ?, finished_at = ?,
+		        duration_seconds = GREATEST(0,
+		            EXTRACT(EPOCH FROM (?::timestamptz - COALESCE(started_at, created_at)))::int),
+		        updated_at = ?
+		 WHERE run_id = ? AND status = ?`,
+		model.NodeStatusAborted, now, now, now, runID, model.NodeStatusRunning).Error; err != nil {
+		return err
 	}
-	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
-		Where("id = ? AND lease_owner = ? AND lease_generation = ? AND status IN ?",
-			runID.String(), lease.Owner, lease.Generation, []string{
-				model.PipelineRunStatusPending,
-				model.PipelineRunStatusRunning,
-			}).
-		Updates(updates)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w: run %s FinishRun(%s)", pipeline.ErrLeaseLost, runID, status)
-	}
-	return nil
+	return tx.Exec(
+		`UPDATE pipeline_approvals SET status = ?, updated_at = ?
+		 WHERE run_id = ? AND status = ?`,
+		model.ApprovalStatusExpired, now, runID, model.ApprovalStatusPending).Error
+}
+
+// ConvergeRunSideState 附属状态收敛的独立入口（发现 44）：取消请求直落终态
+// （CancelDAGRun 的 pending 分支、接管扫描的 cancel 分支）不经过引擎 FinishRun，
+// 节点行/审批单由本方法收敛
+func (r *PipelineRepository) ConvergeRunSideState(ctx context.Context, runID string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return convergeRunSideState(tx, runID, time.Now())
+	})
+}
+
+// ExpirePendingOfTerminalRuns 清理器兜底（发现 39/44）：所属运行已终态的
+// pending 审批单永不再被执行器消费（执行器随运行终态退出），批量收敛 expired
+func (r *PipelineRepository) ExpirePendingOfTerminalRuns(ctx context.Context, now time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Exec(
+		`UPDATE pipeline_approvals SET status = ?, updated_at = ?
+		 WHERE status = ?
+		   AND EXISTS (SELECT 1 FROM pipeline_runs r
+		               WHERE r.id = pipeline_approvals.run_id AND r.status IN (?, ?, ?))`,
+		model.ApprovalStatusExpired, now, model.ApprovalStatusPending,
+		model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted)
+	return res.RowsAffected, res.Error
+}
+
+// ConvergeNodesOfTerminalRuns 清理器兜底（发现 44）：所属运行已终态但节点行
+// 仍 pending/running（终态写入撞上 DB 故障永久丢失的收敛）批量收敛——
+// pending → skipped、running → aborted
+func (r *PipelineRepository) ConvergeNodesOfTerminalRuns(ctx context.Context, now time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Exec(
+		`UPDATE pipeline_run_nodes SET status = CASE WHEN status = ? THEN ? ELSE ? END,
+		        finished_at = ?,
+		        duration_seconds = GREATEST(0,
+		            EXTRACT(EPOCH FROM (?::timestamptz - COALESCE(started_at, created_at)))::int),
+		        updated_at = ?
+		 WHERE status IN (?, ?)
+		   AND EXISTS (SELECT 1 FROM pipeline_runs r
+		               WHERE r.id = pipeline_run_nodes.run_id AND r.status IN (?, ?, ?))`,
+		model.NodeStatusPending, model.NodeStatusSkipped, model.NodeStatusAborted,
+		now, now, now,
+		model.NodeStatusPending, model.NodeStatusRunning,
+		model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted)
+	return res.RowsAffected, res.Error
 }
 
 // PrepareRunRetry 失败重试前置：run 置回 running 并清 failure_detail；

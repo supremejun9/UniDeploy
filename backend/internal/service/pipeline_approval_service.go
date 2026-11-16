@@ -32,58 +32,83 @@ func NewPipelineApprovalService(
 
 // loadNodeApproval 归属与状态校验：节点运行行存在且属于该 run（否则 404），
 // 审批单存在（否则 404「该节点未关联审批单」）
-func (s *PipelineApprovalService) loadNodeApproval(ctx context.Context, runID, nodeRunID string) (*model.PipelineApproval, error) {
+func (s *PipelineApprovalService) loadNodeApproval(ctx context.Context, runID, nodeRunID string) (*model.PipelineApproval, *model.PipelineRunNode, error) {
 	node, err := s.pipelines.FindRunNodeByID(ctx, nodeRunID)
 	if err != nil {
 		if errors.Is(err, model.ErrPipelineRunNodeNotFound) {
-			return nil, errx.NotFound("运行节点不存在")
+			return nil, nil, errx.NotFound("运行节点不存在")
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if node.RunID != runID {
-		return nil, errx.NotFound("运行节点不存在")
+		return nil, nil, errx.NotFound("运行节点不存在")
 	}
 	approval, err := s.approvals.FindByNodeRunID(ctx, nodeRunID)
 	if err != nil {
 		if errors.Is(err, model.ErrApprovalNotFound) {
-			return nil, errx.NotFound("该节点未关联审批单")
+			return nil, nil, errx.NotFound("该节点未关联审批单")
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return approval, nil
+	return approval, node, nil
 }
 
 // GetNodeApproval 审批单详情（运行详情页审批面板数据源）
 func (s *PipelineApprovalService) GetNodeApproval(ctx context.Context, runID, nodeRunID string) (*model.PipelineApproval, error) {
-	return s.loadNodeApproval(ctx, runID, nodeRunID)
+	approval, _, err := s.loadNodeApproval(ctx, runID, nodeRunID)
+	return approval, err
+}
+
+// ensureDecidable 裁决前置守卫（发现 39）：审批接口此前只看单据自身状态，
+// 不看运行态与截止时间——aborted 运行的 gate 仍可被审批通过翻成 approved。
+// 收敛：① run 已终态或节点已终态 → 409 审批不再生效；② pending 单已过
+// 截止时间 → 先落 expired 再 409。返回审批单与运行行（Approve 的自审批防护用）
+func (s *PipelineApprovalService) ensureDecidable(ctx context.Context, runID, nodeRunID string) (*model.PipelineApproval, *model.PipelineRun, error) {
+	approval, node, err := s.loadNodeApproval(ctx, runID, nodeRunID)
+	if err != nil {
+		return nil, nil, err
+	}
+	run, err := s.pipelines.FindRunByID(ctx, runID)
+	if err != nil {
+		if errors.Is(err, model.ErrPipelineRunNotFound) {
+			return nil, nil, errx.NotFound("流水线运行记录不存在")
+		}
+		return nil, nil, err
+	}
+	if model.IsTerminalPipelineStatus(run.Status) {
+		return nil, nil, errx.Conflict("流水线运行已结束，审批不再生效")
+	}
+	switch node.Status {
+	case model.NodeStatusSuccess, model.NodeStatusFailed, model.NodeStatusAborted, model.NodeStatusSkipped:
+		return nil, nil, errx.Conflict("运行节点已结束，审批不再生效")
+	}
+	if approval.Status == model.ApprovalStatusPending && time.Now().After(approval.ExpiresAt) {
+		_, _ = s.approvals.Expire(ctx, approval.ID, time.Now())
+		return nil, nil, errx.Conflict("审批已超过截止时间")
+	}
+	return approval, run, nil
 }
 
 // ensureNotRunTrigger 自审批防护：审批人是运行发起人（pipeline_runs.triggered_by
 // 存 username）时拒绝通过操作，文案对齐部署审批先例
-func (s *PipelineApprovalService) ensureNotRunTrigger(ctx context.Context, runID string, user middleware.CurrentUser) error {
-	run, err := s.pipelines.FindRunByID(ctx, runID)
-	if err != nil {
-		if errors.Is(err, model.ErrPipelineRunNotFound) {
-			return errx.NotFound("流水线运行记录不存在")
-		}
-		return err
-	}
+func (s *PipelineApprovalService) ensureNotRunTrigger(run *model.PipelineRun, user middleware.CurrentUser) error {
 	if run.TriggeredBy == user.Username {
 		return errx.Forbidden("不允许审批自己发起的流水线运行")
 	}
 	return nil
 }
 
-// ApproveNode 审批通过：校验审批人 → pending 条件更新；已处理报 409。
+// ApproveNode 审批通过：裁决守卫（运行态/节点态/截止时间，发现 39）→
+// 自审批防护 → pending 条件更新；已处理报 409。
 // 自审批防护对齐部署审批基线（operator != approver）：发起人不可通过自己
 // 发起的运行，校验先于 approvers 命中判定，username 与 role 两条命中路径
 // 均被拦截。reject 无此限制（部署审批 Reject 语义允许发起人拒绝）
 func (s *PipelineApprovalService) ApproveNode(ctx context.Context, runID, nodeRunID string, user middleware.CurrentUser, comment string) (*model.PipelineApproval, error) {
-	approval, err := s.loadNodeApproval(ctx, runID, nodeRunID)
+	approval, run, err := s.ensureDecidable(ctx, runID, nodeRunID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensureNotRunTrigger(ctx, runID, user); err != nil {
+	if err := s.ensureNotRunTrigger(run, user); err != nil {
 		return nil, err
 	}
 	if !approval.Approvers.Contains(user.Username) && !approval.Approvers.Contains(user.Role) {
@@ -102,12 +127,12 @@ func (s *PipelineApprovalService) ApproveNode(ctx context.Context, runID, nodeRu
 	return s.approvals.FindByNodeRunID(ctx, nodeRunID)
 }
 
-// RejectNode 审批拒绝：意见必填（对齐部署审批），其余同 ApproveNode
+// RejectNode 审批拒绝：意见必填（对齐部署审批），裁决守卫同 ApproveNode
 func (s *PipelineApprovalService) RejectNode(ctx context.Context, runID, nodeRunID string, user middleware.CurrentUser, comment string) (*model.PipelineApproval, error) {
 	if strings.TrimSpace(comment) == "" {
 		return nil, errx.Validation("拒绝时必须填写原因")
 	}
-	approval, err := s.loadNodeApproval(ctx, runID, nodeRunID)
+	approval, _, err := s.ensureDecidable(ctx, runID, nodeRunID)
 	if err != nil {
 		return nil, err
 	}

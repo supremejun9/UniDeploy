@@ -1529,6 +1529,14 @@ func (s *DeploymentService) SweepOrphanedDeployments(ctx context.Context) (recov
 	return s.recoverActiveDeployments(ctx, true)
 }
 
+// RejectOrphanDAGDeployments 清理器兜底（发现 44）：DAG 部署节点创建的
+// pending_approval 记录所属运行已终态时，审批结果无人消费，记录悬挂占用
+// app+env 在途互斥（新部署全部 409，未配审批超时的环境此前永久锁死），
+// 批量拒绝释放。返回拒绝的记录数
+func (s *DeploymentService) RejectOrphanDAGDeployments(ctx context.Context) (int64, error) {
+	return s.deploys.RejectDAGDeploymentsOfTerminalRuns(ctx, time.Now())
+}
+
 func (s *DeploymentService) recoverActiveDeployments(ctx context.Context, sweepMode bool) (recovered int, expired int, err error) {
 	records, err := s.deploys.ListByStatuses(ctx, []string{
 		model.DeploymentStatusPending,

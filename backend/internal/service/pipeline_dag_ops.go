@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -40,6 +41,10 @@ func (s *PipelineService) CancelDAGRun(ctx context.Context, runID string) (*mode
 		// 与引擎启动竞态时 FinishRun 的 fencing 守卫保证终态不被覆盖
 		if _, err := s.pipelines.UpdateRunStatusIfActive(ctx, runID, model.PipelineRunStatusAborted, nil, nil, nil); err != nil {
 			return nil, err
+		}
+		// 直落终态不经引擎 FinishRun：节点行/审批单在此收敛（发现 44）
+		if cerr := s.pipelines.ConvergeRunSideState(ctx, runID); cerr != nil {
+			logger.L.Warn("DAG pending 运行落终态后附属状态收敛失败", zap.String("run", runID), zap.Error(cerr))
 		}
 	case model.PipelineRunStatusRunning:
 		// 先落持久化取消请求（幂等）：无论 owner 在哪个副本，请求都是权威信号。
@@ -143,6 +148,10 @@ func (s *PipelineService) TakeOverStaleDAGRuns(ctx context.Context, replayCtx co
 			}
 			if ok {
 				aborted++
+				// 直落终态不经引擎 FinishRun：节点行/审批单在此收敛（发现 44）
+				if cerr := s.pipelines.ConvergeRunSideState(ctx, run.ID); cerr != nil {
+					logger.L.Warn("DAG 取消收敛后附属状态收敛失败", zap.String("run", run.ID), zap.Error(cerr))
+				}
 			}
 			continue
 		}
@@ -156,4 +165,22 @@ func (s *PipelineService) TakeOverStaleDAGRuns(ctx context.Context, replayCtx co
 		logger.L.Info("接管过期租约的 DAG 运行", zap.String("run", run.ID), zap.String("prev_owner", run.LeaseOwner))
 	}
 	return taken, aborted, nil
+}
+
+// SweepTerminalRunOrphans 审批单/节点行清理器（发现 39/44，leader 周期任务兜底）：
+// 运行已终态但附属状态悬挂的孤儿行批量收敛——pending 审批单 → expired
+// （执行器随运行终态退出，单据永不再被消费）、pending/running 节点行 →
+// skipped/aborted（自杀/取消/接管直落终态时收敛写库丢失的补偿）。
+// 返回 (审批单收敛数, 节点行收敛数)
+func (s *PipelineService) SweepTerminalRunOrphans(ctx context.Context) (expired int64, converged int64, err error) {
+	now := time.Now()
+	expired, err = s.pipelines.ExpirePendingOfTerminalRuns(ctx, now)
+	if err != nil {
+		return 0, 0, err
+	}
+	converged, err = s.pipelines.ConvergeNodesOfTerminalRuns(ctx, now)
+	if err != nil {
+		return expired, 0, err
+	}
+	return expired, converged, nil
 }

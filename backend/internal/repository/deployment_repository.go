@@ -568,8 +568,7 @@ func (r *DeploymentRepository) CreateRollbackTx(ctx context.Context, record *mod
 // 审批通过后执行 goroutine 丢失（进程崩溃、panic 漏网）时，记录会永久占用
 // app+env 在途部署互斥唯一索引，导致该应用该环境无法再发起任何部署；
 // 条件写仅命中 approved，避免覆盖其他状态
-func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff time.Time) (int64, error) {
-	now := time.Now()
+func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff time.Time) (int64, error) {	now := time.Now()
 	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 		Where("status = ? AND updated_at < ?", model.DeploymentStatusApproved, cutoff).
 		Updates(map[string]any{
@@ -580,6 +579,29 @@ func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff t
 	if res.Error == nil && res.RowsAffected > 0 {
 		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
 		metrics.IncStaleApprovedConverged(res.RowsAffected)
+	}
+	return res.RowsAffected, res.Error
+}
+
+// RejectDAGDeploymentsOfTerminalRuns 清理器兜底（发现 44）：DAG 部署节点创建的
+// pending_approval 记录（幂等键 dag:<node_run_id>:<attempt>）所属运行已终态时，
+// 节点执行器已退出、审批结果无人消费，记录悬挂并占用 app+env 在途互斥
+// （新部署全部 409，未配审批超时的环境此前永久锁死）→ 批量拒绝释放。
+// 经幂等键正则提取 node_run_id 关联运行行，不依赖节点行 external_ref（可能已丢失）
+func (r *DeploymentRepository) RejectDAGDeploymentsOfTerminalRuns(ctx context.Context, now time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Exec(
+		`UPDATE deployment_records SET status = ?, finished_at = ?, updated_at = ?
+		 WHERE status = ? AND idempotency_key LIKE ?
+		   AND EXISTS (
+		       SELECT 1 FROM pipeline_run_nodes n
+		       JOIN pipeline_runs r ON r.id = n.run_id
+		       WHERE n.id = substring(idempotency_key from ?)::uuid
+		         AND r.status IN (?, ?, ?))`,
+		model.DeploymentStatusRejected, now, now,
+		model.DeploymentStatusPendingApproval, "dag:%", `^dag:(.+):[0-9]+$`,
+		model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted)
+	if res.Error == nil && res.RowsAffected > 0 {
+		metrics.IncDeploymentResult(model.DeploymentStatusRejected)
 	}
 	return res.RowsAffected, res.Error
 }

@@ -87,8 +87,69 @@ func TestApproveNodeApprovalChecks(t *testing.T) {
 	}
 }
 
-func TestRejectNodeRequiresComment(t *testing.T) {
+// 发现 39：审批接口裁决守卫——run 已终态、节点已终态、已过截止时间均拒绝，
+// 审批单不得被翻成 approved
+func TestApproveNodeDecidableGuards(t *testing.T) {
 	svc := newNodeApprovalService(t)
+	db := testServiceDB(t)
+	ctx := context.Background()
+
+	t.Run("run已aborted拒绝审批", func(t *testing.T) {
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		if err := db.Model(&model.PipelineRun{}).Where("id = ?", approval.RunID).
+			Update("status", model.PipelineRunStatusAborted).Error; err != nil {
+			t.Fatalf("置 run aborted 失败: %v", err)
+		}
+		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+			t.Errorf("aborted 运行应 409 拒绝审批，got %v", err)
+		}
+		var fresh model.PipelineApproval
+		db.Where("id = ?", approval.ID).First(&fresh)
+		if fresh.Status != model.ApprovalStatusPending {
+			t.Errorf("被拒审批单不得被改写，实际 %s", fresh.Status)
+		}
+	})
+
+	t.Run("节点已终态拒绝审批", func(t *testing.T) {
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		if err := db.Model(&model.PipelineRunNode{}).Where("id = ?", approval.NodeRunID).
+			Update("status", model.NodeStatusAborted).Error; err != nil {
+			t.Fatalf("置节点 aborted 失败: %v", err)
+		}
+		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+			t.Errorf("终态节点应 409 拒绝审批，got %v", err)
+		}
+	})
+
+	t.Run("已过截止时间先过期再拒绝", func(t *testing.T) {
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		if err := db.Model(&model.PipelineApproval{}).Where("id = ?", approval.ID).
+			Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
+			t.Fatalf("置过期时间失败: %v", err)
+		}
+		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+			t.Errorf("过期审批应 409 拒绝，got %v", err)
+		}
+		var fresh model.PipelineApproval
+		db.Where("id = ?", approval.ID).First(&fresh)
+		if fresh.Status != model.ApprovalStatusExpired {
+			t.Errorf("过期审批单应被落 expired，实际 %s", fresh.Status)
+		}
+	})
+
+	t.Run("reject同样受终态守卫约束", func(t *testing.T) {
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		if err := db.Model(&model.PipelineRun{}).Where("id = ?", approval.RunID).
+			Update("status", model.PipelineRunStatusFailed).Error; err != nil {
+			t.Fatalf("置 run failed 失败: %v", err)
+		}
+		if _, err := svc.RejectNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "风险高"); errx.Code(err) != 40901 {
+			t.Errorf("failed 运行的拒绝操作也应 409，got %v", err)
+		}
+	})
+}
+
+func TestRejectNodeRequiresComment(t *testing.T) {	svc := newNodeApprovalService(t)
 	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
 	if _, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "  "); errx.Code(err) != 40001 {
 		t.Errorf("拒绝无意见应校验失败，got %v", err)

@@ -6,7 +6,8 @@ package main
 //  1. RecoverActiveDeployments / RecoverActiveRuns —— 启动时在途部署/构建恢复
 //     （DAG 重放 goroutine 绑定本任期 leader ctx：失主取消 → 引擎收敛 aborted
 //     终态，新 leader 不再重放同一 run，排空时经 DrainReplays 等待退出）
-//  2. approval.autoExpireScanner —— 审批超时扫描与孤儿审批单清理
+//  2. approval.autoExpireScanner —— 审批超时扫描、孤儿审批单清理与
+//     DAG 终态孤儿收敛（发现 39/44）
 //  3. outbox.dispatcher —— 通知发件箱派发（领取为 SKIP LOCKED，本就多副本安全，
 //     收敛到 leader 执行是为减少重复投递尝试）
 //  4. environment.healthProber —— 环境周期探活
@@ -177,10 +178,24 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 2. 审批超时扫描器：每 10 分钟将超时未审批的部署申请自动拒绝；
 	// 同时清理无审批单的孤儿 pending_approval 记录（占用并发互斥索引）。
 	// 首轮与 ticker 同周期（原 NewTicker 到点语义）；扫描的 DB 操作用独立
-	// context（不随 ctx 取消），停止时等待其在途一轮完成
+	// context（不随 ctx 取消），停止时等待其在途一轮完成。
+	// 发现 39/44：同轮兜底收敛 DAG 终态运行的孤儿审批单/节点行，并拒绝
+	// 所属运行已终态的 DAG pending_approval 部署记录（释放 app+env 互斥，
+	// 未配审批超时的环境此前永久锁死）
 	drainTasks["审批超时扫描器"] = startLeaderTicker(ctx, "approval.autoExpireScanner", 10*time.Minute, 10*time.Minute, 30*time.Second, func(runCtx context.Context) error {
 		if _, err := d.approvalSvc.AutoExpire(runCtx); err != nil {
 			logger.L.Error("审批超时扫描失败", zap.Error(err))
+		}
+		if expired, converged, err := d.pipelineSvc.SweepTerminalRunOrphans(runCtx); err != nil {
+			logger.L.Error("DAG 终态孤儿收敛失败", zap.Error(err))
+		} else if expired > 0 || converged > 0 {
+			logger.L.Info("DAG 终态孤儿收敛完成",
+				zap.Int64("approvals_expired", expired), zap.Int64("nodes_converged", converged))
+		}
+		if rejected, err := d.deploySvc.RejectOrphanDAGDeployments(runCtx); err != nil {
+			logger.L.Error("DAG 终态悬挂部署拒绝失败", zap.Error(err))
+		} else if rejected > 0 {
+			logger.L.Info("DAG 终态悬挂部署已拒绝释放互斥", zap.Int64("rejected", rejected))
 		}
 		return nil
 	})
