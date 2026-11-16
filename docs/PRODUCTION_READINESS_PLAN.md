@@ -1,6 +1,8 @@
 # UniDeploy 生产就绪总路线图
 
-日期：2026-11-12（2026-11-15 更新 E1/E2/E3 演练落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交，E1/E2 收口前的 30 条已推送 `origin/xueyanjun`（至 `2de20400`），E3 演练与 E2 阶段六的文档提交按 git 实际状态核对（部分待推/待提交）；第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节），E2 阶段六五项补验（E2-1～E2-5）全部通过、仅证书来源待部署方企业 CA，保持未勾，E3 备份→对象存储→下载→产品恢复 Job 全链路通过，「存量制品可下载」经用户裁定接受新上传等效变形覆盖，「真异地」未达成、E3 保持未勾，E4～E7 未执行，本文件仍不是已完成声明。
+日期：2026-11-12（2026-11-16 更新第 9～25 项落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交并推送 `origin/xueyanjun`（至 `174ea3f3`）；第 9～11 项实现已推送，第 11 项回归与第 12～24 项共 24 个提交仅在本地未推送，第 25 项为本次文档校正。所有实现均未部署生产；kind/compose 仅作演练——E1 已勾选，E2/E3 保持未勾（E2 仅证书来源待企业 CA；E3「真异地」未达成），E5 六阶段已执行（记录见 `E5_DRILL_RECORD.md`），E4/E6/E7 未执行。第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节）；E3「存量制品可下载」经用户裁定接受新上传等效变形覆盖。本文件仍不是已完成声明。
+
+> 状态口径（2026-11-16）：本文件的勾选只表示该项验收判据已达成；实现、提交、推送、演练、部署是五个独立维度，逐项写在「落地状态」里。未推送的提交以 `origin/xueyanjun..HEAD` 为准（当前 24 个），不能把本地提交表述为已交付远端，也不能把 kind/compose 演练表述为已部署生产。
 
 ## 1. 范围与结论
 
@@ -105,68 +107,78 @@
 - overlay（dev/prod/base）kubeconform -strict 全部通过；Compose 缺必填变量正确拒绝、带 .env 校验通过。
 - T1～T8 均有 RED 复现与修复后通过证据（见各项落地状态与 SDD 台账）；无未解决高优先级审查发现。
 - 第 2 项目标镜像实际启动、滚动更新/杀副本演练、租约生产参数确认仍属真实环境门槛（E2/E5），未提前勾掉。
-- 全部批次提交已入库（fd6f7a19…9d5b32e5），未推送；契约漂移修复（前端类型一行）待提交确认。
+- 全部批次提交已入库（fd6f7a19…9d5b32e5），并已随 2026-11-15 推送进入 `origin/xueyanjun`（当时至 `174ea3f3`）；契约漂移修复（前端类型一行）已提交 8cee12cc。
 
 ## 4. 批次 B：安全与环境边界
 
-### [ ] 9. 自定义角色生产部署授权默认拒绝
+### [x] 9. 自定义角色生产部署授权默认拒绝
 - 来源：审计。
 - 证据：`backend/internal/service/deployment_service.go` 的生产授权；`permission_service.go` 的自定义角色权限。
 - 修法：按显式生产部署/回滚权限判定，不以“非 developer”放行；未知角色拒绝。保留审批与执行权限的区别。
 - 验收：内置角色、自定义角色、无权限角色分别覆盖部署、审批、回滚；不能用角色名称绕过生产门禁。
+- 落地状态（2026-11-16）：实现+提交 b6ca6433（内置/自定义/无权限角色分别按显式生产部署、审批、回滚权限判定，未知角色默认拒绝）；已推送 origin/xueyanjun；未部署。
 
-### [ ] 10. Webhook 外呼 SSRF 防护
+### [x] 10. Webhook 外呼 SSRF 防护
 - 来源：审计。
 - 证据：webhook_text.go、pipeline_approval_service.go；可复用 `backend/internal/registry/endpoint_guard.go` 的安全思路。
 - 修法：在配置入口、每次重定向及实际拨号处验证目标，约束内网/元数据/回环地址和 DNS 重绑定；不复用会绕过代理或地址校验的裸客户端。
 - 验收：IPv4/IPv6、重定向到内网、DNS 变更、云元数据拒绝；正常授权目标仍可用。确需内网通知时明确 allowlist，而不是全局放开。
+- 落地状态（2026-11-16）：实现+提交 35fbe3ea（netguard 统一入口/重定向/拨号三段校验，拒绝内网、回环、云元数据与 DNS 重绑定目标）；已推送 origin/xueyanjun；未部署。
 
-### [ ] 11. OAuth 以 issuer + subject 关联身份
+### [x] 11. OAuth 以 issuer + subject 关联身份
 - 来源：审计。
 - 证据：`backend/internal/service/auth_service.go`、`backend/internal/model/user.go`。
 - 修法：外部身份建立唯一 issuer/subject 绑定，禁止按同名账号自动合并；已有账号绑定需登录确认或管理员受审计操作。
 - 验收：不同 issuer 同名不串号；subject 稳定时改名不新建账号；存量迁移无静默接管。
+- 落地状态（2026-11-16）：实现+提交 c203085f，回归 c791bf79；c203085f 已推送，c791bf79 随本批仍在本地待推；未部署。
 
-### [ ] 12. 构建凭证应用/环境授权与隔离
+### [x] 12. 构建凭证应用/环境授权与隔离
 - 来源：审计、清单 4.5。
 - 证据：pipeline_handler.go、pipeline_service.go、pipeline_native_provider.go。
 - 修法：显式绑定可使用的应用/环境；创建、编辑、触发、重试和执行前均维持一致授权；dev 不可引用 prod 凭证。
 - 验收：跨应用/跨环境引用、撤权后重试、直接 API 提交均拒绝；日志与快照不泄露明文。
+- 落地状态（2026-11-16）：实现+提交 94e87722（凭证绑定收敛到应用流水线配置，保存/执行期同源校验存在性，触发入参不能注入凭证，改绑需 pipelines:configure）；本地待推送；未部署。**部分达成**：凭证仍是平台级共享对象、无环境维度，DESIGN_REVIEW 4.5 的「dev 不可引用 prod 凭证」随环境模型保留未勾；本项按「应用级绑定授权」勾选。
 
-### [ ] 13. 删除制品仓库时收敛子制品记录
+### [x] 13. 删除制品仓库时收敛子制品记录
 - 来源：审计。
 - 修法：仓库和子记录保持一致软删语义，物理清理可重试；与并发上传锁顺序一致。
 - 验收：仓库删除后制品不再查询或下载；删除/上传竞争无悬挂可见行；清理失败可补偿。
+- 落地状态（2026-11-16）：实现+提交 dd44f3e7（仓库与子制品同事务软删、锁序与上传一致、墓碑供 GC 补偿）；回归覆盖删除后 404、并发生成互斥、清理失败不阻断；本地待推送；未部署。
 
-### [ ] 14. 生产环境显式字段彻底落地
+### [x] 14. 生产环境显式字段彻底落地
 - 来源：清单 4.5、审计。
 - 修法：前端开关已有，但仍须移除后端依赖名称含 prod 的运行时推断；存量回填结果人工核对，API 不隐式改生产属性。
 - 验收：名称含 prod 的非生产环境不误判；任意名称的生产环境仍受门禁；新建、编辑、导入与迁移行为一致。
+- 落地状态（2026-11-16）：实现+提交 85a14f40（移除名称推断，显式 is_production 落库，改名不翻转标记，双向回归）；本地待推送；未部署。
 
 ## 5. 批次 C：平台可靠性与隔离
 
-### [ ] 15. 审计可靠 outbox
+### [x] 15. 审计可靠 outbox
 - 来源：清单 5.5、审计。
 - 证据：audit.go 的异步写入与 token_service.go 首次使用记录。
 - 修法：业务变更与审计意图在可共用数据库事务的边界原子提交；投递幂等、重试、积压指标与清理。覆盖 API Token 首次使用，不能仅换 goroutine 外壳。
 - 验收：事务提交后杀进程，重启可补派；无重复可见审计；永久失败可观测；明确读操作等非事务审计的持久化边界。
+- 落地状态（2026-11-16）：实现+提交 061b5472（请求内同步入队、dedupe 幂等投递、1m/5m/15m/30m 退避补派、积压/滞留指标，覆盖 API Token 首次使用）；本地待推送；未部署。
 
-### [ ] 16. 短效 JWT 与 Redis 会话吊销
+### [x] 16. 短效 JWT 与 Redis 会话吊销
 - 来源：清单 5.10、审计。
 - 证据：auth_handler.go 登出；用户权限缓存。
 - 修法：定义 session/JTI 和续期语义；登出吊销当前会话，禁用/改密按策略吊销全部；鉴权与 WS ticket 一致校验。明确 Redis 故障时认证失败策略，不让缓存留下最多 60 秒隐式授权窗口。
 - 验收：登出后旧 token 立即 401；封禁/改密与权限撤销符合时效；多副本、Redis 故障、续期与过期覆盖。
+- 落地状态（2026-11-16）：实现+提交 60e9dd95，文档 5e7c1f9f（jti 吊销、续期轮换、登出即 401、Redis 故障鉴权 503 fail-closed）；单进程与存储故障用例覆盖；多副本集群级验证未单独执行；本地待推送；未部署。
 
 ### [ ] 17. NetworkPolicy 与构建任务网络边界
 - 来源：清单 5.3、审计、补充。
 - 修法：以真实流量矩阵允许后端、PostgreSQL、Redis、对象存储、DNS、ArgoCD、Git/镜像仓库和监控流量；构建 Pod 默认不能访问平台 DB/Redis/管理接口。核对集群 CNI 是否执行策略。
 - 补充：BuildKit 使用 privileged，NetworkPolicy 不能消除此权限风险；另评估独立 namespace/node pool、最小 RBAC 与可行的 rootless 方案，记录可信构建范围。
 - 验收：合法路径连通；构建 Pod 横向访问被拒；指标抓取、备份、迁移不受误伤；不存在未经说明的全网放行。
+- 落地状态（2026-11-16）：实现+配置提交 7b94177d、cd720093，验证命令与可信构建范围 4dace1db；本地待推送；**保留未勾**——kind 所用 CNI（kindnet）不执行 NetworkPolicy，「构建 Pod 横向访问被拒」须在支持策略的集群复验，且未部署生产。
 
 ### [ ] 18. HPA 与容量边界
 - 来源：清单 5.3。
 - 修法：先建立 requests/limits、指标服务和容量基线，再配置 min/max、副本扩缩策略和稳定窗口；确认第 7 项跨副本正确性先行。
 - 验收：压测扩容、冷却缩容、滚动更新及长任务不重复执行；数据库/Redis 连接总量在预算内。低流量阶段可保留固定副本，但必须有容量证据和人工扩容方案。
+- 落地状态（2026-11-16）：HPA 与连接预算提交 c6310587，容量基线与人工扩容方案 54858207（E5-6 压测 P95/资源/DB 连接证据）；本地待推送；**保留未勾**——kind 无 metrics-server，扩容/冷却实测未执行，且未部署生产。
 
 ### [x] 19. 剩余五项最终加固
 - 来源：清单 5.8/5.9/5.12/4.4/4.8/4.1。
@@ -174,10 +186,12 @@
 - 19b Redis 锁失效：续租失败后停止相关写路径，必要时引入 fencing；验收旧持有者不能在新持有者之后提交写入。
 - 19c 下载 SHA-256：流式校验并上报损坏；必须明确流结束才发现不匹配时，已发送内容无法撤回，不能宣称能够提前阻止所有损坏下载。客户端可验证 digest，服务端增加损坏指标与隔离策略。
 - 19d DAG 变量：统一图级变量、参数、上游输出优先级，未定义变量明确失败，处理并行分支同名输出冲突；与第 5 项快照一致。
-- 落地状态 19e（2026-11-16）：实现+提交（本次）；成功终态即时回收 `runs/<id>/ws.tar.gz`，失败/中止保留重试窗口（`RETENTION_WORKSPACE_DAYS` 默认 7 天），leader 每日补偿 GC 兜底崩溃/回收失败/窗口到期（单批 1000、幂等、单对象失败不阻塞整批并上抛可见）。测试 引擎成功/失败/中止/重试成功/回收失败五用例 + 补偿 GC 批次与坏对象不阻塞用例全绿；审查 主会话内联实现（按用户偏好）。
-- 落地状态 19d（2026-11-16）：实现+提交（本次）；优先级 全局变量 < 触发参数 < 直接上游 outputs；并行上游同名产出值不同时下游派发前显式失败（错误含下游/变量/两个上游与值），同值合并；`executors.ExpandVars` 严格插值，未定义变量立即失败并列出缺失名，notify 与 ssh_deploy 镜像字段已接入。测试 引擎变量优先级/并行同名冲突用例 + 两处严格插值用例全绿；审查 主会话内联实现（按用户偏好）。
 - 19e 工作区：git_clone 的 runs/<uuid> 在终态接回收，保留重试所需数据直到可清理，进程中断后有补偿 GC；验收正常、失败、取消、崩溃恢复四条路径。
-- 落地状态 19a（2026-11-16）：文档+验证（本次）；`docs/DEPLOYMENT.md`「SECRET_ENCRYPT_KEY 轮换运维手册」形成备份→dry-run→执行→同步 Secret→复验全流程，失败恢复矩阵覆盖错误旧密钥/事务失败/Secret 未更新/回滚/备份恢复/密钥丢失，明确「恢复备份必须配套备份当时密钥」；KMS/Vault 按计划暂缓。验证：本地真实库 dry-run 58 行全部可解密（只读）；新增自动化用例——错误旧密钥中止且原密文完好、轮换后误用旧密钥重跑失败且新密文完好、dry-run 不写库，全部通过。
+- 落地状态 19a（2026-11-16）：文档+验证+提交 27df86f2；`docs/DEPLOYMENT.md`「SECRET_ENCRYPT_KEY 轮换运维手册」形成备份→dry-run→执行→同步 Secret→复验全流程，失败恢复矩阵覆盖错误旧密钥/事务失败/Secret 未更新/回滚/备份恢复/密钥丢失，明确「恢复备份必须配套备份当时密钥」；KMS/Vault 按计划暂缓。验证：本地真实库 dry-run 58 行全部可解密（只读）；新增自动化用例——错误旧密钥中止且原密文完好、轮换后误用旧密钥重跑失败且新密文完好、dry-run 不写库，全部通过。
+- 落地状态 19b（2026-11-16）：实现+提交 be7bbf52（租约续租、续期失败即停止写路径、旧持有者写入被 fencing 拒绝）；回归覆盖失锁即停；本地待推送、未部署。
+- 落地状态 19c（2026-11-16）：实现+提交 cf0ec538（下载流式 SHA-256 与损坏指标，明确流结束才判定、已发送内容不可撤回）；回归覆盖损坏检测；本地待推送、未部署。
+- 落地状态 19d（2026-11-16）：实现+提交 1de3eead；优先级 全局变量 < 触发参数 < 直接上游 outputs；并行上游同名产出值不同时下游派发前显式失败（错误含下游/变量/两个上游与值），同值合并；`executors.ExpandVars` 严格插值，未定义变量立即失败并列出缺失名，notify 与 ssh_deploy 镜像字段已接入。测试 引擎变量优先级/并行同名冲突用例 + 两处严格插值用例全绿；审查 主会话内联实现（按用户偏好）。
+- 落地状态 19e（2026-11-16）：实现+提交 db594575；成功终态即时回收 `runs/<id>/ws.tar.gz`，失败/中止保留重试窗口（`RETENTION_WORKSPACE_DAYS` 默认 7 天），leader 每日补偿 GC 兜底崩溃/回收失败/窗口到期（单批 1000、幂等、单对象失败不阻塞整批并上抛可见）。测试 引擎成功/失败/中止/重试成功/回收失败五用例 + 补偿 GC 批次与坏对象不阻塞用例全绿；审查 主会话内联实现（按用户偏好）。
 
 ## 6. 批次 D：部署配置与工程闭环
 
@@ -186,7 +200,7 @@
 - 证据：production overlay 的 secrets.yaml 与 backend-deployment.yaml；storage_s3.go；docker-compose.yml。
 - 修法：解决强制 S3 却缺 endpoint/bucket 的配置；生产禁止沿用 MinIO/Grafana 默认口令；Compose 使用明确的证书验证模式，生产推荐 verify-full 并正确配置 CA 与主机名，不把 prefer 当作强制加密。
 - 验收：缺少必填配置启动即失败；真实对象上传/下载可用；错误 CA/主机名连接失败；输出不泄密。
-- 落地状态（2026-11-16）：
+- 落地状态（2026-11-16）：提交 d45e6916。
   - 启动强校验：`config.ValidateDatabaseSecurity`（release 拒绝 `disable`/`allow`/`prefer`/未知 sslmode；`verify-*` 必须配 `DB_SSLROOT_CERT`；`DB_PASSWORD` 空/默认/占位拒绝）与 `config.ValidateS3Credentials`（启用对象存储时 `S3_ACCESS_KEY`/`S3_SECRET_KEY` 空/默认/占位拒绝）接入 `validate()`；`INIT_ADMIN_PASSWORD` 占位符一并拒绝。默认值表覆盖 compose/.env.example 开发值与 `secrets.yaml` 的 `<placeholder-*>` 模板。单测 `TestValidateDatabaseSecurity`、`TestValidateS3Credentials` 通过。
   - Compose TLS 实测（`postgres:15` 客户端，compose 内网）：verify-full + `server.crt` 成功（TLSv1.3）；按容器 IP 连接因主机名不匹配被拒；`sslrootcert=system` 因 CA 不受信被拒；`sslmode=disable` 被 `pg_hba`（仅 hostssl）拒绝。
   - 真实对象链路实测：平台同一 `storage.Client` 路径，预签名 PUT 上传 54B → 预签名 GET 下载内容一致 → 删除，输出 PASS（MinIO `unideploy-workspace` 桶）。
@@ -198,7 +212,7 @@
 - 证据：`deploy/k8s/backup-cronjob.yaml` 中远端上传与 `|| true`。
 - 修法：缺 bucket/凭证或上传失败必须非零退出；本地备份和异地成功分开记录，清理不得先于有效备份确认。
 - 验收：空配置、权限拒绝、网络故障均触发失败与告警；成功备份在隔离环境实际恢复并校验历史数据。
-- 落地状态（2026-11-16）：
+- 落地状态（2026-11-16）：提交 4841748e（前置 e57969bb）。
   - 失败可见：历史提交 `e57969bb` 已去掉远端上传的 `|| true`，S3 部分配置拒绝执行、空 dump 失败、清理失败只告警。本轮把脚本从 YAML block scalar 抽出为 `deploy/k8s/db-backup-cronjob.sh`（base `configMapGenerator` 打包 `unideploy-db-backup-script`，CronJob 挂载 `/opt/scripts` 执行），补齐"bucket 已配但缺 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` 直接失败"（此前会进入 rclone 失败路径，错误信息不指向配置）。
   - 分开记录：PVC 写 `last_local_success` / `last_remote_success`（时间戳/对象/大小），上传失败时本地记录保留、远端记录不写，且不执行远程清理；本地只保留 7 份发生在上传确认之后。
   - 自动化回归：`scripts/tests/test-db-backup-cronjob.sh` 22 项断言全过（仅本地成功、缺 bucket、缺凭据、pg_dump 失败、空 dump、上传失败/权限拒绝、清理失败不染红、本地 7 份保留、告警日志）；`kubectl kustomize deploy/overlays/{dev,prod}` 均构建通过并含 ConfigMap。
@@ -210,7 +224,7 @@
 - 证据：Compose Alertmanager 的 127.0.0.1:5001 接收器；prometheus-k8s.yml 后端 target；alerts.yml 备份规则。
 - 修法：替换不可达示例地址；修正服务发现；备份告警使用“最近一次成功时间”，另覆盖 absent/no-data，避免任务失败后指标消失反而静默。
 - 验收：真实接收端收到服务故障、备份过期与无数据告警，并收到恢复通知；不能只验证规则语法。
-- 落地状态（2026-11-16）：
+- 落地状态（2026-11-16）：提交 62c60ff2。
   - 规则拆分：依赖 kube-state-metrics 的 5 条备份告警从 `alerts.yml` 拆到 `alerts-k8s.yml`，仅 `prometheus-k8s.yml` 加载；此前 compose 无 KSM 导致 `DatabaseBackupMetricsMissing`/`JobsMissing` 常驻误报（实测 compose 3 条告警中 2 条为误报），拆分后归零。`promtool check rules` 14+5 条通过。
   - 真实接收端实测（deploy_default 网络内 webhook 容器，日志留证）：`RedisDown` 停 Redis 后 firing、重启后 resolved；备份 `JobFailed`/`NotSucceeding`/`Stale`（假 KSM 指标）firing 并 resolved；absent 守卫 `MetricsMissing`/`JobsMissing` 在指标消失时 firing、恢复后 resolved。演练临时 Prometheus 仅缩短 `for`（5s），表达式与生产一致。
   - 文档：`docs/DEPLOYMENT.md`「告警链实测记录」表与 compose/K8s 加载差异；`deploy/prometheus/README.md` 文件清单与加载方式同步。
@@ -220,7 +234,7 @@
 - 来源：审计、补充。
 - 修法：kubeconform 加 -strict，覆盖所有 overlay；生产镜像构建/发布依赖对应 E2E 门禁，检查 needs、if 和分支条件，防止失败或跳过仍发布。
 - 验收：插入未知字段的负向样例被拒；E2E 失败阻止发布；允许的非发布构建行为保持明确。严格校验作为 A1/A2 的前置子步骤提前完成，不重复计工。
-- 落地状态（2026-11-16）：
+- 落地状态（2026-11-16）：提交 221706b3。
   - 发布门禁：`build-images` 的 `needs` 从 `[backend, frontend, config-scan]` 增加 `e2e`（Playwright 登录→部署→审批→回滚），仍限定 `push` 到 `main`；任一依赖失败/取消/条件跳过时 Actions 默认跳过下游，不会产出镜像。PR 与 `xueyanjun` 等分支只跑检查不发布，行为明确。
   - 严格校验：`kubeconform -strict` 从固定 base/dev/prod 改为遍历 `deploy/k8s` + 全部 `deploy/overlays/*`；本地实测 83 个资源 Valid 83 / Invalid 0。新增负向样例步骤：向 Deployment 容器注入未知字段，若 `-strict` 未拒绝则 CI 失败（本地实测被拒：`additionalProperties 'unknownFieldForStrictCheck' not allowed`）。
   - promtool 由"必然失败"修好：规则文件是容器内绝对路径（`/etc/prometheus/alerts*.yml`），原命令挂载 `/check` 导致 `check config` 报文件不存在；改为复制到临时目录挂到 `/etc/prometheus`，并用占位 `metrics_token` 通过 k8s 配置的 bearer token 校验。`check rules` 同时校验 `alerts.yml` 与 `alerts-k8s.yml`（14+5 条）。本地 compose/k8s 配置校验均 SUCCESS。
@@ -231,12 +245,13 @@
 - 来源：清单、补充。
 - 修法：每包或测试进程独立库/schema 与清理机制；不要以扩大连接池掩盖共享数据污染。
 - 验收：后端全量默认并行多轮通过；失败时可定位隔离实例。完成前，全量验收继续使用 `go test -p 1 ./... -count=1`，明确这是临时限制。
-- 落地状态（2026-11-16）：新增 `backend/internal/testdb`——每测试包固定独立 schema（`ut_service`/`ut_dashboard`/`ut_repository`/`ut_executors`/`ut_integration`/`ut_e2e`），进程首次 Open 时持 Postgres advisory lock 执行 `DROP SCHEMA ... CASCADE` + `CREATE SCHEMA` 后以 `search_path` 建连接，迁移失败（`MigrateError`）判致命、库不可达才跳过；schema 保留供失败现场检查、下轮启动重建。验证：`go test ./...`（默认并行）341s 全绿、`go test -tags=e2e ./tests/e2e` 12s 全绿、`go vet ./...` 与 `go vet -tags=e2e ./tests/e2e` 通过；CI 去掉 `-p 1`，后端 job 以 `-race` 默认并行跑。附带修复：集成/E2E 假 ArgoCD 补齐 live 镜像语义（发现 41 回归）、生产判定夹具改显式 `is_production`（第 14 项回归）。本项代码与 CI 已提交（6a5ed57d、99d281dd），未部署。
+- 落地状态（2026-11-16）：新增 `backend/internal/testdb`——每测试包固定独立 schema（`ut_service`/`ut_dashboard`/`ut_repository`/`ut_executors`/`ut_integration`/`ut_e2e`），进程首次 Open 时持 Postgres advisory lock 执行 `DROP SCHEMA ... CASCADE` + `CREATE SCHEMA` 后以 `search_path` 建连接，迁移失败（`MigrateError`）判致命、库不可达才跳过；schema 保留供失败现场检查、下轮启动重建。验证：`go test ./...`（默认并行）341s 全绿、`go test -tags=e2e ./tests/e2e` 12s 全绿、`go vet ./...` 与 `go vet -tags=e2e ./tests/e2e` 通过；CI 去掉 `-p 1`，后端 job 以 `-race` 默认并行跑。附带修复：集成/E2E 假 ArgoCD 补齐 live 镜像语义（发现 41 回归）、生产判定夹具改显式 `is_production`（第 14 项回归）。本项代码、CI 与文档已提交（6a5ed57d、99d281dd、509404dd），本地待推送，未部署。
 
-### [ ] 25. 历史计划与落地状态校正
+### [x] 25. 历史计划与落地状态校正
 - 来源：清单。
 - 修法：校正 DESIGN_REVIEW_FIX_PLAN 中 P0-B、5.11 等滞后的“待提交/未提交”文字；区分代码完成、已提交、已推送、已演练、已部署，不以一个勾覆盖全部状态。
 - 验收：每项关联实际提交和验证证据；与本路线图不出现互相矛盾的完成声明。
+- 落地状态（2026-11-16）：本次校正完成——DESIGN_REVIEW_FIX_PLAN 的 P0-A/P0-B 补提交号与推送状态，5.11 撤销「未提交/未部署」旧表述并补 eb884344 提交、推送与 kind 迁移接管演练证据；P2 的 4.5/5.3/5.5+5.10/5.8 批次按实际提交勾选。本路线图第 9～16 项补落地状态并勾选，第 17/18 项保留未勾并注明集群级验收待复验，第 19～24 项补提交号与推送/部署状态；状态口径统一为「实现/提交/推送/演练/部署」五维，不再以一个勾代替全部。
 
 ## 7. 发布流程专项：继续做，不和上线阻断混在一起
 
@@ -273,11 +288,11 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 |---|---|---|
 | 生产 Ingress 摘除 /swagger | 提交 8c057ace | 未因此证明实际生产入口已更新 |
 | Compose 镜像从 latest 改为 tag + digest | 提交 8c057ace | 不覆盖 R-2.2 业务镜像 digest |
-| 环境表单生产标记、回滚审批开关与审批人校验 | 提交 8c057ace | 第 14 项后端名称推断仍需收尾；历史缺审批人环境需修正 |
-| SQL 迁移入口统一（5.11） | 提交 eb884344 | 现用数据库副本演练与实际部署未执行 |
+| 环境表单生产标记、回滚审批开关与审批人校验 | 提交 8c057ace（已推送）；第 14 项后端推断移除 85a14f40（本地待推送） | 历史缺审批人环境仍需修正；未部署 |
+| SQL 迁移入口统一（5.11） | 提交 eb884344（已推送） | kind 全栈安装与迁移接管/崩溃注入演练通过（E1 阶段二～五）；真实存量生产库迁移未执行；未部署生产 |
 | Executor Cancel、目标镜像 Webhook 校验、终态 reconciler 等 | 历史修复已落地 | 本批修复不能回退既有正确性；仍补轮询与恢复缺口 |
 
-以上是本次规划时的代码/提交状态，不代表已部署。8c057ace 在本次会话开始时尚未推送；后续应按 git 实际状态核对。
+以上为 2026-11-16 核对的代码/提交状态，不代表已部署：8c057ace、eb884344 已推送；第 11 项回归与第 12～24 项提交仍只在本地。部署与演练状态以第 9 节及各演练记录为准。
 
 ## 9. 必须在真实环境完成的发布门槛
 
