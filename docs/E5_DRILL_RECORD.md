@@ -365,6 +365,41 @@ run 已终态时发布终态事件（修复「以 running 状态发假 pipeline.
 解冻，run 收敛 success ↔ 事件**恰一条 `pipeline.succeeded`**（running×2+success×2），
 零 failed/skipped 假事件——E5-3 的 13.63 s 矛盾窗口消除。
 
+**发现 39 修复（a85c9c2f）**：审批接口补运行态与时效守卫——`Approve`/`Reject` 统一走
+`ensureDecidable`：run 已终态→409「流水线运行已结束，审批不再生效」、节点已终态→409
+「运行节点已结束，审批不再生效」、pending 已过截止→先落 expired 再 409「审批已超过截止时间」，
+死运行的审批单不再被翻状态。清理器缺口并入 leader 周期任务（autoExpireScanner，10 min）：
+`AutoExpire` 后追加 `SweepTerminalRunOrphans`，终态 run 上悬挂的 pending 审批单批量置 expired。
+回归（Postgres 测试库）：`TestApproveNodeDecidableGuards`×4 子用例（run aborted 拒批且单据不被
+改写、节点终态拒批、过期先 expired、reject 同守卫）+ `TestSweepTerminalRunOrphans`
+（终态 run 行收敛、在途 run 不动）。
+
+**发现 40 修复（68b97603）**：`ensureApproval` 区分「同次执行恢复重放」与「重试新轮次」——
+以节点行 `external_ref` 是否等于既有审批单 ID 为判据（重启重放保留 ref；`PrepareRunRetry`
+清 ref 且 attempt+1），读节点行失败显式报错防盲目重置已批单。恢复重放仍终态快返且不改写
+审批单；重试则将上一轮终态单 `ResetPending`（清审批人/意见、刷新截止时间）重新开放审批，
+经 `SetExternalRef` 恢复单据关联，日志明示「重试不沿用上一轮审批决策」。回归（Postgres
+测试库）：`TestApprovalExecuteRetryReopensApproval`（重试→pending、清决策、刷新截止、
+ref 回写）+ `TestApprovalExecuteResumeFromTerminal` 扩展（external_ref 预置下快返且状态不改写）。
+
+**发现 43 修复（591f9fae）**：认证回查错误分级——`ValidateTokenUser` 区分用户不存在
+（`ErrRecordNotFound`→401「用户不存在或已被禁用」）与存储故障（→503/50301，详情记日志脱敏），
+middleware 的 REST 与 WS 票据路径透传 validator 错误语义，DB 不可达不再伪装成
+「Token 无效或已过期」。回归：`TestAuthStorageOutageReturns503` / `TestAuthWSStorageOutageReturns503`
+（存储故障 503+50301），既有 401 语义用例对齐后全绿。
+
+**发现 44 修复（a85c9c2f）**：DAG 终态孤儿三层收敛——①`FinishRun` 事务内 fenced 主行更新后
+同步 `convergeRunSideState`（pending 节点→skipped、running 节点→aborted、pending 审批单→expired），
+自杀/取消路径兜底；②`CancelDAGRun` 与过期接管 cancel 分支显式收敛（失败仅 Warn 不阻断）；
+③leader 周期清理器兜底：`SweepTerminalRunOrphans` 批量收敛终态 run 悬挂节点行
+（审批单 expired 见发现 39）+ `RejectDAGDeploymentsOfTerminalRuns` 按
+`dag:<node_run_id>:<attempt>` 幂等键把终态 run 的 `pending_approval` 部署记录拒绝释放互斥，
+不再需人工 reject 解锁。回归（Postgres 测试库）：`TestFinishRunConvergesSideState`
+（hanging running→aborted、waiting pending→skipped、done 节点不动、pending 审批→expired）+
+`TestRejectDAGDeploymentsOfTerminalRuns`（恰拒 1 条、在途与非 DAG 记录不动）。
+
+以上四项回归均为单测/集成（Postgres 测试库 TEST_DB_URL），未复跑 kind 双副本演练。
+
 ### 演练后清理
 
 drill values/generic chart 临时改动（Recreate、progressDeadlineSeconds）已 revert；工作负载已
