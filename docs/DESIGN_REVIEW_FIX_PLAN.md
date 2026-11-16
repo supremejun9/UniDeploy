@@ -181,7 +181,7 @@ buildkit 删 Job 而 shell/ssh_deploy 不删（取消后资源最长滞留 1.5h�
 
 ### [ ] 4.5. 环境模型强化
 is_production 靠名字含 "prod" 推断（environment_service.go:302）；构建凭证全局共享、dev/prod 无隔离。显式字段迁移 + 环境级凭证绑定。◇
-- 落地（2026-11-16）：前半已完成——生产判定仅认显式字段（提交 85a14f40，本地待推送）；构建凭证绑定收敛到应用流水线配置并在保存/执行期校验存在（提交 94e87722，本地待推送）。**保留未勾**：凭证仍是平台级共享对象，未按环境隔离，dev 可引用 prod 凭证的验收未达成。
+- 落地（2026-11-16）：前半已完成——生产判定仅认显式字段（提交 85a14f40，已推送 origin/xueyanjun）；构建凭证绑定收敛到应用流水线配置并在保存/执行期校验存在（提交 94e87722，已推送 origin/xueyanjun）。**保留未勾**：凭证仍是平台级共享对象，未按环境隔离，dev 可引用 prod 凭证的验收未达成。
 
 ### [x] 3.5. 终态收敛 reconciler
 pollTimeout 固定 10 分钟，超时判 failed 即停止跟踪，其后集群实际成功无对齐。对齐 ExpireStaleApproved 模式补 reconciler。◇（deployment_service.go:84）
@@ -201,13 +201,13 @@ CurrentStep > 0 判链 + order=0 旁路即整链退化单级。迁移校验 orde
 
 ### [ ] 5.3. NetworkPolicy + HPA
 全仓库无 NetworkPolicy（/metrics、Redis 6379 无策略兜底）；副本硬编码 2 无 HPA。◇
-- 落地（2026-11-16）：清单与容量已提交（NetworkPolicy 7b94177d/cd720093、HPA 与连接预算 c6310587，本地待推送），但 NetworkPolicy 需支持策略的 CNI、HPA 需 metrics-server，本地 kind（kindnet、无 metrics-server）无法完成运行态验收，故保持未勾；见路线图第 17/18 项。
+- 落地（2026-11-16）：清单与容量已提交（NetworkPolicy 7b94177d/cd720093、HPA 与连接预算 c6310587，已推送 origin/xueyanjun），但 NetworkPolicy 需支持策略的 CNI、HPA 需 metrics-server，本地 kind（kindnet、无 metrics-server）无法完成运行态验收，故保持未勾；见路线图第 17/18 项。
 
 ### [x] 5.5 + 5.10. 审计可靠性与会话吊销（方案替换 ×2）
 - **审计：fire-and-forget goroutine 直写 → 复用 platform_events outbox 模式**。理由：同一平台里 outbox（重试/积压指标/告警/终态清理）与审计（进程重启即丢，audit.go:294）两套事件链路可靠性差两个数量级，审计作为合规能力名不副实；outbox 基建现成，边际成本极小 ◇
 - **会话：长 TTL JWT 无吊销 → 短效 JWT + Redis 黑名单**。理由：token_version 仅改密触发（auth_handler.go:142），登出后 token 至过期前全有效；Redis 已在依赖面内，配合 ws-ticket 60s GETDEL 既有思路，登出/封禁即写黑名单 ◇
 - **验收**：杀进程后审计事件不丢（outbox 补派）；登出后旧 token 请求 401
-- 落地（2026-11-16）：审计走 outbox（提交 061b5472）与短效 JWT + jti 吊销（提交 60e9dd95，文档 5e7c1f9f）均已实现并回归；本地待推送、未部署。
+- 落地（2026-11-16）：审计走 outbox（提交 061b5472）与短效 JWT + jti 吊销（提交 60e9dd95，文档 5e7c1f9f）均已实现并回归；已推送 origin/xueyanjun、未部署。
 
 ### [x] 5.11. 双 schema 迁移路径统一（方案替换）——已完成
 开发、compose、K8s 启动已统一为默认启用内嵌 SQL 迁移，运行时拒绝 AutoMigrate=true，仅保留测试建库与漂移比对。已验证隔离 AutoMigrate 库接管、0015 回填、二次启动跳过、空库/失败/并发迁移及漂移门禁；K8s 增加约 660 秒 startupProbe。部署说明已补存量库备份、副本演练与历史数据回填风险。配置/数据库单测、go vet、go build、compose 配置及 YAML 解析通过，独立 Go/代码审查无新增阻断；后端串行全量 go test -p 1 ./... -count=1 已全部通过。Webhook 回归根因为旧 fake 未返回应用 spec：改为保留 POST/PUT 清单并等待异步写入，再发送 Webhook；GET 不提供成功健康状态，避免轮询抢先收敛掩盖测试，定向连续 3 次通过，生产镜像校验未放宽。共享 test_db 的跨包并行污染已在 2026-11-16 消除：测试改为每包独立 schema（`ut_<pkg>`，见 `backend/internal/testdb`），CI 恢复默认并行并在 `-race` 下全量通过。后续状态（2026-11-16 校正）：代码已提交 eb884344 并推送 `origin/xueyanjun`；2026-11-14 kind 全栈安装走同一迁移器，E1 阶段四/五完成存量接管与迁移中途崩溃注入演练；真实存量生产库未迁移、未部署生产。
@@ -219,7 +219,7 @@ CurrentStep > 0 判链 + order=0 旁路即整链退化单级。迁移校验 orde
 - 制品下载侧 sha256 流式校验（artifact_service.go:338）◇
 - DAG 变量图级传递 + 未定义报错（engine_impl.go:415-426）◇
 - git_clone 工作区 runs/<uuid> 终态回收接线（storage/s3.go:200，与 D2 GC 同机制）◇
-- 落地（2026-11-16）：镜像 tag+digest 与 /swagger 摘除 8c057ace（已推送）；密钥轮换手册 27df86f2；Redis 锁失锁即停 be7bbf52；下载流式 SHA-256 cf0ec538；DAG 变量优先级与未定义失败 1de3eead；工作区终态回收与补偿 GC db594575——以上除 8c057ace 外均在本地待推送。未部署。
+- 落地（2026-11-16）：镜像 tag+digest 与 /swagger 摘除 8c057ace（已推送）；密钥轮换手册 27df86f2；Redis 锁失锁即停 be7bbf52；下载流式 SHA-256 cf0ec538；DAG 变量优先级与未定义失败 1de3eead；工作区终态回收与补偿 GC db594575——以上均已推送 origin/xueyanjun。未部署。
 
 ---
 
