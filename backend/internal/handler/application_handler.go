@@ -86,6 +86,7 @@ func (h *ApplicationHandler) requireManageable(c *gin.Context, applicationID str
 //	@Success		200				{object}	response.Envelope{data=repository.ApplicationListResult}	"成功"
 //	@Failure		401				{object}	response.ErrorEnvelope									"未认证"
 //	@Router			/api/v1/applications [get]
+//
 // List
 //
 //	@Summary		应用列表

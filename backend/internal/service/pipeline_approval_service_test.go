@@ -149,7 +149,8 @@ func TestApproveNodeDecidableGuards(t *testing.T) {
 	})
 }
 
-func TestRejectNodeRequiresComment(t *testing.T) {	svc := newNodeApprovalService(t)
+func TestRejectNodeRequiresComment(t *testing.T) {
+	svc := newNodeApprovalService(t)
 	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
 	if _, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "  "); errx.Code(err) != 40001 {
 		t.Errorf("拒绝无意见应校验失败，got %v", err)

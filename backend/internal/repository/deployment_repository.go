@@ -568,7 +568,8 @@ func (r *DeploymentRepository) CreateRollbackTx(ctx context.Context, record *mod
 // 审批通过后执行 goroutine 丢失（进程崩溃、panic 漏网）时，记录会永久占用
 // app+env 在途部署互斥唯一索引，导致该应用该环境无法再发起任何部署；
 // 条件写仅命中 approved，避免覆盖其他状态
-func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff time.Time) (int64, error) {	now := time.Now()
+func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff time.Time) (int64, error) {
+	now := time.Now()
 	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 		Where("status = ? AND updated_at < ?", model.DeploymentStatusApproved, cutoff).
 		Updates(map[string]any{

@@ -114,7 +114,7 @@ func createDeploymentAndWaitSuccess(t *testing.T, server *gin.Engine, token stri
 // 回滚/审批执行的「仅 patch 镜像参数」路径：
 // live 应用始终含 replicaCount=5、resources.limits.cpu=500m（模拟已被实时扩容，
 // 而平台应用的 DefaultReplicas 为 1），image.tag 参数随平台每次写入
-//（部署 POST upsert / 回滚 PUT patch）更新并在 GET 中反映——部署轮询以
+// （部署 POST upsert / 回滚 PUT patch）更新并在 GET 中反映——部署轮询以
 // live image.tag 与记录目标镜像比对收敛 success（T2 语义）；
 // PUT（Helm 参数 patch）与 POST upsert 分别记录提交内容
 func startFakeArgoCDForLivePatch(t *testing.T) (*httptest.Server, *[]map[string]any, *[]map[string]any) {

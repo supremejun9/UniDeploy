@@ -13,8 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,10 +104,10 @@ func (f *fakeS3) serveBucket(w http.ResponseWriter, r *http.Request, bucket stri
 			Size int64
 		}
 		type listResult struct {
-			XMLName    xml.Name  `xml:"ListBucketResult"`
-			Name       string    `xml:"Name"`
-			IsTruncated bool     `xml:"IsTruncated"`
-			Contents   []content `xml:"Contents"`
+			XMLName     xml.Name  `xml:"ListBucketResult"`
+			Name        string    `xml:"Name"`
+			IsTruncated bool      `xml:"IsTruncated"`
+			Contents    []content `xml:"Contents"`
 		}
 		res := listResult{Name: bucket}
 		for k, v := range objs {

@@ -92,7 +92,7 @@ type Application struct {
 	// RuntimeStatus 列表接口 with_runtime=true 时装配的运行状态（非持久化）：
 	// 聚合各部署位置的集群 Deployment 副本数，供列表页状态灯与 Ready 列展示
 	RuntimeStatus *ApplicationRuntimeStatus `gorm:"-" json:"runtime_status,omitempty"`
-	ID                  string               `gorm:"primaryKey;type:uuid" json:"id"`
+	ID            string                    `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name            string `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	GitRepo         string `gorm:"column:git_repo;size:500;not null" json:"git_repo"`

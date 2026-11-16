@@ -111,7 +111,7 @@ func (r *PipelineRepository) findRunNodes(ctx context.Context, runID string) ([]
 
 // initRunNodesFromDefs 首次执行初始化：读取活定义并在同一事务内批量落 run_nodes
 // 全量快照（name/type/config/depends_on/timeout），同时把合并参数
-//（pipeline.variables 打底、触发参数覆盖）冻结进 run.Parameters——
+// （pipeline.variables 打底、触发参数覆盖）冻结进 run.Parameters——
 // 拓扑快照与变量定格原子提交。定义读取与快照写入同事务，
 // 消除「读定义 → 落快照」窗口内定义被改写的漂移。
 // 事务内复查 run_nodes 已存在（并发首载竞态）返回 errRunNodesInitialized；
@@ -376,8 +376,8 @@ func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, sta
 	}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		updates := map[string]any{
-			"status":           status,
-			"finished_at":      now,
+			"status":      status,
+			"finished_at": now,
 			"duration_seconds": gorm.Expr(
 				"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) ELSE NULL END",
 				now,
@@ -524,7 +524,7 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 				"finished_at":      nil,
 				"duration_seconds": nil,
 				// 代次 +1：部署幂等键含代次，重试不复用上一代失败部署
-				"attempt":   gorm.Expr("attempt + 1"),
+				"attempt":    gorm.Expr("attempt + 1"),
 				"updated_at": time.Now(),
 			}).Error
 	})
