@@ -398,7 +398,14 @@ middleware 的 REST 与 WS 票据路径透传 validator 错误语义，DB 不可
 （hanging running→aborted、waiting pending→skipped、done 节点不动、pending 审批→expired）+
 `TestRejectDAGDeploymentsOfTerminalRuns`（恰拒 1 条、在途与非 DAG 记录不动）。
 
-以上四项回归均为单测/集成（Postgres 测试库 TEST_DB_URL），未复跑 kind 双副本演练。
+**发现 35 修复（aae907f8）**：`ProbeAllEnvironments` 由串行改为 `probeConcurrency`(8)
+有界并发 worker 池，逐环境独立超时仍为 45 s、落库与失败 Warn 口径不变；ctx 取消时
+停止起新探测并等待在途完成。串行实现下 30 环境（不可达耗满单环境超时）一轮 15 min+、
+超出 5 min 单轮预算，10 min 内只能探到 7 个；并发后最坏 4 波 × 45 s ≈ 3 min 整轮完成，
+健康状态不再长期陈旧。回归（Postgres 测试库，-race）：环境数 20 > 并发度 8 时整轮
+覆盖全部环境并逐一落库 unhealthy；既有 healthy/unhealthy/故障恢复翻转三用例保持全绿。
+
+以上各项回归均为单测/集成（Postgres 测试库 TEST_DB_URL），未复跑 kind 双副本演练。
 
 ### 演练后清理
 
