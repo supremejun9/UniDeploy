@@ -185,6 +185,38 @@ docker compose exec postgres psql "host=postgres user=unideploy dbname=unideploy
 
 > 不要直接改 `docker-compose.yml`（产物文件，升级会被覆盖）：放行 CA 挂载等本地调整写 `docker-compose.override.yml`，compose 会自动叠加。
 
+已验证的 TLS 验收矩阵（compose 内 `postgres:15` 客户端实测）：
+
+| 场景 | 连接串 | 结果 |
+| --- | --- | --- |
+| verify-full + 正确 CA/主机名 | `host=postgres sslrootcert=server.crt` | 成功，`pg_stat_ssl` 显示 `TLSv1.3` |
+| 主机名不匹配（按容器 IP 连接） | `host=172.x.x.x sslrootcert=server.crt` | 拒绝：证书名 `postgres` 与 IP 不匹配 |
+| CA 不受信（`sslrootcert=system`） | 系统根证书 | 拒绝：`certificate verify failed` |
+| 明文连接 | `sslmode=disable` | 拒绝：`pg_hba.conf` 无 `no encryption` 条目 |
+
+> release 模式下 `DB_SSLMODE=disable/allow/prefer` 一律拒绝启动（`prefer` 在服务端不支持 SSL 时会静默明文回退，不能视为加密）。
+
+### 9. 生产配置强校验（release 启动即失败，生产就绪第 20 项）
+
+`APP_MODE=release` 时 backend 在启动阶段校验下列配置，不满足直接退出（错误日志含具体变量名），避免带病上线：
+
+| 变量 | release 拒绝条件 |
+| --- | --- |
+| `DB_SSLMODE` | 非 `require`/`verify-ca`/`verify-full`（`disable`/`allow`/`prefer`/未知值） |
+| `DB_SSLROOT_CERT` | `verify-ca`/`verify-full` 时为空 |
+| `DB_PASSWORD` | 空、已知默认值（`unideploy`/`minioadmin`/`change-me-strong-password`/`admin123`…）或占位符（`<...>`、`change-me-*`、`replace-with-*`、`your-*`） |
+| `INIT_ADMIN_PASSWORD` | 同上 |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | 启用对象存储（`ARTIFACT_STORAGE_BACKEND=s3` 或配置了 `S3_ENDPOINT`）时为空/默认值/占位符 |
+| `S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY` | `ARTIFACT_STORAGE_BACKEND=s3` 时任一缺失 |
+| `JWT_SECRET` | 缺失或短于 32 字节 |
+| `SECRET_ENCRYPT_KEY` | 缺失或格式非法 |
+| `METRICS_TOKEN` | 缺失 |
+| `REDIS_ADDR` | 多副本（配置 `POD_NAMESPACE`）时缺失 |
+
+`deploy/k8s/secrets.yaml` 中的 `<placeholder-*>` 值会在 release 启动时被识别并拒绝，未替换的清单无法上线。本地开发（`APP_MODE=debug`）保持宽松，compose 中 `unideploy`/`change-me-*` 等开发默认值可继续使用。
+
+对象存储连通性验收：运行一次含 `git_clone` 节点的 DAG（对象经预签名 PUT 上传、下游 `buildkit source=upstream` 经预签名 GET 下载）。首次接入时也可用 `mc` 等兼容 S3 客户端确认桶可写、预签名 URL 可读。第 20 项验收使用平台同一 `storage.Client` 代码路径实测：预签名 PUT 上传 54B → 预签名 GET 下载内容一致 → 删除对象，输出 `PASS`。
+
 ---
 
 ## 方式二：原生部署（二进制 + systemd + Nginx）

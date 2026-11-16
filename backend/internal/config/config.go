@@ -575,6 +575,87 @@ func (c *Config) ValidateRedisRequirement() error {
 	return nil
 }
 
+// weakSecretValues release 模式拒绝的已知默认凭据（本地开发 compose/.env.example
+// 与文档示例值）：这些值随仓库与镜像公开，等同无凭据
+var weakSecretValues = map[string]struct{}{
+	"unideploy":                 {},
+	"minioadmin":                {},
+	"change-me-strong-password": {},
+	"admin123":                  {},
+	"changeme":                  {},
+	"password":                  {},
+}
+
+// looksLikePlaceholder 占位符识别：k8s secrets.yaml / 文档模板中的 <...>、
+// change-me-*、replace-with-*、your-* 等未替换值必须在启动时暴露，而不是带病上线
+func looksLikePlaceholder(v string) bool {
+	s := strings.ToLower(strings.TrimSpace(v))
+	if s == "" {
+		return false
+	}
+	return strings.HasPrefix(s, "<") || strings.HasSuffix(s, ">") ||
+		strings.Contains(s, "change-me") || strings.Contains(s, "placeholder") ||
+		strings.Contains(s, "replace-with") || strings.Contains(s, "your-")
+}
+
+// checkStrongSecret 关键凭据在 release 模式必须显式配置且非默认/占位值
+func checkStrongSecret(name, value string) error {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return fmt.Errorf("%s 必须在 release 模式下显式配置（禁止空凭据启动）", name)
+	}
+	if _, weak := weakSecretValues[strings.ToLower(v)]; weak || looksLikePlaceholder(v) {
+		return fmt.Errorf("%s 为已知默认值/占位符，禁止在 release 模式启动；请生成强随机凭据", name)
+	}
+	return nil
+}
+
+// ValidateDatabaseSecurity release 模式数据库连接安全：
+//   - sslmode 仅接受 require/verify-ca/verify-full；disable/allow/prefer 不强制加密
+//     （prefer 在服务端不支持时会静默明文回退），生产一律拒绝
+//   - verify-ca/verify-full 必须配置 DB_SSLROOT_CERT，否则 libpq 无法校验证书链
+//   - DB_PASSWORD 非空且非默认/占位值
+func (c *Config) ValidateDatabaseSecurity() error {
+	if !c.IsRelease() {
+		return nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(c.Database.SSLMode))
+	switch mode {
+	case "require", "verify-ca", "verify-full":
+	case "disable", "allow", "prefer":
+		return fmt.Errorf("DB_SSLMODE=%s 禁止在 release 模式使用：连接可能明文传输或明文回退；"+
+			"请配置 require（强制加密）或 verify-full（加密+证书/主机名校验，需 DB_SSLROOT_CERT）", mode)
+	default:
+		return fmt.Errorf("DB_SSLMODE=%q 非法：release 模式仅接受 require/verify-ca/verify-full", c.Database.SSLMode)
+	}
+	if mode != "require" && strings.TrimSpace(c.Database.SSLRootCert) == "" {
+		return fmt.Errorf("DB_SSLMODE=%s 必须配置 DB_SSLROOT_CERT（CA 证书路径），否则无法校验服务端证书", mode)
+	}
+	return checkStrongSecret("DB_PASSWORD", c.Database.Password)
+}
+
+// ValidateS3Credentials release 模式 S3 凭据非默认/占位值：
+// 未启用 S3 时跳过；启用（制品后端 s3 或配置了工作区桶端点）时弱凭据直接拒绝启动
+func (c *Config) ValidateS3Credentials() error {
+	if !c.IsRelease() {
+		return nil
+	}
+	enabled := strings.EqualFold(strings.TrimSpace(c.Artifact.StorageBackend), "s3") ||
+		strings.TrimSpace(c.S3.Endpoint) != ""
+	if !enabled {
+		return nil
+	}
+	for name, value := range map[string]string{
+		"S3_ACCESS_KEY": c.S3.AccessKey,
+		"S3_SECRET_KEY": c.S3.SecretKey,
+	} {
+		if err := checkStrongSecret(name, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Config) ValidateDatabaseMigration() error {
 	if c.Database.AutoMigrate {
 		return fmt.Errorf("DB_AUTO_MIGRATE=true 不再支持服务启动；请设置 DB_AUTO_MIGRATE=false、DB_MIGRATE_ENABLED=true 使用 SQL 迁移")
@@ -600,9 +681,19 @@ func (c *Config) validate() {
 		}
 		log.Println("警告: " + err.Error() + "（开发环境放行）")
 	}
-	// 弱默认管理员口令在 release 模式直接拒绝启动（防弱口令上线）
-	if c.IsRelease() && c.Admin.Password == "admin123" {
-		log.Fatal("INIT_ADMIN_PASSWORD 为弱默认值 admin123，禁止在 release 模式启动；请配置强初始口令")
+	// 弱默认管理员口令/占位符在 release 模式直接拒绝启动（防弱口令上线）
+	if c.IsRelease() {
+		if err := checkStrongSecret("INIT_ADMIN_PASSWORD", c.Admin.Password); err != nil {
+			log.Fatal(err)
+		}
+	}
+	// 数据库连接安全：release 拒绝不强制加密的 sslmode、缺 CA 的 verify-*、弱默认库口令
+	if err := c.ValidateDatabaseSecurity(); err != nil {
+		log.Fatal(err)
+	}
+	// S3 凭据：release 启用对象存储时拒绝默认/占位凭据
+	if err := c.ValidateS3Credentials(); err != nil {
+		log.Fatal(err)
 	}
 	// 制品存储 s3 后端：release 连接配置缺失直接拒绝启动；
 	// dev 模式不调用（保持 Warn 降级，本地开发不配 S3 是合法形态）

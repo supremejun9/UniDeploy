@@ -75,7 +75,8 @@ spec:
             - name: DB_NAME
               value: unideploy
             - name: DB_SSLMODE
-              # R04 传输加密：集群内数据库连接强制 SSL（postgres StatefulSet 需启用 ssl=on）
+              # R04 传输加密：集群内数据库连接强制 SSL（postgres StatefulSet 需启用 ssl=on）。
+              # release 模式拒绝 disable/allow/prefer；改 verify-full 需同时挂载 CA 并设 DB_SSLROOT_CERT
               value: require
             - name: DB_AUTO_MIGRATE
               value: "false"

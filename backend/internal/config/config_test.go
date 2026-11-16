@@ -436,3 +436,91 @@ func TestValidateOAuth2Issuer(t *testing.T) {
 		t.Fatalf("未启用 OAuth2 不校验: %v", err)
 	}
 }
+
+// 数据库连接安全（生产就绪第 20 项）：release 拒绝非强制加密 sslmode、
+// verify-* 缺 CA、弱默认库口令；dev 保持宽松
+func TestValidateDatabaseSecurity(t *testing.T) {
+	base := func() *Config {
+		return &Config{
+			Server:   ServerConfig{Mode: "release"},
+			Database: DatabaseConfig{SSLMode: "require", Password: "S3cure-db-pass-9f1c"},
+		}
+	}
+	if err := base().ValidateDatabaseSecurity(); err != nil {
+		t.Fatalf("require + 强口令应放行: %v", err)
+	}
+	for _, mode := range []string{"disable", "allow", "prefer", "", "bogus"} {
+		cfg := base()
+		cfg.Database.SSLMode = mode
+		if err := cfg.ValidateDatabaseSecurity(); err == nil {
+			t.Errorf("release 下 DB_SSLMODE=%q 应拒绝", mode)
+		}
+	}
+	cfg := base()
+	cfg.Database.SSLMode = "verify-full"
+	if err := cfg.ValidateDatabaseSecurity(); err == nil || !strings.Contains(err.Error(), "DB_SSLROOT_CERT") {
+		t.Fatalf("verify-full 缺 CA 应拒绝并提示 DB_SSLROOT_CERT，实际: %v", err)
+	}
+	cfg.Database.SSLRootCert = "/etc/ssl/db-ca.crt"
+	if err := cfg.ValidateDatabaseSecurity(); err != nil {
+		t.Fatalf("verify-full + CA 应放行: %v", err)
+	}
+	for _, pw := range []string{"", "unideploy", "change-me-strong-password", "<placeholder-postgres-password>"} {
+		cfg := base()
+		cfg.Database.Password = pw
+		if err := cfg.ValidateDatabaseSecurity(); err == nil {
+			t.Errorf("release 下弱/占位 DB_PASSWORD %q 应拒绝", pw)
+		}
+	}
+	dev := base()
+	dev.Server.Mode = "debug"
+	dev.Database.SSLMode = "disable"
+	dev.Database.Password = "unideploy"
+	if err := dev.ValidateDatabaseSecurity(); err != nil {
+		t.Fatalf("dev 模式应放行: %v", err)
+	}
+}
+
+// S3 凭据（生产就绪第 20 项）：release 启用对象存储时拒绝默认/占位值
+func TestValidateS3Credentials(t *testing.T) {
+	base := func() *Config {
+		return &Config{
+			Server:   ServerConfig{Mode: "release"},
+			Artifact: ArtifactConfig{StorageBackend: "s3"},
+			S3:       S3Config{Endpoint: "minio:9000", AccessKey: "AKIA-uuid-7f3a", SecretKey: "9f2c8e1d4a6b0c3e5f7a"},
+		}
+	}
+	if err := base().ValidateS3Credentials(); err != nil {
+		t.Fatalf("强凭据应放行: %v", err)
+	}
+	for _, weak := range []struct{ key, secret string }{
+		{"unideploy", "9f2c8e1d4a6b0c3e5f7a"},
+		{"AKIA-uuid-7f3a", "minioadmin"},
+		{"", "9f2c8e1d4a6b0c3e5f7a"},
+		{"<placeholder-access-key>", "9f2c8e1d4a6b0c3e5f7a"},
+	} {
+		cfg := base()
+		cfg.S3.AccessKey, cfg.S3.SecretKey = weak.key, weak.secret
+		if err := cfg.ValidateS3Credentials(); err == nil {
+			t.Errorf("release 下 S3 弱凭据 %+v 应拒绝", weak)
+		}
+	}
+	local := base()
+	local.Artifact.StorageBackend = "local"
+	local.S3 = S3Config{}
+	if err := local.ValidateS3Credentials(); err != nil {
+		t.Fatalf("未启用 S3 应跳过: %v", err)
+	}
+	workspaceOnly := base()
+	workspaceOnly.Artifact.StorageBackend = "local"
+	workspaceOnly.S3.AccessKey = "unideploy"
+	if err := workspaceOnly.ValidateS3Credentials(); err == nil {
+		t.Fatal("仅工作区使用 S3（配置了 endpoint）时弱凭据也应拒绝")
+	}
+	dev := base()
+	dev.Server.Mode = "debug"
+	dev.S3.AccessKey = "unideploy"
+	if err := dev.ValidateS3Credentials(); err != nil {
+		t.Fatalf("dev 模式应放行: %v", err)
+	}
+}

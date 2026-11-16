@@ -181,11 +181,17 @@
 
 ## 6. 批次 D：部署配置与工程闭环
 
-### [ ] 20. 生产配置、默认密码与 Compose 数据库 TLS
+### [x] 20. 生产配置、默认密码与 Compose 数据库 TLS
 - 来源：审计、补充。
 - 证据：production overlay 的 secrets.yaml 与 backend-deployment.yaml；storage_s3.go；docker-compose.yml。
 - 修法：解决强制 S3 却缺 endpoint/bucket 的配置；生产禁止沿用 MinIO/Grafana 默认口令；Compose 使用明确的证书验证模式，生产推荐 verify-full 并正确配置 CA 与主机名，不把 prefer 当作强制加密。
 - 验收：缺少必填配置启动即失败；真实对象上传/下载可用；错误 CA/主机名连接失败；输出不泄密。
+- 落地状态（2026-11-16）：
+  - 启动强校验：`config.ValidateDatabaseSecurity`（release 拒绝 `disable`/`allow`/`prefer`/未知 sslmode；`verify-*` 必须配 `DB_SSLROOT_CERT`；`DB_PASSWORD` 空/默认/占位拒绝）与 `config.ValidateS3Credentials`（启用对象存储时 `S3_ACCESS_KEY`/`S3_SECRET_KEY` 空/默认/占位拒绝）接入 `validate()`；`INIT_ADMIN_PASSWORD` 占位符一并拒绝。默认值表覆盖 compose/.env.example 开发值与 `secrets.yaml` 的 `<placeholder-*>` 模板。单测 `TestValidateDatabaseSecurity`、`TestValidateS3Credentials` 通过。
+  - Compose TLS 实测（`postgres:15` 客户端，compose 内网）：verify-full + `server.crt` 成功（TLSv1.3）；按容器 IP 连接因主机名不匹配被拒；`sslrootcert=system` 因 CA 不受信被拒；`sslmode=disable` 被 `pg_hba`（仅 hostssl）拒绝。
+  - 真实对象链路实测：平台同一 `storage.Client` 路径，预签名 PUT 上传 54B → 预签名 GET 下载内容一致 → 删除，输出 PASS（MinIO `unideploy-workspace` 桶）。
+  - 文档：`docs/DEPLOYMENT.md`「数据库 TLS」补验收矩阵、「生产配置强校验」表列出 release 启动拒绝条件；`deploy/k8s/secrets.yaml` 与 `backend-deployment.yaml` 注释同步。错误输出只含变量名，不含凭据值。
+  - 注：Grafana 默认口令不在 backend 启动路径（compose 已用 `${GRAFANA_ADMIN_PASSWORD:?}` 强制必填）；K8s 清单未内置 Grafana。
 
 ### [ ] 21. 备份任务失败必须可见
 - 来源：审计。
