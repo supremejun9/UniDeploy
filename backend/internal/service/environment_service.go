@@ -63,7 +63,8 @@ type CreateEnvironmentInput struct {
 	ApprovalStepsConfig model.ApprovalStepConfigList
 	// 回滚审批开关：默认 false（免审批回滚）
 	RollbackRequireApproval bool
-	// 生产环境标记：nil 时按名称推断（名称含 prod 即生产），显式传值以调用方为准
+	// 生产环境标记：未显式传入时按非生产处理（不再按名称含 prod 推断，
+	// 存量行已由迁移 0015 回填；旧脚本依赖推断的行为变更记 Warn 提示）
 	IsProduction *bool
 }
 
@@ -127,6 +128,13 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	if exists {
 		return nil, errx.Conflict("环境名称已存在: " + name)
 	}
+	// 生产标记仅认显式字段（E-14）：名称含 prod 不再推断，避免与命名的
+	// 松耦合导致门禁误判；名称疑似生产但未显式标记时记 Warn，提示旧脚本迁移
+	isProduction := in.IsProduction != nil && *in.IsProduction
+	if in.IsProduction == nil && strings.Contains(strings.ToLower(name), "prod") {
+		logger.L.Warn("环境名含 prod 但未显式标记 is_production，按非生产创建",
+			zap.String("environment", name))
+	}
 	env := &model.Environment{
 		Name:                    name,
 		K8sClusterURL:           strings.TrimSpace(in.K8sClusterURL),
@@ -139,7 +147,7 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		DefaultApprovers:        cleanApprovers(in.DefaultApprovers),
 		ApprovalStepsConfig:     in.ApprovalStepsConfig,
 		RollbackRequireApproval: in.RollbackRequireApproval,
-		IsProduction:            inferProduction(name, in.IsProduction),
+		IsProduction:            isProduction,
 	}
 	if err := in.ApprovalStepsConfig.Validate(); err != nil {
 		return nil, errx.Validation("审批链配置不合法: " + err.Error())
@@ -312,16 +320,6 @@ func cleanApprovers(approvers []string) model.StringList {
 		out = append(out, name)
 	}
 	return out
-}
-
-// inferProduction 生产标记推断：显式指定优先；未指定时按名称包含 prod 判定
-// （兼容既有的命名约定：prod / production / prod-eu / eu-prod 均视为生产），
-// 判定基准为小写比较，与迁移 0015 的回填口径一致
-func inferProduction(name string, explicit *bool) bool {
-	if explicit != nil {
-		return *explicit
-	}
-	return strings.Contains(strings.ToLower(name), "prod")
 }
 
 func (s *EnvironmentService) Delete(ctx context.Context, id string) error {

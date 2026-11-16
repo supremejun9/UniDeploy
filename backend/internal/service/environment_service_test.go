@@ -99,6 +99,67 @@ func TestUpdateEnvironmentRollbackApprovalRequiresApprovers(t *testing.T) {
 	}
 }
 
+// 生产标记仅认显式字段（生产就绪第 14 项）：名称含 prod 不再运行时推断，
+// 避免命名与门禁属性松耦合导致误判；改名同样不得翻转生产标记
+func TestCreateEnvironmentProductionFlagExplicitOnly(t *testing.T) {
+	db := testServiceDB(t)
+	svc := NewEnvironmentService(repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), repository.NewApplicationRepository(db))
+	ctx := context.Background()
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	newInput := func(name string, isProd *bool) CreateEnvironmentInput {
+		return CreateEnvironmentInput{
+			Name:          name,
+			K8sClusterURL: "https://k8s.example.com",
+			KubeconfigB64: "apiVersion: v1\nkind: Config",
+			ArgoCDURL:     "https://argo.example.com",
+			ArgoCDToken:   "t",
+			RegistryURL:   "https://reg.example.com",
+			IsProduction:  isProd,
+		}
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("name LIKE ?", "ut-%-"+suffix).Delete(&model.Environment{})
+	})
+
+	// 名称含 prod 但未显式传值 → 非生产（旧实现会推断为生产）
+	implicit, err := svc.Create(ctx, newInput("ut-prod-lookalike-"+suffix, nil))
+	if err != nil {
+		t.Fatalf("创建环境失败: %v", err)
+	}
+	if implicit.IsProduction {
+		t.Fatalf("名称含 prod 未显式标记时应为非生产，实际 is_production=true")
+	}
+
+	// 任意名称显式标记 → 生产
+	on := true
+	explicit, err := svc.Create(ctx, newInput("ut-explicit-"+suffix, &on))
+	if err != nil {
+		t.Fatalf("创建环境失败: %v", err)
+	}
+	if !explicit.IsProduction {
+		t.Fatalf("显式 is_production=true 应落库为生产，实际 false")
+	}
+
+	// 改名为含 prod 的名称不得翻转生产标记（双向）
+	renamed := "ut-prod-renamed-" + suffix
+	updated, err := svc.Update(ctx, implicit.ID, UpdateEnvironmentInput{Name: &renamed})
+	if err != nil {
+		t.Fatalf("更新环境失败: %v", err)
+	}
+	if updated.IsProduction {
+		t.Fatalf("改名含 prod 不应翻转生产标记，实际 is_production=true")
+	}
+	plain := "ut-plain-renamed-" + suffix
+	updated, err = svc.Update(ctx, explicit.ID, UpdateEnvironmentInput{Name: &plain})
+	if err != nil {
+		t.Fatalf("更新环境失败: %v", err)
+	}
+	if !updated.IsProduction {
+		t.Fatalf("改名不含 prod 不应清除显式生产标记，实际 is_production=false")
+	}
+}
+
 func TestListEnvironmentCounts(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.Environment{}, &model.Application{}, &model.DeploymentRecord{}); err != nil {
