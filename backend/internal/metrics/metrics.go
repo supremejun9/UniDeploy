@@ -152,6 +152,12 @@ var (
 		Name: "unideploy_sse_events_dropped_total",
 		Help: "SSE dropped events total (slow client fanout, replay queue full, redis bridge publish queue full)",
 	})
+	// ArtifactDownloadCorruptionTotal 下载流内容与登记 SHA-256 不一致的制品次数。
+	// 只能在流结束发现（已发送字节无法撤回），用于隔离损坏制品与排查存储介质
+	ArtifactDownloadCorruptionTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "unideploy_artifact_download_corruption_total",
+		Help: "下载流 SHA-256 与登记值不一致的次数（流结束时发现）",
+	})
 	// ArtifactStorageBytes 制品存储占用磁盘字节数（周期扫描根目录累计）
 	ArtifactStorageBytes = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "unideploy_artifact_storage_bytes",
@@ -277,6 +283,11 @@ func ObservePipelineRunResult(status string, startedAt *time.Time, finishedAt ti
 // ObserveApprovalWait 审批等待时长观测（创建 → 处理完成）
 func ObserveApprovalWait(seconds float64) {
 	ApprovalWaitSeconds.Observe(seconds)
+}
+
+// IncArtifactDownloadCorruption 下载内容校验失败计数
+func IncArtifactDownloadCorruption() {
+	ArtifactDownloadCorruptionTotal.Inc()
 }
 
 // SetArtifactStorageBytes 更新制品存储占用字节数

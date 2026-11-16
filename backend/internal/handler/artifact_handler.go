@@ -1,16 +1,24 @@
 package handler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"hash"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+
+	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
 	_ "github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
 	"github.com/unideploy/unideploy/pkg/response"
 )
 
@@ -211,11 +219,66 @@ func (h *ArtifactHandler) Download(c *gin.Context) {
 	if contentLength <= 0 {
 		contentLength = -1 // 未知大小
 	}
-	c.DataFromReader(http.StatusOK, contentLength, artifact.ContentType, reader, map[string]string{
+	// 流式校验：边发边算 SHA-256，读尽时比对登记值（19c）。损坏只能在流结束
+	// 发现，已发送字节无法撤回——响应头 X-Artifact-Sha256 供客户端自行校验
+	var body io.Reader = reader
+	if artifact.SHA256 != "" {
+		body = newVerifyingReader(reader, artifact.ID, artifact.SHA256)
+	}
+	c.DataFromReader(http.StatusOK, contentLength, artifact.ContentType, body, map[string]string{
 		"Content-Disposition": fmt.Sprintf(`attachment; filename="%s"`, sanitizeFilename(artifact.FileName)),
 		"X-Artifact-Sha256":   artifact.SHA256,
 		"X-Artifact-Version":  artifact.Version,
 	})
+}
+
+// verifyingReader 下载流完整性校验：每次 Read 累计 SHA-256，EOF 时与登记值比对。
+// 不匹配记错误日志 + 指标（制品需隔离排查）；不改变发送结果——语义诚实：
+// 流结束才知道不匹配，不能宣称提前阻止所有损坏下载
+type verifyingReader struct {
+	r        io.Reader
+	h        hash.Hash
+	id       string
+	expected string
+	verified bool
+}
+
+func newVerifyingReader(r io.Reader, id, expected string) *verifyingReader {
+	return &verifyingReader{r: r, h: sha256.New(), id: id, expected: expected}
+}
+
+func (v *verifyingReader) Read(p []byte) (int, error) {
+	n, err := v.r.Read(p)
+	if n > 0 {
+		_, _ = v.h.Write(p[:n])
+	}
+	if err == io.EOF {
+		v.verify()
+	}
+	return n, err
+}
+
+func (v *verifyingReader) Close() error {
+	if closer, ok := v.r.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+func (v *verifyingReader) verify() {
+	if v.verified {
+		return
+	}
+	v.verified = true
+	actual := hex.EncodeToString(v.h.Sum(nil))
+	if strings.EqualFold(actual, v.expected) {
+		return
+	}
+	metrics.IncArtifactDownloadCorruption()
+	logger.L.Error("制品下载内容 SHA-256 校验失败，已发送内容无法撤回",
+		zap.String("artifact_id", v.id),
+		zap.String("expected", v.expected),
+		zap.String("actual", actual))
 }
 
 func sanitizeFilename(name string) string {
