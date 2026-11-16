@@ -8,7 +8,7 @@
 >
 > 本手册只覆盖 **k8s 选主租约**（15 s/10 s/2 s）。DAG 运行另有**独立的一套租约**
 > （心跳 10 s / TTL 30 s / `lease_generation` fencing），其跨副本取消、接管与并发重试
-> 见 `docs/E5_DRILL_RECORD.md` E5-3 节，两套参数与判据不可互相套用。
+> 见 `docs/archive/E5_DRILL_RECORD.md` E5-3 节，两套参数与判据不可互相套用。
 
 ## 0. 前置条件与环境变量
 

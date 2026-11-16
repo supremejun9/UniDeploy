@@ -4,9 +4,11 @@
 
 | 方式 | 适用场景 | 复杂度 |
 | --- | --- | --- |
-| 方式一：Docker Compose（推荐） | 单机快速上线、小团队 | 低 |
+| 方式一：Docker Compose（推荐） | 单机快速上线、UAT 环境 | 低 |
 | 方式二：原生二进制 + systemd + Nginx | 需要自定义目录/已有 PG 集群/离线环境 | 中 |
 
+> **K8s 部署**：`deploy/k8s/` Kustomize base + dev/prod overlay（backend 双副本、PG TLS、备份/恢复 Job、NetworkPolicy、构建隔离），见「K8s 镜像发布」与各章节 K8s 标注。
+> **UAT 投产**：部署门槛与冒烟清单见 [UAT_LAUNCH_PLAN.md](UAT_LAUNCH_PLAN.md) §2.2——安装 + 冒烟链路 + 备份/监控通过后即可接入 UAT 应用；生产门槛（企业 CA/异地备份/告警送达等）不因 UAT 放宽。
 > macOS 本地开发/演示环境不需要本手册：运行 `./deploy/start-local.sh` 一键构建并启动（自动拉起 Docker、构建前后端、等待健康检查、打开浏览器），自检用 `./deploy/check-frontend.sh`。
 
 统一组件与端口：
@@ -459,7 +461,7 @@ kubectl -n unideploy-builds run netcheck-pub --rm -i --restart=Never \
 `deploy/overlays/prod/hpa.yaml`：后端与前端各 min 2 / max 4，CPU 目标 70%（相对 requests）；扩容窗口 0s（一次最多翻倍或 +2），缩容 300s 稳定窗口且每 60s 最多缩 1 副本——避免 SSE/WS 长连接集中断开与毛刺震荡。
 
 - **前置**：集群须部署 metrics-server（`kubectl top pods -n unideploy-prod` 有数据）。没有指标时 HPA 保持 `minReplicas`，不会破坏运行，但也**不会扩容**——此时按下方人工扩容方案执行。
-- **后台任务不重复**：恢复扫描、审计补派、清理等后台任务经 K8s Lease 选主（`POD_NAMESPACE`）收敛到单副本，扩缩容只影响 HTTP/WS 承载副本，长任务不会随副本数重复执行。滚动更新期间新旧 leader 有续约/接管语义，最长接管窗口见 `docs/E5_DRILL_RECORD.md` 的选主演练。
+- **后台任务不重复**：恢复扫描、审计补派、清理等后台任务经 K8s Lease 选主（`POD_NAMESPACE`）收敛到单副本，扩缩容只影响 HTTP/WS 承载副本，长任务不会随副本数重复执行。滚动更新期间新旧 leader 有续约/接管语义，最长接管窗口见 `docs/archive/E5_DRILL_RECORD.md` 的选主演练。
 - **滚动更新**：`backend-pdb.yaml` 维持 `minAvailable=1`（至少 1 副本在线），配合 40s 宽限期与 preStop 摘流，扩缩容与发布互不抢占。
 
 ### 验证
@@ -768,7 +770,7 @@ kubectl -n unideploy exec unideploy-postgres-0 -- sh -c \
 
 ## 数据库最小权限角色（生产必查）
 
-backend **不需要超级用户**。演练实测（`docs/E1_E2_DRILL_RECORD.md` 阶段六 E2-2）两种形态都能跑完
+backend **不需要超级用户**。演练实测（`docs/archive/E1_E2_DRILL_RECORD.md` 阶段六 E2-2）两种形态都能跑完
 53 个迁移并正常提供业务（登录、列表、制品建仓/上传/下载/删除）：
 
 | 形态 | 授权 | pgcrypto |
@@ -798,7 +800,7 @@ GRANT CONNECT ON DATABASE unideploy TO unideploy_app;
 
 ## 加密密钥与 JWT 密钥（生产必查）
 
-两把密钥职责分离（演练实测：`docs/E1_E2_DRILL_RECORD.md` 阶段六 E2-5）：
+两把密钥职责分离（演练实测：`docs/archive/E1_E2_DRILL_RECORD.md` 阶段六 E2-5）：
 
 | 密钥 | 管什么 | 换错的后果 |
 |---|---|---|
@@ -856,7 +858,7 @@ OLD_ENCRYPT_KEY=<旧密钥> NEW_ENCRYPT_KEY=<新密钥> DATABASE_URL="…" go ru
 **模板仓 chart 落后会让私有镜像拉取静默失效**：平台已下发 pull Secret 与 Helm 参数，但旧 chart
 不消费 `.Values.imagePullSecrets`，渲染出的 Deployment 没有 `imagePullSecrets` → Pod
 `no basic auth credentials` → ImagePullBackOff，而部署记录仍 `success`、ArgoCD 仍 `Synced`
-（演练实证：`docs/E1_E2_DRILL_RECORD.md` 阶段六 E2-4 / 发现 16）。首次安装与每次升级平台后都要核对：
+（演练实证：`docs/archive/E1_E2_DRILL_RECORD.md` 阶段六 E2-4 / 发现 16）。首次安装与每次升级平台后都要核对：
 
 ```bash
 # 1) 模板仓 chart 必须含 imagePullSecrets 消费块与 _helpers.tpl（缺任一即为旧版）

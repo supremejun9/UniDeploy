@@ -1,6 +1,6 @@
 # 流水线 DAG 化 —— 第一阶段设计（数据模型 + 调度引擎接口）
 
-> 状态：**待确认**。确认后才进入开发（迁移文件落 `backend/migrations/`，代码落 `backend/internal/pipeline/`）。
+> 状态：**已实现**（2026-11-16 校正）。迁移落地：`0042_pipeline_dag`、`0043_pipeline_nodes_archived`、`0044_pipeline_approvals`、`0052_graph_snapshot`（运行定义冻结）、`0053_run_lease`（租约单执行者）、`0054_deploy_idempotency`（argocd_deploy 幂等键）；引擎与执行器在 `backend/internal/pipeline/`，前端编排画布与运行视图已上线。本文保留为设计记录，运行语义以 [ARCHITECTURE.md](ARCHITECTURE.md) §6 与代码为准。
 
 ## 1. 总体兼容策略
 
@@ -310,10 +310,10 @@ flowchart TB
     E -->|全节点终态| I[聚合 run 状态落库<br/>failed / aborted / success]
 ```
 
-## 7. 交付边界
+## 7. 交付边界（设计时约定，均已交付）
 
-- 本期：迁移 SQL、GORM model、engine.go 接口与类型、repository 契约、拓扑预检函数。
-- 不做：Engine 调度循环实现、四种执行器实现、前端编排画布、`on_failure` 失败策略建模。
+- 设计期"本期"项：迁移 SQL、GORM model、engine.go 接口与类型、repository 契约、拓扑预检函数——已全部落地。
+- 设计期"不做"项的后续落地：Engine 调度循环（含租约单执行者/fencing/接管）、五种执行器（git_clone/buildkit/shell/ssh_deploy/argocd_deploy）、前端编排画布与运行视图均已实现；`on_failure` 失败策略仍为后续扩展位（本期未建模）。
 
 ## 8. 变量解析与冲突（生产就绪第 19d 项）
 

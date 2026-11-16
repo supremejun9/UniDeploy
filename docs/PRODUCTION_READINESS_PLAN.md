@@ -1,6 +1,6 @@
 # UniDeploy 生产就绪总路线图
 
-日期：2026-11-12（2026-11-16 更新第 9～25 项落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交并推送 `origin/xueyanjun`；第 9～24 项实现、回归与文档提交及第 25 项校正均已推送至同一分支（截至 `5ecb978f`）。**尚未合入 master，所有实现均未部署生产**；kind/compose 仅作演练——E1 已勾选，E2/E3 保持未勾（E2 仅证书来源待企业 CA；E3「真异地」未达成），E5 六阶段已执行（记录见 `E5_DRILL_RECORD.md`），E4/E6/E7 未执行。第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节）；E3「存量制品可下载」经用户裁定接受新上传等效变形覆盖。本文件仍不是已完成声明。
+日期：2026-11-12（2026-11-16 更新第 9～25 项落地状态）。状态：批次 A（第 1～8 项）代码完成、已提交并推送 `origin/xueyanjun`；第 9～24 项实现、回归与文档提交及第 25 项校正均已推送至同一分支（截至 `5ecb978f`）。**尚未合入 master，所有实现均未部署生产**；kind/compose 仅作演练——E1 已勾选，E2/E3 保持未勾（E2 仅证书来源待企业 CA；E3「真异地」未达成），E5 六阶段已执行（记录见 `E5_DRILL_RECORD.md`），E4/E6/E7 未执行。第 2 项目标镜像启动与 E1 已在 kind 真实集群演练通过（变形覆盖，见第 9 节）；E3「存量制品可下载」经用户裁定接受新上传等效变形覆盖。本文件仍不是已完成声明。2026-11-16 用户裁定：**先上线 UAT 接入应用**，MR 合并评审、预生产部署、候选版本验收暂缓；UAT 与生产的双线口径见 `docs/UAT_LAUNCH_PLAN.md`，本文件勾选仍指生产级验收。
 
 > 状态口径（2026-11-16）：本文件的勾选只表示该项验收判据已达成；实现、提交、推送、演练、部署是五个独立维度，逐项写在「落地状态」里。推送状态以 `origin/xueyanjun..HEAD` 实查为准（截至 `5ecb978f` 为 0）；不能把本地未提交改动表述为已交付远端，也不能把 kind/compose 演练表述为已部署生产。
 
@@ -12,7 +12,7 @@
 
 来源标记：**审计**＝附件发现；**清单**＝粘贴的既有计划；**补充**＝本轮核对后的验收要求。附件发现仍须由实施时的回归测试证实；下列证据是代码定位，不代表每个风险都已经完成动态复现。
 
-本次仅新增规划文档，不执行数据库迁移、不部署、不提交、不推送。历史计划见 `docs/DESIGN_REVIEW_FIX_PLAN.md`；本文件作为后续执行总索引，避免多份清单重复计工。
+本次仅新增规划文档，不执行数据库迁移、不部署、不提交、不推送。历史计划见 `docs/archive/DESIGN_REVIEW_FIX_PLAN.md`；本文件作为后续执行总索引，避免多份清单重复计工。
 
 ## 2. 分批原则与上线门槛
 
@@ -34,7 +34,7 @@
 - 证据：`deploy/k8s/backend-deployment.yaml` 的容器与 lifecycle 配置。
 - 修法：40 秒宽限期移到 Pod spec；preStop 使用 `exec.command: ["sleep", "6"]`，确认镜像包含该命令并与实际服务排空预算一致。
 - 验收：所有 overlay 渲染后通过严格 schema 校验；滚动更新期间长连接断开、请求排空和进程退出符合预算。
-- 落地状态（2026-11-15）：实现+提交 fd6f7a19；测试 kubeconform 严格校验 dev/prod/base 各 19/19 通过（并已入 CI）；审查 随批次独立审查；**演练通过（E5-1，见 docs/E5_DRILL_RECORD.md）**：两轮独立 `rollout restart` 共 1502 个请求**零失败零空档**（p95 5.8 ms），最慢副本标记删除→消失 22.3～22.8 s（preStop 6 + Shutdown 10 + drain 5）**< 40 s grace**、无 SIGKILL，SSE 长连接在进程退出时断开并于 0.3 s 内重连成功；生产集群首次安装时按同款判据复查。可选优化（不阻塞）：持长连接副本必打满 10 s Shutdown 超时并输出 Error「服务关闭异常」（发现 27）、`/readyz` 的 503 摘流窗口实测不可观测（发现 28）。
+- 落地状态（2026-11-15）：实现+提交 fd6f7a19；测试 kubeconform 严格校验 dev/prod/base 各 19/19 通过（并已入 CI）；审查 随批次独立审查；**演练通过（E5-1，见 docs/archive/E5_DRILL_RECORD.md）**：两轮独立 `rollout restart` 共 1502 个请求**零失败零空档**（p95 5.8 ms），最慢副本标记删除→消失 22.3～22.8 s（preStop 6 + Shutdown 10 + drain 5）**< 40 s grace**、无 SIGKILL，SSE 长连接在进程退出时断开并于 0.3 s 内重连成功；生产集群首次安装时按同款判据复查。可选优化（不阻塞）：持长连接副本必打满 10 s Shutdown 超时并输出 Error「服务关闭异常」（发现 27）、`/readyz` 的 503 摘流窗口实测不可观测（发现 28）。
 
 ### [x] 2. PostgreSQL TLS 私钥权限与实际启动验证
 - 来源：审计、补充。
@@ -42,7 +42,7 @@
 - 证据：`deploy/k8s/postgres-statefulset.yaml` 的 tls.key 挂载项。
 - 修法：结合现有 fsGroup 和镜像身份，为私钥配置合法权限；优先验证 root 属主、postgres 组可读的 0640 方案，不盲目硬编码 UID/GID。
 - 验收：用目标 postgres:15 镜像及实际挂载权限成功启动，并通过证书校验连接。Compose 数据库 TLS 单独归第 20 项。
-- 落地状态（2026-11-14）：实现+提交 fd6f7a19（fsGroup/0640 私钥权限）+ 92c58939（Compose TLS 通路）；**演练通过（kind 预演，见 docs/E1_E2_DRILL_RECORD.md 阶段一）**：postgres:15 TLSv1.3 启动、tls.key 0640 root:postgres 实活核验、verify-full 证书校验连接、明文连接被 pg_hba 拒绝；演练发现 k8s 形态缺 hostssl-only pg_hba（compose 有、k8s 漏），已补 ConfigMap 强制 TLS。生产集群首次安装时按同款判据复查。
+- 落地状态（2026-11-14）：实现+提交 fd6f7a19（fsGroup/0640 私钥权限）+ 92c58939（Compose TLS 通路）；**演练通过（kind 预演，见 docs/archive/E1_E2_DRILL_RECORD.md 阶段一）**：postgres:15 TLSv1.3 启动、tls.key 0640 root:postgres 实活核验、verify-full 证书校验连接、明文连接被 pg_hba 拒绝；演练发现 k8s 形态缺 hostssl-only pg_hba（compose 有、k8s 漏），已补 ConfigMap 强制 TLS。生产集群首次安装时按同款判据复查。
 
 ### [x] 3. 统一轮询目标镜像校验与中断恢复
 - 来源：审计、补充。
@@ -51,7 +51,7 @@
 - 修法：轮询、Webhook、reconciler 统一目标镜像判定；旧版本健康不收敛成功。拆分首次启动 CAS 与幂等 apply-and-track 链路；恢复时重建部署 spec 并补执行必要写入，保留审批和终态边界。
 - 验收：旧镜像 Healthy 不成功；切到目标才成功；目标 Degraded 失败；写入前、写入后、跟踪前分别模拟中断，最终不漏发、不误报、不覆盖终态。
 - 落地状态（2026-11-14）：实现+提交 b6ca6433 + 496cce96（集成 fake 对齐后用例由红转绿）；测试 部署链路集成回归全绿；审查 随批次独立审查；真实集群中断注入演练 未执行（属 E5）。
-- 落地状态（2026-11-16）：E5-4 真实集群演练完成，**发现必修缺陷 41，本项回退为未达成**。中断注入四窗口全过（W1/写入前/写入后/跟踪中：恢复分支正确、new_records=1、事件不重不漏、终态不被覆盖；详见 `docs/E5_DRILL_RECORD.md`）。但验收「旧镜像 Healthy 不成功/切到目标才成功」**被证伪**：`recordReachedTargetImage` 统一链路只比对平台自写的 ArgoCD spec `image.tag` 参数、不校验 live 工作负载，叠加 ArgoCD 写入后约 20 s 陈旧 Healthy/Synced，成功判定系统性提前 14~24 s（坏镜像时为永久假成功且 `deployment.succeeded` 已外发；10 Hz 采样证据）。Degraded→failed 分支本身正确（ArgoCD 已 Degraded 时首轮即 failed），但因 41 几乎不可达。修复方向：目标镜像判定回补 live 工作负载口径（参照存量 GitOpsImage 路径的 live 镜像列表匹配）。
+- 落地状态（2026-11-16）：E5-4 真实集群演练完成，**发现必修缺陷 41，本项回退为未达成**。中断注入四窗口全过（W1/写入前/写入后/跟踪中：恢复分支正确、new_records=1、事件不重不漏、终态不被覆盖；详见 `docs/archive/E5_DRILL_RECORD.md`）。但验收「旧镜像 Healthy 不成功/切到目标才成功」**被证伪**：`recordReachedTargetImage` 统一链路只比对平台自写的 ArgoCD spec `image.tag` 参数、不校验 live 工作负载，叠加 ArgoCD 写入后约 20 s 陈旧 Healthy/Synced，成功判定系统性提前 14~24 s（坏镜像时为永久假成功且 `deployment.succeeded` 已外发；10 Hz 采样证据）。Degraded→failed 分支本身正确（ArgoCD 已 Degraded 时首轮即 failed），但因 41 几乎不可达。修复方向：目标镜像判定回补 live 工作负载口径（参照存量 GitOpsImage 路径的 live 镜像列表匹配）。
 - 落地状态（2026-11-16）：**发现 41 已修复（提交 8f7988d4），本项据此勾选**。`recordReachedTargetImage` 统一链路收敛改为「image.tag 参数命中 **且** status.summary.images（live 镜像列表）含目标 tag」，Webhook 3.4 / 轮询 / reconciler 3.5 三入口共用；fake ArgoCD summary 与 spec 参数解耦，新增陈旧窗口不收敛回归。kind 双副本真集群回归：健康镜像收敛推迟到 live 真切换后（+45.1s，旧 +17s）；不可拉取镜像 +70s 仍 running、+529s 经 pollTimeout 收敛 failed，created/failed 事件各恰一条、无 succeeded 误发。验收五判据（旧镜像 Healthy 不成功/切到目标才成功/目标 Degraded 失败/三窗口中断不漏发不误报不覆盖终态）全部达成。
 
 ### [ ] 4. 封闭 API Token → WebSocket ticket 权限旁路
@@ -77,7 +77,7 @@
 - 修法：增加明确的可恢复执行器契约和 ResumeRef；argocd_deploy 有原引用时恢复等待，不再次创建；Job 执行器保持既有回收后重跑语义。另核对创建部署成功但 ExternalRef 未持久化的窗口，以节点运行标识实现创建幂等。
 - 验收：已有记录复用并输出原 DEPLOYMENT_ID；成功/失败/审批中状态语义一致；在创建和引用落库之间崩溃也不产生第二条发布。
 - 落地状态（2026-11-14）：实现+提交 d22879ce（ResourceResumer 分流 + 幂等键 dag:<node_run_id>:<attempt> 唯一索引 0054 + 归属校验）；测试 恢复四状态矩阵/崩溃窗口查回/代次稳定回归全绿；审查 未派独立审查（主会话内联实现）——如需补审可另行安排；真实重启恢复演练 属 E5。
-- 落地状态（2026-11-16）：E5-4 真实集群演练完成，**本项判据全部达成**。正常部署 outputs.DEPLOYMENT_ID == external_ref == 记录 ID；「创建与引用落库之间崩溃」以冻结步进命中（+0.223 s，记录已 commit、external_ref 未落）杀 leader：部署恢复先重执行受理记录、DAG 重放被旧租约 fencing 拒绝、30 s 后 dagTakeoverScanner 接管租约完成重放并凭幂等键查回原记录，new_records=1（不产生第二条发布）；审批中语义正确（审批单 pending 45 s 期间记录 pending_approval、节点 running 且 DEPLOYMENT_ID 已落，approve 后收敛）；失败语义正确（记录 failed + 终态事件 → 节点 failed）。环境恢复与临时改动清理见 `docs/E5_DRILL_RECORD.md`。
+- 落地状态（2026-11-16）：E5-4 真实集群演练完成，**本项判据全部达成**。正常部署 outputs.DEPLOYMENT_ID == external_ref == 记录 ID；「创建与引用落库之间崩溃」以冻结步进命中（+0.223 s，记录已 commit、external_ref 未落）杀 leader：部署恢复先重执行受理记录、DAG 重放被旧租约 fencing 拒绝、30 s 后 dagTakeoverScanner 接管租约完成重放并凭幂等键查回原记录，new_records=1（不产生第二条发布）；审批中语义正确（审批单 pending 45 s 期间记录 pending_approval、节点 running 且 DEPLOYMENT_ID 已落，approve 后收敛）；失败语义正确（记录 failed + 终态事件 → 节点 failed）。环境恢复与临时改动清理见 `docs/archive/E5_DRILL_RECORD.md`。
 - 落地状态（2026-11-16）：**本项据此勾选**——E5-4 四项验收（复用原 DEPLOYMENT_ID、成功/失败/审批中语义一致、崩溃窗口不产生第二条发布、中断恢复分支正确）全部达成（见上条），本轮修复的 41/42 均已回归且属第 3 项/部署恢复域，不构成遗留阻断。
 
 ### [x] 7. DAG 单执行者、并发重试与跨副本取消
@@ -87,9 +87,9 @@
 - 修法：重试事务先 CAS 主记录并核对 RowsAffected，再重置节点；引擎拒绝本机重复 Run。引入数据库 owner/heartbeat 与租约代次，原子认领、续租、失租停止写入；状态和节点写入必须校验代次，不能只加心跳。活动执行者观察持久化取消状态。恢复任务只接管过期租约，并周期运行，不能只在 leader 启动时扫描。
 - 验收：两副本并发重试仅一方成功；取消任意副本生效；原 owner 暂停后复活不能覆盖新 owner；进程崩溃后能自动接管；取消与成功竞争不覆盖终态。
 - 落地状态（2026-11-14）：实现+提交 33b6e1dc（租约三列 0053、generation CAS 认领、五通道 fencing、心跳自杀、跨副本取消持久化收敛、leader 周期接管）；测试 双引擎认领/失租不可落库/跨副本取消/周期接管确定性用例 + -race 全绿；审查 未派独立审查（主会话内联实现）——如需补审可另行安排；生产租约参数（10s/30s/2）已由 E5-3 实测确认 10 s/30 s（MaxMissed=2 属 E5-5），见下条。
-- E5-2 补充（2026-11-15）：已实测的是**另一套** k8s 选主租约（15 s/10 s/2 s）与杀进程/冻结接管时延，不构成本项 DAG 租约参数的验收。同时发现必修缺陷「失主副本永久退出选主循环」（`docs/E5_DRILL_RECORD.md` 发现 30）：本项的「周期接管过期租约」是 leader-only 任务，缺陷未修前，一旦 leader 因卡顿失主且未重启，接管扫描就在两副本上都不再运行。E5-3 可在两副本均为新选主循环的干净状态下验收常规路径，但**「leader 失主后周期接管」这一场景须在缺陷修复后补测**，否则本项不得勾选。
+- E5-2 补充（2026-11-15）：已实测的是**另一套** k8s 选主租约（15 s/10 s/2 s）与杀进程/冻结接管时延，不构成本项 DAG 租约参数的验收。同时发现必修缺陷「失主副本永久退出选主循环」（`docs/archive/E5_DRILL_RECORD.md` 发现 30）：本项的「周期接管过期租约」是 leader-only 任务，缺陷未修前，一旦 leader 因卡顿失主且未重启，接管扫描就在两副本上都不再运行。E5-3 可在两副本均为新选主循环的干净状态下验收常规路径，但**「leader 失主后周期接管」这一场景须在缺陷修复后补测**，否则本项不得勾选。
 - E5-2 补充（2026-11-16）：**发现 30 已修复（提交 091c9610）**——`leader.Run` 内层退避重试，失主副本失去 leadership 后重新参选且不抢占未过期租约；`internal/leader` 新增两回归（故障失主恢复后重新当选、不抢新鲜租约且其过期后接管）。kind 双副本两轮冻结注入验证：解冻后的失主副本在现任 leader 再被冻结时 **17.2 s 重新参选并接管**（旧实现 leaderless 停摆）。发现 38 随后已修复（提交 012762e8，kind 回归事件与 DB 零矛盾，见 E5-3 补充）。
-- E5-3 补充（2026-11-15）：kind 双副本六条腿实测，**本项五条验收全部达成**——并发重试仅一方成功（gen 只 +1、败方显式报「重试执行权已被并发请求取得」）、非 owner 副本取消 4.96 s 收敛、SIGKILL 后 48.05 s 自动接管（SIGSTOP 40.12 s）、失租旧主 `FinishRun(failed)` 被 fencing 拒绝且 DB 全字段未被覆盖、取消与成功竞争双向均不覆盖终态（终态后取消/重试全 400）。租约参数实测心跳 10 s、TTL 30 s；接管时延上界 ~60 s 由 30 s 扫描周期的相位等待决定，非租约参数问题。**但本项仍保持未勾**，两个原因：① 发现 30 的「leader 失主后周期接管」场景未补测；② 新增**必修缺陷 38**——fencing 只保住 DB，失租旧主仍向 `platform_events` 发布与 DB 矛盾的节点终态与 `pipeline.failed`（payload.status=running）且全部 `sent`，外部 Webhook/通知订阅者会收到假失败，实测矛盾窗口 13.63 s。另有应修缺陷 39（审批接口不校验 run 终态与过期，实测对 aborted 运行的 gate 审批返回 200；`pipeline_approvals` 无清理器，5 条 pending 孤儿滞留）、40（重试复用既有审批决策即绕过重新审批，且复用分支不回填 `external_ref`）。详见 `docs/E5_DRILL_RECORD.md` E5-3 节。
+- E5-3 补充（2026-11-15）：kind 双副本六条腿实测，**本项五条验收全部达成**——并发重试仅一方成功（gen 只 +1、败方显式报「重试执行权已被并发请求取得」）、非 owner 副本取消 4.96 s 收敛、SIGKILL 后 48.05 s 自动接管（SIGSTOP 40.12 s）、失租旧主 `FinishRun(failed)` 被 fencing 拒绝且 DB 全字段未被覆盖、取消与成功竞争双向均不覆盖终态（终态后取消/重试全 400）。租约参数实测心跳 10 s、TTL 30 s；接管时延上界 ~60 s 由 30 s 扫描周期的相位等待决定，非租约参数问题。**但本项仍保持未勾**，两个原因：① 发现 30 的「leader 失主后周期接管」场景未补测；② 新增**必修缺陷 38**——fencing 只保住 DB，失租旧主仍向 `platform_events` 发布与 DB 矛盾的节点终态与 `pipeline.failed`（payload.status=running）且全部 `sent`，外部 Webhook/通知订阅者会收到假失败，实测矛盾窗口 13.63 s。另有应修缺陷 39（审批接口不校验 run 终态与过期，实测对 aborted 运行的 gate 审批返回 200；`pipeline_approvals` 无清理器，5 条 pending 孤儿滞留）、40（重试复用既有审批决策即绕过重新审批，且复用分支不回填 `external_ref`）。详见 `docs/archive/E5_DRILL_RECORD.md` E5-3 节。
 - 落地状态（2026-11-16）：**本项据此勾选**——两个未勾原因已清：①「leader 失主后周期接管」补测完成（发现 30 修复验证，失主副本 17.2 s 重新参选并接管，见 E5-2 补充）；②必修缺陷 38 已修复回归（提交 012762e8，事件与 DB 零矛盾、13.63 s 假失败窗口消除，见 E5-3 补充）。五条验收（E5-3 六条腿实测）全部达成，MaxMissed=2 失租自杀经 E5-5 补验通过。
 
 ### [ ] 8. 制品覆盖上传避免重复消费 Reader
@@ -298,7 +298,7 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 
 ### [x] E1. 现用数据库副本升级演练
 备份目标库（无存量生产库时以灌满仿真库等效），在隔离副本恢复并执行内嵌 SQL 接管；核对历史回填、唯一约束、迁移记录、二次启动及失败恢复。记录版本、耗时、结果与恢复点，不直接拿生产库试错。
-- 落地状态（2026-11-15）：**演练通过（kind 真实集群，见 docs/E1_E2_DRILL_RECORD.md 阶段二～五）**。形态裁定（2026-11-14）：当前无存量生产库，E1 变形为「灌满仿真库 → dump 回灌隔离副本 → 0053/0054 对称回滚模拟旧版本 → 当前版本迁移器接管」，与 E1 各判据对应如下：
+- 落地状态（2026-11-15）：**演练通过（kind 真实集群，见 docs/archive/E1_E2_DRILL_RECORD.md 阶段二～五）**。形态裁定（2026-11-14）：当前无存量生产库，E1 变形为「灌满仿真库 → dump 回灌隔离副本 → 0053/0054 对称回滚模拟旧版本 → 当前版本迁移器接管」，与 E1 各判据对应如下：
 
 | E1 判据 | 演练证据 | 结果 |
 |---|---|---|
@@ -313,7 +313,7 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 
 ### [ ] E2. Secret、证书与外部依赖验证
 由部署方提供真实 Secret、TLS 链、对象存储、Git、镜像仓库与 ArgoCD 权限；验证最小权限，确保没有示例密码或空 endpoint。
-- 落地状态（2026-11-15）：**部分覆盖，保持未勾**。kind 演练已按方案 §8 矩阵验证一部分（docs/E1_E2_DRILL_RECORD.md 阶段一/二/五）；阶段六补齐 E2-1～E2-5 五项（OAUTH2_ISSUER fail-fast、DB 最小权限角色、Git 只读账号负向推送、私有镜像 pull 凭据、加密密钥/JWT 跨重启一致性）**全部通过**。**唯一剩余项是证书来源**：本轮 TLS 材料是演练自签 CA，须由部署方提供企业 CA 后复验。
+- 落地状态（2026-11-15）：**部分覆盖，保持未勾**。kind 演练已按方案 §8 矩阵验证一部分（docs/archive/E1_E2_DRILL_RECORD.md 阶段一/二/五）；阶段六补齐 E2-1～E2-5 五项（OAUTH2_ISSUER fail-fast、DB 最小权限角色、Git 只读账号负向推送、私有镜像 pull 凭据、加密密钥/JWT 跨重启一致性）**全部通过**。**唯一剩余项是证书来源**：本轮 TLS 材料是演练自签 CA，须由部署方提供企业 CA 后复验。
 
 | E2 子项 | 演练证据 | 状态 |
 |---|---|---|
@@ -363,7 +363,7 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 
 ### [ ] E5. 压测、滚动升级与故障恢复
 覆盖登录、审批、发布、DAG、制品主路径；验证滚动更新、杀进程、leader 切换、跨副本取消、短时 DB/Redis 故障。明确允许的恢复时长和容量，不临时编造吞吐目标。
-- 落地状态（2026-11-15）：**进行中，保持未勾**。E5-1 滚动更新排空与退出预算**已通过**（两轮独立 restart 共 1502 请求零失败零空档、最慢副本 22.8 s < 40 s grace 无 SIGKILL、SSE 断开后 0.3 s 重连），第 1 项据此勾选；E5-2 杀进程与 leader 切换**四项判据达成**（10 轮注入：优雅删除接管 6.27～8.24 s、force 2.44 s、SIGKILL 同身份重获 0.58～0.95 s、冻结接管 15.8～16.6 s；k8s 选主租约 15 s/10 s/2 s 实测一致；失主副本复活不覆盖新 owner），但查出**必修 HA 缺陷**：失主副本永久退出选主循环，导致后续租约过期窗口内无人接管、leader-only 任务停摆（发现 30），另有环境探活饥饿（发现 35）与间歇性 10 s Shutdown 停顿（发现 36，根因待确认）。E5-3 DAG 跨副本取消与并发重试**六项判据达成**（六条腿：非 owner 取消 4.96 s 收敛、SIGKILL 后 48.05 s 接管、并发重试 gen 只 +1、失租旧主 `FinishRun(failed)` 被 fencing 拒绝且 DB 未被覆盖、取消与成功竞争双向不覆盖终态；DAG 租约心跳 10 s/TTL 30 s 实测一致，MaxMissed=2 留 E5-5），但查出**必修缺陷 38**：fencing 只保住 DB，失租旧主仍发布与 DB 矛盾的节点终态与 `pipeline.failed`（status=running）事件且已 `sent`，外部订阅者收到假失败（矛盾窗口 13.63 s）；另有应修缺陷 39（审批接口不校验运行终态与过期、审批单无清理器）、40（重试复用审批决策绕过重新审批、丢 `external_ref` 关联）。E5-4 部署中断恢复与 ArgoCD 节点幂等**判据达成**（四个中断窗口 W1/写入前/写入后/跟踪中恢复分支全对：new_records=1、事件不重不漏、终态不被覆盖；DAG argocd_deploy 四腿全过：DEPLOYMENT_ID 一致、崩溃窗口凭幂等键复用不产生第二条发布、审批中/失败语义一致），但查出**必修缺陷 41**：目标镜像校验只比平台自写的 ArgoCD spec 参数不校验 live 工作负载，成功判定系统性提前 14~24 s（坏镜像时永久假成功且 `deployment.succeeded` 已外发，违反本批第 3 项验收「旧镜像 Healthy 不成功/不误报」）——**第 3 项因此回退为未达成**；另有必修缺陷 42：follower 执行中断后记录悬挂 pending、app+env 互斥索引占用最长 7 天。E5-5 短时 DB/Redis 故障与自愈**判据达成**（认证 fail-closed、readiness/redis_probe 失败可见、DB 22.7 s / Redis 26 s 自愈无需重启、数据零损坏、在途部署跨 DB 中断 +48 s 收敛；DAG 租约 MaxMissedHeartbeats=2 失租自杀补验通过）；附发现 43（认证把 DB 故障伪装成 token 失效，应修）与发现 44（DAG 自杀后节点行/审批单悬挂致互斥锁死，并入缺陷 39 修）。E5-6 主路径压测与容量基线**完成**（登录 P95 800 ms/0 错、读路径 P95 138 ms/0 错、发布受理 12 并发恰 1 受理 11 拒绝、制品 10×4 MiB 上传 P95 1.61 s、审批并发恰 1 过 2 拒；读负载 ~11 rps 下 backend ≤3% 单核/56 MB、PG ≤2.3%/186 MB、pg_conn 峰值 17；容量瓶颈排序与扩容方案见演练记录）。**E5 六阶段全部执行完毕，E5 保持未勾**（必修 30/38/41/42 与应修 39/40/43/44 **已全部修复并回归**——41 见第 3 项、30 见 E5-2 补充、42 见 E5-4 补充、38/39/40 见 E5-3 补充、43/44 见 E5-5 补充；剩余发现 36 未修（根因待确认，见 E5-2 结论）；发现 35 已修复，见 E5-2 补充）。测量在 kind 节点内直连 ClusterIP/Pod IP，不经 port-forward；详见 `docs/E5_DRILL_RECORD.md`。
+- 落地状态（2026-11-15）：**进行中，保持未勾**。E5-1 滚动更新排空与退出预算**已通过**（两轮独立 restart 共 1502 请求零失败零空档、最慢副本 22.8 s < 40 s grace 无 SIGKILL、SSE 断开后 0.3 s 重连），第 1 项据此勾选；E5-2 杀进程与 leader 切换**四项判据达成**（10 轮注入：优雅删除接管 6.27～8.24 s、force 2.44 s、SIGKILL 同身份重获 0.58～0.95 s、冻结接管 15.8～16.6 s；k8s 选主租约 15 s/10 s/2 s 实测一致；失主副本复活不覆盖新 owner），但查出**必修 HA 缺陷**：失主副本永久退出选主循环，导致后续租约过期窗口内无人接管、leader-only 任务停摆（发现 30），另有环境探活饥饿（发现 35）与间歇性 10 s Shutdown 停顿（发现 36，根因待确认）。E5-3 DAG 跨副本取消与并发重试**六项判据达成**（六条腿：非 owner 取消 4.96 s 收敛、SIGKILL 后 48.05 s 接管、并发重试 gen 只 +1、失租旧主 `FinishRun(failed)` 被 fencing 拒绝且 DB 未被覆盖、取消与成功竞争双向不覆盖终态；DAG 租约心跳 10 s/TTL 30 s 实测一致，MaxMissed=2 留 E5-5），但查出**必修缺陷 38**：fencing 只保住 DB，失租旧主仍发布与 DB 矛盾的节点终态与 `pipeline.failed`（status=running）事件且已 `sent`，外部订阅者收到假失败（矛盾窗口 13.63 s）；另有应修缺陷 39（审批接口不校验运行终态与过期、审批单无清理器）、40（重试复用审批决策绕过重新审批、丢 `external_ref` 关联）。E5-4 部署中断恢复与 ArgoCD 节点幂等**判据达成**（四个中断窗口 W1/写入前/写入后/跟踪中恢复分支全对：new_records=1、事件不重不漏、终态不被覆盖；DAG argocd_deploy 四腿全过：DEPLOYMENT_ID 一致、崩溃窗口凭幂等键复用不产生第二条发布、审批中/失败语义一致），但查出**必修缺陷 41**：目标镜像校验只比平台自写的 ArgoCD spec 参数不校验 live 工作负载，成功判定系统性提前 14~24 s（坏镜像时永久假成功且 `deployment.succeeded` 已外发，违反本批第 3 项验收「旧镜像 Healthy 不成功/不误报」）——**第 3 项因此回退为未达成**；另有必修缺陷 42：follower 执行中断后记录悬挂 pending、app+env 互斥索引占用最长 7 天。E5-5 短时 DB/Redis 故障与自愈**判据达成**（认证 fail-closed、readiness/redis_probe 失败可见、DB 22.7 s / Redis 26 s 自愈无需重启、数据零损坏、在途部署跨 DB 中断 +48 s 收敛；DAG 租约 MaxMissedHeartbeats=2 失租自杀补验通过）；附发现 43（认证把 DB 故障伪装成 token 失效，应修）与发现 44（DAG 自杀后节点行/审批单悬挂致互斥锁死，并入缺陷 39 修）。E5-6 主路径压测与容量基线**完成**（登录 P95 800 ms/0 错、读路径 P95 138 ms/0 错、发布受理 12 并发恰 1 受理 11 拒绝、制品 10×4 MiB 上传 P95 1.61 s、审批并发恰 1 过 2 拒；读负载 ~11 rps 下 backend ≤3% 单核/56 MB、PG ≤2.3%/186 MB、pg_conn 峰值 17；容量瓶颈排序与扩容方案见演练记录）。**E5 六阶段全部执行完毕，E5 保持未勾**（必修 30/38/41/42 与应修 39/40/43/44 **已全部修复并回归**——41 见第 3 项、30 见 E5-2 补充、42 见 E5-4 补充、38/39/40 见 E5-3 补充、43/44 见 E5-5 补充；剩余发现 36 未修（根因待确认，见 E5-2 结论）；发现 35 已修复，见 E5-2 补充）。测量在 kind 节点内直连 ClusterIP/Pod IP，不经 port-forward；详见 `docs/archive/E5_DRILL_RECORD.md`。
 - E5-3 补充（2026-11-16）：**发现 38 已修复（提交 012762e8）**——事件发布纳入租约 fencing：引擎侧终态/skip 事件仅在 fenced 落库成功后发布、失租（ErrLeaseLost）静默且不空重试；服务侧终态事件带 run 终态守卫 + 接管重放补发布（对偶修复：接管完成的 run 此前无人发 succeeded）+ 按 run 判重防双发。kind 回归：冻结 owner 接管（37.7 s gen=2）后解冻，终态 success ↔ 事件恰一条 pipeline.succeeded（running×2+success×2），零假失败，13.63 s 矛盾窗口消除。
 - E5-4 补充（2026-11-16）：**发现 42 已修复（提交 7c34c0cb）**——新增 leader 周期任务 `deployment.recoveryScanner`（60s）驱动 `SweepOrphanedDeployments`：跳过本实例在执行/跟踪的记录；started_at 已写的孤儿走幂等 apply-and-track 恢复；started_at 为空的受理（排队/孤儿形态不可分）不重执行，超 pollTimeout 收敛 failed 释放互斥。kind 双副本回归（leader 不动）：击杀 follower 后孤儿 41 s 收敛 success、互斥释放、启动恢复在跑记录被正确跳过。互斥占用从 7 天降为 started_at 已写 ≤60 s、未写 ≤10 min。
 - E5-3 补充（2026-11-16，发现 39/40）：**发现 39/40 已修复（提交 a85c9c2f、68b97603）**——39：`Approve`/`Reject` 统一 `ensureDecidable` 守卫（run/节点终态→409 不再翻死运行审批单、pending 过截止→先落 expired 再 409）；leader 周期任务（10 min）在 `AutoExpire` 后追加 `SweepTerminalRunOrphans`，终态 run 悬挂的 pending 审批单批量置 expired。40：`ensureApproval` 以节点行 `external_ref`==审批单 ID 判别「恢复重放 vs 重试新轮次」（重启重放保留 ref、`PrepareRunRetry` 清 ref 且 attempt+1），重试将上一轮终态单 `ResetPending`（清决策、刷新截止）重新开放审批并经 `SetExternalRef` 恢复关联，恢复重放仍终态快返且不改写。回归为单测/集成（Postgres 测试库）：守卫×4 子用例、重试重开、恢复快返不改写、清理器扫描，未复跑 kind 演练。
@@ -395,6 +395,6 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 6. E1/E2 可提前准备隔离资源；E3～E7 在候选版本完成后统一验收。
 7. 每个交付单元：先回归测试 → 复现失败 → 最小实现 → 定向与全量验证 → 独立代码审查 → 用户确认后提交。涉及 UI 必须实测浏览器；环境不足则明确未验证。
 
-首批任务书：`docs/superpowers/plans/2026-11-12-prod-readiness-batch1-blockers.md`。
+首批任务书：`docs/archive/superpowers/plans/2026-11-12-prod-readiness-batch1-blockers.md`。
 
 建议从首个小单元开始，不一次性把 25 项全部交给实现代理。是否使用子代理不改变授权边界：不自动提交、不推送、不操作生产。

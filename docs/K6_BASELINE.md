@@ -3,6 +3,7 @@
 > 2026-11-10 首轮基线。环境：本机 Docker Compose（frontend :80 → 3 副本 backend :8081 → Postgres/Redis/MinIO，macOS Docker Desktop），
 > 数据规模来自 `backend/tests/k6/setup/seed-baseline.sql`（应用 1k / deployment 10w / artifacts 5w / events 50w / 用户 500）。
 > 本机环境吞吐与端口容量均远小于生产，数值只作为**回归基线**（同机前后对比），不代表生产容量上限。
+> 容量证据与扩容方案另见 kind 真集群压测（E5-6，记录在 `docs/archive/E5_DRILL_RECORD.md`）。
 
 ## 基线结果总览
 

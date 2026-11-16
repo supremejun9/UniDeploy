@@ -6,6 +6,28 @@
 
 ### 安全
 
+- **认证与授权边界收口**（生产就绪批次 B，2026-11-16）：①WS ticket 权限旁路封闭（ac7e087e）——ws-ticket 加入敏感 GET 拒绝列表、handler 再拒 API Token、票据绑 token_version、消费时重校验用户状态；②OAuth2 以 issuer+subject 唯一绑定外部身份（c203085f/c791bf79），同名不串号、改名不新建；③自定义角色生产部署/回滚按显式权限判定、未知角色默认拒绝（b6ca6433）；④出站外呼统一 netguard 三段校验（35fbe3ea）——入口/重定向/拨号时刻拒绝内网、回环、云元数据、CGNAT 与 DNS rebinding；⑤生产标记仅认显式 `is_production` 字段（85a14f40），名称含 prod 不再推断
+- **生产配置启动强校验**（d45e6916，生产就绪第 20 项）：release 拒绝非法 DB sslmode（verify-* 必配 CA）、S3 凭证缺失/默认/占位、`INIT_ADMIN_PASSWORD` 弱默认 admin123 与占位符；错误输出只含变量名不含凭据
+- **构建凭证应用级绑定**（94e87722，生产就绪第 12 项）：凭证收敛到应用流水线配置，保存/执行期同源校验，触发入参不可注入；环境级隔离仍为生产前置项
+
+### 新增
+
+- **部署正确性与目标镜像判定统一**（b6ca6433/496cce96，E5-4 发现 41 修复 8f7988d4）：轮询/Webhook/reconciler 三入口共用 `recordReachedTargetImage`——ArgoCD `image.tag` 参数命中 **且** `status.summary.images`（live 镜像列表）含目标 tag 才收敛；旧版本 Healthy 不再误判成功（坏镜像假成功窗口消除），Degraded 即 failed；kind 双副本真集群回归通过
+- **多副本可靠性与租约体系**（fd6f7a19/33b6e1dc/c0ff2310/d22879ce）：Pod 优雅退出 40s + preStop 6s（E5-1 两轮 1502 请求零失败）；DAG 租约三列 0053（generation CAS 认领、心跳自杀、跨副本取消、周期接管）；DAG 运行定义冻结 0052（触发后编辑不影响在跑 run）；ArgoCD 节点恢复复用原部署记录 + 幂等键 0054（崩溃窗口不产生第二条发布）；失主副本重参选（发现 30 修复 091c9610）与事件发布 fencing（发现 38 修复 012762e8，假失败窗口消除）
+- **审计与会话可靠性**（061b5472/60e9dd95/5e7c1f9f，生产就绪第 15/16 项）：审计可靠 outbox 0055（同步入队、dedupe 幂等投递、退避补派、积压/终态 failed 指标与告警）；短效 JWT + jti 会话吊销（登出即 401、续期轮换、Redis 故障鉴权 fail-closed 503）
+- **剩余加固五项**（生产就绪第 19 项）：19a 密钥轮换运维手册（27df86f2）；19b Redis 锁失锁即停（be7bbf52）；19c 下载流式 SHA-256（cf0ec538）；19d DAG 变量优先级与未定义显式失败（1de3eead）；19e 工作区终态回收 + 补偿 GC（db594575）
+- **备份/告警/CI 闭环**（4841748e/62c60ff2/221706b3/99d281dd，生产就绪第 20~24 项）：备份失败语义独立（缺 bucket/凭证/空 dump 非零退出）、本地/远端成功分开记录；告警按 K8s 拆分并实测 firing/resolved 全链；CI E2E 纳入发布门禁 + `kubeconform -strict` 全 overlay 负向样例；测试库每包独立 schema（6a5ed57d），CI 恢复默认并行 `-race`
+- **部署配置增强**（c6310587/7b94177d/cd720093/54858207/4dace1db，生产就绪第 17/18 项）：NetworkPolicy 默认拒绝入站与构建命名空间隔离（CNI 需支持，kindnet 不生效）、构建 Pod 关闭 SA Token 自动挂载、HPA 2→4 副本与连接预算（扩缩实测待 metrics-server）、容量基线与人工扩容方案
+- **文档体系重整**（2026-11-16）：UAT/生产双线口径（docs/UAT_LAUNCH_PLAN.md）；架构文档重写并重做全套 11 张 mermaid 图（旧 PlantUML 全部废弃删除）；PLATFORM_SNAPSHOT 重生成 v2.0（463 Go 文件/54 迁移/159 端点/30 指标实测）；已完成记录归档 `docs/archive/`；README/USER_GUIDE/CHANGELOG 全面更新
+- **制品与流水线修复**（9d5b32e5/dd44f3e7，生产就绪第 8/13 项）：制品覆盖上传 Save 恰好一次（事务重试不重读流）；仓库删除同事务收敛子制品（软删一致、上传/删除互斥）
+
+### 修复
+
+- **E5 演练必修缺陷修复**（发现 30/35/38/39/40/41/42/43/44，全部回归）：失主副本重参选（091c9610）；环境探活有界并发 8（aae907f8，30 环境整轮 ≤3min）；失租旧主不再发布假失败事件（012762e8）；审批接口终态/过期守卫 + 悬挂审批单清理（a85c9c2f）；失败重试重新开放审批并恢复 external_ref 关联（68b97603）；部署孤儿周期恢复扫描（7c34c0cb，互斥占用 7 天→≤10min）；认证存储故障不再伪装 token 失效（591f9fae，503/50301）；DAG 终态孤儿三层收敛（a85c9c2f）。详见 docs/archive/E5_DRILL_RECORD.md
+- **E2E 假 ArgoCD 语义对齐**（6a5ed57d 附带修复）：fake ArgoCD 实现 manifest 存储与 live 镜像 summary（`/sync` 空体不再覆盖清单），集成/e2e 成功判定回归到「live 真切换」口径
+
+### 安全（2026-11-13 之前，P0/P1 审查批次）
+
 - **compose 内置凭证缺省收紧**（P1-5.7）：docker-compose.yml 中 POSTGRES_PASSWORD/REDIS_PASSWORD/METRICS_TOKEN 三类 7 处插值从 `${VAR:-dev默认}` 改为 `${VAR:?拒绝启动}`——未在 deploy/.env 配置即拒绝启动，杜绝「忘了配就带着弱默认上生产」；.env.example 补三变量说明（本地开发公开默认值 `change-me-strong-password`/`unideploy-redis-dev`/`unideploy-metrics-dev`，生产必须覆盖）。`docker compose config` 双向验证（带 .env 通过/不带报缺失）
 
 - **LDAP 集成级测试**（P2-8）：内置最小 LDAP 协议 fake server（BER 编解码，Bind/Search/Unbind，真实 TCP 往返不 mock 客户端内部），覆盖认证全链路——服务账号→(uid=%s) 搜索→用户 DN 两段式绑定语义、属性回填、用户密码错误统一文案、未知用户、空密码前置拒绝（防匿名 Bind 旁路）、服务账号密码失败、连通性测试、同步列表、连接拒绝退避重试，共 8 例；`go-asn1-ber` 随测试转直接依赖
@@ -37,7 +59,7 @@
 - **/metrics 加 Token 鉴权**（P0-5）：新增 `METRICS_TOKEN`，配置后无 `Authorization: Bearer <token>` 的请求一律 401（常量时间比较防时序）。原方案为可选+release 启动 Warn，评测后收紧为 **release 模式强制配置**（`ValidateMetricsToken` 拒启；指标含部署量/队列深度等业务面，端点误暴露即泄露）；k8s 部署经 envFrom(unideploy-secrets) 注入不受影响，Prometheus 侧需同步配 bearer_token。原 NetworkPolicy 方案因集群 CNI（kindnet）不支持策略引擎降级为 Token 兜底，网络隔离增强方案在 `docs/DEPLOYMENT.md` 留痕
 - **补 platform_events 3 条告警**（P0-6）：事件积压（>50）、最老 pending 滞留（>10 分钟）、10 分钟派发失败（>10 次），消除事件总线（SSE 推送/出站 Webhook/通知转写上游）停摆的告警盲区；告警规则 9 → 12 条
 
-### 新增
+### 新增（2026-11-13 之前，P0/P1 审查批次）
 
 - **备份任务失败/停滞告警**（P1-5.2）：prometheus 新增 `unideploy-backup` 告警组——`DatabaseBackupJobFailed`（kube_job_status_failed 10m，critical）与 `DatabaseBackupStale`（CronJob 26h 未调度，warning）；S3 备份在 DEPLOYMENT.md 升级为「生产必配」。备份脚本三件套此前只能静默失败，告警是「恢复能力可信」的最后一环（备份演练已验证脚本本身可用，见修复段）。promtool 校验 16 条规则通过
 
@@ -50,7 +72,7 @@
 - **制品存储迁移工具 + k8s 切换清单**（P1-5）：新增 `cmd/artifact-migrate`（以 DB artifacts 记录为对账锚点：`--dry-run` 规划 / 正式迁移 / `--verify-only` 复核三态，逐对象 sha256 强校验、桶内一致幂等跳过、不一致自动重拷修复、孤儿文件只统计不删除、并发 worker 可控）并纳入 backend 镜像构建；k8s backend-deployment 启用 `ARTIFACT_STORAGE_BACKEND=s3` 并解除 PVC 挂载（PVC 对象保留为回滚数据源，观察期后单独删除），backend 增加 ephemeral-storage 限额（S3 上传先落 /tmp 临时文件，上限对齐 ARTIFACT_MAX_SIZE_MB）；runbook 落 `docs/DEPLOYMENT.md`「制品存储切换」。验证：单测 7 例 + compose 全链路演练（2MB 制品 dry-run→复制 1→verify-only 全一致→s3 模式 API 读回 sha256 一致→回切 local 正常）
 - **制品存储后端可切换（P1-5 前置）**：compose 支持 `ARTIFACT_STORAGE_BACKEND` 环境变量覆盖（默认 local）；双副本 S3 演练通过——2MB 制品上传/下载/删除、跨副本内容 sha256 一致、副本重启后制品保留、本地目录零写入。k8s 清单切换、历史数据迁移工具与停机窗口另行执行
 
-### 修复
+### 修复（2026-11-13 之前，P0/P1 审查批次）
 
 - **Webhook 集成测试夹具对齐**：fake ArgoCD 保留并返回提交的应用清单，覆盖目标 image.tag 校验；发送 Webhook 前等待异步清单写入，避免 started_at 已落库但外部写入尚未完成的窗口。fake GET 不提供成功健康状态，确保成功断言来自 Webhook 而非轮询。
 - **统一 SQL 迁移启动路径（P2-5.11）**：开发、compose、K8s 默认均由内嵌 SQL runner 与 schema_migrations 管理版本；运行时拒绝 DB_AUTO_MIGRATE=true，AutoMigrate 仅保留测试用途。新增存量 AutoMigrate schema 接管、历史数据回填与重复启动测试；K8s startupProbe 提供约 660 秒启动窗口。无版本表库升级前须备份并在副本演练，历史 SQL 回放会执行数据回填。
