@@ -40,7 +40,7 @@ export default function ProdDeployConfirmModal({
       onOk={onConfirm}
       onCancel={onCancel}
       maskClosable={false}
-      destroyOnClose
+      destroyOnHidden
     >
       <Alert
         type="warning"

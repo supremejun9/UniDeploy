@@ -31,6 +31,7 @@ const STATUS_TEXT: Record<string, string> = {
 }
 
 /** 构建语境文案：全局 running 默认是部署语义“部署中”，构建记录以本表覆盖 */
+// eslint-disable-next-line react-refresh/only-export-components
 export const BUILD_STATUS_TEXT: Record<string, string> = {
   pending: '排队中',
   running: '构建中',

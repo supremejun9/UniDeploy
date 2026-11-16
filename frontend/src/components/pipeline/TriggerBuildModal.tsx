@@ -69,7 +69,7 @@ export default function TriggerBuildModal({
       confirmLoading={submitting}
       okText="触发"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
       width={560}
     >
       <p style={{ color: ui.textTertiary }}>

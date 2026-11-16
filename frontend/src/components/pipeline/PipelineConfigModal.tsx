@@ -65,7 +65,7 @@ export default function PipelineConfigModal({
       confirmLoading={submitting}
       okText="保存"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
       width={560}
     >
       <Form<PipelineFormValues>

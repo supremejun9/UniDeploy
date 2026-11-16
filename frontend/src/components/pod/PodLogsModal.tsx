@@ -33,6 +33,7 @@ function pickDiagnosticEvent(events: PodEvent[]): PodEvent | undefined {
 }
 
 /** 诊断框展示判定：拉取失败必显；其余诊断事件在容器未全部就绪或事件未过期时展示 */
+// eslint-disable-next-line react-refresh/only-export-components
 export function shouldShowDiagnostics(pod: PodSummary | null, diagnosticEvent: PodEvent | undefined): boolean {
   if (!!pod?.reason && PULL_FAILURE_RE.test(pod.reason)) return true
   if (!diagnosticEvent) return false
@@ -163,7 +164,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
       centered
       width="80%"
       footer={null}
-      destroyOnClose
+      destroyOnHidden
       styles={{ body: { padding: 0, height: '85vh', display: 'flex', flexDirection: 'column' } }}
     >
       {pod && (

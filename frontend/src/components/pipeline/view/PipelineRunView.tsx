@@ -169,6 +169,7 @@ export function applySelection(
  * - 节点 id = node_run_id（SSE 定位与 WS 日志共用），边按 node_name 关联；
  * - 完全只读：业务节点/阶段列均不可拖动，交互仅剩点击查看日志。
  */
+// eslint-disable-next-line react-refresh/only-export-components
 export function toFlowModels(views: PipelineRunNodeView[]): {
   nodes: RunViewNode[]
   edges: DagFlowEdge[]
@@ -434,19 +435,22 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   const viewsError = viewsQuery.isError
   const runError = runQuery.isError
   const sseStatus = useSSEStatus()
+  const { refetch: refetchViews } = viewsQuery
+  const { refetch: refetchRun } = runQuery
   const reload = useCallback(() => {
-    if (viewsError) void viewsQuery.refetch()
-    if (runError) void runQuery.refetch()
-  }, [viewsError, runError, viewsQuery.refetch, runQuery.refetch])
+    if (viewsError) void refetchViews()
+    if (runError) void refetchRun()
+  }, [viewsError, runError, refetchViews, refetchRun])
 
   // 节点卡片快捷操作（hover 悬浮按钮）：引用保持依赖 mutate/openLogDrawer 稳定性，避免画布整体重渲染
+  const { mutate: retryRunMutate } = retryMutation
   const nodeActions = useMemo(
     () => ({
       openLog: openLogDrawer,
-      retryRun: () => retryMutation.mutate(),
+      retryRun: () => retryRunMutate(),
       canRetry,
     }),
-    [openLogDrawer, retryMutation.mutate, canRetry],
+    [openLogDrawer, retryRunMutate, canRetry],
   )
 
   return (

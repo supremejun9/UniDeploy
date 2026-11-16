@@ -79,7 +79,7 @@ export default function NetworkTestModal({ pod, onClose }: NetworkTestModalProps
         </Button>
       }
       width={620}
-      destroyOnClose
+      destroyOnHidden
     >
       <Form form={form} layout="vertical">
         <Space align="baseline" style={{ display: 'flex' }}>

@@ -326,7 +326,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
         </Space>
       }
       width={860}
-      destroyOnClose
+      destroyOnHidden
     >
       <div
         ref={hostRef}

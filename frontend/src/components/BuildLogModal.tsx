@@ -67,7 +67,7 @@ export default function BuildLogModal({
       centered
       width="min(1100px, 92vw)"
       footer={null}
-      destroyOnClose
+      destroyOnHidden
       title={
         <Space size={8} wrap>
           <span>{title}</span>

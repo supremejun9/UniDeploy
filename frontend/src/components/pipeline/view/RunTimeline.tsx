@@ -47,6 +47,7 @@ const parseMs = (iso: string | null): number | null => {
  * running 节点的右端延伸到 nowMs；未开始的节点不出条；
  * 全部未开始返回 null（调用方隐藏甘特）。
  */
+// eslint-disable-next-line react-refresh/only-export-components
 export function computeTimeline(
   views: PipelineRunNodeView[],
   stages: TimelineStage[],

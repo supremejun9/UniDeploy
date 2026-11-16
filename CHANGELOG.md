@@ -12,6 +12,7 @@
 
 ### 新增
 
+- **集成对接与运维文档补全**（2026-11-16）：应用接入 Onboarding（docs/APP_ONBOARDING.md，接入前清单/步骤/验收）；出站 Webhook / 事件契约（docs/WEBHOOK_EVENTS.md，topic 清单、payload、HMAC-SHA256 验签、退避 1m/5m/15m/30m×5 次与重放防护语义）；平台自身升级 Runbook（docs/UPGRADE_RUNBOOK.md，前置检查/备份点/三形态升级步骤/迁移回滚矩阵）；DAG 节点 config 字段参考（docs/DAG_NODE_REFERENCE.md，7 种节点）；开发规范 CONTRIBUTING.md（每包 schema 测试约定、迁移规范、提交规范）与前端设计规范 frontend/DESIGN.md（令牌/七态色/暗色机制/测试坑）；ARCHITECTURE.md 新增第 12 张图「审批链状态机」（any/all 链式推进、ensureDecidable 守卫、重试重开语义）
 - **部署正确性与目标镜像判定统一**（b6ca6433/496cce96，E5-4 发现 41 修复 8f7988d4）：轮询/Webhook/reconciler 三入口共用 `recordReachedTargetImage`——ArgoCD `image.tag` 参数命中 **且** `status.summary.images`（live 镜像列表）含目标 tag 才收敛；旧版本 Healthy 不再误判成功（坏镜像假成功窗口消除），Degraded 即 failed；kind 双副本真集群回归通过
 - **多副本可靠性与租约体系**（fd6f7a19/33b6e1dc/c0ff2310/d22879ce）：Pod 优雅退出 40s + preStop 6s（E5-1 两轮 1502 请求零失败）；DAG 租约三列 0053（generation CAS 认领、心跳自杀、跨副本取消、周期接管）；DAG 运行定义冻结 0052（触发后编辑不影响在跑 run）；ArgoCD 节点恢复复用原部署记录 + 幂等键 0054（崩溃窗口不产生第二条发布）；失主副本重参选（发现 30 修复 091c9610）与事件发布 fencing（发现 38 修复 012762e8，假失败窗口消除）
 - **审计与会话可靠性**（061b5472/60e9dd95/5e7c1f9f，生产就绪第 15/16 项）：审计可靠 outbox 0055（同步入队、dedupe 幂等投递、退避补派、积压/终态 failed 指标与告警）；短效 JWT + jti 会话吊销（登出即 401、续期轮换、Redis 故障鉴权 fail-closed 503）
@@ -23,6 +24,7 @@
 
 ### 修复
 
+- **前端静态检查清零与废弃 API 收敛**（2026-11-16）：eslint 0 错误 0 警告（react-refresh/only-export-components 六处按仓库既有 disable 注释模式登记；PipelineRunView 的 reload/nodeActions 依赖改为解构 refetch/mutate 保稳定引用的真修）；antd Modal `destroyOnClose` → `destroyOnHidden`（10 处，antd 5.29）；React Router opt-in `v7_startTransition`/`v7_relativeSplatPath`（v7 升级前噪音清零）；后端 15 个文件 gofmt 对齐（结构体 tag 对齐与文件末尾换行，纯格式）
 - **E5 演练必修缺陷修复**（发现 30/35/38/39/40/41/42/43/44，全部回归）：失主副本重参选（091c9610）；环境探活有界并发 8（aae907f8，30 环境整轮 ≤3min）；失租旧主不再发布假失败事件（012762e8）；审批接口终态/过期守卫 + 悬挂审批单清理（a85c9c2f）；失败重试重新开放审批并恢复 external_ref 关联（68b97603）；部署孤儿周期恢复扫描（7c34c0cb，互斥占用 7 天→≤10min）；认证存储故障不再伪装 token 失效（591f9fae，503/50301）；DAG 终态孤儿三层收敛（a85c9c2f）。详见 docs/archive/E5_DRILL_RECORD.md
 - **E2E 假 ArgoCD 语义对齐**（6a5ed57d 附带修复）：fake ArgoCD 实现 manifest 存储与 live 镜像 summary（`/sync` 空体不再覆盖清单），集成/e2e 成功判定回归到「live 真切换」口径
 

@@ -105,7 +105,7 @@ export function useDeploymentActions() {
         okText="确认回滚"
         okButtonProps={{ danger: true }}
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         {rollbackTarget && (
           <>
