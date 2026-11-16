@@ -31,8 +31,8 @@ func createEnvWithProductionFlag(t *testing.T, server *gin.Engine, name string, 
 	return env
 }
 
-// 场景：生产判定从「环境名 == prod」改为显式 is_production 标记——
-// 名为 production / staging-cn 的生产环境不再绕过 developer 部署限制
+// 场景：生产判定只认显式 is_production 标记（E-14）——
+// 名称含 prod 不再推断为生产，production / staging-cn 等必须显式标记
 func TestIsProductionFlag(t *testing.T) {
 	server := newTestServer(t)
 	argoSrv := startFakeArgoCDForDeploy(t)
@@ -41,12 +41,18 @@ func TestIsProductionFlag(t *testing.T) {
 	production := true
 	notProduction := false
 
-	t.Run("名称含 prod 未显式标记时按名称推断为生产", func(t *testing.T) {
-		env := createEnvWithProductionFlag(t, server, "prod-pf", argoSrv.URL, nil)
-		if !env.IsProduction {
-			t.Fatal("名称含 prod 的环境应被推断为生产")
+	t.Run("名称含 prod 未显式标记时按非生产创建", func(t *testing.T) {
+		env := createEnvWithProductionFlag(t, server, "prod-pf-implicit", argoSrv.URL, nil)
+		if env.IsProduction {
+			t.Fatal("未显式标记 is_production 时不应按名称推断为生产")
 		}
-		// developer 发起部署被拒
+	})
+
+	t.Run("名称含 prod 显式标记后 developer 部署受限", func(t *testing.T) {
+		env := createEnvWithProductionFlag(t, server, "prod-pf-explicit", argoSrv.URL, &production)
+		if !env.IsProduction {
+			t.Fatal("显式 is_production=true 应生效")
+		}
 		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
 			"application_id": appID,
 			"environment_id": env.ID,

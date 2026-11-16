@@ -72,6 +72,9 @@ func TestArgoCDWebhook(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			// E5-4 发现 41：收敛需 live 镜像列表命中目标 tag，GET 按已提交 manifest 回填
+			status, _ := application["status"].(map[string]any)
+			application["status"] = withLiveImages(status, application)
 			_ = json.NewEncoder(w).Encode(application)
 		default:
 			_, _ = w.Write([]byte(`{}`))

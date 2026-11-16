@@ -14,7 +14,6 @@ package e2e
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,10 +25,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/dashboard"
@@ -42,6 +40,7 @@ import (
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/jwtx"
@@ -59,35 +58,14 @@ var (
 func TestMain(m *testing.M) {
 	logger.Init("test", "error")
 	defer logger.Sync()
-	dsn := os.Getenv("TEST_DB_URL")
-	if dsn == "" {
-		dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-	})
-	if err == nil {
-		sqlDB, pingErr := db.DB()
-		if pingErr == nil {
-			pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			pingErr = sqlDB.PingContext(pingCtx)
-			cancel()
-		}
-		if pingErr != nil {
-			err = pingErr
-		}
-	}
+	db, err := testdb.Open("ut_e2e", database.AutoMigrate)
 	if err != nil {
-		fmt.Println("E2E 测试：无法连接测试数据库 test_db（", err, "）")
+		if testdb.IsMigrateError(err) {
+			fmt.Println("E2E 测试建表失败:", err)
+			os.Exit(1)
+		}
+		fmt.Println("E2E 测试：无法连接测试数据库（", err, "）")
 		fmt.Println("提示：docker run -d -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unideploy -e POSTGRES_DB=test_db -p 5432:5432 postgres:15")
-		os.Exit(1)
-	}
-	if err := database.AutoMigrate(db); err != nil {
-		fmt.Println("E2E 测试建表失败:", err)
-		os.Exit(1)
-	}
-	if err := db.Exec("TRUNCATE TABLE deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_outbox, audit_logs, users CASCADE").Error; err != nil {
-		fmt.Println("清理测试数据失败:", err)
 		os.Exit(1)
 	}
 	if err := crypto.Init("01234567890123456789012345678901"); err != nil {
@@ -142,19 +120,67 @@ func startFakeJenkins(t *testing.T) *httptest.Server {
 	return server
 }
 
-// startFakeArgoCD 假 ArgoCD：应用查询/创建/更新/同步一律成功，状态恒为 Healthy/Synced
+// startFakeArgoCD 假 ArgoCD：应用查询/创建/更新/同步一律成功，状态恒为 Healthy/Synced。
+// 保存平台 POST/PUT 的 Application manifest，GET 时按其中的 image.tag 回填
+// status.summary.images——与真实 ArgoCD 一致，收敛校验要求 live 镜像命中目标 tag
+// （E5-4 发现 41），固定空 spec 会让部署永远停在 running。
 func startFakeArgoCD(t *testing.T) *httptest.Server {
 	t.Helper()
-	appJSON := `{"metadata":{"name":"fake"},"spec":{"source":{"helm":{"parameters":[]}}},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}`
+	var mu sync.Mutex
+	var stored map[string]any
+	writeApp := func(w http.ResponseWriter, app map[string]any, withStatus bool) {
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"metadata": map[string]any{"name": "fake"}}
+		if app != nil {
+			if meta, ok := app["metadata"]; ok {
+				resp["metadata"] = meta
+			}
+			if spec, ok := app["spec"]; ok {
+				resp["spec"] = spec
+			}
+		}
+		if withStatus {
+			status := map[string]any{
+				"health": map[string]string{"status": "Healthy"},
+				"sync":   map[string]string{"status": "Synced"},
+			}
+			if tag := argocd.HelmParameterValue(resp, "image.tag"); tag != "" {
+				status["summary"] = map[string]any{
+					"images": []string{"registry.example.com/team/smoke-app:" + tag},
+				}
+			}
+			resp["status"] = status
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(appJSON))
-	})
-	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(appJSON))
-	})
+	// 仅保存 Application 本体的写入：/sync 等动作端点同样走 POST，
+	// 其空 body 不能覆盖已保存的 spec（否则后续 GET 丢失 image.tag）
+	isAppWrite := func(r *http.Request) bool {
+		if r.Method != http.MethodPost && r.Method != http.MethodPut {
+			return false
+		}
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications")
+		return rest == "" || strings.HasPrefix(rest, "/") && !strings.Contains(strings.TrimPrefix(rest, "/"), "/")
+	}
+	handle := func(w http.ResponseWriter, r *http.Request) {
+		if isAppWrite(r) {
+			var app map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&app); err == nil {
+				if _, hasSpec := app["spec"]; hasSpec {
+					mu.Lock()
+					stored = app
+					mu.Unlock()
+				}
+			}
+		}
+		mu.Lock()
+		app := stored
+		mu.Unlock()
+		writeApp(w, app, true)
+	}
+	mux.HandleFunc("/api/v1/applications", handle)
+	mux.HandleFunc("/api/v1/applications/", handle)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
@@ -438,8 +464,9 @@ func TestSmokeE2E(t *testing.T) {
 		"application": map[string]any{
 			"metadata": map[string]string{"name": "smoke-app-smoke-dev"},
 			"status": map[string]any{
-				"health": map[string]string{"status": "Healthy"},
-				"sync":   map[string]string{"status": "Synced"},
+				"health":  map[string]string{"status": "Healthy"},
+				"sync":    map[string]string{"status": "Synced"},
+				"summary": map[string]any{"images": []string{"registry.example.com/team/smoke-app:v1.0.0"}},
 			},
 		},
 	}

@@ -4,45 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/testdb"
+	"github.com/unideploy/unideploy/pkg/database"
 )
 
 // approvalTestDB 审批执行器测试共用 Postgres 连接；库不可达时跳过（与 service 层同策略）
 func approvalTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DB_URL")
-	if dsn == "" {
-		dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-	})
+	db, err := testdb.Open("ut_executors", database.AutoMigrate)
 	if err != nil {
-		t.Skipf("Postgres 测试库不可达，跳过: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Skipf("获取连接池失败，跳过: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := sqlDB.PingContext(ctx); err != nil {
-		t.Skipf("Postgres 测试库不可达，跳过: %v", err)
-	}
-	if err := db.AutoMigrate(&model.PipelineRun{}, &model.PipelineRunNode{}, &model.PipelineApproval{}); err != nil {
-		t.Fatalf("迁移审批表失败: %v", err)
+		if testdb.IsMigrateError(err) {
+			t.Fatalf("初始化测试表结构失败: %v", err)
+		}
+		t.Skipf("Postgres 测试库不可用，跳过（TEST_DB_URL）: %v", err)
 	}
 	t.Cleanup(func() {
 		db.Where("1=1").Delete(&model.PipelineApproval{})

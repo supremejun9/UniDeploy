@@ -92,6 +92,8 @@ func createAppAndEnv(t *testing.T, server *gin.Engine, appName string, envName s
 		"argocd_url":      argocdURL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",
+		// 生产判定只认显式标记（E-14）：测试夹具按用例意图显式给出
+		"is_production": strings.Contains(strings.ToLower(envName), "prod"),
 	}), http.StatusCreated, 0)
 	var env struct {
 		ID string `json:"id"`

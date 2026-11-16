@@ -14,9 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
@@ -31,6 +29,7 @@ import (
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/jwtx"
@@ -54,26 +53,13 @@ func (publicDNSResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, er
 func TestMain(m *testing.M) {
 	logger.Init("test", "error")
 	defer logger.Sync()
-	dsn := os.Getenv("TEST_DB_URL")
-	if dsn == "" {
-		dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-	})
-	if err == nil {
-		sqlDB, pingErr := db.DB()
-		if pingErr == nil {
-			pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			pingErr = sqlDB.PingContext(pingCtx)
-			cancel()
-		}
-		if pingErr != nil {
-			err = pingErr
-		}
-	}
+	db, err := testdb.Open("ut_integration", database.AutoMigrate)
 	if err != nil {
-		fmt.Println("集成测试：无法连接测试数据库 test_db（", err, "）")
+		if testdb.IsMigrateError(err) {
+			fmt.Println("集成测试建表失败:", err)
+			os.Exit(1)
+		}
+		fmt.Println("集成测试：无法连接测试数据库（", err, "）")
 		fmt.Println("提示：docker run -d -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unideploy -e POSTGRES_DB=test_db -p 5432:5432 postgres:15")
 		// 防“假绿”：默认连不上数据库视为失败（CI 中必须真实执行）；
 		// 仅在显式声明 UNIDEPLOY_SKIP_INTEGRATION=1（本地无库快速单测）时才跳过
@@ -82,14 +68,6 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 		fmt.Println("集成测试失败退出（本地想跳过请设 UNIDEPLOY_SKIP_INTEGRATION=1）")
-		os.Exit(1)
-	}
-	if err := database.AutoMigrate(db); err != nil {
-		fmt.Println("集成测试建表失败:", err)
-		os.Exit(1)
-	}
-	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_outbox, audit_logs, users, gitlab_repos, takeover_tasks, takeover_items CASCADE").Error; err != nil {
-		fmt.Println("清理测试数据失败:", err)
 		os.Exit(1)
 	}
 	if err := crypto.Init("01234567890123456789012345678901"); err != nil {

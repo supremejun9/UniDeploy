@@ -3,6 +3,7 @@ package integration
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,8 @@ func createRollbackApprovalEnv(t *testing.T, server *gin.Engine, name string, ar
 		"registry_url":      "registry.example.com/team",
 		"require_approval":  true,
 		"default_approvers": []string{"admin-user"},
+		// 生产判定只认显式标记（E-14）：prod-* 用例显式给出
+		"is_production": strings.Contains(strings.ToLower(name), "prod"),
 	}
 	if rollbackRequireApproval {
 		body["rollback_require_approval"] = true

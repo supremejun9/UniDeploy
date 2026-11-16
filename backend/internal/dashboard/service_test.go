@@ -5,18 +5,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/logger"
@@ -34,39 +32,21 @@ func dashTestDBHandle(t *testing.T) *gorm.DB {
 	t.Helper()
 	dashTestDBOnce.Do(func() {
 		logger.Init("test", "error")
-		dsn := os.Getenv("TEST_DB_URL")
-		if dsn == "" {
-			dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-		}
-		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-			Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-		})
-		if err != nil {
-			dashTestDBErr = err
-			return
-		}
-		sqlDB, err := db.DB()
-		if err != nil {
-			dashTestDBErr = err
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := sqlDB.PingContext(ctx); err != nil {
-			dashTestDBErr = err
-			return
-		}
 		if err := crypto.Init("01234567890123456789012345678901"); err != nil {
 			dashTestDBErr = err
 			return
 		}
-		if err := database.AutoMigrate(db); err != nil {
+		db, err := testdb.Open("ut_dashboard", database.AutoMigrate)
+		if err != nil {
 			dashTestDBErr = err
 			return
 		}
 		dashTestDB = db
 	})
 	if dashTestDBErr != nil {
+		if testdb.IsMigrateError(dashTestDBErr) {
+			t.Fatalf("初始化测试表结构失败: %v", dashTestDBErr)
+		}
 		t.Skipf("测试数据库不可达，跳过: %v", dashTestDBErr)
 	}
 	return dashTestDB

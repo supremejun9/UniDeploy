@@ -8,6 +8,8 @@ package integration
 import (
 	"encoding/json"
 	"sync"
+
+	"github.com/unideploy/unideploy/internal/argocd"
 )
 
 type fakeArgoAppStore struct {
@@ -51,7 +53,11 @@ func (s *fakeArgoAppStore) putNamed(name string, manifest map[string]any) string
 }
 
 // response 构造 GET 响应：metadata + 已存储的 spec（未写入过则缺省，保持各假件
-// 原有「应用不存在/无 spec」语义）+ 调用方给定的 status
+// 原有「应用不存在/无 spec」语义）+ 调用方给定的 status。
+// E5-4 发现 41 起收敛要求 live 镜像列表命中目标 tag：调用方未显式给出
+// status.summary.images 时，按已存储 manifest 的 image.tag 回填 live 镜像，
+// 与真实 ArgoCD「写入后 status.summary.images 反映工作负载镜像」语义对齐；
+// 需要模拟陈旧/空 live 状态的用例可显式传 summary.images 覆盖。
 func (s *fakeArgoAppStore) response(name string, status map[string]any) map[string]any {
 	s.mu.Lock()
 	stored, ok := s.apps[name]
@@ -66,9 +72,42 @@ func (s *fakeArgoAppStore) response(name string, status map[string]any) map[stri
 		}
 	}
 	if status != nil {
-		resp["status"] = status
+		resp["status"] = withLiveImages(status, stored)
 	}
 	return resp
+}
+
+func liveImagesFromManifest(manifest map[string]any) []string {
+	if manifest == nil {
+		return nil
+	}
+	tag := argocd.HelmParameterValue(manifest, "image.tag")
+	if tag == "" {
+		return nil
+	}
+	repo := argocd.HelmParameterValue(manifest, "image.repository")
+	if repo == "" {
+		repo = "fake/registry/app"
+	}
+	return []string{repo + ":" + tag}
+}
+
+// withLiveImages 在 status 未提供 summary.images 时按 manifest 回填 live 镜像；
+// 返回新 map，避免修改调用方复用/断言用的 status 对象。
+func withLiveImages(status map[string]any, manifest map[string]any) map[string]any {
+	out := make(map[string]any, len(status)+1)
+	for k, v := range status {
+		out[k] = v
+	}
+	if summary, ok := out["summary"].(map[string]any); ok {
+		if _, has := summary["images"]; has {
+			return out
+		}
+	}
+	if images := liveImagesFromManifest(manifest); len(images) > 0 {
+		out["summary"] = map[string]any{"images": images}
+	}
+	return out
 }
 
 // hasSpec 报告该应用是否已被写入过带 spec 的 manifest
