@@ -21,14 +21,17 @@ import (
 type fakeArgoWriter struct {
 	mu       sync.Mutex
 	imageTag string
-	health   string
-	syncSt   string
-	writes   int
+	// liveTag 是 status.summary.images 里的 live 镜像 tag，与 spec 参数独立：
+	// 用于模拟「平台已写 spec、ArgoCD 仍报旧工作负载」的陈旧窗口（发现 41）
+	liveTag string
+	health  string
+	syncSt  string
+	writes  int
 }
 
 func newFakeArgoWriter(t *testing.T, imageTag, health, syncStatus string) (*httptest.Server, *fakeArgoWriter) {
 	t.Helper()
-	f := &fakeArgoWriter{imageTag: imageTag, health: health, syncSt: syncStatus}
+	f := &fakeArgoWriter{imageTag: imageTag, liveTag: imageTag, health: health, syncSt: syncStatus}
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
 	return server, f
@@ -49,7 +52,7 @@ func (f *fakeArgoWriter) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{}`))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/applications/"):
 		f.mu.Lock()
-		tag, health, syncSt := f.imageTag, f.health, f.syncSt
+		tag, live, health, syncSt := f.imageTag, f.liveTag, f.health, f.syncSt
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"metadata": map[string]any{"name": strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")},
@@ -62,7 +65,7 @@ func (f *fakeArgoWriter) serve(w http.ResponseWriter, r *http.Request) {
 			"status": map[string]any{
 				"health":  map[string]string{"status": health},
 				"sync":    map[string]string{"status": syncSt},
-				"summary": map[string]any{"images": []string{"registry.example.com/team/app:" + tag}},
+				"summary": map[string]any{"images": []string{"registry.example.com/team/app:" + live}},
 			},
 		})
 	default:
@@ -74,6 +77,12 @@ func (f *fakeArgoWriter) setImageTag(tag string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.imageTag = tag
+}
+
+func (f *fakeArgoWriter) setLiveTag(tag string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.liveTag = tag
 }
 
 func (f *fakeArgoWriter) currentImageTag() string {
@@ -212,8 +221,9 @@ func TestDeploymentPolling_OldHealthyDoesNotSucceed(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// 目标镜像 v2 生效后：收敛 success，且终态事件只出现一次
+	// 目标镜像 v2 生效后（spec 参数写入 + live 镜像切换）：收敛 success，且终态事件只出现一次
 	keeper.setImageTag("v2")
+	keeper.setLiveTag("v2")
 	waitUntil(t, 5*time.Second, func() bool {
 		return recordStatus(t, db, record.ID) == model.DeploymentStatusSuccess
 	}, "目标镜像生效后应收敛 success")
@@ -247,8 +257,9 @@ func TestDeploymentPolling_OldDegradedDoesNotFailTarget(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// 目标镜像 v2 生效且 Degraded：此时才归因本次部署，收敛 failed
+	// 目标镜像 v2 生效（spec 参数 + live 镜像均切换）且 Degraded：此时才归因本次部署，收敛 failed
 	keeper.setImageTag("v2")
+	keeper.setLiveTag("v2")
 	waitUntil(t, 5*time.Second, func() bool {
 		return recordStatus(t, db, record.ID) == model.DeploymentStatusFailed
 	}, "目标镜像生效后的 Degraded 应收敛 failed")
@@ -287,6 +298,9 @@ func TestDeploymentRecovery_StartedBeforeApply(t *testing.T) {
 	if tag := keeper.currentImageTag(); tag != "v2" {
 		t.Fatalf("写入链应落地目标镜像 v2, got %s", tag)
 	}
+
+	// 模拟 ArgoCD 完成同步：live 镜像切到 v2 后才满足收敛口径（参数 + live 双命中）
+	keeper.setLiveTag("v2")
 
 	// 写入后正常收敛 success（目标镜像 + Healthy/Synced）
 	waitUntil(t, 5*time.Second, func() bool {

@@ -1440,12 +1440,11 @@ func (s *DeploymentService) startPolling(recordID string, argoName string, env *
 					continue
 				}
 				// 目标镜像校验唯一口径（与 Webhook 3.4 / reconciler 3.5 共用
-				// recordReachedTargetImage）：存量 GitOpsImage 记录按 live 镜像列表
-				// 匹配；统一链路记录比对 ArgoCD image.tag 参数与记录目标镜像。
-				// 目标未到达（或校验失败）时旧镜像上的 Healthy/Degraded 均与本次
-				// 部署无关——旧镜像 Healthy 不得收敛 success（healthy ≠ 目标镜像），
-				// 旧镜像 Degraded 不得归因本次部署（目标从未落地）；保持 running
-				// 继续等待，仅目标镜像生效后才按健康/同步状态判终态
+				// recordReachedTargetImage）：统一链路记录须 image.tag 参数命中
+				// 且 live 镜像列表（summary.images）含目标 tag——参数是平台自写的
+				// spec，命不中即旧镜像 Healthy/Degraded 均与本次部署无关（旧镜像
+				// Healthy 不得收敛 success、Degraded 不得归因本次部署）；保持
+				// running 继续等待，仅目标镜像落地后才按健康/同步状态判终态
 				matched, matchErr := s.recordReachedTargetImage(ctx, record, env, argoName, status)
 				if matchErr != nil {
 					logger.WithCtx(ctx).Warn("轮询目标镜像校验失败，暂缓终态判定", zap.Error(matchErr))
@@ -1657,8 +1656,8 @@ func (s *DeploymentService) rebuildSpecForRecord(record *model.DeploymentRecord,
 }
 
 // recordReachedTargetImage 判定记录的目标镜像是否已在 ArgoCD 侧生效
-// （3.4 Webhook 收敛 / 3.5 reconciler 共用）：存量 GitOpsImage 记录按 live
-// 镜像列表匹配（status 传非空）；统一链路记录读应用 image.tag 参数比对
+// （3.4 Webhook 收敛 / 轮询 / 3.5 reconciler 共用）：存量 GitOpsImage 记录按 live
+// 镜像列表匹配（status 传非空）；统一链路记录除比对外加 live 校验
 func (s *DeploymentService) recordReachedTargetImage(ctx context.Context, record *model.DeploymentRecord, env *model.Environment, appName string, status *argocd.ApplicationStatus) (bool, error) {
 	if record.GitOpsImage != "" {
 		if status == nil {
@@ -1670,7 +1669,26 @@ func (s *DeploymentService) recordReachedTargetImage(ctx context.Context, record
 	if err != nil {
 		return false, err
 	}
-	return argocd.HelmParameterValue(manifest, "image.tag") == record.ImageTag, nil
+	// E5-4 发现 41：image.tag 参数是平台自己写入的 spec，命中只说明「提交生效」，
+	// 不能证明工作负载已切换——ArgoCD 写入后约 20s 内 status 仍是旧工作负载的
+	// 陈旧 Healthy/Synced，旧镜像上收敛即假成功。必须再核对 live 镜像列表
+	// （status.summary.images 来自集群实际工作负载）：列表为空视为目标未到达
+	if argocd.HelmParameterValue(manifest, "image.tag") != record.ImageTag {
+		return false, nil
+	}
+	if status == nil {
+		st, serr := s.argo(env).GetApplicationStatus(ctx, appName)
+		if serr != nil {
+			return false, serr
+		}
+		status = st
+	}
+	for _, img := range status.Images {
+		if strings.HasSuffix(img, ":"+record.ImageTag) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ReconcileTimedOutDeployments 终态收敛 reconciler（3.5）：轮询 pollTimeout 超时

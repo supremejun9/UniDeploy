@@ -111,8 +111,9 @@ func TestWebhookDegradedRequiresTargetImageParam(t *testing.T) {
 		t.Fatalf("record must stay running while old image Degraded: %s", saved.Status)
 	}
 
-	// 目标镜像 v2 生效后 Degraded：归因本次部署，收敛 failed
+	// 目标镜像 v2 生效（spec 参数与 live 镜像均已切换）后 Degraded：归因本次部署，收敛 failed
 	keeper.setImageTag("v2")
+	keeper.setLiveTag("v2")
 	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Degraded", "Synced"); err != nil || !handled {
 		t.Fatalf("Degraded after target image reached must converge failed: handled=%v err=%v", handled, err)
 	}
@@ -199,5 +200,50 @@ func TestReconcileTimedOutDeployments(t *testing.T) {
 		if saved.Status != want {
 			t.Fatalf("record %s reconciled to %s, want %s", saved.ID, saved.Status, want)
 		}
+	}
+}
+
+// E5-4 发现 41 回归：image.tag 参数是平台自己写入的 spec，写入后 ArgoCD 有约
+// 20s 的陈旧窗口——status 仍是旧工作负载的 Healthy/Synced（summary 镜像未切换）。
+// 仅比对 spec 参数会在旧镜像上收敛 success（假成功）。收敛必须同时看到 live
+// 镜像列表（summary.images）里出现目标 tag
+func TestWebhookSuccessRequiresLiveTargetImage(t *testing.T) {
+	db := testServiceDB(t)
+	// spec 已写 v2、live 仍是 current、陈旧 Healthy/Synced：复现假成功窗口
+	argo, keeper := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
+	keeper.setLiveTag("current")
+	record := seedStartedFixture(t, db, argo.URL)
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID).
+		Update("image_tag", "v2").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	apps := repository.NewApplicationRepository(db)
+	envs := repository.NewEnvironmentRepository(db)
+	deploys := repository.NewDeploymentRepository(db)
+	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
+
+	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || handled {
+		t.Fatalf("stale live image must not converge success: handled=%v err=%v", handled, err)
+	}
+	saved, err := deploys.FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusRunning {
+		t.Fatalf("record must stay running until live image switches: %s", saved.Status)
+	}
+
+	// live 镜像切换到目标后，同一 Healthy/Synced 才收敛 success
+	keeper.setLiveTag("v2")
+	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || !handled {
+		t.Fatalf("live target image must converge success: handled=%v err=%v", handled, err)
+	}
+	saved, err = deploys.FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.DeploymentStatusSuccess {
+		t.Fatalf("record should converge success: %s", saved.Status)
 	}
 }
