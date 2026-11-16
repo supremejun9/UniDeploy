@@ -71,3 +71,20 @@ func (r *PipelineApprovalRepository) Expire(ctx context.Context, id string, now 
 		})
 	return res.RowsAffected > 0, res.Error
 }
+
+// ResetPending 将既有审批单重置为 pending 并刷新截止时间，清空上一轮的
+// 审批人与意见（发现 40：失败重试按轮次重新审批，不沿用上一轮决策）。
+// node_run_id 唯一约束下复用同一行，保留单据连续性
+func (r *PipelineApprovalRepository) ResetPending(ctx context.Context, id string, expiresAt time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.PipelineApproval{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"status":      model.ApprovalStatusPending,
+			"approved_by": nil,
+			"rejected_by": nil,
+			"comment":     nil,
+			"expires_at":  expiresAt,
+			"updated_at":  time.Now(),
+		})
+	return res.RowsAffected > 0, res.Error
+}

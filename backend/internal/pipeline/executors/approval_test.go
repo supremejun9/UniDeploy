@@ -183,6 +183,11 @@ func TestApprovalExecuteResumeFromTerminal(t *testing.T) {
 			if err := db.Create(approval).Error; err != nil {
 				t.Fatalf("预置审批单失败: %v", err)
 			}
+			// 模拟重启重放事实源：崩溃前 external_ref 已落库（发现 40 的同次执行判定依据）
+			if err := db.Model(&model.PipelineRunNode{}).Where("id = ?", nodeRunID).
+				Update("external_ref", approval.ID).Error; err != nil {
+				t.Fatalf("回填节点 external_ref 失败: %v", err)
+			}
 			tc, _, outputs := approvalTaskContext(model.JSONMap{"approvers": "alice"}, runID, nodeRunID)
 			err := newFastApprovalExecutor(db).Execute(context.Background(), tc)
 			if c.wantErr && err == nil {
@@ -201,7 +206,71 @@ func TestApprovalExecuteResumeFromTerminal(t *testing.T) {
 			if count != 1 {
 				t.Errorf("终态复用不应新建审批单，got %d", count)
 			}
+			var fresh model.PipelineApproval
+			db.Where("node_run_id = ?", nodeRunID).First(&fresh)
+			if fresh.Status != c.status {
+				t.Errorf("同次执行恢复重放不应改写审批单状态，期望 %s 实际 %s", c.status, fresh.Status)
+			}
 		})
+	}
+}
+
+// TestApprovalExecuteRetryReopensApproval 发现 40：失败重试（external_ref 已清空、
+// attempt+1）不得沿用上一轮终态审批决策——原单重置 pending 重新审批、
+// 清空上一轮审批人与意见，并经 SetExternalRef 恢复审批单关联
+func TestApprovalExecuteRetryReopensApproval(t *testing.T) {
+	db := approvalTestDB(t)
+	runID, nodeRunID := seedApprovalRun(t, db)
+	by := "alice"
+	approval := &model.PipelineApproval{
+		RunID: runID, NodeRunID: nodeRunID, Status: model.ApprovalStatusApproved,
+		Approvers: model.StringList{"alice"}, ExpiresAt: time.Now().Add(-time.Hour),
+		ApprovedBy: &by, Comment: &by,
+	}
+	if err := db.Create(approval).Error; err != nil {
+		t.Fatalf("预置上一轮审批单失败: %v", err)
+	}
+	// PrepareRunRetry 后的事实源：external_ref 已清空、attempt 已 +1
+	if err := db.Model(&model.PipelineRunNode{}).Where("id = ?", nodeRunID).
+		Updates(map[string]any{"external_ref": "", "attempt": 1}).Error; err != nil {
+		t.Fatalf("模拟重试重置节点行失败: %v", err)
+	}
+	refs := &[]string{}
+	logs := &[]string{}
+	tc := &pipeline.TaskContext{
+		RunID:        uuid.MustParse(runID),
+		NodeRunID:    uuid.MustParse(nodeRunID),
+		Node:         &model.PipelineNode{NodeName: "approval-1", NodeType: model.NodeTypeApproval, Config: model.JSONMap{"approvers": "alice", "timeout_hours": "2"}},
+		Attempt:      1,
+		ReportStatus: func(string) {},
+		SetExternalRef: func(ref string) {
+			*refs = append(*refs, ref)
+		},
+		WriteLog:     func(line string) { *logs = append(*logs, line) },
+		ReportOutput: func(string, string) {},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := newFastApprovalExecutor(db).Execute(ctx, tc); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("重置后的 pending 单应继续等待审批，got %v", err)
+	}
+	var fresh model.PipelineApproval
+	db.Where("node_run_id = ?", nodeRunID).First(&fresh)
+	if fresh.Status != model.ApprovalStatusPending {
+		t.Errorf("重试应把上一轮终态单重置为 pending，实际 %s", fresh.Status)
+	}
+	if fresh.ApprovedBy != nil || fresh.Comment != nil {
+		t.Errorf("重置应清空上一轮审批人与意见，got %v/%v", *fresh.ApprovedBy, *fresh.Comment)
+	}
+	if time.Until(fresh.ExpiresAt) <= time.Hour {
+		t.Errorf("重置应刷新截止时间（timeout_hours=2），got %v", fresh.ExpiresAt)
+	}
+	if len(*refs) == 0 || (*refs)[len(*refs)-1] != fresh.ID {
+		t.Errorf("重试路径应经 SetExternalRef 恢复审批单关联，refs=%v", *refs)
+	}
+	joined := strings.Join(*logs, "\n")
+	if !strings.Contains(joined, "重新开放") {
+		t.Errorf("日志应提示重试重新审批，got: %s", joined)
 	}
 }
 
