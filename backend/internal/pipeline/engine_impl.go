@@ -431,8 +431,10 @@ func (s *scheduler) runLoop() error {
 		s.mu.Unlock()
 		for _, name := range restored {
 			id := s.nodeRunID[name]
-			_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease)
-			s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+			// 仅落库成功才广播，防 fencing/抖动下发布假事件（发现 38）
+			if err := s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease); err == nil {
+				s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+			}
 		}
 		final := model.PipelineRunStatusAborted
 		if s.hasFailed {
@@ -520,20 +522,27 @@ func (s *scheduler) executeNode(name string) {
 			s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
 		}
 	}
-	if err := s.persistNodeStatus(ctx, nodeRunID, status, &startedAt, &finishedAt, externalRef); err != nil {
+	persistErr := s.persistNodeStatus(ctx, nodeRunID, status, &startedAt, &finishedAt, externalRef)
+	if persistErr != nil {
 		// 终态写失败：内存/DB 必分叉（DB 仍 running，恢复会重跑本节点），
 		// 按 failed 收敛并显式暴露，而非静默谎报成功
-		execErr = fmt.Errorf("节点终态落库失败: %w", err)
+		execErr = fmt.Errorf("节点终态落库失败: %w", persistErr)
 		status = model.NodeStatusFailed
 		s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
 	}
+	// 发现 38：终态写被 fencing 拒绝（失租）时节点状态归接管方裁决，
+	// 不得对外发布本实例的失败终态——外部订阅者会收到与 DB 矛盾的假失败。
+	// DB 抖动（非失租）仍保留显式暴露语义
+	leaseLost := errors.Is(persistErr, ErrLeaseLost)
 	if status == model.NodeStatusFailed && execErr != nil {
 		// 失败原因进节点日志（独立日志流可回看）；FailureDetail 落库归 repository 阶段
 		s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
 	}
 	// 终态强制刷盘：缓冲日志一次 UPDATE 落库，历史回看完整
 	s.flushNodeLog(ctx, nodeRunID)
-	s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, status)
+	if !leaseLost {
+		s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, status)
+	}
 
 	var toSkip []string
 	s.mu.Lock()
@@ -567,8 +576,10 @@ func (s *scheduler) executeNode(name string) {
 	for _, skipped := range toSkip {
 		id := s.nodeRunID[skipped]
 		now := finishedAt
-		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease)
-		s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+		// 仅落库成功才广播：失租/写库失败时 DB 状态未变，发布即假事件（发现 38）
+		if err := s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease); err == nil && !leaseLost {
+			s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+		}
 	}
 }
 
@@ -579,6 +590,10 @@ func (s *scheduler) persistNodeStatus(ctx context.Context, nodeRunID uuid.UUID, 
 	for i := 0; i < nodePersistAttempts; i++ {
 		if err = s.store.UpdateNodeStatus(ctx, nodeRunID, status, startedAt, finishedAt, externalRef, s.lease); err == nil {
 			return nil
+		}
+		// 失租 fencing 拒绝永不成功（接管方已裁决），重试只会拖延自杀收敛
+		if errors.Is(err, ErrLeaseLost) {
+			return err
 		}
 		select {
 		case <-time.After(nodePersistRetryInterval):
@@ -608,9 +623,13 @@ func (s *scheduler) persistNodeOutputs(ctx context.Context, nodeRunID uuid.UUID,
 // failNodeBeforeExecute 状态落库失败时的执行前失败收敛：复用既有 failed 簿记
 // （fail-fast 取消 + 级联 skip），节点不执行、run 收敛 failed、原因进节点日志
 func (s *scheduler) failNodeBeforeExecute(name string, nodeRunID uuid.UUID, ctx context.Context, now time.Time, persistErr error) {
+	// 失租 fencing 拒绝时 DB 未变、状态归接管方裁决，不发布任何事件（发现 38）
+	leaseLost := errors.Is(persistErr, ErrLeaseLost)
 	s.bufferNodeLog(nodeRunID, "[失败] "+persistErr.Error())
 	s.flushNodeLog(ctx, nodeRunID)
-	s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, model.NodeStatusFailed)
+	if !leaseLost {
+		s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, model.NodeStatusFailed)
+	}
 
 	var toSkip []string
 	s.mu.Lock()
@@ -622,8 +641,9 @@ func (s *scheduler) failNodeBeforeExecute(name string, nodeRunID uuid.UUID, ctx 
 
 	for _, skipped := range toSkip {
 		id := s.nodeRunID[skipped]
-		_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease)
-		s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+		if err := s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease); err == nil && !leaseLost {
+			s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
+		}
 	}
 }
 

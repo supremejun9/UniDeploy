@@ -25,6 +25,16 @@ const (
 )
 
 // IsValidPipelineProvider 校验构建引擎类型
+// IsTerminalPipelineStatus DAG 运行是否处于终态（事件发布守卫用：仅终态
+// 运行可对外发布 pipeline.succeeded/failed，防失租旧主以非终态状态发假失败）
+func IsTerminalPipelineStatus(status string) bool {
+	switch status {
+	case PipelineRunStatusSuccess, PipelineRunStatusFailed, PipelineRunStatusAborted:
+		return true
+	}
+	return false
+}
+
 func IsValidPipelineProvider(p string) bool {
 	switch p {
 	case PipelineProviderJenkins, PipelineProviderNative, PipelineProviderDAG:

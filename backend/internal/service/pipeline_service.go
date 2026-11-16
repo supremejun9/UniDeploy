@@ -605,8 +605,10 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 		if err := s.dagEngine.Run(engineCtx, runID); err != nil {
 			logger.L.Error("DAG 流水线执行失败", zap.String("run", run.ID), zap.Error(err))
 		}
-		// 复用构建终态通知链路：pipeline.succeeded/failed 事件 + 指标 + 通知
-		if fresh, ferr := s.pipelines.FindRunByID(engineCtx, run.ID); ferr == nil {
+		// 复用构建终态通知链路：pipeline.succeeded/failed 事件 + 指标 + 通知。
+		// 发现 38：失租旧主引擎返回时 run 在 DB 仍非终态（接管方在跑），
+		// 只有终态才发布，防以 running 状态发假 pipeline.failed
+		if fresh, ferr := s.pipelines.FindRunByID(engineCtx, run.ID); ferr == nil && model.IsTerminalPipelineStatus(fresh.Status) {
 			s.publishRunFinished(engineCtx, fresh, fresh.Status)
 		}
 	})
@@ -964,6 +966,13 @@ func (s *PipelineService) publishRunFinished(ctx context.Context, run *model.Pip
 	if s.events == nil {
 		return
 	}
+	// 发现 38：终态事件按 run 判重——失租接管后原触发 goroutine 与接管重放
+	// 都可能走到发布点，首个发布者定准绳，防双发
+	for _, topic := range []string{model.TopicPipelineSucceeded, model.TopicPipelineFailed} {
+		if n, err := s.events.CountByAggregate(ctx, topic, model.AggregatePipeline, run.ID); err == nil && n > 0 {
+			return
+		}
+	}
 	topic := model.TopicPipelineFailed
 	if status == model.PipelineRunStatusSuccess {
 		topic = model.TopicPipelineSucceeded
@@ -1112,6 +1121,13 @@ func (s *PipelineService) startReplayDAGRun(ctx context.Context, runID uuid.UUID
 		defer s.replayWg.Done()
 		if err := s.dagEngine.Run(ctx, runID); err != nil {
 			logger.L.Error("DAG 流水线恢复重放失败", zap.String("run", runID.String()), zap.Error(err))
+		}
+		// 发现 38 对偶补发布：接管重放把 run 推到终态时，原触发 goroutine 已因
+		// 失租不发布（终态守卫），此处按同一终态守卫补齐 succeeded/failed 事件；
+		// 重放自身被取消（非终态）则不发布，留给下一个持有者
+		bgCtx := context.WithoutCancel(ctx)
+		if fresh, ferr := s.pipelines.FindRunByID(bgCtx, runID.String()); ferr == nil && model.IsTerminalPipelineStatus(fresh.Status) {
+			s.publishRunFinished(bgCtx, fresh, fresh.Status)
 		}
 	})
 }

@@ -251,6 +251,12 @@ func (s *memSink) waitForStatus(t *testing.T, nodeRunID uuid.UUID, status string
 	t.Fatalf("等待节点 %s 状态 %s 超时", nodeRunID, status)
 }
 
+func (s *memSink) snapshot() []sinkEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]sinkEvent(nil), s.events...)
+}
+
 func (s *memSink) count(status string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

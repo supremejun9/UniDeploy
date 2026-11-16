@@ -138,3 +138,48 @@ func TestEngineSaveOutputsFailureFailsRun(t *testing.T) {
 		t.Errorf("节点日志未暴露产出落库失败: %q", logs)
 	}
 }
+
+// E5-3 发现 38 回归：终态落库被 fencing 拒绝（失租）时，节点不得对外发布
+// failed/skipped 事件——DB 状态归接管方裁决，外部订阅者收不到与 DB 矛盾的假失败
+func TestEngineLeaseLostSuppressesTerminalEvents(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("a", "shell"),
+		def("b", "shell"),
+	}
+	// a→b 依赖，a 失败时 b 被 skip
+	defs[1].DependsOn = []string{"a"}
+	exec := map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": func(_ context.Context, _ *TaskContext) error {
+			return errors.New("真实业务失败")
+		},
+	}
+	f := newFixture(defs, exec)
+	// 失租形态：终态/跳过写一律被 fencing 拒绝，running 写放行
+	store := &leaseLostStore{memStore: f.store}
+	withStore(f, store, exec)
+
+	if err := f.engine.Run(context.Background(), f.runID); err == nil {
+		t.Fatal("失租后 FinishRun 应被 fencing 拒绝并上抛")
+	}
+	for _, e := range f.sink.snapshot() {
+		if e.status == model.NodeStatusFailed || e.status == model.NodeStatusSkipped {
+			t.Fatalf("失租期间不得发布终态事件: node=%s status=%s", e.nodeRunID, e.status)
+		}
+	}
+}
+
+// leaseLostStore 失租形态：非 running 状态写与 FinishRun 一律 ErrLeaseLost
+type leaseLostStore struct {
+	*memStore
+}
+
+func (m *leaseLostStore) UpdateNodeStatus(ctx context.Context, id uuid.UUID, status string, startedAt, finishedAt *time.Time, ref string, lease RunLease) error {
+	if status != model.NodeStatusRunning {
+		return ErrLeaseLost
+	}
+	return m.memStore.UpdateNodeStatus(ctx, id, status, startedAt, finishedAt, ref, lease)
+}
+
+func (m *leaseLostStore) FinishRun(ctx context.Context, runID uuid.UUID, status string, lease RunLease) error {
+	return ErrLeaseLost
+}
