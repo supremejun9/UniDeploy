@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -109,6 +110,36 @@ func TestProbeAllMarksUnreachableUnhealthy(t *testing.T) {
 	}
 	if status, _ := connectionStatusOf(t, healthy.ID); status != "healthy" {
 		t.Fatalf("同轮正常环境应落库 healthy，实际 %s", status)
+	}
+}
+
+// 场景（E5 发现 35 回归）：环境数超过探活并发度时整轮仍覆盖全部环境并逐一落库——
+// 串行实现在不可达环境耗尽单环境超时时会被 5 min 单轮预算截断，只探到前若干个
+func TestProbeAllCoversAllEnvironments(t *testing.T) {
+	sweepEnvironmentsForProbe(t)
+	deadK8s := startFakeK8sAPI(t)
+	deadArgo := startFakeArgoCD(t)
+	deadURL, deadArgoURL := deadK8s.URL, deadArgo.URL
+	deadK8s.Close()
+	deadArgo.Close()
+
+	const total = 20 // 大于 probeConcurrency(8)，必须跨多波回收信号量才能完成
+	envs := make([]*model.Environment, 0, total)
+	for i := 0; i < total; i++ {
+		envs = append(envs, newProbeEnv(t, fmt.Sprintf("probe-bulk-%02d", i), deadURL, deadArgoURL))
+	}
+
+	probed, err := newProbeService().ProbeAllEnvironments(context.Background())
+	if err != nil {
+		t.Fatalf("周期探活失败: %v", err)
+	}
+	if probed != total {
+		t.Fatalf("整轮应覆盖全部 %d 个环境，实际 %d", total, probed)
+	}
+	for _, env := range envs {
+		if status, _ := connectionStatusOf(t, env.ID); status != "unhealthy" {
+			t.Fatalf("环境 %s 应落库 unhealthy，实际 %s", env.Name, status)
+		}
 	}
 }
 

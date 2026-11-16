@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -26,6 +28,12 @@ var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // ArgoCD（15s HTTP 超时）串行执行，取两者最坏路径之和留余量，
 // 避免单个环境网络挂死拖住整轮探活
 const probeHealthTimeout = 45 * time.Second
+
+// probeConcurrency 周期探活并发度（E5 发现 35）：串行探测时不可达环境耗满
+// 单环境超时，30 环境一轮 15 min+ 远超 5 min 单轮预算，10 min 内只能探到
+// 7 个、其余环境健康状态长期陈旧。有界并发后最坏 4 波 × 45 s ≈ 3 min，
+// 整轮在预算内完成
+const probeConcurrency = 8
 
 type EnvironmentService struct {
 	envs    *repository.EnvironmentRepository
@@ -391,38 +399,52 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 }
 
 // ProbeAllEnvironments 后台周期探活：对全部环境（含停用，仪表盘健康卡片同样展示停用环境）
-// 逐一探测并落库 last_connection_status / last_connection_at。
+// 以 probeConcurrency 有界并发探测并落库 last_connection_status / last_connection_at。
 // 单环境失败只记日志不中断其余环境；成功不记日志——每 5 分钟一轮的成功日志只会淹没真正的告警
 func (s *EnvironmentService) ProbeAllEnvironments(ctx context.Context) (probed int, err error) {
 	envs, err := s.envs.List(ctx, repository.EnvironmentListFilter{})
 	if err != nil {
 		return 0, err
 	}
+	var (
+		done atomic.Int64
+		wg   sync.WaitGroup
+		sem  = make(chan struct{}, probeConcurrency)
+	)
 	for i := range envs {
-		if ctx.Err() != nil {
-			return probed, ctx.Err()
-		}
 		env := &envs[i]
-		probeCtx, cancel := context.WithTimeout(ctx, probeHealthTimeout)
-		result, status := s.probeEnvironment(probeCtx, env)
-		now := time.Now()
-		if updateErr := s.envs.UpdateConnectionStatus(probeCtx, env.ID, status, &now); updateErr != nil {
-			logger.L.Error("环境探活结果写入失败",
-				zap.String("environment", env.Name), zap.Error(updateErr))
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return int(done.Load()), ctx.Err()
 		}
-		cancel()
-		probed++
-		if status != "healthy" {
-			logger.L.Warn("环境探活失败",
-				zap.String("environment", env.Name),
-				zap.Bool("k8s_ok", result.K8s.OK),
-				zap.String("k8s_error", result.K8s.Message),
-				zap.Bool("argocd_ok", result.ArgoCD.OK),
-				zap.String("argocd_error", result.ArgoCD.Message),
-			)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			probeCtx, cancel := context.WithTimeout(ctx, probeHealthTimeout)
+			defer cancel()
+			result, status := s.probeEnvironment(probeCtx, env)
+			now := time.Now()
+			if updateErr := s.envs.UpdateConnectionStatus(probeCtx, env.ID, status, &now); updateErr != nil {
+				logger.L.Error("环境探活结果写入失败",
+					zap.String("environment", env.Name), zap.Error(updateErr))
+			}
+			done.Add(1)
+			if status != "healthy" {
+				logger.L.Warn("环境探活失败",
+					zap.String("environment", env.Name),
+					zap.Bool("k8s_ok", result.K8s.OK),
+					zap.String("k8s_error", result.K8s.Message),
+					zap.Bool("argocd_ok", result.ArgoCD.OK),
+					zap.String("argocd_error", result.ArgoCD.Message),
+				)
+			}
+		}()
 	}
-	return probed, nil
+	wg.Wait()
+	return int(done.Load()), nil
 }
 
 func validateURL(label string, value string) error {
