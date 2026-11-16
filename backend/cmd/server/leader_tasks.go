@@ -272,6 +272,16 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			} else if gc > 0 {
 				logger.L.Info("制品墓碑 GC 完成", zap.Int64("gc", gc))
 			}
+			// 工作区对象补偿 GC（19e）：成功终态已即时回收，这里兜底进程崩溃/
+			// 回收失败/失败重试窗口到期的遗留对象。删除幂等，单批 1000 条
+			if days := d.cfg.Retention.WorkspaceDays; days > 0 {
+				n, err := d.retentionSvc.CleanRunWorkspaces(runCtx, time.Duration(days)*24*time.Hour)
+				if err != nil {
+					logger.L.Error("工作区补偿 GC 失败", zap.Int64("deleted", n), zap.Error(err))
+				} else if n > 0 {
+					logger.L.Info("工作区补偿 GC 完成", zap.Int64("deleted", n))
+				}
+			}
 			return nil
 		})
 

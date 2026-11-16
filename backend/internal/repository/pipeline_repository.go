@@ -321,6 +321,24 @@ func (r *PipelineRepository) FindLatestActiveByPipeline(ctx context.Context, pip
 	return &run, nil
 }
 
+// ListTerminalRunIDsFinishedBefore 返回 finished_at 早于 cutoff 的终态运行 ID
+// （按 finished_at 升序，单批 limit），供工作区对象补偿 GC（生产就绪第 19e 项）。
+// 用 finished_at 而非 created_at：补偿口径是「终态后经过重试窗口」，排队耗时不计入
+func (r *PipelineRepository) ListTerminalRunIDsFinishedBefore(ctx context.Context, cutoff time.Time, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	var ids []string
+	err := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("status IN ? AND finished_at IS NOT NULL AND finished_at < ?", []string{
+			model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted,
+		}, cutoff).
+		Order("finished_at").
+		Limit(limit).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
 // DeleteFinishedRunsBefore 分批删除 created_at 早于 cutoff 的终态（success/failed/aborted）运行。
 // pipeline_run_nodes（含最大 256K 字符/节点的日志快照）与 pipeline_approvals 的
 // run_id 外键为 ON DELETE CASCADE（migrations/0042、0044），删 run 即级联清理；

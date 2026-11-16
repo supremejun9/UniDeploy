@@ -30,6 +30,8 @@ func (f *fakeDAGEngine) Run(_ context.Context, runID uuid.UUID) error {
 
 func (f *fakeDAGEngine) RegisterExecutor(pipeline.TaskExecutor) {}
 
+func (f *fakeDAGEngine) SetWorkspaceReleaser(pipeline.WorkspaceReleaser) {}
+
 func (f *fakeDAGEngine) Cancel(_ context.Context, runID uuid.UUID) error {
 	f.cancelled = append(f.cancelled, runID)
 	return nil

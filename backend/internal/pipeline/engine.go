@@ -161,4 +161,7 @@ type Engine interface {
 	RegisterExecutor(executor TaskExecutor)
 	// Cancel 取消运行：在跑节点收取消信号（→ aborted），未跑节点标 skipped
 	Cancel(ctx context.Context, runID uuid.UUID) error
+	// SetWorkspaceReleaser 注入工作区回收通道（19e）：仅 run 成功终态即时回收；
+	// 失败/中止保留重试窗口，由周期补偿 GC 回收
+	SetWorkspaceReleaser(releaser WorkspaceReleaser)
 }

@@ -46,12 +46,12 @@ type ServerConfig struct {
 }
 
 type DatabaseConfig struct {
-	Host        string
-	Port        string
-	User        string
-	Password    string
-	Name        string
-	SSLMode     string
+	Host     string
+	Port     string
+	User     string
+	Password string
+	Name     string
+	SSLMode  string
 	// SSLRootCert CA 证书路径（DB_SSLROOT_CERT，默认空）：
 	// sslmode=verify-full 时 libpq 据此校验服务器证书链与主机名；
 	// require 模式加密但不校验证书，留空即可
@@ -241,7 +241,12 @@ type RetentionConfig struct {
 	// DeploymentDays 终态部署记录（含关联审批单）保留天数（默认 180）：
 	// 部署历史是运维回溯与审计依据，保留期取保守值
 	DeploymentDays int
-	// 0 = 关闭对应表的清理（各字段独立生效）
+	// WorkspaceDays 终态运行工作区对象（runs/<id>/ws.tar.gz）保留天数（默认 7）：
+	// 成功运行终态即时回收；失败/中止保留该窗口供重试复用（source=upstream 构建
+	// 依赖已成功 git_clone 节点的产出），到期由补偿 GC 回收
+	WorkspaceDays int
+	// 0 = 关闭对应表的清理（各字段独立生效；WorkspaceDays=0 关闭工作区补偿 GC，
+	// 此时仅有成功终态的即时回收）
 }
 
 type RedisConfig struct {
@@ -480,6 +485,7 @@ func Load() *Config {
 			RunDays:           getEnvInt("RETENTION_RUN_DAYS", 90, release),
 			PlatformEventDays: getEnvInt("RETENTION_PLATFORM_EVENT_DAYS", 30, release),
 			DeploymentDays:    getEnvInt("RETENTION_DEPLOYMENT_DAYS", 180, release),
+			WorkspaceDays:     getEnvInt("RETENTION_WORKSPACE_DAYS", 7, release),
 		},
 		Redis: RedisConfig{
 			Addr:     getEnvString("REDIS_ADDR", ""),

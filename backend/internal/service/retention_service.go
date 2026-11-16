@@ -9,12 +9,15 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/metrics"
+	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/logger"
 )
@@ -33,6 +36,18 @@ type RetentionService struct {
 	deploy      *repository.DeploymentRepository
 	// storage 制品物理存储（D2：TTL 清理与墓碑 GC 的物理删除通道）；可为 nil（存储初始化失败形态）
 	storage artifact.Storage
+	// workspace git_clone 工作区对象存储（19e 补偿 GC）；可为 nil（未配置/初始化失败）
+	workspace workspaceObjectStore
+}
+
+// workspaceObjectStore 工作区对象删除通道（storage.Client 子集，便于测试注入）
+type workspaceObjectStore interface {
+	DeleteObject(ctx context.Context, key string) error
+}
+
+// SetWorkspaceStore 注入工作区对象存储（19e 补偿 GC）；nil/未启用时跳过
+func (s *RetentionService) SetWorkspaceStore(store workspaceObjectStore) {
+	s.workspace = store
 }
 
 func NewRetentionService(audit *repository.AuditRepository, outbox *repository.OutboxRepository,
@@ -100,6 +115,41 @@ func (s *RetentionService) CleanPlatformEvents(ctx context.Context, olderThan ti
 func (s *RetentionService) CleanPipelineRuns(ctx context.Context, olderThan time.Duration) (int64, error) {
 	return s.cleanBatch(ctx, "pipeline_runs", time.Now().Add(-olderThan),
 		s.runs.DeleteFinishedRunsBefore)
+}
+
+// CleanRunWorkspaces 工作区对象补偿 GC（生产就绪第 19e 项）：对终态且 finished_at
+// 早于重试窗口的运行删除 runs/<id>/ws.tar.gz。覆盖三条遗留路径——进程在 run 终态
+// 后、成功回收前崩溃；成功回收本身失败；失败/中止 run 保留期满。删除幂等
+// （对象不存在视为成功），单批 retentionBatchSize 条，剩余留待下轮（每日一轮足够）。
+// 单个对象删除失败不中断本批（避免一个坏对象阻塞全部回收），返回首个错误供告警
+func (s *RetentionService) CleanRunWorkspaces(ctx context.Context, olderThan time.Duration) (int64, error) {
+	if s.workspace == nil || s.runs == nil {
+		return 0, nil
+	}
+	ids, err := s.runs.ListTerminalRunIDsFinishedBefore(ctx, time.Now().Add(-olderThan), retentionBatchSize)
+	if err != nil {
+		return 0, err
+	}
+	var deleted int64
+	var firstErr error
+	for _, id := range ids {
+		runID, parseErr := uuid.Parse(id)
+		if parseErr != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("运行 ID 非法 %q: %w", id, parseErr)
+			}
+			continue
+		}
+		if err := s.workspace.DeleteObject(ctx, pipeline.WorkspaceObjectKey(runID)); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("删除工作区对象失败 run=%s: %w", id, err)
+			}
+			continue
+		}
+		deleted++
+	}
+	metrics.AddRetentionDeleted("pipeline_workspaces", deleted)
+	return deleted, firstErr
 }
 
 // CleanDeploymentRecords 分批删除 created_at 早于 cutoff 的终态部署记录，

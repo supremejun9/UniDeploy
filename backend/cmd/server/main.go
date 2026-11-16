@@ -356,6 +356,12 @@ func main() {
 	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
 	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient))
 	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeBuilderClient, pipelineRepo, nativeProvider, storeClient))
+	if storeClient.Enabled() {
+		// 工作区回收（19e）：引擎在 run 成功终态即时删除 ws.tar.gz；
+		// 失败/中止保留重试窗口，由保留策略的周期补偿 GC 按 RETENTION_WORKSPACE_DAYS 回收
+		dagEngine.SetWorkspaceReleaser(workspaceReleaser{store: storeClient})
+		retentionSvc.SetWorkspaceStore(storeClient)
+	}
 	// 消息通知与人工审批：进程内 Webhook 直发 / 审批单轮询（重启重放幂等）
 	pipelineApprovalRepo := repository.NewPipelineApprovalRepository(db)
 	pipelineApprovalSvc := service.NewPipelineApprovalService(pipelineApprovalRepo, pipelineRepo)
@@ -631,4 +637,13 @@ func main() {
 	stopTasks(drainCtx)
 	drainCancel()
 	logger.L.Info("服务已停止")
+}
+
+// workspaceReleaser 工作区对象回收适配（19e）：引擎只依赖 pipeline.WorkspaceReleaser
+type workspaceReleaser struct {
+	store *storage.Client
+}
+
+func (r workspaceReleaser) ReleaseWorkspace(ctx context.Context, runID uuid.UUID) error {
+	return r.store.DeleteObject(ctx, pipeline.WorkspaceObjectKey(runID))
 }

@@ -93,7 +93,7 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 		return err
 	}
 
-	objectKey := "runs/" + tc.RunID.String() + "/" + workspaceObjectTarNm
+	objectKey := pipeline.WorkspaceObjectKey(tc.RunID)
 	uploadURL, err := e.store.PresignPutObject(ctx, objectKey)
 	if err != nil {
 		return fmt.Errorf("生成工作区上传签名失败: %w", err)

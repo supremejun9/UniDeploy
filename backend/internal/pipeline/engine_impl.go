@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/logger"
 )
 
 // engine Engine 接口的默认实现：只做加载校验、执行器注册表与取消注册表管理，
@@ -25,6 +27,9 @@ type engine struct {
 	mu        sync.RWMutex
 	executors map[string]TaskExecutor
 	cancels   map[uuid.UUID]context.CancelFunc // 活跃运行 → 一键取消函数
+
+	// releaser 工作区回收通道（19e）：对象存储未配置时为 nil
+	releaser WorkspaceReleaser
 }
 
 // 租约生产默认值：心跳 10s、TTL 30s（≈可容忍 2 个心跳周期 DB 故障）、
@@ -60,6 +65,13 @@ func NewEngine(store RunStore, sink RunEventSink, leaseCfg LeaseConfig) Engine {
 	}
 }
 
+// SetWorkspaceReleaser 注入工作区回收通道（19e）；nil 表示对象存储未启用
+func (e *engine) SetWorkspaceReleaser(releaser WorkspaceReleaser) {
+	e.mu.Lock()
+	e.releaser = releaser
+	e.mu.Unlock()
+}
+
 // RegisterExecutor 按 Type() 注册执行器，后注册覆盖先注册
 func (e *engine) RegisterExecutor(executor TaskExecutor) {
 	e.mu.Lock()
@@ -78,6 +90,7 @@ func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
 	e.cancels[runID] = cancel
 	executors := make(map[string]TaskExecutor, len(e.executors))
 	maps.Copy(executors, e.executors) // Run 期注册表快照，调度器无锁读
+	releaser := e.releaser
 	e.mu.Unlock()
 	defer func() {
 		cancel()
@@ -133,7 +146,7 @@ func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
 	// 即取消 runCtx 自杀——停止调度新节点，在跑节点收敛，落库凭 fencing 由接管方裁决
 	go e.heartbeatLoop(runCtx, runID, lease)
 
-	s := newScheduler(e.store, e.sink, executors, run, graph, runNodes, runCtx, cancel, lease)
+	s := newScheduler(e.store, e.sink, executors, run, graph, runNodes, runCtx, cancel, lease, releaser)
 	return s.runLoop()
 }
 
@@ -251,6 +264,9 @@ type scheduler struct {
 	//（部署记录不能回收，复用原记录继续等待终态）
 	resumedRefs map[string]string
 
+	// releaser 工作区回收通道（19e）：成功终态即时回收，失败/中止保留重试窗口
+	releaser WorkspaceReleaser
+
 	wg     sync.WaitGroup
 	runCtx context.Context
 	cancel context.CancelFunc
@@ -266,6 +282,7 @@ func newScheduler(
 	runCtx context.Context,
 	cancel context.CancelFunc,
 	lease RunLease,
+	releaser WorkspaceReleaser,
 ) *scheduler {
 	runID := uuid.MustParse(run.ID)
 	nodeRun := make(map[string]*model.PipelineRunNode, len(runNodes))
@@ -347,6 +364,7 @@ func newScheduler(
 		logBufs:          make(map[uuid.UUID]*logBuf),
 		restoredExternal: restoredExternal,
 		resumedRefs:      resumedRefs,
+		releaser:         releaser,
 		runCtx:           runCtx,
 		cancel:           cancel,
 	}
@@ -470,7 +488,29 @@ func (s *scheduler) runLoop() error {
 		final = model.PipelineRunStatusAborted
 	}
 	s.mu.Unlock()
-	return s.store.FinishRun(context.WithoutCancel(s.runCtx), s.runID, final, s.lease)
+	if err := s.store.FinishRun(context.WithoutCancel(s.runCtx), s.runID, final, s.lease); err != nil {
+		return err
+	}
+	if final == model.PipelineRunStatusSuccess {
+		s.releaseWorkspace()
+	}
+	return nil
+}
+
+// releaseWorkspace 成功终态即时回收工作区对象（19e）：成功 run 不可重试，
+// 上游产出已无消费者。失败/中止不在此回收——重试会复用成功 git_clone 节点的
+// 产出（source=upstream 构建需重新下载 ws.tar.gz），保留至补偿 GC 的重试窗口结束。
+// 回收失败只记日志（对象成为孤儿，周期 GC 按 finished_at 重试），不影响 run 终态
+func (s *scheduler) releaseWorkspace() {
+	if s.releaser == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.runCtx), 30*time.Second)
+	defer cancel()
+	if err := s.releaser.ReleaseWorkspace(ctx, s.runID); err != nil {
+		logger.L.Warn("运行成功但工作区回收失败，等待补偿 GC 重试",
+			zap.String("run_id", s.runID.String()), zap.Error(err))
+	}
 }
 
 // spawnLocked 就绪节点转 running 并起 goroutine；调用方必须持有 s.mu。

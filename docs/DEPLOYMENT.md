@@ -584,6 +584,21 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 - **Job 报 `OOMKilled`**：`kubectl -n unideploy-builds get pods -l unideploy.ai/pipeline-id=<id>` 查看构建 Pod，`kubectl -n unideploy-builds describe pod <pod>` 确认 `Last State: Terminated, Reason: OOMKilled`。构建内存超限，优先检查 Dockerfile 是否存在巨量层缓存或超大上下文；确认命名空间 `LimitRange`/`ResourceQuota` 未收紧后，调大 job.go 中 buildResourceRequests 的 memory limit（当前 2Gi）。
 - **拉取镜像 `401`**：构建日志出现 `failed to resolve ... 401 unauthorized`，排查顺序：① 应用是否绑定了目标 registry 的镜像凭证；② 凭证内 `auth` 字段是否为 `user:password` 的 base64（平台生成侧无需人工处理，重点查凭证是否过期/密码轮换）；③ Harbor 走 HTTP/自签证书时 `BUILDKITD_TOML` 是否含 `[registry."harbor地址"] http = true` 或 CA 配置；④ 用凭证手工 `docker login` 验证账号本身有效性。
 
+## 工作区对象与回收（DAG git_clone）
+
+DAG 的 `git_clone` 节点在集群内浅克隆源码后打包上传对象存储：`runs/<runID>/ws.tar.gz`（桶 `S3_BUCKET_WORKSPACE`，默认 `unideploy-workspace`）。下游 `buildkit`（`source=upstream`）凭该对象下载源码构建。
+
+生命周期（生产就绪第 19e 项）：
+
+| 时机 | 行为 |
+|---|---|
+| run **成功**终态 | 引擎即时删除该 run 的工作区对象（成功 run 不可重试，产出已无消费者）；删除失败仅记日志，不改变 run 终态 |
+| run **失败/中止**终态 | 保留对象，供重试复用已成功 `git_clone` 节点的产出；重试成功后随成功终态回收 |
+| 进程崩溃 / 回收失败 / 重试窗口到期 | leader 每日一轮补偿 GC：删除 `finished_at` 早于 `RETENTION_WORKSPACE_DAYS`（默认 7 天）的终态 run 对象，单批 1000 条、删除幂等（对象不存在视为成功） |
+
+- 重试窗口即 `RETENTION_WORKSPACE_DAYS`：超过该窗口后再重试失败 run，`source=upstream` 构建节点会因工作区对象已删除而失败；需要更长窗口时调大该值（`0` = 关闭补偿 GC，仅保留成功终态的即时回收）。
+- 观察：`unideploy_retention_deleted_total{table="pipeline_workspaces"}` 累计补偿 GC 删除数；删除失败在日志「工作区补偿 GC 失败」中带首个错误。MinIO 容量规划需覆盖工作区峰值（见构建引擎前置要求）。
+
 ## 制品存储切换（local → S3）
 
 多副本（`replicas>1`）部署必须使用 s3 制品后端：RWO PVC 跨节点挂载会导致扩缩/滚动更新卡死，且副本间文件不一致、Pod 重建丢制品。切换是一次性操作，工具与清单已就绪（`cmd/artifact-migrate`、`deploy/k8s/backend-deployment.yaml`）。
