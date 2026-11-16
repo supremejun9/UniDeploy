@@ -60,8 +60,44 @@ func (r *ArtifactRepository) Create(ctx context.Context, repo *model.ArtifactRep
 	return r.db.WithContext(ctx).Create(repo).Error
 }
 
-func (r *ArtifactRepository) Delete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Delete(&model.ArtifactRepository{}, "id = ?", id).Error
+// DeleteWithArtifacts 软删仓库及其全部子制品（生产就绪第 13 项）：同一事务内
+// 先锁仓库行（与覆盖上传锁序一致），再软删子制品、仓库，返回待物理清理的存储键。
+// 已软删仓库在锁内查不到（gorm 软删过滤），返回 gorm.ErrRecordNotFound
+func (r *ArtifactRepository) DeleteWithArtifacts(ctx context.Context, id string) ([]string, error) {
+	var keys []string
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := r.LockRepositoryForWrite(tx, id); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Artifact{}).
+			Where("repository_id = ?", id).
+			Pluck("storage_key", &keys).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&model.Artifact{}, "repository_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.ArtifactRepository{}, "id = ?", id).Error
+	})
+	return keys, err
+}
+
+// CreateArtifactLocked 在仓库活跃校验事务内落库制品：与仓库删除互斥，避免
+// 「查仓库存在→并发删除→插入制品」留下已删仓库下的可见行。锁用共享模式而非
+// FOR UPDATE：子行外键在插入时对父行持有 KEY SHARE，共享锁与之兼容（并发上传
+// 不互斥），仅与删除的 FOR UPDATE 冲突；删除先提交时共享锁重判 deleted_at
+// 过滤后查无 → gorm.ErrRecordNotFound
+func (r *ArtifactRepository) CreateArtifactLocked(ctx context.Context, artifact *model.Artifact) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var repo model.ArtifactRepository
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+			Select("id").
+			Where("id = ?", artifact.RepositoryID).
+			First(&repo).Error; err != nil {
+			return err
+		}
+		return r.CreateArtifactTx(tx, artifact)
+	})
 }
 
 // ArtifactPage 制品分页结果（R14）
@@ -101,15 +137,6 @@ func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID str
 	return &ArtifactPage{Items: artifacts, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
-// ListArtifactStorageKeys 仓库全部制品的存储键（删除仓库时清理物理文件用，不分页）
-func (r *ArtifactRepository) ListArtifactStorageKeys(ctx context.Context, repositoryID string) ([]string, error) {
-	var keys []string
-	err := r.db.WithContext(ctx).Model(&model.Artifact{}).
-		Where("repository_id = ?", repositoryID).
-		Pluck("storage_key", &keys).Error
-	return keys, err
-}
-
 func (r *ArtifactRepository) FindArtifactByID(ctx context.Context, id string) (*model.Artifact, error) {
 	var artifact model.Artifact
 	if err := r.db.WithContext(ctx).Preload("Application").Where("id = ?", id).First(&artifact).Error; err != nil {
@@ -119,10 +146,6 @@ func (r *ArtifactRepository) FindArtifactByID(ctx context.Context, id string) (*
 		return nil, err
 	}
 	return &artifact, nil
-}
-
-func (r *ArtifactRepository) CreateArtifact(ctx context.Context, artifact *model.Artifact) error {
-	return r.db.WithContext(ctx).Create(artifact).Error
 }
 
 // ExistsArtifact 判断同仓库下是否已存在同名同版本制品（防静默覆盖的前置查重）

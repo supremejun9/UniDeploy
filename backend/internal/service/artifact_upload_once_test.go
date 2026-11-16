@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -183,7 +184,15 @@ func TestArtifactFastPathConflictReusesSavedObject(t *testing.T) {
 
 	if !waitForArtifactsInsertLockWaiter(t, f.db) {
 		extTx.Rollback()
-		t.Fatal("10s 内未观察到上传 INSERT 阻塞在唯一索引上，交错点未达成")
+		var state string
+		select {
+		case r := <-ch:
+			state = "upload finished: " + fmt.Sprint(r.err)
+		default:
+			state = "upload still running"
+		}
+		_ = state
+		t.Fatalf("10s 内未观察到上传 INSERT 阻塞在唯一索引上，交错点未达成（%s）", state)
 	}
 	if err := extTx.Commit().Error; err != nil {
 		t.Fatalf("提交外部事务失败: %v", err)

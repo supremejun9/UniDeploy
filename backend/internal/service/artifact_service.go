@@ -95,21 +95,16 @@ func (s *ArtifactService) CreateRepository(ctx context.Context, in CreateArtifac
 
 // DeleteRepository 删除仓库及其全部制品（含物理文件）
 func (s *ArtifactService) DeleteRepository(ctx context.Context, id string) error {
-	if _, err := s.repos.FindByID(ctx, id); err != nil {
+	// 仓库与子制品同事务软删（生产就绪第 13 项）：软删后列表/下载均因软删过滤不可见，
+	// 子制品行同时成为墓碑，物理清理失败可被墓碑 GC 补偿
+	storageKeys, err := s.repos.DeleteWithArtifacts(ctx, id)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errx.NotFound("制品仓库不存在")
 		}
 		return err
 	}
-	storageKeys, err := s.repos.ListArtifactStorageKeys(ctx, id)
-	if err != nil {
-		return err
-	}
-	// 先软删仓库与制品记录（4.6：记录是意图载体与外键锚点），物理清理尽力而为，
-	// 失败残留对象由墓碑 GC 兜底
-	if err := s.repos.Delete(ctx, id); err != nil {
-		return err
-	}
+	// 物理清理尽力而为，失败残留对象由墓碑 GC 兜底
 	for _, key := range storageKeys {
 		if err := s.deletePhysical(ctx, key); err != nil {
 			logger.WithCtx(ctx).Warn("制品仓库物理清理失败（对象残留，等待墓碑 GC 重试）",
@@ -226,8 +221,9 @@ func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in Up
 		return s.uploadOverwriteSaved(ctx, repo.ID, in, storageKey, size, sha256Hex, applicationID, operator)
 	}
 
-	// 非覆盖首传：查重只是快速路径，查重与落库之间无锁，
-	// 并发窗口由部分唯一索引 idx_artifacts_repo_name_version 兜底（CreateArtifact 冲突 → 409）
+	// 非覆盖首传：查重只是快速路径，落库前在事务内以共享锁复核仓库活跃，
+	// 与并发删除仓库互斥（删除先软删子制品再删仓库，锁后查不到仓库即 404，
+	// 不会留下已删仓库下的可见制品）；同名并发窗口由部分唯一索引兜底
 	artifact := &model.Artifact{
 		RepositoryID:  repo.ID,
 		ApplicationID: applicationID,
@@ -239,7 +235,11 @@ func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in Up
 		StorageKey:    storageKey,
 		UploadedBy:    operator,
 	}
-	if err := s.repos.CreateArtifact(ctx, artifact); err != nil {
+	if err := s.repos.CreateArtifactLocked(ctx, artifact); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			_ = s.deletePhysical(ctx, storageKey)
+			return nil, errx.NotFound("制品仓库不存在")
+		}
 		if repository.IsDuplicateArtifact(err) {
 			// 快速路径竞态：查重时同名记录尚未提交，落库时唯一索引兜底冲突。
 			// 覆盖请求语义是「无论如何覆盖」，转入行锁路径整体重做
