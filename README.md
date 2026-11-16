@@ -57,7 +57,7 @@ flowchart LR
 
 - **leader 副本**（K8s Lease 选主）：部署/构建恢复、DAG 租约接管、审批过期、outbox/事件派发、保留清理、终态 reconciler、环境探活等后台任务单 leader 执行
 - **全部副本**：无状态 HTTP / WS / SSE 服务；未配置 Redis 或非 K8s 环境自动降级单实例
-- 全套架构图（系统上下文 / 组件分层 / 部署链路时序 / 状态机 / ER / 部署拓扑等 11 张，mermaid）见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 全套架构图（系统上下文 / 组件分层 / 部署链路时序 / 部署与审批状态机 / ER / 部署拓扑等 12 张，mermaid）见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ## 快速开始
 
@@ -140,6 +140,12 @@ UniDeploy/
 | [docs/UAT_LAUNCH_PLAN.md](docs/UAT_LAUNCH_PLAN.md) | UAT 投产线与 UAT/生产双线口径 |
 | [docs/PRODUCTION_READINESS_PLAN.md](docs/PRODUCTION_READINESS_PLAN.md) | 生产就绪总路线图（E1～E7 门槛与逐项落地状态） |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 用户手册：页面操作指引 |
+| [docs/APP_ONBOARDING.md](docs/APP_ONBOARDING.md) | 应用接入 Onboarding：接入前清单、步骤与验收 |
+| [docs/WEBHOOK_EVENTS.md](docs/WEBHOOK_EVENTS.md) | 出站 Webhook / 事件契约：topic、payload、HMAC 验签、重试语义 |
+| [docs/UPGRADE_RUNBOOK.md](docs/UPGRADE_RUNBOOK.md) | 平台自身升级 Runbook：前置检查、备份、回滚 |
+| [docs/DAG_NODE_REFERENCE.md](docs/DAG_NODE_REFERENCE.md) | DAG 节点 config 字段参考（7 种节点） |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发与提交规范、测试约定 |
+| [frontend/DESIGN.md](frontend/DESIGN.md) | 前端设计规范：令牌、组件、暗色、测试坑 |
 | [docs/TAKEOVER_OPERATIONS.md](docs/TAKEOVER_OPERATIONS.md) | 存量接管运维手册 |
 | [docs/TAKEOVER_GO_LIVE_CHECKLIST.md](docs/TAKEOVER_GO_LIVE_CHECKLIST.md) | 接管上线检查清单 |
 | [docs/takeover-manual-verification.md](docs/takeover-manual-verification.md) | 接管手动验证手册 |
