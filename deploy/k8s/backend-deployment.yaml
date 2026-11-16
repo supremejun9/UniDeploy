@@ -79,6 +79,11 @@ spec:
               value: require
             - name: DB_AUTO_MIGRATE
               value: "false"
+            - name: DB_MAX_OPEN_CONNS
+              # 连接预算（生产就绪第 18 项）：单副本池上限 20，HPA 上限 4 副本
+              # → 最坏 80 < PostgreSQL max_connections=100，预留 20 给备份/恢复/
+              # 迁移/人工 psql。调大 HPA 上限或本值必须同步复核该不等式
+              value: "20"
             - name: DB_MIGRATE_ENABLED
               # 生产 schema 迁移改为启动时自动执行（取代人工 psql）：按 backend/migrations
               # 内嵌脚本与 schema_migrations 版本表比对，只执行未应用版本；每文件单事务

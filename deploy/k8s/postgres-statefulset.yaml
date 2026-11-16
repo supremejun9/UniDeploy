@@ -70,6 +70,10 @@ spec:
           # R04 传输加密：ssl=on 配合 backend 的 DB_SSLMODE=require；
           # 证书来自 unideploy-secrets（生成方式见 docs/DEPLOYMENT.md）
           args:
+            # 连接上限显式锚定：后端连接预算（DB_MAX_OPEN_CONNS × HPA 上限）必须
+            # 小于该值并留出备份/恢复/迁移/运维余量，见 docs/DEPLOYMENT.md「容量与弹性」
+            - -c
+            - max_connections=100
             - -c
             - ssl=on
             - -c
