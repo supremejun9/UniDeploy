@@ -205,11 +205,16 @@
   - 恢复验证：`docs/RESTORE_DRILL.md` 演练一（compose 三脚本，28 表行数一致）与演练二（K8s CronJob → 对象存储 → `restore-job.yaml` s3:// 路径恢复隔离库，30/30 表行数一致、耗时 52s）已通过，满足"隔离环境实际恢复并校验历史数据"。
   - 告警：Job Failed / 最近一次成功时间 / absent 规则见 `deploy/prometheus/alerts.yml` 的 `unideploy-backup` 组（第 22 项继续验证真实接收端）。
 
-### [ ] 22. 打通告警链与备份新鲜度监控
+### [x] 22. 打通告警链与备份新鲜度监控
 - 来源：审计。
 - 证据：Compose Alertmanager 的 127.0.0.1:5001 接收器；prometheus-k8s.yml 后端 target；alerts.yml 备份规则。
 - 修法：替换不可达示例地址；修正服务发现；备份告警使用“最近一次成功时间”，另覆盖 absent/no-data，避免任务失败后指标消失反而静默。
 - 验收：真实接收端收到服务故障、备份过期与无数据告警，并收到恢复通知；不能只验证规则语法。
+- 落地状态（2026-11-16）：
+  - 规则拆分：依赖 kube-state-metrics 的 5 条备份告警从 `alerts.yml` 拆到 `alerts-k8s.yml`，仅 `prometheus-k8s.yml` 加载；此前 compose 无 KSM 导致 `DatabaseBackupMetricsMissing`/`JobsMissing` 常驻误报（实测 compose 3 条告警中 2 条为误报），拆分后归零。`promtool check rules` 14+5 条通过。
+  - 真实接收端实测（deploy_default 网络内 webhook 容器，日志留证）：`RedisDown` 停 Redis 后 firing、重启后 resolved；备份 `JobFailed`/`NotSucceeding`/`Stale`（假 KSM 指标）firing 并 resolved；absent 守卫 `MetricsMissing`/`JobsMissing` 在指标消失时 firing、恢复后 resolved。演练临时 Prometheus 仅缩短 `for`（5s），表达式与生产一致。
+  - 文档：`docs/DEPLOYMENT.md`「告警链实测记录」表与 compose/K8s 加载差异；`deploy/prometheus/README.md` 文件清单与加载方式同步。
+  - 历史修复沿用：`e57969bb`（新鲜度按最近成功时间、absent 守卫、compose receiver 缺省拒绝、k8s backend target 修正）。
 
 ### [ ] 23. CI 清单严格校验与 E2E 发布门禁
 - 来源：审计、补充。

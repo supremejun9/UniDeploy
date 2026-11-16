@@ -16,6 +16,9 @@ alerting:
 
 rule_files:
   - alerts.yml
+  # K8s 专用规则（备份 Job/CronJob 与 absent 守卫）：依赖 kube-state-metrics。
+  # compose 形态不加载本文件——无 kube_* 指标会让 absent 守卫持续误报
+  - alerts-k8s.yml
 
 scrape_configs:
   # 后端业务指标（release 模式 /metrics 强制 METRICS_TOKEN，抓取须携带同一令牌；

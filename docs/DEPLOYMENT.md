@@ -498,7 +498,7 @@ kubectl -n unideploy-prod exec statefulset/unideploy-postgres -- \
 | PVC 本地 | 每日 02:00（Asia/Shanghai） | 最近 7 份 | `unideploy-db-backup` PVC（5Gi） |
 | 对象存储（**生产必配**） | 每日 02:00 备份后自动上传 | 30 天（`rclone delete --min-age 30d`，按对象修改时间） | S3 兼容（AWS S3 / MinIO / OSS / COS，经 rclone） |
 
-- 实现见 `deploy/k8s/backup-cronjob.yaml`（`pg_dump -Fc` custom 格式，支持并行恢复）；备份失败 Job 标记 Failed，`backoffLimit: 0` 不重试堆积；**失败与停摆告警见 `deploy/prometheus/alerts.yml` 的 `unideploy-backup` 组**（DatabaseBackupJobFailed / DatabaseBackupStale，依赖 kube-state-metrics，5.2）
+- 实现见 `deploy/k8s/backup-cronjob.yaml`（`pg_dump -Fc` custom 格式，支持并行恢复）；备份失败 Job 标记 Failed，`backoffLimit: 0` 不重试堆积；**失败与停摆告警见 `deploy/prometheus/alerts-k8s.yml` 的 `unideploy-backup` 组**（DatabaseBackupJobFailed / Stale / NotSucceeding / absent 守卫，依赖 kube-state-metrics，5.2）
 - **对象存储机制保留可选降级**（本地/演示形态可不配），但**生产环境必配**（P1-5.2）：PVC 与数据库同集群，磁盘故障时两者可能一起丢失——`unideploy-secrets` 中 `S3_BUCKET` 为空 = 仅 PVC 备份；配置 `S3_ENDPOINT` / `S3_BUCKET` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` 后自动启用异地上传
 - 上传失败时本地文件保留（不进清理步骤）、Job 非零退出，人工从 PVC 补传即可
 - **失败语义（生产就绪第 21 项）**：脚本独立为 `deploy/k8s/db-backup-cronjob.sh`，经 base kustomization 的 `configMapGenerator` 挂载到 `/opt/scripts`。以下情况一律非零退出、Job Failed、不写成功记录：S3 配了 endpoint/凭证但缺 bucket；配了 bucket 但缺 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`；`pg_dump` 失败；dump 为空；上传失败（权限拒绝/网络故障同路径，且不执行远程清理）。远程清理失败只告警不染红（备份本身有效）。
@@ -901,8 +901,10 @@ Grafana 数据源与「UniDeploy 总览」仪表盘经 provisioning 自动装配
 cd deploy && docker compose up -d prometheus alertmanager
 curl -s http://127.0.0.1:9090/-/healthy && curl -s http://127.0.0.1:9093/-/healthy
 
-# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 14 条规则处于 inactive/pending 状态
+# 2) Prometheus UI（http://127.0.0.1:9090/alerts）确认 14 条业务规则处于 inactive/pending 状态
 #    （platform_events 3 条覆盖事件总线健康：积压/滞留/派发失败；outbox 2 条覆盖重试耗尽）
+#    备份 5 条规则在 alerts-k8s.yml，仅 K8s 形态加载（compose 无 kube-state-metrics，
+#    加载会让 absent 守卫持续误报）
 
 # 3) 制造 5xx：停掉 postgres，后端所有查库请求（如登录）将返回 500
 docker compose stop postgres
@@ -924,6 +926,21 @@ docker compose start postgres
 > `host:port`，不带 scheme）。**未配置时 alertmanager 拒绝启动**：不可达的占位地址
 > 等于告警静默丢弃；本地无网关设 `host.docker.internal:5001`（告警进 AM UI，投递失败有日志）。
 > 生产必须配置真实网关并按上方步骤实测收到告警与恢复通知（规则语法正确 ≠ 链路可用）。
+
+### 告警链实测记录（生产就绪第 22 项，2026-11-16）
+
+为验证"规则语法正确 ≠ 链路可用"，用真实 webhook 接收端（deploy_default 网络内临时容器，POST 内容落日志）跑通：
+
+| 告警 | 触发方式 | 结果 |
+| --- | --- | --- |
+| `RedisDown`（critical） | `docker stop unideploy-redis` | 1 分钟内 firing，恢复 Redis 后收到 resolved |
+| `DatabaseBackupJobFailed` / `DatabaseBackupNotSucceeding` | 临时 Prometheus 加载 `alerts-k8s.yml` + 假 kube-state-metrics 指标（`kube_job_status_failed=1`、`completion_time=27h 前`） | firing，指标恢复后 resolved |
+| `DatabaseBackupStale`（warning） | `kube_cronjob_status_last_schedule_time=27h 前` | firing，恢复后 resolved |
+| `DatabaseBackupMetricsMissing` / `DatabaseBackupJobsMissing`（absent） | 临时 Prometheus 指向不存在的 kube-state-metrics | firing，指标恢复后 resolved |
+
+演练用临时 Prometheus 仅把 `for` 缩短为 5s（避免等待 10m/1h/15m/26h），表达式与生产 `alerts-k8s.yml` 相同；生产 `for` 未改动。
+备份类告警依赖 kube-state-metrics，K8s 未部署 KSM 时 absent 守卫会告警（预期：指标缺失即灾备链路不可信）；
+compose 形态不加载 `alerts-k8s.yml`，避免无备份 CronJob 时持续误报。
 
 ## 备份恢复演练（K8s 方式）
 
