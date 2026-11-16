@@ -335,7 +335,7 @@ HTTPS 同方式一第 6 步（certbot --nginx）。
 
 ## Redis（多副本必配）
 
-- **何时必须**：多副本部署（K8s `POD_NAMESPACE` 选主形态 / compose `--scale`）必须配置 `REDIS_ADDR`——WS 一次性票据、登录限流计数、GitOps 分布式锁都依赖跨副本共享；置空时退回单副本内存模式（GitOps 并发锁仅单副本安全）
+- **何时必须**：多副本部署（K8s `POD_NAMESPACE` 选主形态 / compose `--scale`）必须配置 `REDIS_ADDR`——WS 一次性票据、登录限流计数、JWT 会话吊销名单、GitOps 分布式锁都依赖跨副本共享；置空时退回单副本内存模式（GitOps 并发锁与登出吊销名单仅单副本安全）
 - **认证**：`REDIS_PASSWORD` 必配（生产），redis 服务端 `requirepass` 与 backend 连接同源同一变量。K8s 形态在 `deploy/k8s/secrets.yaml` 的 `REDIS_PASSWORD` 条目（redis 容器与 backend 经其注入，两侧自动一致）；compose 形态在 `deploy/.env`
 - **持久化语义（数据可丢，明确的设计取舍）**：Redis 只存短生命周期数据（票据 60s TTL、限流计数 15m TTL、锁租约），AOF（everysec）仅缩小进程重启的丢数据窗口；K8s 存储卷为 emptyDir，Pod 重建即丢全部数据，无业务影响
 - **不可用时的降级行为**：WS 票据 fail-closed（前端重新换票即可）；登录限流自动降级为各副本进程内存实现（限流能力保留，仅不再跨副本共享）；GitOps 锁等待超时快速失败（业务重试即可）
@@ -348,6 +348,18 @@ HTTPS 同方式一第 6 步（certbot --nginx）。
   - 配置了但不可用（含启动时 Ping 失败降级的单实例形态）→ `0`，如实反映故障
 - **告警规则**（`deploy/prometheus/alerts.yml` 的 `RedisDown`）：`unideploy_redis_up == 0` 持续 1 分钟，severity=critical——多副本部署下分布式锁失效意味着跨副本 GitOps 写互斥丢失，必须尽快恢复
 - **告警来源说明**：多副本（K8s）形态下 Redis 崩溃通常伴随 backend 连锁报错 + K8s 自愈重启，Prometheus 侧另有 target down 告警兜底；`unideploy_redis_up == 0` 覆盖的是「Redis 活着但 backend 连不上」（认证错误、网络分区、连接池耗尽）与单实例形态无外部兜底的场景，两层告警互补而非重复
+
+---
+
+## 登录会话（JWT）与吊销
+
+- **短效会话**：`JWT_TTL` 默认 `8h`（release 建议 2～8h）。Token 经 HttpOnly Cookie 下发，携带唯一 `jti`
+- **续期**：`POST /api/v1/auth/refresh`（需登录态）签发新 Token 并把旧 `jti` 立即写入吊销名单——旧凭据续期后不可再用，不存在「无限展期」的双活会话。前端可在接近过期时调用，刷新 Cookie
+- **登出**：`POST /api/v1/logout` 吊销当前 `jti`（仅本会话，其他设备不受影响）并清 Cookie；吊销存储不可用时返回 503 且不清 Cookie（客户端重试），不产生「假登出」
+- **全局吊销**：改密、禁用/删除用户、解绑 SSO 身份会递增 `users.token_version`，该用户全部已签发 Token 与未消费 WS 票据即时 401；权限变更由权限守卫按请求实时判定
+- **一致性**：WebSocket 握手（`AuthWS`）对 Authorization 头与一次性票据走同一吊销校验——票据负载携带 `jti`，签发后登出即拒
+- **Redis 故障策略（fail-closed）**：吊销名单不做本地缓存，鉴权每次回查；Redis 不可达时登录态请求一律 **503「会话状态校验失败」**（`/readyz` 同时 503 摘流），不放行隐藏授权窗口。单副本未配 Redis 时使用进程内存名单，重启后吊销记录清空——重启不会恢复已登出的旧 Token 可用性，因为登出客户端已丢弃凭据，但**严格多副本/跨重启语义必须配置 Redis**
+- **运维**：吊销记录按 Token 剩余有效期自动过期（Redis `EX` / 内存惰性清理），无需清理任务
 
 ---
 
