@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.3.0-rc.1] - 2026-11-16
+
 ### 安全
 
 - **认证与授权边界收口**（生产就绪批次 B，2026-11-16）：①WS ticket 权限旁路封闭（ac7e087e）——ws-ticket 加入敏感 GET 拒绝列表、handler 再拒 API Token、票据绑 token_version、消费时重校验用户状态；②OAuth2 以 issuer+subject 唯一绑定外部身份（c203085f/c791bf79），同名不串号、改名不新建；③自定义角色生产部署/回滚按显式权限判定、未知角色默认拒绝（b6ca6433）；④出站外呼统一 netguard 三段校验（35fbe3ea）——入口/重定向/拨号时刻拒绝内网、回环、云元数据、CGNAT 与 DNS rebinding；⑤生产标记仅认显式 `is_production` 字段（85a14f40），名称含 prod 不再推断
