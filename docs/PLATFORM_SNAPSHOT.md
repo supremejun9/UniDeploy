@@ -620,7 +620,7 @@ eventbus/sse.go 每副本常驻 hub；登录态+按用户可见应用过滤；�
 | service | application_*（5 文件：deployment_config/sync/gitops_init/runtime/values）、approval、auth 相关（login_limiter 3 文件）、deployment_gitops、deployment_service、environment、outbox、pipeline_stages、pod、setting、takeover_*（7 文件）、testsupport |
 | pkg | crypto/aes、errx、jwtx、logger/context（4 文件） |
 
-### 后端集成测试（52 文件 / 139 函数，tests/integration，CI 以 `-race -p 1` 全量跑）
+### 后端集成测试（52 文件 / 139 函数，tests/integration，CI 以 `-race` 默认并行跑，每包独立 schema）
 
 | 测试文件 | 覆盖场景 |
 |:---|:---|

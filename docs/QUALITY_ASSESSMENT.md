@@ -244,10 +244,11 @@
 
 ```bash
 cd backend
-# 单元+集成（集成需本地 Postgres，TestMain 连 TEST_DB_URL，默认 test_db；连不上即失败防假绿）
+# 单元+集成（集成需本地 Postgres，TestMain 连 TEST_DB_URL；每个测试包自动创建独立 schema ut_<pkg>，
+# 跨包默认并行互不污染；连不上即失败防假绿）
 export TEST_DB_URL="postgres://postgres:postgres@localhost:5432/test_db?sslmode=disable"
-go test ./...                              # 全量（CI 用 -p 1）
-go test -race -p 1 ./...                   # 竞态检测（ci.yml:68 同款）
+go test ./...                              # 全量（CI 默认并行）
+go test -race ./...                        # 竞态检测（ci.yml 同款）
 go test ./pkg/... ./internal/pipeline/...  # 仅单元层快速回归
 go test ./tests/integration/ -run 'TestMigration|TestIndexes' -v   # migration drift/executor/索引
 go test -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -1   # 覆盖率（CI 门禁 55%）

@@ -227,10 +227,11 @@
   - 备份脚本 22 项回归纳入 config-scan，避免失败语义回退。
   - 文档：`docs/DEPLOYMENT.md`「K8s 镜像发布」补发布门禁与 config-scan 内容说明。
 
-### [ ] 24. 测试数据库隔离
+### [x] 24. 测试数据库隔离
 - 来源：清单、补充。
 - 修法：每包或测试进程独立库/schema 与清理机制；不要以扩大连接池掩盖共享数据污染。
 - 验收：后端全量默认并行多轮通过；失败时可定位隔离实例。完成前，全量验收继续使用 `go test -p 1 ./... -count=1`，明确这是临时限制。
+- 落地状态（2026-11-16）：新增 `backend/internal/testdb`——每测试包固定独立 schema（`ut_service`/`ut_dashboard`/`ut_repository`/`ut_executors`/`ut_integration`/`ut_e2e`），进程首次 Open 时持 Postgres advisory lock 执行 `DROP SCHEMA ... CASCADE` + `CREATE SCHEMA` 后以 `search_path` 建连接，迁移失败（`MigrateError`）判致命、库不可达才跳过；schema 保留供失败现场检查、下轮启动重建。验证：`go test ./...`（默认并行）341s 全绿、`go test -tags=e2e ./tests/e2e` 12s 全绿、`go vet ./...` 与 `go vet -tags=e2e ./tests/e2e` 通过；CI 去掉 `-p 1`，后端 job 以 `-race` 默认并行跑。附带修复：集成/E2E 假 ArgoCD 补齐 live 镜像语义（发现 41 回归）、生产判定夹具改显式 `is_production`（第 14 项回归）。本项代码与 CI 已提交（6a5ed57d、99d281dd），未部署。
 
 ### [ ] 25. 历史计划与落地状态校正
 - 来源：清单。

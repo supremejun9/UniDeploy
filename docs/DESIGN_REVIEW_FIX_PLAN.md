@@ -207,7 +207,7 @@ CurrentStep > 0 判链 + order=0 旁路即整链退化单级。迁移校验 orde
 - **验收**：杀进程后审计事件不丢（outbox 补派）；登出后旧 token 请求 401
 
 ### [x] 5.11. 双 schema 迁移路径统一（方案替换）——已完成
-开发、compose、K8s 启动已统一为默认启用内嵌 SQL 迁移，运行时拒绝 AutoMigrate=true，仅保留测试建库与漂移比对。已验证隔离 AutoMigrate 库接管、0015 回填、二次启动跳过、空库/失败/并发迁移及漂移门禁；K8s 增加约 660 秒 startupProbe。部署说明已补存量库备份、副本演练与历史数据回填风险。配置/数据库单测、go vet、go build、compose 配置及 YAML 解析通过，独立 Go/代码审查无新增阻断；后端串行全量 go test -p 1 ./... -count=1 已全部通过。Webhook 回归根因为旧 fake 未返回应用 spec：改为保留 POST/PUT 清单并等待异步写入，再发送 Webhook；GET 不提供成功健康状态，避免轮询抢先收敛掩盖测试，定向连续 3 次通过，生产镜像校验未放宽。共享 test_db 的跨包并行污染仍为测试基础设施限制，全量验收须串行执行。本批未迁移现用库、未部署、未提交。
+开发、compose、K8s 启动已统一为默认启用内嵌 SQL 迁移，运行时拒绝 AutoMigrate=true，仅保留测试建库与漂移比对。已验证隔离 AutoMigrate 库接管、0015 回填、二次启动跳过、空库/失败/并发迁移及漂移门禁；K8s 增加约 660 秒 startupProbe。部署说明已补存量库备份、副本演练与历史数据回填风险。配置/数据库单测、go vet、go build、compose 配置及 YAML 解析通过，独立 Go/代码审查无新增阻断；后端串行全量 go test -p 1 ./... -count=1 已全部通过。Webhook 回归根因为旧 fake 未返回应用 spec：改为保留 POST/PUT 清单并等待异步写入，再发送 Webhook；GET 不提供成功健康状态，避免轮询抢先收敛掩盖测试，定向连续 3 次通过，生产镜像校验未放宽。共享 test_db 的跨包并行污染已在 2026-11-16 消除：测试改为每包独立 schema（`ut_<pkg>`，见 `backend/internal/testdb`），CI 恢复默认并行并在 `-race` 下全量通过。本批未迁移现用库、未部署、未提交。
 
 ### [ ] 5.8 + 5.9 + 5.12 + 4.4 + 4.8 + 4.1（合并批次）
 - 镜像 :latest → 语义化 tag + digest 钉扎（docker-compose.yml:97,174）◇
