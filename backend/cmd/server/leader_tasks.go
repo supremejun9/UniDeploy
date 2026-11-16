@@ -62,6 +62,7 @@ type leaderTaskDeps struct {
 	pipelineSvc      *service.PipelineService
 	approvalSvc      *service.ApprovalService
 	outboxDispatcher *service.OutboxDispatcher
+	auditDispatcher  *service.AuditOutboxDispatcher
 	eventDispatcher  *eventbus.Dispatcher
 	envSvc           *service.EnvironmentService
 	retentionSvc     *service.RetentionService
@@ -206,6 +207,12 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		d.outboxDispatcher.Start(logger.WithTraceID(ctx, "outbox-dispatcher"))
 	})
 
+	// 3.2 审计发件箱派发器（生产就绪第 15 项）：请求内即时投递失败/进程崩溃
+	// 遗留的 pending 审计事件由本派发器按退避补派；投递幂等（主键 ON CONFLICT）
+	safego.Go("audit.outboxDispatcher", func() {
+		d.auditDispatcher.Start(logger.WithTraceID(ctx, "audit-outbox-dispatcher"))
+	})
+
 	// 3.5 平台事件分发器（R27）：业务事务内落库的事件投递给订阅者
 	// （通知转写/出站 Webhook/SSE），分发失败退避重试
 	safego.Go("eventbus.dispatcher", func() {
@@ -239,6 +246,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			}{
 				{"audit_logs", d.cfg.Retention.AuditDays, d.retentionSvc.CleanAuditLogs},
 				{"notification_outbox", d.cfg.Retention.OutboxDays, d.retentionSvc.CleanOutbox},
+				{"audit_outbox", d.cfg.Retention.OutboxDays, d.retentionSvc.CleanAuditOutbox},
 				{"artifacts", d.cfg.Retention.ArtifactDays, d.retentionSvc.CleanArtifacts},
 				{"platform_events", d.cfg.Retention.PlatformEventDays, d.retentionSvc.CleanPlatformEvents},
 				{"pipeline_runs", d.cfg.Retention.RunDays, d.retentionSvc.CleanPipelineRuns},
@@ -355,6 +363,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		d.pipelineSvc.DrainPollers(drainCtx)
 		d.pipelineSvc.DrainReplays(drainCtx)
 		d.outboxDispatcher.GracefulStop(drainCtx)
+		d.auditDispatcher.GracefulStop(drainCtx)
 		d.eventDispatcher.GracefulStop(drainCtx)
 		for name, done := range drainTasks {
 			select {

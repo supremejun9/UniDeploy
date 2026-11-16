@@ -19,7 +19,6 @@ import (
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
-	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/jwtx"
@@ -39,20 +38,21 @@ type Handlers struct {
 	PipelineApproval *handler.PipelineApprovalHandler
 	// PipelineSSH ssh_deploy 节点连通性测试（集群内探测 Job）
 	PipelineSSH *handler.PipelineSSHHandler
-	Dashboard        *dashboard.Handler
-	Approval         *handler.ApprovalHandler
-	Setting          *handler.SettingHandler
-	Role             *handler.RoleHandler
-	LDAP             *handler.LDAPHandler
-	Artifact         *handler.ArtifactHandler
-	Credential       *handler.CredentialHandler
-	Pod              *handler.PodHandler
-	Audit            *handler.AuditHandler
-	Token            *handler.TokenHandler
-	SSE              *handler.SSEHandler
-	// AuditRepo 审计日志写入器（nil 时跳过审计中间件，如部分集成测试场景）
-	AuditRepo *repository.AuditRepository
-	Takeover  *handler.TakeoverHandler
+	Dashboard   *dashboard.Handler
+	Approval    *handler.ApprovalHandler
+	Setting     *handler.SettingHandler
+	Role        *handler.RoleHandler
+	LDAP        *handler.LDAPHandler
+	Artifact    *handler.ArtifactHandler
+	Credential  *handler.CredentialHandler
+	Pod         *handler.PodHandler
+	Audit       *handler.AuditHandler
+	Token       *handler.TokenHandler
+	SSE         *handler.SSEHandler
+	// AuditRecorder 审计事件接收器（审计发件箱；nil 时跳过审计中间件，
+	// 如部分集成测试场景）。生产就绪第 15 项
+	AuditRecorder middleware.AuditRecorder
+	Takeover      *handler.TakeoverHandler
 	// GitLabRepo GitLab 仓库接入配置（模板仓等，settings:*）
 	GitLabRepo *handler.GitLabRepoHandler
 	// BuildCredential Native 构建凭证（Maven/NPM/Git 私仓，settings:*）
@@ -126,8 +126,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		middleware.CORS(cfg.Server.CORSOrigins),
 	)
 	// 审计中间件须注册在鉴权组之内层可见位置：写操作完成后读取 Auth 注入的操作人上下文
-	if h.AuditRepo != nil {
-		r.Use(middleware.Audit(h.AuditRepo))
+	if h.AuditRecorder != nil {
+		r.Use(middleware.Audit(h.AuditRecorder))
 	}
 
 	perm := middleware.NewPermissionGuard(h.Permission)

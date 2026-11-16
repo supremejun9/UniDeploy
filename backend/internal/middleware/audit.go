@@ -229,13 +229,18 @@ func extractUsername(body []byte) string {
 	return parsed.Username
 }
 
-// Audit 审计中间件：命中 auditRoutes 的写操作在请求完成后异步写入审计日志。
+// AuditRecorder 审计事件接收器：同步写入审计发件箱并在入队后即时投递一次，
+// 投递失败由 leader 派发器按退避重试（生产就绪第 15 项）。
+// 实现见 repository.AuditOutboxRepository
+type AuditRecorder interface {
+	RecordAudit(ctx context.Context, dedupeKey string, entry *model.AuditLog) error
+}
+
+// Audit 审计中间件：命中 auditRoutes 的写操作在请求完成后写入审计发件箱
+// （同步入队 + 即时投递；入库失败不影响业务请求结果，仅记应用日志）。
 // 记录内容：操作人（未认证为 anonymous）、动作、资源 ID、打码后的请求体摘要、
-// 来源 IP、Request ID 与响应状态码（失败操作同样留痕）。
-// 审计写入失败只记应用日志，不影响业务请求结果
-func Audit(rec interface {
-	Create(ctx context.Context, entry *model.AuditLog) error
-}) gin.HandlerFunc {
+// 来源 IP、Request ID 与响应状态码（失败操作同样留痕）
+func Audit(rec AuditRecorder) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rule, ok := auditRoutes[c.Request.Method+" "+c.FullPath()]
 		if !ok {
@@ -308,7 +313,10 @@ func Audit(rec interface {
 			}
 		}
 
-		go func(entry *model.AuditLog) {
+		entry.ID = model.NewUUID()
+		// 同步入队：请求返回前事件已持久化（进程在响应后被杀也不丢）；
+		// dedupe_key 由 Request ID + 路由构成，重放不产生重复审计
+		func(entry *model.AuditLog) {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.L.Error("审计日志写入 panic", zap.Any("panic", r))
@@ -316,8 +324,12 @@ func Audit(rec interface {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := rec.Create(ctx, entry); err != nil {
-				logger.L.Error("审计日志写入失败",
+			key := "req:" + entry.RequestID + ":" + rule.Action
+			if entry.RequestID == "" {
+				key = "audit:" + entry.ID
+			}
+			if err := rec.RecordAudit(ctx, key, entry); err != nil {
+				logger.L.Error("审计发件箱写入失败",
 					zap.String("action", entry.Action),
 					zap.String("actor", entry.ActorUsername),
 					zap.Error(err),

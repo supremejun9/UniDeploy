@@ -55,6 +55,26 @@ var (
 		Name: "unideploy_outbox_failed",
 		Help: "通知发件箱中终态 failed（重试耗尽放弃）的消息数量",
 	})
+	// AuditOutboxPending 审计发件箱积压深度（pending 状态条数，生产就绪第 15 项）
+	AuditOutboxPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_audit_outbox_pending",
+		Help: "审计发件箱中待投递的事件数量",
+	})
+	// AuditOutboxOldestPendingAgeSeconds 最老 pending 审计事件滞留时长（秒）
+	AuditOutboxOldestPendingAgeSeconds = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_audit_outbox_oldest_pending_age_seconds",
+		Help: "审计发件箱中最老待投递事件的滞留时长（秒），无积压时为 0",
+	})
+	// AuditOutboxDispatchFailuresTotal 审计投递失败计数（含将重试与最终放弃）
+	AuditOutboxDispatchFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "unideploy_audit_outbox_dispatch_failures_total",
+		Help: "审计发件箱投递失败次数",
+	})
+	// AuditOutboxFailed 终态 failed 审计事件条数：审计已永久丢失，超限即告警
+	AuditOutboxFailed = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_audit_outbox_failed",
+		Help: "审计发件箱中终态 failed（重试耗尽放弃）的事件数量",
+	})
 	// PlatformEventsPending 平台事件分发积压深度（pending 状态条数，R27）
 	PlatformEventsPending = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "unideploy_platform_events_pending",
@@ -190,6 +210,26 @@ func IncOutboxDispatchFailures() {
 // SetOutboxFailed 更新终态 failed 通知条数
 func SetOutboxFailed(count int64) {
 	OutboxFailed.Set(float64(count))
+}
+
+// SetAuditOutboxPending 更新审计发件箱积压深度
+func SetAuditOutboxPending(count int64) {
+	AuditOutboxPending.Set(float64(count))
+}
+
+// SetAuditOutboxOldestPendingAge 更新最老 pending 审计事件滞留时长（秒）
+func SetAuditOutboxOldestPendingAge(seconds float64) {
+	AuditOutboxOldestPendingAgeSeconds.Set(seconds)
+}
+
+// IncAuditOutboxDispatchFailures 审计投递失败计数（含仍将重试与最终放弃）
+func IncAuditOutboxDispatchFailures() {
+	AuditOutboxDispatchFailuresTotal.Inc()
+}
+
+// SetAuditOutboxFailed 更新终态 failed 审计事件条数
+func SetAuditOutboxFailed(count int64) {
+	AuditOutboxFailed.Set(float64(count))
 }
 
 // SetPlatformEventsPending 更新平台事件分发积压深度

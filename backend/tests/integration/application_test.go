@@ -88,7 +88,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("集成测试建表失败:", err)
 		os.Exit(1)
 	}
-	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users, gitlab_repos, takeover_tasks, takeover_items CASCADE").Error; err != nil {
+	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_outbox, audit_logs, users, gitlab_repos, takeover_tasks, takeover_items CASCADE").Error; err != nil {
 		fmt.Println("清理测试数据失败:", err)
 		os.Exit(1)
 	}
@@ -255,8 +255,9 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 	auditRepo := repository.NewAuditRepository(testDB)
+	auditOutboxRepo := repository.NewAuditOutboxRepository(testDB)
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(testDB), userRepo)
-	tokenSvc.SetAudit(auditRepo)
+	tokenSvc.SetAudit(auditOutboxRepo)
 	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB))
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	takeoverSvc.SetApplicationRepository(appRepo)
@@ -281,7 +282,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		Token:            handler.NewTokenHandler(tokenSvc),
 		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
 		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
-		AuditRepo:        auditRepo,
+		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		TokenUser:        service.NewTokenValidator(userRepo),
 		TokenAuth:        tokenSvc,

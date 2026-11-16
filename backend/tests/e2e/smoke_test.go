@@ -86,7 +86,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("E2E 测试建表失败:", err)
 		os.Exit(1)
 	}
-	if err := db.Exec("TRUNCATE TABLE deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users CASCADE").Error; err != nil {
+	if err := db.Exec("TRUNCATE TABLE deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_outbox, audit_logs, users CASCADE").Error; err != nil {
 		fmt.Println("清理测试数据失败:", err)
 		os.Exit(1)
 	}
@@ -180,6 +180,7 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	artifactRepo := repository.NewArtifactRepository(testDB)
 	credentialRepo := repository.NewRegistryCredentialRepository(testDB)
 	auditRepo := repository.NewAuditRepository(testDB)
+	auditOutboxRepo := repository.NewAuditOutboxRepository(testDB)
 	artifactStorage, storageErr := artifact.NewStorage("local", t.TempDir())
 	if storageErr != nil {
 		t.Fatalf("初始化测试制品存储失败: %v", storageErr)
@@ -208,25 +209,25 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	authHandler := handler.NewAuthHandler(cfg, authSvc)
 	authHandler.SetPermissionService(permSvc)
 	return router.New(cfg, router.Handlers{
-		Auth:        authHandler,
-		Application: handler.NewApplicationHandler(appSvc, memberSvc),
-		User:        handler.NewUserHandler(userSvc, roleSvc),
-		Environment: handler.NewEnvironmentHandler(envSvc),
-		Deployment:  handler.NewDeploymentHandler(deploySvc, memberSvc),
-		Webhook:     handler.NewWebhookHandler(deploySvc, argoWebhookToken),
-		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, "", "", openCallbackToken),
-		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:        handler.NewRoleHandler(roleSvc),
-		LDAP:        handler.NewLDAPHandler(ldapSvc),
-		Artifact:    handler.NewArtifactHandler(artifactSvc),
-		Credential:  handler.NewCredentialHandler(credentialSvc),
-		Pod:         handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
-		Audit:       handler.NewAuditHandler(auditRepo),
-		AuditRepo:   auditRepo,
-		Permission:  permSvc,
-		TokenUser:   service.NewTokenValidator(userRepo),
+		Auth:          authHandler,
+		Application:   handler.NewApplicationHandler(appSvc, memberSvc),
+		User:          handler.NewUserHandler(userSvc, roleSvc),
+		Environment:   handler.NewEnvironmentHandler(envSvc),
+		Deployment:    handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:       handler.NewWebhookHandler(deploySvc, argoWebhookToken),
+		Pipeline:      handler.NewPipelineHandler(pipelineSvc, memberSvc, "", "", openCallbackToken),
+		Dashboard:     dashboard.NewHandler(dashboardSvc),
+		Approval:      handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:       handler.NewSettingHandler(settingSvc, ldapSvc),
+		Role:          handler.NewRoleHandler(roleSvc),
+		LDAP:          handler.NewLDAPHandler(ldapSvc),
+		Artifact:      handler.NewArtifactHandler(artifactSvc),
+		Credential:    handler.NewCredentialHandler(credentialSvc),
+		Pod:           handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
+		Audit:         handler.NewAuditHandler(auditRepo),
+		AuditRecorder: auditOutboxRepo,
+		Permission:    permSvc,
+		TokenUser:     service.NewTokenValidator(userRepo),
 	}, testJWT)
 }
 

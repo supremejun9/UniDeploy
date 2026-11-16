@@ -99,6 +99,7 @@ func main() {
 	credentialRepo := repository.NewRegistryCredentialRepository(db)
 	outboxRepo := repository.NewOutboxRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
+	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
 	memberRepo := repository.NewApplicationMemberRepository(db)
 	jenkinsClient := jenkins.NewClient(cfg.Jenkins.URL, cfg.Jenkins.Username, cfg.Jenkins.APIToken)
 	jwtMgr := jwtx.NewManager(cfg.JWT.Secret, cfg.JWT.Issuer, cfg.JWT.TTL)
@@ -127,7 +128,7 @@ func main() {
 	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
 	// 个人 API Token（R21）：认证中间件查表路径 + 个人 CRUD；创建/删除/首次使用入审计
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
-	tokenSvc.SetAudit(auditRepo)
+	tokenSvc.SetAudit(auditOutboxRepo)
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
@@ -239,9 +240,12 @@ func main() {
 	}
 
 	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo, eventRepo, pipelineRepo, deployRepo, artifactStorage)
+	retentionSvc.SetAuditOutbox(auditOutboxRepo)
 
 	// 通知发件箱派发器（Start 在 leader-only 装配内调用）
 	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
+	// 审计发件箱派发器（生产就绪第 15 项；Start 在 leader-only 装配内调用）
+	auditDispatcher := service.NewAuditOutboxDispatcher(auditOutboxRepo)
 
 	// 平台事件分发器（R27，Start 在 leader-only 装配内调用）：
 	// 订阅者 = 通知转写（outbox 表保留给通知）+ 出站 Webhook + SSE fanout（R31）。
@@ -385,6 +389,7 @@ func main() {
 		pipelineSvc:      pipelineSvc,
 		approvalSvc:      approvalSvc,
 		outboxDispatcher: outboxDispatcher,
+		auditDispatcher:  auditDispatcher,
 		eventDispatcher:  eventDispatcher,
 		envSvc:           envSvc,
 		retentionSvc:     retentionSvc,
@@ -561,7 +566,7 @@ func main() {
 		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
 		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),
 		BaseImage:        handler.NewBaseImageHandler(baseImageSvc),
-		AuditRepo:        auditRepo,
+		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,
 		TokenUser:        service.NewTokenValidator(userRepo),

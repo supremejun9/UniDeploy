@@ -23,12 +23,14 @@ import (
 const retentionBatchSize = 1000
 
 type RetentionService struct {
-	audit    *repository.AuditRepository
-	outbox   *repository.OutboxRepository
-	artifact *repository.ArtifactRepository
-	events   *repository.PlatformEventRepository
-	runs     *repository.PipelineRepository
-	deploy   *repository.DeploymentRepository
+	audit  *repository.AuditRepository
+	outbox *repository.OutboxRepository
+	// auditOutbox 审计发件箱（生产就绪第 15 项）；可为 nil（未装配时跳过该表清理）
+	auditOutbox *repository.AuditOutboxRepository
+	artifact    *repository.ArtifactRepository
+	events      *repository.PlatformEventRepository
+	runs        *repository.PipelineRepository
+	deploy      *repository.DeploymentRepository
 	// storage 制品物理存储（D2：TTL 清理与墓碑 GC 的物理删除通道）；可为 nil（存储初始化失败形态）
 	storage artifact.Storage
 }
@@ -45,6 +47,21 @@ func NewRetentionService(audit *repository.AuditRepository, outbox *repository.O
 func (s *RetentionService) CleanAuditLogs(ctx context.Context, olderThan time.Duration) (int64, error) {
 	return s.cleanBatch(ctx, "audit_logs", time.Now().Add(-olderThan),
 		s.audit.DeleteCreatedBefore)
+}
+
+// SetAuditOutbox 注入审计发件箱仓库（main 装配）
+func (s *RetentionService) SetAuditOutbox(r *repository.AuditOutboxRepository) {
+	s.auditOutbox = r
+}
+
+// CleanAuditOutbox 分批删除终态（sent/failed）审计发件箱行（保留策略与通知发件箱一致）；
+// pending/sending 在途不清理
+func (s *RetentionService) CleanAuditOutbox(ctx context.Context, olderThan time.Duration) (int64, error) {
+	if s.auditOutbox == nil {
+		return 0, nil
+	}
+	return s.cleanBatch(ctx, "audit_outbox", time.Now().Add(-olderThan),
+		s.auditOutbox.DeleteTerminalBefore)
 }
 
 // CleanOutbox 分批删除 updated_at 早于 cutoff 的终态（sent/failed）通知记录，返回删除总数。

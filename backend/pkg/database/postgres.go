@@ -97,6 +97,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.RegistryCredential{},
 		&model.NotificationOutbox{},
 		&model.AuditLog{},
+		&model.AuditOutbox{},
 		&model.ApplicationMember{},
 		&model.PlatformEvent{},
 		&model.APIToken{},

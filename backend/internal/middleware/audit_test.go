@@ -15,7 +15,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 )
 
-// fakeAuditRepo 收集审计写入的内存实现：Create 在中间件的异步 goroutine 中调用，
+// fakeAuditRepo 收集审计写入的内存实现：RecordAudit 在请求内同步调用，
 // 通过 channel 把 entry 交还测试断言
 type fakeAuditRepo struct {
 	ch chan *model.AuditLog
@@ -25,7 +25,7 @@ func newFakeAuditRepo() *fakeAuditRepo {
 	return &fakeAuditRepo{ch: make(chan *model.AuditLog, 16)}
 }
 
-func (f *fakeAuditRepo) Create(_ context.Context, entry *model.AuditLog) error {
+func (f *fakeAuditRepo) RecordAudit(_ context.Context, _ string, entry *model.AuditLog) error {
 	f.ch <- entry
 	return nil
 }

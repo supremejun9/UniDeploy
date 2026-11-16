@@ -7,6 +7,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // AuditRepository 审计日志数据访问：审计中间件写入，管理页查询/导出
@@ -20,6 +21,14 @@ func NewAuditRepository(db *gorm.DB) *AuditRepository {
 
 func (r *AuditRepository) Create(ctx context.Context, entry *model.AuditLog) error {
 	return r.db.WithContext(ctx).Create(entry).Error
+}
+
+// CreateIdempotent 按主键幂等写入：发件箱重投时同 ID 行已存在则静默跳过
+// （生产就绪第 15 项：投递「至少一次」语义下不产生重复可见审计）
+func (r *AuditRepository) CreateIdempotent(ctx context.Context, entry *model.AuditLog) error {
+	return r.db.WithContext(ctx).
+		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+		Create(entry).Error
 }
 
 type AuditListFilter struct {
