@@ -348,6 +348,15 @@ client-go 按观察时间判定）。新增 `internal/leader` 回归×2（故障
 leader → **失主副本重新参选并在 17.2s 接管**（日志可见重新「选主启动 → acquired lease」）——
 旧实现此场景 leaderless 停摆。
 
+**发现 42 修复（7c34c0cb）**：新增 leader 周期任务 `deployment.recoveryScanner`（60s）驱动
+`SweepOrphanedDeployments`——启动恢复只覆盖「本进程重启」，follower 执行中断的孤儿记录此前
+无人恢复。扫描跳过本实例在执行/跟踪的记录（executing 集合 + pollers）；started_at 已写的孤儿
+走幂等 apply-and-track 恢复；started_at 为空的受理（排队/孤儿形态不可分，无跨副本归属信息）
+不重执行，超 pollTimeout 收敛 failed 释放互斥——**该形态的互斥占用从 7 天降为 ≤10 min**。
+kind 双副本回归（leader 不动、PID 不变）：击杀 follower 后孤儿 **41 s 收敛 success**
+（created+succeeded 各恰一条）、互斥释放（新受理 201）、扫描日志 `recovered=1`、
+启动恢复在跑的记录被正确跳过（无重复恢复日志）。
+
 ### 演练后清理
 
 drill values/generic chart 临时改动（Recreate、progressDeadlineSeconds）已 revert；工作负载已
