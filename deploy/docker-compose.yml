@@ -4,7 +4,7 @@
 
 services:
   postgres:
-    image: postgres:15
+    image: ${POSTGRES_IMAGE:-postgres:15}
     container_name: unideploy-postgres
     restart: unless-stopped
     # 数据库 TLS（D20）：ssl=on 且 hba_file 仅放行 hostssl——非 TLS 的 TCP 连接
@@ -56,7 +56,7 @@ services:
   # 密码经 .env 的 REDIS_PASSWORD 启用（默认空 = 不认证，本地开发兼容；
   # 生产务必设置强密码）
   redis:
-    image: redis:7-alpine
+    image: ${REDIS_IMAGE:-redis:7-alpine}
     container_name: unideploy-redis
     restart: unless-stopped
     command:
@@ -217,7 +217,7 @@ services:
 
   # ---- 监控告警栈（R03 告警闭环）----
   prometheus:
-    image: prom/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0}
     container_name: unideploy-prometheus
     restart: unless-stopped
     # prometheus 不支持配置文件环境变量展开：启动时用 sed 渲染令牌后 exec
@@ -238,7 +238,7 @@ services:
       - "127.0.0.1:9090:9090"
 
   alertmanager:
-    image: prom/alertmanager:v0.34.1@sha256:e9733bafb1bdef9b00e25a21f8f99dc26a22224bf16641ad754d1649f4c3357a
+    image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.34.1@sha256:e9733bafb1bdef9b00e25a21f8f99dc26a22224bf16641ad754d1649f4c3357a}
     container_name: unideploy-alertmanager
     restart: unless-stopped
     # alertmanager 不支持配置文件环境变量展开：启动时用 sed 渲染模板后 exec
@@ -258,7 +258,7 @@ services:
 
   # ---- 可视化（观测栈收尾）：数据源与仪表盘经 provisioning 自动装配 ----
   grafana:
-    image: grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
+    image: ${GRAFANA_IMAGE:-grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205}
     container_name: unideploy-grafana
     restart: unless-stopped
     environment:

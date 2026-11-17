@@ -83,19 +83,30 @@ openssl rand -hex 16   # -> SECRET_ENCRYPT_KEY（32 字符原文）
 
 ### 2.1 制备私有镜像（任何新机器先跑这一步）
 
-compose 与 `deploy/k8s/minio.yaml` 引用两个**私有 tag 镜像**（刻意不改名，双形态共用）：`unideploy/minio:RELEASE.2025-04-22T22-12-26Z`（官方 minio 的本地 retag，从未发布到远端仓库）与 `unideploy/git-curl:v1`（alpine/git + curl 执行器镜像）。新机器直接 `up --build` 必然报 `pull access denied`——先跑制备脚本：
+compose 与 `deploy/k8s/minio.yaml` 引用两个**私有 tag 镜像**（刻意不改名，双形态共用）：`unideploy/minio:RELEASE.2025-04-22T22-12-26Z` 与 `unideploy/git-curl:v1`（alpine/git + curl 执行器镜像）。minio 官方镜像 2025 年起已从 Docker Hub 下架，该版本以私有镜像留存，**新机器不可直接 pull**——先跑制备脚本：
 
 ```bash
 cd deploy && bash prepare-images.sh
 ```
 
-脚本行为：目标机已有则跳过；直连 Docker Hub 失败自动回退 `docker.1ms.run` 镜像源拉取后 retag 回私有名；`MIRROR_PREFIX=<源> bash prepare-images.sh` 可指定其他镜像源。
+脚本行为：目标机已有则跳过；直连 Docker Hub 失败按 `dockerproxy.net → daocloud → 1ms → 1panel` 顺序回退镜像源拉取后 retag 回私有名；`MIRROR_PREFIX=<源> bash prepare-images.sh` 可指定其他镜像源。
 
-补充说明：
+**离线/全封锁环境兜底（docker save 直传）**：当目标机连所有镜像源都不可达时，在能联网的机器上拉取 `linux/amd64`（或目标机架构）镜像后打包传输：
 
-- `backend/frontend` 镜像由 `up --build` 现场构建，不在此列；`postgres:15`/`redis:7-alpine` 为官方名直取
-- `grafana/prometheus` 在 compose 中 digest 锁定；若脚本制备后 compose 拉取仍失败（直连 Hub 不通且镜像源未接管 digest 拉取），配置 `/etc/docker/daemon.json` 的 `registry-mirrors`（透传代理保留 manifest digest，与锁定指纹一致）后重试
-- 离线环境兜底：在能联网的机器 `docker save <镜像> | gzip` 传输后 `docker load`（RepoDigest 随镜像保留）
+```bash
+# 能联网的机器上（镜像清单 = compose 全部服务镜像 + backend/frontend 构建底座）
+docker pull --platform=linux/amd64 postgres:15 redis:7-alpine prom/alertmanager:v0.34.1 \
+  grafana/grafana:13.3.0 prom/prometheus:v3.14.0 alpine/git \
+  golang:1.25-alpine node:20-alpine nginxinc/nginx-unprivileged:1.27-alpine
+docker save postgres:15 redis:7-alpine prom/alertmanager:v0.34.1 grafana/grafana:13.3.0 \
+  prom/prometheus:v3.14.0 alpine/git golang:1.25-alpine node:20-alpine \
+  nginxinc/nginx-unprivileged:1.27-alpine unideploy/minio:* unideploy/git-curl:v1 | gzip > uat-images.tar.gz
+scp uat-images.tar.gz <目标机>:/tmp/ && ssh <目标机> 'gunzip -c /tmp/uat-images.tar.gz | docker load'
+```
+
+注意：minio 锁定版本上游已全部下架（Docker Hub/quay/镜像源均无 manifest），amd64 镜像需从源码按 tag 交叉编译重建（`git clone -b RELEASE.2025-04-22T22-12-26Z https://github.com/minio/minio && GOOS=<目标系统> GOARCH=<目标架构> go build -o minio .`，基于 `alpine/git` 打镜像，配方见私有留存镜像的 `docker history`）；arm64 留存镜像可直接 save 传输。
+
+**digest 锁定与离线机的兼容**：compose 对 prometheus/alertmanager/grafana 默认 digest 锁定；离线机导入的镜像不带 digest 引用，需在 `.env` 设纯 tag 覆盖（`PROMETHEUS_IMAGE`/`ALERTMANAGER_IMAGE`/`GRAFANA_IMAGE` 等，见 `.env.example` 末尾）绕开 digest 拉取。联网机留空即保持锁定。
 
 ### 3. 构建并启动
 
