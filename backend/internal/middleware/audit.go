@@ -53,7 +53,9 @@ var auditRoutes = map[string]struct {
 	"PUT /api/v1/settings/webhooks":                  {"setting.update_webhooks", "setting"},
 	"PUT /api/v1/settings/ldap":                      {"setting.update_ldap", "setting"},
 	"PUT /api/v1/settings/jenkins":                   {"setting.update_jenkins", "setting"},
-	"POST /api/v1/settings/ldap/sync":                {"setting.ldap_sync", "setting"},
+	"POST /api/v1/settings/ldap/sync": {"setting.ldap_sync", "setting"},
+	// /ldap/sync 顶层别名（router.go 顶层别名组）与 settings 路径同义，同样入审计
+	"POST /api/v1/ldap/sync": {"setting.ldap_sync", "setting"},
 	// GitLab 仓库接入配置（模板仓等，含出站凭据）
 	"POST /api/v1/settings/gitlab/repos":       {"gitlab_repo.create", "gitlab_repo"},
 	"PUT /api/v1/settings/gitlab/repos/:id":    {"gitlab_repo.update", "gitlab_repo"},
@@ -113,12 +115,15 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/webhooks/jenkins":               {},
 	"POST /api/v1/webhooks/git":                   {},
 	"POST /api/v1/open/pipelines/callback":        {},
+	"POST /api/v1/ldap/test":                      {},
 	"POST /api/v1/settings/ldap/test":             {},
 	"POST /api/v1/settings/jenkins/test":          {},
 	"POST /api/v1/settings/gitlab/repos/:id/test": {},
-	"POST /api/v1/settings/pipelines/notify/test": {},
+	"POST /api/v1/pipelines/notify/test":          {},
 	"POST /api/v1/pipelines/ssh/test":             {},
 	"POST /api/v1/credentials/:id/test":           {},
+	// 接管预览：反推 values 并干跑渲染，不写入任何目标（Git/ArgoCD/K8s）
+	"POST /api/v1/takeover/preview": {},
 }
 
 // ValidateAuditCoverage 启动时审计覆盖 diff：扫描全部已注册路由，

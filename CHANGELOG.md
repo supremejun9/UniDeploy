@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 修复
+
+- **审计覆盖与豁免表校正**（2026-11-17）：`/ldap/sync` 顶层别名与 `/settings/ldap/sync` 同义但绕过审计——别名路径纳入审计同动作；豁免表失效键 `/settings/pipelines/notify/test` 修正为实际路由 `/pipelines/notify/test`，补 `/ldap/test` 别名与接管预览（只读干跑不落任何目标）豁免，启动时审计覆盖告警清零
+- **部署凭据引导与 release 强校验对齐**（2026-11-17）：compose 插值报错与 `.env.example` 此前引导用户填 change-me/unideploy 类占位值，会被 release 强校验拒绝启动——全部改为强随机值生成指引；顺修 `.env.example` JWT 行注释粘连
+
 ## [1.3.0-rc.1] - 2026-11-16
 
 ### 安全
