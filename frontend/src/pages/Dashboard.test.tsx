@@ -75,7 +75,8 @@ const doraData: DoraSummary = {
   mttr_seconds: 7200,
   change_failure_rate: 0.89,
   methodology: '口径说明',
-  daily: [],
+  // 样本 ≥10：失败率参与评级与预警；前置时长 ≥5 次评级
+  daily: [{ date: '2026-10-20', deployments: 12, failures: 0 }],
 }
 
 const devEnv: EnvironmentHealth = {
@@ -122,9 +123,9 @@ describe('DashboardPage TrendChart（F-04）', () => {
     )
   })
 
-  it('请求携带近 7 天窗口参数', async () => {
+  it('请求携带 14 天窗口参数（图表 7 天 + 前一周环比）', async () => {
     renderPage()
-    await waitFor(() => expect(getDashboardTrends).toHaveBeenCalledWith(7))
+    await waitFor(() => expect(getDashboardTrends).toHaveBeenCalledWith(14))
     expect(getDashboardDora).toHaveBeenCalledWith(30)
   })
 
@@ -212,8 +213,27 @@ describe('DashboardPage DoraPanel', () => {
     expect(screen.getByText('120m')).toBeInTheDocument()
     expect(screen.getByText('变更失败率')).toBeInTheDocument()
     expect(screen.getByText('89.0')).toBeInTheDocument()
+    // 样本充分时评级徽章：频率 0.23 次/天 → HIGH，前置 3600s 不低于 Elite 阈值 → HIGH，MTTR 2h → HIGH，失败率 89% → LOW
+    expect(document.querySelectorAll('.ud-dora-grade')).toHaveLength(4)
+    expect(screen.getAllByText('HIGH')).toHaveLength(3)
+    expect(screen.getByText('LOW')).toBeInTheDocument()
     // 仅失败率盒带预警样式
     expect(document.querySelectorAll('.ud-dora-metric-alert')).toHaveLength(1)
+  })
+
+  it('失败率样本不足时降噪为灰态占位，不触发预警样式', async () => {
+    vi.mocked(getDashboardDora).mockResolvedValue({
+      ...doraData,
+      change_failure_rate: 1,
+      daily: [{ date: '2026-10-20', deployments: 3, failures: 3 }],
+    })
+    renderPage()
+
+    expect(await screen.findByText('变更失败率')).toBeInTheDocument()
+    // 3/3=100% 但样本 <10 → 显示 '--' 与样本提示，无红色预警盒
+    await screen.findByText(/3\/3 次失败，样本/)
+    expect(document.querySelectorAll('.ud-dora-metric-alert')).toHaveLength(0)
+    expect(document.querySelectorAll('.ud-dora-grade')).toHaveLength(1) // 仅 MTTR（样本 3<5 前置/频率不评级）
   })
 
   it('失败率低于阈值时不带预警样式，平均耗时缺数据显示占位符', async () => {
@@ -278,17 +298,17 @@ describe('DashboardPage EnvironmentPanel', () => {
     expect(screen.getByText('435 pods')).toBeInTheDocument()
     expect(screen.getByText('24h 部署 0')).toBeInTheDocument()
     expect(screen.getByText('成功率 0%')).toBeInTheDocument()
-    expect(screen.queryByText('个应用处于降级状态')).not.toBeInTheDocument()
+    expect(screen.queryByText(/降级/)).not.toBeInTheDocument()
   })
 
-  it('降级环境展示异常徽标与降级提示', async () => {
+  it('降级环境展示异常徽标与降级点名提示', async () => {
     vi.mocked(getDashboardEnvironments).mockResolvedValue([
-      { ...devEnv, cluster_status: 'unhealthy', degraded_apps: 2 },
+      { ...devEnv, cluster_status: 'unhealthy', degraded_apps: 2, degraded_app_names: ['payment-gateway', 'risk-engine'] },
     ])
     renderPage()
 
     expect(await screen.findByText('异常')).toBeInTheDocument()
-    expect(screen.getByText('2 个应用处于降级状态')).toBeInTheDocument()
+    expect(screen.getByText('降级 2 个应用：payment-gateway、risk-engine')).toBeInTheDocument()
   })
 
   it('无环境数据时展示空状态', async () => {
@@ -368,6 +388,45 @@ describe('Dashboard activity filter and process resources', () => {
     expect(screen.queryByText('test-app-1')).not.toBeInTheDocument()
   })
 
+  it('部署/构建类型筛选与状态分布微条', async () => {
+    const mixed = [
+      ...activities(2),
+      {
+        ...activities(1)[0],
+        id: 'b-1',
+        type: 'build' as const,
+        application_name: 'build-app',
+        status: 'success',
+      },
+    ]
+    vi.mocked(getDashboardActivity).mockResolvedValue(mixed)
+    renderPage()
+    expect(await screen.findByText('test-app-1')).toBeInTheDocument()
+    // 分布微条：2 部署成功 + 1 构建成功 → 全绿
+    expect(document.querySelector('.ud-act-segbar')).toBeInTheDocument()
+    expect(document.querySelectorAll('.ud-act-seg-success')).toHaveLength(1)
+
+    // Segmented 选项与面板头摘要文案可能重名，限定在活动工具条内点击
+    const clickFilter = (label: string) => {
+      const toolbar = document.querySelector('.ud-act-toolbar')!
+      const target = [...toolbar.querySelectorAll('.ant-segmented-item-label')].find(
+        (el) => el.textContent === label,
+      )
+      expect(target).toBeDefined()
+      fireEvent.click(target!)
+    }
+
+    clickFilter('构建')
+    expect(await screen.findByText('build-app')).toBeInTheDocument()
+    expect(screen.queryByText('test-app-1')).not.toBeInTheDocument()
+    expect(screen.getByText('1 条构建记录，每页 10 条')).toBeInTheDocument()
+
+    clickFilter('部署')
+    expect(await screen.findByText('test-app-1')).toBeInTheDocument()
+    expect(screen.queryByText('build-app')).not.toBeInTheDocument()
+    expect(screen.getByText('2 条部署记录，每页 10 条')).toBeInTheDocument()
+  })
+
   it('失败项可展开查看错误简报', async () => {
     const failed = [
       ...activities(2),
@@ -421,6 +480,8 @@ describe('Dashboard activity filter and process resources', () => {
     expect(await screen.findByText('150.0')).toBeInTheDocument()
     expect(screen.getByText('128.0')).toBeInTheDocument()
     expect(screen.getByText('内存')).toBeInTheDocument()
+    // CPU 有值时渲染迷你进度条
+    expect(document.querySelector('.ud-resource-bar')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '刷新仪表盘' }))
     await waitFor(() => expect(getDashboardResources).toHaveBeenCalledTimes(2))
   })
@@ -436,6 +497,7 @@ describe('Dashboard activity filter and process resources', () => {
     renderPage()
     expect(await screen.findAllByText('—')).toHaveLength(2)
     expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
+    expect(document.querySelector('.ud-resource-bar')).not.toBeInTheDocument()
   })
 
   it('shows a resource request failure', async () => {

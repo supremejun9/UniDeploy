@@ -24,6 +24,7 @@ import {
   Skeleton,
   Spin,
   Switch,
+  Tooltip,
   Typography,
 } from 'antd'
 import dayjs from 'dayjs'
@@ -54,6 +55,7 @@ import type {
   DoraSummary,
   EnvironmentHealth,
   ResourceUsage,
+  TrendPoint,
 } from '../types/dashboard'
 
 ensureUdChartTheme()
@@ -94,8 +96,8 @@ export default function DashboardPage() {
     refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   const trendsQuery = useQuery({
-    queryKey: ['dashboard-trends-7d'],
-    queryFn: () => getDashboardTrends(7),
+    queryKey: ['dashboard-trends-14d'],
+    queryFn: () => getDashboardTrends(14),
     refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
   const environmentsQuery = useQuery({
@@ -179,12 +181,24 @@ export default function DashboardPage() {
 
       <div className="ud-dashboard-middle">
         <Reveal delay={120}>
-          <GlassCard title={<PanelTitle icon={<BarChartOutlined />}>近 7 天趋势</PanelTitle>}>
+          <GlassCard
+            title={<PanelTitle icon={<BarChartOutlined />}>近 7 天趋势</PanelTitle>}
+            extra={<TrendSummary query={trendsQuery} />}
+          >
             <TrendChart query={trendsQuery} />
           </GlassCard>
         </Reveal>
         <Reveal delay={180}>
-          <GlassCard title={<PanelTitle icon={<CloudServerOutlined />} green>环境健康</PanelTitle>}>
+          <GlassCard
+            title={<PanelTitle icon={<CloudServerOutlined />} green>环境健康</PanelTitle>}
+            extra={
+              hasPerm(user, permissions, PERM.EnvironmentsView) ? (
+                <a className="ud-panel-extra" onClick={() => navigate('/environments')}>
+                  环境管理 →
+                </a>
+              ) : undefined
+            }
+          >
             <EnvironmentPanel query={environmentsQuery} resources={resourcesQuery} />
           </GlassCard>
         </Reveal>
@@ -444,7 +458,8 @@ function EnvironmentPanel({
                 </div>
                 {env.degraded_apps > 0 && (
                   <div className="ud-environment-degraded">
-                    {env.degraded_apps} 个应用处于降级状态
+                    降级 {env.degraded_apps} 个应用
+                    {env.degraded_app_names?.length ? `：${env.degraded_app_names.join('、')}` : ''}
                   </div>
                 )}
               </div>
@@ -457,41 +472,111 @@ function EnvironmentPanel({
   )
 }
 
-// DORA 面板：4 盒纯文本指标 + 成功/失败部署堆叠柱状图
+type DoraGradeTone = 'elite' | 'high' | 'medium' | 'low'
+
+// DORA 业界评级（State of DevOps 阈值）：无样本要求校验，调用方自行把关。
+// freq 为频率型（越高越好），lead/mttr/cfr 为耗时/比率型（越低越好）
+function doraGrade(
+  metric: 'freq' | 'lead' | 'mttr' | 'cfr',
+  value: number,
+): { tone: DoraGradeTone; text: string } {
+  if (metric === 'freq') {
+    if (value >= 1) return { tone: 'elite', text: 'ELITE' }
+    if (value >= 1 / 7) return { tone: 'high', text: 'HIGH' }
+    if (value >= 1 / 30) return { tone: 'medium', text: 'MEDIUM' }
+    return { tone: 'low', text: 'LOW' }
+  }
+  const thresholds: Record<'lead' | 'mttr' | 'cfr', number[]> = {
+    lead: [3600, 86400, 604800],
+    mttr: [3600, 86400, 604800],
+    cfr: [0.05, 0.1, 0.15],
+  }
+  const [eliteMax, highMax, mediumMax] = thresholds[metric]
+  if (value < eliteMax) return { tone: 'elite', text: 'ELITE' }
+  if (value < highMax) return { tone: 'high', text: 'HIGH' }
+  if (value < mediumMax) return { tone: 'medium', text: 'MEDIUM' }
+  return { tone: 'low', text: 'LOW' }
+}
+
+function GradeBadge({ grade }: { grade: { tone: DoraGradeTone; text: string } | null }) {
+  if (!grade) return null
+  return <span className={`ud-dora-grade ud-dora-grade-${grade.tone}`}>{grade.text}</span>
+}
+
+// DORA 面板：4 盒纯文本指标 + 成功/失败部署堆叠柱状图。
+// 小样本降噪：失败率样本（部署次数）<10 时降级为灰态 '--'，避免 1/11=100% 红色误报警
 function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) {
-  const freq = dora ? dora.deployment_frequency.toFixed(2) : '--'
-  const failureRate = dora?.change_failure_rate ?? 0
-  const failureAlert = failureRate > FAILURE_RATE_ALERT
+  const totalDeps = dora?.daily.reduce((sum, p) => sum + p.deployments, 0) ?? 0
+  const totalFails = dora?.daily.reduce((sum, p) => sum + p.failures, 0) ?? 0
+  const CFR_MIN_SAMPLE = 10
+  const LEAD_MIN_SAMPLE = 5
+  const freqGrade = dora && totalDeps >= LEAD_MIN_SAMPLE ? doraGrade('freq', dora.deployment_frequency) : null
+  const leadGrade =
+    dora?.lead_time_seconds != null && totalDeps >= LEAD_MIN_SAMPLE
+      ? doraGrade('lead', dora.lead_time_seconds)
+      : null
+  const mttrGrade = dora?.mttr_seconds != null ? doraGrade('mttr', dora.mttr_seconds) : null
+  const cfrSampled = totalDeps >= CFR_MIN_SAMPLE
+  const cfrGrade = dora && cfrSampled ? doraGrade('cfr', dora.change_failure_rate) : null
+  const failureAlert = cfrSampled && (dora?.change_failure_rate ?? 0) > FAILURE_RATE_ALERT
 
   return (
     <>
       <div className="ud-dora-grid">
         <div className="ud-dora-metric">
-          <span className="ud-dora-label">部署频率</span>
+          <span className="ud-dora-label">
+            <span>部署频率</span>
+            <GradeBadge grade={freqGrade} />
+          </span>
           <span className="ud-dora-value" data-testid="stat-value">
-            {freq}
+            {dora ? dora.deployment_frequency.toFixed(2) : '--'}
             <span className="ud-dora-unit ud-dora-unit-accent">次/天</span>
           </span>
+          <span className="ud-dora-hint">30 天样本 {totalDeps} 次</span>
         </div>
         <div className="ud-dora-metric">
-          <span className="ud-dora-label">变更前置时长 (中位数)</span>
+          <span className="ud-dora-label">
+            <span>变更前置时长 (中位数)</span>
+            <GradeBadge grade={leadGrade} />
+          </span>
           <span className="ud-dora-value" data-testid="stat-value">
             {dora?.lead_time_seconds != null
               ? formatDuration(Math.round(dora.lead_time_seconds))
               : '--'}
           </span>
+          <span className="ud-dora-hint">
+            {dora?.lead_time_seconds == null
+              ? '暂无数据'
+              : totalDeps >= LEAD_MIN_SAMPLE
+                ? '\u00A0'
+                : `样本 ${totalDeps} 次，≥${LEAD_MIN_SAMPLE} 次评级`}
+          </span>
         </div>
         <div className="ud-dora-metric">
-          <span className="ud-dora-label">MTTR (中位数)</span>
+          <span className="ud-dora-label">
+            <span>MTTR (中位数)</span>
+            <GradeBadge grade={mttrGrade} />
+          </span>
           <span className="ud-dora-value" data-testid="stat-value">
             {dora?.mttr_seconds != null ? formatDuration(Math.round(dora.mttr_seconds)) : '--'}
           </span>
+          <span className="ud-dora-hint">
+            {dora?.mttr_seconds != null ? '\u00A0' : '暂无失败恢复记录'}
+          </span>
         </div>
         <div className={`ud-dora-metric${failureAlert ? ' ud-dora-metric-alert' : ''}`}>
-          <span className="ud-dora-label">变更失败率</span>
+          <span className="ud-dora-label">
+            <span>变更失败率</span>
+            <GradeBadge grade={cfrGrade} />
+          </span>
           <span className="ud-dora-value" data-testid="stat-value">
-            {dora ? (failureRate * 100).toFixed(1) : '--'}
-            <span className="ud-dora-unit">%</span>
+            {cfrSampled ? ((dora?.change_failure_rate ?? 0) * 100).toFixed(1) : '--'}
+            {cfrSampled && <span className="ud-dora-unit">%</span>}
+          </span>
+          <span className="ud-dora-hint">
+            {cfrSampled
+              ? '\u00A0'
+              : `${totalFails}/${totalDeps} 次失败，样本 <${CFR_MIN_SAMPLE} 不评级`}
           </span>
         </div>
       </div>
@@ -515,6 +600,43 @@ function fadeArea(hex: string, from = 0.18) {
   }
 }
 
+// 面板头摘要：近 7 天合计与环比（前 7 天；前一周为 0 时不显示百分比）
+function TrendSummary({ query }: { query: QueryLike<DashboardTrends> }) {
+  const t = query.data
+  if (!t) return null
+  const sum = (points: TrendPoint[]) => points.reduce((acc, p) => acc + p.count, 0)
+  const dep = sum(t.deployments.slice(-7))
+  const bld = sum(t.builds.slice(-7))
+  const depPrev = sum(t.deployments.slice(0, -7))
+  const bldPrev = sum(t.builds.slice(0, -7))
+  const pct = (cur: number, prev: number) =>
+    prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null
+  const depPct = pct(dep, depPrev)
+  const bldPct = pct(bld, bldPrev)
+  return (
+    <span className="ud-trend-summary">
+      <span>
+        部署 <b>{dep}</b>
+        {depPct !== null && (
+          <em className={depPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
+            {depPct >= 0 ? '+' : ''}
+            {depPct}%
+          </em>
+        )}
+      </span>
+      <span>
+        构建 <b>{bld}</b>
+        {bldPct !== null && (
+          <em className={bldPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
+            {bldPct >= 0 ? '+' : ''}
+            {bldPct}%
+          </em>
+        )}
+      </span>
+    </span>
+  )
+}
+
 function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
   const chartRef = useRef<HTMLDivElement>(null)
   const chartInstance = useRef<echarts.ECharts | null>(null)
@@ -536,10 +658,11 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
     }
   }, [])
 
-  // 初始化与 setOption 解耦：API 趋势数据就绪后再渲染（含后续每次刷新）
+  // 初始化与 setOption 解耦：API 趋势数据就绪后再渲染（含后续每次刷新）。
+  // 数据取 14 天，图表仅展示最近 7 天（前一周用于面板头环比）
   useEffect(() => {
     if (!chartInstance.current || !trends) return
-    const dates = trends.deployments.map((p) => p.date.slice(5))
+    const dates = trends.deployments.slice(-7).map((p) => p.date.slice(5))
     chartInstance.current.setOption({
       tooltip: { trigger: 'axis' },
       legend: {
@@ -564,7 +687,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
           name: '部署',
           type: 'line',
           smooth: true,
-          data: trends.deployments.map((p) => p.count),
+          data: trends.deployments.slice(-7).map((p) => p.count),
           itemStyle: { color: colors.primary },
           lineStyle: { color: colors.primary },
           areaStyle: fadeArea(colors.primary),
@@ -573,7 +696,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
           name: '构建',
           type: 'line',
           smooth: true,
-          data: trends.builds.map((p) => p.count),
+          data: trends.builds.slice(-7).map((p) => p.count),
           itemStyle: { color: colors.success },
           lineStyle: { color: colors.success },
           areaStyle: fadeArea(colors.success),
@@ -700,7 +823,7 @@ function ActivityTimeline({
   loading: boolean
   onSelect: (item: DashboardActivity) => void
 }) {
-  const [filter, setFilter] = useState<'all' | 'failed'>('all')
+  const [filter, setFilter] = useState<'all' | 'deploy' | 'build' | 'failed'>('all')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const all = useMemo(
     () =>
@@ -709,10 +832,23 @@ function ActivityTimeline({
         .slice(0, 20),
     [items],
   )
-  const list = useMemo(
-    () => (filter === 'all' ? all : all.filter((i) => i.status === 'failed' || i.status === 'aborted')),
-    [all, filter],
-  )
+  const list = useMemo(() => {
+    if (filter === 'failed') return all.filter((i) => i.status === 'failed' || i.status === 'aborted')
+    if (filter === 'deploy') return all.filter((i) => i.type === 'deployment')
+    if (filter === 'build') return all.filter((i) => i.type === 'build')
+    return all
+  }, [all, filter])
+  // 状态分布微条：近 20 条按 成功/失败(含中止回滚)/进行中(含排队已批准)/待审批 分组
+  const dist = useMemo(() => {
+    const groups = { success: 0, failed: 0, running: 0, approval: 0 }
+    for (const i of all) {
+      if (i.status === 'success') groups.success++
+      else if (['failed', 'aborted', 'rollback'].includes(i.status)) groups.failed++
+      else if (i.status === 'pending_approval') groups.approval++
+      else groups.running++
+    }
+    return groups
+  }, [all])
   const [page, setPage] = useState(1)
   const currentPage = Math.min(page, Math.max(1, Math.ceil(list.length / 10)))
 
@@ -735,15 +871,32 @@ function ActivityTimeline({
   return (
     <>
       <div className="ud-act-toolbar">
+        <Tooltip
+          title={`成功 ${dist.success} · 失败 ${dist.failed} · 进行中 ${dist.running} · 待审批 ${dist.approval}`}
+        >
+          <span className="ud-act-segbar" role="img" aria-label="活动状态分布">
+            {(['success', 'failed', 'running', 'approval'] as const).map((key) =>
+              dist[key] > 0 ? (
+                <i
+                  key={key}
+                  className={`ud-act-seg-${key}`}
+                  style={{ width: `${(dist[key] / all.length) * 100}%` }}
+                />
+              ) : null,
+            )}
+          </span>
+        </Tooltip>
         <Segmented
           size="small"
           options={[
             { label: '全部', value: 'all' },
+            { label: '部署', value: 'deploy' },
+            { label: '构建', value: 'build' },
             { label: '仅失败', value: 'failed' },
           ]}
           value={filter}
           onChange={(v) => {
-            setFilter(v as 'all' | 'failed')
+            setFilter(v as 'all' | 'deploy' | 'build' | 'failed')
             setPage(1)
             setExpanded(new Set())
           }}
@@ -822,7 +975,9 @@ function ActivityTimeline({
         <Typography.Text type="secondary" className="ud-act-count">
           {filter === 'failed'
             ? `${list.length} 条失败记录，每页 10 条`
-            : `最近 ${all.length} 条活动，每页 10 条`}
+            : filter === 'all'
+              ? `最近 ${all.length} 条活动，每页 10 条`
+              : `${list.length} 条${filter === 'deploy' ? '部署' : '构建'}记录，每页 10 条`}
         </Typography.Text>
         {list.length > 10 && (
           <Pagination

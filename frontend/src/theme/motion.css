@@ -1104,8 +1104,8 @@ button.ud-stat-inline:focus-visible {
   color: var(--ud-text-tertiary);
 }
 .ud-environment-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 .ud-environment-card {
@@ -1136,9 +1136,44 @@ button.ud-stat-inline:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 .ud-environment-degraded {
-  color: var(--ud-error);
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 14px;
+  padding: 5px 10px;
+  border-radius: 8px;
   font-size: 12px;
+  color: var(--ud-error);
+  background: color-mix(in srgb, var(--ud-error) 8%, var(--ud-mix-base));
+}
+/* 面板头右侧 extra：环境管理跳转链接与趋势摘要 */
+.ud-panel-extra {
+  font-size: 12px;
+  color: var(--ud-primary);
+}
+.ud-trend-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--ud-text-secondary);
+}
+.ud-trend-summary b {
+  font-size: 14px;
+  color: var(--ud-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.ud-trend-summary em {
+  margin-left: 4px;
+  font-style: normal;
+  font-weight: 700;
+  font-size: 11px;
+}
+.ud-trend-up {
+  color: var(--ud-success);
+}
+.ud-trend-down {
+  color: var(--ud-error);
 }
 .ud-dora-metric {
   display: flex;
@@ -1151,8 +1186,40 @@ button.ud-stat-inline:focus-visible {
   background: color-mix(in srgb, var(--ud-bg-faint) 60%, transparent);
 }
 .ud-dora-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   color: var(--ud-text-secondary);
+}
+/* DORA 评级徽章（State of DevOps 阈值）与样本提示 */
+.ud-dora-grade {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+.ud-dora-grade-elite {
+  color: var(--ud-success);
+  background: color-mix(in srgb, var(--ud-success) 10%, var(--ud-mix-base));
+}
+.ud-dora-grade-high {
+  color: var(--ud-primary);
+  background: color-mix(in srgb, var(--ud-primary) 10%, var(--ud-mix-base));
+}
+.ud-dora-grade-medium {
+  color: var(--ud-warning);
+  background: color-mix(in srgb, var(--ud-warning) 10%, var(--ud-mix-base));
+}
+.ud-dora-grade-low {
+  color: var(--ud-error);
+  background: color-mix(in srgb, var(--ud-error) 10%, var(--ud-mix-base));
+}
+.ud-dora-hint {
+  font-size: 11px;
+  color: var(--ud-text-tertiary);
 }
 .ud-dora-value {
   font-size: 20px;
@@ -1225,6 +1292,12 @@ button.ud-stat-inline:focus-visible {
   .ud-environment-card {
     padding: 14px;
   }
+  .ud-environment-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ud-act-segbar {
+    width: 120px;
+  }
   .ud-environment-stats {
     gap: 6px;
     font-size: 12px;
@@ -1289,6 +1362,18 @@ button.ud-stat-inline:focus-visible {
   font-weight: 400;
   color: var(--ud-text-secondary);
 }
+.ud-resource-bar {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--ud-bg-subtle);
+  margin-top: 4px;
+  overflow: hidden;
+}
+.ud-resource-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+}
 
 /* ---- 仪表盘重构：指标趋势徽标 ---- */
 .ud-metric-up {
@@ -1342,6 +1427,27 @@ button.ud-stat-inline:focus-visible {
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 12px;
+}
+.ud-act-segbar {
+  display: flex;
+  width: 160px;
+  height: 6px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--ud-bg-subtle);
+  cursor: default;
+}
+.ud-act-seg-success {
+  background: var(--ud-success);
+}
+.ud-act-seg-failed {
+  background: var(--ud-error);
+}
+.ud-act-seg-running {
+  background: var(--ud-running);
+}
+.ud-act-seg-approval {
+  background: var(--ud-warning);
 }
 .ud-act-count {
   font-size: 12px;

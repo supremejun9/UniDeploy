@@ -57,6 +57,16 @@ export default function ResourceUsageCard({
             {cpuText}
             {cpu !== null && <span className="ud-resource-unit">%</span>}
           </span>
+          {cpu !== null && (
+            <div className="ud-resource-bar" aria-hidden="true">
+              <i
+                style={{
+                  width: `${Math.min(100, Math.max(1.5, cpu))}%`,
+                  background: cpu > CPU_WARN ? 'var(--ud-error)' : 'var(--ud-primary)',
+                }}
+              />
+            </div>
+          )}
         </div>
         <div className="ud-resource-cell">
           <span className="ud-resource-name">内存</span>
