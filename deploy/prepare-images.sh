@@ -12,9 +12,13 @@
 set -euo pipefail
 
 MIRROR_PREFIX="${MIRROR_PREFIX:-}"
+# 直连失败时的镜像源回退链（按序尝试；MIRROR_PREFIX 设置后只用指定源）
+MIRRORS_DEFAULT="dockerproxy.net docker.m.daocloud.io docker.1ms.run docker.1panel.live"
 
+# get_image <官方引用>：确保本地存在该名字镜像
+# 顺序：本地已有 → 直连拉取 → 依次尝试回退链镜像源（拉取后 retag 回官方名）
 get_image() {
-  local official="$1" src
+  local official="$1" m src
   if docker image inspect "$official" >/dev/null 2>&1; then
     echo "[ok] 已存在: $official"
     return
@@ -24,13 +28,22 @@ get_image() {
     return
   fi
   if [ -n "$MIRROR_PREFIX" ]; then
-    src="$MIRROR_PREFIX/$official"
-  else
-    src="docker.1ms.run/$official"
+    docker pull "$MIRROR_PREFIX/$official"
+    docker tag "$MIRROR_PREFIX/$official" "$official"
+    echo "[ok] 经镜像源制备: $official"
+    return
   fi
-  docker pull "$src"
-  docker tag "$src" "$official"
-  echo "[ok] 经镜像源制备: $official"
+  for m in $MIRRORS_DEFAULT; do
+    src="$m/$official"
+    if docker pull "$src" >/dev/null 2>&1; then
+      docker tag "$src" "$official"
+      echo "[ok] 经镜像源 $m 制备: $official"
+      return
+    fi
+    echo "[info] 源不可用: $src"
+  done
+  echo "[error] 所有源均无法拉取: $official" >&2
+  exit 1
 }
 
 # 1) 私有 minio（compose 与 deploy/k8s/minio.yaml 引用）
@@ -43,18 +56,14 @@ echo "[ok] retag -> unideploy/minio:RELEASE.2025-04-22T22-12-26Z"
 if docker image inspect "unideploy/git-curl:v1" >/dev/null 2>&1; then
   echo "[ok] 已存在: unideploy/git-curl:v1"
 else
-  base="alpine/git"
-  docker pull "$base" >/dev/null 2>&1 || {
-    if [ -n "$MIRROR_PREFIX" ]; then base="$MIRROR_PREFIX/alpine/git"; else base="docker.1ms.run/alpine/git"; fi
-    docker pull "$base"
-  }
+  get_image "alpine/git"
   tmp="$(mktemp -d)"
   cat > "$tmp/Dockerfile" <<'EOF'
 ARG BASE=alpine/git
 FROM ${BASE}
 RUN sed -i "s/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g" /etc/apk/repositories && apk add --no-cache curl
 EOF
-  docker build -t unideploy/git-curl:v1 --build-arg BASE="$base" "$tmp"
+  docker build -t unideploy/git-curl:v1 --build-arg BASE="alpine/git" "$tmp"
   rm -rf "$tmp"
   echo "[ok] 构建: unideploy/git-curl:v1"
 fi
