@@ -20,7 +20,7 @@
 
 ### 2.2 部署与运维门槛
 
-- UAT 环境按 `docs/DEPLOYMENT.md` 安装成功，冒烟链路通过：登录 → 环境/凭据 → Git 连接 → 构建 → 部署 → 回滚 → 审计可见。
+- UAT 环境按 `docs/DEPLOYMENT.md` 安装成功，冒烟链路通过：登录 → 环境/凭据 → Git 连接 → 构建 → 部署 → 回滚 → 审计可见。**装机的第一步先跑 `deploy/prepare-images.sh` 制备私有镜像**（unideploy/minio retag 与 git-curl 执行器镜像，见 DEPLOYMENT.md §2.1），否则 `up --build` 报 `pull access denied`。
 - 数据库备份 CronJob 启用（PVC 或对象存储），至少一轮恢复演练通过（`docs/RESTORE_DRILL.md` 演练二口径可复用）。
 - 监控指标可查看、告警规则加载通过（`promtool check` 口径）；告警送达实际值班端可延后（E4）。
 - 每次变更记录：操作者、版本、时间、回滚命令。非正式窗口，但记录不可缺。

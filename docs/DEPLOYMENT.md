@@ -81,6 +81,22 @@ openssl rand -hex 16   # -> SECRET_ENCRYPT_KEY（32 字符原文）
 - `S3_ACCESS_KEY` / `S3_SECRET_KEY`：同一对凭证供 minio 服务与 backend/备份上传共用
 - `GRAFANA_ADMIN_PASSWORD`（Grafana 管理员）
 
+### 2.1 制备私有镜像（任何新机器先跑这一步）
+
+compose 与 `deploy/k8s/minio.yaml` 引用两个**私有 tag 镜像**（刻意不改名，双形态共用）：`unideploy/minio:RELEASE.2025-04-22T22-12-26Z`（官方 minio 的本地 retag，从未发布到远端仓库）与 `unideploy/git-curl:v1`（alpine/git + curl 执行器镜像）。新机器直接 `up --build` 必然报 `pull access denied`——先跑制备脚本：
+
+```bash
+cd deploy && bash prepare-images.sh
+```
+
+脚本行为：目标机已有则跳过；直连 Docker Hub 失败自动回退 `docker.1ms.run` 镜像源拉取后 retag 回私有名；`MIRROR_PREFIX=<源> bash prepare-images.sh` 可指定其他镜像源。
+
+补充说明：
+
+- `backend/frontend` 镜像由 `up --build` 现场构建，不在此列；`postgres:15`/`redis:7-alpine` 为官方名直取
+- `grafana/prometheus` 在 compose 中 digest 锁定；若脚本制备后 compose 拉取仍失败（直连 Hub 不通且镜像源未接管 digest 拉取），配置 `/etc/docker/daemon.json` 的 `registry-mirrors`（透传代理保留 manifest digest，与锁定指纹一致）后重试
+- 离线环境兜底：在能联网的机器 `docker save <镜像> | gzip` 传输后 `docker load`（RepoDigest 随镜像保留）
+
 ### 3. 构建并启动
 
 ```bash
