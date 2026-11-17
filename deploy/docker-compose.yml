@@ -36,7 +36,7 @@ services:
       - hba_file=/var/lib/postgresql/tls/pg_hba.conf
     environment:
       POSTGRES_USER: unideploy
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——本地开发请在 deploy/.env 设 DB_PASSWORD=change-me-strong-password，生产配置强值（未配置即拒绝启动，P1-5.7）}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；change-me 类占位值会被 release 强校验拒绝启动，P1-5.7）}
       POSTGRES_DB: unideploy
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -96,8 +96,8 @@ services:
       - --console-address
       - ":9001"
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——本地开发请在 deploy/.env 设 S3_ACCESS_KEY=unideploy，生产配置强值}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——本地开发请在 deploy/.env 设 S3_SECRET_KEY=change-me-strong-password，生产配置强值（生成：openssl rand -hex 16）}
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 8 加自定义前缀；unideploy 等默认值会被 release 强校验拒绝启动）}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；占位值会被 release 强校验拒绝启动）}
     volumes:
       - minio_data:/data
     healthcheck:
@@ -143,7 +143,7 @@ services:
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: unideploy
-      DB_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——本地开发请在 deploy/.env 设 DB_PASSWORD=change-me-strong-password，生产配置强值（未配置即拒绝启动，P1-5.7）}
+      DB_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；change-me 类占位值会被 release 强校验拒绝启动，P1-5.7）}
       DB_NAME: unideploy
       # compose 内数据库强制 TLS（postgres ssl=on + hostssl，见 postgres 服务）；
       # require = 加密传输但不校验证书；生产推荐 verify-full + DB_SSLROOT_CERT
@@ -163,8 +163,8 @@ services:
       # 集群内消费方（git_clone 上传 / buildkit 下载）经 mgmt 网固定 IP 访问桶：
       # 预签名 URL 的 host 必须是 Pod 可达地址（与平台侧 S3_ENDPOINT 不同）
       S3_PRESIGN_ENDPOINT: http://172.21.0.9:9000
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——本地开发请在 deploy/.env 设 S3_ACCESS_KEY=unideploy，生产配置强值}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——本地开发请在 deploy/.env 设 S3_SECRET_KEY=change-me-strong-password，生产配置强值（生成：openssl rand -hex 16）}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 8 加自定义前缀；unideploy 等默认值会被 release 强校验拒绝启动）}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；占位值会被 release 强校验拒绝启动）}
       S3_BUCKET_WORKSPACE: ${S3_BUCKET_WORKSPACE:-unideploy-workspace}
       # 制品存储后端（默认 local，容器内文件系统；s3 = S3_BUCKET_ARTIFACTS 桶，
       # 多副本/Pod 重建下制品一致不丢，复用上方 S3_* 连接配置，桶自动创建）。
