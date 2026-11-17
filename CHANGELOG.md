@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [1.3.0-rc.5] - 2026-11-17
+
+### 新增
+
+- **UAT 上线部署通用化**（2026-11-17）：compose 五个服务镜像引用参数化（联网机默认保留 digest 锁定，离线机 `.env` 纯 tag 覆盖绕开 digest 拉取）；`prepare-images.sh` 升级多源回退链（dockerproxy.net/daocloud/1ms/1panel）与 minio **源码自重建兜底**（clone 锁定 tag → Go 交叉编译 → alpine/git 底座打镜像，无 Go 工具链时输出手工指引）；DEPLOYMENT.md 入册离线 `docker save` 直传清单、GitLab Deploy Key 配置与证书生成路径
+
+### 修复
+
+- DEPLOYMENT.md `SECRET_ENCRYPT_KEY` 生成命令位数错误：`openssl rand -hex 16` 仅 16 字节，达不到 32 字节要求（会被启动强校验拒绝），修正为 `openssl rand -base64 32`
+
 ## [1.3.0-rc.4] - 2026-11-17
 
 ### 新增

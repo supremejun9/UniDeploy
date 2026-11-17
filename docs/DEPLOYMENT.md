@@ -60,12 +60,17 @@ cd /opt/unideploy/app/deploy
 cp .env.example .env
 ```
 
+> GitLab 私有仓库的后续更新：在 GitLab 上为本机生成 **Deploy Key**（只读即可），把服务器公钥
+> （`ssh-keygen` 生成后的 `~/.ssh/id_ed25519.pub`）添加到项目 Settings → Repository → Deploy keys，
+> 并将 remote 切换为 SSH 地址（`git remote set-url origin git@gitlab.example.com:devops/UniDeploy.git`）。
+> 否则 HTTPS remote 每次拉取都要交互输密码，部署机无人值守更新会卡死。
+
 编辑 `deploy/.env`，**必须**修改以下项：
 
 ```bash
 # 生成随机密钥（各执行一次，输出分别填入）
 openssl rand -hex 32   # -> JWT_SECRET
-openssl rand -hex 16   # -> SECRET_ENCRYPT_KEY（32 字符原文）
+openssl rand -base64 32 # -> SECRET_ENCRYPT_KEY（32 字节 base64）
 ```
 
 - `DB_PASSWORD`：数据库强密码
@@ -89,7 +94,7 @@ compose 与 `deploy/k8s/minio.yaml` 引用两个**私有 tag 镜像**（刻意�
 cd deploy && bash prepare-images.sh
 ```
 
-脚本行为：目标机已有则跳过；直连 Docker Hub 失败按 `dockerproxy.net → daocloud → 1ms → 1panel` 顺序回退镜像源拉取后 retag 回私有名；`MIRROR_PREFIX=<源> bash prepare-images.sh` 可指定其他镜像源。
+脚本行为：目标机已有则跳过；直连 Docker Hub 失败按 `dockerproxy.net → daocloud → 1ms → 1panel` 顺序回退镜像源拉取后 retag 回私有名；`MIRROR_PREFIX=<源> bash prepare-images.sh` 可指定其他镜像源。minio 所有源均无 manifest 时，脚本自动**从源码重建**（clone 锁定 tag → Go 交叉编译 → 按 `alpine/git` 底座打镜像，要求构建机装有 Go ≥ 1.23；无 Go 时输出手工指引）。
 
 **离线/全封锁环境兜底（docker save 直传）**：当目标机连所有镜像源都不可达时，在能联网的机器上拉取 `linux/amd64`（或目标机架构）镜像后打包传输：
 

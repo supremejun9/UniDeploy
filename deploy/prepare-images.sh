@@ -43,14 +43,59 @@ get_image() {
     echo "[info] 源不可用: $src"
   done
   echo "[error] 所有源均无法拉取: $official" >&2
-  exit 1
+  return 1
 }
 
 # 1) 私有 minio（compose 与 deploy/k8s/minio.yaml 引用）
-MINIO_IMAGE="minio/minio:RELEASE.2025-04-22T22-12-26Z"
-get_image "$MINIO_IMAGE"
-docker tag "$MINIO_IMAGE" "unideploy/minio:RELEASE.2025-04-22T22-12-26Z"
-echo "[ok] retag -> unideploy/minio:RELEASE.2025-04-22T22-12-26Z"
+# 上游已下架（Docker Hub/quay/各镜像源均无 manifest），所有源拉取失败时
+# 回退源码重建：clone 锁定 tag → go 交叉编译 → 基于 alpine/git 打镜像
+# （配方与留存镜像 docker history 一致，要求构建机有 Go >= 1.23）
+build_minio_from_source() {
+  local tag="$1" arch
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) echo "[error] 未知架构 $(uname -m)，无法源码重建 minio" >&2; return 1 ;;
+  esac
+  if ! command -v go >/dev/null 2>&1; then
+    echo "[error] 本机无 Go 工具链，无法源码重建 minio。请安装 Go >= 1.23 后重跑，" >&2
+    echo "        或在联网机器上 docker save 留存镜像后传输（见 docs/DEPLOYMENT.md §2.1）。" >&2
+    return 1
+  fi
+  echo "[info] 源码重建 minio $tag (linux/$arch)……"
+  local tmp; tmp="$(mktemp -d)"
+  git clone --depth 1 --branch "$tag" https://github.com/minio/minio "$tmp/src"
+  (cd "$tmp/src" && GOOS=linux GOARCH="$arch" go build -trimpath \
+    -ldflags "-s -w -X github.com/minio/minio/cmd.Version=$tag" -o "$tmp/minio" .)
+  get_image "alpine/git"
+  cp "$tmp/minio" "$tmp/build/minio" 2>/dev/null || { mkdir -p "$tmp/build"; cp "$tmp/minio" "$tmp/build/minio"; }
+  cat > "$tmp/build/Dockerfile" <<'EOF'
+FROM alpine/git
+COPY minio /usr/bin/minio
+RUN chmod +x /usr/bin/minio \
+    && adduser -D -u 1000 minio \
+    && mkdir -p /data && chown -R minio:minio /data
+USER minio
+EXPOSE 9000 9001
+ENTRYPOINT ["/usr/bin/minio"]
+CMD ["server", "/data"]
+EOF
+  docker build --platform "linux/$arch" -t "unideploy/minio:$tag" "$tmp/build"
+  rm -rf "$tmp"
+  echo "[ok] 源码重建: unideploy/minio:$tag"
+}
+
+if docker image inspect "unideploy/minio:RELEASE.2025-04-22T22-12-26Z" >/dev/null 2>&1; then
+  echo "[ok] 已存在: unideploy/minio:RELEASE.2025-04-22T22-12-26Z"
+else
+  MINIO_IMAGE="minio/minio:RELEASE.2025-04-22T22-12-26Z"
+  if get_image "$MINIO_IMAGE"; then
+    docker tag "$MINIO_IMAGE" "unideploy/minio:RELEASE.2025-04-22T22-12-26Z"
+    echo "[ok] retag -> unideploy/minio:RELEASE.2025-04-22T22-12-26Z"
+  else
+    build_minio_from_source "RELEASE.2025-04-22T22-12-26Z"
+  fi
+fi
 
 # 2) git-curl 执行器镜像（git_clone 节点运行时需要：alpine/git + curl + 国内 apk 源）
 if docker image inspect "unideploy/git-curl:v1" >/dev/null 2>&1; then
