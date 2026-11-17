@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.3.0-rc.2] - 2026-11-17
+
 ### 修复
 
 - **审计覆盖与豁免表校正**（2026-11-17）：`/ldap/sync` 顶层别名与 `/settings/ldap/sync` 同义但绕过审计——别名路径纳入审计同动作；豁免表失效键 `/settings/pipelines/notify/test` 修正为实际路由 `/pipelines/notify/test`，补 `/ldap/test` 别名与接管预览（只读干跑不落任何目标）豁免，启动时审计覆盖告警清零
