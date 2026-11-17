@@ -35,6 +35,9 @@ import {
   getDashboardTrends,
   getDashboardResources,
 } from '../api/dashboard'
+import { listDeployments } from '../api/deployments'
+import { useAuthStore } from '../stores/authStore'
+import { PERM, hasPerm } from '../auth/permissions'
 import ResourceUsageCard from '../components/dashboard/ResourceUsageCard'
 import { formatDuration } from '../utils/format'
 import GlassCard from '../components/ui/GlassCard'
@@ -82,6 +85,8 @@ const toneHex: Record<PillTone, string> = {
 export default function DashboardPage() {
   const navigate = useNavigate()
   const [autoRefresh, setAutoRefresh] = useState(true)
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
 
   const overviewQuery = useQuery({
     queryKey: ['dashboard-overview'],
@@ -112,6 +117,20 @@ export default function DashboardPage() {
   const doraQuery = useQuery({
     queryKey: ['dashboard-dora'],
     queryFn: () => getDashboardDora(30),
+  })
+  // 态势条：进行中部署 / 待审批即时计数（SSE 经 ['deployments'] 前缀失效 + 60s 轮询兜底）
+  const runningCountQuery = useQuery({
+    queryKey: ['deployments', { scope: 'hero-running-count' }],
+    queryFn: async () => (await listDeployments({ status: 'running', page: 1, page_size: 1 })).total,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
+  })
+  const canViewApprovals = hasPerm(user, permissions, PERM.ApprovalsView)
+  const pendingCountQuery = useQuery({
+    queryKey: ['pending-approvals-count'],
+    queryFn: async () =>
+      (await listDeployments({ status: 'pending_approval', page: 1, page_size: 1 })).total,
+    enabled: canViewApprovals,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
 
   const refreshAll = () => {
@@ -145,6 +164,16 @@ export default function DashboardPage() {
           />
         </div>
       </div>
+
+      <StatusHero
+        environments={environmentsQuery.data}
+        runningCount={runningCountQuery.data}
+        pendingCount={canViewApprovals ? pendingCountQuery.data : null}
+        latestActivityAt={activityQuery.data
+          ?.map((i) => i.created_at)
+          .sort((a, b) => (a < b ? -1 : 1))
+          .pop()}
+      />
 
       <OverviewGroups overview={overviewQuery.data} />
 
@@ -220,6 +249,101 @@ interface QueryLike<T> {
   isError: boolean
 }
 
+// 顶部态势条：一屏内读出平台全局健康（环境/pods）+ 即时待办（进行中部署/待审批/降级应用）
+function StatusHero({
+  environments,
+  runningCount,
+  pendingCount,
+  latestActivityAt,
+}: {
+  environments?: EnvironmentHealth[]
+  runningCount?: number
+  pendingCount?: number | null
+  latestActivityAt?: string
+}) {
+  const envs = environments ?? []
+  const healthyCount = envs.filter((e) => e.cluster_status === 'healthy').length
+  const unhealthyCount = envs.filter((e) => e.cluster_status === 'unhealthy').length
+  const totalPods = envs.reduce((sum, e) => sum + e.total_pods, 0)
+  const degradedApps = envs.reduce((sum, e) => sum + e.degraded_apps, 0)
+  const alert = unhealthyCount > 0
+  const stateText =
+    envs.length === 0 ? '等待环境数据' : alert ? `${unhealthyCount} 个环境异常` : '平台运行正常'
+
+  return (
+    <div className={`ud-hero${alert ? ' ud-hero-alert' : ''}`} role="status">
+      <span className="ud-hero-pulse" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+        </svg>
+      </span>
+      <div className="ud-hero-state">
+        <div className="ud-hero-state-text">{stateText}</div>
+        <div className="ud-hero-state-sub">
+          {envs.length > 0 ? `${envs.length} 环境 · ${totalPods} pods` : '环境数据加载中'}
+          {latestActivityAt && (
+            <>
+              {' · '}
+              最近部署 <RelativeTime value={latestActivityAt} />
+            </>
+          )}
+        </div>
+      </div>
+      <span className="ud-hero-divider" aria-hidden="true" />
+      <div className="ud-hero-chips">
+        <div className="ud-hero-chip">
+          <span className="ud-hero-dot" style={{ background: 'var(--ud-running)' }} aria-hidden="true" />
+          <div>
+            <div className="ud-hero-num">{runningCount ?? '--'}</div>
+            <div className="ud-hero-label">进行中部署</div>
+          </div>
+        </div>
+        {pendingCount != null && (
+          <div className="ud-hero-chip">
+            <span className="ud-hero-dot" style={{ background: 'var(--ud-warning)' }} aria-hidden="true" />
+            <div>
+              <div className="ud-hero-num">{pendingCount}</div>
+              <div className="ud-hero-label">待审批</div>
+            </div>
+          </div>
+        )}
+        <div className="ud-hero-chip">
+          <span className="ud-hero-dot" style={{ background: 'var(--ud-success)' }} aria-hidden="true" />
+          <div>
+            <div className="ud-hero-num">{healthyCount}</div>
+            <div className="ud-hero-label">环境在线</div>
+          </div>
+        </div>
+        <div className="ud-hero-chip">
+          <span
+            className="ud-hero-dot"
+            style={{ background: degradedApps > 0 ? 'var(--ud-error)' : 'var(--ud-success)' }}
+            aria-hidden="true"
+          />
+          <div>
+            <div className="ud-hero-num">{degradedApps}</div>
+            <div className="ud-hero-label">异常应用</div>
+          </div>
+        </div>
+      </div>
+      {envs.length > 0 && (
+        <div className="ud-hero-envs">
+          {envs.map((env) => (
+            <span
+              key={env.environment}
+              className={`ud-hero-env${env.cluster_status === 'unhealthy' ? ' ud-hero-env-bad' : ''}`}
+            >
+              <span className="ud-hero-env-dot" aria-hidden="true" />
+              {env.environment}{' '}
+              {env.cluster_status === 'healthy' ? '健康' : env.cluster_status === 'unhealthy' ? '异常' : '未知'}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // 第一排双等宽卡：发布概览 / 构建与效率，各 3 组居中指标（label 上、数值下）
 function OverviewGroups({ overview }: { overview?: DashboardOverview }) {
   const o = overview
@@ -229,19 +353,19 @@ function OverviewGroups({ overview }: { overview?: DashboardOverview }) {
       <Reveal>
         <GlassCard title={<PanelTitle icon={<RocketOutlined />} green>发布概览</PanelTitle>}>
           <div className="ud-ov-metrics">
-            <div className="ud-ov-metric">
+            <div className="ud-ov-metric ud-ov-accent-primary">
               <span className="ud-ov-label">应用总数</span>
               <span className="ud-ov-value" data-testid="stat-value">
                 {o ? o.total_applications : '--'}
               </span>
             </div>
-            <div className="ud-ov-metric">
+            <div className="ud-ov-metric ud-ov-accent-primary">
               <span className="ud-ov-label">今日部署</span>
               <span className="ud-ov-value" data-testid="stat-value">
                 {o ? o.total_deployments_today : '--'}
               </span>
             </div>
-            <div className="ud-ov-metric">
+            <div className="ud-ov-metric ud-ov-accent-success">
               <span className="ud-ov-label">部署成功率</span>
               <span className="ud-ov-value" data-testid="stat-value">
                 {o ? o.deployment_success_rate : '--'}
@@ -254,20 +378,20 @@ function OverviewGroups({ overview }: { overview?: DashboardOverview }) {
       <Reveal delay={60}>
         <GlassCard title={<PanelTitle icon={<BuildOutlined />} green>构建与效率</PanelTitle>}>
           <div className="ud-ov-metrics">
-            <div className="ud-ov-metric">
+            <div className="ud-ov-metric ud-ov-accent-primary">
               <span className="ud-ov-label">今日构建</span>
               <span className="ud-ov-value" data-testid="stat-value">
                 {o ? o.total_builds_today : '--'}
               </span>
             </div>
-            <div className="ud-ov-metric">
+            <div className="ud-ov-metric ud-ov-accent-success">
               <span className="ud-ov-label">构建成功率</span>
               <span className="ud-ov-value" data-testid="stat-value">
                 {o ? o.build_success_rate : '--'}
                 <span className="ud-ov-suffix">%</span>
               </span>
             </div>
-            <div className="ud-ov-metric">
+            <div className="ud-ov-metric ud-ov-accent-neutral">
               <span className="ud-ov-label">平均部署耗时 (30天)</span>
               <span className="ud-ov-value" data-testid="stat-value">
                 {o?.avg_deployment_duration != null

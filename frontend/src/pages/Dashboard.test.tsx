@@ -41,6 +41,10 @@ vi.mock('../api/applications', () => ({
   listAllApplications: vi.fn(() => Promise.resolve([])),
 }))
 
+vi.mock('../api/deployments', () => ({
+  listDeployments: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
+}))
+
 const overviewData = {
   total_applications: 4,
   total_deployments_today: 0,
