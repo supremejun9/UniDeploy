@@ -280,7 +280,7 @@ export default function PipelineConsolePage({
           columns={columns}
           dataSource={allRuns?.items ?? []}
           // 列总宽超过卡片内容区时在卡内横向滚动，避免溢出裁切（操作列固定右侧）
-          scroll={{ x: 1035 }}
+          scroll={{ x: 'max-content' }}
           pagination={{
             current: page,
             pageSize,

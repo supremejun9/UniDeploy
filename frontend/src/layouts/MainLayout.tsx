@@ -21,13 +21,13 @@ import {
 } from '@ant-design/icons'
 import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
 import type { MenuProps } from 'antd'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
-import type { Application } from '../types/application'
+import { getApplication } from '../api/applications'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
 import CommandPalette from '../components/CommandPalette'
@@ -158,7 +158,6 @@ function useIsMobile(): boolean {
 export default function MainLayout() {
   const navigate = useNavigate()
   const location = useLocation()
-  const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const logout = useAuthStore((s) => s.logout)
@@ -166,11 +165,14 @@ export default function MainLayout() {
   const toggleTheme = useThemeStore((s) => s.toggle)
 
   // 应用详情页面包屑（spec：顶栏 应用管理 / 应用名，可点击返回列表）；
-  // 应用名读详情页已缓存的 query，无数据时回退显示路由 id
+  // 订阅式读取：详情数据到达时重渲染（getQueryData 非响应式，会一直显示 UUID）
   const detailAppId = /^\/applications\/([^/]+)$/.exec(location.pathname)?.[1]
-  const detailAppName = detailAppId
-    ? queryClient.getQueryData<Application>(['application', detailAppId])?.name
-    : undefined
+  const detailAppName = useQuery({
+    queryKey: ['application', detailAppId],
+    queryFn: () => getApplication(detailAppId!),
+    enabled: !!detailAppId,
+    staleTime: 30_000,
+  }).data?.name
 
   // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
   const menuCtx: MenuContext = { user, permissions }

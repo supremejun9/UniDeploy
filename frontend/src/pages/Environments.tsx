@@ -36,6 +36,7 @@ import {
   updateEnvironment,
 } from '../api/environments'
 import { extractErrorMessage } from '../api/client'
+import { getDashboardEnvironments } from '../api/dashboard'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
@@ -76,6 +77,16 @@ export default function EnvironmentsPage() {
     queryKey: ['environments', activeFilter],
     queryFn: () => listEnvironments(activeFilter === undefined ? undefined : { is_active: activeFilter }),
   })
+
+  // 连通状态主动检测：复用仪表盘环境健康的 cluster_status（后端探活结果），
+  // 120s 轮询兜底；手动「测试连通」的细粒度结果优先展示
+  const healthQuery = useQuery({
+    queryKey: ['dashboard-environments'],
+    queryFn: getDashboardEnvironments,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+  })
+  const healthByName = new Map((healthQuery.data ?? []).map((h) => [h.environment, h]))
 
   const deleteMutation = useMutation({
     mutationFn: deleteEnvironment,
@@ -218,13 +229,18 @@ export default function EnvironmentsPage() {
       width: 110,
       render: (_, record) => {
         const conn = connStates[record.id]
-        if (!conn) return <StatusPill tone="neutral">未测试</StatusPill>
-        if (conn.status === 'ok') return <StatusPill tone="success">正常</StatusPill>
-        return (
-          <Tooltip title={`${conn.result.k8s.message} / ${conn.result.argocd.message}`}>
-            <StatusPill tone="error">异常</StatusPill>
-          </Tooltip>
-        )
+        if (conn) {
+          if (conn.status === 'ok') return <StatusPill tone="success">正常</StatusPill>
+          return (
+            <Tooltip title={`${conn.result.k8s.message} / ${conn.result.argocd.message}`}>
+              <StatusPill tone="error">异常</StatusPill>
+            </Tooltip>
+          )
+        }
+        const health = healthByName.get(record.name)
+        if (health?.cluster_status === 'healthy') return <StatusPill tone="success">正常</StatusPill>
+        if (health?.cluster_status === 'unhealthy') return <StatusPill tone="error">异常</StatusPill>
+        return <StatusPill tone="neutral">未测试</StatusPill>
       },
     },
     {
@@ -334,7 +350,7 @@ export default function EnvironmentsPage() {
           dataSource={data ?? []}
           loading={isFetching}
           pagination={false}
-          scroll={{ x: 1000 }}
+          scroll={{ x: 'max-content' }}
           locale={{
             emptyText: (
               <EmptyState

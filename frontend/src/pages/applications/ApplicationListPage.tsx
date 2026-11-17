@@ -378,7 +378,7 @@ export default function ApplicationListPage() {
           dataSource={data?.items ?? []}
           loading={isFetching}
           pagination={pagination}
-          scroll={{ x: 1280 }}
+          scroll={{ x: 'max-content' }}
           rowClassName={(record) =>
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }

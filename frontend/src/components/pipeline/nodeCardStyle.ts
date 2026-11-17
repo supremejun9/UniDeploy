@@ -24,7 +24,7 @@ export function nodeCardShell(color: string, selected: boolean, opts?: NodeCardS
     borderRadius: NODE_CARD_RADIUS,
     border,
     boxShadow: selected ? `0 0 0 3px ${color}22` : '0 3px 16px rgba(0, 0, 0, 0.05)',
-    background: opts?.background ?? 'rgba(255, 255, 255, 0.94)',
+    background: opts?.background ?? 'var(--ud-node-bg)',
     backdropFilter: 'blur(6px)',
   }
 }

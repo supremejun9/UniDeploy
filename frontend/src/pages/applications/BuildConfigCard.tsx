@@ -21,9 +21,9 @@ export default function BuildConfigCard({ app }: { app: Application }) {
     : '平台管理'
   const registryLabel = registryLabels[app.registry_type] ?? app.registry_type
   const registryAddress = [app.registry_url, app.registry_project].filter(Boolean).join('/')
-  // registry_url 可能已带协议（如 https://host/project），仅缺协议时补 https:// 前缀
+  // registry_url 可能已带协议（https://host 或历史脏数据 https//host 缺冒号），仅缺协议时补 https:// 前缀
   const registryHref =
-    registryAddress && !/^[a-z][a-z0-9+.-]*:\/\//i.test(registryAddress)
+    registryAddress && !/^(https?):?\/\//i.test(registryAddress)
       ? `https://${registryAddress}`
       : registryAddress || undefined
 

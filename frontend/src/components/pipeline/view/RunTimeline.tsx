@@ -3,7 +3,7 @@ import { Tooltip } from 'antd'
 import dayjs from 'dayjs'
 import { NODE_STATUS_STYLE } from '../dagMeta'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
-import { hexToRgba, slate } from '../../../theme/tokens'
+import { slate } from '../../../theme/tokens'
 
 /** 甘特条时间线行：阶段列一行，行内为该列节点的横条几何 */
 export interface TimelineRow {
@@ -156,7 +156,7 @@ export default function RunTimeline({
             <span style={{ width: 72, flexShrink: 0, fontSize: 11, color: slate[500], textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {row.stageName}
             </span>
-            <div style={{ position: 'relative', flex: 1, height: 12, background: hexToRgba(slate[100], 0.9), borderRadius: 6 }}>
+            <div style={{ position: 'relative', flex: 1, height: 12, background: 'var(--ud-chip-bg)', borderRadius: 6 }}>
               {row.bars.map((bar) => {
                 const st = NODE_STATUS_STYLE[bar.status] ?? NODE_STATUS_STYLE.pending
                 return (

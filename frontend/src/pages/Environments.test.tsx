@@ -21,6 +21,10 @@ vi.mock('../api/environments', () => ({
   testEnvironmentConnection: vi.fn(),
 }))
 
+vi.mock('../api/dashboard', () => ({
+  getDashboardEnvironments: vi.fn().mockResolvedValue([]),
+}))
+
 const developer = { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' as const }
 
 function makeEnv(): Environment {

@@ -75,13 +75,13 @@ export default function ApprovalPanel({ runId, nodeRunId, onChanged }: ApprovalP
     <div
       data-testid="approval-panel"
       style={{
-        border: '1px solid #EEE8D5',
+        border: '1px solid var(--ud-chip-border)',
         borderRadius: 10,
         padding: '10px 14px',
         display: 'flex',
         flexDirection: 'column',
         gap: 8,
-        background: 'rgba(255,255,255,0.7)',
+        background: 'var(--ud-node-bg-soft)',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>

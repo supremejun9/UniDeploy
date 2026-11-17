@@ -334,7 +334,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
           <span style={{ fontWeight: 700, color: colors.primary }}>ⓘ</span>
           <span>
             系统将在 GitOps 仓库自动生成{' '}
-            <code style={{ background: 'rgba(255,255,255,0.8)', padding: '0 4px', borderRadius: 4 }}>
+            <code style={{ background: 'var(--ud-bg-subtle)', padding: '0 4px', borderRadius: 4 }}>
               apps/应用名/values.yaml
             </code>
             ，发起部署后自动创建 ArgoCD 应用。

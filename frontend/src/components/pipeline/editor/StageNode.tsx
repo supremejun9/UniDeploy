@@ -74,9 +74,9 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               gap: 6,
               padding: '4px 12px',
               borderRadius: 999,
-              background: 'rgba(255, 255, 255, 0.78)',
+              background: 'var(--ud-chip-bg)',
               backdropFilter: 'blur(6px)',
-              border: '1px solid rgba(226, 232, 240, 0.7)',
+              border: '1px solid var(--ud-chip-border)',
               maxWidth: '100%',
               overflow: 'hidden',
             }}
@@ -85,7 +85,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               style={{
                 fontWeight: 700,
                 fontSize: 12,
-                color: slate[900],
+                color: 'var(--ud-text-primary)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -93,7 +93,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
             >
               {data.name}
             </span>
-            <span style={{ fontSize: 10, color: slate[400], flexShrink: 0 }}>{data.childCount} 任务</span>
+            <span style={{ fontSize: 10, color: 'var(--ud-text-tertiary)', flexShrink: 0 }}>{data.childCount} 任务</span>
           </span>
         </div>
       </div>
@@ -107,8 +107,8 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
         width: COL_WIDTH,
         height: data.height,
         borderRadius: 16,
-        border: '1px solid rgba(226,232,240,0.9)',
-        background: 'rgba(255,255,255,0.92)',
+        border: '1px solid var(--ud-chip-border)',
+        background: 'var(--ud-node-bg)',
         display: 'flex',
         flexDirection: 'column',
         boxShadow: '0 1px 2px rgba(15,23,42,0.05)',
@@ -123,7 +123,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
           alignItems: 'center',
           gap: 6,
           padding: '0 8px 0 14px',
-          borderBottom: `1px solid ${slate[100]}`,
+          borderBottom: '1px solid var(--ud-border-soft)',
         }}
       >
         {editing ? (
@@ -147,7 +147,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
                 minWidth: 0,
                 fontWeight: 700,
                 fontSize: 12,
-                color: slate[900],
+                color: 'var(--ud-text-primary)',
                 cursor: 'text',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',

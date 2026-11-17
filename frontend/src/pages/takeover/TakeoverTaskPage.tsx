@@ -577,7 +577,7 @@ export default function TakeoverTaskPage() {
                   columns[7],
                   columns[5],
                 ]}
-                scroll={{ x: 1100 }}
+                scroll={{ x: 'max-content' }}
                 dataSource={items}
                 pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
               />

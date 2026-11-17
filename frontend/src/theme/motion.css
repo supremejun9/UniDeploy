@@ -45,6 +45,11 @@
   --ud-mix-base: #ffffff;
   --ud-scrollbar: #d4d4d8;
   --ud-scrollbar-hover: #a1a1aa;
+  /* DAG 画布节点卡/胶囊：浅色白玻璃、暗色深底玻璃 */
+  --ud-node-bg: rgba(255, 255, 255, 0.94);
+  --ud-node-bg-soft: rgba(255, 255, 255, 0.8);
+  --ud-chip-bg: rgba(241, 245, 249, 0.85);
+  --ud-chip-border: rgba(226, 232, 240, 0.9);
 }
 
 /* ---- 暗黑模式（P1-5）：html[data-theme='dark'] 时全量互换表面与文本档 ---- */
@@ -74,6 +79,10 @@
   --ud-mix-base: #0f172a;
   --ud-scrollbar: #334155;
   --ud-scrollbar-hover: #475569;
+  --ud-node-bg: rgba(26, 36, 56, 0.94);
+  --ud-node-bg-soft: rgba(26, 36, 56, 0.85);
+  --ud-chip-bg: rgba(30, 41, 59, 0.85);
+  --ud-chip-border: rgba(51, 65, 85, 0.9);
 }
 
 /* ---- 页面基底：纯白大背景，白卡靠 slate 细边框与双层阴影区分轮廓 ---- */

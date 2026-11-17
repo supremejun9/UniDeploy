@@ -36,7 +36,7 @@ import { BUILD_STATUS_TEXT } from '../../StatusTag'
 import type { StageFlowNode } from '../editor/types'
 import type { DagFlowEdge } from '../editor/types'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
-import { alpha, amber, hexToRgba, slate } from '../../../theme/tokens'
+import { alpha, amber } from '../../../theme/tokens'
 
 const nodeTypes: NodeTypes = { runNode: RunNode, stage: StageNode }
 const edgeTypes: EdgeTypes = { statusEdge: DagStatusEdge }
@@ -297,11 +297,11 @@ function HudPill({ testid, children, title }: { testid?: string; children: React
         height: 26,
         padding: '0 11px',
         borderRadius: 999,
-        background: hexToRgba(slate[100], 0.85),
-        border: `1px solid ${hexToRgba(slate[200], 0.9)}`,
+        background: 'var(--ud-chip-bg)',
+        border: '1px solid var(--ud-chip-border)',
         fontSize: 12,
         lineHeight: '24px',
-        color: slate[600],
+        color: 'var(--ud-text-secondary)',
         whiteSpace: 'nowrap',
         fontVariantNumeric: 'tabular-nums',
       }}
