@@ -130,9 +130,11 @@ export default function PipelineConsolePage({
         <Button type="link" className="ud-mono" onClick={() => setLogsRun(record)}>
           {record.provider === 'native'
             ? 'Job 日志'
-            : id > 0
-              ? `#${id}`
-              : '未创建构建'}
+            : record.provider === 'dag'
+              ? 'DAG 日志'
+              : id > 0
+                ? `#${id}`
+                : '未创建构建'}
         </Button>
       ),
     },

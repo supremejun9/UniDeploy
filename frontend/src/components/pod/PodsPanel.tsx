@@ -171,8 +171,6 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 280,
-      fixed: 'right',
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
         const logsBlocked = isProd && !canLogs
@@ -257,8 +255,6 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       <Table<PodSummary>
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
         size="middle"
-        tableLayout="fixed"
-        scroll={{ x: 1560 }}
         columns={columns}
         dataSource={pods}
         loading={podsQuery.isLoading}
