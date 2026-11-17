@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [1.3.0-rc.4] - 2026-11-17
+
+### 新增
+
+- **镜像制备脚本与文档**（aecdcfc0）：`deploy/prepare-images.sh` 一条命令制备私有镜像（unideploy/minio retag、git-curl 执行器镜像），直连失败自动回退镜像源；新机部署不再依赖手工 retag，DEPLOYMENT.md §2.1 与 UAT_LAUNCH_PLAN 同步收口
+
 ## [1.3.0-rc.3] - 2026-11-17
 
 ### 新增
