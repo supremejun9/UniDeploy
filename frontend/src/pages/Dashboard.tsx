@@ -36,6 +36,7 @@ import {
   getDashboardTrends,
   getDashboardResources,
 } from '../api/dashboard'
+import { listApplications } from '../api/applications'
 import { listDeployments } from '../api/deployments'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -120,6 +121,18 @@ export default function DashboardPage() {
     queryKey: ['dashboard-dora'],
     queryFn: () => getDashboardDora(30),
   })
+  // 异常应用计数：与"应用管理"同口径（with_runtime 装配的 K8s 副本健康统计），
+  // 不用环境的 ArgoCD degraded_apps（副本未就绪但 ArgoCD 仍在 Progressing 时两边不一致）
+  const canViewApplications = hasPerm(user, permissions, PERM.ApplicationsView)
+  const runtimeCountsQuery = useQuery({
+    queryKey: ['applications', { scope: 'hero-runtime-counts' }],
+    queryFn: () =>
+      listApplications({ page: 1, page_size: 1, with_runtime: true }).then(
+        (r) => r.status_counts,
+      ),
+    enabled: canViewApplications,
+    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
+  })
   // 态势条：进行中部署 / 待审批即时计数（SSE 经 ['deployments'] 前缀失效 + 60s 轮询兜底）
   const runningCountQuery = useQuery({
     queryKey: ['deployments', { scope: 'hero-running-count' }],
@@ -175,6 +188,7 @@ export default function DashboardPage() {
           ?.map((i) => i.created_at)
           .sort((a, b) => (a < b ? -1 : 1))
           .pop()}
+        unhealthyApps={canViewApplications ? runtimeCountsQuery.data?.unhealthy ?? null : 0}
       />
 
       <OverviewGroups overview={overviewQuery.data} />
@@ -263,23 +277,24 @@ interface QueryLike<T> {
   isError: boolean
 }
 
-// 顶部态势条：一屏内读出平台全局健康（环境/pods）+ 即时待办（进行中部署/待审批/降级应用）
+// 顶部态势条：一屏内读出平台全局健康（环境/pods）+ 即时待办（进行中部署/待审批/异常应用）
 function StatusHero({
   environments,
   runningCount,
   pendingCount,
   latestActivityAt,
+  unhealthyApps,
 }: {
   environments?: EnvironmentHealth[]
   runningCount?: number
   pendingCount?: number | null
   latestActivityAt?: string
+  unhealthyApps?: number | null
 }) {
   const envs = environments ?? []
   const healthyCount = envs.filter((e) => e.cluster_status === 'healthy').length
   const unhealthyCount = envs.filter((e) => e.cluster_status === 'unhealthy').length
   const totalPods = envs.reduce((sum, e) => sum + e.total_pods, 0)
-  const degradedApps = envs.reduce((sum, e) => sum + e.degraded_apps, 0)
   const alert = unhealthyCount > 0
   const stateText =
     envs.length === 0 ? '等待环境数据' : alert ? `${unhealthyCount} 个环境异常` : '平台运行正常'
@@ -328,17 +343,24 @@ function StatusHero({
             <div className="ud-hero-label">环境在线</div>
           </div>
         </div>
-        <div className="ud-hero-chip">
-          <span
-            className="ud-hero-dot"
-            style={{ background: degradedApps > 0 ? 'var(--ud-error)' : 'var(--ud-success)' }}
-            aria-hidden="true"
-          />
-          <div>
-            <div className="ud-hero-num">{degradedApps}</div>
-            <div className="ud-hero-label">异常应用</div>
+        <Tooltip title="口径与「应用管理」一致：K8s 部署副本未就绪（ready < desired）">
+          <div className="ud-hero-chip">
+            <span
+              className="ud-hero-dot"
+              style={{
+                background:
+                  unhealthyApps != null && unhealthyApps > 0
+                    ? 'var(--ud-error)'
+                    : 'var(--ud-success)',
+              }}
+              aria-hidden="true"
+            />
+            <div>
+              <div className="ud-hero-num">{unhealthyApps ?? '--'}</div>
+              <div className="ud-hero-label">异常应用</div>
+            </div>
           </div>
-        </div>
+        </Tooltip>
       </div>
       {envs.length > 0 && (
         <div className="ud-hero-envs">

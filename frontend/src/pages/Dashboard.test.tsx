@@ -11,7 +11,9 @@ import {
   getDashboardTrends,
   getDashboardResources,
 } from '../api/dashboard'
-import { listAllApplications } from '../api/applications'
+import { listAllApplications, listApplications } from '../api/applications'
+import { listDeployments } from '../api/deployments'
+import { useAuthStore } from '../stores/authStore'
 import type { DashboardTrends, DoraSummary, EnvironmentHealth } from '../types/dashboard'
 
 // jsdom 无 canvas：mock echarts 实例与初始化入口
@@ -39,6 +41,15 @@ vi.mock('../api/dashboard', () => ({
 
 vi.mock('../api/applications', () => ({
   listAllApplications: vi.fn(() => Promise.resolve([])),
+  listApplications: vi.fn(() =>
+    Promise.resolve({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 1,
+      status_counts: { total: 0, healthy: 0, unhealthy: 0 },
+    }),
+  ),
 }))
 
 vi.mock('../api/deployments', () => ({
@@ -244,6 +255,49 @@ describe('DashboardPage DoraPanel', () => {
     await waitFor(() => expect(screen.getByText('3.2')).toBeInTheDocument())
     expect(document.querySelectorAll('.ud-dora-metric-alert')).toHaveLength(0)
     expect(screen.getByText('--')).toBeInTheDocument()
+  })
+})
+
+describe('DashboardPage StatusHero 态势条', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'admin', email: 'admin@example.com', role: 'admin' },
+      permissions: null,
+    })
+    vi.mocked(getDashboardOverview).mockResolvedValue(overviewData)
+    vi.mocked(getDashboardTrends).mockResolvedValue({ deployments: [], builds: [] })
+    vi.mocked(getDashboardEnvironments).mockResolvedValue([])
+    vi.mocked(getDashboardActivity).mockResolvedValue([])
+    vi.mocked(getDashboardResources).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(getDashboardDora).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(listAllApplications).mockResolvedValue([])
+    vi.mocked(listDeployments).mockResolvedValue({ items: [], total: 0 } as never)
+  })
+
+  it('异常应用计数与应用管理同口径（with_runtime status_counts）', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [],
+      total: 3,
+      page: 1,
+      page_size: 1,
+      status_counts: { total: 3, healthy: 1, unhealthy: 2 },
+    } as never)
+    // 环境级 ArgoCD degraded_apps 与应用管理不一致时，以应用管理口径为准
+    vi.mocked(getDashboardEnvironments).mockResolvedValue([{ ...devEnv, degraded_apps: 0 }])
+    renderPage()
+
+    const chip = await screen
+      .findByText('异常应用')
+      .then((el) => el.closest('.ud-hero-chip'))
+    expect(chip).not.toBeNull()
+    await waitFor(() =>
+      expect(chip!.querySelector('.ud-hero-num')?.textContent).toBe('2'),
+    )
+    expect(chip!.querySelector('.ud-hero-dot')).toHaveStyle({ background: 'var(--ud-error)' })
+    expect(listApplications).toHaveBeenCalledWith(
+      expect.objectContaining({ with_runtime: true }),
+    )
   })
 })
 

@@ -23,7 +23,7 @@ function debounceInvalidate(
 
 /** dashboard 聚合失效 10s 去抖：部署生命周期连发多条事件时合并为一次重拉 */
 const invalidateDashboardDebounced = debounceInvalidate(
-  ['dashboard-overview', 'dashboard-activity', 'dashboard-trends', 'dashboard-dora'],
+  ['dashboard-overview', 'dashboard-activity', 'dashboard-trends', 'dashboard-dora', 'applications'],
   10_000,
 )
 /** pipeline 列表聚合失效 10s 去抖：运行期节点状态/日志事件连发时合并为一次重拉 */
