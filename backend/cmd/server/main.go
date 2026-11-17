@@ -7,10 +7,13 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
 	"github.com/unideploy/unideploy/internal/artifact"
@@ -23,11 +26,18 @@ import (
 	"github.com/unideploy/unideploy/internal/leader"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/native"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
+	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/unideploy/unideploy/internal/pipeline/executors"
+	"github.com/unideploy/unideploy/internal/pipeline/sshtest"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/storage"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/jwtx"
@@ -46,6 +56,9 @@ import (
 // @in							header
 // @name						Authorization
 // @description				JWT Bearer 认证，格式: Bearer {token}
+// shuttingDown 排空标志：SIGTERM 置位后 /readyz 立即 503 摘流（评测 P1-8）
+var shuttingDown atomic.Bool
+
 func main() {
 	_ = godotenv.Load()
 	cfg := config.Load()
@@ -63,9 +76,10 @@ func main() {
 	if err != nil {
 		logger.L.Fatal("连接数据库失败", zap.Error(err))
 	}
-	if cfg.Database.AutoMigrate {
-		if err := database.AutoMigrate(db); err != nil {
-			logger.L.Fatal("数据库自动迁移失败", zap.Error(err))
+	if cfg.Database.MigrateEnabled {
+		// 迁移失败必须退出，不能带着未完成的 schema 起服务。
+		if err := database.RunMigrations(cfg); err != nil {
+			logger.L.Fatal("SQL 迁移执行失败", zap.Error(err))
 		}
 	}
 
@@ -85,6 +99,7 @@ func main() {
 	credentialRepo := repository.NewRegistryCredentialRepository(db)
 	outboxRepo := repository.NewOutboxRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
+	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
 	memberRepo := repository.NewApplicationMemberRepository(db)
 	jenkinsClient := jenkins.NewClient(cfg.Jenkins.URL, cfg.Jenkins.Username, cfg.Jenkins.APIToken)
 	jwtMgr := jwtx.NewManager(cfg.JWT.Secret, cfg.JWT.Issuer, cfg.JWT.TTL)
@@ -105,10 +120,15 @@ func main() {
 	// SSRF 端点白名单开关：release 默认禁止仓库端点指向内网/回环地址
 	// （内网 Harbor 部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行）
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
+	// 出站 Webhook SSRF 防护无开发模式放行：确需通知内网目标时经
+	// OUTBOUND_WEBHOOK_ALLOWLIST 显式放行（非法条目拒绝启动）
+	if err := netguard.SetAllowlist(cfg.Security.OutboundWebhookAllowlist); err != nil {
+		logger.L.Fatal("出站 Webhook allowlist 配置非法", zap.Error(err))
+	}
 	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
 	// 个人 API Token（R21）：认证中间件查表路径 + 个人 CRUD；创建/删除/首次使用入审计
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
-	tokenSvc.SetAudit(auditRepo)
+	tokenSvc.SetAudit(auditOutboxRepo)
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
@@ -133,24 +153,51 @@ func main() {
 			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
 	}
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
-	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))
+	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
+	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
+	deploySvc.SetPermissionService(permSvc)
+	// 全局并发执行上限（批次 3.5）：超限受理在后台链排队（0=不限流）
+	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
+	// 拆出 provider 变量：装配构建号后台回填回调（批次 3.3 快返回）
+	jenkinsProvider := service.NewJenkinsProvider(jenkinsClient)
+	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
+	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
 	pipelineSvc.SetEvents(eventRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
-	// 制品存储：本地文件系统（ARTIFACT_STORAGE_DIR 可覆盖根目录），OSS 后端预留
-	artifactStorage, artifactStorageErr := artifact.NewStorage("local", os.Getenv("ARTIFACT_STORAGE_DIR"))
+	// 制品存储：后端按 ARTIFACT_STORAGE_BACKEND 选择（local 默认 / s3）；
+	// s3 复用 S3_* 连接配置（同一 MinIO 集群），桶独立于 git_clone 工作区桶。
+	// 初始化失败仅告警，制品功能不可用（与 local 后端失败路径一致）
+	var artifactS3Opts artifact.S3Options
+	if strings.EqualFold(strings.TrimSpace(cfg.Artifact.StorageBackend), "s3") {
+		artifactS3Opts = artifact.S3Options{
+			Endpoint:  cfg.S3.Endpoint,
+			AccessKey: cfg.S3.AccessKey,
+			SecretKey: cfg.S3.SecretKey,
+			Bucket:    cfg.S3.BucketArtifacts,
+			Secure:    cfg.S3.Secure,
+		}
+	}
+	artifactStorage, artifactStorageErr := artifact.NewStorage(cfg.Artifact.StorageBackend, os.Getenv("ARTIFACT_STORAGE_DIR"), artifactS3Opts)
 	if artifactStorageErr != nil {
-		logger.L.Warn("制品本地存储初始化失败，制品功能将不可用", zap.Error(artifactStorageErr))
+		logger.L.Warn("制品存储初始化失败，制品功能将不可用", zap.Error(artifactStorageErr))
+	}
+	if s3Store, ok := artifactStorage.(*artifact.S3Storage); ok {
+		if err := s3Store.EnsureBucket(context.Background()); err != nil {
+			logger.L.Warn("制品桶不可用（制品上传/下载将失败）", zap.String("bucket", s3Store.Bucket()), zap.Error(err))
+		}
 	}
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 
-	// R13 制品磁盘用量导出（leader-only，见 leader_tasks.go）的扫描根目录；
-	// 制品存储不可用时为空，导出任务跳过
-	storageRoot := ""
-	if localStore, ok := artifactStorage.(*artifact.LocalStorage); ok {
-		storageRoot = localStore.Root()
+	// R13 制品用量导出（leader-only，见 leader_tasks.go）的统计入口：
+	// 按后端分派（local 目录扫描 / s3 桶聚合）；制品存储不可用时为 nil，导出任务跳过
+	var artifactUsage artifact.UsageReporter
+	if artifactStorage != nil {
+		if reporter, ok := artifactStorage.(artifact.UsageReporter); ok {
+			artifactUsage = reporter
+		}
 	}
 	authSvc.SetLDAP(ldapSvc)
 
@@ -175,10 +222,10 @@ func main() {
 		pingErr := candidate.Ping(pingCtx).Err()
 		pingCancel()
 		if pingErr != nil {
-			// 多副本形态（POD_NAMESPACE 非空）GitOps 分布式锁与票据/限流都依赖
+			// 多副本形态（选主启用）GitOps 分布式锁与票据/限流都依赖
 			// Redis：静默降级内存会让跨副本互斥静默失效（并发写可互相覆盖），
 			// 必须 Fatal 交由 K8s 重启重试；单实例保持 Warn 降级（行为向后兼容）
-			if cfg.Leader.Namespace != "" {
+			if cfg.IsLeaderElectionEnabled() {
 				logger.L.Fatal("多副本部署下 Redis 连接失败，拒绝启动（GitOps 锁/票据/限流需 Redis 共享）",
 					zap.String("addr", cfg.Redis.Addr), zap.Error(pingErr))
 			}
@@ -192,10 +239,13 @@ func main() {
 		logger.L.Warn("REDIS_ADDR 未配置，WS 票据与登录限流使用进程内存实现（单副本模式）")
 	}
 
-	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo)
+	retentionSvc := service.NewRetentionService(auditRepo, outboxRepo, artifactRepo, eventRepo, pipelineRepo, deployRepo, artifactStorage)
+	retentionSvc.SetAuditOutbox(auditOutboxRepo)
 
 	// 通知发件箱派发器（Start 在 leader-only 装配内调用）
 	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
+	// 审计发件箱派发器（生产就绪第 15 项；Start 在 leader-only 装配内调用）
+	auditDispatcher := service.NewAuditOutboxDispatcher(auditOutboxRepo)
 
 	// 平台事件分发器（R27，Start 在 leader-only 装配内调用）：
 	// 订阅者 = 通知转写（outbox 表保留给通知）+ 出站 Webhook + SSE fanout（R31）。
@@ -241,7 +291,100 @@ func main() {
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
 	pipelineSvc.SetGitLabRepos(gitlabRepoRepo)
+	// Native Builder：平台所在集群 in-cluster 构建（unideploy-builds 命名空间）；
+	// 本地开发经 BUILDER_KUBECONFIG 指定 kubeconfig 文件（native.Client 消费）。
+	// 同一 client 实例同时供构建触发与 WS 日志流使用
+	nativeBuilderClient := native.NewClient(cfg.Build.Namespace)
+	// Native 构建凭证库（Maven/NPM/Git 私仓）：provider 接线与凭证 CRUD 共用同一 repo
+	buildCredentialRepo := repository.NewBuildCredentialRepository(db)
+	nativeProvider := service.NewNativeProvider(
+		nativeBuilderClient,
+		appRepo,
+		credentialRepo,
+		gitlabRepoRepo,
+		service.NativeProviderConfig{
+			BuildkitImage:  cfg.Build.BuildkitImage,
+			GitCloneImage:  cfg.Build.GitCloneImage,
+			BuildkitdToml:  cfg.Build.BuildkitdToml,
+			TimeoutMinutes: cfg.Build.TimeoutMinutes,
+		},
+	)
+	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
+	nativeProvider.SetBuildCredentials(buildCredentialRepo)
+	// 流水线保存期同样校验绑定凭证存在（生产就绪第 12 项，与执行期解析同源）
+	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
+	pipelineSvc.RegisterProvider(nativeProvider)
+
+	// 对象存储（S3 兼容，git_clone 工作区中转）：未配置时降级为 Disabled，
+	// 平台其余功能不受影响；桶缺失尽力创建（失败仅告警，执行时再暴露）
+	storeClient, err := storage.New(storage.Config{
+		Endpoint:        cfg.S3.Endpoint,
+		PresignEndpoint: cfg.S3.PresignEndpoint,
+		AccessKey:       cfg.S3.AccessKey,
+		SecretKey:       cfg.S3.SecretKey,
+		Bucket:          cfg.S3.BucketWorkspace,
+		Secure:          cfg.S3.Secure,
+	})
+	if err != nil {
+		logger.L.Warn("对象存储初始化失败，git_clone 节点不可用", zap.Error(err))
+		storeClient = &storage.Client{}
+	}
+	if storeClient.Enabled() {
+		if err := storeClient.EnsureBucket(context.Background()); err != nil {
+			logger.L.Warn("工作区桶不可用（git_clone 执行时将失败）", zap.String("bucket", storeClient.Bucket()), zap.Error(err))
+		}
+	}
+
+	// DAG 流水线引擎：pipeline 仓库即 RunStore（run_nodes 快照/日志拼接写），
+	// 节点事件经平台事件总线广播（SSE 画布刷新 + Webhook）。
+	// 执行器复用 native 构建链路与部署服务，注册表按 node_type 选路。
+	// 租约 owner 用进程级随机 UUID：多副本同 run 仅一方调度（A7 单执行者）；
+	// 心跳/TTL 走引擎生产默认（10s/30s，双副本演练确认前不调整）
+	dagEngine := pipeline.NewEngine(pipelineRepo, eventbus.NewPipelineEventSink(
+		eventRepo,
+		sseHub,
+		func(ctx context.Context, runID string) string {
+			run, err := pipelineRepo.FindRunByID(ctx, runID)
+			if err != nil || run.Pipeline == nil {
+				return ""
+			}
+			return run.Pipeline.ApplicationID
+		},
+	), pipeline.LeaseConfig{Owner: uuid.NewString()})
+	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo, storeClient))
+	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
+	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeBuilderClient, pipelineRepo, nativeProvider, storeClient))
+	if storeClient.Enabled() {
+		// 工作区回收（19e）：引擎在 run 成功终态即时删除 ws.tar.gz；
+		// 失败/中止保留重试窗口，由保留策略的周期补偿 GC 按 RETENTION_WORKSPACE_DAYS 回收
+		dagEngine.SetWorkspaceReleaser(workspaceReleaser{store: storeClient})
+		retentionSvc.SetWorkspaceStore(storeClient)
+	}
+	// 消息通知与人工审批：进程内 Webhook 直发 / 审批单轮询（重启重放幂等）
+	pipelineApprovalRepo := repository.NewPipelineApprovalRepository(db)
+	pipelineApprovalSvc := service.NewPipelineApprovalService(pipelineApprovalRepo, pipelineRepo)
+	dagEngine.RegisterExecutor(executors.NewNotifyExecutor())
+	dagEngine.RegisterExecutor(executors.NewApprovalExecutor(pipelineApprovalRepo, outboxRepo, pipelineRepo, appRepo))
+	pipelineSvc.SetDAGEngine(dagEngine)
+
+	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)
+	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
+	pipelineHandler.SetNativeClient(nativeBuilderClient)
+	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
+	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
+	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient))
 	deploySvc.SetApplicationService(appSvc)
+	// 换绑凭证后的拉取 Secret 刷新异步执行：多环境串行下发不应阻塞应用更新
+	// 响应（慢集群 15s/环境）；WithoutCancel 隔离请求 ctx 取消，总预算兜底
+	appSvc.SetPullSecretRefresher(func(ctx context.Context, app *model.Application) {
+		go func() {
+			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+			deploySvc.RefreshRegistryPullSecrets(refreshCtx, app)
+		}()
+	})
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
 	takeoverSvc.SetApplicationRepository(appRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
@@ -252,12 +395,14 @@ func main() {
 		pipelineSvc:      pipelineSvc,
 		approvalSvc:      approvalSvc,
 		outboxDispatcher: outboxDispatcher,
+		auditDispatcher:  auditDispatcher,
 		eventDispatcher:  eventDispatcher,
 		envSvc:           envSvc,
 		retentionSvc:     retentionSvc,
 		ldapSvc:          ldapSvc,
 		appSvc:           appSvc,
-		storageRoot:      storageRoot,
+		takeoverSvc:      takeoverSvc,
+		artifactUsage:    artifactUsage,
 	}
 	var taskMu sync.Mutex
 	var drainLeaderTasks func(context.Context)
@@ -307,6 +452,15 @@ func main() {
 			identity = "unideploy-backend-" + cfg.Server.Port
 		}
 		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
+		// SSE 跨副本桥（批次 3.4）：事件到达任一副本 hub 后广播至全部副本，
+		// 连非 leader 副本的 SSE 客户端实时可收；Redis 未配置/不可用时退化为
+		// 现行为（leader-only 推送 + 前端 60s 兜底轮询）。装配须先于选主启动
+		// （SetPublisher 写对 leader 分发 goroutine 的 OnEvent 读先行可见）
+		if redisClient != nil {
+			sseBridge := eventbus.NewRedisSSEBridge(sseHub, redisClient, identity)
+			sseHub.SetPublisher(sseBridge.Publish)
+			safego.Go("sse.redisBridge", func() { sseBridge.Start(rootCtx) })
+		}
 		// 轮询收敛（D8）：仅 leader 副本本地拉起部署轮询；onStarted/onStopped
 		// 先翻转 State 再执行任务启停，保证 RecoverActiveDeployments 执行时
 		// gate 已放行、失主副本在 DrainPollers 前已拒绝新拉起
@@ -373,6 +527,12 @@ func main() {
 		wsTickets = middleware.NewRedisTicketStore(redisClient, 60*time.Second)
 	}
 	authHandler.SetWSTickets(wsTickets)
+	// JWT 会话吊销名单：登出即时 401、续期 jti 轮换；多副本须 Redis 共享
+	sessionStore := middleware.SessionStore(middleware.NewMemorySessionStore())
+	if redisClient != nil {
+		sessionStore = middleware.NewRedisSessionStore(redisClient)
+	}
+	authSvc.SetSessions(sessionStore)
 	// 登录限流：REDIS_ADDR 非空时迁 Redis（失败计数跨副本共享）
 	if redisClient != nil {
 		authHandler.SetLoginLimiter(service.NewRedisLoginLimiter(redisClient, 5, 15*time.Minute, 15*time.Minute))
@@ -383,6 +543,10 @@ func main() {
 
 	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
 
+	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
+	baseImageRepo := repository.NewBaseImageRepository(db)
+	baseImageSvc := service.NewBaseImageService(baseImageRepo)
+
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
 	sqlDB, sqlDBErr := db.DB()
 	if sqlDBErr != nil {
@@ -390,32 +554,37 @@ func main() {
 	}
 
 	engine := router.New(cfg, router.Handlers{
-		Auth:        authHandler,
-		Application: handler.NewApplicationHandler(appSvc, memberSvc),
-		User:        handler.NewUserHandler(userSvc, roleSvc),
-		Environment: handler.NewEnvironmentHandler(envSvc),
-		Deployment:  handler.NewDeploymentHandler(deploySvc, memberSvc),
-		Webhook:     handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
-		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token),
-		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:        handler.NewRoleHandler(roleSvc),
-		LDAP:        handler.NewLDAPHandler(ldapSvc),
-		Artifact:    handler.NewArtifactHandler(artifactSvc),
-		Credential:  handler.NewCredentialHandler(credentialSvc),
-		Pod:         podHandler,
-		Audit:       handler.NewAuditHandler(auditRepo),
-		Token:       handler.NewTokenHandler(tokenSvc),
-		SSE:         handler.NewSSEHandler(sseHub, memberSvc),
-		Takeover:    handler.NewTakeoverHandler(takeoverSvc),
-		GitLabRepo:  handler.NewGitLabRepoHandler(gitlabRepoSvc),
-		AuditRepo:   auditRepo,
-		Permission:  permSvc,
-		WSTickets:   wsTickets,
-		TokenUser:   service.NewTokenValidator(userRepo),
-		TokenAuth:   tokenSvc,
-		DBPing:      sqlDB.PingContext,
+		Auth:             authHandler,
+		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
+		User:             handler.NewUserHandler(userSvc, roleSvc),
+		Environment:      handler.NewEnvironmentHandler(envSvc),
+		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:          handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),
+		Pipeline:         pipelineHandler,
+		PipelineApproval: pipelineApprovalHandler,
+		PipelineSSH:      pipelineSSHHandler,
+		Dashboard:        dashboard.NewHandler(dashboardSvc),
+		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
+		Role:             handler.NewRoleHandler(roleSvc),
+		LDAP:             handler.NewLDAPHandler(ldapSvc),
+		Artifact:         handler.NewArtifactHandler(artifactSvc),
+		Credential:       handler.NewCredentialHandler(credentialSvc),
+		Pod:              podHandler,
+		Audit:            handler.NewAuditHandler(auditRepo),
+		Token:            handler.NewTokenHandler(tokenSvc),
+		SSE:              handler.NewSSEHandler(sseHub, memberSvc, handler.NewPlatformEventReplayer(eventRepo)),
+		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
+		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
+		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),
+		BaseImage:        handler.NewBaseImageHandler(baseImageSvc),
+		AuditRecorder:    auditOutboxRepo,
+		Permission:       permSvc,
+		WSTickets:        wsTickets,
+		Sessions:         sessionStore,
+		TokenUser:        service.NewTokenValidator(userRepo),
+		TokenAuth:        tokenSvc,
+		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),
 	}, jwtMgr)
 
 	srv := &http.Server{
@@ -450,7 +619,11 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
-	logger.L.Info("正在关闭服务...")
+	// 先摘流再排空（评测 P1-8）：SIGTERM 即翻转 readiness 为 503，LB/Service
+	// 摘除本副本流量；preStop 的 sleep 与此配合覆盖端点收敛窗口。
+	// 直接 srv.Shutdown 只等在途请求完成，期间新请求仍可能被路由进来造成瞬窗 502
+	shuttingDown.Store(true)
+	logger.L.Info("正在关闭服务...", zap.Bool("readiness_draining", true))
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -464,4 +637,13 @@ func main() {
 	stopTasks(drainCtx)
 	drainCancel()
 	logger.L.Info("服务已停止")
+}
+
+// workspaceReleaser 工作区对象回收适配（19e）：引擎只依赖 pipeline.WorkspaceReleaser
+type workspaceReleaser struct {
+	store *storage.Client
+}
+
+func (r workspaceReleaser) ReleaseWorkspace(ctx context.Context, runID uuid.UUID) error {
+	return r.store.DeleteObject(ctx, pipeline.WorkspaceObjectKey(runID))
 }

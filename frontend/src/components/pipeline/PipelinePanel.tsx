@@ -1,11 +1,11 @@
-import ResizableTable from '../ui/ResizableTable'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
+import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CaretRightOutlined,
-  DownOutlined,
   EditOutlined,
+  PartitionOutlined,
   ReloadOutlined,
   RocketOutlined,
   FileTextOutlined,
@@ -13,15 +13,11 @@ import {
 import {
   Alert,
   Button,
-  Card,
-  Descriptions,
-  Drawer,
   Form,
-  Input,
-  Modal,
-  Select,
+  Skeleton,
   Space,
-  Switch,
+  Table,
+  Tag,
   Tooltip,
   Typography,
   message,
@@ -31,90 +27,88 @@ import dayjs from 'dayjs'
 import {
   getApplicationPipeline,
   extractTriggerFailure,
-  getPipelineRunLogs,
-  getPipelineRunStatus,
   listPipelineRuns,
   triggerPipelineBuild,
   upsertApplicationPipeline,
 } from '../../api/pipelines'
 import { listApplicationGitRefs } from '../../api/applications'
-import type { ApplicationGitRefs } from '../../api/applications'
+import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
-import LogViewer from '../LogViewer'
-import PipelineStages from './PipelineStages'
 import { formatDuration } from '../../utils/format'
-import StatusTag from '../StatusTag'
+import { radius, slate, ui } from '../../theme/tokens'
+import StatusTag, { BUILD_STATUS_TEXT } from '../StatusTag'
 import StatusPill from '../ui/StatusPill'
-import type { PillTone } from '../ui/StatusPill'
-import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
+import EmptyState from '../EmptyState'
+import type { Pipeline, PipelineRun, PipelineRunStatus } from '../../types/pipeline'
+import { pairsToRecord, recordToPairs, type ParamPair } from './panelParamUtils'
+import PipelineConfigModal, { type PipelineFormValues } from './PipelineConfigModal'
+import TriggerBuildModal, { type TriggerFormValues } from './TriggerBuildModal'
+import BuildLogDrawer from './BuildLogDrawer'
 
-const runStatusTone: Record<PipelineRunStatus, PillTone> = {
-  pending: 'neutral',
-  running: 'running',
-  success: 'success',
-  failed: 'error',
-  aborted: 'warning',
+export { BuildLogDrawer }
+
+/** 后端 404 表示应用未配置流水线，属正常业务空态而非加载错误 */
+function isNotFound(error: unknown): boolean {
+  return axios.isAxiosError(error) && error.response?.status === 404
 }
 
-const runStatusText: Record<PipelineRunStatus, string> = {
-  pending: '排队中',
-  running: '构建中',
-  success: '成功',
-  failed: '失败',
-  aborted: '已中止',
-}
-
-interface ParamPair {
-  key: string
-  value: string
-}
-
-function pairsToRecord(pairs: ParamPair[] | undefined): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const pair of pairs ?? []) {
-    if (pair.key?.trim()) out[pair.key.trim()] = pair.value ?? ''
+/** 触发规则栏：左键值对 + 右对齐触发方式胶囊；DAG 引擎无 Jenkins Job 字段，保持规范四列 */
+function RulesBar({ pipeline }: { pipeline: Pipeline }) {
+  const entries = Object.entries(pipeline.jenkins_params ?? {})
+  const pairs: { label: string; value: ReactNode }[] = []
+  if (pipeline.provider !== 'dag') {
+    pairs.push({
+      label: 'Jenkins Job',
+      value: (
+        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
+          {pipeline.jenkins_job_name}
+        </Typography.Text>
+      ),
+    })
   }
-  return out
-}
-
-function recordToPairs(record: Record<string, string> | undefined): ParamPair[] {
-  return Object.entries(record ?? {}).map(([key, value]) => ({ key, value }))
-}
-
-interface PipelineFormValues {
-  jenkins_job_name: string
-  params: ParamPair[]
-  auto_trigger: boolean
-}
-
-interface TriggerFormValues {
-  /** 分支 / Tag 选择：非空时自动以 TAG 参数传给 Jenkins */
-  branch_tag?: string
-  params: ParamPair[]
-}
-
-// 分支/Tag 下拉选项：Tag 与分支分组展示，同名条目以 Tag 优先（构建场景更常用）
-function buildGitRefGroups(refs: ApplicationGitRefs | undefined) {
-  const groups: { label: string; title: string; options: { value: string; label: string }[] }[] = [
-    { label: 'Tag', title: 'Tag', options: [] },
-    { label: '分支', title: '分支', options: [] },
-  ]
-  const seen = new Set<string>()
-  for (const tag of refs?.tags ?? []) {
-    if (tag && !seen.has(tag)) {
-      seen.add(tag)
-      groups[0].options.push({ value: tag, label: tag })
-    }
-  }
-  for (const branch of refs?.branches ?? []) {
-    if (branch && !seen.has(branch)) {
-      seen.add(branch)
-      groups[1].options.push({ value: branch, label: branch })
-    }
-  }
-  return groups.filter((g) => g.options.length > 0)
+  pairs.push({
+    label: '默认参数',
+    value:
+      entries.length === 0 ? (
+        <Typography.Text type="secondary">-</Typography.Text>
+      ) : (
+        <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
+          {entries.map(([k, v]) => `${k}=${v}`).join(' ')}
+        </Typography.Text>
+      ),
+  })
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '8px 40px',
+        padding: '10px 16px',
+        marginBottom: 16,
+        fontSize: 13,
+        background: slate[50],
+        border: ui.border,
+        borderRadius: radius.control,
+      }}
+    >
+      {pairs.map((p) => (
+        <span key={p.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <span style={{ color: ui.textSecondary, flexShrink: 0 }}>{p.label}</span>
+          {p.value}
+        </span>
+      ))}
+      <span style={{ marginLeft: 'auto' }}>
+        {pipeline.auto_trigger ? (
+          <StatusPill tone="success">Git push 自动构建</StatusPill>
+        ) : (
+          <StatusPill tone="neutral">仅手动触发</StatusPill>
+        )}
+      </span>
+    </div>
+  )
 }
 
 interface PipelinePanelProps {
@@ -172,13 +166,49 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     enabled: triggerOpen && !!applicationId,
     retry: false,
   })
-  const gitRefGroups = buildGitRefGroups(gitRefsQuery.data)
+
+  // 构建凭证下拉数据源：弹窗打开时读取全局凭证库轻量选项（不含内容）
+  const buildCredOptionsQuery = useQuery({
+    queryKey: ['build-credential-options'],
+    queryFn: listBuildCredentialOptions,
+    enabled: configOpen,
+    retry: false,
+  })
+
+  // 基础镜像下拉数据源：弹窗打开时读取全局镜像库轻量选项；
+  // 只展示名称（镜像地址对用户不可见），存量手填的非库内地址补兜底项回显
+  const baseImageOptionsQuery = useQuery({
+    queryKey: ['base-image-options'],
+    queryFn: listBaseImageOptions,
+    enabled: configOpen,
+    retry: false,
+  })
+  const [legacyBaseImage, setLegacyBaseImage] = useState('')
+  const baseImageOptions = (() => {
+    const opts = (baseImageOptionsQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
+    if (legacyBaseImage && !opts.some((o) => o.value === legacyBaseImage)) {
+      opts.push({ value: legacyBaseImage, label: legacyBaseImage })
+    }
+    return opts
+  })()
+
+  // 「进入编排画布」时置位：保存成功后先落库引擎切换，再跳转画布路由
+  const canvasRedirectRef = useRef(false)
+
+  const emptyPipelineHint = canManage
+    ? '该应用尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG'
+    : '该应用尚未配置流水线，请联系管理员配置'
 
   const saveMutation = useMutation({
     mutationFn: (values: PipelineFormValues) =>
       upsertApplicationPipeline(applicationId, {
-        jenkins_job_name: values.jenkins_job_name,
+        jenkins_job_name: values.jenkins_job_name ?? '',
         jenkins_params: pairsToRecord(values.params),
+        variables: pairsToRecord(values.variables),
+        provider: values.provider ?? 'jenkins',
+        native_dockerfile_path: values.native_dockerfile_path ?? '',
+        native_base_image: values.native_base_image ?? '',
+        native_build_credential_ids: values.native_build_credential_ids ?? [],
         auto_trigger: values.auto_trigger ?? false,
       }),
     onSuccess: async () => {
@@ -186,6 +216,10 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       setConfigOpen(false)
       await queryClient.invalidateQueries({ queryKey: ['pipeline', applicationId] })
       await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+      if (canvasRedirectRef.current) {
+        canvasRedirectRef.current = false
+        navigate(`/pipelines/dag/${pipeline?.id}/edit`)
+      }
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -216,6 +250,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         setTriggerOpen(false)
         setHighlightRunId(failure.run_id)
         window.setTimeout(() => setHighlightRunId(null), 30000)
+        const now = new Date().toISOString()
         setLogsRun({
           id: failure.run_id,
           pipeline_id: pipeline?.id ?? '',
@@ -224,10 +259,11 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           triggered_by: user?.username ?? '',
           parameters: pairsToRecord(triggerForm.getFieldValue('params') as ParamPair[]),
           started_at: null,
-          finished_at: new Date().toISOString(),
+          finished_at: now,
           duration_seconds: null,
           failure_detail: failure.failure_detail ?? null,
-          created_at: new Date().toISOString(),
+          created_at: now,
+          updated_at: now,
         })
         await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
         return
@@ -237,9 +273,19 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   })
 
   const openConfig = () => {
+    const baseImageValue = pipeline?.native_config?.base_image ?? ''
+    setLegacyBaseImage(baseImageValue)
     configForm.setFieldsValue({
+      provider: pipeline?.provider ?? 'jenkins',
       jenkins_job_name: pipeline?.jenkins_job_name ?? '',
       params: recordToPairs(pipeline?.jenkins_params),
+      variables: recordToPairs(pipeline?.variables as Record<string, string>),
+      native_dockerfile_path: pipeline?.native_config?.dockerfile_path ?? '',
+      native_base_image: baseImageValue,
+      native_build_credential_ids: (pipeline?.native_config?.build_credential_ids ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
       auto_trigger: pipeline?.auto_trigger ?? false,
     })
     setConfigOpen(true)
@@ -262,7 +308,31 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       dataIndex: 'jenkins_build_id',
       width: 100,
       align: 'center',
-      render: (v: number, record) => <Button type="link" onClick={() => setLogsRun(record)}>{v > 0 ? `#${v}` : '未创建构建'}</Button>,
+      render: (v: number, record) => (
+        <Button type="link" onClick={() => setLogsRun(record)}>
+          {record.provider === 'native'
+            ? 'Job 日志'
+            : record.provider === 'dag'
+              ? 'DAG 日志'
+              : v > 0
+                ? `#${v}`
+                : '未创建构建'}
+        </Button>
+      ),
+    },
+    {
+      title: '来源',
+      dataIndex: 'provider',
+      width: 80,
+      align: 'center',
+      render: (p: PipelineRun['provider']) =>
+        p === 'native' ? (
+          <Tag color="green">Native</Tag>
+        ) : p === 'dag' ? (
+          <Tag color="purple">DAG</Tag>
+        ) : (
+          <Tag color="blue">Jenkins</Tag>
+        ),
     },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
@@ -284,7 +354,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       title: '状态',
       dataIndex: 'status',
       width: 100,
-      render: (s: PipelineRunStatus) => <StatusTag status={s} />,
+      render: (s: PipelineRunStatus) => <StatusTag status={s} text={BUILD_STATUS_TEXT[s]} />,
     },
     {
       title: '耗时',
@@ -295,10 +365,13 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     {
       title: '操作',
       key: 'actions',
-      fixed: 'right' as const,
-      width: 190,
+      width: 260,
+      align: 'right',
       render: (_, record) => (
-        <Space size={4}>
+        <Space
+          size={4}
+          style={{ display: 'flex', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}
+        >
           <Button
             size="small"
             icon={<FileTextOutlined />}
@@ -306,6 +379,15 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           >
             阶段 / 日志
           </Button>
+          {record.provider === 'dag' && (
+            <Button
+              size="small"
+              icon={<PartitionOutlined />}
+              onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+            >
+              查看 DAG
+            </Button>
+          )}
           {canDeploy && record.status === 'success' && (
             <Tooltip title={onDeploy ? '前往部署模板，通过 GitOps 发布镜像' : '已构建产物可交付：前往部署控制台'}>
               <Button
@@ -325,17 +407,38 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   ]
 
   return (
-    <Card
-      title={`流水线${applicationName ? ` · ${applicationName}` : ''}`}
-      extra={
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => {
-            void queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
-            void pipelineQuery.refetch()
-          }} />
+    <div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          marginBottom: 16,
+        }}
+      >
+        <Typography.Text strong style={{ fontSize: 14, color: ui.textPrimary }}>
+          流水线{applicationName ? ` · ${applicationName}` : ''}
+        </Typography.Text>
+        <Space wrap>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => {
+              void queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+              void pipelineQuery.refetch()
+            }}
+          >
+            刷新
+          </Button>
           {pipeline && canManage && (
             <Button icon={<EditOutlined />} onClick={openConfig}>
               修改配置
+            </Button>
+          )}
+          {pipeline?.provider === 'dag' && canManage && (
+            <Button icon={<PartitionOutlined />} onClick={() => navigate(`/pipelines/dag/${pipeline.id}/edit`)}>
+              编排画布
             </Button>
           )}
           {pipeline && canTrigger && (
@@ -349,176 +452,79 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             </Button>
           )}
         </Space>
-      }
-    >
-      {pipelineQuery.isLoading ? null : pipeline ? (
+      </div>
+      {pipelineQuery.isLoading ? (
+        <Skeleton active paragraph={{ rows: 4 }} />
+      ) : pipelineQuery.isError ? (
+        isNotFound(pipelineQuery.error) ? (
+          <EmptyState description={emptyPipelineHint} />
+        ) : (
+          <Alert
+            type="error"
+            showIcon
+            message="流水线加载失败"
+            description={extractErrorMessage(pipelineQuery.error)}
+            action={
+              <Button size="small" loading={pipelineQuery.isFetching} onClick={() => void pipelineQuery.refetch()}>
+                重试
+              </Button>
+            }
+          />
+        )
+      ) : pipeline ? (
         <>
-          <Descriptions
-            bordered
-            size="small"
-            column={{ xs: 1, sm: 2, md: 3 }}
-            style={{ marginBottom: 16 }}
-          >
-            <Descriptions.Item label="Jenkins Job">
-              <Typography.Text code>{pipeline.jenkins_job_name}</Typography.Text>
-            </Descriptions.Item>
-            <Descriptions.Item label="默认参数">
-              {Object.entries(pipeline.jenkins_params ?? {}).length === 0
-                ? '-'
-                : Object.entries(pipeline.jenkins_params)
-                    .map(([k, v]) => `${k}=${v}`)
-                    .join(' ')}
-            </Descriptions.Item>
-            <Descriptions.Item label="自动触发">
-              {pipeline.auto_trigger ? (
-                <StatusPill tone="success">Git push 自动构建</StatusPill>
-              ) : (
-                <StatusPill tone="neutral">仅手动触发</StatusPill>
-              )}
-            </Descriptions.Item>
-          </Descriptions>
-          <ResizableTable<PipelineRun>
+          <RulesBar pipeline={pipeline} />
+          <Table<PipelineRun>
             rowKey="id"
             size="middle"
             columns={columns}
             dataSource={runsQuery.data?.items ?? []}
             loading={runsQuery.isFetching && !runsQuery.data}
+            scroll={{ x: 'max-content' }}
             rowClassName={(r) => (r.id === highlightRunId ? 'pipeline-row-highlight' : '')}
             pagination={{
               pageSize: 20,
               hideOnSinglePage: true,
               showTotal: (t) => `共 ${t} 次构建`,
             }}
-            locale={{ emptyText: '暂无构建记录' }}
+            locale={{ emptyText: <EmptyState description="暂无构建记录，点击右上角「立即构建」触发第一次构建" /> }}
           />
         </>
       ) : (
-        <Typography.Text type="secondary">
-          该应用尚未配置流水线{canManage ? '，点击右上角「配置流水线」关联 Jenkins Job' : '，请联系管理员配置'}
-        </Typography.Text>
+        <EmptyState description={emptyPipelineHint} />
       )}
 
-      <Modal
-        title={pipeline ? '修改流水线配置' : '配置流水线'}
+      <PipelineConfigModal
         open={configOpen}
+        pipeline={pipeline}
+        canManage={canManage}
+        submitting={saveMutation.isPending}
+        form={configForm}
+        baseImageOptions={baseImageOptions}
+        baseImageLoading={baseImageOptionsQuery.isLoading}
+        baseImageError={baseImageOptionsQuery.isError}
+        buildCredentialOptions={buildCredOptionsQuery.data ?? []}
+        buildCredentialLoading={buildCredOptionsQuery.isLoading}
+        buildCredentialError={buildCredOptionsQuery.isError}
         onCancel={() => setConfigOpen(false)}
-        onOk={() => configForm.submit()}
-        confirmLoading={saveMutation.isPending}
-        okText="保存"
-        cancelText="取消"
-        destroyOnClose
-        width={560}
-      >
-        <Form<PipelineFormValues>
-          form={configForm}
-          layout="vertical"
-          initialValues={{ auto_trigger: false }}
-          onFinish={(values) => saveMutation.mutate(values)}
-        >
-          <Form.Item
-            name="jenkins_job_name"
-            label="Jenkins Job 名"
-            rules={[{ required: true, message: 'Jenkins Job 名不能为空' }]}
-            extra="支持文件夹路径，如 team/user-service"
-          >
-            <Input placeholder="user-service/build" />
-          </Form.Item>
-          <Form.Item label="默认构建参数" style={{ marginBottom: 0 }}>
-            <Form.List name="params">
-              {(fields, { add, remove }) => (
-                <>
-                  {fields.map((field) => (
-                    <Space key={field.key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
-                      <Form.Item name={[field.name, 'key']} noStyle>
-                        <Input placeholder="参数名，如 BRANCH" style={{ width: 180 }} />
-                      </Form.Item>
-                      <Form.Item name={[field.name, 'value']} noStyle>
-                        <Input placeholder="值，如 main" style={{ width: 220 }} />
-                      </Form.Item>
-                      <Button type="text" danger onClick={() => remove(field.name)}>
-                        删除
-                      </Button>
-                    </Space>
-                  ))}
-                  <Button type="dashed" block icon={<DownOutlined />} onClick={() => add({ key: '', value: '' })}>
-                    添加参数
-                  </Button>
-                </>
-              )}
-            </Form.List>
-          </Form.Item>
-          <Form.Item
-            name="auto_trigger"
-            label="Git push 自动触发"
-            valuePropName="checked"
-            extra="开启后，代码推送到匹配的仓库时自动触发构建（需平台配置 Git Webhook）"
-          >
-            <Switch />
-          </Form.Item>
-        </Form>
-      </Modal>
+        onSubmit={(values) => saveMutation.mutate(values)}
+        onEnterCanvas={() => {
+          canvasRedirectRef.current = true
+          configForm.submit()
+        }}
+      />
 
-      <Modal
-        title="触发构建"
+      <TriggerBuildModal
         open={triggerOpen}
+        form={triggerForm}
+        pipeline={pipeline}
+        gitRefs={gitRefsQuery.data}
+        gitRefsFetching={gitRefsQuery.isFetching}
+        gitRefsError={gitRefsQuery.error}
+        submitting={triggerMutation.isPending}
         onCancel={() => setTriggerOpen(false)}
-        onOk={() => triggerForm.submit()}
-        confirmLoading={triggerMutation.isPending}
-        okText="触发"
-        cancelText="取消"
-        destroyOnClose
-        width={560}
-      >
-        <p style={{ color: 'var(--ud-text-tertiary)' }}>
-          选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：
-          {pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
-        </p>
-        <Form<TriggerFormValues> form={triggerForm} layout="vertical" onFinish={(values) => triggerMutation.mutate(values)}>
-          <Form.Item
-            name="branch_tag"
-            label="分支 / Tag"
-            extra={
-              gitRefsQuery.isError
-                ? `分支/Tag 列表读取失败：${extractErrorMessage(gitRefsQuery.error)}；可在下方手动添加 TAG 参数`
-                : '从源码仓库分支与 Tag 中选择，选中值自动作为 TAG 构建参数'
-            }
-          >
-            <Select
-              showSearch
-              allowClear
-              optionFilterProp="label"
-              loading={gitRefsQuery.isFetching}
-              placeholder={gitRefsQuery.isFetching ? '正在读取分支/Tag 列表' : '选择分支或 Tag（可选）'}
-              options={gitRefGroups}
-              notFoundContent={gitRefsQuery.isFetching ? '加载中' : '暂无可选分支/Tag'}
-            />
-          </Form.Item>
-          <Form.Item label="覆盖参数" style={{ marginBottom: 0 }}>
-            <Form.List name="params">
-              {(fields, { add, remove }) => (
-                <>
-                  {fields.map((field) => (
-                    <Space key={field.key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
-                      <Form.Item name={[field.name, 'key']} noStyle>
-                        <Input placeholder="参数名" style={{ width: 180 }} />
-                      </Form.Item>
-                      <Form.Item name={[field.name, 'value']} noStyle>
-                        <Input placeholder="值" style={{ width: 220 }} />
-                      </Form.Item>
-                      <Button type="text" danger onClick={() => remove(field.name)}>
-                        删除
-                      </Button>
-                    </Space>
-                  ))}
-                  <Button type="dashed" block icon={<DownOutlined />} onClick={() => add({ key: '', value: '' })}>
-                    添加参数
-                  </Button>
-                </>
-              )}
-            </Form.List>
-          </Form.Item>
-        </Form>
-      </Modal>
+        onSubmit={(values) => triggerMutation.mutate(values)}
+      />
 
       {logsRun && (
         <BuildLogDrawer
@@ -533,174 +539,6 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           }}
         />
       )}
-    </Card>
-  )
-}
-
-interface BuildLogDrawerProps {
-  run: PipelineRun
-  onClose: () => void
-  onRunUpdate: (run: PipelineRun) => void
-}
-
-// 与后端 FailureDetail.FormatLines 同构：诊断行本地即时渲染，轮询返回后覆盖
-function formatFailureLines(
-  detail: NonNullable<PipelineRun['failure_detail']>,
-  runId: string,
-): string[] {
-  const lines: string[] = []
-  const push = (prefix: string, value?: string) => {
-    if (value) lines.push(`${prefix} ${value}`)
-  }
-  push('[失败原因]', detail.summary)
-  push('[失败阶段]', detail.stage)
-  push('[原因来源]', detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断')
-  if (detail.method && detail.path) push('[请求信息]', `${detail.method} ${detail.path}`)
-  if (detail.upstream_status) push('[返回状态]', `HTTP ${detail.upstream_status}`)
-  if (detail.source === 'jenkins') push('[Jenkins 原因]', detail.evidence)
-  else push('[推断原因]', detail.evidence)
-  push('[处理建议]', detail.suggestion)
-  push('[追踪编号]', `request_id=${detail.request_id ?? '-'} run_id=${runId}`)
-  return lines
-}
-
-export function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProps) {
-  const runQuery = useQuery({
-    queryKey: ['pipeline-run-detail', run.id],
-    queryFn: () => getPipelineRunStatus(run.id),
-    refetchInterval: (query) => {
-      const status = query.state.data?.status ?? run.status
-      return status === 'pending' || status === 'running' ? 3000 : false
-    },
-    retry: false,
-  })
-  const currentRun = runQuery.data ?? run
-  const [lines, setLines] = useState<string[]>([])
-  const [status, setStatus] = useState<PipelineRunStatus>(run.status)
-  // 诊断信息与引擎日志分开存放：不进字节偏移轮询，避免重复或漏行
-  const [diagnostics, setDiagnostics] = useState<string[]>([])
-  const [fetchError, setFetchError] = useState<string>('')
-  const offsetRef = useRef(0)
-  const pollingRef = useRef(false)
-
-  const isActiveRun = currentRun.status === 'pending' || currentRun.status === 'running'
-
-  const poll = useCallback(async () => {
-    if (pollingRef.current) return
-    pollingRef.current = true
-    try {
-      const result = await getPipelineRunLogs(run.id, offsetRef.current)
-      if (result.diagnostics && result.diagnostics.length > 0) {
-        setDiagnostics(result.diagnostics)
-      }
-      setFetchError(result.log_fetch_error ?? '')
-      if (result.lines.length > 0) {
-        setLines((prev) => [...prev, ...result.lines])
-        offsetRef.current = result.next
-      }
-      if (result.status !== status) {
-        setStatus(result.status)
-        onRunUpdate({ ...run, status: result.status })
-      }
-    } catch (error) {
-      setFetchError(extractErrorMessage(error))
-    } finally {
-      pollingRef.current = false
-    }
-  }, [run, status, onRunUpdate])
-
-  useEffect(() => {
-    offsetRef.current = 0
-    setLines([])
-    setDiagnostics(run.failure_detail ? formatFailureLines(run.failure_detail, run.id) : [])
-    setStatus(run.status)
-    void poll()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run.id])
-
-  useEffect(() => {
-    if (!isActiveRun) return
-    const timer = window.setInterval(() => void poll(), 2000)
-    return () => window.clearInterval(timer)
-  }, [isActiveRun, poll])
-
-  useEffect(() => {
-    if (!isActiveRun) void poll()
-    // 终态到达时补取最后一段日志。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActiveRun])
-
-  const meta = runStatusTone[currentRun.status]
-  const detail = currentRun.failure_detail
-  // 复制全部：失败诊断 + 追踪编号 + 构建日志
-  const copyText = [...diagnostics, ...lines].join('\n')
-
-  return (
-    <Drawer
-      className="ud-build-log-drawer"
-      title={
-        <Space>
-          <span>构建详情 · {currentRun.jenkins_build_id > 0 ? `#${currentRun.jenkins_build_id}` : '未创建构建'}</span>
-          <StatusPill tone={meta} pulsing={meta === 'running'}>
-            {runStatusText[currentRun.status]}
-          </StatusPill>
-          {!isActiveRun && <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>已结束（日志快照）</span>}
-          {isActiveRun && <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>每 2s 自动刷新</span>}
-        </Space>
-      }
-      open
-      onClose={onClose}
-      width="min(1100px, 95vw)"
-      destroyOnClose
-    >
-      {runQuery.isError && <Alert type="warning" message={extractErrorMessage(runQuery.error)} />}
-      <PipelineStages key={run.id} runId={run.id} active={isActiveRun} hasBuild={currentRun.jenkins_build_id > 0} />
-      <Typography.Title level={5}>完整构建日志</Typography.Title>
-      {detail && (
-        <Alert
-          type="error"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message={detail.summary || '构建失败'}
-          description={
-            <Space direction="vertical" size={2}>
-              <span>失败阶段：{detail.stage}</span>
-              <span>
-                原因来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
-                {detail.upstream_status ? `（HTTP ${detail.upstream_status}）` : ''}
-                {detail.method && detail.path ? ` · ${detail.method} ${detail.path}` : ''}
-              </span>
-              {detail.suggestion && <span>建议：{detail.suggestion}</span>}
-              {detail.request_id && <span style={{ fontSize: 12 }}>追踪编号：request_id={detail.request_id} run_id={run.id}</span>}
-            </Space>
-          }
-        />
-      )}
-      {fetchError && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message={`拉取构建日志失败：${fetchError}`}
-        />
-      )}
-      {diagnostics.length > 0 && (
-        <pre
-          style={{
-            background: 'color-mix(in srgb, var(--ud-error) 6%, transparent)',
-            border: '1px solid color-mix(in srgb, var(--ud-error) 25%, transparent)',
-            borderRadius: 6,
-            padding: '8px 12px',
-            fontSize: 12,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-all',
-            marginBottom: 12,
-          }}
-        >
-          {diagnostics.join('\n')}
-        </pre>
-      )}
-      <LogViewer lines={lines} copyText={copyText} height="calc(100vh - 160px)" />
-    </Drawer>
+    </div>
   )
 }

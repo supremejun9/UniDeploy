@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -260,5 +261,49 @@ func TestJenkinsClientNotConfigured(t *testing.T) {
 	}
 	if _, err := client.BuildJob(context.Background(), "demo", nil); err == nil {
 		t.Fatal("未配置时触发构建应报错")
+	}
+}
+
+// SubmitBuild 只提交不等待：POST 201 后立即返回 queue URL（<100ms），
+// 即使 queue api/json 迟迟不给 executable；ResolveQueue 对该 URL 解析出构建号
+func TestSubmitBuildReturnsQueueURLImmediately(t *testing.T) {
+	var queueHits int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/job/slow/buildWithParameters", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/queue/item/1/")
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/queue/item/1/api/json", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&queueHits, 1)
+		time.Sleep(500 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"executable": {"number": 42}}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	client := NewClient(server.URL, "user", "token")
+	start := time.Now()
+	queueURL, err := client.SubmitBuild(context.Background(), "slow", map[string]string{"BRANCH": "main"})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if !strings.Contains(queueURL, "/queue/item/1/") {
+		t.Fatalf("应返回 queue URL，实际 %q", queueURL)
+	}
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("SubmitBuild 应立即返回（<100ms），实际 %v", elapsed)
+	}
+
+	buildID, err := client.ResolveQueue(context.Background(), queueURL)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if buildID != 42 {
+		t.Fatalf("应解析出构建号 42，实际 %d", buildID)
+	}
+	// 首次轮询即返回 executable=42，应停止轮询（恰好 1 次请求）
+	if got := atomic.LoadInt32(&queueHits); got != 1 {
+		t.Fatalf("ResolveQueue 应恰好请求 1 次 queue api/json，实际 %d", got)
 	}
 }

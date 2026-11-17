@@ -22,10 +22,13 @@ const PendingApprovalsPage = lazy(() => import('../pages/PendingApprovals'))
 const ArtifactsPage = lazy(() => import('../pages/Artifacts'))
 const EnvironmentsPage = lazy(() => import('../pages/Environments'))
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'))
+const PipelineDagEditorPage = lazy(() => import('../pages/PipelineDagEditorPage'))
+const PipelineDagRunPage = lazy(() => import('../pages/PipelineDagRunPage'))
 
-export const router = createBrowserRouter([
-  { path: '/login', element: <LoginPage /> },
-  { path: '/oauth2/callback', element: <OAuthCallbackPage /> },
+export const router = createBrowserRouter(
+  [
+    { path: '/login', element: <LoginPage /> },
+    { path: '/oauth2/callback', element: <OAuthCallbackPage /> },
   {
     path: '/',
     element: <ProtectedRoute />,
@@ -38,7 +41,16 @@ export const router = createBrowserRouter([
           { path: 'applications', element: <LazyPage><ApplicationListPage /></LazyPage> },
           { path: 'applications/:id', element: <LazyPage><ApplicationDetailPage /></LazyPage> },
           { path: 'deployments', element: <LazyPage><DeploymentConsolePage /></LazyPage> },
-          // 旧路由兼容：部署历史与构建记录合并为发布记录聚合页
+          {
+            path: 'pipelines/dag/:pipelineId/edit',
+            element: <PermRoute perm={PERM.PipelinesConfigure} />,
+            children: [{ index: true, element: <LazyPage><PipelineDagEditorPage /></LazyPage> }],
+          },
+          {
+            path: 'pipelines/dag-runs/:runId',
+            element: <PermRoute perm={PERM.PipelinesView} />,
+            children: [{ index: true, element: <LazyPage><PipelineDagRunPage /></LazyPage> }],
+          },          // 旧路由兼容：部署历史与构建记录合并为发布记录聚合页
           { path: 'deployments/history', element: <Navigate to="/records?tab=deploys" replace /> },
           { path: 'pipelines', element: <Navigate to="/records?tab=builds" replace /> },
           { path: 'records', element: <LazyPage><RecordsPage /></LazyPage> },
@@ -106,4 +118,7 @@ export const router = createBrowserRouter([
     ],
   },
   { path: '*', element: <NotFoundPage /> },
-])
+  ],
+  // opt-in React Router v7 future flags：消除升级警告（v7_startTransition 在 RouterProvider 上配置）
+  { future: { v7_relativeSplatPath: true } },
+)

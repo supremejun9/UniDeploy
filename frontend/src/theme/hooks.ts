@@ -17,12 +17,11 @@ function usePrefersReducedMotion(): boolean {
 // 数字滚动增长：从 0 缓动到 target；reduced-motion 时直接显示目标值
 export function useCountUp(
   target: number,
-  options?: { duration?: number; enabled?: boolean; precision?: number },
+  options?: { duration?: number; enabled?: boolean },
 ): number {
   const reduced = usePrefersReducedMotion()
   const duration = options?.duration ?? 800
   const enabled = options?.enabled ?? true
-  const precision = options?.precision ?? 0
   // 当前显示值：target 变化时从这里续滚，不回 0 重滚
   const fromRef = useRef(0)
   const [value, setValue] = useState(enabled && !reduced ? 0 : target)
@@ -41,18 +40,14 @@ export function useCountUp(
       if (start === null) start = now
       const p = Math.min(Math.max((now - start) / duration, 0), 1)
       const eased = 1 - Math.pow(1 - p, 3)
-      const rounded = Number((from + (target - from) * eased).toFixed(precision))
-      // 动画保留指标精度，并限制在起点与终点之间，避免取整越界后再回落。
-      const next = p < 1
-        ? Math.min(Math.max(from, target), Math.max(Math.min(from, target), rounded))
-        : target
+      const next = p < 1 ? Math.round(from + (target - from) * eased) : target
       fromRef.current = next
       setValue(next)
       if (p < 1) raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [target, duration, enabled, reduced, precision])
+  }, [target, duration, enabled, reduced])
 
   return value
 }

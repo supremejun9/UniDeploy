@@ -87,7 +87,9 @@ func BuiltinPermissions(role string) []string {
 	if perms, ok := builtinRolePermissions[role]; ok {
 		return perms
 	}
-	return builtinRolePermissions[RoleDeveloper]
+	// 5.4 fail-closed：未知角色（数据旁路/篡改产物）返回空权限集并拒绝，
+	// 不回退 developer 全套权限；合法主角色恒为内置四角色之一
+	return nil
 }
 
 // Role 角色（is_system 的内置角色不可修改/删除）

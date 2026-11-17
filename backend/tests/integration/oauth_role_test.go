@@ -14,8 +14,20 @@ import (
 )
 
 // startFakeOIDC 模拟 IdP：/token 签发固定 access_token，/userinfo 返回
-// 指定用户名与 groups（按 Authorization 校验模拟真实令牌流程）
+// 指定用户名与 groups（sub 与用户名相同；按 Authorization 校验模拟真实令牌流程）
 func startFakeOIDC(t *testing.T, username string, groups []string) *httptest.Server {
+	t.Helper()
+	return startFakeOIDCWith(t, map[string]any{
+		"sub":                username,
+		"preferred_username": username,
+		"email":              username + "@example.com",
+		"groups":             groups,
+	})
+}
+
+// startFakeOIDCWith 同 startFakeOIDC，userinfo 负载完全由调用方指定
+// （sub/id/preferred_username/email 等可缺省或取任意类型）
+func startFakeOIDCWith(t *testing.T, userinfo map[string]any) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
@@ -28,12 +40,7 @@ func startFakeOIDC(t *testing.T, username string, groups []string) *httptest.Ser
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		payload, err := json.Marshal(map[string]any{
-			"sub":                username,
-			"preferred_username": username,
-			"email":              username + "@example.com",
-			"groups":             groups,
-		})
+		payload, err := json.Marshal(userinfo)
 		if err != nil {
 			t.Fatalf("编码 userinfo 失败: %v", err)
 		}
@@ -45,20 +52,29 @@ func startFakeOIDC(t *testing.T, username string, groups []string) *httptest.Ser
 }
 
 // newOAuthService 构造启用 OAuth2 的 AuthService：端点指向 fake IdP，
-// AdminGroups 与 JIT 开通已启用（未配置邮箱白名单 = 不限制）
-func newOAuthService(t *testing.T, idpURL string) *service.AuthService {
+// AdminGroups 与 JIT 开通已启用（未配置邮箱白名单 = 不限制）；mutate 可覆盖配置
+func newOAuthService(t *testing.T, idpURL string, mutate ...func(*config.OAuth2Config)) *service.AuthService {
 	t.Helper()
 	cfg := &config.Config{}
-	cfg.OAuth2.Enabled = true
-	cfg.OAuth2.ClientID = "test-client"
-	cfg.OAuth2.ClientSecret = "test-secret"
-	cfg.OAuth2.AuthURL = idpURL + "/auth"
-	cfg.OAuth2.TokenURL = idpURL + "/token"
-	cfg.OAuth2.UserInfoURL = idpURL + "/userinfo"
-	cfg.OAuth2.RedirectURL = "http://localhost/callback"
-	cfg.OAuth2.AdminGroups = []string{"platform-admins"}
-	cfg.OAuth2.JITEnabled = true
+	cfg.OAuth2 = oauthTestConfig(idpURL)
+	for _, m := range mutate {
+		m(&cfg.OAuth2)
+	}
 	return service.NewAuthService(cfg, repository.NewUserRepository(testDB), testJWT)
+}
+
+func oauthTestConfig(idpURL string) config.OAuth2Config {
+	return config.OAuth2Config{
+		Enabled:      true,
+		ClientID:     "test-client",
+		ClientSecret: "test-secret",
+		AuthURL:      idpURL + "/auth",
+		TokenURL:     idpURL + "/token",
+		UserInfoURL:  idpURL + "/userinfo",
+		RedirectURL:  "http://localhost/callback",
+		AdminGroups:  []string{"platform-admins"},
+		JITEnabled:   true,
+	}
 }
 
 func seedLocalUser(t *testing.T, username string, role string) *model.User {
@@ -68,6 +84,17 @@ func seedLocalUser(t *testing.T, username string, role string) *model.User {
 		t.Fatalf("创建本地用户失败: %v", err)
 	}
 	return u
+}
+
+// bindAndLogin 管理员先将 IdP subject 绑定到已有账号（存量账号迁移路径，
+// 未绑定的同名账号会被拒绝登录），再走 SSO 回调
+func bindAndLogin(t *testing.T, idpURL string, user *model.User, subject string) (*service.LoginResult, error) {
+	t.Helper()
+	svc := newOAuthService(t, idpURL)
+	if _, err := svc.BindOAuthIdentity(context.Background(), user.ID, subject, "admin-user"); err != nil {
+		t.Fatalf("绑定 SSO 身份失败: %v", err)
+	}
+	return svc.OAuth2Callback(context.Background(), "code")
 }
 
 func roleOfUser(t *testing.T, userID string) string {
@@ -112,7 +139,7 @@ func TestOAuth2FirstLoginRolesByGroups(t *testing.T) {
 	}
 }
 
-// 场景 2：已有账号再次 SSO 登录，users.role 保持本地值——
+// 场景 2：已有账号（经管理员绑定 SSO 身份）再次 SSO 登录，users.role 保持本地值——
 // IdP groups 命中 admin 不提权，未命中也不降级
 func TestOAuth2ExistingLoginKeepsRole(t *testing.T) {
 	dev := seedLocalUser(t, "sso-existing-dev", model.RoleDeveloper)
@@ -120,7 +147,7 @@ func TestOAuth2ExistingLoginKeepsRole(t *testing.T) {
 
 	// developer 账号 + groups 含 admin 组：不应被提权
 	idpPromote := startFakeOIDC(t, "sso-existing-dev", []string{"platform-admins"})
-	res, err := newOAuthService(t, idpPromote.URL).OAuth2Callback(context.Background(), "code")
+	res, err := bindAndLogin(t, idpPromote.URL, dev, "sso-existing-dev")
 	if err != nil {
 		t.Fatalf("SSO 登录失败: %v", err)
 	}
@@ -133,7 +160,7 @@ func TestOAuth2ExistingLoginKeepsRole(t *testing.T) {
 
 	// admin 账号 + groups 未命中：不应被降级（修复前此处会被打回 developer）
 	idpDemote := startFakeOIDC(t, "sso-existing-admin", []string{"developers"})
-	res2, err := newOAuthService(t, idpDemote.URL).OAuth2Callback(context.Background(), "code")
+	res2, err := bindAndLogin(t, idpDemote.URL, localAdmin, "sso-existing-admin")
 	if err != nil {
 		t.Fatalf("SSO 登录失败: %v", err)
 	}
@@ -166,7 +193,7 @@ func TestOAuth2LoginPreservesPromotionAndCustomRoles(t *testing.T) {
 
 	// 两者 SSO 登录时 groups 均命中 AdminGroups：本地角色与自定义角色都必须原样保留
 	idpPromoted := startFakeOIDC(t, "sso-promoted", []string{"platform-admins"})
-	res, err := newOAuthService(t, idpPromoted.URL).OAuth2Callback(context.Background(), "code")
+	res, err := bindAndLogin(t, idpPromoted.URL, promoted, "sso-promoted")
 	if err != nil {
 		t.Fatalf("SSO 登录失败: %v", err)
 	}
@@ -178,7 +205,7 @@ func TestOAuth2LoginPreservesPromotionAndCustomRoles(t *testing.T) {
 	}
 
 	idpCustom := startFakeOIDC(t, "sso-custom", []string{"platform-admins"})
-	res2, err := newOAuthService(t, idpCustom.URL).OAuth2Callback(context.Background(), "code")
+	res2, err := bindAndLogin(t, idpCustom.URL, custom, "sso-custom")
 	if err != nil {
 		t.Fatalf("SSO 登录失败: %v", err)
 	}

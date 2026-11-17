@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Descriptions, Input, Modal, Space, Spin, Tag, Typography } from 'antd'
+import { Alert, Button, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
 import {
   getApplicationValues,
   saveApplicationValues,
@@ -117,7 +117,7 @@ export default function DeploymentTemplatePanel({
         description="接管绑定已失效，请先核对 GitOps 仓库和登记状态。"
       />
     )
-  if (query.isLoading && !snapshot) return <Spin />
+  if (query.isLoading && !snapshot) return <Skeleton active paragraph={{ rows: 4 }} title={false} />
   if (!snapshot)
     return (
       <Alert
@@ -222,18 +222,16 @@ export default function DeploymentTemplatePanel({
         </Button>
         {dirty ? <Tag color="orange">未提交修改</Tag> : <Tag>与已加载版本一致</Tag>}
       </Space>
+      {/* 原型：暗色主题 YAML 代码块，预览与编辑共用同一视觉 */}
       <Input.TextArea
         aria-label="values YAML"
+        className="ud-yaml-dark"
         value={content}
         readOnly={!editing || mutation.isPending}
         spellCheck={false}
         onChange={(e) => setContent(e.target.value)}
         autoSize={{ minRows: 22, maxRows: 40 }}
-        style={{
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-          fontSize: 13,
-          tabSize: 2,
-        }}
+        style={{ tabSize: 2 }}
       />
       <Modal
         title="确认同步 GitLab"
@@ -248,7 +246,7 @@ export default function DeploymentTemplatePanel({
         onCancel={() => setReview(false)}
         onOk={() => mutation.mutate()}
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+        <Space direction="vertical" style={{ width: '100%' }} size={16}>
           <Alert
             type="warning"
             showIcon

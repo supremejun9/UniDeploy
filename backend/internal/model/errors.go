@@ -9,7 +9,9 @@ var (
 	ErrPipelineNotFound    = errors.New("pipeline not found")
 	ErrPipelineRunNotFound = errors.New("pipeline run not found")
 	ErrApprovalNotFound    = errors.New("approval not found")
-	ErrNotAnApprover       = errors.New("current user is not an approver")
+	// ErrPipelineRunNodeNotFound 流水线运行节点行不存在（审批接口归属判定）
+	ErrPipelineRunNodeNotFound = errors.New("pipeline run node not found")
+	ErrNotAnApprover           = errors.New("current user is not an approver")
 	// ErrCannotApproveOwnDeployment 审批人试图审批自己发起的部署（自审批，越权）
 	ErrCannotApproveOwnDeployment = errors.New("cannot approve own deployment")
 	ErrCredentialNotFound         = errors.New("credential not found")

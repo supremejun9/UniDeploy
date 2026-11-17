@@ -1,0 +1,561 @@
+import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { SettingOutlined } from '@ant-design/icons'
+import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Tag, Typography, message } from 'antd'
+import { buildNotifyScript, metaOfNode } from '../dagMeta'
+import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
+import { listUsers } from '../../../api/users'
+import { extractErrorMessage } from '../../../api/client'
+import GitRefSelect from './GitRefSelect'
+import type { Stage } from './stageModel'
+import type { DagFlowNode, DagNodeData } from './types'
+
+interface PropertiesPanelProps {
+  selected: DagFlowNode | null
+  /** 属性变更即回写画布节点 data（保存时统一转换提交） */
+  onChange: (patch: Partial<DagNodeData>) => void
+  /** 泳道阶段候选与当前所属列：提供后显示「所属阶段」下拉 */
+  stages?: Stage[]
+  stageId?: string | null
+  onStageChange?: (stageId: string) => void
+  /** 所属流水线：git_clone 节点拉取真实分支/Tag 列表用 */
+  pipelineId?: string
+  /** 节点重命名回调（编辑器模式提供；返回是否成功）；缺省时隐藏改名输入框（如只读复用场景） */
+  onRename?: (newName: string) => boolean
+}
+
+/** 审批人候选中的可选项角色（与平台内置角色一致，value 即角色名） */
+const APPROVER_ROLE_OPTIONS = ['admin', 'ops', 'developer']
+
+// 与后端 executors/ssh_deploy.go 白名单同源，前端先拦一道减少无效提交
+const SSH_HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
+const SSH_USER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/
+
+/** ssh_deploy 字段即时校验：返回 { 字段名: 错误文案 }，无错误为空对象（端口可缺省默认 22） */
+function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {
+  const strOf = (key: string): string => {
+    const v = config[key]
+    return typeof v === 'string' ? v : ''
+  }
+  const errors: Record<string, string> = {}
+  if (!strOf('host')) errors.host = '请输入主机'
+  else if (!SSH_HOST_RE.test(strOf('host'))) errors.host = '主机需为合法域名或 IPv4'
+  const port = strOf('port')
+  if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) errors.port = '端口需为 1-65535 的数字'
+  if (!strOf('username')) errors.username = '请输入用户名'
+  else if (!SSH_USER_RE.test(strOf('username'))) errors.username = '用户名仅允许字母、数字与 . _ -'
+  if ((strOf('auth_type') || 'password') === 'password') {
+    if (!strOf('password')) errors.password = '请输入密码'
+  } else if (!strOf('private_key')) {
+    errors.private_key = '请输入私钥内容'
+  }
+  return errors
+}
+
+/** 右侧属性面板：按节点类型/变体渲染对应 config 表单 + 所属阶段下拉，变更实时同步画布 */
+export default function PropertiesPanel({ selected, onChange, stages, stageId, onStageChange, pipelineId, onRename }: PropertiesPanelProps) {
+  const [testing, setTesting] = useState(false)
+  const [sshTesting, setSshTesting] = useState(false)
+  // ssh_deploy 字段失焦后才显示对应错误（避免一进来满屏红），点「测试连接」时全量展示
+  const [sshTouched, setSshTouched] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    setSshTouched({})
+  }, [selected?.id])
+  // 节点名输入框草稿：切换选中节点时同步为当前名，失焦/回车提交校验
+  const [nameDraft, setNameDraft] = useState(selected?.data.nodeName ?? '')
+  useEffect(() => {
+    setNameDraft(selected?.data.nodeName ?? '')
+  }, [selected?.data.nodeName])
+  // 审批人候选：平台用户搜索选择（能编辑流水线的角色均有 users:view 权限）
+  const usersQuery = useQuery({
+    queryKey: ['users'],
+    queryFn: () => listUsers(),
+    enabled: selected?.data.nodeType === 'approval',
+    retry: false,
+  })
+  if (!selected) {
+    return (
+      <aside className="ud-properties" data-testid="properties-empty">
+        <div className="ud-properties-head">
+          <span>属性配置</span>
+          <span className="ud-properties-status">未选中节点</span>
+        </div>
+        <div className="ud-properties-empty">
+          <SettingOutlined />
+          <p>选中画布上的节点可编辑其配置参数</p>
+        </div>
+      </aside>
+    )
+  }
+  const config = selected.data.config
+  const meta = metaOfNode(selected.data.nodeType, config)
+  const isNotify = config.preset === 'notify'
+  const str = (key: string): string => {
+    const v = config[key]
+    return typeof v === 'string' ? v : ''
+  }
+  const setConfig = (key: string, value: unknown) =>
+    onChange({ config: { ...config, [key]: value } })
+  // 通知变体：Webhook/消息内容变更时同步合成执行脚本（后端 ShellExecutor 只认 config.script）
+  const setNotify = (patch: { webhook_url?: string; message?: string }) => {
+    const webhook_url = patch.webhook_url ?? str('webhook_url')
+    const message = patch.message ?? str('message')
+    onChange({
+      config: { ...config, webhook_url, message, script: buildNotifyScript(webhook_url, message) },
+    })
+  }
+  const sshErrors = selected.data.nodeType === 'ssh_deploy' ? sshFieldErrors(config) : {}
+  const sshItemProps = (key: string) =>
+    sshTouched[key] && sshErrors[key]
+      ? ({ validateStatus: 'error' as const, help: sshErrors[key] } as const)
+      : {}
+  const touchSsh = (key: string) => setSshTouched((t) => ({ ...t, [key]: true }))
+  // 「已配置」掩码标记：当前认证方式对应的凭证非空即视为已配置（不展示明文）
+  const sshCredConfigured =
+    ((str('auth_type') || 'password') === 'password' ? str('password') : str('private_key')).trim().length > 0
+
+  return (
+    <aside className="ud-properties">
+      <div className="ud-properties-head">
+        <span>属性配置</span>
+        <span className="ud-properties-status">{selected.data.nodeName}</span>
+      </div>
+      <Typography.Paragraph type="secondary" style={{ fontSize: 11, marginBottom: 12 }}>
+        {meta.hint}
+      </Typography.Paragraph>
+      <Form layout="vertical" size="small" component={false}>
+        {onRename && (
+          <Form.Item label="节点名" style={{ marginBottom: 10 }}>
+            <Input
+              data-testid="prop-node-name"
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onBlur={() => {
+                if (nameDraft.trim() !== selected.data.nodeName) onRename(nameDraft)
+              }}
+              onPressEnter={(e) => (e.target as HTMLInputElement).blur()}
+            />
+          </Form.Item>
+        )}
+        {stages && onStageChange && (
+          <Form.Item label="所属阶段（列）" style={{ marginBottom: 10 }}>
+            <Select
+              data-testid="prop-stage"
+              value={stageId ?? undefined}
+              onChange={onStageChange}
+              options={stages.map((s) => ({ value: s.id, label: s.name }))}
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+        )}
+        {selected.data.nodeType === 'notify' && (
+          <>
+            <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-notify-webhook"
+                placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"
+                value={str('webhook_url')}
+                onChange={(e) => setConfig('webhook_url', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="消息格式" style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-notify-format"
+                value={str('format') || 'wecom'}
+                options={[
+                  { value: 'wecom', label: '企业微信' },
+                  { value: 'dingtalk', label: '钉钉' },
+                  { value: 'feishu', label: '飞书' },
+                ]}
+                onChange={(v) => setConfig('format', v)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item label="消息内容" required style={{ marginBottom: 10 }}>
+              <Input.TextArea
+                data-testid="prop-notify-message"
+                rows={5}
+                placeholder={'部署完成：${APP} 已发布（镜像 ${IMAGE_REF}）'}
+                value={str('message')}
+                onChange={(e) => setConfig('message', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item style={{ marginBottom: 10 }}>
+              <Button
+                data-testid="prop-notify-test"
+                size="small"
+                loading={testing}
+                onClick={async () => {
+                  if (!str('webhook_url') || !str('message')) {
+                    message.warning('请先填写 Webhook URL 与消息内容')
+                    return
+                  }
+                  setTesting(true)
+                  try {
+                    await testNotifyWebhook({ webhook_url: str('webhook_url'), format: str('format') || 'wecom', message: str('message') })
+                    message.success('测试消息已发送，请到群内确认')
+                  } catch (err) {
+                    message.error(`测试发送失败：${extractErrorMessage(err)}`)
+                  } finally {
+                    setTesting(false)
+                  }
+                }}
+              >
+                测试发送
+              </Button>
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'approval' && (
+          <>
+            <Form.Item label="审批人（用户或角色）" required style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-approval-approvers"
+                mode="multiple"
+                showSearch
+                allowClear
+                optionFilterProp="label"
+                placeholder="搜索并选择平台用户或角色"
+                loading={usersQuery.isLoading}
+                notFoundContent={usersQuery.isLoading ? <Spin size="small" /> : '无匹配用户'}
+                options={[
+                  {
+                    label: '用户',
+                    title: '用户',
+                    options: (usersQuery.data ?? []).map((u) => ({
+                      value: u.username,
+                      label: `${u.username}（${u.role}）`,
+                    })),
+                  },
+                  {
+                    label: '角色',
+                    title: '角色',
+                    options: APPROVER_ROLE_OPTIONS.map((r) => ({ value: r, label: r })),
+                  },
+                ]}
+                value={str('approvers').split(',').map((s) => s.trim()).filter(Boolean)}
+                onChange={(v) => setConfig('approvers', v.join(', '))}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item label="审批时限（小时，超时转失败）" style={{ marginBottom: 10 }}>
+              <InputNumber
+                data-testid="prop-approval-timeout"
+                min={1}
+                style={{ width: '100%' }}
+                placeholder="48"
+                value={str('timeout_hours') ? Number(str('timeout_hours')) : undefined}
+                onChange={(v) => setConfig('timeout_hours', v == null ? '' : String(v))}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'shell' && isNotify && (
+          <>
+            <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-notify-webhook"
+                placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"
+                value={str('webhook_url')}
+                onChange={(e) => setNotify({ webhook_url: e.target.value })}
+              />
+            </Form.Item>
+            <Form.Item label="消息内容" required style={{ marginBottom: 10 }}>
+              <Input.TextArea
+                data-testid="prop-notify-message"
+                rows={5}
+                placeholder={'构建成功：${APP} 已发布'}
+                value={str('message')}
+                onChange={(e) => setNotify({ message: e.target.value })}
+              />
+            </Form.Item>
+            <Form.Item label="镜像" style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-shell-image"
+                placeholder="curlimages/curl:8.12.1"
+                value={str('image')}
+                onChange={(e) => setConfig('image', e.target.value)}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'shell' && !isNotify && (
+          <>
+            <Form.Item label="镜像" style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-shell-image"
+                placeholder="alpine:3.20"
+                value={str('image')}
+                onChange={(e) => setConfig('image', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="脚本（sh）" required style={{ marginBottom: 10 }}>
+              <Input.TextArea
+                data-testid="prop-shell-script"
+                rows={8}
+                placeholder={'set -e\necho hello'}
+                value={str('script')}
+                onChange={(e) => setConfig('script', e.target.value)}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'git_clone' && (
+          <>
+            <Form.Item label="分支 / Tag" style={{ marginBottom: 10 }}>
+              <GitRefSelect pipelineId={pipelineId} value={str('git_ref')} onChange={(v) => setConfig('git_ref', v)} />
+            </Form.Item>
+            <Form.Item label="克隆深度" style={{ marginBottom: 10 }}>
+              <InputNumber
+                data-testid="prop-clone-depth"
+                min={1}
+                max={1000}
+                style={{ width: '100%' }}
+                placeholder="1"
+                value={str('depth') ? Number(str('depth')) : undefined}
+                onChange={(v) => setConfig('depth', v == null ? '' : String(v))}
+              />
+            </Form.Item>
+            <Form.Item label="拉取子模块" style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-clone-submodules"
+                value={str('submodules') === 'true'}
+                options={[
+                  { value: false, label: '不拉取' },
+                  { value: true, label: '初始化并拉取（--recurse）' },
+                ]}
+                onChange={(v) => setConfig('submodules', v ? 'true' : '')}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'buildkit' && (
+          <>
+            <Form.Item label="源码来源" style={{ marginBottom: 10 }}>
+              <Select
+                data-testid="prop-buildkit-source"
+                value={str('source') || 'git'}
+                options={[
+                  { value: 'git', label: '原生 Git 拉取（流水线仓库）' },
+                  { value: 'upstream', label: '上游节点提供（git_clone 产出）' },
+                ]}
+                onChange={(v) => setConfig('source', v === 'git' ? '' : v)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            {(str('source') || 'git') === 'upstream' && (
+              <Form.Item label="上游工作区" style={{ marginBottom: 10 }}>
+                <Input
+                  value="WORKSPACE_REF（由上游 git_clone 节点产出，自动注入）"
+                  disabled
+                />
+              </Form.Item>
+            )}
+            <Form.Item label="镜像 Tag" style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-buildkit-tag"
+                placeholder="留空则由触发参数 TAG 推导"
+                value={str('image_tag')}
+                onChange={(e) => setConfig('image_tag', e.target.value)}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'argocd_deploy' && (
+          <>
+            <Form.Item label="目标应用" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-deploy-app"
+                placeholder="应用名（平台内注册名）"
+                value={str('app_name')}
+                onChange={(e) => setConfig('app_name', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item label="目标环境" required style={{ marginBottom: 10 }}>
+              <Input
+                data-testid="prop-deploy-env"
+                placeholder="环境名（如 prod）"
+                value={str('env_name')}
+                onChange={(e) => setConfig('env_name', e.target.value)}
+              />
+            </Form.Item>
+          </>
+        )}
+        {selected.data.nodeType === 'ssh_deploy' && (
+          <Collapse
+            size="small"
+            defaultActiveKey={['conn', 'auth', 'target']}
+            items={[
+              {
+                key: 'conn',
+                label: '连接',
+                children: (
+                  <>
+                    <Form.Item label="主机 IP" required style={{ marginBottom: 10 }} {...sshItemProps('host')}>
+                      <Input
+                        data-testid="prop-ssh-host"
+                        placeholder="192.168.1.10 或 deploy.example.com"
+                        value={str('host')}
+                        onChange={(e) => setConfig('host', e.target.value)}
+                        onBlur={() => touchSsh('host')}
+                      />
+                    </Form.Item>
+                    <Form.Item label="SSH 端口" style={{ marginBottom: 10 }} {...sshItemProps('port')}>
+                      <Input
+                        data-testid="prop-ssh-port"
+                        placeholder="22"
+                        value={str('port')}
+                        onChange={(e) => setConfig('port', e.target.value)}
+                        onBlur={() => touchSsh('port')}
+                      />
+                    </Form.Item>
+                    <Form.Item label="用户名" required style={{ marginBottom: 10 }} {...sshItemProps('username')}>
+                      <Input
+                        data-testid="prop-ssh-username"
+                        placeholder="root"
+                        value={str('username')}
+                        onChange={(e) => setConfig('username', e.target.value)}
+                        onBlur={() => touchSsh('username')}
+                      />
+                    </Form.Item>
+                    <Form.Item style={{ marginBottom: 10 }}>
+                      <Button
+                        data-testid="prop-ssh-test"
+                        size="small"
+                        loading={sshTesting}
+                        onClick={async () => {
+                          const errs = sshFieldErrors(config)
+                          const keys = Object.keys(errs)
+                          if (keys.length > 0) {
+                            setSshTouched(Object.fromEntries(keys.map((k) => [k, true])))
+                            message.warning('请先修正表单校验错误')
+                            return
+                          }
+                          setSshTesting(true)
+                          try {
+                            await testSSHConnection({
+                              host: str('host'),
+                              ...(str('port') ? { port: str('port') } : {}),
+                              username: str('username'),
+                              auth_type: str('auth_type') || 'password',
+                              ...((str('auth_type') || 'password') === 'password' ? { password: str('password') } : { private_key: str('private_key') }),
+                              ...(str('known_hosts') ? { known_hosts: str('known_hosts') } : {}),
+                            })
+                            message.success('SSH 连接成功')
+                          } catch (err) {
+                            message.error(`连接测试失败：${extractErrorMessage(err)}`)
+                          } finally {
+                            setSshTesting(false)
+                          }
+                        }}
+                      >
+                        测试连接
+                      </Button>
+                    </Form.Item>
+                  </>
+                ),
+              },
+              {
+                key: 'auth',
+                label: (
+                  <span>
+                    认证
+                    {sshCredConfigured && (
+                      <Tag
+                        color="success"
+                        data-testid="prop-ssh-cred-configured"
+                        style={{ marginLeft: 8, fontSize: 10, lineHeight: '16px', padding: '0 6px', marginRight: 0 }}
+                      >
+                        已配置
+                      </Tag>
+                    )}
+                  </span>
+                ),
+                children: (
+                  <>
+                    <Form.Item label="认证方式" required style={{ marginBottom: 10 }}>
+                      <Select
+                        data-testid="prop-ssh-auth-type"
+                        value={str('auth_type') || 'password'}
+                        options={[
+                          { value: 'password', label: '密码' },
+                          { value: 'private_key', label: '私钥' },
+                        ]}
+                        onChange={(v) => setConfig('auth_type', v)}
+                        style={{ width: '100%' }}
+                      />
+                    </Form.Item>
+                    {(str('auth_type') || 'password') === 'password' ? (
+                      <Form.Item label="密码" required style={{ marginBottom: 10 }} {...sshItemProps('password')}>
+                        <Input.Password
+                          data-testid="prop-ssh-password"
+                          placeholder="目标机登录密码（经 K8s Secret 挂载，不落日志）"
+                          value={str('password')}
+                          onChange={(e) => setConfig('password', e.target.value)}
+                          onBlur={() => touchSsh('password')}
+                        />
+                      </Form.Item>
+                    ) : (
+                      <Form.Item label="私钥内容" required style={{ marginBottom: 10 }} {...sshItemProps('private_key')}>
+                        <Input.TextArea
+                          data-testid="prop-ssh-private-key"
+                          rows={5}
+                          placeholder={'-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----'}
+                          value={str('private_key')}
+                          onChange={(e) => setConfig('private_key', e.target.value)}
+                          onBlur={() => touchSsh('private_key')}
+                        />
+                      </Form.Item>
+                    )}
+                  </>
+                ),
+              },
+              {
+                key: 'target',
+                label: '部署目标',
+                children: (
+                  <>
+                    <Form.Item label="镜像地址" required style={{ marginBottom: 10 }}>
+                      <Input
+                        data-testid="prop-ssh-image"
+                        placeholder="harbor.local/dist/app:v1 或 ${IMAGE_REF}"
+                        value={str('image')}
+                        onChange={(e) => setConfig('image', e.target.value)}
+                      />
+                    </Form.Item>
+                    <Form.Item label="容器名" required style={{ marginBottom: 10 }}>
+                      <Input
+                        data-testid="prop-ssh-container"
+                        placeholder="my-app"
+                        value={str('container_name')}
+                        onChange={(e) => setConfig('container_name', e.target.value)}
+                      />
+                    </Form.Item>
+                    <Form.Item label="端口映射" required style={{ marginBottom: 10 }}>
+                      <Input
+                        data-testid="prop-ssh-ports"
+                        placeholder="8080:80"
+                        value={str('ports')}
+                        onChange={(e) => setConfig('ports', e.target.value)}
+                      />
+                    </Form.Item>
+                  </>
+                ),
+              },
+            ]}
+          />
+        )}
+        <Form.Item label="超时（秒，留空按节点类型默认）" style={{ marginBottom: 0 }}>
+          <InputNumber
+            data-testid="prop-timeout"
+            min={1}
+            style={{ width: '100%' }}
+            value={selected.data.timeoutSeconds ?? undefined}
+            onChange={(v) => onChange({ timeoutSeconds: typeof v === 'number' ? v : null })}
+          />
+        </Form.Item>
+      </Form>
+    </aside>
+  )
+}

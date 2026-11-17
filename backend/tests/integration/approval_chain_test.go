@@ -89,7 +89,7 @@ func TestApprovalChainThreeLevels(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "chain-any-svc", "staging-chain-any", argoSrv.URL)
 	// 链：步1 admin 角色(any) → 步2 ops 角色(any) → 步3 admin-user 指名(any)
 	envID := createChainApprovalEnv(t, server, "prod-chain-any", argoSrv.URL, model.ApprovalStepConfigList{
@@ -144,7 +144,7 @@ func TestApprovalChainAllMode(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "chain-all-svc", "staging-chain-all", argoSrv.URL)
 	// 步1：ops2+ops3 指名 all → 步2：admin 角色 any
 	envID := createChainApprovalEnv(t, server, "prod-chain-all", argoSrv.URL, model.ApprovalStepConfigList{
@@ -200,7 +200,7 @@ func TestApprovalChainMidReject(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "chain-reject-svc", "staging-chain-reject", argoSrv.URL)
 	envID := createChainApprovalEnv(t, server, "prod-chain-reject", argoSrv.URL, model.ApprovalStepConfigList{
 		{Order: 1, Roles: []string{"admin"}, Mode: "any"},
@@ -246,7 +246,7 @@ func TestApprovalChainExpire(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "chain-expire-svc", "staging-chain-expire", argoSrv.URL)
 	envID := createChainApprovalEnv(t, server, "prod-chain-expire", argoSrv.URL, model.ApprovalStepConfigList{
 		{Order: 1, Roles: []string{"admin"}, Mode: "any"},
@@ -305,7 +305,7 @@ func TestApprovalChainConcurrentApprove(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "chain-race2-svc", "staging-chain-race2", argoSrv.URL)
 	// 单步链：ops2+ops3 all 模式（并发投票计票去重 + 推进唯一）
 	envID := createChainApprovalEnv(t, server, "prod-chain-race2", argoSrv.URL, model.ApprovalStepConfigList{
@@ -355,7 +355,7 @@ func TestApprovalChainConfigValidation(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 
 	cases := []struct {
 		name string

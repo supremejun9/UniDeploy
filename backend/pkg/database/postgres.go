@@ -85,6 +85,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.DeploymentRecord{},
 		&model.Pipeline{},
 		&model.PipelineRun{},
+		&model.PipelineNode{},
+		&model.PipelineRunNode{},
+		&model.PipelineApproval{},
 		&model.DeploymentApproval{},
 		&model.ApprovalStep{},
 		&model.SystemSetting{},
@@ -94,12 +97,16 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.RegistryCredential{},
 		&model.NotificationOutbox{},
 		&model.AuditLog{},
+		&model.AuditOutbox{},
 		&model.ApplicationMember{},
 		&model.PlatformEvent{},
 		&model.APIToken{},
 		&model.GitLabRepo{},
 		&model.TakeoverTask{},
 		&model.TakeoverItem{},
+		&model.BuildCredential{},
+		&model.BaseImage{},
+		&model.UserIdentity{},
 	); err != nil {
 		return err
 	}
@@ -113,9 +120,25 @@ func AutoMigrate(db *gorm.DB) error {
 	}
 	// 补齐制品同名同版本唯一约束（与 migrations/0018 等价）：
 	// 上传查重与落库之间的并发窗口由此兜底，见 artifact_service.Upload
-	return db.Exec(`
+	if err := db.Exec(`
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_repo_name_version
 		    ON artifacts (repository_id, file_name, version)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐构建凭证同名唯一约束（与 migrations/0040 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_build_credentials_name
+		    ON build_credentials (name)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐基础镜像同名唯一约束（与 migrations/0041 等价，仅约束未软删记录）
+	return db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_base_images_name
+		    ON base_images (name)
 		    WHERE deleted_at IS NULL
 	`).Error
 }

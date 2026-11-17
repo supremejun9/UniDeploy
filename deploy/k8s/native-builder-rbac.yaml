@@ -1,0 +1,72 @@
+# Native Builder 构建引擎 RBAC：平台后端在 unideploy-builds 命名空间
+# 创建/轮询/清理构建 Job 与凭证 Secret（引擎见 backend/internal/native）。
+#
+# 注意：本文件不纳入 deploy/k8s/kustomization.yaml 的 base——base 声明了
+# `namespace: unideploy`，kustomize 的 namespace transformer 会把本清单中
+# unideploy-builds 的资源全部改写到 unideploy 并重写 Namespace 对象名。
+# 部署方式：kubectl apply -f deploy/k8s/native-builder-rbac.yaml
+#         && kubectl apply -f deploy/k8s/native-builder.yaml（配额围栏）
+#
+# ServiceAccount 说明：backend-deployment.yaml 已绑定 unideploy/unideploy-backend
+# SA（定义于 rbac.yaml，leader 选主同款）。下方 ServiceAccount 定义与之相同，
+# 保留一份使本文件可独立 apply（kubectl 幂等，重复声明无害）。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: unideploy-builds
+  labels:
+    app.kubernetes.io/part-of: unideploy
+    pod-security.kubernetes.io/enforce: privileged # BuildKit 特权模式所需（Rootless 因节点内核限制不可用）
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: unideploy-backend
+  namespace: unideploy
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+---
+# 平台后端在构建命名空间的最小权限：Job 创建/查询/删除、凭证 Secret 生命周期、
+# 构建 Pod 列举与日志（pods/log）。不授予 deployments/services 等无关资源。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: unideploy-backend-native-builder
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "get"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: unideploy-backend-native-builder
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/name: unideploy-backend
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: unideploy
+subjects:
+  - kind: ServiceAccount
+    name: unideploy-backend
+    namespace: unideploy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: unideploy-backend-native-builder

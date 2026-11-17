@@ -4,12 +4,27 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
+
+// newRuntimeStateCache 部署位置运行状态短 TTL 缓存（15s）：列表页刷新/自动轮询时
+// 避免每次全量直连各集群；Ready 数变化在 15s 内可见，与页面手动刷新节奏匹配
+func newRuntimeStateCache() *simpleTTLCache[deploymentState] {
+	return newSimpleTTLCache[deploymentState](15*time.Second, 1024)
+}
+
+// deploymentState 单个部署位置的集群读取结果（runtimeCache 缓存载荷）
+type deploymentState struct {
+	Desired  int32
+	Ready    int32
+	NotFound bool
+	Error    string
+}
 
 // ApplicationRuntimeConfig 应用在单个部署位置的实际运行配置(集群读取,只读运维视角,
 // 与 GitOps 期望配置 deployment_config 并排展示、互不替代)
@@ -92,4 +107,106 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 	}
 	wg.Wait()
 	return results, nil
+}
+
+// attachRuntimeStatuses 为一批应用装配聚合运行状态（列表接口 with_runtime 路径）：
+// 并行读取各部署位置集群 Deployment（15s 进程级缓存、并发上限 4、总超时 10s），
+// 聚合为 ready/desired 总量与健康状态；无部署位置的应用保持 nil（前端展示为未部署）
+func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []model.Application) {
+	type job struct {
+		appIdx int
+		locIdx int
+		loc    model.DeploymentLocation
+	}
+	jobs := make([]job, 0)
+	for i := range apps {
+		for j, loc := range apps[i].DeploymentLocations {
+			jobs = append(jobs, job{appIdx: i, locIdx: j, loc: loc})
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	states := make([]deploymentState, len(jobs))
+	// 同一批应用常部署在同一批环境：kubeconfig 按环境 ID 去重读取
+	var envMu sync.Mutex
+	kubeconfigs := map[string][]byte{}
+	kubeconfigOf := func(envID string) []byte {
+		envMu.Lock()
+		defer envMu.Unlock()
+		if cfg, ok := kubeconfigs[envID]; ok {
+			return cfg
+		}
+		cfg := []byte(nil)
+		if env, err := s.envs.FindByID(ctx, envID); err == nil {
+			cfg = []byte(env.K8sKubeconfig)
+		}
+		kubeconfigs[envID] = cfg
+		return cfg
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	limit := make(chan struct{}, 4)
+	for idx, jb := range jobs {
+		wg.Add(1)
+		go func(idx int, jb job) {
+			defer wg.Done()
+			select {
+			case limit <- struct{}{}:
+				defer func() { <-limit }()
+			case <-ctx.Done():
+				states[idx] = deploymentState{Error: "读取集群 Deployment 超时"}
+				return
+			}
+			key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
+			if st, ok := s.runtimeCache.get(key); ok {
+				states[idx] = st
+				return
+			}
+			st := deploymentState{}
+			kubeconfig := kubeconfigOf(jb.loc.EnvironmentID)
+			if kubeconfig == nil {
+				st.Error = "环境不存在或 kubeconfig 缺失"
+			} else if summary, err := k8s.GetDeploymentSummary(ctx, kubeconfig, jb.loc.Namespace, apps[jb.appIdx].Name); err == nil {
+				st.Desired, st.Ready = summary.Desired, summary.Ready
+			} else if apierrors.IsNotFound(err) {
+				st.NotFound = true
+			} else {
+				st.Error = "读取集群 Deployment 失败"
+			}
+			states[idx] = st
+			s.runtimeCache.put(key, st)
+		}(idx, jb)
+	}
+	wg.Wait()
+	// 按 appIdx 回填聚合：多位置副本数求和；unhealthy 优先，其余存在读取失败抬升 unknown
+	agg := make(map[int]*model.ApplicationRuntimeStatus, len(apps))
+	for idx, jb := range jobs {
+		st := states[idx]
+		rs, ok := agg[jb.appIdx]
+		if !ok {
+			rs = &model.ApplicationRuntimeStatus{Status: model.RuntimeHealthy}
+			agg[jb.appIdx] = rs
+			for _, loc := range apps[jb.appIdx].DeploymentLocations {
+				rs.Locations = append(rs.Locations, model.ApplicationRuntimeLocation{
+					EnvironmentName: loc.EnvironmentName,
+					Namespace:       loc.Namespace,
+				})
+			}
+		}
+		rs.DesiredReplicas += st.Desired
+		rs.ReadyReplicas += st.Ready
+		entry := &rs.Locations[jb.locIdx]
+		entry.DesiredReplicas, entry.ReadyReplicas = st.Desired, st.Ready
+		entry.NotFound, entry.Error = st.NotFound, st.Error
+		if st.Ready < st.Desired {
+			rs.Status = model.RuntimeUnhealthy
+		} else if st.Error != "" && rs.Status == model.RuntimeHealthy {
+			rs.Status = model.RuntimeUnknown
+		}
+	}
+	for i, rs := range agg {
+		apps[i].RuntimeStatus = rs
+	}
 }

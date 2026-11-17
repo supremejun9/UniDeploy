@@ -25,6 +25,7 @@ import {
   type WorkloadDeployment,
 } from '../../api/deployments'
 import type { DeploymentRecord } from '../../types/deployment'
+import { queuePositionText } from '../../types/deployment'
 import LogViewer from '../LogViewer'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 
@@ -73,7 +74,7 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
         <Space>
           <Typography.Text strong>Application</Typography.Text>
           <Typography.Text code>{record.application?.name ?? record.application_id}</Typography.Text>
-          <StatusTag status={record.status} />
+          <StatusTag status={record.status} text={queuePositionText(record)} />
         </Space>
       ),
       key: 'app',
@@ -167,9 +168,13 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
             <Alert type="info" showIcon message="该命名空间下暂无工作负载（部署可能尚未执行或已被清理）" />
           ) : (
             <div style={{ maxHeight: 320, overflow: 'auto' }}>
+              {/* 默认全链展开到 Container 叶子（对齐原型：Application→Deployment→Pod→Container 一屏可见） */}
               <Tree
                 treeData={treeData}
-                defaultExpandedKeys={['app', tree[0] ? `deploy-${tree[0].name}` : '']}
+                defaultExpandedKeys={[
+                  'app',
+                  ...tree.flatMap((d) => [`deploy-${d.name}`, ...d.pods.map((p) => `pod-${p.name}`)]),
+                ]}
                 blockNode
                 selectable={false}
               />

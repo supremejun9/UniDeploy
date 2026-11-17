@@ -30,6 +30,11 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        # 官方 redis:7-alpine 未声明 USER（默认 root）：runAsNonRoot 需显式数字 UID；
+        # 镜像内 redis 用户 uid=999/gid=1000，fsGroup 保证 /data emptyDir 挂载点可写
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:

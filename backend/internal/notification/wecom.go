@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 )
 
 const wecomHTTPTimeout = 10 * time.Second
@@ -24,7 +25,7 @@ type WecomNotifier struct {
 func NewWecomNotifier(webhookURL string) *WecomNotifier {
 	return &WecomNotifier{
 		WebhookURL: webhookURL,
-		client:     &http.Client{Timeout: wecomHTTPTimeout},
+		client:     netguard.NewClient(wecomHTTPTimeout),
 	}
 }
 
@@ -32,7 +33,11 @@ func NewWecomNotifier(webhookURL string) *WecomNotifier {
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (w *WecomNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	if payload.Deployment == nil {
-		return fmt.Errorf("wecom 通知缺少部署记录 (topic=%s)", payload.Topic)
+		// 流水线审批通知无部署记录，按流水线维度渲染
+		if payload.Pipeline == nil {
+			return fmt.Errorf("wecom 通知缺少部署记录 (topic=%s)", payload.Topic)
+		}
+		return w.send(ctx, w.pipelineApprovalRequestContent(payload.Pipeline), payload.Approvers)
 	}
 	var content string
 	var mentioned []string
@@ -64,6 +69,9 @@ func (w *WecomNotifier) send(ctx context.Context, content string, mentioned []st
 	if err != nil {
 		return fmt.Errorf("wecom 通知编码失败: %w", err)
 	}
+	if err := netguard.ValidateURL(w.WebhookURL); err != nil {
+		return fmt.Errorf("wecom 通知目标被拒绝: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.WebhookURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("wecom 通知构造请求失败: %w", err)
@@ -89,6 +97,13 @@ func (w *WecomNotifier) send(ctx context.Context, content string, mentioned []st
 		return fmt.Errorf("wecom webhook 拒绝: errcode=%d errmsg=%s", result.ErrCode, result.ErrMsg)
 	}
 	return nil
+}
+
+// pipelineApprovalRequestContent 流水线审批节点申请通知：文案明确是 DAG 流水线
+// 节点审批（而非部署审批），审批人在运行详情页处理
+func (w *WecomNotifier) pipelineApprovalRequestContent(n *PipelineApprovalNotice) string {
+	return fmt.Sprintf("## 【审批待处理】流水线节点审批\n>**流水线:** %s\n**节点:** %s\n**运行:** %s\n**截止:** %s\n\n请前往 UniDeploy 平台流水线运行详情页处理。",
+		n.PipelineName, n.NodeName, n.RunID, n.ExpiresAt)
 }
 
 func (w *WecomNotifier) wecomSummary(deployment *model.DeploymentRecord) string {

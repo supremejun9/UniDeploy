@@ -11,11 +11,15 @@ import (
 )
 
 type PipelineRunListFilter struct {
-	PipelineID   string
-	Status       string
-	CreatedAfter *time.Time // 仅返回此时间之后创建的构建（仪表盘跳转/时间筛选）
-	Page         int
-	PageSize     int
+	PipelineID string
+	// ApplicationIDs 可见应用集合过滤（聚合列表资源级隔离）：非 nil 时仅返回
+	// 归属这些应用的流水线 run（经 pipelines 表关联）；空 slice 即无可见应用，
+	// 返回空列表。nil 表示不过滤（admin 全量）
+	ApplicationIDs []string
+	Status         string
+	CreatedAfter   *time.Time // 仅返回此时间之后创建的构建（仪表盘跳转/时间筛选）
+	Page           int
+	PageSize       int
 }
 
 type PipelineRunListResult struct {
@@ -45,7 +49,14 @@ func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipelin
 	}
 	existing.JenkinsJob = pipeline.JenkinsJob
 	existing.JenkinsParams = pipeline.JenkinsParams
+	existing.Provider = pipeline.Provider
+	existing.NativeConfig = pipeline.NativeConfig
 	existing.AutoTrigger = pipeline.AutoTrigger
+	// Variables 仅在本次提交显式携带（非 nil）时覆盖：不带 variables 字段的
+	// 旧调用方保存配置不会误清空存量全局变量
+	if pipeline.Variables != nil {
+		existing.Variables = pipeline.Variables
+	}
 	return false, r.db.WithContext(ctx).Save(&existing).Error
 }
 
@@ -127,9 +138,23 @@ func (r *PipelineRepository) ListPipelines(ctx context.Context) ([]model.Pipelin
 func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunListFilter) (*PipelineRunListResult, error) {
 	filter.Page = ClampPage(filter.Page)
 	filter.PageSize = ClampPageSize(filter.PageSize, 10, 100)
+	paged := func() (*PipelineRunListResult, error) {
+		return &PipelineRunListResult{Items: []model.PipelineRun{}, Total: 0, Page: filter.Page, PageSize: filter.PageSize}, nil
+	}
+	// 可见应用集合过滤（聚合列表资源级隔离）：run 经 pipeline_id 关联应用，
+	// 子查询限定归属；非 nil 空 slice 即无可见应用，直接空列表（列表语义，不 404）
+	if filter.ApplicationIDs != nil {
+		if len(filter.ApplicationIDs) == 0 {
+			return paged()
+		}
+	}
 	query := r.db.WithContext(ctx).Model(&model.PipelineRun{})
 	if filter.PipelineID != "" {
 		query = query.Where("pipeline_id = ?", filter.PipelineID)
+	}
+	if filter.ApplicationIDs != nil {
+		query = query.Where("pipeline_id IN (?)", r.db.Model(&model.Pipeline{}).
+			Select("id").Where("application_id IN ?", filter.ApplicationIDs))
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
@@ -185,6 +210,37 @@ func (r *PipelineRepository) UpdateRunStatusIfActive(ctx context.Context, id str
 		return false, res.Error
 	}
 	return res.RowsAffected > 0, nil
+}
+
+// UpdateRunBuildIDIfEmpty 仅当运行记录处于进行中且尚无构建号时写入构建号（批次 3.3
+// 先到先得守卫）：后台队列解析回填与轮询 GetLastBuild 兜底并发时，先写入者生效，
+// 后写者不得覆盖既有值。返回是否有行被更新
+func (r *PipelineRepository) UpdateRunBuildIDIfEmpty(ctx context.Context, id string, buildID int) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ? AND status IN ? AND (jenkins_build_id = 0 OR jenkins_build_id IS NULL)", id, []string{
+			model.PipelineRunStatusPending,
+			model.PipelineRunStatusRunning,
+		}).
+		Updates(map[string]any{
+			"jenkins_build_id": buildID,
+			"started_at":       time.Now(),
+			"updated_at":       time.Now(),
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// UpdateRunExternalRef 回填引擎侧外部引用（native 构建的 namespace/job-name）。
+// 触发成功后调用，与构建号回填同级别的轻量补偿写；native 轮询/日志定位以此为准
+func (r *PipelineRepository) UpdateRunExternalRef(ctx context.Context, id string, ref string) error {
+	return r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"external_ref": ref,
+			"updated_at":   time.Now(),
+		}).Error
 }
 
 // ListRunsByStatuses 按状态集合查询构建记录（进程重启后恢复在途构建用）
@@ -263,4 +319,64 @@ func (r *PipelineRepository) FindLatestActiveByPipeline(ctx context.Context, pip
 		return nil, err
 	}
 	return &run, nil
+}
+
+// ListTerminalRunIDsFinishedBefore 返回 finished_at 早于 cutoff 的终态运行 ID
+// （按 finished_at 升序，单批 limit），供工作区对象补偿 GC（生产就绪第 19e 项）。
+// 用 finished_at 而非 created_at：补偿口径是「终态后经过重试窗口」，排队耗时不计入
+func (r *PipelineRepository) ListTerminalRunIDsFinishedBefore(ctx context.Context, cutoff time.Time, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	var ids []string
+	err := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Where("status IN ? AND finished_at IS NOT NULL AND finished_at < ?", []string{
+			model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted,
+		}, cutoff).
+		Order("finished_at").
+		Limit(limit).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+// DeleteFinishedRunsBefore 分批删除 created_at 早于 cutoff 的终态（success/failed/aborted）运行。
+// pipeline_run_nodes（含最大 256K 字符/节点的日志快照）与 pipeline_approvals 的
+// run_id 外键为 ON DELETE CASCADE（migrations/0042、0044），删 run 即级联清理；
+// pending/running 运行不清理（可能仍待恢复/跟踪）
+// DeleteFinishedRunsBefore 分批删除 created_at 早于 cutoff 的终态（success/failed/aborted）运行，
+// 同批先删其运行节点（含最大 256K 字符/节点的日志快照）与审批单，返回删除的 run 数。
+// 子表外键不依赖数据库级联：model 标签无 OnDelete（AutoMigrate 建的约束为 RESTRICT），
+// 仅 migrations/0042、0044 的 SQL 声明 CASCADE，显式删除对两类 schema 都安全；
+// pending/running 运行不清理（可能仍待恢复/跟踪）
+func (r *PipelineRepository) DeleteFinishedRunsBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	var deleted int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Model(&model.PipelineRun{}).
+			Select("id").
+			Where("status IN ? AND created_at < ?", []string{
+				model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted,
+			}, cutoff).
+			Order("created_at").
+			Limit(batchLimit).
+			Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Where("run_id IN ?", ids).Delete(&model.PipelineApproval{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("run_id IN ?", ids).Delete(&model.PipelineRunNode{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id IN ?", ids).Delete(&model.PipelineRun{})
+		deleted = res.RowsAffected
+		return res.Error
+	})
+	return deleted, err
 }

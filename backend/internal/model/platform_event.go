@@ -20,6 +20,10 @@ const (
 	TopicApprovalStepRequested = "approval.step_requested"
 	TopicPipelineSucceeded     = "pipeline.succeeded"
 	TopicPipelineFailed        = "pipeline.failed"
+	// DAG 节点级实时事件：前端画布节点颜色刷新与节点日志流增量追加。
+	// 高频低价值日志事件不落 platform_events（直接 SSE），状态事件落库供离线补偿
+	TopicPipelineNodeStatus = "pipeline.node_status"
+	TopicPipelineNodeLog    = "pipeline.node_log"
 )
 
 // 事件聚合类型

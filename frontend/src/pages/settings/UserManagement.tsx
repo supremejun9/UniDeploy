@@ -22,6 +22,7 @@ import { deleteUser, inviteUser, listUsers, setUserRoles } from '../../api/users
 import { listRoles } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
+import EmptyState from '../../components/EmptyState'
 import type { User, UserRole } from '../../types/user'
 import type { Role } from '../../types/role'
 
@@ -56,7 +57,12 @@ export default function UserManagementPage() {
   const [roleFilter, setRoleFilter] = useState<string | undefined>(undefined)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteForm] = Form.useForm<InviteFormValues>()
+  const openInvite = () => {
+    inviteForm.resetFields()
+    setInviteOpen(true)
+  }
   const [initialPassword, setInitialPassword] = useState<{ username: string; password: string } | null>(null)
+  const [roleDraft, setRoleDraft] = useState<{ record: User; roles: string[] } | null>(null)
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['users', roleFilter],
@@ -90,6 +96,7 @@ export default function UserManagementPage() {
   const roleMutation = useMutation({
     mutationFn: ({ id, roles }: { id: string; roles: string[] }) => setUserRoles(id, roles),
     onSuccess: async () => {
+      setRoleDraft(null)
       message.success('角色已更新')
       await invalidate()
     },
@@ -149,12 +156,13 @@ export default function UserManagementPage() {
             value={roles}
             options={allRoleOptions}
             maxTagCount="responsive"
-            onChange={(value) =>
-              roleMutation.mutate({
-                id: record.id,
-                roles: value.length ? value : [record.role],
-              })
-            }
+            onChange={(value) => {
+              if (!value.length) {
+                message.warning('至少保留一个角色')
+                return
+              }
+              setRoleDraft({ record, roles: value })
+            }}
             loading={roleMutation.isPending}
           />
         )
@@ -205,10 +213,7 @@ export default function UserManagementPage() {
             options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
           />
           <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching} />
-          <Button type="primary" icon={<UserAddOutlined />} onClick={() => {
-            inviteForm.resetFields()
-            setInviteOpen(true)
-          }}>
+          <Button type="primary" icon={<UserAddOutlined />} onClick={openInvite}>
             邀请用户
           </Button>
         </Space>
@@ -220,7 +225,43 @@ export default function UserManagementPage() {
         dataSource={users}
         loading={isFetching && !data}
         pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
+        locale={{
+          emptyText: (
+            <EmptyState
+              description="还没有用户，邀请第一位成员加入"
+              action={{
+                label: '邀请用户',
+                onClick: openInvite,
+              }}
+            />
+          ),
+        }}
       />
+
+      <Modal
+        title="确认变更角色？"
+        open={!!roleDraft}
+        onCancel={() => setRoleDraft(null)}
+        onOk={() => {
+          if (!roleDraft) return
+          // onSuccess 里才关弹窗：失败时保持打开保留上下文，confirmLoading 真正生效
+          roleMutation.mutate({ id: roleDraft.record.id, roles: roleDraft.roles })
+        }}
+        confirmLoading={roleMutation.isPending}
+        okText="确认变更"
+        cancelText="取消"
+      >
+        <Typography.Paragraph>
+          将把 <Typography.Text strong>{roleDraft?.record.username}</Typography.Text> 的角色变更为：
+        </Typography.Paragraph>
+        <Space size={4} wrap>
+          {(roleDraft?.roles ?? []).map((r) => (
+            <Tag key={r} color={roleMeta[r as UserRole]?.color ?? 'purple'}>
+              {roleMeta[r as UserRole]?.text ?? r}
+            </Tag>
+          ))}
+        </Space>
+      </Modal>
 
       <Modal
         title="邀请用户"

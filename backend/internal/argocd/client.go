@@ -34,6 +34,11 @@ var (
 // Chart 使用非标准键名时通过 ApplicationSpec.ReplicaParamKey 覆盖
 const DefaultReplicaParamKey = "replicaCount"
 
+// ImagePullSecretParamKey 是 Helm 镜像拉取凭证参数键：模板 values 的
+// imagePullSecrets[0].name（generic 系 chart 以 {{- with .Values.imagePullSecrets }}
+// 条件渲染，参数注入空数组时字段自动消失）
+const ImagePullSecretParamKey = "imagePullSecrets[0].name"
+
 // MinReplicas 是副本数兜底下限（ArgoCD/K8s 渲染 replicaCount<=0 会导致 Deployment 非法）
 const MinReplicas = 1
 
@@ -156,10 +161,10 @@ func appPath(name string) string {
 }
 
 type ApplicationSpec struct {
-	ValuesFiles          []string
-	ReleaseName          string
-	UseValuesReplicas    bool
-	Name                 string
+	ValuesFiles       []string
+	ReleaseName       string
+	UseValuesReplicas bool
+	Name              string
 	// Project ArgoCD AppProject 名：平台与接管应用统一按环境名派生（环境 dev → project dev）
 	Project string
 	// SystemNamespace Application 自身所在命名空间；空值渲染为 argocd
@@ -176,8 +181,11 @@ type ApplicationSpec struct {
 	// Replicas 期望副本数（helm 参数 replicaCount；<=0 时渲染为 1）
 	Replicas int
 	// ReplicaParamKey Helm 副本数参数键名；空值渲染为 DefaultReplicaParamKey（replicaCount），
-	// Chart 使用非标准键名（如 replicas）时显式覆盖，保证与 UpdateHelmParameter 使用同一键名
+	// Chart 使用非标准键名（如 replicas）时显式覆盖，保证与 SetHelmParameters 使用同一键名
 	ReplicaParamKey string
+	// ImagePullSecret 镜像拉取凭证 Secret 名（helm 参数 imagePullSecrets[0].name）；
+	// 空值不渲染该参数（全量 PUT 语义下同时实现解绑时参数清除）
+	ImagePullSecret string
 }
 
 func (c *Client) CreateApplication(ctx context.Context, spec ApplicationSpec) error {
@@ -266,18 +274,15 @@ func (c *Client) HasApplication(ctx context.Context, name string, project string
 	return true, nil
 }
 
-// UpdateHelmParameter 只更新 ArgoCD Application 的单个 Helm 参数（兼容 spec.source 与 spec.sources 两种结构）：
-// GET 当前 Application → 修改（或追加）参数 → PUT 写回。
-// 副本数参数（replicaCount）的值小于 MinReplicas 时兜底为 MinReplicas。
-// 同一应用的读改写通过应用名粒度的互斥锁串行化；跨副本/外部修改引发的 409 冲突重新 GET 后重试
-func (c *Client) UpdateHelmParameter(ctx context.Context, appName, key, value string) error {
-	if appName == "" || key == "" {
-		return errors.New("应用名与参数名不能为空")
-	}
-	if key == DefaultReplicaParamKey {
-		if n, err := strconv.Atoi(value); err == nil && n < MinReplicas {
-			value = strconv.Itoa(MinReplicas)
-		}
+// SetHelmParameters 单次读-改-写批量设置 Helm 参数（兼容 spec.source 与
+// spec.sources 两种结构）：value 为空删除该参数（解绑镜像拉取凭证等清除场景），
+// 参数本就不存在时视为已达标；replicaCount 值小于 MinReplicas 时兜底为
+// MinReplicas。全部 source 均无 helm 配置时报 ErrMissingHelmSource，所有参数
+// 均已达标时不发起 PUT。同一应用的读改写按应用名粒度互斥锁串行化；
+// 跨副本/外部修改引发的 409 冲突重新 GET 后重试
+func (c *Client) SetHelmParameters(ctx context.Context, appName string, params map[string]string) error {
+	if appName == "" || len(params) == 0 {
+		return errors.New("应用名与参数不能为空")
 	}
 
 	lock := applicationParamLock(appName)
@@ -294,13 +299,31 @@ func (c *Client) UpdateHelmParameter(ctx context.Context, appName, key, value st
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrMissingHelmSource, appName)
 		}
+		writable := false
 		changed := false
-		if src, ok := spec["source"].(map[string]any); ok {
-			ok, err := upsertHelmParameter(src, key, value)
-			if err != nil {
-				return err
+		apply := func(src map[string]any) {
+			for key, value := range params {
+				if value == "" {
+					found, has := removeHelmParameter(src, key)
+					writable = writable || has
+					changed = changed || found
+					continue
+				}
+				if key == DefaultReplicaParamKey {
+					if n, err := strconv.Atoi(value); err == nil && n < MinReplicas {
+						value = strconv.Itoa(MinReplicas)
+					}
+				}
+				ok, err := upsertHelmParameter(src, key, value)
+				if err != nil {
+					return
+				}
+				writable = writable || ok
+				changed = changed || ok
 			}
-			changed = changed || ok
+		}
+		if src, ok := spec["source"].(map[string]any); ok {
+			apply(src)
 		}
 		if sources, ok := spec["sources"].([]any); ok {
 			for _, s := range sources {
@@ -308,15 +331,14 @@ func (c *Client) UpdateHelmParameter(ctx context.Context, appName, key, value st
 				if !ok {
 					continue
 				}
-				ok, err := upsertHelmParameter(src, key, value)
-				if err != nil {
-					return err
-				}
-				changed = changed || ok
+				apply(src)
 			}
 		}
-		if !changed {
+		if !writable {
 			return fmt.Errorf("%w: %s", ErrMissingHelmSource, appName)
+		}
+		if !changed {
+			return nil
 		}
 		err := c.do(ctx, http.MethodPut, appPath(appName), app, nil)
 		if err == nil || !errors.Is(err, ErrConflict) {
@@ -325,6 +347,83 @@ func (c *Client) UpdateHelmParameter(ctx context.Context, appName, key, value st
 		lastErr = err
 	}
 	return lastErr
+}
+
+// removeHelmParameter 从单个 source 的 helm.parameters 中删除指定参数。
+// 返回（是否删除了参数，source 是否存在 helm 配置）
+func removeHelmParameter(source map[string]any, key string) (bool, bool) {
+	helm, ok := source["helm"].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	params, ok := helm["parameters"].([]any)
+	if !ok {
+		return false, true
+	}
+	kept := make([]any, 0, len(params))
+	removed := false
+	for _, p := range params {
+		param, ok := p.(map[string]any)
+		if !ok {
+			kept = append(kept, p)
+			continue
+		}
+		if name, _ := param["name"].(string); name == key {
+			removed = true
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if removed {
+		helm["parameters"] = kept
+	}
+	return removed, true
+}
+
+// HelmParameterValue 读取应用清单 source / sources[].helm.parameters 中的参数值，
+// 多 source 时返回首个命中；未配置返回空串（Webhook 收敛前比对目标镜像用）
+func HelmParameterValue(app map[string]any, name string) string {
+	spec, _ := app["spec"].(map[string]any)
+	read := func(source map[string]any) string {
+		helm, ok := source["helm"].(map[string]any)
+		if !ok {
+			return ""
+		}
+		params, ok := helm["parameters"].([]any)
+		if !ok {
+			return ""
+		}
+		for _, p := range params {
+			param, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if key, _ := param["name"].(string); key == name {
+				value, _ := param["value"].(string)
+				return value
+			}
+		}
+		return ""
+	}
+	if source, ok := spec["source"].(map[string]any); ok {
+		if v := read(source); v != "" {
+			return v
+		}
+	}
+	sources, ok := spec["sources"].([]any)
+	if !ok {
+		return ""
+	}
+	for _, s := range sources {
+		source, ok := s.(map[string]any)
+		if !ok {
+			continue
+		}
+		if v := read(source); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // upsertHelmParameter 在单个 source 的 helm.parameters 中更新或追加参数；

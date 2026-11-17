@@ -95,22 +95,23 @@ func (s *ArtifactService) CreateRepository(ctx context.Context, in CreateArtifac
 
 // DeleteRepository 删除仓库及其全部制品（含物理文件）
 func (s *ArtifactService) DeleteRepository(ctx context.Context, id string) error {
-	if _, err := s.repos.FindByID(ctx, id); err != nil {
+	// 仓库与子制品同事务软删（生产就绪第 13 项）：软删后列表/下载均因软删过滤不可见，
+	// 子制品行同时成为墓碑，物理清理失败可被墓碑 GC 补偿
+	storageKeys, err := s.repos.DeleteWithArtifacts(ctx, id)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errx.NotFound("制品仓库不存在")
 		}
 		return err
 	}
-	storageKeys, err := s.repos.ListArtifactStorageKeys(ctx, id)
-	if err != nil {
-		return err
-	}
+	// 物理清理尽力而为，失败残留对象由墓碑 GC 兜底
 	for _, key := range storageKeys {
 		if err := s.deletePhysical(ctx, key); err != nil {
-			return errx.InternalDetail("清理制品文件失败: ", err)
+			logger.WithCtx(ctx).Warn("制品仓库物理清理失败（对象残留，等待墓碑 GC 重试）",
+				zap.String("storage_key", key), zap.Error(err))
 		}
 	}
-	return s.repos.Delete(ctx, id)
+	return nil
 }
 
 func (s *ArtifactService) deletePhysical(ctx context.Context, key string) error {
@@ -120,15 +121,16 @@ func (s *ArtifactService) deletePhysical(ctx context.Context, key string) error 
 	return s.storage.Delete(ctx, key)
 }
 
-// ListArtifacts 制品分页列表（支持文件名/版本模糊过滤；默认 20 条/页，上限 100）
-func (s *ArtifactService) ListArtifacts(ctx context.Context, repositoryID string, search string, page int, pageSize int) (*repository.ArtifactPage, error) {
+// ListArtifacts 制品分页列表（支持文件名/版本模糊过滤与 application_id 关联过滤；
+// 默认 20 条/页，上限 100）
+func (s *ArtifactService) ListArtifacts(ctx context.Context, repositoryID string, search string, applicationID string, page int, pageSize int) (*repository.ArtifactPage, error) {
 	if _, err := s.repos.FindByID(ctx, repositoryID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errx.NotFound("制品仓库不存在")
 		}
 		return nil, err
 	}
-	return s.repos.ListArtifacts(ctx, repositoryID, strings.TrimSpace(search), page, pageSize)
+	return s.repos.ListArtifacts(ctx, repositoryID, strings.TrimSpace(search), strings.TrimSpace(applicationID), page, pageSize)
 }
 
 type UploadArtifactInput struct {
@@ -190,7 +192,6 @@ func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in Up
 		applicationID = &app.ID
 	}
 
-	in.Version = strings.TrimSpace(in.Version)
 	// 同名制品防静默覆盖：默认 409，显式 overwrite=true 时进入仓库行锁事务整体重做
 	exists, err := s.repos.ExistsArtifact(ctx, repo.ID, in.FileName, in.Version)
 	if err != nil {
@@ -204,20 +205,25 @@ func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in Up
 	// 败者回滚时删除自己的文件不会误伤胜者，胜者内容也不会被后写覆盖（SHA256 始终可信）
 	storageKey := path.Join(repo.StoragePath, fmt.Sprintf("%s-%s-%s", in.Version, in.FileName, model.NewUUID()[:8]))
 
-	if exists && in.Overwrite {
-		return s.uploadOverwrite(ctx, repo.ID, in, storageKey, applicationID, operator)
-	}
-
-	// 非覆盖首传：查重只是快速路径，查重与落库之间无锁，
-	// 并发窗口由部分唯一索引 idx_artifacts_repo_name_version 兜底（CreateArtifact 冲突 → 409）
+	// Save 恰好一次且在事务外：Reader 不保证可重复读（multipart 等），
+	// 事务内重试重 Save 会消费已耗尽的 Reader 落空内容，size/SHA256 失真。
+	// 元数据（size/sha）在此定版，后续事务/重试只复用不再触碰 Reader
 	size, sha256Hex, err := s.storage.Save(ctx, storageKey, io.LimitReader(in.Reader, s.maxUploadBytes()+1))
 	if err != nil {
+		_ = s.deletePhysical(ctx, storageKey)
 		return nil, errx.InternalDetail("制品写入存储失败", err)
 	}
 	if size > s.maxUploadBytes() {
 		_ = s.deletePhysical(ctx, storageKey)
 		return nil, errx.New(41301, fmt.Sprintf("制品超过大小上限（%d MB）", s.maxUploadBytes()>>20), 413)
 	}
+	if exists && in.Overwrite {
+		return s.uploadOverwriteSaved(ctx, repo.ID, in, storageKey, size, sha256Hex, applicationID, operator)
+	}
+
+	// 非覆盖首传：查重只是快速路径，落库前在事务内以共享锁复核仓库活跃，
+	// 与并发删除仓库互斥（删除先软删子制品再删仓库，锁后查不到仓库即 404，
+	// 不会留下已删仓库下的可见制品）；同名并发窗口由部分唯一索引兜底
 	artifact := &model.Artifact{
 		RepositoryID:  repo.ID,
 		ApplicationID: applicationID,
@@ -229,58 +235,57 @@ func (s *ArtifactService) Upload(ctx context.Context, repositoryID string, in Up
 		StorageKey:    storageKey,
 		UploadedBy:    operator,
 	}
-	if err := s.repos.CreateArtifact(ctx, artifact); err != nil {
-		// key 每次上传独立，此处删除的是败者自己的文件，不影响并发胜者
-		_ = s.deletePhysical(ctx, storageKey)
+	if err := s.repos.CreateArtifactLocked(ctx, artifact); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			_ = s.deletePhysical(ctx, storageKey)
+			return nil, errx.NotFound("制品仓库不存在")
+		}
 		if repository.IsDuplicateArtifact(err) {
 			// 快速路径竞态：查重时同名记录尚未提交，落库时唯一索引兜底冲突。
 			// 覆盖请求语义是「无论如何覆盖」，转入行锁路径整体重做
 			//（行锁内重查会看到先提交方记录并按覆盖语义替换）；
 			// 非覆盖请求维持 409
 			if in.Overwrite {
-				retryKey := path.Join(repo.StoragePath, fmt.Sprintf("%s-%s-%s", in.Version, in.FileName, model.NewUUID()[:8]))
-				return s.uploadOverwrite(ctx, repo.ID, in, retryKey, applicationID, operator)
+				return s.uploadOverwriteSaved(ctx, repo.ID, in, storageKey, size, sha256Hex, applicationID, operator)
 			}
+			_ = s.deletePhysical(ctx, storageKey)
 			return nil, errx.Conflict("同名制品已存在（同文件名与版本），如需覆盖请携带 overwrite=true")
 		}
+		_ = s.deletePhysical(ctx, storageKey)
 		return nil, err
 	}
 	return artifact, nil
 }
 
-// uploadOverwrite 覆盖上传（F-21 行锁路径）：仓库行写锁内串行完成
-// 「重查同名制品 → 软删旧记录 → 写新物理文件 → 落库」。
-// 修复前该序列为无锁 check-then-act：两个并发覆盖上传交错时，
-// 后到者的重查/清理会命中先到者刚提交的新记录——误删他方制品文件、
-// 甚至删除对方刚返回成功响应的记录；行锁使后到者在锁内见到最新已提交状态，
-// 串行化为「覆盖前者的结果」，语义收敛为最后写入者胜。
-// 物理文件写入在锁内完成：覆盖上传低频，正确性优先于吞吐；
-// 事务提交后再清理旧物理文件（清理失败仅告警，孤儿文件由仓库删除兜底），
-// 失败路径整体回滚并清理本次已写入的文件
-func (s *ArtifactService) uploadOverwrite(
+// uploadOverwriteSaved 覆盖上传（F-21 行锁路径）：物理对象已由调用方恰好写入一次
+// （storageKey/size/sha256Hex 定版），本函数只在仓库行写锁内串行完成
+// 「重查同名制品 → 软删旧记录 → 落库」。修复前该序列在事务内 Save 且每次重试
+// 重消费非 seek Reader：第二次 Save 读到空内容，落库 size=0/SHA256 失真；
+// 两个并发覆盖上传交错时后到者的重查/清理还会命中先到者刚提交的新记录——
+// 误删他方制品文件。行锁使后到者在锁内见到最新已提交状态，串行化为
+// 「覆盖前者的结果」，语义收敛为最后写入者胜。
+// 每轮循环重建 artifact 行（防失败事务的脏字段污染下次重试），
+// 仅提交成功事务发现的旧对象在提交后清理（清理失败仅告警，孤儿文件由仓库删除兜底）；
+// 最终失败回滚只清理本次已写入的物理文件
+func (s *ArtifactService) uploadOverwriteSaved(
 	ctx context.Context,
 	repositoryID string,
 	in UploadArtifactInput,
 	storageKey string,
+	size int64,
+	sha256Hex string,
 	applicationID *string,
 	operator string,
 ) (*model.Artifact, error) {
-	artifact := &model.Artifact{
-		RepositoryID:  repositoryID,
-		ApplicationID: applicationID,
-		FileName:      in.FileName,
-		Version:       strings.TrimSpace(in.Version),
-		ContentType:   in.ContentType,
-		StorageKey:    storageKey,
-		UploadedBy:    operator,
-	}
-	var oldKeys []string
 	// 行锁只覆盖走覆盖路径的并发；非覆盖首传仍是无锁插入，锁内「查无→插入」
 	// 与其撞唯一索引的窗口通过有限次整体重试收敛（重试时锁内重查必见对方记录，
 	// 按覆盖语义替换）。上限仅防极端活锁，实践中 1-2 轮内收敛
 	const maxLockRetries = 3
-	err := error(nil)
+	var committedOldKeys []string
+	var artifact *model.Artifact
+	var err error
 	for attempt := 0; attempt < maxLockRetries; attempt++ {
+		var attemptOldKeys []string
 		err = s.repos.Transaction(ctx, func(tx *gorm.DB) error {
 			// 行锁同时校验仓库存在（软删过滤），ErrRecordNotFound → 404
 			if err := s.repos.LockRepositoryForWrite(tx, repositoryID); err != nil {
@@ -293,27 +298,35 @@ func (s *ArtifactService) uploadOverwrite(
 			for _, old := range oldArtifacts {
 				// 旧记录的 StorageKey 每次上传独立，软删后不会被动覆盖，
 				// 提交后须显式清理旧物理文件，否则成为存储孤儿
-				oldKeys = append(oldKeys, old.StorageKey)
+				attemptOldKeys = append(attemptOldKeys, old.StorageKey)
 			}
 			if _, err := s.repos.DeleteArtifactsByNameTx(tx, repositoryID, in.FileName, in.Version); err != nil {
 				return err
 			}
-			size, sha256Hex, err := s.storage.Save(ctx, storageKey, io.LimitReader(in.Reader, s.maxUploadBytes()+1))
-			if err != nil {
-				return errx.InternalDetail("制品写入存储失败", err)
+			row := &model.Artifact{
+				RepositoryID:  repositoryID,
+				ApplicationID: applicationID,
+				FileName:      in.FileName,
+				Version:       strings.TrimSpace(in.Version),
+				Size:          size,
+				SHA256:        sha256Hex,
+				ContentType:   in.ContentType,
+				StorageKey:    storageKey,
+				UploadedBy:    operator,
 			}
-			if size > s.maxUploadBytes() {
-				return errx.New(41301, fmt.Sprintf("制品超过大小上限（%d MB）", s.maxUploadBytes()>>20), 413)
+			if err := s.repos.CreateArtifactTx(tx, row); err != nil {
+				return err
 			}
-			artifact.Size = size
-			artifact.SHA256 = sha256Hex
-			return s.repos.CreateArtifactTx(tx, artifact)
+			artifact = row
+			return nil
 		})
-		if err == nil || !repository.IsDuplicateArtifact(err) {
+		if err == nil {
+			committedOldKeys = attemptOldKeys
 			break
 		}
-		_ = s.deletePhysical(ctx, storageKey)
-		oldKeys = oldKeys[:0]
+		if !repository.IsDuplicateArtifact(err) {
+			break
+		}
 	}
 	if err != nil {
 		_ = s.deletePhysical(ctx, storageKey)
@@ -322,7 +335,7 @@ func (s *ArtifactService) uploadOverwrite(
 		}
 		return nil, err
 	}
-	for _, key := range oldKeys {
+	for _, key := range committedOldKeys {
 		if err := s.deletePhysical(ctx, key); err != nil {
 			// 提交后清理失败不回滚事务（记录已软删，用户操作已成立）；
 			// 孤儿文件告警留给仓库删除路径兜底
@@ -349,7 +362,8 @@ func (s *ArtifactService) Download(ctx context.Context, id string) (*model.Artif
 	return artifact, reader, nil
 }
 
-// Delete 删除制品（含物理文件）
+// Delete 删除制品（4.6：先软删记录后物理清理）——记录删除是用户意图与在途互斥的
+// 载体，必须先达成；物理删除尽力而为，失败降级告警，残留对象由墓碑 GC 兜底
 func (s *ArtifactService) Delete(ctx context.Context, id string) error {
 	artifact, err := s.repos.FindArtifactByID(ctx, id)
 	if err != nil {
@@ -358,8 +372,12 @@ func (s *ArtifactService) Delete(ctx context.Context, id string) error {
 		}
 		return err
 	}
-	if err := s.deletePhysical(ctx, artifact.StorageKey); err != nil {
-		return errx.InternalDetail("删除制品文件失败: ", err)
+	if err := s.repos.DeleteArtifact(ctx, id); err != nil {
+		return err
 	}
-	return s.repos.DeleteArtifact(ctx, id)
+	if err := s.deletePhysical(ctx, artifact.StorageKey); err != nil {
+		logger.WithCtx(ctx).Warn("制品物理删除失败（对象残留，等待墓碑 GC 重试）",
+			zap.String("storage_key", artifact.StorageKey), zap.Error(err))
+	}
+	return nil
 }

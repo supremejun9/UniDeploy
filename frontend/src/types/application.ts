@@ -1,3 +1,5 @@
+import type { Paged } from './api'
+
 export interface TakeoverBinding {
   status?: string
   environment_id: string
@@ -33,6 +35,8 @@ export interface Application {
   }
   // 列表接口装配的部署位置；详情等接口可能不带
   deployment_locations?: DeploymentLocation[]
+  // 列表接口 with_runtime=true 装配的聚合运行状态；详情接口可能不带
+  runtime_status?: ApplicationRuntimeStatus
   id: string
   name: string
   git_repo: string
@@ -47,6 +51,33 @@ export interface Application {
   created_by: string
   created_at: string
   updated_at: string
+}
+
+// 聚合运行状态：healthy 所有位置 ready==desired（未部署按 0/0 健康）；
+// unhealthy 存在 ready<desired；读取失败且无 unhealthy 为 unknown
+export interface ApplicationRuntimeStatus {
+  desired_replicas: number
+  ready_replicas: number
+  status: 'healthy' | 'unhealthy' | 'unknown'
+  locations?: {
+    environment_name: string
+    namespace: string
+    desired_replicas: number
+    ready_replicas: number
+    not_found: boolean
+    error?: string
+  }[]
+}
+
+// 列表页状态 Tab 计数（q/环境/命名空间过滤后的全量，unknown 仅计入 total）
+export interface ApplicationStatusCounts {
+  total: number
+  healthy: number
+  unhealthy: number
+}
+
+export interface ApplicationListResult extends Paged<Application> {
+  status_counts?: ApplicationStatusCounts
 }
 
 export interface DeploymentConfig {
@@ -79,12 +110,20 @@ export interface ApplicationListParams {
   namespace?: string
   page?: number
   page_size?: number
+  with_runtime?: boolean
+  status?: 'healthy' | 'unhealthy'
 }
 
 // 应用部署位置筛选选项（环境下拉与命名空间下拉数据源）
 export interface DeploymentLocationOptions {
   environments: { id: string; name: string }[]
   namespaces: string[]
+}
+
+/** 应用下拉选项（批次 3.8）：后端轻量接口返回的 id+name */
+export interface ApplicationOption {
+  id: string
+  name: string
 }
 
 export interface CreateApplicationPayload {

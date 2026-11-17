@@ -10,7 +10,10 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/unideploy/unideploy/internal/netguard"
 )
 
 // ErrRegistryConnectionFailed 仓库连接失败的统一对外错误：
@@ -58,8 +61,8 @@ const dnsResolveTimeout = 3 * time.Second
 //     阻断"公网域名解析到内网 IP"的绕过（重定向到该类域名同样在此拒绝）
 //   - allowPrivateEndpoints=true（开发模式）时跳过全部内网判定与 DNS 复查
 //
-// 边界：本函数无法防 DNS rebinding（校验与实际请求两次解析结果可能不同），
-// 仍由部署层出口网络策略兜底：生产容器不应具备直连内网元数据地址的路由
+// 域名目标的 DNS rebinding（校验后、建连前解析结果漂移）由 guardedDialContext
+// 在拨号时刻二次复查兜底；IP 字面量目标无 DNS 环节，入口校验已覆盖
 func ValidateEndpointURL(rawURL string) error {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -118,9 +121,10 @@ const maxRedirectHops = 3
 
 // newRegistryHTTPClient registry 客户端统一 http.Client：
 // 每一跳重定向目标 URL 重新走 ValidateEndpointURL 校验（302 跳内网/内网域名即拒绝），
-// 跳数超过上限即中止，防止重定向链无限跟随
+// 跳数超过上限即中止，防止重定向链无限跟随；
+// release 模式替换 DialContext 为拨号时刻复查（guardedDialContext，防 DNS rebinding）
 func newRegistryHTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{
+	client := &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirectHops {
@@ -132,11 +136,103 @@ func newRegistryHTTPClient(timeout time.Duration) *http.Client {
 			return nil
 		},
 	}
+	if allowPrivateEndpoints {
+		return client // 开发模式：不做拨号时刻复查（本地 Harbor 是常见形态）
+	}
+	// 包级共享 Transport：ClientFor/凭证探测每次调用都新建 client，
+	// 独占 Transport 会令连接池一次性用完即弃（idle 连接/FD 随调用频率累积）；
+	// DialContext 无状态，共享安全。代理形态语义见 guardedDialContext 注释
+	client.Transport = guardedTransport
+	return client
 }
 
+// guardedTransport release 模式共享 Transport：拨号时刻复查 + 出口代理跟随环境变量
+var guardedTransport = &http.Transport{
+	Proxy:               http.ProxyFromEnvironment,
+	DialContext:         guardedDialContext,
+	ForceAttemptHTTP2:   true,
+	MaxIdleConns:        100,
+	IdleConnTimeout:     90 * time.Second,
+	TLSHandshakeTimeout: 10 * time.Second,
+}
+
+// guardedDialContext 拨号时刻复查（P2-1 DNS rebinding 缓解）：
+// ValidateEndpointURL 的校验与实际建连之间存在 TOCTOU 窗口——域名在两次解析之间
+// 可能从公网 IP 漂移到内网 IP（rebinding 攻击面）。这里在 dial 时刻对将连接的
+// 候选 IP 重新过黑名单，任一命中即整体拒绝（不静默跳到下一候选）。
+// TLS SNI/证书校验不受影响：Transport 的 ServerName 取自请求 URL 主机名，与实际
+// 拨号 IP 无关。
+// IP 字面量目标不做拨号复查：字面量无 DNS 环节、不存在 rebinding，入口校验
+// （ClientFor / ProbeCredential 的 ValidateEndpointURL）已覆盖
+var proxyHosts = sync.OnceValue(defaultProxyHosts)
+
+// defaultProxyHosts 从环境变量解析出口代理主机集合（HTTP_PROXY/HTTPS_PROXY，含大小写变体）。
+// 走代理时 Transport 的 DialContext 收到的是代理地址而非目标地址：
+//   - 代理是运维显式配置的受信基础设施，对其套内网黑名单会误杀内网代理形态；
+//   - 经代理流量的真实目标 IP 在 dial 时刻不可见，本防线不覆盖该形态
+//     （目标侧校验仍由 ValidateEndpointURL 入口检查 + 重定向回调兜底）
+func defaultProxyHosts() map[string]struct{} {
+	hosts := map[string]struct{}{}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+				hosts[strings.ToLower(u.Hostname())] = struct{}{}
+			}
+		}
+	}
+	return hosts
+}
+
+func guardedDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if allowPrivateEndpoints {
+		// 开发模式与 ValidateEndpointURL 同语义：全部内网判定关闭，直连
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: 目标地址缺少端口: %s", ErrRegistryConnectionFailed, addr)
+	}
+	if _, isProxy := proxyHosts()[strings.ToLower(host)]; isProxy {
+		// 拨的是出口代理本身：受信基础设施，跳过黑名单直连（注释见 proxyHosts）
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		// Go 的 transport 对 IP 字面量 URL 不会发起 DNS 查询，直接按原地址拨号
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	resolverCtx, cancel := context.WithTimeout(ctx, dnsResolveTimeout)
+	defer cancel()
+	addrs, err := dnsResolver.LookupIPAddr(resolverCtx, host)
+	if err != nil {
+		return nil, fmt.Errorf("%w: 目标域名解析失败: %s", ErrRegistryConnectionFailed, host)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("%w: 目标域名无解析记录: %s", ErrRegistryConnectionFailed, host)
+	}
+	var lastErr error
+	for _, a := range addrs {
+		if isBlockedIP(a.IP) {
+			return nil, fmt.Errorf("%w: 连接目标解析到内网/回环地址: %s", ErrRegistryConnectionFailed, host)
+		}
+		var d net.Dialer
+		conn, derr := d.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
+		if derr == nil {
+			return conn, nil
+		}
+		lastErr = derr
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("%w: 目标域名无可用连接地址: %s", ErrRegistryConnectionFailed, host)
+}
+
+// isBlockedIP 黑名单单一来源：委托 netguard（与出站 Webhook 防护同一网段集合）
 func isBlockedIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	return netguard.IsBlockedIP(ip)
 }
 
 // swrRegionPattern 华为云 SWR 区域合法格式：region 会被拼进

@@ -5,11 +5,12 @@ import {
   Button,
   Card,
   Checkbox,
-  Divider,
+  Col,
   Form,
   Input,
   Modal,
   Popconfirm,
+  Row,
   Space,
   Table,
   Tag,
@@ -20,8 +21,10 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { createRole, deleteRole, listRoles, updateRole } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import EmptyState from '../../components/EmptyState'
 import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../../types/role'
 import type { Role } from '../../types/role'
+import { colors, ui } from '../../theme/tokens'
 
 interface RoleFormValues {
   name: string
@@ -29,6 +32,8 @@ interface RoleFormValues {
   permissions: string[]
 }
 
+// 权限网格矩阵（设计稿）：左列模块 + 整行一键勾选，右列该模块动作 Checkbox 组合；
+// 表头 slate-50 小字，行间细分割线，隔行浅灰底
 function PermissionMatrix({
   value,
   onChange,
@@ -48,36 +53,63 @@ function PermissionMatrix({
   }
 
   return (
-    <div>
-      <Space style={{ marginBottom: 12 }}>
-        <Button
-          size="small"
-          onClick={() => setPerms([...ALL_PERMISSIONS])}
-        >
-          全选
-        </Button>
-        <Button size="small" onClick={() => setPerms([])}>
-          清空
-        </Button>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          已选 {perms.length} / {ALL_PERMISSIONS.length} 项权限
-        </Typography.Text>
-      </Space>
-      {PERMISSION_GROUPS.map((group) => {
+    <div
+      style={{
+        border: '1px solid #E2E8F0',
+        borderRadius: 12,
+        overflow: 'hidden',
+        fontSize: 12,
+      }}
+    >
+      <div
+        style={{
+          background: '#F8FAFC',
+          padding: '8px 16px',
+          fontWeight: 700,
+          color: ui.textSecondary,
+          borderBottom: '1px solid #E2E8F0',
+          display: 'flex',
+          justifyContent: 'space-between',
+        }}
+      >
+        <span>模块</span>
+        <span>操作权限（多选，勾选模块名整行全选）</span>
+      </div>
+      {PERMISSION_GROUPS.map((group, idx) => {
         const keys = group.items.map((i) => i.key)
         const checkedCount = keys.filter((k) => perms.includes(k)).length
+        const allChecked = checkedCount === keys.length
         return (
-          <div key={group.module} style={{ marginBottom: 12 }}>
-            <Space>
+          <div
+            key={group.module}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '10px 16px',
+              background: idx % 2 === 1 ? 'var(--ud-bg-faint)' : 'var(--ud-glass-bg)',
+              borderTop: idx === 0 ? 'none' : '1px solid #F1F5F9',
+            }}
+          >
+            <span style={{ width: 140, flexShrink: 0 }}>
               <Checkbox
-                checked={checkedCount === keys.length}
-                indeterminate={checkedCount > 0 && checkedCount < keys.length}
+                checked={allChecked}
+                indeterminate={checkedCount > 0 && !allChecked}
                 onChange={(e) => toggleModule(keys, e.target.checked)}
               >
-                <Typography.Text strong>{group.label}</Typography.Text>
+                <Typography.Text strong style={{ fontSize: 13, color: ui.textPrimary }}>
+                  {group.label}
+                </Typography.Text>
               </Checkbox>
-            </Space>
-            <Space wrap style={{ marginLeft: 28 }}>
+            </span>
+            <div
+              style={{
+                display: 'flex',
+                gap: 20,
+                flexWrap: 'wrap',
+                justifyContent: 'flex-end',
+              }}
+            >
               {group.items.map((item) => (
                 <Checkbox
                   key={item.key}
@@ -90,7 +122,7 @@ function PermissionMatrix({
                   </Typography.Text>
                 </Checkbox>
               ))}
-            </Space>
+            </div>
           </div>
         )
       })}
@@ -103,6 +135,7 @@ export default function RoleManagementPage() {
   const [editorOpen, setEditorOpen] = useState(false)
   const [editing, setEditing] = useState<Role | null>(null)
   const [form] = Form.useForm<RoleFormValues>()
+  const selectedPerms = Form.useWatch('permissions', form)
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['roles'],
@@ -233,10 +266,20 @@ export default function RoleManagementPage() {
         dataSource={roles}
         loading={isFetching && !data}
         pagination={false}
+        locale={{
+          emptyText: <EmptyState description="还没有自定义角色，系统角色已覆盖常用场景" />,
+        }}
       />
 
       <Modal
-        title={editing ? `编辑角色：${editing.name}` : '新建角色'}
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span>{editing ? `编辑角色：${editing.name}` : '新建角色'}</span>
+            <Typography.Text style={{ fontSize: 12, color: colors.primary, fontWeight: 500 }}>
+              已选 {selectedPerms?.length ?? 0} / {ALL_PERMISSIONS.length} 项权限
+            </Typography.Text>
+          </div>
+        }
         open={editorOpen}
         onCancel={() => setEditorOpen(false)}
         onOk={async () => {
@@ -244,29 +287,34 @@ export default function RoleManagementPage() {
           saveMutation.mutate(values)
         }}
         confirmLoading={saveMutation.isPending}
-        okText="保存"
+        okText="保存角色"
         cancelText="取消"
-        width={720}
+        width={760}
         destroyOnClose
       >
         <Form form={form} layout="vertical">
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item
+                name="name"
+                label="角色名称"
+                style={{ marginBottom: 14 }}
+                rules={[{ required: true, message: '角色名称不能为空' }]}
+              >
+                <Input placeholder="如 release-manager" disabled={!!editing} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="description" label="描述说明" style={{ marginBottom: 14 }}>
+                <Input placeholder="角色职责说明（可选）" />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item
-            name="name"
-            label="角色名称"
-            rules={[{ required: true, message: '角色名称不能为空' }]}
+            name="permissions"
+            style={{ marginBottom: 0 }}
+            rules={[{ required: true, message: '至少勾选一项权限' }]}
           >
-            <Input
-              placeholder="如 release-manager"
-              disabled={!!editing}
-            />
-          </Form.Item>
-          <Form.Item name="description" label="描述">
-            <Input placeholder="角色职责说明（可选）" />
-          </Form.Item>
-          <Divider orientation="left" plain>
-            权限矩阵
-          </Divider>
-          <Form.Item name="permissions" rules={[{ required: true, message: '至少勾选一项权限' }]}>
             <PermissionMatrix />
           </Form.Item>
         </Form>

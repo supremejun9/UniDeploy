@@ -2,8 +2,10 @@
 // 用旧密钥（OLD_ENCRYPT_KEY）逐行解密，再用新密钥（NEW_ENCRYPT_KEY）加密回写。
 // 密文格式与算法不变（仍为 pkg/crypto 的 enc:v1: AES-GCM），仅替换密钥；
 // 覆盖 environments.k8s_kubeconfig/argocd_token、registry_credentials.secret、
-// system_settings JSONB 内的加密字段。单行失败即中止并报告行 ID，
-// 全量写回在单个事务内提交（要么全部成功，要么库保持原状）。
+// build_credentials.secret、system_settings JSONB 内的加密字段、pipeline_nodes.config 与
+// pipeline_run_nodes.config_snapshot JSONB 内的 password/private_key。
+// 覆盖清单见 CoveredColumns（新增加密字段须同步登记）。
+// 单行失败即中止并报告行 ID，全量写回在单个事务内提交（要么全部成功，要么库保持原状）。
 package reencrypt
 
 import (
@@ -17,6 +19,20 @@ import (
 	"github.com/unideploy/unideploy/pkg/crypto"
 )
 
+// CoveredColumns 返回参与密钥轮换的加密列注册表（表 → 列清单）。
+// 新增加密字段时必须在此登记并在 Run 中实现，防轮换盲区复发
+// （D3 复盘：build_credentials.secret 此前缺登记，轮换即全部构建凭证不可解密）
+func CoveredColumns() map[string][]string {
+	return map[string][]string{
+		"environments":         {"k8s_kubeconfig", "argocd_token"},
+		"registry_credentials": {"secret"},
+		"build_credentials":    {"secret"},
+		"system_settings":      {"value(JSONB 树内 enc:v1 字段)"},
+		"pipeline_nodes":       {"config(password/private_key)"},
+		"pipeline_run_nodes":   {"config_snapshot(password/private_key)"},
+	}
+}
+
 // pendingRow 一条待回写记录：先在旧密钥阶段解密出明文，待新密钥就绪后整体加密
 type pendingRow struct {
 	table  string
@@ -29,10 +45,15 @@ type pendingRow struct {
 	// encPaths 记录解密阶段发现为密文的字段路径：阶段二仅对这些路径回加密，
 	// 原本明文的普通字段保持明文（不扩大加密范围）
 	encPaths map[string]bool
+	// secretKeys 非空时表示节点 config 类 JSONB 行：仅处理顶层 password/private_key
+	// 两键（与 model.EncryptConfigSecrets 同集合），非全树递归
+	secretKeys bool
+	// idColumn 回写谓词列：system_settings 按 key 定位，其余表按 id
+	idColumn string
 }
 
 // Run 执行全量重加密。dryRun=true 时只校验旧密钥可解密性，不做任何写库。
-// 返回处理的记录行数（三表合计）。任一行解密失败立即返回错误（含行 ID），
+// 返回处理的记录行数（六表合计）。任一行解密失败立即返回错误（含行 ID），
 // 此时不写任何数据；写回阶段在事务中执行，失败自动回滚。
 func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 	if strings.TrimSpace(oldKey) == "" || strings.TrimSpace(newKey) == "" {
@@ -44,7 +65,8 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 	}
 
 	var rows []pendingRow
-	// count 按记录行统计（环境/凭证/设置各 1 行；环境行含两个加密字段也只算 1 行）
+	// count 按记录行统计（环境/凭证/设置/节点定义/运行节点各 1 行；
+	// 环境行含两个加密字段也只算 1 行）
 	processed := 0
 
 	var envs []struct {
@@ -62,7 +84,7 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 			if err != nil {
 				return 0, fmt.Errorf("environment %s 字段 %s 解密失败: %w", e.ID, col, err)
 			}
-			rows = append(rows, pendingRow{table: "environments", id: e.ID, column: col, plain: plain})
+			rows = append(rows, pendingRow{table: "environments", id: e.ID, column: col, plain: plain, idColumn: "id"})
 		}
 	}
 
@@ -79,7 +101,23 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("registry_credential %s 字段 secret 解密失败: %w", c.ID, err)
 		}
-		rows = append(rows, pendingRow{table: "registry_credentials", id: c.ID, column: "secret", plain: plain})
+		rows = append(rows, pendingRow{table: "registry_credentials", id: c.ID, column: "secret", plain: plain, idColumn: "id"})
+	}
+
+	var buildCreds []struct {
+		ID     string
+		Secret string
+	}
+	if err := db.Table("build_credentials").Select("id", "secret").Scan(&buildCreds).Error; err != nil {
+		return 0, fmt.Errorf("读取 build_credentials 失败: %w", err)
+	}
+	processed += len(buildCreds)
+	for _, c := range buildCreds {
+		plain, err := decryptField(c.Secret)
+		if err != nil {
+			return 0, fmt.Errorf("build_credential %s 字段 secret 解密失败: %w", c.ID, err)
+		}
+		rows = append(rows, pendingRow{table: "build_credentials", id: c.ID, column: "secret", plain: plain, idColumn: "id"})
 	}
 
 	var settings []struct {
@@ -95,7 +133,34 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		rows = append(rows, pendingRow{table: "system_settings", id: s.Key, column: "value", isJSON: true, json: plainTree, encPaths: encPaths})
+		rows = append(rows, pendingRow{table: "system_settings", id: s.Key, column: "value", isJSON: true, json: plainTree, encPaths: encPaths, idColumn: "key"})
+	}
+
+	// 节点 config 类 JSONB（pipeline_nodes.config / pipeline_run_nodes.config_snapshot）：
+	// 仅顶层 password/private_key 两键参与轮换，其余键原样保留
+	for _, spec := range []struct {
+		table  string
+		column string
+	}{
+		{table: "pipeline_nodes", column: "config"},
+		{table: "pipeline_run_nodes", column: "config_snapshot"},
+	} {
+		var nodes []struct {
+			ID     string
+			Config model.JSONMap `gorm:"column:config"`
+		}
+		// 列别名统一为 config：两表列名不同（config / config_snapshot），Scan 按列名匹配
+		if err := db.Table(spec.table).Select("id", spec.column+" AS config").Scan(&nodes).Error; err != nil {
+			return 0, fmt.Errorf("读取 %s 失败: %w", spec.table, err)
+		}
+		processed += len(nodes)
+		for _, n := range nodes {
+			tree, err := decryptNodeConfig(map[string]any(n.Config), spec.table, n.ID)
+			if err != nil {
+				return 0, err
+			}
+			rows = append(rows, pendingRow{table: spec.table, id: n.ID, column: spec.column, isJSON: true, json: tree, secretKeys: true, idColumn: "id"})
+		}
 	}
 
 	// 阶段二：新密钥加密全部明文（校验新密钥合法性，非法即中止且未写库）
@@ -105,7 +170,13 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 	for i := range rows {
 		r := &rows[i]
 		if r.isJSON {
-			cipherTree, err := encryptJSON(r.json, r.id, "", r.encPaths)
+			var cipherTree map[string]any
+			var err error
+			if r.secretKeys {
+				cipherTree, err = encryptNodeConfig(r.json, r.table, r.id)
+			} else {
+				cipherTree, err = encryptJSON(r.json, r.id, "", r.encPaths)
+			}
 			if err != nil {
 				return 0, err
 			}
@@ -128,9 +199,9 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 		for _, r := range rows {
 			var err error
 			if r.isJSON {
-				err = tx.Table(r.table).Where("key = ?", r.id).Update("value", model.JSONValue(r.json)).Error
+				err = tx.Table(r.table).Where(r.idColumn+" = ?", r.id).Update(r.column, model.JSONValue(r.json)).Error
 			} else {
-				err = tx.Table(r.table).Where("id = ?", r.id).Update(r.column, r.plain).Error
+				err = tx.Table(r.table).Where(r.idColumn+" = ?", r.id).Update(r.column, r.plain).Error
 			}
 			if err != nil {
 				return fmt.Errorf("回写 %s %s 失败: %w", r.table, r.id, err)
@@ -141,6 +212,51 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 		return 0, err
 	}
 	return processed, nil
+}
+
+// nodeSecretKeys 节点 config 类 JSONB 参与轮换的顶层键（与 model.EncryptConfigSecrets 同集合）
+var nodeSecretKeys = []string{"password", "private_key"}
+
+// decryptNodeConfig 解密节点 config 顶层两键（旧密钥阶段）：
+// 非敏感键与历史明文原样保留，与 model.DecryptConfigSecrets 语义一致
+func decryptNodeConfig(cfg map[string]any, table, id string) (map[string]any, error) {
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+	for _, key := range nodeSecretKeys {
+		s, ok := out[key].(string)
+		if !ok || s == "" {
+			continue
+		}
+		plain, err := crypto.DecryptIfEncrypted(s)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s 字段 %s 解密失败: %w", table, id, key, err)
+		}
+		out[key] = plain
+	}
+	return out, nil
+}
+
+// encryptNodeConfig 用新密钥加密节点 config 顶层两键：
+// 明文（含轮换解密出的原密文）加密，非敏感键原样保留
+func encryptNodeConfig(cfg map[string]any, table, id string) (map[string]any, error) {
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+	for _, key := range nodeSecretKeys {
+		s, ok := out[key].(string)
+		if !ok || s == "" {
+			continue
+		}
+		cipher, err := crypto.EncryptIfPlain(s)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s 字段 %s 加密失败: %w", table, id, key, err)
+		}
+		out[key] = cipher
+	}
+	return out, nil
 }
 
 // decryptField 单标量字段解密：空串原样跳过，非密文（历史明文）原样保留，

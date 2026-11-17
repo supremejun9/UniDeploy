@@ -1,11 +1,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { DownloadOutlined } from '@ant-design/icons'
-import { Button, Space, Table, Typography, message } from 'antd'
+import { Alert, Button, Space, Table, Typography, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { downloadArtifact, listArtifactRepositories, listArtifacts } from '../../api/artifacts'
 import { extractErrorMessage } from '../../api/client'
 import type { Artifact } from '../../types/artifact'
+import EmptyState from '../EmptyState'
 
 function formatSize(bytes: number): string {
   if (bytes <= 0) return '-'
@@ -29,21 +30,31 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
     queryKey: ['application-artifacts', applicationId, reposQuery.data?.length ?? 0],
     queryFn: async () => {
       const repos = reposQuery.data ?? []
-      // 接口已分页（R14）：逐仓库按 100 条/页遍历拉全，再按应用过滤；
-      // 关联制品通常仅少量页面，超出 total 或空页即停
+      // 批次 3.9：服务端按应用过滤，每仓库单页拉取（100 条保护上限），
+      // 不再全仓库分页遍历后前端 filter
       const perRepo = await Promise.all(
         repos.map(async (repo) => {
-          const out: Artifact[] = []
-          for (let page = 1; ; page++) {
-            const res = await listArtifacts(repo.id, { page, page_size: 100 })
-            out.push(...res.items)
-            if (out.length >= res.total || res.items.length === 0) break
-          }
-          return out
+          const res = await listArtifacts(repo.id, {
+            page: 1,
+            page_size: 100,
+            application_id: applicationId,
+          })
+          return { name: repo.name, items: res.items, total: res.total }
         }),
       )
-      const merged = perRepo.flat().filter((a) => a.application_id === applicationId)
-      return merged.sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+      // 单页 100 条保护上限：某仓库 items 少于 total 说明被截断，去重后一次性提示
+      const truncated = new Set<string>()
+      for (const repo of perRepo) {
+        if (repo.items.length < repo.total) truncated.add(repo.name)
+      }
+      if (truncated.size > 0) {
+        message.warning(
+          `仓库 ${[...truncated].join('、')} 关联制品超过 100 条，仅显示前 100 条`,
+        )
+      }
+      return perRepo
+        .flatMap((repo) => repo.items)
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
     },
     enabled: !!reposQuery.data,
   })
@@ -107,12 +118,50 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
     },
   ]
 
+  if (reposQuery.isError) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message="制品仓库加载失败"
+        description={extractErrorMessage(reposQuery.error)}
+        action={
+          <Button size="small" loading={reposQuery.isFetching} onClick={() => void reposQuery.refetch()}>
+            重试
+          </Button>
+        }
+      />
+    )
+  }
+
+  if (artifactsQueries.isError) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message="制品列表加载失败"
+        description={extractErrorMessage(artifactsQueries.error)}
+        action={
+          <Button size="small" loading={artifactsQueries.isFetching} onClick={() => void artifactsQueries.refetch()}>
+            重试
+          </Button>
+        }
+      />
+    )
+  }
+
+  const artifacts = artifactsQueries.data ?? []
+
+  if (!artifactsQueries.isLoading && artifacts.length === 0) {
+    return <EmptyState description="该应用暂无关联制品——上传制品时选择关联应用即可在此查看" />
+  }
+
   return (
     <Table<Artifact>
       rowKey="id"
       size="middle"
       columns={columns}
-      dataSource={artifactsQueries.data ?? []}
+      dataSource={artifacts}
       loading={reposQuery.isFetching || (artifactsQueries.isFetching && !artifactsQueries.data)}
       pagination={{ pageSize: 10, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个制品` }}
       locale={{ emptyText: '该应用暂无关联制品，可在「制品管理」上传时关联本应用' }}

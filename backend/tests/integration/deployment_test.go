@@ -14,15 +14,22 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 )
 
+// startFakeArgoCDForDeploy 模拟真实 ArgoCD：POST upsert / PUT 提交的 manifest
+// 成为 live 状态，GET 返回的 spec（含 image.tag）反映已应用值——部署轮询以
+// GET spec 的 image.tag 与记录目标镜像比对收敛 success（T2 语义）
 func startFakeArgoCDForDeploy(t *testing.T) *httptest.Server {
 	t.Helper()
 	var statusCalls atomic.Int64
+	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		var manifest map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&manifest)
+		store.put(manifest)
 		w.WriteHeader(http.StatusCreated)
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
@@ -40,12 +47,22 @@ func startFakeArgoCDForDeploy(t *testing.T) *httptest.Server {
 		case action == "resource-tree" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"nodes":[{"resourceRef":{"group":"apps","kind":"Deployment","namespace":"ns","name":"` + name + `"},"health":{"status":"Healthy"}}]}`))
 		case action == "" && r.Method == http.MethodGet:
+			health, syncStatus := "Healthy", "Synced"
 			if statusCalls.Add(1) <= 2 {
-				_, _ = w.Write([]byte(`{"metadata":{"name":"` + name + `"},"status":{"health":{"status":"Progressing"},"sync":{"status":"OutOfSync"}}}`))
+				health, syncStatus = "Progressing", "OutOfSync"
+			}
+			status := map[string]any{
+				"health": map[string]string{"status": health},
+				"sync":   map[string]string{"status": syncStatus},
+			}
+			_ = json.NewEncoder(w).Encode(store.response(name, status))
+		case action == "" && r.Method == http.MethodPut:
+			var manifest map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&manifest)
+			if store.putNamed(name, manifest) == "" {
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			_, _ = w.Write([]byte(`{"metadata":{"name":"` + name + `"},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}`))
-		case action == "" && r.Method == http.MethodPut:
 			_, _ = w.Write([]byte(`{"metadata":{"name":"` + name + `"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -75,6 +92,8 @@ func createAppAndEnv(t *testing.T, server *gin.Engine, appName string, envName s
 		"argocd_url":      argocdURL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",
+		// 生产判定只认显式标记（E-14）：测试夹具按用例意图显式给出
+		"is_production": strings.Contains(strings.ToLower(envName), "prod"),
 	}), http.StatusCreated, 0)
 	var env struct {
 		ID string `json:"id"`

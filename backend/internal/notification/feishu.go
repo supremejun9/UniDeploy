@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/pkg/rt"
 )
 
@@ -31,7 +33,7 @@ func NewFeishuNotifier(webhookURL string, secret string) *FeishuNotifier {
 	return &FeishuNotifier{
 		WebhookURL: webhookURL,
 		Secret:     secret,
-		client:     &http.Client{Timeout: feishuHTTPTimeout},
+		client:     netguard.NewClient(feishuHTTPTimeout),
 	}
 }
 
@@ -52,7 +54,11 @@ func (f *FeishuNotifier) sign() (ts string, sign string, err error) {
 // 编码失败 / 加签失败 / 网络错误 / HTTP 非 200 / 业务 code 非 0 均返回 error
 func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	if payload.Deployment == nil {
-		return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
+		// 流水线审批通知无部署记录，按流水线维度渲染
+		if payload.Pipeline == nil {
+			return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
+		}
+		return f.send(ctx, f.pipelineApprovalRequestCard(payload.Pipeline, payload.Approvers))
 	}
 	var card map[string]any
 	switch payload.Topic {
@@ -93,6 +99,10 @@ func (f *FeishuNotifier) send(ctx context.Context, card map[string]any) error {
 }
 
 func (f *FeishuNotifier) post(ctx context.Context, body []byte) error {
+	// SSRF 拦截属配置错误，不进入网络错误重试
+	if err := netguard.ValidateURL(f.WebhookURL); err != nil {
+		return fmt.Errorf("feishu 通知目标被拒绝: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.WebhookURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("feishu 通知构造请求失败: %w", err)
@@ -100,7 +110,8 @@ func (f *FeishuNotifier) post(ctx context.Context, body []byte) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := f.client.Do(req)
 	if err != nil {
-		if rt.RetryableTransport(err) {
+		// 重定向/拨号层的 SSRF 拦截同样经 url.Error 返回，属配置错误不重试
+		if !errors.Is(err, netguard.ErrNotAllowed) && rt.RetryableTransport(err) {
 			return rt.Mark(fmt.Errorf("feishu 通知网络错误: %w", err))
 		}
 		return fmt.Errorf("feishu 通知网络错误: %w", err)
@@ -167,6 +178,25 @@ func (f *FeishuNotifier) approvalRequestCard(approvers []string, deployment *mod
 			fmt.Sprintf("**环境:** %s  **发起人:** %s", deployment.EnvName(), deployment.Operator),
 			"**审批人:** " + strings.Join(mentions, " "),
 			"请前往 UniDeploy 平台「待审批」处理。",
+		},
+	)
+}
+
+// pipelineApprovalRequestCard 流水线审批节点申请卡片：文案明确是 DAG 流水线
+// 节点审批（而非部署审批），审批人在运行详情页处理
+func (f *FeishuNotifier) pipelineApprovalRequestCard(n *PipelineApprovalNotice, approvers []string) map[string]any {
+	mentions := make([]string, 0, len(approvers))
+	for _, name := range approvers {
+		mentions = append(mentions, "<at id="+name+"></at>")
+	}
+	return feishuCard(
+		"【审批待处理】流水线节点审批 "+n.PipelineName,
+		"orange",
+		[]string{
+			fmt.Sprintf("**流水线:** %s  **节点:** %s", n.PipelineName, n.NodeName),
+			fmt.Sprintf("**运行:** %s  **截止:** %s", n.RunID, n.ExpiresAt),
+			"**审批人:** " + strings.Join(mentions, " "),
+			"请前往 UniDeploy 平台流水线运行详情页处理。",
 		},
 	)
 }

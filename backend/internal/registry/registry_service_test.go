@@ -15,11 +15,15 @@ import (
 // 保证测试不依赖外部 DNS 且公网域名用例可放行
 func blockPrivateGuard(t *testing.T) {
 	t.Helper()
+	prevAllow := allowPrivateEndpoints
+	prevResolver := dnsResolver
 	SetAllowPrivateEndpoints(false)
 	SetDNSResolver(&fakeResolver{ips: []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}})
 	t.Cleanup(func() {
-		SetDNSResolver(net.DefaultResolver)
-		SetAllowPrivateEndpoints(true)
+		// 恢复进入时旧值而非硬编码：CI 若以 APP_MODE=release 跑测试，
+		// 泄漏 true 会放行后续用例的内网断言
+		SetDNSResolver(prevResolver)
+		SetAllowPrivateEndpoints(prevAllow)
 	})
 }
 

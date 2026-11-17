@@ -2,10 +2,34 @@ package config
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/unideploy/unideploy/pkg/crypto"
 )
+
+func TestDatabaseMigrationDefaults(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("DB_AUTO_MIGRATE", "")
+	t.Setenv("DB_MIGRATE_ENABLED", "")
+	cfg := Load()
+	if cfg.Database.AutoMigrate || !cfg.Database.MigrateEnabled {
+		t.Fatalf("启动应默认使用 SQL 迁移: %+v", cfg.Database)
+	}
+}
+
+func TestValidateDatabaseMigration(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := &Config{Database: DatabaseConfig{AutoMigrate: true, MigrateEnabled: enabled}}
+		if err := cfg.ValidateDatabaseMigration(); err == nil {
+			t.Fatal("运行时不得启用 AutoMigrate")
+		}
+	}
+	cfg := &Config{Database: DatabaseConfig{MigrateEnabled: true}}
+	if err := cfg.ValidateDatabaseMigration(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // JWT 签名密钥强度校验：HS256 下短密钥可被离线爆破，
 // release 模式据此拒绝启动（ValidateJWTSecret 只负责强度判定）
@@ -153,5 +177,350 @@ func TestValidateEncryptKeyMatchesCryptoInit(t *testing.T) {
 		if (cfgErr == nil) != (initErr == nil) {
 			t.Fatalf("校验结果不一致 key=%q: ValidateEncryptKey=%v, crypto.Init=%v", key, cfgErr, initErr)
 		}
+	}
+}
+
+// Retention 保留期配置：默认值（run 90/平台事件 30/部署 180）与 env 覆盖，
+// 0 = 关闭对应表清理（leader 任务按 days<=0 跳过）
+func TestRetentionConfigEnv(t *testing.T) {
+	t.Run("默认值", func(t *testing.T) {
+		// 置空串：getEnvInt 对空值返回默认值，避免宿主环境变量干扰断言
+		t.Setenv("RETENTION_RUN_DAYS", "")
+		t.Setenv("RETENTION_PLATFORM_EVENT_DAYS", "")
+		t.Setenv("RETENTION_DEPLOYMENT_DAYS", "")
+		cfg := Load()
+		if cfg.Retention.RunDays != 90 {
+			t.Fatalf("RETENTION_RUN_DAYS 默认应为 90，实际 %d", cfg.Retention.RunDays)
+		}
+		if cfg.Retention.PlatformEventDays != 30 {
+			t.Fatalf("RETENTION_PLATFORM_EVENT_DAYS 默认应为 30，实际 %d", cfg.Retention.PlatformEventDays)
+		}
+		if cfg.Retention.DeploymentDays != 180 {
+			t.Fatalf("RETENTION_DEPLOYMENT_DAYS 默认应为 180，实际 %d", cfg.Retention.DeploymentDays)
+		}
+	})
+	t.Run("env 覆盖与 0 关闭", func(t *testing.T) {
+		t.Setenv("RETENTION_RUN_DAYS", "7")
+		t.Setenv("RETENTION_PLATFORM_EVENT_DAYS", "0")
+		t.Setenv("RETENTION_DEPLOYMENT_DAYS", "365")
+		cfg := Load()
+		if cfg.Retention.RunDays != 7 || cfg.Retention.PlatformEventDays != 0 || cfg.Retention.DeploymentDays != 365 {
+			t.Fatalf("env 覆盖未生效: %+v", cfg.Retention)
+		}
+	})
+}
+
+// 多副本共享原语（WS 票据/登录限流/GitOps 锁）Redis 强制化：
+// release + 选主多副本未配 REDIS_ADDR 必须拒绝；单副本/开发模式放行（P0-1）
+func TestValidateRedisRequirement(t *testing.T) {
+	base := func(mode string) *Config {
+		return &Config{Server: ServerConfig{Mode: mode}}
+	}
+	cases := []struct {
+		name    string
+		cfg     *Config
+		wantErr bool
+	}{
+		{"release多副本未配Redis拒绝", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "auto", Namespace: "prod"}
+			return c
+		}(), true},
+		{"release多副本配Redis放行", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "auto", Namespace: "prod"}
+			c.Redis = RedisConfig{Addr: "redis:6379"}
+			return c
+		}(), false},
+		{"release单副本未配Redis放行", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "auto"}
+			return c
+		}(), false},
+		{"release显式off未配Redis放行", func() *Config {
+			c := base("release")
+			c.Leader = LeaderConfig{Mode: "off", Namespace: "prod"}
+			return c
+		}(), false},
+		{"dev多副本未配Redis放行", func() *Config {
+			c := base("debug")
+			c.Leader = LeaderConfig{Mode: "auto", Namespace: "dev"}
+			return c
+		}(), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.cfg.ValidateRedisRequirement()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v，期望 wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("选主启用判定与main一致", func(t *testing.T) {
+		c := base("release")
+		c.Leader = LeaderConfig{Mode: "auto", Namespace: "ns"}
+		if !c.IsLeaderElectionEnabled() {
+			t.Fatal("auto+Namespace 应启用选主")
+		}
+		c.Leader.Mode = "off"
+		if c.IsLeaderElectionEnabled() {
+			t.Fatal("off 应禁用选主")
+		}
+		c.Leader.Mode = "auto"
+		c.Leader.Namespace = ""
+		if c.IsLeaderElectionEnabled() {
+			t.Fatal("无 Namespace 不应启用选主")
+		}
+	})
+}
+
+// /metrics 共享令牌：release 强制配置，dev 放行（P1-6）
+func TestValidateMetricsToken(t *testing.T) {
+	if err := (&Config{Server: ServerConfig{Mode: "release"}}).ValidateMetricsToken(); err == nil {
+		t.Fatal("release 未配置 METRICS_TOKEN 应拒绝")
+	}
+	if err := (&Config{Server: ServerConfig{Mode: "release"}, Security: SecurityConfig{MetricsToken: "tok"}}).ValidateMetricsToken(); err != nil {
+		t.Fatalf("release 配置后应放行: %v", err)
+	}
+	if err := (&Config{Server: ServerConfig{Mode: "debug"}}).ValidateMetricsToken(); err != nil {
+		t.Fatalf("dev 未配置应放行: %v", err)
+	}
+}
+
+// 制品存储 s3 后端：release 缺 S3 连接配置必须拒绝启动（缺失会静默降级、
+// 制品功能不可用仅剩一条 Warn）；齐备放行；backend=local 不校验
+func TestValidateArtifactS3Backend(t *testing.T) {
+	base := func(backend string) *Config {
+		return &Config{
+			Server:   ServerConfig{Mode: "release"},
+			Artifact: ArtifactConfig{StorageBackend: backend},
+			S3:       S3Config{Endpoint: "minio:9000", AccessKey: "ak", SecretKey: "sk"},
+		}
+	}
+	t.Run("缺 endpoint 拒绝", func(t *testing.T) {
+		cfg := base("s3")
+		cfg.S3.Endpoint = ""
+		err := cfg.ValidateArtifactS3Backend()
+		if err == nil || !strings.Contains(err.Error(), "S3_ENDPOINT") {
+			t.Fatalf("缺少 S3_ENDPOINT 应拒绝并报出变量名，实际: %v", err)
+		}
+	})
+	t.Run("缺 access key 拒绝", func(t *testing.T) {
+		cfg := base("s3")
+		cfg.S3.AccessKey = " "
+		err := cfg.ValidateArtifactS3Backend()
+		if err == nil || !strings.Contains(err.Error(), "S3_ACCESS_KEY") {
+			t.Fatalf("缺少 S3_ACCESS_KEY 应拒绝并报出变量名，实际: %v", err)
+		}
+	})
+	t.Run("缺 secret key 拒绝", func(t *testing.T) {
+		cfg := base("s3")
+		cfg.S3.SecretKey = ""
+		err := cfg.ValidateArtifactS3Backend()
+		if err == nil || !strings.Contains(err.Error(), "S3_SECRET_KEY") {
+			t.Fatalf("缺少 S3_SECRET_KEY 应拒绝并报出变量名，实际: %v", err)
+		}
+	})
+	t.Run("齐备放行", func(t *testing.T) {
+		if err := base("s3").ValidateArtifactS3Backend(); err != nil {
+			t.Fatalf("S3 配置齐备应放行: %v", err)
+		}
+	})
+	t.Run("backend=local 不校验", func(t *testing.T) {
+		cfg := base("local")
+		cfg.S3 = S3Config{}
+		if err := cfg.ValidateArtifactS3Backend(); err != nil {
+			t.Fatalf("backend=local 不依赖 S3，不应校验: %v", err)
+		}
+	})
+	t.Run("backend 大小写不敏感", func(t *testing.T) {
+		if err := base("S3").ValidateArtifactS3Backend(); err != nil {
+			t.Fatalf("ARTIFACT_STORAGE_BACKEND 大小写不敏感: %v", err)
+		}
+	})
+	t.Run("dev 模式不校验（调用方责任，降级合法）", func(t *testing.T) {
+		cfg := base("s3")
+		cfg.Server.Mode = "debug"
+		cfg.S3 = S3Config{}
+		if cfg.IsRelease() {
+			t.Fatal("dev 模式 IsRelease 应为 false（validate() 据此跳过校验）")
+		}
+	})
+}
+
+// DSN 追加 sslrootcert：verify-full 依赖 CA 校验服务器证书链与主机名；
+// 空值不得出现在 DSN 中（require 模式不校验证书）；
+// 路径单引号包裹并转义内嵌引号/反斜杠——DSN 空格分隔 key=value，
+// 裸拼接可借"值内空格 + 重复 key 后者生效"注入 sslmode=disable 降级 TLS
+func TestDSNSSLRootCert(t *testing.T) {
+	withCA := &Config{Database: DatabaseConfig{
+		Host: "postgres", Port: "5432", User: "unideploy", Password: "pw",
+		Name: "unideploy", SSLMode: "verify-full", SSLRootCert: "/etc/ssl/db-ca.crt",
+	}}
+	want := "host=postgres port=5432 user=unideploy password=pw dbname=unideploy sslmode=verify-full TimeZone=UTC sslrootcert='/etc/ssl/db-ca.crt'"
+	if got := DSN(withCA); got != want {
+		t.Fatalf("DSN 应追加 sslrootcert：\n got  %s\n want %s", got, want)
+	}
+	evil := &Config{Database: DatabaseConfig{
+		Host: "postgres", Port: "5432", User: "unideploy", Password: "pw",
+		Name: "unideploy", SSLMode: "verify-full", SSLRootCert: `/x sslmode=disable`,
+	}}
+	got := DSN(evil)
+	if !strings.Contains(got, `sslrootcert='/x sslmode=disable'`) {
+		t.Fatalf("含空格路径应整体引号包裹（防参数注入）: %s", got)
+	}
+	if !strings.HasSuffix(got, `'`) || strings.Count(got, `'`) != 2 {
+		t.Fatalf("恶意路径必须完整闭合在引号内，不得终止引号后追加参数: %s", got)
+	}
+	withQuote := &Config{Database: DatabaseConfig{
+		Host: "postgres", Port: "5432", User: "unideploy", Password: "pw",
+		Name: "unideploy", SSLMode: "verify-full", SSLRootCert: `/ca'rt.crt`,
+	}}
+	if got := DSN(withQuote); !strings.Contains(got, `sslrootcert='/ca\'rt.crt'`) {
+		t.Fatalf("内嵌单引号应转义: %s", got)
+	}
+	withoutCA := &Config{Database: DatabaseConfig{
+		Host: "postgres", Port: "5432", User: "unideploy", Password: "pw",
+		Name: "unideploy", SSLMode: "require",
+	}}
+	if got := DSN(withoutCA); strings.Contains(got, "sslrootcert") {
+		t.Fatalf("SSLRootCert 为空时 DSN 不应包含 sslrootcert: %s", got)
+	}
+}
+
+// OAuth2 issuer：显式 OAUTH2_ISSUER 优先（保留路径，如 Keycloak realm）；
+// 未配置时取 AuthURL 的 scheme://host；scheme/host 小写、去尾斜杠
+func TestOAuth2EffectiveIssuer(t *testing.T) {
+	cases := []struct {
+		name, issuer, authURL, want string
+	}{
+		{"显式 issuer 去尾斜杠并小写 host", "HTTPS://SSO.Example.com/realms/Corp/", "https://other/auth", "https://sso.example.com/realms/Corp"},
+		{"回退 AuthURL 只取 scheme://host", "", "https://IdP.example.com:8443/realms/x/protocol/openid-connect/auth", "https://idp.example.com:8443"},
+		{"空白 issuer 视为未配置", "   ", "http://127.0.0.1:9000/auth", "http://127.0.0.1:9000"},
+		{"去掉 https 默认端口", "https://sso.example.com:443/realms/corp", "", "https://sso.example.com/realms/corp"},
+		{"去掉 http 默认端口", "", "http://IdP.local:80/auth", "http://idp.local"},
+		{"非默认端口保留", "https://sso.example.com:80/x", "", "https://sso.example.com:80/x"},
+		{"无法解析返回空串", "", "not-a-url", ""},
+		{"均为空返回空串", "", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := OAuth2Config{Issuer: tc.issuer, AuthURL: tc.authURL}.EffectiveIssuer()
+			if got != tc.want {
+				t.Fatalf("EffectiveIssuer()=%q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateOAuth2Issuer(t *testing.T) {
+	base := func(mode, issuer string) *Config {
+		c := &Config{}
+		c.Server.Mode = mode
+		c.OAuth2 = OAuth2Config{Enabled: true, AuthURL: "https://sso.example.com/auth", Issuer: issuer}
+		return c
+	}
+	if err := base("release", "").ValidateOAuth2Issuer(); err == nil {
+		t.Fatal("release 未配置 OAUTH2_ISSUER 应拒绝启动")
+	}
+	if err := base("release", "https://sso.example.com/realms/corp").ValidateOAuth2Issuer(); err != nil {
+		t.Fatalf("release 显式配置应放行: %v", err)
+	}
+	if err := base("debug", "").ValidateOAuth2Issuer(); err != nil {
+		t.Fatalf("dev 回退 AuthURL 应放行: %v", err)
+	}
+	disabled := base("release", "")
+	disabled.OAuth2.Enabled = false
+	if err := disabled.ValidateOAuth2Issuer(); err != nil {
+		t.Fatalf("未启用 OAuth2 不校验: %v", err)
+	}
+}
+
+// 数据库连接安全（生产就绪第 20 项）：release 拒绝非强制加密 sslmode、
+// verify-* 缺 CA、弱默认库口令；dev 保持宽松
+func TestValidateDatabaseSecurity(t *testing.T) {
+	base := func() *Config {
+		return &Config{
+			Server:   ServerConfig{Mode: "release"},
+			Database: DatabaseConfig{SSLMode: "require", Password: "S3cure-db-pass-9f1c"},
+		}
+	}
+	if err := base().ValidateDatabaseSecurity(); err != nil {
+		t.Fatalf("require + 强口令应放行: %v", err)
+	}
+	for _, mode := range []string{"disable", "allow", "prefer", "", "bogus"} {
+		cfg := base()
+		cfg.Database.SSLMode = mode
+		if err := cfg.ValidateDatabaseSecurity(); err == nil {
+			t.Errorf("release 下 DB_SSLMODE=%q 应拒绝", mode)
+		}
+	}
+	cfg := base()
+	cfg.Database.SSLMode = "verify-full"
+	if err := cfg.ValidateDatabaseSecurity(); err == nil || !strings.Contains(err.Error(), "DB_SSLROOT_CERT") {
+		t.Fatalf("verify-full 缺 CA 应拒绝并提示 DB_SSLROOT_CERT，实际: %v", err)
+	}
+	cfg.Database.SSLRootCert = "/etc/ssl/db-ca.crt"
+	if err := cfg.ValidateDatabaseSecurity(); err != nil {
+		t.Fatalf("verify-full + CA 应放行: %v", err)
+	}
+	for _, pw := range []string{"", "unideploy", "change-me-strong-password", "<placeholder-postgres-password>"} {
+		cfg := base()
+		cfg.Database.Password = pw
+		if err := cfg.ValidateDatabaseSecurity(); err == nil {
+			t.Errorf("release 下弱/占位 DB_PASSWORD %q 应拒绝", pw)
+		}
+	}
+	dev := base()
+	dev.Server.Mode = "debug"
+	dev.Database.SSLMode = "disable"
+	dev.Database.Password = "unideploy"
+	if err := dev.ValidateDatabaseSecurity(); err != nil {
+		t.Fatalf("dev 模式应放行: %v", err)
+	}
+}
+
+// S3 凭据（生产就绪第 20 项）：release 启用对象存储时拒绝默认/占位值
+func TestValidateS3Credentials(t *testing.T) {
+	base := func() *Config {
+		return &Config{
+			Server:   ServerConfig{Mode: "release"},
+			Artifact: ArtifactConfig{StorageBackend: "s3"},
+			S3:       S3Config{Endpoint: "minio:9000", AccessKey: "AKIA-uuid-7f3a", SecretKey: "9f2c8e1d4a6b0c3e5f7a"},
+		}
+	}
+	if err := base().ValidateS3Credentials(); err != nil {
+		t.Fatalf("强凭据应放行: %v", err)
+	}
+	for _, weak := range []struct{ key, secret string }{
+		{"unideploy", "9f2c8e1d4a6b0c3e5f7a"},
+		{"AKIA-uuid-7f3a", "minioadmin"},
+		{"", "9f2c8e1d4a6b0c3e5f7a"},
+		{"<placeholder-access-key>", "9f2c8e1d4a6b0c3e5f7a"},
+	} {
+		cfg := base()
+		cfg.S3.AccessKey, cfg.S3.SecretKey = weak.key, weak.secret
+		if err := cfg.ValidateS3Credentials(); err == nil {
+			t.Errorf("release 下 S3 弱凭据 %+v 应拒绝", weak)
+		}
+	}
+	local := base()
+	local.Artifact.StorageBackend = "local"
+	local.S3 = S3Config{}
+	if err := local.ValidateS3Credentials(); err != nil {
+		t.Fatalf("未启用 S3 应跳过: %v", err)
+	}
+	workspaceOnly := base()
+	workspaceOnly.Artifact.StorageBackend = "local"
+	workspaceOnly.S3.AccessKey = "unideploy"
+	if err := workspaceOnly.ValidateS3Credentials(); err == nil {
+		t.Fatal("仅工作区使用 S3（配置了 endpoint）时弱凭据也应拒绝")
+	}
+	dev := base()
+	dev.Server.Mode = "debug"
+	dev.S3.AccessKey = "unideploy"
+	if err := dev.ValidateS3Credentials(); err != nil {
+		t.Fatalf("dev 模式应放行: %v", err)
 	}
 }

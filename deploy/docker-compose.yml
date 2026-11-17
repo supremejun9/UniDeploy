@@ -7,12 +7,40 @@ services:
     image: postgres:15
     container_name: unideploy-postgres
     restart: unless-stopped
+    # 数据库 TLS（D20）：ssl=on 且 hba_file 仅放行 hostssl——非 TLS 的 TCP 连接
+    # 一律拒绝。证书生成见 docs/DEPLOYMENT.md（CN/SAN 必须是服务名 postgres，
+    # verify-full 靠它校验主机名）
+    # 官方镜像要求 ssl 私钥属主 postgres(uid 999) 且 0600：只读挂载无法在原位
+    # chown（macOS 宿主也无 uid 999），故挂只读目录、启动前由 entrypoint 复制
+    # 到可写路径并修正属主/权限（Linux 生产同样适用，无需宿主机 chown 999）
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir -p /var/lib/postgresql/tls
+        cp /var/lib/postgresql/tls-ro/server.crt /var/lib/postgresql/tls-ro/pg_hba.conf /var/lib/postgresql/tls/
+        cp /var/lib/postgresql/tls-ro/server.key /var/lib/postgresql/tls/server.key
+        chown postgres:postgres /var/lib/postgresql/tls/server.key
+        chmod 600 /var/lib/postgresql/tls/server.key
+        exec docker-entrypoint.sh "$$@"
+      - --
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/lib/postgresql/tls/server.crt
+      - -c
+      - ssl_key_file=/var/lib/postgresql/tls/server.key
+      - -c
+      - hba_file=/var/lib/postgresql/tls/pg_hba.conf
     environment:
       POSTGRES_USER: unideploy
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；change-me 类占位值会被 release 强校验拒绝启动，P1-5.7）}
       POSTGRES_DB: unideploy
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./data/postgres-tls:/var/lib/postgresql/tls-ro:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U unideploy -d unideploy"]
       interval: 10s
@@ -40,15 +68,53 @@ services:
       - --appendfsync
       - everysec
       - --requirepass
-      - "${REDIS_PASSWORD:-}"
+      # dev 默认密码仅隔离本机 compose 网络；生产必须经 .env 的 REDIS_PASSWORD 覆盖
+      # （k8s 形态 requirepass 必配，见 deploy/k8s/redis.yaml）
+      - "${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}"
     environment:
-      # healthcheck 认证用（redis-cli -a 空密码等同无认证）
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # healthcheck 认证用（redis-cli -a）
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
       timeout: 3s
       retries: 5
+
+  # 对象存储（S3 兼容）：DAG git_clone 节点的工作区中转
+  # （clone 打包上传 → 下游构建节点经 presigned URL 下载）。
+  # 凭证经 .env 的 S3_ACCESS_KEY/S3_SECRET_KEY 配置，与 backend 侧同源；
+  # 数据卷保留至手动清理（run 对象由平台终态回收，桶建议另配生命周期规则兜底）。
+  # 镜像为本地构建（deploy/docker/minio.Dockerfile，基于官方 GitHub Release 二进制）：
+  # minio/minio 官方容器镜像 2025 年起已从 Docker Hub 下架，不可直接 pull
+  minio:
+    image: unideploy/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: unideploy-minio
+    restart: unless-stopped
+    command:
+      - server
+      - /data
+      - --console-address
+      - ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 8 加自定义前缀；unideploy 等默认值会被 release 强校验拒绝启动）}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；占位值会被 release 强校验拒绝启动）}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      # 镜像内不含 mc（官方 mc 二进制同样下架），改用 busybox wget 探活
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ports:
+      # Console 仅本机访问；S3 API 走集群内网不对外
+      - "127.0.0.1:9001:9001"
+    networks:
+      default: {}
+      # 接入 k3d/kind 管理网（固定 IP）：集群内 git_clone/buildkit Job 经
+      # S3_PRESIGN_ENDPOINT 直连工作区桶；k3d 集群未创建时本文件无法启动
+      unideploy-mgmt:
+        ipv4_address: 172.21.0.9
 
   # 多副本验证（R08）：docker compose up -d --scale unideploy-backend=2
   # 端口映射为范围（8080/8081），两个副本分别经宿主机 8080/8081 访问；
@@ -56,7 +122,7 @@ services:
   unideploy-backend:
     build:
       context: ../backend
-    image: unideploy/backend:latest
+    image: unideploy/backend:${UNIDEPLOY_IMAGE_TAG:-local}
     restart: unless-stopped
     extra_hosts:
       - "lb.kubesphere.local:10.80.8.5"
@@ -65,21 +131,74 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      minio:
+        condition: service_healthy
     env_file: .env # JWT_SECRET / SECRET_ENCRYPT_KEY / INIT_ADMIN_* / 通知与集成配置等
     environment:
       APP_MODE: release
+      # /metrics 抓取鉴权：release 模式启动强制校验（未配置即拒绝启动）；
+      # 与 prometheus-compose.yml 的 __METRICS_TOKEN__ 渲染占位同源，生产改 .env
+      METRICS_TOKEN: ${METRICS_TOKEN:?缺少 METRICS_TOKEN——本地开发请在 deploy/.env 设 METRICS_TOKEN=unideploy-metrics-dev，生产配置强值（release 未配置拒绝启动，P1-5.7）}
       SERVER_PORT: "8080"
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: unideploy
-      DB_PASSWORD: ${DB_PASSWORD:-change-me-strong-password}
+      DB_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；change-me 类占位值会被 release 强校验拒绝启动，P1-5.7）}
       DB_NAME: unideploy
-      # compose 内网明文可接受：prefer 先尝试 SSL、失败自动回退，不得使用 disable
-      DB_SSLMODE: prefer
-      DB_AUTO_MIGRATE: "true" # 首次启动建表；升级可保持 true（GORM AutoMigrate 幂等）
+      # compose 内数据库强制 TLS（postgres ssl=on + hostssl，见 postgres 服务）；
+      # require = 加密传输但不校验证书；生产推荐 verify-full + DB_SSLROOT_CERT
+      # （CA 挂载示例见下方 volumes 注释）
+      DB_SSLMODE: require
+      # verify-full 时指向容器内 CA 路径（如 /etc/ssl/db-ca.crt）；默认空 = 不校验
+      DB_SSLROOT_CERT: ${DB_SSLROOT_CERT:-}
+      DB_AUTO_MIGRATE: "false"
+      DB_MIGRATE_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       REDIS_ADDR: redis:6379 # 多副本必配：票据/限流/GitOps 分布式锁共享存储；置空则退回单副本内存模式（GitOps 并发锁仅单副本安全）
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-} # 与 redis 服务 requirepass 同源，两侧须一致
+      # 与 redis 服务 requirepass 同源，两侧须一致（dev 缺省 unideploy-redis-dev，生产改 .env）
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}
+      # 对象存储（git_clone 工作区中转）：compose 内网明文，S3_SECURE 留空即 http；
+      # 桶名默认 unideploy-workspace，平台启动时自动创建
+      S3_ENDPOINT: minio:9000
+      # 集群内消费方（git_clone 上传 / buildkit 下载）经 mgmt 网固定 IP 访问桶：
+      # 预签名 URL 的 host 必须是 Pod 可达地址（与平台侧 S3_ENDPOINT 不同）
+      S3_PRESIGN_ENDPOINT: http://172.21.0.9:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?缺少 S3_ACCESS_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 8 加自定义前缀；unideploy 等默认值会被 release 强校验拒绝启动）}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?缺少 S3_SECRET_KEY——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；占位值会被 release 强校验拒绝启动）}
+      S3_BUCKET_WORKSPACE: ${S3_BUCKET_WORKSPACE:-unideploy-workspace}
+      # 制品存储后端（默认 local，容器内文件系统；s3 = S3_BUCKET_ARTIFACTS 桶，
+      # 多副本/Pod 重建下制品一致不丢，复用上方 S3_* 连接配置，桶自动创建）。
+      # 演练/切换：ARTIFACT_STORAGE_BACKEND=s3 docker compose up -d --scale unideploy-backend=2
+      ARTIFACT_STORAGE_BACKEND: ${ARTIFACT_STORAGE_BACKEND:-local}
+      S3_BUCKET_ARTIFACTS: ${S3_BUCKET_ARTIFACTS:-unideploy-artifacts}
+      # 原生构建引擎凭证：本地 compose 形态指向容器内 kubeconfig（server 已改写为
+      # host.docker.internal）；生产 K8s 内该文件不存在但变量默认为空，走 in-cluster ServiceAccount
+      BUILDER_KUBECONFIG: ${BUILDER_KUBECONFIG:-/kubeconfig/builder-kubeconfig.local}
+      # 原生构建 Init 镜像走本地 Harbor：kind 节点 containerd 已配 harbor.test 的
+      # plain-http mirror（指向宿主 8443），避免节点直连 Docker Hub 拉取缓慢；
+      # 生产留空使用平台默认公共镜像
+      # 克隆镜像需自带 git+curl（curl -T 上传工作区；alpine 官方源需换国内镜像站构建）：
+      #   docker build -t unideploy/git-curl:v1 <(printf 'FROM alpine/git\nRUN sed -i "s/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g" /etc/apk/repositories && apk add --no-cache curl\n')
+      #   kind load docker-image unideploy/git-curl:v1 --name unideploy
+      GIT_CLONE_IMAGE: ${GIT_CLONE_IMAGE:-unideploy/git-curl:v1}
+      BUILDKIT_IMAGE: ${BUILDKIT_IMAGE:-harbor.test/library/moby/buildkit:buildx-stable-1-rootless}
+      # buildkitd 守护进程配置：harbor.test 为 plain-http registry（BuildKit 拉基础镜像
+      # 与推送产物共用）；生产留空使用 buildkitd 默认配置
+      BUILDKITD_TOML: |
+        [registry."harbor.test"]
+          http = true
+      # 制品本地存储：挂持久卷（artifacts_data），容器重建不丢；未配 ARTIFACT_LOCAL_TTL
+      # 时仅观测磁盘用量不做回收（回收开关见 config）
+      ARTIFACT_STORAGE_DIR: /var/lib/unideploy/artifacts
+    volumes:
+      # 本地构建凭证：deploy/builder-kubeconfig.local 由运维生成（.gitignore 保护），
+      # 生产环境无此文件时 Docker 会挂载空目录，因变量为空不会被读取
+      - ./builder-kubeconfig.local:/kubeconfig/builder-kubeconfig.local:ro
+      # 数据库 CA（可选，verify-full 时启用）：生成见 docs/DEPLOYMENT.md——
+      # 挂载后在 .env 设 DB_SSLROOT_CERT=/etc/ssl/db-ca.crt 并改 DB_SSLMODE=verify-full
+      # - ./data/postgres-tls/ca.crt:/etc/ssl/db-ca.crt:ro
+      # 制品持久卷：宿主绑定目录（便于备份脚本直接 pg_dump 同机覆盖制品归档）
+      - ./data/artifacts:/var/lib/unideploy/artifacts
     ports:
       # 范围映射支撑 --scale 2（compose 自动按序分配宿主端口 8080、8081）
       - "8080-8081:8080"
@@ -87,7 +206,7 @@ services:
   unideploy-frontend:
     build:
       context: ../frontend
-    image: unideploy/frontend:latest
+    image: unideploy/frontend:${UNIDEPLOY_IMAGE_TAG:-local}
     container_name: unideploy-frontend
     restart: unless-stopped
     depends_on:
@@ -98,14 +217,20 @@ services:
 
   # ---- 监控告警栈（R03 告警闭环）----
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
     container_name: unideploy-prometheus
     restart: unless-stopped
+    # prometheus 不支持配置文件环境变量展开：启动时用 sed 渲染令牌后 exec
+    # （与 alertmanager 同一模式；真实令牌只存在于 .env，不落配置文件。
+    #   注意令牌不能含 | 与 & 字符——会破坏 sed 分隔符/替换语义，rand -hex 32 天然安全）
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.retention.time=15d
+      - |
+        sed "s|__METRICS_TOKEN__|${METRICS_TOKEN:?缺少 METRICS_TOKEN——本地开发请在 deploy/.env 设 METRICS_TOKEN=unideploy-metrics-dev，生产配置强值（release 未配置拒绝启动，P1-5.7）}|g" \
+            /etc/prometheus/prometheus.yml.example > /tmp/prometheus.yml
+        exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.retention.time=15d
     volumes:
-      - ./prometheus/prometheus-compose.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/prometheus-compose.yml:/etc/prometheus/prometheus.yml.example:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
     ports:
@@ -113,15 +238,15 @@ services:
       - "127.0.0.1:9090:9090"
 
   alertmanager:
-    image: prom/alertmanager:latest
+    image: prom/alertmanager:v0.34.1@sha256:e9733bafb1bdef9b00e25a21f8f99dc26a22224bf16641ad754d1649f4c3357a
     container_name: unideploy-alertmanager
     restart: unless-stopped
     # alertmanager 不支持配置文件环境变量展开：启动时用 sed 渲染模板后 exec
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        sed -e "s|__ALERTMANAGER_WEBHOOK_URL__|${ALERTMANAGER_WEBHOOK_URL:-127.0.0.1:5001}|g" \
-            -e "s|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|${ALERTMANAGER_ONCALL_WEBHOOK_URL:-127.0.0.1:5001}|g" \
+        sed -e "s|__ALERTMANAGER_WEBHOOK_URL__|${ALERTMANAGER_WEBHOOK_URL:?缺少 ALERTMANAGER_WEBHOOK_URL——告警通知网关地址（host:port，企业微信/钉钉/飞书适配层），本地无网关时设 host.docker.internal:5001（告警仅进 AM UI，投递失败有日志）}|g" \
+            -e "s|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|${ALERTMANAGER_ONCALL_WEBHOOK_URL:?缺少 ALERTMANAGER_ONCALL_WEBHOOK_URL——值班通道网关地址（host:port），本地开发与 ALERTMANAGER_WEBHOOK_URL 设同值即可}|g" \
             /etc/alertmanager/alertmanager.yml.example > /etc/alertmanager/alertmanager.yml
         exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager
     volumes:
@@ -131,7 +256,30 @@ services:
       # 仅本机访问；UI: http://127.0.0.1:9093
       - "127.0.0.1:9093:9093"
 
+  # ---- 可视化（观测栈收尾）：数据源与仪表盘经 provisioning 自动装配 ----
+  grafana:
+    image: grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
+    container_name: unideploy-grafana
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?缺少 GRAFANA_ADMIN_PASSWORD——本地开发请在 deploy/.env 设 GRAFANA_ADMIN_PASSWORD=unideploy-grafana-dev，生产配置强值}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana/data
+    ports:
+      # 仅本机访问；UI: http://127.0.0.1:3000（凭据 admin / GRAFANA_ADMIN_PASSWORD）
+      - "127.0.0.1:3000:3000"
+
 volumes:
   postgres_data:
   prometheus_data:
   alertmanager_data:
+  grafana_data:
+  minio_data:
+
+# k3d/kind 管理网（集群创建时存在）：MinIO 经此网段向集群内 Job/Pod 暴露工作区桶
+networks:
+  unideploy-mgmt:
+    external: true

@@ -40,6 +40,154 @@ type Locker interface {
 	Lock(ctx context.Context, key string) (release func(), err error)
 }
 
+// ErrLockLost 锁续租失败或锁已被他人持有：持锁方必须立即停止写入
+// （生产就绪第 19b 项：TTL 到期后旧持有者不得继续提交）
+var ErrLockLost = errors.New("GitOps 锁已失效（续租失败或已过期）")
+
+// Lease 可续租租约：Lost 关闭表示锁已丢失（续租失败/被抢占/Redis 故障），
+// 持锁方应停止一切写操作
+type Lease interface {
+	Release()
+	Lost() <-chan struct{}
+}
+
+// LeaseLocker 带续租能力的锁（Redis 实现）。Writer 优先使用该能力：
+// 续租失败即取消锁内操作 context，停止后续读取/提交
+type LeaseLocker interface {
+	Acquire(ctx context.Context, key string) (Lease, error)
+}
+
+// Acquire 获取租约并在后台按 TTL/3 续租；续租失败关闭 Lost。
+// 未实现 LeaseLocker 的 Locker（如测试替身）仍可按 Lock 语义使用
+func (l *redisLocker) Acquire(ctx context.Context, key string) (Lease, error) {
+	token, err := newLockToken()
+	if err != nil {
+		return nil, fmt.Errorf("生成锁 token 失败: %w", err)
+	}
+	if err := l.acquire(ctx, key, token); err != nil {
+		return nil, err
+	}
+	lease := &redisLease{
+		locker: l,
+		key:    key,
+		token:  token,
+		lost:   make(chan struct{}),
+		stop:   make(chan struct{}),
+	}
+	lease.wg.Add(1)
+	go lease.renewLoop()
+	return lease, nil
+}
+
+// acquire SETNX 轮询（Acquire/Lock 共用，等待上限与退避语义一致）
+func (l *redisLocker) acquire(ctx context.Context, key, token string) error {
+	deadline := time.Now().Add(l.wait)
+	backoff := 50 * time.Millisecond
+	for {
+		ok, err := l.rdb.SetNX(ctx, key, token, l.ttl).Result()
+		if err != nil {
+			return fmt.Errorf("获取 GitOps 锁失败（Redis 不可用）: %w", err)
+		}
+		if ok {
+			return nil
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return fmt.Errorf("%w: %s", ErrLockTimeout, key)
+		}
+		// 退避 + 抖动：避免释放者立即重入时等待者同拍唤醒集体落空、反复饥饿
+		delay := backoff + time.Duration(rand.Int63n(int64(backoff/2)+1))
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %s", ErrLockTimeout, key)
+		}
+		if backoff < 200*time.Millisecond {
+			backoff *= 2
+		}
+	}
+}
+
+// renewLua 仅当仍持有锁（token 匹配）时续期，返回 1；锁已被他人持有返回 0
+const renewLua = `if redis.call("GET", KEYS[1]) == ARGV[1] then
+return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+end
+return 0`
+
+// redisLease 持有期间的续租状态；release 与续租循环经 stop 通道收敛
+type redisLease struct {
+	locker *redisLocker
+	key    string
+	token  string
+	lost   chan struct{}
+	stop   chan struct{}
+	once   sync.Once
+	wg     sync.WaitGroup
+}
+
+func (l *redisLease) Lost() <-chan struct{} { return l.lost }
+
+func (l *redisLease) Release() {
+	l.once.Do(func() {
+		close(l.stop)
+		l.wg.Wait()
+		l.locker.buildReleaseFn(l.key, l.token)()
+	})
+}
+
+func (l *redisLease) renewLoop() {
+	defer l.wg.Done()
+	interval := l.locker.ttl / 3
+	if interval < 20*time.Millisecond {
+		interval = 20 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-l.stop:
+			return
+		case <-ticker.C:
+			if !l.renewOnce() {
+				close(l.lost)
+				logger.L.Warn("GitOps 锁续租失败，持锁方已停止写入",
+					zap.String("key", l.key))
+				return
+			}
+		}
+	}
+}
+
+// renewOnce 单次续租：Redis 故障或 token 不符（锁过期被抢占）返回 false
+func (l *redisLease) renewOnce() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	n, err := l.locker.renew.Run(ctx, l.locker.rdb, []string{l.key}, l.token,
+		l.locker.ttl.Milliseconds()).Int()
+	if err != nil {
+		logger.L.Warn("GitOps 锁续租异常", zap.String("key", l.key), zap.Error(err))
+		return false
+	}
+	return n == 1
+}
+
+// Acquire 进程内锁的永久租约（无 TTL，不存在丢失）
+func (l *mutexLocker) Acquire(ctx context.Context, key string) (Lease, error) {
+	release, err := l.Lock(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &staticLease{release: release, lost: make(chan struct{})}, nil
+}
+
+// staticLease 无 TTL 的租约：Lost 永不关闭
+type staticLease struct {
+	release func()
+	lost    chan struct{}
+}
+
+func (l *staticLease) Release()              { l.release() }
+func (l *staticLease) Lost() <-chan struct{} { return l.lost }
+
 // LockKey 由仓库地址归一化出锁 key（去空白、尾斜杠与 .git 后缀），
 // 使 https://git.example/t/r.git 与 https://git.example/t/r 竞争同一把锁。
 func LockKey(repoURL string) string {
@@ -66,6 +214,7 @@ func NewLocker(rdb *redis.Client, ttl, wait time.Duration) Locker {
 		ttl:     ttl,
 		wait:    wait,
 		release: redis.NewScript(releaseLua),
+		renew:   redis.NewScript(renewLua),
 	}
 }
 
@@ -84,6 +233,7 @@ type redisLocker struct {
 	ttl     time.Duration
 	wait    time.Duration
 	release *redis.Script
+	renew   *redis.Script
 }
 
 func (l *redisLocker) Lock(ctx context.Context, key string) (func(), error) {
@@ -120,6 +270,10 @@ func (l *redisLocker) Lock(ctx context.Context, key string) (func(), error) {
 // buildRelease 返回幂等释放闭包：Lua 校验 token 后删除；释放失败仅记日志，
 // 锁由 TTL 兜底过期（不影响已持锁完成的写入）。
 func (l *redisLocker) buildRelease(key, token string) func() {
+	return l.buildReleaseFn(key, token)
+}
+
+func (l *redisLocker) buildReleaseFn(key, token string) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {

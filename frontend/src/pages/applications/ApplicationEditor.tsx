@@ -4,11 +4,12 @@ import { EditOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Divider,
+  Col,
   Form,
   Input,
   InputNumber,
   Modal,
+  Row,
   Space,
   Spin,
   Typography,
@@ -23,6 +24,7 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
+import { colors } from '../../theme/tokens'
 import type {
   Application,
   DeploymentConfig,
@@ -59,6 +61,28 @@ function repositoryPayload(values: EditValues, takeover: boolean): UpdateApplica
 function formValidationError(error: unknown) {
   return !!error && typeof error === 'object' && 'errorFields' in error
 }
+
+// 区块小标题：蓝色编号 + 底部细分割线（对齐 glass.border），区分仓库配置与资源配额两个逻辑区
+function SectionTitle({ index, title }: { index: string; title: string }) {
+  return (
+    <div
+      style={{
+        borderBottom: '1px solid rgba(226, 232, 240, 0.8)',
+        paddingBottom: 8,
+        marginBottom: 20,
+      }}
+    >
+      <Typography.Text
+        style={{ color: colors.primary, fontWeight: 700, fontSize: 12, letterSpacing: '0.06em' }}
+      >
+        {index}. {title}
+      </Typography.Text>
+    </div>
+  )
+}
+
+// GitOps 同步提示：柔和圆角 + 浅蓝底（mockup 蓝底信息卡），与 antd Alert 语义一致
+const alertRadius = { borderRadius: 12 } as const
 
 export default function ApplicationEditor({ app }: { app: Application }) {
   const [open, setOpen] = useState(false)
@@ -198,7 +222,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
       <Modal
         title="编辑应用"
         open={open}
-        width={720}
+        width={800}
         styles={{ body: { maxHeight: '65vh', overflowY: 'auto' } }}
         okText="保存"
         cancelText="取消"
@@ -214,7 +238,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
         onOk={() => mutation.mutate()}
       >
         <Form form={form} layout="vertical" disabled={mutation.isPending}>
-          <Divider orientation="left">仓库配置</Divider>
+          <SectionTitle index="01" title="仓库与镜像配置" />
           <Form.Item
             name="git_repo"
             label="源码 Git 仓库地址"
@@ -229,19 +253,24 @@ export default function ApplicationEditor({ app }: { app: Application }) {
           >
             <Input placeholder="https://git.example.com/team/user-service.git" />
           </Form.Item>
-          {!app.takeover ? (
-            <Form.Item name="dockerfile_path" label="Dockerfile 路径">
-              <Input placeholder="/Dockerfile" />
-            </Form.Item>
-          ) : null}
-          <RegistryRepoFields form={form} />
-          <Divider orientation="left">副本和资源</Divider>
+          <Row gutter={16}>
+            {!app.takeover ? (
+              <Col span={12}>
+                <Form.Item name="dockerfile_path" label="Dockerfile 路径">
+                  <Input placeholder="/Dockerfile" />
+                </Form.Item>
+              </Col>
+            ) : null}
+            <RegistryRepoFields form={form} grid />
+          </Row>
+          <SectionTitle index="02" title="副本与资源配额" />
           {query.isFetching ? (
             <Spin />
           ) : query.isError ? (
             <Alert
               type="error"
               showIcon
+              style={alertRadius}
               message={extractErrorMessage(query.error)}
               description="仓库信息仍可编辑，重新加载部署配置后可修改副本和资源。"
               action={<Button onClick={() => void query.refetch()}>重新加载</Button>}
@@ -251,6 +280,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
               <Alert
                 type="info"
                 showIcon
+                style={alertRadius}
                 message="副本和资源从部署配置仓库读取，保存后同步 Git。"
                 description={
                   <>
@@ -263,10 +293,10 @@ export default function ApplicationEditor({ app }: { app: Application }) {
                 }
               />
               {snapshot.read_only_reason ? (
-                <Alert type="warning" message={snapshot.read_only_reason} />
+                <Alert type="warning" style={alertRadius} message={snapshot.read_only_reason} />
               ) : null}
               {snapshot.deployment_config_error ? (
-                <Alert type="error" message={snapshot.deployment_config_error} />
+                <Alert type="error" style={alertRadius} message={snapshot.deployment_config_error} />
               ) : null}
               {!permitted || !valid ? (
                 <Typography.Text type="secondary">
@@ -275,64 +305,50 @@ export default function ApplicationEditor({ app }: { app: Application }) {
               ) : null}
               {snapshot.deployment_config ? (
                 <>
-                  <Form.Item
-                    name="replicas"
-                    label="默认副本数"
-                    rules={[{ required: editableResources, message: '请输入副本数' }]}
-                  >
-                    <InputNumber
-                      disabled={resourceFieldsDisabled}
-                      min={0}
-                      precision={0}
-                      style={{ width: '100%' }}
-                    />
-                  </Form.Item>
+                  <Row gutter={16}>
+                    <Col span={8}>
+                      <Form.Item
+                        name="replicas"
+                        label="默认副本数"
+                        rules={[{ required: editableResources, message: '请输入副本数' }]}
+                      >
+                        <InputNumber
+                          disabled={resourceFieldsDisabled}
+                          min={0}
+                          precision={0}
+                          style={{ width: '100%' }}
+                        />
+                      </Form.Item>
+                    </Col>
+                  </Row>
                   <Form.List name="containers">
-                    {(fields) => (
-                      <div className="ud-resource-editor-table">
-                        <table aria-label="容器资源限制">
-                          <colgroup>
-                            <col style={{ width: '40%' }} />
-                            <col style={{ width: '30%' }} />
-                            <col style={{ width: '30%' }} />
-                          </colgroup>
-                          <thead>
-                            <tr>
-                              <th scope="col">容器名称</th>
-                              <th scope="col">CPU 限制</th>
-                              <th scope="col">内存限制</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {fields.map((field) => (
-                              <tr key={field.key}>
-                                <th scope="row">
-                                  {snapshot.deployment_config?.containers[field.name].name}
-                                </th>
-                                <td>
-                                  <Form.Item name={[field.name, 'cpu_limit']}>
-                                    <Input
-                                      aria-label="CPU 限制"
-                                      disabled={resourceFieldsDisabled}
-                                      placeholder="500m；留空为未限制"
-                                    />
-                                  </Form.Item>
-                                </td>
-                                <td>
-                                  <Form.Item name={[field.name, 'memory_limit']}>
-                                    <Input
-                                      aria-label="内存限制"
-                                      disabled={resourceFieldsDisabled}
-                                      placeholder="1Gi；留空为未限制"
-                                    />
-                                  </Form.Item>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
+                    {(fields) =>
+                      fields.map((field) => (
+                        <div key={field.key}>
+                          <Typography.Text strong>
+                            容器：{snapshot.deployment_config?.containers[field.name].name}
+                          </Typography.Text>
+                          <Row gutter={16}>
+                            <Col span={12}>
+                              <Form.Item name={[field.name, 'cpu_limit']} label="CPU 限制">
+                                <Input
+                                  disabled={resourceFieldsDisabled}
+                                  placeholder="500m；留空为未限制"
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col span={12}>
+                              <Form.Item name={[field.name, 'memory_limit']} label="内存限制">
+                                <Input
+                                  disabled={resourceFieldsDisabled}
+                                  placeholder="1Gi；留空为未限制"
+                                />
+                              </Form.Item>
+                            </Col>
+                          </Row>
+                        </div>
+                      ))
+                    }
                   </Form.List>
                 </>
               ) : null}

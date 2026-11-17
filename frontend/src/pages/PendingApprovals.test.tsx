@@ -32,6 +32,7 @@ function makePendingRecord(): DeploymentRecord {
     namespace: 'order-service',
     rollback_from: null,
     created_at: '2026-09-11T00:00:00Z',
+    updated_at: '2026-09-11T00:00:00Z',
     application: { id: 'app-1', name: 'order-service' },
     environment: { id: 'env-1', name: 'prod' },
   }

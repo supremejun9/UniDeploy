@@ -30,6 +30,16 @@ const STATUS_TEXT: Record<string, string> = {
   queued: '排队中',
 }
 
+/** 构建语境文案：全局 running 默认是部署语义“部署中”，构建记录以本表覆盖 */
+// eslint-disable-next-line react-refresh/only-export-components
+export const BUILD_STATUS_TEXT: Record<string, string> = {
+  pending: '排队中',
+  running: '构建中',
+  success: '成功',
+  failed: '失败',
+  aborted: '已中止',
+}
+
 interface StatusTagProps {
   status: string
   /** 覆盖默认文案（如构建的 pending 显示“排队中”） */

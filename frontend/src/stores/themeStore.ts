@@ -1,33 +1,35 @@
 import { create } from 'zustand'
+import { createJSONStorage, persist } from 'zustand/middleware'
 
 export type ThemeMode = 'light' | 'dark'
-const STORAGE_KEY = 'ud.theme-mode'
 
-function initialMode(): ThemeMode {
-  if (window.location.pathname === '/login') return 'light'
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY)
-    if (saved === 'dark' || saved === 'light') return saved
-  } catch {
-    /* 隐私模式下仍可切换，只是不保存偏好。 */
-  }
-  return 'light'
+interface ThemeState {
+  mode: ThemeMode
+  toggle: () => void
 }
 
-export const useThemeStore = create<{ mode: ThemeMode; resetLight: () => void; toggle: () => void }>((set) => ({
-  mode: initialMode(),
-  resetLight: () => {
-    try { localStorage.setItem(STORAGE_KEY, 'light') } catch { /* 存储不可用时仍重置当前主题。 */ }
-    set({ mode: 'light' })
-  },
-  toggle: () =>
-    set((state) => {
-      const mode = state.mode === 'light' ? 'dark' : 'light'
-      try {
-        localStorage.setItem(STORAGE_KEY, mode)
-      } catch {
-        /* 存储不可用时保留当前会话设置。 */
-      }
-      return { mode }
+/** mode → <html data-theme>：CSS 变量层（motion.css :root[data-theme='dark']）据此切换暗色 */
+function applyTheme(mode: ThemeMode) {
+  document.documentElement.setAttribute('data-theme', mode)
+}
+
+// 偏好持久化在 localStorage（跨会话保持，与 auth 的 sessionStorage 有意区分）
+export const useThemeStore = create<ThemeState>()(
+  persist(
+    (set, get) => ({
+      mode: 'light',
+      toggle: () => {
+        const mode: ThemeMode = get().mode === 'light' ? 'dark' : 'light'
+        set({ mode })
+        applyTheme(mode)
+      },
     }),
-}))
+    {
+      name: 'unideploy-theme',
+      storage: createJSONStorage(() => localStorage),
+      onRehydrateStorage: () => (state) => {
+        if (state) applyTheme(state.mode)
+      },
+    },
+  ),
+)

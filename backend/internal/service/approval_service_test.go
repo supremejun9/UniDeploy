@@ -96,3 +96,61 @@ func isForbiddenAppError(err error) bool {
 	var appErr *errx.AppError
 	return errors.As(err, &appErr) && appErr.HTTPStatus == 403
 }
+
+// TestApproveTxOrderZeroChainNotCollapsed 3.7: 链判定不得依赖 current_step>0——
+// 数据旁路写入 order=0 首步（current_step=0）时，旧判定走单级路径，
+// 任何单级审批人一次通过即整链 approved；新契约按步骤行存在性判链
+func TestApproveTxOrderZeroChainNotCollapsed(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.User{}, &model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.DeploymentApproval{}, &model.ApprovalStep{}); err != nil {
+		t.Fatal(err)
+	}
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPendingApproval, "step-op", "", nil)
+	zero := 0
+	head := model.DeploymentApproval{
+		DeploymentID: record.ID, Status: model.ApprovalStatusPending,
+		Approvers: model.StringList{"chain-user"}, CurrentStep: &zero,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := db.Create(&head).Error; err != nil {
+		t.Fatal(err)
+	}
+	steps := []model.ApprovalStep{
+		{ApprovalID: head.ID, StepOrder: 0, ApproverUserIDs: model.StringList{"chain-user"}, Mode: model.StepModeAny, Status: model.StepStatusPending, ApprovedByList: model.StringList{}},
+		{ApprovalID: head.ID, StepOrder: 1, ApproverUserIDs: model.StringList{"chain-user-2"}, Mode: model.StepModeAny, Status: model.StepStatusPending, ApprovedByList: model.StringList{}},
+	}
+	for i := range steps {
+		if err := db.Create(&steps[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := model.User{Username: "chain-user", Role: model.RoleDeveloper}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("deployment_id = ?", record.ID).Delete(&model.DeploymentApproval{})
+		db.Unscoped().Where("approval_id = ?", head.ID).Delete(&model.ApprovalStep{})
+		db.Unscoped().Where("id = ?", user.ID).Delete(&model.User{})
+		db.Unscoped().Where("id = ?", record.ID).Delete(&model.DeploymentRecord{})
+	})
+
+	updated, err := repository.NewApprovalRepository(db).ApproveTx(context.Background(), record.ID, "chain-user", "")
+	if err != nil || !updated {
+		t.Fatalf("chain first-step approval failed: %v", err)
+	}
+	var saved model.DeploymentApproval
+	if err := db.Where("deployment_id = ?", record.ID).First(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
+	if saved.CurrentStep == nil || *saved.CurrentStep != 1 {
+		t.Fatalf("order=0 first step collapsed into single-level path: current_step=%v", saved.CurrentStep)
+	}
+	var rec model.DeploymentRecord
+	if err := db.Where("id = ?", record.ID).First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != model.DeploymentStatusPendingApproval {
+		t.Fatalf("chain must not converge approved on first step: %s", rec.Status)
+	}
+}

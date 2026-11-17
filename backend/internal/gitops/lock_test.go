@@ -238,3 +238,41 @@ func TestRedisLockUnblocksAfterRelease(t *testing.T) {
 		t.Fatal("释放后等待方未获取到锁")
 	}
 }
+
+// 19b：租约续租保持锁存在；锁被抢占后续租失败，持锁方经 Lost 感知
+func TestRedisLeaseRenewAndLoss(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	key := "gitops:lock:https://git.example.com/t/r"
+	locker := NewLocker(rdb, 300*time.Millisecond, time.Second)
+	lease, err := locker.(LeaseLocker).Acquire(context.Background(), key)
+	if err != nil {
+		t.Fatalf("获取租约失败: %v", err)
+	}
+	defer lease.Release()
+	rl := lease.(*redisLease)
+
+	mr.FastForward(200 * time.Millisecond)
+	if !rl.renewOnce() {
+		t.Fatal("仍持有锁时应续租成功")
+	}
+	// 续租把 TTL 重置回 300ms：从续租点再走 200ms 锁仍存在
+	mr.FastForward(200 * time.Millisecond)
+	if !mr.Exists(key) {
+		t.Fatal("续租后锁不应过期")
+	}
+
+	// 模拟锁被 TTL 回收后他人抢占：token 已不符，续租失败并广播 Lost
+	mr.Del(key)
+	if rl.renewOnce() {
+		t.Fatal("锁已被他人持有后续租必须失败")
+	}
+	// 后台续租循环同样会在下一拍发现丢失；这里直接验证 Lost 通道语义
+	rl.wg.Wait()
+	select {
+	case <-lease.Lost():
+	case <-time.After(time.Second):
+		t.Fatal("锁丢失后 Lost 应关闭")
+	}
+}

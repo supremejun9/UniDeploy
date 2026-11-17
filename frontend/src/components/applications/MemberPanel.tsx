@@ -162,7 +162,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
         confirmLoading={submitting}
         okText="添加"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
         width={440}
       >
         <Space direction="vertical" style={{ width: '100%' }} size="middle">

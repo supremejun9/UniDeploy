@@ -1,0 +1,12 @@
+# 仪表盘自动供应：从 /var/lib/grafana/dashboards 读取 JSON（compose 挂载 deploy/grafana/dashboards）
+apiVersion: 1
+
+providers:
+  - name: unideploy
+    orgId: 1
+    folder: UniDeploy
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

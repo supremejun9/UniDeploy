@@ -19,6 +19,9 @@ const (
 	OutboxTopicApprovalRequest  = "approval_request"
 	OutboxTopicApprovalResult   = "approval_result"
 	OutboxTopicDeploymentStatus = "deployment_status"
+	// OutboxTopicPipelineApprovalRequest DAG 流水线审批节点申请通知:
+	// 无部署记录,deployment_id 字段承载流水线 run ID(聚合 ID 语义)
+	OutboxTopicPipelineApprovalRequest = "pipeline_approval_request"
 )
 
 // NotificationOutbox 通知发件箱：先落库后派发，保证审批类通知在进程重启/下游抖动下不丢。

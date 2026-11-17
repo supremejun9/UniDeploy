@@ -41,48 +41,10 @@ func ValidateAppName(name string) error {
 	return nil
 }
 
-// imageTagCache 镜像 Tag 列表短 TTL 缓存：部署表单/详情页高频刷新时
-// 避免每次直连镜像仓库（外部 registry 拉取通常数百毫秒起）。
-type imageTagCache struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	entries map[string]imageTagCacheEntry
-}
-
-type imageTagCacheEntry struct {
-	tags      []registry.TagInfo
-	expiresAt time.Time
-}
-
-func newImageTagCache(ttl time.Duration) *imageTagCache {
-	return &imageTagCache{ttl: ttl, entries: map[string]imageTagCacheEntry{}}
-}
-
-func (c *imageTagCache) get(key string) ([]registry.TagInfo, bool) {
-	// nil 安全：测试等场景手工构造 ApplicationService 未装配缓存时静默跳过
-	if c == nil {
-		return nil, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok || time.Now().After(e.expiresAt) {
-		return nil, false
-	}
-	return e.tags, true
-}
-
-func (c *imageTagCache) put(key string, tags []registry.TagInfo) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// 键空间为 应用×仓库×limit，量级极小；超限整体清空防膨胀
-	if len(c.entries) >= 512 {
-		c.entries = map[string]imageTagCacheEntry{}
-	}
-	c.entries[key] = imageTagCacheEntry{tags: tags, expiresAt: time.Now().Add(c.ttl)}
+// imageTagCache 镜像 Tag 列表短 TTL 缓存（simpleTTLCache 实例，30s TTL）：
+// 部署表单/详情页高频刷新时避免每次直连镜像仓库（外部 registry 拉取通常数百毫秒起）
+func newImageTagCache() *simpleTTLCache[[]registry.TagInfo] {
+	return newSimpleTTLCache[[]registry.TagInfo](30*time.Second, 512)
 }
 
 type ApplicationService struct {
@@ -92,8 +54,10 @@ type ApplicationService struct {
 	creds    *repository.RegistryCredentialRepository
 	envs     *repository.EnvironmentRepository
 	deploys  *repository.DeploymentRepository
-	// tagCache 镜像 Tag 列表缓存（ListImageTags 专用，30s TTL）
-	tagCache *imageTagCache
+	// tagCache 镜像 Tag 列表缓存（ListImageTags 专用）
+	tagCache *simpleTTLCache[[]registry.TagInfo]
+	// runtimeCache 部署位置运行状态缓存（列表页 with_runtime 装配专用）
+	runtimeCache *simpleTTLCache[deploymentState]
 	// members 应用成员归属表（R01）：应用创建者自动写入 owner；
 	// 仅用于创建时的归属初始化，归属判定统一走 ApplicationMemberService
 	members *repository.ApplicationMemberRepository
@@ -106,6 +70,18 @@ type ApplicationService struct {
 	gitOpsLocker gitops.Locker
 	// gitOpsPolicy GitOps 写入器运行策略（重试上限 + 锁内操作预算）
 	gitOpsPolicy gitops.WriterPolicy
+	// pullSecretRefresher 换绑镜像凭证后的拉取 Secret 刷新回调（可选装配）：
+	// 由部署服务实现，尽力刷新该应用各环境的 unideploy-regcred-<app> Secret
+	pullSecretRefresher func(context.Context, *model.Application)
+	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
+	// 同一应用并发触发只保留一个在跑，防列表请求风暴打爆 GitLab
+	snapshotRefreshMu      sync.Mutex
+	snapshotRefreshRunning map[string]struct{}
+}
+
+// SetPullSecretRefresher 装配换绑凭证后的拉取 Secret 刷新回调（main 装配点）
+func (s *ApplicationService) SetPullSecretRefresher(f func(context.Context, *model.Application)) {
+	s.pullSecretRefresher = f
 }
 
 // SetGitOpsLocker 装配 GitOps 并发锁（main 装配点）。多副本部署必须启用
@@ -131,7 +107,7 @@ func NewApplicationService(
 	members *repository.ApplicationMemberRepository,
 	argo ArgoCDClientFactory,
 ) *ApplicationService {
-	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(30 * time.Second)}
+	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(), runtimeCache: newRuntimeStateCache()}
 }
 
 type CreateApplicationInput struct {
@@ -178,6 +154,11 @@ func (s *ApplicationService) validateCredentialLink(ctx context.Context, credent
 		return errx.Validation("镜像凭证类型（" + cred.Type + "）与镜像仓库类型（" + registryType + "）不匹配")
 	}
 	return nil
+}
+
+// FindRegistryCredential 供部署链路读取应用绑定的镜像凭证（Secret 已解密）
+func (s *ApplicationService) FindRegistryCredential(ctx context.Context, id string) (*model.RegistryCredential, error) {
+	return s.creds.FindByID(ctx, id)
 }
 
 // applyRegistryProject 依据表单选择的项目/组织派生应用仓库地址：
@@ -308,18 +289,86 @@ func (s *ApplicationService) Get(ctx context.Context, id string) (*model.Applica
 	return app, nil
 }
 
-func (s *ApplicationService) List(ctx context.Context, filter repository.ApplicationListFilter) (*repository.ApplicationListResult, error) {
-	result, err := s.apps.List(ctx, filter)
-	if err != nil {
-		return nil, err
+// ApplicationListOptions 列表装配选项：with_runtime 开启运行状态装配（含全局健康计数），
+// status 进一步按健康状态过滤（healthy / unhealthy，须与 with_runtime 同用）
+type ApplicationListOptions struct {
+	WithRuntime bool
+	Status      string
+}
+
+func (s *ApplicationService) List(ctx context.Context, filter repository.ApplicationListFilter, opts ApplicationListOptions) (*repository.ApplicationListResult, error) {
+	if !opts.WithRuntime {
+		result, err := s.apps.List(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		s.loadDeploymentConfigs(ctx, result.Items)
+		return result, nil
 	}
-	s.loadDeploymentConfigs(ctx, result.Items)
-	return result, nil
+	if opts.Status != "" && opts.Status != model.RuntimeHealthy && opts.Status != model.RuntimeUnhealthy {
+		return nil, errx.Validation("status 仅支持 healthy / unhealthy")
+	}
+	// 运行时路径：状态过滤与健康计数都需要全量集群状态，故拉全量后在内存分页。
+	// 应用总量受 options 接口同款千级上限约束，仓储单页 clamp 100 分页拉取
+	allFilter := filter
+	allFilter.Page, allFilter.PageSize = 1, 100
+	items := make([]model.Application, 0, allFilter.PageSize)
+	var total int64
+	for page := 1; page <= 20; page++ {
+		allFilter.Page = page
+		res, err := s.apps.List(ctx, allFilter)
+		if err != nil {
+			return nil, err
+		}
+		total = res.Total
+		items = append(items, res.Items...)
+		if int64(len(items)) >= total || len(res.Items) == 0 {
+			break
+		}
+	}
+	s.loadDeploymentConfigs(ctx, items)
+	s.attachRuntimeStatuses(ctx, items)
+	counts := &repository.ApplicationStatusCounts{Total: int64(len(items))}
+	filtered := items[:0]
+	for i := range items {
+		st := model.RuntimeUnknown
+		if items[i].RuntimeStatus != nil {
+			st = items[i].RuntimeStatus.Status
+		}
+		switch st {
+		case model.RuntimeHealthy:
+			counts.Healthy++
+		case model.RuntimeUnhealthy:
+			counts.Unhealthy++
+		}
+		if opts.Status == "" || st == opts.Status {
+			filtered = append(filtered, items[i])
+		}
+	}
+	page := repository.ClampPage(filter.Page)
+	pageSize := repository.ClampPageSize(filter.PageSize, 10, 100)
+	start := (page - 1) * pageSize
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	end := min(start+pageSize, len(filtered))
+	return &repository.ApplicationListResult{
+		Items:        filtered[start:end],
+		Total:        int64(len(filtered)),
+		Page:         page,
+		PageSize:     pageSize,
+		StatusCounts: counts,
+	}, nil
 }
 
 // ListDeploymentLocationOptions 应用部署位置筛选选项（应用管理下拉数据源）
 func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) (*repository.DeploymentLocationOptions, error) {
 	return s.apps.ListDeploymentLocationOptions(ctx, memberUserID, memberIsAdmin)
+}
+
+// ListOptions 应用下拉选项（批次 3.8）：权限过滤与列表接口一致
+func (s *ApplicationService) ListOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) ([]repository.ApplicationOption, error) {
+	return s.apps.ListOptions(ctx, memberUserID, memberIsAdmin)
 }
 
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {
@@ -375,6 +424,8 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if in.RegistryProject != nil {
 		app.RegistryProject = strings.TrimSpace(*in.RegistryProject)
 	}
+	// 换绑凭证检测：更新前快照旧值，保存成功后触发各环境拉取 Secret 刷新
+	credentialChanged := in.RegistryCredentialID != nil && strings.TrimSpace(*in.RegistryCredentialID) != app.RegistryCredentialID
 	if in.RegistryCredentialID != nil {
 		app.RegistryCredentialID = strings.TrimSpace(*in.RegistryCredentialID)
 	}
@@ -393,6 +444,11 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	if err := s.apps.Update(ctx, app); err != nil {
 		return nil, err
+	}
+	// 换绑凭证后各环境存量 Secret 仍是旧凭证内容，旧账号吊销即拉取失败：
+	// 保存已生效，刷新失败仅告警（不回滚换绑，环境随下次部署收敛）
+	if credentialChanged && s.pullSecretRefresher != nil {
+		s.pullSecretRefresher(ctx, app)
 	}
 	s.loadDeploymentConfig(ctx, app)
 	return app, nil

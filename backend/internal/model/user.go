@@ -44,6 +44,8 @@ type User struct {
 const (
 	AuthSourceLocal = "local"
 	AuthSourceLDAP  = "ldap"
+	// AuthSourceOAuth2 OAuth2 JIT 开通的账号（无本地密码，经 user_identities 绑定登录）
+	AuthSourceOAuth2 = "oauth2"
 )
 
 func (u *User) BeforeCreate(tx *gorm.DB) error {

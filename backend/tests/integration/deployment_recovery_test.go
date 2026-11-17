@@ -105,7 +105,7 @@ func TestRecoverApprovedOrphanRestart(t *testing.T) {
 // 恢复时不应重新执行，而是收敛为 failed 释放互斥索引
 func TestRecoverStaleApprovedConverged(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "stale-svc", "staging-stale", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-stale", argoSrv.URL)
 
@@ -134,7 +134,7 @@ func TestRecoverStaleApprovedConverged(t *testing.T) {
 // AutoExpire 将超过执行窗口的 approved 收敛为 failed，新鲜 approved 不受影响
 func TestAutoExpireFailsStaleApproved(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	// fresh/stale 分属两个应用：互斥索引按 (application_id, environment_id)，
 	// 两条 approved 记录需并存必须不同应用
 	freshApp, _ := createAppAndEnv(t, server, "scanner-fresh-svc", "staging-scanner-a", argoSrv.URL)
@@ -165,7 +165,7 @@ func TestAutoExpireFailsStaleApproved(t *testing.T) {
 // 否则刚开跑的部署会被误判超时收敛 failed，白白中断一次正常发布
 func TestRecoverLongApprovalWaitNotMisjudgedAsTimeout(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "longwait-svc", "staging-longwait", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-longwait", argoSrv.URL)
 
@@ -206,7 +206,7 @@ func TestRecoverLongApprovalWaitNotMisjudgedAsTimeout(t *testing.T) {
 // 恢复时必须收敛为 failed 释放互斥索引，而不是无限拉起轮询
 func TestRecoverRunningDeploymentTimeoutConverged(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "timeout-svc", "staging-timeout", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-timeout", argoSrv.URL)
 
@@ -244,7 +244,7 @@ func TestRecoverRunningDeploymentTimeoutConverged(t *testing.T) {
 // 收敛后互斥索引释放，该 app+env 可正常发起新部署（锁释放验证）
 func TestStaleApprovedReleasesMutex(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "mutex-svc", "staging-mutex", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-mutex", argoSrv.URL)
 

@@ -24,6 +24,8 @@ export interface DashboardActivity {
   build_number: number | null
   created_at: string
   detail_url: string
+  /** 失败简报：仅 failed/aborted 非空（部署取 description，构建取 failure_detail.summary） */
+  error_summary?: string | null
 }
 
 export interface EnvironmentHealth {
@@ -34,6 +36,8 @@ export interface EnvironmentHealth {
   deployments_last_24h: number
   deployment_success_rate: number
   degraded_apps: number
+  /** Degraded 应用的平台应用名（拓扑节点红点标记） */
+  degraded_app_names?: string[]
 }
 
 export interface TrendPoint {

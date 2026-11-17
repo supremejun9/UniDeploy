@@ -41,7 +41,7 @@ import {
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
-import { colors } from '../../theme/tokens'
+import { colors, ui } from '../../theme/tokens'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverStatus, TakeoverTaskItem } from '../../types/takeover'
@@ -206,7 +206,7 @@ export default function TakeoverTaskPage() {
             <Button
               type="link"
               size="small"
-              loading={registerMutation.isPending}
+              loading={registerMutation.isPending && registerMutation.variables === record.id}
               onClick={() => registerMutation.mutate(record.id)}
             >
               登记到应用管理
@@ -275,7 +275,10 @@ export default function TakeoverTaskPage() {
       key: 'sync-action',
       width: 120,
       render: (_, record) => record.status === 'success' && (record.sync_status === 'pending' || record.sync_status === 'failed') && canTakeover ? (
-        <Button type="link" loading={syncMutation.isPending} onClick={() => Modal.confirm({
+        <Button
+          type="link"
+          loading={syncMutation.isPending && syncMutation.variables === record.id}
+          onClick={() => Modal.confirm({
           title: `确认同步 ${record.app_name}？`,
           content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
           okText: '确认同步',
@@ -332,7 +335,7 @@ export default function TakeoverTaskPage() {
             icon={<ArrowLeftOutlined />}
             onClick={() => navigate('/takeover')}
           />
-          <Typography.Title level={3} style={{ margin: 0 }}>
+          <Typography.Title level={3} style={{ margin: 0, fontSize: 18, lineHeight: '26px' }}>
             接管任务详情
           </Typography.Title>
           {task ? (
@@ -485,7 +488,7 @@ export default function TakeoverTaskPage() {
                 </Typography.Text>
               </div>
             </div>
-            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
               <Descriptions
                 size="small"
                 column={{ xs: 1, md: 2 }}
@@ -534,22 +537,22 @@ export default function TakeoverTaskPage() {
               <Statistic
                 title="已接管"
                 value={counts.success}
-                valueStyle={{ color: counts.success ? colors.success : colors.textTertiary }}
+                valueStyle={{ color: counts.success ? colors.success : ui.textTertiary }}
               />
               <Statistic
                 title="失败"
                 value={counts.failed}
-                valueStyle={{ color: counts.failed ? colors.error : colors.textTertiary }}
+                valueStyle={{ color: counts.failed ? colors.error : ui.textTertiary }}
               />
               <Statistic
                 title="已跳过"
                 value={counts.skipped}
-                valueStyle={{ color: counts.skipped ? colors.warning : colors.textTertiary }}
+                valueStyle={{ color: counts.skipped ? colors.warning : ui.textTertiary }}
               />
               <Statistic
                 title="等待 / 进行中"
                 value={counts.pending + counts.running}
-                valueStyle={{ color: counts.pending + counts.running ? colors.running : colors.textTertiary }}
+                valueStyle={{ color: counts.pending + counts.running ? colors.running : ui.textTertiary }}
               />
             </div>
           </Card>

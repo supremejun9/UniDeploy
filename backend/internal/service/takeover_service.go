@@ -485,11 +485,17 @@ func (s *TakeoverService) templateWriterFor(ctx context.Context) (*takeover.Temp
 	return writer, nil
 }
 
-// GetTask 查询任务与明细
+// RecoverStaleItemSync 把中断/超时的后台同步明细收敛为 failed，使其可重试。
+// 仅供 leader 周期扫描调用（leader_tasks.go，写操作收敛 leader 单点）；
+// 任务读接口不再隐式触发本写操作
+func (s *TakeoverService) RecoverStaleItemSync(ctx context.Context) error {
+	return s.takeoverRepo.RecoverStaleItemSync(ctx)
+}
+
+// GetTask 查询任务与明细。
+// 读接口不再隐式写：stale syncing 明细恢复收敛到 leader 周期扫描
+// RecoverStaleItemSync（多副本下非 leader 读也触发写的旧行为消除）
 func (s *TakeoverService) GetTask(ctx context.Context, taskID string) (*model.TakeoverTask, []model.TakeoverItem, error) {
-	if err := s.takeoverRepo.RecoverStaleItemSync(ctx); err != nil {
-		return nil, nil, err
-	}
 	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
 	if err != nil {
 		return nil, nil, err
@@ -502,11 +508,10 @@ func (s *TakeoverService) GetTask(ctx context.Context, taskID string) (*model.Ta
 	return task, items, nil
 }
 
-// ListTasks 任务列表
+// ListTasks 任务列表。
+// 读接口不再隐式写：stale syncing 明细恢复收敛到 leader 周期扫描
+// RecoverStaleItemSync（多副本下非 leader 读也触发写的旧行为消除）
 func (s *TakeoverService) ListTasks(ctx context.Context, limit, offset int) ([]model.TakeoverTask, int64, error) {
-	if err := s.takeoverRepo.RecoverStaleItemSync(ctx); err != nil {
-		return nil, 0, err
-	}
 	tasks, total, err := s.takeoverRepo.ListTasks(ctx, limit, offset)
 	if err != nil {
 		return nil, 0, err

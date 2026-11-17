@@ -35,7 +35,7 @@ func waitForAuditLog(t *testing.T, action string, resourceID string) model.Audit
 // 场景：写操作落审计日志（含操作人/资源/状态码），敏感字段打码，查询接口受权限控制
 func TestAuditLogs(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 
 	t.Run("环境创建落审计且密钥打码", func(t *testing.T) {
 		resp := doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -27,14 +29,24 @@ var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // 避免单个环境网络挂死拖住整轮探活
 const probeHealthTimeout = 45 * time.Second
 
+// probeConcurrency 周期探活并发度（E5 发现 35）：串行探测时不可达环境耗满
+// 单环境超时，30 环境一轮 15 min+ 远超 5 min 单轮预算，10 min 内只能探到
+// 7 个、其余环境健康状态长期陈旧。有界并发后最坏 4 波 × 45 s ≈ 3 min，
+// 整轮在预算内完成
+const probeConcurrency = 8
+
 type EnvironmentService struct {
 	envs    *repository.EnvironmentRepository
 	deploys *repository.DeploymentRepository
 	apps    *repository.ApplicationRepository
+	// countsCache 环境列表 counts 装配缓存（List 专用，60s TTL）：环境列表页
+	// 高频刷新时避免每次执行两个批量计数 SQL。查询失败不上抛缓存
+	// （put 仅在计数成功后调用）
+	countsCache *simpleTTLCache[*model.EnvironmentCounts]
 }
 
 func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repository.DeploymentRepository, apps *repository.ApplicationRepository) *EnvironmentService {
-	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps}
+	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps, countsCache: newSimpleTTLCache[*model.EnvironmentCounts](60*time.Second, 512)}
 }
 
 type CreateEnvironmentInput struct {
@@ -51,7 +63,8 @@ type CreateEnvironmentInput struct {
 	ApprovalStepsConfig model.ApprovalStepConfigList
 	// 回滚审批开关：默认 false（免审批回滚）
 	RollbackRequireApproval bool
-	// 生产环境标记：nil 时按名称推断（名称含 prod 即生产），显式传值以调用方为准
+	// 生产环境标记：未显式传入时按非生产处理（不再按名称含 prod 推断，
+	// 存量行已由迁移 0015 回填；旧脚本依赖推断的行为变更记 Warn 提示）
 	IsProduction *bool
 }
 
@@ -115,6 +128,13 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	if exists {
 		return nil, errx.Conflict("环境名称已存在: " + name)
 	}
+	// 生产标记仅认显式字段（E-14）：名称含 prod 不再推断，避免与命名的
+	// 松耦合导致门禁误判；名称疑似生产但未显式标记时记 Warn，提示旧脚本迁移
+	isProduction := in.IsProduction != nil && *in.IsProduction
+	if in.IsProduction == nil && strings.Contains(strings.ToLower(name), "prod") {
+		logger.L.Warn("环境名含 prod 但未显式标记 is_production，按非生产创建",
+			zap.String("environment", name))
+	}
 	env := &model.Environment{
 		Name:                    name,
 		K8sClusterURL:           strings.TrimSpace(in.K8sClusterURL),
@@ -127,13 +147,13 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 		DefaultApprovers:        cleanApprovers(in.DefaultApprovers),
 		ApprovalStepsConfig:     in.ApprovalStepsConfig,
 		RollbackRequireApproval: in.RollbackRequireApproval,
-		IsProduction:            inferProduction(name, in.IsProduction),
+		IsProduction:            isProduction,
 	}
 	if err := in.ApprovalStepsConfig.Validate(); err != nil {
 		return nil, errx.Validation("审批链配置不合法: " + err.Error())
 	}
-	if env.RequireApproval && len(env.DefaultApprovers) == 0 && len(env.ApprovalStepsConfig) == 0 {
-		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）或审批链（approval_steps_config）")
+	if err := validateApprovers(env); err != nil {
+		return nil, err
 	}
 	if err := s.envs.Create(ctx, env); err != nil {
 		return nil, err
@@ -142,7 +162,8 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 }
 
 // List 环境列表：查询后批量装配关联统计（仅 service 层 List；probe/dashboard 走
-// repository 层不受影响）。counts 为可选增量字段，装配失败不影响列表返回语义时仍上抛
+// repository 层不受影响）。counts 为可选增量字段，装配失败不影响列表返回语义时仍上抛。
+// counts 走 60s 进程级缓存：命中直接用，仅对 miss 子集回源两个批量计数
 func (s *EnvironmentService) List(ctx context.Context, filter repository.EnvironmentListFilter) ([]model.Environment, error) {
 	envs, err := s.envs.List(ctx, filter)
 	if err != nil {
@@ -151,19 +172,30 @@ func (s *EnvironmentService) List(ctx context.Context, filter repository.Environ
 	if len(envs) == 0 {
 		return envs, nil
 	}
-	ids := make([]string, 0, len(envs))
-	for _, env := range envs {
-		ids = append(ids, env.ID)
+	// hit/miss 分流：命中缓存直接装配，miss 集合保持批量查询
+	miss := make([]string, 0, len(envs))
+	for i := range envs {
+		if cached, ok := s.countsCache.get(envs[i].ID); ok {
+			envs[i].Counts = cached
+		} else {
+			miss = append(miss, envs[i].ID)
+		}
 	}
-	deployStats, err := s.deploys.CountStatsByEnvironmentIDs(ctx, ids)
+	if len(miss) == 0 {
+		return envs, nil
+	}
+	deployStats, err := s.deploys.CountStatsByEnvironmentIDs(ctx, miss)
 	if err != nil {
 		return nil, err
 	}
-	takeoverCounts, err := s.apps.CountRegisteredTakeoverByEnvironmentIDs(ctx, ids)
+	takeoverCounts, err := s.apps.CountRegisteredTakeoverByEnvironmentIDs(ctx, miss)
 	if err != nil {
 		return nil, err
 	}
 	for i := range envs {
+		if envs[i].Counts != nil {
+			continue // 已从缓存装配
+		}
 		st := deployStats[envs[i].ID]
 		envs[i].Counts = &model.EnvironmentCounts{
 			Applications:        st.Applications,
@@ -171,6 +203,7 @@ func (s *EnvironmentService) List(ctx context.Context, filter repository.Environ
 			ActiveDeployments:   st.Active,
 			RegisteredTakeovers: takeoverCounts[envs[i].ID],
 		}
+		s.countsCache.put(envs[i].ID, envs[i].Counts)
 	}
 	return envs, nil
 }
@@ -252,13 +285,23 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	if in.IsProduction != nil {
 		env.IsProduction = *in.IsProduction
 	}
-	if env.RequireApproval && len(env.DefaultApprovers) == 0 && len(env.ApprovalStepsConfig) == 0 {
-		return nil, errx.Validation("开启审批后必须配置默认审批人（default_approvers）或审批链（approval_steps_config）")
+	if err := validateApprovers(env); err != nil {
+		return nil, err
 	}
 	if err := s.envs.Update(ctx, env); err != nil {
 		return nil, err
 	}
 	return env, nil
+}
+
+// validateApprovers 部署审批或回滚审批任一开启都必须有审批人，
+// 否则回滚审批要到故障回滚时才报错
+func validateApprovers(env *model.Environment) error {
+	if (env.RequireApproval || env.RollbackRequireApproval) &&
+		len(env.DefaultApprovers) == 0 && len(env.ApprovalStepsConfig) == 0 {
+		return errx.Validation("开启部署审批或回滚审批后必须配置默认审批人（default_approvers）或审批链（approval_steps_config）")
+	}
+	return nil
 }
 
 // cleanApprovers 去除空白项并去重
@@ -277,16 +320,6 @@ func cleanApprovers(approvers []string) model.StringList {
 		out = append(out, name)
 	}
 	return out
-}
-
-// inferProduction 生产标记推断：显式指定优先；未指定时按名称包含 prod 判定
-// （兼容既有的命名约定：prod / production / prod-eu / eu-prod 均视为生产），
-// 判定基准为小写比较，与迁移 0015 的回填口径一致
-func inferProduction(name string, explicit *bool) bool {
-	if explicit != nil {
-		return *explicit
-	}
-	return strings.Contains(strings.ToLower(name), "prod")
 }
 
 func (s *EnvironmentService) Delete(ctx context.Context, id string) error {
@@ -364,38 +397,52 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 }
 
 // ProbeAllEnvironments 后台周期探活：对全部环境（含停用，仪表盘健康卡片同样展示停用环境）
-// 逐一探测并落库 last_connection_status / last_connection_at。
+// 以 probeConcurrency 有界并发探测并落库 last_connection_status / last_connection_at。
 // 单环境失败只记日志不中断其余环境；成功不记日志——每 5 分钟一轮的成功日志只会淹没真正的告警
 func (s *EnvironmentService) ProbeAllEnvironments(ctx context.Context) (probed int, err error) {
 	envs, err := s.envs.List(ctx, repository.EnvironmentListFilter{})
 	if err != nil {
 		return 0, err
 	}
+	var (
+		done atomic.Int64
+		wg   sync.WaitGroup
+		sem  = make(chan struct{}, probeConcurrency)
+	)
 	for i := range envs {
-		if ctx.Err() != nil {
-			return probed, ctx.Err()
-		}
 		env := &envs[i]
-		probeCtx, cancel := context.WithTimeout(ctx, probeHealthTimeout)
-		result, status := s.probeEnvironment(probeCtx, env)
-		now := time.Now()
-		if updateErr := s.envs.UpdateConnectionStatus(probeCtx, env.ID, status, &now); updateErr != nil {
-			logger.L.Error("环境探活结果写入失败",
-				zap.String("environment", env.Name), zap.Error(updateErr))
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return int(done.Load()), ctx.Err()
 		}
-		cancel()
-		probed++
-		if status != "healthy" {
-			logger.L.Warn("环境探活失败",
-				zap.String("environment", env.Name),
-				zap.Bool("k8s_ok", result.K8s.OK),
-				zap.String("k8s_error", result.K8s.Message),
-				zap.Bool("argocd_ok", result.ArgoCD.OK),
-				zap.String("argocd_error", result.ArgoCD.Message),
-			)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			probeCtx, cancel := context.WithTimeout(ctx, probeHealthTimeout)
+			defer cancel()
+			result, status := s.probeEnvironment(probeCtx, env)
+			now := time.Now()
+			if updateErr := s.envs.UpdateConnectionStatus(probeCtx, env.ID, status, &now); updateErr != nil {
+				logger.L.Error("环境探活结果写入失败",
+					zap.String("environment", env.Name), zap.Error(updateErr))
+			}
+			done.Add(1)
+			if status != "healthy" {
+				logger.L.Warn("环境探活失败",
+					zap.String("environment", env.Name),
+					zap.Bool("k8s_ok", result.K8s.OK),
+					zap.String("k8s_error", result.K8s.Message),
+					zap.Bool("argocd_ok", result.ArgoCD.OK),
+					zap.String("argocd_error", result.ArgoCD.Message),
+				)
+			}
+		}()
 	}
-	return probed, nil
+	wg.Wait()
+	return int(done.Load()), nil
 }
 
 func validateURL(label string, value string) error {

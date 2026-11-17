@@ -57,7 +57,7 @@ export default function WorkloadChangeConfirmModal({
       onOk={onConfirm}
       onCancel={onCancel}
       maskClosable={false}
-      destroyOnClose
+      destroyOnHidden
       width={720}
     >
       <Alert

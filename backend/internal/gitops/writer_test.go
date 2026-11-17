@@ -412,3 +412,55 @@ func TestConcurrentWritersAllSucceed(t *testing.T) {
 		t.Fatalf("10 个并发写入应全部提交，实际 %d", repo.commitCount())
 	}
 }
+
+// 19b：锁续租丢失后 Writer 立即取消锁内操作并返回 ErrLockLost，
+// 不把「无互斥保护下的写入」当成功（旧持有者不得在新持有者之后提交）
+type lostLease struct{ lost chan struct{} }
+
+func (l *lostLease) Release()              {}
+func (l *lostLease) Lost() <-chan struct{} { return l.lost }
+
+type lostLeaseLocker struct{ lost chan struct{} }
+
+func (l *lostLeaseLocker) Lock(context.Context, string) (func(), error) {
+	return func() {}, nil
+}
+
+func (l *lostLeaseLocker) Acquire(context.Context, string) (Lease, error) {
+	return &lostLease{lost: l.lost}, nil
+}
+
+// ctxAwareGitLab GetFile 阻塞到 ctx 取消或 gate 放开：模拟网络请求按 ctx 中止
+type ctxAwareGitLab struct {
+	started chan struct{}
+	fake    *fakeGitLab
+}
+
+func (c *ctxAwareGitLab) GetFile(ctx context.Context, projectID, path, ref string) (*gitlab.File, error) {
+	close(c.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (c *ctxAwareGitLab) CommitFiles(ctx context.Context, projectID, branch, message string, actions []gitlab.CommitAction) (string, error) {
+	return c.fake.CommitFiles(ctx, projectID, branch, message, actions)
+}
+
+func TestWriterStopsWhenLeaseLost(t *testing.T) {
+	lost := make(chan struct{})
+	fake := newFakeGitLab()
+	client := &ctxAwareGitLab{started: make(chan struct{}), fake: fake}
+	w := NewGitLabWriter(client, "42", &lostLeaseLocker{lost: lost})
+	go func() {
+		<-client.started
+		close(lost)
+	}()
+	_, err := w.WriteFiles(context.Background(), "https://git.example.com/t/r", "main",
+		map[string]string{"a.yaml": "v1"}, "msg")
+	if !errors.Is(err, ErrLockLost) {
+		t.Fatalf("锁丢失应返回 ErrLockLost，实际: %v", err)
+	}
+	if fake.commitCount() != 0 {
+		t.Fatalf("锁失效后不得提交，实际提交 %d 次", fake.commitCount())
+	}
+}

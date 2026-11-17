@@ -8,6 +8,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/crypto"
@@ -235,13 +236,22 @@ func (s *SettingService) LoadNotificationSettingsOnStartup(ctx context.Context) 
 }
 
 // validateNotifyWebhookURL 通知机器人回调 URL 校验：必须 https（明文 http
-// 会把 URL 中的 access_token/secret 暴露在传输路径），空值合法（未启用该渠道）
+// 会把 URL 中的 access_token/secret 暴露在传输路径），且不得指向内网/回环/
+// 云元数据（SSRF）；空值合法（未启用该渠道）
 func validateNotifyWebhookURL(label string, value string) error {
 	if value == "" {
 		return nil
 	}
 	if !strings.HasPrefix(value, "https://") {
 		return errx.Validation(fmt.Sprintf("%s 必须以 https:// 开头（拒绝明文 http 机器人回调）", label))
+	}
+	return validateOutboundTarget(label, value)
+}
+
+// validateOutboundTarget 出站 Webhook 目标 SSRF 校验，失败转为 400 并带可读原因
+func validateOutboundTarget(label string, value string) error {
+	if err := netguard.ValidateURL(value); err != nil {
+		return errx.Validation(fmt.Sprintf("%s 不可用：%v", label, err))
 	}
 	return nil
 }
@@ -417,7 +427,7 @@ func (s *SettingService) GetWebhookSettings(ctx context.Context) (*model.Webhook
 }
 
 // UpdateWebhookSettings 保存出站 Webhook 配置：
-// URL 列表逐条校验 http(s)；Secret 留空表示沿用已保存值（掩码回显语义）；
+// URL 列表逐条校验 http(s) 与 SSRF（内网/回环/云元数据拒绝）；Secret 留空表示沿用已保存值（掩码回显语义）；
 // Secret 加密落库。订阅者每次投递前读库，保存即生效
 func (s *SettingService) UpdateWebhookSettings(ctx context.Context, in model.WebhookSettings) (*model.WebhookSettings, error) {
 	urls := make([]string, 0, len(in.URLs))
@@ -431,6 +441,9 @@ func (s *SettingService) UpdateWebhookSettings(ctx context.Context, in model.Web
 		}
 		if _, err := url.Parse(u); err != nil {
 			return nil, errx.Validation(fmt.Sprintf("Webhook URL 不合法: %s", u))
+		}
+		if err := validateOutboundTarget("Webhook URL", u); err != nil {
+			return nil, err
 		}
 		urls = append(urls, u)
 	}

@@ -33,11 +33,12 @@ import {
   listArtifacts,
   uploadArtifact,
 } from '../api/artifacts'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
+import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
 import PageHeader from '../components/ui/PageHeader'
@@ -88,8 +89,8 @@ export default function ArtifactsPage() {
   })
   const appsQuery = useQuery({
     queryKey: ['applications-options'],
-    // 分页遍历拉全量应用，替代单页 page_size:200（应用数超单页上限时会丢数据）
-    queryFn: listAllApplications,
+    // 后端轻量接口仅返回 id+name（批次 3.8），单请求替代分页遍历
+    queryFn: listApplicationOptions,
   })
 
   const invalidate = async () => {
@@ -345,6 +346,18 @@ export default function ArtifactsPage() {
         expandable={{
           expandedRowRender: (repo) => <ArtifactList repositoryId={repo.id} columns={artifactColumns} />,
         }}
+        locale={{
+          emptyText: (
+            <EmptyState
+              description="还没有制品仓库，先创建一个仓库再上传制品"
+              action={
+                canUpload
+                  ? { label: '新建仓库', onClick: () => setRepoModalOpen(true) }
+                  : undefined
+              }
+            />
+          ),
+        }}
       />
       </GlassCard>
 
@@ -441,6 +454,7 @@ function ArtifactList({
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [search, setSearch] = useState('')
+  const [searchInput, setSearchInput] = useState('')
   const { data, isFetching } = useQuery({
     queryKey: ['repository-artifacts', repositoryId, page, pageSize, search],
     queryFn: () => listArtifacts(repositoryId, { page, page_size: pageSize, search }),
@@ -452,6 +466,15 @@ function ArtifactList({
         allowClear
         placeholder="搜索文件名/版本"
         style={{ maxWidth: 280, marginBottom: 12 }}
+        value={searchInput}
+        onChange={(e) => {
+          setSearchInput(e.target.value)
+          // allowClear 点 × 只触发 onChange：清空时同步重置过滤条件
+          if (!e.target.value) {
+            setPage(1)
+            setSearch('')
+          }
+        }}
         onSearch={(v) => {
           setPage(1)
           setSearch(v.trim())
@@ -463,6 +486,9 @@ function ArtifactList({
         columns={columns}
         dataSource={data?.items ?? []}
         loading={isFetching && !data}
+        locale={{
+          emptyText: <EmptyState description="该仓库还没有制品，点击上传制品或触发一次构建" />,
+        }}
         pagination={{
           current: page,
           pageSize,

@@ -20,7 +20,7 @@ import { useAuthStore } from '../../stores/authStore'
 import DisabledWithReason from '../DisabledWithReason'
 import EmptyState from '../EmptyState'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
-import PodLogsDrawer from './PodLogsDrawer'
+import PodLogsModal from './PodLogsModal'
 import PodTerminalModal from './PodTerminalModal'
 import NetworkTestModal from './NetworkTestModal'
 import type { PodSummary } from '../../types/pod'
@@ -171,8 +171,6 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     {
       title: '操作',
       key: 'actions',
-      width: 280,
-      fixed: 'right',
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
         const logsBlocked = isProd && !canLogs
@@ -257,8 +255,6 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       <Table<PodSummary>
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
         size="middle"
-        tableLayout="fixed"
-        scroll={{ x: 1560 }}
         columns={columns}
         dataSource={pods}
         loading={podsQuery.isLoading}
@@ -276,7 +272,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         }}
       />
 
-      <PodLogsDrawer
+      <PodLogsModal
         applicationId={applicationId}
         pod={target?.kind === 'logs' ? target.pod : null}
         onClose={() => setTarget(null)}

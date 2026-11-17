@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/service"
 )
 
 // newMockK8sServer 构造指向 httptest 的 kubeconfig，并模拟 Deployment/RS/Pod/Events/Log API
@@ -77,7 +80,7 @@ users:
 }
 
 func TestDeploymentRuntimeDetail(t *testing.T) {
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	kubeconfig, _ := newMockK8sServer(t, "k8s-detail-svc")
 	server := newTestServer(t)
 
@@ -210,4 +213,105 @@ func podNameOf(t *testing.T, server *gin.Engine, deploymentID string) string {
 		t.Fatal("资源树为空")
 	}
 	return tree[0].Pods[0].Name
+}
+
+// TestDeploymentStatusCacheHits 验证部署状态 ArgoCD 双调缓存（spec 3.2）：
+// 4s TTL 内连续两次 GetDeploymentStatus，fake ArgoCD 的 applications/{name} GET 计数==1；
+// 停掉 fake 后（模拟抖动）过期+回源失败仍返回缓存 health（stale 保留 30s）
+func TestDeploymentStatusCacheHits(t *testing.T) {
+	var statusGets int32
+	// live 存储：POST upsert 提交的 spec 在 GET 中反映（轮询比对 image.tag 收敛）
+	store := newFakeArgoAppStore()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var manifest map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&manifest)
+		store.put(manifest)
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
+		parts := strings.Split(rest, "/")
+		name := parts[0]
+		action := ""
+		if len(parts) > 1 {
+			action = parts[1]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case action == "" && r.Method == http.MethodGet:
+			atomic.AddInt32(&statusGets, 1)
+			status := map[string]any{
+				"health":  map[string]string{"status": "Healthy"},
+				"sync":    map[string]string{"status": "Synced"},
+				"history": []any{},
+			}
+			_ = json.NewEncoder(w).Encode(store.response(name, status))
+		case action == "resource-tree" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"nodes":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+	argoSrv := httptest.NewServer(mux)
+	t.Cleanup(argoSrv.Close)
+
+	server := newTestServer(t, withDeploySvcHook(func(svc *service.DeploymentService) {
+		// 短 TTL 注入替代生产 4s：断言语义不变，消除长 sleep 等待
+		svc.SetStatusCacheTTLForTest(200 * time.Millisecond)
+	}))
+	appID, envID := createAppAndEnv(t, server,
+		fmt.Sprintf("status-cache-svc-%d", time.Now().UnixNano()),
+		fmt.Sprintf("staging-status-cache-%d", time.Now().UnixNano()),
+		argoSrv.URL)
+	recordID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.3")
+
+	// 部署轮询已消耗部分回源；先等 300ms 让轮询期写入的缓存过期，
+	// 再重置计数发起 TTL 内连续两次 /status，断言只回源一次
+	time.Sleep(300 * time.Millisecond)
+	atomic.StoreInt32(&statusGets, 0)
+	for i := 0; i < 2; i++ {
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/status", developerTok, nil), http.StatusOK, 0)
+		var result struct {
+			Argocd *struct {
+				Health string `json:"health"`
+				Sync   string `json:"sync"`
+			} `json:"argocd"`
+		}
+		if err := json.Unmarshal(env.Data, &result); err != nil {
+			t.Fatalf("解析状态失败: %v", err)
+		}
+		if result.Argocd == nil || result.Argocd.Health != "Healthy" || result.Argocd.Sync != "Synced" {
+			t.Fatalf("第 %d 次状态应为 Healthy/Synced，实际 %+v", i+1, result.Argocd)
+		}
+	}
+	if got := atomic.LoadInt32(&statusGets); got != 1 {
+		t.Fatalf("TTL 内连续两次查询应只回源一次，applications/{name} GET 计数实际 %d", got)
+	}
+
+	// 停掉 fake ArgoCD 模拟抖动：等 300ms（>200ms TTL）过期后回源失败，
+	// stale 保留期内仍返回缓存 health
+	argoSrv.Close()
+	time.Sleep(300 * time.Millisecond)
+	env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/status", developerTok, nil), http.StatusOK, 0)
+	var result struct {
+		Argocd *struct {
+			Health string `json:"health"`
+			Sync   string `json:"sync"`
+		} `json:"argocd"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(env.Data, &result); err != nil {
+		t.Fatalf("解析状态失败: %v", err)
+	}
+	if result.Error != "" {
+		t.Fatalf("stale 保留期内不应暴露回源错误，实际 %q", result.Error)
+	}
+	if result.Argocd == nil || result.Argocd.Health != "Healthy" || result.Argocd.Sync != "Synced" {
+		t.Fatalf("回源失败时应返回缓存快照，实际 %+v", result.Argocd)
+	}
 }

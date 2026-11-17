@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -126,16 +127,51 @@ func (w *gitLabWriter) withLockRetry(ctx context.Context, repoURL, op string, at
 		return "", false, errors.New("GitOps 写入器未装配锁（多副本部署必须启用 Redis 锁，单副本可用进程内 Mutex）")
 	}
 	lockKey := LockKey(repoURL)
-	release, err := w.locker.Lock(ctx, lockKey)
-	if err != nil {
-		return "", false, fmt.Errorf("等待仓库锁失败: %w", err)
+	// 优先使用可续租租约：续租失败（Redis 故障/锁过期被抢占）立即取消锁内
+	// 操作，旧持有者停止一切读取与提交（19b：旧持有者不得在新持有者之后写入）
+	var lost <-chan struct{}
+	var lockLost atomic.Bool
+	if ll, ok := w.locker.(LeaseLocker); ok {
+		lease, err := ll.Acquire(ctx, lockKey)
+		if err != nil {
+			return "", false, fmt.Errorf("等待仓库锁失败: %w", err)
+		}
+		defer lease.Release()
+		lost = lease.Lost()
+	} else {
+		release, err := w.locker.Lock(ctx, lockKey)
+		if err != nil {
+			return "", false, fmt.Errorf("等待仓库锁失败: %w", err)
+		}
+		defer release()
 	}
-	defer release()
 	logger.L.Info("GitOps "+op+"加锁", zap.String("lock", lockKey))
 
 	// 锁内操作限时：预算耗尽即停止（锁即将/已被 TTL 回收，继续写失去互斥保护）
 	opCtx, cancelBudget := w.withinLockBudget(ctx)
 	defer cancelBudget()
+	if lost != nil {
+		watchDone := make(chan struct{})
+		defer close(watchDone)
+		go func() {
+			select {
+			case <-lost:
+				lockLost.Store(true)
+				cancelBudget()
+			case <-watchDone:
+			}
+		}()
+	}
+	// lockStopErr 锁失效优先于预算/冲突错误：调用方应把它当「不可重试，需重排队」
+	lockStopErr := func(lastErr error) error {
+		if lockLost.Load() {
+			if lastErr != nil {
+				return fmt.Errorf("%w: 已取消锁内操作 (%w)", ErrLockLost, lastErr)
+			}
+			return ErrLockLost
+		}
+		return w.budgetExhausted(lastErr)
+	}
 
 	var lastErr error
 	for n := 1; n <= w.maxAttempts; n++ {
@@ -149,10 +185,13 @@ func (w *gitLabWriter) withLockRetry(ctx context.Context, repoURL, op string, at
 		// 仅乐观锁冲突（GitLab 400：last_commit_id 过期 / create 撞同名新建）可重试；
 		// 认证、权限、网络等错误如实上抛
 		if !errors.Is(err, gitlab.ErrBadRequest) {
+			if opCtx.Err() != nil && lockLost.Load() {
+				return "", false, lockStopErr(err)
+			}
 			return "", false, err
 		}
 		if opCtx.Err() != nil {
-			return "", false, w.budgetExhausted(lastErr)
+			return "", false, lockStopErr(lastErr)
 		}
 		lastErr = err
 		if n < w.maxAttempts {
@@ -162,7 +201,7 @@ func (w *gitLabWriter) withLockRetry(ctx context.Context, repoURL, op string, at
 			select {
 			case <-time.After(delay):
 			case <-opCtx.Done():
-				return "", false, w.budgetExhausted(lastErr)
+				return "", false, lockStopErr(lastErr)
 			}
 		}
 	}

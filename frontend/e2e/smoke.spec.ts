@@ -30,8 +30,9 @@ test.describe.serial('核心冒烟链路：登录 → 部署 → 回滚', () => 
 
   test('部署历史与待审批页可访问', async ({ page }) => {
     await login(page)
+    // 旧部署历史路径已 301 语义收敛到发布记录页（router/index.tsx Navigate）
     await page.goto('/deployments/history')
-    await expect(page).toHaveURL(/deployments\/history/)
+    await expect(page).toHaveURL(/records\?tab=deploys/)
     await page.goto('/deployments/pending-approvals')
     await expect(page).toHaveURL(/pending-approvals/)
   })
@@ -46,24 +47,35 @@ test.describe.serial('核心冒烟链路：登录 → 部署 → 回滚', () => 
 
   test('部署状态经 SSE 推送更新（假后端推送）', async ({ page }) => {
     // 假后端：ws-ticket 与 SSE 流拦截 + 部署列表状态从 running 翻转为 success，
-    // 验证「SSE 推送 → query 失效 → 自动 refetch → UI 更新」链路（R31）
+    // 验证「SSE 推送 → query 失效 → 自动 refetch → UI 更新」链路（R31）。
+    // SSE 响应用闸门延迟：先锁定「部署中」可见，再放行事件——否则事件早于
+    // 首次断言到达、refetch 立即翻转成功，running 断言存在必然竞态
     await page.route('**/api/v1/ws-ticket', (route) =>
       route.fulfill({ json: { code: 0, data: { ticket: 'e2e-ticket' } } }),
     )
-    await page.route('**/api/v1/events/stream**', (route) =>
-      route.fulfill({
+    let releaseSse: (() => void) | undefined
+    const sseGate = new Promise<void>((resolve) => {
+      releaseSse = resolve
+    })
+    let sseReleased = false
+    await page.route('**/api/v1/events/stream**', async (route) => {
+      await sseGate
+      sseReleased = true
+      return route.fulfill({
         status: 200,
         headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
         body:
           'retry: 3000\n\n' +
           'event: deployment.updated\n' +
           'data: {"id":"e2e-dep-1","status":"success","topic":"deployment.succeeded"}\n\n',
-      }),
-    )
+      })
+    })
     let listCalls = 0
     await page.route('**/api/v1/deployments?*', (route) => {
       listCalls += 1
-      const status = listCalls === 1 ? 'running' : 'success'
+      // 状态翻转与请求次数解耦（页面可能并发发起多次初始拉取）：
+      // SSE 闸门放行前一律 running，放行后一律 success
+      const status = sseReleased ? 'success' : 'running'
       route.fulfill({
         json: {
           code: 0,
@@ -97,10 +109,13 @@ test.describe.serial('核心冒烟链路：登录 → 部署 → 回滚', () => 
 
     await login(page)
 
+    // 旧部署历史路径已收敛到发布记录页（router/index.tsx Navigate）
     await page.goto('/deployments/history')
+    await expect(page).toHaveURL(/records\?tab=deploys/)
     await expect(page.getByText('部署中').first()).toBeVisible()
 
     // SSE 推送 success 事件后：列表失效 → refetch → 状态翻转为「成功」
+    releaseSse?.()
     await expect(page.getByText('成功').first()).toBeVisible({ timeout: 10_000 })
     expect(listCalls).toBeGreaterThanOrEqual(2)
   })

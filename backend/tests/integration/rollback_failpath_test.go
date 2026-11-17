@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ type failpathArgo struct {
 	puts     int
 	syncs    int
 	upserts  int
+	store    *fakeArgoAppStore
 }
 
 func (f *failpathArgo) setFailMode(mode string) {
@@ -36,8 +38,10 @@ func (f *failpathArgo) counts() (puts, syncs, upserts int) {
 }
 
 func (f *failpathArgo) handler() http.Handler {
-	// GET 恒返回带 Helm source 的 Healthy/Synced live 应用：
-	// 部署轮询立即收敛 success；回滚走「应用已存在 → 仅 patch 镜像参数」路径
+	// live 应用存储：PUT（镜像参数 patch）后的 spec 在 GET 中反映——部署/回滚
+	// 轮询以 GET spec 的 image.tag 与记录目标镜像比对收敛 success（T2 语义）；
+	// 未 PATCH 过时返回模板 live 应用（image.tag=v1.2.3、replicaCount=5）
+	f.store = newFakeArgoAppStore()
 	liveApp := func(name string) string {
 		return fmt.Sprintf(`{"metadata":{"name":%q},"spec":{"source":{"repoURL":"https://git.example.com/team/x.git",`+
 			`"targetRevision":"main","path":"k8s/x","helm":{"parameters":[{"name":"image.tag","value":"v1.2.3"}]}}},`+
@@ -45,9 +49,14 @@ func (f *failpathArgo) handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		f.upserts++
-		f.mu.Unlock()
+		if r.Method == http.MethodPost {
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			f.mu.Lock()
+			f.upserts++
+			f.mu.Unlock()
+			f.store.put(payload)
+		}
 		w.WriteHeader(http.StatusCreated)
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +78,14 @@ func (f *failpathArgo) handler() http.Handler {
 			f.syncs++
 			_, _ = w.Write([]byte(`{}`))
 		case action == "" && r.Method == http.MethodGet:
+			if f.store.hasSpec(name) {
+				resp := f.store.response(name, map[string]any{
+					"health": map[string]string{"status": "Healthy"},
+					"sync":   map[string]string{"status": "Synced"},
+				})
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			}
 			_, _ = w.Write([]byte(liveApp(name)))
 		case action == "" && r.Method == http.MethodPut:
 			if f.failMode == "patch" {
@@ -76,6 +93,9 @@ func (f *failpathArgo) handler() http.Handler {
 				return
 			}
 			f.puts++
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			f.store.putNamed(name, payload)
 			_, _ = w.Write([]byte(`{}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -128,7 +148,7 @@ func assertActiveReleased(t *testing.T, appID, envID string) {
 }
 
 // 场景一：ArgoCD patch 失败（PUT 500）——回滚记录已先落库，故障后补偿收敛 failed，
-// 被撤销的历史标记保留，活跃互斥释放
+// 历史不被预污染（3.1），活跃互斥释放
 func TestRollbackPatchFailureConverged(t *testing.T) {
 	server := newTestServer(t)
 	argoSrv, fake := startFailpathArgoCD(t)
@@ -145,8 +165,8 @@ func TestRollbackPatchFailureConverged(t *testing.T) {
 
 	assertRollbackFailpathConsistency(t, appID, envID, targetID, marker)
 
-	// 第一步事务内已标记的历史撤销不回退：v1.2.3 保持 rollback
-	assertLaterMarkedRollback(t, appID, envID, "v1.2.3")
+	// 3.1：回滚失败历史不被预污染——v1.2.3 实际仍在运行，保持 success
+	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
 // 场景二：ArgoCD sync 失败（POST sync 500）——patch 已到达 ArgoCD 但同步未触发，
@@ -175,7 +195,8 @@ func TestRollbackSyncFailureConverged(t *testing.T) {
 	if syncs != 0 {
 		t.Fatalf("sync 注入故障时不应有成功的 sync 调用，实际 %d 次", syncs)
 	}
-	assertLaterMarkedRollback(t, appID, envID, "v1.2.3")
+	// 3.1：sync 失败=同步未触发，集群仍运行 v1.2.3，历史同样不被预污染
+	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
 // 场景三：本地落库失败（触发器注入）——改序后落库先于 ArgoCD：
@@ -238,5 +259,19 @@ func assertLaterMarkedRollback(t *testing.T, appID, envID, imageTag string) {
 	}
 	if rec.Status != model.DeploymentStatusRollback {
 		t.Fatalf("%s 应已标记为 rollback，实际 %s", imageTag, rec.Status)
+	}
+}
+
+// assertLaterNotMarkedRollback 断言指定镜像的历史记录保持 success（3.1：
+// 回滚失败时历史不被预污染——旧版本实际仍在运行，改写只反映已证实的结果）
+func assertLaterNotMarkedRollback(t *testing.T, appID, envID, imageTag string) {
+	t.Helper()
+	var rec model.DeploymentRecord
+	if err := testDB.Where("application_id = ? AND environment_id = ? AND image_tag = ?", appID, envID, imageTag).
+		Order("created_at DESC").First(&rec).Error; err != nil {
+		t.Fatalf("查询 %s 记录失败: %v", imageTag, err)
+	}
+	if rec.Status != model.DeploymentStatusSuccess {
+		t.Fatalf("%s 应保持 success（回滚失败不得预污染历史），实际 %s", imageTag, rec.Status)
 	}
 }

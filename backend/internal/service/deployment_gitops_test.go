@@ -111,7 +111,7 @@ func TestGitOpsImageTagsUseValuesRepositoryAndMatchingCredential(t *testing.T) {
 // TestGitOpsUnifiedDeploymentLifecycle 统一部署链路（接管应用与普通应用同走
 // EnsureApplicationSafe → EnsureApplication upsert，不再 patch values）：
 //   - migrate clean：渲染目标与 live 仅差目标镜像 → 放行 upsert（spec 带 image.tag + automated）
-//   - migrate workload change：values 与 live 有工作负载差异 → 40901 + 差异详情，不写 ArgoCD
+//   - migrate workload change：values 与 live 有工作负载差异 → 受理后后台干跑拦截收敛 failed，不写 ArgoCD
 //   - migrate workload change force：用户确认后 force 重提交 → upsert
 //   - already migrated：live 已带 image.tag 参数 → 直接 upsert（无需干跑）
 //   - manual sync / binding changed / wrong environment：记录与绑定一致性
@@ -130,10 +130,12 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 
 			// ---- 假 GitLab：模板仓 chart（templates-seed）+ 应用 values ----
 			var valuesContent string
+			var gitCommits []map[string]any
 			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				p, _ := url.PathUnescape(r.URL.EscapedPath())
 				switch {
+				case gitCommitsHandler(t, &gitCommits, r, p, w):
 				case strings.HasSuffix(p, "/repository/tree"):
 					files := []map[string]string{}
 					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, e error) error {
@@ -172,7 +174,9 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 
 			// ---- 假 ArgoCD：live 应用 + upsert（POST 409 → GET → PUT）----
 			var stored map[string]any
-			puts := 0
+			// upserted 供测试等待后台链完成写入（异步化后 CreateDeployment 立即返回，
+			// channel 同步兼作 happens-before，保证后续读取 handler 写入的变量安全）
+			upserted := make(chan struct{}, 8)
 			liveImage := "example.com/" + liveAppName + ":current"
 			argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -185,8 +189,8 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 					var body map[string]any
 					json.NewDecoder(r.Body).Decode(&body)
 					stored = body["spec"].(map[string]any)
-					puts++
 					liveImage = "example.com/office-bpm:" + storedImageTag(stored)
+					upserted <- struct{}{}
 					return
 				}
 				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync") {
@@ -263,35 +267,52 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 			record, err := svc.CreateDeployment(context.Background(), input, user)
 			switch scenario {
 			case "migrate workload change":
-				if errx.Code(err) != 40901 || puts != 0 {
-					t.Fatalf("expected workload-change 409 without upsert: err=%v puts=%d", err, puts)
+				// 异步化后差异拦截不再同步返回 40901：受理成功，后台链干跑拦截后收敛 failed
+				if err != nil {
+					t.Fatalf("受理应成功（差异拦截转后台收敛）: %v", err)
 				}
-				var appErr *errx.AppError
-				if !errx.As(err, &appErr) || appErr.Detail == nil {
-					t.Fatalf("missing diff detail: %v", err)
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					var failed int64
+					tx.Unscoped().Model(&model.DeploymentRecord{}).
+						Where("application_id = ? AND status = ?", app.ID, model.DeploymentStatusFailed).
+						Count(&failed)
+					if failed == 1 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("workload change 应后台收敛 failed: failed=%d", failed)
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				detail, ok := appErr.Detail.(WorkloadChangeDetail)
-				if !ok || detail.Type != "workload_change_requires_confirmation" || len(detail.Diff) == 0 {
-					t.Fatalf("bad detail: %+v", appErr.Detail)
+				select {
+				case <-upserted:
+					t.Fatal("workload change must not upsert")
+				default:
 				}
-				// CreateDeployment 失败路径返回 nil record；终态以库为准
-				var failed int64
-				tx.Unscoped().Model(&model.DeploymentRecord{}).Where("application_id = ? AND status = ?", app.ID, model.DeploymentStatusFailed).Count(&failed)
-				if failed != 1 {
-					t.Fatalf("record should be failed: %d", failed)
+				if len(gitCommits) != 0 {
+					t.Fatalf("blocked deployment must not commit values: %d", len(gitCommits))
 				}
 				return
 			case "wrong environment":
-				if err == nil || puts != 0 {
-					t.Fatalf("unsafe failure: puts %d err %v", puts, err)
+				if err == nil || len(upserted) != 0 {
+					t.Fatalf("unsafe failure: upserts %d err %v", len(upserted), err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if puts != 1 || record.GitOpsImage != "" {
-				t.Fatalf("expected single upsert without GitOpsImage: puts=%d gitops=%q", puts, record.GitOpsImage)
+			// 等待后台链完成唯一一次 upsert（channel 同步建立 happens-before）
+			select {
+			case <-upserted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("background chain did not complete the upsert within 5s")
+			}
+			// 等链尾结束（轮询已拉起）再继续，避免与后台链并发使用同一事务连接
+			waitForBackgroundChain(t, svc, record.ID)
+			if record.GitOpsImage != "" {
+				t.Fatalf("expected upsert without GitOpsImage: gitops=%q", record.GitOpsImage)
 			}
 			src, _ := stored["source"].(map[string]any)
 			helm, _ := src["helm"].(map[string]any)
@@ -327,6 +348,8 @@ func TestGitOpsUnifiedDeploymentLifecycle(t *testing.T) {
 			if err != nil || !handled {
 				t.Fatalf("new image did not complete: %v", err)
 			}
+			// D1 一期：ArgoCD 镜像参数写入后 values 文件双写新 tag（Git 期望与 live 对齐）
+			committedValuesTag(t, gitCommits, "apps/"+app.Name+"/values.yaml", "tag: v2", "tag: current")
 		})
 	}
 }
@@ -341,10 +364,12 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 			tx := db.Begin()
 			t.Cleanup(func() { tx.Rollback() })
 			var valuesContent string
+			var gitCommits []map[string]any
 			git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				p, _ := url.PathUnescape(r.URL.EscapedPath())
 				switch {
+				case gitCommitsHandler(t, &gitCommits, r, p, w):
 				case strings.HasSuffix(p, "/repository/tree"):
 					files := []map[string]string{}
 					filepath.WalkDir("../../../templates-seed/generic", func(p string, d os.DirEntry, e error) error {
@@ -379,6 +404,8 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 
 			var liveDep []byte
 			var stored map[string]any
+			// 异步化后首次部署的 upsert 由后台链完成，channel 同步等待
+			upserted := make(chan struct{}, 8)
 			puts := 0
 			liveImage := ""
 			liveAppName := ""
@@ -394,6 +421,7 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 					json.NewDecoder(r.Body).Decode(&body)
 					stored = body["spec"].(map[string]any)
 					puts++
+					upserted <- struct{}{}
 					return
 				}
 				if r.Method != http.MethodGet {
@@ -467,7 +495,14 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			if scenario == "rollback" {
-				// 首次部署（已迁移 live 直通 upsert）收敛成功后作为回滚目标
+				// 首次部署（已迁移 live 直通 upsert）后台收敛成功后作为回滚目标
+				select {
+				case <-upserted:
+				case <-time.After(5 * time.Second):
+					t.Fatal("initial deploy did not upsert within 5s")
+				}
+				// 等链尾结束，避免与后台链并发使用同一事务连接
+				waitForBackgroundChain(t, svc, record.ID)
 				if puts != 1 {
 					t.Fatalf("initial deploy should upsert once: puts=%d", puts)
 				}
@@ -485,6 +520,9 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 				}
 				if _, err := svc.ExecuteApprovedDeployment(context.Background(), record.ID); errx.Code(err) != 40901 || puts != 0 {
 					t.Fatalf("workload change must block execution: %v puts=%d", err, puts)
+				}
+				if len(gitCommits) != 0 {
+					t.Fatalf("blocked execution must not commit values: %d", len(gitCommits))
 				}
 				return
 			}
@@ -509,11 +547,37 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 			if puts != wantPuts || record.Status != model.DeploymentStatusPending {
 				t.Fatalf("unified write failed: puts=%d status=%s err=%v", puts, record.Status, err)
 			}
+			// D1 一期：镜像变更路径（部署 v3 / 审批执行 v3 / 回滚重放目标记录镜像）
+			// 都双写 values；回滚目标即 v3 记录，假 Git 无状态故两次提交同为 v3
+			switch scenario {
+			case "rollback":
+				if len(gitCommits) != 2 {
+					t.Fatalf("rollback flow should commit values twice (deploy+rollback): %d", len(gitCommits))
+				}
+				committedValuesTag(t, gitCommits[len(gitCommits)-1:], "apps/"+app.Name+"/values.yaml", "tag: v3", "tag: current")
+			default:
+				committedValuesTag(t, gitCommits, "apps/"+app.Name+"/values.yaml", "tag: v3", "tag: current")
+			}
 		})
 	}
 }
 
 // ---- 测试辅助 ----
+
+// waitForBackgroundChain 等待受理部署的后台执行链走到尾部（状态轮询已拉起）：
+// startPolling 是 executeDeployment 的最后一步，此后不再触碰数据库，
+// 调用方随后可安全复用测试事务连接
+func waitForBackgroundChain(t *testing.T, svc *DeploymentService, recordID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.pollers.Running(recordID) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("后台执行链未在 5s 内完成")
+}
 
 // renderFixtureDeployment 用当前 values 渲染 generic chart，产出假集群的 live Deployment JSON
 func renderFixtureDeployment(t *testing.T, appName, values string) []byte {
@@ -565,4 +629,42 @@ func storedImageTag(spec map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// 3.6: 回滚审批开关独立判定——rollback_require_approval=true 单独开启时
+// 回滚必须进入审批流（旧实现要求 RequireApproval && RollbackRequireApproval，
+// 只开回滚审批的配置被静默忽略，回滚直接执行）
+func TestRollbackApprovalFlagIndependent(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.DeploymentApproval{}); err != nil {
+		t.Fatal(err)
+	}
+	target := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "admin", "https://argo-unused.example.com", nil)
+	// 失败路径也要清残留：fixture 名随进程内计数器复用，残留会让重跑撞唯一名。
+	// 顺序敏感：先删本环境记录的审批单再删记录，否则 FK 挡删、全链残留
+	t.Cleanup(func() {
+		db.Unscoped().Where("deployment_id IN (SELECT id FROM deployment_records WHERE environment_id = ?)", target.EnvironmentID).Delete(&model.DeploymentApproval{})
+		db.Unscoped().Where("deployment_id NOT IN (SELECT id FROM deployment_records)").Delete(&model.DeploymentApproval{})
+		db.Unscoped().Where("environment_id = ?", target.EnvironmentID).Delete(&model.DeploymentRecord{})
+		db.Unscoped().Where("id = ?", target.EnvironmentID).Delete(&model.Environment{})
+		db.Unscoped().Where("id = ?", target.ApplicationID).Delete(&model.Application{})
+	})
+	if err := db.Model(&model.Environment{}).Where("id = ?", target.EnvironmentID).
+		Updates(map[string]any{"rollback_require_approval": true, "default_approvers": model.StringList{"ops-approver"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDeploymentService(
+		repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory,
+		repository.NewApprovalRepository(db), nil, time.Hour)
+	record, err := svc.RollbackDeployment(context.Background(), target.ID, RollbackInput{Reason: "回归排查"}, middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin})
+	if err != nil {
+		t.Fatalf("rollback with standalone approval flag should enter approval flow: %v", err)
+	}
+	if record.Status != model.DeploymentStatusPendingApproval {
+		t.Fatalf("standalone rollback approval flag ignored, status: %s", record.Status)
+	}
+	if record.RollbackFrom == nil || *record.RollbackFrom != target.ID {
+		t.Fatalf("rollback intent must link source record: %+v", record.RollbackFrom)
+	}
 }

@@ -1,33 +1,50 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
-import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
-import ApplicationEditor from './ApplicationEditor'
-import RuntimeConfigCard from './RuntimeConfigCard'
-import { useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import DeploymentReleaseList from './DeploymentReleaseList'
+import DetailHeader from './DetailHeader'
+import GitOpsHealthBanner from './GitOpsHealthBanner'
+import GitOpsSourceCard from './GitOpsSourceCard'
+import BuildConfigCard from './BuildConfigCard'
+import ExpectedVsActualCard from './ExpectedVsActualCard'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Alert, Badge, Button, Skeleton, Space, Tabs, Typography, message } from 'antd'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { ArrowLeftOutlined } from '@ant-design/icons'
-import { Alert, Button, Descriptions, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
-import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
-import { getApplication } from '../../api/applications'
-import { listDeployments } from '../../api/deployments'
+import { getApplication, getApplicationRuntimeConfig } from '../../api/applications'
+import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
+import { listApplicationPods } from '../../api/pods'
+import { listEnvironments } from '../../api/environments'
+import { extractErrorMessage } from '../../api/client'
 import PipelinePanel from '../../components/pipeline/PipelinePanel'
 import ApplicationArtifacts from '../../components/artifact/ApplicationArtifacts'
 import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
-import StatusTag from '../../components/StatusTag'
-import EmptyState from '../../components/EmptyState'
 import GlassCard from '../../components/ui/GlassCard'
-import PageHeader from '../../components/ui/PageHeader'
-import { formatDuration } from '../../utils/format'
+import { colors } from '../../theme/tokens'
 import type { Paged } from '../../types/api'
-import type { Application, DeploymentLocation } from '../../types/application'
-import type { DeploymentRecord, DeploymentStatus } from '../../types/deployment'
+import type { Application, ApplicationRuntimeConfig } from '../../types/application'
+import type { DeploymentRecord } from '../../types/deployment'
+import type { PodSummary } from '../../types/pod'
+import {
+  ClockCircleOutlined,
+  ClusterOutlined,
+  CodeSandboxOutlined,
+  FileTextOutlined,
+  InfoCircleOutlined,
+  PartitionOutlined,
+  TeamOutlined,
+} from '@ant-design/icons'
 
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const [tab, setTab] = useState('info')
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净
+  const [searchParams, setSearchParams] = useSearchParams()
+  // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
+  const VALID_TABS = ['info', 'template', 'deployments', 'pipeline', 'pods', 'artifacts', 'members']
+  const rawTab = searchParams.get('tab') ?? 'info'
+  const tab = VALID_TABS.includes(rawTab) ? rawTab : 'info'
 
   const appQuery = useQuery({
     queryKey: ['application', id],
@@ -36,264 +53,306 @@ export default function ApplicationDetailPage() {
   })
   const app = appQuery.data
 
+  // 集群实际运行态：页头横幅、Pods Tab 徽标、基本信息 RuntimeConfigCard 三处共用（react-query 同 key 去重）；
+  // 运行态无 SSE 主题，60s 轮询即主刷新路径
+  const runtimeQuery = useQuery({
+    queryKey: ['application-runtime-config', id],
+    queryFn: () => getApplicationRuntimeConfig(id!),
+    enabled: !!id,
+    refetchInterval: 60000,
+  })
+
+  // 部署记录页面级一次拉取：页头「重新同步」与部署历史 Tab 共用；存在活跃记录时 3s 轮询
   const deploymentsQuery = useQuery({
     queryKey: ['application-detail-deployments', id],
     queryFn: () => listDeployments({ application_id: id, page: 1, page_size: 20 }),
-    enabled: !!id && tab === 'deployments',
+    enabled: !!id,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
       return hasActive ? 3000 : false
     },
   })
+  const latestDeployment = deploymentsQuery.data?.items?.[0] ?? null
+
+  // 集群 Pod 列表：告警横幅点名异常 Pod（CrashLoopBackOff 等）与对比表实际镜像；60s 轮询对齐运行态刷新
+  const podsQuery = useQuery({
+    queryKey: ['application-detail-pods', id],
+    queryFn: () => listApplicationPods(id!),
+    enabled: !!id,
+    refetchInterval: 60000,
+  })
+
+  // ArgoCD Live 状态（health/sync）：页头双徽标与告警横幅共用；跟随最近一次部署记录，30s 轮询
+  const argocdStatusQuery = useQuery({
+    queryKey: ['application-argocd-status', latestDeployment?.id],
+    queryFn: () => getDeploymentStatus(latestDeployment!.id),
+    enabled: !!latestDeployment?.id,
+    refetchInterval: 30000,
+  })
+
+  // 环境列表：取 ArgoCD 控制台地址（在 ArgoCD 中打开 / ArgoCD 应用跳转）
+  const environmentsQuery = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+  })
+
+  // 重新同步：对最近一次部署的 ArgoCD Application 触发 sync（终态记录由后端 409 拒绝并提示）
+  const syncMutation = useMutation({
+    mutationFn: () => syncDeployment(latestDeployment!.id),
+    onSuccess: () => {
+      message.success('已触发 ArgoCD 重新同步')
+      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', id] })
+      void queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', id] })
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+  const syncDisabled = !latestDeployment
+  const onSync = () => {
+    if (!latestDeployment) return
+    syncMutation.mutate()
+  }
+  const onOpenLogs = () => setSearchParams({ tab: 'pods' })
+  const onOpenArtifacts = () => setSearchParams({ tab: 'artifacts' })
+
+  // ArgoCD 控制台地址：{环境 argocd_url}/applications/{argocd 应用名}（与后端部署命名规则一致）
+  const argocdUrl = useMemo(() => {
+    const envs = environmentsQuery.data ?? []
+    const binding = app?.takeover ?? app?.gitops
+    const envId = binding?.environment_id ?? runtimeQuery.data?.[0]?.environment_id
+    const env = envs.find((e) => e.id === envId)
+    if (!env?.argocd_url || !app) return undefined
+    const argoAppName = app.takeover?.argocd_application
+      ?? (runtimeQuery.data?.[0]?.environment_name ? `${app.name}-${runtimeQuery.data[0].environment_name}` : '')
+    return argoAppName
+      ? `${env.argocd_url.replace(/\/+$/, '')}/applications/${argoAppName}`
+      : undefined
+  }, [app, environmentsQuery.data, runtimeQuery.data])
+
+  // Pods Tab 实时徽标：聚合各环境 ready/desired；无运行记录时不展示数字
+  const podsBadge = useMemo(() => {
+    const live = (runtimeQuery.data ?? []).filter((r) => !r.not_found && !r.error)
+    if (live.length === 0) return null
+    const ready = live.reduce((sum, r) => sum + r.ready_replicas, 0)
+    const desired = live.reduce((sum, r) => sum + r.desired_replicas, 0)
+    return { text: `${ready}/${desired}`, healthy: desired > 0 && ready >= desired }
+  }, [runtimeQuery.data])
 
   if (appQuery.isLoading) {
-    return <Spin style={{ display: 'block', margin: '80px auto' }} />
+    return <Skeleton active paragraph={{ rows: 8 }} title />
+  }
+  if (appQuery.isError) {
+    // 错误态（spec 4.4）：可重试可返回，替代裸文案
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message="应用详情加载失败"
+        description="网络异常或服务暂不可用，请稍后重试。"
+        action={
+          <Space>
+            <Button size="small" danger onClick={() => void appQuery.refetch()}>
+              重试
+            </Button>
+            <Button size="small" onClick={() => navigate(-1)}>
+              返回
+            </Button>
+          </Space>
+        }
+      />
+    )
   }
   if (!app) {
     return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
   }
 
-  const deploymentColumns: ColumnsType<DeploymentRecord> = [
-    {
-      title: '部署时间',
-      dataIndex: 'created_at',
-      width: 165,
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
-    },
-    {
-      title: '环境',
-      dataIndex: ['environment', 'name'],
-      width: 100,
-      render: (_, r) => r.environment?.name ?? r.environment_id,
-    },
-    {
-      title: '镜像 Tag',
-      dataIndex: 'image_tag',
-      width: 130,
-      render: (tag: string) => (
-        <Typography.Text code className="ud-mono">
-          {tag}
-        </Typography.Text>
-      ),
-    },
-    { title: '操作人', dataIndex: 'operator', width: 110 },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 100,
-      render: (s: DeploymentStatus) => <StatusTag status={s} />,
-    },
-    {
-      title: '耗时',
-      dataIndex: 'duration_seconds',
-      width: 90,
-      render: (v: number | null) => formatDuration(v),
-    },
-  ]
-
   return (
     <div>
-      <PageHeader
-        title={app.name}
-        subtitle="应用详情：配置、模板、发布与运行状态"
-        extra={
-          <Button icon={<ArrowLeftOutlined />} onClick={() => window.history.back()}>
-            返回
-          </Button>
-        }
+      <DetailHeader
+        app={app}
+        argocd={argocdStatusQuery.data?.argocd ?? null}
+        argocdUrl={argocdUrl}
+        latestDeployment={latestDeployment}
+        onSync={onSync}
+        syncing={syncMutation.isPending}
+        syncDisabled={syncDisabled}
+        onOpenLogs={onOpenLogs}
       />
-      <GlassCard>
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <GitOpsBindingSection app={app} />
-        <Tabs
-          activeKey={tab}
-          onChange={setTab}
-          items={tabItems(app, tab, deploymentsQuery, deploymentColumns)}
-        />
-      </Space>
-      </GlassCard>
+      <GitOpsHealthBanner
+        rows={runtimeQuery.data ?? []}
+        loading={runtimeQuery.isLoading}
+        pods={podsQuery.data}
+        argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
+        deploymentId={latestDeployment?.id}
+        onOpenPods={onOpenLogs}
+        onOpenArtifacts={onOpenArtifacts}
+        onSync={onSync}
+        syncing={syncMutation.isPending}
+        syncDisabled={syncDisabled}
+      />
+      {/* Tab 导航裸露（无卡片背景），内容区各 tab 独立白色圆角卡 */}
+      <Tabs
+        activeKey={tab}
+        onChange={(k) => setSearchParams(k === 'info' ? {} : { tab: k })}
+        items={tabItems({
+          app,
+          tab,
+          deploymentsQuery,
+          podsBadge,
+          runtimeQuery,
+          pods: podsQuery.data,
+          latestDeployment,
+          argocdUrl,
+        })}
+      />
     </div>
   )
 }
 
-// GitOps 绑定信息：接管应用与平台新建应用统一展示（管理体验无差别）。
-// 平台应用取 gitops 绑定，ArgoCD 项目按环境名派生（与后端部署模板一致）、
-// ArgoCD 应用按「应用名-环境名」派生（部署时后端同规则创建）
-function GitOpsBindingSection({ app }: { app: Application }) {
-  const binding = app.takeover ?? app.gitops
-  if (!binding) return null
-  const envName = (id?: string) =>
-    app.deployment_locations?.find((l) => l.environment_id === id)?.environment_name ?? id
-  const boundEnv = envName(binding.environment_id) ?? ''
-  const argoProject = app.takeover ? app.takeover.project : boundEnv
-  const argoApp = app.takeover ? app.takeover.argocd_application : `${app.name}-${boundEnv}`
-  const items: Array<[label: string, content: ReactNode, span?: number]> = [
-    [
-      '管理方式',
-      app.takeover ? (
-        app.takeover.status === 'rolled_back' ? (
-          '接管已回滚（保留登记记录）'
-        ) : (
-          '已登记（接管）'
-        )
-      ) : (
-        '平台管理'
-      ),
-    ],
-    ['环境', boundEnv],
-    ['命名空间', binding.namespace || '-'],
-    ['ArgoCD 项目', argoProject],
-    ['ArgoCD 应用', argoApp],
-    ['分支', binding.revision],
-    ['GitOps 仓库', binding.repo_url, 2],
-    ['Chart 路径', binding.chart_path],
-    ['Values 路径', binding.values_path],
-  ]
-  return (
-    <Descriptions bordered size="small" column={2}>
-      {items.map(([label, content, span]) => (
-        <Descriptions.Item key={label} label={label} span={span}>
-          {content}
-        </Descriptions.Item>
-      ))}
-    </Descriptions>
-  )
+interface TabItemsInput {
+  app: Application
+  tab: string
+  deploymentsQuery: UseQueryResult<Paged<DeploymentRecord>>
+  podsBadge: { text: string; healthy: boolean } | null
+  runtimeQuery: UseQueryResult<ApplicationRuntimeConfig[]>
+  pods?: PodSummary[]
+  latestDeployment: DeploymentRecord | null
+  argocdUrl?: string
 }
 
-function tabItems(
-  app: Application,
-  tab: string,
-  deploymentsQuery: UseQueryResult<Paged<DeploymentRecord>>,
-  deploymentColumns: ColumnsType<DeploymentRecord>,
-) {
-  // 位置渲染与列表页同款：多部署位置去重后逐个 Tag 展示;未部署过显示灰色占位
-  const renderLocations = (
-    record: Application,
-    pick: (l: DeploymentLocation) => string,
-    tagColor: string,
-  ) => {
-    const locs = record.deployment_locations ?? []
-    if (locs.length === 0) return <span style={{ color: 'var(--ud-text-tertiary)' }}>未部署</span>
-    const values = [...new Set(locs.map(pick).filter(Boolean))]
-    return (
-      <Space size={4} wrap>
-        {values.map((v) => (
-          <Tag key={v} color={tagColor} style={{ marginInlineEnd: 0 }}>
-            {v}
-          </Tag>
-        ))}
-      </Space>
-    )
-  }
+function tabItems({
+  app,
+  tab,
+  deploymentsQuery,
+  podsBadge,
+  runtimeQuery,
+  pods,
+  latestDeployment,
+  argocdUrl,
+}: TabItemsInput) {
+  // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
+  const podsLabel = (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+      <span aria-hidden="true"><ClusterOutlined /></span>
+      Pods
+      {podsBadge && !podsBadge.healthy ? (
+        <Badge
+          count={podsBadge.text}
+          color={colors.error}
+          style={{ boxShadow: 'none' }}
+        />
+      ) : null}
+    </span>
+  )
   return [
     {
       key: 'info',
-      label: '基本信息',
+      label: (
+        <span>
+          <span aria-hidden="true"><InfoCircleOutlined /></span> 基本信息
+        </span>
+      ),
       children: (
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <ApplicationEditor app={app} />
-          <RuntimeConfigCard appId={app.id} />
-          {app.deployment_config_error ? (
-            <Alert type="warning" showIcon message={app.deployment_config_error} />
-          ) : null}
-            {/* 固定两列：antd 响应式 column 对象在桌面断点回退默认 3 列，span=2 的长内容会被压缩错位 */}
-            <Descriptions bordered size="small" column={2}>
-            <Descriptions.Item label="应用名称">{app.name}</Descriptions.Item>
-            <Descriptions.Item label="创建人">{app.created_by}</Descriptions.Item>
-            <Descriptions.Item label="Git 仓库" span={2}>
-              <Typography.Text copyable code>
-                {app.git_repo || '未配置源码仓库'}
-              </Typography.Text>
-            </Descriptions.Item>
-            <Descriptions.Item label="Dockerfile 路径">
-              {app.takeover ? '未配置' : app.dockerfile_path}
-            </Descriptions.Item>
-            <Descriptions.Item label="默认副本数">
-              <ReplicaValue app={app} />
-            </Descriptions.Item>
-            <Descriptions.Item label="资源限制">
-              <ResourceLimits app={app} />
-            </Descriptions.Item>
-            <Descriptions.Item label="镜像仓库">
-              {app.registry_type ? (
-                <Space>
-                  <Tag color="geekblue">{app.registry_type}</Tag>
-                  <Typography.Text code>{app.registry_url || '-'}</Typography.Text>
-                </Space>
-              ) : (
-                <Tag>未配置</Tag>
-              )}
-            </Descriptions.Item>
-            {/* span=2 项前须为偶数累计位（column=2），否则被 antd 压缩并告警；创建时间置于末尾落单半行 */}
-            <Descriptions.Item label="部署位置" span={2}>
-              {(app.deployment_locations?.length ?? 0) === 0 ? (
-                <span style={{ color: 'var(--ud-text-tertiary)' }}>未部署</span>
-              ) : (
-                <Space size={8} wrap>
-                  {renderLocations(app, (l) => l.environment_name, 'geekblue')}
-                  {renderLocations(app, (l) => l.namespace, 'purple')}
-                </Space>
-              )}
-            </Descriptions.Item>
-            <Descriptions.Item label="创建时间">
-              {dayjs(app.created_at).format('YYYY-MM-DD HH:mm:ss')}
-            </Descriptions.Item>
-          </Descriptions>
-        </Space>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* 通栏「期望 vs 实际」对比表，先回答应用现在好不好 */}
+          <ExpectedVsActualCard
+            app={app}
+            rows={runtimeQuery.data ?? []}
+            latestDeployment={latestDeployment}
+            pods={pods}
+            loading={runtimeQuery.isLoading}
+            updatedAt={runtimeQuery.dataUpdatedAt}
+          />
+          {/* 下方两栏：构建配置 | GitOps 配置（窄屏自动叠为单列） */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: 16, alignItems: 'stretch' }}>
+            <BuildConfigCard app={app} />
+            <GitOpsSourceCard app={app} argocdUrl={argocdUrl} />
+          </div>
+        </div>
       ),
     },
     {
       key: 'template',
-      label: '部署模板',
-      children: <DeploymentTemplatePanel key={app.id} app={app} />,
+      label: (
+        <span>
+          <span aria-hidden="true"><FileTextOutlined /></span> 部署模板
+        </span>
+      ),
+      children: (
+        <GlassCard>
+          <DeploymentTemplatePanel key={app.id} app={app} />
+        </GlassCard>
+      ),
     },
     {
       key: 'deployments',
-      label: '部署历史',
+      label: (
+        <span>
+          <span aria-hidden="true"><ClockCircleOutlined /></span> 部署历史
+        </span>
+      ),
       children: (
-        <Table<DeploymentRecord>
-          rowKey="id"
-          size="middle"
-          columns={deploymentColumns}
-          dataSource={deploymentsQuery.data?.items ?? []}
-          loading={deploymentsQuery.isFetching && !deploymentsQuery.data}
-          pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 条` }}
-          locale={{
-            emptyText: <EmptyState description="该应用还没有部署记录" />,
-          }}
-        />
+        <GlassCard title="部署历史">
+          <DeploymentReleaseList
+            records={deploymentsQuery.data?.items ?? []}
+            loading={deploymentsQuery.isFetching && !deploymentsQuery.data}
+          />
+        </GlassCard>
       ),
     },
     {
       key: 'pipeline',
-      label: '流水线',
+      label: (
+        <span>
+          <span aria-hidden="true"><PartitionOutlined /></span> 流水线
+        </span>
+      ),
       children:
         tab === 'pipeline' ? (
-          <PipelinePanel key={app.id} applicationId={app.id} applicationName={app.name} />
+          <GlassCard>
+            <PipelinePanel key={app.id} applicationId={app.id} applicationName={app.name} />
+          </GlassCard>
         ) : null,
     },
     {
       key: 'pods',
-      label: 'Pods',
+      label: podsLabel,
       children:
         tab === 'pods' ? (
-          <PodsPanel
-            key={app.id}
-            applicationId={app.id}
-            environmentId={app.takeover?.environment_id}
-          />
+          <GlassCard>
+            <PodsPanel
+              key={app.id}
+              applicationId={app.id}
+              environmentId={app.takeover?.environment_id}
+            />
+          </GlassCard>
         ) : null,
     },
     {
       key: 'artifacts',
-      label: '制品',
-      children: tab === 'artifacts' ? <ApplicationArtifacts applicationId={app.id} /> : null,
+      label: (
+        <span>
+          <span aria-hidden="true"><CodeSandboxOutlined /></span> 制品
+        </span>
+      ),
+      children: tab === 'artifacts' ? (
+        <GlassCard>
+          <ApplicationArtifacts applicationId={app.id} />
+        </GlassCard>
+      ) : null,
     },
     {
       key: 'members',
-      label: '成员管理',
-      children: tab === 'members' ? <MemberPanel applicationId={app.id} /> : null,
+      label: (
+        <span>
+          <span aria-hidden="true"><TeamOutlined /></span> 成员管理
+        </span>
+      ),
+      children: tab === 'members' ? (
+        <GlassCard>
+          <MemberPanel applicationId={app.id} />
+        </GlassCard>
+      ) : null,
     },
   ]
 }

@@ -202,7 +202,7 @@ func TestApplicationMemberImmediateEffect(t *testing.T) {
 func TestApplicationMemberDeployAndRollback(t *testing.T) {
 	server := newTestServer(t)
 	dev2Tok := newSecondDeveloperToken(t)
-	argocdSrv, _ := startFakeArgoCDForRollback(t)
+	argocdSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID := createAppAs(t, server, dev2Tok, "member-rollback-app")
 
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{

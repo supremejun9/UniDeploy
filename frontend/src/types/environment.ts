@@ -43,6 +43,8 @@ export interface CreateEnvironmentPayload {
   require_approval?: boolean
   default_approvers?: string[]
   approval_steps_config?: ApprovalStepConfig[]
+  is_production?: boolean
+  rollback_require_approval?: boolean
 }
 
 export interface UpdateEnvironmentPayload {
@@ -56,6 +58,8 @@ export interface UpdateEnvironmentPayload {
   require_approval?: boolean
   default_approvers?: string[]
   approval_steps_config?: ApprovalStepConfig[] | null
+  is_production?: boolean
+  rollback_require_approval?: boolean
 }
 
 export interface ConnectionComponentResult {

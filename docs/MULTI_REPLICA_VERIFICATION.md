@@ -5,6 +5,10 @@
 >
 > 适用形态：K8s 部署（`POD_NAMESPACE` 非空，Lease 选主启用）、backend `replicas>=2`、
 > Redis 已按 `deploy/k8s/redis.yaml` 部署（带密码）。Compose/单实例形态仅适用验证 6 的单实例分支。
+>
+> 本手册只覆盖 **k8s 选主租约**（15 s/10 s/2 s）。DAG 运行另有**独立的一套租约**
+> （心跳 10 s / TTL 30 s / `lease_generation` fencing），其跨副本取消、接管与并发重试
+> 见 `docs/archive/E5_DRILL_RECORD.md` E5-3 节，两套参数与判据不可互相套用。
 
 ## 0. 前置条件与环境变量
 
@@ -39,7 +43,8 @@ export REDIS_PASS=$(kubectl -n $NS get secret unideploy-secrets -o jsonpath='{.d
 kubectl -n $NS get lease unideploy-backend-leader -o jsonpath='{.spec.holderIdentity}{"\n"}'
 ```
 
-**断言 1**：输出唯一且非空，如 `unideploy-backend-7d9f8b6c5-abcde_8080`（格式 `<pod名>_<端口>`）。该 Pod 即 leader。
+**断言 1**：输出唯一且非空，如 `unideploy-backend-7d9f8b6c5-abcde`（identity = `os.Hostname()`，
+即 Pod 名，**不带端口后缀**）。该 Pod 即 leader。
 
 ```bash
 # 1.2 证明后台任务只在 leader 运行：leader 日志含启动恢复与扫描器，非 leader 不含
@@ -51,13 +56,41 @@ kubectl -n $NS logs <非leader-pod> | grep -c "在途部署恢复完成"
 ```
 
 ```bash
-# 1.3 杀掉 leader，观察重新选举（LeaseDuration 15s + 重试抖动，约 15~30s 内完成）
+# 1.3 优雅删除 leader，观察接管（ReleaseOnCancel=true → 主动退出立即释放租约，
+#     接管只等一个 RetryPeriod；E5-2 实测 6.27~8.24s，不是 15~30s）
 kubectl -n $NS delete pod <leader-pod> --wait=false
-sleep 30
+sleep 15
 kubectl -n $NS get lease unideploy-backend-leader -o jsonpath='{.spec.holderIdentity}{"\n"}'
 ```
 
 **断言 2**：holderIdentity 变为**另一个** Pod 名，且期间 GET `/api/v1/healthz`（经 Service）始终 200。
+E5-2 四轮优雅删除实测：请求零失败、p95 4.1~4.8 ms、端点摘流 +0.41 s、进程退出 +11 s。
+
+**崩溃场景不要用断言 2 判定（E5-2 发现 31）**：进程被 SIGKILL 后 kubelet 约 1 s 重启容器，
+新进程以**同一 Pod 名**重获租约，`holderIdentity` / `acquireTime` / `leaseTransitions` **全不变**，
+另一副本不会接管。此时正确的判据是：
+
+```bash
+# 崩溃后应看到 restartCount +1、lastState.exitCode=137，且 renewTime 持续刷新（无 >3s 空档）
+kubectl -n $NS get pod <leader-pod> -o jsonpath='{.status.containerStatuses[0].restartCount}{" "}{.status.containerStatuses[0].lastState.terminated.exitCode}{"\n"}'
+kubectl -n $NS get lease unideploy-backend-leader -o jsonpath='{.spec.renewTime}{"\n"}'
+```
+
+因此**基于 `leaseTransitions` 的「leader 切换次数」告警会漏掉全部崩溃重启**，须另配
+「租约 renewTime 陈旧 > 15 s」与「无 leader」告警。
+
+**已知缺陷（E5-2 发现 30，未修）**：副本一旦**失主但进程未重启**（如宿主机卡顿导致冻结 > 15 s），
+`leader.Run` 只调用一次 `le.Run(ctx)`，返回后不再参选——该副本此后永久是 follower，
+即使另一副本的租约过期也不会接管。现场判定：
+
+```bash
+# 失主副本日志出现 failed to renew lease 后，再无 successfully acquired；
+# 而另一副本 renewTime 空档 >15s 时 holderIdentity 仍不变 → 命中本缺陷
+kubectl -n $NS logs <失主-pod> | grep -E "failed to renew lease|successfully acquired"
+```
+
+处置：**重启失主副本**（`kubectl -n $NS delete pod <失主-pod>`）恢复其选主循环；
+根治需改代码（失主后重新参选，或失主即退出进程），修复前不得声称 leader-only 任务具备双副本容错。
 
 **失败判定与排查**：holderIdentity 超过 60s 不变 / 出现两个 Pod 同时输出恢复日志 →
 见 `TROUBLESHOOTING.md`「Lease 选主失败」。

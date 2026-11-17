@@ -58,6 +58,7 @@ func TestMaskWebhookURL(t *testing.T) {
 func newSettingServiceForTest(t *testing.T) *SettingService {
 	t.Helper()
 	db := testServiceDB(t)
+	stubPublicDNS(t)
 	return NewSettingService(
 		repository.NewSystemSettingRepository(db),
 		notification.NewDynamicNotifier(nil),

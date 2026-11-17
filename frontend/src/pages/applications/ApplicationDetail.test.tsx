@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import ApplicationDetailPage from './ApplicationDetail'
 import {
   getApplication,
@@ -11,8 +11,11 @@ import {
   updateApplication,
 } from '../../api/applications'
 import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
+import { listDeployments, syncDeployment, getDeploymentStatus } from '../../api/deployments'
+import { listApplicationPods } from '../../api/pods'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
+import type { DeploymentRecord } from '../../types/deployment'
 
 vi.mock('../../api/applications', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/applications')>()),
@@ -20,6 +23,18 @@ vi.mock('../../api/applications', async (importOriginal) => ({
   getApplicationValues: vi.fn(),
   updateApplication: vi.fn(),
   getApplicationRuntimeConfig: vi.fn(),
+}))
+vi.mock('../../api/pods', () => ({
+  listApplicationPods: vi.fn(async () => []),
+}))
+vi.mock('../../api/deployments', () => ({
+  listDeployments: vi.fn(),
+  syncDeployment: vi.fn(),
+  getDeploymentStatus: vi.fn(),
+  rollbackDeployment: vi.fn(),
+}))
+vi.mock('../../api/environments', () => ({
+  listEnvironments: vi.fn(async () => []),
 }))
 vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
@@ -108,6 +123,13 @@ beforeEach(() => {
   ])
   vi.mocked(listCredentialProjects).mockResolvedValue(['team-a'])
   vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([])
+  vi.mocked(listDeployments).mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+  })
+  vi.mocked(getDeploymentStatus).mockResolvedValue({ record: {} as DeploymentRecord, argocd: null })
   vi.mocked(getApplicationValues).mockResolvedValue({
     repo_url: app.takeover!.repo_url,
     branch: 'master',
@@ -130,7 +152,7 @@ describe('应用仓库编辑', () => {
     expect(pipelineTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(pipelineTab)
     expect(await screen.findByText('流水线面板 app-1')).toBeInTheDocument()
-    const podTab = screen.getByRole('tab', { name: 'Pods' })
+    const podTab = screen.getByRole('tab', { name: /^Pods/ })
     expect(podTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(podTab)
     expect(
@@ -201,7 +223,206 @@ describe('应用仓库编辑', () => {
       .setAuth({ id: 'u2', username: 'viewer', email: 'v@b.c', role: 'developer' })
     useAuthStore.getState().setPermissions(['applications:view'])
     show()
-    await screen.findByText('未配置源码仓库')
+    await screen.findByText(/已登记（接管）/)
     expect(screen.queryByRole('button', { name: /编辑应用/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('tab 进 URL 与错误态（spec 4.4）', () => {
+  // MemoryRouter 的 location 与 jsdom window.location 无关，用探针读取内部 URL
+  function LocationProbe({ onChange }: { onChange: (search: string) => void }) {
+    const { search } = useLocation()
+    onChange(search)
+    return null
+  }
+
+  it('切 tab 写入 ?tab=，切回基本信息清参数', async () => {
+    let search = ''
+    vi.mocked(getApplication).mockResolvedValue(app)
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/applications/app-1']}>
+          <Routes>
+            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+          </Routes>
+          <LocationProbe onChange={(s) => (search = s)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await screen.findByText(/已登记（接管）/)
+    await userEvent.click(screen.getByRole('tab', { name: '流水线' }))
+    expect(search).toContain('tab=pipeline')
+    await userEvent.click(screen.getByRole('tab', { name: '基本信息' }))
+    expect(search).not.toContain('tab=')
+  })
+
+  it('加载失败渲染错误 Alert 并支持重试与返回', async () => {
+    vi.mocked(getApplication).mockRejectedValueOnce(new Error('network down'))
+    show()
+    expect(await screen.findByText('应用详情加载失败')).toBeInTheDocument()
+    // antd 两字按钮文本自动插空格，accessible name 带空格
+    const retryBtn = screen.getByRole('button', { name: /^重\s?试$/ })
+    expect(screen.getByRole('button', { name: /^返\s?回$/ })).toBeInTheDocument()
+    expect(screen.queryByText('应用不存在或已删除')).toBeNull()
+    // 重试命中队列后续的 resolved mock，恢复详情渲染
+    await userEvent.click(retryBtn)
+    expect(await screen.findByText(/已登记（接管）/)).toBeInTheDocument()
+  })
+})
+
+describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
+  const runtimeRow = (ready: number) => ({
+    environment_id: 'env-1',
+    environment_name: 'dev',
+    namespace: 'default',
+    desired_replicas: 1,
+    ready_replicas: ready,
+    containers: null,
+    not_found: false,
+  })
+
+  it('副本未就绪时渲染红色对照横幅、Pods 徽标与对症快捷操作', async () => {
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([runtimeRow(0)])
+    vi.mocked(listApplicationPods).mockResolvedValue([
+      {
+        name: 'unideploy-dev-6f89b9-x29l',
+        namespace: 'default',
+        environment: 'dev',
+        status: 'Pending',
+        reason: 'CrashLoopBackOff',
+        node: 'kind-worker',
+        restarts: 3,
+        created_at: '2026-11-05T10:00:00Z',
+        containers: [],
+      },
+    ])
+    // 部署记录存在时横幅才提供「查看 Pod 事件」（事件接口按部署记录寻址）
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [
+        {
+          id: 'dep-1',
+          application_id: 'app-1',
+          environment_id: 'env-1',
+          image_tag: 'v1',
+          status: 'failed',
+          description: '',
+          operator: 'admin',
+          started_at: null,
+          finished_at: null,
+          duration_seconds: null,
+          argocd_application_name: 'office-bpm-dev',
+          namespace: 'default',
+          rollback_from: null,
+          created_at: '2026-11-01T10:00:00Z',
+          updated_at: '2026-11-01T10:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    show()
+    // CrashLoop 场景：标题描述具体问题，不再显示 Deployment Alert 标签
+    expect(await screen.findByText(/Pod 反复崩溃/)).toBeInTheDocument()
+    expect(screen.getByText(/个副本，\s*实际/)).toBeInTheDocument()
+    expect(screen.getByText(/个就绪/)).toBeInTheDocument()
+    expect(screen.getByText('unideploy-dev-6f89b9-x29l')).toBeInTheDocument()
+    expect(screen.getByText('CrashLoopBackOff')).toBeInTheDocument()
+    expect(screen.queryByText('Deployment Alert')).not.toBeInTheDocument()
+    // 对症按钮：查看日志 + 查看 Pod 事件（不统一给「重新 Sync」）
+    expect(screen.getByRole('button', { name: /^查\s?看日志$/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /查看 Pod 事件/ })).toBeInTheDocument()
+    // Pods Tab 徽标展示实时 ready/desired 数字（限定 tab bar，避开横幅文案）
+    expect(
+      within(screen.getByRole('tab', { name: /^Pods/ })).getByText('0/1'),
+    ).toBeInTheDocument()
+  })
+
+  it('副本全部就绪时不渲染告警横幅与 Pods 徽标，对比表展示就绪状态', async () => {
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([runtimeRow(1)])
+    show()
+    // 正常态不占横幅，副本对照由对比表承担
+    expect(await screen.findByText('1 ready')).toBeInTheDocument()
+    expect(screen.queryByText(/集群运行副本数不符合期望/)).not.toBeInTheDocument()
+    // 全就绪时 Pods Tab 不显示徽标
+    expect(
+      within(screen.getByRole('tab', { name: /^Pods/ })).queryByText('1/1'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('无运行记录时横幅与 Pods 徽标均不渲染', async () => {
+    show()
+    expect(await screen.findByText(/已登记（接管）/)).toBeInTheDocument()
+    expect(screen.queryByText(/集群运行副本数不符合期望/)).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole('tab', { name: /^Pods/ })).queryByText('0/1'),
+    ).not.toBeInTheDocument()
+    // 横幅快捷操作不出现
+    expect(screen.queryByRole('button', { name: /查看 Pod 事件/ })).not.toBeInTheDocument()
+  })
+
+  it('重新同步对最近一次部署触发 sync', async () => {
+    // 触发同步需要 deployments:create 权限（与后端 PermDeploymentsCreate 对齐）
+    useAuthStore
+      .getState()
+      .setPermissions(['applications:view', 'applications:edit', 'deployments:create'])
+    const record: DeploymentRecord = {
+      id: 'dep-1',
+      application_id: 'app-1',
+      environment_id: 'env-1',
+      image_tag: 'v1',
+      status: 'failed',
+      description: '',
+      operator: 'admin',
+      started_at: null,
+      finished_at: null,
+      duration_seconds: null,
+      argocd_application_name: 'unideploy-dev',
+      namespace: 'default',
+      rollback_from: null,
+      created_at: '2026-11-01T10:00:00Z',
+      updated_at: '2026-11-01T10:00:00Z',
+    }
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [record],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    show()
+    // 部署记录查询 resolve 前同步按钮先以禁用态渲染，等记录就绪后再断言可点
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^同\s?步$/ })).toBeEnabled()
+    })
+    await userEvent.click(screen.getByRole('button', { name: /^同\s?步$/ }))
+    await waitFor(() => expect(syncDeployment).toHaveBeenCalledWith('dep-1'))
+  })
+
+  it('没有部署记录时重新同步按钮禁用', async () => {
+    show()
+    expect(await screen.findByRole('button', { name: /^同\s?步$/ })).toBeDisabled()
+  })
+
+  it('横幅「查看日志」按钮切换到 Pods 页签', async () => {
+    // 横幅仅在异常态渲染，先制造未就绪 + CrashLoop 数据
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([runtimeRow(0)])
+    vi.mocked(listApplicationPods).mockResolvedValue([
+      {
+        name: 'pod-1',
+        namespace: 'default',
+        environment: 'dev',
+        status: 'Running',
+        reason: 'CrashLoopBackOff',
+        node: 'kind-worker',
+        restarts: 3,
+        created_at: '2026-11-05T10:00:00Z',
+        containers: [],
+      },
+    ])
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: /^查\s?看日志$/ }))
+    expect(await screen.findByText('Pod 面板 app-1 env-1')).toBeInTheDocument()
   })
 })

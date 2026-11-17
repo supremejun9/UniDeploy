@@ -3,17 +3,16 @@ package repository
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/pkg/crypto"
+	"github.com/unideploy/unideploy/pkg/database"
 )
 
 var (
@@ -25,35 +24,21 @@ var (
 func repoTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	repoTestOnce.Do(func() {
-		dsn := os.Getenv("TEST_DB_URL")
-		if dsn == "" {
-			dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-		}
-		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-			Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-		})
-		if err != nil {
-			repoTestErr = err
-			return
-		}
-		sqlDB, err := db.DB()
-		if err != nil {
-			repoTestErr = err
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := sqlDB.PingContext(ctx); err != nil {
-			repoTestErr = err
-			return
-		}
 		if err := crypto.Init("01234567890123456789012345678901"); err != nil {
+			repoTestErr = err
+			return
+		}
+		db, err := testdb.Open("ut_repository", database.AutoMigrate)
+		if err != nil {
 			repoTestErr = err
 			return
 		}
 		repoTestConn = db
 	})
 	if repoTestErr != nil {
+		if testdb.IsMigrateError(repoTestErr) {
+			t.Fatalf("初始化测试表结构失败: %v", repoTestErr)
+		}
 		t.Skipf("Postgres 测试库不可用，跳过（TEST_DB_URL）: %v", repoTestErr)
 	}
 	return repoTestConn

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AuditOutlined } from '@ant-design/icons'
@@ -6,14 +7,13 @@ import {
   Alert,
   Button,
   Col,
-  Descriptions,
-  Divider,
   Input,
   Popconfirm,
   Row,
   Select,
   Space,
   Spin,
+  Steps,
   Table,
   Tag,
   Tooltip,
@@ -34,15 +34,63 @@ import {
 } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
+import DeploymentDiagnosticsModal from '../components/deployment/DeploymentDiagnosticsModal'
+import type { DiagnosticsMode } from '../components/deployment/DeploymentDiagnosticsModal'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
 import WorkloadChangeConfirmModal from '../components/deployment/WorkloadChangeConfirmModal'
+import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
 import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
+import { fontMono, ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
+import { queuePositionText } from '../types/deployment'
+
+/** 步骤条固定四阶段：发起部署 → GitOps 提交 → ArgoCD 同步 → Pod 就绪 */
+const DEPLOY_STEP_ITEMS = [
+  { title: '发起部署' },
+  { title: 'GitOps 提交' },
+  { title: 'ArgoCD 同步' },
+  { title: 'Pod 就绪' },
+]
+
+const formLabelStyle: CSSProperties = {
+  fontSize: 12,
+  fontWeight: 500,
+  color: ui.textSecondary,
+  marginBottom: 8,
+}
+
+const metaGridStyle: CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+  gap: '16px 24px',
+  padding: 16,
+  background: '#F8FAFC',
+  border: ui.border,
+  borderRadius: 12,
+}
+
+function MetaItem({ label, mono, children }: { label: string; mono?: boolean; children: ReactNode }) {
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: ui.textTertiary, marginBottom: 4 }}>{label}</div>
+      <div
+        style={{
+          fontSize: 13,
+          fontWeight: 600,
+          color: ui.textPrimary,
+          fontFamily: mono ? fontMono : undefined,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
 
 export default function DeploymentConsolePage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -69,6 +117,8 @@ export default function DeploymentConsolePage() {
   const [description, setDescription] = useState('')
   // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // 资源表快捷诊断：'logs' | 'events' 指定弹层初始页签，null 关闭
+  const [diagnosis, setDiagnosis] = useState<DiagnosticsMode | null>(null)
   // 40901 工作负载差异确认：接管应用迁移首部署需用户核对 diff 后带 force 重提交
   const [workloadChange, setWorkloadChange] = useState<WorkloadChangeDetail | null>(null)
   const lastDeployPayload = useRef<CreateDeploymentPayload | null>(null)
@@ -302,9 +352,43 @@ export default function DeploymentConsolePage() {
         </StatusPill>
       ),
     },
+    {
+      title: '操作诊断',
+      key: 'diagnosis',
+      width: 220,
+      align: 'right',
+      render: () => (
+        <Space size={8}>
+          <Button size="small" onClick={() => setDiagnosis('logs')}>
+            📄 查看日志
+          </Button>
+          <Button size="small" onClick={() => setDiagnosis('events')}>
+            🕸 查看 Events
+          </Button>
+        </Space>
+      ),
+    },
   ]
 
   const record = status?.record
+  // 步骤条推导：发起部署恒完成；GitOps 以开始执行为界；ArgoCD 看 Sync；
+  // Pod 就绪看资源树全 Healthy（成功记录直接视为全绿）
+  const gitopsCommitted = !!record?.started_at || !!record?.gitops_image
+  const argoSynced = record?.status === 'success' || status?.argocd?.sync === 'Synced'
+  const podsReady =
+    record?.status === 'success' ||
+    (!!status?.resources?.length && status.resources.every((r) => r.health === 'Healthy'))
+  const stepIndex = !record
+    ? 0
+    : !gitopsCommitted
+      ? 1
+      : !argoSynced
+        ? 2
+        : !podsReady
+          ? 3
+          : 4
+  const deployFailed =
+    record?.status === 'failed' || record?.status === 'rejected' || record?.status === 'rollback'
 
   return (
     <div>
@@ -312,10 +396,10 @@ export default function DeploymentConsolePage() {
         title="部署控制台"
         subtitle="选择应用与镜像发起部署，全程跟踪发布状态"
       />
-      <GlassCard title="发起部署">
+      <GlassCard title="🚀 发起部署">
         <Row gutter={[16, 16]}>
-          <Col xs={24} md={6}>
-            <div style={{ marginBottom: 8 }}>选择应用</div>
+          <Col xs={24} md={8}>
+            <div style={formLabelStyle}>选择应用</div>
             <Select
               style={{ width: '100%' }}
               showSearch
@@ -326,51 +410,57 @@ export default function DeploymentConsolePage() {
               options={appOptions}
             />
           </Col>
-          <>
-            <Col xs={24} md={6}>
-              <div style={{ marginBottom: 8 }}>镜像版本</div>
-              <Select
-                style={{ width: '100%' }}
-                placeholder={tagsLoading ? '正在拉取镜像列表…' : '选择镜像 Tag'}
-                value={imageTag}
-                onChange={(v) => {
-                  formEdited.current = true
-                  setImageTag(v)
-                  consumePresetParams()
-                }}
-                options={imageTagOptions}
-                loading={tagsLoading}
-                notFoundContent={tagsError ? extractErrorMessage(tagsError) : '暂无可用版本'}
+          <Col xs={24} md={8}>
+            <div style={formLabelStyle}>
+              镜像版本
+              <span style={{ fontSize: 11, fontWeight: 400, color: ui.textTertiary, marginLeft: 8 }}>
+                来自应用镜像仓库，按推送时间倒序
+              </span>
+            </div>
+            <Select
+              style={{ width: '100%' }}
+              placeholder={tagsLoading ? '正在拉取镜像列表…' : '选择镜像 Tag'}
+              value={imageTag}
+              onChange={(v) => {
+                formEdited.current = true
+                setImageTag(v)
+                consumePresetParams()
+              }}
+              options={imageTagOptions}
+              loading={tagsLoading}
+              notFoundContent={tagsError ? extractErrorMessage(tagsError) : '暂无可用版本'}
+            />
+          </Col>
+          <Col xs={24} md={8}>
+            <div style={formLabelStyle}>目标环境</div>
+            <Select
+              style={{ width: '100%' }}
+              placeholder="选择环境"
+              value={targetEnvironmentId}
+              onChange={(id) => {
+                formEdited.current = true
+                setEnvironmentId(id)
+              }}
+              options={envOptions}
+              notFoundContent="暂无活跃环境"
+            />
+          </Col>
+          <Col xs={24}>
+            {selectedEnv?.require_approval && (
+              <Alert
+                type="warning"
+                showIcon
+                icon={<AuditOutlined />}
+                message="该环境需要审批"
+                description={`提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`}
               />
-            </Col>
-            <Col xs={24} md={6}>
-              <div style={{ marginBottom: 8 }}>目标环境</div>
-              <Select
-                style={{ width: '100%' }}
-                placeholder="选择环境"
-                value={targetEnvironmentId}
-                onChange={(id) => {
-                  formEdited.current = true
-                  setEnvironmentId(id)
-                }}
-                options={envOptions}
-                notFoundContent="暂无活跃环境"
-              />
-            </Col>
-            <Col xs={24}>
-              {selectedEnv?.require_approval && (
-                <Alert
-                  type="warning"
-                  showIcon
-                  icon={<AuditOutlined />}
-                  message="该环境需要审批"
-                  description={`提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`}
-                />
-              )}
-            </Col>
-            <Col xs={24} md={6}>
-              <div style={{ marginBottom: 8 }}>部署描述（可选）</div>
+            )}
+          </Col>
+          <Col xs={24}>
+            <div style={formLabelStyle}>部署描述（可选）</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
               <Input
+                style={{ flex: 1, minWidth: 220 }}
                 placeholder="如：修复登录超时问题"
                 value={description}
                 onChange={(e) => {
@@ -378,8 +468,16 @@ export default function DeploymentConsolePage() {
                   setDescription(e.target.value)
                 }}
               />
-            </Col>
-          </>
+              <GradientButton
+                disabled={!canDeploy}
+                loading={deployMutation.isPending}
+                onClick={handleDeployClick}
+                style={{ flexShrink: 0 }}
+              >
+                🚀 发起部署
+              </GradientButton>
+            </div>
+          </Col>
         </Row>
         {tagsError && (
           <Alert
@@ -389,19 +487,6 @@ export default function DeploymentConsolePage() {
             message={`镜像版本加载失败：${extractErrorMessage(tagsError)}`}
           />
         )}
-        <Divider style={{ margin: '16px 0' }} />
-        <Space>
-          <GradientButton
-            disabled={!canDeploy}
-            loading={deployMutation.isPending}
-            onClick={handleDeployClick}
-          >
-            部署
-          </GradientButton>
-          <span style={{ color: 'var(--ud-text-tertiary)', fontSize: 12 }}>
-            镜像列表按推送时间倒序，来自应用镜像仓库
-          </span>
-        </Space>
       </GlassCard>
 
       {deploymentId && (
@@ -476,32 +561,46 @@ export default function DeploymentConsolePage() {
           )}
           {record && (
             <>
-              <Descriptions bordered size="small" column={{ xs: 1, sm: 2, md: 3 }}>
-                <Descriptions.Item label="状态">
-                  <StatusTag status={record.status} />
-                </Descriptions.Item>
-                <Descriptions.Item label="应用">
-                  {record.application?.name ?? record.application_id}
-                </Descriptions.Item>
-                <Descriptions.Item label="环境">
-                  {record.environment?.name ?? (record.environment_id ? <Tooltip title={record.environment_id}>环境已删除</Tooltip> : '-')}
-                </Descriptions.Item>
-                <Descriptions.Item label="命名空间">{record.namespace || record.application?.name || '-'}</Descriptions.Item>
-                <Descriptions.Item label="镜像版本">{record.image_tag}</Descriptions.Item>
-                <Descriptions.Item label="ArgoCD 应用">
-                  {record.argocd_application_name}
-                </Descriptions.Item>
-                <Descriptions.Item label="操作人">{record.operator}</Descriptions.Item>
-                <Descriptions.Item label="开始时间">
+              <Steps
+                size="small"
+                current={stepIndex}
+                status={deployFailed ? 'error' : 'process'}
+                items={DEPLOY_STEP_ITEMS}
+                style={{ marginBottom: 20 }}
+              />
+              <div style={metaGridStyle}>
+                <MetaItem label="状态">
+                  <StatusTag status={record.status} text={queuePositionText(record)} />
+                </MetaItem>
+                <MetaItem label="应用">{record.application?.name ?? record.application_id}</MetaItem>
+                <MetaItem label="环境">
+                  {record.environment?.name ??
+                    (record.environment_id ? (
+                      <Tooltip title={record.environment_id}>环境已删除</Tooltip>
+                    ) : (
+                      '-'
+                    ))}
+                </MetaItem>
+                <MetaItem label="命名空间" mono>
+                  {record.namespace || record.application?.name || '-'}
+                </MetaItem>
+                <MetaItem label="镜像版本" mono>
+                  {record.image_tag}
+                </MetaItem>
+                <MetaItem label="ArgoCD 应用" mono>
+                  {record.argocd_application_name || '-'}
+                </MetaItem>
+                <MetaItem label="操作人">{record.operator}</MetaItem>
+                <MetaItem label="开始时间" mono>
                   {record.started_at ? dayjs(record.started_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
-                </Descriptions.Item>
-                <Descriptions.Item label="结束时间">
+                </MetaItem>
+                <MetaItem label="结束时间" mono>
                   {record.finished_at
                     ? dayjs(record.finished_at).format('YYYY-MM-DD HH:mm:ss')
                     : '-'}
-                </Descriptions.Item>
-                <Descriptions.Item label="描述">{record.description || '-'}</Descriptions.Item>
-              </Descriptions>
+                </MetaItem>
+                <MetaItem label="描述">{record.description || '-'}</MetaItem>
+              </div>
               {status?.argocd && (
                 <Space style={{ margin: '16px 0 8px' }}>
                   <span>ArgoCD 实时状态：</span>
@@ -538,8 +637,13 @@ export default function DeploymentConsolePage() {
                   size="small"
                   columns={resourceColumns}
                   dataSource={status?.resources ?? []}
+                  loading={statusLoading && !status}
                   pagination={false}
-                  locale={{ emptyText: '资源树暂无数据' }}
+                  locale={{
+                    emptyText: (
+                      <EmptyState description="该部署暂无资源树，部署开始后自动出现" />
+                    ),
+                  }}
                 />
               )}
             </>
@@ -566,6 +670,15 @@ export default function DeploymentConsolePage() {
         onConfirm={confirmWorkloadChange}
         onCancel={() => setWorkloadChange(null)}
       />
+
+      {deploymentId && (
+        <DeploymentDiagnosticsModal
+          deploymentId={deploymentId}
+          open={diagnosis !== null}
+          mode={diagnosis ?? 'logs'}
+          onClose={() => setDiagnosis(null)}
+        />
+      )}
     </div>
   )
 }

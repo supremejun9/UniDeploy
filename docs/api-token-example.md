@@ -83,12 +83,13 @@ curl -X DELETE 'https://<your-host>/api/v1/tokens/<token_id>' \
 
 | scope | 允许的操作 |
 | --- | --- |
-| `read` | 全部 GET 接口（查询应用、环境、部署状态、制品、流水线等） |
+| `read` | 业务只读 GET 接口（查询应用、环境、部署状态、制品、流水线等）。**管理面/合规面 GET 除外**（见下） |
 | `deploy` | `POST /api/v1/deployments`（发起部署）、`POST /api/v1/deployments/{id}/rollback`（回滚）、`POST /api/v1/deployments/{id}/approval/approve`、`POST /api/v1/deployments/{id}/approval/reject`（审批） |
 
 约束：
 
 - 其余写操作（PUT/DELETE 及其他 POST）对 API Token 一律 **403**（最小权限默认拒绝），包括 Token 管理接口本身。
+- **管理面/合规面 GET 对 API Token 一律 403**（P0-B 5.1 收敛）：`/users`、`/roles`、`/settings`、`/audit-logs`、`/credentials`、`/tokens`——API Token 面向自动化集成，用户/审计/凭证/系统设置属管理面，请经浏览器登录会话操作。
 - scope 是角色权限之外的第二道门：Token 使用者的账号角色权限仍正常生效（角色无权限的操作依然拒绝）。
 
 ## 过期与吊销行为

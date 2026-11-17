@@ -29,6 +29,15 @@ type ApplicationListResult struct {
 	Total    int64               `json:"total"`
 	Page     int                 `json:"page"`
 	PageSize int                 `json:"page_size"`
+	// StatusCounts with_runtime 路径回填的全量健康计数（unknown 仅计入 Total）
+	StatusCounts *ApplicationStatusCounts `json:"status_counts,omitempty"`
+}
+
+// ApplicationStatusCounts 列表页状态 Tab 计数：基于 q/环境/命名空间过滤后的全量应用
+type ApplicationStatusCounts struct {
+	Total     int64 `json:"total"`
+	Healthy   int64 `json:"healthy"`
+	Unhealthy int64 `json:"unhealthy"`
 }
 
 type ApplicationRepository struct {
@@ -362,6 +371,45 @@ func (r *ApplicationRepository) CountRegisteredTakeoverByEnvironmentIDs(ctx cont
 func (r *ApplicationRepository) FindByID(ctx context.Context, id string) (*model.Application, error) {
 	var app model.Application
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&app).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrApplicationNotFound
+		}
+		return nil, err
+	}
+	return &app, nil
+}
+
+// ApplicationOption 应用下拉选项（批次 3.8）：仅 id+name，避免详情页下拉
+// 拉全量 Application（gitops/takeover JSONB 大字段）
+type ApplicationOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListOptions 应用选项列表（批次 3.8）：单请求返回，应用数超 1000 时仅返回前
+// 1000 条，前端对已返回条目做本地过滤，超出部分不可达（既定取舍），
+// 归属过滤与 List 同口径（R01）
+func (r *ApplicationRepository) ListOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) ([]ApplicationOption, error) {
+	query := r.db.WithContext(ctx).Model(&model.Application{}).
+		// 列带表前缀：JOIN application_members（同样有 id 列）时避免 PostgreSQL 歧义列报错
+		Select("applications.id", "applications.name")
+	if !memberIsAdmin {
+		query = query.Joins(
+			"JOIN application_members ON application_members.application_id = applications.id "+
+				"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
+			memberUserID,
+		)
+	}
+	var out []ApplicationOption
+	err := query.Order("applications.name ASC").Limit(1000).Scan(&out).Error
+	return out, err
+}
+
+// FindByName 按应用名定位（DAG 部署节点按 config.app_name 解析目标应用；
+// name 有软删感知唯一索引 idx_applications_name 兜底不重名）
+func (r *ApplicationRepository) FindByName(ctx context.Context, name string) (*model.Application, error) {
+	var app model.Application
+	if err := r.db.WithContext(ctx).Where("name = ?", name).First(&app).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, model.ErrApplicationNotFound
 		}

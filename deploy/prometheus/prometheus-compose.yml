@@ -15,12 +15,17 @@ alerting:
         - targets: ["alertmanager:9093"]
 
 rule_files:
-  - alerts.yml
+  # compose 启动时把本文件渲染到 /tmp（需注入 METRICS_TOKEN），规则文件必须用绝对路径
+  - /etc/prometheus/alerts.yml
 
 scrape_configs:
-  # 后端业务指标（/metrics 端点无 JWT 鉴权，依靠网络层隔离，务必仅内网可达）
+  # 后端业务指标（/metrics 需 Bearer 令牌：release 模式后端强制 METRICS_TOKEN；
+  # __METRICS_TOKEN__ 由 compose entrypoint 的 sed 从环境变量渲染，勿提交真实令牌）
   - job_name: unideploy-backend
     metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials: __METRICS_TOKEN__
     static_configs:
       # docker-compose 服务名；独立运行本容器时改为可达地址（如 host.docker.internal:8080）
       - targets: ["unideploy-backend:8080"]

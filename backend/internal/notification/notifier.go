@@ -11,12 +11,23 @@ import (
 	"go.uber.org/zap"
 )
 
+// PipelineApprovalNotice 流水线审批申请通知数据：
+// DAG approval 节点没有部署记录，改携带流水线/节点维度信息
+type PipelineApprovalNotice struct {
+	PipelineName string
+	RunID        string
+	NodeName     string
+	ExpiresAt    string
+}
+
 // NotificationPayload 通知统一载荷：Topic 决定消息模板，
-// 其余字段按 Topic 取用（发送前 Deployment 必须非 nil）
+// 其余字段按 Topic 取用（部署类主题发送前 Deployment 必须非 nil；
+// pipeline 审批主题发送前 Pipeline 必须非 nil，两者互斥）
 type NotificationPayload struct {
 	Topic      string // model.OutboxTopic* 常量
 	Approvers  []string
 	Deployment *model.DeploymentRecord
+	Pipeline   *PipelineApprovalNotice
 	Status     string
 	Comment    string
 }

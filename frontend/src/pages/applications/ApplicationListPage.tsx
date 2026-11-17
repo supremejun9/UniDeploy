@@ -1,11 +1,9 @@
-import ResizableTable from '../../components/ui/ResizableTable'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
-import dayjs from 'dayjs'
 import {
   deleteApplication,
   listApplications,
@@ -15,12 +13,23 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
+import EmptyState from '../../components/EmptyState'
 import GradientButton from '../../components/ui/GradientButton'
 import GlassCard from '../../components/ui/GlassCard'
-import PageHeader from '../../components/ui/PageHeader'
+import RelativeTime from '../../components/ui/RelativeTime'
+import { alpha, colors, fontMono, shadows, ui } from '../../theme/tokens'
+import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
-import { ReplicaValue, ResourceLimits } from './DeploymentConfigEditor'
+
+const monoText: React.CSSProperties = { fontFamily: fontMono, fontSize: 12 }
+
+// 状态 Tab 快捷筛选：计数来自 with_runtime 装配的全量健康统计
+const STATUS_TABS = [
+  { key: '', label: '全部应用', countKey: 'total' as const, danger: false },
+  { key: 'healthy', label: '运行正常', countKey: 'healthy' as const, danger: false },
+  { key: 'unhealthy', label: '异常告警', countKey: 'unhealthy' as const, danger: true },
+]
 
 export default function ApplicationListPage() {
   const queryClient = useQueryClient()
@@ -28,22 +37,60 @@ export default function ApplicationListPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
 
-  const [params, setParams] = useState<{
-    q: string
-    environment_id?: string
-    namespace?: string
-    page: number
-    page_size: number
-  }>({ q: '', page: 1, page_size: 10 })
-  const [searchText, setSearchText] = useState('')
+  // 筛选状态 URL 化：q/environment_id/namespace/status/page/page_size 写入地址栏，刷新/分享可还原
+  const [searchParams, setSearchParams] = useSearchParams()
+  const params = {
+    q: searchParams.get('q') ?? '',
+    environment_id: searchParams.get('environment_id') ?? undefined,
+    namespace: searchParams.get('namespace') ?? undefined,
+    status: (searchParams.get('status') ?? '') as '' | 'healthy' | 'unhealthy',
+    page: pageParam(searchParams, 'page', 1),
+    page_size: pageParam(searchParams, 'page_size', 10),
+  }
+  const setParams = (updater: (p: typeof params) => typeof params) => {
+    const next = updater(params)
+    const sp = new URLSearchParams(searchParams)
+    const entries: Record<string, string | undefined> = {
+      q: next.q || undefined,
+      environment_id: next.environment_id,
+      namespace: next.namespace,
+      status: next.status || undefined,
+      page: next.page === 1 ? undefined : String(next.page),
+      page_size: next.page_size === 10 ? undefined : String(next.page_size),
+    }
+    for (const [k, v] of Object.entries(entries)) {
+      if (v) sp.set(k, v)
+      else sp.delete(k)
+    }
+    setSearchParams(sp, { replace: true })
+  }
+  const [searchText, setSearchText] = useState(() => searchParams.get('q') ?? '')
   const [createOpen, setCreateOpen] = useState(false)
   // 两段式删除确认：Modal 打开时拉取在管 ArgoCD 清单，勾选清理后才删 ArgoCD 侧应用
   const [deleting, setDeleting] = useState<Application | null>(null)
   const [cleanupArgo, setCleanupArgo] = useState(false)
 
   const { data, isFetching, refetch } = useQuery({
-    queryKey: ['applications', params],
-    queryFn: () => listApplications(params),
+    // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
+    queryKey: [
+      'applications',
+      params.q,
+      params.environment_id,
+      params.namespace,
+      params.status,
+      params.page,
+      params.page_size,
+    ],
+    queryFn: () =>
+      listApplications({
+        q: params.q || undefined,
+        environment_id: params.environment_id,
+        namespace: params.namespace,
+        status: params.status || undefined,
+        page: params.page,
+        page_size: params.page_size,
+        with_runtime: true,
+      }),
     placeholderData: keepPreviousData,
   })
   // 部署位置选项：同一应用可部署在多个环境/命名空间，选项按位置维度去重
@@ -74,19 +121,22 @@ export default function ApplicationListPage() {
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
+  const counts = data?.status_counts
+  const filtered = !!(params.status || params.q || params.environment_id || params.namespace)
+
   // 位置列通用渲染：多部署位置逐个 Tag 展示；未部署过显示灰色占位
   const renderLocations = (
     record: Application,
     pick: (l: DeploymentLocation) => string,
-    tagColor: string,
+    tagColor: (v: string) => string,
   ) => {
     const locs = record.deployment_locations ?? []
-    if (locs.length === 0) return <span style={{ color: 'var(--ud-text-tertiary)' }}>未部署</span>
+    if (locs.length === 0) return <span style={{ color: ui.textTertiary }}>未部署</span>
     const values = [...new Set(locs.map(pick).filter(Boolean))]
     return (
       <Space size={4} wrap>
         {values.map((v) => (
-          <Tag key={v} color={tagColor} style={{ marginInlineEnd: 0 }}>
+          <Tag key={v} color={tagColor(v)} style={{ marginInlineEnd: 0 }}>
             {v}
           </Tag>
         ))}
@@ -100,79 +150,96 @@ export default function ApplicationListPage() {
       dataIndex: 'deployment_locations',
       width: 110,
       responsive: ['md'],
-      render: (_, record) => renderLocations(record, (l) => l.environment_name, 'geekblue'),
+      render: (_, record) => renderLocations(record, (l) => l.environment_name, () => 'blue'),
     },
     {
       title: '命名空间',
       dataIndex: 'deployment_locations',
       width: 130,
       responsive: ['md'],
-      render: (_, record) => renderLocations(record, (l) => l.namespace, 'purple'),
+      // default 命名空间弱化为灰色，业务命名空间用紫色代码徽标区分
+      render: (_, record) =>
+        renderLocations(record, (l) => l.namespace, (v) =>
+          v === 'default' ? 'default' : 'purple',
+        ),
     },
     {
       title: '应用名称',
       dataIndex: 'name',
-      width: 160,
+      width: 220,
       render: (_, record) => (
-        <Tooltip title={record.id}>
-          <Link to={`/applications/${record.id}`} style={{ fontWeight: 500 }}>
+        <Space size={8}>
+          <RuntimeDot app={record} />
+          <Link to={`/applications/${record.id}`} style={{ fontWeight: 600 }}>
             {record.name}
           </Link>
-        </Tooltip>
+        </Space>
       ),
     },
     {
       title: 'Git 仓库',
       dataIndex: 'git_repo',
-      width: 220,
       ellipsis: true,
+      width: 240,
       render: (repo: string) =>
         repo ? (
-          <TypographyLink text={repo} />
+          <a
+            href={repo}
+            target="_blank"
+            rel="noreferrer"
+            title={repo}
+            style={{ ...monoText, color: ui.textSecondary }}
+          >
+            {repo.replace(/^https?:\/\//, '')}
+          </a>
         ) : (
-          <span style={{ color: 'var(--ud-text-tertiary)' }}>未配置源码仓库</span>
+          <span style={{ color: ui.textTertiary }}>未配置源码仓库</span>
         ),
     },
     {
       title: 'Dockerfile',
       dataIndex: 'dockerfile_path',
-      render: (v: string, record: Application) => (record.takeover ? '未配置' : v),
-      width: 140,
+      width: 120,
       responsive: ['md'],
+      render: (v: string, record: Application) =>
+        record.takeover || !v ? (
+          <span style={{ color: ui.textTertiary }}>未配置</span>
+        ) : (
+          <span style={{ ...monoText, color: ui.textSecondary }}>{v}</span>
+        ),
     },
     {
-      title: '默认副本',
-      dataIndex: 'default_replicas',
-      render: (_, record: Application) => <ReplicaValue app={record} />,
-      width: 90,
+      title: '运行副本 (Ready)',
+      key: 'ready',
+      width: 130,
       align: 'center',
-      responsive: ['lg'],
+      render: (_, record: Application) => <ReadyCell app={record} />,
     },
     {
       title: '资源限制',
-      width: 160,
+      key: 'limits',
+      width: 150,
       responsive: ['lg'],
-      render: (_, record) => <ResourceLimits app={record} />,
+      render: (_, record) => <LimitsCell app={record} />,
     },
     {
       title: '创建人',
       dataIndex: 'created_by',
-      width: 110,
+      width: 100,
       responsive: ['md'],
     },
     {
       title: '创建时间',
       dataIndex: 'created_at',
-      width: 160,
-      render: (t: string) => dayjs(t).format('YYYY-MM-DD HH:mm'),
+      width: 130,
+      render: (t) => <RelativeTime value={t} />,
     },
     ...(canDelete
       ? [
           {
             title: '操作',
             key: 'action',
-      fixed: 'right' as const,
-            width: 180,
+            width: 150,
             render: (_: unknown, record: Application) => (
               <Space>
                 <Link to={`/applications/${record.id}`}>
@@ -209,17 +276,41 @@ export default function ApplicationListPage() {
 
   return (
     <div>
-      <PageHeader
-        title="应用管理"
-        subtitle="应用清单、部署位置与生命周期"
-        extra={
-          <Space wrap>
+      {/* 原型结构：标题块与工具栏同卡（bg-white p-4 rounded-xl border shadow-sm） */}
+      <div
+        style={{
+          background: ui.containerBg,
+          border: ui.border,
+          borderRadius: 12,
+          padding: 16,
+          boxShadow: shadows.card,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          marginBottom: 12,
+        }}
+      >
+        <div>
+          <div style={{ fontSize: 18, fontWeight: 700, lineHeight: '26px', color: ui.textPrimary }}>
+            应用管理
+          </div>
+          <div style={{ fontSize: 12, color: ui.textSecondary, marginTop: 2 }}>
+            应用清单、部署位置与生命周期管理
+          </div>
+        </div>
+        <Space wrap>
             <Input.Search
-              placeholder="搜索应用名称 / 仓库"
+              placeholder="搜索应用名称 / 仓库..."
               allowClear
               style={{ width: 220 }}
               value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
+              onChange={(e) => {
+                setSearchText(e.target.value)
+                // allowClear 点 × 只触发 onChange：输入框清空时同步重置过滤条件
+                if (!e.target.value) setParams((p) => ({ ...p, q: '', page: 1 }))
+              }}
               onSearch={(q) => setParams((p) => ({ ...p, q, page: 1 }))}
             />
             <Select
@@ -250,17 +341,57 @@ export default function ApplicationListPage() {
             <GradientButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
               新建应用
             </GradientButton>
-          </Space>
-        }
-      />
+        </Space>
+      </div>      <Space wrap size={8} style={{ marginBottom: 16 }}>
+        {STATUS_TABS.map((tab) => {
+          const active = params.status === tab.key
+          const count = counts?.[tab.countKey]
+          const tone = tab.danger ? colors.error : colors.primary
+          return (
+            <Button
+              key={tab.key}
+              aria-pressed={active}
+              onClick={() =>
+                setParams((p) => ({ ...p, status: tab.key as typeof p.status, page: 1 }))
+              }
+              style={{
+                borderRadius: 8,
+                fontWeight: active ? 700 : 500,
+                borderColor: active ? tone : undefined,
+                background: active ? (tab.danger ? '#FEF2F2' : alpha.primarySoftBg) : undefined,
+                color: tab.danger ? colors.error : active ? tone : ui.textSecondary,
+              }}
+            >
+              {tab.danger && (
+                <span className="app-status-dot is-unhealthy" style={{ marginRight: 6 }} />
+              )}
+              {tab.label}
+              {count !== undefined ? ` (${count})` : ''}
+            </Button>
+          )
+        })}
+      </Space>
       <GlassCard>
-        <ResizableTable<Application>
+        <Table<Application>
           rowKey="id"
           columns={columns}
           dataSource={data?.items ?? []}
           loading={isFetching}
           pagination={pagination}
-
+          scroll={{ x: 1280 }}
+          rowClassName={(record) =>
+            record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
+          }
+          locale={{
+            emptyText: (
+              <EmptyState
+                description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
+                action={
+                  filtered ? undefined : { label: '新建应用', onClick: () => setCreateOpen(true) }
+                }
+              />
+            ),
+          }}
         />
       </GlassCard>
       <CreateApplicationModal
@@ -316,10 +447,98 @@ export default function ApplicationListPage() {
   )
 }
 
-function TypographyLink({ text }: { text: string }) {
+// RuntimeDot 运行状态灯：healthy 绿点 / unhealthy 红点呼吸 / unknown 灰点；
+// Tooltip 展开各部署位置明细（多环境应用的异常定位）
+function RuntimeDot({ app }: { app: Application }) {
+  const rs = app.runtime_status
+  const st = rs?.status ?? 'unknown'
+  const tip =
+    rs?.locations?.map((l) => {
+      const state = l.error
+        ? `读取失败：${l.error}`
+        : l.not_found
+          ? '未部署'
+          : `${l.ready_replicas}/${l.desired_replicas}`
+      return `${l.environment_name} / ${l.namespace}：${state}`
+    }) ?? []
   return (
-    <a href={text} target="_blank" rel="noreferrer" style={{ wordBreak: 'break-all' }}>
+    <Tooltip title={tip.length > 0 ? tip.map((t) => <div key={t}>{t}</div>) : '运行状态未知'}>
+      <span className={`app-status-dot is-${st}`} />
+    </Tooltip>
+  )
+}
+
+// ReadyCell 运行副本：ready / desired；异常红色加粗，未知灰显
+function ReadyCell({ app }: { app: Application }) {
+  const rs = app.runtime_status
+  if (!rs) return <span style={{ color: ui.textTertiary }}>—</span>
+  const text = `${rs.ready_replicas} / ${rs.desired_replicas}`
+  if (rs.status === 'unhealthy') {
+    return (
+      <Tooltip title="存在副本未就绪，请检查 Pod 事件">
+        <span
+          style={{
+            ...monoText,
+            color: colors.error,
+            fontWeight: 700,
+            background: 'rgba(220, 38, 38, 0.08)',
+            padding: '2px 8px',
+            borderRadius: 6,
+          }}
+        >
+          {text}
+        </span>
+      </Tooltip>
+    )
+  }
+  if (rs.status === 'unknown') {
+    return (
+      <Tooltip title="集群读取失败，运行状态未知">
+        <span style={{ ...monoText, color: ui.textTertiary, fontWeight: 600 }}>{text}</span>
+      </Tooltip>
+    )
+  }
+  return (
+    <span
+      style={{
+        ...monoText,
+        fontWeight: 600,
+        color: rs.desired_replicas === 0 ? ui.textSecondary : colors.success,
+      }}
+    >
       {text}
-    </a>
+    </span>
+  )
+}
+
+// LimitsCell 资源限制：单容器直接展示 CPU / 内存，多容器在 Tooltip 展开
+function LimitsCell({ app }: { app: Application }) {
+  const cfg = app.deployment_config
+  // containers 可能缺失/为 null（库内快照残缺，如空对象），不能假定字段存在
+  if (!cfg || !cfg.containers || cfg.containers.length === 0) {
+    return (
+      <Tooltip title={app.deployment_config_error || '部署配置尚未同步'}>
+        <span style={{ color: ui.textTertiary }}>未同步</span>
+      </Tooltip>
+    )
+  }
+  const first = cfg.containers[0]
+  const text = `${first.cpu_limit || '未限制'} / ${first.memory_limit || '未限制'}`
+  return (
+    <Tooltip
+      title={
+        cfg.containers.length > 1 ? (
+          <>
+            {cfg.containers.map((c) => (
+              <div key={c.name}>
+                {c.name}: {c.cpu_limit || '未限制'} / {c.memory_limit || '未限制'}
+              </div>
+            ))}
+          </>
+        ) : undefined
+      }
+    >
+      <span style={{ ...monoText, color: ui.textSecondary }}>{text}</span>
+    </Tooltip>
   )
 }

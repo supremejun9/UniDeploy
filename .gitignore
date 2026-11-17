@@ -29,3 +29,29 @@ frontend/playwright-report/
 
 # brainstorm visual companion
 .superpowers/
+
+# 根目录误跑工具产生的缓存
+node_modules/
+
+# MinIO 官方镜像已下架，本地构建（deploy/docker/minio.Dockerfile）所需的
+# GitHub Release 二进制体积大且可再下载，不入库
+deploy/docker/minio
+
+# 制品本地存储宿主目录（compose 挂载，不入库）；postgres-tls 下仅 pg_hba.conf
+# 入库（compose 启动依赖），证书/私钥始终本地生成不入库
+deploy/data/*
+!deploy/data/postgres-tls/
+deploy/data/postgres-tls/*
+!deploy/data/postgres-tls/pg_hba.conf
+
+# go build ./... 本地产物（cmd/server）
+backend/server
+
+# go build 产出的本地工具二进制（可由 go build 再生成）
+backend/artifact-migrate
+
+# 前端覆盖率报告（vitest --coverage 产物）
+frontend/coverage/
+
+# 备份演练产物（dump 文件不入库）
+backups/

@@ -23,21 +23,34 @@ import (
 // 票据无效/过期时由 AuthWS（auth.go）返回标准 JSON 错误
 // （ErrorEnvelope：code + message），不会挂断或返回空白错误。
 type TicketStore interface {
-	// Issue 为已认证用户签发一次性票据；存储不可用时返回错误
-	Issue(userID, username, role string) (string, error)
-	// Consume 消费票据（一次性）：有效则返回用户信息，无效/过期/已用/存储不可用返回 false
-	Consume(ticket string) (userID, username, role string, ok bool)
+	// Issue 为已认证用户签发一次性票据；存储不可用时返回错误。
+	// tokenVersion 为签发时用户 token_version，消费时回查校验（A4：
+	// 签发后改密/吊销/禁用即拒，票据负载中的角色不可信）；
+	// jti 为签发时 JWT 的会话标识，消费端回查吊销名单（登出后旧票据即拒）
+	Issue(userID, username, role string, tokenVersion int, jti string) (string, error)
+	// Consume 消费票据（一次性）：有效则返回用户信息、签发时的 token_version 与 jti，
+	// 无效/过期/已用/存储不可用/负载缺版本字段（升级滚动期遗留票据）返回 false
+	Consume(ticket string) (userID, username, role string, tokenVersion int, jti string, ok bool)
 }
 
 // ErrTicketIssueFailed 票据签发失败（Redis 碰撞重试耗尽等极端情况）
 var ErrTicketIssueFailed = fmt.Errorf("票据签发失败，请重试")
 
-// wsTicketPayload 票据负载（Redis 实现的 value 编码；内存实现直接存结构体）
+// wsTicketPayload 票据负载（Redis 实现的 value 编码；内存实现直接存结构体）。
+// Version 为指针：区分「旧格式缺 v」（升级滚动期遗留票据，fail-closed 拒绝，
+// 不得默认为当前合法版本绕过校验）与「合法版本 0」（users.token_version 默认 0）
 type wsTicketPayload struct {
 	UserID   string `json:"u"`
 	Username string `json:"n"`
 	Role     string `json:"r"`
+	Version  *int   `json:"v"`
+	// JTI 签发时会话标识：消费端回查吊销名单（登出后票据即拒）；
+	// 旧格式缺 j 的票据按「无法确认会话状态」fail-closed
+	JTI string `json:"j,omitempty"`
 }
+
+// ticketVersionPtr 供各实现构造负载（局部变量取址）
+func ticketVersionPtr(v int) *int { return &v }
 
 // randomTicket 生成 256 位随机票据；crypto/rand 失败（极罕见）返回错误，
 // 不退化为时间熵——票据是唯一凭证，可预测等于绕过认证
@@ -75,7 +88,7 @@ func newMemoryTicketStoreWithTTL(ttl time.Duration) *memoryTicketStore {
 }
 
 // Issue 为已认证用户签发一次性票据
-func (s *memoryTicketStore) Issue(userID, username, role string) (string, error) {
+func (s *memoryTicketStore) Issue(userID, username, role string, tokenVersion int, jti string) (string, error) {
 	ticket, err := randomTicket()
 	if err != nil {
 		return "", err
@@ -84,25 +97,33 @@ func (s *memoryTicketStore) Issue(userID, username, role string) (string, error)
 	defer s.mu.Unlock()
 	s.evictExpiredLocked()
 	s.tickets[ticket] = memoryTicketEntry{
-		payload: wsTicketPayload{UserID: userID, Username: username, Role: role},
-		expiry:  time.Now().Add(s.ttl),
+		payload: wsTicketPayload{
+			UserID: userID, Username: username, Role: role,
+			Version: ticketVersionPtr(tokenVersion), JTI: jti,
+		},
+		expiry: time.Now().Add(s.ttl),
 	}
 	return ticket, nil
 }
 
-// Consume 消费票据（一次性）：有效则返回用户信息，无效/过期/已用返回 false
-func (s *memoryTicketStore) Consume(ticket string) (userID, username, role string, ok bool) {
+// Consume 消费票据（一次性）：有效则返回用户信息与签发时 token_version，
+// 无效/过期/已用/负载缺版本字段返回 false
+func (s *memoryTicketStore) Consume(ticket string) (userID, username, role string, tokenVersion int, jti string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, exists := s.tickets[ticket]
 	if !exists {
-		return "", "", "", false
+		return "", "", "", 0, "", false
 	}
 	delete(s.tickets, ticket)
 	if time.Now().After(entry.expiry) {
-		return "", "", "", false
+		return "", "", "", 0, "", false
 	}
-	return entry.payload.UserID, entry.payload.Username, entry.payload.Role, true
+	if entry.payload.Version == nil {
+		// 旧格式票据（无 v）：60s TTL 下仅为升级滚动窗口内的遗留负载，fail-closed
+		return "", "", "", 0, "", false
+	}
+	return entry.payload.UserID, entry.payload.Username, entry.payload.Role, *entry.payload.Version, entry.payload.JTI, true
 }
 
 func (s *memoryTicketStore) evictExpiredLocked() {

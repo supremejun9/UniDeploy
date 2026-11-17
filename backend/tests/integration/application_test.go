@@ -5,16 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/unideploy/unideploy/internal/artifact"
 	"github.com/unideploy/unideploy/internal/config"
@@ -23,11 +23,13 @@ import (
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/pkg/crypto"
 	"github.com/unideploy/unideploy/pkg/database"
 	"github.com/unideploy/unideploy/pkg/jwtx"
@@ -41,29 +43,23 @@ var (
 	adminTok     string
 )
 
+// publicDNSResolver 集成测试 DNS：任意域名解析到公网地址
+type publicDNSResolver struct{}
+
+func (publicDNSResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+}
+
 func TestMain(m *testing.M) {
 	logger.Init("test", "error")
 	defer logger.Sync()
-	dsn := os.Getenv("TEST_DB_URL")
-	if dsn == "" {
-		dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-	})
-	if err == nil {
-		sqlDB, pingErr := db.DB()
-		if pingErr == nil {
-			pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			pingErr = sqlDB.PingContext(pingCtx)
-			cancel()
-		}
-		if pingErr != nil {
-			err = pingErr
-		}
-	}
+	db, err := testdb.Open("ut_integration", database.AutoMigrate)
 	if err != nil {
-		fmt.Println("集成测试：无法连接测试数据库 test_db（", err, "）")
+		if testdb.IsMigrateError(err) {
+			fmt.Println("集成测试建表失败:", err)
+			os.Exit(1)
+		}
+		fmt.Println("集成测试：无法连接测试数据库（", err, "）")
 		fmt.Println("提示：docker run -d -e POSTGRES_USER=unideploy -e POSTGRES_PASSWORD=unideploy -e POSTGRES_DB=test_db -p 5432:5432 postgres:15")
 		// 防“假绿”：默认连不上数据库视为失败（CI 中必须真实执行）；
 		// 仅在显式声明 UNIDEPLOY_SKIP_INTEGRATION=1（本地无库快速单测）时才跳过
@@ -74,18 +70,18 @@ func TestMain(m *testing.M) {
 		fmt.Println("集成测试失败退出（本地想跳过请设 UNIDEPLOY_SKIP_INTEGRATION=1）")
 		os.Exit(1)
 	}
-	if err := database.AutoMigrate(db); err != nil {
-		fmt.Println("集成测试建表失败:", err)
-		os.Exit(1)
-	}
-	if err := db.Exec("TRUNCATE TABLE platform_events, api_tokens, deployment_approvals, pipeline_runs, pipelines, deployment_records, application_members, applications, environments, user_roles, roles, artifacts, artifact_repositories, credentials, registry_credentials, notification_outbox, audit_logs, users, gitlab_repos, takeover_tasks, takeover_items CASCADE").Error; err != nil {
-		fmt.Println("清理测试数据失败:", err)
-		os.Exit(1)
-	}
 	if err := crypto.Init("01234567890123456789012345678901"); err != nil {
 		fmt.Println("初始化加密组件失败:", err)
 		os.Exit(1)
 	}
+	// 出站 Webhook SSRF 防护会拦截环回地址：集成测试的假通知/事件 Webhook 均为
+	// httptest（127.0.0.1），按生产同一机制经 allowlist 显式放行；
+	// 设置入口对真实机器人域名做 DNS 复查，这里固定解析到公网地址，不依赖外部 DNS
+	if err := netguard.SetAllowlist([]string{"127.0.0.1/32"}); err != nil {
+		fmt.Println("设置出站 Webhook allowlist 失败:", err)
+		os.Exit(1)
+	}
+	netguard.SetResolverForTest(publicDNSResolver{})
 	if err := database.SeedSystemRoles(db); err != nil {
 		fmt.Println("内置角色 seed 失败:", err)
 		os.Exit(1)
@@ -120,9 +116,23 @@ type testServerConfig struct {
 	openCallbackToken string
 	// dbPing readiness 探针的数据库检查函数；nil 时用测试库真实连接池
 	dbPing func(ctx context.Context) error
+	// deployGitOpsServices 装配部署链路的 GitOps 服务依赖（接管干跑校验用）
+	deployGitOpsServices bool
+	// deploySvcHook 部署服务装配钩子（并发上限等非路由配置的测试注入点）
+	deploySvcHook func(*service.DeploymentService)
+	// oauth2 OAuth2 配置（SSO 身份绑定接口测试）；nil 时 OAuth2 未启用
+	oauth2 *config.OAuth2Config
 }
 
 type testServerOption func(*testServerConfig)
+
+func withDeployGitOpsServices() testServerOption {
+	return func(c *testServerConfig) { c.deployGitOpsServices = true }
+}
+
+func withDeploySvcHook(hook func(*service.DeploymentService)) testServerOption {
+	return func(c *testServerConfig) { c.deploySvcHook = hook }
+}
 
 func withRegistryManager(m *registry.Manager) testServerOption {
 	return func(c *testServerConfig) { c.registryMgr = m }
@@ -165,6 +175,9 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	cfg.Jenkins.URL = testCfg.jenkinsURL
 	cfg.GitHook.Secret = testCfg.gitSecret
 	cfg.OpenCallback.Token = testCfg.openCallbackToken
+	if testCfg.oauth2 != nil {
+		cfg.OAuth2 = *testCfg.oauth2
+	}
 	userRepo := repository.NewUserRepository(testDB)
 	appRepo := repository.NewApplicationRepository(testDB)
 	envRepo := repository.NewEnvironmentRepository(testDB)
@@ -197,43 +210,61 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
-	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsTestClient))
+	if testCfg.deploySvcHook != nil {
+		testCfg.deploySvcHook(deploySvc)
+	}
+	if testCfg.deployGitOpsServices {
+		// 接管应用部署链路专用装配（对齐 main.go 生产装配）：
+		// 干跑校验依赖 GitOps 发布服务与模板仓配置；普通测试场景不装配，
+		// 避免应用创建路径引入 GitOps 初始化副作用
+		appSvc.SetGitLabRepositories(repository.NewGitLabRepoRepository(testDB))
+		deploySvc.SetApplicationService(appSvc)
+	}
+	// 对齐 main.go 生产装配：Jenkins 触发快返回后由后台回调回填构建号（批次 3.3）
+	jenkinsProvider := service.NewJenkinsProvider(jenkinsTestClient)
+	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, jenkinsProvider)
+	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
 	pipelineSvc.SetEvents(repository.NewPlatformEventRepository(testDB))
+	// GitLab 仓库接入：ListGitRefs（分支/Tag 下拉）测试数据源；未配置记录时接口按未配置拒绝
+	pipelineSvc.SetGitLabRepos(repository.NewGitLabRepoRepository(testDB))
+	pipelineApprovalSvc := service.NewPipelineApprovalService(repository.NewPipelineApprovalRepository(testDB), pipelineRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, false)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 	auditRepo := repository.NewAuditRepository(testDB)
+	auditOutboxRepo := repository.NewAuditOutboxRepository(testDB)
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(testDB), userRepo)
-	tokenSvc.SetAudit(auditRepo)
+	tokenSvc.SetAudit(auditOutboxRepo)
 	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB))
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	takeoverSvc.SetApplicationRepository(appRepo)
 	return router.New(cfg, router.Handlers{
-		Auth:        handler.NewAuthHandler(cfg, authSvc),
-		Application: handler.NewApplicationHandler(appSvc, memberSvc),
-		User:        handler.NewUserHandler(userSvc, roleSvc),
-		Environment: handler.NewEnvironmentHandler(envSvc),
-		Deployment:  handler.NewDeploymentHandler(deploySvc, memberSvc),
-		Webhook:     handler.NewWebhookHandler(deploySvc, testCfg.webhookToken),
-		Pipeline:    handler.NewPipelineHandler(pipelineSvc, memberSvc, testCfg.gitSecret, testCfg.jenkinsToken, testCfg.openCallbackToken),
-		Dashboard:   dashboard.NewHandler(dashboardSvc),
-		Approval:    handler.NewApprovalHandler(approvalSvc, memberSvc),
-		Setting:     handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:        handler.NewRoleHandler(roleSvc),
-		LDAP:        handler.NewLDAPHandler(ldapSvc),
-		Artifact:    handler.NewArtifactHandler(artifactSvc),
-		Credential:  handler.NewCredentialHandler(credentialSvc),
-		Pod:         handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
-		Audit:       handler.NewAuditHandler(auditRepo),
-		Token:       handler.NewTokenHandler(tokenSvc),
-		GitLabRepo:  handler.NewGitLabRepoHandler(gitlabRepoSvc),
-		Takeover:    handler.NewTakeoverHandler(takeoverSvc),
-		AuditRepo:   auditRepo,
-		Permission:  permSvc,
-		TokenUser:   service.NewTokenValidator(userRepo),
-		TokenAuth:   tokenSvc,
-		DBPing:      testCfg.dbPing,
+		Auth:             handler.NewAuthHandler(cfg, authSvc),
+		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
+		User:             handler.NewUserHandler(userSvc, roleSvc),
+		Environment:      handler.NewEnvironmentHandler(envSvc),
+		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
+		Webhook:          handler.NewWebhookHandler(deploySvc, testCfg.webhookToken),
+		Pipeline:         handler.NewPipelineHandler(pipelineSvc, memberSvc, testCfg.gitSecret, testCfg.jenkinsToken, testCfg.openCallbackToken),
+		PipelineApproval: handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc),
+		Dashboard:        dashboard.NewHandler(dashboardSvc),
+		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
+		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
+		Role:             handler.NewRoleHandler(roleSvc),
+		LDAP:             handler.NewLDAPHandler(ldapSvc),
+		Artifact:         handler.NewArtifactHandler(artifactSvc),
+		Credential:       handler.NewCredentialHandler(credentialSvc),
+		Pod:              handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, false),
+		Audit:            handler.NewAuditHandler(auditRepo),
+		Token:            handler.NewTokenHandler(tokenSvc),
+		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
+		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
+		AuditRecorder:    auditOutboxRepo,
+		Permission:       permSvc,
+		TokenUser:        service.NewTokenValidator(userRepo),
+		TokenAuth:        tokenSvc,
+		DBPing:           testCfg.dbPing,
 	}, testJWT)
 }
 
@@ -445,6 +476,90 @@ func TestApplicationLifecycle(t *testing.T) {
 		}
 		if n != 2 {
 			t.Fatalf("底层应保留 2 条记录（1 软删除 + 1 新建），实际 %d", n)
+		}
+	})
+}
+
+// 批次 3.8：options 轻量接口仅返回 id+name 字段、按权限过滤（非成员应用不可见）、软删应用不出现
+func TestApplicationOptions(t *testing.T) {
+	server := newTestServer(t)
+	prefix := "opts-"
+
+	createApp := func(t *testing.T, token, name string) string {
+		t.Helper()
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/applications", token, map[string]any{
+			"name":     name,
+			"git_repo": "https://git.example.com/team/" + name + ".git",
+		}), http.StatusCreated, 0)
+		var created model.Application
+		if err := json.Unmarshal(env.Data, &created); err != nil {
+			t.Fatalf("解析创建结果失败: %v", err)
+		}
+		return created.ID
+	}
+
+	alphaID := createApp(t, developerTok, prefix+"alpha")
+	betaID := createApp(t, developerTok, prefix+"beta")
+	// admin 创建的应用 owner 是 admin，developer 非成员
+	gammaID := createApp(t, adminTok, prefix+"gamma")
+	deltaID := createApp(t, developerTok, prefix+"delta")
+
+	// collect 拉取 options 并按名字前缀过滤出本测试应用：同时断言每个元素字段集恰为 {id,name}
+	collect := func(t *testing.T, token string) map[string]string {
+		t.Helper()
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/options", token, nil), http.StatusOK, 0)
+		var rows []map[string]any
+		if err := json.Unmarshal(env.Data, &rows); err != nil {
+			t.Fatalf("解析 options 失败: %v", err)
+		}
+		out := map[string]string{}
+		for _, row := range rows {
+			if len(row) != 2 {
+				t.Fatalf("options 每项应仅含 id/name 字段，实际: %v", row)
+			}
+			if _, hasID := row["id"]; !hasID {
+				t.Fatalf("options 缺少 id 字段: %v", row)
+			}
+			if _, hasName := row["name"]; !hasName {
+				t.Fatalf("options 缺少 name 字段: %v", row)
+			}
+			id, _ := row["id"].(string)
+			name, _ := row["name"].(string)
+			if strings.HasPrefix(name, prefix) {
+				out[id] = name
+			}
+		}
+		return out
+	}
+
+	t.Run("admin全量应用且字段仅id加name", func(t *testing.T) {
+		opts := collect(t, adminTok)
+		if len(opts) != 4 {
+			t.Fatalf("admin 应见 4 个 opts-* 应用，实际 %d: %v", len(opts), opts)
+		}
+		if opts[alphaID] != prefix+"alpha" || opts[betaID] != prefix+"beta" || opts[gammaID] != prefix+"gamma" || opts[deltaID] != prefix+"delta" {
+			t.Fatalf("id→name 映射不符: %v", opts)
+		}
+	})
+
+	t.Run("member仅参与应用", func(t *testing.T) {
+		opts := collect(t, developerTok)
+		// developer 是 alpha/beta/delta 的 owner 成员；gamma 非成员不可见
+		if len(opts) != 3 {
+			t.Fatalf("dev 应见 3 个参与应用，实际 %d: %v", len(opts), opts)
+		}
+		if _, ok := opts[gammaID]; ok {
+			t.Fatal("非成员应用不应出现在 options")
+		}
+	})
+
+	t.Run("软删应用不出现", func(t *testing.T) {
+		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/applications/"+deltaID, adminTok, nil), http.StatusOK, 0)
+		for _, tok := range []string{adminTok, developerTok} {
+			opts := collect(t, tok)
+			if _, ok := opts[deltaID]; ok {
+				t.Fatalf("软删应用不应出现在 options: %v", opts)
+			}
 		}
 	})
 }

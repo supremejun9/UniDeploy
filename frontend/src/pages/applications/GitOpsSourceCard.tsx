@@ -1,0 +1,70 @@
+import { BranchesOutlined } from '@ant-design/icons'
+import { Typography } from 'antd'
+import GlassCard from '../../components/ui/GlassCard'
+import { CardTitle, CodeValue, InfoRow, TextValue } from './fields'
+import type { Application } from '../../types/application'
+
+interface GitOpsSourceCardProps {
+  app: Application
+  /** ArgoCD 控制台中该应用的 URL（环境 argocd_url + 应用名），为空时不可跳转 */
+  argocdUrl?: string
+}
+
+/** 右卡「GitOps 配置」：ArgoCD 应用（可跳转）/ GitOps 仓库 / 分支 / Chart 路径 / Values 路径 / 默认副本数；
+ * 标题旁标注 ArgoCD 项目。环境与命名空间在页头已展示，此处不再重复。 */
+export default function GitOpsSourceCard({ app, argocdUrl }: GitOpsSourceCardProps) {
+  const binding = app.takeover ?? app.gitops
+  const locations = app.deployment_locations ?? []
+  const boundEnv = binding
+    ? (locations.find((l) => l.environment_id === binding.environment_id)?.environment_name ??
+      binding.environment_id ??
+      '')
+    : ''
+  const argoProject = app.takeover ? app.takeover.project : boundEnv
+  const argoApp = app.takeover ? app.takeover.argocd_application : boundEnv ? `${app.name}-${boundEnv}` : ''
+
+  return (
+    <GlassCard
+      title={<CardTitle icon={<BranchesOutlined style={{ color: '#9333EA' }} />} text="GitOps 配置" />}
+      extra={
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          ArgoCD 项目：{argoProject || '-'}
+        </Typography.Text>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
+        <InfoRow label="ArgoCD 应用">
+          {argoApp ? (
+            argocdUrl ? (
+              <CodeValue value={argoApp} href={argocdUrl} />
+            ) : (
+              <TextValue value={argoApp} />
+            )
+          ) : (
+            <Typography.Text type="secondary">-</Typography.Text>
+          )}
+        </InfoRow>
+        <InfoRow label="GitOps 仓库">
+          <CodeValue value={binding?.repo_url} href={binding?.repo_url} />
+        </InfoRow>
+        <InfoRow label="分支">
+          <CodeValue value={binding?.revision} />
+        </InfoRow>
+        <InfoRow label="Chart 路径">
+          <CodeValue value={binding?.chart_path} />
+        </InfoRow>
+        <InfoRow label="Values 路径">
+          <CodeValue value={binding?.values_path} />
+        </InfoRow>
+        <InfoRow label="默认副本数">
+          <CodeValue value={String(app.default_replicas)} />
+        </InfoRow>
+      </div>
+      {!binding ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
+          未绑定独立 GitOps 仓库，部署由平台流程统一管理
+        </Typography.Text>
+      ) : null}
+    </GlassCard>
+  )
+}

@@ -179,10 +179,10 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
-// BuildJob 触发一次参数化构建，返回构建号。
-// Jenkins 触发后进入队列，Location 头携带队列地址；客户端会等待队列分配构建号（最长约 10s），
-// 超时仍未分配则返回 0（调用方可用 GetLastBuild 兜底定位）。
-func (c *Client) BuildJob(ctx context.Context, jobName string, parameters map[string]string) (int, error) {
+// SubmitBuild 提交构建并立即返回队列 URL（批次 3.3 快返回）：
+// 不等待 queue→executable 解析，构建号由后台 ResolveQueue 或轮询 GetLastBuild 兜底回填；
+// Jenkins 未返回 Location 头时返回 ("", nil)（调用方保持轮询兜底路径）
+func (c *Client) SubmitBuild(ctx context.Context, jobName string, parameters map[string]string) (string, error) {
 	hasParams := len(parameters) > 0
 	var body io.Reader
 	if hasParams {
@@ -194,7 +194,7 @@ func (c *Client) BuildJob(ctx context.Context, jobName string, parameters map[st
 	}
 	cfg := c.snapshot()
 	if cfg.baseURL == "" {
-		return 0, ErrNotConfigured
+		return "", ErrNotConfigured
 	}
 	path := jobPath(jobName)
 	if hasParams {
@@ -204,7 +204,7 @@ func (c *Client) BuildJob(ctx context.Context, jobName string, parameters map[st
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.baseURL+path, body)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	if hasParams {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -215,21 +215,27 @@ func (c *Client) BuildJob(ctx context.Context, jobName string, parameters map[st
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// 网络层失败：摘要取底层错误文本（已脱敏），原因来源为平台推断
-		return 0, newTriggerError(0, http.MethodPost, path, "", nil, err)
+		return "", newTriggerError(0, http.MethodPost, path, "", nil, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		// 保留 Jenkins 返回的具体错误正文（脱敏、限量），不再只留状态码
-		body, truncated := readErrorBody(resp)
-		terr := newTriggerError(resp.StatusCode, http.MethodPost, path, resp.Header.Get("Content-Type"), body, sentinelByStatus(resp.StatusCode))
+		errBody, truncated := readErrorBody(resp)
+		terr := newTriggerError(resp.StatusCode, http.MethodPost, path, resp.Header.Get("Content-Type"), errBody, sentinelByStatus(resp.StatusCode))
 		terr.Truncated = truncated || terr.Truncated
-		return 0, terr
+		return "", terr
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.Header.Get("Location"), nil
+}
 
-	queueURL := resp.Header.Get("Location")
-	if queueURL == "" {
-		return 0, nil
+// BuildJob 触发一次参数化构建，返回构建号（兼容组合：提交 + 等待解析构建号）。
+// Jenkins 触发后进入队列，Location 头携带队列地址；客户端会等待队列分配构建号（最长约 10s），
+// 超时仍未分配则返回 0（调用方可用 GetLastBuild 兜底定位）。
+func (c *Client) BuildJob(ctx context.Context, jobName string, parameters map[string]string) (int, error) {
+	queueURL, err := c.SubmitBuild(ctx, jobName, parameters)
+	if err != nil || queueURL == "" {
+		return 0, err
 	}
 	return c.resolveQueue(ctx, queueURL)
 }
@@ -273,6 +279,11 @@ func (c *Client) resolveQueue(ctx context.Context, queueURL string) (int, error)
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// ResolveQueue 导出包装（批次 3.3）：对已提交构建的 queue URL 解析构建号
+func (c *Client) ResolveQueue(ctx context.Context, queueURL string) (int, error) {
+	return c.resolveQueue(ctx, queueURL)
 }
 
 type buildResponse struct {

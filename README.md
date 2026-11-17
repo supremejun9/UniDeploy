@@ -7,7 +7,7 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 | 能力 | 说明 |
 | --- | --- |
 | 应用部署 | 选择应用与镜像 Tag 一键部署；ArgoCD Application 自动创建/更新，部署状态 5s 轮询 + SSE 秒级回传，资源树 / Pod 日志 / Web 终端原位排查 |
-| 流水线构建 | Jenkins 集成：手动触发 / Git push 自动构建（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
+| 流水线构建 | Jenkins 与原生构建双引擎 + **DAG 可视化编排**（画布拖拽、并行分支、变量优先级、运行定义冻结、租约接管）：手动触发 / Git push 自动构建（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
 | 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 rollback_from 新记录） |
 | 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，生产环境角色限制 |
 | 审批流 | 单级 / 多级审批链（any/all 模式）、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |
@@ -23,23 +23,41 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 
 ## 架构总览
 
-```
-Web UI (React)
-   │  HTTPS
-   ▼
-Frontend Nginx ──/api 反代──▶ Backend (Go, 可 2 副本)
-                                │            │
-                    ┌───────────┤            ├── PostgreSQL 15（数据）
-                    │           │            └── Redis（票据/限流/GitOps 锁，多副本必配）
-          ┌─────────┼─────────┬───────────┐
-          ▼         ▼         ▼           ▼
-       ArgoCD    Jenkins    K8s API    GitLab / Harbor / SWR
-      (部署/GitOps) (构建)  (Pod/日志/终端)  (模板仓/镜像)
+```mermaid
+flowchart LR
+    user["开发者 / 运维 / 审批人"]
+    subgraph unideploy["UniDeploy"]
+        fe["Web UI (React)"]
+        be["Backend (Go, 双副本 + Lease 选主)"]
+    end
+    subgraph deps["数据与状态"]
+        pg[("PostgreSQL 15")]
+        rd[("Redis")]
+        s3[("对象存储 S3")]
+    end
+    git["GitLab（模板仓 / values）"]
+    registry["镜像仓库"]
+    jenkins["Jenkins（可选构建）"]
+    argocd["ArgoCD"]
+    k8s["目标 K8s 集群"]
+    notify["钉钉 / 飞书 / 企业微信"]
+
+    user --> fe --> be
+    be --> pg
+    be --> rd
+    be --> s3
+    be --> git
+    be --> registry
+    be --> jenkins
+    be --> argocd
+    be --> k8s
+    be --> notify
+    argocd --> k8s
 ```
 
-- **leader 副本**（K8s Lease 选主）：部署/构建状态轮询、审批过期扫描、outbox 派发、保留策略清理等后台任务单 leader 执行
+- **leader 副本**（K8s Lease 选主）：部署/构建恢复、DAG 租约接管、审批过期、outbox/事件派发、保留清理、终态 reconciler、环境探活等后台任务单 leader 执行
 - **全部副本**：无状态 HTTP / WS / SSE 服务；未配置 Redis 或非 K8s 环境自动降级单实例
-- 详细架构与设计文档见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，PlantUML 源图见 [架构图/](架构图/)
+- 全套架构图（系统上下文 / 组件分层 / 部署链路时序 / 部署与审批状态机 / ER / 部署拓扑等 12 张，mermaid）见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ## 快速开始
 
@@ -96,36 +114,51 @@ UniDeploy/
 │   │                             #   eventbus/poller/leader/dashboard/handler/service/
 │   │                             #   repository/model/router/middleware/metrics 等）
 │   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt）
-│   ├── migrations/0001~0038      # 全量建表与变更脚本（幂等；0033+ 为 CONCURRENTLY 索引，漂移门禁测试锁定）
+│   ├── migrations/0001~0055     # 全量建表与变更脚本（幂等；0033+ 为 CONCURRENTLY 索引，漂移门禁测试锁定）
 │   └── tests/                    # integration（真实 PG + 模拟 K8s/ArgoCD/Jenkins）/ e2e 冒烟
 ├── frontend/                     # React 前端（Vite 构建，src/{api,components,pages,router,stores,types}）
 ├── deploy/                       # 部署全套
 │   ├── docker-compose.yml        # 生产 Compose（PG + Redis + backend + frontend + 监控栈）
 │   ├── compose.local.yml         # 本地模式覆盖（配合 start-local.sh）
 │   ├── start-local.sh            # macOS 一键启动
-│   ├── k8s/                      # Kustomize base（backend 2 副本/PDB/Redis/PG StatefulSet/备份 CronJob）
+│   ├── k8s/                      # Kustomize base（backend 2 副本/PDB/Redis/PG StatefulSet/备份 CronJob/restore Job/NetworkPolicy/native-builder 隔离）
 │   ├── overlays/{dev,prod}       # 环境差异化配置（CI 注入 GHCR 镜像 tag）
 │   ├── prometheus/ alertmanager/ # 抓取配置 + 告警规则（promtool 校验进 CI）
 │   └── macos/                    # launchd 集群路由刷新
 ├── scripts/                      # upload-templates.sh / gen-templates.sh / db-backup（备份演练）
 ├── templates-seed/               # 4 套 Helm 模板种子（java-springboot/go-generic/node-generic/generic）
 ├── docs/                         # 产品与运维文档（见下方索引）
-└── 架构图/                        # PlantUML 源图（整体架构/部署高可用/ER/审批状态机/时序图）
+│   └── archive/                  # 已完成记录归档（演练记录/评审结论/SDD 计划，只留痕不维护）
 ```
 
 ## 文档索引
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计：接管链路、环境模型、部署状态机、GitOps 并发防线 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构文档 + 全套 mermaid 架构图（上下文/组件/时序/状态机/ER/部署拓扑/备份链） |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署文档：Compose / 原生 systemd / K8s、HTTPS、备份恢复、告警验证、安全清单 |
+| [docs/UAT_LAUNCH_PLAN.md](docs/UAT_LAUNCH_PLAN.md) | UAT 投产线与 UAT/生产双线口径 |
+| [docs/PRODUCTION_READINESS_PLAN.md](docs/PRODUCTION_READINESS_PLAN.md) | 生产就绪总路线图（E1～E7 门槛与逐项落地状态） |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 用户手册：页面操作指引 |
+| [docs/APP_ONBOARDING.md](docs/APP_ONBOARDING.md) | 应用接入 Onboarding：接入前清单、步骤与验收 |
+| [docs/WEBHOOK_EVENTS.md](docs/WEBHOOK_EVENTS.md) | 出站 Webhook / 事件契约：topic、payload、HMAC 验签、重试语义 |
+| [docs/UPGRADE_RUNBOOK.md](docs/UPGRADE_RUNBOOK.md) | 平台自身升级 Runbook：前置检查、备份、回滚 |
+| [docs/DAG_NODE_REFERENCE.md](docs/DAG_NODE_REFERENCE.md) | DAG 节点 config 字段参考（7 种节点） |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发与提交规范、测试约定 |
+| [frontend/DESIGN.md](frontend/DESIGN.md) | 前端设计规范：令牌、组件、暗色、测试坑 |
 | [docs/TAKEOVER_OPERATIONS.md](docs/TAKEOVER_OPERATIONS.md) | 存量接管运维手册 |
 | [docs/TAKEOVER_GO_LIVE_CHECKLIST.md](docs/TAKEOVER_GO_LIVE_CHECKLIST.md) | 接管上线检查清单 |
 | [docs/takeover-manual-verification.md](docs/takeover-manual-verification.md) | 接管手动验证手册 |
+| [docs/MULTI_REPLICA_VERIFICATION.md](docs/MULTI_REPLICA_VERIFICATION.md) | 多副本部署验证操作手册 |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 故障排查手册 |
+| [docs/RESTORE_DRILL.md](docs/RESTORE_DRILL.md) | 备份恢复演练记录（季度持续追加） |
+| [docs/K6_BASELINE.md](docs/K6_BASELINE.md) | k6 性能回归基线 |
+| [docs/PLATFORM_SNAPSHOT.md](docs/PLATFORM_SNAPSHOT.md) | 平台全景快照（模块/迁移/端点/指标/测试矩阵） |
+| [docs/PIPELINE_DAG_DESIGN.md](docs/PIPELINE_DAG_DESIGN.md) | 流水线 DAG 设计（已实现） |
 | [docs/api-token-example.md](docs/api-token-example.md) | 个人 API Token 调用示例 |
 | [docs/application-template-values.md](docs/application-template-values.md) | 部署模板 values 编辑说明 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
+| [docs/archive/](docs/archive/) | 已完成记录归档（演练/评审/SDD 计划，只留痕） |
 | [backend/internal/docs/](backend/internal/docs/) | Swagger 生成的 OpenAPI 规范（随代码提交） |
 
 ## API
@@ -164,49 +197,53 @@ cd backend && swag init -g cmd/server/main.go -o internal/docs --parseDependency
 
 ## 安全设计
 
-- 密码 bcrypt 哈希；JWT（HS256）默认 24h，经 HttpOnly + SameSite=Strict Cookie 下发；改密/删号后旧 Token 立即失效（token_version 吊销）
+- 密码 bcrypt 哈希；**短效 JWT + jti 会话吊销**：登出即 401、续期轮换、禁用/改密按策略全量吊销，Redis 故障鉴权 fail-closed（503）；WS 票据同口径校验
+- OAuth2 以 issuer + subject 唯一绑定外部身份，同名不串号、改名不新建账号
 - 敏感字段（kubeconfig / ArgoCD Token / LDAP 密码 / 通知 secret / Jenkins Token / 华为云 SK）AES-256-GCM 加密落库，接口不回显；密钥轮换用 `cmd/reencrypt`（支持 dry-run，单事务回写）
-- RBAC（24 权限点）+ 应用成员归属双层：非成员对应用维度全链路接口统一 404（不泄露存在性）
+- RBAC（24 权限点）+ 应用成员归属双层：非成员对应用维度全链路接口统一 404（不泄露存在性）；生产部署/回滚按显式权限判定，未知角色默认拒绝
 - 登录限流：账号 + IP 双维度，5 次失败锁 15 分钟；配置 Redis 后多副本共享
-- 镜像仓库客户端 SSRF 防护：端点黑名单 + DNS 解析复查（防 rebinding）+ 重定向逐跳校验
+- 出站外呼统一 `netguard` 三段校验（入口 / 重定向 / 拨号）：内网、回环、云元数据、CGNAT、DNS rebinding 全拒绝
+- release 模式配置强校验：DB TLS sslmode、S3 凭证、`INIT_ADMIN_PASSWORD` 弱默认/占位值、`METRICS_TOKEN` 缺失一律拒绝启动
 - 生产环境 Pod 运维操作（日志/终端/网络探测）默认全局禁用（`POD_PROD_OPERATIONS_ENABLED=true` 开启）
-- 审计覆盖 30+ 写路由（含失败操作）、登录成败、Pod 终端会话与审计导出行为本身；保留天数可配
-- 所有 Webhook / 回调令牌恒时比较，未配置一律 401；OAuth2 state 防 CSRF
+- 审计走可靠 outbox（请求内同步入队、幂等投递、退避补派、积压指标），覆盖 30+ 写路由（含失败操作）与 API Token 首次使用；保留天数可配
+- 所有 Webhook / 回调令牌恒时比较，未配置一律 401；Webhook 投递按投递 ID 重放防护；OAuth2 state 防 CSRF
 
 ## 测试与质量
 
 ```bash
-# 后端
-cd backend && go vet ./... && gofmt -l . && go test -race ./...
+# 后端（默认并行，每测试包独立 schema ut_<pkg>，见 internal/testdb）
+cd backend && go vet ./... && go test ./... && go test -tags=e2e ./tests/e2e
 
 # 前端
 cd frontend && npm run lint && npm test && npm run build
 ```
 
-- 集成测试（`backend/tests/integration`）走完整 HTTP 栈，需 PostgreSQL `test_db`：
-  `TEST_DB_URL="host=127.0.0.1 port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable" go test ./tests/integration`
-  （连不上即失败防"假绿"；本地跳过设 `UNIDEPLOY_SKIP_INTEGRATION=1`）
+- 测试库默认连 `postgres://unideploy:unideploy@localhost:5432/test_db`（可用 `TEST_DB_URL` 覆盖）；每测试包持 advisory lock 重置独立 schema（`ut_service`/`ut_integration`/`ut_e2e` 等），迁移失败判致命、库不可达才跳过——**不再需要 `-p 1` 串行**
+- 集成测试（`backend/tests/integration`）走完整 HTTP 栈（真实 PG + 模拟 K8s/ArgoCD/Jenkins）
 - schema 漂移门禁：同一模型分别跑 SQL 迁移与 GORM AutoMigrate，逐表比对，漂移即 CI 失败
-- e2e 冒烟（`backend/tests/e2e`）：进程内全链路 登录 → 构建 → 审批 → 部署 → 回滚
-- 前端：Vitest 单测 + Playwright 冒烟（`frontend/e2e`）
-- CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / `-race` 测试 / 漂移比对 / 覆盖率门禁 / promtool 与 kubeconform 配置扫描 / 前端 lint+test+build；`main` 分支全绿后自动构建并推送 GHCR 镜像
+- e2e 冒烟（`backend/tests/e2e`）：进程内全链路 登录 → 构建 → 审批 → 部署 → 回滚，纳入发布门禁
+- 前端：Vitest 单测（551 例）+ Playwright 冒烟（`frontend/e2e`）
+- CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / trivy / `-race` 默认并行测试 / 漂移比对 / 覆盖率门禁 / promtool 与 `kubeconform -strict`（全 overlay + 负向样例）/ 前端 lint+test+build / npm audit 阻断；E2E 门禁通过后 `main` 才构建推送 GHCR 镜像
+- 当前基线（2026-11-16）：后端 44 包默认并行全绿（integration 335.9s）+ e2e 12.3s；前端 551 用例 / tsc / eslint 0 错误
 
 ## 数据库迁移
 
-- 开发环境：`DB_AUTO_MIGRATE=true`（默认），GORM 自动建表
-- 生产环境：`DB_AUTO_MIGRATE=false`，按序执行 `backend/migrations/`（当前 0001~0038，全部幂等脚本；0028、0029 已合并原同号文件，无重号；0033 起的索引迁移用 CONCURRENTLY 不锁写，需逐文件单语句执行，不能包在事务里）
+- 开发、compose、生产统一使用内嵌 SQL 迁移：默认 `DB_AUTO_MIGRATE=false`、`DB_MIGRATE_ENABLED=true`，启动时按 `schema_migrations` 只执行未应用版本；多副本启动由数据库 advisory lock 串行化
+- `DB_AUTO_MIGRATE=true` 会拒绝启动；GORM AutoMigrate 仅供测试建库与模型漂移比对。仅当 schema 由外部流程管理时，才显式设置 `DB_MIGRATE_ENABLED=false`
+- 无版本表的存量库首次接管会重放全部历史 SQL，包括数据回填；升级前备份并在数据库副本演练，详见部署文档「数据库迁移」
 - 新增表/字段必须同时补迁移文件，漂移门禁测试与 CI 会拦截不同步的改动
 
 ## 在途记录清理策略
 
 - 部署记录停留在 pending/running/approved 超过 `DEPLOYMENT_STALE_THRESHOLD_DAYS`（默认 7 天，0=关闭）即视为悬挂：进程多次重启后轮询跟踪已丢失，记录会永久占用「同应用同环境仅一条在途」互斥索引，导致该应用该环境无法再发起部署
 - leader 后台扫描器每 1 小时执行一轮（`deployment.staleActiveCleaner`）：超期记录强制收敛为 failed（条件写，与并发轮询/Webhook 先到者生效）、落 finished_at，并经 `deployment.failed` 事件发送终态通知（钉钉/飞书/Webhook/SSE 与正常终态同链路）
+- 正常中断恢复由 `deployment.recoveryScanner`（60s，发现 42）先行收敛孤儿记录：started_at 已写走幂等 apply-and-track 恢复，未写超 pollTimeout 收敛 failed 释放互斥；staleActiveCleaner 降级为最后兜底
 - 超期基准取 `COALESCE(started_at, created_at)`：`started_at` 仅在真正开始执行后写入，审批中/待执行的记录按创建时间兜底判定
 - pending_approval 不在此清理范围：审批单由审批超时扫描（`APPROVAL_EXPIRE_HOURS`）按审批时限收敛
 - 该机制释放存量在途记录对 `git_ops_image` 轮询匹配字段的依赖（部署链路统一化第二步 C），新部署已不再写该字段
 
 ## 路线图
 
-- 灰度/金丝雀发布（对接 Argo Rollouts）
-- 制品晋级（digest 锁定部署）
-- 对象存储制品后端
+- **UAT 投产**（当前优先）：真实环境部署冒烟 → 接入应用；口径见 [docs/UAT_LAUNCH_PLAN.md](docs/UAT_LAUNCH_PLAN.md)
+- **生产上线**：E2 企业 CA → E3 真异地备份 → E4 告警送达 → E5 发现 36 闭环 → E6 有状态组件决策 → E7 变更窗口；见 [docs/PRODUCTION_READINESS_PLAN.md](docs/PRODUCTION_READINESS_PLAN.md)
+- 发布演进（生产后）：Git 发布主路径、镜像 digest 锁定、环境晋升 promote、Git revert 回滚、金丝雀/蓝绿（Argo Rollouts）、PR 预览环境

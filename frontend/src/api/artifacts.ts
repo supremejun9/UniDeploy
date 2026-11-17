@@ -28,7 +28,7 @@ export async function deleteArtifactRepository(id: string): Promise<void> {
 
 export async function listArtifacts(
   repositoryId: string,
-  params: { search?: string; page?: number; page_size?: number } = {},
+  params: { search?: string; application_id?: string; page?: number; page_size?: number } = {},
 ): Promise<Paged<Artifact>> {
   const res = await client.get<ApiEnvelope<Paged<Artifact>>, ApiEnvelope<Paged<Artifact>>>(
     `/v1/artifact-repositories/${repositoryId}/artifacts`,

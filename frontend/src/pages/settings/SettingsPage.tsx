@@ -8,6 +8,8 @@ import NotificationSettingsPage from './NotificationSettings'
 import LDAPSettingsPage from './LDAPSettings'
 import JenkinsSettingsPage from './JenkinsSettings'
 import CredentialSettingsPage from './CredentialSettings'
+import BuildCredentialSettingsPage from './BuildCredentialSettings'
+import BaseImageSettingsPage from './BaseImageSettings'
 import GitLabRepoSettingsPage from './GitLabRepoSettings'
 import RoleManagementPage from './RoleManagement'
 import UserManagementPage from './UserManagement'
@@ -29,6 +31,8 @@ export default function SettingsPage() {
           { key: 'ldap', label: 'LDAP 配置', children: <LDAPSettingsPage /> },
           { key: 'jenkins', label: 'Jenkins 配置', children: <JenkinsSettingsPage /> },
           { key: 'credentials', label: '镜像凭证', children: <CredentialSettingsPage /> },
+          { key: 'build-credentials', label: '构建凭证', children: <BuildCredentialSettingsPage /> },
+          { key: 'base-images', label: '基础镜像', children: <BaseImageSettingsPage /> },
           { key: 'gitlab', label: 'GitLab 仓库', children: <GitLabRepoSettingsPage /> },
           { key: 'roles', label: '角色管理', children: <RoleManagementPage /> },
         ]

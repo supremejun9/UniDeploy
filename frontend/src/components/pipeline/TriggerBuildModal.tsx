@@ -1,0 +1,128 @@
+import { DownOutlined } from '@ant-design/icons'
+import { Button, Form, Input, Modal, Select, Space } from 'antd'
+import type { FormInstance } from 'antd'
+import type { ApplicationGitRefs } from '../../api/applications'
+import { extractErrorMessage } from '../../api/client'
+import { ui } from '../../theme/tokens'
+import type { Pipeline } from '../../types/pipeline'
+import type { ParamPair } from './panelParamUtils'
+
+export interface TriggerFormValues {
+  /** 分支 / Tag 选择：非空时自动以 TAG 参数传给 Jenkins */
+  branch_tag?: string
+  params: ParamPair[]
+}
+
+// 分支/Tag 下拉选项：Tag 与分支分组展示，同名条目以 Tag 优先（构建场景更常用）
+function buildGitRefGroups(refs: ApplicationGitRefs | undefined) {
+  const groups: { label: string; title: string; options: { value: string; label: string }[] }[] = [
+    { label: 'Tag', title: 'Tag', options: [] },
+    { label: '分支', title: '分支', options: [] },
+  ]
+  const seen = new Set<string>()
+  for (const tag of refs?.tags ?? []) {
+    if (tag && !seen.has(tag)) {
+      seen.add(tag)
+      groups[0].options.push({ value: tag, label: tag })
+    }
+  }
+  for (const branch of refs?.branches ?? []) {
+    if (branch && !seen.has(branch)) {
+      seen.add(branch)
+      groups[1].options.push({ value: branch, label: branch })
+    }
+  }
+  return groups.filter((g) => g.options.length > 0)
+}
+
+interface TriggerBuildModalProps {
+  open: boolean
+  /** Form 实例由 Panel 持有：打开前 setFieldsValue、失败时读取 params 回填 run */
+  form: FormInstance<TriggerFormValues>
+  pipeline?: Pipeline
+  gitRefs: ApplicationGitRefs | undefined
+  gitRefsFetching: boolean
+  gitRefsError: unknown
+  submitting: boolean
+  onCancel: () => void
+  onSubmit: (values: TriggerFormValues) => void
+}
+
+export default function TriggerBuildModal({
+  open,
+  form,
+  pipeline,
+  gitRefs,
+  gitRefsFetching,
+  gitRefsError,
+  submitting,
+  onCancel,
+  onSubmit,
+}: TriggerBuildModalProps) {
+  const gitRefGroups = buildGitRefGroups(gitRefs)
+  return (
+    <Modal
+      title="触发构建"
+      open={open}
+      onCancel={onCancel}
+      onOk={() => form.submit()}
+      confirmLoading={submitting}
+      okText="触发"
+      cancelText="取消"
+      destroyOnHidden
+      width={560}
+    >
+      <p style={{ color: ui.textTertiary }}>
+        {pipeline?.provider === 'dag'
+          ? '选择分支/Tag 后自动以 TAG 触发参数传递（流水线内 TAG → BRANCH → 默认分支依次回退）：'
+          : '选择分支/Tag 后自动以 TAG 参数传给 Jenkins；留空的参数将使用流水线默认值：'}
+        {pipeline ? JSON.stringify(pipeline.jenkins_params ?? {}) : '-'}
+      </p>
+      <Form<TriggerFormValues> form={form} layout="vertical" onFinish={onSubmit}>
+        <Form.Item
+          name="branch_tag"
+          label="分支 / Tag"
+          extra={
+            gitRefsError
+              ? `分支/Tag 列表读取失败：${extractErrorMessage(gitRefsError)}；可在下方手动添加 TAG 参数`
+              : '从源码仓库分支与 Tag 中选择，选中值自动作为 TAG 构建参数'
+          }
+        >
+          <Select
+            showSearch
+            allowClear
+            optionFilterProp="label"
+            loading={gitRefsFetching}
+            placeholder={gitRefsFetching ? '正在读取分支/Tag 列表' : '选择分支或 Tag（可选）'}
+            options={gitRefGroups}
+            notFoundContent={gitRefsFetching ? '加载中' : '暂无可选分支/Tag'}
+          />
+        </Form.Item>
+        <Form.Item label="覆盖参数" style={{ marginBottom: 0 }}>
+          <Form.List name="params">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map((field) => (
+                  <Space key={field.key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
+                    <Form.Item name={[field.name, 'key']} noStyle>
+                      <Input placeholder="参数名" style={{ width: 180 }} />
+                    </Form.Item>
+                    <Form.Item name={[field.name, 'value']} noStyle>
+                      <Input placeholder="值" style={{ width: 220 }} />
+                    </Form.Item>
+                    <Button type="text" danger onClick={() => remove(field.name)}>
+                      删除
+                    </Button>
+                  </Space>
+                ))}
+                <Button type="dashed" block icon={<DownOutlined />} onClick={() => add({ key: '', value: '' })}>
+                  添加参数
+                </Button>
+              </>
+            )}
+          </Form.List>
+        </Form.Item>
+      </Form>
+    </Modal>
+  )
+}

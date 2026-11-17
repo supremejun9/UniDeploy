@@ -69,13 +69,13 @@ beforeEach(() => {
   useAuthStore.getState().setPermissions(['applications:view', 'applications:delete'])
 })
 
-// 全局 stub 的 matchMedia 恒为 false，responsive 列（md 断点）会被隐藏；
-// 此处按 min-width 命中规则覆盖，保证 md 列正常渲染
+// 全局 stub 的 matchMedia 恒为 false，responsive 列（md/lg 断点）会被隐藏；
+// 此处按 min-width 命中规则覆盖，保证 md/lg 列（含资源限制列 LimitsCell）正常渲染
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     value: (query: string) => ({
-      matches: /min-width:\s*(576|768)px/.test(query),
+      matches: /min-width:\s*(576|768|992)px/.test(query),
       media: query,
       onchange: null,
       addListener: () => {},
@@ -158,7 +158,8 @@ describe('删除应用的 ArgoCD 选择', () => {
   })
   it.each([false, true])('仅在用户勾选时删除 ArgoCD：%s', async (cleanup) => {
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }))
+    // 全量并发跑时首屏渲染慢于默认 1s 超时，放宽到 5s
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
     const dialog = await screen.findByRole('dialog')
     const checkbox = within(dialog).getByRole('checkbox')
     await waitFor(() => expect(checkbox).toBeEnabled())
@@ -170,8 +171,131 @@ describe('删除应用的 ArgoCD 选择', () => {
   it('清单读取失败时明确提示并禁用 ArgoCD 删除选项', async () => {
     vi.mocked(listManagedArgoApps).mockRejectedValue(new Error('offline'))
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }))
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
     expect(await screen.findByRole('alert')).toHaveTextContent('ArgoCD 应用清单加载失败')
     expect(screen.getByRole('checkbox')).toBeDisabled()
+  })
+})
+
+describe('状态 Tab 与运行副本列', () => {
+  it('Tab 计数来自 status_counts，点击后请求携带 status 参数', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({})],
+      total: 4,
+      page: 1,
+      page_size: 10,
+      status_counts: { total: 4, healthy: 3, unhealthy: 1 },
+    })
+    renderPage()
+    const user = userEvent.setup()
+    expect(await screen.findByText('全部应用 (4)')).toBeInTheDocument()
+    expect(screen.getByText('运行正常 (3)')).toBeInTheDocument()
+    expect(screen.getByText('异常告警 (1)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /异常告警/ }))
+    await waitFor(() =>
+      expect(listApplications).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'unhealthy', page: 1, with_runtime: true }),
+      ),
+    )
+  })
+
+  it('未提供 status_counts 时 Tab 不显示计数', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({})],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText(/全部应用/)).toBeInTheDocument()
+    expect(screen.queryByText(/全部应用 \(/)).not.toBeInTheDocument()
+  })
+
+  it('异常应用 Ready 红色高亮且整行带告警背景，健康应用绿色显示', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({
+          id: 'a-bad',
+          name: 'unideploy',
+          runtime_status: {
+            desired_replicas: 1,
+            ready_replicas: 0,
+            status: 'unhealthy',
+            locations: [
+              {
+                environment_name: 'dev',
+                namespace: 'default',
+                desired_replicas: 1,
+                ready_replicas: 0,
+                not_found: false,
+              },
+            ],
+          },
+        }),
+        app({
+          id: 'a-ok',
+          name: 'office-bpm',
+          runtime_status: {
+            desired_replicas: 1,
+            ready_replicas: 1,
+            status: 'healthy',
+            locations: [
+              {
+                environment_name: 'dev',
+                namespace: 'kr-local',
+                desired_replicas: 1,
+                ready_replicas: 1,
+                not_found: false,
+              },
+            ],
+          },
+        }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('0 / 1')).toBeInTheDocument()
+    expect(screen.getByText('1 / 1')).toBeInTheDocument()
+    const badRow = screen.getByText('unideploy').closest('tr')
+    expect(badRow).toHaveClass('ud-row-bad')
+    // 状态灯：异常红点呼吸 + 健康绿点
+    expect(badRow!.querySelector('.app-status-dot.is-unhealthy')).not.toBeNull()
+    expect(screen.getByText('office-bpm').closest('tr')!.querySelector('.app-status-dot.is-healthy')).not.toBeNull()
+    // 请求默认携带运行状态装配参数
+    expect(listApplications).toHaveBeenCalledWith(expect.objectContaining({ with_runtime: true }))
+  })
+})
+
+describe('资源限制列对残缺快照的容错', () => {
+  // 库内快照可能残缺（如空对象 `{}`，Go 序列化后 containers=null）：
+  // LimitsCell 不能假定 containers 字段存在，整页崩溃（ErrorBoundary 兜底）是回归
+  it('deployment_config.containers 为 null 时显示未同步，不崩溃', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({ deployment_config: { replicas: 1, containers: null as unknown as [] } }),
+        app({ id: 'a2', name: 'app-b' }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    expect(screen.getByText('app-b')).toBeInTheDocument()
+    expect(screen.getAllByText('未同步').length).toBeGreaterThan(0)
+  })
+
+  it('快照缺失（undefined）时同样显示未同步', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({})],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    expect(screen.getByText('未同步')).toBeInTheDocument()
   })
 })

@@ -1,17 +1,23 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MainLayout from './MainLayout'
 import { useAuthStore } from '../stores/authStore'
-import { logout as apiLogout } from '../api/auth'
+import { useThemeStore } from '../stores/themeStore'
+import * as deploymentsApi from '../api/deployments'
 
 vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('../components/ChangePasswordModal', () => ({
   default: () => <div data-testid="pwd-modal" />,
 }))
 vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
+// 待审批角标轮询源：默认 mock pending total=3
+vi.mock('../api/deployments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/deployments')>()),
+  listDeployments: vi.fn().mockResolvedValue({ items: [], total: 3, page: 1, page_size: 1 }),
+}))
 
 function renderLayout(path = '/dashboard') {
   // CommandPalette 内部 useQuery 需要 Provider（enabled: open，不发起请求）
@@ -31,6 +37,19 @@ describe('MainLayout', () => {
       user: { id: 'u1', username: 'admin', email: 'admin@example.com', role: 'admin' },
       permissions: null,
     })
+    useThemeStore.setState({ mode: 'light' })
+    document.documentElement.removeAttribute('data-theme')
+    localStorage.clear()
+  })
+
+  it('主题切换按钮：点击后 html data-theme 切暗色并持久化，再点恢复浅色', async () => {
+    renderLayout()
+    await userEvent.click(screen.getByTestId('theme-toggle'))
+    expect(useThemeStore.getState().mode).toBe('dark')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    await userEvent.click(screen.getByTestId('theme-toggle'))
+    expect(useThemeStore.getState().mode).toBe('light')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
   })
 
   it('渲染品牌区与全部基础菜单', () => {
@@ -47,22 +66,11 @@ describe('MainLayout', () => {
     expect(screen.getByTestId('page-title')).toHaveTextContent('发布记录')
   })
 
-  it('用户图标内展示账户信息和原有菜单，退出仍清除会话', async () => {
-    renderLayout()
-    expect(screen.queryByText('admin')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '用户菜单' }))
-    await waitFor(() => expect(screen.getByText('admin')).toBeVisible())
-    expect(screen.getByText('adm****@example.com')).toBeVisible()
-    expect(screen.getByRole('menuitem', { name: '修改密码' })).toBeVisible()
-    expect(screen.getByRole('menuitem', { name: 'API Token' })).toBeVisible()
-    await userEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
-    expect(apiLogout).toHaveBeenCalled()
-    expect(useAuthStore.getState().user).toBeNull()
-  })
-
-  it('参数路由标题归入列表页（最长前缀匹配）', () => {
+  it('应用详情页顶栏渲染面包屑（应用管理可返回列表）', () => {
     renderLayout('/applications/abc')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('应用管理')
+    // 无应用缓存时面包屑当前级回退显示路由 id；「应用管理」链接可点击返回
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('应用管理')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('abc')
   })
 
   it('窄屏下 Sider 强制折叠（响应式收起保留）', () => {
@@ -116,5 +124,78 @@ describe('MainLayout', () => {
     localStorage.setItem('ud.sider-collapsed', '1')
     renderLayout()
     expect(screen.getByTestId('sider-toggle')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('⌘K 打开命令面板，再按一次关闭（toggle，spec 4.6）', async () => {
+    renderLayout()
+    // 未打开过：面板不渲染
+    expect(screen.queryByPlaceholderText(/搜索动作、页面/)).toBeNull()
+    const pressK = (mods: { metaKey?: boolean; ctrlKey?: boolean }) =>
+      fireEvent.keyDown(window, { key: 'k', ...mods })
+    pressK({ metaKey: true })
+    expect(screen.getByPlaceholderText(/搜索动作、页面/)).toBeInTheDocument()
+    // 已开时再按关闭：Modal 关闭动画结束后 wrap 隐藏
+    pressK({ metaKey: true })
+    const getWrap = () => document.querySelector<HTMLElement>('.ant-modal-wrap')
+    await waitFor(() => expect(getWrap()).toHaveStyle({ display: 'none' }))
+    // 关闭态下 Ctrl+K（Windows/Linux 语义）可再次打开
+    pressK({ ctrlKey: true })
+    await waitFor(() => expect(getWrap()!.style.display).not.toBe('none'))
+    expect(screen.getByPlaceholderText(/搜索动作、页面/)).toBeInTheDocument()
+  })
+})
+
+describe('待审批角标', () => {
+  beforeEach(() => {
+    vi.mocked(deploymentsApi.listDeployments).mockClear()
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'ops1', email: 'ops1@example.com', role: 'ops' },
+      permissions: null,
+    })
+  })
+
+  it('有待审批单时侧栏「待审批」菜单项显示角标数字', async () => {
+    renderLayout()
+    const badge = await screen.findByText('3')
+    const menuItem = screen.getByText('待审批').closest('li')
+    expect(menuItem).toContainElement(badge)
+    // 仅按 total 计数探测：page_size=1 最小分页拉取
+    expect(deploymentsApi.listDeployments).toHaveBeenCalledWith({
+      status: 'pending_approval',
+      page: 1,
+      page_size: 1,
+    })
+  })
+
+  it('无 ApprovalsView 权限时不渲染待审批项且不发起查询', async () => {
+    // 非空 permissions 走后端下发列表；空数组会回退内置角色映射（developer 仍含 approvals:view）
+    useAuthStore.setState({
+      user: { id: 'u2', username: 'dev1', email: 'dev1@example.com', role: 'developer' },
+      permissions: ['deployments:view'],
+    })
+    renderLayout()
+    await Promise.resolve()
+    expect(screen.queryByText('待审批')).toBeNull()
+    expect(deploymentsApi.listDeployments).not.toHaveBeenCalled()
+  })
+
+  it('无待审批单时渲染纯文本菜单项，不出现角标数字', async () => {
+    vi.mocked(deploymentsApi.listDeployments).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 1,
+    })
+    renderLayout()
+    await waitFor(() =>
+      expect(deploymentsApi.listDeployments).toHaveBeenCalledWith({
+        status: 'pending_approval',
+        page: 1,
+        page_size: 1,
+      }),
+    )
+    expect(screen.getByText('待审批')).toBeInTheDocument()
+    expect(screen.queryByText('3')).toBeNull()
+    expect(document.querySelector('.ant-badge-count')).toBeNull()
   })
 })

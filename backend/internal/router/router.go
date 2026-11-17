@@ -2,7 +2,9 @@ package router
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,7 +19,6 @@ import (
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
-	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/jwtx"
@@ -33,6 +34,10 @@ type Handlers struct {
 	Deployment  *handler.DeploymentHandler
 	Webhook     *handler.WebhookHandler
 	Pipeline    *handler.PipelineHandler
+	// PipelineApproval DAG approval/notify 节点运行期接口（审批单详情/通过/拒绝、通知测试发送）
+	PipelineApproval *handler.PipelineApprovalHandler
+	// PipelineSSH ssh_deploy 节点连通性测试（集群内探测 Job）
+	PipelineSSH *handler.PipelineSSHHandler
 	Dashboard   *dashboard.Handler
 	Approval    *handler.ApprovalHandler
 	Setting     *handler.SettingHandler
@@ -44,11 +49,16 @@ type Handlers struct {
 	Audit       *handler.AuditHandler
 	Token       *handler.TokenHandler
 	SSE         *handler.SSEHandler
-	// AuditRepo 审计日志写入器（nil 时跳过审计中间件，如部分集成测试场景）
-	AuditRepo *repository.AuditRepository
-	Takeover  *handler.TakeoverHandler
+	// AuditRecorder 审计事件接收器（审计发件箱；nil 时跳过审计中间件，
+	// 如部分集成测试场景）。生产就绪第 15 项
+	AuditRecorder middleware.AuditRecorder
+	Takeover      *handler.TakeoverHandler
 	// GitLabRepo GitLab 仓库接入配置（模板仓等，settings:*）
 	GitLabRepo *handler.GitLabRepoHandler
+	// BuildCredential Native 构建凭证（Maven/NPM/Git 私仓，settings:*）
+	BuildCredential *handler.BuildCredentialHandler
+	// BaseImage Native 基础镜像库（settings:*）
+	BaseImage  *handler.BaseImageHandler
 	Permission *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
@@ -56,6 +66,9 @@ type Handlers struct {
 	TokenUser middleware.UserValidator
 	// TokenAuth API Token 认证器（R21，nil 时 API Token 路径禁用，如部分测试场景）
 	TokenAuth middleware.TokenAuthenticator
+	// Sessions JWT 会话吊销名单（生产就绪第 16 项）：启用后登出即时 401；
+	// nil 时仅 token_version 全局吊销生效（部分测试场景）
+	Sessions middleware.SessionStore
 	// DBPing readiness 探针的数据库连通性检查（nil 时 /readyz 退化为轻量响应，如部分测试场景）
 	DBPing func(ctx context.Context) error
 }
@@ -84,6 +97,21 @@ func readinessHandler(ping func(ctx context.Context) error) gin.HandlerFunc {
 	}
 }
 
+// DrainAwarePing 包装 DB 探针并叠加排空标志（评测 P1-8）：SIGTERM 置位后
+// /readyz 立即 503 让 LB/Service 摘流，未排空时保持原 DB 连通性语义。
+// 摘流必须先于 srv.Shutdown——Shutdown 只等在途请求，期间新请求仍会被路由进来
+func DrainAwarePing(ping func(ctx context.Context) error, draining *atomic.Bool) func(ctx context.Context) error {
+	if ping == nil {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		if draining != nil && draining.Load() {
+			return errors.New("server is shutting down")
+		}
+		return ping(ctx)
+	}
+}
+
 func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	gin.SetMode(cfg.Server.Mode)
 	r := gin.New()
@@ -101,8 +129,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		middleware.CORS(cfg.Server.CORSOrigins),
 	)
 	// 审计中间件须注册在鉴权组之内层可见位置：写操作完成后读取 Auth 注入的操作人上下文
-	if h.AuditRepo != nil {
-		r.Use(middleware.Audit(h.AuditRepo))
+	if h.AuditRecorder != nil {
+		r.Use(middleware.Audit(h.AuditRecorder))
 	}
 
 	perm := middleware.NewPermissionGuard(h.Permission)
@@ -135,8 +163,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		v1.GET("/auth/oauth2/callback", h.Auth.OAuth2Callback)
 	}
 
-	authed := v1.Group("", middleware.Auth(jwtMgr, h.TokenUser, h.TokenAuth), middleware.TokenScopeGate())
+	authed := v1.Group("", middleware.Auth(jwtMgr, h.TokenUser, h.TokenAuth, h.Sessions), middleware.TokenScopeGate())
 	{
+		authed.POST("/auth/refresh", h.Auth.Refresh)
 		authed.GET("/profile", h.Auth.Profile)
 		authed.PUT("/profile/password", h.Auth.ChangePassword)
 		authed.GET("/ws-ticket", h.Auth.WSTicket)
@@ -152,6 +181,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		authed.PUT("/users/:id/role", perm.Require(model.PermUsersManage), h.User.UpdateRole)
 		authed.PUT("/users/:id/roles", perm.Require(model.PermUsersManage), h.User.SetRoles)
 		authed.DELETE("/users/:id", perm.Require(model.PermUsersManage), h.User.Delete)
+		// SSO 身份绑定（B11）：存量账号不按同名自动合并，由管理员受审计绑定
+		authed.POST("/users/:id/oauth-identity", perm.Require(model.PermUsersManage), h.Auth.BindOAuthIdentity)
+		authed.DELETE("/users/:id/oauth-identity", perm.Require(model.PermUsersManage), h.Auth.UnbindOAuthIdentity)
 
 		// ---- 角色管理（settings:*）----
 		authed.GET("/roles", perm.Require(model.PermSettingsView), h.Role.List)
@@ -185,7 +217,25 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.PUT("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Update)
 			settings.DELETE("/gitlab/repos/:id", perm.Require(model.PermSettingsManage), h.GitLabRepo.Delete)
 			settings.POST("/gitlab/repos/:id/test", perm.Require(model.PermSettingsManage), h.GitLabRepo.Test)
+
+			// ---- Native 构建凭证（settings:*，仅 admin / settings:manage）----
+			settings.GET("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.List)
+			settings.POST("/build-credentials", perm.Require(model.PermSettingsManage), h.BuildCredential.Create)
+			settings.PUT("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Update)
+			settings.DELETE("/build-credentials/:id", perm.Require(model.PermSettingsManage), h.BuildCredential.Delete)
+
+			// ---- Native 基础镜像库（settings:*，仅 admin / settings:manage）----
+			settings.GET("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.List)
+			settings.POST("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.Create)
+			settings.PUT("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Update)
+			settings.DELETE("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Delete)
 		}
+
+		// ---- 流水线配置构建凭证下拉（轻量选项不含 Secret，登录即可读取）----
+		authed.GET("/settings/build-credential-options", h.BuildCredential.ListOptions)
+
+		// ---- 流水线配置基础镜像下拉（轻量选项，登录即可读取）----
+		authed.GET("/settings/base-image-options", h.BaseImage.ListOptions)
 
 		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
 		credentials := authed.Group("/credentials", perm.Require(model.PermSettingsManage))
@@ -214,6 +264,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			apps.GET("", perm.Require(model.PermApplicationsView), h.Application.List)
 			apps.GET("/deployment-locations", perm.Require(model.PermApplicationsView), h.Application.ListDeploymentLocations)
+			apps.GET("/options", perm.Require(model.PermApplicationsView), h.Application.Options)
 			apps.POST("", perm.Require(model.PermApplicationsCreate), h.Application.Create)
 			apps.GET("/:id", perm.Require(model.PermApplicationsView), h.Application.Get)
 			apps.PUT("/:id", perm.Require(model.PermApplicationsEdit), h.Application.Update)
@@ -231,6 +282,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
 			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
+			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
+			apps.GET("/:id/pods/:namespace/:name/events", perm.Require(model.PermApplicationsView), h.Pod.AppPodEvents)
 			// 应用成员（R01 归属模型）：读需 applications:view + 归属；增删由 handler 内 owner/admin 判定
 			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
 			apps.POST("/:id/members", perm.Require(model.PermApplicationsView), h.Application.AddMember)
@@ -285,15 +338,27 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			pipelines.POST("/:id/build", perm.Require(model.PermPipelinesTrigger), h.Pipeline.TriggerBuild)
 			pipelines.GET("/:id/runs", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
+			pipelines.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.ListNodes)
+			pipelines.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefsForPipeline)
+			pipelines.PUT("/:id/nodes", perm.Require(model.PermPipelinesConfigure), h.Pipeline.SaveNodes)
+			pipelines.POST("/notify/test", perm.Require(model.PermPipelinesConfigure), h.PipelineApproval.TestNotify)
+			pipelines.POST("/ssh/test", perm.Require(model.PermPipelinesConfigure), h.PipelineSSH.TestConnection)
 		}
 
 		pipelineRuns := authed.Group("/pipeline-runs")
 		{
+			pipelineRuns.POST("/:id/cancel", perm.Require(model.PermPipelinesTrigger), h.Pipeline.CancelRun)
+			pipelineRuns.POST("/:id/retry", perm.Require(model.PermPipelinesTrigger), h.Pipeline.RetryRun)
 			pipelineRuns.GET("", perm.Require(model.PermPipelinesView), h.Pipeline.ListRuns)
 			pipelineRuns.GET("/:id/status", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStatus)
 			pipelineRuns.GET("/:id/logs", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunLogs)
+			pipelineRuns.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunNodes)
 			pipelineRuns.GET("/:id/stages", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStages)
 			pipelineRuns.GET("/:id/stages/:stageID/log", perm.Require(model.PermPipelinesView), h.Pipeline.GetRunStageLog)
+			// ---- DAG 节点审批（复用 approvals:* 权限）----
+			pipelineRuns.GET("/:id/nodes/:nodeRunId/approval", perm.Require(model.PermApprovalsView), h.PipelineApproval.GetNodeApproval)
+			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/approve", perm.Require(model.PermApprovalsApprove), h.PipelineApproval.ApproveNode)
+			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/reject", perm.Require(model.PermApprovalsReject), h.PipelineApproval.RejectNode)
 		}
 
 		// ---- 制品库（artifacts:*）----
@@ -343,8 +408,12 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	// WebSocket 终端：浏览器 WebSocket 无法携带 Authorization 头，走 AuthWS
 	// （Authorization 头，或先调 /ws-ticket 换取的 60 秒一次性 ticket 查询参数）
 	// 全局维度 exec 需 pods:exec；应用维度 exec 锁定应用 namespace，prod 额外要求 pods:exec（handler 内校验）
-	wsAuthed := v1.Group("", middleware.AuthWS(jwtMgr, h.TokenUser, h.WSTickets))
+	wsAuthed := v1.Group("", middleware.AuthWS(jwtMgr, h.TokenUser, h.WSTickets, h.Sessions))
 	{
+		// 构建日志实时流（native 直连集群；jenkins 推 ws_unsupported 由前端降级轮询）
+		wsAuthed.GET("/pipeline-runs/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamRunLogsWS)
+		// DAG 节点日志实时流（按 run_node.external_ref 直连集群；无 Job 类型推 ws_unsupported）
+		wsAuthed.GET("/pipeline-run-nodes/:id/logs/ws", perm.Require(model.PermPipelinesView), h.Pipeline.StreamNodeLogsWS)
 		wsAuthed.GET("/pods/:namespace/:name/exec", perm.Require(model.PermPodsExec), h.Pod.Exec)
 		wsAuthed.GET("/applications/:id/pods/:namespace/:name/exec", perm.Require(model.PermApplicationsView), h.Pod.AppExec)
 		// SSE 事件推送（R31）：登录态 + 按用户可见应用过滤（不挂权限点）；
@@ -378,5 +447,12 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	r.NoRoute(func(c *gin.Context) {
 		response.Fail(c, errx.NotFound("接口不存在"))
 	})
+
+	// 审计覆盖自检（评测 P1-2）：写路由未同步审计表且未显式豁免时启动即告警，
+	// 消除 auditRoutes 与路由注册靠注释人工同步的漂移风险
+	if missing := middleware.ValidateAuditCoverage(r.Routes()); len(missing) > 0 {
+		logger.L.Warn("以下写路由未纳入审计且未显式豁免，请同步 middleware/audit.go 的 auditRoutes 或豁免表",
+			zap.Strings("routes", missing))
+	}
 	return r
 }

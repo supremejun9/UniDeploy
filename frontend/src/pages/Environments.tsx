@@ -1,4 +1,3 @@
-import ResizableTable from '../components/ui/ResizableTable'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -13,6 +12,7 @@ import {
 } from '@ant-design/icons'
 import {
   Button,
+  Divider,
   Form,
   Input,
   Modal,
@@ -21,6 +21,7 @@ import {
   Select,
   Space,
   Switch,
+  Table,
   Tag,
   Tooltip,
   message,
@@ -38,6 +39,7 @@ import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
+import EmptyState from '../components/EmptyState'
 import GradientButton from '../components/ui/GradientButton'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
@@ -133,26 +135,28 @@ export default function EnvironmentsPage() {
       title: '环境名称',
       dataIndex: 'name',
       width: 110,
-      render: (name: string) => <Tag color="geekblue">{name}</Tag>,
+      render: (name: string, record) => (
+        <Space size={4}>
+          <Tag color="geekblue">{name}</Tag>
+          {record.is_production && <Tag color="red">生产</Tag>}
+        </Space>
+      ),
     },
     {
       title: 'K8s 集群',
       dataIndex: 'k8s_cluster_url',
-      width: 200,
       ellipsis: true,
       responsive: ['md'],
     },
     {
       title: 'ArgoCD',
       dataIndex: 'argocd_url',
-      width: 200,
       ellipsis: true,
       responsive: ['lg'],
     },
     {
       title: '镜像仓库',
       dataIndex: 'registry_url',
-      width: 200,
       ellipsis: true,
       responsive: ['lg'],
     },
@@ -176,7 +180,7 @@ export default function EnvironmentsPage() {
     {
       title: '状态',
       dataIndex: 'is_active',
-      width: 100,
+      width: 80,
       render: (active: boolean) =>
         active ? <StatusPill tone="success">启用</StatusPill> : <StatusPill tone="neutral">停用</StatusPill>,
     },
@@ -232,8 +236,7 @@ export default function EnvironmentsPage() {
     {
       title: '操作',
       key: 'action',
-      fixed: 'right' as const,
-      width: 280,
+      width: 260,
       render: (_, record) => (
         <Space>
           {canManage ? (
@@ -268,10 +271,15 @@ export default function EnvironmentsPage() {
               title="确认删除该环境？"
               description={deleteDescription(record)}
               okText="删除"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => deleteMutation.mutate(record.id)}
+              okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
+              onConfirm={() => deleteMutation.mutateAsync(record.id).catch(() => undefined)}
             >
-              <Button danger size="small" icon={<DeleteOutlined />}>
+              <Button
+                danger
+                size="small"
+                icon={<DeleteOutlined />}
+                loading={deleteMutation.isPending}
+              >
                 删除
               </Button>
             </Popconfirm>
@@ -320,13 +328,25 @@ export default function EnvironmentsPage() {
         }
       />
       <GlassCard>
-        <ResizableTable<Environment>
+        <Table<Environment>
           rowKey="id"
           columns={columns}
           dataSource={data ?? []}
           loading={isFetching}
           pagination={false}
-
+          scroll={{ x: 1000 }}
+          locale={{
+            emptyText: (
+              <EmptyState
+                description="还没有环境，先接入一个 K8s 集群才能部署"
+                action={
+                  canManage
+                    ? { label: '新建环境', onClick: () => setCreateOpen(true) }
+                    : undefined
+                }
+              />
+            ),
+          }}
         />
       </GlassCard>
       <CreateEnvironmentModal
@@ -351,6 +371,7 @@ export default function EnvironmentsPage() {
 
 interface ApprovalFormValues {
   require_approval: boolean
+  rollback_require_approval: boolean
   default_approvers?: string[]
   // 审批模式：single 单级（default_approvers）| chain 多级审批链（R22）
   approval_mode?: 'single' | 'chain'
@@ -375,12 +396,14 @@ function normalizeApprovalChain(
 /** 环境数据 → 表单初始值：有链配置时默认选中链模式 */
 function approvalFormDefaults(env: {
   require_approval: boolean
+  rollback_require_approval: boolean
   default_approvers?: string[] | null
   approval_steps_config?: ApprovalStepConfig[] | null
-}): Pick<ApprovalFormValues, 'require_approval' | 'default_approvers' | 'approval_mode' | 'approval_steps_config'> {
+}): ApprovalFormValues {
   const chain = env.approval_steps_config ?? []
   return {
     require_approval: env.require_approval,
+    rollback_require_approval: env.rollback_require_approval,
     default_approvers: env.default_approvers ?? [],
     approval_mode: chain.length > 0 ? 'chain' : 'single',
     approval_steps_config: chain,
@@ -502,6 +525,7 @@ function ApprovalFields({
 }) {
   const form = Form.useFormInstance()
   const approvalMode = Form.useWatch('approval_mode', form) ?? 'single'
+  const rollbackRequireApproval = Form.useWatch('rollback_require_approval', form) ?? false
   return (
     <>
       <Form.Item
@@ -512,7 +536,15 @@ function ApprovalFields({
       >
         <Switch />
       </Form.Item>
-      {requireApproval && (
+      <Form.Item
+        name="rollback_require_approval"
+        label="回滚审批"
+        valuePropName="checked"
+        extra="默认关闭以保证故障恢复速度；开启后回滚也需审批（与部署审批独立，共用下方审批人）"
+      >
+        <Switch aria-label="回滚审批" />
+      </Form.Item>
+      {(requireApproval || rollbackRequireApproval) && (
         <>
           <Form.Item name="approval_mode" label="审批模式" initialValue="single">
             <Radio.Group
@@ -542,6 +574,22 @@ function ApprovalFields({
   )
 }
 
+const PRODUCTION_SWITCH_EXTRA =
+  '生产环境启用二次确认、developer 部署/回滚限制与 Pod 运维管控，以此开关为准（不依赖环境名称）'
+
+function ProductionField() {
+  return (
+    <Form.Item
+      name="is_production"
+      label="生产环境"
+      valuePropName="checked"
+      extra={PRODUCTION_SWITCH_EXTRA}
+    >
+      <Switch aria-label="生产环境" />
+    </Form.Item>
+  )
+}
+
 interface CreateEnvironmentFormValues extends ApprovalFormValues {
   name: string
   k8s_cluster_url: string
@@ -550,6 +598,7 @@ interface CreateEnvironmentFormValues extends ApprovalFormValues {
   argocd_token: string
   registry_url: string
   is_active: boolean
+  is_production: boolean
 }
 
 function CreateEnvironmentModal({
@@ -596,8 +645,22 @@ function CreateEnvironmentModal({
         form={form}
         layout="vertical"
         autoComplete="off"
-        initialValues={{ is_active: true, require_approval: false, default_approvers: [] }}
+        initialValues={{
+          is_active: true,
+          is_production: false,
+          require_approval: false,
+          rollback_require_approval: false,
+          default_approvers: [],
+        }}
+        onValuesChange={(changed: Partial<CreateEnvironmentFormValues>) => {
+          // 名称含 prod 时预填生产开关；用户手动拨过开关后不再覆盖
+          if (changed.name !== undefined && !form.isFieldTouched('is_production')) {
+            form.setFieldValue('is_production', changed.name.toLowerCase().includes('prod'))
+          }
+        }}
+        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
       >
+        <Divider plain orientation="left">集群连接</Divider>
         <Form.Item
           name="name"
           label="环境名称"
@@ -608,10 +671,10 @@ function CreateEnvironmentModal({
               message: '仅支持小写字母、数字与中划线（如 dev/test/staging/prod）',
             },
           ]}
-          extra="生产环境请命名为 prod（将应用生产权限策略）"
         >
           <Input placeholder="dev / test / staging / prod" />
         </Form.Item>
+        <ProductionField />
         <Form.Item
           name="k8s_cluster_url"
           label="K8s 集群地址"
@@ -633,6 +696,10 @@ function CreateEnvironmentModal({
         >
           <Input.TextArea rows={5} placeholder="base64 编码的 kubeconfig 内容" />
         </Form.Item>
+        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+          <Switch />
+        </Form.Item>
+        <Divider plain orientation="left">ArgoCD</Divider>
         <Form.Item
           name="argocd_url"
           label="ArgoCD 地址"
@@ -650,6 +717,7 @@ function CreateEnvironmentModal({
         >
           <Input.TextArea rows={2} placeholder="ArgoCD 项目/账户 Token" />
         </Form.Item>
+        <Divider plain orientation="left">镜像仓库</Divider>
         <Form.Item
           name="registry_url"
           label="镜像仓库地址"
@@ -657,9 +725,7 @@ function CreateEnvironmentModal({
         >
           <Input placeholder="registry.example.com/team" />
         </Form.Item>
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
+        <Divider plain orientation="left">审批策略</Divider>
         <ApprovalFields requireApproval={requireApproval} />
       </Form>
     </Modal>
@@ -674,6 +740,7 @@ interface EditEnvironmentFormValues extends ApprovalFormValues {
   argocd_token?: string
   registry_url: string
   is_active: boolean
+  is_production: boolean
 }
 
 function EditEnvironmentModal({
@@ -698,7 +765,9 @@ function EditEnvironmentModal({
         argocd_token: values.argocd_token?.trim() ? values.argocd_token.trim() : undefined,
         registry_url: values.registry_url,
         is_active: values.is_active,
+        is_production: values.is_production,
         require_approval: values.require_approval,
+        rollback_require_approval: values.rollback_require_approval,
         default_approvers: values.default_approvers ?? [],
         approval_steps_config: normalizeApprovalChain(values),
       }),
@@ -736,11 +805,14 @@ function EditEnvironmentModal({
                 argocd_url: env.argocd_url,
                 registry_url: env.registry_url,
                 is_active: env.is_active,
+                is_production: env.is_production,
                 ...approvalFormDefaults(env),
               }
             : undefined
         }
+        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
       >
+        <Divider plain orientation="left">集群连接</Divider>
         <Form.Item
           name="name"
           label="环境名称"
@@ -748,6 +820,7 @@ function EditEnvironmentModal({
         >
           <Input disabled />
         </Form.Item>
+        <ProductionField />
         <Form.Item
           name="k8s_cluster_url"
           label="K8s 集群地址"
@@ -765,6 +838,10 @@ function EditEnvironmentModal({
         >
           <Input.TextArea rows={5} placeholder="已配置，留空则不修改；填写新值请粘贴 base64 或 YAML" />
         </Form.Item>
+        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+          <Switch />
+        </Form.Item>
+        <Divider plain orientation="left">ArgoCD</Divider>
         <Form.Item
           name="argocd_url"
           label="ArgoCD 地址"
@@ -782,6 +859,7 @@ function EditEnvironmentModal({
         >
           <Input.TextArea rows={2} placeholder="已配置，留空则不修改；粘贴新 Token 将覆盖旧值" />
         </Form.Item>
+        <Divider plain orientation="left">镜像仓库</Divider>
         <Form.Item
           name="registry_url"
           label="镜像仓库地址"
@@ -789,9 +867,7 @@ function EditEnvironmentModal({
         >
           <Input placeholder="registry.example.com/team" />
         </Form.Item>
-        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
-          <Switch />
-        </Form.Item>
+        <Divider plain orientation="left">审批策略</Divider>
         <ApprovalFields requireApproval={requireApproval} />
       </Form>
     </Modal>

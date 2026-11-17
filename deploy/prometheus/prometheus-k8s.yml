@@ -16,14 +16,24 @@ alerting:
 
 rule_files:
   - alerts.yml
+  # K8s 专用规则（备份 Job/CronJob 与 absent 守卫）：依赖 kube-state-metrics。
+  # compose 形态不加载本文件——无 kube_* 指标会让 absent 守卫持续误报
+  - alerts-k8s.yml
 
 scrape_configs:
-  # 后端业务指标（/metrics 端点无 JWT 鉴权，依靠网络层隔离，务必仅内网可达）
+  # 后端业务指标（release 模式 /metrics 强制 METRICS_TOKEN，抓取须携带同一令牌；
+  # 令牌从挂载的 Secret 文件读取，避免明文写入配置。
+  # 该文件由 Prometheus 容器挂载 Secret 提供，Prometheus Deployment 清单须补：
+  #   kubectl create secret generic metrics-token --from-literal=token="$(openssl rand -hex 32)" -n <ns>
+  #   并在 volumes 增加 secret: metrics-token 挂载到 /etc/prometheus（key 挂为 metrics_token）；
+  #   漏挂时抓取 401 静默失败，Prometheus UI 的 Targets 页可见）
   - job_name: unideploy-backend
     metrics_path: /metrics
+    bearer_token_file: /etc/prometheus/metrics_token
     static_configs:
-      # K8s 下应改用 backend Service DNS 名，如 unideploy-backend.unideploy.svc:8080
-      - targets: ["backend:8080"]
+      # Service 名与 deploy/k8s/backend-deployment.yaml 一致（同 Namespace 短名可解析；
+      # 跨 Namespace 部署时改完整 Service DNS：unideploy-backend.<ns>.svc:8080）
+      - targets: ["unideploy-backend:8080"]
 
   # kube-state-metrics（F-19）：BackendPodRestarting 告警依赖的
   # kube_pod_container_status_restarts_total 指标数据源；

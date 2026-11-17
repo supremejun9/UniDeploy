@@ -3,6 +3,7 @@ package integration
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,8 @@ func createRollbackApprovalEnv(t *testing.T, server *gin.Engine, name string, ar
 		"registry_url":      "registry.example.com/team",
 		"require_approval":  true,
 		"default_approvers": []string{"admin-user"},
+		// 生产判定只认显式标记（E-14）：prod-* 用例显式给出
+		"is_production": strings.Contains(strings.ToLower(name), "prod"),
 	}
 	if rollbackRequireApproval {
 		body["rollback_require_approval"] = true
@@ -54,7 +57,7 @@ func approveToSuccess(t *testing.T, server *gin.Engine, appID string, envID stri
 // ops 回滚免审批直接执行（MTTR 快速通道），developer 仍被拒绝
 func TestRollbackWithoutApproval(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "rb-free-svc", "staging-rbf", argoSrv.URL)
 	envID := createRollbackApprovalEnv(t, server, "prod-rbf", argoSrv.URL, false)
 
@@ -101,7 +104,7 @@ func TestRollbackWithoutApproval(t *testing.T) {
 // developer 可发起回滚申请（进入审批流），ops 回滚同样需要审批
 func TestRollbackWithApproval(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, _ := startFakeArgoCDForRollback(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "rb-strict-svc", "staging-rbs", argoSrv.URL)
 	envID := createRollbackApprovalEnv(t, server, "prod-rbs", argoSrv.URL, true)
 

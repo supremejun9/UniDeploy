@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -289,6 +290,97 @@ func saveValuesTarget(ctx context.Context, app *model.Application, c *gitlab.Cli
 		return "", valuesGitError(err)
 	}
 	return commit, nil
+}
+
+// CommitImageTag 镜像变更 Git 双写（D1 一期）：部署/回滚把 image.tag 写入 ArgoCD
+// Helm 参数后，把同一 tag 提交到 values 文件，使 Git 与 live spec 的镜像期望一致
+// ——按 Git 重建即得当前版本，ArgoCD 不再对 image 持续漂移。仅改主容器镜像的
+// tag（分离结构改 tag 字段、整串镜像改 tag 段），注释与其余结构原样保留；
+// tag 已是目标值时 no-op。提交走仓库锁 + last_commit_id 乐观锁，与在线编辑、
+// 接管三件套写入互斥；冲突/失败由调用方按 best-effort 处理（部署不回滚）。
+// 刻意不做 valuesRequireApproval 门禁：本方法只被已通过授权/审批的部署链路调用，
+// 写入内容与已受理的部署完全一致，不构成审批绕过
+func (s *ApplicationService) CommitImageTag(ctx context.Context, appID, imageTag, operator, deploymentID string) (bool, error) {
+	app, c, project, err := s.valuesTarget(ctx, appID)
+	if err != nil {
+		return false, err
+	}
+	b := app.Takeover
+	release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+	defer cancel()
+	f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
+	if err != nil {
+		return false, valuesGitError(err)
+	}
+	content, err := f.DecodedContent()
+	if err != nil {
+		return false, errx.Validation("values 文件无法解码")
+	}
+	updated, changed, err := applyImageTag(content, app.Name, b.Namespace, imageTag)
+	if err != nil {
+		return false, err
+	}
+	if !changed {
+		return false, nil
+	}
+	msg := "deploy " + app.Name + ": image tag -> " + imageTag + "\n\nUpdated via UniDeploy deployment " + deploymentID + " by " + operator
+	if _, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}}); err != nil {
+		return false, valuesGitError(err)
+	}
+	return true, nil
+}
+
+// applyImageTag 原地修改 values 主容器镜像的 tag（YAML Node 往返，注释与键序
+// 保留）：image.repository/tag 分离结构改写/追加 tag 字段；容器整串 image 标量
+// 以现值仓库地址 + 新 tag 重写（兼容带 digest 的引用）。tag 已一致返回 changed=false
+func applyImageTag(content, name, namespace, tag string) (string, bool, error) {
+	if !imageTagPattern.MatchString(tag) {
+		return "", false, errx.Validation("镜像版本不合法")
+	}
+	doc, node, current, err := primaryImageNode(content, name, namespace)
+	if err != nil {
+		return "", false, err
+	}
+	if yamlField(node, "repository") != nil {
+		// repository/tag 分离结构：node 即 image 映射
+		if t := yamlField(node, "tag"); t != nil {
+			if t.Value == tag {
+				return content, false, nil
+			}
+			t.Value = tag
+		} else {
+			node.Content = append(node.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "tag"},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: tag})
+		}
+	} else {
+		// 整串镜像：node 是主容器映射，image 为标量
+		img := yamlField(node, "image")
+		repo := imageRepository(current)
+		if repo == "" {
+			return "", false, errx.Validation("values 镜像地址无效")
+		}
+		if updated := repo + ":" + tag; img.Value != updated {
+			img.Value = updated
+		} else {
+			return content, false, nil
+		}
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return "", false, errx.Validation("values 无法序列化")
+	}
+	if err := enc.Close(); err != nil {
+		return "", false, errx.Validation("values 无法序列化")
+	}
+	return buf.String(), true, nil
 }
 
 // confirmValuesRevision 读取 values 文件并确认版本与期望一致（两阶段共用，

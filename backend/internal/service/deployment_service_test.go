@@ -96,6 +96,161 @@ func TestSyncDeploymentAllowsPending(t *testing.T) {
 	svc.DrainPollers(ctx)
 }
 
+// TestExecuteDeploymentSkipsConvergedRecord 执行前复核（排队窗口防误执行）：
+// 记录在排队等待期间已脱离 pending（如 Webhook 携带外部 sync 旧终态误收敛）时，
+// 获得执行槽位后放弃执行——不触达 ArgoCD、不写 started_at，防止终态记录被二次执行
+func TestExecuteDeploymentSkipsConvergedRecord(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	// 模拟排队窗口内记录被误收敛为终态：status=success（started_at 仍为空）
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-recheck", "", nil)
+	app, err := repository.NewApplicationRepository(db).FindByID(ctx, record.ApplicationID)
+	if err != nil {
+		t.Fatalf("加载应用失败: %v", err)
+	}
+	env, err := repository.NewEnvironmentRepository(db).FindByID(ctx, record.EnvironmentID)
+	if err != nil {
+		t.Fatalf("加载环境失败: %v", err)
+	}
+	argoCalls := 0
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db),
+		func(_ *model.Environment) *argocd.Client {
+			argoCalls++
+			return nil
+		},
+		nil, nil, time.Hour)
+
+	err = svc.executeDeployment(ctx, record.ID, app, env, argocd.ApplicationSpec{Name: record.ArgoCDApplicationName})
+	if err != nil {
+		t.Fatalf("复核放弃执行应静默返回，实际: %v", err)
+	}
+	if argoCalls != 0 {
+		t.Fatalf("放弃执行不应触达 ArgoCD，实际构造 client %d 次", argoCalls)
+	}
+	var after model.DeploymentRecord
+	if err := db.First(&after, "id = ?", record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != model.DeploymentStatusSuccess {
+		t.Fatalf("终态记录不应被改写，实际 %s", after.Status)
+	}
+	if after.StartedAt != nil {
+		t.Fatalf("放弃执行不应写 started_at，实际 %v", after.StartedAt)
+	}
+}
+
+// TestExecuteDeploymentAbortsWhenConditionWriteMisses TOCTOU 条件写兜底（第二道防线）：
+// FindByID 复核通过（status=pending）但复核后记录已脱离可执行态时，
+// UpdateStartedAtIfPending 按 status='pending' AND started_at IS NULL 条件写
+// 命中 0 行 → 放弃执行，不触达 ArgoCD、不 finish、不写 started_at。
+// repo 层前置断言：终态记录（Webhook 竞态窗口的收敛结果）条件写必返回 0 行
+func TestExecuteDeploymentAbortsWhenConditionWriteMisses(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	repo := repository.NewDeploymentRepository(db)
+
+	// 终态记录（模拟复核通过后、ArgoCD 写入前 Webhook 误收敛）：条件写命中 0 行
+	converged := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-ifpending", "", nil)
+	started, err := repo.UpdateStartedAtIfPending(ctx, converged.ID, time.Now())
+	if err != nil {
+		t.Fatalf("终态记录条件写不应报错: %v", err)
+	}
+	if started {
+		t.Fatal("终态记录条件写应命中 0 行（返回 false）")
+	}
+
+	// 主用例：status=pending 但 started_at 已被并发路径写入（复核与条件写之间的
+	// 竞态窗口产物）——复核放行、条件写 0 行，executeDeployment 放弃执行
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-ifpending", "", nil)
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID).
+		Update("started_at", time.Now()).Error; err != nil {
+		t.Fatalf("预置并发窗口 started_at 失败: %v", err)
+	}
+	started, err = repo.UpdateStartedAtIfPending(ctx, record.ID, time.Now())
+	if err != nil {
+		t.Fatalf("started_at 已写记录条件写不应报错: %v", err)
+	}
+	if started {
+		t.Fatal("started_at 已写记录条件写应命中 0 行（返回 false）")
+	}
+
+	app, err := repository.NewApplicationRepository(db).FindByID(ctx, record.ApplicationID)
+	if err != nil {
+		t.Fatalf("加载应用失败: %v", err)
+	}
+	env, err := repository.NewEnvironmentRepository(db).FindByID(ctx, record.EnvironmentID)
+	if err != nil {
+		t.Fatalf("加载环境失败: %v", err)
+	}
+	argoCalls := 0
+	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
+		repo,
+		func(_ *model.Environment) *argocd.Client {
+			argoCalls++
+			return nil
+		},
+		nil, nil, time.Hour)
+
+	err = svc.executeDeployment(ctx, record.ID, app, env, argocd.ApplicationSpec{Name: record.ArgoCDApplicationName})
+	if err != nil {
+		t.Fatalf("条件写未命中应静默放弃执行，实际: %v", err)
+	}
+	if argoCalls != 0 {
+		t.Fatalf("条件写未命中放弃执行不应触达 ArgoCD，实际构造 client %d 次", argoCalls)
+	}
+	var after model.DeploymentRecord
+	if err := db.First(&after, "id = ?", record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != model.DeploymentStatusPending {
+		t.Fatalf("放弃执行不应改写状态，实际 %s", after.Status)
+	}
+}
+
+// TestSyncDeploymentPublishesCreatedEvent 手动同步成功发起 ArgoCD 写入后
+// 与受理路径同构发布 deployment.created：多副本非 leader 副本 startPolling
+// 被 gate 拦截，轮询由 leader 消费该事件拉起，记录不悬挂
+func TestSyncDeploymentPublishesCreatedEvent(t *testing.T) {
+	db := testServiceDB(t)
+	argo := startFakeArgoCDInstantSuccess(t)
+	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending,
+		"sync-user", argo.URL, nil)
+	db.Unscoped().Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{})
+
+	svc := NewDeploymentService(repository.NewApplicationRepository(db),
+		repository.NewEnvironmentRepository(db),
+		repository.NewDeploymentRepository(db),
+		DefaultArgoCDClientFactory, nil, repository.NewPlatformEventRepository(db), time.Hour)
+
+	user := middleware.CurrentUser{ID: "00000000-0000-0000-0000-00000000f003", Username: "sync-user", Role: model.RoleAdmin}
+	updated, err := svc.SyncDeployment(context.Background(), record.ID, user)
+	if err != nil {
+		t.Fatalf("在途记录应允许同步，实际: %v", err)
+	}
+	if updated.Status != model.DeploymentStatusRunning {
+		t.Fatalf("同步后记录应为 running，实际 %s", updated.Status)
+	}
+
+	var evt model.PlatformEvent
+	if err := db.Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, record.ID).
+		First(&evt).Error; err != nil {
+		t.Fatal("手动同步成功后应发布 deployment.created 事件")
+	}
+	if evt.Payload["status"] != model.DeploymentStatusRunning {
+		t.Fatalf("created 事件 payload status 应为 running: %v", evt.Payload)
+	}
+	if evt.Payload["deployment_id"] != record.ID {
+		t.Fatalf("created 事件 payload deployment_id 不正确: %v", evt.Payload)
+	}
+
+	// 收尾：取消轮询 goroutine 并清理事件，避免污染共享测试库
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	svc.DrainPollers(ctx)
+	db.Unscoped().Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{})
+}
+
 // markAppTakeover takeover 化 seedDeploymentFixture 建出的应用：写入 registered 绑定
 func markAppTakeover(t *testing.T, db *gorm.DB, appID string, envID string) {
 	t.Helper()

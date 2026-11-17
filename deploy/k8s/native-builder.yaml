@@ -1,0 +1,45 @@
+# Native Builder 配额围栏：特权构建容器的爆炸半径隔离（配额部分）。
+# 命名空间与 RBAC 见 native-builder-rbac.yaml。
+#
+# 注意：本文件不纳入 deploy/k8s/kustomization.yaml 的 base——base 声明了
+# `namespace: unideploy`，kustomize 的 namespace transformer 会把本清单中
+# unideploy-builds 的资源全部改写到 unideploy。
+# 部署方式：kubectl apply -f deploy/k8s/native-builder.yaml
+#
+# 爆炸半径隔离：特权构建容器等同节点 root，必须用配额封顶整个命名空间的用量，
+# 防止失控构建挤占平台负载或打爆节点。单次构建用量见 internal/native/job.go
+# （request 500m/512Mi、limit 2C/2Gi），以下配额按 4 并发构建预留。
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: unideploy-builds-quota
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  hard:
+    pods: "8"
+    requests.cpu: "8"
+    requests.memory: 8Gi
+    limits.cpu: "16"
+    limits.memory: 16Gi
+    persistentvolumeclaims: "0" # 构建只用 emptyDir，禁止持久卷挂载
+---
+# 兜底默认值：未声明资源的容器（如自定义 GIT_CLONE_IMAGE 侧的 Pod 模板）
+# 自动获得默认 request/limit，避免裸容器无限占用
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: unideploy-builds-limits
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: "1"
+        memory: 1Gi
+      defaultRequest:
+        cpu: 250m
+        memory: 256Mi

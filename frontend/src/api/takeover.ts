@@ -50,14 +50,14 @@ export function getTakeoverTask(id: string): Promise<TakeoverTaskDetail> {
 }
 
 export function listTakeoverTasks(params?: {
-  limit?: number
-  offset?: number
+  page?: number
+  pageSize?: number
 }): Promise<TakeoverTaskListResult> {
   return getWithTimeout<TakeoverTaskListResult>(
     '/v1/takeover/tasks',
     {
-      ...(params?.limit != null ? { limit: String(params.limit) } : {}),
-      ...(params?.offset != null ? { offset: String(params.offset) } : {}),
+      ...(params?.page != null ? { page: String(params.page) } : {}),
+      ...(params?.pageSize != null ? { page_size: String(params.pageSize) } : {}),
     },
     15_000,
   )

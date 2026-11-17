@@ -186,7 +186,7 @@ func TestEventBusDeploymentToWebhook(t *testing.T) {
 func TestEventBusApprovalEvents(t *testing.T) {
 	cleanEventBusTables(t)
 	server := newTestServer(t)
-	argocdSrv, _ := startFakeArgoCDForRollback(t)
+	argocdSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "eventbus-approval-svc", "staging-eventbus", argocdSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-eventbus", argocdSrv.URL)
 
@@ -223,6 +223,34 @@ func TestEventBusApprovalEvents(t *testing.T) {
 	approved := waitForPlatformEvent(t, model.TopicApprovalApproved)
 	if approved.AggregateID != recordID || approved.Payload["status"] != model.ApprovalStatusApproved {
 		t.Fatalf("approval.approved 事件不正确: %+v", approved)
+	}
+
+	// 审批执行成功发起 ArgoCD 写入后应发布第二条 deployment.created（受理时已有
+	// 一条 status=pending_approval）：多副本非 leader 副本 startPolling 被 gate
+	// 拦截，轮询由 leader 消费该事件拉起，记录不悬挂
+	deadline := time.Now().Add(10 * time.Second)
+	var executedEvt model.PlatformEvent
+	for time.Now().Before(deadline) {
+		var createdCount int64
+		if err := testDB.Model(&model.PlatformEvent{}).
+			Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, recordID).
+			Count(&createdCount).Error; err != nil {
+			t.Fatalf("查询 created 事件失败: %v", err)
+		}
+		if createdCount >= 2 {
+			if err := testDB.Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, recordID).
+				Order("created_at DESC").First(&executedEvt).Error; err != nil {
+				t.Fatalf("查询执行 created 事件失败: %v", err)
+			}
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if executedEvt.ID == "" {
+		t.Fatal("审批执行成功后应再发布一条 deployment.created 事件")
+	}
+	if executedEvt.Payload["status"] != model.DeploymentStatusPending {
+		t.Fatalf("审批执行 created 事件 payload status 应为 pending: %v", executedEvt.Payload)
 	}
 }
 

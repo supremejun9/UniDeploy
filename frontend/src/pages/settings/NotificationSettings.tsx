@@ -7,7 +7,7 @@ import {
   SendOutlined,
   WechatOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Card, Divider, Form, Input, Space, Spin, Switch, Tag, Typography, message } from 'antd'
+import { Alert, Button, Card, Divider, Form, Input, Space, Switch, Tag, Typography, message, Skeleton } from 'antd'
 import { getNotificationSettings, updateNotificationSettings } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { colors } from '../../theme/tokens'
@@ -69,7 +69,7 @@ export default function NotificationSettingsPage() {
       }
     >
       {settingsQuery.isLoading ? (
-        <Spin style={{ display: 'block', margin: '48px auto' }} />
+        <Skeleton active paragraph={{ rows: 5 }} title={false} />
       ) : (
         <>
           <Alert

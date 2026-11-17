@@ -10,7 +10,8 @@
 | `prometheus-k8s.yml` | 抓取配置（Kubernetes 形态）：K8s 部署时使用，上线前将 target 改为 Service DNS 名 |
 | `prometheus-scrape.yml` | 抓取配置（K8s 无 Operator 手动方案）：kubernetes_sd 服务发现，直连 Pod IP |
 | `servicemonitor.yaml` | ServiceMonitor CR（Prometheus Operator 生态自动发现，未装 Operator 时不可用） |
-| `alerts.yml` | 12 条业务告警规则（通知积压、平台事件积压/滞留/派发失败、成功率、外部/HTTP 错误率、approved 滞留、Pod 重启、配置漂移、Redis 连通性） |
+| `alerts.yml` | 14 条业务告警规则（通知积压、平台事件积压/滞留/派发失败、成功率、外部/HTTP 错误率、approved 滞留、Pod 重启、配置漂移、Redis 连通性），compose/k8s 通用 |
+| `alerts-k8s.yml` | 5 条 K8s 专用备份告警（Job 失败、26h 未调度/未成功、absent 守卫），依赖 kube-state-metrics；compose 不加载（否则 absent 守卫持续误报） |
 
 `docker-compose.yml` 已将 prometheus + alertmanager 纳入部署拓扑（R03 告警闭环），
 `docker compose up -d` 即启动完整监控栈。
@@ -48,7 +49,7 @@ docker run -d --name unideploy-prometheus -p 9090:9090 \
 把本目录文件内容合并进现有配置：
 
 1. `scrape_configs` 追加 `unideploy-backend` job（target 指向实际后端地址）。
-2. `rule_files` 追加 `alerts.yml`（或将其纳入既有规则目录）。
+2. `rule_files` 追加 `alerts.yml`（K8s 形态同时追加 `alerts-k8s.yml`，或将其纳入既有规则目录）。
 3. `alerting` 段指向实际 alertmanager 地址。
 4. `kubectl rollout restart` 或向 Prometheus 发送 `/-/reload`（需启动时带 `--web.enable-lifecycle`）。
 
@@ -96,7 +97,7 @@ helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
 
 ### 告警规则加载（K8s）
 
-- **kube-prometheus-stack**：把 `alerts.yml` 的规则组转写为 `PrometheusRule` CRD（`spec.groups` 内容与 `alerts.yml` 的 `groups` 一致），并确认其 `release` 标签与 Operator 的 `ruleSelector` 匹配：
+- **kube-prometheus-stack**：把 `alerts.yml` 与 `alerts-k8s.yml` 的规则组转写为 `PrometheusRule` CRD（`spec.groups` 内容与两个文件的 `groups` 合并一致），并确认其 `release` 标签与 Operator 的 `ruleSelector` 匹配：
 
   ```yaml
   apiVersion: monitoring.coreos.com/v1
@@ -109,11 +110,11 @@ helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
     groups: [] # 粘贴 alerts.yml 的 groups 内容
   ```
 
-- **自建 Prometheus**：`rule_files` 追加 `alerts.yml`（ConfigMap 挂载，见下），`alerting` 段指向实际 Alertmanager 地址（钉钉/飞书经 webhook 适配层，模板见 `deploy/alertmanager/alertmanager.yml.example`）
+- **自建 Prometheus**：`rule_files` 追加 `alerts.yml` 与 `alerts-k8s.yml`（ConfigMap 挂载，见下），`alerting` 段指向实际 Alertmanager 地址（钉钉/飞书经 webhook 适配层，模板见 `deploy/alertmanager/alertmanager.yml.example`）
 
 ```bash
 kubectl -n unideploy create configmap unideploy-prometheus \
-  --from-file=prometheus-scrape.yml --from-file=alerts.yml
+  --from-file=prometheus-scrape.yml --from-file=alerts.yml --from-file=alerts-k8s.yml
 ```
 
 ### 验证抓取
@@ -166,6 +167,9 @@ docker run --rm --entrypoint promtool -v $(pwd):/check:ro \
 - 第 1-5 条告警仅依赖本服务指标。
 - 第 6 条（Pod 重启）依赖 [kube-state-metrics](https://github.com/kubernetes/kube-state-metrics)，
   未部署时该规则不产生数据、不会误报；按需删除或保留。
+- `alerts-k8s.yml` 的备份规则全部依赖 kube-state-metrics（`kube_job_*` / `kube_cronjob_*`）。
+  K8s 未部署 KSM 时 absent 守卫会告警（指标缺失本身即灾备链路不可信），这是预期行为；
+  compose 形态没有备份 CronJob，故不加载该文件，避免持续误报。
 - 除法类规则在无流量时分母为 0、结果为 NaN，Prometheus 视为不触发，无需额外防护。
 
 ## 安全提示

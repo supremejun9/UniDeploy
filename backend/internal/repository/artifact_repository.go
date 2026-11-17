@@ -60,8 +60,44 @@ func (r *ArtifactRepository) Create(ctx context.Context, repo *model.ArtifactRep
 	return r.db.WithContext(ctx).Create(repo).Error
 }
 
-func (r *ArtifactRepository) Delete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Delete(&model.ArtifactRepository{}, "id = ?", id).Error
+// DeleteWithArtifacts 软删仓库及其全部子制品（生产就绪第 13 项）：同一事务内
+// 先锁仓库行（与覆盖上传锁序一致），再软删子制品、仓库，返回待物理清理的存储键。
+// 已软删仓库在锁内查不到（gorm 软删过滤），返回 gorm.ErrRecordNotFound
+func (r *ArtifactRepository) DeleteWithArtifacts(ctx context.Context, id string) ([]string, error) {
+	var keys []string
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := r.LockRepositoryForWrite(tx, id); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Artifact{}).
+			Where("repository_id = ?", id).
+			Pluck("storage_key", &keys).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&model.Artifact{}, "repository_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.ArtifactRepository{}, "id = ?", id).Error
+	})
+	return keys, err
+}
+
+// CreateArtifactLocked 在仓库活跃校验事务内落库制品：与仓库删除互斥，避免
+// 「查仓库存在→并发删除→插入制品」留下已删仓库下的可见行。锁用共享模式而非
+// FOR UPDATE：子行外键在插入时对父行持有 KEY SHARE，共享锁与之兼容（并发上传
+// 不互斥），仅与删除的 FOR UPDATE 冲突；删除先提交时共享锁重判 deleted_at
+// 过滤后查无 → gorm.ErrRecordNotFound
+func (r *ArtifactRepository) CreateArtifactLocked(ctx context.Context, artifact *model.Artifact) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var repo model.ArtifactRepository
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+			Select("id").
+			Where("id = ?", artifact.RepositoryID).
+			First(&repo).Error; err != nil {
+			return err
+		}
+		return r.CreateArtifactTx(tx, artifact)
+	})
 }
 
 // ArtifactPage 制品分页结果（R14）
@@ -72,8 +108,9 @@ type ArtifactPage struct {
 	PageSize int              `json:"page_size"`
 }
 
-// ListArtifacts 制品分页列表（可按文件名/版本模糊过滤；默认 20 条/页，上限 100）
-func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string, page int, pageSize int) (*ArtifactPage, error) {
+// ListArtifacts 制品分页列表（可按文件名/版本模糊过滤；批次 3.9 支持 application_id
+// 过滤：应用详情制品页服务端过滤，替代全量拉取后前端 filter；默认 20 条/页，上限 100）
+func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string, applicationID string, page int, pageSize int) (*ArtifactPage, error) {
 	page = ClampPage(page)
 	pageSize = ClampPageSize(pageSize, 20, 100)
 	query := r.db.WithContext(ctx).Model(&model.Artifact{}).
@@ -82,6 +119,9 @@ func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID str
 	if search != "" {
 		like := "%" + search + "%"
 		query = query.Where("file_name ILIKE ? OR version ILIKE ?", like, like)
+	}
+	if applicationID != "" {
+		query = query.Where("application_id = ?", applicationID)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -97,15 +137,6 @@ func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID str
 	return &ArtifactPage{Items: artifacts, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
-// ListArtifactStorageKeys 仓库全部制品的存储键（删除仓库时清理物理文件用，不分页）
-func (r *ArtifactRepository) ListArtifactStorageKeys(ctx context.Context, repositoryID string) ([]string, error) {
-	var keys []string
-	err := r.db.WithContext(ctx).Model(&model.Artifact{}).
-		Where("repository_id = ?", repositoryID).
-		Pluck("storage_key", &keys).Error
-	return keys, err
-}
-
 func (r *ArtifactRepository) FindArtifactByID(ctx context.Context, id string) (*model.Artifact, error) {
 	var artifact model.Artifact
 	if err := r.db.WithContext(ctx).Preload("Application").Where("id = ?", id).First(&artifact).Error; err != nil {
@@ -115,10 +146,6 @@ func (r *ArtifactRepository) FindArtifactByID(ctx context.Context, id string) (*
 		return nil, err
 	}
 	return &artifact, nil
-}
-
-func (r *ArtifactRepository) CreateArtifact(ctx context.Context, artifact *model.Artifact) error {
-	return r.db.WithContext(ctx).Create(artifact).Error
 }
 
 // ExistsArtifact 判断同仓库下是否已存在同名同版本制品（防静默覆盖的前置查重）
@@ -174,20 +201,62 @@ func (r *ArtifactRepository) DeleteArtifact(ctx context.Context, id string) erro
 	return r.db.WithContext(ctx).Delete(&model.Artifact{}, "id = ?", id).Error
 }
 
+// ArtifactTombstone 已软删制品的对账锚点（D2 墓碑 GC：物理删除成功后硬删行）
+type ArtifactTombstone struct {
+	ID         string
+	StorageKey string
+}
+
 // DeleteArtifactsCreatedBefore 制品 TTL 清理（R07，默认关闭）：软删 created_at 早于
-// cutoff 的制品记录；文件实体由对象存储生命周期策略或人工处理，此处仅清元数据。
-// 单批最多 batchLimit 行，返回本批删除数
-func (r *ArtifactRepository) DeleteArtifactsCreatedBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, error) {
+// cutoff 的制品记录并返回本批存储键（D2：调用方同步物理删除对象，失败由墓碑 GC 兜底）。
+// 单批最多 batchLimit 行，返回本批删除数与存储键
+func (r *ArtifactRepository) DeleteArtifactsCreatedBefore(ctx context.Context, cutoff time.Time, batchLimit int) (int64, []string, error) {
 	if batchLimit <= 0 {
 		batchLimit = 1000
 	}
-	res := r.db.WithContext(ctx).
-		Where("id IN (?)", r.db.Model(&model.Artifact{}).
-			Select("id").
-			Where("created_at < ?", cutoff).
-			Order("created_at").
-			Limit(batchLimit)).
-		Delete(&model.Artifact{})
+	var rows []model.Artifact
+	if err := r.db.WithContext(ctx).
+		Where("created_at < ?", cutoff).
+		Order("created_at").
+		Limit(batchLimit).
+		Find(&rows).Error; err != nil {
+		return 0, nil, err
+	}
+	if len(rows) == 0 {
+		return 0, nil, nil
+	}
+	ids := make([]string, 0, len(rows))
+	keys := make([]string, 0, len(rows))
+	for _, a := range rows {
+		ids = append(ids, a.ID)
+		keys = append(keys, a.StorageKey)
+	}
+	res := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.Artifact{})
+	return res.RowsAffected, keys, res.Error
+}
+
+// FindArtifactTombstonesBefore 软删时间早于 cutoff 的墓碑行（D2 墓碑 GC 对账锚点）
+func (r *ArtifactRepository) FindArtifactTombstonesBefore(ctx context.Context, cutoff time.Time, batchLimit int) ([]ArtifactTombstone, error) {
+	if batchLimit <= 0 {
+		batchLimit = 1000
+	}
+	var tombs []ArtifactTombstone
+	err := r.db.WithContext(ctx).Unscoped().
+		Model(&model.Artifact{}).
+		Where("deleted_at IS NOT NULL AND deleted_at < ?", cutoff).
+		Select("id", "storage_key").
+		Order("deleted_at").
+		Limit(batchLimit).
+		Scan(&tombs).Error
+	return tombs, err
+}
+
+// HardDeleteArtifactsByID 物理删除成功的墓碑行硬删（下轮 GC 不再扫描）
+func (r *ArtifactRepository) HardDeleteArtifactsByID(ctx context.Context, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := r.db.WithContext(ctx).Unscoped().Where("id IN ?", ids).Delete(&model.Artifact{})
 	return res.RowsAffected, res.Error
 }
 

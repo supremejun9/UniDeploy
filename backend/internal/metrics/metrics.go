@@ -49,6 +49,32 @@ var (
 		Name: "unideploy_outbox_dispatch_failures_total",
 		Help: "通知派发失败次数",
 	})
+	// OutboxFailed 终态 failed 通知条数（重试耗尽放弃）：
+	// 积压/滞留类告警只覆盖 pending，failed 行无人重试，超限即通知已永久丢失
+	OutboxFailed = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_outbox_failed",
+		Help: "通知发件箱中终态 failed（重试耗尽放弃）的消息数量",
+	})
+	// AuditOutboxPending 审计发件箱积压深度（pending 状态条数，生产就绪第 15 项）
+	AuditOutboxPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_audit_outbox_pending",
+		Help: "审计发件箱中待投递的事件数量",
+	})
+	// AuditOutboxOldestPendingAgeSeconds 最老 pending 审计事件滞留时长（秒）
+	AuditOutboxOldestPendingAgeSeconds = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_audit_outbox_oldest_pending_age_seconds",
+		Help: "审计发件箱中最老待投递事件的滞留时长（秒），无积压时为 0",
+	})
+	// AuditOutboxDispatchFailuresTotal 审计投递失败计数（含将重试与最终放弃）
+	AuditOutboxDispatchFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "unideploy_audit_outbox_dispatch_failures_total",
+		Help: "审计发件箱投递失败次数",
+	})
+	// AuditOutboxFailed 终态 failed 审计事件条数：审计已永久丢失，超限即告警
+	AuditOutboxFailed = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "unideploy_audit_outbox_failed",
+		Help: "审计发件箱中终态 failed（重试耗尽放弃）的事件数量",
+	})
 	// PlatformEventsPending 平台事件分发积压深度（pending 状态条数，R27）
 	PlatformEventsPending = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "unideploy_platform_events_pending",
@@ -119,11 +145,18 @@ var (
 		Name: "unideploy_sse_clients",
 		Help: "当前活跃的 SSE 事件推送连接数量",
 	})
-	// SSEEventsDroppedTotal SSE 慢客户端事件丢弃计数：
-	// 客户端消费通道满时事件被丢弃（不阻塞分发器），依赖前端兜底轮询补偿
+	// SSEEventsDroppedTotal SSE 事件丢弃计数（三种来源聚合，无 label 区分）：
+	// 实时 fanout 慢客户端、断线重放队满、Redis bridge 发布队满，
+	// 依赖前端兜底轮询补偿
 	SSEEventsDroppedTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "unideploy_sse_events_dropped_total",
-		Help: "SSE 推送因客户端消费过慢被丢弃的事件数量",
+		Help: "SSE dropped events total (slow client fanout, replay queue full, redis bridge publish queue full)",
+	})
+	// ArtifactDownloadCorruptionTotal 下载流内容与登记 SHA-256 不一致的制品次数。
+	// 只能在流结束发现（已发送字节无法撤回），用于隔离损坏制品与排查存储介质
+	ArtifactDownloadCorruptionTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "unideploy_artifact_download_corruption_total",
+		Help: "下载流 SHA-256 与登记值不一致的次数（流结束时发现）",
 	})
 	// ArtifactStorageBytes 制品存储占用磁盘字节数（周期扫描根目录累计）
 	ArtifactStorageBytes = promauto.NewGauge(prometheus.GaugeOpts{
@@ -180,6 +213,31 @@ func IncOutboxDispatchFailures() {
 	OutboxDispatchFailuresTotal.Inc()
 }
 
+// SetOutboxFailed 更新终态 failed 通知条数
+func SetOutboxFailed(count int64) {
+	OutboxFailed.Set(float64(count))
+}
+
+// SetAuditOutboxPending 更新审计发件箱积压深度
+func SetAuditOutboxPending(count int64) {
+	AuditOutboxPending.Set(float64(count))
+}
+
+// SetAuditOutboxOldestPendingAge 更新最老 pending 审计事件滞留时长（秒）
+func SetAuditOutboxOldestPendingAge(seconds float64) {
+	AuditOutboxOldestPendingAgeSeconds.Set(seconds)
+}
+
+// IncAuditOutboxDispatchFailures 审计投递失败计数（含仍将重试与最终放弃）
+func IncAuditOutboxDispatchFailures() {
+	AuditOutboxDispatchFailuresTotal.Inc()
+}
+
+// SetAuditOutboxFailed 更新终态 failed 审计事件条数
+func SetAuditOutboxFailed(count int64) {
+	AuditOutboxFailed.Set(float64(count))
+}
+
 // SetPlatformEventsPending 更新平台事件分发积压深度
 func SetPlatformEventsPending(count int64) {
 	PlatformEventsPending.Set(float64(count))
@@ -225,6 +283,11 @@ func ObservePipelineRunResult(status string, startedAt *time.Time, finishedAt ti
 // ObserveApprovalWait 审批等待时长观测（创建 → 处理完成）
 func ObserveApprovalWait(seconds float64) {
 	ApprovalWaitSeconds.Observe(seconds)
+}
+
+// IncArtifactDownloadCorruption 下载内容校验失败计数
+func IncArtifactDownloadCorruption() {
+	ArtifactDownloadCorruptionTotal.Inc()
 }
 
 // SetArtifactStorageBytes 更新制品存储占用字节数

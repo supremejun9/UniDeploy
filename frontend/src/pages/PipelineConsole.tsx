@@ -1,22 +1,24 @@
-import ResizableTable from '../components/ui/ResizableTable'
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { FileTextOutlined, RocketOutlined } from '@ant-design/icons'
-import { Button, Select, Space, Tooltip, Typography } from 'antd'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { FileTextOutlined, PartitionOutlined, RocketOutlined } from '@ant-design/icons'
+import { Button, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { listAllApplications } from '../api/applications'
-import { listPipelineRuns } from '../api/pipelines'
+import { listApplicationOptions } from '../api/applications'
+import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
+import { isSSEHealthy } from '../api/sse'
 import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
-import StatusTag from '../components/StatusTag'
+import StatusTag, { BUILD_STATUS_TEXT } from '../components/StatusTag'
 import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
+import RelativeTime from '../components/ui/RelativeTime'
 import StatusPill from '../components/ui/StatusPill'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { formatDuration } from '../utils/format'
+import { pageParam } from '../utils/params'
 import type { PipelineRun } from '../types/pipeline'
 
 export default function PipelineConsolePage({
@@ -33,29 +35,53 @@ export default function PipelineConsolePage({
   const statusParam = searchParams.get('status') ?? undefined
   const createdAfterParam = searchParams.get('created_after') ?? undefined
   const endTimeParam = searchParams.get('end_time') ?? undefined
-  const [applicationId, setApplicationId] = useState<string>()
-  const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
-  const [page, setPage] = useState(1)
+  // 应用选择与历史分页写入 URL，刷新/分享可还原
+  const applicationId = searchParams.get('application_id') ?? undefined
+  const page = pageParam(searchParams, 'page', 1)
   const pageSize = 20
+  const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
+
+  const updateParams = (patch: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(searchParams)
+    for (const [key, value] of Object.entries(patch)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    }
+    setSearchParams(next, { replace: true })
+  }
 
   const { data: apps } = useQuery({
     queryKey: ['applications-for-pipeline'],
-    queryFn: listAllApplications,
+    queryFn: listApplicationOptions,
+  })
+
+  // 选中应用时解析其流水线 id（queryKey 与 PipelinePanel 共享缓存），供历史表按应用过滤
+  const pipelineForFilter = useQuery({
+    queryKey: ['pipeline', applicationId],
+    queryFn: () => getApplicationPipeline(applicationId!),
+    enabled: !!applicationId,
+    retry: false,
   })
 
   const { data: allRuns } = useQuery({
-    queryKey: ['pipeline-runs-all', { statusParam, createdAfterParam, endTimeParam, page }],
+    queryKey: [
+      'pipeline-runs-all',
+      { statusParam, createdAfterParam, endTimeParam, pipelineId: pipelineForFilter.data?.id, page },
+    ],
     queryFn: () =>
       listPipelineRuns({
         status: statusParam,
         created_after: createdAfterParam,
+        pipeline_id: pipelineForFilter.data?.id, // undefined 即全量（未解析完成或无流水线应用）
         page,
         page_size: pageSize,
       }),
+    // 切换应用/翻页时保留上一页数据，避免表格闪空
+    placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
-      return hasActive ? 3000 : false
+      return hasActive ? (isSSEHealthy() ? 15000 : 3000) : false
     },
   })
 
@@ -80,8 +106,11 @@ export default function PipelineConsolePage({
     {
       title: '触发时间',
       dataIndex: 'created_at',
-      width: 180,
-      render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+      width: 165,
+      // 仅客户端排序当前页（服务端分页语义不变）
+      sorter: (a, b) => dayjs(a.created_at).valueOf() - dayjs(b.created_at).valueOf(),
+      defaultSortOrder: 'descend',
+      render: (v) => <RelativeTime value={v} />,
     },
     {
       title: '应用',
@@ -92,7 +121,6 @@ export default function PipelineConsolePage({
         return name ?? '-'
       },
     },
-    { title: 'Jenkins Job', dataIndex: ['pipeline', 'jenkins_job_name'], width: 220, ellipsis: true },
     {
       title: '构建号',
       dataIndex: 'jenkins_build_id',
@@ -100,33 +128,63 @@ export default function PipelineConsolePage({
       align: 'center',
       render: (id: number, record) => (
         <Button type="link" className="ud-mono" onClick={() => setLogsRun(record)}>
-          {id > 0 ? `#${id}` : '未创建构建'}
+          {record.provider === 'native'
+            ? 'Job 日志'
+            : record.provider === 'dag'
+              ? 'DAG 日志'
+              : id > 0
+                ? `#${id}`
+                : '未创建构建'}
         </Button>
       ),
+    },
+    {
+      title: '来源',
+      dataIndex: 'provider',
+      width: 90,
+      align: 'center',
+      render: (p: PipelineRun['provider']) =>
+        p === 'native' ? (
+          <Tag color="green">Native</Tag>
+        ) : p === 'dag' ? (
+          <Tag color="purple">DAG</Tag>
+        ) : (
+          <Tag color="blue">Jenkins</Tag>
+        ),
     },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
       title: '状态',
       dataIndex: 'status',
       width: 100,
-      render: (s: string) => <StatusTag status={s} />,
+      render: (s: string) => <StatusTag status={s} text={BUILD_STATUS_TEXT[s]} />,
     },
     {
       title: '耗时',
       dataIndex: 'duration_seconds',
       width: 90,
+      sorter: (a, b) => (a.duration_seconds ?? 0) - (b.duration_seconds ?? 0),
       render: (v: number | null) => <span className="ud-mono">{formatDuration(v)}</span>,
     },
     {
       title: '操作',
       key: 'actions',
-      fixed: 'right' as const,
-      width: 210,
+      width: 330,
+      fixed: 'right',
       render: (_, record) => (
         <Space size={4}>
           <Button size="small" icon={<FileTextOutlined />} onClick={() => setLogsRun(record)}>
             阶段 / 日志
           </Button>
+          {record.provider === 'dag' && (
+            <Button
+              size="small"
+              icon={<PartitionOutlined />}
+              onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+            >
+              查看 DAG
+            </Button>
+          )}
           {canDeploy && record.status === 'success' && (
             <Tooltip title="已构建产物可交付：前往部署控制台并预填该应用">
               <Button
@@ -156,13 +214,7 @@ export default function PipelineConsolePage({
               allowClear
               placeholder="按状态筛选"
               value={statusParam}
-              onChange={(v) => {
-                const next = new URLSearchParams(searchParams)
-                if (v) next.set('status', v)
-                else next.delete('status')
-                setPage(1)
-                setSearchParams(next, { replace: true })
-              }}
+              onChange={(v) => updateParams({ status: v, page: undefined })}
               options={[
                 { label: '成功', value: 'success' },
                 { label: '失败', value: 'failed' },
@@ -178,12 +230,10 @@ export default function PipelineConsolePage({
               optionFilterProp="label"
               placeholder="选择应用以配置 / 触发流水线"
               value={applicationId}
-              onChange={(v) => {
-                setApplicationId(v)
-                setPage(1)
-              }}
+              // 变更应用回到第 1 页，且历史表同步按该应用过滤
+              onChange={(v) => updateParams({ application_id: v, page: undefined })}
               allowClear
-              onClear={() => setApplicationId(undefined)}
+              onClear={() => updateParams({ application_id: undefined, page: undefined })}
               options={appOptions}
             />
           </Space>
@@ -198,7 +248,19 @@ export default function PipelineConsolePage({
       </GlassCard>
 
       <GlassCard
-        title="构建历史（全部应用）"
+        title={
+          // 应用名未入库（列表未加载）时标题先行「构建历史」；应用无流水线（404）时
+          // 历史表实为全量，标题回落「全部应用」避免归因误导
+          applicationId && !pipelineForFilter.isError ? (
+            appNameById.get(applicationId) ? (
+              `构建历史 · ${appNameById.get(applicationId)}`
+            ) : (
+              '构建历史'
+            )
+          ) : (
+            '构建历史（全部应用）'
+          )
+        }
         style={{ marginTop: 16 }}
         extra={
           <Space>
@@ -212,17 +274,19 @@ export default function PipelineConsolePage({
           </Space>
         }
       >
-        <ResizableTable<PipelineRun>
+        <Table<PipelineRun>
           rowKey="id"
           size="middle"
           columns={columns}
           dataSource={allRuns?.items ?? []}
+          // 列总宽超过卡片内容区时在卡内横向滚动，避免溢出裁切（操作列固定右侧）
+          scroll={{ x: 1035 }}
           pagination={{
             current: page,
             pageSize,
             total: allRuns?.total ?? 0,
             showTotal: (t) => `共 ${t} 次构建`,
-            onChange: (p) => setPage(p),
+            onChange: (p) => updateParams({ page: p === 1 ? undefined : String(p) }),
           }}
           locale={{
             emptyText: (

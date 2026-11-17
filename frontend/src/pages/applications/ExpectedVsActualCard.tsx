@@ -1,0 +1,267 @@
+import { useMemo } from 'react'
+import { Table, Tooltip, Typography } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import GlassCard from '../../components/ui/GlassCard'
+import RelativeTime from '../../components/ui/RelativeTime'
+import type { Application } from '../../types/application'
+import type { ApplicationRuntimeConfig } from '../../types/application'
+import type { DeploymentRecord } from '../../types/deployment'
+import type { PodSummary } from '../../types/pod'
+import { colors, ui } from '../../theme/tokens'
+
+interface ExpectedVsActualCardProps {
+  app: Application
+  rows: ApplicationRuntimeConfig[]
+  latestDeployment?: DeploymentRecord | null
+  pods?: PodSummary[]
+  loading: boolean
+  /** 集群运行态最近刷新时间（runtimeQuery.dataUpdatedAt） */
+  updatedAt: number
+}
+
+type RowStatus = '一致' | '不一致' | '未就绪' | '拉取失败' | '读取失败' | '未部署' | '未知'
+
+interface CompareRow {
+  key: string
+  item: string
+  expected: string
+  actual: string
+  status: RowStatus
+  bad: boolean
+  actualError?: boolean
+}
+
+const IMAGE_PULL_REASONS = ['ImagePullBackOff', 'ErrImagePull']
+
+// requests 字段当前接口未返回（期望/实际均只有 limits），先以「—」占位，后端补字段后自动完整
+function limitPair(limit?: string | null): string {
+  return `— / ${limit || '未限制'}`
+}
+
+// 实际镜像（完整 registry/tag）是否与期望 tag 匹配：取路径尾段比较 `:tag`
+function imageMatches(expectedTag: string, actualImage?: string | null): boolean {
+  if (!actualImage) return false
+  const tail = actualImage.split('/').pop() ?? ''
+  if (!expectedTag.includes(':')) {
+    return tail === expectedTag || tail.endsWith(`:${expectedTag}`)
+  }
+  return tail === expectedTag
+}
+
+/**
+ * 「期望配置 vs 集群实际」通栏对比表：
+ * 期望取 GitOps 渲染快照（deployment_config / 最近部署记录），实际取集群 Deployment 只读读取；
+ * 异常行浅红底，状态列语义着色，卡片右上角标注数据来源与刷新时间。
+ */
+export default function ExpectedVsActualCard({
+  app,
+  rows,
+  latestDeployment,
+  pods,
+  loading,
+  updatedAt,
+}: ExpectedVsActualCardProps) {
+  const dataSource = useMemo<CompareRow[]>(() => {
+    const expectedReplicas = app.deployment_config?.replicas ?? app.default_replicas
+    const expectedTag = latestDeployment?.image_tag
+    const expectedContainer = app.deployment_config?.containers?.[0]
+    const multi = rows.length > 1
+
+    return rows.flatMap((r) => {
+      const envSuffix = multi ? `（${r.environment_name}）` : ''
+      const envPods = pods?.filter((p) => p.environment === r.environment_name) ?? []
+      const actualImage = envPods[0]?.containers?.[0]?.image
+      const actualContainer = r.containers?.[0]
+
+      const rowsOut: CompareRow[] = []
+
+      if (r.not_found) {
+        rowsOut.push(
+          {
+            key: `${r.environment_id}-replicas`,
+            item: `副本数${envSuffix}`,
+            expected: String(expectedReplicas),
+            actual: '未部署',
+            status: '未部署',
+            bad: false,
+          },
+          {
+            key: `${r.environment_id}-image`,
+            item: `镜像${envSuffix}`,
+            expected: expectedTag ?? '-',
+            actual: '-',
+            status: '未部署',
+            bad: false,
+          },
+          {
+            key: `${r.environment_id}-cpu`,
+            item: `CPU（requests / limits）${envSuffix}`,
+            expected: limitPair(expectedContainer?.cpu_limit),
+            actual: '-',
+            status: '未部署',
+            bad: false,
+          },
+          {
+            key: `${r.environment_id}-memory`,
+            item: `内存（requests / limits）${envSuffix}`,
+            expected: limitPair(expectedContainer?.memory_limit),
+            actual: '-',
+            status: '未部署',
+            bad: false,
+          },
+        )
+        return rowsOut
+      }
+
+      if (r.error) {
+        const readFailed: CompareRow = {
+          key: `${r.environment_id}-read`,
+          item: `集群读取${envSuffix}`,
+          expected: '-',
+          actual: r.error,
+          status: '读取失败',
+          bad: true,
+          actualError: true,
+        }
+        rowsOut.push(readFailed)
+        return rowsOut
+      }
+
+      const imagePullFailed = envPods.some((p) => p.reason && IMAGE_PULL_REASONS.includes(p.reason))
+      const imageStatus: RowStatus = imagePullFailed
+        ? '拉取失败'
+        : expectedTag
+          ? imageMatches(expectedTag, actualImage)
+            ? '一致'
+            : '不一致'
+          : '未知'
+
+      rowsOut.push({
+        key: `${r.environment_id}-replicas`,
+        item: `副本数${envSuffix}`,
+        expected: String(expectedReplicas),
+        actual: `${r.ready_replicas} ready`,
+        status: r.ready_replicas < r.desired_replicas ? '未就绪' : '一致',
+        bad: r.ready_replicas < r.desired_replicas,
+      })
+      rowsOut.push({
+        key: `${r.environment_id}-image`,
+        item: `镜像${envSuffix}`,
+        expected: expectedTag ?? '-',
+        actual: actualImage ?? '-',
+        status: imageStatus,
+        bad: imageStatus === '不一致' || imageStatus === '拉取失败',
+      })
+      rowsOut.push({
+        key: `${r.environment_id}-cpu`,
+        item: `CPU（requests / limits）${envSuffix}`,
+        expected: limitPair(expectedContainer?.cpu_limit),
+        actual: limitPair(actualContainer?.cpu_limit),
+        status:
+          expectedContainer?.cpu_limit && actualContainer?.cpu_limit
+            ? expectedContainer.cpu_limit === actualContainer.cpu_limit
+              ? '一致'
+              : '不一致'
+            : '未知',
+        bad:
+          !!expectedContainer?.cpu_limit &&
+          !!actualContainer?.cpu_limit &&
+          expectedContainer.cpu_limit !== actualContainer.cpu_limit,
+      })
+      rowsOut.push({
+        key: `${r.environment_id}-memory`,
+        item: `内存（requests / limits）${envSuffix}`,
+        expected: limitPair(expectedContainer?.memory_limit),
+        actual: limitPair(actualContainer?.memory_limit),
+        status:
+          expectedContainer?.memory_limit && actualContainer?.memory_limit
+            ? expectedContainer.memory_limit === actualContainer.memory_limit
+              ? '一致'
+              : '不一致'
+            : '未知',
+        bad:
+          !!expectedContainer?.memory_limit &&
+          !!actualContainer?.memory_limit &&
+          expectedContainer.memory_limit !== actualContainer.memory_limit,
+      })
+      return rowsOut
+    })
+  }, [app, rows, latestDeployment, pods])
+
+  const columns: ColumnsType<CompareRow> = [
+    { title: '项目', dataIndex: 'item', width: 220 },
+    {
+      title: 'GitOps 期望',
+      dataIndex: 'expected',
+      render: (v: string) => <span className="ud-mono" style={{ fontSize: 12.5 }}>{v}</span>,
+    },
+    {
+      title: '集群实际',
+      dataIndex: 'actual',
+      render: (v: string, row) => (
+        <span
+          className="ud-mono"
+          style={{
+            fontSize: 12.5,
+            color: row.bad ? colors.error : undefined,
+            fontWeight: row.bad ? 600 : undefined,
+            wordBreak: 'break-all',
+          }}
+        >
+          {row.actualError ? (
+            <Tooltip title={v}>
+              <span>读取失败</span>
+            </Tooltip>
+          ) : (
+            v
+          )}
+        </span>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 120,
+      render: (v: RowStatus, row) => (
+        <span
+          style={{
+            fontSize: 12.5,
+            whiteSpace: 'nowrap',
+            color: row.bad ? colors.error : v === '一致' ? colors.success : ui.textTertiary,
+            fontWeight: row.bad ? 600 : undefined,
+          }}
+        >
+          ● {v}
+        </span>
+      ),
+    },
+  ]
+
+  return (
+    <GlassCard
+      title={<span style={{ fontWeight: 600 }}>期望配置 vs 集群实际</span>}
+      extra={
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          期望来自 GitOps · 实际读取自 Deployment
+          {updatedAt ? (
+            <>
+              {' · '}
+              <RelativeTime value={new Date(updatedAt).toISOString()} suffix=" 刷新" />
+            </>
+          ) : null}
+        </Typography.Text>
+      }
+      styles={{ body: { paddingTop: 0, paddingBottom: 0 } }}
+    >
+      <Table<CompareRow>
+        size="small"
+        loading={loading && dataSource.length === 0}
+        rowKey="key"
+        columns={columns}
+        dataSource={dataSource}
+        pagination={false}
+        rowClassName={(row) => (row.bad ? 'ud-row-bad' : '')}
+      />
+    </GlassCard>
+  )
+}

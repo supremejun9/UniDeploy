@@ -7,5 +7,5 @@ ALTER TABLE environments ADD COLUMN IF NOT EXISTS is_production BOOLEAN NOT NULL
 -- 回填：名称含 prod（不限大小写，production / prod-eu / eu-prod 均命中）的环境置为生产
 UPDATE environments SET is_production = true WHERE lower(name) LIKE '%prod%';
 
--- 既有代码按名称判断，对新环境保持向后兼容：名为 prod 的环境后续更新时
--- 若未显式指定 is_production，服务端将以名称推断兜底（见 environment_service）
+-- 名称推断仅在本次迁移回填存量行时使用一次；此后创建/更新仅认显式
+-- is_production 字段（生产就绪第 14 项），名称含 prod 不再产生运行时兜底

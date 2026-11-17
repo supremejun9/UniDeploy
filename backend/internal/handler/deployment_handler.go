@@ -47,7 +47,7 @@ func (h *DeploymentHandler) requireAppVisible(c *gin.Context, applicationID stri
 // Create
 //
 //	@Summary		发起部署
-//	@Description	按「应用-环境」组装 ArgoCD Application（{app_name}-{env_name}），创建或更新后写入 pending 部署记录并异步轮询状态；生产环境对 developer 关闭
+//	@Description	受理部署请求：立即返回 pending 记录（started_at 为空表示排队/待执行），ArgoCD 写入后台执行；失败自动收敛 failed 并推送事件。生产环境对 developer 关闭
 //	@Tags			部署
 //	@Accept			json
 //	@Produce		json
@@ -147,6 +147,7 @@ func (h *DeploymentHandler) List(c *gin.Context) {
 		ApplicationID: c.Query("application_id"),
 		EnvironmentID: c.Query("environment_id"),
 		Status:        c.Query("status"),
+		Search:        c.Query("search"),
 		Page:          page,
 		PageSize:      pageSize,
 		MemberUserID:  user.ID,

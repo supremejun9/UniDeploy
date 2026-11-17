@@ -3,6 +3,9 @@ kind: Kustomization
 
 resources:
   - ../../k8s
+  # HPA 仅生产启用（dev 固定 1 副本）：依赖集群 metrics-server，
+  # 容量基线与连接预算见 docs/DEPLOYMENT.md「容量与弹性（HPA）」
+  - hpa.yaml
 
 namespace: unideploy-prod
 

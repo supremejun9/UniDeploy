@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AuditOutlined,
@@ -18,14 +19,11 @@ import {
   Steps,
   Table,
   Tag,
-  Tooltip,
   Typography,
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import relativeTime from 'dayjs/plugin/relativeTime'
-import 'dayjs/locale/zh-cn'
 import EmptyState from '../components/EmptyState'
 import {
   approveDeployment,
@@ -40,18 +38,23 @@ import DisabledWithReason from '../components/DisabledWithReason'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
+import RelativeTime from '../components/ui/RelativeTime'
 import { colors } from '../theme/tokens'
 import type { DeploymentRecord } from '../types/deployment'
 
-dayjs.extend(relativeTime)
-dayjs.locale('zh-cn')
+const URGENT_THRESHOLD_MS = 4 * 3600000
 
-function remainingText(expiresAt: string): { text: string; urgent: boolean } {
+function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
   const ms = dayjs(expiresAt).diff(dayjs())
-  if (ms <= 0) return { text: '已超时', urgent: true }
-  const hours = Math.floor(ms / 3600000)
-  const minutes = Math.floor((ms % 3600000) / 60000)
-  return { text: `${hours}h ${minutes}m`, urgent: hours < 4 }
+  if (ms <= 0) return <Typography.Text type="danger">已超时</Typography.Text>
+  return (
+    <Statistic.Countdown
+      value={dayjs(expiresAt).valueOf()}
+      format="HH:mm:ss"
+      suffix="内需处理"
+      valueStyle={{ fontSize: 14, color: ms < URGENT_THRESHOLD_MS ? colors.error : undefined }}
+    />
+  )
 }
 
 function ApprovalDrawer({
@@ -100,8 +103,6 @@ function ApprovalDrawer({
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
-
-  const remaining = approval ? remainingText(approval.expires_at) : null
 
   return (
     <Drawer
@@ -157,7 +158,7 @@ function ApprovalDrawer({
         </Descriptions.Item>
         <Descriptions.Item label="发起人">{record.operator}</Descriptions.Item>
         <Descriptions.Item label="发起时间">
-          {dayjs(record.created_at).format('YYYY-MM-DD HH:mm:ss')}（{dayjs(record.created_at).fromNow()}）
+          <RelativeTime value={record.created_at} />
         </Descriptions.Item>
         <Descriptions.Item label="申请说明">{record.description || '-'}</Descriptions.Item>
         {approval && (
@@ -172,13 +173,7 @@ function ApprovalDrawer({
               </Space>
             </Descriptions.Item>
             <Descriptions.Item label="剩余时间">
-              {remaining && (
-                <Statistic
-                  valueStyle={{ fontSize: 16, color: remaining.urgent ? colors.error : undefined }}
-                  value={remaining.text}
-                  suffix="内需处理"
-                />
-              )}
+              {approval && <ApprovalCountdown expiresAt={approval.expires_at} />}
             </Descriptions.Item>
           </>
         )}
@@ -243,6 +238,7 @@ function ApprovalDrawer({
 }
 
 export default function PendingApprovalsPage() {
+  const navigate = useNavigate()
   const [detail, setDetail] = useState<DeploymentRecord | null>(null)
 
   const { data, isFetching, refetch } = useQuery({
@@ -281,9 +277,7 @@ export default function PendingApprovalsPage() {
       title: '发起时间',
       dataIndex: 'created_at',
       width: 170,
-      render: (v: string) => (
-        <Tooltip title={dayjs(v).format('YYYY-MM-DD HH:mm:ss')}>{dayjs(v).fromNow()}</Tooltip>
-      ),
+      render: (v: string) => <RelativeTime value={v} />,
     },
     {
       title: '申请说明',
@@ -316,7 +310,7 @@ export default function PendingApprovalsPage() {
       {items.length === 0 && !isFetching ? (
         <EmptyState
           description="当前没有待审批的申请，去【部署控制台】发起一个？"
-          action={{ label: '前往部署控制台', onClick: () => window.location.assign('/deployments') }}
+          action={{ label: '前往部署控制台', onClick: () => navigate('/deployments') }}
         />
       ) : (
         <Table<DeploymentRecord>

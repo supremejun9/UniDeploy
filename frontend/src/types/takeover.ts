@@ -128,7 +128,10 @@ export interface TakeoverTaskDetail {
   items: TakeoverTaskItem[]
 }
 
+/** 任务列表统一分页信封（与 deployment/artifact 列表一致） */
 export interface TakeoverTaskListResult {
-  tasks: TakeoverTask[]
+  items: TakeoverTask[]
   total: number
+  page: number
+  page_size: number
 }

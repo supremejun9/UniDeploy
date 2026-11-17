@@ -321,7 +321,7 @@ func extractParam(t *testing.T, app map[string]any, key string) string {
 	return ""
 }
 
-func TestUpdateHelmParameterUpdatesExistingKey(t *testing.T) {
+func TestSetHelmParametersUpdatesExistingKey(t *testing.T) {
 	var putBody map[string]any
 	handler := updateParamHandler(t, func() string {
 		return `{
@@ -336,7 +336,7 @@ func TestUpdateHelmParameterUpdatesExistingKey(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := NewClient(server.URL, "test-token")
-	if err := client.UpdateHelmParameter(context.Background(), "user-service-dev", "replicaCount", "3"); err != nil {
+	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "3"}); err != nil {
 		t.Fatalf("update helm parameter: %v", err)
 	}
 	if got := extractParam(t, putBody, "replicaCount"); got != "3" {
@@ -347,7 +347,7 @@ func TestUpdateHelmParameterUpdatesExistingKey(t *testing.T) {
 	}
 }
 
-func TestUpdateHelmParameterAppendsMissingKey(t *testing.T) {
+func TestSetHelmParametersAppendsMissingKey(t *testing.T) {
 	var putBody map[string]any
 	handler := updateParamHandler(t, func() string {
 		return `{
@@ -361,7 +361,7 @@ func TestUpdateHelmParameterAppendsMissingKey(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := NewClient(server.URL, "test-token")
-	if err := client.UpdateHelmParameter(context.Background(), "user-service-dev", "replicaCount", "5"); err != nil {
+	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "5"}); err != nil {
 		t.Fatalf("update helm parameter: %v", err)
 	}
 	if got := extractParam(t, putBody, "replicaCount"); got != "5" {
@@ -369,7 +369,7 @@ func TestUpdateHelmParameterAppendsMissingKey(t *testing.T) {
 	}
 }
 
-func TestUpdateHelmParameterClampsReplicas(t *testing.T) {
+func TestSetHelmParametersClampsReplicas(t *testing.T) {
 	var putBody map[string]any
 	handler := updateParamHandler(t, func() string {
 		return `{
@@ -381,7 +381,7 @@ func TestUpdateHelmParameterClampsReplicas(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := NewClient(server.URL, "test-token")
-	if err := client.UpdateHelmParameter(context.Background(), "user-service-dev", "replicaCount", "0"); err != nil {
+	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "0"}); err != nil {
 		t.Fatalf("update helm parameter: %v", err)
 	}
 	if got := extractParam(t, putBody, "replicaCount"); got != "1" {
@@ -389,7 +389,7 @@ func TestUpdateHelmParameterClampsReplicas(t *testing.T) {
 	}
 }
 
-func TestUpdateHelmParameterSupportsSources(t *testing.T) {
+func TestSetHelmParametersSupportsSources(t *testing.T) {
 	var putBody map[string]any
 	handler := updateParamHandler(t, func() string {
 		return `{
@@ -401,7 +401,7 @@ func TestUpdateHelmParameterSupportsSources(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := NewClient(server.URL, "test-token")
-	if err := client.UpdateHelmParameter(context.Background(), "user-service-dev", "replicaCount", "4"); err != nil {
+	if err := client.SetHelmParameters(context.Background(), "user-service-dev", map[string]string{"replicaCount": "4"}); err != nil {
 		t.Fatalf("update helm parameter: %v", err)
 	}
 	sources := putBody["spec"].(map[string]any)["sources"].([]any)
@@ -411,10 +411,10 @@ func TestUpdateHelmParameterSupportsSources(t *testing.T) {
 	}
 }
 
-func TestUpdateHelmParameterMissingApplication(t *testing.T) {
+func TestSetHelmParametersMissingApplication(t *testing.T) {
 	f := newFakeArgoCD(t)
 	client := NewClient(f.server.URL, "test-token")
-	err := client.UpdateHelmParameter(context.Background(), "missing-app", "replicaCount", "3")
+	err := client.SetHelmParameters(context.Background(), "missing-app", map[string]string{"replicaCount": "3"})
 	if !errors.Is(err, ErrApplicationNotFound) {
 		t.Fatalf("期望 ErrApplicationNotFound，实际 %v", err)
 	}

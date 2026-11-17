@@ -229,6 +229,48 @@ func (h *PodHandler) AppLogs(c *gin.Context) {
 	response.OK(c, result)
 }
 
+// AppPodEvents
+//
+//	@Summary		应用 Pod 事件（应用维度）
+//	@Description	校验应用运行位置与 Pod 归属后查询 K8s Events（时间倒序）；生产环境额外要求 pods:logs
+//	@Tags			Pod 管理
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id			path	string	true	"应用 ID（UUID）"
+//	@Param			namespace	path	string	true	"应用命名空间（接管应用使用登记绑定）"
+//	@Param			name		path	string	true	"Pod 名称"
+//	@Param			environment	query	string	false	"环境名"
+//	@Success		200			{object}	response.Envelope{data=[]k8s.PodEvent}	"成功"
+//	@Failure		403			{object}	response.ErrorEnvelope	"越权或 prod 环境无 pods:logs 权限"
+//	@Failure		404			{object}	response.ErrorEnvelope	"应用或 Pod 不存在"
+//	@Router			/api/v1/applications/{id}/pods/{namespace}/{name}/events [get]
+func (h *PodHandler) AppPodEvents(c *gin.Context) {
+	if !h.requireAppVisible(c, c.Param("id")) {
+		return
+	}
+	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if isProduction {
+		if !h.prodOpsEnabled {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 诊断已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）"))
+			return
+		}
+		if !h.guard.Has(c, model.PermPodsLogs) {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 诊断需要 pods:logs 权限"))
+			return
+		}
+	}
+	events, err := h.svc.AppPodEvents(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"), envName)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, events)
+}
+
 type NetworkTestRequest struct {
 	Host        string `json:"host" binding:"required" example:"10.0.0.5"`
 	Port        int    `json:"port" binding:"required" example:"5432"`

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -16,6 +17,11 @@ import (
 
 // auditRoute 审计动作映射：写操作路由模板 → (动作, 资源类型)。
 // 未命中的路由不审计（只读接口不产生审计事件）
+//
+// 维护约定：router.go 新增写路由（POST/PUT/DELETE）时必须同步本表，
+// 否则该路由静默脱离审计。键为 "METHOD " + gin 注册模板（:param 风格），
+// 与 c.FullPath() 精确匹配；:id 资源 ID 自动提取，:itemID 等其他参数见 Audit 内 fallback。
+// 最近与 router.go 对照日期：2026-10-31
 var auditRoutes = map[string]struct {
 	Action       string
 	ResourceType string
@@ -33,30 +39,117 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/applications":                     {"application.create", "application"},
 	"PUT /api/v1/applications/:id":                  {"application.update", "application"},
 	"DELETE /api/v1/applications/:id":               {"application.delete", "application"},
-	"POST /api/v1/users":                            {"user.invite", "user"},
-	"PUT /api/v1/users/:id/role":                    {"user.update_role", "user"},
-	"PUT /api/v1/users/:id/roles":                   {"user.update_roles", "user"},
-	"DELETE /api/v1/users/:id":                      {"user.delete", "user"},
-	"POST /api/v1/roles":                            {"role.create", "role"},
-	"PUT /api/v1/roles/:id":                         {"role.update", "role"},
-	"DELETE /api/v1/roles/:id":                      {"role.delete", "role"},
-	"PUT /api/v1/settings/notifications":            {"setting.update_notifications", "setting"},
-	"PUT /api/v1/settings/ldap":                     {"setting.update_ldap", "setting"},
-	"PUT /api/v1/settings/registry-swr":             {"setting.update_swr", "setting"},
-	"PUT /api/v1/settings/jenkins":                  {"setting.update_jenkins", "setting"},
-	"POST /api/v1/settings/ldap/sync":               {"setting.ldap_sync", "setting"},
-	"POST /api/v1/applications/:id/pipeline":        {"pipeline.configure", "pipeline"},
-	"POST /api/v1/pipelines/:id/build":              {"pipeline.build", "pipeline"},
-	"POST /api/v1/credentials":                      {"credential.create", "credential"},
-	"PUT /api/v1/credentials/:id":                   {"credential.update", "credential"},
-	"DELETE /api/v1/credentials/:id":                {"credential.delete", "credential"},
+	// 应用编排配置：模板渲染值与部署配置直写发布链路
+	"PUT /api/v1/applications/:id/template-values":   {"application.update_template_values", "application"},
+	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
+	"POST /api/v1/users":                             {"user.invite", "user"},
+	"PUT /api/v1/users/:id/role":                     {"user.update_role", "user"},
+	"PUT /api/v1/users/:id/roles":                    {"user.update_roles", "user"},
+	"DELETE /api/v1/users/:id":                       {"user.delete", "user"},
+	"POST /api/v1/roles":                             {"role.create", "role"},
+	"PUT /api/v1/roles/:id":                          {"role.update", "role"},
+	"DELETE /api/v1/roles/:id":                       {"role.delete", "role"},
+	"PUT /api/v1/settings/notifications":             {"setting.update_notifications", "setting"},
+	"PUT /api/v1/settings/webhooks":                  {"setting.update_webhooks", "setting"},
+	"PUT /api/v1/settings/ldap":                      {"setting.update_ldap", "setting"},
+	"PUT /api/v1/settings/jenkins":                   {"setting.update_jenkins", "setting"},
+	"POST /api/v1/settings/ldap/sync": {"setting.ldap_sync", "setting"},
+	// /ldap/sync 顶层别名（router.go 顶层别名组）与 settings 路径同义，同样入审计
+	"POST /api/v1/ldap/sync": {"setting.ldap_sync", "setting"},
+	// GitLab 仓库接入配置（模板仓等，含出站凭据）
+	"POST /api/v1/settings/gitlab/repos":       {"gitlab_repo.create", "gitlab_repo"},
+	"PUT /api/v1/settings/gitlab/repos/:id":    {"gitlab_repo.update", "gitlab_repo"},
+	"DELETE /api/v1/settings/gitlab/repos/:id": {"gitlab_repo.delete", "gitlab_repo"},
+	// Native 基础镜像库（与 build-credentials 同构的 settings CUD）
+	"POST /api/v1/settings/base-images":       {"base_image.create", "setting"},
+	"PUT /api/v1/settings/base-images/:id":    {"base_image.update", "setting"},
+	"DELETE /api/v1/settings/base-images/:id": {"base_image.delete", "setting"},
+	"POST /api/v1/applications/:id/pipeline":  {"pipeline.configure", "pipeline"},
+	"PUT /api/v1/pipelines/:id/nodes":         {"pipeline.configure_nodes", "pipeline"},
+	"POST /api/v1/pipelines/:id/build":        {"pipeline.build", "pipeline"},
+	// 流水线运行实例的编排操作
+	"POST /api/v1/pipeline-runs/:id/cancel": {"pipeline_run.cancel", "pipeline_run"},
+	"POST /api/v1/pipeline-runs/:id/retry":  {"pipeline_run.retry", "pipeline_run"},
+	"POST /api/v1/credentials":              {"credential.create", "credential"},
+	"PUT /api/v1/credentials/:id":           {"credential.update", "credential"},
+	"DELETE /api/v1/credentials/:id":        {"credential.delete", "credential"},
+	// Native 构建凭证（Maven/NPM/Git 私仓）生命周期
+	"POST /api/v1/settings/build-credentials":       {"build_credential.create", "setting"},
+	"PUT /api/v1/settings/build-credentials/:id":    {"build_credential.update", "setting"},
+	"DELETE /api/v1/settings/build-credentials/:id": {"build_credential.delete", "setting"},
 	// R06 审计盲区补全：登录（失败同样记录）、Pod 网络探测
 	"POST /api/v1/login":                              {"login", "auth"},
+	"POST /api/v1/auth/refresh":                       {"session.refresh", "auth"},
 	"POST /api/v1/pods/:namespace/:name/network-test": {"pod.network_test", "pod"},
+	// 评测 P1-2 盲区修补：改密、应用成员增删、流水线节点审批
+	"PUT /api/v1/profile/password":                                     {"profile.change_password", "profile"},
+	"POST /api/v1/applications/:id/members":                            {"application.add_member", "application"},
+	"DELETE /api/v1/applications/:id/members/:userId":                  {"application.remove_member", "application"},
+	"POST /api/v1/pipeline-runs/:id/nodes/:nodeRunId/approval/approve": {"approval.node_approve", "pipeline_approval"},
+	"POST /api/v1/pipeline-runs/:id/nodes/:nodeRunId/approval/reject":  {"approval.node_reject", "pipeline_approval"},
 	// R21 个人 API Token 生命周期（使用审计由认证路径首次使用记录）
 	"POST /api/v1/tokens":       {"token.create", "api_token"},
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
+	// 存量接管：execute/retry/rollback 直写 GitOps 仓库（preview 为只读预览，不审计）
+	"POST /api/v1/takeover/execute":                   {"takeover.execute", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/retry":           {"takeover.task_retry", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/rollback":        {"takeover.task_rollback", "takeover_task"},
+	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
+	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},
+	"POST /api/v1/takeover/items/:itemID/sync":        {"takeover.sync", "takeover_item"},
+	// 制品库：仓库生命周期与制品上传/删除
+	"POST /api/v1/artifact-repositories":               {"artifact_repository.create", "artifact_repository"},
+	"DELETE /api/v1/artifact-repositories/:id":         {"artifact_repository.delete", "artifact_repository"},
+	"POST /api/v1/artifact-repositories/:id/artifacts": {"artifact.upload", "artifact"},
+	"DELETE /api/v1/artifacts/:id":                     {"artifact.delete", "artifact"},
+	// SSO 身份绑定/解绑（存量账号迁移路径，issuer/subject 由 handler 经 CtxAuditDetail 补入）
+	"POST /api/v1/users/:id/oauth-identity":   {"user.bind_oauth_identity", "user"},
+	"DELETE /api/v1/users/:id/oauth-identity": {"user.unbind_oauth_identity", "user"},
 }
+
+// auditIgnoredWriteRoutes 显式豁免审计的写路由（键与 auditRoutes 同格式）：
+// 外部回调（无用户上下文，鉴权走 webhook 令牌）与无状态连通性探测
+var auditIgnoredWriteRoutes = map[string]struct{}{
+	"POST /api/v1/logout":                         {},
+	"POST /api/v1/webhooks/argocd":                {},
+	"POST /api/v1/webhooks/jenkins":               {},
+	"POST /api/v1/webhooks/git":                   {},
+	"POST /api/v1/open/pipelines/callback":        {},
+	"POST /api/v1/ldap/test":                      {},
+	"POST /api/v1/settings/ldap/test":             {},
+	"POST /api/v1/settings/jenkins/test":          {},
+	"POST /api/v1/settings/gitlab/repos/:id/test": {},
+	"POST /api/v1/pipelines/notify/test":          {},
+	"POST /api/v1/pipelines/ssh/test":             {},
+	"POST /api/v1/credentials/:id/test":           {},
+	// 接管预览：反推 values 并干跑渲染，不写入任何目标（Git/ArgoCD/K8s）
+	"POST /api/v1/takeover/preview": {},
+}
+
+// ValidateAuditCoverage 启动时审计覆盖 diff：扫描全部已注册路由，
+// 返回未进 auditRoutes 且未显式豁免的写路由。新增写路由忘记同步审计表时
+// 启动日志即暴露，消除"注释人工同步"的漂移风险（评测 P1-2）
+func ValidateAuditCoverage(routes gin.RoutesInfo) []string {
+	missing := make([]string, 0)
+	for _, route := range routes {
+		if route.Method == http.MethodGet || route.Method == http.MethodHead || route.Method == http.MethodOptions {
+			continue
+		}
+		key := route.Method + " " + route.Path
+		if _, ok := auditRoutes[key]; ok {
+			continue
+		}
+		if _, ok := auditIgnoredWriteRoutes[key]; ok {
+			continue
+		}
+		missing = append(missing, key)
+	}
+	return missing
+}
+
+// CtxAuditDetail handler 补充的审计详情（map[string]any）：请求体之外由服务端
+// 决定的关键字段（如固定取配置的 issuer），合并进 Detail，同样经敏感字段打码
+const CtxAuditDetail = "audit.detail"
 
 // redactedValue 敏感字段打码后的占位值
 const redactedValue = "[REDACTED]"
@@ -142,13 +235,18 @@ func extractUsername(body []byte) string {
 	return parsed.Username
 }
 
-// Audit 审计中间件：命中 auditRoutes 的写操作在请求完成后异步写入审计日志。
+// AuditRecorder 审计事件接收器：同步写入审计发件箱并在入队后即时投递一次，
+// 投递失败由 leader 派发器按退避重试（生产就绪第 15 项）。
+// 实现见 repository.AuditOutboxRepository
+type AuditRecorder interface {
+	RecordAudit(ctx context.Context, dedupeKey string, entry *model.AuditLog) error
+}
+
+// Audit 审计中间件：命中 auditRoutes 的写操作在请求完成后写入审计发件箱
+// （同步入队 + 即时投递；入库失败不影响业务请求结果，仅记应用日志）。
 // 记录内容：操作人（未认证为 anonymous）、动作、资源 ID、打码后的请求体摘要、
-// 来源 IP、Request ID 与响应状态码（失败操作同样留痕）。
-// 审计写入失败只记应用日志，不影响业务请求结果
-func Audit(rec interface {
-	Create(ctx context.Context, entry *model.AuditLog) error
-}) gin.HandlerFunc {
+// 来源 IP、Request ID 与响应状态码（失败操作同样留痕）
+func Audit(rec AuditRecorder) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rule, ok := auditRoutes[c.Request.Method+" "+c.FullPath()]
 		if !ok {
@@ -156,12 +254,18 @@ func Audit(rec interface {
 			return
 		}
 
-		// 请求体已被 handler 消费前缓存一份用于审计摘要
+		// 请求体已被 handler 消费前缓存一份用于审计摘要：只缓存前 64KB 做摘要，
+		// 剩余部分必须原样接回——直接把 Body 换成截断缓冲会让超过该阈值的请求体
+		// （大 JSON、制品 multipart）在 handler 侧解析失败。
+		// multipart 整体跳过：文件二进制对审计摘要无信息量，且 c.FormFile 依赖完整流。
 		var body []byte
-		if c.Request.Body != nil {
-			body, _ = io.ReadAll(io.LimitReader(c.Request.Body, 64<<10))
-			_ = c.Request.Body.Close()
-			c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+		if c.Request.Body != nil && !strings.HasPrefix(c.ContentType(), "multipart/") {
+			original := c.Request.Body
+			body, _ = io.ReadAll(io.LimitReader(original, 64<<10))
+			c.Request.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), original), original}
 		}
 
 		c.Next()
@@ -192,14 +296,33 @@ func Audit(rec interface {
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
 		}
-		// network-test 无 :id 参数，资源 ID 用 namespace/name 拼接
+		if extra, ok := c.Get(CtxAuditDetail); ok {
+			if m, ok := extra.(map[string]any); ok {
+				if entry.Detail == nil {
+					entry.Detail = model.JSONValue{}
+				}
+				for k, v := range sanitizeValue(m).(map[string]any) {
+					entry.Detail[k] = v
+				}
+			}
+		}
+		// 无 :id 参数的路由资源 ID fallback：network-test 用 namespace/name 拼接，
+		// takeover items 用 :itemID（param 名非 id，需显式兼容），
+		// 流水线节点审批用 :nodeRunId
 		if entry.ResourceID == "" {
-			if ns, name := c.Param("namespace"), c.Param("name"); ns != "" || name != "" {
+			if itemID := c.Param("itemID"); itemID != "" {
+				entry.ResourceID = itemID
+			} else if nodeRunID := c.Param("nodeRunId"); nodeRunID != "" {
+				entry.ResourceID = nodeRunID
+			} else if ns, name := c.Param("namespace"), c.Param("name"); ns != "" || name != "" {
 				entry.ResourceID = ns + "/" + name
 			}
 		}
 
-		go func(entry *model.AuditLog) {
+		entry.ID = model.NewUUID()
+		// 同步入队：请求返回前事件已持久化（进程在响应后被杀也不丢）；
+		// dedupe_key 由 Request ID + 路由构成，重放不产生重复审计
+		func(entry *model.AuditLog) {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.L.Error("审计日志写入 panic", zap.Any("panic", r))
@@ -207,8 +330,12 @@ func Audit(rec interface {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := rec.Create(ctx, entry); err != nil {
-				logger.L.Error("审计日志写入失败",
+			key := "req:" + entry.RequestID + ":" + rule.Action
+			if entry.RequestID == "" {
+				key = "audit:" + entry.ID
+			}
+			if err := rec.RecordAudit(ctx, key, entry); err != nil {
+				logger.L.Error("审计发件箱写入失败",
 					zap.String("action", entry.Action),
 					zap.String("actor", entry.ActorUsername),
 					zap.Error(err),

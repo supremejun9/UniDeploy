@@ -241,7 +241,13 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID string,
 		if head.Status != model.ApprovalStatusPending {
 			return nil
 		}
-		if head.CurrentStep != nil && *head.CurrentStep > 0 {
+		// 3.7: 链判定按步骤行存在性——current_step 值不可信（数据旁路写入
+		// order=0 首步时 *CurrentStep > 0 不成立，整链退化单级审批）
+		hasSteps, err := hasApprovalStepsTx(tx, head.ID)
+		if err != nil {
+			return err
+		}
+		if hasSteps {
 			return r.approveChainStepTx(tx, &head, deploymentID, approver, comment, &updated)
 		}
 		// 单级路径（向后兼容，旧数据不迁移）
@@ -444,6 +450,18 @@ func allStepMembersDoneTx(tx *gorm.DB, step model.ApprovalStep, list model.Strin
 	return int(covered) == len(uniqRoles), nil
 }
 
+// hasApprovalStepsTx 判定审批单是否存在步骤链行（3.7 链模式判定依据：
+// current_step 值可能被数据旁路的 order=0 首步置为 0，不可作为链判定）
+func hasApprovalStepsTx(tx *gorm.DB, approvalID string) (bool, error) {
+	var n int64
+	if err := tx.Model(&model.ApprovalStep{}).
+		Where("approval_id = ?", approvalID).
+		Count(&n).Error; err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // userRoleByUsernameTx 事务内按用户名回查角色（审批步骤 roles 匹配用）
 func userRoleByUsernameTx(tx *gorm.DB, username string) (string, error) {
 	var user model.User
@@ -485,7 +503,12 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID string, 
 		if head.Status != model.ApprovalStatusPending {
 			return nil
 		}
-		if head.CurrentStep != nil && *head.CurrentStep > 0 {
+		// 3.7: 链判定按步骤行存在性（同 ApproveTx）
+		hasSteps, err := hasApprovalStepsTx(tx, head.ID)
+		if err != nil {
+			return err
+		}
+		if hasSteps {
 			if err := r.rejectChainStepTx(tx, &head, deploymentID, rejecter, comment); err != nil {
 				return err
 			}

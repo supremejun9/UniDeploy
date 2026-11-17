@@ -51,7 +51,20 @@ export interface DeploymentRecord {
   /** 部署目标命名空间（旧记录为空串） */
   namespace: string
   rollback_from: string | null
+  /** GitOps 提交的镜像引用（GitOps 形态，omitempty） */
+  gitops_image?: string
+  /** GitOps 提交目标 revision（ArgoCD 形态，可空） */
+  target_revision?: string | null
+  /** GitOps 仓库内应用路径（ArgoCD 形态，可空） */
+  path?: string | null
+  /** 工作负载差异确认后强制提交（40901 链路，omitempty） */
+  force?: boolean
+  /** DAG 部署节点创建幂等键 dag:<node_run_id>:<attempt>（普通部署为空，omitempty） */
+  idempotency_key?: string
+  /** 排队位次（仅 pending 且未开始执行时非 0，批次 3.5） */
+  queue_position?: number
   created_at: string
+  updated_at: string
   application?: { id: string; name: string; takeover?: { status?: string } | null } | null
   environment?: { id: string; name: string } | null
 }
@@ -60,10 +73,20 @@ export interface DeploymentListParams {
   application_id?: string
   environment_id?: string
   status?: string
+  /** 模糊匹配操作人/镜像 Tag/revision/说明（部署历史工具栏搜索框） */
+  search?: string
   start_time?: string
   end_time?: string
   page?: number
   page_size?: number
+}
+
+/** 排队位次展示文案（批次 3.5）：仅 pending 且未开始执行时返回「排队中 #N」，
+ *  其余（含 queue_position 为 0/undefined）返回 undefined 走默认文案 */
+export function queuePositionText(r: DeploymentRecord): string | undefined {
+  return r.status === 'pending' && r.started_at == null && r.queue_position
+    ? `排队中 #${r.queue_position}`
+    : undefined
 }
 
 export interface CreateDeploymentPayload {

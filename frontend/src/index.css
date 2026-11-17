@@ -8,8 +8,10 @@ body,
 
 body {
   font-family: -apple-system, 'PingFang SC', 'Inter', sans-serif;
-  color: #0f172a;
-  background: #f4f7f5;
+  /* 信息密度基准对齐设计原型：全局 12px（原 text-xs），antd token 同步 fontSize:12 */
+  font-size: 12px;
+  color: var(--ud-text-primary);
+  background: var(--ud-bg-page);
 }
 
 /* 玻璃 Card：白色描边与体系玻璃边框保持一致（圆角由组件层统一设置） */
@@ -17,18 +19,385 @@ body {
   border: 1px solid var(--ud-glass-border);
 }
 
-/* 登录页：窄屏隐藏品牌叙事区，单栏居中 */
+/* 登录页：窄屏上下堆叠（品牌区压缩在上、表单在下），整体可滚动 */
 @media (max-width: 991px) {
+  .login-root {
+    flex-direction: column;
+    height: auto;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+
   .login-brand {
+    flex: none;
+    padding: 28px 24px;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .login-brand .login-pipeline-card {
     display: none;
   }
 
   .login-panel {
-    flex: 1 !important;
+    flex: 1;
+    padding: 32px 24px;
   }
 }
 
 /* 品牌叙事标题：深靛墨色，自内联 #1E1B4B 收编为变量体系 */
 .login-brand-title.ant-typography {
   color: #1e1b4b;
+}
+
+/* DAG 画布节点连接手柄：hover 光圈提示可拖拽连线 */
+.react-flow__handle.dag-handle {
+  transition: box-shadow 150ms ease;
+}
+
+.react-flow__handle.dag-handle:hover {
+  box-shadow: 0 0 0 4px rgba(22, 119, 255, 0.25);
+}
+
+/* DAG 画布「+」快捷添加钮：默认淡显，hover 节点/选中时强调 */
+.dag-add-btn {
+  opacity: 0.55;
+  transition: opacity 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.dag-node:hover .dag-add-btn,
+.dag-node.selected .dag-add-btn {
+  opacity: 1;
+}
+
+.dag-add-btn:hover {
+  color: var(--ud-primary);
+  border-color: var(--ud-primary);
+}
+
+/* 连线进行中：可落点的目标手柄强调（xyflow 连接开始时给有效手柄加 connectionindicator 类） */
+.react-flow__handle.connectionindicator {
+  border-color: var(--ud-primary);
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
+}
+
+/* ─── 流水线编排画布页：全高三栏 + 灰底胶囊工具栏（对齐设计原型） ─── */
+.ud-editor-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /* MainLayout header 64px + 内容区上下 padding 48px */
+  height: calc(100vh - 112px);
+  overflow: hidden;
+}
+
+.ud-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ud-editor-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ud-editor-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ud-text-primary);
+  display: flex;
+  align-items: center;
+}
+
+.ud-editor-subtitle {
+  font-size: 11px;
+  color: var(--ud-text-tertiary);
+  margin-top: 2px;
+}
+
+/* 工具栏胶囊按钮：灰底无边框，hover 加深；保存编排保持 antd primary 蓝不加此类 */
+.ud-editor-btn.ant-btn {
+  background: var(--ud-bg-subtle);
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--ud-text-secondary);
+}
+
+.ud-editor-btn.ant-btn:not(:disabled):hover {
+  background: var(--ud-bg-hover-strong) !important;
+  border-color: transparent !important;
+  color: var(--ud-text-secondary-hover);
+}
+
+.ud-editor-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.ud-editor-canvas {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+/* 左侧节点库：白底 + 右分隔线，平铺分组 */
+.ud-palette {
+  width: 288px;
+  flex-shrink: 0;
+  padding: 14px 16px;
+  background: var(--ud-glass-bg);
+  border-right: 1px solid var(--ud-border-soft);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.ud-palette-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.ud-palette-head > span:first-child {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ud-text-primary);
+}
+
+.ud-palette-head-hint {
+  font-size: 11px;
+  color: var(--ud-text-tertiary);
+}
+
+.ud-palette-group {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ud-text-tertiary);
+  letter-spacing: 0.05em;
+  margin: 14px 0 8px;
+}
+
+.ud-palette section:first-child .ud-palette-group {
+  margin-top: 10px;
+}
+
+.ud-palette-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ud-palette-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--ud-bg-faint);
+  border: 1px solid var(--ud-border);
+  border-radius: 12px;
+  cursor: grab;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.ud-palette-card:hover {
+  background: var(--ud-sidebar-selected);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.ud-palette-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.ud-palette-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ud-text-primary);
+}
+
+.ud-palette-desc {
+  font-size: 10px;
+  color: var(--ud-text-tertiary);
+  margin-top: 1px;
+}
+
+/* 右侧属性配置面板 */
+.ud-properties {
+  width: 320px;
+  flex-shrink: 0;
+  padding: 14px 20px;
+  background: var(--ud-glass-bg);
+  border-left: 1px solid var(--ud-border-soft);
+  overflow-y: auto;
+}
+
+.ud-properties-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ud-bg-subtle);
+  margin-bottom: 12px;
+}
+
+.ud-properties-head > span:first-child {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ud-text-primary);
+}
+
+.ud-properties-status {
+  font-size: 10px;
+  color: var(--ud-text-tertiary);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ud-properties-empty {
+  height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--ud-text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.ud-properties-empty span {
+  font-size: 30px;
+}
+
+/* 阶段列底部「添加节点」占位框 */
+.ud-stage-add {
+  border: 1.5px dashed var(--ud-border-strong);
+  color: var(--ud-text-secondary);
+  background: rgba(255, 255, 255, 0.6);
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.ud-stage-add:hover {
+  color: var(--ud-primary);
+  border-color: var(--ud-primary);
+}
+
+/* 画布右下提示气泡 */
+.ud-canvas-tip {
+  background: var(--ud-glass-bg);
+  border: 1px solid var(--ud-border);
+  border-radius: 12px;
+  box-shadow: var(--ud-shadow-card);
+  padding: 8px 14px;
+  font-size: 11px;
+  color: var(--ud-text-secondary);
+}
+
+.ud-canvas-tip-key {
+  color: var(--ud-primary);
+  font-weight: 700;
+  padding: 0 2px;
+}
+
+/* 画布左下缩放控件：白卡圆角风格 */
+.react-flow__controls.ud-canvas-controls {
+  background: var(--ud-glass-bg);
+  border: 1px solid var(--ud-border);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--ud-shadow-card);
+}
+
+.react-flow__controls.ud-canvas-controls .react-flow__controls-button {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  width: 32px;
+  height: 32px;
+  color: var(--ud-text-secondary);
+}
+
+.react-flow__controls.ud-canvas-controls .react-flow__controls-button:hover {
+  background: var(--ud-bg-subtle);
+}
+
+/* 详情信息行：悬停浅色高亮（原型 .row:hover） */
+.ud-info-row {
+  transition: background 120ms ease;
+}
+
+.ud-info-row:hover {
+  background: rgba(15, 23, 42, 0.025);
+}
+
+/* 对比表异常行：浅红背景（原型 tr.bad） */
+.ant-table .ud-row-bad > td {
+  background: color-mix(in srgb, var(--ud-error) 6%, var(--ud-mix-base));
+}
+
+/* 应用列表运行状态灯：healthy 绿点、unhealthy 红点呼吸扩散、unknown 灰点 */
+.app-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  display: inline-block;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.app-status-dot.is-healthy {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+}
+
+.app-status-dot.is-unhealthy {
+  background: #f43f5e;
+  box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.16);
+}
+
+.app-status-dot.is-unhealthy::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: app-dot-pulse 1.6s ease-out infinite;
+}
+
+.app-status-dot.is-unknown {
+  background: var(--ud-text-tertiary);
+}
+
+@keyframes app-dot-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+
+/* 应用列表异常行悬停加深（常态背景复用 .ud-row-bad） */
+.ant-table .ud-row-bad:hover > td {
+  background: color-mix(in srgb, var(--ud-error) 12%, var(--ud-mix-base));
 }

@@ -48,6 +48,33 @@ type DeploymentLocation struct {
 	Namespace       string `json:"namespace"`
 }
 
+// ApplicationRuntimeLocation 单个部署位置的集群读取明细（多位置应用的 Tooltip 展示）
+type ApplicationRuntimeLocation struct {
+	EnvironmentName string `json:"environment_name"`
+	Namespace       string `json:"namespace"`
+	DesiredReplicas int32  `json:"desired_replicas"`
+	ReadyReplicas   int32  `json:"ready_replicas"`
+	// NotFound 集群中无此 Deployment（尚未部署或已清理），按 0/0 健康处理
+	NotFound bool `json:"not_found"`
+	// Error 该位置读取失败原因
+	Error string `json:"error,omitempty"`
+}
+
+// ApplicationRuntimeStatus 应用聚合运行状态：healthy 要求所有位置 ready == desired
+// （未部署按 0/0 健康）；unhealthy 为存在 ready < desired；读取失败且无 unhealthy 时为 unknown
+type ApplicationRuntimeStatus struct {
+	DesiredReplicas int32                        `json:"desired_replicas"`
+	ReadyReplicas   int32                        `json:"ready_replicas"`
+	Status          string                       `json:"status"`
+	Locations       []ApplicationRuntimeLocation `json:"locations,omitempty"`
+}
+
+const (
+	RuntimeHealthy   = "healthy"
+	RuntimeUnhealthy = "unhealthy"
+	RuntimeUnknown   = "unknown"
+)
+
 type Application struct {
 	GitOps *GitOpsBinding `gorm:"serializer:json;type:jsonb;column:gitops" json:"gitops,omitempty"`
 	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
@@ -62,7 +89,10 @@ type Application struct {
 	// DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
 	// 去重的环境（命名空间优先取部署记录，兼容旧应用名默认值），接管应用取 binding（状态须为 registered）
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
-	ID                  string               `gorm:"primaryKey;type:uuid" json:"id"`
+	// RuntimeStatus 列表接口 with_runtime=true 时装配的运行状态（非持久化）：
+	// 聚合各部署位置的集群 Deployment 副本数，供列表页状态灯与 Ready 列展示
+	RuntimeStatus *ApplicationRuntimeStatus `gorm:"-" json:"runtime_status,omitempty"`
+	ID            string                    `gorm:"primaryKey;type:uuid" json:"id"`
 	// 部分唯一索引对齐 migrations/0001：仅约束未删除应用（软删后允许重建同名）
 	Name            string `gorm:"uniqueIndex:idx_applications_name,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	GitRepo         string `gorm:"column:git_repo;size:500;not null" json:"git_repo"`

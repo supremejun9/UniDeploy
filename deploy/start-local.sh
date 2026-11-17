@@ -16,6 +16,33 @@ if [ -z "$docker_bin" ]; then echo "未找到 Docker Desktop，请先安装。";
 export PATH="$(dirname "$docker_bin"):$PATH"
 if [ ! -f .env ]; then echo "缺少 UniDeploy/deploy/.env，请先完成本地环境配置。"; exit 1; fi
 
+# 数据库 TLS（D20）：compose 中 postgres 以 ssl=on + hostssl 启动，依赖以下证书文件。
+# 不存在时自动生成本地开发证书（与生产同构；CN/SAN 必须是 compose 服务名 postgres，
+# verify-full 靠它校验主机名）。证书/私钥本地生成，不入库。
+tls_dir="$(pwd)/data/postgres-tls"
+if [ ! -f "$tls_dir/server.crt" ] || [ ! -f "$tls_dir/server.key" ]; then
+  echo "生成数据库 TLS 证书（$tls_dir）……"
+  mkdir -p "$tls_dir"
+  openssl req -new -x509 -days 3650 -nodes -subj "/CN=postgres" \
+    -addext "subjectAltName=DNS:postgres" \
+    -keyout "$tls_dir/server.key" -out "$tls_dir/server.crt" >/dev/null 2>&1
+  chmod 600 "$tls_dir/server.key"
+fi
+
+# compose 对 DB_PASSWORD/REDIS_PASSWORD/METRICS_TOKEN/S3_ACCESS_KEY/S3_SECRET_KEY/
+# GRAFANA_ADMIN_PASSWORD 用 ${VAR:?} 拒绝缺省或空值（P1-5.7 模式）：
+# 本地 .env 缺失时在文件末尾补开发默认值（生产环境请改强值）
+for kv in \
+  "S3_ACCESS_KEY=unideploy" \
+  "S3_SECRET_KEY=change-me-strong-password" \
+  "GRAFANA_ADMIN_PASSWORD=unideploy-grafana-dev"; do
+  key="${kv%%=*}"
+  if ! grep -qE "^${key}=." .env; then
+    echo "本地 .env 缺少 ${key}，已补充开发默认值（生产请配置强值）"
+    printf '%s\n' "$kv" >> .env
+  fi
+done
+
 if ! "$docker_bin" info >/dev/null 2>&1; then
   echo "正在启动 Docker Desktop，请稍候……"
   if [ -d "$HOME/Applications/Docker.app" ]; then
@@ -47,7 +74,8 @@ if [ "$mode" = rebuild ]; then
   "${compose[@]}" build unideploy-frontend
   echo "前端构建完成，耗时 $((SECONDS - task_build_started)) 秒。"
 else
-  for image in unideploy/backend:latest unideploy/frontend:latest; do
+  tag="${UNIDEPLOY_IMAGE_TAG:-local}"
+  for image in "unideploy/backend:$tag" "unideploy/frontend:$tag"; do
     if ! "$docker_bin" image inspect "$image" >/dev/null 2>&1; then
       echo "缺少 $image，请双击“更新代码并启动.command”完成首次构建。"; exit 1
     fi

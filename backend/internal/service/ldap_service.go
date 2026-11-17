@@ -219,6 +219,10 @@ func (s *LDAPService) AuthenticateLogin(ctx context.Context, username string, pa
 			return nil, true, err
 		}
 		logger.L.Info("LDAP 用户首次登录，已自动创建平台账号", zap.String("username", user.Username))
+	} else if user.AuthSource != model.AuthSourceLDAP {
+		// 已有账号但非 LDAP 来源（local/SSO）：LDAP 凭据不得登录，按用户名返回
+		// 已有账号等于接管（与 OAuth2 同名接管同类风险）
+		return nil, true, errx.Unauthorized("用户名或密码错误")
 	}
 	return user, true, nil
 }

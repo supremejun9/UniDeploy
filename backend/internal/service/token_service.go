@@ -26,15 +26,16 @@ const tokenRandomBytes = 32
 type TokenService struct {
 	tokens *repository.APITokenRepository
 	users  *repository.UserRepository
-	audit  *repository.AuditRepository
+	audit  middleware.AuditRecorder
 }
 
 func NewTokenService(tokens *repository.APITokenRepository, users *repository.UserRepository) *TokenService {
 	return &TokenService{tokens: tokens, users: users}
 }
 
-// SetAudit 注入审计仓库（可选）：注入后 token 创建/删除/首次使用写审计库
-func (s *TokenService) SetAudit(a *repository.AuditRepository) {
+// SetAudit 注入审接收器（可选）：注入后 token 首次使用写审计发件箱
+// （生产就绪第 15 项：Token 首次使用不再走裸 goroutine 直写）
+func (s *TokenService) SetAudit(a middleware.AuditRecorder) {
 	s.audit = a
 }
 
@@ -193,7 +194,8 @@ func (s *TokenService) writeAudit(ctx context.Context, action string, resourceID
 	}
 	auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := s.audit.Create(auditCtx, entry); err != nil {
+	key := "token:" + action + ":" + resourceID
+	if err := s.audit.RecordAudit(auditCtx, key, entry); err != nil {
 		logger.L.Warn("token 审计写入失败", zap.String("action", action), zap.Error(err))
 	}
 }

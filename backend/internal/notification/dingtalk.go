@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/pkg/rt"
 )
 
@@ -32,7 +34,7 @@ func NewDingTalkNotifier(webhookURL string, secret string) *DingTalkNotifier {
 	return &DingTalkNotifier{
 		WebhookURL: webhookURL,
 		Secret:     secret,
-		client:     &http.Client{Timeout: dingtalkHTTPTimeout},
+		client:     netguard.NewClient(dingtalkHTTPTimeout),
 	}
 }
 
@@ -53,7 +55,11 @@ func (d *DingTalkNotifier) sign() (string, string) {
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (d *DingTalkNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	if payload.Deployment == nil {
-		return fmt.Errorf("dingtalk 通知缺少部署记录 (topic=%s)", payload.Topic)
+		// 流水线审批通知无部署记录，按流水线维度渲染
+		if payload.Pipeline == nil {
+			return fmt.Errorf("dingtalk 通知缺少部署记录 (topic=%s)", payload.Topic)
+		}
+		return d.send(ctx, d.pipelineApprovalRequestMsg(payload.Pipeline, payload.Approvers))
 	}
 	var msg map[string]any
 	switch payload.Topic {
@@ -82,6 +88,10 @@ func (d *DingTalkNotifier) send(ctx context.Context, payload map[string]any) err
 }
 
 func (d *DingTalkNotifier) post(ctx context.Context, body []byte) error {
+	// SSRF 拦截属配置错误，不进入网络错误重试
+	if err := netguard.ValidateURL(d.WebhookURL); err != nil {
+		return fmt.Errorf("dingtalk 通知目标被拒绝: %w", err)
+	}
 	endpoint := d.WebhookURL
 	if ts, sign := d.sign(); ts != "" {
 		sep := "&"
@@ -97,7 +107,8 @@ func (d *DingTalkNotifier) post(ctx context.Context, body []byte) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := d.client.Do(req)
 	if err != nil {
-		if rt.RetryableTransport(err) {
+		// 重定向/拨号层的 SSRF 拦截同样经 url.Error 返回，属配置错误不重试
+		if !errors.Is(err, netguard.ErrNotAllowed) && rt.RetryableTransport(err) {
 			return rt.Mark(fmt.Errorf("dingtalk 通知网络错误: %w", err))
 		}
 		return fmt.Errorf("dingtalk 通知网络错误: %w", err)
@@ -136,6 +147,27 @@ func truncateBody(data []byte) string {
 func deploymentSummary(deployment *model.DeploymentRecord) string {
 	return fmt.Sprintf("应用 **%s** · 镜像 **%s** · 发起人 **%s**",
 		deployment.AppName(), deployment.ImageTag, deployment.Operator)
+}
+
+// pipelineApprovalRequestMsg 流水线审批节点申请卡片：文案明确是 DAG 流水线节点
+// 审批（而非部署审批），审批人在运行详情页处理
+func (d *DingTalkNotifier) pipelineApprovalRequestMsg(n *PipelineApprovalNotice, approvers []string) map[string]any {
+	mentions := make([]string, 0, len(approvers))
+	for _, name := range approvers {
+		mentions = append(mentions, "@"+name)
+	}
+	text := fmt.Sprintf("### 【审批待处理】流水线节点审批\n\n流水线 **%s** 的节点 **%s** 等待人工审批（运行 %s）。\n\n截止: **%s**\n\n审批人: %s\n\n请前往 UniDeploy 平台流水线运行详情页处理。",
+		n.PipelineName, n.NodeName, n.RunID, n.ExpiresAt, strings.Join(mentions, " "))
+	return map[string]any{
+		"msgtype": "markdown",
+		"markdown": map[string]any{
+			"title": "【审批待处理】流水线节点审批 - " + n.PipelineName,
+			"text":  text,
+		},
+		"at": map[string]any{
+			"isAtAll": false,
+		},
+	}
 }
 
 // approvalRequestMsg 审批申请卡片（markdown，文本 @ 审批人）

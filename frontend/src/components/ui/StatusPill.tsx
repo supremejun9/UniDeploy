@@ -1,13 +1,14 @@
 import type { CSSProperties, ReactNode } from 'react'
+import { colors, ui } from '../../theme/tokens'
 
 export type PillTone = 'success' | 'running' | 'warning' | 'error' | 'neutral'
 
 const toneColor: Record<PillTone, string> = {
-  success: 'var(--ud-success)',
-  running: 'var(--ud-running)',
-  warning: 'var(--ud-warning)',
-  error: 'var(--ud-error)',
-  neutral: 'var(--ud-neutral)',
+  success: colors.success,
+  running: colors.running,
+  warning: colors.warning,
+  error: colors.error,
+  neutral: ui.neutral,
 }
 
 interface StatusPillProps {

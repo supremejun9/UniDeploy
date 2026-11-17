@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import EnvironmentsPage from './Environments'
 import {
@@ -133,7 +133,81 @@ describe('环境页写操作按 environments:manage 禁用', () => {
   })
 })
 
+describe('环境页生产标记', () => {
+  beforeEach(() => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
+  })
+
+  it('生产环境在列表中标出', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([{ ...makeEnv(), name: 'online', is_production: true }])
+    renderPage()
+    expect(await screen.findByText('online')).toBeInTheDocument()
+    expect(screen.getByText('生产')).toBeInTheDocument()
+  })
+
+  it('新建时按名称预填生产开关', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /新建环境/ }))
+    const dialog = await screen.findByRole('dialog')
+    const prodSwitch = within(dialog).getByRole('switch', { name: '生产环境' })
+    expect(prodSwitch).not.toBeChecked()
+    await user.type(within(dialog).getByLabelText('环境名称'), 'prod-cn')
+    expect(prodSwitch).toBeChecked()
+  })
+
+  it('编辑时可显式切换生产标记并提交', async () => {
+    const user = userEvent.setup()
+    vi.mocked(updateEnvironment).mockResolvedValue({ ...makeEnv(), is_production: true })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /编辑/ }))
+    const dialog = await screen.findByRole('dialog')
+    const prodSwitch = within(dialog).getByRole('switch', { name: '生产环境' })
+    expect(prodSwitch).not.toBeChecked()
+    await user.click(prodSwitch)
+    await user.click(within(dialog).getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(updateEnvironment).toHaveBeenCalled())
+    expect(vi.mocked(updateEnvironment).mock.calls[0][1]).toMatchObject({ is_production: true })
+  })
+})
+
+describe('环境页回滚审批开关', () => {
+  beforeEach(() => {
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
+  })
+
+  it('仅开回滚审批也要求配置审批人', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /新建环境/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByText('默认审批人（用户名）')).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('switch', { name: '回滚审批' }))
+    expect(within(dialog).getByText('默认审批人（用户名）')).toBeInTheDocument()
+  })
+
+  it('编辑时提交回滚审批开关', async () => {
+    const user = userEvent.setup()
+    vi.mocked(listEnvironments).mockResolvedValue([{ ...makeEnv(), default_approvers: ['ops'] }])
+    vi.mocked(updateEnvironment).mockResolvedValue({ ...makeEnv(), rollback_require_approval: true })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /编辑/ }))
+    const dialog = await screen.findByRole('dialog')
+    const rbSwitch = within(dialog).getByRole('switch', { name: '回滚审批' })
+    expect(rbSwitch).not.toBeChecked()
+    await user.click(rbSwitch)
+    await user.click(within(dialog).getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(updateEnvironment).toHaveBeenCalled())
+    expect(vi.mocked(updateEnvironment).mock.calls[0][1]).toMatchObject({
+      rollback_require_approval: true,
+      require_approval: false,
+      default_approvers: ['ops'],
+    })
+  })
+})
+
 // 防止未使用导入告警：这些 mock 函数通过 vi.mock 生效
 void deleteEnvironment
-void updateEnvironment
 void testEnvironmentConnection

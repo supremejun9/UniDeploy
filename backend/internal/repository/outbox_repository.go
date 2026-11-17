@@ -44,6 +44,13 @@ func (r *OutboxRepository) EnqueueDeploymentStatus(ctx context.Context, deployme
 	return r.enqueue(ctx, model.OutboxTopicDeploymentStatus, deploymentID, nil)
 }
 
+// EnqueuePipelineApprovalRequest 流水线审批节点申请通知入队:
+// DAG approval 节点无部署记录,deployment_id 传流水线 run ID;
+// payload 携带流水线名/节点名/审批人/截止时间,派发端按 pipeline 主题渲染
+func (r *OutboxRepository) EnqueuePipelineApprovalRequest(ctx context.Context, runID string, payload model.JSONValue) error {
+	return r.enqueue(ctx, model.OutboxTopicPipelineApprovalRequest, runID, payload)
+}
+
 // OutboxBacklog 积压统计：pending 消息数量与最老消息滞留秒数（含到期重试），
 // 供积压指标与告警使用；无积压时 oldestAgeSeconds 为 0
 func (r *OutboxRepository) OutboxBacklog(ctx context.Context) (count int64, oldestAgeSeconds float64, err error) {
@@ -61,6 +68,17 @@ func (r *OutboxRepository) OutboxBacklog(ctx context.Context) (count int64, olde
 		return 0, 0, err
 	}
 	return row.Count, row.OldestAge, nil
+}
+
+// OutboxFailedCount 终态 failed（重试耗尽放弃）通知条数：
+// pending 类指标只覆盖积压，failed 行无人重试，超限即通知已永久丢失
+func (r *OutboxRepository) OutboxFailedCount(ctx context.Context) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT COUNT(*) FROM notification_outbox
+		WHERE deleted_at IS NULL AND status = ?
+	`, model.OutboxStatusFailed).Scan(&count).Error
+	return count, err
 }
 
 // ClaimPending 领取到期待派发通知（FOR UPDATE SKIP LOCKED，多副本安全）：

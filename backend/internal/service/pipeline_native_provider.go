@@ -1,0 +1,731 @@
+package service
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/native"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/safego"
+	"go.uber.org/zap"
+)
+
+// NativeProviderConfig Native 引擎的可调参数（config.Build 映射，保持 service 与 config 解耦）
+type NativeProviderConfig struct {
+	BuildkitImage string
+	GitCloneImage string
+	// BuildkitdToml buildkitd 守护进程配置整段注入（registry http/mirror），空则默认
+	BuildkitdToml  string
+	TimeoutMinutes int
+}
+
+// NativeProvider 内建构建引擎适配器：在平台所在集群的 unideploy-builds
+// 命名空间创建 K8s Job（init 拉代码 + BuildKit 构建推送），实现 PipelineProvider。
+// 约定：job 参数即 run.ExternalRef（K8s Job 名）；MVP 仅支持已接入 GitLab 的
+// 源码仓（host 匹配平台 GitLab 接入配置注入克隆凭证），其余仓库触发前拒绝
+type NativeProvider struct {
+	client *native.Client
+	apps   *repository.ApplicationRepository
+	creds  *repository.RegistryCredentialRepository
+	// gitlabRepos GitLab 接入配置：按仓库 host 匹配注入克隆 Token
+	gitlabRepos *repository.GitLabRepoRepository
+	// buildCreds Native 构建凭证库：流水线 build_credential_ids 的解析来源
+	// （nil 时绑定凭证的流水线触发前拒绝，其余流水线不受影响）
+	buildCreds     *repository.BuildCredentialRepository
+	buildkitImage  string
+	gitCloneImage  string
+	buildkitdToml  string
+	timeoutMinutes int
+
+	// schedMu/schedLines 调度进展行的 job 维度记忆：进展行只追加不替换
+	// （日志读取按字节偏移增量，替换前缀会导致偏移错位切割 UTF-8 字符）。
+	// 进程内存态，重启丢失仅损失少量进展行；终态时随钩子清理
+	schedMu    sync.Mutex
+	schedLines map[string][]string
+}
+
+// 编译期接口满足性检查
+var _ PipelineProvider = (*NativeProvider)(nil)
+
+func NewNativeProvider(
+	client *native.Client,
+	apps *repository.ApplicationRepository,
+	creds *repository.RegistryCredentialRepository,
+	gitlabRepos *repository.GitLabRepoRepository,
+	cfg NativeProviderConfig,
+) *NativeProvider {
+	return &NativeProvider{
+		client:         client,
+		apps:           apps,
+		creds:          creds,
+		gitlabRepos:    gitlabRepos,
+		buildkitImage:  cfg.BuildkitImage,
+		gitCloneImage:  cfg.GitCloneImage,
+		buildkitdToml:  cfg.BuildkitdToml,
+		timeoutMinutes: cfg.TimeoutMinutes,
+		schedLines:     make(map[string][]string),
+	}
+}
+
+// SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
+func (p *NativeProvider) SetBuildCredentials(r *repository.BuildCredentialRepository) {
+	p.buildCreds = r
+}
+
+func (p *NativeProvider) ProviderName() string { return model.PipelineProviderNative }
+
+// Configured 集群访问凭证解析是否就绪（in-cluster 或 BUILDER_KUBECONFIG）
+func (p *NativeProvider) Configured() bool {
+	_, err := p.client.Clientset()
+	return err == nil
+}
+
+// TriggerBuild 创建构建凭证 Secret×2~3 与构建 Job，返回 Job 名作为外部引用。
+// 失败路径回收已建资源，避免留下带凭证的孤儿 Secret。
+// sourceArchiveURL 非空走 upstream 模式：不建 Git 凭证 Secret，
+// init 容器改为下载上游工作区压缩包（见 native.BuildInput.SourceArchiveURL）
+func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*TriggerResult, error) {
+	input, err := p.buildInput(ctx, pipeline, runID, params, sourceArchiveURL)
+	if err != nil {
+		return nil, err
+	}
+	if input.gitSecret != nil {
+		if err := p.client.CreateSecret(ctx, input.gitSecret); err != nil {
+			return nil, errx.ServiceUnavailable("创建 Git 凭证 Secret 失败: " + err.Error())
+		}
+	}
+	if err := p.client.CreateSecret(ctx, input.registrySecret); err != nil {
+		p.cleanupSecrets(input.runID)
+		return nil, errx.ServiceUnavailable("创建镜像仓库凭证 Secret 失败: " + err.Error())
+	}
+	if input.dependencySecret != nil {
+		if err := p.client.CreateSecret(ctx, input.dependencySecret); err != nil {
+			p.cleanupSecrets(input.runID)
+			return nil, errx.ServiceUnavailable("创建依赖库凭证 Secret 失败: " + err.Error())
+		}
+	}
+	job, err := native.BuildJobSpec(input.spec)
+	if err != nil {
+		p.cleanupSecrets(input.runID)
+		return nil, errx.ServiceUnavailable("渲染构建 Job 失败: " + err.Error())
+	}
+	if err := p.client.CreateJob(ctx, job); err != nil {
+		p.cleanupSecrets(input.runID)
+		return nil, errx.ServiceUnavailable("创建构建 Job 失败: " + err.Error())
+	}
+	return &TriggerResult{ExternalRef: job.Name}, nil
+}
+
+// nativeBuild 汇集一次构建的全部渲染输入
+type nativeBuild struct {
+	runID string
+	spec  native.BuildInput
+	// gitSecret/registrySecret 必建：克隆与推送凭证
+	gitSecret      *corev1.Secret
+	registrySecret *corev1.Secret
+	// dependencySecret 可选：私有依赖库凭证（未绑定构建凭证时为 nil，向后兼容）
+	dependencySecret *corev1.Secret
+}
+
+// buildInput 从应用、凭证与参数推导构建输入；任何缺失前置拒绝（不产生半成品资源）。
+// sourceArchiveURL 非空（upstream 模式）时跳过 Git 仓库解析与凭证——
+// 源码来自上游节点产物，仅镜像仓库凭证与构建参数仍按原链路推导
+func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipeline, runID string, params map[string]string, sourceArchiveURL string) (*nativeBuild, error) {
+	app, err := p.apps.FindByID(ctx, pipeline.ApplicationID)
+	if err != nil {
+		return nil, errx.NotFound("应用不存在")
+	}
+	var gitURL string
+	var gitSecretSpec *corev1.Secret
+	if sourceArchiveURL == "" {
+		if strings.TrimSpace(app.GitRepo) == "" {
+			return nil, errx.Validation("应用未配置源码 Git 仓库地址，无法执行 Native 构建")
+		}
+		// MVP 边界：仅支持已接入 GitLab 的仓库（按 host 匹配平台 GitLab 接入配置）
+		gitToken, err := p.resolveGitToken(ctx, app.GitRepo)
+		if err != nil {
+			return nil, err
+		}
+		gitURL, err = rewriteGitURL(app.GitRepo, gitToken)
+		if err != nil {
+			return nil, errx.Validation("Git 仓库地址无法解析: " + err.Error())
+		}
+	}
+	if app.RegistryCredentialID == "" {
+		return nil, errx.Validation("应用未配置镜像仓库凭证，无法执行 Native 构建")
+	}
+	cred, err := p.creds.FindByID(ctx, app.RegistryCredentialID)
+	if err != nil {
+		return nil, errx.Validation("镜像仓库凭证不存在或已删除")
+	}
+	registryHost := registryURLHost(app.RegistryURL)
+	if registryHost == "" {
+		return nil, errx.Validation("应用未配置镜像仓库地址（registry_url），无法推送构建产物")
+	}
+	// 项目名：registry_project 显式配置优先；为空时从 registry_url 路径段推导
+	// （如 https://host/dist → dist），避免根命名空间引用被 Harbor 拒绝
+	project := strings.TrimSpace(app.RegistryProject)
+	if project == "" {
+		project = registryURLProject(app.RegistryURL)
+	}
+	tag := strings.TrimSpace(params["TAG"])
+	if tag == "" {
+		tag = "latest"
+	}
+	gitRef := strings.TrimSpace(params["TAG"])
+	if gitRef == "" {
+		gitRef = strings.TrimSpace(params["BRANCH"])
+	}
+	// Dockerfile 路径：流水线级覆盖优先，回退应用配置
+	dockerfilePath := pipeline.NativeConfig["dockerfile_path"]
+	if strings.TrimSpace(dockerfilePath) == "" {
+		dockerfilePath = app.DockerfilePath
+	}
+	jobName := native.DeriveJobName(runID, time.Now())
+	timeoutSeconds := int64(0)
+	if p.timeoutMinutes > 0 {
+		timeoutSeconds = int64(p.timeoutMinutes) * 60
+	}
+	// 私有依赖库凭证：流水线绑定 build_credential_ids 时按类型渲染 Secret 与挂载清单
+	depSecretName, depMounts, depData, err := p.resolveDependencyCredentials(ctx, pipeline, jobName)
+	if err != nil {
+		return nil, err
+	}
+	var depSecret *corev1.Secret
+	if depSecretName != "" {
+		depSecret = dependencySecret(depSecretName, pipeline, runID, depData)
+	}
+	spec := native.BuildInput{
+		JobName:              jobName,
+		RunID:                runID,
+		PipelineID:           pipeline.ID,
+		GitSecretName:        "",
+		SourceArchiveURL:     sourceArchiveURL,
+		GitRef:               gitRef,
+		GitCloneImage:        p.gitCloneImage,
+		RegistrySecretName:   native.SecretName(jobName, "reg"),
+		BuildkitImage:        p.buildkitImage,
+		BuildkitdToml:        p.buildkitdToml,
+		ImageRef:             imageReference(registryHost, project, app, sanitizeImageTag(tag)),
+		DockerfilePath:       dockerfilePath,
+		ContextDir:           pipeline.NativeConfig["context_dir"],
+		BaseImage:            strings.TrimSpace(pipeline.NativeConfig["base_image"]),
+		DependencySecretName: depSecretName,
+		DependencyMounts:     depMounts,
+		TimeoutSeconds:       timeoutSeconds,
+	}
+	if sourceArchiveURL == "" {
+		spec.GitSecretName = native.SecretName(jobName, "git")
+		gitSecretSpec = gitSecret(spec.GitSecretName, pipeline, runID, gitURL)
+	}
+	return &nativeBuild{
+		runID:            runID,
+		spec:             spec,
+		gitSecret:        gitSecretSpec,
+		registrySecret:   registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
+		dependencySecret: depSecret,
+	}, nil
+}
+
+// resolveDependencyCredentials 解析流水线绑定的构建凭证：查库（缺失/已删即拒绝）、
+// 同类型唯一、按类型生成 Secret Data 与挂载清单。未绑定返回零值（向后兼容）。
+// 凭证明文只进 Secret Data，不落日志
+func (p *NativeProvider) resolveDependencyCredentials(ctx context.Context, pipeline *model.Pipeline, jobName string) (string, []native.DependencyMount, map[string][]byte, error) {
+	raw := strings.TrimSpace(pipeline.NativeConfig["build_credential_ids"])
+	if raw == "" {
+		return "", nil, nil, nil
+	}
+	if p.buildCreds == nil {
+		return "", nil, nil, errx.Validation("流水线绑定了构建凭证，但平台构建凭证库不可用")
+	}
+	ids := splitIDs(raw)
+	creds, err := p.buildCreds.FindByIDs(ctx, ids)
+	if err != nil {
+		return "", nil, nil, errx.ServiceUnavailable("读取构建凭证失败，请稍后重试")
+	}
+	if len(creds) != len(ids) {
+		missing := missingIDs(ids, creds)
+		return "", nil, nil, errx.Validation("绑定的构建凭证不存在或已被删除: " + strings.Join(missing, ", "))
+	}
+	data, mounts, err := dependencySpecs(creds)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return native.SecretName(jobName, "deps"), mounts, data, nil
+}
+
+// splitIDs 逗号分隔的凭证 ID 串 → 去空去重的有序列表
+func splitIDs(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// missingIDs 请求清单中未被查出的凭证 ID（错误信息指名道姓，便于配置排障）
+func missingIDs(ids []string, creds []model.BuildCredential) []string {
+	found := make(map[string]struct{}, len(creds))
+	for _, c := range creds {
+		found[c.ID] = struct{}{}
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := found[id]; !ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// resolveGitToken 按仓库 host 匹配平台 GitLab 接入配置；未接入的仓库直接拒绝
+// （MVP 决策：私有仓凭证来源仅 GitLab 接入配置，二期再扩展）
+func (p *NativeProvider) resolveGitToken(ctx context.Context, gitRepo string) (string, error) {
+	if p.gitlabRepos == nil {
+		return "", errx.Validation("平台未配置 GitLab 仓库接入，Native 构建暂不支持该仓库")
+	}
+	repos, err := p.gitlabRepos.List(ctx, "")
+	if err != nil {
+		return "", errx.ServiceUnavailable("读取 GitLab 接入配置失败，请稍后重试")
+	}
+	host := gitRepoHost(gitRepo)
+	for i := range repos {
+		if repos[i].Token == "" {
+			continue
+		}
+		if gitRepoHost(repos[i].URL) == host {
+			return repos[i].Token, nil
+		}
+	}
+	return "", errx.Validation("未找到该仓库所在 GitLab 实例的接入配置（系统设置 → GitLab 仓库），Native 构建暂不支持：请在系统设置接入该 GitLab 实例后重试")
+}
+
+// rewriteGitURL 将仓库地址改写为带克隆凭证的 HTTPS URL（凭证只进 Secret 不进日志）
+func rewriteGitURL(raw, token string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("仓库地址为空")
+	}
+	if strings.HasPrefix(raw, "git@") {
+		// scp 风格 git@host:path → https://host/path
+		raw = "https://" + strings.Replace(strings.TrimPrefix(raw, "git@"), ":", "/", 1)
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Host == "" {
+		return "", fmt.Errorf("缺少主机名: %s", raw)
+	}
+	parsed.Scheme = "https"
+	parsed.User = url.UserPassword("oauth2", token)
+	return parsed.String(), nil
+}
+
+// registryURLHost 提取镜像仓库地址的 host（去 scheme 与路径）
+func registryURLHost(registryURL string) string {
+	s := strings.TrimSpace(registryURL)
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.Index(s, "/"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// registryURLProject registry_url 的路径段推导 Harbor 项目名
+// （https://host/dist → dist）；无路径段返回空串
+func registryURLProject(registryURL string) string {
+	s := strings.TrimSpace(registryURL)
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.Index(s, "/"); i >= 0 {
+		s = s[i+1:]
+	} else {
+		return ""
+	}
+	s = strings.Trim(s, "/")
+	if i := strings.Index(s, "/"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// imageReference 拼接完整镜像引用：host/project/app:tag（project 可为空）。
+// sanitizeImageTag 清洗镜像 tag 为合法字符集（[a-zA-Z0-9_.-]，非法字符折叠 '-'），
+// 空/清洗后为空回退 latest；触发参数 TAG 直接成为产物 tag，必须经此过滤
+func sanitizeImageTag(tag string) string {
+	tag = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		default:
+			return '-'
+		}
+	}, strings.TrimSpace(tag))
+	tag = strings.Trim(tag, "-.")
+	if tag == "" {
+		return "latest"
+	}
+	return tag
+}
+
+// project 传入为空时回退应用显式配置的 registry_project。
+// 应用名清洗为合法镜像段（小写 + [a-z0-9._-]），非法字符折叠为 '-'；
+// tag 须先经 sanitizeImageTag 清洗（触发参数 TAG 直接成为产物 tag）
+func imageReference(registryHost, project string, app *model.Application, tag string) string {
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return '-'
+		}
+	}, app.Name)
+	name = strings.Trim(name, "-")
+	if name == "" {
+		name = "app"
+	}
+	if project == "" {
+		project = strings.TrimSpace(app.RegistryProject)
+	}
+	if project != "" {
+		return fmt.Sprintf("%s/%s/%s:%s", registryHost, project, name, tag)
+	}
+	return fmt.Sprintf("%s/%s:%s", registryHost, name, tag)
+}
+
+// gitSecret 克隆凭证 Secret：GIT_URL 已含 token 重写，经 envFrom 注入 init 容器
+func gitSecret(name string, pipeline *model.Pipeline, runID, gitURL string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: native.BuildResourceLabels(pipeline.ID, runID),
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			"GIT_URL": []byte(gitURL), // client-go 序列化时自动 base64
+		},
+	}
+}
+
+// registrySecret Harbor 凭证 Secret（dockerconfigjson），挂载给 buildkitd 推送认证
+func registrySecret(name string, pipeline *model.Pipeline, runID, registryHost, username, password string) *corev1.Secret {
+	auth := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
+	config, err := json.Marshal(map[string]any{
+		"auths": map[string]any{
+			registryHost: map[string]any{
+				"username": username,
+				"password": password,
+				"auth":     auth,
+			},
+		},
+	})
+	if err != nil {
+		// map 序列化不可失败；防御性兜底为空 auths，推送时明确报认证错误而非崩溃
+		config = []byte(`{"auths":{}}`)
+	}
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: native.BuildResourceLabels(pipeline.ID, runID),
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			".dockerconfigjson": config, // client-go 序列化时自动 base64
+		},
+	}
+}
+
+// dependencyMountFor 构建凭证类型 → (Secret key, 容器内挂载路径)。
+// 路径位于 /home/user/ 下：特权模式镜像内置用户仍为 uid 1000，
+// Maven/NPM/Git 按该 home 读取配置
+func dependencyMountFor(credType string) (string, string, bool) {
+	switch credType {
+	case model.BuildCredentialTypeMavenSettings:
+		return "settings.xml", "/home/user/.m2/settings.xml", true
+	case model.BuildCredentialTypeNpmrc:
+		return ".npmrc", "/home/user/.npmrc", true
+	case model.BuildCredentialTypeGitToken:
+		return ".gitconfig", "/home/user/.gitconfig", true
+	}
+	return "", "", false
+}
+
+// dependencySpecs 凭证列表 → (Secret Data, 挂载清单)。同类型凭证只允许绑定一份
+// （同名 key 会互相覆盖）；git_token 凭证拼接 insteadOf 重写规则
+func dependencySpecs(creds []model.BuildCredential) (map[string][]byte, []native.DependencyMount, error) {
+	if len(creds) == 0 {
+		return nil, nil, nil
+	}
+	data := make(map[string][]byte, len(creds))
+	mounts := make([]native.DependencyMount, 0, len(creds))
+	for i := range creds {
+		cred := &creds[i]
+		key, mountPath, ok := dependencyMountFor(cred.Type)
+		if !ok {
+			return nil, nil, errx.Validation("未知构建凭证类型: " + cred.Type)
+		}
+		if _, dup := data[key]; dup {
+			return nil, nil, errx.Validation("同类型构建凭证只能绑定一份（" + cred.Type + "），请检查流水线配置")
+		}
+		switch cred.Type {
+		case model.BuildCredentialTypeGitToken:
+			// 渲染端防御：先规范化（存量数据可能带 scheme/尾斜杠）再校验，
+			// 含换行/方括号等结构字符的 Host 裸拼进 .gitconfig 会被 git 解析为
+			// 注入指令，跳过该凭证不生成 insteadOf 规则
+			host := normalizeGitHost(cred.Host)
+			if !model.IsValidGitHost(host) {
+				logger.L.Warn("跳过非法 Host 的 Git 令牌凭证（insteadOf 重写未生成）",
+					zap.String("credential_id", cred.ID))
+				continue
+			}
+			data[key] = []byte(gitconfigContent(cred.Secret, host))
+		default:
+			data[key] = []byte(cred.Secret)
+		}
+		mounts = append(mounts, native.DependencyMount{Key: key, MountPath: mountPath})
+	}
+	return data, mounts, nil
+}
+
+// normalizeGitHost 规范化 git 私仓 host：小写、去 scheme 与尾斜杠。
+// 构建工具拉取的 URL host 惯例为小写，insteadOf 是前缀匹配，
+// 大小写不一致会导致规则失配
+func normalizeGitHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+	return strings.TrimSuffix(host, "/")
+}
+
+// gitconfigContent 将 Git 令牌拼接为 .gitconfig insteadOf 重写规则：
+// 构建容器内访问 https://<host>/ 自动改写为带凭证 URL（go mod / git clone 私仓拉取）；
+// 令牌经 url.URL 转义，不落日志。host 须先经 normalizeGitHost 规范化
+// 并通过 model.IsValidGitHost 白名单（渲染端由 dependencySpecs 保证）
+func gitconfigContent(token, host string) string {
+	credURL := (&url.URL{Scheme: "https", User: url.UserPassword("oauth2", token), Host: host, Path: "/"}).String()
+	return fmt.Sprintf("[url %q]\n\tinsteadOf = https://%s/\n", credURL, host)
+}
+
+// dependencySecret 依赖库凭证 Secret（Opaque，key 即挂载 SubPath），
+// 打 run 标签：与 git/reg Secret 同路径回收（DeleteSecretsByRun）
+func dependencySecret(name string, pipeline *model.Pipeline, runID string, data map[string][]byte) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: native.BuildResourceLabels(pipeline.ID, runID),
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: data, // client-go 序列化时自动 base64
+	}
+}
+
+// cleanupSecrets 回收本次构建的凭证 Secret（触发失败/终态路径，幂等且容错）
+func (p *NativeProvider) cleanupSecrets(runID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := p.client.DeleteSecretsByRun(ctx, runID); err != nil {
+		logger.L.Warn("回收构建凭证 Secret 失败", zap.String("run", runID), zap.Error(err))
+	}
+}
+
+// CancelBuild 删除已提交的构建 Job（DAG 取消路径）：调用方 ctx 已被取消，
+// 删除走独立短超时 ctx；Job 可能尚未创建成功，DeleteJob 幂等容 NotFound。
+// 失败仅记日志不报错——节点终态归 aborted，Job 残留由 TTL 兜底回收
+func (p *NativeProvider) CancelBuild(ctx context.Context, jobName string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := p.client.DeleteJob(cctx, jobName, metav1.DeletePropagationBackground); err != nil {
+		logger.L.Warn("取消构建删除 Job 失败（等待 TTL 兜底回收）", zap.String("job", jobName), zap.Error(err))
+		return
+	}
+	logger.L.Info("取消构建已删除 Job", zap.String("job", jobName))
+}
+
+// ResolveGitURL 解析流水线绑定应用的克隆地址（含 token 重写）。
+// DAG git_clone 节点与 native 构建同源：仓库唯一来源是应用配置 app.GitRepo，
+// 仅支持平台已接入 GitLab 的仓库（按 host 匹配 token）。与 buildInput 的
+// 解析段刻意保持同链路（resolveGitToken + rewriteGitURL），不共用代码段——
+// native 构建的 source=git 路径保持绝对不动
+func (p *NativeProvider) ResolveGitURL(ctx context.Context, pipeline *model.Pipeline) (string, error) {
+	app, err := p.apps.FindByID(ctx, pipeline.ApplicationID)
+	if err != nil {
+		return "", errx.NotFound("应用不存在")
+	}
+	if strings.TrimSpace(app.GitRepo) == "" {
+		return "", errx.Validation("应用未配置源码 Git 仓库地址，无法执行源码克隆")
+	}
+	gitToken, err := p.resolveGitToken(ctx, app.GitRepo)
+	if err != nil {
+		return "", err
+	}
+	gitURL, err := rewriteGitURL(app.GitRepo, gitToken)
+	if err != nil {
+		return "", errx.Validation("Git 仓库地址无法解析: " + err.Error())
+	}
+	return gitURL, nil
+}
+
+// GitCloneImage 暴露配置的克隆镜像（git_clone 节点 Job 与 native 构建同源）
+func (p *NativeProvider) GitCloneImage() string {
+	if p.gitCloneImage != "" {
+		return p.gitCloneImage
+	}
+	return native.DefaultGitCloneImage
+}
+
+// ResolveImageRef 推导一次构建的产物镜像引用（与 buildInput 同源规则：
+// registry host/project + 应用名派生 + tag 清洗），供 DAG 构建节点在触发前
+// 获得 IMAGE_REF 供下游部署节点消费。复用全量推导含 git/registry 前置校验，
+// 不创建任何集群资源（runID 仅参与命名推导，传空串安全）
+func (p *NativeProvider) ResolveImageRef(ctx context.Context, pipeline *model.Pipeline, params map[string]string) (string, error) {
+	input, err := p.buildInput(ctx, pipeline, "", params, "")
+	if err != nil {
+		return "", err
+	}
+	return input.spec.ImageRef, nil
+}
+
+// GetBuildStatus 查询 Job 状态并归一化为标准状态；到达终态时异步回收凭证 Secret
+// （Job 自带 TTL 自清理，Secret 必须由平台回收）
+func (p *NativeProvider) GetBuildStatus(ctx context.Context, jobName string, buildID int) (string, error) {
+	job, err := p.client.GetJob(ctx, jobName)
+	if err != nil {
+		return "", err
+	}
+	status := native.MapJobStatus(job)
+	switch status {
+	case native.BuildStatusSuccess, native.BuildStatusFailure, native.BuildStatusAborted:
+		if runID := job.Labels[native.LabelRunID]; runID != "" {
+			safego.Go("native.cleanup", func() { p.cleanupSecrets(runID) })
+		}
+		p.forgetScheduleProgress(jobName)
+	}
+	return status, nil
+}
+
+// GetBuildLogs 增量拉取构建日志：git-clone 与 buildkit 两容器日志按顺序拼接，
+// since 为字节偏移（与 Jenkins 路径的增量语义一致）
+func (p *NativeProvider) GetBuildLogs(ctx context.Context, jobName string, buildID int, since int) ([]string, int, error) {
+	text, err := p.buildLogText(ctx, jobName)
+	if err != nil {
+		return nil, since, err
+	}
+	if since < 0 {
+		since = 0
+	}
+	if since >= len(text) {
+		return []string{}, len(text), nil
+	}
+	// 字节偏移落在 UTF-8 多字节字符中间时前跳到字符起点，避免切割出乱码
+	for since < len(text) && !utf8.RuneStart(text[since]) {
+		since++
+	}
+	trimmed := strings.TrimSuffix(text[since:], "\n")
+	lines := []string{}
+	if trimmed != "" {
+		lines = strings.Split(trimmed, "\n")
+	}
+	return lines, len(text), nil
+}
+
+// GetBuildLog 全量构建日志（终态快照用，截断由调用方负责）
+func (p *NativeProvider) GetBuildLog(ctx context.Context, jobName string, buildID int) (string, error) {
+	return p.buildLogText(ctx, jobName)
+}
+
+// GetLastBuild native 引擎无数字构建号语义：external_ref 触发时即回填，
+// 轮询路径不会调用该兜底；返回空实现保持接口完备
+func (p *NativeProvider) GetLastBuild(ctx context.Context, job string) (int, int64, error) {
+	return 0, 0, nil
+}
+
+// buildLogText 拼接构建 Pod 两容器日志；两容器均无日志（Init 拉镜像等调度期）
+// 输出调度进展行，避免轮询与终态快照视角的"暂无日志"黑洞。
+// 进展行作为文本前缀只追加不替换，保证字节偏移增量语义成立
+func (p *NativeProvider) buildLogText(ctx context.Context, jobName string) (string, error) {
+	pod, err := p.client.JobPod(ctx, jobName)
+	if err != nil {
+		return "", err
+	}
+	if pod == nil {
+		return "", nil
+	}
+	// 容器日志读取失败（未启动/回收中）按空串处理，不阻断另一段
+	initLog, _ := p.client.ContainerLog(ctx, pod.Name, "git-clone")
+	mainLog, _ := p.client.ContainerLog(ctx, pod.Name, "buildkit")
+	return p.scheduleProgress(jobName, pod) + initLog + mainLog, nil
+}
+
+// scheduleProgress 由 Pod 状态推导调度进展行并按 job 记忆：状态变化时追加新行，
+// 稳定状态不重复输出；容器日志出现后推导返回空串、累积前缀保持不变
+func (p *NativeProvider) scheduleProgress(jobName string, pod *corev1.Pod) string {
+	line := deriveScheduleLine(pod)
+	p.schedMu.Lock()
+	defer p.schedMu.Unlock()
+	lines := p.schedLines[jobName]
+	if line != "" && (len(lines) == 0 || lines[len(lines)-1] != line) {
+		lines = append(lines, line)
+		p.schedLines[jobName] = lines
+	}
+	return strings.Join(lines, "")
+}
+
+// forgetScheduleProgress 构建终态后清理该 Job 的进展行记忆（GetBuildStatus 钩子）
+func (p *NativeProvider) forgetScheduleProgress(jobName string) {
+	p.schedMu.Lock()
+	defer p.schedMu.Unlock()
+	delete(p.schedLines, jobName)
+}
+
+// deriveScheduleLine 当前 Pod 状态对应的进展行：空串表示无需进展行
+// （init 容器已运行/终止，日志本身即将或已经产生）
+func deriveScheduleLine(pod *corev1.Pod) string {
+	if n := len(pod.Status.InitContainerStatuses); n > 0 {
+		last := pod.Status.InitContainerStatuses[n-1]
+		if last.State.Running != nil || last.State.Terminated != nil {
+			return ""
+		}
+		if last.State.Waiting != nil && last.State.Waiting.Reason != "" {
+			return fmt.Sprintf("[构建调度] Init 容器启动中（%s）：通常在拉取 git-clone 镜像，首次拉取较慢\n", last.State.Waiting.Reason)
+		}
+	}
+	switch pod.Status.Phase {
+	case corev1.PodPending:
+		return "[构建调度] Pod 调度中（Pending）：等待节点资源或拉取镜像\n"
+	case corev1.PodRunning:
+		return "[构建调度] Pod 已启动：等待构建容器输出日志\n"
+	default:
+		return ""
+	}
+}

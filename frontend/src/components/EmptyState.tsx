@@ -1,4 +1,5 @@
 import { Button } from 'antd'
+import { ui } from '../theme/tokens'
 import type { ReactNode } from 'react'
 
 interface EmptyStateProps {
@@ -24,7 +25,7 @@ function LineArt() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="56" cy="18" r="2.5" fill="#4F46E5" />
+      <circle cx="56" cy="18" r="2.5" fill="#2563EB" />
       <line x1="28" y1="60" x2="60" y2="60" stroke="#E4E4E7" strokeWidth="2" strokeLinecap="round" />
     </svg>
   )
@@ -35,7 +36,7 @@ export default function EmptyState({ description, action, children }: EmptyState
   return (
     <div style={{ padding: '28px 0', textAlign: 'center' }}>
       <LineArt />
-      <div style={{ marginTop: 8, fontSize: 13, color: 'var(--ud-text-tertiary)' }}>
+      <div style={{ marginTop: 8, fontSize: 13, color: ui.textTertiary }}>
         {description}
         {children}
       </div>

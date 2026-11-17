@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/crypto"
 )
@@ -36,7 +37,7 @@ type WebhookSubscriber struct {
 func NewWebhookSubscriber(settings *repository.SystemSettingRepository) *WebhookSubscriber {
 	return &WebhookSubscriber{
 		settings: settings,
-		client:   &http.Client{Timeout: webhookTimeout},
+		client:   netguard.NewClient(webhookTimeout),
 		now:      time.Now,
 	}
 }
@@ -88,6 +89,10 @@ type webhookBody struct {
 }
 
 func (s *WebhookSubscriber) post(ctx context.Context, rawURL string, secret string, body []byte) error {
+	// SSRF 防护：投递前复查目标（入口校验之外兜底存量配置），拨号层由 netguard 客户端再复查
+	if err := netguard.ValidateURL(rawURL); err != nil {
+		return fmt.Errorf("Webhook 投递目标被拒绝: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("构造 Webhook 请求失败: %w", err)

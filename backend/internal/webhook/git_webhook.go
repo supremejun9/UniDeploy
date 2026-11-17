@@ -53,62 +53,77 @@ type gitLabPayload struct {
 // ParseGitPushPayload 解析 push 事件 Payload。
 // GitHub ping 事件（无 ref）返回 nil, nil，表示事件合法但无需处理。
 func ParseGitPushPayload(body []byte) (*GitPushEvent, error) {
-	// 先按 GitHub 形态解析（GitHub push 必带 repository 对象）
+	// 提供方判定用 object_kind（GitLab 专有，GitHub payload 恒无该字段）：
+	// 不能以 repository 键存在与否区分——GitLab push payload 同样带 repository
+	// 对象，若先走 GitHub 解析会得到空 RepoURLs，GitLab 自动触发永远匹配不上
+	var probe struct {
+		ObjectKind string `json:"object_kind"`
+	}
+	_ = json.Unmarshal(body, &probe)
+	if probe.ObjectKind != "" {
+		return parseGitLabPayload(body)
+	}
+	return parseGitHubPayload(body)
+}
+
+func parseGitHubPayload(body []byte) (*GitPushEvent, error) {
 	var gh gitHubPayload
-	if err := json.Unmarshal(body, &gh); err == nil && gh.Repository != nil {
-		if gh.Ref == "" {
-			return nil, nil // ping 事件
+	if err := json.Unmarshal(body, &gh); err != nil || gh.Repository == nil {
+		return nil, fmt.Errorf("无法解析 Git Webhook Payload")
+	}
+	if gh.Ref == "" {
+		return nil, nil // ping 事件
+	}
+	event := &GitPushEvent{Commit: gh.After}
+	branch, ok := branchFromRef(gh.Ref)
+	if !ok {
+		return nil, nil // 非 branch 推送（tag 等），忽略
+	}
+	if gh.Deleted {
+		return nil, nil // 分支删除，忽略
+	}
+	event.Branch = branch
+	for _, u := range []string{gh.Repository.CloneURL, gh.Repository.SSHURL, gh.Repository.GitURL, gh.Repository.HTMLURL} {
+		if u != "" {
+			event.RepoURLs = append(event.RepoURLs, u)
 		}
-		event := &GitPushEvent{Commit: gh.After}
-		branch, ok := branchFromRef(gh.Ref)
-		if !ok {
-			return nil, nil // 非 branch 推送（tag 等），忽略
-		}
-		if gh.Deleted {
-			return nil, nil // 分支删除，忽略
-		}
+	}
+	return event, nil
+}
+
+func parseGitLabPayload(body []byte) (*GitPushEvent, error) {
+	var gl gitLabPayload
+	if err := json.Unmarshal(body, &gl); err != nil || (gl.Project == nil && gl.Repository == nil) {
+		return nil, fmt.Errorf("无法解析 Git Webhook Payload")
+	}
+	if gl.ObjectKind != "" && gl.ObjectKind != "push" {
+		return nil, nil
+	}
+	event := &GitPushEvent{Commit: gl.After}
+	if branch, ok := branchFromRef(gl.Ref); ok {
 		event.Branch = branch
-		for _, u := range []string{gh.Repository.CloneURL, gh.Repository.SSHURL, gh.Repository.GitURL, gh.Repository.HTMLURL} {
+	} else {
+		return nil, nil
+	}
+	if gl.After == "0000000000000000000000000000000000000000" {
+		return nil, nil // 分支删除
+	}
+	if gl.Project != nil {
+		for _, u := range []string{gl.Project.GitHTTPURL, gl.Project.SSHURL, gl.Project.WebURL} {
 			if u != "" {
 				event.RepoURLs = append(event.RepoURLs, u)
 			}
 		}
-		return event, nil
 	}
-
-	// 再按 GitLab 形态解析
-	var gl gitLabPayload
-	if err := json.Unmarshal(body, &gl); err == nil && (gl.Project != nil || gl.Repository != nil) {
-		if gl.ObjectKind != "" && gl.ObjectKind != "push" {
-			return nil, nil
+	if gl.Repository != nil {
+		if gl.Repository.URL != "" {
+			event.RepoURLs = append(event.RepoURLs, gl.Repository.URL)
 		}
-		event := &GitPushEvent{Commit: gl.After}
-		if branch, ok := branchFromRef(gl.Ref); ok {
-			event.Branch = branch
-		} else {
-			return nil, nil
+		if gl.Repository.Homepage != "" {
+			event.RepoURLs = append(event.RepoURLs, gl.Repository.Homepage)
 		}
-		if gl.After == "0000000000000000000000000000000000000000" {
-			return nil, nil // 分支删除
-		}
-		if gl.Project != nil {
-			for _, u := range []string{gl.Project.GitHTTPURL, gl.Project.SSHURL, gl.Project.WebURL} {
-				if u != "" {
-					event.RepoURLs = append(event.RepoURLs, u)
-				}
-			}
-		}
-		if gl.Repository != nil {
-			if gl.Repository.URL != "" {
-				event.RepoURLs = append(event.RepoURLs, gl.Repository.URL)
-			}
-			if gl.Repository.Homepage != "" {
-				event.RepoURLs = append(event.RepoURLs, gl.Repository.Homepage)
-			}
-		}
-		return event, nil
 	}
-	return nil, fmt.Errorf("无法解析 Git Webhook Payload")
+	return event, nil
 }
 
 func branchFromRef(ref string) (string, bool) {

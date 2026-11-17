@@ -34,10 +34,10 @@ function parseDiff(diff: string): DiffLine[] {
 }
 
 const lineStyle: Record<DiffLine['type'], CSSProperties> = {
-  add: { background: '#e6ffed', color: '#22863a' },
-  del: { background: '#ffeef0', color: '#b31d28' },
-  hunk: { background: '#f1f8ff', color: '#0366d6' },
-  meta: { color: '#6a737d' },
+  add: { background: 'color-mix(in srgb, var(--ud-success) 10%, transparent)', color: 'var(--ud-success)' },
+  del: { background: 'color-mix(in srgb, var(--ud-error) 10%, transparent)', color: 'var(--ud-error)' },
+  hunk: { background: 'color-mix(in srgb, var(--ud-running) 8%, transparent)', color: 'var(--ud-running)' },
+  meta: { color: 'var(--ud-text-tertiary)' },
 }
 
 /** 轻量 diff 展示：unified diff 行级高亮 + 结构化差异明细表 */
@@ -76,7 +76,7 @@ export default function DiffView({ diff, details }: DiffViewProps) {
             maxHeight: 320,
             overflow: 'auto',
             borderRadius: 6,
-            border: '1px solid #f0f0f0',
+            border: '1px solid var(--ud-glass-border)',
             fontSize: 12,
             lineHeight: 1.6,
             fontFamily:

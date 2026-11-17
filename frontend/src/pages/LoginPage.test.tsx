@@ -7,7 +7,6 @@ import { AxiosError } from 'axios'
 import LoginPage from './LoginPage'
 import { login, fetchPublicConfig } from '../api/auth'
 import { useAuthStore } from '../stores/authStore'
-import { useThemeStore } from '../stores/themeStore'
 
 vi.mock('../api/auth', () => ({
   login: vi.fn(),
@@ -33,18 +32,6 @@ function renderPage() {
 }
 
 describe('LoginPage', () => {
-  it('每次进入默认浅色，仍可手动切换深色', async () => {
-    useThemeStore.setState({ mode: 'dark' })
-    localStorage.setItem('ud.theme-mode', 'dark')
-    const first = renderPage()
-    expect(useThemeStore.getState().mode).toBe('light')
-    await userEvent.click(screen.getByRole('button', { name: '切换到深色模式' }))
-    expect(useThemeStore.getState().mode).toBe('dark')
-    first.unmount()
-    renderPage()
-    expect(useThemeStore.getState().mode).toBe('light')
-    expect(localStorage.getItem('ud.theme-mode')).toBe('light')
-  })
   beforeEach(() => {
     vi.mocked(fetchPublicConfig).mockResolvedValue({ oauth2_enabled: false } as never)
     useAuthStore.setState({ user: null, permissions: null })
@@ -52,7 +39,7 @@ describe('LoginPage', () => {
 
   it('渲染品牌区与表单', () => {
     renderPage()
-    expect(screen.getByText('UniDeploy')).toBeInTheDocument()
+    expect(screen.getAllByText('UniDeploy').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/让每一次发布/)).toBeInTheDocument()
     expect(screen.getByPlaceholderText('用户名')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('密码')).toBeInTheDocument()

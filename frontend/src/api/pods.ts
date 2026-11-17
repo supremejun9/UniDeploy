@@ -1,6 +1,7 @@
 import { client } from './client'
 import { apiBaseUrl } from './client'
 import type { ApiEnvelope } from '../types/api'
+import type { PodEvent } from './deployments'
 import type { NetworkTestResult, PodLogResult, PodSummary } from '../types/pod'
 
 export interface PodListParams {
@@ -35,6 +36,20 @@ export async function getPodLogs(
   const res = await client.get<ApiEnvelope<PodLogResult>, ApiEnvelope<PodLogResult>>(
     `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs`,
     { params },
+  )
+  return res.data
+}
+
+/** Pod 事件（时间倒序）：日志弹窗诊断框的 Kubelet 错误详情数据源 */
+export async function getPodEvents(
+  appId: string,
+  namespace: string,
+  pod: string,
+  environment?: string,
+): Promise<PodEvent[]> {
+  const res = await client.get<ApiEnvelope<PodEvent[]>, ApiEnvelope<PodEvent[]>>(
+    `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/events`,
+    { params: environment ? { environment } : undefined },
   )
   return res.data
 }

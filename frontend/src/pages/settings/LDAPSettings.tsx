@@ -16,12 +16,12 @@ import {
   Input,
   InputNumber,
   Space,
-  Spin,
   Switch,
   Table,
   Tag,
   Typography,
   message,
+  Skeleton,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -128,7 +128,7 @@ export default function LDAPSettingsPage() {
       }
     >
       {configQuery.isLoading ? (
-        <Spin style={{ display: 'block', margin: '48px auto' }} />
+        <Skeleton active paragraph={{ rows: 5 }} title={false} />
       ) : (
         <>
           <Alert

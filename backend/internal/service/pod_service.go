@@ -259,6 +259,22 @@ func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, na
 	}, nil
 }
 
+// AppPodEvents 应用维度读取 Pod 事件：校验应用运行位置与 Pod 归属后查询 K8s Events，
+// 供日志弹窗的拉取失败诊断框展示 Kubelet 错误详情（ImagePullBackOff/Secret 失效等）
+func (s *PodService) AppPodEvents(ctx context.Context, appID string, namespace string, pod string, environment string) ([]k8s.PodEvent, error) {
+	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.guardProdOps(env); err != nil {
+		return nil, err
+	}
+	if err := s.requireApplicationPod(ctx, appID, env, namespace, pod); err != nil {
+		return nil, err
+	}
+	return k8s.ListPodEvents(ctx, []byte(env.K8sKubeconfig), namespace, pod)
+}
+
 // takeoverBindingForEnv 返回应用落在该环境的 registered 接管绑定（未接管/绑定不在该环境返回 nil）
 func takeoverBindingForEnv(app *model.Application, env *model.Environment) *model.TakeoverBinding {
 	if app == nil || app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered || env == nil || app.Takeover.EnvironmentID != env.ID {

@@ -1,0 +1,30 @@
+import type { Edge, Node } from '@xyflow/react'
+import type { PipelineNodeType } from '../../../types/pipeline'
+import type { Stage, StageModel } from './stageModel'
+
+/** 编辑器画布业务节点的业务数据（React Flow v12 要求 data 兼容 Record） */
+export interface DagNodeData extends Record<string, unknown> {
+  nodeName: string
+  nodeType: PipelineNodeType
+  config: Record<string, unknown>
+  timeoutSeconds?: number | null
+}
+
+export type DagFlowNode = Node<DagNodeData, 'dagNode'>
+
+/** 泳道阶段 group 节点数据 */
+export interface StageNodeData extends Record<string, unknown> {
+  name: string
+  childCount: number
+  height: number
+}
+
+export type StageFlowNode = Node<StageNodeData, 'stage'>
+
+/** 画布节点联合：stage 列节点 + dagNode 业务节点 */
+export type EditorFlowNode = StageFlowNode | DagFlowNode
+
+/** 依赖边：source=上游节点名（node_name），target=下游节点名 */
+export type DagFlowEdge = Edge
+
+export type { Stage, StageModel }

@@ -5,25 +5,36 @@ import type { InputRef } from 'antd'
 import {
   AppstoreOutlined,
   AuditOutlined,
+  BlockOutlined,
+  BranchesOutlined,
+  CaretRightOutlined,
+  CloudOutlined,
   CloudServerOutlined,
   DashboardOutlined,
   EnvironmentOutlined,
   FileZipOutlined,
   HistoryOutlined,
+  ImportOutlined,
+  KeyOutlined,
   RocketOutlined,
+  SafetyOutlined,
   SearchOutlined,
   SettingOutlined,
+  TeamOutlined,
+  ToolOutlined,
+  UserOutlined,
 } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
-import { listAllApplications } from '../api/applications'
+import { listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
+import { alpha, colors, ui } from '../theme/tokens'
 
 interface CommandItem {
   key: string
-  group: '页面' | '应用' | '环境'
+  group: '动作' | '页面' | '应用' | '环境' | '设置'
   icon: ReactNode
   label: string
   path: string
@@ -47,17 +58,28 @@ const PAGE_ITEMS: CommandItem[] = [
     path: '/settings',
     permAny: [PERM.SettingsManage, PERM.UsersManage],
   },
+  { key: 'act-deploy', group: '动作', icon: <RocketOutlined />, label: '发起部署', path: '/deployments', permAny: [PERM.DeploymentsCreate] },
+  { key: 'act-build', group: '动作', icon: <CaretRightOutlined />, label: '触发构建', path: '/pipelines', permAny: [PERM.PipelinesTrigger] },
+  { key: 'set-users', group: '设置', icon: <UserOutlined />, label: '用户管理', path: '/settings?tab=users', permAny: [PERM.UsersManage] },
+  { key: 'set-roles', group: '设置', icon: <TeamOutlined />, label: '角色管理', path: '/settings?tab=roles', permAny: [PERM.SettingsManage] },
+  { key: 'set-ldap', group: '设置', icon: <CloudOutlined />, label: 'LDAP 配置', path: '/settings?tab=ldap', permAny: [PERM.SettingsManage] },
+  { key: 'set-jenkins', group: '设置', icon: <ToolOutlined />, label: 'Jenkins 配置', path: '/settings?tab=jenkins', permAny: [PERM.SettingsManage] },
+  { key: 'set-gitlab', group: '设置', icon: <BranchesOutlined />, label: 'GitLab 仓库', path: '/settings?tab=gitlab', permAny: [PERM.SettingsManage] },
+  { key: 'set-credentials', group: '设置', icon: <KeyOutlined />, label: '镜像凭证', path: '/settings?tab=credentials', permAny: [PERM.SettingsManage] },
+  { key: 'set-build-cred', group: '设置', icon: <SafetyOutlined />, label: '构建凭证', path: '/settings?tab=build-credentials', permAny: [PERM.SettingsManage] },
+  { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
+  { key: 'set-takeover', group: '设置', icon: <ImportOutlined />, label: '接管存量应用', path: '/settings?tab=takeover', permAny: [PERM.DeploymentsCreate] },
 ]
 
-const GROUP_ORDER: CommandItem['group'][] = ['页面', '应用', '环境']
+const GROUP_ORDER: CommandItem['group'][] = ['动作', '页面', '应用', '环境', '设置']
 
 interface CommandPaletteProps {
   open: boolean
-  onOpen: () => void
   onClose: () => void
 }
 
-export default function CommandPalette({ open, onOpen, onClose }: CommandPaletteProps) {
+// 全局 ⌘K / Ctrl+K 监听在 MainLayout（open 状态源，spec 4.6）：本组件只消费 open/onClose，无二义
+export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -65,24 +87,10 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
   const [active, setActive] = useState(0)
   const inputRef = useRef<InputRef>(null)
   const activeRef = useRef<HTMLDivElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-  const keyboardSelection = useRef(false)
-
-  // 全局快捷键 ⌘K / Ctrl+K 开面板
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        onOpen()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onOpen])
 
   const apps = useQuery({
     queryKey: ['palette-applications'],
-    queryFn: listAllApplications,
+    queryFn: listApplicationOptions,
     enabled: open,
   })
   const envs = useQuery({
@@ -108,7 +116,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
       group: '环境',
       icon: <EnvironmentOutlined />,
       label: e.name,
-      path: '/environments',
+      path: `/environments?highlight=${e.id}`,
     }))
     return [...visiblePages, ...appItems, ...envItems]
   }, [user, permissions, apps.data, envs.data])
@@ -125,21 +133,11 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
     if (open) {
       setKeyword('')
       setActive(0)
-      if (listRef.current) listRef.current.scrollTop = 0
     }
   }, [open])
   useEffect(() => {
-    // 只滚动结果列表；鼠标悬停不触发滚动，避免弹层内容跳动或带动页面。
-    if (!open || !keyboardSelection.current) return
-    keyboardSelection.current = false
-    const list = listRef.current
-    const item = activeRef.current
-    if (!list || !item) return
-    const listBox = list.getBoundingClientRect()
-    const itemBox = item.getBoundingClientRect()
-    if (itemBox.top < listBox.top) list.scrollTop -= listBox.top - itemBox.top
-    else if (itemBox.bottom > listBox.bottom) list.scrollTop += itemBox.bottom - listBox.bottom
-  }, [active, filtered.length, open])
+    activeRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [active, filtered.length])
 
   const run = (item: CommandItem | undefined) => {
     if (!item) return
@@ -150,11 +148,9 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      keyboardSelection.current = true
       setActive((i) => (filtered.length ? (i + 1) % filtered.length : 0))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      keyboardSelection.current = true
       setActive((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
@@ -162,7 +158,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
     }
   }
 
-  // 分组渲染：保持 页面 → 应用 → 环境 顺序，组内为过滤后子集
+  // 分组渲染：保持 动作 → 页面 → 应用 → 环境 → 设置 顺序，组内为过滤后子集
   const groups = GROUP_ORDER.map((g) => ({ group: g, list: filtered.filter((it) => it.group === g) })).filter(
     (g) => g.list.length > 0,
   )
@@ -171,12 +167,6 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
     <Modal
       open={open}
       onCancel={onClose}
-      afterOpenChange={(visible) => {
-        if (visible) {
-          inputRef.current?.focus({ preventScroll: true })
-          if (listRef.current) listRef.current.scrollTop = 0
-        }
-      }}
       footer={null}
       closable={false}
       width={560}
@@ -188,16 +178,17 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
           ref={inputRef}
           size="large"
           variant="borderless"
-          prefix={<SearchOutlined style={{ color: 'var(--ud-text-tertiary)' }} />}
-          placeholder="搜索页面、应用、环境…（↑↓ 选择，Enter 跳转）"
+          autoFocus
+          prefix={<SearchOutlined style={{ color: ui.textTertiary }} />}
+          placeholder="搜索动作、页面、应用、环境…（↑↓ 选择，Enter 跳转）"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           onKeyDown={onKeyDown}
         />
       </div>
-      <div ref={listRef} data-testid="command-results" style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}>
+      <div style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}>
         {groups.length === 0 && (
-          <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--ud-text-tertiary)', fontSize: 13 }}>
+          <div style={{ padding: '24px 0', textAlign: 'center', color: ui.textTertiary, fontSize: 13 }}>
             无匹配结果
           </div>
         )}
@@ -207,7 +198,7 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
               style={{
                 padding: '8px 12px 4px',
                 fontSize: 12,
-                color: 'var(--ud-text-tertiary)',
+                color: ui.textTertiary,
                 fontWeight: 500,
               }}
             >
@@ -230,11 +221,11 @@ export default function CommandPalette({ open, onOpen, onClose }: CommandPalette
                     borderRadius: 8,
                     cursor: 'pointer',
                     fontSize: 13,
-                    color: isActive ? 'var(--ud-primary)' : 'var(--ud-text-primary)',
-                    background: isActive ? 'rgba(79, 70, 229, 0.06)' : 'transparent',
+                    color: isActive ? colors.primary : ui.textPrimary,
+                    background: isActive ? alpha.primarySoftBg : 'transparent',
                   }}
                 >
-                  <span style={{ color: 'var(--ud-text-tertiary)', display: 'inline-flex' }}>{item.icon}</span>
+                  <span style={{ color: ui.textTertiary, display: 'inline-flex' }}>{item.icon}</span>
                   <span data-testid="command-label">{item.label}</span>
                 </div>
               )
