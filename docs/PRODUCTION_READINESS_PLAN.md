@@ -54,7 +54,7 @@
 - 落地状态（2026-11-16）：E5-4 真实集群演练完成，**发现必修缺陷 41，本项回退为未达成**。中断注入四窗口全过（W1/写入前/写入后/跟踪中：恢复分支正确、new_records=1、事件不重不漏、终态不被覆盖；详见 `docs/archive/E5_DRILL_RECORD.md`）。但验收「旧镜像 Healthy 不成功/切到目标才成功」**被证伪**：`recordReachedTargetImage` 统一链路只比对平台自写的 ArgoCD spec `image.tag` 参数、不校验 live 工作负载，叠加 ArgoCD 写入后约 20 s 陈旧 Healthy/Synced，成功判定系统性提前 14~24 s（坏镜像时为永久假成功且 `deployment.succeeded` 已外发；10 Hz 采样证据）。Degraded→failed 分支本身正确（ArgoCD 已 Degraded 时首轮即 failed），但因 41 几乎不可达。修复方向：目标镜像判定回补 live 工作负载口径（参照存量 GitOpsImage 路径的 live 镜像列表匹配）。
 - 落地状态（2026-11-16）：**发现 41 已修复（提交 8f7988d4），本项据此勾选**。`recordReachedTargetImage` 统一链路收敛改为「image.tag 参数命中 **且** status.summary.images（live 镜像列表）含目标 tag」，Webhook 3.4 / 轮询 / reconciler 3.5 三入口共用；fake ArgoCD summary 与 spec 参数解耦，新增陈旧窗口不收敛回归。kind 双副本真集群回归：健康镜像收敛推迟到 live 真切换后（+45.1s，旧 +17s）；不可拉取镜像 +70s 仍 running、+529s 经 pollTimeout 收敛 failed，created/failed 事件各恰一条、无 succeeded 误发。验收五判据（旧镜像 Healthy 不成功/切到目标才成功/目标 Degraded 失败/三窗口中断不漏发不误报不覆盖终态）全部达成。
 
-### [ ] 4. 封闭 API Token → WebSocket ticket 权限旁路
+### [x] 4. 封闭 API Token → WebSocket ticket 权限旁路
 - 来源：审计。
 - 问题：只读 API Token 可申请 ticket，ticket 消费时缺少最新用户状态和 token version 校验。
 - 证据：`backend/internal/middleware/auth.go`、`ws_ticket.go`、`redis_ticket_store.go` 及 WSTicket handler。
@@ -62,7 +62,7 @@
 - 验收：read/deploy Token 均无法换 ticket；禁用、删除、改密后旧 ticket 无效；ticket 单次消费和过期行为不退化。
 - 落地状态（2026-11-14）：实现+提交 ac7e087e；测试 拒绝列表/单次消费/过期/用户状态重校验回归全绿；审查 随批次独立审查；部署 未执行。
 
-### [ ] 5. DAG 运行定义冻结，不随编辑漂移
+### [x] 5. DAG 运行定义冻结，不随编辑漂移
 - 来源：审计、补充。
 - 问题：LoadRunGraph 读取当前未归档节点，恢复和重试可能使用已编辑的依赖关系与超时。
 - 证据：`backend/internal/repository/pipeline_dag_store.go:23`；`backend/internal/model/pipeline.go`。
@@ -92,7 +92,7 @@
 - E5-3 补充（2026-11-15）：kind 双副本六条腿实测，**本项五条验收全部达成**——并发重试仅一方成功（gen 只 +1、败方显式报「重试执行权已被并发请求取得」）、非 owner 副本取消 4.96 s 收敛、SIGKILL 后 48.05 s 自动接管（SIGSTOP 40.12 s）、失租旧主 `FinishRun(failed)` 被 fencing 拒绝且 DB 全字段未被覆盖、取消与成功竞争双向均不覆盖终态（终态后取消/重试全 400）。租约参数实测心跳 10 s、TTL 30 s；接管时延上界 ~60 s 由 30 s 扫描周期的相位等待决定，非租约参数问题。**但本项仍保持未勾**，两个原因：① 发现 30 的「leader 失主后周期接管」场景未补测；② 新增**必修缺陷 38**——fencing 只保住 DB，失租旧主仍向 `platform_events` 发布与 DB 矛盾的节点终态与 `pipeline.failed`（payload.status=running）且全部 `sent`，外部 Webhook/通知订阅者会收到假失败，实测矛盾窗口 13.63 s。另有应修缺陷 39（审批接口不校验 run 终态与过期，实测对 aborted 运行的 gate 审批返回 200；`pipeline_approvals` 无清理器，5 条 pending 孤儿滞留）、40（重试复用既有审批决策即绕过重新审批，且复用分支不回填 `external_ref`）。详见 `docs/archive/E5_DRILL_RECORD.md` E5-3 节。
 - 落地状态（2026-11-16）：**本项据此勾选**——两个未勾原因已清：①「leader 失主后周期接管」补测完成（发现 30 修复验证，失主副本 17.2 s 重新参选并接管，见 E5-2 补充）；②必修缺陷 38 已修复回归（提交 012762e8，事件与 DB 零矛盾、13.63 s 假失败窗口消除，见 E5-3 补充）。五条验收（E5-3 六条腿实测）全部达成，MaxMissed=2 失租自杀经 E5-5 补验通过。
 
-### [ ] 8. 制品覆盖上传避免重复消费 Reader
+### [x] 8. 制品覆盖上传避免重复消费 Reader
 - 来源：审计。
 - 问题：首传冲突转覆盖及覆盖事务重试会重读已消费流，可能写空内容。
 - 证据：`backend/internal/service/artifact_service.go:220`、`:247`、`:308`。
