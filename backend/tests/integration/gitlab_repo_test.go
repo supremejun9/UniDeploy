@@ -116,6 +116,34 @@ func TestGitLabRepoCRUD(t *testing.T) {
 		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos/"+createdID+"/test", adminTok, nil), http.StatusBadRequest, 40001)
 	})
 
+	t.Run("clone 用途 test 按 git 协议验证克隆权限", func(t *testing.T) {
+		// 只读克隆 Token 场景：GET /user 403，但 info/refs 协商 200 → test 应成功；
+		// 换到 Token 不可见的仓库（info/refs 403）→ test 应失败
+		gl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/devops/deploy-templates/info/refs" && r.URL.Query().Get("service") == "git-upload-pack" {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("# service=git-upload-pack\n"))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer gl.Close()
+		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/settings/gitlab/repos/"+createdID, adminTok,
+			map[string]any{"name": "deploy-templates", "url": gl.URL + "/devops/deploy-templates.git", "purpose": "clone"}), http.StatusOK, 0)
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos/"+createdID+"/test", adminTok, nil), http.StatusOK, 0)
+		var out map[string]any
+		if err := json.Unmarshal(env.Data, &out); err != nil {
+			t.Fatalf("解析响应失败: %v", err)
+		}
+		if out["ok"] != true {
+			t.Fatalf("clone 凭证 info/refs 200 时 test 应成功: %v", out)
+		}
+
+		requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/settings/gitlab/repos/"+createdID, adminTok,
+			map[string]any{"name": "deploy-templates", "url": gl.URL + "/devops/other-repo.git", "purpose": "clone"}), http.StatusOK, 0)
+		requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos/"+createdID+"/test", adminTok, nil), http.StatusBadRequest, 40001)
+	})
+
 	t.Run("删除后不可再查", func(t *testing.T) {
 		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/settings/gitlab/repos/"+createdID, adminTok, nil), http.StatusOK, 0)
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/settings/gitlab/repos", adminTok, nil), http.StatusOK, 0)

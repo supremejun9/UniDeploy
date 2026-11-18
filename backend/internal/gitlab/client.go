@@ -259,6 +259,56 @@ func (c *Client) TestConnection(ctx context.Context) error {
 	return c.do(ctx, http.MethodGet, "/user", nil, nil, nil)
 }
 
+// TestCloneAccess 以 git 协议验证 Token 对指定仓库的可克隆性：
+// GET {repo}/info/refs?service=git-upload-pack + Basic 认证（oauth2:token），
+// 与构建容器内 git clone 的鉴权路径完全一致。
+// 只读克隆 Token（read_repository scope 的 PAT、项目/群组访问令牌）访问 GET /user 会 403，
+// 因此 purpose=clone 的连通测试必须用本方法而非 TestConnection。
+func (c *Client) TestCloneAccess(ctx context.Context, repoURL string) error {
+	projectID, err := ParseProjectID(repoURL)
+	if err != nil {
+		return err
+	}
+	if projectID == "" {
+		return fmt.Errorf("仓库地址缺少项目路径，无法验证克隆权限")
+	}
+	target := c.baseURL + "/" + projectID + "/info/refs?service=git-upload-pack"
+	start := time.Now()
+	err = rt.Do(ctx, c.retries, 200*time.Millisecond, func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		req.SetBasicAuth("oauth2", c.token)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			if rt.RetryableTransport(err) {
+				return rt.Mark(err)
+			}
+			return err
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+		if rt.RetryableStatus(resp.StatusCode) || resp.StatusCode >= 500 {
+			return rt.Mark(fmt.Errorf("%w: git 克隆协商 info/refs: HTTP %d", ErrServer, resp.StatusCode))
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+			return nil
+		case http.StatusUnauthorized:
+			return fmt.Errorf("%w: Token 无效或已过期（git 认证 HTTP 401）", ErrUnauthorized)
+		case http.StatusForbidden:
+			return fmt.Errorf("%w: Token 无该仓库克隆权限（git 认证 HTTP 403）", ErrForbidden)
+		case http.StatusNotFound:
+			return fmt.Errorf("%w: 仓库不存在或 Token 不可见（HTTP 404），请填写该 Token 实际可访问的仓库地址", ErrNotFound)
+		default:
+			return fmt.Errorf("git 克隆协商 %s: HTTP %d: %s", projectID, resp.StatusCode, truncate(string(data), 256))
+		}
+	})
+	metrics.ObserveExternalCall("gitlab", time.Since(start).Seconds(), err != nil)
+	return err
+}
+
 // GetProject 获取项目信息
 func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, error) {
 	var project Project

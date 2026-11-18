@@ -224,7 +224,7 @@ export default function GitLabRepoSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="应用模板仓（purpose=template）：存量接管从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置；代码克隆凭证（purpose=clone）：流水线构建拉取项目源码，按 GitLab 实例匹配，只读权限即可。两类凭证相互独立，Token 加密存储、不回显"
+        message="应用模板仓（purpose=template）：存量接管从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置；代码克隆凭证（purpose=clone）：流水线构建拉取项目源码，按 GitLab 实例（host）匹配、项目路径不参与，只读权限即可。克隆凭证的测试连接按 git 协议验证克隆权限，地址请填该 Token 可访问的任一仓库 URL。两类凭证相互独立，Token 加密存储、不回显"
       />
       <Table<GitLabRepo>
         rowKey="id"

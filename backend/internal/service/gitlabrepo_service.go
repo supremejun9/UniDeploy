@@ -146,6 +146,14 @@ func (s *GitLabRepoService) Test(ctx context.Context, id string) error {
 		return err
 	}
 	client := gitlab.NewClient(repo.URL, repo.Token)
+	// clone 凭证是只读 Token，GET /user 会 403（权限不足以查用户信息），
+	// 改按 git 协议验证真实克隆路径（info/refs 协商）；template 仍查 /user 验证写权限载体
+	if repo.Purpose == model.GitLabRepoPurposeClone {
+		if err := client.TestCloneAccess(ctx, repo.URL); err != nil {
+			return errx.Validation("GitLab 克隆权限验证失败: " + err.Error())
+		}
+		return nil
+	}
 	if err := client.TestConnection(ctx); err != nil {
 		return errx.Validation("GitLab 连接失败: " + err.Error())
 	}

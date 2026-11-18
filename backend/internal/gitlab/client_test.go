@@ -48,6 +48,73 @@ func TestTestConnectionUnauthorized(t *testing.T) {
 	}
 }
 
+func TestTestCloneAccess(t *testing.T) {
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/devops/gitops-configs/info/refs" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if r.URL.Query().Get("service") != "git-upload-pack" {
+			t.Errorf("service 参数应为 git-upload-pack: %s", r.URL.RawQuery)
+		}
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "oauth2" || pass != "tok" {
+			t.Errorf("应使用 Basic 认证 oauth2:tok，实际 ok=%v user=%s", ok, user)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("# service=git-upload-pack\n"))
+	})
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "tok")
+	if err := c.TestCloneAccess(context.Background(), srv.URL+"/devops/gitops-configs.git"); err != nil {
+		t.Fatalf("TestCloneAccess 应成功: %v", err)
+	}
+}
+
+func TestTestCloneAccessReadonlyTokenForbiddenOnUser(t *testing.T) {
+	// 只读克隆 Token 场景：GET /user 403 但 info/refs 200——TestConnection 失败、TestCloneAccess 成功
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v4/user" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "tok")
+	if err := c.TestConnection(context.Background()); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("只读 Token 查 /user 应 403: %v", err)
+	}
+	if err := c.TestCloneAccess(context.Background(), srv.URL+"/team/repo.git"); err != nil {
+		t.Fatalf("只读 Token 克隆协商应成功: %v", err)
+	}
+}
+
+func TestTestCloneAccessErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		code int
+		want error
+	}{
+		{"401 认证失败", http.StatusUnauthorized, ErrUnauthorized},
+		{"403 无克隆权限", http.StatusForbidden, ErrForbidden},
+		{"404 仓库不可见", http.StatusNotFound, ErrNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.code)
+			})
+			defer srv.Close()
+			c := NewClient(srv.URL, "tok")
+			if err := c.TestCloneAccess(context.Background(), srv.URL+"/team/repo.git"); !errors.Is(err, tc.want) {
+				t.Fatalf("应返回 %v, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestGetProject(t *testing.T) {
 	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.EscapedPath() != "/api/v4/projects/team%2Frepo" {
