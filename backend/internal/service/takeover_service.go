@@ -970,7 +970,7 @@ func ensureRequestedResolved(selected []takeover.DiscoveredDeployment, requested
 			}
 		}
 		if !found {
-			return fmt.Errorf("Deployment %s 不存在", key)
+			return errx.Validation(fmt.Sprintf("Deployment %s 不存在", key))
 		}
 	}
 	return nil
@@ -978,7 +978,7 @@ func ensureRequestedResolved(selected []takeover.DiscoveredDeployment, requested
 
 func resolveTakeoverTargets(all []takeover.DiscoveredDeployment, requested []string) ([]takeover.DiscoveredDeployment, error) {
 	if len(requested) == 0 {
-		return nil, fmt.Errorf("请选择 Deployment")
+		return nil, errx.Validation("请选择 Deployment")
 	}
 	out := make([]takeover.DiscoveredDeployment, 0, len(requested))
 	seen := map[string]bool{}
@@ -990,12 +990,12 @@ func resolveTakeoverTargets(all []takeover.DiscoveredDeployment, requested []str
 			}
 		}
 		if len(matches) != 1 {
-			return nil, fmt.Errorf("Deployment %s 不存在或名称不唯一，请使用命名空间/名称", key)
+			return nil, errx.Validation(fmt.Sprintf("Deployment %s 不存在或名称不唯一，请使用命名空间/名称", key))
 		}
 		d := matches[0]
 		canonical := d.Info.Namespace + "/" + d.Info.Name
 		if seen[canonical] {
-			return nil, fmt.Errorf("重复选择 Deployment %s", canonical)
+			return nil, errx.Validation("重复选择 Deployment " + canonical)
 		}
 		seen[canonical] = true
 		out = append(out, d)
