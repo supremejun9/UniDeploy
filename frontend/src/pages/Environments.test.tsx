@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Modal } from 'antd'
 import EnvironmentsPage from './Environments'
 import {
   createEnvironment,
@@ -134,6 +135,29 @@ describe('环境页写操作按 environments:manage 禁用', () => {
     expect(await screen.findByRole('button', { name: /测试连通/ })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: /编辑/ })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: /删除/ })).not.toBeDisabled()
+  })
+
+  it('连通失败的长报错渲染为可换行红字，不用不换行的 Tag', async () => {
+    const user = userEvent.setup()
+    const longError =
+      'kubeconfig 解析失败: invalid configuration: no configuration has been provided, try setting KUBERNETES_MASTER environment variable'
+    vi.mocked(testEnvironmentConnection).mockResolvedValue({
+      k8s: { ok: false, message: longError },
+      argocd: { ok: true, message: '', version: 'unknown' },
+    })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /测试连通/ }))
+    const dialog = await screen.findByRole('dialog')
+    const alert = within(dialog).getByRole('alert')
+    expect(alert).toHaveTextContent(longError)
+    expect(alert).toHaveStyle({ wordBreak: 'break-word' })
+    // 报错不再包在 antd Tag 里（Tag 不换行会撑破 520 宽弹窗）
+    expect(alert.closest('.ant-tag')).toBeNull()
+    // Modal.info 命令式弹窗不随 RTL cleanup 卸载，destroyAll 清场避免污染后续用例
+    Modal.destroyAll()
+    await waitFor(() =>
+      expect(screen.queryByText(`连通性测试 - ${makeEnv().name}`)).not.toBeInTheDocument(),
+    )
   })
 })
 
