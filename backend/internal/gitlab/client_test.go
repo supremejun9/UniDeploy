@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -112,6 +114,124 @@ func TestTestCloneAccessErrors(t *testing.T) {
 				t.Fatalf("应返回 %v, got: %v", tc.want, err)
 			}
 		})
+	}
+}
+
+// pktLine 按 pkt-line 规则封装一条载荷（长度头含 4 字节自身）
+func pktLine(payload string) string {
+	return fmt.Sprintf("%04x", len(payload)+4) + payload
+}
+
+var testRefsBody = pktLine("# service=git-upload-pack\n") + "0000" +
+	pktLine("1111111111111111111111111111111111111111 refs/heads/main\x00agent=git/2.45\n") +
+	pktLine("2222222222222222222222222222222222222222 refs/heads/develop\n") +
+	pktLine("3333333333333333333333333333333333333333 refs/tags/v1.0.0\n") +
+	pktLine("4444444444444444444444444444444444444444 refs/tags/v1.0.0^{}\n") +
+	"0000"
+
+func TestListRefs(t *testing.T) {
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/devops/unideployapptest/info/refs" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if r.URL.Query().Get("service") != "git-upload-pack" {
+			t.Errorf("service 参数应为 git-upload-pack: %s", r.URL.RawQuery)
+		}
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "oauth2" || pass != "tok" {
+			t.Errorf("应使用 Basic 认证 oauth2:tok，实际 ok=%v user=%s", ok, user)
+		}
+		_, _ = w.Write([]byte(testRefsBody))
+	})
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "tok")
+	branches, tags, err := c.ListRefs(context.Background(), "devops/unideployapptest")
+	if err != nil {
+		t.Fatalf("ListRefs 应成功: %v", err)
+	}
+	if strings.Join(branches, ",") != "main,develop" {
+		t.Fatalf("分支解析错误: %v", branches)
+	}
+	if strings.Join(tags, ",") != "v1.0.0" {
+		t.Fatalf("Tag 应过滤 ^{} 剥离项: %v", tags)
+	}
+}
+
+func TestListRefsReadonlyToken(t *testing.T) {
+	// 只读克隆 Token 场景：REST branches/tags 全 403，info/refs 协商正常返回 refs
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/devops/repo/info/refs" && r.URL.Query().Get("service") == "git-upload-pack" {
+			_, _ = w.Write([]byte(testRefsBody))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	})
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "tok")
+	if _, _, err := c.ListRefs(context.Background(), "devops/repo"); err != nil {
+		t.Fatalf("只读 Token 走 git 协议应成功: %v", err)
+	}
+	if _, err := c.ListBranches(context.Background(), "devops/repo"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("只读 Token 走 REST branches 应 403: %v", err)
+	}
+}
+
+func TestListRefsErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		code int
+		want error
+	}{
+		{"401 认证失败", http.StatusUnauthorized, ErrUnauthorized},
+		{"403 无克隆权限", http.StatusForbidden, ErrForbidden},
+		{"404 仓库不可见", http.StatusNotFound, ErrNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.code)
+			})
+			defer srv.Close()
+			c := NewClient(srv.URL, "tok", WithRetries(1))
+			if _, _, err := c.ListRefs(context.Background(), "team/repo"); !errors.Is(err, tc.want) {
+				t.Fatalf("应返回 %v, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestParseInfoRefsPacket(t *testing.T) {
+	branches, tags, err := parseInfoRefsPacket([]byte(testRefsBody))
+	if err != nil {
+		t.Fatalf("pkt-line 解析应成功: %v", err)
+	}
+	if len(branches) != 2 || len(tags) != 1 {
+		t.Fatalf("refs 数量错误: branches=%v tags=%v", branches, tags)
+	}
+	// HEAD symref 与能力头不产分支
+	branches, tags, err = parseInfoRefsPacket([]byte(pktLine("0000000000000000000000000000000000000000 HEAD\x00capabilities^{}\n") + "0000"))
+	if err != nil {
+		t.Fatalf("解析应成功: %v", err)
+	}
+	if len(branches) != 0 || len(tags) != 0 {
+		t.Fatalf("HEAD 不应计入分支/Tag: %v %v", branches, tags)
+	}
+	// 仅服务宣告与 flush：返回空切片而非 nil，前端下拉据此渲染空列表
+	branches, tags, err = parseInfoRefsPacket([]byte(pktLine("# service=git-upload-pack\n") + "0000"))
+	if err != nil {
+		t.Fatalf("解析应成功: %v", err)
+	}
+	if branches == nil || tags == nil || len(branches) != 0 || len(tags) != 0 {
+		t.Fatalf("空仓库应返回非 nil 空切片: %v %v", branches, tags)
+	}
+	// 非 pkt-line（如代理 HTML 页）应报错而非静默空列表
+	if _, _, err := parseInfoRefsPacket([]byte("<html>redirect</html>")); err == nil {
+		t.Fatal("非 pkt-line 响应应报错")
+	}
+	if _, _, err := parseInfoRefsPacket([]byte("ab")); err == nil {
+		t.Fatal("过短响应应报错")
 	}
 }
 

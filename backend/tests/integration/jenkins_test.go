@@ -697,22 +697,30 @@ func TestTriggerBuildFastReturnWithQueuedJenkins(t *testing.T) {
 }
 
 // TestGitRefsCacheSingleGitLabCall 两次打开分支下拉（ListGitRefs）只打一次 GitLab：
-// 45s 短 TTL 缓存命中路径不触 GitLab（branches/tags 请求计数各 ==1）
+// 45s 短 TTL 缓存命中路径不触 GitLab（git 协议 info/refs 协商请求计数 ==1）
 func TestGitRefsCacheSingleGitLabCall(t *testing.T) {
-	var branchesHits, tagsHits int32
+	var refsHits int32
 	glMux := http.NewServeMux()
-	glMux.HandleFunc("/api/v4/projects/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/repository/branches") {
-			atomic.AddInt32(&branchesHits, 1)
-			_, _ = w.Write([]byte(`[{"name": "main"}, {"name": "develop"}]`))
+	pktLine := func(payload string) string {
+		return fmt.Sprintf("%04x", len(payload)+4) + payload
+	}
+	refsBody := pktLine("# service=git-upload-pack\n") + "0000" +
+		pktLine("1111111111111111111111111111111111111111 refs/heads/main\x00agent=git/2.45\n") +
+		pktLine("2222222222222222222222222222222222222222 refs/heads/develop\n") +
+		pktLine("3333333333333333333333333333333333333333 refs/tags/v1.0.0\n") + "0000"
+	glMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// 只读克隆 Token 场景：REST API 一律 403，仅 git 协议 info/refs 协商可用
+		if r.URL.Path == "/team/gitrefs-cache-svc/info/refs" && r.URL.Query().Get("service") == "git-upload-pack" {
+			_, _, ok := r.BasicAuth()
+			if !ok {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			atomic.AddInt32(&refsHits, 1)
+			_, _ = w.Write([]byte(refsBody))
 			return
 		}
-		if strings.Contains(r.URL.Path, "/repository/tags") {
-			atomic.AddInt32(&tagsHits, 1)
-			_, _ = w.Write([]byte(`[{"name": "v1.0.0"}]`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
+		w.WriteHeader(http.StatusForbidden)
 	})
 	glSrv := httptest.NewServer(glMux)
 	t.Cleanup(glSrv.Close)
@@ -734,13 +742,20 @@ func TestGitRefsCacheSingleGitLabCall(t *testing.T) {
 		"default_branch": "main", "purpose": "clone",
 	}), http.StatusCreated, 0)
 
+	var refs struct {
+		Branches []string `json:"branches"`
+		Tags     []string `json:"tags"`
+	}
 	for i := 0; i < 2; i++ {
-		requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+app.ID+"/git-refs", developerTok, nil), http.StatusOK, 0)
+		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/applications/"+app.ID+"/git-refs", developerTok, nil), http.StatusOK, 0)
+		if err := json.Unmarshal(env.Data, &refs); err != nil {
+			t.Fatalf("解析 git-refs 失败: %v", err)
+		}
 	}
-	if got := atomic.LoadInt32(&branchesHits); got != 1 {
-		t.Fatalf("两次 ListGitRefs 分支接口应只调用 1 次，实际 %d", got)
+	if got := atomic.LoadInt32(&refsHits); got != 1 {
+		t.Fatalf("两次 ListGitRefs info/refs 应只调用 1 次，实际 %d", got)
 	}
-	if got := atomic.LoadInt32(&tagsHits); got != 1 {
-		t.Fatalf("两次 ListGitRefs Tag 接口应只调用 1 次，实际 %d", got)
+	if strings.Join(refs.Branches, ",") != "main,develop" || strings.Join(refs.Tags, ",") != "v1.0.0" {
+		t.Fatalf("git-refs 返回内容错误: %+v", refs)
 	}
 }

@@ -309,6 +309,115 @@ func (c *Client) TestCloneAccess(ctx context.Context, repoURL string) error {
 	return err
 }
 
+// ListRefs 以 git 协议列举仓库分支与 Tag：
+// GET {project}/info/refs?service=git-upload-pack（与克隆协商同一路径同鉴权，Basic oauth2:token），
+// 解析 pkt-line ref advertisement 提取 refs/heads/* 与 refs/tags/*。
+// 只读克隆 Token（read_repository）调 REST branches/tags 会 403，本方法不依赖 API 权限。
+func (c *Client) ListRefs(ctx context.Context, projectID string) (branches, tags []string, err error) {
+	if projectID == "" {
+		return nil, nil, fmt.Errorf("项目路径为空，无法拉取分支/Tag 列表")
+	}
+	target := c.baseURL + "/" + projectID + "/info/refs?service=git-upload-pack"
+	start := time.Now()
+	err = rt.Do(ctx, c.retries, 200*time.Millisecond, func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		req.SetBasicAuth("oauth2", c.token)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			if rt.RetryableTransport(err) {
+				return rt.Mark(err)
+			}
+			return err
+		}
+		defer resp.Body.Close()
+		if rt.RetryableStatus(resp.StatusCode) || resp.StatusCode >= 500 {
+			return rt.Mark(fmt.Errorf("%w: git refs 协商 info/refs: HTTP %d", ErrServer, resp.StatusCode))
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+		case http.StatusUnauthorized:
+			return fmt.Errorf("%w: Token 无效或已过期（git 认证 HTTP 401）", ErrUnauthorized)
+		case http.StatusForbidden:
+			return fmt.Errorf("%w: Token 无该仓库克隆权限（git 认证 HTTP 403）", ErrForbidden)
+		case http.StatusNotFound:
+			return fmt.Errorf("%w: 仓库不存在或 Token 不可见（HTTP 404）", ErrNotFound)
+		default:
+			return fmt.Errorf("git refs 协商 %s: HTTP %d", projectID, resp.StatusCode)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<23))
+		if readErr != nil {
+			if rt.RetryableTransport(readErr) {
+				return rt.Mark(readErr)
+			}
+			return readErr
+		}
+		branches, tags, err = parseInfoRefsPacket(data)
+		return err
+	})
+	metrics.ObserveExternalCall("gitlab", time.Since(start).Seconds(), err != nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return branches, tags, nil
+}
+
+// parseInfoRefsPacket 解析 smart HTTP ref advertisement（pkt-line 编码）。
+// 报文首包为 4 位十六进制长度（含头部），0000 flush / 0001 delim 仅 4 字节；
+// ref 行为 "<sha> <refname>"，首条 ref 后可能带 \0 能力列表，Tag 的 ^{} 为剥离重复项。
+func parseInfoRefsPacket(data []byte) (branches, tags []string, err error) {
+	if len(data) < 4 {
+		return nil, nil, fmt.Errorf("info/refs 响应为空或过短，无法解析分支/Tag")
+	}
+	if _, convErr := strconv.ParseInt(string(data[:4]), 16, 32); convErr != nil {
+		return nil, nil, fmt.Errorf("info/refs 响应不是 pkt-line 格式（可能被代理或重定向改写）")
+	}
+	for len(data) >= 4 {
+		n, convErr := strconv.ParseInt(string(data[:4]), 16, 32)
+		if convErr != nil {
+			break
+		}
+		if n < 4 {
+			data = data[4:]
+			continue
+		}
+		if int(n) > len(data) {
+			break
+		}
+		payload := string(data[4:n])
+		data = data[n:]
+		if i := strings.IndexByte(payload, 0); i >= 0 {
+			payload = payload[:i]
+		}
+		fields := strings.Fields(payload)
+		if len(fields) < 2 {
+			continue
+		}
+		ref := fields[1]
+		switch {
+		case strings.HasPrefix(ref, "refs/heads/"):
+			name := strings.TrimPrefix(ref, "refs/heads/")
+			if name != "" && !strings.HasSuffix(name, "/") {
+				branches = append(branches, name)
+			}
+		case strings.HasPrefix(ref, "refs/tags/"):
+			name := strings.TrimPrefix(ref, "refs/tags/")
+			if name != "" && !strings.HasSuffix(name, "^{}") {
+				tags = append(tags, name)
+			}
+		}
+	}
+	if branches == nil {
+		branches = []string{}
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	return branches, tags, nil
+}
+
 // GetProject 获取项目信息
 func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, error) {
 	var project Project
