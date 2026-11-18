@@ -731,7 +731,7 @@ func TestGitRefsCacheSingleGitLabCall(t *testing.T) {
 	// GitLab 接入 URL 与应用 git_repo 同 host（127.0.0.1:port）；URL 带项目路径以满足接入校验
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos", adminTok, map[string]any{
 		"name": "gitrefs-fake-gl", "url": glSrv.URL + "/templates/deploy.git", "token": "glpat-secret",
-		"default_branch": "main", "purpose": "template",
+		"default_branch": "main", "purpose": "clone",
 	}), http.StatusCreated, 0)
 
 	for i := 0; i < 2; i++ {

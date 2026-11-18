@@ -124,8 +124,9 @@ func TestNativeProviderTriggerBuild(t *testing.T) {
 		t.Fatalf("回填应用凭证引用失败: %v", err)
 	}
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {
@@ -219,8 +220,9 @@ func TestNativeProviderResolveGitURL(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(app) })
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-clone-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-clone-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {
@@ -409,8 +411,9 @@ func TestNativeProviderDependencyCredentials(t *testing.T) {
 		t.Fatalf("回填应用凭证引用失败: %v", err)
 	}
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-dep-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-dep-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {
@@ -542,8 +545,9 @@ func TestNativeProviderRejectsMissingBuildCredentials(t *testing.T) {
 		t.Fatalf("回填应用凭证引用失败: %v", err)
 	}
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-ghost-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-ghost-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {

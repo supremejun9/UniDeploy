@@ -632,7 +632,7 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 
 1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 jobs、pods/log、secrets）、`kubectl apply -f deploy/k8s/native-builder-netpol.yaml`（构建命名空间默认拒绝出入站，见「网络边界（NetworkPolicy）」）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。这些文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。
 2. **Harbor 凭证**：应用绑定镜像凭证（系统设置 → 镜像凭证），平台生成 `dockerconfigjson` Secret 挂载给 buildkitd 推送认证。Harbor 走 HTTP 或自签证书时必须配置 `BUILDKITD_TOML`。
-3. **GitLab 授权**：仓库需在系统设置 → GitLab 仓库中接入（按 host 匹配注入克隆 Token，GIT_URL 经 Secret 注入 init 容器）。**暂不支持 GitHub 私有仓**——未接入的仓库触发构建直接拒绝。
+3. **GitLab 授权**：仓库需在系统设置 → GitLab 仓库中接入**用途=代码克隆凭证（clone）**的记录（按 host 匹配注入克隆 Token，GIT_URL 经 Secret 注入 init 容器；只读权限即可，与模板仓凭证相互独立）。**暂不支持 GitHub 私有仓**——未接入的仓库触发构建直接拒绝。
 
 ### 安全约束
 

@@ -128,4 +128,19 @@ func TestGitLabRepoCRUD(t *testing.T) {
 		}
 		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/settings/gitlab/repos/"+createdID, adminTok, nil), http.StatusNotFound, 40401)
 	})
+
+	t.Run("创建代码克隆凭证用途", func(t *testing.T) {
+		body := createBody("code-clone", "https://gitlab.example.com/team/code-clone.git")
+		body["purpose"] = "clone"
+		env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/settings/gitlab/repos", adminTok, body), http.StatusCreated, 0)
+		var repo map[string]any
+		if err := json.Unmarshal(env.Data, &repo); err != nil {
+			t.Fatalf("解析响应失败: %v", err)
+		}
+		if repo["purpose"] != "clone" {
+			t.Fatalf("purpose 应为 clone: %v", repo)
+		}
+		id, _ := repo["id"].(string)
+		requireEnvelope(t, doRequest(t, server, http.MethodDelete, "/api/v1/settings/gitlab/repos/"+id, adminTok, nil), http.StatusOK, 0)
+	})
 }

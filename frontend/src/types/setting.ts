@@ -100,7 +100,7 @@ export interface RegistryCredential {
   updated_at: string
 }
 
-export type GitLabRepoPurpose = 'template'
+export type GitLabRepoPurpose = 'template' | 'clone'
 
 export interface GitLabRepo {
   id: string
