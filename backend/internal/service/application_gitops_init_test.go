@@ -171,6 +171,82 @@ func TestApplicationGitOpsBootstrap(t *testing.T) {
 	}
 }
 
+func TestApplicationGitOpsBootstrapEnvDir(t *testing.T) {
+	db := testServiceDB(t).Begin()
+	defer db.Rollback()
+	var mu sync.Mutex
+	content := ""
+	var committedPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		path := req.URL.Path
+		if strings.Contains(path, "/branches/") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "master"})
+			return
+		}
+		if strings.HasSuffix(path, "/commits") {
+			var body struct {
+				Actions []struct {
+					Action, Content string
+					FilePath        string `json:"file_path"`
+				} `json:"actions"`
+			}
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			if len(body.Actions) == 1 && body.Actions[0].Action == "create" {
+				committedPath = body.Actions[0].FilePath
+				raw, _ := base64.StdEncoding.DecodeString(body.Actions[0].Content)
+				content = string(raw)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "commit"})
+			return
+		}
+		text := content
+		if strings.Contains(path, "templates/generic/Chart.yaml") {
+			text = "apiVersion: v2\nname: generic\nversion: 1.0.0\n"
+		}
+		if strings.Contains(path, "templates/generic/values.yaml") {
+			text = "service: {enabled: false}\n"
+		}
+		if text == "" {
+			w.WriteHeader(404)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(text)), "last_commit_id": "v1"})
+	}))
+	defer srv.Close()
+	repos := repository.NewGitLabRepoRepository(db)
+	if err := repos.Create(context.Background(), &model.GitLabRepo{Name: "envdir-repo", URL: srv.URL + "/devops/gitops-configs.git", DefaultBranch: "master", Purpose: "template", Token: "test-token"}); err != nil {
+		t.Fatal(err)
+	}
+	env := &model.Environment{Name: "uat", IsActive: true}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""), nil, repository.NewEnvironmentRepository(db), nil, nil, nil)
+	svc.SetGitLabRepositories(repos)
+	app := &model.Application{Name: "envdir-app", DefaultReplicas: 1, CPULimit: "500m", MemoryLimit: "1Gi"}
+	if err := svc.initializeGitOps(context.Background(), app, env.ID, "kr-local"); err != nil {
+		t.Fatal(err)
+	}
+	if committedPath != "apps/uat/envdir-app/values.yaml" {
+		t.Fatalf("新建普通应用 values 应落在环境目录，实际提交: %q", committedPath)
+	}
+	if app.GitOps == nil || app.GitOps.ValuesPath != "apps/uat/envdir-app/values.yaml" {
+		t.Fatalf("绑定未持久化环境目录路径: %+v", app.GitOps)
+	}
+	// 旧形态兼容：无环境 ID 时保持 apps/<app>/values.yaml（存量客户端）
+	legacy := &model.Application{Name: "legacy-app", DefaultReplicas: 1, CPULimit: "500m", MemoryLimit: "1Gi"}
+	committedPath = ""
+	content = ""
+	if err := svc.initializeGitOps(context.Background(), legacy, "", "kr-local"); err != nil {
+		t.Fatal(err)
+	}
+	if committedPath != "apps/legacy-app/values.yaml" {
+		t.Fatalf("无环境 ID 应沿用旧路径，实际提交: %q", committedPath)
+	}
+}
+
 func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
 	db := testServiceDB(t).Begin()
 	defer db.Rollback()

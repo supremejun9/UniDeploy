@@ -10,7 +10,7 @@
 - 读取接口为 `GET /api/v1/environments/:id/namespaces`，需要环境查看权限；集群凭据需要 `list namespaces` 权限。只返回未处于删除状态的 Active 名称空间，不创建名称空间。
 - 创建请求携带 `environment_id` 和 `namespace`，服务端重新检查名称空间是否可用，再初始化 GitOps 配置。
 - 系统设置中的模板仓库应配置为 `https://gitlab.bitv-ex.com/devops/gitops-configs.git`，并提供有写入权限的凭据及分支。沿用唯一模板仓库的配置方式，不使用源码仓库作为模板写入目标。
-- 创建 `apps/<应用名>/values.yaml`，复用 `templates/generic`，其中 `app.namespace` 与下拉选择一致。已有文件只在应用名、名称空间和部署配置兼容时复用，不覆盖其他配置。
+- 创建 `apps/<环境名>/<应用名>/values.yaml`（与接管三件套同目录规范，同名应用跨环境互不覆盖），复用 `templates/generic`，其中 `app.namespace` 与下拉选择一致。已有文件只在应用名、名称空间和部署配置兼容时复用，不覆盖其他配置。旧 API 客户端不传环境时沿用 `apps/<应用名>/values.yaml` 旧路径，存量应用的已持久化路径不受影响。
 - 名称空间及选择来源环境保存在已有 `gitops` JSON 字段中，无需数据库迁移。后续 ArgoCD 部署、部署记录、Pod 查询与日志归属校验使用该名称空间。
 - 旧应用及未传这两个字段的旧 API 客户端保留应用名作为名称空间的行为；传递时必须成对提供。
 
