@@ -41,9 +41,12 @@ const (
 	buildkitCachePath     = "/home/user/.local/share/buildkit"
 	dockerConfigMountPath = "/home/user/.docker/config.json"
 
-	// buildBaseImageArg 平台强制基础镜像的 build-arg 键：Dockerfile 首行
+	// buildBaseImageArg 平台强制编译镜像的 build-arg 键：Dockerfile 编译阶段首行
 	// 须为 FROM ${BUILD_BASE_IMAGE} 才能生效（应用流水线配置 base_image）
 	buildBaseImageArg = "BUILD_BASE_IMAGE"
+	// runtimeBaseImageArg 平台强制运行镜像的 build-arg 键：Dockerfile 运行阶段首行
+	// 须为 FROM ${RUNTIME_BASE_IMAGE} 才能生效（应用流水线配置 runtime_base_image）
+	runtimeBaseImageArg = "RUNTIME_BASE_IMAGE"
 
 	gitCloneContainer = "git-clone"
 	buildkitContainer = "buildkit"
@@ -113,9 +116,12 @@ type BuildInput struct {
 	ContextDir string
 	// BuildArgs 额外构建参数（--opt build-arg:KEY=VALUE，按键排序保证渲染确定性）
 	BuildArgs map[string]string
-	// BaseImage 平台指定基础镜像（非空时注入 build-arg BUILD_BASE_IMAGE，
-	// Dockerfile 首行须为 FROM ${BUILD_BASE_IMAGE} 才能生效；空则不注入）
+	// BaseImage 平台指定编译镜像（非空时注入 build-arg BUILD_BASE_IMAGE，
+	// Dockerfile 编译阶段首行须为 FROM ${BUILD_BASE_IMAGE} 才能生效；空则不注入）
 	BaseImage string
+	// RuntimeBaseImage 平台指定运行镜像（非空时注入 build-arg RUNTIME_BASE_IMAGE，
+	// Dockerfile 运行阶段首行须为 FROM ${RUNTIME_BASE_IMAGE} 才能生效；空则不注入）
+	RuntimeBaseImage string
 	// DependencySecretName 私有依赖库凭证 Secret（maven settings.xml / npmrc 等，
 	// 由平台按 build_credentials 渲染）；空表示不挂载（向后兼容）
 	DependencySecretName string
@@ -224,6 +230,8 @@ func validateInput(in BuildInput) error {
 		return fmt.Errorf("DockerfilePath 不能为空")
 	case in.BaseImage != "" && (strings.TrimSpace(in.BaseImage) != in.BaseImage || strings.ContainsAny(in.BaseImage, " \t\n\"'")):
 		return fmt.Errorf("BaseImage 非法（镜像引用不允许空白或引号）: %s", in.BaseImage)
+	case in.RuntimeBaseImage != "" && (strings.TrimSpace(in.RuntimeBaseImage) != in.RuntimeBaseImage || strings.ContainsAny(in.RuntimeBaseImage, " \t\n\"'")):
+		return fmt.Errorf("RuntimeBaseImage 非法（镜像引用不允许空白或引号）: %s", in.RuntimeBaseImage)
 	case (in.DependencySecretName == "") != (len(in.DependencyMounts) == 0):
 		return fmt.Errorf("DependencySecretName 与 DependencyMounts 必须同时配置或同时为空")
 	}
@@ -424,6 +432,9 @@ func buildctlArgs(in BuildInput) []string {
 	}
 	if in.BaseImage != "" {
 		buildArgs[buildBaseImageArg] = in.BaseImage
+	}
+	if in.RuntimeBaseImage != "" {
+		buildArgs[runtimeBaseImageArg] = in.RuntimeBaseImage
 	}
 	keys := make([]string, 0, len(buildArgs))
 	for k := range buildArgs {

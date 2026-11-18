@@ -31,7 +31,8 @@ const (
 // 上报值与 Job 实际推送镜像同参同源推导，必然一致。
 // config: source（git=原生克隆[默认] | upstream=消费上游 WORKSPACE_REF 压缩包）、
 // image_tag（可选，注入 TAG 参数决定产物 tag；缺省走触发参数/应用配置推导）、
-// base_image（可选，基础镜像；覆盖流水线级 NativeConfig["base_image"]）
+// base_image（可选，编译镜像；覆盖流水线级 NativeConfig["base_image"]）、
+// runtime_base_image（可选，运行镜像；覆盖流水线级 NativeConfig["runtime_base_image"]）
 type BuildKitExecutor struct {
 	provider *service.NativeProvider
 	runs     *repository.PipelineRepository
@@ -82,13 +83,20 @@ func parseBuildSource(cfg model.JSONMap, vars map[string]string) (*buildSource, 
 	}
 }
 
-// pipelineForBuild 节点级基础镜像覆盖流水线级 NativeConfig["base_image"]：
-// DAG 流水线没有引擎配置表单，基础镜像在 buildkit 节点上选择（数据源＝系统设置
+// pipelineForBuild 节点级基础镜像/运行镜像覆盖流水线级 NativeConfig：
+// DAG 流水线没有引擎配置表单，编译镜像（base_image→BUILD_BASE_IMAGE）与运行镜像
+// （runtime_base_image→RUNTIME_BASE_IMAGE）在 buildkit 节点上选择（数据源＝系统设置
 // 基础镜像库）。浅拷贝并克隆 NativeConfig，不污染缓存中的 pipeline 对象；
-// 节点未配置时原样返回（保留流水线级缺省，格式校验由 Job 渲染层统一把关）
+// 节点均未配置时原样返回（保留流水线级缺省，格式校验由 Job 渲染层统一把关）
 func pipelineForBuild(pipeline *model.Pipeline, cfg model.JSONMap) *model.Pipeline {
-	base := strings.TrimSpace(configStr(cfg, "base_image"))
-	if base == "" {
+	overrideKeys := []string{"base_image", "runtime_base_image"}
+	overrides := make(map[string]string, len(overrideKeys))
+	for _, key := range overrideKeys {
+		if v := strings.TrimSpace(configStr(cfg, key)); v != "" {
+			overrides[key] = v
+		}
+	}
+	if len(overrides) == 0 {
 		return pipeline
 	}
 	override := *pipeline
@@ -96,7 +104,7 @@ func pipelineForBuild(pipeline *model.Pipeline, cfg model.JSONMap) *model.Pipeli
 	if override.NativeConfig == nil {
 		override.NativeConfig = model.ParamMap{}
 	}
-	override.NativeConfig["base_image"] = base
+	maps.Copy(override.NativeConfig, overrides)
 	return &override
 }
 

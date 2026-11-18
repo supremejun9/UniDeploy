@@ -223,6 +223,7 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		DockerfilePath:       dockerfilePath,
 		ContextDir:           pipeline.NativeConfig["context_dir"],
 		BaseImage:            strings.TrimSpace(pipeline.NativeConfig["base_image"]),
+		RuntimeBaseImage:     strings.TrimSpace(pipeline.NativeConfig["runtime_base_image"]),
 		DependencySecretName: depSecretName,
 		DependencyMounts:     depMounts,
 		TimeoutSeconds:       timeoutSeconds,

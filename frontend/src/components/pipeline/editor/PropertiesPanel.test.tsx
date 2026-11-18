@@ -60,9 +60,15 @@ describe('PropertiesPanel 属性面板', () => {
       <PropertiesPanel selected={node({ nodeName: 'build-1', nodeType: 'buildkit', config: { image_tag: 'v1.0', base_image: 'harbor.example.com/base/node:14' } })} onChange={onChange} />,
     )
     expect((screen.getByTestId('prop-buildkit-tag') as HTMLInputElement).value).toBe('v1.0')
-    // 基础镜像下拉渲染已选值（按镜像库 label 展示）
+    // 基础镜像/运行镜像下拉渲染已选值（按镜像库 label 展示）
     expect(screen.getByTestId('prop-buildkit-base-image')).toBeInTheDocument()
     expect(await screen.findByText('node14')).toBeInTheDocument()
+    expect(screen.getByTestId('prop-buildkit-runtime-image')).toBeInTheDocument()
+
+    rerender(
+      <PropertiesPanel selected={node({ nodeName: 'build-2', nodeType: 'buildkit', config: { image_tag: 'v1.0', runtime_base_image: 'harbor.example.com/base/jdk:21' } })} onChange={onChange} />,
+    )
+    expect(await screen.findByText('jdk21')).toBeInTheDocument()
 
     rerender(
       <PropertiesPanel selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'demo', env_name: 'prod' } })} onChange={onChange} />,

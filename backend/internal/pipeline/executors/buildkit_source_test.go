@@ -94,4 +94,28 @@ func TestPipelineForBuildBaseImage(t *testing.T) {
 			t.Errorf("原 pipeline 的 NativeConfig 应保持 nil, got %v", bare.NativeConfig)
 		}
 	})
+
+	t.Run("运行镜像覆盖且与编译镜像互不干扰", func(t *testing.T) {
+		got := pipelineForBuild(pipeline, model.JSONMap{"runtime_base_image": " harbor.example.com/base/jre:21-slim "})
+		if got.NativeConfig["base_image"] != "harbor.example.com/base/jdk:17" {
+			t.Errorf("未配置节点值时应保留流水线级编译镜像, got %v", got.NativeConfig["base_image"])
+		}
+		if got.NativeConfig["runtime_base_image"] != "harbor.example.com/base/jre:21-slim" {
+			t.Errorf("运行镜像应 trim 后写入, got %v", got.NativeConfig["runtime_base_image"])
+		}
+		if pipeline.NativeConfig["runtime_base_image"] != "" {
+			t.Errorf("原 pipeline 被污染: %v", pipeline.NativeConfig)
+		}
+	})
+
+	t.Run("仅配置运行镜像时也产生副本", func(t *testing.T) {
+		bare := &model.Pipeline{ID: "p2"}
+		got := pipelineForBuild(bare, model.JSONMap{"runtime_base_image": "harbor.example.com/base/nginx:alpine"})
+		if got == bare {
+			t.Fatalf("仅运行镜像也应返回副本")
+		}
+		if got.NativeConfig["runtime_base_image"] != "harbor.example.com/base/nginx:alpine" {
+			t.Errorf("运行镜像应写入, got %v", got.NativeConfig)
+		}
+	})
 }

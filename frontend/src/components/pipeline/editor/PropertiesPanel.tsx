@@ -364,7 +364,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             <Form.Item
               label="基础镜像"
               style={{ marginBottom: 10 }}
-              extra="Dockerfile 首行须为 FROM ${BUILD_BASE_IMAGE}；留空使用 Dockerfile 自带的 FROM"
+              extra="编译底座，Dockerfile 编译阶段首行须为 FROM ${BUILD_BASE_IMAGE}；留空使用 Dockerfile 自带的 FROM"
             >
               <Select
                 data-testid="prop-buildkit-base-image"
@@ -382,6 +382,30 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 options={baseImageOptions}
                 value={str('base_image') || undefined}
                 onChange={(v) => setConfig('base_image', v ?? '')}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item
+              label="运行镜像"
+              style={{ marginBottom: 10 }}
+              extra="运行底座，Dockerfile 运行阶段首行须为 FROM ${RUNTIME_BASE_IMAGE}；留空使用 Dockerfile 自带的 FROM"
+            >
+              <Select
+                data-testid="prop-buildkit-runtime-image"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={
+                  baseImagesQuery.isError
+                    ? '镜像库暂不可用，请稍后重试或联系管理员'
+                    : baseImageOptions.length > 0
+                      ? '选择运行镜像'
+                      : '镜像库为空，请到系统设置 → 基础镜像中添加'
+                }
+                loading={baseImagesQuery.isPending}
+                options={baseImageOptions}
+                value={str('runtime_base_image') || undefined}
+                onChange={(v) => setConfig('runtime_base_image', v ?? '')}
                 style={{ width: '100%' }}
               />
             </Form.Item>
