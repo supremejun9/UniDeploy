@@ -30,6 +30,13 @@ vi.mock('../../../api/users', () => ({
   listUsers: vi.fn(),
 }))
 
+vi.mock('../../../api/settings', () => ({
+  listBaseImageOptions: vi.fn().mockResolvedValue([
+    { image_ref: 'harbor.example.com/base/node:14', name: 'node14' },
+    { image_ref: 'harbor.example.com/base/jdk:21', name: 'jdk21' },
+  ]),
+}))
+
 describe('PropertiesPanel 属性面板', () => {
   it('未选中节点显示占位提示', () => {
     withClient(<PropertiesPanel selected={null} onChange={vi.fn()} />)
@@ -47,12 +54,15 @@ describe('PropertiesPanel 属性面板', () => {
     expect(onChange).toHaveBeenCalledWith({ config: { image: 'busybox:1.36', script: 'echo hi' } })
   })
 
-  it('buildkit 节点渲染 Tag 字段；argocd 节点渲染应用/环境字段', () => {
+  it('buildkit 节点渲染 Tag 字段；argocd 节点渲染应用/环境字段', async () => {
     const onChange = vi.fn()
     const { rerender } = withClient(
-      <PropertiesPanel selected={node({ nodeName: 'build-1', nodeType: 'buildkit', config: { image_tag: 'v1.0' } })} onChange={onChange} />,
+      <PropertiesPanel selected={node({ nodeName: 'build-1', nodeType: 'buildkit', config: { image_tag: 'v1.0', base_image: 'harbor.example.com/base/node:14' } })} onChange={onChange} />,
     )
     expect((screen.getByTestId('prop-buildkit-tag') as HTMLInputElement).value).toBe('v1.0')
+    // 基础镜像下拉渲染已选值（按镜像库 label 展示）
+    expect(screen.getByTestId('prop-buildkit-base-image')).toBeInTheDocument()
+    expect(await screen.findByText('node14')).toBeInTheDocument()
 
     rerender(
       <PropertiesPanel selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'demo', env_name: 'prod' } })} onChange={onChange} />,

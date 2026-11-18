@@ -5,6 +5,7 @@ import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Tag, Typograp
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
+import { listBaseImageOptions } from '../../../api/settings'
 import { extractErrorMessage } from '../../../api/client'
 import GitRefSelect from './GitRefSelect'
 import type { Stage } from './stageModel'
@@ -73,6 +74,14 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     enabled: selected?.data.nodeType === 'approval',
     retry: false,
   })
+  // buildkit 基础镜像候选：系统设置 → 基础镜像库（与流水线级配置同源）
+  const baseImagesQuery = useQuery({
+    queryKey: ['base-image-options'],
+    queryFn: listBaseImageOptions,
+    enabled: selected?.data.nodeType === 'buildkit',
+    retry: false,
+  })
+  const baseImageOptions = (baseImagesQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
   if (!selected) {
     return (
       <aside className="ud-properties" data-testid="properties-empty">
@@ -352,6 +361,30 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 />
               </Form.Item>
             )}
+            <Form.Item
+              label="基础镜像"
+              style={{ marginBottom: 10 }}
+              extra="Dockerfile 首行须为 FROM ${BUILD_BASE_IMAGE}；留空使用 Dockerfile 自带的 FROM"
+            >
+              <Select
+                data-testid="prop-buildkit-base-image"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={
+                  baseImagesQuery.isError
+                    ? '镜像库暂不可用，请稍后重试或联系管理员'
+                    : baseImageOptions.length > 0
+                      ? '选择基础镜像'
+                      : '镜像库为空，请到系统设置 → 基础镜像中添加'
+                }
+                loading={baseImagesQuery.isPending}
+                options={baseImageOptions}
+                value={str('base_image') || undefined}
+                onChange={(v) => setConfig('base_image', v ?? '')}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
             <Form.Item label="镜像 Tag" style={{ marginBottom: 10 }}>
               <Input
                 data-testid="prop-buildkit-tag"

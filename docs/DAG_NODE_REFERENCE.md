@@ -36,6 +36,7 @@
 |---|---|---|---|---|
 | `source` | string | ❌ | `git` | `git`＝原生克隆流水线仓；`upstream`＝消费上游 `WORKSPACE_REF` 压缩包（[buildkit.go:65-79](../backend/internal/pipeline/executors/buildkit.go#L65)） |
 | `image_tag` | string | ❌ | 触发参数/应用配置推导 | 显式注入 `TAG` 参数决定产物 tag（[buildkit.go:109-114](../backend/internal/pipeline/executors/buildkit.go#L109)） |
+| `base_image` | string | ❌ | Dockerfile 自带 `FROM` | 基础镜像（系统设置 → 基础镜像库中选）；注入 build-arg `BUILD_BASE_IMAGE`，要求 Dockerfile 首行为 `FROM ${BUILD_BASE_IMAGE}`；节点值覆盖流水线级 `NativeConfig["base_image"]`（[buildkit.go:84-100](../backend/internal/pipeline/executors/buildkit.go#L84)） |
 
 - 凭证（Git/镜像仓）取自应用流水线配置（Build credentials），不进节点 config。
 - **输入**：`upstream` 模式必须收到 `WORKSPACE_REF`，缺失/非法立即失败。
