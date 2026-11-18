@@ -41,19 +41,20 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 
 	t.Run("GitLab 三件套已写入（原子提交）", func(t *testing.T) {
 		files := fx.gl.Files()
+		base := "apps/" + fx.envName + "/office-bpm/"
 		for _, path := range []string{
-			"apps/office-bpm/Chart.yaml", "apps/office-bpm/values.yaml", "apps/office-bpm/meta.yaml",
+			base + "Chart.yaml", base + "values.yaml", base + "meta.yaml",
 		} {
 			if files[path] == "" {
 				t.Fatalf("缺少 %s", path)
 			}
 		}
-		if !strings.Contains(files["apps/office-bpm/Chart.yaml"], "name: office-bpm") ||
-			!strings.Contains(files["apps/office-bpm/Chart.yaml"], "java-springboot") {
-			t.Fatalf("Chart.yaml 内容不正确:\n%s", files["apps/office-bpm/Chart.yaml"])
+		if !strings.Contains(files[base+"Chart.yaml"], "name: office-bpm") ||
+			!strings.Contains(files[base+"Chart.yaml"], "java-springboot") {
+			t.Fatalf("Chart.yaml 内容不正确:\n%s", files[base+"Chart.yaml"])
 		}
-		if !strings.Contains(files["apps/office-bpm/values.yaml"], "RC_260916_01-23") {
-			t.Fatalf("values.yaml 应包含镜像 tag:\n%s", files["apps/office-bpm/values.yaml"])
+		if !strings.Contains(files[base+"values.yaml"], "RC_260916_01-23") {
+			t.Fatalf("values.yaml 应包含镜像 tag:\n%s", files[base+"values.yaml"])
 		}
 		if fx.gl.CommitCount() != 1 {
 			t.Fatalf("三件套应单次原子提交，实际 %d 次", fx.gl.CommitCount())
@@ -80,7 +81,7 @@ func TestTakeoverExecuteSuccess(t *testing.T) {
 		}
 		helm, _ := src["helm"].(map[string]any)
 		files, _ := helm["valueFiles"].([]any)
-		if len(files) != 1 || files[0] != "../../apps/office-bpm/values.yaml" {
+		if len(files) != 1 || files[0] != "../../apps/"+fx.envName+"/office-bpm/values.yaml" {
 			t.Fatalf("valueFiles 应为相对路径引用 values: %v", files)
 		}
 		if _, has := helm["parameters"]; has {
@@ -154,7 +155,7 @@ func TestTakeoverExecuteMajorSkipped(t *testing.T) {
 
 	// 不留半成品：major 项无 GitLab 文件、无 ArgoCD Application
 	for path := range fx.gl.Files() {
-		if strings.HasPrefix(path, "apps/major-app/") {
+		if strings.HasPrefix(path, "apps/"+fx.envName+"/major-app/") {
 			t.Fatalf("major-app 不应写入模板仓，发现 %s", path)
 		}
 	}
@@ -173,9 +174,10 @@ func TestTakeoverExecuteGitLabConflict(t *testing.T) {
 		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
 	)
 	// 预置内容不同的三件套 → 探测冲突
-	fx.gl.seed("apps/office-bpm/Chart.yaml", "apiVersion: v2\nname: office-bpm\nversion: 9.9.9\n")
-	fx.gl.seed("apps/office-bpm/values.yaml", "app:\n  name: other\n")
-	fx.gl.seed("apps/office-bpm/meta.yaml", "createdBy: someone-else\n")
+	base := "apps/" + fx.envName + "/office-bpm/"
+	fx.gl.seed(base+"Chart.yaml", "apiVersion: v2\nname: office-bpm\nversion: 9.9.9\n")
+	fx.gl.seed(base+"values.yaml", "app:\n  name: other\n")
+	fx.gl.seed(base+"meta.yaml", "createdBy: someone-else\n")
 	commitsBefore := fx.gl.CommitCount()
 
 	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
@@ -216,7 +218,7 @@ func TestTakeoverExecuteDoesNotWaitForArgoHealth(t *testing.T) {
 		t.Fatal("失败时 ArgoCD Application 应保留供排查")
 	}
 	files := fx.gl.Files()
-	if files["apps/office-bpm/values.yaml"] == "" {
+	if files["apps/"+fx.envName+"/office-bpm/values.yaml"] == "" {
 		t.Fatal("失败时模板仓三件套应保留（单次原子提交已完成）")
 	}
 }

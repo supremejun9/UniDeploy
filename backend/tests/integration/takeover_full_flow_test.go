@@ -68,20 +68,20 @@ func TestTakeoverFullFlow(t *testing.T) {
 		t.Fatalf("已纳管应用应跳过: %+v", skipped)
 	}
 
-	// 5. GitLab 断言：两个应用三件套齐全
+	// 5. GitLab 断言：两个应用三件套齐全（按环境目录 apps/<env>/<app>/）
 	files := fx.gl.Files()
 	for _, app := range []string{"office-bpm", "another-app"} {
 		for _, suffix := range []string{"Chart.yaml", "values.yaml", "meta.yaml"} {
-			path := "apps/" + app + "/" + suffix
+			path := "apps/" + fx.envName + "/" + app + "/" + suffix
 			if files[path] == "" {
 				t.Fatalf("缺少 %s", path)
 			}
 		}
-		if !strings.Contains(files["apps/"+app+"/meta.yaml"], "createdBy: admin-user") {
+		if !strings.Contains(files["apps/"+fx.envName+"/"+app+"/meta.yaml"], "createdBy: admin-user") {
 			t.Fatalf("%s meta.yaml 审计字段不正确", app)
 		}
 	}
-	if files["apps/already-managed-app/values.yaml"] != "" {
+	if files["apps/"+fx.envName+"/already-managed-app/values.yaml"] != "" {
 		t.Fatal("已纳管应用不应写入模板仓")
 	}
 

@@ -111,14 +111,14 @@ templates/ 下 deployment/service/ingress/_helpers）。
 kubectl -n kr-local get deployment office-bpm -o jsonpath='{.spec.replicas}'
 kubectl -n kr-local get deployment office-bpm -o jsonpath='{.spec.template.spec.containers[0].image}'
 
-# 2) GitLab 上存在 apps/office-bpm/ 三件套（Chart.yaml、values.yaml、meta.yaml，
-#    同一次 commits API 提交产生，原子无半成品）
-#    GitLab UI: 仓库 → apps/office-bpm → 查看三个文件与提交历史（应为同一个 commit）
+# 2) GitLab 上存在 apps/kr-local/office-bpm/ 三件套（Chart.yaml、values.yaml、meta.yaml，
+#    同一次 commits API 提交产生，原子无半成品；目录按环境隔离 apps/<环境>/<应用>/）
+#    GitLab UI: 仓库 → apps/kr-local/office-bpm → 查看三个文件与提交历史（应为同一个 commit）
 
 # 3) ArgoCD Application 存在，但 auto-sync 关闭
 argocd app get office-bpm-kr-local
-# spec.sources[0].path == templates/java-springboot
-# spec.sources[0].helm.valueFiles == ["$values/apps/office-bpm/values.yaml"]
+# spec.source.path == templates/java-springboot
+# spec.source.helm.valueFiles == ["../../apps/kr-local/office-bpm/values.yaml"]
 # spec.syncPolicy.automated 不存在
 # 在任务详情确认前，不应出现由本次接管触发的 Sync 操作
 
@@ -130,7 +130,7 @@ argocd app get office-bpm-kr-local
 | 场景 | 制造方法 | 预期表现 |
 | --- | --- | --- |
 | 渲染重大不一致 | 给 Deployment 容器加模板无法表达的字段（如 `kubectl patch ... --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/stdin","value":true}]'`）后接管 | item **已跳过**，原因含「渲染不一致（major）」；GitLab 无该应用目录、ArgoCD 无 Application（不留半成品） |
-| GitLab 文件冲突 | 手动在 GitLab 预置 `apps/<应用>/values.yaml`（内容不同）后接管 | item **已跳过**，原因提示需 overwrite；无新提交 |
+| GitLab 文件冲突 | 手动在 GitLab 预置 `apps/<环境>/<应用>/values.yaml`（内容不同）后接管 | item **已跳过**，原因提示需 overwrite；无新提交 |
 | ArgoCD 手动同步失败 | 接管后在测试环境制造同步失败，再点击任务详情的“同步”并确认 | item 保持 **已接管**，同步状态显示 **失败**、原因可见；恢复后可点“重试同步” |
 | GitLab 认证失败 | 将模板仓 Token 改为无效后接管 | item **失败**，错误信息明确；无提交、未走到 ArgoCD |
 
@@ -142,7 +142,7 @@ argocd app get office-bpm-kr-local
 # 1) ArgoCD Application 已删除
 argocd app get office-bpm-kr-local   # 应报 NotFound
 
-# 2) GitLab apps/office-bpm/ 三件套已删除（一个删除提交）
+# 2) GitLab apps/kr-local/office-bpm/ 三件套已删除（一个删除提交）
 # 3) 集群 Deployment 原样保留
 kubectl -n kr-local get deployment office-bpm   # 仍在，规格未变
 ```

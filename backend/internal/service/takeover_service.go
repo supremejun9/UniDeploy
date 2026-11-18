@@ -351,8 +351,13 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		return
 	}
 
-	// 反推三件套
-	files, err := takeover.GenerateFiles(target, operator, time.Now())
+	// 反推三件套（按环境落目录 apps/<env>/<appName>/）
+	envName, err := s.envNameByID(ctx, envID)
+	if err != nil {
+		finish(model.TakeoverStatusFailed, err.Error())
+		return
+	}
+	files, err := takeover.GenerateFiles(target, envName, operator, time.Now())
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "反推失败: "+err.Error())
 		return
@@ -404,11 +409,6 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	item.GitCommitSHA = writeResult.CommitSHA
 
 	// 创建 ArgoCD Application，不触发首次同步；人工确认后另行 Sync。
-	envName, err := s.envNameByID(ctx, envID)
-	if err != nil {
-		finish(model.TakeoverStatusFailed, err.Error())
-		return
-	}
 	argoName := ArgoCDApplicationName(item.AppName, envName)
 	err = s.ensureArgoApp(ctx, envID, argoName, item.AppName, item.Namespace, item.Template)
 	if err != nil {
@@ -462,7 +462,7 @@ func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, argoName, ap
 		Branch:               repo.DefaultBranch,
 		TemplateName:         templateName,
 		AppName:              appName,
-		ValuesPath:           fmt.Sprintf("apps/%s/values.yaml", appName),
+		ValuesPath:           fmt.Sprintf("apps/%s/%s/values.yaml", env.Name, appName),
 	}
 	return takeover.EnsureTakeoverApplication(ctx, mgr, cfg)
 }
@@ -722,6 +722,10 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 	if err != nil {
 		return nil, err
 	}
+	envName, err := s.envNameByID(ctx, task.EnvID)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	var rollbackFailed int
 	for i := range items {
@@ -736,15 +740,20 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 		// 1. 删 ArgoCD Application（不存在时静默跳过）
 		if item.ArgoCDAppName != "" {
 			if err := takeover.RollbackTakeoverApplication(ctx, mgr, item.ArgoCDAppName); err != nil {
-				item.Error = "回滚删除 Application 失败: " + err.Error()
-				_ = s.takeoverRepo.SaveItem(ctx, item)
-				rollbackFailed++
-				continue
+				// ArgoCD 对不存在的应用可能返回隐藏存在性的 403 而非 404，
+				// 用项目级存在性判定区分"已被外部清理"与"真正权限不足"
+				gone, gerr := s.takeoverArgoAppGone(ctx, mgr, item, envName)
+				if gerr != nil || !gone {
+					item.Error = "回滚删除 Application 失败: " + err.Error()
+					_ = s.takeoverRepo.SaveItem(ctx, item)
+					rollbackFailed++
+					continue
+				}
 			}
 		}
 		// 2. 删模板仓三件套（文件不存在时静默跳过）
 		if item.GitCommitSHA != "" {
-			if _, err := writer.DeleteAppFiles(ctx, item.AppName); err != nil {
+			if _, err := writer.DeleteAppFiles(ctx, envName, item.AppName); err != nil {
 				item.Error = "回滚删除模板文件失败: " + err.Error()
 				_ = s.takeoverRepo.SaveItem(ctx, item)
 				rollbackFailed++
@@ -765,6 +774,20 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 	task.Status = rollbackTaskStatus(rollbackFailed)
 	_ = s.takeoverRepo.SaveTask(ctx, task)
 	return task, nil
+}
+
+// takeoverArgoAppGone 在 Delete 失败后复核 Application 是否已不存在：
+// project 取绑定实际值（存量绑定可能为 zh），缺失时回退环境名。
+// 存在性判定错误时返回 err，调用方按原始失败处理，不得把权限问题吞成"已清理"。
+func (s *TakeoverService) takeoverArgoAppGone(ctx context.Context, mgr takeover.ArgoAppManager, item *model.TakeoverItem, envName string) (bool, error) {
+	project := envName
+	if s.apps != nil && item.ApplicationID != "" {
+		if app, err := s.apps.FindByID(ctx, item.ApplicationID); err == nil && app.Takeover != nil && app.Takeover.Project != "" {
+			project = app.Takeover.Project
+		}
+	}
+	has, err := mgr.Has(ctx, item.ArgoCDAppName, project)
+	return !has, err
 }
 
 // rollbackTaskStatus 整批回滚的任务收敛：任一项回滚失败即 failed；全部成功（或无可回滚项）为 success
@@ -819,11 +842,15 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	if operator == "" {
 		operator = "unknown"
 	}
+	envName, err := s.envNameByID(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	previews := make([]takeover.PreviewItem, 0, appNamesCount(appNames))
 	for i := range selected {
 		d := &selected[i]
-		files, err := takeover.GenerateFiles(d, operator, now)
+		files, err := takeover.GenerateFiles(d, envName, operator, now)
 		if err != nil {
 			return nil, fmt.Errorf("反推 %s/%s 失败: %w", d.Info.Namespace, d.Info.Name, err)
 		}

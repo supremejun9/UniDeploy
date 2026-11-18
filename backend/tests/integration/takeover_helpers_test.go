@@ -548,6 +548,12 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 		app, ok := f.apps[name]
 		if !ok {
 			f.mu.Unlock()
+			// hide403 模拟真实 ArgoCD RBAC：不存在的应用 DELETE/无 project 的 GET 返回
+			// 隐藏存在性的 403，显式 ?project= 的 GET 才返回 404
+			if f.mode == "hide403" && (r.Method == http.MethodDelete || (r.Method == http.MethodGet && r.URL.Query().Get("project") == "")) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "permission denied", "code": 7, "message": "permission denied"})
+				return
+			}
 			writeJSON(w, http.StatusNotFound, map[string]string{"message": "application not found"})
 			return
 		}

@@ -128,7 +128,7 @@ func TestTakeoverTaskRollback(t *testing.T) {
 		t.Fatalf("回滚应删除 1 个 Application，实际 %d", fx.argo.deleteCount)
 	}
 	for path := range fx.gl.Files() {
-		if strings.HasPrefix(path, "apps/office-bpm/") {
+		if strings.HasPrefix(path, "apps/"+fx.envName+"/office-bpm/") {
 			t.Fatalf("回滚后模板仓三件套应删除，仍存在 %s", path)
 		}
 	}
@@ -142,6 +142,43 @@ func TestTakeoverTaskRollback(t *testing.T) {
 				d.Spec.Template.Spec.Containers[0].Image != "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0") {
 			t.Fatalf("集群 Deployment 应原样保留: %+v", d)
 		}
+	}
+}
+
+// TestTakeoverTaskRollbackArgoHidden403 ArgoCD 对不存在的应用返回隐藏存在性的 403
+// （而非 404）时，回滚应通过项目级存在性判定确认"已被外部清理"并继续清理 Git 与登记状态
+func TestTakeoverTaskRollbackArgoHidden403(t *testing.T) {
+	fx := newTakeoverFixtureWithMode(t, "tk-rollback-403", "hide403",
+		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
+	)
+	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
+	view := waitTaskDone(t, fx.server, taskID)
+	if view.Items[itemByName(t, view, "office-bpm")].Status != "success" {
+		t.Fatalf("接管应成功: %+v", view.Items)
+	}
+
+	// 模拟 Application 已被平台外部删除（如人工在 ArgoCD UI 清理）
+	fx.argo.mu.Lock()
+	delete(fx.argo.apps, "office-bpm-"+fx.envName)
+	fx.argo.mu.Unlock()
+
+	requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/rollback", adminTok, nil), http.StatusOK, 0)
+	after := getTaskView(t, fx.server, taskID)
+	office := after.Items[itemByName(t, after, "office-bpm")]
+	if after.Task.Status != "success" || office.Status != "rolled_back" || office.Error != "" {
+		t.Fatalf("403 隐藏存在性场景回滚应成功: task=%s item=%+v", after.Task.Status, office)
+	}
+	for path := range fx.gl.Files() {
+		if strings.HasPrefix(path, "apps/"+fx.envName+"/office-bpm/") {
+			t.Fatalf("回滚后模板仓三件套应删除，仍存在 %s", path)
+		}
+	}
+	var app model.Application
+	if err := testDB.Where("name = ?", "office-bpm").First(&app).Error; err != nil {
+		t.Fatalf("接管登记应用应存在: %v", err)
+	}
+	if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRolledBack {
+		t.Fatalf("登记状态应 rolled_back: %+v", app.Takeover)
 	}
 }
 

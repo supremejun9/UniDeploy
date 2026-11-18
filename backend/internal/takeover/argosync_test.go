@@ -74,7 +74,7 @@ func testCfg() ArgoAppConfig {
 		Branch:               "main",
 		TemplateName:         "java-springboot",
 		AppName:              "office-bpm",
-		ValuesPath:           "apps/office-bpm/values.yaml",
+		ValuesPath:           "apps/dev/office-bpm/values.yaml",
 	}
 }
 
@@ -113,7 +113,7 @@ func TestRenderTakeoverApplication(t *testing.T) {
 		t.Fatalf("helm releaseName 错误: %v", helm)
 	}
 	valueFiles, _ := helm["valueFiles"].([]any)
-	if len(valueFiles) != 1 || valueFiles[0] != "../../apps/office-bpm/values.yaml" {
+	if len(valueFiles) != 1 || valueFiles[0] != "../../apps/dev/office-bpm/values.yaml" {
 		t.Fatalf("valueFiles 错误: %v", valueFiles)
 	}
 	if _, has := helm["parameters"]; has {

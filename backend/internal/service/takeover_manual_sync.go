@@ -3,12 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
-	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
@@ -40,7 +40,7 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.Takeo
 	if err != nil {
 		return nil, fmt.Errorf("读取 ArgoCD Application 失败: %w", err)
 	}
-	binding, err := takeoverBinding(live, item, task.EnvID)
+	binding, err := takeoverBinding(live, item, task.EnvID, env.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,10 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.Takeo
 		return nil, err
 	}
 	git := gitlab.NewClient(repo.URL, repo.Token)
-	for _, path := range takeover.AppFilePaths(item.AppName) {
+	// 按绑定实际 values 目录检查三件套（存量 apps/<app>/ 与新 apps/<env>/<app>/ 均兼容）
+	dir := strings.TrimSuffix(binding.ValuesPath, "values.yaml")
+	for _, name := range []string{"Chart.yaml", "values.yaml", "meta.yaml"} {
+		path := dir + name
 		if _, err := git.GetFile(ctx, project, path, binding.Revision); err != nil {
 			return nil, fmt.Errorf("确认 GitOps 清单 %s 失败: %w", path, err)
 		}
