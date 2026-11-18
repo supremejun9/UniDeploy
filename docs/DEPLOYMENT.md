@@ -619,18 +619,18 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 
 ## Native Builder 构建引擎
 
-平台流水线支持 Jenkins 与原生构建（Native Builder）双引擎，按应用在流水线配置中选择。**仅 K8s 部署形态可用**（构建集群 = 平台所在集群）；Docker Compose / 二进制部署没有集群支撑，原生构建按钮会因引擎未就绪报错，此类部署请继续使用 Jenkins 引擎。
+平台流水线支持 Jenkins 与原生构建（Native Builder）双引擎，按应用在流水线配置中选择。构建需要一个可调度的 K8s 集群承载构建 Job：**应用已绑定部署环境时构建集群=该环境集群**（使用环境表的 K8s kubeconfig，Docker Compose 形态的平台同样可用）；未绑定环境的存量应用回退「平台所在集群」（in-cluster 或 `BUILDER_KUBECONFIG`），两者都不可用时原生构建按钮因引擎未就绪报错，此类部署请继续使用 Jenkins 引擎。
 
 ### 工作原理
 
 - 引擎实现位于 `backend/internal/native`：每次构建渲染为一个 K8s Job（init 容器 `alpine/git` 浅克隆代码 → 主容器 `moby/buildkit:buildx-stable-1-rootless` 经 `buildctl-daemonless.sh` 构建并推送镜像），日志即容器日志，由平台轮询聚合。
-- **构建集群 = 平台所在集群**（in-cluster），不读取应用环境表的 kubeconfig；本地开发经 `BUILDER_KUBECONFIG` 指定 kubeconfig 文件。
+- **构建集群按环境解析**：流水线所属应用的绑定环境（GitOps/接管关联的 `environment_id`）决定构建落哪个集群，凭证取环境表的 K8s kubeconfig；`run.ExternalRef` 与节点 ExternalRef 记为 `<环境ID>/<Job名>`，取消、状态轮询与日志流按该前缀回源同一集群。无环境绑定（存量应用）与历史纯 Job 名引用回退默认集群：in-cluster 或 `BUILDER_KUBECONFIG` 指定的 kubeconfig 文件。
 - Job 语义：`backoffLimit: 0`（失败不重试，重试归平台）、`activeDeadlineSeconds` 与平台轮询超时对齐、`ttlSecondsAfterFinished: 3600`（集群侧自清理）；构建凭证 Secret 由平台创建、构建结束即删除。
 - 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`GIT_CLONE_IMAGE`、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
 
 ### 前置要求
 
-1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 jobs、pods/log、secrets）、`kubectl apply -f deploy/k8s/native-builder-netpol.yaml`（构建命名空间默认拒绝出入站，见「网络边界（NetworkPolicy）」）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。这些文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。
+1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 jobs、pods/log、secrets）、`kubectl apply -f deploy/k8s/native-builder-netpol.yaml`（构建命名空间默认拒绝出入站，见「网络边界（NetworkPolicy）」）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。这些文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。**按环境构建时每个可能被流水线绑定的环境集群都要预先在各自集群 apply 这三份清单**（`unideploy-builds` 命名空间平台不会自动创建）；环境 kubeconfig 需具备在 `unideploy-builds` 内创建 jobs/secrets 与读 Pod 日志的权限，建议直接复用 RBAC 清单创建的 ServiceAccount 令牌。
 2. **Harbor 凭证**：应用绑定镜像凭证（系统设置 → 镜像凭证），平台生成 `dockerconfigjson` Secret 挂载给 buildkitd 推送认证。Harbor 走 HTTP 或自签证书时必须配置 `BUILDKITD_TOML`。
 3. **GitLab 授权**：仓库需在系统设置 → GitLab 仓库中接入**用途=代码克隆凭证（clone）**的记录（按 host 匹配注入克隆 Token，GIT_URL 经 Secret 注入 init 容器；只读权限即可，与模板仓凭证相互独立）。克隆凭证的「测试连接」与流水线编辑器的**分支/Tag 下拉**均按 git 协议验证（info/refs 协商，与构建容器内 clone 同链路，下拉直接从 ref advertisement 解析 refs/heads 与 refs/tags）——只读 Token 查 `GET /user` 或 REST branches API 会 403，属正常，不代表凭证不可用；地址填该 Token 可访问的任一仓库 URL 即可（匹配只看 host，路径不参与）。**暂不支持 GitHub 私有仓**——未接入的仓库触发构建直接拒绝。
 
