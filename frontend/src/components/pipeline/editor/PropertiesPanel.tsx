@@ -33,8 +33,7 @@ const SSH_HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
 const SSH_USER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/
 
 /** ssh_deploy 字段即时校验：返回 { 字段名: 错误文案 }，无错误为空对象（端口可缺省默认 22） */
-function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {
-  const strOf = (key: string): string => {
+function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {  const strOf = (key: string): string => {
     const v = config[key]
     return typeof v === 'string' ? v : ''
   }
@@ -51,6 +50,11 @@ function sshFieldErrors(config: Record<string, unknown>): Record<string, string>
     errors.private_key = '请输入私钥内容'
   }
   return errors
+}
+
+/** 表单分区标题：11px 三级文本 + 底部细分隔线，把长表单切成「基础信息/节点参数/高级」区块 */
+function SectionTitle({ children }: { children: React.ReactNode }) {
+  return <div className="ud-props-section">{children}</div>
 }
 
 /** 右侧属性面板：按节点类型/变体渲染对应 config 表单 + 所属阶段下拉，变更实时同步画布 */
@@ -129,10 +133,11 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         <span>属性配置</span>
         <span className="ud-properties-status">{selected.data.nodeName}</span>
       </div>
-      <Typography.Paragraph type="secondary" style={{ fontSize: 11, marginBottom: 12 }}>
+      <Typography.Paragraph type="secondary" style={{ fontSize: 11, marginBottom: 0 }}>
         {meta.hint}
       </Typography.Paragraph>
       <Form layout="vertical" size="small" component={false}>
+        <SectionTitle>基础信息</SectionTitle>
         {onRename && (
           <Form.Item label="节点名" style={{ marginBottom: 10 }}>
             <Input
@@ -157,6 +162,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             />
           </Form.Item>
         )}
+        <SectionTitle>节点参数</SectionTitle>
         {selected.data.nodeType === 'notify' && (
           <>
             <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
@@ -603,6 +609,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             ]}
           />
         )}
+        <SectionTitle>高级</SectionTitle>
         <Form.Item label="超时（秒，留空按节点类型默认）" style={{ marginBottom: 0 }}>
           <InputNumber
             data-testid="prop-timeout"

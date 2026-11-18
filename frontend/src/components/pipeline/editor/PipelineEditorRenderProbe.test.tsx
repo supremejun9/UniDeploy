@@ -78,10 +78,12 @@ describe('StagedFlow context 稳定壳渲染探针', () => {
     expect(before.get('a-1')).toBeGreaterThan(0)
     expect(before.get('c-1')).toBeGreaterThan(0)
     // EditorInner 因自身 UI state 重渲染：context value 恒定 → 无关节点计数不增长
+    // （帮助浮窗收起态先展开，快捷键入口在展开卡片内）
+    fireEvent.click(screen.getByTestId('canvas-help-toggle'))
     fireEvent.click(screen.getByTestId('open-shortcuts'))
     expect(counts.get('a-1')).toBe(before.get('a-1'))
     expect(counts.get('c-1')).toBe(before.get('c-1'))
-    fireEvent.click(screen.getByRole('button', { name: /close|关闭/i }))
+    fireEvent.click(screen.getByTestId('shortcuts-modal').querySelector('.ant-modal .ant-modal-close')!)
     expect(counts.get('a-1')).toBe(before.get('a-1'))
     expect(counts.get('c-1')).toBe(before.get('c-1'))
   })

@@ -294,11 +294,20 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(payload.nodes.find((n) => n.node_name === 'c-1')!.depends_on).toEqual(['a-2'])
   })
 
-  it('画布导航增强：MiniMap 渲染、连线容错半径生效（smoke）', async () => {
+  it('画布导航增强：MiniMap 按节点数阈值渲染（少量节点隐藏，超过 8 个显示）', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
     show()
     await screen.findAllByTestId('dag-editor-node')
-    expect(document.querySelector('.react-flow__minimap')).toBeTruthy()
+    expect(document.querySelector('.react-flow__minimap')).toBeNull()
+  })
+
+  it('节点数超过阈值时渲染 MiniMap', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue(
+      Array.from({ length: 9 }, (_, i) => def({ node_name: `n-${i}`, position_x: 0, position_y: i * 160 })),
+    )
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    await waitFor(() => expect(document.querySelector('.react-flow__minimap')).toBeTruthy())
   })
 
   it('双击节点/阶段列头不触发空白居中逻辑：列头双击进入重命名编辑态', async () => {
@@ -327,7 +336,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(screen.queryByTestId('canvas-empty-guide')).toBeNull()
   })
 
-  it('? 键打开快捷键速查，工具栏按钮同样可打开', async () => {
+  it('? 键打开快捷键速查，画布帮助浮窗内入口同样可打开', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'a-1', position_x: 0, position_y: 40 })])
     show()
     await screen.findAllByTestId('dag-editor-node')
@@ -339,8 +348,15 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(modalBody()).not.toHaveStyle({ display: 'none' })
     fireEvent.click(screen.getByRole('button', { name: /close|关闭/i }))
     await waitFor(() => expect(modalBody()).toHaveStyle({ display: 'none' }))
+    // 帮助浮窗：收起态为悬浮圆钮，展开后经「查看全部快捷键」入口打开速查
+    fireEvent.click(screen.getByTestId('canvas-help-toggle'))
+    expect(screen.getByTestId('canvas-help')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('open-shortcuts'))
     expect(modalBody()).not.toHaveStyle({ display: 'none' })
+    // 展开态可收起还原为圆钮
+    fireEvent.click(screen.getByTestId('canvas-help-close'))
+    await waitFor(() => expect(screen.queryByTestId('canvas-help')).not.toBeInTheDocument())
+    expect(screen.getByTestId('canvas-help-toggle')).toBeInTheDocument()
   })
 
   it('工具栏触发构建：调用 triggerPipelineBuild 并以返回 run 回调宿主', async () => {

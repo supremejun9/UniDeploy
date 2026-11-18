@@ -16,6 +16,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined,
   BgColorsOutlined,
+  CloseOutlined,
   CodeSandboxOutlined,
   HistoryOutlined,
   PlusOutlined,
@@ -51,6 +52,9 @@ import type { DagFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
 
 const nodeTypes = { dagNode: CanvasNode, stage: StageNode }
+
+/** MiniMap 显示阈值：节点数超过才渲染缩略导航，小画布不占右上空间 */
+const MINIMAP_MIN_NODES = 8
 
 /** 从后端保存警告文本提取节点名（格式固定：节点 %s 引用了不可达变量 ${%s}…），不匹配返回 null */
 // eslint-disable-next-line react-refresh/only-export-components -- 保存警告定位用纯函数，随组件导出便于单测
@@ -90,6 +94,8 @@ function EditorInner({
   const { screenToFlowPosition, fitView, setCenter, getZoom } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  // 画布右下帮助浮窗（默认收起为悬浮按钮，替代原常驻横幅释放画布空间）
+  const [helpOpen, setHelpOpen] = useState(false)
   const pendingDropped = useRef<string[]>([])
   // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
   const savedVersion = useRef<string | null>(null)
@@ -378,8 +384,8 @@ function EditorInner({
             </div>
             <div className="ud-editor-subtitle">拖拽节点、连线依赖，配置参数后全量保存</div>
           </div>
-        </div>
-        <Space size={8} wrap>
+          <div className="ud-toolbar-divider" />
+          <Space size={4} wrap>
           <Button
             className="ud-editor-btn"
             icon={<UndoOutlined />}
@@ -400,15 +406,7 @@ function EditorInner({
           >
             重做
           </Button>
-          <Button
-            className="ud-editor-btn"
-            icon={<QuestionOutlined />}
-            data-testid="open-shortcuts"
-            title="画布快捷键（?）"
-            onClick={() => setShortcutsOpen(true)}
-          >
-            快捷键
-          </Button>
+          <div className="ud-toolbar-divider" />
           <Button
             className="ud-editor-btn"
             icon={<PlusOutlined />}
@@ -438,17 +436,9 @@ function EditorInner({
           >
             指定镜像
           </Button>
-          <Button
-            className="ud-editor-btn"
-            icon={<RocketOutlined />}
-            data-testid="trigger-build"
-            loading={triggerMutation.isPending}
-            disabled={flow.dirty}
-            title={flow.dirty ? '有未保存的修改，请先保存编排再触发' : '以服务端已保存的编排触发一次运行'}
-            onClick={() => triggerMutation.mutate()}
-          >
-            触发构建
-          </Button>
+          </Space>
+        </div>
+        <Space size={8} wrap>
           <Button
             className="ud-editor-btn"
             icon={<HistoryOutlined />}
@@ -458,6 +448,18 @@ function EditorInner({
             onClick={() => void openLastRun()}
           >
             最近运行
+          </Button>
+          <Button
+            type="primary"
+            ghost
+            icon={<RocketOutlined />}
+            data-testid="trigger-build"
+            loading={triggerMutation.isPending}
+            disabled={flow.dirty}
+            title={flow.dirty ? '有未保存的修改，请先保存编排再触发' : '以服务端已保存的编排触发一次运行'}
+            onClick={() => triggerMutation.mutate()}
+          >
+            触发构建
           </Button>
           <Popconfirm
             title="以画布当前内容全量保存编排？"
@@ -600,7 +602,7 @@ function EditorInner({
                       </Space>
                     </Panel>
                   )}
-                  {nodes.length > 0 && (
+                  {nodes.length > MINIMAP_MIN_NODES && (
                     <MiniMap
                       position="top-right"
                       pannable
@@ -617,10 +619,40 @@ function EditorInner({
                     />
                   )}
                   <Panel position="bottom-right">
-                    <div className="ud-canvas-tip">
-                      💡 <b>提示</b>：从节点右侧圆点拖到目标节点左侧圆点连线（仅限自左向右）；选中连线按
-                      Delete 断开。点击 <span className="ud-canvas-tip-key">?</span> 查看全部快捷键
-                    </div>
+                    {helpOpen ? (
+                      <div className="ud-canvas-help" data-testid="canvas-help">
+                        <div className="ud-canvas-help-head">
+                          <span>💡 连线与操作</span>
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={<CloseOutlined />}
+                            data-testid="canvas-help-close"
+                            onClick={() => setHelpOpen(false)}
+                          />
+                        </div>
+                        <p>从节点右侧圆点拖到目标节点左侧圆点连线（仅限自左向右）；选中连线按 Delete 断开；双击空白处将视口居中到该点。</p>
+                        <Button
+                          type="link"
+                          size="small"
+                          data-testid="open-shortcuts"
+                          onClick={() => setShortcutsOpen(true)}
+                          style={{ padding: 0, height: 'auto' }}
+                        >
+                          查看全部快捷键（?）
+                        </Button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ud-canvas-help-fab"
+                        data-testid="canvas-help-toggle"
+                        title="连线与操作提示"
+                        onClick={() => setHelpOpen(true)}
+                      >
+                        <QuestionOutlined />
+                      </button>
+                    )}
                   </Panel>
                 </ReactFlow>
               </div>
