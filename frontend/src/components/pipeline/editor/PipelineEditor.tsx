@@ -25,7 +25,7 @@ import {
   SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Popconfirm, Space, Spin, Tag, message } from 'antd'
+import { Alert, Button, Drawer, Popconfirm, Space, Spin, Tag, message } from 'antd'
 import {
   listPipelineNodes,
   listPipelineRuns,
@@ -43,6 +43,7 @@ import StageNode from './StageNode'
 import NodePalette from './NodePalette'
 import PropertiesPanel from './PropertiesPanel'
 import { hexToRgba, slate } from '../../../theme/tokens'
+import { useIsMobile } from '../../../theme/hooks'
 import ShortcutsModal from './ShortcutsModal'
 import SpecifyImageModal, { type ImageTagTarget } from './SpecifyImageModal'
 import { metaOfNode } from '../dagMeta'
@@ -94,6 +95,10 @@ function EditorInner({
   const savedVersion = useRef<string | null>(null)
   // 保存返回的变量引用警告：警告条逐条列出并可点击定位（后端文本格式见 extractNodeFromWarning）
   const [saveWarnings, setSaveWarnings] = useState<string[]>([])
+  // 窄屏：节点库/属性面板收进抽屉（mask=false，画布保持可交互且支持跨抽屉拖放节点）
+  const isMobile = useIsMobile()
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [propsOpen, setPropsOpen] = useState(false)
 
   const defsQuery = useQuery({
     queryKey: ['pipeline-nodes', pipelineId],
@@ -328,6 +333,34 @@ function EditorInner({
     setSpecifyImageOpen(true)
   }, [imageTargets.length, messageApi])
 
+  const propertiesPanel = (
+    <PropertiesPanel
+      selected={selected ?? null}
+      pipelineId={pipelineId}
+      onChange={(patch) => {
+        if (!flow.selectedId) return
+        flow.updateNode(flow.selectedId, {
+          config: patch.config,
+          timeoutSeconds: patch.timeoutSeconds,
+        })
+      }}
+      stages={stages}
+      stageId={selected ? nodes.find((n) => n.id === selected.id)?.stageId ?? null : null}
+      onStageChange={(stageId) => {
+        if (!flow.selectedId) return
+        const ok = flow.assignToStage(flow.selectedId, stageId)
+        if (!ok) messageApi.warning(`节点 ${flow.selectedId} 移动后与既有连线方向冲突`)
+      }}
+      onRename={(newName) => {
+        if (!flow.selectedId) return false
+        const ok = flow.renameNode(flow.selectedId, newName)
+        if (ok) messageApi.success(`节点已重命名为 ${newName}`)
+        else messageApi.warning('节点名需以字母或数字开头，仅含字母/数字/._-，长度不超过 64，且不与其他节点重名')
+        return ok
+      }}
+    />
+  )
+
   return (
     <div className="ud-editor-page">
       {contextHolder}
@@ -499,7 +532,7 @@ function EditorInner({
       )}
 
       <div className="ud-editor-main">
-        <NodePalette />
+        {!isMobile && <NodePalette />}
         <div
           ref={wrapperRef}
           data-testid="dag-canvas"
@@ -557,20 +590,32 @@ function EditorInner({
                 >
                   <Background variant={BackgroundVariant.Dots} gap={24} size={1} color={slate[300]} />
                   <Controls showInteractive={false} className="ud-canvas-controls" />
-                  <MiniMap
-                    position="top-right"
-                    pannable
-                    zoomable
-                    bgColor={hexToRgba(slate[100], 0.85)}
-                    maskColor={hexToRgba(slate[200], 0.55)}
-                    nodeColor={(n) =>
-                      n.type === 'dagNode'
-                        ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
-                            .color
-                        : slate[200]
-                    }
-                    nodeStrokeWidth={2}
-                  />
+                  {isMobile && (
+                    <Panel position="top-center">
+                      <Space size={8}>
+                        <Button icon={<PlusOutlined />} onClick={() => setPaletteOpen(true)}>
+                          节点库
+                        </Button>
+                        <Button onClick={() => setPropsOpen(true)}>属性</Button>
+                      </Space>
+                    </Panel>
+                  )}
+                  {nodes.length > 0 && (
+                    <MiniMap
+                      position="top-right"
+                      pannable
+                      zoomable
+                      bgColor={hexToRgba(slate[100], 0.85)}
+                      maskColor={hexToRgba(slate[200], 0.55)}
+                      nodeColor={(n) =>
+                        n.type === 'dagNode'
+                          ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
+                              .color
+                          : slate[200]
+                      }
+                      nodeStrokeWidth={2}
+                    />
+                  )}
                   <Panel position="bottom-right">
                     <div className="ud-canvas-tip">
                       💡 <b>提示</b>：从节点右侧圆点拖到目标节点左侧圆点连线（仅限自左向右）；选中连线按
@@ -582,32 +627,32 @@ function EditorInner({
             </StagedFlowProvider>
           )}
         </div>
-        <PropertiesPanel
-          selected={selected ?? null}
-          pipelineId={pipelineId}
-          onChange={(patch) => {
-            if (!flow.selectedId) return
-            flow.updateNode(flow.selectedId, {
-              config: patch.config,
-              timeoutSeconds: patch.timeoutSeconds,
-            })
-          }}
-          stages={stages}
-          stageId={selected ? nodes.find((n) => n.id === selected.id)?.stageId ?? null : null}
-          onStageChange={(stageId) => {
-            if (!flow.selectedId) return
-            const ok = flow.assignToStage(flow.selectedId, stageId)
-            if (!ok) messageApi.warning(`节点 ${flow.selectedId} 移动后与既有连线方向冲突`)
-          }}
-          onRename={(newName) => {
-            if (!flow.selectedId) return false
-            const ok = flow.renameNode(flow.selectedId, newName)
-            if (ok) messageApi.success(`节点已重命名为 ${newName}`)
-            else messageApi.warning('节点名需以字母或数字开头，仅含字母/数字/._-，长度不超过 64，且不与其他节点重名')
-            return ok
-          }}
-        />
+        {!isMobile && propertiesPanel}
       </div>
+      {isMobile && (
+        <>
+          <Drawer
+            title="节点库"
+            placement="left"
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            width={288}
+            mask={false}
+          >
+            <NodePalette />
+          </Drawer>
+          <Drawer
+            title="属性配置"
+            placement="right"
+            open={propsOpen}
+            onClose={() => setPropsOpen(false)}
+            width="85%"
+            mask={false}
+          >
+            {propertiesPanel}
+          </Drawer>
+        </>
+      )}
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <SpecifyImageModal
         open={specifyImageOpen}

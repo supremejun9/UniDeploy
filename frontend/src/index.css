@@ -247,6 +247,16 @@ body {
   overflow-y: auto;
 }
 
+/* 窄屏：节点库/属性面板收进抽屉，解除固定宽度与分隔线 */
+.ant-drawer .ud-palette,
+.ant-drawer .ud-properties {
+  width: 100%;
+  border-left: none;
+  border-right: none;
+  background: transparent;
+  padding: 0;
+}
+
 .ud-properties-head {
   display: flex;
   align-items: center;
