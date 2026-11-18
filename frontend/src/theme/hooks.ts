@@ -14,6 +14,20 @@ function usePrefersReducedMotion(): boolean {
   return reduced
 }
 
+// 窄屏（默认 <992px）判定：与 antd Sider breakpoint="lg" 对齐；
+// 全站唯一的视口断点 hook，页面级响应式一律复用，不各自 matchMedia
+export function useIsMobile(maxWidth = 991): boolean {
+  const query = `(max-width: ${maxWidth}px)`
+  const [mobile, setMobile] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const onChange = () => setMobile(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [query])
+  return mobile
+}
+
 // 数字滚动增长：从 0 缓动到 target；reduced-motion 时直接显示目标值
 export function useCountUp(
   target: number,

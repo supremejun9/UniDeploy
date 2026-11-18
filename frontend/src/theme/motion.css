@@ -220,6 +220,13 @@
   padding: 24px;
   overflow: auto;
   min-width: 0;
+  /* 超宽屏内容约束居中（画布类路由经 ud-main-content-bleed 解除） */
+  max-width: 1728px;
+  margin-inline: auto;
+  width: 100%;
+}
+.ud-main-content-bleed {
+  max-width: none;
 }
 @media (max-width: 767px) {
   .ud-main-content {
