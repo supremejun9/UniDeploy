@@ -1045,7 +1045,7 @@ kubectl -n unideploy delete job db-backup-manual
 | 后端启动报 `SECRET_ENCRYPT_KEY 必须在 release 模式下显式配置` | `.env` 里该项是注释态（`# SECRET_ENCRYPT_KEY=`）——去掉注释填值；frontend 随 backend 起不来报 `host not found in upstream`，backend 修复后 1-2 分钟内自动恢复 |
 | `docker compose build` 报 `failed to parse platform : ""` | 经典 builder 不支持 BuildKit 语法：安装 `docker-buildx-plugin`（华为云服务器用 `repo.huaweicloud.com/docker-ce` 源）后重试 |
 | 登录"闪一下"回到登录页 | release 模式会话 Cookie 带 `Secure`，HTTP 访问下浏览器拒存——必须走 HTTPS（Nginx TLS 反代，`proxy_set_header Host $host` 透传原域名，`proxy_read_timeout 300s` 保 SSE） |
-| 凭证验证报 `域名解析到内网/回环地址` | SSRF 防线拦截：内网自建 Harbor 在 `.env` 加 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true` |
+| 凭证验证报 `域名解析到内网/回环地址` | SSRF 防线拦截：端点内网放行默认开启；仅公网部署才需在 `.env` 显式收紧 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=false` |
 | 保存通知/出站 Webhook 或流水线通知节点报 `出站目标地址不允许` | 出站 Webhook SSRF 防线（所有模式生效，无全局开关）：确需通知内网目标时在 `.env` 加 `OUTBOUND_WEBHOOK_ALLOWLIST=10.20.0.0/16,hook.corp.example.com`（逗号分隔 CIDR/IP/精确主机名，按最小范围放行；非法条目拒绝启动） |
 | SSO 登录报 `该用户名已被现有账号占用，需管理员绑定 SSO 身份后登录` | SSO 身份按 `(issuer, subject)` 绑定，不再按同名账号自动合并（升级前经 SSO 开通的存量账号同样需绑定一次）。从后端 Warn 日志 `OAuth2 登录被拒` 取 `subject`，核实身份后由具备 `users:manage` 权限的管理员调用 `POST /api/v1/users/<用户ID>/oauth-identity`，请求体 `{"subject":"<subject>"}`（操作入审计；解绑用 `DELETE` 同路径）。issuer 默认取 `OAUTH2_AUTH_URL` 的 `scheme://host`，可用 `OAUTH2_ISSUER` 显式指定；**更换 issuer 后全部既有绑定失效**，需重新绑定 |
 | 容器访问内网服务（Harbor/LDAP）超时 | Docker 网段与公司内网冲突：`ip addr`/`route -n` 比对，`daemon.json` 配 `bip` + `default-address-pools` 迁到未占用段，`docker compose down && systemctl restart docker && docker compose up -d` 重建（仅 `up -d` 不会迁移已存在网络） |

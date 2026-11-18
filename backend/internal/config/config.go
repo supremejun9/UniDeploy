@@ -164,7 +164,8 @@ type RegistryConfig struct {
 	DockerHubUsername string
 	DockerHubToken    string
 	// AllowPrivateEndpoints 允许仓库端点指向内网/回环地址（SSRF 白名单开关）：
-	// release 默认禁止；内网 Harbor 部署可显式置 true 放行
+	// 默认放行——内网自建 Harbor 是产品预期部署形态；
+	// 公网部署可置 false 收紧 SSRF 防线
 	AllowPrivateEndpoints bool
 }
 
@@ -442,7 +443,7 @@ func Load() *Config {
 			HarborPassword:        getEnvString("REGISTRY_HARBOR_PASSWORD", ""),
 			DockerHubUsername:     getEnvString("REGISTRY_DOCKERHUB_USERNAME", ""),
 			DockerHubToken:        getEnvString("REGISTRY_DOCKERHUB_TOKEN", ""),
-			AllowPrivateEndpoints: getEnvBool("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", !release, release),
+			AllowPrivateEndpoints: getEnvBool("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", true, release),
 		},
 		Jenkins: JenkinsConfig{
 			URL:          strings.TrimRight(getEnvString("JENKINS_URL", ""), "/"),

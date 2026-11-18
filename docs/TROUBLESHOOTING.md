@@ -36,7 +36,7 @@ docker compose exec unideploy-backend nc -zv -w3 <内网服务域名> <端口>
 
 ### 内网 Harbor 凭证验证报「域名解析到内网/回环地址」
 
-SSRF 防线：release 模式默认拒绝解析到私网/回环的仓库端点。内网自建 Harbor 是预期场景，在 `.env` 加 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true` 后 `docker compose up -d` 放行。开关仅作用于镜像仓库链路（ListTags/凭证探测）；拉取镜像发生在目标集群节点上，不经本开关。
+SSRF 防线：解析到私网/回环的仓库端点默认放行（内网自建 Harbor 是预期部署形态）；公网部署可在 `.env` 加 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=false` 收紧。若报此错说明开关被显式关掉——去掉该项或置 `true` 后 `docker compose up -d`。开关仅作用于镜像仓库链路（ListTags/凭证探测）；拉取镜像发生在目标集群节点上，不经本开关。
 
 ## LDAP 登录排查
 

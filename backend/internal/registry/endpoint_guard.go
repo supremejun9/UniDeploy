@@ -22,13 +22,10 @@ import (
 var ErrRegistryConnectionFailed = errors.New("registry connection failed")
 
 // allowPrivateEndpoints 仓库端点是否允许指向内网/回环地址：
-// 开发/测试环境默认允许（本地与内网 Harbor 是常见部署形态），
-// release 模式默认禁止。main 启动时按配置显式注入，未注入时按 APP_MODE 兜底推导
-var allowPrivateEndpoints = !isReleaseMode()
+// 默认允许——内网自建 Harbor 是产品预期部署形态；
+// 公网部署经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=0 收紧。main 启动时按配置显式注入
+var allowPrivateEndpoints = true
 
-func isReleaseMode() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("APP_MODE")), "release")
-}
 
 // SetAllowPrivateEndpoints 显式开关内网端点放行（生产启动路径按配置注入；测试可临时覆盖）
 func SetAllowPrivateEndpoints(allow bool) {

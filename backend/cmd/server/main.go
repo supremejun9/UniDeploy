@@ -117,8 +117,8 @@ func main() {
 		cfg.Registry.DockerHubUsername,
 		cfg.Registry.DockerHubToken,
 	)
-	// SSRF 端点白名单开关：release 默认禁止仓库端点指向内网/回环地址
-	// （内网 Harbor 部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行）
+	// SSRF 端点白名单开关：默认放行（内网自建 Harbor 是预期部署形态），
+	// 公网部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=0 收紧
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
 	// 出站 Webhook SSRF 防护无开发模式放行：确需通知内网目标时经
 	// OUTBOUND_WEBHOOK_ALLOWLIST 显式放行（非法条目拒绝启动）
