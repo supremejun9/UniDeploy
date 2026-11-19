@@ -153,7 +153,7 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     show('bound-env')
     expect(await screen.findByText('kr-local')).toBeInTheDocument()
     expect(screen.getByText('office-bpm-pod')).toBeInTheDocument()
-    expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'all', status: undefined })
+    expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'bound-env', status: undefined })
     await userEvent.click(screen.getByRole('button', { name: /日志/ }))
     expect(screen.getByText('日志目标 app-1/kr-local/office-bpm-pod/zh')).toBeInTheDocument()
     await userEvent.click(screen.getAllByRole('combobox')[0])

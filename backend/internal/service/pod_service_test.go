@@ -2,9 +2,17 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"gorm.io/gorm"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -69,5 +77,125 @@ func TestAppScopedEnvPlainAppUnchanged(t *testing.T) {
 	}
 	if _, err := svc.appScopedEnv(context.Background(), app.ID, "other-ns", env.Name); err == nil {
 		t.Fatal("普通应用其他 namespace 应拒绝")
+	}
+}
+
+// fakePodCluster 单应用双环境场景的假 K8s API：Deployment/RS/Pod 三段齐备，
+// 返回一个名为 pod-<tag> 的 Running Pod，用于断言查询落到哪个集群
+type fakePodCluster struct{ tag string }
+
+func (f *fakePodCluster) handler() http.Handler {
+	mux := http.NewServeMux()
+	writeJSON := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	dep := func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Name: "unideploy", Namespace: "ut-ns", UID: types.UID("dep-" + f.tag),
+		}, Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "unideploy"}}}})
+	}
+	rs := func(w http.ResponseWriter, _ *http.Request) {
+		list := &appsv1.ReplicaSetList{Items: []appsv1.ReplicaSet{{ObjectMeta: metav1.ObjectMeta{
+			Name: "rs-" + f.tag, Namespace: "ut-ns", UID: types.UID("rs-" + f.tag), Labels: map[string]string{"app": "unideploy"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "unideploy", UID: types.UID("dep-" + f.tag), Controller: boolPtr(true)}},
+		}}}}
+		writeJSON(w, list)
+	}
+	pods := func(w http.ResponseWriter, _ *http.Request) {
+		list := &corev1.PodList{Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{
+			Name: "pod-" + f.tag, Namespace: "ut-ns", Labels: map[string]string{"app": "unideploy"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "rs-" + f.tag, UID: types.UID("rs-" + f.tag), Controller: boolPtr(true)}},
+		}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}}}
+		writeJSON(w, list)
+	}
+	mux.HandleFunc("/apis/apps/v1/namespaces/ut-ns/deployments/", dep)
+	mux.HandleFunc("/apis/apps/v1/namespaces/ut-ns/replicasets", rs)
+	mux.HandleFunc("/api/v1/namespaces/ut-ns/pods", pods)
+	return mux
+}
+
+func kubeconfigFor(t *testing.T, ts *httptest.Server) string {
+	t.Helper()
+	return fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: c
+  cluster:
+    server: %s
+    insecure-skip-tls-verify: true
+users:
+- name: u
+  user:
+    token: ut-token
+contexts:
+- name: ctx
+  context:
+    cluster: c
+    user: u
+current-context: ctx
+`, ts.URL)
+}
+
+// GitOps 应用绑定环境后 Pod 视图只查绑定环境；未绑定应用保持全环境遍历
+func TestListForApplicationGitOpsBoundEnvScoped(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	tsA := httptest.NewTLSServer((&fakePodCluster{tag: "bound"}).handler())
+	t.Cleanup(tsA.Close)
+	tsB := httptest.NewTLSServer((&fakePodCluster{tag: "other"}).handler())
+	t.Cleanup(tsB.Close)
+
+	envA := seedPodEnv(t, db, "00000000-0000-0000-0000-00000000e021")
+	envA.Name = "ut-env-a"
+	envA.K8sKubeconfig = kubeconfigFor(t, tsA)
+	if err := db.Model(envA).Select("name", "k8s_kubeconfig").Updates(envA).Error; err != nil {
+		t.Fatal(err)
+	}
+	envB := seedPodEnv(t, db, "00000000-0000-0000-0000-00000000e022")
+	envB.Name = "ut-env-b"
+	envB.K8sKubeconfig = kubeconfigFor(t, tsB)
+	if err := db.Model(envB).Select("name", "k8s_kubeconfig").Updates(envB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewPodService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), false)
+
+	app := seedPodApp(t, db, "unideploy", nil)
+	if err := db.Model(app).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
+		RepoURL: "https://git.example.com/t/p.git", EnvironmentID: envA.ID, Namespace: "ut-ns",
+	}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	pods, err := svc.ListForApplication(context.Background(), app.ID, "all", "")
+	if err != nil {
+		t.Fatalf("绑定环境查询失败: %v", err)
+	}
+	if len(pods) != 1 || pods[0].Name != "pod-bound" || pods[0].Environment != "ut-env-a" {
+		t.Fatalf("绑定环境应只返回 bound 集群 Pod,实际: %+v", pods)
+	}
+	// 显式传其它环境名 → 空结果而非越权查询
+	pods, err = svc.ListForApplication(context.Background(), app.ID, "ut-env-b", "")
+	if err != nil {
+		t.Fatalf("过滤查询失败: %v", err)
+	}
+	if len(pods) != 0 {
+		t.Fatalf("传非绑定环境名应返回空,实际: %+v", pods)
+	}
+
+	legacy := seedPodApp(t, db, "legacy-app", nil)
+	if err := db.Model(legacy).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
+		RepoURL: "https://git.example.com/t/p.git", Namespace: "ut-ns",
+	}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	pods, err = svc.ListForApplication(context.Background(), legacy.ID, "all", "")
+	if err != nil {
+		t.Fatalf("未绑定应用查询失败: %v", err)
+	}
+	if len(pods) != 2 {
+		t.Fatalf("未绑定应用应保持全环境遍历(2 个 Pod),实际: %+v", pods)
 	}
 }

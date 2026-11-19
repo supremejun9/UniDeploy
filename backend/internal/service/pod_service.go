@@ -101,6 +101,25 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		}
 		return summarizePods(pods, env.Name, status), nil
 	}
+	// GitOps 应用绑定环境后运行时视图与部署同源：只查绑定环境，不全环境聚合，
+	// 避免同名应用在其它环境的残留 Deployment 串显
+	if app.GitOps != nil && app.GitOps.EnvironmentID != "" {
+		env, err := s.envs.FindByID(ctx, app.GitOps.EnvironmentID)
+		if err != nil {
+			if errors.Is(err, model.ErrEnvironmentNotFound) {
+				return nil, errx.NotFound("应用绑定的部署环境不存在")
+			}
+			return nil, err
+		}
+		if environment != "" && environment != "all" && environment != env.Name {
+			return []PodSummary{}, nil
+		}
+		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.DeploymentNamespace(), app.Name)
+		if err != nil {
+			return nil, errx.ServiceUnavailable("读取应用 Pod 失败，请检查绑定环境的 K8s 连接和工作负载读取权限")
+		}
+		return summarizePods(pods, env.Name, status), nil
+	}
 	var envs []model.Environment
 	if environment != "" && environment != "all" {
 		env, err := s.resolveEnv(ctx, environment)
