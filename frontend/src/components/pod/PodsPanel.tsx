@@ -42,7 +42,7 @@ function imageTag(image: string): string {
 }
 
 export default function PodsPanel({ applicationId, environmentId }: PodsPanelProps) {
-  const [environment, setEnvironment] = useState<string>(environmentId ?? 'all')
+  const [environment, setEnvironment] = useState<string>('all')
   const [status, setStatus] = useState<string | undefined>()
   const [target, setTarget] = useState<ModalTarget | null>(null)
 
