@@ -432,3 +432,34 @@ func TestUpdateDeploymentConfigSnapshot(t *testing.T) {
 		}
 	})
 }
+
+// Update 白名单必须包含 registry_project，否则编辑应用保存后项目名静默丢失
+// （历史缺陷：响应返回内存对象看似成功，重新打开永远为空）
+func TestUpdatePersistsRegistryProject(t *testing.T) {
+	db := repoTestDB(t)
+	tx := db.Begin()
+	defer tx.Rollback()
+	app := &model.Application{
+		Name:      fmt.Sprintf("proj-%d", time.Now().UnixNano()),
+		CreatedBy: "admin",
+	}
+	if err := tx.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewApplicationRepository(tx)
+	ctx := context.Background()
+
+	app.RegistryType = "harbor"
+	app.RegistryURL = "https://harbor.example.com/dist"
+	app.RegistryProject = "dist"
+	if err := repo.Update(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := repo.FindByID(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.RegistryProject != "dist" || saved.RegistryURL != "https://harbor.example.com/dist" {
+		t.Fatalf("registry_project 未持久化: project=%q url=%q", saved.RegistryProject, saved.RegistryURL)
+	}
+}
