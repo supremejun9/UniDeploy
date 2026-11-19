@@ -34,7 +34,7 @@ type ArgoAppConfig struct {
 	TemplateName         string
 	// AppName 源 Deployment 名（审计标签 + helm releaseName）
 	AppName string
-	// ValuesPath 应用 values 在模板仓中的路径（apps/<app>/values.yaml）
+	// ValuesPath 应用 values 在模板仓中的路径（apps/<env>/<app>/values.yaml）
 	ValuesPath string
 }
 
@@ -53,6 +53,8 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 		RepoURL:              cfg.RepoURL,
 		TargetRevision:       cfg.Branch,
 		Path:                 "templates/" + cfg.TemplateName,
+		// valueFiles 相对 chart path（templates/<tpl>，两层）解析，../../ 回到仓库根，
+		// 与 values 所在目录深度无关
 		ValuesFiles:          []string{"../../" + cfg.ValuesPath},
 		ReleaseName:          cfg.AppName,
 		UseValuesReplicas:    true,

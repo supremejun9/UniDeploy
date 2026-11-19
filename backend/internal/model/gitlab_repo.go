@@ -12,6 +12,9 @@ import (
 const (
 	// GitLabRepoPurposeTemplate 应用模板仓（接管功能写入 apps/ 与读取 templates/）
 	GitLabRepoPurposeTemplate = "template"
+	// GitLabRepoPurposeClone 代码克隆凭证（Native 构建按 host 匹配注入克隆 Token，
+	// 只读即可；与模板仓凭证解耦，避免模板仓 Token 被授予业务代码仓权限）
+	GitLabRepoPurposeClone = "clone"
 )
 
 // takeover 任务/明细状态

@@ -3,6 +3,7 @@ package handler
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -51,6 +52,18 @@ type nativeLogSource interface {
 	JobPod(ctx context.Context, jobName string) (*corev1.Pod, error)
 	FollowContainerLog(ctx context.Context, podName string, container string) (io.ReadCloser, error)
 	GetJob(ctx context.Context, name string) (*batchv1.Job, error)
+}
+
+// nativeSource 按资源引用解析日志数据面与纯 Job 名：解析器可用时按环境前缀
+// 回源构建集群；否则整体引用即 Job 名走默认数据面（历史注入方式）
+func (h *PipelineHandler) nativeSource(ctx context.Context, locator string) (nativeLogSource, string, error) {
+	if h.nativeResolver != nil {
+		return h.nativeResolver.Client(ctx, locator)
+	}
+	if h.nativeLogs != nil {
+		return h.nativeLogs, locator, nil
+	}
+	return nil, "", fmt.Errorf("native 日志数据面未配置")
 }
 
 // WS 帧协议：log 逐行日志 / status 运行状态 / done 终态 / error 错误（前端降级轮询）
@@ -195,7 +208,7 @@ func (h *PipelineHandler) runLogSession(conn *websocket.Conn, run *model.Pipelin
 		_ = h.writeFrame(conn, wsFrame{Type: "error", Reason: "ws_unsupported"})
 		return
 	}
-	if h.nativeLogs == nil {
+	if h.nativeLogs == nil && h.nativeResolver == nil {
 		_ = h.writeFrame(conn, wsFrame{Type: "error", Reason: "native_stream_unavailable"})
 		return
 	}
@@ -223,8 +236,9 @@ func (h *PipelineHandler) runLogSession(conn *websocket.Conn, run *model.Pipelin
 }
 
 // streamNativeRun 活跃 native 构建的日志流：等 Pod → 按序跟随容器 → 终态收敛。
+// locator 为 run/节点 ExternalRef（可能带环境前缀），按其回源构建集群。
 // 读 goroutine 感知客户端断开（浏览器关闭/刷新），取消整条流
-func (h *PipelineHandler) streamNativeRun(conn *websocket.Conn, jobName string, lastStatus string, containers []string) {
+func (h *PipelineHandler) streamNativeRun(conn *websocket.Conn, locator string, lastStatus string, containers []string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go safego.Go("pipeline-log-ws.reader", func() {
@@ -239,16 +253,21 @@ func (h *PipelineHandler) streamNativeRun(conn *websocket.Conn, jobName string, 
 	})
 	go h.pingLoop(conn, ctx)
 
+	src, jobName, err := h.nativeSource(ctx, locator)
+	if err != nil {
+		_ = h.writeFrame(conn, wsFrame{Type: "error", Reason: "native_stream_unavailable"})
+		return
+	}
 	_ = h.writeFrame(conn, wsFrame{Type: "status", Status: lastStatus})
-	if !h.waitPod(conn, ctx, jobName) {
+	if !h.waitPod(conn, ctx, src, jobName) {
 		return
 	}
 	for _, container := range containers {
-		if !h.followContainer(conn, ctx, jobName, container) {
+		if !h.followContainer(conn, ctx, src, jobName, container) {
 			return
 		}
 	}
-	status := h.finalStatus(ctx, jobName)
+	status := h.finalStatus(ctx, src, jobName)
 	if status == "" {
 		status = model.PipelineRunStatusRunning // 查不到 Job 时保守推 running，由前端轮询兜底收敛
 	}
@@ -256,9 +275,9 @@ func (h *PipelineHandler) streamNativeRun(conn *websocket.Conn, jobName string, 
 }
 
 // waitPod 等待构建 Pod 出现（调度/拉镜像期间推 status 心跳）；客户端断开返回 false
-func (h *PipelineHandler) waitPod(conn *websocket.Conn, ctx context.Context, jobName string) bool {
+func (h *PipelineHandler) waitPod(conn *websocket.Conn, ctx context.Context, src nativeLogSource, jobName string) bool {
 	for {
-		pod, err := h.nativeLogs.JobPod(ctx, jobName)
+		pod, err := src.JobPod(ctx, jobName)
 		if err == nil && pod != nil {
 			return true
 		}
@@ -276,13 +295,13 @@ func (h *PipelineHandler) waitPod(conn *websocket.Conn, ctx context.Context, job
 // followContainer 跟随单容器日志流逐行写帧；EOF（容器终止）正常进入下一段。
 // 容器尚未启动（Init 拉镜像等 waiting 态）时打开流会失败：等待重试直到可跟随
 // 或 Job 进入终态，避免把“镜像拉取中”误判为该容器无日志而提前跳段
-func (h *PipelineHandler) followContainer(conn *websocket.Conn, ctx context.Context, jobName string, container string) bool {
+func (h *PipelineHandler) followContainer(conn *websocket.Conn, ctx context.Context, src nativeLogSource, jobName string, container string) bool {
 	for attempt := 0; ; attempt++ {
-		pod, err := h.nativeLogs.JobPod(ctx, jobName)
+		pod, err := src.JobPod(ctx, jobName)
 		if err != nil || pod == nil {
 			return true
 		}
-		stream, serr := h.nativeLogs.FollowContainerLog(ctx, pod.Name, container)
+		stream, serr := src.FollowContainerLog(ctx, pod.Name, container)
 		if serr == nil {
 			return h.drainContainerLog(conn, ctx, container, stream)
 		}
@@ -291,7 +310,7 @@ func (h *PipelineHandler) followContainer(conn *websocket.Conn, ctx context.Cont
 			h.writeFrame(conn, wsFrame{Type: "log", Container: container, Content: "[构建调度] 容器尚未启动（拉取镜像或排队中），已自动等待…"})
 		}
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		job, jerr := h.nativeLogs.GetJob(qctx, jobName)
+		job, jerr := src.GetJob(qctx, jobName)
 		cancel()
 		if jerr != nil || isNativeTerminalStatus(native.MapJobStatus(job)) {
 			return true // Job 已终态：跳过该容器，由终态收敛兜底
@@ -335,10 +354,10 @@ func isNativeTerminalStatus(status string) bool {
 }
 
 // finalStatus 流结束后查询 Job 终态；返回空串表示不可得
-func (h *PipelineHandler) finalStatus(ctx context.Context, jobName string) string {
+func (h *PipelineHandler) finalStatus(ctx context.Context, src nativeLogSource, jobName string) string {
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	job, err := h.nativeLogs.GetJob(qctx, jobName)
+	job, err := src.GetJob(qctx, jobName)
 	if err != nil {
 		return ""
 	}

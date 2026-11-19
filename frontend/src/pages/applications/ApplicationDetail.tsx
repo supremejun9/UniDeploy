@@ -323,7 +323,7 @@ function tabItems({
             <PodsPanel
               key={app.id}
               applicationId={app.id}
-              environmentId={app.takeover?.environment_id}
+              environmentId={app.takeover?.environment_id ?? app.gitops?.environment_id}
             />
           </GlassCard>
         ) : null,

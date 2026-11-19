@@ -27,7 +27,7 @@ type TakeoverFiles struct {
 }
 
 // RenderChartYAML 生成应用 Chart.yaml（引用通用模板，file:// 相对路径）。
-// GitLab 仓库内 apps/<name>/Chart.yaml 相对 templates/<tpl>/ 的路径为 file://../../../templates/<tpl>
+// GitLab 仓库内 apps/<env>/<name>/Chart.yaml（三层）相对 templates/<tpl>/ 需上跳三层
 func RenderChartYAML(appName, templateName string) string {
 	return fmt.Sprintf(`apiVersion: v2
 name: %s
@@ -51,8 +51,9 @@ type metaYAML struct {
 }
 
 // GenerateFiles 从 Deployment 反推并渲染三个文件内容（纯函数，幂等）。
+// envName 决定落盘目录 apps/<env>/<appName>/（同应用多环境互不覆盖）；
 // operator 为当前操作人，now 为生成时间（测试可注入固定值）。
-func GenerateFiles(d *DiscoveredDeployment, operator string, now time.Time) (*TakeoverFiles, error) {
+func GenerateFiles(d *DiscoveredDeployment, envName, operator string, now time.Time) (*TakeoverFiles, error) {
 	values, err := ReverseDeployment(d.Deployment)
 	if err != nil {
 		return nil, err
@@ -74,9 +75,9 @@ func GenerateFiles(d *DiscoveredDeployment, operator string, now time.Time) (*Ta
 	}
 	appName := d.Info.Name
 	return &TakeoverFiles{
-		ChartPath:  fmt.Sprintf("apps/%s/Chart.yaml", appName),
-		ValuesPath: fmt.Sprintf("apps/%s/values.yaml", appName),
-		MetaPath:   fmt.Sprintf("apps/%s/meta.yaml", appName),
+		ChartPath:  fmt.Sprintf("apps/%s/%s/Chart.yaml", envName, appName),
+		ValuesPath: fmt.Sprintf("apps/%s/%s/values.yaml", envName, appName),
+		MetaPath:   fmt.Sprintf("apps/%s/%s/meta.yaml", envName, appName),
 
 		ChartYAML:  RenderChartYAML(appName, d.Info.MatchedTemplate),
 		ValuesYAML: ensureTrailingNewline(string(valuesBytes)),

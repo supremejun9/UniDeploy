@@ -22,6 +22,7 @@ import {
 import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import { useQuery } from '@tanstack/react-query'
+import { useIsMobile } from '../theme/hooks'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -142,17 +143,14 @@ function resolveTitle(pathname: string): string {
   return pageTitles[best] ?? 'UniDeploy'
 }
 
-// 窄屏（<992px）判定：与 antd Sider breakpoint="lg" 对齐；
+// 窄屏判定复用 theme/hooks 的全站唯一断点 hook（<992px，与 Sider breakpoint="lg" 对齐）；
 // 受控 Sider 的响应式触发只回调 onCollapse，需 collapsed={collapsed || isMobile} 才能窄屏强制收起
-function useIsMobile(): boolean {
-  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 991px)').matches)
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 991px)')
-    const onChange = () => setMobile(mq.matches)
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [])
-  return mobile
+
+// 画布类路由内容区不设 max-width（画布越大越好用），其余页面约束居中
+const FULL_BLEED_PREFIXES = ['/pipelines/dag', '/takeover/tasks']
+
+function isFullBleedPath(pathname: string): boolean {
+  return FULL_BLEED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
 }
 
 export default function MainLayout() {
@@ -406,7 +404,7 @@ export default function MainLayout() {
           </Dropdown>
           </div>
         </Header>
-        <Content className="ud-main-content">
+        <Content className={`ud-main-content${isFullBleedPath(location.pathname) ? ' ud-main-content-bleed' : ''}`}>
           <div className="ud-page-enter" key={location.pathname}>
             <ErrorBoundary>
               <Outlet />
@@ -426,7 +424,7 @@ export default function MainLayout() {
         title="个人中心 · API Token"
         open={tokensOpen}
         onClose={() => setTokensOpen(false)}
-        width={880}
+        width={isMobile ? '100%' : 880}
         destroyOnHidden
       >
         <ApiTokenCard />

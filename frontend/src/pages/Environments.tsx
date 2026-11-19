@@ -102,6 +102,16 @@ export default function EnvironmentsPage() {
     try {
       const result = await testEnvironmentConnection(env.id)
       setConnStates((prev) => ({ ...prev, [env.id]: { status: result.k8s.ok && result.argocd.ok ? 'ok' : 'failed', result } }))
+      // 失败信息（如 kubeconfig 报错）是长英文串，Tag 不换行会撑破弹窗，改块级红字
+      const errMsg = (msg: string) => (
+        <div
+          style={{ display: 'inline', color: 'var(--ud-error, #ff4d4f)', wordBreak: 'break-word' }}
+          role="alert"
+        >
+          <CloseCircleOutlined style={{ marginRight: 6 }} />
+          {msg}
+        </div>
+      )
       Modal.info({
         title: `连通性测试 - ${env.name}`,
         width: 520,
@@ -114,9 +124,7 @@ export default function EnvironmentsPage() {
                   正常（{result.k8s.version}）
                 </Tag>
               ) : (
-                <Tag icon={<CloseCircleOutlined />} color="error">
-                  {result.k8s.message}
-                </Tag>
+                errMsg(result.k8s.message)
               )}
             </div>
             <div>
@@ -126,9 +134,7 @@ export default function EnvironmentsPage() {
                   正常（{result.argocd.version}）
                 </Tag>
               ) : (
-                <Tag icon={<CloseCircleOutlined />} color="error">
-                  {result.argocd.message}
-                </Tag>
+                errMsg(result.argocd.message)
               )}
             </div>
           </div>

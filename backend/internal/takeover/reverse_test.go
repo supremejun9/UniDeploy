@@ -331,13 +331,13 @@ func TestGenerateFiles(t *testing.T) {
 		},
 		Deployment: newDeployment("office-bpm", "kr-local", "repo/office-bpm:RC_1", nil),
 	}
-	files, err := GenerateFiles(d, "zhangsan", time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC))
+	files, err := GenerateFiles(d, "dev", "zhangsan", time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("生成文件应成功: %v", err)
 	}
-	if files.ChartPath != "apps/office-bpm/Chart.yaml" ||
-		files.ValuesPath != "apps/office-bpm/values.yaml" ||
-		files.MetaPath != "apps/office-bpm/meta.yaml" {
+	if files.ChartPath != "apps/dev/office-bpm/Chart.yaml" ||
+		files.ValuesPath != "apps/dev/office-bpm/values.yaml" ||
+		files.MetaPath != "apps/dev/office-bpm/meta.yaml" {
 		t.Fatalf("文件路径错误: %+v", files)
 	}
 	for _, want := range []string{

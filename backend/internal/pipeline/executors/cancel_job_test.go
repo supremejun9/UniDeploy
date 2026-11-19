@@ -150,5 +150,5 @@ func TestExecutorsImplementResourceCanceler(t *testing.T) {
 	client := native.NewClientWithClientset(native.DefaultNamespace, k8sfake.NewSimpleClientset())
 	_ = pipeline.ResourceCanceler(NewShellExecutor(client))
 	_ = pipeline.ResourceCanceler(NewSSHDeployExecutor(client))
-	_ = pipeline.ResourceCanceler(NewGitCloneExecutor(client, nil, nil, nil))
+	_ = pipeline.ResourceCanceler(NewGitCloneExecutor(native.NewResolver(client, nil), nil, nil, nil))
 }

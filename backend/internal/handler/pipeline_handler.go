@@ -38,6 +38,9 @@ type PipelineHandler struct {
 	wsUpgrader websocket.Upgrader
 	// nativeLogs native 构建日志数据面（SetNativeClient 注入；nil 时 native 构建也降级）
 	nativeLogs nativeLogSource
+	// nativeResolver 按 ExternalRef 环境前缀回源构建集群的解析器（SetNativeResolver 注入，
+	// 优先于 nativeLogs）
+	nativeResolver *native.Resolver
 }
 
 func NewPipelineHandler(svc *service.PipelineService, members *service.ApplicationMemberService, gitWebhookSecret string, jenkinsWebhookToken string, openCallbackToken string) *PipelineHandler {
@@ -56,6 +59,12 @@ func (h *PipelineHandler) SetNativeClient(client *native.Client) {
 	if client != nil {
 		h.nativeLogs = client
 	}
+}
+
+// SetNativeResolver 注入构建集群按环境解析器（router 组装时调用）：
+// WS 日志流据 ExternalRef 前缀回源对应集群
+func (h *PipelineHandler) SetNativeResolver(r *native.Resolver) {
+	h.nativeResolver = r
 }
 
 // SetWSUpgrader 注入带跨域白名单的 WebSocket 升级器（router 组装时调用）

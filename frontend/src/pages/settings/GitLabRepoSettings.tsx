@@ -31,6 +31,7 @@ import type { GitLabRepo } from '../../types/setting'
 
 const purposeLabels: Record<string, string> = {
   template: '应用模板仓',
+  clone: '代码克隆凭证',
 }
 
 const purposeOptions = (Object.keys(purposeLabels) as string[]).map((value) => ({
@@ -51,6 +52,7 @@ export default function GitLabRepoSettingsPage() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<GitLabRepo | null>(null)
   const [form] = Form.useForm<GitLabRepoFormValues>()
+  const purpose = Form.useWatch('purpose', form)
 
   const listQuery = useQuery({
     queryKey: ['gitlab-repos'],
@@ -172,7 +174,11 @@ export default function GitLabRepoSettingsPage() {
           </Button>
           <Popconfirm
             title="确认删除该仓库？"
-            description="删除后存量接管功能将无法访问该仓库"
+            description={
+              record.purpose === 'clone'
+                ? '删除后流水线构建将无法克隆该 GitLab 实例的项目代码'
+                : '删除后存量接管功能将无法访问该仓库'
+            }
             onConfirm={() => deleteMutation.mutate(record.id)}
             okText="删除"
             cancelText="取消"
@@ -218,7 +224,7 @@ export default function GitLabRepoSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="配置应用模板仓（purpose=template），存量接管功能从这里读取 templates/ 通用模板并写入 apps/ 应用配置；Token 加密存储、不回显"
+        message="应用模板仓（purpose=template）：存量接管与平台新建应用从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置（存量旧目录应用不受影响）；代码克隆凭证（purpose=clone）：流水线构建拉取项目源码与分支/Tag 下拉均按 git 协议（info/refs 协商）访问，按 GitLab 实例（host）匹配、项目路径不参与，只读权限即可，地址请填该 Token 可访问的任一仓库 URL。两类凭证相互独立，Token 加密存储、不回显"
       />
       <Table<GitLabRepo>
         rowKey="id"
@@ -272,7 +278,13 @@ export default function GitLabRepoSettingsPage() {
             name="token"
             label="访问 Token"
             rules={editing ? [] : [{ required: true, message: 'Token 不能为空' }]}
-            extra={editing ? '留空表示沿用已保存的 Token' : '需要该仓库的 Developer 及以上权限'}
+            extra={
+              editing
+                ? '留空表示沿用已保存的 Token'
+                : purpose === 'clone'
+                  ? '只读权限即可，仅用于构建时拉取项目源码'
+                  : '需要该仓库的 Developer 及以上权限'
+            }
           >
             <Input.Password
               placeholder={editing ? '••••••••（留空沿用已保存 Token）' : 'glpat-xxx'}

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Input } from 'antd'
+import { Collapse, Input } from 'antd'
 import { SearchOutlined } from '@ant-design/icons'
 import { PALETTE_GROUPS } from '../dagMeta'
 import type { PaletteItem } from '../dagMeta'
@@ -30,9 +30,10 @@ function PaletteCard({ item }: { item: PaletteItem }) {
   )
 }
 
-/** 左侧节点库：分组展示 + 顶部搜索过滤（命中名称/描述），拖拽到画布阶段列添加节点 */
+/** 左侧节点库：Collapse 折叠分组（默认全展开）+ 顶部搜索过滤；搜索时强制展开有命中的分组 */
 export default function NodePalette() {
   const [keyword, setKeyword] = useState('')
+  const [openKeys, setOpenKeys] = useState<string[]>(PALETTE_GROUPS.map((g) => g.key))
   const kw = keyword.trim().toLowerCase()
   const groups = useMemo(
     () =>
@@ -46,6 +47,7 @@ export default function NodePalette() {
       })).filter((group) => group.items.length > 0),
     [kw],
   )
+  const activeKeys = kw ? PALETTE_GROUPS.map((g) => g.key) : openKeys
   return (
     <aside className="ud-palette" data-testid="node-palette">
       <div className="ud-palette-head">
@@ -63,16 +65,24 @@ export default function NodePalette() {
         style={{ marginBottom: 10 }}
       />
       {groups.length === 0 && <div style={{ fontSize: 12, color: slate[400], textAlign: 'center', padding: '12px 0' }}>无匹配节点</div>}
-      {groups.map((group) => (
-        <section key={group.key}>
-          <div className="ud-palette-group">{group.title}</div>
-          <div className="ud-palette-list">
-            {group.items.map((item) => (
-              <PaletteCard key={item.key} item={item} />
-            ))}
-          </div>
-        </section>
-      ))}
+      <Collapse
+        ghost
+        size="small"
+        className="ud-palette-collapse"
+        activeKey={activeKeys}
+        onChange={setOpenKeys}
+        items={groups.map((group) => ({
+          key: group.key,
+          label: <span className="ud-palette-group">{group.title}</span>,
+          children: (
+            <div className="ud-palette-list">
+              {group.items.map((item) => (
+                <PaletteCard key={item.key} item={item} />
+              ))}
+            </div>
+          ),
+        }))}
+      />
     </aside>
   )
 }

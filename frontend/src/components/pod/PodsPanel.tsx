@@ -258,6 +258,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         columns={columns}
         dataSource={pods}
         loading={podsQuery.isLoading}
+        scroll={{ x: 'max-content' }}
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (

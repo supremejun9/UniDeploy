@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,8 +128,9 @@ func TestNativeProviderTriggerBuild(t *testing.T) {
 		t.Fatalf("回填应用凭证引用失败: %v", err)
 	}
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {
@@ -219,8 +224,9 @@ func TestNativeProviderResolveGitURL(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(app) })
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-clone-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-clone-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {
@@ -409,8 +415,9 @@ func TestNativeProviderDependencyCredentials(t *testing.T) {
 		t.Fatalf("回填应用凭证引用失败: %v", err)
 	}
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-dep-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-dep-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {
@@ -542,8 +549,9 @@ func TestNativeProviderRejectsMissingBuildCredentials(t *testing.T) {
 		t.Fatalf("回填应用凭证引用失败: %v", err)
 	}
 	repo := &model.GitLabRepo{
-		Name: fmt.Sprintf("ut-gl-ghost-%d", time.Now().UnixNano()),
-		URL:  "https://gitlab.example.com",
+		Name:    fmt.Sprintf("ut-gl-ghost-%d", time.Now().UnixNano()),
+		URL:     "https://gitlab.example.com",
+		Purpose: model.GitLabRepoPurposeClone,
 	}
 	repo.Token = "glpat-token"
 	if err := db.Create(repo).Error; err != nil {
@@ -786,4 +794,148 @@ func TestNativeProviderCancelBuild(t *testing.T) {
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	p.CancelBuild(canceled, "build-c2")
+}
+
+// resolverEnvSource 测试用构建集群环境凭证来源（内存表，不依赖 environments DB）
+type resolverEnvSource struct{ envs map[string]*model.Environment }
+
+func (s resolverEnvSource) FindByID(_ context.Context, id string) (*model.Environment, error) {
+	if e, ok := s.envs[id]; ok {
+		return e, nil
+	}
+	return nil, fmt.Errorf("环境不存在: %s", id)
+}
+
+const routingJobJSON = `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"routing-job"},"status":{"conditions":[{"type":"Complete","status":"True","lastProbeTime":"2026-01-01T00:00:00Z"}]}}`
+
+// 构建集群按环境路由：应用绑定 GitOps.EnvironmentID 时，Secret/Job 建在
+// 环境 kubeconfig 指向的集群，ExternalRef 携带环境前缀；状态/取消按前缀回源
+func TestNativeProviderEnvClusterRouting(t *testing.T) {
+	db := testServiceDB(t)
+	envID := "00000000-0000-0000-0000-00000000e001"
+	app := &model.Application{
+		Name: "routing-app", GitRepo: "https://gitlab.example.com/team/routing.git",
+		DockerfilePath: "/Dockerfile", RegistryURL: "https://harbor.example.com", CreatedBy: "ut",
+		GitOps: &model.GitOpsBinding{EnvironmentID: envID, Namespace: "routing-app", RepoURL: "https://git.example/c.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/uat/routing-app/values.yaml"},
+	}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(app) })
+	cred := &model.RegistryCredential{
+		Name: "routing-reg", Type: model.CredentialTypeHarbor, Username: "u", Secret: "p",
+		RegistryURL: "https://harbor.example.com",
+	}
+	if err := db.Create(cred).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(cred) })
+	app.RegistryCredentialID = cred.ID
+	if err := db.Save(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := &model.GitLabRepo{Name: "routing-gl", URL: "https://gitlab.example.com", Purpose: model.GitLabRepoPurposeClone, Token: "glpat-token"}
+	if err := db.Create(repo).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(repo) })
+
+	var mu sync.Mutex
+	var secretPosts, jobPosts, jobDeletes int
+	var gotToken string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		gotToken = req.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		if req.Header.Get("Authorization") != "Bearer ut-token" {
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"kind":"Status","code":401}`)
+			return
+		}
+		path := req.URL.Path
+		switch {
+		case strings.Contains(path, "/secrets") && req.Method == http.MethodPost:
+			secretPosts++
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "s"}})
+		case strings.Contains(path, "/secrets") && req.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "SecretList", "items": []any{}})
+		case strings.Contains(path, "/jobs") && req.Method == http.MethodPost:
+			jobPosts++
+			fmt.Fprint(w, routingJobJSON)
+		case strings.Contains(path, "/jobs") && req.Method == http.MethodDelete:
+			jobDeletes++
+			fmt.Fprint(w, routingJobJSON)
+		case strings.Contains(path, "/jobs"):
+			fmt.Fprint(w, routingJobJSON)
+		default:
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"kind":"Status","code":404}`)
+		}
+	}))
+	defer srv.Close()
+	kubeYAML := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: %s, insecure-skip-tls-verify: true}}]\ncontexts: [{name: x, context: {cluster: c, user: u}}]\ncurrent-context: x\nusers: [{name: u, user: {token: ut-token}}]\n", srv.URL)
+
+	defCS := fake.NewSimpleClientset(&batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "routing-job", Namespace: native.DefaultNamespace},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}},
+	})
+	defClient := native.NewClientWithClientset(native.DefaultNamespace, defCS)
+	resolver := native.NewResolver(defClient, resolverEnvSource{envs: map[string]*model.Environment{
+		envID: {ID: envID, Name: "uat", K8sKubeconfig: kubeYAML},
+	}})
+	p := NewNativeProvider(defClient, repository.NewApplicationRepository(db), repository.NewRegistryCredentialRepository(db), repository.NewGitLabRepoRepository(db), NativeProviderConfig{})
+	p.SetClusterResolver(resolver)
+
+	pipeline := &model.Pipeline{ID: "pipeline-routing-1", ApplicationID: app.ID, Provider: model.PipelineProviderNative}
+	result, err := p.TriggerBuild(context.Background(), pipeline, "770e8400-e29b-41d4-a716-446655440001", model.ParamMap{"BRANCH": "main"}, "")
+	if err != nil {
+		t.Fatalf("按环境触发失败: %v", err)
+	}
+	if !strings.HasPrefix(result.ExternalRef, envID+"/") {
+		t.Fatalf("ExternalRef 应携带环境前缀: %s", result.ExternalRef)
+	}
+	mu.Lock()
+	secrets, jobs := secretPosts, jobPosts
+	mu.Unlock()
+	if secrets != 2 || jobs != 1 {
+		t.Fatalf("构建资源应落环境集群: secrets=%d jobs=%d", secrets, jobs)
+	}
+	if list, _ := defCS.CoreV1().Secrets(native.DefaultNamespace).List(context.Background(), metav1.ListOptions{}); len(list.Items) != 0 {
+		t.Fatal("默认集群不应创建任何构建资源")
+	}
+
+	// 状态查询按前缀回源环境集群（Complete → SUCCESS）
+	status, err := p.GetBuildStatus(context.Background(), result.ExternalRef, 0)
+	if err != nil || status != native.BuildStatusSuccess {
+		t.Fatalf("环境集群状态解析失败: %s %v", status, err)
+	}
+
+	// 取消按前缀删除环境集群 Job
+	p.CancelBuild(context.Background(), result.ExternalRef)
+	mu.Lock()
+	deletes := jobDeletes
+	mu.Unlock()
+	if deletes != 1 {
+		t.Fatalf("取消应删除环境集群 Job: %d", deletes)
+	}
+
+	// 历史纯 Job 名引用落默认集群
+	plain, err := p.GetBuildStatus(context.Background(), "routing-job", 0)
+	if err != nil || plain != native.BuildStatusSuccess {
+		t.Fatalf("纯引用应走默认集群: %s %v", plain, err)
+	}
+
+	// 环境凭证缺失：触发拒绝且错误可行动
+	p2 := NewNativeProvider(defClient, repository.NewApplicationRepository(db), repository.NewRegistryCredentialRepository(db), repository.NewGitLabRepoRepository(db), NativeProviderConfig{})
+	p2.SetClusterResolver(native.NewResolver(defClient, resolverEnvSource{}))
+	_, err = p2.TriggerBuild(context.Background(), pipeline, "770e8400-e29b-41d4-a716-446655440002", nil, "")
+	if err == nil || !strings.Contains(err.Error(), "构建集群") {
+		t.Fatalf("环境凭证缺失应拒绝触发: %v", err)
+	}
+	if gotToken == "" {
+		t.Error("环境集群客户端未携带 kubeconfig 凭证")
+	}
 }

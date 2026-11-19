@@ -45,7 +45,9 @@ var gitCommitLine = regexp.MustCompile(`^GIT_COMMIT=([0-9a-f]{7,64})$`)
 // config: git_ref（可选，缺省走触发参数 BRANCH/TAG）、depth（默认 1）、
 // submodules（默认 false）
 type GitCloneExecutor struct {
-	client   *native.Client
+	// resolver 按应用绑定环境解析构建集群：克隆 Job 与凭证 Secret
+	// 与下游构建节点同集群（ExternalRef 携带环境前缀，取消/日志回源一致）
+	resolver *native.Resolver
 	runs     *repository.PipelineRepository
 	provider *service.NativeProvider
 	store    *storage.Client
@@ -54,15 +56,20 @@ type GitCloneExecutor struct {
 // 编译期接口满足性检查
 var _ pipeline.TaskExecutor = (*GitCloneExecutor)(nil)
 
-func NewGitCloneExecutor(client *native.Client, runs *repository.PipelineRepository, provider *service.NativeProvider, store *storage.Client) *GitCloneExecutor {
-	return &GitCloneExecutor{client: client, runs: runs, provider: provider, store: store}
+func NewGitCloneExecutor(resolver *native.Resolver, runs *repository.PipelineRepository, provider *service.NativeProvider, store *storage.Client) *GitCloneExecutor {
+	return &GitCloneExecutor{resolver: resolver, runs: runs, provider: provider, store: store}
 }
 
 func (e *GitCloneExecutor) Type() string { return "git_clone" }
 
 // CancelExternal 恢复重放路径回收孤儿克隆 Job（统一 Cancel 接口）
 func (e *GitCloneExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
-	deleteJobOnCancel(ctx, e.client, externalRef, tc, "源码克隆")
+	client, jobName, err := e.resolver.Client(ctx, externalRef)
+	if err != nil {
+		tc.WriteLog("回收源码克隆 Job 失败（解析构建集群）: " + err.Error())
+		return
+	}
+	deleteJobOnCancel(ctx, client, jobName, tc, "源码克隆")
 }
 
 // cloneConfig 校验后的节点配置
@@ -87,6 +94,14 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	if run.Pipeline == nil {
 		return fmt.Errorf("运行记录缺失流水线配置")
 	}
+	envID, err := e.provider.BuildEnvID(ctx, run.Pipeline)
+	if err != nil {
+		return err
+	}
+	client, err := e.resolver.ClientForEnvID(ctx, envID)
+	if err != nil {
+		return fmt.Errorf("构建集群凭证未就绪: %w", err)
+	}
 	// 与 native 构建同源：仅平台接入 GitLab，URL 含 token 重写
 	gitURL, err := e.provider.ResolveGitURL(ctx, run.Pipeline)
 	if err != nil {
@@ -102,31 +117,31 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	jobName := "clone-" + native.DeriveJobName(tc.NodeRunID.String(), time.Now())
 	secretName := native.SecretName(jobName, cloneSecretSuffix)
 	secret := cloneSecretSpec(secretName, tc.Node.PipelineID, tc.RunID.String(), gitURL, uploadURL)
-	if err := e.client.CreateSecret(ctx, secret); err != nil {
+	if err := client.CreateSecret(ctx, secret); err != nil {
 		return fmt.Errorf("创建克隆凭证 Secret 失败: %w", err)
 	}
 	// 终态后回收：ctx 可能已取消，回收走独立 ctx；按名删除避免连带同 run 其他 Secret
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if err := e.client.DeleteSecret(cctx, secretName); err != nil {
+		if err := client.DeleteSecret(cctx, secretName); err != nil {
 			tc.WriteLog("回收克隆凭证 Secret 失败: " + err.Error())
 		}
 	}()
 
 	job := gitCloneJobSpec(gitCloneJobInput{
 		name:       jobName,
-		namespace:  e.client.Namespace(),
+		namespace:  client.Namespace(),
 		pipelineID: tc.Node.PipelineID,
 		runID:      tc.RunID.String(),
 		secretName: secretName,
 		image:      e.provider.GitCloneImage(),
 		cfg:        cfg,
 	})
-	if err := e.client.CreateJob(ctx, job); err != nil {
+	if err := client.CreateJob(ctx, job); err != nil {
 		return fmt.Errorf("创建源码克隆 Job 失败: %w", err)
 	}
-	tc.SetExternalRef(jobName)
+	tc.SetExternalRef(native.Locator(envID, jobName))
 	refDesc := cfg.ref
 	if refDesc == "" {
 		refDesc = "默认分支"
@@ -140,7 +155,7 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 			commit = m[1]
 		}
 	}
-	if err := watchJobWithCapture(ctx, e.client, jobName, tc, "源码克隆", onLine); err != nil {
+	if err := watchJobWithCapture(ctx, client, jobName, tc, "源码克隆", onLine); err != nil {
 		return err
 	}
 	tc.ReportOutput("WORKSPACE_REF", objectKey)

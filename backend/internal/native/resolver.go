@@ -1,0 +1,109 @@
+package native
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/unideploy/unideploy/internal/model"
+)
+
+// locatorSeparator 构建资源引用（run.ExternalRef / 节点 ExternalRef）中环境段的分隔符：
+// K8s 资源名（RFC 1123）与 UUID 都不含该组合，历史纯 Job 名（无分隔符）即默认集群
+const locatorSeparator = "/"
+
+// Locator 组合构建集群环境 ID 与 Job 名；envID 为空返回纯 Job 名（默认集群形态）
+func Locator(envID, jobName string) string {
+	if strings.TrimSpace(envID) == "" {
+		return jobName
+	}
+	return envID + locatorSeparator + jobName
+}
+
+// SplitLocator 解析资源引用，返回构建集群环境 ID 与纯 Job 名
+func SplitLocator(locator string) (envID, jobName string) {
+	if i := strings.Index(locator, locatorSeparator); i >= 0 {
+		return locator[:i], locator[i+1:]
+	}
+	return "", locator
+}
+
+// EnvSource 构建集群环境凭证来源（repository.EnvironmentRepository 满足该接口）。
+// 返回的 Environment.K8sKubeconfig 已由模型钩子解密为明文
+type EnvSource interface {
+	FindByID(ctx context.Context, id string) (*model.Environment, error)
+}
+
+// Resolver 按环境解析构建集群客户端：构建 Job、凭证 Secret 与日志数据面
+// 都落在流水线所属环境的集群（不同环境不同集群）。
+// 无环境绑定的存量流水线回退默认客户端（BUILDER_KUBECONFIG / in-cluster），
+// 与历史 ExternalRef（纯 Job 名）语义一致
+type Resolver struct {
+	def     *Client
+	envs    EnvSource
+	mu      sync.Mutex
+	clients map[string]*Client
+}
+
+// NewResolver 创建解析器；def 为默认集群客户端（BUILDER_KUBECONFIG/in-cluster），
+// envs 为 nil 时仅支持默认集群（等价于直接使用 def）
+func NewResolver(def *Client, envs EnvSource) *Resolver {
+	return &Resolver{def: def, envs: envs, clients: make(map[string]*Client)}
+}
+
+// Default 默认集群客户端（无环境绑定的存量行为）
+func (r *Resolver) Default() *Client { return r.def }
+
+// ClientForEnvID 返回指定环境集群的客户端；envID 为空即默认集群。
+// 客户端按环境缓存复用（凭证变更需环境记录更新后进程重启生效，与默认集群一致）
+func (r *Resolver) ClientForEnvID(ctx context.Context, envID string) (*Client, error) {
+	envID = strings.TrimSpace(envID)
+	if envID == "" {
+		return r.def, nil
+	}
+	if r.envs == nil {
+		return nil, fmt.Errorf("构建集群按环境解析未启用（缺少环境凭证来源）")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.clients[envID]; ok {
+		return c, nil
+	}
+	env, err := r.envs.FindByID(ctx, envID)
+	if err != nil || env == nil {
+		return nil, fmt.Errorf("构建集群环境凭证不存在或已删除（environment_id=%s）", envID)
+	}
+	if strings.TrimSpace(env.K8sKubeconfig) == "" {
+		return nil, fmt.Errorf("环境 %s 未配置 K8s kubeconfig，无法作为构建集群", env.Name)
+	}
+	cs, err := clientsetFromKubeconfig([]byte(env.K8sKubeconfig))
+	if err != nil {
+		return nil, fmt.Errorf("环境 %s 的 kubeconfig 无法构造构建集群客户端: %w", env.Name, err)
+	}
+	c := NewClientWithClientset(r.def.Namespace(), cs)
+	r.clients[envID] = c
+	return c, nil
+}
+
+// Client 按资源引用（ExternalRef）解析客户端与纯 Job 名。
+// 无前缀的历史引用落默认集群——其 Job 当年也确实在默认集群，语义自洽
+func (r *Resolver) Client(ctx context.Context, locator string) (*Client, string, error) {
+	envID, jobName := SplitLocator(locator)
+	c, err := r.ClientForEnvID(ctx, envID)
+	if err != nil {
+		return nil, jobName, err
+	}
+	return c, jobName, nil
+}
+
+func clientsetFromKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {
+	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return kubernetes.NewForConfig(config)
+}

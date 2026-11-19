@@ -120,6 +120,15 @@ body {
   margin-top: 2px;
 }
 
+/* 工具栏分组竖分隔线 */
+.ud-toolbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--ud-border);
+  margin: 0 6px;
+  flex-shrink: 0;
+}
+
 /* 工具栏胶囊按钮：灰底无边框，hover 加深；保存编排保持 antd primary 蓝不加此类 */
 .ud-editor-btn.ant-btn {
   background: var(--ud-bg-subtle);
@@ -184,11 +193,15 @@ body {
   font-weight: 600;
   color: var(--ud-text-tertiary);
   letter-spacing: 0.05em;
-  margin: 14px 0 8px;
 }
 
-.ud-palette section:first-child .ud-palette-group {
-  margin-top: 10px;
+/* Collapse 折叠分组：去掉面板内边距，分组标题与列表紧贴卡片节奏 */
+.ud-palette-collapse.ant-collapse-ghost > .ant-collapse-item > .ant-collapse-header {
+  padding: 6px 0 4px;
+}
+
+.ud-palette-collapse.ant-collapse-ghost > .ant-collapse-item > .ant-collapse-content > .ant-collapse-content-box {
+  padding: 0 0 10px;
 }
 
 .ud-palette-list {
@@ -247,6 +260,16 @@ body {
   overflow-y: auto;
 }
 
+/* 窄屏：节点库/属性面板收进抽屉，解除固定宽度与分隔线 */
+.ant-drawer .ud-palette,
+.ant-drawer .ud-properties {
+  width: 100%;
+  border-left: none;
+  border-right: none;
+  background: transparent;
+  padding: 0;
+}
+
 .ud-properties-head {
   display: flex;
   align-items: center;
@@ -287,6 +310,42 @@ body {
   font-size: 30px;
 }
 
+/* 属性面板表单分区标题 */
+.ud-props-section {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ud-text-tertiary);
+  letter-spacing: 0.05em;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--ud-bg-subtle);
+  margin: 16px 0 12px;
+}
+
+.ud-props-section:first-child {
+  margin-top: 4px;
+}
+
+/* 属性面板输入控件精致化：浅灰底细边框，聚焦白底蓝边 + 柔和光圈 */
+.ud-properties .ant-input,
+.ud-properties .ant-input-affix-wrapper,
+.ud-properties .ant-input-number,
+.ud-properties .ant-select-selector {
+  border-radius: 8px;
+}
+
+.ud-properties .ant-input:not(.ant-input-disabled),
+.ud-properties .ant-input-number:not(.ant-input-number-disabled),
+.ud-properties .ant-select:not(.ant-select-disabled) .ant-select-selector {
+  background: var(--ud-bg-faint);
+}
+
+.ud-properties .ant-input:focus,
+.ud-properties .ant-input-focused,
+.ud-properties .ant-input-number-focused,
+.ud-properties .ant-select-focused:not(.ant-select-disabled) .ant-select-selector {
+  background: var(--ud-glass-bg) !important;
+}
+
 /* 阶段列底部「添加节点」占位框 */
 .ud-stage-add {
   border: 1.5px dashed var(--ud-border-strong);
@@ -300,21 +359,53 @@ body {
   border-color: var(--ud-primary);
 }
 
-/* 画布右下提示气泡 */
-.ud-canvas-tip {
+/* 画布右下帮助浮窗：收起为悬浮圆钮，展开为白卡提示（替代原常驻横幅释放画布空间） */
+.ud-canvas-help-fab {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--ud-border);
+  background: var(--ud-glass-bg);
+  color: var(--ud-text-secondary);
+  font-size: 16px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--ud-shadow-card);
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.ud-canvas-help-fab:hover {
+  color: var(--ud-primary);
+  border-color: rgba(37, 99, 235, 0.4);
+}
+
+.ud-canvas-help {
+  max-width: 300px;
   background: var(--ud-glass-bg);
   border: 1px solid var(--ud-border);
   border-radius: 12px;
   box-shadow: var(--ud-shadow-card);
-  padding: 8px 14px;
+  padding: 10px 14px 12px;
   font-size: 11px;
   color: var(--ud-text-secondary);
+  backdrop-filter: blur(8px);
 }
 
-.ud-canvas-tip-key {
-  color: var(--ud-primary);
+.ud-canvas-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
   font-weight: 700;
-  padding: 0 2px;
+  color: var(--ud-text-primary);
+  margin-bottom: 4px;
+}
+
+.ud-canvas-help p {
+  margin: 0 0 4px;
+  line-height: 1.7;
 }
 
 /* 画布左下缩放控件：白卡圆角风格 */

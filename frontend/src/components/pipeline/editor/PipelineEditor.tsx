@@ -16,6 +16,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined,
   BgColorsOutlined,
+  CloseOutlined,
   CodeSandboxOutlined,
   HistoryOutlined,
   PlusOutlined,
@@ -25,7 +26,7 @@ import {
   SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Popconfirm, Space, Spin, Tag, message } from 'antd'
+import { Alert, Button, Drawer, Popconfirm, Space, Spin, Tag, message } from 'antd'
 import {
   listPipelineNodes,
   listPipelineRuns,
@@ -43,6 +44,7 @@ import StageNode from './StageNode'
 import NodePalette from './NodePalette'
 import PropertiesPanel from './PropertiesPanel'
 import { hexToRgba, slate } from '../../../theme/tokens'
+import { useIsMobile } from '../../../theme/hooks'
 import ShortcutsModal from './ShortcutsModal'
 import SpecifyImageModal, { type ImageTagTarget } from './SpecifyImageModal'
 import { metaOfNode } from '../dagMeta'
@@ -50,6 +52,9 @@ import type { DagFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
 
 const nodeTypes = { dagNode: CanvasNode, stage: StageNode }
+
+/** MiniMap 显示阈值：节点数超过才渲染缩略导航，小画布不占右上空间 */
+const MINIMAP_MIN_NODES = 8
 
 /** 从后端保存警告文本提取节点名（格式固定：节点 %s 引用了不可达变量 ${%s}…），不匹配返回 null */
 // eslint-disable-next-line react-refresh/only-export-components -- 保存警告定位用纯函数，随组件导出便于单测
@@ -89,11 +94,17 @@ function EditorInner({
   const { screenToFlowPosition, fitView, setCenter, getZoom } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  // 画布右下帮助浮窗（默认收起为悬浮按钮，替代原常驻横幅释放画布空间）
+  const [helpOpen, setHelpOpen] = useState(false)
   const pendingDropped = useRef<string[]>([])
   // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
   const savedVersion = useRef<string | null>(null)
   // 保存返回的变量引用警告：警告条逐条列出并可点击定位（后端文本格式见 extractNodeFromWarning）
   const [saveWarnings, setSaveWarnings] = useState<string[]>([])
+  // 窄屏：节点库/属性面板收进抽屉（mask=false，画布保持可交互且支持跨抽屉拖放节点）
+  const isMobile = useIsMobile()
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [propsOpen, setPropsOpen] = useState(false)
 
   const defsQuery = useQuery({
     queryKey: ['pipeline-nodes', pipelineId],
@@ -328,6 +339,34 @@ function EditorInner({
     setSpecifyImageOpen(true)
   }, [imageTargets.length, messageApi])
 
+  const propertiesPanel = (
+    <PropertiesPanel
+      selected={selected ?? null}
+      pipelineId={pipelineId}
+      onChange={(patch) => {
+        if (!flow.selectedId) return
+        flow.updateNode(flow.selectedId, {
+          config: patch.config,
+          timeoutSeconds: patch.timeoutSeconds,
+        })
+      }}
+      stages={stages}
+      stageId={selected ? nodes.find((n) => n.id === selected.id)?.stageId ?? null : null}
+      onStageChange={(stageId) => {
+        if (!flow.selectedId) return
+        const ok = flow.assignToStage(flow.selectedId, stageId)
+        if (!ok) messageApi.warning(`节点 ${flow.selectedId} 移动后与既有连线方向冲突`)
+      }}
+      onRename={(newName) => {
+        if (!flow.selectedId) return false
+        const ok = flow.renameNode(flow.selectedId, newName)
+        if (ok) messageApi.success(`节点已重命名为 ${newName}`)
+        else messageApi.warning('节点名需以字母或数字开头，仅含字母/数字/._-，长度不超过 64，且不与其他节点重名')
+        return ok
+      }}
+    />
+  )
+
   return (
     <div className="ud-editor-page">
       {contextHolder}
@@ -345,8 +384,8 @@ function EditorInner({
             </div>
             <div className="ud-editor-subtitle">拖拽节点、连线依赖，配置参数后全量保存</div>
           </div>
-        </div>
-        <Space size={8} wrap>
+          <div className="ud-toolbar-divider" />
+          <Space size={4} wrap>
           <Button
             className="ud-editor-btn"
             icon={<UndoOutlined />}
@@ -367,15 +406,7 @@ function EditorInner({
           >
             重做
           </Button>
-          <Button
-            className="ud-editor-btn"
-            icon={<QuestionOutlined />}
-            data-testid="open-shortcuts"
-            title="画布快捷键（?）"
-            onClick={() => setShortcutsOpen(true)}
-          >
-            快捷键
-          </Button>
+          <div className="ud-toolbar-divider" />
           <Button
             className="ud-editor-btn"
             icon={<PlusOutlined />}
@@ -405,17 +436,9 @@ function EditorInner({
           >
             指定镜像
           </Button>
-          <Button
-            className="ud-editor-btn"
-            icon={<RocketOutlined />}
-            data-testid="trigger-build"
-            loading={triggerMutation.isPending}
-            disabled={flow.dirty}
-            title={flow.dirty ? '有未保存的修改，请先保存编排再触发' : '以服务端已保存的编排触发一次运行'}
-            onClick={() => triggerMutation.mutate()}
-          >
-            触发构建
-          </Button>
+          </Space>
+        </div>
+        <Space size={8} wrap>
           <Button
             className="ud-editor-btn"
             icon={<HistoryOutlined />}
@@ -425,6 +448,18 @@ function EditorInner({
             onClick={() => void openLastRun()}
           >
             最近运行
+          </Button>
+          <Button
+            type="primary"
+            ghost
+            icon={<RocketOutlined />}
+            data-testid="trigger-build"
+            loading={triggerMutation.isPending}
+            disabled={flow.dirty}
+            title={flow.dirty ? '有未保存的修改，请先保存编排再触发' : '以服务端已保存的编排触发一次运行'}
+            onClick={() => triggerMutation.mutate()}
+          >
+            触发构建
           </Button>
           <Popconfirm
             title="以画布当前内容全量保存编排？"
@@ -499,7 +534,7 @@ function EditorInner({
       )}
 
       <div className="ud-editor-main">
-        <NodePalette />
+        {!isMobile && <NodePalette />}
         <div
           ref={wrapperRef}
           data-testid="dag-canvas"
@@ -557,57 +592,99 @@ function EditorInner({
                 >
                   <Background variant={BackgroundVariant.Dots} gap={24} size={1} color={slate[300]} />
                   <Controls showInteractive={false} className="ud-canvas-controls" />
-                  <MiniMap
-                    position="top-right"
-                    pannable
-                    zoomable
-                    bgColor={hexToRgba(slate[100], 0.85)}
-                    maskColor={hexToRgba(slate[200], 0.55)}
-                    nodeColor={(n) =>
-                      n.type === 'dagNode'
-                        ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
-                            .color
-                        : slate[200]
-                    }
-                    nodeStrokeWidth={2}
-                  />
+                  {isMobile && (
+                    <Panel position="top-center">
+                      <Space size={8}>
+                        <Button icon={<PlusOutlined />} onClick={() => setPaletteOpen(true)}>
+                          节点库
+                        </Button>
+                        <Button onClick={() => setPropsOpen(true)}>属性</Button>
+                      </Space>
+                    </Panel>
+                  )}
+                  {nodes.length > MINIMAP_MIN_NODES && (
+                    <MiniMap
+                      position="top-right"
+                      pannable
+                      zoomable
+                      bgColor={hexToRgba(slate[100], 0.85)}
+                      maskColor={hexToRgba(slate[200], 0.55)}
+                      nodeColor={(n) =>
+                        n.type === 'dagNode'
+                          ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
+                              .color
+                          : slate[200]
+                      }
+                      nodeStrokeWidth={2}
+                    />
+                  )}
                   <Panel position="bottom-right">
-                    <div className="ud-canvas-tip">
-                      💡 <b>提示</b>：从节点右侧圆点拖到目标节点左侧圆点连线（仅限自左向右）；选中连线按
-                      Delete 断开。点击 <span className="ud-canvas-tip-key">?</span> 查看全部快捷键
-                    </div>
+                    {helpOpen ? (
+                      <div className="ud-canvas-help" data-testid="canvas-help">
+                        <div className="ud-canvas-help-head">
+                          <span>💡 连线与操作</span>
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={<CloseOutlined />}
+                            data-testid="canvas-help-close"
+                            onClick={() => setHelpOpen(false)}
+                          />
+                        </div>
+                        <p>从节点右侧圆点拖到目标节点左侧圆点连线（仅限自左向右）；选中连线按 Delete 断开；双击空白处将视口居中到该点。</p>
+                        <Button
+                          type="link"
+                          size="small"
+                          data-testid="open-shortcuts"
+                          onClick={() => setShortcutsOpen(true)}
+                          style={{ padding: 0, height: 'auto' }}
+                        >
+                          查看全部快捷键（?）
+                        </Button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ud-canvas-help-fab"
+                        data-testid="canvas-help-toggle"
+                        title="连线与操作提示"
+                        onClick={() => setHelpOpen(true)}
+                      >
+                        <QuestionOutlined />
+                      </button>
+                    )}
                   </Panel>
                 </ReactFlow>
               </div>
             </StagedFlowProvider>
           )}
         </div>
-        <PropertiesPanel
-          selected={selected ?? null}
-          pipelineId={pipelineId}
-          onChange={(patch) => {
-            if (!flow.selectedId) return
-            flow.updateNode(flow.selectedId, {
-              config: patch.config,
-              timeoutSeconds: patch.timeoutSeconds,
-            })
-          }}
-          stages={stages}
-          stageId={selected ? nodes.find((n) => n.id === selected.id)?.stageId ?? null : null}
-          onStageChange={(stageId) => {
-            if (!flow.selectedId) return
-            const ok = flow.assignToStage(flow.selectedId, stageId)
-            if (!ok) messageApi.warning(`节点 ${flow.selectedId} 移动后与既有连线方向冲突`)
-          }}
-          onRename={(newName) => {
-            if (!flow.selectedId) return false
-            const ok = flow.renameNode(flow.selectedId, newName)
-            if (ok) messageApi.success(`节点已重命名为 ${newName}`)
-            else messageApi.warning('节点名需以字母或数字开头，仅含字母/数字/._-，长度不超过 64，且不与其他节点重名')
-            return ok
-          }}
-        />
+        {!isMobile && propertiesPanel}
       </div>
+      {isMobile && (
+        <>
+          <Drawer
+            title="节点库"
+            placement="left"
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            width={288}
+            mask={false}
+          >
+            <NodePalette />
+          </Drawer>
+          <Drawer
+            title="属性配置"
+            placement="right"
+            open={propsOpen}
+            onClose={() => setPropsOpen(false)}
+            width="85%"
+            mask={false}
+          >
+            {propertiesPanel}
+          </Drawer>
+        </>
+      )}
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <SpecifyImageModal
         open={specifyImageOpen}

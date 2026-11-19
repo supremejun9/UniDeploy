@@ -313,7 +313,8 @@ func gitRepoHost(raw string) string {
 }
 
 // ListGitRefs 读取应用源码仓库的分支与 Tag 列表：
-// 按仓库 host 匹配平台 GitLab 接入配置（系统设置 → GitLab 仓库），复用其 Token 调用 GitLab API
+// 按仓库 host 匹配用途为 clone 的代码克隆凭证（系统设置 → GitLab 仓库），
+// 复用其 Token 走 git 协议 info/refs 协商列举（只读克隆 Token 无 REST API 权限）
 func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string) (*GitRefs, error) {
 	app, err := s.apps.FindByID(ctx, applicationID)
 	if err != nil {
@@ -328,7 +329,7 @@ func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string)
 	if s.gitlabRepos == nil {
 		return nil, errx.Validation("平台未配置 GitLab 仓库接入，无法读取分支/Tag 列表")
 	}
-	repos, err := s.gitlabRepos.List(ctx, "")
+	repos, err := s.gitlabRepos.List(ctx, model.GitLabRepoPurposeClone)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +345,7 @@ func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string)
 		}
 	}
 	if matched == nil {
-		return nil, errx.Validation("未找到该仓库所在 GitLab 实例的接入配置（系统设置 → GitLab 仓库），无法读取分支/Tag 列表")
+		return nil, errx.Validation("未找到该仓库所在 GitLab 实例的代码克隆凭证（系统设置 → GitLab 仓库，用途=代码克隆凭证），无法读取分支/Tag 列表")
 	}
 	projectID, err := gitlab.ParseProjectID(app.GitRepo)
 	if err != nil {
@@ -357,28 +358,12 @@ func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string)
 		return cached, nil
 	}
 	client := gitlab.NewClient(matched.URL, matched.Token, gitlab.WithRetries(1))
-	branches, err := client.ListBranches(ctx, projectID)
+	// git 协议 info/refs 列举（与构建克隆同鉴权链路）：只读克隆 Token 调 REST branches/tags 会 403
+	branchNames, tagNames, err := client.ListRefs(ctx, projectID)
 	if err != nil {
-		return nil, errx.Validation("拉取分支列表失败: " + err.Error())
+		return nil, errx.Validation("拉取分支/Tag 列表失败: " + err.Error())
 	}
-	tags, err := client.ListTags(ctx, projectID)
-	if err != nil {
-		return nil, errx.Validation("拉取 Tag 列表失败: " + err.Error())
-	}
-	out := &GitRefs{
-		Branches: make([]string, 0, len(branches)),
-		Tags:     make([]string, 0, len(tags)),
-	}
-	for _, b := range branches {
-		if b.Name != "" {
-			out.Branches = append(out.Branches, b.Name)
-		}
-	}
-	for _, t := range tags {
-		if t.Name != "" {
-			out.Tags = append(out.Tags, t.Name)
-		}
-	}
+	out := &GitRefs{Branches: branchNames, Tags: tagNames}
 	s.gitRefsCache.put(cacheKey, out)
 	return out, nil
 }

@@ -27,6 +27,18 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 		binding.Namespace = namespace
 	}
 	binding.EnvironmentID = environmentID
+	// 新建普通应用的 values 落位 apps/<env>/<app>/，与接管三件套同目录规范，
+	// 避免同名应用跨环境共用一个 values 文件互相覆盖；
+	// 存量应用走已持久化的 GitOps.ValuesPath（旧路径），不在此改写
+	if environmentID != "" {
+		env, err := s.envs.FindByID(ctx, environmentID)
+		if err != nil {
+			return err
+		}
+		if env != nil && strings.TrimSpace(env.Name) != "" {
+			binding.ValuesPath = "apps/" + env.Name + "/" + app.Name + "/values.yaml"
+		}
+	}
 	copy := *app
 	copy.Takeover = binding
 	client, project, err := s.valuesClient(ctx, &copy)

@@ -32,7 +32,7 @@ func (s *TakeoverService) RegisterApplication(ctx context.Context, itemID string
 	if err != nil {
 		return nil, fmt.Errorf("验证现有 ArgoCD 应用失败: %w", err)
 	}
-	binding, err := takeoverBinding(live, item, task.EnvID)
+	binding, err := takeoverBinding(live, item, task.EnvID, env.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (s *TakeoverService) RegisterTaskFailedRegistrations(ctx context.Context, t
 	return registered, failures, nil
 }
 
-func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID string) (*model.TakeoverBinding, error) {
+func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID, envName string) (*model.TakeoverBinding, error) {
 	meta, _ := live["metadata"].(map[string]any)
 	labels, _ := meta["labels"].(map[string]any)
 	spec, _ := live["spec"].(map[string]any)
@@ -92,11 +92,17 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID string
 			b.Revision, _ = source["targetRevision"].(string)
 			helm, _ := source["helm"].(map[string]any)
 			files, _ := helm["valueFiles"].([]any)
-			want := "apps/" + item.AppName + "/values.yaml"
+			want := "apps/" + envName + "/" + item.AppName + "/values.yaml"
+			legacy := "apps/" + item.AppName + "/values.yaml"
 			if len(files) == 1 {
-				// 双 source 以 $values ref 引用；单 source 以 chart path 相对路径引用
-				if file, _ := files[0].(string); file == "$values/"+want || file == "../../"+want {
+				// 双 source 以 $values ref 引用；单 source 以 chart path（templates/<tpl>）
+				// 相对路径 ../../ 引用。兼容存量无环境目录 apps/<name>/values.yaml
+				file, _ := files[0].(string)
+				switch file {
+				case "../../" + want, "$values/" + want:
 					b.ValuesPath = want
+				case "../../" + legacy, "$values/" + legacy:
+					b.ValuesPath = legacy
 				}
 			}
 		}

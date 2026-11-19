@@ -176,20 +176,23 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 }
 
 // DeleteAppFiles 删除应用三件套（单次 commits 提交；文件不存在时静默跳过）。
+// 同时探测环境目录 apps/<env>/<appName>/ 与存量旧目录 apps/<appName>/：
+// 环境目录升级前的接管写在旧路径，回滚必须两种形态都清理，否则遗留孤儿文件。
 // 返回值表示是否实际产生了删除提交。探测与提交在仓库锁内执行（已装配锁时）。
-func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, appName string) (bool, error) {
+func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, envName, appName string) (bool, error) {
 	var deleted bool
 	err := w.lock(ctx, func() error {
 		var err error
-		deleted, err = w.deleteAppFilesLocked(ctx, appName)
+		deleted, err = w.deleteAppFilesLocked(ctx, envName, appName)
 		return err
 	})
 	return deleted, err
 }
 
-func (w *TemplateWriter) deleteAppFilesLocked(ctx context.Context, appName string) (bool, error) {
-	actions := make([]gitlab.CommitAction, 0, 3)
-	for _, path := range AppFilePaths(appName) {
+func (w *TemplateWriter) deleteAppFilesLocked(ctx context.Context, envName, appName string) (bool, error) {
+	actions := make([]gitlab.CommitAction, 0, 6)
+	paths := append(AppFilePaths(envName, appName), LegacyAppFilePaths(appName)...)
+	for _, path := range paths {
 		existing, err := w.client.GetFile(ctx, w.projectID, path, w.branch)
 		switch {
 		case err == nil:
@@ -203,7 +206,7 @@ func (w *TemplateWriter) deleteAppFilesLocked(ctx context.Context, appName strin
 	if len(actions) == 0 {
 		return false, nil
 	}
-	message := fmt.Sprintf("chore(takeover): remove app template for %s", appName)
+	message := fmt.Sprintf("chore(takeover): remove app template for %s in %s", appName, envName)
 	if _, err := w.client.CommitFiles(ctx, w.projectID, w.branch, message, actions); err != nil {
 		return false, fmt.Errorf("删除模板文件失败: %w", err)
 	}
@@ -239,8 +242,17 @@ func FilesFromTakeoverFiles(f *TakeoverFiles) map[string]string {
 	}
 }
 
-// AppFilePaths 返回应用三件套的仓库路径（回滚删除用）
-func AppFilePaths(appName string) []string {
+// AppFilePaths 返回应用三件套的仓库路径（回滚删除用）：apps/<env>/<appName>/
+func AppFilePaths(envName, appName string) []string {
+	return []string{
+		fmt.Sprintf("apps/%s/%s/Chart.yaml", envName, appName),
+		fmt.Sprintf("apps/%s/%s/values.yaml", envName, appName),
+		fmt.Sprintf("apps/%s/%s/meta.yaml", envName, appName),
+	}
+}
+
+// LegacyAppFilePaths 返回环境目录升级前的存量三件套路径：apps/<appName>/
+func LegacyAppFilePaths(appName string) []string {
 	return []string{
 		fmt.Sprintf("apps/%s/Chart.yaml", appName),
 		fmt.Sprintf("apps/%s/values.yaml", appName),

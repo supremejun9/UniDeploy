@@ -49,11 +49,25 @@ func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*mode
 	if b.Status != model.TakeoverBindingStatusRegistered {
 		return nil, nil, "", errx.Conflict("应用尚未绑定有效的部署模板")
 	}
-	if b.ValuesPath != "apps/"+app.Name+"/values.yaml" || !strings.HasPrefix(b.ChartPath, "templates/") || strings.Contains(strings.TrimPrefix(b.ChartPath, "templates/"), "/") || strings.Contains(b.ChartPath, "..") || b.Revision == "" {
+	if !valuesPathSupported(b.ValuesPath, app.Name) || !strings.HasPrefix(b.ChartPath, "templates/") || strings.Contains(strings.TrimPrefix(b.ChartPath, "templates/"), "/") || strings.Contains(b.ChartPath, "..") || b.Revision == "" {
 		return nil, nil, "", errx.Conflict("部署模板绑定不完整或路径不受支持")
 	}
 	c, project, err := s.valuesClient(ctx, app)
 	return app, c, project, err
+}
+
+// valuesPathSupported 接受 apps/<name>/values.yaml（普通应用/存量接管）与
+// apps/<env>/<name>/values.yaml（环境目录接管）两种形态，拒绝路径穿越与多余层级
+func valuesPathSupported(path, appName string) bool {
+	if path == "apps/"+appName+"/values.yaml" {
+		return true
+	}
+	if strings.Contains(path, "..") {
+		return false
+	}
+	rest := strings.TrimPrefix(path, "apps/")
+	parts := strings.Split(rest, "/")
+	return rest != path && len(parts) == 3 && parts[0] != "" && parts[1] == appName && parts[2] == "values.yaml"
 }
 
 // 普通应用使用唯一的部署配置仓库；多个仓库时拒绝猜测写入目标。
@@ -108,7 +122,7 @@ func (s *ApplicationService) valuesClient(ctx context.Context, app *model.Applic
 	if b == nil || b.Status != "registered" {
 		return nil, "", errx.Conflict("应用尚未绑定有效的部署模板")
 	}
-	if b.ValuesPath != "apps/"+app.Name+"/values.yaml" || !strings.HasPrefix(b.ChartPath, "templates/") || strings.Contains(strings.TrimPrefix(b.ChartPath, "templates/"), "/") || strings.Contains(b.ChartPath, "..") || b.Revision == "" {
+	if !valuesPathSupported(b.ValuesPath, app.Name) || !strings.HasPrefix(b.ChartPath, "templates/") || strings.Contains(strings.TrimPrefix(b.ChartPath, "templates/"), "/") || strings.Contains(b.ChartPath, "..") || b.Revision == "" {
 		return nil, "", errx.Conflict("部署模板绑定不完整或路径不受支持")
 	}
 	if s.gitlabs == nil {

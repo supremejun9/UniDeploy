@@ -16,6 +16,8 @@
 
 配置入口：UniDeploy → 系统设置 → GitLab 仓库 → 用途选 **模板仓（template）**。保存后必须点 **测试连接**（校验项目可达、分支存在、Token 权限）。Token AES-256-GCM 加密落库，不回显；轮换时在界面更新即可。
 
+接管产物按环境隔离落盘：`apps/<环境名>/<应用名>/{Chart.yaml,values.yaml,meta.yaml}`，同一应用接管到 dev 与 uat 互不覆盖。存量无环境目录的 `apps/<应用名>/` 产物仍可登记与在线编辑（兼容读取），但新接管与回滚只操作环境目录；升级前建议先回滚旧接管任务，或升级后在 GitLab 手工迁移旧目录。
+
 ### 1.2 通用模板上传
 
 ```bash
@@ -87,7 +89,7 @@ GITLAB_BRANCH=main \
 ### 3.2 GitLab 冲突（item skipped：需显式 overwrite）
 
 - **现象**：「模板文件已存在且内容不同，需显式 overwrite 才能覆盖」。
-- **排查**：在 GitLab 查看 `apps/<应用>/` 现有内容来源：
+- **排查**：在 GitLab 查看 `apps/<环境>/<应用>/` 现有内容来源：
   1. 历史接管残留 → 确认无 ArgoCD Application 引用后，勾选「模板文件已存在时允许覆盖」重新接管；
   2. 人工维护的配置 → **不要覆盖**，人工合并差异后再接管，或放弃该应用接管。
 
@@ -122,7 +124,7 @@ GITLAB_BRANCH=main \
 任务页 → 「回滚」→ 确认。影响范围（确认框已说明）：
 
 - 删除该任务所有 **success** 条目对应的 ArgoCD Application；
-- 删除 GitLab `apps/<应用>/` 三件套（每个应用一个删除提交）；
+- 删除 GitLab `apps/<环境>/<应用>/` 三件套（每个应用一个删除提交）；
 - **集群 Deployment 原样保留**，业务不中断；
 - skipped / failed 条目不受影响，条目状态置为 rolled_back。
 
@@ -134,7 +136,7 @@ GITLAB_BRANCH=main \
 # 方式一：ArgoCD CLI 删除 Application（Git 文件保留，可再次接管覆盖）
 argocd app delete <app>-<env>
 
-# 方式二：GitLab 直接删除 apps/<app>/ 目录后，ArgoCD Application 需手工删除
+# 方式二：GitLab 直接删除 apps/<env>/<app>/ 目录后，ArgoCD Application 需手工删除
 ```
 
 删除 Application 后集群 Deployment 由原配置继续运行；如需重新接管，直接重走接管流程（Git 文件不存在则无冲突）。

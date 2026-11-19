@@ -5,6 +5,7 @@ import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Tag, Typograp
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
+import { listBaseImageOptions } from '../../../api/settings'
 import { extractErrorMessage } from '../../../api/client'
 import GitRefSelect from './GitRefSelect'
 import type { Stage } from './stageModel'
@@ -32,8 +33,7 @@ const SSH_HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
 const SSH_USER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/
 
 /** ssh_deploy 字段即时校验：返回 { 字段名: 错误文案 }，无错误为空对象（端口可缺省默认 22） */
-function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {
-  const strOf = (key: string): string => {
+function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {  const strOf = (key: string): string => {
     const v = config[key]
     return typeof v === 'string' ? v : ''
   }
@@ -50,6 +50,11 @@ function sshFieldErrors(config: Record<string, unknown>): Record<string, string>
     errors.private_key = '请输入私钥内容'
   }
   return errors
+}
+
+/** 表单分区标题：11px 三级文本 + 底部细分隔线，把长表单切成「基础信息/节点参数/高级」区块 */
+function SectionTitle({ children }: { children: React.ReactNode }) {
+  return <div className="ud-props-section">{children}</div>
 }
 
 /** 右侧属性面板：按节点类型/变体渲染对应 config 表单 + 所属阶段下拉，变更实时同步画布 */
@@ -73,6 +78,14 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     enabled: selected?.data.nodeType === 'approval',
     retry: false,
   })
+  // buildkit 基础镜像候选：系统设置 → 基础镜像库（与流水线级配置同源）
+  const baseImagesQuery = useQuery({
+    queryKey: ['base-image-options'],
+    queryFn: listBaseImageOptions,
+    enabled: selected?.data.nodeType === 'buildkit',
+    retry: false,
+  })
+  const baseImageOptions = (baseImagesQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
   if (!selected) {
     return (
       <aside className="ud-properties" data-testid="properties-empty">
@@ -120,10 +133,11 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         <span>属性配置</span>
         <span className="ud-properties-status">{selected.data.nodeName}</span>
       </div>
-      <Typography.Paragraph type="secondary" style={{ fontSize: 11, marginBottom: 12 }}>
+      <Typography.Paragraph type="secondary" style={{ fontSize: 11, marginBottom: 0 }}>
         {meta.hint}
       </Typography.Paragraph>
       <Form layout="vertical" size="small" component={false}>
+        <SectionTitle>基础信息</SectionTitle>
         {onRename && (
           <Form.Item label="节点名" style={{ marginBottom: 10 }}>
             <Input
@@ -148,6 +162,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             />
           </Form.Item>
         )}
+        <SectionTitle>节点参数</SectionTitle>
         {selected.data.nodeType === 'notify' && (
           <>
             <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
@@ -352,6 +367,54 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 />
               </Form.Item>
             )}
+            <Form.Item
+              label="基础镜像"
+              style={{ marginBottom: 10 }}
+              extra="编译底座，Dockerfile 编译阶段首行须为 FROM ${BUILD_BASE_IMAGE}；留空使用 Dockerfile 自带的 FROM"
+            >
+              <Select
+                data-testid="prop-buildkit-base-image"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={
+                  baseImagesQuery.isError
+                    ? '镜像库暂不可用，请稍后重试或联系管理员'
+                    : baseImageOptions.length > 0
+                      ? '选择基础镜像'
+                      : '镜像库为空，请到系统设置 → 基础镜像中添加'
+                }
+                loading={baseImagesQuery.isPending}
+                options={baseImageOptions}
+                value={str('base_image') || undefined}
+                onChange={(v) => setConfig('base_image', v ?? '')}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item
+              label="运行镜像"
+              style={{ marginBottom: 10 }}
+              extra="运行底座，Dockerfile 运行阶段首行须为 FROM ${RUNTIME_BASE_IMAGE}；留空使用 Dockerfile 自带的 FROM"
+            >
+              <Select
+                data-testid="prop-buildkit-runtime-image"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={
+                  baseImagesQuery.isError
+                    ? '镜像库暂不可用，请稍后重试或联系管理员'
+                    : baseImageOptions.length > 0
+                      ? '选择运行镜像'
+                      : '镜像库为空，请到系统设置 → 基础镜像中添加'
+                }
+                loading={baseImagesQuery.isPending}
+                options={baseImageOptions}
+                value={str('runtime_base_image') || undefined}
+                onChange={(v) => setConfig('runtime_base_image', v ?? '')}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
             <Form.Item label="镜像 Tag" style={{ marginBottom: 10 }}>
               <Input
                 data-testid="prop-buildkit-tag"
@@ -546,6 +609,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             ]}
           />
         )}
+        <SectionTitle>高级</SectionTitle>
         <Form.Item label="超时（秒，留空按节点类型默认）" style={{ marginBottom: 0 }}>
           <InputNumber
             data-testid="prop-timeout"

@@ -117,8 +117,8 @@ func main() {
 		cfg.Registry.DockerHubUsername,
 		cfg.Registry.DockerHubToken,
 	)
-	// SSRF 端点白名单开关：release 默认禁止仓库端点指向内网/回环地址
-	// （内网 Harbor 部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行）
+	// SSRF 端点白名单开关：默认放行（内网自建 Harbor 是预期部署形态），
+	// 公网部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=0 收紧
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
 	// 出站 Webhook SSRF 防护无开发模式放行：确需通知内网目标时经
 	// OUTBOUND_WEBHOOK_ALLOWLIST 显式放行（非法条目拒绝启动）
@@ -295,6 +295,9 @@ func main() {
 	// 本地开发经 BUILDER_KUBECONFIG 指定 kubeconfig 文件（native.Client 消费）。
 	// 同一 client 实例同时供构建触发与 WS 日志流使用
 	nativeBuilderClient := native.NewClient(cfg.Build.Namespace)
+	// 构建集群按环境解析：流水线所属应用绑定的环境（GitOps/接管）决定
+	// 构建/克隆 Job 落哪个集群；无环境绑定的存量应用回退默认客户端
+	nativeClusterResolver := native.NewResolver(nativeBuilderClient, envRepo)
 	// Native 构建凭证库（Maven/NPM/Git 私仓）：provider 接线与凭证 CRUD 共用同一 repo
 	buildCredentialRepo := repository.NewBuildCredentialRepository(db)
 	nativeProvider := service.NewNativeProvider(
@@ -311,6 +314,7 @@ func main() {
 	)
 	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
+	nativeProvider.SetClusterResolver(nativeClusterResolver)
 	// 流水线保存期同样校验绑定凭证存在（生产就绪第 12 项，与执行期解析同源）
 	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
 	pipelineSvc.RegisterProvider(nativeProvider)
@@ -355,7 +359,7 @@ func main() {
 	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo, storeClient))
 	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
 	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient))
-	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeBuilderClient, pipelineRepo, nativeProvider, storeClient))
+	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeClusterResolver, pipelineRepo, nativeProvider, storeClient))
 	if storeClient.Enabled() {
 		// 工作区回收（19e）：引擎在 run 成功终态即时删除 ws.tar.gz；
 		// 失败/中止保留重试窗口，由保留策略的周期补偿 GC 按 RETENTION_WORKSPACE_DAYS 回收
@@ -372,6 +376,7 @@ func main() {
 	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)
 	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
 	pipelineHandler.SetNativeClient(nativeBuilderClient)
+	pipelineHandler.SetNativeResolver(nativeClusterResolver)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
 	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
 	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient))
