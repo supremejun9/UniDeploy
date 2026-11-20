@@ -145,6 +145,16 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	if err != nil {
 		return fmt.Errorf("推导产物镜像引用失败: %w", err)
 	}
+	// 同名 tag 防不滚动：ArgoCD 镜像引用未变化不触发滚动，与该流水线最近一次
+	// 成功构建产物同 tag 时自动追加序号（app:v1 → app:v1-2）并按新 tag 重新推导，
+	// 触发参数（params["TAG"]）同步改写保证 Job 实际推送与上报一致
+	if newTag, hit := sameTagBump(imageRef, e.lastBuildImageRef(ctx, run, tc)); hit {
+		params["TAG"] = newTag
+		if bumped, berr := e.provider.ResolveImageRef(ctx, run.Pipeline, params); berr == nil {
+			tc.WriteLog("镜像 tag 与最近一次构建重复，自动追加序号: " + imageRef + " -> " + bumped)
+			imageRef = bumped
+		}
+	}
 
 	// 触发构建：nodeRunID 作为 Job 命名与凭证 Secret 回收的关联键；
 	// upstream 模式传预签名下载 URL（构建侧不再解析 Git 凭证）
@@ -202,4 +212,28 @@ func (e *BuildKitExecutor) drainLogs(ctx context.Context, jobName string, since 
 		tc.WriteLog(line)
 	}
 	return next
+}
+
+// lastBuildImageRef 该流水线最近一次成功构建的产物引用；查询失败静默跳过去重
+// （历史查询不可用不应阻断构建，回退到旧行为：同名 tag 不滚动由人工换 tag 规避）
+func (e *BuildKitExecutor) lastBuildImageRef(ctx context.Context, run *model.PipelineRun, tc *pipeline.TaskContext) string {
+	ref, err := e.runs.FindLastBuildImageRef(ctx, run.Pipeline.ID, tc.RunID.String())
+	if err != nil {
+		return ""
+	}
+	return ref
+}
+
+// sameTagBump 与最近一次构建产物同 tag 时返回追加序号后的 TAG 参数与命中标记；
+// 仅精确同 tag 命中（上次已 bump 成 -2 后重推原 tag，与 -2 不同则正常推送原 tag，
+// ArgoCD 引用变化自然滚动）
+func sameTagBump(imageRef, lastRef string) (string, bool) {
+	if lastRef == "" || imageRef != lastRef {
+		return "", false
+	}
+	i := strings.LastIndex(imageRef, ":")
+	if i < 0 {
+		return "", false
+	}
+	return imageRef[i+1:] + "-2", true
 }

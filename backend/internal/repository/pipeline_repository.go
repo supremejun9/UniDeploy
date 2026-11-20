@@ -380,3 +380,23 @@ func (r *PipelineRepository) DeleteFinishedRunsBefore(ctx context.Context, cutof
 	})
 	return deleted, err
 }
+
+// FindLastBuildImageRef 最近一次成功构建节点的产物镜像引用（同名 tag 防不滚动
+// 去重依据）；排除当前 run，无记录返回空串
+func (r *PipelineRepository) FindLastBuildImageRef(ctx context.Context, pipelineID, excludeRunID string) (string, error) {
+	var ref string
+	q := `
+		SELECT n.outputs->>'IMAGE_REF'
+		FROM pipeline_run_nodes n
+		JOIN pipeline_runs pr ON pr.id = n.run_id
+		WHERE pr.pipeline_id = ? AND n.node_type = 'buildkit'
+		  AND n.status = 'success' AND n.outputs->>'IMAGE_REF' <> ''`
+	args := []any{pipelineID}
+	if excludeRunID != "" {
+		q += " AND n.run_id <> ?"
+		args = append(args, excludeRunID)
+	}
+	q += "\n\t\tORDER BY n.finished_at DESC NULLS LAST, n.created_at DESC\n\t\tLIMIT 1"
+	err := r.db.WithContext(ctx).Raw(q, args...).Scan(&ref).Error
+	return ref, err
+}
