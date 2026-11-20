@@ -39,8 +39,8 @@ func TestValidateDockerfileSource(t *testing.T) {
 		if err := svc.validateDockerfileSource(ctx, app); err != nil {
 			t.Fatalf("repo 模式应通过: %v", err)
 		}
-		if app.DockerfileSource != model.DockerfileSourceRepo || app.BuildTemplateID != "" || app.DockerfileInline != "" || app.BuildTemplateParams != nil {
-			t.Fatalf("repo 模式应清空托管字段: %+v", app)
+		if app.DockerfileSource != model.DockerfileSourceRepo || app.BuildTemplateID != "" || app.DockerfileInline != "" || app.BuildTemplateParams == nil || len(app.BuildTemplateParams) != 0 {
+			t.Fatalf("repo 模式应清空托管字段（params 归一化空 map）: %+v", app)
 		}
 	})
 	t.Run("repo 空路径归一化默认值", func(t *testing.T) {
@@ -96,8 +96,8 @@ func TestValidateDockerfileSource(t *testing.T) {
 		if err := svc.validateDockerfileSource(ctx, app); err != nil {
 			t.Fatalf("inline 模式应通过: %v", err)
 		}
-		if app.BuildTemplateID != "" || app.BuildTemplateParams != nil {
-			t.Fatal("inline 模式应清空模板字段")
+		if app.BuildTemplateID != "" || app.BuildTemplateParams == nil || len(app.BuildTemplateParams) != 0 {
+			t.Fatal("inline 模式应清空模板字段（params 归一化空 map）")
 		}
 	})
 	t.Run("inline 空内容拒绝", func(t *testing.T) {
@@ -118,4 +118,39 @@ func TestValidateDockerfileSource(t *testing.T) {
 			t.Fatal("非法来源应拒绝")
 		}
 	})
+}
+
+// 回归（UAT 实踩 23502）：三选一切换经 Update 白名单落库，归一化后的 params
+// 为空 map 而非 nil，否则 build_template_params NOT NULL 约束炸 500
+func TestUpdateDockerfileInlinePersistsNormalizedParams(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	apps := repository.NewApplicationRepository(db)
+	app := &model.Application{
+		Name:                fmt.Sprintf("ut-dfupd-%d", time.Now().UnixNano()),
+		CreatedBy:           "admin",
+		DockerfileSource:    model.DockerfileSourceRepo,
+		BuildTemplateParams: map[string]string{},
+	}
+	if err := apps.Create(ctx, app); err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&model.Application{}, "id = ?", app.ID) })
+
+	svc := NewApplicationService(apps, registry.NewManager("", "", "", ""), nil, nil, nil, nil, nil)
+	inline := "FROM alpine\nRUN echo hi"
+	if _, err := svc.Update(ctx, app.ID, UpdateApplicationInput{
+		DockerfileSource: &[]string{model.DockerfileSourceInline}[0],
+		DockerfileInline: &inline,
+	}); err != nil {
+		t.Fatalf("切换 inline 保存失败: %v", err)
+	}
+	var saved model.Application
+	if err := db.First(&saved, "id = ?", app.ID).Error; err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	if saved.DockerfileSource != model.DockerfileSourceInline || saved.DockerfileInline != inline ||
+		saved.BuildTemplateID != "" || len(saved.BuildTemplateParams) != 0 {
+		t.Fatalf("inline 切换落库不符合归一化预期: %+v", saved)
+	}
 }

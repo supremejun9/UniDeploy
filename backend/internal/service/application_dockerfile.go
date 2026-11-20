@@ -20,7 +20,8 @@ func (s *ApplicationService) validateDockerfileSource(ctx context.Context, app *
 	case "", model.DockerfileSourceRepo:
 		app.DockerfileSource = model.DockerfileSourceRepo
 		app.BuildTemplateID = ""
-		app.BuildTemplateParams = nil
+		// 归一化为空 map 而非 nil：build_template_params 列 NOT NULL，nil 落库触发 23502
+		app.BuildTemplateParams = map[string]string{}
 		app.DockerfileInline = ""
 		// 空路径归一化为默认值（对齐 BeforeCreate 兜底，存量应用零迁移）
 		if strings.TrimSpace(app.DockerfilePath) == "" {
@@ -57,7 +58,8 @@ func (s *ApplicationService) validateDockerfileSource(ctx context.Context, app *
 		}
 		app.DockerfileSource = model.DockerfileSourceInline
 		app.BuildTemplateID = ""
-		app.BuildTemplateParams = nil
+		// 同上：nil 违反 build_template_params NOT NULL
+		app.BuildTemplateParams = map[string]string{}
 		return nil
 	default:
 		return errx.Validation("Dockerfile 来源非法（repo/template/inline）: " + source)
