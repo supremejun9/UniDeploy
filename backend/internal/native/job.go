@@ -322,6 +322,17 @@ func buildInitContainer(in BuildInput) corev1.Container {
 		env = []corev1.EnvVar{{Name: envSourceArchiveURLVar, Value: in.SourceArchiveURL}}
 		envFrom = nil // 上游模式无 Git 凭证
 	}
+	// 平台托管 Dockerfile 在本容器落盘（root 特权）而非主容器：工作区卷由本容器
+	// 以 root 写入，主容器（uid 1000）对根目录无写权限，mkdir 会 Permission denied；
+	// 主容器仅读取该目录（root 属主 755/644 可读）
+	if strings.TrimSpace(in.DockerfileInline) != "" {
+		script += fmt.Sprintf(" && mkdir -p %s && printf '%%s' \"$%s\" | base64 -d > %s/%s",
+			platformDockerfileDir, envPlatformDockerfileB64, platformDockerfileDir, platformDockerfileName)
+		env = append(env, corev1.EnvVar{
+			Name:  envPlatformDockerfileB64,
+			Value: base64.StdEncoding.EncodeToString([]byte(in.DockerfileInline)),
+		})
+	}
 	return corev1.Container{
 		Name:         gitCloneContainer,
 		Image:        image,
@@ -404,35 +415,25 @@ func buildMainContainer(in BuildInput) corev1.Container {
 }
 
 // buildkitEnv 构建容器环境：镜像引用与可选的 buildkitd 配置整段注入；
-// 平台托管 Dockerfile 以 base64 注入（避免多行内容进命令行转义链路）
+// 平台托管 Dockerfile 由源码就绪容器落盘（见 buildInitContainer），此处不再注入
 func buildkitEnv(in BuildInput) []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: envImageRef, Value: in.ImageRef}}
 	if strings.TrimSpace(in.BuildkitdToml) != "" {
 		env = append(env, corev1.EnvVar{Name: "BUILDKITD_TOML", Value: in.BuildkitdToml})
-	}
-	if strings.TrimSpace(in.DockerfileInline) != "" {
-		env = append(env, corev1.EnvVar{
-			Name:  envPlatformDockerfileB64,
-			Value: base64.StdEncoding.EncodeToString([]byte(in.DockerfileInline)),
-		})
 	}
 	return env
 }
 
 // buildkitCommand 构建容器入口：注入 BUILDKITD_TOML 时先落盘为临时配置，
 // 经 BUILDKITD_FLAGS 传给 buildkitd（registry http/insecure 场景）；
-// 参数经 "$@" 透传避免二次转义
+// 参数经 "$@" 透传避免二次转义。
+// 平台托管 Dockerfile 已由源码就绪容器落盘，主容器仅以 --local 只读引用
 func buildkitCommand(in BuildInput) []string {
 	script := "exec buildctl-daemonless.sh \"$@\""
 	if strings.TrimSpace(in.BuildkitdToml) != "" {
 		// %b 解释字面 \n（env 链路可能未还原换行）；已是真实换行时原样保留
 		script = "printf '%b' \"$BUILDKITD_TOML\" > /tmp/buildkitd.toml && " +
 			"BUILDKITD_FLAGS=\"${BUILDKITD_FLAGS:-} --config /tmp/buildkitd.toml\" " + script
-	}
-	if strings.TrimSpace(in.DockerfileInline) != "" {
-		// 平台托管 Dockerfile 先落盘再构建（busybox base64 即可解码）
-		script = fmt.Sprintf("mkdir -p %s && printf '%%s' \"$%s\" | base64 -d > %s/%s && ",
-			platformDockerfileDir, envPlatformDockerfileB64, platformDockerfileDir, platformDockerfileName) + script
 	}
 	return []string{"sh", "-c", script, "buildctl-daemonless.sh"}
 }
