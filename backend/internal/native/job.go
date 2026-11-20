@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/base64"
 	"fmt"
 	"path"
 	"regexp"
@@ -62,6 +63,12 @@ const (
 	// 压缩包落 init 容器根 fs 临时路径（/workspace 为共享卷，不留中间文件）
 	envSourceArchiveURLVar = "SOURCE_ARCHIVE_URL"
 	workspaceArchivePath   = "/tmp/workspace.tar.gz"
+
+	// 平台托管 Dockerfile（template/inline 模式）：内容 base64 经 env 注入，
+	// 主容器启动时解码落 workspace 内独立目录，--local=dockerfile 指向该目录
+	envPlatformDockerfileB64 = "PLATFORM_DOCKERFILE_B64"
+	platformDockerfileDir    = workspaceMountPath + "/.unideploy"
+	platformDockerfileName   = "Dockerfile"
 )
 
 // 资源配额：单次构建的用量上限，防止构建挤占平台负载
@@ -110,8 +117,13 @@ type BuildInput struct {
 	BuildkitdToml string
 	// ImageRef 必填：完整镜像引用（harbor/project/app:tag），构建成功即推送
 	ImageRef string
-	// DockerfilePath 必填：仓库内 Dockerfile 绝对路径（应用 dockerfile_path，如 /Dockerfile）
+	// DockerfilePath 仓库内 Dockerfile 绝对路径（应用 dockerfile_path，如 /Dockerfile）；
+	// DockerfileInline 非空时忽略本字段（平台托管模式）
 	DockerfilePath string
+	// DockerfileInline 平台托管的 Dockerfile 全文（template 渲染产物或应用自定义内容）。
+	// 非空时经 base64 env 注入、主容器落盘到 workspace/.unideploy/Dockerfile，
+	// 不再依赖仓库内文件；与 DockerfilePath 二选一必填
+	DockerfileInline string
 	// ContextDir 构建上下文相对仓库根的子目录（空 = 仓库根）
 	ContextDir string
 	// BuildArgs 额外构建参数（--opt build-arg:KEY=VALUE，按键排序保证渲染确定性）
@@ -226,8 +238,8 @@ func validateInput(in BuildInput) error {
 		return fmt.Errorf("RegistrySecretName 不能为空")
 	case in.ImageRef == "":
 		return fmt.Errorf("ImageRef 不能为空")
-	case strings.TrimSpace(in.DockerfilePath) == "":
-		return fmt.Errorf("DockerfilePath 不能为空")
+	case strings.TrimSpace(in.DockerfilePath) == "" && strings.TrimSpace(in.DockerfileInline) == "":
+		return fmt.Errorf("DockerfilePath 与 DockerfileInline 必须配置其一（仓库内文件或平台托管内容）")
 	case in.BaseImage != "" && (strings.TrimSpace(in.BaseImage) != in.BaseImage || strings.ContainsAny(in.BaseImage, " \t\n\"'")):
 		return fmt.Errorf("BaseImage 非法（镜像引用不允许空白或引号）: %s", in.BaseImage)
 	case in.RuntimeBaseImage != "" && (strings.TrimSpace(in.RuntimeBaseImage) != in.RuntimeBaseImage || strings.ContainsAny(in.RuntimeBaseImage, " \t\n\"'")):
@@ -391,11 +403,18 @@ func buildMainContainer(in BuildInput) corev1.Container {
 	}
 }
 
-// buildkitEnv 构建容器环境：镜像引用与可选的 buildkitd 配置整段注入
+// buildkitEnv 构建容器环境：镜像引用与可选的 buildkitd 配置整段注入；
+// 平台托管 Dockerfile 以 base64 注入（避免多行内容进命令行转义链路）
 func buildkitEnv(in BuildInput) []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: envImageRef, Value: in.ImageRef}}
 	if strings.TrimSpace(in.BuildkitdToml) != "" {
 		env = append(env, corev1.EnvVar{Name: "BUILDKITD_TOML", Value: in.BuildkitdToml})
+	}
+	if strings.TrimSpace(in.DockerfileInline) != "" {
+		env = append(env, corev1.EnvVar{
+			Name:  envPlatformDockerfileB64,
+			Value: base64.StdEncoding.EncodeToString([]byte(in.DockerfileInline)),
+		})
 	}
 	return env
 }
@@ -410,6 +429,11 @@ func buildkitCommand(in BuildInput) []string {
 		script = "printf '%b' \"$BUILDKITD_TOML\" > /tmp/buildkitd.toml && " +
 			"BUILDKITD_FLAGS=\"${BUILDKITD_FLAGS:-} --config /tmp/buildkitd.toml\" " + script
 	}
+	if strings.TrimSpace(in.DockerfileInline) != "" {
+		// 平台托管 Dockerfile 先落盘再构建（busybox base64 即可解码）
+		script = fmt.Sprintf("mkdir -p %s && printf '%%s' \"$%s\" | base64 -d > %s/%s && ",
+			platformDockerfileDir, envPlatformDockerfileB64, platformDockerfileDir, platformDockerfileName) + script
+	}
 	return []string{"sh", "-c", script, "buildctl-daemonless.sh"}
 }
 
@@ -417,13 +441,20 @@ func buildkitCommand(in BuildInput) []string {
 // filename 仅在非默认值时显式传递；build-arg（含平台注入的 BUILD_BASE_IMAGE）
 // 按键排序保证渲染输出确定
 func buildctlArgs(in BuildInput) []string {
+	dockerfileDir := workspaceMountPath + path.Dir(in.DockerfilePath)
+	filename := path.Base(in.DockerfilePath)
+	if strings.TrimSpace(in.DockerfileInline) != "" {
+		// 平台托管模式：Dockerfile 由主容器落盘到独立目录，与仓库内容解耦
+		dockerfileDir = platformDockerfileDir
+		filename = platformDockerfileName
+	}
 	args := []string{
 		"build",
 		"--frontend=dockerfile.v0",
 		fmt.Sprintf("--local=context=%s%s", workspaceMountPath, normalizeSubDir(in.ContextDir)),
-		fmt.Sprintf("--local=dockerfile=%s%s", workspaceMountPath, path.Dir(in.DockerfilePath)),
+		fmt.Sprintf("--local=dockerfile=%s", dockerfileDir),
 	}
-	if filename := path.Base(in.DockerfilePath); filename != defaultDockerfile {
+	if filename != defaultDockerfile {
 		args = append(args, fmt.Sprintf("--opt=filename=%s", filename))
 	}
 	buildArgs := make(map[string]string, len(in.BuildArgs)+1)

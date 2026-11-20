@@ -39,6 +39,7 @@ vi.mock('../../api/environments', () => ({
 vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
+  listBuildTemplateOptions: vi.fn(async () => []),
 }))
 vi.mock('./DeploymentTemplatePanel', () => ({ default: () => <div>部署配置面板</div> }))
 vi.mock('../../components/pipeline/PipelinePanel', () => ({
@@ -171,7 +172,7 @@ describe('应用仓库编辑', () => {
   it('接管应用可只配置镜像仓库，地址按凭证与所选项目派生', async () => {
     show()
     await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
-    expect(screen.queryByRole('textbox', { name: 'Dockerfile 路径' })).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '仓库内文件' })).toBeInTheDocument()
     await userEvent.click(screen.getByLabelText('镜像仓库类型'))
     await userEvent.click(await screen.findByText('Harbor', { exact: true }))
     await userEvent.click(screen.getByLabelText('镜像凭证'))
@@ -188,7 +189,8 @@ describe('应用仓库编辑', () => {
     await waitFor(() =>
       expect(updateApplication).toHaveBeenCalledWith('app-1', {
         git_repo: '',
-        dockerfile_path: undefined,
+        dockerfile_source: 'repo',
+        dockerfile_path: '/Dockerfile',
         registry_type: 'harbor',
         registry_url: undefined,
         registry_project: 'team-a',
@@ -208,7 +210,31 @@ describe('应用仓库编辑', () => {
     await waitFor(() =>
       expect(updateApplication).toHaveBeenCalledWith('app-1', {
         git_repo: 'https://git.example/source.git',
-        dockerfile_path: kind === '普通应用' ? '/Dockerfile' : undefined,
+        dockerfile_source: 'repo',
+        dockerfile_path: '/Dockerfile',
+        registry_type: '',
+        registry_url: undefined,
+        registry_project: '',
+        registry_credential_id: '',
+      }),
+    )
+  })
+
+  it('接管应用可选自定义 Dockerfile 内容保存', async () => {
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
+    await userEvent.click(screen.getByRole('radio', { name: '自定义内容' }))
+    await userEvent.type(
+      screen.getByRole('textbox', { name: 'Dockerfile 内容' }),
+      'FROM alpine:3.20',
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(updateApplication).toHaveBeenCalledWith('app-1', {
+        git_repo: '',
+        dockerfile_source: 'inline',
+        dockerfile_path: undefined,
+        dockerfile_inline: 'FROM alpine:3.20',
         registry_type: '',
         registry_url: undefined,
         registry_project: '',

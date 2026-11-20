@@ -13,6 +13,10 @@ import type {
   BuildCredentialType,
   BaseImage,
   BaseImageOption,
+  BuildTemplate,
+  BuildTemplateOption,
+  BuildTemplateParam,
+  BuildTemplatePreview,
 } from '../types/setting'
 import type { Role } from '../types/role'
 
@@ -355,5 +359,64 @@ export async function listBaseImageOptions(): Promise<BaseImageOption[]> {
   const res = await client.get<ApiEnvelope<BaseImageOption[]>, ApiEnvelope<BaseImageOption[]>>(
     '/v1/settings/base-image-options',
   )
+  return res.data
+}
+
+// ---- 平台托管 Dockerfile 模板（系统设置集中维护，应用三选一引用）----
+
+export async function listBuildTemplates(): Promise<BuildTemplate[]> {
+  const res = await client.get<ApiEnvelope<BuildTemplate[]>, ApiEnvelope<BuildTemplate[]>>(
+    '/v1/settings/build-templates',
+  )
+  return res.data
+}
+
+export interface BuildTemplatePayload {
+  name: string
+  category?: string
+  params_schema?: BuildTemplateParam[]
+  content: string
+  remarks?: string
+}
+
+export async function createBuildTemplate(payload: BuildTemplatePayload): Promise<BuildTemplate> {
+  const res = await client.post<ApiEnvelope<BuildTemplate>, ApiEnvelope<BuildTemplate>>(
+    '/v1/settings/build-templates',
+    payload,
+  )
+  return res.data
+}
+
+export async function updateBuildTemplate(
+  id: string,
+  payload: Partial<BuildTemplatePayload>,
+): Promise<BuildTemplate> {
+  const res = await client.put<ApiEnvelope<BuildTemplate>, ApiEnvelope<BuildTemplate>>(
+    `/v1/settings/build-templates/${id}`,
+    payload,
+  )
+  return res.data
+}
+
+export async function deleteBuildTemplate(id: string): Promise<void> {
+  await client.delete(`/v1/settings/build-templates/${id}`)
+}
+
+export async function previewBuildTemplate(
+  id: string,
+  params: Record<string, string>,
+): Promise<BuildTemplatePreview> {
+  const res = await client.post<
+    ApiEnvelope<BuildTemplatePreview>,
+    ApiEnvelope<BuildTemplatePreview>
+  >(`/v1/settings/build-templates/${id}/preview`, { params })
+  return res.data
+}
+
+export async function listBuildTemplateOptions(): Promise<BuildTemplateOption[]> {
+  const res = await client.get<
+    ApiEnvelope<BuildTemplateOption[]>,
+    ApiEnvelope<BuildTemplateOption[]>
+  >('/v1/settings/build-template-options')
   return res.data
 }

@@ -23,6 +23,7 @@ vi.mock('../../api/applications', () => ({
 vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
+  listBuildTemplateOptions: vi.fn(async () => []),
 }))
 
 const config = {
@@ -199,6 +200,7 @@ describe('副本和资源配置', () => {
     )
     expect(updateApplication).toHaveBeenCalledWith('app-1', {
       git_repo: 'https://git.example/new-source.git',
+      dockerfile_source: 'repo',
       dockerfile_path: '/Dockerfile',
       registry_type: '',
       registry_url: undefined,

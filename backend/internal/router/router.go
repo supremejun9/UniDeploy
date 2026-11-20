@@ -58,8 +58,10 @@ type Handlers struct {
 	// BuildCredential Native 构建凭证（Maven/NPM/Git 私仓，settings:*）
 	BuildCredential *handler.BuildCredentialHandler
 	// BaseImage Native 基础镜像库（settings:*）
-	BaseImage  *handler.BaseImageHandler
-	Permission *service.PermissionService
+	BaseImage *handler.BaseImageHandler
+	// BuildTemplate 平台托管 Dockerfile 模板（settings:*；nil 时路由不注册，如部分测试场景）
+	BuildTemplate *handler.BuildTemplateHandler
+	Permission    *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
@@ -229,6 +231,15 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.POST("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.Create)
 			settings.PUT("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Update)
 			settings.DELETE("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Delete)
+
+			// ---- 平台托管 Dockerfile 模板（settings:manage）----
+			if h.BuildTemplate != nil {
+				settings.GET("/build-templates", perm.Require(model.PermSettingsManage), h.BuildTemplate.List)
+				settings.POST("/build-templates", perm.Require(model.PermSettingsManage), h.BuildTemplate.Create)
+				settings.PUT("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Update)
+				settings.DELETE("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Delete)
+				settings.POST("/build-templates/:id/preview", perm.Require(model.PermSettingsManage), h.BuildTemplate.Preview)
+			}
 		}
 
 		// ---- 流水线配置构建凭证下拉（轻量选项不含 Secret，登录即可读取）----
@@ -236,6 +247,11 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 
 		// ---- 流水线配置基础镜像下拉（轻量选项，登录即可读取）----
 		authed.GET("/settings/base-image-options", h.BaseImage.ListOptions)
+
+		// ---- 应用表单构建模板下拉（轻量选项含参数 schema，登录即可读取）----
+		if h.BuildTemplate != nil {
+			authed.GET("/settings/build-template-options", h.BuildTemplate.ListOptions)
+		}
 
 		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
 		credentials := authed.Group("/credentials", perm.Require(model.PermSettingsManage))

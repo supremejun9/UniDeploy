@@ -292,10 +292,18 @@ func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	if err != nil || saved.GitRepo != "" || saved.RegistryType != "" || saved.RegistryURL != "" || saved.RegistryCredentialID != "" {
 		t.Fatalf("repository configuration not cleared: %+v, %v", saved, err)
 	}
-	name, dockerfile, cpu, unsupported := "renamed", "/Otherfile", "1", "unsupported"
+	inlineSource, inlineContent := "inline", "FROM alpine:3.20"
+	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{DockerfileSource: &inlineSource, DockerfileInline: &inlineContent}); err != nil {
+		t.Fatalf("takeover dockerfile source edit rejected: %v", err)
+	}
+	saved, err = repo.FindByID(context.Background(), app.ID)
+	if err != nil || saved.DockerfileSource != "inline" || saved.DockerfileInline != inlineContent {
+		t.Fatalf("takeover dockerfile source not persisted: %+v, %v", saved, err)
+	}
+	name, cpu, unsupported := "renamed", "1", "unsupported"
 	replicas := 2
 	for _, input := range []UpdateApplicationInput{
-		{}, {Name: &name}, {DockerfilePath: &dockerfile}, {DefaultReplicas: &replicas}, {CPULimit: &cpu},
+		{}, {Name: &name}, {DefaultReplicas: &replicas}, {CPULimit: &cpu},
 		{RegistryType: &unsupported}, {RegistryType: &registryType, RegistryURL: &empty},
 	} {
 		if _, err := svc.Update(context.Background(), app.ID, input); err == nil || errx.Code(err) != 40001 {

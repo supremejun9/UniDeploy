@@ -106,8 +106,13 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.TakeoverItem{},
 		&model.BuildCredential{},
 		&model.BaseImage{},
+		&model.BuildTemplate{},
 		&model.UserIdentity{},
 	); err != nil {
+		return err
+	}
+	// 构建模板 seed：内置四模板（按名 First-OrCreate，不覆盖既有内容）
+	if err := SeedBuildTemplates(db); err != nil {
 		return err
 	}
 	// AutoMigrate 无法表达部分唯一索引：补齐部署并发互斥约束（与 migrations/0012 等价）

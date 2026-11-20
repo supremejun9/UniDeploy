@@ -155,6 +155,10 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	jobName := result.ExternalRef
 	tc.SetExternalRef(jobName)
 	tc.WriteLog("构建 Job 已创建: " + jobName)
+	if result.DockerfileSnapshot != "" {
+		// 平台托管 Dockerfile 留痕：模板版本/参数/内容 hash 落节点 outputs
+		tc.ReportOutput("DOCKERFILE_SNAPSHOT", result.DockerfileSnapshot)
+	}
 
 	// 轮询终态 + 增量上报日志（provider 的增量语义为字节偏移）
 	since := 0

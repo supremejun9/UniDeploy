@@ -41,6 +41,11 @@ export interface Application {
   name: string
   git_repo: string
   dockerfile_path: string
+  /** Dockerfile 来源三选一：repo 仓库内（默认）/ template 平台模板 / inline 自定义内容 */
+  dockerfile_source?: DockerfileSource
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   default_replicas: number
   cpu_limit: string
   memory_limit: string
@@ -126,12 +131,18 @@ export interface ApplicationOption {
   name: string
 }
 
+export type DockerfileSource = 'repo' | 'template' | 'inline'
+
 export interface CreateApplicationPayload {
   environment_id?: string
   namespace?: string
   name: string
   git_repo: string
   dockerfile_path?: string
+  dockerfile_source?: DockerfileSource
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   default_replicas?: number
   cpu_limit?: string
   memory_limit?: string
@@ -145,6 +156,10 @@ export interface UpdateApplicationPayload {
   name?: string
   git_repo?: string
   dockerfile_path?: string
+  dockerfile_source?: DockerfileSource
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   default_replicas?: number
   cpu_limit?: string
   memory_limit?: string

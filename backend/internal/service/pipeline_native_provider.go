@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -46,7 +47,10 @@ type NativeProvider struct {
 	gitlabRepos *repository.GitLabRepoRepository
 	// buildCreds Native 构建凭证库：流水线 build_credential_ids 的解析来源
 	// （nil 时绑定凭证的流水线触发前拒绝，其余流水线不受影响）
-	buildCreds     *repository.BuildCredentialRepository
+	buildCreds *repository.BuildCredentialRepository
+	// buildTemplates 平台托管 Dockerfile 模板库：template 模式构建期渲染来源
+	// （nil 时 template 应用触发前拒绝，repo/inline 应用不受影响）
+	buildTemplates *repository.BuildTemplateRepository
 	buildkitImage  string
 	gitCloneImage  string
 	buildkitdToml  string
@@ -85,6 +89,11 @@ func NewNativeProvider(
 // SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
 func (p *NativeProvider) SetBuildCredentials(r *repository.BuildCredentialRepository) {
 	p.buildCreds = r
+}
+
+// SetBuildTemplates 注入构建模板库（main 装配；template 模式构建期渲染用）
+func (p *NativeProvider) SetBuildTemplates(r *repository.BuildTemplateRepository) {
+	p.buildTemplates = r
 }
 
 // SetClusterResolver 注入按环境解析构建集群的解析器（main 装配）。
@@ -180,7 +189,7 @@ func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipel
 		p.cleanupSecrets(client, input.runID)
 		return nil, errx.ServiceUnavailable("创建构建 Job 失败: " + err.Error())
 	}
-	return &TriggerResult{ExternalRef: native.Locator(input.envID, job.Name)}, nil
+	return &TriggerResult{ExternalRef: native.Locator(input.envID, job.Name), DockerfileSnapshot: input.dockerfileSnapshot}, nil
 }
 
 // nativeBuild 汇集一次构建的全部渲染输入
@@ -194,6 +203,31 @@ type nativeBuild struct {
 	registrySecret *corev1.Secret
 	// dependencySecret 可选：私有依赖库凭证（未绑定构建凭证时为 nil，向后兼容）
 	dependencySecret *corev1.Secret
+	// dockerfileSnapshot 平台托管 Dockerfile 快照 JSON（repo 模式为空）
+	dockerfileSnapshot string
+}
+
+// dockerfileBuildSnapshot 平台托管 Dockerfile 的构建留痕：模板 ID+版本锁定
+// 「这次构建用的哪版模板」，参数与内容 hash 供审计复现
+type dockerfileBuildSnapshot struct {
+	Source          string            `json:"source"`
+	TemplateID      string            `json:"template_id,omitempty"`
+	TemplateName    string            `json:"template_name,omitempty"`
+	TemplateVersion int               `json:"template_version,omitempty"`
+	Params          map[string]string `json:"params,omitempty"`
+	ContentSHA256   string            `json:"content_sha256"`
+}
+
+func dockerfileSnapshotJSON(s dockerfileBuildSnapshot) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func contentSHA256(content string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 }
 
 // buildInput 从应用、凭证与参数推导构建输入；任何缺失前置拒绝（不产生半成品资源）。
@@ -245,10 +279,49 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	if gitRef == "" {
 		gitRef = strings.TrimSpace(params["BRANCH"])
 	}
-	// Dockerfile 路径：流水线级覆盖优先，回退应用配置
+	// Dockerfile 来源三选一：repo 走仓库内路径（流水线级覆盖优先）；
+	// template/inline 由平台托管内容经 BuildInput.DockerfileInline 注入
 	dockerfilePath := pipeline.NativeConfig["dockerfile_path"]
 	if strings.TrimSpace(dockerfilePath) == "" {
 		dockerfilePath = app.DockerfilePath
+	}
+	var dockerfileInline string
+	var templateArgs map[string]string
+	var snapshotJSON string
+	switch app.DockerfileSource {
+	case model.DockerfileSourceTemplate:
+		if p.buildTemplates == nil {
+			return nil, errx.Validation("应用使用平台构建模板，但模板库未装配")
+		}
+		tmpl, err := p.buildTemplates.FindByID(ctx, app.BuildTemplateID)
+		if err != nil {
+			return nil, errx.Validation("应用绑定的构建模板不存在或已删除，请在应用配置中重新选择")
+		}
+		args, err := ResolveTemplateParams(tmpl, app.BuildTemplateParams)
+		if err != nil {
+			return nil, errx.Validation("模板参数校验失败: " + err.Error())
+		}
+		dockerfileInline = tmpl.Content
+		templateArgs = args
+		dockerfilePath = ""
+		snapshotJSON = dockerfileSnapshotJSON(dockerfileBuildSnapshot{
+			Source:          model.DockerfileSourceTemplate,
+			TemplateID:      tmpl.ID,
+			TemplateName:    tmpl.Name,
+			TemplateVersion: tmpl.Version,
+			Params:          args,
+			ContentSHA256:   contentSHA256(tmpl.Content),
+		})
+	case model.DockerfileSourceInline:
+		if strings.TrimSpace(app.DockerfileInline) == "" {
+			return nil, errx.Validation("应用配置了自定义 Dockerfile 但内容为空")
+		}
+		dockerfileInline = app.DockerfileInline
+		dockerfilePath = ""
+		snapshotJSON = dockerfileSnapshotJSON(dockerfileBuildSnapshot{
+			Source:        model.DockerfileSourceInline,
+			ContentSHA256: contentSHA256(app.DockerfileInline),
+		})
 	}
 	jobName := native.DeriveJobName(runID, time.Now())
 	timeoutSeconds := int64(0)
@@ -277,6 +350,8 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		BuildkitdToml:        p.buildkitdToml,
 		ImageRef:             imageReference(registryHost, project, app, sanitizeImageTag(tag)),
 		DockerfilePath:       dockerfilePath,
+		DockerfileInline:     dockerfileInline,
+		BuildArgs:            templateArgs,
 		ContextDir:           pipeline.NativeConfig["context_dir"],
 		BaseImage:            strings.TrimSpace(pipeline.NativeConfig["base_image"]),
 		RuntimeBaseImage:     strings.TrimSpace(pipeline.NativeConfig["runtime_base_image"]),
@@ -289,12 +364,13 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		gitSecretSpec = gitSecret(spec.GitSecretName, pipeline, runID, gitURL)
 	}
 	return &nativeBuild{
-		runID:            runID,
-		envID:            appBuildEnvID(app),
-		spec:             spec,
-		gitSecret:        gitSecretSpec,
-		registrySecret:   registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
-		dependencySecret: depSecret,
+		runID:              runID,
+		envID:              appBuildEnvID(app),
+		spec:               spec,
+		gitSecret:          gitSecretSpec,
+		registrySecret:     registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
+		dependencySecret:   depSecret,
+		dockerfileSnapshot: snapshotJSON,
 	}, nil
 }
 

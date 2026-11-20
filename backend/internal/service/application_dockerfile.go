@@ -1,0 +1,65 @@
+package service
+
+import (
+	"context"
+	"strings"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
+)
+
+// validateDockerfileSource 应用 Dockerfile 三选一来源校验与归一化：
+//   - repo（默认，空值归一化为 repo）：仅保留 dockerfile_path，清空模板与 inline
+//   - template：模板必须存在且参数通过 schema 校验（保存时前置拦截，构建期不报参数错）
+//   - inline：内容非空且含 FROM；清空模板字段
+//
+// 直接修改 app 字段（含清空动作），调用方保存即可落库
+func (s *ApplicationService) validateDockerfileSource(ctx context.Context, app *model.Application) error {
+	source := strings.TrimSpace(app.DockerfileSource)
+	switch source {
+	case "", model.DockerfileSourceRepo:
+		app.DockerfileSource = model.DockerfileSourceRepo
+		app.BuildTemplateID = ""
+		app.BuildTemplateParams = nil
+		app.DockerfileInline = ""
+		// 空路径归一化为默认值（对齐 BeforeCreate 兜底，存量应用零迁移）
+		if strings.TrimSpace(app.DockerfilePath) == "" {
+			app.DockerfilePath = "/Dockerfile"
+		}
+		return nil
+	case model.DockerfileSourceTemplate:
+		if s.buildTemplates == nil {
+			return errx.Validation("构建模板功能未装配，无法使用平台模板")
+		}
+		if app.BuildTemplateID == "" {
+			return errx.Validation("请选择构建模板")
+		}
+		tmpl, err := s.buildTemplates.FindByID(ctx, app.BuildTemplateID)
+		if err != nil {
+			return errx.Validation("所选构建模板不存在，请重新选择")
+		}
+		params := app.BuildTemplateParams
+		if params == nil {
+			params = map[string]string{}
+		}
+		if _, err := ResolveTemplateParams(tmpl, params); err != nil {
+			return errx.Validation("模板参数校验失败: " + err.Error())
+		}
+		app.DockerfileSource = model.DockerfileSourceTemplate
+		app.DockerfileInline = ""
+		return nil
+	case model.DockerfileSourceInline:
+		if strings.TrimSpace(app.DockerfileInline) == "" {
+			return errx.Validation("自定义 Dockerfile 内容不能为空")
+		}
+		if !strings.Contains(app.DockerfileInline, "FROM") {
+			return errx.Validation("自定义 Dockerfile 缺少 FROM 指令")
+		}
+		app.DockerfileSource = model.DockerfileSourceInline
+		app.BuildTemplateID = ""
+		app.BuildTemplateParams = nil
+		return nil
+	default:
+		return errx.Validation("Dockerfile 来源非法（repo/template/inline）: " + source)
+	}
+}

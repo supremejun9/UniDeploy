@@ -424,7 +424,7 @@ func (r *ApplicationRepository) Create(ctx context.Context, app *model.Applicati
 
 func (r *ApplicationRepository) Update(ctx context.Context, app *model.Application) error {
 	return r.db.WithContext(ctx).Model(app).
-		Select("name", "git_repo", "dockerfile_path", "default_replicas", "cpu_limit", "memory_limit", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
+		Select("name", "git_repo", "dockerfile_path", "dockerfile_source", "build_template_id", "build_template_params", "dockerfile_inline", "default_replicas", "cpu_limit", "memory_limit", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
 		Updates(app).Error
 }
 

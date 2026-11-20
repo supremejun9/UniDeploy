@@ -1,0 +1,121 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/repository"
+)
+
+// 应用 Dockerfile 三选一保存期校验：repo 归一化清空托管字段、
+// template 前置拦截参数错误、inline 内容兜底校验
+func TestValidateDockerfileSource(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	tmplRepo := repository.NewBuildTemplateRepository(db)
+	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""), nil, nil, nil, nil, nil)
+	svc.SetBuildTemplateRepository(tmplRepo)
+
+	tmpl := &model.BuildTemplate{
+		Name:     fmt.Sprintf("ut-dfsrc-%d", time.Now().UnixNano()),
+		Content:  "ARG BUILD_COMMAND\nARG SERVER_PORT\nFROM alpine\nRUN sh -c \"${BUILD_COMMAND}\"\nARG SERVER_PORT=8080",
+		Category: "test",
+		ParamsSchema: []model.BuildTemplateParam{
+			{Name: "BUILD_COMMAND", Required: true},
+			{Name: "SERVER_PORT", Default: "8080"},
+		},
+	}
+	if err := tmplRepo.Create(ctx, tmpl); err != nil {
+		t.Fatalf("创建模板失败: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Where("id = ?", tmpl.ID).Delete(&model.BuildTemplate{}) })
+
+	t.Run("repo 归一化并清空托管字段", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: "", DockerfilePath: "/Dockerfile", BuildTemplateID: "stale", DockerfileInline: "FROM stale"}
+		if err := svc.validateDockerfileSource(ctx, app); err != nil {
+			t.Fatalf("repo 模式应通过: %v", err)
+		}
+		if app.DockerfileSource != model.DockerfileSourceRepo || app.BuildTemplateID != "" || app.DockerfileInline != "" || app.BuildTemplateParams != nil {
+			t.Fatalf("repo 模式应清空托管字段: %+v", app)
+		}
+	})
+	t.Run("repo 空路径归一化默认值", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: "repo"}
+		if err := svc.validateDockerfileSource(ctx, app); err != nil {
+			t.Fatalf("空路径应归一化而非拒绝: %v", err)
+		}
+		if app.DockerfilePath != "/Dockerfile" {
+			t.Fatalf("空路径应回退 /Dockerfile: %q", app.DockerfilePath)
+		}
+	})
+	t.Run("template 合法参数通过", func(t *testing.T) {
+		app := &model.Application{
+			DockerfileSource:    model.DockerfileSourceTemplate,
+			BuildTemplateID:     tmpl.ID,
+			BuildTemplateParams: map[string]string{"BUILD_COMMAND": "mvn package"},
+			DockerfileInline:    "FROM stale",
+		}
+		if err := svc.validateDockerfileSource(ctx, app); err != nil {
+			t.Fatalf("template 模式应通过: %v", err)
+		}
+		if app.DockerfileInline != "" {
+			t.Fatal("template 模式应清空 inline 内容")
+		}
+	})
+	t.Run("template 必填缺失拒绝", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: model.DockerfileSourceTemplate, BuildTemplateID: tmpl.ID}
+		if err := svc.validateDockerfileSource(ctx, app); err == nil {
+			t.Fatal("必填参数缺失应拒绝")
+		}
+	})
+	t.Run("template 不存在拒绝", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: model.DockerfileSourceTemplate, BuildTemplateID: "no-such-template"}
+		if err := svc.validateDockerfileSource(ctx, app); err == nil {
+			t.Fatal("模板不存在应拒绝")
+		}
+	})
+	t.Run("template 未选模板拒绝", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: model.DockerfileSourceTemplate}
+		if err := svc.validateDockerfileSource(ctx, app); err == nil {
+			t.Fatal("未选择模板应拒绝")
+		}
+	})
+	t.Run("template 未装配拒绝", func(t *testing.T) {
+		bare := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""), nil, nil, nil, nil, nil)
+		app := &model.Application{DockerfileSource: model.DockerfileSourceTemplate, BuildTemplateID: tmpl.ID}
+		if err := bare.validateDockerfileSource(ctx, app); err == nil {
+			t.Fatal("模板库未装配应拒绝")
+		}
+	})
+	t.Run("inline 合法内容通过", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: model.DockerfileSourceInline, DockerfileInline: "FROM alpine\nRUN echo hi", BuildTemplateID: "stale"}
+		if err := svc.validateDockerfileSource(ctx, app); err != nil {
+			t.Fatalf("inline 模式应通过: %v", err)
+		}
+		if app.BuildTemplateID != "" || app.BuildTemplateParams != nil {
+			t.Fatal("inline 模式应清空模板字段")
+		}
+	})
+	t.Run("inline 空内容拒绝", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: model.DockerfileSourceInline, DockerfileInline: "  "}
+		if err := svc.validateDockerfileSource(ctx, app); err == nil {
+			t.Fatal("空 inline 内容应拒绝")
+		}
+	})
+	t.Run("inline 缺 FROM 拒绝", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: model.DockerfileSourceInline, DockerfileInline: "RUN echo hi"}
+		if err := svc.validateDockerfileSource(ctx, app); err == nil {
+			t.Fatal("缺 FROM 应拒绝")
+		}
+	})
+	t.Run("非法来源拒绝", func(t *testing.T) {
+		app := &model.Application{DockerfileSource: "git"}
+		if err := svc.validateDockerfileSource(ctx, app); err == nil {
+			t.Fatal("非法来源应拒绝")
+		}
+	})
+}

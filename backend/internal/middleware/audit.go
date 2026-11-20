@@ -64,6 +64,10 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/settings/base-images":       {"base_image.create", "setting"},
 	"PUT /api/v1/settings/base-images/:id":    {"base_image.update", "setting"},
 	"DELETE /api/v1/settings/base-images/:id": {"base_image.delete", "setting"},
+	// 平台托管 Dockerfile 模板（settings CUD，内容/参数变更升版本）
+	"POST /api/v1/settings/build-templates":       {"build_template.create", "setting"},
+	"PUT /api/v1/settings/build-templates/:id":    {"build_template.update", "setting"},
+	"DELETE /api/v1/settings/build-templates/:id": {"build_template.delete", "setting"},
 	"POST /api/v1/applications/:id/pipeline":  {"pipeline.configure", "pipeline"},
 	"PUT /api/v1/pipelines/:id/nodes":         {"pipeline.configure_nodes", "pipeline"},
 	"POST /api/v1/pipelines/:id/build":        {"pipeline.build", "pipeline"},
@@ -124,6 +128,8 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/credentials/:id/test":           {},
 	// 接管预览：反推 values 并干跑渲染，不写入任何目标（Git/ArgoCD/K8s）
 	"POST /api/v1/takeover/preview": {},
+	// 模板试渲染：纯函数渲染正文与 build-arg，不写入任何目标
+	"POST /api/v1/settings/build-templates/:id/preview": {},
 }
 
 // ValidateAuditCoverage 启动时审计覆盖 diff：扫描全部已注册路由，

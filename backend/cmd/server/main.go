@@ -300,6 +300,8 @@ func main() {
 	nativeClusterResolver := native.NewResolver(nativeBuilderClient, envRepo)
 	// Native 构建凭证库（Maven/NPM/Git 私仓）：provider 接线与凭证 CRUD 共用同一 repo
 	buildCredentialRepo := repository.NewBuildCredentialRepository(db)
+	// 平台托管 Dockerfile 模板库：provider 构建期渲染与模板 CRUD 共用同一 repo
+	buildTemplateRepo := repository.NewBuildTemplateRepository(db)
 	nativeProvider := service.NewNativeProvider(
 		nativeBuilderClient,
 		appRepo,
@@ -314,6 +316,7 @@ func main() {
 	)
 	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
+	nativeProvider.SetBuildTemplates(buildTemplateRepo)
 	nativeProvider.SetClusterResolver(nativeClusterResolver)
 	// 流水线保存期同样校验绑定凭证存在（生产就绪第 12 项，与执行期解析同源）
 	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
@@ -522,6 +525,10 @@ func main() {
 	if err := database.SeedSystemRoles(db); err != nil {
 		logger.L.Warn("内置角色初始化失败", zap.Error(err))
 	}
+	// 内置构建模板 seed（SQL 迁移路径不经过 AutoMigrate，须与角色一样显式调用）
+	if err := database.SeedBuildTemplates(db); err != nil {
+		logger.L.Warn("内置构建模板初始化失败", zap.Error(err))
+	}
 
 	authHandler := handler.NewAuthHandler(cfg, authSvc)
 	authHandler.SetPermissionService(permSvc)
@@ -551,6 +558,8 @@ func main() {
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
+	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
+	appSvc.SetBuildTemplateRepository(buildTemplateRepo)
 
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
 	sqlDB, sqlDBErr := db.DB()
@@ -583,6 +592,7 @@ func main() {
 		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
 		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),
 		BaseImage:        handler.NewBaseImageHandler(baseImageSvc),
+		BuildTemplate:    handler.NewBuildTemplateHandler(buildTemplateSvc),
 		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,

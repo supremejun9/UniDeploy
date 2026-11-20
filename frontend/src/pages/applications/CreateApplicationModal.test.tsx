@@ -15,6 +15,7 @@ vi.mock('../../api/environments', () => ({
 vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
+  listBuildTemplateOptions: vi.fn(async () => []),
 }))
 
 function renderModal() {

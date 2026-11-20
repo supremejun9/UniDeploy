@@ -73,6 +73,9 @@ type ApplicationService struct {
 	// pullSecretRefresher 换绑镜像凭证后的拉取 Secret 刷新回调（可选装配）：
 	// 由部署服务实现，尽力刷新该应用各环境的 unideploy-regcred-<app> Secret
 	pullSecretRefresher func(context.Context, *model.Application)
+	// buildTemplates 构建模板仓储（可选装配）：template 模式保存与构建渲染校验；
+	// 未装配时 template 模式保存报错（防静默放行）
+	buildTemplates *repository.BuildTemplateRepository
 	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
 	// 同一应用并发触发只保留一个在跑，防列表请求风暴打爆 GitLab
 	snapshotRefreshMu      sync.Mutex
@@ -110,12 +113,21 @@ func NewApplicationService(
 	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(), runtimeCache: newRuntimeStateCache()}
 }
 
+// SetBuildTemplateRepository 装配构建模板仓储（main.go 可选装配）
+func (s *ApplicationService) SetBuildTemplateRepository(templates *repository.BuildTemplateRepository) {
+	s.buildTemplates = templates
+}
+
 type CreateApplicationInput struct {
 	EnvironmentID        string
 	Namespace            string
 	Name                 string
 	GitRepo              string
 	DockerfilePath       string
+	DockerfileSource     string
+	BuildTemplateID      string
+	BuildTemplateParams  map[string]string
+	DockerfileInline     string
 	DefaultReplicas      int
 	CPULimit             string
 	MemoryLimit          string
@@ -129,6 +141,10 @@ type UpdateApplicationInput struct {
 	Name                 *string
 	GitRepo              *string
 	DockerfilePath       *string
+	DockerfileSource     *string
+	BuildTemplateID      *string
+	BuildTemplateParams  *map[string]string
+	DockerfileInline     *string
 	DefaultReplicas      *int
 	CPULimit             *string
 	MemoryLimit          *string
@@ -237,6 +253,10 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		Name:                 in.Name,
 		GitRepo:              in.GitRepo,
 		DockerfilePath:       in.DockerfilePath,
+		DockerfileSource:     strings.TrimSpace(in.DockerfileSource),
+		BuildTemplateID:      strings.TrimSpace(in.BuildTemplateID),
+		BuildTemplateParams:  in.BuildTemplateParams,
+		DockerfileInline:     in.DockerfileInline,
 		DefaultReplicas:      in.DefaultReplicas,
 		CPULimit:             in.CPULimit,
 		MemoryLimit:          in.MemoryLimit,
@@ -245,6 +265,9 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		RegistryProject:      strings.TrimSpace(in.RegistryProject),
 		RegistryCredentialID: strings.TrimSpace(in.RegistryCredentialID),
 		CreatedBy:            operator,
+	}
+	if err := s.validateDockerfileSource(ctx, app); err != nil {
+		return nil, err
 	}
 	if err := model.ValidateRegistryProject(app.RegistryType, app.RegistryProject); err != nil {
 		return nil, errx.Validation(err.Error())
@@ -379,9 +402,10 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if err != nil {
 		return nil, err
 	}
-	if app.Takeover != nil && (in.Name != nil || in.DockerfilePath != nil ||
-		(in.GitRepo == nil && in.RegistryType == nil && in.RegistryURL == nil && in.RegistryProject == nil && in.RegistryCredentialID == nil)) {
-		return nil, errx.Validation("接管应用仅支持修改源码仓库和镜像仓库配置")
+	if app.Takeover != nil && (in.Name != nil ||
+		(in.GitRepo == nil && in.DockerfilePath == nil && in.DockerfileSource == nil && in.BuildTemplateID == nil && in.BuildTemplateParams == nil && in.DockerfileInline == nil &&
+			in.RegistryType == nil && in.RegistryURL == nil && in.RegistryProject == nil && in.RegistryCredentialID == nil)) {
+		return nil, errx.Validation("接管应用仅支持修改源码仓库、镜像仓库与 Dockerfile 配置")
 	}
 	if app.GitOps != nil && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
 		return nil, errx.Conflict("已初始化 GitOps 模板的应用不支持重命名")
@@ -415,6 +439,18 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if in.DockerfilePath != nil {
 		app.DockerfilePath = *in.DockerfilePath
 	}
+	if in.DockerfileSource != nil {
+		app.DockerfileSource = strings.TrimSpace(*in.DockerfileSource)
+	}
+	if in.BuildTemplateID != nil {
+		app.BuildTemplateID = strings.TrimSpace(*in.BuildTemplateID)
+	}
+	if in.BuildTemplateParams != nil {
+		app.BuildTemplateParams = *in.BuildTemplateParams
+	}
+	if in.DockerfileInline != nil {
+		app.DockerfileInline = *in.DockerfileInline
+	}
 	if in.RegistryType != nil {
 		app.RegistryType = strings.TrimSpace(*in.RegistryType)
 	}
@@ -431,6 +467,9 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	if err := model.ValidateRegistryProject(app.RegistryType, app.RegistryProject); err != nil {
 		return nil, errx.Validation(err.Error())
+	}
+	if err := s.validateDockerfileSource(ctx, app); err != nil {
+		return nil, err
 	}
 	if err := s.validateCredentialLink(ctx, app.RegistryCredentialID, app.RegistryType); err != nil {
 		return nil, err

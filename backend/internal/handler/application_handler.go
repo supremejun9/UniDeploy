@@ -36,6 +36,11 @@ type CreateApplicationRequest struct {
 	RegistryURL          string `json:"registry_url" example:"https://harbor.example.com/team"`
 	RegistryProject      string `json:"registry_project" example:"team"`
 	RegistryCredentialID string `json:"registry_credential_id" example:"c1b2c3d4-..."`
+	// DockerfileSource 三选一：repo（仓库内，默认）/ template（平台模板）/ inline（自定义内容）
+	DockerfileSource    string            `json:"dockerfile_source" example:"repo"`
+	BuildTemplateID     string            `json:"build_template_id" example:"t1b2c3d4-..."`
+	BuildTemplateParams map[string]string `json:"build_template_params"`
+	DockerfileInline    string            `json:"dockerfile_inline"`
 }
 
 type UpdateApplicationRequest struct {
@@ -49,6 +54,10 @@ type UpdateApplicationRequest struct {
 	RegistryURL          *string `json:"registry_url" example:"https://harbor.example.com/team"`
 	RegistryProject      *string `json:"registry_project" example:"team"`
 	RegistryCredentialID *string `json:"registry_credential_id" example:"c1b2c3d4-..."`
+	DockerfileSource     *string            `json:"dockerfile_source" example:"template"`
+	BuildTemplateID      *string            `json:"build_template_id" example:"t1b2c3d4-..."`
+	BuildTemplateParams  *map[string]string `json:"build_template_params"`
+	DockerfileInline     *string            `json:"dockerfile_inline"`
 }
 
 // requireVisible 归属判定（R01）：应用不存在或当前用户（非 admin）无归属时统一 404
@@ -208,6 +217,10 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		RegistryURL:          req.RegistryURL,
 		RegistryProject:      req.RegistryProject,
 		RegistryCredentialID: req.RegistryCredentialID,
+		DockerfileSource:     req.DockerfileSource,
+		BuildTemplateID:      req.BuildTemplateID,
+		BuildTemplateParams:  req.BuildTemplateParams,
+		DockerfileInline:     req.DockerfileInline,
 	}, user.Username, user.ID)
 	if err != nil {
 		response.Fail(c, err)
@@ -281,6 +294,10 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 		RegistryURL:          req.RegistryURL,
 		RegistryProject:      req.RegistryProject,
 		RegistryCredentialID: req.RegistryCredentialID,
+		DockerfileSource:     req.DockerfileSource,
+		BuildTemplateID:      req.BuildTemplateID,
+		BuildTemplateParams:  req.BuildTemplateParams,
+		DockerfileInline:     req.DockerfileInline,
 	})
 	if err != nil {
 		response.Fail(c, err)
