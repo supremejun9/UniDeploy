@@ -203,3 +203,14 @@ describe('接管应用登记', () => {
   expect(screen.queryByRole('button',{name:'登记到应用管理'})).not.toBeInTheDocument()
  })
 })
+
+describe('毕业状态展示', () => {
+  it('graduated_at 非空时状态列显示已归属并带跳过回滚提示', async () => {
+    const d = detail({ taskStatus: 'success', itemStatus: 'success', argoName: 'office-bpm-kr' })
+    d.items[0].graduated_at = '2026-11-20T10:00:00Z'
+    vi.mocked(getTakeoverTask).mockResolvedValue(d)
+    renderPage()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByText('已归属')).toBeInTheDocument()
+  })
+})

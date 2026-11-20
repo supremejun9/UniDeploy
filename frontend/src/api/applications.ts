@@ -101,6 +101,11 @@ export async function deleteApplication(id: string, cleanupArgo = false): Promis
   await client.delete(`/v1/applications/${id}`, { data: { cleanup_argo: cleanupArgo } })
 }
 
+// 毕业手动入口：接管登记的绑定转移为 GitOps（批次 A），ArgoCD/模板仓资源归应用生命周期
+export async function graduateApplication(id: string): Promise<void> {
+  await client.post(`/v1/applications/${id}/graduate`)
+}
+
 // 应用在管 ArgoCD Application（删除确认展示）：按部署记录聚合
 export interface ManagedArgoApp {
   name: string

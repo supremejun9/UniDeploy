@@ -21,7 +21,10 @@ export default function GitOpsSourceCard({ app, argocdUrl }: GitOpsSourceCardPro
       '')
     : ''
   const argoProject = app.takeover ? app.takeover.project : boundEnv
-  const argoApp = app.takeover ? app.takeover.argocd_application : boundEnv ? `${app.name}-${boundEnv}` : ''
+  // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装（与后端部署命名一致）
+  const argoApp = app.takeover
+    ? app.takeover.argocd_application
+    : (binding?.argocd_application ?? (boundEnv ? `${app.name}-${boundEnv}` : ''))
 
   return (
     <GlassCard

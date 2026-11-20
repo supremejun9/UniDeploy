@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
+import { Alert, Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
   deleteApplication,
@@ -201,12 +201,20 @@ export default function ApplicationListPage() {
       dataIndex: 'dockerfile_path',
       width: 120,
       responsive: ['md'],
-      render: (v: string, record: Application) =>
-        record.takeover || !v ? (
-          <span style={{ color: ui.textTertiary }}>未配置</span>
+      render: (v: string, record: Application) => {
+        // 接管放开后与普通应用同源：repo 显路径，template/inline 显来源
+        const text =
+          record.dockerfile_source === 'template'
+            ? '平台模板'
+            : record.dockerfile_source === 'inline'
+              ? '自定义'
+              : v
+        return text ? (
+          <span style={{ ...monoText, color: ui.textSecondary }}>{text}</span>
         ) : (
-          <span style={{ ...monoText, color: ui.textSecondary }}>{v}</span>
-        ),
+          <span style={{ color: ui.textTertiary }}>未配置</span>
+        )
+      },
     },
     {
       title: '运行副本 (Ready)',
@@ -418,6 +426,19 @@ export default function ApplicationListPage() {
         }}
       >
         <p>软删除后历史部署数据将保留用于审计。</p>
+        {deleting?.takeover?.status === 'registered' && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message="该应用处于接管登记中"
+            description={
+              cleanupArgo
+                ? '将退出接管：删除绑定的 ArgoCD Application 与模板仓 values 文件（共享 chart 保留），随后删除应用；任一清理失败会中止并可重试。'
+                : '不勾选清理将仅删除平台记录，ArgoCD Application 与模板仓文件会留孤儿，需人工到 ArgoCD/模板仓清理。'
+            }
+          />
+        )}
         {(managedApps?.length ?? 0) > 0 && (
           <>
             <Table
@@ -440,7 +461,9 @@ export default function ApplicationListPage() {
           onChange={(e) => setCleanupArgo(e.target.checked)}
           style={{ marginTop: 12 }}
         >
-          同时删除对应 ArgoCD 应用（保留集群工作负载）
+          {deleting?.takeover?.status === 'registered'
+            ? '退出接管并清理（删绑定 ArgoCD Application + 模板仓 values，保留集群工作负载）'
+            : '同时删除对应 ArgoCD 应用（保留集群工作负载）'}
         </Checkbox>
       </Modal>
     </div>

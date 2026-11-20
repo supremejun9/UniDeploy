@@ -299,3 +299,94 @@ describe('资源限制列对残缺快照的容错', () => {
     expect(screen.getByText('未同步')).toBeInTheDocument()
   })
 })
+
+describe('列表 Dockerfile 列', () => {
+  it('接管应用 repo 来源显示 Dockerfile 路径（不再恒显未配置）', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({
+          takeover: {
+            status: 'registered',
+            environment_id: 'env-1',
+            namespace: 'ns',
+            argocd_application: 'app-a-dev',
+            project: 'dev',
+            repo_url: 'https://git.example.com/devops/gitops-configs.git',
+            revision: 'master',
+            chart_path: 'templates/java-springboot',
+            values_path: 'apps/dev/app-a/values.yaml',
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('/Dockerfile')).toBeInTheDocument()
+  })
+
+  it('template 来源显示平台模板', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ dockerfile_source: 'template', dockerfile_path: '' })],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('平台模板')).toBeInTheDocument()
+  })
+
+  it('无任何来源显示未配置', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ dockerfile_source: undefined, dockerfile_path: '' })],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    const rows = await screen.findAllByText('未配置')
+    expect(rows.length).toBeGreaterThan(0)
+  })
+})
+
+describe('接管 registered 应用的删除弹窗', () => {
+  beforeEach(() => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({
+          takeover: {
+            status: 'registered',
+            environment_id: 'env-1',
+            namespace: 'ns',
+            argocd_application: 'app-a-dev',
+            project: 'dev',
+            repo_url: 'https://git.example.com/devops/gitops-configs.git',
+            revision: 'master',
+            chart_path: 'templates/java-springboot',
+            values_path: 'apps/dev/app-a/values.yaml',
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    vi.mocked(listManagedArgoApps).mockResolvedValue([])
+    vi.mocked(deleteApplication).mockResolvedValue(undefined)
+  })
+
+  it('registered 应用弹窗明示退出接管语义，勾选文案切换为退出接管', async () => {
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await screen.findByText('该应用处于接管登记中')).toBeInTheDocument()
+    // 不勾清理 → 孤儿明示；勾选 → 退出接管级联文案
+    expect(within(dialog).getByText(/ArgoCD Application 与模板仓文件会留孤儿/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('checkbox', { name: /退出接管并清理/ })).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /退出接管并清理/ }))
+    expect(within(dialog).getByText(/删除绑定的 ArgoCD Application 与模板仓 values 文件/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: /删\s*除/ }))
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledWith('a1', true))
+  })
+})

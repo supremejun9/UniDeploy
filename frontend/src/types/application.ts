@@ -32,6 +32,8 @@ export interface Application {
     values_path: string
     environment_id?: string
     namespace?: string
+    // 接管毕业迁移时保留的既有 ArgoCD 应用名；普通新建应用为空（前端按 {app}-{环境名} 拼装）
+    argocd_application?: string
   }
   // 列表接口装配的部署位置；详情等接口可能不带
   deployment_locations?: DeploymentLocation[]

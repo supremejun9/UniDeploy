@@ -118,6 +118,8 @@ export interface TakeoverTaskItem {
   sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | ''
   sync_error?: string
   synced_at?: string | null
+  /** 毕业时间（批次 A）：归属转移后 ArgoCD/模板仓资源归应用生命周期，整批回滚跳过 */
+  graduated_at?: string | null
   created_at: string
   updated_at: string
   finished_at: string | null

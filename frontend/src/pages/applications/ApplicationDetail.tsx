@@ -122,7 +122,9 @@ export default function ApplicationDetailPage() {
     const envId = binding?.environment_id ?? runtimeQuery.data?.[0]?.environment_id
     const env = envs.find((e) => e.id === envId)
     if (!env?.argocd_url || !app) return undefined
+    // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装
     const argoAppName = app.takeover?.argocd_application
+      ?? app.gitops?.argocd_application
       ?? (runtimeQuery.data?.[0]?.environment_name ? `${app.name}-${runtimeQuery.data[0].environment_name}` : '')
     return argoAppName
       ? `${env.argocd_url.replace(/\/+$/, '')}/applications/${argoAppName}`

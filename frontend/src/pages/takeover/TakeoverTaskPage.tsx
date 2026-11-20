@@ -229,7 +229,11 @@ export default function TakeoverTaskPage() {
       title: '状态',
       dataIndex: 'status',
       width: '12%',
-      render: (v: TakeoverStatus, record) => v === 'success' ? (
+      render: (v: TakeoverStatus, record) => record.graduated_at ? (
+        <Tooltip title={`已毕业（${record.graduated_at}）：ArgoCD/模板仓资源归应用生命周期管理，整批回滚跳过该项`}>
+          <Tag color="purple">已归属</Tag>
+        </Tooltip>
+      ) : v === 'success' ? (
         record.sync_status === 'pending' ? <Tag color="warning">已接管，未同步</Tag> :
         record.sync_status === 'syncing' ? <Tag color="processing">已接管，同步中</Tag> :
         record.sync_status === 'failed' ? <Tag color="error">已接管，同步失败</Tag> :
