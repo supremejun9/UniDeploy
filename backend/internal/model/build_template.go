@@ -46,7 +46,7 @@ type BuildTemplate struct {
 	// BUILD_BASE_IMAGE / RUNTIME_BASE_IMAGE（基础镜像库下拉快照）
 	Content string `gorm:"type:text;not null" json:"content"`
 	// IsBuiltin 内置 seed 模板标记：内置模板不可删除，可编辑出 v2+
-	IsBuiltin bool `gorm:"column:is_builtin;not null;default:false" json:"is_builtin"`
+	IsBuiltin bool   `gorm:"column:is_builtin;not null;default:false" json:"is_builtin"`
 	Remarks   string `gorm:"size:500;not null;default:''" json:"remarks,omitempty"`
 	CreatedBy string `gorm:"size:255;not null;default:''" json:"created_by"`
 

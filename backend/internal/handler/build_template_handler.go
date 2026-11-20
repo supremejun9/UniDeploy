@@ -19,19 +19,19 @@ func NewBuildTemplateHandler(svc *service.BuildTemplateService) *BuildTemplateHa
 }
 
 type CreateBuildTemplateRequest struct {
-	Name         string                        `json:"name" binding:"required" example:"java-springboot"`
-	Category     string                        `json:"category" example:"java-springboot"`
-	ParamsSchema []model.BuildTemplateParam    `json:"params_schema"`
-	Content      string                        `json:"content" binding:"required"`
-	Remarks      string                        `json:"remarks" example:"内置：Spring Boot 单模块 jar"`
+	Name         string                     `json:"name" binding:"required" example:"java-springboot"`
+	Category     string                     `json:"category" example:"java-springboot"`
+	ParamsSchema []model.BuildTemplateParam `json:"params_schema"`
+	Content      string                     `json:"content" binding:"required"`
+	Remarks      string                     `json:"remarks" example:"内置：Spring Boot 单模块 jar"`
 }
 
 type UpdateBuildTemplateRequest struct {
-	Name         *string                       `json:"name"`
-	Category     *string                       `json:"category"`
-	ParamsSchema *[]model.BuildTemplateParam   `json:"params_schema"`
-	Content      *string                       `json:"content"`
-	Remarks      *string                       `json:"remarks"`
+	Name         *string                     `json:"name"`
+	Category     *string                     `json:"category"`
+	ParamsSchema *[]model.BuildTemplateParam `json:"params_schema"`
+	Content      *string                     `json:"content"`
+	Remarks      *string                     `json:"remarks"`
 }
 
 type PreviewBuildTemplateRequest struct {

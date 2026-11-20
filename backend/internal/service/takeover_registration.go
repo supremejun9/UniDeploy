@@ -118,3 +118,46 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID, envNa
 	}
 	return b, nil
 }
+
+// ExitRegistration 单应用退出接管（registered 两段式删除第二段的资源清理）：
+// 删绑定 ArgoCD Application 与模板仓 values 三件套（共享 chart 不删），
+// 登记置 rolled_back、item 置 rolled_back 保留批次留痕。
+// 任一外部清理失败即返回错误，调用方保持应用未删、用户处理后可重试
+func (s *TakeoverService) ExitRegistration(ctx context.Context, app *model.Application) error {
+	b := app.Takeover
+	if b == nil || b.Status != model.TakeoverBindingStatusRegistered {
+		return nil
+	}
+	mgr, writer, err := s.rollbackTargets(ctx, b.EnvironmentID)
+	if err != nil {
+		return errx.Conflict("读取接管资源所属环境/模板仓失败，应用未删除: " + err.Error())
+	}
+	envName, err := s.envNameByID(ctx, b.EnvironmentID)
+	if err != nil {
+		return errx.Conflict("解析接管绑定环境失败，应用未删除: " + err.Error())
+	}
+	if b.ArgoCDApplication != "" {
+		if err := takeover.RollbackTakeoverApplication(ctx, mgr, b.ArgoCDApplication); err != nil {
+			// ArgoCD 对不存在的应用可能返回隐藏存在性的 403 而非 404，
+			// 用项目级存在性判定区分"已被外部清理"与"真正权限不足"
+			project := b.Project
+			if project == "" {
+				project = envName
+			}
+			has, herr := mgr.Has(ctx, b.ArgoCDApplication, project)
+			if herr != nil || has {
+				return errx.Conflict("清理接管 ArgoCD Application 失败（" + b.ArgoCDApplication + "）: " + err.Error())
+			}
+		}
+	}
+	if _, err := writer.DeleteAppFiles(ctx, envName, app.Name); err != nil {
+		return errx.Conflict("清理模板仓接管文件失败，应用未删除: " + err.Error())
+	}
+	if err := s.takeoverRepo.MarkRegistrationRolledBack(ctx, app.ID); err != nil {
+		return errx.Conflict("接管资源已清理，但应用登记状态更新失败，请重试删除: " + err.Error())
+	}
+	if err := s.takeoverRepo.MarkItemsRolledBack(ctx, app.ID); err != nil {
+		return errx.Conflict("接管资源已清理，但批次留痕更新失败: " + err.Error())
+	}
+	return nil
+}

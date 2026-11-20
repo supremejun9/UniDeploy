@@ -54,6 +54,8 @@ type DeploymentService struct {
 	// 单实例/leader off 不装配，保持本地轮询现状。事件链路延迟最多让
 	// 终态收敛慢一拍，正确性由条件写 UpdateStatusIfActive 兜底
 	pollingGate func() bool
+	// graduator 接管毕业执行器（可选装配）：部署成功终态后自动归属转移
+	graduator TakeoverGraduator
 	// inflight 全局执行信号量（批次 3.5）：并发执行上限，超出的受理记录在后台链
 	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
 	// 见 spec 风险对策）。nil = 不限流（未装配/显式置 0）
@@ -110,6 +112,15 @@ func (s *DeploymentService) SetEvents(e *repository.PlatformEventRepository) {
 // 部署轮询，非 leader 副本请求路径直接返回（leader 消费部署事件拉起）；
 // 单实例/leader off 不装配，行为不变
 func (s *DeploymentService) SetPollingGate(g func() bool) { s.pollingGate = g }
+
+// TakeoverGraduator 接管毕业执行器（ApplicationService 实现，main 装配）：
+// 接管应用部署成功后自动归属转移（毕业）
+type TakeoverGraduator interface {
+	Graduate(ctx context.Context, applicationID string) (*model.Application, error)
+}
+
+// SetTakeoverGraduator 装配毕业执行器（可选）：未装配时接管应用部署成功不自动毕业
+func (s *DeploymentService) SetTakeoverGraduator(g TakeoverGraduator) { s.graduator = g }
 
 // SetStatusCacheTTLForTest 仅测试装配：覆盖状态缓存 TTL，
 // 集成测试用短 TTL（如 200ms）替代生产 4s，消除长 sleep 等待
@@ -365,6 +376,10 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		targetRevision, path = app.GitOps.Revision, app.GitOps.ChartPath
 	}
 	argoName := ArgoCDApplicationName(app.Name, env.Name)
+	// 毕业迁移保留的既有 ArgoCD 应用名：仅毕业绑定环境生效；新增环境始终标准命名
+	if app.GitOps != nil && app.GitOps.ArgoCDApplication != "" && app.GitOps.EnvironmentID == env.ID {
+		argoName = app.GitOps.ArgoCDApplication
+	}
 	namespace := app.DeploymentNamespace()
 	if app.Takeover != nil {
 		if err := validateTakeoverEnvironment(app, env); err != nil {
@@ -1888,11 +1903,34 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 		s.settleRollbackHistory(ctx, record)
 	}
 	s.publishTerminalEvent(recordID, status)
+	if status == model.DeploymentStatusSuccess {
+		s.graduateTakeoverOnSuccess(ctx, recordID)
+	}
 	if message != "" {
 		logger.L.Warn("部署结束", zap.String("deployment", recordID), zap.String("status", status), zap.String("message", message))
 	} else {
 		logger.L.Info("部署结束", zap.String("deployment", recordID), zap.String("status", status))
 	}
+}
+
+// graduateTakeoverOnSuccess 接管应用部署成功自动毕业（拍板：首次发布成功即归属转移）。
+// 毕业失败仅记日志，不改变部署终态——可手动重试或详情页手动毕业；
+// 幂等由 Graduate 侧行锁判空保证（Webhook 先行与轮询兜底双路收敛重复触发安全）
+func (s *DeploymentService) graduateTakeoverOnSuccess(ctx context.Context, recordID string) {
+	if s.graduator == nil {
+		return
+	}
+	record, err := s.deploys.FindByID(ctx, recordID)
+	if err != nil {
+		logger.L.Warn("自动毕业前置加载部署记录失败", zap.String("deployment", recordID), zap.Error(err))
+		return
+	}
+	if _, err := s.graduator.Graduate(ctx, record.ApplicationID); err != nil {
+		logger.L.Warn("接管应用自动毕业失败，可在应用详情手动重试",
+			zap.String("deployment", recordID), zap.String("application", record.ApplicationID), zap.Error(err))
+		return
+	}
+	logger.L.Info("接管应用部署成功已自动毕业", zap.String("application", record.ApplicationID))
 }
 
 // 接管记录使用当前匹配的绑定命名空间，兼容早期误存应用名的记录；

@@ -254,3 +254,121 @@ func TestTakeoverListNoStaleWriteSideEffect(t *testing.T) {
 		}
 	})
 }
+
+// TestDeleteRegisteredTakeoverCleanup registered 接管应用勾选清理删除：
+// 退出接管（删绑定 ArgoCD/模板仓文件、item 置 rolled_back）后软删应用
+func TestDeleteRegisteredTakeoverCleanup(t *testing.T) {
+	fx := newTakeoverFixture(t, "tk-del-clean",
+		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
+	)
+	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
+	waitTaskDone(t, fx.server, taskID)
+
+	var app model.Application
+	if err := testDB.Where("name = ?", "office-bpm").First(&app).Error; err != nil {
+		t.Fatalf("读取接管应用失败: %v", err)
+	}
+	requireEnvelope(t, doRequest(t, fx.server, http.MethodDelete, "/api/v1/applications/"+app.ID, adminTok,
+		map[string]any{"cleanup_argo": true}), http.StatusOK, 0)
+
+	if fx.argo.Has("office-bpm-tk-del-clean") {
+		t.Fatal("cleanup=true 应删除绑定 ArgoCD Application")
+	}
+	for path := range fx.gl.Files() {
+		if strings.HasPrefix(path, "apps/"+fx.envName+"/office-bpm/") {
+			t.Fatalf("cleanup=true 应删除模板仓接管文件，仍存在 %s", path)
+		}
+	}
+	after := getTaskView(t, fx.server, taskID)
+	item := after.Items[itemByName(t, after, "office-bpm")]
+	if item.Status != "rolled_back" {
+		t.Fatalf("删除后 item 应置 rolled_back 保批次留痕: %+v", item)
+	}
+	w := doRequest(t, fx.server, http.MethodDelete, "/api/v1/applications/"+app.ID, adminTok,
+		map[string]any{"cleanup_argo": true})
+	if w.Code == http.StatusOK {
+		t.Fatalf("应用已删不应重复删除成功: %s", w.Body.String())
+	}
+}
+
+// TestDeleteRegisteredTakeoverKeepOrphan registered 不勾清理删除：
+// 与普通应用同语义软删，ArgoCD/模板仓资源留孤儿（前端弹窗明示）
+func TestDeleteRegisteredTakeoverKeepOrphan(t *testing.T) {
+	fx := newTakeoverFixture(t, "tk-del-keep",
+		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
+	)
+	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
+	waitTaskDone(t, fx.server, taskID)
+
+	var app model.Application
+	if err := testDB.Where("name = ?", "office-bpm").First(&app).Error; err != nil {
+		t.Fatalf("读取接管应用失败: %v", err)
+	}
+	requireEnvelope(t, doRequest(t, fx.server, http.MethodDelete, "/api/v1/applications/"+app.ID, adminTok,
+		map[string]any{"cleanup_argo": false}), http.StatusOK, 0)
+
+	if !fx.argo.Has("office-bpm-tk-del-keep") {
+		t.Fatal("cleanup=false 不应删除 ArgoCD Application")
+	}
+	found := false
+	for path := range fx.gl.Files() {
+		if strings.HasPrefix(path, "apps/"+fx.envName+"/office-bpm/") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("cleanup=false 不应删除模板仓接管文件")
+	}
+}
+
+// TestRollbackTaskSkipsGraduated 整批回滚跳过已毕业项：
+// 毕业应用的 ArgoCD/模板仓资源归应用生命周期管理，批量回滚不得触碰
+func TestRollbackTaskSkipsGraduated(t *testing.T) {
+	fx := newTakeoverFixture(t, "tk-grad-skip",
+		tkJavaApp("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm-jdk11:1.0.0"),
+	)
+	taskID := postExecute(t, fx, []string{"office-bpm"}, false)
+	waitTaskDone(t, fx.server, taskID)
+
+	// 模拟毕业（批次 A 执行器结果）：绑定迁 GitOps、清 takeover、item 置 graduated_at
+	var app model.Application
+	if err := testDB.Where("name = ?", "office-bpm").First(&app).Error; err != nil {
+		t.Fatalf("读取接管应用失败: %v", err)
+	}
+	app.GitOps = &model.GitOpsBinding{
+		EnvironmentID:     app.Takeover.EnvironmentID,
+		Namespace:         app.Takeover.Namespace,
+		RepoURL:           app.Takeover.RepoURL,
+		Revision:          app.Takeover.Revision,
+		ChartPath:         app.Takeover.ChartPath,
+		ValuesPath:        app.Takeover.ValuesPath,
+		ArgoCDApplication: app.Takeover.ArgoCDApplication,
+	}
+	app.Takeover = nil
+	if err := testDB.Model(&app).Select("GitOps", "Takeover").Updates(app).Error; err != nil {
+		t.Fatalf("模拟毕业失败: %v", err)
+	}
+	if err := testDB.Model(&model.TakeoverItem{}).Where("task_id = ?", taskID).
+		Update("graduated_at", time.Now()).Error; err != nil {
+		t.Fatalf("标记毕业失败: %v", err)
+	}
+
+	requireEnvelope(t, doRequest(t, fx.server, http.MethodPost, "/api/v1/takeover/tasks/"+taskID+"/rollback", adminTok, nil), http.StatusOK, 0)
+	after := getTaskView(t, fx.server, taskID)
+	item := after.Items[itemByName(t, after, "office-bpm")]
+	if item.Status != "success" {
+		t.Fatalf("已毕业项应保持 success 不被回滚: %+v", item)
+	}
+	if !fx.argo.Has("office-bpm-tk-grad-skip") {
+		t.Fatal("已毕业应用的 ArgoCD Application 应保留")
+	}
+	found := false
+	for path := range fx.gl.Files() {
+		if strings.HasPrefix(path, "apps/"+fx.envName+"/office-bpm/") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("已毕业应用的模板仓文件应保留")
+	}
+}

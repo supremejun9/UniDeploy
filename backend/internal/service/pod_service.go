@@ -172,6 +172,10 @@ func (s *PodService) podsForEnv(ctx context.Context, app *model.Application, env
 	// 接管应用改读绑定信息：ArgoCD 名与 namespace 以 takeover binding 为准
 	binding := takeoverBindingForEnv(app, env)
 	argocdName := ArgoCDApplicationName(app.Name, env.Name)
+	// 毕业迁移保留的既有 ArgoCD 名：工作负载标签沿用旧名，仅毕业绑定环境生效
+	if app.GitOps != nil && app.GitOps.ArgoCDApplication != "" && app.GitOps.EnvironmentID == env.ID {
+		argocdName = app.GitOps.ArgoCDApplication
+	}
 	namespace := app.DeploymentNamespace()
 	if binding != nil {
 		if binding.ArgoCDApplication != "" {

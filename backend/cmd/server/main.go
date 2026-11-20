@@ -153,6 +153,8 @@ func main() {
 			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
 	}
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
+	// 接管仓储共用：毕业（归属转移）落库与接管服务同仓
+	takeoverRepo := repository.NewTakeoverRepository(db)
 	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
 	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
 	deploySvc.SetPermissionService(permSvc)
@@ -393,9 +395,11 @@ func main() {
 			deploySvc.RefreshRegistryPullSecrets(refreshCtx, app)
 		}()
 	})
-	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
+	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
+	// registered 两段式删除第二段的接管资源清理（删除应用入口回调）
+	appSvc.SetTakeoverExit(takeoverSvc.ExitRegistration)
 
 	leaderDeps := leaderTaskDeps{
 		cfg:              cfg,
@@ -560,6 +564,10 @@ func main() {
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
 	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
 	appSvc.SetBuildTemplateRepository(buildTemplateRepo)
+	// 接管毕业（归属转移）：接管应用部署成功自动毕业 + 详情页手动毕业入口
+	appSvc.SetTakeoverRepository(takeoverRepo)
+	appSvc.SetPlatformEvents(eventRepo)
+	deploySvc.SetTakeoverGraduator(appSvc)
 
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
 	sqlDB, sqlDBErr := db.DB()

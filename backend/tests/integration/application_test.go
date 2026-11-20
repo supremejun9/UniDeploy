@@ -239,6 +239,8 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB))
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	takeoverSvc.SetApplicationRepository(appRepo)
+	// 对齐 main.go 生产装配：registered 两段式删除第二段的接管资源清理
+	appSvc.SetTakeoverExit(takeoverSvc.ExitRegistration)
 	return router.New(cfg, router.Handlers{
 		Auth:             handler.NewAuthHandler(cfg, authSvc),
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),

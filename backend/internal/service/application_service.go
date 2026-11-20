@@ -76,6 +76,14 @@ type ApplicationService struct {
 	// buildTemplates 构建模板仓储（可选装配）：template 模式保存与构建渲染校验；
 	// 未装配时 template 模式保存报错（防静默放行）
 	buildTemplates *repository.BuildTemplateRepository
+	// takeovers 接管仓储（可选装配）：毕业（归属转移）单事务落库；
+	// 未装配时毕业入口报错（防静默放行）
+	takeovers *repository.TakeoverRepository
+	// takeoverExit 单应用退出接管的资源清理回调（可选装配，main 指向 TakeoverService）：
+	// registered 两段式删除第二段删绑定 ArgoCD/模板仓文件；未装配时 cleanup 删除拒绝
+	takeoverExit func(context.Context, *model.Application) error
+	// events 平台事件总线（可选装配）：毕业发布 takeover.graduated 审计留痕
+	events *repository.PlatformEventRepository
 	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
 	// 同一应用并发触发只保留一个在跑，防列表请求风暴打爆 GitLab
 	snapshotRefreshMu      sync.Mutex
@@ -116,6 +124,21 @@ func NewApplicationService(
 // SetBuildTemplateRepository 装配构建模板仓储（main.go 可选装配）
 func (s *ApplicationService) SetBuildTemplateRepository(templates *repository.BuildTemplateRepository) {
 	s.buildTemplates = templates
+}
+
+// SetTakeoverRepository 装配接管仓储（main.go 可选装配，毕业落库依赖）
+func (s *ApplicationService) SetTakeoverRepository(takeovers *repository.TakeoverRepository) {
+	s.takeovers = takeovers
+}
+
+// SetTakeoverExit 装配单应用退出接管的资源清理回调（main.go 指向 TakeoverService.ExitRegistration）
+func (s *ApplicationService) SetTakeoverExit(f func(context.Context, *model.Application) error) {
+	s.takeoverExit = f
+}
+
+// SetPlatformEvents 装配平台事件总线（main.go 可选装配，毕业审计留痕依赖）
+func (s *ApplicationService) SetPlatformEvents(events *repository.PlatformEventRepository) {
+	s.events = events
 }
 
 type CreateApplicationInput struct {
@@ -505,12 +528,18 @@ func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApp
 		return err
 	}
 	if app.Takeover != nil {
-		// registered：GitOps 资源(ArgoCD Application + 模板仓文件)仍然在管，
-		// 直接删除会留下无主资源；正规退出路径是接管任务整批回滚
-		if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
-			return errx.Conflict("接管应用由 GitOps 管理，请先通过接管任务整批回滚后再删除")
+		// registered：勾选清理时先退出接管（删绑定 ArgoCD Application + 模板仓
+		// values 三件套，共享 chart 不删），任一失败即中止、应用保持未删可重试；
+		// 不勾清理则与普通应用同语义软删（ArgoCD/模板仓资源留孤儿，前端弹窗明示）；
+		// rolled_back：外部资源已清理，删除记录以释放应用名（允许重新接管）
+		if app.Takeover.Status == model.TakeoverBindingStatusRegistered && in.CleanupArgo {
+			if s.takeoverExit == nil {
+				return errx.ServiceUnavailable("接管退出清理未装配，应用未删除")
+			}
+			if err := s.takeoverExit(ctx, app); err != nil {
+				return err
+			}
 		}
-		// rolled_back：ArgoCD 与模板仓文件已清理，删除记录以释放应用名（允许重新接管）
 	}
 	// 两段式第二段：勾选清理时先删各环境在管 ArgoCD Application；
 	// 任一失败即中止，应用保持未删，用户处理后可重试

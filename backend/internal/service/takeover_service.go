@@ -730,6 +730,12 @@ func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*mod
 	var rollbackFailed int
 	for i := range items {
 		item := &items[i]
+		// 已毕业（归属转移）项跳过：ArgoCD/模板仓资源已归应用生命周期管理，
+		// 批量回滚误删会破坏在管应用；毕业状态由 item.graduated_at 标记
+		if item.GraduatedAt != nil {
+			logger.L.Info("整批回滚跳过已毕业项", zap.String("item", item.AppName))
+			continue
+		}
 		// 仅回滚已产生实际变更的项（成功接管或成功写入）；skipped/失败未接管无需回滚
 		if item.Status != model.TakeoverStatusSuccess && item.Status != model.TakeoverStatusFailed {
 			continue

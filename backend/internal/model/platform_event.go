@@ -24,6 +24,8 @@ const (
 	// 高频低价值日志事件不落 platform_events（直接 SSE），状态事件落库供离线补偿
 	TopicPipelineNodeStatus = "pipeline.node_status"
 	TopicPipelineNodeLog    = "pipeline.node_log"
+	// TopicTakeoverGraduated 接管应用毕业（归属转移）：部署成功自动/手动确认触发
+	TopicTakeoverGraduated = "takeover.graduated"
 )
 
 // 事件聚合类型
@@ -31,6 +33,7 @@ const (
 	AggregateDeployment = "deployment"
 	AggregateApproval   = "approval"
 	AggregatePipeline   = "pipeline"
+	AggregateTakeover   = "takeover"
 )
 
 // 平台事件分发状态（与通知 outbox 状态语义一致）

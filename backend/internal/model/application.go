@@ -30,6 +30,9 @@ type GitOpsBinding struct {
 	Revision      string `json:"revision"`
 	ChartPath     string `json:"chart_path"`
 	ValuesPath    string `json:"values_path"`
+	// ArgoCDApplication 既有 ArgoCD 应用名（可选，接管毕业迁移时保留旧名避免删建迁移）；
+	// 空值走标准命名 应用名-环境名。仅毕业绑定环境生效，新增环境始终标准命名
+	ArgoCDApplication string `json:"argocd_application,omitempty"`
 }
 
 // DeploymentNamespace preserves the legacy app-name default for existing applications.
@@ -104,8 +107,8 @@ type Application struct {
 	RegistryURL     string `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
 	// RegistryProject 应用表单选择的镜像仓库项目/组织：harbor 为项目名，huaweicloud_swr 为组织名；
 	// 保存时据此派生 registry_url，仅作回显与审计保留
-	RegistryProject      string         `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
-	RegistryCredentialID string         `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
+	RegistryProject      string `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
+	RegistryCredentialID string `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
 	// DockerfileSource 三选一：repo（仓库内 Dockerfile，默认）/ template（平台模板+参数）/
 	// inline（自定义内容存平台）；空值按 repo 处理（存量应用零迁移）
 	DockerfileSource string `gorm:"column:dockerfile_source;size:20;default:'repo'" json:"dockerfile_source"`
@@ -115,11 +118,11 @@ type Application struct {
 	// BuildTemplateParams 模板参数（保存时按模板 schema 校验）
 	BuildTemplateParams map[string]string `gorm:"serializer:json;type:jsonb;column:build_template_params" json:"build_template_params,omitempty"`
 	// DockerfileInline inline 模式的 Dockerfile 全文
-	DockerfileInline string `gorm:"column:dockerfile_inline;type:text;default:''" json:"dockerfile_inline,omitempty"`
-	CreatedBy        string `gorm:"column:created_by;size:255;not null" json:"created_by"`
-	CreatedAt            time.Time      `json:"created_at"`
-	UpdatedAt            time.Time      `json:"updated_at"`
-	DeletedAt            gorm.DeletedAt `gorm:"index" json:"-"`
+	DockerfileInline string         `gorm:"column:dockerfile_inline;type:text;default:''" json:"dockerfile_inline,omitempty"`
+	CreatedBy        string         `gorm:"column:created_by;size:255;not null" json:"created_by"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	DeletedAt        gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type ApplicationDeploymentConfig struct {

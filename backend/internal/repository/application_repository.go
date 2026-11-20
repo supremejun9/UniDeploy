@@ -148,6 +148,13 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 			deployed[p.ApplicationID] = append(deployed[p.ApplicationID], p)
 			addEnv(p.EnvironmentID)
 		}
+		// 无部署记录的 GitOps 应用位置回退绑定环境（毕业转移应用详情页名称展示）
+		for i := range items {
+			app := &items[i]
+			if app.Takeover == nil && len(deployed[app.ID]) == 0 && app.GitOps != nil {
+				addEnv(app.GitOps.EnvironmentID)
+			}
+		}
 	}
 	envNames := map[string]string{}
 	if len(envIDs) > 0 {
@@ -182,6 +189,15 @@ func (r *ApplicationRepository) attachDeploymentLocations(ctx context.Context, i
 					EnvironmentID:   envID,
 					EnvironmentName: envNames[envID],
 					Namespace:       namespace,
+				})
+			}
+			// 无部署记录的 GitOps 应用（如接管毕业转移）：位置由绑定决定，
+			// 否则详情页环境/命名空间回退显示裸 ID
+			if len(locs) == 0 && app.GitOps != nil {
+				locs = append(locs, model.DeploymentLocation{
+					EnvironmentID:   app.GitOps.EnvironmentID,
+					EnvironmentName: envNames[app.GitOps.EnvironmentID],
+					Namespace:       app.GitOps.Namespace,
 				})
 			}
 		}

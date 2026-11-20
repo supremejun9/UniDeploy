@@ -47,12 +47,12 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 		return nil, fmt.Errorf("Application 的 project 不能为空（按环境名派生）")
 	}
 	manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
-		Name:                 cfg.Name,
-		Project:              cfg.Project,
-		SystemNamespace:      cfg.SystemNamespace,
-		RepoURL:              cfg.RepoURL,
-		TargetRevision:       cfg.Branch,
-		Path:                 "templates/" + cfg.TemplateName,
+		Name:            cfg.Name,
+		Project:         cfg.Project,
+		SystemNamespace: cfg.SystemNamespace,
+		RepoURL:         cfg.RepoURL,
+		TargetRevision:  cfg.Branch,
+		Path:            "templates/" + cfg.TemplateName,
 		// valueFiles 相对 chart path（templates/<tpl>，两层）解析，../../ 回到仓库根，
 		// 与 values 所在目录深度无关
 		ValuesFiles:          []string{"../../" + cfg.ValuesPath},

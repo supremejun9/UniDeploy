@@ -44,16 +44,16 @@ type CreateApplicationRequest struct {
 }
 
 type UpdateApplicationRequest struct {
-	Name                 *string `json:"name" example:"user-service"`
-	GitRepo              *string `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
-	DockerfilePath       *string `json:"dockerfile_path" example:"/build/Dockerfile"`
-	DefaultReplicas      *int    `json:"default_replicas" example:"2"`
-	CPULimit             *string `json:"cpu_limit" example:"1000m"`
-	MemoryLimit          *string `json:"memory_limit" example:"2Gi"`
-	RegistryType         *string `json:"registry_type" example:"harbor"`
-	RegistryURL          *string `json:"registry_url" example:"https://harbor.example.com/team"`
-	RegistryProject      *string `json:"registry_project" example:"team"`
-	RegistryCredentialID *string `json:"registry_credential_id" example:"c1b2c3d4-..."`
+	Name                 *string            `json:"name" example:"user-service"`
+	GitRepo              *string            `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
+	DockerfilePath       *string            `json:"dockerfile_path" example:"/build/Dockerfile"`
+	DefaultReplicas      *int               `json:"default_replicas" example:"2"`
+	CPULimit             *string            `json:"cpu_limit" example:"1000m"`
+	MemoryLimit          *string            `json:"memory_limit" example:"2Gi"`
+	RegistryType         *string            `json:"registry_type" example:"harbor"`
+	RegistryURL          *string            `json:"registry_url" example:"https://harbor.example.com/team"`
+	RegistryProject      *string            `json:"registry_project" example:"team"`
+	RegistryCredentialID *string            `json:"registry_credential_id" example:"c1b2c3d4-..."`
 	DockerfileSource     *string            `json:"dockerfile_source" example:"template"`
 	BuildTemplateID      *string            `json:"build_template_id" example:"t1b2c3d4-..."`
 	BuildTemplateParams  *map[string]string `json:"build_template_params"`
@@ -299,6 +299,30 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 		BuildTemplateParams:  req.BuildTemplateParams,
 		DockerfileInline:     req.DockerfileInline,
 	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, app)
+}
+
+// Graduate
+//
+//	@Summary		接管应用毕业（归属转移）
+//	@Description	绑定六元组迁 GitOps 并清接管标记，此后与普通应用一致；不可逆。
+//					前置校验镜像仓库类型/凭证/地址（毕业后 Tag 列表与构建依赖）；
+//					仅应用 owner 与 admin 可操作
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string				true	"应用 ID（UUID）"
+//	@Success		200	{object}	response.Envelope	"毕业后的应用"
+//	@Router			/applications/{id}/graduate [post]
+func (h *ApplicationHandler) Graduate(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	app, err := h.svc.Graduate(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		response.Fail(c, err)
 		return

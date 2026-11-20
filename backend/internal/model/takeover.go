@@ -86,6 +86,15 @@ type TakeoverItem struct {
 	SyncStatus string     `gorm:"column:sync_status;size:24;not null;default:''" json:"sync_status"`
 	SyncError  string     `gorm:"column:sync_error;type:text" json:"sync_error"`
 	SyncedAt   *time.Time `gorm:"column:synced_at" json:"synced_at"`
+	// 毕业快照：登记时反推的绑定元组（item 自持）。应用毕业后 app.takeover 清空，
+	// 审计回溯与批次展示仍依赖这里的留痕
+	RepoURL       string `gorm:"column:repo_url;size:500;not null;default:''" json:"repo_url,omitempty"`
+	Revision      string `gorm:"column:revision;size:100;not null;default:''" json:"revision,omitempty"`
+	ChartPath     string `gorm:"column:chart_path;size:255;not null;default:''" json:"chart_path,omitempty"`
+	ValuesPath    string `gorm:"column:values_path;size:255;not null;default:''" json:"values_path,omitempty"`
+	EnvironmentID string `gorm:"column:environment_id;size:64" json:"environment_id,omitempty"`
+	// GraduatedAt 归属转移（毕业）时间；nil=尚未毕业
+	GraduatedAt *time.Time `gorm:"column:graduated_at" json:"graduated_at,omitempty"`
 
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`

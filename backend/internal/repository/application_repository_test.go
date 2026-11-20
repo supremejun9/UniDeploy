@@ -157,6 +157,32 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 	})
 
+	t.Run("GitOps 应用无部署记录回退绑定位置", func(t *testing.T) {
+		envName := fmt.Sprintf("ut-loc-env-g-%d", time.Now().UnixNano())
+		app, env := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-gitops-%d", time.Now().UnixNano()), envName, false, nil)
+		if err := db.Model(app).Updates(map[string]any{"gitops": &model.GitOpsBinding{
+			EnvironmentID: env.ID,
+			Namespace:     "ns-gitops",
+			RepoURL:       "https://git.example/config.git",
+			Revision:      "master",
+			ChartPath:     "templates/generic",
+			ValuesPath:    "apps/x/values.yaml",
+		}}).Error; err != nil {
+			t.Fatalf("写 GitOps 绑定失败: %v", err)
+		}
+		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		saved := findByName(res.Items, app.Name)
+		if saved == nil || len(saved.DeploymentLocations) != 1 {
+			t.Fatalf("无部署记录的 GitOps 应用应装配绑定位置: %+v", saved)
+		}
+		if loc := saved.DeploymentLocations[0]; loc.EnvironmentID != env.ID || loc.EnvironmentName != envName || loc.Namespace != "ns-gitops" {
+			t.Fatalf("GitOps 应用部署位置不符: %+v", loc)
+		}
+	})
+
 	t.Run("按环境筛选", func(t *testing.T) {
 		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", EnvironmentID: normalEnv.ID, Page: 1, PageSize: 50})
 		if err != nil {

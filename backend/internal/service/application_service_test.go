@@ -128,18 +128,35 @@ func TestDeleteApplicationTakeoverGuards(t *testing.T) {
 	if err := db.Model(app).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Delete(ctx, app.ID, DeleteApplicationInput{}); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
-		t.Fatalf("registered 接管应用应拒绝删除,实际: %v", err)
-	}
-
-	rolled := model.TakeoverBinding{Status: "rolled_back", EnvironmentID: "env-x", Namespace: "ns", ArgoCDApplication: "ut-tk-del-zh"}
-	if err := db.Model(app).Select("takeover").Updates(&model.Application{Takeover: &rolled}).Error; err != nil {
-		t.Fatal(err)
-	}
+	// 批次 B 放开：registered 不勾清理与普通应用同语义软删（ArgoCD 资源留孤儿）
 	if err := svc.Delete(ctx, app.ID, DeleteApplicationInput{}); err != nil {
-		t.Fatalf("rolled_back 应用应允许删除释放应用名: %v", err)
+		t.Fatalf("registered 不勾清理应允许软删: %v", err)
 	}
 	if exists, _ := svc.apps.ExistsByName(ctx, "ut-tk-del", ""); exists {
+		t.Fatal("删除后应用名应已释放")
+	}
+
+	// registered 勾清理但退出回调未装配：拒绝（防静默留下孤儿 ArgoCD 资源）
+	app2, err := svc.Create(ctx, CreateApplicationInput{Name: "ut-tk-del2", GitRepo: "https://git.example.com/t/del2.git"}, "ut", "00000000-0000-0000-0000-00000000d009")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Where("id = ?", app2.ID).Delete(&model.Application{}) })
+	if err := db.Model(app2).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, app2.ID, DeleteApplicationInput{CleanupArgo: true}); err == nil || errx.Code(err) != errx.Code(errx.ServiceUnavailable("")) {
+		t.Fatalf("勾清理但接管退出未装配应拒绝删除,实际: %v", err)
+	}
+
+	rolled := model.TakeoverBinding{Status: "rolled_back", EnvironmentID: "env-x", Namespace: "ns", ArgoCDApplication: "ut-tk-del2-zh"}
+	if err := db.Model(app2).Select("takeover").Updates(&model.Application{Takeover: &rolled}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, app2.ID, DeleteApplicationInput{}); err != nil {
+		t.Fatalf("rolled_back 应用应允许删除释放应用名: %v", err)
+	}
+	if exists, _ := svc.apps.ExistsByName(ctx, "ut-tk-del2", ""); exists {
 		t.Fatal("删除后应用名应已释放")
 	}
 }
