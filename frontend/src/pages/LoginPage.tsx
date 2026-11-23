@@ -193,7 +193,7 @@ export default function LoginPage() {
                 或
               </Divider>
               <Button block href={oauth2LoginURL}>
-                企业 SSO（Keycloak）登录
+                企业 SSO 登录
               </Button>
             </>
           )}

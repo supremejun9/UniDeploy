@@ -3,7 +3,9 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
+	_ "github.com/unideploy/unideploy/internal/model" // Swagger response types
 	"github.com/unideploy/unideploy/internal/service"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
 )
 
@@ -49,6 +51,7 @@ func (h *PipelineApprovalHandler) GetNodeApproval(c *gin.Context) {
 }
 
 type PipelineApprovalActionRequest struct {
+	Attempt *int   `json:"attempt" binding:"required,gte=0" example:"0"`
 	Comment string `json:"comment" example:"LGTM"`
 }
 
@@ -62,19 +65,23 @@ type PipelineApprovalActionRequest struct {
 //	@Security		BearerAuth
 //	@Param			runId		path		string											true	"运行记录 ID（UUID）"
 //	@Param			nodeRunId	path		string											true	"运行节点 ID（UUID）"
-//	@Param			body		body		handler.PipelineApprovalActionRequest			false	"审批意见"
+//	@Param			body		body		handler.PipelineApprovalActionRequest			true	"审批轮次与意见"
+//	@Failure		400			{object}	response.ErrorEnvelope	"审批轮次无效"
 //	@Success		200			{object}	response.Envelope{data=model.PipelineApproval}	"成功"
 //	@Failure		403			{object}	response.ErrorEnvelope	"当前用户不在审批人列表中"
 //	@Failure		404			{object}	response.ErrorEnvelope	"运行节点或审批单不存在"
-//	@Failure		409			{object}	response.ErrorEnvelope	"审批已处理"
+//	@Failure		409			{object}	response.ErrorEnvelope	"审批轮次、运行状态或截止时间已变化"
 //	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval/approve [post]
 func (h *PipelineApprovalHandler) ApproveNode(c *gin.Context) {
 	if !h.requirePipelineRunVisible(c, c.Param("id")) {
 		return
 	}
 	var req PipelineApprovalActionRequest
-	_ = c.ShouldBindJSON(&req)
-	approval, err := h.svc.ApproveNode(c.Request.Context(), c.Param("id"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("审批请求必须包含有效的审批轮次，请刷新后重试"))
+		return
+	}
+	approval, err := h.svc.ApproveNode(c.Request.Context(), c.Param("id"), c.Param("nodeRunId"), middleware.GetUser(c), *req.Attempt, req.Comment)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -92,20 +99,23 @@ func (h *PipelineApprovalHandler) ApproveNode(c *gin.Context) {
 //	@Security		BearerAuth
 //	@Param			runId		path		string											true	"运行记录 ID（UUID）"
 //	@Param			nodeRunId	path		string											true	"运行节点 ID（UUID）"
-//	@Param			body		body		handler.PipelineApprovalActionRequest			true	"拒绝原因"
+//	@Param			body		body		handler.PipelineApprovalActionRequest			true	"审批轮次与拒绝原因"
 //	@Success		200			{object}	response.Envelope{data=model.PipelineApproval}	"成功"
 //	@Failure		400			{object}	response.ErrorEnvelope	"拒绝时必须填写原因"
 //	@Failure		403			{object}	response.ErrorEnvelope	"当前用户不在审批人列表中"
 //	@Failure		404			{object}	response.ErrorEnvelope	"运行节点或审批单不存在"
-//	@Failure		409			{object}	response.ErrorEnvelope	"审批已处理"
+//	@Failure		409			{object}	response.ErrorEnvelope	"审批轮次、运行状态或截止时间已变化"
 //	@Router			/api/v1/pipeline-runs/{runId}/nodes/{nodeRunId}/approval/reject [post]
 func (h *PipelineApprovalHandler) RejectNode(c *gin.Context) {
 	if !h.requirePipelineRunVisible(c, c.Param("id")) {
 		return
 	}
 	var req PipelineApprovalActionRequest
-	_ = c.ShouldBindJSON(&req)
-	approval, err := h.svc.RejectNode(c.Request.Context(), c.Param("id"), c.Param("nodeRunId"), middleware.GetUser(c), req.Comment)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("审批请求必须包含有效的审批轮次，请刷新后重试"))
+		return
+	}
+	approval, err := h.svc.RejectNode(c.Request.Context(), c.Param("id"), c.Param("nodeRunId"), middleware.GetUser(c), *req.Attempt, req.Comment)
 	if err != nil {
 		response.Fail(c, err)
 		return

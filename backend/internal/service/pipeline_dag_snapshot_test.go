@@ -28,7 +28,7 @@ func TestLoadRunGraphSnapshotImmutableAfterDefEdit(t *testing.T) {
 	}, ""); err != nil {
 		t.Fatalf("保存编排失败: %v", err)
 	}
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	runID, err := uuid.Parse(run.ID)
 	if err != nil {
 		t.Fatalf("运行 ID 非法: %v", err)
@@ -145,7 +145,7 @@ func TestLoadRunGraphLegacyNullSnapshotFallsBackToLiveDef(t *testing.T) {
 	}, ""); err != nil {
 		t.Fatalf("保存编排失败: %v", err)
 	}
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	runID, err := uuid.Parse(run.ID)
 	if err != nil {
 		t.Fatalf("运行 ID 非法: %v", err)
@@ -188,7 +188,7 @@ func TestLoadRunGraphLegacyNullSnapshotDeletedDefFails(t *testing.T) {
 	}, ""); err != nil {
 		t.Fatalf("保存编排失败: %v", err)
 	}
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	runID, err := uuid.Parse(run.ID)
 	if err != nil {
 		t.Fatalf("运行 ID 非法: %v", err)
@@ -241,7 +241,7 @@ func TestLoadRunGraphFreezesGraphVariables(t *testing.T) {
 	}
 
 	// 触发路径（startDAGBuild）已在 CreateRun 时合并 variables 进 run.Parameters
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	runID, err := uuid.Parse(run.ID)
 	if err != nil {
 		t.Fatalf("运行 ID 非法: %v", err)
@@ -292,8 +292,8 @@ func TestLoadRunGraphFreezesVariablesAtFirstLoad(t *testing.T) {
 	}, ""); err != nil {
 		t.Fatalf("保存编排失败: %v", err)
 	}
-	// newPendingRun 的 Parameters 只有 BRANCH（模拟旧触发路径未合并图级变量）
-	run := newPendingRun(t, repo, pipeline.ID)
+	// newPendingDAGRun 的 Parameters 只有 BRANCH（模拟旧触发路径未合并图级变量）
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	runID, err := uuid.Parse(run.ID)
 	if err != nil {
 		t.Fatalf("运行 ID 非法: %v", err)

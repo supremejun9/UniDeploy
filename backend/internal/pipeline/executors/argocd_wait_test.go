@@ -21,7 +21,6 @@ func argoWaitTaskContext() (*pipeline.TaskContext, *[]string, *map[string]string
 		NodeRunID:      uuid.New(),
 		Node:           &model.PipelineNode{NodeName: "deploy-1", NodeType: "argocd_deploy", Config: model.JSONMap{}},
 		Variables:      map[string]string{},
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(string) {},
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(k, v string) { (*outputs)[k] = v },

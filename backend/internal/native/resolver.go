@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"sync"
@@ -46,20 +47,26 @@ type Resolver struct {
 	def     *Client
 	envs    EnvSource
 	mu      sync.Mutex
-	clients map[string]*Client
+	clients map[string]cachedClient
+}
+
+type cachedClient struct {
+	fingerprint [sha256.Size]byte
+	client      *Client
 }
 
 // NewResolver 创建解析器；def 为默认集群客户端（BUILDER_KUBECONFIG/in-cluster），
 // envs 为 nil 时仅支持默认集群（等价于直接使用 def）
 func NewResolver(def *Client, envs EnvSource) *Resolver {
-	return &Resolver{def: def, envs: envs, clients: make(map[string]*Client)}
+	return &Resolver{def: def, envs: envs, clients: make(map[string]cachedClient)}
 }
 
 // Default 默认集群客户端（无环境绑定的存量行为）
 func (r *Resolver) Default() *Client { return r.def }
 
 // ClientForEnvID 返回指定环境集群的客户端；envID 为空即默认集群。
-// 客户端按环境缓存复用（凭证变更需环境记录更新后进程重启生效，与默认集群一致）
+// 每次读取环境记录，kubeconfig 指纹未变时复用缓存客户端，轮换后即时重建
+// （各副本各自读库，无需跨副本失效通知）
 func (r *Resolver) ClientForEnvID(ctx context.Context, envID string) (*Client, error) {
 	envID = strings.TrimSpace(envID)
 	if envID == "" {
@@ -68,25 +75,35 @@ func (r *Resolver) ClientForEnvID(ctx context.Context, envID string) (*Client, e
 	if r.envs == nil {
 		return nil, fmt.Errorf("构建集群按环境解析未启用（缺少环境凭证来源）")
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if c, ok := r.clients[envID]; ok {
-		return c, nil
-	}
 	env, err := r.envs.FindByID(ctx, envID)
 	if err != nil || env == nil {
+		r.forget(envID)
 		return nil, fmt.Errorf("构建集群环境凭证不存在或已删除（environment_id=%s）", envID)
 	}
 	if strings.TrimSpace(env.K8sKubeconfig) == "" {
+		r.forget(envID)
 		return nil, fmt.Errorf("环境 %s 未配置 K8s kubeconfig，无法作为构建集群", env.Name)
+	}
+	fp := sha256.Sum256([]byte(env.K8sKubeconfig))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cached, ok := r.clients[envID]; ok && cached.fingerprint == fp {
+		return cached.client, nil
 	}
 	cs, err := clientsetFromKubeconfig([]byte(env.K8sKubeconfig))
 	if err != nil {
+		delete(r.clients, envID)
 		return nil, fmt.Errorf("环境 %s 的 kubeconfig 无法构造构建集群客户端: %w", env.Name, err)
 	}
 	c := NewClientWithClientset(r.def.Namespace(), cs)
-	r.clients[envID] = c
+	r.clients[envID] = cachedClient{fingerprint: fp, client: c}
 	return c, nil
+}
+
+func (r *Resolver) forget(envID string) {
+	r.mu.Lock()
+	delete(r.clients, envID)
+	r.mu.Unlock()
 }
 
 // Client 按资源引用（ExternalRef）解析客户端与纯 Job 名。

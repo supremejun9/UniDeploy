@@ -200,6 +200,11 @@ function ApprovalDrawer({
               } else if (step.status === 'rejected') {
                 status = 'error'
                 description += ` · 由 ${step.decided_by ?? ''} 拒绝${step.comment ? `（${step.comment}）` : ''}`
+              } else if (step.status === 'expired') {
+                status = 'error'
+                description += ' · 已超时'
+              } else if (step.status === 'skipped') {
+                description += ' · 已跳过'
               } else if (approval.status === 'pending' && approval.current_step === step.step_order) {
                 status = 'process'
               }

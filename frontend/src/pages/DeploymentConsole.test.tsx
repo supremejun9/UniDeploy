@@ -1,10 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DeploymentConsolePage from './DeploymentConsole'
-import { createDeployment, getDeploymentStatus, getDeploymentResources, getDeploymentEvents, getDeploymentPodLog } from '../api/deployments'
+import { confirmDeploymentWrite, createDeployment, getDeploymentStatus, getDeploymentResources, getDeploymentEvents, getDeploymentPodLog } from '../api/deployments'
 import { listAllApplications, listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import type { Environment } from '../types/environment'
@@ -26,6 +26,7 @@ vi.mock('../api/deployments', async (importOriginal) => ({
   getDeploymentApproval: vi.fn(),
   syncDeployment: vi.fn(),
   cancelDeployment: vi.fn(),
+  confirmDeploymentWrite: vi.fn(),
   getDeploymentResources: vi.fn(),
   getDeploymentEvents: vi.fn(),
   getDeploymentPodLog: vi.fn(),
@@ -119,11 +120,12 @@ async function pickSelectOption(index: number, optionText: RegExp | string) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   sessionStorage.clear()
   useAuthStore
     .getState()
     .setAuth({ id: 'console-user', username: 'dev', email: '', role: 'developer' })
+  useAuthStore.getState().setPermissions(['deployments:view', 'deployments:create'])
   mockedApps.mockResolvedValue([
     {
       id: 'app-1',
@@ -154,6 +156,13 @@ beforeEach(() => {
 })
 
 describe('DeploymentConsole 部署发起', () => {
+  it('从历史详情链接进入时聚焦正确的部署状态区域', async () => {
+    mockedEnvs.mockResolvedValue([])
+    renderConsole('/deployments?deployment=d1#deployment-details')
+    expect(screen.getByRole('region', { name: '部署状态' })).toHaveFocus()
+    await waitFor(() => expect(mockedStatus).toHaveBeenCalledWith('d1'))
+  })
+
   it('详情链接刷新后重新读取记录并恢复应用、镜像和环境', async () => {
     mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
     const first = renderConsole('/deployments?deployment=d1')
@@ -445,8 +454,7 @@ describe('DeploymentConsole 部署发起', () => {
     })
     renderConsole('/deployments?deployment=d1')
 
-    // 步骤条：发起部署 → GitOps 提交 → ArgoCD 同步 → Pod 就绪
-    expect(await screen.findByText('GitOps 提交')).toBeInTheDocument()
+    expect(await screen.findByText('确认写入')).toBeInTheDocument()
     expect(screen.getByText('发起部署')).toBeInTheDocument()
     expect(screen.getByText('ArgoCD 同步')).toBeInTheDocument()
     expect(screen.getByText('Pod 就绪')).toBeInTheDocument()
@@ -459,6 +467,49 @@ describe('DeploymentConsole 部署发起', () => {
     // 资源表快捷诊断按钮
     expect(screen.getByRole('button', { name: '📄 查看日志' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '🕸 查看 Events' })).toBeInTheDocument()
+  })
+
+  it.each(['application_create', 'rollback_sync'] as const)('仅核验原发布的 %s 回执，不把旧健康冒认为本次成功', async (kind) => {
+    useAuthStore.getState().setAuth({ id: 'console-user', username: 'admin', email: '', role: 'admin' })
+    mockedEnvs.mockResolvedValue([])
+    const record = makeRecord({ started_at: '2026-11-09T14:49:45Z' })
+    mockedStatus.mockResolvedValue({
+      record,
+      unconfirmed_write: kind,
+      argocd: { health: 'Healthy', sync: 'Synced' },
+      resources: [{ group: 'apps', kind: 'Deployment', namespace: 'default', name: 'old-workload', health: 'Healthy' }],
+    })
+    vi.mocked(confirmDeploymentWrite).mockImplementationOnce(async () => {
+      mockedStatus.mockResolvedValue({ record, applied_at: '2026-11-09T14:59:45Z', resources: [] })
+      return record
+    })
+    renderConsole('/deployments?deployment=d1')
+    const verify = await screen.findByRole('button', { name: '核验发布回执' })
+    expect(screen.getByText('本次写入结果待确认')).toBeInTheDocument()
+    expect(screen.queryByText('Health: Healthy')).not.toBeInTheDocument()
+    expect(screen.queryByText('old-workload')).not.toBeInTheDocument()
+    await userEvent.click(verify)
+    const dialog = within(screen.getByRole('dialog'))
+    const submit = dialog.getByRole('button', { name: '提交核验' })
+    const reason = dialog.getByRole('textbox', { name: '核验依据或工单编号' })
+    expect(submit).toBeDisabled()
+    fireEvent.change(reason, { target: { value: '核'.repeat(334) } })
+    expect(submit).toBeDisabled()
+    fireEvent.change(reason, { target: { value: '  工单 UAT-112  ' } })
+    await userEvent.click(submit)
+    await waitFor(() => expect(vi.mocked(confirmDeploymentWrite).mock.calls).toEqual([['d1', '工单 UAT-112']]))
+    expect(await screen.findByText('写入确认时间')).toBeInTheDocument()
+    expect(screen.queryByText('部署成功')).not.toBeInTheDocument()
+    expect(mockedCreate).not.toHaveBeenCalled()
+  })
+
+  it('非管理员可见待确认状态但不能核验', async () => {
+    mockedEnvs.mockResolvedValue([])
+    mockedStatus.mockResolvedValue({ record: makeRecord({}), unconfirmed_write: 'application_create' })
+    renderConsole('/deployments?deployment=d1')
+    expect(await screen.findByText('本次写入结果待确认')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '核验发布回执' })).not.toBeInTheDocument()
+    expect(confirmDeploymentWrite).not.toHaveBeenCalled()
   })
 
   it('资源表「查看日志」打开诊断弹层，选择 Pod 后拉取日志', async () => {

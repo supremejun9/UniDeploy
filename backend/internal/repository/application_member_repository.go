@@ -74,30 +74,30 @@ func (r *ApplicationMemberRepository) ListByApplication(ctx context.Context, app
 
 // Add 添加（或恢复被软删的）成员记录；role 由调用方校验
 func (r *ApplicationMemberRepository) Add(ctx context.Context, applicationID string, userID string, role string) error {
-	var existing model.ApplicationMember
-	err := r.db.WithContext(ctx).Unscoped().
-		Where("application_id = ? AND user_id = ?", applicationID, userID).
-		First(&existing).Error
-	if err == nil {
-		// 已存在（含软删）：恢复并刷新角色，复用原记录 ID
-		return r.db.WithContext(ctx).Unscoped().Model(&existing).
-			Updates(map[string]any{"role": role, "deleted_at": nil}).Error
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
-	return r.db.WithContext(ctx).Create(&model.ApplicationMember{
-		ApplicationID: applicationID,
-		UserID:        userID,
-		Role:          role,
-	}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := guardApplicationNotDeleting(tx, applicationID); err != nil {
+			return err
+		}
+		var existing model.ApplicationMember
+		err := tx.Unscoped().Take(&existing, "application_id = ? AND user_id = ?", applicationID, userID).Error
+		if err == nil {
+			return tx.Unscoped().Model(&existing).Updates(map[string]any{"role": role, "deleted_at": nil}).Error
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		return tx.Create(&model.ApplicationMember{ApplicationID: applicationID, UserID: userID, Role: role}).Error
+	})
 }
 
 // Remove 移除成员（软删，保留历史审计线索）；记录不存在时静默成功
 func (r *ApplicationMemberRepository) Remove(ctx context.Context, applicationID string, userID string) error {
-	return r.db.WithContext(ctx).
-		Where("application_id = ? AND user_id = ?", applicationID, userID).
-		Delete(&model.ApplicationMember{}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := guardApplicationNotDeleting(tx, applicationID); err != nil {
+			return err
+		}
+		return tx.Delete(&model.ApplicationMember{}, "application_id = ? AND user_id = ?", applicationID, userID).Error
+	})
 }
 
 // DeleteByApplication 按应用软删全部成员（应用删除级联）

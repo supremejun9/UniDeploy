@@ -33,6 +33,7 @@ type GitOpsBinding struct {
 	// ArgoCDApplication 既有 ArgoCD 应用名（可选，接管毕业迁移时保留旧名避免删建迁移）；
 	// 空值走标准命名 应用名-环境名。仅毕业绑定环境生效，新增环境始终标准命名
 	ArgoCDApplication string `json:"argocd_application,omitempty"`
+	Project           string `json:"project,omitempty"`
 }
 
 // DeploymentNamespace preserves the legacy app-name default for existing applications.
@@ -78,8 +79,26 @@ const (
 	RuntimeUnknown   = "unknown"
 )
 
+const (
+	ApplicationDeleteSent         = "sent"
+	ApplicationDeleteAcknowledged = "acknowledged"
+	ApplicationDeleteDone         = "done"
+	AuditApplicationResumeDelete  = "application.resume_verified_cleanup"
+)
+
+type ApplicationDeletionTarget struct {
+	EnvironmentID  string           `json:"environment_id"`
+	Target         DeploymentTarget `json:"target"`
+	TakeoverItemID string           `json:"takeover_item_id,omitempty"`
+	State          string           `json:"state,omitempty"`
+}
+
 type Application struct {
-	GitOps *GitOpsBinding `gorm:"serializer:json;type:jsonb;column:gitops" json:"gitops,omitempty"`
+	GitOps                *GitOpsBinding              `gorm:"serializer:json;type:jsonb;column:gitops" json:"gitops,omitempty"`
+	DeletionPlan          []ApplicationDeletionTarget `gorm:"serializer:json;type:jsonb" json:"-"`
+	DeletionClaimUntil    *time.Time                  `json:"-"`
+	ExternalWriteUntil    *time.Time                  `json:"-"`
+	GraduationAttemptedAt *time.Time                  `json:"graduation_attempted_at,omitempty"`
 	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
 	DeploymentConfig      *ApplicationDeploymentConfig `gorm:"-" json:"deployment_config,omitempty"`
 	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`
@@ -89,8 +108,7 @@ type Application struct {
 	// DeploymentConfigSyncedAt 快照最近一次从 GitLab 同步成功的时间
 	DeploymentConfigSyncedAt *time.Time       `gorm:"column:deployment_config_synced_at" json:"deployment_config_synced_at,omitempty"`
 	Takeover                 *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
-	// DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
-	// 去重的环境（命名空间优先取部署记录，兼容旧应用名默认值），接管应用取 binding（状态须为 registered）
+	// DeploymentLocations 普通应用优先取历史位置，无历史时回退 GitOps 绑定；接管应用仅取有效登记。
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
 	// RuntimeStatus 列表接口 with_runtime=true 时装配的运行状态（非持久化）：
 	// 聚合各部署位置的集群 Deployment 副本数，供列表页状态灯与 Ready 列展示
@@ -192,6 +210,10 @@ func (a *Application) BeforeCreate(tx *gorm.DB) error {
 	}
 	if a.MemoryLimit == "" {
 		a.MemoryLimit = "1Gi"
+	}
+	// json 序列化器把 nil map 写成 SQL NULL，会绕过列默认值触发 NOT NULL（23502）
+	if a.BuildTemplateParams == nil {
+		a.BuildTemplateParams = map[string]string{}
 	}
 	return nil
 }

@@ -11,7 +11,7 @@
 
 ## 2. 事件类型清单（topic）
 
-定义于 [platform_event.go:10-27](../backend/internal/model/platform_event.go#L10)：
+定义于 [platform_event.go:10-34](../backend/internal/model/platform_event.go#L10)：
 
 | Topic | 触发时机 | aggregate_type | 关键 payload 字段 |
 |---|---|---|---|
@@ -22,9 +22,11 @@
 | `approval.requested` | 部署审批单创建（与受理同事务） | `approval` | 审批单信息 |
 | `approval.approved` / `approval.rejected` / `approval.expired` | 审批结果 | `approval` | 审批单信息 |
 | `approval.step_requested` | 多级审批链每步开始，通知该步审批人 | `approval` | 审批单信息 |
-| `pipeline.succeeded` / `pipeline.failed` | 构建运行终态（按 run 判重防双发） | `pipeline` | `run_id` / `application_id` / `status`（[pipeline_service.go:1004-1021](../backend/internal/service/pipeline_service.go#L1004)） |
+| `pipeline.succeeded` / `pipeline.failed` / `pipeline.aborted` | 构建运行终态；DAG 每次执行的终态与事件同事务提交，取消发 `pipeline.aborted`。同一运行手动重试后仍会产生新事件，消费方按事件 ID 去重。 | `pipeline` | `run_id` / `application_id` / `status` |
 | `pipeline.node_status` | DAG 节点状态变更（落表广播，画布离线补偿） | `pipeline` | `run_id` / `node_run_id` / `status` / `application_id`（[pipeline_sink.go:58-69](../backend/internal/eventbus/pipeline_sink.go#L58)） |
 | `pipeline.node_log` | DAG 节点日志增量——**仅 SSE 直推，不落表、不进 Webhook**（高频低价值） | — | `run_id` / `node_run_id` / `content` / `application_id`（[pipeline_sink.go:71-88](../backend/internal/eventbus/pipeline_sink.go#L71)） |
+| `takeover.graduated` | 接管应用毕业（归属转移）：部署成功自动/手动确认触发 | `takeover` | `application_id` / `application_name` / `environment_id` / `namespace` / `argocd_application` / `graduated_at` |
+| `takeover.graduation_blocked` | 自动毕业受阻（前置校验/回查失败）：每条部署记录至多一条，后台补偿重试不重复发；毕业成功后以 `takeover.graduated` 收敛 | `deployment` | `deployment_id` / `application_id` / `environment_id` / `image_tag` / `reason`（失败原因） |
 
 ### 2.1 部署事件 payload 结构
 

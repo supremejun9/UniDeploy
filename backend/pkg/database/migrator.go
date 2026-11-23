@@ -76,12 +76,12 @@ func RunMigrationsFS(fsys fs.FS, dir string, dsn string) (applied int, skipped i
 		return 0, 0, err
 	}
 
-	// simple protocol：整文件单条 Query 消息交服务器解析（见包注释）；与 GORM 池隔离，
-	// 只影响本执行器的连接行为。default_query_exec_mode 由 pgx.ParseConfig 消费
-	cc, err := pgx.ParseConfig(dsn + " default_query_exec_mode=simple_protocol")
+	cc, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return 0, 0, fmt.Errorf("解析迁移库 DSN 失败: %w", err)
 	}
+	// 整个迁移文件由服务器按一条 Query 解析，不改变业务连接池。
+	cc.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	db := stdlib.OpenDB(*cc)
 	defer db.Close()
 

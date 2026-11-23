@@ -170,6 +170,7 @@ export interface PipelineNodeApproval {
   id: string
   run_id: string
   node_run_id: string
+  attempt: number
   status: 'pending' | 'approved' | 'rejected' | 'expired'
   approvers: string[]
   approved_by: string | null

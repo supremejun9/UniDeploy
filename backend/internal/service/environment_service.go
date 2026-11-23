@@ -348,6 +348,20 @@ func (s *EnvironmentService) Delete(ctx context.Context, id string) error {
 		}
 		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 registered 接管应用（%s），请先整批回滚后再删除", len(bound), strings.Join(names, "、")))
 	}
+	// GitOps 绑定（含毕业后接管应用与普通 GitOps 应用）同样依赖该环境的 ArgoCD/集群，
+	// 删环境会让发布与回滚悬空
+	if gitopsBound, err := s.apps.FindGitOpsByEnvironment(ctx, id); err != nil {
+		return err
+	} else if len(gitopsBound) > 0 {
+		names := make([]string, 0, len(gitopsBound))
+		for _, a := range gitopsBound {
+			names = append(names, a.Name)
+		}
+		if len(names) > 5 {
+			names = append(names[:5], "…")
+		}
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 GitOps 绑定应用（%s），请先删除或迁移这些应用后再删除", len(gitopsBound), strings.Join(names, "、")))
+	}
 	if err := s.envs.Delete(ctx, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errx.NotFound("环境不存在")

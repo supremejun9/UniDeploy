@@ -10,10 +10,10 @@ import { Button, Dropdown, Form, Input, Modal, Space, Tooltip, Typography, messa
 import ApplicationEditor from './ApplicationEditor'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
-import { graduateApplication } from '../../api/applications'
+import { graduateApplication, listApplicationMembers } from '../../api/applications'
 import { rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import RelativeTime from '../../components/ui/RelativeTime'
 import { colors, hexToRgba, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
@@ -154,7 +154,14 @@ export default function DetailHeader({
   // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期
   const isTakeoverRegistered = app.takeover?.status === 'registered'
   const isTakeoverRolledBack = app.takeover?.status === 'rolled_back'
-  const canGraduate = hasPerm(user, permissions, PERM.ApplicationsEdit)
+  const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
+  const members = useQuery({
+    queryKey: ['application-members', app.id, user?.id],
+    queryFn: () => listApplicationMembers(app.id),
+    enabled: !!user && user.role !== 'admin' && isTakeoverRegistered && canEdit,
+  })
+  const canGraduate = canEdit && (user?.role === 'admin' ||
+    members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
   const [graduateOpen, setGraduateOpen] = useState(false)
   const graduateMutation = useMutation({
     mutationFn: () => graduateApplication(app.id),
@@ -322,7 +329,10 @@ export default function DetailHeader({
           <li>绑定元组随登记快照留痕于接管批次，审计可回溯</li>
           <li>接管任务详情中该项将标记为「已归属」</li>
         </ul>
-        <Typography.Text type="warning">毕业不可自动撤销；如需重新接管，先通过应用删除（勾选清理）释放。</Typography.Text>
+        <Typography.Text type="warning">
+          毕业不可撤销，接管批次整批回滚也会跳过已毕业项。如需重新接管，先删除应用释放应用名；
+          删除不会清理其 ArgoCD Application 与模板仓 values，重新登记接管前需自行处置这些既有资源。
+        </Typography.Text>
       </Modal>
       <Modal
         title={`回滚最近部署${latestDeployment ? `（${latestDeployment.image_tag}）` : ''}`}

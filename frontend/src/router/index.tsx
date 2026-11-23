@@ -1,5 +1,6 @@
 import { lazy } from 'react'
-import { Navigate, createBrowserRouter } from 'react-router-dom'
+import { Navigate, createBrowserRouter, useLocation } from 'react-router-dom'
+import type { RecordsTab } from '../utils/params'
 import ProtectedRoute from '../components/ProtectedRoute'
 import PermRoute from '../components/PermRoute'
 import LazyPage from '../components/LazyPage'
@@ -24,6 +25,19 @@ const EnvironmentsPage = lazy(() => import('../pages/Environments'))
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'))
 const PipelineDagEditorPage = lazy(() => import('../pages/PipelineDagEditorPage'))
 const PipelineDagRunPage = lazy(() => import('../pages/PipelineDagRunPage'))
+
+// eslint-disable-next-line react-refresh/only-export-components -- 保留在受保护路由内，只替换旧入口的历史项。
+function LegacyRecordsRedirect({ tab }: { tab: RecordsTab }) {
+  const { search } = useLocation()
+  const params = new URLSearchParams(search)
+  const deploymentId = tab === 'deploys' ? params.get('id') : null
+  if (deploymentId) {
+    const query = new URLSearchParams({ deployment: deploymentId })
+    return <Navigate to={`/deployments?${query}#deployment-details`} replace />
+  }
+  params.set('tab', tab)
+  return <Navigate to={`/records?${params}`} replace />
+}
 
 export const router = createBrowserRouter(
   [
@@ -50,9 +64,9 @@ export const router = createBrowserRouter(
             path: 'pipelines/dag-runs/:runId',
             element: <PermRoute perm={PERM.PipelinesView} />,
             children: [{ index: true, element: <LazyPage><PipelineDagRunPage /></LazyPage> }],
-          },          // 旧路由兼容：部署历史与构建记录合并为发布记录聚合页
-          { path: 'deployments/history', element: <Navigate to="/records?tab=deploys" replace /> },
-          { path: 'pipelines', element: <Navigate to="/records?tab=builds" replace /> },
+          },
+          { path: 'deployments/history', element: <LegacyRecordsRedirect tab="deploys" /> },
+          { path: 'pipelines', element: <LegacyRecordsRedirect tab="builds" /> },
           { path: 'records', element: <LazyPage><RecordsPage /></LazyPage> },
           {
             path: 'takeover/tasks/:id',

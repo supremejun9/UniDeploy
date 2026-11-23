@@ -60,6 +60,13 @@ func (d *DynamicNotifier) Reload(next Notifier) {
 	logger.L.Info("通知渠道已热更新")
 }
 
+// Current 当前生效的渠道
+func (d *DynamicNotifier) Current() Notifier {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.current
+}
+
 func (d *DynamicNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	d.mu.RLock()
 	current := d.current

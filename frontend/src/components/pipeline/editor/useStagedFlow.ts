@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import type { NodeChange, OnEdgesChange, OnNodesDelete, XYPosition } from '@xyflow/react'
+import type { NodeChange, OnDelete, OnEdgesChange, XYPosition } from '@xyflow/react'
 import { makeDagEdge, nextNodeName, specOfItemType, specOfNodeType } from '../dagMeta'
 import {
   COL_WIDTH,
@@ -48,14 +48,13 @@ export interface StagedFlowApi {
   renameNode: (oldId: string, newId: string) => boolean
   updateNode: (nodeId: string, patch: { config?: Record<string, unknown>; timeoutSeconds?: number | null }) => void
   connect: (sourceId: string, targetId: string) => boolean
-  removeNodes: (ids: string[]) => void
   reorderRowsByDeps: () => void
   commitStageDrop: (nodeId: string, draggedX: number | undefined) => boolean
   commitNodeDrop: (node: { id: string; parentId?: string | null; position: XYPosition }) => NodeDropResult
   endDrag: () => void
   onNodesChange: (changes: NodeChange<EditorFlowNode>[]) => void
   onEdgesChange: OnEdgesChange<DagFlowEdge>
-  onNodesDelete: OnNodesDelete<EditorFlowNode>
+  onDelete: OnDelete<EditorFlowNode, DagFlowEdge>
 }
 
 /** undo 栈深度上限：超出丢弃最早快照 */
@@ -70,6 +69,7 @@ const UNDO_LIMIT = 50
 export function useStagedFlow() {
   const [model, setModel] = useState<StageModel>({ stages: [], nodes: [], edgePairs: [] })
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
   const dragPositions = useRef(new Map<string, XYPosition>())
   // dragTick 仅在 endDrag 清空覆盖层后 bump：模型未变的弹回/拒绝场景靠它强制重算 flowNodes
@@ -108,6 +108,7 @@ export function useStagedFlow() {
     if (!prev) return
     redoStack.current.push(structuredClone(model))
     setModel(prev)
+    setDirty(true)
     bumpHist()
   }
 
@@ -117,6 +118,7 @@ export function useStagedFlow() {
     if (!next) return
     undoStack.current.push(structuredClone(model))
     setModel(next)
+    setDirty(true)
     bumpHist()
   }
 
@@ -132,6 +134,8 @@ export function useStagedFlow() {
         id: stage.id,
         type: 'stage' as const,
         draggable: true,
+        selectable: false,
+        deletable: false,
         position: dragPositions.current.get(stage.id) ?? { x: xOfStage(i), y: 0 },
         data: { name: stage.name, childCount, height },
         style: { width: COL_WIDTH, height },
@@ -165,8 +169,11 @@ export function useStagedFlow() {
   }, [computeBaseNodes, dragTick])
 
   const flowEdges = useMemo<DagFlowEdge[]>(
-    () => edgePairs.map((e) => makeDagEdge(`${e.source}->${e.target}`, e.source, e.target)),
-    [edgePairs],
+    () => edgePairs.map(({ source, target }) => {
+      const id = `${source}->${target}`
+      return { ...makeDagEdge(id, source, target), selected: id === selectedEdgeId }
+    }),
+    [edgePairs, selectedEdgeId],
   )
 
   /** 拖动覆盖：仅被拖节点换引用（data 保持），无变化返回原数组引用（同引用 setState React 跳过重渲染） */
@@ -184,6 +191,10 @@ export function useStagedFlow() {
 
   // —— 拖动过程：只记覆盖位置并局部换引用，不改模型（坐标不变量由松手提交维持）
   const onNodesChange = (changes: NodeChange<EditorFlowNode>[]) => {
+    const next = changes.find((change) => change.type === 'select' && change.selected)
+    if (next?.type === 'select') select(next.id)
+    else if (changes.some((change) => change.type === 'select' && change.id === selectedId)) setSelectedId(null)
+
     let touched = false
     for (const c of changes) {
       if (c.type === 'position' && c.position) {
@@ -248,7 +259,10 @@ export function useStagedFlow() {
     return result
   }
 
-  const select = setSelectedId
+  const select = (id: string | null): void => {
+    setSelectedId(id)
+    setSelectedEdgeId(null)
+  }
 
   const addStage = (name?: string): string => {
     const id = newStageId()
@@ -354,16 +368,6 @@ export function useStagedFlow() {
     return apply((m) => ({ ...m, edgePairs: [...m.edgePairs, { source: sourceId, target: targetId }] }))
   }
 
-  const removeNodes = (ids: string[]): void => {
-    const set = new Set(ids)
-    apply((m) => ({
-      ...m,
-      nodes: m.nodes.filter((n) => !set.has(n.id)),
-      edgePairs: m.edgePairs.filter((e) => !set.has(e.source) && !set.has(e.target)),
-    }))
-    if (selectedId && set.has(selectedId)) setSelectedId(null)
-  }
-
   /** 属性面板回写：只更新目标节点的 config/超时，保持引用稳定 */
   const updateNode = (nodeId: string, patch: { config?: Record<string, unknown>; timeoutSeconds?: number | null }): void => {
     apply((m) => ({
@@ -417,7 +421,7 @@ export function useStagedFlow() {
     redoStack.current = []
     setModel(m)
     setDirty(false)
-    setSelectedId(null)
+    select(null)
   }
 
   /** 保存成功后由外层调用：清除 dirty 标记（当前模型已是已保存状态） */
@@ -425,20 +429,22 @@ export function useStagedFlow() {
     setDirty(false)
   }
 
-  /** 受控边变更：删除边同步回 edgePairs（唯一事实源），其余（选中）忽略 */
   const onEdgesChange: OnEdgesChange<DagFlowEdge> = (changes) => {
-    for (const c of changes) {
-      if (c.type === 'remove') {
-        apply((m) => ({
-          ...m,
-          edgePairs: m.edgePairs.filter((e) => `${e.source}->${e.target}` !== c.id),
-        }))
-      }
-    }
+    const next = changes.find((change) => change.type === 'select' && change.selected)
+    if (next?.type === 'select') setSelectedEdgeId(next.id)
+    else if (changes.some((change) => change.type === 'select' && change.id === selectedEdgeId)) setSelectedEdgeId(null)
   }
 
-  const onNodesDelete: OnNodesDelete<EditorFlowNode> = (deleted) => {
-    removeNodes(deleted.filter((n) => n.type === 'dagNode').map((n) => n.id))
+  // React Flow 会同时删除节点及其连线，合成一次草稿操作以便整体撤销。
+  const onDelete: OnDelete<EditorFlowNode, DagFlowEdge> = ({ nodes: deletedNodes, edges: deletedEdges }) => {
+    const nodeIds = new Set(deletedNodes.map((node) => node.id))
+    const edgeIds = new Set(deletedEdges.map((edge) => edge.id))
+    apply((m) => ({
+      ...m,
+      nodes: m.nodes.filter((node) => !nodeIds.has(node.id)),
+      edgePairs: m.edgePairs.filter(({ source, target }) => !nodeIds.has(source) && !nodeIds.has(target) && !edgeIds.has(`${source}->${target}`)),
+    }))
+    select(null)
   }
 
   apiRef.current = {
@@ -465,14 +471,13 @@ export function useStagedFlow() {
     renameNode,
     updateNode,
     connect,
-    removeNodes,
     reorderRowsByDeps,
     commitStageDrop,
     commitNodeDrop,
     endDrag,
     onNodesChange,
     onEdgesChange,
-    onNodesDelete,
+    onDelete,
   }
 
   // 稳定壳：对象引用恒定 → context value 不随渲染变化，拖动 tick 不再广播全画布。
@@ -516,14 +521,13 @@ export function useStagedFlow() {
       renameNode: (...args) => apiRef.current!.renameNode(...args),
       updateNode: (...args) => apiRef.current!.updateNode(...args),
       connect: (...args) => apiRef.current!.connect(...args),
-      removeNodes: (...args) => apiRef.current!.removeNodes(...args),
       reorderRowsByDeps: () => apiRef.current!.reorderRowsByDeps(),
       commitStageDrop: (...args) => apiRef.current!.commitStageDrop(...args),
       commitNodeDrop: (...args) => apiRef.current!.commitNodeDrop(...args),
       endDrag: () => apiRef.current!.endDrag(),
       onNodesChange: (...args) => apiRef.current!.onNodesChange(...args),
       onEdgesChange: (...args) => apiRef.current!.onEdgesChange(...args),
-      onNodesDelete: (...args) => apiRef.current!.onNodesDelete(...args),
+      onDelete: (...args) => apiRef.current!.onDelete(...args),
     }),
     [],
   )

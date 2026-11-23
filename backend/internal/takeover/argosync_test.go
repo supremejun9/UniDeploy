@@ -316,19 +316,3 @@ func TestEnsureTakeoverTimeout(t *testing.T) {
 		t.Fatalf("超时不应开启 auto-sync")
 	}
 }
-
-func TestRollbackTakeoverApplication(t *testing.T) {
-	// 直接删除，不做存在性预检（存量应用可能挂在旧 project 下，预检会误判漏删）
-	mgr := &fakeArgoManager{exists: true}
-	if err := RollbackTakeoverApplication(context.Background(), mgr, "office-bpm-dev"); err != nil {
-		t.Fatalf("回滚应成功: %v", err)
-	}
-	if mgr.deleted != 1 {
-		t.Fatalf("应删除 1 次: %d", mgr.deleted)
-	}
-	// 不存在：底层 404 由适配层静默，回滚仍应发出删除请求
-	mgr2 := &fakeArgoManager{deleteMissing: true}
-	if err := RollbackTakeoverApplication(context.Background(), mgr2, "office-bpm-dev"); err != nil {
-		t.Fatalf("Application 不存在应静默: %v", err)
-	}
-}

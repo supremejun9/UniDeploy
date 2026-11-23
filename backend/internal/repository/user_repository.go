@@ -43,10 +43,8 @@ func (r *UserRepository) Create(ctx context.Context, u *model.User) error {
 	return r.db.WithContext(ctx).Create(u).Error
 }
 
-func (r *UserRepository) Update(ctx context.Context, u *model.User) error {
-	return r.db.WithContext(ctx).Model(u).
-		Select("email", "role", "updated_at").
-		Updates(model.User{Email: u.Email, Role: u.Role}).Error
+func (r *UserRepository) UpdateEmail(ctx context.Context, id, email string) error {
+	return r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", id).Update("email", email).Error
 }
 
 // UpdateCredentials 更新密码哈希并写入新的 Token 版本（旧 Token 全部吊销）
@@ -98,6 +96,9 @@ func (r *UserRepository) Delete(ctx context.Context, id string) error {
 		if err := tx.Delete(&model.User{}, "id = ?", id).Error; err != nil {
 			return err
 		}
-		return tx.Where("user_id = ?", id).Delete(&model.UserIdentity{}).Error
+		if err := tx.Where("user_id = ?", id).Delete(&model.UserIdentity{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("user_id = ?", id).Delete(&model.UserRole{}).Error
 	})
 }

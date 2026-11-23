@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/pkg/crypto"
@@ -57,6 +58,16 @@ func testServiceDB(t *testing.T) *gorm.DB {
 		t.Skipf("Postgres 测试库不可用，跳过（TEST_DB_URL）: %v", testDBErr)
 	}
 	return testDBConn
+}
+
+func seedApprovalActor(t *testing.T, db *gorm.DB, username, role string) middleware.CurrentUser {
+	t.Helper()
+	user := model.User{Username: username, Role: role}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&user) })
+	return middleware.CurrentUser{ID: user.ID, Username: user.Username, Role: user.Role}
 }
 
 var fixtureSeq int
@@ -151,6 +162,45 @@ func trySeedDeploymentFixture(
 		}
 	}
 	return record, nil
+}
+
+func createDeploymentFixtureRow(t *testing.T, db *gorm.DB, row any) {
+	t.Helper()
+	if err := db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Unscoped().Delete(row).Error; err != nil {
+			t.Errorf("清理部署夹具 %T: %v", row, err)
+		}
+	})
+}
+
+// registerDeploymentFixtureCleanup 按夹具的应用与环境收尾，包含受理后未返回 ID 的部署。
+func registerDeploymentFixtureCleanup(t *testing.T, db *gorm.DB, svc *DeploymentService, appID, envID string) {
+	t.Helper()
+	t.Cleanup(func() {
+		waitUntil(t, 5*time.Second, func() bool {
+			idle := true
+			svc.executing.Range(func(_, _ any) bool {
+				idle = false
+				return false
+			})
+			return idle
+		}, "夹具部署的后台执行链已结束")
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			ids := tx.Model(&model.DeploymentRecord{}).Select("id").Where("application_id = ? AND environment_id = ?", appID, envID)
+			if err := tx.Where("aggregate_type IN ? AND aggregate_id IN (?)", []string{model.AggregateDeployment, model.AggregateApproval}, ids).Delete(&model.PlatformEvent{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Unscoped().Where("deployment_id IN (?)", ids).Delete(&model.DeploymentApproval{}).Error; err != nil {
+				return err
+			}
+			return tx.Where("application_id = ? AND environment_id = ?", appID, envID).Delete(&model.DeploymentRecord{}).Error
+		}); err != nil {
+			t.Errorf("清理部署夹具记录: %v", err)
+		}
+	})
 }
 
 // startFakeArgoCDInstantSuccess 返回「同步立即成功」的假 ArgoCD：

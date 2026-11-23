@@ -10,7 +10,8 @@ describe('nodeCardStyle', () => {
 
     const selected = nodeCardShell('#2563EB', true)
     expect(selected.border).toBe('1.5px solid #2563EB')
-    expect(selected.boxShadow).toContain('#2563EB22')
+    expect(selected.boxShadow).toContain('color-mix(in srgb, #2563EB 15%, transparent)')
+    expect(nodeCardShell('var(--ud-primary)', true).boxShadow).toContain('var(--ud-primary) 15%')
   })
 
   it('卡片外壳：dashed 变体（skipped 灰虚线）', () => {

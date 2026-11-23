@@ -45,8 +45,27 @@ func (r *PlatformEventRepository) Publish(ctx context.Context, topic string, agg
 	})
 }
 
-// CountByAggregate 按 topic+聚合统计既有事件数：恢复重放链路的 created 事件
-// 判重依赖（DeploymentService.applyAndTrack 重放时避免重复发布）
+func (r *PlatformEventRepository) PublishDeploymentOnce(ctx context.Context, topic, id string, payload model.JSONValue) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 只串行化同一部署的事件写入，不合并同名的审批事件。
+		var record model.DeploymentRecord
+		if err := tx.Raw("SELECT id FROM deployment_records WHERE id = ? FOR NO KEY UPDATE", id).Scan(&record).Error; err != nil {
+			return err
+		}
+		if record.ID == "" {
+			return model.ErrDeploymentNotFound
+		}
+		var count int64
+		if err := tx.Model(&model.PlatformEvent{}).
+			Where("topic = ? AND aggregate_type = ? AND aggregate_id = ?", topic, model.AggregateDeployment, id).
+			Count(&count).Error; err != nil || count != 0 {
+			return err
+		}
+		return r.PublishEventTx(tx, topic, model.AggregateDeployment, id, payload)
+	})
+}
+
+// CountByAggregate 按主题和聚合统计既有事件数。
 func (r *PlatformEventRepository) CountByAggregate(ctx context.Context, topic string, aggregateType string, aggregateID string) (int64, error) {
 	var count int64
 	err := r.db.WithContext(ctx).Model(&model.PlatformEvent{}).

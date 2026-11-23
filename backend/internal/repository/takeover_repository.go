@@ -8,6 +8,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type TakeoverRepository struct {
@@ -53,8 +54,16 @@ func (r *TakeoverRepository) SaveTask(ctx context.Context, task *model.TakeoverT
 	return r.db.WithContext(ctx).Save(task).Error
 }
 
-func (r *TakeoverRepository) CreateItems(ctx context.Context, items []model.TakeoverItem) error {
-	return r.db.WithContext(ctx).Create(&items).Error
+func (r *TakeoverRepository) CreateTaskWithItems(ctx context.Context, task *model.TakeoverTask, items []model.TakeoverItem) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(task).Error; err != nil {
+			return err
+		}
+		for i := range items {
+			items[i].TaskID = task.ID
+		}
+		return tx.Create(&items).Error
+	})
 }
 
 func (r *TakeoverRepository) ListItemsByTask(ctx context.Context, taskID string) ([]model.TakeoverItem, error) {
@@ -76,44 +85,139 @@ func (r *TakeoverRepository) FindItemByID(ctx context.Context, id string) (*mode
 	return &item, nil
 }
 
-func (r *TakeoverRepository) SaveItem(ctx context.Context, item *model.TakeoverItem) error {
-	return r.db.WithContext(ctx).Save(item).Error
-}
-
-// ClaimItemSync serializes clicks across processes. Legacy completed rows are
-// excluded, because the old takeover flow already called ArgoCD Sync.
-func (r *TakeoverRepository) ClaimItemSync(ctx context.Context, id string) (bool, error) {
-	result := r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
-		Where("id = ? AND status = ? AND argocd_app_name <> '' AND (sync_status IN ? OR (sync_status = ? AND updated_at < ?))", id, model.TakeoverStatusSuccess, []string{"pending", "failed"}, "syncing", time.Now().Add(-10*time.Minute)).
-		Updates(map[string]any{"sync_status": "syncing", "sync_error": "", "updated_at": time.Now()})
-	return result.RowsAffected == 1, result.Error
-}
-
-func (r *TakeoverRepository) FinishItemSync(ctx context.Context, id, status, message string, syncedAt *time.Time) error {
-	result := r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
-		Where("id = ? AND sync_status = ?", id, "syncing").
-		Updates(map[string]any{"sync_status": status, "sync_error": message, "synced_at": syncedAt, "updated_at": time.Now()})
-	if result.Error != nil {
-		return result.Error
+func (r *TakeoverRepository) SaveExecutionItem(ctx context.Context, item *model.TakeoverItem, from string) error {
+	res := r.db.WithContext(ctx).Model(item).Where("status = ? AND application_id = '' AND cleanup_target IS NULL", from).
+		Select("Status", "Error", "FinishedAt", "RenderConsistent", "Severity", "Diff", "GitCommitSHA", "ArgoCDAppName",
+			"ArgoProject", "ArgoUID", "ArgoURL", "RepoURL", "Revision", "ChartPath", "ValuesPath", "EnvironmentID", "UpdatedAt").Updates(item)
+	if res.Error != nil {
+		return res.Error
 	}
-	if result.RowsAffected != 1 {
-		return errors.New("同步状态已被其他操作更改")
+	if res.RowsAffected != 1 {
+		return errx.Conflict("接管执行状态已变化")
 	}
 	return nil
 }
 
-// RecoverStaleItemSync makes interrupted background syncs retryable on the next
-// task read. The worker itself has a six-minute deadline.
+func (r *TakeoverRepository) SaveRegistrationError(ctx context.Context, id, message string) error {
+	return r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
+		Where("id = ? AND status = ? AND application_id = '' AND cleanup_target IS NULL", id, model.TakeoverStatusSuccess).
+		Update("registration_error", message).Error
+}
+
+func (r *TakeoverRepository) ClaimItemSync(ctx context.Context, seen *model.TakeoverItem, binding model.TakeoverBinding, requestID string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task model.TakeoverTask
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("rollback_until").Take(&task, "id = ?", seen.TaskID).Error; err != nil {
+			return err
+		}
+		if task.RollbackUntil != nil && task.RollbackUntil.After(time.Now()) {
+			return errx.Conflict("该任务正在整批回滚，不能同步")
+		}
+		owner, item, err := lockTakeoverItem(tx, seen)
+		if err != nil {
+			return err
+		}
+		if owner != nil {
+			if err := checkApplicationWritable(owner); err != nil {
+				return err
+			}
+		}
+		if item.RegistrationReviewRequired {
+			return errx.Conflict("历史接管登记待核验，不能同步")
+		}
+		if owner == nil || owner.GitOps != nil || owner.Takeover == nil || *owner.Takeover != binding ||
+			TakeoverItemBinding(item) != binding || item.ArgoUID == "" || item.ArgoUID != seen.ArgoUID || item.ArgoURL == "" || item.ArgoURL != seen.ArgoURL ||
+			item.GraduatedAt != nil || item.Status != model.TakeoverStatusSuccess || item.CleanupTarget != nil ||
+			(item.SyncStatus != model.TakeoverSyncPending && item.SyncStatus != model.TakeoverSyncFailed) {
+			return errx.Conflict("接管归属或同步状态已变化，请刷新后重试")
+		}
+		if err := ensureTakeoverItemsIdle(tx, owner.ID, item.ID); err != nil {
+			return err
+		}
+		if err := ensureNoActiveAppDeployments(tx, owner.ID); err != nil {
+			return err
+		}
+		return tx.Model(item).Updates(map[string]any{
+			"sync_status": model.TakeoverSyncRunning, "sync_error": "", "sync_request_id": requestID, "sync_dispatched_at": nil,
+		}).Error
+	})
+}
+
+func (r *TakeoverRepository) MarkItemSyncDispatched(ctx context.Context, id, requestID string) error {
+	res := r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
+		Where("id = ? AND sync_status = ? AND sync_request_id = ? AND sync_dispatched_at IS NULL", id, model.TakeoverSyncRunning, requestID).
+		Update("sync_dispatched_at", time.Now())
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return errx.Conflict("同步操作权已变化")
+	}
+	return nil
+}
+
+func (r *TakeoverRepository) FinishItemSync(ctx context.Context, id, requestID, from, status, message string, syncedAt *time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
+		Where("id = ? AND sync_request_id = ? AND sync_status = ?", id, requestID, from).
+		Updates(map[string]any{"sync_status": status, "sync_error": message, "synced_at": syncedAt}).Error
+}
+
 func (r *TakeoverRepository) RecoverStaleItemSync(ctx context.Context) error {
 	return r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
-		Where("sync_status = ? AND updated_at < ?", "syncing", time.Now().Add(-10*time.Minute)).
-		Updates(map[string]any{"sync_status": "failed", "sync_error": "同步进程已中断或超时，请核对 ArgoCD 状态后重试"}).Error
+		Where("sync_status = ? AND updated_at < ?", model.TakeoverSyncRunning, time.Now().Add(-10*time.Minute)).
+		Updates(map[string]any{
+			"sync_status": gorm.Expr("CASE WHEN sync_request_id <> '' AND sync_dispatched_at IS NULL THEN ? ELSE ? END", model.TakeoverSyncFailed, model.TakeoverSyncUnknown),
+			"sync_error": gorm.Expr("CASE WHEN sync_request_id <> '' AND sync_dispatched_at IS NULL THEN ? ELSE ? END",
+				"同步未发送，进程已中断，可重试", "同步是否已受理或完成尚未确认"),
+		}).Error
+}
+
+func (r *TakeoverRepository) UnresolvedItemSyncs(ctx context.Context) ([]model.TakeoverItem, error) {
+	var items []model.TakeoverItem
+	err := r.db.WithContext(ctx).Where("sync_status = ? AND sync_request_id <> '' AND sync_dispatched_at IS NOT NULL AND updated_at < ?", model.TakeoverSyncUnknown, time.Now().Add(-30*time.Second)).
+		Order("updated_at, id").Limit(10).Find(&items).Error
+	return items, err
+}
+
+func (r *TakeoverRepository) ClaimSyncProbe(ctx context.Context, item model.TakeoverItem) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
+		Where("id = ? AND sync_status = ? AND sync_request_id = ? AND updated_at = ?", item.ID, model.TakeoverSyncUnknown, item.SyncRequestID, item.UpdatedAt).
+		Update("updated_at", time.Now())
+	return res.RowsAffected == 1, res.Error
+}
+
+func (r *TakeoverRepository) PrepareTaskRetry(ctx context.Context, task *model.TakeoverTask, items []model.TakeoverItem) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(task).Where("status IN ? AND retry_count = ? AND (rollback_until IS NULL OR rollback_until <= ?)",
+			[]string{model.TakeoverStatusSuccess, model.TakeoverStatusFailed}, task.RetryCount-1, time.Now()).
+			Select("Status", "FinishedAt", "RetryCount", "UpdatedAt").Updates(task)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return errx.Conflict("任务状态已变化，请刷新后重试")
+		}
+		for _, item := range items {
+			res := tx.Model(&model.TakeoverItem{}).
+				Where("id = ? AND task_id = ? AND status = ? AND error IS NOT DISTINCT FROM ? AND application_id = '' AND graduated_at IS NULL AND cleanup_target IS NULL",
+					item.ID, task.ID, item.Status, item.Error).
+				Updates(map[string]any{"status": model.TakeoverStatusPending, "error": "", "finished_at": nil})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return errx.Conflict("接管条目状态已变化，请刷新后重试")
+			}
+		}
+		return nil
+	})
 }
 
 type ItemSyncSummary struct {
-	TaskID     string
-	Status     string
-	SyncStatus string
+	TaskID      string
+	Status      string
+	SyncStatus  string
+	GraduatedAt *time.Time
 }
 
 func (r *TakeoverRepository) ItemSyncSummaries(ctx context.Context, ids []string) ([]ItemSyncSummary, error) {
@@ -122,6 +226,6 @@ func (r *TakeoverRepository) ItemSyncSummaries(ctx context.Context, ids []string
 	}
 	var rows []ItemSyncSummary
 	err := r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
-		Select("task_id, status, sync_status").Where("task_id IN ?", ids).Find(&rows).Error
+		Select("task_id, status, sync_status, graduated_at").Where("task_id IN ?", ids).Find(&rows).Error
 	return rows, err
 }

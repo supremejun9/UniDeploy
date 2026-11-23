@@ -40,11 +40,12 @@ func seedProdGateFixture(
 	t.Cleanup(func() {
 		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
 	})
+	argo, argoState := newFakeArgoWriter(t, "v0.0.1", "Healthy", "Synced")
 	env := &model.Environment{
 		Name:                    fmt.Sprintf("prod-gate-env-%d-%d", fixtureSeq, time.Now().UnixNano()),
 		K8sClusterURL:           "https://k8s-ut.example.com:6443",
 		K8sKubeconfig:           "fake-kubeconfig",
-		ArgoCDURL:               "http://127.0.0.1:1",
+		ArgoCDURL:               argo.URL,
 		ArgoCDToken:             "fake-token",
 		RegistryURL:             "registry.example.com/team",
 		IsActive:                true,
@@ -78,6 +79,10 @@ func seedProdGateFixture(
 		db.Unscoped().Where("id = ?", env.ID).Delete(&model.Environment{})
 		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
 	})
+	uid := argoState.seedDeployment(t, db, record, "v0.0.1", true)
+	if status == model.DeploymentStatusSuccess {
+		pinExistingDeploymentFixture(t, db, record, uid, true)
+	}
 	return record
 }
 
@@ -97,14 +102,20 @@ func seedCustomRoleUser(t *testing.T, db *gorm.DB, roleName string, perms []stri
 		db.Unscoped().Where("role_id = ?", role.ID).Delete(&model.UserRole{})
 		db.Unscoped().Where("id = ?", role.ID).Delete(&model.Role{})
 	})
-	userID := model.NewUUID()
-	if err := db.Create(&model.UserRole{UserID: userID, RoleID: role.ID}).Error; err != nil {
+	user := model.User{Username: "custom-" + role.Name, Role: model.RoleDeveloper}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Unscoped().Where("id = ?", user.ID).Delete(&model.User{})
+	})
+	if err := db.Create(&model.UserRole{UserID: user.ID, RoleID: role.ID}).Error; err != nil {
 		t.Fatalf("bind user role: %v", err)
 	}
 	t.Cleanup(func() {
-		db.Unscoped().Where("user_id = ?", userID).Delete(&model.UserRole{})
+		db.Unscoped().Where("user_id = ?", user.ID).Delete(&model.UserRole{})
 	})
-	return middleware.CurrentUser{ID: userID, Username: "custom-" + roleName, Role: role.Name}
+	return middleware.CurrentUser{ID: user.ID, Username: user.Username, Role: role.Name}
 }
 
 func newProdGateService(db *gorm.DB, perms *PermissionService) *DeploymentService {
@@ -131,7 +142,7 @@ func assertForbidden(t *testing.T, err error, stage string) {
 }
 
 func newGatePermService(db *gorm.DB) *PermissionService {
-	return NewPermissionService(repository.NewRoleRepository(db), repository.NewUserRepository(db))
+	return NewPermissionService(repository.NewRoleRepository(db))
 }
 
 func cleanupGateEvents(db *gorm.DB, deploymentIDs ...string) {
@@ -264,7 +275,7 @@ func TestProdGateBuiltinRolesUnchanged(t *testing.T) {
 	}, developer)
 	assertForbidden(t, err, "developer 审批关闭生产部署（回归）")
 
-	// admin / ops：放行（以审批开启环境验证发起成功，不触达 ArgoCD）
+	// admin / ops：允许受理，审批前只读目标。
 	for _, role := range []string{model.RoleAdmin, model.RoleOps} {
 		r := seedProdGateFixture(t, db, model.DeploymentStatusSuccess, true, false)
 		u := middleware.CurrentUser{ID: model.NewUUID(), Username: "gate-" + role, Role: role}
@@ -282,14 +293,16 @@ func TestProdGateBuiltinRolesUnchanged(t *testing.T) {
 	// ops 回滚放行（现状：非 developer 非生产限制不生效）
 	r := seedProdGateFixture(t, db, model.DeploymentStatusSuccess, false, false)
 	ops := middleware.CurrentUser{ID: model.NewUUID(), Username: "gate-ops-rb", Role: model.RoleOps}
-	if _, err := svc.RollbackDeployment(context.Background(), r.ID, RollbackInput{Reason: "回归"}, ops); err != nil {
-		// 免审批路径会触达 ArgoCD（fake URL 不可达），授权阶段不应拦截：
-		// 允许 503 类 ArgoCD 失败，但不得是 403
-		if errx.Code(err) == errx.Code(errx.Forbidden("")) {
-			t.Fatalf("ops 生产回滚不应被授权拦截（回归）: %v", err)
-		}
+	svc.SetPollingGate(func() bool { return false })
+	rolledBack, err := svc.RollbackDeployment(context.Background(), r.ID, RollbackInput{Reason: "回归"}, ops)
+	if err != nil {
+		t.Fatalf("ops 生产回滚应放行：%v", err)
 	}
-	cleanupGateEvents(db, r.ID)
+	t.Cleanup(func() { cleanupGateEvents(db, r.ID, rolledBack.ID) })
+	saved, err := repository.NewDeploymentRepository(db).FindByID(context.Background(), rolledBack.ID)
+	if err != nil || saved.AppliedAt == nil {
+		t.Fatalf("免审批回滚应确认写入：record=%+v err=%v", saved, err)
+	}
 }
 
 // --- 非生产环境回归：自定义角色行为不变 ---
@@ -298,7 +311,7 @@ func TestProdGateNonProductionCustomRoleUnchanged(t *testing.T) {
 	db := testServiceDB(t)
 	// 非生产 + 审批开启：自定义角色（无显式权限）照常可发起（现状不变）
 	fixtureSeq++
-	fixtureSeq++
+	argo, _ := newFakeArgoWriter(t, "", "", "")
 	app := &model.Application{Name: fmt.Sprintf("nonprod-gate-app-%d-%d", fixtureSeq, time.Now().UnixNano()), GitRepo: "https://git.example.com/team/np.git", CreatedBy: "np-op"}
 	if err := db.Create(app).Error; err != nil {
 		t.Fatal(err)
@@ -306,7 +319,7 @@ func TestProdGateNonProductionCustomRoleUnchanged(t *testing.T) {
 	t.Cleanup(func() { db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{}) })
 	env := &model.Environment{
 		Name: fmt.Sprintf("nonprod-gate-env-%d-%d", fixtureSeq, time.Now().UnixNano()), K8sClusterURL: "https://k8s-ut.example.com:6443",
-		K8sKubeconfig: "fake-kubeconfig", ArgoCDURL: "http://127.0.0.1:1",
+		K8sKubeconfig: "fake-kubeconfig", ArgoCDURL: argo.URL,
 		ArgoCDToken: "fake-token", RegistryURL: "registry.example.com/team",
 		IsActive: true, RequireApproval: true, DefaultApprovers: model.StringList{"np-approver"},
 		IsProduction: false,
@@ -331,6 +344,41 @@ func TestProdGateNonProductionCustomRoleUnchanged(t *testing.T) {
 		t.Fatalf("非生产环境自定义角色发起不应受限（回归），实际: %v", err)
 	}
 	cleanupGateEvents(db, created.ID)
+}
+
+func TestPermissionAssignmentRollsBackWhenPrimaryRoleWriteFails(t *testing.T) {
+	tx := testServiceDB(t).Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	ctx := context.Background()
+	roles := repository.NewRoleRepository(tx)
+	start := model.Role{Name: "atomic-role-original", Permissions: model.StringList{model.PermApplicationsView}}
+	blocked := model.Role{Name: "atomic-role-blocked", Permissions: model.StringList{model.PermApplicationsDelete}}
+	user := model.User{Username: "atomic-role-user", Role: model.RoleDeveloper, Email: "fixture@example.test"}
+	for _, row := range []any{&start, &blocked, &user} {
+		if err := tx.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := roles.SetUserRoles(ctx, user.ID, []string{start.Name}, "fixture-admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Exec("ALTER TABLE users ADD CONSTRAINT fixture_role_write_failure CHECK (role <> 'atomic-role-blocked')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := roles.SetUserRoles(ctx, user.ID, []string{blocked.Name}, "fixture-admin"); err == nil {
+		t.Fatal("应拒绝主角色写入")
+	}
+	stored, err := repository.NewUserRepository(tx).FindByID(ctx, user.ID)
+	if err != nil || stored.Role != start.Name || stored.Email != user.Email {
+		t.Fatalf("主角色或邮箱被部分写入: user=%+v err=%v", stored, err)
+	}
+	links, err := roles.UserRoleIDs(ctx, user.ID)
+	if err != nil || len(links) != 1 || links[0] != start.ID {
+		t.Fatalf("关联表未与主角色一并回滚: %v, err=%v", links, err)
+	}
 }
 
 // --- fail-closed：PermissionService 未装配 ---
@@ -365,7 +413,7 @@ func TestProdGatePermQueryErrorDenied(t *testing.T) {
 	// 已回滚的事务句柄：后续查询必然报错（模拟 DB 故障）
 	tx := db.Begin()
 	_ = tx.Rollback()
-	permSvc := NewPermissionService(repository.NewRoleRepository(tx), repository.NewUserRepository(tx))
+	permSvc := NewPermissionService(repository.NewRoleRepository(tx))
 	svc := newProdGateService(db, permSvc)
 
 	_, err := svc.CreateDeployment(context.Background(), CreateDeploymentInput{

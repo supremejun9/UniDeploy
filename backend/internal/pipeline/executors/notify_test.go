@@ -25,7 +25,6 @@ func newTaskContext(cfg model.JSONMap, vars map[string]string) (*pipeline.TaskCo
 		NodeRunID:      uuid.New(),
 		Node:           &model.PipelineNode{NodeName: "ut", NodeType: model.NodeTypeNotify, Config: cfg},
 		Variables:      vars,
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(string) {},
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(k, v string) { (*outputs)[k] = v },

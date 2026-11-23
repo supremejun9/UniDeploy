@@ -293,7 +293,7 @@ func TestRunLease_StaleOwnerCannotPersist(t *testing.T) {
 	if err := f.repo.MarkRunStarted(ctx, f.runID, now, leaseA); !errors.Is(err, pipeline.ErrLeaseLost) {
 		t.Errorf("A MarkRunStarted error = %v, want ErrLeaseLost", err)
 	}
-	if err := f.repo.FinishRun(ctx, f.runID, model.PipelineRunStatusAborted, leaseA); !errors.Is(err, pipeline.ErrLeaseLost) {
+	if _, err := f.repo.FinishRun(ctx, f.runID, model.PipelineRunStatusAborted, leaseA); !errors.Is(err, pipeline.ErrLeaseLost) {
 		t.Errorf("A FinishRun error = %v, want ErrLeaseLost（旧主不得落终态）", err)
 	}
 
@@ -312,16 +312,16 @@ func TestRunLease_StaleOwnerCannotPersist(t *testing.T) {
 	if !cancelReq {
 		t.Error("B 续租应观察到 cancel_requested=true")
 	}
-	if err := f.repo.FinishRun(ctx, f.runID, model.PipelineRunStatusSuccess, leaseB); err != nil {
-		t.Errorf("B FinishRun error = %v, want nil", err)
+	if committed, err := f.repo.FinishRun(ctx, f.runID, model.PipelineRunStatusSuccess, leaseB); err != nil || committed != model.PipelineRunStatusAborted {
+		t.Fatalf("B FinishRun = (%q, %v), want aborted", committed, err)
 	}
 
 	var fresh model.PipelineRun
 	if err := f.db.Where("id = ?", f.runID.String()).First(&fresh).Error; err != nil {
 		t.Fatalf("回读运行失败: %v", err)
 	}
-	if fresh.Status != model.PipelineRunStatusSuccess {
-		t.Errorf("status = %q, want success", fresh.Status)
+	if fresh.Status != model.PipelineRunStatusAborted {
+		t.Errorf("status = %q, want aborted", fresh.Status)
 	}
 	if fresh.CancelRequested {
 		t.Error("FinishRun 应消费取消请求（cancel_requested 清 false）")
@@ -368,8 +368,8 @@ func TestRunLease_ClaimExcludesCancelRequested(t *testing.T) {
 	if ok, err := f.repo.RequestRunCancel(ctx, f.runID.String()); !ok || err != nil {
 		t.Fatalf("落取消请求 = (%v, %v), want (true, nil)", ok, err)
 	}
-	if _, err := f.repo.ClaimRun(ctx, f.runID, "owner-b", 30*time.Second); !errors.Is(err, pipeline.ErrLeaseHeld) {
-		t.Errorf("带取消请求的运行认领 error = %v, want ErrLeaseHeld", err)
+	if _, err := f.repo.ClaimRun(ctx, f.runID, "owner-b", 30*time.Second); !errors.Is(err, pipeline.ErrRunNotRunnable) {
+		t.Errorf("带取消请求的运行认领 error = %v, want ErrRunNotRunnable", err)
 	}
 	// 幂等：重复请求不报错，语义仍是「取消请求在位」
 	if ok, err := f.repo.RequestRunCancel(ctx, f.runID.String()); !ok || err != nil {

@@ -2,12 +2,15 @@ package repository
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
 )
 
 // seedStateFixture 创建 应用+环境+指定状态的部署记录 夹具（含清理）。
@@ -207,7 +210,7 @@ func TestDeploymentTransitionToFailed(t *testing.T) {
 	t.Run("approved收敛failed必落终态时间", func(t *testing.T) {
 		_, _, rec := seedStateFixture(t, db, model.DeploymentStatusApproved, nil, nil)
 		finishedAt := time.Now().Add(-time.Second)
-		if err := r.TransitionToFailed(ctx, rec.ID, []string{model.DeploymentStatusApproved}, finishedAt); err != nil {
+		if updated, err := r.TransitionToFailed(ctx, rec.ID, model.DeploymentStatusApproved, finishedAt); err != nil || !updated {
 			t.Fatalf("approved→failed 应成功: %v", err)
 		}
 		got := reloadStateRecord(t, db, rec.ID)
@@ -221,7 +224,7 @@ func TestDeploymentTransitionToFailed(t *testing.T) {
 
 	t.Run("不在from集合不误伤", func(t *testing.T) {
 		_, _, rec := seedStateFixture(t, db, model.DeploymentStatusRunning, nil, nil)
-		if err := r.TransitionToFailed(ctx, rec.ID, []string{model.DeploymentStatusApproved}, time.Now()); err != nil {
+		if updated, err := r.TransitionToFailed(ctx, rec.ID, model.DeploymentStatusApproved, time.Now()); err != nil || updated {
 			t.Fatalf("0 行命中不应报错: %v", err)
 		}
 		got := reloadStateRecord(t, db, rec.ID)
@@ -390,6 +393,217 @@ func TestDeploymentQueuePositions(t *testing.T) {
 	}
 	if positions[startedPending.ID] != 0 || positions[runningRec.ID] != 0 {
 		t.Fatalf("已开跑/running 记录不应有排队位次: %+v", positions)
+	}
+}
+
+func TestTakeoverDeploymentAdmissionUsesRecordedBinding(t *testing.T) {
+	db := repoTestDB(t)
+	ctx := context.Background()
+	app, env, history := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+	task := &model.TakeoverTask{EnvID: env.ID, Status: model.TakeoverStatusSuccess}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Delete(task).Error })
+	original := model.TakeoverItem{
+		TaskID: task.ID, ApplicationID: app.ID, AppName: app.Name, EnvironmentID: env.ID,
+		Status: model.TakeoverStatusSuccess, Namespace: "existing", ArgoCDAppName: "existing-dev", ArgoProject: "dev",
+		ArgoURL: "https://argo.example.test", ArgoUID: "original-uid", RepoURL: "https://git.example.test/config.git",
+		Revision: "main", ChartPath: "templates/generic", ValuesPath: "apps/dev/existing/values.yaml",
+	}
+	app.Takeover = new(TakeoverItemBinding(&original))
+	if err := db.Model(app).Select("Takeover").Updates(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	originalTarget := model.DeploymentTarget{
+		ArgoURL: original.ArgoURL, ArgoUID: original.ArgoUID, Name: original.ArgoCDAppName, Namespace: original.Namespace,
+		Project: original.ArgoProject, RepoURL: original.RepoURL, Revision: original.Revision, Path: original.ChartPath, ValuesPath: original.ValuesPath,
+	}
+	deployments := NewDeploymentRepository(db)
+	approvals := NewApprovalRepository(db)
+	approvals.SetEventSink(NewPlatformEventRepository(db))
+	for _, path := range []string{"direct", "approval", "rollback"} {
+		t.Run(path, func(t *testing.T) {
+			for _, tc := range []struct {
+				name   string
+				change func(*model.TakeoverItem, *model.DeploymentTarget)
+				allow  bool
+			}{
+				{"matches", func(*model.TakeoverItem, *model.DeploymentTarget) {}, true},
+				{"legacy_empty_fields", func(i *model.TakeoverItem, _ *model.DeploymentTarget) {
+					i.ArgoUID, i.ArgoURL, i.EnvironmentID, i.ArgoProject = "", "", "", ""
+					i.RepoURL, i.Revision, i.ChartPath, i.ValuesPath = "", "", "", ""
+				}, true},
+				{"different_uid", func(i *model.TakeoverItem, _ *model.DeploymentTarget) { i.ArgoUID = "different-uid" }, false},
+				{"different_instance", func(i *model.TakeoverItem, _ *model.DeploymentTarget) { i.ArgoURL = "https://other-argo.example.test" }, false},
+				{"different_recorded_branch", func(i *model.TakeoverItem, _ *model.DeploymentTarget) { i.Revision = "old-branch" }, false},
+				{"different_values_file", func(_ *model.TakeoverItem, target *model.DeploymentTarget) {
+					target.ValuesPath = "apps/different/values.yaml"
+				}, false},
+				{"missing_live_uid", func(_ *model.TakeoverItem, target *model.DeploymentTarget) { target.ArgoUID = "" }, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					item, target := original, originalTarget
+					tc.change(&item, &target)
+					if err := db.Create(&item).Error; err != nil {
+						t.Fatal(err)
+					}
+					record := &model.DeploymentRecord{ID: model.NewUUID(), ApplicationID: app.ID, EnvironmentID: env.ID,
+						ImageTag: "v2", Status: model.DeploymentStatusPending, Operator: "ut", Target: &target}
+					t.Cleanup(func() {
+						_ = db.Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{}).Error
+						steps := db.Model(&model.DeploymentApproval{}).Select("id").Where("deployment_id = ?", record.ID)
+						_ = db.Where("approval_id IN (?)", steps).Delete(&model.ApprovalStep{}).Error
+						_ = db.Unscoped().Where("deployment_id = ?", record.ID).Delete(&model.DeploymentApproval{}).Error
+						_ = db.Unscoped().Delete(record).Error
+						_ = db.Delete(&item).Error
+					})
+					var err error
+					switch path {
+					case "direct":
+						err = deployments.Create(ctx, record)
+					case "approval":
+						record.Status = model.DeploymentStatusPendingApproval
+						err = approvals.CreateWithDeploymentTx(ctx, record, func(r *model.DeploymentRecord) *model.DeploymentApproval {
+							return &model.DeploymentApproval{DeploymentID: r.ID, Approvers: model.StringList{"reviewer"}, ExpiresAt: time.Now().Add(time.Hour)}
+						}, app, env, model.ApprovalStep{StepOrder: 1, ApproverRoles: model.StringList{model.RoleAdmin}})
+					case "rollback":
+						record.RollbackFrom = &history.ID
+						err = deployments.CreateRollbackTx(ctx, record)
+					}
+					var deploymentsWant, approvalsWant, eventsWant int64
+					if tc.allow {
+						if err != nil {
+							t.Fatalf("合法绑定不应被拒绝: %v", err)
+						}
+						deploymentsWant = 1
+						if path == "approval" {
+							approvalsWant, eventsWant = 1, 3
+						}
+					} else if errx.Code(err) != 40901 {
+						t.Fatalf("不一致的归属必须拒绝受理: %v", err)
+					}
+					for _, check := range []struct {
+						query *gorm.DB
+						want  int64
+					}{
+						{db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID), deploymentsWant},
+						{db.Model(&model.DeploymentApproval{}).Where("deployment_id = ?", record.ID), approvalsWant},
+						{db.Model(&model.ApprovalStep{}).Where("approval_id IN (?)", db.Model(&model.DeploymentApproval{}).Select("id").Where("deployment_id = ?", record.ID)), approvalsWant},
+						{db.Model(&model.PlatformEvent{}).Where("aggregate_id = ?", record.ID), eventsWant},
+					} {
+						var got int64
+						if err := check.query.Count(&got).Error; err != nil || got != check.want {
+							t.Fatalf("持久化行数=%d，期望 %d: %v", got, check.want, err)
+						}
+					}
+					if got := reloadStateRecord(t, db, history.ID); got.Status != model.DeploymentStatusSuccess {
+						t.Fatalf("受理不得改写发布历史: %s", got.Status)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDeploymentReconcileBatchesRotateAndRejectOldChecks(t *testing.T) {
+	db := repoTestDB(t)
+	ctx := context.Background()
+	_, env, _ := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+	const eligible = 52
+	apps := make([]model.Application, eligible+4)
+	ids := make([]string, len(apps))
+	for i := range apps {
+		ids[i] = model.NewUUID()
+		apps[i] = model.Application{ID: ids[i], Name: "ut-recheck-" + ids[i], CreatedBy: "ut"}
+	}
+	if err := db.Create(&apps).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Unscoped().Where("application_id IN ?", ids).Delete(&model.DeploymentRecord{}).Error
+		_ = db.Unscoped().Where("id IN ?", ids).Delete(&model.Application{}).Error
+	})
+	start := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
+	records := make([]model.DeploymentRecord, len(apps))
+	for i, id := range ids {
+		started := start.Add(time.Duration(i) * time.Second)
+		records[i] = model.DeploymentRecord{ApplicationID: id, EnvironmentID: env.ID, Status: model.DeploymentStatusRunning,
+			StartedAt: &started, AppliedAt: &started, Target: &model.DeploymentTarget{ArgoUID: "uid"}, ImageTag: "v1", Operator: "ut"}
+	}
+	records[eligible].AppliedAt = nil
+	records[eligible+1].AppliedAt = nil
+	records[eligible+1].Target.ArgoCreateState = model.ArgoCreateSent
+	records[eligible+2].AppliedAt = nil
+	records[eligible+2].RollbackSyncSentAt = &start
+	records[eligible+3].StartedAt = nil
+	if err := db.Create(&records).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewDeploymentRepository(db)
+	cutoff := start.Add(2 * time.Minute)
+	batch, err := repo.ListTrackableOverdue(ctx, cutoff)
+	if err != nil || len(batch) != 50 {
+		t.Fatalf("首批=%d，期望 50: %v", len(batch), err)
+	}
+	for i, row := range batch {
+		if row.ID != records[i].ID || row.ReconcileCheckedAt != nil {
+			t.Fatalf("首批位置 %d 未按最旧未检查记录排序: %s", i, row.ID)
+		}
+		if changed, err := repo.MarkReconcileChecked(ctx, row.ID, row.ReconcileCheckedAt); err != nil || !changed {
+			t.Fatalf("首次领取 %s 失败: %v", row.ID, err)
+		}
+	}
+	if changed, err := repo.MarkReconcileChecked(ctx, batch[0].ID, batch[0].ReconcileCheckedAt); err != nil || changed {
+		t.Fatalf("上一轮快照不能重写领取: changed=%v err=%v", changed, err)
+	}
+	second, err := repo.ListTrackableOverdue(ctx, cutoff)
+	if err != nil || len(second) != 50 || second[0].ID != records[50].ID || second[1].ID != records[51].ID {
+		t.Fatalf("首批未收敛时，剩余未检查记录仍须优先进入下一批: len=%d err=%v", len(second), err)
+	}
+	for _, skipped := range records[eligible:] {
+		if slices.ContainsFunc(second, func(r model.DeploymentRecord) bool { return r.ID == skipped.ID }) {
+			t.Fatalf("未确认外部写入或未领取的部署不应进入对账: %s", skipped.ID)
+		}
+	}
+}
+
+func TestPublishDeploymentOnceConcurrentWithoutMergingApprovalSteps(t *testing.T) {
+	db := repoTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _, record := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+	t.Cleanup(func() { _ = db.Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{}).Error })
+	repo := NewPlatformEventRepository(db)
+	const replicas = 12
+	start, results := make(chan struct{}), make(chan error, replicas)
+	var workers sync.WaitGroup
+	for range replicas {
+		workers.Go(func() {
+			<-start
+			results <- repo.PublishDeploymentOnce(ctx, model.TopicDeploymentSucceeded, record.ID, model.JSONValue{"status": model.DeploymentStatusSuccess})
+		})
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+	for err := range results {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := repo.CountByAggregate(ctx, model.TopicDeploymentSucceeded, model.AggregateDeployment, record.ID); err != nil || n != 1 {
+		t.Fatalf("并发终态事件=%d，期望 1: %v", n, err)
+	}
+	for step := 1; step <= 2; step++ {
+		if err := repo.Publish(ctx, model.TopicApprovalStepRequested, model.AggregateApproval, record.ID, model.JSONValue{"step": step}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var approvals []model.PlatformEvent
+	if err := db.Where("aggregate_type = ? AND aggregate_id = ? AND topic = ?", model.AggregateApproval, record.ID, model.TopicApprovalStepRequested).
+		Order("(payload->>'step')::int").Find(&approvals).Error; err != nil || len(approvals) != 2 || approvals[0].Payload["step"] != float64(1) || approvals[1].Payload["step"] != float64(2) {
+		t.Fatalf("同一部署的两个独立审批步骤必须保留: len=%d err=%v", len(approvals), err)
 	}
 }
 

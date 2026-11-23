@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
-  Controls,
   ReactFlow,
   ReactFlowProvider,
   type EdgeTypes,
@@ -11,8 +10,11 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowLeftOutlined, RedoOutlined, StopOutlined } from '@ant-design/icons'
-import { Alert, Button, Popconfirm, Result, Space, Spin, Tag, Typography, message } from 'antd'
+import {
+  AimOutlined, ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, EditOutlined,
+  ExclamationCircleOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
+} from '@ant-design/icons'
+import { Alert, Button, Popconfirm, Result, Spin, message } from 'antd'
 import dayjs from 'dayjs'
 import {
   cancelPipelineRun,
@@ -30,16 +32,23 @@ import DagStatusEdge from './DagStatusEdge'
 import RunNode, { RunNodeActionsContext, type RunNodeData } from './RunNode'
 import RunTimeline from './RunTimeline'
 import NodeLogDrawer from './NodeLogDrawer'
-import GlassCard from '../../ui/GlassCard'
+import RunInspector from './RunInspector'
+import DagCanvasTools from '../DagCanvasTools'
+import DagOutline from '../DagOutline'
+import { DAG_MIN_ZOOM, useDagViewport } from '../useDagViewport'
 import ErrorBoundary from '../../ErrorBoundary'
-import { BUILD_STATUS_TEXT } from '../../StatusTag'
-import type { StageFlowNode } from '../editor/types'
-import type { DagFlowEdge } from '../editor/types'
-import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
-import { alpha, amber } from '../../../theme/tokens'
+import type { DagFlowEdge, StageFlowNode } from '../editor/types'
+import type { PipelineNodeRunStatus, PipelineRunNodeView, PipelineRunStatus } from '../../../types/pipeline'
+import { useIsMobile } from '../../../theme/hooks'
 
 const nodeTypes: NodeTypes = { runNode: RunNode, stage: StageNode }
 const edgeTypes: EdgeTypes = { statusEdge: DagStatusEdge }
+const runLabels: Record<PipelineRunStatus, string> = {
+  pending: '等待执行', running: '运行中', success: '运行成功', failed: '运行失败', aborted: '运行已中止',
+}
+const progressStates = [
+  ['success', '成功'], ['failed', '失败'], ['skipped', '跳过'], ['running', '运行中'], ['pending', '等待'], ['aborted', '中止'],
+] as const
 
 export type RunFlowNode = Node<RunNodeData, 'runNode'>
 export type RunStageFlowNode = StageFlowNode
@@ -81,9 +90,13 @@ export function deriveFlowModels(
   // 覆盖生效时，轮询已到的终态不被迟到的非终态（running/pending）事件打回。
   const merged = views.map((v) => {
     const ov = statusOverride[v.id]
-    if (!ov) return v
-    if (pollAt > ov.at) return v
+    if (!ov || pollAt > ov.at || ov.status === v.status) return v
     if (isTerminalNodeStatus(v.status) && !isTerminalNodeStatus(ov.status)) return v
+    const previous = prev?.sourceById.get(v.id)
+    if (previous?.status === ov.status && Object.keys(previous).length === Object.keys(v).length &&
+      Object.keys(v).every((key) => key === 'status' || Object.is(
+        v[key as keyof PipelineRunNodeView], previous[key as keyof PipelineRunNodeView],
+      ))) return previous
     return { ...v, status: ov.status }
   })
   const fresh = toFlowModels(merged)
@@ -117,8 +130,8 @@ export function deriveFlowModels(
     if (!v) return n
     sourceById.set(n.id, v)
     const prevNode = prevNodeById.get(n.id)
-    // view 引用未变 → 上版节点对象（含 data）原样复用
-    return prevNode && prevSourceById.get(n.id) === v ? prevNode : n
+    return prevNode && prevSourceById.get(n.id) === v && prevNode.parentId === n.parentId &&
+      prevNode.position.x === n.position.x && prevNode.position.y === n.position.y ? prevNode : n
   })
   // 边内容仅由上下游 id 与下游状态决定，二者均未变即复用（id 作 Map 键已保证）
   const edges = fresh.edges.map((e) => {
@@ -151,9 +164,10 @@ export function applySelection(
   let edgesChanged = false
   const edges = models.edges.map((e) => {
     const want = e.id === selectedEdgeId
-    if ((e.selected ?? false) === want) return e
+    const emphasis = selectedId ? (e.source === selectedId || e.target === selectedId ? 'related' : 'muted') : undefined
+    if ((e.selected ?? false) === want && e.data?.emphasis === emphasis) return e
     edgesChanged = true
-    return { ...e, selected: want }
+    return { ...e, selected: want, data: { ...e.data, emphasis }, zIndex: want || emphasis === 'related' ? 1 : 0 }
   })
   if (!nodesChanged && !edgesChanged) return models
   return {
@@ -167,7 +181,7 @@ export function applySelection(
  * 运行节点视图 → 泳道 React Flow 模型（复用编辑器 stageModel 反序列化）：
  * - stage_name 聚合阶段列 + position_x 恢复列序 + position_y 恢复行序（缺坐标按出现序兜底，无 dagre）；
  * - 节点 id = node_run_id（SSE 定位与 WS 日志共用），边按 node_name 关联；
- * - 完全只读：业务节点/阶段列均不可拖动，交互仅剩点击查看日志。
+ * - 运行快照只读：业务节点/阶段列均不可拖动。
  */
 // eslint-disable-next-line react-refresh/only-export-components
 export function toFlowModels(views: PipelineRunNodeView[]): {
@@ -284,42 +298,17 @@ export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; f
   return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
 }
 
-/** HUD 状态胶囊：运行详情顶部全局核心指标（耗时/进度/Commit），slate 浅底小圆角 */
-function HudPill({ testid, children, title }: { testid?: string; children: ReactNode; title?: string }) {
-  return (
-    <span
-      data-testid={testid}
-      title={title}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 5,
-        height: 26,
-        padding: '0 11px',
-        borderRadius: 999,
-        background: 'var(--ud-chip-bg)',
-        border: '1px solid var(--ud-chip-border)',
-        fontSize: 12,
-        lineHeight: '24px',
-        color: 'var(--ud-text-secondary)',
-        whiteSpace: 'nowrap',
-        fontVariantNumeric: 'tabular-nums',
-      }}
-    >
-      {children}
-    </span>
-  )
-}
-
-/**
- * DAG 运行视图（只读泳道画布）：节点配色随状态实时变化。
- * 状态主通道为 SSE（pipeline.node_status 携带 run_id/node_run_id），
- * 活跃运行 10s 轮询兜底（断线/丢推送补偿）；点击节点弹出日志抽屉（节点 WS）。
- */
 function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
-  const [logNode, setLogNode] = useState<PipelineRunNodeView | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [logNodeId, setLogNodeId] = useState<string | null>(null)
+  const [selection, setSelection] = useState<string | null>()
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
+  const [keyword, setKeyword] = useState('')
+  const [failedOnly, setFailedOnly] = useState(false)
+  const [surface, setSurface] = useState<'nodes' | 'graph'>('nodes')
+  const isMobile = useIsMobile()
+  const graphVisible = !isMobile || surface === 'graph'
+  const { focusNode: focusViewport, fitGraph } = useDagViewport(graphVisible)
+  const inspectorRef = useRef<HTMLDivElement>(null)
   // SSE 状态推进先于轮询到达时直接生效：node_run_id → { 状态, 接收时刻 }（覆盖查询快照）
   const [statusOverride, setStatusOverride] = useState<Record<string, StatusOverride>>({})
   // 画布 ErrorBoundary 重挂载纪元：渲染异常恢复后从干净状态重建画布子树
@@ -328,6 +317,10 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   const runQuery = useQuery({
     queryKey: ['pipeline-run', runId],
     queryFn: () => getPipelineRunStatus(runId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      return status === 'running' || status === 'pending' ? 10000 : false
+    },
   })
 
   const viewsQuery = useQuery({
@@ -364,52 +357,66 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     modelsCacheRef.current = next
     return next
   }, [viewsQuery.data, viewsQuery.dataUpdatedAt, statusOverride])
-  // 选中态二次应用：与数据派生解耦，选中/取消选中只换选中项引用
-  const flowModels = useMemo(
-    () => applySelection(models, selectedId, selectedEdgeId),
-    [models, selectedId, selectedEdgeId],
-  )
-
-  // 日志抽屉持有的节点快照跟随最新视图状态（运行中节点状态推进）
+  const views = useMemo(() => Array.from(models.sourceById.values()), [models])
+  const firstFailedId = views.find((view) => view.status === 'failed')?.id
   useEffect(() => {
-    if (!logNode || !viewsQuery.data) return
-    const fresh = viewsQuery.data.find((v) => v.id === logNode.id)
-    if (fresh && fresh !== logNode) setLogNode(fresh)
-  }, [viewsQuery.data, logNode])
-
-  const activeCount = useMemo(
-    () => (viewsQuery.data ?? []).filter((v) => !isTerminalNodeStatus(v.status)).length,
-    [viewsQuery.data],
-  )
-  const run = runQuery.data
-
-  const runActive = (viewsQuery.data ?? []).some((v) => !isTerminalNodeStatus(v.status))
-
-  const openLogDrawer = useCallback(
-    (nodeRunId: string) => {
-      const view = (viewsQuery.data ?? []).find((v) => v.id === nodeRunId)
-      if (view) {
-        setSelectedId(nodeRunId)
-        setLogNode(view)
+    if (selection === undefined && viewsQuery.data) setSelection(firstFailedId ?? null)
+  }, [selection, viewsQuery.data, firstFailedId])
+  const selectedId = selection === undefined ? firstFailedId ?? null : selection
+  const selectedNode = selectedId ? models.sourceById.get(selectedId) : undefined
+  const logNode = logNodeId ? models.sourceById.get(logNodeId) ?? null : null
+  const flowModels = useMemo(() => applySelection(models, selectedId, selectedEdgeId), [models, selectedId, selectedEdgeId])
+  const outlineGroups = useMemo(() => models.timeline.map((stage) => ({
+    id: stage.name,
+    name: stage.name,
+    items: stage.nodeRunIds.map((id) => {
+      const node = models.sourceById.get(id)!
+      return { id, name: node.node_name, type: node.node_type, config: node.config_snapshot, status: node.status }
+    }),
+  })), [models])
+  const related = useMemo(() => {
+    const upstream: PipelineRunNodeView[] = []
+    const downstream: PipelineRunNodeView[] = []
+    if (selectedId) {
+      for (const edge of models.edges) {
+        if (edge.target === selectedId) upstream.push(models.sourceById.get(edge.source)!)
+        if (edge.source === selectedId) downstream.push(models.sourceById.get(edge.target)!)
       }
-    },
-    [viewsQuery.data],
-  )
-
-  const successCount = useMemo(
-    () => (viewsQuery.data ?? []).filter((v) => v.status === 'success').length,
-    [viewsQuery.data],
-  )
-  const totalCount = (viewsQuery.data ?? []).length
-
-  // HUD Commit 哈希：取 git_clone 节点产出的 GIT_COMMIT（节点图里首个非空值）
-  const commitSha = useMemo(() => {
-    for (const v of viewsQuery.data ?? []) {
-      const c = v.outputs?.GIT_COMMIT
-      if (typeof c === 'string' && c !== '') return c
     }
-    return null
-  }, [viewsQuery.data])
+    return { upstream, downstream }
+  }, [models, selectedId])
+  const run = runQuery.data
+  const counts = useMemo(() => {
+    const values: Record<PipelineNodeRunStatus, number> = { pending: 0, running: 0, success: 0, failed: 0, skipped: 0, aborted: 0 }
+    for (const view of views) values[view.status]++
+    return values
+  }, [views])
+  const commitSha = views.find((view) => typeof view.outputs?.GIT_COMMIT === 'string' && view.outputs.GIT_COMMIT)?.outputs.GIT_COMMIT as string | undefined
+
+  const selectNode = useCallback((id: string) => {
+    setSelection(id)
+    setSelectedEdgeId(null)
+    focusViewport(id)
+  }, [focusViewport])
+  const selectOnCanvas = (id: string) => {
+    setSelection(id)
+    setSelectedEdgeId(null)
+  }
+  const revealInspector = () => requestAnimationFrame(() => inspectorRef.current?.scrollIntoView?.({ block: 'start' }))
+  const selectAndReveal = (id: string) => {
+    selectNode(id)
+    if (isMobile) revealInspector()
+  }
+  const locateFailure = () => {
+    if (!firstFailedId) return
+    setKeyword('')
+    selectNode(firstFailedId)
+    if (isMobile) revealInspector()
+  }
+  const openLogDrawer = useCallback((id: string) => {
+    selectNode(id)
+    setLogNodeId(id)
+  }, [selectNode])
 
   // 运行级操作：pending/running 可取消，failed/aborted 可重试；成功后刷新运行与节点状态
   const cancelMutation = useMutation({
@@ -428,7 +435,8 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
-  const canCancel = run?.status === 'running' || run?.status === 'pending'
+  const runActive = run?.status === 'running' || run?.status === 'pending'
+  const canCancel = runActive
   const canRetry = run?.status === 'failed' || run?.status === 'aborted'
 
   // 加载失败兜底：节点列表失败 → 画布区 Result；运行状态失败 → 顶部告警（画布数据不受牵连）
@@ -453,65 +461,56 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     [openLogDrawer, retryRunMutate, canRetry],
   )
 
+  const runIcon = run?.status === 'failed' ? <ExclamationCircleOutlined /> : run?.status === 'success' ? <CheckCircleOutlined /> : <PlayCircleOutlined />
+  const refreshAfterApproval = () => { void Promise.all([refetchViews(), refetchRun()]) }
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <Space wrap>
-        {onBack && (
-          <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
-            返回
-          </Button>
-        )}
-        {run && onOpenEditor && (
-          <Button size="small" data-testid="open-editor" onClick={() => onOpenEditor(run.pipeline_id)}>
-            查看编排
-          </Button>
-        )}
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          运行画布
-        </Typography.Title>
-        {run && <Tag color={run.status === 'success' ? 'green' : run.status === 'failed' ? 'red' : 'blue'}>{BUILD_STATUS_TEXT[run.status] ?? run.status}</Tag>}
-        {activeCount > 0 && (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {activeCount} 个节点执行中，状态实时同步
-          </Typography.Text>
-        )}
-        {/* HUD 指标胶囊组：全局核心指标一眼可读 */}
-        {run?.started_at && (
-          <HudPill testid="run-elapsed" title="运行总耗时">
-            ⏱️ <ElapsedTicker startedAt={run.started_at} finishedAt={run.finished_at} />
-            {runActive ? '（进行中）' : ''}
-          </HudPill>
-        )}
-        {totalCount > 0 && (
-          <HudPill testid="run-progress" title="节点进度">
-            📦 {successCount}/{totalCount} 成功
-          </HudPill>
-        )}
-        {commitSha && (
-          <HudPill testid="run-commit" title={commitSha}>
-            🏷️ <span className="ud-mono">{commitSha.slice(0, 8)}</span>
-          </HudPill>
-        )}
-        {canCancel && (
-          <Popconfirm
-            title="取消该运行？"
-            description="运行中的节点将被中止，未执行节点标记为跳过"
-            okText="确认取消"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => cancelMutation.mutate()}
-          >
-            <Button
-              danger
-              size="small"
-              icon={<StopOutlined />}
-              loading={cancelMutation.isPending}
-              data-testid="run-cancel"
-            >
-              取消运行
-            </Button>
-          </Popconfirm>
-        )}
-      </Space>
+    <div className="ud-dag-page ud-dag-run">
+      <header className="ud-dag-page-head">
+        <div>
+          <p className="ud-dag-kicker">流水线工作台</p>
+          <h1>{run?.pipeline?.application?.name ? `${run.pipeline.application.name} · ` : ''}DAG 运行详情</h1>
+          <p>从任务状态定位失败，先看诊断，再按需查看日志。</p>
+        </div>
+        <div className="ud-dag-actions">
+          {onBack && <Button icon={<ArrowLeftOutlined />} onClick={onBack}>返回</Button>}
+          {run && onOpenEditor && <Button icon={<EditOutlined />} data-testid="open-editor" onClick={() => onOpenEditor(run.pipeline_id)}>查看编排</Button>}
+        </div>
+      </header>
+      <section className="ud-dag-summary" aria-label="运行摘要">
+        <div className="ud-dag-summary-main">
+          <span className="ud-dag-summary-icon" data-status={run?.status} aria-hidden="true">{runIcon}</span>
+          <div className="ud-dag-summary-identity">
+            <strong>{run ? runLabels[run.status] : runError ? '运行状态未知' : '加载运行状态'}</strong>
+            <small title={runId} className="ud-mono">{runId.slice(0, 12)}</small>
+          </div>
+          <div className="ud-dag-summary-meta">
+            {commitSha && <span data-testid="run-commit" title={commitSha}><BranchesOutlined aria-hidden="true" /> <span className="ud-mono">{commitSha.slice(0, 8)}</span></span>}
+            {run?.started_at && (runActive || run.finished_at || run.duration_seconds != null) && (
+              <span data-testid="run-elapsed" title="运行总耗时"><ClockCircleOutlined aria-hidden="true" />
+                {run.finished_at || runActive ? <ElapsedTicker startedAt={run.started_at} finishedAt={run.finished_at} /> : `${run.duration_seconds} 秒`}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="ud-dag-actions">
+          {views.length > 0 && (
+            <div className="ud-dag-progress" data-testid="run-progress">
+              <span>{counts.success}/{views.length} 成功{progressStates.slice(1).map(([status, label]) => counts[status] > 0 && ` · ${counts[status]} ${label}`)}</span>
+              <div className="ud-dag-progress-track" aria-hidden="true">
+                {progressStates.map(([status]) => counts[status] > 0 && <i key={status} data-status={status} style={{ flex: counts[status] }} />)}
+              </div>
+            </div>
+          )}
+          {firstFailedId && <Button type="primary" icon={<AimOutlined />} data-testid="run-locate-failure" onClick={locateFailure}>定位失败</Button>}
+          {canCancel && (
+            <Popconfirm title="取消该运行？" description="运行中的节点将被中止，未执行节点标记为跳过"
+              okText="确认取消" okButtonProps={{ danger: true }} onConfirm={() => cancelMutation.mutate()}>
+              <Button danger icon={<StopOutlined />} loading={cancelMutation.isPending} data-testid="run-cancel">取消运行</Button>
+            </Popconfirm>
+          )}
+        </div>
+      </section>
 
       <RunNodeActionsContext.Provider value={nodeActions}>
         {sseStatus === 'reconnecting' && (
@@ -539,120 +538,102 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
           />
         )}
         {canRetry && (
-          // 浮动通知卡：不贯穿通栏，琥珀浅底圆角浮层，避免硬切页面背景
-          <div
-            data-testid="retry-alert"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              padding: '9px 14px 9px 16px',
-              borderRadius: 12,
-              background: 'rgba(255, 251, 235, 0.92)',
-              border: '1px solid rgba(253, 230, 138, 0.8)',
-              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
-              fontSize: 12,
-              lineHeight: '20px',
-              color: amber[800],
-            }}
-          >
-            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              ⚠️ <strong style={{ color: amber[700] }}>断点续跑已就绪：</strong>
-              已成功节点复用产出跳过，仅重跑失败/中止节点及其下游
-            </span>
-            <Button
-              size="small"
-              icon={<RedoOutlined />}
-              loading={retryMutation.isPending}
-              data-testid="run-retry"
-              onClick={() => retryMutation.mutate()}
-              style={{
-                flexShrink: 0,
-                borderRadius: 8,
-                borderColor: 'rgba(252, 211, 77, 0.9)',
-                color: amber[800],
-                background: alpha.container,
-              }}
-            >
-              一键重试
-            </Button>
-          </div>
-        )}
-
-        <GlassCard styles={{ body: { padding: 12 } }}>
-          <ErrorBoundary
-            key={boundaryEpoch}
-            onReset={() => setBoundaryEpoch((e) => e + 1)}
-            resetLabel="重试画布"
-          >
-          <RunTimeline
-            views={viewsQuery.data ?? []}
-            stages={models.timeline}
-            onSelectNodeRunId={openLogDrawer}
+          <Alert
+            type="warning" showIcon data-testid="retry-alert" className="ud-dag-retry"
+            message={<><strong>断点续跑</strong> · 复用已成功节点的产出，重跑失败或中止节点及其下游</>}
+            action={<Button icon={<RedoOutlined />} loading={retryMutation.isPending} data-testid="run-retry" onClick={() => retryMutation.mutate()}>一键重试</Button>}
           />
-          <div
-            data-testid="dag-run-canvas"
-            style={{ height: 560, borderRadius: 10, overflow: 'hidden', background: 'transparent' }}
-          >
-            {viewsQuery.isLoading ? (
-              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-                <Spin />
-              </div>
-            ) : viewsError ? (
-              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-                <Result
-                  status="warning"
-                  title="加载失败"
-                  subTitle="可能是网络波动或后端服务未响应，请稍后重试"
-                  extra={
-                    <Button type="primary" data-testid="run-reload" onClick={reload}>
-                      重试
-                    </Button>
-                  }
-                />
-              </div>
-            ) : (viewsQuery.data ?? []).length === 0 ? (
-              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-                <Typography.Text type="secondary">该运行没有 DAG 节点（可能为非编排引擎构建）</Typography.Text>
-              </div>
-            ) : (
-              <ReactFlow
-                nodes={flowModels.nodes}
-                edges={flowModels.edges}
-                nodeTypes={nodeTypes}
-                edgeTypes={edgeTypes}
-                onNodeClick={(_, node) => {
-                  if (node.type !== 'runNode') return
-                  openLogDrawer(node.id)
-                }}
-                onPaneClick={() => {
-                  setSelectedId(null)
-                  setSelectedEdgeId(null)
-                }}
-                onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
-                nodesDraggable={false}
-                nodesConnectable={false}
-                edgesFocusable={false}
-                fitView
-              >
-                <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-                <Controls showInteractive={false} />
-              </ReactFlow>
-            )}
+        )}
+        {viewsQuery.isLoading || (viewsError && !viewsQuery.data) || views.length === 0 ? (
+          <div className="ud-dag-load" data-testid="dag-run-canvas" aria-busy={viewsQuery.isLoading}>
+            {viewsQuery.isLoading ? <Spin /> : viewsError ? (
+              <Result status="warning" title="加载失败" subTitle="可能是网络波动或后端服务未响应，请稍后重试"
+                extra={<Button type="primary" data-testid="run-reload" loading={viewsQuery.isFetching} onClick={reload}>重试</Button>} />
+            ) : '该运行没有 DAG 节点（可能为非编排引擎构建）'}
           </div>
-          </ErrorBoundary>
-        </GlassCard>
+        ) : (
+          <>
+            {viewsError && <Alert type="warning" showIcon message="节点状态刷新失败，当前展示最近一次数据"
+              action={<Button size="small" data-testid="run-reload" onClick={reload}>重试</Button>} />}
+            {isMobile && (
+              <div className="ud-dag-switch ud-dag-surface" aria-label="窄屏运行视图" role="group">
+                <button type="button" aria-pressed={surface === 'nodes'} onClick={() => setSurface('nodes')}><OrderedListOutlined aria-hidden="true" /> 任务列表</button>
+                <button type="button" aria-pressed={surface === 'graph'} onClick={() => setSurface('graph')}><NodeIndexOutlined aria-hidden="true" /> 依赖画布</button>
+              </div>
+            )}
+            <div className="ud-dag-workbench">
+              <aside className="ud-dag-rail" aria-label="任务大纲" hidden={isMobile && graphVisible}>
+                <div className="ud-dag-panel-head">
+                  <h2><OrderedListOutlined aria-hidden="true" /> 任务大纲</h2>
+                  <span className="ud-dag-panel-hint">{views.length} 个任务</span>
+                </div>
+                <div className="ud-dag-rail-filters">
+                  <div className="ud-dag-switch" role="group" aria-label="任务筛选">
+                    <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)}>全部 {views.length}</button>
+                    <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)}>失败 {counts.failed}</button>
+                  </div>
+                </div>
+                <DagOutline groups={outlineGroups} selectedId={selectedId} keyword={keyword} onSearch={setKeyword}
+                  failedOnly={failedOnly} onSelect={selectAndReveal} />
+              </aside>
+              <section className="ud-dag-center" aria-label="运行依赖画布" hidden={!graphVisible}>
+                <ErrorBoundary key={boundaryEpoch} onReset={() => setBoundaryEpoch((epoch) => epoch + 1)} resetLabel="重试画布">
+                  <div className="ud-dag-panel-head">
+                    <h2><NodeIndexOutlined aria-hidden="true" /> 依赖画布</h2>
+                    <div className="ud-dag-legend"><span>依赖</span><span>所选链路</span></div>
+                  </div>
+                  <div className="ud-dag-viewport" data-testid="dag-run-canvas">
+                    <ReactFlow
+                      nodes={flowModels.nodes}
+                      edges={flowModels.edges}
+                      nodeTypes={nodeTypes}
+                      edgeTypes={edgeTypes}
+                      onNodeClick={(_, node) => {
+                        if (node.type !== 'runNode') return
+                        selectOnCanvas(node.id)
+                        if (isMobile) revealInspector()
+                      }}
+                      onNodesChange={(changes) => {
+                        const next = changes.find((change) => change.type === 'select' && change.selected)
+                        if (next?.type === 'select') selectOnCanvas(next.id)
+                        else if (changes.some((change) => change.type === 'select' && change.id === selectedId)) setSelection(null)
+                      }}
+                      onPaneClick={() => { setSelection(null); setSelectedEdgeId(null) }}
+                      onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
+                      nodesDraggable={false}
+                      nodesConnectable={false}
+                      edgesFocusable={false}
+                      deleteKeyCode={null}
+                      multiSelectionKeyCode={null}
+                      minZoom={DAG_MIN_ZOOM}
+                    >
+                      <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--ud-border-strong)" />
+                    </ReactFlow>
+                  </div>
+                  <div className="ud-dag-canvas-footer">
+                    <span>选择节点查看诊断</span>
+                    <DagCanvasTools onFit={fitGraph} />
+                  </div>
+                  {graphVisible && <RunTimeline views={views} stages={models.timeline} selectedId={selectedId} onSelectNodeRunId={selectNode} />}
+                </ErrorBoundary>
+              </section>
+              <div className="ud-dag-inspector" ref={inspectorRef}>
+                <RunInspector node={selectedNode} upstream={related.upstream} downstream={related.downstream}
+                  onSelect={selectAndReveal} onOpenLog={openLogDrawer} onApprovalChanged={refreshAfterApproval} />
+              </div>
+            </div>
+          </>
+        )}
       </RunNodeActionsContext.Provider>
 
-      <NodeLogDrawer node={logNode} onClose={() => setLogNode(null)} onApprovalChanged={() => void viewsQuery.refetch()} />
+      <NodeLogDrawer node={logNode} onClose={() => setLogNodeId(null)} />
     </div>
   )
 }
 
 export default function PipelineRunView(props: PipelineRunViewProps) {
   return (
-    <ReactFlowProvider>
+    <ReactFlowProvider key={props.runId}>
       <RunViewInner {...props} />
     </ReactFlowProvider>
   )

@@ -11,6 +11,21 @@ import (
 // MaxTakeoverRetry 单个接管任务最大重试次数（防无限重试）
 const MaxTakeoverRetry = 3
 
+const (
+	TakeoverSyncPending = "pending"
+	TakeoverSyncRunning = "syncing"
+	TakeoverSyncDone    = "synced"
+	TakeoverSyncFailed  = "failed"
+	TakeoverSyncUnknown = "unknown"
+)
+
+const (
+	TakeoverArgoDeleteSent         = "sent"
+	TakeoverArgoDeleteAcknowledged = "acknowledged"
+	TakeoverArgoDeleteVerified     = "verified_absent"
+	AuditTakeoverConfirmCleanup    = "takeover.confirm_argo_absence"
+)
+
 // TakeoverTaskOptions 接管任务选项
 type TakeoverTaskOptions struct {
 	AutoSync      bool   `json:"auto_sync"`
@@ -58,41 +73,58 @@ type TakeoverTask struct {
 	Options    TakeoverTaskOptions `gorm:"column:options;type:jsonb" json:"options"`
 	CreatedBy  string              `gorm:"column:created_by;size:255" json:"created_by"`
 
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	FinishedAt *time.Time `json:"finished_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
+	RollbackUntil *time.Time `json:"-"`
 	// Aggregated on read; it is not another persisted task state machine.
 	SyncStatus string `gorm:"-" json:"sync_status,omitempty"`
 }
 
+type TakeoverCleanupTarget struct {
+	Binding      TakeoverBinding   `json:"binding"`
+	ArgoURL      string            `json:"argo_url"`
+	ArgoUID      string            `json:"argo_uid"`
+	FileVersions map[string]string `json:"file_versions"`
+}
+
 // TakeoverItem 接管任务明细（一个 Deployment 一条）
 type TakeoverItem struct {
-	ApplicationID     string  `gorm:"size:64" json:"application_id"`
-	RegistrationError string  `gorm:"type:text" json:"registration_error"`
-	ID                string  `gorm:"primaryKey;type:uuid" json:"id"`
-	TaskID            string  `gorm:"column:task_id;type:uuid;not null;index:idx_takeover_items_task" json:"task_id"`
-	AppName           string  `gorm:"column:app_name;size:255;not null" json:"app_name"`
-	Namespace         string  `gorm:"column:namespace;size:255;not null" json:"namespace"`
-	Template          string  `gorm:"column:template;size:100" json:"template"`
-	Confidence        float64 `gorm:"column:confidence" json:"confidence"`
-	Status            string  `gorm:"size:50;not null;default:pending" json:"status"`
-	RenderConsistent  *bool   `gorm:"column:render_consistent" json:"render_consistent"`
-	Severity          string  `gorm:"column:severity;size:50" json:"severity"`
-	Diff              string  `gorm:"column:diff;type:text" json:"diff"`
-	Error             string  `gorm:"column:error;type:text" json:"error"`
-	ArgoCDAppName     string  `gorm:"column:argocd_app_name;size:255" json:"argocd_app_name"`
-	GitCommitSHA      string  `gorm:"column:git_commit_sha;size:100" json:"git_commit_sha"`
+	ApplicationID              string  `gorm:"size:64" json:"application_id"`
+	RegistrationError          string  `gorm:"type:text" json:"registration_error"`
+	RegistrationReviewRequired bool    `gorm:"not null;default:false" json:"registration_review_required,omitempty"`
+	ID                         string  `gorm:"primaryKey;type:uuid" json:"id"`
+	TaskID                     string  `gorm:"column:task_id;type:uuid;not null;index:idx_takeover_items_task" json:"task_id"`
+	AppName                    string  `gorm:"column:app_name;size:255;not null" json:"app_name"`
+	Namespace                  string  `gorm:"column:namespace;size:255;not null" json:"namespace"`
+	Template                   string  `gorm:"column:template;size:100" json:"template"`
+	Confidence                 float64 `gorm:"column:confidence" json:"confidence"`
+	Status                     string  `gorm:"size:50;not null;default:pending" json:"status"`
+	RenderConsistent           *bool   `gorm:"column:render_consistent" json:"render_consistent"`
+	Severity                   string  `gorm:"column:severity;size:50" json:"severity"`
+	Diff                       string  `gorm:"column:diff;type:text" json:"diff"`
+	Error                      string  `gorm:"column:error;type:text" json:"error"`
+	ArgoCDAppName              string  `gorm:"column:argocd_app_name;size:255" json:"argocd_app_name"`
+	GitCommitSHA               string  `gorm:"column:git_commit_sha;size:100" json:"git_commit_sha"`
 	// SyncStatus tracks the explicit post-takeover sync. Empty is a legacy row.
 	SyncStatus string     `gorm:"column:sync_status;size:24;not null;default:''" json:"sync_status"`
 	SyncError  string     `gorm:"column:sync_error;type:text" json:"sync_error"`
 	SyncedAt   *time.Time `gorm:"column:synced_at" json:"synced_at"`
 	// 毕业快照：登记时反推的绑定元组（item 自持）。应用毕业后 app.takeover 清空，
 	// 审计回溯与批次展示仍依赖这里的留痕
-	RepoURL       string `gorm:"column:repo_url;size:500;not null;default:''" json:"repo_url,omitempty"`
-	Revision      string `gorm:"column:revision;size:100;not null;default:''" json:"revision,omitempty"`
-	ChartPath     string `gorm:"column:chart_path;size:255;not null;default:''" json:"chart_path,omitempty"`
-	ValuesPath    string `gorm:"column:values_path;size:255;not null;default:''" json:"values_path,omitempty"`
-	EnvironmentID string `gorm:"column:environment_id;size:64" json:"environment_id,omitempty"`
+	RepoURL                string                 `gorm:"column:repo_url;size:500;not null;default:''" json:"repo_url,omitempty"`
+	Revision               string                 `gorm:"column:revision;size:100;not null;default:''" json:"revision,omitempty"`
+	ChartPath              string                 `gorm:"column:chart_path;size:255;not null;default:''" json:"chart_path,omitempty"`
+	ValuesPath             string                 `gorm:"column:values_path;size:255;not null;default:''" json:"values_path,omitempty"`
+	EnvironmentID          string                 `gorm:"column:environment_id;size:64" json:"environment_id,omitempty"`
+	ArgoProject            string                 `gorm:"size:255;not null;default:''" json:"-"`
+	ArgoUID                string                 `gorm:"size:64;not null;default:''" json:"-"`
+	ArgoURL                string                 `gorm:"size:500;not null;default:''" json:"-"`
+	CleanupTarget          *TakeoverCleanupTarget `gorm:"serializer:json;type:jsonb" json:"-"`
+	CleanupClaimUntil      *time.Time             `json:"-"`
+	CleanupArgoDeleteState string                 `gorm:"size:24;not null;default:''" json:"cleanup_argo_status,omitempty"`
+	SyncRequestID          string                 `gorm:"size:64;not null;default:''" json:"-"`
+	SyncDispatchedAt       *time.Time             `json:"-"`
 	// GraduatedAt 归属转移（毕业）时间；nil=尚未毕业
 	GraduatedAt *time.Time `gorm:"column:graduated_at" json:"graduated_at,omitempty"`
 

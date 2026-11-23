@@ -71,6 +71,9 @@ func seedDAGRunFixture(t *testing.T, server *gin.Engine, ownerTok, runStatus, tr
 		NodeType: node.NodeType,
 		Status:   model.NodeStatusPending,
 	}
+	if runStatus == model.PipelineRunStatusRunning {
+		runNode.Status = model.NodeStatusRunning
+	}
 	if err := testDB.Create(&runNode).Error; err != nil {
 		t.Fatalf("创建运行节点失败: %v", err)
 	}
@@ -114,10 +117,10 @@ func TestDAGNodeApprovalMembershipRequired(t *testing.T) {
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/pipeline-runs/"+getRunID+"/nodes/"+getNodeRunID+"/approval", ops, nil), http.StatusNotFound, 40401)
 
 	_, approveRunID, approveNodeRunID := seedDAGRunFixture(t, server, dev2Tok, model.PipelineRunStatusPending, "dev2-user", []string{opsUsername, model.RoleOps})
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+approveRunID+"/nodes/"+approveNodeRunID+"/approval/approve", ops, map[string]any{}), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+approveRunID+"/nodes/"+approveNodeRunID+"/approval/approve", ops, map[string]any{"attempt": 0}), http.StatusNotFound, 40401)
 
 	_, rejectRunID, rejectNodeRunID := seedDAGRunFixture(t, server, dev2Tok, model.PipelineRunStatusPending, "dev2-user", []string{opsUsername, model.RoleOps})
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+rejectRunID+"/nodes/"+rejectNodeRunID+"/approval/reject", ops, map[string]any{"comment": "no"}), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+rejectRunID+"/nodes/"+rejectNodeRunID+"/approval/reject", ops, map[string]any{"attempt": 0, "comment": "no"}), http.StatusNotFound, 40401)
 
 	// 成员（owner，developer 具备 approvals:view）详情可读（回归）
 	_, memberRunID, memberNodeRunID := seedDAGRunFixture(t, server, dev2Tok, model.PipelineRunStatusPending, "dev2-user", []string{opsUsername})
@@ -129,22 +132,22 @@ func TestDAGApprovalCannotApproveOwnRun(t *testing.T) {
 	ops := opsToken(t, opsUserID, opsUsername)
 
 	// 发起人即审批人（username 命中）：approve 被自审批防护拒绝
-	_, ownRunID, ownNodeRunID := seedDAGRunFixture(t, server, ops, model.PipelineRunStatusPending, opsUsername, []string{opsUsername})
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+ownRunID+"/nodes/"+ownNodeRunID+"/approval/approve", ops, map[string]any{}), http.StatusForbidden, 40301)
+	_, ownRunID, ownNodeRunID := seedDAGRunFixture(t, server, ops, model.PipelineRunStatusRunning, opsUsername, []string{opsUsername})
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+ownRunID+"/nodes/"+ownNodeRunID+"/approval/approve", ops, map[string]any{"attempt": 0}), http.StatusForbidden, 40301)
 
 	// role 名命中路径同样拦截（approvers 含角色名）
-	_, roleRunID, roleNodeRunID := seedDAGRunFixture(t, server, ops, model.PipelineRunStatusPending, opsUsername, []string{model.RoleOps})
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+roleRunID+"/nodes/"+roleNodeRunID+"/approval/approve", ops, map[string]any{}), http.StatusForbidden, 40301)
+	_, roleRunID, roleNodeRunID := seedDAGRunFixture(t, server, ops, model.PipelineRunStatusRunning, opsUsername, []string{model.RoleOps})
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+roleRunID+"/nodes/"+roleNodeRunID+"/approval/approve", ops, map[string]any{"attempt": 0}), http.StatusForbidden, 40301)
 
 	// 非发起人成员审批正常：发起人 dev2，审批人 ops 是应用成员
 	dev2 := newSecondDeveloperToken(t)
-	nonTriggerAppID, nonTriggerRunID, nonTriggerNodeRunID := seedDAGRunFixture(t, server, dev2, model.PipelineRunStatusPending, "dev2-user", []string{opsUsername})
+	nonTriggerAppID, nonTriggerRunID, nonTriggerNodeRunID := seedDAGRunFixture(t, server, dev2, model.PipelineRunStatusRunning, "dev2-user", []string{opsUsername})
 	addMemberAs(t, server, dev2, nonTriggerAppID, opsUserID, "member")
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+nonTriggerRunID+"/nodes/"+nonTriggerNodeRunID+"/approval/approve", ops, map[string]any{}), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+nonTriggerRunID+"/nodes/"+nonTriggerNodeRunID+"/approval/approve", ops, map[string]any{"attempt": 0}), http.StatusOK, 0)
 
 	// reject 对齐部署审批语义（部署审批 Reject 不拦发起人）：发起人可拒绝自己的运行
-	_, ownRejectRunID, ownRejectNodeRunID := seedDAGRunFixture(t, server, ops, model.PipelineRunStatusPending, opsUsername, []string{opsUsername})
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+ownRejectRunID+"/nodes/"+ownRejectNodeRunID+"/approval/reject", ops, map[string]any{"comment": "撤回"}), http.StatusOK, 0)
+	_, ownRejectRunID, ownRejectNodeRunID := seedDAGRunFixture(t, server, ops, model.PipelineRunStatusRunning, opsUsername, []string{opsUsername})
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/pipeline-runs/"+ownRejectRunID+"/nodes/"+ownRejectNodeRunID+"/approval/reject", ops, map[string]any{"attempt": 0, "comment": "撤回"}), http.StatusOK, 0)
 }
 
 func TestAppGitRefsMembershipRequired(t *testing.T) {

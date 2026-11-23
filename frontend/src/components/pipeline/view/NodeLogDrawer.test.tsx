@@ -50,7 +50,20 @@ const failedView = {
   },
 } as unknown as PipelineRunNodeView
 
-describe('NodeLogDrawer 失败摘要', () => {
+describe('NodeLogDrawer 日志快照', () => {
+  it('同一节点更新为终态时保留日志和原连接', async () => {
+    const liveView: PipelineRunNodeView = { ...failedView, status: 'running', external_ref: 'job-1' }
+    const onClose = vi.fn()
+    const { rerender } = render(<NodeLogDrawer node={liveView} onClose={onClose} />)
+    await waitFor(() => expect(wsInstances).toHaveLength(1))
+    act(() => wsInstances[0].onmessage?.({ data: JSON.stringify({ type: 'log', content: 'building…' }) }))
+    expect(await screen.findByText('building…')).toBeInTheDocument()
+    rerender(<NodeLogDrawer node={{ ...liveView, status: 'failed', finished_at: '2026-01-01T00:01:00Z' }} onClose={onClose} />)
+    expect(await screen.findByText('已结束（日志快照）')).toBeInTheDocument()
+    expect(screen.getByText('building…')).toBeInTheDocument()
+    expect(wsInstances).toHaveLength(1)
+  })
+
   it('failed 节点打开时展示 failure_detail 摘要与行号日志', async () => {
     render(<NodeLogDrawer node={failedView} onClose={() => {}} />)
     expect(await screen.findByText('退出码 1：脚本执行失败')).toBeInTheDocument()

@@ -17,6 +17,32 @@ func IsTerminalDeploymentStatus(status string) bool {
 	}
 }
 
+const (
+	ArgoCreateAllowed = "allowed"
+	ArgoCreateSent    = "sent"
+
+	DeploymentWriteCreate       = "application_create"
+	DeploymentWriteRollbackSync = "rollback_sync"
+	AuditDeploymentConfirmWrite = "deployment.confirm_argo_write"
+)
+
+type DeploymentTarget struct {
+	ArgoURL              string `json:"argo_url"`
+	ArgoUID              string `json:"argo_uid,omitempty"`
+	ArgoCreateState      string `json:"argo_create_state,omitempty"`
+	ArgoCreateHelmDigest string `json:"argo_create_helm_digest,omitempty"`
+	Project              string `json:"project"`
+	Name                 string `json:"name"`
+	Namespace            string `json:"namespace"`
+	ClusterURL           string `json:"cluster_url"`
+	Server               string `json:"server"`
+	RepoURL              string `json:"repo_url"`
+	Revision             string `json:"revision"`
+	Path                 string `json:"path"`
+	ValuesPath           string `json:"values_path,omitempty"`
+	ReleaseName          string `json:"release_name,omitempty"`
+}
+
 type DeploymentRecord struct {
 	ID                    string     `gorm:"primaryKey;type:uuid" json:"id"`
 	ApplicationID         string     `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
@@ -35,10 +61,13 @@ type DeploymentRecord struct {
 	Namespace    string  `gorm:"column:namespace;size:255;not null;default:''" json:"namespace"`
 	RollbackFrom *string `gorm:"column:rollback_from;type:uuid" json:"rollback_from"`
 	// 审批通过后执行部署所需的原始参数
-	TargetRevision *string `gorm:"column:target_revision;size:255" json:"target_revision"`
-	Path           *string `gorm:"column:path;size:255" json:"path"`
-	// Force 用户已确认迁移首部署的工作负载差异（跳过 EnsureApplicationSafe 干跑校验）；
-	// 审批链路随记录持久化，审批执行时透传
+	TargetRevision     *string           `gorm:"column:target_revision;size:255" json:"target_revision"`
+	Path               *string           `gorm:"column:path;size:255" json:"path"`
+	Target             *DeploymentTarget `gorm:"serializer:json;type:jsonb" json:"-"`
+	AppliedAt          *time.Time        `json:"-"`
+	RollbackSyncSentAt *time.Time        `json:"-"`
+	ReconcileCheckedAt *time.Time        `json:"-"`
+	// Force 仅跳过接管迁移的工作负载差异检查，不跳过目标归属校验。
 	Force bool `gorm:"column:force;not null;default:false" json:"force,omitempty"`
 	// IdempotencyKey DAG 部署节点的创建幂等键（dag:<node_run_id>:<attempt>）：
 	// 崩溃窗口（创建成功、SetExternalRef 落库前进程死）后凭它查回原部署，
@@ -86,6 +115,27 @@ func (d *DeploymentRecord) EnvName() string {
 		}
 	}
 	return d.EnvironmentID
+}
+
+func (d *DeploymentRecord) ArgoApplicationCreateUnconfirmed() bool {
+	return d.Target != nil && d.Target.ArgoCreateState == ArgoCreateSent && d.AppliedAt == nil
+}
+
+func (d *DeploymentRecord) RollbackSyncUnconfirmed() bool {
+	return d.RollbackSyncSentAt != nil && d.AppliedAt == nil
+}
+
+func (d *DeploymentRecord) UnconfirmedArgoWrite() string {
+	if d.StartedAt == nil || (d.Status != DeploymentStatusPending && d.Status != DeploymentStatusRunning) {
+		return ""
+	}
+	if d.ArgoApplicationCreateUnconfirmed() {
+		return DeploymentWriteCreate
+	}
+	if d.RollbackSyncUnconfirmed() {
+		return DeploymentWriteRollbackSync
+	}
+	return ""
 }
 
 func (d *DeploymentRecord) BeforeCreate(tx *gorm.DB) error {

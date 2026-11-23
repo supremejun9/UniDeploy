@@ -26,7 +26,10 @@ var (
 	ErrLeaseHeld = errors.New("pipeline run lease held by another owner")
 	// ErrLeaseLost 租约 fencing 拒绝：落库 WHERE 的 owner/generation 不匹配
 	//（失租后旧主的节点/终态写入），调用方必须停止调度而非重试
-	ErrLeaseLost = errors.New("pipeline run lease lost")
+	ErrLeaseLost                 = errors.New("pipeline run lease lost")
+	ErrRunCancellationRequested  = errors.New("pipeline run cancellation requested")
+	ErrNodeStateChanged          = errors.New("pipeline node is no longer in the expected state")
+	ErrApprovalHistoryUnverified = errors.New("历史审批轮次不可核验")
 	// ErrCycleDetected 节点依赖成环（含自依赖）
 	ErrCycleDetected = errors.New("pipeline node dependency cycle detected")
 	// ErrUnknownDependency depends_on 引用了未定义的节点名
@@ -93,9 +96,7 @@ type TaskContext struct {
 	// Attempt 节点执行代次（失败重试重置时 +1，恢复重放不变）：
 	// 部署幂等键 dag:<node_run_id>:<attempt> 的代次成分
 	Attempt int
-	// ReportStatus 上报节点状态：running/success/failed/aborted
-	// （skipped 由引擎在未调度时直接落库，不经执行器）
-	ReportStatus func(status string)
+	Lease   RunLease
 	// WriteLog 追加节点日志；引擎侧负责时间戳前缀、截断、落 log_snapshot 并推日志流
 	WriteLog func(content string)
 	// SetExternalRef 执行器拉起 K8s Job 后回报引用（namespace/job-name），前端日志流凭它定位
@@ -105,10 +106,8 @@ type TaskContext struct {
 	ReportOutput func(key, value string)
 }
 
-// RunEventSink 引擎 → 外部的事件出口；实现方负责广播 eventbus / 日志流，
-// 引擎不直接依赖具体推送设施
+// RunEventSink 仅推送日志；状态事件由 RunStore 在状态事务中记录。
 type RunEventSink interface {
-	NodeStatusChanged(ctx context.Context, runID uuid.UUID, nodeRunID uuid.UUID, status string)
 	LogAppended(ctx context.Context, runID uuid.UUID, nodeRunID uuid.UUID, line string)
 }
 
@@ -141,21 +140,14 @@ type RunStore interface {
 	// SaveNodeOutputs 覆盖写节点产出（fencing）
 	SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap, lease RunLease) error
 	// FinishRun 聚合终态落 pipeline_runs（fencing；仅 active 可收敛，幂等防覆盖），
-	// 同时消费持久化取消请求（cancel_requested 清 false）并释放租约
-	FinishRun(ctx context.Context, runID uuid.UUID, status string, lease RunLease) error
-	// PrepareRunRetry 失败重试前置：run 置回 running、清 failure_detail，
-	// 并把非 success 的 run_nodes 重置为 pending（清日志/产出/外部引用/起止时间）。
-	// 返回是否发生重置；主行 CAS RowsAffected==1 才动节点——并发重试唯一执行权
-	// 由本 CAS 裁定，false 即另一方已抢到，调用方不得继续调度
-	PrepareRunRetry(ctx context.Context, runID uuid.UUID) (bool, error)
+	// 返回实际提交的终态；已持久化的取消优先于执行器的本地聚合结果。
+	FinishRun(ctx context.Context, runID uuid.UUID, status string, lease RunLease) (string, error)
 }
 
 // Engine DAG 调度器
 type Engine interface {
 	// Run 执行整条流水线：拓扑解析 → 就绪层并发调度 → 聚合终态。
-	// 可接受的状态：pending（首次执行）、running（重启重放：已 success 节点复用
-	// 产出跳过、已 failed/aborted 直接收敛）、failed/aborted（重试：仅重跑未成功节点）。
-	// 重复 Run（success/skipped 等终态或未知状态）返回 ErrRunNotRunnable
+	// 只执行 pending/running；重试必须先显式重置，恢复扫描不得重启终态运行。
 	Run(ctx context.Context, runID uuid.UUID) error
 	// RegisterExecutor 注册节点执行器（按 Type() 去重，后注册覆盖先注册）
 	RegisterExecutor(executor TaskExecutor)

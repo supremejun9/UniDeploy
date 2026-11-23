@@ -84,3 +84,34 @@ func TestResolverClientForEnvID(t *testing.T) {
 		t.Fatalf("纯引用解析失败: %v %v", err, job)
 	}
 }
+
+// 环境 kubeconfig 轮换后无需重启：下一次解析即按新凭证重建客户端
+func TestResolverRebuildsClientAfterKubeconfigRotation(t *testing.T) {
+	kubeWith := func(token string) string {
+		return fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: https://127.0.0.1:6443, insecure-skip-tls-verify: true}}]\ncontexts: [{name: x, context: {cluster: c, user: u}}]\ncurrent-context: x\nusers: [{name: u, user: {token: %s}}]\n", token)
+	}
+	env := &model.Environment{ID: "env-a", Name: "uat", K8sKubeconfig: kubeWith("old")}
+	envs := mapEnvSource{"env-a": env}
+	r := NewResolver(NewClientWithClientset("unideploy-builds", fake.NewSimpleClientset()), envs)
+
+	c1, err := r.ClientForEnvID(context.Background(), "env-a")
+	if err != nil {
+		t.Fatalf("首次解析失败: %v", err)
+	}
+	env.K8sKubeconfig = kubeWith("new")
+	c2, err := r.ClientForEnvID(context.Background(), "env-a")
+	if err != nil {
+		t.Fatalf("轮换后解析失败: %v", err)
+	}
+	if c1 == c2 {
+		t.Fatal("kubeconfig 轮换后应重建客户端，而不是复用旧凭证")
+	}
+	if c3, _ := r.ClientForEnvID(context.Background(), "env-a"); c3 != c2 {
+		t.Fatal("凭证未变时应复用轮换后的客户端")
+	}
+
+	delete(envs, "env-a")
+	if _, err := r.ClientForEnvID(context.Background(), "env-a"); err == nil {
+		t.Fatal("环境删除后不应继续返回缓存客户端")
+	}
+}

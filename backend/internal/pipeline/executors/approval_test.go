@@ -50,7 +50,7 @@ func seedApprovalRun(t *testing.T, db *gorm.DB) (runID string, nodeRunID string)
 	if err := db.Create(def).Error; err != nil {
 		t.Fatalf("创建节点定义失败: %v", err)
 	}
-	run := &model.PipelineRun{PipelineID: pl.ID, Provider: model.PipelineProviderDAG, Status: model.PipelineRunStatusRunning}
+	run := &model.PipelineRun{PipelineID: pl.ID, Provider: model.PipelineProviderDAG, Status: model.PipelineRunStatusRunning, LeaseOwner: "approval-test", LeaseGeneration: 1}
 	if err := db.Create(run).Error; err != nil {
 		t.Fatalf("创建运行失败: %v", err)
 	}
@@ -77,8 +77,8 @@ func approvalTaskContext(cfg model.JSONMap, runID, nodeRunID string) (*pipeline.
 	tc := &pipeline.TaskContext{
 		RunID:          uuid.MustParse(runID),
 		NodeRunID:      uuid.MustParse(nodeRunID),
+		Lease:          pipeline.RunLease{Owner: "approval-test", Generation: 1},
 		Node:           &model.PipelineNode{NodeName: "approval-1", NodeType: model.NodeTypeApproval, Config: cfg},
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(string) {},
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(k, v string) { (*outputs)[k] = v },
@@ -222,11 +222,11 @@ func TestApprovalExecuteRetryReopensApproval(t *testing.T) {
 	refs := &[]string{}
 	logs := &[]string{}
 	tc := &pipeline.TaskContext{
-		RunID:        uuid.MustParse(runID),
-		NodeRunID:    uuid.MustParse(nodeRunID),
-		Node:         &model.PipelineNode{NodeName: "approval-1", NodeType: model.NodeTypeApproval, Config: model.JSONMap{"approvers": "alice", "timeout_hours": "2"}},
-		Attempt:      1,
-		ReportStatus: func(string) {},
+		RunID:     uuid.MustParse(runID),
+		NodeRunID: uuid.MustParse(nodeRunID),
+		Node:      &model.PipelineNode{NodeName: "approval-1", NodeType: model.NodeTypeApproval, Config: model.JSONMap{"approvers": "alice", "timeout_hours": "2"}},
+		Attempt:   1,
+		Lease:     pipeline.RunLease{Owner: "approval-test", Generation: 1},
 		SetExternalRef: func(ref string) {
 			*refs = append(*refs, ref)
 		},
@@ -240,11 +240,11 @@ func TestApprovalExecuteRetryReopensApproval(t *testing.T) {
 	}
 	var fresh model.PipelineApproval
 	db.Where("node_run_id = ?", nodeRunID).First(&fresh)
-	if fresh.Status != model.ApprovalStatusPending {
-		t.Errorf("重试应把上一轮终态单重置为 pending，实际 %s", fresh.Status)
+	if fresh.Status != model.ApprovalStatusPending || fresh.Attempt != 1 || fresh.ID != approval.ID {
+		t.Errorf("重试应保留单据 ID 并开启新的 pending 轮次，实际 %+v", fresh)
 	}
 	if fresh.ApprovedBy != nil || fresh.Comment != nil {
-		t.Errorf("重置应清空上一轮审批人与意见，got %v/%v", *fresh.ApprovedBy, *fresh.Comment)
+		t.Errorf("重置应清空上一轮审批人与意见，got %+v", fresh)
 	}
 	if time.Until(fresh.ExpiresAt) <= time.Hour {
 		t.Errorf("重置应刷新截止时间（timeout_hours=2），got %v", fresh.ExpiresAt)
@@ -253,7 +253,7 @@ func TestApprovalExecuteRetryReopensApproval(t *testing.T) {
 		t.Errorf("重试路径应经 SetExternalRef 恢复审批单关联，refs=%v", *refs)
 	}
 	joined := strings.Join(*logs, "\n")
-	if !strings.Contains(joined, "重新开放") {
+	if !strings.Contains(joined, "第 2 轮审批已开放") {
 		t.Errorf("日志应提示重试重新审批，got: %s", joined)
 	}
 }

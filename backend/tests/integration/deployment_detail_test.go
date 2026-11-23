@@ -22,20 +22,26 @@ func newMockK8sServer(t *testing.T, namespace string) (kubeconfig string, podNam
 	rsUID := "rs-uid-1"
 
 	mux := http.NewServeMux()
-	deployJSON := fmt.Sprintf(`{"items":[{"metadata":{"name":"%s","uid":"%s"},"status":{"replicas":1,"readyReplicas":1,"availableReplicas":1}}]}`, namespace, deployUID)
-	rsJSON := fmt.Sprintf(`{"items":[{"metadata":{"name":"%s-7d9f8b6c5","uid":"%s","ownerReferences":[{"kind":"Deployment","name":"%s","uid":"%s"}]}}]}`, namespace, rsUID, namespace, deployUID)
+	deployJSON := fmt.Sprintf(`{"items":[{"metadata":{"name":%q,"uid":%q},"spec":{"selector":{"matchLabels":{"app":%q}}},"status":{"replicas":1,"readyReplicas":1,"availableReplicas":1}}]}`, namespace, deployUID, namespace)
+	rsJSON := fmt.Sprintf(`{"items":[{"metadata":{"name":%q,"uid":%q,"labels":{"app":%q},"ownerReferences":[{"kind":"Deployment","name":%q,"uid":%q,"controller":true}]}}]}`, namespace+"-7d9f8b6c5", rsUID, namespace, namespace, deployUID)
 	podJSON := fmt.Sprintf(`{"items":[{
-		"metadata":{"name":"%s","uid":"pod-uid-1","ownerReferences":[{"kind":"ReplicaSet","name":"%s-7d9f8b6c5","uid":"%s"}]},
+		"metadata":{"name":%q,"uid":"pod-uid-1","labels":{"app":%q},"ownerReferences":[{"kind":"ReplicaSet","name":%q,"uid":%q,"controller":true}]},
 		"spec":{"containers":[{"name":"app","image":"registry.example.com/team/%s:v1.2.3"},{"name":"sidecar","image":"busybox"}]},
 		"status":{"phase":"Running","startTime":"2026-09-01T08:00:00Z",
 			"containerStatuses":[
 				{"name":"app","ready":true,"restartCount":2,"state":{"running":{"startedAt":"2026-09-01T08:00:10Z"}}},
 				{"name":"sidecar","ready":false,"restartCount":0,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}
-			]}}]}`, podName, namespace, rsUID, namespace)
+			]}}]}`, podName, namespace, namespace+"-7d9f8b6c5", rsUID, namespace)
 
 	mux.HandleFunc("/apis/apps/v1/namespaces/"+namespace+"/deployments", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(deployJSON))
+	})
+	// 部署单维度接口的所有权校验走 GET 单个 Deployment（ListDeploymentPods），
+	// 需带 selector 与 UID 供 RS/Pod 归属比对
+	mux.HandleFunc("/apis/apps/v1/namespaces/"+namespace+"/deployments/"+namespace, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"metadata":{"name":%q,"uid":%q},"spec":{"selector":{"matchLabels":{"app":%q}}},"status":{"replicas":1,"readyReplicas":1,"availableReplicas":1}}`, namespace, deployUID, namespace)))
 	})
 	mux.HandleFunc("/apis/apps/v1/namespaces/"+namespace+"/replicasets", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -220,19 +226,9 @@ func podNameOf(t *testing.T, server *gin.Engine, deploymentID string) string {
 // 停掉 fake 后（模拟抖动）过期+回源失败仍返回缓存 health（stale 保留 30s）
 func TestDeploymentStatusCacheHits(t *testing.T) {
 	var statusGets int32
-	// live 存储：POST upsert 提交的 spec 在 GET 中反映（轮询比对 image.tag 收敛）
 	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var manifest map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&manifest)
-		store.put(manifest)
-		w.WriteHeader(http.StatusCreated)
-	})
+	mux.HandleFunc("/api/v1/applications", store.create)
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
 		parts := strings.Split(rest, "/")
@@ -250,7 +246,7 @@ func TestDeploymentStatusCacheHits(t *testing.T) {
 				"sync":    map[string]string{"status": "Synced"},
 				"history": []any{},
 			}
-			_ = json.NewEncoder(w).Encode(store.response(name, status))
+			store.get(w, r, name, status)
 		case action == "resource-tree" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"nodes":[]}`))
 		default:

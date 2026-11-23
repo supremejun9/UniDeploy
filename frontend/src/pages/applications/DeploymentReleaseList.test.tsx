@@ -56,11 +56,11 @@ beforeEach(() => {
 })
 
 describe('应用详情部署历史 Tab', () => {
-  it('成功记录展示耗时并提供查看日志与回滚入口', () => {
+  it('成功记录展示耗时并提供部署详情与回滚入口', () => {
     renderList([makeRecord({})])
     expect(screen.getByText('v1.2.3')).toBeInTheDocument()
     expect(screen.getByText('耗时：1m')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /查看日志/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /查看部署详情/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /回滚到此版本/ })).toBeInTheDocument()
   })
 

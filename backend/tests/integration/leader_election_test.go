@@ -190,7 +190,7 @@ func TestLeaderElectionFailoverRecovers(t *testing.T) {
 
 	// 第一条 approved 孤儿：leader 当选后立即恢复
 	recordID1 := createPendingApprovalDeployment(t, server, appID, envID, "v8.0.1")
-	forceApprovedStatus(t, recordID1, time.Now())
+	approveBeforeRestart(t, recordID1, time.Now())
 
 	replicaA.start(context.Background())
 	// leader 当选并完成恢复（含一条 approved 记录被恢复执行）
@@ -225,7 +225,7 @@ func TestLeaderElectionFailoverRecovers(t *testing.T) {
 	// 第二条 approved 孤儿：A 已过了启动恢复阶段（leader 期间不再全表恢复），
 	// 留给接管者 B 处理，证明接管后恢复链路完整执行
 	recordID2 := createPendingApprovalDeployment(t, server, appID, envID, "v8.0.2")
-	forceApprovedStatus(t, recordID2, time.Now())
+	approveBeforeRestart(t, recordID2, time.Now())
 
 	// kill leader（模拟 Pod 崩溃：取消 A 的选主上下文）
 	killStart := time.Now()

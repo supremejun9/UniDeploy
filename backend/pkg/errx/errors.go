@@ -1,6 +1,7 @@
 package errx
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -79,18 +80,7 @@ func Code(err error) int {
 
 // As errors.As 的轻封装（避免调用方重复 import errors 与 errx 判断）
 func As(err error, target **AppError) bool {
-	for err != nil {
-		if e, ok := err.(*AppError); ok {
-			*target = e
-			return true
-		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
+	return errors.As(err, target)
 }
 
 // IsUnauthorized 判断是否为认证失败类错误（登录限流计数用）

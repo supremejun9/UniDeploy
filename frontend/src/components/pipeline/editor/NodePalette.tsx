@@ -1,17 +1,25 @@
 import { useMemo, useState } from 'react'
-import { Collapse, Input } from 'antd'
-import { SearchOutlined } from '@ant-design/icons'
+import { Collapse, Input, Select } from 'antd'
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons'
+import type { Stage } from './stageModel'
 import { PALETTE_GROUPS } from '../dagMeta'
 import type { PaletteItem } from '../dagMeta'
-import { slate } from '../../../theme/tokens'
 
-/** 节点库卡片：HTML5 拖拽源，类型与变体预设写入 dataTransfer */
-function PaletteCard({ item }: { item: PaletteItem }) {
+function PaletteCard({ item, onAdd, noStage, touch }: {
+  item: PaletteItem
+  onAdd?: (item: PaletteItem) => void
+  noStage: boolean
+  touch: boolean
+}) {
   const Icon = item.icon
   return (
-    <div
+    <button
+      type="button"
       data-testid={`palette-${item.key}`}
-      draggable
+      aria-label={`添加${item.label}节点`}
+      disabled={noStage}
+      draggable={!noStage && !touch}
+      onClick={() => onAdd?.(item)}
       onDragStart={(e) => {
         e.dataTransfer.setData('application/unideploy-node-type', item.type)
         e.dataTransfer.setData('application/unideploy-node-preset', item.key)
@@ -19,19 +27,33 @@ function PaletteCard({ item }: { item: PaletteItem }) {
       }}
       className="ud-palette-card"
     >
-      <span className="ud-palette-icon" style={{ background: `${item.color}1A`, color: item.color }}>
+      <span className="ud-palette-icon" style={{ background: `${item.color}1A`, color: item.color }} aria-hidden="true">
         <Icon />
       </span>
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <div className="ud-palette-name">{item.label}</div>
-        <div className="ud-palette-desc">{item.desc}</div>
-      </div>
-    </div>
+      <span className="ud-dag-outline-copy">
+        <strong className="ud-palette-name">{item.label}</strong>
+        <small className="ud-palette-desc">{item.desc}</small>
+      </span>
+      {onAdd && <PlusOutlined className="ud-palette-head-hint" aria-hidden="true" />}
+    </button>
   )
 }
 
 /** 左侧节点库：Collapse 折叠分组（默认全展开）+ 顶部搜索过滤；搜索时强制展开有命中的分组 */
-export default function NodePalette() {
+export default function NodePalette({
+  stages,
+  selectedStageId,
+  onAdd,
+  touch = false,
+}: {
+  stages?: Stage[]
+  selectedStageId?: string
+  onAdd?: (stageId: string, item: PaletteItem) => void
+  touch?: boolean
+}) {
+  const [targetId, setTargetId] = useState<string>()
+  const activeStage = stages?.find((stage) => stage.id === targetId || (!targetId && stage.id === selectedStageId))?.id ?? stages?.[0]?.id
+  const add = activeStage && onAdd ? (item: PaletteItem) => onAdd(activeStage, item) : undefined
   const [keyword, setKeyword] = useState('')
   const [openKeys, setOpenKeys] = useState<string[]>(PALETTE_GROUPS.map((g) => g.key))
   const kw = keyword.trim().toLowerCase()
@@ -49,22 +71,32 @@ export default function NodePalette() {
   )
   const activeKeys = kw ? PALETTE_GROUPS.map((g) => g.key) : openKeys
   return (
-    <aside className="ud-palette" data-testid="node-palette">
-      <div className="ud-palette-head">
-        <span>节点库</span>
-        <span className="ud-palette-head-hint">拖拽添加</span>
-      </div>
+    <div className="ud-palette" data-testid="node-palette">
       <Input
         data-testid="palette-search"
+        type="search"
+        aria-label="搜索节点类型"
         allowClear
-        size="small"
-        prefix={<SearchOutlined style={{ color: slate[400] }} />}
-        placeholder="搜索节点"
+        prefix={<SearchOutlined aria-hidden="true" />}
+        placeholder="搜索节点类型"
         value={keyword}
         onChange={(e) => setKeyword(e.target.value)}
-        style={{ marginBottom: 10 }}
       />
-      {groups.length === 0 && <div style={{ fontSize: 12, color: slate[400], textAlign: 'center', padding: '12px 0' }}>无匹配节点</div>}
+      {stages && (
+        <div className="ud-dag-palette-target">
+          <label id="dag-palette-stage">添加到阶段</label>
+          <Select
+            aria-labelledby="dag-palette-stage"
+            value={activeStage}
+            onChange={setTargetId}
+            disabled={stages.length === 0}
+            placeholder="请先添加阶段"
+            options={stages.map((stage) => ({ label: stage.name, value: stage.id }))}
+          />
+          <span>{touch ? '轻触卡片添加' : '点击卡片添加，或拖到画布中的目标阶段'}</span>
+        </div>
+      )}
+      {groups.length === 0 && <div className="ud-dag-empty" role="status">无匹配节点</div>}
       <Collapse
         ghost
         size="small"
@@ -77,12 +109,12 @@ export default function NodePalette() {
           children: (
             <div className="ud-palette-list">
               {group.items.map((item) => (
-                <PaletteCard key={item.key} item={item} />
+                <PaletteCard key={item.key} item={item} onAdd={add} noStage={!!stages && !activeStage} touch={touch} />
               ))}
             </div>
           ),
         }))}
       />
-    </aside>
+    </div>
   )
 }

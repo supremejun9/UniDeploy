@@ -586,7 +586,7 @@ cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideplo
 
 ## K8s 镜像发布（CI 自举，R26）
 
-镜像由 CI 构建：`main` 分支测试全绿后自动构建并推送 GHCR，tag 为 commit SHA，`main` 为 dev 跟随别名。**手工 docker build / 改 yaml tag 的旧流程作废**，任何镜像变更都必须经由 CI 产出。
+镜像由 CI 构建：默认分支 push 后，后端、前端、E2E 与配置扫描全部通过才构建并推送 GHCR；先推送 commit SHA 标签，再更新供 dev 跟随的 `:main` 别名。**手工 docker build / 改 yaml tag 的旧流程作废**，任何镜像变更都必须经由 CI 产出。
 
 ```bash
 # 1) dev 环境：跟随 main 别名，直接渲染部署（tag 已在 overlays/dev 固定为 main）
@@ -615,7 +615,7 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 - **发布门禁（生产就绪第 23 项）**：`build-images` 的 `needs` 为 `backend`、`frontend`、`e2e`（Playwright 冒烟）、`config-scan`，并仅限 `push` 到 `main`。任一依赖失败、取消或因条件跳过，GitHub Actions 默认跳过下游 job——不会在测试未过时产出镜像（不写 `if: always()` 是刻意的）。
 - `config-scan` 内容：`promtool check config`（compose/k8s 配置，规则文件按容器内绝对路径挂载、k8s bearer token 用占位文件）与 `check rules`（`alerts.yml` + `alerts-k8s.yml`）；`kubeconform -strict` 覆盖 base 与 `deploy/overlays/*` 全部渲染结果，并带未知字段负向样例——若 strict 未拒绝该样例则构建失败，防止"严格校验"空转。
 - 备份脚本回归（`scripts/tests/test-db-backup-cronjob.sh`）同属 config-scan，备份失败语义变更必须同步更新断言。
-- CI 的 `build-images` job 仅在 `main` 分支 push 触发；PR 阶段只跑测试与配置扫描，不产镜像。
+- CI 的 `build-images` job 仅在默认分支 push 且所有门禁通过时运行；PR 只跑测试与配置扫描，不推送镜像。
 
 ## Native Builder 构建引擎
 
@@ -920,10 +920,9 @@ GITLAB_URL=… GITLAB_PROJECT=… GITLAB_TOKEN=… ./scripts/upload-templates.sh
 | `401 Unauthorized` | Secret 已下发但用户名/口令错误 | 核对凭据；平台 `/deployments/:id/resources` 可见 ImagePullBackOff |
 | 拉取长时间停滞、无网络请求 | 节点 containerd ingest 状态残留（演练踩到） | 重启节点 containerd（运行中容器由 shim 维持） |
 
-- **应用删除不回收 pull Secret**：删除走「保留资源」语义，ArgoCD Application 删除但
-  Deployment/RS/Pod 与 `unideploy-regcred-<app>` 全部留在目标命名空间，平台无该 Secret 的回收路径。
-  应用下线后须手工清理（`kubectl -n <ns> delete secret unideploy-regcred-<app>`），
-  否则镜像仓库凭据长期滞留在业务命名空间。
+- **应用删除只软删平台记录**：普通应用、已登记接管及毕业应用都不新建外部清理清单，保留发布历史、ArgoCD Application、Git 文件、工作负载和拉取 Secret。退役资源及凭据应走独立、有审批的下线流程。
+- **历史清理必须核验原清单**：整批外部回滚已暂停。对已派发过清理的接管明细，管理员在原任务内填写核验依据；平台只读原模板仓、原提交及绑定分支的固定 HEAD，检查三件套不存在，再分别按原项目和不限项目读取 ArgoCD。只有两次均明确返回不存在才记录核验结果；权限不足、读失败、分支变化或同名对象仍在时保留原登记。历史应用删除清单不能降级为普通软删；完成所关联明细核验后，管理员按原确认摘要和理由收尾。平台不补发外部删除。
+- **发布回执不明时不重发**：创建 Application 或回滚同步已派发但缺少本次操作证据时，系统保留互斥，不用 HTTP 返回码或旧的 `Healthy/Synced` 判定成功或失败。管理员在发布记录填写核验依据，只读核对原对象及本次操作标记；确认后从 `applied_at` 重开观察窗口，不直接置成功。普通应用和毕业应用的回滚均要求历史发布记录中的原 UID；缺 UID 或同名对象已重建时，改走正常发布流程。
 
 ## 告警验证（Docker Compose 形态）
 
@@ -1012,18 +1011,13 @@ kubectl -n unideploy delete job db-backup-manual
 
 ## /metrics 鉴权与网络隔离
 
-`/metrics` 端点不做 JWT 鉴权（抓取器无法携带会话），生产环境建议按纵深防御配置：
+`/metrics` 不使用用户 JWT。`release` 模式必须配置 `METRICS_TOKEN`，否则后端拒绝启动；配置令牌后，缺少匹配的 `Authorization: Bearer <token>` 的请求返回 401。不要通过 Ingress 对外暴露 `/metrics`。
 
-1. **配置 `METRICS_TOKEN`**（release 模式必填）：配置后无 `Authorization: Bearer <token>` 的请求一律 401；`release` 模式未配置会**拒绝启动**（fail-fast），dev 模式可选
-2. **如果集群 CNI 支持 NetworkPolicy**（Calico/Cilium 等）：叠加 Ingress-only 网络策略，仅放行 Prometheus 与 Ingress Controller 来源（纵深防御）
-3. 两者都做最安全；集群 CNI 不支持时（如 flannel、kindnet——NetworkPolicy 会静默不生效），只能靠 Token 鉴权
+- **ServiceMonitor（Operator）**：`bearerTokenSecret` 引用 ServiceMonitor 同命名空间的 Secret，键为 `METRICS_TOKEN`。在多副本环境检查每个后端 Pod 都被抓取。
+- **手动抓取**：将同值令牌作为只读文件挂载到抓取器，例如 `/etc/prometheus/metrics_token`，用 `bearer_token_file` 引用，勿将真实值写入清单。跨命名空间需要在抓取器所在命名空间准备 Secret，并在每个目标命名空间单独授权 `list/watch pods`。
+- **网络隔离**：现有 NetworkPolicy 允许 `monitoring` 与同命名空间访问后端 8080；Ingress Controller 访问是另一条规则。核对 CNI 实际执行策略，并按实际监控来源收紧。网络隔离不替代令牌校验。
 
-配置方式：
-
-- **Token**：`deploy/k8s/secrets.yaml` 加 `METRICS_TOKEN`（`openssl rand -hex 32`），Prometheus 侧对应配置：
-  - ServiceMonitor（Operator）：endpoints 加 `bearerTokenSecret`（见 `deploy/prometheus/servicemonitor.yaml` 注释示例）
-  - 手动抓取配置：`bearer_token`（见 `deploy/prometheus/prometheus-scrape.yml` 注释示例）
-- **NetworkPolicy**：待集群 CNI 支持后启用，方案要点——Ingress-only（Egress 不收紧：平台出站目标全是运行时配置的任意外部 URL，白名单不可枚举），仅放行 Prometheus namespace 与 Ingress Controller namespace 访问 backend:8080
+逐 Pod 发现、同/跨命名空间配置与验收方式见 [Prometheus 接入说明](../deploy/prometheus/README.md)。
 
 ## 安全清单
 

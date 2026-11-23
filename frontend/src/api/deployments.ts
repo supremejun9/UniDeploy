@@ -160,6 +160,14 @@ export async function syncDeployment(id: string): Promise<DeploymentRecord> {
   return res.data
 }
 
+export async function confirmDeploymentWrite(id: string, reason: string): Promise<DeploymentRecord> {
+  const res = await client.post<ApiEnvelope<DeploymentRecord>, ApiEnvelope<DeploymentRecord>>(
+    `/v1/deployments/${id}/confirm-argo-write`,
+    { reason },
+  )
+  return res.data
+}
+
 export async function getDeploymentStatus(id: string): Promise<DeploymentStatusResult> {
   const res = await client.get<ApiEnvelope<DeploymentStatusResult>, ApiEnvelope<DeploymentStatusResult>>(
     `/v1/deployments/${id}/status`,

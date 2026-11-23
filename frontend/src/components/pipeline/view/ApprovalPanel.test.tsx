@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ApprovalPanel from './ApprovalPanel'
 import { useAuthStore } from '../../../stores/authStore'
@@ -10,6 +10,7 @@ const approval = (partial: Partial<PipelineNodeApproval>): PipelineNodeApproval 
   run_id: 'run-1',
   node_run_id: 'node-1',
   status: 'pending',
+  attempt: 0,
   approvers: ['alice', 'bob'],
   approved_by: null,
   rejected_by: null,
@@ -46,7 +47,7 @@ describe('ApprovalPanel 审批面板', () => {
   it('pending 单渲染倒计时、审批人与通过/拒绝按钮', async () => {
     const { getNodeApproval } = await import('../../../api/pipelines')
     vi.mocked(getNodeApproval).mockResolvedValue(approval({}))
-    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" />)
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting />)
     expect(await screen.findByTestId('approval-panel')).toBeInTheDocument()
     expect(screen.getByText('等待审批')).toBeInTheDocument()
     expect(screen.getByTestId('approval-countdown')).toBeInTheDocument()
@@ -55,11 +56,33 @@ describe('ApprovalPanel 审批面板', () => {
     expect(screen.getByTestId('approval-reject')).toBeInTheDocument()
   })
 
+  it('节点已开始而审批单尚未创建时，继续轮询并显示后来取得的单据', async () => {
+    const { getNodeApproval } = await import('../../../api/pipelines')
+    vi.mocked(getNodeApproval)
+      .mockRejectedValueOnce(new Error('审批单尚未创建'))
+      .mockResolvedValue(approval({}))
+    vi.useFakeTimers()
+    const view = withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting />)
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(50))
+      expect(screen.getByText('暂未取得审批单，稍后自动重试。')).toBeInTheDocument()
+      expect(getNodeApproval).toHaveBeenCalledTimes(1)
+
+      await act(async () => vi.advanceTimersByTimeAsync(10000))
+      expect(getNodeApproval).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId('approval-status')).toHaveTextContent('等待审批')
+      expect(screen.getByTestId('approval-approve')).toBeEnabled()
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('当前用户角色命中审批人列表时同样可操作', async () => {
     const { getNodeApproval } = await import('../../../api/pipelines')
     vi.mocked(getNodeApproval).mockResolvedValue(approval({ approvers: ['ops', 'carol'] }))
     login('zhang', 'ops')
-    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" />)
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting />)
     await screen.findByTestId('approval-panel')
     expect(screen.getByTestId('approval-approve')).toBeInTheDocument()
     expect(screen.queryByTestId('approval-forbidden')).not.toBeInTheDocument()
@@ -69,7 +92,7 @@ describe('ApprovalPanel 审批面板', () => {
     const { getNodeApproval } = await import('../../../api/pipelines')
     vi.mocked(getNodeApproval).mockResolvedValue(approval({ approvers: ['alice', 'ops'] }))
     login('zhang', 'developer')
-    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" />)
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting />)
     await screen.findByTestId('approval-panel')
     expect(screen.queryByTestId('approval-approve')).not.toBeInTheDocument()
     expect(screen.queryByTestId('approval-reject')).not.toBeInTheDocument()
@@ -81,21 +104,21 @@ describe('ApprovalPanel 审批面板', () => {
     vi.mocked(getNodeApproval).mockResolvedValue(approval({}))
     vi.mocked(rejectNodeApproval).mockResolvedValue(approval({ status: 'rejected', rejected_by: 'alice', comment: '风险高' }))
     const onChanged = vi.fn()
-    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" onChanged={onChanged} />)
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting onChanged={onChanged} />)
     await screen.findByTestId('approval-panel')
     fireEvent.click(screen.getByTestId('approval-reject'))
     expect(await screen.findByText(/拒绝时必须填写原因/)).toBeInTheDocument()
     expect(rejectNodeApproval).not.toHaveBeenCalled()
     fireEvent.change(screen.getByTestId('approval-comment'), { target: { value: '风险高' } })
     fireEvent.click(screen.getByTestId('approval-reject'))
-    await waitFor(() => expect(rejectNodeApproval).toHaveBeenCalledWith('run-1', 'node-1', '风险高'))
+    await waitFor(() => expect(rejectNodeApproval).toHaveBeenCalledWith('run-1', 'node-1', 0, '风险高'))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
   })
 
   it('终态单不渲染操作按钮，展示状态与意见', async () => {
     const { getNodeApproval } = await import('../../../api/pipelines')
     vi.mocked(getNodeApproval).mockResolvedValue(approval({ status: 'approved', approved_by: 'bob', comment: 'ok' }))
-    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" />)
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting />)
     await screen.findByTestId('approval-panel')
     expect(screen.getByText('已通过')).toBeInTheDocument()
     expect(screen.queryByTestId('approval-approve')).not.toBeInTheDocument()

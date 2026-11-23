@@ -24,7 +24,8 @@ func TestApproveSelfDeploymentForbidden(t *testing.T) {
 	deploySvc := NewDeploymentService(nil, nil, deployRepo, DefaultArgoCDClientFactory, approvalRepo, nil, time.Hour)
 	svc := NewApprovalService(approvalRepo, deployRepo, deploySvc, time.Hour)
 
-	returned, err := svc.Approve(context.Background(), record.ID, middleware.CurrentUser{Username: "alice-approver", Role: model.RoleDeveloper}, "LGTM")
+	actor := seedApprovalActor(t, db, "alice-approver", model.RoleOps)
+	returned, err := svc.Approve(context.Background(), record.ID, actor, "LGTM")
 	if returned != nil {
 		t.Fatalf("自审批应被拒绝，实际返回记录: %+v", returned)
 	}
@@ -61,8 +62,9 @@ func TestApproveTxAllowsOtherApprover(t *testing.T) {
 	record := seedDeploymentFixture(t, db, model.DeploymentStatusPendingApproval,
 		"alice-approver", "", model.StringList{"alice-approver", "real-approver"})
 
+	actor := seedApprovalActor(t, db, "real-approver", model.RoleOps)
 	updated, err := repository.NewApprovalRepository(db).
-		ApproveTx(context.Background(), record.ID, "real-approver", "LGTM")
+		ApproveTx(context.Background(), record.ID, actor.ID, "LGTM")
 	if err != nil {
 		if errors.Is(err, model.ErrCannotApproveOwnDeployment) {
 			t.Fatalf("非发起人审批不应触发自审批防护: %v", err)
@@ -86,9 +88,51 @@ func TestApproveOwnDeploymentRejectedByService(t *testing.T) {
 	deploySvc := NewDeploymentService(nil, nil, deployRepo, DefaultArgoCDClientFactory, approvalRepo, nil, time.Hour)
 	svc := NewApprovalService(approvalRepo, deployRepo, deploySvc, time.Hour)
 
-	_, err := svc.Approve(context.Background(), record.ID, middleware.CurrentUser{Username: "solo-approver", Role: model.RoleDeveloper}, "")
+	actor := seedApprovalActor(t, db, "solo-approver", model.RoleOps)
+	_, err := svc.Approve(context.Background(), record.ID, actor, "")
 	if !errors.Is(err, model.ErrCannotApproveOwnDeployment) && !isForbiddenAppError(err) {
 		t.Fatalf("唯一审批人即发起人时应被拒绝，实际 %v", err)
+	}
+}
+
+func TestDeploymentDecisionUsesCurrentPermissions(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	actor := seedApprovalActor(t, db, "former-approver", model.RoleOps)
+	if err := db.Model(&model.User{}).Where("id = ?", actor.ID).Update("role", model.RoleDeveloper).Error; err != nil {
+		t.Fatal(err)
+	}
+	deploys := repository.NewDeploymentRepository(db)
+	approvals := repository.NewApprovalRepository(db)
+	approvals.SetEventSink(repository.NewPlatformEventRepository(db))
+	svc := NewApprovalService(approvals, deploys, nil, time.Hour)
+	for _, tc := range []struct {
+		name   string
+		decide func(context.Context, string, middleware.CurrentUser, string) (*model.DeploymentRecord, error)
+	}{
+		{"approve", svc.Approve},
+		{"reject", svc.Reject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := seedDeploymentFixture(t, db, model.DeploymentStatusPendingApproval,
+				"requester", "", model.StringList{actor.Username})
+			if decided, err := tc.decide(ctx, record.ID, actor, "reviewed"); decided != nil || !isForbiddenAppError(err) {
+				t.Fatalf("revoked actor must be denied despite the old request identity: %+v %v", decided, err)
+			}
+			approval, err := approvals.FindByDeploymentID(ctx, record.ID)
+			if err != nil || approval.Status != model.ApprovalStatusPending || approval.ApprovedBy != nil || approval.RejectedBy != nil {
+				t.Fatalf("approval must not change after revocation: %+v %v", approval, err)
+			}
+			saved, err := deploys.FindByID(ctx, record.ID)
+			if err != nil || saved.Status != model.DeploymentStatusPendingApproval || saved.StartedAt != nil {
+				t.Fatalf("revoked decision must not start deployment: %+v %v", saved, err)
+			}
+			var count int64
+			if err := db.Model(&model.PlatformEvent{}).Where("aggregate_type = ? AND aggregate_id = ? AND topic IN ?",
+				model.AggregateApproval, record.ID, []string{model.TopicApprovalApproved, model.TopicApprovalRejected}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("revoked decision must not publish approval events: count=%d err=%v", count, err)
+			}
+		})
 	}
 }
 
@@ -124,7 +168,7 @@ func TestApproveTxOrderZeroChainNotCollapsed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	user := model.User{Username: "chain-user", Role: model.RoleDeveloper}
+	user := model.User{Username: "chain-user", Role: model.RoleOps}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +179,7 @@ func TestApproveTxOrderZeroChainNotCollapsed(t *testing.T) {
 		db.Unscoped().Where("id = ?", record.ID).Delete(&model.DeploymentRecord{})
 	})
 
-	updated, err := repository.NewApprovalRepository(db).ApproveTx(context.Background(), record.ID, "chain-user", "")
+	updated, err := repository.NewApprovalRepository(db).ApproveTx(context.Background(), record.ID, user.ID, "")
 	if err != nil || !updated {
 		t.Fatalf("chain first-step approval failed: %v", err)
 	}

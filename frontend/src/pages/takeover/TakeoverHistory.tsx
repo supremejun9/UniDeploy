@@ -4,7 +4,9 @@ import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Space, Table, Tag } from 'antd'
 import { listTakeoverTasks } from '../../api/takeover'
 import { extractErrorMessage } from '../../api/client'
-import type { TakeoverTask } from '../../types/takeover'
+import type { TakeoverStatus, TakeoverTask } from '../../types/takeover'
+import { syncStatusMeta } from './workbench'
+
 export default function TakeoverHistory({
   userID,
   environments,
@@ -23,15 +25,17 @@ export default function TakeoverHistory({
       const hasRunning = tasks.some(
         (t) => t.status === 'pending' || t.status === 'running' || t.sync_status === 'syncing',
       )
-      return hasRunning ? 15000 : false
+      if (hasRunning) return 15000
+      return tasks.some((task) => task.sync_status === 'unknown') ? 30000 : false
     },
   })
-  const labels: Record<string, string> = {
-    success: '成功',
-    failed: '失败',
-    pending: '等待中',
-    running: '进行中',
-    rolled_back: '已回滚',
+  const states: Record<TakeoverStatus, { color: string; label: string }> = {
+    success: { color: 'success', label: '接管完成' },
+    failed: { color: 'error', label: '失败' },
+    pending: { color: 'default', label: '等待中' },
+    running: { color: 'processing', label: '进行中' },
+    skipped: { color: 'warning', label: '已跳过' },
+    rolled_back: { color: 'default', label: '已回滚' },
   }
   return (
     <Space direction="vertical" style={{ width: '100%' }}>
@@ -69,14 +73,18 @@ export default function TakeoverHistory({
           {
             title: '状态',
             dataIndex: 'status',
-            render: (s: string, task) => (
-              <Tag color={s === 'success' ? task.sync_status === 'pending' ? 'warning' : task.sync_status === 'syncing' ? 'processing' : 'success' : s === 'failed' ? 'error' : 'processing'}>
-                {s === 'success' && task.sync_status === 'pending' ? '已接管，未同步'
-                  : s === 'success' && task.sync_status === 'syncing' ? '已接管，同步中'
-                  : s === 'success' && task.sync_status === 'synced' ? '已接管，已同步'
-                  : labels[s] ?? s}
-              </Tag>
-            ),
+            render: (status: TakeoverStatus, task) => {
+              const sync = status === 'success' && task.sync_status ? syncStatusMeta[task.sync_status] : undefined
+              const meta = sync ?? states[status]
+              return (
+                <Space size={4} wrap>
+                  <Tag color={meta.color}>{meta.label}</Tag>
+                  {status === 'failed' && (task.sync_status === 'unknown' || task.sync_status === 'syncing') ? (
+                    <Tag color={syncStatusMeta[task.sync_status].color}>{syncStatusMeta[task.sync_status].label}</Tag>
+                  ) : null}
+                </Space>
+              )
+            },
           },
           { title: '总数', dataIndex: 'total' },
           { title: '成功', dataIndex: 'completed' },

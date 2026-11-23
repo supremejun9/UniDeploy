@@ -65,9 +65,12 @@ func TestSyncDeploymentRejectsNonInFlightStatuses(t *testing.T) {
 // 同步走通 ArgoCD 并将记录推进为 running
 func TestSyncDeploymentAllowsPending(t *testing.T) {
 	db := testServiceDB(t)
-	argo := startFakeArgoCDInstantSuccess(t)
-	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending,
-		"sync-user", argo.URL, nil)
+	argo, keeper := newFakeArgoWriter(t, "v2", "Progressing", "OutOfSync")
+	record := seedStartedFixture(t, db, argo.URL)
+	pinExistingDeploymentFixture(t, db, record, keeper.seedDeployment(t, db, record, "v2", true), true)
+	if err := db.Model(record).Update("status", model.DeploymentStatusPending).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	svc := NewDeploymentService(repository.NewApplicationRepository(db),
 		repository.NewEnvironmentRepository(db),
@@ -96,6 +99,109 @@ func TestSyncDeploymentAllowsPending(t *testing.T) {
 	svc.DrainPollers(ctx)
 }
 
+func TestSyncDeploymentRejectsUnconfirmedOrChangedTarget(t *testing.T) {
+	db := testServiceDB(t)
+	user := middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin}
+	for _, name := range []string{"missing-confirmation", "missing-uid", "object-replaced", "unexpected-tag", "finished-during-read", "environment-changed-during-read"} {
+		t.Run(name, func(t *testing.T) {
+			argo, keeper := newFakeArgoWriter(t, "v2", "Progressing", "OutOfSync")
+			record := seedStartedFixture(t, db, argo.URL)
+			uid := keeper.seedDeployment(t, db, record, "v2", true)
+			if name == "missing-uid" {
+				uid = ""
+			}
+			pinExistingDeploymentFixture(t, db, record, uid, name != "missing-confirmation")
+			keeper.mu.Lock()
+			switch name {
+			case "object-replaced":
+				keeper.apps[record.ArgoCDApplicationName]["metadata"].(map[string]any)["uid"] = "different-fixture-uid"
+			case "finished-during-read", "environment-changed-during-read":
+				keeper.beforeGet = func() {
+					var err error
+					if name == "finished-during-read" {
+						err = db.Model(record).UpdateColumn("status", model.DeploymentStatusSuccess).Error
+					} else {
+						err = db.Model(&model.Environment{}).Where("id = ?", record.EnvironmentID).UpdateColumn("is_active", false).Error
+					}
+					if err != nil {
+						t.Errorf("更新隔离测试记录失败: %v", err)
+					}
+				}
+			}
+			keeper.mu.Unlock()
+			if name == "unexpected-tag" {
+				keeper.setImageTag(t, record.ArgoCDApplicationName, "v3")
+			}
+			svc := newPollingTestService(t, db, nil)
+			t.Cleanup(func() { svc.DrainPollers(context.Background()) })
+			if result, err := svc.SyncDeployment(context.Background(), record.ID, user); err == nil || result != nil {
+				t.Fatalf("不应同步: result=%v err=%v", result != nil, err)
+			}
+			if keeper.syncCount() != 0 {
+				t.Fatal("拒绝的同步不能发送 ArgoCD POST")
+			}
+			if name == "finished-during-read" && recordStatus(t, db, record.ID) != model.DeploymentStatusSuccess {
+				t.Fatal("同步不能覆盖已收敛的状态")
+			}
+		})
+	}
+}
+
+func TestSyncDeploymentSingleWriterAcrossReplicas(t *testing.T) {
+	db := testServiceDB(t)
+	argo, keeper := newFakeArgoWriter(t, "v2", "Progressing", "OutOfSync")
+	record := seedStartedFixture(t, db, argo.URL)
+	pinExistingDeploymentFixture(t, db, record, keeper.seedDeployment(t, db, record, "v2", true), true)
+	a, b := newPollingTestService(t, db, nil), newPollingTestService(t, db, nil)
+	t.Cleanup(func() {
+		a.DrainPollers(context.Background())
+		b.DrainPollers(context.Background())
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	keeper.mu.Lock()
+	keeper.beforeGet = func() {
+		close(entered)
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+		}
+	}
+	keeper.mu.Unlock()
+	user := middleware.CurrentUser{Username: "admin", Role: model.RoleAdmin}
+	first := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := a.SyncDeployment(ctx, record.ID, user)
+		first <- err
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("首个副本未到达目标回查")
+	}
+	var denied *errx.AppError
+	if _, err := b.SyncDeployment(ctx, record.ID, user); !errors.As(err, &denied) || denied.HTTPStatus != 409 {
+		t.Fatalf("第二个副本应被领取互斥拒绝: %v", err)
+	}
+	if keeper.syncCount() != 0 {
+		t.Fatal("另一个副本在领取持有期间发送了同步")
+	}
+	close(proceed)
+	if err := <-first; err != nil {
+		t.Fatalf("首个副本同步失败: %v", err)
+	}
+	if keeper.syncCount() != 1 {
+		t.Fatalf("同步应仅发送一次，实际 %d", keeper.syncCount())
+	}
+}
+
 // TestExecuteDeploymentSkipsConvergedRecord 执行前复核（排队窗口防误执行）：
 // 记录在排队等待期间已脱离 pending（如 Webhook 携带外部 sync 旧终态误收敛）时，
 // 获得执行槽位后放弃执行——不触达 ArgoCD、不写 started_at，防止终态记录被二次执行
@@ -104,14 +210,6 @@ func TestExecuteDeploymentSkipsConvergedRecord(t *testing.T) {
 	ctx := context.Background()
 	// 模拟排队窗口内记录被误收敛为终态：status=success（started_at 仍为空）
 	record := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "ut-recheck", "", nil)
-	app, err := repository.NewApplicationRepository(db).FindByID(ctx, record.ApplicationID)
-	if err != nil {
-		t.Fatalf("加载应用失败: %v", err)
-	}
-	env, err := repository.NewEnvironmentRepository(db).FindByID(ctx, record.EnvironmentID)
-	if err != nil {
-		t.Fatalf("加载环境失败: %v", err)
-	}
 	argoCalls := 0
 	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
 		repository.NewDeploymentRepository(db),
@@ -121,8 +219,7 @@ func TestExecuteDeploymentSkipsConvergedRecord(t *testing.T) {
 		},
 		nil, nil, time.Hour)
 
-	err = svc.executeDeployment(ctx, record.ID, app, env, argocd.ApplicationSpec{Name: record.ArgoCDApplicationName})
-	if err != nil {
+	if err := svc.executeDeployment(ctx, record.ID); err != nil {
 		t.Fatalf("复核放弃执行应静默返回，实际: %v", err)
 	}
 	if argoCalls != 0 {
@@ -175,14 +272,6 @@ func TestExecuteDeploymentAbortsWhenConditionWriteMisses(t *testing.T) {
 		t.Fatal("started_at 已写记录条件写应命中 0 行（返回 false）")
 	}
 
-	app, err := repository.NewApplicationRepository(db).FindByID(ctx, record.ApplicationID)
-	if err != nil {
-		t.Fatalf("加载应用失败: %v", err)
-	}
-	env, err := repository.NewEnvironmentRepository(db).FindByID(ctx, record.EnvironmentID)
-	if err != nil {
-		t.Fatalf("加载环境失败: %v", err)
-	}
 	argoCalls := 0
 	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db),
 		repo,
@@ -192,8 +281,7 @@ func TestExecuteDeploymentAbortsWhenConditionWriteMisses(t *testing.T) {
 		},
 		nil, nil, time.Hour)
 
-	err = svc.executeDeployment(ctx, record.ID, app, env, argocd.ApplicationSpec{Name: record.ArgoCDApplicationName})
-	if err != nil {
+	if err := svc.executeDeployment(ctx, record.ID); err != nil {
 		t.Fatalf("条件写未命中应静默放弃执行，实际: %v", err)
 	}
 	if argoCalls != 0 {
@@ -213,9 +301,12 @@ func TestExecuteDeploymentAbortsWhenConditionWriteMisses(t *testing.T) {
 // 被 gate 拦截，轮询由 leader 消费该事件拉起，记录不悬挂
 func TestSyncDeploymentPublishesCreatedEvent(t *testing.T) {
 	db := testServiceDB(t)
-	argo := startFakeArgoCDInstantSuccess(t)
-	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending,
-		"sync-user", argo.URL, nil)
+	argo, keeper := newFakeArgoWriter(t, "v2", "Progressing", "OutOfSync")
+	record := seedStartedFixture(t, db, argo.URL)
+	pinExistingDeploymentFixture(t, db, record, keeper.seedDeployment(t, db, record, "v2", true), true)
+	if err := db.Model(record).Update("status", model.DeploymentStatusPending).Error; err != nil {
+		t.Fatal(err)
+	}
 	db.Unscoped().Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{})
 
 	svc := NewDeploymentService(repository.NewApplicationRepository(db),
@@ -320,7 +411,7 @@ func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
 		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
 
 	var got string
-	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string) (any, error) {
+	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string, _ *model.Application) (any, error) {
 		got = ns
 		return nil, nil
 	})
@@ -338,7 +429,7 @@ func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
 	if err := db.Preload("Application").First(record, "id = ?", record.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string) (any, error) {
+	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string, _ *model.Application) (any, error) {
 		got = ns
 		return nil, nil
 	})
@@ -366,6 +457,52 @@ func TestDeploymentNamespaceHelper(t *testing.T) {
 	record.EnvironmentID = "other-env"
 	if got := deploymentNamespace(record, app); got != app.Name {
 		t.Fatalf("其他环境的记录不能套用接管绑定,实际: %q", got)
+	}
+
+	// 毕业后 takeover 清空：误存应用名的旧记录按毕业 GitOps 绑定解析
+	app.Takeover = nil
+	app.GitOps = &model.GitOpsBinding{EnvironmentID: "bound-env", Namespace: "shared-ns"}
+	record.EnvironmentID = "bound-env"
+	if got := deploymentNamespace(record, app); got != "shared-ns" {
+		t.Fatalf("毕业后旧记录应按 GitOps 绑定命名空间解析,实际: %q", got)
+	}
+	record.Target = &model.DeploymentTarget{}
+	if got := deploymentNamespace(record, app); got != app.Name {
+		t.Fatalf("有锁定 Target 的记录不得被静默纠正,实际: %q", got)
+	}
+	record.Target = nil
+	record.EnvironmentID = "other-env"
+	if got := deploymentNamespace(record, app); got != app.Name {
+		t.Fatalf("其他环境的记录不能套用毕业绑定,实际: %q", got)
+	}
+}
+
+// 毕业清空 takeover 后，旧记录（GitOpsImage 跟踪 / 误存应用名命名空间）
+// 仍须按毕业 GitOps 绑定解析，不得判为归属漂移
+func TestDeploymentObservationTargetGraduatedLegacyRecord(t *testing.T) {
+	app := &model.Application{ID: "app-1", Name: "order-service"}
+	env := &model.Environment{ID: "env-1", Name: "uat", IsActive: true, ArgoCDURL: "https://argo.example", K8sClusterURL: "https://k8s.example"}
+	app.GitOps = &model.GitOpsBinding{EnvironmentID: "env-1", RepoURL: "https://git.example/config.git", Revision: "master",
+		ChartPath: "templates/generic", ValuesPath: "apps/uat/order-service/values.yaml", Namespace: "shared-ns",
+		Project: "uat", ArgoCDApplication: "order-service-legacy"}
+	record := &model.DeploymentRecord{Application: app, Environment: env, ApplicationID: "app-1", EnvironmentID: "env-1",
+		ArgoCDApplicationName: "order-service-legacy", Namespace: app.Name}
+
+	record.GitOpsImage = "harbor.example/team/order-service:v1"
+	target, err := deploymentObservationTarget(record)
+	if err != nil || target.Name != "order-service-legacy" || target.Namespace != "shared-ns" {
+		t.Fatalf("毕业后 GitOpsImage 旧记录应按毕业绑定解析: %+v err=%v", target, err)
+	}
+
+	record.GitOpsImage = ""
+	target, err = deploymentObservationTarget(record)
+	if err != nil || target.Namespace != "shared-ns" {
+		t.Fatalf("误存应用名命名空间的旧记录毕业后应兼容: %+v err=%v", target, err)
+	}
+
+	app.GitOps.EnvironmentID = "other-env"
+	if _, err := deploymentObservationTarget(record); !errors.Is(err, errDeploymentTargetDrift) {
+		t.Fatalf("其他环境的记录不得套用毕业绑定: %v", err)
 	}
 }
 
@@ -527,13 +664,15 @@ func TestStartPollingGate(t *testing.T) {
 	envRepo := repository.NewEnvironmentRepository(db)
 	argoCalls := 0
 	newSvc := func() *DeploymentService {
-		return NewDeploymentService(nil, envRepo,
+		svc := NewDeploymentService(nil, envRepo,
 			repository.NewDeploymentRepository(db),
 			func(env *model.Environment) *argocd.Client {
 				argoCalls++
 				return nil
 			},
 			nil, nil, time.Hour)
+		svc.pollInterval = time.Hour
+		return svc
 	}
 	drain := func(svc *DeploymentService) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -541,16 +680,12 @@ func TestStartPollingGate(t *testing.T) {
 		svc.DrainPollers(ctx)
 	}
 
-	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-gate", "", nil)
-	env, err := envRepo.FindByID(context.Background(), record.EnvironmentID)
-	if err != nil {
-		t.Fatalf("加载环境失败: %v", err)
-	}
+	record := seedStartedFixture(t, db, "")
 
 	// gate=false：非 leader 副本，不拉起、不构造 ArgoCD client
 	blocked := newSvc()
 	blocked.SetPollingGate(func() bool { return false })
-	blocked.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	blocked.startPolling(record)
 	if got := blocked.pollers.ActiveCount(); got != 0 {
 		t.Fatalf("gate=false 不应拉起轮询，实际在途 %d", got)
 	}
@@ -561,7 +696,7 @@ func TestStartPollingGate(t *testing.T) {
 	// gate=true：leader，正常拉起
 	leader := newSvc()
 	leader.SetPollingGate(func() bool { return true })
-	leader.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	leader.startPolling(record)
 	if got := leader.pollers.ActiveCount(); got != 1 {
 		t.Fatalf("gate=true 应拉起轮询，实际在途 %d", got)
 	}
@@ -569,7 +704,7 @@ func TestStartPollingGate(t *testing.T) {
 
 	// 未装配 gate：单实例行为不变
 	solo := newSvc()
-	solo.startPolling(record.ID, record.ArgoCDApplicationName, env)
+	solo.startPolling(record)
 	if got := solo.pollers.ActiveCount(); got != 1 {
 		t.Fatalf("未装配 gate 应保持本地轮询现状，实际在途 %d", got)
 	}
@@ -591,7 +726,8 @@ func TestEnsurePollingIdempotent(t *testing.T) {
 		},
 		nil, nil, time.Hour)
 
-	record := seedDeploymentFixture(t, db, model.DeploymentStatusPending, "ut-ensure", "", nil)
+	svc.pollInterval = time.Hour
+	record := seedStartedFixture(t, db, "")
 	ctx := context.Background()
 
 	if err := svc.EnsurePolling(ctx, record.ID); err != nil {
@@ -610,8 +746,8 @@ func TestEnsurePollingIdempotent(t *testing.T) {
 	if got := svc.pollers.ActiveCount(); got != 1 {
 		t.Fatalf("重复 EnsurePolling 后仍应在途 1 个轮询，实际 %d", got)
 	}
-	if argoCalls != 1 {
-		t.Fatalf("在途守卫应跳过重启，ArgoCD client 应仅构造 1 次，实际 %d", argoCalls)
+	if argoCalls != 0 {
+		t.Fatalf("首次轮询节拍前不应构造 ArgoCD client，实际 %d", argoCalls)
 	}
 
 	ctx2, cancel := context.WithTimeout(context.Background(), 5*time.Second)

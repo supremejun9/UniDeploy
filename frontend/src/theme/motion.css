@@ -106,21 +106,325 @@
   box-shadow: var(--ud-shadow-card-hover);
 }
 
-/* 部署历史卡片列表项：slate-50 实底 + 悬停加深（对齐设计 mockup 的列表行卡） */
-.ud-deploy-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px;
-  background: var(--ud-bg-faint);
-  border: 1px solid var(--ud-glass-border);
-  border-radius: 12px;
-  transition: background var(--ud-dur-fast) var(--ud-easing);
+/* 发布记录：宽屏紧凑行，窄屏堆叠为可独立操作的卡片。 */
+.ud-record-panel,
+.ud-deploy-list {
+  container-type: inline-size;
 }
 
-.ud-deploy-item:hover {
-  background: var(--ud-bg-subtle);
+.ud-records > .ant-tabs > .ant-tabs-nav {
+  margin-block-end: 12px;
+}
+
+.ud-records > .ant-tabs > .ant-tabs-nav .ant-tabs-tab {
+  padding: 10px 4px;
+  font-size: 13px;
+}
+
+.ud-record-surface > .ant-card-body {
+  padding: 16px;
+}
+
+.ud-record-toolbar {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(108px, 1fr)) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--ud-border-soft);
+  border-radius: 10px;
+  background: var(--ud-bg-faint);
+}
+
+.ud-record-toolbar-build {
+  grid-template-columns: minmax(160px, 18rem) minmax(116px, 10rem) minmax(0, max-content);
+}
+
+.ud-record-toolbar > *,
+.ud-record-dates > * {
+  min-inline-size: 0;
+}
+
+.ud-record-toolbar .ant-select,
+.ud-record-toolbar .ant-input-group-wrapper,
+.ud-record-dates .ant-input {
+  inline-size: 100%;
+}
+
+.ud-record-dates:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 14rem));
+  gap: 8px;
+  margin-block-start: 12px;
+  color: var(--ud-text-secondary);
+}
+
+.ud-record-dates label {
+  display: grid;
+  gap: 4px;
+}
+
+:root[data-theme='dark'] .ud-record-dates .ant-input {
+  color-scheme: dark;
+}
+
+.ud-record-results {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-block-size: 44px;
+  margin-block: 8px;
+  color: var(--ud-text-secondary);
+}
+
+.ud-record-results > [role='status'] {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ud-record-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.ud-record-pagination.ant-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 8px;
+  margin-block-start: 16px;
+}
+
+.ud-deploy-list {
+  display: grid;
+  gap: 8px;
+}
+
+.ud-deploy-item,
+.ud-build-card {
+  min-inline-size: 0;
+  padding: 12px 14px;
+  background: var(--ud-glass-bg);
+  border: 1px solid var(--ud-border);
+  border-radius: 10px;
+  transition: border-color var(--ud-dur-fast) var(--ud-easing);
+}
+
+.ud-deploy-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 12px 20px;
+}
+
+.ud-deploy-item:focus-within,
+.ud-deploy-item:hover,
+.ud-build-card:focus-within {
+  border-color: var(--ud-border-strong);
+}
+
+.ud-deploy-item.deployment-row-highlight {
+  border-color: var(--ud-success);
+}
+
+.ud-deploy-content,
+.ud-build-card {
+  display: grid;
+  gap: 6px;
+}
+
+.ud-deploy-title,
+.ud-deploy-meta,
+.ud-deploy-byline,
+.ud-deploy-actions,
+.ud-build-actions,
+.ud-build-reference {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.ud-deploy-title strong {
+  color: var(--ud-text-primary);
+  font-size: 14px;
+}
+
+.ud-deploy-meta {
+  color: var(--ud-text-primary);
+}
+
+.ud-deploy-meta .ud-code-chip {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ud-deploy-byline,
+.ud-build-time > span {
+  color: var(--ud-text-secondary);
+}
+
+.ud-deploy-reason {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  padding: 4px 8px;
+  border-inline-start: 2px solid var(--ud-error);
+  background: color-mix(in srgb, var(--ud-error) 5%, var(--ud-glass-bg));
+  color: var(--ud-text-primary);
+}
+
+.ud-build-pipeline {
+  margin-block-start: 12px;
+  padding: 12px;
+  border: 1px solid var(--ud-border-soft);
+  border-radius: 10px;
+}
+
+.ud-build-table .ant-table-cell {
+  padding-block: 10px;
+}
+
+.ud-build-app,
+.ud-build-time {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.ud-build-app strong {
+  font-size: 13px;
+}
+
+.ud-build-app > span {
+  overflow: hidden;
+  max-inline-size: 30ch;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ud-text-secondary);
+}
+
+.ud-build-reference .ant-tag {
+  margin-inline-end: 0;
+}
+
+@container (max-width: 720px) {
+  .ud-record-toolbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ud-record-toolbar .ud-record-search {
+    grid-column: 1 / -1;
+  }
+
+  .ud-deploy-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ud-deploy-actions {
+    padding-block-start: 6px;
+    border-block-start: 1px solid var(--ud-border-soft);
+  }
+}
+
+.ud-build-card .ud-build-actions {
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--ud-border-soft);
+}
+
+@media (max-width: 575px) {
+  .ud-record-surface > .ant-card-body {
+    padding: 10px;
+  }
+
+  .ud-record-toolbar {
+    padding: 8px;
+  }
+
+  .ud-record-dates:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ud-record-toolbar .ant-btn,
+  .ud-record-toolbar .ant-input-affix-wrapper,
+  .ud-record-toolbar .ant-select-selector,
+  .ud-record-dates .ant-input,
+  .ud-record-result-actions .ant-btn,
+  .ud-deploy-actions .ant-btn,
+  .ud-build-actions .ant-btn {
+    min-block-size: 44px;
+  }
+
+  .ud-record-toolbar .ant-select-single {
+    height: 44px;
+  }
+}
+
+.ud-artifact-identity {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.ud-artifact-identity .ant-tag,
+.ud-artifact-identity .ud-code-chip {
+  max-inline-size: 100%;
+  margin-inline-end: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ud-artifact-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ud-artifact-versions {
+  min-inline-size: 0;
+}
+
+.ud-artifact-versions .ant-input-search {
+  max-inline-size: 280px;
+  margin-block-end: 12px;
+}
+
+.ud-record-surface .ant-table-pagination,
+.ud-artifact-versions .ant-table-pagination {
+  flex-wrap: wrap;
+}
+
+#deployment-details {
+  scroll-margin-block-start: 16px;
+}
+
+@media (max-width: 575px) {
+  .ud-artifact-surface > .ant-card-body {
+    padding: 8px;
+  }
+
+  .ud-artifact-surface .ant-table-wrapper .ant-table-cell {
+    padding-inline: 6px;
+  }
+
+  .ud-artifacts .ud-page-header-actions .ant-btn,
+  .ud-artifact-actions .ant-btn,
+  .ud-artifact-surface .ant-table-row-expand-icon-cell .ant-btn {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
 }
 
 /* mockup 风格的行内 code 徽标：白底细边（Commit/revision 短哈希用） */
@@ -649,6 +953,41 @@
 .ud-page-title {
   font-weight: 650;
   letter-spacing: -0.01em;
+}
+
+.ud-page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-block-end: 16px;
+}
+
+.ud-page-header-copy {
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.ud-page-header .ud-page-title {
+  margin: 0;
+  color: var(--ud-text-primary);
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 700;
+}
+
+.ud-page-header-copy p {
+  margin: 2px 0 0;
+  color: var(--ud-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ud-page-header-actions {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 /* 按钮按压反馈：轻微下压 */

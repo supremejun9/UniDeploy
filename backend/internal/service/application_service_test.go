@@ -2,12 +2,17 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -136,7 +141,7 @@ func TestDeleteApplicationTakeoverGuards(t *testing.T) {
 		t.Fatal("删除后应用名应已释放")
 	}
 
-	// registered 勾清理但退出回调未装配：拒绝（防静默留下孤儿 ArgoCD 资源）
+	// 没有原接管快照的 registered 应用只能走纯软删。
 	app2, err := svc.Create(ctx, CreateApplicationInput{Name: "ut-tk-del2", GitRepo: "https://git.example.com/t/del2.git"}, "ut", "00000000-0000-0000-0000-00000000d009")
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +150,11 @@ func TestDeleteApplicationTakeoverGuards(t *testing.T) {
 	if err := db.Model(app2).Select("takeover").Updates(&model.Application{Takeover: &binding}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Delete(ctx, app2.ID, DeleteApplicationInput{CleanupArgo: true}); err == nil || errx.Code(err) != errx.Code(errx.ServiceUnavailable("")) {
-		t.Fatalf("勾清理但接管退出未装配应拒绝删除,实际: %v", err)
+	if preview, err := svc.ManagedArgoApplications(ctx, app2.ID); err != nil || preview.InProgress || len(preview.Items) != 0 || preview.Confirmation != "" {
+		t.Fatalf("没有历史清单不应生成外部清理计划: %+v (%v)", preview, err)
+	}
+	if err := svc.Delete(ctx, app2.ID, DeleteApplicationInput{CleanupArgo: true}); errx.Code(err) != 40001 {
+		t.Fatalf("缺少清理确认时应拒绝删除: %v", err)
 	}
 
 	rolled := model.TakeoverBinding{Status: "rolled_back", EnvironmentID: "env-x", Namespace: "ns", ArgoCDApplication: "ut-tk-del2-zh"}
@@ -161,117 +169,443 @@ func TestDeleteApplicationTakeoverGuards(t *testing.T) {
 	}
 }
 
-// seedTwoPhaseDeleteFixture 两段式删除共用夹具：应用 + 假 ArgoCD 环境 + 部署记录 + 流水线配置，
-// 返回应用 ID 与假 ArgoCD 记录到的 DELETE 路径切片
-func seedTwoPhaseDeleteFixture(t *testing.T) (string, *[]string) {
+type applicationDeleteFixture struct {
+	svc         *ApplicationService
+	record      *model.DeploymentRecord
+	pipeline    *model.Pipeline
+	requests    atomic.Int32
+	deletes     atomic.Int32
+	absent      atomic.Bool
+	projectOnly atomic.Bool
+	onRead      func(context.Context)
+	admin       middleware.CurrentUser
+}
+
+func seedTwoPhaseDeleteFixture(t *testing.T) *applicationDeleteFixture {
 	t.Helper()
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.ApplicationMember{}, &model.Environment{}, &model.DeploymentRecord{}, &model.Pipeline{}); err != nil {
-		t.Fatalf("迁移失败: %v", err)
+	ctx := context.Background()
+	name := "ut-two-phase-" + model.NewUUID()[:8]
+	target := &model.DeploymentTarget{
+		Name: name + "-dev", Project: "dev", ArgoUID: model.NewUUID(), Namespace: name,
+		Server: "https://k8s.example.test", ClusterURL: "https://k8s.example.test",
+		RepoURL: "https://git.example.test/team/source.git", Revision: "main", Path: "k8s/dev",
 	}
-
-	// 假 ArgoCD：记录 DELETE 请求
-	deleteCalls := []string{}
+	fx := &applicationDeleteFixture{admin: seedApprovalActor(t, db, name, model.RoleAdmin)}
 	argoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			deleteCalls = append(deleteCalls, r.URL.Path)
+		fx.requests.Add(1)
+		if r.URL.Path != "/api/v1/applications/"+target.Name {
+			t.Errorf("unexpected ArgoCD path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
+		if r.Method != http.MethodGet {
+			if r.Method == http.MethodDelete {
+				fx.deletes.Add(1)
+			}
+			t.Errorf("unexpected ArgoCD write: %s", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if fx.onRead != nil && r.URL.Query().Get("project") == target.Project {
+			fx.onRead(r.Context())
+		}
+		if fx.projectOnly.Load() && r.URL.Query().Get("project") == "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if fx.absent.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":5,"message":"application not found"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]any{"name": target.Name, "uid": target.ArgoUID},
+			"spec": map[string]any{
+				"project":     target.Project,
+				"destination": map[string]string{"namespace": target.Namespace, "server": target.Server},
+				"source":      map[string]string{"repoURL": target.RepoURL, "targetRevision": target.Revision, "path": target.Path},
+			},
+		})
 	}))
 	t.Cleanup(argoSrv.Close)
-
-	env := &model.Environment{Name: "ut-del-env", K8sClusterURL: "https://k8s.example.com", K8sKubeconfig: "k", ArgoCDURL: argoSrv.URL, ArgoCDToken: "t", RegistryURL: "https://reg.example.com"}
+	target.ArgoURL = argoSrv.URL
+	env := &model.Environment{Name: "ut-del-" + model.NewUUID()[:8], K8sClusterURL: target.ClusterURL, K8sKubeconfig: "test", ArgoCDURL: argoSrv.URL}
 	if err := db.Create(env).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Unscoped().Delete(env) })
+	t.Cleanup(func() { _ = db.Unscoped().Delete(env).Error })
 
-	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
+	fx.svc = NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
 		nil, repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db),
 		repository.NewApplicationMemberRepository(db), DefaultArgoCDClientFactory)
-	svc.SetPipelines(repository.NewPipelineRepository(db))
-	ctx := context.Background()
-
-	app, err := svc.Create(ctx, CreateApplicationInput{Name: "ut-two-phase", GitRepo: "https://git.example.com/t/tp.git"}, "ut", "00000000-0000-0000-0000-00000000d021")
+	app, err := fx.svc.Create(ctx, CreateApplicationInput{Name: name, GitRepo: target.RepoURL}, fx.admin.Username, fx.admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{}) })
+	t.Cleanup(func() {
+		_ = db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationMember{}).Error
+		_ = db.Unscoped().Delete(app).Error
+	})
 
-	rec := &model.DeploymentRecord{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "1.0", Status: model.DeploymentStatusSuccess, Operator: "ut", ArgoCDApplicationName: "ut-two-phase-ut-del-env"}
-	if err := db.Create(rec).Error; err != nil {
+	now := time.Now()
+	fx.record = &model.DeploymentRecord{
+		ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "1.0", Status: model.DeploymentStatusSuccess, Operator: "ut",
+		ArgoCDApplicationName: target.Name, Namespace: target.Namespace, Target: target, AppliedAt: &now,
+	}
+	if err := db.Create(fx.record).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Unscoped().Delete(rec) })
-
-	pipeline := &model.Pipeline{ApplicationID: app.ID, JenkinsJob: "ut-two-phase-job"}
-	if err := db.Create(pipeline).Error; err != nil {
+	t.Cleanup(func() { _ = db.Unscoped().Delete(fx.record).Error })
+	fx.pipeline = &model.Pipeline{ApplicationID: app.ID, JenkinsJob: "ut-two-phase-job"}
+	if err := db.Create(fx.pipeline).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Unscoped().Delete(pipeline) })
-
-	return app.ID, &deleteCalls
+	t.Cleanup(func() { _ = db.Unscoped().Delete(fx.pipeline).Error })
+	return fx
 }
 
-// O5 两段式删除第一段（cleanup_argo=false）：不触 ArgoCD，应用与成员/流水线级联软删
-func TestDeleteApplicationTwoPhase(t *testing.T) {
-	appID, deleteCalls := seedTwoPhaseDeleteFixture(t)
-	db := testServiceDB(t)
-	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
-		nil, repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db),
-		repository.NewApplicationMemberRepository(db), DefaultArgoCDClientFactory)
-	svc.SetPipelines(repository.NewPipelineRepository(db))
-	ctx := context.Background()
+func (fx *applicationDeleteFixture) seedPlan(t *testing.T) DeleteApplicationInput {
+	t.Helper()
+	plan := []model.ApplicationDeletionTarget{{EnvironmentID: fx.record.EnvironmentID, Target: *fx.record.Target, State: model.ApplicationDeleteSent}}
+	if err := testServiceDB(t).Model(&model.Application{ID: fx.record.ApplicationID}).Select("DeletionPlan").Updates(&model.Application{DeletionPlan: plan}).Error; err != nil {
+		t.Fatal(err)
+	}
+	preview, err := fx.svc.ManagedArgoApplications(context.Background(), fx.record.ApplicationID)
+	if err != nil || !preview.InProgress || len(preview.Items) != 1 || preview.Items[0].Name != fx.record.Target.Name ||
+		preview.Items[0].Project != fx.record.Target.Project || preview.Items[0].EnvironmentName == "" || preview.Confirmation == "" {
+		t.Fatalf("unexpected cleanup preview: %+v (%v)", preview, err)
+	}
+	return DeleteApplicationInput{CleanupArgo: true, Confirmation: preview.Confirmation, User: fx.admin, Reason: "UT-101 已核对原请求"}
+}
 
-	// 在管清单
-	apps, err := svc.ManagedArgoApplications(ctx, appID)
+func (fx *applicationDeleteFixture) requireCleanupAudits(t *testing.T, want int64) {
+	t.Helper()
+	db := testServiceDB(t)
+	q := db.Where("action = ? AND resource_id = ?", model.AuditApplicationResumeDelete, fx.record.ApplicationID)
+	var count int64
+	if err := q.Model(&model.AuditLog{}).Count(&count).Error; err != nil || count != want {
+		t.Fatalf("cleanup audits = %d, want %d (%v)", count, want, err)
+	}
+	if want == 1 {
+		var audit model.AuditLog
+		if err := q.Take(&audit).Error; err != nil || audit.ActorID == nil || *audit.ActorID != fx.admin.ID || audit.Detail["reason"] != "UT-101 已核对原请求" || audit.Detail["targets"] == nil {
+			t.Fatalf("missing original evidence in audit: %+v (%v)", audit, err)
+		}
+		t.Cleanup(func() { _ = db.Delete(&audit).Error })
+	}
+}
+
+func (fx *applicationDeleteFixture) requireLocalRows(t *testing.T, want int64) {
+	t.Helper()
+	db := testServiceDB(t)
+	for _, row := range []struct {
+		model  any
+		column string
+	}{
+		{&model.Application{}, "id"}, {&model.ApplicationMember{}, "application_id"}, {&model.Pipeline{}, "application_id"},
+	} {
+		var count int64
+		if err := db.Model(row.model).Where(row.column+" = ?", fx.record.ApplicationID).Count(&count).Error; err != nil || count != want {
+			t.Fatalf("%T active rows = %d, want %d (%v)", row.model, count, want, err)
+		}
+	}
+	if err := db.Take(&model.DeploymentRecord{}, "id = ?", fx.record.ID).Error; err != nil {
+		t.Fatalf("deployment history must be retained: %v", err)
+	}
+}
+
+func TestDeleteApplicationWithoutHistoricalPlan(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
+	ctx, id := context.Background(), fx.record.ApplicationID
+	preview, err := fx.svc.ManagedArgoApplications(ctx, id)
+	if err != nil || preview.InProgress || len(preview.Items) != 0 || preview.Confirmation != "" {
+		t.Fatalf("deployment history must not create a new cleanup plan: %+v (%v)", preview, err)
+	}
+	if err := fx.svc.Delete(ctx, id, DeleteApplicationInput{CleanupArgo: true, Confirmation: "old-client", User: fx.admin, Reason: "UT-101"}); errx.Code(err) != 40901 {
+		t.Fatalf("new external cleanup must be rejected: %v", err)
+	}
+	if err := fx.svc.Delete(ctx, id, DeleteApplicationInput{}); err != nil || fx.requests.Load() != 0 {
+		t.Fatalf("local-only deletion must not reach ArgoCD: %v", err)
+	}
+	fx.requireLocalRows(t, 0)
+	fx.requireCleanupAudits(t, 0)
+}
+
+func TestDeleteApplicationRejectsStalePlan(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
+	ctx, db, id := context.Background(), testServiceDB(t), fx.record.ApplicationID
+	input := fx.seedPlan(t)
+	target := *fx.record.Target
+	target.ArgoUID = model.NewUUID()
+	plan := []model.ApplicationDeletionTarget{{EnvironmentID: fx.record.EnvironmentID, Target: target, State: model.ApplicationDeleteSent}}
+	if err := db.Model(&model.Application{ID: id}).Select("DeletionPlan").Updates(&model.Application{DeletionPlan: plan}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.svc.Delete(ctx, id, input); errx.Code(err) != 40901 || fx.requests.Load() != 0 {
+		t.Fatalf("changed historical plan must not reach ArgoCD: %v", err)
+	}
+	fx.requireLocalRows(t, 1)
+	fx.requireCleanupAudits(t, 0)
+}
+
+func TestDeleteApplicationReadBackWithoutResending(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
+	ctx, id := context.Background(), fx.record.ApplicationID
+	input := fx.seedPlan(t)
+	if err := fx.svc.Delete(ctx, id, input); errx.Code(err) != 40901 || fx.requests.Load() != 1 {
+		t.Fatalf("an existing object must not permit local deletion: %v", err)
+	}
+	preview, err := fx.svc.ManagedArgoApplications(ctx, id)
+	if err != nil || !preview.InProgress || len(preview.Items) != 1 || preview.Items[0].State != model.ApplicationDeleteSent || preview.Confirmation != input.Confirmation {
+		t.Fatalf("original plan must remain resumable: %+v (%v)", preview, err)
+	}
+	fx.absent.Store(true)
+	fx.projectOnly.Store(true)
+	if err := fx.svc.Delete(ctx, id, input); errx.Code(err) != 40901 || fx.requests.Load() != 3 || fx.deletes.Load() != 0 {
+		t.Fatalf("scoped 404 + unscoped 403 must not settle a lost receipt: %v", err)
+	}
+	if err := fx.svc.Delete(ctx, id, DeleteApplicationInput{}); errx.Code(err) != 40901 {
+		t.Fatalf("local-only deletion must not bypass unresolved cleanup: %v", err)
+	}
+	fx.requireLocalRows(t, 1)
+	fx.requireCleanupAudits(t, 0)
+	fx.projectOnly.Store(false)
+	if err := fx.svc.Delete(ctx, id, input); err != nil || fx.requests.Load() != 5 || fx.deletes.Load() != 0 {
+		t.Fatalf("two confirmed absence reads must allow local completion without external writes: %v", err)
+	}
+	fx.requireLocalRows(t, 0)
+	fx.requireCleanupAudits(t, 1)
+}
+
+func TestDeleteApplicationSingleClaimAcrossReplicas(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
+	id := fx.record.ApplicationID
+	input := fx.seedPlan(t)
+	fx.absent.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	entered, release, first := make(chan struct{}), make(chan struct{}, 1), make(chan error, 1)
+	finished := make(chan struct{})
+	notifyEntered := sync.OnceFunc(func() { close(entered) })
+	fx.onRead = func(ctx context.Context) {
+		notifyEntered()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	go func() {
+		defer close(finished)
+		first <- fx.svc.Delete(ctx, id, input)
+	}()
+	select {
+	case <-entered:
+	case err := <-first:
+		t.Fatalf("first request did not reach ArgoCD: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	replica := &ApplicationService{apps: repository.NewApplicationRepository(testServiceDB(t)), envs: fx.svc.envs, argo: fx.svc.argo}
+	secondCtx, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if err := replica.Delete(secondCtx, id, input); errx.Code(err) != 40901 || fx.requests.Load() != 1 || fx.deletes.Load() != 0 {
+		t.Fatalf("another replica must promptly reject before issuing another read: %v", err)
+	}
+	select {
+	case err := <-first:
+		t.Fatalf("first request unexpectedly completed: %v", err)
+	default:
+	}
+	changedRepo := "https://git.example.test/team/new-source.git"
+	if _, err := replica.Update(ctx, id, UpdateApplicationInput{GitRepo: &changedRepo}); errx.Code(err) != 40901 {
+		t.Fatalf("cleanup must block application configuration changes: %v", err)
+	}
+	if _, err := replica.SaveValues(ctx, id, SaveApplicationValues{Content: "replicas: 2"}, "ut"); errx.Code(err) != 40901 {
+		t.Fatalf("cleanup must block values writes before reaching GitLab: %v", err)
+	}
+	app, err := replica.apps.FindByID(ctx, id)
+	if err != nil || app.GitRepo != fx.record.Target.RepoURL {
+		t.Fatalf("rejected configuration change must not be persisted: %v", err)
+	}
+	release <- struct{}{}
+	if err := <-first; err != nil {
+		t.Fatalf("first deletion should finish: %v", err)
+	}
+	fx.requireLocalRows(t, 0)
+}
+
+func TestRegistryRefreshBlocksDeletionAcrossReplicas(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
+	id := fx.record.ApplicationID
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db := testServiceDB(t)
+	if err := fx.svc.apps.UpdateDeploymentConfigSnapshot(ctx, id, &model.ApplicationDeploymentConfig{Replicas: 1}); err != nil {
+		t.Fatal(err)
+	}
+	cred := &model.RegistryCredential{Name: "ut-registry-" + id, Type: model.CredentialTypeHarbor, RegistryURL: "https://registry.example.test"}
+	if err := db.Create(cred).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(cred).Error })
+	fx.svc.creds = repository.NewRegistryCredentialRepository(db)
+	type refreshState struct {
+		ctx          context.Context
+		credentialID string
+	}
+	entered := make(chan refreshState, 1)
+	finish := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(finish) })
+	defer unblock()
+	fx.svc.SetPullSecretRefresher(func(refreshCtx context.Context, saved *model.Application) {
+		entered <- refreshState{ctx: refreshCtx, credentialID: saved.RegistryCredentialID}
+		select {
+		case <-finish:
+		case <-refreshCtx.Done():
+		}
+	})
+	requestCtx, finishRequest := context.WithCancel(ctx)
+	registryType, registryURL := model.CredentialTypeHarbor, cred.RegistryURL+"/team"
+	_, err := fx.svc.Update(requestCtx, id, UpdateApplicationInput{
+		RegistryType: &registryType, RegistryURL: &registryURL, RegistryCredentialID: &cred.ID,
+	})
+	finishRequest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(apps) != 1 || apps[0].Name != "ut-two-phase-ut-del-env" || apps[0].EnvironmentName != "ut-del-env" {
-		t.Fatalf("在管清单不符: %+v", apps)
+	select {
+	case refresh := <-entered:
+		if refresh.ctx.Err() != nil || refresh.credentialID != cred.ID {
+			t.Fatalf("refresh should use the saved binding and outlive the request: %v", refresh.ctx.Err())
+		}
+	case <-ctx.Done():
+		t.Fatal("credential refresh did not start")
+	}
+	replica := &ApplicationService{apps: repository.NewApplicationRepository(db), envs: fx.svc.envs, argo: fx.svc.argo}
+	if err := replica.Delete(ctx, id, DeleteApplicationInput{}); errx.Code(err) != 40901 || fx.requests.Load() != 0 {
+		t.Fatalf("deletion must wait for refresh without reaching ArgoCD: %v", err)
+	}
+	app, err := replica.apps.FindByID(ctx, id)
+	if err != nil || app.RegistryCredentialID != cred.ID || app.ExternalWriteUntil == nil || app.DeletionPlan != nil {
+		t.Fatalf("refresh must retain its claim without leaving a deletion plan: %v", err)
+	}
+	unblock()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for app.ExternalWriteUntil != nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("refresh did not release its claim")
+		case <-ticker.C:
+			app, err = replica.apps.FindByID(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := replica.Delete(ctx, id, DeleteApplicationInput{}); err != nil || fx.requests.Load() != 0 {
+		t.Fatalf("local deletion should proceed once the refresh finishes: %v", err)
+	}
+	fx.requireLocalRows(t, 0)
+}
+
+func TestExpiredApplicationClaimsCannotReleaseSuccessors(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
+	id := fx.record.ApplicationID
+	ctx := context.Background()
+	db := testServiceDB(t)
+	replica := repository.NewApplicationRepository(db)
+	old := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	current := time.Now().Add(time.Minute).Truncate(time.Microsecond)
+	app := &model.Application{ID: id}
+	if err := db.Model(app).UpdateColumn("external_write_until", old).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := replica.ClaimExternalWrite(ctx, id, current, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.svc.apps.ReleaseExternalWrite(ctx, id, old); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := replica.FindByID(ctx, id)
+	if err != nil || saved.ExternalWriteUntil == nil || !saved.ExternalWriteUntil.Equal(current) {
+		t.Fatalf("stale writer released a newer claim: %v", err)
+	}
+	if err := replica.ReleaseExternalWrite(ctx, id, current); err != nil {
+		t.Fatal(err)
 	}
 
-	if err := svc.Delete(ctx, appID, DeleteApplicationInput{}); err != nil {
-		t.Fatalf("删除失败: %v", err)
+	input := fx.seedPlan(t)
+	audit, err := newLifecycleAudit(ctx, fx.admin, model.AuditApplicationResumeDelete, "application", id, input.Reason, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(*deleteCalls) != 0 {
-		t.Fatalf("未勾选清理不应触 ArgoCD，调用: %v", *deleteCalls)
+	if _, err := fx.svc.apps.ClaimDeletion(ctx, id, input.Confirmation, current, audit); err != nil {
+		t.Fatal(err)
 	}
-	if exists, _ := svc.apps.ExistsByName(ctx, "ut-two-phase", ""); exists {
-		t.Fatal("应用应已软删")
+	if err := db.Model(app).UpdateColumn("deletion_claim_until", old).Error; err != nil {
+		t.Fatal(err)
 	}
-	var memberDeleted, pipelineDeleted int64
-	_ = db.Unscoped().Model(&model.ApplicationMember{}).Where("application_id = ? AND deleted_at IS NOT NULL", appID).Count(&memberDeleted)
-	_ = db.Unscoped().Model(&model.Pipeline{}).Where("application_id = ? AND deleted_at IS NOT NULL", appID).Count(&pipelineDeleted)
-	if memberDeleted == 0 {
-		t.Fatal("成员应随应用软删")
+	next := current.Add(time.Minute)
+	if _, err := replica.ClaimDeletion(ctx, id, input.Confirmation, next, audit); err != nil {
+		t.Fatal(err)
 	}
-	if pipelineDeleted == 0 {
-		t.Fatal("流水线应随应用软删")
+	if err := fx.svc.apps.ReleaseDeletion(ctx, id, old); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = replica.FindByID(ctx, id)
+	if err != nil || saved.DeletionClaimUntil == nil || !saved.DeletionClaimUntil.Equal(next) ||
+		len(saved.DeletionPlan) != 1 || saved.DeletionPlan[0].State != model.ApplicationDeleteSent {
+		t.Fatalf("stale deletion released a newer claim or changed its plan: %v", err)
 	}
 }
 
-// O5 两段式删除第二段（cleanup_argo=true）：逐环境删除在管 ArgoCD Application 后软删应用
-func TestDeleteApplicationCleanupArgo(t *testing.T) {
-	appID, deleteCalls := seedTwoPhaseDeleteFixture(t)
+func TestDeleteApplicationCascadeFailureIsAtomic(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
 	db := testServiceDB(t)
-	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
-		nil, repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db),
-		repository.NewApplicationMemberRepository(db), DefaultArgoCDClientFactory)
-	svc.SetPipelines(repository.NewPipelineRepository(db))
-	ctx := context.Background()
+	constraint := "ut_delete_pipeline_failure"
+	if err := db.Exec("ALTER TABLE pipelines ADD CONSTRAINT " + constraint + " CHECK (id <> '" + fx.pipeline.ID + "' OR deleted_at IS NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Exec("ALTER TABLE pipelines DROP CONSTRAINT IF EXISTS " + constraint).Error })
+	ctx, id := context.Background(), fx.record.ApplicationID
+	input := fx.seedPlan(t)
+	fx.absent.Store(true)
+	if err := fx.svc.Delete(ctx, id, input); err == nil || fx.requests.Load() != 2 || fx.deletes.Load() != 0 {
+		t.Fatalf("expected transactional cascade failure after read-only verification: %v", err)
+	}
+	fx.requireLocalRows(t, 1)
+	fx.requireCleanupAudits(t, 0)
+	if err := db.Exec("ALTER TABLE pipelines DROP CONSTRAINT " + constraint).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.svc.Delete(ctx, id, input); err != nil || fx.requests.Load() != 4 || fx.deletes.Load() != 0 {
+		t.Fatalf("retry must recheck evidence without external writes: %v", err)
+	}
+	fx.requireLocalRows(t, 0)
+	fx.requireCleanupAudits(t, 1)
+}
 
-	if err := svc.Delete(ctx, appID, DeleteApplicationInput{CleanupArgo: true}); err != nil {
-		t.Fatalf("删除失败: %v", err)
+func TestDeleteApplicationRechecksAdminAfterReadingArgo(t *testing.T) {
+	fx := seedTwoPhaseDeleteFixture(t)
+	db, id := testServiceDB(t), fx.record.ApplicationID
+	input := fx.seedPlan(t)
+	fx.absent.Store(true)
+	fx.onRead = func(ctx context.Context) {
+		if err := db.WithContext(ctx).Model(&model.User{ID: fx.admin.ID}).Update("role", model.RoleDeveloper).Error; err != nil {
+			t.Errorf("revoke admin while verifying evidence: %v", err)
+		}
 	}
-	if len(*deleteCalls) != 1 || (*deleteCalls)[0] != "/api/v1/applications/ut-two-phase-ut-del-env" {
-		t.Fatalf("DELETE 调用不符: %v", *deleteCalls)
+	if err := fx.svc.Delete(context.Background(), id, input); errx.Code(err) != 40301 || fx.requests.Load() != 2 || fx.deletes.Load() != 0 {
+		t.Fatalf("revoked actor must not finish cleanup: %v", err)
 	}
-	if exists, _ := svc.apps.ExistsByName(ctx, "ut-two-phase", ""); exists {
-		t.Fatal("应用应已软删")
-	}
+	fx.requireLocalRows(t, 1)
+	fx.requireCleanupAudits(t, 0)
 }
 
 func TestTakeoverApplicationRepositoryEditing(t *testing.T) {

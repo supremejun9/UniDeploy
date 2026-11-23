@@ -19,12 +19,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	"gorm.io/gorm"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -120,70 +122,89 @@ func startFakeJenkins(t *testing.T) *httptest.Server {
 	return server
 }
 
-// startFakeArgoCD 假 ArgoCD：应用查询/创建/更新/同步一律成功，状态恒为 Healthy/Synced。
-// 保存平台 POST/PUT 的 Application manifest，GET 时按其中的 image.tag 回填
-// status.summary.images——与真实 ArgoCD 一致，收敛校验要求 live 镜像命中目标 tag
-// （E5-4 发现 41），固定空 spec 会让部署永远停在 running。
-func startFakeArgoCD(t *testing.T) *httptest.Server {
+func startFakeArgoCD(t *testing.T, project, name string) (*httptest.Server, func(string)) {
 	t.Helper()
+	const collection = "/api/v1/applications"
 	var mu sync.Mutex
 	var stored map[string]any
-	writeApp := func(w http.ResponseWriter, app map[string]any, withStatus bool) {
-		w.Header().Set("Content-Type", "application/json")
-		resp := map[string]any{"metadata": map[string]any{"name": "fake"}}
-		if app != nil {
-			if meta, ok := app["metadata"]; ok {
-				resp["metadata"] = meta
-			}
-			if spec, ok := app["spec"]; ok {
-				resp["spec"] = spec
-			}
-		}
-		if withStatus {
-			status := map[string]any{
-				"health": map[string]string{"status": "Healthy"},
-				"sync":   map[string]string{"status": "Synced"},
-			}
-			if tag := argocd.HelmParameterValue(resp, "image.tag"); tag != "" {
-				status["summary"] = map[string]any{
-					"images": []string{"registry.example.com/team/smoke-app:" + tag},
-				}
-			}
-			resp["status"] = status
-		}
-		_ = json.NewEncoder(w).Encode(resp)
-	}
-	mux := http.NewServeMux()
-	// 仅保存 Application 本体的写入：/sync 等动作端点同样走 POST，
-	// 其空 body 不能覆盖已保存的 spec（否则后续 GET 丢失 image.tag）
-	isAppWrite := func(r *http.Request) bool {
-		if r.Method != http.MethodPost && r.Method != http.MethodPut {
-			return false
-		}
-		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications")
-		return rest == "" || strings.HasPrefix(rest, "/") && !strings.Contains(strings.TrimPrefix(rest, "/"), "/")
-	}
-	handle := func(w http.ResponseWriter, r *http.Request) {
-		if isAppWrite(r) {
-			var app map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&app); err == nil {
-				if _, hasSpec := app["spec"]; hasSpec {
-					mu.Lock()
-					stored = app
-					mu.Unlock()
-				}
-			}
-		}
+	var liveTag string
+	var revision int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		app := stored
-		mu.Unlock()
-		writeApp(w, app, true)
-	}
-	mux.HandleFunc("/api/v1/applications", handle)
-	mux.HandleFunc("/api/v1/applications/", handle)
-	server := httptest.NewServer(mux)
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == collection:
+			if stored != nil {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			var app map[string]any
+			if r.URL.Query().Get("upsert") == "true" || json.NewDecoder(r.Body).Decode(&app) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			meta, _ := app["metadata"].(map[string]any)
+			spec, _ := app["spec"].(map[string]any)
+			if meta["name"] != name || spec["project"] != project {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			revision++
+			meta["uid"], meta["resourceVersion"] = "smoke-argo-uid", strconv.Itoa(revision)
+			stored = app
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == collection+"/"+name:
+			if stored == nil || r.URL.Query().Get("project") != project {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":5}`))
+				return
+			}
+			stored["status"] = map[string]any{
+				"health":  map[string]string{"status": "Healthy"},
+				"sync":    map[string]string{"status": "Synced"},
+				"summary": map[string]any{"images": []string{"registry.example.com/team/smoke-app:" + liveTag}},
+			}
+			_ = json.NewEncoder(w).Encode(stored)
+		case r.Method == http.MethodPatch && r.URL.Path == collection+"/"+name:
+			var body struct{ Patch, PatchType, Project, AppNamespace string }
+			if stored == nil || json.NewDecoder(r.Body).Decode(&body) != nil || body.PatchType != "json" ||
+				body.Project != project || r.URL.Query().Get("project") != project || body.AppNamespace != "argocd" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			patch, err := jsonpatch.DecodePatch([]byte(body.Patch))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			raw, _ := json.Marshal(stored)
+			updated, err := patch.Apply(raw)
+			if err != nil {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			var app map[string]any
+			if err := json.Unmarshal(updated, &app); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			revision++
+			app["metadata"].(map[string]any)["resourceVersion"] = strconv.Itoa(revision)
+			stored = app
+			_ = json.NewEncoder(w).Encode(stored)
+		case r.Method == http.MethodGet && r.URL.Path == collection+"/"+name+"/resource-tree" && r.URL.Query().Get("project") == project:
+			_, _ = w.Write([]byte(`{"nodes":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
 	t.Cleanup(server.Close)
-	return server
+	return server, func(tag string) {
+		mu.Lock()
+		defer mu.Unlock()
+		liveTag = tag
+	}
 }
 
 func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, argoWebhookToken string) *gin.Engine {
@@ -218,9 +239,9 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
-	userSvc := service.NewUserService(userRepo)
-	permSvc := service.NewPermissionService(roleRepo, userRepo)
-	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
+	userSvc := service.NewUserService(userRepo, roleRepo)
+	permSvc := service.NewPermissionService(roleRepo)
+	roleSvc := service.NewRoleService(roleRepo)
 	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
@@ -330,7 +351,8 @@ func TestSmokeE2E(t *testing.T) {
 	defer e2eMutex.Unlock()
 
 	jenkinsSrv := startFakeJenkins(t)
-	argoSrv := startFakeArgoCD(t)
+	const project, argoName = "smoke-dev", "smoke-app-smoke-dev"
+	argoSrv, setLiveTag := startFakeArgoCD(t, project, argoName)
 	const openToken = "e2e-open-callback-token"
 	const argoToken = "e2e-argocd-webhook-token"
 	server := newE2EServer(t, jenkinsSrv.URL, openToken, argoToken)
@@ -459,44 +481,94 @@ func TestSmokeE2E(t *testing.T) {
 		t.Fatalf("审批通过后应立即返回 approved，实际 %s", approved.Status)
 	}
 
-	// 8. ArgoCD Webhook 推送 Healthy/Synced → 部署收敛 success
-	argocdPayload := map[string]any{
-		"application": map[string]any{
-			"metadata": map[string]string{"name": "smoke-app-smoke-dev"},
-			"status": map[string]any{
-				"health":  map[string]string{"status": "Healthy"},
-				"sync":    map[string]string{"status": "Synced"},
-				"summary": map[string]any{"images": []string{"registry.example.com/team/smoke-app:v1.0.0"}},
+	readRecord := func(id string) model.DeploymentRecord {
+		t.Helper()
+		var rec model.DeploymentRecord
+		if err := testDB.Take(&rec, "id = ?", id).Error; err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	waitApplied := func(id string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			rec := readRecord(id)
+			if model.IsTerminalDeploymentStatus(rec.Status) {
+				t.Fatalf("实际运行镜像未切换，部署不应先到终态: %s", rec.Status)
+			}
+			if rec.AppliedAt != nil {
+				if rec.Target == nil || rec.Target.ArgoUID != "smoke-argo-uid" {
+					t.Fatalf("部署未固定 Argo CD UID: %+v", rec.Target)
+				}
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("部署 %s 未确认写入", id)
+	}
+	webhook := func(tag string) {
+		t.Helper()
+		payload := map[string]any{
+			"application": map[string]any{
+				"metadata": map[string]string{"name": argoName},
+				"status": map[string]any{
+					"health":  map[string]string{"status": "Healthy"},
+					"sync":    map[string]string{"status": "Synced"},
+					"summary": map[string]any{"images": []string{"registry.example.com/team/smoke-app:" + tag}},
+				},
 			},
-		},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/argocd", mustJSON(t, payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-ArgoCD-Webhook-Token", argoToken)
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		requireEnvelope(t, w, http.StatusOK, 0)
 	}
-	webhookReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/argocd", mustJSON(t, argocdPayload))
-	webhookReq.Header.Set("Content-Type", "application/json")
-	webhookReq.Header.Set("X-ArgoCD-Webhook-Token", argoToken)
-	webhookW := httptest.NewRecorder()
-	server.ServeHTTP(webhookW, webhookReq)
-	if webhookW.Code != http.StatusOK {
-		t.Fatalf("ArgoCD Webhook 应被接受，实际 %d（%s）", webhookW.Code, webhookW.Body.String())
-	}
-	final := waitForDeploymentStatus(t, server, adminTok, deployment.ID, model.DeploymentStatusSuccess, 30*time.Second)
 
-	// 9. 触发回滚到当前版本（回滚免审批默认路径）→ 新 pending 记录
-	envResp = requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+final.ID+"/rollback", adminTok, map[string]string{
-		"reason": "e2e 冒烟回滚",
+	waitApplied(deployment.ID)
+	setLiveTag("v1.0.0")
+	webhook("v1.0.0")
+	waitForDeploymentStatus(t, server, adminTok, deployment.ID, model.DeploymentStatusSuccess, 30*time.Second)
+
+	envResp = requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", devTok, map[string]string{
+		"application_id": app.ID, "environment_id": environment.ID, "image_tag": "v1.0.1",
 	}), http.StatusCreated, 0)
-	var rollback model.DeploymentRecord
-	if err := json.Unmarshal(envResp.Data, &rollback); err != nil {
-		t.Fatalf("解析回滚记录失败: %v", err)
+	var newer model.DeploymentRecord
+	if err := json.Unmarshal(envResp.Data, &newer); err != nil || newer.Status != model.DeploymentStatusPendingApproval {
+		t.Fatalf("第二次部署应进入审批: status=%s err=%v", newer.Status, err)
 	}
-	if rollback.RollbackFrom == nil || *rollback.RollbackFrom != final.ID {
-		t.Fatalf("回滚记录应关联原部署，实际 %+v", rollback.RollbackFrom)
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+newer.ID+"/approval/approve", opsTok,
+		map[string]string{"comment": "approve v1.0.1"}), http.StatusOK, 0)
+	waitApplied(newer.ID)
+	webhook("v1.0.1")
+	if got := readRecord(newer.ID).Status; model.IsTerminalDeploymentStatus(got) {
+		t.Fatalf("仅 Webhook 报告新镜像不能结束部署，实际 %s", got)
 	}
+	setLiveTag("v1.0.1")
+	webhook("v1.0.1")
+	waitForDeploymentStatus(t, server, adminTok, newer.ID, model.DeploymentStatusSuccess, 30*time.Second)
 
-	// 10. 回滚部署收敛 success
-	rolledBack := waitForDeploymentStatus(t, server, adminTok, rollback.ID, model.DeploymentStatusSuccess, 30*time.Second)
-	if rolledBack.ImageTag != "v1.0.0" {
-		t.Fatalf("回滚应回到 v1.0.0，实际 %s", rolledBack.ImageTag)
+	envResp = requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+deployment.ID+"/rollback", adminTok,
+		map[string]string{"reason": "e2e 回滚到 v1.0.0"}), http.StatusCreated, 0)
+	var rollback model.DeploymentRecord
+	if err := json.Unmarshal(envResp.Data, &rollback); err != nil || rollback.RollbackFrom == nil || *rollback.RollbackFrom != deployment.ID {
+		t.Fatalf("回滚记录应关联 v1.0.0 部署: %v", err)
 	}
+	waitApplied(rollback.ID)
+	live, err := argocd.NewClient(argoSrv.URL, "fake-argo-token").GetApplicationInProject(t.Context(), argoName, project)
+	if err != nil || argocd.HelmParameterValue(live, "image.tag") != "v1.0.0" {
+		t.Fatalf("Argo CD 期望镜像未回退到 v1.0.0: %v", err)
+	}
+	webhook("v1.0.0")
+	if got := readRecord(newer.ID).Status; got != model.DeploymentStatusSuccess {
+		t.Fatalf("实际回滚尚未完成时不能改写历史: %s", got)
+	}
+	setLiveTag("v1.0.0")
+	webhook("v1.0.0")
+	waitForDeploymentStatus(t, server, adminTok, rollback.ID, model.DeploymentStatusSuccess, 30*time.Second)
+	waitForDeploymentStatus(t, server, adminTok, newer.ID, model.DeploymentStatusRollback, 5*time.Second)
 }
 
 func mustJSON(t *testing.T, v any) *bytes.Buffer {

@@ -2,9 +2,8 @@ import { memo, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Dropdown, Input, Tooltip } from 'antd'
-import { COL_WIDTH, STAGE_HEADER_H } from './stageModel'
+import { STAGE_HEADER_H } from './stageModel'
 import { NODE_TYPE_META } from '../dagMeta'
-import { colors, slate } from '../../../theme/tokens'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { StageFlowNode } from './types'
 
@@ -49,52 +48,12 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
     onClick: ({ key }: { key: string }) => ctx?.addNodeToStage(id, { type: key as never }),
   }
 
-  // 只读（运行视图）：无实体容器，点阵网格穿透，仅悬浮标题胶囊
   if (!interactive) {
     return (
-      <div
-        data-testid={`stage-col-${data.name}`}
-        style={{ width: COL_WIDTH, height: data.height, position: 'relative' }}
-      >
-        <div
-          className="nodrag"
-          style={{
-            height: STAGE_HEADER_H,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '0 14px',
-          }}
-        >
-          <span
-            data-testid={`stage-title-${data.name}`}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'baseline',
-              gap: 6,
-              padding: '4px 12px',
-              borderRadius: 999,
-              background: 'var(--ud-chip-bg)',
-              backdropFilter: 'blur(6px)',
-              border: '1px solid var(--ud-chip-border)',
-              maxWidth: '100%',
-              overflow: 'hidden',
-            }}
-          >
-            <span
-              style={{
-                fontWeight: 700,
-                fontSize: 12,
-                color: 'var(--ud-text-primary)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {data.name}
-            </span>
-            <span style={{ fontSize: 10, color: 'var(--ud-text-tertiary)', flexShrink: 0 }}>{data.childCount} 任务</span>
-          </span>
+      <div className="ud-dag-lane ud-dag-lane-readonly" data-testid={`stage-col-${data.name}`} style={{ height: data.height }}>
+        <div className="ud-dag-lane-head" style={{ height: STAGE_HEADER_H }}>
+          <span className="ud-dag-truncate" title={data.name} data-testid={`stage-title-${data.name}`}>{data.name}</span>
+          <small>{data.childCount} 任务</small>
         </div>
       </div>
     )
@@ -103,29 +62,10 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
   return (
     <div
       data-testid={`stage-col-${data.name}`}
-      style={{
-        width: COL_WIDTH,
-        height: data.height,
-        borderRadius: 16,
-        border: '1px solid var(--ud-chip-border)',
-        background: 'var(--ud-node-bg)',
-        display: 'flex',
-        flexDirection: 'column',
-        boxShadow: '0 1px 2px rgba(15,23,42,0.05)',
-      }}
+      className="ud-dag-lane ud-dag-lane-editable"
+      style={{ height: data.height }}
     >
-      {/* 列头：名称 + 节点数 + 删除 */}
-      <div
-        className="nodrag nowheel"
-        style={{
-          height: 44,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '0 8px 0 14px',
-          borderBottom: '1px solid var(--ud-border-soft)',
-        }}
-      >
+      <div className="ud-dag-lane-head nodrag nowheel" style={{ height: STAGE_HEADER_H }}>
         {editing ? (
           <Input
             data-testid={`stage-rename-input-${data.name}`}
@@ -158,7 +98,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
             </span>
           </Tooltip>
         )}
-        <span style={{ fontSize: 10, color: slate[400], flexShrink: 0 }}>{data.childCount} 任务</span>
+        <small>{data.childCount} 节点</small>
         {interactive && (
           <Tooltip title={data.childCount > 0 ? '请先移走或删除列内节点' : '删除该空阶段'}>
             <Button
@@ -168,7 +108,8 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               disabled={data.childCount > 0}
               icon={<DeleteOutlined style={{ fontSize: 12 }} />}
               onClick={() => ctx?.removeStage(id)}
-              style={{ color: data.childCount > 0 ? undefined : colors.error }}
+              danger
+              aria-label={`删除阶段 ${data.name}`}
             />
           </Tooltip>
         )}
@@ -180,24 +121,10 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
       {interactive && (
         <div className="nodrag" style={{ marginTop: 'auto', padding: '0 12px 12px' }}>
           <Dropdown menu={menu} trigger={['click']}>
-            <div
-              data-testid={`stage-add-${data.name}`}
-              className="ud-stage-add"
-              style={{
-                height: 36,
-                borderRadius: 10,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 4,
-                fontSize: 12,
-                cursor: 'pointer',
-                userSelect: 'none',
-              }}
-            >
-              <PlusOutlined style={{ fontSize: 12 }} />
+            <button type="button" data-testid={`stage-add-${data.name}`} className="ud-stage-add">
+              <PlusOutlined aria-hidden="true" />
               添加节点
-            </div>
+            </button>
           </Dropdown>
         </div>
       )}

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -94,12 +94,10 @@ const app: Application = {
   },
 }
 
-function show(application = app) {
+function show(application = app, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   vi.mocked(getApplication).mockResolvedValue(application)
   return render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/applications/app-1']}>
         <Routes>
           <Route path="/applications/:id" element={<ApplicationDetailPage />} />
@@ -144,6 +142,30 @@ beforeEach(() => {
     },
   })
   vi.mocked(updateApplication).mockResolvedValue(app)
+})
+
+it('自动毕业回查失败保留详情，收到新绑定后移除提示并显示原 ArgoCD 项目', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const awaiting = { ...app, graduation_attempted_at: '2026-09-23T10:19:41Z' }
+  show(awaiting, client)
+  expect(await screen.findByText('自动毕业尚未完成')).toBeInTheDocument()
+  expect(screen.getByText(/最近尝试：2026-09-\d{2} \d{2}:\d{2}:\d{2}/)).toBeInTheDocument()
+  vi.mocked(getApplication).mockRejectedValueOnce(new Error('offline'))
+  await act(async () => { await client.invalidateQueries({ queryKey: ['application', app.id] }) })
+  expect(screen.queryByText('应用详情加载失败')).not.toBeInTheDocument()
+  expect(screen.getByText('自动毕业尚未完成')).toBeInTheDocument()
+
+  const { status: registrationStatus, ...binding } = app.takeover!
+  expect(registrationStatus).toBe('registered')
+  vi.mocked(getApplication).mockResolvedValue({
+    ...awaiting,
+    takeover: undefined,
+    gitops: { ...binding, project: 'original-project' },
+    graduation_attempted_at: undefined,
+  })
+  await act(async () => { await client.invalidateQueries({ queryKey: ['application', app.id] }) })
+  expect(await screen.findByText('ArgoCD 项目：original-project')).toBeInTheDocument()
+  expect(screen.queryByText('自动毕业尚未完成')).not.toBeInTheDocument()
 })
 
 describe('应用仓库编辑', () => {

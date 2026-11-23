@@ -265,10 +265,21 @@ describe('接管页', () => {
 
   it('任务页签展示历史任务入口', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
-    vi.mocked(listTakeoverTasks).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    vi.mocked(listTakeoverTasks).mockResolvedValue({
+      items: [{
+        id: 'task-1', env_id: 'env-1', status: 'failed', sync_status: 'unknown',
+        total: 2, completed: 1, failed: 1, retry_count: 0, created_by: 'admin',
+        created_at: '2026-11-20T00:00:00Z', updated_at: '2026-11-20T00:00:00Z', finished_at: null,
+        options: { auto_sync: false, create_mr: false, commit_message: '', overwrite: false },
+      }],
+      total: 1, page: 1, page_size: 20,
+    })
     renderPage()
     await userEvent.click(screen.getByRole('tab', { name: '接管任务' }))
     expect(await screen.findByText('全部环境的接管任务')).toBeInTheDocument()
     await waitFor(() => expect(listTakeoverTasks).toHaveBeenCalledWith({ page: 1, pageSize: 20 }))
+    const taskRow = (await screen.findByRole('button', { name: '查看任务' })).closest('tr')
+    expect(taskRow).toHaveTextContent('失败')
+    expect(taskRow).toHaveTextContent('同步结果待确认')
   })
 })

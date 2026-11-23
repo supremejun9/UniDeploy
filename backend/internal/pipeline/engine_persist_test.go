@@ -161,7 +161,7 @@ func TestEngineLeaseLostSuppressesTerminalEvents(t *testing.T) {
 	if err := f.engine.Run(context.Background(), f.runID); err == nil {
 		t.Fatal("失租后 FinishRun 应被 fencing 拒绝并上抛")
 	}
-	for _, e := range f.sink.snapshot() {
+	for _, e := range f.store.nodeEvents() {
 		if e.status == model.NodeStatusFailed || e.status == model.NodeStatusSkipped {
 			t.Fatalf("失租期间不得发布终态事件: node=%s status=%s", e.nodeRunID, e.status)
 		}
@@ -180,6 +180,6 @@ func (m *leaseLostStore) UpdateNodeStatus(ctx context.Context, id uuid.UUID, sta
 	return m.memStore.UpdateNodeStatus(ctx, id, status, startedAt, finishedAt, ref, lease)
 }
 
-func (m *leaseLostStore) FinishRun(ctx context.Context, runID uuid.UUID, status string, lease RunLease) error {
-	return ErrLeaseLost
+func (m *leaseLostStore) FinishRun(context.Context, uuid.UUID, string, RunLease) (string, error) {
+	return "", ErrLeaseLost
 }

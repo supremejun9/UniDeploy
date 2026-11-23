@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/unideploy/unideploy/internal/k8s"
@@ -12,6 +13,7 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
+	"gopkg.in/yaml.v3"
 )
 
 // registryPullSecretPrefix 平台下发的镜像拉取凭证 Secret 名前缀
@@ -62,8 +64,8 @@ func registryDockerConfigJSON(cred *model.RegistryCredential) ([]byte, error) {
 
 // ensureRegistryPullSecret 应用绑定了镜像凭证时，把 dockerconfigjson Secret
 // 下发到部署目标命名空间（名 unideploy-regcred-<app>），并返回该 Secret 名供
-// ArgoCD Helm 参数 imagePullSecrets[0].name 注入；未绑定凭证返回空串（不渲染参数，
-// 全量 PUT 语义同时完成解绑后的参数清除）。下发失败返回错误阻断部署：
+// ArgoCD Helm 参数 imagePullSecrets[N].name 注入；未绑定凭证返回空串（不渲染参数，
+// 读改写时同时完成解绑后的参数清除）。下发失败返回错误阻断部署：
 // Secret 缺失时 Pod 必然 ImagePullBackOff，继续同步只会得到一个坏部署
 func (s *DeploymentService) ensureRegistryPullSecret(ctx context.Context, app *model.Application, env *model.Environment, namespace string) (string, error) {
 	if app == nil || app.RegistryCredentialID == "" || s.applicationSvc == nil {
@@ -78,10 +80,44 @@ func (s *DeploymentService) ensureRegistryPullSecret(ctx context.Context, app *m
 		return "", errx.ServiceUnavailableDetail("镜像拉取凭证构造失败: ", err)
 	}
 	name := registryPullSecretName(app.Name)
-	if err := k8s.EnsureDockerConfigSecret(ctx, []byte(env.K8sKubeconfig), namespace, name, data); err != nil {
+	if err := k8s.EnsureDockerConfigSecret(ctx, []byte(env.K8sKubeconfig), namespace, name, data, app.ID); err != nil {
+		if errors.Is(err, k8s.ErrPullSecretOwnedByOther) {
+			return "", errx.Conflict("目标命名空间的同名镜像拉取凭证已归属其他应用，不能下发凭证")
+		}
 		return "", errx.ServiceUnavailableDetail("镜像拉取凭证下发到目标集群失败: ", err)
 	}
 	return name, nil
+}
+
+// pullSecretParamIndex 读取部署目标 values 的 imagePullSecrets 列表长度，
+// 作为平台拉取凭证的注入索引（Helm strvals [N] 在 N=len 时为追加语义，
+// 不顶替应用原有第一项凭证）。values 不可读时阻断部署：索引猜错会顶替
+// 原有凭证或渲染出错误列表
+func (s *DeploymentService) pullSecretParamIndex(ctx context.Context, app *model.Application, target model.DeploymentTarget) (int, error) {
+	if s.applicationSvc == nil || target.ValuesPath == "" {
+		return 0, nil
+	}
+	bound := *app
+	bound.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, RepoURL: target.RepoURL,
+		Revision: target.Revision, ChartPath: target.Path, ValuesPath: target.ValuesPath, Namespace: target.Namespace}
+	c, project, err := s.applicationSvc.valuesClient(ctx, &bound)
+	if err != nil {
+		return 0, err
+	}
+	f, err := c.GetFile(ctx, project, target.ValuesPath, target.Revision)
+	if err != nil {
+		return 0, valuesGitError(err)
+	}
+	content, err := f.DecodedContent()
+	if err != nil {
+		return 0, errx.Validation("values 文件无法解码")
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal([]byte(content), &values); err != nil {
+		return 0, errx.Validation("values YAML 无效，无法确定拉取凭证注入位置")
+	}
+	list, _ := values["imagePullSecrets"].([]any)
+	return len(list), nil
 }
 
 // RefreshRegistryPullSecrets 换绑镜像凭证后刷新该应用各环境的拉取 Secret：

@@ -325,6 +325,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.POST("", perm.Require(model.PermDeploymentsCreate), h.Deployment.Create)
 			deployments.GET("", perm.Require(model.PermDeploymentsView), h.Deployment.List)
 			deployments.GET("/:id/status", perm.Require(model.PermDeploymentsView), h.Deployment.GetStatus)
+			deployments.POST("/:id/confirm-argo-write", perm.Require(model.PermDeploymentsView), h.Deployment.ConfirmWrite)
 			deployments.GET("/:id/resources", perm.Require(model.PermDeploymentsView), h.Deployment.Resources)
 			deployments.GET("/:id/events", perm.Require(model.PermDeploymentsView), h.Deployment.Events)
 			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
@@ -341,6 +342,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			takeover.POST("/items/:itemID/register", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterApplication)
 			takeover.POST("/items/:itemID/sync", perm.Require(model.PermDeploymentsCreate), h.Takeover.SyncItem)
+			takeover.POST("/items/:itemID/confirm-cleanup", perm.Require(model.PermDeploymentsCreate), h.Takeover.ConfirmCleanup)
 			takeover.GET("/scan", perm.Require(model.PermEnvironmentsView), h.Takeover.Scan)
 			takeover.POST("/preview", perm.Require(model.PermDeploymentsCreate), h.Takeover.Preview)
 			takeover.POST("/execute", perm.Require(model.PermDeploymentsCreate), h.Takeover.Execute)

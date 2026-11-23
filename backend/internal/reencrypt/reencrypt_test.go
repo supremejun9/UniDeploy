@@ -2,17 +2,19 @@ package reencrypt
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/pkg/crypto"
 )
 
@@ -23,39 +25,37 @@ const (
 
 func reencryptTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DB_URL")
-	if dsn == "" {
-		dsn = "host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-	}
-	base, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-	})
+	cfg, err := pgx.ParseConfig(testdb.BaseDSN())
 	if err != nil {
+		t.Fatal("轮换测试 DSN 格式无效")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	base := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = base.Close() })
+	if err := base.PingContext(ctx); err != nil {
 		t.Skipf("Postgres 测试库不可达，跳过: %v", err)
 	}
-	// 每测试专属临时库：Run 全量扫六表，共享 test_db 的残留行（密钥不同/有 FK 依赖）
-	// 会污染解密，故建独立库彻底隔离
+	// Run 全量扫表，必须连接各测试自己的库，不能在共享库留下密文。
 	tmpName := "reencrypt_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if err := base.Exec("CREATE DATABASE " + tmpName).Error; err != nil {
-		t.Skipf("创建临时库失败，跳过: %v", err)
+	if _, err := base.ExecContext(ctx, "CREATE DATABASE "+tmpName); err != nil {
+		t.Fatalf("创建临时库失败: %v", err)
 	}
 	t.Cleanup(func() {
-		base.Exec("DROP DATABASE " + tmpName)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := base.ExecContext(ctx, "DROP DATABASE "+tmpName); err != nil {
+			t.Errorf("删除本用例的临时库失败: %v", err)
+		}
 	})
-	db, err := gorm.Open(postgres.Open(strings.Replace(dsn, "dbname=test_db", "dbname="+tmpName, 1)), &gorm.Config{
+	cfg.Database = tmpName
+	sqlDB := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{
 		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("连接临时库失败: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Skipf("获取连接池失败，跳过: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := sqlDB.PingContext(ctx); err != nil {
-		t.Skipf("Postgres 测试库不可达，跳过: %v", err)
 	}
 	// Run 全量扫六表：任一表缺失即读取失败，AutoMigrate 全部覆盖模型
 	if err := db.AutoMigrate(

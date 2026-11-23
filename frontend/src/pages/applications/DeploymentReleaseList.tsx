@@ -6,8 +6,6 @@ import DeploymentRecordCard from '../../components/deployment/DeploymentRecordCa
 import { useDeploymentActions } from '../../components/deployment/useDeploymentActions'
 import type { DeploymentRecord } from '../../types/deployment'
 
-// 应用详情「部署历史」Tab：与部署历史页共用同一行卡（状态点/版本/Commit/耗时/原因）
-// 与操作逻辑（查看日志/重试/回滚 + 40901 工作负载差异确认），仅隐藏应用名列。
 export default function DeploymentReleaseList({
   records,
   loading,
@@ -34,7 +32,7 @@ export default function DeploymentReleaseList({
         {records.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该应用还没有部署记录" />
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="ud-deploy-list">
             {records.map((r) => (
               <DeploymentRecordCard
                 key={r.id}
@@ -57,14 +55,18 @@ export default function DeploymentReleaseList({
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 4,
             marginTop: 12,
           }}
         >
           <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary, #94A3B8)' }}>
             仅展示最近 {records.length} 条
           </span>
-          <Button type="link" size="small" onClick={() => navigate('/records?tab=deploys')}>
-            查看全部部署历史
+          <Button type="link" size="small" onClick={() => navigate(`/records?${new URLSearchParams({
+            tab: 'deploys', deploys_application_id: records[0].application_id,
+          })}`)}>
+            查看本应用全部部署记录
           </Button>
         </div>
       )}

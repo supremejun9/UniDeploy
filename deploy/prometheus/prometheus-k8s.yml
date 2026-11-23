@@ -1,8 +1,4 @@
-# UniDeploy Prometheus 抓取配置 —— Kubernetes 专用
-# K8s 下应将 target 改用 Service DNS 名（<service>.<namespace>.svc:<port>）后再上线；
-# 本文件以同 Namespace 短名为默认值，便于小规模快速起步。
-# 语法校验：
-#   docker run --rm -v $(pwd):/check:ro prom/prometheus:latest promtool check config /check/prometheus-k8s.yml
+# UniDeploy Kubernetes 抓取配置：Prometheus 与 backend 同 namespace，使用 prometheus-pod-discovery.yaml 中的 ServiceAccount。
 
 global:
   scrape_interval: 15s
@@ -21,19 +17,21 @@ rule_files:
   - alerts-k8s.yml
 
 scrape_configs:
-  # 后端业务指标（release 模式 /metrics 强制 METRICS_TOKEN，抓取须携带同一令牌；
-  # 令牌从挂载的 Secret 文件读取，避免明文写入配置。
-  # 该文件由 Prometheus 容器挂载 Secret 提供，Prometheus Deployment 清单须补：
-  #   kubectl create secret generic metrics-token --from-literal=token="$(openssl rand -hex 32)" -n <ns>
-  #   并在 volumes 增加 secret: metrics-token 挂载到 /etc/prometheus（key 挂为 metrics_token）；
-  #   漏挂时抓取 401 静默失败，Prometheus UI 的 Targets 页可见）
   - job_name: unideploy-backend
     metrics_path: /metrics
     bearer_token_file: /etc/prometheus/metrics_token
-    static_configs:
-      # Service 名与 deploy/k8s/backend-deployment.yaml 一致（同 Namespace 短名可解析；
-      # 跨 Namespace 部署时改完整 Service DNS：unideploy-backend.<ns>.svc:8080）
-      - targets: ["unideploy-backend:8080"]
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          own_namespace: true
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_name, __meta_kubernetes_pod_container_port_name, __meta_kubernetes_pod_container_port_number, __meta_kubernetes_pod_phase]
+        regex: unideploy-backend;backend;http;8080;Running
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
 
   # kube-state-metrics（F-19）：BackendPodRestarting 告警依赖的
   # kube_pod_container_status_restarts_total 指标数据源；

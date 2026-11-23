@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/pkg/rt"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -13,7 +15,7 @@ const (
 	// argoStatusCacheStaleTTL 回源失败时旧快照的保留期：
 	// ArgoCD 抖动窗口内详情页继续展示上次成功状态而非报错
 	argoStatusCacheStaleTTL = 30 * time.Second
-	// argoStatusCacheMaxKeys 键上限，超限整体清空防膨胀（键为 envID|argoName，量级极小）
+	// argoStatusCacheMaxKeys 限制目标快照的缓存总数。
 	argoStatusCacheMaxKeys = 512
 )
 
@@ -49,9 +51,7 @@ func newArgoStatusCache(ttl time.Duration) *argoStatusCache {
 	}
 }
 
-// get 返回 key 对应快照：TTL 内直接命中；miss/过期经 singleflight 合并回源；
-// 回源失败时若 stale 保留期内有旧值则返回旧值（nil error），否则透传错误。
-// 失败结果不写入缓存，只缓存成功快照
+// 只有暂时不可达可复用旧值；对象失配、不可见和权限错误必须清除旧值。
 func (c *argoStatusCache) get(key string, fetch func() (*argoStatusSnapshot, error)) (*argoStatusSnapshot, error) {
 	if c == nil {
 		return fetch()
@@ -64,8 +64,22 @@ func (c *argoStatusCache) get(key string, fetch func() (*argoStatusSnapshot, err
 	}
 
 	v, err, _ := c.sf.Do(key, func() (any, error) {
+		c.mu.Lock()
+		cached, exists := c.entries[key]
+		c.mu.Unlock()
+		if exists && time.Now().Before(cached.expires) {
+			return cached.snapshot, nil
+		}
 		snap, ferr := fetch()
 		if ferr != nil {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			var retryable *rt.RetryableError
+			if !errors.As(ferr, &retryable) && !errors.Is(ferr, context.DeadlineExceeded) {
+				delete(c.entries, key)
+			} else if exists && time.Now().Before(cached.staleAt) {
+				return cached.snapshot, nil
+			}
 			return nil, ferr
 		}
 		// 防御 (nil,nil)：通用 fetch 契约下缓存 nil 快照等于投毒，拒绝写入并透传错误
@@ -93,11 +107,5 @@ func (c *argoStatusCache) get(key string, fetch func() (*argoStatusSnapshot, err
 		return nil, errors.New("argoStatusCache: unexpected snapshot type")
 	}
 
-	// 回源失败：stale 保留期内退回旧快照
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ok && time.Now().Before(e.staleAt) {
-		return e.snapshot, nil
-	}
 	return nil, err
 }

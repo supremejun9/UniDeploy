@@ -325,50 +325,66 @@ func TestWriteUnauthorized(t *testing.T) {
 	}
 }
 
-func TestDeleteAppFilesCleansEnvAndLegacyDirs(t *testing.T) {
-	fake := newFakeGitLab()
-	srv := httptest.NewServer(fake.handler())
-	defer srv.Close()
-	writer := NewTemplateWriter(gitlab.NewClient(srv.URL, "tok"), "team/repo", "main")
+func TestDeleteAppFilesOnlyDeletesBoundDirectory(t *testing.T) {
+	envPaths, legacyPaths := AppFilePaths("dev", "office-bpm"), LegacyAppFilePaths("office-bpm")
+	for _, tc := range []struct {
+		name               string
+		selected, retained []string
+	}{
+		{"environment", envPaths, legacyPaths},
+		{"legacy", legacyPaths, envPaths},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeGitLab()
+			for _, path := range append(append([]string{}, tc.selected...), tc.retained...) {
+				fake.files["main"][path] = "content\n"
+				fake.versions["main"][path] = "c0"
+			}
+			srv := httptest.NewServer(fake.handler())
+			defer srv.Close()
+			writer := NewTemplateWriter(gitlab.NewClient(srv.URL, "tok"), "team/repo", "main")
+			ctx := context.Background()
+			before, err := writer.AppFileVersions(ctx, "dev", "office-bpm", tc.selected[1])
+			if err != nil || len(before) != 3 {
+				t.Fatalf("读取绑定目录版本失败: %v %v", before, err)
+			}
+			deleted, err := writer.DeleteAppFiles(ctx, "dev", "office-bpm", tc.selected[1], before)
+			if err != nil || !deleted {
+				t.Fatalf("删除应成功: deleted=%v err=%v", deleted, err)
+			}
+			for _, path := range tc.selected {
+				if _, ok := fake.files["main"][path]; ok || fake.updates[path] != "c0" {
+					t.Errorf("文件应带版本删除: %s", path)
+				}
+			}
+			for _, path := range tc.retained {
+				if _, ok := fake.files["main"][path]; !ok {
+					t.Errorf("未绑定文件应保留: %s", path)
+				}
+			}
+			deleted, err = writer.DeleteAppFiles(ctx, "dev", "office-bpm", tc.selected[1], before)
+			if err != nil || deleted || len(fake.commits) != 1 {
+				t.Fatalf("重复删除应幂等: deleted=%v err=%v commits=%d", deleted, err, len(fake.commits))
+			}
+		})
+	}
+}
 
-	// 新旧两种目录形态同时存在（升级过渡期）
-	for _, path := range append(AppFilePaths("dev", "office-bpm"), LegacyAppFilePaths("office-bpm")...) {
-		fake.files["main"][path] = "content\n"
-		fake.versions["main"][path] = "c0"
-	}
-	deleted, err := writer.DeleteAppFiles(context.Background(), "dev", "office-bpm")
-	if err != nil || !deleted {
-		t.Fatalf("删除应成功: deleted=%v err=%v", deleted, err)
-	}
-	for _, path := range append(AppFilePaths("dev", "office-bpm"), LegacyAppFilePaths("office-bpm")...) {
-		if _, ok := fake.files["main"][path]; ok {
-			t.Errorf("文件应被删除: %s", path)
-		}
-	}
-	if len(fake.commits) != 1 {
-		t.Fatalf("两种目录应合并为单次提交，实际 %d 次", len(fake.commits))
-	}
-
-	// 仅存量旧目录（升级前接管）也必须清理
-	for _, path := range LegacyAppFilePaths("legacy-app") {
-		fake.files["main"][path] = "content\n"
-		fake.versions["main"][path] = "c0"
-	}
-	deleted, err = writer.DeleteAppFiles(context.Background(), "dev", "legacy-app")
-	if err != nil || !deleted {
-		t.Fatalf("旧目录删除应成功: deleted=%v err=%v", deleted, err)
-	}
-	for _, path := range LegacyAppFilePaths("legacy-app") {
-		if _, ok := fake.files["main"][path]; ok {
-			t.Errorf("旧目录文件应被删除: %s", path)
-		}
-	}
-
-	// 均不存在：幂等无提交
-	commits := len(fake.commits)
-	deleted, err = writer.DeleteAppFiles(context.Background(), "dev", "ghost-app")
-	if err != nil || deleted || len(fake.commits) != commits {
-		t.Fatalf("不存在时应幂等跳过: deleted=%v err=%v commits=%d", deleted, err, len(fake.commits))
+func TestDeleteAppFilesRejectsChangedOrUnversionedFiles(t *testing.T) {
+	for _, version := range []string{"changed", ""} {
+		t.Run(version, func(t *testing.T) {
+			fake := newFakeGitLab()
+			paths := AppFilePaths("dev", "office-bpm")
+			fake.files["main"][paths[1]] = "new content"
+			fake.versions["main"][paths[1]] = version
+			srv := httptest.NewServer(fake.handler())
+			defer srv.Close()
+			writer := NewTemplateWriter(gitlab.NewClient(srv.URL, "tok"), "team/repo", "main")
+			_, err := writer.DeleteAppFiles(context.Background(), "dev", "office-bpm", paths[1], map[string]string{paths[1]: "old"})
+			if !errors.Is(err, ErrFileConflict) || len(fake.commits) != 0 {
+				t.Fatalf("版本缺失或变化时不得删除: %v, commits=%v", err, fake.commits)
+			}
+		})
 	}
 }
 

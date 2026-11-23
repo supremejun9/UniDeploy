@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -54,7 +55,6 @@ func resumeTaskContext(nodeRunID uuid.UUID, appName, envName string, resumeRef s
 		Variables:      map[string]string{"IMAGE_REF": "registry.example.com/ut/prodgate:v1.2.3"},
 		ResumeRef:      resumeRef,
 		Attempt:        attempt,
-		ReportStatus:   func(string) {},
 		SetExternalRef: setRef,
 		WriteLog:       func(string) {},
 		ReportOutput:   func(string, string) {},
@@ -87,6 +87,7 @@ func TestArgoCDResumeReusesOriginalRecord(t *testing.T) {
 		{name: "failed 终态节点失败", status: model.DeploymentStatusFailed, wantErr: true, errSubstr: "failed"},
 		{name: "rejected 终态节点失败", status: model.DeploymentStatusRejected, wantErr: true, errSubstr: "rejected"},
 		{name: "审批中恢复等待原记录", status: model.DeploymentStatusPendingApproval, flipTo: model.DeploymentStatusSuccess},
+		{name: "零等待恢复不能跳过审批", status: model.DeploymentStatusPendingApproval, wantErr: true, errSubstr: "wait_timeout_hours"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -116,7 +117,12 @@ func TestArgoCDResumeReusesOriginalRecord(t *testing.T) {
 
 			setRef := ""
 			tc := resumeTaskContext(uuid.New(), app.Name, env.Name, rec.ID, 0, func(ref string) { setRef = ref })
-			err := e.Execute(context.Background(), tc)
+			if c.flipTo != "" {
+				tc.Node.Config["wait_timeout_hours"] = "1"
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := e.Execute(ctx, tc)
 
 			if c.wantErr {
 				if err == nil || !strings.Contains(err.Error(), c.errSubstr) {
@@ -184,7 +190,11 @@ func TestArgoCDCreatesWithIdempotencyKey(t *testing.T) {
 
 	e := newProdGateExecutor(db)
 	tc := resumeTaskContext(nodeRunID, app.Name, env.Name, "", 0, func(string) {})
-	if err := e.Execute(context.Background(), tc); err != nil {
+	tc.Node.Config["wait_timeout_hours"] = "1"
+	seedRunningDeployNode(t, db, app.ID, tc)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := e.Execute(ctx, tc); err != nil {
 		t.Fatalf("创建不应报错: %v", err)
 	}
 	var rec model.DeploymentRecord
@@ -208,7 +218,11 @@ func TestArgoCDAttemptChangesIdempotencyKey(t *testing.T) {
 
 	e := newProdGateExecutor(db)
 	tc := resumeTaskContext(nodeRunID, app.Name, env.Name, "", 1, func(string) {})
-	if err := e.Execute(context.Background(), tc); err != nil {
+	tc.Node.Config["wait_timeout_hours"] = "1"
+	seedRunningDeployNode(t, db, app.ID, tc)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := e.Execute(ctx, tc); err != nil {
 		t.Fatalf("重试创建不应报错: %v", err)
 	}
 	if got := countEnvDeployments(t, db, env.ID); got != 2 {

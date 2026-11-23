@@ -3,86 +3,128 @@ package service
 import (
 	"context"
 	"errors"
-	"time"
+	"strings"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"github.com/unideploy/unideploy/pkg/logger"
-	"go.uber.org/zap"
 )
 
-// Graduate 接管应用毕业（归属转移）：绑定六元组迁 GitOps（保留既有 ArgoCD 应用名）、
-// 清 takeover，此后全部行为与普通应用一致且不可逆。
-// 前置校验镜像仓库配置（毕业后 Tag 列表与构建走普通分支，缺配置会在毕业瞬间失去可用性）。
-// 手动入口经 handler 归属判定（owner/admin）；部署成功自动毕业经 finish 钩子调用本方法。
 func (s *ApplicationService) Graduate(ctx context.Context, id string) (*model.Application, error) {
 	app, err := s.apps.FindByID(ctx, id)
+	if errors.Is(err, model.ErrApplicationNotFound) {
+		return nil, errx.NotFound("应用不存在")
+	}
 	if err != nil {
-		if errors.Is(err, model.ErrApplicationNotFound) {
-			return nil, errx.NotFound("应用不存在")
-		}
 		return nil, err
 	}
-	if app.Takeover == nil {
+	if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
 		return nil, errx.Conflict("应用未处于接管登记状态")
 	}
-	if app.Takeover.Status != model.TakeoverBindingStatusRegistered {
-		return nil, errx.Conflict("接管绑定已回滚，无需毕业")
-	}
-	if app.GitOps != nil {
-		return nil, errx.Conflict("应用已初始化 GitOps 绑定，无法重复毕业")
-	}
-	if s.takeovers == nil {
-		return nil, errx.ServiceUnavailable("毕业功能未装配，请稍后重试")
-	}
-	if app.RegistryType == "" || app.RegistryCredentialID == "" {
-		return nil, errx.Validation("毕业前置校验失败:请先在应用中配置镜像仓库类型与凭证（毕业后镜像 Tag 列表与构建依赖该配置）")
-	}
-	// Harbor/SWR 地址由「凭证地址 + 项目」派生，与编辑保存同一规则
-	if err := s.applyRegistryProject(ctx, app); err != nil {
-		return nil, errx.Validation("毕业前置校验失败:" + err.Error())
-	}
-	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
-		return nil, errx.Validation("毕业前置校验失败:" + err.Error())
-	}
-	if err := s.validateCredentialLink(ctx, app.RegistryCredentialID, app.RegistryType); err != nil {
-		return nil, errx.Validation("毕业前置校验失败:" + err.Error())
-	}
-	b := app.Takeover
-	gitops := model.GitOpsBinding{
-		EnvironmentID:     b.EnvironmentID,
-		Namespace:         b.Namespace,
-		RepoURL:           b.RepoURL,
-		Revision:          b.Revision,
-		ChartPath:         b.ChartPath,
-		ValuesPath:        b.ValuesPath,
-		ArgoCDApplication: b.ArgoCDApplication,
-	}
-	graduated, err := s.takeovers.GraduateRegistration(ctx, app.ID, gitops, app.RegistryURL)
-	if err != nil {
+	if _, err := s.graduate(ctx, app, nil); err != nil {
 		return nil, err
 	}
-	if graduated {
-		s.publishGraduatedEvent(ctx, app, gitops)
-	}
-	// 并发/重复触发经仓储行锁幂等收敛（graduated=false），统一返回毕业后状态
 	return s.apps.FindByID(ctx, id)
 }
 
-// publishGraduatedEvent 毕业审计留痕（R27 事件总线）；发布失败仅记日志不影响毕业
-func (s *ApplicationService) publishGraduatedEvent(ctx context.Context, app *model.Application, gitops model.GitOpsBinding) {
-	if s.events == nil {
-		return
+func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *model.DeploymentRecord) (bool, error) {
+	if record.Status != model.DeploymentStatusSuccess || record.RollbackFrom != nil || record.StartedAt == nil ||
+		record.AppliedAt == nil || record.Target == nil || record.Target.ArgoUID == "" {
+		return false, nil
 	}
-	payload := model.JSONValue{
-		"application_id":     app.ID,
-		"application_name":   app.Name,
-		"environment_id":     gitops.EnvironmentID,
-		"namespace":          gitops.Namespace,
-		"argocd_application": gitops.ArgoCDApplication,
-		"graduated_at":       time.Now().Format(time.RFC3339),
+	app, err := s.apps.FindByID(ctx, record.ApplicationID)
+	if errors.Is(err, model.ErrApplicationNotFound) {
+		return false, nil
 	}
-	if err := s.events.Publish(ctx, model.TopicTakeoverGraduated, model.AggregateTakeover, app.ID, payload); err != nil {
-		logger.L.Warn("毕业事件发布失败", zap.String("application", app.ID), zap.Error(err))
+	if err != nil {
+		return false, err
 	}
+	b := app.Takeover
+	if b == nil || b.Status != model.TakeoverBindingStatusRegistered || b.EnvironmentID != record.EnvironmentID {
+		return false, nil
+	}
+	if err := s.apps.MarkGraduationAttempt(ctx, app.ID); err != nil {
+		return false, err
+	}
+	if s.envs == nil || s.argo == nil {
+		return false, errx.ServiceUnavailable("自动毕业回查服务未装配")
+	}
+	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
+	if errors.Is(err, model.ErrEnvironmentNotFound) {
+		return false, errx.Conflict("原发布环境已删除，不能自动毕业")
+	}
+	if err != nil {
+		return false, err
+	}
+	candidate := *record
+	candidate.Application, candidate.Environment = app, env
+	target, err := deploymentTargetForRecord(&candidate, app, env)
+	if err != nil {
+		return false, err
+	}
+	live, source, err := readDeploymentApplication(ctx, s.argo(env), &candidate, target)
+	if err != nil {
+		return false, err
+	}
+	if !liveHasAutomatedSync(live) || takeoverArgoOperationActive(live) || helmSourceParameter(source, "image.tag") != candidate.ImageTag {
+		return false, errx.Conflict("原发布未保持平台管理形态或仍有操作在途，暂不毕业")
+	}
+	status, err := observedDeploymentStatus(ctx, &candidate, live, source)
+	if err != nil {
+		return false, err
+	}
+	if status != model.DeploymentStatusSuccess {
+		return false, errx.Conflict("当前 ArgoCD 状态不能确认原发布成功，暂不毕业")
+	}
+	return s.graduate(ctx, app, &candidate)
+}
+
+func (s *ApplicationService) graduate(ctx context.Context, app *model.Application, proof *model.DeploymentRecord) (bool, error) {
+	if s.takeovers == nil {
+		return false, errx.ServiceUnavailable("毕业功能未装配，请稍后重试")
+	}
+	if app.RegistryType == "" || app.RegistryCredentialID == "" || s.creds == nil {
+		return false, errx.Validation("毕业前置校验失败：请先为应用配置镜像仓库类型与凭证")
+	}
+	updated := *app
+	if err := s.applyRegistryProject(ctx, &updated); err != nil {
+		return false, err
+	}
+	if err := model.ValidateRegistryConfig(updated.RegistryType, updated.RegistryURL); err != nil {
+		return false, errx.Validation("毕业前置校验失败：" + err.Error())
+	}
+	if err := s.validateCredentialLink(ctx, updated.RegistryCredentialID, updated.RegistryType); err != nil {
+		return false, err
+	}
+	if err := s.validateGraduationImageRepository(ctx, app, &updated); err != nil {
+		return false, err
+	}
+	return s.takeovers.GraduateRegistration(ctx, app, updated.RegistryURL, proof, s.events)
+}
+
+// platformImageRepository 平台构建产物的推送仓库（不含 tag），与 Native 构建
+// spec 同源推导：host 取 registry_url，project 显式配置优先、为空从 URL 路径段
+// 推导，应用名经 imageReference 清洗
+func platformImageRepository(app *model.Application) string {
+	project := strings.TrimSpace(app.RegistryProject)
+	if project == "" {
+		project = registryURLProject(app.RegistryURL)
+	}
+	ref := imageReference(registryURLHost(app.RegistryURL), project, app, "tag")
+	return strings.TrimSuffix(ref, ":tag")
+}
+
+// validateGraduationImageRepository 毕业门禁：values 部署镜像仓库必须与平台
+// 构建推送仓库一致。毕业后 takeover 清空，标签列表与后续构建都按平台规则定位
+// 仓库；两者不一致时毕业即把应用指向错误仓库（标签列表取错、部署沿用旧镜像）
+func (s *ApplicationService) validateGraduationImageRepository(ctx context.Context, app, updated *model.Application) error {
+	repo, err := s.ValuesImageRepository(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	want := platformImageRepository(updated)
+	if !sameImageRepository(repo, want) {
+		return errx.Conflict("毕业前置校验失败：部署配置镜像仓库 " + repo + " 与平台构建推送仓库 " + want +
+			" 不一致；请先在部署配置把主容器镜像仓库改为 " + want + " 并完成一次成功发布，再毕业")
+	}
+	return nil
 }

@@ -3,8 +3,8 @@ package integration
 // 批次 3.5（spec 3.5）部署全局并发上限 + 排队位次集成测试：
 // SetMaxInflight(2) 下并发 4 个受理全部即时返回 pending（超限受理排队而非拒绝），
 // 恰好 2 条进入执行（started_at 非空）、2 条排队（started_at 为空）；
-// 排队记录按受理序装配跨应用全局位次 1、2；放行最先执行的部署后
-// 位次 1 的记录 FIFO 接替；全部放行后 4 个收敛 success。
+// 排队记录按受理序装配跨应用全局位次 1、2；放行一个执行位后恰好一条接替，
+// 全部放行后 4 个收敛 success。
 
 import (
 	"context"
@@ -86,23 +86,33 @@ func startBlockingFakeArgoCD(t *testing.T, gate *queueGate) *httptest.Server {
 	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
+		var manifest map[string]any
+		if r.Method != http.MethodPost || r.URL.Query().Has("upsert") || json.NewDecoder(r.Body).Decode(&manifest) != nil {
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		var manifest map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&manifest)
-		<-gate.arrive(store.put(manifest))
+		meta := manifest["metadata"].(map[string]any)
+		name := meta["name"].(string)
+		select {
+		case <-gate.arrive(name):
+		case <-r.Context().Done():
+			return
+		}
+		store.put(manifest)
 		w.WriteHeader(http.StatusCreated)
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/applications/"), "/sync")
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
 		w.Header().Set("Content-Type", "application/json")
 		status := map[string]any{
 			"health": map[string]string{"status": "Healthy"},
 			"sync":   map[string]string{"status": "Synced"},
 		}
-		_ = json.NewEncoder(w).Encode(store.response(name, status))
+		store.get(w, r, name, status)
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -177,23 +187,14 @@ func TestDeploymentGlobalQueue(t *testing.T) {
 		cleanupDeploymentRecord(t, r.id)
 	}
 
-	// 稳定态：恰好 2 条进入执行（started_at 非空），其余 2 条排队。
-	// 并发受理下 created_at 序与 acquire 序无因果关系：不跨集合断言顺序，
-	// 仅动态按 started_at 划分集合
-	deadline := time.Now().Add(10 * time.Second)
-	var started int64
-	for time.Now().Before(deadline) {
-		if err := testDB.Model(&model.DeploymentRecord{}).
-			Where("id IN ? AND started_at IS NOT NULL", ids).Count(&started).Error; err != nil {
-			t.Fatalf("统计执行中记录失败: %v", err)
-		}
-		if started == 2 {
-			break
-		}
+	// started_at 先于 HTTP 请求落库，等两个请求都抵达闸门再检查排队状态。
+	order := gate.arrivedOrder()
+	for deadline := time.Now().Add(10 * time.Second); len(order) < 2 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
+		order = gate.arrivedOrder()
 	}
-	if started != 2 {
-		t.Fatalf("应恰好 2 条进入执行，实际 %d", started)
+	if len(order) != 2 || order[0] == order[1] {
+		t.Fatalf("应恰好有两个不同应用的创建请求阻塞，实际 %v", order)
 	}
 	var recs []model.DeploymentRecord
 	if err := testDB.Where("id IN ?", ids).Find(&recs).Error; err != nil {
@@ -239,24 +240,18 @@ func TestDeploymentGlobalQueue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("列表查询失败: %v", err)
 	}
-	if len(listed.Items) != 1 || listed.Items[0].QueuePosition != 1 {
-		t.Fatalf("List 应为排队记录装配位次 1，实际 items=%d position=%d",
-			len(listed.Items), listed.Items[0].QueuePosition)
+	if len(listed.Items) != 1 {
+		t.Fatalf("List 应返回 1 条排队记录，实际 %d", len(listed.Items))
+	}
+	if got := listed.Items[0].QueuePosition; got != 1 {
+		t.Fatalf("List 应为排队记录装配位次 1，实际 %d", got)
 	}
 
-	// 稳定态下应恰好 2 个 ensure 请求阻塞在闸门（两个执行位各一）
-	order := gate.arrivedOrder()
-	if len(order) != 2 {
-		t.Fatalf("应恰好 2 个 ensure 请求阻塞，实际 %d（%v）", len(order), order)
-	}
-
-	// FIFO 接替（弱断言）：不断言具体接替者；放行一个执行位后 1s 内
-	// 有且仅有一个排队记录获得执行位（其余仍排队——接替者的 ensure 阻塞
-	// 在闸门上，持有槽位不放）
+	// 只检验接替数量：并发受理的创建时间与槽位获取顺序不等价。
 	queuedIDs := []string{queuedRecs[0].ID, queuedRecs[1].ID}
 	gate.release(order[0])
-	started = 0
-	deadline = time.Now().Add(1 * time.Second)
+	var started int64
+	deadline := time.Now().Add(1 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := testDB.Model(&model.DeploymentRecord{}).
 			Where("id IN ? AND started_at IS NOT NULL", queuedIDs).Count(&started).Error; err != nil {

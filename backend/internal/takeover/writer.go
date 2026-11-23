@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
@@ -175,42 +176,72 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 	return result, nil
 }
 
-// DeleteAppFiles 删除应用三件套（单次 commits 提交；文件不存在时静默跳过）。
-// 同时探测环境目录 apps/<env>/<appName>/ 与存量旧目录 apps/<appName>/：
-// 环境目录升级前的接管写在旧路径，回滚必须两种形态都清理，否则遗留孤儿文件。
-// 返回值表示是否实际产生了删除提交。探测与提交在仓库锁内执行（已装配锁时）。
-func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, envName, appName string) (bool, error) {
+func BoundAppFilePaths(envName, appName, valuesPath string) ([]string, error) {
+	validSegment := func(v string) bool {
+		return v != "" && v != "." && v != ".." && !strings.ContainsAny(v, "/\\")
+	}
+	if !validSegment(envName) || !validSegment(appName) {
+		return nil, fmt.Errorf("接管目录不合法: %w", ErrFileConflict)
+	}
+	paths := AppFilePaths(envName, appName)
+	if valuesPath == paths[1] {
+		return paths, nil
+	}
+	paths = LegacyAppFilePaths(appName)
+	if valuesPath == paths[1] {
+		return paths, nil
+	}
+	return nil, fmt.Errorf("未绑定明确的接管目录: %w", ErrFileConflict)
+}
+
+func (w *TemplateWriter) AppFileVersions(ctx context.Context, envName, appName, valuesPath string) (map[string]string, error) {
+	paths, err := BoundAppFilePaths(envName, appName, valuesPath)
+	if err != nil {
+		return nil, err
+	}
+	versions := make(map[string]string, len(paths))
+	for _, path := range paths {
+		f, err := w.client.GetFile(ctx, w.projectID, path, w.branch)
+		if errors.Is(err, gitlab.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("读取模板文件 %s 失败: %w", path, err)
+		}
+		if f.LastCommitID == "" {
+			return nil, fmt.Errorf("模板文件 %s 缺少版本，不能安全清理: %w", path, ErrFileConflict)
+		}
+		versions[path] = f.LastCommitID
+	}
+	return versions, nil
+}
+
+// DeleteAppFiles never adopts a file version that appeared after the cleanup was prepared.
+func (w *TemplateWriter) DeleteAppFiles(ctx context.Context, envName, appName, valuesPath string, expected map[string]string) (bool, error) {
 	var deleted bool
 	err := w.lock(ctx, func() error {
-		var err error
-		deleted, err = w.deleteAppFilesLocked(ctx, envName, appName)
+		opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+		defer cancel()
+		versions, err := w.AppFileVersions(opCtx, envName, appName, valuesPath)
+		if err != nil {
+			return err
+		}
+		actions := make([]gitlab.CommitAction, 0, len(versions))
+		for _, path := range sortedStringKeys(versions) {
+			if expected[path] != versions[path] {
+				return fmt.Errorf("模板文件 %s 已变更，不能继续清理: %w", path, ErrFileConflict)
+			}
+			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: path, LastCommitID: versions[path]})
+		}
+		if len(actions) == 0 {
+			return nil
+		}
+		message := fmt.Sprintf("chore(takeover): remove app template for %s in %s", appName, envName)
+		_, err = w.client.CommitFiles(opCtx, w.projectID, w.branch, message, actions)
+		deleted = err == nil
 		return err
 	})
 	return deleted, err
-}
-
-func (w *TemplateWriter) deleteAppFilesLocked(ctx context.Context, envName, appName string) (bool, error) {
-	actions := make([]gitlab.CommitAction, 0, 6)
-	paths := append(AppFilePaths(envName, appName), LegacyAppFilePaths(appName)...)
-	for _, path := range paths {
-		existing, err := w.client.GetFile(ctx, w.projectID, path, w.branch)
-		switch {
-		case err == nil:
-			actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: path, LastCommitID: existing.LastCommitID})
-		case errors.Is(err, gitlab.ErrNotFound):
-			continue // 已不存在，幂等跳过
-		default:
-			return false, fmt.Errorf("探测文件 %s 失败: %w", path, err)
-		}
-	}
-	if len(actions) == 0 {
-		return false, nil
-	}
-	message := fmt.Sprintf("chore(takeover): remove app template for %s in %s", appName, envName)
-	if _, err := w.client.CommitFiles(ctx, w.projectID, w.branch, message, actions); err != nil {
-		return false, fmt.Errorf("删除模板文件失败: %w", err)
-	}
-	return true, nil
 }
 
 // isOptimisticLockConflict 识别 GitLab 提交冲突的 HTTP 400（last_commit_id 不匹配、

@@ -3,11 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   DeleteOutlined,
   DownloadOutlined,
+  DownOutlined,
   InboxOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RightOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Form,
   Input,
@@ -42,6 +45,7 @@ import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
 import GradientButton from '../components/ui/GradientButton'
 import PageHeader from '../components/ui/PageHeader'
+import { useIsMobile } from '../theme/hooks'
 import type { Artifact, ArtifactRepository } from '../types/artifact'
 
 function formatSize(bytes: number): string {
@@ -69,6 +73,7 @@ interface UploadFormValues {
 }
 
 export default function ArtifactsPage() {
+  const mobile = useIsMobile()
   const queryClient = useQueryClient()
   const [repoModalOpen, setRepoModalOpen] = useState(false)
   const [uploadRepo, setUploadRepo] = useState<ArtifactRepository | null>(null)
@@ -89,8 +94,8 @@ export default function ArtifactsPage() {
   })
   const appsQuery = useQuery({
     queryKey: ['applications-options'],
-    // 后端轻量接口仅返回 id+name（批次 3.8），单请求替代分页遍历
     queryFn: listApplicationOptions,
+    enabled: !!uploadRepo,
   })
 
   const invalidate = async () => {
@@ -163,15 +168,26 @@ export default function ArtifactsPage() {
     {
       title: '文件名',
       dataIndex: 'file_name',
-      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+      key: 'file',
+      render: (name: string, artifact) => (
+        <div className="ud-artifact-identity">
+          <Typography.Text strong>{name}</Typography.Text>
+          {mobile && artifact.version && (
+            <span className="ud-code-chip" title={artifact.version}>
+              {artifact.version}
+            </span>
+          )}
+        </div>
+      ),
     },
     {
       title: '版本',
       dataIndex: 'version',
       width: 140,
+      ellipsis: true,
       render: (v: string) =>
         v ? (
-          <Typography.Text code className="ud-mono">
+          <Typography.Text code className="ud-mono" title={v}>
             {v}
           </Typography.Text>
         ) : (
@@ -200,18 +216,18 @@ export default function ArtifactsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 190,
+      width: mobile ? 112 : 164,
       render: (_, record) => (
-        <Space>
+        <div className="ud-artifact-actions">
           <Button
             size="small"
             icon={<DownloadOutlined />}
-            loading={
-              downloadMutation.isPending && downloadMutation.variables?.id === record.id
-            }
+            aria-label="下载制品"
+            title="下载制品"
+            loading={downloadMutation.isPending && downloadMutation.variables?.id === record.id}
             onClick={() => downloadMutation.mutate(record)}
           >
-            下载
+            {!mobile && '下载'}
           </Button>
           {canDelete ? (
             <Popconfirm
@@ -221,14 +237,20 @@ export default function ArtifactsPage() {
               okButtonProps={{ danger: true, loading: deleteArtifactMutation.isPending }}
               onConfirm={() => deleteArtifactMutation.mutate(record.id)}
             >
-              <Button danger size="small" icon={<DeleteOutlined />} />
+              <Button danger size="small" icon={<DeleteOutlined />} aria-label="删除制品" />
             </Popconfirm>
           ) : (
             <DisabledWithReason reason={deleteReason}>
-              <Button danger size="small" icon={<DeleteOutlined />} disabled />
+              <Button
+                danger
+                size="small"
+                icon={<DeleteOutlined />}
+                aria-label="删除制品"
+                disabled
+              />
             </DisabledWithReason>
           )}
-        </Space>
+        </div>
       ),
     },
   ]
@@ -237,12 +259,16 @@ export default function ArtifactsPage() {
     {
       title: '仓库名称',
       dataIndex: 'name',
-      width: 240,
-      render: (v: string, record) => (
-        <Space>
-          <Typography.Text strong>{v}</Typography.Text>
-          {record.storage_path && <Tag>{record.storage_path}</Tag>}
-        </Space>
+      key: 'repository',
+      render: (name: string, record) => (
+        <div className="ud-artifact-identity">
+          <Typography.Text strong>{name}</Typography.Text>
+          {mobile
+            ? record.description && (
+                <Typography.Text type="secondary">{record.description}</Typography.Text>
+              )
+            : record.storage_path && <Tag title={record.storage_path}>{record.storage_path}</Tag>}
+        </div>
       ),
     },
     { title: '描述', dataIndex: 'description', ellipsis: true },
@@ -256,25 +282,32 @@ export default function ArtifactsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 260,
+      width: mobile ? 116 : 206,
       render: (_, record) => (
-        <Space>
+        <div className="ud-artifact-actions">
           {canUpload ? (
             <Button
               size="small"
               type="primary"
-              icon={<PlusOutlined />}
+              icon={mobile ? undefined : <PlusOutlined />}
+              aria-label="上传制品"
               onClick={() => {
                 uploadForm.resetFields()
                 setUploadRepo(record)
               }}
             >
-              上传制品
+              {mobile ? '上传' : '上传制品'}
             </Button>
           ) : (
             <DisabledWithReason reason={uploadReason}>
-              <Button size="small" type="primary" icon={<PlusOutlined />} disabled>
-                上传制品
+              <Button
+                size="small"
+                type="primary"
+                icon={mobile ? undefined : <PlusOutlined />}
+                aria-label="上传制品"
+                disabled
+              >
+                {mobile ? '上传' : '上传制品'}
               </Button>
             </DisabledWithReason>
           )}
@@ -286,44 +319,49 @@ export default function ArtifactsPage() {
               okButtonProps={{ danger: true, loading: deleteRepoMutation.isPending }}
               onConfirm={() => deleteRepoMutation.mutate(record.id)}
             >
-              <Button danger size="small" icon={<DeleteOutlined />}>
-                删除
+              <Button danger size="small" icon={<DeleteOutlined />} aria-label="删除仓库">
+                {!mobile && '删除'}
               </Button>
             </Popconfirm>
           ) : (
             <DisabledWithReason reason={deleteReason}>
-              <Button danger size="small" icon={<DeleteOutlined />} disabled>
-                删除
+              <Button danger size="small" icon={<DeleteOutlined />} aria-label="删除仓库" disabled>
+                {!mobile && '删除'}
               </Button>
             </DisabledWithReason>
           )}
-        </Space>
+        </div>
       ),
     },
   ]
 
   const repos = useMemo(() => reposQuery.data ?? [], [reposQuery.data])
+  const visibleRepoColumns = mobile
+    ? repoColumns.filter(({ key }) => key === 'repository' || key === 'actions')
+    : repoColumns
+  const visibleArtifactColumns = mobile
+    ? artifactColumns.filter(({ key }) => key === 'file' || key === 'actions')
+    : artifactColumns
+  const openCreateRepo = () => {
+    repoForm.resetFields()
+    setRepoModalOpen(true)
+  }
 
   return (
-    <div>
+    <div className="ud-artifacts">
       <PageHeader
         title="制品管理"
         subtitle="制品仓库与版本化交付物"
         extra={
-          <Space>
+          <Space wrap>
             <Button
               icon={<ReloadOutlined />}
+              aria-label="刷新制品仓库"
               onClick={() => reposQuery.refetch()}
               loading={reposQuery.isFetching}
             />
             {canUpload ? (
-              <GradientButton
-                icon={<PlusOutlined />}
-                onClick={() => {
-                  repoForm.resetFields()
-                  setRepoModalOpen(true)
-                }}
-              >
+              <GradientButton icon={<PlusOutlined />} onClick={openCreateRepo}>
                 新建仓库
               </GradientButton>
             ) : (
@@ -336,29 +374,53 @@ export default function ArtifactsPage() {
           </Space>
         }
       />
-      <GlassCard>
-      <Table<ArtifactRepository>
-        rowKey="id"
-        columns={repoColumns}
-        dataSource={repos}
-        loading={reposQuery.isFetching && !reposQuery.data}
-        pagination={false}
-        expandable={{
-          expandedRowRender: (repo) => <ArtifactList repositoryId={repo.id} columns={artifactColumns} />,
-        }}
-        locale={{
-          emptyText: (
-            <EmptyState
-              description="还没有制品仓库，先创建一个仓库再上传制品"
-              action={
-                canUpload
-                  ? { label: '新建仓库', onClick: () => setRepoModalOpen(true) }
-                  : undefined
-              }
-            />
-          ),
-        }}
-      />
+      <GlassCard className="ud-artifact-surface">
+        {reposQuery.isError && !reposQuery.data ? (
+          <Alert
+            type="error"
+            showIcon
+            message="制品仓库加载失败"
+            description={extractErrorMessage(reposQuery.error)}
+            action={
+              <Button size="small" onClick={() => void reposQuery.refetch()}>
+                重试
+              </Button>
+            }
+          />
+        ) : reposQuery.isSuccess && !repos.length ? (
+          <EmptyState description="还没有制品仓库，先创建一个仓库再上传制品" />
+        ) : (
+          <Table<ArtifactRepository>
+            rowKey="id"
+            size="small"
+            tableLayout="fixed"
+            columns={visibleRepoColumns}
+            dataSource={repos}
+            loading={reposQuery.isFetching && !reposQuery.data}
+            pagination={false}
+            scroll={!mobile && repos.length ? { x: 700 } : undefined}
+            expandable={{
+              columnWidth: mobile ? 52 : 44,
+              expandedRowRender: (repo) => (
+                <ArtifactList
+                  repositoryId={repo.id}
+                  columns={visibleArtifactColumns}
+                  mobile={mobile}
+                />
+              ),
+              expandIcon: ({ expanded, onExpand, record }) => (
+                <Button
+                  type="text"
+                  size="small"
+                  icon={expanded ? <DownOutlined /> : <RightOutlined />}
+                  aria-label={`${expanded ? '收起' : '展开'} ${record.name} 的制品`}
+                  aria-expanded={expanded}
+                  onClick={(event) => onExpand(record, event)}
+                />
+              ),
+            }}
+          />
+        )}
       </GlassCard>
 
       <Modal
@@ -372,7 +434,7 @@ export default function ArtifactsPage() {
         confirmLoading={createRepoMutation.isPending}
         okText="创建"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={repoForm} layout="vertical">
           <Form.Item
@@ -405,7 +467,7 @@ export default function ArtifactsPage() {
         confirmLoading={uploadMutation.isPending}
         okText="上传"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={uploadForm} layout="vertical">
           <Form.Item
@@ -447,60 +509,75 @@ export default function ArtifactsPage() {
 function ArtifactList({
   repositoryId,
   columns,
+  mobile,
 }: {
   repositoryId: string
   columns: ColumnsType<Artifact>
+  mobile: boolean
 }) {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [search, setSearch] = useState('')
   const [searchInput, setSearchInput] = useState('')
-  const { data, isFetching } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['repository-artifacts', repositoryId, page, pageSize, search],
     queryFn: () => listArtifacts(repositoryId, { page, page_size: pageSize, search }),
     placeholderData: (prev) => prev,
   })
   return (
-    <div>
+    <div className="ud-artifact-versions">
       <Input.Search
+        aria-label="搜索制品"
         allowClear
-        placeholder="搜索文件名/版本"
-        style={{ maxWidth: 280, marginBottom: 12 }}
+        placeholder="搜索文件名或版本"
+        enterButton={<Button>搜索</Button>}
         value={searchInput}
-        onChange={(e) => {
-          setSearchInput(e.target.value)
-          // allowClear 点 × 只触发 onChange：清空时同步重置过滤条件
-          if (!e.target.value) {
-            setPage(1)
-            setSearch('')
-          }
-        }}
+        onChange={(e) => setSearchInput(e.target.value)}
         onSearch={(v) => {
           setPage(1)
           setSearch(v.trim())
         }}
       />
-      <Table<Artifact>
-        rowKey="id"
-        size="small"
-        columns={columns}
-        dataSource={data?.items ?? []}
-        loading={isFetching && !data}
-        locale={{
-          emptyText: <EmptyState description="该仓库还没有制品，点击上传制品或触发一次构建" />,
-        }}
-        pagination={{
-          current: page,
-          pageSize,
-          total: data?.total ?? 0,
-          showSizeChanger: true,
-          showTotal: (t) => `共 ${t} 个制品`,
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          },
-        }}
-      />
+      {isError && !data ? (
+        <Alert
+          type="error"
+          showIcon
+          message="制品版本加载失败"
+          description={extractErrorMessage(error)}
+          action={
+            <Button size="small" onClick={() => void refetch()}>
+              重试
+            </Button>
+          }
+        />
+      ) : (
+        <Table<Artifact>
+          rowKey="id"
+          size="small"
+          tableLayout="fixed"
+          columns={columns}
+          dataSource={data?.items ?? []}
+          loading={isFetching && !data}
+          scroll={!mobile && data?.items.length ? { x: 980 } : undefined}
+          locale={{
+            emptyText: (
+              <EmptyState description={search ? '未找到符合条件的制品' : '该仓库还没有制品'} />
+            ),
+          }}
+          pagination={{
+            current: page,
+            pageSize,
+            total: data?.total ?? 0,
+            size: 'small',
+            hideOnSinglePage: true,
+            showSizeChanger: true,
+            onChange: (p, ps) => {
+              setPage(p)
+              setPageSize(ps)
+            },
+          }}
+        />
+      )}
     </div>
   )
 }

@@ -58,25 +58,36 @@ func (s *ApprovalService) GetApproval(ctx context.Context, deploymentID string) 
 	return approval, nil
 }
 
+// IsPendingApprover 用户名或角色是否在该部署待处理审批单的审批人名单中
+// （与审批事务 authorizeDeploymentDecision 同口径；已处理或无审批单返回 false）
+func (s *ApprovalService) IsPendingApprover(ctx context.Context, deploymentID, username, role string) (bool, error) {
+	approval, err := s.approvals.FindByDeploymentID(ctx, deploymentID)
+	if err != nil {
+		if errors.Is(err, model.ErrApprovalNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if approval.Status != model.ApprovalStatusPending {
+		return false, nil
+	}
+	return (username != "" && approval.Approvers.Contains(username)) ||
+		(role != "" && approval.Approvers.Contains(role)), nil
+}
+
 // Approve 审批通过：
-//  1. 校验当前用户在审批人列表中（403，用户名或角色匹配，链模式见 loadPendingApproval）
+//  1. 在审批事务内校验当前审批权限及审批人名单。
 //  2. 审批单 → approved + 部署记录 → approved（单事务，避免半途失败留下死局），
 //     approval.approved 事件随同一事务发布
 //  3. 异步执行实际部署（不绑定 HTTP ctx：客户端断开/刷新不中断部署）
 func (s *ApprovalService) Approve(ctx context.Context, deploymentID string, user middleware.CurrentUser, comment string) (*model.DeploymentRecord, error) {
-	if _, err := s.loadPendingApproval(ctx, deploymentID, user); err != nil {
-		return nil, err
-	}
 
-	updated, err := s.approvals.ApproveTx(ctx, deploymentID, user.Username, comment)
+	updated, err := s.approvals.ApproveTx(ctx, deploymentID, user.ID, comment)
 	if err != nil {
 		if errors.Is(err, model.ErrCannotApproveOwnDeployment) {
 			return nil, errx.Forbidden("不允许审批自己发起的部署")
 		}
-		if errors.Is(err, model.ErrNotAnApprover) {
-			return nil, errx.Forbidden("当前用户不在审批人列表中，无法执行审批")
-		}
-		return nil, err
+		return nil, approvalDecisionError(err)
 	}
 	if !updated {
 		return nil, errx.Conflict("审批已处理，请勿重复操作")
@@ -119,19 +130,13 @@ func (s *ApprovalService) Approve(ctx context.Context, deploymentID string, user
 
 // Reject 审批拒绝：校验通过后标记 rejected（事务内同步部署记录状态与事件发布）
 func (s *ApprovalService) Reject(ctx context.Context, deploymentID string, user middleware.CurrentUser, comment string) (*model.DeploymentRecord, error) {
-	if _, err := s.loadPendingApproval(ctx, deploymentID, user); err != nil {
-		return nil, err
-	}
 	if comment == "" {
 		return nil, errx.Validation("拒绝时必须填写原因")
 	}
 
-	updated, err := s.approvals.RejectTx(ctx, deploymentID, user.Username, comment)
+	updated, err := s.approvals.RejectTx(ctx, deploymentID, user.ID, comment)
 	if err != nil {
-		if errors.Is(err, model.ErrNotAnApprover) {
-			return nil, errx.Forbidden("当前用户不在审批人列表中，无法执行审批")
-		}
-		return nil, err
+		return nil, approvalDecisionError(err)
 	}
 	if !updated {
 		return nil, errx.Conflict("审批已处理，请勿重复操作")
@@ -149,22 +154,19 @@ func (s *ApprovalService) Reject(ctx context.Context, deploymentID string, user 
 	return record, nil
 }
 
-// loadPendingApproval 校验：部署存在、审批单存在、当前用户在审批人列表中。
-// 链模式（R22）粗校验接受用户名或角色名命中头表 approvers 并集（并集 = 全链
-// user_ids + roles；细粒度的「当前步骤成员」判定在审批事务内执行），
-// 使角色型审批成员（如角色 admin）无需静态展开即可通过前置校验
-func (s *ApprovalService) loadPendingApproval(ctx context.Context, deploymentID string, user middleware.CurrentUser) (*model.DeploymentApproval, error) {
-	approval, err := s.approvals.FindByDeploymentID(ctx, deploymentID)
-	if err != nil {
-		if errors.Is(err, model.ErrApprovalNotFound) {
-			return nil, errx.NotFound("该部署未关联审批单")
-		}
-		return nil, err
+func approvalDecisionError(err error) error {
+	switch {
+	case errors.Is(err, model.ErrDeploymentNotFound), errors.Is(err, model.ErrApprovalNotFound):
+		return errx.NotFound("部署或审批单不存在")
+	case errors.Is(err, model.ErrApprovalExpired):
+		return errx.Conflict("审批已超时，无法继续操作")
+	case errors.Is(err, model.ErrObsoleteDAGDeployment):
+		return errx.Conflict("所属流水线已结束、取消或重试，此部署申请不能再审批")
+	case errors.Is(err, model.ErrNotAnApprover):
+		return errx.Forbidden("当前用户不在审批人列表中，无法执行审批")
+	default:
+		return err
 	}
-	if !approval.Approvers.Contains(user.Username) && !approval.Approvers.Contains(user.Role) {
-		return nil, errx.Forbidden("当前用户不在审批人列表中，无法执行审批")
-	}
-	return approval, nil
 }
 
 // GetApprovalSteps 审批链步骤（R22）：无链时返回空切片

@@ -40,13 +40,13 @@ describe('OAuthCallbackPage', () => {
     renderAt('/oauth/callback')
     expect(await screen.findByText('SSO 登录失败')).toBeInTheDocument()
     expect(screen.getByText('access_denied')).toBeInTheDocument()
+    expect(window.location.hash).toBe('')
     // 失败路径不调用 profile
     expect(mockedProfile).not.toHaveBeenCalled()
     expect(screen.getByRole('link', { name: '返回登录' })).toHaveAttribute('href', '/login')
   })
 
   it('成功路径：profile 落库并跳转仪表盘', async () => {
-    setFragment('#user=' + encodeURIComponent(JSON.stringify({ id: 'u1', username: 'sso' })))
     mockedProfile.mockResolvedValue({
       user: { id: 'u1', username: 'sso', email: 's@a.b', role: 'admin' },
       permissions: ['deployments:create'],
@@ -58,13 +58,14 @@ describe('OAuthCallbackPage', () => {
     expect(state.permissions).toEqual(['deployments:create'])
   })
 
-  it('fragment 用户信息解析失败时完全依赖 profile', async () => {
-    setFragment('#user=not-json')
+  it('忽略旧式 fragment 用户信息并从地址栏清除，用户以 profile 为准', async () => {
+    setFragment('#user=' + encodeURIComponent(JSON.stringify({ id: 'evil', username: 'forged' })))
     mockedProfile.mockResolvedValue({
       user: { id: 'u2', username: 'fallback', email: 'f@a.b', role: 'developer' },
       permissions: null,
     } as never)
     renderAt('/oauth/callback')
+    expect(window.location.hash).toBe('')
     await waitFor(() => expect(screen.getByText('仪表盘')).toBeInTheDocument())
     expect(useAuthStore.getState().user?.username).toBe('fallback')
   })

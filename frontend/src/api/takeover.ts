@@ -75,12 +75,8 @@ export function retryTakeoverTask(
     .then((res) => res.data)
 }
 
-export function rollbackTakeoverTask(id: string): Promise<TakeoverExecuteResult> {
-  return client
-    .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
-      `/v1/takeover/tasks/${id}/rollback`,
-    )
-    .then((res) => res.data)
+export async function confirmTakeoverCleanup(itemID: string, reason: string): Promise<void> {
+  await client.post(`/v1/takeover/items/${itemID}/confirm-cleanup`, { reason }, { timeout: 40_000 })
 }
 
 export function registerTakeoverApplication(itemID: string): Promise<Application> {

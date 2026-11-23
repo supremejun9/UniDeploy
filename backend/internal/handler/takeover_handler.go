@@ -20,7 +20,19 @@ func NewTakeoverHandler(svc *service.TakeoverService) *TakeoverHandler {
 	return &TakeoverHandler{svc: svc}
 }
 
-// RegisterApplication only registers an existing, verified takeover; no cluster mutations.
+// RegisterApplication
+//
+//	@Summary		核验接管登记
+//	@Description	管理员按原接管任务、环境与对象证据补登记或核对历史登记，不改写外部资源。
+//	@Tags			存量接管
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			itemID	path		string	true	"任务明细 ID"
+//	@Success		200	{object}	response.Envelope{data=model.Application}
+//	@Failure		403	{object}	response.ErrorEnvelope
+//	@Failure		404	{object}	response.ErrorEnvelope
+//	@Failure		409	{object}	response.ErrorEnvelope
+//	@Router			/api/v1/takeover/items/{itemID}/register [post]
 func (h *TakeoverHandler) RegisterApplication(c *gin.Context) {
 	if middleware.GetUser(c).Role != "admin" {
 		response.Fail(c, errx.Forbidden("仅管理员可补登记接管应用"))
@@ -259,25 +271,43 @@ func (h *TakeoverHandler) RetryTask(c *gin.Context) {
 
 // RollbackTask
 //
-//	@Summary		回滚接管
-//	@Description	删除已接管应用的 ArgoCD Application 与模板仓三件套；集群中的 Deployment 保留
+//	@Summary		批量外部回滚已暂停
+//	@Description	此旧入口不再删除 ArgoCD Application 或 Git 文件；已有清理应在原任务明细中核验。
 //	@Tags			存量接管
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			id	path		string	true	"任务 ID"
-//	@Success		200	{object}	response.Envelope
+//	@Failure		409	{object}	response.ErrorEnvelope
 //	@Router			/api/v1/takeover/tasks/{id}/rollback [post]
 func (h *TakeoverHandler) RollbackTask(c *gin.Context) {
-	task, err := h.svc.RollbackTask(c.Request.Context(), c.Param("id"))
-	if err != nil {
+	response.Fail(c, h.svc.RollbackTask(c.Request.Context(), c.Param("id")))
+}
+
+// ConfirmCleanup
+//
+//	@Summary		核验历史接管清理
+//	@Description	仅管理员可核验原 ArgoCD 对象与 Git 文件已不存在，留审计并更新平台登记；不发起外部删除。
+//	@Tags			存量接管
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			itemID	path		string	true	"任务明细 ID"
+//	@Param			body	body		ConfirmArgoReceiptRequest	true	"核验依据"
+//	@Success		200	{object}	response.Envelope
+//	@Failure		403	{object}	response.ErrorEnvelope
+//	@Failure		409	{object}	response.ErrorEnvelope
+//	@Router			/api/v1/takeover/items/{itemID}/confirm-cleanup [post]
+func (h *TakeoverHandler) ConfirmCleanup(c *gin.Context) {
+	var req ConfirmArgoReceiptRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("请填写核验依据"))
+		return
+	}
+	if err := h.svc.ConfirmItemCleanup(c.Request.Context(), c.Param("itemID"), middleware.GetUser(c), req.Reason, c.ClientIP()); err != nil {
 		response.Fail(c, err)
 		return
 	}
-	response.OK(c, gin.H{
-		"task_id": task.ID,
-		"status":  task.Status,
-		"total":   task.Total,
-	})
+	response.OK(c, nil)
 }
 
 // RegisterTaskFailed

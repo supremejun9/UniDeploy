@@ -25,7 +25,6 @@ func cancelTestContext() (*pipeline.TaskContext, *[]string) {
 		NodeRunID:      uuid.New(),
 		Node:           &model.PipelineNode{NodeName: "clone-1", NodeType: "git_clone", Config: model.JSONMap{}},
 		Variables:      map[string]string{},
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(string) {},
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(string, string) {},

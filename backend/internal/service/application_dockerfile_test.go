@@ -120,6 +120,27 @@ func TestValidateDockerfileSource(t *testing.T) {
 	})
 }
 
+// 回归（接管登记实踩 23502）：未设置模板参数的新建路径（如接管登记）也须落库为空 map
+func TestCreateApplicationWithoutBuildTemplateParams(t *testing.T) {
+	db := testServiceDB(t)
+	app := &model.Application{
+		Name:      fmt.Sprintf("ut-dfnil-%d", time.Now().UnixNano()),
+		CreatedBy: "admin",
+		Takeover:  &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered},
+	}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("未设置模板参数的应用应可创建: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&model.Application{}, "id = ?", app.ID) })
+	var saved model.Application
+	if err := db.First(&saved, "id = ?", app.ID).Error; err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	if saved.BuildTemplateParams == nil || len(saved.BuildTemplateParams) != 0 {
+		t.Fatalf("模板参数应落库为空 map: %#v", saved.BuildTemplateParams)
+	}
+}
+
 // 回归（UAT 实踩 23502）：三选一切换经 Update 白名单落库，归一化后的 params
 // 为空 map 而非 nil，否则 build_template_params NOT NULL 约束炸 500
 func TestUpdateDockerfileInlinePersistsNormalizedParams(t *testing.T) {

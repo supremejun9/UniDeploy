@@ -161,6 +161,22 @@ func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipel
 	if err != nil {
 		return nil, err
 	}
+	return p.submitBuild(ctx, input)
+}
+
+func (p *NativeProvider) TriggerDAGBuild(ctx context.Context, pipeline *model.Pipeline, nodeRunID string, params map[string]string, sourceArchiveURL string, reserve func(string) (string, error)) (*TriggerResult, error) {
+	input, err := p.buildInput(ctx, pipeline, nodeRunID, params, sourceArchiveURL)
+	if err != nil {
+		return nil, err
+	}
+	input.spec.ImageRef, err = reserve(input.spec.ImageRef)
+	if err != nil {
+		return nil, fmt.Errorf("预留构建镜像引用失败: %w", err)
+	}
+	return p.submitBuild(ctx, input)
+}
+
+func (p *NativeProvider) submitBuild(ctx context.Context, input *nativeBuild) (*TriggerResult, error) {
 	client, err := p.clusterClient(ctx, input.envID)
 	if err != nil {
 		return nil, errx.ServiceUnavailable("构建集群凭证未就绪: " + err.Error())
@@ -189,7 +205,7 @@ func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipel
 		p.cleanupSecrets(client, input.runID)
 		return nil, errx.ServiceUnavailable("创建构建 Job 失败: " + err.Error())
 	}
-	return &TriggerResult{ExternalRef: native.Locator(input.envID, job.Name), DockerfileSnapshot: input.dockerfileSnapshot}, nil
+	return &TriggerResult{ExternalRef: native.Locator(input.envID, job.Name), ImageRef: input.spec.ImageRef, DockerfileSnapshot: input.dockerfileSnapshot}, nil
 }
 
 // nativeBuild 汇集一次构建的全部渲染输入
@@ -742,18 +758,6 @@ func (p *NativeProvider) GitCloneImage() string {
 		return p.gitCloneImage
 	}
 	return native.DefaultGitCloneImage
-}
-
-// ResolveImageRef 推导一次构建的产物镜像引用（与 buildInput 同源规则：
-// registry host/project + 应用名派生 + tag 清洗），供 DAG 构建节点在触发前
-// 获得 IMAGE_REF 供下游部署节点消费。复用全量推导含 git/registry 前置校验，
-// 不创建任何集群资源（runID 仅参与命名推导，传空串安全）
-func (p *NativeProvider) ResolveImageRef(ctx context.Context, pipeline *model.Pipeline, params map[string]string) (string, error) {
-	input, err := p.buildInput(ctx, pipeline, "", params, "")
-	if err != nil {
-		return "", err
-	}
-	return input.spec.ImageRef, nil
 }
 
 // GetBuildStatus 查询 Job 状态并归一化为标准状态；到达终态时异步回收凭证 Secret

@@ -199,3 +199,84 @@ func TestListForApplicationGitOpsBoundEnvScoped(t *testing.T) {
 		t.Fatalf("未绑定应用应保持全环境遍历(2 个 Pod),实际: %+v", pods)
 	}
 }
+
+// GitOps 应用按部署位置聚合：历史部署过的环境全部可见（不只当前绑定环境），
+// 指定环境名过滤、软删环境跳过且不阻断其余位置
+func TestListForApplicationGitOpsAggregatesDeploymentLocations(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	tsA := httptest.NewTLSServer((&fakePodCluster{tag: "bound"}).handler())
+	t.Cleanup(tsA.Close)
+	tsB := httptest.NewTLSServer((&fakePodCluster{tag: "hist"}).handler())
+	t.Cleanup(tsB.Close)
+
+	mkEnv := func(id, name string, ts *httptest.Server) *model.Environment {
+		env := seedPodEnv(t, db, id)
+		env.Name = name
+		env.K8sKubeconfig = kubeconfigFor(t, ts)
+		if err := db.Model(env).Select("name", "k8s_kubeconfig").Updates(env).Error; err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	envA := mkEnv("00000000-0000-0000-0000-00000000e031", "ut-loc-a", tsA)
+	envB := mkEnv("00000000-0000-0000-0000-00000000e032", "ut-loc-b", tsB)
+	envGone := mkEnv("00000000-0000-0000-0000-00000000e033", "ut-loc-gone", tsB)
+
+	svc := NewPodService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), false)
+	app := seedPodApp(t, db, "unideploy", nil)
+	if err := db.Model(app).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
+		RepoURL: "https://git.example.com/t/p.git", EnvironmentID: envA.ID, Namespace: "ut-ns",
+	}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	mkRec := func(envID, tag string) {
+		rec := &model.DeploymentRecord{ApplicationID: app.ID, EnvironmentID: envID, Namespace: "ut-ns", ImageTag: tag, Status: model.DeploymentStatusSuccess, Operator: "ut"}
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Unscoped().Delete(rec) })
+	}
+	// 历史位置：绑定环境 A 两条（同位置去重）+ 旧环境 B 一条 + 已删环境一条
+	mkRec(envA.ID, "1.0")
+	mkRec(envA.ID, "1.1")
+	mkRec(envB.ID, "0.9")
+	mkRec(envGone.ID, "0.1")
+	if err := db.Delete(envGone).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	pods, err := svc.ListForApplication(context.Background(), app.ID, "all", "")
+	if err != nil {
+		t.Fatalf("多位置聚合查询失败: %v", err)
+	}
+	if len(pods) != 2 {
+		t.Fatalf("应聚合 A/B 两个位置各 1 个 Pod（软删环境跳过、同位置去重）,实际: %+v", pods)
+	}
+	byEnv := map[string]string{}
+	for _, p := range pods {
+		byEnv[p.Environment] = p.Name
+	}
+	if byEnv["ut-loc-a"] != "pod-bound" || byEnv["ut-loc-b"] != "pod-hist" {
+		t.Fatalf("各位置应命中各自集群,实际: %+v", pods)
+	}
+
+	// 指定旧环境名 → 只返回该位置
+	pods, err = svc.ListForApplication(context.Background(), app.ID, "ut-loc-b", "")
+	if err != nil {
+		t.Fatalf("指定环境查询失败: %v", err)
+	}
+	if len(pods) != 1 || pods[0].Name != "pod-hist" {
+		t.Fatalf("指定旧环境应只返回 hist Pod,实际: %+v", pods)
+	}
+	// 指定无部署位置的环境名 → 空结果
+	pods, err = svc.ListForApplication(context.Background(), app.ID, "ut-loc-gone", "")
+	if err != nil {
+		t.Fatalf("软删环境过滤查询不应报错: %v", err)
+	}
+	if len(pods) != 0 {
+		t.Fatalf("软删环境位置应跳过,实际: %+v", pods)
+	}
+}

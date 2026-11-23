@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -309,17 +312,20 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 // Graduate
 //
 //	@Summary		接管应用毕业（归属转移）
-//	@Description	绑定六元组迁 GitOps 并清接管标记，此后与普通应用一致；不可逆。
-//					前置校验镜像仓库类型/凭证/地址（毕业后 Tag 列表与构建依赖）；
-//					仅应用 owner 与 admin 可操作
+//	@Description	将已核验的原接管绑定转入 GitOps 并清除接管标记。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。
 //	@Tags			应用
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			id	path		string				true	"应用 ID（UUID）"
-//	@Success		200	{object}	response.Envelope	"毕业后的应用"
-//	@Router			/applications/{id}/graduate [post]
+//	@Param			id	path		string					true	"应用 ID（UUID）"
+//	@Success		200	{object}	response.Envelope{data=model.Application}	"毕业后的应用"
+//	@Failure		400	{object}	response.ErrorEnvelope	"镜像仓库配置不完整"
+//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
+//	@Failure		403	{object}	response.ErrorEnvelope	"没有毕业权限"
+//	@Failure		404	{object}	response.ErrorEnvelope	"应用不存在或不可见"
+//	@Failure		409	{object}	response.ErrorEnvelope	"当前状态或原接管归属不能毕业"
+//	@Router			/api/v1/applications/{id}/graduate [post]
 func (h *ApplicationHandler) Graduate(c *gin.Context) {
-	if !h.requireVisible(c, c.Param("id")) {
+	if !h.requireManageable(c, c.Param("id")) {
 		return
 	}
 	app, err := h.svc.Graduate(c.Request.Context(), c.Param("id"))
@@ -332,16 +338,16 @@ func (h *ApplicationHandler) Graduate(c *gin.Context) {
 
 // DeleteApplicationRequest 应用删除请求（body 可选：兼容原单段确认，不传即仅软删平台记录）
 type DeleteApplicationRequest struct {
-	// CleanupArgo 同时删除在管 ArgoCD Application（默认 false，集群 Deployment 保留）
-	CleanupArgo bool `json:"cleanup_argo"`
+	// CleanupArgo 仅核验并收尾已有的外部清理清单，不发起新的外部删除。
+	CleanupArgo  *bool  `json:"cleanup_argo"`
+	Confirmation string `json:"confirmation"`
+	Reason       string `json:"reason"`
 }
 
 // Delete
 //
 //	@Summary		删除应用（软删除）
-//	@Description	软删除应用并级联软删成员与流水线配置，保留历史部署数据用于审计；
-//					body 可选传 cleanup_argo=true 时同时删除各环境在管 ArgoCD Application；
-//					清理失败返回 409，应用保持未删除；仅 admin/ops 可操作
+//	@Description	软删除应用、成员与流水线配置，保留部署历史。暂停新外部清理；管理员仅可提交原清单 confirmation 和核验依据 reason，完成已有清理的核验及平台收尾。
 //	@Tags			应用
 //	@Accept			json
 //	@Produce		json
@@ -349,18 +355,33 @@ type DeleteApplicationRequest struct {
 //	@Param			id		path		string						true	"应用 ID（UUID）"
 //	@Param			request	body		DeleteApplicationRequest	false	"删除参数（body 可选）"
 //	@Success		200		{object}	response.Envelope			"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope		"删除参数或清理确认无效"
 //	@Failure		401		{object}	response.ErrorEnvelope		"未认证"
 //	@Failure		403		{object}	response.ErrorEnvelope		"当前角色无权执行该操作"
 //	@Failure		404		{object}	response.ErrorEnvelope		"应用不存在"
-//	@Failure		409		{object}	response.ErrorEnvelope		"ArgoCD Application 清理失败"
+//	@Failure		409		{object}	response.ErrorEnvelope		"清理清单已变化或删除未完成"
 //	@Router			/api/v1/applications/{id} [delete]
 func (h *ApplicationHandler) Delete(c *gin.Context) {
 	if !h.requireVisible(c, c.Param("id")) {
 		return
 	}
-	var req DeleteApplicationRequest
-	_ = c.ShouldBindJSON(&req) // body 可选：兼容原单段确认
-	if err := h.svc.Delete(c.Request.Context(), c.Param("id"), service.DeleteApplicationInput{CleanupArgo: req.CleanupArgo}); err != nil {
+	var input service.DeleteApplicationInput
+	if c.Request.ContentLength != 0 {
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+		dec.DisallowUnknownFields()
+		var req DeleteApplicationRequest
+		if err := dec.Decode(&req); err != nil || req.CleanupArgo == nil || dec.Decode(new(any)) != io.EOF {
+			response.Fail(c, errx.Validation("删除参数无效，未删除应用"))
+			return
+		}
+		input.CleanupArgo, input.Confirmation, input.Reason = *req.CleanupArgo, req.Confirmation, req.Reason
+		input.User, input.IP = middleware.GetUser(c), c.ClientIP()
+		if !input.CleanupArgo && (input.Confirmation != "" || input.Reason != "") {
+			response.Fail(c, errx.Validation("清理确认仅用于核验已有清理清单"))
+			return
+		}
+	}
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id"), input); err != nil {
 		response.Fail(c, err)
 		return
 	}
@@ -370,12 +391,13 @@ func (h *ApplicationHandler) Delete(c *gin.Context) {
 // ManagedArgoApps
 //
 //	@Summary		应用在管 ArgoCD 清单
-//	@Description	按部署记录聚合应用出现过的 ArgoCD Application 与环境，供删除确认展示
+//	@Description	仅返回数据库已保存的历史清理清单、清理阶段与确认摘要；无历史清单时返回空列表，不访问 ArgoCD。
 //	@Tags			应用
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			id		path		string											true	"应用 ID（UUID）"
-//	@Success		200		{object}	response.Envelope{data=[]service.ManagedArgoApp}	"成功"
+//	@Success		200		{object}	response.Envelope{data=service.ApplicationDeletionPreview}	"成功"
+//	@Failure		409		{object}	response.ErrorEnvelope	"历史归属证据不完整"
 //	@Failure		401		{object}	response.ErrorEnvelope							"未认证"
 //	@Failure		404		{object}	response.ErrorEnvelope							"应用不存在"
 //	@Router			/api/v1/applications/{id}/managed-argo-apps [get]

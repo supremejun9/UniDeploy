@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -26,7 +27,6 @@ import (
 	"github.com/unideploy/unideploy/internal/leader"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
-	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
@@ -60,10 +60,22 @@ import (
 var shuttingDown atomic.Bool
 
 func main() {
+	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL migrations and exit before starting services")
+	flag.Parse()
 	_ = godotenv.Load()
 	cfg := config.Load()
 	logger.Init(cfg.Server.Mode, cfg.Log.Level)
 	defer logger.Sync()
+
+	if *migrateOnly {
+		if !cfg.Database.MigrateEnabled || cfg.Database.AutoMigrate {
+			logger.L.Fatal("仅迁移模式要求 DB_MIGRATE_ENABLED=true 且禁用 AutoMigrate")
+		}
+		if err := database.RunMigrations(cfg); err != nil {
+			logger.L.Fatal("SQL 迁移执行失败", zap.Error(err))
+		}
+		return
+	}
 
 	if err := crypto.Init(cfg.Security.EncryptKey); err != nil {
 		logger.L.Fatal("初始化加密组件失败", zap.Error(err))
@@ -132,11 +144,10 @@ func main() {
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	appSvc.SetPipelines(pipelineRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
-	userSvc := service.NewUserService(userRepo)
-	permSvc := service.NewPermissionService(roleRepo, userRepo)
-	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
+	userSvc := service.NewUserService(userRepo, roleRepo)
+	permSvc := service.NewPermissionService(roleRepo)
+	roleSvc := service.NewRoleService(roleRepo)
 	settingSvc := service.NewSettingService(settingRepo, dynamicNotifier, jenkinsClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 	// Jenkins 配置启动回填：系统设置页保存的配置持久于库中，优先级高于环境变量
@@ -350,7 +361,6 @@ func main() {
 	// 租约 owner 用进程级随机 UUID：多副本同 run 仅一方调度（A7 单执行者）；
 	// 心跳/TTL 走引擎生产默认（10s/30s，双副本演练确认前不调整）
 	dagEngine := pipeline.NewEngine(pipelineRepo, eventbus.NewPipelineEventSink(
-		eventRepo,
 		sseHub,
 		func(ctx context.Context, runID string) string {
 			run, err := pipelineRepo.FindRunByID(ctx, runID)
@@ -373,6 +383,7 @@ func main() {
 	}
 	// 消息通知与人工审批：进程内 Webhook 直发 / 审批单轮询（重启重放幂等）
 	pipelineApprovalRepo := repository.NewPipelineApprovalRepository(db)
+	pipelineApprovalRepo.SetEventSink(eventRepo)
 	pipelineApprovalSvc := service.NewPipelineApprovalService(pipelineApprovalRepo, pipelineRepo)
 	dagEngine.RegisterExecutor(executors.NewNotifyExecutor())
 	dagEngine.RegisterExecutor(executors.NewApprovalExecutor(pipelineApprovalRepo, outboxRepo, pipelineRepo, appRepo))
@@ -386,20 +397,11 @@ func main() {
 	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
 	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient))
 	deploySvc.SetApplicationService(appSvc)
-	// 换绑凭证后的拉取 Secret 刷新异步执行：多环境串行下发不应阻塞应用更新
-	// 响应（慢集群 15s/环境）；WithoutCancel 隔离请求 ctx 取消，总预算兜底
-	appSvc.SetPullSecretRefresher(func(ctx context.Context, app *model.Application) {
-		go func() {
-			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-			defer cancel()
-			deploySvc.RefreshRegistryPullSecrets(refreshCtx, app)
-		}()
-	})
+	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
 	// registered 两段式删除第二段的接管资源清理（删除应用入口回调）
-	appSvc.SetTakeoverExit(takeoverSvc.ExitRegistration)
 
 	leaderDeps := leaderTaskDeps{
 		cfg:              cfg,

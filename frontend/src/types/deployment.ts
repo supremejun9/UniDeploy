@@ -15,7 +15,7 @@ export interface ApprovalStep {
   approver_user_ids: string[]
   approver_roles: string[]
   mode: 'any' | 'all'
-  status: 'pending' | 'approved' | 'rejected'
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'skipped'
   approved_by_list: string[]
   decided_by: string | null
   decided_at: string | null
@@ -65,7 +65,7 @@ export interface DeploymentRecord {
   queue_position?: number
   created_at: string
   updated_at: string
-  application?: { id: string; name: string; takeover?: { status?: string } | null } | null
+  application?: { id: string; name: string } | null
   environment?: { id: string; name: string } | null
 }
 
@@ -132,4 +132,6 @@ export interface DeploymentStatusResult {
   argocd?: ArgoCDLiveStatus | null
   resources?: ResourceNode[] | null
   error?: string
+  applied_at?: string
+  unconfirmed_write?: 'application_create' | 'rollback_sync'
 }

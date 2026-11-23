@@ -24,7 +24,7 @@ func TestRollbackTaskRejectsRunningTask(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Unscoped().Delete(&model.TakeoverTask{}, "id = ?", task.ID) })
 
-	_, err := svc.RollbackTask(ctx, task.ID)
+	err := svc.RollbackTask(ctx, task.ID)
 	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
 		t.Fatalf("running 任务应拒绝整批回滚(409),实际: %v", err)
 	}

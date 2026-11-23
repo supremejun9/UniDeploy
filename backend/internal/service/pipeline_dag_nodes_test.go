@@ -14,6 +14,19 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 )
 
+func newPendingDAGRun(t *testing.T, repo *repository.PipelineRepository, pipelineID string) *model.PipelineRun {
+	t.Helper()
+	now := time.Now()
+	run := &model.PipelineRun{
+		PipelineID: pipelineID, Provider: model.PipelineProviderDAG, Status: model.PipelineRunStatusPending,
+		TriggeredBy: "ut", Parameters: model.ParamMap{"BRANCH": "main"}, StartedAt: &now,
+	}
+	if err := repo.CreateRun(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
 // seedNodesFixture 迁移节点表并复用应用+流水线夹具
 func seedNodesFixture(t *testing.T) (*repository.PipelineRepository, *PipelineService, *model.Pipeline) {
 	t.Helper()
@@ -218,7 +231,7 @@ func TestSensitiveConfigMasking(t *testing.T) {
 	}
 	// 运行视图的 config 快照掩码
 	db := testServiceDB(t)
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	nodeRun := &model.PipelineRunNode{
 		RunID: run.ID, NodeID: first.Nodes[0].ID, NodeName: "ssh", NodeType: model.NodeTypeSSHDeploy,
 		ConfigSnapshot: model.JSONMap{"password": "s3cret"}, Status: model.NodeStatusSuccess,
@@ -321,7 +334,7 @@ func TestGetRunNodeViews(t *testing.T) {
 	}, ""); err != nil {
 		t.Fatalf("保存编排失败: %v", err)
 	}
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	defs, err := repo.FindNodesByPipeline(ctx, pipeline.ID)
 	if err != nil {
 		t.Fatalf("加载节点定义失败: %v", err)
@@ -364,7 +377,7 @@ func TestGetRunNodeViews(t *testing.T) {
 func TestGetRunNodeViewsEmptyAndMissing(t *testing.T) {
 	repo, svc, pipeline := seedNodesFixture(t)
 	ctx := context.Background()
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	views, err := svc.GetRunNodeViews(ctx, run.ID)
 	if err != nil {
 		t.Fatalf("run_nodes 为空应返回空数组，实际 err=%v", err)
@@ -460,7 +473,7 @@ func TestLoadRunGraphSnapshotPlaintextForExecutor(t *testing.T) {
 	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{in}, ""); err != nil {
 		t.Fatalf("保存失败: %v", err)
 	}
-	run := newPendingRun(t, repo, pipeline.ID)
+	run := newPendingDAGRun(t, repo, pipeline.ID)
 	runUUID, err := uuid.Parse(run.ID)
 	if err != nil {
 		t.Fatalf("运行 ID 非法: %v", err)

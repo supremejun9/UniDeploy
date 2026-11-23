@@ -99,46 +99,35 @@ func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
 		e.mu.Unlock()
 	}()
 
-	run, defs, runNodes, err := e.store.LoadRunGraph(ctx, runID)
+	// Read the authoritative node/attempt snapshot only after fencing out the previous owner.
+	lease, err := e.store.ClaimRun(ctx, runID, e.lease.Owner, e.lease.LeaseTTL)
 	if err != nil {
 		return err
 	}
-	// 重试模式：failed/aborted 的 run 先重置非 success 节点再进入调度
-	// （断点续跑由 scheduler 恢复逻辑承担：success 节点复用产出跳过）。
-	// 主行 CAS 裁定重试唯一执行权：false 即并发另一方已抢到，不得继续调度
-	retry := run.Status == model.PipelineRunStatusFailed || run.Status == model.PipelineRunStatusAborted
-	if retry {
-		ok, err := e.store.PrepareRunRetry(ctx, runID)
-		if err != nil {
-			return err
+	run, defs, runNodes, err := e.store.LoadRunGraph(ctx, runID)
+	if errors.Is(err, ErrApprovalHistoryUnverified) || errors.Is(err, ErrRunNotRunnable) {
+		if _, finishErr := e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusFailed, lease); finishErr != nil {
+			return errors.Join(err, finishErr)
 		}
-		if !ok {
-			return fmt.Errorf("%w: run %s 重试执行权已被并发请求取得", ErrRunNotRunnable, runID)
-		}
-		// 重置后内存快照里的非 success 状态已过期，统一按 pending 处理
-		for _, rn := range runNodes {
-			if rn.Status != model.NodeStatusSuccess {
-				rn.Status = model.NodeStatusPending
-			}
-		}
-	} else if run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning {
-		return fmt.Errorf("%w: run %s 状态为 %q", ErrRunNotRunnable, runID, run.Status)
 	}
-
-	// 租约认领：单执行者的总闸。冲突（他人持有未过期）直接返回，
-	// 不调度任何节点、不产生任何外部副作用
-	lease, err := e.store.ClaimRun(ctx, runID, e.lease.Owner, e.lease.LeaseTTL)
 	if err != nil {
+		return err
+	}
+	if run.CancelRequested || (run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning) {
+		_, err := e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusAborted, lease)
 		return err
 	}
 
 	graph, err := BuildGraph(defs)
 	if err != nil {
 		// 图非法（触发前预检被绕过）：落终态防止 run 悬挂，错误原样上抛
-		_ = e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusFailed, lease)
+		_, _ = e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusFailed, lease)
 		return err
 	}
 	if err := e.store.MarkRunStarted(ctx, runID, time.Now(), lease); err != nil {
+		if errors.Is(err, ErrRunCancellationRequested) {
+			_, err = e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusAborted, lease)
+		}
 		return err
 	}
 
@@ -449,16 +438,14 @@ func (s *scheduler) runLoop() error {
 		s.mu.Unlock()
 		for _, name := range restored {
 			id := s.nodeRunID[name]
-			// 仅落库成功才广播，防 fencing/抖动下发布假事件（发现 38）
-			if err := s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease); err == nil {
-				s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
-			}
+			_ = s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease)
 		}
 		final := model.PipelineRunStatusAborted
 		if s.hasFailed {
 			final = model.PipelineRunStatusFailed
 		}
-		return s.store.FinishRun(ctx, s.runID, final, s.lease)
+		_, err := s.store.FinishRun(ctx, s.runID, final, s.lease)
+		return err
 	}
 
 	s.mu.Lock()
@@ -484,14 +471,15 @@ func (s *scheduler) runLoop() error {
 	switch {
 	case s.hasFailed:
 		final = model.PipelineRunStatusFailed
-	case s.hasAborted:
+	case s.hasAborted || s.runCtx.Err() != nil:
 		final = model.PipelineRunStatusAborted
 	}
 	s.mu.Unlock()
-	if err := s.store.FinishRun(context.WithoutCancel(s.runCtx), s.runID, final, s.lease); err != nil {
+	committed, err := s.store.FinishRun(ctx, s.runID, final, s.lease)
+	if err != nil {
 		return err
 	}
-	if final == model.PipelineRunStatusSuccess {
+	if committed == model.PipelineRunStatusSuccess {
 		s.releaseWorkspace()
 	}
 	return nil
@@ -531,15 +519,21 @@ func (s *scheduler) executeNode(name string) {
 	nodeRunID := s.nodeRunID[name]
 	startedAt := time.Now()
 	ctx := context.WithoutCancel(s.runCtx)
+	if s.runCtx.Err() != nil {
+		return // FinishRun 收敛尚未开始执行的节点。
+	}
 
 	// 状态落库失败即拒绝执行：DB 是恢复的真相源，跟踪断裂时执行副作用节点，
 	// 重启恢复会重跑已执行节点（如重复 deploy）；恢复侧以 DB 态为准
 	if err := s.persistNodeStatus(ctx, nodeRunID, model.NodeStatusRunning, &startedAt, nil, ""); err != nil {
-		s.failNodeBeforeExecute(name, nodeRunID, ctx, startedAt,
-			fmt.Errorf("节点状态落库失败，拒绝执行: %w", err))
+		if isFencedNodeWrite(err) {
+			s.cancel()
+		} else {
+			s.failNodeBeforeExecute(name, nodeRunID, ctx, startedAt,
+				fmt.Errorf("节点状态落库失败，拒绝执行: %w", err))
+		}
 		return
 	}
-	s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, model.NodeStatusRunning)
 
 	// 节点级超时：config.timeout_seconds > 0 时生效；留空由执行器各自默认兜底
 	execCtx := s.runCtx
@@ -557,32 +551,30 @@ func (s *scheduler) executeNode(name string) {
 	// 若顺序颠倒则 DB 已 success 而产出缺失，重试将跳过本节点、下游变量静默为空
 	if status == model.NodeStatusSuccess && len(outputs) > 0 {
 		if err := s.persistNodeOutputs(ctx, nodeRunID, outputs); err != nil {
+			if isFencedNodeWrite(err) {
+				s.cancel()
+				s.flushNodeLog(ctx, nodeRunID)
+				return
+			}
 			execErr = fmt.Errorf("节点产出落库失败: %w", err)
 			status = model.NodeStatusFailed
-			s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
 		}
 	}
 	persistErr := s.persistNodeStatus(ctx, nodeRunID, status, &startedAt, &finishedAt, externalRef)
+	if isFencedNodeWrite(persistErr) {
+		// FinishRun reads the committed decision; never replace it with a local failure.
+		s.cancel()
+		s.flushNodeLog(ctx, nodeRunID)
+		return
+	}
 	if persistErr != nil {
-		// 终态写失败：内存/DB 必分叉（DB 仍 running，恢复会重跑本节点），
-		// 按 failed 收敛并显式暴露，而非静默谎报成功
 		execErr = fmt.Errorf("节点终态落库失败: %w", persistErr)
 		status = model.NodeStatusFailed
-		s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
 	}
-	// 发现 38：终态写被 fencing 拒绝（失租）时节点状态归接管方裁决，
-	// 不得对外发布本实例的失败终态——外部订阅者会收到与 DB 矛盾的假失败。
-	// DB 抖动（非失租）仍保留显式暴露语义
-	leaseLost := errors.Is(persistErr, ErrLeaseLost)
 	if status == model.NodeStatusFailed && execErr != nil {
-		// 失败原因进节点日志（独立日志流可回看）；FailureDetail 落库归 repository 阶段
 		s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
 	}
-	// 终态强制刷盘：缓冲日志一次 UPDATE 落库，历史回看完整
 	s.flushNodeLog(ctx, nodeRunID)
-	if !leaseLost {
-		s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, status)
-	}
 
 	var toSkip []string
 	s.mu.Lock()
@@ -612,15 +604,13 @@ func (s *scheduler) executeNode(name string) {
 	}
 	s.mu.Unlock()
 
-	// 状态在锁内已定死，此处仅持久化广播，无竞态
 	for _, skipped := range toSkip {
-		id := s.nodeRunID[skipped]
-		now := finishedAt
-		// 仅落库成功才广播：失租/写库失败时 DB 状态未变，发布即假事件（发现 38）
-		if err := s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease); err == nil && !leaseLost {
-			s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
-		}
+		_ = s.store.UpdateNodeStatus(ctx, s.nodeRunID[skipped], model.NodeStatusSkipped, nil, &finishedAt, "", s.lease)
 	}
+}
+
+func isFencedNodeWrite(err error) bool {
+	return errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrRunCancellationRequested) || errors.Is(err, ErrNodeStateChanged)
 }
 
 // persistNodeStatus 带重试落节点状态：DB 是恢复的真相源，瞬时抖动重试消化，
@@ -631,8 +621,7 @@ func (s *scheduler) persistNodeStatus(ctx context.Context, nodeRunID uuid.UUID, 
 		if err = s.store.UpdateNodeStatus(ctx, nodeRunID, status, startedAt, finishedAt, externalRef, s.lease); err == nil {
 			return nil
 		}
-		// 失租 fencing 拒绝永不成功（接管方已裁决），重试只会拖延自杀收敛
-		if errors.Is(err, ErrLeaseLost) {
+		if isFencedNodeWrite(err) || i == nodePersistAttempts-1 {
 			return err
 		}
 		select {
@@ -651,6 +640,9 @@ func (s *scheduler) persistNodeOutputs(ctx context.Context, nodeRunID uuid.UUID,
 		if err = s.store.SaveNodeOutputs(ctx, nodeRunID, outputs, s.lease); err == nil {
 			return nil
 		}
+		if isFencedNodeWrite(err) || i == nodePersistAttempts-1 {
+			return err
+		}
 		select {
 		case <-time.After(nodePersistRetryInterval):
 		case <-s.runCtx.Done():
@@ -663,13 +655,8 @@ func (s *scheduler) persistNodeOutputs(ctx context.Context, nodeRunID uuid.UUID,
 // failNodeBeforeExecute 状态落库失败时的执行前失败收敛：复用既有 failed 簿记
 // （fail-fast 取消 + 级联 skip），节点不执行、run 收敛 failed、原因进节点日志
 func (s *scheduler) failNodeBeforeExecute(name string, nodeRunID uuid.UUID, ctx context.Context, now time.Time, persistErr error) {
-	// 失租 fencing 拒绝时 DB 未变、状态归接管方裁决，不发布任何事件（发现 38）
-	leaseLost := errors.Is(persistErr, ErrLeaseLost)
 	s.bufferNodeLog(nodeRunID, "[失败] "+persistErr.Error())
 	s.flushNodeLog(ctx, nodeRunID)
-	if !leaseLost {
-		s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, model.NodeStatusFailed)
-	}
 
 	var toSkip []string
 	s.mu.Lock()
@@ -680,10 +667,7 @@ func (s *scheduler) failNodeBeforeExecute(name string, nodeRunID uuid.UUID, ctx 
 	s.mu.Unlock()
 
 	for _, skipped := range toSkip {
-		id := s.nodeRunID[skipped]
-		if err := s.store.UpdateNodeStatus(ctx, id, model.NodeStatusSkipped, nil, &now, "", s.lease); err == nil && !leaseLost {
-			s.sink.NodeStatusChanged(ctx, s.runID, id, model.NodeStatusSkipped)
-		}
+		_ = s.store.UpdateNodeStatus(ctx, s.nodeRunID[skipped], model.NodeStatusSkipped, nil, &now, "", s.lease)
 	}
 }
 
@@ -715,14 +699,14 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 		return varErr, "", nil
 	}
 	taskCtx := &TaskContext{
-		RunID:        s.runID,
-		NodeRunID:    nodeRunID,
-		Node:         node,
-		Variables:    vars,
-		ResumeRef:    s.resumedRefs[node.NodeName],
-		Attempt:      attempt,
-		ReportStatus: s.reportStatusFunc(nodeRunID),
-		WriteLog:     s.writeLogFunc(nodeRunID),
+		RunID:     s.runID,
+		NodeRunID: nodeRunID,
+		Node:      node,
+		Variables: vars,
+		ResumeRef: s.resumedRefs[node.NodeName],
+		Attempt:   attempt,
+		Lease:     s.lease,
+		WriteLog:  s.writeLogFunc(nodeRunID),
 		SetExternalRef: func(ref string) {
 			externalRef = ref
 			_ = s.store.UpdateNodeStatus(context.WithoutCancel(s.runCtx), nodeRunID, model.NodeStatusRunning, nil, nil, ref, s.lease)
@@ -773,14 +757,6 @@ const logFlushLines = 50
 // logBuf 单节点日志缓冲
 type logBuf struct {
 	lines []string
-}
-
-func (s *scheduler) reportStatusFunc(nodeRunID uuid.UUID) func(status string) {
-	return func(status string) {
-		ctx := context.WithoutCancel(s.runCtx)
-		_ = s.store.UpdateNodeStatus(ctx, nodeRunID, status, nil, nil, "", s.lease)
-		s.sink.NodeStatusChanged(ctx, s.runID, nodeRunID, status)
-	}
 }
 
 func (s *scheduler) writeLogFunc(nodeRunID uuid.UUID) func(content string) {

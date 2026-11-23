@@ -17,6 +17,7 @@ import (
 type TriggerResult struct {
 	BuildID     int
 	ExternalRef string
+	ImageRef    string
 	// DockerfileSnapshot 平台托管 Dockerfile 的构建快照（JSON：来源/模板 ID+版本/
 	// 参数/内容 hash），native template/inline 模式非空；执行器落节点 outputs 留痕
 	DockerfileSnapshot string

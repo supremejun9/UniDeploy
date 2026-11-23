@@ -97,8 +97,11 @@ export async function updateApplication(
   return res.data
 }
 
-export async function deleteApplication(id: string, cleanupArgo = false): Promise<void> {
-  await client.delete(`/v1/applications/${id}`, { data: { cleanup_argo: cleanupArgo } })
+export async function deleteApplication(id: string, historical?: { confirmation: string; reason: string }): Promise<void> {
+  await client.delete(`/v1/applications/${id}`, {
+    data: historical ? { cleanup_argo: true, ...historical } : undefined,
+    timeout: historical ? 60_000 : undefined,
+  })
 }
 
 // 毕业手动入口：接管登记的绑定转移为 GitOps（批次 A），ArgoCD/模板仓资源归应用生命周期
@@ -106,17 +109,26 @@ export async function graduateApplication(id: string): Promise<void> {
   await client.post(`/v1/applications/${id}/graduate`)
 }
 
-// 应用在管 ArgoCD Application（删除确认展示）：按部署记录聚合
 export interface ManagedArgoApp {
   name: string
+  project: string
   environment_id: string
   environment_name: string
+  state?: 'sent' | 'acknowledged' | 'done'
 }
 
-export async function listManagedArgoApps(id: string): Promise<ManagedArgoApp[]> {
-  const res = await client.get<ApiEnvelope<ManagedArgoApp[]>, ApiEnvelope<ManagedArgoApp[]>>(
-    `/v1/applications/${id}/managed-argo-apps`,
-  )
+export interface ApplicationDeletionPreview {
+  items: ManagedArgoApp[]
+  confirmation: string
+  in_progress: boolean
+  cleanup_git_files: boolean
+}
+
+export async function listManagedArgoApps(id: string): Promise<ApplicationDeletionPreview> {
+  const res = await client.get<
+    ApiEnvelope<ApplicationDeletionPreview>,
+    ApiEnvelope<ApplicationDeletionPreview>
+  >(`/v1/applications/${id}/managed-argo-apps`)
   return res.data
 }
 

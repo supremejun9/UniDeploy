@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,39 +37,25 @@ type slowArgoResponder struct {
 	failStatus int
 }
 
-// startSlowFakeArgoCD 每个请求先 sleep delay 再响应（模拟慢 ArgoCD）：
-// failStatus 为 0 时 POST 建应用返回 201（manifest 存入 live 存储，GET 返回其
-// spec 含 image.tag——部署轮询比对目标镜像收敛 success，T2 语义）；
-// 否则全部请求返回 failStatus（故障注入）
+// startSlowFakeArgoCD only delays or rejects writes; admission reads stay responsive.
 func startSlowFakeArgoCD(t *testing.T, delay time.Duration, failStatus int) *httptest.Server {
 	t.Helper()
 	r := slowArgoResponder{delay: delay, failStatus: failStatus}
 	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost {
-			r.respond(w)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var manifest map[string]any
-		_ = json.NewDecoder(req.Body).Decode(&manifest)
-		if failStatus == 0 {
-			store.put(manifest)
-		}
 		if !r.respond(w) {
-			w.WriteHeader(http.StatusCreated)
+			store.create(w, req)
 		}
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, req *http.Request) {
-		r.respond(w)
 		w.Header().Set("Content-Type", "application/json")
 		name := strings.TrimPrefix(req.URL.Path, "/api/v1/applications/")
 		status := map[string]any{
 			"health": map[string]string{"status": "Healthy"},
 			"sync":   map[string]string{"status": "Synced"},
 		}
-		_ = json.NewEncoder(w).Encode(store.response(name, status))
+		store.get(w, req, name, status)
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -97,24 +82,30 @@ func waitDeploymentConverged(t *testing.T, id string, want string) model.Deploym
 	return rec
 }
 
-// waitDeploymentFailedEvent 轮询等待失败收敛的终态事件落库
-// （finish 内事件发布紧随状态落库，存在先后窗口）
 func waitDeploymentFailedEvent(t *testing.T, recordID string) {
+	t.Helper()
+	waitDeploymentEvent(t, recordID, model.TopicDeploymentFailed)
+}
+
+func waitDeploymentEvent(t *testing.T, recordID, topic string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var events int64
 		if err := testDB.Model(&model.PlatformEvent{}).
-			Where("aggregate_id = ? AND topic = ?", recordID, model.TopicDeploymentFailed).
+			Where("aggregate_id = ? AND topic = ?", recordID, topic).
 			Count(&events).Error; err != nil {
 			t.Fatalf("查询平台事件失败: %v", err)
+		}
+		if events > 1 {
+			t.Fatalf("%s 重复发布 %d 次", topic, events)
 		}
 		if events == 1 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("10 秒内未落 deployment.failed 事件")
+	t.Fatalf("10 秒内未落 %s 事件", topic)
 }
 
 // cleanupDeploymentRecord 测试结束清理部署记录与事件，
@@ -128,7 +119,7 @@ func cleanupDeploymentRecord(t *testing.T, recordID string) {
 	})
 }
 
-// TestCreateDeploymentAsyncSlowArgo 慢 ArgoCD（每请求 2s）下：
+// TestCreateDeploymentAsyncSlowArgo 在 ArgoCD 创建请求耗时 2s 时验证异步受理。
 // CreateDeployment 受理即返回（<500ms，pending 且 started_at 为空），
 // 后台链完成后由轮询收敛 success
 func TestCreateDeploymentAsyncSlowArgo(t *testing.T) {
@@ -182,11 +173,10 @@ func TestCreateDeploymentAsyncSlowArgo(t *testing.T) {
 	t.Fatalf("10 秒内未达到 success，当前 %s", rec.Status)
 }
 
-// TestCreateDeploymentAsyncFailureConverged ArgoCD 全 500：
-// 受理仍返回 201，后台链失败后收敛 failed 并落 deployment.failed 事件
-func TestCreateDeploymentAsyncFailureConverged(t *testing.T) {
+func TestCreateDeploymentAsyncKeepsUnconfirmedDispatch(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv := startSlowFakeArgoCD(t, 0, http.StatusInternalServerError)
+	argoSrv, fake := startFailpathArgoCD(t)
+	fake.setFailMode("create-rejected")
 	appID, envID := createAppAndEnv(t, server, "async-fail-svc", "staging-async-fail", argoSrv.URL)
 
 	created := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
@@ -202,11 +192,28 @@ func TestCreateDeploymentAsyncFailureConverged(t *testing.T) {
 	}
 	cleanupDeploymentRecord(t, record.ID)
 
-	rec := waitDeploymentConverged(t, record.ID, model.DeploymentStatusFailed)
-	if rec.FinishedAt == nil {
-		t.Fatal("失败收敛应写入 finished_at")
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		_, _, posts := fake.counts()
+		if posts != 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	waitDeploymentFailedEvent(t, rec.ID)
+	rec := deploymentStatusByID(t, record.ID)
+	if !rec.ArgoApplicationCreateUnconfirmed() || rec.Status != model.DeploymentStatusPending || rec.FinishedAt != nil {
+		t.Fatalf("派发后没有回执，应保留在途记录：status=%s applied_at=%v", rec.Status, rec.AppliedAt)
+	}
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok,
+		map[string]any{"application_id": appID, "environment_id": envID, "image_tag": "v2.0.1"}), http.StatusConflict, 40901)
+	var terminalEvents int64
+	if err := testDB.Model(&model.PlatformEvent{}).Where("aggregate_id = ? AND topic IN ?", rec.ID,
+		[]string{model.TopicDeploymentFailed, model.TopicDeploymentSucceeded}).Count(&terminalEvents).Error; err != nil || terminalEvents != 0 {
+		t.Fatalf("待核验回执不得落终态事件：count=%d err=%v", terminalEvents, err)
+	}
+	if patches, syncs, posts := fake.counts(); posts != 1 || patches != 0 || syncs != 0 {
+		t.Fatalf("创建只应派发一次：posts=%d patches=%d syncs=%d", posts, patches, syncs)
+	}
 }
 
 // mutateFakeDeployment 修改假 K8s 内存中的 Deployment（模拟绑定后集群被外部改动）
@@ -271,8 +278,8 @@ func TestCreateDeploymentAsyncTakeoverConflict(t *testing.T) {
 		t.Fatal("失败收敛应写入 finished_at")
 	}
 	// 干跑拦截：ArgoCD Application 不得被 patch/重建（create 仍为接管时的 1 次）
-	if fx.argo.putCount != 0 || fx.argo.createCount != 1 {
-		t.Fatalf("40901 拦截后不应写入 ArgoCD：create=%d put=%d", fx.argo.createCount, fx.argo.putCount)
+	if creates, puts, patches := fx.argo.writeCounts(); creates != 1 || puts != 0 || patches != 0 {
+		t.Fatalf("40901 拦截后不应写入 ArgoCD：create=%d put=%d patch=%d", creates, puts, patches)
 	}
 	waitDeploymentFailedEvent(t, rec.ID)
 }
@@ -280,43 +287,27 @@ func TestCreateDeploymentAsyncTakeoverConflict(t *testing.T) {
 // startArgoCDNotFoundUntilCreated 证伪 startPolling 回归的假 ArgoCD：
 // 应用创建（POST）前 GET 一律 404（ErrApplicationNotFound 语义，轮询拿不到状态
 // 无法误收敛），创建后 GET 返回 Healthy/Synced。createCount 供断言执行链真的
-// 走 EnsureApplicationSafe 写入
+// 创建前返回 ArgoCD 的结构化 NotFound，创建后可按原项目读回。
 func startArgoCDNotFoundUntilCreated(t *testing.T) (*httptest.Server, func() int64) {
 	t.Helper()
-	var created atomic.Bool
-	var createCount atomic.Int64
-	// 创建（POST）后的 manifest 存入 live 存储，GET 返回其 spec 含 image.tag
 	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var manifest map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&manifest)
-		store.put(manifest)
-		created.Store(true)
-		createCount.Add(1)
-		w.WriteHeader(http.StatusCreated)
-	})
+	mux.HandleFunc("/api/v1/applications", store.create)
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if !created.Load() {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"message":"application not found"}`))
-			return
-		}
 		name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
 		status := map[string]any{
 			"health": map[string]string{"status": "Healthy"},
 			"sync":   map[string]string{"status": "Synced"},
 		}
-		_ = json.NewEncoder(w).Encode(store.response(name, status))
+		store.get(w, r, name, status)
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	return server, createCount.Load
+	return server, func() int64 {
+		creates, _ := store.writeCounts()
+		return int64(creates)
+	}
 }
 
 // TestRecoverQueuedDeploymentReexecutes 重启恢复：pending 且 started_at 为空的
@@ -332,16 +323,31 @@ func TestRecoverQueuedDeploymentReexecutes(t *testing.T) {
 	sweepInFlightRecords(t)
 
 	// 世界状态：受理后（ArgoCD 写入前）进程重启，记录停留 pending 且 started_at 为空
+	var app model.Application
+	var env model.Environment
+	if err := testDB.Take(&app, "id = ?", appID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testDB.Take(&env, "id = ?", envID).Error; err != nil {
+		t.Fatal(err)
+	}
+	target := &model.DeploymentTarget{
+		ArgoURL: argoSrv.URL, ArgoCreateState: model.ArgoCreateAllowed,
+		Project: env.Name, Name: service.ArgoCDApplicationName(app.Name, env.Name), Namespace: app.Name,
+		ClusterURL: env.K8sClusterURL, Server: env.K8sClusterURL, RepoURL: app.GitRepo,
+		Revision: "main", Path: "k8s/" + env.Name,
+	}
 	record := &model.DeploymentRecord{
 		ApplicationID:         appID,
 		EnvironmentID:         envID,
 		ImageTag:              "v9.9.9",
 		Status:                model.DeploymentStatusPending,
 		Operator:              "recover-queued",
-		ArgoCDApplicationName: "recover-queued-svc-staging-recover-queued",
-		TargetRevision:        strPtr("main"),
-		Path:                  strPtr("k8s/staging-recover-queued"),
-		Namespace:             "recover-queued-svc",
+		ArgoCDApplicationName: target.Name,
+		TargetRevision:        &target.Revision,
+		Path:                  &target.Path,
+		Namespace:             target.Namespace,
+		Target:                target,
 	}
 	if err := testDB.Create(record).Error; err != nil {
 		t.Fatalf("造受理记录 fixture 失败: %v", err)
@@ -357,22 +363,11 @@ func TestRecoverQueuedDeploymentReexecutes(t *testing.T) {
 		t.Fatalf("应重建执行 1 条排队记录，实际 recovered=%d expired=%d", recovered, expired)
 	}
 
-	// 重新执行后由轮询收敛到 success（创建应用后 fake ArgoCD 返回 Healthy+Synced），
-	// 且执行链真的写入过 ArgoCD（create 计数 ≥1）
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if deploymentStatusByID(t, record.ID).Status == model.DeploymentStatusSuccess {
-			if got := createCount(); got < 1 {
-				t.Fatalf("恢复执行应写入 ArgoCD Application，实际 create=%d 次", got)
-			}
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
+	completed := waitDeploymentConverged(t, record.ID, model.DeploymentStatusSuccess)
+	if got := createCount(); got != 1 || completed.AppliedAt == nil || completed.Target == nil || completed.Target.ArgoUID == "" {
+		t.Fatalf("恢复执行应只创建一次并记录 ArgoCD UID，实际 create=%d target=%+v applied=%v", got, completed.Target, completed.AppliedAt)
 	}
-	t.Fatalf("恢复执行后 30 秒内未达到 success，实际 %s", deploymentStatusByID(t, record.ID).Status)
 }
-
-func strPtr(s string) *string { return &s }
 
 // TestQueuedDeploymentIgnoresArgoCDWebhook 排队中受理记录（pending 且 started_at
 // 为空）不消费 ArgoCD Webhook：等待执行槽位的窗口内同应用外部 sync 触发的

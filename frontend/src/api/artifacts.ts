@@ -54,7 +54,7 @@ export async function uploadArtifact(
 }
 
 export function artifactDownloadURL(id: string): string {
-  return `/api/v1/artifacts/${id}/download`
+  return `/v1/artifacts/${id}/download`
 }
 
 export async function downloadArtifact(artifact: Artifact): Promise<void> {

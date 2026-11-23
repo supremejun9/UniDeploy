@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { SettingOutlined } from '@ant-design/icons'
-import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Tag, Typography, message } from 'antd'
+import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
@@ -88,15 +88,12 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
   const baseImageOptions = (baseImagesQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
   if (!selected) {
     return (
-      <aside className="ud-properties" data-testid="properties-empty">
-        <div className="ud-properties-head">
-          <span>属性配置</span>
-          <span className="ud-properties-status">未选中节点</span>
+      <aside className="ud-properties" aria-label="属性配置" data-testid="properties-empty">
+        <div className="ud-dag-panel-head">
+          <h2><SettingOutlined aria-hidden="true" /> 属性配置</h2>
+          <span className="ud-dag-panel-hint">未选中节点</span>
         </div>
-        <div className="ud-properties-empty">
-          <SettingOutlined />
-          <p>选中画布上的节点可编辑其配置参数</p>
-        </div>
+        <div className="ud-dag-empty">从编排大纲或画布选择节点，查看并编辑参数。</div>
       </aside>
     )
   }
@@ -128,14 +125,20 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     ((str('auth_type') || 'password') === 'password' ? str('password') : str('private_key')).trim().length > 0
 
   return (
-    <aside className="ud-properties">
-      <div className="ud-properties-head">
-        <span>属性配置</span>
-        <span className="ud-properties-status">{selected.data.nodeName}</span>
+    <aside className="ud-properties" aria-label="属性配置">
+      <div className="ud-dag-panel-head">
+        <h2><SettingOutlined aria-hidden="true" /> 属性配置</h2>
+        <span className="ud-dag-panel-hint">当前草稿</span>
       </div>
-      <Typography.Paragraph type="secondary" style={{ fontSize: 11, marginBottom: 0 }}>
-        {meta.hint}
-      </Typography.Paragraph>
+      <div className="ud-dag-node-heading">
+        <span className="ud-palette-icon" style={{ background: `${meta.color}1A`, color: meta.color }} aria-hidden="true">
+          <meta.icon />
+        </span>
+        <div>
+          <h3>{selected.data.nodeName}</h3>
+          <span>{meta.label} · {meta.hint}</span>
+        </div>
+      </div>
       <Form layout="vertical" size="small" component={false}>
         <SectionTitle>基础信息</SectionTitle>
         {onRename && (
@@ -441,6 +444,17 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 placeholder="环境名（如 prod）"
                 value={str('env_name')}
                 onChange={(e) => setConfig('env_name', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item
+              label="确认工作负载差异"
+              style={{ marginBottom: 10 }}
+              extra="接管应用迁移首部署存在工作负载差异时默认拦截（40901）；开启表示编排者已确认差异，等价人工部署的确认后重提交"
+            >
+              <Switch
+                data-testid="prop-deploy-force"
+                checked={str('force') === 'true'}
+                onChange={(checked) => setConfig('force', checked ? 'true' : 'false')}
               />
             </Form.Item>
           </>

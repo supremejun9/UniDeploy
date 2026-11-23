@@ -144,14 +144,16 @@ func (h *DeploymentHandler) List(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
 	user := middleware.GetUser(c)
 	filter := repository.DeploymentListFilter{
-		ApplicationID: c.Query("application_id"),
-		EnvironmentID: c.Query("environment_id"),
-		Status:        c.Query("status"),
-		Search:        c.Query("search"),
-		Page:          page,
-		PageSize:      pageSize,
-		MemberUserID:  user.ID,
-		MemberIsAdmin: user.Role == model.RoleAdmin,
+		ApplicationID:    c.Query("application_id"),
+		EnvironmentID:    c.Query("environment_id"),
+		Status:           c.Query("status"),
+		Search:           c.Query("search"),
+		Page:             page,
+		PageSize:         pageSize,
+		MemberUserID:     user.ID,
+		MemberIsAdmin:    user.Role == model.RoleAdmin,
+		ApproverUsername: user.Username,
+		ApproverRole:     user.Role,
 	}
 	if v := c.Query("start_time"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
@@ -184,7 +186,7 @@ type RollbackDeploymentRequest struct {
 // Rollback
 //
 //	@Summary		回滚部署
-//	@Description	从 ArgoCD 部署历史中按镜像 Tag 匹配 historyID 并回滚；生成一条 rollback_from 指向原记录的新部署记录并异步跟踪状态
+//	@Description	核对历史发布快照与当前 ArgoCD Application UID，仅回滚原对象的镜像参数，不重放历史 spec；生成 rollback_from 指向原记录的新部署记录，按环境设置审批或执行，异步跟踪工作负载状态。
 //	@Tags			部署
 //	@Accept			json
 //	@Produce		json
@@ -268,10 +270,46 @@ func (h *DeploymentHandler) GetStatus(c *gin.Context) {
 	response.OK(c, result)
 }
 
+type ConfirmArgoReceiptRequest struct {
+	Reason string `json:"reason" binding:"required"`
+}
+
+// ConfirmWrite
+//
+//	@Summary		核对发布写入回执
+//	@Description	仅管理员。重新读取原 ArgoCD 对象，核对本次请求证据并审计；不重发、不变更发布终态。
+//	@Tags			部署
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path	string	true	"部署记录 ID"
+//	@Param			request	body	ConfirmArgoReceiptRequest	true	"核验依据"
+//	@Success		200	{object}	response.Envelope{data=model.DeploymentRecord}
+//	@Failure		400	{object}	response.ErrorEnvelope
+//	@Failure		403	{object}	response.ErrorEnvelope
+//	@Failure		409	{object}	response.ErrorEnvelope
+//	@Router			/api/v1/deployments/{id}/confirm-argo-write [post]
+func (h *DeploymentHandler) ConfirmWrite(c *gin.Context) {
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	var req ConfirmArgoReceiptRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("请填写核验依据"))
+		return
+	}
+	record, err := h.svc.ConfirmDeploymentWrite(c.Request.Context(), c.Param("id"), middleware.GetUser(c), req.Reason, c.ClientIP())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, record)
+}
+
 // Resources
 //
 //	@Summary		部署运行时资源树
-//	@Description	实时返回该应用命名空间下 Deployment → Pod → Container 层级与状态（client-go 实时查询）
+//	@Description	实时返回该应用工作负载的 Deployment → Pod → Container 层级与状态（client-go 实时查询，仅本应用）
 //	@Tags			部署
 //	@Produce		json
 //	@Security		BearerAuth
@@ -295,7 +333,7 @@ func (h *DeploymentHandler) Resources(c *gin.Context) {
 // Events
 //
 //	@Summary		部署环境 Pod 事件
-//	@Description	返回部署环境命名空间内的事件（时间倒序），可用 pod 参数过滤指定 Pod
+//	@Description	返回部署应用工作负载的事件（时间倒序，仅本应用 Deployment 与 Pod），可用 pod 参数过滤指定 Pod
 //	@Tags			部署
 //	@Produce		json
 //	@Security		BearerAuth

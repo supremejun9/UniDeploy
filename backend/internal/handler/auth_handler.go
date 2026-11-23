@@ -3,7 +3,6 @@ package handler
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -62,13 +61,13 @@ func (h *AuthHandler) SetWSTickets(s middleware.TicketStore) {
 }
 
 // permissionsOf 计算当前用户权限列表；未注入权限服务时返回 nil（前端回退内置角色映射）
-func (h *AuthHandler) permissionsOf(c *gin.Context, userID string, role string) []string {
+func (h *AuthHandler) permissionsOf(c *gin.Context, userID string) []string {
 	if h.perms == nil {
 		return nil
 	}
-	perms, err := h.perms.PermissionList(c.Request.Context(), userID, role)
+	perms, err := h.perms.PermissionList(c.Request.Context(), userID)
 	if err != nil {
-		return nil
+		return []string{}
 	}
 	return perms
 }
@@ -119,7 +118,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	h.setSessionCookie(c, result.Token)
 	response.OK(c, gin.H{
 		"user":        result.User,
-		"permissions": h.permissionsOf(c, result.User.ID, result.User.Role),
+		"permissions": h.permissionsOf(c, result.User.ID),
 	})
 }
 
@@ -250,7 +249,7 @@ func (h *AuthHandler) Profile(c *gin.Context) {
 	}
 	response.OK(c, gin.H{
 		"user":        profile,
-		"permissions": h.permissionsOf(c, profile.ID, profile.Role),
+		"permissions": h.permissionsOf(c, profile.ID),
 	})
 }
 
@@ -310,11 +309,11 @@ func (h *AuthHandler) OAuth2Login(c *gin.Context) {
 // OAuth2Callback
 //
 //	@Summary		OAuth2 回调
-//	@Description	身份提供方回调：校验 state、交换 Token、同步/创建用户，随后携带 token 重定向到前端 /oauth2/callback
+//	@Description	身份提供方回调：校验 state、交换 Token、同步/创建用户，写入会话 Cookie 后重定向到前端 /oauth2/callback
 //	@Tags			认证
 //	@Param			code	query		string	true	"授权码"
 //	@Param			state	query		string	true	"防 CSRF state"
-//	@Success		302		{string}	string	"重定向到前端回调页（#token=...）"
+//	@Success		302		{string}	string	"重定向到前端回调页（会话经 HttpOnly Cookie 下发）"
 //	@Failure		302		{string}	string	"失败时重定向到前端回调页（#error=...）"
 //	@Router			/api/v1/auth/oauth2/callback [get]
 func (h *AuthHandler) OAuth2Callback(c *gin.Context) {
@@ -347,12 +346,9 @@ func (h *AuthHandler) OAuth2Callback(c *gin.Context) {
 		}))
 		return
 	}
-	// 会话凭证经 HttpOnly Cookie 下发；fragment 只携带展示用用户信息（不含 token）
+	// 会话凭证经 HttpOnly Cookie 下发；URL 不携带用户信息（会留在浏览器历史），前端回调页读 profile
 	h.setSessionCookie(c, result.Token)
-	userJSON, _ := json.Marshal(result.User)
-	c.Redirect(http.StatusFound, frontend+"/oauth2/callback#"+encodeFragment(map[string]string{
-		"user": string(userJSON),
-	}))
+	c.Redirect(http.StatusFound, frontend+"/oauth2/callback")
 }
 
 // PublicConfig

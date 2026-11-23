@@ -17,6 +17,7 @@ const (
 	LabelManagedByValue   = "unideploy"
 	LabelTakeover         = "unideploy.io/takeover"
 	LabelSourceDeployment = "unideploy.io/source-deployment"
+	LabelTakeoverItem     = "unideploy.io/takeover-item"
 )
 
 // ArgoAppConfig 接管 Application 配置（单 source 形态，与平台 GitOps 应用一致）
@@ -36,6 +37,7 @@ type ArgoAppConfig struct {
 	AppName string
 	// ValuesPath 应用 values 在模板仓中的路径（apps/<env>/<app>/values.yaml）
 	ValuesPath string
+	ItemID     string
 }
 
 // RenderTakeoverApplication 渲染接管 Application manifest（确定性：同配置同输出）。
@@ -74,6 +76,9 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 	labels[LabelManagedBy] = LabelManagedByValue
 	labels[LabelTakeover] = "true"
 	labels[LabelSourceDeployment] = cfg.AppName
+	if cfg.ItemID != "" {
+		labels[LabelTakeoverItem] = cfg.ItemID
+	}
 	return manifest, nil
 }
 
@@ -81,10 +86,7 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 type ArgoAppManager interface {
 	// Has Application 是否存在（project 用于 ArgoCD 项目级存在性判定）
 	Has(ctx context.Context, name string, project string) (bool, error)
-	// Create 创建 Application（并发竞态下已存在时由底层报冲突，Ensure 侧按续管处理）
 	Create(ctx context.Context, manifest map[string]any) error
-	// Delete 删除 Application（不存在不报错）
-	Delete(ctx context.Context, name string) error
 }
 
 // EnsureTakeoverApplication 只创建 Application，不触发 Sync，也不开启 automated。
@@ -109,11 +111,4 @@ func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg Argo
 		return fmt.Errorf("创建 Application 失败: %w", err)
 	}
 	return nil
-}
-
-// RollbackTakeoverApplication 回滚单个应用的 ArgoCD Application。
-// 不经 project 过滤的存在性预检：存量应用可能挂在旧项目（zh）下，按环境名查询
-// 会误判不存在造成残留；Delete 对不存在的应用幂等（适配层 404 → nil），直接删除
-func RollbackTakeoverApplication(ctx context.Context, mgr ArgoAppManager, appName string) error {
-	return mgr.Delete(ctx, appName)
 }

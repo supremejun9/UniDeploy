@@ -131,7 +131,9 @@ func TestEngineRetryBumpsAttempt(t *testing.T) {
 	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusFailed {
 		t.Fatalf("首跑 status = %q, want failed", got)
 	}
-	// 重试：failed run 再次 Run
+	if ok, err := f.store.PrepareRunRetry(context.Background(), f.runID); err != nil || !ok {
+		t.Fatalf("PrepareRunRetry = (%v, %v)", ok, err)
+	}
 	if err := f.engine.Run(context.Background(), f.runID); err != nil {
 		t.Fatalf("重试 Run() error = %v", err)
 	}

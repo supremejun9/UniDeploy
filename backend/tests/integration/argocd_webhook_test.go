@@ -6,17 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
+	"github.com/unideploy/unideploy/internal/service"
 )
 
-// waitDeploymentStarted 轮询等待后台链开始执行（started_at 落库）。批次 3 异步化后
-// 受理即返回 pending，后台链写入 started_at 之前的 webhook 属部署前残留状态，
-// 服务端会正确跳过——测试须等真正开跑后再推送
+// waitDeploymentStarted 等待后台领取，不代表外部写入已确认。
 func waitDeploymentStarted(t *testing.T, id string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -35,60 +34,52 @@ func waitDeploymentStarted(t *testing.T, id string) {
 	}
 }
 
+func waitDeploymentApplied(t *testing.T, id string) model.DeploymentRecord {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		rec := deploymentStatusByID(t, id)
+		if rec.AppliedAt != nil {
+			return rec
+		}
+		if rec.FinishedAt != nil || time.Now().After(deadline) {
+			t.Fatalf("部署写入未确认: %s (状态 %s，详情 %s)", id, rec.Status, rec.Description)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestArgoCDWebhook(t *testing.T) {
-	server := newTestServer(t, withWebhookToken("whs-secret"))
-	var mu sync.Mutex
-	applications := make(map[string]map[string]any)
-	written := make(chan struct{}, 2)
+	server := newTestServer(t, withWebhookToken("whs-secret"), withDeploySvcHook(func(svc *service.DeploymentService) {
+		svc.SetPollingGate(func() bool { return false })
+	}))
+	type liveState struct{ health, tag string }
+	var live atomic.Pointer[liveState]
+	live.Store(&liveState{health: "Healthy", tag: "v1.2.2"})
+	store := newFakeArgoAppStore()
 	argocdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		mu.Lock()
-		defer mu.Unlock()
+		name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/applications":
-			var application map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&application); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			metadata := application["metadata"].(map[string]any)
-			applications[metadata["name"].(string)] = application
-			written <- struct{}{}
-			w.WriteHeader(http.StatusCreated)
-		case r.Method == http.MethodPut:
-			var application map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&application); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
-			applications[name] = application
-			written <- struct{}{}
-			_, _ = w.Write([]byte(`{}`))
+			store.create(w, r)
+		case r.Method == http.MethodPatch:
+			store.patch(w, r, name)
+		case r.Method == http.MethodGet && strings.HasSuffix(name, "/resource-tree"):
+			_, _ = w.Write([]byte(`{"nodes":[]}`))
 		case r.Method == http.MethodGet:
-			name := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
-			application, ok := applications[name]
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			// E5-4 发现 41：收敛需 live 镜像列表命中目标 tag，GET 按已提交 manifest 回填
-			status, _ := application["status"].(map[string]any)
-			application["status"] = withLiveImages(status, application)
-			_ = json.NewEncoder(w).Encode(application)
+			state := live.Load()
+			store.get(w, r, name, map[string]any{
+				"health":  map[string]string{"status": state.health},
+				"sync":    map[string]string{"status": "Synced"},
+				"summary": map[string]any{"images": []string{"registry.example.com/team/app:" + state.tag}},
+			})
 		default:
-			_, _ = w.Write([]byte(`{}`))
+			t.Errorf("unexpected ArgoCD request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	}))
 	t.Cleanup(argocdSrv.Close)
-	waitWritten := func() {
-		t.Helper()
-		select {
-		case <-written:
-		case <-time.After(10 * time.Second):
-			t.Fatal("ArgoCD 应用清单未在 10 秒内写入")
-		}
-	}
 	// 应用/环境名带运行内唯一后缀：-count=N 重跑时固定名会撞共享库唯一约束
 	uniq := fmt.Sprintf("%d", time.Now().UnixNano())
 	appID, envID := createAppAndEnv(t, server, "webhook-svc-"+uniq, "staging-wh-"+uniq, argocdSrv.URL)
@@ -106,41 +97,39 @@ func TestArgoCDWebhook(t *testing.T) {
 		t.Fatalf("解析部署记录失败: %v", err)
 	}
 
-	t.Run("错误令牌返回 401", func(t *testing.T) {
+	sendWebhook := func(t *testing.T, name, health, token string) *httptest.ResponseRecorder {
+		t.Helper()
 		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
 			"type": "ApplicationStatusChanged",
 			"application": map[string]any{
-				"metadata": map[string]any{"name": record.Name},
+				"metadata": map[string]any{"name": name},
 				"status": map[string]any{
-					"health": map[string]any{"status": "Healthy"},
+					"health": map[string]any{"status": health},
 					"sync":   map[string]any{"status": "Synced"},
 				},
 			},
-		}, "wrong-token")
-		w := doRawRequest(t, server, req)
-		if w.Code != http.StatusUnauthorized {
+		}, token)
+		return doRawRequest(t, server, req)
+	}
+
+	t.Run("错误令牌返回 401", func(t *testing.T) {
+		if w := sendWebhook(t, record.Name, "Healthy", "wrong-token"); w.Code != http.StatusUnauthorized {
 			t.Fatalf("期望 401，实际 %d", w.Code)
 		}
 	})
 
-	t.Run("Webhook 推送 Healthy+Synced 快速置为 success", func(t *testing.T) {
-		waitDeploymentStarted(t, record.ID)
-		waitWritten()
-		start := time.Now()
-		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
-			"type": "ApplicationStatusChanged",
-			"application": map[string]any{
-				"metadata": map[string]any{"name": record.Name},
-				"status": map[string]any{
-					"health": map[string]any{"status": "Healthy"},
-					"sync":   map[string]any{"status": "Synced"},
-				},
-			},
-		}, "whs-secret")
-		w := doRawRequest(t, server, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("期望 200，实际 %d，响应: %s", w.Code, w.Body.String())
+	t.Run("旧镜像 Healthy 不推进终态", func(t *testing.T) {
+		waitDeploymentApplied(t, record.ID)
+		requireEnvelope(t, sendWebhook(t, record.Name, "Healthy", "whs-secret"), http.StatusOK, 0)
+		rec := deploymentStatusByID(t, record.ID)
+		if rec.Status != model.DeploymentStatusRunning || rec.FinishedAt != nil {
+			t.Fatalf("旧镜像仍在运行，不应收敛终态，实际 %s", rec.Status)
 		}
+	})
+
+	t.Run("以目标镜像的实时 Healthy 为准", func(t *testing.T) {
+		live.Store(&liveState{health: "Healthy", tag: "v1.2.3"})
+		requireEnvelope(t, sendWebhook(t, record.Name, "Degraded", "whs-secret"), http.StatusOK, 0)
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+record.ID+"/status", developerTok, nil), http.StatusOK, 0)
 		var result struct {
 			Record struct {
@@ -152,18 +141,12 @@ func TestArgoCDWebhook(t *testing.T) {
 		if err := json.Unmarshal(env.Data, &result); err != nil {
 			t.Fatalf("解析状态失败: %v", err)
 		}
-		if result.Record.Status != "success" {
-			t.Fatalf("Webhook 后状态应为 success，实际 %s", result.Record.Status)
-		}
-		if result.Record.DurationSeconds == nil {
-			t.Fatal("Webhook 终态应写入 duration_seconds")
-		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("Webhook 处理应 <2s，实际 %v", elapsed)
+		if result.Record.Status != model.DeploymentStatusSuccess || result.Record.DurationSeconds == nil || result.Record.FinishedAt == nil {
+			t.Fatalf("应按回读结果收敛为 success 并记录耗时，实际 %+v", result.Record)
 		}
 	})
 
-	t.Run("Webhook 推送 Degraded 置为 failed", func(t *testing.T) {
+	t.Run("以目标镜像的实时 Degraded 为准", func(t *testing.T) {
 		env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
 			"application_id": appID,
 			"environment_id": envID,
@@ -173,31 +156,14 @@ func TestArgoCDWebhook(t *testing.T) {
 			ID   string `json:"id"`
 			Name string `json:"argocd_application_name"`
 		}
-		_ = json.Unmarshal(env.Data, &rec)
-		waitDeploymentStarted(t, rec.ID)
-		waitWritten()
-		req := httptestRequest(t, http.MethodPost, "/api/v1/webhooks/argocd", map[string]any{
-			"application": map[string]any{
-				"metadata": map[string]any{"name": rec.Name},
-				"status": map[string]any{
-					"health": map[string]any{"status": "Degraded"},
-					"sync":   map[string]any{"status": "Synced"},
-				},
-			},
-		}, "whs-secret")
-		w := doRawRequest(t, server, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("期望 200，实际 %d", w.Code)
+		if err := json.Unmarshal(env.Data, &rec); err != nil {
+			t.Fatalf("解析部署记录失败: %v", err)
 		}
-		env2 := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+rec.ID+"/status", developerTok, nil), http.StatusOK, 0)
-		var result struct {
-			Record struct {
-				Status string `json:"status"`
-			} `json:"record"`
-		}
-		_ = json.Unmarshal(env2.Data, &result)
-		if result.Record.Status != "failed" {
-			t.Fatalf("Degraded 后状态应为 failed，实际 %s", result.Record.Status)
+		waitDeploymentApplied(t, rec.ID)
+		live.Store(&liveState{health: "Degraded", tag: "v1.2.4"})
+		requireEnvelope(t, sendWebhook(t, rec.Name, "Healthy", "whs-secret"), http.StatusOK, 0)
+		if got := deploymentStatusByID(t, rec.ID); got.Status != model.DeploymentStatusFailed || got.FinishedAt == nil {
+			t.Fatalf("应按回读结果收敛为 failed，实际 %s", got.Status)
 		}
 	})
 }

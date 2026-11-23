@@ -3,150 +3,199 @@ package service
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
-	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
 )
 
-// SyncItem accepts one explicitly confirmed sync. The claim is atomic so two
-// clicks, processes, or retries cannot start parallel ArgoCD operations.
 func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.TakeoverItem, error) {
 	item, err := s.takeoverRepo.FindItemByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if item.Status != model.TakeoverStatusSuccess || item.ArgoCDAppName == "" || (item.SyncStatus != "pending" && item.SyncStatus != "failed") {
-		return nil, errx.Conflict("仅已接管且未同步的应用可以手动同步")
+	if item.GraduatedAt != nil || item.Status != model.TakeoverStatusSuccess || item.ApplicationID == "" || item.CleanupTarget != nil ||
+		(item.SyncStatus != model.TakeoverSyncPending && item.SyncStatus != model.TakeoverSyncFailed) {
+		return nil, errx.Conflict("仅已登记且未在清理的接管应用可以手动同步；结果未知时不得重发")
 	}
-	task, err := s.takeoverRepo.FindTaskByID(ctx, item.TaskID)
+	env, client, err := s.takeoverOperationEnvironment(ctx, item)
 	if err != nil {
 		return nil, err
 	}
-	env, err := s.envRepo.FindByID(ctx, task.EnvID)
+	if _, err := takeoverSyncPreflight(ctx, client, item, env); err != nil {
+		return nil, err
+	}
+	binding := repository.TakeoverItemBinding(item)
+	git, project, err := s.takeoverGitClient(ctx, binding.RepoURL)
 	if err != nil {
 		return nil, err
 	}
-	if env.RequireApproval {
-		return nil, errx.Forbidden("该环境要求部署审批，不能直接执行同步")
-	}
-	argo := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
-	live, err := argo.GetApplication(ctx, item.ArgoCDAppName)
+	paths, err := takeover.BoundAppFilePaths(env.Name, item.AppName, binding.ValuesPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 ArgoCD Application 失败: %w", err)
+		return nil, errx.Conflict("接管 values 路径与登记不一致，未同步")
 	}
-	binding, err := takeoverBinding(live, item, task.EnvID, env.Name)
-	if err != nil {
-		return nil, err
-	}
-	if binding.Project != "zh" && binding.Project != env.Name {
-		// zh 为存量接管应用的历史项目；平台与接管应用统一按环境名派生 project
-		return nil, errx.Conflict("Application 项目与接管配置不一致，未同步")
-	}
-	spec, _ := live["spec"].(map[string]any)
-	policy, _ := spec["syncPolicy"].(map[string]any)
-	if _, enabled := policy["automated"]; enabled {
-		return nil, errx.Conflict("Application 已开启自动同步，请先核对同步策略")
-	}
-	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
-	if err != nil {
-		return nil, err
-	}
-	if repo.URL != binding.RepoURL || repo.DefaultBranch != binding.Revision {
-		return nil, errx.Conflict("当前模板仓库与 Application 来源不一致，未同步")
-	}
-	project, err := gitlab.ParseProjectID(repo.URL)
-	if err != nil {
-		return nil, err
-	}
-	git := gitlab.NewClient(repo.URL, repo.Token)
-	// 按绑定实际 values 目录检查三件套（存量 apps/<app>/ 与新 apps/<env>/<app>/ 均兼容）
-	dir := strings.TrimSuffix(binding.ValuesPath, "values.yaml")
-	for _, name := range []string{"Chart.yaml", "values.yaml", "meta.yaml"} {
-		path := dir + name
+	for _, path := range paths {
 		if _, err := git.GetFile(ctx, project, path, binding.Revision); err != nil {
 			return nil, fmt.Errorf("确认 GitOps 清单 %s 失败: %w", path, err)
 		}
 	}
-	claimed, err := s.takeoverRepo.ClaimItemSync(ctx, id)
-	if err != nil {
+	requestID := model.NewUUID()
+	if err := s.takeoverRepo.ClaimItemSync(ctx, item, binding, requestID); err != nil {
 		return nil, err
 	}
-	if !claimed {
-		return nil, errx.Conflict("同步已由其他请求启动，请刷新页面")
-	}
-	item.SyncStatus = "syncing"
-	item.SyncError = ""
-	go s.runItemSync(id, env.ArgoCDURL, env.ArgoCDToken, item.ArgoCDAppName)
+	item.SyncStatus, item.SyncError, item.SyncRequestID = model.TakeoverSyncRunning, "", requestID
+	go s.runItemSync(context.WithoutCancel(ctx), *item)
 	return item, nil
 }
 
-func (s *TakeoverService) runItemSync(id, url, token, appName string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
-	defer cancel()
-	client := argocd.NewClient(url, token)
-	finish := func(status, message string, at *time.Time) {
-		persistCtx, persistCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer persistCancel()
-		if err := s.takeoverRepo.FinishItemSync(persistCtx, id, status, message, at); err != nil {
-			logger.L.Error("保存接管同步状态失败", zap.String("item_id", id), zap.Error(err))
-		}
+func takeoverSyncPreflight(ctx context.Context, client *argocd.Client, item *model.TakeoverItem, env *model.Environment) (map[string]any, error) {
+	if env.RequireApproval {
+		return nil, errx.Forbidden("该环境要求部署审批，不能直接执行同步")
 	}
-	before, err := client.GetApplication(ctx, appName)
+	live, err := readBoundTakeoverApp(ctx, client, item, env)
 	if err != nil {
-		finish("failed", "同步前读取 ArgoCD 状态失败: "+err.Error(), nil)
+		return nil, err
+	}
+	spec, _ := live["spec"].(map[string]any)
+	policy, _ := spec["syncPolicy"].(map[string]any)
+	if _, enabled := policy["automated"]; enabled || takeoverArgoOperationActive(live) {
+		return nil, errx.Conflict("Application 已开启自动同步或另有操作进行中，未同步")
+	}
+	return live, nil
+}
+
+func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverItem) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	finish := func(status, message string, at *time.Time) {
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer persistCancel()
+		if err := s.takeoverRepo.FinishItemSync(persistCtx, item.ID, item.SyncRequestID, model.TakeoverSyncRunning, status, message, at); err != nil {
+			logger.L.Error("保存接管同步状态失败", zap.String("item_id", item.ID), zap.Error(err))
+		}
+	}
+	env, client, err := s.takeoverOperationEnvironment(ctx, &item)
+	if err == nil {
+		_, err = takeoverSyncPreflight(ctx, client, &item, env)
+	}
+	if err != nil {
+		finish(model.TakeoverSyncFailed, "同步未发送："+err.Error(), nil)
 		return
 	}
-	previousOperation := applicationOperationStart(before)
-	if err := client.SyncApplication(ctx, appName); err != nil {
-		finish("failed", "ArgoCD Sync 请求失败: "+err.Error(), nil)
+	if err := s.takeoverRepo.MarkItemSyncDispatched(ctx, item.ID, item.SyncRequestID); err != nil {
+		logger.L.Error("保存接管同步发送标记失败", zap.String("item_id", item.ID), zap.Error(err))
 		return
 	}
+	sendErr := client.SyncApplicationTracked(ctx, item.ArgoCDAppName, item.ArgoProject, item.SyncRequestID)
+	if sendErr != nil {
+		logger.L.Warn("接管同步发送结果未确认", zap.String("item_id", item.ID), zap.Error(sendErr))
+	}
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
 	for {
-		live, err := client.GetApplication(ctx, appName)
-		if err != nil {
-			finish("failed", "查询 ArgoCD 同步状态失败: "+err.Error(), nil)
-			return
+		if live, err := readBoundTakeoverApp(ctx, client, &item, env); err == nil {
+			if status, message, at := takeoverSyncResult(live, item.SyncRequestID); status != "" {
+				finish(status, message, at)
+				return
+			}
 		}
-		state, _ := live["status"].(map[string]any)
-		operation, _ := state["operationState"].(map[string]any)
-		phase, _ := operation["phase"].(string)
-		sync, _ := state["sync"].(map[string]any)
-		syncStatus, _ := sync["status"].(string)
-		// ArgoCD retains the preceding operationState. A retry must not take
-		// the preceding success/failure as the result of this click.
-		currentOperation := applicationOperationStart(live)
-		freshOperation := currentOperation != "" && currentOperation != previousOperation
-		if freshOperation && phase == "Succeeded" && syncStatus == "Synced" {
-			now := time.Now()
-			finish("synced", "", &now)
-			return
-		}
-		if freshOperation && (phase == "Failed" || phase == "Error") {
-			finish("failed", "ArgoCD 同步失败，请在 ArgoCD 中查看操作详情", nil)
-			return
-		}
-		if ctx.Err() != nil {
-			finish("failed", "同步状态等待超时，请在 ArgoCD 中核对后重试", nil)
-			return
+		if sendErr != nil {
+			break
 		}
 		select {
 		case <-ctx.Done():
-			finish("failed", "同步状态等待超时，请在 ArgoCD 中核对后重试", nil)
+			finish(model.TakeoverSyncUnknown, "未确认本次 ArgoCD 同步结果，平台仅回查，不会重发", nil)
 			return
-		case <-time.After(3 * time.Second):
+		case <-ticker.C:
 		}
 	}
+	finish(model.TakeoverSyncUnknown, "未确认 ArgoCD 是否受理本次同步，平台仅回查，不会重发", nil)
 }
 
-func applicationOperationStart(app map[string]any) string {
-	state, _ := app["status"].(map[string]any)
-	operation, _ := state["operationState"].(map[string]any)
-	startedAt, _ := operation["startedAt"].(string)
-	return startedAt
+func takeoverSyncResult(app map[string]any, requestID string) (string, string, *time.Time) {
+	if requestID == "" {
+		return "", "", nil
+	}
+	status, _ := app["status"].(map[string]any)
+	state, _ := status["operationState"].(map[string]any)
+	operation, _ := state["operation"].(map[string]any)
+	infos, _ := operation["info"].([]any)
+	matches := 0
+	for _, raw := range infos {
+		info, _ := raw.(map[string]any)
+		if info["name"] == argocd.SyncRequestInfo {
+			if info["value"] != requestID {
+				return "", "", nil
+			}
+			matches++
+		}
+	}
+	if matches != 1 {
+		return "", "", nil
+	}
+	sync, _ := status["sync"].(map[string]any)
+	switch state["phase"] {
+	case "Succeeded":
+		if sync["status"] == "Synced" {
+			now := time.Now()
+			return model.TakeoverSyncDone, "", &now
+		}
+	case "Failed", "Error":
+		return model.TakeoverSyncFailed, "本次 ArgoCD 同步失败，请查看 ArgoCD 操作详情", nil
+	}
+	return "", "", nil
+}
+
+func takeoverArgoOperationActive(app map[string]any) bool {
+	meta, _ := app["metadata"].(map[string]any)
+	status, _ := app["status"].(map[string]any)
+	state, _ := status["operationState"].(map[string]any)
+	return meta["deletionTimestamp"] != nil || app["operation"] != nil || state["phase"] == "Running" || state["phase"] == "Terminating"
+}
+
+func (s *TakeoverService) RecoverStaleItemSync(ctx context.Context) error {
+	if err := s.takeoverRepo.RecoverStaleItemSync(ctx); err != nil {
+		return err
+	}
+	items, err := s.takeoverRepo.UnresolvedItemSyncs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		claimed, err := s.takeoverRepo.ClaimSyncProbe(ctx, item)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			continue
+		}
+		s.probeItemSync(ctx, &item)
+	}
+	return nil
+}
+
+func (s *TakeoverService) probeItemSync(ctx context.Context, item *model.TakeoverItem) {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	env, client, err := s.takeoverOperationEnvironment(probeCtx, item)
+	if err != nil {
+		return
+	}
+	live, err := readBoundTakeoverApp(probeCtx, client, item, env)
+	if err != nil {
+		return
+	}
+	if status, message, at := takeoverSyncResult(live, item.SyncRequestID); status != "" {
+		if err := s.takeoverRepo.FinishItemSync(ctx, item.ID, item.SyncRequestID, model.TakeoverSyncUnknown, status, message, at); err != nil {
+			logger.L.Error("保存接管同步回查结果失败", zap.String("item_id", item.ID), zap.Error(err))
+		}
+	}
 }

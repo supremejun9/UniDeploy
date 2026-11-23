@@ -2,6 +2,7 @@ package executors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -97,6 +98,9 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 			if err != nil {
 				continue // 读失败不判死，下一轮重试
 			}
+			if a.Attempt != tc.Attempt {
+				return model.ErrApprovalNotCurrent
+			}
 			switch a.Status {
 			case model.ApprovalStatusApproved:
 				e.reportApproved(tc, a)
@@ -105,67 +109,36 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 				return fmt.Errorf("审批被拒绝（%s）", approvalRejectSummary(a))
 			case model.ApprovalStatusExpired:
 				return fmt.Errorf("审批超时未处理（截止 %s）", a.ExpiresAt.Format("2006-01-02 15:04:05"))
-			default:
-				// pending 且已过截止时间：先落 expired 终态再报错（超时判定看 expires_at）
-				if time.Now().After(a.ExpiresAt) {
-					_, _ = e.approvals.Expire(ctx, a.ID, time.Now())
-					return fmt.Errorf("审批超时未处理（截止 %s）", a.ExpiresAt.Format("2006-01-02 15:04:05"))
+			case model.ApprovalStatusPending:
+				if !a.ExpiresAt.After(time.Now()) {
+					expired, err := e.approvals.ExpireForAttempt(ctx, a, tc.Lease)
+					if errors.Is(err, pipeline.ErrLeaseLost) || errors.Is(err, model.ErrApprovalNotCurrent) {
+						return err
+					}
+					if expired {
+						return fmt.Errorf("审批超时未处理（截止 %s）", a.ExpiresAt.Format("2006-01-02 15:04:05"))
+					}
 				}
 			}
 		}
 	}
 }
 
-// ensureApproval 幂等获取审批单（发现 40 修订复用口径）：
-//   - 审批单 pending：继续等待（重启重放衔接 / 崩溃窗口 external_ref 未落库）
-//   - 审批单已终态且节点行 external_ref 命中单据 ID：同一次执行的恢复重放，
-//     按终态快返，不重复建单
-//   - 审批单已终态且 ref 不命中（失败重试已清 external_ref、attempt+1）：
-//     重试不沿用上一轮审批决策，原单重置为 pending 重新开放并重发审批通知
-//     （node_run_id 唯一约束下复用同一行，保留单据连续性）
-//
-// 复用/重置路径均回写 SetExternalRef，重试清空后的审批单关联不丢失。
-// 新建单成功后入队审批申请通知（复用既有单不重发，避免重启重放重复打扰审批人）
 func (e *ApprovalExecutor) ensureApproval(ctx context.Context, tc *pipeline.TaskContext, approvers []string, timeoutHours int) (*model.PipelineApproval, error) {
-	expiresAt := time.Now().Add(time.Duration(timeoutHours) * time.Hour)
-	existing, err := e.approvals.FindByNodeRunID(ctx, tc.NodeRunID.String())
-	if err == nil {
-		sameExecution := existing.Status == model.ApprovalStatusPending
-		if !sameExecution {
-			node, nerr := e.pipelines.FindRunNodeByID(ctx, tc.NodeRunID.String())
-			if nerr != nil {
-				// 归属轮次无法判定时显式失败：盲目重置会把已通过的审批单打回 pending
-				return nil, fmt.Errorf("读取节点运行行失败，无法判定审批单归属轮次: %w", nerr)
-			}
-			sameExecution = node.ExternalRef == existing.ID
-		}
-		if sameExecution {
-			tc.SetExternalRef(existing.ID)
-			tc.WriteLog("复用既有审批单（重启恢复）")
-			return existing, nil
-		}
-		if _, rerr := e.approvals.ResetPending(ctx, existing.ID, expiresAt); rerr != nil {
-			return nil, fmt.Errorf("重置审批单失败: %w", rerr)
-		}
-		existing.Status = model.ApprovalStatusPending
-		existing.ExpiresAt = expiresAt
-		tc.SetExternalRef(existing.ID)
-		tc.WriteLog("重试不沿用上一轮审批决策，审批单已重新开放")
-		e.notifyApprovers(ctx, tc, approvers, existing)
-		return existing, nil
-	}
-	approval := &model.PipelineApproval{
-		RunID:     tc.RunID.String(),
-		NodeRunID: tc.NodeRunID.String(),
-		Approvers: model.StringList(approvers),
-		ExpiresAt: expiresAt,
-	}
-	if err := e.approvals.Create(ctx, approval); err != nil {
-		return nil, fmt.Errorf("创建审批单失败: %w", err)
+	approval, opened, err := e.approvals.OpenForAttempt(ctx, &model.PipelineApproval{
+		RunID: tc.RunID.String(), NodeRunID: tc.NodeRunID.String(), Attempt: tc.Attempt,
+		Approvers: model.StringList(approvers), ExpiresAt: time.Now().Add(time.Duration(timeoutHours) * time.Hour),
+	}, tc.Lease)
+	if err != nil {
+		return nil, fmt.Errorf("打开当前轮次审批单失败: %w", err)
 	}
 	tc.SetExternalRef(approval.ID)
-	tc.WriteLog(fmt.Sprintf("审批单已创建，审批人: %s，截止: %s",
-		strings.Join(approvers, ", "), approval.ExpiresAt.Format("2006-01-02 15:04:05")))
+	if !opened {
+		tc.WriteLog("复用当前轮次审批单（重启恢复）")
+		return approval, nil
+	}
+	tc.WriteLog(fmt.Sprintf("第 %d 轮审批已开放，审批人: %s，截止: %s",
+		tc.Attempt+1, strings.Join(approvers, ", "), approval.ExpiresAt.Format("2006-01-02 15:04:05")))
 	e.notifyApprovers(ctx, tc, approvers, approval)
 	return approval, nil
 }

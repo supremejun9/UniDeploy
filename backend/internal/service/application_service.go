@@ -12,11 +12,13 @@ import (
 
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitops"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"gorm.io/gorm"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 )
 
 // MaxAppNameLength 应用名称长度上限（RFC1123 标签最长 63 字符）
@@ -61,9 +63,7 @@ type ApplicationService struct {
 	// members 应用成员归属表（R01）：应用创建者自动写入 owner；
 	// 仅用于创建时的归属初始化，归属判定统一走 ApplicationMemberService
 	members *repository.ApplicationMemberRepository
-	// pipelines 流水线配置仓储（应用删除级联软删；未装配时跳过）
-	pipelines *repository.PipelineRepository
-	argo      ArgoCDClientFactory
+	argo    ArgoCDClientFactory
 	// gitOpsLocker GitOps 并发锁（可选装配）：values 编辑与初始化写入的
 	// 读-提交串行化。多副本部署必须装配 Redis 锁（gitops.NewLocker），
 	// 单副本可装配进程内 Mutex；未装配时仅靠 last_commit_id 乐观锁兜底
@@ -79,9 +79,6 @@ type ApplicationService struct {
 	// takeovers 接管仓储（可选装配）：毕业（归属转移）单事务落库；
 	// 未装配时毕业入口报错（防静默放行）
 	takeovers *repository.TakeoverRepository
-	// takeoverExit 单应用退出接管的资源清理回调（可选装配，main 指向 TakeoverService）：
-	// registered 两段式删除第二段删绑定 ArgoCD/模板仓文件；未装配时 cleanup 删除拒绝
-	takeoverExit func(context.Context, *model.Application) error
 	// events 平台事件总线（可选装配）：毕业发布 takeover.graduated 审计留痕
 	events *repository.PlatformEventRepository
 	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
@@ -129,11 +126,6 @@ func (s *ApplicationService) SetBuildTemplateRepository(templates *repository.Bu
 // SetTakeoverRepository 装配接管仓储（main.go 可选装配，毕业落库依赖）
 func (s *ApplicationService) SetTakeoverRepository(takeovers *repository.TakeoverRepository) {
 	s.takeovers = takeovers
-}
-
-// SetTakeoverExit 装配单应用退出接管的资源清理回调（main.go 指向 TakeoverService.ExitRegistration）
-func (s *ApplicationService) SetTakeoverExit(f func(context.Context, *model.Application) error) {
-	s.takeoverExit = f
 }
 
 // SetPlatformEvents 装配平台事件总线（main.go 可选装配，毕业审计留痕依赖）
@@ -417,10 +409,44 @@ func (s *ApplicationService) ListOptions(ctx context.Context, memberUserID strin
 	return s.apps.ListOptions(ctx, memberUserID, memberIsAdmin)
 }
 
+const appWriteReleaseGrace = 20 * time.Second
+
+func claimApplicationWrite(ctx context.Context, apps *repository.ApplicationRepository, id string, deadline time.Time, allowActiveDeployment bool) (time.Time, func(), error) {
+	until := deadline.Add(appWriteReleaseGrace).Truncate(time.Microsecond)
+	if err := apps.ClaimExternalWrite(ctx, id, until, allowActiveDeployment); err != nil {
+		return time.Time{}, nil, err
+	}
+	return until, func() {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := apps.ReleaseExternalWrite(releaseCtx, id, until); err != nil {
+			logger.WithCtx(releaseCtx).Warn("释放应用写入领取失败", zap.String("application", id), zap.Error(err))
+		}
+	}, nil
+}
+
 func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApplicationInput) (*model.Application, error) {
 	if in.DefaultReplicas != nil || in.CPULimit != nil || in.MemoryLimit != nil {
 		return nil, errx.Validation("副本数和资源限制请通过部署配置表单修改并同步到 Git YAML")
 	}
+	const saveBudget = 20 * time.Second
+	const refreshBudget = 2 * time.Minute
+	deadline := time.Now().Add(saveBudget)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if in.RegistryCredentialID != nil && s.pullSecretRefresher != nil {
+		deadline = deadline.Add(refreshBudget)
+	}
+	until, release, err := claimApplicationWrite(ctx, s.apps, id, deadline, false)
+	if err != nil {
+		return nil, err
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			release()
+		}
+	}()
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -454,7 +480,9 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	if in.GitRepo != nil {
 		gitRepo := strings.TrimSpace(*in.GitRepo)
-		if gitRepo == "" && app.Takeover == nil {
+		// 接管与 GitOps 托管（含毕业后纯镜像）应用允许无源码仓库：
+		// 部署走镜像 Tag，源码构建在缺仓库时由构建入口明确报错
+		if gitRepo == "" && app.Takeover == nil && app.GitOps == nil {
 			return nil, errx.Validation("Git 仓库地址不能为空")
 		}
 		app.GitRepo = gitRepo
@@ -504,96 +532,28 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
 		return nil, errx.Validation(err.Error())
 	}
-	if err := s.apps.Update(ctx, app); err != nil {
+	if err := s.apps.Update(ctx, app, until); err != nil {
 		return nil, err
 	}
-	// 换绑凭证后各环境存量 Secret 仍是旧凭证内容，旧账号吊销即拉取失败：
-	// 保存已生效，刷新失败仅告警（不回滚换绑，环境随下次部署收敛）
-	if credentialChanged && s.pullSecretRefresher != nil {
-		s.pullSecretRefresher(ctx, app)
+	if refresh := s.pullSecretRefresher; credentialChanged && app.RegistryCredentialID != "" && refresh != nil {
+		saved := *app
+		refreshDeadline := time.Now().Add(refreshBudget)
+		if deadline.Before(refreshDeadline) {
+			refreshDeadline = deadline
+		}
+		transferred = true
+		// 写入领取随后台刷新移交，不能在 HTTP 响应返回时释放。
+		goSafe("refresh-registry-pull-secrets", func() {
+			defer release()
+			refreshCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), refreshDeadline)
+			defer cancel()
+			if refreshCtx.Err() == nil {
+				refresh(refreshCtx, &saved)
+			}
+		})
 	}
 	s.loadDeploymentConfig(ctx, app)
 	return app, nil
-}
-
-// Delete 两段式删除应用：
-// 第一段（cleanup_argo=false）不触 ArgoCD，应用与成员/流水线级联软删；
-// 第二段（cleanup_argo=true）先逐环境删除在管 ArgoCD Application 再软删
-func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApplicationInput) error {
-	app, err := s.apps.FindByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, model.ErrApplicationNotFound) {
-			return errx.NotFound("应用不存在")
-		}
-		return err
-	}
-	if app.Takeover != nil {
-		// registered：勾选清理时先退出接管（删绑定 ArgoCD Application + 模板仓
-		// values 三件套，共享 chart 不删），任一失败即中止、应用保持未删可重试；
-		// 不勾清理则与普通应用同语义软删（ArgoCD/模板仓资源留孤儿，前端弹窗明示）；
-		// rolled_back：外部资源已清理，删除记录以释放应用名（允许重新接管）
-		if app.Takeover.Status == model.TakeoverBindingStatusRegistered && in.CleanupArgo {
-			if s.takeoverExit == nil {
-				return errx.ServiceUnavailable("接管退出清理未装配，应用未删除")
-			}
-			if err := s.takeoverExit(ctx, app); err != nil {
-				return err
-			}
-		}
-	}
-	// 两段式第二段：勾选清理时先删各环境在管 ArgoCD Application；
-	// 任一失败即中止，应用保持未删，用户处理后可重试
-	if in.CleanupArgo {
-		if err := s.cleanupArgoApplications(ctx, app); err != nil {
-			return err
-		}
-	}
-	if err := s.apps.Delete(ctx, id); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errx.NotFound("应用不存在")
-		}
-		return err
-	}
-	// 级联软删关联配置（成员/流水线），避免孤儿记录
-	_ = s.members.DeleteByApplication(ctx, id)
-	if s.pipelines != nil {
-		_ = s.pipelines.DeleteByApplication(ctx, id)
-	}
-	return nil
-}
-
-// cleanupArgoApplications 逐环境删除应用在管 ArgoCD Application（尽力逐个，任一失败即中止，
-// 应用保持未删，用户可重试）；环境不可读取时中止，ArgoCD 404 视为已清理
-func (s *ApplicationService) cleanupArgoApplications(ctx context.Context, app *model.Application) error {
-	rows, err := s.deploys.ListArgoNamesByApplication(ctx, app.ID)
-	if err != nil {
-		return err
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	if s.argo == nil {
-		return errx.ServiceUnavailable("ArgoCD 服务未配置，应用未删除")
-	}
-	envCache := map[string]*model.Environment{}
-	for _, r := range rows {
-		env, ok := envCache[r.EnvironmentID]
-		if !ok {
-			e, err := s.envs.FindByID(ctx, r.EnvironmentID)
-			if err != nil {
-				return errx.Conflict("无法读取 ArgoCD 应用所属环境，应用未删除，请恢复环境后重试")
-			}
-			env = e
-			envCache[r.EnvironmentID] = env
-		}
-		if env == nil {
-			continue
-		}
-		if err := s.argo(env).DeleteApplicationPreservingResources(ctx, r.Name); err != nil && !errors.Is(err, argocd.ErrApplicationNotFound) {
-			return errx.Conflict("清理 ArgoCD Application 失败（" + r.Name + "），应用未删除，请处理后重试: " + err.Error())
-		}
-	}
-	return nil
 }
 
 // ListImageTags 从应用的镜像仓库拉取 Tag 列表，按推送时间倒序，默认最多 50 个
@@ -687,41 +647,129 @@ func applicationRegistryURL(appURL, credentialURL string) (string, error) {
 
 func (s *ApplicationService) SetGitLabRepositories(r *repository.GitLabRepoRepository) { s.gitlabs = r }
 
-// SetPipelines 装配流水线仓储（应用删除级联软删；未装配时跳过）
-func (s *ApplicationService) SetPipelines(r *repository.PipelineRepository) { s.pipelines = r }
-
-// ManagedArgoApp 应用在管 ArgoCD Application（删除确认展示）
 type ManagedArgoApp struct {
 	Name            string `json:"name"`
+	Project         string `json:"project"`
 	EnvironmentID   string `json:"environment_id"`
 	EnvironmentName string `json:"environment_name"`
+	State           string `json:"state,omitempty"`
 }
 
-// DeleteApplicationInput 应用删除参数（两段式确认的第二段）
+type ApplicationDeletionPreview struct {
+	Items           []ManagedArgoApp `json:"items"`
+	Confirmation    string           `json:"confirmation"`
+	InProgress      bool             `json:"in_progress"`
+	CleanupGitFiles bool             `json:"cleanup_git_files"`
+}
+
 type DeleteApplicationInput struct {
-	// CleanupArgo 同时删除该应用在各环境的在管 ArgoCD Application（集群工作负载保留）
-	CleanupArgo bool `json:"cleanup_argo"`
+	CleanupArgo  bool
+	Confirmation string
+	Reason       string
+	User         middleware.CurrentUser
+	IP           string
 }
 
-// ManagedArgoApplications 列出应用在管 ArgoCD Application 清单（按部署记录聚合）
-func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id string) ([]ManagedArgoApp, error) {
-	if _, err := s.apps.FindByID(ctx, id); err != nil {
-		if errors.Is(err, model.ErrApplicationNotFound) {
-			return nil, errx.NotFound("应用不存在")
-		}
-		return nil, err
+func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id string) (*ApplicationDeletionPreview, error) {
+	plan, inProgress, err := s.apps.ApplicationDeletionPlan(ctx, id)
+	if errors.Is(err, model.ErrApplicationNotFound) {
+		return nil, errx.NotFound("应用不存在")
 	}
-	rows, err := s.deploys.ListArgoNamesByApplication(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ManagedArgoApp, 0, len(rows))
-	for _, r := range rows {
-		item := ManagedArgoApp{Name: r.Name, EnvironmentID: r.EnvironmentID}
-		if env, err := s.envs.FindByID(ctx, r.EnvironmentID); err == nil {
+	out := &ApplicationDeletionPreview{
+		Items: make([]ManagedArgoApp, 0, len(plan)), InProgress: inProgress,
+	}
+	if inProgress && len(plan) != 0 {
+		out.Confirmation = repository.DeletionPlanToken(id, plan)
+	}
+	for _, target := range plan {
+		item := ManagedArgoApp{Name: target.Target.Name, Project: target.Target.Project, EnvironmentID: target.EnvironmentID, State: target.State}
+		if env, err := s.envs.FindByID(ctx, item.EnvironmentID); err == nil {
 			item.EnvironmentName = env.Name
 		}
-		out = append(out, item)
+		out.Items = append(out.Items, item)
+		if target.TakeoverItemID != "" && !out.CleanupGitFiles {
+			out.CleanupGitFiles = true
+			if s.takeovers != nil {
+				original, err := s.takeovers.FindItemByID(ctx, target.TakeoverItemID)
+				if err == nil && repository.TakeoverDeletionVerified(original, id, target) {
+					out.CleanupGitFiles = false
+				}
+			}
+		}
 	}
 	return out, nil
+}
+
+func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApplicationInput) error {
+	if !in.CleanupArgo {
+		return s.apps.Delete(ctx, id)
+	}
+	if in.Confirmation == "" {
+		return errx.Validation("请先读取并确认原 ArgoCD 清理清单")
+	}
+	audit, err := newLifecycleAudit(ctx, in.User, model.AuditApplicationResumeDelete, "application", id, in.Reason, in.IP)
+	if err != nil {
+		return err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	deadline, _ := opCtx.Deadline()
+	until := deadline.Add(10 * time.Second).Truncate(time.Microsecond)
+	plan, err := s.apps.ClaimDeletion(opCtx, id, in.Confirmation, until, audit)
+	if err != nil {
+		return err
+	}
+	finished := false
+	defer func() {
+		if finished {
+			return
+		}
+		releaseCtx, releaseCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer releaseCancel()
+		if err := s.apps.ReleaseDeletion(releaseCtx, id, until); err != nil {
+			logger.WithCtx(ctx).Error("释放应用删除领取失败", zap.String("application_id", id), zap.Error(err))
+		}
+	}()
+
+	for _, item := range plan {
+		client, err := s.deletionArgoClient(opCtx, item)
+		if err != nil {
+			return err
+		}
+		if err := verifyArgoAbsence(opCtx, client, item.Target.Name, item.Target.Project); err != nil {
+			return err
+		}
+	}
+	if err := s.apps.FinishDeletion(opCtx, id, in.Confirmation, until, audit); err != nil {
+		return err
+	}
+	finished = true
+	return nil
+}
+
+func (s *ApplicationService) deletionArgoClient(ctx context.Context, item model.ApplicationDeletionTarget) (*argocd.Client, error) {
+	if s.argo == nil || s.envs == nil {
+		return nil, errx.ServiceUnavailable("ArgoCD 服务未配置，应用未删除")
+	}
+	env, err := s.envs.FindByID(ctx, item.EnvironmentID)
+	if err != nil || takeoverArgoURL(env.ArgoCDURL) != item.Target.ArgoURL ||
+		(item.Target.ClusterURL != "" && env.K8sClusterURL != item.Target.ClusterURL) {
+		return nil, errx.Conflict("原部署环境已不可用或目标已变化，应用未删除")
+	}
+	return s.argo(env), nil
+}
+
+func verifyArgoAbsence(ctx context.Context, client *argocd.Client, name, project string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// Scoped 404 also covers a project move; unscoped 403 never proves absence.
+	if _, err := client.GetApplicationInProject(ctx, name, project); errors.Is(err, argocd.ErrApplicationAbsent) {
+		if _, err := client.GetApplicationInProject(ctx, name, ""); errors.Is(err, argocd.ErrApplicationAbsent) {
+			return nil
+		}
+	}
+	return errx.Conflict("无法确认原 ArgoCD 应用已不存在，将保留原清理记录：" + name)
 }

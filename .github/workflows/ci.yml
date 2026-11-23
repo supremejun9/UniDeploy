@@ -32,11 +32,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # golangci-lint --new-from-rev 需要与 main 的 merge-base 做增量比对
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
       - name: gofmt 检查
         run: |
@@ -44,16 +43,22 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "以下文件未格式化：$unformatted"; exit 1
           fi
-      - name: 计算增量检查基线（与 main 的 merge-base；取不到时降级为 HEAD 即全量）
+      - name: 计算增量检查基线
+        id: lint-base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          rev=$(git merge-base "origin/${{ github.base_ref || 'main' }}" HEAD || echo HEAD)
-          echo "LINT_BASE=$rev" >> "$GITHUB_ENV"
-      - name: golangci-lint（增量检查，存量告警不阻塞）
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0+$ ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "args=--new-from-rev=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          else
+            echo "增量基线不可用，运行全量 lint"
+          fi
+      - name: golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.4.0
+          version: v2.10.1
           working-directory: backend
-          args: --new-from-rev=${{ env.LINT_BASE }}
+          args: ${{ steps.lint-base.outputs.args }}
       - name: go vet
         run: go vet ./...
       - name: go vet（e2e 入口）
@@ -132,7 +137,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
       - uses: actions/setup-node@v4
         with:
@@ -174,18 +179,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: promtool 校验 Prometheus 配置与告警规则
+        env:
+          PROMTOOL_IMAGE: prom/prometheus:v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
         run: |
-          # 规则文件在配置中使用容器内绝对路径（/etc/prometheus/alerts*.yml），
-          # 必须挂到同一路径才能通过存在性校验；k8s 配置另需 bearer_token_file 占位。
-          # 复制到临时目录再挂载（read-only 目录内无法嵌套 bind mount）
-          rm -rf /tmp/prom-check && cp -r deploy/prometheus /tmp/prom-check
-          echo dummy-token-for-config-check > /tmp/prom-check/metrics_token
-          docker run --rm -v /tmp/prom-check:/etc/prometheus:ro --entrypoint promtool prom/prometheus:latest \
-            check config /etc/prometheus/prometheus-compose.yml
-          docker run --rm -v /tmp/prom-check:/etc/prometheus:ro --entrypoint promtool prom/prometheus:latest \
-            check config /etc/prometheus/prometheus-k8s.yml
-          docker run --rm --entrypoint promtool -v "$PWD/deploy:/check:ro" prom/prometheus:latest \
-            check rules /check/prometheus/alerts.yml /check/prometheus/alerts-k8s.yml
+          check_dir=$(mktemp -d)
+          trap 'rm -r "$check_dir"' EXIT
+          cp deploy/prometheus/{prometheus-compose,prometheus-k8s,prometheus-scrape,alerts,alerts-k8s}.yml "$check_dir/"
+          printf '%s\n' dummy-token-for-config-check > "$check_dir/metrics_token"
+          # 只对公开夹具开放读取，镜像继续以默认非 root 身份运行。
+          chmod 0755 "$check_dir"
+          chmod 0644 "$check_dir"/*
+          for config in prometheus-compose.yml prometheus-k8s.yml prometheus-scrape.yml; do
+            docker run --rm --network none --entrypoint promtool -v "$check_dir:/etc/prometheus:ro" \
+              "$PROMTOOL_IMAGE" check config "/etc/prometheus/$config"
+          done
+          docker run --rm --network none --entrypoint promtool -v "$check_dir:/etc/prometheus:ro" \
+            "$PROMTOOL_IMAGE" check rules /etc/prometheus/alerts.yml /etc/prometheus/alerts-k8s.yml
       - name: 备份脚本回归（失败语义/保留策略）
         run: bash scripts/tests/test-db-backup-cronjob.sh
       - name: 安装 kubeconform
@@ -202,7 +211,7 @@ jobs:
             name=$(basename "$d")
             kubectl kustomize "$d" > "/tmp/manifests/${name}.yaml"
           done
-          kubeconform -strict -summary /tmp/manifests/
+          kubeconform -strict -summary /tmp/manifests/ deploy/prometheus/prometheus-pod-discovery.yaml
       - name: kubeconform 负向样例（未知字段必须被 strict 拒绝）
         run: |
           cat > /tmp/negative-deployment.yaml <<'EOF'
@@ -225,19 +234,25 @@ jobs:
                     image: nginx:1.25
                     unknownFieldForStrictCheck: true
           EOF
-          if kubeconform -strict -summary /tmp/negative-deployment.yaml; then
-            echo "错误: kubeconform -strict 未拒绝未知字段，严格校验形同虚设" >&2
+          status=0
+          kubeconform -strict -output json -summary /tmp/negative-deployment.yaml > /tmp/strict-validation.json || status=$?
+          jq . /tmp/strict-validation.json
+          if [ "$status" -ne 1 ] || ! jq -e '
+            .summary.invalid == 1 and .summary.errors == 0 and .summary.skipped == 0
+            and (.resources | length) == 1
+            and .resources[0].status == "statusInvalid"
+            and (.resources[0].msg | contains("additionalProperties") and contains("unknownFieldForStrictCheck"))
+          ' /tmp/strict-validation.json > /dev/null; then
+            echo "错误: 负向样例必须因额外字段被拒绝；缺失 schema 或其他错误不算通过" >&2
             exit 1
           fi
-          echo "负向样例已按预期被拒绝"
 
   build-images:
     name: 构建并推送镜像（GHCR）
     runs-on: ubuntu-latest
-    # test 全绿后自举：构建 backend/frontend 镜像并推送 GHCR，仅 main 分支 push 触发
-    # E2E（Playwright）与配置扫描同为发布门禁：任一失败/取消都不得产出镜像
+    # 任一门禁失败或取消都不发布镜像。
     needs: [backend, frontend, e2e, config-scan]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     permissions:
       contents: read
       packages: write
@@ -260,6 +275,8 @@ jobs:
           frontend_img="ghcr.io/${owner}/unideploy-frontend"
           docker build -t "${backend_img}:${SHA}" -t "${backend_img}:main" backend
           docker build -t "${frontend_img}:${SHA}" -t "${frontend_img}:main" frontend
-          docker push "${backend_img}:${SHA}" "${backend_img}:main"
-          docker push "${frontend_img}:${SHA}" "${frontend_img}:main"
-          echo "已推送 ${backend_img}:${SHA} 与 ${frontend_img}:${SHA}"
+          docker push "${backend_img}:${SHA}"
+          docker push "${frontend_img}:${SHA}"
+          docker push "${backend_img}:main"
+          docker push "${frontend_img}:main"
+          echo "已推送 ${backend_img}:${SHA} 与 ${frontend_img}:${SHA}，并更新 main 别名"

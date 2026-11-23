@@ -173,6 +173,16 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		in.WecomWebhookURL = existing.WecomWebhookURL
 	}
 
+	// 热更新须用加密前的明文：渠道直接以 URL/密钥发起请求
+	channels := notification.ChannelConfig{
+		Enabled:            in.Enabled,
+		DingTalkWebhookURL: in.DingTalkWebhookURL,
+		DingTalkSecret:     in.DingTalkSecret,
+		FeishuWebhookURL:   in.FeishuWebhookURL,
+		FeishuSecret:       in.FeishuSecret,
+		WecomWebhookURL:    in.WecomWebhookURL,
+	}
+
 	// 敏感字段加密落库
 	if in.DingTalkSecret, err = crypto.EncryptIfPlain(in.DingTalkSecret); err != nil {
 		return nil, errx.InternalDetail("加密钉钉密钥失败: ", err)
@@ -202,15 +212,7 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		return nil, err
 	}
 
-	// 热更新通知渠道
-	s.notifier.Reload(notification.Build(notification.ChannelConfig{
-		Enabled:            in.Enabled,
-		DingTalkWebhookURL: in.DingTalkWebhookURL,
-		DingTalkSecret:     in.DingTalkSecret,
-		FeishuWebhookURL:   in.FeishuWebhookURL,
-		FeishuSecret:       in.FeishuSecret,
-		WecomWebhookURL:    in.WecomWebhookURL,
-	}))
+	s.notifier.Reload(notification.Build(channels))
 
 	return s.GetNotificationSettings(ctx)
 }

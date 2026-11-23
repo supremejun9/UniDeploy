@@ -6,45 +6,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/service"
 )
 
-// startFakeArgoCDForRollback 返回一个“部署立即成功”的假 ArgoCD，
-// 并提供包含 v1.2.2(id=1) / v1.2.3(id=2) 两条历史记录的部署历史。
-// 回滚通过 upsert 创建/更新 Application 实现，upsertSpecs 记录每次提交的 spec。
-// startFakeArgoCDForRollback 返回一个“部署立即成功”的假 ArgoCD，
-// 并提供包含 v1.2.2(id=1) / v1.2.3(id=2) 两条历史记录的部署历史。
-// 回滚/部署经 upsert 创建/更新 Application（upsertSpecs 记录每次 POST 提交的 spec）
-// 或经 PUT patch 镜像参数（putSpecs 记录每次 PUT 提交的 manifest）；
-// GET 的 live spec 反映最近一次提交（轮询比对 image.tag 收敛，T2 语义）
-func startFakeArgoCDForRollback(t *testing.T) (*httptest.Server, *[]map[string]any, *[]map[string]any) {
+func startFakeArgoCDForRollback(t *testing.T) (*httptest.Server, *fakeArgoAppStore, *atomic.Bool) {
 	t.Helper()
-	upsertSpecs := &[]map[string]any{}
-	putSpecs := &[]map[string]any{}
-	// live 状态存储：POST upsert / PUT 提交的 spec 在 GET 中反映（轮询比对 image.tag）
 	store := newFakeArgoAppStore()
+	var holdWorkload atomic.Bool
 	mux := http.NewServeMux()
 	history := `[{"id": 2, "revision": "abc2", "deployedAt": "2026-08-27T10:00:00Z", "source": {"helm": {"parameters": [{"name": "image.tag", "value": "v1.2.3"}]}}}, {"id": 1, "revision": "abc1", "deployedAt": "2026-08-26T10:00:00Z", "source": {"helm": {"parameters": [{"name": "image.tag", "value": "v1.2.2"}]}}}]`
-	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			var payload map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			*upsertSpecs = append(*upsertSpecs, payload)
-			store.put(payload)
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
+	mux.HandleFunc("/api/v1/applications", store.create)
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
-		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
-		parts := strings.Split(rest, "/")
-		name := parts[0]
-		action := ""
-		if len(parts) > 1 {
-			action = parts[1]
-		}
+		name, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/applications/"), "/")
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case action == "" && r.Method == http.MethodGet:
@@ -53,22 +33,28 @@ func startFakeArgoCDForRollback(t *testing.T) (*httptest.Server, *[]map[string]a
 				"sync":    map[string]string{"status": "Synced"},
 				"history": json.RawMessage(history),
 			}
-			_ = json.NewEncoder(w).Encode(store.response(name, status))
-		case action == "" && r.Method == http.MethodPut:
-			var payload map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			*putSpecs = append(*putSpecs, payload)
-			store.putNamed(name, payload)
-			_, _ = w.Write([]byte(`{}`))
-		case action == "rollback" && r.Method == http.MethodPost:
-			_, _ = w.Write([]byte(`{}`))
+			if holdWorkload.Load() {
+				status["summary"] = map[string]any{"images": []string{"fake/registry/app:v1.2.3"}}
+			}
+			store.get(w, r, name, status)
+		case action == "" && r.Method == http.MethodPatch:
+			store.patch(w, r, name)
+		case action == "sync" && r.Method == http.MethodPost:
+			store.sync(w, r, name)
+		case action == "resource-tree" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"nodes":[]}`))
 		default:
-			_, _ = w.Write([]byte(`{}`))
+			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	server := httptest.NewServer(mux)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			store.writeAttempts.Add(1)
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
-	return server, upsertSpecs, putSpecs
+	return server, store, &holdWorkload
 }
 
 func waitForDeploymentStatus(t *testing.T, server *gin.Engine, token string, deploymentID string, expected string) {
@@ -110,138 +96,84 @@ func createDeploymentAndWaitSuccess(t *testing.T, server *gin.Engine, token stri
 	return record.ID
 }
 
-// startFakeArgoCDForLivePatch 返回一个带 live spec 的假 ArgoCD，用于验证
-// 回滚/审批执行的「仅 patch 镜像参数」路径：
-// live 应用始终含 replicaCount=5、resources.limits.cpu=500m（模拟已被实时扩容，
-// 而平台应用的 DefaultReplicas 为 1），image.tag 参数随平台每次写入
-// （部署 POST upsert / 回滚 PUT patch）更新并在 GET 中反映——部署轮询以
-// live image.tag 与记录目标镜像比对收敛 success（T2 语义）；
-// PUT（Helm 参数 patch）与 POST upsert 分别记录提交内容
-func startFakeArgoCDForLivePatch(t *testing.T) (*httptest.Server, *[]map[string]any, *[]map[string]any) {
+func seedExistingDeploymentApp(t *testing.T, store *fakeArgoAppStore, appID, envID, tag string) string {
 	t.Helper()
-	putBodies := &[]map[string]any{}
-	upsertSpecs := &[]map[string]any{}
-	liveApp := `{
-		"metadata": {"name": %q, "namespace": "argocd", "resourceVersion": "42"},
-		"spec": {"source": {"repoURL": "https://git.example.com/team/x.git", "targetRevision": "main", "path": "k8s/x",
-			"helm": {"parameters": [
-				{"name": "image.tag", "value": "v1.2.3"},
-				{"name": "replicaCount", "value": "5"},
-				{"name": "resources.limits.cpu", "value": "500m"}
-			]}}},
-		"status": {"health": {"status": "Healthy"}, "sync": {"status": "Synced"}}
-	}`
-	// live 存储：从提交体提取 image.tag 后重建 live spec（副本数等容量参数
-	// 钉在外部扩容值，仅镜像参数随写入演进）；首次写入前返回模板 live 应用
-	store := newFakeArgoAppStore()
-	buildLive := func(name, tag string) map[string]any {
-		return map[string]any{
-			"metadata": map[string]any{"name": name, "namespace": "argocd"},
-			"spec": map[string]any{"source": map[string]any{
-				"repoURL": "https://git.example.com/team/x.git", "targetRevision": "main", "path": "k8s/x",
-				"helm": map[string]any{"parameters": []any{
-					map[string]any{"name": "image.tag", "value": tag},
-					map[string]any{"name": "replicaCount", "value": "5"},
-					map[string]any{"name": "resources.limits.cpu", "value": "500m"},
-				}}},
-			},
-		}
+	var app model.Application
+	var env model.Environment
+	if err := testDB.Take(&app, "id = ?", appID).Error; err != nil {
+		t.Fatal(err)
 	}
-	tagOf := func(manifest map[string]any) string {
-		spec, _ := manifest["spec"].(map[string]any)
-		source, _ := spec["source"].(map[string]any)
-		helm, _ := source["helm"].(map[string]any)
-		params, _ := helm["parameters"].([]any)
-		tag := ""
-		for _, p := range params {
-			pm, ok := p.(map[string]any)
-			if !ok {
-				continue
-			}
-			if n, _ := pm["name"].(string); n == "image.tag" {
-				if v, _ := pm["value"].(string); v != "" {
-					tag = v
-				}
-			}
-		}
-		return tag
+	if err := testDB.Take(&env, "id = ?", envID).Error; err != nil {
+		t.Fatal(err)
 	}
-	applyWrite := func(name string, payload map[string]any) {
-		if tag := tagOf(payload); tag != "" {
-			store.putNamed(name, buildLive(name, tag))
-		}
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			var payload map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			*upsertSpecs = append(*upsertSpecs, payload)
-			meta, _ := payload["metadata"].(map[string]any)
-			name, _ := meta["name"].(string)
-			applyWrite(name, payload)
-		}
-		w.WriteHeader(http.StatusCreated)
+	manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
+		Name: service.ArgoCDApplicationName(app.Name, env.Name), Project: env.Name, RepoURL: app.GitRepo,
+		TargetRevision: "main", Path: "k8s/" + env.Name, DestinationServer: env.K8sClusterURL,
+		DestinationNamespace: app.Name, ImageTag: tag,
 	})
-	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
-		name := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/applications/"), "/")[0]
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet:
-			if store.hasSpec(name) {
-				resp := store.response(name, map[string]any{
-					"health": map[string]string{"status": "Healthy"},
-					"sync":   map[string]string{"status": "Synced"},
-				})
-				_ = json.NewEncoder(w).Encode(resp)
-				return
-			}
-			_, _ = w.Write([]byte(fmt.Sprintf(liveApp, name)))
-		case r.Method == http.MethodPut:
-			var payload map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			*putBodies = append(*putBodies, payload)
-			applyWrite(name, payload)
-			_, _ = w.Write([]byte(`{}`))
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
-	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	return server, putBodies, upsertSpecs
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.put(manifest)
 }
 
-// helmParamOf 从 PUT/upsert 提交的 Application spec 中提取指定 Helm 参数值
-func helmParamOf(t *testing.T, body map[string]any, key string) string {
+func scaleLiveDeployment(t *testing.T, store *fakeArgoAppStore, name string) {
 	t.Helper()
-	spec, ok := body["spec"].(map[string]any)
-	if !ok {
-		t.Fatalf("提交体缺少 spec: %v", body)
+	live := store.response(name, nil)
+	helm := live["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)
+	helm["parameters"] = []any{
+		map[string]any{"name": "image.tag", "value": argocd.HelmParameterValue(live, "image.tag")},
+		map[string]any{"name": "replicaCount", "value": "5"},
+		map[string]any{"name": "resources.limits.cpu", "value": "500m"},
 	}
-	source, ok := spec["source"].(map[string]any)
-	if !ok {
-		t.Fatalf("提交体缺少 spec.source: %v", spec)
+	store.put(live)
+}
+
+func assertRollbackRequiresOriginalUID(t *testing.T, server *gin.Engine, token string, history model.DeploymentRecord, setLiveUID func(string), writeCount func() int) {
+	t.Helper()
+	if history.Target == nil || history.Target.ArgoUID == "" {
+		t.Fatal("用例须由已记录 UID 的成功发布起步")
 	}
-	helm, ok := source["helm"].(map[string]any)
-	if !ok {
-		t.Fatalf("提交体缺少 helm 配置: %v", source)
-	}
-	params, ok := helm["parameters"].([]any)
-	if !ok {
-		t.Fatalf("提交体缺少 helm.parameters: %v", helm)
-	}
-	for _, p := range params {
-		pm, ok := p.(map[string]any)
-		if !ok {
-			continue
+	count := func() int64 {
+		t.Helper()
+		var n int64
+		if err := testDB.Model(&model.DeploymentRecord{}).Where("application_id = ? AND environment_id = ?", history.ApplicationID, history.EnvironmentID).Count(&n).Error; err != nil {
+			t.Fatal(err)
 		}
-		if name, _ := pm["name"].(string); name == key {
-			v, _ := pm["value"].(string)
-			return v
+		return n
+	}
+	baseline, writes := count(), writeCount()
+	assertConflict := func(want string) {
+		t.Helper()
+		result := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+history.ID+"/rollback", token,
+			map[string]any{"reason": "验证历史回滚目标"}), http.StatusConflict, 40901)
+		if !strings.Contains(result.Message, want) || count() != baseline || writeCount() != writes {
+			t.Fatalf("原 UID 缺失或被替换时必须拒绝且不创建发布或请求外写：%s", result.Message)
 		}
 	}
-	return ""
+
+	target := *history.Target
+	target.ArgoUID = ""
+	if err := testDB.Model(&model.DeploymentRecord{}).Where("id = ?", history.ID).Select("Target").Updates(&model.DeploymentRecord{Target: &target}).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertConflict("历史发布没有可核验的 ArgoCD 应用标识")
+	if err := testDB.Model(&model.DeploymentRecord{}).Where("id = ?", history.ID).Select("Target").Updates(&model.DeploymentRecord{Target: history.Target}).Error; err != nil {
+		t.Fatal(err)
+	}
+	setLiveUID("replacement-" + history.Target.ArgoUID)
+	assertConflict("历史发布所属的 ArgoCD 应用与当前对象不同")
+	setLiveUID(history.Target.ArgoUID)
+}
+
+func assertLiveDeploymentCapacity(t *testing.T, store *fakeArgoAppStore, name, tag string) {
+	t.Helper()
+	live := store.response(name, nil)
+	for key, want := range map[string]string{"image.tag": tag, "replicaCount": "5", "resources.limits.cpu": "500m"} {
+		if got := argocd.HelmParameterValue(live, key); got != want {
+			t.Errorf("ArgoCD live 参数 %s = %q，期望 %q", key, got, want)
+		}
+	}
 }
 
 // 场景：应用已被实时扩容到 5 副本（live spec），回滚到旧镜像版本时
@@ -250,11 +182,21 @@ func helmParamOf(t *testing.T, body map[string]any, key string) string {
 // 同时验证镜像版本正确切换到回滚目标
 func TestRollbackPreservesLiveReplicas(t *testing.T) {
 	server := newTestServer(t)
-	argocdSrv, putBodies, _ := startFakeArgoCDForLivePatch(t)
+	argocdSrv, store, holdWorkload := startFakeArgoCDForRollback(t)
 	appID, envID := createAppAndEnv(t, server, "rb-live-svc", "staging-rb-live", argocdSrv.URL)
 
 	v122ID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.2")
-	_ = createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.3")
+	v123ID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.3")
+	name := deploymentStatusByID(t, v123ID).ArgoCDApplicationName
+	history := deploymentStatusByID(t, v122ID)
+	assertRollbackRequiresOriginalUID(t, server, developerTok, history, func(uid string) {
+		live := store.response(name, nil)
+		live["metadata"].(map[string]any)["uid"] = uid
+		store.put(live)
+	}, func() int { return int(store.writeAttempts.Load()) })
+	scaleLiveDeployment(t, store, name)
+	creates, patches := store.writeCounts()
+	holdWorkload.Store(true)
 
 	env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+v122ID+"/rollback", developerTok, map[string]any{
 		"reason": "v1.2.3 内存泄漏，回退稳定版本",
@@ -267,30 +209,22 @@ func TestRollbackPreservesLiveReplicas(t *testing.T) {
 		t.Fatalf("解析回滚记录失败: %v", err)
 	}
 
-	// 3.1：回滚发起时历史不被预污染——v1.2.3 保持 success，
-	// 直到回滚记录真实收敛 success 后才改写
+	if gotCreates, gotPatches := store.writeCounts(); gotCreates != creates || gotPatches != patches+1 {
+		t.Fatalf("回滚应只 PATCH 一次：create %d→%d patch %d→%d", creates, gotCreates, patches, gotPatches)
+	}
+	assertLiveDeploymentCapacity(t, store, name, "v1.2.2")
+
+	// ArgoCD 已确认参数但仍报告旧镜像健康，轮询必须等待真实工作负载。
+	rec := waitDeploymentConverged(t, rollback.ID, model.DeploymentStatusRunning)
+	if rec.AppliedAt == nil || rec.RollbackSyncSentAt != nil || rec.FinishedAt != nil || rec.Target == nil ||
+		rec.Target.ArgoUID != history.Target.ArgoUID || store.response(name, nil)["metadata"].(map[string]any)["uid"] != history.Target.ArgoUID {
+		t.Fatalf("自动同步回滚应更新原 UID、无额外同步、未结束，实际 %+v", rec)
+	}
 	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
 
-	// 回滚应走 patch 路径（PUT），且应用已存在时不应有 upsert POST
-	if len(*putBodies) == 0 {
-		t.Fatal("应用已存在时回滚应通过 PUT patch 镜像参数")
-	}
-	last := (*putBodies)[len(*putBodies)-1]
-	if got := helmParamOf(t, last, "image.tag"); got != "v1.2.2" {
-		t.Fatalf("回滚应将 image.tag 切换为 v1.2.2，实际 %q", got)
-	}
-	if got := helmParamOf(t, last, "replicaCount"); got != "5" {
-		t.Fatalf("回滚不应重置副本数，replicaCount 应保持 live 值 5，实际 %q", got)
-	}
-	if got := helmParamOf(t, last, "resources.limits.cpu"); got != "500m" {
-		t.Fatalf("回滚不应改动其他 Helm 参数，resources.limits.cpu 应保持 500m，实际 %q", got)
-	}
-
-	// 镜像切换后部署正常收敛
+	holdWorkload.Store(false)
 	waitForDeploymentStatus(t, server, developerTok, rollback.ID, "success")
-
-	// 3.1：历史改写只发生在回滚收敛 success 之后——发起时未标记（上方已断言），
-	// 成功后 v1.2.3 才被标记为 rollback
+	waitDeploymentEvent(t, rollback.ID, model.TopicDeploymentSucceeded)
 	assertLaterMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
@@ -298,33 +232,27 @@ func TestRollbackPreservesLiveReplicas(t *testing.T) {
 // 不得把已被扩容的副本数拉回默认值
 func TestApprovedExecutionPreservesLiveReplicas(t *testing.T) {
 	server := newTestServer(t)
-	argocdSrv, putBodies, _ := startFakeArgoCDForLivePatch(t)
+	argocdSrv, store, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "approve-live-svc", "staging-approve-live", argocdSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-approve-live", argocdSrv.URL)
 
+	name := seedExistingDeploymentApp(t, store, appID, envID, "v1.2.3")
+	scaleLiveDeployment(t, store, name)
 	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v9.9.9")
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", adminTok, map[string]any{
 		"comment": "LGTM",
 	}), http.StatusOK, 0)
 
-	// 审批通过后的部署执行是异步 goroutine：先等待收敛完成，再断言提交内容
 	waitForDeploymentStatus(t, server, developerTok, recordID, "success")
-
-	if len(*putBodies) == 0 {
-		t.Fatal("应用已存在时审批执行应通过 PUT patch 镜像参数")
+	if creates, patches := store.writeCounts(); creates != 0 || patches != 1 {
+		t.Fatalf("已有应用的审批执行应只 PATCH 一次，实际 create=%d patch=%d", creates, patches)
 	}
-	last := (*putBodies)[len(*putBodies)-1]
-	if got := helmParamOf(t, last, "image.tag"); got != "v9.9.9" {
-		t.Fatalf("审批执行应将 image.tag 切换为 v9.9.9，实际 %q", got)
-	}
-	if got := helmParamOf(t, last, "replicaCount"); got != "5" {
-		t.Fatalf("审批执行不应重置副本数，replicaCount 应保持 live 值 5，实际 %q", got)
-	}
+	assertLiveDeploymentCapacity(t, store, name, "v9.9.9")
 }
 
 func TestDeploymentRollback(t *testing.T) {
 	server := newTestServer(t)
-	argocdSrv, _, putSpecs := startFakeArgoCDForRollback(t)
+	argocdSrv, store, holdWorkload := startFakeArgoCDForRollback(t)
 	appID, envID := createAppAndEnv(t, server, "rollback-svc", "staging-rb", argocdSrv.URL)
 
 	var v122ID string
@@ -347,6 +275,7 @@ func TestDeploymentRollback(t *testing.T) {
 	}
 
 	t.Run("回滚到 v1.2.2 生成新记录", func(t *testing.T) {
+		holdWorkload.Store(true)
 		env := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+v122ID+"/rollback", developerTok, map[string]any{
 			"reason": "v1.2.3 存在内存泄漏，回退到稳定版本",
 		}), http.StatusCreated, 0)
@@ -365,25 +294,12 @@ func TestDeploymentRollback(t *testing.T) {
 		if newRecord.Operator != "dev-user" {
 			t.Fatalf("操作人不正确: %s", newRecord.Operator)
 		}
-		// T2 语义下该 fake 的 GET 返回 live spec（应用已由前序部署创建），
-		// 回滚走「应用已存在 → 仅 patch 镜像参数（PUT）」主分支；
-		// 「缺少 Helm source 回退完整创建（upsert POST）」分支仍由首次部署
-		//（GET 无 spec → ErrMissingHelmSource → EnsureApplication）覆盖
-		if len(*putSpecs) == 0 {
-			t.Fatalf("回滚应通过 PUT patch 提交 Application spec")
+		name := deploymentStatusByID(t, newRecord.ID).ArgoCDApplicationName
+		if got := argocd.HelmParameterValue(store.response(name, nil), "image.tag"); got != "v1.2.2" {
+			t.Fatalf("回滚应将 image.tag 更新为 v1.2.2，实际 %s", got)
 		}
-		last := (*putSpecs)[len(*putSpecs)-1]
-		spec := last["spec"].(map[string]any)
-		params := spec["source"].(map[string]any)["helm"].(map[string]any)["parameters"].([]any)
-		var tagValue string
-		for _, p := range params {
-			pm := p.(map[string]any)
-			if pm["name"] == "image.tag" {
-				tagValue = pm["value"].(string)
-			}
-		}
-		if tagValue != "v1.2.2" {
-			t.Fatalf("回滚应将 image.tag 更新为 v1.2.2，实际 %s", tagValue)
+		if creates, patches := store.writeCounts(); creates != 1 || patches != 2 {
+			t.Fatalf("两次部署和一次回滚应创建一次、PATCH 两次，实际 create=%d patch=%d", creates, patches)
 		}
 	})
 
@@ -400,7 +316,9 @@ func TestDeploymentRollback(t *testing.T) {
 	})
 
 	t.Run("回滚记录最终为 success 且耗时已写入", func(t *testing.T) {
+		holdWorkload.Store(false)
 		waitForDeploymentStatus(t, server, developerTok, newRecord.ID, "success")
+		waitDeploymentEvent(t, newRecord.ID, model.TopicDeploymentSucceeded)
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+newRecord.ID+"/status", developerTok, nil), http.StatusOK, 0)
 		var result struct {
 			Record struct {

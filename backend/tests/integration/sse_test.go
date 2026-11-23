@@ -232,7 +232,7 @@ func TestSSEStreamSkipsPipelineNodeLog(t *testing.T) {
 	runID, _ := uuid.Parse("00000000-0000-0000-0000-00000000pr01")
 	nodeRunID, _ := uuid.Parse("00000000-0000-0000-0000-00000000nd01")
 	sink := eventbus.NewPipelineEventSink(
-		repository.NewPlatformEventRepository(testDB), hub,
+		hub,
 		func(context.Context, string) string { return "" }, // 模拟 resolver ctx 取消/DB 错误
 	)
 	sink.LogAppended(t.Context(), runID, nodeRunID, "secret build line leaked-2026")

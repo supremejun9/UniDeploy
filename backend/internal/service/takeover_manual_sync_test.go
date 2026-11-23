@@ -32,7 +32,9 @@ func TestTakeoverTaskSyncStatus(t *testing.T) {
 		{"failed sync remains taken over", []model.TakeoverItem{success("failed")}, "pending"},
 		{"all synced", []model.TakeoverItem{success("synced")}, "synced"},
 		{"mixed batch remains pending", []model.TakeoverItem{success("synced"), success("pending")}, "pending"},
-		{"legacy success already synced", []model.TakeoverItem{success("")}, "synced"},
+		{"legacy success without evidence", []model.TakeoverItem{success("synced"), success("")}, ""},
+		{"active sync wins over queued items", []model.TakeoverItem{success("pending"), success("syncing")}, "syncing"},
+		{"unknown wins over active sync", []model.TakeoverItem{success("syncing"), success("unknown")}, "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := takeoverTaskSyncStatus(tc.items); got != tc.want {
@@ -42,12 +44,19 @@ func TestTakeoverTaskSyncStatus(t *testing.T) {
 	}
 }
 
-func TestApplicationOperationStart(t *testing.T) {
-	app := map[string]any{"status": map[string]any{"operationState": map[string]any{"startedAt": "2026-09-24T10:00:00Z"}}}
-	if got := applicationOperationStart(app); got != "2026-09-24T10:00:00Z" {
-		t.Fatalf("operation start = %q", got)
-	}
-	if got := applicationOperationStart(map[string]any{}); got != "" {
-		t.Fatalf("missing operation start = %q", got)
+func TestTakeoverSyncMatchesRequest(t *testing.T) {
+	for _, tc := range []struct{ id, phase, want string }{
+		{"older", "Succeeded", ""}, {"", "Succeeded", ""}, {"new", "Running", ""},
+		{"new", "Succeeded", model.TakeoverSyncDone}, {"new", "Failed", model.TakeoverSyncFailed},
+		{"new", "Error", model.TakeoverSyncFailed},
+	} {
+		state := map[string]any{
+			"phase": tc.phase, "startedAt": "2026-09-24T10:00:00Z",
+			"operation": map[string]any{"info": []any{map[string]any{"name": "unideploy.sync-request", "value": tc.id}}},
+		}
+		live := map[string]any{"status": map[string]any{"operationState": state, "sync": map[string]any{"status": "Synced"}}}
+		if got, _, _ := takeoverSyncResult(live, "new"); got != tc.want {
+			t.Errorf("id=%q phase=%q: got %q want %q", tc.id, tc.phase, got, tc.want)
+		}
 	}
 }

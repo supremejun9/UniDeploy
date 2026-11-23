@@ -1,78 +1,210 @@
-// T2-fix2（Ruling 8）：部署轮询收敛要求「ArgoCD 实际 image.tag == 记录目标镜像」。
-// 假 ArgoCD 必须对齐真实语义：平台经 POST upsert / PUT 提交的 Application manifest
-// 即成为 live 状态，后续 GET 返回的 spec（含 image.tag Helm 参数）反映已应用的值。
-// fakeArgoAppStore 供各部署链路假件复用：保存提交的 manifest，GET 时叠加各假件
-// 自定义的 status（health/sync/history）后返回。
 package integration
 
 import (
 	"encoding/json"
+	"net/http"
+	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 )
 
 type fakeArgoAppStore struct {
-	mu   sync.Mutex
-	apps map[string]map[string]any
+	mu            sync.Mutex
+	apps          map[string]map[string]any
+	revision      uint64
+	creates       int
+	patches       int
+	writeAttempts atomic.Int64
 }
 
 func newFakeArgoAppStore() *fakeArgoAppStore {
 	return &fakeArgoAppStore{apps: map[string]map[string]any{}}
 }
 
-// put 按 manifest 的 metadata.name 保存（POST upsert 语义），返回应用名；
-// 保存前做一次 JSON 往返深拷贝，避免与调用方持有的 map（断言用）共享引用
 func (s *fakeArgoAppStore) put(manifest map[string]any) string {
 	meta, _ := manifest["metadata"].(map[string]any)
 	name, _ := meta["name"].(string)
-	if name == "" {
-		return ""
-	}
 	return s.putNamed(name, manifest)
 }
 
-// putNamed 按 URL 中的应用名保存（PUT 更新语义），manifest 缺 metadata.name 时补齐
+func cloneArgoManifest(manifest map[string]any) map[string]any {
+	raw, _ := json.Marshal(manifest)
+	var copy map[string]any
+	_ = json.Unmarshal(raw, &copy)
+	return copy
+}
+
 func (s *fakeArgoAppStore) putNamed(name string, manifest map[string]any) string {
-	if name == "" {
+	if name == "" || manifest == nil {
 		return ""
 	}
-	out, _ := json.Marshal(manifest)
-	var m map[string]any
-	_ = json.Unmarshal(out, &m)
-	meta, _ := m["metadata"].(map[string]any)
-	if meta == nil {
-		m["metadata"] = map[string]any{"name": name}
-	} else if n, _ := meta["name"].(string); n == "" {
-		meta["name"] = name
-	}
 	s.mu.Lock()
-	s.apps[name] = m
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	s.saveLocked(name, cloneArgoManifest(manifest))
 	return name
 }
 
-// response 构造 GET 响应：metadata + 已存储的 spec（未写入过则缺省，保持各假件
-// 原有「应用不存在/无 spec」语义）+ 调用方给定的 status。
-// E5-4 发现 41 起收敛要求 live 镜像列表命中目标 tag：调用方未显式给出
-// status.summary.images 时，按已存储 manifest 的 image.tag 回填 live 镜像，
-// 与真实 ArgoCD「写入后 status.summary.images 反映工作负载镜像」语义对齐；
-// 需要模拟陈旧/空 live 状态的用例可显式传 summary.images 覆盖。
+func (s *fakeArgoAppStore) saveLocked(name string, manifest map[string]any) {
+	meta, _ := manifest["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		manifest["metadata"] = meta
+	}
+	s.revision++
+	meta["name"] = name
+	if meta["namespace"] == nil {
+		meta["namespace"] = "argocd"
+	}
+	if meta["uid"] == nil {
+		previous, _ := s.apps[name]["metadata"].(map[string]any)
+		uid, _ := previous["uid"].(string)
+		if uid == "" {
+			uid = strconv.FormatUint(s.revision, 10)
+		}
+		meta["uid"] = uid
+	}
+	meta["resourceVersion"] = strconv.FormatUint(s.revision, 10)
+	s.apps[name] = manifest
+}
+
+func (s *fakeArgoAppStore) create(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var manifest map[string]any
+	if r.URL.Query().Get("upsert") == "true" || json.NewDecoder(r.Body).Decode(&manifest) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	meta, _ := manifest["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	spec, _ := manifest["spec"].(map[string]any)
+	if name == "" || spec["project"] == nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.creates++
+	if s.apps[name] != nil {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	s.saveLocked(name, manifest)
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *fakeArgoAppStore) writeCounts() (creates, patches int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.creates, s.patches
+}
+
+func (s *fakeArgoAppStore) get(w http.ResponseWriter, r *http.Request, name string, status map[string]any) {
+	resp := s.response(name, status)
+	spec, _ := resp["spec"].(map[string]any)
+	project := r.URL.Query().Get("project")
+	if spec == nil || (project != "" && spec["project"] != project) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":5}`))
+		return
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *fakeArgoAppStore) patch(w http.ResponseWriter, r *http.Request, name string) {
+	var body struct {
+		Patch, PatchType, Project, AppNamespace string
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil || body.PatchType != "json" ||
+		body.Project == "" || body.Project != r.URL.Query().Get("project") {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	patch, err := jsonpatch.DecodePatch([]byte(body.Patch))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.patches++
+	manifest := s.apps[name]
+	spec, _ := manifest["spec"].(map[string]any)
+	meta, _ := manifest["metadata"].(map[string]any)
+	if spec["project"] != body.Project || meta["namespace"] != body.AppNamespace {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	raw, _ := json.Marshal(manifest)
+	out, err := patch.Apply(raw)
+	if err != nil {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	var saved map[string]any
+	_ = json.Unmarshal(out, &saved)
+	s.saveLocked(name, saved)
+	_ = json.NewEncoder(w).Encode(saved)
+}
+
+type fakeArgoSync struct {
+	Project string
+	Infos   []map[string]string
+}
+
+func (s *fakeArgoAppStore) recordSync(name string, sync fakeArgoSync) bool {
+	return s.recordSyncPhase(name, sync, "Succeeded")
+}
+
+func (s *fakeArgoAppStore) recordSyncPhase(name string, sync fakeArgoSync, phase string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	manifest := cloneArgoManifest(s.apps[name])
+	spec, _ := manifest["spec"].(map[string]any)
+	if spec == nil || sync.Project != "" && spec["project"] != sync.Project {
+		return false
+	}
+	manifest["status"] = map[string]any{
+		"operationState": map[string]any{"phase": phase, "operation": map[string]any{"info": sync.Infos}},
+	}
+	s.saveLocked(name, manifest)
+	return true
+}
+
+func (s *fakeArgoAppStore) sync(w http.ResponseWriter, r *http.Request, name string) {
+	var sync fakeArgoSync
+	if json.NewDecoder(r.Body).Decode(&sync) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if !s.recordSync(name, sync) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_, _ = w.Write([]byte(`{}`))
+}
+
 func (s *fakeArgoAppStore) response(name string, status map[string]any) map[string]any {
 	s.mu.Lock()
-	stored, ok := s.apps[name]
+	resp := cloneArgoManifest(s.apps[name])
 	s.mu.Unlock()
-	resp := map[string]any{"metadata": map[string]any{"name": name}}
-	if ok {
-		if meta, has := stored["metadata"]; has {
-			resp["metadata"] = meta
-		}
-		if spec, has := stored["spec"]; has {
-			resp["spec"] = spec
-		}
+	if resp == nil {
+		resp = map[string]any{"metadata": map[string]any{"name": name}}
 	}
 	if status != nil {
-		resp["status"] = withLiveImages(status, stored)
+		live, _ := resp["status"].(map[string]any)
+		if live == nil {
+			live = map[string]any{}
+		}
+		for k, v := range withLiveImages(status, resp) {
+			live[k] = v
+		}
+		resp["status"] = live
 	}
 	return resp
 }

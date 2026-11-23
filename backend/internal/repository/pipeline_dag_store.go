@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 编译期接口满足性检查：PipelineRepository 同时承担 DAG 引擎的持久化契约
@@ -74,6 +76,9 @@ func (r *PipelineRepository) LoadRunGraph(ctx context.Context, runID uuid.UUID) 
 		}
 	}
 
+	if err := requireVerifiedApprovalHistory(r.db.WithContext(ctx), run.ID); err != nil {
+		return nil, nil, nil, err
+	}
 	params := model.ParamMap{}
 	for k, v := range run.Parameters {
 		params[k] = v
@@ -87,7 +92,7 @@ func (r *PipelineRepository) LoadRunGraph(ctx context.Context, runID uuid.UUID) 
 			params[k] = fmt.Sprintf("%v", v)
 		}
 		if err := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
-			Where("id = ?", run.ID).
+			Where("id = ? AND status = ? AND NOT cancel_requested AND parameters = '{}'::jsonb", run.ID, model.PipelineRunStatusPending).
 			Update("parameters", params).Error; err != nil {
 			return nil, nil, nil, err
 		}
@@ -122,7 +127,16 @@ func (r *PipelineRepository) initRunNodesFromDefs(ctx context.Context, run *mode
 	created := make([]*model.PipelineRunNode, 0)
 	frozen := model.ParamMap{}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 事务内复查：首载判空在事务外，另一方可能已在窗口内完成初始化
+		var current model.PipelineRun
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status", "provider", "cancel_requested", "parameters").
+			Take(&current, "id = ?", run.ID).Error; err != nil {
+			return err
+		}
+		if current.Provider != model.PipelineProviderDAG || current.CancelRequested ||
+			(current.Status != model.PipelineRunStatusPending && current.Status != model.PipelineRunStatusRunning) {
+			return fmt.Errorf("%w: run %s", pipeline.ErrRunNotRunnable, run.ID)
+		}
+		// Cancellation and first initialization serialize on the same run row.
 		var existing int64
 		if err := tx.Model(&model.PipelineRunNode{}).
 			Where("run_id = ?", run.ID).Limit(1).Count(&existing).Error; err != nil {
@@ -178,7 +192,7 @@ func (r *PipelineRepository) initRunNodesFromDefs(ctx context.Context, run *mode
 			return err
 		}
 		// 参数冻结与快照初始化同事务提交：pipeline.variables 打底、触发参数覆盖
-		for k, v := range run.Parameters {
+		for k, v := range current.Parameters {
 			frozen[k] = v
 		}
 		if run.Pipeline != nil {
@@ -272,7 +286,7 @@ func (r *PipelineRepository) rebuildDefsFromRunNodes(ctx context.Context, run *m
 // ErrLeaseLost；started_at 已有值时保留原值——重放场景不重置计时起点）
 func (r *PipelineRepository) MarkRunStarted(ctx context.Context, runID uuid.UUID, startedAt time.Time, lease pipeline.RunLease) error {
 	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
-		Where("id = ? AND lease_owner = ? AND lease_generation = ? AND status IN ?",
+		Where("id = ? AND lease_owner = ? AND lease_generation = ? AND NOT cancel_requested AND status IN ?",
 			runID.String(), lease.Owner, lease.Generation, []string{
 				model.PipelineRunStatusPending,
 				model.PipelineRunStatusRunning,
@@ -286,29 +300,63 @@ func (r *PipelineRepository) MarkRunStarted(ctx context.Context, runID uuid.UUID
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
+		var cancelled bool
+		if err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM pipeline_runs
+			WHERE id = ? AND lease_owner = ? AND lease_generation = ? AND cancel_requested)`,
+			runID.String(), lease.Owner, lease.Generation).Scan(&cancelled).Error; err != nil {
+			return err
+		}
+		if cancelled {
+			return pipeline.ErrRunCancellationRequested
+		}
 		return fmt.Errorf("%w: run %s MarkRunStarted", pipeline.ErrLeaseLost, runID)
 	}
 	return nil
 }
 
-// leaseFence 节点表 fencing 谓词：经 pipeline_runs 主行校验 owner/generation
-func leaseFence(lease pipeline.RunLease) string {
-	return "EXISTS (SELECT 1 FROM pipeline_runs pr " +
-		"WHERE pr.id = pipeline_run_nodes.run_id AND pr.lease_owner = ? AND pr.lease_generation = ?)"
+func (r *PipelineRepository) fencedNodeUpdate(ctx context.Context, nodeRunID uuid.UUID, lease pipeline.RunLease, updates map[string]any, from []string, stopOnCancel bool, eventStatus string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Lock the run first to serialize with approval decisions, cancellation and lease transfers.
+		row := tx.Raw(`SELECT pr.id, pr.pipeline_id, pr.cancel_requested FROM pipeline_runs pr
+			JOIN pipeline_run_nodes pn ON pn.run_id = pr.id
+			WHERE pn.id = ? AND pr.lease_owner = ? AND pr.lease_generation = ? AND pr.status = ?
+			FOR SHARE OF pr`, nodeRunID.String(), lease.Owner, lease.Generation, model.PipelineRunStatusRunning).Row()
+		var run model.PipelineRun
+		if err := row.Scan(&run.ID, &run.PipelineID, &run.CancelRequested); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: node %s 落库被拒", pipeline.ErrLeaseLost, nodeRunID)
+			}
+			return err
+		}
+		if run.CancelRequested && stopOnCancel {
+			return pipeline.ErrRunCancellationRequested
+		}
+		q := tx.Model(&model.PipelineRunNode{}).Where("id = ?", nodeRunID.String())
+		if len(from) > 0 {
+			q = q.Where("status IN ?", from)
+		}
+		res := q.Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return pipeline.ErrNodeStateChanged
+		}
+		if eventStatus == "" || r.eventSink == nil {
+			return nil
+		}
+		var definition model.Pipeline
+		if err := tx.Unscoped().Select("application_id").Take(&definition, "id = ?", run.PipelineID).Error; err != nil {
+			return err
+		}
+		return publishDAGNodeStatusTx(tx, r.eventSink, run.ID, definition.ApplicationID, nodeRunID.String(), eventStatus)
+	})
 }
 
-// fencedNodeUpdate 执行带 fencing 的节点行更新：0 行（失租）返回 ErrLeaseLost
-func (r *PipelineRepository) fencedNodeUpdate(ctx context.Context, nodeRunID uuid.UUID, lease pipeline.RunLease, updates map[string]any) error {
-	res := r.db.WithContext(ctx).Model(&model.PipelineRunNode{}).
-		Where("id = ? AND "+leaseFence(lease), nodeRunID.String(), lease.Owner, lease.Generation).
-		Updates(updates)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w: node %s 落库被拒（owner/generation 不匹配）", pipeline.ErrLeaseLost, nodeRunID)
-	}
-	return nil
+func publishDAGNodeStatusTx(tx *gorm.DB, sink EventSink, runID, appID, nodeID, status string) error {
+	return sink.PublishEventTx(tx, model.TopicPipelineNodeStatus, model.AggregatePipeline, runID, model.JSONValue{
+		"run_id": runID, "node_run_id": nodeID, "application_id": appID, "status": status,
+	})
 }
 
 // UpdateNodeStatus 落节点状态（fencing）；startedAt/finishedAt 非 nil 才更新，
@@ -324,14 +372,27 @@ func (r *PipelineRepository) UpdateNodeStatus(ctx context.Context, nodeRunID uui
 	if finishedAt != nil {
 		updates["finished_at"] = *finishedAt
 		updates["duration_seconds"] = gorm.Expr(
-			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
+			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) ELSE NULL END",
 			*finishedAt,
 		)
 	}
 	if externalRef != "" {
 		updates["external_ref"] = externalRef
 	}
-	return r.fencedNodeUpdate(ctx, nodeRunID, lease, updates)
+	from := []string{model.NodeStatusRunning}
+	eventStatus := status
+	switch status {
+	case model.NodeStatusRunning:
+		if startedAt != nil {
+			from = append(from, model.NodeStatusPending)
+		} else {
+			eventStatus = "" // Persisting an external reference is not a status transition.
+		}
+	case model.NodeStatusSkipped:
+		from = []string{model.NodeStatusPending}
+	}
+	stopOnCancel := (status == model.NodeStatusRunning && startedAt != nil) || status == model.NodeStatusFailed || status == model.NodeStatusSuccess
+	return r.fencedNodeUpdate(ctx, nodeRunID, lease, updates, from, stopOnCancel, eventStatus)
 }
 
 // logSnapshotMaxChars 节点日志快照字符上限：超限后保留尾部（最新日志对排障价值更高），
@@ -350,15 +411,15 @@ func (r *PipelineRepository) AppendNodeLog(ctx context.Context, nodeRunID uuid.U
 			content, logSnapshotMaxChars, content, logSnapshotMaxChars, content,
 		),
 		"updated_at": time.Now(),
-	})
+	}, nil, false, "")
 }
 
-// SaveNodeOutputs 覆盖写节点产出（引擎在节点终态时一次性写；fencing）
+// SaveNodeOutputs 覆盖写当前执行的节点产出。
 func (r *PipelineRepository) SaveNodeOutputs(ctx context.Context, nodeRunID uuid.UUID, outputs model.JSONMap, lease pipeline.RunLease) error {
 	return r.fencedNodeUpdate(ctx, nodeRunID, lease, map[string]any{
 		"outputs":    outputs,
 		"updated_at": time.Now(),
-	})
+	}, []string{model.NodeStatusRunning}, true, "")
 }
 
 // FinishRun 聚合终态落 pipeline_runs（fencing：仅本租约持有者且 active 可收敛，
@@ -368,83 +429,113 @@ func (r *PipelineRepository) SaveNodeOutputs(ctx context.Context, nodeRunID uuid
 // 自杀/取消路径的收敛写库可能撞上 DB 故障丢失，终态写入点做最后一道兜底。
 // duration_seconds 由 finished_at - started_at 推算。
 // failed 时从首个失败节点日志提取 [失败] 摘要生成 FailureDetail，供前端失败诊断展示
-func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, status string, lease pipeline.RunLease) error {
+func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, status string, lease pipeline.RunLease) (string, error) {
 	now := time.Now()
-	var detail *model.FailureDetail
-	if status == model.PipelineRunStatusFailed {
-		detail = r.dagFailureDetail(ctx, runID.String())
-	}
+	var closures dagDeploymentClosures
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updates := map[string]any{
-			"status":      status,
-			"finished_at": now,
-			"duration_seconds": gorm.Expr(
-				"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) ELSE NULL END",
-				now,
-			),
-			// 消费取消请求 + 释放租约：终态即最终事实，owner/expires 清空、代次保留供审计
-			"cancel_requested": false,
-			"lease_owner":      nil,
-			"lease_expires_at": nil,
-			"updated_at":       now,
+		var run model.PipelineRun
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "pipeline_id", "cancel_requested").
+			Where("lease_owner = ? AND lease_generation = ? AND status IN ?", lease.Owner, lease.Generation,
+				[]string{model.PipelineRunStatusPending, model.PipelineRunStatusRunning}).Take(&run, "id = ?", runID.String()).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("%w: run %s FinishRun(%s)", pipeline.ErrLeaseLost, runID, status)
+			}
+			return err
 		}
-		if detail != nil {
-			updates["failure_detail"] = *detail
-		}
-		res := tx.Model(&model.PipelineRun{}).
-			Where("id = ? AND lease_owner = ? AND lease_generation = ? AND status IN ?",
-				runID.String(), lease.Owner, lease.Generation, []string{
-					model.PipelineRunStatusPending,
-					model.PipelineRunStatusRunning,
-				}).
-			Updates(updates)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return fmt.Errorf("%w: run %s FinishRun(%s)", pipeline.ErrLeaseLost, runID, status)
-		}
-		return convergeRunSideState(tx, runID.String(), now)
+		var err error
+		status, closures, err = r.finishDAGRunTx(tx, &run, status, now)
+		return err
 	})
-	return err
+	if err != nil {
+		return "", err
+	}
+	closures.observe()
+	return status, nil
 }
 
-// convergeRunSideState 运行终态的附属状态收敛（事务内复用，发现 44）：
-// ① 节点行 pending → skipped、running → aborted（带 finished_at/时长）；
-// ② 未决审批单 → expired。正常路径两者均 0 行命中，仅兜底自杀/取消/接管
-// 直落终态时遗留的悬挂行
-func convergeRunSideState(tx *gorm.DB, runID string, now time.Time) error {
-	if err := tx.Exec(
-		`UPDATE pipeline_run_nodes SET status = ?, finished_at = ?,
-		        duration_seconds = GREATEST(0,
-		            EXTRACT(EPOCH FROM (?::timestamptz - COALESCE(started_at, created_at)))::int),
-		        updated_at = ?
-		 WHERE run_id = ? AND status = ?`,
-		model.NodeStatusSkipped, now, now, now, runID, model.NodeStatusPending).Error; err != nil {
-		return err
+// Called with the run row locked: failure committed before cancellation takes precedence.
+func (r *PipelineRepository) finishDAGRunTx(tx *gorm.DB, run *model.PipelineRun, status string, now time.Time) (string, dagDeploymentClosures, error) {
+	detail, err := dagFailureDetail(tx, run.ID)
+	if err != nil {
+		return "", dagDeploymentClosures{}, err
 	}
-	if err := tx.Exec(
-		`UPDATE pipeline_run_nodes SET status = ?, finished_at = ?,
-		        duration_seconds = GREATEST(0,
-		            EXTRACT(EPOCH FROM (?::timestamptz - COALESCE(started_at, created_at)))::int),
-		        updated_at = ?
-		 WHERE run_id = ? AND status = ?`,
-		model.NodeStatusAborted, now, now, now, runID, model.NodeStatusRunning).Error; err != nil {
-		return err
+	if detail != nil {
+		status = model.PipelineRunStatusFailed
+	} else if run.CancelRequested {
+		status = model.PipelineRunStatusAborted
 	}
-	return tx.Exec(
-		`UPDATE pipeline_approvals SET status = ?, updated_at = ?
-		 WHERE run_id = ? AND status = ?`,
-		model.ApprovalStatusExpired, now, runID, model.ApprovalStatusPending).Error
+	updates := map[string]any{
+		"status": status, "finished_at": now, "updated_at": now, "failure_detail": detail,
+		"duration_seconds": gorm.Expr("CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz - started_at))::int) END", now),
+		"cancel_requested": false, "lease_owner": nil, "lease_expires_at": nil,
+	}
+	if err := tx.Model(run).Updates(updates).Error; err != nil {
+		return "", dagDeploymentClosures{}, err
+	}
+	var nodes []struct{ ID, Status string }
+	if err := tx.Raw(`UPDATE pipeline_run_nodes SET status = CASE WHEN status = ? THEN ? ELSE ? END,
+		finished_at = ?, updated_at = ?, duration_seconds = GREATEST(0,
+		EXTRACT(EPOCH FROM (?::timestamptz - COALESCE(started_at, created_at)))::int)
+		WHERE run_id = ? AND status IN ? RETURNING id, status`,
+		model.NodeStatusPending, model.NodeStatusSkipped, model.NodeStatusAborted, now, now, now, run.ID,
+		[]string{model.NodeStatusPending, model.NodeStatusRunning}).Scan(&nodes).Error; err != nil {
+		return "", dagDeploymentClosures{}, err
+	}
+	if err := tx.Model(&model.PipelineApproval{}).Where("run_id = ? AND status = ?", run.ID, model.ApprovalStatusPending).
+		Updates(map[string]any{"status": model.ApprovalStatusExpired, "updated_at": now}).Error; err != nil {
+		return "", dagDeploymentClosures{}, err
+	}
+	closures, err := closeUnclaimedDAGDeploymentsTx(tx, run.ID, now)
+	if err != nil || r.eventSink == nil {
+		return status, closures, err
+	}
+	var definition model.Pipeline
+	if err := tx.Unscoped().Select("application_id").Take(&definition, "id = ?", run.PipelineID).Error; err != nil {
+		return "", closures, err
+	}
+	for _, node := range nodes {
+		if err := publishDAGNodeStatusTx(tx, r.eventSink, run.ID, definition.ApplicationID, node.ID, node.Status); err != nil {
+			return "", closures, err
+		}
+	}
+	topic := model.TopicPipelineFailed
+	switch status {
+	case model.PipelineRunStatusSuccess:
+		topic = model.TopicPipelineSucceeded
+	case model.PipelineRunStatusAborted:
+		topic = model.TopicPipelineAborted
+	}
+	return status, closures, r.eventSink.PublishEventTx(tx, topic, model.AggregatePipeline, run.ID, model.JSONValue{
+		"run_id": run.ID, "application_id": definition.ApplicationID, "status": status,
+	})
 }
 
-// ConvergeRunSideState 附属状态收敛的独立入口（发现 44）：取消请求直落终态
-// （CancelDAGRun 的 pending 分支、接管扫描的 cancel 分支）不经过引擎 FinishRun，
-// 节点行/审批单由本方法收敛
-func (r *PipelineRepository) ConvergeRunSideState(ctx context.Context, runID string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return convergeRunSideState(tx, runID, time.Now())
+// AbortUnleasedDAGRun leaves a run with a live owner for that owner to cancel.
+func (r *PipelineRepository) AbortUnleasedDAGRun(ctx context.Context, runID string) (bool, error) {
+	now := time.Now()
+	var updated bool
+	var closures dagDeploymentClosures
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var run model.PipelineRun
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "pipeline_id", "cancel_requested").
+			Where("id = ? AND provider = ? AND status IN ?", runID, model.PipelineProviderDAG,
+				[]string{model.PipelineRunStatusPending, model.PipelineRunStatusRunning}).
+			Where("(status = ? OR cancel_requested) AND (lease_expires_at IS NULL OR lease_expires_at < now())", model.PipelineRunStatusPending).
+			Take(&run).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		updated = true
+		_, closures, err = r.finishDAGRunTx(tx, &run, model.PipelineRunStatusAborted, now)
+		return err
 	})
+	if err == nil {
+		closures.observe()
+	}
+	return updated && err == nil, err
 }
 
 // ExpirePendingOfTerminalRuns 清理器兜底（发现 39/44）：所属运行已终态的
@@ -480,6 +571,19 @@ func (r *PipelineRepository) ConvergeNodesOfTerminalRuns(ctx context.Context, no
 	return res.RowsAffected, res.Error
 }
 
+func requireVerifiedApprovalHistory(tx *gorm.DB, runID string) error {
+	var unverified bool
+	err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM pipeline_run_nodes n
+		WHERE n.run_id = ? AND n.node_type = ? AND n.status = ?
+		AND NOT EXISTS (SELECT 1 FROM pipeline_approvals a WHERE a.run_id = n.run_id
+			AND a.node_run_id = n.id AND a.attempt = n.attempt AND a.attempt >= 0 AND a.status = ?))`,
+		runID, model.NodeTypeApproval, model.NodeStatusSuccess, model.ApprovalStatusApproved).Scan(&unverified).Error
+	if err == nil && unverified {
+		return pipeline.ErrApprovalHistoryUnverified
+	}
+	return err
+}
+
 // PrepareRunRetry 失败重试前置：run 置回 running 并清 failure_detail；
 // 非 success 的 run_nodes 重置为 pending（清日志/产出/外部引用/起止时间），
 // 使重试后的失败诊断只反映本轮执行。success 节点原样保留（断点续跑的事实源）。
@@ -494,26 +598,35 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 	if run.Status != model.PipelineRunStatusFailed && run.Status != model.PipelineRunStatusAborted {
 		return false, nil
 	}
+	now := time.Now()
+	var closures dagDeploymentClosures
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 主行 CAS 先行：锁序统一「先主行后节点」，与认领/终态写入不构成环
+		if err := guardPipelineMutation(tx, run.PipelineID); err != nil {
+			return err
+		}
 		res := tx.Model(&model.PipelineRun{}).
 			Where("id = ? AND status IN ?", runID.String(), []string{
 				model.PipelineRunStatusFailed,
 				model.PipelineRunStatusAborted,
 			}).
 			Updates(map[string]any{
-				"status":         model.PipelineRunStatusRunning,
-				"failure_detail": nil,
-				"updated_at":     time.Now(),
+				"status":           model.PipelineRunStatusRunning,
+				"failure_detail":   nil,
+				"cancel_requested": false,
+				"lease_owner":      nil,
+				"lease_expires_at": nil,
+				"updated_at":       now,
 			})
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected != 1 {
-			// 并发另一方已抢到重试：整体回滚，不动其已重置的节点
 			return errRunRetryTaken
 		}
-		return tx.Model(&model.PipelineRunNode{}).
+		if err := requireVerifiedApprovalHistory(tx, runID.String()); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.PipelineRunNode{}).
 			Where("run_id = ? AND status <> ?", runID.String(), model.NodeStatusSuccess).
 			Updates(map[string]any{
 				"status":           model.NodeStatusPending,
@@ -523,10 +636,18 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 				"started_at":       nil,
 				"finished_at":      nil,
 				"duration_seconds": nil,
-				// 代次 +1：部署幂等键含代次，重试不复用上一代失败部署
-				"attempt":    gorm.Expr("attempt + 1"),
-				"updated_at": time.Now(),
-			}).Error
+				"attempt":          gorm.Expr("attempt + 1"),
+				"updated_at":       now,
+			}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.PipelineApproval{}).Where("run_id = ? AND status = ?", runID.String(), model.ApprovalStatusPending).
+			Updates(map[string]any{"status": model.ApprovalStatusExpired, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		var err error
+		closures, err = closeUnclaimedDAGDeploymentsTx(tx, runID.String(), now)
+		return err
 	})
 	if err != nil {
 		if errors.Is(err, errRunRetryTaken) {
@@ -534,19 +655,20 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 		}
 		return false, err
 	}
+	closures.observe()
 	return true, nil
 }
 
 // dagFailureDetail 聚合 DAG 失败详情：取最早终态的失败节点，
 // 摘要取节点日志最后一行 [失败] 前缀（执行器统一写入格式），缺失时退化为节点名提示
-func (r *PipelineRepository) dagFailureDetail(ctx context.Context, runID string) *model.FailureDetail {
+func dagFailureDetail(tx *gorm.DB, runID string) (*model.FailureDetail, error) {
 	var nodes []model.PipelineRunNode
-	if err := r.db.WithContext(ctx).
+	if err := tx.Select("node_name", "log_snapshot").
 		Where("run_id = ? AND status = ?", runID, model.NodeStatusFailed).
-		Order("finished_at ASC NULLS LAST, created_at ASC").
+		Order("finished_at ASC NULLS LAST, created_at ASC, id ASC").
 		Limit(1).
 		Find(&nodes).Error; err != nil || len(nodes) == 0 {
-		return nil
+		return nil, err
 	}
 	n := nodes[0]
 	summary := ""
@@ -569,7 +691,7 @@ func (r *PipelineRepository) dagFailureDetail(ctx context.Context, runID string)
 		Suggestion: "查看该节点的完整日志定位根因，修正后重新触发构建",
 		Source:     model.SourcePlatform,
 		OccurredAt: time.Now(),
-	}
+	}, nil
 }
 
 // FindNodesByPipeline 返回流水线的节点定义（编排预检与 LoadRunGraph 共用）；
@@ -616,6 +738,9 @@ func (r *PipelineRepository) FindRunNodeByID(ctx context.Context, id string) (*m
 // （执行链路与视图一律过滤，历史运行的外键链保持完整）。
 func (r *PipelineRepository) ReplaceNodes(ctx context.Context, pipelineID string, defs []*model.PipelineNode) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := guardPipelineMutation(tx, pipelineID); err != nil {
+			return err
+		}
 		var olds []*model.PipelineNode
 		if err := tx.Where("pipeline_id = ?", pipelineID).Find(&olds).Error; err != nil {
 			return err

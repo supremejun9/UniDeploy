@@ -259,12 +259,18 @@ export default function ApplicationEditor({ app }: { app: Application }) {
             label="源码 Git 仓库地址"
             rules={[
               {
-                required: !app.takeover,
-                whitespace: !app.takeover,
+                required: !app.takeover && !app.gitops,
+                whitespace: !app.takeover && !app.gitops,
                 message: 'Git 仓库地址不能为空',
               },
             ]}
-            extra={app.takeover ? '可留空，单独配置镜像仓库。' : undefined}
+            extra={
+              app.takeover
+                ? '可留空，单独配置镜像仓库。'
+                : app.gitops
+                  ? '可留空（纯镜像应用）；留空后无法执行源码构建，仅支持按镜像 Tag 发布。'
+                  : undefined
+            }
           >
             <Input placeholder="https://git.example.com/team/user-service.git" />
           </Form.Item>

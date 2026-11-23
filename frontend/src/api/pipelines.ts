@@ -225,19 +225,19 @@ export async function getNodeApproval(runId: string, nodeRunId: string): Promise
 }
 
 /** 审批通过：流水线继续执行下游节点 */
-export async function approveNodeApproval(runId: string, nodeRunId: string, comment?: string): Promise<PipelineNodeApproval> {
+export async function approveNodeApproval(runId: string, nodeRunId: string, attempt: number, comment?: string): Promise<PipelineNodeApproval> {
   const res = await client.post<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
     `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval/approve`,
-    { comment: comment ?? '' },
+    { attempt, comment: comment ?? '' },
   )
   return res.data
 }
 
 /** 审批拒绝：节点转 failed（意见必填，后端校验） */
-export async function rejectNodeApproval(runId: string, nodeRunId: string, comment: string): Promise<PipelineNodeApproval> {
+export async function rejectNodeApproval(runId: string, nodeRunId: string, attempt: number, comment: string): Promise<PipelineNodeApproval> {
   const res = await client.post<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
     `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval/reject`,
-    { comment },
+    { attempt, comment },
   )
   return res.data
 }

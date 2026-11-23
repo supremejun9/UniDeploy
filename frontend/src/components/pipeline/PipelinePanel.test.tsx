@@ -132,6 +132,28 @@ it('选择 DAG 引擎时隐藏单节点配置，保存后跳转编排画布', as
   await waitFor(() => expect(pathname).toBe('/pipelines/dag/pipe-1/edit'))
 })
 
+it('首次配置 DAG 进入编排画布时使用保存返回的流水线 ID', async () => {
+  vi.mocked(getApplicationPipeline).mockRejectedValue({ response: { status: 404 } })
+  vi.mocked(upsertApplicationPipeline).mockResolvedValue({ ...pipeline, id: 'pipe-new' })
+  let pathname = ''
+  function LocationProbe() {
+    pathname = useLocation().pathname
+    return null
+  }
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <LocationProbe />
+        <PipelinePanel applicationId="app-1" applicationName="office-bpm" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  await userEvent.click(await screen.findByRole('button', { name: /配置流水线/ }))
+  await userEvent.click(screen.getByRole('radio', { name: /可视化编排/ }))
+  await userEvent.click(screen.getByRole('button', { name: /进入编排画布/ }))
+  await waitFor(() => expect(pathname).toBe('/pipelines/dag/pipe-new/edit'))
+})
+
 it('原生构建从镜像库下拉选择基础镜像后随保存提交', async () => {
   vi.mocked(getApplicationPipeline).mockRejectedValue({ response: { status: 404 } })
   show()

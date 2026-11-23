@@ -54,19 +54,17 @@ func verifyWebhookSignature(t *testing.T, secret string, body []byte, sig string
 	}
 }
 
-// waitForPlatformEvent 轮询等待指定主题的事件入库（业务事务提交后可见）
-func waitForPlatformEvent(t *testing.T, topic string) model.PlatformEvent {
+func waitForPlatformEvent(t *testing.T, topic, recordID string) model.PlatformEvent {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		var evt model.PlatformEvent
-		err := testDB.Where("topic = ?", topic).Order("created_at DESC").First(&evt).Error
-		if err == nil {
+		if err := testDB.Where("topic = ? AND aggregate_id = ?", topic, recordID).First(&evt).Error; err == nil {
 			return evt
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Fatalf("30 秒内未出现主题为 %s 的平台事件", topic)
+	t.Fatalf("30 秒内未出现部署 %s 的 %s 事件", recordID, topic)
 	return model.PlatformEvent{}
 }
 
@@ -110,16 +108,12 @@ func TestEventBusDeploymentToWebhook(t *testing.T) {
 
 	// 免审批部署走完整流程（假 ArgoCD 前两次 Progressing 后立即 Healthy/Synced）
 	argocdSrv := startFakeArgoCDForDeploy(t)
-	appID, envID := createAppAndEnv(t, server, "eventbus-svc", "staging", argocdSrv.URL)
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
-		"application_id": appID,
-		"environment_id": envID,
-		"image_tag":      "v1.0.0",
-	}), http.StatusCreated, 0)
+	appID, envID := createAppAndEnv(t, server, "eventbus-svc", "staging-events-webhook", argocdSrv.URL)
+	recordID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.0.0")
 
 	// deployment.created 事件随业务写入落库（payload 携带应用归属，不含密钥）
-	created := waitForPlatformEvent(t, model.TopicDeploymentCreated)
-	if created.AggregateType != model.AggregateDeployment || created.AggregateID == "" {
+	created := waitForPlatformEvent(t, model.TopicDeploymentCreated, recordID)
+	if created.AggregateType != model.AggregateDeployment || created.AggregateID != recordID {
 		t.Fatalf("deployment.created 事件不合法: %+v", created)
 	}
 	if created.Payload["application_id"] != appID {
@@ -127,7 +121,7 @@ func TestEventBusDeploymentToWebhook(t *testing.T) {
 	}
 
 	// 等待部署收敛 success（轮询终态路径发布 deployment.succeeded）
-	succeeded := waitForPlatformEvent(t, model.TopicDeploymentSucceeded)
+	succeeded := waitForPlatformEvent(t, model.TopicDeploymentSucceeded, recordID)
 	if succeeded.Payload["status"] != model.DeploymentStatusSuccess {
 		t.Fatalf("deployment.succeeded payload 状态不正确: %v", succeeded.Payload)
 	}
@@ -196,7 +190,7 @@ func TestEventBusApprovalEvents(t *testing.T) {
 	}
 
 	// approval.requested 与部署/审批单同事务落库，payload 携带审批人列表
-	requested := waitForPlatformEvent(t, model.TopicApprovalRequested)
+	requested := waitForPlatformEvent(t, model.TopicApprovalRequested, recordID)
 	if requested.AggregateID != recordID {
 		t.Fatalf("approval.requested 聚合 ID 应为部署 ID，实际 %s", requested.AggregateID)
 	}
@@ -220,37 +214,20 @@ func TestEventBusApprovalEvents(t *testing.T) {
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", adminTok, map[string]any{
 		"comment": "LGTM",
 	}), http.StatusOK, 0)
-	approved := waitForPlatformEvent(t, model.TopicApprovalApproved)
-	if approved.AggregateID != recordID || approved.Payload["status"] != model.ApprovalStatusApproved {
+	approved := waitForPlatformEvent(t, model.TopicApprovalApproved, recordID)
+	if approved.Payload["status"] != model.ApprovalStatusApproved {
 		t.Fatalf("approval.approved 事件不正确: %+v", approved)
 	}
 
-	// 审批执行成功发起 ArgoCD 写入后应发布第二条 deployment.created（受理时已有
-	// 一条 status=pending_approval）：多副本非 leader 副本 startPolling 被 gate
-	// 拦截，轮询由 leader 消费该事件拉起，记录不悬挂
-	deadline := time.Now().Add(10 * time.Second)
-	var executedEvt model.PlatformEvent
-	for time.Now().Before(deadline) {
-		var createdCount int64
-		if err := testDB.Model(&model.PlatformEvent{}).
-			Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, recordID).
-			Count(&createdCount).Error; err != nil {
-			t.Fatalf("查询 created 事件失败: %v", err)
-		}
-		if createdCount >= 2 {
-			if err := testDB.Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, recordID).
-				Order("created_at DESC").First(&executedEvt).Error; err != nil {
-				t.Fatalf("查询执行 created 事件失败: %v", err)
-			}
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
+	executedEvt := waitForPlatformEvent(t, model.TopicDeploymentStarted, recordID)
+	if executedEvt.Payload["status"] != model.DeploymentStatusPending || deploymentStatusByID(t, recordID).AppliedAt == nil {
+		t.Fatalf("deployment.started 必须在外部写入确认后发布: %v", executedEvt.Payload)
 	}
-	if executedEvt.ID == "" {
-		t.Fatal("审批执行成功后应再发布一条 deployment.created 事件")
-	}
-	if executedEvt.Payload["status"] != model.DeploymentStatusPending {
-		t.Fatalf("审批执行 created 事件 payload status 应为 pending: %v", executedEvt.Payload)
+	_ = waitForPlatformEvent(t, model.TopicDeploymentSucceeded, recordID)
+	var createdCount int64
+	if err := testDB.Model(&model.PlatformEvent{}).
+		Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, recordID).Count(&createdCount).Error; err != nil || createdCount != 1 {
+		t.Fatalf("审批受理必须只有一条 deployment.created: count=%d err=%v", createdCount, err)
 	}
 }
 
@@ -263,13 +240,8 @@ func TestDeploymentEventPayloadEnv(t *testing.T) {
 	argocdSrv := startFakeArgoCDForDeploy(t)
 	appID, envID := createAppAndEnv(t, server, "eventbus-envname-svc", "staging-2", argocdSrv.URL)
 
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
-		"application_id": appID,
-		"environment_id": envID,
-		"image_tag":      "v1.0.0",
-	}), http.StatusCreated, 0)
-
-	created := waitForPlatformEvent(t, model.TopicDeploymentCreated)
+	recordID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.0.0")
+	created := waitForPlatformEvent(t, model.TopicDeploymentCreated, recordID)
 	if created.Payload["environment_name"] != "staging-2" {
 		t.Fatalf("deployment.created payload environment_name 应为环境名: %v", created.Payload)
 	}
@@ -281,7 +253,7 @@ func TestDeploymentEventPayloadEnv(t *testing.T) {
 	}
 
 	// 终态事件同样携带可读字段（Terminal 路径经 Preload 加载记录）
-	succeeded := waitForPlatformEvent(t, model.TopicDeploymentSucceeded)
+	succeeded := waitForPlatformEvent(t, model.TopicDeploymentSucceeded, recordID)
 	if succeeded.Payload["environment_name"] != "staging-2" ||
 		succeeded.Payload["application_name"] != "eventbus-envname-svc" ||
 		succeeded.Payload["namespace"] != "eventbus-envname-svc" {
