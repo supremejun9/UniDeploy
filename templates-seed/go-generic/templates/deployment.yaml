@@ -30,9 +30,14 @@ spec:
   strategy:
     {{- toYaml .Values.strategy | nindent 4 }}
   {{- end }}
+  {{- /* selector 不可变：接管现网时反推出的附加标签（如 version）必须原样渲染，
+  否则首次 sync 因 spec.selector immutable 被 API server 拒绝 */}}
   selector:
     matchLabels:
       app: {{ include "unideploy.fullname" . }}
+      {{- with .Values.selectorLabels }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
   template:
     metadata:
       labels:

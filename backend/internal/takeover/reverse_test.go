@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 )
@@ -85,6 +86,11 @@ func TestReverseFullDeployment(t *testing.T) {
 	podSpec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "harbor-cred"}}
 	podSpec.Tolerations = []corev1.Toleration{{Key: "node-role", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
 	podSpec.NodeSelector = map[string]string{"pool": "general"}
+	// 现网 Rancher 形态：selector 含 Pod 模板上的用户标签（selector 不可变）
+	d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{
+		"app":     "office-bpm",
+		"version": "secondary",
+	}}
 	d.Spec.Replicas = int32Ptr(2)
 
 	values, err := ReverseDeployment(d)
@@ -127,7 +133,31 @@ func TestReverseFullDeployment(t *testing.T) {
 	if values.ExtraSpec != nil {
 		t.Fatalf("未设置逃生舱字段时 extraSpec 应为 nil: %v", values.ExtraSpec)
 	}
-	mustMarshalValues(t, values)
+	// selector 附加标签原样保留（app 键剔除）
+	if values.SelectorLabels["version"] != "secondary" || len(values.SelectorLabels) != 1 {
+		t.Fatalf("selectorLabels 反推错误: %v", values.SelectorLabels)
+	}
+	out := mustMarshalValues(t, values)
+	if !strings.Contains(out, "selectorLabels:") {
+		t.Fatalf("values.yaml 应包含 selectorLabels 键:\n%s", out)
+	}
+}
+
+// TestReverseSelectorAppOnly selector 仅 app 标签时不输出 selectorLabels（渲染对称）
+func TestReverseSelectorAppOnly(t *testing.T) {
+	d := newDeployment("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm:RC_1", nil)
+	d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "office-bpm"}}
+
+	values, err := ReverseDeployment(d)
+	if err != nil {
+		t.Fatalf("反推应成功: %v", err)
+	}
+	if values.SelectorLabels != nil {
+		t.Fatalf("selector 仅含 app 时 selectorLabels 应为 nil: %v", values.SelectorLabels)
+	}
+	if strings.Contains(mustMarshalValues(t, values), "selectorLabels") {
+		t.Fatalf("selector 仅含 app 时 values.yaml 不应输出 selectorLabels 键")
+	}
 }
 
 func TestReverseStrategyAndContainerFields(t *testing.T) {

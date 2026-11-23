@@ -32,6 +32,10 @@ tolerations: []
 nodeSelector: {}
 affinity: {}
 
+# selector 不可变附加标签：接管现网时反推自 spec.selector.matchLabels（剔除 app 键），
+# 原样并回渲染；自建应用保持空 {}（仅 app 标签）
+selectorLabels: {}
+
 # extraMetaLabels → Deployment 元数据 labels；extraLabels/extraPodLabels → Pod 模板 labels；
 # extraAnnotations → Deployment 注解；extraPodAnnotations → Pod 模板 annotations
 extraMetaLabels: {}

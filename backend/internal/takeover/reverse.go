@@ -116,7 +116,12 @@ type ReversedValues struct {
 	RevisionHistoryLimit *int32 `json:"revisionHistoryLimit,omitempty"`
 	// Strategy 滚动更新策略：反推自现网 spec.strategy（含 API 补全的默认值）；
 	// 模板按此显式渲染，与 API-server 补全对称
-	Strategy         *appsv1.DeploymentStrategy    `json:"strategy,omitempty"`
+	Strategy *appsv1.DeploymentStrategy `json:"strategy,omitempty"`
+	// SelectorLabels 反推自 spec.selector.matchLabels（剔除 chart 固定渲染的 app 键）。
+	// selector 不可变：接管现网时这些标签必须原样渲染回 selector，否则首次 sync
+	// 被 API server 以 field immutable 拒绝；仅处理 matchLabels，matchExpressions
+	// 未覆盖（渲染仍不一致，差异预览会以 major 拦截）
+	SelectorLabels   map[string]string             `json:"selectorLabels,omitempty"`
 	Containers       []ValuesContainer             `json:"containers"`
 	InitContainers   []ValuesContainer             `json:"initContainers,omitempty"`
 	Volumes          []corev1.Volume               `json:"volumes,omitempty"`
@@ -302,6 +307,26 @@ func ReverseDeployment(d *appsv1.Deployment) (*ReversedValues, error) {
 	values.ExtraMetaLabels = filterLabels(d.Labels)
 	values.ExtraLabels = filterLabels(d.Spec.Template.Labels)
 	values.ExtraAnnotations = filterAnnotations(d.Annotations)
+	// selector 未设置（非法但反推只读，不能 panic）时不产出 selectorLabels
+	if d.Spec.Selector != nil {
+		values.SelectorLabels = selectorExtraLabels(d.Spec.Selector.MatchLabels)
+	}
 	values.ExtraSpec = collectExtraSpec(podSpec)
 	return values, nil
+}
+
+// selectorExtraLabels 提取 selector.matchLabels 中除 app 外的标签。
+// 不套用 IsUserLabel：app.kubernetes.io/name 等系统键同样不可变，需原样渲染。
+func selectorExtraLabels(matchLabels map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range matchLabels {
+		if k == "app" {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

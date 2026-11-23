@@ -179,6 +179,55 @@ func TestTemplateOfficeBpmConsistency(t *testing.T) {
 	}
 }
 
+// TestTemplateSelectorLabelsConsistency 现网 Rancher 形态（selector 含不可变附加
+// 标签，如 version: secondary）：反推 + 渲染必须与 live 完全一致。selector 是
+// immutable 字段，缺标签会导致接管后首次 sync 被 API server 拒绝。
+func TestTemplateSelectorLabelsConsistency(t *testing.T) {
+	const name = "bitex-api-verify-local-kr"
+	d := newDeployment(name, "kr-local", "harbor.example.com/uat/"+name+":release_20261119-2", func(dep *appsv1.Deployment) {
+		// API-server 读回形态：Deployment 元数据 app 标签与容器 imagePullPolicy 已补全
+		dep.Labels = map[string]string{"app": name}
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{
+			"app":     name,
+			"version": "secondary",
+		}}
+		dep.Spec.Template.Labels = map[string]string{
+			"app":               name,
+			"version":           "secondary",
+			"pod-template-hash": "abc123",
+		}
+		dep.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullIfNotPresent
+	})
+
+	values, err := ReverseDeployment(d)
+	if err != nil {
+		t.Fatalf("反推失败: %v", err)
+	}
+	if values.SelectorLabels["version"] != "secondary" {
+		t.Fatalf("selectorLabels 反推错误: %v", values.SelectorLabels)
+	}
+	valuesMap, err := ValuesToMap(values)
+	if err != nil {
+		t.Fatalf("values 转 map 失败: %v", err)
+	}
+	result, err := ValidateFromFiles(seedDir("java-springboot"), valuesMap, d)
+	if err != nil {
+		t.Fatalf("渲染验证失败: %v", err)
+	}
+	if !result.Consistent {
+		t.Fatalf("渲染应与现有 Deployment 一致，severity=%s\ndiff:\n%s", result.Severity, result.Diff)
+	}
+	// 渲染产物 selector 双标签核对
+	rendered, err := ExtractRenderedDeployment(renderSeed(t, "java-springboot", valuesMap, name, "kr-local"), name)
+	if err != nil {
+		t.Fatalf("提取渲染产物失败: %v", err)
+	}
+	match, _ := rendered["spec"].(map[string]any)["selector"].(map[string]any)["matchLabels"].(map[string]any)
+	if match["app"] != name || match["version"] != "secondary" {
+		t.Fatalf("渲染 selector.matchLabels 应含 app 与 version: %v", match)
+	}
+}
+
 // TestTemplateExtraSpecEscape 逃生舱字段原样并回渲染
 func TestTemplateExtraSpecEscape(t *testing.T) {
 	values := map[string]any{
