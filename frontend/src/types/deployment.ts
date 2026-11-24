@@ -61,6 +61,8 @@ export interface DeploymentRecord {
   force?: boolean
   /** DAG 部署节点创建幂等键 dag:<node_run_id>:<attempt>（普通部署为空，omitempty） */
   idempotency_key?: string
+  /** 来源流水线运行 ID（DAG 部署由后端从幂等键反查装配，人工部署为空） */
+  pipeline_run_id?: string
   /** 排队位次（仅 pending 且未开始执行时非 0，批次 3.5） */
   queue_position?: number
   created_at: string

@@ -120,11 +120,11 @@ func TestDeploymentRuntimeScopedToApplication(t *testing.T) {
 		t.Fatalf("其他应用 Pod 的事件过滤应 404: %v", err)
 	}
 
-	log, err := svc.LoadPodLog(ctx, record.ID, pod.Name, "", 100)
+	log, err := svc.LoadPodLog(ctx, record.ID, pod.Name, "", 100, false)
 	if err != nil || log != "app-log" {
 		t.Fatalf("本应用 Pod 日志应可读: %q %v", log, err)
 	}
-	if _, err := svc.LoadPodLog(ctx, record.ID, otherPod.Name, "", 100); err == nil || errx.Code(err) != errx.Code(errx.NotFound("")) {
+	if _, err := svc.LoadPodLog(ctx, record.ID, otherPod.Name, "", 100, false); err == nil || errx.Code(err) != errx.Code(errx.NotFound("")) {
 		t.Fatalf("其他应用 Pod 日志应 404: %v", err)
 	}
 }

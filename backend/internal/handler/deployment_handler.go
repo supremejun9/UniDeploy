@@ -358,14 +358,15 @@ func (h *DeploymentHandler) Events(c *gin.Context) {
 // PodLogs
 //
 //	@Summary		Pod 实时日志（轮询）
-//	@Description	返回指定 Pod 容器最近 tailLines 行日志（前端 2s 轮询即可实现准实时）
+//	@Description	返回指定 Pod 容器最近 tailLines 行日志；前端活动期 3s 轮询 + SSE 事件推送实现准实时
 //	@Tags			部署
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			id			path		string	true	"部署记录 ID（UUID）"
 //	@Param			pod			query		string	true	"Pod 名称"
 //	@Param			container	query		string	false	"容器名（默认取第一个）"
-//	@Param			tail		query		int		false	"尾部行数（默认 500，最大 5000）"	default(500)
+//	@Param			tail		query		int		false	"尾部行数（默认 1000，最大 5000）"	default(1000)
+//	@Param			previous	query		bool	false	"true 时读崩溃前的上一次容器实例日志（CrashLoopBackOff 排障）"	default(false)
 //	@Success		200			{object}	response.Envelope{data=handler.PodLogResponse}	"成功"
 //	@Failure		400			{object}	response.ErrorEnvelope	"缺少 pod 参数"
 //	@Failure		404			{object}	response.ErrorEnvelope	"部署记录不存在"
@@ -380,8 +381,9 @@ func (h *DeploymentHandler) PodLogs(c *gin.Context) {
 		response.Fail(c, errx.Validation("缺少 pod 参数"))
 		return
 	}
-	tail, _ := strconv.ParseInt(c.DefaultQuery("tail", "500"), 10, 64)
-	text, err := h.svc.LoadPodLog(c.Request.Context(), c.Param("id"), pod, c.Query("container"), tail)
+	tail, _ := strconv.ParseInt(c.DefaultQuery("tail", "1000"), 10, 64)
+	previous := c.Query("previous") == "true"
+	text, err := h.svc.LoadPodLog(c.Request.Context(), c.Param("id"), pod, c.Query("container"), tail, previous)
 	if err != nil {
 		response.Fail(c, err)
 		return

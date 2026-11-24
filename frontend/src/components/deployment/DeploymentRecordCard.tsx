@@ -1,9 +1,10 @@
 import { useNavigate } from 'react-router-dom'
-import { ArrowRightOutlined, RedoOutlined, RollbackOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, BugOutlined, RedoOutlined, RollbackOutlined } from '@ant-design/icons'
 import { Button, Tooltip, Typography } from 'antd'
 import dayjs from 'dayjs'
 import DisabledWithReason from '../DisabledWithReason'
 import StatusTag from '../StatusTag'
+import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
 import { formatDuration } from '../../utils/format'
 import type { DeploymentRecord } from '../../types/deployment'
 import { queuePositionText } from '../../types/deployment'
@@ -18,6 +19,7 @@ interface DeploymentRecordCardProps {
   canRollback: boolean
   onRetry: (record: DeploymentRecord) => void
   onRollback: (record: DeploymentRecord) => void
+  onDiagnose?: (record: DeploymentRecord, mode?: DiagnosticsMode) => void
 }
 
 export default function DeploymentRecordCard({
@@ -30,6 +32,7 @@ export default function DeploymentRecordCard({
   canRollback,
   onRetry,
   onRollback,
+  onDiagnose,
 }: DeploymentRecordCardProps) {
   const navigate = useNavigate()
   const failed = r.status === 'failed'
@@ -124,6 +127,13 @@ export default function DeploymentRecordCard({
         >
           {failed ? '查看失败详情' : '查看部署详情'}
         </Button>
+        {failed && onDiagnose && (
+          <Tooltip title="打开运行时诊断（Pod 日志与 Events）">
+            <Button icon={<BugOutlined />} onClick={() => onDiagnose(r, 'logs')}>
+              诊断
+            </Button>
+          </Tooltip>
+        )}
         {failed &&
           (canCreate ? (
             retry

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { CopyOutlined } from '@ant-design/icons'
 import {
@@ -29,13 +30,19 @@ import { queuePositionText } from '../../types/deployment'
 import LogViewer from '../LogViewer'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 
+/** 部署活动期状态：日志/事件查询按此提高轮询频率 */
+const deploymentActive = (status: string) =>
+  ['pending', 'running', 'pending_approval', 'approved'].includes(status)
+
 /**
- * 部署运行时详情：资源树（AntD Tree）+ Pod 事件 + 实时日志（2s 轮询）。
+ * 部署运行时详情：资源树（AntD Tree）+ Pod 事件 + 实时日志（活动期 3s 轮询 + SSE 推送）。
  * 用于部署历史行展开区域。
  */
 export default function DeploymentDetail({ record }: { record: DeploymentRecord }) {
+  const navigate = useNavigate()
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
   const [selectedContainer, setSelectedContainer] = useState<string | null>(null)
+  const [previousLog, setPreviousLog] = useState(false)
 
   const resourcesQuery = useQuery({
     queryKey: ['deployment-resources', record.id],
@@ -49,6 +56,16 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
   const defaultPod = tree[0]?.pods[0]?.name ?? null
   const activePod = selectedPod ?? defaultPod
 
+  // Pod/容器切换后崩溃前日志视图失效（新实例的 previous 是另一份内容）
+  useEffect(() => {
+    setPreviousLog(false)
+  }, [activePod, selectedContainer])
+
+  // 当前 Pod 是否发生过重启（有崩溃前日志可看）
+  const hasRestarts = !!tree
+    .flatMap((d) => d.pods)
+    .some((p) => p.name === activePod && p.restarts > 0)
+
   const eventsQuery = useQuery({
     queryKey: ['deployment-events', record.id, activePod],
     queryFn: () => getDeploymentEvents(record.id, activePod ?? undefined),
@@ -56,10 +73,19 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
     enabled: !!activePod,
   })
 
+  // 部署活动期（pending/running/pending_approval/approved）Pod 日志 3s 轮询保证准实时，
+  // 其余（终态/审批等）维持 60s 兜底；SSE 部署事件仍即时失效驱动。
+  // 崩溃前日志是静态快照，不轮询
+  const logPollingMs: number | false = previousLog
+    ? false
+    : deploymentActive(record.status)
+      ? 3000
+      : 60000
   const logQuery = useQuery({
-    queryKey: ['deployment-pod-log', record.id, activePod, selectedContainer],
-    queryFn: () => getDeploymentPodLog(record.id, activePod!, selectedContainer ?? undefined),
-    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
+    queryKey: ['deployment-pod-log', record.id, activePod, selectedContainer, previousLog],
+    queryFn: () =>
+      getDeploymentPodLog(record.id, activePod!, selectedContainer ?? undefined, 1000, previousLog),
+    refetchInterval: logPollingMs, // 活动期 3s；终态/崩溃视图 60s 兜底，常态由 SSE 推送驱动（useSSEInvalidation）
     enabled: !!activePod,
   })
 
@@ -75,6 +101,13 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
           <Typography.Text strong>Application</Typography.Text>
           <Typography.Text code>{record.application?.name ?? record.application_id}</Typography.Text>
           <StatusTag status={record.status} text={queuePositionText(record)} />
+          {record.pipeline_run_id && (
+            <Typography.Link
+              onClick={() => navigate(`/pipelines/dag-runs/${record.pipeline_run_id}`)}
+            >
+              来源流水线运行
+            </Typography.Link>
+          )}
         </Space>
       ),
       key: 'app',
@@ -134,7 +167,7 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
       })),
     }
     return [appNode]
-  }, [tree, record])
+  }, [tree, record, navigate])
 
   const eventColumns = [
     {
@@ -210,8 +243,24 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
             <Card size="small" styles={{ body: { padding: 12 } }}>
               <Space wrap style={{ marginBottom: 8 }}>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  每 2s 自动刷新（tail 500 行）{logQuery.isFetching ? ' · 拉取中…' : ''}
+                  {previousLog
+                    ? '正在查看崩溃前的上一次容器日志（静态快照）'
+                    : deploymentActive(record.status)
+                      ? '部署事件即时刷新 · 3s 轮询'
+                      : '60s 兜底刷新'}
+                  （tail 1000 行）
+                  {logQuery.isFetching ? ' · 拉取中…' : ''}
                 </Typography.Text>
+                {hasRestarts && (
+                  <Button
+                    size="small"
+                    danger={previousLog}
+                    type={previousLog ? 'primary' : 'default'}
+                    onClick={() => setPreviousLog((v) => !v)}
+                  >
+                    {previousLog ? '返回当前日志' : '查看上次崩溃日志'}
+                  </Button>
+                )}
                 {logQuery.isError && <StatusTag status="failed" text="集群不可达" />}
                 {(() => {
                   const pod = tree.flatMap((d) => d.pods).find((p) => p.name === activePod)
@@ -237,6 +286,7 @@ export default function DeploymentDetail({ record }: { record: DeploymentRecord 
                 <LogViewer
                   lines={logLines}
                   height={280}
+                  showLineNumbers
                   emptyText="暂无日志输出（容器可能尚未打印日志）"
                   extra={
                     <Button

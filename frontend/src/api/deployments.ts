@@ -144,11 +144,12 @@ export async function getDeploymentPodLog(
   id: string,
   pod: string,
   container?: string,
-  tail = 500,
+  tail = 1000,
+  previous = false,
 ): Promise<PodLogResult> {
   const res = await client.get<ApiEnvelope<PodLogResult>, ApiEnvelope<PodLogResult>>(
     `/v1/deployments/${id}/pod-logs`,
-    { params: { pod, container, tail } },
+    { params: { pod, container, tail, ...(previous ? { previous: true } : undefined) } },
   )
   return res.data
 }

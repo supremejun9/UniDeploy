@@ -1269,8 +1269,9 @@ func (s *DeploymentService) LoadPodEvents(ctx context.Context, deploymentID stri
 	})
 }
 
-// LoadPodLog 读取指定 Pod 容器日志（tailLines 行），Pod 须归属本应用工作负载
-func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string, podName string, container string, tailLines int64) (string, error) {
+// LoadPodLog 读取指定 Pod 容器日志（tailLines 行），Pod 须归属本应用工作负载；
+// previous=true 读崩溃前的上一次容器实例日志
+func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string, podName string, container string, tailLines int64, previous bool) (string, error) {
 	result, err := s.withEnvKubeconfig(ctx, deploymentID, func(kubeconfig []byte, namespace string, app *model.Application) (any, error) {
 		owned, err := deploymentPodNames(ctx, kubeconfig, namespace, app.Name)
 		if err != nil {
@@ -1279,7 +1280,7 @@ func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string,
 		if _, ok := owned[podName]; !ok {
 			return nil, errx.NotFound("Pod 不属于该应用的 Deployment")
 		}
-		return k8s.GetPodLog(ctx, kubeconfig, namespace, podName, container, tailLines)
+		return k8s.GetPodLog(ctx, kubeconfig, namespace, podName, container, tailLines, previous)
 	})
 	if err != nil {
 		return "", err

@@ -227,16 +227,20 @@ func ListPodEvents(ctx context.Context, kubeconfig []byte, namespace string, pod
 	return out, nil
 }
 
-// GetPodLog 读取 Pod 指定容器最近 tailLines 行日志
-func GetPodLog(ctx context.Context, kubeconfig []byte, namespace string, pod string, container string, tailLines int64) (string, error) {
+// GetPodLog 读取 Pod 指定容器最近 tailLines 行日志；previous=true 时读上一次容器
+// 实例（崩溃前）的日志——CrashLoopBackOff 排障场景本次启动日志不含崩溃现场
+func GetPodLog(ctx context.Context, kubeconfig []byte, namespace string, pod string, container string, tailLines int64, previous bool) (string, error) {
 	clientset, err := newClientset(kubeconfig)
 	if err != nil {
 		return "", err
 	}
 	if tailLines <= 0 || tailLines > 5000 {
-		tailLines = 500
+		tailLines = 1000
 	}
 	opts := &corev1.PodLogOptions{TailLines: &tailLines}
+	if previous {
+		opts.Previous = true
+	}
 	if container != "" {
 		opts.Container = container
 	}

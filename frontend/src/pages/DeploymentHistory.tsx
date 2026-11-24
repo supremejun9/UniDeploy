@@ -122,7 +122,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
   const permissions = useAuthStore((s) => s.permissions)
   const canCreate = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
-  const { handleRetry, openRollback, retryingId, highlightId, modals } = useDeploymentActions()
+  const { handleRetry, openRollback, openDiagnosis, retryingId, highlightId, modals } = useDeploymentActions()
   const items = data?.items ?? []
   const retry = () => void refetch()
 
@@ -265,6 +265,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
                   canRollback={canRollback}
                   onRetry={handleRetry}
                   onRollback={openRollback}
+                  onDiagnose={openDiagnosis}
                 />
               </div>
             ))}
