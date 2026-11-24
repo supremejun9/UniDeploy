@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Modal, Select, Space, Spin, Table, Tabs, Tag } from 'antd'
+import { Alert, Button, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
@@ -20,6 +21,10 @@ interface DeploymentDiagnosticsModalProps {
   open: boolean
   /** 打开时默认聚焦的诊断页签（查看日志 / 查看 Events 入口各自直达） */
   mode: DiagnosticsMode
+  /** 部署处于活动期（pending/running/pending_approval/approved）时日志 3s 轮询 */
+  active?: boolean
+  /** DAG 来源流水线运行 ID，有值时标题区展示跳转链接 */
+  pipelineRunId?: string
   onClose: () => void
 }
 
@@ -38,9 +43,13 @@ export default function DeploymentDiagnosticsModal({
   deploymentId,
   open,
   mode,
+  active = false,
+  pipelineRunId,
   onClose,
 }: DeploymentDiagnosticsModalProps) {
+  const navigate = useNavigate()
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
+  const [previousLog, setPreviousLog] = useState(false)
 
   const resourcesQuery = useQuery({
     queryKey: ['deployment-resources', deploymentId],
@@ -80,6 +89,16 @@ export default function DeploymentDiagnosticsModal({
     [resourcesQuery.data],
   )
 
+  // 默认选中第一个 Pod，打开即见日志
+  const activePod = selectedPod ?? pods[0]?.name ?? null
+
+  // Pod 切换后崩溃前日志视图失效（新实例的 previous 是另一份内容）
+  useEffect(() => {
+    setPreviousLog(false)
+  }, [activePod])
+
+  const hasRestarts = pods.some((p) => p.name === activePod && p.restarts > 0)
+
   const eventColumns: ColumnsType<PodEvent> = [
     {
       title: '时间',
@@ -99,10 +118,12 @@ export default function DeploymentDiagnosticsModal({
     { title: '消息', dataIndex: 'message', ellipsis: true },
   ]
 
+  // 活动期 3s 轮询保证准实时，终态 60s 兜底（常态由 SSE 推送驱动）；崩溃前日志是静态快照不轮询
   const logQuery = useQuery({
-    queryKey: ['deployment-diagnosis-pod-log', deploymentId, selectedPod],
-    queryFn: () => getDeploymentPodLog(deploymentId, selectedPod!),
-    enabled: open && !!selectedPod,
+    queryKey: ['deployment-diagnosis-pod-log', deploymentId, activePod, previousLog],
+    queryFn: () => getDeploymentPodLog(deploymentId, activePod!, undefined, 1000, previousLog),
+    enabled: open && !!activePod,
+    refetchInterval: previousLog ? false : active ? 3000 : 60000,
   })
   const logLines = useMemo(
     () => (logQuery.data?.log ? logQuery.data.log.replace(/\n$/, '').split('\n') : []),
@@ -115,7 +136,19 @@ export default function DeploymentDiagnosticsModal({
       onCancel={onClose}
       footer={null}
       width={880}
-      title="部署诊断"
+      title={
+        <Space>
+          部署诊断
+          {pipelineRunId && (
+            <Typography.Link
+              style={{ fontSize: 13, fontWeight: 400 }}
+              onClick={() => navigate(`/pipelines/dag-runs/${pipelineRunId}`)}
+            >
+              来源流水线运行
+            </Typography.Link>
+          )}
+        </Space>
+      }
       destroyOnHidden
     >
       <Tabs
@@ -148,12 +181,12 @@ export default function DeploymentDiagnosticsModal({
                   <Select
                     style={{ width: 260 }}
                     placeholder="选择 Pod 查看日志"
-                    value={selectedPod ?? undefined}
+                    value={activePod ?? undefined}
                     onChange={setSelectedPod}
                     options={pods.map((p) => ({ label: p.name, value: p.name }))}
                     notFoundContent="暂无 Pod"
                   />
-                  {selectedPod && (
+                  {activePod && (
                     <Button
                       size="small"
                       icon={<ReloadOutlined />}
@@ -163,11 +196,31 @@ export default function DeploymentDiagnosticsModal({
                       刷新
                     </Button>
                   )}
-                  {pods.some((p) => p.restarts > 0) && (
+                  {hasRestarts && (
+                    <Button
+                      size="small"
+                      danger={previousLog}
+                      type={previousLog ? 'primary' : 'default'}
+                      onClick={() => setPreviousLog((v) => !v)}
+                    >
+                      {previousLog ? '返回当前日志' : '查看上次崩溃日志'}
+                    </Button>
+                  )}
+                  {!hasRestarts && pods.some((p) => p.restarts > 0) && (
                     <Tag color="warning">存在重启 Pod，日志可能不完整</Tag>
                   )}
+                  {activePod && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {previousLog
+                        ? '正在查看崩溃前的上一次容器日志（静态快照）'
+                        : active
+                          ? '3s 轮询'
+                          : '60s 兜底刷新'}
+                      （tail 1000 行）
+                    </Typography.Text>
+                  )}
                 </Space>
-                {!selectedPod ? (
+                {!activePod ? (
                   <Alert type="info" showIcon message="选择 Pod 后拉取其容器尾部日志（tail 1000 行）" />
                 ) : logQuery.isLoading ? (
                   <Spin style={{ display: 'block', margin: '24px auto' }} />
@@ -175,6 +228,7 @@ export default function DeploymentDiagnosticsModal({
                   <LogViewer
                     lines={logLines}
                     height={280}
+                    showLineNumbers
                     emptyText="暂无日志输出（容器可能尚未打印日志或已清理）"
                   />
                 )}

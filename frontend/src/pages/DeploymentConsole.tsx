@@ -50,7 +50,7 @@ import StatusPill from '../components/ui/StatusPill'
 import { fontMono, ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
-import { queuePositionText } from '../types/deployment'
+import { deploymentActive, queuePositionText } from '../types/deployment'
 
 const DEPLOY_STEP_ITEMS = [
   { title: '发起部署' },
@@ -752,6 +752,8 @@ export default function DeploymentConsolePage() {
           deploymentId={deploymentId}
           open={diagnosis !== null}
           mode={diagnosis ?? 'logs'}
+          active={!!status?.record && deploymentActive(status.record.status)}
+          pipelineRunId={status?.record?.pipeline_run_id}
           onClose={() => setDiagnosis(null)}
         />
       )}

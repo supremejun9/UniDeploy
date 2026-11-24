@@ -554,7 +554,7 @@ describe('DeploymentConsole 部署发起', () => {
     expect(await screen.findByText('部署诊断')).toBeInTheDocument()
     // 弹层内 Pod 下拉为第 4 个 combobox（前 3 个为表单应用/镜像/环境）
     await pickSelectOption(3, 'unideploy-abc')
-    await waitFor(() => expect(mockedPodLog).toHaveBeenCalledWith('d1', 'unideploy-abc'))
+    await waitFor(() => expect(mockedPodLog).toHaveBeenCalledWith('d1', 'unideploy-abc', undefined, 1000, false))
     expect(await screen.findByText('hello')).toBeInTheDocument()
   })
 

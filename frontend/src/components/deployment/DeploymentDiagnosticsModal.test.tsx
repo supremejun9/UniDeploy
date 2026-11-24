@@ -2,9 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import DeploymentDetail from './DeploymentDetail'
+import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
 import { getDeploymentPodLog, getDeploymentResources } from '../../api/deployments'
-import type { DeploymentRecord } from '../../types/deployment'
 import type { WorkloadDeployment } from '../../api/deployments'
 
 vi.mock('../../api/deployments', () => ({
@@ -15,25 +14,6 @@ vi.mock('../../api/deployments', () => ({
 
 const mockedResources = vi.mocked(getDeploymentResources)
 const mockedPodLog = vi.mocked(getDeploymentPodLog)
-
-const record = (overrides: Partial<DeploymentRecord> = {}): DeploymentRecord =>
-  ({
-    id: 'dep-1',
-    application_id: 'app-1',
-    environment_id: 'env-1',
-    image_tag: 'v1',
-    status: 'running',
-    operator: 'ut',
-    started_at: null,
-    finished_at: null,
-    duration_seconds: null,
-    argocd_application_name: 'app-uat',
-    namespace: 'app',
-    created_at: '2026-11-24T00:00:00Z',
-    updated_at: '2026-11-24T00:00:00Z',
-    application: { id: 'app-1', name: 'demo-app' },
-    ...overrides,
-  }) as DeploymentRecord
 
 const tree: WorkloadDeployment[] = [
   {
@@ -53,44 +33,47 @@ const tree: WorkloadDeployment[] = [
   },
 ]
 
-function renderDetail(overrides: Partial<DeploymentRecord> = {}) {
+function renderModal(props: Partial<Parameters<typeof DeploymentDiagnosticsModal>[0]> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <DeploymentDetail record={record(overrides)} />
+        <DeploymentDiagnosticsModal
+          deploymentId="dep-1"
+          open
+          mode="logs"
+          onClose={vi.fn()}
+          {...props}
+        />
       </MemoryRouter>
     </QueryClientProvider>,
   )
 }
 
-describe('DeploymentDetail 部署运行时详情', () => {
-  it('running 记录展示准实时刷新文案', async () => {
+describe('DeploymentDiagnosticsModal 日志观测', () => {
+  it('活动期展示 3s 轮询文案并默认选中第一个 Pod', async () => {
     mockedResources.mockResolvedValue(structuredClone(tree))
-    renderDetail()
-    fireEvent.click(await screen.findByRole('tab', { name: /实时日志/ }))
+    renderModal({ active: true })
     await waitFor(() => expect(screen.getByText(/3s 轮询/)).toBeTruthy())
+    await waitFor(() => expect(mockedPodLog).toHaveBeenCalledWith('dep-1', 'pod-1', undefined, 1000, false))
   })
 
-  it('非活动记录展示 60s 兜底文案', async () => {
+  it('非活动期展示 60s 兜底文案', async () => {
     mockedResources.mockResolvedValue(structuredClone(tree))
-    renderDetail({ status: 'success' })
-    fireEvent.click(await screen.findByRole('tab', { name: /实时日志/ }))
+    renderModal()
     await waitFor(() => expect(screen.getByText(/60s 兜底刷新/)).toBeTruthy())
   })
 
   it('DAG 部署展示来源流水线运行链接', async () => {
     mockedResources.mockResolvedValue(structuredClone(tree))
-    renderDetail({ pipeline_run_id: 'run-9' })
-    const link = await screen.findByText('来源流水线运行')
-    expect(link).toBeTruthy()
+    renderModal({ pipelineRunId: 'run-9' })
+    expect(await screen.findByText('来源流水线运行')).toBeTruthy()
   })
 
   it('Pod 有重启时提供崩溃前日志切换并携带 previous 参数', async () => {
     mockedResources.mockResolvedValue(structuredClone(tree))
     mockedPodLog.mockClear()
-    renderDetail({ status: 'success' })
-    fireEvent.click(await screen.findByRole('tab', { name: /实时日志/ }))
+    renderModal()
     const toggle = await screen.findByRole('button', { name: '查看上次崩溃日志' })
     fireEvent.click(toggle)
     await waitFor(() =>
@@ -105,7 +88,7 @@ describe('DeploymentDetail 部署运行时详情', () => {
     noRestart[0].pods[0].restarts = 0
     noRestart[0].pods[0].containers[0].restarts = 0
     mockedResources.mockResolvedValue(noRestart)
-    renderDetail()
+    renderModal()
     await waitFor(() => expect(mockedPodLog).toHaveBeenCalled())
     expect(screen.queryByRole('button', { name: '查看上次崩溃日志' })).toBeNull()
   })

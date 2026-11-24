@@ -83,6 +83,11 @@ export interface DeploymentListParams {
   page_size?: number
 }
 
+/** 部署活动期状态：日志/事件查询按此提高轮询频率 */
+export function deploymentActive(status: string): boolean {
+  return ['pending', 'running', 'pending_approval', 'approved'].includes(status)
+}
+
 /** 排队位次展示文案（批次 3.5）：仅 pending 且未开始执行时返回「排队中 #N」，
  *  其余（含 queue_position 为 0/undefined）返回 undefined 走默认文案 */
 export function queuePositionText(r: DeploymentRecord): string | undefined {

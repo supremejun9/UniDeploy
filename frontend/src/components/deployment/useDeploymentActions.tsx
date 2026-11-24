@@ -8,6 +8,7 @@ import WorkloadChangeConfirmModal from './WorkloadChangeConfirmModal'
 import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
 import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
 import type { CreateDeploymentPayload, DeploymentRecord, WorkloadChangeDetail } from '../../types/deployment'
+import { deploymentActive } from '../../types/deployment'
 
 const HIGHLIGHT_MS = 30000
 
@@ -165,6 +166,8 @@ export function useDeploymentActions() {
           deploymentId={diagnosis.record.id}
           open={diagnosis !== null}
           mode={diagnosis.mode}
+          active={deploymentActive(diagnosis.record.status)}
+          pipelineRunId={diagnosis.record.pipeline_run_id}
           onClose={() => setDiagnosis(null)}
         />
       )}
