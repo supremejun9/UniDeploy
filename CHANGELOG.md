@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **接管 selectorLabels——selector 不可变附加标签反推与渲染**（28475062）：Rancher 等工具创建的 Deployment 在 `spec.selector.matchLabels` 常带 Pod 模板用户标签（如 `version: secondary`），selector 为 immutable 字段，此前反推产物缺这些标签会导致预览重大差异、带病接管后首次 ArgoCD sync 即失败。现在反推提取非 `app` 标签写入 values 的 `selectorLabels`，4 套通用模板（templates-seed + gitops-configs 模板仓 `ec5b87e`，两者须同时就位：先同步模板仓再部署后端）渲染回 selector；自建应用默认 `{}` 渲染结果不变。含 bitex-api-verify 真实形态端到端一致性测试（渲染差异收敛为 none）
+- 接管手动验证文档新增形态 D（selector 附加标签回归场景）与对应 FAQ
+
 ## [1.3.0-rc.5] - 2026-11-17
 
 ### 新增

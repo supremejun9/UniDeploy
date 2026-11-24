@@ -85,6 +85,7 @@ GITLAB_BRANCH=main \
 - **排查**：展开 diff 核对字段路径与两侧取值，判断：
   1. 字段是否业务必需？必需 → 该应用不适合通用模板接管，走定制模板（fork 一套模板加入该字段后重试）或维持现状；
   2. 字段是否为废弃/无效配置？可先清理 Deployment 上的冗余字段再接管（注意清理本身是一次滚动更新，需变更窗口）。
+- **`spec.selector.matchLabels.*` 差异**：selector 是 immutable 字段，Rancher 等工具创建的 Deployment 常在 selector 上带附加标签（如 `version: secondary`）。新版反推会写入 values 的 `selectorLabels` 并由模板原样渲染（gitops-configs 模板仓 commit `ec5b87e` 起）。若仍出现该差异，说明模板仓 chart 或后端未升级到支持 `selectorLabels` 的版本——两者必须同时就位（先同步模板仓，再部署后端），否则接管后首次 sync 也会因 selector immutable 失败。
 
 ### 3.2 GitLab 冲突（item skipped：需显式 overwrite）
 
