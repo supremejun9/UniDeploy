@@ -76,17 +76,18 @@ var (
 	buildResourceRequests = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("500m"),
-			corev1.ResourceMemory: resource.MustParse("2Gi"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
 		},
 		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("2"),
-			// 2Gi 实测在 Vite/sass 前端打包时 OOMKilled（buildkitd 与内层进程共用容器 cgroup）
-			corev1.ResourceMemory: resource.MustParse("4Gi"),
+			corev1.ResourceCPU: resource.MustParse("2"),
+			// 2Gi/4Gi 实测均被 OOMKilled：buildkitd 与内层打包进程共用容器 cgroup，
+			// 前端 Vite/sass 构建峰值即超限
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
 		},
 	}
 	workspaceSizeLimit = resource.MustParse("2Gi")
 	// 5Gi 实测不够一次冷缓存构建（基础镜像解压+依赖缓存即超限，kubelet 会驱逐 Pod）
-	cacheSizeLimit     = resource.MustParse("15Gi")
+	cacheSizeLimit = resource.MustParse("15Gi")
 )
 
 // BuildInput 一次构建的完整输入；Secret 由平台在创建 Job 前另行生成
