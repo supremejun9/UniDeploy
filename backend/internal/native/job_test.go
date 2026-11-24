@@ -191,10 +191,10 @@ func TestBuildJobSpecFull(t *testing.T) {
 	assertPrivilegedSC(t, main.SecurityContext, "buildkit")
 
 	// 资源配额
-	if main.Resources.Limits.Cpu().String() != "2" || main.Resources.Limits.Memory().String() != "2Gi" {
+	if main.Resources.Limits.Cpu().String() != "2" || main.Resources.Limits.Memory().String() != "4Gi" {
 		t.Errorf("资源上限不符: %v", main.Resources.Limits)
 	}
-	if main.Resources.Requests.Cpu().String() != "500m" {
+	if main.Resources.Requests.Cpu().String() != "500m" || main.Resources.Requests.Memory().String() != "2Gi" {
 		t.Errorf("资源请求不符: %v", main.Resources.Requests)
 	}
 }
