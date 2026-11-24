@@ -713,3 +713,54 @@ func TestDeploymentCreateRollbackTx(t *testing.T) {
 		}
 	})
 }
+
+// TestDeploymentAttachPipelineRunIDs：DAG 部署（幂等键 dag:<node_run_id>:<attempt>）
+// 装配来源流水线运行 ID；人工部署与畸形键保持空值，查询失败降级不报错
+func TestDeploymentAttachPipelineRunIDs(t *testing.T) {
+	db := repoTestDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{},
+		&model.Pipeline{}, &model.PipelineNode{}, &model.PipelineRun{}, &model.PipelineRunNode{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+	r := NewDeploymentRepository(db)
+
+	app, _, _ := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+	pipe := &model.Pipeline{ApplicationID: app.ID, JenkinsJob: "ut-job-" + time.Now().Format("150405.000000000"), Provider: "native"}
+	if err := db.Create(pipe).Error; err != nil {
+		t.Fatalf("创建流水线失败: %v", err)
+	}
+	run := &model.PipelineRun{PipelineID: pipe.ID, Provider: "native", Status: "success", TriggeredBy: "ut"}
+	if err := db.Create(run).Error; err != nil {
+		t.Fatalf("创建流水线运行失败: %v", err)
+	}
+	nodeDef := &model.PipelineNode{PipelineID: pipe.ID, NodeName: "deploy-1", NodeType: "argocd_deploy"}
+	if err := db.Create(nodeDef).Error; err != nil {
+		t.Fatalf("创建节点定义失败: %v", err)
+	}
+	node := &model.PipelineRunNode{RunID: run.ID, NodeID: nodeDef.ID, NodeName: "deploy-1", NodeType: "argocd_deploy", Status: "success"}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatalf("创建运行节点失败: %v", err)
+	}
+
+	dagKey := "dag:" + node.ID + ":0"
+	_, _, dagRec := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", dagRec.ID).
+		Update("idempotency_key", dagKey).Error; err != nil {
+		t.Fatalf("写入幂等键失败: %v", err)
+	}
+	_, _, manualRec := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+
+	items := []model.DeploymentRecord{
+		{ID: dagRec.ID, IdempotencyKey: &dagKey},
+		{ID: manualRec.ID},
+		{ID: model.NewUUID(), IdempotencyKey: &[]string{"dag:malformed"}[0]},
+	}
+	r.AttachPipelineRunIDs(context.Background(), items)
+
+	if items[0].PipelineRunID != run.ID {
+		t.Fatalf("DAG 部署应装配来源运行 ID: 期望 %s 实际 %q", run.ID, items[0].PipelineRunID)
+	}
+	if items[1].PipelineRunID != "" || items[2].PipelineRunID != "" {
+		t.Fatalf("人工部署/畸形键不应装配: %q %q", items[1].PipelineRunID, items[2].PipelineRunID)
+	}
+}

@@ -75,7 +75,11 @@ type DeploymentRecord struct {
 	IdempotencyKey *string `gorm:"column:idempotency_key;size:120;uniqueIndex:uk_deployment_records_idempotency_key" json:"idempotency_key,omitempty"`
 	// QueuePosition 排队位次（批次 3.5，非持久化）：status=pending 且
 	// started_at 为空时由列表/详情装配，1 起始；0=非排队记录
-	QueuePosition int       `gorm:"-" json:"queue_position,omitempty"`
+	QueuePosition int `gorm:"-" json:"queue_position,omitempty"`
+	// PipelineRunID DAG 触发的部署所关联的流水线运行 ID（非持久化）：仓库层从
+	// idempotency_key（dag:<node_run_id>:<attempt>）反查 pipeline_run_nodes.run_id 装配；
+	// 人工/非 DAG 部署为空。供前端「来源流水线运行」跳转
+	PipelineRunID string    `gorm:"-" json:"pipeline_run_id,omitempty"`
 	CreatedAt     time.Time `gorm:"index:idx_deployments_created_at,sort:desc" json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 

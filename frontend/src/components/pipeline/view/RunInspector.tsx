@@ -1,5 +1,6 @@
-import { ClockCircleOutlined, FileTextOutlined, LinkOutlined, RadarChartOutlined } from '@ant-design/icons'
+import { ClockCircleOutlined, DeploymentUnitOutlined, FileTextOutlined, LinkOutlined, RadarChartOutlined } from '@ant-design/icons'
 import { Alert, Button } from 'antd'
+import { useNavigate } from 'react-router-dom'
 import { metaOfNode, NODE_STATUS_STYLE } from '../dagMeta'
 import { stageNameOfConfig } from '../editor/stageModel'
 import ApprovalPanel from './ApprovalPanel'
@@ -22,6 +23,7 @@ export default function RunInspector({ node, upstream, downstream, onSelect, onO
   onOpenLog: (id: string) => void
   onApprovalChanged: () => void
 }) {
+  const navigate = useNavigate()
   const meta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
   const Icon = meta?.icon
   const detail = node?.status === 'failed' ? node.failure_detail : null
@@ -69,6 +71,13 @@ export default function RunInspector({ node, upstream, downstream, onSelect, onO
           {node.node_type === 'approval' && node.status !== 'skipped' && node.status !== 'pending' && (
             <ApprovalPanel key={node.id} runId={node.run_id} nodeRunId={node.id}
               awaiting={node.status === 'running'} onChanged={onApprovalChanged} />
+          )}
+          {(node.node_type === 'argocd_deploy' || node.node_type === 'ssh_deploy') && node.external_ref && (
+            <Button block icon={<DeploymentUnitOutlined />}
+              data-testid="run-open-deployment"
+              onClick={() => navigate(`/deployments?deployment=${node.external_ref}`)}>
+              查看部署单
+            </Button>
           )}
           {dependencies('上游依赖', upstream)}
           {dependencies('直接下游', downstream)}

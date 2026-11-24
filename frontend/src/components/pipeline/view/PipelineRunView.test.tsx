@@ -2,6 +2,7 @@ import { Profiler } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import PipelineRunView, {
   ElapsedTicker,
   applySelection,
@@ -65,7 +66,9 @@ function show(props?: Partial<PipelineRunViewProps>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const runView = (overrides?: Partial<PipelineRunViewProps>) => (
     <QueryClientProvider client={client}>
-      <PipelineRunView runId="run-1" {...props} {...overrides} />
+      <MemoryRouter>
+        <PipelineRunView runId="run-1" {...props} {...overrides} />
+      </MemoryRouter>
     </QueryClientProvider>
   )
   const { rerender } = render(runView())
@@ -179,7 +182,9 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
-        <PipelineRunView runId="run-1" />
+        <MemoryRouter>
+          <PipelineRunView runId="run-1" />
+        </MemoryRouter>
       </QueryClientProvider>,
     )
     const nodeOf = () =>

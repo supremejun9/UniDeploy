@@ -192,7 +192,43 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 			items[i].QueuePosition = positions[items[i].ID]
 		}
 	}
+	r.AttachPipelineRunIDs(ctx, items)
 	return &DeploymentListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
+}
+
+// AttachPipelineRunIDs 为 DAG 触发的部署装配来源流水线运行 ID（非持久化）：批量从
+// idempotency_key 反查 pipeline_run_nodes.run_id；查询失败降级不装配（仅展示用途）。
+// 人工/非 DAG 部署（idempotency_key 为空）保持空值
+func (r *DeploymentRepository) AttachPipelineRunIDs(ctx context.Context, items []model.DeploymentRecord) {
+	nodeIDs := make([]string, 0, len(items))
+	hit := make(map[string]int, len(items)) // node_run_id -> 首个待装配 item 下标
+	for i := range items {
+		key := items[i].IdempotencyKey
+		if key == nil || !strings.HasPrefix(*key, "dag:") {
+			continue
+		}
+		parts := strings.Split(*key, ":")
+		if len(parts) != 3 || parts[1] == "" {
+			continue
+		}
+		nodeIDs = append(nodeIDs, parts[1])
+		hit[parts[1]] = i
+	}
+	if len(nodeIDs) == 0 {
+		return
+	}
+	var nodes []model.PipelineRunNode
+	if err := r.db.WithContext(ctx).
+		Select("id", "run_id").
+		Where("id IN ?", nodeIDs).
+		Find(&nodes).Error; err != nil {
+		return
+	}
+	for _, n := range nodes {
+		if i, ok := hit[n.ID]; ok {
+			items[i].PipelineRunID = n.RunID
+		}
+	}
 }
 
 // QueuePositions 全局排队位次（批次 3.5）：status=pending 且 started_at 为空的
