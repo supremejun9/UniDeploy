@@ -80,8 +80,8 @@ func TestBuildJobSpecFull(t *testing.T) {
 	if v, ok := vols[workspaceVolumeName]; !ok || v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.String() != "2Gi" {
 		t.Error("workspace 卷应为 2Gi emptyDir")
 	}
-	if v, ok := vols[cacheVolumeName]; !ok || v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.String() != "5Gi" {
-		t.Error("buildkit-cache 卷应为 5Gi emptyDir")
+	if v, ok := vols[cacheVolumeName]; !ok || v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.String() != "15Gi" {
+		t.Error("buildkit-cache 卷应为 15Gi emptyDir")
 	}
 	if v, ok := vols[tmpVolumeName]; !ok || v.EmptyDir == nil {
 		t.Error("缺少 tmp emptyDir 卷")

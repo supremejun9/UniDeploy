@@ -84,7 +84,8 @@ var (
 		},
 	}
 	workspaceSizeLimit = resource.MustParse("2Gi")
-	cacheSizeLimit     = resource.MustParse("5Gi")
+	// 5Gi 实测不够一次冷缓存构建（基础镜像解压+依赖缓存即超限，kubelet 会驱逐 Pod）
+	cacheSizeLimit     = resource.MustParse("15Gi")
 )
 
 // BuildInput 一次构建的完整输入；Secret 由平台在创建 Job 前另行生成
