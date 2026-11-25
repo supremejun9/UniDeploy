@@ -290,7 +290,7 @@ export default function RoleManagementPage() {
         okText="保存角色"
         cancelText="取消"
         width={760}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical">
           <Row gutter={16}>

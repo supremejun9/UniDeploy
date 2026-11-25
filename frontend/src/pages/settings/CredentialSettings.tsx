@@ -259,7 +259,7 @@ export default function CredentialSettingsPage() {
         confirmLoading={saveMutation.isPending}
         okText={editing ? '保存' : '创建'}
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
         width={520}
       >
         <Form form={form} layout="vertical" autoComplete="off" initialValues={{ type: 'harbor' }}>

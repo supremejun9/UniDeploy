@@ -132,7 +132,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       okButtonProps={{ disabled: namespacesQuery.isFetching || namespacesQuery.isError }}
       okText="创建"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
       styles={{
         mask: { background: 'rgba(0, 0, 0, 0.45)', backdropFilter: 'blur(4px)' },
       }}

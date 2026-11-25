@@ -48,7 +48,8 @@ function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
   const ms = dayjs(expiresAt).diff(dayjs())
   if (ms <= 0) return <Typography.Text type="danger">已超时</Typography.Text>
   return (
-    <Statistic.Countdown
+    <Statistic.Timer
+      type="countdown"
       value={dayjs(expiresAt).valueOf()}
       format="HH:mm:ss"
       suffix="内需处理"
@@ -116,7 +117,7 @@ function ApprovalDrawer({
       open
       onClose={onClose}
       width={520}
-      destroyOnClose
+      destroyOnHidden
       footer={
         <Space style={{ float: 'right' }}>
           <Button onClick={onClose}>关闭</Button>
@@ -226,7 +227,7 @@ function ApprovalDrawer({
         okText="确认拒绝"
         okButtonProps={{ danger: true }}
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical">
           <Form.Item

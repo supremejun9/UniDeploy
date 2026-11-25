@@ -209,7 +209,7 @@ export default function BaseImageSettingsPage() {
         confirmLoading={saveMutation.isPending}
         okText={editing ? '保存' : '创建'}
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
         width={560}
       >
         <Form form={form} layout="vertical" autoComplete="off">

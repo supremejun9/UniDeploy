@@ -106,8 +106,9 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }:
           {tag.text}
         </Tag>
         {pending && (
-          <Statistic.Countdown
+          <Statistic.Timer
             data-testid="approval-countdown"
+            type="countdown"
             title=""
             value={new Date(approval.expires_at).getTime()}
             format="D 天 HH:mm:ss"

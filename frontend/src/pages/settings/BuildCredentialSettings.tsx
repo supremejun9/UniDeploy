@@ -241,7 +241,7 @@ export default function BuildCredentialSettingsPage() {
         confirmLoading={saveMutation.isPending}
         okText={editing ? '保存' : '创建'}
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
         width={640}
       >
         <Form form={form} layout="vertical" autoComplete="off" initialValues={{ type: 'maven_settings' }}>

@@ -56,7 +56,7 @@ export default function ChangePasswordModal({ open, onClose, onSuccess }: Change
         onClose()
       }}
       confirmLoading={submitting}
-      destroyOnClose
+      destroyOnHidden
       okText="确认修改"
       cancelText="取消"
     >
