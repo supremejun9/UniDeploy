@@ -1,17 +1,17 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import PipelinePanel from './PipelinePanel'
-import { getApplicationPipeline, listPipelineRuns, upsertApplicationPipeline } from '../../api/pipelines'
+import { getApplicationPipeline, listPipelineRuns, triggerPipelineBuild, upsertApplicationPipeline } from '../../api/pipelines'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import type { Pipeline } from '../../types/pipeline'
 
 vi.mock('../../api/pipelines', async (original) => ({
   ...(await original<typeof import('../../api/pipelines')>()),
-  getApplicationPipeline: vi.fn(), listPipelineRuns: vi.fn(), upsertApplicationPipeline: vi.fn(),
+  getApplicationPipeline: vi.fn(), listPipelineRuns: vi.fn(), triggerPipelineBuild: vi.fn(), upsertApplicationPipeline: vi.fn(),
 }))
 
 vi.mock('../../api/settings', async (original) => ({
@@ -258,6 +258,39 @@ it('构建成功后使用接管应用的 GitOps 发布入口', async () => {
   expect(await screen.findByText('#12')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: /部署/ }))
   expect(onDeploy).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('button', { name: /重新发布/ })).not.toBeInTheDocument()
+})
+
+it('失败构建可带原 TAG 和参数重新发布', async () => {
+  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{
+    id: 'run-failed', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
+    triggered_by: 'owner', parameters: { TAG: 'release-20261119_1', BRANCH: 'main' },
+    started_at: null, finished_at: null, duration_seconds: null, created_at: '', updated_at: '',
+  }], total: 1, page: 1, page_size: 20 })
+  vi.mocked(triggerPipelineBuild).mockReturnValue(new Promise(() => {}))
+  show()
+
+  await userEvent.click(await screen.findByRole('button', { name: /重新发布/ }, { timeout: 5000 }))
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('release-20261119_1')).toBeInTheDocument()
+  expect(within(dialog).getByDisplayValue('main')).toBeInTheDocument()
+  await userEvent.click(within(dialog).getByRole('button', { name: /^触\s*发$/ }))
+  await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1', {
+    BRANCH: 'main', TAG: 'release-20261119_1',
+  }))
+})
+
+it('无流水线触发权限时不显示重新发布', async () => {
+  useAuthStore.getState().setPermissions(['pipelines:view', 'deployments:create'])
+  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{
+    id: 'run-failed', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
+    triggered_by: 'owner', parameters: { TAG: 'release-20261119_1' },
+    started_at: null, finished_at: null, duration_seconds: null, created_at: '', updated_at: '',
+  }], total: 1, page: 1, page_size: 20 })
+  show()
+
+  expect(await screen.findByText('DAG 日志')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /重新发布/ })).not.toBeInTheDocument()
 })
 
 it('仅查看权限不显示配置或构建按钮', async () => {

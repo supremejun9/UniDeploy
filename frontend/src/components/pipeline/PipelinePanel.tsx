@@ -8,6 +8,7 @@ import {
   PartitionOutlined,
   ReloadOutlined,
   RocketOutlined,
+  RedoOutlined,
   FileTextOutlined,
 } from '@ant-design/icons'
 import {
@@ -296,8 +297,9 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     setConfigOpen(true)
   }
 
-  const openTrigger = () => {
-    triggerForm.setFieldsValue({ params: [], branch_tag: undefined })
+  const openTrigger = (parameters: Record<string, string> = {}) => {
+    const { TAG: tag, ...params } = parameters
+    triggerForm.setFieldsValue({ params: recordToPairs(params), branch_tag: tag })
     setTriggerOpen(true)
   }
 
@@ -370,7 +372,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     {
       title: '操作',
       key: 'actions',
-      width: 260,
+      width: 330,
       align: 'right',
       render: (_, record) => (
         <Space
@@ -392,6 +394,19 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             >
               查看 DAG
             </Button>
+          )}
+          {canTrigger && record.status === 'failed' && (
+            <Tooltip title="使用本次构建参数重新触发流水线">
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<RedoOutlined />}
+                onClick={() => openTrigger(record.parameters)}
+              >
+                重新发布
+              </Button>
+            </Tooltip>
           )}
           {canDeploy && record.status === 'success' && (
             <Tooltip title={onDeploy ? '前往部署模板，通过 GitOps 发布镜像' : '已构建产物可交付：前往部署控制台'}>
@@ -447,7 +462,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             </Button>
           )}
           {pipeline && canTrigger && (
-            <Button type="primary" icon={<CaretRightOutlined />} onClick={openTrigger}>
+            <Button type="primary" icon={<CaretRightOutlined />} onClick={() => openTrigger()}>
               立即构建
             </Button>
           )}
