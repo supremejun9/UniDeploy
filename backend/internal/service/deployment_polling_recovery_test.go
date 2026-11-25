@@ -280,15 +280,17 @@ func newPollingTestService(t *testing.T, db *gorm.DB, events *repository.Platfor
 
 func requireEventCount(t *testing.T, db *gorm.DB, topic string, recordID string, want int64, msg string) {
 	t.Helper()
+	// 事件由执行链异步落库：状态已收敛不代表事件已写，立即断言在高负载下会
+	// 偶发误报（事件数比状态更新晚一拍），故按收敛等待而非即时断言
 	var count int64
-	if err := db.Model(&model.PlatformEvent{}).
-		Where("topic = ? AND aggregate_type = ? AND aggregate_id = ?", topic, model.AggregateDeployment, recordID).
-		Count(&count).Error; err != nil {
-		t.Fatalf("统计平台事件失败: %v", err)
-	}
-	if count != want {
-		t.Fatalf("%s: topic=%s 事件数 = %d, want %d", msg, topic, count, want)
-	}
+	waitUntil(t, 5*time.Second, func() bool {
+		if err := db.Model(&model.PlatformEvent{}).
+			Where("topic = ? AND aggregate_type = ? AND aggregate_id = ?", topic, model.AggregateDeployment, recordID).
+			Count(&count).Error; err != nil {
+			t.Fatalf("统计平台事件失败: %v", err)
+		}
+		return count == want
+	}, msg)
 }
 
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
