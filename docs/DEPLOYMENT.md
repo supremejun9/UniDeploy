@@ -88,7 +88,7 @@ openssl rand -base64 32 # -> SECRET_ENCRYPT_KEY（32 字节 base64）
 
 ### 2.1 制备私有镜像（任何新机器先跑这一步）
 
-compose 与 `deploy/k8s/minio.yaml` 引用两个**私有 tag 镜像**（刻意不改名，双形态共用）：`unideploy/minio:RELEASE.2025-04-22T22-12-26Z` 与 `unideploy/git-curl:v1`（alpine/git + curl 执行器镜像）。minio 官方镜像 2025 年起已从 Docker Hub 下架，该版本以私有镜像留存，**新机器不可直接 pull**——先跑制备脚本：
+`deploy/k8s/minio.yaml` 仍引用本地私有 tag `unideploy/minio:RELEASE.2025-04-22T22-12-26Z`；发布任务镜像已默认改用 Harbor 项目 `zh-harbor.dev.bitv-ex.com/unideploy`（`git-curl:v1`、`buildkit:buildx-stable-1-rootless`、`alpine:3.20`），可通过 `GIT_CLONE_IMAGE`、`BUILDKIT_IMAGE`、`ALPINE_IMAGE` 覆盖。minio 官方镜像 2025 年起已从 Docker Hub 下架，该版本以私有镜像留存，**新机器不可直接 pull**——先跑制备脚本（其中 `unideploy/git-curl:v1` 分支用于兼容旧离线包，新部署默认不再生成它）：
 
 ```bash
 cd deploy && bash prepare-images.sh
@@ -101,11 +101,15 @@ cd deploy && bash prepare-images.sh
 ```bash
 # 能联网的机器上（镜像清单 = compose 全部服务镜像 + backend/frontend 构建底座）
 docker pull --platform=linux/amd64 postgres:15 redis:7-alpine prom/alertmanager:v0.34.1 \
-  grafana/grafana:13.3.0 prom/prometheus:v3.14.0 alpine/git \
-  golang:1.25-alpine node:20-alpine nginxinc/nginx-unprivileged:1.27-alpine
+  grafana/grafana:13.3.0 prom/prometheus:v3.14.0 golang:1.25-alpine node:20-alpine \
+  nginxinc/nginx-unprivileged:1.27-alpine zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1 \
+  zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless \
+  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20
 docker save postgres:15 redis:7-alpine prom/alertmanager:v0.34.1 grafana/grafana:13.3.0 \
-  prom/prometheus:v3.14.0 alpine/git golang:1.25-alpine node:20-alpine \
-  nginxinc/nginx-unprivileged:1.27-alpine unideploy/minio:* unideploy/git-curl:v1 | gzip > uat-images.tar.gz
+  prom/prometheus:v3.14.0 golang:1.25-alpine node:20-alpine \
+  nginxinc/nginx-unprivileged:1.27-alpine zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1 \
+  zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless \
+  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20 unideploy/minio:* | gzip > uat-images.tar.gz
 scp uat-images.tar.gz <目标机>:/tmp/ && ssh <目标机> 'gunzip -c /tmp/uat-images.tar.gz | docker load'
 ```
 
@@ -623,10 +627,10 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 
 ### 工作原理
 
-- 引擎实现位于 `backend/internal/native`：每次构建渲染为一个 K8s Job（init 容器 `alpine/git` 浅克隆代码 → 主容器 `moby/buildkit:buildx-stable-1-rootless` 经 `buildctl-daemonless.sh` 构建并推送镜像），日志即容器日志，由平台轮询聚合。
+- 引擎实现位于 `backend/internal/native`：每次构建渲染为一个 K8s Job（init 容器 `alpine/git` 浅克隆代码 → 主容器 `BUILDKIT_IMAGE` 经 `buildctl-daemonless.sh` 构建并推送镜像；默认 `zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless`，原默认 `moby/buildkit:buildx-stable-1-rootless`），日志即容器日志，由平台轮询聚合。
 - **构建集群按环境解析**：流水线所属应用的绑定环境（GitOps/接管关联的 `environment_id`）决定构建落哪个集群，凭证取环境表的 K8s kubeconfig；`run.ExternalRef` 与节点 ExternalRef 记为 `<环境ID>/<Job名>`，取消、状态轮询与日志流按该前缀回源同一集群。无环境绑定（存量应用）与历史纯 Job 名引用回退默认集群：in-cluster 或 `BUILDER_KUBECONFIG` 指定的 kubeconfig 文件。
 - Job 语义：`backoffLimit: 0`（失败不重试，重试归平台）、`activeDeadlineSeconds` 与平台轮询超时对齐、`ttlSecondsAfterFinished: 3600`（集群侧自清理）；构建凭证 Secret 由平台创建、构建结束即删除。
-- 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`GIT_CLONE_IMAGE`、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
+- 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`ALPINE_IMAGE`（Shell/SSH 部署/SSH 探测任务镜像，默认 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20`，原默认 `alpine:3.20`）、`GIT_CLONE_IMAGE`（默认 `zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1`，原 Compose 默认 `unideploy/git-curl:v1`、原代码默认 `alpine/git:latest`）、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
 
 ### 前置要求
 

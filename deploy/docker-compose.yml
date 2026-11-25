@@ -174,14 +174,13 @@ services:
       # 原生构建引擎凭证：本地 compose 形态指向容器内 kubeconfig（server 已改写为
       # host.docker.internal）；生产 K8s 内该文件不存在但变量默认为空，走 in-cluster ServiceAccount
       BUILDER_KUBECONFIG: ${BUILDER_KUBECONFIG:-/kubeconfig/builder-kubeconfig.local}
-      # 原生构建 Init 镜像走本地 Harbor：kind 节点 containerd 已配 harbor.test 的
-      # plain-http mirror（指向宿主 8443），避免节点直连 Docker Hub 拉取缓慢；
-      # 生产留空使用平台默认公共镜像
-      # 克隆镜像需自带 git+curl（curl -T 上传工作区；alpine 官方源需换国内镜像站构建）：
-      #   docker build -t unideploy/git-curl:v1 <(printf 'FROM alpine/git\nRUN sed -i "s/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g" /etc/apk/repositories && apk add --no-cache curl\n')
-      #   kind load docker-image unideploy/git-curl:v1 --name unideploy
-      GIT_CLONE_IMAGE: ${GIT_CLONE_IMAGE:-unideploy/git-curl:v1}
-      BUILDKIT_IMAGE: ${BUILDKIT_IMAGE:-harbor.test/library/moby/buildkit:buildx-stable-1-rootless}
+      # 克隆镜像需自带 git+curl（curl -T 上传工作区）；原 Compose 默认 unideploy/git-curl:v1，
+      # 原代码默认 alpine/git:latest；现默认 Harbor 镜像，可在 deploy/.env 覆盖
+      GIT_CLONE_IMAGE: ${GIT_CLONE_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1}
+      # 原默认：moby/buildkit:buildx-stable-1-rootless；可在 deploy/.env 覆盖
+      BUILDKIT_IMAGE: ${BUILDKIT_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless}
+      # Shell、SSH 部署与 SSH 探测任务镜像；原默认：alpine:3.20；可在 deploy/.env 覆盖
+      ALPINE_IMAGE: ${ALPINE_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20}
       # buildkitd 守护进程配置：harbor.test 为 plain-http registry（BuildKit 拉基础镜像
       # 与推送产物共用）；生产留空使用 buildkitd 默认配置
       BUILDKITD_TOML: |

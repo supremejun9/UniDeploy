@@ -14,7 +14,7 @@
 | config 字段 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `script` | string | ✅ | — | 任意 `/bin/sh` 脚本；经 Secret 注入不进命令行审计面 |
-| `image` | string | ❌ | `alpine:3.20` | 执行镜像（[shell.go:20](../backend/internal/pipeline/executors/shell.go#L20)） |
+| `image` | string | ❌ | `ALPINE_IMAGE` | 执行镜像；留空使用平台配置（默认 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20`，原默认 `alpine:3.20`） |
 
 - 输入：任意 `${VAR}`。产出：脚本内 `echo` 不产出变量——需要传值时改用上游执行器的 outputs（shell 节点无 ReportOutput）。
 - 执行体：K8s Job（30min 硬超时、TTL 自清理、资源限额）；取消即删 Job。
