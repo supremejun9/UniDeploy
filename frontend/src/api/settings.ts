@@ -6,6 +6,8 @@ import type {
   LDAPUser,
   LDAPSyncResult,
   JenkinsConfig,
+  PlatformSettings,
+  PlatformSettingsView,
   RegistryCredential,
   GitLabRepo,
   BuildCredential,
@@ -103,6 +105,26 @@ export async function testJenkinsConnection(
     ApiEnvelope<{ ok: boolean; message: string }>,
     ApiEnvelope<{ ok: boolean; message: string }>
   >('/v1/settings/jenkins/test', payload)
+  return res.data
+}
+
+// ---- 平台运行参数 ----
+
+export async function getPlatformSettings(): Promise<PlatformSettingsView> {
+  const res = await client.get<
+    ApiEnvelope<PlatformSettingsView>,
+    ApiEnvelope<PlatformSettingsView>
+  >('/v1/settings/platform')
+  return res.data
+}
+
+export async function updatePlatformSettings(
+  payload: PlatformSettings,
+): Promise<PlatformSettingsView> {
+  const res = await client.put<
+    ApiEnvelope<PlatformSettingsView>,
+    ApiEnvelope<PlatformSettingsView>
+  >('/v1/settings/platform', payload)
   return res.data
 }
 

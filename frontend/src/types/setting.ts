@@ -42,6 +42,26 @@ export interface JenkinsConfig {
   token_set: boolean
 }
 
+/** 平台运行参数（发布并发上限/审批窗口/构建超时/在途清理阈值） */
+export interface PlatformSettings {
+  /** 发布并发上限：同时在执行的部署数，0=不限 */
+  max_inflight: number
+  /** 审批超时（小时） */
+  approval_expire_hours: number
+  /** 构建超时（分钟） */
+  build_timeout_minutes: number
+  /** 在途部署清理阈值（天），0=关闭 */
+  stale_active_days: number
+}
+
+export interface PlatformSettingsView {
+  effective: PlatformSettings
+  /** 环境变量引导默认值（「恢复默认」回填用） */
+  defaults: PlatformSettings
+  /** 库中是否存在覆盖配置 */
+  overridden: boolean
+}
+
 export type CredentialType = 'harbor' | 'dockerhub' | 'huaweicloud_swr'
 
 /** Native 构建凭证类型（build_credentials.type） */

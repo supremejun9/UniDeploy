@@ -208,6 +208,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.GET("/webhooks", perm.Require(model.PermSettingsView), h.Setting.GetWebhookSettings)
 			settings.PUT("/webhooks", perm.Require(model.PermSettingsManage), h.Setting.UpdateWebhookSettings)
 
+			// ---- 平台运行参数（发布并发上限/审批窗口/构建超时/清理阈值）----
+			settings.GET("/platform", perm.Require(model.PermSettingsView), h.Setting.GetPlatformSettings)
+			settings.PUT("/platform", perm.Require(model.PermSettingsManage), h.Setting.UpdatePlatformSettings)
+
 			// ---- Jenkins 全局配置（settings:manage 仅管理员）----
 			settings.GET("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.GetJenkinsConfig)
 			settings.PUT("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.UpdateJenkinsConfig)

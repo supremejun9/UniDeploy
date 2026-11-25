@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -61,7 +62,9 @@ type PipelineService struct {
 	dagEngine pipeline.Engine
 
 	pollInterval time.Duration
-	pollTimeout  time.Duration
+	// pollTimeout 构建轮询预算（纳秒）：随构建超时热更新（构建超时 + 5 分钟
+	// 宽限），避免平台轮询先于 Job 超时把仍在运行的构建误判为 failed
+	pollTimeout atomic.Int64
 
 	// pollers 轮询生命周期管理（R10 收拢自 deployment/pipeline 两份复制实现）
 	pollers *poller.Manager[string]
@@ -81,10 +84,10 @@ func NewPipelineService(
 		pipelines:    pipelines,
 		providers:    make(map[string]PipelineProvider),
 		pollInterval: 5 * time.Second,
-		pollTimeout:  30 * time.Minute,
 		pollers:      poller.NewManager[string]("build"),
 		gitRefsCache: newGitRefsCache(),
 	}
+	s.pollTimeout.Store(int64(30 * time.Minute))
 	// 第三参数为默认引擎（现行部署形态单引擎，按其 ProviderName 注册；
 	// 其余引擎经 RegisterProvider 在构造期注入）
 	if provider != nil {
@@ -96,6 +99,16 @@ func NewPipelineService(
 // SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
 func (s *PipelineService) SetBuildCredentials(r *repository.BuildCredentialRepository) {
 	s.buildCreds = r
+}
+
+// SetBuildTimeoutMinutes 运行期热更新构建超时联动（平台设置保存路径）：
+// 轮询预算 = 构建超时 + 5 分钟宽限，避免平台轮询先于 Job 超时把仍在运行的
+// 构建误判为 failed；非正值忽略
+func (s *PipelineService) SetBuildTimeoutMinutes(minutes int) {
+	if minutes <= 0 {
+		return
+	}
+	s.pollTimeout.Store(int64(time.Duration(minutes)*time.Minute + 5*time.Minute))
 }
 
 // validateBuildCredentials 保存期校验绑定的构建凭证存在（生产就绪第 12 项）：
@@ -1027,7 +1040,7 @@ func (s *PipelineService) locatorFor(runID string) string {
 
 // startPolling 异步轮询 Jenkins 构建状态；Jenkins Webhook 先行写入终态时会被取消
 func (s *PipelineService) startPolling(runID string) {
-	s.pollers.Start(runID, s.pollTimeout, func(ctx context.Context) error {
+	s.pollers.Start(runID, time.Duration(s.pollTimeout.Load()), func(ctx context.Context) error {
 		// trace_id 透传至异步轮询：轮询内全部日志可按 run 维度检索
 		ctx = logger.WithTraceID(ctx, "pipeline-run:"+runID)
 		ticker := time.NewTicker(s.pollInterval)
@@ -1107,7 +1120,7 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context, replayCtx conte
 			continue
 		}
 		provider := s.providerFor(run.Provider)
-		if provider == nil || !provider.Configured() || time.Now().After(run.CreatedAt.Add(s.pollTimeout)) {
+		if provider == nil || !provider.Configured() || time.Now().After(run.CreatedAt.Add(time.Duration(s.pollTimeout.Load()))) {
 			summary := "平台重启后超过跟踪时限仍未终态，已收敛为失败"
 			category := "timeout"
 			suggestion := triggerSuggestions["timeout"]

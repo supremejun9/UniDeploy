@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/middleware"
@@ -17,10 +18,11 @@ import (
 // 审批事件（requested/approved/rejected/expired）由 repository 在业务事务内发布，
 // 通知转写（outbox）与出站 Webhook 由事件总线订阅者消费（R27）
 type ApprovalService struct {
-	approvals      *repository.ApprovalRepository
-	deploys        *repository.DeploymentRepository
-	deploymentSvc  *DeploymentService
-	approvalExpire time.Duration
+	approvals     *repository.ApprovalRepository
+	deploys       *repository.DeploymentRepository
+	deploymentSvc *DeploymentService
+	// approvalExpire 孤儿审批清理窗口（纳秒）：平台设置可运行期热更新
+	approvalExpire atomic.Int64
 }
 
 func NewApprovalService(
@@ -32,12 +34,21 @@ func NewApprovalService(
 	if approvalExpire <= 0 {
 		approvalExpire = 24 * time.Hour
 	}
-	return &ApprovalService{
-		approvals:      approvals,
-		deploys:        deploys,
-		deploymentSvc:  deploymentSvc,
-		approvalExpire: approvalExpire,
+	svc := &ApprovalService{
+		approvals:     approvals,
+		deploys:       deploys,
+		deploymentSvc: deploymentSvc,
 	}
+	svc.approvalExpire.Store(int64(approvalExpire))
+	return svc
+}
+
+// UpdateApprovalExpire 运行期热更新孤儿审批清理窗口（平台设置保存路径）
+func (s *ApprovalService) UpdateApprovalExpire(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	s.approvalExpire.Store(int64(d))
 }
 
 // GetApproval 获取审批详情
@@ -196,7 +207,7 @@ func (s *ApprovalService) AutoExpire(ctx context.Context) (int64, error) {
 	}
 	// 孤儿兜底：无审批单的 pending_approval 会永久占用 app+env 互斥索引，
 	// 以审批时限为窗口判定（超窗仍未有审批单即孤儿）
-	orphans, err := s.approvals.ExpireOrphanPendingApprovals(ctx, time.Now(), s.approvalExpire)
+	orphans, err := s.approvals.ExpireOrphanPendingApprovals(ctx, time.Now(), time.Duration(s.approvalExpire.Load()))
 	if err != nil {
 		logger.WithCtx(ctx).Error("清理孤儿 pending_approval 失败", zap.Error(err))
 	} else if orphans > 0 {

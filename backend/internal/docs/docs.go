@@ -3173,7 +3173,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回部署环境命名空间内的事件（时间倒序），可用 pod 参数过滤指定 Pod",
+                "description": "返回部署应用工作负载的事件（时间倒序，仅本应用 Deployment 与 Pod），可用 pod 参数过滤指定 Pod",
                 "produces": [
                     "application/json"
                 ],
@@ -3240,7 +3240,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回指定 Pod 容器最近 tailLines 行日志（前端 2s 轮询即可实现准实时）",
+                "description": "返回指定 Pod 容器最近 tailLines 行日志；前端活动期 3s 轮询 + SSE 事件推送实现准实时",
                 "produces": [
                     "application/json"
                 ],
@@ -3271,9 +3271,16 @@ const docTemplate = `{
                     },
                     {
                         "type": "integer",
-                        "default": 500,
-                        "description": "尾部行数（默认 500，最大 5000）",
+                        "default": 1000,
+                        "description": "尾部行数（默认 1000，最大 5000）",
                         "name": "tail",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "true 时读崩溃前的上一次容器实例日志（CrashLoopBackOff 排障）",
+                        "name": "previous",
                         "in": "query"
                     }
                 ],
@@ -3324,7 +3331,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "实时返回该应用命名空间下 Deployment → Pod → Container 层级与状态（client-go 实时查询）",
+                "description": "实时返回该应用工作负载的 Deployment → Pod → Container 层级与状态（client-go 实时查询，仅本应用）",
                 "produces": [
                     "application/json"
                 ],
@@ -7306,6 +7313,116 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/settings/platform": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回平台运行参数生效值与环境变量引导默认值（Defaults 供「恢复默认」回填）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "平台运行参数",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.PlatformSettingsView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可访问",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "保存平台运行参数并立即热更新（并发上限调大即时放行排队受理，调小不抢占在途执行；审批窗口对新建审批单生效；构建超时对新构建生效）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统设置"
+                ],
+                "summary": "更新平台运行参数",
+                "parameters": [
+                    {
+                        "description": "平台运行参数",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.PlatformSettingsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.PlatformSettingsView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "参数校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "仅管理员可操作",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/settings/webhooks": {
             "get": {
                 "security": [
@@ -9465,6 +9582,10 @@ const docTemplate = `{
                 "path": {
                     "type": "string"
                 },
+                "pipeline_run_id": {
+                    "description": "PipelineRunID DAG 触发的部署所关联的流水线运行 ID（非持久化）：仓库层从\nidempotency_key（dag:\u003cnode_run_id\u003e:\u003cattempt\u003e）反查 pipeline_run_nodes.run_id 装配；\n人工/非 DAG 部署为空。供前端「来源流水线运行」跳转",
+                    "type": "string"
+                },
                 "queue_position": {
                     "description": "QueuePosition 排队位次（批次 3.5，非持久化）：status=pending 且\nstarted_at 为空时由列表/详情装配，1 起始；0=非排队记录",
                     "type": "integer"
@@ -9953,6 +10074,27 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_model.PlatformSettings": {
+            "type": "object",
+            "properties": {
+                "approval_expire_hours": {
+                    "description": "ApprovalExpireHours 审批超时（APPROVAL_EXPIRE_HOURS，默认 48 小时）：\n新建审批单的过期窗口；已创建的审批单按创建时窗口判定",
+                    "type": "integer"
+                },
+                "build_timeout_minutes": {
+                    "description": "BuildTimeoutMinutes 构建超时（BUILD_TIMEOUT_MINUTES，默认 30 分钟）：\nNative 构建 Job 的 activeDeadlineSeconds；在途构建不追溯，新构建生效",
+                    "type": "integer"
+                },
+                "max_inflight": {
+                    "description": "MaxInflight 发布并发上限（DEPLOYMENT_MAX_INFLIGHT，默认 10，0=不限）：\n同时在执行（非排队）的部署记录数，超出的受理在后台链排队",
+                    "type": "integer"
+                },
+                "stale_active_days": {
+                    "description": "StaleActiveDays 在途部署清理阈值（DEPLOYMENT_STALE_THRESHOLD_DAYS，\n默认 7 天，0=关闭）：超期停留在 pending/running/approved 的记录由\nleader 扫描器强制收敛为 failed",
+                    "type": "integer"
                 }
             }
         },
@@ -10670,6 +10812,20 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.PlatformSettingsView": {
+            "type": "object",
+            "properties": {
+                "defaults": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.PlatformSettings"
+                },
+                "effective": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.PlatformSettings"
+                },
+                "overridden": {
                     "type": "boolean"
                 }
             }
@@ -11984,6 +12140,27 @@ const docTemplate = `{
                 "comment": {
                     "type": "string",
                     "example": "LGTM"
+                }
+            }
+        },
+        "internal_handler.PlatformSettingsRequest": {
+            "type": "object",
+            "properties": {
+                "approval_expire_hours": {
+                    "type": "integer",
+                    "example": 48
+                },
+                "build_timeout_minutes": {
+                    "type": "integer",
+                    "example": 30
+                },
+                "max_inflight": {
+                    "type": "integer",
+                    "example": 10
+                },
+                "stale_active_days": {
+                    "type": "integer",
+                    "example": 7
                 }
             }
         },

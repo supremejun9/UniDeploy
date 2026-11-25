@@ -27,6 +27,7 @@ import (
 	"github.com/unideploy/unideploy/internal/leader"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
@@ -403,6 +404,21 @@ func main() {
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
 	// registered 两段式删除第二段的接管资源清理（删除应用入口回调）
 
+	// 平台运行参数（系统设置 → 平台设置）：环境变量引导 + 库覆盖 + 保存热更新。
+	// applier 把生效值推送到各消费服务（并发信号量/审批窗口/构建超时/清理阈值）；
+	// staleDays 由 leader 在途清理扫描器每轮读取（热更新，非启动期快照）
+	var staleDays atomic.Int32
+	staleDays.Store(int32(cfg.Deployment.StaleActiveDays))
+	settingSvc.SetPlatformRuntime(service.PlatformDefaultsFromConfig(cfg), func(ps model.PlatformSettings) {
+		deploySvc.UpdateMaxInflight(ps.MaxInflight)
+		approvalExpire := time.Duration(ps.ApprovalExpireHours) * time.Hour
+		deploySvc.UpdateApprovalExpire(approvalExpire)
+		approvalSvc.UpdateApprovalExpire(approvalExpire)
+		nativeProvider.UpdateTimeoutMinutes(ps.BuildTimeoutMinutes)
+		pipelineSvc.SetBuildTimeoutMinutes(ps.BuildTimeoutMinutes)
+		staleDays.Store(int32(ps.StaleActiveDays))
+	})
+
 	leaderDeps := leaderTaskDeps{
 		cfg:              cfg,
 		deploySvc:        deploySvc,
@@ -417,6 +433,7 @@ func main() {
 		appSvc:           appSvc,
 		takeoverSvc:      takeoverSvc,
 		artifactUsage:    artifactUsage,
+		staleDays:        &staleDays,
 	}
 	var taskMu sync.Mutex
 	var drainLeaderTasks func(context.Context)
@@ -509,6 +526,18 @@ func main() {
 	if err := settingSvc.LoadJenkinsSettingsOnStartup(ctx); err != nil {
 		logger.L.Warn("加载 Jenkins 配置失败，使用环境变量配置", zap.Error(err))
 	}
+	// 启动时应用库中的平台运行参数（并发上限/审批窗口/构建超时/清理阈值）
+	if err := settingSvc.LoadPlatformSettingsOnStartup(ctx); err != nil {
+		logger.L.Warn("加载平台运行参数失败，使用环境变量配置", zap.Error(err))
+	}
+	// 多副本收敛：非保存副本周期读库应用平台运行参数（保存副本保存即生效）
+	safego.Go("settings.platformRefresh", func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			settingSvc.RefreshPlatformSettings(ctx)
+		}
+	})
 	if cfg.Jenkins.URL != "" && cfg.Jenkins.WebhookToken == "" {
 		logger.L.Warn("JENKINS_URL 已配置但 JENKINS_WEBHOOK_TOKEN 为空，Jenkins 构建回调将被全部拒绝（401）；" +
 			"请在 Jenkins Notification Webhook 中配置请求头 X-UniDeploy-Token")

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
@@ -43,9 +44,11 @@ type DeploymentService struct {
 	argo           ArgoCDClientFactory
 	events         *repository.PlatformEventRepository
 	perms          *PermissionService
-	pollInterval   time.Duration
-	pollTimeout    time.Duration
-	approvalExpire time.Duration
+	pollInterval    time.Duration
+	pollTimeout     time.Duration
+	// approvalExpire 新建审批单的过期窗口（纳秒）：平台设置可运行期热更新，
+	// 已创建审批单按创建时窗口判定
+	approvalExpire atomic.Int64
 
 	// pollers 轮询生命周期管理（R10 收拢自本文件与 pipeline_service 的复制实现）
 	pollers *poller.Manager[string]
@@ -58,8 +61,9 @@ type DeploymentService struct {
 	graduator TakeoverGraduator
 	// inflight 全局执行信号量（批次 3.5）：并发执行上限，超出的受理记录在后台链
 	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
-	// 见 spec 风险对策）。nil = 不限流（未装配/显式置 0）
-	inflight chan struct{}
+	// 见 spec 风险对策）。nil = 不限流（未装配/显式置 0）；容量可运行期热调整
+	// （平台设置保存），调整不抢占在途执行
+	inflight *inflightLimiter
 	// executing 本实例正在后台执行的记录（发现 42 周期孤儿恢复的本地跳过集）：
 	// goExecuteDeployment 启动时登记、执行 goroutine 退出时清除
 	executing sync.Map // recordID -> struct{}
@@ -80,19 +84,32 @@ func NewDeploymentService(
 	if approvalExpire <= 0 {
 		approvalExpire = 48 * time.Hour
 	}
-	return &DeploymentService{
-		apps:           apps,
-		envs:           envs,
-		deploys:        deploys,
-		approvals:      approvals,
-		argo:           argo,
-		events:         events,
-		pollInterval:   5 * time.Second,
-		pollTimeout:    10 * time.Minute,
-		approvalExpire: approvalExpire,
-		pollers:        poller.NewManager[string]("deployment"),
-		statusCache:    newArgoStatusCache(4 * time.Second),
+	svc := &DeploymentService{
+		apps:         apps,
+		envs:         envs,
+		deploys:      deploys,
+		approvals:    approvals,
+		argo:         argo,
+		events:       events,
+		pollInterval: 5 * time.Second,
+		pollTimeout:  10 * time.Minute,
+		pollers:      poller.NewManager[string]("deployment"),
+		statusCache:  newArgoStatusCache(4 * time.Second),
 	}
+	svc.approvalExpire.Store(int64(approvalExpire))
+	return svc
+}
+
+// UpdateApprovalExpire 运行期热更新审批过期窗口（平台设置保存路径）
+func (s *DeploymentService) UpdateApprovalExpire(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	s.approvalExpire.Store(int64(d))
+}
+
+func (s *DeploymentService) approvalExpireWindow() time.Duration {
+	return time.Duration(s.approvalExpire.Load())
 }
 
 func (s *DeploymentService) SetApplicationService(apps *ApplicationService) { s.applicationSvc = apps }
@@ -130,15 +147,78 @@ func (s *DeploymentService) SetStatusCacheTTLForTest(ttl time.Duration) {
 	}
 }
 
+// inflightLimiter 容量可运行期调整的信号量：替代 channel 信号量——channel
+// 容量创建后不可变，运行期换新 channel 会让仍阻塞在旧 channel 的 acquire
+// 永久挂起。等待者经 wake 广播唤醒后重查容量；调大即时放行排队者，调小
+// 不抢占已获槽位的执行
+type inflightLimiter struct {
+	mu   sync.Mutex
+	cap  int
+	used int
+	wake chan struct{}
+}
+
+func newInflightLimiter(n int) *inflightLimiter {
+	return &inflightLimiter{cap: n, wake: make(chan struct{})}
+}
+
+// resize 调整容量并唤醒全部等待者重查（等待者自行竞争，不保证 FIFO）
+func (l *inflightLimiter) resize(n int) {
+	l.mu.Lock()
+	l.cap = n
+	close(l.wake)
+	l.wake = make(chan struct{})
+	l.mu.Unlock()
+}
+
+// acquire 获取槽位：等待上限为调用方 ctx 预算，容量变化即时重查
+func (l *inflightLimiter) acquire(ctx context.Context) error {
+	for {
+		l.mu.Lock()
+		if l.used < l.cap {
+			l.used++
+			l.mu.Unlock()
+			return nil
+		}
+		wake := l.wake
+		l.mu.Unlock()
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (l *inflightLimiter) release() {
+	l.mu.Lock()
+	l.used--
+	close(l.wake)
+	l.wake = make(chan struct{})
+	l.mu.Unlock()
+}
+
 // SetMaxInflight 装配全局并发执行上限（0 或负数 = 不限流）。
-// 仅限启动期（main.go）与测试装配调用：运行期重装配会替换 channel，
-// 仍阻塞在旧 channel 上的 acquire 将永久挂起（无迁移机制，见 spec 3.5）
+// 启动期（main.go）与测试装配；运行期调整经 UpdateMaxInflight 热更新
 func (s *DeploymentService) SetMaxInflight(n int) {
+	s.UpdateMaxInflight(n)
+}
+
+// UpdateMaxInflight 运行期热更新并发上限（平台设置保存路径）：
+// 调大即时放行排队中的受理，调小不抢占已获槽位的在途执行，仅挡新受理；
+// 0 或负数 = 切换为不限流（排队中的等待者随之放行）
+func (s *DeploymentService) UpdateMaxInflight(n int) {
 	if n <= 0 {
-		s.inflight = nil
+		if s.inflight != nil {
+			s.inflight.resize(1 << 30)
+		}
 		return
 	}
-	s.inflight = make(chan struct{}, n)
+	if s.inflight == nil {
+		s.inflight = newInflightLimiter(n)
+		return
+	}
+	s.inflight.resize(n)
 }
 
 // acquireInflight 获取全局执行槽位：未装配信号量（不限流）时零开销直通。
@@ -148,12 +228,7 @@ func (s *DeploymentService) acquireInflight(ctx context.Context) error {
 	if s.inflight == nil {
 		return nil
 	}
-	select {
-	case s.inflight <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.inflight.acquire(ctx)
 }
 
 // releaseInflight 释放执行槽位：仅在 acquire 成功后的 defer 中调用
@@ -161,7 +236,7 @@ func (s *DeploymentService) releaseInflight() {
 	if s.inflight == nil {
 		return
 	}
-	<-s.inflight
+	s.inflight.release()
 }
 
 func (s *DeploymentService) EnsurePolling(ctx context.Context, deploymentID string) error {
@@ -443,7 +518,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 				DeploymentID: rec.ID,
 				Approvers:    approvers,
 				Status:       model.ApprovalStatusPending,
-				ExpiresAt:    time.Now().Add(s.approvalExpire),
+				ExpiresAt:    time.Now().Add(s.approvalExpireWindow()),
 			}
 		}, app, env, chainSteps...); err != nil {
 			if errors.Is(err, model.ErrObsoleteDAGDeployment) {
@@ -1037,7 +1112,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 				DeploymentID: rec.ID,
 				Approvers:    approvers,
 				Status:       model.ApprovalStatusPending,
-				ExpiresAt:    now.Add(s.approvalExpire),
+				ExpiresAt:    now.Add(s.approvalExpireWindow()),
 			}
 		}, app, env, chainSteps...); err != nil {
 			if repository.IsDuplicateActiveDeployment(err) {

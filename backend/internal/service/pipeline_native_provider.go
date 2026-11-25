@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -51,10 +52,12 @@ type NativeProvider struct {
 	// buildTemplates 平台托管 Dockerfile 模板库：template 模式构建期渲染来源
 	// （nil 时 template 应用触发前拒绝，repo/inline 应用不受影响）
 	buildTemplates *repository.BuildTemplateRepository
-	buildkitImage  string
-	gitCloneImage  string
-	buildkitdToml  string
-	timeoutMinutes int
+	buildkitImage string
+	gitCloneImage string
+	buildkitdToml string
+	// timeoutMinutes 构建 Job 超时（分钟）：平台设置可运行期热更新，
+	// 仅影响热更新之后触发的新构建 Job
+	timeoutMinutes atomic.Int32
 
 	// schedMu/schedLines 调度进展行的 job 维度记忆：进展行只追加不替换
 	// （日志读取按字节偏移增量，替换前缀会导致偏移错位切割 UTF-8 字符）。
@@ -73,17 +76,24 @@ func NewNativeProvider(
 	gitlabRepos *repository.GitLabRepoRepository,
 	cfg NativeProviderConfig,
 ) *NativeProvider {
-	return &NativeProvider{
-		client:         client,
-		apps:           apps,
-		creds:          creds,
-		gitlabRepos:    gitlabRepos,
-		buildkitImage:  cfg.BuildkitImage,
-		gitCloneImage:  cfg.GitCloneImage,
-		buildkitdToml:  cfg.BuildkitdToml,
-		timeoutMinutes: cfg.TimeoutMinutes,
-		schedLines:     make(map[string][]string),
+	p := &NativeProvider{
+		client:        client,
+		apps:          apps,
+		creds:         creds,
+		gitlabRepos:   gitlabRepos,
+		buildkitImage: cfg.BuildkitImage,
+		gitCloneImage: cfg.GitCloneImage,
+		buildkitdToml: cfg.BuildkitdToml,
+		schedLines:    make(map[string][]string),
 	}
+	p.timeoutMinutes.Store(int32(cfg.TimeoutMinutes))
+	return p
+}
+
+// UpdateTimeoutMinutes 运行期热更新构建超时（平台设置保存路径）：仅影响
+// 之后触发的新构建 Job；0 表示不设置 Job 级超时
+func (p *NativeProvider) UpdateTimeoutMinutes(minutes int) {
+	p.timeoutMinutes.Store(int32(minutes))
 }
 
 // SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
@@ -341,8 +351,8 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	}
 	jobName := native.DeriveJobName(runID, time.Now())
 	timeoutSeconds := int64(0)
-	if p.timeoutMinutes > 0 {
-		timeoutSeconds = int64(p.timeoutMinutes) * 60
+	if m := p.timeoutMinutes.Load(); m > 0 {
+		timeoutSeconds = int64(m) * 60
 	}
 	// 私有依赖库凭证：流水线绑定 build_credential_ids 时按类型渲染 Secret 与挂载清单
 	depSecretName, depMounts, depData, err := p.resolveDependencyCredentials(ctx, pipeline, jobName)

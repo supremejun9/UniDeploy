@@ -25,6 +25,7 @@ package main
 import (
 	"context"
 	"math/rand"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/artifact"
@@ -72,6 +73,9 @@ type leaderTaskDeps struct {
 	// artifactUsage 制品用量统计入口（按后端分派：local 目录扫描 / s3 桶聚合；
 	// nil 表示制品存储不可用，跳过用量导出）
 	artifactUsage artifact.UsageReporter
+	// staleDays 在途部署清理阈值（天，0=关闭）：平台设置可运行期热更新，
+	// 扫描器每轮读取（原为 cfg 启动期快照）
+	staleDays *atomic.Int32
 }
 
 // startLeaderTicker leader 周期任务统一注册（批次4 复核收敛：ticker 型任务的
@@ -307,29 +311,31 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		return nil
 	})
 
-	// 9. 超期在途部署清理（每 1 小时）：超过 DEPLOYMENT_STALE_THRESHOLD_DAYS
-	// （默认 7 天，0=关闭）仍停留在 pending/running/approved 的记录强制收敛为
-	// failed 并发终态通知（deployment.failed → 通知转写 → outbox → 钉钉/飞书）。
+	// 9. 超期在途部署清理（每 1 小时）：超过平台设置「在途部署清理阈值」
+	// （引导默认 DEPLOYMENT_STALE_THRESHOLD_DAYS=7 天，0=关闭）仍停留在
+	// pending/running/approved 的记录强制收敛为 failed 并发终态通知
+	// （deployment.failed → 通知转写 → outbox → 钉钉/飞书）。
 	// 释放存量在途记录对 GitOpsImage 轮询匹配字段的依赖（第二步 C）——悬挂记录
 	// 会永久占用 app+env 在途互斥索引。启动立即执行一轮（恢复逻辑先于本任务
 	// 完成，7 天阈值远大于恢复收敛窗口，不会误杀刚被恢复跟踪的记录）。
-	// 单轮超时兜底意外挂死（逐条 CAS+事件写，量级极小）
-	staleDays := d.cfg.Deployment.StaleActiveDays
-	if staleDays > 0 {
-		threshold := time.Duration(staleDays) * 24 * time.Hour
-		drainTasks["在途部署清理"] = startLeaderTicker(ctx, "deployment.staleActiveCleaner", 0, time.Hour, 5*time.Minute, func(runCtx context.Context) error {
-			n, err := d.deploySvc.FailStaleActiveDeployments(runCtx, threshold)
-			if err != nil {
-				logger.L.Error("超期在途部署清理失败", zap.Error(err))
-				return nil
-			}
-			if n > 0 {
-				logger.L.Warn("超期在途部署清理完成",
-					zap.Int64("converged", n), zap.Duration("threshold", threshold))
-			}
+	// 阈值每轮从运行时读取（热更新）；单轮超时兜底意外挂死（逐条 CAS+事件写，量级极小）
+	drainTasks["在途部署清理"] = startLeaderTicker(ctx, "deployment.staleActiveCleaner", 0, time.Hour, 5*time.Minute, func(runCtx context.Context) error {
+		days := int(d.staleDays.Load())
+		if days <= 0 {
 			return nil
-		})
-	}
+		}
+		threshold := time.Duration(days) * 24 * time.Hour
+		n, err := d.deploySvc.FailStaleActiveDeployments(runCtx, threshold)
+		if err != nil {
+			logger.L.Error("超期在途部署清理失败", zap.Error(err))
+			return nil
+		}
+		if n > 0 {
+			logger.L.Warn("超期在途部署清理完成",
+				zap.Int64("converged", n), zap.Duration("threshold", threshold))
+		}
+		return nil
+	})
 
 	// 已发送或无法证明未发送的同步只回查，不重发。
 	drainTasks["接管同步恢复"] = startLeaderTicker(ctx, "takeover.staleSyncRecover", 0, 5*time.Minute, 30*time.Second, d.takeoverSvc.RecoverStaleItemSync)

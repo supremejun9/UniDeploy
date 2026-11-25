@@ -7,6 +7,7 @@ import PageHeader from '../../components/ui/PageHeader'
 import NotificationSettingsPage from './NotificationSettings'
 import LDAPSettingsPage from './LDAPSettings'
 import JenkinsSettingsPage from './JenkinsSettings'
+import PlatformSettingsPage from './PlatformSettings'
 import CredentialSettingsPage from './CredentialSettings'
 import BuildCredentialSettingsPage from './BuildCredentialSettings'
 import BaseImageSettingsPage from './BaseImageSettings'
@@ -29,6 +30,7 @@ export default function SettingsPage() {
     ...(canManage
       ? [
           { key: 'notifications', label: '通知配置', children: <NotificationSettingsPage /> },
+          { key: 'platform', label: '平台设置', children: <PlatformSettingsPage /> },
           { key: 'ldap', label: 'LDAP 配置', children: <LDAPSettingsPage /> },
           { key: 'jenkins', label: 'Jenkins 配置', children: <JenkinsSettingsPage /> },
           { key: 'credentials', label: '镜像凭证', children: <CredentialSettingsPage /> },

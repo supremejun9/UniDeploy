@@ -14,6 +14,7 @@ const (
 	SettingKeyNotifications    = "notifications"
 	SettingKeyJenkins          = "jenkins"
 	SettingKeyPlatformWebhooks = "platform_webhooks"
+	SettingKeyPlatform         = "platform"
 )
 
 // JenkinsSettings Jenkins 全局配置（存储于 system_settings，支持在线热更新）
@@ -48,6 +49,25 @@ type WebhookSettings struct {
 	Secret  string   `json:"secret"`
 	// SecretSet 回显标记：密钥已配置（密钥本身不回传）
 	SecretSet bool `json:"secret_set"`
+}
+
+// PlatformSettings 平台运行参数（存储于 system_settings，key=platform，
+// 支持在线热更新）：库中无记录时回退环境变量引导值，保存后立即生效。
+// 多副本部署下并发上限为进程级语义（每副本各自生效）
+type PlatformSettings struct {
+	// MaxInflight 发布并发上限（DEPLOYMENT_MAX_INFLIGHT，默认 10，0=不限）：
+	// 同时在执行（非排队）的部署记录数，超出的受理在后台链排队
+	MaxInflight int `json:"max_inflight"`
+	// ApprovalExpireHours 审批超时（APPROVAL_EXPIRE_HOURS，默认 48 小时）：
+	// 新建审批单的过期窗口；已创建的审批单按创建时窗口判定
+	ApprovalExpireHours int `json:"approval_expire_hours"`
+	// BuildTimeoutMinutes 构建超时（BUILD_TIMEOUT_MINUTES，默认 30 分钟）：
+	// Native 构建 Job 的 activeDeadlineSeconds；在途构建不追溯，新构建生效
+	BuildTimeoutMinutes int `json:"build_timeout_minutes"`
+	// StaleActiveDays 在途部署清理阈值（DEPLOYMENT_STALE_THRESHOLD_DAYS，
+	// 默认 7 天，0=关闭）：超期停留在 pending/running/approved 的记录由
+	// leader 扫描器强制收敛为 failed
+	StaleActiveDays int `json:"stale_active_days"`
 }
 
 // JSONValue 以 JSONB 存储的任意 JSON 结构
