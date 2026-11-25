@@ -330,20 +330,33 @@ func ValidateURL(raw string) error {
 	return err
 }
 
-// proxyHosts 出口代理主机集合（HTTP_PROXY/HTTPS_PROXY 含大小写变体）。
+// proxyAddrs 出口代理地址集合（HTTP_PROXY/HTTPS_PROXY 含大小写变体），host:port 精确匹配。
 // 走代理时拨号目标是代理本身：代理是运维显式配置的受信基础设施，不套黑名单；
-// 经代理流量的真实目标在拨号层不可见，由入口校验 + 重定向回调兜底
-var proxyHosts = sync.OnceValue(func() map[string]struct{} {
-	hosts := map[string]struct{}{}
+// 经代理流量的真实目标在拨号层不可见，由入口校验 + 重定向回调兜底。
+// 必须精确到端口：代理常落在环回/内网主机上，若仅按 host 豁免，发往该主机
+// 其他端口的直拨会跟着绕过守卫（等于对该主机整机的 SSRF 放行）。
+// 每次拨号现读环境变量（开销远小于建连），代理热更新即时生效，测试也可用
+// t.Setenv 动态调整
+func proxyAddrs() map[string]struct{} {
+	addrs := map[string]struct{}{}
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
-		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
-			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
-				hosts[normalizeHost(u.Hostname())] = struct{}{}
+		if raw := strings.TrimSpace(os.Getenv(key)); raw == "" {
+			continue
+		} else if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			port := u.Port()
+			if port == "" {
+				// 与 http.Transport 的 canonicalAddr 默认端口口径一致
+				if u.Scheme == "https" {
+					port = "443"
+				} else {
+					port = "80"
+				}
 			}
+			addrs[net.JoinHostPort(normalizeHost(u.Hostname()), port)] = struct{}{}
 		}
 	}
-	return hosts
-})
+	return addrs
+}
 
 // guardedDialContext 拨号时刻复查（不依赖入口校验，自足）：
 // IP 字面量直接过黑名单；域名重新解析，全部候选 IP 先整体复查（任一受限即拒绝，
@@ -356,7 +369,7 @@ func guardedDialContext(ctx context.Context, network, addr string) (net.Conn, er
 		return nil, fmt.Errorf("%w：目标地址缺少端口", ErrNotAllowed)
 	}
 	host := normalizeHost(rawHost)
-	if _, isProxy := proxyHosts()[host]; isProxy {
+	if _, isProxy := proxyAddrs()[net.JoinHostPort(host, port)]; isProxy {
 		return dial(ctx, network, addr)
 	}
 	if ip := net.ParseIP(host); ip != nil {
