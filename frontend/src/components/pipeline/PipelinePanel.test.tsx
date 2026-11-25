@@ -258,10 +258,10 @@ it('构建成功后使用接管应用的 GitOps 发布入口', async () => {
   expect(await screen.findByText('#12')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: /部署/ }))
   expect(onDeploy).toHaveBeenCalledOnce()
-  expect(screen.queryByRole('button', { name: /重新发布/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
 })
 
-it('失败构建可带原 TAG 和参数重新发布', async () => {
+it('失败构建可带原 TAG 和参数重试', async () => {
   vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{
     id: 'run-failed', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
     triggered_by: 'owner', parameters: { TAG: 'release-20261119_1', BRANCH: 'main' },
@@ -270,7 +270,7 @@ it('失败构建可带原 TAG 和参数重新发布', async () => {
   vi.mocked(triggerPipelineBuild).mockReturnValue(new Promise(() => {}))
   show()
 
-  await userEvent.click(await screen.findByRole('button', { name: /重新发布/ }, { timeout: 5000 }))
+  await userEvent.click(await screen.findByRole('button', { name: /重试/ }, { timeout: 5000 }))
   const dialog = await screen.findByRole('dialog')
   expect(within(dialog).getByText('release-20261119_1')).toBeInTheDocument()
   expect(within(dialog).getByDisplayValue('main')).toBeInTheDocument()
@@ -280,7 +280,7 @@ it('失败构建可带原 TAG 和参数重新发布', async () => {
   }))
 })
 
-it('无流水线触发权限时不显示重新发布', async () => {
+it('无流水线触发权限时不显示重试', async () => {
   useAuthStore.getState().setPermissions(['pipelines:view', 'deployments:create'])
   vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{
     id: 'run-failed', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
@@ -290,7 +290,7 @@ it('无流水线触发权限时不显示重新发布', async () => {
   show()
 
   expect(await screen.findByText('DAG 日志')).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: /重新发布/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
 })
 
 it('仅查看权限不显示配置或构建按钮', async () => {

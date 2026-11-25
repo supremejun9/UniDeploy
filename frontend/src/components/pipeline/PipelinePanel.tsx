@@ -404,7 +404,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
                 icon={<RedoOutlined />}
                 onClick={() => openTrigger(record.parameters)}
               >
-                重新发布
+                重试
               </Button>
             </Tooltip>
           )}
