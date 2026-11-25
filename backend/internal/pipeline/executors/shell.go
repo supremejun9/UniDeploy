@@ -15,9 +15,8 @@ import (
 	"github.com/unideploy/unideploy/internal/pipeline"
 )
 
-// 默认执行镜像与轮询节奏（对齐 native 构建的资源观感）
+// 执行器公共常量与轮询节奏（对齐 native 构建的资源观感）
 const (
-	defaultShellImage   = "alpine:3.20"
 	shellContainerName  = "main"
 	executorPollEvery   = 2 * time.Second
 	shellLogWaitTimeout = 30 * time.Second // Job 终态后等待日志流排空的上限
@@ -25,16 +24,17 @@ const (
 
 // ShellExecutor 通用脚本节点：在平台所在集群 unideploy-builds 命名空间
 // 拉起单容器 K8s Job 执行 config.script，标准输出/错误经 WriteLog 实时上报。
-// config: image（默认 alpine:3.20）、script（必填，sh 语法）、timeout_seconds（可选）
+// config: image（留空使用 ALPINE_IMAGE）、script（必填，sh 语法）、timeout_seconds（可选）
 type ShellExecutor struct {
-	client *native.Client
+	client       *native.Client
+	defaultImage string
 }
 
 // 编译期接口满足性检查
 var _ pipeline.TaskExecutor = (*ShellExecutor)(nil)
 
-func NewShellExecutor(client *native.Client) *ShellExecutor {
-	return &ShellExecutor{client: client}
+func NewShellExecutor(client *native.Client, defaultImage string) *ShellExecutor {
+	return &ShellExecutor{client: client, defaultImage: defaultImage}
 }
 
 func (e *ShellExecutor) Type() string { return "shell" }
@@ -52,7 +52,7 @@ func (e *ShellExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) e
 	}
 	image := configStr(tc.Node.Config, "image")
 	if image == "" {
-		image = defaultShellImage
+		image = e.defaultImage
 	}
 	jobName := "sh-" + native.DeriveJobName(tc.NodeRunID.String(), time.Now())
 	job := shellJobSpec(shellJobInput{

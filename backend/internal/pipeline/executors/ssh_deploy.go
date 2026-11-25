@@ -29,9 +29,6 @@ const (
 	sshJobDeadline        = int64(1800) // 与 shell/native 构建 Job 超时对齐（30min）
 	sshSecretSuffix       = "ssh"
 	sshContainerName      = shellContainerName // 单容器 main：日志 WS 按该名跟读
-	// sshJobImage 运行镜像定版 alpine:3.20：容器启动后 apk add 需可达外网软件源
-	// （alpine 官方源），定版避免 latest 漂移引入不兼容
-	sshJobImage = "alpine:3.20"
 )
 
 // sshOptions ssh 客户端公共选项（默认指纹未登记模式）：跳过主机指纹确认、
@@ -68,13 +65,14 @@ var (
 // known_hosts（可选多行，非空时启用严格主机指纹校验）
 type SSHDeployExecutor struct {
 	client *native.Client
+	image  string
 }
 
 // 编译期接口满足性检查
 var _ pipeline.TaskExecutor = (*SSHDeployExecutor)(nil)
 
-func NewSSHDeployExecutor(client *native.Client) *SSHDeployExecutor {
-	return &SSHDeployExecutor{client: client}
+func NewSSHDeployExecutor(client *native.Client, image string) *SSHDeployExecutor {
+	return &SSHDeployExecutor{client: client, image: image}
 }
 
 func (e *SSHDeployExecutor) Type() string { return "ssh_deploy" }
@@ -127,6 +125,7 @@ func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 		pipelineID: tc.Node.PipelineID,
 		runID:      tc.RunID.String(),
 		secretName: secretName,
+		image:      e.image,
 		cfg:        cfg,
 	})
 	if err := e.client.CreateJob(ctx, job); err != nil {
@@ -352,6 +351,7 @@ type sshJobInput struct {
 	pipelineID string
 	runID      string
 	secretName string
+	image      string
 	cfg        *sshConfig
 }
 
@@ -382,7 +382,7 @@ func sshJobSpec(in sshJobInput) *batchv1.Job {
 					}},
 					Containers: []corev1.Container{{
 						Name:    sshContainerName,
-						Image:   sshJobImage,
+						Image:   in.image,
 						Command: []string{"/bin/sh", "-c", containerScript(in.cfg)},
 						VolumeMounts: []corev1.VolumeMount{{
 							Name:      "ssh-auth",

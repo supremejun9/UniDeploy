@@ -652,9 +652,9 @@ function dagDefinition(
 
 const dagDefinitions = [
   dagDefinition('checkout', 'git_clone', '获取源码', 0, 0, [], { git_ref: 'main' }, 120),
-  dagDefinition('unit-test', 'shell', '验证与构建', 1, 0, ['checkout'], { image: 'alpine:3.20', script: 'npm test' }, 300),
+  dagDefinition('unit-test', 'shell', '验证与构建', 1, 0, ['checkout'], { script: 'npm test' }, 300),
   dagDefinition('build-image', 'buildkit', '验证与构建', 1, 1, ['checkout'], { dockerfile_path: 'Dockerfile', image_tag: 'v1.4.2' }, 600),
-  dagDefinition('verify-image', 'shell', '镜像检查', 2, 0, ['unit-test', 'build-image'], { image: 'alpine:3.20', script: 'verify-image' }, 120),
+  dagDefinition('verify-image', 'shell', '镜像检查', 2, 0, ['unit-test', 'build-image'], { script: 'verify-image' }, 120),
   dagDefinition('deploy-test', 'argocd_deploy', '交付', 3, 0, ['verify-image'], { app_name: 'orders-service', env_name: 'dev' }, 600),
   dagDefinition('notify-team', 'notify', '交付', 3, 1, ['verify-image'], {}, 60),
 ]

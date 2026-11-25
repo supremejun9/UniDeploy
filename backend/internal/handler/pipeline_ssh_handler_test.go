@@ -27,7 +27,7 @@ func newSSHTestServer(t *testing.T) *httptest.Server {
 		job.Status.Succeeded = 1
 		return true, job, nil
 	})
-	h := NewPipelineSSHHandler(sshtest.NewService(native.NewClientWithClientset("test", cs)))
+	h := NewPipelineSSHHandler(sshtest.NewService(native.NewClientWithClientset("test", cs), "registry.example.test/tasks/alpine:test"))
 	r := gin.New()
 	r.POST("/api/v1/pipelines/ssh/test", h.TestConnection)
 	return httptest.NewServer(r)

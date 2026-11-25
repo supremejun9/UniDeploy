@@ -302,7 +302,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             <Form.Item label="镜像" style={{ marginBottom: 10 }}>
               <Input
                 data-testid="prop-shell-image"
-                placeholder="alpine:3.20"
+                placeholder="留空使用平台默认（ALPINE_IMAGE）"
                 value={str('image')}
                 onChange={(e) => setConfig('image', e.target.value)}
               />

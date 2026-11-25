@@ -54,6 +54,13 @@ describe('PropertiesPanel 属性面板', () => {
     expect(onChange).toHaveBeenCalledWith({ config: { image: 'busybox:1.36', script: 'echo hi' } })
   })
 
+  it('shell 节点镜像留空时提示使用平台配置', () => {
+    withClient(<PropertiesPanel selected={node({ config: { script: 'echo hi' } })} onChange={vi.fn()} />)
+    const image = screen.getByTestId('prop-shell-image') as HTMLInputElement
+    expect(image.value).toBe('')
+    expect(image.placeholder).toBe('留空使用平台默认（ALPINE_IMAGE）')
+  })
+
   it('buildkit 节点渲染 Tag 字段；argocd 节点渲染应用/环境字段', async () => {
     const onChange = vi.fn()
     const { rerender } = withClient(

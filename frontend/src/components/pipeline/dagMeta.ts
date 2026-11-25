@@ -37,7 +37,7 @@ export const NODE_TYPE_META: Record<PipelineNodeType, NodeTypeMeta> = {
     label: 'Shell 脚本',
     icon: CodeOutlined,
     color: pipelineNodeTypes.shell,
-    defaultConfig: { image: 'alpine:3.20', script: '' },
+    defaultConfig: { image: '', script: '' },
     hint: '在平台集群拉起单容器 Job 执行脚本；image 可换任意可执行镜像',
   },
   git_clone: {
@@ -125,7 +125,7 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
     key: 'basic',
     title: '基础任务',
     items: [
-      item({ key: 'shell', type: 'shell', label: 'Shell 脚本', prefix: 'shell', desc: '执行自定义 Shell 命令', icon: CodeOutlined, color: pipelineNodeTypes.shell, defaultConfig: { image: 'alpine:3.20', script: '' }, hint: NODE_TYPE_META.shell.hint }),
+      item({ key: 'shell', type: 'shell', label: 'Shell 脚本', prefix: 'shell', desc: '执行自定义 Shell 命令', icon: CodeOutlined, color: pipelineNodeTypes.shell, defaultConfig: { image: '', script: '' }, hint: NODE_TYPE_META.shell.hint }),
       item({ key: 'notify', type: 'notify', label: '消息通知', prefix: 'notify', desc: '推送企微 / 钉钉 / 飞书群机器人', icon: BellOutlined, color: pipelineNodeTypes.notify, defaultConfig: { ...NODE_TYPE_META.notify.defaultConfig }, hint: NODE_TYPE_META.notify.hint }),
       item({ key: 'approval', type: 'approval', label: '人工审批', prefix: 'approval', desc: '流水线卡点人工确认', icon: SafetyCertificateOutlined, color: pipelineNodeTypes.approval, defaultConfig: { ...NODE_TYPE_META.approval.defaultConfig }, hint: NODE_TYPE_META.approval.hint }),
       item({

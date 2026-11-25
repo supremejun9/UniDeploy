@@ -370,10 +370,10 @@ func main() {
 			return run.Pipeline.ApplicationID
 		},
 	), pipeline.LeaseConfig{Owner: uuid.NewString()})
-	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient, cfg.Build.AlpineImage))
 	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo, storeClient))
 	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
-	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient, cfg.Build.AlpineImage))
 	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeClusterResolver, pipelineRepo, nativeProvider, storeClient))
 	if storeClient.Enabled() {
 		// 工作区回收（19e）：引擎在 run 成功终态即时删除 ws.tar.gz；
@@ -395,7 +395,7 @@ func main() {
 	pipelineHandler.SetNativeResolver(nativeClusterResolver)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
 	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
-	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient))
+	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient, cfg.Build.AlpineImage))
 	deploySvc.SetApplicationService(appSvc)
 	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)

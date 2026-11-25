@@ -184,9 +184,12 @@ type JenkinsConfig struct {
 type BuildConfig struct {
 	// Namespace 构建专用命名空间（BUILD_NAMESPACE，默认 unideploy-builds）
 	Namespace string
-	// BuildkitImage 构建镜像（BUILDKIT_IMAGE，默认 moby/buildkit:buildx-stable-1-rootless）
+	// BuildkitImage 构建镜像（BUILDKIT_IMAGE，默认 Harbor 镜像；原默认 moby/buildkit:buildx-stable-1-rootless）
 	BuildkitImage string
-	// GitCloneImage 代码克隆镜像（GIT_CLONE_IMAGE，默认 alpine/git:latest）
+	// AlpineImage Shell/SSH 任务镜像（ALPINE_IMAGE，默认 Harbor 镜像；原默认 alpine:3.20）
+	AlpineImage string
+	// GitCloneImage 代码克隆镜像（GIT_CLONE_IMAGE，默认 Harbor 镜像；
+	// 原 Compose 默认 unideploy/git-curl:v1，原代码默认 alpine/git:latest）
 	GitCloneImage string
 	// BuildkitdToml buildkitd 守护进程配置（BUILDKITD_TOML 整段注入）：
 	// 私有 registry 的 http/insecure 与 mirror 配置，空则使用默认配置
@@ -453,8 +456,9 @@ func Load() *Config {
 		},
 		Build: BuildConfig{
 			Namespace:      getEnvString("BUILD_NAMESPACE", "unideploy-builds"),
-			BuildkitImage:  getEnvString("BUILDKIT_IMAGE", ""),
-			GitCloneImage:  getEnvString("GIT_CLONE_IMAGE", ""),
+			BuildkitImage:  getEnvString("BUILDKIT_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"),
+			AlpineImage:    getEnvString("ALPINE_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20"),
+			GitCloneImage:  getEnvString("GIT_CLONE_IMAGE", "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"),
 			BuildkitdToml:  getEnvString("BUILDKITD_TOML", ""),
 			TimeoutMinutes: getEnvInt("BUILD_TIMEOUT_MINUTES", 30, release),
 		},

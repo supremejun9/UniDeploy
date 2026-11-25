@@ -19,8 +19,8 @@ import (
 // BuildkitImage 仍用 rootless 变体：特权模式下其内置用户 uid 1000 运行，
 // 因此 Harbor 凭证必须挂载 /home/user/.docker/config.json（而非 /root/.docker/）
 const (
-	DefaultBuildkitImage = "moby/buildkit:buildx-stable-1-rootless"
-	DefaultGitCloneImage = "alpine/git:latest"
+	DefaultBuildkitImage = "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"
+	DefaultGitCloneImage = "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"
 )
 
 // Job 生命周期：失败不重试（重试语义归平台）、超时与轮询超时对齐、
