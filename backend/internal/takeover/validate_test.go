@@ -355,3 +355,53 @@ func TestValidateRenderingIgnoresPodTemplateNamespace(t *testing.T) {
 		t.Fatalf("namespace 注入字段不应判为差异: %v", result.Diff)
 	}
 }
+
+// TestValidateRancherFormConsistent Rancher 形态回归：selector 无 app 键（由
+// selectorOmitApp 控制）、pod 模板 name/注解采集渲染、滚动发布参数显式渲染，
+// 全部对称后应判渲染一致
+func TestValidateRancherFormConsistent(t *testing.T) {
+	d := buildBase(t)
+	d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{
+		"workload.user.cattle.io/workloadselector": "apps.deployment-kr-local-office-bpm",
+	}}
+	d.Spec.Template.Name = "office-bpm"
+	d.Spec.Template.Annotations = map[string]string{"yangtse.io/network": "office-bpm"}
+	d.Spec.MinReadySeconds = 10
+	d.Spec.ProgressDeadlineSeconds = int32Ptr(1200)
+
+	values := baseValues()
+	values["selectorLabels"] = map[string]any{
+		"workload.user.cattle.io/workloadselector": "apps.deployment-kr-local-office-bpm",
+	}
+	values["selectorOmitApp"] = true
+	values["podTemplateName"] = "office-bpm"
+	values["extraPodAnnotations"] = map[string]any{"yangtse.io/network": "office-bpm"}
+	values["minReadySeconds"] = float64(10)
+	values["progressDeadlineSeconds"] = float64(1200)
+
+	result := validateWith(t, d, values)
+	if !result.Consistent || result.Severity != SeverityNone {
+		t.Fatalf("Rancher 形态对称后应渲染一致: %+v\n diff: %s", result, result.Diff)
+	}
+}
+
+// TestValidateAffinityEmptyMapNormalized affinity 空对象与未设置语义等价，不应判差异
+func TestValidateAffinityEmptyMapNormalized(t *testing.T) {
+	d := buildBase(t)
+	d.Spec.Template.Spec.Affinity = &corev1.Affinity{}
+	result := validateWith(t, d, baseValues())
+	if !result.Consistent || result.Severity != SeverityNone {
+		t.Fatalf("affinity 空对象应被归一化剔除: %+v\n diff: %s", result, result.Diff)
+	}
+}
+
+// TestValidateRollingParamsDiffIsMajor 滚动发布参数（minReadySeconds）现网有值而
+// 模板未渲染时必须以 major 拦截（接管首发布会重置发布节奏）
+func TestValidateRollingParamsDiffIsMajor(t *testing.T) {
+	d := buildBase(t)
+	d.Spec.MinReadySeconds = 30
+	result := validateWith(t, d, baseValues())
+	if result.Consistent || result.Severity != SeverityMajor {
+		t.Fatalf("minReadySeconds 丢失应判 major: %+v", result)
+	}
+}

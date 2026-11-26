@@ -16,16 +16,34 @@ spec:
   {{- if .Values.replicas }}
   replicas: {{ .Values.replicas }}
   {{- end }}
+  {{- if hasKey .Values "minReadySeconds" }}
+  minReadySeconds: {{ .Values.minReadySeconds }}
+  {{- end }}
+  {{- if hasKey .Values "progressDeadlineSeconds" }}
+  progressDeadlineSeconds: {{ .Values.progressDeadlineSeconds }}
+  {{- end }}
   selector:
     matchLabels:
+      {{- if not .Values.selectorOmitApp }}
       app: {{ .Release.Name }}
+      {{- end }}
+      {{- with .Values.selectorLabels }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
   template:
     metadata:
+      {{- with .Values.podTemplateName }}
+      name: {{ . }}
+      {{- end }}
       labels:
         app: {{ .Release.Name }}
         {{- with .Values.extraLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- with .Values.extraPodAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       containers:
         {{- range .Values.containers }}
