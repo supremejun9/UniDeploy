@@ -80,8 +80,8 @@ func TestBuildJobSpecFull(t *testing.T) {
 	if v, ok := vols[workspaceVolumeName]; !ok || v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.String() != "2Gi" {
 		t.Error("workspace 卷应为 2Gi emptyDir")
 	}
-	if v, ok := vols[cacheVolumeName]; !ok || v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.String() != "5Gi" {
-		t.Error("buildkit-cache 卷应为 5Gi emptyDir")
+	if v, ok := vols[cacheVolumeName]; !ok || v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.String() != "15Gi" {
+		t.Error("buildkit-cache 卷应为 15Gi emptyDir")
 	}
 	if v, ok := vols[tmpVolumeName]; !ok || v.EmptyDir == nil {
 		t.Error("缺少 tmp emptyDir 卷")
@@ -191,10 +191,10 @@ func TestBuildJobSpecFull(t *testing.T) {
 	assertPrivilegedSC(t, main.SecurityContext, "buildkit")
 
 	// 资源配额
-	if main.Resources.Limits.Cpu().String() != "2" || main.Resources.Limits.Memory().String() != "2Gi" {
+	if main.Resources.Limits.Cpu().String() != "2" || main.Resources.Limits.Memory().String() != "8Gi" {
 		t.Errorf("资源上限不符: %v", main.Resources.Limits)
 	}
-	if main.Resources.Requests.Cpu().String() != "500m" {
+	if main.Resources.Requests.Cpu().String() != "500m" || main.Resources.Requests.Memory().String() != "4Gi" {
 		t.Errorf("资源请求不符: %v", main.Resources.Requests)
 	}
 }

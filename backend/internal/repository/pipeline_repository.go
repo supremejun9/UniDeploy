@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/pipeline"
 	"gorm.io/gorm"
 )
 
@@ -30,8 +33,11 @@ type PipelineRunListResult struct {
 }
 
 type PipelineRepository struct {
-	db *gorm.DB
+	db        *gorm.DB
+	eventSink EventSink
 }
+
+func (r *PipelineRepository) SetEventSink(sink EventSink) { r.eventSink = sink }
 
 func NewPipelineRepository(db *gorm.DB) *PipelineRepository {
 	return &PipelineRepository{db: db}
@@ -39,25 +45,31 @@ func NewPipelineRepository(db *gorm.DB) *PipelineRepository {
 
 // Upsert 为应用配置流水线（每个应用一条配置，重复提交即更新），返回是否为新建
 func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipeline) (bool, error) {
-	var existing model.Pipeline
-	err := r.db.WithContext(ctx).Where("application_id = ?", pipeline.ApplicationID).First(&existing).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return true, r.db.WithContext(ctx).Create(pipeline).Error
+	var created bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := guardApplicationNotDeleting(tx, pipeline.ApplicationID); err != nil {
+			return err
 		}
-		return false, err
-	}
-	existing.JenkinsJob = pipeline.JenkinsJob
-	existing.JenkinsParams = pipeline.JenkinsParams
-	existing.Provider = pipeline.Provider
-	existing.NativeConfig = pipeline.NativeConfig
-	existing.AutoTrigger = pipeline.AutoTrigger
-	// Variables 仅在本次提交显式携带（非 nil）时覆盖：不带 variables 字段的
-	// 旧调用方保存配置不会误清空存量全局变量
-	if pipeline.Variables != nil {
-		existing.Variables = pipeline.Variables
-	}
-	return false, r.db.WithContext(ctx).Save(&existing).Error
+		var existing model.Pipeline
+		err := tx.Take(&existing, "application_id = ?", pipeline.ApplicationID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			created = true
+			return tx.Create(pipeline).Error
+		}
+		if err != nil {
+			return err
+		}
+		existing.JenkinsJob = pipeline.JenkinsJob
+		existing.JenkinsParams = pipeline.JenkinsParams
+		existing.Provider = pipeline.Provider
+		existing.NativeConfig = pipeline.NativeConfig
+		existing.AutoTrigger = pipeline.AutoTrigger
+		if pipeline.Variables != nil {
+			existing.Variables = pipeline.Variables
+		}
+		return tx.Save(&existing).Error
+	})
+	return created && err == nil, err
 }
 
 func (r *PipelineRepository) FindByID(ctx context.Context, id string) (*model.Pipeline, error) {
@@ -106,7 +118,34 @@ func (r *PipelineRepository) DeleteByApplication(ctx context.Context, applicatio
 }
 
 func (r *PipelineRepository) CreateRun(ctx context.Context, run *model.PipelineRun) error {
-	return r.db.WithContext(ctx).Create(run).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := guardPipelineMutation(tx, run.PipelineID); err != nil {
+			return err
+		}
+		return tx.Create(run).Error
+	})
+}
+
+func guardPipelineMutation(tx *gorm.DB, pipelineID string) error {
+	var p model.Pipeline
+	if err := tx.Select("application_id").Take(&p, "id = ?", pipelineID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return model.ErrPipelineNotFound
+		}
+		return err
+	}
+	if err := guardApplicationNotDeleting(tx, p.ApplicationID); err != nil {
+		return err
+	}
+	// The initial lookup may precede the transaction that soft-deleted the pipeline.
+	var n int64
+	if err := tx.Model(&model.Pipeline{}).Where("id = ? AND application_id = ?", pipelineID, p.ApplicationID).Count(&n).Error; err != nil {
+		return err
+	}
+	if n != 1 {
+		return model.ErrPipelineNotFound
+	}
+	return nil
 }
 
 func (r *PipelineRepository) FindRunByID(ctx context.Context, id string) (*model.PipelineRun, error) {
@@ -379,4 +418,78 @@ func (r *PipelineRepository) DeleteFinishedRunsBefore(ctx context.Context, cutof
 		return res.Error
 	})
 	return deleted, err
+}
+
+// ReserveBuildImage commits before a Job can push. Rollback, failed builds and history pruning never release a committed reference.
+func (r *PipelineRepository) ReserveBuildImage(ctx context.Context, runID, nodeRunID string, attempt int, lease pipeline.RunLease, requested string) (string, error) {
+	separator := strings.LastIndexByte(requested, ':')
+	if separator <= strings.LastIndexByte(requested, '/') || separator <= 0 || separator == len(requested)-1 {
+		return "", fmt.Errorf("无效的构建产物镜像引用")
+	}
+	prefix, tag := requested[:separator+1], requested[separator+1:]
+	var chosen string
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var id string
+		res := tx.Raw(`SELECT id FROM pipeline_runs
+			WHERE id = ? AND status = 'running' AND cancel_requested = false
+			AND lease_owner = ? AND lease_generation = ? AND lease_expires_at > clock_timestamp()
+			FOR UPDATE`, runID, lease.Owner, lease.Generation).Scan(&id)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return pipeline.ErrLeaseLost
+		}
+		res = tx.Raw(`SELECT id FROM pipeline_run_nodes
+			WHERE id = ? AND run_id = ? AND attempt = ? AND status = 'running' AND node_type = 'buildkit'
+			FOR UPDATE`, nodeRunID, runID, attempt).Scan(&id)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return pipeline.ErrLeaseLost
+		}
+		if err := tx.Raw(`SELECT image_ref FROM build_image_reservations WHERE node_run_id = ? AND attempt = ?`, nodeRunID, attempt).Scan(&chosen).Error; err != nil {
+			return err
+		}
+		if chosen != "" {
+			if !strings.HasPrefix(chosen, prefix) {
+				return fmt.Errorf("构建镜像仓库已变更，无法恢复原执行代次")
+			}
+			return nil
+		}
+		requested = prefix + buildImageTag(tag, 1)
+		var last int
+		if err := tx.Raw(`SELECT COALESCE(MAX(ordinal), 0) FROM build_image_reservations WHERE requested_ref = ?`, requested).Scan(&last).Error; err != nil {
+			return err
+		}
+		for ordinal := last + 1; ; ordinal++ {
+			candidate := prefix + buildImageTag(tag, ordinal)
+			res := tx.Exec(`INSERT INTO build_image_reservations (image_ref, node_run_id, attempt, requested_ref, ordinal)
+				SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+					SELECT 1 FROM pipeline_run_nodes WHERE node_type = 'buildkit'
+					AND outputs->>'IMAGE_REF' <> '' AND outputs->>'IMAGE_REF' = ?
+				) ON CONFLICT (image_ref) DO NOTHING`, candidate, nodeRunID, attempt, requested, ordinal, candidate)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 1 {
+				chosen = candidate
+				return nil
+			}
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	return chosen, nil
+}
+
+func buildImageTag(tag string, ordinal int) string {
+	const maxTagLength = 128
+	var suffix string
+	if ordinal > 1 {
+		suffix = fmt.Sprintf("-%d", ordinal)
+	}
+	return tag[:min(len(tag), maxTagLength-len(suffix))] + suffix
 }

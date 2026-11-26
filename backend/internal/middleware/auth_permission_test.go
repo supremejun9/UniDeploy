@@ -470,7 +470,7 @@ type fakePermissionChecker struct {
 	err error
 }
 
-func (f *fakePermissionChecker) HasPermission(_ context.Context, _, _, _ string) (bool, error) {
+func (f *fakePermissionChecker) HasPermission(_ context.Context, _, _ string) (bool, error) {
 	return f.ok, f.err
 }
 

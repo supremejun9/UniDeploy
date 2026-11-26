@@ -2,6 +2,7 @@ package takeover
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -116,7 +117,12 @@ type ReversedValues struct {
 	RevisionHistoryLimit *int32 `json:"revisionHistoryLimit,omitempty"`
 	// Strategy 滚动更新策略：反推自现网 spec.strategy（含 API 补全的默认值）；
 	// 模板按此显式渲染，与 API-server 补全对称
-	Strategy         *appsv1.DeploymentStrategy    `json:"strategy,omitempty"`
+	Strategy *appsv1.DeploymentStrategy `json:"strategy,omitempty"`
+	// SelectorLabels 反推自 spec.selector.matchLabels（剔除 chart 固定渲染的 app 键）。
+	// selector 不可变：接管现网时这些标签必须原样渲染回 selector，否则首次 sync
+	// 被 API server 以 field immutable 拒绝；仅处理 matchLabels，matchExpressions
+	// 未覆盖（渲染仍不一致，差异预览会以 major 拦截）
+	SelectorLabels   map[string]string             `json:"selectorLabels,omitempty"`
 	Containers       []ValuesContainer             `json:"containers"`
 	InitContainers   []ValuesContainer             `json:"initContainers,omitempty"`
 	Volumes          []corev1.Volume               `json:"volumes,omitempty"`
@@ -124,6 +130,21 @@ type ReversedValues struct {
 	Tolerations      []corev1.Toleration           `json:"tolerations,omitempty"`
 	NodeSelector     map[string]string             `json:"nodeSelector,omitempty"`
 	Affinity         *corev1.Affinity              `json:"affinity,omitempty"`
+	// MinReadySeconds 反推自现网 spec.minReadySeconds（0=API 默认不采集）；
+	// 影响滚动发布节奏，非零值必须显式渲染回，否则接管首发布重置为 0
+	MinReadySeconds *int32 `json:"minReadySeconds,omitempty"`
+	// ProgressDeadlineSeconds 反推自现网 spec.progressDeadlineSeconds（nil=未设置）；
+	// API 默认 600 由比对归一化对称剔除，非默认值必须显式渲染回
+	ProgressDeadlineSeconds *int32 `json:"progressDeadlineSeconds,omitempty"`
+	// PodTemplateName 反推自现网 pod template metadata.name（Rancher/MarketUI 等发布方
+	// 会写入）；必须渲染回，否则预览与 ArgoCD 均永久显示该字段漂移
+	PodTemplateName string `json:"podTemplateName,omitempty"`
+	// SelectorOmitApp 现网 selector.matchLabels 不含 app 键时置位（Rancher workload
+	// selector 形态）：模板跳过固定 app 键。selector 不可变，渲染必须与现网逐键一致
+	SelectorOmitApp bool `json:"selectorOmitApp,omitempty"`
+	// ExtraPodAnnotations 反推自 pod template annotations（yangtse/opentelemetry 等
+	// webhook 注入的稳定注解），渲染回 pod 模板保证预览与 ArgoCD 双侧一致
+	ExtraPodAnnotations map[string]string `json:"extraPodAnnotations,omitempty"`
 	// ExtraMetaLabels Deployment 元数据上的用户标签（不进 Pod 模板）
 	ExtraMetaLabels  map[string]string `json:"extraMetaLabels,omitempty"`
 	ExtraLabels      map[string]string `json:"extraLabels,omitempty"`
@@ -296,12 +317,46 @@ func ReverseDeployment(d *appsv1.Deployment) (*ReversedValues, error) {
 	values.ImagePullSecrets = podSpec.ImagePullSecrets
 	values.Tolerations = podSpec.Tolerations
 	values.NodeSelector = podSpec.NodeSelector
-	values.Affinity = podSpec.Affinity
+	// affinity：空结构（{}）与未设置语义等价，不产出空结构（比对归一化对称剔除空对象）
+	if podSpec.Affinity != nil && !reflect.ValueOf(*podSpec.Affinity).IsZero() {
+		values.Affinity = podSpec.Affinity
+	}
+	// Deployment spec 滚动发布参数：非 API 默认值必须显式渲染回
+	if d.Spec.MinReadySeconds != 0 {
+		v := d.Spec.MinReadySeconds
+		values.MinReadySeconds = &v
+	}
+	values.ProgressDeadlineSeconds = d.Spec.ProgressDeadlineSeconds
 	// 标签：Pod 模板用户标签渲染回 Pod 模板；Deployment 元数据用户标签
 	// （如 business/team 检索标签）单独保留，渲染回 Deployment 元数据，两侧各自对称
 	values.ExtraMetaLabels = filterLabels(d.Labels)
 	values.ExtraLabels = filterLabels(d.Spec.Template.Labels)
 	values.ExtraAnnotations = filterAnnotations(d.Annotations)
+	values.ExtraPodAnnotations = filterAnnotations(d.Spec.Template.Annotations)
+	// pod template metadata.name：Rancher 形态会写入（值为 workload 名），渲染对称
+	values.PodTemplateName = d.Spec.Template.Name
+	// selector 未设置（非法但反推只读，不能 panic）时不产出 selectorLabels
+	if d.Spec.Selector != nil {
+		values.SelectorLabels = selectorExtraLabels(d.Spec.Selector.MatchLabels)
+		_, hasApp := d.Spec.Selector.MatchLabels["app"]
+		values.SelectorOmitApp = !hasApp
+	}
 	values.ExtraSpec = collectExtraSpec(podSpec)
 	return values, nil
+}
+
+// selectorExtraLabels 提取 selector.matchLabels 中除 app 外的标签。
+// 不套用 IsUserLabel：app.kubernetes.io/name 等系统键同样不可变，需原样渲染。
+func selectorExtraLabels(matchLabels map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range matchLabels {
+		if k == "app" {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"errors"
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
@@ -19,14 +22,27 @@ func NewApprovalHandler(svc *service.ApprovalService, members *service.Applicati
 }
 
 // requireDeploymentVisible 审批接口的归属判定（R01）：
-// 部署记录不存在或对应应用无归属统一 404（先于审批人列表判定）
+// 部署记录不存在或对应应用无归属统一 404（先于审批人列表判定）；
+// 非成员但被指派为该待审批单审批人时放行，仅限审批接口
 func (h *ApprovalHandler) requireDeploymentVisible(c *gin.Context, deploymentID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin); err != nil {
-		response.Fail(c, err)
-		return false
+	err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin)
+	if err == nil {
+		return true
 	}
-	return true
+	var appErr *errx.AppError
+	if errors.As(err, &appErr) && appErr.HTTPStatus == http.StatusNotFound {
+		ok, lookupErr := h.svc.IsPendingApprover(c.Request.Context(), deploymentID, user.Username, user.Role)
+		if lookupErr != nil {
+			response.Fail(c, lookupErr)
+			return false
+		}
+		if ok {
+			return true
+		}
+	}
+	response.Fail(c, err)
+	return false
 }
 
 // ApprovalDetail 审批详情：平铺审批单字段 + 链步骤（无链时 steps 为空数组）

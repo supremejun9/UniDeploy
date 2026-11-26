@@ -2,7 +2,10 @@ package executors
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -62,8 +66,55 @@ func prodGateTestDB(t *testing.T) *gorm.DB {
 	return prodGateDB
 }
 
-// seedProdGateAppEnv 创建应用 + 环境（ArgoCD 指向不可达地址，任何真实下发都会失败），
-// 清理时先删审批单与部署记录再删环境/应用
+func startDeployArgoStub(t *testing.T, project, name string) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	var live map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/applications/"+name && r.URL.Query().Get("project") == project:
+			if live == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":5}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(live)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/applications" && r.URL.Query().Get("upsert") != "true":
+			var app map[string]any
+			if live != nil {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if err := json.NewDecoder(r.Body).Decode(&app); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			meta, _ := app["metadata"].(map[string]any)
+			spec, _ := app["spec"].(map[string]any)
+			if meta["name"] != name || spec["project"] != project {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			meta["uid"], meta["resourceVersion"] = "dag-test-uid", "1"
+			app["status"] = map[string]any{
+				"health":  map[string]string{"status": "Healthy"},
+				"sync":    map[string]string{"status": "Synced"},
+				"summary": map[string]any{"images": []string{"registry.example.com/ut/prodgate:" + argocd.HelmParameterValue(app, "image.tag")}},
+			}
+			live = app
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected Argo CD request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
 func seedProdGateAppEnv(t *testing.T, db *gorm.DB, isProduction, requireApproval bool) (*model.Application, *model.Environment) {
 	t.Helper()
 	suffix := time.Now().UnixNano()
@@ -75,11 +126,13 @@ func seedProdGateAppEnv(t *testing.T, db *gorm.DB, isProduction, requireApproval
 	if err := db.Create(app).Error; err != nil {
 		t.Fatalf("创建应用失败: %v", err)
 	}
+	envName := fmt.Sprintf("ut-pl-prodgate-env-%d", suffix)
+	argo := startDeployArgoStub(t, envName, service.ArgoCDApplicationName(app.Name, envName))
 	env := &model.Environment{
-		Name:             fmt.Sprintf("ut-pl-prodgate-env-%d", suffix),
+		Name:             envName,
 		K8sClusterURL:    "https://k8s-ut.example.com:6443",
 		K8sKubeconfig:    "fake-kubeconfig",
-		ArgoCDURL:        "http://127.0.0.1:1",
+		ArgoCDURL:        argo.URL,
 		ArgoCDToken:      "fake-token",
 		RegistryURL:      "registry.example.com/ut",
 		IsActive:         true,
@@ -98,6 +151,30 @@ func seedProdGateAppEnv(t *testing.T, db *gorm.DB, isProduction, requireApproval
 		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
 	})
 	return app, env
+}
+
+func seedRunningDeployNode(t *testing.T, db *gorm.DB, appID string, tc *pipeline.TaskContext) {
+	t.Helper()
+	pl := model.Pipeline{ApplicationID: appID, JenkinsJob: "ut/argocd"}
+	if err := db.Create(&pl).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&pl) })
+	def := model.PipelineNode{PipelineID: pl.ID, NodeName: tc.Node.NodeName, NodeType: tc.Node.NodeType}
+	if err := db.Create(&def).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&def) })
+	run := model.PipelineRun{ID: tc.RunID.String(), PipelineID: pl.ID, Provider: model.PipelineProviderDAG, Status: model.PipelineRunStatusRunning, Parameters: model.ParamMap{}}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&run) })
+	node := model.PipelineRunNode{ID: tc.NodeRunID.String(), NodeID: def.ID, RunID: run.ID, NodeName: def.NodeName, NodeType: def.NodeType, Status: model.NodeStatusRunning, ConfigSnapshot: tc.Node.Config, Attempt: tc.Attempt}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&node) })
 }
 
 // newProdGateExecutor 与装配处同源的部署节点（真实 DeploymentService + 仓库）
@@ -126,7 +203,6 @@ func prodGateTaskContext(appName, envName string) (*pipeline.TaskContext, *[]str
 			"wait_timeout_hours": "0",
 		}},
 		Variables:      map[string]string{"IMAGE_REF": "registry.example.com/ut/prodgate:v1.2.3"},
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(string) {},
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(string, string) {},
@@ -188,40 +264,40 @@ func TestArgoCDDeployProdWithoutApprovalRejected(t *testing.T) {
 	}
 }
 
-// TestArgoCDDeployProdWithApprovalPending 生产 + 开审批：保持现状，落 pending_approval 等待审批人放行
-func TestArgoCDDeployProdWithApprovalPending(t *testing.T) {
-	db := prodGateTestDB(t)
-	app, env := seedProdGateAppEnv(t, db, true, true)
-	e := newProdGateExecutor(db)
-	tc, _ := prodGateTaskContext(app.Name, env.Name)
+func TestArgoCDDeployRequiresWaitingForApproval(t *testing.T) {
+	for _, prod := range []bool{true, false} {
+		t.Run(fmt.Sprintf("production=%t", prod), func(t *testing.T) {
+			db := prodGateTestDB(t)
+			app, env := seedProdGateAppEnv(t, db, prod, true)
+			e := newProdGateExecutor(db)
+			tc, _ := prodGateTaskContext(app.Name, env.Name)
+			if err := e.Execute(context.Background(), tc); err == nil || !strings.Contains(err.Error(), "wait_timeout_hours") {
+				t.Fatalf("零等待模式必须拒绝需要审批的环境: %v", err)
+			}
+			if records := countDeployments(t, db, env.ID); len(records) != 0 {
+				t.Fatalf("拒绝后不应创建部署或审批: %+v", records)
+			}
 
-	if err := e.Execute(context.Background(), tc); err != nil {
-		t.Fatalf("生产环境已开启审批时应提交审批，实际报错: %v", err)
-	}
-	records := countDeployments(t, db, env.ID)
-	if len(records) != 1 {
-		t.Fatalf("应落 1 条部署记录，实际 %d 条", len(records))
-	}
-	if records[0].Status != model.DeploymentStatusPendingApproval {
-		t.Fatalf("部署记录应为 pending_approval，实际 %s", records[0].Status)
-	}
-	if records[0].Operator != pipelineOperator.Username {
-		t.Fatalf("部署记录发起人应为流水线系统身份，实际 %s", records[0].Operator)
-	}
-}
-
-// TestArgoCDDeployNonProdApprovalPending 非生产 + 开审批：行为不变（落 pending_approval）
-func TestArgoCDDeployNonProdApprovalPending(t *testing.T) {
-	db := prodGateTestDB(t)
-	app, env := seedProdGateAppEnv(t, db, false, true)
-	e := newProdGateExecutor(db)
-	tc, _ := prodGateTaskContext(app.Name, env.Name)
-
-	if err := e.Execute(context.Background(), tc); err != nil {
-		t.Fatalf("非生产环境门禁不应介入，实际报错: %v", err)
-	}
-	records := countDeployments(t, db, env.ID)
-	if len(records) != 1 || records[0].Status != model.DeploymentStatusPendingApproval {
-		t.Fatalf("非生产开审批应落 1 条 pending_approval，实际 %+v", records)
+			seedRunningDeployNode(t, db, app.ID, tc)
+			tc.Node.Config["wait_timeout_hours"] = "1"
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			tc.WriteLog = func(line string) {
+				if strings.Contains(line, "部署等待审批中") {
+					cancel()
+				}
+			}
+			if err := e.Execute(ctx, tc); err != context.Canceled {
+				t.Fatalf("节点应等到观察到待审批状态: %v", err)
+			}
+			records := countDeployments(t, db, env.ID)
+			if len(records) != 1 || records[0].Status != model.DeploymentStatusPendingApproval || records[0].Operator != pipelineOperator.Username {
+				t.Fatalf("等待模式应提交一条待审部署: %+v", records)
+			}
+			var approval model.DeploymentApproval
+			if err := db.First(&approval, "deployment_id = ?", records[0].ID).Error; err != nil || approval.Status != model.ApprovalStatusPending {
+				t.Fatalf("待审部署必须关联待审批头: %+v, %v", approval, err)
+			}
+		})
 	}
 }

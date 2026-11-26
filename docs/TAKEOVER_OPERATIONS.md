@@ -85,6 +85,9 @@ GITLAB_BRANCH=main \
 - **排查**：展开 diff 核对字段路径与两侧取值，判断：
   1. 字段是否业务必需？必需 → 该应用不适合通用模板接管，走定制模板（fork 一套模板加入该字段后重试）或维持现状；
   2. 字段是否为废弃/无效配置？可先清理 Deployment 上的冗余字段再接管（注意清理本身是一次滚动更新，需变更窗口）。
+- **`spec.selector.matchLabels.*` 差异**：selector 是 immutable 字段，Rancher 等工具创建的 Deployment 常在 selector 上带附加标签（如 `version: secondary`）。新版反推会写入 values 的 `selectorLabels` 并由模板原样渲染（gitops-configs 模板仓 commit `ec5b87e` 起）。若仍出现该差异，说明模板仓 chart 或后端未升级到支持 `selectorLabels` 的版本——两者必须同时就位（先同步模板仓，再部署后端），否则接管后首次 sync 也会因 selector immutable 失败。
+- **Rancher workload selector 形态（selector 不含 `app` 键）**：Rancher 的 selector 只有 `workload.user.cattle.io/workloadselector` 一键。新版反推（`74853911`）置位 values 的 `selectorOmitApp`，模板跳过固定 `app` 渲染，selector 与现网逐键一致；旧版在此形态下渲染多余的 `app` 键，首 sync 必被 immutable 拒绝，须升级后重反推。同批覆盖的还有：pod 模板 `metadata.name`（`podTemplateName`）、pod 模板 webhook 注解（`extraPodAnnotations`，如 `yangtse.io/*`、`instrumentation.opentelemetry.io/*`）、滚动发布参数（`minReadySeconds`/`progressDeadlineSeconds` 显式渲染回，防接管首发布重置节奏）、`affinity: {}` 空对象比对归一化（模板仓 `ccde779`）。
+- **`checksum/*` 注解差异**：原 chart 的内容哈希注解（如 `checksum/nginx-config`）随 ConfigMap 变化，反推快照渲染当下一致，但后续 ConfigMap 变更必漂移。新版（`80349fc6`）接管创建 ArgoCD Application 时自动对现网已有的 `checksum/*` 键生成 `ignoreDifferences` 免管（逐键 jsonPointer）；仅新登记生效，存量 Application 需手动 patch。
 
 ### 3.2 GitLab 冲突（item skipped：需显式 overwrite）
 

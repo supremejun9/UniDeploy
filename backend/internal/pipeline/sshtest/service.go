@@ -27,17 +27,18 @@ type SSHTestRequest struct {
 // 平台后端不直连用户内网机器，探测必须经 K8s Job 与部署链路同构
 type Service struct {
 	client       *native.Client
+	image        string
 	pollInterval time.Duration
 }
 
-func NewService(client *native.Client) *Service {
-	return &Service{client: client, pollInterval: 2 * time.Second}
+func NewService(client *native.Client, image string) *Service {
+	return &Service{client: client, image: image, pollInterval: 2 * time.Second}
 }
 
 // Test 同步执行一次连通性探测：成功返回 nil，失败返回含原因的可读错误
 func (s *Service) Test(ctx context.Context, req SSHTestRequest) error {
 	name := fmt.Sprintf("ssh-probe-%s", strings.ReplaceAll(uuid.NewString(), "-", "")[:12])
-	job, secret, err := executors.SSHProbeResources(name, s.client.Namespace(), req.Config)
+	job, secret, err := executors.SSHProbeResources(name, s.client.Namespace(), s.image, req.Config)
 	if err != nil {
 		return errx.Validation(err.Error())
 	}

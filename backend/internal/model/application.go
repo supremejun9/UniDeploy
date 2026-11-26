@@ -30,6 +30,10 @@ type GitOpsBinding struct {
 	Revision      string `json:"revision"`
 	ChartPath     string `json:"chart_path"`
 	ValuesPath    string `json:"values_path"`
+	// ArgoCDApplication 既有 ArgoCD 应用名（可选，接管毕业迁移时保留旧名避免删建迁移）；
+	// 空值走标准命名 应用名-环境名。仅毕业绑定环境生效，新增环境始终标准命名
+	ArgoCDApplication string `json:"argocd_application,omitempty"`
+	Project           string `json:"project,omitempty"`
 }
 
 // DeploymentNamespace preserves the legacy app-name default for existing applications.
@@ -75,8 +79,26 @@ const (
 	RuntimeUnknown   = "unknown"
 )
 
+const (
+	ApplicationDeleteSent         = "sent"
+	ApplicationDeleteAcknowledged = "acknowledged"
+	ApplicationDeleteDone         = "done"
+	AuditApplicationResumeDelete  = "application.resume_verified_cleanup"
+)
+
+type ApplicationDeletionTarget struct {
+	EnvironmentID  string           `json:"environment_id"`
+	Target         DeploymentTarget `json:"target"`
+	TakeoverItemID string           `json:"takeover_item_id,omitempty"`
+	State          string           `json:"state,omitempty"`
+}
+
 type Application struct {
-	GitOps *GitOpsBinding `gorm:"serializer:json;type:jsonb;column:gitops" json:"gitops,omitempty"`
+	GitOps                *GitOpsBinding              `gorm:"serializer:json;type:jsonb;column:gitops" json:"gitops,omitempty"`
+	DeletionPlan          []ApplicationDeletionTarget `gorm:"serializer:json;type:jsonb" json:"-"`
+	DeletionClaimUntil    *time.Time                  `json:"-"`
+	ExternalWriteUntil    *time.Time                  `json:"-"`
+	GraduationAttemptedAt *time.Time                  `json:"graduation_attempted_at,omitempty"`
 	// GitOps 配置只从仓库读取，不将数据库默认值作为接管应用的配置来源。
 	DeploymentConfig      *ApplicationDeploymentConfig `gorm:"-" json:"deployment_config,omitempty"`
 	DeploymentConfigError string                       `gorm:"-" json:"deployment_config_error,omitempty"`
@@ -86,8 +108,7 @@ type Application struct {
 	// DeploymentConfigSyncedAt 快照最近一次从 GitLab 同步成功的时间
 	DeploymentConfigSyncedAt *time.Time       `gorm:"column:deployment_config_synced_at" json:"deployment_config_synced_at,omitempty"`
 	Takeover                 *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
-	// DeploymentLocations 列表接口装配的部署位置（非持久化）：普通应用取部署记录
-	// 去重的环境（命名空间优先取部署记录，兼容旧应用名默认值），接管应用取 binding（状态须为 registered）
+	// DeploymentLocations 普通应用优先取历史位置，无历史时回退 GitOps 绑定；接管应用仅取有效登记。
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
 	// RuntimeStatus 列表接口 with_runtime=true 时装配的运行状态（非持久化）：
 	// 聚合各部署位置的集群 Deployment 副本数，供列表页状态灯与 Ready 列展示
@@ -104,12 +125,22 @@ type Application struct {
 	RegistryURL     string `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
 	// RegistryProject 应用表单选择的镜像仓库项目/组织：harbor 为项目名，huaweicloud_swr 为组织名；
 	// 保存时据此派生 registry_url，仅作回显与审计保留
-	RegistryProject      string         `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
-	RegistryCredentialID string         `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
-	CreatedBy            string         `gorm:"column:created_by;size:255;not null" json:"created_by"`
-	CreatedAt            time.Time      `json:"created_at"`
-	UpdatedAt            time.Time      `json:"updated_at"`
-	DeletedAt            gorm.DeletedAt `gorm:"index" json:"-"`
+	RegistryProject      string `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
+	RegistryCredentialID string `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
+	// DockerfileSource 三选一：repo（仓库内 Dockerfile，默认）/ template（平台模板+参数）/
+	// inline（自定义内容存平台）；空值按 repo 处理（存量应用零迁移）
+	DockerfileSource string `gorm:"column:dockerfile_source;size:20;default:'repo'" json:"dockerfile_source"`
+	// BuildTemplateID template 模式引用的构建模板（模板内容升级不自动波及，
+	// 构建按当前模板内容+参数执行并在构建记录落快照）
+	BuildTemplateID string `gorm:"column:build_template_id;size:64;default:''" json:"build_template_id,omitempty"`
+	// BuildTemplateParams 模板参数（保存时按模板 schema 校验）
+	BuildTemplateParams map[string]string `gorm:"serializer:json;type:jsonb;column:build_template_params" json:"build_template_params,omitempty"`
+	// DockerfileInline inline 模式的 Dockerfile 全文
+	DockerfileInline string         `gorm:"column:dockerfile_inline;type:text;default:''" json:"dockerfile_inline,omitempty"`
+	CreatedBy        string         `gorm:"column:created_by;size:255;not null" json:"created_by"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	DeletedAt        gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type ApplicationDeploymentConfig struct {
@@ -179,6 +210,10 @@ func (a *Application) BeforeCreate(tx *gorm.DB) error {
 	}
 	if a.MemoryLimit == "" {
 		a.MemoryLimit = "1Gi"
+	}
+	// json 序列化器把 nil map 写成 SQL NULL，会绕过列默认值触发 NOT NULL（23502）
+	if a.BuildTemplateParams == nil {
+		a.BuildTemplateParams = map[string]string{}
 	}
 	return nil
 }

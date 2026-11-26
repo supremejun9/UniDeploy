@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -157,6 +158,32 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 	})
 
+	t.Run("GitOps 应用无部署记录回退绑定位置", func(t *testing.T) {
+		envName := fmt.Sprintf("ut-loc-env-g-%d", time.Now().UnixNano())
+		app, env := seedLocationFixture(t, db, fmt.Sprintf("ut-loc-gitops-%d", time.Now().UnixNano()), envName, false, nil)
+		if err := db.Model(app).Updates(map[string]any{"gitops": &model.GitOpsBinding{
+			EnvironmentID: env.ID,
+			Namespace:     "ns-gitops",
+			RepoURL:       "https://git.example/config.git",
+			Revision:      "master",
+			ChartPath:     "templates/generic",
+			ValuesPath:    "apps/x/values.yaml",
+		}}).Error; err != nil {
+			t.Fatalf("写 GitOps 绑定失败: %v", err)
+		}
+		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Page: 1, PageSize: 50})
+		if err != nil {
+			t.Fatalf("列表失败: %v", err)
+		}
+		saved := findByName(res.Items, app.Name)
+		if saved == nil || len(saved.DeploymentLocations) != 1 {
+			t.Fatalf("无部署记录的 GitOps 应用应装配绑定位置: %+v", saved)
+		}
+		if loc := saved.DeploymentLocations[0]; loc.EnvironmentID != env.ID || loc.EnvironmentName != envName || loc.Namespace != "ns-gitops" {
+			t.Fatalf("GitOps 应用部署位置不符: %+v", loc)
+		}
+	})
+
 	t.Run("按环境筛选", func(t *testing.T) {
 		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", EnvironmentID: normalEnv.ID, Page: 1, PageSize: 50})
 		if err != nil {
@@ -199,6 +226,67 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 		if findByName(res.Items, rolledApp.Name) != nil {
 			t.Fatalf("未部署普通应用不应命中命名空间筛选")
+		}
+	})
+
+	t.Run("组合条件必须命中同一个位置且只展示有效绑定来源", func(t *testing.T) {
+		withHistory, secondEnv := seedLocationFixture(t, db, "ut-loc-tuple", "ut-loc-tuple-secondary", false, nil)
+		if err := db.Model(withHistory).Update("gitops", &model.GitOpsBinding{
+			EnvironmentID: boundEnv.ID, Namespace: "ns-fallback",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		records := []model.DeploymentRecord{
+			{ApplicationID: withHistory.ID, EnvironmentID: normalEnv.ID, Namespace: "", ImageTag: "v1", Status: model.DeploymentStatusSuccess},
+			{ApplicationID: withHistory.ID, EnvironmentID: normalEnv.ID, Namespace: "ns-fallback", ImageTag: "v2", Status: model.DeploymentStatusSuccess},
+			{ApplicationID: withHistory.ID, EnvironmentID: secondEnv.ID, Namespace: "ns-second", ImageTag: "v3", Status: model.DeploymentStatusSuccess},
+			{ApplicationID: boundApp.ID, EnvironmentID: secondEnv.ID, Namespace: "ns-bound-history", ImageTag: "v1", Status: model.DeploymentStatusSuccess},
+			{ApplicationID: rolledApp.ID, EnvironmentID: secondEnv.ID, Namespace: "ns-rolled-history", ImageTag: "v1", Status: model.DeploymentStatusSuccess},
+		}
+		if err := db.Create(&records).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Delete(&records) })
+		if err := r.AttachDeploymentLocationsByID(ctx, withHistory); err != nil {
+			t.Fatal(err)
+		}
+		if len(withHistory.DeploymentLocations) != 2 {
+			t.Fatalf("历史优先，回退后的相同位置只展示一次: %+v", withHistory.DeploymentLocations)
+		}
+		for _, tc := range []struct {
+			name, environment, namespace string
+			want                         int64
+		}{
+			{withHistory.Name, normalEnv.ID, "ns-fallback", 1},
+			{withHistory.Name, normalEnv.ID, "ns-second", 0},
+			{withHistory.Name, boundEnv.ID, "ns-fallback", 0},
+			{boundApp.Name, secondEnv.ID, "ns-bound-history", 0},
+			{rolledApp.Name, secondEnv.ID, "ns-rolled-history", 0},
+		} {
+			res, err := r.List(ctx, ApplicationListFilter{Query: tc.name, EnvironmentID: tc.environment, Namespace: tc.namespace})
+			if err != nil || res.Total != tc.want {
+				t.Fatalf("筛选 %s/%s: want=%d, got=%+v, err=%v", tc.name, tc.namespace, tc.want, res, err)
+			}
+		}
+		if err := db.Delete(secondEnv).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := r.AttachDeploymentLocationsByID(ctx, withHistory); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(withHistory.DeploymentLocations, model.DeploymentLocation{
+			EnvironmentID: secondEnv.ID, EnvironmentName: secondEnv.Name, Namespace: "ns-second",
+		}) {
+			t.Fatalf("删除环境后仍保留历史显示: %+v", withHistory.DeploymentLocations)
+		}
+		opts, err := r.ListDeploymentLocationOptions(ctx, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(opts.Environments, EnvironmentOption{ID: secondEnv.ID, Name: secondEnv.Name}) ||
+			slices.Contains(opts.Namespaces, "ns-second") || slices.Contains(opts.Namespaces, "ns-bound-history") ||
+			slices.Contains(opts.Namespaces, "ns-rolled-history") {
+			t.Fatalf("下拉包含非有效位置: %+v", opts)
 		}
 	})
 
@@ -287,6 +375,22 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 		if !hasNS(adminOpts, normalApp.Name) || !hasNS(adminOpts, "ns-bound") || !hasNS(adminOpts, soloApp.Name) {
 			t.Fatalf("admin 视角应见全部命名空间: %+v", adminOpts.Namespaces)
+		}
+		filter := ApplicationListFilter{Query: "ut-loc-", MemberUserID: memberUserID}
+		res, err := r.List(ctx, filter)
+		if err != nil || res.Total != 1 || len(res.Items) != 1 || res.Items[0].ID != normalApp.ID {
+			t.Fatalf("列表应只返回成员应用: %+v (%v)", res, err)
+		}
+		if err := db.Delete(mem).Error; err != nil {
+			t.Fatal(err)
+		}
+		res, err = r.List(ctx, filter)
+		if err != nil || res.Total != 0 {
+			t.Fatalf("软删成员不再看到应用: %+v (%v)", res, err)
+		}
+		opts, err = r.ListDeploymentLocationOptions(ctx, memberUserID, false)
+		if err != nil || len(opts.Environments) != 0 || len(opts.Namespaces) != 0 {
+			t.Fatalf("软删成员不再看到下拉选项: %+v (%v)", opts, err)
 		}
 	})
 
@@ -431,4 +535,39 @@ func TestUpdateDeploymentConfigSnapshot(t *testing.T) {
 				saved.DefaultReplicas, saved.CPULimit, saved.MemoryLimit)
 		}
 	})
+}
+
+// Update 白名单必须包含 registry_project，否则编辑应用保存后项目名静默丢失
+// （历史缺陷：响应返回内存对象看似成功，重新打开永远为空）
+func TestUpdatePersistsRegistryProject(t *testing.T) {
+	db := repoTestDB(t)
+	tx := db.Begin()
+	defer tx.Rollback()
+	app := &model.Application{
+		Name:      fmt.Sprintf("proj-%d", time.Now().UnixNano()),
+		CreatedBy: "admin",
+	}
+	if err := tx.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewApplicationRepository(tx)
+	ctx := context.Background()
+
+	app.RegistryType = "harbor"
+	app.RegistryURL = "https://harbor.example.com/dist"
+	app.RegistryProject = "dist"
+	until := time.Now().Add(time.Minute).Truncate(time.Microsecond)
+	if err := repo.ClaimExternalWrite(ctx, app.ID, until, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Update(ctx, app, until); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := repo.FindByID(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.RegistryProject != "dist" || saved.RegistryURL != "https://harbor.example.com/dist" {
+		t.Fatalf("registry_project 未持久化: project=%q url=%q", saved.RegistryProject, saved.RegistryURL)
+	}
 }

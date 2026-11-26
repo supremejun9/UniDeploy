@@ -27,14 +27,9 @@ scrape_configs:
           names:
             - unideploy # dev/prod overlay 为 unideploy-dev / unideploy-prod，按需调整
     relabel_configs:
-      # 仅保留 backend Pod（label 点/斜杠在元数据标签中转写为下划线）
-      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
-        regex: unideploy-backend
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_name, __meta_kubernetes_pod_container_port_name, __meta_kubernetes_pod_container_port_number, __meta_kubernetes_pod_phase]
+        regex: unideploy-backend;backend;http;8080;Running
         action: keep
-      # 直连 Pod IP:8080（backend 容器端口）
-      - source_labels: [__meta_kubernetes_pod_ip]
-        target_label: __address__
-        replacement: ${1}:8080
       # 附加可读标识：告警 annotation 可用 {{ $labels.pod }} / {{ $labels.namespace }}
       - source_labels: [__meta_kubernetes_pod_name]
         target_label: pod

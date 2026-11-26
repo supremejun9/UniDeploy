@@ -11,6 +11,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
+	"gorm.io/gorm"
 )
 
 // DAG 运行租约协议（A7 单执行者）。全部时间判断用数据库 now()，应用时钟只用于 ttl。
@@ -43,7 +44,13 @@ func (r *PipelineRepository) ClaimRun(ctx context.Context, runID uuid.UUID, owne
 		return pipeline.RunLease{}, err
 	}
 	if generation == 0 {
-		// RETURNING 无行：Scan 不报错但 generation 保持零值（列从 1 起增）
+		var run model.PipelineRun
+		if err := r.db.WithContext(ctx).Select("status", "cancel_requested").Take(&run, "id = ?", runID.String()).Error; err != nil {
+			return pipeline.RunLease{}, err
+		}
+		if run.CancelRequested || (run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning) {
+			return pipeline.RunLease{}, fmt.Errorf("%w: run %s", pipeline.ErrRunNotRunnable, runID)
+		}
 		return pipeline.RunLease{}, fmt.Errorf("%w: run %s", pipeline.ErrLeaseHeld, runID)
 	}
 	return pipeline.RunLease{Owner: owner, Generation: generation}, nil
@@ -73,16 +80,26 @@ func (r *PipelineRepository) RenewRunLease(ctx context.Context, runID uuid.UUID,
 // RequestRunCancel 落持久化取消请求（幂等）：仅 active 运行可请求。
 // false = run 不存在或已终态（无请求对象）
 func (r *PipelineRepository) RequestRunCancel(ctx context.Context, runID string) (bool, error) {
-	res := r.db.WithContext(ctx).Model(&model.PipelineRun{}).
-		Where("id = ? AND status IN ?", runID, []string{
-			model.PipelineRunStatusPending,
-			model.PipelineRunStatusRunning,
-		}).
-		Update("cancel_requested", true)
-	if res.Error != nil {
-		return false, res.Error
+	var requested bool
+	var closures dagDeploymentClosures
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.PipelineRun{}).
+			Where("id = ? AND provider = ? AND status IN ?", runID, model.PipelineProviderDAG, []string{
+				model.PipelineRunStatusPending,
+				model.PipelineRunStatusRunning,
+			}).Update("cancel_requested", true)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		requested = true
+		var err error
+		closures, err = closeUnclaimedDAGDeploymentsTx(tx, runID, time.Now())
+		return err
+	})
+	if err == nil {
+		closures.observe()
 	}
-	return res.RowsAffected > 0, nil
+	return requested && err == nil, err
 }
 
 // ListStaleActiveDAGRuns 列出租约已过期（或从未认领）的 DAG 在途运行——

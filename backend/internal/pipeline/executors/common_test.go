@@ -56,6 +56,43 @@ func TestImageTagOf(t *testing.T) {
 	}
 }
 
+func TestImageRepoOf(t *testing.T) {
+	cases := []struct {
+		ref  string
+		repo string
+		ok   bool
+	}{
+		{"harbor.local/dist/app:v1.2.3", "harbor.local/dist/app", true},
+		{"harbor.local:8443/dist/app:v1", "harbor.local:8443/dist/app", true}, // 端口冒号不干扰
+		{"app:latest", "app", true},
+		{"harbor.local/dist/app", "", false},
+		{"harbor.local:8443/app", "", false},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		repo, err := imageRepoOf(c.ref)
+		if c.ok && (err != nil || repo != c.repo) {
+			t.Errorf("imageRepoOf(%q) = (%q, %v), want repo %q", c.ref, repo, err, c.repo)
+		}
+		if !c.ok && err == nil {
+			t.Errorf("imageRepoOf(%q) 应报错", c.ref)
+		}
+	}
+}
+
+func TestConfigBool(t *testing.T) {
+	cfg := model.JSONMap{"t": "true", "f": "false", "bad": "yes", "spaced": " true "}
+	for key, want := range map[string]bool{"t": true, "f": false, "spaced": true, "absent": false} {
+		got, err := configBool(cfg, key)
+		if err != nil || got != want {
+			t.Errorf("configBool(%q) = (%v, %v), want %v", key, got, err, want)
+		}
+	}
+	if _, err := configBool(cfg, "bad"); err == nil {
+		t.Error("非法布尔取值应报配置错误")
+	}
+}
+
 // TestJobPollGuard 轮询失败计数：阈值内放行继续等，连续达阈值判死并带最后误差，成功清零
 func TestJobPollGuard(t *testing.T) {
 	g := &jobPollGuard{target: "job-x"}

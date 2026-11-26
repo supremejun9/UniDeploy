@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 )
 
 type fakeArgoCD struct {
@@ -216,6 +220,201 @@ func TestEnsureApplicationUpdatesExisting(t *testing.T) {
 	metadata := f.updated["metadata"].(map[string]any)
 	if metadata["resourceVersion"] != "42" {
 		t.Fatal("更新时应保留 resourceVersion")
+	}
+}
+
+func TestEnsureApplicationCheckedPatch(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		patches int
+		gets    int
+		wantErr string
+	}{
+		{name: "narrow patch", patches: 1, gets: 2},
+		{name: "version conflict", patches: 2, gets: 3},
+		{name: "replacement UID", patches: 1, gets: 2, wantErr: "UID 已变更"},
+		{name: "accepted but response lost", patches: 1, gets: 2},
+		{name: "no proof after timeout", patches: 1, gets: 2, wantErr: "写入结果未确认"},
+		{name: "200 without target", patches: 1, gets: 2, wantErr: "target image missing"},
+		{name: "rejected", patches: 1, gets: 1, wantErr: "HTTP 400"},
+		{name: "already applied", gets: 1},
+		{name: "missing version", gets: 1, wantErr: "resourceVersion"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := testSpec()
+			old := spec
+			old.ImageTag, old.Replicas = "current", 5
+			if tt.name == "already applied" {
+				old.ImageTag = spec.ImageTag
+			}
+			live, err := RenderApplicationMap(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := live["metadata"].(map[string]any)
+			meta["uid"], meta["resourceVersion"] = "original", "42"
+			if tt.name == "missing version" {
+				delete(meta, "resourceVersion")
+			}
+			live["status"] = map[string]any{"health": map[string]any{"status": "Progressing"}}
+			var mu sync.Mutex
+			var gets, patches int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path != appPath(spec.Name) || r.URL.Query().Get("project") != spec.Project {
+					t.Errorf("unexpected target: %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				switch r.Method {
+				case http.MethodGet:
+					gets++
+					_ = json.NewEncoder(w).Encode(live)
+				case http.MethodPatch:
+					patches++
+					var body map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["patchType"] != "json" || body["project"] != spec.Project || body["appNamespace"] != "argocd" {
+						t.Errorf("invalid PATCH envelope: %v, %v", body, err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					var ops []map[string]any
+					if err := json.Unmarshal([]byte(body["patch"]), &ops); err != nil || len(ops) != 4 {
+						t.Errorf("invalid patch: %v, %v", ops, err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					ver := live["metadata"].(map[string]any)["resourceVersion"]
+					for i, want := range []map[string]any{
+						{"op": "test", "path": "/metadata/uid", "value": "original"},
+						{"op": "test", "path": "/metadata/resourceVersion", "value": ver},
+						{"op": "test", "path": "/spec/project", "value": spec.Project},
+						{"op": "replace", "path": "/spec/source/helm/parameters/0/value", "value": spec.ImageTag},
+					} {
+						if !maps.Equal(ops[i], want) {
+							t.Errorf("operation %d = %v, want %v", i, ops[i], want)
+						}
+					}
+					switch tt.name {
+					case "rejected":
+						http.Error(w, "patch rejected", http.StatusBadRequest)
+						return
+					case "200 without target":
+						return
+					case "no proof after timeout":
+						w.WriteHeader(http.StatusGatewayTimeout)
+						return
+					}
+					stale := patches == 1 && (tt.name == "version conflict" || tt.name == "replacement UID")
+					if stale {
+						meta := live["metadata"].(map[string]any)
+						meta["resourceVersion"] = "43"
+						if tt.name == "replacement UID" {
+							meta["uid"] = "replacement"
+						}
+						_, _ = upsertHelmParameter(live["spec"].(map[string]any)["source"].(map[string]any), "replicaCount", "7")
+					}
+					patch, err := jsonpatch.DecodePatch([]byte(body["patch"]))
+					if err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					data, _ := json.Marshal(live)
+					result, err := patch.Apply(data)
+					if stale {
+						if err == nil {
+							t.Error("version/UID check must reject the stale write")
+						}
+						w.WriteHeader(http.StatusConflict)
+						return
+					}
+					if err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if err := json.Unmarshal(result, &live); err != nil {
+						t.Error(err)
+					}
+					if tt.name == "accepted but response lost" {
+						w.WriteHeader(http.StatusGatewayTimeout)
+					}
+				default:
+					t.Errorf("unexpected method: %s", r.Method)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+			err = NewClient(server.URL, "test-token").EnsureApplicationChecked(t.Context(), spec, false, func(live, _ map[string]any) (bool, error) {
+				return PatchDeploymentImage(live["spec"].(map[string]any)["source"].(map[string]any), spec.ImageTag, "", 0)
+			}, func(live map[string]any) error {
+				if HelmParameterValue(live, "image.tag") != spec.ImageTag {
+					return errors.New("target image missing")
+				}
+				return nil
+			})
+			if (tt.wantErr == "" && err != nil) || (tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr))) {
+				t.Fatalf("got %v, want %q", err, tt.wantErr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if gets != tt.gets || patches != tt.patches {
+				t.Errorf("got %d GET/%d PATCH, want %d/%d", gets, patches, tt.gets, tt.patches)
+			}
+			wantReplicas := "5"
+			if tt.name == "version conflict" || tt.name == "replacement UID" {
+				wantReplicas = "7"
+			}
+			if HelmParameterValue(live, "replicaCount") != wantReplicas || live["status"].(map[string]any)["health"].(map[string]any)["status"] != "Progressing" {
+				t.Error("patch reset replicas or status")
+			}
+		})
+	}
+}
+
+func TestEnsureApplicationCheckedDoesNotOverwriteOtherProject(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			spec := testSpec()
+			var mu sync.Mutex
+			var creates int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch r.Method {
+				case http.MethodGet:
+					if r.URL.Query().Get("project") != spec.Project {
+						t.Error("GET without project")
+					}
+					w.WriteHeader(status)
+				case http.MethodPost:
+					creates++
+					if r.URL.Path != "/api/v1/applications" || r.URL.Query().Has("upsert") {
+						t.Errorf("unsafe create: %s", r.URL)
+					}
+					w.WriteHeader(http.StatusConflict)
+				default:
+					t.Errorf("unexpected write: %s", r.Method)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+			err := NewClient(server.URL, "test-token").EnsureApplicationChecked(t.Context(), spec, true, func(_, _ map[string]any) (bool, error) {
+				t.Error("must not update an app outside the project")
+				return false, nil
+			}, func(map[string]any) error {
+				t.Error("must not accept a rejected write")
+				return nil
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if status == http.StatusForbidden && (!errors.Is(err, ErrPermissionDenied) || creates != 0) ||
+				status == http.StatusNotFound && (!errors.Is(err, ErrApplicationExists) || creates != 1) {
+				t.Fatalf("got %d creates, err %v", creates, err)
+			}
+		})
 	}
 }
 

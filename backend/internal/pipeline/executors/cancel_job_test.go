@@ -25,7 +25,6 @@ func cancelTestContext() (*pipeline.TaskContext, *[]string) {
 		NodeRunID:      uuid.New(),
 		Node:           &model.PipelineNode{NodeName: "clone-1", NodeType: "git_clone", Config: model.JSONMap{}},
 		Variables:      map[string]string{},
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(string) {},
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(string, string) {},
@@ -105,7 +104,7 @@ func TestShellWatchCancelDeletesJob(t *testing.T) {
 	cs := k8sfake.NewSimpleClientset(&batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "sh-j1", Namespace: native.DefaultNamespace},
 	})
-	e := NewShellExecutor(native.NewClientWithClientset(native.DefaultNamespace, cs))
+	e := NewShellExecutor(native.NewClientWithClientset(native.DefaultNamespace, cs), "alpine:3.20")
 	tc, logs := cancelTestContext()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -127,7 +126,7 @@ func TestSSHDeployWatchCancelDeletesJob(t *testing.T) {
 	cs := k8sfake.NewSimpleClientset(&batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "ssh-j1", Namespace: native.DefaultNamespace},
 	})
-	e := NewSSHDeployExecutor(native.NewClientWithClientset(native.DefaultNamespace, cs))
+	e := NewSSHDeployExecutor(native.NewClientWithClientset(native.DefaultNamespace, cs), "alpine:3.20")
 	tc, logs := cancelTestContext()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -148,7 +147,7 @@ func TestSSHDeployWatchCancelDeletesJob(t *testing.T) {
 // 供引擎恢复重放凭落库 ExternalRef 回收孤儿 Job
 func TestExecutorsImplementResourceCanceler(t *testing.T) {
 	client := native.NewClientWithClientset(native.DefaultNamespace, k8sfake.NewSimpleClientset())
-	_ = pipeline.ResourceCanceler(NewShellExecutor(client))
-	_ = pipeline.ResourceCanceler(NewSSHDeployExecutor(client))
+	_ = pipeline.ResourceCanceler(NewShellExecutor(client, "alpine:3.20"))
+	_ = pipeline.ResourceCanceler(NewSSHDeployExecutor(client, "alpine:3.20"))
 	_ = pipeline.ResourceCanceler(NewGitCloneExecutor(native.NewResolver(client, nil), nil, nil, nil))
 }

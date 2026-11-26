@@ -46,6 +46,7 @@ describe('节点库分类', () => {
     expect(PALETTE_ITEM_MAP['unit-test'].defaultConfig.script).toContain('go test')
     expect(PALETTE_ITEM_MAP['lint'].defaultConfig.script).toContain('golangci-lint run')
     expect(PALETTE_ITEM_MAP['webhook-curl'].defaultConfig.preset).toBe('notify')
+    expect(PALETTE_ITEM_MAP['shell'].defaultConfig.image).toBe('')
   })
 
   it('notify/approval 原生条目进基础任务分组，类型与默认 config 就绪', () => {

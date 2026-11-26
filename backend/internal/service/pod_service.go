@@ -101,24 +101,16 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		}
 		return summarizePods(pods, env.Name, status), nil
 	}
-	// GitOps 应用绑定环境后运行时视图与部署同源：只查绑定环境，不全环境聚合，
-	// 避免同名应用在其它环境的残留 Deployment 串显
-	if app.GitOps != nil && app.GitOps.EnvironmentID != "" {
-		env, err := s.envs.FindByID(ctx, app.GitOps.EnvironmentID)
-		if err != nil {
-			if errors.Is(err, model.ErrEnvironmentNotFound) {
-				return nil, errx.NotFound("应用绑定的部署环境不存在")
-			}
+	// GitOps 应用按部署位置聚合：与列表/详情的位置装配同源（历史部署位置优先，
+	// 无历史回退 GitOps 绑定），迁移环境后旧环境的残留 Pod 仍可见，
+	// 不再只查当前绑定环境；旧式全局绑定（无环境且无历史）回退下方全启用环境遍历
+	if app.GitOps != nil {
+		if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
 			return nil, err
 		}
-		if environment != "" && environment != "all" && environment != env.Name {
-			return []PodSummary{}, nil
+		if len(app.DeploymentLocations) > 0 {
+			return s.podsForLocations(ctx, app, environment, status)
 		}
-		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.DeploymentNamespace(), app.Name)
-		if err != nil {
-			return nil, errx.ServiceUnavailable("读取应用 Pod 失败，请检查绑定环境的 K8s 连接和工作负载读取权限")
-		}
-		return summarizePods(pods, env.Name, status), nil
 	}
 	var envs []model.Environment
 	if environment != "" && environment != "all" {
@@ -149,6 +141,46 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 		}(i, &envs[i])
 	}
 	wg.Wait()
+	for _, pods := range results {
+		out = append(out, pods...)
+	}
+	return out, nil
+}
+
+// podsForLocations 按部署位置聚合并行查询 Pod：每个位置用各自的环境集群与
+// namespace（历史记录的 namespace 可能与当前绑定不同）；环境已删除或不可加载、
+// 单集群查询失败都只跳过该位置，不阻断其余位置
+func (s *PodService) podsForLocations(ctx context.Context, app *model.Application, environment, status string) ([]PodSummary, error) {
+	type target struct {
+		env       *model.Environment
+		namespace string
+	}
+	targets := make([]target, 0, len(app.DeploymentLocations))
+	for _, loc := range app.DeploymentLocations {
+		if environment != "" && environment != "all" && environment != loc.EnvironmentName {
+			continue
+		}
+		env, err := s.envs.FindByID(ctx, loc.EnvironmentID)
+		if err != nil {
+			continue
+		}
+		targets = append(targets, target{env: env, namespace: loc.Namespace})
+	}
+	results := make([][]PodSummary, len(targets))
+	var wg sync.WaitGroup
+	for i := range targets {
+		wg.Add(1)
+		go func(i int, tg target) {
+			defer wg.Done()
+			pods, err := k8s.ListDeploymentPods(ctx, []byte(tg.env.K8sKubeconfig), tg.namespace, app.Name)
+			if err != nil {
+				return
+			}
+			results[i] = summarizePods(pods, tg.env.Name, status)
+		}(i, targets[i])
+	}
+	wg.Wait()
+	out := make([]PodSummary, 0, 8)
 	for _, pods := range results {
 		out = append(out, pods...)
 	}

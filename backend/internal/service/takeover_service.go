@@ -68,6 +68,10 @@ func (s *TakeoverService) chartSourceFor(ctx context.Context) (takeover.ChartSou
 	if err != nil {
 		return nil, fmt.Errorf("未配置应用模板仓（purpose=template 的 GitLab 仓库），请先在系统中配置: %w", err)
 	}
+	return s.chartSourceForRepo(repo)
+}
+
+func (s *TakeoverService) chartSourceForRepo(repo *model.GitLabRepo) (takeover.ChartSource, error) {
 	projectID, err := gitlab.ParseProjectID(repo.URL)
 	if err != nil {
 		return nil, fmt.Errorf("模板仓地址非法: %w", err)
@@ -131,15 +135,7 @@ func (a argoAppManager) Has(ctx context.Context, name string, project string) (b
 }
 
 func (a argoAppManager) Create(ctx context.Context, manifest map[string]any) error {
-	return a.client.PostApplication(ctx, manifest)
-}
-
-func (a argoAppManager) Delete(ctx context.Context, name string) error {
-	err := a.client.DeleteApplication(ctx, name)
-	if errors.Is(err, argocd.ErrApplicationNotFound) {
-		return nil
-	}
-	return err
+	return a.client.PostApplicationOnce(ctx, manifest)
 }
 
 // Scan 扫描指定环境的全部 Deployment 并标记接管状态
@@ -261,13 +257,7 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 			SyncStatus: "pending",
 		})
 	}
-	if err := s.takeoverRepo.CreateTask(ctx, task); err != nil {
-		return nil, err
-	}
-	for i := range items {
-		items[i].TaskID = task.ID
-	}
-	if err := s.takeoverRepo.CreateItems(ctx, items); err != nil {
+	if err := s.takeoverRepo.CreateTaskWithItems(ctx, task, items); err != nil {
 		return nil, err
 	}
 	// 后台执行：不跟随请求 ctx（请求返回后任务继续）
@@ -316,17 +306,22 @@ func findTarget(discovered []takeover.DiscoveredDeployment, namespace, name stri
 // executeItem 单个应用的接管流水线：反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建
 func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverItem, envID, operator string, options model.TakeoverTaskOptions, discovered []takeover.DiscoveredDeployment) {
 	item.Status = model.TakeoverStatusRunning
-	if err := s.takeoverRepo.SaveItem(ctx, item); err != nil {
-		logger.L.Error("接管明细状态更新失败", zap.String("item_id", item.ID), zap.Error(err))
+	if err := s.takeoverRepo.SaveExecutionItem(ctx, item, model.TakeoverStatusPending); err != nil {
+		item.Status = model.TakeoverStatusFailed
+		logger.L.Error("无法领取接管明细", zap.String("item_id", item.ID), zap.Error(err))
+		return
 	}
-	finish := func(status, errMsg string) {
-		item.Status = status
-		item.Error = errMsg
+	finish := func(status, message string) bool {
 		now := time.Now()
-		item.FinishedAt = &now
-		if err := s.takeoverRepo.SaveItem(ctx, item); err != nil {
+		item.Status, item.Error, item.FinishedAt = status, message, &now
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.takeoverRepo.SaveExecutionItem(persistCtx, item, model.TakeoverStatusRunning); err != nil {
+			item.Status = model.TakeoverStatusFailed
 			logger.L.Error("接管明细收尾更新失败", zap.String("item_id", item.ID), zap.Error(err))
+			return false
 		}
+		return true
 	}
 
 	if discovered == nil {
@@ -351,20 +346,31 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		return
 	}
 
-	// 反推三件套（按环境落目录 apps/<env>/<appName>/）
-	envName, err := s.envNameByID(ctx, envID)
+	env, err := s.envRepo.FindByID(ctx, envID)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
-	files, err := takeover.GenerateFiles(target, envName, operator, time.Now())
+	files, err := takeover.GenerateFiles(target, env.Name, operator, time.Now())
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "反推失败: "+err.Error())
 		return
 	}
 
-	// 渲染一致性验证：major 拒绝接管
-	chartSource, err := s.chartSourceFor(ctx)
+	if options.CreateMR || options.AutoSync {
+		finish(model.TakeoverStatusFailed, "存量任务的自动同步或 MR 模式已停用，请重新发起接管")
+		return
+	}
+	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
+	if err != nil {
+		finish(model.TakeoverStatusFailed, "读取模板仓失败: "+err.Error())
+		return
+	}
+	if item.RepoURL != "" && (item.RepoURL != repo.URL || item.Revision != repo.DefaultBranch || item.ArgoURL != takeoverArgoURL(env.ArgoCDURL) || item.ArgoProject != env.Name) {
+		finish(model.TakeoverStatusFailed, "原接管来源已变化，请先核对残留资源")
+		return
+	}
+	chartSource, err := s.chartSourceForRepo(repo)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
@@ -383,54 +389,91 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		return
 	}
 
-	// GitLab 写入（三件套单次提交，原子）
-	writer, err := s.templateWriterFor(ctx)
+	writer, err := s.templateWriterFor(repo, repo.DefaultBranch)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
-	writeResult, err := writer.Write(ctx, takeover.AppTemplateFiles{
-		AppName:   item.AppName,
-		Namespace: item.Namespace,
-		Files:     takeover.FilesFromTakeoverFiles(files),
-	}, takeover.WriteOptions{
-		Overwrite: options.Overwrite,
-		CreateMR:  options.CreateMR,
-	})
-	if err != nil {
-		if errors.Is(err, takeover.ErrFileConflict) {
-			// 前缀必须以 ErrFileConflict.Error() 开头：retryableItems 凭该前缀识别 overwrite 冲突的 skipped
-			finish(model.TakeoverStatusSkipped, takeover.ErrFileConflict.Error()+"（或已被并发变更），可在重试时勾选 overwrite 覆盖: "+err.Error())
+	item.EnvironmentID, item.ArgoProject, item.ArgoURL = env.ID, env.Name, takeoverArgoURL(env.ArgoCDURL)
+	item.ArgoCDAppName = ArgoCDApplicationName(item.AppName, env.Name)
+	item.RepoURL, item.Revision, item.ChartPath, item.ValuesPath = repo.URL, repo.DefaultBranch, "templates/"+item.Template, files.ValuesPath
+	client := argocd.NewClient(item.ArgoURL, env.ArgoCDToken)
+	mgr := argoAppManager{client: client}
+	attach := func(live map[string]any) error {
+		meta, _ := live["metadata"].(map[string]any)
+		labels, _ := meta["labels"].(map[string]any)
+		if labels[takeover.LabelTakeoverItem] != item.ID {
+			return errx.Conflict("同名 ArgoCD 应用已存在，不覆盖")
+		}
+		_, uid, err := verifyTakeoverApp(live, item, env)
+		if err == nil {
+			item.ArgoUID = uid
+		}
+		return err
+	}
+	live, err := client.GetApplicationInProject(ctx, item.ArgoCDAppName, item.ArgoProject)
+	if err == nil {
+		if err := attach(live); err != nil {
+			finish(model.TakeoverStatusFailed, err.Error())
 			return
 		}
-		finish(model.TakeoverStatusFailed, "模板仓写入失败: "+err.Error())
-		return
-	}
-	item.GitCommitSHA = writeResult.CommitSHA
-
-	// 创建 ArgoCD Application，不触发首次同步；人工确认后另行 Sync。
-	argoName := ArgoCDApplicationName(item.AppName, envName)
-	err = s.ensureArgoApp(ctx, envID, argoName, item.AppName, item.Namespace, item.Template)
-	if err != nil {
-		finish(model.TakeoverStatusFailed, "ArgoCD 接管失败: "+err.Error())
-		return
-	}
-	item.ArgoCDAppName = argoName
-	// Persist the external success before registration so a registration failure can
-	// be retried independently without creating/syncing the ArgoCD app again.
-	item.Status = model.TakeoverStatusSuccess
-	if err := s.takeoverRepo.SaveItem(ctx, item); err != nil {
-		finish(model.TakeoverStatusFailed, "保存接管结果失败: "+err.Error())
-		return
-	}
-	registered, regErr := s.RegisterApplication(ctx, item.ID)
-	if regErr != nil {
-		item.RegistrationError = regErr.Error()
 	} else {
-		item.ApplicationID = registered.ID
-		item.RegistrationError = ""
+		if !errors.Is(err, argocd.ErrApplicationNotFound) || item.ArgoUID != "" {
+			finish(model.TakeoverStatusFailed, "无法确认接管 Application 归属: "+err.Error())
+			return
+		}
+		if err := s.takeoverRepo.SaveExecutionItem(ctx, item, model.TakeoverStatusRunning); err != nil {
+			finish(model.TakeoverStatusFailed, "保存接管目标失败: "+err.Error())
+			return
+		}
+		result, err := writer.Write(ctx, takeover.AppTemplateFiles{
+			AppName: item.AppName, Namespace: item.Namespace, Files: takeover.FilesFromTakeoverFiles(files),
+		}, takeover.WriteOptions{Overwrite: options.Overwrite})
+		if err != nil {
+			if errors.Is(err, takeover.ErrFileConflict) {
+				finish(model.TakeoverStatusSkipped, takeover.ErrFileConflict.Error()+"，可在重试时勾选 overwrite 覆盖: "+err.Error())
+				return
+			}
+			finish(model.TakeoverStatusFailed, "模板仓写入失败: "+err.Error())
+			return
+		}
+		item.Revision = result.Branch
+		if result.CommitSHA != "" {
+			item.GitCommitSHA = result.CommitSHA
+		}
+		if err := s.takeoverRepo.SaveExecutionItem(ctx, item, model.TakeoverStatusRunning); err != nil {
+			finish(model.TakeoverStatusFailed, "保存模板仓写入结果失败: "+err.Error())
+			return
+		}
+		createErr := takeover.EnsureTakeoverApplication(ctx, mgr, takeover.ArgoAppConfig{
+			Name: item.ArgoCDAppName, Project: item.ArgoProject, SystemNamespace: "argocd",
+			DestinationNamespace: item.Namespace, RepoURL: item.RepoURL, Branch: item.Revision,
+			TemplateName: item.Template, AppName: item.AppName, ValuesPath: item.ValuesPath, ItemID: item.ID,
+			IgnoreDifferences: takeover.ChecksumIgnoreDifferences(target.Deployment),
+		})
+		live, err := client.GetApplicationInProject(ctx, item.ArgoCDAppName, item.ArgoProject)
+		if err == nil {
+			err = attach(live)
+		}
+		if err != nil {
+			finish(model.TakeoverStatusFailed, "ArgoCD 接管结果未确认: "+errors.Join(createErr, err).Error())
+			return
+		}
 	}
-	finish(model.TakeoverStatusSuccess, "")
+	if !finish(model.TakeoverStatusSuccess, "") {
+		return
+	}
+	registerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	binding := repository.TakeoverItemBinding(item)
+	registered, err := s.takeoverRepo.RegisterApplication(registerCtx, item.ID, binding, item.ArgoUID, item.ArgoURL)
+	if err != nil {
+		if saveErr := s.takeoverRepo.SaveRegistrationError(registerCtx, item.ID, err.Error()); saveErr != nil {
+			logger.L.Error("保存补登记原因失败", zap.String("item_id", item.ID), zap.Error(saveErr))
+		}
+		return
+	}
+	item.ApplicationID = registered.ID
 }
 
 // envNameByID 解析环境名；失败如实上抛，禁止降级 "env" 生成错误 ArgoCD 应用名并落库
@@ -442,54 +485,17 @@ func (s *TakeoverService) envNameByID(ctx context.Context, envID string) (string
 	return env.Name, nil
 }
 
-// ensureArgoApp 构造并创建手动同步的 Application。
-func (s *TakeoverService) ensureArgoApp(ctx context.Context, envID, argoName, appName, namespace, templateName string) error {
-	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
-	if err != nil {
-		return fmt.Errorf("未配置应用模板仓: %w", err)
-	}
-	env, err := s.envRepo.FindByID(ctx, envID)
-	if err != nil {
-		return err
-	}
-	mgr := argoAppManager{client: argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)}
-	cfg := takeover.ArgoAppConfig{
-		Name:                 argoName,
-		Project:              env.Name,
-		SystemNamespace:      "argocd",
-		DestinationNamespace: namespace,
-		RepoURL:              repo.URL,
-		Branch:               repo.DefaultBranch,
-		TemplateName:         templateName,
-		AppName:              appName,
-		ValuesPath:           fmt.Sprintf("apps/%s/%s/values.yaml", env.Name, appName),
-	}
-	return takeover.EnsureTakeoverApplication(ctx, mgr, cfg)
-}
-
-// templateWriterFor 返回模板仓写入器（purpose=template 的 GitLab 仓库）
-func (s *TakeoverService) templateWriterFor(ctx context.Context) (*takeover.TemplateWriter, error) {
-	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
-	if err != nil {
-		return nil, fmt.Errorf("未配置应用模板仓（purpose=template 的 GitLab 仓库），请先在系统中配置: %w", err)
-	}
+func (s *TakeoverService) templateWriterFor(repo *model.GitLabRepo, revision string) (*takeover.TemplateWriter, error) {
 	projectID, err := gitlab.ParseProjectID(repo.URL)
 	if err != nil {
 		return nil, fmt.Errorf("模板仓地址非法: %w", err)
 	}
-	client := gitlab.NewClient(repo.URL, repo.Token)
-	writer := takeover.NewTemplateWriter(client, projectID, repo.DefaultBranch)
+	client := gitlab.NewClient(repo.URL, repo.Token, gitlab.WithRetries(1))
+	writer := takeover.NewTemplateWriter(client, projectID, revision)
 	if s.gitOpsLocker != nil {
 		writer.SetLocker(s.gitOpsLocker, repo.URL)
 	}
 	return writer, nil
-}
-
-// RecoverStaleItemSync 把中断/超时的后台同步明细收敛为 failed，使其可重试。
-// 仅供 leader 周期扫描调用（leader_tasks.go，写操作收敛 leader 单点）；
-// 任务读接口不再隐式触发本写操作
-func (s *TakeoverService) RecoverStaleItemSync(ctx context.Context) error {
-	return s.takeoverRepo.RecoverStaleItemSync(ctx)
 }
 
 // GetTask 查询任务与明细。
@@ -526,7 +532,7 @@ func (s *TakeoverService) ListTasks(ctx context.Context, limit, offset int) ([]m
 	}
 	grouped := map[string][]model.TakeoverItem{}
 	for _, row := range rows {
-		grouped[row.TaskID] = append(grouped[row.TaskID], model.TakeoverItem{Status: row.Status, SyncStatus: row.SyncStatus})
+		grouped[row.TaskID] = append(grouped[row.TaskID], model.TakeoverItem{Status: row.Status, SyncStatus: row.SyncStatus, GraduatedAt: row.GraduatedAt})
 	}
 	for i := range tasks {
 		tasks[i].SyncStatus = takeoverTaskSyncStatus(grouped[tasks[i].ID])
@@ -535,35 +541,42 @@ func (s *TakeoverService) ListTasks(ctx context.Context, limit, offset int) ([]m
 }
 
 func takeoverTaskSyncStatus(items []model.TakeoverItem) string {
-	var successes, waiting, syncing int
+	var successes, waiting, syncing, synced int
 	for _, item := range items {
-		if item.Status != model.TakeoverStatusSuccess {
+		if item.Status != model.TakeoverStatusSuccess || item.GraduatedAt != nil {
 			continue
 		}
 		successes++
 		switch item.SyncStatus {
-		case "pending", "failed":
+		case model.TakeoverSyncUnknown:
+			return model.TakeoverSyncUnknown
+		case model.TakeoverSyncPending, model.TakeoverSyncFailed:
 			waiting++
-		case "syncing":
+		case model.TakeoverSyncRunning:
 			syncing++
+		case model.TakeoverSyncDone:
+			synced++
 		}
 	}
-	if successes == 0 {
-		return ""
+	if syncing > 0 {
+		return model.TakeoverSyncRunning
 	}
 	if waiting > 0 {
-		return "pending"
+		return model.TakeoverSyncPending
 	}
-	if syncing > 0 {
-		return "syncing"
+	if successes > 0 && successes == synced {
+		return model.TakeoverSyncDone
 	}
-	return "synced"
+	return ""
 }
 
 // retryableItems 筛选可重试明细：failed 恒可重试；overwrite 冲突的 skipped 仅在显式开关下纳入
 func retryableItems(items []model.TakeoverItem, includeOverwriteSkipped bool) []model.TakeoverItem {
 	out := make([]model.TakeoverItem, 0)
 	for _, it := range items {
+		if it.ApplicationID != "" || it.GraduatedAt != nil || it.CleanupTarget != nil {
+			continue
+		}
 		if it.Status == model.TakeoverStatusFailed {
 			out = append(out, it)
 			continue
@@ -605,16 +618,13 @@ func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string
 	task.Status = model.TakeoverStatusRunning
 	task.FinishedAt = nil
 	task.RetryCount++
-	if err := s.takeoverRepo.SaveTask(ctx, task); err != nil {
+	if err := s.takeoverRepo.PrepareTaskRetry(ctx, task, retryItems); err != nil {
 		return nil, err
 	}
 	for i := range retryItems {
 		retryItems[i].Status = model.TakeoverStatusPending
 		retryItems[i].Error = ""
 		retryItems[i].FinishedAt = nil
-		if err := s.takeoverRepo.SaveItem(ctx, &retryItems[i]); err != nil {
-			return nil, err
-		}
 	}
 	// 计数基数：非重试项中已成功的数量，避免重试后 Completed 归零
 	base := 0
@@ -651,21 +661,22 @@ func (s *TakeoverService) runItems(spec runSpec) {
 		var err error
 		spec.discovered, err = s.scan(ctx, task.EnvID)
 		if err != nil {
-			// 扫描失败:整任务失败收尾,所有未完成 item 标 failed(照 executeItem finish 语义落库)
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer persistCancel()
 			now := time.Now()
 			for i := range items {
 				item := &items[i]
 				item.Status = model.TakeoverStatusFailed
 				item.Error = "扫描失败: " + err.Error()
 				item.FinishedAt = &now
-				if err := s.takeoverRepo.SaveItem(ctx, item); err != nil {
+				if err := s.takeoverRepo.SaveExecutionItem(persistCtx, item, model.TakeoverStatusPending); err != nil {
 					logger.L.Error("接管明细收尾更新失败", zap.String("item_id", item.ID), zap.Error(err))
 				}
 			}
 			task.Status = model.TakeoverStatusFailed
 			task.Failed = len(items)
 			task.FinishedAt = &now
-			if err := s.takeoverRepo.SaveTask(ctx, task); err != nil {
+			if err := s.takeoverRepo.SaveTask(persistCtx, task); err != nil {
 				logger.L.Error("接管任务收尾更新失败", zap.String("task_id", task.ID), zap.Error(err))
 			}
 			return
@@ -698,126 +709,11 @@ func (s *TakeoverService) runItems(spec runSpec) {
 	}
 }
 
-// RollbackTask 回滚任务：删除已接管应用的 ArgoCD Application 与模板仓三件套，
-// 保留集群中的 Deployment 供人工决策。同步执行（ArgoCD 删除与 Git 提交均为秒级）。
-func (s *TakeoverService) RollbackTask(ctx context.Context, taskID string) (*model.TakeoverTask, error) {
-	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	// T6:仅已结束的任务可整批回滚,running/pending 期间回滚会与执行流互相踩踏
-	if task.Status == model.TakeoverStatusPending || task.Status == model.TakeoverStatusRunning {
-		return nil, errx.Conflict("任务尚未结束，无法整批回滚")
-	}
-	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range items {
-		if item.SyncStatus == "syncing" {
-			return nil, errx.Conflict("有应用正在同步，请等待同步结束后再回滚")
-		}
-	}
-	mgr, writer, err := s.rollbackTargets(ctx, task.EnvID)
-	if err != nil {
-		return nil, err
-	}
-	envName, err := s.envNameByID(ctx, task.EnvID)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now()
-	var rollbackFailed int
-	for i := range items {
-		item := &items[i]
-		// 仅回滚已产生实际变更的项（成功接管或成功写入）；skipped/失败未接管无需回滚
-		if item.Status != model.TakeoverStatusSuccess && item.Status != model.TakeoverStatusFailed {
-			continue
-		}
-		if item.ArgoCDAppName == "" && item.GitCommitSHA == "" {
-			continue
-		}
-		// 1. 删 ArgoCD Application（不存在时静默跳过）
-		if item.ArgoCDAppName != "" {
-			if err := takeover.RollbackTakeoverApplication(ctx, mgr, item.ArgoCDAppName); err != nil {
-				// ArgoCD 对不存在的应用可能返回隐藏存在性的 403 而非 404，
-				// 用项目级存在性判定区分"已被外部清理"与"真正权限不足"
-				gone, gerr := s.takeoverArgoAppGone(ctx, mgr, item, envName)
-				if gerr != nil || !gone {
-					item.Error = "回滚删除 Application 失败: " + err.Error()
-					_ = s.takeoverRepo.SaveItem(ctx, item)
-					rollbackFailed++
-					continue
-				}
-			}
-		}
-		// 2. 删模板仓三件套（文件不存在时静默跳过）
-		if item.GitCommitSHA != "" {
-			if _, err := writer.DeleteAppFiles(ctx, envName, item.AppName); err != nil {
-				item.Error = "回滚删除模板文件失败: " + err.Error()
-				_ = s.takeoverRepo.SaveItem(ctx, item)
-				rollbackFailed++
-				continue
-			}
-		}
-		if err := s.takeoverRepo.MarkRegistrationRolledBack(ctx, item.ApplicationID); err != nil {
-			item.Error = "外部接管已撤销，但应用登记状态更新失败: " + err.Error()
-			_ = s.takeoverRepo.SaveItem(ctx, item)
-			rollbackFailed++
-			continue
-		}
-		item.Status = model.TakeoverStatusRolledBack
-		item.Error = ""
-		item.FinishedAt = &now
-		_ = s.takeoverRepo.SaveItem(ctx, item)
-	}
-	task.Status = rollbackTaskStatus(rollbackFailed)
-	_ = s.takeoverRepo.SaveTask(ctx, task)
-	return task, nil
-}
-
-// takeoverArgoAppGone 在 Delete 失败后复核 Application 是否已不存在：
-// project 取绑定实际值（存量绑定可能为 zh），缺失时回退环境名。
-// 存在性判定错误时返回 err，调用方按原始失败处理，不得把权限问题吞成"已清理"。
-func (s *TakeoverService) takeoverArgoAppGone(ctx context.Context, mgr takeover.ArgoAppManager, item *model.TakeoverItem, envName string) (bool, error) {
-	project := envName
-	if s.apps != nil && item.ApplicationID != "" {
-		if app, err := s.apps.FindByID(ctx, item.ApplicationID); err == nil && app.Takeover != nil && app.Takeover.Project != "" {
-			project = app.Takeover.Project
-		}
-	}
-	has, err := mgr.Has(ctx, item.ArgoCDAppName, project)
-	return !has, err
-}
-
-// rollbackTaskStatus 整批回滚的任务收敛：任一项回滚失败即 failed；全部成功（或无可回滚项）为 success
 func rollbackTaskStatus(rollbackFailed int) string {
 	if rollbackFailed > 0 {
 		return model.TakeoverStatusFailed
 	}
 	return model.TakeoverStatusSuccess
-}
-
-// rollbackTargets 回滚所需 ArgoCD 管理器与模板仓写入器
-func (s *TakeoverService) rollbackTargets(ctx context.Context, envID string) (takeover.ArgoAppManager, *takeover.TemplateWriter, error) {
-	env, err := s.envRepo.FindByID(ctx, envID)
-	if err != nil {
-		return nil, nil, err
-	}
-	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
-	if err != nil {
-		return nil, nil, fmt.Errorf("未配置应用模板仓: %w", err)
-	}
-	projectID, err := gitlab.ParseProjectID(repo.URL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("模板仓地址非法: %w", err)
-	}
-	mgr := argoAppManager{client: argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)}
-	writer := takeover.NewTemplateWriter(gitlab.NewClient(repo.URL, repo.Token), projectID, repo.DefaultBranch)
-	if s.gitOpsLocker != nil {
-		writer.SetLocker(s.gitOpsLocker, repo.URL)
-	}
-	return mgr, writer, nil
 }
 
 // Preview 预览反推结果：生成三个文件内容并渲染验证一致性，不写入任何系统。

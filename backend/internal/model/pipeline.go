@@ -24,9 +24,7 @@ const (
 	PipelineProviderDAG     = "dag"
 )
 
-// IsValidPipelineProvider 校验构建引擎类型
-// IsTerminalPipelineStatus DAG 运行是否处于终态（事件发布守卫用：仅终态
-// 运行可对外发布 pipeline.succeeded/failed，防失租旧主以非终态状态发假失败）
+// IsTerminalPipelineStatus 终态运行才可发布完成事件。
 func IsTerminalPipelineStatus(status string) bool {
 	switch status {
 	case PipelineRunStatusSuccess, PipelineRunStatusFailed, PipelineRunStatusAborted:
@@ -325,6 +323,15 @@ func (n *PipelineRunNode) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
+// BuildImageReservation survives run history pruning so a previously pushed tag is never reissued.
+type BuildImageReservation struct {
+	ImageRef     string  `gorm:"column:image_ref;type:text;primaryKey"`
+	NodeRunID    *string `gorm:"column:node_run_id;type:uuid;uniqueIndex:ux_build_image_reservation_attempt"`
+	Attempt      *int    `gorm:"column:attempt;uniqueIndex:ux_build_image_reservation_attempt"`
+	RequestedRef *string `gorm:"column:requested_ref;type:text;index:idx_build_image_reservation_requested"`
+	Ordinal      *int    `gorm:"column:ordinal;index:idx_build_image_reservation_requested"`
+}
+
 // AfterFind 读取路径解密快照敏感键：LoadRunGraph（executor 消费 config）与
 // 运行视图查询拿到明文，运行视图出接口掩码由 service 层负责
 func (n *PipelineRunNode) AfterFind(tx *gorm.DB) error {
@@ -476,12 +483,12 @@ func (r *PipelineRun) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-// PipelineApproval 流水线审批单（DAG approval 节点挂起等待的人工审批）；
-// node_run_id 唯一：一次节点运行一张审批单，执行器重启重放幂等复用
+// PipelineApproval 以轮次隔离裁决；-1 表示旧数据无法证明裁决属于当前轮次。
 type PipelineApproval struct {
 	ID        string `gorm:"primaryKey;type:uuid" json:"id"`
 	RunID     string `gorm:"column:run_id;type:uuid;not null;index" json:"run_id"`
 	NodeRunID string `gorm:"column:node_run_id;type:uuid;not null;uniqueIndex:uk_pipeline_approvals_node_run" json:"node_run_id"`
+	Attempt   int    `gorm:"column:attempt;not null;default:0" json:"attempt"`
 	// Status 复用部署审批状态常量：pending/approved/rejected/expired
 	Status     string     `gorm:"size:20;not null;default:pending;index" json:"status"`
 	Approvers  StringList `gorm:"column:approvers;type:jsonb;not null" json:"approvers"`

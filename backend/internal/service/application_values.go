@@ -56,6 +56,28 @@ func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*mode
 	return app, c, project, err
 }
 
+// ValuesImageRepository 读取部署配置 values 主容器的镜像仓库（不含 tag），
+// 供部署受理核对构建推送仓库与部署仓库一致
+func (s *ApplicationService) ValuesImageRepository(ctx context.Context, appID string) (string, error) {
+	bound, c, project, err := s.valuesTarget(ctx, appID)
+	if err != nil {
+		return "", err
+	}
+	f, err := c.GetFile(ctx, project, bound.Takeover.ValuesPath, bound.Takeover.Revision)
+	if err != nil {
+		return "", valuesGitError(err)
+	}
+	content, err := f.DecodedContent()
+	if err != nil {
+		return "", errx.Validation("values 文件无法解码")
+	}
+	_, _, image, err := primaryImageNode(content, bound.Name, bound.Takeover.Namespace)
+	if err != nil {
+		return "", err
+	}
+	return imageRepository(image), nil
+}
+
 // valuesPathSupported 接受 apps/<name>/values.yaml（普通应用/存量接管）与
 // apps/<env>/<name>/values.yaml（环境目录接管）两种形态，拒绝路径穿越与多余层级
 func valuesPathSupported(path, appName string) bool {
@@ -216,8 +238,14 @@ func validateValues(content, name, namespace string) (map[string]any, error) {
 	return values, nil
 }
 func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveApplicationValues, operator string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	deadline := time.Now().Add(60 * time.Second)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	_, release, err := claimApplicationWrite(ctx, s.apps, id, deadline, false)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	app, c, project, err := s.valuesTarget(ctx, id)
 	if err != nil {
 		return "", err
@@ -314,8 +342,17 @@ func saveValuesTarget(ctx context.Context, app *model.Application, c *gitlab.Cli
 // 接管三件套写入互斥；冲突/失败由调用方按 best-effort 处理（部署不回滚）。
 // 刻意不做 valuesRequireApproval 门禁：本方法只被已通过授权/审批的部署链路调用，
 // 写入内容与已受理的部署完全一致，不构成审批绕过
-func (s *ApplicationService) CommitImageTag(ctx context.Context, appID, imageTag, operator, deploymentID string) (bool, error) {
-	app, c, project, err := s.valuesTarget(ctx, appID)
+func (s *ApplicationService) CommitImageTag(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, beforeCommit func(context.Context) error) (bool, error) {
+	if target.ValuesPath == "" {
+		return false, nil
+	}
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		return false, err
+	}
+	app.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, RepoURL: target.RepoURL,
+		Revision: target.Revision, ChartPath: target.Path, ValuesPath: target.ValuesPath, Namespace: target.Namespace}
+	c, project, err := s.valuesClient(ctx, app)
 	if err != nil {
 		return false, err
 	}
@@ -341,6 +378,11 @@ func (s *ApplicationService) CommitImageTag(ctx context.Context, appID, imageTag
 	}
 	if !changed {
 		return false, nil
+	}
+	if beforeCommit != nil {
+		if err := beforeCommit(opCtx); err != nil {
+			return false, err
+		}
 	}
 	msg := "deploy " + app.Name + ": image tag -> " + imageTag + "\n\nUpdated via UniDeploy deployment " + deploymentID + " by " + operator
 	if _, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}}); err != nil {

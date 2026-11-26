@@ -5,7 +5,10 @@ import dayjs from 'dayjs'
 import { createDeployment, extractWorkloadChangeDetail, rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
 import WorkloadChangeConfirmModal from './WorkloadChangeConfirmModal'
+import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
+import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
 import type { CreateDeploymentPayload, DeploymentRecord, WorkloadChangeDetail } from '../../types/deployment'
+import { deploymentActive } from '../../types/deployment'
 
 const HIGHLIGHT_MS = 30000
 
@@ -15,9 +18,9 @@ interface RetryPayload {
 }
 
 /**
- * 部署记录操作（重试 / 回滚）共享逻辑：部署历史页与应用详情部署历史 Tab 共用。
+ * 部署记录操作（重试 / 回滚 / 诊断）共享逻辑：部署历史页与应用详情部署历史 Tab 共用。
  * 重试 = 以原参数重新受理部署；命中 40901 工作负载差异时弹确认后带 force 重提交。
- * 返回操作入口与需要挂载在页面上的弹窗（回滚确认 + 工作负载差异确认）。
+ * 返回操作入口与需要挂载在页面上的弹窗（回滚确认 + 工作负载差异确认 + 运行时诊断）。
  */
 export function useDeploymentActions() {
   const queryClient = useQueryClient()
@@ -26,6 +29,7 @@ export function useDeploymentActions() {
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
   const [workloadDetail, setWorkloadDetail] = useState<WorkloadChangeDetail | null>(null)
+  const [diagnosis, setDiagnosis] = useState<{ record: DeploymentRecord; mode: DiagnosticsMode } | null>(null)
   const retryPayloadRef = useRef<RetryPayload | null>(null)
   const [form] = Form.useForm<{ reason: string }>()
 
@@ -39,6 +43,10 @@ export function useDeploymentActions() {
   const openRollback = (record: DeploymentRecord) => {
     setRollbackTarget(record)
     form.resetFields()
+  }
+
+  const openDiagnosis = (record: DeploymentRecord, mode: DiagnosticsMode = 'logs') => {
+    setDiagnosis({ record, mode })
   }
 
   const handleRollback = async () => {
@@ -152,8 +160,19 @@ export function useDeploymentActions() {
           void submitRetry(payload, true)
         }}
       />
+
+      {diagnosis && (
+        <DeploymentDiagnosticsModal
+          deploymentId={diagnosis.record.id}
+          open={diagnosis !== null}
+          mode={diagnosis.mode}
+          active={deploymentActive(diagnosis.record.status)}
+          pipelineRunId={diagnosis.record.pipeline_run_id}
+          onClose={() => setDiagnosis(null)}
+        />
+      )}
     </>
   )
 
-  return { handleRetry, openRollback, retryingId, highlightId, modals }
+  return { handleRetry, openRollback, openDiagnosis, retryingId, highlightId, modals }
 }

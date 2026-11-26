@@ -18,10 +18,11 @@ import (
 // UserService 用户管理（admin 专属接口的业务层）
 type UserService struct {
 	users *repository.UserRepository
+	roles *repository.RoleRepository
 }
 
-func NewUserService(users *repository.UserRepository) *UserService {
-	return &UserService{users: users}
+func NewUserService(users *repository.UserRepository, roles *repository.RoleRepository) *UserService {
+	return &UserService{users: users, roles: roles}
 }
 
 type UserListFilter struct {
@@ -84,18 +85,8 @@ func (s *UserService) UpdateRole(ctx context.Context, userID string, role string
 	if !model.IsValidRole(role) {
 		return nil, errx.Validation("不合法的角色: " + role)
 	}
-	user, err := s.users.FindByID(ctx, userID)
-	if err != nil {
-		return nil, errx.NotFound("用户不存在")
-	}
-	if user.Username == operator && role != model.RoleAdmin {
-		return nil, errx.Validation("不能修改自己的角色（避免失去管理员权限）")
-	}
-	user.Role = role
-	if err := s.users.Update(ctx, user); err != nil {
-		return nil, err
-	}
-	return s.users.FindByID(ctx, userID)
+	user, _, err := s.roles.SetUserRoles(ctx, userID, []string{role}, operator)
+	return user, err
 }
 
 // Delete 删除用户（软删除）；不允许删除自己

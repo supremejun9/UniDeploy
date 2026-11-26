@@ -26,7 +26,6 @@ var ErrRegistryConnectionFailed = errors.New("registry connection failed")
 // 公网部署经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=0 收紧。main 启动时按配置显式注入
 var allowPrivateEndpoints = true
 
-
 // SetAllowPrivateEndpoints 显式开关内网端点放行（生产启动路径按配置注入；测试可临时覆盖）
 func SetAllowPrivateEndpoints(allow bool) {
 	allowPrivateEndpoints = allow

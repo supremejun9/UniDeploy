@@ -9,6 +9,11 @@ import { useThemeStore } from '../stores/themeStore'
 import * as deploymentsApi from '../api/deployments'
 
 vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../api/applications', () => ({
+  getApplication: vi.fn().mockRejectedValue(new Error('应用不存在')),
+  listApplicationOptions: vi.fn().mockResolvedValue([]),
+}))
+vi.mock('../api/environments', () => ({ listEnvironments: vi.fn().mockResolvedValue([]) }))
 vi.mock('../components/ChangePasswordModal', () => ({
   default: () => <div data-testid="pwd-modal" />,
 }))
@@ -20,15 +25,15 @@ vi.mock('../api/deployments', async (importOriginal) => ({
 }))
 
 function renderLayout(path = '/dashboard') {
-  // CommandPalette 内部 useQuery 需要 Provider（enabled: open，不发起请求）
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
         <MainLayout />
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return { ...view, queryClient }
 }
 
 describe('MainLayout', () => {
@@ -147,7 +152,10 @@ describe('MainLayout', () => {
 
 describe('待审批角标', () => {
   beforeEach(() => {
-    vi.mocked(deploymentsApi.listDeployments).mockClear()
+    localStorage.removeItem('ud.sider-collapsed')
+    vi.mocked(deploymentsApi.listDeployments).mockReset().mockResolvedValue({
+      items: [], total: 3, page: 1, page_size: 1,
+    })
     useAuthStore.setState({
       user: { id: 'u1', username: 'ops1', email: 'ops1@example.com', role: 'ops' },
       permissions: null,
@@ -186,16 +194,9 @@ describe('待审批角标', () => {
       page: 1,
       page_size: 1,
     })
-    renderLayout()
-    await waitFor(() =>
-      expect(deploymentsApi.listDeployments).toHaveBeenCalledWith({
-        status: 'pending_approval',
-        page: 1,
-        page_size: 1,
-      }),
-    )
-    expect(screen.getByText('待审批')).toBeInTheDocument()
-    expect(screen.queryByText('3')).toBeNull()
-    expect(document.querySelector('.ant-badge-count')).toBeNull()
+    const { queryClient } = renderLayout()
+    await waitFor(() => expect(queryClient.getQueryData(['pending-approvals-count'])).toBe(0))
+    expect(screen.getByRole('menuitem', { name: /待审批/ })).toBeInTheDocument()
+    expect(screen.queryByTestId('pending-approval-badge')).not.toBeInTheDocument()
   })
 })

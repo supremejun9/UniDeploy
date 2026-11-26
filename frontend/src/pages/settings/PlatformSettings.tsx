@@ -1,0 +1,156 @@
+import { useEffect } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { DashboardOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Form, InputNumber, Space, Typography, message, Skeleton } from 'antd'
+import { getPlatformSettings, updatePlatformSettings } from '../../api/settings'
+import { extractErrorMessage } from '../../api/client'
+import type { PlatformSettings } from '../../types/setting'
+
+interface FormValues {
+  max_inflight: number | null
+  approval_expire_hours: number | null
+  build_timeout_minutes: number | null
+  stale_active_days: number | null
+}
+
+export default function PlatformSettingsPage() {
+  const [form] = Form.useForm<FormValues>()
+  const queryClient = useQueryClient()
+
+  const settingsQuery = useQuery({
+    queryKey: ['platform-settings'],
+    queryFn: getPlatformSettings,
+  })
+
+  useEffect(() => {
+    if (settingsQuery.data) {
+      const { effective } = settingsQuery.data
+      form.setFieldsValue({
+        max_inflight: effective.max_inflight,
+        approval_expire_hours: effective.approval_expire_hours,
+        build_timeout_minutes: effective.build_timeout_minutes,
+        stale_active_days: effective.stale_active_days,
+      })
+    }
+  }, [settingsQuery.data, form])
+
+  const saveMutation = useMutation({
+    mutationFn: (values: FormValues) => {
+      const payload: PlatformSettings = {
+        max_inflight: values.max_inflight ?? 0,
+        approval_expire_hours: values.approval_expire_hours ?? 48,
+        build_timeout_minutes: values.build_timeout_minutes ?? 30,
+        stale_active_days: values.stale_active_days ?? 7,
+      }
+      return updatePlatformSettings(payload)
+    },
+    onSuccess: () => {
+      message.success('平台运行参数已保存并即时生效')
+      queryClient.invalidateQueries({ queryKey: ['platform-settings'] })
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  const defaults = settingsQuery.data?.defaults
+  const overridden = settingsQuery.data?.overridden ?? false
+
+  const restoreDefaults = () => {
+    if (!defaults) return
+    form.setFieldsValue({
+      max_inflight: defaults.max_inflight,
+      approval_expire_hours: defaults.approval_expire_hours,
+      build_timeout_minutes: defaults.build_timeout_minutes,
+      stale_active_days: defaults.stale_active_days,
+    })
+    message.info('已回填环境变量引导默认值，点击保存后生效')
+  }
+
+  return (
+    <Card
+      title={
+        <Space>
+          <DashboardOutlined />
+          <span>平台运行参数</span>
+        </Space>
+      }
+      extra={
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={() => settingsQuery.refetch()}
+          loading={settingsQuery.isFetching}
+        />
+      }
+    >
+      {settingsQuery.isLoading ? (
+        <Skeleton active paragraph={{ rows: 6 }} title={false} />
+      ) : (
+        <>
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="平台级运行参数，保存后立即生效（无需重启）。多副本部署下并发上限按副本各自生效"
+          />
+          {overridden && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="当前为页面覆盖配置（优先于环境变量）；恢复环境变量值请回填默认值后保存"
+            />
+          )}
+          <Form
+            form={form}
+            layout="vertical"
+            style={{ maxWidth: 640 }}
+            onFinish={(values) => saveMutation.mutate(values)}
+          >
+            <Form.Item
+              name="max_inflight"
+              label="发布并发上限"
+              rules={[{ required: true, message: '发布并发上限不能为空' }]}
+              extra="同时在执行（非排队）的部署记录数上限，0 = 不限流；超出的发布在后台排队等待空闲槽位。调大即时放行排队任务，调小不中断在途发布"
+            >
+              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="10" />
+            </Form.Item>
+            <Form.Item
+              name="approval_expire_hours"
+              label="审批超时（小时）"
+              rules={[{ required: true, message: '审批超时不能为空' }]}
+              extra="生产部署审批单的过期窗口；已创建的审批单按创建时窗口判定，新窗口对新建审批单生效"
+            >
+              <InputNumber min={1} max={720} style={{ width: 160 }} placeholder="48" />
+            </Form.Item>
+            <Form.Item
+              name="build_timeout_minutes"
+              label="构建超时（分钟）"
+              rules={[{ required: true, message: '构建超时不能为空' }]}
+              extra="Native 构建 Job 的超时上限；在途构建不追溯，调整后对新触发的构建生效"
+            >
+              <InputNumber min={5} max={480} style={{ width: 160 }} placeholder="30" />
+            </Form.Item>
+            <Form.Item
+              name="stale_active_days"
+              label="在途部署清理阈值（天）"
+              rules={[{ required: true, message: '清理阈值不能为空' }]}
+              extra="超过该天数仍停留在 pending/running/approved 的部署记录由后台扫描强制收敛为 failed，0 = 关闭清理"
+            >
+              <InputNumber min={0} max={365} style={{ width: 160 }} placeholder="7" />
+            </Form.Item>
+            <Space>
+              <Button type="primary" loading={saveMutation.isPending} onClick={() => form.submit()}>
+                保存
+              </Button>
+              <Button onClick={restoreDefaults} disabled={!defaults}>
+                恢复默认
+              </Button>
+            </Space>
+            <Typography.Paragraph type="secondary" style={{ marginTop: 12, fontSize: 12 }}>
+              页面配置持久于数据库且优先于环境变量；「恢复默认」仅回填表单，需点击保存才生效
+            </Typography.Paragraph>
+          </Form>
+        </>
+      )}
+    </Card>
+  )
+}

@@ -8,6 +8,51 @@ import (
 	"github.com/unideploy/unideploy/pkg/crypto"
 )
 
+func TestAlpineImageConfig(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("ALPINE_IMAGE", "")
+	cfg := Load()
+	if cfg.Build.AlpineImage != "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20" {
+		t.Fatalf("默认任务镜像不符: %s", cfg.Build.AlpineImage)
+	}
+
+	t.Setenv("ALPINE_IMAGE", "registry.example.test/tasks/alpine:custom")
+	cfg = Load()
+	if cfg.Build.AlpineImage != "registry.example.test/tasks/alpine:custom" {
+		t.Fatalf("环境变量覆盖未生效: %s", cfg.Build.AlpineImage)
+	}
+}
+
+func TestBuildkitImageConfig(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("BUILDKIT_IMAGE", "")
+	cfg := Load()
+	if cfg.Build.BuildkitImage != "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless" {
+		t.Fatalf("默认构建镜像不符: %s", cfg.Build.BuildkitImage)
+	}
+
+	t.Setenv("BUILDKIT_IMAGE", "registry.example.test/tasks/buildkit:custom")
+	cfg = Load()
+	if cfg.Build.BuildkitImage != "registry.example.test/tasks/buildkit:custom" {
+		t.Fatalf("环境变量覆盖未生效: %s", cfg.Build.BuildkitImage)
+	}
+}
+
+func TestGitCloneImageConfig(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("GIT_CLONE_IMAGE", "")
+	cfg := Load()
+	if cfg.Build.GitCloneImage != "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1" {
+		t.Fatalf("默认克隆镜像不符: %s", cfg.Build.GitCloneImage)
+	}
+
+	t.Setenv("GIT_CLONE_IMAGE", "registry.example.test/tasks/git-curl:custom")
+	cfg = Load()
+	if cfg.Build.GitCloneImage != "registry.example.test/tasks/git-curl:custom" {
+		t.Fatalf("环境变量覆盖未生效: %s", cfg.Build.GitCloneImage)
+	}
+}
+
 func TestDatabaseMigrationDefaults(t *testing.T) {
 	t.Setenv("APP_MODE", "debug")
 	t.Setenv("DB_AUTO_MIGRATE", "")

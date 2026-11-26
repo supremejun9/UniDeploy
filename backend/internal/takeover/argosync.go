@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
 
 	"github.com/unideploy/unideploy/internal/argocd"
 )
@@ -17,6 +21,7 @@ const (
 	LabelManagedByValue   = "unideploy"
 	LabelTakeover         = "unideploy.io/takeover"
 	LabelSourceDeployment = "unideploy.io/source-deployment"
+	LabelTakeoverItem     = "unideploy.io/takeover-item"
 )
 
 // ArgoAppConfig 接管 Application 配置（单 source 形态，与平台 GitOps 应用一致）
@@ -36,6 +41,9 @@ type ArgoAppConfig struct {
 	AppName string
 	// ValuesPath 应用 values 在模板仓中的路径（apps/<env>/<app>/values.yaml）
 	ValuesPath string
+	ItemID     string
+	// IgnoreDifferences ArgoCD 差异免管规则（如 checksum/* 注解），空值不渲染
+	IgnoreDifferences []map[string]any
 }
 
 // RenderTakeoverApplication 渲染接管 Application manifest（确定性：同配置同输出）。
@@ -47,12 +55,12 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 		return nil, fmt.Errorf("Application 的 project 不能为空（按环境名派生）")
 	}
 	manifest, err := argocd.RenderApplicationMap(argocd.ApplicationSpec{
-		Name:                 cfg.Name,
-		Project:              cfg.Project,
-		SystemNamespace:      cfg.SystemNamespace,
-		RepoURL:              cfg.RepoURL,
-		TargetRevision:       cfg.Branch,
-		Path:                 "templates/" + cfg.TemplateName,
+		Name:            cfg.Name,
+		Project:         cfg.Project,
+		SystemNamespace: cfg.SystemNamespace,
+		RepoURL:         cfg.RepoURL,
+		TargetRevision:  cfg.Branch,
+		Path:            "templates/" + cfg.TemplateName,
 		// valueFiles 相对 chart path（templates/<tpl>，两层）解析，../../ 回到仓库根，
 		// 与 values 所在目录深度无关
 		ValuesFiles:          []string{"../../" + cfg.ValuesPath},
@@ -61,6 +69,7 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 		DestinationServer:    "https://kubernetes.default.svc",
 		DestinationNamespace: cfg.DestinationNamespace,
 		Takeover:             true,
+		IgnoreDifferences:    cfg.IgnoreDifferences,
 	})
 	if err != nil {
 		return nil, err
@@ -74,17 +83,42 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 	labels[LabelManagedBy] = LabelManagedByValue
 	labels[LabelTakeover] = "true"
 	labels[LabelSourceDeployment] = cfg.AppName
+	if cfg.ItemID != "" {
+		labels[LabelTakeoverItem] = cfg.ItemID
+	}
 	return manifest, nil
+}
+
+// ChecksumIgnoreDifferences 对现网 pod 模板上的 checksum/* 注解生成 ArgoCD 差异免管：
+// 反推模板无法复现原 chart 的内容哈希注解（随 ConfigMap 变化），快照渲染必漂移。
+// jsonPointer 逐键精确免管（/ 转义为 ~1）；键集合取自接管时刻现网快照，
+// 注册后新出现的 checksum 键不在免管范围（seed 模板本就不产生该类注解）
+func ChecksumIgnoreDifferences(d *appsv1.Deployment) []map[string]any {
+	if d == nil {
+		return nil
+	}
+	var pointers []string
+	for k := range d.Spec.Template.Annotations {
+		if strings.HasPrefix(k, "checksum/") {
+			pointers = append(pointers, "/spec/template/metadata/annotations/"+strings.ReplaceAll(k, "/", "~1"))
+		}
+	}
+	if len(pointers) == 0 {
+		return nil
+	}
+	sort.Strings(pointers)
+	return []map[string]any{{
+		"group":        "apps",
+		"kind":         "Deployment",
+		"jsonPointers": pointers,
+	}}
 }
 
 // ArgoAppManager 接管所需 ArgoCD 能力抽象（argocd.Client 适配，测试用替身）
 type ArgoAppManager interface {
 	// Has Application 是否存在（project 用于 ArgoCD 项目级存在性判定）
 	Has(ctx context.Context, name string, project string) (bool, error)
-	// Create 创建 Application（并发竞态下已存在时由底层报冲突，Ensure 侧按续管处理）
 	Create(ctx context.Context, manifest map[string]any) error
-	// Delete 删除 Application（不存在不报错）
-	Delete(ctx context.Context, name string) error
 }
 
 // EnsureTakeoverApplication 只创建 Application，不触发 Sync，也不开启 automated。
@@ -109,11 +143,4 @@ func EnsureTakeoverApplication(ctx context.Context, mgr ArgoAppManager, cfg Argo
 		return fmt.Errorf("创建 Application 失败: %w", err)
 	}
 	return nil
-}
-
-// RollbackTakeoverApplication 回滚单个应用的 ArgoCD Application。
-// 不经 project 过滤的存在性预检：存量应用可能挂在旧项目（zh）下，按环境名查询
-// 会误判不存在造成残留；Delete 对不存在的应用幂等（适配层 404 → nil），直接删除
-func RollbackTakeoverApplication(ctx context.Context, mgr ArgoAppManager, appName string) error {
-	return mgr.Delete(ctx, appName)
 }

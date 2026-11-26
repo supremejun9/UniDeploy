@@ -49,8 +49,12 @@ function makeEnv(): Environment {
   }
 }
 
-function renderPage() {
+function renderPage(loadedEnvironment?: Environment) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  if (loadedEnvironment) {
+    client.setQueryDefaults(['environments', undefined], { staleTime: Infinity })
+    client.setQueryData(['environments', undefined], [loadedEnvironment])
+  }
   return render(
     <QueryClientProvider client={client}>
       <EnvironmentsPage />
@@ -141,13 +145,19 @@ describe('环境页写操作按 environments:manage 禁用', () => {
     const user = userEvent.setup()
     const longError =
       'kubeconfig 解析失败: invalid configuration: no configuration has been provided, try setting KUBERNETES_MASTER environment variable'
+    const env = makeEnv()
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
     vi.mocked(testEnvironmentConnection).mockResolvedValue({
       k8s: { ok: false, message: longError },
       argocd: { ok: true, message: '', version: 'unknown' },
     })
-    renderPage()
-    await user.click(await screen.findByRole('button', { name: /测试连通/ }))
-    const dialog = await screen.findByRole('dialog')
+    renderPage(env)
+    const button = screen.getByRole('button', { name: /测试连通/ })
+    expect(button).toBeEnabled()
+    await user.click(button)
+    expect(testEnvironmentConnection).toHaveBeenCalledWith(env.id)
+    const dialog = await screen.findByRole('dialog', { name: `连通性测试 - ${env.name}` })
     const alert = within(dialog).getByRole('alert')
     expect(alert).toHaveTextContent(longError)
     expect(alert).toHaveStyle({ wordBreak: 'break-word' })

@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **接管渲染差异四类模式全量修复**（74853911，模板仓 gitops-configs `ccde779`）：UAT 63 个存量应用预览 12 重大 + 6 轻微 → 全部渲染一致。反推采集新增 pod 模板注解（`extraPodAnnotations`，yangtse/opentelemetry 等 webhook 注入）、pod 模板 `metadata.name`（`podTemplateName`，Rancher 形态）、`minReadySeconds`/`progressDeadlineSeconds`（滚动发布节奏参数显式渲染回）与 `selectorOmitApp`（Rancher workload selector 不含 `app` 键形态，渲染与现网逐键一致，消除 selector immutable 接管失败风险）；比对侧对称剔除 `affinity: {}` 空对象；5 套通用模板同步渲染分支（含测试 chart），向后兼容旧 values。**模板仓需先于后端部署**
+- **接管 checksum/* 注解 ArgoCD 差异免管**（80349fc6）：反推模板无法复现原 chart 的内容哈希注解（随 ConfigMap 变化）。`ApplicationSpec` 支持 `ignoreDifferences` 透传，接管创建 Application 时从现网快照逐键生成 jsonPointer 免管规则（仅新登记生效；存量 Application 需手动 patch）
+- **接管 selectorLabels——selector 不可变附加标签反推与渲染**（28475062）：Rancher 等工具创建的 Deployment 在 `spec.selector.matchLabels` 常带 Pod 模板用户标签（如 `version: secondary`），selector 为 immutable 字段，此前反推产物缺这些标签会导致预览重大差异、带病接管后首次 ArgoCD sync 即失败。现在反推提取非 `app` 标签写入 values 的 `selectorLabels`，4 套通用模板（templates-seed + gitops-configs 模板仓 `ec5b87e`，两者须同时就位：先同步模板仓再部署后端）渲染回 selector；自建应用默认 `{}` 渲染结果不变。含 bitex-api-verify 真实形态端到端一致性测试（渲染差异收敛为 none）
+- 接管手动验证文档新增形态 D（selector 附加标签回归场景）与对应 FAQ
+
+### 修复
+
+- **netguard（出站 Webhook SSRF 防护）代理豁免收紧**（2ccd1b7a）：代理地址豁免由仅按主机名匹配改为 host:port 精确匹配——代理落在环回/内网主机时，原实现会让发往该主机任意端口的直拨绕过拨号层守卫（等于对该主机整机的 SSRF 放行）；同时每次拨号现读环境变量支持代理热更新，测试隔离代理环境变量做到环境无关
+- **前端 antd 废弃 API 迁移**（dccbb6ce）：`Statistic.Countdown` → `Statistic.Timer type="countdown"`（审批倒计时）、`Modal destroyOnClose` → `destroyOnHidden`（12 处），消除控制台废弃警告，行为无变化
+- 服务测试 `requireEventCount` 改为等待收敛（d68a0a6c）：状态收敛不代表事件已异步落库，全量并发下即时断言会偶发误报
+
 ## [1.3.0-rc.5] - 2026-11-17
 
 ### 新增

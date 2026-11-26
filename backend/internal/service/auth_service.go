@@ -365,6 +365,42 @@ func (info *oauthUserInfo) subject() string {
 // oauthMaxSubjectLen 与 user_identities.subject 列宽一致
 const oauthMaxSubjectLen = 255
 
+const oauthMaxDerivedUsernameLen = 64
+
+// jitUsername JIT 开通的平台用户名：IdP 用户名字段优先，缺省时取邮箱本地部分或显示名
+// （规范化为小写、空白转连字符）；都不可用才回退 subject——dex 等 IdP 的 sub 是不可读编码串
+func (info *oauthUserInfo) jitUsername(subject string) string {
+	for _, v := range []string{info.PreferredUsername, info.Login} {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	local, _, _ := strings.Cut(strings.TrimSpace(info.Email), "@")
+	for _, v := range []string{local, info.Name} {
+		if v = normalizeDerivedUsername(v); v != "" {
+			return v
+		}
+	}
+	return subject
+}
+
+func normalizeDerivedUsername(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '_' || r == '-':
+			b.WriteRune(r)
+		case unicode.IsSpace(r):
+			b.WriteRune('-')
+		}
+	}
+	out := []rune(strings.Trim(b.String(), ".-_"))
+	if len(out) > oauthMaxDerivedUsernameLen {
+		out = out[:oauthMaxDerivedUsernameLen]
+	}
+	return strings.Trim(string(out), ".-_")
+}
+
 func (s *AuthService) OAuth2Callback(ctx context.Context, code string) (*LoginResult, error) {
 	if s.oauth == nil {
 		return nil, errx.ServiceUnavailable("OAuth2 未启用或未配置")
@@ -417,13 +453,7 @@ func (s *AuthService) loginWithUserInfo(ctx context.Context, info *oauthUserInfo
 		return nil, err
 	}
 
-	username := info.PreferredUsername
-	if username == "" {
-		username = info.Login
-	}
-	if username == "" {
-		username = subject
-	}
+	username := info.jitUsername(subject)
 	if _, err := s.users.FindByUsername(ctx, username); err == nil && s.cfg.OAuth2.JITEnabled {
 		return nil, s.usernameOccupied(issuer, subject, username)
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -486,7 +516,7 @@ func (s *AuthService) loginBoundUser(ctx context.Context, userID string, info *o
 	// 自定义角色用户的 users.role 回退位也被污染
 	if info.Email != "" && info.Email != user.Email {
 		user.Email = info.Email
-		if err := s.users.Update(ctx, user); err != nil {
+		if err := s.users.UpdateEmail(ctx, user.ID, user.Email); err != nil {
 			return nil, err
 		}
 	}

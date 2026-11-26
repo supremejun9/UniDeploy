@@ -12,7 +12,7 @@ import (
 
 // PermissionChecker 权限校验的最小接口（由 service.PermissionService 实现）
 type PermissionChecker interface {
-	HasPermission(ctx context.Context, userID string, fallbackRole string, perm string) (bool, error)
+	HasPermission(ctx context.Context, userID, perm string) (bool, error)
 }
 
 // PermissionGuard 基于细粒度权限的访问控制：
@@ -29,7 +29,7 @@ func NewPermissionGuard(svc PermissionChecker) *PermissionGuard {
 func (g *PermissionGuard) Require(perm string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user := GetUser(c)
-		ok, err := g.svc.HasPermission(c.Request.Context(), user.ID, user.Role, perm)
+		ok, err := g.svc.HasPermission(c.Request.Context(), user.ID, perm)
 		if err != nil {
 			// 底层错误（DB 异常等）只记日志，不透传客户端
 			logger.L.Error("权限校验失败",
@@ -48,6 +48,6 @@ func (g *PermissionGuard) Require(perm string) gin.HandlerFunc {
 // Has 非中断式权限检查（供 handler 内做条件授权，如 prod 环境 Pod exec）
 func (g *PermissionGuard) Has(c *gin.Context, perm string) bool {
 	user := GetUser(c)
-	ok, err := g.svc.HasPermission(c.Request.Context(), user.ID, user.Role, perm)
+	ok, err := g.svc.HasPermission(c.Request.Context(), user.ID, perm)
 	return err == nil && ok
 }

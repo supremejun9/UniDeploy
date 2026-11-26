@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/takeover"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"gorm.io/gorm"
 )
 
@@ -124,7 +126,7 @@ func TestTakeoverRegistrationPersistence(t *testing.T) {
 			}
 			binding := model.TakeoverBinding{EnvironmentID: task.EnvID, Namespace: "kr-local", ArgoCDApplication: item.ArgoCDAppName, RepoURL: "https://git.example/gitops.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/" + name + "/values.yaml", Project: "zh"}
 			repo := repository.NewTakeoverRepository(tx)
-			app, err := repo.RegisterApplication(context.Background(), item.ID, binding)
+			app, err := repo.RegisterApplication(context.Background(), item.ID, binding, "fixture-uid", "https://argo.example")
 			if scenario == "conflict" || scenario == "failed" {
 				if err == nil {
 					t.Fatal("expected conflict")
@@ -137,7 +139,7 @@ func TestTakeoverRegistrationPersistence(t *testing.T) {
 			if app.ID == oldID || app.GitRepo != "" || app.Takeover == nil {
 				t.Fatalf("bad registration: %+v", app)
 			}
-			again, err := repo.RegisterApplication(context.Background(), item.ID, binding)
+			again, err := repo.RegisterApplication(context.Background(), item.ID, binding, "fixture-uid", "https://argo.example")
 			if err != nil || again.ID != app.ID {
 				t.Fatalf("not idempotent: %v", err)
 			}
@@ -157,7 +159,7 @@ func TestTakeoverRegistrationPersistence(t *testing.T) {
 				t.Fatal("missing item link")
 			}
 			binding.Namespace = "other"
-			if _, err := repo.RegisterApplication(context.Background(), item.ID, binding); err == nil {
+			if _, err := repo.RegisterApplication(context.Background(), item.ID, binding, "fixture-uid", "https://argo.example"); err == nil {
 				t.Fatal("must not overwrite binding")
 			}
 		})
@@ -187,6 +189,7 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 			if merr != nil {
 				t.Errorf("渲染失败: %v", merr)
 			}
+			manifest["metadata"].(map[string]any)["uid"] = "batch-registration-fixture-uid"
 			_ = json.NewEncoder(w).Encode(manifest)
 		case "/api/v1/applications/" + missingAppName:
 			w.WriteHeader(404)
@@ -202,6 +205,7 @@ func TestRegisterTaskFailedRegistrations(t *testing.T) {
 	mustCreate(t, tx, &task)
 	registered := model.TakeoverItem{TaskID: task.ID, AppName: name + "-done", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: "unused-zh", ApplicationID: "existing-app"}
 	pending := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: cfg.Name}
+	pending.ArgoUID, pending.ArgoURL = "batch-registration-fixture-uid", server.URL
 	missing := model.TakeoverItem{TaskID: task.ID, AppName: name + "-missing", Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: missingAppName}
 	failed := model.TakeoverItem{TaskID: task.ID, AppName: name + "-fail", Namespace: "kr-local", Template: "generic", Status: "failed", ArgoCDAppName: "unused-fail-zh"}
 	mustCreate(t, tx, &registered)
@@ -269,29 +273,70 @@ func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 	defer tx.Rollback()
 	name := fmt.Sprintf("read-only-%d", time.Now().UnixNano())
 	cfg := takeover.ArgoAppConfig{Name: name + "-zh", Project: "dev", AppName: name, SystemNamespace: "argocd", DestinationNamespace: "kr-local", TemplateName: "generic", RepoURL: "https://git.example/gitops.git", Branch: "master", ValuesPath: "apps/" + name + "/" + name + "/values.yaml"}
-	calls := 0
+	var calls, phase atomic.Int32
+	var env model.Environment
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
+		if phase.Load() == 1 {
+			if err := tx.Model(&env).UpdateColumn("is_active", false).Error; err != nil {
+				t.Errorf("deactivate fixture environment: %v", err)
+			}
+		}
 		if r.Method != "GET" || r.URL.Path != "/api/v1/applications/"+cfg.Name {
 			t.Errorf("unexpected external mutation: %s %s", r.Method, r.URL)
 			w.WriteHeader(400)
 			return
 		}
-		manifest, merr := takeover.RenderTakeoverApplication(cfg)
+		served := cfg
+		if phase.Load() == 0 {
+			served.ItemID = ""
+		}
+		manifest, merr := takeover.RenderTakeoverApplication(served)
 		if merr != nil {
 			t.Errorf("渲染失败: %v", merr)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
 		}
+		manifest["metadata"].(map[string]any)["uid"] = "registration-fixture-uid"
 		_ = json.NewEncoder(w).Encode(manifest)
 	}))
 	defer server.Close()
-	env := model.Environment{Name: name, ArgoCDURL: server.URL, K8sClusterURL: "https://unused.invalid", IsActive: true}
+	env = model.Environment{Name: name, ArgoCDURL: server.URL, K8sClusterURL: "https://unused.invalid", IsActive: true}
 	mustCreate(t, tx, &env)
 	task := model.TakeoverTask{EnvID: env.ID, CreatedBy: "admin", Status: "success"}
 	mustCreate(t, tx, &task)
-	item := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: cfg.Name}
+	binding := model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, EnvironmentID: env.ID, Namespace: cfg.DestinationNamespace,
+		ArgoCDApplication: cfg.Name, Project: cfg.Project, RepoURL: cfg.RepoURL, Revision: cfg.Branch, ChartPath: "templates/generic", ValuesPath: cfg.ValuesPath}
+	app := model.Application{Name: name, CreatedBy: "admin", Takeover: &binding}
+	mustCreate(t, tx, &app)
+	item := model.TakeoverItem{TaskID: task.ID, AppName: name, Namespace: "kr-local", Template: "generic", Status: "success", ArgoCDAppName: cfg.Name,
+		ApplicationID: app.ID, RegistrationReviewRequired: true, RepoURL: binding.RepoURL, Revision: binding.Revision, ChartPath: binding.ChartPath,
+		ValuesPath: binding.ValuesPath, EnvironmentID: env.ID, ArgoProject: binding.Project}
 	mustCreate(t, tx, &item)
+	cfg.ItemID = item.ID
 	svc := NewTakeoverService(repository.NewEnvironmentRepository(tx), nil, repository.NewTakeoverRepository(tx))
-	first, err := svc.RegisterApplication(context.Background(), item.ID)
+	ctx := context.Background()
+	assertReviewStillRequired := func() {
+		t.Helper()
+		var current model.TakeoverItem
+		if err := tx.Take(&current, "id = ?", item.ID).Error; err != nil || !current.RegistrationReviewRequired || current.ArgoUID != "" || current.ArgoURL != "" {
+			t.Fatalf("unverified registration must not change: %+v %v", current, err)
+		}
+	}
+	if _, err := svc.RegisterApplication(ctx, item.ID); errx.Code(err) != 40901 {
+		t.Fatalf("a same-name object without the original item marker must not be registered: %v", err)
+	}
+	assertReviewStillRequired()
+	phase.Store(1)
+	if _, err := svc.RegisterApplication(ctx, item.ID); errx.Code(err) != 40901 {
+		t.Fatalf("environment change during read must block registration: %v", err)
+	}
+	assertReviewStillRequired()
+	if err := tx.Model(&env).UpdateColumn("is_active", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	phase.Store(2)
+	first, err := svc.RegisterApplication(ctx, item.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,8 +344,12 @@ func TestRegisterApplicationReadsArgoOnly(t *testing.T) {
 	if err != nil || again.ID != first.ID {
 		t.Fatalf("not idempotent: %v", err)
 	}
-	if calls != 2 {
-		t.Fatalf("expected 2 read-only verifications, got %d", calls)
+	var confirmed model.TakeoverItem
+	if err := tx.Take(&confirmed, "id = ?", item.ID).Error; err != nil || confirmed.RegistrationReviewRequired || confirmed.ArgoUID != "registration-fixture-uid" || confirmed.ArgoURL != server.URL || first.ID != app.ID {
+		t.Fatalf("verified registration must retain the original application and persist its evidence: %+v %v", confirmed, err)
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("expected 4 read-only verifications, got %d", calls.Load())
 	}
 	apps := repository.NewApplicationRepository(tx)
 	if _, err := (&ApplicationService{apps: apps}).Update(context.Background(), first.ID, UpdateApplicationInput{}); err == nil {

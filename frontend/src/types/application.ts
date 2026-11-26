@@ -25,6 +25,7 @@ export interface Application {
   // GitOps 配置快照同步时间;仅展示提示,编辑表单走 template-values 实时读
   deployment_config_synced_at?: string
   takeover?: TakeoverBinding
+  graduation_attempted_at?: string
   gitops?: {
     repo_url: string
     revision: string
@@ -32,6 +33,9 @@ export interface Application {
     values_path: string
     environment_id?: string
     namespace?: string
+    // 接管毕业迁移时保留的既有 ArgoCD 应用名；普通新建应用为空（前端按 {app}-{环境名} 拼装）
+    argocd_application?: string
+    project?: string
   }
   // 列表接口装配的部署位置；详情等接口可能不带
   deployment_locations?: DeploymentLocation[]
@@ -41,6 +45,11 @@ export interface Application {
   name: string
   git_repo: string
   dockerfile_path: string
+  /** Dockerfile 来源三选一：repo 仓库内（默认）/ template 平台模板 / inline 自定义内容 */
+  dockerfile_source?: DockerfileSource
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   default_replicas: number
   cpu_limit: string
   memory_limit: string
@@ -126,12 +135,18 @@ export interface ApplicationOption {
   name: string
 }
 
+export type DockerfileSource = 'repo' | 'template' | 'inline'
+
 export interface CreateApplicationPayload {
   environment_id?: string
   namespace?: string
   name: string
   git_repo: string
   dockerfile_path?: string
+  dockerfile_source?: DockerfileSource
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   default_replicas?: number
   cpu_limit?: string
   memory_limit?: string
@@ -145,6 +160,10 @@ export interface UpdateApplicationPayload {
   name?: string
   git_repo?: string
   dockerfile_path?: string
+  dockerfile_source?: DockerfileSource
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   default_replicas?: number
   cpu_limit?: string
   memory_limit?: string

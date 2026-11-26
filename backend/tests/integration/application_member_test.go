@@ -347,7 +347,7 @@ func TestApplicationMemberDeployOps(t *testing.T) {
 }
 
 // TestApplicationMemberApprovalFlow 审批接口归属校验：
-// 审批人列表内但非应用成员 → 404（归属优先）；成员可读审批单；admin 可审批
+// 非成员非审批人 → 404；审批人列表内的非成员仅可访问审批接口；成员可读审批单；admin 可审批
 func TestApplicationMemberApprovalFlow(t *testing.T) {
 	server := newTestServer(t)
 	dev2Tok := newSecondDeveloperToken(t)
@@ -389,13 +389,12 @@ func TestApplicationMemberApprovalFlow(t *testing.T) {
 		t.Fatalf("审批环境部署应进入 pending_approval，实际 %s", record.Status)
 	}
 
-	// 审批人列表内但非成员：归属 404 先于审批人判定（approvals:view 为 developer 权限点）
+	// 既非成员也非审批人：归属 404（approvals:view 为 developer 权限点）
 	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+record.ID+"/approval", developerTok, nil), http.StatusNotFound, 40401)
+	// 审批人列表内但非成员：可读取指派给自己的待审批单，其余部署接口仍按归属 404
 	opsTok, _ := testJWT.Generate("00000000-0000-0000-0000-00000000a003", "ops-user", model.RoleOps, 0)
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+record.ID+"/approval/approve", opsTok, map[string]any{}), http.StatusNotFound, 40401)
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+record.ID+"/approval/reject", opsTok, map[string]any{
-		"reason": "非成员",
-	}), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+record.ID+"/approval", opsTok, nil), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+record.ID+"/resources", opsTok, nil), http.StatusNotFound, 40401)
 
 	// 发起人（owner/成员）可读审批单
 	approvalEnv := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+record.ID+"/approval", dev2Tok, nil), http.StatusOK, 0)

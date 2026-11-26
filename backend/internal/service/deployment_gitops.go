@@ -2,10 +2,16 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
@@ -15,6 +21,8 @@ import (
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 )
 
@@ -99,6 +107,22 @@ func registryImageLocation(image string) (string, string) {
 		repo = "library/" + repo
 	}
 	return "docker.io", repo
+}
+
+// normalizedImageLocation 归一 docker.io 别名后的仓库定位（host, repo）
+func normalizedImageLocation(image string) (string, string) {
+	host, repo := registryImageLocation(image)
+	if host == "index.docker.io" || host == "registry-1.docker.io" {
+		host = "docker.io"
+	}
+	return host, repo
+}
+
+// sameImageRepository 两个镜像仓库引用是否指向同一仓库（host 归一化比较）
+func sameImageRepository(a, b string) bool {
+	ah, ar := normalizedImageLocation(a)
+	bh, br := normalizedImageLocation(b)
+	return ah == bh && ar == br
 }
 
 func credentialRegistryHost(c model.RegistryCredential) string {
@@ -194,22 +218,495 @@ func validateTakeoverEnvironment(app *model.Application, env *model.Environment)
 	return nil
 }
 
-// 接管应用仅允许操作当前 GitOps 绑定对应的发布记录，防止旧部署记录
-// 或绑定变化后的请求回退到普通 Helm 参数更新路径。
-func validateTakeoverDeployment(app *model.Application, env *model.Environment, record *model.DeploymentRecord) error {
-	if app.Takeover == nil {
+func resolveDeploymentTarget(app *model.Application, env *model.Environment, path, revision string) (model.DeploymentTarget, error) {
+	if !env.IsActive {
+		return model.DeploymentTarget{}, errx.Validation("环境已停用: " + env.Name)
+	}
+	path, revision = strings.TrimSpace(path), strings.TrimSpace(revision)
+	target := model.DeploymentTarget{
+		ArgoURL: takeoverArgoURL(env.ArgoCDURL), Project: env.Name, Name: ArgoCDApplicationName(app.Name, env.Name),
+		ClusterURL: env.K8sClusterURL, Server: env.K8sClusterURL, Namespace: app.Name, RepoURL: app.GitRepo,
+		Revision: revision, Path: path,
+	}
+	if target.Revision == "" {
+		target.Revision = "main"
+	}
+	if target.Path == "" {
+		target.Path = "k8s/" + env.Name
+	}
+	bind := func(repo, rev, chart, values, namespace, project, name string) error {
+		if repo == "" || rev == "" || chart == "" || !valuesPathSupported(values, app.Name) {
+			return errx.Conflict("部署模板绑定不完整")
+		}
+		if (path != "" && path != chart) || (revision != "" && revision != rev) {
+			return errx.Conflict("请求的部署来源与当前 GitOps 绑定不一致")
+		}
+		target.RepoURL, target.Revision, target.Path, target.ValuesPath = repo, rev, chart, values
+		target.Server, target.ReleaseName = "https://kubernetes.default.svc", app.Name
+		if namespace != "" {
+			target.Namespace = namespace
+		}
+		if project != "" {
+			target.Project = project
+		}
+		if name != "" {
+			target.Name = name
+		}
 		return nil
 	}
-	if err := validateTakeoverEnvironment(app, env); err != nil {
+	if b := app.Takeover; b != nil {
+		if err := validateTakeoverEnvironment(app, env); err != nil {
+			return model.DeploymentTarget{}, err
+		}
+		if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
+			return model.DeploymentTarget{}, err
+		}
+	} else if b := app.GitOps; b != nil {
+		switch {
+		case b.EnvironmentID == env.ID && b.EnvironmentID != "":
+			if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
+				return model.DeploymentTarget{}, err
+			}
+		case b.EnvironmentID == "" && b.ValuesPath == "apps/"+app.Name+"/values.yaml" && b.ArgoCDApplication == "" && b.Project == "":
+			if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, "", ""); err != nil {
+				return model.DeploymentTarget{}, err
+			}
+		default:
+			if app.GitRepo == "" {
+				return model.DeploymentTarget{}, errx.Conflict("目标环境没有部署模板，且应用未配置源码仓库")
+			}
+			// A history retry can carry the original template path; it must not select it in another environment.
+			if path != "" && path == b.ChartPath {
+				return model.DeploymentTarget{}, errx.Conflict("不能在其他环境使用原 GitOps 部署来源")
+			}
+		}
+	}
+	return target, nil
+}
+
+func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Application, env *model.Environment) (model.DeploymentTarget, error) {
+	if record.Target == nil && app.Takeover != nil && (stringValue(record.Path) != app.Takeover.ChartPath ||
+		stringValue(record.TargetRevision) != app.Takeover.Revision || record.Path == nil || record.TargetRevision == nil) {
+		return model.DeploymentTarget{}, errx.Conflict("旧发布记录与当前接管来源不一致，请重新发起部署")
+	}
+	target, err := resolveDeploymentTarget(app, env, stringValue(record.Path), stringValue(record.TargetRevision))
+	if err != nil {
+		return model.DeploymentTarget{}, err
+	}
+	if record.Target != nil {
+		target.ArgoUID = record.Target.ArgoUID
+		target.ArgoCreateState = record.Target.ArgoCreateState
+		target.ArgoCreateHelmDigest = record.Target.ArgoCreateHelmDigest
+	}
+	if record.EnvironmentID != env.ID || record.ApplicationID != app.ID ||
+		record.ArgoCDApplicationName != target.Name || (record.Target != nil && (*record.Target != target || record.Namespace != target.Namespace)) {
+		return model.DeploymentTarget{}, errx.Conflict("发布目标与受理时不一致，请重新发起部署")
+	}
+	// 早期误存应用名的旧记录兼容：接管绑定与毕业后的 GitOps 绑定都会把工作负载
+	// 迁到绑定命名空间，旧记录按当前绑定解析（毕业清空 takeover 后仍须兼容）
+	legacyTakeoverNamespace := record.Namespace == app.Name &&
+		(app.Takeover != nil || (app.GitOps != nil && app.GitOps.EnvironmentID == record.EnvironmentID))
+	if record.Target == nil && record.Namespace != "" && record.Namespace != target.Namespace && !legacyTakeoverNamespace {
+		return model.DeploymentTarget{}, errx.Conflict("发布记录的命名空间与当前目标不一致")
+	}
+	return target, nil
+}
+
+const (
+	deploymentAdmissionReadTimeout = 3 * time.Second
+	deploymentCreateAnnotation     = "unideploy.io/created-by-deployment"
+)
+
+func (s *DeploymentService) pinDeploymentTarget(ctx context.Context, app *model.Application, env *model.Environment, target *model.DeploymentTarget) error {
+	ctx, cancel := context.WithTimeout(ctx, deploymentAdmissionReadTimeout)
+	defer cancel()
+	live, err := s.argo(env).GetApplicationInProject(ctx, target.Name, target.Project)
+	if errors.Is(err, argocd.ErrApplicationAbsent) && app.Takeover == nil {
+		target.ArgoCreateState = model.ArgoCreateAllowed
+		return nil
+	}
+	if err != nil {
+		return deploymentArgoWriteError(err)
+	}
+	if _, err := liveDeploymentSource(live, deploymentSpec(*target, app, ""), app.Takeover != nil || env.RequireApproval); err != nil {
 		return err
 	}
-	b := app.Takeover
-	if b.Revision == "" || b.ChartPath == "" || record.EnvironmentID != b.EnvironmentID ||
-		record.ArgoCDApplicationName != b.ArgoCDApplication || record.TargetRevision == nil ||
-		*record.TargetRevision != b.Revision || record.Path == nil || *record.Path != b.ChartPath {
-		return errx.Conflict("发布记录与当前 GitOps 绑定不一致")
+	target.ArgoUID, err = deploymentApplicationUID(live)
+	return err
+}
+
+func deploymentApplicationUID(live map[string]any) (string, error) {
+	meta, _ := live["metadata"].(map[string]any)
+	uid, _ := meta["uid"].(string)
+	if uid == "" {
+		return "", errx.Conflict("无法确认当前 ArgoCD 应用的 UID")
 	}
-	return nil
+	return uid, nil
+}
+
+func (s *DeploymentService) createDeploymentApplication(ctx context.Context, client *argocd.Client, record *model.DeploymentRecord, app *model.Application, env *model.Environment, target model.DeploymentTarget, spec argocd.ApplicationSpec) (bool, error) {
+	if app.RegistryCredentialID != "" && s.applicationSvc != nil {
+		spec.ImagePullSecret = registryPullSecretName(app.Name)
+		index, err := s.pullSecretParamIndex(ctx, app, target)
+		if err != nil {
+			return false, err
+		}
+		spec.ImagePullSecretIndex = index
+	}
+	_, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
+	if err == nil {
+		return false, errx.Conflict("受理后已有同名 ArgoCD 应用，请核对目标后重新发起")
+	}
+	if !errors.Is(err, argocd.ErrApplicationAbsent) {
+		return false, deploymentArgoWriteError(err)
+	}
+	// ArgoCD 对不带 project 的缺失应用恒返 403，跨项目同名由 Secret 归属注解与创建冲突兜底
+	manifest, err := argocd.RenderApplicationMap(spec)
+	if err != nil {
+		return false, err
+	}
+	metadata := manifest["metadata"].(map[string]any)
+	metadata["annotations"] = map[string]any{deploymentCreateAnnotation: record.ID}
+	digest, err := argoCreateSourceDigest(manifest, spec.Name)
+	if err != nil {
+		return false, err
+	}
+	claimed, err := s.deploys.ClaimArgoApplicationCreate(ctx, record.ID, digest)
+	if err != nil || !claimed {
+		return false, err
+	}
+	if spec.ImagePullSecret != "" {
+		if _, err := s.ensureRegistryPullSecret(ctx, app, env, target.Namespace); err != nil {
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			now := time.Now()
+			updated, persistErr := s.deploys.FailArgoCreateBeforeDispatch(persistCtx, record.ID, now)
+			if updated {
+				record.Status, record.FinishedAt = model.DeploymentStatusFailed, &now
+				s.onDeploymentTerminal(record, now)
+			}
+			return false, errors.Join(err, persistErr)
+		}
+	}
+	sendErr := client.PostApplicationOnce(ctx, manifest)
+	return s.confirmAfterArgoDispatch(ctx, record.ID, sendErr)
+}
+
+// A response code cannot settle a dispatched POST; only the original request's evidence can.
+func (s *DeploymentService) confirmAfterArgoDispatch(ctx context.Context, id string, sendErr error) (bool, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	record, err := s.deploys.FindByID(readCtx, id)
+	if err == nil && record.AppliedAt != nil {
+		return true, nil
+	}
+	if err == nil {
+		var uid string
+		uid, err = s.confirmArgoWrite(readCtx, record, nil)
+		if uid != "" {
+			s.mirrorConfirmedDeploymentImage(ctx, record, uid)
+			return true, nil
+		}
+	}
+	// The intent is already durable; return it to the caller and let reconciliation retry the read.
+	logger.WithCtx(ctx).Warn("ArgoCD 写入回执尚未确认", zap.String("deployment", id),
+		zap.Bool("dispatch_error", sendErr != nil), zap.Error(err))
+	return false, nil
+}
+
+func (s *DeploymentService) confirmArgoWrite(ctx context.Context, record *model.DeploymentRecord, audit *model.AuditLog) (string, error) {
+	if record.UnconfirmedArgoWrite() == "" {
+		return "", nil
+	}
+	uid, err := s.readArgoWriteEvidence(ctx, record, record.Environment)
+	if err != nil {
+		return "", errx.Conflict("未能核验原 ArgoCD 写入回执；不会重发或释放发布互斥")
+	}
+	confirmed, err := s.deploys.ConfirmArgoWrite(ctx, record, uid, audit)
+	if !confirmed || err != nil {
+		return "", err
+	}
+	return uid, nil
+}
+
+func (s *DeploymentService) readArgoWriteEvidence(ctx context.Context, dispatched *model.DeploymentRecord, env *model.Environment) (string, error) {
+	target := dispatched.Target
+	if target == nil || env == nil || !env.IsActive || env.ID != dispatched.EnvironmentID || target.ArgoURL == "" ||
+		target.ArgoURL != takeoverArgoURL(env.ArgoCDURL) || target.ClusterURL != env.K8sClusterURL ||
+		target.Name == "" || target.Project == "" || target.Name != dispatched.ArgoCDApplicationName || target.Namespace != dispatched.Namespace {
+		return "", errx.Conflict("原部署环境或回执目标已变化")
+	}
+	readCtx, cancel := context.WithTimeout(ctx, deploymentAdmissionReadTimeout)
+	defer cancel()
+	client := s.argo(env)
+	spec := deploymentTargetSpec(*target)
+	spec.ImageTag = dispatched.ImageTag
+	if dispatched.ArgoApplicationCreateUnconfirmed() {
+		return readCreatedDeploymentApplication(readCtx, client, dispatched, spec)
+	}
+	if !dispatched.RollbackSyncUnconfirmed() || target.ArgoUID == "" {
+		return "", errx.Conflict("缺少原同步派发记录或 ArgoCD 应用 UID")
+	}
+	live, err := readAppliedDeployment(readCtx, client, dispatched, spec)
+	if err != nil {
+		return "", err
+	}
+	if !argocd.ApplicationHasSyncRequest(live, "rollback:"+dispatched.ID) {
+		return "", errx.Conflict("未读到本次回滚同步回执")
+	}
+	return target.ArgoUID, nil
+}
+
+func (s *DeploymentService) mirrorConfirmedDeploymentImage(ctx context.Context, dispatched *model.DeploymentRecord, uid string) {
+	if s.applicationSvc == nil || dispatched.Target.ValuesPath == "" || ctx.Err() != nil {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	until := time.Now().Add(20 * time.Second).Truncate(time.Microsecond)
+	if err := s.apps.ClaimExternalWrite(opCtx, dispatched.ApplicationID, until, true); err != nil {
+		logger.WithCtx(ctx).Warn("已确认发布的 Git 双写未领取", zap.String("deployment", dispatched.ID), zap.Error(err))
+		return
+	}
+	defer func() {
+		releaseCtx, release := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer release()
+		if err := s.apps.ReleaseExternalWrite(releaseCtx, dispatched.ApplicationID, until); err != nil {
+			logger.WithCtx(ctx).Warn("释放 Git 双写操作权失败", zap.String("deployment", dispatched.ID), zap.Error(err))
+		}
+	}()
+	expected := *dispatched.Target
+	expected.ArgoUID, expected.ArgoCreateState, expected.ArgoCreateHelmDigest = uid, "", ""
+	verifyLocal := func(ctx context.Context) (*model.DeploymentRecord, error) {
+		current, err := s.deploys.FindByID(ctx, dispatched.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !deploymentCanTrack(current) || current.Application == nil || current.Environment == nil || !current.Environment.IsActive ||
+			current.Target == nil || *current.Target != expected || current.ImageTag != dispatched.ImageTag ||
+			current.Application.ExternalWriteUntil == nil || !current.Application.ExternalWriteUntil.Equal(until) || !until.After(time.Now()) {
+			return nil, errx.Conflict("发布目标或写入领取已变化，未双写 Git")
+		}
+		if _, err := deploymentTargetForRecord(current, current.Application, current.Environment); err != nil {
+			return nil, err
+		}
+		return current, nil
+	}
+	if current, err := verifyLocal(opCtx); err == nil {
+		s.commitImageTagGit(opCtx, current.Application, expected, current, func(ctx context.Context) error {
+			seen, err := verifyLocal(ctx)
+			if err != nil {
+				return err
+			}
+			observedUID, err := s.readArgoWriteEvidence(ctx, dispatched, seen.Environment)
+			if err != nil || observedUID != uid {
+				return errx.Conflict("原 ArgoCD 对象或派发证据已变化，未双写 Git")
+			}
+			latest, err := verifyLocal(ctx)
+			if err != nil {
+				return err
+			}
+			if latest.Environment.ArgoCDToken != seen.Environment.ArgoCDToken {
+				return errx.Conflict("原 ArgoCD 连接已变化，未双写 Git")
+			}
+			return nil
+		})
+	}
+}
+
+func readCreatedDeploymentApplication(ctx context.Context, client *argocd.Client, record *model.DeploymentRecord, spec argocd.ApplicationSpec) (string, error) {
+	live, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
+	if err != nil {
+		return "", err
+	}
+	metadata, _ := live["metadata"].(map[string]any)
+	annotations, _ := metadata["annotations"].(map[string]any)
+	if annotations[deploymentCreateAnnotation] != record.ID {
+		return "", errx.Conflict("无法证明同名 ArgoCD 应用由本次发布创建")
+	}
+	if _, err := liveDeploymentSource(live, spec, true); err != nil {
+		return "", err
+	}
+	digest, err := argoCreateSourceDigest(live, spec.Name)
+	if err != nil || record.Target.ArgoCreateHelmDigest == "" || digest != record.Target.ArgoCreateHelmDigest {
+		return "", errx.Conflict("ArgoCD Helm 配置与原创建请求不一致")
+	}
+	if !liveHasAutomatedSync(live) {
+		return "", errx.Conflict("ArgoCD 应用尚未启用自动同步")
+	}
+	return deploymentApplicationUID(live)
+}
+
+func argoCreateSourceDigest(application map[string]any, name string) (string, error) {
+	spec, _ := application["spec"].(map[string]any)
+	source, _ := spec["source"].(map[string]any)
+	helm, _ := source["helm"].(map[string]any)
+	sources, multi := spec["sources"].([]any)
+	if helm == nil || (spec["sources"] != nil && !multi) || len(sources) != 0 {
+		return "", errx.Conflict("原创建请求必须使用单一 Helm 来源")
+	}
+	source = maps.Clone(source)
+	helm = maps.Clone(helm)
+	source["helm"] = helm
+	if helm["releaseName"] == nil || helm["releaseName"] == "" {
+		helm["releaseName"] = name
+	}
+	if helm["ignoreMissingValueFiles"] == false {
+		delete(helm, "ignoreMissingValueFiles")
+	}
+	parameters, ok := helm["parameters"].([]any)
+	if !ok || len(parameters) == 0 {
+		return "", errx.Conflict("ArgoCD Helm 参数缺失")
+	}
+	// Keep order and multiplicity: a duplicate or reordered assignment need not be equivalent to the dispatched source.
+	normalized := make([]map[string]any, 0, len(parameters))
+	for _, raw := range parameters {
+		parameter, ok := raw.(map[string]any)
+		if !ok {
+			return "", errx.Conflict("ArgoCD Helm 参数不可核验")
+		}
+		parameter = maps.Clone(parameter)
+		if parameter["forceString"] == false {
+			delete(parameter, "forceString")
+		}
+		normalized = append(normalized, parameter)
+	}
+	helm["parameters"] = normalized
+	encoded, err := json.Marshal(source)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded)), nil
+}
+
+var errDeploymentTargetDrift = errors.New("发布目标归属无法确认")
+
+func deploymentObservationTarget(record *model.DeploymentRecord) (model.DeploymentTarget, error) {
+	if record.Application == nil || record.Environment == nil {
+		return model.DeploymentTarget{}, fmt.Errorf("%w：应用或环境已删除", errDeploymentTargetDrift)
+	}
+	var target model.DeploymentTarget
+	var err error
+	if record.Target == nil && record.GitOpsImage != "" {
+		// 早期按完整镜像跟踪的接管记录没有持久化 chart/branch，以仍匹配的接管绑定补齐；
+		// 毕业后 takeover 已清空，用毕业环境的 GitOps 绑定补齐（旧 Argo 名保留在绑定中）
+		graduatedBinding := record.Application.GitOps != nil && record.Application.GitOps.EnvironmentID == record.EnvironmentID
+		if record.Application.Takeover == nil && !graduatedBinding {
+			return target, errDeploymentTargetDrift
+		}
+		target, err = resolveDeploymentTarget(record.Application, record.Environment, stringValue(record.Path), stringValue(record.TargetRevision))
+		if err == nil && record.ArgoCDApplicationName != target.Name {
+			err = errDeploymentTargetDrift
+		}
+	} else {
+		target, err = deploymentTargetForRecord(record, record.Application, record.Environment)
+	}
+	if err != nil || target.Name == "" || target.Project == "" || target.ArgoURL == "" {
+		if err == nil {
+			err = errors.New("发布绑定缺少 ArgoCD 地址、应用名或项目")
+		}
+		return model.DeploymentTarget{}, fmt.Errorf("%w：%v", errDeploymentTargetDrift, err)
+	}
+	return target, nil
+}
+
+func readDeploymentApplication(ctx context.Context, client *argocd.Client, record *model.DeploymentRecord, target model.DeploymentTarget) (map[string]any, map[string]any, error) {
+	live, err := client.GetApplicationInProject(ctx, target.Name, target.Project)
+	if err != nil {
+		return nil, nil, err
+	}
+	source, err := liveDeploymentSource(live, deploymentSpec(target, record.Application, record.ImageTag), true)
+	if err == nil {
+		err = checkDeploymentArgoUID(live, target.ArgoUID)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w：%v", errDeploymentTargetDrift, err)
+	}
+	return live, source, nil
+}
+
+func sameDeploymentDestination(a, b model.DeploymentTarget) bool {
+	return a.ArgoURL == b.ArgoURL && a.Project == b.Project && a.Name == b.Name &&
+		a.Namespace == b.Namespace && a.ClusterURL == b.ClusterURL && a.Server == b.Server
+}
+
+func liveDeploymentSource(live map[string]any, target argocd.ApplicationSpec, exactSource bool) (map[string]any, error) {
+	conflict := errx.Conflict("ArgoCD 应用的项目、目标或来源与本次发布不一致")
+	meta, _ := live["metadata"].(map[string]any)
+	spec, _ := live["spec"].(map[string]any)
+	dest, _ := spec["destination"].(map[string]any)
+	if meta["name"] != target.Name || meta["deletionTimestamp"] != nil || spec["project"] != target.Project ||
+		dest["server"] != target.DestinationServer || dest["namespace"] != target.DestinationNamespace {
+		return nil, conflict
+	}
+	source, _ := spec["source"].(map[string]any)
+	prefix := ""
+	if sources, _ := spec["sources"].([]any); len(sources) > 0 {
+		if source != nil || len(sources) != 2 || len(target.ValuesFiles) != 1 {
+			return nil, conflict
+		}
+		var values map[string]any
+		for _, raw := range sources {
+			part, _ := raw.(map[string]any)
+			if part["ref"] == "values" {
+				values = part
+			} else {
+				source = part
+			}
+		}
+		if values == nil || values["repoURL"] != target.RepoURL || values["targetRevision"] != target.TargetRevision ||
+			values["path"] != nil || values["chart"] != nil || values["helm"] != nil {
+			return nil, conflict
+		}
+		prefix = "$values/"
+	}
+	if source == nil || source["repoURL"] != target.RepoURL || source["ref"] != nil || source["chart"] != nil {
+		return nil, conflict
+	}
+	if (exactSource || len(target.ValuesFiles) != 0) && (source["targetRevision"] != target.TargetRevision || source["path"] != target.Path) {
+		return nil, conflict
+	}
+	if exactSource || len(target.ValuesFiles) != 0 {
+		helm, _ := source["helm"].(map[string]any)
+		files, ok := helm["valueFiles"].([]any)
+		if (helm["valueFiles"] != nil && !ok) || len(files) != len(target.ValuesFiles) {
+			return nil, conflict
+		}
+		for i, path := range target.ValuesFiles {
+			if prefix != "" {
+				path = prefix + strings.TrimPrefix(path, "../../")
+			}
+			if files[i] != path {
+				return nil, conflict
+			}
+		}
+	}
+	return source, nil
+}
+
+func stringValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func deploymentSpec(target model.DeploymentTarget, app *model.Application, tag string) argocd.ApplicationSpec {
+	spec := deploymentTargetSpec(target)
+	spec.ImageTag, spec.Replicas = tag, app.DefaultReplicas
+	return spec
+}
+
+func deploymentTargetSpec(target model.DeploymentTarget) argocd.ApplicationSpec {
+	spec := argocd.ApplicationSpec{
+		Name: target.Name, Project: target.Project, RepoURL: target.RepoURL, TargetRevision: target.Revision, Path: target.Path,
+		DestinationNamespace: target.Namespace, DestinationServer: target.Server, ReleaseName: target.ReleaseName,
+	}
+	if target.ValuesPath != "" {
+		spec.ValuesFiles = []string{"../../" + target.ValuesPath}
+		spec.UseValuesReplicas = true
+	}
+	return spec
 }
 
 // takeoverUnified 应用已迁移到统一平台部署形态的判定：live spec 的 Helm source
@@ -275,33 +772,90 @@ func hasUnexpectedWorkloadChange(details []takeover.DiffDetail, targetImage stri
 	return unexpected
 }
 
-// EnsureApplicationSafe 统一部署写入入口：接管应用迁移首部署（live 尚无 image.tag
-// 参数、本次 spec 将开启 auto-sync 并注入镜像参数）前做干跑安全校验——渲染目标与
-// live 工作负载存在非预期差异时返回 40901 + 差异详情，用户确认后带 force 重提交；
-// 其余场景（普通应用、已迁移、首次创建、用户已确认）直接 EnsureApplication upsert
-func (s *DeploymentService) EnsureApplicationSafe(ctx context.Context, client *argocd.Client, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec, force bool) error {
-	if app.Takeover == nil {
-		return client.EnsureApplication(ctx, spec)
-	}
-	live, err := client.GetApplication(ctx, spec.Name)
-	if err != nil {
-		if errors.Is(err, argocd.ErrApplicationNotFound) {
-			// 首次创建/被外部删除：无 live 工作负载可破坏，直接建（同步目标=用户指定镜像）
-			return client.EnsureApplication(ctx, spec)
+func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, client *argocd.Client, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec, uid string, force, approved bool) error {
+	imageOnly := approved && app.Takeover == nil
+	return client.EnsureApplicationChecked(ctx, spec, false, func(live, desired map[string]any) (bool, error) {
+		if err := checkDeploymentArgoUID(live, uid); err != nil {
+			return false, err
 		}
-		return errx.ServiceUnavailableDetail("无法读取 ArgoCD 应用: ", err)
+		source, err := liveDeploymentSource(live, spec, app.Takeover != nil || imageOnly)
+		if err != nil {
+			return false, err
+		}
+		if imageOnly {
+			return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+		}
+		if app.Takeover != nil {
+			if liveHasImageTagParameter(live) && liveHasAutomatedSync(live) {
+				return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+			}
+			if !force {
+				if err := s.checkTakeoverWorkloadDiff(ctx, app, env, spec.ImageTag); err != nil {
+					return false, err
+				}
+			}
+		}
+		if reflect.DeepEqual(live["spec"], desired["spec"]) {
+			return false, nil
+		}
+		live["spec"] = desired["spec"]
+		return true, nil
+	}, func(live map[string]any) error {
+		if err := checkDeploymentArgoUID(live, uid); err != nil {
+			return err
+		}
+		if err := verifyDeploymentImageSpec(live, spec); err != nil {
+			return err
+		}
+		if !imageOnly && !liveHasAutomatedSync(live) {
+			return errx.Conflict("ArgoCD 应用尚未启用自动同步")
+		}
+		return nil
+	})
+}
+
+func liveHasAutomatedSync(live map[string]any) bool {
+	spec, _ := live["spec"].(map[string]any)
+	policy, _ := spec["syncPolicy"].(map[string]any)
+	automated, ok := policy["automated"].(map[string]any)
+	return ok && automated["enabled"] != false
+}
+
+func rollbackDeploymentSource(live map[string]any, spec argocd.ApplicationSpec, exactSource, requireMigrated bool) (map[string]any, error) {
+	source, err := liveDeploymentSource(live, spec, exactSource)
+	if err != nil {
+		return nil, err
 	}
-	if force || liveHasImageTagParameter(live) {
-		return client.EnsureApplication(ctx, spec)
+	if requireMigrated && (helmSourceParameter(source, "image.tag") == "" || !liveHasAutomatedSync(live)) {
+		return nil, errx.Conflict("接管应用尚未迁移到平台发布形态，请先完成首次发布")
 	}
-	// 迁移首部署：spec 变化会触发 ArgoCD 立即 Sync，先干跑确认不会意外 patch
-	details, targetImage, err := s.dryRunWorkloadDiff(ctx, app, env, spec.ImageTag)
+	return source, nil
+}
+
+func verifyDeploymentImageSpec(live map[string]any, spec argocd.ApplicationSpec) error {
+	source, err := liveDeploymentSource(live, spec, true)
+	if err != nil {
+		return err
+	}
+	if helmSourceParameter(source, "image.tag") != spec.ImageTag ||
+		helmSourceParameter(source, argocd.ImagePullSecretParamKeyAt(spec.ImagePullSecretIndex)) != spec.ImagePullSecret {
+		return errx.Conflict("ArgoCD 尚未确认本次镜像或拉取凭证配置")
+	}
+	return nil
+}
+
+func helmSourceParameter(source map[string]any, key string) string {
+	return argocd.HelmParameterValue(map[string]any{"spec": map[string]any{"source": source}}, key)
+}
+
+func (s *DeploymentService) checkTakeoverWorkloadDiff(ctx context.Context, app *model.Application, env *model.Environment, imageTag string) error {
+	details, targetImage, err := s.dryRunWorkloadDiff(ctx, app, env, imageTag)
 	if err != nil {
 		return err
 	}
 	unexpected := hasUnexpectedWorkloadChange(details, targetImage)
 	if len(unexpected) == 0 {
-		return client.EnsureApplication(ctx, spec)
+		return nil
 	}
 	return errx.Conflict("接管应用迁移首次部署会变更工作负载，请核对差异详情后确认执行").WithDetail(WorkloadChangeDetail{
 		Type:        "workload_change_requires_confirmation",
@@ -363,10 +917,11 @@ func (s *DeploymentService) dryRunWorkloadDiff(ctx context.Context, app *model.A
 	image, _ := values["image"].(map[string]any)
 	image["tag"] = imageTag
 
-	// 干跑渲染目标与实际部署对齐：绑定凭证的应用部署时会注入
-	// imagePullSecrets 参数，渲染 values 同步补齐，避免差异误报
+	// 干跑渲染目标与实际部署对齐：绑定凭证的应用部署时会把平台凭证追加到
+	// imagePullSecrets 列表末尾（索引=列表长度），渲染 values 同步追加，避免差异误报
 	if app.RegistryCredentialID != "" {
-		values["imagePullSecrets"] = []any{map[string]any{"name": registryPullSecretName(app.Name)}}
+		list, _ := values["imagePullSecrets"].([]any)
+		values["imagePullSecrets"] = append(list, map[string]any{"name": registryPullSecretName(app.Name)})
 	}
 
 	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: c, projectID: project, branch: b.Revision})

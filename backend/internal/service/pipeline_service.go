@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -61,7 +62,9 @@ type PipelineService struct {
 	dagEngine pipeline.Engine
 
 	pollInterval time.Duration
-	pollTimeout  time.Duration
+	// pollTimeout 构建轮询预算（纳秒）：随构建超时热更新（构建超时 + 5 分钟
+	// 宽限），避免平台轮询先于 Job 超时把仍在运行的构建误判为 failed
+	pollTimeout atomic.Int64
 
 	// pollers 轮询生命周期管理（R10 收拢自 deployment/pipeline 两份复制实现）
 	pollers *poller.Manager[string]
@@ -81,10 +84,10 @@ func NewPipelineService(
 		pipelines:    pipelines,
 		providers:    make(map[string]PipelineProvider),
 		pollInterval: 5 * time.Second,
-		pollTimeout:  30 * time.Minute,
 		pollers:      poller.NewManager[string]("build"),
 		gitRefsCache: newGitRefsCache(),
 	}
+	s.pollTimeout.Store(int64(30 * time.Minute))
 	// 第三参数为默认引擎（现行部署形态单引擎，按其 ProviderName 注册；
 	// 其余引擎经 RegisterProvider 在构造期注入）
 	if provider != nil {
@@ -96,6 +99,16 @@ func NewPipelineService(
 // SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
 func (s *PipelineService) SetBuildCredentials(r *repository.BuildCredentialRepository) {
 	s.buildCreds = r
+}
+
+// SetBuildTimeoutMinutes 运行期热更新构建超时联动（平台设置保存路径）：
+// 轮询预算 = 构建超时 + 5 分钟宽限，避免平台轮询先于 Job 超时把仍在运行的
+// 构建误判为 failed；非正值忽略
+func (s *PipelineService) SetBuildTimeoutMinutes(minutes int) {
+	if minutes <= 0 {
+		return
+	}
+	s.pollTimeout.Store(int64(time.Duration(minutes)*time.Minute + 5*time.Minute))
 }
 
 // validateBuildCredentials 保存期校验绑定的构建凭证存在（生产就绪第 12 项）：
@@ -160,6 +173,11 @@ func (s *PipelineService) providerFor(name string) PipelineProvider {
 // SetEvents 注入平台事件发布器（R27，可选）：未注入时跳过（部分测试场景）
 func (s *PipelineService) SetEvents(e *repository.PlatformEventRepository) {
 	s.events = e
+	if e != nil {
+		s.pipelines.SetEventSink(e)
+	} else {
+		s.pipelines.SetEventSink(nil)
+	}
 }
 
 // SetDAGEngine 注入 DAG 调度引擎（main 装配）：provider=dag 的触发由此接管
@@ -623,12 +641,6 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 		if err := s.dagEngine.Run(engineCtx, runID); err != nil {
 			logger.L.Error("DAG 流水线执行失败", zap.String("run", run.ID), zap.Error(err))
 		}
-		// 复用构建终态通知链路：pipeline.succeeded/failed 事件 + 指标 + 通知。
-		// 发现 38：失租旧主引擎返回时 run 在 DB 仍非终态（接管方在跑），
-		// 只有终态才发布，防以 running 状态发假 pipeline.failed
-		if fresh, ferr := s.pipelines.FindRunByID(engineCtx, run.ID); ferr == nil && model.IsTerminalPipelineStatus(fresh.Status) {
-			s.publishRunFinished(engineCtx, fresh, fresh.Status)
-		}
 	})
 	logger.L.Info("DAG 流水线已触发",
 		zap.String("run", run.ID),
@@ -981,7 +993,7 @@ func (s *PipelineService) finishRun(ctx context.Context, runID string, status st
 // 事件写失败仅记日志（分发订阅者的可靠性由事件总线重试保证）。
 // payload 仅携带应用归属与应用 ID，供 Webhook/SSE 订阅者消费，不含密钥字段
 func (s *PipelineService) publishRunFinished(ctx context.Context, run *model.PipelineRun, status string) {
-	if s.events == nil {
+	if s.events == nil || run.Provider == model.PipelineProviderDAG || run.Pipeline == nil || !model.IsTerminalPipelineStatus(status) {
 		return
 	}
 	// 发现 38：终态事件按 run 判重——失租接管后原触发 goroutine 与接管重放
@@ -1028,7 +1040,7 @@ func (s *PipelineService) locatorFor(runID string) string {
 
 // startPolling 异步轮询 Jenkins 构建状态；Jenkins Webhook 先行写入终态时会被取消
 func (s *PipelineService) startPolling(runID string) {
-	s.pollers.Start(runID, s.pollTimeout, func(ctx context.Context) error {
+	s.pollers.Start(runID, time.Duration(s.pollTimeout.Load()), func(ctx context.Context) error {
 		// trace_id 透传至异步轮询：轮询内全部日志可按 run 维度检索
 		ctx = logger.WithTraceID(ctx, "pipeline-run:"+runID)
 		ticker := time.NewTicker(s.pollInterval)
@@ -1108,7 +1120,7 @@ func (s *PipelineService) RecoverActiveRuns(ctx context.Context, replayCtx conte
 			continue
 		}
 		provider := s.providerFor(run.Provider)
-		if provider == nil || !provider.Configured() || time.Now().After(run.CreatedAt.Add(s.pollTimeout)) {
+		if provider == nil || !provider.Configured() || time.Now().After(run.CreatedAt.Add(time.Duration(s.pollTimeout.Load()))) {
 			summary := "平台重启后超过跟踪时限仍未终态，已收敛为失败"
 			category := "timeout"
 			suggestion := triggerSuggestions["timeout"]
@@ -1139,13 +1151,6 @@ func (s *PipelineService) startReplayDAGRun(ctx context.Context, runID uuid.UUID
 		defer s.replayWg.Done()
 		if err := s.dagEngine.Run(ctx, runID); err != nil {
 			logger.L.Error("DAG 流水线恢复重放失败", zap.String("run", runID.String()), zap.Error(err))
-		}
-		// 发现 38 对偶补发布：接管重放把 run 推到终态时，原触发 goroutine 已因
-		// 失租不发布（终态守卫），此处按同一终态守卫补齐 succeeded/failed 事件；
-		// 重放自身被取消（非终态）则不发布，留给下一个持有者
-		bgCtx := context.WithoutCancel(ctx)
-		if fresh, ferr := s.pipelines.FindRunByID(bgCtx, runID.String()); ferr == nil && model.IsTerminalPipelineStatus(fresh.Status) {
-			s.publishRunFinished(bgCtx, fresh, fresh.Status)
 		}
 	})
 }

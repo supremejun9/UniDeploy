@@ -23,6 +23,7 @@ vi.mock('../../api/applications', () => ({
 vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
+  listBuildTemplateOptions: vi.fn(async () => []),
 }))
 
 const config = {
@@ -199,6 +200,7 @@ describe('副本和资源配置', () => {
     )
     expect(updateApplication).toHaveBeenCalledWith('app-1', {
       git_repo: 'https://git.example/new-source.git',
+      dockerfile_source: 'repo',
       dockerfile_path: '/Dockerfile',
       registry_type: '',
       registry_url: undefined,
@@ -252,6 +254,39 @@ describe('副本和资源配置', () => {
     expect(await screen.findByText('没有需要保存的修改')).toBeInTheDocument()
     expect(updateApplication).not.toHaveBeenCalled()
     expect(saveDeploymentConfig).not.toHaveBeenCalled()
+  })
+  it('毕业后纯镜像应用源码仓库可留空保存，普通应用清空被必填拦截', async () => {
+    vi.mocked(saveDeploymentConfig).mockResolvedValue({ commit_id: 'new-sha' })
+    const graduated = {
+      ...app,
+      git_repo: '',
+      gitops: {
+        repo_url: 'https://git.example/team/config.git',
+        revision: 'master',
+        chart_path: 'templates/generic',
+        values_path: 'apps/office-bpm/values.yaml',
+      },
+    } as Application
+    const { unmount } = show(graduated)
+    await userEvent.click(screen.getByRole('button', { name: '编辑应用' }))
+    const replicas = await screen.findByRole('spinbutton', { name: '默认副本数' })
+    expect(screen.getByRole('textbox', { name: '源码 Git 仓库地址' })).toHaveValue('')
+    expect(screen.getByText(/可留空（纯镜像应用）/)).toBeInTheDocument()
+    fireEvent.change(replicas, { target: { value: '2' } })
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(saveDeploymentConfig).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Git 仓库地址不能为空')).not.toBeInTheDocument()
+    unmount()
+
+    show()
+    await userEvent.click(screen.getByRole('button', { name: '编辑应用' }))
+    await screen.findByRole('spinbutton', { name: '默认副本数' })
+    fireEvent.change(screen.getByRole('textbox', { name: '源码 Git 仓库地址' }), {
+      target: { value: '' },
+    })
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('Git 仓库地址不能为空')).toBeInTheDocument()
+    expect(updateApplication).not.toHaveBeenCalled()
   })
   it('普通成员和需要审批的环境只能读取', async () => {
     useAuthStore

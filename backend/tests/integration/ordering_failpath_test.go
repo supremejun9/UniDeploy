@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,17 +71,17 @@ func injectRunCreateFailure(t *testing.T, branchMarker string) {
 	})
 }
 
-// 场景 A（部署）：本地记录创建失败时，不得调用外部系统（ArgoCD）——
+// 场景 A（部署）：本地记录创建失败时，不得写入外部系统（ArgoCD）——
 // 否则 ArgoCD Application 已变更但平台无记录、无人跟踪、无通知
 func TestCreateDeploymentLocalFailureSkipsExternal(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv, upsertSpecs, _ := startFakeArgoCDForRollback(t)
+	argoSrv, argo, _ := startFakeArgoCDForRollback(t)
 	appID, envID := createAppAndEnv(t, server, "order-deploy-svc", "staging-order", argoSrv.URL)
 
 	const marker = "fail-inject-deployment"
 	injectDeploymentCreateFailure(t, marker)
 
-	before := len(*upsertSpecs)
+	before, patchesBefore := argo.writeCounts()
 	w := doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
 		"application_id": appID,
 		"environment_id": envID,
@@ -90,8 +91,8 @@ func TestCreateDeploymentLocalFailureSkipsExternal(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("本地创建失败应返回 500，实际 %d，响应 %s", w.Code, w.Body.String())
 	}
-	if got := len(*upsertSpecs); got != before {
-		t.Fatalf("本地创建失败时不应调用 ArgoCD，upsert 调用数 %d -> %d", before, got)
+	if creates, patches := argo.writeCounts(); creates != before || patches != patchesBefore {
+		t.Fatalf("本地创建失败时不应写入 ArgoCD：create %d→%d patch %d→%d", before, creates, patchesBefore, patches)
 	}
 	// 本地无孤儿记录（创建即失败）
 	var count int64
@@ -103,51 +104,29 @@ func TestCreateDeploymentLocalFailureSkipsExternal(t *testing.T) {
 	}
 }
 
-// 场景 B（部署）：外部系统（ArgoCD）调用失败时，受理返回的 pending 记录
-// 由后台链补偿收敛为 failed（终态时间落库），不留悬挂 pending 占用在途互斥索引。
-// 批次 3.1 异步化后受理即返回 201，失败不再同步暴露给调用方
-func TestCreateDeploymentExternalFailureConverged(t *testing.T) {
+func TestCreateDeploymentAdmissionReadFailureSkipsExternalWrites(t *testing.T) {
 	server := newTestServer(t)
-	// fake ArgoCD：Application upsert 一律 500
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	var writes atomic.Int64
+	argoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		}
 		w.WriteHeader(http.StatusInternalServerError)
-	})
-	argoSrv := httptest.NewServer(mux)
+	}))
 	t.Cleanup(argoSrv.Close)
-
 	appID, envID := createAppAndEnv(t, server, "extfail-svc", "staging-extfail", argoSrv.URL)
 
-	created := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{
 		"application_id": appID,
 		"environment_id": envID,
 		"image_tag":      "v2.0.0",
-		"description":    "外部系统故障场景",
-	}), http.StatusCreated, 0)
-	var accepted struct {
-		ID string `json:"id"`
+	}), http.StatusServiceUnavailable, 50301)
+	var count int64
+	if err := testDB.Model(&model.DeploymentRecord{}).Where("application_id = ? AND environment_id = ?", appID, envID).Count(&count).Error; err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(created.Data, &accepted); err != nil {
-		t.Fatalf("解析受理记录失败: %v", err)
-	}
-
-	// 后台链补偿收敛：failed 且终态时间落库（互斥索引释放）
-	deadline := time.Now().Add(30 * time.Second)
-	var rec model.DeploymentRecord
-	for {
-		if err := testDB.Where("id = ?", accepted.ID).First(&rec).Error; err != nil {
-			t.Fatalf("查询部署记录失败: %v", err)
-		}
-		if rec.Status == model.DeploymentStatusFailed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("后台链应在 30s 内收敛 failed，实际 %s", rec.Status)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if rec.FinishedAt == nil {
-		t.Fatal("收敛为 failed 时应写入 finished_at")
+	if count != 0 || writes.Load() != 0 {
+		t.Fatalf("受理时无法确认归属，不应落库或写入 ArgoCD：records=%d writes=%d", count, writes.Load())
 	}
 }
 

@@ -1,0 +1,130 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
+)
+
+func (s *ApplicationService) Graduate(ctx context.Context, id string) (*model.Application, error) {
+	app, err := s.apps.FindByID(ctx, id)
+	if errors.Is(err, model.ErrApplicationNotFound) {
+		return nil, errx.NotFound("应用不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
+		return nil, errx.Conflict("应用未处于接管登记状态")
+	}
+	if _, err := s.graduate(ctx, app, nil); err != nil {
+		return nil, err
+	}
+	return s.apps.FindByID(ctx, id)
+}
+
+func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *model.DeploymentRecord) (bool, error) {
+	if record.Status != model.DeploymentStatusSuccess || record.RollbackFrom != nil || record.StartedAt == nil ||
+		record.AppliedAt == nil || record.Target == nil || record.Target.ArgoUID == "" {
+		return false, nil
+	}
+	app, err := s.apps.FindByID(ctx, record.ApplicationID)
+	if errors.Is(err, model.ErrApplicationNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	b := app.Takeover
+	if b == nil || b.Status != model.TakeoverBindingStatusRegistered || b.EnvironmentID != record.EnvironmentID {
+		return false, nil
+	}
+	if err := s.apps.MarkGraduationAttempt(ctx, app.ID); err != nil {
+		return false, err
+	}
+	if s.envs == nil || s.argo == nil {
+		return false, errx.ServiceUnavailable("自动毕业回查服务未装配")
+	}
+	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
+	if errors.Is(err, model.ErrEnvironmentNotFound) {
+		return false, errx.Conflict("原发布环境已删除，不能自动毕业")
+	}
+	if err != nil {
+		return false, err
+	}
+	candidate := *record
+	candidate.Application, candidate.Environment = app, env
+	target, err := deploymentTargetForRecord(&candidate, app, env)
+	if err != nil {
+		return false, err
+	}
+	live, source, err := readDeploymentApplication(ctx, s.argo(env), &candidate, target)
+	if err != nil {
+		return false, err
+	}
+	if !liveHasAutomatedSync(live) || takeoverArgoOperationActive(live) || helmSourceParameter(source, "image.tag") != candidate.ImageTag {
+		return false, errx.Conflict("原发布未保持平台管理形态或仍有操作在途，暂不毕业")
+	}
+	status, err := observedDeploymentStatus(ctx, &candidate, live, source)
+	if err != nil {
+		return false, err
+	}
+	if status != model.DeploymentStatusSuccess {
+		return false, errx.Conflict("当前 ArgoCD 状态不能确认原发布成功，暂不毕业")
+	}
+	return s.graduate(ctx, app, &candidate)
+}
+
+func (s *ApplicationService) graduate(ctx context.Context, app *model.Application, proof *model.DeploymentRecord) (bool, error) {
+	if s.takeovers == nil {
+		return false, errx.ServiceUnavailable("毕业功能未装配，请稍后重试")
+	}
+	if app.RegistryType == "" || app.RegistryCredentialID == "" || s.creds == nil {
+		return false, errx.Validation("毕业前置校验失败：请先为应用配置镜像仓库类型与凭证")
+	}
+	updated := *app
+	if err := s.applyRegistryProject(ctx, &updated); err != nil {
+		return false, err
+	}
+	if err := model.ValidateRegistryConfig(updated.RegistryType, updated.RegistryURL); err != nil {
+		return false, errx.Validation("毕业前置校验失败：" + err.Error())
+	}
+	if err := s.validateCredentialLink(ctx, updated.RegistryCredentialID, updated.RegistryType); err != nil {
+		return false, err
+	}
+	if err := s.validateGraduationImageRepository(ctx, app, &updated); err != nil {
+		return false, err
+	}
+	return s.takeovers.GraduateRegistration(ctx, app, updated.RegistryURL, proof, s.events)
+}
+
+// platformImageRepository 平台构建产物的推送仓库（不含 tag），与 Native 构建
+// spec 同源推导：host 取 registry_url，project 显式配置优先、为空从 URL 路径段
+// 推导，应用名经 imageReference 清洗
+func platformImageRepository(app *model.Application) string {
+	project := strings.TrimSpace(app.RegistryProject)
+	if project == "" {
+		project = registryURLProject(app.RegistryURL)
+	}
+	ref := imageReference(registryURLHost(app.RegistryURL), project, app, "tag")
+	return strings.TrimSuffix(ref, ":tag")
+}
+
+// validateGraduationImageRepository 毕业门禁：values 部署镜像仓库必须与平台
+// 构建推送仓库一致。毕业后 takeover 清空，标签列表与后续构建都按平台规则定位
+// 仓库；两者不一致时毕业即把应用指向错误仓库（标签列表取错、部署沿用旧镜像）
+func (s *ApplicationService) validateGraduationImageRepository(ctx context.Context, app, updated *model.Application) error {
+	repo, err := s.ValuesImageRepository(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	want := platformImageRepository(updated)
+	if !sameImageRepository(repo, want) {
+		return errx.Conflict("毕业前置校验失败：部署配置镜像仓库 " + repo + " 与平台构建推送仓库 " + want +
+			" 不一致；请先在部署配置把主容器镜像仓库改为 " + want + " 并完成一次成功发布，再毕业")
+	}
+	return nil
+}

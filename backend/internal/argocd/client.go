@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,9 +25,9 @@ import (
 var (
 	ErrApplicationNotFound = errors.New("argocd application not found")
 	ErrApplicationExists   = errors.New("argocd application already exists")
-	// ErrConflict 表示 PUT 更新冲突（携带的 resourceVersion 已过期）：
-	// 多副本部署或外部直接修改 ArgoCD 时的读-改-写竞态，应重新 GET 后重试
-	ErrConflict = errors.New("argocd application modified concurrently")
+	ErrPermissionDenied    = errors.New("argocd permission denied")
+	ErrApplicationAbsent   = errors.New("ArgoCD API confirmed application not found")
+	ErrConflict            = errors.New("argocd application modified concurrently")
 	// ErrEndpointNotFound 表示 ArgoCD 网关未放行某个非核心接口（如 /api/v1/version）
 	ErrEndpointNotFound = errors.New("ArgoCD 接口不存在，请确认地址指向 ArgoCD 根路径")
 	// ErrMissingHelmSource 表示 Application 既无 spec.source 也无 spec.sources，无法更新 Helm 参数
@@ -34,10 +38,18 @@ var (
 // Chart 使用非标准键名时通过 ApplicationSpec.ReplicaParamKey 覆盖
 const DefaultReplicaParamKey = "replicaCount"
 
-// ImagePullSecretParamKey 是 Helm 镜像拉取凭证参数键：模板 values 的
+// ImagePullSecretParamKey 是 Helm 镜像拉取凭证参数键（列表首项）：模板 values 的
 // imagePullSecrets[0].name（generic 系 chart 以 {{- with .Values.imagePullSecrets }}
 // 条件渲染，参数注入空数组时字段自动消失）
 const ImagePullSecretParamKey = "imagePullSecrets[0].name"
+
+// ImagePullSecretParamKeyAt 指定列表索引的拉取凭证参数键。平台凭证追加在
+// values 既有 imagePullSecrets 列表末尾（索引=列表长度），不顶替应用原有凭证
+func ImagePullSecretParamKeyAt(index int) string {
+	return fmt.Sprintf("imagePullSecrets[%d].name", index)
+}
+
+var imagePullSecretParamPattern = regexp.MustCompile(`^imagePullSecrets\[\d+]\.name$`)
 
 // MinReplicas 是副本数兜底下限（ArgoCD/K8s 渲染 replicaCount<=0 会导致 Deployment 非法）
 const MinReplicas = 1
@@ -132,8 +144,16 @@ func (c *Client) doOnce(ctx context.Context, method string, path string, payload
 			}
 		}
 		return nil
+	case http.StatusForbidden:
+		return fmt.Errorf("%w: %s %s（HTTP 403）", ErrPermissionDenied, method, path)
 	case http.StatusNotFound:
 		if strings.HasPrefix(path, "/api/v1/applications") {
+			var status struct {
+				Code int `json:"code"`
+			}
+			if method == http.MethodGet && json.Unmarshal(data, &status) == nil && status.Code == 5 {
+				return fmt.Errorf("%w: %w: %s %s（HTTP 404）", ErrApplicationAbsent, ErrApplicationNotFound, method, path)
+			}
 			return fmt.Errorf("%w: %s %s（HTTP 404）", ErrApplicationNotFound, method, path)
 		}
 		return fmt.Errorf("%w（HTTP 404）: %s %s: %s", ErrEndpointNotFound, method, path, truncate(string(data), 256))
@@ -143,6 +163,9 @@ func (c *Client) doOnce(ctx context.Context, method string, path string, payload
 			return ErrApplicationExists
 		}
 		return fmt.Errorf("%w: %s %s（HTTP 409）", ErrConflict, method, path)
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusMethodNotAllowed,
+		http.StatusPreconditionFailed, http.StatusUnprocessableEntity:
+		return &requestRejectedError{message: fmt.Sprintf("argocd api %s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(data), 512))}
 	default:
 		return fmt.Errorf("argocd api %s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(data), 512))
 	}
@@ -183,9 +206,16 @@ type ApplicationSpec struct {
 	// ReplicaParamKey Helm 副本数参数键名；空值渲染为 DefaultReplicaParamKey（replicaCount），
 	// Chart 使用非标准键名（如 replicas）时显式覆盖，保证与 SetHelmParameters 使用同一键名
 	ReplicaParamKey string
-	// ImagePullSecret 镜像拉取凭证 Secret 名（helm 参数 imagePullSecrets[0].name）；
-	// 空值不渲染该参数（全量 PUT 语义下同时实现解绑时参数清除）
+	// ImagePullSecret 镜像拉取凭证 Secret 名（helm 参数 imagePullSecrets[N].name）；
+	// 空值不渲染该参数（同时实现解绑时参数清除）
 	ImagePullSecret string
+	// ImagePullSecretIndex 拉取凭证注入的列表索引：取 values 既有 imagePullSecrets
+	// 列表长度（追加语义），避免 [0] 顶替应用原有第一项凭证
+	ImagePullSecretIndex int
+	// IgnoreDifferences ArgoCD 差异免管规则（spec.ignoreDifferences 原样透传）：
+	// 反推/种子模板无法复现的集群侧字段（如原 chart 的 checksum/* 注解）在此登记，
+	// 避免 ArgoCD 永久显示 drift。仅显式传入时渲染
+	IgnoreDifferences []map[string]any
 }
 
 func (c *Client) CreateApplication(ctx context.Context, spec ApplicationSpec) error {
@@ -203,7 +233,15 @@ func (c *Client) PostApplication(ctx context.Context, manifest map[string]any) e
 	return c.do(ctx, http.MethodPost, "/api/v1/applications", manifest, nil)
 }
 
-// GetApplication 返回 Application 完整 manifest（读-改-写场景用）
+func (c *Client) PostApplicationOnce(ctx context.Context, manifest map[string]any) error {
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	return c.writeOnce(ctx, http.MethodPost, "/api/v1/applications", body)
+}
+
+// GetApplication 返回 Application 完整 manifest（读-改-写场景用）。
 func (c *Client) GetApplication(ctx context.Context, name string) (map[string]any, error) {
 	var app map[string]any
 	if err := c.do(ctx, http.MethodGet, appPath(name), nil, &app); err != nil {
@@ -257,15 +295,232 @@ func (c *Client) EnsureApplication(ctx context.Context, spec ApplicationSpec) er
 	return nil
 }
 
-// HasApplication 判断 ArgoCD Application 是否已存在：
-// 回滚/审批执行以「仅 patch 镜像参数」为首选路径的前置判断，
-// 应用不存在（首次部署/被外部删除）时由调用方回退完整创建
-func (c *Client) HasApplication(ctx context.Context, name string, project string) (bool, error) {
+func (c *Client) GetApplicationInProject(ctx context.Context, name, project string) (map[string]any, error) {
 	var app map[string]any
-	// 显式指定项目，ArgoCD 才会对不属于该项目的应用返回 404；
-	// 未指定时可能返回用于隐藏存在性的 403。
-	// 真正的权限不足仍应返回错误，不能将所有 403 当作不存在。
-	if err := c.do(ctx, http.MethodGet, appPath(name)+"?project="+url.QueryEscape(project), nil, &app); err != nil {
+	err := c.withoutRedirects().do(ctx, http.MethodGet, appPathInProject(name, project), nil, &app)
+	return app, err
+}
+
+func appPathInProject(name, project string) string {
+	path := appPath(name)
+	if project != "" {
+		path += "?project=" + url.QueryEscape(project)
+	}
+	return path
+}
+
+func (c *Client) EnsureApplicationChecked(ctx context.Context, spec ApplicationSpec, allowCreate bool, update func(live, desired map[string]any) (bool, error), verify func(live map[string]any) error) error {
+	manifest, err := RenderApplicationMap(spec)
+	if err != nil {
+		return err
+	}
+	lock := applicationParamLock(spec.Name)
+	lock.Lock()
+	defer lock.Unlock()
+	var originalUID string
+	for i := 0; i < maxUpdateRetries; i++ {
+		live, err := c.GetApplicationInProject(ctx, spec.Name, spec.Project)
+		if i == 0 && allowCreate && errors.Is(err, ErrApplicationNotFound) {
+			// Scoped 404 does not prove the name is unused in another project.
+			return c.confirmApplicationWrite(ctx, spec, "", c.PostApplicationOnce(ctx, manifest), verify)
+		}
+		if err != nil {
+			return err
+		}
+		meta, _ := live["metadata"].(map[string]any)
+		uid, _ := meta["uid"].(string)
+		version, _ := meta["resourceVersion"].(string)
+		if originalUID != "" && uid != originalUID {
+			return fmt.Errorf("%w: ArgoCD Application UID 已变更", ErrConflict)
+		}
+		before := cloneJSONValue(live["spec"])
+		changed, err := update(live, manifest)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return verify(live)
+		}
+		if uid == "" || version == "" {
+			return errors.New("ArgoCD Application 未返回 UID 或 resourceVersion，无法安全更新")
+		}
+		originalUID = uid
+		// ArgoCD 检查读取时的版本，但服务端后续更新不是 Kubernetes 原子 CAS。
+		ops := []map[string]any{
+			{"op": "test", "path": "/metadata/uid", "value": uid},
+			{"op": "test", "path": "/metadata/resourceVersion", "value": version},
+			{"op": "test", "path": "/spec/project", "value": spec.Project},
+		}
+		ops = appendSpecPatch(ops, "/spec", before, live["spec"])
+		if len(ops) == 3 {
+			return verify(live)
+		}
+		patch, err := json.Marshal(ops)
+		if err != nil {
+			return err
+		}
+		payload := map[string]string{"patchType": "json", "patch": string(patch), "project": spec.Project}
+		if namespace, _ := meta["namespace"].(string); namespace != "" {
+			payload["appNamespace"] = namespace
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		err = c.writeOnce(ctx, http.MethodPatch, appPathInProject(spec.Name, spec.Project), body)
+		if !errors.Is(err, ErrConflict) {
+			return c.confirmApplicationWrite(ctx, spec, uid, err, verify)
+		}
+	}
+	return ErrConflict
+}
+
+func cloneJSONValue(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		result := make(map[string]any, len(value))
+		for k, v := range value {
+			result[k] = cloneJSONValue(v)
+		}
+		return result
+	case []any:
+		result := make([]any, len(value))
+		for i, v := range value {
+			result[i] = cloneJSONValue(v)
+		}
+		return result
+	default:
+		return value
+	}
+}
+
+var jsonPointerEscape = strings.NewReplacer("~", "~0", "/", "~1")
+
+func appendSpecPatch(ops []map[string]any, path string, before, after any) []map[string]any {
+	if reflect.DeepEqual(before, after) {
+		return ops
+	}
+	oldMap, oldIsMap := before.(map[string]any)
+	newMap, newIsMap := after.(map[string]any)
+	if oldIsMap && newIsMap {
+		for _, key := range slices.Sorted(maps.Keys(oldMap)) {
+			if _, ok := newMap[key]; !ok {
+				ops = append(ops, map[string]any{"op": "remove", "path": path + "/" + jsonPointerEscape.Replace(key)})
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(newMap)) {
+			child := path + "/" + jsonPointerEscape.Replace(key)
+			if previous, ok := oldMap[key]; ok {
+				ops = appendSpecPatch(ops, child, previous, newMap[key])
+			} else {
+				ops = append(ops, map[string]any{"op": "add", "path": child, "value": newMap[key]})
+			}
+		}
+		return ops
+	}
+	oldList, oldIsList := before.([]any)
+	newList, newIsList := after.([]any)
+	if oldIsList && newIsList && len(oldList) == len(newList) {
+		for i := range oldList {
+			ops = appendSpecPatch(ops, path+"/"+strconv.Itoa(i), oldList[i], newList[i])
+		}
+		return ops
+	}
+	return append(ops, map[string]any{"op": "replace", "path": path, "value": after})
+}
+
+type requestRejectedError struct{ message string }
+
+func (e *requestRejectedError) Error() string { return e.message }
+
+// IsWriteRejected distinguishes a definite refusal from a lost or ambiguous response.
+func IsWriteRejected(err error) bool {
+	var rejected *requestRejectedError
+	return errors.As(err, &rejected) || errors.Is(err, ErrPermissionDenied) ||
+		errors.Is(err, ErrApplicationExists) || errors.Is(err, ErrApplicationNotFound) || errors.Is(err, ErrConflict)
+}
+
+func (c *Client) confirmApplicationWrite(ctx context.Context, spec ApplicationSpec, uid string, writeErr error, verify func(map[string]any) error) error {
+	if IsWriteRejected(writeErr) {
+		return writeErr
+	}
+	live, err := c.GetApplicationInProject(ctx, spec.Name, spec.Project)
+	if err == nil {
+		meta, _ := live["metadata"].(map[string]any)
+		if uid != "" && meta["uid"] != uid {
+			return fmt.Errorf("%w: ArgoCD Application UID 已变更", ErrConflict)
+		}
+		err = verify(live)
+	}
+	if err == nil {
+		return nil
+	}
+	if writeErr != nil {
+		return fmt.Errorf("ArgoCD 写入结果未确认: %w", writeErr)
+	}
+	return err
+}
+
+// PatchDeploymentImage 镜像/拉取凭证参数读改写。imagePullSecrets[*].name 参数族
+// 由平台独占：注入前清除其他索引的历史注入（values 列表长度变化后残留参数会
+// 顶替原有凭证），解绑（pullSecret 为空）时清除全部索引
+func PatchDeploymentImage(source map[string]any, tag, pullSecret string, pullSecretIndex int) (bool, error) {
+	manifest := map[string]any{"spec": map[string]any{"source": source}}
+	changed := false
+	if HelmParameterValue(manifest, "image.tag") != tag {
+		if tag == "" {
+			removed, _ := removeHelmParameter(source, "image.tag")
+			changed = changed || removed
+		} else {
+			updated, err := upsertHelmParameter(source, "image.tag", tag)
+			if err != nil {
+				return false, err
+			}
+			changed = changed || updated
+		}
+	}
+	key := ImagePullSecretParamKeyAt(pullSecretIndex)
+	if pullSecret != "" && HelmParameterValue(manifest, key) == pullSecret && !hasStrayPullSecretParams(source, key) {
+		return changed, nil
+	}
+	helm, _ := source["helm"].(map[string]any)
+	params, _ := helm["parameters"].([]any)
+	for _, p := range params {
+		param, _ := p.(map[string]any)
+		name, _ := param["name"].(string)
+		if imagePullSecretParamPattern.MatchString(name) && name != key {
+			removed, _ := removeHelmParameter(source, name)
+			changed = changed || removed
+		}
+	}
+	if pullSecret == "" {
+		removed, _ := removeHelmParameter(source, key)
+		return changed || removed, nil
+	}
+	updated, err := upsertHelmParameter(source, key, pullSecret)
+	if err != nil {
+		return false, err
+	}
+	return changed || updated, nil
+}
+
+// hasStrayPullSecretParams 是否存在注入索引之外的平台拉取凭证参数
+func hasStrayPullSecretParams(source map[string]any, key string) bool {
+	helm, _ := source["helm"].(map[string]any)
+	params, _ := helm["parameters"].([]any)
+	for _, p := range params {
+		param, _ := p.(map[string]any)
+		name, _ := param["name"].(string)
+		if imagePullSecretParamPattern.MatchString(name) && name != key {
+			return true
+		}
+	}
+	return false
+}
+
+// ArgoCD may hide a missing app as 403 if the project is not specified.
+func (c *Client) HasApplication(ctx context.Context, name string, project string) (bool, error) {
+	if _, err := c.GetApplicationInProject(ctx, name, project); err != nil {
 		if errors.Is(err, ErrApplicationNotFound) {
 			return false, nil
 		}
@@ -460,30 +715,29 @@ type ApplicationStatus struct {
 	Sync   string   `json:"sync"`
 }
 
-type applicationResponse struct {
-	Status struct {
-		Summary struct {
-			Images []string `json:"images"`
-		} `json:"summary"`
-		Health struct {
-			Status string `json:"status"`
-		} `json:"health"`
-		Sync struct {
-			Status string `json:"status"`
-		} `json:"sync"`
-	} `json:"status"`
+func StatusFromApplication(app map[string]any) *ApplicationStatus {
+	status, _ := app["status"].(map[string]any)
+	health, _ := status["health"].(map[string]any)
+	sync, _ := status["sync"].(map[string]any)
+	healthStatus, _ := health["status"].(string)
+	syncStatus, _ := sync["status"].(string)
+	summary, _ := status["summary"].(map[string]any)
+	images, _ := summary["images"].([]any)
+	out := &ApplicationStatus{Health: orUnknown(healthStatus), Sync: orUnknown(syncStatus)}
+	for _, image := range images {
+		if ref, ok := image.(string); ok {
+			out.Images = append(out.Images, ref)
+		}
+	}
+	return out
 }
 
 func (c *Client) GetApplicationStatus(ctx context.Context, name string) (*ApplicationStatus, error) {
-	var app applicationResponse
-	if err := c.do(ctx, http.MethodGet, appPath(name), nil, &app); err != nil {
+	app, err := c.GetApplication(ctx, name)
+	if err != nil {
 		return nil, err
 	}
-	return &ApplicationStatus{
-		Images: app.Status.Summary.Images,
-		Health: orUnknown(app.Status.Health.Status),
-		Sync:   orUnknown(app.Status.Sync.Status),
-	}, nil
+	return StatusFromApplication(app), nil
 }
 
 // ApplicationSummary 是应用列表的精简视图
@@ -607,6 +861,72 @@ func (c *Client) SyncApplication(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodPost, appPath(name)+"/sync", map[string]any{}, nil)
 }
 
+func (c *Client) SyncApplicationInProject(ctx context.Context, name, project string) error {
+	body, err := json.Marshal(map[string]string{"project": project})
+	if err != nil {
+		return err
+	}
+	return c.writeOnce(ctx, http.MethodPost, appPath(name)+"/sync", body)
+}
+
+const SyncRequestInfo = "unideploy.sync-request"
+
+func ApplicationHasSyncRequest(live map[string]any, requestID string) bool {
+	_, observed := ApplicationSyncRequestPhase(live, requestID)
+	return observed || syncRequestMatches(live["operation"], requestID)
+}
+
+func ApplicationSyncRequestPhase(live map[string]any, requestID string) (string, bool) {
+	status, _ := live["status"].(map[string]any)
+	state, _ := status["operationState"].(map[string]any)
+	phase, _ := state["phase"].(string)
+	return phase, syncRequestMatches(state["operation"], requestID)
+}
+
+func syncRequestMatches(raw any, requestID string) bool {
+	if requestID == "" {
+		return false
+	}
+	operation, _ := raw.(map[string]any)
+	infos, _ := operation["info"].([]any)
+	matched := false
+	for _, rawInfo := range infos {
+		info, _ := rawInfo.(map[string]any)
+		if info["name"] != SyncRequestInfo {
+			continue
+		}
+		if matched || info["value"] != requestID {
+			return false
+		}
+		matched = true
+	}
+	return matched
+}
+
+func (c *Client) SyncApplicationTracked(ctx context.Context, name, project, requestID string) error {
+	body, err := json.Marshal(map[string]any{"project": project, "infos": []map[string]string{{"name": SyncRequestInfo, "value": requestID}}})
+	if err != nil {
+		return err
+	}
+	return c.writeOnce(ctx, http.MethodPost, appPath(name)+"/sync", body)
+}
+
+// A timeout may hide an accepted write; the caller must read back instead of resending.
+func (c *Client) writeOnce(ctx context.Context, method, path string, body []byte) error {
+	start := time.Now()
+	err := c.withoutRedirects().doOnce(ctx, method, path, body, nil)
+	metrics.ObserveExternalCall("argocd", time.Since(start).Seconds(), err != nil)
+	return err
+}
+
+func (c *Client) withoutRedirects() *Client {
+	h := *c.http
+	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	copy := *c
+	copy.http = &h
+	return &copy
+}
+
 func (c *Client) RollbackApplication(ctx context.Context, name string, historyID int) error {
 	body := map[string]any{"id": historyID}
 	return c.do(ctx, http.MethodPost, appPath(name)+"/rollback", body, nil)
@@ -668,8 +988,23 @@ func firstNonEmpty(values ...string) string {
 }
 
 func (c *Client) GetResourceTree(ctx context.Context, name string) ([]ResourceNode, error) {
+	return c.GetResourceTreeInProject(ctx, name, "", "")
+}
+
+func (c *Client) GetResourceTreeInProject(ctx context.Context, name, project, appNamespace string) ([]ResourceNode, error) {
+	path := appPath(name) + "/resource-tree"
+	query := url.Values{}
+	if project != "" {
+		query.Set("project", project)
+	}
+	if appNamespace != "" {
+		query.Set("appNamespace", appNamespace)
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
 	var tree resourceTreeResponse
-	if err := c.do(ctx, http.MethodGet, appPath(name)+"/resource-tree", nil, &tree); err != nil {
+	if err := c.withoutRedirects().do(ctx, http.MethodGet, path, nil, &tree); err != nil {
 		return nil, err
 	}
 	nodes := make([]ResourceNode, 0, len(tree.Nodes))

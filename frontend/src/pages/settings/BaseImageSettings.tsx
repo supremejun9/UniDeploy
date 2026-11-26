@@ -12,6 +12,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -93,8 +94,13 @@ export default function BaseImageSettingsPage() {
     {
       title: '镜像地址',
       dataIndex: 'image_ref',
-      ellipsis: true,
-      render: (v: string) => <Typography.Text code copyable>{v}</Typography.Text>,
+      width: 360,
+      ellipsis: { showTitle: false },
+      render: (v: string) => (
+        <Tooltip title={v}>
+          <Typography.Text code copyable>{v}</Typography.Text>
+        </Tooltip>
+      ),
     },
     {
       title: '备注',
@@ -203,7 +209,7 @@ export default function BaseImageSettingsPage() {
         confirmLoading={saveMutation.isPending}
         okText={editing ? '保存' : '创建'}
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
         width={560}
       >
         <Form form={form} layout="vertical" autoComplete="off">

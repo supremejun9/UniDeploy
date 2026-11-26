@@ -16,7 +16,9 @@ export default function OAuthCallbackPage() {
 
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ''))
     const errorParam = params.get('error')
-    const userJSON = params.get('user')
+    if (window.location.hash) {
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+    }
 
     if (errorParam) {
       setError(errorParam)
@@ -24,15 +26,7 @@ export default function OAuthCallbackPage() {
     }
 
     const finish = async () => {
-      // SSO 会话凭证已在回调响应的 Set-Cookie（HttpOnly）中下发；
-      // fragment 只携带展示用用户信息，权限列表随后台 profile 刷新
-      if (userJSON) {
-        try {
-          setAuth(JSON.parse(userJSON))
-        } catch {
-          /* 用户信息解析失败则完全依赖 profile */
-        }
-      }
+      // SSO 会话凭证已在回调响应的 Set-Cookie（HttpOnly）中下发，用户与权限一律读 profile
       try {
         const profile = await fetchProfile()
         setAuth(profile.user, profile.permissions)

@@ -14,6 +14,8 @@ const (
 	StepStatusPending  = "pending"
 	StepStatusApproved = "approved"
 	StepStatusRejected = "rejected"
+	StepStatusExpired  = "expired"
+	StepStatusSkipped  = "skipped"
 
 	StepModeAny = "any"
 	StepModeAll = "all"

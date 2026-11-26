@@ -70,11 +70,16 @@ func (d *recordingDialer) dialed() []string {
 	return append([]string(nil), d.addrs...)
 }
 
-// isolate 每个用例独立的守卫状态：空 allowlist + 指定 resolver + 记录型拨号器
+// isolate 每个用例独立的守卫状态：空 allowlist + 指定 resolver + 记录型拨号器。
+// 同时清空出口代理环境变量：守卫的代理豁免按环境变量取地址，宿主机若配置了
+// HTTP_PROXY（如开发机代理），未隔离会让用例流量被代理劫持或误触豁免
 func isolate(t *testing.T, r Resolver) *recordingDialer {
 	t.Helper()
 	if r == nil {
 		r = newFakeResolver(nil)
+	}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(key, "")
 	}
 	d := &recordingDialer{}
 	t.Cleanup(SetAllowlistForTest(nil))
@@ -474,5 +479,25 @@ func TestClientAllowlistedHostnameDial(t *testing.T) {
 	_ = resp.Body.Close()
 	if got := d.dialed(); len(got) != 1 || got[0] != net.JoinHostPort("10.0.0.5", port) {
 		t.Fatalf("allowlist 主机名应直拨解析出的 IP，实际 %v", got)
+	}
+}
+
+// TestGuardedDialProxyBypassIsAddrExact 代理豁免按 host:port 精确匹配回归：
+// 代理落在环回/内网主机上时，同主机其他端口的直拨不得跟着绕过守卫
+// （否则等于对该主机整机的 SSRF 放行）；精确等于代理地址的拨号才豁免
+func TestGuardedDialProxyBypassIsAddrExact(t *testing.T) {
+	d := isolate(t, nil)
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:59999")
+
+	if _, err := guardedDialContext(context.Background(), "tcp", "127.0.0.1:5432"); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("代理主机其他端口的直拨应被守卫拦截，实际 %v", err)
+	}
+	if got := d.dialed(); len(got) != 0 {
+		t.Fatalf("拦截时不得发起拨号，实际 %v", got)
+	}
+
+	_, _ = guardedDialContext(context.Background(), "tcp", "127.0.0.1:59999")
+	if got := d.dialed(); len(got) != 1 || got[0] != "127.0.0.1:59999" {
+		t.Fatalf("精确等于代理地址的拨号应豁免，实际 %v", got)
 	}
 }

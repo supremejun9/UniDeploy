@@ -45,5 +45,11 @@ func RenderApplicationMap(spec ApplicationSpec) (map[string]any, error) {
 	if err := yaml.Unmarshal(manifest, &out); err != nil {
 		return nil, fmt.Errorf("解析渲染后的 Application 失败: %w", err)
 	}
+	// 差异免管规则为任意 JSON 形态，程序化注入比模板内 range 更可靠
+	if len(spec.IgnoreDifferences) > 0 {
+		if specMap, ok := out["spec"].(map[string]any); ok {
+			specMap["ignoreDifferences"] = spec.IgnoreDifferences
+		}
+	}
 	return out, nil
 }

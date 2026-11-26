@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/unideploy/unideploy/internal/model"
 )
 
 func TestRoleManagement(t *testing.T) {
@@ -139,6 +141,46 @@ func TestRoleManagement(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRoleChangesVisibleAcrossReplicas(t *testing.T) {
+	first := newTestServer(t)
+	second := newTestServer(t)
+	user := model.User{Username: "role-replica-user", Role: model.RoleDeveloper}
+	if err := testDB.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	token, err := testJWT.Generate(user.ID, user.Username, user.Role, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := model.Role{Name: "role-replica-viewer", Permissions: model.StringList{model.PermUsersView}}
+	if err := testDB.Create(&role).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/users/" + user.ID
+	requireEnvelope(t, doRequest(t, first, http.MethodGet, "/api/v1/users", token, nil), http.StatusForbidden, 40301)
+	requireEnvelope(t, doRequest(t, second, http.MethodGet, "/api/v1/users", token, nil), http.StatusForbidden, 40301)
+	requireEnvelope(t, doRequest(t, first, http.MethodPut, path+"/roles", adminTok, map[string]any{
+		"roles": []string{role.Name, model.RoleDeveloper},
+	}), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, second, http.MethodGet, "/api/v1/users", token, nil), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, first, http.MethodPut, "/api/v1/roles/"+role.ID, adminTok, map[string]any{
+		"name":        role.Name,
+		"permissions": []string{model.PermApplicationsView},
+	}), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, second, http.MethodGet, "/api/v1/users", token, nil), http.StatusForbidden, 40301)
+	requireEnvelope(t, doRequest(t, first, http.MethodPut, path+"/role", adminTok, map[string]any{
+		"role": model.RoleDeveloper,
+	}), http.StatusOK, 0)
+	var links []model.UserRole
+	if err := testDB.Preload("Role").Find(&links, "user_id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 1 || links[0].Role == nil || links[0].Role.Name != model.RoleDeveloper {
+		t.Fatalf("单角色更新必须替换显式分配，实际 %+v", links)
+	}
+	requireEnvelope(t, doRequest(t, first, http.MethodDelete, "/api/v1/roles/"+role.ID, adminTok, nil), http.StatusOK, 0)
 }
 
 func TestArtifactRepository(t *testing.T) {

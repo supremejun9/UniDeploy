@@ -1,0 +1,154 @@
+package database
+
+import (
+	"github.com/unideploy/unideploy/internal/model"
+	"gorm.io/gorm"
+)
+
+// 内置 seed 模板正文：固化已验证的构建实践——多阶段、RUNTIME_ARG 全局声明
+// （FROM 仅消费全局 ARG）、Maven/缓存挂载、运行时参数 ARG 注入。
+// 参数经 build-arg 覆盖，模板保存时可升级出 v2+
+const (
+	seedTemplateJavaSpringboot = `# 平台托管模板 java-springboot：Spring Boot 单模块 jar
+ARG SERVER_PORT
+ARG JAVA_OPTS
+ARG BUILD_BASE_IMAGE
+ARG RUNTIME_BASE_IMAGE
+FROM ${BUILD_BASE_IMAGE} AS build
+WORKDIR /workspace
+COPY pom.xml .
+RUN --mount=type=cache,target=/root/.m2 mvn -f pom.xml -B -U -Dmaven.test.skip=true dependency:go-offline
+COPY src ./src
+RUN --mount=type=cache,target=/root/.m2 mvn -f pom.xml -B -U -Dmaven.test.skip=true clean package \
+    && mkdir -p /app \
+    && cp target/*.jar /app/app.jar
+
+FROM ${RUNTIME_BASE_IMAGE}
+ARG SERVER_PORT=8080
+ARG JAVA_OPTS=""
+ENV SERVER_PORT=${SERVER_PORT} JAVA_OPTS=${JAVA_OPTS}
+COPY --from=build /app/app.jar /app/app.jar
+EXPOSE ${SERVER_PORT}
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]`
+
+	seedTemplateJavaMultiModule = `# 平台托管模板 java-multi-module：Maven 多模块（构建命令参数化）
+ARG BUILD_COMMAND
+ARG SERVER_PORT
+ARG JAVA_OPTS
+ARG BUILD_BASE_IMAGE
+ARG RUNTIME_BASE_IMAGE
+FROM ${BUILD_BASE_IMAGE} AS build
+WORKDIR /workspace
+COPY pom.xml .
+RUN --mount=type=cache,target=/root/.m2 mvn -f pom.xml -B -U -Dmaven.test.skip=true dependency:go-offline
+COPY . .
+RUN --mount=type=cache,target=/root/.m2 sh -c "${BUILD_COMMAND}"
+
+FROM ${RUNTIME_BASE_IMAGE}
+ARG SERVER_PORT=8080
+ARG JAVA_OPTS=""
+ENV SERVER_PORT=${SERVER_PORT} JAVA_OPTS=${JAVA_OPTS}
+COPY --from=build /app/app.jar /app/app.jar
+EXPOSE ${SERVER_PORT}
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]`
+
+	seedTemplateJavaWar = `# 平台托管模板 java-war：WAR 包部署到 Servlet 容器
+ARG BUILD_COMMAND
+ARG BUILD_BASE_IMAGE
+ARG RUNTIME_BASE_IMAGE
+FROM ${BUILD_BASE_IMAGE} AS build
+WORKDIR /workspace
+COPY pom.xml .
+RUN --mount=type=cache,target=/root/.m2 mvn -f pom.xml -B -U -Dmaven.test.skip=true dependency:go-offline
+COPY . .
+RUN --mount=type=cache,target=/root/.m2 sh -c "${BUILD_COMMAND}"
+
+FROM ${RUNTIME_BASE_IMAGE}
+COPY --from=build /app/app.war /usr/local/tomcat/webapps/ROOT.war
+EXPOSE 8080`
+
+	seedTemplateNodeFrontend = `# 平台托管模板 node-frontend：Node 构建产物由 Nginx 托管
+ARG BUILD_COMMAND
+ARG OUTPUT_DIR
+ARG BUILD_BASE_IMAGE
+ARG RUNTIME_BASE_IMAGE
+FROM ${BUILD_BASE_IMAGE} AS build
+WORKDIR /workspace
+COPY package.json package-lock.json* ./
+RUN --mount=type=cache,target=/root/.npm npm ci || npm install
+COPY . .
+RUN sh -c "${BUILD_COMMAND}"
+
+FROM ${RUNTIME_BASE_IMAGE}
+ARG OUTPUT_DIR=dist
+COPY --from=build /workspace/${OUTPUT_DIR} /usr/share/nginx/html
+EXPOSE 80`
+)
+
+// builtinBuildTemplates 内置模板清单（seed 与一致性测试共用）
+func builtinBuildTemplates() []model.BuildTemplate {
+	return []model.BuildTemplate{
+		{
+			Name:     "java-springboot",
+			Category: "java-springboot",
+			Content:  seedTemplateJavaSpringboot,
+			ParamsSchema: []model.BuildTemplateParam{
+				{Name: "SERVER_PORT", Description: "应用监听端口", Default: "8080"},
+				{Name: "JAVA_OPTS", Description: "JVM 启动参数，如 -Xms512m -Xmx2g"},
+			},
+			IsBuiltin: true,
+			Remarks:   "内置：Spring Boot 单模块 jar（Maven 缓存 + 双基础镜像）",
+		},
+		{
+			Name:     "java-multi-module",
+			Category: "java-multi-module",
+			Content:  seedTemplateJavaMultiModule,
+			ParamsSchema: []model.BuildTemplateParam{
+				{Name: "BUILD_COMMAND", Description: "Maven 构建命令，须把启动 jar 复制到 /app/app.jar，如 mvn -B -Dmaven.test.skip=true -pl web -am package && cp web/target/*.jar /app/app.jar", Required: true},
+				{Name: "SERVER_PORT", Description: "应用监听端口", Default: "8080"},
+				{Name: "JAVA_OPTS", Description: "JVM 启动参数"},
+			},
+			IsBuiltin: true,
+			Remarks:   "内置：Maven 多模块（构建命令参数化）",
+		},
+		{
+			Name:     "java-war",
+			Category: "java-war",
+			Content:  seedTemplateJavaWar,
+			ParamsSchema: []model.BuildTemplateParam{
+				{Name: "BUILD_COMMAND", Description: "Maven 构建命令，须把 WAR 复制到 /app/app.war，如 mvn -B -Dmaven.test.skip=true package && cp target/*.war /app/app.war", Required: true},
+			},
+			IsBuiltin: true,
+			Remarks:   "内置：WAR 部署到 Servlet 容器（运行镜像为 Tomcat）",
+		},
+		{
+			Name:     "node-frontend",
+			Category: "node-frontend",
+			Content:  seedTemplateNodeFrontend,
+			ParamsSchema: []model.BuildTemplateParam{
+				{Name: "BUILD_COMMAND", Description: "前端构建命令，如 npm run build", Required: true},
+				{Name: "OUTPUT_DIR", Description: "构建产物目录（相对仓库根）", Default: "dist"},
+			},
+			IsBuiltin: true,
+			Remarks:   "内置：前端产物由 Nginx 托管",
+		},
+	}
+}
+
+// SeedBuildTemplates 启动时写入/回填内置构建模板（按名 First-OrCreate，
+// 不覆盖既有内容——用户改动后以库内版本为准）。IsBuiltin=true 不可删除
+func SeedBuildTemplates(db *gorm.DB) error {
+	seed := builtinBuildTemplates()
+	for i := range seed {
+		tmpl := seed[i]
+		var existing model.BuildTemplate
+		err := db.Where("name = ?", tmpl.Name).First(&existing).Error
+		if err == nil {
+			continue
+		}
+		if err := db.Create(&tmpl).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}

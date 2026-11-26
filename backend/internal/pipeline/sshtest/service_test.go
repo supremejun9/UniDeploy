@@ -29,7 +29,7 @@ func validSSHTestConfig() model.JSONMap {
 }
 
 func newProbeService(cs *fake.Clientset, pollInterval time.Duration) *Service {
-	svc := NewService(native.NewClientWithClientset("test-ns", cs))
+	svc := NewService(native.NewClientWithClientset("test-ns", cs), "registry.example.test/tasks/alpine:test")
 	svc.pollInterval = pollInterval
 	return svc
 }

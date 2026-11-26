@@ -58,7 +58,7 @@ func (h *WebhookHandler) ArgoCD(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"code": 40001, "message": err.Error()})
 		return
 	}
-	_, handled, err := h.svc.HandleArgoCDStatusChange(c.Request.Context(), event.Application, event.Health, event.Sync)
+	_, handled, err := h.svc.HandleArgoCDStatusChange(c.Request.Context(), event.Application)
 	if err != nil {
 		logger.L.Warn("处理 ArgoCD Webhook 失败",
 			zap.String("application", event.Application),
@@ -71,7 +71,7 @@ func (h *WebhookHandler) ArgoCD(c *gin.Context) {
 		return
 	}
 	if !handled {
-		logger.L.Info("ArgoCD Webhook 无匹配的进行中部署",
+		logger.L.Info("ArgoCD Webhook 未推进部署状态",
 			zap.String("application", event.Application),
 			zap.String("health", event.Health),
 			zap.String("sync", event.Sync),

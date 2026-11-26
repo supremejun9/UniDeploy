@@ -1,5 +1,7 @@
 import { useSearchParams } from 'react-router-dom'
-import { Tabs } from 'antd'
+import { Alert, Tabs } from 'antd'
+import { CloudUploadOutlined, CodeOutlined } from '@ant-design/icons'
+import { updateRecordFilters } from '../utils/params'
 import PageHeader from '../components/ui/PageHeader'
 import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -16,25 +18,43 @@ export default function RecordsPage() {
 
   const items = [
     ...(canBuilds
-      ? [{ key: 'builds', label: '构建记录', children: <PipelineConsolePage embedded /> }]
+      ? [
+          {
+            key: 'builds' as const,
+            icon: <CodeOutlined />,
+            label: '构建记录',
+            children: <PipelineConsolePage embedded />,
+          },
+        ]
       : []),
     ...(canDeploys
-      ? [{ key: 'deploys', label: '部署记录', children: <DeploymentHistoryPage embedded /> }]
+      ? [
+          {
+            key: 'deploys' as const,
+            icon: <CloudUploadOutlined />,
+            label: '部署记录',
+            children: <DeploymentHistoryPage embedded />,
+          },
+        ]
       : []),
   ]
   const requested = searchParams.get('tab') ?? 'builds'
-  const activeKey = items.some((i) => i.key === requested) ? requested : (items[0]?.key ?? 'builds')
+  const activeKey = items.find((item) => item.key === requested)?.key ?? items[0]?.key
   const onTabChange = (key: string) => {
-    // 仅改 tab 键，保留子页面各自的筛选参数（status/start_time 等）
-    const next = new URLSearchParams(searchParams)
+    if (!activeKey) return
+    const next = updateRecordFilters(searchParams, activeKey, {}, true)
     next.set('tab', key)
-    setSearchParams(next, { replace: true })
+    setSearchParams(next)
   }
 
   return (
-    <div>
-      <PageHeader title="发布记录" subtitle="构建与部署全链路记录检索" />
-      <Tabs activeKey={activeKey} onChange={onTabChange} items={items} />
+    <div className="ud-records">
+      <PageHeader title="发布记录" subtitle="追踪构建与部署，定位失败并继续处理。" />
+      {activeKey ? (
+        <Tabs activeKey={activeKey} onChange={onTabChange} items={items} destroyOnHidden />
+      ) : (
+        <Alert type="info" showIcon message="当前账号没有查看构建或部署记录的权限。" />
+      )}
     </div>
   )
 }

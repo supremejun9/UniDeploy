@@ -10,10 +10,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,9 +27,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/model"
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 )
 
 func tkInt32Ptr(i int32) *int32 { return &i }
@@ -119,23 +124,96 @@ type fakeK8s struct {
 	server      *httptest.Server
 	mu          sync.Mutex
 	deployments []appsv1.Deployment
+	secrets     map[types.NamespacedName]*corev1.Secret
 }
 
 func (f *fakeK8s) snapshot() []appsv1.Deployment {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]appsv1.Deployment, len(f.deployments))
-	copy(out, f.deployments)
-	return out
+	return f.snapshotLocked()
+}
+
+func (f *fakeK8s) pullSecret(namespace, name string) *corev1.Secret {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.secrets[types.NamespacedName{Namespace: namespace, Name: name}].DeepCopy()
 }
 
 func startFakeK8sWithDeployments(t *testing.T, deps ...*appsv1.Deployment) *fakeK8s {
 	t.Helper()
-	f := &fakeK8s{}
+	f := &fakeK8s{secrets: make(map[types.NamespacedName]*corev1.Secret)}
+	namespaces := make(map[string]bool)
 	for _, d := range deps {
-		f.deployments = append(f.deployments, *d)
+		f.deployments = append(f.deployments, *d.DeepCopy())
+		namespaces[d.Namespace] = true
+	}
+	writeJSON := func(w http.ResponseWriter, status int, value any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(value)
+	}
+	notFound := func(w http.ResponseWriter) {
+		writeJSON(w, http.StatusNotFound, metav1.Status{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+			Status:   metav1.StatusFailure, Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound,
+		})
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/namespaces/{namespace}", func(w http.ResponseWriter, r *http.Request) {
+		namespace := r.PathValue("namespace")
+		if !namespaces[namespace] {
+			notFound(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, corev1.Namespace{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+			ObjectMeta: metav1.ObjectMeta{Name: namespace},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/namespaces/{namespace}/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		secret := f.pullSecret(r.PathValue("namespace"), r.PathValue("name"))
+		if secret == nil {
+			notFound(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, secret)
+	})
+	writeSecret := func(w http.ResponseWriter, r *http.Request) {
+		namespace := r.PathValue("namespace")
+		if !namespaces[namespace] {
+			notFound(w)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var secret corev1.Secret
+		if _, _, err := scheme.Codecs.UniversalDeserializer().Decode(body, nil, &secret); err != nil || secret.Namespace != namespace || secret.Name == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		secret.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
+		key := types.NamespacedName{Namespace: namespace, Name: secret.Name}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		status := http.StatusCreated
+		if r.Method == http.MethodPut {
+			if r.PathValue("name") != secret.Name || f.secrets[key] == nil {
+				notFound(w)
+				return
+			}
+			status = http.StatusOK
+		} else if f.secrets[key] != nil {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		f.secrets[key] = &secret
+		writeJSON(w, status, &secret)
+	}
+	mux.HandleFunc("POST /api/v1/namespaces/{namespace}/secrets", writeSecret)
+	mux.HandleFunc("PUT /api/v1/namespaces/{namespace}/secrets/{name}", writeSecret)
 	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"major":"1","minor":"29","gitVersion":"v1.29.4"}`))
@@ -187,18 +265,35 @@ func (f *fakeK8s) snapshotLocked() []appsv1.Deployment {
 // ---------------------------------------------------------------------------
 
 type fakeGitLab struct {
-	server   *httptest.Server
-	mu       sync.Mutex
-	files    map[string]string // 仓库内绝对路径 → 内容
-	commits  []string          // 每次 commits API 的 commit_message
-	failAuth bool              // 全部 API 返回 401（认证失败注入）
-	shaSeq   int
+	server           *httptest.Server
+	mu               sync.Mutex
+	files            map[string]string
+	versions         map[string]string
+	commits          []string
+	failAuth         bool
+	branchReadOnly   bool
+	failDeleteCommit bool
+	shaSeq           int
+	committedSHAs    map[string]bool
+	readbackHead     string
+	branchHeads      []string
+	treePageSize     int
+	writeAttempts    int
+	readbackQueries  []string
+}
+
+func (f *fakeGitLab) readbackRequests() (int, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.writeAttempts, slices.Clone(f.readbackQueries)
 }
 
 func (f *fakeGitLab) seed(path, content string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.shaSeq++
 	f.files[path] = content
+	f.versions[path] = fmt.Sprintf("fakesha%06d", f.shaSeq)
 }
 
 // Files 返回当前文件快照
@@ -275,9 +370,43 @@ func parseGitLabPath(path, anchor string) (projectID, rest string, ok bool) {
 	return strings.TrimPrefix(path[:idx], prefix), path[idx+len(anchor):], true
 }
 
+func (f *fakeGitLab) readbackTree(dir string, page int) []map[string]string {
+	prefix := ""
+	if dir != "" {
+		prefix = dir + "/"
+	}
+	children := map[string]string{}
+	for file := range f.files {
+		rel, ok := strings.CutPrefix(file, prefix)
+		if !ok || rel == "" {
+			continue
+		}
+		name, _, isDir := strings.Cut(rel, "/")
+		if isDir {
+			children[name] = "tree"
+		} else {
+			children[name] = "blob"
+		}
+	}
+	names := make([]string, 0, len(children))
+	for name := range children {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	nodes := []map[string]string{}
+	start := (page - 1) * f.treePageSize
+	if start >= len(names) {
+		return nodes
+	}
+	for _, name := range names[start:min(start+f.treePageSize, len(names))] {
+		nodes = append(nodes, map[string]string{"name": name, "path": prefix + name, "type": children[name]})
+	}
+	return nodes
+}
+
 func startFakeGitLab(t *testing.T) *fakeGitLab {
 	t.Helper()
-	f := &fakeGitLab{files: map[string]string{}}
+	f := &fakeGitLab{files: map[string]string{}, versions: map[string]string{}, committedSHAs: map[string]bool{}, treePageSize: 100}
 
 	writeJSON := func(w http.ResponseWriter, status int, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -296,7 +425,43 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			f.mu.Lock()
+			f.writeAttempts++
+			f.mu.Unlock()
+		}
 		if !guard(w) {
+			return
+		}
+		const projectPath = "/api/v4/projects/devops/deploy-templates"
+		const numericRepo = "/api/v4/projects/41/repository/"
+		if r.Method == http.MethodGet && (r.URL.Path == projectPath || strings.HasPrefix(r.URL.Path, numericRepo)) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.readbackQueries = append(f.readbackQueries, r.URL.RequestURI())
+			suffix := strings.TrimPrefix(r.URL.Path, numericRepo)
+			switch {
+			case r.URL.Path == projectPath:
+				writeJSON(w, http.StatusOK, map[string]any{"id": 41, "path_with_namespace": "devops/deploy-templates"})
+			case suffix == "branches/main":
+				head := f.readbackHead
+				if len(f.branchHeads) > 0 {
+					head = f.branchHeads[0]
+					f.branchHeads = f.branchHeads[1:]
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"name": "main", "commit": map[string]string{"id": head}})
+			case strings.HasPrefix(suffix, "commits/") && f.committedSHAs[strings.TrimPrefix(suffix, "commits/")]:
+				writeJSON(w, http.StatusOK, map[string]string{"id": strings.TrimPrefix(suffix, "commits/")})
+			case suffix == "tree" && f.readbackHead != "" && r.URL.Query().Get("ref") == f.readbackHead:
+				page, err := strconv.Atoi(r.URL.Query().Get("page"))
+				if err == nil && page >= 1 && page <= 100 {
+					writeJSON(w, http.StatusOK, f.readbackTree(r.URL.Query().Get("path"), page))
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, nil)
+			default:
+				writeJSON(w, http.StatusNotFound, nil)
+			}
 			return
 		}
 		switch {
@@ -330,8 +495,9 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 			filePath := strings.Trim(rest, "/")
 			f.mu.Lock()
 			content, found := f.files[filePath]
+			version := f.versions[filePath]
 			f.mu.Unlock()
-			if !found {
+			if !found || r.URL.Query().Get("ref") != "main" {
 				writeJSON(w, http.StatusNotFound, map[string]string{"message": "file not found"})
 				return
 			}
@@ -339,6 +505,7 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 				"file_name": filepath.Base(filePath), "file_path": filePath,
 				"size": len(content), "encoding": "base64",
 				"content": base64.StdEncoding.EncodeToString([]byte(content)), "ref": r.URL.Query().Get("ref"),
+				"last_commit_id": version,
 			})
 
 		case strings.Contains(r.URL.Path, "/repository/commits"):
@@ -346,49 +513,69 @@ func startFakeGitLab(t *testing.T) *fakeGitLab {
 				Branch        string `json:"branch"`
 				CommitMessage string `json:"commit_message"`
 				Actions       []struct {
-					Action   string `json:"action"`
-					FilePath string `json:"file_path"`
-					Content  string `json:"content"`
+					Action       string `json:"action"`
+					FilePath     string `json:"file_path"`
+					Content      string `json:"content"`
+					LastCommitID string `json:"last_commit_id"`
 				} `json:"actions"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"message": "bad body"})
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil || body.Branch != "main" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"message": "bad commit request"})
 				return
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			// 原子应用：先整体校验再一次性写入（GitLab commits API 语义）
-			type pending struct {
-				path, content string
-				del           bool
+			if f.branchReadOnly {
+				writeJSON(w, http.StatusForbidden, map[string]string{"message": "read-only branch"})
+				return
 			}
-			ops := make([]pending, 0, len(body.Actions))
+			contents := make(map[string]string, len(body.Actions))
 			for _, a := range body.Actions {
+				version := f.versions[a.FilePath]
+				if (a.Action == "create" && version != "") ||
+					((a.Action == "delete" || a.Action == "update") && (version == "" || a.LastCommitID != version)) {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"message": "file version changed"})
+					return
+				}
 				if a.Action == "delete" {
-					ops = append(ops, pending{path: a.FilePath, del: true})
+					if f.failDeleteCommit {
+						writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "delete commit unavailable"})
+						return
+					}
 					continue
 				}
-				content, decErr := base64.StdEncoding.DecodeString(a.Content)
-				if decErr != nil {
+				content, err := base64.StdEncoding.DecodeString(a.Content)
+				if err != nil {
 					writeJSON(w, http.StatusBadRequest, map[string]string{"message": "bad base64"})
 					return
 				}
-				ops = append(ops, pending{path: a.FilePath, content: string(content)})
-			}
-			for _, op := range ops {
-				if op.del {
-					delete(f.files, op.path)
-				} else {
-					f.files[op.path] = op.content
-				}
+				contents[a.FilePath] = string(content)
 			}
 			f.shaSeq++
 			sha := fmt.Sprintf("fakesha%06d", f.shaSeq)
+			for _, a := range body.Actions {
+				if a.Action == "delete" {
+					delete(f.files, a.FilePath)
+					delete(f.versions, a.FilePath)
+				} else {
+					f.files[a.FilePath] = contents[a.FilePath]
+					f.versions[a.FilePath] = sha
+				}
+			}
+			f.committedSHAs[sha] = true
+			f.readbackHead = sha
 			f.commits = append(f.commits, body.CommitMessage)
 			writeJSON(w, http.StatusCreated, map[string]string{"id": sha})
 
-		case strings.Contains(r.URL.Path, "/repository/branches"):
-			writeJSON(w, http.StatusCreated, map[string]string{"name": "branch"})
+		case strings.Contains(r.URL.Path, "/repository/branches/"):
+			_, branch, _ := parseGitLabPath(r.URL.Path, "/repository/branches/")
+			if r.Method != http.MethodGet || branch != "main" {
+				writeJSON(w, http.StatusNotFound, map[string]string{"message": "branch not found"})
+				return
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"name": branch, "can_push": !f.branchReadOnly})
 
 		case strings.Contains(r.URL.Path, "/merge_requests"):
 			writeJSON(w, http.StatusCreated, map[string]any{
@@ -414,11 +601,23 @@ type fakeArgo struct {
 	mu     sync.Mutex
 	apps   map[string]*argoApp
 	// mode: ok = sync 后 Synced+Healthy；degraded = sync 后 Degraded
-	mode        string
-	createCount int
-	syncCount   int
-	deleteCount int
-	putCount    int
+	mode          string
+	revision      int
+	createCount   int
+	syncCount     int
+	deleteCount   int
+	putCount      int
+	patchCount    int
+	deleteResult  string
+	syncUncertain bool
+	writeAttempts int
+	projectReads  []string
+}
+
+func (f *fakeArgo) readbackRequests() (int, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.writeAttempts, slices.Clone(f.projectReads)
 }
 
 type argoApp struct {
@@ -426,6 +625,39 @@ type argoApp struct {
 	health         string
 	sync           string
 	operationStart string
+	operationInfo  []map[string]string
+	pendingInfo    []map[string]string
+	observedImages []string
+}
+
+func (f *fakeArgo) setObservation(t *testing.T, name, health, syncStatus string, images ...string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	app := f.apps[name]
+	if app == nil {
+		t.Fatalf("fake ArgoCD 中不存在 Application %s", name)
+	}
+	app.health, app.sync = health, syncStatus
+	app.observedImages = append([]string(nil), images...)
+}
+
+func (f *fakeArgo) writeCounts() (creates, puts, patches int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.createCount, f.putCount, f.patchCount
+}
+
+func (f *fakeArgo) setRevision(manifest map[string]any) {
+	f.revision++
+	meta := manifest["metadata"].(map[string]any)
+	meta["resourceVersion"] = fmt.Sprint(f.revision)
+}
+
+func (f *fakeArgo) DeleteCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deleteCount
 }
 
 func (f *fakeArgo) Has(name string) bool {
@@ -498,8 +730,8 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 			for _, app := range f.apps {
 				items = append(items, app.manifest)
 			}
-			f.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+			f.mu.Unlock()
 		case http.MethodPost:
 			var manifest map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&manifest); err != nil {
@@ -514,6 +746,8 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 				writeJSON(w, http.StatusConflict, map[string]string{"message": "application exists"})
 				return
 			}
+			meta["uid"] = fmt.Sprintf("argo-fixture-%d", f.createCount+1)
+			f.setRevision(manifest)
 			f.apps[name] = &argoApp{manifest: manifest, health: "Progressing", sync: "OutOfSync"}
 			f.createCount++
 			writeJSON(w, http.StatusCreated, manifest)
@@ -523,76 +757,140 @@ func startFakeArgo(t *testing.T, mode string) *fakeArgo {
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
-		if strings.HasSuffix(rest, "/sync") {
-			name := strings.TrimSuffix(rest, "/sync")
-			f.mu.Lock()
-			app, ok := f.apps[name]
-			if !ok {
-				f.mu.Unlock()
-				writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		name := strings.TrimSuffix(rest, "/sync")
+		app := f.apps[name]
+		project := r.URL.Query().Get("project")
+		if r.Method == http.MethodGet && name == rest {
+			f.projectReads = append(f.projectReads, project)
+		}
+		var actualProject any
+		if app != nil {
+			spec, _ := app.manifest["spec"].(map[string]any)
+			actualProject = spec["project"]
+		}
+		if r.Method == http.MethodDelete {
+			f.deleteCount++
+		}
+		if app == nil || (project != "" && project != actualProject) {
+			if f.mode == "hide403" && project == "" {
+				writeJSON(w, http.StatusForbidden, map[string]any{"code": 7, "message": "permission denied"})
+				return
+			}
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": 5, "message": "application not found"})
+			return
+		}
+		if name != rest {
+			var request struct {
+				Project string              `json:"project"`
+				Infos   []map[string]string `json:"infos"`
+			}
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil {
+				writeJSON(w, http.StatusBadRequest, nil)
+				return
+			}
+			if request.Project != "" && (request.Project != actualProject || len(request.Infos) != 1 ||
+				request.Infos[0]["name"] != "unideploy.sync-request" || request.Infos[0]["value"] == "") {
+				writeJSON(w, http.StatusBadRequest, nil)
 				return
 			}
 			f.syncCount++
 			app.operationStart = time.Now().UTC().Format(time.RFC3339Nano)
+			app.health, app.sync = "Healthy", "Synced"
 			if f.mode == "degraded" {
-				app.health, app.sync = "Degraded", "Synced"
-			} else {
-				app.health, app.sync = "Healthy", "Synced"
+				app.health = "Degraded"
 			}
-			f.mu.Unlock()
-			writeJSON(w, http.StatusOK, map[string]string{})
-			return
-		}
-		name := rest
-		f.mu.Lock()
-		app, ok := f.apps[name]
-		if !ok {
-			f.mu.Unlock()
-			// hide403 模拟真实 ArgoCD RBAC：不存在的应用 DELETE/无 project 的 GET 返回
-			// 隐藏存在性的 403，显式 ?project= 的 GET 才返回 404
-			if f.mode == "hide403" && (r.Method == http.MethodDelete || (r.Method == http.MethodGet && r.URL.Query().Get("project") == "")) {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "permission denied", "code": 7, "message": "permission denied"})
+			if f.syncUncertain {
+				app.pendingInfo = request.Infos
+				writeJSON(w, http.StatusGatewayTimeout, nil)
 				return
 			}
-			writeJSON(w, http.StatusNotFound, map[string]string{"message": "application not found"})
+			app.operationInfo = request.Infos
+			writeJSON(w, http.StatusOK, map[string]string{})
 			return
 		}
 		switch r.Method {
 		case http.MethodGet:
-			manifest := app.manifest
-			health, syncStatus, operationStart := app.health, app.sync, app.operationStart
-			f.mu.Unlock()
-			out, _ := json.Marshal(manifest)
-			var m map[string]any
-			_ = json.Unmarshal(out, &m)
+			m := make(map[string]any, len(app.manifest)+1)
+			for k, v := range app.manifest {
+				m[k] = v
+			}
 			m["status"] = map[string]any{
-				"health":         map[string]any{"status": health},
-				"sync":           map[string]any{"status": syncStatus},
-				"operationState": map[string]any{"phase": "Succeeded", "startedAt": operationStart},
+				"health":  map[string]any{"status": app.health},
+				"sync":    map[string]any{"status": app.sync},
+				"summary": map[string]any{"images": app.observedImages},
+				"operationState": map[string]any{
+					"phase": "Succeeded", "startedAt": app.operationStart,
+					"operation": map[string]any{"info": app.operationInfo},
+				},
 			}
 			writeJSON(w, http.StatusOK, m)
-		case http.MethodPut:
-			var manifest map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&manifest); err != nil {
-				f.mu.Unlock()
-				writeJSON(w, http.StatusBadRequest, map[string]string{"message": "bad body"})
+		case http.MethodPatch:
+			f.patchCount++
+			var body struct {
+				Patch, PatchType, Project, AppNamespace string
+			}
+			meta, _ := app.manifest["metadata"].(map[string]any)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PatchType != "json" ||
+				project == "" || body.Project != project || meta["namespace"] != body.AppNamespace {
+				writeJSON(w, http.StatusBadRequest, nil)
 				return
 			}
+			patch, err := jsonpatch.DecodePatch([]byte(body.Patch))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, nil)
+				return
+			}
+			original, _ := json.Marshal(app.manifest)
+			patched, err := patch.Apply(original)
+			if err != nil {
+				writeJSON(w, http.StatusConflict, nil)
+				return
+			}
+			var manifest map[string]any
+			if err := json.Unmarshal(patched, &manifest); err != nil {
+				writeJSON(w, http.StatusBadRequest, nil)
+				return
+			}
+			f.setRevision(manifest)
 			app.manifest = manifest
-			f.putCount++
-			f.mu.Unlock()
 			writeJSON(w, http.StatusOK, manifest)
+		case http.MethodPut:
+			f.putCount++
+			writeJSON(w, http.StatusMethodNotAllowed, nil)
 		case http.MethodDelete:
-			delete(f.apps, name)
-			f.deleteCount++
-			f.mu.Unlock()
+			meta, _ := app.manifest["metadata"].(map[string]any)
+			labels, _ := meta["labels"].(map[string]any)
+			if r.URL.Query().Get("cascade") != "false" || (labels["unideploy.io/takeover"] == "true" && project == "") {
+				writeJSON(w, http.StatusBadRequest, nil)
+				return
+			}
+			switch f.deleteResult {
+			case "forbidden":
+				writeJSON(w, http.StatusForbidden, map[string]any{"code": 7, "message": "permission denied"})
+				return
+			case "timeout":
+				delete(f.apps, name)
+				writeJSON(w, http.StatusGatewayTimeout, nil)
+				return
+			case "still-present":
+			default:
+				delete(f.apps, name)
+			}
 			writeJSON(w, http.StatusOK, map[string]string{})
 		default:
-			f.mu.Unlock()
 			writeJSON(w, http.StatusMethodNotAllowed, nil)
 		}
 	})
-	f.server = httptest.NewServer(mux)
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			f.mu.Lock()
+			f.writeAttempts++
+			f.mu.Unlock()
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(f.server.Close)
 	return f
 }
@@ -620,7 +918,11 @@ func newTakeoverFixture(t *testing.T, envName string, deps ...*appsv1.Deployment
 
 func newTakeoverFixtureWithMode(t *testing.T, envName, argoMode string, deps ...*appsv1.Deployment) *takeoverFixture {
 	t.Helper()
-	server := newTestServer(t, withDeployGitOpsServices())
+	return newTakeoverFixtureForServer(t, newTestServer(t, withDeployGitOpsServices()), envName, argoMode, deps...)
+}
+
+func newTakeoverFixtureForServer(t *testing.T, server *gin.Engine, envName, argoMode string, deps ...*appsv1.Deployment) *takeoverFixture {
+	t.Helper()
 	fx := &takeoverFixture{
 		server:  server,
 		envName: envName,

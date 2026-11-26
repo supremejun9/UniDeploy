@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
@@ -20,6 +21,8 @@ import (
 	"github.com/unideploy/unideploy/internal/pipeline"
 )
 
+const testShellImage = "registry.example.test/tasks/alpine:test"
+
 func shellTestContext(config model.JSONMap) (*pipeline.TaskContext, *[]string) {
 	logs := &[]string{}
 	tc := &pipeline.TaskContext{
@@ -27,7 +30,6 @@ func shellTestContext(config model.JSONMap) (*pipeline.TaskContext, *[]string) {
 		NodeRunID:      uuid.New(),
 		Node:           &model.PipelineNode{NodeName: "sh-1", NodeType: "shell", PipelineID: "p-1", Config: config},
 		Variables:      map[string]string{},
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(string) {},
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(string, string) {},
@@ -42,7 +44,7 @@ func TestShellJobSpec(t *testing.T) {
 	job := shellJobSpec(shellJobInput{
 		name:       "sh-ut-1",
 		namespace:  native.DefaultNamespace,
-		image:      "alpine:3.20",
+		image:      testShellImage,
 		script:     script,
 		pipelineID: "p-1",
 		runID:      "r-1",
@@ -53,7 +55,7 @@ func TestShellJobSpec(t *testing.T) {
 	}
 
 	c := job.Spec.Template.Spec.Containers[0]
-	if c.Name != shellContainerName || c.Image != "alpine:3.20" {
+	if c.Name != shellContainerName || c.Image != testShellImage {
 		t.Fatalf("容器定义不符: %s %s", c.Name, c.Image)
 	}
 	// 注入面锁定：脚本必须是 Command 数组的独立元素（单参数），任何拼接/拆分都是回归
@@ -91,7 +93,7 @@ func TestShellJobSpec(t *testing.T) {
 func TestShellExecute_MissingScript(t *testing.T) {
 	cs := k8sfake.NewSimpleClientset()
 	client := native.NewClientWithClientset(native.DefaultNamespace, cs)
-	e := NewShellExecutor(client)
+	e := NewShellExecutor(client, testShellImage)
 	tc, _ := shellTestContext(model.JSONMap{"image": "alpine:3.20"})
 
 	err := e.Execute(context.Background(), tc)
@@ -107,16 +109,22 @@ func TestShellExecute_MissingScript(t *testing.T) {
 // TestShellExecute_CreateJobFailure 提交失败时错误上抛且带定位前缀
 func TestShellExecute_CreateJobFailure(t *testing.T) {
 	cs := k8sfake.NewSimpleClientset()
+	var createdImage string
 	cs.PrependReactor("create", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		job := action.(k8stesting.CreateAction).GetObject().(*batchv1.Job)
+		createdImage = job.Spec.Template.Spec.Containers[0].Image
 		return true, nil, errors.New("forbidden: jobs is forbidden")
 	})
 	client := native.NewClientWithClientset(native.DefaultNamespace, cs)
-	e := NewShellExecutor(client)
+	e := NewShellExecutor(client, testShellImage)
 	tc, _ := shellTestContext(model.JSONMap{"script": "echo hi"})
 
 	err := e.Execute(context.Background(), tc)
 	if err == nil || !strings.Contains(err.Error(), "创建脚本 Job 失败") {
 		t.Fatalf("提交失败应上抛带前缀错误: %v", err)
+	}
+	if createdImage != testShellImage {
+		t.Fatalf("未配置 image 时应使用默认镜像 %s, got %s", testShellImage, createdImage)
 	}
 }
 
@@ -126,7 +134,7 @@ func TestShellExecute_CreateJobFailure(t *testing.T) {
 func TestShellExecute_SetsExternalRef(t *testing.T) {
 	cs := k8sfake.NewSimpleClientset()
 	client := native.NewClientWithClientset(native.DefaultNamespace, cs)
-	e := NewShellExecutor(client)
+	e := NewShellExecutor(client, testShellImage)
 	logs := &[]string{}
 	var refMu sync.Mutex
 	externalRef := ""
@@ -136,7 +144,6 @@ func TestShellExecute_SetsExternalRef(t *testing.T) {
 		NodeRunID:      uuid.New(),
 		Node:           &model.PipelineNode{NodeName: "sh-1", NodeType: "shell", PipelineID: "p-1", Config: model.JSONMap{"script": "echo hi", "image": "busybox:1.36"}},
 		Variables:      map[string]string{},
-		ReportStatus:   func(string) {},
 		SetExternalRef: func(ref string) { refMu.Lock(); externalRef = ref; refMu.Unlock() },
 		WriteLog:       func(line string) { *logs = append(*logs, line) },
 		ReportOutput:   func(string, string) {},

@@ -28,6 +28,7 @@ function pendingApproval(expiresAt: string) {
     id: 'ap-1',
     run_id: 'run-1',
     node_run_id: 'rn-approval',
+    attempt: 0,
     status: 'pending' as const,
     approvers: ['admin'],
     approved_by: null,
@@ -48,15 +49,14 @@ function renderNode(status: RunNodeData['status']) {
 }
 
 describe('RunNode 状态样式', () => {
-  it.each(['pending', 'running', 'success', 'failed', 'skipped', 'aborted'] as const)(
-    '%s 状态渲染对应 data-status 与状态文案',
-    (status) => {
-      renderNode(status)
-      const el = screen.getByTestId('dag-run-node')
-      expect(el).toHaveAttribute('data-status', status)
-      expect(el.textContent).toContain(status)
-    },
-  )
+  it.each([
+    ['pending', '等待中'], ['running', '运行中'], ['success', '成功'],
+    ['failed', '失败'], ['skipped', '已跳过'], ['aborted', '已中止'],
+  ] as const)('%s 状态渲染对应 data-status 与中文文案', (status, label) => {
+    renderNode(status)
+    expect(screen.getByTestId('dag-run-node')).toHaveAttribute('data-status', status)
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
 
   it('running 节点带旋转加载图标，success 不带', () => {
     const { container: running } = renderNode('running')
@@ -87,7 +87,7 @@ describe('RunNode 状态样式', () => {
     expect(el.style.borderColor).toContain('225, 29, 72')
   })
 
-  it('点击节点触发回调（打开日志抽屉入口）', () => {
+  it('卡片普通点击可冒泡，由画布处理选中', () => {
     let clicked = false
     const { container } = render(
       <ReactFlowProvider>
@@ -260,11 +260,11 @@ describe('RunNode 状态高亮与悬停快捷操作', () => {
     expect(el.style.borderColor).toContain('217, 119, 6')
   })
 
-  it('hover 快捷操作：默认隐藏、悬停浮现；查看日志回调携带节点 id，失败节点可重试且不冒泡触发节点点击', () => {
+  it('快捷操作传递节点 id，失败节点可重试，且点击不会触发卡片选中', () => {
     const openLog = vi.fn()
     const retryRun = vi.fn()
     let nodeClicked = false
-    const { container } = render(
+    render(
       <ReactFlowProvider>
         <div
           onClick={() => {
@@ -277,11 +277,6 @@ describe('RunNode 状态高亮与悬停快捷操作', () => {
         </div>
       </ReactFlowProvider>,
     )
-    const el = container.querySelector('[data-testid="dag-run-node"]') as HTMLElement
-    const actions = el.querySelector('.ud-run-node-actions') as HTMLElement
-    expect(actions.style.opacity).toBe('0')
-    fireEvent.mouseEnter(el)
-    expect(actions.style.opacity).toBe('1')
     fireEvent.click(screen.getByRole('button', { name: '查看日志' }))
     expect(openLog).toHaveBeenCalledWith('rn-1')
     expect(nodeClicked).toBe(false)

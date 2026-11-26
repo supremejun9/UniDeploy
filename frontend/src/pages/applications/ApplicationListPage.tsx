@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
+import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
   deleteApplication,
@@ -66,9 +66,9 @@ export default function ApplicationListPage() {
   }
   const [searchText, setSearchText] = useState(() => searchParams.get('q') ?? '')
   const [createOpen, setCreateOpen] = useState(false)
-  // 两段式删除确认：Modal 打开时拉取在管 ArgoCD 清单，勾选清理后才删 ArgoCD 侧应用
   const [deleting, setDeleting] = useState<Application | null>(null)
-  const [cleanupArgo, setCleanupArgo] = useState(false)
+  const [cleanupEvidence, setCleanupEvidence] = useState<{ confirmation: string; reason: string } | null>(null)
+  const [historicalSeen, setHistoricalSeen] = useState<string | null>(null)
 
   const { data, isFetching, refetch } = useQuery({
     // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
@@ -101,24 +101,49 @@ export default function ApplicationListPage() {
   })
 
   const {
-    data: managedApps,
+    data: deletionPreview,
     isFetching: managedLoading,
-    isError: managedError,
+    error: managedError,
+    refetch: refetchDeletionPreview,
   } = useQuery({
     queryKey: ['managed-argo-apps', deleting?.id],
     queryFn: () => listManagedArgoApps(deleting!.id),
     enabled: !!deleting,
+    retry: false,
   })
+  const cleanupInProgress = deletionPreview?.in_progress ?? false
+  const hasHistoricalPlan = cleanupInProgress || !!deletionPreview?.confirmation || !!deletionPreview?.items.length
+  const needsVerification = hasHistoricalPlan || (!!deleting && historicalSeen === deleting.id)
+  useEffect(() => {
+    if (deleting && hasHistoricalPlan) setHistoricalSeen(deleting.id)
+  }, [deleting, hasHistoricalPlan])
+  useEffect(() => {
+    if (!managedLoading && !managedError) {
+      setCleanupEvidence((prior) => prior?.confirmation === deletionPreview?.confirmation ? prior : null)
+    }
+  }, [deletionPreview?.confirmation, managedLoading, managedError])
+  const reason = cleanupEvidence?.confirmation === deletionPreview?.confirmation ? cleanupEvidence?.reason.trim() ?? '' : ''
+  const validReason = reason.length > 0 && new TextEncoder().encode(reason).length <= 1000
+  const deleteDisabled = !canDelete || managedLoading || !!managedError || !deletionPreview ||
+    (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || user?.role !== 'admin' || !deletionPreview.confirmation || !validReason))
 
   const deleteMutation = useMutation({
-    mutationFn: ({ id, cleanupArgo: cleanup }: { id: string; cleanupArgo: boolean }) =>
-      deleteApplication(id, cleanup),
+    mutationFn: ({ id, historical }: { id: string; historical?: { confirmation: string; reason: string } }) =>
+      deleteApplication(id, historical),
+    retry: false,
     onSuccess: async () => {
-      message.success('应用已删除')
+      message.success('平台应用记录已删除')
       setDeleting(null)
-      await queryClient.invalidateQueries({ queryKey: ['applications'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['applications'] }),
+        queryClient.invalidateQueries({ queryKey: ['application-deployment-locations'] }),
+      ])
     },
-    onError: (error) => message.error(extractErrorMessage(error)),
+    onError: async (error, { id }) => {
+      message.error(extractErrorMessage(error))
+      setCleanupEvidence((prior) => prior && { ...prior, reason: '' })
+      await queryClient.invalidateQueries({ queryKey: ['managed-argo-apps', id] })
+    },
   })
 
   const counts = data?.status_counts
@@ -201,12 +226,20 @@ export default function ApplicationListPage() {
       dataIndex: 'dockerfile_path',
       width: 120,
       responsive: ['md'],
-      render: (v: string, record: Application) =>
-        record.takeover || !v ? (
-          <span style={{ color: ui.textTertiary }}>未配置</span>
+      render: (v: string, record: Application) => {
+        // 接管放开后与普通应用同源：repo 显路径，template/inline 显来源
+        const text =
+          record.dockerfile_source === 'template'
+            ? '平台模板'
+            : record.dockerfile_source === 'inline'
+              ? '自定义'
+              : v
+        return text ? (
+          <span style={{ ...monoText, color: ui.textSecondary }}>{text}</span>
         ) : (
-          <span style={{ ...monoText, color: ui.textSecondary }}>{v}</span>
-        ),
+          <span style={{ color: ui.textTertiary }}>未配置</span>
+        )
+      },
     },
     {
       title: '运行副本 (Ready)',
@@ -252,7 +285,8 @@ export default function ApplicationListPage() {
                   size="small"
                   icon={<DeleteOutlined />}
                   onClick={() => {
-                    setCleanupArgo(false)
+                    setCleanupEvidence(null)
+                    setHistoricalSeen(null)
                     setDeleting(record)
                   }}
                 >
@@ -405,43 +439,89 @@ export default function ApplicationListPage() {
       <Modal
         title={`删除应用「${deleting?.name ?? ''}」`}
         open={!!deleting}
-        onCancel={() => setDeleting(null)}
-        okText="删除"
+        onCancel={() => { if (!deleteMutation.isPending) setDeleting(null) }}
+        closable={!deleteMutation.isPending}
+        maskClosable={!deleteMutation.isPending}
+        cancelButtonProps={{ disabled: deleteMutation.isPending }}
+        okText={needsVerification ? '核验并收尾' : '仅删除平台记录'}
         okButtonProps={{
           danger: true,
           loading: deleteMutation.isPending,
-          disabled: cleanupArgo && (managedLoading || managedError),
+          disabled: deleteDisabled,
         }}
         onOk={() => {
-          if (!deleting) return
-          deleteMutation.mutate({ id: deleting.id, cleanupArgo })
+          if (!deleting || !deletionPreview || deleteDisabled || deleteMutation.isPending) return
+          deleteMutation.mutate({
+            id: deleting.id,
+            historical: cleanupInProgress ? { confirmation: deletionPreview.confirmation, reason } : undefined,
+          })
         }}
       >
-        <p>软删除后历史部署数据将保留用于审计。</p>
-        {(managedApps?.length ?? 0) > 0 && (
-          <>
-            <Table
-              rowKey={(r) => `${r.name}-${r.environment_id}`}
-              size="small"
-              loading={managedLoading}
-              pagination={false}
-              dataSource={managedApps}
-              columns={[
-                { title: 'ArgoCD Application', dataIndex: 'name' },
-                { title: '部署环境', dataIndex: 'environment_name', width: 160 },
-              ]}
-            />
-          </>
+        <p>历史部署数据将保留用于审计。平台不会删除 ArgoCD 应用、Git 文件或集群工作负载。</p>
+        {needsVerification && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message={cleanupInProgress ? '有未完成的历史清理' : '原清单状态已变化'}
+            description={cleanupInProgress
+              ? '管理员只能按原清单只读核验；证据不足时保留清单，不能改为仅删除平台记录。'
+              : '请关闭弹窗并重新读取原清单，不会自动改为仅删除平台记录。'}
+          />
         )}
-        {managedError && <p role="alert">ArgoCD 应用清单加载失败，请关闭后重试。</p>}
-        <Checkbox
-          disabled={managedLoading || managedError}
-          checked={cleanupArgo}
-          onChange={(e) => setCleanupArgo(e.target.checked)}
-          style={{ marginTop: 12 }}
-        >
-          同时删除对应 ArgoCD 应用（保留集群工作负载）
-        </Checkbox>
+        {deletionPreview?.cleanup_git_files && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message="请先在原接管任务明细核验 ArgoCD 和 Git 清理结果。"
+          />
+        )}
+        {!!deletionPreview?.items.length && (
+          <Table
+            rowKey={(r) => `${r.environment_id}/${r.name}`}
+            size="small"
+            loading={managedLoading}
+            pagination={false}
+            dataSource={deletionPreview.items}
+            columns={[
+              { title: 'ArgoCD Application', dataIndex: 'name' },
+              { title: '环境 / 项目', render: (_, r) => `${r.environment_name || r.environment_id} / ${r.project}` },
+              { title: '清理状态', render: (_, r) => r.state === 'done' ? '已完成' : r.state === 'acknowledged' ? '待核对' : r.state === 'sent' ? '回执未知' : '待清理' },
+            ]}
+          />
+        )}
+        {managedError && (
+          <Alert
+            type="error"
+            showIcon
+            message={`ArgoCD 应用清单加载失败：${extractErrorMessage(managedError)}`}
+            action={(
+              <Button
+                size="small"
+                loading={managedLoading}
+                disabled={deleteMutation.isPending}
+                onClick={() => void refetchDeletionPreview()}
+              >
+                重新读取清单
+              </Button>
+            )}
+          />
+        )}
+        {cleanupInProgress && (user?.role !== 'admin' ? (
+          <p>请联系管理员核验历史清理。</p>
+        ) : deletionPreview?.confirmation ? (
+          <Input.TextArea
+            aria-label="核验依据或工单编号"
+            placeholder="核验依据或工单编号（请勿填写凭据）"
+            value={cleanupEvidence?.confirmation === deletionPreview.confirmation ? cleanupEvidence.reason : ''}
+            onChange={(e) => setCleanupEvidence({ confirmation: deletionPreview.confirmation, reason: e.target.value })}
+            disabled={managedLoading || !!managedError || deleteMutation.isPending}
+            status={reason && !validReason ? 'error' : undefined}
+            rows={2}
+            style={{ marginTop: 12 }}
+          />
+        ) : <p>原清单不可核验，未删除应用。</p>)}
       </Modal>
     </div>
   )

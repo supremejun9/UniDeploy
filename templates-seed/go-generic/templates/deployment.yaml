@@ -25,16 +25,36 @@ spec:
   {{- if hasKey .Values "revisionHistoryLimit" }}
   revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
   {{- end }}
+  {{- /* 滚动发布节奏参数：反推自现网，非 API 默认值必须显式渲染回，
+  否则接管首发布被重置（minReadySeconds→0、progressDeadlineSeconds→600） */}}
+  {{- if hasKey .Values "minReadySeconds" }}
+  minReadySeconds: {{ .Values.minReadySeconds }}
+  {{- end }}
+  {{- if hasKey .Values "progressDeadlineSeconds" }}
+  progressDeadlineSeconds: {{ .Values.progressDeadlineSeconds }}
+  {{- end }}
   {{- /* keys 判空：strategy 默认为 {}（空 map 是 truthy，需显式判空） */}}
   {{- if and .Values.strategy (keys .Values.strategy) }}
   strategy:
     {{- toYaml .Values.strategy | nindent 4 }}
   {{- end }}
+  {{- /* selector 不可变：接管现网时反推出的附加标签（如 version）必须原样渲染，
+  否则首次 sync 因 spec.selector immutable 被 API server 拒绝。
+  selectorOmitApp：Rancher 等发布方的现网 selector 不含 app 键，跳过固定 app 渲染
+  （selector 必须与现网逐键一致） */}}
   selector:
     matchLabels:
+      {{- if not .Values.selectorOmitApp }}
       app: {{ include "unideploy.fullname" . }}
+      {{- end }}
+      {{- with .Values.selectorLabels }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
   template:
     metadata:
+      {{- with .Values.podTemplateName }}
+      name: {{ . }}
+      {{- end }}
       labels:
         app: {{ include "unideploy.fullname" . }}
         {{- with .Values.extraLabels }}

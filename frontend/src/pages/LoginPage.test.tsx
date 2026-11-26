@@ -87,5 +87,6 @@ describe('LoginPage', () => {
     await waitFor(() =>
       expect(screen.getByRole('link', { name: /企业 SSO/ })).toBeInTheDocument(),
     )
+    expect(screen.getByRole('link', { name: /企业 SSO/ })).not.toHaveTextContent('Keycloak')
   })
 })

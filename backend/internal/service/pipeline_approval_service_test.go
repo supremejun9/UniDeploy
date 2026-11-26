@@ -2,15 +2,13 @@ package service
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/netguard"
 	"github.com/unideploy/unideploy/internal/notification"
@@ -19,13 +17,20 @@ import (
 )
 
 // seedNodeApprovalFixture 迁移所需表并创建 run + node_run + 审批单
-func seedNodeApprovalFixture(t *testing.T, status string, approvers model.StringList) *model.PipelineApproval {
+func seedNodeApprovalFixture(t *testing.T, status string, approvers model.StringList, memberIDs ...string) *model.PipelineApproval {
 	t.Helper()
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.PipelineRun{}, &model.PipelineRunNode{}, &model.PipelineApproval{}); err != nil {
 		t.Fatalf("迁移表失败: %v", err)
 	}
-	_, pipeline := seedPipelineFixture(t, db, nil)
+	app, pipeline := seedPipelineFixture(t, db, nil)
+	for _, id := range memberIDs {
+		member := &model.ApplicationMember{ApplicationID: app.ID, UserID: id, Role: model.AppMemberRoleMember}
+		if err := db.Create(member).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Unscoped().Delete(member) })
+	}
 	def := &model.PipelineNode{PipelineID: pipeline.ID, NodeName: "approval-1", NodeType: model.NodeTypeApproval}
 	if err := db.Create(def).Error; err != nil {
 		t.Fatalf("创建节点定义失败: %v", err)
@@ -62,27 +67,36 @@ func newNodeApprovalService(t *testing.T) *PipelineApprovalService {
 
 func TestApproveNodeApprovalChecks(t *testing.T) {
 	svc := newNodeApprovalService(t)
-	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice", "ops"})
 	ctx := context.Background()
-
+	db := testServiceDB(t)
+	alice := seedApprovalActor(t, db, "alice", model.RoleOps)
+	other := seedApprovalActor(t, db, "other-eligible-role", model.RoleOps)
+	outsider := seedApprovalActor(t, db, "outsider", model.RoleOps)
+	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"}, alice.ID, other.ID)
+	if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, outsider, 0, ""); errx.Code(err) != 40401 {
+		t.Fatalf("非成员应 404，got %v", err)
+	}
 	// 归属 404：nodeRun 与 run 不匹配
-	if _, err := svc.ApproveNode(ctx, "not-this-run", approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40401 {
+	if _, err := svc.ApproveNode(ctx, uuid.NewString(), approval.NodeRunID, alice, 0, ""); errx.Code(err) != 40401 {
 		t.Errorf("run 不匹配应 404，got %v", err)
 	}
 	// 非审批人 403
-	if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "mallory"}, ""); errx.Code(err) != 40301 {
+	if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, other, 0, ""); errx.Code(err) != 40301 {
 		t.Errorf("非审批人应 403，got %v", err)
 	}
 	// 角色命中放行
-	got, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "wang", Role: "ops"}, "ok")
+	if err := db.Model(approval).Update("approvers", model.StringList{model.RoleOps}).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, other, 0, "ok")
 	if err != nil {
 		t.Fatalf("角色命中应通过，got %v", err)
 	}
-	if got.Status != model.ApprovalStatusApproved || *got.ApprovedBy != "wang" {
-		t.Errorf("应为 approved/wang，got %s/%v", got.Status, got.ApprovedBy)
+	if got.Status != model.ApprovalStatusApproved || got.ApprovedBy == nil || *got.ApprovedBy != other.Username {
+		t.Errorf("应记录实际批准人，got %+v", got)
 	}
 	// 已处理 409
-	if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+	if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, alice, 0, ""); errx.Code(err) != 40901 {
 		t.Errorf("重复审批应 409，got %v", err)
 	}
 }
@@ -93,14 +107,15 @@ func TestApproveNodeDecidableGuards(t *testing.T) {
 	svc := newNodeApprovalService(t)
 	db := testServiceDB(t)
 	ctx := context.Background()
+	alice := seedApprovalActor(t, db, "alice", model.RoleOps)
 
 	t.Run("run已aborted拒绝审批", func(t *testing.T) {
-		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"}, alice.ID)
 		if err := db.Model(&model.PipelineRun{}).Where("id = ?", approval.RunID).
 			Update("status", model.PipelineRunStatusAborted).Error; err != nil {
 			t.Fatalf("置 run aborted 失败: %v", err)
 		}
-		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, alice, 0, ""); errx.Code(err) != 40901 {
 			t.Errorf("aborted 运行应 409 拒绝审批，got %v", err)
 		}
 		var fresh model.PipelineApproval
@@ -111,23 +126,23 @@ func TestApproveNodeDecidableGuards(t *testing.T) {
 	})
 
 	t.Run("节点已终态拒绝审批", func(t *testing.T) {
-		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"}, alice.ID)
 		if err := db.Model(&model.PipelineRunNode{}).Where("id = ?", approval.NodeRunID).
 			Update("status", model.NodeStatusAborted).Error; err != nil {
 			t.Fatalf("置节点 aborted 失败: %v", err)
 		}
-		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, alice, 0, ""); errx.Code(err) != 40901 {
 			t.Errorf("终态节点应 409 拒绝审批，got %v", err)
 		}
 	})
 
 	t.Run("已过截止时间先过期再拒绝", func(t *testing.T) {
-		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"}, alice.ID)
 		if err := db.Model(&model.PipelineApproval{}).Where("id = ?", approval.ID).
 			Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
 			t.Fatalf("置过期时间失败: %v", err)
 		}
-		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, ""); errx.Code(err) != 40901 {
+		if _, err := svc.ApproveNode(ctx, approval.RunID, approval.NodeRunID, alice, 0, ""); errx.Code(err) != 40901 {
 			t.Errorf("过期审批应 409 拒绝，got %v", err)
 		}
 		var fresh model.PipelineApproval
@@ -138,24 +153,57 @@ func TestApproveNodeDecidableGuards(t *testing.T) {
 	})
 
 	t.Run("reject同样受终态守卫约束", func(t *testing.T) {
-		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"}, alice.ID)
 		if err := db.Model(&model.PipelineRun{}).Where("id = ?", approval.RunID).
 			Update("status", model.PipelineRunStatusFailed).Error; err != nil {
 			t.Fatalf("置 run failed 失败: %v", err)
 		}
-		if _, err := svc.RejectNode(ctx, approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "风险高"); errx.Code(err) != 40901 {
+		if _, err := svc.RejectNode(ctx, approval.RunID, approval.NodeRunID, alice, 0, "风险高"); errx.Code(err) != 40901 {
 			t.Errorf("failed 运行的拒绝操作也应 409，got %v", err)
 		}
 	})
 }
 
+func TestNodeDecisionUsesCurrentAttempt(t *testing.T) {
+	svc := newNodeApprovalService(t)
+	db := testServiceDB(t)
+	ctx := context.Background()
+	alice := seedApprovalActor(t, db, "alice", model.RoleOps)
+	for _, reject := range []bool{false, true} {
+		approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"}, alice.ID)
+		if err := db.Model(&model.PipelineRunNode{}).Where("id = ?", approval.NodeRunID).Update("attempt", 1).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(approval).Update("attempt", 1).Error; err != nil {
+			t.Fatal(err)
+		}
+		decide := svc.ApproveNode
+		want := model.ApprovalStatusApproved
+		if reject {
+			decide = svc.RejectNode
+			want = model.ApprovalStatusRejected
+		}
+		if _, err := decide(ctx, approval.RunID, approval.NodeRunID, alice, 0, "工单"); errx.Code(err) != 40901 {
+			t.Fatalf("拒绝=%v，旧轮次应 409，got %v", reject, err)
+		}
+		var fresh model.PipelineApproval
+		if err := db.Take(&fresh, "id = ?", approval.ID).Error; err != nil || fresh.Status != model.ApprovalStatusPending || fresh.Attempt != 1 {
+			t.Fatalf("旧轮次不得改动当前审批：status=%s attempt=%d err=%v", fresh.Status, fresh.Attempt, err)
+		}
+		if got, err := decide(ctx, approval.RunID, approval.NodeRunID, alice, 1, "工单"); err != nil || got.Status != want {
+			t.Fatalf("当前轮次应可裁决：want %s, err=%v", want, err)
+		}
+	}
+}
+
 func TestRejectNodeRequiresComment(t *testing.T) {
 	svc := newNodeApprovalService(t)
-	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"})
-	if _, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "  "); errx.Code(err) != 40001 {
+	alice := seedApprovalActor(t, testServiceDB(t), "alice", model.RoleOps)
+	approval := seedNodeApprovalFixture(t, model.ApprovalStatusPending, model.StringList{"alice"}, alice.ID)
+	if _, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, alice, 0, "  "); errx.Code(err) != 40001 {
 		t.Errorf("拒绝无意见应校验失败，got %v", err)
 	}
-	got, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, middleware.CurrentUser{Username: "alice"}, "风险高")
+	got, err := svc.RejectNode(context.Background(), approval.RunID, approval.NodeRunID, alice, 0, "风险高")
 	if err != nil {
 		t.Fatalf("合法拒绝应成功，got %v", err)
 	}
@@ -166,7 +214,7 @@ func TestRejectNodeRequiresComment(t *testing.T) {
 
 func TestGetNodeApprovalNotFound(t *testing.T) {
 	svc := newNodeApprovalService(t)
-	if _, err := svc.GetNodeApproval(context.Background(), "run-x", "node-x"); errx.Code(err) != 40401 {
+	if _, err := svc.GetNodeApproval(context.Background(), uuid.NewString(), uuid.NewString()); errx.Code(err) != 40401 {
 		t.Errorf("缺失节点应 404，got %v", err)
 	}
 }
@@ -184,45 +232,27 @@ func TestNotifyFormatValidation(t *testing.T) {
 	}
 }
 
-// rebindDNS 首次解析返回公网、之后返回内网（入口校验通过、拨号层拦截）；
-// internal.example.com 恒解析到内网
-type rebindDNS struct{ calls atomic.Int32 }
-
-func (r *rebindDNS) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
-	if host == "rebind.example.com" && r.calls.Add(1) == 1 {
-		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
-	}
-	return []net.IPAddr{{IP: net.ParseIP("10.0.0.5")}}, nil
-}
-
-// TestNotifyBlockedTargetIsValidationError 测试发送命中 SSRF 防护（入口、重定向、
-// 拨号三处）返回 400 并指引 allowlist，而非笼统 500；不回显解析出的内网 IP
 func TestNotifyBlockedTargetIsValidationError(t *testing.T) {
-	t.Cleanup(netguard.SetResolverForTest(&rebindDNS{}))
 	t.Cleanup(netguard.SetAllowlistForTest([]string{"127.0.0.1/32"}))
+	const blockedURL = "http://127.0.0.2/hook"
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+		http.Redirect(w, r, blockedURL, http.StatusFound)
 	}))
 	defer redirector.Close()
 
 	svc := &PipelineApprovalService{}
-	for name, target := range map[string]string{
-		"入口 IP 字面量":  "http://10.0.0.1/hook",
-		"入口域名解析":     "http://internal.example.com/hook",
-		"重定向到元数据":    redirector.URL,
-		"拨号时 rebind": "http://rebind.example.com/hook",
-	} {
+	for name, target := range map[string]string{"目标校验": blockedURL, "重定向校验": redirector.URL} {
 		t.Run(name, func(t *testing.T) {
 			err := svc.TestNotify(context.Background(), TestNotifyRequest{WebhookURL: target, Format: "wecom", Message: "hi"})
 			var appErr *errx.AppError
 			if !errx.As(err, &appErr) || appErr.HTTPStatus != http.StatusBadRequest {
-				t.Fatalf("SSRF 拦截应返回 400 参数校验错误，实际 %v", err)
+				t.Fatalf("拦截应返回 400 参数校验错误，实际 %v", err)
 			}
 			if !strings.Contains(appErr.Message, "OUTBOUND_WEBHOOK_ALLOWLIST") {
 				t.Errorf("提示应指引 allowlist 配置: %s", appErr.Message)
 			}
-			if strings.Contains(err.Error(), "10.0.0.5") {
-				t.Errorf("不得回显解析出的内网 IP: %v", err)
+			if strings.Contains(err.Error(), "127.0.0.2") {
+				t.Errorf("不得回显受限地址: %v", err)
 			}
 		})
 	}

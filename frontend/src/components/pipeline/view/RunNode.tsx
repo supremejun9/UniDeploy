@@ -5,7 +5,7 @@ import { Tooltip, Typography } from 'antd'
 import { NODE_STATUS_STYLE, NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
 import { dagHandleStyle, nodeCardShell, nodeIconBadge } from '../nodeCardStyle'
 import { getNodeApproval } from '../../../api/pipelines'
-import { amber, colors, hexToRgba, rose, slate } from '../../../theme/tokens'
+import { amber, colors, hexToRgba, rose } from '../../../theme/tokens'
 import type { PipelineFailureDetail, PipelineNodeRunStatus, PipelineNodeType } from '../../../types/pipeline'
 
 export interface RunNodeData extends Record<string, unknown> {
@@ -89,14 +89,9 @@ function useApprovalPending(runId: string | undefined, nodeRunId: string | undef
 }
 
 /** failed 浅红高亮 / aborted 琥珀边：按状态覆盖卡片底色与投影 */
-const statusAccent: Partial<Record<PipelineNodeRunStatus, { shadow: string; bg?: string }>> = {
-  failed: {
-    shadow: `0 4px 14px ${hexToRgba(colors.error, 0.12)}`,
-    bg: hexToRgba(colors.error, 0.04),
-  },
-  aborted: {
-    shadow: `0 4px 14px ${hexToRgba(colors.warning, 0.12)}`,
-  },
+const statusAccent: Partial<Record<PipelineNodeRunStatus, string>> = {
+  failed: `0 4px 14px ${hexToRgba(colors.error, 0.12)}`,
+  aborted: `0 4px 14px ${hexToRgba(colors.warning, 0.12)}`,
 }
 
 /** 节点卡片右上角快捷操作（hover 浮现）：毛玻璃小胶囊内紧凑图标键 */
@@ -104,13 +99,11 @@ function HoverAction({
   icon,
   label,
   color,
-  background,
   onClick,
 }: {
   icon: ReactNode
   label: string
   color: string
-  background?: string
   onClick: (e: MouseEvent) => void
 }) {
   return (
@@ -124,7 +117,7 @@ function HoverAction({
           height: 20,
           borderRadius: 6,
           border: 'none',
-          background: background ?? 'var(--ud-chip-bg)',
+          background: 'var(--ud-chip-bg)',
           color,
           fontSize: 11,
           display: 'flex',
@@ -144,7 +137,6 @@ function HoverAction({
  * failed 浅红高亮+ERR 原因 / skipped 降透明度灰虚线 / aborted 琥珀边）。
  * memo：配合画布层引用保持，状态推送只重渲染状态变化的节点。 */
 function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selected?: boolean }) {
-  const [hovered, setHovered] = useState(false)
   const status = NODE_STATUS_STYLE[data.status] ?? NODE_STATUS_STYLE.pending
   const meta = metaOfNode(data.nodeType, data.config)
   const Icon = meta.icon
@@ -168,21 +160,18 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
       data-testid="dag-run-node"
       data-status={data.status}
       data-approval-pending={approvalPending ? 'true' : undefined}
-      className={approvalPending ? 'ud-approval-pulse' : status.breathing ? 'ud-status-breathe' : undefined}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className={`ud-run-card${approvalPending ? ' ud-approval-pulse' : status.breathing ? ' ud-status-breathe' : ''}`}
       style={{
         position: 'relative',
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
         ...nodeCardShell(status.color, selected ?? false, {
           dashed: status.dashed,
-          background: data.status === 'running' ? status.softBg : (accent?.bg ?? (isSkipped ? 'var(--ud-node-bg-soft)' : undefined)),
+          background: data.status === 'running' || isFailed
+            ? `color-mix(in srgb, ${status.color} 6%, var(--ud-glass-bg))` : undefined,
         }),
         ...(approvalPending ? { borderColor: colors.warning } : {}),
-        boxShadow: selected
-          ? `0 0 0 3px ${status.color}22`
-          : (accent?.shadow ?? '0 3px 16px rgba(0, 0, 0, 0.05)'),
+        ...(!selected && accent ? { boxShadow: accent } : {}),
         display: 'flex',
         alignItems: 'center',
         gap: 10,
@@ -255,69 +244,29 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
           </span>
         ) : (
           <Typography.Text type="secondary" ellipsis style={{ display: 'block', fontSize: 11, lineHeight: '15px' }}>
-            {summary ?? (
-              <>
-                {status.text}
-                {typeof data.durationSeconds === 'number' && data.durationSeconds > 0
-                  ? ` · ${data.durationSeconds}s`
-                  : ''}
-              </>
-            )}
+            {summary ?? (data.durationSeconds != null ? `${data.durationSeconds} 秒` : meta.label)}
           </Typography.Text>
         )}
       </div>
-      <span
-        style={{
-          flexShrink: 0,
-          fontSize: 10,
-          lineHeight: '16px',
-          padding: '0 7px',
-          borderRadius: 999,
-          color: isSkipped ? slate[400] : status.color,
-          background: isSkipped ? hexToRgba(slate[400], 0.14) : `${status.color}14`,
-          fontWeight: 600,
-        }}
-      >
-        {data.status}
-      </span>
-      {/* 悬停快捷操作：右上角毛玻璃胶囊优雅浮现 */}
-      <div
-        className="ud-run-node-actions"
-        style={{
-          position: 'absolute',
-          top: 7,
-          right: 7,
-          display: 'flex',
-          gap: 3,
-          padding: 2,
-          borderRadius: 8,
-          background: 'var(--ud-node-bg)',
-          backdropFilter: 'blur(4px)',
-          border: '1px solid var(--ud-chip-border)',
-          boxShadow: '0 1px 4px rgba(15, 23, 42, 0.08)',
-          opacity: hovered ? 1 : 0,
-          transform: hovered ? 'translateY(0)' : 'translateY(-2px)',
-          transition: 'opacity 150ms ease, transform 150ms ease',
-          zIndex: 5,
-        }}
-      >
-        <HoverAction
-          icon={<FileTextOutlined />}
-          label="查看日志"
-          color={isFailed ? rose[700] : slate[700]}
-          background={isFailed ? 'rgba(255, 241, 242, 1)' : undefined}
-          onClick={stop(() => actions.openLog(id ?? ''))}
-        />
-        {isFailed && actions.canRetry && (
+      <span className="ud-dag-status ud-run-node-badge">{status.text}</span>
+      {!isSkipped && (
+        <div className="ud-run-node-actions">
           <HoverAction
-            icon={<RedoOutlined />}
-            label="重试（断点续跑）"
-            color={colors.primary}
-            background="rgba(239, 246, 255, 1)"
-            onClick={stop(actions.retryRun)}
+            icon={<FileTextOutlined />}
+            label="查看日志"
+            color="var(--ud-text-secondary-hover)"
+            onClick={stop(() => actions.openLog(id ?? ''))}
           />
-        )}
-      </div>
+          {isFailed && actions.canRetry && (
+            <HoverAction
+              icon={<RedoOutlined />}
+              label="重试（断点续跑）"
+              color="var(--ud-text-secondary-hover)"
+              onClick={stop(actions.retryRun)}
+            />
+          )}
+        </div>
+      )}
       <Handle type="target" position={Position.Left} style={dagHandleStyle(status.color)} />
       <Handle type="source" position={Position.Right} style={dagHandleStyle(status.color)} />
     </div>

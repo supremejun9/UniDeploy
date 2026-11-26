@@ -69,7 +69,7 @@ func TestEngineKeepsWorkspaceOnFailureAndCancel(t *testing.T) {
 	aborted.engine.SetWorkspaceReleaser(rel2)
 	done := make(chan error, 1)
 	go func() { done <- aborted.engine.Run(context.Background(), aborted.runID) }()
-	aborted.sink.waitForStatus(t, aborted.nodeRunID("a"), model.NodeStatusRunning)
+	aborted.store.waitForStatus(t, aborted.nodeRunID("a"), model.NodeStatusRunning)
 	if err := aborted.engine.Cancel(context.Background(), aborted.runID); err != nil {
 		t.Fatalf("Cancel() error = %v", err)
 	}
@@ -102,6 +102,9 @@ func TestEngineReleasesWorkspaceAfterRetrySuccess(t *testing.T) {
 	}
 	if got := rel.snapshot(); len(got) != 0 {
 		t.Fatalf("首次失败不应回收, got %v", got)
+	}
+	if ok, err := f.store.PrepareRunRetry(context.Background(), f.runID); err != nil || !ok {
+		t.Fatalf("PrepareRunRetry = (%v, %v)", ok, err)
 	}
 	if err := f.engine.Run(context.Background(), f.runID); err != nil {
 		t.Fatalf("重试 Run() error = %v", err)

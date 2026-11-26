@@ -9,7 +9,7 @@
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
 - [ ] **通用模板已上传到 GitLab**
-  验证：GitLab 仓库可见 `templates/java-springboot`、`templates/go-generic`、`templates/node-generic`、`templates/generic` 四套 chart（各含 Chart.yaml / values.yaml / templates/）；或抽查 `GET` raw 文件返回 200。
+  验证：GitLab 仓库可见 `templates/java-springboot`、`templates/go-generic`、`templates/node-generic`、`templates/generic` 四套 chart（各含 Chart.yaml / values.yaml / templates/）；或抽查 `GET` raw 文件返回 200。模板须为 **selectorLabels 支持版**（deployment.yaml 的 selector 含 `{{- with .Values.selectorLabels }}`，commit `ec5b87e` 起）——旧 chart 接管带 selector 附加标签的应用会在首次 sync 因 immutable 失败。
   负责人：＿＿＿＿ 日期：＿＿＿＿
 
 - [ ] **权限已配置**

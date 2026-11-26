@@ -4,14 +4,16 @@ import {
   CloudOutlined,
   DownOutlined,
   ReloadOutlined,
+  SwapOutlined,
 } from '@ant-design/icons'
-import { Button, Dropdown, Form, Input, Modal, Space, Typography, message } from 'antd'
+import { Button, Dropdown, Form, Input, Modal, Space, Tooltip, Typography, message } from 'antd'
 import ApplicationEditor from './ApplicationEditor'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
+import { graduateApplication, listApplicationMembers } from '../../api/applications'
 import { rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import RelativeTime from '../../components/ui/RelativeTime'
 import { colors, hexToRgba, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
@@ -148,6 +150,28 @@ export default function DetailHeader({
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
+
+  // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期
+  const isTakeoverRegistered = app.takeover?.status === 'registered'
+  const isTakeoverRolledBack = app.takeover?.status === 'rolled_back'
+  const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
+  const members = useQuery({
+    queryKey: ['application-members', app.id, user?.id],
+    queryFn: () => listApplicationMembers(app.id),
+    enabled: !!user && user.role !== 'admin' && isTakeoverRegistered && canEdit,
+  })
+  const canGraduate = canEdit && (user?.role === 'admin' ||
+    members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
+  const [graduateOpen, setGraduateOpen] = useState(false)
+  const graduateMutation = useMutation({
+    mutationFn: () => graduateApplication(app.id),
+    onSuccess: () => {
+      message.success('毕业完成，绑定已转移为 GitOps 管理')
+      setGraduateOpen(false)
+      void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
   const moreItems = [
     {
       key: 'rollback',
@@ -158,6 +182,16 @@ export default function DetailHeader({
         setRollbackOpen(true)
       },
     },
+    ...(isTakeoverRegistered && canGraduate
+      ? [
+          {
+            key: 'graduate',
+            label: '毕业（归属转移）',
+            icon: <SwapOutlined aria-hidden="true" />,
+            onClick: () => setGraduateOpen(true),
+          },
+        ]
+      : []),
     ...(argocdUrl
       ? [
           {
@@ -207,6 +241,20 @@ export default function DetailHeader({
               <BranchesOutlined style={{ fontSize: 13 }} />
               {branch}
             </span>
+          ) : null}
+          {isTakeoverRegistered ? (
+            <Tooltip title="该应用由接管批次托管 GitOps 资源，首次发布成功后自动毕业，也可手动毕业">
+              <span style={{ ...pillStyle(colors.warning, hexToRgba(colors.warning, 0.08)), cursor: 'default' }}>
+                接管中
+              </span>
+            </Tooltip>
+          ) : null}
+          {isTakeoverRolledBack ? (
+            <Tooltip title="接管已回滚（ArgoCD 与模板仓文件已清理），可正常编辑发布或删除释放应用名">
+              <span style={{ ...pillStyle(ui.neutral, hexToRgba(ui.neutral, 0.08)), cursor: 'default' }}>
+                已回滚
+              </span>
+            </Tooltip>
           ) : null}
           {health ? statusPill(health.text, health.color, health.bg) : null}
           {sync ? statusPill(sync.text, sync.color, sync.bg) : null}
@@ -266,6 +314,26 @@ export default function DetailHeader({
         </Dropdown>
       </Space>
 
+      <Modal
+        title={`毕业（归属转移）${app.name}`}
+        open={graduateOpen}
+        confirmLoading={graduateMutation.isPending}
+        onOk={() => graduateMutation.mutate()}
+        onCancel={() => setGraduateOpen(false)}
+        okText="确认毕业"
+        cancelText="取消"
+      >
+        <p>毕业后该应用的 GitOps 资源（ArgoCD Application、模板仓 values）从接管批次转入应用生命周期管理：</p>
+        <ul style={{ paddingLeft: 20, margin: '8px 0' }}>
+          <li>后续发布、回滚、删除走应用自身流程，接管批次整批回滚不再触碰该应用</li>
+          <li>绑定元组随登记快照留痕于接管批次，审计可回溯</li>
+          <li>接管任务详情中该项将标记为「已归属」</li>
+        </ul>
+        <Typography.Text type="warning">
+          毕业不可撤销，接管批次整批回滚也会跳过已毕业项。如需重新接管，先删除应用释放应用名；
+          删除不会清理其 ArgoCD Application 与模板仓 values，重新登记接管前需自行处置这些既有资源。
+        </Typography.Text>
+      </Modal>
       <Modal
         title={`回滚最近部署${latestDeployment ? `（${latestDeployment.image_tag}）` : ''}`}
         open={rollbackOpen}

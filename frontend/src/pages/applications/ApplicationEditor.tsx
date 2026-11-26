@@ -31,10 +31,15 @@ import type {
   UpdateApplicationPayload,
 } from '../../types/application'
 import RegistryRepoFields from '../../components/registry/RegistryRepoFields'
+import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
 
 interface EditValues {
   git_repo: string
   dockerfile_path?: string
+  dockerfile_source?: 'repo' | 'template' | 'inline'
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   registry_type?: string
   registry_url?: string
   registry_project?: string
@@ -43,11 +48,17 @@ interface EditValues {
   containers?: DeploymentConfig['containers']
 }
 
-function repositoryPayload(values: EditValues, takeover: boolean): UpdateApplicationPayload {
+function repositoryPayload(values: EditValues): UpdateApplicationPayload {
   const registryType = values.registry_type ?? ''
+  const source = values.dockerfile_source ?? 'repo'
   return {
     git_repo: (values.git_repo ?? '').trim(),
-    dockerfile_path: takeover ? undefined : values.dockerfile_path,
+    dockerfile_source: source,
+    dockerfile_path: source !== 'repo' ? undefined : values.dockerfile_path,
+    build_template_id: source !== 'template' ? undefined : values.build_template_id ?? '',
+    build_template_params:
+      source !== 'template' ? undefined : values.build_template_params ?? {},
+    dockerfile_inline: source !== 'inline' ? undefined : values.dockerfile_inline ?? '',
     registry_type: registryType,
     // Harbor/SWR 地址由后端按「凭证地址 + 项目」派生（undefined 不改动已保存地址）；
     // 仅 Docker Hub 保留命名空间输入
@@ -138,7 +149,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
     onMutate: () => setPartialSaveError(undefined),
     mutationFn: async () => {
       const values = await form.validateFields()
-      const repository = repositoryPayload(values, !!app.takeover)
+      const repository = repositoryPayload(values)
       const repositoryChanged = JSON.stringify(repository) !== JSON.stringify(originalRepository)
       const original = snapshot?.deployment_config
       const deployment =
@@ -207,12 +218,16 @@ export default function ApplicationEditor({ app }: { app: Application }) {
             form.setFieldsValue({
               git_repo: app.git_repo,
               dockerfile_path: app.dockerfile_path,
+              dockerfile_source: app.dockerfile_source ?? 'repo',
+              build_template_id: app.build_template_id || undefined,
+              build_template_params: app.build_template_params ?? {},
+              dockerfile_inline: app.dockerfile_inline || undefined,
               registry_type: app.registry_type || undefined,
               registry_url: app.registry_url || undefined,
               registry_project: app.registry_project || undefined,
               registry_credential_id: app.registry_credential_id || undefined,
             })
-            setOriginalRepository(repositoryPayload(app, !!app.takeover))
+            setOriginalRepository(repositoryPayload(app))
             setOpen(true)
           }}
         >
@@ -244,25 +259,25 @@ export default function ApplicationEditor({ app }: { app: Application }) {
             label="源码 Git 仓库地址"
             rules={[
               {
-                required: !app.takeover,
-                whitespace: !app.takeover,
+                required: !app.takeover && !app.gitops,
+                whitespace: !app.takeover && !app.gitops,
                 message: 'Git 仓库地址不能为空',
               },
             ]}
-            extra={app.takeover ? '可留空，单独配置镜像仓库。' : undefined}
+            extra={
+              app.takeover
+                ? '可留空，单独配置镜像仓库。'
+                : app.gitops
+                  ? '可留空（纯镜像应用）；留空后无法执行源码构建，仅支持按镜像 Tag 发布。'
+                  : undefined
+            }
           >
             <Input placeholder="https://git.example.com/team/user-service.git" />
           </Form.Item>
           <Row gutter={16}>
-            {!app.takeover ? (
-              <Col span={12}>
-                <Form.Item name="dockerfile_path" label="Dockerfile 路径">
-                  <Input placeholder="/Dockerfile" />
-                </Form.Item>
-              </Col>
-            ) : null}
             <RegistryRepoFields form={form} grid />
           </Row>
+          <DockerfileSourceFields form={form} />
           <SectionTitle index="02" title="副本与资源配额" />
           {query.isFetching ? (
             <Spin />

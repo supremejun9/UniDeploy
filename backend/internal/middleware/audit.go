@@ -39,6 +39,8 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/applications":                     {"application.create", "application"},
 	"PUT /api/v1/applications/:id":                  {"application.update", "application"},
 	"DELETE /api/v1/applications/:id":               {"application.delete", "application"},
+	// 接管应用毕业（归属转移，不可逆，须审计留痕）
+	"POST /api/v1/applications/:id/graduate": {"takeover.graduate", "application"},
 	// 应用编排配置：模板渲染值与部署配置直写发布链路
 	"PUT /api/v1/applications/:id/template-values":   {"application.update_template_values", "application"},
 	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
@@ -53,7 +55,7 @@ var auditRoutes = map[string]struct {
 	"PUT /api/v1/settings/webhooks":                  {"setting.update_webhooks", "setting"},
 	"PUT /api/v1/settings/ldap":                      {"setting.update_ldap", "setting"},
 	"PUT /api/v1/settings/jenkins":                   {"setting.update_jenkins", "setting"},
-	"POST /api/v1/settings/ldap/sync": {"setting.ldap_sync", "setting"},
+	"POST /api/v1/settings/ldap/sync":                {"setting.ldap_sync", "setting"},
 	// /ldap/sync 顶层别名（router.go 顶层别名组）与 settings 路径同义，同样入审计
 	"POST /api/v1/ldap/sync": {"setting.ldap_sync", "setting"},
 	// GitLab 仓库接入配置（模板仓等，含出站凭据）
@@ -64,9 +66,13 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/settings/base-images":       {"base_image.create", "setting"},
 	"PUT /api/v1/settings/base-images/:id":    {"base_image.update", "setting"},
 	"DELETE /api/v1/settings/base-images/:id": {"base_image.delete", "setting"},
-	"POST /api/v1/applications/:id/pipeline":  {"pipeline.configure", "pipeline"},
-	"PUT /api/v1/pipelines/:id/nodes":         {"pipeline.configure_nodes", "pipeline"},
-	"POST /api/v1/pipelines/:id/build":        {"pipeline.build", "pipeline"},
+	// 平台托管 Dockerfile 模板（settings CUD，内容/参数变更升版本）
+	"POST /api/v1/settings/build-templates":       {"build_template.create", "setting"},
+	"PUT /api/v1/settings/build-templates/:id":    {"build_template.update", "setting"},
+	"DELETE /api/v1/settings/build-templates/:id": {"build_template.delete", "setting"},
+	"POST /api/v1/applications/:id/pipeline":      {"pipeline.configure", "pipeline"},
+	"PUT /api/v1/pipelines/:id/nodes":             {"pipeline.configure_nodes", "pipeline"},
+	"POST /api/v1/pipelines/:id/build":            {"pipeline.build", "pipeline"},
 	// 流水线运行实例的编排操作
 	"POST /api/v1/pipeline-runs/:id/cancel": {"pipeline_run.cancel", "pipeline_run"},
 	"POST /api/v1/pipeline-runs/:id/retry":  {"pipeline_run.retry", "pipeline_run"},
@@ -124,6 +130,8 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/credentials/:id/test":           {},
 	// 接管预览：反推 values 并干跑渲染，不写入任何目标（Git/ArgoCD/K8s）
 	"POST /api/v1/takeover/preview": {},
+	// 模板试渲染：纯函数渲染正文与 build-arg，不写入任何目标
+	"POST /api/v1/settings/build-templates/:id/preview": {},
 }
 
 // ValidateAuditCoverage 启动时审计覆盖 diff：扫描全部已注册路由，

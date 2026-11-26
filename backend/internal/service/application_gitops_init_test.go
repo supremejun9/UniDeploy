@@ -4,20 +4,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-
-	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"gopkg.in/yaml.v3"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
 )
 
 func TestBootstrapValuesSelectedNamespace(t *testing.T) {
@@ -248,65 +245,59 @@ func TestApplicationGitOpsBootstrapEnvDir(t *testing.T) {
 }
 
 func TestGitOpsDeploymentCreatesArgoApplication(t *testing.T) {
-	db := testServiceDB(t).Begin()
-	defer db.Rollback()
-	received := make(chan map[string]any, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/applications" {
-			var manifest map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&manifest)
-			received <- manifest
-			w.WriteHeader(http.StatusCreated)
-			return
-		}
-		w.WriteHeader(404)
-	}))
-	defer srv.Close()
-	app := &model.Application{Name: "bootstrap-deploy", GitRepo: "https://source.example/app.git", CreatedBy: "tester", GitOps: &model.GitOpsBinding{Namespace: "kr-local", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/bootstrap-deploy/values.yaml"}}
-	if err := db.Create(app).Error; err != nil {
-		t.Fatal(err)
-	}
-	env := &model.Environment{Name: "bootstrap-env", ArgoCDURL: srv.URL, ArgoCDToken: "test", K8sClusterURL: "https://cluster.example", IsActive: true}
-	if err := db.Create(env).Error; err != nil {
-		t.Fatal(err)
-	}
-	svc := NewDeploymentService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
-	svc.SetPollingGate(func() bool { return false })
-	rec, err := svc.CreateDeployment(context.Background(), CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2"}, middleware.CurrentUser{Username: "tester", Role: model.RoleAdmin})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec.Path == nil || *rec.Path != "templates/generic" || *rec.TargetRevision != "master" {
-		t.Fatalf("wrong recorded source: %+v", rec)
-	}
-	var manifest map[string]any
-	select {
-	case manifest = <-received:
-	case <-time.After(time.Second):
-		t.Fatal("ArgoCD application not created")
-	}
-	if rec.Namespace != "kr-local" || manifest["spec"].(map[string]any)["destination"].(map[string]any)["namespace"] != "kr-local" {
-		t.Fatal("selected namespace must reach both the deployment record and ArgoCD destination")
-	}
-	if manifest["spec"].(map[string]any)["destination"].(map[string]any)["server"] != "https://kubernetes.default.svc" {
-		t.Fatal("new application must use the ArgoCD in-cluster destination, not the platform API address")
-	}
-	source := manifest["spec"].(map[string]any)["source"].(map[string]any)
-	helm := source["helm"].(map[string]any)
-	if source["repoURL"] != app.GitOps.RepoURL || source["path"] != "templates/generic" || helm["releaseName"] != app.Name {
-		t.Fatalf("wrong Helm source: %+v", source)
-	}
-	if helm["valueFiles"].([]any)[0] != "../../apps/bootstrap-deploy/values.yaml" {
-		t.Fatal("app values missing")
-	}
-	params := helm["parameters"].([]any)
-	if len(params) != 1 || params[0].(map[string]any)["value"] != "v2" {
-		t.Fatalf("must override only image tag, preserving YAML replicas: %+v", params)
-	}
-	// The same manifest builder is used when approval/rollback recreates a missing ArgoCD application.
-	spec := argocd.ApplicationSpec{Name: "bootstrap", ImageTag: "old", DestinationServer: env.K8sClusterURL}
-	applyApplicationGitOpsSpec(app, &spec)
-	if spec.RepoURL != app.GitOps.RepoURL || !spec.UseValuesReplicas || spec.DestinationServer != "https://kubernetes.default.svc" {
-		t.Fatal("recreation lost GitOps source")
+	for _, scenario := range []string{"direct", "approved"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			db := testServiceDB(t)
+			srv, argo := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
+			app := &model.Application{Name: "bootstrap-deploy", GitRepo: "https://source.example/app.git", CreatedBy: "tester", GitOps: &model.GitOpsBinding{Namespace: "kr-local", RepoURL: "https://git.example/config.git", Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/bootstrap-deploy/values.yaml"}}
+			createDeploymentFixtureRow(t, db, app)
+			env := &model.Environment{Name: "bootstrap-env", ArgoCDURL: srv.URL, ArgoCDToken: "test", K8sClusterURL: "https://cluster.example", IsActive: true,
+				RequireApproval: scenario == "approved", DefaultApprovers: model.StringList{"reviewer"}}
+			createDeploymentFixtureRow(t, db, env)
+			deploys, approvals := repository.NewDeploymentRepository(db), repository.NewApprovalRepository(db)
+			svc := newPollingTestService(t, db, nil)
+			svc.SetPollingGate(func() bool { return false })
+			registerDeploymentFixtureCleanup(t, db, svc, app.ID, env.ID)
+			rec, err := svc.CreateDeployment(ctx, CreateDeploymentInput{ApplicationID: app.ID, EnvironmentID: env.ID, ImageTag: "v2"}, middleware.CurrentUser{Username: "tester", Role: model.RoleAdmin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.Target == nil || rec.Target.ArgoCreateState != model.ArgoCreateAllowed || rec.Target.ArgoUID != "" {
+				t.Fatalf("expected create-only admission: %+v", rec.Target)
+			}
+			if env.RequireApproval {
+				if rec.Status != model.DeploymentStatusPendingApproval || argo.writeCount() != 0 {
+					t.Fatal("application must not be created before approval")
+				}
+				reviewer := seedApprovalActor(t, db, "reviewer", model.RoleOps)
+				if ok, err := approvals.ApproveTx(ctx, rec.ID, reviewer.ID, ""); err != nil || !ok {
+					t.Fatalf("approve: %v %v", ok, err)
+				}
+				if _, err := svc.ExecuteApprovedDeployment(ctx, rec.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				waitForBackgroundChain(t, svc, rec.ID)
+			}
+			saved, err := deploys.FindByID(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, err := svc.argo(env).GetApplicationInProject(ctx, saved.ArgoCDApplicationName, env.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := manifest["metadata"].(map[string]any)
+			if saved.Target == nil || saved.Target.ArgoUID == "" || saved.Target.ArgoUID != meta["uid"] || saved.Target.ArgoCreateState != "" || saved.AppliedAt == nil || argo.writeCount() != 1 {
+				t.Fatalf("expected one confirmed create: status=%s target=%+v applied=%v", saved.Status, saved.Target, saved.AppliedAt)
+			}
+			if meta["annotations"].(map[string]any)[deploymentCreateAnnotation] != rec.ID || saved.Namespace != "kr-local" || !liveHasAutomatedSync(manifest) {
+				t.Fatal("created application lost its ownership marker, namespace or automatic sync")
+			}
+			if err := verifyDeploymentImageSpec(manifest, deploymentSpec(*saved.Target, app, "v2")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

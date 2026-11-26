@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import PipelineEditor, { extractNodeFromWarning, type PipelineEditorProps } from './PipelineEditor'
 import { savePipelineNodes, listPipelineNodes, triggerPipelineBuild, listPipelineRuns } from '../../../api/pipelines'
@@ -52,11 +52,14 @@ function stagePos(name: string): { x: number; y: number } {
 }
 
 function show(props?: Partial<PipelineEditorProps>) {
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <PipelineEditor pipelineId="pipe-1" applicationName="demo" {...props} />
-    </QueryClientProvider>,
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const editor = (overrides?: Partial<PipelineEditorProps>) => (
+    <QueryClientProvider client={client}>
+      <PipelineEditor pipelineId="pipe-1" applicationName="demo" {...props} {...overrides} />
+    </QueryClientProvider>
   )
+  const { rerender } = render(editor())
+  return { client, changePipeline: (pipelineId: string) => rerender(editor({ pipelineId })) }
 }
 
 beforeEach(() => {
@@ -117,7 +120,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
     const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as {
       nodes: Array<{ node_name: string; config: Record<string, unknown>; depends_on: string[]; position_x: number; position_y: number }>
@@ -161,12 +164,9 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await screen.findAllByTestId('dag-editor-node')
     const confirmSave = async (callIndex: number) => {
       fireEvent.click(screen.getByTestId('save-pipeline'))
-      fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+      fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
       await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(callIndex + 1))
-      // onConfirm 返回 Promise（mutateAsync），气泡在 Promise settle 后才关闭；等关闭后再进行下一次保存
-      await waitFor(() =>
-        expect(screen.queryByRole('button', { name: /OK|确 定/ })).not.toBeInTheDocument(),
-      )
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     }
     await confirmSave(0)
     expect((vi.mocked(savePipelineNodes).mock.calls[0][1] as { expected_updated_at?: string }).expected_updated_at).toBeUndefined()
@@ -184,7 +184,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     expect(await screen.findByText('空阶段「草稿」已忽略')).toBeInTheDocument()
     expect(screen.getByText('节点 x 配置缺失，按默认执行')).toBeInTheDocument()
   })
@@ -202,7 +202,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('save-pipeline'))
     expect(await screen.findByText('以画布当前内容全量保存编排？')).toBeInTheDocument()
-    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     const warningBar = await screen.findByTestId('save-warnings')
     expect(warningBar.textContent).toContain('${GHOST}')
     fireEvent.click(screen.getByTestId('warning-locate-a-1'))
@@ -246,7 +246,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await screen.findByTestId('stage-title-阶段 2')
     expect(dispatchUnload()).toBe(true)
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(dispatchUnload()).toBe(false))
   })
 
@@ -261,7 +261,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     fireEvent.click(document.querySelector('.react-flow__node[data-id="a-1"]')!)
     expect(await screen.findByTestId('prop-stage')).toBeInTheDocument()
     fireEvent.mouseDown(screen.getByTestId('prop-stage').querySelector('.ant-select-selector')!)
-    fireEvent.click(await screen.findByTitle('部署'))
+    fireEvent.click(await screen.findByText('部署', { selector: '.ant-select-item-option-content' }))
     expect(await screen.findByText(/节点 a-1 移动后与既有连线方向冲突/)).toBeInTheDocument()
     // 模型未变：所属阶段仍为「源」（受控下拉值来自编排模型）
     await waitFor(() =>
@@ -288,7 +288,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     // 保存时 depends_on 引用新名
     vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: 'ver-5', warnings: [] })
     fireEvent.click(screen.getByTestId('save-pipeline'))
-    fireEvent.click(await screen.findByRole('button', { name: /OK|确 定/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
     await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
     const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as { nodes: Array<{ node_name: string; depends_on: string[] }> }
     expect(payload.nodes.find((n) => n.node_name === 'c-1')!.depends_on).toEqual(['a-2'])
@@ -326,7 +326,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     // findBy 直接等待 defsQuery 解析后进入画布分支（isLoading 时渲染的是 Spin，无覆盖层）
     expect(await screen.findByTestId('canvas-empty-guide')).toBeInTheDocument()
-    expect(screen.getByText(/从左侧面板拖入第一个节点/)).toBeInTheDocument()
+    expect(screen.getByText(/先添加阶段，再从节点库点击或拖入第一个节点/)).toBeInTheDocument()
   })
 
   it('非空编排不显示引导', async () => {
@@ -414,6 +414,71 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await waitFor(() => expect(screen.getByText(/还没有运行记录/)).toBeTruthy())
     expect(onOpenRun).not.toHaveBeenCalled()
     expect(listPipelineRuns).toHaveBeenCalledWith({ pipeline_id: 'pipe-1', page_size: 1 })
+  })
+})
+
+describe('PipelineEditor 草稿与编排导航', () => {
+  it('初次加载失败可重试，重试成功前不能提交空草稿', async () => {
+    vi.mocked(listPipelineNodes).mockRejectedValueOnce(new Error('network')).mockResolvedValue([def({ node_name: 'loaded' })])
+    show()
+    expect(await screen.findByText('编排加载失败')).toBeInTheDocument()
+    expect(screen.getByTestId('save-pipeline')).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    expect(await screen.findByTestId('dag-outline-loaded')).toBeInTheDocument()
+    expect(screen.getByTestId('save-pipeline')).not.toBeDisabled()
+  })
+
+  it('大纲选中与画布、属性联动，查询缓存刷新不覆盖草稿或撤销记录', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'original' })])
+    const { client } = show()
+    fireEvent.click(await screen.findByTestId('dag-outline-original'))
+    expect(await screen.findByTestId('prop-node-name')).toHaveValue('original')
+    fireEvent.click(screen.getByTestId('add-stage'))
+    await screen.findByTestId('stage-title-阶段 2')
+    await act(async () => {
+      client.setQueryData(['pipeline-nodes', 'pipe-1'], [def({ node_name: 'server-only' })])
+    })
+    expect(screen.queryByTestId('dag-outline-server-only')).not.toBeInTheDocument()
+    expect(screen.getByTestId('dag-outline-original')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('prop-node-name')).toHaveValue('original')
+    expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('有未保存的修改')
+    fireEvent.click(screen.getByTestId('undo'))
+    await waitFor(() => expect(screen.queryByTestId('stage-title-阶段 2')).not.toBeInTheDocument())
+  })
+
+  it('只保存确认时的快照，等待响应期间做的修改不会被标为已保存', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([def({ node_name: 'original' })])
+    let resolveSave!: (result: Awaited<ReturnType<typeof savePipelineNodes>>) => void
+    vi.mocked(savePipelineNodes).mockReturnValue(new Promise((resolve) => { resolveSave = resolve }))
+    show()
+    fireEvent.click(await screen.findByTestId('dag-outline-original'))
+    const nameInput = await screen.findByTestId('prop-node-name')
+    fireEvent.click(screen.getByTestId('save-pipeline'))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
+    await waitFor(() => expect(savePipelineNodes).toHaveBeenCalledTimes(1))
+    fireEvent.change(nameInput, { target: { value: 'edited-during-save' } })
+    fireEvent.blur(nameInput)
+    expect(await screen.findByTestId('dag-outline-edited-during-save')).toBeInTheDocument()
+    await act(async () => resolveSave({ nodes: [], updated_at: 'ver-2' }))
+    expect(await screen.findByText('提交的版本已保存，保存期间的修改仍在草稿中')).toBeInTheDocument()
+    expect(vi.mocked(savePipelineNodes).mock.calls[0][1].nodes[0].node_name).toBe('original')
+    expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('有未保存的修改')
+    expect(screen.getByTestId('trigger-build')).toBeDisabled()
+  })
+
+  it('切换流水线时重置草稿、选中和撤销栈', async () => {
+    vi.mocked(listPipelineNodes).mockImplementation(async (id) => [def({ node_name: `node-${id}` })])
+    const { changePipeline } = show()
+    fireEvent.click(await screen.findByTestId('dag-outline-node-pipe-1'))
+    expect(await screen.findByTestId('prop-node-name')).toHaveValue('node-pipe-1')
+    fireEvent.click(screen.getByTestId('add-stage'))
+    expect(await screen.findByTestId('stage-title-阶段 2')).toBeInTheDocument()
+    changePipeline('pipe-2')
+    expect(await screen.findByTestId('dag-outline-node-pipe-2')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByTestId('dag-outline-node-pipe-1')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('stage-title-阶段 2')).not.toBeInTheDocument()
+    expect(screen.getByTestId('undo')).toBeDisabled()
+    expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('与已保存编排一致')
   })
 })
 

@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/takeover"
 	"github.com/unideploy/unideploy/pkg/errx"
 )
@@ -17,8 +19,8 @@ func (s *TakeoverService) RegisterApplication(ctx context.Context, itemID string
 	if err != nil {
 		return nil, err
 	}
-	if item.Status != model.TakeoverStatusSuccess || item.ArgoCDAppName == "" {
-		return nil, errx.Conflict("仅成功接管的应用可以登记")
+	if item.Status != model.TakeoverStatusSuccess || item.ArgoCDAppName == "" || item.GraduatedAt != nil {
+		return nil, errx.Conflict("仅成功接管且未归属的应用可以登记")
 	}
 	task, err := s.takeoverRepo.FindTaskByID(ctx, item.TaskID)
 	if err != nil {
@@ -28,15 +30,34 @@ func (s *TakeoverService) RegisterApplication(ctx context.Context, itemID string
 	if err != nil {
 		return nil, err
 	}
-	live, err := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken).GetApplication(ctx, item.ArgoCDAppName)
+	argoURL := takeoverArgoURL(env.ArgoCDURL)
+	if !env.IsActive || argoURL == "" || (item.ArgoURL != "" && item.ArgoURL != argoURL) ||
+		(item.EnvironmentID != "" && item.EnvironmentID != env.ID) {
+		return nil, errx.Conflict("原接管环境不可用或已变化，未登记")
+	}
+	client := argocd.NewClient(argoURL, env.ArgoCDToken)
+	var live map[string]any
+	if item.ArgoProject != "" {
+		live, err = client.GetApplicationInProject(ctx, item.ArgoCDAppName, item.ArgoProject)
+	} else {
+		live, err = client.GetApplication(ctx, item.ArgoCDAppName)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("验证现有 ArgoCD 应用失败: %w", err)
 	}
-	binding, err := takeoverBinding(live, item, task.EnvID, env.Name)
+	binding, uid, err := verifyTakeoverApp(live, item, env)
 	if err != nil {
 		return nil, err
 	}
-	return s.takeoverRepo.RegisterApplication(ctx, item.ID, *binding)
+	meta, _ := live["metadata"].(map[string]any)
+	labels, _ := meta["labels"].(map[string]any)
+	if (item.ArgoUID == "" || item.ArgoURL == "") && labels[takeover.LabelTakeoverItem] != item.ID {
+		return nil, errx.Conflict("缺少原 ArgoCD 实例和对象标识或原接管明细标记，未登记")
+	}
+	if item.RegistrationReviewRequired && (item.RepoURL == "" || item.Revision == "" || item.ChartPath == "" || item.ValuesPath == "" || item.EnvironmentID != env.ID) {
+		return nil, errx.Conflict("缺少可核对的原接管来源快照，未登记")
+	}
+	return s.takeoverRepo.ConfirmRegistration(ctx, item, task, env, *binding, uid)
 }
 
 // RegisterFailure 批量补登记的单项失败
@@ -73,48 +94,69 @@ func takeoverBinding(live map[string]any, item *model.TakeoverItem, envID, envNa
 	labels, _ := meta["labels"].(map[string]any)
 	spec, _ := live["spec"].(map[string]any)
 	dest, _ := spec["destination"].(map[string]any)
-	if meta["name"] != item.ArgoCDAppName || labels[takeover.LabelManagedBy] != takeover.LabelManagedByValue || labels[takeover.LabelTakeover] != "true" || labels[takeover.LabelSourceDeployment] != item.AppName || dest["namespace"] != item.Namespace || dest["server"] != "https://kubernetes.default.svc" {
+	if meta["deletionTimestamp"] != nil || meta["name"] != item.ArgoCDAppName || labels[takeover.LabelManagedBy] != takeover.LabelManagedByValue || labels[takeover.LabelTakeover] != "true" || labels[takeover.LabelSourceDeployment] != item.AppName || dest["namespace"] != item.Namespace || dest["server"] != "https://kubernetes.default.svc" ||
+		(labels[takeover.LabelTakeoverItem] != nil && labels[takeover.LabelTakeoverItem] != item.ID) {
 		return nil, errx.Conflict("ArgoCD 应用与接管记录不匹配，未登记")
 	}
 	b := &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, EnvironmentID: envID, Namespace: item.Namespace, ArgoCDApplication: item.ArgoCDAppName}
 	b.Project, _ = spec["project"].(string)
-	// 兼容两种形态：单 source（统一后的标准形态）与双 source（存量 $values ref）
-	sources, multi := spec["sources"].([]any)
-	if !multi && spec["source"] != nil {
-		sources = []any{spec["source"]}
-	}
-	var valuesRepo, valuesRevision string
-	for _, raw := range sources {
-		source, _ := raw.(map[string]any)
-		if source["path"] == "templates/"+item.Template {
-			b.ChartPath, _ = source["path"].(string)
-			b.RepoURL, _ = source["repoURL"].(string)
-			b.Revision, _ = source["targetRevision"].(string)
-			helm, _ := source["helm"].(map[string]any)
-			files, _ := helm["valueFiles"].([]any)
-			want := "apps/" + envName + "/" + item.AppName + "/values.yaml"
-			legacy := "apps/" + item.AppName + "/values.yaml"
-			if len(files) == 1 {
-				// 双 source 以 $values ref 引用；单 source 以 chart path（templates/<tpl>）
-				// 相对路径 ../../ 引用。兼容存量无环境目录 apps/<name>/values.yaml
-				file, _ := files[0].(string)
-				switch file {
-				case "../../" + want, "$values/" + want:
-					b.ValuesPath = want
-				case "../../" + legacy, "$values/" + legacy:
-					b.ValuesPath = legacy
-				}
+	invalid := errx.Conflict("ArgoCD 模板与 values 配置不完整或不匹配")
+	chart, _ := spec["source"].(map[string]any)
+	prefix := "../../"
+	var values map[string]any
+	if sources, _ := spec["sources"].([]any); len(sources) != 0 {
+		if len(sources) != 2 || chart != nil {
+			return nil, invalid
+		}
+		for _, raw := range sources {
+			source, _ := raw.(map[string]any)
+			if source["ref"] == "values" {
+				values = source
+			} else {
+				chart = source
 			}
 		}
-		if source["ref"] == "values" {
-			valuesRepo, _ = source["repoURL"].(string)
-			valuesRevision, _ = source["targetRevision"].(string)
+		chartRepo, _ := chart["repoURL"].(string)
+		chartRevision, _ := chart["targetRevision"].(string)
+		valuesRepo, _ := values["repoURL"].(string)
+		valuesRevision, _ := values["targetRevision"].(string)
+		if values == nil || values["path"] != nil || values["chart"] != nil || values["helm"] != nil ||
+			valuesRepo != chartRepo || valuesRevision != chartRevision {
+			return nil, invalid
 		}
+		prefix = "$values/"
 	}
-	// 双 source 存量要求 ref source 与 chart 同仓同版本；单 source 无 ref 不校验
-	if b.Project == "" || b.RepoURL == "" || b.Revision == "" || b.ChartPath == "" || b.ValuesPath == "" ||
-		(valuesRepo != "" && (valuesRepo != b.RepoURL || valuesRevision != b.Revision)) {
-		return nil, errx.Conflict("ArgoCD 模板与 values 配置不完整或不匹配，未登记")
+	b.ChartPath, _ = chart["path"].(string)
+	b.RepoURL, _ = chart["repoURL"].(string)
+	b.Revision, _ = chart["targetRevision"].(string)
+	helm, _ := chart["helm"].(map[string]any)
+	files, _ := helm["valueFiles"].([]any)
+	if b.Project == "" || b.RepoURL == "" || b.Revision == "" || item.Template == "" || strings.ContainsAny(item.Template, "/\\") ||
+		b.ChartPath != "templates/"+item.Template || chart["ref"] != nil || chart["chart"] != nil || len(files) != 1 {
+		return nil, invalid
+	}
+	file, _ := files[0].(string)
+	if !strings.HasPrefix(file, prefix) {
+		return nil, invalid
+	}
+	b.ValuesPath = strings.TrimPrefix(file, prefix)
+	if _, err := takeover.BoundAppFilePaths(envName, item.AppName, b.ValuesPath); err != nil {
+		return nil, invalid
 	}
 	return b, nil
+}
+
+func takeoverArgoURL(url string) string { return strings.TrimRight(strings.TrimSpace(url), "/") }
+
+func verifyTakeoverApp(live map[string]any, item *model.TakeoverItem, env *model.Environment) (*model.TakeoverBinding, string, error) {
+	binding, err := takeoverBinding(live, item, env.ID, env.Name)
+	if err != nil {
+		return nil, "", err
+	}
+	meta, _ := live["metadata"].(map[string]any)
+	uid, _ := meta["uid"].(string)
+	if uid == "" || (item.ArgoUID != "" && item.ArgoUID != uid) || !repository.TakeoverBindingMatchesItem(*binding, item) {
+		return nil, "", errx.Conflict("ArgoCD 应用标识或原接管绑定已变化")
+	}
+	return binding, uid, nil
 }

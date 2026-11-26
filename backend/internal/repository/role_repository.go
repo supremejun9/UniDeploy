@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"errors"
+	"unicode/utf8"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type RoleRepository struct {
@@ -25,14 +28,6 @@ func (r *RoleRepository) List(ctx context.Context) ([]model.Role, error) {
 func (r *RoleRepository) FindByID(ctx context.Context, id string) (*model.Role, error) {
 	var role model.Role
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&role).Error; err != nil {
-		return nil, err
-	}
-	return &role, nil
-}
-
-func (r *RoleRepository) FindByName(ctx context.Context, name string) (*model.Role, error) {
-	var role model.Role
-	if err := r.db.WithContext(ctx).Where("name = ?", name).First(&role).Error; err != nil {
 		return nil, err
 	}
 	return &role, nil
@@ -60,26 +55,102 @@ func (r *RoleRepository) Update(ctx context.Context, role *model.Role) error {
 
 func (r *RoleRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("role_id = ?", id).Delete(&model.UserRole{}).Error; err != nil {
+		var role model.Role
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&role, "id = ?", id).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&model.Role{}, "id = ?", id).Error
+		if role.IsSystem {
+			return errx.Validation("内置角色不可删除")
+		}
+		var users int64
+		if err := tx.Model(&model.UserRole{}).Where("role_id = ?", id).Count(&users).Error; err != nil {
+			return err
+		}
+		if users != 0 {
+			return errx.Conflict("仍有用户被分配该角色，请先调整用户角色")
+		}
+		return tx.Delete(&role).Error
 	})
 }
 
-// SetUserRoles 替换用户的角色集合
-func (r *RoleRepository) SetUserRoles(ctx context.Context, userID string, roleIDs []string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+func (r *RoleRepository) SetUserRoles(ctx context.Context, userID string, roleNames []string, operator string) (*model.User, []model.Role, error) {
+	if len(roleNames) == 0 {
+		return nil, nil, errx.Validation("至少分配一个角色")
+	}
+	if utf8.RuneCountInString(roleNames[0]) > 50 {
+		return nil, nil, errx.Validation("主角色名不能超过 50 字符")
+	}
+	var user model.User
+	resolved := make([]model.Role, 0, len(roleNames))
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errx.NotFound("用户不存在")
+			}
+			return err
+		}
+		if user.Username == operator {
+			return errx.Validation("不能修改自己的角色（避免失去管理员权限）")
+		}
+		// Role deletion must not pass its membership check while a new assignment is being committed.
+		var roles []model.Role
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("name IN ?", roleNames).Order("id").Find(&roles).Error; err != nil {
+			return err
+		}
+		byName := make(map[string]model.Role, len(roles))
+		for _, role := range roles {
+			byName[role.Name] = role
+		}
+		links := make([]model.UserRole, 0, len(roleNames))
+		for _, name := range roleNames {
+			role, ok := byName[name]
+			if !ok {
+				return errx.Validation("角色不存在或重复: " + name)
+			}
+			delete(byName, name)
+			links = append(links, model.UserRole{UserID: userID, RoleID: role.ID})
+			resolved = append(resolved, role)
+		}
 		if err := tx.Where("user_id = ?", userID).Delete(&model.UserRole{}).Error; err != nil {
 			return err
 		}
-		for _, roleID := range roleIDs {
-			if err := tx.Create(&model.UserRole{UserID: userID, RoleID: roleID}).Error; err != nil {
-				return err
-			}
+		if err := tx.Create(&links).Error; err != nil {
+			return err
 		}
-		return nil
+		user.Role = resolved[0].Name
+		return tx.Model(&user).Update("role", user.Role).Error
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &user, resolved, nil
+}
+
+// Read the fallback role and its assignments in one database snapshot, without per-replica caching.
+func (r *RoleRepository) EffectivePermissions(ctx context.Context, userID string) (map[string]struct{}, error) {
+	var rows []struct {
+		PrimaryRole string
+		Assignment  *string
+		Permissions model.StringList
+	}
+	if err := r.db.WithContext(ctx).Table("users u").
+		Select("u.role AS primary_role, ur.role_id AS assignment, r.permissions").
+		Joins("LEFT JOIN user_roles ur ON ur.user_id = u.id").
+		Joins("LEFT JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL").
+		Where("u.id = ? AND u.deleted_at IS NULL", userID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	perms := make(map[string]struct{})
+	for _, row := range rows {
+		values := row.Permissions
+		if row.Assignment == nil {
+			values = model.BuiltinPermissions(row.PrimaryRole)
+		}
+		for _, permission := range values {
+			perms[permission] = struct{}{}
+		}
+	}
+	return perms, nil
 }
 
 // UserRoleIDs 返回用户显式分配的角色 ID
@@ -104,12 +175,3 @@ func (r *RoleRepository) UserRoles(ctx context.Context, userID string) ([]model.
 		Find(&roles).Error
 	return roles, err
 }
-
-// CountUserRoles 引用了指定角色的用户数（删除前校验）
-func (r *RoleRepository) CountByRole(ctx context.Context, roleID string) (int64, error) {
-	var n int64
-	err := r.db.WithContext(ctx).Model(&model.UserRole{}).Where("role_id = ?", roleID).Count(&n).Error
-	return n, err
-}
-
-var ErrRoleNotFound = errors.New("role not found")

@@ -11,7 +11,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/unideploy/unideploy/internal/metrics"
-	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/router"
 	"github.com/unideploy/unideploy/internal/service"
@@ -90,24 +89,21 @@ func TestReadinessProbe(t *testing.T) {
 // 而不是留下悬挂的轮询被进程退出硬杀（终态收敛与通知时机丢失）
 func TestDrainPollersWaitsInFlight(t *testing.T) {
 	server := newTestServer(t)
-	argoSrv := startFakeArgoCDForDeploy(t)
+	argoSrv, store, holdWorkload := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "drain-svc", "staging-drain", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-drain", argoSrv.URL)
+	seedExistingDeploymentApp(t, store, appID, envID, "v9.9.10")
+	holdWorkload.Store(true)
 
 	deploySvc, _ := newRecoveryServices()
-	deploySvc.DrainPollers(context.Background())
+	t.Cleanup(func() { deploySvc.DrainPollers(context.Background()) })
 
 	sweepInFlightRecords(t)
 	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v9.9.10")
-	// 世界状态：部署刚开跑（running），轮询进行中（fake ArgoCD 前两次返回 Progressing，保持非终态）
-	if err := testDB.Model(&model.DeploymentRecord{}).
-		Where("id = ?", recordID).
-		Updates(map[string]any{
-			"status":     model.DeploymentStatusRunning,
-			"created_at": time.Now(),
-			"started_at": time.Now(),
-		}).Error; err != nil {
-		t.Fatalf("构造在途部署状态失败: %v", err)
+	now := time.Now()
+	claimBeforeRestart(t, recordID, now)
+	if ok, err := repository.NewDeploymentRepository(testDB).MarkApplied(context.Background(), recordID, now); err != nil || !ok {
+		t.Fatalf("确认审批部署失败：applied=%v err=%v", ok, err)
 	}
 	if _, _, err := deploySvc.RecoverActiveDeployments(context.Background()); err != nil {
 		t.Fatalf("恢复在途部署失败: %v", err)

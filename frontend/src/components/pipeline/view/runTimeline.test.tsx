@@ -55,6 +55,13 @@ describe('computeTimeline', () => {
     expect(tl.rows[0].bars[0].widthPct).toBeGreaterThan(0)
   })
 
+  it('终态先由 SSE 到达、暂无结束时间时，条形不随当前时间继续增长', () => {
+    const views = [view({ started_at: '1970-01-01T00:00:05Z', status: 'failed' })]
+    const first = computeTimeline(views, STAGES, 20000)!
+    expect(first.rows[0].bars[0]).toMatchObject({ startMs: 5000, endMs: 5000 })
+    expect(computeTimeline(views, STAGES, 30000)).toEqual(first)
+  })
+
   it('跳过未知 run id 与未开始节点', () => {
     const views = [view({ id: 'rn-x', started_at: '1970-01-01T00:00:00Z' })]
     const tl = computeTimeline(views, STAGES, 9000)!

@@ -53,7 +53,7 @@ func TestEngineRun_DuplicateLocalRejected(t *testing.T) {
 	})
 
 	done := runInBackground(f)
-	f.sink.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
+	f.store.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
 
 	if err := f.engine.Run(context.Background(), f.runID); !errors.Is(err, ErrRunAlreadyRunning) {
 		t.Errorf("二次 Run error = %v, want ErrRunAlreadyRunning", err)
@@ -96,7 +96,7 @@ func TestDAGCancel_CrossReplica(t *testing.T) {
 	f.store.mu.Unlock()
 
 	done := runInBackground(f)
-	f.sink.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
+	f.store.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
 	// 模拟另一副本的 CancelDAGRun：仅落持久化标志，不触碰本进程取消注册表
 	cancelRequested.Store(true)
 
@@ -141,7 +141,7 @@ func TestEngineLeaseLossSuicide(t *testing.T) {
 	f.store.mu.Unlock()
 
 	done := runInBackground(f)
-	f.sink.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
+	f.store.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
 
 	select {
 	case err := <-done:
@@ -183,7 +183,7 @@ func TestEngineLeaseDBErrorSuicide(t *testing.T) {
 	f.store.mu.Unlock()
 
 	done := runInBackground(f)
-	f.sink.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
+	f.store.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
 
 	select {
 	case err := <-done:
@@ -214,7 +214,7 @@ func TestEngineRun_ClaimConflictSecondEngineRejected(t *testing.T) {
 	})
 
 	done := runInBackground(f)
-	f.sink.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
+	f.store.waitForStatus(t, f.nodeRunID("a"), model.NodeStatusRunning)
 
 	// B：独立引擎实例（不同 owner = 模拟另一副本），共享同一 store
 	engineB := NewEngine(f.store, f.sink, LeaseConfig{HeartbeatInterval: leaseTestHeartbeat})

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
-  Controls,
   MiniMap,
   Panel,
   ReactFlow,
@@ -14,11 +13,16 @@ import {
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
+  AppstoreOutlined,
   ArrowLeftOutlined,
   BgColorsOutlined,
   CloseOutlined,
   CodeSandboxOutlined,
+  EditOutlined,
   HistoryOutlined,
+  InfoCircleOutlined,
+  NodeIndexOutlined,
+  OrderedListOutlined,
   PlusOutlined,
   QuestionOutlined,
   RedoOutlined,
@@ -26,7 +30,7 @@ import {
   SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Drawer, Popconfirm, Space, Spin, Tag, message } from 'antd'
+import { Alert, Button, Modal, Result, Spin, Tag, message } from 'antd'
 import {
   listPipelineNodes,
   listPipelineRuns,
@@ -35,8 +39,7 @@ import {
 } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
-import { checkStageConnection, loadStageModel, toSavePayload } from './stageModel'
-import { COL_WIDTH, xOfStage } from './stageModel'
+import { checkStageConnection, loadStageModel, toSavePayload, COL_WIDTH, xOfStage, type StageModel } from './stageModel'
 import { useStagedFlow } from './useStagedFlow'
 import { StagedFlowProvider } from './StagedFlowProvider'
 import CanvasNode from './CanvasNode'
@@ -47,7 +50,10 @@ import { hexToRgba, slate } from '../../../theme/tokens'
 import { useIsMobile } from '../../../theme/hooks'
 import ShortcutsModal from './ShortcutsModal'
 import SpecifyImageModal, { type ImageTagTarget } from './SpecifyImageModal'
-import { metaOfNode } from '../dagMeta'
+import { metaOfNode, type PaletteItem } from '../dagMeta'
+import DagOutline from '../DagOutline'
+import DagCanvasTools from '../DagCanvasTools'
+import { DAG_MIN_ZOOM, useDagViewport } from '../useDagViewport'
 import type { DagFlowNode } from './types'
 import type { PipelineNodeType } from '../../../types/pipeline'
 
@@ -90,36 +96,37 @@ function EditorInner({
   onOpenRun,
 }: PipelineEditorProps) {
   const flow = useStagedFlow()
-  const wrapperRef = useRef<HTMLDivElement>(null)
-  const { screenToFlowPosition, fitView, setCenter, getZoom } = useReactFlow()
+  const { screenToFlowPosition, setCenter, getZoom } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   // 画布右下帮助浮窗（默认收起为悬浮按钮，替代原常驻横幅释放画布空间）
   const [helpOpen, setHelpOpen] = useState(false)
-  const pendingDropped = useRef<string[]>([])
-  // 乐观锁版本记忆：编辑页数据源无 pipeline 级 updated_at，首次保存不带版本，成功后从响应记忆
   const savedVersion = useRef<string | null>(null)
-  // 保存返回的变量引用警告：警告条逐条列出并可点击定位（后端文本格式见 extractNodeFromWarning）
+  const [saveConfirmOpen, setSaveConfirmOpen] = useState(false)
   const [saveWarnings, setSaveWarnings] = useState<string[]>([])
-  // 窄屏：节点库/属性面板收进抽屉（mask=false，画布保持可交互且支持跨抽屉拖放节点）
+  const [ready, setReady] = useState(false)
+  const [railMode, setRailMode] = useState<'outline' | 'library'>('outline')
+  const [keyword, setKeyword] = useState('')
+  const [surface, setSurface] = useState<'nodes' | 'graph'>('nodes')
   const isMobile = useIsMobile()
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  const [propsOpen, setPropsOpen] = useState(false)
+  const graphVisible = !isMobile || surface === 'graph'
+  const { focusNode: focusViewport, fitGraph } = useDagViewport(graphVisible)
+  const inspectorRef = useRef<HTMLDivElement>(null)
 
   const defsQuery = useQuery({
     queryKey: ['pipeline-nodes', pipelineId],
     queryFn: () => listPipelineNodes(pipelineId),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 
-  // 加载编排：stage_name 聚合阶段列 + position_x 恢复列序 + position_y 恢复行序；
-  // 旧数据无 stage_name 时整体落「默认阶段」单列
+  // After initialization the canvas owns the draft, even if the query cache changes.
   useEffect(() => {
-    const defs = defsQuery.data
-    if (!defs) return
-    flow.load(loadStageModel(defs))
-    window.setTimeout(() => fitView({ padding: 0.15, duration: 200 }), 50)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在数据到达时初始化一次
-  }, [defsQuery.data])
+    if (ready || defsQuery.isFetching || defsQuery.isError || !defsQuery.data) return
+    flow.load(loadStageModel(defsQuery.data))
+    setReady(true)
+  }, [ready, defsQuery.isFetching, defsQuery.isError, defsQuery.data, flow])
 
   // dirty 状态上抛宿主页（路由拦截），并挂 beforeunload 兜底（刷新/关页提示）
   useEffect(() => {
@@ -141,6 +148,14 @@ function EditorInner({
   )
 
   const { stages, nodes } = flow.model
+  const selectedStageId = nodes.find((node) => node.id === selected?.id)?.stageId
+  const outlineGroups = useMemo(() => stages.map((stage) => ({
+    id: stage.id,
+    name: stage.name,
+    items: nodes.filter((node) => node.stageId === stage.id).map((node) => ({
+      id: node.id, name: node.id, type: node.nodeType, config: node.config,
+    })),
+  })), [stages, nodes])
 
   // 拖线松手但未落在目标节点手柄上：明确提示，避免"以为连上了"
   const onConnectEnd = useCallback(
@@ -224,6 +239,7 @@ function EditorInner({
   // undo/redo 快捷键（画布聚焦时生效）：Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做
   const onCanvasKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest('input, textarea, [contenteditable="true"]')) return
       if (e.key === '?' || e.key === '？') {
         e.preventDefault()
         setShortcutsOpen(true)
@@ -240,41 +256,38 @@ function EditorInner({
     [flow],
   )
 
-  // 保存警告定位：选中目标节点并把视口动画聚焦到它（xyflow fitView 支持 nodes 过滤，免手算坐标）
-  const focusNode = useCallback(
-    (nodeName: string) => {
-      flow.select(nodeName)
-      void fitView({ nodes: [{ id: nodeName }], duration: 300, maxZoom: 1.2, padding: 0.4 })
-    },
-    [flow, fitView],
-  )
+  const focusNode = useCallback((nodeName: string) => {
+    if (!flow.model.nodes.some((node) => node.id === nodeName)) return
+    flow.select(nodeName)
+    focusViewport(nodeName)
+  }, [flow, focusViewport])
 
   const saveMutation = useMutation({
-    mutationFn: () => {
-      const { nodes: payloadNodes, droppedStages } = toSavePayload(flow.model)
-      pendingDropped.current = droppedStages
-      if (payloadNodes.length === 0) {
-        return Promise.reject(new Error('画布为空：至少添加一个节点'))
-      }
-      return savePipelineNodes(pipelineId, {
+    mutationFn: async (draft: StageModel) => {
+      const { nodes: payloadNodes, droppedStages } = toSavePayload(draft)
+      const result = await savePipelineNodes(pipelineId, {
         nodes: payloadNodes,
         expected_updated_at: savedVersion.current ?? undefined,
       })
+      return { result, droppedStages }
     },
-    onSuccess: (result) => {
-      // 记忆新版本号，后续保存携带做乐观锁；后端 409 冲突时文案经 extractErrorMessage 展示
+    onSuccess: ({ result, droppedStages }, submittedDraft) => {
       if (result.updated_at) savedVersion.current = result.updated_at
-      if (pendingDropped.current.length > 0) {
-        messageApi.info(`空阶段不会被保存（已忽略）：${pendingDropped.current.join('、')}`)
+      if (droppedStages.length > 0) {
+        messageApi.info(`空阶段不会被保存（已忽略）：${droppedStages.join('、')}`)
       }
       const warnings = result.warnings ?? []
       setSaveWarnings(warnings)
-      if (warnings.length > 0) {
-        messageApi.warning(`编排已保存，存在 ${warnings.length} 条变量引用警告，可在保存按钮下方逐条定位`)
+      if (flow.model !== submittedDraft) {
+        messageApi.info('提交的版本已保存，保存期间的修改仍在草稿中')
       } else {
-        messageApi.success('编排已保存')
+        flow.clearDirty()
+        if (warnings.length > 0) {
+          messageApi.warning(`编排已保存，存在 ${warnings.length} 条变量引用警告`)
+        } else {
+          messageApi.success('编排已保存')
+        }
       }
-      flow.clearDirty()
     },
     onError: (err) => messageApi.error(extractErrorMessage(err)),
   })
@@ -339,6 +352,23 @@ function EditorInner({
     setSpecifyImageOpen(true)
   }, [imageTargets.length, messageApi])
 
+  const revealProperties = () => {
+    requestAnimationFrame(() => inspectorRef.current?.scrollIntoView?.({ block: 'start' }))
+  }
+  const selectFromRail = (id: string) => {
+    focusNode(id)
+    if (isMobile) revealProperties()
+  }
+  const addFromLibrary = (stageId: string, item: PaletteItem) => {
+    const id = flow.addNodeToStage(stageId, { type: item.type, presetKey: item.key })
+    if (!id) return
+    setRailMode('outline')
+    setKeyword('')
+    flow.select(id)
+    focusViewport(id)
+    if (isMobile) revealProperties()
+  }
+
   const propertiesPanel = (
     <PropertiesPanel
       selected={selected ?? null}
@@ -368,116 +398,54 @@ function EditorInner({
   )
 
   return (
-    <div className="ud-editor-page">
+    <div className="ud-dag-page ud-dag-editor">
       {contextHolder}
-      <div className="ud-editor-toolbar">
-        <div className="ud-editor-toolbar-left">
-          {onBack && (
-            <Button className="ud-editor-btn" data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack}>
-              返回
-            </Button>
-          )}
-          <div>
-            <div className="ud-editor-title">
-              编排画布
-              {applicationName ? <Tag style={{ marginLeft: 8 }}>{applicationName}</Tag> : null}
-            </div>
-            <div className="ud-editor-subtitle">拖拽节点、连线依赖，配置参数后全量保存</div>
-          </div>
-          <div className="ud-toolbar-divider" />
-          <Space size={4} wrap>
-          <Button
-            className="ud-editor-btn"
-            icon={<UndoOutlined />}
-            disabled={!flow.canUndo}
-            data-testid="undo"
-            title="撤销（Ctrl+Z）"
-            onClick={flow.undo}
-          >
-            撤销
-          </Button>
-          <Button
-            className="ud-editor-btn"
-            icon={<RedoOutlined />}
-            disabled={!flow.canRedo}
-            data-testid="redo"
-            title="重做（Ctrl+Shift+Z / Ctrl+Y）"
-            onClick={flow.redo}
-          >
-            重做
-          </Button>
-          <div className="ud-toolbar-divider" />
-          <Button
-            className="ud-editor-btn"
-            icon={<PlusOutlined />}
-            data-testid="add-stage"
-            onClick={() => flow.addStage()}
-          >
-            添加阶段
-          </Button>
-          <Button
-            className="ud-editor-btn"
-            icon={<BgColorsOutlined />}
-            data-testid="auto-layout"
-            title="按依赖深度整理各阶段列内行序"
-            onClick={() => {
-              flow.reorderRowsByDeps()
-              window.setTimeout(() => fitView({ padding: 0.15, duration: 200 }), 50)
-            }}
-          >
-            整理布局
-          </Button>
-          <Button
-            className="ud-editor-btn"
-            icon={<CodeSandboxOutlined />}
-            data-testid="specify-image"
-            title="批量设置画布上 BuildKit 节点的镜像 Tag"
-            onClick={openSpecifyImage}
-          >
-            指定镜像
-          </Button>
-          </Space>
+      <header className="ud-dag-page-head">
+        <div>
+          <p className="ud-dag-kicker">流水线工作台</p>
+          <h1>{applicationName || 'DAG 编排'}{applicationName && <Tag>DAG 编排</Tag>}</h1>
+          <p>按阶段组织节点与依赖，选择节点即可配置参数。</p>
         </div>
-        <Space size={8} wrap>
-          <Button
-            className="ud-editor-btn"
-            icon={<HistoryOutlined />}
-            data-testid="open-last-run"
-            loading={lastRunLoading}
-            disabled={lastRunLoading}
-            onClick={() => void openLastRun()}
-          >
+        {onBack && <Button data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack}>返回</Button>}
+      </header>
+      <section className="ud-dag-summary" aria-label="编排摘要">
+        <div className="ud-dag-summary-main">
+          <span className="ud-dag-summary-icon" aria-hidden="true"><EditOutlined /></span>
+          <div>
+            <strong>编排草稿</strong>
+            <small data-testid="editor-draft-status" role="status">
+              {!ready ? defsQuery.isError ? '加载失败' : '加载中' : flow.dirty ? '有未保存的修改' : '与已保存编排一致'}
+            </small>
+          </div>
+          <span className="ud-dag-summary-meta">{stages.length} 个阶段 · {nodes.length} 个节点</span>
+        </div>
+        <div className="ud-dag-actions">
+          <Button icon={<HistoryOutlined />} data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
             最近运行
           </Button>
           <Button
-            type="primary"
-            ghost
             icon={<RocketOutlined />}
             data-testid="trigger-build"
             loading={triggerMutation.isPending}
-            disabled={flow.dirty}
+            disabled={!ready || !nodes.length || flow.dirty || saveMutation.isPending}
             title={flow.dirty ? '有未保存的修改，请先保存编排再触发' : '以服务端已保存的编排触发一次运行'}
             onClick={() => triggerMutation.mutate()}
           >
             触发构建
           </Button>
-          <Popconfirm
-            title="以画布当前内容全量保存编排？"
-            description="阶段名写入节点配置；空阶段不会被保存；删除的节点若已被运行引用将归档保留"
-            okButtonProps={{ loading: saveMutation.isPending }}
-            onConfirm={() => saveMutation.mutateAsync().catch(() => undefined)}
+          <Button
+            type="primary"
+            icon={<SaveOutlined />}
+            loading={saveMutation.isPending}
+            disabled={!ready || !nodes.length}
+            data-testid="save-pipeline"
+            aria-haspopup="dialog"
+            onClick={() => setSaveConfirmOpen(true)}
           >
-            <Button
-              type="primary"
-              icon={<SaveOutlined />}
-              loading={saveMutation.isPending}
-              data-testid="save-pipeline"
-            >
-              保存编排
-            </Button>
-          </Popconfirm>
-        </Space>
-      </div>
+            保存编排
+          </Button>
+        </div>
+      </section>
 
       {saveWarnings.length > 0 && (
         <Alert
@@ -533,21 +501,62 @@ function EditorInner({
         />
       )}
 
-      <div className="ud-editor-main">
-        {!isMobile && <NodePalette />}
-        <div
-          ref={wrapperRef}
-          data-testid="dag-canvas"
-          className="ud-editor-canvas"
-          tabIndex={0}
-          onKeyDown={onCanvasKeyDown}
-          onDoubleClick={onCanvasDoubleClick}
-        >
-          {defsQuery.isLoading ? (
-            <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-              <Spin />
+      {!ready ? (
+        <div className="ud-dag-load" aria-busy={!defsQuery.isError}>
+          {defsQuery.isError ? (
+            <Result status="warning" title="编排加载失败" extra={
+              <Button type="primary" loading={defsQuery.isFetching} onClick={() => void defsQuery.refetch()}>重新加载</Button>
+            } />
+          ) : <Spin />}
+        </div>
+      ) : (
+      <>
+        <div className="ud-dag-worktools" aria-label="编排工具">
+          <Button type="text" icon={<UndoOutlined />} disabled={!flow.canUndo} data-testid="undo" title="撤销（Ctrl+Z）" onClick={flow.undo}>撤销</Button>
+          <Button type="text" icon={<RedoOutlined />} disabled={!flow.canRedo} data-testid="redo" title="重做（Ctrl+Shift+Z / Ctrl+Y）" onClick={flow.redo}>重做</Button>
+          <Button type="text" icon={<PlusOutlined />} data-testid="add-stage" onClick={() => flow.addStage()}>添加阶段</Button>
+          <Button
+            type="text" icon={<BgColorsOutlined />} data-testid="auto-layout" disabled={!nodes.length}
+            title="按依赖深度整理各阶段列内行序"
+            onClick={() => {
+              flow.reorderRowsByDeps()
+              if (graphVisible) fitGraph()
+            }}
+          >整理布局</Button>
+          <Button type="text" icon={<CodeSandboxOutlined />} data-testid="specify-image" onClick={openSpecifyImage}>指定镜像</Button>
+        </div>
+        {isMobile && (
+          <div className="ud-dag-switch ud-dag-surface" role="group" aria-label="窄屏编排视图">
+            <button type="button" aria-pressed={surface === 'nodes'} onClick={() => setSurface('nodes')}><OrderedListOutlined aria-hidden="true" /> 节点导航</button>
+            <button type="button" aria-pressed={surface === 'graph'} onClick={() => setSurface('graph')}><NodeIndexOutlined aria-hidden="true" /> 依赖画布</button>
+          </div>
+        )}
+        <div className="ud-dag-workbench">
+          <aside className="ud-dag-rail" aria-label="节点导航" hidden={isMobile && graphVisible}>
+            <div className="ud-dag-panel-head">
+              <div className="ud-dag-switch" role="group" aria-label="编排导航">
+                <button type="button" aria-pressed={railMode === 'outline'} onClick={() => setRailMode('outline')}><OrderedListOutlined aria-hidden="true" /> 编排大纲</button>
+                <button type="button" aria-pressed={railMode === 'library'} onClick={() => setRailMode('library')}><AppstoreOutlined aria-hidden="true" /> 节点库</button>
+              </div>
             </div>
-          ) : (
+            {railMode === 'outline' ? (
+              <DagOutline groups={outlineGroups} selectedId={flow.selectedId} keyword={keyword} onSearch={setKeyword}
+                onSelect={selectFromRail} emptyText="添加阶段后，可从节点库添加节点。" />
+            ) : <NodePalette stages={stages} selectedStageId={selectedStageId} touch={isMobile} onAdd={addFromLibrary} />}
+          </aside>
+          <section className="ud-dag-center" aria-label="编辑依赖画布" hidden={!graphVisible}>
+            <div className="ud-dag-panel-head">
+              <h2><NodeIndexOutlined aria-hidden="true" /> 依赖画布</h2>
+              <span className="ud-dag-panel-hint">{flow.model.edgePairs.length} 条依赖</span>
+            </div>
+            <div
+              data-testid="dag-canvas"
+              className="ud-dag-viewport ud-dag-editor-viewport"
+              tabIndex={0}
+              aria-label="编排画布，按问号查看快捷键"
+              onKeyDown={onCanvasKeyDown}
+              onDoubleClick={onCanvasDoubleClick}
+            >
             <StagedFlowProvider value={flow}>
               <div style={{ position: 'relative', height: '100%' }}>
                 {stages.length === 0 && (
@@ -563,7 +572,7 @@ function EditorInner({
                       zIndex: 5,
                     }}
                   >
-                    <EmptyState description="从左侧面板拖入第一个节点，或在「添加阶段」后于阶段列内添加节点" />
+                    <EmptyState description="先添加阶段，再从节点库点击或拖入第一个节点。" />
                   </div>
                 )}
                 <ReactFlow
@@ -571,7 +580,7 @@ function EditorInner({
                   edges={flow.flowEdges}
                   onNodesChange={flow.onNodesChange}
                   onEdgesChange={flow.onEdgesChange}
-                  onNodesDelete={flow.onNodesDelete}
+                  onDelete={flow.onDelete}
                   onConnect={onConnect}
                   onConnectEnd={onConnectEnd}
                   onDrop={onDrop}
@@ -579,30 +588,24 @@ function EditorInner({
                     e.preventDefault()
                     e.dataTransfer.dropEffect = 'move'
                   }}
-                  onNodeClick={(_, node) => flow.select(node.type === 'dagNode' ? node.id : null)}
+                  onNodeClick={(_, node) => {
+                    flow.select(node.type === 'dagNode' ? node.id : null)
+                    if (isMobile && node.type === 'dagNode') revealProperties()
+                  }}
+                  multiSelectionKeyCode={null}
+                  selectionKeyCode={null}
                   onNodeDragStop={onNodeDragStop}
                   onPaneClick={() => flow.select(null)}
                   nodeTypes={nodeTypes}
-                  fitView
+                  minZoom={DAG_MIN_ZOOM}
                   connectionRadius={48}
                   // 禁用内置双击缩放，双击空白行为统一由 setCenter 接管
                   zoomOnDoubleClick={false}
                   deleteKeyCode={['Backspace', 'Delete']}
                   defaultEdgeOptions={{ type: 'smoothstep' }}
                 >
-                  <Background variant={BackgroundVariant.Dots} gap={24} size={1} color={slate[300]} />
-                  <Controls showInteractive={false} className="ud-canvas-controls" />
-                  {isMobile && (
-                    <Panel position="top-center">
-                      <Space size={8}>
-                        <Button icon={<PlusOutlined />} onClick={() => setPaletteOpen(true)}>
-                          节点库
-                        </Button>
-                        <Button onClick={() => setPropsOpen(true)}>属性</Button>
-                      </Space>
-                    </Panel>
-                  )}
-                  {nodes.length > MINIMAP_MIN_NODES && (
+                  <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--ud-border-strong)" />
+                  {!isMobile && nodes.length > MINIMAP_MIN_NODES && (
                     <MiniMap
                       position="top-right"
                       pannable
@@ -657,34 +660,32 @@ function EditorInner({
                 </ReactFlow>
               </div>
             </StagedFlowProvider>
-          )}
+            </div>
+            <div className="ud-dag-canvas-footer">
+              <span><InfoCircleOutlined aria-hidden="true" /> 同阶段并行 · 跨阶段依赖</span>
+              <DagCanvasTools disabled={!stages.length} onFit={fitGraph} />
+            </div>
+          </section>
+          <div className="ud-dag-inspector" ref={inspectorRef}>{propertiesPanel}</div>
         </div>
-        {!isMobile && propertiesPanel}
-      </div>
-      {isMobile && (
-        <>
-          <Drawer
-            title="节点库"
-            placement="left"
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            width={288}
-            mask={false}
-          >
-            <NodePalette />
-          </Drawer>
-          <Drawer
-            title="属性配置"
-            placement="right"
-            open={propsOpen}
-            onClose={() => setPropsOpen(false)}
-            width="85%"
-            mask={false}
-          >
-            {propertiesPanel}
-          </Drawer>
-        </>
+      </>
       )}
+      <Modal
+        open={saveConfirmOpen}
+        centered
+        title="以画布当前内容全量保存编排？"
+        okText="确认保存"
+        cancelText="取消"
+        onCancel={() => setSaveConfirmOpen(false)}
+        onOk={() => {
+          const draft = flow.model
+          if (!draft.nodes.length) return
+          setSaveConfirmOpen(false)
+          saveMutation.mutate(draft)
+        }}
+      >
+        阶段名写入节点配置；空阶段不会被保存；删除的节点若已被运行引用将归档保留。
+      </Modal>
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <SpecifyImageModal
         open={specifyImageOpen}
@@ -701,7 +702,7 @@ function EditorInner({
 
 export default function PipelineEditor(props: PipelineEditorProps) {
   return (
-    <ReactFlowProvider>
+    <ReactFlowProvider key={props.pipelineId}>
       <EditorInner {...props} />
     </ReactFlowProvider>
   )

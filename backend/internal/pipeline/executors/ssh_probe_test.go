@@ -131,7 +131,7 @@ func TestProbeScript(t *testing.T) {
 
 func TestSSHProbeResources(t *testing.T) {
 	t.Run("合法配置产出 Job 与 Secret，短时限、探针脚本、凭证入 Secret", func(t *testing.T) {
-		job, secret, err := SSHProbeResources("ssh-probe-abc", "unideploy-builds", validProbeConfig())
+		job, secret, err := SSHProbeResources("ssh-probe-abc", "unideploy-builds", "registry.example.test/tasks/alpine:test", validProbeConfig())
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
@@ -143,6 +143,9 @@ func TestSSHProbeResources(t *testing.T) {
 		}
 		if job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds > 300 {
 			t.Fatalf("probe job deadline must be short, got %v", job.Spec.ActiveDeadlineSeconds)
+		}
+		if got := job.Spec.Template.Spec.Containers[0].Image; got != "registry.example.test/tasks/alpine:test" {
+			t.Fatalf("probe image = %q", got)
 		}
 		script := job.Spec.Template.Spec.Containers[0].Command[2]
 		if !strings.Contains(script, "SSH_PROBE_OK") {
@@ -156,7 +159,7 @@ func TestSSHProbeResources(t *testing.T) {
 	t.Run("非法配置直接报错不产出资源", func(t *testing.T) {
 		cfg := validProbeConfig()
 		cfg["host"] = "bad host"
-		_, _, err := SSHProbeResources("ssh-probe-abc", "ns", cfg)
+		_, _, err := SSHProbeResources("ssh-probe-abc", "ns", "registry.example.test/tasks/alpine:test", cfg)
 		if err == nil {
 			t.Fatal("want validation error")
 		}

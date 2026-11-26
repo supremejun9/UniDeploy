@@ -2,14 +2,13 @@ package integration
 
 import (
 	"fmt"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
-	"os"
 	"sort"
 	"strings"
 	"testing"
-	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/unideploy/unideploy/migrations"
 	"github.com/unideploy/unideploy/pkg/database"
@@ -24,74 +23,23 @@ func TestMigrationDrift(t *testing.T) {
 		t.Skip("集成测试未初始化")
 	}
 
-	baseDSN := os.Getenv("TEST_DB_URL")
-	if baseDSN == "" {
-		baseDSN = "host=127.0.0.1 port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
-	}
-
-	withDBName := func(dsn, name string) string {
-		return strings.Replace(dsn, "dbname=test_db", "dbname="+name, 1)
-	}
-
-	openFresh := func(name string) (*gorm.DB, func(), error) {
-		// 管理操作（DROP/CREATE DATABASE）复用 TestMain 已建立的连接：
-		// 本机 docker 端口代理对空闲后的新建连接偶发返回瞬时认证失败（28P01），
-		// 活跃连接不受影响；新建库连接再以有限重试兜底
-		dropCreate := func() error {
-			if err := testDB.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)").Error; err != nil {
-				return err
-			}
-			return testDB.Exec("CREATE DATABASE " + name).Error
-		}
-		var err error
-		for attempt := 1; attempt <= 3; attempt++ {
-			if err = dropCreate(); err == nil {
-				break
-			}
-			time.Sleep(time.Second)
-		}
+	openFresh := func(name string) *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(postgres.New(postgres.Config{Conn: freshMigrateDB(t, name)}), &gorm.Config{
+			Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("创建 %s 失败: %w", name, err)
+			t.Fatal(err)
 		}
-		var db *gorm.DB
-		for attempt := 1; attempt <= 3; attempt++ {
-			db, err = gorm.Open(postgres.Open(withDBName(baseDSN, name)), &gorm.Config{
-				Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-			})
-			if err == nil {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		cleanup := func() {
-			if sqlDB, err := db.DB(); err == nil {
-				_ = sqlDB.Close()
-			}
-			_ = testDB.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)").Error
-		}
-		return db, cleanup, nil
+		return db
 	}
 
-	// ---- drift_a：SQL 迁移（生产 DB_AUTO_MIGRATE=false 路径，复用迁移执行器本身）----
-	dbA, cleanupA, err := openFresh("drift_a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanupA()
-
-	if _, _, err := database.RunMigrationsFS(migrations.FS, ".", withDBName(baseDSN, "drift_a")); err != nil {
+	dbA := openFresh("drift_a")
+	if _, _, err := database.RunMigrationsFS(migrations.FS, ".", migrateTestDSN(t, "drift_a")); err != nil {
 		t.Fatalf("迁移执行器执行 migrations 失败: %v", err)
 	}
 
-	// ---- drift_b：AutoMigrate ----
-	dbB, cleanupB, err := openFresh("drift_b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanupB()
+	dbB := openFresh("drift_b")
 	if err := database.AutoMigrate(dbB); err != nil {
 		t.Fatalf("AutoMigrate 失败: %v", err)
 	}

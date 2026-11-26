@@ -117,3 +117,38 @@ func TestOAuthIssuerScopedBinding(t *testing.T) {
 		t.Fatalf("issuer A 绑定应保持指向原账号，实际 bound=%+v err=%v", bound, err)
 	}
 }
+
+func TestOAuthJITUsernameFallback(t *testing.T) {
+	const dexSub = "CiQwOGE4Njg0Yi1kYjg4LTRiNzMtOTBhOS0zY2QxNjYxZjU0NjYSBWxvY2Fs"
+	cases := []struct {
+		name string
+		info oauthUserInfo
+		want string
+	}{
+		{"preferred_username 优先", oauthUserInfo{PreferredUsername: " alice ", Email: "a@x.com"}, "alice"},
+		{"GitHub login 次之", oauthUserInfo{Login: "octocat", Email: "o@x.com"}, "octocat"},
+		{"dex 无用户名取邮箱本地部分", oauthUserInfo{Sub: dexSub, Email: "Zhang.San@corp.example.com"}, "zhang.san"},
+		{"无邮箱取规范化显示名", oauthUserInfo{Sub: dexSub, Name: "  Li  Si "}, "li--si"},
+		{"非法字符被剔除", oauthUserInfo{Sub: dexSub, Email: "+ops!@x.com"}, "ops"},
+		{"均不可用回退 subject", oauthUserInfo{Sub: dexSub, Email: "@x.com", Name: "!!!"}, dexSub},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.info.jitUsername(tc.info.subject()); got != tc.want {
+				t.Fatalf("期望 %q，实际 %q", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestOAuthJITUsesEmailLocalPartForDexSubject(t *testing.T) {
+	svc, _, suffix := newOAuthIdentityFixture(t, true, "")
+	info := &oauthUserInfo{Sub: "CiQdex" + suffix + "EgVsb2NhbA", Email: "ut-oauth-dex-" + suffix + "@example.com"}
+	res, err := svc.loginWithUserInfo(context.Background(), info)
+	if err != nil {
+		t.Fatalf("JIT 登录应成功: %v", err)
+	}
+	if res.User.Username != "ut-oauth-dex-"+suffix {
+		t.Fatalf("用户名应取邮箱本地部分，实际 %q", res.User.Username)
+	}
+}

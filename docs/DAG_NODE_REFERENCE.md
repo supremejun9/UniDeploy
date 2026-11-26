@@ -14,7 +14,7 @@
 | config 字段 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `script` | string | ✅ | — | 任意 `/bin/sh` 脚本；经 Secret 注入不进命令行审计面 |
-| `image` | string | ❌ | `alpine:3.20` | 执行镜像（[shell.go:20](../backend/internal/pipeline/executors/shell.go#L20)） |
+| `image` | string | ❌ | `ALPINE_IMAGE` | 执行镜像；留空使用平台配置（默认 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20`，原默认 `alpine:3.20`） |
 
 - 输入：任意 `${VAR}`。产出：脚本内 `echo` 不产出变量——需要传值时改用上游执行器的 outputs（shell 节点无 ReportOutput）。
 - 执行体：K8s Job（30min 硬超时、TTL 自清理、资源限额）；取消即删 Job。
@@ -47,10 +47,13 @@
 
 | config 字段 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `app_name` | string | ✅ | — | 目标应用名（[argocd.go:73](../backend/internal/pipeline/executors/argocd.go#L73)） |
-| `env_name` | string | ✅ | — | 目标环境名（[argocd.go:77](../backend/internal/pipeline/executors/argocd.go#L77)） |
+| `app_name` | string | ✅ | — | 目标应用名（[argocd.go:76](../backend/internal/pipeline/executors/argocd.go#L76)） |
+| `env_name` | string | ✅ | — | 目标环境名（[argocd.go:80](../backend/internal/pipeline/executors/argocd.go#L80)） |
+| `wait_timeout_hours` | string | ❌ | `24` | 非负整数小时；`0` 仅免审批环境可用（受理即结束节点，仍在审批则节点失败） |
+| `force` | string | ❌ | `false` | `true`/`false`；`true` 表示编排者已确认接管迁移首部署的工作负载差异（等价人工部署 40901 确认后重提交），其他取值节点报配置错误 |
 
 - 部署记录幂等：凭幂等键 `dag:<node_run_id>:<attempt>` 查回原记录；恢复重放复用 `ResumeRef`，**不产生第二条发布**。
+- 仓库一致性守卫：上游 `IMAGE_REF` 的仓库段与部署配置 values 主容器镜像仓库不一致时**拒绝受理**（只改 `image.tag` 会沿用旧仓库部署到非本次构建的镜像）；请先在部署配置对齐 `image.repository` 再重跑。
 - **产出**：`DEPLOYMENT_ID`（部署记录 ID，下游/审计引用）。
 
 ## 5. ssh_deploy

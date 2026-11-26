@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 
+	_ "github.com/unideploy/unideploy/internal/model" // Swagger response types
 	"github.com/unideploy/unideploy/pkg/response"
 )
 

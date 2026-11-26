@@ -9,6 +9,7 @@ import (
 // 平台事件主题（R27 事件总线首批 topic）
 const (
 	TopicDeploymentCreated    = "deployment.created"
+	TopicDeploymentStarted    = "deployment.started"
 	TopicDeploymentSucceeded  = "deployment.succeeded"
 	TopicDeploymentFailed     = "deployment.failed"
 	TopicDeploymentRolledBack = "deployment.rolled_back"
@@ -20,10 +21,16 @@ const (
 	TopicApprovalStepRequested = "approval.step_requested"
 	TopicPipelineSucceeded     = "pipeline.succeeded"
 	TopicPipelineFailed        = "pipeline.failed"
+	TopicPipelineAborted       = "pipeline.aborted"
 	// DAG 节点级实时事件：前端画布节点颜色刷新与节点日志流增量追加。
 	// 高频低价值日志事件不落 platform_events（直接 SSE），状态事件落库供离线补偿
 	TopicPipelineNodeStatus = "pipeline.node_status"
 	TopicPipelineNodeLog    = "pipeline.node_log"
+	// TopicTakeoverGraduated 接管应用毕业（归属转移）：部署成功自动/手动确认触发
+	TopicTakeoverGraduated = "takeover.graduated"
+	// TopicTakeoverGraduationBlocked 自动毕业受阻：部署成功后毕业前置校验/回查失败，
+	// 每条部署记录至多一条（后台补偿重试不重复发），毕业成功后以 graduated 事件收敛
+	TopicTakeoverGraduationBlocked = "takeover.graduation_blocked"
 )
 
 // 事件聚合类型
@@ -31,6 +38,7 @@ const (
 	AggregateDeployment = "deployment"
 	AggregateApproval   = "approval"
 	AggregatePipeline   = "pipeline"
+	AggregateTakeover   = "takeover"
 )
 
 // 平台事件分发状态（与通知 outbox 状态语义一致）

@@ -25,6 +25,7 @@ package main
 import (
 	"context"
 	"math/rand"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/artifact"
@@ -72,6 +73,9 @@ type leaderTaskDeps struct {
 	// artifactUsage 制品用量统计入口（按后端分派：local 目录扫描 / s3 桶聚合；
 	// nil 表示制品存储不可用，跳过用量导出）
 	artifactUsage artifact.UsageReporter
+	// staleDays 在途部署清理阈值（天，0=关闭）：平台设置可运行期热更新，
+	// 扫描器每轮读取（原为 cfg 启动期快照）
+	staleDays *atomic.Int32
 }
 
 // startLeaderTicker leader 周期任务统一注册（批次4 复核收敛：ticker 型任务的
@@ -180,9 +184,7 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 同时清理无审批单的孤儿 pending_approval 记录（占用并发互斥索引）。
 	// 首轮与 ticker 同周期（原 NewTicker 到点语义）；扫描的 DB 操作用独立
 	// context（不随 ctx 取消），停止时等待其在途一轮完成。
-	// 发现 39/44：同轮兜底收敛 DAG 终态运行的孤儿审批单/节点行，并拒绝
-	// 所属运行已终态的 DAG pending_approval 部署记录（释放 app+env 互斥，
-	// 未配审批超时的环境此前永久锁死）
+	// 同轮收敛终态 DAG 的节点/审批单及已失效但尚未领取执行的部署。
 	drainTasks["审批超时扫描器"] = startLeaderTicker(ctx, "approval.autoExpireScanner", 10*time.Minute, 10*time.Minute, 30*time.Second, func(runCtx context.Context) error {
 		if _, err := d.approvalSvc.AutoExpire(runCtx); err != nil {
 			logger.L.Error("审批超时扫描失败", zap.Error(err))
@@ -193,10 +195,10 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			logger.L.Info("DAG 终态孤儿收敛完成",
 				zap.Int64("approvals_expired", expired), zap.Int64("nodes_converged", converged))
 		}
-		if rejected, err := d.deploySvc.RejectOrphanDAGDeployments(runCtx); err != nil {
-			logger.L.Error("DAG 终态悬挂部署拒绝失败", zap.Error(err))
-		} else if rejected > 0 {
-			logger.L.Info("DAG 终态悬挂部署已拒绝释放互斥", zap.Int64("rejected", rejected))
+		if closed, err := d.deploySvc.CloseUnclaimedDAGDeployments(runCtx); err != nil {
+			logger.L.Error("收敛失效的 DAG 部署失败", zap.Error(err))
+		} else if closed > 0 {
+			logger.L.Info("已收敛失效的 DAG 部署并释放并发占位", zap.Int64("closed", closed))
 		}
 		return nil
 	})
@@ -309,49 +311,36 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		return nil
 	})
 
-	// 9. 超期在途部署清理（每 1 小时）：超过 DEPLOYMENT_STALE_THRESHOLD_DAYS
-	// （默认 7 天，0=关闭）仍停留在 pending/running/approved 的记录强制收敛为
-	// failed 并发终态通知（deployment.failed → 通知转写 → outbox → 钉钉/飞书）。
+	// 9. 超期在途部署清理（每 1 小时）：超过平台设置「在途部署清理阈值」
+	// （引导默认 DEPLOYMENT_STALE_THRESHOLD_DAYS=7 天，0=关闭）仍停留在
+	// pending/running/approved 的记录强制收敛为 failed 并发终态通知
+	// （deployment.failed → 通知转写 → outbox → 钉钉/飞书）。
 	// 释放存量在途记录对 GitOpsImage 轮询匹配字段的依赖（第二步 C）——悬挂记录
 	// 会永久占用 app+env 在途互斥索引。启动立即执行一轮（恢复逻辑先于本任务
 	// 完成，7 天阈值远大于恢复收敛窗口，不会误杀刚被恢复跟踪的记录）。
-	// 单轮超时兜底意外挂死（逐条 CAS+事件写，量级极小）
-	staleDays := d.cfg.Deployment.StaleActiveDays
-	if staleDays > 0 {
-		threshold := time.Duration(staleDays) * 24 * time.Hour
-		drainTasks["在途部署清理"] = startLeaderTicker(ctx, "deployment.staleActiveCleaner", 0, time.Hour, 5*time.Minute, func(runCtx context.Context) error {
-			n, err := d.deploySvc.FailStaleActiveDeployments(runCtx, threshold)
-			if err != nil {
-				logger.L.Error("超期在途部署清理失败", zap.Error(err))
-				return nil
-			}
-			if n > 0 {
-				logger.L.Warn("超期在途部署清理完成",
-					zap.Int64("converged", n), zap.Duration("threshold", threshold))
-			}
+	// 阈值每轮从运行时读取（热更新）；单轮超时兜底意外挂死（逐条 CAS+事件写，量级极小）
+	drainTasks["在途部署清理"] = startLeaderTicker(ctx, "deployment.staleActiveCleaner", 0, time.Hour, 5*time.Minute, func(runCtx context.Context) error {
+		days := int(d.staleDays.Load())
+		if days <= 0 {
 			return nil
-		})
-	}
-
-	// 10. 接管 stale 同步明细周期恢复（每 5 分钟）：sync_status=syncing 且
-	// 超过 10 分钟未更新的明细收敛为 failed（sync 进程自带 6 分钟 deadline，
-	// 超窗即进程已中断），使其回到可重试态。原挂在 takeover 读接口
-	// （ListTasks/GetTask）上——读路径隐式写在多副本下非 leader 副本也会
-	// 触发写，现收敛为 leader 单点周期任务；无 stale 行时 UPDATE 空转成本可忽略。
-	// 启动立即恢复一轮：滚动更新后尽快把上次任期中断的 syncing 明细收敛
-	// （单轮超时兜底意外挂死，单条批量 UPDATE，量级极小）
-	drainTasks["接管同步恢复"] = startLeaderTicker(ctx, "takeover.staleSyncRecover", 0, 5*time.Minute, 30*time.Second, func(runCtx context.Context) error {
-		if err := d.takeoverSvc.RecoverStaleItemSync(runCtx); err != nil {
-			logger.L.Error("接管 stale 同步明细恢复失败", zap.Error(err))
+		}
+		threshold := time.Duration(days) * 24 * time.Hour
+		n, err := d.deploySvc.FailStaleActiveDeployments(runCtx, threshold)
+		if err != nil {
+			logger.L.Error("超期在途部署清理失败", zap.Error(err))
+			return nil
+		}
+		if n > 0 {
+			logger.L.Warn("超期在途部署清理完成",
+				zap.Int64("converged", n), zap.Duration("threshold", threshold))
 		}
 		return nil
 	})
 
-	// 11. 部署终态收敛 reconciler（3.5，每 10 分钟）：轮询 pollTimeout 超时即判
-	// failed 停止跟踪，其后集群实际收敛无对齐（成功被永久记为 failed）。对
-	// started_at 超过 pollTimeout+5min 宽限仍 running 的记录查询 ArgoCD 实际
-	// 状态补收敛（success 补回滚历史改写与终态事件 / 其余 failed；ArgoCD 不可达
-	// 跳过留待下轮，超期兜底仍由在途清理覆盖）。单轮超时兜底意外挂死
+	// 已发送或无法证明未发送的同步只回查，不重发。
+	drainTasks["接管同步恢复"] = startLeaderTicker(ctx, "takeover.staleSyncRecover", 0, 5*time.Minute, 30*time.Second, d.takeoverSvc.RecoverStaleItemSync)
+
+	// 高频轮询截止后保留五分钟宽限，再由对账确认发布终态。
 	drainTasks["部署终态收敛"] = startLeaderTicker(ctx, "deployment.terminalReconciler", time.Minute, 10*time.Minute, 5*time.Minute, func(runCtx context.Context) error {
 		n, err := d.deploySvc.ReconcileTimedOutDeployments(runCtx)
 		if err != nil {
@@ -362,6 +351,14 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 			logger.L.Info("部署终态收敛 reconciler 完成", zap.Int64("converged", n))
 		}
 		return nil
+	})
+
+	drainTasks["接管毕业补偿"] = startLeaderTicker(ctx, "takeover.graduationReconciler", time.Minute, 5*time.Minute, 2*time.Minute, func(runCtx context.Context) error {
+		n, err := d.deploySvc.ReconcilePendingGraduations(runCtx)
+		if n > 0 {
+			logger.L.Info("接管毕业补偿完成", zap.Int("graduated", n))
+		}
+		return err
 	})
 
 	// 排空：取消全部任务并等待在途工作退出（超时放弃，未完成部分由 leader 切换后恢复兜底）

@@ -16,14 +16,19 @@ func TestApprovedExecutionPersistsBeforeExternal(t *testing.T) {
 	argoSrv, fake := startFailpathArgoCD(t)
 	appID, _ := createAppAndEnv(t, server, "approve-persist-first", "staging-rb-apf", argoSrv.URL)
 	envID := createApprovalEnv(t, server, "prod-rb-apf", argoSrv.URL)
+	seedExistingDeploymentApp(t, fake.store, appID, envID, "v0.9.0")
 	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v1.0.0")
-
-	fake.setFailMode("patch")
-	// 审批通过触发同步执行；执行失败时接口错误形态不限（以记录终态为准）
-	resp := doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", adminTok, map[string]any{
-		"comment": "LGTM",
+	fake.setPatchProbe(func() {
+		var rec model.DeploymentRecord
+		err := testDB.Take(&rec, "id = ?", recordID).Error
+		if err != nil || rec.Status != model.DeploymentStatusPending || rec.StartedAt == nil {
+			t.Errorf("PATCH 发出时部署未领取：status=%s started_at=%v err=%v", rec.Status, rec.StartedAt, err)
+		}
 	})
-	_ = resp
+	fake.setFailMode("patch")
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", adminTok, map[string]any{
+		"comment": "LGTM",
+	}), http.StatusOK, 0)
 
 	waitForDeploymentStatus(t, server, developerTok, recordID, "failed")
 
@@ -36,6 +41,9 @@ func TestApprovedExecutionPersistsBeforeExternal(t *testing.T) {
 	}
 	if rec.StartedAt == nil {
 		t.Fatal("ArgoCD 调用前应已先落库转 pending 并写 started_at（3.3），实际 started_at 为空")
+	}
+	if patches, syncs, creates := fake.counts(); patches != 1 || syncs != 0 || creates != 0 {
+		t.Fatalf("应恰好尝试一次 PATCH，实际 create=%d patch=%d sync=%d", creates, patches, syncs)
 	}
 	assertActiveReleased(t, appID, envID)
 }

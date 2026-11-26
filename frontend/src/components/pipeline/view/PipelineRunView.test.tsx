@@ -1,7 +1,8 @@
 import { Profiler } from 'react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import PipelineRunView, {
   ElapsedTicker,
   applySelection,
@@ -38,6 +39,8 @@ vi.mock('../../../api/useSSEStatus', () => ({
   useSSEStatus: () => mockSSEStatus.value,
 }))
 
+vi.mock('../../../api/pods', () => ({ fetchWsTicket: vi.fn().mockRejectedValue(new Error('offline')) }))
+
 function view(partial: Partial<PipelineRunNodeView>): PipelineRunNodeView {
   return {
     id: 'rn-1',
@@ -60,11 +63,16 @@ function view(partial: Partial<PipelineRunNodeView>): PipelineRunNodeView {
 }
 
 function show(props?: Partial<PipelineRunViewProps>) {
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <PipelineRunView runId="run-1" {...props} />
-    </QueryClientProvider>,
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const runView = (overrides?: Partial<PipelineRunViewProps>) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <PipelineRunView runId="run-1" {...props} {...overrides} />
+      </MemoryRouter>
+    </QueryClientProvider>
   )
+  const { rerender } = render(runView())
+  return { changeRun: (runId: string) => rerender(runView({ runId })) }
 }
 
 const runRow = (status: string) =>
@@ -103,9 +111,9 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(screen.queryByTestId('stage-delete-构建')).toBeNull()
   })
 
-  it('SSE 状态推进：节点卡片实时变色', async () => {
+  it('SSE 状态推进时画布、列表、时间线和选中详情同步，不会打开日志', async () => {
     vi.mocked(getPipelineRunNodes).mockResolvedValue([
-      view({ id: 'rn-build', node_name: 'build-1', status: 'running' }),
+      view({ id: 'rn-build', node_name: 'build-1', status: 'running', started_at: '2026-01-01T00:00:00Z' }),
       view({
         id: 'rn-deploy',
         node_name: 'deploy-1',
@@ -120,8 +128,10 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
         .getAllByTestId('dag-run-node')
         .find((el) => el.textContent?.includes(name)) as HTMLElement
     await waitFor(() => expect(nodeOf('build-1')).toHaveAttribute('data-status', 'running'))
+    fireEvent.click(screen.getByTestId('dag-outline-rn-build'))
+    expect(screen.getByTestId('run-node-diagnosis')).toHaveTextContent('节点正在执行')
 
-    // SSE 推送 build-1 成功：节点卡片同步变化
+    // SSE 推送 build-1 成功：选中保持不变。
     await act(async () => {
       sseListeners.forEach((fn) =>
         fn({ run_id: 'run-1', topic: 'pipeline.node_status', node_run_id: 'rn-build', status: 'success' }),
@@ -130,6 +140,12 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     await waitFor(() => {
       expect(nodeOf('build-1')).toHaveAttribute('data-status', 'success')
       expect(nodeOf('deploy-1')).toHaveAttribute('data-status', 'pending')
+      expect(screen.getByTestId('dag-outline-rn-build')).toHaveAttribute('data-status', 'success')
+      expect(screen.getByTestId('dag-outline-rn-build')).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByTestId('timeline-bar-rn-build')).toHaveAttribute('data-status', 'success')
+      expect(screen.getByTestId('run-node-diagnosis')).toHaveTextContent('节点已执行完成')
+      expect(screen.getByTestId('run-progress')).toHaveTextContent('1/2 成功')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
   })
 
@@ -166,7 +182,9 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
-        <PipelineRunView runId="run-1" />
+        <MemoryRouter>
+          <PipelineRunView runId="run-1" />
+        </MemoryRouter>
       </QueryClientProvider>,
     )
     const nodeOf = () =>
@@ -230,7 +248,7 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(screen.queryByTestId('run-retry')).not.toBeInTheDocument()
   })
 
-  it('甘特时间线：已开始节点出条，点击条打开日志抽屉', async () => {
+  it('时间线与任务大纲和诊断联动，仅显式操作才打开日志', async () => {
     const t0 = '2026-01-01T00:00:00Z'
     vi.mocked(getPipelineRunNodes).mockResolvedValue([
       view({ id: 'rn-1', node_name: 'build-1', status: 'success', started_at: t0, finished_at: '2026-01-01T00:01:00Z' }),
@@ -240,7 +258,47 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     const bars = await screen.findAllByTestId(/timeline-bar-/)
     expect(bars.length).toBe(2)
     fireEvent.click(screen.getByTestId('timeline-bar-rn-1'))
-    await waitFor(() => expect(screen.getByText(/节点日志 · build-1/)).toBeTruthy())
+    expect(screen.getByTestId('timeline-bar-rn-1')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('dag-outline-rn-1')).toHaveAttribute('aria-pressed', 'true')
+    expect(within(screen.getByTestId('run-inspector')).getByRole('heading', { name: 'build-1' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('run-open-node-log'))
+    expect(await screen.findByRole('dialog', { name: /节点日志 · build-1/ })).toBeInTheDocument()
+  })
+
+  it('首屏定位失败但不打开日志；手动定位可清除遮挡失败节点的搜索词', async () => {
+    vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('failed'))
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'good', node_name: 'checkout', status: 'success' }),
+      view({ id: 'bad', node_name: 'build-1', status: 'failed', depends_on: ['checkout'],
+        failure_detail: { stage: 'build', category: 'exec', summary: '没有找到 Dockerfile', source: 'platform', occurred_at: '' } }),
+      view({ id: 'skipped', node_name: 'deploy-next', status: 'skipped', depends_on: ['build-1'] }),
+    ])
+    show()
+    expect(await screen.findByTestId('run-node-diagnosis')).toHaveTextContent('没有找到 Dockerfile')
+    expect(screen.getByTestId('dag-outline-bad')).toHaveAttribute('aria-pressed', 'true')
+    const search = screen.getByRole('searchbox', { name: '搜索已有节点' })
+    fireEvent.change(search, { target: { value: 'deploy-next' } })
+    fireEvent.click(screen.getByTestId('dag-outline-skipped'))
+    expect(screen.getByTestId('run-open-node-log')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('run-locate-failure'))
+    expect(search).toHaveValue('')
+    expect(screen.getByTestId('dag-outline-bad')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('run-node-diagnosis')).toHaveTextContent('没有找到 Dockerfile')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('切换运行重置搜索和选择，不接收上一运行的状态事件', async () => {
+    vi.mocked(getPipelineRunNodes).mockImplementation(async (run_id) => [view({ run_id, id: 'shared-node-id', node_name: run_id })])
+    const { changeRun } = show()
+    fireEvent.click(await screen.findByTestId('dag-outline-shared-node-id'))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'run-1' } })
+    changeRun('run-2')
+    expect(await screen.findByTestId('dag-outline-shared-node-id')).toHaveTextContent('run-2')
+    expect(screen.getByTestId('dag-outline-shared-node-id')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('searchbox')).toHaveValue('')
+    act(() => sseListeners.forEach((fn) => fn({ run_id: 'run-1', topic: 'pipeline.node_status', node_run_id: 'shared-node-id', status: 'failed' })))
+    expect(screen.getByTestId('dag-outline-shared-node-id')).toHaveAttribute('data-status', 'running')
   })
 
   it('进度计数与总耗时：活跃运行显示 已完成 n/m 与实时耗时', async () => {
@@ -332,6 +390,17 @@ describe('deriveFlowModels 引用保持（SSE 推送局部重建）', () => {
     // 轮询时刻（10）晚于覆盖接收时刻（1）→ 覆盖失效，merged 引用不变
     const second = deriveFlowModels(views, { 'rn-a': { status: 'running', at: 1 } }, 10, first)
     expect(second.nodes.find((n) => n.id === 'rn-a')).toBe(first.nodes.find((n) => n.id === 'rn-a'))
+  })
+
+  it('状态覆盖仍在生效时，不保留新快照已经移除的诊断字段', () => {
+    const snapshot = view({ failure_detail: { stage: 'build', category: 'exec', summary: '旧诊断', source: 'platform', occurred_at: '' } })
+    const override = { [snapshot.id]: { status: 'failed' as const, at: 10 } }
+    const first = deriveFlowModels([snapshot], override, 0)
+    const updated = { ...snapshot }
+    delete updated.failure_detail
+    const second = deriveFlowModels([updated], override, 0, first)
+    expect(second.sourceById.get(snapshot.id)).toMatchObject({ status: 'failed' })
+    expect(second.sourceById.get(snapshot.id)).not.toHaveProperty('failure_detail')
   })
 
   it('阶段列 childCount 不变时引用保持', () => {

@@ -1,4 +1,13 @@
-import type { ScannedDeployment } from '../../types/takeover'
+import type { ScannedDeployment, TakeoverTaskItem } from '../../types/takeover'
+
+export const syncStatusMeta = {
+  pending: { color: 'warning', label: '已接管，未同步' },
+  syncing: { color: 'processing', label: '已接管，同步中' },
+  synced: { color: 'success', label: '已接管，已同步' },
+  failed: { color: 'error', label: '已接管，同步失败' },
+  unknown: { color: 'warning', label: '同步结果待确认' },
+} satisfies Record<Exclude<TakeoverTaskItem['sync_status'], '' | undefined>, { color: string; label: string }>
+
 export const resourceKey = (d: ScannedDeployment) => `${d.namespace}/${d.name}`
 export const systemNamespace = (ns: string) =>
   /^(kube-|cattle-|fleet-|kubesphere-|argocd$|cert-manager$)/.test(ns)

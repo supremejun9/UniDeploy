@@ -238,6 +238,10 @@ func normalizePodSpec(podSpec map[string]any) {
 	if v, ok := podSpec["securityContext"]; ok && v == nil {
 		delete(podSpec, "securityContext")
 	}
+	// affinity 空对象与未设置语义等价（调度行为相同），对称剔除防假阳性差异
+	if af, ok := podSpec["affinity"].(map[string]any); ok && len(af) == 0 {
+		delete(podSpec, "affinity")
+	}
 	for _, key := range []string{"containers", "initContainers"} {
 		containers, _ := podSpec[key].([]any)
 		for _, c := range containers {

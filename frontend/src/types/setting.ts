@@ -42,6 +42,26 @@ export interface JenkinsConfig {
   token_set: boolean
 }
 
+/** 平台运行参数（发布并发上限/审批窗口/构建超时/在途清理阈值） */
+export interface PlatformSettings {
+  /** 发布并发上限：同时在执行的部署数，0=不限 */
+  max_inflight: number
+  /** 审批超时（小时） */
+  approval_expire_hours: number
+  /** 构建超时（分钟） */
+  build_timeout_minutes: number
+  /** 在途部署清理阈值（天），0=关闭 */
+  stale_active_days: number
+}
+
+export interface PlatformSettingsView {
+  effective: PlatformSettings
+  /** 环境变量引导默认值（「恢复默认」回填用） */
+  defaults: PlatformSettings
+  /** 库中是否存在覆盖配置 */
+  overridden: boolean
+}
+
 export type CredentialType = 'harbor' | 'dockerhub' | 'huaweicloud_swr'
 
 /** Native 构建凭证类型（build_credentials.type） */
@@ -86,6 +106,45 @@ export interface BaseImageOption {
   name: string
   image_ref: string
   remarks?: string
+}
+
+/** 构建模板参数 schema 单项：构建时以 build-arg 注入（模板正文须声明 ARG） */
+export interface BuildTemplateParam {
+  name: string
+  description?: string
+  required?: boolean
+  default?: string
+}
+
+/** 平台托管 Dockerfile 模板（系统设置集中维护，应用按模板+参数构建） */
+export interface BuildTemplate {
+  id: string
+  name: string
+  category: string
+  version: number
+  params_schema: BuildTemplateParam[] | null
+  content: string
+  is_builtin: boolean
+  remarks?: string
+  created_by?: string
+  created_at: string
+  updated_at: string
+}
+
+/** 应用表单模板下拉选项：含参数 schema 供动态参数表单，不含正文 */
+export interface BuildTemplateOption {
+  id: string
+  name: string
+  category: string
+  version: number
+  is_builtin: boolean
+  params_schema: BuildTemplateParam[] | null
+}
+
+/** 模板试渲染预览：正文 + 将注入的 build-arg 键值 */
+export interface BuildTemplatePreview {
+  content: string
+  build_args: Record<string, string>
 }
 
 export interface RegistryCredential {

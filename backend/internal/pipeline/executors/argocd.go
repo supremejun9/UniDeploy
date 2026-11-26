@@ -2,6 +2,7 @@ package executors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -26,10 +27,12 @@ const (
 
 // ArgoCDDeployExecutor 部署节点：消费上游产出的 Variables["IMAGE_REF"]，
 // 复用 DeploymentService.CreateDeployment 全链路（落部署记录、app+env 互斥、
-// EnsureApplicationSafe 干跑校验与 upsert、事件与通知）。
-// 提交成功后轮询部署记录直至终态（wait_timeout_hours=0 时不等待，保持旧行为）：
+// 迁移首部署干跑对比与 upsert、事件与通知）。
+// 提交成功后轮询部署记录直至终态（仅免审批部署允许 wait_timeout_hours=0）：
 // success → 节点 success；failed/rejected/rollback → 节点 failed。
-// config: app_name、env_name（必填）、wait_timeout_hours（可选，字符串，默认 24）
+// config: app_name、env_name（必填）、wait_timeout_hours（可选，字符串，默认 24）、
+// force（可选，"true"/"false"，默认 false；true 表示编排者已确认接管迁移首部署
+// 的工作负载差异，等价人工部署的 40901 确认后重提交）
 type ArgoCDDeployExecutor struct {
 	deploys *service.DeploymentService
 	apps    *repository.ApplicationRepository
@@ -78,7 +81,7 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 	if err != nil {
 		return err
 	}
-	// 等待终态时长（小时）：默认 24；"0" 表示不等待，提交成功即节点成功（旧行为）
+	// "0" 仅允许免审批部署在受理后立即结束节点。
 	waitHours := defaultArgoCDWaitTimeoutHours
 	if raw := configStr(tc.Node.Config, "wait_timeout_hours"); raw != "" {
 		n, convErr := strconv.Atoi(raw)
@@ -87,11 +90,19 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 		}
 		waitHours = n
 	}
+	force, err := configBool(tc.Node.Config, "force")
+	if err != nil {
+		return err
+	}
 	imageRef := tc.Variables["IMAGE_REF"]
 	if imageRef == "" {
 		return fmt.Errorf("上游未提供 IMAGE_REF（前置构建节点未产出或变量名不符），无法部署")
 	}
 	tag, err := imageTagOf(imageRef)
+	if err != nil {
+		return err
+	}
+	imageRepo, err := imageRepoOf(imageRef)
 	if err != nil {
 		return err
 	}
@@ -104,10 +115,6 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 	if err != nil {
 		return fmt.Errorf("目标环境不存在: %s", envName)
 	}
-	if err := productionDeployGate(env); err != nil {
-		return err
-	}
-
 	// 三分支取部署记录：恢复引用 → 幂等键查回（崩溃窗口）→ 新建。
 	// 复用路径绝不 CreateDeployment（恢复/查回语义下重复创建即重复部署）
 	var record *model.DeploymentRecord
@@ -118,8 +125,8 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 		if err != nil {
 			return fmt.Errorf("恢复部署节点失败：原部署记录 %s 不可读: %w", tc.ResumeRef, err)
 		}
-		// 归属校验：跨节点/跨应用/环境的引用一律拒绝，不复用他人部署
-		if record.ApplicationID != app.ID || record.EnvironmentID != env.ID {
+		if record.ApplicationID != app.ID || record.EnvironmentID != env.ID ||
+			(record.IdempotencyKey != nil && *record.IdempotencyKey != deployIdempotencyKey(tc)) {
 			return fmt.Errorf("原部署记录 %s 归属不符（目标为应用 %s / 环境 %s），拒绝复用他人引用", tc.ResumeRef, appName, envName)
 		}
 		tc.WriteLog(fmt.Sprintf("恢复：复用原部署记录 %s（状态 %s），不重复创建", record.ID, record.Status))
@@ -134,15 +141,23 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 			record = rec
 			tc.WriteLog(fmt.Sprintf("崩溃窗口恢复：凭幂等键查回原部署记录 %s（状态 %s）", rec.ID, rec.Status))
 			reused = true
+		} else if !errors.Is(ferr, model.ErrDeploymentNotFound) {
+			return fmt.Errorf("查询原部署记录失败: %w", ferr)
 		}
 	}
 	if record == nil {
+		if err := productionDeployGate(env); err != nil {
+			return err
+		}
 		record, err = e.deploys.CreateDeployment(ctx, service.CreateDeploymentInput{
-			ApplicationID:  app.ID,
-			EnvironmentID:  env.ID,
-			ImageTag:       tag,
-			Description:    fmt.Sprintf("DAG 流水线节点 %q 自动部署（run %s）", tc.Node.NodeName, tc.RunID),
-			IdempotencyKey: deployIdempotencyKey(tc),
+			ApplicationID:           app.ID,
+			EnvironmentID:           env.ID,
+			ImageTag:                tag,
+			ImageRepository:         imageRepo,
+			Force:                   force,
+			Description:             fmt.Sprintf("DAG 流水线节点 %q 自动部署（run %s）", tc.Node.NodeName, tc.RunID),
+			IdempotencyKey:          deployIdempotencyKey(tc),
+			DisallowPendingApproval: waitHours == 0,
 		}, pipelineOperator)
 		if err != nil {
 			return fmt.Errorf("创建部署失败: %w", err)
@@ -153,12 +168,18 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 		record.ID, map[bool]string{true: "复用", false: "创建"}[reused], appName, envName, imageRef, record.Status))
 	tc.ReportOutput("DEPLOYMENT_ID", record.ID)
 	if waitHours == 0 {
-		// 「提交即成功」语义对复用路径收敛为「查一次终态」：已终态按终态收敛
-		//（成功/失败如实暴露），仍在途（审批中/执行中）与新建路径一致返回成功
 		if reused {
-			if fresh, ferr := e.queryRecord(ctx, record.ID); ferr == nil && model.IsTerminalDeploymentStatus(fresh.Status) {
-				return e.terminalOutcome(tc, fresh)
+			fresh, err := e.queryRecord(ctx, record.ID)
+			if err != nil {
+				return fmt.Errorf("查询已提交的部署状态失败: %w", err)
 			}
+			record = fresh
+		}
+		if record.Status == model.DeploymentStatusPendingApproval {
+			return fmt.Errorf("原部署仍在等待审批，部署节点的 wait_timeout_hours 必须大于 0")
+		}
+		if model.IsTerminalDeploymentStatus(record.Status) {
+			return e.terminalOutcome(tc, record)
 		}
 		return nil
 	}

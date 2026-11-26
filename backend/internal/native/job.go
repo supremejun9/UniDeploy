@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/base64"
 	"fmt"
 	"path"
 	"regexp"
@@ -18,8 +19,8 @@ import (
 // BuildkitImage 仍用 rootless 变体：特权模式下其内置用户 uid 1000 运行，
 // 因此 Harbor 凭证必须挂载 /home/user/.docker/config.json（而非 /root/.docker/）
 const (
-	DefaultBuildkitImage = "moby/buildkit:buildx-stable-1-rootless"
-	DefaultGitCloneImage = "alpine/git:latest"
+	DefaultBuildkitImage = "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"
+	DefaultGitCloneImage = "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"
 )
 
 // Job 生命周期：失败不重试（重试语义归平台）、超时与轮询超时对齐、
@@ -62,6 +63,12 @@ const (
 	// 压缩包落 init 容器根 fs 临时路径（/workspace 为共享卷，不留中间文件）
 	envSourceArchiveURLVar = "SOURCE_ARCHIVE_URL"
 	workspaceArchivePath   = "/tmp/workspace.tar.gz"
+
+	// 平台托管 Dockerfile（template/inline 模式）：内容 base64 经 env 注入，
+	// 主容器启动时解码落 workspace 内独立目录，--local=dockerfile 指向该目录
+	envPlatformDockerfileB64 = "PLATFORM_DOCKERFILE_B64"
+	platformDockerfileDir    = workspaceMountPath + "/.unideploy"
+	platformDockerfileName   = "Dockerfile"
 )
 
 // 资源配额：单次构建的用量上限，防止构建挤占平台负载
@@ -69,15 +76,18 @@ var (
 	buildResourceRequests = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("500m"),
-			corev1.ResourceMemory: resource.MustParse("512Mi"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
 		},
 		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("2"),
-			corev1.ResourceMemory: resource.MustParse("2Gi"),
+			corev1.ResourceCPU: resource.MustParse("2"),
+			// 2Gi/4Gi 实测均被 OOMKilled：buildkitd 与内层打包进程共用容器 cgroup，
+			// 前端 Vite/sass 构建峰值即超限
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
 		},
 	}
 	workspaceSizeLimit = resource.MustParse("2Gi")
-	cacheSizeLimit     = resource.MustParse("5Gi")
+	// 5Gi 实测不够一次冷缓存构建（基础镜像解压+依赖缓存即超限，kubelet 会驱逐 Pod）
+	cacheSizeLimit = resource.MustParse("15Gi")
 )
 
 // BuildInput 一次构建的完整输入；Secret 由平台在创建 Job 前另行生成
@@ -110,8 +120,13 @@ type BuildInput struct {
 	BuildkitdToml string
 	// ImageRef 必填：完整镜像引用（harbor/project/app:tag），构建成功即推送
 	ImageRef string
-	// DockerfilePath 必填：仓库内 Dockerfile 绝对路径（应用 dockerfile_path，如 /Dockerfile）
+	// DockerfilePath 仓库内 Dockerfile 绝对路径（应用 dockerfile_path，如 /Dockerfile）；
+	// DockerfileInline 非空时忽略本字段（平台托管模式）
 	DockerfilePath string
+	// DockerfileInline 平台托管的 Dockerfile 全文（template 渲染产物或应用自定义内容）。
+	// 非空时经 base64 env 注入、主容器落盘到 workspace/.unideploy/Dockerfile，
+	// 不再依赖仓库内文件；与 DockerfilePath 二选一必填
+	DockerfileInline string
 	// ContextDir 构建上下文相对仓库根的子目录（空 = 仓库根）
 	ContextDir string
 	// BuildArgs 额外构建参数（--opt build-arg:KEY=VALUE，按键排序保证渲染确定性）
@@ -226,8 +241,8 @@ func validateInput(in BuildInput) error {
 		return fmt.Errorf("RegistrySecretName 不能为空")
 	case in.ImageRef == "":
 		return fmt.Errorf("ImageRef 不能为空")
-	case strings.TrimSpace(in.DockerfilePath) == "":
-		return fmt.Errorf("DockerfilePath 不能为空")
+	case strings.TrimSpace(in.DockerfilePath) == "" && strings.TrimSpace(in.DockerfileInline) == "":
+		return fmt.Errorf("DockerfilePath 与 DockerfileInline 必须配置其一（仓库内文件或平台托管内容）")
 	case in.BaseImage != "" && (strings.TrimSpace(in.BaseImage) != in.BaseImage || strings.ContainsAny(in.BaseImage, " \t\n\"'")):
 		return fmt.Errorf("BaseImage 非法（镜像引用不允许空白或引号）: %s", in.BaseImage)
 	case in.RuntimeBaseImage != "" && (strings.TrimSpace(in.RuntimeBaseImage) != in.RuntimeBaseImage || strings.ContainsAny(in.RuntimeBaseImage, " \t\n\"'")):
@@ -310,6 +325,17 @@ func buildInitContainer(in BuildInput) corev1.Container {
 		env = []corev1.EnvVar{{Name: envSourceArchiveURLVar, Value: in.SourceArchiveURL}}
 		envFrom = nil // 上游模式无 Git 凭证
 	}
+	// 平台托管 Dockerfile 在本容器落盘（root 特权）而非主容器：工作区卷由本容器
+	// 以 root 写入，主容器（uid 1000）对根目录无写权限，mkdir 会 Permission denied；
+	// 主容器仅读取该目录（root 属主 755/644 可读）
+	if strings.TrimSpace(in.DockerfileInline) != "" {
+		script += fmt.Sprintf(" && mkdir -p %s && printf '%%s' \"$%s\" | base64 -d > %s/%s",
+			platformDockerfileDir, envPlatformDockerfileB64, platformDockerfileDir, platformDockerfileName)
+		env = append(env, corev1.EnvVar{
+			Name:  envPlatformDockerfileB64,
+			Value: base64.StdEncoding.EncodeToString([]byte(in.DockerfileInline)),
+		})
+	}
 	return corev1.Container{
 		Name:         gitCloneContainer,
 		Image:        image,
@@ -391,7 +417,8 @@ func buildMainContainer(in BuildInput) corev1.Container {
 	}
 }
 
-// buildkitEnv 构建容器环境：镜像引用与可选的 buildkitd 配置整段注入
+// buildkitEnv 构建容器环境：镜像引用与可选的 buildkitd 配置整段注入；
+// 平台托管 Dockerfile 由源码就绪容器落盘（见 buildInitContainer），此处不再注入
 func buildkitEnv(in BuildInput) []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: envImageRef, Value: in.ImageRef}}
 	if strings.TrimSpace(in.BuildkitdToml) != "" {
@@ -402,7 +429,8 @@ func buildkitEnv(in BuildInput) []corev1.EnvVar {
 
 // buildkitCommand 构建容器入口：注入 BUILDKITD_TOML 时先落盘为临时配置，
 // 经 BUILDKITD_FLAGS 传给 buildkitd（registry http/insecure 场景）；
-// 参数经 "$@" 透传避免二次转义
+// 参数经 "$@" 透传避免二次转义。
+// 平台托管 Dockerfile 已由源码就绪容器落盘，主容器仅以 --local 只读引用
 func buildkitCommand(in BuildInput) []string {
 	script := "exec buildctl-daemonless.sh \"$@\""
 	if strings.TrimSpace(in.BuildkitdToml) != "" {
@@ -417,13 +445,20 @@ func buildkitCommand(in BuildInput) []string {
 // filename 仅在非默认值时显式传递；build-arg（含平台注入的 BUILD_BASE_IMAGE）
 // 按键排序保证渲染输出确定
 func buildctlArgs(in BuildInput) []string {
+	dockerfileDir := workspaceMountPath + path.Dir(in.DockerfilePath)
+	filename := path.Base(in.DockerfilePath)
+	if strings.TrimSpace(in.DockerfileInline) != "" {
+		// 平台托管模式：Dockerfile 由主容器落盘到独立目录，与仓库内容解耦
+		dockerfileDir = platformDockerfileDir
+		filename = platformDockerfileName
+	}
 	args := []string{
 		"build",
 		"--frontend=dockerfile.v0",
 		fmt.Sprintf("--local=context=%s%s", workspaceMountPath, normalizeSubDir(in.ContextDir)),
-		fmt.Sprintf("--local=dockerfile=%s%s", workspaceMountPath, path.Dir(in.DockerfilePath)),
+		fmt.Sprintf("--local=dockerfile=%s", dockerfileDir),
 	}
-	if filename := path.Base(in.DockerfilePath); filename != defaultDockerfile {
+	if filename != defaultDockerfile {
 		args = append(args, fmt.Sprintf("--opt=filename=%s", filename))
 	}
 	buildArgs := make(map[string]string, len(in.BuildArgs)+1)

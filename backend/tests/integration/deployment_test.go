@@ -14,24 +14,13 @@ import (
 	"github.com/unideploy/unideploy/internal/model"
 )
 
-// startFakeArgoCDForDeploy 模拟真实 ArgoCD：POST upsert / PUT 提交的 manifest
-// 成为 live 状态，GET 返回的 spec（含 image.tag）反映已应用值——部署轮询以
-// GET spec 的 image.tag 与记录目标镜像比对收敛 success（T2 语义）
+// startFakeArgoCDForDeploy advances the live workload after the first status reads.
 func startFakeArgoCDForDeploy(t *testing.T) *httptest.Server {
 	t.Helper()
 	var statusCalls atomic.Int64
 	store := newFakeArgoAppStore()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var manifest map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&manifest)
-		store.put(manifest)
-		w.WriteHeader(http.StatusCreated)
-	})
+	mux.HandleFunc("/api/v1/applications", store.create)
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
 		parts := strings.Split(rest, "/")
@@ -48,22 +37,16 @@ func startFakeArgoCDForDeploy(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`{"nodes":[{"resourceRef":{"group":"apps","kind":"Deployment","namespace":"ns","name":"` + name + `"},"health":{"status":"Healthy"}}]}`))
 		case action == "" && r.Method == http.MethodGet:
 			health, syncStatus := "Healthy", "Synced"
-			if statusCalls.Add(1) <= 2 {
+			if store.hasSpec(name) && statusCalls.Add(1) <= 2 {
 				health, syncStatus = "Progressing", "OutOfSync"
 			}
 			status := map[string]any{
 				"health": map[string]string{"status": health},
 				"sync":   map[string]string{"status": syncStatus},
 			}
-			_ = json.NewEncoder(w).Encode(store.response(name, status))
-		case action == "" && r.Method == http.MethodPut:
-			var manifest map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&manifest)
-			if store.putNamed(name, manifest) == "" {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_, _ = w.Write([]byte(`{"metadata":{"name":"` + name + `"}}`))
+			store.get(w, r, name, status)
+		case action == "" && r.Method == http.MethodPatch:
+			store.patch(w, r, name)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -139,6 +122,7 @@ func TestDeploymentFlow(t *testing.T) {
 	})
 
 	t.Run("状态包含实时健康与资源树", func(t *testing.T) {
+		waitDeploymentApplied(t, deploymentID)
 		env := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+deploymentID+"/status", developerTok, nil), http.StatusOK, 0)
 		var result struct {
 			Argocd *struct {

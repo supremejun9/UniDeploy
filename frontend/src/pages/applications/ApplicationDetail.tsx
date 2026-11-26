@@ -9,6 +9,7 @@ import ExpectedVsActualCard from './ExpectedVsActualCard'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Badge, Button, Skeleton, Space, Tabs, Typography, message } from 'antd'
+import dayjs from 'dayjs'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { getApplication, getApplicationRuntimeConfig } from '../../api/applications'
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
@@ -50,6 +51,7 @@ export default function ApplicationDetailPage() {
     queryKey: ['application', id],
     queryFn: () => getApplication(id!),
     enabled: !!id,
+    refetchInterval: (query) => query.state.data?.takeover?.status === 'registered' ? 30000 : false,
   })
   const app = appQuery.data
 
@@ -122,7 +124,9 @@ export default function ApplicationDetailPage() {
     const envId = binding?.environment_id ?? runtimeQuery.data?.[0]?.environment_id
     const env = envs.find((e) => e.id === envId)
     if (!env?.argocd_url || !app) return undefined
+    // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装
     const argoAppName = app.takeover?.argocd_application
+      ?? app.gitops?.argocd_application
       ?? (runtimeQuery.data?.[0]?.environment_name ? `${app.name}-${runtimeQuery.data[0].environment_name}` : '')
     return argoAppName
       ? `${env.argocd_url.replace(/\/+$/, '')}/applications/${argoAppName}`
@@ -141,7 +145,7 @@ export default function ApplicationDetailPage() {
   if (appQuery.isLoading) {
     return <Skeleton active paragraph={{ rows: 8 }} title />
   }
-  if (appQuery.isError) {
+  if (appQuery.isError && !app) {
     // 错误态（spec 4.4）：可重试可返回，替代裸文案
     return (
       <Alert
@@ -166,6 +170,10 @@ export default function ApplicationDetailPage() {
     return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
   }
 
+  const graduationAttempt = app.takeover?.status === 'registered' && app.graduation_attempted_at
+    ? dayjs(app.graduation_attempted_at)
+    : null
+
   return (
     <div>
       <DetailHeader
@@ -178,6 +186,17 @@ export default function ApplicationDetailPage() {
         syncDisabled={syncDisabled}
         onOpenLogs={onOpenLogs}
       />
+      {graduationAttempt && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="自动毕业尚未完成"
+          description={graduationAttempt.isValid()
+            ? `最近尝试：${graduationAttempt.format('YYYY-MM-DD HH:mm:ss')}。应用仍由原接管任务管理。`
+            : '应用仍由原接管任务管理。'}
+        />
+      )}
       <GitOpsHealthBanner
         rows={runtimeQuery.data ?? []}
         loading={runtimeQuery.isLoading}

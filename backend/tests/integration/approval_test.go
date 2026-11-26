@@ -177,6 +177,70 @@ func TestApprovalFlow(t *testing.T) {
 	})
 }
 
+// 环境指派的审批人即使不是应用成员，也能在待审批列表看到并处理指派给自己的审批单；
+// 其他非成员仍不可见，审批人也不因此获得该应用其余部署接口的访问
+func TestApprovalVisibleToAssignedNonMemberApprover(t *testing.T) {
+	server := newTestServer(t)
+	argoSrv, _, _ := startFakeArgoCDForRollback(t)
+	appID, _ := createAppAndEnv(t, server, "approval-nonmember-svc", "staging-approval-nonmember", argoSrv.URL)
+	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
+		"name":              "prod-approval-nonmember",
+		"k8s_cluster_url":   "https://k8s-prod-approval-nonmember.example.com:6443",
+		"kubeconfig":        fakeKubeconfig("https://unused.example.com"),
+		"argocd_url":        argoSrv.URL,
+		"argocd_token":      "fake-argo-token",
+		"registry_url":      "registry.example.com/team",
+		"require_approval":  true,
+		"default_approvers": []string{"ops3-user"},
+	}), http.StatusCreated, 0)
+	var env struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(envResp.Data, &env); err != nil {
+		t.Fatalf("解析环境失败: %v", err)
+	}
+	recordID := createPendingApprovalDeployment(t, server, appID, env.ID, "v3.0.0")
+
+	approverTok, _ := testJWT.Generate("00000000-0000-0000-0000-00000000a005", "ops3-user", model.RoleOps, 0)
+	outsiderTok, _ := testJWT.Generate("00000000-0000-0000-0000-00000000a004", "ops2-user", model.RoleOps, 0)
+
+	pendingIDs := func(tok string) map[string]bool {
+		resp := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments?status=pending_approval&page_size=100", tok, nil), http.StatusOK, 0)
+		var page struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(resp.Data, &page); err != nil {
+			t.Fatalf("解析部署列表失败: %v", err)
+		}
+		ids := map[string]bool{}
+		for _, item := range page.Items {
+			ids[item.ID] = true
+		}
+		return ids
+	}
+
+	if !pendingIDs(approverTok)[recordID] {
+		t.Fatal("被指派的审批人应在待审批列表看到该审批单")
+	}
+	if pendingIDs(outsiderTok)[recordID] {
+		t.Fatal("非成员且非审批人不应看到该审批单")
+	}
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/approval", approverTok, nil), http.StatusOK, 0)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/approval", outsiderTok, nil), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", outsiderTok, map[string]any{}), http.StatusNotFound, 40401)
+	requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+recordID+"/status", approverTok, nil), http.StatusNotFound, 40401)
+
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/approval/approve", approverTok, map[string]any{
+		"comment": "LGTM",
+	}), http.StatusOK, 0)
+	waitForDeploymentStatus(t, server, developerTok, recordID, "success")
+	if pendingIDs(approverTok)[recordID] {
+		t.Fatal("审批完成后非成员审批人不应继续看到该记录")
+	}
+}
+
 func TestApprovalAutoExpire(t *testing.T) {
 	server := newTestServer(t)
 	argoSrv, _, _ := startFakeArgoCDForRollback(t)

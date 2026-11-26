@@ -12,17 +12,22 @@ import (
 	"github.com/unideploy/unideploy/internal/service"
 )
 
-// forceApprovedStatus 直接将部署记录置为 approved 并回写 updated_at，
-// 模拟「审批已通过、执行 goroutine 尚未运行时进程被 kill -9」的落盘世界状态
-func forceApprovedStatus(t *testing.T, deploymentID string, approvedAt time.Time) {
+func approveBeforeRestart(t *testing.T, deploymentID string, approvedAt time.Time) {
 	t.Helper()
-	if err := testDB.Model(&model.DeploymentRecord{}).
-		Where("id = ?", deploymentID).
-		Updates(map[string]any{
-			"status":     model.DeploymentStatusApproved,
-			"updated_at": approvedAt,
-		}).Error; err != nil {
-		t.Fatalf("构造 approved 孤儿状态失败: %v", err)
+	if ok, err := repository.NewApprovalRepository(testDB).ApproveTx(context.Background(), deploymentID, "00000000-0000-0000-0000-00000000a001", ""); err != nil || !ok {
+		t.Fatalf("落库审批失败：approved=%v err=%v", ok, err)
+	}
+	if err := testDB.Model(&model.DeploymentRecord{}).Where("id = ?", deploymentID).UpdateColumn("updated_at", approvedAt).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func claimBeforeRestart(t *testing.T, deploymentID string, startedAt time.Time) {
+	t.Helper()
+	approveBeforeRestart(t, deploymentID, startedAt)
+	ok, err := repository.NewDeploymentRepository(testDB).TransitionApprovedToPending(context.Background(), deploymentID, startedAt)
+	if err != nil || !ok {
+		t.Fatalf("领取审批部署失败：claimed=%v err=%v", ok, err)
 	}
 }
 
@@ -79,7 +84,7 @@ func TestRecoverApprovedOrphanRestart(t *testing.T) {
 
 	sweepInFlightRecords(t)
 	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v9.9.1")
-	forceApprovedStatus(t, recordID, time.Now())
+	approveBeforeRestart(t, recordID, time.Now())
 
 	deploySvc, _ := newRecoveryServices()
 	recovered, expired, err := deploySvc.RecoverActiveDeployments(context.Background())
@@ -111,7 +116,7 @@ func TestRecoverStaleApprovedConverged(t *testing.T) {
 
 	sweepInFlightRecords(t)
 	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v9.9.2")
-	forceApprovedStatus(t, recordID, time.Now().Add(-40*time.Minute))
+	approveBeforeRestart(t, recordID, time.Now().Add(-40*time.Minute))
 
 	deploySvc, _ := newRecoveryServices()
 	recovered, expired, err := deploySvc.RecoverActiveDeployments(context.Background())
@@ -143,9 +148,9 @@ func TestAutoExpireFailsStaleApproved(t *testing.T) {
 
 	sweepInFlightRecords(t)
 	freshID := createPendingApprovalDeployment(t, server, freshApp, envID, "v9.9.3")
-	forceApprovedStatus(t, freshID, time.Now())
+	approveBeforeRestart(t, freshID, time.Now())
 	staleID := createPendingApprovalDeployment(t, server, staleApp, envID, "v9.9.4")
-	forceApprovedStatus(t, staleID, time.Now().Add(-40*time.Minute))
+	approveBeforeRestart(t, staleID, time.Now().Add(-40*time.Minute))
 
 	_, approvalSvc := newRecoveryServices()
 	if _, err := approvalSvc.AutoExpire(context.Background()); err != nil {
@@ -171,15 +176,10 @@ func TestRecoverLongApprovalWaitNotMisjudgedAsTimeout(t *testing.T) {
 
 	sweepInFlightRecords(t)
 	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v9.9.7")
-	// 世界状态：2 小时前提交审批，刚刚批准并开始执行（running），进程即重启
-	if err := testDB.Model(&model.DeploymentRecord{}).
-		Where("id = ?", recordID).
-		Updates(map[string]any{
-			"status":     model.DeploymentStatusRunning,
-			"created_at": time.Now().Add(-2 * time.Hour),
-			"started_at": time.Now(),
-		}).Error; err != nil {
-		t.Fatalf("构造审批长等待状态失败: %v", err)
+	claimBeforeRestart(t, recordID, time.Now())
+	if err := testDB.Model(&model.DeploymentRecord{}).Where("id = ?", recordID).
+		UpdateColumn("created_at", time.Now().Add(-2*time.Hour)).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	deploySvc, _ := newRecoveryServices()
@@ -204,7 +204,7 @@ func TestRecoverLongApprovalWaitNotMisjudgedAsTimeout(t *testing.T) {
 
 // 场景：部署真实执行超时（started_at 距今超过轮询超时窗口），
 // 恢复时必须收敛为 failed 释放互斥索引，而不是无限拉起轮询
-func TestRecoverRunningDeploymentTimeoutConverged(t *testing.T) {
+func TestRecoverClaimedDeploymentTimeoutConverged(t *testing.T) {
 	server := newTestServer(t)
 	argoSrv, _, _ := startFakeArgoCDForRollback(t)
 	appID, _ := createAppAndEnv(t, server, "timeout-svc", "staging-timeout", argoSrv.URL)
@@ -212,16 +212,8 @@ func TestRecoverRunningDeploymentTimeoutConverged(t *testing.T) {
 
 	sweepInFlightRecords(t)
 	recordID := createPendingApprovalDeployment(t, server, appID, envID, "v9.9.8")
-	// 世界状态：部署已开跑 11 分钟（超过 10 分钟轮询窗口）
-	if err := testDB.Model(&model.DeploymentRecord{}).
-		Where("id = ?", recordID).
-		Updates(map[string]any{
-			"status":     model.DeploymentStatusRunning,
-			"created_at": time.Now().Add(-11 * time.Minute),
-			"started_at": time.Now().Add(-11 * time.Minute),
-		}).Error; err != nil {
-		t.Fatalf("构造执行超时状态失败: %v", err)
-	}
+	// 执行已领取但没有发出写入，超过执行窗口后可安全失败。
+	claimBeforeRestart(t, recordID, time.Now().Add(-11*time.Minute))
 
 	deploySvc, _ := newRecoveryServices()
 	recovered, expired, err := deploySvc.RecoverActiveDeployments(context.Background())
@@ -250,7 +242,7 @@ func TestStaleApprovedReleasesMutex(t *testing.T) {
 
 	sweepInFlightRecords(t)
 	blockedID := createPendingApprovalDeployment(t, server, appID, envID, "v9.9.5")
-	forceApprovedStatus(t, blockedID, time.Now().Add(-40*time.Minute))
+	approveBeforeRestart(t, blockedID, time.Now().Add(-40*time.Minute))
 
 	// 互斥索引被 stale approved 占用：新部署应被拒绝
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok, map[string]any{

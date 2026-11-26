@@ -7,6 +7,7 @@ import { listEnvironments, listEnvironmentNamespaces } from '../../api/environme
 import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { colors } from '../../theme/tokens'
+import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
 
 interface FormValues {
   environment_id: string
@@ -14,6 +15,10 @@ interface FormValues {
   name: string
   git_repo: string
   dockerfile_path?: string
+  dockerfile_source?: 'repo' | 'template' | 'inline'
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
   registry_type?: string
   registry_url?: string
   registry_project?: string
@@ -96,12 +101,17 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       message.error('请刷新名称空间列表并重新选择')
       return
     }
+    const source = values.dockerfile_source ?? 'repo'
     createMutation.mutate({
       environment_id: values.environment_id,
       namespace: values.namespace,
       name: values.name,
       git_repo: values.git_repo,
-      dockerfile_path: values.dockerfile_path || undefined,
+      dockerfile_source: source,
+      dockerfile_path: source === 'repo' ? values.dockerfile_path || undefined : undefined,
+      build_template_id: source === 'template' ? values.build_template_id : undefined,
+      build_template_params: source === 'template' ? values.build_template_params ?? {} : undefined,
+      dockerfile_inline: source === 'inline' ? values.dockerfile_inline : undefined,
       registry_type: values.registry_type || undefined,
       // Harbor/SWR 地址由后端按「凭证地址 + 项目」派生，仅 Docker Hub 保留命名空间输入
       registry_url: values.registry_type === 'dockerhub' ? values.registry_url || undefined : undefined,
@@ -122,7 +132,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       okButtonProps={{ disabled: namespacesQuery.isFetching || namespacesQuery.isError }}
       okText="创建"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
       styles={{
         mask: { background: 'rgba(0, 0, 0, 0.45)', backdropFilter: 'blur(4px)' },
       }}
@@ -131,7 +141,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
         form={form}
         layout="vertical"
         autoComplete="off"
-        initialValues={{ dockerfile_path: '/Dockerfile', registry_type: 'harbor' }}
+        initialValues={{ dockerfile_path: '/Dockerfile', dockerfile_source: 'repo', registry_type: 'harbor' }}
       >
         <Row gutter={16}>
           {/* 左列：应用名称 / K8s 环境 / 镜像凭证 */}
@@ -258,7 +268,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
           </Col>
         </Row>
 
-        {/* 次级可选行：仓库类型 / Dockerfile 路径（各半宽，弱化视觉权重） */}
+        {/* 次级可选行：仓库类型（Dockerfile 来源三选一独立成区） */}
         <Row gutter={16}>
           <Col span={12}>
             <Form.Item name="registry_type" label="仓库类型（可选，默认 Harbor）" style={itemStyle}>
@@ -274,12 +284,8 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
               />
             </Form.Item>
           </Col>
-          <Col span={12}>
-            <Form.Item name="dockerfile_path" label="Dockerfile 路径（可选）" style={itemStyle}>
-              <Input placeholder="/Dockerfile" />
-            </Form.Item>
-          </Col>
         </Row>
+        <DockerfileSourceFields form={form} />
 
         {environmentsQuery.isError && (
           <Alert

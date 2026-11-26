@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -46,11 +48,16 @@ type NativeProvider struct {
 	gitlabRepos *repository.GitLabRepoRepository
 	// buildCreds Native 构建凭证库：流水线 build_credential_ids 的解析来源
 	// （nil 时绑定凭证的流水线触发前拒绝，其余流水线不受影响）
-	buildCreds     *repository.BuildCredentialRepository
-	buildkitImage  string
-	gitCloneImage  string
-	buildkitdToml  string
-	timeoutMinutes int
+	buildCreds *repository.BuildCredentialRepository
+	// buildTemplates 平台托管 Dockerfile 模板库：template 模式构建期渲染来源
+	// （nil 时 template 应用触发前拒绝，repo/inline 应用不受影响）
+	buildTemplates *repository.BuildTemplateRepository
+	buildkitImage string
+	gitCloneImage string
+	buildkitdToml string
+	// timeoutMinutes 构建 Job 超时（分钟）：平台设置可运行期热更新，
+	// 仅影响热更新之后触发的新构建 Job
+	timeoutMinutes atomic.Int32
 
 	// schedMu/schedLines 调度进展行的 job 维度记忆：进展行只追加不替换
 	// （日志读取按字节偏移增量，替换前缀会导致偏移错位切割 UTF-8 字符）。
@@ -69,22 +76,34 @@ func NewNativeProvider(
 	gitlabRepos *repository.GitLabRepoRepository,
 	cfg NativeProviderConfig,
 ) *NativeProvider {
-	return &NativeProvider{
-		client:         client,
-		apps:           apps,
-		creds:          creds,
-		gitlabRepos:    gitlabRepos,
-		buildkitImage:  cfg.BuildkitImage,
-		gitCloneImage:  cfg.GitCloneImage,
-		buildkitdToml:  cfg.BuildkitdToml,
-		timeoutMinutes: cfg.TimeoutMinutes,
-		schedLines:     make(map[string][]string),
+	p := &NativeProvider{
+		client:        client,
+		apps:          apps,
+		creds:         creds,
+		gitlabRepos:   gitlabRepos,
+		buildkitImage: cfg.BuildkitImage,
+		gitCloneImage: cfg.GitCloneImage,
+		buildkitdToml: cfg.BuildkitdToml,
+		schedLines:    make(map[string][]string),
 	}
+	p.timeoutMinutes.Store(int32(cfg.TimeoutMinutes))
+	return p
+}
+
+// UpdateTimeoutMinutes 运行期热更新构建超时（平台设置保存路径）：仅影响
+// 之后触发的新构建 Job；0 表示不设置 Job 级超时
+func (p *NativeProvider) UpdateTimeoutMinutes(minutes int) {
+	p.timeoutMinutes.Store(int32(minutes))
 }
 
 // SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
 func (p *NativeProvider) SetBuildCredentials(r *repository.BuildCredentialRepository) {
 	p.buildCreds = r
+}
+
+// SetBuildTemplates 注入构建模板库（main 装配；template 模式构建期渲染用）
+func (p *NativeProvider) SetBuildTemplates(r *repository.BuildTemplateRepository) {
+	p.buildTemplates = r
 }
 
 // SetClusterResolver 注入按环境解析构建集群的解析器（main 装配）。
@@ -152,6 +171,22 @@ func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipel
 	if err != nil {
 		return nil, err
 	}
+	return p.submitBuild(ctx, input)
+}
+
+func (p *NativeProvider) TriggerDAGBuild(ctx context.Context, pipeline *model.Pipeline, nodeRunID string, params map[string]string, sourceArchiveURL string, reserve func(string) (string, error)) (*TriggerResult, error) {
+	input, err := p.buildInput(ctx, pipeline, nodeRunID, params, sourceArchiveURL)
+	if err != nil {
+		return nil, err
+	}
+	input.spec.ImageRef, err = reserve(input.spec.ImageRef)
+	if err != nil {
+		return nil, fmt.Errorf("预留构建镜像引用失败: %w", err)
+	}
+	return p.submitBuild(ctx, input)
+}
+
+func (p *NativeProvider) submitBuild(ctx context.Context, input *nativeBuild) (*TriggerResult, error) {
 	client, err := p.clusterClient(ctx, input.envID)
 	if err != nil {
 		return nil, errx.ServiceUnavailable("构建集群凭证未就绪: " + err.Error())
@@ -180,7 +215,7 @@ func (p *NativeProvider) TriggerBuild(ctx context.Context, pipeline *model.Pipel
 		p.cleanupSecrets(client, input.runID)
 		return nil, errx.ServiceUnavailable("创建构建 Job 失败: " + err.Error())
 	}
-	return &TriggerResult{ExternalRef: native.Locator(input.envID, job.Name)}, nil
+	return &TriggerResult{ExternalRef: native.Locator(input.envID, job.Name), ImageRef: input.spec.ImageRef, DockerfileSnapshot: input.dockerfileSnapshot}, nil
 }
 
 // nativeBuild 汇集一次构建的全部渲染输入
@@ -194,6 +229,31 @@ type nativeBuild struct {
 	registrySecret *corev1.Secret
 	// dependencySecret 可选：私有依赖库凭证（未绑定构建凭证时为 nil，向后兼容）
 	dependencySecret *corev1.Secret
+	// dockerfileSnapshot 平台托管 Dockerfile 快照 JSON（repo 模式为空）
+	dockerfileSnapshot string
+}
+
+// dockerfileBuildSnapshot 平台托管 Dockerfile 的构建留痕：模板 ID+版本锁定
+// 「这次构建用的哪版模板」，参数与内容 hash 供审计复现
+type dockerfileBuildSnapshot struct {
+	Source          string            `json:"source"`
+	TemplateID      string            `json:"template_id,omitempty"`
+	TemplateName    string            `json:"template_name,omitempty"`
+	TemplateVersion int               `json:"template_version,omitempty"`
+	Params          map[string]string `json:"params,omitempty"`
+	ContentSHA256   string            `json:"content_sha256"`
+}
+
+func dockerfileSnapshotJSON(s dockerfileBuildSnapshot) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func contentSHA256(content string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 }
 
 // buildInput 从应用、凭证与参数推导构建输入；任何缺失前置拒绝（不产生半成品资源）。
@@ -245,15 +305,54 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	if gitRef == "" {
 		gitRef = strings.TrimSpace(params["BRANCH"])
 	}
-	// Dockerfile 路径：流水线级覆盖优先，回退应用配置
+	// Dockerfile 来源三选一：repo 走仓库内路径（流水线级覆盖优先）；
+	// template/inline 由平台托管内容经 BuildInput.DockerfileInline 注入
 	dockerfilePath := pipeline.NativeConfig["dockerfile_path"]
 	if strings.TrimSpace(dockerfilePath) == "" {
 		dockerfilePath = app.DockerfilePath
 	}
+	var dockerfileInline string
+	var templateArgs map[string]string
+	var snapshotJSON string
+	switch app.DockerfileSource {
+	case model.DockerfileSourceTemplate:
+		if p.buildTemplates == nil {
+			return nil, errx.Validation("应用使用平台构建模板，但模板库未装配")
+		}
+		tmpl, err := p.buildTemplates.FindByID(ctx, app.BuildTemplateID)
+		if err != nil {
+			return nil, errx.Validation("应用绑定的构建模板不存在或已删除，请在应用配置中重新选择")
+		}
+		args, err := ResolveTemplateParams(tmpl, app.BuildTemplateParams)
+		if err != nil {
+			return nil, errx.Validation("模板参数校验失败: " + err.Error())
+		}
+		dockerfileInline = tmpl.Content
+		templateArgs = args
+		dockerfilePath = ""
+		snapshotJSON = dockerfileSnapshotJSON(dockerfileBuildSnapshot{
+			Source:          model.DockerfileSourceTemplate,
+			TemplateID:      tmpl.ID,
+			TemplateName:    tmpl.Name,
+			TemplateVersion: tmpl.Version,
+			Params:          args,
+			ContentSHA256:   contentSHA256(tmpl.Content),
+		})
+	case model.DockerfileSourceInline:
+		if strings.TrimSpace(app.DockerfileInline) == "" {
+			return nil, errx.Validation("应用配置了自定义 Dockerfile 但内容为空")
+		}
+		dockerfileInline = app.DockerfileInline
+		dockerfilePath = ""
+		snapshotJSON = dockerfileSnapshotJSON(dockerfileBuildSnapshot{
+			Source:        model.DockerfileSourceInline,
+			ContentSHA256: contentSHA256(app.DockerfileInline),
+		})
+	}
 	jobName := native.DeriveJobName(runID, time.Now())
 	timeoutSeconds := int64(0)
-	if p.timeoutMinutes > 0 {
-		timeoutSeconds = int64(p.timeoutMinutes) * 60
+	if m := p.timeoutMinutes.Load(); m > 0 {
+		timeoutSeconds = int64(m) * 60
 	}
 	// 私有依赖库凭证：流水线绑定 build_credential_ids 时按类型渲染 Secret 与挂载清单
 	depSecretName, depMounts, depData, err := p.resolveDependencyCredentials(ctx, pipeline, jobName)
@@ -277,6 +376,8 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		BuildkitdToml:        p.buildkitdToml,
 		ImageRef:             imageReference(registryHost, project, app, sanitizeImageTag(tag)),
 		DockerfilePath:       dockerfilePath,
+		DockerfileInline:     dockerfileInline,
+		BuildArgs:            templateArgs,
 		ContextDir:           pipeline.NativeConfig["context_dir"],
 		BaseImage:            strings.TrimSpace(pipeline.NativeConfig["base_image"]),
 		RuntimeBaseImage:     strings.TrimSpace(pipeline.NativeConfig["runtime_base_image"]),
@@ -289,12 +390,13 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		gitSecretSpec = gitSecret(spec.GitSecretName, pipeline, runID, gitURL)
 	}
 	return &nativeBuild{
-		runID:            runID,
-		envID:            appBuildEnvID(app),
-		spec:             spec,
-		gitSecret:        gitSecretSpec,
-		registrySecret:   registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
-		dependencySecret: depSecret,
+		runID:              runID,
+		envID:              appBuildEnvID(app),
+		spec:               spec,
+		gitSecret:          gitSecretSpec,
+		registrySecret:     registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
+		dependencySecret:   depSecret,
+		dockerfileSnapshot: snapshotJSON,
 	}, nil
 }
 
@@ -666,18 +768,6 @@ func (p *NativeProvider) GitCloneImage() string {
 		return p.gitCloneImage
 	}
 	return native.DefaultGitCloneImage
-}
-
-// ResolveImageRef 推导一次构建的产物镜像引用（与 buildInput 同源规则：
-// registry host/project + 应用名派生 + tag 清洗），供 DAG 构建节点在触发前
-// 获得 IMAGE_REF 供下游部署节点消费。复用全量推导含 git/registry 前置校验，
-// 不创建任何集群资源（runID 仅参与命名推导，传空串安全）
-func (p *NativeProvider) ResolveImageRef(ctx context.Context, pipeline *model.Pipeline, params map[string]string) (string, error) {
-	input, err := p.buildInput(ctx, pipeline, "", params, "")
-	if err != nil {
-		return "", err
-	}
-	return input.spec.ImageRef, nil
 }
 
 // GetBuildStatus 查询 Job 状态并归一化为标准状态；到达终态时异步回收凭证 Secret

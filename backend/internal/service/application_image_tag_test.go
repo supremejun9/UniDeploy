@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -59,6 +60,11 @@ func newImageTagApp(t *testing.T, gitURL string) (*ApplicationService, *model.Ap
 		t.Fatal(err)
 	}
 	return &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx)}, &app
+}
+
+func imageTagTarget(app *model.Application) model.DeploymentTarget {
+	b := app.Takeover
+	return model.DeploymentTarget{RepoURL: b.RepoURL, Revision: b.Revision, Path: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: b.Namespace}
 }
 
 func commitActionOf(t *testing.T, commit map[string]any) map[string]any {
@@ -118,7 +124,7 @@ func TestCommitImageTagUpdatesValuesFile(t *testing.T) {
 	t.Cleanup(server.Close)
 	svc, app := newImageTagApp(t, server.URL)
 
-	committed, err := svc.CommitImageTag(context.Background(), app.ID, "v2", "admin", "dep-1")
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "v2", "admin", "dep-1", nil)
 	if err != nil || !committed {
 		t.Fatalf("commit image tag: committed=%v err=%v", committed, err)
 	}
@@ -154,6 +160,22 @@ func TestCommitImageTagUpdatesValuesFile(t *testing.T) {
 	}
 }
 
+func TestCommitImageTagRejectedBeforeCommit(t *testing.T) {
+	var commits []map[string]any
+	server := imageTagGitServer(t, configFixture, &commits)
+	t.Cleanup(server.Close)
+	svc, app := newImageTagApp(t, server.URL)
+	drift := errors.New("original application changed")
+	checks := 0
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "v2", "admin", "dep-1", func(context.Context) error {
+		checks++
+		return drift
+	})
+	if !errors.Is(err, drift) || committed || checks != 1 || len(commits) != 0 {
+		t.Fatalf("rejected evidence must not commit: committed=%v checks=%d writes=%d err=%v", committed, checks, len(commits), err)
+	}
+}
+
 // tag 已是目标值时 no-op：不发提交
 func TestCommitImageTagNoOpWhenTagMatches(t *testing.T) {
 	var commits []map[string]any
@@ -161,7 +183,7 @@ func TestCommitImageTagNoOpWhenTagMatches(t *testing.T) {
 	t.Cleanup(server.Close)
 	svc, app := newImageTagApp(t, server.URL)
 
-	committed, err := svc.CommitImageTag(context.Background(), app.ID, "current", "admin", "dep-1")
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "current", "admin", "dep-1", nil)
 	if err != nil || committed {
 		t.Fatalf("expected no-op: committed=%v err=%v", committed, err)
 	}
@@ -178,7 +200,7 @@ func TestCommitImageTagScalarContainerForm(t *testing.T) {
 	t.Cleanup(server.Close)
 	svc, app := newImageTagApp(t, server.URL)
 
-	committed, err := svc.CommitImageTag(context.Background(), app.ID, "v2", "admin", "dep-1")
+	committed, err := svc.CommitImageTag(context.Background(), app.ID, imageTagTarget(app), "v2", "admin", "dep-1", nil)
 	if err != nil || !committed {
 		t.Fatalf("commit image tag: committed=%v err=%v", committed, err)
 	}

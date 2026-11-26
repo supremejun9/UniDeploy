@@ -49,15 +49,16 @@ function DetailURL() {
     <div>
       {location.pathname}
       {location.search}
+      {location.hash}
     </div>
   )
 }
 
-function renderPage() {
+function renderPage(initial = '/deployments/history') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/deployments/history']}>
+      <MemoryRouter initialEntries={[initial]}>
         <Routes>
           <Route path="/deployments/history" element={<DeploymentHistoryPage />} />
           <Route path="/deployments" element={<DetailURL />} />
@@ -96,8 +97,11 @@ describe('部署历史回滚按钮权限显隐', () => {
       total: 1,
     } as never)
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /查看日志/ }, { timeout: 5000 }))
-    expect(await screen.findByText('/deployments?deployment=d1')).toBeInTheDocument()
+    const name = status === 'failed' ? /查看失败详情/ : /查看部署详情/
+    await userEvent.click(await screen.findByRole('button', { name }, { timeout: 5000 }))
+    expect(
+      await screen.findByText('/deployments?deployment=d1#deployment-details'),
+    ).toBeInTheDocument()
   })
   it('无 deployments:rollback 权限时按钮禁用', async () => {
     useAuthStore.getState().setAuth(developer)
@@ -113,6 +117,34 @@ describe('部署历史回滚按钮权限显隐', () => {
     renderPage()
     const btn = await screen.findByRole('button', { name: /回滚到此版本/ }, { timeout: 5000 })
     expect(btn).not.toBeDisabled()
+  })
+
+  it('反向时间范围提示校验错误且不发送列表请求', async () => {
+    useAuthStore.getState().setAuth(developer, ['deployments:view'])
+    renderPage('/deployments/history?start_time=2026-11-20T08:00:00Z&end_time=2026-11-19T08:00:00Z')
+    expect(await screen.findByRole('alert')).toHaveTextContent('结束时间不能早于开始时间')
+    expect(screen.getByLabelText('开始时间')).toBeVisible()
+    expect(listDeployments).not.toHaveBeenCalled()
+  })
+
+  it('记录没有应用名称时优先从应用选项补齐，再回退短 ID', async () => {
+    useAuthStore.getState().setAuth(developer, ['deployments:view'])
+    vi.mocked(listApplicationOptions).mockResolvedValue([{ id: 'app-1', name: '仍可读的应用名称' }])
+    const missingId = '11111111-2222-3333-4444-555555555555'
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [
+        { ...makeSuccessRecord(), application: null },
+        { ...makeSuccessRecord(), id: 'd2', application_id: missingId, application: null },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText(/未知应用/)).toBeInTheDocument()
+    expect(screen.getByText('11111111')).toHaveAttribute('title', missingId)
+    expect(screen.getByText('仍可读的应用名称')).toBeInTheDocument()
+    expect(screen.queryByText(missingId)).not.toBeInTheDocument()
   })
 
   it('环境软删后显示「环境已删除」而非裸 UUID,namespace 列回退应用名', async () => {
@@ -131,12 +163,12 @@ describe('部署历史回滚按钮权限显隐', () => {
     expect(screen.getAllByText('order-service').length).toBeGreaterThan(0)
   })
 
-  it('接管应用的回滚按钮可用（GitOps 改写 values 回滚）', async () => {
+  it('有回滚权限时回滚按钮可用（GitOps 改写 values 回滚）', async () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view', 'deployments:rollback'])
     const record: DeploymentRecord = {
       ...makeSuccessRecord(),
-      application: { id: 'app-1', name: 'order-service', takeover: { status: 'registered' } },
+      application: { id: 'app-1', name: 'order-service' },
     }
     vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
     renderPage()

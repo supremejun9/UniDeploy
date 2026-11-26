@@ -66,6 +66,29 @@ func newSettingServiceForTest(t *testing.T) *SettingService {
 	)
 }
 
+// 回归：保存后热更新的渠道须持有明文 URL（加密落库值会被出站校验拒为非 http/https）
+func TestUpdateNotificationSettingsReloadsPlaintextChannel(t *testing.T) {
+	db := testServiceDB(t)
+	svc := newSettingServiceForTest(t)
+	t.Cleanup(func() {
+		db.Unscoped().Where("key = ?", model.SettingKeyNotifications).Delete(&model.SystemSetting{})
+	})
+	const realURL = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=reload-plain"
+	if _, err := svc.UpdateNotificationSettings(context.Background(), model.NotificationSettings{
+		Enabled:         true,
+		WecomWebhookURL: realURL,
+	}); err != nil {
+		t.Fatalf("保存通知配置失败: %v", err)
+	}
+	wecom, ok := svc.notifier.Current().(*notification.WecomNotifier)
+	if !ok {
+		t.Fatalf("热更新后应为企业微信渠道，实际 %T", svc.notifier.Current())
+	}
+	if wecom.WebhookURL != realURL {
+		t.Fatalf("热更新渠道应使用明文 URL，实际 %q", wecom.WebhookURL)
+	}
+}
+
 // TestNotificationSettingsMasking 端到端脱敏语义：
 // 1) 保存真实 webhook 后，Get 仅返回掩码 URL；2) 提交掩码形态保持原配置；
 // 3) 提交明文 http 被拒绝；4) secret 留空沿隐藏原值

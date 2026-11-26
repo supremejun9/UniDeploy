@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -39,6 +39,7 @@ vi.mock('../../api/environments', () => ({
 vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
+  listBuildTemplateOptions: vi.fn(async () => []),
 }))
 vi.mock('./DeploymentTemplatePanel', () => ({ default: () => <div>部署配置面板</div> }))
 vi.mock('../../components/pipeline/PipelinePanel', () => ({
@@ -93,12 +94,10 @@ const app: Application = {
   },
 }
 
-function show(application = app) {
+function show(application = app, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   vi.mocked(getApplication).mockResolvedValue(application)
   return render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/applications/app-1']}>
         <Routes>
           <Route path="/applications/:id" element={<ApplicationDetailPage />} />
@@ -145,6 +144,30 @@ beforeEach(() => {
   vi.mocked(updateApplication).mockResolvedValue(app)
 })
 
+it('自动毕业回查失败保留详情，收到新绑定后移除提示并显示原 ArgoCD 项目', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const awaiting = { ...app, graduation_attempted_at: '2026-09-23T10:19:41Z' }
+  show(awaiting, client)
+  expect(await screen.findByText('自动毕业尚未完成')).toBeInTheDocument()
+  expect(screen.getByText(/最近尝试：2026-09-\d{2} \d{2}:\d{2}:\d{2}/)).toBeInTheDocument()
+  vi.mocked(getApplication).mockRejectedValueOnce(new Error('offline'))
+  await act(async () => { await client.invalidateQueries({ queryKey: ['application', app.id] }) })
+  expect(screen.queryByText('应用详情加载失败')).not.toBeInTheDocument()
+  expect(screen.getByText('自动毕业尚未完成')).toBeInTheDocument()
+
+  const { status: registrationStatus, ...binding } = app.takeover!
+  expect(registrationStatus).toBe('registered')
+  vi.mocked(getApplication).mockResolvedValue({
+    ...awaiting,
+    takeover: undefined,
+    gitops: { ...binding, project: 'original-project' },
+    graduation_attempted_at: undefined,
+  })
+  await act(async () => { await client.invalidateQueries({ queryKey: ['application', app.id] }) })
+  expect(await screen.findByText('ArgoCD 项目：original-project')).toBeInTheDocument()
+  expect(screen.queryByText('自动毕业尚未完成')).not.toBeInTheDocument()
+})
+
 describe('应用仓库编辑', () => {
   it.each(['普通应用', '接管应用'])('%s 可以进入流水线和 Pods 页签', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
@@ -171,7 +194,7 @@ describe('应用仓库编辑', () => {
   it('接管应用可只配置镜像仓库，地址按凭证与所选项目派生', async () => {
     show()
     await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
-    expect(screen.queryByRole('textbox', { name: 'Dockerfile 路径' })).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '仓库内文件' })).toBeInTheDocument()
     await userEvent.click(screen.getByLabelText('镜像仓库类型'))
     await userEvent.click(await screen.findByText('Harbor', { exact: true }))
     await userEvent.click(screen.getByLabelText('镜像凭证'))
@@ -188,7 +211,8 @@ describe('应用仓库编辑', () => {
     await waitFor(() =>
       expect(updateApplication).toHaveBeenCalledWith('app-1', {
         git_repo: '',
-        dockerfile_path: undefined,
+        dockerfile_source: 'repo',
+        dockerfile_path: '/Dockerfile',
         registry_type: 'harbor',
         registry_url: undefined,
         registry_project: 'team-a',
@@ -208,7 +232,31 @@ describe('应用仓库编辑', () => {
     await waitFor(() =>
       expect(updateApplication).toHaveBeenCalledWith('app-1', {
         git_repo: 'https://git.example/source.git',
-        dockerfile_path: kind === '普通应用' ? '/Dockerfile' : undefined,
+        dockerfile_source: 'repo',
+        dockerfile_path: '/Dockerfile',
+        registry_type: '',
+        registry_url: undefined,
+        registry_project: '',
+        registry_credential_id: '',
+      }),
+    )
+  })
+
+  it('接管应用可选自定义 Dockerfile 内容保存', async () => {
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
+    await userEvent.click(screen.getByRole('radio', { name: '自定义内容' }))
+    await userEvent.type(
+      screen.getByRole('textbox', { name: 'Dockerfile 内容' }),
+      'FROM alpine:3.20',
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(updateApplication).toHaveBeenCalledWith('app-1', {
+        git_repo: '',
+        dockerfile_source: 'inline',
+        dockerfile_path: undefined,
+        dockerfile_inline: 'FROM alpine:3.20',
         registry_type: '',
         registry_url: undefined,
         registry_project: '',

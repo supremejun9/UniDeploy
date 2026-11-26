@@ -317,18 +317,67 @@ func TestEnsureTakeoverTimeout(t *testing.T) {
 	}
 }
 
-func TestRollbackTakeoverApplication(t *testing.T) {
-	// 直接删除，不做存在性预检（存量应用可能挂在旧 project 下，预检会误判漏删）
-	mgr := &fakeArgoManager{exists: true}
-	if err := RollbackTakeoverApplication(context.Background(), mgr, "office-bpm-dev"); err != nil {
-		t.Fatalf("回滚应成功: %v", err)
+// TestChecksumIgnoreDifferences checksum/* 注解免管规则生成：逐键 jsonPointer（/ 转义
+// ~1）、排序确定；无该类注解时返回 nil；其他注解不纳入
+func TestChecksumIgnoreDifferences(t *testing.T) {
+	d := newDeployment("rc-aml-fe", "kr-local", "harbor.example.com/uat/rc-aml-fe:v1", nil)
+	d.Spec.Template.Annotations = map[string]string{
+		"checksum/nginx-config": "de4bca9b",
+		"checksum/other":        "abc123",
+		"yangtse.io/network":    "rc-aml-fe",
 	}
-	if mgr.deleted != 1 {
-		t.Fatalf("应删除 1 次: %d", mgr.deleted)
+	ig := ChecksumIgnoreDifferences(d)
+	if len(ig) != 1 {
+		t.Fatalf("应生成 1 条免管规则: %v", ig)
 	}
-	// 不存在：底层 404 由适配层静默，回滚仍应发出删除请求
-	mgr2 := &fakeArgoManager{deleteMissing: true}
-	if err := RollbackTakeoverApplication(context.Background(), mgr2, "office-bpm-dev"); err != nil {
-		t.Fatalf("Application 不存在应静默: %v", err)
+	pointers, ok := ig[0]["jsonPointers"].([]string)
+	if !ok || len(pointers) != 2 {
+		t.Fatalf("jsonPointers 应含 2 个键: %v", ig[0])
+	}
+	if pointers[0] != "/spec/template/metadata/annotations/checksum~1nginx-config" ||
+		pointers[1] != "/spec/template/metadata/annotations/checksum~1other" {
+		t.Fatalf("jsonPointer 转义/排序错误: %v", pointers)
+	}
+	if ig[0]["group"] != "apps" || ig[0]["kind"] != "Deployment" {
+		t.Fatalf("group/kind 错误: %v", ig[0])
+	}
+	if ChecksumIgnoreDifferences(nil) != nil {
+		t.Fatal("nil Deployment 应返回 nil")
+	}
+	plain := newDeployment("app-a", "dev", "harbor.example.com/dist/app-a:v1", nil)
+	plain.Spec.Template.Annotations = map[string]string{"yangtse.io/network": "app-a"}
+	if ChecksumIgnoreDifferences(plain) != nil {
+		t.Fatal("无 checksum 注解时不应生成免管规则")
+	}
+}
+
+// TestRenderTakeoverApplicationIgnoreDifferences 免管规则透传渲染到 spec.ignoreDifferences；
+// 未传时不渲染该键
+func TestRenderTakeoverApplicationIgnoreDifferences(t *testing.T) {
+	cfg := testCfg()
+	cfg.IgnoreDifferences = ChecksumIgnoreDifferences(nil) // nil → 不渲染
+	m, err := RenderTakeoverApplication(cfg)
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	if _, has := m["spec"].(map[string]any)["ignoreDifferences"]; has {
+		t.Fatal("空免管规则不应渲染 ignoreDifferences 键")
+	}
+
+	cfg.IgnoreDifferences = []map[string]any{{
+		"group": "apps", "kind": "Deployment",
+		"jsonPointers": []string{"/spec/template/metadata/annotations/checksum~1nginx-config"},
+	}}
+	m, err = RenderTakeoverApplication(cfg)
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	ig, has := m["spec"].(map[string]any)["ignoreDifferences"]
+	if !has {
+		t.Fatal("免管规则应渲染进 spec.ignoreDifferences")
+	}
+	rules, _ := ig.([]map[string]any)
+	if len(rules) != 1 || rules[0]["group"] != "apps" {
+		t.Fatalf("ignoreDifferences 内容错误: %v", ig)
 	}
 }

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Tooltip } from 'antd'
+import { ClockCircleOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { NODE_STATUS_STYLE } from '../dagMeta'
 import type { PipelineNodeRunStatus, PipelineRunNodeView } from '../../../types/pipeline'
-import { slate } from '../../../theme/tokens'
 
-/** 甘特条时间线行：阶段列一行，行内为该列节点的横条几何 */
+/** 节点时间条按阶段分组，每个节点独占一行。 */
 export interface TimelineRow {
   stageName: string
   bars: TimelineBar[]
@@ -42,11 +42,14 @@ const parseMs = (iso: string | null): number | null => {
   return Number.isFinite(ms) ? ms : null
 }
 
-/**
- * 甘特时间线计算：x 轴 = [最早 started_at, 最晚 finished_at|nowMs]；
- * running 节点的右端延伸到 nowMs；未开始的节点不出条；
- * 全部未开始返回 null（调用方隐藏甘特）。
- */
+const isActive = (node: PipelineRunNodeView) => node.status === 'running' || node.status === 'pending'
+
+// SSE 可能先于终态时间戳到达；终态节点暂缺完成时间时不能继续累加耗时。
+function endTime(node: PipelineRunNodeView, startMs: number, nowMs: number) {
+  return Math.max(startMs, parseMs(node.finished_at) ?? (node.duration_seconds != null
+    ? startMs + node.duration_seconds * 1000 : isActive(node) ? nowMs : startMs))
+}
+
 // eslint-disable-next-line react-refresh/only-export-components
 export function computeTimeline(
   views: PipelineRunNodeView[],
@@ -54,16 +57,15 @@ export function computeTimeline(
   nowMs: number,
 ): Timeline | null {
   const byId = new Map(views.map((v) => [v.id, v]))
-  const starts: number[] = []
-  const ends: number[] = []
-  // 时间轴范围取自全部已开始节点（含未列入 stages 的），行结构则按 stages 聚合
+  let minMs = Infinity
+  let maxMs = -Infinity
   for (const v of views) {
     const startMs = parseMs(v.started_at)
     if (startMs === null) continue
-    const endMs = parseMs(v.finished_at) ?? nowMs
-    starts.push(startMs)
-    ends.push(Math.max(endMs, startMs))
+    minMs = Math.min(minMs, startMs)
+    maxMs = Math.max(maxMs, endTime(v, startMs, nowMs))
   }
+  if (!Number.isFinite(minMs)) return null
   const rows: TimelineRow[] = stages.map((stage) => {
     const bars: TimelineBar[] = []
     for (const runId of stage.nodeRunIds) {
@@ -71,24 +73,18 @@ export function computeTimeline(
       if (!v) continue
       const startMs = parseMs(v.started_at)
       if (startMs === null) continue
-      const finishedMs = parseMs(v.finished_at)
-      const endMs = finishedMs ?? nowMs
       bars.push({
         nodeRunId: v.id,
         nodeName: v.node_name,
         status: v.status,
         startMs,
-        endMs,
+        endMs: endTime(v, startMs, nowMs),
         leftPct: 0,
         widthPct: 0,
       })
     }
     return { stageName: stage.name, bars }
   })
-  if (starts.length === 0) return null
-  const minMs = Math.min(...starts)
-  // maxMs 为真实最晚时刻；span 兜底 1s 防除零——瞬间完成时末刻度（ticksMs[4]）会外扩到 minMs+1000，早于该时刻的条不受影响
-  const maxMs = Math.max(...ends, minMs)
   const span = Math.max(maxMs - minMs, 1000)
   for (const row of rows) {
     for (const bar of row.bars) {
@@ -100,90 +96,68 @@ export function computeTimeline(
   return { minMs, maxMs, ticksMs, rows }
 }
 
-const fmt = (ms: number) => dayjs(ms).format('HH:mm:ss')
-
-const durationText = (bar: TimelineBar) => {
-  const secs = Math.max(0, Math.round((bar.endMs - bar.startMs) / 1000))
-  return secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`
+function formatElapsed(ms: number, precise = false) {
+  const secs = Math.max(0, precise ? Math.round(ms / 10) / 100 : Math.round(ms / 1000))
+  if (secs < 60) return `${secs}s`
+  return `${Math.floor(secs / 60)}m${Math.floor(secs % 60)}s`
 }
 
-/**
- * 甘特时间轴条：进度条底 + 4 刻度；hover 显示节点/状态/耗时；点击与画布一致打开日志抽屉。
- * 每秒 nowMs 由内部 ticker 提供（仅存在未结束条时启动）：
- * 只有 running 条右端延伸消费 nowMs，终态行几何不随秒变化，顶层无需为时间线整秒重渲染。
- */
 export default function RunTimeline({
   views,
   stages,
+  selectedId,
   onSelectNodeRunId,
 }: {
   views: PipelineRunNodeView[]
   stages: TimelineStage[]
+  selectedId: string | null
   onSelectNodeRunId: (nodeRunId: string) => void
 }) {
   const [nowTick, setNowTick] = useState(() => Date.now())
-  const hasActiveBar = views.some((v) => parseMs(v.started_at) !== null && parseMs(v.finished_at) === null)
+  const hasActiveBar = views.some((v) => parseMs(v.started_at) !== null && parseMs(v.finished_at) === null && isActive(v))
   useEffect(() => {
     if (!hasActiveBar) return
     const timer = setInterval(() => setNowTick(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [hasActiveBar])
   const timeline = useMemo(() => computeTimeline(views, stages, nowTick), [views, stages, nowTick])
-  if (!timeline) return null
+  if (!timeline || timeline.rows.every((row) => row.bars.length === 0)) return null
+  const preciseTicks = timeline.maxMs - timeline.minMs < 4000
   return (
-    <div data-testid="run-timeline" style={{ padding: '8px 12px 4px', borderBottom: '1px dashed rgba(100,116,139,0.25)' }}>
-      <div style={{ position: 'relative', height: 14 }}>
-        {timeline.ticksMs.map((ms, i) => (
-          <span
-            key={i}
-            style={{
-              position: 'absolute',
-              left: `${(i / 4) * 100}%`,
-              fontSize: 10,
-              lineHeight: '12px',
-              color: slate[400],
-              transform: i === 0 ? undefined : i === 4 ? 'translateX(-100%)' : 'translateX(-50%)',
-            }}
-          >
-            {fmt(ms)}
-          </span>
-        ))}
+    <section className="ud-dag-timeline" data-testid="run-timeline" aria-label="执行时间线">
+      <header>
+        <h3><ClockCircleOutlined aria-hidden="true" /> 执行时间线</h3>
+        <small>仅显示已开始的节点</small>
+      </header>
+      <div className="ud-dag-timeline-axis ud-mono" aria-hidden="true">
+        <div>
+          {timeline.ticksMs.map((ms) => <span key={ms}>{formatElapsed(ms - timeline.minMs, preciseTicks)}</span>)}
+        </div>
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
-        {timeline.rows.map((row, rowIdx) => (
-          // 行按 stage 顺序整组重算，index key 安全（stage 无稳定 id，同名阶段已由模型层去重）
-          <div key={rowIdx} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ width: 72, flexShrink: 0, fontSize: 11, color: slate[500], textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {row.stageName}
-            </span>
-            <div style={{ position: 'relative', flex: 1, height: 12, background: 'var(--ud-chip-bg)', borderRadius: 6 }}>
-              {row.bars.map((bar) => {
-                const st = NODE_STATUS_STYLE[bar.status] ?? NODE_STATUS_STYLE.pending
-                return (
-                  <Tooltip key={bar.nodeRunId} title={`${bar.nodeName} · ${st.text} · ${durationText(bar)}`}>
-                    <div
-                      data-testid={`timeline-bar-${bar.nodeRunId}`}
-                      onClick={() => onSelectNodeRunId(bar.nodeRunId)}
-                      style={{
-                        position: 'absolute',
-                        left: `${bar.leftPct}%`,
-                        width: `${bar.widthPct}%`,
-                        top: 2,
-                        height: 8,
-                        borderRadius: 4,
-                        background: st.color,
-                        opacity: bar.status === 'pending' ? 0.4 : 0.85,
-                        cursor: 'pointer',
-                        minWidth: 4,
-                      }}
-                    />
-                  </Tooltip>
-                )
-              })}
-            </div>
-          </div>
-        ))}
+      <div className="ud-dag-timeline-rows">
+        {timeline.rows.flatMap((row) => row.bars.map((bar) => {
+          const status = NODE_STATUS_STYLE[bar.status] ?? NODE_STATUS_STYLE.pending
+          const label = `${bar.nodeName} · ${row.stageName} · ${status.text} · ${formatElapsed(bar.endMs - bar.startMs)}`
+          return (
+            <Tooltip key={bar.nodeRunId} title={label}>
+              <button
+                type="button"
+                className="ud-dag-timeline-row"
+                data-testid={`timeline-bar-${bar.nodeRunId}`}
+                data-status={bar.status}
+                aria-label={label}
+                aria-pressed={selectedId === bar.nodeRunId}
+                onClick={() => onSelectNodeRunId(bar.nodeRunId)}
+              >
+                <span className="ud-dag-truncate">{bar.nodeName}</span>
+                <span className="ud-dag-timeline-track" aria-hidden="true">
+                  <i style={{ left: `min(${bar.leftPct}%, 100% - 4px)`, width: `max(${bar.widthPct}%, 4px)` }} />
+                </span>
+              </button>
+            </Tooltip>
+          )
+        }))}
       </div>
-    </div>
+    </section>
   )
 }

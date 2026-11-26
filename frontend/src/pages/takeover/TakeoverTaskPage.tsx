@@ -4,7 +4,6 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined,
-  RollbackOutlined,
   SyncOutlined,
   CheckCircleFilled,
   InfoCircleFilled,
@@ -17,6 +16,7 @@ import {
   Card,
   Checkbox,
   Descriptions,
+  Input,
   Modal,
   Popconfirm,
   Progress,
@@ -31,9 +31,9 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
+  confirmTakeoverCleanup,
   getTakeoverTask,
   retryTakeoverTask,
-  rollbackTakeoverTask,
   registerTakeoverApplication,
   registerTaskFailedRegistrations,
   syncTakeoverItem,
@@ -45,6 +45,7 @@ import { colors, ui } from '../../theme/tokens'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverStatus, TakeoverTaskItem } from '../../types/takeover'
+import { syncStatusMeta } from './workbench'
 
 /** 任务级终态：停止轮询 */
 const TERMINAL_TASK_STATUS: string[] = ['success', 'failed', 'rolled_back']
@@ -56,6 +57,16 @@ const itemStatusMeta: Record<TakeoverStatus, { color: string; label: string }> =
   failed: { color: 'error', label: '失败' },
   skipped: { color: 'warning', label: '已跳过' },
   rolled_back: { color: 'default', label: '已回滚' },
+}
+
+function hasPendingCleanup(item: TakeoverTaskItem) {
+  return item.cleanup_argo_status === 'sent' || item.cleanup_argo_status === 'acknowledged'
+}
+
+function canVerifyItemCleanup(item: TakeoverTaskItem) {
+  return hasPendingCleanup(item) && !item.graduated_at && !item.registration_review_required &&
+    (item.status === 'success' || item.status === 'failed' || item.status === 'rolled_back') &&
+    item.sync_status !== 'syncing' && item.sync_status !== 'unknown'
 }
 
 function ItemStatusTag({ status }: { status: TakeoverStatus }) {
@@ -70,16 +81,18 @@ export default function TakeoverTaskPage() {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const canVerifyCleanup = canTakeover && user?.role === 'admin'
+  const [cleanupEvidence, setCleanupEvidence] = useState<{ item: TakeoverTaskItem; reason: string } | null>(null)
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isFetching, error } = useQuery({
     queryKey: ['takeover-task', id],
     queryFn: () => getTakeoverTask(id!),
     enabled: !!id,
-    // 进行中 3 秒轮询；终态后停止
     refetchInterval: (query) => {
-      const status = query.state.data?.task?.status
-      const syncing = query.state.data?.items?.some((item) => item.sync_status === 'syncing')
-      return syncing || !status || !TERMINAL_TASK_STATUS.includes(status) ? 3000 : false
+      const current = query.state.data
+      if (!current || !TERMINAL_TASK_STATUS.includes(current.task.status)) return 3000
+      if (current.items.some((item) => !item.graduated_at && item.sync_status === 'syncing')) return 3000
+      return current.task.sync_status === 'unknown' ? 30000 : false
     },
   })
 
@@ -93,12 +106,13 @@ export default function TakeoverTaskPage() {
   }
 
   const registerMutation = useMutation({
-    mutationFn: registerTakeoverApplication,
-    onSuccess: (app) => {
-      message.success('已登记到应用管理')
+    mutationFn: (item: TakeoverTaskItem) => registerTakeoverApplication(item.id),
+    onSuccess: (app, item) => {
+      message.success(item.application_id ? '已核验历史接管登记' : '已登记到应用管理')
       invalidate()
       void queryClient.invalidateQueries({ queryKey: ['applications'] })
-      navigate(`/applications/${app.id}`)
+      void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
+      if (!item.application_id) navigate(`/applications/${app.id}`)
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
@@ -113,13 +127,23 @@ export default function TakeoverTaskPage() {
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
-  const rollbackMutation = useMutation({
-    mutationFn: () => rollbackTakeoverTask(id!),
-    onSuccess: () => {
-      message.success('回滚已执行：ArgoCD Application 与模板仓文件已删除')
-      invalidate()
+  const cleanupMutation = useMutation({
+    mutationFn: ({ item, reason }: { item: TakeoverTaskItem; reason: string }) => confirmTakeoverCleanup(item.id, reason),
+    onSuccess: (_, { item }) => {
+      setCleanupEvidence(null)
+      message.success('已核验原目标不存在，接管清理记录已收尾')
+      void queryClient.invalidateQueries({ queryKey: ['takeover-history'] })
+      void queryClient.invalidateQueries({ queryKey: ['applications'] })
+      if (item.application_id) {
+        void queryClient.invalidateQueries({ queryKey: ['application', item.application_id] })
+        void queryClient.invalidateQueries({ queryKey: ['managed-argo-apps', item.application_id] })
+      }
     },
-    onError: (err) => message.error(extractErrorMessage(err)),
+    onError: (err) => {
+      setCleanupEvidence((evidence) => evidence && { ...evidence, reason: '' })
+      message.error(extractErrorMessage(err))
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['takeover-task', id] }),
   })
 
   const registerFailedMutation = useMutation({
@@ -156,23 +180,24 @@ export default function TakeoverTaskPage() {
     return c
   }, [items])
   const doneCount = items.length - counts.pending - counts.running
-  // overwrite 冲突跳过项数；前缀与后端 takeover.ErrFileConflict.Error() 对齐
-  const conflictSkipped = useMemo(
-    () =>
-      items.filter(
-        (it) => it.status === 'skipped' && it.error.startsWith('模板文件已存在且内容不同'),
-      ).length,
-    [items],
-  )
-  // 可重试项 = 失败项 + 勾选 overwrite 后可纳入的冲突跳过项
-  const retryableCount = counts.failed + conflictSkipped
-  const unregisteredCount = useMemo(
-    () => items.filter((it) => it.status === 'success' && !it.application_id).length,
-    [items],
-  )
-  const successfulItems = items.filter((item) => item.status === 'success')
-  const waitingForSync = successfulItems.filter((item) => item.sync_status === 'pending' || item.sync_status === 'failed').length
-  const syncingCount = successfulItems.filter((item) => item.sync_status === 'syncing').length
+  const retryableItems = items.filter((item) => !item.application_id && !item.graduated_at && !item.cleanup_argo_status)
+  const retryableFailed = retryableItems.filter((item) => item.status === 'failed').length
+  const conflictSkipped = retryableItems.filter(
+    (item) => item.status === 'skipped' && item.error.startsWith('模板文件已存在且内容不同'),
+  ).length
+  const retryableCount = retryableFailed + conflictSkipped
+  const unregisteredCount = items.filter((item) => item.status === 'success' && !item.application_id && !item.graduated_at && !item.cleanup_argo_status).length
+  const syncStatus = task?.sync_status
+  const batchSyncStatus = syncStatus ? syncStatusMeta[syncStatus] : undefined
+  const hasUnconfirmedSync = syncStatus === 'unknown'
+  const hasPendingCleanupItems = items.some((item) => !item.graduated_at && hasPendingCleanup(item))
+  const cleanupItem = items.find((item) => item.id === cleanupEvidence?.item.id)
+  const canReadCleanup = (task?.status === 'success' || task?.status === 'failed') && !error && !isFetching
+  const cleanupMatches = !!(cleanupItem && canVerifyItemCleanup(cleanupItem) &&
+    cleanupItem.updated_at === cleanupEvidence?.item.updated_at)
+  const cleanupReason = cleanupEvidence?.reason.trim() ?? ''
+  const validCleanupReason = cleanupReason.length > 0 && new TextEncoder().encode(cleanupReason).length <= 1000
+  const canSubmitCleanup = canVerifyCleanup && canReadCleanup && cleanupMatches && validCleanupReason
 
   const env = (environments ?? []).find((e) => e.id === task?.env_id)
   const argocdBase = env?.argocd_url?.replace(/\/+$/, '') ?? ''
@@ -202,14 +227,18 @@ export default function TakeoverTaskPage() {
               查看应用
             </Button>
           ) : null}
-          {!record.application_id && record.status === 'success' && user?.role === 'admin' ? (
+          {record.application_id && record.registration_review_required && !record.graduated_at ? (
+            <Tag color="warning">登记待核验</Tag>
+          ) : null}
+          {record.status === 'success' && record.argocd_app_name && !record.graduated_at && !record.cleanup_argo_status &&
+          canTakeover && user?.role === 'admin' && (!record.application_id || record.registration_review_required) ? (
             <Button
               type="link"
               size="small"
-              loading={registerMutation.isPending && registerMutation.variables === record.id}
-              onClick={() => registerMutation.mutate(record.id)}
+              loading={registerMutation.isPending && registerMutation.variables?.id === record.id}
+              onClick={() => registerMutation.mutate(record)}
             >
-              登记到应用管理
+              {record.application_id ? '核验登记' : '登记到应用管理'}
             </Button>
           ) : null}
           {record.registration_error ? (
@@ -229,25 +258,32 @@ export default function TakeoverTaskPage() {
       title: '状态',
       dataIndex: 'status',
       width: '12%',
-      render: (v: TakeoverStatus, record) => v === 'success' ? (
-        record.sync_status === 'pending' ? <Tag color="warning">已接管，未同步</Tag> :
-        record.sync_status === 'syncing' ? <Tag color="processing">已接管，同步中</Tag> :
-        record.sync_status === 'failed' ? <Tag color="error">已接管，同步失败</Tag> :
-        <Tag color="success">已接管，已同步</Tag>
-      ) : <ItemStatusTag status={v} />,
+      render: (status: TakeoverStatus, record) => {
+        if (record.graduated_at) {
+          return (
+            <Tooltip title={`已毕业（${record.graduated_at}）：ArgoCD 和模板仓资源已归属应用`}>
+              <Tag color="purple">已归属</Tag>
+            </Tooltip>
+          )
+        }
+        if (record.cleanup_argo_status === 'verified_absent') return <Tag color="green">清理已核验</Tag>
+        if (hasPendingCleanup(record)) return <Tag color="warning">清理待核验</Tag>
+        const sync = status === 'success' && record.sync_status ? syncStatusMeta[record.sync_status] : undefined
+        return sync ? <Tag color={sync.color}>{sync.label}</Tag> : <ItemStatusTag status={status} />
+      },
     },
     {
       title: '错误 / 原因',
       dataIndex: 'error',
-      render: (v: string, record) => {
-        if (record.status === 'success') return record.sync_error ? <Typography.Text type="danger">{record.sync_error}</Typography.Text> : '-'
-        if (!v) return '-'
+      render: (reason: string, record) => {
+        const text = [reason, record.sync_error].filter(Boolean).join('\n')
+        if (!text) return '-'
         return (
           <Typography.Text
-            type={record.status === 'failed' ? 'danger' : 'warning'}
+            type={record.status === 'failed' || record.sync_status === 'failed' ? 'danger' : 'warning'}
             style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
           >
-            {v}
+            {text}
           </Typography.Text>
         )
       },
@@ -271,21 +307,35 @@ export default function TakeoverTaskPage() {
         ),
     },
     {
-      title: '同步操作',
-      key: 'sync-action',
+      title: '操作',
+      key: 'operation',
       width: 120,
-      render: (_, record) => record.status === 'success' && (record.sync_status === 'pending' || record.sync_status === 'failed') && canTakeover ? (
-        <Button
-          type="link"
-          loading={syncMutation.isPending && syncMutation.variables === record.id}
-          onClick={() => Modal.confirm({
-          title: `确认同步 ${record.app_name}？`,
-          content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
-          okText: '确认同步',
-          cancelText: '取消',
-          onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
-        })}>{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
-      ) : null,
+      render: (_, record) => {
+        if (canVerifyCleanup && canVerifyItemCleanup(record)) {
+          return (
+            <Button type="link" disabled={!canReadCleanup || cleanupMutation.isPending}
+              onClick={() => setCleanupEvidence({ item: record, reason: '' })}>
+              核验清理
+            </Button>
+          )
+        }
+        if (!canTakeover || record.graduated_at || record.registration_review_required || record.cleanup_argo_status ||
+          !record.application_id || !record.argocd_app_name || record.status !== 'success' ||
+          (record.sync_status !== 'pending' && record.sync_status !== 'failed')) return null
+        return (
+          <Button
+            type="link"
+            loading={syncMutation.isPending && syncMutation.variables === record.id}
+            onClick={() => Modal.confirm({
+              title: `确认同步 ${record.app_name}？`,
+              content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
+              okText: '确认同步',
+              cancelText: '取消',
+              onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
+            })}
+          >{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
+        )
+      },
     },
   ]
 
@@ -303,13 +353,7 @@ export default function TakeoverTaskPage() {
         skipped: '已跳过',
       }[task.status] ?? task.status)
     : ''
-  const displayTaskLabel = task?.status === 'success' && waitingForSync > 0
-    ? '已接管，未同步'
-    : task?.status === 'success' && syncingCount > 0
-      ? '已接管，同步中'
-      : task?.status === 'success' && successfulItems.length > 0
-        ? '已接管，已同步'
-        : taskLabel
+  const displayTaskLabel = (task?.status === 'success' ? batchSyncStatus?.label : undefined) ?? taskLabel
   const duration = task?.finished_at
     ? Math.max(0, Math.round((Date.parse(task.finished_at) - Date.parse(task.created_at)) / 1000))
     : null
@@ -342,7 +386,7 @@ export default function TakeoverTaskPage() {
             <Tag
               color={
                 task.status === 'success'
-                  ? waitingForSync > 0 ? 'warning' : syncingCount > 0 ? 'processing' : 'success'
+                  ? batchSyncStatus?.color ?? 'success'
                   : task.status === 'failed'
                     ? 'error'
                     : 'default'
@@ -354,52 +398,21 @@ export default function TakeoverTaskPage() {
         </Space>
         <Space wrap>
           {task && TERMINAL_TASK_STATUS.includes(task.status) && canTakeover ? (
-            <>
-              <Tooltip
-                title={retryableCount === 0 ? '没有可重试的应用' : '重新执行失败/冲突的应用'}
+            <Tooltip title={retryableCount === 0 ? '没有可重试的应用' : '重新执行失败/冲突的应用'}>
+              <Button
+                icon={<SyncOutlined />}
+                loading={retryMutation.isPending}
+                disabled={retryableCount === 0 || !!error || isFetching}
+                onClick={() => {
+                  setRetryOverwrite(false)
+                  setRetryModalOpen(true)
+                }}
               >
-                <Button
-                  icon={<SyncOutlined />}
-                  loading={retryMutation.isPending}
-                  disabled={retryableCount === 0}
-                  onClick={() => {
-                    setRetryOverwrite(false)
-                    setRetryModalOpen(true)
-                  }}
-                >
-                  重试失败应用
-                </Button>
-              </Tooltip>
-              <Tooltip
-                title={
-                  counts.success === 0
-                    ? '没有已接管应用'
-                    : '删除已接管应用的 ArgoCD Application 与模板仓三件套'
-                }
-              >
-                <Button
-                  danger
-                  icon={<RollbackOutlined />}
-                  loading={rollbackMutation.isPending}
-                  disabled={counts.success === 0}
-                  onClick={() =>
-                    Modal.confirm({
-                      title: '确认回滚本次接管？',
-                      content:
-                        '将删除已接管应用的 ArgoCD Application 与模板仓三件套；集群中的存量 Deployment 保持不变。',
-                      okText: '回滚',
-                      okButtonProps: { danger: true },
-                      cancelText: '取消',
-                      onOk: () => rollbackMutation.mutateAsync(),
-                    })
-                  }
-                >
-                  回滚
-                </Button>
-              </Tooltip>
-            </>
+                重试失败应用
+              </Button>
+            </Tooltip>
           ) : null}
-          {task && TERMINAL_TASK_STATUS.includes(task.status) && user?.role === 'admin' ? (
+          {task && TERMINAL_TASK_STATUS.includes(task.status) && canVerifyCleanup ? (
             <Popconfirm
               title={`批量补登记 ${unregisteredCount} 个应用？`}
               description="将对接管成功但未登记应用管理的应用逐个登记，失败的项不影响其他应用。"
@@ -431,8 +444,52 @@ export default function TakeoverTaskPage() {
         />
       ) : null}
 
+      {hasUnconfirmedSync ? (
+        <Alert
+          type="warning"
+          showIcon
+          message="平台只回查本次 ArgoCD 操作，不会重复发送同步请求。结果确认前不能重试该项同步。"
+        />
+      ) : null}
+      {hasPendingCleanupItems && (
+        <Alert type="warning" showIcon message="有未完成的历史清理"
+          description="平台不再发起新的外部清理。管理员可在原明细核验 ArgoCD 和模板仓证据；证据不足时保留清理记录。" />
+      )}
+
       <Modal
-        title={`重试 ${counts.failed + (retryOverwrite ? conflictSkipped : 0)} 个失败/冲突应用？`}
+        title={`核验清理「${cleanupEvidence?.item.app_name ?? ''}」`}
+        open={cleanupEvidence !== null}
+        okText="只读核验"
+        cancelText="取消"
+        confirmLoading={cleanupMutation.isPending}
+        closable={!cleanupMutation.isPending}
+        maskClosable={false}
+        cancelButtonProps={{ disabled: cleanupMutation.isPending }}
+        okButtonProps={{ disabled: !canSubmitCleanup }}
+        onCancel={() => { if (!cleanupMutation.isPending) setCleanupEvidence(null) }}
+        onOk={() => {
+          if (canSubmitCleanup && cleanupEvidence && !cleanupMutation.isPending) {
+            cleanupMutation.mutate({ item: cleanupEvidence.item, reason: cleanupReason })
+          }
+        }}
+      >
+        <p>只读取本条原清理记录的目标，不删除 ArgoCD 应用、Git 文件或集群工作负载。核验依据会写入审计。</p>
+        {(!cleanupMatches || error || !canVerifyCleanup) && (
+          <Alert type="warning" showIcon message="原明细或权限已变化，请关闭窗口后重新读取。" />
+        )}
+        <Input.TextArea
+          aria-label="核验依据或工单编号"
+          placeholder="核验依据或工单编号（请勿填写凭据）"
+          value={cleanupEvidence?.reason ?? ''}
+          onChange={(e) => setCleanupEvidence((prior) => prior && { ...prior, reason: e.target.value })}
+          disabled={!canReadCleanup || !cleanupMatches || !canVerifyCleanup || cleanupMutation.isPending}
+          status={cleanupReason && !validCleanupReason ? 'error' : undefined}
+          rows={2}
+        />
+      </Modal>
+
+      <Modal
+        title={`重试 ${retryableFailed + (retryOverwrite ? conflictSkipped : 0)} 个失败/冲突应用？`}
         open={retryModalOpen}
         okText="重试"
         cancelText="取消"
@@ -477,7 +534,7 @@ export default function TakeoverTaskPage() {
               <div>
                 <Typography.Title level={4} style={{ margin: '0 0 6px' }}>
                   {allSucceeded
-                    ? (waitingForSync > 0 ? '应用已接管，等待手动同步' : syncingCount > 0 ? '应用已接管，正在同步' : '全部应用接管完成')
+                    ? batchSyncStatus?.label ?? '全部应用接管完成'
                     : task.status === 'success'
                       ? '接管任务已完成'
                       : taskLabel}

@@ -1,7 +1,7 @@
 // Package executors DAG 流水线的节点执行器实现：
 // 每种 node_type 一个执行器，统一经 internal/pipeline 的 TaskExecutor 契约
 // 接入调度引擎。集群执行复用 internal/native（K8s Job 生命周期与日志），
-// 部署复用 service.DeploymentService（EnsureApplicationSafe 全链路），
+// 部署复用 service.DeploymentService（CreateDeployment 全链路），
 // 不引入宿主机 Docker。
 package executors
 
@@ -50,6 +50,19 @@ func requireConfig(cfg model.JSONMap, key string) (string, error) {
 	return v, nil
 }
 
+// configBool 读取节点 config 的布尔字段（字符串 "true"/"false"，缺省 false）；
+// 其他取值报配置错误，不静默当真/假
+func configBool(cfg model.JSONMap, key string) (bool, error) {
+	switch configStr(cfg, key) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("节点 config 字段 %q 须为 \"true\" 或 \"false\"", key)
+	}
+}
+
 // imageTagOf 从完整镜像引用提取 tag（harbor.local/dist/app:v1 → v1）。
 // 无 tag 段视为配置/上游产出错误，拒绝静默回退 latest——
 // 部署节点把 latest 当产物是事故源
@@ -67,4 +80,14 @@ func imageTagOf(ref string) (string, error) {
 		return "", fmt.Errorf("镜像引用缺少 tag: %s", ref)
 	}
 	return ref[i+1:], nil
+}
+
+// imageRepoOf 镜像引用的仓库部分（不含 tag），用于部署受理时核对
+// values 镜像仓库与构建推送仓库一致
+func imageRepoOf(ref string) (string, error) {
+	tag, err := imageTagOf(ref)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(strings.TrimSpace(ref), ":"+tag), nil
 }

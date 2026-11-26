@@ -17,6 +17,32 @@ func IsTerminalDeploymentStatus(status string) bool {
 	}
 }
 
+const (
+	ArgoCreateAllowed = "allowed"
+	ArgoCreateSent    = "sent"
+
+	DeploymentWriteCreate       = "application_create"
+	DeploymentWriteRollbackSync = "rollback_sync"
+	AuditDeploymentConfirmWrite = "deployment.confirm_argo_write"
+)
+
+type DeploymentTarget struct {
+	ArgoURL              string `json:"argo_url"`
+	ArgoUID              string `json:"argo_uid,omitempty"`
+	ArgoCreateState      string `json:"argo_create_state,omitempty"`
+	ArgoCreateHelmDigest string `json:"argo_create_helm_digest,omitempty"`
+	Project              string `json:"project"`
+	Name                 string `json:"name"`
+	Namespace            string `json:"namespace"`
+	ClusterURL           string `json:"cluster_url"`
+	Server               string `json:"server"`
+	RepoURL              string `json:"repo_url"`
+	Revision             string `json:"revision"`
+	Path                 string `json:"path"`
+	ValuesPath           string `json:"values_path,omitempty"`
+	ReleaseName          string `json:"release_name,omitempty"`
+}
+
 type DeploymentRecord struct {
 	ID                    string     `gorm:"primaryKey;type:uuid" json:"id"`
 	ApplicationID         string     `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
@@ -35,10 +61,13 @@ type DeploymentRecord struct {
 	Namespace    string  `gorm:"column:namespace;size:255;not null;default:''" json:"namespace"`
 	RollbackFrom *string `gorm:"column:rollback_from;type:uuid" json:"rollback_from"`
 	// 审批通过后执行部署所需的原始参数
-	TargetRevision *string `gorm:"column:target_revision;size:255" json:"target_revision"`
-	Path           *string `gorm:"column:path;size:255" json:"path"`
-	// Force 用户已确认迁移首部署的工作负载差异（跳过 EnsureApplicationSafe 干跑校验）；
-	// 审批链路随记录持久化，审批执行时透传
+	TargetRevision     *string           `gorm:"column:target_revision;size:255" json:"target_revision"`
+	Path               *string           `gorm:"column:path;size:255" json:"path"`
+	Target             *DeploymentTarget `gorm:"serializer:json;type:jsonb" json:"-"`
+	AppliedAt          *time.Time        `json:"-"`
+	RollbackSyncSentAt *time.Time        `json:"-"`
+	ReconcileCheckedAt *time.Time        `json:"-"`
+	// Force 仅跳过接管迁移的工作负载差异检查，不跳过目标归属校验。
 	Force bool `gorm:"column:force;not null;default:false" json:"force,omitempty"`
 	// IdempotencyKey DAG 部署节点的创建幂等键（dag:<node_run_id>:<attempt>）：
 	// 崩溃窗口（创建成功、SetExternalRef 落库前进程死）后凭它查回原部署，
@@ -46,7 +75,11 @@ type DeploymentRecord struct {
 	IdempotencyKey *string `gorm:"column:idempotency_key;size:120;uniqueIndex:uk_deployment_records_idempotency_key" json:"idempotency_key,omitempty"`
 	// QueuePosition 排队位次（批次 3.5，非持久化）：status=pending 且
 	// started_at 为空时由列表/详情装配，1 起始；0=非排队记录
-	QueuePosition int       `gorm:"-" json:"queue_position,omitempty"`
+	QueuePosition int `gorm:"-" json:"queue_position,omitempty"`
+	// PipelineRunID DAG 触发的部署所关联的流水线运行 ID（非持久化）：仓库层从
+	// idempotency_key（dag:<node_run_id>:<attempt>）反查 pipeline_run_nodes.run_id 装配；
+	// 人工/非 DAG 部署为空。供前端「来源流水线运行」跳转
+	PipelineRunID string    `gorm:"-" json:"pipeline_run_id,omitempty"`
 	CreatedAt     time.Time `gorm:"index:idx_deployments_created_at,sort:desc" json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 
@@ -86,6 +119,27 @@ func (d *DeploymentRecord) EnvName() string {
 		}
 	}
 	return d.EnvironmentID
+}
+
+func (d *DeploymentRecord) ArgoApplicationCreateUnconfirmed() bool {
+	return d.Target != nil && d.Target.ArgoCreateState == ArgoCreateSent && d.AppliedAt == nil
+}
+
+func (d *DeploymentRecord) RollbackSyncUnconfirmed() bool {
+	return d.RollbackSyncSentAt != nil && d.AppliedAt == nil
+}
+
+func (d *DeploymentRecord) UnconfirmedArgoWrite() string {
+	if d.StartedAt == nil || (d.Status != DeploymentStatusPending && d.Status != DeploymentStatusRunning) {
+		return ""
+	}
+	if d.ArgoApplicationCreateUnconfirmed() {
+		return DeploymentWriteCreate
+	}
+	if d.RollbackSyncUnconfirmed() {
+		return DeploymentWriteRollbackSync
+	}
+	return ""
 }
 
 func (d *DeploymentRecord) BeforeCreate(tx *gorm.DB) error {

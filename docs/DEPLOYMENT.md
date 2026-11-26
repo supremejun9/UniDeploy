@@ -88,7 +88,7 @@ openssl rand -base64 32 # -> SECRET_ENCRYPT_KEY（32 字节 base64）
 
 ### 2.1 制备私有镜像（任何新机器先跑这一步）
 
-compose 与 `deploy/k8s/minio.yaml` 引用两个**私有 tag 镜像**（刻意不改名，双形态共用）：`unideploy/minio:RELEASE.2025-04-22T22-12-26Z` 与 `unideploy/git-curl:v1`（alpine/git + curl 执行器镜像）。minio 官方镜像 2025 年起已从 Docker Hub 下架，该版本以私有镜像留存，**新机器不可直接 pull**——先跑制备脚本：
+`deploy/k8s/minio.yaml` 仍引用本地私有 tag `unideploy/minio:RELEASE.2025-04-22T22-12-26Z`；发布任务镜像已默认改用 Harbor 项目 `zh-harbor.dev.bitv-ex.com/unideploy`（`git-curl:v1`、`buildkit:buildx-stable-1-rootless`、`alpine:3.20`），可通过 `GIT_CLONE_IMAGE`、`BUILDKIT_IMAGE`、`ALPINE_IMAGE` 覆盖。minio 官方镜像 2025 年起已从 Docker Hub 下架，该版本以私有镜像留存，**新机器不可直接 pull**——先跑制备脚本（其中 `unideploy/git-curl:v1` 分支用于兼容旧离线包，新部署默认不再生成它）：
 
 ```bash
 cd deploy && bash prepare-images.sh
@@ -101,11 +101,15 @@ cd deploy && bash prepare-images.sh
 ```bash
 # 能联网的机器上（镜像清单 = compose 全部服务镜像 + backend/frontend 构建底座）
 docker pull --platform=linux/amd64 postgres:15 redis:7-alpine prom/alertmanager:v0.34.1 \
-  grafana/grafana:13.3.0 prom/prometheus:v3.14.0 alpine/git \
-  golang:1.25-alpine node:20-alpine nginxinc/nginx-unprivileged:1.27-alpine
+  grafana/grafana:13.3.0 prom/prometheus:v3.14.0 golang:1.25-alpine node:20-alpine \
+  nginxinc/nginx-unprivileged:1.27-alpine zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1 \
+  zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless \
+  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20
 docker save postgres:15 redis:7-alpine prom/alertmanager:v0.34.1 grafana/grafana:13.3.0 \
-  prom/prometheus:v3.14.0 alpine/git golang:1.25-alpine node:20-alpine \
-  nginxinc/nginx-unprivileged:1.27-alpine unideploy/minio:* unideploy/git-curl:v1 | gzip > uat-images.tar.gz
+  prom/prometheus:v3.14.0 golang:1.25-alpine node:20-alpine \
+  nginxinc/nginx-unprivileged:1.27-alpine zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1 \
+  zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless \
+  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20 unideploy/minio:* | gzip > uat-images.tar.gz
 scp uat-images.tar.gz <目标机>:/tmp/ && ssh <目标机> 'gunzip -c /tmp/uat-images.tar.gz | docker load'
 ```
 
@@ -586,7 +590,7 @@ cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideplo
 
 ## K8s 镜像发布（CI 自举，R26）
 
-镜像由 CI 构建：`main` 分支测试全绿后自动构建并推送 GHCR，tag 为 commit SHA，`main` 为 dev 跟随别名。**手工 docker build / 改 yaml tag 的旧流程作废**，任何镜像变更都必须经由 CI 产出。
+镜像由 CI 构建：默认分支 push 后，后端、前端、E2E 与配置扫描全部通过才构建并推送 GHCR；先推送 commit SHA 标签，再更新供 dev 跟随的 `:main` 别名。**手工 docker build / 改 yaml tag 的旧流程作废**，任何镜像变更都必须经由 CI 产出。
 
 ```bash
 # 1) dev 环境：跟随 main 别名，直接渲染部署（tag 已在 overlays/dev 固定为 main）
@@ -615,7 +619,7 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 - **发布门禁（生产就绪第 23 项）**：`build-images` 的 `needs` 为 `backend`、`frontend`、`e2e`（Playwright 冒烟）、`config-scan`，并仅限 `push` 到 `main`。任一依赖失败、取消或因条件跳过，GitHub Actions 默认跳过下游 job——不会在测试未过时产出镜像（不写 `if: always()` 是刻意的）。
 - `config-scan` 内容：`promtool check config`（compose/k8s 配置，规则文件按容器内绝对路径挂载、k8s bearer token 用占位文件）与 `check rules`（`alerts.yml` + `alerts-k8s.yml`）；`kubeconform -strict` 覆盖 base 与 `deploy/overlays/*` 全部渲染结果，并带未知字段负向样例——若 strict 未拒绝该样例则构建失败，防止"严格校验"空转。
 - 备份脚本回归（`scripts/tests/test-db-backup-cronjob.sh`）同属 config-scan，备份失败语义变更必须同步更新断言。
-- CI 的 `build-images` job 仅在 `main` 分支 push 触发；PR 阶段只跑测试与配置扫描，不产镜像。
+- CI 的 `build-images` job 仅在默认分支 push 且所有门禁通过时运行；PR 只跑测试与配置扫描，不推送镜像。
 
 ## Native Builder 构建引擎
 
@@ -623,10 +627,10 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 
 ### 工作原理
 
-- 引擎实现位于 `backend/internal/native`：每次构建渲染为一个 K8s Job（init 容器 `alpine/git` 浅克隆代码 → 主容器 `moby/buildkit:buildx-stable-1-rootless` 经 `buildctl-daemonless.sh` 构建并推送镜像），日志即容器日志，由平台轮询聚合。
+- 引擎实现位于 `backend/internal/native`：每次构建渲染为一个 K8s Job（init 容器 `alpine/git` 浅克隆代码 → 主容器 `BUILDKIT_IMAGE` 经 `buildctl-daemonless.sh` 构建并推送镜像；默认 `zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless`，原默认 `moby/buildkit:buildx-stable-1-rootless`），日志即容器日志，由平台轮询聚合。
 - **构建集群按环境解析**：流水线所属应用的绑定环境（GitOps/接管关联的 `environment_id`）决定构建落哪个集群，凭证取环境表的 K8s kubeconfig；`run.ExternalRef` 与节点 ExternalRef 记为 `<环境ID>/<Job名>`，取消、状态轮询与日志流按该前缀回源同一集群。无环境绑定（存量应用）与历史纯 Job 名引用回退默认集群：in-cluster 或 `BUILDER_KUBECONFIG` 指定的 kubeconfig 文件。
 - Job 语义：`backoffLimit: 0`（失败不重试，重试归平台）、`activeDeadlineSeconds` 与平台轮询超时对齐、`ttlSecondsAfterFinished: 3600`（集群侧自清理）；构建凭证 Secret 由平台创建、构建结束即删除。
-- 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`GIT_CLONE_IMAGE`、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
+- 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`ALPINE_IMAGE`（Shell/SSH 部署/SSH 探测任务镜像，默认 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20`，原默认 `alpine:3.20`）、`GIT_CLONE_IMAGE`（默认 `zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1`，原 Compose 默认 `unideploy/git-curl:v1`、原代码默认 `alpine/git:latest`）、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
 
 ### 前置要求
 
@@ -920,10 +924,9 @@ GITLAB_URL=… GITLAB_PROJECT=… GITLAB_TOKEN=… ./scripts/upload-templates.sh
 | `401 Unauthorized` | Secret 已下发但用户名/口令错误 | 核对凭据；平台 `/deployments/:id/resources` 可见 ImagePullBackOff |
 | 拉取长时间停滞、无网络请求 | 节点 containerd ingest 状态残留（演练踩到） | 重启节点 containerd（运行中容器由 shim 维持） |
 
-- **应用删除不回收 pull Secret**：删除走「保留资源」语义，ArgoCD Application 删除但
-  Deployment/RS/Pod 与 `unideploy-regcred-<app>` 全部留在目标命名空间，平台无该 Secret 的回收路径。
-  应用下线后须手工清理（`kubectl -n <ns> delete secret unideploy-regcred-<app>`），
-  否则镜像仓库凭据长期滞留在业务命名空间。
+- **应用删除只软删平台记录**：普通应用、已登记接管及毕业应用都不新建外部清理清单，保留发布历史、ArgoCD Application、Git 文件、工作负载和拉取 Secret。退役资源及凭据应走独立、有审批的下线流程。
+- **历史清理必须核验原清单**：整批外部回滚已暂停。对已派发过清理的接管明细，管理员在原任务内填写核验依据；平台只读原模板仓、原提交及绑定分支的固定 HEAD，检查三件套不存在，再分别按原项目和不限项目读取 ArgoCD。只有两次均明确返回不存在才记录核验结果；权限不足、读失败、分支变化或同名对象仍在时保留原登记。历史应用删除清单不能降级为普通软删；完成所关联明细核验后，管理员按原确认摘要和理由收尾。平台不补发外部删除。
+- **发布回执不明时不重发**：创建 Application 或回滚同步已派发但缺少本次操作证据时，系统保留互斥，不用 HTTP 返回码或旧的 `Healthy/Synced` 判定成功或失败。管理员在发布记录填写核验依据，只读核对原对象及本次操作标记；确认后从 `applied_at` 重开观察窗口，不直接置成功。普通应用和毕业应用的回滚均要求历史发布记录中的原 UID；缺 UID 或同名对象已重建时，改走正常发布流程。
 
 ## 告警验证（Docker Compose 形态）
 
@@ -1012,18 +1015,13 @@ kubectl -n unideploy delete job db-backup-manual
 
 ## /metrics 鉴权与网络隔离
 
-`/metrics` 端点不做 JWT 鉴权（抓取器无法携带会话），生产环境建议按纵深防御配置：
+`/metrics` 不使用用户 JWT。`release` 模式必须配置 `METRICS_TOKEN`，否则后端拒绝启动；配置令牌后，缺少匹配的 `Authorization: Bearer <token>` 的请求返回 401。不要通过 Ingress 对外暴露 `/metrics`。
 
-1. **配置 `METRICS_TOKEN`**（release 模式必填）：配置后无 `Authorization: Bearer <token>` 的请求一律 401；`release` 模式未配置会**拒绝启动**（fail-fast），dev 模式可选
-2. **如果集群 CNI 支持 NetworkPolicy**（Calico/Cilium 等）：叠加 Ingress-only 网络策略，仅放行 Prometheus 与 Ingress Controller 来源（纵深防御）
-3. 两者都做最安全；集群 CNI 不支持时（如 flannel、kindnet——NetworkPolicy 会静默不生效），只能靠 Token 鉴权
+- **ServiceMonitor（Operator）**：`bearerTokenSecret` 引用 ServiceMonitor 同命名空间的 Secret，键为 `METRICS_TOKEN`。在多副本环境检查每个后端 Pod 都被抓取。
+- **手动抓取**：将同值令牌作为只读文件挂载到抓取器，例如 `/etc/prometheus/metrics_token`，用 `bearer_token_file` 引用，勿将真实值写入清单。跨命名空间需要在抓取器所在命名空间准备 Secret，并在每个目标命名空间单独授权 `list/watch pods`。
+- **网络隔离**：现有 NetworkPolicy 允许 `monitoring` 与同命名空间访问后端 8080；Ingress Controller 访问是另一条规则。核对 CNI 实际执行策略，并按实际监控来源收紧。网络隔离不替代令牌校验。
 
-配置方式：
-
-- **Token**：`deploy/k8s/secrets.yaml` 加 `METRICS_TOKEN`（`openssl rand -hex 32`），Prometheus 侧对应配置：
-  - ServiceMonitor（Operator）：endpoints 加 `bearerTokenSecret`（见 `deploy/prometheus/servicemonitor.yaml` 注释示例）
-  - 手动抓取配置：`bearer_token`（见 `deploy/prometheus/prometheus-scrape.yml` 注释示例）
-- **NetworkPolicy**：待集群 CNI 支持后启用，方案要点——Ingress-only（Egress 不收紧：平台出站目标全是运行时配置的任意外部 URL，白名单不可枚举），仅放行 Prometheus namespace 与 Ingress Controller namespace 访问 backend:8080
+逐 Pod 发现、同/跨命名空间配置与验收方式见 [Prometheus 接入说明](../deploy/prometheus/README.md)。
 
 ## 安全清单
 

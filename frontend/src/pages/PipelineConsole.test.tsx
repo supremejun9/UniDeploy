@@ -1,5 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { AxiosError } from 'axios'
+import type { AxiosResponse } from 'axios'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { render, screen, waitFor } from '@testing-library/react'
 import PipelineConsolePage from './PipelineConsole'
@@ -67,15 +69,15 @@ beforeEach(() => {
 })
 
 describe('PipelineConsolePage', () => {
-  it('无数据时渲染表头与刷新控件不崩溃', async () => {
+  it('加载完成后展示空态、表头和刷新控件', async () => {
     mockedRuns.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
     renderPage()
-    expect(screen.getByText('构建记录')).toBeInTheDocument()
-    await waitFor(() => expect(mockedRuns).toHaveBeenCalled())
-    // 空数据不崩溃：表格列头完整渲染（列设置等处可能重复出现，用多元素匹配）
-    expect(screen.getAllByText('触发时间').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByText('应用').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByText('构建号').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByRole('heading', { level: 1, name: '构建记录' })).toBeInTheDocument()
+    expect(await screen.findByText(/还没有构建记录/)).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: /触发时间/ })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: '应用' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: '构建号' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /刷\s*新/ })).toBeEnabled()
   })
 
   it('渲染运行列表并展示应用名与状态', async () => {
@@ -110,7 +112,20 @@ describe('PipelineConsolePage', () => {
     renderPage('/pipelines?application_id=a1')
     await waitFor(() => expect(mockedPipeline).toHaveBeenCalledWith('a1'))
     await waitFor(() =>
-      expect(mockedRuns).toHaveBeenCalledWith(expect.objectContaining({ pipeline_id: 'p1' })),
+      expect(mockedRuns).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ pipeline_id: 'p1' }),
+      ),
     )
+  })
+
+  it('选定应用尚无流水线时不请求全量构建记录', async () => {
+    mockedPipeline.mockRejectedValueOnce(
+      new AxiosError('未找到流水线', undefined, undefined, undefined, {
+        status: 404,
+      } as AxiosResponse),
+    )
+    renderPage('/pipelines?application_id=a1')
+    expect(await screen.findByText('该应用尚无流水线构建记录')).toBeInTheDocument()
+    expect(mockedRuns).not.toHaveBeenCalled()
   })
 })

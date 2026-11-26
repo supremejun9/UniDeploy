@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 )
@@ -85,6 +86,11 @@ func TestReverseFullDeployment(t *testing.T) {
 	podSpec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "harbor-cred"}}
 	podSpec.Tolerations = []corev1.Toleration{{Key: "node-role", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
 	podSpec.NodeSelector = map[string]string{"pool": "general"}
+	// 现网 Rancher 形态：selector 含 Pod 模板上的用户标签（selector 不可变）
+	d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{
+		"app":     "office-bpm",
+		"version": "secondary",
+	}}
 	d.Spec.Replicas = int32Ptr(2)
 
 	values, err := ReverseDeployment(d)
@@ -127,7 +133,31 @@ func TestReverseFullDeployment(t *testing.T) {
 	if values.ExtraSpec != nil {
 		t.Fatalf("未设置逃生舱字段时 extraSpec 应为 nil: %v", values.ExtraSpec)
 	}
-	mustMarshalValues(t, values)
+	// selector 附加标签原样保留（app 键剔除）
+	if values.SelectorLabels["version"] != "secondary" || len(values.SelectorLabels) != 1 {
+		t.Fatalf("selectorLabels 反推错误: %v", values.SelectorLabels)
+	}
+	out := mustMarshalValues(t, values)
+	if !strings.Contains(out, "selectorLabels:") {
+		t.Fatalf("values.yaml 应包含 selectorLabels 键:\n%s", out)
+	}
+}
+
+// TestReverseSelectorAppOnly selector 仅 app 标签时不输出 selectorLabels（渲染对称）
+func TestReverseSelectorAppOnly(t *testing.T) {
+	d := newDeployment("office-bpm", "kr-local", "harbor.example.com:8443/dist/office-bpm:RC_1", nil)
+	d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "office-bpm"}}
+
+	values, err := ReverseDeployment(d)
+	if err != nil {
+		t.Fatalf("反推应成功: %v", err)
+	}
+	if values.SelectorLabels != nil {
+		t.Fatalf("selector 仅含 app 时 selectorLabels 应为 nil: %v", values.SelectorLabels)
+	}
+	if strings.Contains(mustMarshalValues(t, values), "selectorLabels") {
+		t.Fatalf("selector 仅含 app 时 values.yaml 不应输出 selectorLabels 键")
+	}
 }
 
 func TestReverseStrategyAndContainerFields(t *testing.T) {
@@ -371,3 +401,67 @@ func TestGenerateFiles(t *testing.T) {
 func int64Ptr(i int64) *int64                            { return &i }
 func boolPtr(b bool) *bool                               { return &b }
 func intstrPtr(v intstr.IntOrString) *intstr.IntOrString { return &v }
+
+// TestReverseRancherForm Rancher/MarketUI 发布形态回归（接管渲染差异汇总的模式
+// A/B/C/D 真实形态）：selector 无 app 键、pod 模板带 name 与 webhook 注入注解、
+// 滚动发布参数非默认值、affinity 为空对象
+func TestReverseRancherForm(t *testing.T) {
+	d := newDeployment("bitv-otc-gateway", "kr-local", "harbor.example.com/uat/bitv-otc-gateway:v1", nil)
+	d.Spec.Template.ObjectMeta = metav1.ObjectMeta{
+		Name:   "bitv-otc-gateway",
+		Labels: map[string]string{"app": "bitv-otc-gateway"},
+		Annotations: map[string]string{
+			"yangtse.io/network":                           "bitv-otc-gateway",
+			"instrumentation.opentelemetry.io/inject-java": "java-instrumentation",
+		},
+	}
+	d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{
+		"workload.user.cattle.io/workloadselector": "apps.deployment-kr-local-bitv-otc-gateway",
+	}}
+	d.Spec.MinReadySeconds = 10
+	d.Spec.ProgressDeadlineSeconds = int32Ptr(1200)
+	d.Spec.Template.Spec.Affinity = &corev1.Affinity{}
+
+	values, err := ReverseDeployment(d)
+	if err != nil {
+		t.Fatalf("反推应成功: %v", err)
+	}
+	if !values.SelectorOmitApp {
+		t.Fatal("现网 selector 不含 app 键时应置位 selectorOmitApp")
+	}
+	if values.SelectorLabels["workload.user.cattle.io/workloadselector"] != "apps.deployment-kr-local-bitv-otc-gateway" {
+		t.Fatalf("selector 非 app 标签应原样采集: %v", values.SelectorLabels)
+	}
+	if values.PodTemplateName != "bitv-otc-gateway" {
+		t.Fatalf("pod template name 应采集: %q", values.PodTemplateName)
+	}
+	if values.ExtraPodAnnotations["yangtse.io/network"] != "bitv-otc-gateway" ||
+		values.ExtraPodAnnotations["instrumentation.opentelemetry.io/inject-java"] != "java-instrumentation" {
+		t.Fatalf("pod 模板注解应采集: %v", values.ExtraPodAnnotations)
+	}
+	if values.MinReadySeconds == nil || *values.MinReadySeconds != 10 {
+		t.Fatalf("minReadySeconds 应采集: %v", values.MinReadySeconds)
+	}
+	if values.ProgressDeadlineSeconds == nil || *values.ProgressDeadlineSeconds != 1200 {
+		t.Fatalf("progressDeadlineSeconds 应采集: %v", values.ProgressDeadlineSeconds)
+	}
+	if values.Affinity != nil {
+		t.Fatalf("零值 affinity 不应产出: %+v", values.Affinity)
+	}
+}
+
+// TestReverseRollingParamsDefaults 未设置时不应产出滚动参数键（模板按 hasKey 条件渲染）
+func TestReverseRollingParamsDefaults(t *testing.T) {
+	d := newDeployment("app-a", "dev", "harbor.example.com/dist/app-a:v1", nil)
+	values, err := ReverseDeployment(d)
+	if err != nil {
+		t.Fatalf("反推应成功: %v", err)
+	}
+	if values.MinReadySeconds != nil || values.ProgressDeadlineSeconds != nil {
+		t.Fatalf("minReadySeconds/progressDeadlineSeconds 未设置时不应产出: %v/%v",
+			values.MinReadySeconds, values.ProgressDeadlineSeconds)
+	}
+	if values.SelectorOmitApp {
+		t.Fatal("selector 未设置时不应置位 selectorOmitApp")
+	}
+}

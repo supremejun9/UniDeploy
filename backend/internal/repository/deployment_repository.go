@@ -3,12 +3,17 @@ package repository
 import (
 	"context"
 	"errors"
+	"maps"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/pkg/errx"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type DeploymentListFilter struct {
@@ -25,6 +30,10 @@ type DeploymentListFilter struct {
 	MemberUserID string
 	// MemberIsAdmin 为 true 时跳过归属过滤（admin 全量）
 	MemberIsAdmin bool
+	// ApproverUsername/ApproverRole 归属过滤的补充：非成员也可看到审批人名单
+	// 含自己用户名或角色的待审批记录（与审批事务的审批人判定同口径）
+	ApproverUsername string
+	ApproverRole     string
 }
 
 type DeploymentListResult struct {
@@ -43,7 +52,15 @@ func NewDeploymentRepository(db *gorm.DB) *DeploymentRepository {
 }
 
 func (r *DeploymentRepository) Create(ctx context.Context, record *model.DeploymentRecord) error {
-	return r.db.WithContext(ctx).Create(record).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockCurrentDAGDeploymentAttempt(tx, record.IdempotencyKey); err != nil {
+			return err
+		}
+		if err := guardDeploymentAdmission(tx, record); err != nil {
+			return err
+		}
+		return tx.Create(record).Error
+	})
 }
 
 func (r *DeploymentRepository) FindByID(ctx context.Context, id string) (*model.DeploymentRecord, error) {
@@ -130,12 +147,29 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 		query = query.Where("deployment_records.created_at <= ?", filter.EndTime)
 	}
 	if filter.MemberUserID != "" && !filter.MemberIsAdmin {
-		// 归属过滤：仅返回用户参与应用的部署记录（成员表软删记录被排除）
-		query = query.Joins(
-			"JOIN application_members ON application_members.application_id = deployment_records.application_id "+
-				"AND application_members.user_id = ? AND application_members.deleted_at IS NULL",
-			filter.MemberUserID,
-		)
+		// 归属过滤：仅返回用户参与应用的部署记录（成员表软删记录被排除），
+		// 或该用户被指派审批的待审批记录
+		memberClause := "EXISTS (SELECT 1 FROM application_members am " +
+			"WHERE am.application_id = deployment_records.application_id " +
+			"AND am.user_id = ? AND am.deleted_at IS NULL)"
+		args := []any{filter.MemberUserID}
+		var approverChecks []string
+		var approverArgs []any
+		for _, name := range []string{filter.ApproverUsername, filter.ApproverRole} {
+			if name != "" {
+				approverChecks = append(approverChecks, "jsonb_exists(da.approvers, ?::text)")
+				approverArgs = append(approverArgs, name)
+			}
+		}
+		if len(approverChecks) > 0 {
+			memberClause = "(" + memberClause + " OR (deployment_records.status = ? AND EXISTS (" +
+				"SELECT 1 FROM deployment_approvals da WHERE da.deployment_id = deployment_records.id " +
+				"AND da.status = ? AND da.deleted_at IS NULL " +
+				"AND (" + strings.Join(approverChecks, " OR ") + "))))"
+			args = append(args, model.DeploymentStatusPendingApproval, model.ApprovalStatusPending)
+			args = append(args, approverArgs...)
+		}
+		query = query.Where(memberClause, args...)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -158,7 +192,43 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 			items[i].QueuePosition = positions[items[i].ID]
 		}
 	}
+	r.AttachPipelineRunIDs(ctx, items)
 	return &DeploymentListResult{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
+}
+
+// AttachPipelineRunIDs 为 DAG 触发的部署装配来源流水线运行 ID（非持久化）：批量从
+// idempotency_key 反查 pipeline_run_nodes.run_id；查询失败降级不装配（仅展示用途）。
+// 人工/非 DAG 部署（idempotency_key 为空）保持空值
+func (r *DeploymentRepository) AttachPipelineRunIDs(ctx context.Context, items []model.DeploymentRecord) {
+	nodeIDs := make([]string, 0, len(items))
+	hit := make(map[string]int, len(items)) // node_run_id -> 首个待装配 item 下标
+	for i := range items {
+		key := items[i].IdempotencyKey
+		if key == nil || !strings.HasPrefix(*key, "dag:") {
+			continue
+		}
+		parts := strings.Split(*key, ":")
+		if len(parts) != 3 || parts[1] == "" {
+			continue
+		}
+		nodeIDs = append(nodeIDs, parts[1])
+		hit[parts[1]] = i
+	}
+	if len(nodeIDs) == 0 {
+		return
+	}
+	var nodes []model.PipelineRunNode
+	if err := r.db.WithContext(ctx).
+		Select("id", "run_id").
+		Where("id IN ?", nodeIDs).
+		Find(&nodes).Error; err != nil {
+		return
+	}
+	for _, n := range nodes {
+		if i, ok := hit[n.ID]; ok {
+			items[i].PipelineRunID = n.RunID
+		}
+	}
 }
 
 // QueuePositions 全局排队位次（批次 3.5）：status=pending 且 started_at 为空的
@@ -179,22 +249,18 @@ func (r *DeploymentRepository) QueuePositions(ctx context.Context) (map[string]i
 	return out, nil
 }
 
-func (r *DeploymentRepository) FindLatestActiveByArgoName(ctx context.Context, argoName string) (*model.DeploymentRecord, error) {
-	var record model.DeploymentRecord
+func (r *DeploymentRepository) FindUnambiguousActiveByArgoName(ctx context.Context, argoName string) (*model.DeploymentRecord, error) {
+	var records []model.DeploymentRecord
 	err := r.db.WithContext(ctx).
+		Preload("Application").Preload("Environment").
 		Where("argocd_application_name = ? AND status IN ?", argoName, []string{
 			model.DeploymentStatusPending,
 			model.DeploymentStatusRunning,
-		}).
-		Order("created_at DESC").
-		First(&record).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, model.ErrDeploymentNotFound
-		}
+		}).Limit(2).Find(&records).Error
+	if err != nil || len(records) != 1 {
 		return nil, err
 	}
-	return &record, nil
+	return &records[0], nil
 }
 
 // LatestNamespaceByApplication 按环境返回应用最近一次部署记录的命名空间
@@ -297,29 +363,55 @@ func (r *DeploymentRepository) ListByStatuses(ctx context.Context, statuses []st
 	return items, err
 }
 
-// ListStaleActive 查询超过 cutoff 仍在途（pending/running/approved）的部署记录：
-// 存量记录轮询匹配依赖 GitOpsImage 字段，超期未收敛即轮询链路已失效的悬挂记录
-// （第二步 C 在途清理）。超期基准与 RecoverActiveDeployments 一致取
-// COALESCE(started_at, created_at)：started_at 仅在真正开始执行后写入，
-// pending_approval/approved 阶段为 NULL，纯 started_at 判定会漏掉未开跑的记录
+const activeDeploymentOlderThan = "COALESCE(applied_at, started_at, created_at) < ?"
+
 func (r *DeploymentRepository) ListStaleActive(ctx context.Context, cutoff time.Time) ([]model.DeploymentRecord, error) {
 	var items []model.DeploymentRecord
 	err := r.db.WithContext(ctx).
-		Where("status IN ? AND COALESCE(started_at, created_at) < ?", StaleActiveDeploymentStatuses(), cutoff).
+		Where("status IN ?", StaleActiveDeploymentStatuses()).
+		Where(activeDeploymentOlderThan, cutoff).
+		Where(externalWriteNotUnconfirmed).
 		Order("created_at ASC").
 		Find(&items).Error
 	return items, err
 }
 
-// ListRunningStale 查询 started_at 超过 cutoff 仍停留 running 的部署记录
-// （3.5 终态收敛 reconciler：轮询超时停止跟踪后按集群实际状态收敛的候选）
-func (r *DeploymentRepository) ListRunningStale(ctx context.Context, cutoff time.Time) ([]model.DeploymentRecord, error) {
+func (r *DeploymentRepository) ListTrackableOverdue(ctx context.Context, cutoff time.Time) ([]model.DeploymentRecord, error) {
 	var items []model.DeploymentRecord
 	err := r.db.WithContext(ctx).
-		Where("status = ? AND started_at IS NOT NULL AND started_at < ?", model.DeploymentStatusRunning, cutoff).
-		Order("started_at ASC").
+		Preload("Application").Preload("Environment").
+		Where("status IN ? AND COALESCE(applied_at, started_at) < ?", []string{model.DeploymentStatusPending, model.DeploymentStatusRunning}, cutoff).
+		Where(deploymentCanObserve).
+		Order("reconcile_checked_at ASC NULLS FIRST, COALESCE(applied_at, started_at) ASC, id ASC").
 		Limit(50).
 		Find(&items).Error
+	return items, err
+}
+
+func (r *DeploymentRepository) MarkReconcileChecked(ctx context.Context, id string, previous *time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ? AND status IN ? AND reconcile_checked_at IS NOT DISTINCT FROM ?::timestamptz",
+			id, []string{model.DeploymentStatusPending, model.DeploymentStatusRunning}, previous).
+		Where(deploymentCanObserve).UpdateColumn("reconcile_checked_at", gorm.Expr("clock_timestamp()"))
+	return res.RowsAffected == 1, res.Error
+}
+
+func latestAppliedDeployment(tx *gorm.DB) *gorm.DB {
+	return tx.Model(&model.DeploymentRecord{}).Where("applied_at IS NOT NULL").Order("applied_at DESC, id DESC").Limit(1)
+}
+
+func (r *DeploymentRepository) ListPendingGraduations(ctx context.Context) ([]model.DeploymentRecord, error) {
+	var items []model.DeploymentRecord
+	latest := latestAppliedDeployment(r.db.WithContext(ctx)).Select("id").
+		Where("application_id = a.id AND environment_id::text = a.takeover->>'environment_id'")
+	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Select("deployment_records.*").
+		Joins("JOIN applications a ON a.id = deployment_records.application_id AND a.deleted_at IS NULL").
+		Where("a.takeover->>'status' = ?", model.TakeoverBindingStatusRegistered).
+		Where("deployment_records.id = (?)", latest).
+		Where("deployment_records.status = ? AND started_at IS NOT NULL AND rollback_from IS NULL AND target->>'argo_uid' <> ''", model.DeploymentStatusSuccess).
+		Order("a.graduation_attempted_at ASC NULLS FIRST, deployment_records.id ASC").
+		Limit(50).Preload("Application").Preload("Environment").Find(&items).Error
 	return items, err
 }
 
@@ -349,6 +441,36 @@ func (r *DeploymentRepository) UpdateStatus(ctx context.Context, id string, stat
 // 返回是否有行被更新。finishedAt 非空时视为终态并计算 duration_seconds。
 // 目标状态先经状态机校验：必须可从在途状态（pending/running）合法到达
 func (r *DeploymentRepository) UpdateStatusIfActive(ctx context.Context, id string, status string, finishedAt *time.Time) (bool, error) {
+	condition := ""
+	if finishedAt != nil {
+		condition = externalWriteNotUnconfirmed
+	}
+	return r.updateStatusIfActive(ctx, id, status, finishedAt, condition)
+}
+
+const rollbackSyncNotUnconfirmed = "(rollback_sync_sent_at IS NULL OR applied_at IS NOT NULL)"
+const argoCreateSent = "target->>'argo_create_state' = '" + model.ArgoCreateSent + "'"
+const externalWriteNotUnconfirmed = rollbackSyncNotUnconfirmed + " AND (NOT COALESCE(" + argoCreateSent + ", FALSE) OR applied_at IS NOT NULL)"
+const deploymentCanObserve = "started_at IS NOT NULL AND (target IS NULL OR applied_at IS NOT NULL) AND " + externalWriteNotUnconfirmed
+
+func (r *DeploymentRepository) UpdateObservedStatus(ctx context.Context, id string, status string, finishedAt *time.Time) (bool, error) {
+	condition := deploymentCanObserve
+	if status == model.DeploymentStatusRunning {
+		condition += " AND status = 'pending'"
+	}
+	return r.updateStatusIfActive(ctx, id, status, finishedAt, condition)
+}
+
+func (r *DeploymentRepository) ExpireUnapplied(ctx context.Context, id string, started bool, cutoff, now time.Time) (bool, error) {
+	condition := "status = 'pending' AND started_at IS NULL AND created_at < ?"
+	if started {
+		condition = "started_at < ? AND target IS NOT NULL"
+	}
+	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &now,
+		condition+" AND applied_at IS NULL AND "+externalWriteNotUnconfirmed, cutoff)
+}
+
+func (r *DeploymentRepository) updateStatusIfActive(ctx context.Context, id string, status string, finishedAt *time.Time, condition string, args ...any) (bool, error) {
 	to := model.DeploymentStatus(status)
 	if !model.CanTransition(model.DeploymentStatusPending, to) &&
 		!model.CanTransition(model.DeploymentStatusRunning, to) {
@@ -365,12 +487,15 @@ func (r *DeploymentRepository) UpdateStatusIfActive(ctx context.Context, id stri
 			*finishedAt,
 		)
 	}
-	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+	query := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 		Where("id = ? AND status IN ?", id, []string{
 			model.DeploymentStatusPending,
 			model.DeploymentStatusRunning,
-		}).
-		Updates(updates)
+		})
+	if condition != "" {
+		query = query.Where(condition, args...)
+	}
+	res := query.Updates(updates)
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -379,6 +504,105 @@ func (r *DeploymentRepository) UpdateStatusIfActive(ctx context.Context, id stri
 		metrics.IncDeploymentResult(status)
 	}
 	return updated, nil
+}
+
+func (r *DeploymentRepository) MarkApplied(ctx context.Context, id string, now time.Time) (bool, error) {
+	res := r.activeUnappliedDeployment(ctx, id).Where(externalWriteNotUnconfirmed).Update("applied_at", now)
+	return res.RowsAffected == 1, res.Error
+}
+
+func (r *DeploymentRepository) ClaimArgoApplicationCreate(ctx context.Context, id, helmDigest string) (bool, error) {
+	res := r.activeUnappliedDeployment(ctx, id).
+		Where("rollback_from IS NULL AND rollback_sync_sent_at IS NULL AND target->>'argo_create_state' = ? AND target->>'argo_uid' IS NULL", model.ArgoCreateAllowed).
+		Update("target", gorm.Expr("target || jsonb_build_object('argo_create_state', ?::text, 'argo_create_helm_digest', ?::text)", model.ArgoCreateSent, helmDigest))
+	return res.RowsAffected == 1, res.Error
+}
+
+// FailArgoCreateBeforeDispatch is only valid when the claimant never entered the ArgoCD POST.
+func (r *DeploymentRepository) FailArgoCreateBeforeDispatch(ctx context.Context, id string, finishedAt time.Time) (bool, error) {
+	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt, argoCreateSent+" AND applied_at IS NULL")
+}
+
+func (r *DeploymentRepository) activeUnappliedDeployment(ctx context.Context, id string) *gorm.DB {
+	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		Where("id = ? AND started_at IS NOT NULL AND applied_at IS NULL AND status IN ?", id,
+			[]string{model.DeploymentStatusPending, model.DeploymentStatusRunning})
+}
+
+func (r *DeploymentRepository) ClaimRollbackSync(ctx context.Context, id string, now time.Time) (bool, error) {
+	res := r.activeUnappliedDeployment(ctx, id).
+		Where("rollback_from IS NOT NULL AND rollback_sync_sent_at IS NULL AND target->>'argo_uid' <> '' AND NOT COALESCE("+argoCreateSent+", FALSE)").
+		Update("rollback_sync_sent_at", now)
+	return res.RowsAffected == 1, res.Error
+}
+
+// ConfirmArgoWrite binds a read-back to the same dispatch snapshot before any observer can settle the deployment.
+func (r *DeploymentRepository) ConfirmArgoWrite(ctx context.Context, seen *model.DeploymentRecord, uid string, audit *model.AuditLog) (bool, error) {
+	kind := seen.UnconfirmedArgoWrite()
+	if kind == "" || seen.Target == nil || uid == "" {
+		return false, nil
+	}
+	var confirmed bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current model.DeploymentRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, "id = ?", seen.ID).Error; err != nil {
+			return err
+		}
+		if current.UnconfirmedArgoWrite() != kind || current.Target == nil || *current.Target != *seen.Target ||
+			!current.StartedAt.Equal(*seen.StartedAt) || current.ApplicationID != seen.ApplicationID ||
+			current.EnvironmentID != seen.EnvironmentID || current.Namespace != seen.Namespace ||
+			current.ArgoCDApplicationName != seen.ArgoCDApplicationName || current.ImageTag != seen.ImageTag {
+			return nil
+		}
+		updates := map[string]any{"applied_at": gorm.Expr("clock_timestamp()")}
+		switch kind {
+		case model.DeploymentWriteCreate:
+			if current.Target.ArgoUID != "" || current.Target.ArgoCreateHelmDigest == "" || current.RollbackFrom != nil || current.RollbackSyncSentAt != nil {
+				return nil
+			}
+			updates["target"] = gorm.Expr("jsonb_set(target - 'argo_create_state' - 'argo_create_helm_digest', '{argo_uid}', to_jsonb(?::text))", uid)
+		case model.DeploymentWriteRollbackSync:
+			if current.Target.ArgoUID != uid || current.RollbackFrom == nil || seen.RollbackFrom == nil ||
+				*current.RollbackFrom != *seen.RollbackFrom || !current.RollbackSyncSentAt.Equal(*seen.RollbackSyncSentAt) {
+				return nil
+			}
+		}
+		var env model.Environment
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "argocd_url", "k8s_cluster_url", "is_active", "argocd_token").
+			Take(&env, "id = ?", current.EnvironmentID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errx.Conflict("原部署环境已不可用，保留回执待核验状态")
+			}
+			return err
+		}
+		if seen.Environment == nil || !env.IsActive || env.ArgoCDToken != seen.Environment.ArgoCDToken ||
+			strings.TrimRight(strings.TrimSpace(env.ArgoCDURL), "/") != current.Target.ArgoURL || env.K8sClusterURL != current.Target.ClusterURL {
+			return errx.Conflict("原部署环境已变化，保留回执待核验状态")
+		}
+		if audit != nil {
+			actor, err := lockLifecycleAdminTx(tx, audit, model.PermDeploymentsView)
+			if err != nil {
+				return err
+			}
+			entry := *audit
+			entry.ActorUsername, entry.ActorRole = actor.Username, actor.Role
+			entry.Detail = maps.Clone(audit.Detail)
+			if entry.Detail == nil {
+				entry.Detail = make(model.JSONValue)
+			}
+			entry.Detail["argo_uid"], entry.Detail["write_kind"] = uid, kind
+			entry.Detail["environment_id"], entry.Detail["argocd_application"], entry.Detail["project"] = current.EnvironmentID, current.Target.Name, current.Target.Project
+			if err := tx.Create(&entry).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&current).Updates(updates).Error; err != nil {
+			return err
+		}
+		confirmed = true
+		return nil
+	})
+	return confirmed && err == nil, err
 }
 
 // UpdateStatusOnly 仅修改状态字段，不动 finished_at / duration_seconds
@@ -391,18 +615,31 @@ func (r *DeploymentRepository) UpdateStatusOnly(ctx context.Context, id string, 
 		}).Error
 }
 
-// TransitionApprovedToPending 审批执行受理（3.3）：approved→pending 单条条件更新，
-// 同时写 started_at。返回是否命中：0 行说明记录已不在 approved（被取消/并发已执行），
-// 调用方必须放弃执行——本迁移同时充当执行互斥 CAS（并发重复执行仅一个命中）
+// TransitionApprovedToPending claims execution before any cluster write.
 func (r *DeploymentRepository) TransitionApprovedToPending(ctx context.Context, id string, startedAt time.Time) (bool, error) {
-	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Where("id = ? AND status = ?", id, model.DeploymentStatusApproved).
-		Updates(map[string]any{
-			"status":     model.DeploymentStatusPending,
-			"started_at": startedAt,
-			"updated_at": time.Now(),
-		})
-	return res.RowsAffected > 0, res.Error
+	var accepted bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var record model.DeploymentRecord
+		if err := tx.Select("status", "idempotency_key").Take(&record, "id = ?", id).Error; err != nil {
+			return err
+		}
+		if record.Status != model.DeploymentStatusApproved {
+			return nil
+		}
+		if err := lockCurrentDAGDeploymentAttempt(tx, record.IdempotencyKey); err != nil {
+			return err
+		}
+		res := tx.Model(&model.DeploymentRecord{}).
+			Where("id = ? AND status = ?", id, model.DeploymentStatusApproved).
+			Updates(map[string]any{
+				"status":     model.DeploymentStatusPending,
+				"started_at": startedAt,
+				"updated_at": startedAt,
+			})
+		accepted = res.RowsAffected == 1
+		return res.Error
+	})
+	return accepted && err == nil, err
 }
 
 // TransitionStatus 条件状态迁移：仅当当前状态在 fromStatuses 中时更新为 toStatus。
@@ -425,18 +662,28 @@ func (r *DeploymentRepository) TransitionStatus(ctx context.Context, id string, 
 // TransitionToFailed 条件迁移到 failed 并写入终态时间：
 // 审批执行失败/滞留收敛场景（approved → failed），与 TransitionStatus 不同的是
 // 终态必须落 finished_at，否则耗时统计与超时判定会缺失依据
-func (r *DeploymentRepository) TransitionToFailed(ctx context.Context, id string, fromStatuses []string, finishedAt time.Time) error {
-	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Where("id = ? AND status IN ?", id, fromStatuses).
+func (r *DeploymentRepository) TransitionToFailed(ctx context.Context, id string, fromStatus string, finishedAt time.Time) (bool, error) {
+	return transitionDeploymentToFailed(r.db.WithContext(ctx), id, fromStatus, finishedAt)
+}
+
+func (r *DeploymentRepository) TransitionStaleToFailed(ctx context.Context, id string, fromStatus string, cutoff, finishedAt time.Time) (bool, error) {
+	return transitionDeploymentToFailed(r.db.WithContext(ctx).Where(activeDeploymentOlderThan, cutoff), id, fromStatus, finishedAt)
+}
+
+func transitionDeploymentToFailed(db *gorm.DB, id string, fromStatus string, finishedAt time.Time) (bool, error) {
+	res := db.Model(&model.DeploymentRecord{}).
+		Where("id = ? AND status = ?", id, fromStatus).
+		Where(externalWriteNotUnconfirmed).
 		Updates(map[string]any{
 			"status":      model.DeploymentStatusFailed,
 			"finished_at": finishedAt,
 			"updated_at":  finishedAt,
 		})
-	if res.Error == nil && res.RowsAffected > 0 {
+	updated := res.Error == nil && res.RowsAffected == 1
+	if updated {
 		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
 	}
-	return res.Error
+	return updated, res.Error
 }
 
 // UpdateStartedAt 写入开始时间（审批通过后真正开始执行时刷新，用于耗时计算）
@@ -517,22 +764,6 @@ func (r *DeploymentRepository) FindEnvironmentIDsByApplication(ctx context.Conte
 	return ids, err
 }
 
-// ManagedArgoAppRow 应用在管 ArgoCD Application 聚合行（删除确认展示用）
-type ManagedArgoAppRow struct {
-	Name          string `json:"name"`
-	EnvironmentID string `json:"environment_id"`
-}
-
-// ListArgoNamesByApplication 按部署记录聚合应用出现过的 ArgoCD Application 与环境
-func (r *DeploymentRepository) ListArgoNamesByApplication(ctx context.Context, applicationID string) ([]ManagedArgoAppRow, error) {
-	var rows []ManagedArgoAppRow
-	err := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Select("DISTINCT argocd_application_name AS name, environment_id").
-		Where("application_id = ? AND argocd_application_name <> ''", applicationID).
-		Scan(&rows).Error
-	return rows, err
-}
-
 // MarkLaterSuccessAsRolledBack 将同应用同环境下、晚于指定记录创建的成功部署标记为 rollback
 // （回滚到历史版本后，其后的版本即被撤销）；excludeID 为发起回滚的记录自身，
 // 防止其收敛 success 后被同批改写。仅在回滚记录真实收敛 success 后调用（3.1）
@@ -561,7 +792,7 @@ func markLaterSuccessAsRolledBack(tx *gorm.DB, applicationID string, environment
 // 旧版本实际仍在运行；改写延迟到回滚记录收敛 success 后由服务层执行（settleRollbackHistory），
 // 回滚失败时历史保持原样，杜绝「失败的历史显示已回滚」
 func (r *DeploymentRepository) CreateRollbackTx(ctx context.Context, record *model.DeploymentRecord) error {
-	return r.db.WithContext(ctx).Create(record).Error
+	return r.Create(ctx, record)
 }
 
 // ExpireStaleApproved 将超过 cutoff 仍停留在 approved 的部署记录收敛为 failed：
@@ -584,27 +815,148 @@ func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff t
 	return res.RowsAffected, res.Error
 }
 
-// RejectDAGDeploymentsOfTerminalRuns 清理器兜底（发现 44）：DAG 部署节点创建的
-// pending_approval 记录（幂等键 dag:<node_run_id>:<attempt>）所属运行已终态时，
-// 节点执行器已退出、审批结果无人消费，记录悬挂并占用 app+env 在途互斥
-// （新部署全部 409，未配审批超时的环境此前永久锁死）→ 批量拒绝释放。
-// 经幂等键正则提取 node_run_id 关联运行行，不依赖节点行 external_ref（可能已丢失）
-func (r *DeploymentRepository) RejectDAGDeploymentsOfTerminalRuns(ctx context.Context, now time.Time) (int64, error) {
-	res := r.db.WithContext(ctx).Exec(
-		`UPDATE deployment_records SET status = ?, finished_at = ?, updated_at = ?
-		 WHERE status = ? AND idempotency_key LIKE ?
-		   AND EXISTS (
-		       SELECT 1 FROM pipeline_run_nodes n
-		       JOIN pipeline_runs r ON r.id = n.run_id
-		       WHERE n.id = substring(idempotency_key from ?)::uuid
-		         AND r.status IN (?, ?, ?))`,
-		model.DeploymentStatusRejected, now, now,
-		model.DeploymentStatusPendingApproval, "dag:%", `^dag:(.+):[0-9]+$`,
-		model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted)
-	if res.Error == nil && res.RowsAffected > 0 {
+const dagDeploymentNodePattern = `^dag:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):[0-9]+$`
+
+var dagDeploymentNodeKey = regexp.MustCompile(dagDeploymentNodePattern)
+
+func lockCurrentDAGDeploymentAttempt(tx *gorm.DB, key *string) error {
+	if key == nil || !strings.HasPrefix(*key, "dag:") {
+		return nil
+	}
+	parts := dagDeploymentNodeKey.FindStringSubmatch(*key)
+	if parts == nil {
+		return model.ErrObsoleteDAGDeployment
+	}
+	var node model.PipelineRunNode
+	if err := tx.Select("run_id").Take(&node, "id = ?", parts[1]).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return model.ErrObsoleteDAGDeployment
+		}
+		return err
+	}
+	var run model.PipelineRun
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("provider", "status", "cancel_requested").Take(&run, "id = ?", node.RunID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return model.ErrObsoleteDAGDeployment
+		}
+		return err
+	}
+	if run.Provider != model.PipelineProviderDAG || run.Status != model.PipelineRunStatusRunning || run.CancelRequested {
+		return model.ErrObsoleteDAGDeployment
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("status", "attempt", "node_type").Take(&node, "id = ?", parts[1]).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return model.ErrObsoleteDAGDeployment
+		}
+		return err
+	}
+	if node.Status != model.NodeStatusRunning || node.NodeType != model.NodeTypeArgoCDDeploy || *key != "dag:"+parts[1]+":"+strconv.Itoa(node.Attempt) {
+		return model.ErrObsoleteDAGDeployment
+	}
+	return nil
+}
+
+type dagDeploymentClosures struct {
+	rejected int
+	failed   int
+}
+
+func (c dagDeploymentClosures) observe() {
+	for range c.rejected {
 		metrics.IncDeploymentResult(model.DeploymentStatusRejected)
 	}
-	return res.RowsAffected, res.Error
+	for range c.failed {
+		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
+	}
+}
+
+func closeUnclaimedDAGDeploymentsTx(tx *gorm.DB, runID string, now time.Time) (dagDeploymentClosures, error) {
+	var closures dagDeploymentClosures
+	query := `SELECT d.id, d.status FROM deployment_records d
+		JOIN pipeline_run_nodes n ON n.id = substring(d.idempotency_key from ?)::uuid
+		WHERE d.status IN ? AND `
+	args := []any{dagDeploymentNodePattern, []string{model.DeploymentStatusPendingApproval, model.DeploymentStatusApproved}}
+	if runID != "" {
+		query += `n.run_id = ?`
+		args = append(args, runID)
+	} else {
+		query += `(d.idempotency_key <> 'dag:' || n.id || ':' || n.attempt OR EXISTS (
+			SELECT 1 FROM pipeline_runs r WHERE r.id = n.run_id AND (r.cancel_requested OR r.status IN ?)))`
+		args = append(args, []string{model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted})
+	}
+	var records []model.DeploymentRecord
+	if err := tx.Raw(query+` ORDER BY d.id FOR UPDATE OF d`, args...).Scan(&records).Error; err != nil {
+		return closures, err
+	}
+	var pending, approved []string
+	for _, record := range records {
+		if record.Status == model.DeploymentStatusPendingApproval {
+			pending = append(pending, record.ID)
+		} else {
+			approved = append(approved, record.ID)
+		}
+	}
+	if len(pending) > 0 {
+		if err := rejectPendingDeploymentsTx(tx, pending, "流水线已结束、取消或已重试", now); err != nil {
+			return closures, err
+		}
+	}
+	// Preserve completed approval decisions; only the unclaimed execution is canceled.
+	if len(approved) > 0 {
+		if err := tx.Model(&model.DeploymentRecord{}).Where("id IN ?", approved).
+			Updates(map[string]any{"status": model.DeploymentStatusFailed, "finished_at": now, "updated_at": now}).Error; err != nil {
+			return closures, err
+		}
+	}
+	return dagDeploymentClosures{rejected: len(pending), failed: len(approved)}, nil
+}
+
+// CloseUnclaimedDAGDeployments settles abandoned approvals without touching accepted executions.
+func (r *DeploymentRepository) CloseUnclaimedDAGDeployments(ctx context.Context, now time.Time) (int64, error) {
+	var closures dagDeploymentClosures
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		closures, err = closeUnclaimedDAGDeploymentsTx(tx, "", now)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	closures.observe()
+	return int64(closures.rejected + closures.failed), nil
+}
+
+func (r *DeploymentRepository) WithdrawPendingApproval(ctx context.Context, deploymentID string, now time.Time) (bool, error) {
+	var updated bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Raw(`SELECT id FROM deployment_records WHERE id = ? AND status = ? FOR UPDATE`, deploymentID,
+			model.DeploymentStatusPendingApproval).Scan(&ids).Error; err != nil || len(ids) == 0 {
+			return err
+		}
+		updated = true
+		return rejectPendingDeploymentsTx(tx, ids, "部署申请已撤回", now)
+	})
+	if err == nil && updated {
+		metrics.IncDeploymentResult(model.DeploymentStatusRejected)
+	}
+	return updated && err == nil, err
+}
+
+// Keep the deployment locks held until the approval head and its pending steps are closed.
+func rejectPendingDeploymentsTx(tx *gorm.DB, deploymentIDs []string, reason string, now time.Time) error {
+	var approvalIDs []string
+	if err := tx.Raw(`
+		UPDATE deployment_approvals SET status = ?, comment = ?, updated_at = ?
+		WHERE deployment_id IN ? AND deleted_at IS NULL AND status = ? RETURNING id`,
+		model.ApprovalStatusRejected, reason, now, deploymentIDs, model.ApprovalStatusPending).Scan(&approvalIDs).Error; err != nil {
+		return err
+	}
+	if err := closePendingApprovalSteps(tx, approvalIDs, model.StepStatusSkipped, now); err != nil {
+		return err
+	}
+	return tx.Model(&model.DeploymentRecord{}).Where("id IN ?", deploymentIDs).
+		Updates(map[string]any{"status": model.DeploymentStatusRejected, "finished_at": now, "updated_at": now}).Error
 }
 
 func (r *DeploymentRepository) UpdateGitOpsImage(ctx context.Context, id, image string) error {

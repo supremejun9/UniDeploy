@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/unideploy/unideploy/pkg/rt"
 )
 
 func TestArgoStatusCacheSingleflightAndStale(t *testing.T) {
@@ -67,7 +69,7 @@ func TestArgoStatusCacheSingleflightAndStale(t *testing.T) {
 		}
 		time.Sleep(60 * time.Millisecond) // 已过期，仍在 stale 窗口（ttl 50ms + staleTTL 150ms = 200ms）内
 		snap, err := c.get("env1|app1", func() (*argoStatusSnapshot, error) {
-			return nil, errors.New("argocd down")
+			return nil, rt.Mark(errors.New("argocd down"))
 		})
 		if err != nil {
 			t.Fatalf("stale 保留期内回源失败应返回旧值而非错误: %v", err)
@@ -84,13 +86,33 @@ func TestArgoStatusCacheSingleflightAndStale(t *testing.T) {
 		}
 		time.Sleep(210 * time.Millisecond) // 超过 ttl+staleTTL（200ms）
 		snap, err := c.get("env1|app1", func() (*argoStatusSnapshot, error) {
-			return nil, errors.New("argocd down")
+			return nil, rt.Mark(errors.New("argocd down"))
 		})
 		if err == nil {
 			t.Fatal("stale 保留期过后应透传回源错误")
 		}
 		if snap != nil {
 			t.Fatalf("透传错误时不应返回快照，实际 %+v", snap)
+		}
+	})
+
+	t.Run("归属变化不回退旧值且清除快照", func(t *testing.T) {
+		c := newCache()
+		const key = "env1|app1"
+		if _, err := c.get(key, func() (*argoStatusSnapshot, error) { return fetchSnap(), nil }); err != nil {
+			t.Fatal(err)
+		}
+		entry := c.entries[key]
+		entry.expires = time.Time{}
+		c.entries[key] = entry
+		snap, err := c.get(key, func() (*argoStatusSnapshot, error) { return nil, errDeploymentTargetDrift })
+		if snap != nil || !errors.Is(err, errDeploymentTargetDrift) {
+			t.Fatalf("归属变化不得返回旧快照: snap=%+v err=%v", snap, err)
+		}
+		if snap, err := c.get(key, func() (*argoStatusSnapshot, error) {
+			return nil, rt.Mark(errors.New("argocd down"))
+		}); snap != nil || err == nil {
+			t.Fatalf("已失效快照不得被后续故障复用: snap=%+v err=%v", snap, err)
 		}
 	})
 

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -206,6 +207,45 @@ func TestNativeProviderTriggerBuild(t *testing.T) {
 	if kinds["Opaque"] == "" || kinds[string(corev1.SecretTypeDockerConfigJson)] == "" {
 		t.Fatalf("应创建 git 与 registry 两类 Secret: %v", kinds)
 	}
+
+	t.Run("镜像预留先于资源提交且不改 Git ref", func(t *testing.T) {
+		ctx := context.Background()
+		params := model.ParamMap{"TAG": "v1", "BRANCH": "main"}
+		const requested = "harbor.example.com/team-a/native-app:v1"
+		const reserved = requested + "-3"
+		const nodeRunID = "833f23ab-ec56-43e9-beb4-ccaac2879874"
+		failure := errors.New("reservation unavailable")
+		testClient := fake.NewSimpleClientset()
+		p.client = native.NewClientWithClientset("", testClient)
+		if _, err := p.TriggerDAGBuild(ctx, pipeline, nodeRunID, params, "", func(string) (string, error) {
+			return "", failure
+		}); !errors.Is(err, failure) || len(testClient.Actions()) != 0 {
+			t.Fatalf("预留失败应透传且不提交 K8s 请求，err=%v，actions=%d", err, len(testClient.Actions()))
+		}
+		result, err := p.TriggerDAGBuild(ctx, pipeline, nodeRunID, params, "", func(ref string) (string, error) {
+			if ref != requested || len(testClient.Actions()) != 0 {
+				t.Fatalf("预留时的候选镜像或提交顺序不符：ref=%q，actions=%d", ref, len(testClient.Actions()))
+			}
+			return reserved, nil
+		})
+		if err != nil || result.ImageRef != reserved || params["TAG"] != "v1" {
+			t.Fatalf("最终镜像引用或原始参数不符：result=%+v，err=%v，TAG=%q", result, err, params["TAG"])
+		}
+		job, err := testClient.BatchV1().Jobs(ns).Get(ctx, result.ExternalRef, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod := job.Spec.Template.Spec
+		if !strings.Contains(strings.Join(pod.Containers[0].Args, " "), "name="+reserved+",push=true") {
+			t.Fatal("构建 Job 未推送预留的镜像引用")
+		}
+		for _, env := range pod.InitContainers[0].Env {
+			if env.Name == "GIT_REF" && env.Value == "v1" {
+				return
+			}
+		}
+		t.Fatal("源码仍应使用原 Git ref v1")
+	})
 }
 
 // ResolveGitURL：git_clone 节点与 native 构建同源的克隆地址解析。

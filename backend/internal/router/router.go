@@ -58,8 +58,10 @@ type Handlers struct {
 	// BuildCredential Native 构建凭证（Maven/NPM/Git 私仓，settings:*）
 	BuildCredential *handler.BuildCredentialHandler
 	// BaseImage Native 基础镜像库（settings:*）
-	BaseImage  *handler.BaseImageHandler
-	Permission *service.PermissionService
+	BaseImage *handler.BaseImageHandler
+	// BuildTemplate 平台托管 Dockerfile 模板（settings:*；nil 时路由不注册，如部分测试场景）
+	BuildTemplate *handler.BuildTemplateHandler
+	Permission    *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
@@ -206,6 +208,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.GET("/webhooks", perm.Require(model.PermSettingsView), h.Setting.GetWebhookSettings)
 			settings.PUT("/webhooks", perm.Require(model.PermSettingsManage), h.Setting.UpdateWebhookSettings)
 
+			// ---- 平台运行参数（发布并发上限/审批窗口/构建超时/清理阈值）----
+			settings.GET("/platform", perm.Require(model.PermSettingsView), h.Setting.GetPlatformSettings)
+			settings.PUT("/platform", perm.Require(model.PermSettingsManage), h.Setting.UpdatePlatformSettings)
+
 			// ---- Jenkins 全局配置（settings:manage 仅管理员）----
 			settings.GET("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.GetJenkinsConfig)
 			settings.PUT("/jenkins", perm.Require(model.PermSettingsManage), h.Setting.UpdateJenkinsConfig)
@@ -229,6 +235,15 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			settings.POST("/base-images", perm.Require(model.PermSettingsManage), h.BaseImage.Create)
 			settings.PUT("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Update)
 			settings.DELETE("/base-images/:id", perm.Require(model.PermSettingsManage), h.BaseImage.Delete)
+
+			// ---- 平台托管 Dockerfile 模板（settings:manage）----
+			if h.BuildTemplate != nil {
+				settings.GET("/build-templates", perm.Require(model.PermSettingsManage), h.BuildTemplate.List)
+				settings.POST("/build-templates", perm.Require(model.PermSettingsManage), h.BuildTemplate.Create)
+				settings.PUT("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Update)
+				settings.DELETE("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Delete)
+				settings.POST("/build-templates/:id/preview", perm.Require(model.PermSettingsManage), h.BuildTemplate.Preview)
+			}
 		}
 
 		// ---- 流水线配置构建凭证下拉（轻量选项不含 Secret，登录即可读取）----
@@ -236,6 +251,11 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 
 		// ---- 流水线配置基础镜像下拉（轻量选项，登录即可读取）----
 		authed.GET("/settings/base-image-options", h.BaseImage.ListOptions)
+
+		// ---- 应用表单构建模板下拉（轻量选项含参数 schema，登录即可读取）----
+		if h.BuildTemplate != nil {
+			authed.GET("/settings/build-template-options", h.BuildTemplate.ListOptions)
+		}
 
 		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
 		credentials := authed.Group("/credentials", perm.Require(model.PermSettingsManage))
@@ -273,6 +293,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.PUT("/:id/template-values", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveValues)
 			apps.PUT("/:id/deployment-config", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveDeploymentConfig)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
+			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
+			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
 			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
@@ -307,6 +329,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.POST("", perm.Require(model.PermDeploymentsCreate), h.Deployment.Create)
 			deployments.GET("", perm.Require(model.PermDeploymentsView), h.Deployment.List)
 			deployments.GET("/:id/status", perm.Require(model.PermDeploymentsView), h.Deployment.GetStatus)
+			deployments.POST("/:id/confirm-argo-write", perm.Require(model.PermDeploymentsView), h.Deployment.ConfirmWrite)
 			deployments.GET("/:id/resources", perm.Require(model.PermDeploymentsView), h.Deployment.Resources)
 			deployments.GET("/:id/events", perm.Require(model.PermDeploymentsView), h.Deployment.Events)
 			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
@@ -323,6 +346,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		{
 			takeover.POST("/items/:itemID/register", perm.Require(model.PermApplicationsCreate), h.Takeover.RegisterApplication)
 			takeover.POST("/items/:itemID/sync", perm.Require(model.PermDeploymentsCreate), h.Takeover.SyncItem)
+			takeover.POST("/items/:itemID/confirm-cleanup", perm.Require(model.PermDeploymentsCreate), h.Takeover.ConfirmCleanup)
 			takeover.GET("/scan", perm.Require(model.PermEnvironmentsView), h.Takeover.Scan)
 			takeover.POST("/preview", perm.Require(model.PermDeploymentsCreate), h.Takeover.Preview)
 			takeover.POST("/execute", perm.Require(model.PermDeploymentsCreate), h.Takeover.Execute)

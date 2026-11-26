@@ -151,6 +151,7 @@ type Branch struct {
 	Name      string `json:"name"`
 	Merged    bool   `json:"merged"`
 	Protected bool   `json:"protected"`
+	CanPush   bool   `json:"can_push"`
 	Commit    struct {
 		ID      string `json:"id"`
 		Message string `json:"message"`
@@ -589,6 +590,39 @@ func (c *Client) GetTree(ctx context.Context, projectID, path, ref string, recur
 		return nil, err
 	}
 	return nodes, nil
+}
+
+// ListTreeEntries requires a complete, readable listing before callers infer absence.
+func (c *Client) ListTreeEntries(ctx context.Context, projectID, path, ref string) ([]TreeNode, error) {
+	var entries []TreeNode
+	q := url.Values{"ref": {ref}, "per_page": {"100"}}
+	if path != "" {
+		q.Set("path", path)
+	}
+	for page := 1; page <= 100; page++ {
+		q.Set("page", strconv.Itoa(page))
+		var nodes []TreeNode
+		if err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/tree", q, nil, &nodes); err != nil {
+			return nil, err
+		}
+		if nodes == nil {
+			return nil, fmt.Errorf("GitLab 目录树响应不完整")
+		}
+		if len(nodes) == 0 {
+			return entries, nil
+		}
+		entries = append(entries, nodes...)
+	}
+	return nil, fmt.Errorf("GitLab 目录树超出核验范围")
+}
+
+func (c *Client) HasCommit(ctx context.Context, projectID, sha string) bool {
+	if sha == "" {
+		return false
+	}
+	var commit commitResponse
+	err := c.do(ctx, http.MethodGet, "/projects/"+ProjectIDPath(projectID)+"/repository/commits/"+url.PathEscape(sha), nil, nil, &commit)
+	return err == nil && commit.ID == sha
 }
 
 // GetBranch resolves only a branch, never a tag or detached commit.

@@ -133,28 +133,31 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	if run.Pipeline == nil {
 		return fmt.Errorf("运行记录缺失流水线配置")
 	}
-	// 构建参数：Variables 为基底（含触发参数与上游产出）。
-	// config.image_tag 显式配置时注入 TAG 参数参与实际构建——
-	// 产物引用一律经 ResolveImageRef 推导（与 TriggerBuild 同参同源），
-	// 上报值与 Job 实际推送的镜像必然一致，杜绝"上报值与产物脱节"
-	params := maps.Clone(tc.Variables)
+	params := make(map[string]string, len(tc.Variables)+1)
+	maps.Copy(params, tc.Variables)
 	if tag := configStr(tc.Node.Config, "image_tag"); tag != "" {
 		params["TAG"] = tag
 	}
-	imageRef, err := e.provider.ResolveImageRef(ctx, run.Pipeline, params)
-	if err != nil {
-		return fmt.Errorf("推导产物镜像引用失败: %w", err)
+	reserve := func(requested string) (string, error) {
+		reserveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		ref, err := e.runs.ReserveBuildImage(reserveCtx, run.ID, tc.NodeRunID.String(), tc.Attempt, tc.Lease, requested)
+		if err == nil && ref != requested {
+			tc.WriteLog("镜像引用已分配: " + requested + " -> " + ref)
+		}
+		return ref, err
 	}
-
-	// 触发构建：nodeRunID 作为 Job 命名与凭证 Secret 回收的关联键；
-	// upstream 模式传预签名下载 URL（构建侧不再解析 Git 凭证）
-	result, err := e.provider.TriggerBuild(ctx, pipelineForBuild(run.Pipeline, tc.Node.Config), tc.NodeRunID.String(), params, downloadURL)
+	result, err := e.provider.TriggerDAGBuild(ctx, pipelineForBuild(run.Pipeline, tc.Node.Config), tc.NodeRunID.String(), params, downloadURL, reserve)
 	if err != nil {
 		return err
 	}
 	jobName := result.ExternalRef
 	tc.SetExternalRef(jobName)
 	tc.WriteLog("构建 Job 已创建: " + jobName)
+	if result.DockerfileSnapshot != "" {
+		// 平台托管 Dockerfile 留痕：模板版本/参数/内容 hash 落节点 outputs
+		tc.ReportOutput("DOCKERFILE_SNAPSHOT", result.DockerfileSnapshot)
+	}
 
 	// 轮询终态 + 增量上报日志（provider 的增量语义为字节偏移）
 	since := 0
@@ -176,8 +179,8 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 			}
 			switch status {
 			case native.BuildStatusSuccess:
-				tc.ReportOutput("IMAGE_REF", imageRef)
-				tc.WriteLog("构建完成，产物镜像: " + imageRef)
+				tc.ReportOutput("IMAGE_REF", result.ImageRef)
+				tc.WriteLog("构建完成，产物镜像: " + result.ImageRef)
 				return nil
 			case native.BuildStatusFailure:
 				return fmt.Errorf("BuildKit 构建失败（Job %s），详情见节点日志", jobName)

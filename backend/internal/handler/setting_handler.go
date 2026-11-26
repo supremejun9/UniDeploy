@@ -214,3 +214,64 @@ func (h *SettingHandler) UpdateWebhookSettings(c *gin.Context) {
 	}
 	response.OK(c, saved)
 }
+
+// ---- 平台运行参数 ----
+
+type PlatformSettingsRequest struct {
+	MaxInflight         int `json:"max_inflight" example:"10"`
+	ApprovalExpireHours int `json:"approval_expire_hours" example:"48"`
+	BuildTimeoutMinutes int `json:"build_timeout_minutes" example:"30"`
+	StaleActiveDays     int `json:"stale_active_days" example:"7"`
+}
+
+// GetPlatformSettings
+//
+//	@Summary		平台运行参数
+//	@Description	返回平台运行参数生效值与环境变量引导默认值（Defaults 供「恢复默认」回填）
+//	@Tags			系统设置
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=service.PlatformSettingsView}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
+//	@Failure		403	{object}	response.ErrorEnvelope	"仅管理员可访问"
+//	@Router			/api/v1/settings/platform [get]
+func (h *SettingHandler) GetPlatformSettings(c *gin.Context) {
+	view, err := h.svc.GetPlatformSettings(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, view)
+}
+
+// UpdatePlatformSettings
+//
+//	@Summary		更新平台运行参数
+//	@Description	保存平台运行参数并立即热更新（并发上限调大即时放行排队受理，调小不抢占在途执行；审批窗口对新建审批单生效；构建超时对新构建生效）
+//	@Tags			系统设置
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			request	body		PlatformSettingsRequest								true	"平台运行参数"
+//	@Success		200		{object}	response.Envelope{data=service.PlatformSettingsView}	"成功"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403		{object}	response.ErrorEnvelope	"仅管理员可操作"
+//	@Router			/api/v1/settings/platform [put]
+func (h *SettingHandler) UpdatePlatformSettings(c *gin.Context) {
+	var req PlatformSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	saved, err := h.svc.UpdatePlatformSettings(c.Request.Context(), model.PlatformSettings{
+		MaxInflight:         req.MaxInflight,
+		ApprovalExpireHours: req.ApprovalExpireHours,
+		BuildTimeoutMinutes: req.BuildTimeoutMinutes,
+		StaleActiveDays:     req.StaleActiveDays,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, saved)
+}

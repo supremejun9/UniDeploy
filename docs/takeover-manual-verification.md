@@ -43,10 +43,21 @@ kubectl -n kr-local create deployment owned-app \
   --image=harbor.example.com:8443/dist/owned:1.0
 kubectl -n kr-local patch deployment owned-app --type=json \
   -p='[{"op":"add","path":"/metadata/ownerReferences","value":[{"apiVersion":"apps/v1","kind":"StatefulSet","name":"fake-sts","uid":"0000"}]}]'
+
+# 形态 D：selector 含不可变附加标签（Rancher 等工具常见形态，预期渲染一致、可接管成功；
+# 反推产物 values 应含 selectorLabels: {version: secondary}，接管后首次 sync 不因
+# spec.selector immutable 失败——需模板仓已同步 selectorLabels 支持且后端为新版）
+kubectl -n kr-local create deployment selector-labels-app \
+  --image=harbor.example.com:8443/dist/app:1.0
+kubectl -n kr-local patch deployment selector-labels-app --type=json \
+  -p='[{"op":"add","path":"/spec/selector/matchLabels/version","value":"secondary"},{"op":"add","path":"/spec/template/metadata/labels/version","value":"secondary"}]'
 ```
 
 > 形态 A 的镜像名带 `jdk` 字样才会匹配 `java-springboot`；若镜像无特征将匹配
 > `generic` 模板（置信度 0.5），同样可以接管，只是模板不同。
+> 形态 D 是接管链路的关键回归项：selector 为 immutable 字段，缺附加标签时
+> 预览即报重大差异（`spec.selector.matchLabels.version`），旧版还会带病接管后
+> 在首次 ArgoCD sync 才失败。
 
 ## 2. 配置 GitLab 模板仓（界面）
 
@@ -157,4 +168,8 @@ kubectl -n kr-local get deployment office-bpm   # 仍在，规格未变
 | 预览报「模板 <名> 不存在 / 拉取失败」 | 检查模板仓 `templates/<模板名>/` 是否已上传、分支是否正确 |
 | item 提示「需显式 overwrite」 | 确认模板仓中该应用三件套来源后，勾选覆盖重新接管 |
 | ArgoCD Application 已存在错误 | 该应用已被 ArgoCD 管理：先人工确认归属，删除冲突 Application 或放弃接管 |
+| 预览 diff 出现 `spec.selector.matchLabels.*` | 模板仓 chart 或后端未升级到 selectorLabels 支持版本（模板仓需含 `selectorLabels` 渲染，先同步模板仓再部署后端，缺一不可） |
+| 预览 diff 出现 `spec.selector.matchLabels.app`（模板侧多渲染）或缺 pod 模板 `metadata.name`/注解/`minReadySeconds` 等 | 模板仓或后端未升级到 Rancher 形态支持版本（模板仓 ≥ `ccde779`、后端 ≥ `74853911`，含 `selectorOmitApp`/`podTemplateName`/`extraPodAnnotations`/滚动参数渲染；先同步模板仓再部署后端），升级后重新反推 |
+| 预览一致但接管后 ArgoCD 持续显示 `checksum/*` 注解差异 | 正常：内容哈希注解随 ConfigMap 变化，新登记的 Application 已自动带 `ignoreDifferences` 免管（后端 ≥ `80349fc6`）；存量 Application 需手动 patch spec.ignoreDifferences |
+| 接管后首次 sync 报 `Deployment.apps ... spec.selector: Invalid value / field is immutable` | 接管时 selector 附加标签未被渲染：同上一行升级模板仓+后端后，回滚该应用重新接管 |
 | 手动同步后 Degraded | 在 ArgoCD 页面排查资源健康；“已同步”表示 Sync 操作成功且资源与 Git 一致，不等同于 Healthy |

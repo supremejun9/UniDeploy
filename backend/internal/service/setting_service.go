@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/netguard"
@@ -20,6 +21,12 @@ type SettingService struct {
 	settings *repository.SystemSettingRepository
 	notifier *notification.DynamicNotifier
 	jenkins  *jenkins.Client
+	// platformDefaults 平台运行参数的环境变量引导值（main 装配）：
+	// 库中无 platform 记录时作为当前生效值返回
+	platformDefaults model.PlatformSettings
+	// platformApply 平台运行参数保存后的热更新回调（main 装配，可选）：
+	// 把生效值推送到各消费服务（并发信号量/审批窗口/构建超时/清理阈值）
+	platformApply func(model.PlatformSettings)
 }
 
 func NewSettingService(settings *repository.SystemSettingRepository, notifier *notification.DynamicNotifier, jenkinsClient *jenkins.Client) *SettingService {
@@ -173,6 +180,16 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		in.WecomWebhookURL = existing.WecomWebhookURL
 	}
 
+	// 热更新须用加密前的明文：渠道直接以 URL/密钥发起请求
+	channels := notification.ChannelConfig{
+		Enabled:            in.Enabled,
+		DingTalkWebhookURL: in.DingTalkWebhookURL,
+		DingTalkSecret:     in.DingTalkSecret,
+		FeishuWebhookURL:   in.FeishuWebhookURL,
+		FeishuSecret:       in.FeishuSecret,
+		WecomWebhookURL:    in.WecomWebhookURL,
+	}
+
 	// 敏感字段加密落库
 	if in.DingTalkSecret, err = crypto.EncryptIfPlain(in.DingTalkSecret); err != nil {
 		return nil, errx.InternalDetail("加密钉钉密钥失败: ", err)
@@ -202,15 +219,7 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		return nil, err
 	}
 
-	// 热更新通知渠道
-	s.notifier.Reload(notification.Build(notification.ChannelConfig{
-		Enabled:            in.Enabled,
-		DingTalkWebhookURL: in.DingTalkWebhookURL,
-		DingTalkSecret:     in.DingTalkSecret,
-		FeishuWebhookURL:   in.FeishuWebhookURL,
-		FeishuSecret:       in.FeishuSecret,
-		WecomWebhookURL:    in.WecomWebhookURL,
-	}))
+	s.notifier.Reload(notification.Build(channels))
 
 	return s.GetNotificationSettings(ctx)
 }
@@ -470,4 +479,131 @@ func (s *SettingService) UpdateWebhookSettings(ctx context.Context, in model.Web
 		return nil, err
 	}
 	return s.GetWebhookSettings(ctx)
+}
+
+// ---- 平台运行参数 ----
+
+// PlatformSettingsView 平台运行参数响应：生效值 + 环境变量引导默认值
+// （Defaults 供前端「恢复默认」回填；Overridden 标记库中是否存在覆盖配置）
+type PlatformSettingsView struct {
+	Effective  model.PlatformSettings `json:"effective"`
+	Defaults   model.PlatformSettings `json:"defaults"`
+	Overridden bool                   `json:"overridden"`
+}
+
+// SetPlatformRuntime 装配平台运行参数：defaults 为环境变量引导值（库中无
+// platform 记录时的生效值），apply 为保存/加载后的热更新回调（可空，测试场景）
+func (s *SettingService) SetPlatformRuntime(defaults model.PlatformSettings, apply func(model.PlatformSettings)) {
+	s.platformDefaults = defaults
+	s.platformApply = apply
+}
+
+// PlatformDefaultsFromConfig 从环境变量配置提取平台运行参数引导值
+func PlatformDefaultsFromConfig(cfg *config.Config) model.PlatformSettings {
+	return model.PlatformSettings{
+		MaxInflight:         cfg.Deployment.MaxInflight,
+		ApprovalExpireHours: int(cfg.Notify.ApprovalExpire.Hours()),
+		BuildTimeoutMinutes: cfg.Build.TimeoutMinutes,
+		StaleActiveDays:     cfg.Deployment.StaleActiveDays,
+	}
+}
+
+// loadPlatformSettings 读取库中覆盖配置：overridden=false 表示库中无记录
+func (s *SettingService) loadPlatformSettings(ctx context.Context) (model.PlatformSettings, bool, error) {
+	saved := model.PlatformSettings{}
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyPlatform)
+	if err != nil {
+		return saved, false, err
+	}
+	if setting == nil {
+		return saved, false, nil
+	}
+	if err := setting.Decode(&saved); err != nil {
+		return saved, false, errx.InternalDetail("解析平台运行参数失败: ", err)
+	}
+	return saved, true, nil
+}
+
+// GetPlatformSettings 返回平台运行参数生效值（库中覆盖优先，缺省回退引导值）
+func (s *SettingService) GetPlatformSettings(ctx context.Context) (*PlatformSettingsView, error) {
+	saved, overridden, err := s.loadPlatformSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	effective := saved
+	if !overridden {
+		effective = s.platformDefaults
+	}
+	return &PlatformSettingsView{Effective: effective, Defaults: s.platformDefaults, Overridden: overridden}, nil
+}
+
+// validatePlatformSettings 平台运行参数范围校验：上限防误输入（如把并发设成
+// 99999 瞬间打满集群）；下限排除无意义值（构建超时低于 5 分钟无实际意义）
+func validatePlatformSettings(in model.PlatformSettings) error {
+	if in.MaxInflight < 0 || in.MaxInflight > 100 {
+		return errx.Validation("发布并发上限须在 0~100 之间（0=不限）")
+	}
+	if in.ApprovalExpireHours < 1 || in.ApprovalExpireHours > 720 {
+		return errx.Validation("审批超时须在 1~720 小时之间")
+	}
+	if in.BuildTimeoutMinutes < 5 || in.BuildTimeoutMinutes > 480 {
+		return errx.Validation("构建超时须在 5~480 分钟之间")
+	}
+	if in.StaleActiveDays < 0 || in.StaleActiveDays > 365 {
+		return errx.Validation("在途部署清理阈值须在 0~365 天之间（0=关闭）")
+	}
+	return nil
+}
+
+// UpdatePlatformSettings 保存平台运行参数并立即热更新（并发上限调大即时生效，
+// 调小不抢占在途执行只挡新受理；审批窗口对新建审批单生效；构建超时对
+// 新构建生效）。库值覆盖环境变量，环境变量不再参与生效链
+func (s *SettingService) UpdatePlatformSettings(ctx context.Context, in model.PlatformSettings) (*PlatformSettingsView, error) {
+	if err := validatePlatformSettings(in); err != nil {
+		return nil, err
+	}
+	value, err := model.FromStruct(in)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.settings.Upsert(ctx, &model.SystemSetting{
+		Key:   model.SettingKeyPlatform,
+		Value: value,
+	}); err != nil {
+		return nil, err
+	}
+	if s.platformApply != nil {
+		s.platformApply(in)
+	}
+	return &PlatformSettingsView{Effective: in, Defaults: s.platformDefaults, Overridden: true}, nil
+}
+
+// LoadPlatformSettingsOnStartup 启动时应用库中的平台运行参数（无记录时应用
+// 引导默认值，与各服务构造初始值一致，等效空操作；统一走 apply 保持单一路径）
+func (s *SettingService) LoadPlatformSettingsOnStartup(ctx context.Context) error {
+	saved, overridden, err := s.loadPlatformSettings(ctx)
+	if err != nil {
+		return err
+	}
+	effective := saved
+	if !overridden {
+		effective = s.platformDefaults
+	}
+	if s.platformApply != nil {
+		s.platformApply(effective)
+	}
+	return nil
+}
+
+// RefreshPlatformSettings 多副本收敛：周期读库，存在覆盖记录时应用到本副本
+// （保存副本即时生效，其余副本最迟一个刷新周期收敛）。无覆盖记录时不动作，
+// 保持当前运行值——避免旁路副本把已热更新的值拉回引导默认
+func (s *SettingService) RefreshPlatformSettings(ctx context.Context) {
+	saved, overridden, err := s.loadPlatformSettings(ctx)
+	if err != nil {
+		return
+	}
+	if overridden && s.platformApply != nil {
+		s.platformApply(saved)
+	}
 }

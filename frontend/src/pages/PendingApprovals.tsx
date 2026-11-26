@@ -48,7 +48,8 @@ function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
   const ms = dayjs(expiresAt).diff(dayjs())
   if (ms <= 0) return <Typography.Text type="danger">已超时</Typography.Text>
   return (
-    <Statistic.Countdown
+    <Statistic.Timer
+      type="countdown"
       value={dayjs(expiresAt).valueOf()}
       format="HH:mm:ss"
       suffix="内需处理"
@@ -116,7 +117,7 @@ function ApprovalDrawer({
       open
       onClose={onClose}
       width={520}
-      destroyOnClose
+      destroyOnHidden
       footer={
         <Space style={{ float: 'right' }}>
           <Button onClick={onClose}>关闭</Button>
@@ -200,6 +201,11 @@ function ApprovalDrawer({
               } else if (step.status === 'rejected') {
                 status = 'error'
                 description += ` · 由 ${step.decided_by ?? ''} 拒绝${step.comment ? `（${step.comment}）` : ''}`
+              } else if (step.status === 'expired') {
+                status = 'error'
+                description += ' · 已超时'
+              } else if (step.status === 'skipped') {
+                description += ' · 已跳过'
               } else if (approval.status === 'pending' && approval.current_step === step.step_order) {
                 status = 'process'
               }
@@ -221,7 +227,7 @@ function ApprovalDrawer({
         okText="确认拒绝"
         okButtonProps={{ danger: true }}
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical">
           <Form.Item

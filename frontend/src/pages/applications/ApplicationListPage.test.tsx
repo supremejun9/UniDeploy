@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, beforeAll } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import ApplicationListPage from './ApplicationListPage'
 import {
@@ -53,17 +53,20 @@ function app(overrides: Partial<Application>): Application {
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <ApplicationListPage />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
+  return {
+    ...render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ApplicationListPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ),
+    client,
+  }
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   vi.mocked(listDeploymentLocationOptions).mockResolvedValue(locations)
   useAuthStore.getState().setAuth(admin)
   useAuthStore.getState().setPermissions(['applications:view', 'applications:delete'])
@@ -143,37 +146,104 @@ describe('应用列表部署环境与命名空间列', () => {
   })
 })
 
-describe('删除应用的 ArgoCD 选择', () => {
+describe('应用删除和历史清单核验', () => {
+  const preview = {
+    items: [{ name: 'app-a-dev', project: 'dev', environment_id: 'env-1', environment_name: 'dev', state: 'sent' as const }],
+    confirmation: 'original-plan',
+    in_progress: true,
+    cleanup_git_files: false,
+  }
+  const empty = { items: [], confirmation: '', in_progress: false, cleanup_git_files: false }
+  const reasonLabel = '核验依据或工单编号'
+  const open = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
+    return within(await screen.findByRole('dialog'))
+  }
+
   beforeEach(() => {
-    vi.mocked(listApplications).mockResolvedValue({
-      items: [app({})],
-      total: 1,
-      page: 1,
-      page_size: 10,
-    })
-    vi.mocked(listManagedArgoApps).mockResolvedValue([
-      { name: 'app-a-dev', environment_id: 'env-1', environment_name: 'dev' },
-    ])
+    vi.mocked(listApplications).mockResolvedValue({ items: [app({})], total: 1, page: 1, page_size: 10 })
+    vi.mocked(listManagedArgoApps).mockResolvedValue(preview)
     vi.mocked(deleteApplication).mockResolvedValue(undefined)
   })
-  it.each([false, true])('仅在用户勾选时删除 ArgoCD：%s', async (cleanup) => {
+
+  it('明确没有历史清单时才允许仅删除平台记录', async () => {
+    vi.mocked(listManagedArgoApps).mockResolvedValue(empty)
     renderPage()
-    // 全量并发跑时首屏渲染慢于默认 1s 超时，放宽到 5s
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
-    const dialog = await screen.findByRole('dialog')
-    const checkbox = within(dialog).getByRole('checkbox')
-    await waitFor(() => expect(checkbox).toBeEnabled())
-    expect(checkbox).not.toBeChecked()
-    if (cleanup) await userEvent.click(checkbox)
-    await userEvent.click(within(dialog).getByRole('button', { name: /删\s*除/ }))
-    await waitFor(() => expect(deleteApplication).toHaveBeenCalledWith('a1', cleanup))
+    const dialog = await open()
+    const remove = dialog.getByRole('button', { name: '仅删除平台记录' })
+    await waitFor(() => expect(remove).toBeEnabled())
+    expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument()
+    await userEvent.click(remove)
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined))
   })
-  it('清单读取失败时明确提示并禁用 ArgoCD 删除选项', async () => {
+
+  it('首次读取清单失败时不能删除', async () => {
     vi.mocked(listManagedArgoApps).mockRejectedValue(new Error('offline'))
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('ArgoCD 应用清单加载失败')
-    expect(screen.getByRole('checkbox')).toBeDisabled()
+    const dialog = await open()
+    expect(await dialog.findByRole('alert')).toHaveTextContent('ArgoCD 应用清单加载失败')
+    const remove = dialog.getByRole('button', { name: '仅删除平台记录' })
+    expect(remove).toBeDisabled()
+    await userEvent.click(remove)
+    expect(deleteApplication).not.toHaveBeenCalled()
+  })
+
+  it('历史清单只提交原摘要和非空、至多 1000 字节的理由', async () => {
+    renderPage()
+    const dialog = await open()
+    expect(await dialog.findByText('回执未知')).toBeInTheDocument()
+    const submit = dialog.getByRole('button', { name: '核验并收尾' })
+    const reason = dialog.getByRole('textbox', { name: reasonLabel })
+    expect(submit).toBeDisabled()
+    fireEvent.change(reason, { target: { value: '核'.repeat(334) } })
+    expect(submit).toBeDisabled()
+    fireEvent.change(reason, { target: { value: '  工单 UAT-101  ' } })
+    await userEvent.click(submit)
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', {
+      confirmation: 'original-plan', reason: '工单 UAT-101',
+    }))
+  })
+
+  it('核验失败后只重读，清单恢复也不会自动重发', async () => {
+    vi.mocked(listManagedArgoApps).mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(preview)
+    vi.mocked(deleteApplication).mockRejectedValueOnce(new Error('timeout'))
+    renderPage()
+    const dialog = await open()
+    fireEvent.change(await dialog.findByRole('textbox', { name: reasonLabel }), { target: { value: '工单 UAT-102' } })
+    const submit = dialog.getByRole('button', { name: '核验并收尾' })
+    await userEvent.click(submit)
+    const reload = await dialog.findByRole('button', { name: '重新读取清单' })
+    expect(submit).toBeDisabled()
+    await waitFor(() => expect(reload).toBeEnabled())
+    await userEvent.click(reload)
+    await waitFor(() => expect(dialog.queryByRole('button', { name: '重新读取清单' })).not.toBeInTheDocument())
+    expect(dialog.getByRole('textbox', { name: reasonLabel })).toHaveValue('')
+    expect(submit).toBeDisabled()
+    expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', { confirmation: 'original-plan', reason: '工单 UAT-102' })
+  })
+
+  it.each([true, false])('清单换摘要=%s 时不继承理由或降级删除', async (changed) => {
+    vi.mocked(listManagedArgoApps).mockResolvedValueOnce(preview).mockResolvedValue(changed
+      ? { ...preview, confirmation: 'updated-plan', items: [{ ...preview.items[0], name: 'app-a-prod' }] }
+      : empty)
+    const { client } = renderPage()
+    const dialog = await open()
+    fireEvent.change(await dialog.findByRole('textbox', { name: reasonLabel }), { target: { value: '仅针对原清单' } })
+    await act(() => client.invalidateQueries({ queryKey: ['managed-argo-apps', 'a1'] }))
+    expect(await dialog.findByText(changed ? 'app-a-prod' : '原清单状态已变化')).toBeInTheDocument()
+    if (changed) expect(dialog.getByRole('textbox', { name: reasonLabel })).toHaveValue('')
+    expect(dialog.getByRole('button', { name: '核验并收尾' })).toBeDisabled()
+    expect(dialog.queryByRole('button', { name: '仅删除平台记录' })).not.toBeInTheDocument()
+    expect(deleteApplication).not.toHaveBeenCalled()
+  })
+
+  it('非管理员可查看清单但不能核验', async () => {
+    useAuthStore.getState().setAuth({ ...admin, role: 'developer' }, ['applications:view', 'applications:delete'])
+    renderPage()
+    const dialog = await open()
+    expect(await dialog.findByText('请联系管理员核验历史清理。')).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: '核验并收尾' })).toBeDisabled()
+    expect(deleteApplication).not.toHaveBeenCalled()
   })
 })
 
@@ -297,5 +367,100 @@ describe('资源限制列对残缺快照的容错', () => {
     renderPage()
     expect(await screen.findByText('app-a')).toBeInTheDocument()
     expect(screen.getByText('未同步')).toBeInTheDocument()
+  })
+})
+
+describe('列表 Dockerfile 列', () => {
+  it('接管应用 repo 来源显示 Dockerfile 路径（不再恒显未配置）', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({
+          takeover: {
+            status: 'registered',
+            environment_id: 'env-1',
+            namespace: 'ns',
+            argocd_application: 'app-a-dev',
+            project: 'dev',
+            repo_url: 'https://git.example.com/devops/gitops-configs.git',
+            revision: 'master',
+            chart_path: 'templates/java-springboot',
+            values_path: 'apps/dev/app-a/values.yaml',
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('/Dockerfile')).toBeInTheDocument()
+  })
+
+  it('template 来源显示平台模板', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ dockerfile_source: 'template', dockerfile_path: '' })],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    expect(await screen.findByText('平台模板')).toBeInTheDocument()
+  })
+
+  it('无任何来源显示未配置', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ dockerfile_source: undefined, dockerfile_path: '' })],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    renderPage()
+    const rows = await screen.findAllByText('未配置')
+    expect(rows.length).toBeGreaterThan(0)
+  })
+})
+
+describe('接管 registered 应用的删除弹窗', () => {
+  beforeEach(() => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [
+        app({
+          takeover: {
+            status: 'registered',
+            environment_id: 'env-1',
+            namespace: 'ns',
+            argocd_application: 'app-a-dev',
+            project: 'dev',
+            repo_url: 'https://git.example.com/devops/gitops-configs.git',
+            revision: 'master',
+            chart_path: 'templates/java-springboot',
+            values_path: 'apps/dev/app-a/values.yaml',
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    vi.mocked(listManagedArgoApps).mockResolvedValue({
+      items: [{ name: 'app-a-dev', project: 'dev', environment_id: 'env-1', environment_name: 'dev' }],
+      confirmation: 'registered-plan',
+      in_progress: true,
+      cleanup_git_files: true,
+    })
+    vi.mocked(deleteApplication).mockResolvedValue(undefined)
+  })
+
+  it('原清单涉及 Git 三件套时必须先到接管明细核验', async () => {
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText('请先在原接管任务明细核验 ArgoCD 和 Git 清理结果。')).toBeInTheDocument()
+    const submit = dialog.getByRole('button', { name: '核验并收尾' })
+    fireEvent.change(dialog.getByRole('textbox', { name: '核验依据或工单编号' }), { target: { value: '工单 UAT-103' } })
+    expect(submit).toBeDisabled()
+    expect(dialog.queryByRole('button', { name: '仅删除平台记录' })).not.toBeInTheDocument()
+    await userEvent.click(submit)
+    expect(deleteApplication).not.toHaveBeenCalled()
   })
 })

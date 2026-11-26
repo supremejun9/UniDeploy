@@ -1,104 +1,117 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 )
 
-// failpathArgo 可注入故障的假 ArgoCD：failMode 为空时全部成功，
-// "patch" 时 PUT（镜像参数 patch）返回 500，"sync" 时 POST sync 返回 500。
-// 计数器用于断言回滚路径是否触达 ArgoCD（先落库后调外部的顺序验证）
 type failpathArgo struct {
-	mu       sync.Mutex
-	failMode string
-	puts     int
-	syncs    int
-	upserts  int
-	store    *fakeArgoAppStore
+	mu         sync.Mutex
+	failMode   string
+	patches    int
+	syncs      int
+	creates    int
+	lastSync   fakeArgoSync
+	store      *fakeArgoAppStore
+	patchProbe func()
 }
 
 func (f *failpathArgo) setFailMode(mode string) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.failMode = mode
-	f.mu.Unlock()
 }
 
-func (f *failpathArgo) counts() (puts, syncs, upserts int) {
+func (f *failpathArgo) counts() (patches, syncs, creates int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.puts, f.syncs, f.upserts
+	return f.patches, f.syncs, f.creates
+}
+
+func (f *failpathArgo) syncRequest() fakeArgoSync {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastSync
+}
+
+func (f *failpathArgo) setPatchProbe(probe func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.patchProbe = probe
 }
 
 func (f *failpathArgo) handler() http.Handler {
-	// live 应用存储：PUT（镜像参数 patch）后的 spec 在 GET 中反映——部署/回滚
-	// 轮询以 GET spec 的 image.tag 与记录目标镜像比对收敛 success（T2 语义）；
-	// 未 PATCH 过时返回模板 live 应用（image.tag=v1.2.3、replicaCount=5）
-	f.store = newFakeArgoAppStore()
-	liveApp := func(name string) string {
-		return fmt.Sprintf(`{"metadata":{"name":%q},"spec":{"source":{"repoURL":"https://git.example.com/team/x.git",`+
-			`"targetRevision":"main","path":"k8s/x","helm":{"parameters":[{"name":"image.tag","value":"v1.2.3"}]}}},`+
-			`"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}`, name)
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
 		if r.Method == http.MethodPost {
-			var payload map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			f.mu.Lock()
-			f.upserts++
-			f.mu.Unlock()
-			f.store.put(payload)
+			f.creates++
 		}
-		w.WriteHeader(http.StatusCreated)
+		reject := f.failMode == "create-rejected"
+		f.mu.Unlock()
+		if reject && r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.store.create(w, r)
 	})
 	mux.HandleFunc("/api/v1/applications/", func(w http.ResponseWriter, r *http.Request) {
-		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")
-		parts := strings.Split(rest, "/")
-		name, action := parts[0], ""
-		if len(parts) > 1 {
-			action = parts[1]
-		}
+		name, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/applications/"), "/")
 		w.Header().Set("Content-Type", "application/json")
-		f.mu.Lock()
-		defer f.mu.Unlock()
 		switch {
 		case action == "sync" && r.Method == http.MethodPost:
-			if f.failMode == "sync" {
-				w.WriteHeader(http.StatusInternalServerError)
+			var request fakeArgoSync
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			f.mu.Lock()
 			f.syncs++
-			_, _ = w.Write([]byte(`{}`))
-		case action == "" && r.Method == http.MethodGet:
-			if f.store.hasSpec(name) {
-				resp := f.store.response(name, map[string]any{
-					"health": map[string]string{"status": "Healthy"},
-					"sync":   map[string]string{"status": "Synced"},
-				})
-				_ = json.NewEncoder(w).Encode(resp)
-				return
+			f.lastSync = request
+			mode := f.failMode
+			f.mu.Unlock()
+			switch mode {
+			case "sync-rejected":
+				w.WriteHeader(http.StatusBadRequest)
+			case "sync-unknown":
+				w.WriteHeader(http.StatusGatewayTimeout)
+			default:
+				if !f.store.recordSync(name, request) {
+					w.WriteHeader(http.StatusNotFound)
+				}
 			}
-			_, _ = w.Write([]byte(liveApp(name)))
-		case action == "" && r.Method == http.MethodPut:
-			if f.failMode == "patch" {
+		case action == "" && r.Method == http.MethodGet:
+			f.store.get(w, r, name, map[string]any{
+				"health": map[string]string{"status": "Healthy"},
+				"sync":   map[string]string{"status": "Synced"},
+			})
+		case action == "" && r.Method == http.MethodPatch:
+			f.mu.Lock()
+			f.patches++
+			mode, probe := f.failMode, f.patchProbe
+			f.mu.Unlock()
+			if probe != nil {
+				probe()
+			}
+			if mode == "patch" {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			f.puts++
-			var payload map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			f.store.putNamed(name, payload)
-			_, _ = w.Write([]byte(`{}`))
+			f.store.patch(w, r, name)
+		case action == "resource-tree" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"nodes":[]}`))
 		default:
-			_, _ = w.Write([]byte(`{}`))
+			w.WriteHeader(http.StatusNotFound)
 		}
 	})
 	return mux
@@ -106,7 +119,7 @@ func (f *failpathArgo) handler() http.Handler {
 
 func startFailpathArgoCD(t *testing.T) (*httptest.Server, *failpathArgo) {
 	t.Helper()
-	fake := &failpathArgo{}
+	fake := &failpathArgo{store: newFakeArgoAppStore()}
 	server := httptest.NewServer(fake.handler())
 	t.Cleanup(server.Close)
 	return server, fake
@@ -147,7 +160,7 @@ func assertActiveReleased(t *testing.T, appID, envID string) {
 	}
 }
 
-// 场景一：ArgoCD patch 失败（PUT 500）——回滚记录已先落库，故障后补偿收敛 failed，
+// 场景一：ArgoCD PATCH 500 且回读未见更新，回滚记录收敛 failed，
 // 历史不被预污染（3.1），活跃互斥释放
 func TestRollbackPatchFailureConverged(t *testing.T) {
 	server := newTestServer(t)
@@ -169,8 +182,16 @@ func TestRollbackPatchFailureConverged(t *testing.T) {
 	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
-// 场景二：ArgoCD sync 失败（POST sync 500）——patch 已到达 ArgoCD 但同步未触发，
-// 回滚记录同样补偿收敛 failed 并释放互斥
+func makeRollbackManual(t *testing.T, fake *failpathArgo, targetID string) string {
+	t.Helper()
+	name := deploymentStatusByID(t, targetID).ArgoCDApplicationName
+	live := fake.store.response(name, nil)
+	spec := live["spec"].(map[string]any)
+	delete(spec["syncPolicy"].(map[string]any), "automated")
+	fake.store.put(live)
+	return name
+}
+
 func TestRollbackSyncFailureConverged(t *testing.T) {
 	server := newTestServer(t)
 	argoSrv, fake := startFailpathArgoCD(t)
@@ -178,29 +199,152 @@ func TestRollbackSyncFailureConverged(t *testing.T) {
 
 	targetID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.2")
 	_ = createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.3")
+	name := makeRollbackManual(t, fake, targetID)
+	patchesBefore, syncsBefore, createsBefore := fake.counts()
 
 	const marker = "sync 注入故障回滚"
-	fake.setFailMode("sync")
-	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+targetID+"/rollback", developerTok, map[string]any{
+	fake.setFailMode("sync-rejected")
+	envelope := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+targetID+"/rollback", developerTok, map[string]any{
 		"reason": marker,
-	}), http.StatusServiceUnavailable, 50301)
-
+	}), http.StatusCreated, 0)
+	var result struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(envelope.Data, &result); err != nil || result.ID == "" {
+		t.Fatalf("缺少已受理回滚 ID：%v", err)
+	}
+	cleanupDeploymentRecord(t, result.ID)
+	if rec := deploymentStatusByID(t, result.ID); !rec.RollbackSyncUnconfirmed() || rec.Status != model.DeploymentStatusPending || rec.FinishedAt != nil {
+		t.Fatalf("HTTP 拒绝不能替代本次同步证据：status=%s applied_at=%v", rec.Status, rec.AppliedAt)
+	}
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok,
+		map[string]any{"application_id": appID, "environment_id": envID, "image_tag": "v1.2.4"}), http.StatusConflict, 40901)
+	if !fake.store.recordSyncPhase(name, fake.syncRequest(), "Failed") {
+		t.Fatal("构造本次回滚同步的失败证据未成功")
+	}
+	deploySvc, _ := newRecoveryServices()
+	deploySvc.SetPollingGate(func() bool { return false })
+	ctx := context.Background()
+	if _, expired, err := deploySvc.SweepOrphanedDeployments(ctx); expired != 0 || err != nil {
+		t.Fatalf("失败回执只应确认写入：expired=%d err=%v", expired, err)
+	}
+	if rec := deploymentStatusByID(t, result.ID); rec.AppliedAt == nil || rec.Status != model.DeploymentStatusPending {
+		t.Fatalf("记录应已确认但尚未收敛：status=%s applied_at=%v", rec.Status, rec.AppliedAt)
+	}
+	if _, handled, err := deploySvc.HandleArgoCDStatusChange(ctx, name); !handled || err != nil {
+		t.Fatalf("应按本次同步失败收敛，即使 Argo 应用仍 Healthy：handled=%v err=%v", handled, err)
+	}
 	assertRollbackFailpathConsistency(t, appID, envID, targetID, marker)
-
-	// patch 已成功提交：至少一次 PUT 到达 ArgoCD（故障定位在 sync 阶段）
-	puts, syncs, _ := fake.counts()
-	if puts == 0 {
-		t.Fatal("sync 失败场景应已成功提交镜像参数 patch")
+	if patches, syncs, creates := fake.counts(); patches != patchesBefore+1 || syncs != syncsBefore+1 || creates != createsBefore {
+		t.Fatalf("回滚应只 PATCH 一次、尝试同步一次：create=%d patch=%d sync=%d", creates, patches, syncs)
 	}
-	if syncs != 0 {
-		t.Fatalf("sync 注入故障时不应有成功的 sync 调用，实际 %d 次", syncs)
+	if tag := argocd.HelmParameterValue(fake.store.response(name, nil), "image.tag"); tag != "v1.2.2" {
+		t.Fatalf("发生同步拒绝时，镜像参数已写入；实际 %q", tag)
 	}
-	// 3.1：sync 失败=同步未触发，集群仍运行 v1.2.3，历史同样不被预污染
 	assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
 }
 
-// 场景三：本地落库失败（触发器注入）——改序后落库先于 ArgoCD：
-// 事务整体回滚，不产生孤儿记录、不触达 ArgoCD、活跃互斥不被占用
+func TestRollbackSyncUnknownRecoversWithoutResending(t *testing.T) {
+	server := newTestServer(t)
+	argoSrv, fake := startFailpathArgoCD(t)
+	appID, envID := createAppAndEnv(t, server, "rb-sync-unknown", "staging-rb-su", argoSrv.URL)
+	sweepInFlightRecords(t)
+	targetID := createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.2")
+	_ = createDeploymentAndWaitSuccess(t, server, developerTok, appID, envID, "v1.2.3")
+	name := makeRollbackManual(t, fake, targetID)
+	patchesBefore, syncsBefore, createsBefore := fake.counts()
+	fake.setFailMode("sync-unknown")
+
+	intent := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+targetID+"/rollback", developerTok,
+		map[string]any{"reason": "回滚同步回执不明"}), http.StatusCreated, 0)
+	var result struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(intent.Data, &result); err != nil || result.ID == "" {
+		t.Fatalf("缺少已受理的回滚记录：%v", err)
+	}
+	cleanupDeploymentRecord(t, result.ID)
+	assertUnconfirmed := func() {
+		t.Helper()
+		rec := deploymentStatusByID(t, result.ID)
+		if !rec.RollbackSyncUnconfirmed() || rec.Status != model.DeploymentStatusPending || rec.FinishedAt != nil {
+			t.Fatalf("回执不明时应继续占用发布互斥：status=%s sent_at=%v applied_at=%v", rec.Status, rec.RollbackSyncSentAt, rec.AppliedAt)
+		}
+		assertLaterNotMarkedRollback(t, appID, envID, "v1.2.3")
+	}
+	assertUnconfirmed()
+	status := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/deployments/"+result.ID+"/status", developerTok, nil), http.StatusOK, 0)
+	var statusView struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(status.Data, &statusView); err != nil || !strings.Contains(statusView.Error, "待确认") {
+		t.Fatalf("状态接口未说明同步待确认：%q (%v)", statusView.Error, err)
+	}
+	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments", developerTok,
+		map[string]any{"application_id": appID, "environment_id": envID, "image_tag": "v1.2.4"}), http.StatusConflict, 40901)
+
+	if err := testDB.Model(&model.DeploymentRecord{}).Where("id = ?", result.ID).
+		Update("started_at", time.Now().Add(-time.Hour)).Error; err != nil {
+		t.Fatal(err)
+	}
+	stale, err := repository.NewDeploymentRepository(testDB).ListStaleActive(context.Background(), time.Now().Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range stale {
+		if rec.ID == result.ID {
+			t.Fatal("同步待确认的回滚不应进入普通超时清理")
+		}
+	}
+
+	request := fake.syncRequest()
+	if len(request.Infos) != 1 || request.Infos[0]["name"] != argocd.SyncRequestInfo || request.Infos[0]["value"] != "rollback:"+result.ID {
+		t.Fatalf("回滚同步缺少本次唯一标记：%v", request.Infos)
+	}
+	if !fake.store.recordSync(name, fakeArgoSync{Project: request.Project, Infos: []map[string]string{{"name": argocd.SyncRequestInfo, "value": "rollback:another-record"}}}) {
+		t.Fatal("构造旧同步标记失败")
+	}
+	deploySvc, _ := newRecoveryServices()
+	deploySvc.SetPollingGate(func() bool { return false })
+	if _, expired, err := deploySvc.RecoverActiveDeployments(context.Background()); err != nil || expired != 0 {
+		t.Fatalf("回查不应结束待确认回滚：expired=%d err=%v", expired, err)
+	}
+	assertUnconfirmed()
+
+	if !fake.store.recordSyncPhase(name, request, "Running") {
+		t.Fatal("构造本次同步回执失败")
+	}
+	if _, expired, err := deploySvc.SweepOrphanedDeployments(context.Background()); err != nil || expired != 0 {
+		t.Fatalf("回查同步回执失败：expired=%d err=%v", expired, err)
+	}
+	confirmed := deploymentStatusByID(t, result.ID)
+	if confirmed.AppliedAt == nil || confirmed.Status != model.DeploymentStatusPending {
+		t.Fatalf("补回执只能确认写入，不能推断部署终态：applied_at=%v status=%s", confirmed.AppliedAt, confirmed.Status)
+	}
+	ctx := context.Background()
+	if _, handled, err := deploySvc.HandleArgoCDStatusChange(ctx, name); handled || err == nil {
+		t.Fatalf("本次同步仍在运行，不可用旧健康结算：handled=%v err=%v", handled, err)
+	}
+	if n, err := deploySvc.ReconcileTimedOutDeployments(ctx); n != 0 || err != nil {
+		t.Fatalf("确认回执后观察窗口应重算：count=%d err=%v", n, err)
+	}
+	if !fake.store.recordSync(name, request) {
+		t.Fatal("构造本次同步成功证据失败")
+	}
+	if _, handled, err := deploySvc.HandleArgoCDStatusChange(ctx, name); !handled || err != nil {
+		t.Fatalf("应观测到本次同步成功：handled=%v err=%v", handled, err)
+	}
+	rec := waitDeploymentConverged(t, result.ID, model.DeploymentStatusSuccess)
+	if rec.AppliedAt == nil || rec.RollbackSyncSentAt == nil {
+		t.Fatal("确认后应同时保留派发和写入证据")
+	}
+	assertActiveReleased(t, appID, envID)
+	if patches, syncs, creates := fake.counts(); patches != patchesBefore+1 || syncs != syncsBefore+1 || creates != createsBefore {
+		t.Fatalf("恢复应只回查，不重发写入：create=%d patch=%d sync=%d", creates, patches, syncs)
+	}
+}
+
+// 本地事务失败时允许只读预检，但不得写 ArgoCD 或遗留活跃回滚记录。
 func TestRollbackLocalDBFailureSkipsExternal(t *testing.T) {
 	server := newTestServer(t)
 	argoSrv, fake := startFailpathArgoCD(t)
@@ -213,7 +357,7 @@ func TestRollbackLocalDBFailureSkipsExternal(t *testing.T) {
 	const marker = "rollback-db-fail-inject"
 	injectDeploymentCreateFailure(t, marker)
 
-	putsBefore, syncsBefore, upsertsBefore := fake.counts()
+	patchesBefore, syncsBefore, createsBefore := fake.counts()
 	w := doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+targetID+"/rollback", developerTok, map[string]any{
 		"reason": marker,
 	})
@@ -221,11 +365,10 @@ func TestRollbackLocalDBFailureSkipsExternal(t *testing.T) {
 		t.Fatalf("本地落库失败应返回 500，实际 %d，响应 %s", w.Code, w.Body.String())
 	}
 
-	// 改序验证：落库失败时不得调用 ArgoCD（旧顺序下 patch/sync 已先发生）
-	puts, syncs, upserts := fake.counts()
-	if puts != putsBefore || syncs != syncsBefore || upserts != upsertsBefore {
-		t.Fatalf("落库失败时不应调用 ArgoCD：put %d→%d sync %d→%d upsert %d→%d",
-			putsBefore, puts, syncsBefore, syncs, upsertsBefore, upserts)
+	patches, syncs, creates := fake.counts()
+	if patches != patchesBefore || syncs != syncsBefore || creates != createsBefore {
+		t.Fatalf("落库失败时不应写 ArgoCD：patch %d→%d sync %d→%d create %d→%d",
+			patchesBefore, patches, syncsBefore, syncs, createsBefore, creates)
 	}
 
 	// 事务整体回滚：无孤儿回滚记录，v1.2.3 未被标记 rollback

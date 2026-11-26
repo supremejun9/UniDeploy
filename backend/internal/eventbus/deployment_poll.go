@@ -31,7 +31,9 @@ func (s *DeploymentPollSubscriber) Name() string { return "deployment-poll" }
 // 记录亦经此入口在审批通过执行时补齐轮询。拉起失败返回 error 触发整条
 // 事件退避重试（轮询丢失会让记录悬挂，重试是正确性手段而非优化）
 func (s *DeploymentPollSubscriber) OnEvent(ctx context.Context, evt Event) error {
-	if evt.Topic != model.TopicDeploymentCreated && evt.Topic != model.TopicDeploymentRolledBack {
+	switch evt.Topic {
+	case model.TopicDeploymentCreated, model.TopicDeploymentStarted, model.TopicDeploymentRolledBack:
+	default:
 		return nil
 	}
 	deploymentID, _ := evt.Payload["deployment_id"].(string)

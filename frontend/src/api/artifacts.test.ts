@@ -59,6 +59,11 @@ describe('downloadArtifact', () => {
     expect(node.download).toBe('app.tar.gz')
   })
 
+  it('下载路径相对 client baseURL，不重复 /api 前缀', async () => {
+    await downloadArtifact(artifact)
+    expect(client.get).toHaveBeenCalledWith('/v1/artifacts/art-1/download', expect.objectContaining({ responseType: 'blob' }))
+  })
+
   it('触发下载后应移除节点并 revokeObjectURL 清理内存', async () => {
     await downloadArtifact(artifact)
     // 触发点击后清理在 setTimeout 中执行

@@ -15,7 +15,7 @@ export interface ApprovalStep {
   approver_user_ids: string[]
   approver_roles: string[]
   mode: 'any' | 'all'
-  status: 'pending' | 'approved' | 'rejected'
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'skipped'
   approved_by_list: string[]
   decided_by: string | null
   decided_at: string | null
@@ -61,11 +61,13 @@ export interface DeploymentRecord {
   force?: boolean
   /** DAG 部署节点创建幂等键 dag:<node_run_id>:<attempt>（普通部署为空，omitempty） */
   idempotency_key?: string
+  /** 来源流水线运行 ID（DAG 部署由后端从幂等键反查装配，人工部署为空） */
+  pipeline_run_id?: string
   /** 排队位次（仅 pending 且未开始执行时非 0，批次 3.5） */
   queue_position?: number
   created_at: string
   updated_at: string
-  application?: { id: string; name: string; takeover?: { status?: string } | null } | null
+  application?: { id: string; name: string } | null
   environment?: { id: string; name: string } | null
 }
 
@@ -79,6 +81,11 @@ export interface DeploymentListParams {
   end_time?: string
   page?: number
   page_size?: number
+}
+
+/** 部署活动期状态：日志/事件查询按此提高轮询频率 */
+export function deploymentActive(status: string): boolean {
+  return ['pending', 'running', 'pending_approval', 'approved'].includes(status)
 }
 
 /** 排队位次展示文案（批次 3.5）：仅 pending 且未开始执行时返回「排队中 #N」，
@@ -132,4 +139,6 @@ export interface DeploymentStatusResult {
   argocd?: ArgoCDLiveStatus | null
   resources?: ResourceNode[] | null
   error?: string
+  applied_at?: string
+  unconfirmed_write?: 'application_create' | 'rollback_sync'
 }

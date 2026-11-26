@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -60,10 +61,22 @@ import (
 var shuttingDown atomic.Bool
 
 func main() {
+	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL migrations and exit before starting services")
+	flag.Parse()
 	_ = godotenv.Load()
 	cfg := config.Load()
 	logger.Init(cfg.Server.Mode, cfg.Log.Level)
 	defer logger.Sync()
+
+	if *migrateOnly {
+		if !cfg.Database.MigrateEnabled || cfg.Database.AutoMigrate {
+			logger.L.Fatal("仅迁移模式要求 DB_MIGRATE_ENABLED=true 且禁用 AutoMigrate")
+		}
+		if err := database.RunMigrations(cfg); err != nil {
+			logger.L.Fatal("SQL 迁移执行失败", zap.Error(err))
+		}
+		return
+	}
 
 	if err := crypto.Init(cfg.Security.EncryptKey); err != nil {
 		logger.L.Fatal("初始化加密组件失败", zap.Error(err))
@@ -132,11 +145,10 @@ func main() {
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	appSvc.SetPipelines(pipelineRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
-	userSvc := service.NewUserService(userRepo)
-	permSvc := service.NewPermissionService(roleRepo, userRepo)
-	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
+	userSvc := service.NewUserService(userRepo, roleRepo)
+	permSvc := service.NewPermissionService(roleRepo)
+	roleSvc := service.NewRoleService(roleRepo)
 	settingSvc := service.NewSettingService(settingRepo, dynamicNotifier, jenkinsClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 	// Jenkins 配置启动回填：系统设置页保存的配置持久于库中，优先级高于环境变量
@@ -153,6 +165,8 @@ func main() {
 			zap.String("url", dbJenkins.URL), zap.String("username", dbJenkins.Username))
 	}
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
+	// 接管仓储共用：毕业（归属转移）落库与接管服务同仓
+	takeoverRepo := repository.NewTakeoverRepository(db)
 	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
 	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
 	deploySvc.SetPermissionService(permSvc)
@@ -300,6 +314,8 @@ func main() {
 	nativeClusterResolver := native.NewResolver(nativeBuilderClient, envRepo)
 	// Native 构建凭证库（Maven/NPM/Git 私仓）：provider 接线与凭证 CRUD 共用同一 repo
 	buildCredentialRepo := repository.NewBuildCredentialRepository(db)
+	// 平台托管 Dockerfile 模板库：provider 构建期渲染与模板 CRUD 共用同一 repo
+	buildTemplateRepo := repository.NewBuildTemplateRepository(db)
 	nativeProvider := service.NewNativeProvider(
 		nativeBuilderClient,
 		appRepo,
@@ -314,6 +330,7 @@ func main() {
 	)
 	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
+	nativeProvider.SetBuildTemplates(buildTemplateRepo)
 	nativeProvider.SetClusterResolver(nativeClusterResolver)
 	// 流水线保存期同样校验绑定凭证存在（生产就绪第 12 项，与执行期解析同源）
 	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
@@ -345,7 +362,6 @@ func main() {
 	// 租约 owner 用进程级随机 UUID：多副本同 run 仅一方调度（A7 单执行者）；
 	// 心跳/TTL 走引擎生产默认（10s/30s，双副本演练确认前不调整）
 	dagEngine := pipeline.NewEngine(pipelineRepo, eventbus.NewPipelineEventSink(
-		eventRepo,
 		sseHub,
 		func(ctx context.Context, runID string) string {
 			run, err := pipelineRepo.FindRunByID(ctx, runID)
@@ -355,10 +371,10 @@ func main() {
 			return run.Pipeline.ApplicationID
 		},
 	), pipeline.LeaseConfig{Owner: uuid.NewString()})
-	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewShellExecutor(nativeBuilderClient, cfg.Build.AlpineImage))
 	dagEngine.RegisterExecutor(executors.NewBuildKitExecutor(nativeProvider, pipelineRepo, storeClient))
 	dagEngine.RegisterExecutor(executors.NewArgoCDDeployExecutor(deploySvc, appRepo, envRepo))
-	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient))
+	dagEngine.RegisterExecutor(executors.NewSSHDeployExecutor(nativeBuilderClient, cfg.Build.AlpineImage))
 	dagEngine.RegisterExecutor(executors.NewGitCloneExecutor(nativeClusterResolver, pipelineRepo, nativeProvider, storeClient))
 	if storeClient.Enabled() {
 		// 工作区回收（19e）：引擎在 run 成功终态即时删除 ws.tar.gz；
@@ -368,6 +384,7 @@ func main() {
 	}
 	// 消息通知与人工审批：进程内 Webhook 直发 / 审批单轮询（重启重放幂等）
 	pipelineApprovalRepo := repository.NewPipelineApprovalRepository(db)
+	pipelineApprovalRepo.SetEventSink(eventRepo)
 	pipelineApprovalSvc := service.NewPipelineApprovalService(pipelineApprovalRepo, pipelineRepo)
 	dagEngine.RegisterExecutor(executors.NewNotifyExecutor())
 	dagEngine.RegisterExecutor(executors.NewApprovalExecutor(pipelineApprovalRepo, outboxRepo, pipelineRepo, appRepo))
@@ -379,20 +396,28 @@ func main() {
 	pipelineHandler.SetNativeResolver(nativeClusterResolver)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
 	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
-	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient))
+	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient, cfg.Build.AlpineImage))
 	deploySvc.SetApplicationService(appSvc)
-	// 换绑凭证后的拉取 Secret 刷新异步执行：多环境串行下发不应阻塞应用更新
-	// 响应（慢集群 15s/环境）；WithoutCancel 隔离请求 ctx 取消，总预算兜底
-	appSvc.SetPullSecretRefresher(func(ctx context.Context, app *model.Application) {
-		go func() {
-			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-			defer cancel()
-			deploySvc.RefreshRegistryPullSecrets(refreshCtx, app)
-		}()
-	})
-	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, repository.NewTakeoverRepository(db))
+	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
+	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
+	// registered 两段式删除第二段的接管资源清理（删除应用入口回调）
+
+	// 平台运行参数（系统设置 → 平台设置）：环境变量引导 + 库覆盖 + 保存热更新。
+	// applier 把生效值推送到各消费服务（并发信号量/审批窗口/构建超时/清理阈值）；
+	// staleDays 由 leader 在途清理扫描器每轮读取（热更新，非启动期快照）
+	var staleDays atomic.Int32
+	staleDays.Store(int32(cfg.Deployment.StaleActiveDays))
+	settingSvc.SetPlatformRuntime(service.PlatformDefaultsFromConfig(cfg), func(ps model.PlatformSettings) {
+		deploySvc.UpdateMaxInflight(ps.MaxInflight)
+		approvalExpire := time.Duration(ps.ApprovalExpireHours) * time.Hour
+		deploySvc.UpdateApprovalExpire(approvalExpire)
+		approvalSvc.UpdateApprovalExpire(approvalExpire)
+		nativeProvider.UpdateTimeoutMinutes(ps.BuildTimeoutMinutes)
+		pipelineSvc.SetBuildTimeoutMinutes(ps.BuildTimeoutMinutes)
+		staleDays.Store(int32(ps.StaleActiveDays))
+	})
 
 	leaderDeps := leaderTaskDeps{
 		cfg:              cfg,
@@ -408,6 +433,7 @@ func main() {
 		appSvc:           appSvc,
 		takeoverSvc:      takeoverSvc,
 		artifactUsage:    artifactUsage,
+		staleDays:        &staleDays,
 	}
 	var taskMu sync.Mutex
 	var drainLeaderTasks func(context.Context)
@@ -500,6 +526,18 @@ func main() {
 	if err := settingSvc.LoadJenkinsSettingsOnStartup(ctx); err != nil {
 		logger.L.Warn("加载 Jenkins 配置失败，使用环境变量配置", zap.Error(err))
 	}
+	// 启动时应用库中的平台运行参数（并发上限/审批窗口/构建超时/清理阈值）
+	if err := settingSvc.LoadPlatformSettingsOnStartup(ctx); err != nil {
+		logger.L.Warn("加载平台运行参数失败，使用环境变量配置", zap.Error(err))
+	}
+	// 多副本收敛：非保存副本周期读库应用平台运行参数（保存副本保存即生效）
+	safego.Go("settings.platformRefresh", func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			settingSvc.RefreshPlatformSettings(ctx)
+		}
+	})
 	if cfg.Jenkins.URL != "" && cfg.Jenkins.WebhookToken == "" {
 		logger.L.Warn("JENKINS_URL 已配置但 JENKINS_WEBHOOK_TOKEN 为空，Jenkins 构建回调将被全部拒绝（401）；" +
 			"请在 Jenkins Notification Webhook 中配置请求头 X-UniDeploy-Token")
@@ -521,6 +559,10 @@ func main() {
 	// 内置角色（admin/ops/developer）seed
 	if err := database.SeedSystemRoles(db); err != nil {
 		logger.L.Warn("内置角色初始化失败", zap.Error(err))
+	}
+	// 内置构建模板 seed（SQL 迁移路径不经过 AutoMigrate，须与角色一样显式调用）
+	if err := database.SeedBuildTemplates(db); err != nil {
+		logger.L.Warn("内置构建模板初始化失败", zap.Error(err))
 	}
 
 	authHandler := handler.NewAuthHandler(cfg, authSvc)
@@ -551,6 +593,12 @@ func main() {
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)
 	baseImageSvc := service.NewBaseImageService(baseImageRepo)
+	buildTemplateSvc := service.NewBuildTemplateService(buildTemplateRepo)
+	appSvc.SetBuildTemplateRepository(buildTemplateRepo)
+	// 接管毕业（归属转移）：接管应用部署成功自动毕业 + 详情页手动毕业入口
+	appSvc.SetTakeoverRepository(takeoverRepo)
+	appSvc.SetPlatformEvents(eventRepo)
+	deploySvc.SetTakeoverGraduator(appSvc)
 
 	// readiness 探针的数据库连通性检查：DB 不可达时返回 503 让负载均衡摘除流量
 	sqlDB, sqlDBErr := db.DB()
@@ -583,6 +631,7 @@ func main() {
 		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
 		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),
 		BaseImage:        handler.NewBaseImageHandler(baseImageSvc),
+		BuildTemplate:    handler.NewBuildTemplateHandler(buildTemplateSvc),
 		AuditRecorder:    auditOutboxRepo,
 		Permission:       permSvc,
 		WSTickets:        wsTickets,

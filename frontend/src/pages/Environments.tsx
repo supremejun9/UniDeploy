@@ -660,7 +660,7 @@ function CreateEnvironmentModal({
       confirmLoading={createMutation.isPending}
       okText="创建"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
       width={640}
     >
       <Form
@@ -812,7 +812,7 @@ function EditEnvironmentModal({
       confirmLoading={updateMutation.isPending}
       okText="保存"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
       width={640}
     >
       <Form

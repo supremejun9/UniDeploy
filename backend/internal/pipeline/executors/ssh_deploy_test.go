@@ -20,6 +20,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const testSSHImage = "registry.example.test/tasks/alpine:test"
+
 // validSSHConfig 合法基准配置（表驱动测试在此之上逐字段破坏）
 func validSSHConfig() model.JSONMap {
 	return model.JSONMap{
@@ -241,7 +243,7 @@ func TestSSHDeployExecutorSuccess(t *testing.T) {
 		obj.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 		return false, obj, nil // 继续默认存储
 	})
-	e := NewSSHDeployExecutor(native.NewClientWithClientset("unideploy-test", cs))
+	e := NewSSHDeployExecutor(native.NewClientWithClientset("unideploy-test", cs), testSSHImage)
 	tc, outputs := sshTaskContext(validSSHConfig())
 
 	// ctx 5s：watch 约 2s 命中成功；日志 goroutine 无 Pod 可跟，等 ctx 到点后排空返回
@@ -283,7 +285,7 @@ func TestSSHDeployExecutorPasswordSecretContent(t *testing.T) {
 	}
 	job := sshJobSpec(sshJobInput{
 		name: "ssh-x", namespace: "ns", pipelineID: "p1", runID: "run-1",
-		secretName: "ssh-secret", cfg: cfg,
+		secretName: "ssh-secret", image: testSSHImage, cfg: cfg,
 	})
 	vol := job.Spec.Template.Spec.Volumes[0]
 	if vol.Secret == nil || vol.Secret.SecretName != "ssh-secret" || vol.Secret.DefaultMode == nil || *vol.Secret.DefaultMode != 0o400 {
@@ -293,8 +295,8 @@ func TestSSHDeployExecutorPasswordSecretContent(t *testing.T) {
 	if mount.MountPath != "/root/.ssh" || !mount.ReadOnly {
 		t.Errorf("挂载点应为 /root/.ssh 只读, got %+v", mount)
 	}
-	if job.Spec.Template.Spec.Containers[0].Image != sshJobImage {
-		t.Errorf("基础镜像应为定版 %s, got %s", sshJobImage, job.Spec.Template.Spec.Containers[0].Image)
+	if job.Spec.Template.Spec.Containers[0].Image != testSSHImage {
+		t.Errorf("基础镜像应为定版 %s, got %s", testSSHImage, job.Spec.Template.Spec.Containers[0].Image)
 	}
 	if job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != sshJobDeadline {
 		t.Errorf("Job 应带超时兜底, got %v", job.Spec.ActiveDeadlineSeconds)
@@ -377,7 +379,7 @@ func TestSSHDeployExecutorFailure(t *testing.T) {
 			},
 		},
 	)
-	e := NewSSHDeployExecutor(native.NewClientWithClientset("unideploy-test", cs))
+	e := NewSSHDeployExecutor(native.NewClientWithClientset("unideploy-test", cs), testSSHImage)
 	tc, _ := sshTaskContext(validSSHConfig())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -391,7 +393,7 @@ func TestSSHDeployExecutorFailure(t *testing.T) {
 func TestSSHDeployExecutorInvalidConfigNoClusterCall(t *testing.T) {
 	// 空 clientset（无任何预置对象）：配置非法应在触达集群前失败
 	cs := fake.NewSimpleClientset()
-	e := NewSSHDeployExecutor(native.NewClientWithClientset("unideploy-test", cs))
+	e := NewSSHDeployExecutor(native.NewClientWithClientset("unideploy-test", cs), testSSHImage)
 	cfg := validSSHConfig()
 	cfg["image"] = "app:v1; reboot"
 	tc, _ := sshTaskContext(cfg)

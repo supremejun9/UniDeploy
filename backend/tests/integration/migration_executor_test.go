@@ -2,9 +2,12 @@ package integration
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
-	"os"
+	"fmt"
+	"io/fs"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -16,6 +19,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	"github.com/unideploy/unideploy/internal/testdb"
 	"github.com/unideploy/unideploy/migrations"
 	"github.com/unideploy/unideploy/pkg/database"
 )
@@ -23,14 +27,23 @@ import (
 // 迁移执行器集成测试：复用 drift 测试的独立库模式（DROP/CREATE 独立数据库，
 // 管理操作走 TestMain 的 testDB 连接），每用例互不污染
 
-// migrateTestDSN 基于 TEST_DB_URL 派生指向 dbname 的 DSN
 func migrateTestDSN(t *testing.T, dbname string) string {
 	t.Helper()
-	base := os.Getenv("TEST_DB_URL")
-	if base == "" {
-		base = "host=127.0.0.1 port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC"
+	base := testdb.BaseDSN()
+	if strings.HasPrefix(base, "postgres://") || strings.HasPrefix(base, "postgresql://") {
+		parsed, err := url.Parse(base)
+		if err != nil {
+			t.Fatal("无效的 TEST_DB_URL")
+		}
+		parsed.Path, parsed.RawPath = "/"+dbname, ""
+		query := parsed.Query()
+		query.Del("dbname")
+		query.Del("database")
+		query.Set("search_path", "public")
+		parsed.RawQuery = query.Encode()
+		return parsed.String()
 	}
-	return strings.Replace(base, "dbname=test_db", "dbname="+dbname, 1)
+	return base + " dbname=" + dbname + " search_path=public"
 }
 
 // freshMigrateDB 建独立库并返回已连接的 *sql.DB，用例结束自动清理
@@ -38,7 +51,7 @@ func freshMigrateDB(t *testing.T, dbname string) *sql.DB {
 	t.Helper()
 	for attempt := 1; attempt <= 3; attempt++ {
 		if err := testDB.Exec("DROP DATABASE IF EXISTS " + dbname + " WITH (FORCE)").Error; err == nil &&
-			testDB.Exec("CREATE DATABASE "+dbname).Error == nil {
+			testDB.Exec("CREATE DATABASE "+dbname+" WITH TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'").Error == nil {
 			break
 		}
 		if attempt == 3 {
@@ -141,6 +154,181 @@ func TestMigrateExecutorFreshAndIdempotent(t *testing.T) {
 	if applied2 != 0 || skipped2 != applied {
 		t.Fatalf("二次执行应全跳过，实际 applied=%d skipped=%d（首次 applied=%d）", applied2, skipped2, applied)
 	}
+}
+
+func TestMigrateExecutorUpgradesLifecycleData(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	const dbName = "migrator_lifecycle"
+	db := freshMigrateDB(t, dbName)
+	dsn := migrateTestDSN(t, dbName)
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrade := func(lastVersion string, wantApplied, wantSkipped int) {
+		t.Helper()
+		files := fstest.MapFS{}
+		for _, entry := range entries {
+			version, _, ok := strings.Cut(entry.Name(), "_")
+			if !ok || !strings.HasSuffix(entry.Name(), ".sql") || version > lastVersion {
+				continue
+			}
+			data, err := fs.ReadFile(migrations.FS, entry.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[entry.Name()] = &fstest.MapFile{Data: data}
+		}
+		applied, skipped, err := database.RunMigrationsFS(files, ".", dsn)
+		if err != nil || applied != wantApplied || skipped != wantSkipped {
+			t.Fatalf("迁移至 %s: applied=%d skipped=%d err=%v; want %d/%d", lastVersion, applied, skipped, err, wantApplied, wantSkipped)
+		}
+	}
+	rowID := func(query string, args ...any) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRow(query, args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const baseCount = 55 // 0050 is not a migration version in this repository.
+	upgrade("0056", baseCount, 0)
+	envID := rowID(`INSERT INTO environments (name, k8s_cluster_url, k8s_kubeconfig, argocd_url, argocd_token, registry_url)
+		VALUES ('legacy-lifecycle', '', '', '', '', '') RETURNING id`)
+	otherEnvID := rowID(`INSERT INTO environments (name, k8s_cluster_url, k8s_kubeconfig, argocd_url, argocd_token, registry_url)
+		VALUES ('other-lifecycle', '', '', '', '', '') RETURNING id`)
+	taskID := rowID(`INSERT INTO takeover_tasks (id, env_id) VALUES (gen_random_uuid(), $1) RETURNING id`, envID)
+	otherTaskID := rowID(`INSERT INTO takeover_tasks (id, env_id) VALUES (gen_random_uuid(), $1) RETURNING id`, otherEnvID)
+	const source = `{"repo_url":"https://git.example.invalid/legacy.git","revision":"release","chart_path":"charts/shared","values_path":"apps/legacy/values.yaml","project":"legacy-project"}`
+	seedItem := func(name, appStatus, itemStatus, namespace, argoName, task string) (string, string) {
+		t.Helper()
+		app := rowID(`INSERT INTO applications (name, git_repo, created_by, takeover)
+			VALUES ($1::text, '', 'migration-test', $2::jsonb || jsonb_build_object(
+				'environment_id', $3::text, 'status', $4::text, 'namespace', 'legacy-ns', 'argocd_application', $1::text)) RETURNING id`,
+			name, source, envID, appStatus)
+		item := rowID(`INSERT INTO takeover_items (id, task_id, app_name, namespace, argocd_app_name, status, application_id)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6) RETURNING id`, task, name, namespace, argoName, itemStatus, app)
+		return app, item
+	}
+	appID, matching := seedItem("matching", "registered", "success", "legacy-ns", "matching", taskID)
+	_, rolledBack := seedItem("rolled", "rolled_back", "rolled_back", "legacy-ns", "rolled", taskID)
+	_, wrongEnv := seedItem("wrong-env", "registered", "success", "legacy-ns", "wrong-env", otherTaskID)
+	_, wrongNamespace := seedItem("wrong-ns", "registered", "success", "moved-ns", "wrong-ns", taskID)
+	_, wrongArgo := seedItem("wrong-argo", "registered", "success", "legacy-ns", "former-name", taskID)
+	_, pending := seedItem("pending", "registered", "pending", "legacy-ns", "pending", taskID)
+	_, partial := seedItem("partial", "registered", "success", "legacy-ns", "partial", taskID)
+	_, formerSource := seedItem("former-source", "registered", "success", "legacy-ns", "former-source", taskID)
+	_, graduated := seedItem("graduated", "registered", "success", "legacy-ns", "graduated", taskID)
+	deploymentID := rowID(`INSERT INTO deployment_records (application_id, environment_id, image_tag, status, operator)
+		VALUES ($1, $2, 'v1', 'success', 'migration-test') RETURNING id`, appID, envID)
+	pipelineID := rowID(`INSERT INTO pipelines (application_id, jenkins_job_name, provider)
+		VALUES ($1, '', 'dag') RETURNING id`, appID)
+	nodeID := rowID(`INSERT INTO pipeline_nodes (pipeline_id, node_name, node_type)
+		VALUES ($1, 'build', 'buildkit') RETURNING id`, pipelineID)
+	const imageRef = "registry.example.invalid/team/app:v1"
+	var nodeRunID string
+	for range 2 {
+		runID := rowID(`INSERT INTO pipeline_runs (pipeline_id, provider) VALUES ($1, 'dag') RETURNING id`, pipelineID)
+		nodeRunID = rowID(`INSERT INTO pipeline_run_nodes (run_id, node_id, node_name, node_type, status, outputs)
+			VALUES ($1, $2, 'build', 'buildkit', 'success', jsonb_build_object('IMAGE_REF', $3::text)) RETURNING id`, runID, nodeID, imageRef)
+	}
+
+	legacySQL, err := fs.ReadFile(migrations.FS, "0057_takeover_graduation.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest := fmt.Sprintf("%x", sha256.Sum256(legacySQL)); digest != "cc062518cbff6770e5b6483ed0074bc3733a959bd86ed145386e395569c798c6" {
+		t.Fatalf("已发布的 0057 不应改写: %s", digest)
+	}
+	upgrade("0057", 1, baseCount)
+	exec(`UPDATE takeover_items SET repo_url = '', revision = '', chart_path = '' WHERE id = $1`, partial)
+	exec(`UPDATE takeover_items SET repo_url = 'https://git.example.invalid/former.git' WHERE id = $1`, formerSource)
+	exec(`UPDATE takeover_items SET graduated_at = now(), revision = 'frozen' WHERE id = $1`, graduated)
+	upgrade("0062", 5, baseCount+1)
+	const lateImageRef = "registry.example.invalid/team/late:v1"
+	lateRunID := rowID(`INSERT INTO pipeline_runs (pipeline_id, provider) VALUES ($1, 'dag') RETURNING id`, pipelineID)
+	exec(`INSERT INTO pipeline_run_nodes (run_id, node_id, node_name, node_type, status, outputs)
+		VALUES ($1, $2, 'build', 'buildkit', 'success', jsonb_build_object('IMAGE_REF', $3::text))`, lateRunID, nodeID, lateImageRef)
+	if n := countMigrations(t, db, `SELECT count(*) FROM build_image_reservations WHERE image_ref = $1`, lateImageRef); n != 0 {
+		t.Fatal("0060 以后完成的旧构建尚无镜像预留")
+	}
+	upgrade("0064", 2, baseCount+6)
+
+	assertRow := func(name, query string, args ...any) {
+		t.Helper()
+		if n := countMigrations(t, db, query, args...); n != 1 {
+			t.Fatalf("%s: want one matching row, got %d", name, n)
+		}
+	}
+	for _, id := range []string{matching, rolledBack, partial} {
+		assertRow("原登记匹配，完整回填但不推测实例或 UID", `SELECT count(*) FROM takeover_items WHERE id = $1
+			AND repo_url = 'https://git.example.invalid/legacy.git' AND revision = 'release' AND chart_path = 'charts/shared'
+			AND values_path = 'apps/legacy/values.yaml' AND environment_id = $2 AND argo_project = 'legacy-project'
+			AND argo_uid = '' AND argo_url = '' AND cleanup_target IS NULL AND cleanup_claim_until IS NULL
+			AND cleanup_argo_delete_state = '' AND sync_request_id = '' AND sync_dispatched_at IS NULL AND registration_review_required`, id, envID)
+	}
+	for _, id := range []string{wrongEnv, wrongNamespace, wrongArgo, pending} {
+		assertRow("保留旧 0057 回填作为审计记录，不认证错配条目", `SELECT count(*) FROM takeover_items WHERE id = $1
+			AND repo_url = 'https://git.example.invalid/legacy.git' AND revision = 'release' AND chart_path = 'charts/shared'
+			AND values_path = 'apps/legacy/values.yaml' AND environment_id = $2 AND argo_project = '' AND registration_review_required`, id, envID)
+	}
+	assertRow("已有不同来源不覆盖、不补项目", `SELECT count(*) FROM takeover_items WHERE id = $1
+		AND repo_url = 'https://git.example.invalid/former.git' AND values_path = 'apps/legacy/values.yaml' AND argo_project = '' AND registration_review_required`, formerSource)
+	assertRow("毕业条目快照不变", `SELECT count(*) FROM takeover_items WHERE id = $1
+		AND revision = 'frozen' AND graduated_at IS NOT NULL AND argo_project = '' AND NOT registration_review_required`, graduated)
+	assertRow("0064 补偿 0060 后完成的镜像", `SELECT count(*) FROM build_image_reservations WHERE image_ref = $1
+		AND node_run_id IS NULL AND attempt IS NULL AND requested_ref IS NULL AND ordinal IS NULL`, lateImageRef)
+	assertRow("旧任务没有回滚领取", `SELECT count(*) FROM takeover_tasks WHERE id = $1 AND rollback_until IS NULL`, taskID)
+	assertRow("保留旧应用 Dockerfile 默认值，不推测清理或毕业状态", `SELECT count(*) FROM applications WHERE id = $1
+		AND dockerfile_source = 'repo' AND build_template_id = '' AND build_template_params = '{}'::jsonb AND dockerfile_inline = ''
+		AND deletion_plan IS NULL AND deletion_claim_until IS NULL AND external_write_until IS NULL AND graduation_attempted_at IS NULL`, appID)
+	assertRow("保留历史发布，不推测外部写入或对账", `SELECT count(*) FROM deployment_records WHERE id = $1 AND status = 'success'
+		AND target IS NULL AND applied_at IS NULL AND rollback_sync_sent_at IS NULL AND reconcile_checked_at IS NULL`, deploymentID)
+	assertRow("重复历史镜像只预留一次且不认领代次", `SELECT count(*) FROM build_image_reservations WHERE image_ref = $1
+		AND node_run_id IS NULL AND attempt IS NULL AND requested_ref IS NULL AND ordinal IS NULL`, imageRef)
+	assertRow("保留两条历史构建输出", `SELECT count(*) FROM (SELECT count(*) FROM pipeline_run_nodes WHERE outputs->>'IMAGE_REF' = $1 HAVING count(*) = 2) q`, imageRef)
+
+	const reserve = `INSERT INTO build_image_reservations (image_ref, node_run_id, attempt) VALUES ($1, $2, $3)`
+	exec(reserve, imageRef+"-2", nodeRunID, 1)
+	exec(reserve, imageRef+"-3", nodeRunID, 2)
+	for _, tc := range []struct {
+		ref, constraint string
+		attempt         int
+	}{
+		{imageRef, "build_image_reservations_pkey", 3},
+		{imageRef + "-4", "ux_build_image_reservation_attempt", 1},
+	} {
+		_, err := db.Exec(reserve, tc.ref, nodeRunID, tc.attempt)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != tc.constraint {
+			t.Fatalf("应命中镜像预留约束 %s，实际 %v", tc.constraint, err)
+		}
+	}
+	approvalDef := rowID(`INSERT INTO pipeline_nodes (pipeline_id, node_name, node_type)
+		VALUES ($1, 'gate', 'approval') RETURNING id`, pipelineID)
+	for _, attempt := range []int{0, 1} {
+		runID := rowID(`INSERT INTO pipeline_runs (pipeline_id, provider, status) VALUES ($1, 'dag', 'running') RETURNING id`, pipelineID)
+		nodeID := rowID(`INSERT INTO pipeline_run_nodes (run_id, node_id, node_name, node_type, status, attempt)
+			VALUES ($1, $2, 'gate', 'approval', 'running', $3) RETURNING id`, runID, approvalDef, attempt)
+		approvalID := rowID(`INSERT INTO pipeline_approvals (run_id, node_run_id, status, approvers, expires_at)
+			VALUES ($1, $2, 'approved', '["reviewer"]', now() + interval '1 hour') RETURNING id`, runID, nodeID)
+		exec(`UPDATE pipeline_run_nodes SET external_ref = $1 WHERE id = $2`, approvalID, nodeID)
+	}
+	upgrade("0065", 1, baseCount+8)
+	assertRow("保留首次执行的审批记录", `SELECT count(*) FROM pipeline_approvals a JOIN pipeline_run_nodes n ON n.id = a.node_run_id
+		WHERE n.attempt = 0 AND a.attempt = 0 AND a.status = 'approved'`)
+	assertRow("旧重试即使有 external_ref 也不继承未证实的裁决", `SELECT count(*) FROM pipeline_approvals a JOIN pipeline_run_nodes n ON n.id = a.node_run_id
+		WHERE n.attempt = 1 AND a.attempt = -1 AND a.status = 'approved'`)
+	upgrade("0065", 0, baseCount+9)
 }
 
 // TestMigrateExecutorFailFast 中途失败报错且不跳过：事务文件失败回滚、版本不落库，

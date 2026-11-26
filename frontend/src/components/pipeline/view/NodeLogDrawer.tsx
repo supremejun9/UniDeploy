@@ -5,14 +5,11 @@ import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
 import BuildLogModal from '../../BuildLogModal'
 import { NODE_STATUS_STYLE, metaOfNode } from '../dagMeta'
-import ApprovalPanel from './ApprovalPanel'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 
 interface NodeLogDrawerProps {
   node: PipelineRunNodeView | null
   onClose: () => void
-  /** 审批动作成功后回调（运行画布刷新节点状态） */
-  onApprovalChanged?: () => void
 }
 
 const RECONNECT_DELAY_MS = 3000
@@ -22,15 +19,17 @@ const RECONNECT_DELAY_MS = 3000
  * 活跃节点流式跟随容器）。ws_unsupported（argocd 等无 K8s Job 类型）与
  * missing_external_ref（Job 尚未拉起）显示明确提示，后者自动延迟重连。
  */
-export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: NodeLogDrawerProps) {
+export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
   const [lines, setLines] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const nodeRunId = node?.id
+  const externalRef = node?.external_ref
   useEffect(() => {
-    if (!node) return
+    if (!nodeRunId) return
     let disposed = false
     setLines([])
     setNotice(null)
@@ -47,9 +46,10 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
       try {
         const ticket = await fetchWsTicket()
         if (disposed) return
-        const ws = new WebSocket(buildNodeLogsWebSocketUrl(node.id, ticket))
+        const ws = new WebSocket(buildNodeLogsWebSocketUrl(nodeRunId, ticket))
         wsRef.current = ws
         ws.onmessage = (e) => {
+          if (disposed) return
           try {
             const frame = JSON.parse(e.data as string) as NodeLogFrame
             if (frame.type === 'log' && frame.content) {
@@ -75,7 +75,9 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
             // 单帧解析失败忽略，流继续
           }
         }
-        ws.onerror = () => setNotice('日志连接异常，请稍后重试')
+        ws.onerror = () => {
+          if (!disposed) setNotice('日志连接异常，请稍后重试')
+        }
         ws.onclose = () => {
           if (wsRef.current === ws) wsRef.current = null
         }
@@ -91,7 +93,7 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
       wsRef.current?.close()
       wsRef.current = null
     }
-  }, [node])
+  }, [nodeRunId, externalRef])
 
   const statusStyle = node ? (NODE_STATUS_STYLE[node.status] ?? NODE_STATUS_STYLE.pending) : null
   const nodeMeta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
@@ -111,9 +113,6 @@ export default function NodeLogDrawer({ node, onClose, onApprovalChanged }: Node
     >
       {node && (
         <>
-          {node.node_type === 'approval' && (
-            <ApprovalPanel runId={node.run_id} nodeRunId={node.id} onChanged={onApprovalChanged} />
-          )}
           {node.status === 'failed' && node.failure_detail && (
             <Alert
               type="error"

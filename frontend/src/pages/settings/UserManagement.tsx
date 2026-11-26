@@ -274,7 +274,7 @@ export default function UserManagementPage() {
         confirmLoading={inviteMutation.isPending}
         okText="创建"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={inviteForm} layout="vertical" initialValues={{ role: 'developer' }}>
           <Form.Item

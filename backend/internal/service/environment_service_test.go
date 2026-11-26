@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,39 @@ func TestDeleteEnvironmentGuards(t *testing.T) {
 	err := svc.Delete(ctx, bound.ID)
 	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) {
 		t.Fatalf("存在接管绑定应拒绝删除(409),实际: %v", err)
+	}
+
+	// GitOps 绑定（含毕业后接管应用）阻塞
+	gitopsEnv := mkEnv()
+	gitopsApp := &model.Application{Name: "ut-env-del-gitops", GitRepo: ""}
+	if err := db.Create(gitopsApp).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(gitopsApp) })
+	gitops := model.GitOpsBinding{EnvironmentID: gitopsEnv.ID, Namespace: "ns", RepoURL: "https://git.example.com/t/config.git",
+		Revision: "master", ChartPath: "templates/generic", ValuesPath: "apps/ut-env-del-gitops/values.yaml"}
+	if err := db.Model(gitopsApp).Select("gitops").Updates(&model.Application{GitOps: &gitops}).Error; err != nil {
+		t.Fatal(err)
+	}
+	err = svc.Delete(ctx, gitopsEnv.ID)
+	if err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) || !strings.Contains(err.Error(), "ut-env-del-gitops") {
+		t.Fatalf("存在 GitOps 绑定应拒绝删除(409)并点名应用,实际: %v", err)
+	}
+
+	// 旧式全局绑定（environment_id 为空）不计入环境删除拦截
+	legacyEnv := mkEnv()
+	legacyApp := &model.Application{Name: "ut-env-del-legacy"}
+	if err := db.Create(legacyApp).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(legacyApp) })
+	legacy := gitops
+	legacy.EnvironmentID = ""
+	if err := db.Model(legacyApp).Select("gitops").Updates(&model.Application{GitOps: &legacy}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, legacyEnv.ID); err != nil {
+		t.Fatalf("全局 GitOps 绑定不绑定具体环境，应可删除: %v", err)
 	}
 }
 

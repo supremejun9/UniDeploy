@@ -1,17 +1,17 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import PipelinePanel from './PipelinePanel'
-import { getApplicationPipeline, listPipelineRuns, upsertApplicationPipeline } from '../../api/pipelines'
+import { getApplicationPipeline, listPipelineRuns, triggerPipelineBuild, upsertApplicationPipeline } from '../../api/pipelines'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import type { Pipeline } from '../../types/pipeline'
 
 vi.mock('../../api/pipelines', async (original) => ({
   ...(await original<typeof import('../../api/pipelines')>()),
-  getApplicationPipeline: vi.fn(), listPipelineRuns: vi.fn(), upsertApplicationPipeline: vi.fn(),
+  getApplicationPipeline: vi.fn(), listPipelineRuns: vi.fn(), triggerPipelineBuild: vi.fn(), upsertApplicationPipeline: vi.fn(),
 }))
 
 vi.mock('../../api/settings', async (original) => ({
@@ -132,6 +132,28 @@ it('选择 DAG 引擎时隐藏单节点配置，保存后跳转编排画布', as
   await waitFor(() => expect(pathname).toBe('/pipelines/dag/pipe-1/edit'))
 })
 
+it('首次配置 DAG 进入编排画布时使用保存返回的流水线 ID', async () => {
+  vi.mocked(getApplicationPipeline).mockRejectedValue({ response: { status: 404 } })
+  vi.mocked(upsertApplicationPipeline).mockResolvedValue({ ...pipeline, id: 'pipe-new' })
+  let pathname = ''
+  function LocationProbe() {
+    pathname = useLocation().pathname
+    return null
+  }
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <LocationProbe />
+        <PipelinePanel applicationId="app-1" applicationName="office-bpm" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  await userEvent.click(await screen.findByRole('button', { name: /配置流水线/ }))
+  await userEvent.click(screen.getByRole('radio', { name: /可视化编排/ }))
+  await userEvent.click(screen.getByRole('button', { name: /进入编排画布/ }))
+  await waitFor(() => expect(pathname).toBe('/pipelines/dag/pipe-new/edit'))
+})
+
 it('原生构建从镜像库下拉选择基础镜像后随保存提交', async () => {
   vi.mocked(getApplicationPipeline).mockRejectedValue({ response: { status: 404 } })
   show()
@@ -236,6 +258,39 @@ it('构建成功后使用接管应用的 GitOps 发布入口', async () => {
   expect(await screen.findByText('#12')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: /部署/ }))
   expect(onDeploy).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
+})
+
+it('失败构建可带原 TAG 和参数重试', async () => {
+  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{
+    id: 'run-failed', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
+    triggered_by: 'owner', parameters: { TAG: 'release-20261119_1', BRANCH: 'main' },
+    started_at: null, finished_at: null, duration_seconds: null, created_at: '', updated_at: '',
+  }], total: 1, page: 1, page_size: 20 })
+  vi.mocked(triggerPipelineBuild).mockReturnValue(new Promise(() => {}))
+  show()
+
+  await userEvent.click(await screen.findByRole('button', { name: /重试/ }, { timeout: 5000 }))
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('release-20261119_1')).toBeInTheDocument()
+  expect(within(dialog).getByDisplayValue('main')).toBeInTheDocument()
+  await userEvent.click(within(dialog).getByRole('button', { name: /^触\s*发$/ }))
+  await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1', {
+    BRANCH: 'main', TAG: 'release-20261119_1',
+  }))
+})
+
+it('无流水线触发权限时不显示重试', async () => {
+  useAuthStore.getState().setPermissions(['pipelines:view', 'deployments:create'])
+  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [{
+    id: 'run-failed', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
+    triggered_by: 'owner', parameters: { TAG: 'release-20261119_1' },
+    started_at: null, finished_at: null, duration_seconds: null, created_at: '', updated_at: '',
+  }], total: 1, page: 1, page_size: 20 })
+  show()
+
+  expect(await screen.findByText('DAG 日志')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
 })
 
 it('仅查看权限不显示配置或构建按钮', async () => {

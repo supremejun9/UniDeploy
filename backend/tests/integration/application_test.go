@@ -200,11 +200,10 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	appSvc.SetPipelines(pipelineRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
-	userSvc := service.NewUserService(userRepo)
-	permSvc := service.NewPermissionService(roleRepo, userRepo)
-	roleSvc := service.NewRoleService(roleRepo, userRepo, permSvc)
+	userSvc := service.NewUserService(userRepo, roleRepo)
+	permSvc := service.NewPermissionService(roleRepo)
+	roleSvc := service.NewRoleService(roleRepo)
 	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsTestClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
@@ -218,7 +217,10 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		// 干跑校验依赖 GitOps 发布服务与模板仓配置；普通测试场景不装配，
 		// 避免应用创建路径引入 GitOps 初始化副作用
 		appSvc.SetGitLabRepositories(repository.NewGitLabRepoRepository(testDB))
+		appSvc.SetTakeoverRepository(repository.NewTakeoverRepository(testDB))
+		appSvc.SetPlatformEvents(repository.NewPlatformEventRepository(testDB))
 		deploySvc.SetApplicationService(appSvc)
+		deploySvc.SetTakeoverGraduator(appSvc)
 	}
 	// 对齐 main.go 生产装配：Jenkins 触发快返回后由后台回调回填构建号（批次 3.3）
 	jenkinsProvider := service.NewJenkinsProvider(jenkinsTestClient)
@@ -239,6 +241,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB))
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	takeoverSvc.SetApplicationRepository(appRepo)
+	// 对齐 main.go 生产装配：registered 两段式删除第二段的接管资源清理
 	return router.New(cfg, router.Handlers{
 		Auth:             handler.NewAuthHandler(cfg, authSvc),
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
@@ -481,6 +484,43 @@ func TestApplicationLifecycle(t *testing.T) {
 }
 
 // 批次 3.8：options 轻量接口仅返回 id+name 字段、按权限过滤（非成员应用不可见）、软删应用不出现
+func TestDeleteApplicationRequestValidation(t *testing.T) {
+	server := newTestServer(t)
+	app := model.Application{Name: "delete-request-validation"}
+	if err := testDB.Create(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/applications/" + app.ID
+	for _, tc := range []struct{ name, body string }{
+		{"invalid JSON", `{"cleanup_argo":`},
+		{"null body", `null`},
+		{"missing flag", `{}`},
+		{"null flag", `{"cleanup_argo":null}`},
+		{"non-boolean flag", `{"cleanup_argo":"true"}`},
+		{"unknown field", `{"cleanup_argo":false,"typo":true}`},
+		{"trailing JSON", `{"cleanup_argo":false} {}`},
+		{"confirmation without cleanup", `{"cleanup_argo":false,"confirmation":"preview"}`},
+		{"cleanup without confirmation", `{"cleanup_argo":true}`},
+		{"oversize body", `{"cleanup_argo":false}` + strings.Repeat(" ", 4096)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+adminTok)
+			requireEnvelope(t, doRawRequest(t, server, req), http.StatusBadRequest, 40001)
+			var current model.Application
+			if err := testDB.First(&current, "id = ?", app.ID).Error; err != nil || current.DeletionPlan != nil {
+				t.Fatalf("无效请求不应删除应用或领取清理: plan=%v err=%v", current.DeletionPlan, err)
+			}
+		})
+	}
+	requireEnvelope(t, doRequest(t, server, http.MethodDelete, path, adminTok, nil), http.StatusOK, 0)
+	var deleted model.Application
+	if err := testDB.Unscoped().First(&deleted, "id = ?", app.ID).Error; err != nil || !deleted.DeletedAt.Valid {
+		t.Fatalf("无请求体应只软删应用: deleted=%v err=%v", deleted.DeletedAt.Valid, err)
+	}
+}
+
 func TestApplicationOptions(t *testing.T) {
 	server := newTestServer(t)
 	prefix := "opts-"

@@ -90,7 +90,7 @@ func probeScript(cfg *sshConfig) string {
 // SSHProbeResources 产出连通性探测的 Job 与凭证 Secret：复用部署 Job 形态
 // （alpine 单容器 + Secret 只读挂载 /root/.ssh/），但截止时间收紧到探测窗口，
 // 脚本只做 ssh 连接验证；配置非法时直接返回错误，不产出任何资源
-func SSHProbeResources(name, namespace string, cfg model.JSONMap) (*batchv1.Job, *corev1.Secret, error) {
+func SSHProbeResources(name, namespace, image string, cfg model.JSONMap) (*batchv1.Job, *corev1.Secret, error) {
 	parsed, err := ParseSSHProbeConfig(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -120,7 +120,7 @@ func SSHProbeResources(name, namespace string, cfg model.JSONMap) (*batchv1.Job,
 					}},
 					Containers: []corev1.Container{{
 						Name:         sshContainerName,
-						Image:        sshJobImage,
+						Image:        image,
 						Command:      []string{"/bin/sh", "-c", probeScript(parsed)},
 						VolumeMounts: []corev1.VolumeMount{{Name: "ssh-auth", MountPath: "/root/.ssh", ReadOnly: true}},
 						Resources: corev1.ResourceRequirements{

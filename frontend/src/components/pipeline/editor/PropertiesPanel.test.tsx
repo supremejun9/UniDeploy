@@ -40,7 +40,7 @@ vi.mock('../../../api/settings', () => ({
 describe('PropertiesPanel 属性面板', () => {
   it('未选中节点显示占位提示', () => {
     withClient(<PropertiesPanel selected={null} onChange={vi.fn()} />)
-    expect(screen.getByText(/选中画布上的节点可编辑其配置参数/)).toBeInTheDocument()
+    expect(screen.getByTestId('properties-empty')).toHaveTextContent('从编排大纲或画布选择节点')
   })
 
   it('shell 节点渲染镜像与脚本字段并回写 config', () => {
@@ -52,6 +52,13 @@ describe('PropertiesPanel 属性面板', () => {
     expect(script.value).toBe('echo hi')
     fireEvent.change(image, { target: { value: 'busybox:1.36' } })
     expect(onChange).toHaveBeenCalledWith({ config: { image: 'busybox:1.36', script: 'echo hi' } })
+  })
+
+  it('shell 节点镜像留空时提示使用平台配置', () => {
+    withClient(<PropertiesPanel selected={node({ config: { script: 'echo hi' } })} onChange={vi.fn()} />)
+    const image = screen.getByTestId('prop-shell-image') as HTMLInputElement
+    expect(image.value).toBe('')
+    expect(image.placeholder).toBe('留空使用平台默认（ALPINE_IMAGE）')
   })
 
   it('buildkit 节点渲染 Tag 字段；argocd 节点渲染应用/环境字段', async () => {
@@ -75,6 +82,24 @@ describe('PropertiesPanel 属性面板', () => {
     )
     expect((screen.getByTestId('prop-deploy-app') as HTMLInputElement).value).toBe('demo')
     expect((screen.getByTestId('prop-deploy-env') as HTMLInputElement).value).toBe('prod')
+  })
+
+  it('argocd 节点 force 开关回写 config.force 字符串布尔', () => {
+    const onChange = vi.fn()
+    const { rerender } = withClient(
+      <PropertiesPanel selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'demo', env_name: 'prod' } })} onChange={onChange} />,
+    )
+    const toggle = screen.getByTestId('prop-deploy-force')
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    expect(onChange).toHaveBeenCalledWith({ config: { app_name: 'demo', env_name: 'prod', force: 'true' } })
+    rerender(
+      <PropertiesPanel selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'demo', env_name: 'prod', force: 'true' } })} onChange={onChange} />,
+    )
+    const on = screen.getByTestId('prop-deploy-force')
+    expect(on).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(on)
+    expect(onChange).toHaveBeenLastCalledWith({ config: { app_name: 'demo', env_name: 'prod', force: 'false' } })
   })
 
   it('超时字段回写 timeoutSeconds（清空为 null）', () => {

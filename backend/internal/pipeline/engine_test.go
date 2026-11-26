@@ -22,6 +22,7 @@ type memStore struct {
 	pipelineDefs map[string][]*model.PipelineNode // pipeline_id → 节点定义
 	runNodes     map[uuid.UUID][]*model.PipelineRunNode
 	logs         map[uuid.UUID][]string
+	events       []sinkEvent
 	// renewHook RenewRunLease 注入点（nil = 默认续租成功）；租约/取消用例据此
 	// 模拟失租、取消请求、DB 错误
 	renewHook func() (renewed bool, cancelRequested bool, err error)
@@ -88,7 +89,13 @@ func (m *memStore) LoadRunGraph(_ context.Context, runID uuid.UUID) (*model.Pipe
 	if !ok {
 		return nil, nil, nil, ErrRunNotFound
 	}
-	return run, m.pipelineDefs[run.PipelineID], m.runNodes[runID], nil
+	runSnapshot := *run
+	nodes := make([]*model.PipelineRunNode, 0, len(m.runNodes[runID]))
+	for _, node := range m.runNodes[runID] {
+		snapshot := *node
+		nodes = append(nodes, &snapshot)
+	}
+	return &runSnapshot, m.pipelineDefs[run.PipelineID], nodes, nil
 }
 
 func (m *memStore) ClaimRun(_ context.Context, runID uuid.UUID, owner string, ttl time.Duration) (RunLease, error) {
@@ -97,6 +104,9 @@ func (m *memStore) ClaimRun(_ context.Context, runID uuid.UUID, owner string, tt
 	run, ok := m.runs[runID]
 	if !ok {
 		return RunLease{}, ErrRunNotFound
+	}
+	if run.CancelRequested || (run.Status != model.PipelineRunStatusPending && run.Status != model.PipelineRunStatusRunning) {
+		return RunLease{}, ErrRunNotRunnable
 	}
 	if m.claimDeny != nil {
 		return RunLease{}, m.claimDeny
@@ -160,6 +170,9 @@ func (m *memStore) UpdateNodeStatus(_ context.Context, nodeRunID uuid.UUID, stat
 			if externalRef != "" {
 				n.ExternalRef = externalRef
 			}
+			if status != model.NodeStatusRunning || startedAt != nil {
+				m.events = append(m.events, sinkEvent{nodeRunID: nodeRunID, status: status})
+			}
 			return nil
 		}
 	}
@@ -187,13 +200,16 @@ func (m *memStore) SaveNodeOutputs(_ context.Context, nodeRunID uuid.UUID, outpu
 	return errors.New("run node 不存在")
 }
 
-func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string, _ RunLease) error {
+func (m *memStore) FinishRun(_ context.Context, runID uuid.UUID, status string, _ RunLease) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	run := m.runs[runID]
+	if run.CancelRequested {
+		status = model.PipelineRunStatusAborted
+	}
 	run.Status = status
 	run.CancelRequested = false
-	return nil
+	return status, nil
 }
 
 func (m *memStore) PrepareRunRetry(_ context.Context, runID uuid.UUID) (bool, error) {
@@ -213,60 +229,33 @@ func (m *memStore) PrepareRunRetry(_ context.Context, runID uuid.UUID) (bool, er
 	return true, nil
 }
 
-// ---------- mock RunEventSink：事件记录 + 等待同步点 ----------
-
 type sinkEvent struct {
 	nodeRunID uuid.UUID
 	status    string
 }
 
-type memSink struct {
-	mu     sync.Mutex
-	events []sinkEvent
-}
+type memSink struct{}
 
-func (s *memSink) NodeStatusChanged(_ context.Context, _ uuid.UUID, nodeRunID uuid.UUID, status string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.events = append(s.events, sinkEvent{nodeRunID: nodeRunID, status: status})
-}
+func (*memSink) LogAppended(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ string) {}
 
-func (s *memSink) LogAppended(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ string) {}
-
-// waitForStatus 阻塞直到指定节点出现目标状态事件，超时 fail
-func (s *memSink) waitForStatus(t *testing.T, nodeRunID uuid.UUID, status string) {
+func (m *memStore) waitForStatus(t *testing.T, nodeRunID uuid.UUID, status string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		s.mu.Lock()
-		for _, e := range s.events {
-			if e.nodeRunID == nodeRunID && e.status == status {
-				s.mu.Unlock()
+		for _, event := range m.nodeEvents() {
+			if event.nodeRunID == nodeRunID && event.status == status {
 				return
 			}
 		}
-		s.mu.Unlock()
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("等待节点 %s 状态 %s 超时", nodeRunID, status)
 }
 
-func (s *memSink) snapshot() []sinkEvent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]sinkEvent(nil), s.events...)
-}
-
-func (s *memSink) count(status string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for _, e := range s.events {
-		if e.status == status {
-			n++
-		}
-	}
-	return n
+func (m *memStore) nodeEvents() []sinkEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]sinkEvent(nil), m.events...)
 }
 
 // ---------- mock TaskExecutor：行为注入 + 执行时间线记录 ----------
@@ -498,7 +487,7 @@ func TestEngineCancel(t *testing.T) {
 	go func() { done <- result{err: f.engine.Run(context.Background(), f.runID)} }()
 
 	bID := f.nodeRunID("b")
-	f.sink.waitForStatus(t, bID, model.NodeStatusRunning) // b 已在跑
+	f.store.waitForStatus(t, bID, model.NodeStatusRunning) // b 已在跑
 
 	if err := f.engine.Cancel(context.Background(), f.runID); err != nil {
 		t.Fatalf("Cancel() error = %v", err)
@@ -834,8 +823,14 @@ func TestEngineRetryRerunsFailedOnly(t *testing.T) {
 		t.Fatalf("首轮 run status = %q, want failed", got)
 	}
 
+	if err := f.engine.Run(context.Background(), f.runID); !errors.Is(err, ErrRunNotRunnable) {
+		t.Fatalf("恢复终态运行必须拒绝: %v", err)
+	}
 	// 重试：b 修复后仅 b 重跑，a 复用首轮成果
 	failing = false
+	if ok, err := f.store.PrepareRunRetry(context.Background(), f.runID); err != nil || !ok {
+		t.Fatalf("PrepareRunRetry = (%v, %v)", ok, err)
+	}
 	if err := f.engine.Run(context.Background(), f.runID); err != nil {
 		t.Fatalf("重试 Run() error = %v", err)
 	}

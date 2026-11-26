@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useLocation, useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AuditOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
   Col,
   Input,
+  Modal,
   Popconfirm,
   Row,
   Select,
@@ -27,12 +28,14 @@ import { listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import {
   cancelDeployment,
+  confirmDeploymentWrite,
   createDeployment,
   extractWorkloadChangeDetail,
   getDeploymentApproval,
   getDeploymentStatus,
 } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
+import { PERM, hasPerm } from '../auth/permissions'
 import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
 import DeploymentDiagnosticsModal from '../components/deployment/DeploymentDiagnosticsModal'
 import type { DiagnosticsMode } from '../components/deployment/DeploymentDiagnosticsModal'
@@ -47,12 +50,11 @@ import StatusPill from '../components/ui/StatusPill'
 import { fontMono, ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
-import { queuePositionText } from '../types/deployment'
+import { deploymentActive, queuePositionText } from '../types/deployment'
 
-/** 步骤条固定四阶段：发起部署 → GitOps 提交 → ArgoCD 同步 → Pod 就绪 */
 const DEPLOY_STEP_ITEMS = [
   { title: '发起部署' },
-  { title: 'GitOps 提交' },
+  { title: '确认写入' },
   { title: 'ArgoCD 同步' },
   { title: 'Pod 就绪' },
 ]
@@ -94,7 +96,13 @@ function MetaItem({ label, mono, children }: { label: string; mono?: boolean; ch
 
 export default function DeploymentConsolePage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const userId = useAuthStore((s) => s.user?.id)
+  const { hash } = useLocation()
+  const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canVerifyWrite = user?.role === 'admin' && hasPerm(user, permissions, PERM.DeploymentsView)
+  const userId = user?.id
+  const [writeEvidence, setWriteEvidence] = useState<{ id: string; reason: string } | null>(null)
   const resumeKey = userId ? `unideploy-last-deployment:${userId}` : null
   const hasPreset = searchParams.has('application') || searchParams.has('image')
   const [resumedDeploymentId, setResumedDeploymentId] = useState<string | null>(() => {
@@ -125,6 +133,12 @@ export default function DeploymentConsolePage() {
   // deploymentId 写入 URL 查询参数：刷新页面/分享链接后仍能继续跟踪在途部署
   const urlDeploymentId = searchParams.get('deployment')
   const deploymentId = urlDeploymentId ?? resumedDeploymentId
+  useEffect(() => {
+    if (!deploymentId || hash !== '#deployment-details') return
+    const details = document.getElementById('deployment-details')
+    details?.scrollIntoView({ block: 'start' })
+    details?.focus({ preventScroll: true })
+  }, [deploymentId, hash])
   const rememberDeployment = (id: string | null) => {
     setResumedDeploymentId(id)
     if (!resumeKey) return
@@ -136,6 +150,7 @@ export default function DeploymentConsolePage() {
     }
   }
   const setDeploymentId = (id: string | null) => {
+    setWriteEvidence(null)
     rememberDeployment(id)
     setSearchParams(
       (prev) => {
@@ -263,6 +278,24 @@ export default function DeploymentConsolePage() {
     refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
+  const confirmWriteMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => confirmDeploymentWrite(id, reason),
+    onSuccess: () => {
+      setWriteEvidence(null)
+      message.success('已核验本次写入，发布结果仍以部署记录为准')
+    },
+    onError: (error) => {
+      setWriteEvidence((evidence) => evidence && { ...evidence, reason: '' })
+      message.error(extractErrorMessage(error))
+    },
+    onSettled: async (_, __, { id }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['deployment-status', id] }),
+        queryClient.invalidateQueries({ queryKey: ['deployments'] }),
+      ])
+    },
+  })
+
   // A persisted record is the source for restoring the form, never a new deployment request.
   useEffect(() => {
     const record = status?.record
@@ -371,22 +404,12 @@ export default function DeploymentConsolePage() {
   ]
 
   const record = status?.record
-  // 步骤条推导：发起部署恒完成；GitOps 以开始执行为界；ArgoCD 看 Sync；
-  // Pod 就绪看资源树全 Healthy（成功记录直接视为全绿）
-  const gitopsCommitted = !!record?.started_at || !!record?.gitops_image
-  const argoSynced = record?.status === 'success' || status?.argocd?.sync === 'Synced'
-  const podsReady =
-    record?.status === 'success' ||
-    (!!status?.resources?.length && status.resources.every((r) => r.health === 'Healthy'))
-  const stepIndex = !record
-    ? 0
-    : !gitopsCommitted
-      ? 1
-      : !argoSynced
-        ? 2
-        : !podsReady
-          ? 3
-          : 4
+  const unconfirmedWrite = status?.unconfirmed_write
+  const verifyWriteOpen = !!(canVerifyWrite && !statusError && unconfirmedWrite && writeEvidence?.id === deploymentId)
+  const writeReason = writeEvidence?.reason.trim() ?? ''
+  const canSubmitWrite = verifyWriteOpen && !statusLoading && writeReason.length > 0 && new TextEncoder().encode(writeReason).length <= 1000
+  // Live health may still belong to the previous rollout.
+  const stepIndex = !record ? 0 : record.status === 'success' ? 4 : status?.applied_at ? 2 : 1
   const deployFailed =
     record?.status === 'failed' || record?.status === 'rejected' || record?.status === 'rollback'
 
@@ -491,15 +514,19 @@ export default function DeploymentConsolePage() {
 
       {deploymentId && (
         <GlassCard
+          id="deployment-details"
+          role="region"
+          aria-label="部署状态"
+          tabIndex={-1}
           title="部署状态"
           style={{ marginTop: 16 }}
           extra={
-            <Space>
+            <Space wrap>
               {statusLoading && <Spin size="small" />}
               <Button size="small" onClick={() => setDeploymentId(null)}>
                 收起详情
               </Button>
-              {(record?.status === 'pending_approval' || record?.status === 'approved') && (
+              {!unconfirmedWrite && (record?.status === 'pending_approval' || record?.status === 'approved') && (
                 <Popconfirm
                   title="取消部署"
                   description="取消后将释放该应用在此环境的在途互斥，确定取消？"
@@ -531,7 +558,20 @@ export default function DeploymentConsolePage() {
               style={{ marginBottom: 16 }}
             />
           )}
-          {status?.error && (
+          {unconfirmedWrite ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={status?.error ?? '本次写入结果待确认'}
+              description="核验只读取本次操作的回执，不重发请求；结果未确认前保留该应用在此环境的发布互斥。"
+              action={canVerifyWrite && !statusError && (
+                <Button size="small" disabled={statusLoading || confirmWriteMutation.isPending} onClick={() => setWriteEvidence({ id: deploymentId, reason: '' })}>
+                  核验发布回执
+                </Button>
+              )}
+              style={{ marginBottom: 16 }}
+            />
+          ) : status?.error && (
             <Alert type="warning" showIcon message={status.error} style={{ marginBottom: 16 }} />
           )}
           {awaitingApproval && (
@@ -594,6 +634,11 @@ export default function DeploymentConsolePage() {
                 <MetaItem label="开始时间" mono>
                   {record.started_at ? dayjs(record.started_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
                 </MetaItem>
+                {status?.applied_at && (
+                  <MetaItem label="写入确认时间" mono>
+                    {dayjs(status.applied_at).format('YYYY-MM-DD HH:mm:ss')}
+                  </MetaItem>
+                )}
                 <MetaItem label="结束时间" mono>
                   {record.finished_at
                     ? dayjs(record.finished_at).format('YYYY-MM-DD HH:mm:ss')
@@ -601,7 +646,7 @@ export default function DeploymentConsolePage() {
                 </MetaItem>
                 <MetaItem label="描述">{record.description || '-'}</MetaItem>
               </div>
-              {status?.argocd && (
+              {!unconfirmedWrite && status?.argocd && (
                 <Space style={{ margin: '16px 0 8px' }}>
                   <span>ArgoCD 实时状态：</span>
                   <StatusPill
@@ -631,7 +676,7 @@ export default function DeploymentConsolePage() {
               {record.status === 'failed' ? (
                 // 失败下钻：Pod 状态 / Warning 事件 / 日志原位展示，免去跳转历史页
                 <FailedDeploymentPanel deploymentId={record.id} />
-              ) : (
+              ) : !unconfirmedWrite && (
                 <Table<ResourceNode>
                   rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
                   size="small"
@@ -650,6 +695,37 @@ export default function DeploymentConsolePage() {
           )}
         </GlassCard>
       )}
+
+      <Modal
+        title="核验发布回执"
+        open={verifyWriteOpen}
+        okText="提交核验"
+        cancelText="取消"
+        confirmLoading={confirmWriteMutation.isPending}
+        closable={!confirmWriteMutation.isPending}
+        maskClosable={false}
+        cancelButtonProps={{ disabled: confirmWriteMutation.isPending }}
+        okButtonProps={{ disabled: !canSubmitWrite }}
+        onCancel={() => { if (!confirmWriteMutation.isPending) setWriteEvidence(null) }}
+        onOk={() => {
+          if (canSubmitWrite && writeEvidence && !confirmWriteMutation.isPending) {
+            confirmWriteMutation.mutate({ id: writeEvidence.id, reason: writeReason })
+          }
+        }}
+      >
+        <p>仅核验原发布请求的 ArgoCD 回执，不重发请求，也不直接标记发布成功。</p>
+        <Input.TextArea
+          aria-label="核验依据或工单编号"
+          placeholder="核验依据或工单编号（请勿填写凭据，最多 1000 字节）"
+          value={writeEvidence?.reason ?? ''}
+          onChange={(event) => {
+            const reason = event.target.value
+            setWriteEvidence((evidence) => evidence && { ...evidence, reason })
+          }}
+          disabled={confirmWriteMutation.isPending}
+          rows={2}
+        />
+      </Modal>
 
       <ProdDeployConfirmModal
         open={confirmOpen}
@@ -676,6 +752,8 @@ export default function DeploymentConsolePage() {
           deploymentId={deploymentId}
           open={diagnosis !== null}
           mode={diagnosis ?? 'logs'}
+          active={!!status?.record && deploymentActive(status.record.status)}
+          pipelineRunId={status?.record?.pipeline_run_id}
           onClose={() => setDiagnosis(null)}
         />
       )}

@@ -2,248 +2,211 @@ package service
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
+	"gorm.io/gorm"
 )
 
-// 3.4: started_at 已写、ArgoCD 镜像参数未写完成的窗口内，外部 sync 的旧
-// Healthy/Synced Webhook 不得直接收敛 success——收敛前比对 ArgoCD 应用
-// image.tag 参数与记录目标镜像，防止「目标镜像未部署即标成功」
-func TestWebhookSuccessRequiresTargetImageParam(t *testing.T) {
-	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
+func seedDeploymentSnapshot(t *testing.T, db *gorm.DB, record *model.DeploymentRecord, uid string, appliedAt *time.Time) {
+	t.Helper()
+	saved, err := repository.NewDeploymentRepository(db).FindByID(context.Background(), record.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	var paramTag atomic.Value
-	paramTag.Store("current")
-	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/v1/applications/") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		tag, _ := paramTag.Load().(string)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"metadata": map[string]any{"name": strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")},
-			"spec": map[string]any{
-				"source": map[string]any{
-					"repoURL": "https://git.example.com/config.git", "targetRevision": "master", "path": "templates/generic",
-					"helm": map[string]any{"parameters": []any{map[string]any{"name": "image.tag", "value": tag}}},
-				},
-			},
-			"status": map[string]any{
-				"health":  map[string]string{"status": "Healthy"},
-				"sync":    map[string]string{"status": "Synced"},
-				"summary": map[string]any{"images": []string{"registry.example.com/team/app:" + tag}},
-			},
+	target, err := deploymentObservationTarget(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.ArgoUID = uid
+	record.Target, record.Namespace, record.AppliedAt = &target, target.Namespace, appliedAt
+	if err := db.Model(record).Select("target", "namespace", "applied_at").Updates(record).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWebhookRequiresTargetSpecAndLiveImage(t *testing.T) {
+	db := testServiceDB(t)
+	for _, tc := range []struct {
+		health, terminal string
+	}{
+		{"Healthy", model.DeploymentStatusSuccess},
+		{"Degraded", model.DeploymentStatusFailed},
+	} {
+		t.Run(tc.health, func(t *testing.T) {
+			argo, keeper := newFakeArgoWriter(t, "current", tc.health, "Synced")
+			record := seedStartedFixture(t, db, argo.URL)
+			keeper.seedDeployment(t, db, record, "current", true)
+			seedDeploymentSnapshot(t, db, record, "uid-1", record.StartedAt)
+			svc := newPollingTestService(t, db, nil)
+			check := func(wantHandled bool, status string) {
+				t.Helper()
+				_, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName)
+				if err != nil || handled != wantHandled {
+					t.Fatalf("handled=%v, want %v: %v", handled, wantHandled, err)
+				}
+				if got := recordStatus(t, db, record.ID); got != status {
+					t.Fatalf("status=%s, want %s", got, status)
+				}
+			}
+			check(false, model.DeploymentStatusRunning)
+			keeper.setImageTag(t, record.ArgoCDApplicationName, "v2")
+			check(false, model.DeploymentStatusRunning)
+			keeper.setLiveTag("v2")
+			check(true, tc.terminal)
+			if got := keeper.readCount(); got != 3 {
+				t.Fatalf("每次观察只应回读一次 Application，实际 %d", got)
+			}
 		})
-	}))
-	t.Cleanup(argo.Close)
-
-	record := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", argo.URL, nil)
-	now := time.Now()
-	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID).
-		Updates(map[string]any{"image_tag": "v2", "started_at": &now}).Error; err != nil {
-		t.Fatal(err)
-	}
-	apps := repository.NewApplicationRepository(db)
-	envs := repository.NewEnvironmentRepository(db)
-	deploys := repository.NewDeploymentRepository(db)
-	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
-
-	// Argocd 应用 image.tag 仍为旧镜像（外部 sync 滞后窗口）：不得收敛 success
-	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || handled {
-		t.Fatalf("stale external sync must not converge success: handled=%v err=%v", handled, err)
-	}
-	saved, err := deploys.FindByID(context.Background(), record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Status != model.DeploymentStatusRunning {
-		t.Fatalf("record must stay running until target image deployed: %s", saved.Status)
-	}
-
-	// ArgoCD 参数写入目标镜像后，Healthy/Synced 正常收敛 success
-	paramTag.Store("v2")
-	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || !handled {
-		t.Fatalf("target image param must converge success: handled=%v err=%v", handled, err)
-	}
-	saved, err = deploys.FindByID(context.Background(), record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Status != model.DeploymentStatusSuccess {
-		t.Fatalf("record should converge success: %s", saved.Status)
 	}
 }
 
-// 3.4 补充回归：旧镜像仍在线且 Degraded 时，Degraded Webhook 不得归因尚未落地
-// 的目标部署（与轮询 A3 同口径：Degraded 仅在目标镜像到达后判失败）；
-// 目标镜像生效后的 Degraded 才收敛 failed
-func TestWebhookDegradedRequiresTargetImageParam(t *testing.T) {
+func TestWebhookSkipsUnappliedAndAmbiguousRecords(t *testing.T) {
 	db := testServiceDB(t)
-	// fake 初始旧镜像 current + Degraded：模拟「目标 v2 从未落地、旧镜像 Degraded」
-	argo, keeper := newFakeArgoWriter(t, "current", "Degraded", "Synced")
+	argo, keeper := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
 	record := seedStartedFixture(t, db, argo.URL)
-
-	apps := repository.NewApplicationRepository(db)
-	envs := repository.NewEnvironmentRepository(db)
-	deploys := repository.NewDeploymentRepository(db)
-	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
-
-	// ArgoCD image.tag 仍为旧镜像：Degraded Webhook 不得收敛 failed
-	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Degraded", "Synced"); err != nil || handled {
-		t.Fatalf("stale Degraded on old image must not converge failed: handled=%v err=%v", handled, err)
+	keeper.seedDeployment(t, db, record, "v2", true)
+	seedDeploymentSnapshot(t, db, record, "uid-1", nil)
+	svc := newPollingTestService(t, db, nil)
+	checkIgnored := func() {
+		t.Helper()
+		if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName); err != nil || handled {
+			t.Fatalf("Webhook 不应推进: handled=%v err=%v", handled, err)
+		}
+		if keeper.readCount() != 0 || recordStatus(t, db, record.ID) != model.DeploymentStatusRunning {
+			t.Fatal("Webhook 不应回读 ArgoCD 或改变在途记录")
+		}
 	}
-	saved, err := deploys.FindByID(context.Background(), record.ID)
-	if err != nil {
+	checkIgnored()
+	if err := db.Model(record).Update("applied_at", record.StartedAt).Error; err != nil {
 		t.Fatal(err)
 	}
-	if saved.Status != model.DeploymentStatusRunning {
-		t.Fatalf("record must stay running while old image Degraded: %s", saved.Status)
-	}
-
-	// 目标镜像 v2 生效（spec 参数与 live 镜像均已切换）后 Degraded：归因本次部署，收敛 failed
-	keeper.setImageTag("v2")
-	keeper.setLiveTag("v2")
-	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Degraded", "Synced"); err != nil || !handled {
-		t.Fatalf("Degraded after target image reached must converge failed: handled=%v err=%v", handled, err)
-	}
-	saved, err = deploys.FindByID(context.Background(), record.ID)
-	if err != nil {
+	otherArgo, otherKeeper := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
+	other := seedStartedFixture(t, db, otherArgo.URL)
+	if err := db.Model(other).Update("argocd_application_name", record.ArgoCDApplicationName).Error; err != nil {
 		t.Fatal(err)
 	}
-	if saved.Status != model.DeploymentStatusFailed {
-		t.Fatalf("record should converge failed after target image reached: %s", saved.Status)
+	checkIgnored()
+	if otherKeeper.readCount() != 0 || recordStatus(t, db, other.ID) != model.DeploymentStatusRunning {
+		t.Fatal("Webhook 不应选择另一个实例的同名记录")
 	}
 }
 
-// 3.5: 轮询超时即判 failed 停止跟踪后，集群实际收敛无对齐——reconciler 对
-// started_at 超过 pollTimeout+宽限仍 running 的记录按 ArgoCD 实际状态收敛：
-// 达到目标镜像且 Healthy/Synced 补收敛 success，其余收敛 failed，不可达跳过
+func TestWebhookRejectsDriftWithoutUnscopedFallback(t *testing.T) {
+	db := testServiceDB(t)
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"UID", func(app map[string]any) { app["metadata"].(map[string]any)["uid"] = "replacement" }},
+		{"Git 来源", func(app map[string]any) {
+			app["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = "other"
+		}},
+		{"目标集群", func(app map[string]any) {
+			app["spec"].(map[string]any)["destination"].(map[string]any)["server"] = "https://other.example"
+		}},
+		{"项目", func(app map[string]any) { app["spec"].(map[string]any)["project"] = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			argo, keeper := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
+			record := seedStartedFixture(t, db, argo.URL)
+			keeper.seedDeployment(t, db, record, "v2", true)
+			seedDeploymentSnapshot(t, db, record, "uid-1", record.StartedAt)
+			keeper.mu.Lock()
+			tc.change(keeper.apps[record.ArgoCDApplicationName])
+			keeper.mu.Unlock()
+			svc := newPollingTestService(t, db, nil)
+			if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName); err == nil || handled {
+				t.Fatalf("归属变化不得收敛: handled=%v err=%v", handled, err)
+			}
+			if keeper.readCount() != 1 || recordStatus(t, db, record.ID) != model.DeploymentStatusRunning {
+				t.Fatal("归属变化后只应回读一次，不得退回无项目查询")
+			}
+		})
+	}
+}
+
 func TestReconcileTimedOutDeployments(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}); err != nil {
-		t.Fatal(err)
-	}
-	var paramTag atomic.Value
-	paramTag.Store("v2")
-	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		tag, _ := paramTag.Load().(string)
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/v1/applications/") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"metadata": map[string]any{"name": strings.TrimPrefix(r.URL.Path, "/api/v1/applications/")},
-			"spec": map[string]any{
-				"source": map[string]any{
-					"repoURL": "https://git.example.com/config.git", "targetRevision": "master", "path": "templates/generic",
-					"helm": map[string]any{"parameters": []any{map[string]any{"name": "image.tag", "value": tag}}},
-				},
-			},
-			"status": map[string]any{
-				"health":  map[string]string{"status": "Healthy"},
-				"sync":    map[string]string{"status": "Synced"},
-				"summary": map[string]any{"images": []string{"registry.example.com/team/app:" + tag}},
-			},
-		})
+	argo, keeper := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
-	t.Cleanup(argo.Close)
+	t.Cleanup(unavailable.Close)
+	svc := newPollingTestService(t, db, nil)
+	svc.pollTimeout = 10 * time.Minute
 
-	apps := repository.NewApplicationRepository(db)
-	envs := repository.NewEnvironmentRepository(db)
-	deploys := repository.NewDeploymentRepository(db)
-	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
-
-	stale := time.Now().Add(-30 * time.Minute)
-	reached := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", argo.URL, nil)
-	notReached := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", argo.URL, nil)
-	unreachable := seedDeploymentFixture(t, db, model.DeploymentStatusRunning, "admin", "https://argo-unreachable.invalid", nil)
+	ctx := context.Background()
+	reached := seedStartedFixture(t, db, argo.URL)
+	keeper.seedDeployment(t, db, reached, "v2", true)
+	seedDeploymentSnapshot(t, db, reached, "uid-1", reached.StartedAt)
+	notReached := seedStartedFixture(t, db, argo.URL)
+	keeper.seedDeployment(t, db, notReached, "v3", true)
+	seedDeploymentSnapshot(t, db, notReached, "uid-2", notReached.StartedAt)
+	unreachable := seedStartedFixture(t, db, unavailable.URL)
+	seedDeploymentSnapshot(t, db, unreachable, "uid-unavailable", unreachable.StartedAt)
+	unapplied := seedStartedFixture(t, db, argo.URL)
+	seedDeploymentSnapshot(t, db, unapplied, "", nil)
+	for _, rec := range []*model.DeploymentRecord{reached, notReached, unreachable, unapplied} {
+		if err := db.Model(rec).Update("started_at", time.Now().Add(-11*time.Minute)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if recovered, expired, err := svc.SweepOrphanedDeployments(ctx); err != nil || recovered != 3 || expired != 1 {
+		t.Fatalf("应恢复三条新近确认的观察，只结束未确认且未派发的记录: recovered=%d expired=%d err=%v", recovered, expired, err)
+	}
+	if n, err := svc.ReconcileTimedOutDeployments(ctx); err != nil || n != 0 || keeper.readCount() != 0 {
+		t.Fatalf("宽限期内不应提前结束已写入的发布: n=%d err=%v", n, err)
+	}
 	for _, rec := range []*model.DeploymentRecord{reached, notReached, unreachable} {
-		if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", rec.ID).
-			Update("started_at", stale).Error; err != nil {
+		if got := recordStatus(t, db, rec.ID); got != model.DeploymentStatusRunning {
+			t.Fatalf("宽限期内应保持 running，实际 %s", got)
+		}
+		if err := db.Model(rec).Update("applied_at", time.Now().Add(-16*time.Minute)).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", reached.ID).
-		Update("image_tag", "v2").Error; err != nil {
-		t.Fatal(err)
+	if n, err := svc.ReconcileTimedOutDeployments(ctx); err != nil || n != 2 {
+		t.Fatalf("对账应推进两条有明确证据的记录: n=%d err=%v", n, err)
 	}
-	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", notReached.ID).
-		Update("image_tag", "v3").Error; err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := svc.ReconcileTimedOutDeployments(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
-	for name, want := range map[string]string{
-		reached.ID:     model.DeploymentStatusSuccess,
-		notReached.ID:  model.DeploymentStatusFailed,
-		unreachable.ID: model.DeploymentStatusRunning,
+	for id, want := range map[string]string{
+		reached.ID: model.DeploymentStatusSuccess, notReached.ID: model.DeploymentStatusFailed,
+		unreachable.ID: model.DeploymentStatusRunning, unapplied.ID: model.DeploymentStatusFailed,
 	} {
-		saved, err := deploys.FindByID(context.Background(), name)
-		if err != nil {
-			t.Fatal(err)
+		if got := recordStatus(t, db, id); got != want {
+			t.Fatalf("record %s=%s, want %s", id, got, want)
 		}
-		if saved.Status != want {
-			t.Fatalf("record %s reconciled to %s, want %s", saved.ID, saved.Status, want)
-		}
+	}
+	if keeper.writeCount() != 0 {
+		t.Fatal("超时观察不得重放外部写入")
 	}
 }
 
-// E5-4 发现 41 回归：image.tag 参数是平台自己写入的 spec，写入后 ArgoCD 有约
-// 20s 的陈旧窗口——status 仍是旧工作负载的 Healthy/Synced（summary 镜像未切换）。
-// 仅比对 spec 参数会在旧镜像上收敛 success（假成功）。收敛必须同时看到 live
-// 镜像列表（summary.images）里出现目标 tag
-func TestWebhookSuccessRequiresLiveTargetImage(t *testing.T) {
+func TestDeploymentStatusRejectsReplacementAfterCacheExpires(t *testing.T) {
 	db := testServiceDB(t)
-	// spec 已写 v2、live 仍是 current、陈旧 Healthy/Synced：复现假成功窗口
-	argo, keeper := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
-	keeper.setLiveTag("current")
+	argo, keeper := newFakeArgoWriter(t, "v3", "Healthy", "Synced")
 	record := seedStartedFixture(t, db, argo.URL)
-	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID).
-		Update("image_tag", "v2").Error; err != nil {
-		t.Fatal(err)
+	keeper.seedDeployment(t, db, record, "v3", true)
+	seedDeploymentSnapshot(t, db, record, "uid-1", record.StartedAt)
+	svc := newPollingTestService(t, db, nil)
+	svc.SetStatusCacheTTLForTest(0)
+	result, err := svc.GetDeploymentStatus(context.Background(), record.ID)
+	if err != nil || result.Error != "" || result.Argocd == nil || result.Argocd.Health != "Healthy" {
+		t.Fatalf("历史 tag 与当前 tag 不同仍应展示当前状态: %+v err=%v", result, err)
 	}
-
-	apps := repository.NewApplicationRepository(db)
-	envs := repository.NewEnvironmentRepository(db)
-	deploys := repository.NewDeploymentRepository(db)
-	svc := NewDeploymentService(apps, envs, deploys, DefaultArgoCDClientFactory, repository.NewApprovalRepository(db), nil, time.Hour)
-
-	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || handled {
-		t.Fatalf("stale live image must not converge success: handled=%v err=%v", handled, err)
+	keeper.mu.Lock()
+	keeper.apps[record.ArgoCDApplicationName]["metadata"].(map[string]any)["uid"] = "replacement"
+	keeper.mu.Unlock()
+	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName); !errors.Is(err, errDeploymentTargetDrift) || handled {
+		t.Fatalf("Webhook 应识别应用已替换: handled=%v err=%v", handled, err)
 	}
-	saved, err := deploys.FindByID(context.Background(), record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Status != model.DeploymentStatusRunning {
-		t.Fatalf("record must stay running until live image switches: %s", saved.Status)
-	}
-
-	// live 镜像切换到目标后，同一 Healthy/Synced 才收敛 success
-	keeper.setLiveTag("v2")
-	if _, handled, err := svc.HandleArgoCDStatusChange(context.Background(), record.ArgoCDApplicationName, "Healthy", "Synced"); err != nil || !handled {
-		t.Fatalf("live target image must converge success: handled=%v err=%v", handled, err)
-	}
-	saved, err = deploys.FindByID(context.Background(), record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Status != model.DeploymentStatusSuccess {
-		t.Fatalf("record should converge success: %s", saved.Status)
+	result, err = svc.GetDeploymentStatus(context.Background(), record.ID)
+	if err != nil || result.Error == "" || result.Argocd != nil || len(result.Resources) != 0 {
+		t.Fatalf("对象替换后不得返回旧快照: %+v err=%v", result, err)
 	}
 }

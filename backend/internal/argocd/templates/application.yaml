@@ -28,7 +28,7 @@ spec:
         - name: image.tag
           value: "{{ .ImageTag }}"
         {{- if .ImagePullSecret }}
-        - name: "imagePullSecrets[0].name"
+        - name: "imagePullSecrets[{{ .ImagePullSecretIndex }}].name"
           value: "{{ .ImagePullSecret }}"
         {{- end }}
         {{- if not .UseValuesReplicas }}

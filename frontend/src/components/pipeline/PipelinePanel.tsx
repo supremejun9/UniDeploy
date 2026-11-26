@@ -8,6 +8,7 @@ import {
   PartitionOutlined,
   ReloadOutlined,
   RocketOutlined,
+  RedoOutlined,
   FileTextOutlined,
 } from '@ant-design/icons'
 import {
@@ -115,9 +116,10 @@ interface PipelinePanelProps {
   applicationId: string
   applicationName?: string
   onDeploy?: () => void
+  showHistory?: boolean
 }
 
-export default function PipelinePanel({ applicationId, applicationName, onDeploy }: PipelinePanelProps) {
+export default function PipelinePanel({ applicationId, applicationName, onDeploy, showHistory = true }: PipelinePanelProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
@@ -146,11 +148,14 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     retry: false,
   })
   const pipeline = pipelineQuery.data
+  const invalidateRuns = () => queryClient.invalidateQueries({
+    predicate: ({ queryKey: [key] }) => key === 'pipeline-runs' || key === 'pipeline-runs-all',
+  })
 
   const runsQuery = useQuery({
     queryKey: ['pipeline-runs', applicationId, pipeline?.id],
     queryFn: () => listPipelineRuns({ pipeline_id: pipeline!.id, page: 1, page_size: 20 }),
-    enabled: !!pipeline,
+    enabled: showHistory && !!pipeline,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
@@ -211,14 +216,15 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         native_build_credential_ids: values.native_build_credential_ids ?? [],
         auto_trigger: values.auto_trigger ?? false,
       }),
-    onSuccess: async () => {
+    onSuccess: async (saved) => {
       message.success('流水线配置已保存')
       setConfigOpen(false)
       await queryClient.invalidateQueries({ queryKey: ['pipeline', applicationId] })
-      await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+      await invalidateRuns()
       if (canvasRedirectRef.current) {
         canvasRedirectRef.current = false
-        navigate(`/pipelines/dag/${pipeline?.id}/edit`)
+        // 首次配置时闭包里的 pipeline 仍为空，须用保存接口返回的记录
+        navigate(`/pipelines/dag/${saved.id}/edit`)
       }
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -237,7 +243,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       setLogsRun(run)
       setHighlightRunId(run.id)
       window.setTimeout(() => setHighlightRunId(null), 30000)
-      await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+      await invalidateRuns()
     },
     onError: async (error) => {
       // 触发失败：展示简短原因，并凭 run_id 直接打开对应失败记录
@@ -265,7 +271,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           created_at: now,
           updated_at: now,
         })
-        await queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+        await invalidateRuns()
         return
       }
       message.error(extractErrorMessage(error))
@@ -291,8 +297,9 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     setConfigOpen(true)
   }
 
-  const openTrigger = () => {
-    triggerForm.setFieldsValue({ params: [], branch_tag: undefined })
+  const openTrigger = (parameters: Record<string, string> = {}) => {
+    const { TAG: tag, ...params } = parameters
+    triggerForm.setFieldsValue({ params: recordToPairs(params), branch_tag: tag })
     setTriggerOpen(true)
   }
 
@@ -365,7 +372,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
     {
       title: '操作',
       key: 'actions',
-      width: 260,
+      width: 330,
       align: 'right',
       render: (_, record) => (
         <Space
@@ -387,6 +394,19 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             >
               查看 DAG
             </Button>
+          )}
+          {canTrigger && record.status === 'failed' && (
+            <Tooltip title="使用本次构建参数重新触发流水线">
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<RedoOutlined />}
+                onClick={() => openTrigger(record.parameters)}
+              >
+                重试
+              </Button>
+            </Tooltip>
           )}
           {canDeploy && record.status === 'success' && (
             <Tooltip title={onDeploy ? '前往部署模板，通过 GitOps 发布镜像' : '已构建产物可交付：前往部署控制台'}>
@@ -425,7 +445,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           <Button
             icon={<ReloadOutlined />}
             onClick={() => {
-              void queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+              void invalidateRuns()
               void pipelineQuery.refetch()
             }}
           >
@@ -442,7 +462,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
             </Button>
           )}
           {pipeline && canTrigger && (
-            <Button type="primary" icon={<CaretRightOutlined />} onClick={openTrigger}>
+            <Button type="primary" icon={<CaretRightOutlined />} onClick={() => openTrigger()}>
               立即构建
             </Button>
           )}
@@ -474,21 +494,23 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       ) : pipeline ? (
         <>
           <RulesBar pipeline={pipeline} />
-          <Table<PipelineRun>
-            rowKey="id"
-            size="middle"
-            columns={columns}
-            dataSource={runsQuery.data?.items ?? []}
-            loading={runsQuery.isFetching && !runsQuery.data}
-            scroll={{ x: 'max-content' }}
-            rowClassName={(r) => (r.id === highlightRunId ? 'pipeline-row-highlight' : '')}
-            pagination={{
-              pageSize: 20,
-              hideOnSinglePage: true,
-              showTotal: (t) => `共 ${t} 次构建`,
-            }}
-            locale={{ emptyText: <EmptyState description="暂无构建记录，点击右上角「立即构建」触发第一次构建" /> }}
-          />
+          {showHistory && (
+            <Table<PipelineRun>
+              rowKey="id"
+              size="middle"
+              columns={columns}
+              dataSource={runsQuery.data?.items ?? []}
+              loading={runsQuery.isFetching && !runsQuery.data}
+              scroll={{ x: 'max-content' }}
+              rowClassName={(r) => (r.id === highlightRunId ? 'pipeline-row-highlight' : '')}
+              pagination={{
+                pageSize: 20,
+                hideOnSinglePage: true,
+                showTotal: (t) => `共 ${t} 次构建`,
+              }}
+              locale={{ emptyText: <EmptyState description="暂无构建记录，点击右上角「立即构建」触发第一次构建" /> }}
+            />
+          )}
         </>
       ) : (
         <EmptyState description={emptyPipelineHint} />
@@ -532,7 +554,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
           run={logsRun}
           onClose={() => setLogsRun(null)}
           onRunUpdate={(updated) => {
-            void queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] })
+            void invalidateRuns()
             if (updated.status !== logsRun.status) {
               setLogsRun({ ...logsRun, ...updated })
             }
