@@ -1720,6 +1720,10 @@ button.ud-stat-inline:focus-visible {
   height: 100%;
   border-radius: 99px;
 }
+/* 暗色下 --ud-bg-subtle 与卡片底色过近，进度条 track 不可见 */
+:root[data-theme='dark'] .ud-resource-bar {
+  background: rgba(255, 255, 255, 0.1);
+}
 
 /* ---- 仪表盘重构：指标趋势徽标 ---- */
 .ud-metric-up {
