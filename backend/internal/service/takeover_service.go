@@ -267,6 +267,23 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 
 // runTask 后台逐项执行接管流水线
 func (s *TakeoverService) runTask(taskID string) {
+	// 后台 goroutine 不在 Gin Recovery 覆盖内，panic 会崩整个进程；
+	// 接管要消化集群返回的任意畸形 live 对象，兜底转错误并把任务置 failed
+	defer func() {
+		if r := recover(); r != nil {
+			logger.L.Error("接管任务 goroutine panic", zap.String("task_id", taskID), zap.Any("panic", r), zap.Stack("stack"))
+			persistCtx, persistCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer persistCancel()
+			if task, err := s.takeoverRepo.FindTaskByID(persistCtx, taskID); err == nil && task.Status == model.TakeoverStatusRunning {
+				now := time.Now()
+				task.Status = model.TakeoverStatusFailed
+				task.FinishedAt = &now
+				if err := s.takeoverRepo.SaveTask(persistCtx, task); err != nil {
+					logger.L.Error("接管任务收尾更新失败", zap.String("task_id", taskID), zap.Error(err))
+				}
+			}
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
@@ -654,6 +671,32 @@ type runSpec struct {
 // runItems 后台执行给定明细并维护任务计数与终态；completed 以 baseCompleted 为基数累计
 func (s *TakeoverService) runItems(spec runSpec) {
 	task, items, operator, options := spec.task, spec.items, spec.operator, spec.options
+	// panic 兜底：运行中明细与任务置 failed，不留悬挂 running（重试入口 go s.runItems 同样覆盖）
+	defer func() {
+		if r := recover(); r != nil {
+			logger.L.Error("接管执行 goroutine panic", zap.String("task_id", task.ID), zap.Any("panic", r), zap.Stack("stack"))
+			persistCtx, persistCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer persistCancel()
+			now := time.Now()
+			for i := range items {
+				item := &items[i]
+				if item.Status != model.TakeoverStatusRunning {
+					continue
+				}
+				item.Status = model.TakeoverStatusFailed
+				item.Error = fmt.Sprintf("接管执行异常终止: %v", r)
+				item.FinishedAt = &now
+				if err := s.takeoverRepo.SaveExecutionItem(persistCtx, item, model.TakeoverStatusRunning); err != nil {
+					logger.L.Error("接管明细收尾更新失败", zap.String("item_id", item.ID), zap.Error(err))
+				}
+			}
+			task.Status = model.TakeoverStatusFailed
+			task.FinishedAt = &now
+			if err := s.takeoverRepo.SaveTask(persistCtx, task); err != nil {
+				logger.L.Error("接管任务收尾更新失败", zap.String("task_id", task.ID), zap.Error(err))
+			}
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 

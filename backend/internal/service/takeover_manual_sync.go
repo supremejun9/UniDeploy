@@ -70,6 +70,17 @@ func takeoverSyncPreflight(ctx context.Context, client *argocd.Client, item *mod
 }
 
 func (s *TakeoverService) runItemSync(ctx context.Context, item model.TakeoverItem) {
+	// panic 兜底：同步状态置 failed，不留悬挂 running（回查 ArgoCD live 对象畸形字段可致 panic）
+	defer func() {
+		if r := recover(); r != nil {
+			logger.L.Error("接管同步 goroutine panic", zap.String("item_id", item.ID), zap.Any("panic", r), zap.Stack("stack"))
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer persistCancel()
+			if err := s.takeoverRepo.FinishItemSync(persistCtx, item.ID, item.SyncRequestID, model.TakeoverSyncRunning, model.TakeoverSyncFailed, fmt.Sprintf("同步过程异常终止: %v", r), nil); err != nil {
+				logger.L.Error("保存接管同步状态失败", zap.String("item_id", item.ID), zap.Error(err))
+			}
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	finish := func(status, message string, at *time.Time) {
