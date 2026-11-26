@@ -25,7 +25,7 @@
 ### 我能用它做什么
 
 - 扫描指定环境的全部存量 Deployment，自动识别哪些**可接管**（已被 ArgoCD 或其它控制器管理的会标灰）；
-- 自动把现网 Deployment 的配置（镜像、副本数、端口、环境变量、资源限额、探针、selector 附加标签……）**反推**成 Helm values（selector 不可变标签原样保留到 `selectorLabels`，保证接管后 ArgoCD 首次同步不会被 API server 以 selector immutable 拒绝）；
+- 自动把现网 Deployment 的配置（镜像、副本数、端口、环境变量、资源限额、探针、selector 附加标签、pod 模板注解、滚动发布参数……）**反推**成 Helm values（selector 不可变标签原样保留到 `selectorLabels`，Rancher workload selector 形态通过 `selectorOmitApp` 保证 selector 与现网逐键一致，接管后 ArgoCD 首次同步不会被 API server 以 selector immutable 拒绝；`checksum/*` 内容哈希注解在接管时自动登记 ArgoCD 差异免管）；
 - 预览反推结果并做**渲染一致性校验**：确认按这套配置渲染出来的应用与现网一致后，才会真正接管；
 - 接管先写入 GitOps 清单并创建 ArgoCD Application；核对差异后再由任务页手动确认同步。
 
