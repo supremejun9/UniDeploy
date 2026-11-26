@@ -212,6 +212,10 @@ type ApplicationSpec struct {
 	// ImagePullSecretIndex 拉取凭证注入的列表索引：取 values 既有 imagePullSecrets
 	// 列表长度（追加语义），避免 [0] 顶替应用原有第一项凭证
 	ImagePullSecretIndex int
+	// IgnoreDifferences ArgoCD 差异免管规则（spec.ignoreDifferences 原样透传）：
+	// 反推/种子模板无法复现的集群侧字段（如原 chart 的 checksum/* 注解）在此登记，
+	// 避免 ArgoCD 永久显示 drift。仅显式传入时渲染
+	IgnoreDifferences []map[string]any
 }
 
 func (c *Client) CreateApplication(ctx context.Context, spec ApplicationSpec) error {

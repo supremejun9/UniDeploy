@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
 
 	"github.com/unideploy/unideploy/internal/argocd"
 )
@@ -38,6 +42,8 @@ type ArgoAppConfig struct {
 	// ValuesPath 应用 values 在模板仓中的路径（apps/<env>/<app>/values.yaml）
 	ValuesPath string
 	ItemID     string
+	// IgnoreDifferences ArgoCD 差异免管规则（如 checksum/* 注解），空值不渲染
+	IgnoreDifferences []map[string]any
 }
 
 // RenderTakeoverApplication 渲染接管 Application manifest（确定性：同配置同输出）。
@@ -63,6 +69,7 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 		DestinationServer:    "https://kubernetes.default.svc",
 		DestinationNamespace: cfg.DestinationNamespace,
 		Takeover:             true,
+		IgnoreDifferences:    cfg.IgnoreDifferences,
 	})
 	if err != nil {
 		return nil, err
@@ -80,6 +87,31 @@ func RenderTakeoverApplication(cfg ArgoAppConfig) (map[string]any, error) {
 		labels[LabelTakeoverItem] = cfg.ItemID
 	}
 	return manifest, nil
+}
+
+// ChecksumIgnoreDifferences 对现网 pod 模板上的 checksum/* 注解生成 ArgoCD 差异免管：
+// 反推模板无法复现原 chart 的内容哈希注解（随 ConfigMap 变化），快照渲染必漂移。
+// jsonPointer 逐键精确免管（/ 转义为 ~1）；键集合取自接管时刻现网快照，
+// 注册后新出现的 checksum 键不在免管范围（seed 模板本就不产生该类注解）
+func ChecksumIgnoreDifferences(d *appsv1.Deployment) []map[string]any {
+	if d == nil {
+		return nil
+	}
+	var pointers []string
+	for k := range d.Spec.Template.Annotations {
+		if strings.HasPrefix(k, "checksum/") {
+			pointers = append(pointers, "/spec/template/metadata/annotations/"+strings.ReplaceAll(k, "/", "~1"))
+		}
+	}
+	if len(pointers) == 0 {
+		return nil
+	}
+	sort.Strings(pointers)
+	return []map[string]any{{
+		"group":        "apps",
+		"kind":         "Deployment",
+		"jsonPointers": pointers,
+	}}
 }
 
 // ArgoAppManager 接管所需 ArgoCD 能力抽象（argocd.Client 适配，测试用替身）

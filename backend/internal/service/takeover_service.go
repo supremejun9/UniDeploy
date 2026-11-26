@@ -449,6 +449,7 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 			Name: item.ArgoCDAppName, Project: item.ArgoProject, SystemNamespace: "argocd",
 			DestinationNamespace: item.Namespace, RepoURL: item.RepoURL, Branch: item.Revision,
 			TemplateName: item.Template, AppName: item.AppName, ValuesPath: item.ValuesPath, ItemID: item.ID,
+			IgnoreDifferences: takeover.ChecksumIgnoreDifferences(target.Deployment),
 		})
 		live, err := client.GetApplicationInProject(ctx, item.ArgoCDAppName, item.ArgoProject)
 		if err == nil {
