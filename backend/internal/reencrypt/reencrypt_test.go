@@ -215,3 +215,206 @@ func TestDryRunDoesNotWrite(t *testing.T) {
 		t.Fatalf("dry-run 不得写库: got %q err=%v", got, err)
 	}
 }
+
+// 缺参守卫：密钥空白直接报错，不触库（db 为 nil 也不得 panic）
+func TestMissingKeysRejected(t *testing.T) {
+	if _, err := Run(nil, "  ", reencryptNewKey, false); err == nil {
+		t.Fatal("空旧密钥应报错")
+	}
+	if _, err := Run(nil, reencryptOldKey, "", false); err == nil {
+		t.Fatal("空新密钥应报错")
+	}
+}
+
+// environments 两加密列轮换 + 历史明文行由新密钥补加密（decryptField 明文透传语义）
+func TestRunRotatesEnvironmentsAndUpgradesPlaintext(t *testing.T) {
+	db := reencryptTestDB(t)
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	kubeconfig := "apiVersion: v1\nclusters:\n- cluster: {server: https://k8s.example}"
+	token := "argocd-jwt-token"
+	env := &model.Environment{
+		Name: "rot-env-" + uuid.NewString()[:8], K8sClusterURL: "https://k8s.example",
+		K8sKubeconfig: kubeconfig, ArgoCDURL: "https://argocd.example", ArgoCDToken: token,
+		RegistryURL: "https://harbor.example.com",
+	}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatalf("种子环境写入失败: %v", err)
+	}
+	// 历史明文行（模型钩子前落库的形态）：轮换时必须被新密钥补加密
+	now := time.Now()
+	plainRow := map[string]any{
+		"id": uuid.NewString(), "name": "rot-env-plain-" + uuid.NewString()[:8],
+		"k8s_cluster_url": "https://k8s.example", "k8s_kubeconfig": "legacy-plain-kubeconfig",
+		"argocd_url": "https://argocd.example", "argocd_token": "legacy-plain-token",
+		"registry_url": "https://harbor.example.com", "created_at": now, "updated_at": now,
+	}
+	if err := db.Table("environments").Create(plainRow).Error; err != nil {
+		t.Fatalf("明文历史行写入失败: %v", err)
+	}
+
+	n, err := Run(db, reencryptOldKey, reencryptNewKey, false)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if n < 2 {
+		t.Fatalf("processed = %d, want >= 2（两行环境）", n)
+	}
+
+	if err := crypto.Init(reencryptNewKey); err != nil {
+		t.Fatalf("新密钥非法: %v", err)
+	}
+	var rotated []struct {
+		ID            string
+		K8sKubeconfig string `gorm:"column:k8s_kubeconfig"`
+		ArgoCDToken   string `gorm:"column:argocd_token"`
+	}
+	if err := db.Table("environments").Select("id", "k8s_kubeconfig", "argocd_token").
+		Where("id IN ?", []string{env.ID, plainRow["id"].(string)}).Scan(&rotated).Error; err != nil {
+		t.Fatalf("读回环境失败: %v", err)
+	}
+	want := map[string][2]string{
+		env.ID:              {kubeconfig, token},
+		plainRow["id"].(string): {"legacy-plain-kubeconfig", "legacy-plain-token"},
+	}
+	for _, r := range rotated {
+		if !crypto.IsEncrypted(r.K8sKubeconfig) || !crypto.IsEncrypted(r.ArgoCDToken) {
+			t.Errorf("环境 %s 轮换后应为密文形态", r.ID)
+		}
+		if gotKube, err := crypto.Decrypt(r.K8sKubeconfig); err != nil || gotKube != want[r.ID][0] {
+			t.Errorf("环境 %s kubeconfig 新密钥解密不匹配: got %q err=%v", r.ID, gotKube, err)
+		}
+		if gotTok, err := crypto.Decrypt(r.ArgoCDToken); err != nil || gotTok != want[r.ID][1] {
+			t.Errorf("环境 %s token 新密钥解密不匹配: got %q err=%v", r.ID, gotTok, err)
+		}
+	}
+}
+
+// system_settings JSONB 树：嵌套密文用新密钥重加密，明文字段/数组/标量原样保留
+func TestRunRotatesSystemSettingsTree(t *testing.T) {
+	db := reencryptTestDB(t)
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	encOld := func(s string) string {
+		c, err := crypto.EncryptIfPlain(s)
+		if err != nil {
+			t.Fatalf("旧密钥加密失败: %v", err)
+		}
+		return c
+	}
+	setting := &model.SystemSetting{Key: "rot-json-" + uuid.NewString()[:8], Value: model.JSONValue{
+		"ldap":    map[string]any{"url": "ldap://plain.example", "bindPassword": encOld("ldap-bind-secret")},
+		"servers": []any{"node-a", encOld("s3-access-key")},
+		"limits":  map[string]any{"retries": float64(3)},
+	}}
+	if err := db.Create(setting).Error; err != nil {
+		t.Fatalf("种子设置写入失败: %v", err)
+	}
+
+	if _, err := Run(db, reencryptOldKey, reencryptNewKey, false); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if err := crypto.Init(reencryptNewKey); err != nil {
+		t.Fatalf("新密钥非法: %v", err)
+	}
+	var raw struct {
+		Value model.JSONValue `gorm:"column:value"`
+	}
+	if err := db.Table("system_settings").Select("value").Where("key = ?", setting.Key).Scan(&raw).Error; err != nil {
+		t.Fatalf("读回设置失败: %v", err)
+	}
+	ldap := raw.Value["ldap"].(map[string]any)
+	if ldap["url"] != "ldap://plain.example" {
+		t.Errorf("明文字段不得被动加密: %v", ldap["url"])
+	}
+	if got, err := crypto.Decrypt(ldap["bindPassword"].(string)); err != nil || got != "ldap-bind-secret" {
+		t.Errorf("嵌套密文应可用新密钥解密: got %q err=%v", got, err)
+	}
+	servers := raw.Value["servers"].([]any)
+	if servers[0] != "node-a" {
+		t.Errorf("数组明文元素不得被动加密: %v", servers[0])
+	}
+	if got, err := crypto.Decrypt(servers[1].(string)); err != nil || got != "s3-access-key" {
+		t.Errorf("数组密文元素应可用新密钥解密: got %q err=%v", got, err)
+	}
+	if raw.Value["limits"].(map[string]any)["retries"] != float64(3) {
+		t.Error("数值标量不得被改写")
+	}
+}
+
+// pipeline_nodes.config 与 pipeline_run_nodes.config_snapshot：仅顶层 password/private_key
+// 参与轮换，其余键原样保留
+func TestRunRotatesNodeConfigTopLevelSecretsOnly(t *testing.T) {
+	db := reencryptTestDB(t)
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	// pipeline_nodes 外键链 application → pipeline → node，逐级种宿主
+	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}); err != nil {
+		t.Fatalf("迁移宿主表失败: %v", err)
+	}
+	app := &model.Application{Name: "rot-app-" + uuid.NewString()[:8], GitRepo: "https://git.example/demo.git", CreatedBy: "admin"}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("种子应用写入失败: %v", err)
+	}
+	pipeline := &model.Pipeline{ApplicationID: app.ID, Provider: model.PipelineProviderDAG}
+	if err := db.Create(pipeline).Error; err != nil {
+		t.Fatalf("种子流水线写入失败: %v", err)
+	}
+	node := &model.PipelineNode{
+		PipelineID: pipeline.ID, NodeName: "deploy-rot", NodeType: "deploy",
+		Config: model.JSONMap{"password": "db-password", "private_key": "", "image": "repo/app:v1"},
+	}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatalf("种子节点写入失败: %v", err)
+	}
+	run := &model.PipelineRun{PipelineID: pipeline.ID, Provider: model.PipelineProviderDAG, TriggeredBy: "admin"}
+	if err := db.AutoMigrate(&model.PipelineRun{}); err != nil {
+		t.Fatalf("迁移运行表失败: %v", err)
+	}
+	if err := db.Create(run).Error; err != nil {
+		t.Fatalf("种子运行写入失败: %v", err)
+	}
+	runNode := &model.PipelineRunNode{
+		RunID: run.ID, NodeID: node.ID, NodeName: "deploy-rot-run",
+		NodeType: "deploy", ConfigSnapshot: model.JSONMap{"password": "run-password"},
+	}
+	if err := db.Create(runNode).Error; err != nil {
+		t.Fatalf("种子运行节点写入失败: %v", err)
+	}
+
+	if _, err := Run(db, reencryptOldKey, reencryptNewKey, false); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if err := crypto.Init(reencryptNewKey); err != nil {
+		t.Fatalf("新密钥非法: %v", err)
+	}
+	var rawNode struct {
+		Config model.JSONMap `gorm:"column:config"`
+	}
+	if err := db.Table("pipeline_nodes").Select("config").Where("id = ?", node.ID).Scan(&rawNode).Error; err != nil {
+		t.Fatalf("读回节点失败: %v", err)
+	}
+	if got, err := crypto.Decrypt(rawNode.Config["password"].(string)); err != nil || got != "db-password" {
+		t.Errorf("节点 password 应可用新密钥解密: got %q err=%v", got, err)
+	}
+	if rawNode.Config["image"] != "repo/app:v1" {
+		t.Errorf("非敏感键不得被动加密: %v", rawNode.Config["image"])
+	}
+	if rawNode.Config["private_key"] != "" {
+		t.Errorf("空敏感键应保持空串: %v", rawNode.Config["private_key"])
+	}
+	var rawRun struct {
+		ConfigSnapshot model.JSONMap `gorm:"column:config_snapshot"`
+	}
+	if err := db.Table("pipeline_run_nodes").Select("config_snapshot").Where("id = ?", runNode.ID).Scan(&rawRun).Error; err != nil {
+		t.Fatalf("读回运行节点失败: %v", err)
+	}
+	if got, err := crypto.Decrypt(rawRun.ConfigSnapshot["password"].(string)); err != nil || got != "run-password" {
+		t.Errorf("快照 password 应可用新密钥解密: got %q err=%v", got, err)
+	}
+}
