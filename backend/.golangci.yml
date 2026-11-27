@@ -1,0 +1,12 @@
+version: "2"
+
+linters:
+  # 默认启用集合不变（errcheck/go vet/gosec/staticcheck 等按 v2 defaults），
+  # 此文件只做定向豁免与语法级排除，不改变检查集合
+  exclusions:
+    rules:
+      # G101 硬编码凭据误报：上下文键/常量名含 password、token、secret 等敏感词，
+      # 值本身非凭据（实证：internal/middleware/auth.go CtxUserRole 等）
+      - linters:
+          - gosec
+        text: "G101"
