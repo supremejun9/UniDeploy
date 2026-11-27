@@ -55,7 +55,7 @@ func NewStorage(backend string, storagePath string, s3Opts ...S3Options) (Storag
 		if root == "" {
 			root = "/var/lib/unideploy/artifacts"
 		}
-		if err := os.MkdirAll(root, 0o755); err != nil {
+		if err := os.MkdirAll(root, 0o750); err != nil {
 			return nil, fmt.Errorf("创建制品存储目录失败: %w", err)
 		}
 		return &LocalStorage{root: root}, nil
@@ -99,11 +99,12 @@ func (s *LocalStorage) Save(ctx context.Context, key string, r io.Reader) (int64
 	if err != nil {
 		return 0, "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
 		return 0, "", err
 	}
+	// 制品数据落盘 0600：目录 0750 + 文件仅属主可读，收紧默认权限
 	tmp := full + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, "", err
 	}
