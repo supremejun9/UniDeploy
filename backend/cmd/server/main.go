@@ -664,7 +664,8 @@ func main() {
 			mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 			mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 			logger.L.Info("pprof 诊断端口已启动", zap.String("addr", pprofAddr))
-			if err := http.ListenAndServe(pprofAddr, mux); err != nil {
+			server := &http.Server{Addr: pprofAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+			if err := server.ListenAndServe(); err != nil {
 				logger.L.Warn("pprof 服务退出", zap.Error(err))
 			}
 		}()
