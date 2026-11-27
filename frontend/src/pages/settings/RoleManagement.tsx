@@ -55,7 +55,7 @@ function PermissionMatrix({
   return (
     <div
       style={{
-        border: '1px solid #E2E8F0',
+        border: '1px solid var(--ud-border)',
         borderRadius: 12,
         overflow: 'hidden',
         fontSize: 12,
@@ -63,11 +63,11 @@ function PermissionMatrix({
     >
       <div
         style={{
-          background: '#F8FAFC',
+          background: 'var(--ud-bg-faint)',
           padding: '8px 16px',
           fontWeight: 700,
           color: ui.textSecondary,
-          borderBottom: '1px solid #E2E8F0',
+          borderBottom: '1px solid var(--ud-border)',
           display: 'flex',
           justifyContent: 'space-between',
         }}
@@ -88,7 +88,7 @@ function PermissionMatrix({
               justifyContent: 'space-between',
               padding: '10px 16px',
               background: idx % 2 === 1 ? 'var(--ud-bg-faint)' : 'var(--ud-glass-bg)',
-              borderTop: idx === 0 ? 'none' : '1px solid #F1F5F9',
+              borderTop: idx === 0 ? 'none' : '1px solid var(--ud-bg-subtle)',
             }}
           >
             <span style={{ width: 140, flexShrink: 0 }}>
