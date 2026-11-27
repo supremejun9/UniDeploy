@@ -404,8 +404,14 @@ function OverviewGroups({ overview }: { overview?: DashboardOverview }) {
             <div className="ud-ov-metric ud-ov-accent-success">
               <span className="ud-ov-label">部署成功率</span>
               <span className="ud-ov-value" data-testid="stat-value">
-                {o ? o.deployment_success_rate : '--'}
-                <span className="ud-ov-suffix">%</span>
+                {o?.deployment_success_rate != null ? (
+                  <>
+                    {o.deployment_success_rate}
+                    <span className="ud-ov-suffix">%</span>
+                  </>
+                ) : (
+                  '—'
+                )}
               </span>
             </div>
           </div>
@@ -423,8 +429,14 @@ function OverviewGroups({ overview }: { overview?: DashboardOverview }) {
             <div className="ud-ov-metric ud-ov-accent-success">
               <span className="ud-ov-label">构建成功率</span>
               <span className="ud-ov-value" data-testid="stat-value">
-                {o ? o.build_success_rate : '--'}
-                <span className="ud-ov-suffix">%</span>
+                {o?.build_success_rate != null ? (
+                  <>
+                    {o.build_success_rate}
+                    <span className="ud-ov-suffix">%</span>
+                  </>
+                ) : (
+                  '—'
+                )}
               </span>
             </div>
             <div className="ud-ov-metric ud-ov-accent-neutral">
@@ -476,7 +488,7 @@ function EnvironmentPanel({
                 <div className="ud-environment-stats">
                   <span>{env.total_pods} pods</span>
                   <span>24h 部署 {env.deployments_last_24h}</span>
-                  <span>成功率 {env.deployment_success_rate}%</span>
+                  <span>成功率 {env.deployment_success_rate != null ? `${env.deployment_success_rate}%` : '—'}</span>
                 </div>
                 {env.degraded_apps > 0 && (
                   <div className="ud-environment-degraded">

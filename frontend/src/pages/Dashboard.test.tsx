@@ -60,10 +60,10 @@ const overviewData = {
   total_applications: 4,
   total_deployments_today: 0,
   deployments_yesterday: 0,
-  deployment_success_rate: 0,
+  deployment_success_rate: null,
   total_builds_today: 0,
   builds_yesterday: 0,
-  build_success_rate: 0,
+  build_success_rate: null,
   avg_deployment_duration: null,
   avg_build_duration: null,
 }
@@ -96,7 +96,7 @@ const devEnv: EnvironmentHealth = {
   cluster_status: 'healthy',
   total_pods: 435,
   deployments_last_24h: 0,
-  deployment_success_rate: 0,
+  deployment_success_rate: null,
   degraded_apps: 0,
 }
 
@@ -351,7 +351,8 @@ describe('DashboardPage EnvironmentPanel', () => {
     expect(screen.getByText('健康')).toBeInTheDocument()
     expect(screen.getByText('435 pods')).toBeInTheDocument()
     expect(screen.getByText('24h 部署 0')).toBeInTheDocument()
-    expect(screen.getByText('成功率 0%')).toBeInTheDocument()
+    // 24h 无部署 → 无样本语义「—」而非误导性 0%
+    expect(screen.getByText('成功率 —')).toBeInTheDocument()
     expect(screen.queryByText(/降级/)).not.toBeInTheDocument()
   })
 

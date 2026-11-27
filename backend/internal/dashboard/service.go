@@ -61,15 +61,16 @@ func NewService(db *gorm.DB, envs *repository.EnvironmentRepository) *Service {
 }
 
 type OverviewResult struct {
-	TotalApplications     int64   `json:"total_applications"`
-	TotalDeploymentsToday int64   `json:"total_deployments_today"`
-	DeploymentsYesterday  int64   `json:"deployments_yesterday"`
-	DeploymentSuccessRate float64 `json:"deployment_success_rate"`
-	TotalBuildsToday      int64   `json:"total_builds_today"`
-	BuildsYesterday       int64   `json:"builds_yesterday"`
-	BuildSuccessRate      float64 `json:"build_success_rate"`
-	AvgDeploymentDuration *int    `json:"avg_deployment_duration"`
-	AvgBuildDuration      *int    `json:"avg_build_duration"`
+	TotalApplications     int64 `json:"total_applications"`
+	TotalDeploymentsToday int64 `json:"total_deployments_today"`
+	DeploymentsYesterday  int64 `json:"deployments_yesterday"`
+	// 成功率无样本（无终态记录）时为 null，前端显示「—」而非误导性 0%
+	DeploymentSuccessRate *float64 `json:"deployment_success_rate"`
+	TotalBuildsToday      int64    `json:"total_builds_today"`
+	BuildsYesterday       int64    `json:"builds_yesterday"`
+	BuildSuccessRate      *float64 `json:"build_success_rate"`
+	AvgDeploymentDuration *int     `json:"avg_deployment_duration"`
+	AvgBuildDuration      *int     `json:"avg_build_duration"`
 }
 
 type ActivityItem struct {
@@ -93,9 +94,10 @@ type EnvironmentHealth struct {
 	Environment           string  `json:"environment"`
 	IsActive              bool    `json:"is_active"`
 	ClusterStatus         string  `json:"cluster_status"`
-	TotalPods             int     `json:"total_pods"`
-	DeploymentsLast24h    int64   `json:"deployments_last_24h"`
-	DeploymentSuccessRate float64 `json:"deployment_success_rate"`
+	TotalPods          int      `json:"total_pods"`
+	DeploymentsLast24h int64    `json:"deployments_last_24h"`
+	// 24h 无部署时为 null，前端显示「—」
+	DeploymentSuccessRate *float64 `json:"deployment_success_rate"`
 	DegradedApps          int     `json:"degraded_apps"`
 	// DegradedAppNames Degraded 应用的平台名（ArgoCD 应用名剥去 -{env} 后缀映射）
 	DegradedAppNames []string `json:"degraded_app_names,omitempty"`
@@ -198,13 +200,15 @@ func (s *Service) Overview(ctx context.Context) (*OverviewResult, error) {
 	return result, nil
 }
 
-// successRateCounts 成功率 = success / (success + failed + rollback + aborted)
-func successRateCounts(success, failed, rollback, aborted int64) float64 {
+// successRateCounts 成功率 = success / (success + failed + rollback + aborted)；
+// 无样本返回 nil（前端显示「—」），避免空窗口显示误导性 0%
+func successRateCounts(success, failed, rollback, aborted int64) *float64 {
 	denominator := success + failed + rollback + aborted
 	if denominator == 0 {
-		return 0
+		return nil
 	}
-	return round1(float64(success) / float64(denominator) * 100)
+	rate := round1(float64(success) / float64(denominator) * 100)
+	return &rate
 }
 
 // avgDurationSeconds AVG 秒数四舍五入为整数；NULL（窗口内无时长数据）返回 nil
@@ -311,7 +315,8 @@ func (s *Service) Environments(ctx context.Context) ([]EnvironmentHealth, error)
 			if st, ok := statByEnv[env.ID]; ok {
 				health.DeploymentsLast24h = st.Total
 				if st.Total > 0 {
-					health.DeploymentSuccessRate = round1(float64(st.Success) / float64(st.Total) * 100)
+					rate := round1(float64(st.Success) / float64(st.Total) * 100)
+					health.DeploymentSuccessRate = &rate
 				}
 			}
 			health.TotalPods = s.podCount(ctx, &env)

@@ -2,10 +2,11 @@ export interface DashboardOverview {
   total_applications: number
   total_deployments_today: number
   deployments_yesterday: number
-  deployment_success_rate: number
+  /** 无终态样本时为 null（显示「—」） */
+  deployment_success_rate: number | null
   total_builds_today: number
   builds_yesterday: number
-  build_success_rate: number
+  build_success_rate: number | null
   avg_deployment_duration: number | null
   avg_build_duration: number | null
 }
@@ -34,7 +35,8 @@ export interface EnvironmentHealth {
   cluster_status: 'healthy' | 'unhealthy' | 'unknown'
   total_pods: number
   deployments_last_24h: number
-  deployment_success_rate: number
+  /** 24h 无部署时为 null（显示「—」） */
+  deployment_success_rate: number | null
   degraded_apps: number
   /** Degraded 应用的平台应用名（拓扑节点红点标记） */
   degraded_app_names?: string[]
