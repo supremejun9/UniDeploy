@@ -4,7 +4,7 @@
 
 ## 1. 设计基调
 
-**clean cloud-native**：纯白页面底、实色白卡 + slate 细边撑边界（不用重毛玻璃）、600 档 Tailwind 语义色降饱和、文本三档（slate-900/500/400）。阴影只用 slate 双层（近距 shadow-sm + 远距软阴影），不染品牌色。
+**clean cloud-native**：纯白页面底、实色白卡 + slate 细边撑边界（不用重毛玻璃）、600 档 Tailwind 语义色降饱和、文本三档（slate-900/600/500）。阴影只用 slate 双层（近距 shadow-sm + 远距软阴影），不染品牌色。
 
 ## 2. 语义色（colors，[tokens.ts:23-38](src/theme/tokens.ts#L23)）
 
@@ -15,7 +15,7 @@
 | `warning` | `#D97706`（amber-600） | 警告 / aborted |
 | `error` | `#E11D48`（rose-600） | 失败态；加深边框用 `rose.700 #BE123C` |
 | `neutral` | slate-500 | 中性状态 |
-| 文本三档 | slate-900 / 500 / 400 | 标题 / 正文 / 辅助 |
+| 文本三档 | slate-900 / 600 / 500 | 标题 / 正文 / 辅助（白底对比度均 ≥ 4.5:1） |
 
 灰阶一律引用 `slate` 常量（Tailwind 原值），禁止手写 `#666` 类硬编码。
 
@@ -38,7 +38,7 @@
 | `PageHeader` | 页面标题 + 副标题 + 右侧操作区的标准页头 |
 | `GlassCard` | 实色白卡容器（slate-200/80 细边），页面主体区块统一用它 |
 | `StatusPill` | 状态胶囊（消费语义色令牌） |
-| `GradientButton` | 品牌渐变主按钮（页面唯一主 CTA，勿多处堆叠） |
+| `PrimaryButton` | 品牌主色主按钮（页面唯一主 CTA，勿多处堆叠） |
 | `DisabledWithReason` | 禁用态包裹器：禁用 + Tooltip 说明原因（权限/依赖缺失场景必用） |
 | `RelativeTime` | 相对时间显示（统一刷新节奏） |
 | `StatCard` | 仪表盘统计卡 |

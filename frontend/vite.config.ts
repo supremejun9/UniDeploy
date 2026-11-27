@@ -48,12 +48,13 @@ export default defineConfig({
         // 类型定义与纯常量不可执行
         'src/types/**',
       ],
-      // 评测 P2-4：先落 40% 起步门禁（当前覆盖未精确盘点，待确认后逐季收紧）
+      // 覆盖率门禁：基于全量实测（语句/行 74.7%、分支 82.7%、函数 60.5%）收紧，
+      // 各维度保留约 4–7 个百分点缓冲，防止覆盖率无声下滑
       thresholds: {
-        statements: 40,
-        branches: 40,
-        functions: 40,
-        lines: 40,
+        statements: 70,
+        branches: 75,
+        functions: 55,
+        lines: 70,
       },
     },
   },

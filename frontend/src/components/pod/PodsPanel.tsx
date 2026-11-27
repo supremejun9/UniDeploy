@@ -268,6 +268,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
                   ? 'Pod 列表加载失败，请检查环境 K8s 连接'
                   : '当前筛选条件下没有 Pod'
               }
+        kind="detail"
             />
           ),
         }}

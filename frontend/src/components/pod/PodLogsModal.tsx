@@ -8,7 +8,7 @@ import { extractErrorMessage } from '../../api/client'
 import LogViewer from '../LogViewer'
 import type { LogViewerHandle } from '../LogViewer'
 import StatusPill from '../ui/StatusPill'
-import { colors, fontMono, ui } from '../../theme/tokens'
+import { colors, fontMono, hexToRgba, ui } from '../../theme/tokens'
 import type { PodSummary } from '../../types/pod'
 import type { PodEvent } from '../../api/deployments'
 
@@ -177,7 +177,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
               gap: 8,
               flexWrap: 'wrap',
               padding: '10px 16px',
-              borderBottom: '1px solid #F1F5F9',
+              borderBottom: '1px solid var(--ud-border)',
               flexShrink: 0,
             }}
           >
@@ -248,8 +248,8 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
                 margin: '12px 16px 0',
                 flexShrink: 0,
                 padding: 12,
-                background: 'rgba(225, 29, 72, 0.08)',
-                border: '1px solid rgba(225, 29, 72, 0.3)',
+                background: hexToRgba(colors.error, 0.08),
+                border: `1px solid ${hexToRgba(colors.error, 0.3)}`,
                 borderRadius: 12,
               }}
             >
@@ -300,7 +300,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
               alignItems: 'center',
               gap: 12,
               padding: '8px 16px',
-              borderTop: '1px solid #F1F5F9',
+              borderTop: '1px solid var(--ud-border)',
               flexShrink: 0,
             }}
           >

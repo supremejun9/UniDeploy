@@ -78,7 +78,7 @@ describe('MainLayout', () => {
     expect(screen.getByTestId('page-title')).toHaveTextContent('abc')
   })
 
-  it('窄屏下 Sider 强制折叠（响应式收起保留）', () => {
+  it('窄屏下导航收进抽屉，汉堡键可打开并展示菜单', async () => {
     const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
       matches: query.includes('max-width'),
       media: query,
@@ -91,26 +91,11 @@ describe('MainLayout', () => {
     }))
     try {
       const { container } = renderLayout()
-      expect(container.querySelector('.ant-layout-sider-collapsed')).toBeInTheDocument()
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it('窄屏下 Menu 同步折叠态（inlineCollapsed 与 Sider 一致）', () => {
-    const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
-      matches: query.includes('max-width'),
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }))
-    try {
-      const { container } = renderLayout()
-      expect(container.querySelector('.ant-menu-inline-collapsed')).toBeInTheDocument()
+      // 窄屏不再渲染恒为 0 宽的常驻 Sider，导航改由抽屉承载
+      expect(container.querySelector('.ant-layout-sider')).toBeNull()
+      await userEvent.click(screen.getByTestId('sider-toggle'))
+      await waitFor(() => expect(document.querySelector('.ant-drawer-open')).toBeInTheDocument())
+      expect((await screen.findAllByText('部署控制台')).length).toBeGreaterThan(0)
     } finally {
       spy.mockRestore()
     }

@@ -62,7 +62,7 @@ export default function DeploymentReleaseList({
             marginTop: 12,
           }}
         >
-          <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary, #94A3B8)' }}>
+          <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>
             仅展示最近 {records.length} 条
           </span>
           <Button type="link" size="small" onClick={() => navigate(`/records?${new URLSearchParams({

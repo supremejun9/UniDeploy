@@ -1,4 +1,4 @@
-// UniDeploy 浅色设计体系：白底紫色导航、白色卡片与蓝色操作强调。
+// UniDeploy 浅色设计体系：白底蓝色导航、白色卡片与蓝色操作强调。
 // 主题取色统一维护于此，并与 motion.css 的变量保持一致。
 
 // slate 灰阶（Tailwind 原值）：组件内不再散落硬编码灰系
@@ -14,20 +14,20 @@ export const slate = {
   900: '#0F172A',
 } as const
 
-// amber 深档：审批/中止等警告语义的边框与文字加深色
-export const amber = { 600: '#D97706', 700: '#B45309', 800: '#92400E' } as const
+// amber 档：审批/中止等警告语义的底色与加深文字
+export const amber = { 100: '#FEF3C7', 600: '#D97706', 700: '#B45309', 800: '#92400E' } as const
 
-// rose 深档：失败语义的边框与文字加深色（600 档即 colors.error 之外的一档）
-export const rose = { 700: '#BE123C' } as const
+// rose 档：失败语义的浅底与加深文字（600 档即 colors.error 之外的一档）
+export const rose = { 50: '#FEF2F2', 700: '#BE123C' } as const
 
 export const colors = {
   primary: '#2563EB',
   primarySecondary: '#1D4ED8',
   accent: '#1E40AF',
-  // 文本三档对齐 slate：900/500/400（clean cloud-native 规范）
+  // 文本三档对齐 slate：900/600/500（白底对比度均 ≥ 4.5:1，满足 WCAG AA 正文要求）
   textPrimary: slate[900],
-  textSecondary: slate[500],
-  textTertiary: slate[400],
+  textSecondary: slate[600],
+  textTertiary: slate[500],
   // 状态语义色对齐 Tailwind 系列：success=emerald-600 / warning=amber-600 / error=rose-600 /
   // running=blue-600 / neutral=slate-500，600 档降饱和
   success: '#059669',
@@ -35,6 +35,13 @@ export const colors = {
   warning: '#D97706',
   error: '#E11D48',
   neutral: slate[500],
+} as const
+
+// 暗色文本三档：与 motion.css :root[data-theme='dark'] 对齐，深底对比度均满足 AA
+export const darkText = {
+  primary: '#E2E8F0',
+  secondary: '#94A3B8',
+  tertiary: '#7D8CA3',
 } as const
 
 export const sidebar = {

@@ -54,7 +54,7 @@ export default function OAuthCallbackPage() {
           message="SSO 登录失败"
           description={error}
           action={
-            <Button type="primary" size="small" href="/login">
+            <Button type="primary" size="small" onClick={() => navigate('/login')}>
               返回登录
             </Button>
           }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import OAuthCallbackPage from './OAuthCallbackPage'
 import { fetchProfile } from '../api/auth'
 import { useAuthStore } from '../stores/authStore'
@@ -43,7 +44,14 @@ describe('OAuthCallbackPage', () => {
     expect(window.location.hash).toBe('')
     // 失败路径不调用 profile
     expect(mockedProfile).not.toHaveBeenCalled()
-    expect(screen.getByRole('link', { name: '返回登录' })).toHaveAttribute('href', '/login')
+    expect(screen.getByRole('button', { name: '返回登录' })).toBeInTheDocument()
+  })
+
+  it('失败后点击返回登录走 SPA 跳转', async () => {
+    setFragment('#error=access_denied')
+    renderAt('/oauth/callback')
+    await userEvent.click(await screen.findByRole('button', { name: '返回登录' }))
+    expect(await screen.findByText('登录页')).toBeInTheDocument()
   })
 
   it('成功路径：profile 落库并跳转仪表盘', async () => {

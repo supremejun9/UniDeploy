@@ -1,14 +1,16 @@
 /* frontend/src/theme/motion.css
-   白底紫色导航与浅色卡片体系：CSS 变量、页面基底、实色卡片工具类、动效 keyframes。
+   白底蓝色导航与浅色卡片体系：CSS 变量、页面基底、实色卡片工具类、动效 keyframes。
    选择器全部收敛在本文件，业务代码只允许引用工具类，不允许手写主题样式。 */
 
 :root {
+  /* 原生控件/滚动条跟随主题，避免暗色下仍是浅色 */
+  color-scheme: light;
   --ud-primary: #2563eb;
   --ud-primary-secondary: #1d4ed8;
   --ud-accent: #1e40af;
   --ud-text-primary: #0f172a;
-  --ud-text-secondary: #64748b;
-  --ud-text-tertiary: #94a3b8;
+  --ud-text-secondary: #475569;
+  --ud-text-tertiary: #64748b;
   --ud-success: #059669;
   --ud-running: #2563eb;
   --ud-warning: #d97706;
@@ -41,6 +43,10 @@
   --ud-border-soft: #eef2f6;
   --ud-border-strong: #cbd5e1;
   --ud-text-secondary-hover: #334155;
+  /* 信息提示条：浅蓝底 + 深蓝字（暗色下换低饱和蓝底与亮蓝字） */
+  --ud-info-soft: #eff6ff;
+  --ud-info-border: #dbeafe;
+  --ud-info-text: #1e40af;
   /* color-mix 混合基底：浅色混白、暗色混深底（icon 圆底/行 hover 等） */
   --ud-mix-base: #ffffff;
   --ud-scrollbar: #d4d4d8;
@@ -52,37 +58,50 @@
   --ud-chip-border: rgba(226, 232, 240, 0.9);
 }
 
-/* ---- 暗黑模式（P1-5）：html[data-theme='dark'] 时全量互换表面与文本档 ---- */
+/* ---- 暗黑模式：中性灰底 + 蓝色点缀（GitHub / Vercel 风格）---- */
+/* 所有表面 token 用 neutral gray（hue≈0），品牌蓝只留在：主按钮、sidebar 选中态、链接、running 状态 */
 :root[data-theme='dark'] {
-  --ud-text-primary: #e2e8f0;
-  --ud-text-secondary: #94a3b8;
-  --ud-text-tertiary: #64748b;
-  --ud-neutral: #94a3b8;
-  --ud-sidebar-start: #101a2e;
-  --ud-sidebar-end: #101a2e;
-  --ud-sidebar-selected: rgba(37, 99, 235, 0.22);
-  --ud-sidebar-hover: #1e293b;
-  --ud-sidebar-text: #94a3b8;
-  --ud-glass-bg: #1a2438;
-  --ud-glass-border: rgba(51, 65, 85, 0.7);
+  color-scheme: dark;
+  /* 文本三档：neutral 灰，对比度满足 AA */
+  --ud-text-primary: #e5e5e5;
+  --ud-text-secondary: #a3a3a3;
+  --ud-text-tertiary: #737373;
+  --ud-text-secondary-hover: #d4d4d4;
+  /* 信息提示条：保留低饱和蓝底（语义色，非界面底色） */
+  --ud-info-soft: rgba(59, 130, 246, 0.12);
+  --ud-info-border: rgba(59, 130, 246, 0.3);
+  --ud-info-text: #93c5fd;
+  --ud-neutral: #a3a3a3;
+  /* 侧边栏：中性灰，选中态蓝点缀 */
+  --ud-sidebar-start: #121212;
+  --ud-sidebar-end: #121212;
+  --ud-sidebar-selected: rgba(59, 130, 246, 0.18);
+  --ud-sidebar-hover: #1f1f1f;
+  --ud-sidebar-text: #a3a3a3;
+  /* 卡片/容器：中性灰 */
+  --ud-glass-bg: #1a1a1a;
+  --ud-glass-border: rgba(64, 64, 64, 0.7);
   --ud-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 16px rgba(0, 0, 0, 0.3);
   --ud-shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.45), 0 8px 24px rgba(0, 0, 0, 0.35);
-  --ud-bg-page: #0b1120;
-  --ud-page-gradient: linear-gradient(180deg, #0b1120 0%, #0b1120 100%);
-  --ud-bg-subtle: #1e293b;
-  --ud-bg-faint: #162032;
-  --ud-bg-hover-strong: #334155;
-  --ud-border: #2b3a55;
-  --ud-border-soft: #22304a;
-  --ud-border-strong: #475569;
-  --ud-text-secondary-hover: #cbd5e1;
-  --ud-mix-base: #0f172a;
-  --ud-scrollbar: #334155;
-  --ud-scrollbar-hover: #475569;
-  --ud-node-bg: rgba(26, 36, 56, 0.94);
-  --ud-node-bg-soft: rgba(26, 36, 56, 0.85);
-  --ud-chip-bg: rgba(30, 41, 59, 0.85);
-  --ud-chip-border: rgba(51, 65, 85, 0.9);
+  /* 页面主背景：中性黑灰 */
+  --ud-bg-page: #0a0a0a;
+  --ud-page-gradient: linear-gradient(180deg, #0a0a0a 0%, #0a0a0a 100%);
+  --ud-bg-subtle: #1f1f1f;
+  --ud-bg-faint: #171717;
+  --ud-bg-hover-strong: #2a2a2a;
+  /* 边框档位：纯灰 */
+  --ud-border: #262626;
+  --ud-border-soft: #1f1f1f;
+  --ud-border-strong: #3f3f3f;
+  /* color-mix 基底 */
+  --ud-mix-base: #141414;
+  --ud-scrollbar: #2e2e2e;
+  --ud-scrollbar-hover: #444444;
+  /* DAG 画布/胶囊：中性灰 */
+  --ud-node-bg: rgba(26, 26, 26, 0.94);
+  --ud-node-bg-soft: rgba(26, 26, 26, 0.85);
+  --ud-chip-bg: rgba(31, 31, 31, 0.85);
+  --ud-chip-border: rgba(64, 64, 64, 0.9);
 }
 
 /* ---- 页面基底：纯白大背景，白卡靠 slate 细边框与双层阴影区分轮廓 ---- */
@@ -505,19 +524,46 @@
   font-size: 16px;
 }
 .ud-sider.ant-menu .ant-menu-item-selected {
-  /* 原型：bg-blue-50 text-blue-600 font-bold */
-  color: var(--ud-sidebar-brand);
-  background: var(--ud-sidebar-selected);
-  font-weight: 700;
+  /* 选中态：左侧 2px 品牌蓝条 + 透明背景 + 文字加深（与 Menu token itemSelectedBg=transparent 配合）*/
+  color: var(--ud-text-primary);
+  background: transparent;
+  font-weight: 600;
+  position: relative;
+  /* antd 默认右侧 activeBar 不可见——把它藏掉 */
+  border-inline-end-width: 0 !important;
+}
+.ud-sider.ant-menu .ant-menu-item-selected::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 6px; bottom: 6px;
+  width: 2px;
+  background: var(--ud-primary);
+  border-radius: 2px;
 }
 .ud-sider.ant-menu .ant-menu-item:not(.ant-menu-item-selected):hover {
-  color: var(--ud-sidebar-text);
+  color: var(--ud-text-primary);
   background: var(--ud-sidebar-hover);
+}
+.ud-sider.ant-menu-inline-collapsed .ant-menu-item-selected::before {
+  /* collapsed 态下菜单项居中，左侧蓝条左移到 sider 边缘 */
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  bottom: auto;
+  height: 16px;
 }
 .ud-sider.ant-menu-inline-collapsed .ant-menu-item {
   margin-inline: 0;
   width: 100%;
   padding-inline: 15px;
+}
+
+/* 窄屏导航抽屉：与桌面 Sider 同底色、同内边距 */
+.ud-sider-drawer .ant-drawer-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: var(--ud-sidebar-start);
 }
 
 .ud-main-content {
@@ -926,12 +972,12 @@
 }
 
 /* 主按钮：纯主色更利落（渐变仅保留给品牌 mark 等点缀元素），压过 antd CSS-in-JS 的后置注入 */
-.ant-btn.ud-gradient-btn {
+.ant-btn.ud-primary-btn {
   background: var(--ud-primary);
 }
 
-.ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):hover,
-.ant-btn.ud-gradient-btn:not(:disabled):not(.ant-btn-disabled):focus-visible {
+.ant-btn.ud-primary-btn:not(:disabled):not(.ant-btn-disabled):hover,
+.ant-btn.ud-primary-btn:not(:disabled):not(.ant-btn-disabled):focus-visible {
   background: color-mix(in srgb, var(--ud-primary) 88%, #000);
 }
 
@@ -1084,20 +1130,9 @@
   flex-direction: column;
   gap: 20px;
 }
-.ud-dashboard-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin: 2px 0 4px;
-}
-.ud-dashboard-heading h1.ant-typography {
-  margin: 0 0 4px;
-  /* 页头标题对齐全局 18px（text-lg）尺度 */
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.2px;
+/* 页头间距交给 .ud-dashboard 的 gap，避免 PageHeader 自身外边距叠加 */
+.ud-dashboard > .ud-page-header {
+  margin-block-end: 0;
 }
 .ud-dashboard-refresh {
   display: flex;
@@ -1908,4 +1943,53 @@ button.ud-stat-inline:focus-visible {
   50% {
     box-shadow: 0 0 0 5px rgba(100, 116, 139, 0);
   }
+}
+
+/* ---- 登录页窄屏：上下堆叠、整体滚动 ----
+   必须置于本文件登录基础样式之后：index.css 的同类媒体查询会被这里的规则覆盖。
+   面板改 flex:none 按内容撑高，避免 flex:1 + 居中 + overflow:hidden 裁掉表单顶部。 */
+@media (max-width: 991px) {
+  .login-root {
+    flex-direction: column;
+    height: auto;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+
+  .login-brand {
+    flex: none;
+    padding: 28px 24px;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .login-brand .login-pipeline-card {
+    display: none;
+  }
+
+  .login-panel {
+    flex: none;
+    padding: 32px 24px 40px;
+    overflow: visible;
+  }
+}
+
+/* ============================================================
+   设置页 / 系统内 info 提示条：中性灰底 + 左侧 3px 品牌蓝条
+   antd 默认 Info 样式是饱和蓝半透明底（#EFF6FF / rgba(37,99,235,0.32) 边框），
+   在亮/暗两套主题上都扎眼。这里把 Alert type="info" 收敛成 info 不抢戏的风格。
+   success / warning / error 保留 antd 默认饱和色，只动 info。
+   ============================================================ */
+.ant-alert.ant-alert-info {
+  border-inline-start-width: 3px !important;
+  border-inline-start-color: var(--ud-primary) !important;
+}
+.ant-alert.ant-alert-info .ant-alert-message strong,
+.ant-alert.ant-alert-info .ant-alert-description strong {
+  color: var(--ud-text-primary);
+}
+
+/* 表格表头 padding 收紧——antd Table 5 无 headerPaddingBlock token，这里用 CSS 覆盖 */
+.ant-table-thead > tr > th {
+  padding-block: 9px !important;
 }

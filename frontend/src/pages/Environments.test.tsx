@@ -136,9 +136,11 @@ describe('环境页写操作按 environments:manage 禁用', () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
     renderPage()
+    // 先等数据行落地，再断言行内操作，避免接口回填慢于查询窗口
+    await screen.findByText('dev')
     expect(await screen.findByRole('button', { name: /测试连通/ })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: /编辑/ })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: /删除/ })).not.toBeDisabled()
+    expect(await screen.findByRole('button', { name: /编辑/ })).not.toBeDisabled()
+    expect(await screen.findByRole('button', { name: /删除/ })).not.toBeDisabled()
   })
 
   it('连通失败的长报错渲染为可换行红字，不用不换行的 Tag', async () => {

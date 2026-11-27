@@ -330,11 +330,11 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
             alignItems: 'flex-start',
             gap: 8,
             padding: '10px 12px',
-            background: '#EFF6FF',
-            border: '1px solid #DBEAFE',
+            background: 'var(--ud-info-soft)',
+            border: '1px solid var(--ud-info-border)',
             borderRadius: 12,
             fontSize: 12,
-            color: '#1E40AF',
+            color: 'var(--ud-info-text)',
           }}
         >
           <span style={{ fontWeight: 700, color: colors.primary }}>ⓘ</span>

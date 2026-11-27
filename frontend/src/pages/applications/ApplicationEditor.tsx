@@ -78,7 +78,7 @@ function SectionTitle({ index, title }: { index: string; title: string }) {
   return (
     <div
       style={{
-        borderBottom: '1px solid rgba(226, 232, 240, 0.8)',
+        borderBottom: '1px solid var(--ud-glass-border)',
         paddingBottom: 8,
         marginBottom: 20,
       }}

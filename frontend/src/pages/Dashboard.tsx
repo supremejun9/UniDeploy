@@ -43,6 +43,7 @@ import { PERM, hasPerm } from '../auth/permissions'
 import ResourceUsageCard from '../components/dashboard/ResourceUsageCard'
 import { formatDuration } from '../utils/format'
 import GlassCard from '../components/ui/GlassCard'
+import PageHeader from '../components/ui/PageHeader'
 import EmptyState from '../components/EmptyState'
 import RelativeTime from '../components/ui/RelativeTime'
 import Reveal from '../components/ui/Reveal'
@@ -159,26 +160,22 @@ export default function DashboardPage() {
 
   return (
     <div className="ud-dashboard">
-      <div className="ud-dashboard-heading">
-        <div>
-          <Typography.Title level={1}>仪表盘</Typography.Title>
-          <Typography.Text type="secondary">全环境发布状态与交付效能一览</Typography.Text>
-        </div>
-        <div className="ud-dashboard-refresh">
-          <span>自动刷新</span>
-          <Switch
-            size="small"
-            aria-label="自动刷新"
-            checked={autoRefresh}
-            onChange={setAutoRefresh}
-          />
-          <Button
-            aria-label="刷新仪表盘"
-            icon={<ReloadOutlined />}
-            onClick={refreshAll}
-          />
-        </div>
-      </div>
+      <PageHeader
+        title="仪表盘"
+        subtitle="全环境发布状态与交付效能一览"
+        extra={
+          <div className="ud-dashboard-refresh">
+            <span>自动刷新</span>
+            <Switch
+              size="small"
+              aria-label="自动刷新"
+              checked={autoRefresh}
+              onChange={setAutoRefresh}
+            />
+            <Button aria-label="刷新仪表盘" icon={<ReloadOutlined />} onClick={refreshAll} />
+          </div>
+        }
+      />
 
       <StatusHero
         environments={environmentsQuery.data}

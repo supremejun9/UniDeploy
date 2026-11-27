@@ -3,6 +3,7 @@ import { Tag, Typography } from 'antd'
 import GlassCard from '../../components/ui/GlassCard'
 import { CardTitle, CodeValue, InfoRow, TextValue, TimeValue } from './fields'
 import type { Application } from '../../types/application'
+import { colors } from '../../theme/tokens'
 
 // 镜像仓库类型 → 展示徽标文案
 const registryLabels: Record<string, string> = {
@@ -29,7 +30,7 @@ export default function BuildConfigCard({ app }: { app: Application }) {
 
   return (
     <GlassCard
-      title={<CardTitle icon={<CodeOutlined style={{ color: '#2F5BEA' }} />} text="构建配置" />}
+      title={<CardTitle icon={<CodeOutlined style={{ color: colors.primary }} />} text="构建配置" />}
       extra={
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           管理方式：{manageText}

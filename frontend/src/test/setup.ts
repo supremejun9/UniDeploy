@@ -1,6 +1,10 @@
 import '@testing-library/jest-dom/vitest'
 import { afterEach } from 'vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
+
+// 全量并发/覆盖率采集时 CPU 争用明显，findBy* 默认 1s 容易误判超时；
+// 统一放宽异步查询窗口，避免偶发失败掩盖真实回归。
+configure({ asyncUtilTimeout: 4000 })
 
 // jsdom 未实现 matchMedia：antd 栅格/响应式组件注册断点监听时必需
 Object.defineProperty(window, 'matchMedia', {

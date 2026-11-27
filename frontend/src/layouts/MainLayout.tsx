@@ -23,6 +23,7 @@ import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd
 import type { MenuProps } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { useIsMobile } from '../theme/hooks'
+import { amber } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -99,8 +100,8 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
                 justifyContent: 'center',
                 fontSize: 12,
                 fontWeight: 700,
-                background: '#FEF3C7',
-                color: '#B45309',
+                background: amber[100],
+                color: amber[700],
                 borderRadius: 999,
               }}
             >
@@ -143,8 +144,8 @@ function resolveTitle(pathname: string): string {
   return pageTitles[best] ?? 'UniDeploy'
 }
 
-// 窄屏判定复用 theme/hooks 的全站唯一断点 hook（<992px，与 Sider breakpoint="lg" 对齐）；
-// 受控 Sider 的响应式触发只回调 onCollapse，需 collapsed={collapsed || isMobile} 才能窄屏强制收起
+// 窄屏判定复用 theme/hooks 的全站唯一断点 hook（<992px）：
+// 窄屏导航改由 Drawer 承载，宽屏保留可折叠 Sider（64px 图标栏）
 
 // 画布类路由内容区不设 max-width（画布越大越好用），其余页面约束居中
 const FULL_BLEED_PREFIXES = ['/pipelines/dag', '/takeover/tasks']
@@ -204,10 +205,20 @@ export default function MainLayout() {
   const isMobile = useIsMobile()
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDER_COLLAPSE_KEY) === '1')
+  // 窄屏导航抽屉：与宽屏折叠偏好独立，避免移动端开关污染桌面记忆
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   // 折叠偏好持久化
   useEffect(() => {
     localStorage.setItem(SIDER_COLLAPSE_KEY, collapsed ? '1' : '0')
   }, [collapsed])
+  // 路由变化后收起移动端抽屉
+  useEffect(() => {
+    setMobileNavOpen(false)
+  }, [location.pathname])
+  // 切回宽屏时同步关闭抽屉，避免残留打开态在下次变窄时意外弹出
+  useEffect(() => {
+    if (!isMobile) setMobileNavOpen(false)
+  }, [isMobile])
 
   const [pwdOpen, setPwdOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
@@ -241,55 +252,76 @@ export default function MainLayout() {
   // 才能命中各自条目；根路径与菜单高亮一样归入仪表盘
   const pageTitle = resolveTitle(location.pathname === '/' ? '/dashboard' : location.pathname)
 
+  const brandBlock = (collapsedView: boolean) => (
+    <div className={`ud-sider-brand${collapsedView ? ' ud-sider-brand-collapsed' : ''}`}>
+      <span className="ud-brand-mark">U</span>
+      {!collapsedView && (
+        <div style={{ minWidth: 0 }}>
+          <Typography.Title
+            level={5}
+            className="ud-sider-wordmark"
+            style={{ margin: 0 }}
+            ellipsis
+          >
+            UniDeploy
+          </Typography.Title>
+          <div className="ud-sider-subtitle">CLOUD NATIVE PLATFORM</div>
+        </div>
+      )}
+    </div>
+  )
+
+  const menuBlock = (inlineCollapsed: boolean) => (
+    <Menu
+      mode="inline"
+      inlineCollapsed={inlineCollapsed}
+      className="ud-sider"
+      selectedKeys={[selectedKey]}
+      items={menuItems}
+      onClick={({ key }) => {
+        navigate(key)
+        setMobileNavOpen(false)
+      }}
+      style={{ background: 'transparent', borderInlineEnd: 'none', paddingInline: 12 }}
+    />
+  )
+
   return (
     <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">
-      <Sider
-        /* 原型：w-64（256px） */
-        width={256}
-        // 窄屏收起时完全隐藏（保留原 breakpoint 行为）；宽屏折叠为 64px 图标栏
-        collapsedWidth={isMobile ? 0 : 64}
-        collapsed={collapsed || isMobile}
-        breakpoint="lg"
-        onCollapse={(value, type) => {
-          // 窄屏响应式收起不写偏好（避免污染宽屏记忆），手动切换才持久化
-          if (type === 'clickTrigger') setCollapsed(value)
-        }}
-        trigger={null}
-        theme="light"
-        className="ud-sider-shell"
-        style={{
-          position: 'sticky',
-          top: 0,
-          height: '100vh',
-          overflow: 'auto',
-        }}
-      >
-        <div className={`ud-sider-brand${collapsed ? ' ud-sider-brand-collapsed' : ''}`}>
-          <span className="ud-brand-mark">U</span>
-          {!collapsed && (
-            <div style={{ minWidth: 0 }}>
-              <Typography.Title
-                level={5}
-                className="ud-sider-wordmark"
-                style={{ margin: 0 }}
-                ellipsis
-              >
-                UniDeploy
-              </Typography.Title>
-              <div className="ud-sider-subtitle">CLOUD NATIVE PLATFORM</div>
-            </div>
-          )}
-        </div>
-        <Menu
-          mode="inline"
-          inlineCollapsed={collapsed || isMobile}
-          className="ud-sider"
-          selectedKeys={[selectedKey]}
-          items={menuItems}
-          onClick={({ key }) => navigate(key)}
-          style={{ background: 'transparent', borderInlineEnd: 'none', paddingInline: 12 }}
-        />
-      </Sider>
+      {isMobile ? (
+        // 窄屏：导航收进抽屉，由 Header 汉堡键唤出（原实现恒为 0 宽且无法打开）
+        <Drawer
+          placement="left"
+          width={256}
+          open={mobileNavOpen}
+          onClose={() => setMobileNavOpen(false)}
+          closable={false}
+          rootClassName="ud-sider-drawer"
+          styles={{ header: { display: 'none' } }}
+        >
+          {brandBlock(false)}
+          {menuBlock(false)}
+        </Drawer>
+      ) : (
+        <Sider
+          /* 原型：w-64（256px） */
+          width={256}
+          collapsedWidth={64}
+          collapsed={collapsed}
+          trigger={null}
+          theme="light"
+          className="ud-sider-shell"
+          style={{
+            position: 'sticky',
+            top: 0,
+            height: '100vh',
+            overflow: 'auto',
+          }}
+        >
+          {brandBlock(collapsed)}
+          {menuBlock(collapsed)}
+        </Sider>
+      )}
       <Layout style={{ background: 'transparent' }}>
         <Header
           className="ud-glass-strong ud-header"
@@ -306,10 +338,19 @@ export default function MainLayout() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Button
               type="text"
-              aria-pressed={collapsed}
+              aria-pressed={isMobile ? mobileNavOpen : collapsed}
+              aria-label={isMobile ? '打开导航菜单' : collapsed ? '展开侧边栏' : '收起侧边栏'}
               data-testid="sider-toggle"
-              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={() => setCollapsed((v) => !v)}
+              icon={
+                (isMobile ? mobileNavOpen : !collapsed) ? (
+                  <MenuFoldOutlined />
+                ) : (
+                  <MenuUnfoldOutlined />
+                )
+              }
+              onClick={() =>
+                isMobile ? setMobileNavOpen((v) => !v) : setCollapsed((v) => !v)
+              }
             />
             {detailAppId ? (
               <nav
@@ -356,7 +397,7 @@ export default function MainLayout() {
                       padding: '0 5px',
                       borderRadius: 5,
                       border: '1px solid var(--ud-glass-border)',
-                      background: 'rgba(0, 0, 0, 0.03)',
+                      background: 'var(--ud-bg-faint)',
                       color: 'var(--ud-text-tertiary)',
                       lineHeight: '16px',
                     }}

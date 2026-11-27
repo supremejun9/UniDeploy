@@ -80,9 +80,10 @@ it('保存提交四个运行参数', async () => {
 it('恢复默认回填默认值需保存才生效', async () => {
   vi.mocked(getPlatformSettings).mockResolvedValue(view(true))
   show()
-  await waitFor(() => expect(spinners().length).toBe(4))
-  expect(spinners()[0]).toHaveValue('20')
+  await waitFor(() => expect(spinners()).toHaveLength(4))
+  // 等接口回填完成后断言，避免全量并发下仅以「出现 4 个输入框」作为就绪条件
+  await waitFor(() => expect(spinners()[0]).toHaveValue('20'))
   await userEvent.click(screen.getByRole('button', { name: /恢复默认/ }))
-  expect(spinners()[0]).toHaveValue('10')
+  await waitFor(() => expect(spinners()[0]).toHaveValue('10'))
   expect(updatePlatformSettings).not.toHaveBeenCalled()
 })

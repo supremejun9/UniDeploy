@@ -3,6 +3,7 @@ import { Typography } from 'antd'
 import GlassCard from '../../components/ui/GlassCard'
 import { CardTitle, CodeValue, InfoRow, TextValue } from './fields'
 import type { Application } from '../../types/application'
+import { pipelineNodeTypes } from '../../theme/tokens'
 
 interface GitOpsSourceCardProps {
   app: Application
@@ -28,7 +29,7 @@ export default function GitOpsSourceCard({ app, argocdUrl }: GitOpsSourceCardPro
 
   return (
     <GlassCard
-      title={<CardTitle icon={<BranchesOutlined style={{ color: '#9333EA' }} />} text="GitOps 配置" />}
+      title={<CardTitle icon={<BranchesOutlined style={{ color: pipelineNodeTypes.approval }} />} text="GitOps 配置" />}
       extra={
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           ArgoCD 项目：{argoProject || '-'}

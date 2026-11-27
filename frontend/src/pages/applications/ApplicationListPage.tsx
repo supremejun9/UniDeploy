@@ -14,10 +14,10 @@ import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
-import GradientButton from '../../components/ui/GradientButton'
+import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
-import { alpha, colors, fontMono, shadows, ui } from '../../theme/tokens'
+import { alpha, colors, fontMono, hexToRgba, rose, shadows, ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
@@ -372,9 +372,9 @@ export default function ApplicationListPage() {
               options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
             />
             <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
-            <GradientButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+            <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
               新建应用
-            </GradientButton>
+            </PrimaryButton>
         </Space>
       </div>      <Space wrap size={8} style={{ marginBottom: 16 }}>
         {STATUS_TABS.map((tab) => {
@@ -392,7 +392,7 @@ export default function ApplicationListPage() {
                 borderRadius: 8,
                 fontWeight: active ? 700 : 500,
                 borderColor: active ? tone : undefined,
-                background: active ? (tab.danger ? '#FEF2F2' : alpha.primarySoftBg) : undefined,
+                background: active ? (tab.danger ? rose[50] : alpha.primarySoftBg) : undefined,
                 color: tab.danger ? colors.error : active ? tone : ui.textSecondary,
               }}
             >
@@ -561,7 +561,7 @@ function ReadyCell({ app }: { app: Application }) {
             ...monoText,
             color: colors.error,
             fontWeight: 700,
-            background: 'rgba(220, 38, 38, 0.08)',
+            background: hexToRgba(colors.error, 0.08),
             padding: '2px 8px',
             borderRadius: 6,
           }}

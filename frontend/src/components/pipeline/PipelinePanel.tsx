@@ -477,7 +477,7 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
         <Skeleton active paragraph={{ rows: 4 }} />
       ) : pipelineQuery.isError ? (
         isNotFound(pipelineQuery.error) ? (
-          <EmptyState description={emptyPipelineHint} />
+          <EmptyState description={emptyPipelineHint} kind="dag" />
         ) : (
           <Alert
             type="error"
@@ -508,12 +508,12 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
                 hideOnSinglePage: true,
                 showTotal: (t) => `共 ${t} 次构建`,
               }}
-              locale={{ emptyText: <EmptyState description="暂无构建记录，点击右上角「立即构建」触发第一次构建" /> }}
+              locale={{ emptyText: <EmptyState description="暂无构建记录，点击右上角「立即构建」触发第一次构建" kind="dag" /> }}
             />
           )}
         </>
       ) : (
-        <EmptyState description={emptyPipelineHint} />
+        <EmptyState description={emptyPipelineHint} kind="dag" />
       )}
 
       <PipelineConfigModal

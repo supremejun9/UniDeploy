@@ -41,7 +41,7 @@ import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
 import EmptyState from '../components/EmptyState'
-import GradientButton from '../components/ui/GradientButton'
+import PrimaryButton from '../components/ui/PrimaryButton'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
@@ -105,7 +105,7 @@ export default function EnvironmentsPage() {
       // 失败信息（如 kubeconfig 报错）是长英文串，Tag 不换行会撑破弹窗，改块级红字
       const errMsg = (msg: string) => (
         <div
-          style={{ display: 'inline', color: 'var(--ud-error, #ff4d4f)', wordBreak: 'break-word' }}
+          style={{ display: 'inline', color: 'var(--ud-error)', wordBreak: 'break-word' }}
           role="alert"
         >
           <CloseCircleOutlined style={{ marginRight: 6 }} />
@@ -336,14 +336,14 @@ export default function EnvironmentsPage() {
             />
             <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
             {canManage ? (
-              <GradientButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 新建环境
-              </GradientButton>
+              </PrimaryButton>
             ) : (
               <DisabledWithReason reason="需要 environments:manage 权限">
-                <GradientButton icon={<PlusOutlined />} disabled>
+                <PrimaryButton icon={<PlusOutlined />} disabled>
                   新建环境
-                </GradientButton>
+                </PrimaryButton>
               </DisabledWithReason>
             )}
           </Space>

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { ConfigProvider, theme as antdTheme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { alpha, colors, fontSans, radius, sidebar, slate } from './tokens'
+import { alpha, colors, fontSans, radius, slate } from './tokens'
 import { useThemeStore } from '../stores/themeStore'
 
 // antd 主题唯一封装：全局 token + 组件级 token 都在此处，
@@ -25,19 +25,26 @@ export default function AntdTheme({ children }: { children: ReactNode }) {
           colorError: colors.error,
           borderRadius: radius.control,
           fontFamily: fontSans,
-          // 信息密度基准对齐设计原型：正文 12px、控件高度 28px（原 text-xs + py-1.5）
-          fontSize: 12,
+          // 正文字号 13px、控件高度 28px（辅助信息 12px，标题 18px，档位收敛）
+          fontSize: 13,
           controlHeight: 28,
           wireframe: false,
           // 浅色：实色白容器（层次由卡片边框与中性阴影承担）+ 深色文字档；
-          // 暗色：容器/文字底色都交给 darkAlgorithm 从 slate-900/浅色基底派生
-          // （colorTextBase 若钉死深色，暗底下 antd 全部文字不可见）
+          // 暗色：全部钉死中性灰（hue≈0）—— antd darkAlgorithm 默认从 slate-900(#0F172A)
+          // 派生蓝灰背景，必须覆盖 colorBgBase/Layout/Container/Elevated/Spotlight 五个核心档
+          // 才能让 Table/Card/Modal/Drawer 等组件不被染蓝
           ...(isDark
             ? {
-                colorBgBase: slate[900],
-                colorTextBase: slate[200],
-                colorTextSecondary: slate[400],
-                colorTextTertiary: slate[500],
+                colorBgBase: '#141414',
+                colorBgLayout: '#0a0a0a',
+                colorBgContainer: '#1a1a1a',
+                colorBgElevated: '#1f1f1f',
+                colorBgSpotlight: '#262626',
+                colorTextBase: '#e5e5e5',
+                colorTextSecondary: '#a3a3a3',
+                colorTextTertiary: '#737373',
+                colorBorder: '#262626',
+                colorBorderSecondary: '#1f1f1f',
               }
             : {
                 colorBgContainer: alpha.container,
@@ -48,22 +55,36 @@ export default function AntdTheme({ children }: { children: ReactNode }) {
               }),
         },
         components: {
-          // 菜单选中底用主色极淡档（对齐 sidebar.selected 的 blue-50），圆角与控件一致（radius.control=8）
+          // 菜单选中态：左侧 2px 品牌蓝条 + 透明背景 + 文字加深
+          // （activeBarPosition=right 但我们直接在 motion.css 里用 ::before 画 2px 左条，
+          //   activeBarBorderWidth 改 2、itemSelectedBg 设 transparent 即可）
           Menu: {
             fontSize: 14,
             itemBorderRadius: 8,
             itemMarginInline: 8,
-            itemSelectedBg: isDark ? 'rgba(37, 99, 235, 0.25)' : sidebar.selected,
-            itemSelectedColor: colors.primary,
+            itemSelectedBg: 'transparent',
+            itemSelectedColor: isDark ? '#e5e5e5' : '#0f172a',
             activeBarBorderWidth: 0,
+            itemHoverBg: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)',
           },
-          // 信息密度：表格行距对齐原型 p-3.5，表头灰底 + slate-400 小字（规范 bg-slate-50 text-slate-400）
+          // 表格密度收紧：cellPaddingBlock 14→10，同屏多显示约 1 行
+          // 表头 padding 由 motion.css .ant-table-thead > tr > th 覆盖（antd Table 5 无 headerPaddingBlock token）
           Table: {
-            headerBg: isDark ? 'rgba(255, 255, 255, 0.04)' : slate[50],
-            headerColor: colors.textTertiary,
+            headerBg: isDark ? '#1f1f1f' : slate[50],
+            headerColor: isDark ? '#a3a3a3' : colors.textTertiary,
             headerSplitColor: 'transparent',
-            cellPaddingBlock: 14,
+            cellPaddingBlock: 10,
             cellPaddingInline: 14,
+            rowHoverBg: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)',
+          },
+          // 设置页 Info Bar：antd 默认蓝底太扎眼。改中性灰底 + 左侧 3px 品牌蓝条
+          // （success/warning/error 保留 antd 默认饱和色，只动 info）
+          Alert: {
+            // antd 5 Alert 没有 type-specific token；用 class 覆盖，
+            // 这里先把 border color 改成中性灰，左侧蓝条由 motion.css .ant-alert-info::before 画
+            colorInfoBg: isDark ? '#171717' : '#f8fafc',
+            colorInfoBorder: isDark ? '#262626' : '#e2e8f0',
+            colorInfoText: isDark ? '#a3a3a3' : '#475569',
           },
           Card: { bodyPadding: 20, paddingLG: 20 },
         },

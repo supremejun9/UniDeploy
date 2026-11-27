@@ -194,6 +194,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             ? '未找到符合条件的构建记录'
             : '还没有构建记录，选择应用可配置并触发流水线'
       }
+        kind="dag"
     />
   )
 

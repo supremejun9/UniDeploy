@@ -263,7 +263,7 @@ export default function DetailHeader({
           <Space
             size={10}
             wrap
-            split={<span style={{ color: '#d9dde5' }}>|</span>}
+            split={<span style={{ color: 'var(--ud-border)' }}>|</span>}
             style={{ marginTop: 10, display: 'flex' }}
           >
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
