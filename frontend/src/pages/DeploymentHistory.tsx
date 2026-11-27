@@ -112,7 +112,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
     value: e.id,
   }))
   if (applicationId && !appNameById.has(applicationId)) {
-    appOptions.push({ label: `未知应用 · ${applicationId.slice(0, 8)}`, value: applicationId })
+    appOptions.push({ label: `已删除应用 · ${applicationId.slice(0, 8)}`, value: applicationId })
   }
   if (environmentId && !envOptions.some((e) => e.value === environmentId)) {
     envOptions.push({ label: `未知环境 · ${environmentId.slice(0, 8)}`, value: environmentId })

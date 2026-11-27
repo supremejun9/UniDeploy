@@ -65,7 +65,7 @@ export default function DeploymentRecordCard({
               <strong>{name}</strong>
             ) : (
               <strong>
-                未知应用{' '}
+                已删除应用{' '}
                 <Typography.Text
                   className="ud-mono"
                   title={r.application_id}

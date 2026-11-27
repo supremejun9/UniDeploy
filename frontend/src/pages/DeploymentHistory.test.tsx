@@ -127,7 +127,7 @@ describe('部署历史回滚按钮权限显隐', () => {
     expect(listDeployments).not.toHaveBeenCalled()
   })
 
-  it('记录没有应用名称时优先从应用选项补齐，再回退短 ID', async () => {
+  it('记录没有应用名称时优先从应用选项补齐，再回退「已删除应用」+ 短 ID', async () => {
     useAuthStore.getState().setAuth(developer, ['deployments:view'])
     vi.mocked(listApplicationOptions).mockResolvedValue([{ id: 'app-1', name: '仍可读的应用名称' }])
     const missingId = '11111111-2222-3333-4444-555555555555'
@@ -141,7 +141,7 @@ describe('部署历史回滚按钮权限显隐', () => {
       page_size: 10,
     })
     renderPage()
-    expect(await screen.findByText(/未知应用/)).toBeInTheDocument()
+    expect(await screen.findByText(/已删除应用/)).toBeInTheDocument()
     expect(screen.getByText('11111111')).toHaveAttribute('title', missingId)
     expect(screen.getByText('仍可读的应用名称')).toBeInTheDocument()
     expect(screen.queryByText(missingId)).not.toBeInTheDocument()
