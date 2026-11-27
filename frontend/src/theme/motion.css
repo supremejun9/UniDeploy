@@ -1210,13 +1210,13 @@
   background: transparent;
 }
 .ud-ov-accent-primary::before {
-  background: color-mix(in srgb, var(--ud-primary) 80%, transparent);
+  background: color-mix(in srgb, var(--ud-primary) 35%, transparent);
 }
 .ud-ov-accent-success::before {
-  background: color-mix(in srgb, var(--ud-success) 80%, transparent);
+  background: color-mix(in srgb, var(--ud-success) 35%, transparent);
 }
 .ud-ov-accent-neutral::before {
-  background: color-mix(in srgb, var(--ud-neutral) 55%, transparent);
+  background: color-mix(in srgb, var(--ud-neutral) 25%, transparent);
 }
 /* 态势条（方案 A）：全局健康 hero + 即时待办 chips */
 .ud-hero {
