@@ -567,6 +567,9 @@ function EnvironmentPanel({
 // ============================================================
 function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) {
   const totalDeps = dora?.daily.reduce((sum, p) => sum + p.deployments, 0) ?? 0
+  const totalFails = dora?.daily.reduce((sum, p) => sum + p.failures, 0) ?? 0
+  // 变更失败率分母是 success + failed，样本量必须按两者之和判断
+  const sampleTotal = totalDeps + totalFails
   const CFR_MIN_SAMPLE = 10
   const LEAD_MIN_SAMPLE = 5
   const freqGrade = dora && totalDeps >= LEAD_MIN_SAMPLE ? doraGrade('freq', dora.deployment_frequency) : null
@@ -575,7 +578,7 @@ function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
       ? doraGrade('lead', dora.lead_time_seconds)
       : null
   const mttrGrade = dora?.mttr_seconds != null ? doraGrade('mttr', dora.mttr_seconds) : null
-  const cfrSampled = totalDeps >= CFR_MIN_SAMPLE
+  const cfrSampled = sampleTotal >= CFR_MIN_SAMPLE
   const cfrGrade = dora && cfrSampled ? doraGrade('cfr', dora.change_failure_rate) : null
   const failureAlert = cfrSampled && (dora?.change_failure_rate ?? 0) > FAILURE_RATE_ALERT
 
@@ -583,15 +586,32 @@ function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
   const allGrades = [freqGrade, leadGrade, mttrGrade, cfrGrade].filter(
     (g): g is NonNullable<typeof g> => g != null,
   )
+  const hasAnyGrade = allGrades.length > 0
   const toneScore: Record<DoraGradeTone, number> = { elite: 4, high: 3, medium: 2, low: 1 }
-  const avgScore = allGrades.length
+  const avgScore = hasAnyGrade
     ? allGrades.reduce((s, g) => s + toneScore[g.tone], 0) / allGrades.length
     : 0
   const overallTone: DoraGradeTone =
     avgScore >= 3.75 ? 'elite' : avgScore >= 2.75 ? 'high' : avgScore >= 1.75 ? 'medium' : 'low'
-  const overallLabel = overallTone === 'elite' ? 'A+' : overallTone === 'high' ? 'B+' : overallTone === 'medium' ? 'C' : 'D'
-  // gauge percent：映射 tone 到 0~1 (elite=0.9, high=0.7, medium=0.5, low=0.3)
-  const gaugePct = overallTone === 'elite' ? 0.9 : overallTone === 'high' ? 0.7 : overallTone === 'medium' ? 0.5 : 0.3
+  const overallLabel = !hasAnyGrade
+    ? '—'
+    : overallTone === 'elite'
+      ? 'A+'
+      : overallTone === 'high'
+        ? 'B+'
+        : overallTone === 'medium'
+          ? 'C'
+          : 'D'
+  // gauge percent：映射 tone 到 0~1 (elite=0.9, high=0.7, medium=0.5, low=0.3)；无评级时留空环
+  const gaugePct = !hasAnyGrade
+    ? 0
+    : overallTone === 'elite'
+      ? 0.9
+      : overallTone === 'high'
+        ? 0.7
+        : overallTone === 'medium'
+          ? 0.5
+          : 0.3
 
   const metricRow = (
     label: string,
@@ -618,9 +638,18 @@ function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
     </div>
   )
 
-  const sampleNote = dora && totalDeps < LEAD_MIN_SAMPLE
-    ? `样本不足 ${LEAD_MIN_SAMPLE} 次`
-    : ''
+  // 无成功部署时把原因写清楚，避免四个破折号被误读为功能异常
+  const summaryText = !dora
+    ? '统计数据加载中'
+    : totalDeps === 0 && totalFails > 0
+      ? `近 30 天无成功部署（${totalFails} 次失败），频率 / 前置时间 / MTTR 无法计算`
+      : totalDeps === 0
+        ? '统计窗口内暂无部署记录'
+        : hasAnyGrade
+          ? `4 项指标中 ${allGrades.filter((g) => g.tone === 'elite').length} 项 Elite，${
+              allGrades.filter((g) => g.tone === 'high').length
+            } 项 High${totalDeps < LEAD_MIN_SAMPLE ? ` · 样本不足 ${LEAD_MIN_SAMPLE} 次` : ''}`
+          : `样本 ${sampleTotal} 次，不足以评级`
 
   return (
     <>
@@ -628,11 +657,7 @@ function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
         <RadialGauge pct={gaugePct} label={overallLabel} tone={overallTone} />
         <div className="ud-dora-overall">
           <h4>DORA 综合评分</h4>
-          <p>
-            4 项指标中 {allGrades.filter((g) => g.tone === 'elite').length} 项 Elite，
-            {allGrades.filter((g) => g.tone === 'high').length} 项 High
-            {sampleNote ? ` · ${sampleNote}` : ''}
-          </p>
+          <p>{summaryText}</p>
           <ul>
             {freqGrade && <li className="ud-dora-tag-ok">部署频率 {freqGrade.text}</li>}
             {leadGrade && <li className="ud-dora-tag-ok">前置时间 {leadGrade.text}</li>}
@@ -656,10 +681,10 @@ function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
         )}
         {metricRow(
           '变更失败率',
-          cfrSampled ? ((dora?.change_failure_rate ?? 0) * 100).toFixed(1) : '—',
-          cfrSampled ? ' %' : undefined,
+          sampleTotal > 0 ? ((dora?.change_failure_rate ?? 0) * 100).toFixed(1) : '—',
+          sampleTotal > 0 ? ' %' : undefined,
           cfrGrade,
-          cfrSampled
+          sampleTotal > 0
             ? Math.min(100, ((dora?.change_failure_rate ?? 0) / 0.2) * 100)
             : 0,
           failureAlert ? 'warn' : 'ok',
