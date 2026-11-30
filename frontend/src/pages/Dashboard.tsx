@@ -224,7 +224,7 @@ export default function DashboardPage() {
               </PanelTitle>
             }
           >
-            <DoraPanel dora={doraQuery.data} loading={doraQuery.isLoading} />
+            <DoraPanel dora={doraQuery.data} />
           </GlassCard>
         </Reveal>
         <Reveal delay={300}>
@@ -565,7 +565,7 @@ function EnvironmentPanel({
 // ============================================================
 // DORA —— radial gauge + 2x2 metrics
 // ============================================================
-function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) {
+function DoraPanel({ dora }: { dora?: DoraSummary }) {
   const totalDeps = dora?.daily.reduce((sum, p) => sum + p.deployments, 0) ?? 0
   const totalFails = dora?.daily.reduce((sum, p) => sum + p.failures, 0) ?? 0
   // 变更失败率分母是 success + failed，样本量必须按两者之和判断
@@ -706,7 +706,6 @@ function DoraPanel({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
           'ok',
         )}
       </div>
-      <DoraChart dora={dora} loading={loading} />
     </>
   )
 }
@@ -847,7 +846,7 @@ function ActivityStream({
 }
 
 // ============================================================
-// 趋势图 + DORA 图 —— 保留 eCharts
+// 趋势图 —— eCharts
 // ============================================================
 
 function TrendSummary({ query }: { query: QueryLike<DashboardTrends> }) {
@@ -981,88 +980,6 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         </div>
       )}
       {query.isLoading && (
-        <Spin
-          style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }}
-        />
-      )}
-    </div>
-  )
-}
-
-function DoraChart({ dora, loading }: { dora?: DoraSummary; loading: boolean }) {
-  const chartRef = useRef<HTMLDivElement>(null)
-  const chartInstance = useRef<echarts.ECharts | null>(null)
-
-  useEffect(() => {
-    if (!chartRef.current) return
-    chartInstance.current = echarts.init(chartRef.current, 'ud')
-    const onResize = () => chartInstance.current?.resize()
-    const ro = new ResizeObserver(onResize)
-    ro.observe(chartRef.current)
-    window.addEventListener('resize', onResize)
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', onResize)
-      chartInstance.current?.dispose()
-      chartInstance.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!chartInstance.current || !dora) return
-    const dates = dora.daily.map((p) => p.date.slice(5))
-    chartInstance.current.setOption({
-      legend: {
-        data: ['成功部署', '失败部署'],
-        top: 0,
-        left: 'center',
-        icon: 'circle',
-        itemWidth: 8,
-        itemHeight: 8,
-        itemGap: 16,
-      },
-      grid: { left: 34, right: 10, top: 32, bottom: 22 },
-      xAxis: {
-        type: 'category',
-        data: dates,
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: { fontSize: 10, hideOverlap: true },
-      },
-      yAxis: {
-        type: 'value',
-        minInterval: 1,
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: { fontSize: 10 },
-        splitLine: { lineStyle: { color: '#F4F4F5', type: 'dashed' } },
-      },
-      series: [
-        {
-          name: '成功部署', type: 'bar', stack: 'dora', barMaxWidth: 12,
-          data: dora.daily.map((p) => p.deployments),
-          itemStyle: { color: colors.success, borderRadius: [3, 3, 0, 0] },
-        },
-        {
-          name: '失败部署', type: 'bar', stack: 'dora', barMaxWidth: 12,
-          data: dora.daily.map((p) => p.failures),
-          itemStyle: { color: colors.error, borderRadius: [3, 3, 0, 0] },
-        },
-      ],
-    })
-  }, [dora])
-
-  const empty = !loading && !!dora && dora.daily.every((p) => p.deployments === 0 && p.failures === 0)
-
-  return (
-    <div className="ud-dora-chart">
-      <div ref={chartRef} style={{ height: 220, opacity: loading ? 0.35 : 1 }} />
-      {empty && (
-        <div className="ud-trend-empty">
-          <FileTextOutlined /><span>近 30 天暂无部署记录</span>
-        </div>
-      )}
-      {loading && (
         <Spin
           style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }}
         />

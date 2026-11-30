@@ -1465,10 +1465,10 @@
 .ud-dora-grade-medium{ background: color-mix(in srgb, var(--ud-warning) 14%, var(--ud-mix-base)); color: var(--ud-warning); }
 .ud-dora-grade-low   { background: color-mix(in srgb, var(--ud-error) 14%, var(--ud-mix-base));   color: var(--ud-error); }
 
-.ud-dora-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.ud-dora-grid { display: grid; grid-template-columns: repeat(2, 1fr); grid-auto-rows: 1fr; gap: 12px; flex: 1; }
 .ud-dora-item {
   padding: 12px; border-radius: 10px; border: 1px solid var(--ud-border);
-  background: var(--ud-glass-bg); display: flex; flex-direction: column; gap: 4px;
+  background: var(--ud-glass-bg); display: flex; flex-direction: column; justify-content: center; gap: 4px;
 }
 .ud-dora-item-lb {
   display: flex; justify-content: space-between; align-items: center;
@@ -1492,12 +1492,10 @@
 .ud-dora-item-alert { border-color: color-mix(in srgb, var(--ud-error) 35%, var(--ud-border)); }
 .ud-dora-item-alert .ud-dora-item-val { color: var(--ud-error); }
 
-.ud-dora-chart { position: relative; margin-top: 16px; }
-
 /* ---- 活动流 compact stream ---- */
 .ud-act-filters { display: flex; justify-content: flex-end; margin-bottom: 4px; }
 
-.ud-stream { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; max-height: 480px; }
+.ud-stream { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; max-height: 360px; }
 .ud-stream-item {
   display: grid; grid-template-columns: 18px 1fr auto; gap: 10px;
   padding: 10px 0; border-bottom: 1px solid var(--ud-border);

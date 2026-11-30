@@ -144,8 +144,8 @@ describe('DashboardPage TrendChart（F-04）', () => {
     renderPage()
 
     await waitFor(() => {
-      // 页面含趋势图与 DORA 复合图两个图表实例
-      expect(initMock).toHaveBeenCalledTimes(2)
+      // 页面仅趋势图一个图表实例（DORA 卡无图）
+      expect(initMock).toHaveBeenCalledTimes(1)
     })
     expect(initMock.mock.calls[0][0]).toBeInstanceOf(HTMLDivElement)
     expect(chartMock.setOption).not.toHaveBeenCalled()
