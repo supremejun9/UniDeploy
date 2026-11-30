@@ -2,11 +2,7 @@ import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiOutlined, LinkOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Form, Input, Space, Typography, message, Skeleton } from 'antd'
-import {
-  getJenkinsConfig,
-  testJenkinsConnection,
-  updateJenkinsConfig,
-} from '../../api/settings'
+import { getJenkinsConfig, testJenkinsConnection, updateJenkinsConfig } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 
 interface FormValues {
@@ -80,22 +76,23 @@ export default function JenkinsSettingsPage() {
         />
       }
     >
-      {configQuery.isLoading ? (
-        <Skeleton active paragraph={{ rows: 5 }} title={false} />
-      ) : (
-        <>
-          <Alert
-            type="info"
-            showIcon
-            style={{ marginBottom: 16 }}
-            message="用于流水线构建（触发 Job、拉取日志、接收构建回调）。保存后立即生效（热更新），无需重启服务"
-          />
-          <Form
-            form={form}
-            layout="vertical"
-            style={{ maxWidth: 640 }}
-            onFinish={(values) => saveMutation.mutate(values)}
-          >
+      {/* Form 始终挂载：useForm 实例须连接到已挂载 Form，Skeleton 门控会触发未连接告警 */}
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="用于流水线构建（触发 Job、拉取日志、接收构建回调）。保存后立即生效（热更新），无需重启服务"
+      />
+      <Form
+        form={form}
+        layout="vertical"
+        style={{ maxWidth: 640 }}
+        onFinish={(values) => saveMutation.mutate(values)}
+      >
+        {configQuery.isLoading ? (
+          <Skeleton active paragraph={{ rows: 5 }} title={false} />
+        ) : (
+          <>
             <Form.Item
               name="url"
               label="Jenkins URL"
@@ -141,9 +138,9 @@ export default function JenkinsSettingsPage() {
             <Typography.Paragraph type="secondary" style={{ marginTop: 12, fontSize: 12 }}>
               测试连接：未填写 Token 时使用已保存的凭证验证；保存后 Token 加密存储并热更新生效
             </Typography.Paragraph>
-          </Form>
-        </>
-      )}
+          </>
+        )}
+      </Form>
     </Card>
   )
 }

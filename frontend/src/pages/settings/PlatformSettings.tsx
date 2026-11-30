@@ -81,30 +81,31 @@ export default function PlatformSettingsPage() {
         />
       }
     >
-      {settingsQuery.isLoading ? (
-        <Skeleton active paragraph={{ rows: 6 }} title={false} />
-      ) : (
-        <>
-          <Alert
-            type="info"
-            showIcon
-            style={{ marginBottom: 16 }}
-            message="平台级运行参数，保存后立即生效（无需重启）。多副本部署下并发上限按副本各自生效"
-          />
-          {overridden && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 16 }}
-              message="当前为页面覆盖配置（优先于环境变量）；恢复环境变量值请回填默认值后保存"
-            />
-          )}
-          <Form
-            form={form}
-            layout="vertical"
-            style={{ maxWidth: 640 }}
-            onFinish={(values) => saveMutation.mutate(values)}
-          >
+      {/* Form 始终挂载：useForm 实例须连接到已挂载 Form，Skeleton 门控会触发未连接告警 */}
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="平台级运行参数，保存后立即生效（无需重启）。多副本部署下并发上限按副本各自生效"
+      />
+      {overridden && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="当前为页面覆盖配置（优先于环境变量）；恢复环境变量值请回填默认值后保存"
+        />
+      )}
+      <Form
+        form={form}
+        layout="vertical"
+        style={{ maxWidth: 640 }}
+        onFinish={(values) => saveMutation.mutate(values)}
+      >
+        {settingsQuery.isLoading ? (
+          <Skeleton active paragraph={{ rows: 6 }} title={false} />
+        ) : (
+          <>
             <Form.Item
               name="max_inflight"
               label="发布并发上限"
@@ -148,9 +149,9 @@ export default function PlatformSettingsPage() {
             <Typography.Paragraph type="secondary" style={{ marginTop: 12, fontSize: 12 }}>
               页面配置持久于数据库且优先于环境变量；「恢复默认」仅回填表单，需点击保存才生效
             </Typography.Paragraph>
-          </Form>
-        </>
-      )}
+          </>
+        )}
+      </Form>
     </Card>
   )
 }
