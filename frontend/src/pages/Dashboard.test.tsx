@@ -11,7 +11,7 @@ import {
   getDashboardTrends,
   getDashboardResources,
 } from '../api/dashboard'
-import { listAllApplications, listApplications } from '../api/applications'
+import { listAllApplications } from '../api/applications'
 import { listDeployments } from '../api/deployments'
 import { useAuthStore } from '../stores/authStore'
 import type { DashboardTrends, DoraSummary, EnvironmentHealth } from '../types/dashboard'

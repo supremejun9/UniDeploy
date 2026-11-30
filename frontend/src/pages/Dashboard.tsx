@@ -47,7 +47,7 @@ import RelativeTime from '../components/ui/RelativeTime'
 import Reveal from '../components/ui/Reveal'
 import StatusPill from '../components/ui/StatusPill'
 import type { PillTone } from '../components/ui/StatusPill'
-import { colors, hexToRgba, ui } from '../theme/tokens'
+import { colors, hexToRgba } from '../theme/tokens'
 import type {
   DashboardActivity,
   DashboardOverview,
@@ -888,46 +888,89 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
 
   useEffect(() => {
     if (!chartInstance.current || !trends) return
-    const dates = trends.deployments.slice(-7).map((p) => p.date.slice(5))
+    const depPoints = trends.deployments.slice(-7)
+    const bldPoints = trends.builds.slice(-7)
+    const dates = depPoints.map((p) => p.date.slice(5))
+    // 全 0 时不画平线：清空 series，交给空态插图（避免图线与空态文案重叠）
+    const isEmpty = [...depPoints, ...bldPoints].every((p) => p.count === 0)
     chartInstance.current.setOption({
-      tooltip: { trigger: 'axis' },
+      // tooltip / 轴字色 / 网格线色统一由 'ud' 主题提供（canvas 不吃 CSS 变量）
       legend: {
         data: ['部署', '构建'],
-        top: 0, right: 0,
-        textStyle: { color: ui.textSecondary },
+        top: 0,
+        right: 0,
+        icon: 'circle',
+        itemWidth: 8,
+        itemHeight: 8,
+        itemGap: 18,
       },
-      grid: { left: 40, right: 16, top: 32, bottom: 24 },
-      xAxis: { type: 'category', data: dates, boundaryGap: false,
-        axisLabel: { interval: Math.max(0, Math.ceil(dates.length / 10) - 1) } },
-      yAxis: { type: 'value', minInterval: 1 },
+      grid: { left: 34, right: 10, top: 34, bottom: 22 },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        boundaryGap: false,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: {
+          fontSize: 10,
+          margin: 12,
+          interval: Math.max(0, Math.ceil(dates.length / 10) - 1),
+        },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { fontSize: 10 },
+        splitLine: { lineStyle: { color: '#F4F4F5', type: 'dashed' } },
+      },
       series: [
         {
-          name: '部署', type: 'line', smooth: true,
-          data: trends.deployments.slice(-7).map((p) => p.count),
+          name: '部署',
+          type: 'line',
+          smooth: true,
+          showSymbol: !isEmpty,
+          symbol: 'circle',
+          symbolSize: 5,
+          data: isEmpty ? [] : depPoints.map((p) => p.count),
           itemStyle: { color: colors.primary },
           lineStyle: { color: colors.primary, width: 2 },
-          areaStyle: fadeArea(colors.primary),
+          areaStyle: isEmpty ? undefined : fadeArea(colors.primary, 0.22),
         },
         {
-          name: '构建', type: 'line', smooth: true,
-          data: trends.builds.slice(-7).map((p) => p.count),
+          name: '构建',
+          type: 'line',
+          smooth: true,
+          showSymbol: !isEmpty,
+          symbol: 'circle',
+          symbolSize: 5,
+          data: isEmpty ? [] : bldPoints.map((p) => p.count),
           itemStyle: { color: colors.success },
           lineStyle: { color: colors.success, width: 2 },
-          areaStyle: fadeArea(colors.success),
+          areaStyle: isEmpty ? undefined : fadeArea(colors.success, 0.18),
         },
       ],
     })
   }, [trends])
 
+  const isEmpty =
+    !!trends &&
+    !query.isLoading &&
+    [...trends.deployments, ...trends.builds].every((p) => p.count === 0)
+
   return (
     <div className="ud-trend-chart">
       <div ref={chartRef} style={{ height: 240, opacity: query.isLoading ? 0.35 : 1 }} />
-      {!query.isLoading && trends &&
-        [...trends.deployments, ...trends.builds].every((point) => point.count === 0) && (
-          <div className="ud-trend-empty">
-            <FileTextOutlined /><span>暂无部署与构建活动</span>
-          </div>
-        )}
+      {isEmpty && (
+        <div className="ud-trend-empty">
+          <span className="ud-trend-empty-ic">
+            <FileTextOutlined />
+          </span>
+          <span className="ud-trend-empty-t">暂无部署与构建活动</span>
+          <span className="ud-trend-empty-s">近 7 天还没有产生部署或构建记录</span>
+        </div>
+      )}
       {query.isLoading && (
         <Spin
           style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }}
@@ -957,23 +1000,39 @@ function DoraChart({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
     if (!chartInstance.current || !dora) return
     const dates = dora.daily.map((p) => p.date.slice(5))
     chartInstance.current.setOption({
-      tooltip: { trigger: 'axis' },
       legend: {
         data: ['成功部署', '失败部署'],
-        top: 0, left: 'center', icon: 'circle',
-        textStyle: { color: ui.textSecondary },
+        top: 0,
+        left: 'center',
+        icon: 'circle',
+        itemWidth: 8,
+        itemHeight: 8,
+        itemGap: 16,
       },
-      grid: { left: 40, right: 16, top: 32, bottom: 24 },
-      xAxis: { type: 'category', data: dates, axisLabel: { interval: 1 } },
-      yAxis: { type: 'value', minInterval: 1 },
+      grid: { left: 34, right: 10, top: 32, bottom: 22 },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { fontSize: 10, hideOverlap: true },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { fontSize: 10 },
+        splitLine: { lineStyle: { color: '#F4F4F5', type: 'dashed' } },
+      },
       series: [
         {
-          name: '成功部署', type: 'bar', stack: 'dora',
+          name: '成功部署', type: 'bar', stack: 'dora', barMaxWidth: 12,
           data: dora.daily.map((p) => p.deployments),
           itemStyle: { color: colors.success, borderRadius: [3, 3, 0, 0] },
         },
         {
-          name: '失败部署', type: 'bar', stack: 'dora',
+          name: '失败部署', type: 'bar', stack: 'dora', barMaxWidth: 12,
           data: dora.daily.map((p) => p.failures),
           itemStyle: { color: colors.error, borderRadius: [3, 3, 0, 0] },
         },
