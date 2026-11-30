@@ -25,7 +25,8 @@ export default function DockerfileSourceFields({ form, disabled }: Props) {
 
   return (
     <>
-      <Form.Item name="dockerfile_source" label="Dockerfile 来源" initialValue="repo">
+      {/* 默认值由宿主表单 initialValues / 提交兜底提供，字段级 initialValue 会与表单级冲突触发 antd 警告 */}
+      <Form.Item name="dockerfile_source" label="Dockerfile 来源">
         <Radio.Group
           disabled={disabled}
           options={[
@@ -82,7 +83,10 @@ export default function DockerfileSourceFields({ form, disabled }: Props) {
               extra={p.description}
               rules={p.required ? [{ required: true, message: `请填写参数 ${p.name}` }] : undefined}
             >
-              <Input disabled={disabled} placeholder={p.default || (p.required ? '必填' : '可选')} />
+              <Input
+                disabled={disabled}
+                placeholder={p.default || (p.required ? '必填' : '可选')}
+              />
             </Form.Item>
           ))}
         </>

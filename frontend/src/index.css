@@ -8,8 +8,8 @@ body,
 
 body {
   font-family: -apple-system, 'PingFang SC', 'Inter', sans-serif;
-  /* 信息密度基准对齐设计原型：全局 12px（原 text-xs），antd token 同步 fontSize:12 */
-  font-size: 12px;
+  /* 正文字号 13px：辅助信息保留 12px，标题 18px；antd token 同步 fontSize:13 */
+  font-size: 13px;
   color: var(--ud-text-primary);
   background: var(--ud-bg-page);
 }
@@ -17,37 +17,6 @@ body {
 /* 玻璃 Card：白色描边与体系玻璃边框保持一致（圆角由组件层统一设置） */
 .ant-card.ud-glass {
   border: 1px solid var(--ud-glass-border);
-}
-
-/* 登录页：窄屏上下堆叠（品牌区压缩在上、表单在下），整体可滚动 */
-@media (max-width: 991px) {
-  .login-root {
-    flex-direction: column;
-    height: auto;
-    min-height: 100vh;
-    overflow-y: auto;
-  }
-
-  .login-brand {
-    flex: none;
-    padding: 28px 24px;
-    border-right: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  }
-
-  .login-brand .login-pipeline-card {
-    display: none;
-  }
-
-  .login-panel {
-    flex: 1;
-    padding: 32px 24px;
-  }
-}
-
-/* 品牌叙事标题：深靛墨色，自内联 #1E1B4B 收编为变量体系 */
-.login-brand-title.ant-typography {
-  color: #1e1b4b;
 }
 
 /* DAG 画布节点连接手柄：hover 光圈提示可拖拽连线 */
@@ -910,13 +879,13 @@ body {
 }
 
 .app-status-dot.is-healthy {
-  background: #10b981;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+  background: var(--ud-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ud-success) 14%, transparent);
 }
 
 .app-status-dot.is-unhealthy {
-  background: #f43f5e;
-  box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.16);
+  background: var(--ud-error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ud-error) 16%, transparent);
 }
 
 .app-status-dot.is-unhealthy::after {

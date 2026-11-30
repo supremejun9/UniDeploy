@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>UniDeploy UI 优化预览 · 亮色 + 暗色</title>
+<style>
+  :root { font-family: -apple-system, 'PingFang SC', Inter, sans-serif; -webkit-font-smoothing: antialiased; }
+  body { margin: 0; font-size: 13px; }
+  .dark-root {
+    --page: #0a0a0a; --panel: #121212; --card: #1a1a1a; --card-hover: #1f1f1f;
+    --line: #262626; --line-soft: #1f1f1f; --line-strong: #3f3f3f;
+    --t1: #e5e5e5; --t2: #a3a3a3; --t3: #737373;
+    --brand: #2563eb; --brand-soft: rgba(37,99,235,0.18); --brand-faint: rgba(37,99,235,0.08);
+    --success: #059669; --warning: #d97706; --error: #e11d48;
+  }
+  .light-root {
+    --page: #ffffff; --panel: #fafafa; --card: #ffffff; --card-hover: #f8fafc;
+    --line: #e2e8f0; --line-soft: #eef2f6; --line-strong: #cbd5e1;
+    --t1: #0f172a; --t2: #475569; --t3: #64748b;
+    --brand: #2563eb; --brand-soft: rgba(37,99,235,0.1); --brand-faint: rgba(37,99,235,0.04);
+    --success: #059669; --warning: #d97706; --error: #e11d48;
+  }
+  * { box-sizing: border-box; }
+  body { background: #111; color: #e5e5e5; }
+  .lane-root { background: var(--page); color: var(--t1); }
+  header { padding: 32px 48px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0 0 4px; font-size: 24px; font-weight: 600; letter-spacing: -0.3px; }
+  header p { margin: 0; color: var(--t2); font-size: 13px; }
+  header .badge {
+    display: inline-block; padding: 2px 8px; border: 1px solid var(--line-strong);
+    border-radius: 999px; font-size: 11px; color: var(--t3); margin-left: 8px; vertical-align: middle;
+  }
+  main { padding: 32px 48px 80px; display: grid; gap: 56px; }
+  section .sec-title { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; }
+  section .sec-title h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  section .sec-title .idx { font-size: 12px; color: var(--t3); font-variant-numeric: tabular-nums; }
+  section .sec-desc { color: var(--t2); font-size: 13px; margin: 0 0 20px; line-height: 1.6; }
+  .compare-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .lane { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .lane-head {
+    padding: 8px 12px; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase;
+    border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px;
+  }
+  .lane-head .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .lane-head.bad  { color: #ef4444; }
+  .lane-head.good { color: #10b981; }
+  .lane-head.bad  .dot { background: #ef4444; }
+  .lane-head.good .dot { background: #10b981; }
+  .lane-head .theme-tag { margin-left: auto; font-size: 10px; color: var(--t3); font-weight: 500; text-transform: none; letter-spacing: 0; }
+  .lane-body { padding: 20px; min-height: 220px; display: flex; align-items: stretch; }
+
+  .sc-sidebar { display: grid; grid-template-columns: 190px 1fr; width: 100%; border-radius: 6px; overflow: hidden; }
+  .sc-sidebar .sidebar { background: var(--panel); padding: 10px 6px; }
+  .sc-sidebar .main { background: var(--page); padding: 16px 18px; }
+  .sc-sidebar .brand { padding: 2px 8px 12px; display: flex; align-items: center; gap: 7px; border-bottom: 1px solid var(--line-soft); margin-bottom: 8px; }
+  .sc-sidebar .brand .logo { width: 20px; height: 20px; border-radius: 5px; background: var(--brand); display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 10px; }
+  .sc-sidebar .brand .nm { font-weight: 600; font-size: 12px; }
+  .sc-sidebar .brand .sub { font-size: 9.5px; color: var(--t3); letter-spacing: 0.5px; }
+  .sc-sidebar .mi { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 5px; font-size: 12px; color: var(--t2); margin-bottom: 1px; }
+  .sc-sidebar .mi .ic { width: 14px; height: 14px; border-radius: 3px; background: var(--line); display: grid; place-items: center; font-size: 9px; color: var(--t3); }
+  .sc-sidebar .main h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--t1); }
+  .sc-sidebar .main p { margin: 0; color: var(--t3); font-size: 11px; line-height: 1.65; }
+
+  .sc-sidebar.before .mi.active { background: #EFF6FF; color: var(--brand); font-weight: 500; }
+  .sc-sidebar.before .mi.active .ic { background: rgba(37,99,235,0.25); color: var(--brand); }
+  .sc-sidebar.before .mi:hover { background: #EFF6FF; }
+  .sc-sidebar.before .mi.active { background: rgba(37,99,235,0.22); color: #93c5fd; font-weight: 500; }
+  .sc-sidebar.before .mi.active .ic { background: rgba(37,99,235,0.5); color: #fff; }
+  .sc-sidebar.before .mi:hover { background: #1e293b; }
+
+  .sc-sidebar.after .mi.active,
+  .sc-sidebar.after  .mi.active {
+    background: transparent; color: var(--t1); font-weight: 500; position: relative;
+  }
+  .sc-sidebar.after .mi.active::before,
+  .sc-sidebar.after  .mi.active::before {
+    content: ''; position: absolute; left: -2px; top: 5px; bottom: 5px; width: 2px; background: var(--brand); border-radius: 2px;
+  }
+  .sc-sidebar.after .mi.active:hover { background: var(--card-hover); }
+  .sc-sidebar.after  .mi.active:hover { background: transparent; }
+  .sc-sidebar.after .mi:hover { background: var(--card-hover); color: var(--t1); }
+  .sc-sidebar.after  .mi:hover { background: var(--card-hover); color: var(--t1); }
+
+  .sc-login { display: grid; grid-template-columns: 1fr 220px; width: 100%; border-radius: 6px; overflow: hidden; min-height: 210px; }
+  .sc-login .panel-brand, .sc-login .panel-form { padding: 18px; display: flex; flex-direction: column; justify-content: space-between; }
+  .sc-login .panel-form { border-left: 1px solid var(--line); }
+  .sc-login .brand-logo { display: flex; align-items: center; gap: 7px; margin-bottom: 24px; }
+  .sc-login .brand-logo .logo { width: 22px; height: 22px; border-radius: 6px; background: var(--brand); display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 10px; }
+  .sc-login .brand-logo .nm { font-weight: 600; font-size: 12px; }
+  .sc-login h2 { margin: 0 0 6px; font-size: 18px; font-weight: 600; line-height: 1.25; letter-spacing: -0.3px; }
+  .sc-login h2 .blue { color: var(--brand); }
+  .sc-login .blurb { margin: 0; font-size: 11px; line-height: 1.65; max-width: 220px; }
+  .sc-login .dag { background: #0f172a; border: 1px solid rgba(59,130,246,0.3); border-radius: 7px; padding: 10px 12px; font-size: 10.5px; }
+  .sc-login .dag-top { display: flex; justify-content: space-between; margin-bottom: 8px; }
+  .sc-login .dag-top .ok { color: #34d399; }
+  .sc-login .dag-row { display: flex; align-items: center; gap: 5px; }
+  .sc-login .dag-row .node { background: #1e293b; color: var(--t1); padding: 2px 7px; border-radius: 4px; }
+  .sc-login .dag-row .node.on { background: rgba(37,99,235,0.28); color: #bfdbfe; border: 1px solid rgba(59,130,246,0.4); }
+  .sc-login .dag-row .arr { color: var(--t3); }
+  .sc-login .field { margin-bottom: 8px; }
+  .sc-login .field input { width: 100%; padding: 7px 10px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--t1); font-size: 11.5px; outline: none; }
+  .sc-login .field input:focus { border-color: var(--brand); }
+  .sc-login .btn-login { width: 100%; padding: 7px; border-radius: 6px; background: var(--brand); border: none; color: #fff; font-size: 11.5px; font-weight: 500; }
+
+  .sc-login.before .panel-brand {
+    background: linear-gradient(160deg, #132044 0%, #0d1526 60%, #0b1120 100%);
+    color: #e2e8f0; position: relative;
+  }
+  .sc-login.before .panel-brand::after {
+    content: ''; position: absolute; inset: 0;
+    background-image:
+      radial-gradient(1px 1px at 20px 30px, rgba(147,197,253,0.18), transparent),
+      radial-gradient(1px 1px at 80px 90px, rgba(147,197,253,0.14), transparent);
+    background-size: 180px 180px, 200px 200px; pointer-events: none;
+  }
+  .sc-login.before h2 { color: #f1f5f9; }
+  .sc-login.before .blurb { color: rgba(226,232,240,0.7); }
+  .sc-login.before .panel-brand { background: linear-gradient(160deg, #132044 0%, #0d1526 60%, #0b1120 100%); color: #e2e8f0; }
+  .sc-login.before h2 { color: #f1f5f9; }
+
+  .sc-login.after .panel-brand { background: #ffffff; position: relative; }
+  .sc-login.after .panel-brand::after {
+    content: ''; position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(15,23,42,0.04) 1px, transparent 1px), linear-gradient(90deg, rgba(15,23,42,0.04) 1px, transparent 1px);
+    background-size: 28px 28px; mask-image: radial-gradient(ellipse at 30% 40%, #000 40%, transparent 75%); pointer-events: none; opacity: 0.6;
+  }
+  .sc-login.after .dag { background: #fafafa; border: 1px solid #e2e8f0; }
+  .sc-login.after .dag-top { color: #475569; }
+  .sc-login.after .dag-top .ok { color: #059669; }
+  .sc-login.after .dag-row .node { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
+  .sc-login.after .dag-row .node.on { background: rgba(37,99,235,0.08); color: #2563eb; border-color: rgba(37,99,235,0.3); }
+
+  .sc-login.after .panel-brand { background: #0e0e0e; position: relative; }
+  .sc-login.after .panel-brand::after {
+    content: ''; position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
+    background-size: 28px 28px; mask-image: radial-gradient(ellipse at 30% 40%, #000 40%, transparent 75%); pointer-events: none;
+  }
+  .sc-login.after .dag { background: #141414; border: 1px solid var(--line); }
+  .sc-login.after .dag-top { color: var(--t2); }
+  .sc-login.after .dag-top .ok { color: #6ee7b7; }
+  .sc-login.after .dag-row .node { background: #202020; color: var(--t2); border: 1px solid var(--line); }
+  .sc-login.after .dag-row .node.on { background: rgba(37,99,235,0.12); color: #93c5fd; border-color: rgba(59,130,246,0.35); }
+
+  .sc-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; width: 100%; }
+  .kpi-card { background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px; }
+  .kpi-card .lb { font-size: 10.5px; color: var(--t3); margin-bottom: 6px; }
+  .kpi-card .vl { font-size: 19px; font-weight: 600; letter-spacing: -0.3px; }
+  .kpi-card .st {
+    margin-top: 7px; display: inline-flex; align-items: center; gap: 4px;
+    padding: 1px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 500;
+  }
+  .kpi-card .st::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+
+  .kpi-card .st.b-green { background: #dcfce7; color: #15803d; }
+  .kpi-card .st.b-red   { background: #fee2e2; color: #b91c1c; }
+  .kpi-card .st.b-blue  { background: #dbeafe; color: #1d4ed8; }
+  .kpi-card .st.b-amber { background: #fef3c7; color: #b45309; }
+
+  .kpi-card .st.a-green { background: rgba(5,150,105,0.08); color: #059669; border: 1px solid rgba(5,150,105,0.3); }
+  .kpi-card .st.a-red   { background: rgba(225,29,72,0.07); color: #e11d48; border: 1px solid rgba(225,29,72,0.3); }
+  .kpi-card .st.a-blue  { background: rgba(37,99,235,0.08); color: #2563eb; border: 1px solid rgba(37,99,235,0.3); }
+  .kpi-card .st.a-amber { background: rgba(217,119,6,0.08); color: #b45309; border: 1px solid rgba(217,119,6,0.3); }
+  .kpi-card .st.a-green::before, .kpi-card .st.a-red::before, .kpi-card .st.a-blue::before, .kpi-card .st.a-amber::before {
+    box-shadow: 0 0 0 2px rgba(255,255,255,0.4);
+  }
+  .dark-root .kpi-card .st.a-green::before, .dark-root .kpi-card .st.a-red::before, .dark-root .kpi-card .st.a-blue::before, .dark-root .kpi-card .st.a-amber::before {
+    box-shadow: 0 0 0 2px rgba(0,0,0,0.5);
+  }
+  .dark-root .kpi-card .st.b-green { background: rgba(5,150,105,0.25); color: #34d399; }
+  .dark-root .kpi-card .st.b-red   { background: rgba(225,29,72,0.25); color: #fb7185; }
+  .dark-root .kpi-card .st.b-blue  { background: rgba(37,99,235,0.25); color: #93c5fd; }
+  .dark-root .kpi-card .st.b-amber { background: rgba(217,119,6,0.25); color: #fbbf24; }
+  .dark-root .kpi-card .st.a-green { background: rgba(5,150,105,0.1); color: #6ee7b7; border: 1px solid rgba(5,150,105,0.35); }
+  .dark-root .kpi-card .st.a-red   { background: rgba(225,29,72,0.08); color: #fda4af; border: 1px solid rgba(225,29,72,0.35); }
+  .dark-root .kpi-card .st.a-blue  { background: rgba(37,99,235,0.1); color: #93c5fd; border: 1px solid rgba(37,99,235,0.35); }
+  .dark-root .kpi-card .st.a-amber { background: rgba(217,119,6,0.1); color: #fcd34d; border: 1px solid rgba(217,119,6,0.35); }
+
+  .sc-table { background: var(--card); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; width: 100%; }
+  .sc-table table { width: 100%; border-collapse: collapse; }
+  .sc-table thead th {
+    text-align: left; font-size: 10.5px; font-weight: 500; color: var(--t3);
+    letter-spacing: 0.25px; text-transform: uppercase; border-bottom: 1px solid var(--line);
+  }
+  .sc-table tbody td { font-size: 11.5px; border-bottom: 1px solid var(--line-soft); }
+  .sc-table tbody tr:hover { background: var(--card-hover); }
+  .sc-table tbody tr:last-child td { border-bottom: none; }
+  .sc-table .dot-env { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--brand); margin-right: 5px; vertical-align: middle; }
+  .sc-table .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; background: var(--card-hover); color: var(--t2); border: 1px solid var(--line-soft); }
+  .sc-table .pill.green { background: rgba(5,150,105,0.1); color: var(--success); border-color: rgba(5,150,105,0.25); }
+  .sc-table.before thead th { padding-top: 10px; padding-bottom: 10px; padding-left: 11px; padding-right: 11px; }
+  .sc-table.before tbody td { padding-top: 11px; padding-bottom: 11px; padding-left: 11px; padding-right: 11px; }
+  .sc-table.after thead th { padding-top: 7px; padding-bottom: 7px; padding-left: 11px; padding-right: 11px; }
+  .sc-table.after tbody td { padding-top: 8px; padding-bottom: 8px; padding-left: 11px; padding-right: 11px; }
+  .light-root .sc-table thead tr th { background: #fafafa; }
+
+  .sc-empty-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; width: 100%; }
+  .empty-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 16px 10px; text-align: center; display: flex; flex-direction: column;
+    align-items: center; gap: 6px;
+  }
+  .empty-card .ic-wrap { width: 38px; height: 38px; border-radius: 9px; display: grid; place-items: center; }
+  .empty-card .ic-wrap svg { width: 18px; height: 18px; }
+  .empty-card .ti { font-weight: 500; font-size: 11.5px; }
+  .empty-card .su { color: var(--t3); font-size: 10.5px; line-height: 1.55; max-width: 120px; }
+  .empty-card .ct { padding: 4px 10px; border-radius: 5px; font-size: 11px; font-weight: 500; border: none; cursor: default; }
+  .empty-card.before .ic-wrap { border: 1px dashed var(--line-strong); color: var(--t3); }
+  .empty-card.before .ct { background: var(--brand); color: #fff; }
+
+  .light-root .empty-card.after[data-k="approval"] .ic-wrap { background: rgba(37,99,235,0.08); color: var(--brand); }
+  .light-root .empty-card.after[data-k="artifact"]  .ic-wrap { background: rgba(217,119,6,0.08); color: var(--warning); }
+  .light-root .empty-card.after[data-k="detail"]   .ic-wrap { background: rgba(115,115,115,0.1); color: var(--t2); }
+  .light-root .empty-card.after[data-k="dag"]      .ic-wrap { background: rgba(124,58,237,0.08); color: #7c3aed; }
+  .light-root .empty-card.after .ct { background: var(--brand); color: #fff; }
+  .light-root .empty-card.after[data-k="dag"] .ct { background: #7c3aed; }
+
+  .dark-root .empty-card.after[data-k="approval"] .ic-wrap { background: rgba(37,99,235,0.15); color: #93c5fd; border: 1px solid rgba(37,99,235,0.25); }
+  .dark-root .empty-card.after[data-k="artifact"]  .ic-wrap { background: rgba(217,119,6,0.15); color: #fcd34d; border: 1px solid rgba(217,119,6,0.25); }
+  .dark-root .empty-card.after[data-k="detail"]   .ic-wrap { background: rgba(115,115,115,0.15); color: #a3a3a3; border: 1px solid rgba(115,115,115,0.3); }
+  .dark-root .empty-card.after[data-k="dag"]      .ic-wrap { background: rgba(124,58,237,0.15); color: #c4b5fd; border: 1px solid rgba(124,58,237,0.25); }
+  .dark-root .empty-card.after .ct { background: var(--brand); color: #fff; }
+  .dark-root .empty-card.after[data-k="dag"] .ct { background: #7c3aed; }
+
+  .sc-infobar { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; width: 100%; }
+  .sc-infobar .row {
+    border-radius: 6px; padding: 9px 11px; font-size: 11.5px; line-height: 1.6;
+    display: flex; align-items: flex-start; gap: 8px;
+  }
+  .sc-infobar .row .ic {
+    flex-shrink: 0; margin-top: 1px; width: 14px; height: 14px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 9px; font-weight: 700;
+  }
+  .sc-infobar .row strong { font-weight: 600; }
+
+  .sc-infobar .row.before { background: #EFF6FF; border: 1px solid #DBEAFE; color: #1E3A8A; }
+  .sc-infobar .row.before .ic { background: rgba(37,99,235,0.25); color: #2563eb; }
+  .sc-infobar .row.before strong { color: #1E40AF; }
+  .sc-infobar .row.before { background: rgba(37,99,235,0.14); border: 1px solid rgba(37,99,235,0.32); color: #bfdbfe; }
+  .sc-infobar .row.before .ic { background: rgba(37,99,235,0.3); color: #dbeafe; }
+  .sc-infobar .row.before strong { color: #dbeafe; }
+
+  .sc-infobar .row.after { background: #F8FAFC; border: 1px solid var(--line); border-left: 3px solid var(--brand); color: var(--t2); }
+  .sc-infobar .row.after .ic { background: #E2E8F0; color: var(--brand); border: 1px solid var(--line); }
+  .sc-infobar .row.after strong { color: var(--t1); }
+  .sc-infobar .row.after { background: #171717; border: 1px solid var(--line); border-left: 3px solid var(--brand); color: var(--t2); }
+  .sc-infobar .row.after .ic { background: #262626; color: var(--brand); border: 1px solid var(--line-strong); }
+  .sc-infobar .row.after strong { color: var(--t1); }
+
+  footer { text-align: center; color: var(--t3); font-size: 10.5px; padding: 24px 0; border-top: 1px solid var(--line); margin-top: 24px; }
+  svg.no-fill { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>UniDeploy · UI 优化预览 <span class="badge">亮色 + 暗色</span></h1>
+  <p>6 组视觉改造，每套方案同时覆盖两套主题。先过一遍，告诉我落哪几组。</p>
+</header>
+
+<main>
+
+  <section>
+    <div class="sec-title"><span class="idx">01</span><h2>侧边栏菜单选中态</h2></div>
+    <p class="sec-desc">当前用实色极淡蓝（亮）/ 饱和蓝半透明（暗）做选中态，像一块补丁切屏。统一改成：<b>左侧 2px 品牌蓝条 + 透明背景 + 中性灰 hover</b>。蓝色只在"指示条"这一个点出现，不抢主体。</p>
+    <div class="compare-row">
+      <div class="lane lane-root light-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-sidebar before">
+          <div class="sidebar">
+            <div class="brand"><div class="logo">U</div><div><div class="nm">UniDeploy</div><div class="sub">CLOUD PLATFORM</div></div></div>
+            <div class="mi"><div class="ic">⌘</div>仪表盘</div>
+            <div class="mi active"><div class="ic">▦</div>应用管理</div>
+            <div class="mi"><div class="ic">▶</div>部署控制台</div>
+            <div class="mi"><div class="ic">⏺</div>发布记录</div>
+          </div>
+          <div class="main"><h3>应用管理</h3><p>选中态一大块极淡蓝底，在白侧边栏上特别显眼。</p></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root light-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-sidebar after">
+          <div class="sidebar">
+            <div class="brand"><div class="logo">U</div><div><div class="nm">UniDeploy</div><div class="sub">CLOUD PLATFORM</div></div></div>
+            <div class="mi"><div class="ic">⌘</div>仪表盘</div>
+            <div class="mi active"><div class="ic">▦</div>应用管理</div>
+            <div class="mi"><div class="ic">▶</div>部署控制台</div>
+            <div class="mi"><div class="ic">⏺</div>发布记录</div>
+          </div>
+          <div class="main"><h3>应用管理</h3><p>只有左侧 2px 品牌蓝条，文字加深，干净且有明确指示。</p></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-sidebar before">
+          <div class="sidebar">
+            <div class="brand"><div class="logo">U</div><div><div class="nm">UniDeploy</div><div class="sub">CLOUD PLATFORM</div></div></div>
+            <div class="mi"><div class="ic">⌘</div>仪表盘</div>
+            <div class="mi active"><div class="ic">▦</div>应用管理</div>
+            <div class="mi"><div class="ic">▶</div>部署控制台</div>
+            <div class="mi"><div class="ic">⏺</div>发布记录</div>
+          </div>
+          <div class="main"><h3>应用管理</h3><p>深蓝实底 + 亮蓝文字，在中性灰暗底上像一块补丁。</p></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-sidebar after">
+          <div class="sidebar">
+            <div class="brand"><div class="logo">U</div><div><div class="nm">UniDeploy</div><div class="sub">CLOUD PLATFORM</div></div></div>
+            <div class="mi"><div class="ic">⌘</div>仪表盘</div>
+            <div class="mi active"><div class="ic">▦</div>应用管理</div>
+            <div class="mi"><div class="ic">▶</div>部署控制台</div>
+            <div class="mi"><div class="ic">⏺</div>发布记录</div>
+          </div>
+          <div class="main"><h3>应用管理</h3><p>左侧 2px 品牌蓝条，完全中性背景，干净且一致。</p></div>
+        </div>
+      </div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-title"><span class="idx">02</span><h2>登录页品牌区去深蓝</h2></div>
+    <p class="sec-desc">左侧面板是 <b>写死的深蓝渐变 + 蓝点网格</b>（motion.css 里没有 light-dark 切换），亮/暗两套主题下左侧都是深蓝，和右侧表单割裂。统一改成 <b>中性 + 品牌蓝点缀</b>。</p>
+    <div class="compare-row">
+      <div class="lane lane-root light-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-login before">
+          <div class="panel-brand">
+            <div><div class="brand-logo"><div class="logo">U</div><div>UniDeploy · CLOUD CD</div></div>
+              <h2>让发布<br><span class="blue">优雅且可控</span></h2>
+              <p class="blurb" style="color:rgba(226,232,240,0.7)">整合 K8s / ArgoCD / Jenkins 全链路。</p></div>
+            <div class="dag"><div class="dag-top"><span>DAG #1024</span><span class="ok">● Running</span></div><div class="dag-row"><span class="node">clone</span><span class="arr">→</span><span class="node on">buildkit</span><span class="arr">→</span><span class="node">argocd</span></div></div>
+          </div>
+          <div class="panel-form"><div><h4 style="margin:0 0 10px;font-size:13px;color:#0f172a">控制台登录</h4>
+            <div class="field"><input placeholder="账号 / Username" /></div><div class="field"><input type="password" placeholder="密码 / Password" /></div>
+            <button class="btn-login">登 录</button></div></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root light-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-login after">
+          <div class="panel-brand">
+            <div><div class="brand-logo"><div class="logo">U</div><div>UniDeploy · CLOUD CD</div></div>
+              <h2>让发布<br><span class="blue">优雅且可控</span></h2>
+              <p class="blurb" style="color:#64748b">整合 K8s / ArgoCD / Jenkins 全链路。</p></div>
+            <div class="dag"><div class="dag-top"><span>DAG #1024</span><span class="ok">● Running</span></div><div class="dag-row"><span class="node">clone</span><span class="arr">→</span><span class="node on">buildkit</span><span class="arr">→</span><span class="node">argocd</span></div></div>
+          </div>
+          <div class="panel-form"><div><h4 style="margin:0 0 10px;font-size:13px;color:#0f172a">控制台登录</h4>
+            <div class="field"><input placeholder="账号 / Username" /></div><div class="field"><input type="password" placeholder="密码 / Password" /></div>
+            <button class="btn-login">登 录</button></div></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-login before">
+          <div class="panel-brand">
+            <div><div class="brand-logo"><div class="logo">U</div><div style="color:#cbd5e1">UniDeploy · CLOUD CD</div></div>
+              <h2>让发布<br><span class="blue">优雅且可控</span></h2>
+              <p class="blurb" style="color:rgba(226,232,240,0.7)">整合 K8s / ArgoCD / Jenkins 全链路。</p></div>
+            <div class="dag"><div class="dag-top"><span>DAG #1024</span><span class="ok">● Running</span></div><div class="dag-row"><span class="node">clone</span><span class="arr">→</span><span class="node on">buildkit</span><span class="arr">→</span><span class="node">argocd</span></div></div>
+          </div>
+          <div class="panel-form"><div><h4 style="margin:0 0 10px;font-size:13px;color:#e5e5e5">控制台登录</h4>
+            <div class="field"><input placeholder="账号 / Username" /></div><div class="field"><input type="password" placeholder="密码 / Password" /></div>
+            <button class="btn-login">登 录</button></div></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-login after">
+          <div class="panel-brand">
+            <div><div class="brand-logo"><div class="logo">U</div><div>UniDeploy · CLOUD CD</div></div>
+              <h2>让发布<br><span class="blue">优雅且可控</span></h2>
+              <p class="blurb">整合 K8s / ArgoCD / Jenkins 全链路。</p></div>
+            <div class="dag"><div class="dag-top"><span>DAG #1024</span><span class="ok">● Running</span></div><div class="dag-row"><span class="node">clone</span><span class="arr">→</span><span class="node on">buildkit</span><span class="arr">→</span><span class="node">argocd</span></div></div>
+          </div>
+          <div class="panel-form"><div><h4 style="margin:0 0 10px;font-size:13px;color:#e5e5e5">控制台登录</h4>
+            <div class="field"><input placeholder="账号 / Username" /></div><div class="field"><input type="password" placeholder="密码 / Password" /></div>
+            <button class="btn-login">登 录</button></div></div>
+        </div>
+      </div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-title"><span class="idx">03</span><h2>仪表盘 KPI 状态色块降饱和</h2></div>
+    <p class="sec-desc">状态 badge 是饱和实底（绿/红/橙/蓝），在白/暗卡上都偏扎眼。改成 <b>极淡软底 + outlined 边框 + 发光小圆点</b>，色彩在但不抢。</p>
+    <div class="compare-row">
+      <div class="lane lane-root light-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-kpis">
+          <div class="kpi-card"><div class="lb">应用总数</div><div class="vl">4</div><div class="st b-green">在线</div></div>
+          <div class="kpi-card"><div class="lb">今日部署</div><div class="vl">0</div><div class="st b-blue">待发</div></div>
+          <div class="kpi-card"><div class="lb">成功率</div><div class="vl">8.9%</div><div class="st b-red">待修复</div></div>
+          <div class="kpi-card"><div class="lb">进行中</div><div class="vl">1</div><div class="st b-amber">Running</div></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root light-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-kpis">
+          <div class="kpi-card"><div class="lb">应用总数</div><div class="vl">4</div><div class="st a-green">在线</div></div>
+          <div class="kpi-card"><div class="lb">今日部署</div><div class="vl">0</div><div class="st a-blue">待发</div></div>
+          <div class="kpi-card"><div class="lb">成功率</div><div class="vl">8.9%</div><div class="st a-red">待修复</div></div>
+          <div class="kpi-card"><div class="lb">进行中</div><div class="vl">1</div><div class="st a-amber">Running</div></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-kpis">
+          <div class="kpi-card"><div class="lb">应用总数</div><div class="vl">4</div><div class="st b-green">在线</div></div>
+          <div class="kpi-card"><div class="lb">今日部署</div><div class="vl">0</div><div class="st b-blue">待发</div></div>
+          <div class="kpi-card"><div class="lb">成功率</div><div class="vl">8.9%</div><div class="st b-red">待修复</div></div>
+          <div class="kpi-card"><div class="lb">进行中</div><div class="vl">1</div><div class="st b-amber">Running</div></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-kpis">
+          <div class="kpi-card"><div class="lb">应用总数</div><div class="vl">4</div><div class="st a-green">在线</div></div>
+          <div class="kpi-card"><div class="lb">今日部署</div><div class="vl">0</div><div class="st a-blue">待发</div></div>
+          <div class="kpi-card"><div class="lb">成功率</div><div class="vl">8.9%</div><div class="st a-red">待修复</div></div>
+          <div class="kpi-card"><div class="lb">进行中</div><div class="vl">1</div><div class="st a-amber">Running</div></div>
+        </div>
+      </div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-title"><span class="idx">04</span><h2>表格行密度收紧（主题无关）</h2></div>
+    <p class="sec-desc">cellPaddingBlock <b>14→10</b>，表头 <b>12→9</b>。同屏多显示一行，专业感上升（Linear / Supabase 风格）。全局改 antd Table token，全站表格一起收紧。</p>
+    <div class="compare-row">
+      <div class="lane lane-root light-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-table before"><table><thead><tr><th>环境</th><th>命名空间</th><th>应用</th><th>副本</th></tr></thead>
+          <tbody><tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-ui</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-ui-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-app</td><td><span class="pill green">2 / 2</span></td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-demo-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-backend</td><td>1 / 1</td></tr></tbody></table></div>
+      </div></div>
+      <div class="lane lane-root light-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-table after"><table><thead><tr><th>环境</th><th>命名空间</th><th>应用</th><th>副本</th></tr></thead>
+          <tbody><tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-ui</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-ui-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-app</td><td><span class="pill green">2 / 2</span></td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-demo-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-backend</td><td>1 / 1</td></tr></tbody></table></div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-table before"><table><thead><tr><th>环境</th><th>命名空间</th><th>应用</th><th>副本</th></tr></thead>
+          <tbody><tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-ui</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-ui-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-app</td><td><span class="pill green">2 / 2</span></td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-demo-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-backend</td><td>1 / 1</td></tr></tbody></table></div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-table after"><table><thead><tr><th>环境</th><th>命名空间</th><th>应用</th><th>副本</th></tr></thead>
+          <tbody><tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-ui</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-ui-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-del-app</td><td><span class="pill green">2 / 2</span></td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-demo-app</td><td>0 / 0</td></tr>
+            <tr><td><span class="dot-env" />dev</td><td><span class="pill">platform</span></td><td>grad-backend</td><td>1 / 1</td></tr></tbody></table></div>
+      </div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-title"><span class="idx">05</span><h2>空态组件差异化</h2></div>
+    <p class="sec-desc">审批 / 制品 / 详情 / DAG 四个空态长得一模一样。给 <b>EmptyState</b> 加一个 <code>kind</code> prop，图标底色按场景走语义（审批蓝 / 制品琥珀 / 详情灰 / DAG 紫）。</p>
+    <div class="compare-row">
+      <div class="lane lane-root light-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-empty-grid">
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">暂无审批</div><div class="su">当前没有待审批申请</div><button class="ct">前往部署控制台</button></div>
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">还没有制品</div><div class="su">先创建仓库再上传</div><button class="ct">新建仓库</button></div>
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">详情加载失败</div><div class="su">网络异常请重试</div><button class="ct">返回</button></div>
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">编排加载失败</div><div class="su">无法获取 DAG 数据</div><button class="ct">重新加载</button></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root light-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-empty-grid">
+          <div class="empty-card after" data-k="approval"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg></div><div class="ti">暂无待审批</div><div class="su">部署后需要审批的项目会出现在这里</div><button class="ct">去部署控制台</button></div>
+          <div class="empty-card after" data-k="artifact"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/></svg></div><div class="ti">还没有制品</div><div class="su">创建仓库后即可上传构建产物</div><button class="ct">新建仓库</button></div>
+          <div class="empty-card after" data-k="detail"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><circle cx="12" cy="16" r="0.8" fill="currentColor"/></svg></div><div class="ti">详情暂不可用</div><div class="su">网络异常或应用不存在</div><button class="ct">返回列表</button></div>
+          <div class="empty-card after" data-k="dag"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><circle cx="4" cy="6" r="2"/><circle cx="4" cy="18" r="2"/><circle cx="20" cy="12" r="2"/><path d="M6 6h6l6 4M6 18h6l6-4"/></svg></div><div class="ti">编排加载失败</div><div class="su">无法获取 DAG 数据请检查后端</div><button class="ct">重新加载</button></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-empty-grid">
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">暂无审批</div><div class="su">当前没有待审批申请</div><button class="ct">前往部署控制台</button></div>
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">还没有制品</div><div class="su">先创建仓库再上传</div><button class="ct">新建仓库</button></div>
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">详情加载失败</div><div class="su">网络异常请重试</div><button class="ct">返回</button></div>
+          <div class="empty-card before"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></div><div class="ti">编排加载失败</div><div class="su">无法获取 DAG 数据</div><button class="ct">重新加载</button></div>
+        </div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-empty-grid">
+          <div class="empty-card after" data-k="approval"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg></div><div class="ti">暂无待审批</div><div class="su">部署后需要审批的项目会出现在这里</div><button class="ct">去部署控制台</button></div>
+          <div class="empty-card after" data-k="artifact"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/></svg></div><div class="ti">还没有制品</div><div class="su">创建仓库后即可上传构建产物</div><button class="ct">新建仓库</button></div>
+          <div class="empty-card after" data-k="detail"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><circle cx="12" cy="16" r="0.8" fill="currentColor"/></svg></div><div class="ti">详情暂不可用</div><div class="su">网络异常或应用不存在</div><button class="ct">返回列表</button></div>
+          <div class="empty-card after" data-k="dag"><div class="ic-wrap"><svg class="no-fill" viewBox="0 0 24 24"><circle cx="4" cy="6" r="2"/><circle cx="4" cy="18" r="2"/><circle cx="20" cy="12" r="2"/><path d="M6 6h6l6 4M6 18h6l6-4"/></svg></div><div class="ti">编排加载失败</div><div class="su">无法获取 DAG 数据请检查后端</div><button class="ct">重新加载</button></div>
+        </div>
+      </div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-title"><span class="idx">06</span><h2>设置页 Blue Info Bar 中性化</h2></div>
+    <p class="sec-desc">当前用 antd 默认 Info 样式（整块浅蓝底 + 深蓝边框 + 深蓝字），在两套主题上都扎眼。统一改成：<b>中性灰底 + 左侧 3px 品牌蓝条</b>（和侧边栏选中态 After 呼应，info 提示不抢戏）。</p>
+    <div class="compare-row">
+      <div class="lane lane-root light-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-infobar"><div class="row before"><div class="ic">i</div><div><strong>配置保存后立即生效</strong>（热更新，无需重启服务）；用于审批申请、审批结果与部署状态推送到 IM 群机器人。</div></div></div>
+      </div></div>
+      <div class="lane lane-root light-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Light</span></div><div class="lane-body">
+        <div class="sc-infobar"><div class="row after"><div class="ic">i</div><div><strong>配置保存后立即生效</strong>（热更新，无需重启服务）；用于审批申请、审批结果与部署状态推送到 IM 群机器人。</div></div></div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head bad"><span class="dot"></span>BEFORE< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-infobar"><div class="row before"><div class="ic">i</div><div><strong>配置保存后立即生效</strong>（热更新，无需重启服务）；用于审批申请、审批结果与部署状态推送到 IM 群机器人。</div></div></div>
+      </div></div>
+      <div class="lane lane-root dark-root"><div class="lane-head good"><span class="dot"></span>AFTER< span class="theme-tag">Dark</span></div><div class="lane-body">
+        <div class="sc-infobar"><div class="row after"><div class="ic">i</div><div><strong>配置保存后立即生效</strong>（热更新，无需重启服务）；用于审批申请、审批结果与部署状态推送到 IM 群机器人。</div></div></div>
+      </div></div>
+    </div>
+  </section>
+
+</main>
+
+<footer>UniDeploy · UI Audit Preview · 两套主题 × 6 组 Before/After · 纯样式改动，不落代码</footer>
+
+</body>
+</html>

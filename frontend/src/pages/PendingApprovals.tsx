@@ -317,6 +317,7 @@ export default function PendingApprovalsPage() {
         <EmptyState
           description="当前没有待审批的申请，去【部署控制台】发起一个？"
           action={{ label: '前往部署控制台', onClick: () => navigate('/deployments') }}
+          kind="approval"
         />
       ) : (
         <Table<DeploymentRecord>

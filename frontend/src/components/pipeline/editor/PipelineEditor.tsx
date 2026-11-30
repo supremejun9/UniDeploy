@@ -572,7 +572,7 @@ function EditorInner({
                       zIndex: 5,
                     }}
                   >
-                    <EmptyState description="先添加阶段，再从节点库点击或拖入第一个节点。" />
+                    <EmptyState description="先添加阶段，再从节点库点击或拖入第一个节点。" kind="dag" />
                   </div>
                 )}
                 <ReactFlow

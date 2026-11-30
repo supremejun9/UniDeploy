@@ -57,7 +57,12 @@ const userColumns: ColumnsType<LDAPUser> = [
     render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
   },
   { title: '邮箱', dataIndex: 'email', ellipsis: true, render: (v: string) => v || '-' },
-  { title: 'DN', dataIndex: 'dn', ellipsis: true, render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+  {
+    title: 'DN',
+    dataIndex: 'dn',
+    ellipsis: true,
+    render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
+  },
   {
     title: '同步状态',
     dataIndex: 'provisioned',
@@ -104,7 +109,9 @@ export default function LDAPSettingsPage() {
   const syncMutation = useMutation({
     mutationFn: syncLDAPUsers,
     onSuccess: (result) => {
-      message.success(`同步完成：新建 ${result.created} 个账号，跳过 ${result.skipped} 个已存在用户`)
+      message.success(
+        `同步完成：新建 ${result.created} 个账号，跳过 ${result.skipped} 个已存在用户`,
+      )
       usersQuery.refetch()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -127,38 +134,44 @@ export default function LDAPSettingsPage() {
         />
       }
     >
-      {configQuery.isLoading ? (
-        <Skeleton active paragraph={{ rows: 5 }} title={false} />
-      ) : (
-        <>
-          <Alert
-            type="info"
-            showIcon
-            style={{ marginBottom: 16 }}
-            message="启用后用户可使用 LDAP 账号登录，首次登录自动创建平台账号（默认 developer 角色）；也可在下方手动同步全部 LDAP 用户"
-          />
-          <Form
-            form={form}
-            layout="vertical"
-            style={{ maxWidth: 640 }}
-            initialValues={{ enabled: false, port: 389, user_filter: '(uid=%s)', sync_interval_hours: 24 }}
-            onFinish={(values) =>
-              saveMutation.mutate({
-                enabled: values.enabled,
-                host: values.host,
-                port: values.port,
-                use_tls: values.use_tls,
-                base_dn: values.base_dn,
-                bind_dn: values.bind_dn,
-                bind_password: values.bind_password ?? '',
-                user_filter: values.user_filter,
-                sync_filter: values.sync_filter ?? '(objectClass=person)',
-                username_attr: values.username_attr ?? 'uid',
-                email_attr: values.email_attr ?? 'mail',
-                sync_interval_hours: values.sync_interval_hours,
-              })
-            }
-          >
+      {/* Form 始终挂载：useWatch 的 form 实例须连接到已挂载 Form，Skeleton 门控会触发未连接告警 */}
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="启用后用户可使用 LDAP 账号登录，首次登录自动创建平台账号（默认 developer 角色）；也可在下方手动同步全部 LDAP 用户"
+      />
+      <Form
+        form={form}
+        layout="vertical"
+        style={{ maxWidth: 640 }}
+        initialValues={{
+          enabled: false,
+          port: 389,
+          user_filter: '(uid=%s)',
+          sync_interval_hours: 24,
+        }}
+        onFinish={(values) =>
+          saveMutation.mutate({
+            enabled: values.enabled,
+            host: values.host,
+            port: values.port,
+            use_tls: values.use_tls,
+            base_dn: values.base_dn,
+            bind_dn: values.bind_dn,
+            bind_password: values.bind_password ?? '',
+            user_filter: values.user_filter,
+            sync_filter: values.sync_filter ?? '(objectClass=person)',
+            username_attr: values.username_attr ?? 'uid',
+            email_attr: values.email_attr ?? 'mail',
+            sync_interval_hours: values.sync_interval_hours,
+          })
+        }
+      >
+        {configQuery.isLoading ? (
+          <Skeleton active paragraph={{ rows: 5 }} title={false} />
+        ) : (
+          <>
             <Form.Item name="enabled" label="启用 LDAP 登录" valuePropName="checked">
               <Switch checkedChildren="开" unCheckedChildren="关" />
             </Form.Item>
@@ -240,8 +253,12 @@ export default function LDAPSettingsPage() {
                 立即同步用户
               </Button>
             </Space>
-          </Form>
+          </>
+        )}
+      </Form>
 
+      {!configQuery.isLoading && (
+        <>
           <Divider orientation="left" plain>
             <Space>
               <TeamOutlined />
@@ -268,7 +285,11 @@ export default function LDAPSettingsPage() {
               columns={userColumns}
               dataSource={usersQuery.data ?? []}
               loading={usersQuery.isFetching && !usersQuery.data}
-              pagination={{ pageSize: 10, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个用户` }}
+              pagination={{
+                pageSize: 10,
+                hideOnSinglePage: true,
+                showTotal: (t) => `共 ${t} 个用户`,
+              }}
             />
           )}
         </>

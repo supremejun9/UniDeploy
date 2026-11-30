@@ -1,7 +1,9 @@
+import { useNavigate } from 'react-router-dom'
 import { Button, Result, Typography } from 'antd'
 import { gradients } from '../theme/tokens'
 
 export default function NotFoundPage() {
+  const navigate = useNavigate()
   return (
     <div
       className="ud-page-bg"
@@ -26,7 +28,12 @@ export default function NotFoundPage() {
         title="页面不存在或已被移动"
         subTitle="检查地址是否正确，或返回仪表盘继续工作"
         extra={
-          <Button type="primary" size="large" className="ud-gradient-btn" href="/dashboard">
+          <Button
+            type="primary"
+            size="large"
+            className="ud-primary-btn"
+            onClick={() => navigate('/dashboard')}
+          >
             返回首页
           </Button>
         }

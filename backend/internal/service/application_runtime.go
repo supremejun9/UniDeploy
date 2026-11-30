@@ -110,8 +110,9 @@ func (s *ApplicationService) RuntimeConfigs(ctx context.Context, id string) ([]A
 }
 
 // attachRuntimeStatuses 为一批应用装配聚合运行状态（列表接口 with_runtime 路径）：
-// 并行读取各部署位置集群 Deployment（15s 进程级缓存、并发上限 4、总超时 10s），
-// 聚合为 ready/desired 总量与健康状态；无部署位置的应用保持 nil（前端展示为未部署）
+// 按（环境, 命名空间）分组，每组一次 LIST Deployments 取代逐应用 GET（15s 进程级缓存、
+// 组间并发上限 8、总超时 10s），聚合为 ready/desired 总量与健康状态；
+// 无部署位置的应用保持 nil（前端展示为未部署）
 func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []model.Application) {
 	type job struct {
 		appIdx int
@@ -146,38 +147,71 @@ func (s *ApplicationService) attachRuntimeStatuses(ctx context.Context, apps []m
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var wg sync.WaitGroup
-	limit := make(chan struct{}, 4)
+	// 同一（环境, 命名空间）合并为一次 LIST：应用数十级时集群调用数从 N 收敛到组合数
+	type groupKey struct{ envID, namespace string }
+	groupJobs := map[groupKey][]int{}
 	for idx, jb := range jobs {
+		k := groupKey{jb.loc.EnvironmentID, jb.loc.Namespace}
+		groupJobs[k] = append(groupJobs[k], idx)
+	}
+	var wg sync.WaitGroup
+	limit := make(chan struct{}, 8)
+	for k, idxs := range groupJobs {
 		wg.Add(1)
-		go func(idx int, jb job) {
+		go func(k groupKey, idxs []int) {
 			defer wg.Done()
+			// 缓存命中的位置直接回填，未命中的才参与本次 LIST
+			pending := make([]int, 0, len(idxs))
+			for _, idx := range idxs {
+				jb := jobs[idx]
+				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
+				if st, ok := s.runtimeCache.get(key); ok {
+					states[idx] = st
+				} else {
+					pending = append(pending, idx)
+				}
+			}
+			if len(pending) == 0 {
+				return
+			}
+			fill := func(st deploymentState) {
+				for _, idx := range pending {
+					jb := jobs[idx]
+					key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
+					states[idx] = st
+					s.runtimeCache.put(key, st)
+				}
+			}
 			select {
 			case limit <- struct{}{}:
 				defer func() { <-limit }()
 			case <-ctx.Done():
-				states[idx] = deploymentState{Error: "读取集群 Deployment 超时"}
+				fill(deploymentState{Error: "读取集群 Deployment 超时"})
 				return
 			}
-			key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
-			if st, ok := s.runtimeCache.get(key); ok {
-				states[idx] = st
-				return
-			}
-			st := deploymentState{}
-			kubeconfig := kubeconfigOf(jb.loc.EnvironmentID)
+			kubeconfig := kubeconfigOf(k.envID)
 			if kubeconfig == nil {
-				st.Error = "环境不存在或 kubeconfig 缺失"
-			} else if summary, err := k8s.GetDeploymentSummary(ctx, kubeconfig, jb.loc.Namespace, apps[jb.appIdx].Name); err == nil {
-				st.Desired, st.Ready = summary.Desired, summary.Ready
-			} else if apierrors.IsNotFound(err) {
-				st.NotFound = true
-			} else {
-				st.Error = "读取集群 Deployment 失败"
+				fill(deploymentState{Error: "环境不存在或 kubeconfig 缺失"})
+				return
 			}
-			states[idx] = st
-			s.runtimeCache.put(key, st)
-		}(idx, jb)
+			summaries, err := k8s.ListDeploymentSummaries(ctx, kubeconfig, k.namespace)
+			if err != nil {
+				fill(deploymentState{Error: "读取集群 Deployment 失败"})
+				return
+			}
+			for _, idx := range pending {
+				jb := jobs[idx]
+				key := jb.loc.EnvironmentID + "|" + jb.loc.Namespace + "|" + apps[jb.appIdx].Name
+				st := deploymentState{}
+				if summary, ok := summaries[apps[jb.appIdx].Name]; ok {
+					st.Desired, st.Ready = summary.Desired, summary.Ready
+				} else {
+					st.NotFound = true
+				}
+				states[idx] = st
+				s.runtimeCache.put(key, st)
+			}
+		}(k, idxs)
 	}
 	wg.Wait()
 	// 按 appIdx 回填聚合：多位置副本数求和；unhealthy 优先，其余存在读取失败抬升 unknown

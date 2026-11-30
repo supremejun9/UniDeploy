@@ -6,9 +6,16 @@ import { Button, Checkbox, Divider, Form, Input, Typography, message } from 'ant
 import { login, oauth2LoginURL, fetchPublicConfig } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
+import { colors } from '../theme/tokens'
 
 // 登录页特性 chips（品牌叙事区）
 const featureChips = ['灰度发布', '一键回滚', 'DORA 度量']
+
+// 品牌区 DAG 拓扑示意：纯装饰内容，无后端来源，集中维护便于替换
+const BRAND_PIPELINE = { id: 'DAG Pipeline #1024', status: '● Running' }
+
+// 展示版本号：构建时可用 VITE_APP_VERSION 覆盖，默认跟随发布版本
+const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? 'v2.6.0'
 
 // 「记住登录状态」：仅本地记住用户名（会话凭证在 HttpOnly Cookie，无法前端记住）
 const REMEMBER_KEY = 'ud-login-username'
@@ -73,7 +80,7 @@ export default function LoginPage() {
             <span
               style={{
                 fontSize: 10,
-                color: 'rgba(255,255,255,0.4)',
+                color: 'rgba(255,255,255,0.55)',
                 fontFamily: "'JetBrains Mono', 'SF Mono', Consolas, monospace",
                 letterSpacing: 2,
                 textTransform: 'uppercase',
@@ -88,13 +95,17 @@ export default function LoginPage() {
           {/* 浮动 DAG 拓扑示意卡 */}
           <div className="login-pipeline-card">
             <div className="login-pipeline-head">
-              <span className="login-pipeline-id">DAG Pipeline #1024</span>
-              <span className="login-pipeline-badge">● Running</span>
+              <span className="login-pipeline-id">{BRAND_PIPELINE.id}</span>
+              <span className="login-pipeline-badge">{BRAND_PIPELINE.status}</span>
             </div>
             <div className="login-pipeline-flow">
               {pipelineStages.map((s, i) => (
                 <span key={s.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
-                  {i > 0 && <span className="login-pipeline-arrow">➔</span>}
+                  {i > 0 && (
+                    <span className="login-pipeline-arrow" aria-hidden="true">
+                      ➔
+                    </span>
+                  )}
                   <span className={s.cls}>{s.name}</span>
                 </span>
               ))}
@@ -126,7 +137,7 @@ export default function LoginPage() {
             <span className="login-status-dot" aria-hidden="true" />
             all systems operational
           </div>
-          <span className="login-version">v2.6.0</span>
+          <span className="login-version">{APP_VERSION}</span>
         </div>
       </div>
 
@@ -180,7 +191,7 @@ export default function LoginPage() {
                 block
                 loading={phase === 'loading'}
                 disabled={phase !== 'idle'}
-                className={phase === 'success' ? 'login-submit-success' : 'ud-gradient-btn'}
+                className={phase === 'success' ? 'login-submit-success' : 'ud-primary-btn'}
               >
                 {phase === 'loading' ? '正在验证身份...' : phase === 'success' ? '✓ 登录成功，正在进入控制台' : '登 录'}
               </Button>
@@ -201,8 +212,8 @@ export default function LoginPage() {
           <div
             style={{
               textAlign: 'center',
-              fontSize: 11,
-              color: 'rgba(0,0,0,0.4)',
+              fontSize: 12,
+              color: colors.textTertiary,
               marginTop: 40,
             }}
           >

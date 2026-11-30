@@ -44,7 +44,7 @@ import WorkloadChangeConfirmModal from '../components/deployment/WorkloadChangeC
 import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
 import GlassCard from '../components/ui/GlassCard'
-import GradientButton from '../components/ui/GradientButton'
+import PrimaryButton from '../components/ui/PrimaryButton'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
 import { fontMono, ui } from '../theme/tokens'
@@ -71,7 +71,7 @@ const metaGridStyle: CSSProperties = {
   gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
   gap: '16px 24px',
   padding: 16,
-  background: '#F8FAFC',
+  background: ui.faintBg,
   border: ui.border,
   borderRadius: 12,
 }
@@ -491,14 +491,14 @@ export default function DeploymentConsolePage() {
                   setDescription(e.target.value)
                 }}
               />
-              <GradientButton
+              <PrimaryButton
                 disabled={!canDeploy}
                 loading={deployMutation.isPending}
                 onClick={handleDeployClick}
                 style={{ flexShrink: 0 }}
               >
                 🚀 发起部署
-              </GradientButton>
+              </PrimaryButton>
             </div>
           </Col>
         </Row>
@@ -686,7 +686,7 @@ export default function DeploymentConsolePage() {
                   pagination={false}
                   locale={{
                     emptyText: (
-                      <EmptyState description="该部署暂无资源树，部署开始后自动出现" />
+                      <EmptyState description="该部署暂无资源树，部署开始后自动出现" kind="detail" />
                     ),
                   }}
                 />

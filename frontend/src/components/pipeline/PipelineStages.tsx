@@ -75,7 +75,7 @@ export default function PipelineStages({ runId, active, hasBuild, provider }: {
       {stages.isError && <Alert type="warning" showIcon message={extractErrorMessage(stages.error)} />}
       {stages.isLoading && <Spin />}
       {!stages.isLoading && !stages.isError && !stages.data?.length && (
-        <EmptyState description="Jenkins 尚未返回阶段；可先查看完整构建日志" />
+        <EmptyState description="Jenkins 尚未返回阶段；可先查看完整构建日志" kind="dag" />
       )}
       <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 8 }}>
         {stages.data?.map((stage) => {

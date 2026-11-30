@@ -41,15 +41,11 @@ import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
 import EmptyState from '../components/EmptyState'
-import GradientButton from '../components/ui/GradientButton'
+import PrimaryButton from '../components/ui/PrimaryButton'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
-import type {
-  ApprovalStepConfig,
-  ConnectionTestResult,
-  Environment,
-} from '../types/environment'
+import type { ApprovalStepConfig, ConnectionTestResult, Environment } from '../types/environment'
 
 type ConnState = { status: 'ok' | 'failed'; result: ConnectionTestResult }
 
@@ -75,7 +71,8 @@ export default function EnvironmentsPage() {
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['environments', activeFilter],
-    queryFn: () => listEnvironments(activeFilter === undefined ? undefined : { is_active: activeFilter }),
+    queryFn: () =>
+      listEnvironments(activeFilter === undefined ? undefined : { is_active: activeFilter }),
   })
 
   // 连通状态主动检测：复用仪表盘环境健康的 cluster_status（后端探活结果），
@@ -101,11 +98,14 @@ export default function EnvironmentsPage() {
     setTestingId(env.id)
     try {
       const result = await testEnvironmentConnection(env.id)
-      setConnStates((prev) => ({ ...prev, [env.id]: { status: result.k8s.ok && result.argocd.ok ? 'ok' : 'failed', result } }))
+      setConnStates((prev) => ({
+        ...prev,
+        [env.id]: { status: result.k8s.ok && result.argocd.ok ? 'ok' : 'failed', result },
+      }))
       // 失败信息（如 kubeconfig 报错）是长英文串，Tag 不换行会撑破弹窗，改块级红字
       const errMsg = (msg: string) => (
         <div
-          style={{ display: 'inline', color: 'var(--ud-error, #ff4d4f)', wordBreak: 'break-word' }}
+          style={{ display: 'inline', color: 'var(--ud-error)', wordBreak: 'break-word' }}
           role="alert"
         >
           <CloseCircleOutlined style={{ marginRight: 6 }} />
@@ -162,25 +162,28 @@ export default function EnvironmentsPage() {
     {
       title: 'K8s 集群',
       dataIndex: 'k8s_cluster_url',
+      width: '13%',
       ellipsis: true,
       responsive: ['md'],
     },
     {
       title: 'ArgoCD',
       dataIndex: 'argocd_url',
+      width: '13%',
       ellipsis: true,
       responsive: ['lg'],
     },
     {
       title: '镜像仓库',
       dataIndex: 'registry_url',
+      // 不设宽度吃剩余空间，避免三个百分比列取整产生数像素横向溢出
       ellipsis: true,
       responsive: ['lg'],
     },
     {
       title: '应用 / 部署',
       dataIndex: 'counts',
-      width: 170,
+      width: 150,
       render: (_, record) => {
         const c = record.counts
         if (!c) return '-'
@@ -199,18 +202,25 @@ export default function EnvironmentsPage() {
       dataIndex: 'is_active',
       width: 80,
       render: (active: boolean) =>
-        active ? <StatusPill tone="success">启用</StatusPill> : <StatusPill tone="neutral">停用</StatusPill>,
+        active ? (
+          <StatusPill tone="success">启用</StatusPill>
+        ) : (
+          <StatusPill tone="neutral">停用</StatusPill>
+        ),
     },
     {
       title: '审批',
       dataIndex: 'require_approval',
-      width: 130,
+      width: 120,
       render: (requireApproval: boolean, record) => {
         if (!requireApproval) return <Tag>无需审批</Tag>
         const chain = record.approval_steps_config ?? []
         if (chain.length > 0) {
           const chainText = chain
-            .map((s, i) => `第${i + 1}步: ${(s.userIds ?? []).concat(s.roles ?? []).join('、') || '未配置'}（${s.mode === 'all' ? '全员' : '任一'}）`)
+            .map(
+              (s, i) =>
+                `第${i + 1}步: ${(s.userIds ?? []).concat(s.roles ?? []).join('、') || '未配置'}（${s.mode === 'all' ? '全员' : '任一'}）`,
+            )
             .join('\n')
           return (
             <Tooltip title={`审批链:\n${chainText}`}>
@@ -232,7 +242,7 @@ export default function EnvironmentsPage() {
     {
       title: '连通状态',
       key: 'conn',
-      width: 110,
+      width: 100,
       render: (_, record) => {
         const conn = connStates[record.id]
         if (conn) {
@@ -244,8 +254,10 @@ export default function EnvironmentsPage() {
           )
         }
         const health = healthByName.get(record.name)
-        if (health?.cluster_status === 'healthy') return <StatusPill tone="success">正常</StatusPill>
-        if (health?.cluster_status === 'unhealthy') return <StatusPill tone="error">异常</StatusPill>
+        if (health?.cluster_status === 'healthy')
+          return <StatusPill tone="success">正常</StatusPill>
+        if (health?.cluster_status === 'unhealthy')
+          return <StatusPill tone="error">异常</StatusPill>
         return <StatusPill tone="neutral">未测试</StatusPill>
       },
     },
@@ -253,14 +265,16 @@ export default function EnvironmentsPage() {
       title: '创建时间',
       dataIndex: 'created_at',
       width: 160,
+      // 仅超宽屏展示，避免常规桌面视口挤压 URL 列触发横向滚动
+      responsive: ['xxl'],
       render: (t: string) => dayjs(t).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'action',
-      width: 260,
+      width: 190,
       render: (_, record) => (
-        <Space>
+        <Space size={4}>
           {canManage ? (
             <Button
               size="small"
@@ -278,14 +292,17 @@ export default function EnvironmentsPage() {
             </DisabledWithReason>
           )}
           {canManage ? (
-            <Button size="small" icon={<EditOutlined />} onClick={() => setEditingEnv(record)}>
-              编辑
-            </Button>
+            <Tooltip title="编辑">
+              <Button
+                size="small"
+                icon={<EditOutlined />}
+                aria-label="编辑"
+                onClick={() => setEditingEnv(record)}
+              />
+            </Tooltip>
           ) : (
             <DisabledWithReason reason="需要 environments:manage 权限">
-              <Button size="small" icon={<EditOutlined />} disabled>
-                编辑
-              </Button>
+              <Button size="small" icon={<EditOutlined />} disabled aria-label="编辑" />
             </DisabledWithReason>
           )}
           {canManage ? (
@@ -296,20 +313,19 @@ export default function EnvironmentsPage() {
               okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
               onConfirm={() => deleteMutation.mutateAsync(record.id).catch(() => undefined)}
             >
-              <Button
-                danger
-                size="small"
-                icon={<DeleteOutlined />}
-                loading={deleteMutation.isPending}
-              >
-                删除
-              </Button>
+              <Tooltip title="删除">
+                <Button
+                  danger
+                  size="small"
+                  icon={<DeleteOutlined />}
+                  aria-label="删除"
+                  loading={deleteMutation.isPending}
+                />
+              </Tooltip>
             </Popconfirm>
           ) : (
             <DisabledWithReason reason="需要 environments:manage 权限">
-              <Button danger size="small" icon={<DeleteOutlined />} disabled>
-                删除
-              </Button>
+              <Button danger size="small" icon={<DeleteOutlined />} disabled aria-label="删除" />
             </DisabledWithReason>
           )}
         </Space>
@@ -336,14 +352,14 @@ export default function EnvironmentsPage() {
             />
             <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
             {canManage ? (
-              <GradientButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 新建环境
-              </GradientButton>
+              </PrimaryButton>
             ) : (
               <DisabledWithReason reason="需要 environments:manage 权限">
-                <GradientButton icon={<PlusOutlined />} disabled>
+                <PrimaryButton icon={<PlusOutlined />} disabled>
                   新建环境
-                </GradientButton>
+                </PrimaryButton>
               </DisabledWithReason>
             )}
           </Space>
@@ -356,15 +372,13 @@ export default function EnvironmentsPage() {
           dataSource={data ?? []}
           loading={isFetching}
           pagination={false}
-          scroll={{ x: 'max-content' }}
+          scroll={{ x: 960 }}
           locale={{
             emptyText: (
               <EmptyState
                 description="还没有环境，先接入一个 K8s 集群才能部署"
                 action={
-                  canManage
-                    ? { label: '新建环境', onClick: () => setCreateOpen(true) }
-                    : undefined
+                  canManage ? { label: '新建环境', onClick: () => setCreateOpen(true) } : undefined
                 }
               />
             ),
@@ -401,9 +415,7 @@ interface ApprovalFormValues {
 }
 
 /** 表单值 → 后端审批链配置：链模式时按索引生成 order；单级模式返回空数组清空链 */
-function normalizeApprovalChain(
-  values: ApprovalFormValues,
-): ApprovalStepConfig[] | undefined {
+function normalizeApprovalChain(values: ApprovalFormValues): ApprovalStepConfig[] | undefined {
   if (values.approval_mode !== 'chain') return []
   const steps = values.approval_steps_config ?? []
   if (steps.length === 0) return undefined
@@ -471,16 +483,18 @@ function ApprovalChainFields() {
                 <Form.Item
                   name={[field.name, 'roles']}
                   noStyle
-                  rules={[({ getFieldValue }) => ({
-                    validator: () => {
-                      const step = (getFieldValue('approval_steps_config') ?? [])[index]
-                      const hasMember =
-                        (step?.roles?.length ?? 0) > 0 || (step?.userIds?.length ?? 0) > 0
-                      return hasMember
-                        ? Promise.resolve()
-                        : Promise.reject(new Error('每步至少一个角色或审批人'))
-                    },
-                  })]}
+                  rules={[
+                    ({ getFieldValue }) => ({
+                      validator: () => {
+                        const step = (getFieldValue('approval_steps_config') ?? [])[index]
+                        const hasMember =
+                          (step?.roles?.length ?? 0) > 0 || (step?.userIds?.length ?? 0) > 0
+                        return hasMember
+                          ? Promise.resolve()
+                          : Promise.reject(new Error('每步至少一个角色或审批人'))
+                      },
+                    }),
+                  ]}
                 >
                   <Select
                     mode="tags"
@@ -491,10 +505,7 @@ function ApprovalChainFields() {
                     tokenSeparators={[',']}
                   />
                 </Form.Item>
-                <Form.Item
-                  name={[field.name, 'userIds']}
-                  noStyle
-                >
+                <Form.Item name={[field.name, 'userIds']} noStyle>
                   <Select
                     mode="tags"
                     style={{ minWidth: 120, flex: 1 }}
@@ -509,10 +520,7 @@ function ApprovalChainFields() {
                   disabled={fields.length <= 1}
                   onClick={() => remove(field.name)}
                 />
-                <Button
-                  disabled={index === 0}
-                  onClick={() => move(index, index - 1)}
-                >
+                <Button disabled={index === 0} onClick={() => move(index, index - 1)}>
                   ↑
                 </Button>
               </Space.Compact>
@@ -521,7 +529,8 @@ function ApprovalChainFields() {
               type="dashed"
               icon={<PlusOutlined />}
               onClick={() => {
-                const steps: ApprovalStepConfig[] = form.getFieldValue('approval_steps_config') ?? []
+                const steps: ApprovalStepConfig[] =
+                  form.getFieldValue('approval_steps_config') ?? []
                 add({
                   mode: 'any',
                   roles: [],
@@ -540,11 +549,7 @@ function ApprovalChainFields() {
   )
 }
 
-function ApprovalFields({
-  requireApproval,
-}: {
-  requireApproval: boolean
-}) {
+function ApprovalFields({ requireApproval }: { requireApproval: boolean }) {
   const form = Form.useFormInstance()
   const approvalMode = Form.useWatch('approval_mode', form) ?? 'single'
   const rollbackRequireApproval = Form.useWatch('rollback_require_approval', form) ?? false
@@ -682,7 +687,9 @@ function CreateEnvironmentModal({
         }}
         onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
       >
-        <Divider plain orientation="left">集群连接</Divider>
+        <Divider plain orientation="left">
+          集群连接
+        </Divider>
         <Form.Item
           name="name"
           label="环境名称"
@@ -721,7 +728,9 @@ function CreateEnvironmentModal({
         <Form.Item name="is_active" label="启用环境" valuePropName="checked">
           <Switch />
         </Form.Item>
-        <Divider plain orientation="left">ArgoCD</Divider>
+        <Divider plain orientation="left">
+          ArgoCD
+        </Divider>
         <Form.Item
           name="argocd_url"
           label="ArgoCD 地址"
@@ -739,7 +748,9 @@ function CreateEnvironmentModal({
         >
           <Input.TextArea rows={2} placeholder="ArgoCD 项目/账户 Token" />
         </Form.Item>
-        <Divider plain orientation="left">镜像仓库</Divider>
+        <Divider plain orientation="left">
+          镜像仓库
+        </Divider>
         <Form.Item
           name="registry_url"
           label="镜像仓库地址"
@@ -747,7 +758,9 @@ function CreateEnvironmentModal({
         >
           <Input placeholder="registry.example.com/team" />
         </Form.Item>
-        <Divider plain orientation="left">审批策略</Divider>
+        <Divider plain orientation="left">
+          审批策略
+        </Divider>
         <ApprovalFields requireApproval={requireApproval} />
       </Form>
     </Modal>
@@ -834,7 +847,9 @@ function EditEnvironmentModal({
         }
         onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
       >
-        <Divider plain orientation="left">集群连接</Divider>
+        <Divider plain orientation="left">
+          集群连接
+        </Divider>
         <Form.Item
           name="name"
           label="环境名称"
@@ -858,12 +873,17 @@ function EditEnvironmentModal({
           label="kubeconfig"
           extra="留空则不修改，填写新值将覆盖旧值（支持 base64 或直接粘贴 YAML，加密存储）"
         >
-          <Input.TextArea rows={5} placeholder="已配置，留空则不修改；填写新值请粘贴 base64 或 YAML" />
+          <Input.TextArea
+            rows={5}
+            placeholder="已配置，留空则不修改；填写新值请粘贴 base64 或 YAML"
+          />
         </Form.Item>
         <Form.Item name="is_active" label="启用环境" valuePropName="checked">
           <Switch />
         </Form.Item>
-        <Divider plain orientation="left">ArgoCD</Divider>
+        <Divider plain orientation="left">
+          ArgoCD
+        </Divider>
         <Form.Item
           name="argocd_url"
           label="ArgoCD 地址"
@@ -881,7 +901,9 @@ function EditEnvironmentModal({
         >
           <Input.TextArea rows={2} placeholder="已配置，留空则不修改；粘贴新 Token 将覆盖旧值" />
         </Form.Item>
-        <Divider plain orientation="left">镜像仓库</Divider>
+        <Divider plain orientation="left">
+          镜像仓库
+        </Divider>
         <Form.Item
           name="registry_url"
           label="镜像仓库地址"
@@ -889,7 +911,9 @@ function EditEnvironmentModal({
         >
           <Input placeholder="registry.example.com/team" />
         </Form.Item>
-        <Divider plain orientation="left">审批策略</Divider>
+        <Divider plain orientation="left">
+          审批策略
+        </Divider>
         <ApprovalFields requireApproval={requireApproval} />
       </Form>
     </Modal>

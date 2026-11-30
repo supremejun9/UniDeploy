@@ -153,7 +153,7 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
   const artifacts = artifactsQueries.data ?? []
 
   if (!artifactsQueries.isLoading && artifacts.length === 0) {
-    return <EmptyState description="该应用暂无关联制品——上传制品时选择关联应用即可在此查看" />
+    return <EmptyState description="该应用暂无关联制品——上传制品时选择关联应用即可在此查看" kind="artifact" />
   }
 
   return (

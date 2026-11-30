@@ -43,7 +43,7 @@ import { useAuthStore } from '../stores/authStore'
 import DisabledWithReason from '../components/DisabledWithReason'
 import EmptyState from '../components/EmptyState'
 import GlassCard from '../components/ui/GlassCard'
-import GradientButton from '../components/ui/GradientButton'
+import PrimaryButton from '../components/ui/PrimaryButton'
 import PageHeader from '../components/ui/PageHeader'
 import { useIsMobile } from '../theme/hooks'
 import type { Artifact, ArtifactRepository } from '../types/artifact'
@@ -361,14 +361,14 @@ export default function ArtifactsPage() {
               loading={reposQuery.isFetching}
             />
             {canUpload ? (
-              <GradientButton icon={<PlusOutlined />} onClick={openCreateRepo}>
+              <PrimaryButton icon={<PlusOutlined />} onClick={openCreateRepo}>
                 新建仓库
-              </GradientButton>
+              </PrimaryButton>
             ) : (
               <DisabledWithReason reason={uploadReason}>
-                <GradientButton icon={<PlusOutlined />} disabled>
+                <PrimaryButton icon={<PlusOutlined />} disabled>
                   新建仓库
-                </GradientButton>
+                </PrimaryButton>
               </DisabledWithReason>
             )}
           </Space>
@@ -388,7 +388,7 @@ export default function ArtifactsPage() {
             }
           />
         ) : reposQuery.isSuccess && !repos.length ? (
-          <EmptyState description="还没有制品仓库，先创建一个仓库再上传制品" />
+          <EmptyState description="还没有制品仓库，先创建一个仓库再上传制品" kind="artifact" />
         ) : (
           <Table<ArtifactRepository>
             rowKey="id"
@@ -561,7 +561,7 @@ function ArtifactList({
           scroll={!mobile && data?.items.length ? { x: 980 } : undefined}
           locale={{
             emptyText: (
-              <EmptyState description={search ? '未找到符合条件的制品' : '该仓库还没有制品'} />
+              <EmptyState description={search ? '未找到符合条件的制品' : '该仓库还没有制品'} kind="artifact" />
             ),
           }}
           pagination={{
