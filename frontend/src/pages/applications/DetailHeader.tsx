@@ -162,11 +162,15 @@ export default function DetailHeader({
   })
   const canGraduate = canEdit && (user?.role === 'admin' ||
     members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
+  // 跨环境毕业：已有毕业绑定时本次仅解除接管，既有 GitOps 保持不变
+  const crossEnvGraduation = isTakeoverRegistered && !!app.gitops
   const [graduateOpen, setGraduateOpen] = useState(false)
   const graduateMutation = useMutation({
     mutationFn: () => graduateApplication(app.id),
     onSuccess: () => {
-      message.success('毕业完成，绑定已转移为 GitOps 管理')
+      message.success(crossEnvGraduation
+        ? '毕业完成，本环境接管绑定已解除，既有毕业绑定保持不变'
+        : '毕业完成，绑定已转移为 GitOps 管理')
       setGraduateOpen(false)
       void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
     },
@@ -324,6 +328,12 @@ export default function DetailHeader({
         cancelText="取消"
       >
         <p>毕业后该应用的 GitOps 资源（ArgoCD Application、模板仓 values）从接管批次转入应用生命周期管理：</p>
+        {crossEnvGraduation ? (
+          <p>
+            该应用已有毕业绑定环境，本次为跨环境毕业：仅解除当前接管环境的绑定，既有毕业绑定保持不变；
+            新增环境后续发布走标准命名（应用名-环境名）。
+          </p>
+        ) : null}
         <ul style={{ paddingLeft: 20, margin: '8px 0' }}>
           <li>后续发布、回滚、删除走应用自身流程，接管批次整批回滚不再触碰该应用</li>
           <li>绑定元组随登记快照留痕于接管批次，审计可回溯</li>

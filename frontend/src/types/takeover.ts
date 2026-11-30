@@ -14,12 +14,16 @@ export interface ScannedDeployment {
   /** 匹配到的通用模板名（未匹配为空） */
   matched_template: string
   confidence: number
-  /** 已被本平台接管并登记（应用名被占用） */
+  /** 同名应用管理当前扫描环境（占用），或他环境接管中（暂锁） */
   platform_managed?: boolean
-  /** 占用应用名的接管绑定所在环境名 */
+  /** 占用/关联应用的绑定所在环境名 */
   platform_managed_env?: string
-  /** 占用应用的接管绑定状态（registered=活跃接管 / rolled_back=历史回滚 / 空=普通应用占用） */
+  /** 占用应用的接管绑定状态（registered=活跃接管 / rolled_back=历史回滚 / 空=毕业绑定或普通应用占用） */
   platform_binding_status?: string
+  /** 同名应用正在其他环境接管中，待其毕业或回滚后才能接管本环境 */
+  platform_cross_env_locked?: boolean
+  /** 同名应用已在其他环境毕业/回滚，可挂靠为该应用的新增环境 */
+  platform_cross_env_available?: boolean
 }
 
 export interface ScanResult {

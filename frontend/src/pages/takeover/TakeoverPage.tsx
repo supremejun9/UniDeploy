@@ -44,18 +44,30 @@ function isSelectable(d: ScannedDeployment): boolean {
 /** 行不可选原因文案 */
 function blockReason(d: ScannedDeployment): string {
   if (d.platform_managed) {
-    if (d.platform_binding_status === 'registered')
+    if (d.platform_binding_status === 'registered') {
+      if (d.platform_cross_env_locked)
+        return `同名应用正在其他环境接管中（环境 ${d.platform_managed_env}），待其毕业或回滚后才能接管本环境`
       return d.platform_managed_env
         ? `已被本平台接管（环境 ${d.platform_managed_env}），不能重复接管`
         : '已被本平台接管，不能重复接管'
+    }
     if (d.platform_binding_status === 'rolled_back')
-      return '存在历史接管记录（已回滚），请先在应用管理删除后重试'
-    return '已被本平台应用占用，请先在应用管理处理同名应用后重试'
+      return '存在本环境历史接管记录（已回滚），请先在应用管理删除后重试'
+    if (d.platform_managed_env)
+      return `已被本平台应用管理（环境 ${d.platform_managed_env}），不能重复接管`
+    return '已被本平台普通应用占用，请先在应用管理处理同名应用后重试'
   }
   if (d.already_managed) return '已有管理标记或匹配到 ArgoCD 应用，需核对管理归属'
   if (d.owner_referenced) return '被其它资源（ownerReferences）管理'
   if (d.matched_template === '') return '未匹配到通用模板，无法反推接管'
   return ''
+}
+
+/** 跨环境可挂靠提示文案 */
+function crossEnvHint(d: ScannedDeployment): string {
+  return d.platform_managed_env
+    ? `同名应用已在环境 ${d.platform_managed_env} 纳管，本次接管将挂靠该应用为新增环境`
+    : '同名应用已在其他环境纳管，本次接管将挂靠该应用为新增环境'
 }
 
 interface ExecuteFormValues {
@@ -218,15 +230,28 @@ function Workbench({ userID }: { userID: string }) {
       dataIndex: 'status',
       width: '18%',
       render: (_: string, record) => {
-        if (record.platform_managed)
+        if (record.platform_managed) {
+          if (record.platform_cross_env_locked)
+            return (
+              <Tooltip title={blockReason(record)}>
+                <Tag color="orange">他环境接管中</Tag>
+              </Tooltip>
+            )
           return (
             <Tooltip title={blockReason(record)}>
               <Tag color="gold">本平台接管</Tag>
             </Tooltip>
           )
+        }
         if (record.already_managed) return <Tag>已有管理标记</Tag>
         if (record.owner_referenced) return <Tag color="warning">被管理</Tag>
         if (!record.matched_template) return <Tag color="error">未匹配模板</Tag>
+        if (record.platform_cross_env_available)
+          return (
+            <Tooltip title={crossEnvHint(record)}>
+              <Tag color="cyan">可跨环境挂靠</Tag>
+            </Tooltip>
+          )
         return <Tag color="processing">待接管</Tag>
       },
     },

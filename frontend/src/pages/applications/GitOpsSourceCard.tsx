@@ -64,6 +64,11 @@ export default function GitOpsSourceCard({ app, argocdUrl }: GitOpsSourceCardPro
           <CodeValue value={String(app.default_replicas)} />
         </InfoRow>
       </div>
+      {app.takeover && app.gitops ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
+          当前展示接管中的绑定；既有毕业绑定保留（Values：{app.gitops.values_path}）
+        </Typography.Text>
+      ) : null}
       {!binding ? (
         <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
           未绑定独立 GitOps 仓库，部署由平台流程统一管理
