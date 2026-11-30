@@ -154,7 +154,7 @@ func (s *TakeoverService) Scan(ctx context.Context, envID string) ([]takeover.Sc
 			names = append(names, d.Name)
 		}
 		if apps, err := s.apps.FindActiveByNames(ctx, names); err == nil && len(apps) > 0 {
-			annotatePlatformManaged(result, apps, s.envNamesFor(ctx, apps))
+			annotatePlatformManaged(result, apps, s.envNamesFor(ctx, apps), envID)
 		} else if err != nil {
 			logger.L.Warn("接管占用标注查询失败，按未占用处理", zap.Error(err))
 		}
@@ -232,7 +232,7 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 		}
 		names[d.Info.Name] = true
 	}
-	if err := s.rejectPlatformOccupied(ctx, selected); err != nil {
+	if err := s.rejectPlatformOccupied(ctx, req.EnvID, selected); err != nil {
 		return nil, err
 	}
 	operator = strings.TrimSpace(operator)
@@ -774,7 +774,7 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	if err != nil {
 		return nil, err
 	}
-	if err := s.rejectPlatformOccupied(ctx, selected); err != nil {
+	if err := s.rejectPlatformOccupied(ctx, envID, selected); err != nil {
 		return nil, err
 	}
 	operator = strings.TrimSpace(operator)
@@ -942,9 +942,21 @@ func resolveTakeoverTargets(all []takeover.DiscoveredDeployment, requested []str
 	return out, nil
 }
 
-// annotatePlatformManaged 用平台应用记录标注扫描结果：存在同名未软删应用即视为占用
-// （应用名全局唯一，登记阶段必然 Conflict；提前标注可避免无效接管产生 GitOps 残留）
-func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, envNames map[string]string) {
+// platformManagesEnv 判定同名应用是否已管理给定环境：进行中接管绑定或毕业绑定指向该环境。
+// 占用判定的环境维度基准，扫描标注、预览/执行硬门禁与登记挂靠共用同一口径
+func platformManagesEnv(app *model.Application, envID string) bool {
+	if app.GitOps != nil && app.GitOps.EnvironmentID == envID {
+		return true
+	}
+	return app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
+		app.Takeover.EnvironmentID == envID
+}
+
+// annotatePlatformManaged 用平台应用记录标注扫描结果。
+// 占用判定按「同名且同环境」：同名应用仅在管理当前扫描环境时视为占用（PlatformManaged）；
+// 其他环境同名按跨环境接管语义标注——接管中暂锁（PlatformCrossEnvLocked，进行中绑定
+// 全局唯一）或可挂靠为新增环境（PlatformCrossEnvAvailable，已毕业/历史回滚）
+func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, envNames map[string]string, scanEnvID string) {
 	byName := make(map[string]model.Application, len(apps))
 	for _, a := range apps {
 		byName[a.Name] = a
@@ -954,45 +966,87 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 		if !ok {
 			continue
 		}
-		items[i].PlatformManaged = true
-		if app.Takeover != nil {
-			items[i].PlatformBindingStatus = app.Takeover.Status
-			if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+		switch {
+		case app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered && app.Takeover.EnvironmentID == scanEnvID:
+			items[i].PlatformManaged = true
+			items[i].PlatformBindingStatus = model.TakeoverBindingStatusRegistered
+			items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
+		case app.GitOps != nil && app.GitOps.EnvironmentID == scanEnvID:
+			items[i].PlatformManaged = true
+			items[i].PlatformManagedEnv = envNames[app.GitOps.EnvironmentID]
+		case app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered:
+			items[i].PlatformManaged = true
+			items[i].PlatformBindingStatus = model.TakeoverBindingStatusRegistered
+			items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
+			items[i].PlatformCrossEnvLocked = true
+		default:
+			if app.GitOps == nil && app.Takeover == nil {
+				// 普通应用且无任何绑定：无法确认同名 Deployment 归属环境，保守占用（原行为）
+				items[i].PlatformManaged = true
+				continue
+			}
+			if app.Takeover != nil && app.Takeover.EnvironmentID == scanEnvID {
+				// 本环境历史接管记录（已回滚）→ 占用
+				items[i].PlatformManaged = true
+				items[i].PlatformBindingStatus = model.TakeoverBindingStatusRolledBack
+				continue
+			}
+			// 其他环境已毕业或存在历史回滚记录 → 可接管为新增环境
+			items[i].PlatformCrossEnvAvailable = true
+			if app.GitOps != nil {
+				items[i].PlatformManagedEnv = envNames[app.GitOps.EnvironmentID]
+			} else {
+				items[i].PlatformBindingStatus = model.TakeoverBindingStatusRolledBack
 				items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
 			}
 		}
 	}
 }
 
-// rejectPlatformManaged 预览/执行前置校验：任一选中项被平台占用即整体拒绝。
-// 文案按同名应用的绑定状态判定：registered 拒重复接管，其他状态（rolled_back 等）
-// 提示先删除应用；不用 PlatformManagedEnv 空串判据（环境缺失的 registered 会误判）
-func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Application) error {
+// rejectPlatformManaged 预览/执行前置校验：仅拦截占用与暂锁场景，跨环境可挂靠放行。
+// 占用=同名应用管理当前扫描环境；暂锁=他环境接管中（进行中绑定全局唯一）。
+// 文案按绑定状态判定，不用 PlatformManagedEnv 空串判据（环境缺失的 registered 会误判）
+func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, scanEnvID string, envNames map[string]string) error {
 	byName := make(map[string]model.Application, len(apps))
 	for _, a := range apps {
 		byName[a.Name] = a
 	}
+	envName := func(envID string) string {
+		if name := envNames[envID]; name != "" {
+			return name
+		}
+		return envID
+	}
 	for _, d := range items {
-		if !d.PlatformManaged {
+		app, ok := byName[d.Name]
+		if !ok {
 			continue
 		}
-		app, ok := byName[d.Name]
-		if !ok || app.Takeover == nil {
-			return errx.Conflict(fmt.Sprintf("%s 已被本平台普通应用占用，请先在应用管理处理同名应用后重试", d.Name))
-		}
-		if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+		if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered && app.Takeover.EnvironmentID == scanEnvID {
 			if d.PlatformManagedEnv != "" {
 				return errx.Conflict(fmt.Sprintf("%s 已被本平台接管（环境 %s），不能重复接管", d.Name, d.PlatformManagedEnv))
 			}
 			return errx.Conflict(fmt.Sprintf("%s 已被本平台接管，不能重复接管", d.Name))
 		}
-		return errx.Conflict(fmt.Sprintf("%s 存在历史接管记录（已回滚），请先在应用管理删除该应用后重试", d.Name))
+		if app.GitOps != nil && app.GitOps.EnvironmentID == scanEnvID {
+			return errx.Conflict(fmt.Sprintf("%s 已被本平台应用管理（环境 %s），不能重复接管", d.Name, envName(app.GitOps.EnvironmentID)))
+		}
+		if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+			return errx.Conflict(fmt.Sprintf("%s 正在其他环境接管中（环境 %s），待其毕业或回滚后才能接管本环境", d.Name, envName(app.Takeover.EnvironmentID)))
+		}
+		if app.Takeover != nil && app.Takeover.EnvironmentID == scanEnvID {
+			return errx.Conflict(fmt.Sprintf("%s 存在本环境历史接管记录（已回滚），请先在应用管理删除该应用后重试", d.Name))
+		}
+		if app.GitOps == nil && app.Takeover == nil {
+			return errx.Conflict(fmt.Sprintf("%s 已被本平台普通应用占用，请先在应用管理处理同名应用后重试", d.Name))
+		}
+		// 其余情况：他环境已毕业 / 他环境历史回滚 → 跨环境挂靠放行
 	}
 	return nil
 }
 
-// rejectPlatformOccupied 执行/预览前按选中项查询平台占用
-func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, selected []takeover.DiscoveredDeployment) error {
+// rejectPlatformOccupied 执行/预览前按选中项查询平台占用（按扫描环境维度判定）
+func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, envID string, selected []takeover.DiscoveredDeployment) error {
 	if s.apps == nil || len(selected) == 0 {
 		return nil
 	}
@@ -1008,25 +1062,32 @@ func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, selected [
 	for _, d := range selected {
 		infos = append(infos, d.Info)
 	}
-	annotatePlatformManaged(infos, apps, s.envNamesFor(ctx, apps))
-	return rejectPlatformManaged(infos, apps)
+	envNames := s.envNamesFor(ctx, apps)
+	annotatePlatformManaged(infos, apps, envNames, envID)
+	return rejectPlatformManaged(infos, apps, envID, envNames)
 }
 
-// envNamesFor 批量解析接管绑定所在环境名（环境已删除/查询失败时不写入，保持空）
+// envNamesFor 批量解析接管绑定与毕业绑定所在环境名（环境已删除/查询失败时不写入，保持空）
 func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Application) map[string]string {
 	out := map[string]string{}
+	resolve := func(envID string) {
+		if envID == "" {
+			return
+		}
+		if _, ok := out[envID]; ok {
+			return
+		}
+		if env, err := s.envRepo.FindByID(ctx, envID); err == nil {
+			out[envID] = env.Name
+		}
+	}
 	for _, a := range apps {
-		if a.Takeover == nil || a.Takeover.Status != model.TakeoverBindingStatusRegistered || a.Takeover.EnvironmentID == "" {
-			continue
+		if a.Takeover != nil && a.Takeover.Status == model.TakeoverBindingStatusRegistered {
+			resolve(a.Takeover.EnvironmentID)
 		}
-		if _, ok := out[a.Takeover.EnvironmentID]; ok {
-			continue
+		if a.GitOps != nil {
+			resolve(a.GitOps.EnvironmentID)
 		}
-		env, err := s.envRepo.FindByID(ctx, a.Takeover.EnvironmentID)
-		if err != nil {
-			continue
-		}
-		out[a.Takeover.EnvironmentID] = env.Name
 	}
 	return out
 }

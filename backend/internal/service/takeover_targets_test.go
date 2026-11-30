@@ -63,57 +63,88 @@ func TestAnnotateAndRejectPlatformManaged(t *testing.T) {
 		{Name: "office", Namespace: "ns-b"},
 		{Name: "rolled", Namespace: "ns-b"},
 		{Name: "fresh", Namespace: "ns-a"},
+		{Name: "graduated", Namespace: "ns-b"},
 	}
 	apps := []model.Application{
 		{Name: "office", Takeover: &model.TakeoverBinding{Status: "registered", EnvironmentID: "env-1", Namespace: "ns-b"}},
 		{Name: "rolled", Takeover: &model.TakeoverBinding{Status: "rolled_back", EnvironmentID: "env-1"}},
 		{Name: "plain"},
+		{Name: "graduated", GitOps: &model.GitOpsBinding{EnvironmentID: "env-1", RepoURL: "https://git.example/gitops.git"}},
 	}
-	envNames := map[string]string{"env-1": "prod"}
-	annotatePlatformManaged(items, apps, envNames)
+	envNames := map[string]string{"env-1": "prod", "env-2": "dev"}
 
-	if !items[0].PlatformManaged || items[0].PlatformManagedEnv != "prod" || items[0].PlatformBindingStatus != "registered" {
-		t.Fatalf("office 应标注平台占用(环境 prod, registered): %+v", items[0])
+	// 在绑定环境 env-1 扫描：office 占用、rolled 占用（历史回滚）、graduated 占用（毕业绑定）、plain 占用
+	sameEnv := append([]takeover.ScannedDeployment(nil), items...)
+	annotatePlatformManaged(sameEnv, apps, envNames, "env-1")
+	if !sameEnv[0].PlatformManaged || sameEnv[0].PlatformManagedEnv != "prod" || sameEnv[0].PlatformBindingStatus != "registered" {
+		t.Fatalf("office 在绑定环境应标注占用(prod, registered): %+v", sameEnv[0])
 	}
-	if !items[1].PlatformManaged || items[1].PlatformManagedEnv != "" || items[1].PlatformBindingStatus != "rolled_back" {
-		t.Fatalf("rolled 应标注占用、无环境名且状态为 rolled_back: %+v", items[1])
+	if !sameEnv[1].PlatformManaged || sameEnv[1].PlatformBindingStatus != "rolled_back" {
+		t.Fatalf("rolled 在原环境应标注占用(rolled_back): %+v", sameEnv[1])
 	}
-	if items[2].PlatformManaged {
-		t.Fatalf("fresh 未被占用: %+v", items[2])
+	if !sameEnv[3].PlatformManaged || sameEnv[3].PlatformManagedEnv != "prod" {
+		t.Fatalf("graduated 在毕业绑定环境应标注占用(prod): %+v", sameEnv[3])
+	}
+	if err := rejectPlatformManaged(sameEnv, apps, "env-1", envNames); err == nil {
+		t.Fatal("绑定环境扫描存在占用项时应返回错误")
 	}
 
-	if err := rejectPlatformManaged(items, apps); err == nil {
-		t.Fatal("存在占用项时应返回错误")
+	// 在其他环境 env-2 扫描：office 暂锁（他环境接管中）、rolled/graduated 可跨环境挂靠、plain 保守占用
+	otherEnv := append([]takeover.ScannedDeployment(nil), items...)
+	annotatePlatformManaged(otherEnv, apps, envNames, "env-2")
+	if !otherEnv[0].PlatformCrossEnvLocked || !otherEnv[0].PlatformManaged || otherEnv[0].PlatformManagedEnv != "prod" {
+		t.Fatalf("office 他环境接管中应标注暂锁: %+v", otherEnv[0])
 	}
-	// registered + 环境缺失（envNames 无映射）→ 文案不带环境名括号
-	registeredNoEnv := []takeover.ScannedDeployment{
-		{Name: "office", Namespace: "ns-b", PlatformManaged: true},
+	if otherEnv[1].PlatformManaged || !otherEnv[1].PlatformCrossEnvAvailable {
+		t.Fatalf("rolled 在其他环境应可跨环境挂靠: %+v", otherEnv[1])
 	}
-	if err := rejectPlatformManaged(registeredNoEnv, apps); err == nil {
-		t.Fatal("registered 无环境名时应返回错误")
-	} else if !strings.Contains(err.Error(), "已被本平台接管，不能重复接管") {
-		t.Fatalf("应提示已被接管且不带环境名,实际: %v", err)
+	if otherEnv[2].PlatformManaged || otherEnv[2].PlatformCrossEnvAvailable {
+		t.Fatalf("fresh 无同名应用不应有任何标注: %+v", otherEnv[2])
 	}
-	rolledOnly := []takeover.ScannedDeployment{{Name: "rolled", Namespace: "ns-b", PlatformManaged: true}}
-	if err := rejectPlatformManaged(rolledOnly, apps); err == nil {
-		t.Fatal("存在历史接管记录时应返回错误")
-	} else if !strings.Contains(err.Error(), "存在历史接管记录") {
-		t.Fatalf("应提示历史接管记录,实际: %v", err)
+	if !otherEnv[3].PlatformCrossEnvAvailable || otherEnv[3].PlatformManagedEnv != "prod" {
+		t.Fatalf("graduated 在其他环境应可跨环境挂靠: %+v", otherEnv[3])
 	}
-	// 普通应用占用（无接管绑定）→ 提示处理同名应用，避免误导删除在用应用
-	plainOnly := []takeover.ScannedDeployment{{Name: "plain", Namespace: "ns-c", PlatformManaged: true}}
-	if err := rejectPlatformManaged(plainOnly, apps); err == nil {
+	if err := rejectPlatformManaged(otherEnv, apps, "env-2", envNames); err == nil {
+		t.Fatal("他环境接管中暂锁项应整体拒绝")
+	} else if !strings.Contains(err.Error(), "正在其他环境接管中") {
+		t.Fatalf("应提示他环境接管中,实际: %v", err)
+	}
+
+	// 仅暂锁外的项（rolled/graduated/fresh）在 env-2 放行
+	passItems := []takeover.ScannedDeployment{
+		{Name: "rolled", Namespace: "ns-b"},
+		{Name: "graduated", Namespace: "ns-b"},
+		{Name: "fresh", Namespace: "ns-a"},
+	}
+	if err := rejectPlatformManaged(passItems, apps, "env-2", envNames); err != nil {
+		t.Fatalf("跨环境可挂靠项应放行: %v", err)
+	}
+
+	// plain（无任何绑定）保守占用文案
+	plainOnly := []takeover.ScannedDeployment{{Name: "plain", Namespace: "ns-c"}}
+	if err := rejectPlatformManaged(plainOnly, apps, "env-2", envNames); err == nil {
 		t.Fatal("普通应用占用时应返回错误")
 	} else if !strings.Contains(err.Error(), "已被本平台普通应用占用") {
 		t.Fatalf("应提示普通应用占用,实际: %v", err)
 	}
 	plainAnnotate := []takeover.ScannedDeployment{{Name: "plain", Namespace: "ns-c"}}
-	annotatePlatformManaged(plainAnnotate, apps, envNames)
+	annotatePlatformManaged(plainAnnotate, apps, envNames, "env-2")
 	if !plainAnnotate[0].PlatformManaged || plainAnnotate[0].PlatformBindingStatus != "" || plainAnnotate[0].PlatformManagedEnv != "" {
 		t.Fatalf("plain 应标注占用且绑定状态为空: %+v", plainAnnotate[0])
 	}
+
+	// registered + 环境缺失（envNames 无映射）→ 文案不带环境名括号
+	registeredNoEnv := []takeover.ScannedDeployment{
+		{Name: "office", Namespace: "ns-b"},
+	}
+	if err := rejectPlatformManaged(registeredNoEnv, apps, "env-1", map[string]string{}); err == nil {
+		t.Fatal("registered 无环境名时应返回错误")
+	} else if !strings.Contains(err.Error(), "已被本平台接管，不能重复接管") {
+		t.Fatalf("应提示已被接管且不带环境名,实际: %v", err)
+	}
+
 	free := []takeover.ScannedDeployment{{Name: "fresh", Namespace: "ns-a"}}
-	if err := rejectPlatformManaged(free, nil); err != nil {
+	if err := rejectPlatformManaged(free, nil, "env-2", nil); err != nil {
 		t.Fatalf("无占用项不应报错: %v", err)
 	}
 }

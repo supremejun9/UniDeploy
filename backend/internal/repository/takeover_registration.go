@@ -42,6 +42,7 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			return errx.Conflict("原接管任务已变化或正在清理，未登记")
 		}
 		created := false
+		adopted := false
 		if seen.ApplicationID == "" {
 			candidate := model.Application{Name: seen.AppName, CreatedBy: task.CreatedBy, Takeover: &binding}
 			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&candidate)
@@ -49,6 +50,9 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 				return result.Error
 			}
 			created = result.RowsAffected == 1
+			// 同名未删应用已存在 → 尝试挂靠为该应用的新增环境（跨环境接管）；
+			// 持有完全相同绑定的视为同批幂等登记，走原校验路径
+			adopted = !created
 		}
 		appQuery := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("name = ?", seen.AppName)
 		if seen.ApplicationID != "" {
@@ -60,7 +64,20 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 		if err := checkApplicationWritable(&app); err != nil {
 			return err
 		}
-		if app.GitOps != nil || app.Takeover == nil || *app.Takeover != binding {
+		if adopted && app.Takeover != nil && *app.Takeover == binding {
+			adopted = false
+		}
+		if adopted {
+			if err := allowCrossEnvAdoption(&app, &binding); err != nil {
+				return err
+			}
+			// route ①：Takeover 单指针语义为「进行中的接管绑定」，挂靠即进入接管中；
+			// 既有毕业绑定（GitOps）不动，毕业后形成「一个应用多环境部署位置」
+			app.Takeover = &binding
+			if err := tx.Model(&app).Update("takeover", app.Takeover).Error; err != nil {
+				return err
+			}
+		} else if app.GitOps != nil || app.Takeover == nil || *app.Takeover != binding {
 			return errx.Conflict("已有同名应用且配置不同，未覆盖；请人工核对应用归属")
 		}
 		var item model.TakeoverItem
@@ -134,6 +151,37 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 	return &app, err
 }
 
+// allowCrossEnvAdoption 跨环境挂靠守卫：同名应用已在其他环境由本平台管理（毕业绑定或
+// 历史回滚）时放行挂靠；本环境已被管理或他环境接管中（route ① 进行中绑定唯一）则拒绝
+func allowCrossEnvAdoption(app *model.Application, binding *model.TakeoverBinding) error {
+	if platformBindingManagesEnv(app, binding.EnvironmentID) {
+		return errx.Conflict("同名应用已管理该环境，不能重复接管；请人工核对应用归属")
+	}
+	if app.GitOps == nil && app.Takeover == nil {
+		// 普通应用且无任何绑定：归属不明，保守拒绝挂靠（与扫描占用判定同口径）
+		return errx.Conflict("已被本平台普通应用占用，请先在应用管理处理同名应用后重试")
+	}
+	if app.Takeover != nil {
+		if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+			return errx.Conflict("同名应用正在其他环境接管中，待其毕业或回滚后才能接管本环境")
+		}
+		if app.Takeover.EnvironmentID == binding.EnvironmentID {
+			return errx.Conflict("同名应用存在本环境的历史接管记录（已回滚），请先在应用管理删除该应用后重试")
+		}
+	}
+	return nil
+}
+
+// platformBindingManagesEnv 与 service 层 platformManagesEnv 同口径：毕业绑定或进行中
+// 接管绑定指向该环境即视为已管理（仓储层无法反向依赖 service，独立实现并保持一致）
+func platformBindingManagesEnv(app *model.Application, envID string) bool {
+	if app.GitOps != nil && app.GitOps.EnvironmentID == envID {
+		return true
+	}
+	return app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
+		app.Takeover.EnvironmentID == envID
+}
+
 // Keep the application for audit after an explicit takeover rollback; do not
 // convert it to a normal app or silently re-enable normal deployment operations.
 func (r *TakeoverRepository) MarkRegistrationRolledBack(ctx context.Context, appID string) error {
@@ -175,7 +223,7 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 		if err := checkApplicationWritable(app); err != nil {
 			return err
 		}
-		if app.Takeover == nil || *app.Takeover != b || b.Status != model.TakeoverBindingStatusRegistered || app.GitOps != nil ||
+		if app.Takeover == nil || *app.Takeover != b || b.Status != model.TakeoverBindingStatusRegistered ||
 			app.Name != seen.Name || app.RegistryType != seen.RegistryType || app.RegistryProject != seen.RegistryProject ||
 			app.RegistryCredentialID != seen.RegistryCredentialID || app.RegistryURL != seen.RegistryURL {
 			return errx.Conflict("接管绑定或镜像仓库配置已变化，未毕业")
@@ -236,9 +284,21 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 			}
 		}
 		now := time.Now()
-		app.GitOps, app.Takeover, app.RegistryURL, app.GraduationAttemptedAt = &gitops, nil, registryURL, nil
-		if err := tx.Model(app).Select("GitOps", "Takeover", "RegistryURL", "UpdatedAt", "GraduationAttemptedAt").Updates(app).Error; err != nil {
-			return err
+		if app.GitOps != nil {
+			// 跨环境毕业：应用已有毕业绑定环境（route ① 单 GitOps 指针保留首毕业环境），
+			// 本次仅解除接管，新增环境的 GitOps 走部署链路的标准命名 应用名-环境名
+			if app.GitOps.EnvironmentID == b.EnvironmentID {
+				return errx.Conflict("接管绑定环境与既有毕业绑定环境相同，未毕业")
+			}
+			app.Takeover, app.GraduationAttemptedAt = nil, nil
+			if err := tx.Model(app).Select("Takeover", "GraduationAttemptedAt", "UpdatedAt").Updates(app).Error; err != nil {
+				return err
+			}
+		} else {
+			app.GitOps, app.Takeover, app.RegistryURL, app.GraduationAttemptedAt = &gitops, nil, registryURL, nil
+			if err := tx.Model(app).Select("GitOps", "Takeover", "RegistryURL", "UpdatedAt", "GraduationAttemptedAt").Updates(app).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(&model.TakeoverItem{}).Where("id IN ?", ids).Update("graduated_at", now).Error; err != nil {
 			return err

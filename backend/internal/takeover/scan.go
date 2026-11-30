@@ -40,12 +40,17 @@ type ScannedDeployment struct {
 	OwnerReferenced bool    `json:"owner_referenced"`
 	MatchedTemplate string  `json:"matched_template"`
 	Confidence      float64 `json:"confidence"`
-	// PlatformManaged 已被本平台接管并登记应用（应用名被占用，禁止重复接管）
+	// PlatformManaged 已被本平台管理当前扫描环境（同名应用的接管绑定或毕业绑定指向本环境，禁止重复接管）
 	PlatformManaged bool `json:"platform_managed"`
-	// PlatformManagedEnv 占用应用名的接管绑定所在环境名（未注册/环境缺失时为空）
+	// PlatformManagedEnv 占用应用的绑定所在环境名（未注册/环境缺失时为空）
 	PlatformManagedEnv string `json:"platform_managed_env,omitempty"`
-	// PlatformBindingStatus 占用应用的接管绑定状态（registered=活跃接管 / rolled_back=历史回滚 / 空=普通应用占用）
+	// PlatformBindingStatus 占用应用的接管绑定状态（registered=活跃接管 / rolled_back=历史回滚 / 空=毕业或普通应用占用）
 	PlatformBindingStatus string `json:"platform_binding_status,omitempty"`
+	// PlatformCrossEnvLocked 同名应用正在其他环境接管中（进行中接管全局唯一），毕业/回滚后才可接管本环境
+	PlatformCrossEnvLocked bool `json:"platform_cross_env_locked,omitempty"`
+	// PlatformCrossEnvAvailable 同名应用已在其他环境由本平台管理（已毕业或历史回滚），
+	// 可接管为当前环境的新增部署位置（挂靠同一平台应用）
+	PlatformCrossEnvAvailable bool `json:"platform_cross_env_available,omitempty"`
 }
 
 // DiscoveredDeployment 内部扫描结果：携带完整 Deployment 供后续反推 values

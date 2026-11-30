@@ -54,6 +54,8 @@ func (r *ApplicationRepository) MarkGraduationAttempt(ctx context.Context, id st
 }
 
 // 筛选、展示和下拉共享同一位置集合，避免环境与命名空间分别命中不同记录。
+// 跨环境接管中（takeover 与 gitops 并存）时，非接管环境的毕业位置与历史部署位置
+// 仍然展示：各段以「环境未被进行中接管绑定覆盖」为排除条件，而非 takeover IS NULL
 const applicationLocationsSQL = `
 	SELECT applications.takeover->>'environment_id' AS environment_id,
 	       COALESCE(applications.takeover->>'namespace', '') AS namespace
@@ -62,11 +64,15 @@ const applicationLocationsSQL = `
 	SELECT DISTINCT dr.environment_id::text,
 	       COALESCE(NULLIF(dr.namespace, ''), NULLIF(applications.gitops->>'namespace', ''), applications.name)
 	FROM deployment_records dr
-	WHERE dr.application_id = applications.id AND applications.takeover IS NULL
+	WHERE dr.application_id = applications.id
+	  AND (applications.takeover IS NULL
+	       OR (applications.gitops IS NOT NULL AND dr.environment_id::text IS DISTINCT FROM applications.takeover->>'environment_id'))
 	UNION ALL
 	SELECT applications.gitops->>'environment_id',
 	       COALESCE(NULLIF(applications.gitops->>'namespace', ''), applications.name)
-	WHERE applications.takeover IS NULL
+	WHERE applications.gitops IS NOT NULL
+	  AND (applications.takeover IS NULL OR applications.takeover->>'status' <> 'registered'
+	       OR applications.takeover->>'environment_id' IS DISTINCT FROM applications.gitops->>'environment_id')
 	  AND NOT EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id)
 `
 
