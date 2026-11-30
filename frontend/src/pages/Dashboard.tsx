@@ -47,7 +47,7 @@ import RelativeTime from '../components/ui/RelativeTime'
 import Reveal from '../components/ui/Reveal'
 import StatusPill from '../components/ui/StatusPill'
 import type { PillTone } from '../components/ui/StatusPill'
-import { colors, hexToRgba } from '../theme/tokens'
+import { colors } from '../theme/tokens'
 import type {
   DashboardActivity,
   DashboardOverview,
@@ -849,16 +849,6 @@ function ActivityStream({
 // ============================================================
 // 趋势图 + DORA 图 —— 保留 eCharts
 // ============================================================
-function fadeArea(hex: string, from = 0.18) {
-  return {
-    type: 'linear' as const,
-    x: 0, y: 0, x2: 0, y2: 1,
-    colorStops: [
-      { offset: 0, color: hexToRgba(hex, from) },
-      { offset: 1, color: hexToRgba(hex, 0) },
-    ],
-  }
-}
 
 function TrendSummary({ query }: { query: QueryLike<DashboardTrends> }) {
   const t = query.data
@@ -933,10 +923,10 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         itemGap: 18,
       },
       grid: { left: 34, right: 10, top: 34, bottom: 22 },
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       xAxis: {
         type: 'category',
         data: dates,
-        boundaryGap: false,
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
@@ -956,28 +946,18 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
       series: [
         {
           name: '部署',
-          type: 'line',
-          // 日均计数曲线：直线更干净，smooth 过冲会造出假"鼓包"
-          smooth: false,
-          showSymbol: !isEmpty,
-          symbol: 'circle',
-          symbolSize: 5,
+          type: 'bar',
+          barWidth: 7,
           data: isEmpty ? [] : depPoints.map((p) => p.count),
-          itemStyle: { color: colors.primary },
-          lineStyle: { color: colors.primary, width: 2 },
-          areaStyle: isEmpty ? undefined : fadeArea(colors.primary, 0.14),
+          itemStyle: { color: colors.primary, borderRadius: [3, 3, 0, 0] },
         },
         {
           name: '构建',
-          type: 'line',
-          smooth: false,
-          showSymbol: !isEmpty,
-          symbol: 'circle',
-          symbolSize: 5,
+          type: 'bar',
+          barWidth: 7,
+          barGap: '30%',
           data: isEmpty ? [] : bldPoints.map((p) => p.count),
-          itemStyle: { color: colors.success },
-          lineStyle: { color: colors.success, width: 2 },
-          areaStyle: isEmpty ? undefined : fadeArea(colors.success, 0.1),
+          itemStyle: { color: colors.success, borderRadius: [3, 3, 0, 0] },
         },
       ],
     })
