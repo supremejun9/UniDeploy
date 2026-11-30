@@ -102,11 +102,11 @@ func TestApplicationListWithRuntime(t *testing.T) {
 	// List 走 SWR 快照装配,缺失时异步补齐 goroutine 查库,须用连接池而非单连接 tx
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/apis/apps/v1/namespaces/rt-ns/deployments/"+badName {
+		if r.URL.Path == "/apis/apps/v1/namespaces/rt-ns/deployments" {
 			bad := appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: badName, Namespace: "rt-ns"},
 				Spec:   appsv1.DeploymentSpec{Replicas: &[]int32{1}[0]},
 				Status: appsv1.DeploymentStatus{ReadyReplicas: 0}}
-			_ = json.NewEncoder(w).Encode(bad)
+			_ = json.NewEncoder(w).Encode(appsv1.DeploymentList{Items: []appsv1.Deployment{bad}})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)

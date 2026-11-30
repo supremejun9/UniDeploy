@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -20,17 +21,7 @@ type DeploymentContainerLimit struct {
 	MemoryLimit string `json:"memory_limit"`
 }
 
-// GetDeploymentSummary 读取单个 Deployment 的副本数与容器 limits。
-// 不存在时返回 k8s API 错误,调用方用 apierrors.IsNotFound 区分未部署。
-func GetDeploymentSummary(ctx context.Context, kubeconfig []byte, namespace, name string) (*DeploymentSummary, error) {
-	client, err := newClientset(kubeconfig)
-	if err != nil {
-		return nil, err
-	}
-	d, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
+func summarizeDeployment(d *appsv1.Deployment) *DeploymentSummary {
 	out := &DeploymentSummary{Desired: 1, Ready: d.Status.ReadyReplicas}
 	if d.Spec.Replicas != nil {
 		out.Desired = *d.Spec.Replicas
@@ -44,6 +35,39 @@ func GetDeploymentSummary(ctx context.Context, kubeconfig []byte, namespace, nam
 			item.MemoryLimit = q.String()
 		}
 		out.Containers = append(out.Containers, item)
+	}
+	return out
+}
+
+// GetDeploymentSummary 读取单个 Deployment 的副本数与容器 limits。
+// 不存在时返回 k8s API 错误,调用方用 apierrors.IsNotFound 区分未部署。
+func GetDeploymentSummary(ctx context.Context, kubeconfig []byte, namespace, name string) (*DeploymentSummary, error) {
+	client, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	d, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return summarizeDeployment(d), nil
+}
+
+// ListDeploymentSummaries 一次 LIST 命名空间内全部 Deployment 的副本数摘要,按名称索引。
+// 列表接口批量装配用:同命名空间多应用时以一次 LIST 取代逐应用 GET;
+// 应用不在结果中即视为未部署,与 GET 的 NotFound 语义对齐。
+func ListDeploymentSummaries(ctx context.Context, kubeconfig []byte, namespace string) (map[string]*DeploymentSummary, error) {
+	client, err := newClientset(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	list, err := client.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*DeploymentSummary, len(list.Items))
+	for i := range list.Items {
+		out[list.Items[i].Name] = summarizeDeployment(&list.Items[i])
 	}
 	return out, nil
 }
