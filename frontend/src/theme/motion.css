@@ -1328,6 +1328,13 @@
 .ud-dashboard-bottom {
   display: grid; grid-template-columns: 1fr 2fr; gap: 20px;
 }
+/* 行内两卡等高：Reveal 拉伸为 flex，Card 撑满行高，底边对齐 */
+.ud-dashboard-main > .ud-reveal,
+.ud-dashboard-bottom > .ud-reveal { display: flex; }
+.ud-dashboard-main > .ud-reveal > .ud-glass,
+.ud-dashboard-bottom > .ud-reveal > .ud-glass { flex: 1; display: flex; flex-direction: column; }
+.ud-dashboard-main .ud-glass > .ant-card-body,
+.ud-dashboard-bottom .ud-glass > .ant-card-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* ---- 面板头 / extra ---- */
 .ud-panel-title {
@@ -1348,7 +1355,7 @@
 .ud-dashboard .ant-card-body { padding: 18px; }
 
 /* ---- 趋势图 ---- */
-.ud-trend-chart { position: relative; }
+.ud-trend-chart { position: relative; flex: 1; min-height: 240px; display: flex; flex-direction: column; }
 .ud-trend-summary { display: inline-flex; gap: 14px; font-size: 11.5px; color: var(--ud-text-secondary); }
 .ud-trend-summary b { color: var(--ud-text-primary); font-weight: 600; margin-inline: 2px; }
 .ud-trend-up { color: var(--ud-success); font-style: normal; font-weight: 500; }
@@ -1490,7 +1497,7 @@
 /* ---- 活动流 compact stream ---- */
 .ud-act-filters { display: flex; justify-content: flex-end; margin-bottom: 4px; }
 
-.ud-stream { display: flex; flex-direction: column; }
+.ud-stream { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; max-height: 480px; }
 .ud-stream-item {
   display: grid; grid-template-columns: 18px 1fr auto; gap: 10px;
   padding: 10px 0; border-bottom: 1px solid var(--ud-border);

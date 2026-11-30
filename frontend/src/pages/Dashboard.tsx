@@ -903,8 +903,11 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
     if (!chartRef.current) return
     chartInstance.current = echarts.init(chartRef.current, 'ud')
     const onResize = () => chartInstance.current?.resize()
+    const ro = new ResizeObserver(onResize)
+    ro.observe(chartRef.current)
     window.addEventListener('resize', onResize)
     return () => {
+      ro.disconnect()
       window.removeEventListener('resize', onResize)
       chartInstance.current?.dispose()
       chartInstance.current = null
@@ -954,26 +957,27 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         {
           name: '部署',
           type: 'line',
-          smooth: true,
+          // 日均计数曲线：直线更干净，smooth 过冲会造出假"鼓包"
+          smooth: false,
           showSymbol: !isEmpty,
           symbol: 'circle',
           symbolSize: 5,
           data: isEmpty ? [] : depPoints.map((p) => p.count),
           itemStyle: { color: colors.primary },
           lineStyle: { color: colors.primary, width: 2 },
-          areaStyle: isEmpty ? undefined : fadeArea(colors.primary, 0.22),
+          areaStyle: isEmpty ? undefined : fadeArea(colors.primary, 0.14),
         },
         {
           name: '构建',
           type: 'line',
-          smooth: true,
+          smooth: false,
           showSymbol: !isEmpty,
           symbol: 'circle',
           symbolSize: 5,
           data: isEmpty ? [] : bldPoints.map((p) => p.count),
           itemStyle: { color: colors.success },
           lineStyle: { color: colors.success, width: 2 },
-          areaStyle: isEmpty ? undefined : fadeArea(colors.success, 0.18),
+          areaStyle: isEmpty ? undefined : fadeArea(colors.success, 0.1),
         },
       ],
     })
@@ -986,7 +990,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
 
   return (
     <div className="ud-trend-chart">
-      <div ref={chartRef} style={{ height: 240, opacity: query.isLoading ? 0.35 : 1 }} />
+      <div ref={chartRef} style={{ flex: 1, minHeight: 200, opacity: query.isLoading ? 0.35 : 1 }} />
       {isEmpty && (
         <div className="ud-trend-empty">
           <span className="ud-trend-empty-ic">
@@ -1013,8 +1017,11 @@ function DoraChart({ dora, loading }: { dora?: DoraSummary; loading: boolean }) 
     if (!chartRef.current) return
     chartInstance.current = echarts.init(chartRef.current, 'ud')
     const onResize = () => chartInstance.current?.resize()
+    const ro = new ResizeObserver(onResize)
+    ro.observe(chartRef.current)
     window.addEventListener('resize', onResize)
     return () => {
+      ro.disconnect()
       window.removeEventListener('resize', onResize)
       chartInstance.current?.dispose()
       chartInstance.current = null
