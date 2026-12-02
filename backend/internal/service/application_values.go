@@ -477,6 +477,17 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 			if err != nil {
 				return "", err
 			}
+			// 共享文件写一次即影响所有环境，任一生产环境未开审批都必须拒绝；
+			// 仅校验请求里的目标环境会让带非生产 environment_id 的请求绕过生产保护
+			hasProdUnapproved, err := s.valuesHasProdUnapprovedEnv(ctx, app)
+			if err != nil {
+				return "", err
+			}
+			if hasProdUnapproved {
+				return "", errx.Forbidden(
+					"存量共享 values 文件下存在未开启审批的生产环境，请先为相关生产环境开启审批流",
+				)
+			}
 		} else {
 			requireApproval = t.env.RequireApproval
 		}
