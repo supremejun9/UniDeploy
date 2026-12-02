@@ -29,7 +29,9 @@ func TestCrossEnvTakeoverLifecycle(t *testing.T) {
 		RepoURL: "https://git.example/gitops.git", Revision: "master", ChartPath: "templates/generic",
 		ValuesPath: "apps/" + name + "/values.yaml",
 	}
-	app := model.Application{Name: name, CreatedBy: "admin", GitOps: gitops}
+	app := model.Application{Name: name, CreatedBy: "admin", GitOps: gitops,
+		// 应用级 registry 为首毕业环境确定的运维兜底值，跨环境毕业不得覆盖
+		RegistryType: "harbor", RegistryURL: "https://ops.example.com", RegistryProject: "ops", RegistryCredentialID: "cred-ops"}
 	mustCreate(t, tx, &app)
 
 	binding := model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, EnvironmentID: envB, Namespace: "ns-b",
@@ -84,7 +86,11 @@ func TestCrossEnvTakeoverLifecycle(t *testing.T) {
 		t.Fatalf("位置应含 env-a 与 env-b: %+v", saved.DeploymentLocations)
 	}
 
-	graduated, err := takeovers.GraduateRegistration(ctx, &saved, "https://harbor.example.com", nil, repository.NewPlatformEventRepository(tx))
+	// service 层会用本次毕业环境的环境化构建配置预计算 seen 的 registry 四字段
+	seen := saved
+	seen.RegistryType, seen.RegistryURL = "harbor", "https://env-b.example.com"
+	seen.RegistryProject, seen.RegistryCredentialID = "env-b", "cred-b"
+	graduated, err := takeovers.GraduateRegistration(ctx, &seen, seen.RegistryURL, nil, repository.NewPlatformEventRepository(tx))
 	if err != nil || !graduated {
 		t.Fatalf("跨环境毕业失败: %v %v", graduated, err)
 	}
@@ -97,6 +103,10 @@ func TestCrossEnvTakeoverLifecycle(t *testing.T) {
 	}
 	if after.GitOps == nil || after.GitOps.EnvironmentID != envA {
 		t.Fatalf("跨环境毕业应保留首毕业绑定(env-a): %+v", after.GitOps)
+	}
+	// R4：应用级 registry 兜底值不被本次毕业环境覆盖
+	if after.RegistryURL != "https://ops.example.com" || after.RegistryProject != "ops" || after.RegistryCredentialID != "cred-ops" {
+		t.Fatalf("跨环境毕业不应覆盖应用级 registry，实际: %+v", after)
 	}
 	var graduatedItem model.TakeoverItem
 	if err := tx.First(&graduatedItem, "id = ?", item.ID).Error; err != nil {

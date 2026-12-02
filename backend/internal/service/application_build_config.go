@@ -249,7 +249,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	row.BuildTemplateID = probe.BuildTemplateID
 	row.BuildTemplateParams = probe.BuildTemplateParams
 	row.DockerfileInline = probe.DockerfileInline
-	if err := s.buildConfigs.Save(ctx, row); err != nil {
+	if err := s.buildConfigs.SaveWithExisting(ctx, row, existingRow); err != nil {
 		return nil, err
 	}
 	if refresh := s.pullSecretRefresher; credentialChanged && refresh != nil {
@@ -263,7 +263,21 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 			refresh(refreshCtx, app)
 		})
 	}
-	return s.buildConfigDTO(ctx, app, envID)
+	// 保存路径已持有最终行，直接组装 DTO，避免再查一次同行
+	return &ApplicationBuildConfig{
+		EnvironmentID:        envID,
+		GitRepo:              app.GitRepo,
+		RegistryType:         row.RegistryType,
+		RegistryURL:          row.RegistryURL,
+		RegistryProject:      row.RegistryProject,
+		RegistryCredentialID: row.RegistryCredentialID,
+		DockerfileSource:     row.DockerfileSource,
+		DockerfilePath:       row.DockerfilePath,
+		BuildTemplateID:      row.BuildTemplateID,
+		BuildTemplateParams:  row.BuildTemplateParams,
+		DockerfileInline:     row.DockerfileInline,
+		Inherited:            false,
+	}, nil
 }
 
 // normalizeBuildTemplateParams 把 nil 归一成空 map：

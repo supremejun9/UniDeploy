@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -82,14 +83,16 @@ func scanOldFields(body []byte, knownOldFields map[string]string) ([]string, str
 		return nil, ""
 	}
 	var bad []string
-	var where string
-	for key, target := range knownOldFields {
+	for key := range knownOldFields {
 		if _, hit := raw[key]; hit {
 			bad = append(bad, key)
-			if where == "" {
-				where = target
-			}
 		}
+	}
+	// map 遍历无序：排序后保证错误文案稳定，便于调用方与测试断言
+	sort.Strings(bad)
+	where := ""
+	if len(bad) > 0 {
+		where = knownOldFields[bad[0]]
 	}
 	return bad, where
 }
@@ -308,9 +311,11 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 	}
 	// 旧字段前置扫描：body 里出现 registry_* / dockerfile_* / build_template_*
 	// 等已迁移字段时立即报错，避免调用方误以为"改成功了其实没改"的静默失效。
+	// 限制请求体上限，避免 GetRawData 无界读取
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
 	body, err := c.GetRawData()
 	if err != nil {
-		response.Fail(c, errx.Validation("请求体读取失败: "+err.Error()))
+		response.Fail(c, errx.Validation("请求体读取失败或内容过大"))
 		return
 	}
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))

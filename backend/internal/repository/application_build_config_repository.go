@@ -37,6 +37,11 @@ func (r *ApplicationBuildConfigRepository) Save(ctx context.Context, cfg *model.
 	if err != nil {
 		return err
 	}
+	return r.SaveWithExisting(ctx, cfg, existing)
+}
+
+// SaveWithExisting 在调用方已读取当前行时直接 upsert，避免一次重复 Find
+func (r *ApplicationBuildConfigRepository) SaveWithExisting(ctx context.Context, cfg, existing *model.ApplicationBuildConfig) error {
 	if existing == nil {
 		return r.db.WithContext(ctx).Create(cfg).Error
 	}

@@ -295,9 +295,10 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 				return errx.Conflict("接管绑定环境与既有毕业绑定环境相同，未毕业")
 			}
 			app.Takeover, app.GraduationAttemptedAt = nil, nil
-			// B3 跨环境毕业也要把四字段落库（接管解除后应用回退自身镜像配置）
-			app.RegistryType, app.RegistryURL, app.RegistryProject, app.RegistryCredentialID = seen.RegistryType, seen.RegistryURL, seen.RegistryProject, seen.RegistryCredentialID
-			if err := tx.Model(app).Select("Takeover", "GraduationAttemptedAt", "RegistryType", "RegistryURL", "RegistryProject", "RegistryCredentialID", "UpdatedAt").Updates(app).Error; err != nil {
+			// R4 跨环境毕业不覆盖应用级 registry 四字段：应用级是首毕业环境确定的
+			// 运维统一仓库兜底值，本次毕业环境已有独立 build_config 行；
+			// 覆盖会让其他尚无配置行的环境继承到本环境仓库
+			if err := tx.Model(app).Select("Takeover", "GraduationAttemptedAt", "UpdatedAt").Updates(app).Error; err != nil {
 				return err
 			}
 		} else {
