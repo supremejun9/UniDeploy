@@ -256,6 +256,8 @@ export default function PipelinePanel({ applicationId, applicationName, environm
     onSuccess: async (run) => {
       message.success('构建已触发')
       setTriggerOpen(false)
+      // 新构建属于第一页（按创建时间倒序），回到第 1 页避免停留在旧页码看不到新记录
+      setRunPage(1)
       setLogsRun(run)
       setHighlightRunId(run.id)
       window.setTimeout(() => setHighlightRunId(null), 30000)

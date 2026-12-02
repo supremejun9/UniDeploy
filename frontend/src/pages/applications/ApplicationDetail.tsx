@@ -139,7 +139,8 @@ export default function ApplicationDetailPage() {
         page: 1,
         page_size: 50,
       }),
-    enabled: !!id,
+    // 首帧 activeEnvId 尚未解析时不发全量（all）请求，避免多环境应用先拉全量再按环境重拉
+    enabled: !!id && !!activeEnvId,
     // 切环境换 queryKey 时保留上一环境数据，避免页头镜像/健康徽标、最近部署
     // 与部署历史在请求返回前闪空；操作类（同步）在占位期禁用，防止误操作旧环境
     placeholderData: keepPreviousData,
@@ -458,6 +459,7 @@ export default function ApplicationDetailPage() {
           runtimeLoading: runtimeQuery.isLoading,
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
+          deploymentsTotal: deploymentsQuery.data?.total,
           onOpenDeployments,
           onDeployDraftDirtyChange: setDeployDraftDirty,
         })
@@ -550,6 +552,8 @@ interface TabItemsInput {
   runtimeLoading: boolean
   runtimeUpdatedAt: number
   deploymentsLoading: boolean
+  /** 当前环境部署记录总数（用于「展示最近 N 条 / 共 M 条」） */
+  deploymentsTotal?: number
   /** 概览「最近部署」跳转部署历史 tab */
   onOpenDeployments: () => void
   /** 部署配置面板脏状态上抛：离开前确认未保存草稿 */
@@ -603,6 +607,7 @@ function tabItems({
   runtimeLoading,
   runtimeUpdatedAt,
   deploymentsLoading,
+  deploymentsTotal,
   onOpenDeployments,
   onDeployDraftDirtyChange,
 }: TabItemsInput): TabItem[] {
@@ -657,6 +662,7 @@ function tabItems({
         <GlassCard title="部署历史">
           <DeploymentReleaseList
             records={envDeployments}
+            total={deploymentsTotal}
             loading={deploymentsLoading}
             environmentId={activeEnvId}
           />

@@ -8,10 +8,13 @@ import type { DeploymentRecord } from '../../types/deployment'
 
 export default function DeploymentReleaseList({
   records,
+  total,
   loading,
   environmentId,
 }: {
   records: DeploymentRecord[]
+  /** 服务端统计的总数；大于本页条数时提示仅展示最近 N 条 */
+  total?: number
   loading: boolean
   environmentId?: string
 }) {
@@ -67,7 +70,9 @@ export default function DeploymentReleaseList({
           }}
         >
           <span style={{ fontSize: 12, color: 'var(--ud-text-tertiary)' }}>
-            仅展示最近 {records.length} 条
+            {total && total > records.length
+              ? `共 ${total} 条，展示最近 ${records.length} 条`
+              : `共 ${records.length} 条`}
           </span>
           <Button type="link" size="small" onClick={() => {
             const params = new URLSearchParams({

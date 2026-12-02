@@ -581,7 +581,8 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(screen.queryByText('Deployment Alert')).not.toBeInTheDocument()
     // 对症按钮：查看日志 + 查看 Pod 事件（不统一给「重新 Sync」）
     expect(screen.getByRole('button', { name: /^查\s?看日志$/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /查看 Pod 事件/ })).toBeInTheDocument()
+    // 部署记录按环境生效后才带出该按钮（首帧不再拉全量，故等待记录返回）
+    expect(await screen.findByRole('button', { name: /查看 Pod 事件/ })).toBeInTheDocument()
     // Pods Tab 徽标展示实时 ready/desired 数字（限定 tab bar，避开横幅文案）
     expect(
       within(screen.getByRole('tab', { name: /^Pods/ })).getByText('0/1'),
