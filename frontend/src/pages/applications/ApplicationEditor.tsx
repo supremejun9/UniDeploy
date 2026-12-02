@@ -87,7 +87,8 @@ export default function ApplicationEditor({
   const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const valid = !app.takeover || app.takeover.status === 'registered'
   const query = useQuery({
-    queryKey: ['application-values', user?.id, app.id, environmentId],
+    // 与 DeploymentTemplatePanel 保持同一缓存键口径（缺省环境用空串），避免重复请求
+    queryKey: ['application-values', user?.id, app.id, environmentId ?? ''],
     queryFn: () =>
       environmentId ? getApplicationValues(app.id, environmentId) : getApplicationValues(app.id),
     enabled: open,

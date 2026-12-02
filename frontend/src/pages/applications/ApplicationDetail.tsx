@@ -68,6 +68,8 @@ export default function ApplicationDetailPage() {
   const envTabs = useMemo(() => {
     const names = new Map<string, string>()
     const order: string[] = []
+    // 环境字典兜底名称：仅存在于 GitOps/接管绑定、缺少 locations/runtime 行时避免显示原始 env ID
+    const envNamesById = new Map((environmentsQuery.data ?? []).map((e) => [e.id, e.name]))
     const push = (envId?: string | null, name?: string | null) => {
       if (!envId) return
       if (!names.has(envId)) {
@@ -81,8 +83,11 @@ export default function ApplicationDetailPage() {
     for (const r of runtimeQuery.data ?? []) push(r.environment_id, r.environment_name)
     push(app?.gitops?.environment_id)
     push(app?.takeover?.environment_id)
-    return order.map((envId) => ({ id: envId, name: names.get(envId) || envId }))
-  }, [app, runtimeQuery.data])
+    return order.map((envId) => ({
+      id: envId,
+      name: names.get(envId) || envNamesById.get(envId) || envId,
+    }))
+  }, [app, runtimeQuery.data, environmentsQuery.data])
 
   const requestedEnv = searchParams.get('env') ?? ''
   const activeEnvId = envTabs.some((e) => e.id === requestedEnv)
@@ -147,13 +152,14 @@ export default function ApplicationDetailPage() {
     refetchInterval: 30000,
   })
 
-  // 切 tab/环境时保留对方参数，不整表覆盖 URL
-  const updateParams = (mutate: (p: URLSearchParams) => void) =>
+  // 切 tab/环境时保留对方参数，不整表覆盖 URL；环境切换用 replace，
+  // 避免返回键在环境之间逐级后退
+  const updateParams = (mutate: (p: URLSearchParams) => void, opts?: { replace?: boolean }) =>
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
       mutate(next)
       return next
-    })
+    }, opts)
   const onOpenLogs = () => updateParams((p) => p.set('tab', 'pods'))
   const onOpenArtifacts = () => updateParams((p) => p.set('tab', 'artifacts'))
   const onOpenDeployments = () => updateParams((p) => p.set('tab', 'deployments'))
@@ -161,7 +167,7 @@ export default function ApplicationDetailPage() {
     updateParams((p) => {
       if (envId === envTabs[0]?.id) p.delete('env')
       else p.set('env', envId)
-    })
+    }, { replace: true })
 
   // 重新同步：对本环境最近部署的 ArgoCD Application 触发 sync（仅限在途记录，
   // 终态记录后端 409 拒绝；终态时按钮禁用并提示由 ArgoCD 自动收敛）
@@ -272,6 +278,20 @@ export default function ApplicationDetailPage() {
           description={graduationAttempt.isValid()
             ? `最近尝试：${graduationAttempt.format('YYYY-MM-DD HH:mm:ss')}。应用仍由原接管任务管理。`
             : '应用仍由原接管任务管理。'}
+        />
+      )}
+      {runtimeQuery.isError && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="本环境运行态读取失败"
+          description="无法获取当前环境的集群运行态，告警横幅与期望/实际对比可能不完整。"
+          action={
+            <Button size="small" onClick={() => void runtimeQuery.refetch()}>
+              重试
+            </Button>
+          }
         />
       )}
       <GitOpsHealthBanner

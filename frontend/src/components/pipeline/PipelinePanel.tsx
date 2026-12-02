@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -49,6 +49,9 @@ import TriggerBuildModal, { type TriggerFormValues } from './TriggerBuildModal'
 import BuildLogDrawer from './BuildLogDrawer'
 
 export { BuildLogDrawer }
+
+/** 构建历史每页条数（服务端分页，与后端 page_size 一致） */
+const RUN_PAGE_SIZE = 20
 
 /** 后端 404 表示应用未配置流水线，属正常业务空态而非加载错误 */
 function isNotFound(error: unknown): boolean {
@@ -140,6 +143,11 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   const [triggerOpen, setTriggerOpen] = useState(false)
   const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
   const [highlightRunId, setHighlightRunId] = useState<string | null>(null)
+  // 构建历史服务端分页：页码变化重新请求，总量取后端 total
+  const [runPage, setRunPage] = useState(1)
+  useEffect(() => {
+    setRunPage(1)
+  }, [applicationId, environmentId])
 
   const [configForm] = Form.useForm<PipelineFormValues>()
   const [triggerForm] = Form.useForm<TriggerFormValues>()
@@ -155,13 +163,13 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   })
 
   const runsQuery = useQuery({
-    queryKey: ['pipeline-runs', applicationId, pipeline?.id, environmentId ?? ''],
+    queryKey: ['pipeline-runs', applicationId, pipeline?.id, environmentId ?? '', runPage],
     queryFn: () =>
       listPipelineRuns({
         pipeline_id: pipeline!.id,
         environment_id: environmentId,
-        page: 1,
-        page_size: 20,
+        page: runPage,
+        page_size: RUN_PAGE_SIZE,
       }),
     enabled: showHistory && !!pipeline,
     refetchInterval: (query) => {
@@ -504,7 +512,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           <RulesBar pipeline={pipeline} />
           {showHistory && environmentId && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              仅显示部署到本环境的构建；纯构建（未触发部署）的记录请到部署控制台查看全量
+              仅显示部署到本环境的构建；纯构建（未触发部署）记录可在「发布记录 · 构建记录」查看全量
             </Typography.Text>
           )}
           {showHistory && (
@@ -517,9 +525,12 @@ export default function PipelinePanel({ applicationId, applicationName, environm
               scroll={{ x: 'max-content' }}
               rowClassName={(r) => (r.id === highlightRunId ? 'pipeline-row-highlight' : '')}
               pagination={{
-                pageSize: 20,
+                current: runPage,
+                pageSize: RUN_PAGE_SIZE,
+                total: runsQuery.data?.total ?? 0,
                 hideOnSinglePage: true,
                 showTotal: (t) => `共 ${t} 次构建`,
+                onChange: setRunPage,
               }}
               locale={{ emptyText: <EmptyState description="暂无构建记录，点击右上角「立即构建」触发第一次构建" kind="dag" /> }}
             />

@@ -111,25 +111,31 @@ export default function DetailHeader({
 
   const locations = app.deployment_locations ?? []
   const binding = app.takeover ?? app.gitops
-  const envNames = [
-    ...new Set(
-      locations.length > 0
-        ? locations.map((l) => l.environment_name).filter(Boolean)
-        : binding?.environment_id
-          ? [
-              (locations.find((l) => l.environment_id === binding.environment_id)?.environment_name ??
-                binding.environment_id),
-            ]
-          : [],
-    ),
-  ]
+  // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境
+  const envPills = (() => {
+    const map = new Map<string, string>()
+    for (const l of locations) {
+      if (l.environment_id && !map.has(l.environment_id)) {
+        map.set(l.environment_id, l.environment_name || l.environment_id)
+      }
+    }
+    if (binding?.environment_id && !map.has(binding.environment_id)) {
+      map.set(binding.environment_id, binding.environment_id)
+    }
+    return [...map].map(([id, name]) => ({ id, name, active: id === environmentId }))
+  })()
+  // 命名空间只展示当前环境，避免跨环境命名空间混排
+  const scopedLocations = environmentId
+    ? locations.filter((l) => l.environment_id === environmentId)
+    : locations
   const namespaces = [
     ...new Set(
-      locations.length > 0
-        ? locations.map((l) => l.namespace).filter(Boolean)
-        : binding?.namespace
+      (scopedLocations.length > 0
+        ? scopedLocations.map((l) => l.namespace)
+        : environmentId && binding?.environment_id === environmentId && binding.namespace
           ? [binding.namespace]
-          : [],
+          : []
+      ).filter(Boolean),
     ),
   ]
   const branch = binding?.revision
@@ -231,12 +237,24 @@ export default function DetailHeader({
           <Typography.Title level={3} className="ud-page-title" style={{ margin: 0, fontWeight: 700, fontSize: 18, lineHeight: '26px' }}>
             {app.name}
           </Typography.Title>
-          {envNames.map((env) => {
-            const meta = envPillMeta(env)
+          {envPills.map((e) => {
+            const meta = envPillMeta(e.name)
             return (
-              <span key={env} style={pillStyle(meta.color, meta.bg)}>
+              <span
+                key={e.id}
+                title={e.active ? '当前环境' : undefined}
+                style={{
+                  ...pillStyle(
+                    meta.color,
+                    e.active ? meta.bg : hexToRgba(ui.neutral, 0.05),
+                    e.active ? `1px solid ${hexToRgba(meta.color, 0.45)}` : '1px solid transparent',
+                  ),
+                  fontWeight: e.active ? 600 : 400,
+                  opacity: e.active ? 1 : 0.75,
+                }}
+              >
                 <CloudOutlined style={{ fontSize: 13 }} />
-                {env}
+                {e.name}
               </span>
             )
           })}
