@@ -4,7 +4,7 @@ import type { ColumnsType } from 'antd/es/table'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
 import type { Application } from '../../types/application'
-import type { ApplicationRuntimeConfig } from '../../types/application'
+import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
 import { colors, ui } from '../../theme/tokens'
@@ -14,6 +14,8 @@ interface ExpectedVsActualCardProps {
   rows: ApplicationRuntimeConfig[]
   latestDeployment?: DeploymentRecord | null
   pods?: PodSummary[]
+  /** 本环境 GitOps 期望配置（template-values 按 environment_id 读取）；缺失时回退应用级快照 */
+  expectedConfig?: DeploymentConfig | null
   loading: boolean
   /** 集群运行态最近刷新时间（runtimeQuery.dataUpdatedAt） */
   updatedAt: number
@@ -58,22 +60,25 @@ export default function ExpectedVsActualCard({
   rows,
   latestDeployment,
   pods,
+  expectedConfig,
   loading,
   updatedAt,
 }: ExpectedVsActualCardProps) {
   const dataSource = useMemo<CompareRow[]>(() => {
     const expectedTag = latestDeployment?.image_tag
     const multi = rows.length > 1
+    // 期望副本/资源取本环境 GitOps values（template-values.deployment_config），
+    // 而不是集群 runtime 实读值——否则期望列与实际列同源，永远显示一致
+    const expectedReplicas =
+      expectedConfig?.replicas ?? app.deployment_config?.replicas ?? app.default_replicas
+    const expectedContainer =
+      expectedConfig?.containers?.[0] ?? app.deployment_config?.containers?.[0]
 
     return rows.flatMap((r) => {
       const envSuffix = multi ? `（${r.environment_name}）` : ''
       const envPods = pods?.filter((p) => p.environment === r.environment_name) ?? []
       const actualImage = envPods[0]?.containers?.[0]?.image
       const actualContainer = r.containers?.[0]
-      // F5 期望副本/资源用当前环境 GitOps spec（r.desired_replicas / r.containers），
-      // 而非应用级 app.deployment_config — 各环境 values 可独立配置不同规格
-      const expectedReplicas = r.desired_replicas
-      const expectedContainer = r.containers?.[0]
 
       const rowsOut: CompareRow[] = []
 
@@ -188,7 +193,7 @@ export default function ExpectedVsActualCard({
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods])
+  }, [app, rows, latestDeployment, pods, expectedConfig])
 
   const columns: ColumnsType<CompareRow> = [
     { title: '项目', dataIndex: 'item', width: 190 },

@@ -10,7 +10,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Badge, Button, Skeleton, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
-import { getApplication, getApplicationRuntimeConfig } from '../../api/applications'
+import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
@@ -23,15 +23,17 @@ import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
 import { alpha, colors, hexToRgba, slate, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
-import type { ApplicationRuntimeConfig } from '../../types/application'
+import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
 import { EnvironmentOutlined } from '@ant-design/icons'
+import { useAuthStore } from '../../stores/authStore'
 
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
@@ -105,6 +107,16 @@ export default function ApplicationDetailPage() {
       : activeEnvId && app?.gitops?.environment_id === activeEnvId
         ? app.gitops
         : undefined
+
+  // 本环境 GitOps 期望配置：对比表「期望」列的数据源，与集群实读分开。
+  // 读取失败（如该环境尚未生成 values）时静默回退应用级快照，不阻断运行态展示
+  const valuesQuery = useQuery({
+    queryKey: ['application-values', user?.id, id, activeEnvId ?? ''],
+    queryFn: () => getApplicationValues(id!, activeEnvId!),
+    enabled: !!id && !!activeEnvId,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
 
   // 部署记录按当前环境服务端分页拉取：避免前端 page_size 截断导致环境旧记录挤出；
   // queryKey 加 activeEnvId 保证跨环境切换时缓存隔离；存在活跃记录时 3s 轮询
@@ -381,6 +393,7 @@ export default function ApplicationDetailPage() {
           podsBadge,
           pods: podsQuery.data,
           envArgocdUrl,
+          expectedConfig: valuesQuery.data?.deployment_config ?? null,
           runtimeLoading: runtimeQuery.isLoading,
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
@@ -475,6 +488,8 @@ interface TabItemsInput {
   podsBadge: { text: string; healthy: boolean } | null
   pods?: PodSummary[]
   envArgocdUrl?: string
+  /** 本环境 GitOps 期望配置（对比表「期望」列） */
+  expectedConfig?: DeploymentConfig | null
   runtimeLoading: boolean
   runtimeUpdatedAt: number
   deploymentsLoading: boolean
@@ -525,6 +540,7 @@ function tabItems({
   podsBadge,
   pods,
   envArgocdUrl,
+  expectedConfig,
   runtimeLoading,
   runtimeUpdatedAt,
   deploymentsLoading,
@@ -556,6 +572,7 @@ function tabItems({
               rows={envRows}
               latestDeployment={envLatestDeployment}
               pods={pods}
+              expectedConfig={expectedConfig}
               loading={runtimeLoading}
               updatedAt={runtimeUpdatedAt}
             />

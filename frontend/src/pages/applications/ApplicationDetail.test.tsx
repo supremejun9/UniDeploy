@@ -380,6 +380,60 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     expect(await screen.findByText('apps/uat/office-bpm/values.yaml')).toBeInTheDocument()
   })
 
+  it('部署记录与重新同步按当前环境取数，跨环境不串台', async () => {
+    useAuthStore.getState().setPermissions(['applications:view', 'applications:edit', 'deployments:create'])
+    const { status: _status, ...gitopsBinding } = app.takeover!
+    const crossEnvApp: Application = {
+      ...app,
+      gitops: { ...gitopsBinding, environment_id: 'env-2', values_path: 'apps/uat/office-bpm/values.yaml' },
+    }
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
+      { environment_id: 'env-1', environment_name: 'dev', namespace: 'kr-local', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+      { environment_id: 'env-2', environment_name: 'uat', namespace: 'office', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+    ])
+    const deployment = (id: string, envId: string): DeploymentRecord => ({
+      id,
+      application_id: 'app-1',
+      environment_id: envId,
+      image_tag: 'v1',
+      status: 'running',
+      description: '',
+      operator: 'admin',
+      started_at: null,
+      finished_at: null,
+      duration_seconds: null,
+      argocd_application_name: 'argo',
+      namespace: 'default',
+      rollback_from: null,
+      created_at: '2026-11-01T10:00:00Z',
+      updated_at: '2026-11-01T10:00:00Z',
+    })
+    vi.mocked(listDeployments).mockImplementation(async (params) => ({
+      items: [params.environment_id === 'env-2' ? deployment('dep-uat', 'env-2') : deployment('dep-dev', 'env-1')],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    }))
+    show(crossEnvApp)
+    // 默认环境 dev：部署记录查询携带 env-1
+    await waitFor(() =>
+      expect(listDeployments).toHaveBeenCalledWith(
+        expect.objectContaining({ application_id: 'app-1', environment_id: 'env-1' }),
+      ),
+    )
+    await userEvent.click(await screen.findByRole('tab', { name: 'uat' }))
+    // 切到 uat 后按 env-2 重新拉取，重新同步命中该环境最近记录
+    await waitFor(() =>
+      expect(listDeployments).toHaveBeenCalledWith(
+        expect.objectContaining({ application_id: 'app-1', environment_id: 'env-2' }),
+      ),
+    )
+    await waitFor(() => expect(getDeploymentStatus).toHaveBeenCalledWith('dep-uat'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^同\s?步$/ })).toBeEnabled())
+    await userEvent.click(screen.getByRole('button', { name: /^同\s?步$/ }))
+    await waitFor(() => expect(syncDeployment).toHaveBeenCalledWith('dep-uat'))
+  })
+
   it('加载失败渲染错误 Alert 并支持重试与返回', async () => {
     vi.mocked(getApplication).mockRejectedValueOnce(new Error('network down'))
     show()
