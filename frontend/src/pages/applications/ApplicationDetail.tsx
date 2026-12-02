@@ -19,6 +19,7 @@ import PipelinePanel from '../../components/pipeline/PipelinePanel'
 import ApplicationArtifacts from '../../components/artifact/ApplicationArtifacts'
 import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
+import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
 import { alpha, colors, hexToRgba, slate, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
@@ -149,6 +150,7 @@ export default function ApplicationDetailPage() {
     })
   const onOpenLogs = () => updateParams((p) => p.set('tab', 'pods'))
   const onOpenArtifacts = () => updateParams((p) => p.set('tab', 'artifacts'))
+  const onOpenDeployments = () => updateParams((p) => p.set('tab', 'deployments'))
   const onSwitchEnv = (envId: string) =>
     updateParams((p) => {
       if (envId === envTabs[0]?.id) p.delete('env')
@@ -370,6 +372,7 @@ export default function ApplicationDetailPage() {
           runtimeLoading: runtimeQuery.isLoading,
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
+          onOpenDeployments,
         })
         const firstShared = items.findIndex((t) => t.shared)
         return (
@@ -463,6 +466,8 @@ interface TabItemsInput {
   runtimeLoading: boolean
   runtimeUpdatedAt: number
   deploymentsLoading: boolean
+  /** 概览「最近部署」跳转部署历史 tab */
+  onOpenDeployments: () => void
 }
 
 // 应用级共享小徽标：标注该 tab 不随环境选项卡切换
@@ -511,6 +516,7 @@ function tabItems({
   runtimeLoading,
   runtimeUpdatedAt,
   deploymentsLoading,
+  onOpenDeployments,
 }: TabItemsInput): TabItem[] {
   // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
   const podsLabel = (
@@ -531,21 +537,27 @@ function tabItems({
       label: <span>环境概览</span>,
       children: (
         <div className="ud-overview-grid">
-          {/* 主栏：期望 vs 实际对比表（当前环境），先回答应用现在好不好 */}
-          <ExpectedVsActualCard
-            app={app}
-            rows={envRows}
-            latestDeployment={envLatestDeployment}
-            pods={pods}
-            loading={runtimeLoading}
-            updatedAt={runtimeUpdatedAt}
-          />
-          {/* 辅栏：本环境 GitOps 绑定；values 编辑在环境区「部署配置」tab */}
-          {envBinding ? (
-            <GitOpsSourceCard app={app} argocdUrl={envArgocdUrl} environmentId={envBinding.environment_id} />
-          ) : (
-            <EnvBindingEmptyCard />
-          )}
+          <div className="ud-overview-col">
+            {/* 主卡：期望 vs 实际对比表（当前环境），先回答应用现在好不好 */}
+            <ExpectedVsActualCard
+              app={app}
+              rows={envRows}
+              latestDeployment={envLatestDeployment}
+              pods={pods}
+              loading={runtimeLoading}
+              updatedAt={runtimeUpdatedAt}
+            />
+            {/* 补充卡：最近部署摘要，与右列高度均衡 */}
+            <RecentDeploymentsCard records={envDeployments} onOpenAll={onOpenDeployments} />
+          </div>
+          <div className="ud-overview-col">
+            {/* 辅卡：本环境 GitOps 绑定；values 编辑在环境区「部署配置」tab */}
+            {envBinding ? (
+              <GitOpsSourceCard app={app} argocdUrl={envArgocdUrl} environmentId={envBinding.environment_id} />
+            ) : (
+              <EnvBindingEmptyCard />
+            )}
+          </div>
         </div>
       ),
     },

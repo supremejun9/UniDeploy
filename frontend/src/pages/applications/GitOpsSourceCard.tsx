@@ -1,5 +1,5 @@
-import { BranchesOutlined } from '@ant-design/icons'
-import { Typography } from 'antd'
+import { BranchesOutlined, ExportOutlined } from '@ant-design/icons'
+import { Button, Typography } from 'antd'
 import GlassCard from '../../components/ui/GlassCard'
 import { CardTitle, CodeValue, InfoRow, TextValue } from './fields'
 import type { Application } from '../../types/application'
@@ -83,6 +83,13 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitO
             ? '本环境暂无 GitOps 绑定：绑定按环境独立，接管登记或首次发布毕业后在此出现'
             : '未绑定独立 GitOps 仓库，部署由平台流程统一管理'}
         </Typography.Text>
+      ) : null}
+      {argocdUrl ? (
+        <div style={{ marginTop: 16 }}>
+          <Button size="small" icon={<ExportOutlined />} href={argocdUrl} target="_blank" rel="noreferrer">
+            在 ArgoCD 中打开
+          </Button>
+        </div>
       ) : null}
     </GlassCard>
   )
