@@ -30,10 +30,9 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitO
       '')
     : ''
   const argoProject = binding?.project || boundEnv
-  // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装（与后端部署命名一致）
-  const argoApp = app.takeover
-    ? app.takeover.argocd_application
-    : (binding?.argocd_application ?? (boundEnv ? `${app.name}-${boundEnv}` : ''))
+  // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装（与后端部署命名一致）。
+  // 以当前环境的 binding 为准，避免跨环境接管时在毕业环境仍显示接管环境的 ArgoCD 应用
+  const argoApp = binding?.argocd_application ?? (boundEnv ? `${app.name}-${boundEnv}` : '')
 
   return (
     <GlassCard
@@ -72,7 +71,7 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitO
           <CodeValue value={String(app.default_replicas)} />
         </InfoRow>
       </div>
-      {app.takeover && app.gitops ? (
+      {binding === app.takeover && !!app.gitops ? (
         <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
           当前展示接管中的绑定；既有毕业绑定保留（Values：{app.gitops.values_path}）
         </Typography.Text>

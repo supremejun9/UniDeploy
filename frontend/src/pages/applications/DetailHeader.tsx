@@ -162,8 +162,11 @@ export default function DetailHeader({
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
-  // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期
-  const isTakeoverRegistered = app.takeover?.status === 'registered'
+  // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期。
+  // 环境选项卡场景下按当前环境判断，避免毕业环境仍显示「接管中」
+  const isTakeoverRegistered =
+    app.takeover?.status === 'registered' &&
+    (!environmentId || app.takeover.environment_id === environmentId)
   const isTakeoverRolledBack = app.takeover?.status === 'rolled_back'
   const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const members = useQuery({

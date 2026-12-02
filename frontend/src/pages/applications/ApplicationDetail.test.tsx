@@ -342,7 +342,12 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     const { status: _reg, ...gitopsBinding } = app.takeover!
     const crossEnvApp: Application = {
       ...app,
-      gitops: { ...gitopsBinding, environment_id: 'env-2', values_path: 'apps/uat/office-bpm/values.yaml' },
+      gitops: {
+        ...gitopsBinding,
+        environment_id: 'env-2',
+        values_path: 'apps/uat/office-bpm/values.yaml',
+        argocd_application: 'office-bpm-uat',
+      },
     }
     vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
       {
@@ -385,10 +390,18 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     expect(screen.getByRole('tab', { name: 'uat' })).toBeInTheDocument()
     expect(within(screen.getByRole('tab', { name: 'uat' })).getByText('已毕业')).toBeInTheDocument()
     expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
+    // dev 为接管环境：页头显示接管中，GitOps 卡显示接管绑定的 ArgoCD 应用
+    expect(screen.getByText('office-bpm-zh')).toBeInTheDocument()
+    expect(screen.getByText('接管中')).toBeInTheDocument()
     // 切到 uat：URL 写入 env=env-2，GitOps 卡切换为毕业绑定
     await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
     expect(search).toContain('env=env-2')
     expect(await screen.findByText('apps/uat/office-bpm/values.yaml')).toBeInTheDocument()
+    // uat 已毕业：ArgoCD 应用跟随当前环境，接管中胶囊与接管绑定提示不再显示
+    expect(screen.getByText('office-bpm-uat')).toBeInTheDocument()
+    expect(screen.queryByText('office-bpm-zh')).not.toBeInTheDocument()
+    expect(screen.queryByText('接管中')).not.toBeInTheDocument()
+    expect(screen.queryByText(/当前展示接管中的绑定/)).not.toBeInTheDocument()
   })
 
   it('部署记录与重新同步按当前环境取数，跨环境不串台', async () => {
