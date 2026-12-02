@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import DeploymentReleaseList from './DeploymentReleaseList'
 import DetailHeader from './DetailHeader'
@@ -8,7 +8,7 @@ import BuildConfigPanel from './BuildConfigPanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Badge, Button, Skeleton, Space, Typography, message } from 'antd'
+import { Alert, Badge, Button, Modal, Skeleton, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
@@ -34,6 +34,8 @@ export default function ApplicationDetailPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
+  // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
+  const [deployDraftDirty, setDeployDraftDirty] = useState(false)
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
@@ -175,11 +177,42 @@ export default function ApplicationDetailPage() {
   const onOpenLogs = () => updateParams((p) => p.set('tab', 'pods'))
   const onOpenArtifacts = () => updateParams((p) => p.set('tab', 'artifacts'))
   const onOpenDeployments = () => updateParams((p) => p.set('tab', 'deployments'))
-  const onSwitchEnv = (envId: string) =>
-    updateParams((p) => {
-      if (envId === envTabs[0]?.id) p.delete('env')
-      else p.set('env', envId)
-    }, { replace: true })
+  // 离开部署配置（切环境/切 tab）前确认：面板随 key 卸载，未保存内容会直接丢失
+  const confirmDiscardDeployDraft = (action: () => void) => {
+    if (!deployDraftDirty) {
+      action()
+      return
+    }
+    Modal.confirm({
+      title: '有未保存的部署配置修改',
+      content: '离开当前环境将丢弃未保存的 values 修改，确定继续吗？',
+      okText: '放弃并离开',
+      cancelText: '继续编辑',
+      onOk: () => {
+        setDeployDraftDirty(false)
+        action()
+      },
+    })
+  }
+  const onSwitchEnv = (envId: string) => {
+    if (envId === activeEnvId) return
+    confirmDiscardDeployDraft(() =>
+      updateParams((p) => {
+        if (envId === envTabs[0]?.id) p.delete('env')
+        else p.set('env', envId)
+      }, { replace: true }),
+    )
+  }
+  const onSwitchTab = (key: string) => {
+    if (key === tab) return
+    const apply = () =>
+      updateParams((p) => {
+        if (key === 'overview') p.delete('tab')
+        else p.set('tab', key)
+      })
+    if (tab === 'deployconf') confirmDiscardDeployDraft(apply)
+    else apply()
+  }
 
   // 重新同步：对本环境最近部署的 ArgoCD Application 触发 sync（仅限在途记录，
   // 终态记录后端 409 拒绝；终态时按钮禁用并提示由 ArgoCD 自动收敛）
@@ -398,6 +431,7 @@ export default function ApplicationDetailPage() {
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
           onOpenDeployments,
+          onDeployDraftDirtyChange: setDeployDraftDirty,
         })
         const firstShared = items.findIndex((t) => t.shared)
         return (
@@ -433,12 +467,7 @@ export default function ApplicationDetailPage() {
                     <button
                       role="tab"
                       aria-selected={active}
-                      onClick={() =>
-                        updateParams((p) => {
-                          if (t.key === 'overview') p.delete('tab')
-                          else p.set('tab', t.key)
-                        })
-                      }
+                      onClick={() => onSwitchTab(t.key)}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -495,6 +524,8 @@ interface TabItemsInput {
   deploymentsLoading: boolean
   /** 概览「最近部署」跳转部署历史 tab */
   onOpenDeployments: () => void
+  /** 部署配置面板脏状态上抛：离开前确认未保存草稿 */
+  onDeployDraftDirtyChange: (dirty: boolean) => void
 }
 
 // 应用级共享小徽标：标注该 tab 不随环境选项卡切换
@@ -545,6 +576,7 @@ function tabItems({
   runtimeUpdatedAt,
   deploymentsLoading,
   onOpenDeployments,
+  onDeployDraftDirtyChange,
 }: TabItemsInput): TabItem[] {
   // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
   const podsLabel = (
@@ -648,6 +680,7 @@ function tabItems({
               app={app}
               environmentId={activeEnvId}
               environmentName={activeEnvName}
+              onDirtyChange={onDeployDraftDirtyChange}
             />
           </GlassCard>
         ) : null,

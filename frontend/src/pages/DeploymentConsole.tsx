@@ -461,8 +461,12 @@ export default function DeploymentConsolePage() {
               placeholder="选择环境"
               value={targetEnvironmentId}
               onChange={(id) => {
+                if (id === targetEnvironmentId) return
                 formEdited.current = true
                 setEnvironmentId(id)
+                // 镜像列表按目标环境的仓库读取，旧 tag 可能在新环境不存在，切环境即清空重选
+                setImageTag(undefined)
+                setConfirmOpen(false)
               }}
               options={envOptions}
               notFoundContent="暂无活跃环境"

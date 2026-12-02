@@ -46,8 +46,19 @@ vi.mock('../../api/settings', () => ({
   listBuildTemplateOptions: vi.fn(async () => []),
 }))
 vi.mock('./DeploymentTemplatePanel', () => ({
-  default: ({ environmentId, environmentName }: { environmentId?: string; environmentName?: string }) => (
-    <div>部署配置面板{environmentId ? ` @${environmentId}${environmentName ? `(${environmentName})` : ''}` : ''}</div>
+  default: ({
+    environmentId,
+    environmentName,
+    onDirtyChange,
+  }: {
+    environmentId?: string
+    environmentName?: string
+    onDirtyChange?: (dirty: boolean) => void
+  }) => (
+    <div>
+      部署配置面板{environmentId ? ` @${environmentId}${environmentName ? `(${environmentName})` : ''}` : ''}
+      <button onClick={() => onDirtyChange?.(true)}>把草稿标记为脏</button>
+    </div>
   ),
 }))
 vi.mock('../../components/pipeline/PipelinePanel', () => ({
@@ -432,6 +443,33 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^同\s?步$/ })).toBeEnabled())
     await userEvent.click(screen.getByRole('button', { name: /^同\s?步$/ }))
     await waitFor(() => expect(syncDeployment).toHaveBeenCalledWith('dep-uat'))
+  })
+
+  it('部署配置有未保存修改时，切环境先确认；取消留下，确认后切换', async () => {
+    const { status: _dirtyStatus, ...gitopsBinding } = app.takeover!
+    const crossEnvApp: Application = {
+      ...app,
+      gitops: { ...gitopsBinding, environment_id: 'env-2', values_path: 'apps/uat/office-bpm/values.yaml' },
+    }
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
+      { environment_id: 'env-1', environment_name: 'dev', namespace: 'kr-local', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+      { environment_id: 'env-2', environment_name: 'uat', namespace: 'office', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+    ])
+    show(crossEnvApp)
+    await screen.findByText('接管中')
+    await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
+    expect(await screen.findByText(/部署配置面板 @env-1/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '把草稿标记为脏' }))
+    // 未保存时切环境：弹确认，取消后仍留在 dev
+    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    // antd Modal 标题同时渲染在 aria 镜像与正文，findByText 会命中两个节点
+    expect((await screen.findAllByText('有未保存的部署配置修改')).length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: /继续编辑/ }))
+    expect(screen.getByRole('tab', { name: 'dev' })).toHaveAttribute('aria-selected', 'true')
+    // 再次切换并确认放弃：进入 uat
+    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    await userEvent.click(await screen.findByRole('button', { name: /放弃并离开/ }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'uat' })).toHaveAttribute('aria-selected', 'true'))
   })
 
   it('加载失败渲染错误 Alert 并支持重试与返回', async () => {

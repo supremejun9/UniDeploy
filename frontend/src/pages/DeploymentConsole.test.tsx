@@ -291,6 +291,23 @@ describe('DeploymentConsole 部署发起', () => {
     expect(mockedCreate).not.toHaveBeenCalled()
   })
 
+  it('切换目标环境后清空已选镜像，需按新环境重新选择', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-dev', 'dev', false), makeEnv('env-uat', 'uat', false)])
+    renderConsole()
+
+    await pickSelectOption(0, 'order-service')
+    await pickSelectOption(2, 'dev')
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
+    await pickSelectOption(1, /v9\.9\.9/)
+    expect(await screen.findByRole('button', { name: '🚀 发起部署' })).toBeEnabled()
+
+    // 切到 uat：镜像 tag 清空，需按新环境仓库重新选择
+    await pickSelectOption(2, 'uat')
+    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-uat'))
+    expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeDisabled()
+    expect(mockedCreate).not.toHaveBeenCalled()
+  })
+
   it('非 prod 环境点击部署直接发起，不弹确认框', async () => {
     const user = userEvent.setup()
     mockedEnvs.mockResolvedValue([makeEnv('env-dev', 'dev', false)])
