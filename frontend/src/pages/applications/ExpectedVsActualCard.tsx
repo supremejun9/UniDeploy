@@ -189,7 +189,7 @@ export default function ExpectedVsActualCard({
   }, [app, rows, latestDeployment, pods])
 
   const columns: ColumnsType<CompareRow> = [
-    { title: '项目', dataIndex: 'item', width: 220 },
+    { title: '项目', dataIndex: 'item', width: 190 },
     {
       title: 'GitOps 期望',
       dataIndex: 'expected',
@@ -199,29 +199,34 @@ export default function ExpectedVsActualCard({
       title: '集群实际',
       dataIndex: 'actual',
       render: (v: string, row) => (
-        <span
-          className="ud-mono"
-          style={{
-            fontSize: 12.5,
-            color: row.bad ? colors.error : undefined,
-            fontWeight: row.bad ? 600 : undefined,
-            wordBreak: 'break-all',
-          }}
-        >
-          {row.actualError ? (
-            <Tooltip title={v}>
-              <span>读取失败</span>
-            </Tooltip>
-          ) : (
-            v
-          )}
-        </span>
+        <Tooltip title={row.actualError ? undefined : v} placement="topLeft">
+          <span
+            className="ud-mono"
+            style={{
+              fontSize: 12.5,
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              color: row.bad ? colors.error : undefined,
+              fontWeight: row.bad ? 600 : undefined,
+            }}
+          >
+            {row.actualError ? (
+              <Tooltip title={v}>
+                <span>读取失败</span>
+              </Tooltip>
+            ) : (
+              v
+            )}
+          </span>
+        </Tooltip>
       ),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 120,
+      width: 110,
       render: (v: RowStatus, row) => (
         <span
           style={{

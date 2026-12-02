@@ -530,8 +530,8 @@ function tabItems({
       key: 'overview',
       label: <span>环境概览</span>,
       children: (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* 通栏「期望 vs 实际」对比表（当前环境），先回答应用现在好不好 */}
+        <div className="ud-overview-grid">
+          {/* 主栏：期望 vs 实际对比表（当前环境），先回答应用现在好不好 */}
           <ExpectedVsActualCard
             app={app}
             rows={envRows}
@@ -540,14 +540,12 @@ function tabItems({
             loading={runtimeLoading}
             updatedAt={runtimeUpdatedAt}
           />
-          {/* 下方两栏：环境 GitOps 绑定（窄屏自动叠为单列）；values 编辑在环境区「部署配置」tab */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: 16, alignItems: 'stretch' }}>
-            {envBinding ? (
-              <GitOpsSourceCard app={app} argocdUrl={envArgocdUrl} environmentId={envBinding.environment_id} />
-            ) : (
-              <EnvBindingEmptyCard />
-            )}
-          </div>
+          {/* 辅栏：本环境 GitOps 绑定；values 编辑在环境区「部署配置」tab */}
+          {envBinding ? (
+            <GitOpsSourceCard app={app} argocdUrl={envArgocdUrl} environmentId={envBinding.environment_id} />
+          ) : (
+            <EnvBindingEmptyCard />
+          )}
         </div>
       ),
     },
