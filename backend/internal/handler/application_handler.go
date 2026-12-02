@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -52,6 +53,45 @@ type UpdateApplicationRequest struct {
 	DefaultReplicas *int    `json:"default_replicas" example:"2"`
 	CPULimit        *string `json:"cpu_limit" example:"1000m"`
 	MemoryLimit     *string `json:"memory_limit" example:"2Gi"`
+}
+
+// updateApplicationOldFieldSet 是原先挂在 PUT /applications/{id} 上但已迁移到
+// /applications/{id}/build-config?environment_id=xxx 或 deployment-config 的字段。
+// 仍在发送这些字段的旧客户端应当立即报错而不是被静默忽略。
+var updateApplicationOldFieldSet = map[string]string{
+	// 镜像仓库 / Dockerfile / 构建模板 → 按环境 build-config
+	"registry_type":          "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"registry_url":           "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"registry_project":       "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"registry_credential_id": "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"dockerfile_path":        "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"dockerfile_source":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"dockerfile_inline":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"build_template_id":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"build_template_params":  "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	// 部署副本和资源限制 → 按环境 deployment-config
+	// （UpdateApplicationRequest 仍持有 default_replicas/cpu_limit/memory_limit 以便与
+	// UpdateApplicationInput 对齐；真正的运行时编辑请走 deployment-config，service 层已拒绝非空值）
+}
+
+// scanOldFields 扫描 JSON body 中是否出现 knownOldFields 的 key，返回命中列表和
+// 第一个命中字段对应的迁移目标 endpoint。body 必须是 valid JSON。
+func scanOldFields(body []byte, knownOldFields map[string]string) ([]string, string) {
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, ""
+	}
+	var bad []string
+	var where string
+	for key, target := range knownOldFields {
+		if _, hit := raw[key]; hit {
+			bad = append(bad, key)
+			if where == "" {
+				where = target
+			}
+		}
+	}
+	return bad, where
 }
 
 // requireVisible 归属判定（R01）：应用不存在或当前用户（非 admin）无归属时统一 404
@@ -264,6 +304,21 @@ func (h *ApplicationHandler) Get(c *gin.Context) {
 //	@Router			/api/v1/applications/{id} [put]
 func (h *ApplicationHandler) Update(c *gin.Context) {
 	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	// 旧字段前置扫描：body 里出现 registry_* / dockerfile_* / build_template_*
+	// 等已迁移字段时立即报错，避免调用方误以为"改成功了其实没改"的静默失效。
+	body, err := c.GetRawData()
+	if err != nil {
+		response.Fail(c, errx.Validation("请求体读取失败: "+err.Error()))
+		return
+	}
+	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+	if bad, where := scanOldFields(body, updateApplicationOldFieldSet); len(bad) > 0 {
+		response.Fail(c, errx.Validation(
+			"以下字段已从 PUT /applications/{id} 迁移："+strings.Join(bad, ", ")+
+				"；请改用 "+where,
+		))
 		return
 	}
 	var req UpdateApplicationRequest
