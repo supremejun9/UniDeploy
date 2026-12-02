@@ -102,7 +102,7 @@ func (s *ApplicationService) requireEnvForBuildConfig(ctx context.Context, envID
 	return env, nil
 }
 
-func (s *ApplicationService) buildConfigDTO(ctx context.Context, appID, envID string) (*ApplicationBuildConfig, error) {
+func (s *ApplicationService) findAppForBuildConfig(ctx context.Context, appID string) (*model.Application, error) {
 	app, err := s.apps.FindByID(ctx, appID)
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNotFound) {
@@ -110,17 +110,26 @@ func (s *ApplicationService) buildConfigDTO(ctx context.Context, appID, envID st
 		}
 		return nil, err
 	}
-	cfg, err := s.effectiveBuildConfig(ctx, app, envID)
-	if err != nil {
-		return nil, err
+	if app == nil {
+		return nil, errx.NotFound("应用不存在")
 	}
-	inherited := true
+	return app, nil
+}
+
+// buildConfigDTO 组装 DTO：环境行存在即独立配置，否则回退应用级初始值（inherited=true）。
+// 环境行只查一次，同时用于取值与继承判定
+func (s *ApplicationService) buildConfigDTO(ctx context.Context, app *model.Application, envID string) (*ApplicationBuildConfig, error) {
+	var row *model.ApplicationBuildConfig
 	if s.buildConfigs != nil {
-		row, err := s.buildConfigs.Find(ctx, app.ID, envID)
+		found, err := s.buildConfigs.Find(ctx, app.ID, envID)
 		if err != nil {
 			return nil, err
 		}
-		inherited = row == nil
+		row = found
+	}
+	cfg := row
+	if cfg == nil {
+		cfg = appLevelBuildConfig(app)
 	}
 	return &ApplicationBuildConfig{
 		EnvironmentID:        envID,
@@ -134,7 +143,7 @@ func (s *ApplicationService) buildConfigDTO(ctx context.Context, appID, envID st
 		BuildTemplateID:      cfg.BuildTemplateID,
 		BuildTemplateParams:  cfg.BuildTemplateParams,
 		DockerfileInline:     cfg.DockerfileInline,
-		Inherited:            inherited,
+		Inherited:            row == nil,
 	}, nil
 }
 
@@ -142,7 +151,11 @@ func (s *ApplicationService) GetBuildConfig(ctx context.Context, appID, envID st
 	if _, err := s.requireEnvForBuildConfig(ctx, envID); err != nil {
 		return nil, err
 	}
-	return s.buildConfigDTO(ctx, appID, envID)
+	app, err := s.findAppForBuildConfig(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildConfigDTO(ctx, app, envID)
 }
 
 // SaveBuildConfig 保存单个环境的构建配置；保存后该环境与应用级初始值脱钩
@@ -157,7 +170,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	// 否则后台 Secret 刷新 goroutine 仍在跑时租约已过期（release 被调用），
 	// 写入领取状态被后台协程 cleanup 掉导致刷新失败
 	const refreshBudget = 2 * time.Minute
-	deadline := time.Now().Add(30 * time.Second + refreshBudget)
+	deadline := time.Now().Add(30*time.Second + refreshBudget)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	_, release, err := claimApplicationWrite(ctx, s.apps, appID, deadline, false)
@@ -173,6 +186,9 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	app, err := s.apps.FindByID(ctx, appID)
 	if err != nil {
 		return nil, err
+	}
+	if app == nil {
+		return nil, errx.NotFound("应用不存在")
 	}
 	// B5 凭证变更基线：先读出当前环境已保存的行（而非应用级初始值），
 	// 用户把环境行改回与应用级相同的凭证时也应触发 Secret 刷新
@@ -245,7 +261,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 			refresh(refreshCtx, app)
 		})
 	}
-	return s.buildConfigDTO(ctx, app.ID, envID)
+	return s.buildConfigDTO(ctx, app, envID)
 }
 
 // normalizeBuildTemplateParams 把 nil 归一成空 map：

@@ -10,9 +10,12 @@ import (
 // 行不存在时回退 applications 表的同名字段（创建表单填写的各环境初始值）；
 // 任一环境保存过即完全独立，互不影响。
 type ApplicationBuildConfig struct {
-	ID            string `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID string `gorm:"column:application_id;type:uuid;not null;index:idx_app_build_configs_lookup,priority:1" json:"application_id"`
-	EnvironmentID string `gorm:"column:environment_id;type:uuid;not null;index:idx_app_build_configs_lookup,priority:2" json:"environment_id"`
+	ID string `gorm:"primaryKey;type:uuid" json:"id"`
+	// (application_id, environment_id) 的部分唯一索引由 migrations/0066 与
+	// database.AutoMigrate 创建，模型不再声明索引，避免 AutoMigrate
+	// 额外建一条覆盖列相同的非唯一索引造成写放大
+	ApplicationID string `gorm:"column:application_id;type:uuid;not null" json:"application_id"`
+	EnvironmentID string `gorm:"column:environment_id;type:uuid;not null" json:"environment_id"`
 
 	RegistryType         string            `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
 	RegistryURL          string            `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`

@@ -151,11 +151,16 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 	// 补齐按环境构建配置的 (应用×环境) 唯一约束（与 migrations/0066 等价，仅约束未软删记录）
-	return db.Exec(`
+	if err := db.Exec(`
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_build_configs_app_env
 		    ON application_build_configs (application_id, environment_id)
 		    WHERE deleted_at IS NULL
-	`).Error
+	`).Error; err != nil {
+		return err
+	}
+	// 清理历史版本 AutoMigrate 依据模型声明的冗余非唯一索引（覆盖列与上面的
+	// 部分唯一索引完全相同，保留会造成写放大）
+	return db.Exec(`DROP INDEX IF EXISTS idx_app_build_configs_lookup`).Error
 }
 
 // SeedSystemRoles 启动时写入/回填内置角色（admin/ops/developer，is_system=true）：

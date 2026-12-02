@@ -489,6 +489,12 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id, envID string
 		}
 		return nil, err
 	}
+	// 指定环境时必须真实存在：非法/未知环境不再静默回退应用级配置
+	if strings.TrimSpace(envID) != "" {
+		if _, err := s.requireEnvForBuildConfig(ctx, envID); err != nil {
+			return nil, err
+		}
+	}
 	cfg, err := s.effectiveBuildConfig(ctx, app, envID)
 	if err != nil {
 		return nil, err

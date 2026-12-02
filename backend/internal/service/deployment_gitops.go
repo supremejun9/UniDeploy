@@ -351,11 +351,15 @@ func deploymentApplicationUID(live map[string]any) (string, error) {
 
 func (s *DeploymentService) createDeploymentApplication(ctx context.Context, client *argocd.Client, record *model.DeploymentRecord, app *model.Application, env *model.Environment, target model.DeploymentTarget, spec argocd.ApplicationSpec) (bool, error) {
 	// 凭证按目标环境的构建配置解析（回退应用级初始值）
+	// B13 构建配置读取失败必须 fail closed：配置库故障时若继续，会创建不带
+	// imagePullSecret 的 ArgoCD 应用，镜像拉取必然失败
 	envHasPullCredential := false
 	if s.applicationSvc != nil {
-		if cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID); cerr == nil {
-			envHasPullCredential = cfg.RegistryCredentialID != ""
+		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
+		if cerr != nil {
+			return false, errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
 		}
+		envHasPullCredential = cfg.RegistryCredentialID != ""
 	}
 	if envHasPullCredential {
 		spec.ImagePullSecret = registryPullSecretName(app.Name)
@@ -931,8 +935,13 @@ func (s *DeploymentService) dryRunWorkloadDiff(ctx context.Context, app *model.A
 
 	// 干跑渲染目标与实际部署对齐：绑定凭证的应用部署时会把平台凭证追加到
 	// imagePullSecrets 列表末尾（索引=列表长度），渲染 values 同步追加，避免差异误报
+	// B13 读取失败 fail closed：否则干跑会漏注入凭证，与真实部署产生假差异
 	envHasPullCredential := false
-	if cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID); cerr == nil {
+	if s.applicationSvc != nil {
+		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
+		if cerr != nil {
+			return nil, "", errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
+		}
 		envHasPullCredential = cfg.RegistryCredentialID != ""
 	}
 	if envHasPullCredential {

@@ -44,8 +44,8 @@ type DeploymentService struct {
 	argo           ArgoCDClientFactory
 	events         *repository.PlatformEventRepository
 	perms          *PermissionService
-	pollInterval    time.Duration
-	pollTimeout     time.Duration
+	pollInterval   time.Duration
+	pollTimeout    time.Duration
 	// approvalExpire 新建审批单的过期窗口（纳秒）：平台设置可运行期热更新，
 	// 已创建审批单按创建时窗口判定
 	approvalExpire atomic.Int64
@@ -720,7 +720,17 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		}
 		return false, errx.Conflict("发布记录缺少受理时的 ArgoCD 应用身份，请重新发起")
 	}
-	if rollback || (app.RegistryCredentialID != "" && s.applicationSvc != nil) {
+	// B14 live 预检条件按目标环境构建配置判定，与应用级初始值解耦：
+	// 环境级配了凭证时也须校验 ArgoCD 应用 UID / 源，避免跳过预检
+	envHasPullCredential := false
+	if s.applicationSvc != nil {
+		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
+		if cerr != nil {
+			return false, errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
+		}
+		envHasPullCredential = cfg.RegistryCredentialID != ""
+	}
+	if rollback || envHasPullCredential {
 		live, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
 		if err != nil {
 			return false, deploymentArgoWriteError(err)
