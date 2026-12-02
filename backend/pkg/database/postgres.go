@@ -108,6 +108,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BuildCredential{},
 		&model.BaseImage{},
 		&model.BuildTemplate{},
+		&model.ApplicationBuildConfig{},
 		&model.UserIdentity{},
 	); err != nil {
 		return err
@@ -142,9 +143,17 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 	// 补齐基础镜像同名唯一约束（与 migrations/0041 等价，仅约束未软删记录）
-	return db.Exec(`
+	if err := db.Exec(`
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_base_images_name
 		    ON base_images (name)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐按环境构建配置的 (应用×环境) 唯一约束（与 migrations/0066 等价，仅约束未软删记录）
+	return db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_build_configs_app_env
+		    ON application_build_configs (application_id, environment_id)
 		    WHERE deleted_at IS NULL
 	`).Error
 }

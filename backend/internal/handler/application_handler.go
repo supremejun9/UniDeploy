@@ -47,20 +47,11 @@ type CreateApplicationRequest struct {
 }
 
 type UpdateApplicationRequest struct {
-	Name                 *string            `json:"name" example:"user-service"`
-	GitRepo              *string            `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
-	DockerfilePath       *string            `json:"dockerfile_path" example:"/build/Dockerfile"`
-	DefaultReplicas      *int               `json:"default_replicas" example:"2"`
-	CPULimit             *string            `json:"cpu_limit" example:"1000m"`
-	MemoryLimit          *string            `json:"memory_limit" example:"2Gi"`
-	RegistryType         *string            `json:"registry_type" example:"harbor"`
-	RegistryURL          *string            `json:"registry_url" example:"https://harbor.example.com/team"`
-	RegistryProject      *string            `json:"registry_project" example:"team"`
-	RegistryCredentialID *string            `json:"registry_credential_id" example:"c1b2c3d4-..."`
-	DockerfileSource     *string            `json:"dockerfile_source" example:"template"`
-	BuildTemplateID      *string            `json:"build_template_id" example:"t1b2c3d4-..."`
-	BuildTemplateParams  *map[string]string `json:"build_template_params"`
-	DockerfileInline     *string            `json:"dockerfile_inline"`
+	Name            *string `json:"name" example:"user-service"`
+	GitRepo         *string `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
+	DefaultReplicas *int    `json:"default_replicas" example:"2"`
+	CPULimit        *string `json:"cpu_limit" example:"1000m"`
+	MemoryLimit     *string `json:"memory_limit" example:"2Gi"`
 }
 
 // requireVisible 归属判定（R01）：应用不存在或当前用户（非 admin）无归属时统一 404
@@ -287,20 +278,11 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 		}
 	}
 	app, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateApplicationInput{
-		Name:                 req.Name,
-		GitRepo:              req.GitRepo,
-		DockerfilePath:       req.DockerfilePath,
-		DefaultReplicas:      req.DefaultReplicas,
-		CPULimit:             req.CPULimit,
-		MemoryLimit:          req.MemoryLimit,
-		RegistryType:         req.RegistryType,
-		RegistryURL:          req.RegistryURL,
-		RegistryProject:      req.RegistryProject,
-		RegistryCredentialID: req.RegistryCredentialID,
-		DockerfileSource:     req.DockerfileSource,
-		BuildTemplateID:      req.BuildTemplateID,
-		BuildTemplateParams:  req.BuildTemplateParams,
-		DockerfileInline:     req.DockerfileInline,
+		Name:            req.Name,
+		GitRepo:         req.GitRepo,
+		DefaultReplicas: req.DefaultReplicas,
+		CPULimit:        req.CPULimit,
+		MemoryLimit:     req.MemoryLimit,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -456,7 +438,7 @@ func (h *ApplicationHandler) ListImages(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(registry.DefaultTagLimit)))
-	tags, err := h.svc.ListImageTags(c.Request.Context(), c.Param("id"), limit)
+	tags, err := h.svc.ListImageTags(c.Request.Context(), c.Param("id"), c.Query("environment_id"), limit)
 	if err != nil {
 		response.Fail(c, err)
 		return

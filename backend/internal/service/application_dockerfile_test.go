@@ -141,9 +141,10 @@ func TestCreateApplicationWithoutBuildTemplateParams(t *testing.T) {
 	}
 }
 
-// 回归（UAT 实踩 23502）：三选一切换经 Update 白名单落库，归一化后的 params
-// 为空 map 而非 nil，否则 build_template_params NOT NULL 约束炸 500
-func TestUpdateDockerfileInlinePersistsNormalizedParams(t *testing.T) {
+// 回归（UAT 实踩 23502）：Dockerfile 三选一切换经环境构建配置保存归一化后的
+// params 为空 map 而非 nil，否则 build_template_params NOT NULL 约束炸 500；
+// 且仅目标环境生效，其他环境仍回退应用级初始值
+func TestSaveBuildConfigInlinePersistsNormalizedParams(t *testing.T) {
 	db := testServiceDB(t)
 	ctx := context.Background()
 	apps := repository.NewApplicationRepository(db)
@@ -157,21 +158,36 @@ func TestUpdateDockerfileInlinePersistsNormalizedParams(t *testing.T) {
 		t.Fatalf("创建应用失败: %v", err)
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(&model.Application{}, "id = ?", app.ID) })
+	env := &model.Environment{Name: "ut-dfupd-env"}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(env) })
+	otherEnv := &model.Environment{Name: "ut-dfupd-other"}
+	if err := db.Create(otherEnv).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(otherEnv) })
 
-	svc := NewApplicationService(apps, registry.NewManager("", "", "", ""), nil, nil, nil, nil, nil)
+	svc := NewApplicationService(apps, registry.NewManager("", "", "", ""), nil, repository.NewEnvironmentRepository(db), nil, nil, nil)
+	svc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(db))
 	inline := "FROM alpine\nRUN echo hi"
-	if _, err := svc.Update(ctx, app.ID, UpdateApplicationInput{
-		DockerfileSource: &[]string{model.DockerfileSourceInline}[0],
-		DockerfileInline: &inline,
-	}); err != nil {
+	if _, err := svc.SaveBuildConfig(ctx, app.ID, env.ID, SaveApplicationBuildConfig{
+		DockerfileSource: model.DockerfileSourceInline,
+		DockerfileInline: inline,
+	}, "admin"); err != nil {
 		t.Fatalf("切换 inline 保存失败: %v", err)
 	}
-	var saved model.Application
-	if err := db.First(&saved, "id = ?", app.ID).Error; err != nil {
-		t.Fatalf("读取应用失败: %v", err)
+	saved, err := repository.NewApplicationBuildConfigRepository(db).Find(ctx, app.ID, env.ID)
+	if err != nil || saved == nil {
+		t.Fatalf("环境构建配置未落库: %v", err)
 	}
 	if saved.DockerfileSource != model.DockerfileSourceInline || saved.DockerfileInline != inline ||
 		saved.BuildTemplateID != "" || len(saved.BuildTemplateParams) != 0 {
 		t.Fatalf("inline 切换落库不符合归一化预期: %+v", saved)
+	}
+	other, err := svc.GetBuildConfig(ctx, app.ID, otherEnv.ID)
+	if err != nil || !other.Inherited || other.DockerfileSource != model.DockerfileSourceRepo {
+		t.Fatalf("其他环境应回退应用级初始值: %+v, %v", other, err)
 	}
 }

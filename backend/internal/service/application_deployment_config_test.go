@@ -200,15 +200,15 @@ func TestApplicationGitConfigSourceAndApproval(t *testing.T) {
 			t.Fatal("repository resolution changed application type")
 		}
 	}
-	values, err := svc.GetValues(context.Background(), ordinary.ID)
+	values, err := svc.GetValues(context.Background(), ordinary.ID, "")
 	if err != nil || values.RepoURL != repo.URL || values.FilePath != "apps/ordinary-app/values.yaml" || values.ReadOnlyReason != "" {
 		t.Fatalf("ordinary source incorrect: %+v %v", values, err)
 	}
 	replicas := 2
-	if _, err := svc.SaveDeploymentConfig(context.Background(), adopted.ID, UpdateDeploymentConfig{Replicas: &replicas, LastCommitID: "file-sha"}, "admin"); errx.Code(err) != 40301 {
+	if _, err := svc.SaveDeploymentConfig(context.Background(), adopted.ID, UpdateDeploymentConfig{Replicas: &replicas, LastCommitID: "file-sha"}, "admin", ""); errx.Code(err) != 40301 {
 		t.Fatalf("approval bypassed: %v", err)
 	}
-	if _, err := svc.SaveDeploymentConfig(context.Background(), ordinary.ID, UpdateDeploymentConfig{Replicas: &replicas, LastCommitID: "stale-sha"}, "admin"); errx.Code(err) != 40901 {
+	if _, err := svc.SaveDeploymentConfig(context.Background(), ordinary.ID, UpdateDeploymentConfig{Replicas: &replicas, LastCommitID: "stale-sha"}, "admin", ""); errx.Code(err) != 40901 {
 		t.Fatalf("stale snapshot accepted: %v", err)
 	}
 	secondRepo := model.GitLabRepo{Name: "second-config", URL: server.URL + "/team/other.git", Purpose: model.GitLabRepoPurposeTemplate}
@@ -218,7 +218,7 @@ func TestApplicationGitConfigSourceAndApproval(t *testing.T) {
 	t.Cleanup(func() {
 		db.Unscoped().Where("id = ?", secondRepo.ID).Delete(&model.GitLabRepo{})
 	})
-	if _, err := svc.GetValues(context.Background(), ordinary.ID); errx.Code(err) != 40901 {
+	if _, err := svc.GetValues(context.Background(), ordinary.ID, ""); errx.Code(err) != 40901 {
 		t.Fatalf("ambiguous normal repository selected: %v", err)
 	}
 }
@@ -307,7 +307,7 @@ func TestSaveConfigYAMLWithGitVersionAndChartValidation(t *testing.T) {
 			}))
 			defer server.Close()
 			app := &model.Application{Name: "office-bpm", Takeover: &model.TakeoverBinding{Namespace: "kr-local", Revision: "master", ValuesPath: "apps/office-bpm/values.yaml", ChartPath: "templates/generic"}}
-			commit, err := saveValuesTarget(context.Background(), app, gitlab.NewClient(server.URL, "token", gitlab.WithRetries(1)), "team/config", SaveApplicationValues{Content: content, LastCommitID: "old-sha"}, "admin", nil)
+			commit, err := saveValuesTarget(context.Background(), app, app.Takeover, gitlab.NewClient(server.URL, "token", gitlab.WithRetries(1)), "team/config", SaveApplicationValues{Content: content, LastCommitID: "old-sha"}, "admin", nil)
 			switch scenario {
 			case "success":
 				if err != nil || commit != "new-sha" || commits != 1 {

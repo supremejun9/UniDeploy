@@ -82,10 +82,24 @@ func (s *ApplicationService) graduate(ctx context.Context, app *model.Applicatio
 	if s.takeovers == nil {
 		return false, errx.ServiceUnavailable("毕业功能未装配，请稍后重试")
 	}
-	if app.RegistryType == "" || app.RegistryCredentialID == "" || s.creds == nil {
-		return false, errx.Validation("毕业前置校验失败：请先为应用配置镜像仓库类型与凭证")
+	// 镜像仓库/凭证按接管绑定环境的构建配置解析（回退应用级初始值）：
+	// 毕业后构建与部署都落在该环境配置的仓库上
+	envID := ""
+	if app.Takeover != nil {
+		envID = app.Takeover.EnvironmentID
+	}
+	cfg, err := s.effectiveBuildConfig(ctx, app, envID)
+	if err != nil {
+		return false, err
+	}
+	if cfg.RegistryType == "" || cfg.RegistryCredentialID == "" || s.creds == nil {
+		return false, errx.Validation("毕业前置校验失败：请先为该环境配置镜像仓库类型与凭证")
 	}
 	updated := *app
+	updated.RegistryType = cfg.RegistryType
+	updated.RegistryURL = cfg.RegistryURL
+	updated.RegistryProject = cfg.RegistryProject
+	updated.RegistryCredentialID = cfg.RegistryCredentialID
 	if err := s.applyRegistryProject(ctx, &updated); err != nil {
 		return false, err
 	}

@@ -1,0 +1,43 @@
+package model
+
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// ApplicationBuildConfig 应用在单个环境的构建配置（镜像仓库 + Dockerfile 来源）。
+// 行不存在时回退 applications 表的同名字段（创建表单填写的各环境初始值）；
+// 任一环境保存过即完全独立，互不影响。
+type ApplicationBuildConfig struct {
+	ID            string `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID string `gorm:"column:application_id;type:uuid;not null;index:idx_app_build_configs_lookup,priority:1" json:"application_id"`
+	EnvironmentID string `gorm:"column:environment_id;type:uuid;not null;index:idx_app_build_configs_lookup,priority:2" json:"environment_id"`
+
+	RegistryType         string            `gorm:"column:registry_type;size:50;default:''" json:"registry_type"`
+	RegistryURL          string            `gorm:"column:registry_url;size:500;default:''" json:"registry_url"`
+	RegistryProject      string            `gorm:"column:registry_project;size:255;default:''" json:"registry_project"`
+	RegistryCredentialID string            `gorm:"column:registry_credential_id;size:64;default:''" json:"registry_credential_id"`
+	DockerfileSource     string            `gorm:"column:dockerfile_source;size:20;default:'repo'" json:"dockerfile_source"`
+	DockerfilePath       string            `gorm:"column:dockerfile_path;size:255;default:/Dockerfile" json:"dockerfile_path"`
+	BuildTemplateID      string            `gorm:"column:build_template_id;size:64;default:''" json:"build_template_id,omitempty"`
+	BuildTemplateParams  map[string]string `gorm:"serializer:json;type:jsonb;column:build_template_params" json:"build_template_params,omitempty"`
+	DockerfileInline     string            `gorm:"column:dockerfile_inline;type:text;default:''" json:"dockerfile_inline,omitempty"`
+
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
+	DeletedAt gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+func (ApplicationBuildConfig) TableName() string { return "application_build_configs" }
+
+func (c *ApplicationBuildConfig) BeforeCreate(tx *gorm.DB) error {
+	if c.ID == "" {
+		c.ID = NewUUID()
+	}
+	// json 序列化器把 nil map 写成 SQL NULL，会绕过列默认值触发 NOT NULL（23502）
+	if c.BuildTemplateParams == nil {
+		c.BuildTemplateParams = map[string]string{}
+	}
+	return nil
+}

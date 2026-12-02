@@ -81,7 +81,7 @@ func TestGetFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 	}
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), envs: repository.NewEnvironmentRepository(tx)}
 	app.Takeover = &model.TakeoverBinding{Status: "registered", Namespace: name}
-	svc.storeDeploymentConfigSnapshot(context.Background(), &app, valuesYAML(name, 4))
+	svc.storeDeploymentConfigSnapshot(context.Background(), &app, app.Takeover.Namespace, valuesYAML(name, 4))
 	ctx := context.Background()
 	first, err := svc.Get(ctx, app.ID)
 	if err != nil || first.DeploymentConfig == nil || first.DeploymentConfig.Replicas != 4 || first.DeploymentConfigError != "" {
@@ -139,7 +139,7 @@ func TestSaveValuesRefreshesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx)}
-	svc.storeDeploymentConfigSnapshot(context.Background(), &app, valuesYAML("store-app", 2))
+	svc.storeDeploymentConfigSnapshot(context.Background(), &app, app.Takeover.Namespace, valuesYAML("store-app", 2))
 	saved, err := repository.NewApplicationRepository(tx).FindByID(context.Background(), app.ID)
 	if err != nil || saved.DeploymentConfigSnapshot == nil || saved.DeploymentConfigSnapshot.Replicas != 2 || saved.DeploymentConfigSyncedAt == nil {
 		t.Fatalf("snapshot not stored: %+v %v", saved.DeploymentConfigSnapshot, err)
@@ -253,7 +253,7 @@ func TestSaveValuesUpdatesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx)}
-	commit, err := svc.SaveValues(context.Background(), app.ID, SaveApplicationValues{Content: content, LastCommitID: "file-sha", Message: "update replicas"}, "admin")
+	commit, err := svc.SaveValues(context.Background(), app.ID, SaveApplicationValues{Content: content, LastCommitID: "file-sha", Message: "update replicas"}, "admin", "")
 	if err != nil || commit != "new-sha" {
 		t.Fatalf("save failed: commit=%s err=%v", commit, err)
 	}
@@ -290,7 +290,7 @@ func TestListFallsBackToDeploymentConfigSnapshot(t *testing.T) {
 	})
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), gitlabs: repository.NewGitLabRepoRepository(db), envs: repository.NewEnvironmentRepository(db)}
 	app.Takeover = &model.TakeoverBinding{Status: "registered", Namespace: name}
-	svc.storeDeploymentConfigSnapshot(context.Background(), &app, valuesYAML(name, 5))
+	svc.storeDeploymentConfigSnapshot(context.Background(), &app, app.Takeover.Namespace, valuesYAML(name, 5))
 	// 共享测试库含其他测试数据,按名定位目标应用,不依赖返回顺序
 	findItem := func(result *repository.ApplicationListResult) *model.Application {
 		for i := range result.Items {
@@ -416,7 +416,7 @@ func TestSnapshotBackfillDoesNotBlockRequest(t *testing.T) {
 func TestSnapshotStaleServedImmediately(t *testing.T) {
 	server, _ := swrSlowGitServer(t, 3*time.Second)
 	svc, app, db := newSWRService(t, server.URL)
-	svc.storeDeploymentConfigSnapshot(context.Background(), app, valuesYAML(app.Name, 2))
+	svc.storeDeploymentConfigSnapshot(context.Background(), app, app.Takeover.Namespace, valuesYAML(app.Name, 2))
 	stale := time.Now().Add(-25 * time.Hour)
 	if err := db.Model(&model.Application{}).Where("id = ?", app.ID).Update("deployment_config_synced_at", stale).Error; err != nil {
 		t.Fatal(err)
@@ -457,7 +457,7 @@ func TestSnapshotStaleServedImmediately(t *testing.T) {
 func TestSyncDeploymentConfigSnapshotsSkipsFresh(t *testing.T) {
 	server, countFor := swrSlowGitServer(t, 0)
 	svc, fresh, db := newSWRService(t, server.URL)
-	svc.storeDeploymentConfigSnapshot(context.Background(), fresh, valuesYAML(fresh.Name, 1))
+	svc.storeDeploymentConfigSnapshot(context.Background(), fresh, fresh.Takeover.Namespace, valuesYAML(fresh.Name, 1))
 	stale := model.Application{Name: fresh.Name + "-stale", CreatedBy: "admin"}
 	if err := db.Create(&stale).Error; err != nil {
 		t.Fatal(err)

@@ -68,11 +68,12 @@ func TestRegistryURLHostAndImageReference(t *testing.T) {
 	if got := registryURLProject("harbor.example.com"); got != "" {
 		t.Fatalf("无路径段应为空: %s", got)
 	}
-	app := &model.Application{Name: "My Service!", RegistryProject: "team-a"}
-	if got := imageReference("harbor.example.com", "", app, "v1.2"); got != "harbor.example.com/team-a/my-service:v1.2" {
+	// project 由调用方解析（环境构建配置优先，回退应用级 registry_project）
+	app := &model.Application{Name: "My Service!"}
+	if got := imageReference("harbor.example.com", "team-a", app, "v1.2"); got != "harbor.example.com/team-a/my-service:v1.2" {
 		t.Fatalf("显式 project 引用不符: %s", got)
 	}
-	app2 := &model.Application{Name: "svc", RegistryProject: " "}
+	app2 := &model.Application{Name: "svc"}
 	if got := imageReference("reg.io", "", app2, "latest"); got != "reg.io/svc:latest" {
 		t.Fatalf("空 project 应省略: %s", got)
 	}

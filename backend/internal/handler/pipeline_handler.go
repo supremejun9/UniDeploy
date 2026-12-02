@@ -341,10 +341,11 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 	// 资源级隔离，与 SSE 可见性同口径 VisibleApplicationIDs），防止持
 	// pipelines:view 的用户翻页枚举全部应用的 run 元数据
 	filter := repository.PipelineRunListFilter{
-		PipelineID: pipelineID,
-		Status:     c.Query("status"),
-		Page:       page,
-		PageSize:   pageSize,
+		PipelineID:    pipelineID,
+		Status:        c.Query("status"),
+		EnvironmentID: c.Query("environment_id"),
+		Page:          page,
+		PageSize:      pageSize,
 	}
 	if pipelineID == "" {
 		user := middleware.GetUser(c)

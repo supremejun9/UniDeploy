@@ -292,6 +292,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/template-values", perm.Require(model.PermApplicationsView), h.Application.GetValues)
 			apps.PUT("/:id/template-values", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveValues)
 			apps.PUT("/:id/deployment-config", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.SaveDeploymentConfig)
+			// 构建配置按环境读写（镜像仓库/Dockerfile 按 应用×环境 隔离，回退应用级初始值）
+			apps.GET("/:id/build-config", perm.Require(model.PermApplicationsView), h.Application.GetBuildConfig)
+			apps.PUT("/:id/build-config", perm.Require(model.PermApplicationsEdit), h.Application.SaveBuildConfig)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
 			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)

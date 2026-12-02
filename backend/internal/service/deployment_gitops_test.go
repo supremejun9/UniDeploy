@@ -93,7 +93,7 @@ func TestGitOpsImageTagsUseValuesRepositoryAndMatchingCredential(t *testing.T) {
 		}
 	}
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(tx), gitlabs: repository.NewGitLabRepoRepository(tx), creds: repository.NewRegistryCredentialRepository(tx), registry: registry.NewManager("", "", "", "")}
-	tags, err := svc.ListImageTags(context.Background(), app.ID, 10)
+	tags, err := svc.ListImageTags(context.Background(), app.ID, "", 10)
 	if err != nil || len(tags) != 1 || tags[0].Tag != "v2" || registryCalls != 1 {
 		t.Fatalf("tags=%+v err=%v requests=%d", tags, err, registryCalls)
 	}
@@ -105,7 +105,7 @@ func TestGitOpsImageTagsUseValuesRepositoryAndMatchingCredential(t *testing.T) {
 	if err := tx.Model(&app).Update("registry_credential_id", wrong.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ListImageTags(context.Background(), app.ID, 10); err == nil || registryCalls != 1 {
+	if _, err := svc.ListImageTags(context.Background(), app.ID, "", 10); err == nil || registryCalls != 1 {
 		t.Fatal("sent credential to mismatched host")
 	}
 }

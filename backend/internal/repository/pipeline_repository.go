@@ -21,8 +21,12 @@ type PipelineRunListFilter struct {
 	ApplicationIDs []string
 	Status         string
 	CreatedAfter   *time.Time // 仅返回此时间之后创建的构建（仪表盘跳转/时间筛选）
-	Page           int
-	PageSize       int
+	// EnvironmentID 环境过滤：经 DAG 部署节点（argocd_deploy）关联的部署记录推导
+	// run 的目标环境；仅构建不部署的 run（Jenkins/native、无部署节点的 DAG）不归属
+	// 任何环境，加此过滤时不返回
+	EnvironmentID string
+	Page          int
+	PageSize      int
 }
 
 type PipelineRunListResult struct {
@@ -197,6 +201,13 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
+	}
+	if filter.EnvironmentID != "" {
+		query = query.Where("id IN (?)", r.db.Model(&model.PipelineRunNode{}).
+			Select("pipeline_run_nodes.run_id").
+			Joins("JOIN deployment_records ON deployment_records.id::text = pipeline_run_nodes.external_ref").
+			Where("pipeline_run_nodes.node_type = ? AND pipeline_run_nodes.external_ref <> ''", model.NodeTypeArgoCDDeploy).
+			Where("deployment_records.environment_id = ?", filter.EnvironmentID))
 	}
 	if filter.CreatedAfter != nil {
 		query = query.Where("created_at >= ?", *filter.CreatedAfter)

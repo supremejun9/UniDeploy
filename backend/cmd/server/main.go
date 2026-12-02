@@ -110,6 +110,8 @@ func main() {
 	roleRepo := repository.NewRoleRepository(db)
 	artifactRepo := repository.NewArtifactRepository(db)
 	credentialRepo := repository.NewRegistryCredentialRepository(db)
+	// 按环境构建配置库：镜像仓库/Dockerfile 按 (应用×环境) 隔离
+	buildConfigRepo := repository.NewApplicationBuildConfigRepository(db)
 	outboxRepo := repository.NewOutboxRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
 	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
@@ -145,6 +147,7 @@ func main() {
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	appSvc.SetBuildConfigRepo(buildConfigRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
@@ -331,6 +334,7 @@ func main() {
 	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
 	nativeProvider.SetBuildTemplates(buildTemplateRepo)
+	nativeProvider.SetBuildConfigRepo(buildConfigRepo)
 	nativeProvider.SetClusterResolver(nativeClusterResolver)
 	// 流水线保存期同样校验绑定凭证存在（生产就绪第 12 项，与执行期解析同源）
 	pipelineSvc.SetBuildCredentials(buildCredentialRepo)

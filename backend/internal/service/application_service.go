@@ -79,6 +79,9 @@ type ApplicationService struct {
 	// takeovers 接管仓储（可选装配）：毕业（归属转移）单事务落库；
 	// 未装配时毕业入口报错（防静默放行）
 	takeovers *repository.TakeoverRepository
+	// buildConfigs 按环境构建配置仓储（可选装配）：镜像仓库/Dockerfile 按 (应用×环境)
+	// 隔离；未装配时读取回退应用级初始值，保存报错（防静默放行）
+	buildConfigs *repository.ApplicationBuildConfigRepository
 	// events 平台事件总线（可选装配）：毕业发布 takeover.graduated 审计留痕
 	events *repository.PlatformEventRepository
 	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
@@ -153,20 +156,11 @@ type CreateApplicationInput struct {
 }
 
 type UpdateApplicationInput struct {
-	Name                 *string
-	GitRepo              *string
-	DockerfilePath       *string
-	DockerfileSource     *string
-	BuildTemplateID      *string
-	BuildTemplateParams  *map[string]string
-	DockerfileInline     *string
-	DefaultReplicas      *int
-	CPULimit             *string
-	MemoryLimit          *string
-	RegistryType         *string
-	RegistryURL          *string
-	RegistryProject      *string
-	RegistryCredentialID *string
+	Name            *string
+	GitRepo         *string
+	DefaultReplicas *int
+	CPULimit        *string
+	MemoryLimit     *string
 }
 
 // validateCredentialLink 校验应用关联的凭证存在且类型匹配
@@ -430,31 +424,21 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 		return nil, errx.Validation("副本数和资源限制请通过部署配置表单修改并同步到 Git YAML")
 	}
 	const saveBudget = 20 * time.Second
-	const refreshBudget = 2 * time.Minute
 	deadline := time.Now().Add(saveBudget)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if in.RegistryCredentialID != nil && s.pullSecretRefresher != nil {
-		deadline = deadline.Add(refreshBudget)
-	}
 	until, release, err := claimApplicationWrite(ctx, s.apps, id, deadline, false)
 	if err != nil {
 		return nil, err
 	}
-	transferred := false
-	defer func() {
-		if !transferred {
-			release()
-		}
-	}()
+	defer release()
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if app.Takeover != nil && (in.Name != nil ||
-		(in.GitRepo == nil && in.DockerfilePath == nil && in.DockerfileSource == nil && in.BuildTemplateID == nil && in.BuildTemplateParams == nil && in.DockerfileInline == nil &&
-			in.RegistryType == nil && in.RegistryURL == nil && in.RegistryProject == nil && in.RegistryCredentialID == nil)) {
-		return nil, errx.Validation("接管应用仅支持修改源码仓库、镜像仓库与 Dockerfile 配置")
+	// 接管应用的镜像仓库/Dockerfile 改在环境构建配置（build-config）中维护
+	if app.Takeover != nil && (in.Name != nil || in.GitRepo == nil) {
+		return nil, errx.Validation("接管应用仅支持修改名称与源码仓库；镜像仓库与 Dockerfile 请在环境构建配置中维护")
 	}
 	if app.GitOps != nil && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
 		return nil, errx.Conflict("已初始化 GitOps 模板的应用不支持重命名")
@@ -487,77 +471,17 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 		}
 		app.GitRepo = gitRepo
 	}
-	if in.DockerfilePath != nil {
-		app.DockerfilePath = *in.DockerfilePath
-	}
-	if in.DockerfileSource != nil {
-		app.DockerfileSource = strings.TrimSpace(*in.DockerfileSource)
-	}
-	if in.BuildTemplateID != nil {
-		app.BuildTemplateID = strings.TrimSpace(*in.BuildTemplateID)
-	}
-	if in.BuildTemplateParams != nil {
-		app.BuildTemplateParams = *in.BuildTemplateParams
-	}
-	if in.DockerfileInline != nil {
-		app.DockerfileInline = *in.DockerfileInline
-	}
-	if in.RegistryType != nil {
-		app.RegistryType = strings.TrimSpace(*in.RegistryType)
-	}
-	if in.RegistryURL != nil {
-		app.RegistryURL = strings.TrimSpace(*in.RegistryURL)
-	}
-	if in.RegistryProject != nil {
-		app.RegistryProject = strings.TrimSpace(*in.RegistryProject)
-	}
-	// 换绑凭证检测：更新前快照旧值，保存成功后触发各环境拉取 Secret 刷新
-	credentialChanged := in.RegistryCredentialID != nil && strings.TrimSpace(*in.RegistryCredentialID) != app.RegistryCredentialID
-	if in.RegistryCredentialID != nil {
-		app.RegistryCredentialID = strings.TrimSpace(*in.RegistryCredentialID)
-	}
-	if err := model.ValidateRegistryProject(app.RegistryType, app.RegistryProject); err != nil {
-		return nil, errx.Validation(err.Error())
-	}
-	if err := s.validateDockerfileSource(ctx, app); err != nil {
-		return nil, err
-	}
-	if err := s.validateCredentialLink(ctx, app.RegistryCredentialID, app.RegistryType); err != nil {
-		return nil, err
-	}
-	// 项目选择派生仓库地址（凭证地址 + 项目），派生后再校验 harbor 地址必填
-	if err := s.applyRegistryProject(ctx, app); err != nil {
-		return nil, err
-	}
-	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
-		return nil, errx.Validation(err.Error())
-	}
+	// 镜像仓库与 Dockerfile 已按环境隔离（build-config），应用级字段仅作创建初始值
 	if err := s.apps.Update(ctx, app, until); err != nil {
 		return nil, err
-	}
-	if refresh := s.pullSecretRefresher; credentialChanged && app.RegistryCredentialID != "" && refresh != nil {
-		saved := *app
-		refreshDeadline := time.Now().Add(refreshBudget)
-		if deadline.Before(refreshDeadline) {
-			refreshDeadline = deadline
-		}
-		transferred = true
-		// 写入领取随后台刷新移交，不能在 HTTP 响应返回时释放。
-		goSafe("refresh-registry-pull-secrets", func() {
-			defer release()
-			refreshCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), refreshDeadline)
-			defer cancel()
-			if refreshCtx.Err() == nil {
-				refresh(refreshCtx, &saved)
-			}
-		})
 	}
 	s.loadDeploymentConfig(ctx, app)
 	return app, nil
 }
 
-// ListImageTags 从应用的镜像仓库拉取 Tag 列表，按推送时间倒序，默认最多 50 个
-func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit int) ([]registry.TagInfo, error) {
+// ListImageTags 从应用的镜像仓库拉取 Tag 列表，按推送时间倒序，默认最多 50 个；
+// envID 非空时按该环境的构建配置定位仓库（回退应用级初始值）
+func (s *ApplicationService) ListImageTags(ctx context.Context, id, envID string, limit int) ([]registry.TagInfo, error) {
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNotFound) {
@@ -565,8 +489,17 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 		}
 		return nil, err
 	}
-	if app.RegistryType == "" && app.Takeover == nil {
-		return nil, errx.Validation("应用未配置镜像仓库类型，请先在应用中设置 registry_type")
+	cfg, err := s.effectiveBuildConfig(ctx, app, envID)
+	if err != nil {
+		return nil, err
+	}
+	probe := *app
+	probe.RegistryType = cfg.RegistryType
+	probe.RegistryURL = cfg.RegistryURL
+	probe.RegistryProject = cfg.RegistryProject
+	probe.RegistryCredentialID = cfg.RegistryCredentialID
+	if probe.RegistryType == "" && probe.Takeover == nil {
+		return nil, errx.Validation("应用未配置镜像仓库类型，请先在环境构建配置中设置 registry_type")
 	}
 	if limit <= 0 {
 		limit = registry.DefaultTagLimit
@@ -577,18 +510,18 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 	// 即使派生 repo 名相同（如组织名未变），也绝不复用旧后端的 Tag 列表
 	var clientKey string
 	// 优先使用应用关联的凭证；未关联时回退到全局仓库配置
-	if app.Takeover != nil {
-		client, prefix, err = s.takeoverImageClient(ctx, app)
-		clientKey = "takeover|" + app.Takeover.RepoURL
-	} else if app.RegistryCredentialID != "" {
-		cred, credErr := s.creds.FindByID(ctx, app.RegistryCredentialID)
+	if probe.Takeover != nil {
+		client, prefix, err = s.takeoverImageClient(ctx, &probe)
+		clientKey = "takeover|" + probe.Takeover.RepoURL
+	} else if probe.RegistryCredentialID != "" {
+		cred, credErr := s.creds.FindByID(ctx, probe.RegistryCredentialID)
 		if credErr != nil {
 			if errors.Is(credErr, model.ErrCredentialNotFound) {
 				return nil, errx.Validation("应用关联的镜像凭证不存在，请重新选择")
 			}
 			return nil, credErr
 		}
-		registryURL, urlErr := applicationRegistryURL(app.RegistryURL, cred.RegistryURL)
+		registryURL, urlErr := applicationRegistryURL(probe.RegistryURL, cred.RegistryURL)
 		if urlErr != nil {
 			return nil, urlErr
 		}
@@ -602,17 +535,17 @@ func (s *ApplicationService) ListImageTags(ctx context.Context, id string, limit
 		})
 		clientKey = "cred|" + cred.ID
 	} else {
-		client, prefix, err = s.registry.ClientFor(app.RegistryType, app.RegistryURL)
-		clientKey = "global|" + app.RegistryType + "|" + app.RegistryURL
+		client, prefix, err = s.registry.ClientFor(probe.RegistryType, probe.RegistryURL)
+		clientKey = "global|" + probe.RegistryType + "|" + probe.RegistryURL
 	}
 	if err != nil {
 		return nil, errx.Validation(err.Error())
 	}
-	repo := registry.JoinRepo(prefix, app.Name)
-	if app.Takeover != nil {
+	repo := registry.JoinRepo(prefix, probe.Name)
+	if probe.Takeover != nil {
 		repo = prefix
 	}
-	cacheKey := app.ID + "|" + clientKey + "|" + repo + "|" + strconv.Itoa(limit)
+	cacheKey := probe.ID + "|" + envID + "|" + clientKey + "|" + repo + "|" + strconv.Itoa(limit)
 	if cached, ok := s.tagCache.get(cacheKey); ok {
 		return cached, nil
 	}

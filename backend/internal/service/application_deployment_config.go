@@ -242,10 +242,10 @@ func deleteYAMLField(parent *yaml.Node, key string) {
 	}
 }
 
-func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string, in UpdateDeploymentConfig, operator string) (string, error) {
+func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string, in UpdateDeploymentConfig, operator, envID string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	snapshot, err := s.GetValues(ctx, id)
+	snapshot, err := s.GetValues(ctx, id, envID)
 	if err != nil {
 		return "", err
 	}
@@ -255,15 +255,25 @@ func (s *ApplicationService) SaveDeploymentConfig(ctx context.Context, id string
 	if in.LastCommitID == "" || snapshot.LastCommitID != in.LastCommitID {
 		return "", errx.Conflict("配置已被更新，请重新加载后合并修改")
 	}
-	app, _, _, err := s.valuesTarget(ctx, id)
+	var name, namespace string
+	if envID == "" {
+		app, _, _, err := s.valuesTarget(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		name, namespace = app.Name, app.Takeover.Namespace
+	} else {
+		t, err := s.valuesTargetForEnv(ctx, id, envID)
+		if err != nil {
+			return "", err
+		}
+		name, namespace = t.app.Name, t.binding.Namespace
+	}
+	content, err := patchDeploymentConfig(snapshot.Content, name, namespace, in)
 	if err != nil {
 		return "", err
 	}
-	content, err := patchDeploymentConfig(snapshot.Content, app.Name, app.Takeover.Namespace, in)
-	if err != nil {
-		return "", err
-	}
-	return s.SaveValues(ctx, id, SaveApplicationValues{Content: content, LastCommitID: in.LastCommitID, Message: "Update " + app.Name + " replicas and resource limits"}, operator)
+	return s.SaveValues(ctx, id, SaveApplicationValues{Content: content, LastCommitID: in.LastCommitID, Message: "Update " + name + " replicas and resource limits"}, operator, envID)
 }
 
 // loadDeploymentConfig 装配展示用部署配置(4.2 stale-while-revalidate):

@@ -425,7 +425,7 @@ func TestDeleteApplicationSingleClaimAcrossReplicas(t *testing.T) {
 	if _, err := replica.Update(ctx, id, UpdateApplicationInput{GitRepo: &changedRepo}); errx.Code(err) != 40901 {
 		t.Fatalf("cleanup must block application configuration changes: %v", err)
 	}
-	if _, err := replica.SaveValues(ctx, id, SaveApplicationValues{Content: "replicas: 2"}, "ut"); errx.Code(err) != 40901 {
+	if _, err := replica.SaveValues(ctx, id, SaveApplicationValues{Content: "replicas: 2"}, "ut", ""); errx.Code(err) != 40901 {
 		t.Fatalf("cleanup must block values writes before reaching GitLab: %v", err)
 	}
 	app, err := replica.apps.FindByID(ctx, id)
@@ -463,24 +463,31 @@ func TestRegistryRefreshBlocksDeletionAcrossReplicas(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(finish) })
 	defer unblock()
 	fx.svc.SetPullSecretRefresher(func(refreshCtx context.Context, saved *model.Application) {
-		entered <- refreshState{ctx: refreshCtx, credentialID: saved.RegistryCredentialID}
+		entered <- refreshState{ctx: refreshCtx, credentialID: saved.ID}
 		select {
 		case <-finish:
 		case <-refreshCtx.Done():
 		}
 	})
 	requestCtx, finishRequest := context.WithCancel(ctx)
+	env := &model.Environment{Name: "ut-refresh-env-" + model.NewUUID()[:8]}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(env) })
+	fx.svc.envs = repository.NewEnvironmentRepository(db)
+	fx.svc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(db))
 	registryType, registryURL := model.CredentialTypeHarbor, cred.RegistryURL+"/team"
-	_, err := fx.svc.Update(requestCtx, id, UpdateApplicationInput{
-		RegistryType: &registryType, RegistryURL: &registryURL, RegistryCredentialID: &cred.ID,
-	})
+	_, err := fx.svc.SaveBuildConfig(requestCtx, id, env.ID, SaveApplicationBuildConfig{
+		RegistryType: registryType, RegistryURL: registryURL, RegistryCredentialID: cred.ID,
+	}, "admin")
 	finishRequest()
 	if err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case refresh := <-entered:
-		if refresh.ctx.Err() != nil || refresh.credentialID != cred.ID {
+		if refresh.ctx.Err() != nil || refresh.credentialID != id {
 			t.Fatalf("refresh should use the saved binding and outlive the request: %v", refresh.ctx.Err())
 		}
 	case <-ctx.Done():
@@ -490,8 +497,9 @@ func TestRegistryRefreshBlocksDeletionAcrossReplicas(t *testing.T) {
 	if err := replica.Delete(ctx, id, DeleteApplicationInput{}); errx.Code(err) != 40901 || fx.requests.Load() != 0 {
 		t.Fatalf("deletion must wait for refresh without reaching ArgoCD: %v", err)
 	}
+	savedCfg, err := repository.NewApplicationBuildConfigRepository(db).Find(ctx, id, env.ID)
 	app, err := replica.apps.FindByID(ctx, id)
-	if err != nil || app.RegistryCredentialID != cred.ID || app.ExternalWriteUntil == nil || app.DeletionPlan != nil {
+	if err != nil || savedCfg == nil || savedCfg.RegistryCredentialID != cred.ID || app.ExternalWriteUntil == nil || app.DeletionPlan != nil {
 		t.Fatalf("refresh must retain its claim without leaving a deletion plan: %v", err)
 	}
 	unblock()
@@ -610,7 +618,7 @@ func TestDeleteApplicationRechecksAdminAfterReadingArgo(t *testing.T) {
 
 func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	db := testServiceDB(t)
-	if err := db.AutoMigrate(&model.Application{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}); err != nil {
 		t.Fatal(err)
 	}
 	// Update 尾部 loadDeploymentConfig 会异步补齐快照(goroutine 查库),须用连接池而非单连接 tx
@@ -623,39 +631,54 @@ func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 	t.Cleanup(func() {
 		db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{})
 	})
-	svc := &ApplicationService{apps: repo}
-	gitRepo, registryType, registryURL := "  https://git.example/source.git  ", "harbor", "https://harbor.example/team"
-	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &gitRepo, RegistryType: &registryType, RegistryURL: &registryURL}); err != nil {
+	env := &model.Environment{Name: "repo-edit-env"}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(env) })
+	svc := &ApplicationService{apps: repo, envs: repository.NewEnvironmentRepository(db), registry: registry.NewManager("", "", "", "")}
+	svc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(db))
+	gitRepo := "  https://git.example/source.git  "
+	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &gitRepo}); err != nil {
 		t.Fatalf("repository edit rejected: %v", err)
 	}
 	saved, err := repo.FindByID(context.Background(), app.ID)
-	if err != nil || saved.GitRepo != strings.TrimSpace(gitRepo) || saved.RegistryType != registryType || saved.RegistryURL != registryURL {
+	if err != nil || saved.GitRepo != strings.TrimSpace(gitRepo) {
 		t.Fatalf("repository configuration not persisted: %+v, %v", saved, err)
 	}
 	if !reflect.DeepEqual(saved.Takeover, &binding) || saved.DefaultReplicas != app.DefaultReplicas || saved.CPULimit != app.CPULimit || saved.MemoryLimit != app.MemoryLimit {
 		t.Fatal("repository edit changed deployment binding or resource configuration")
 	}
 	empty := ""
-	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &empty, RegistryType: &empty, RegistryURL: &empty, RegistryCredentialID: &empty}); err != nil {
+	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{GitRepo: &empty}); err != nil {
 		t.Fatalf("clearing optional repository configuration rejected: %v", err)
 	}
 	saved, err = repo.FindByID(context.Background(), app.ID)
-	if err != nil || saved.GitRepo != "" || saved.RegistryType != "" || saved.RegistryURL != "" || saved.RegistryCredentialID != "" {
+	if err != nil || saved.GitRepo != "" {
 		t.Fatalf("repository configuration not cleared: %+v, %v", saved, err)
 	}
+	// 镜像仓库与 Dockerfile 改走环境构建配置：只落 (应用×环境) 行，应用级字段不动
+	registryType, registryURL := "harbor", "https://harbor.example/team"
 	inlineSource, inlineContent := "inline", "FROM alpine:3.20"
-	if _, err := svc.Update(context.Background(), app.ID, UpdateApplicationInput{DockerfileSource: &inlineSource, DockerfileInline: &inlineContent}); err != nil {
-		t.Fatalf("takeover dockerfile source edit rejected: %v", err)
+	saved2, err := svc.SaveBuildConfig(context.Background(), app.ID, env.ID, SaveApplicationBuildConfig{
+		RegistryType: registryType, RegistryURL: registryURL,
+		DockerfileSource: inlineSource, DockerfileInline: inlineContent,
+	}, "admin")
+	if err != nil {
+		t.Fatalf("takeover environment build config rejected: %v", err)
+	}
+	if saved2.Inherited || saved2.RegistryType != registryType || saved2.RegistryURL != registryURL ||
+		saved2.DockerfileSource != "inline" || saved2.DockerfileInline != inlineContent {
+		t.Fatalf("environment build config not persisted: %+v, %v", saved2, err)
 	}
 	saved, err = repo.FindByID(context.Background(), app.ID)
-	if err != nil || saved.DockerfileSource != "inline" || saved.DockerfileInline != inlineContent {
-		t.Fatalf("takeover dockerfile source not persisted: %+v, %v", saved, err)
+	if err != nil || saved.RegistryType != "" || saved.DockerfileSource != "repo" {
+		t.Fatalf("app-level build fields must stay untouched: %+v, %v", saved, err)
 	}
-	name, cpu, unsupported := "renamed", "1", "unsupported"
+	name, cpu := "renamed", "1"
 	replicas := 2
 	for _, input := range []UpdateApplicationInput{
 		{}, {Name: &name}, {DefaultReplicas: &replicas}, {CPULimit: &cpu},
-		{RegistryType: &unsupported}, {RegistryType: &registryType, RegistryURL: &empty},
 	} {
 		if _, err := svc.Update(context.Background(), app.ID, input); err == nil || errx.Code(err) != 40001 {
 			t.Fatalf("invalid change accepted: %+v, %v", input, err)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
@@ -26,6 +27,11 @@ type ApplicationValues struct {
 	Content               string                             `json:"content"`
 	LastCommitID          string                             `json:"last_commit_id"`
 	ReadOnlyReason        string                             `json:"read_only_reason,omitempty"`
+	// EnvironmentID 按环境读取时的目标环境（application 维度读取为空）
+	EnvironmentID string `json:"environment_id,omitempty"`
+	// EnvNote 环境维度提示：存量单文件 values（EnvironmentID 为空的旧绑定）
+	// 在所有环境共享同一文件时非空
+	EnvNote string `json:"env_note,omitempty"`
 }
 type SaveApplicationValues struct {
 	Content      string `json:"content"`
@@ -112,6 +118,93 @@ func (s *ApplicationService) defaultValuesBinding(ctx context.Context, app *mode
 	return &model.TakeoverBinding{Status: "registered", RepoURL: repos[0].URL, Revision: repos[0].DefaultBranch, ChartPath: "templates/generic", ValuesPath: "apps/" + app.Name + "/values.yaml", Namespace: app.Name}, nil
 }
 
+// envValuesTarget 环境维度 values 读写目标
+type envValuesTarget struct {
+	app     *model.Application
+	env     *model.Environment
+	binding *model.TakeoverBinding
+	client  *gitlab.Client
+	project string
+	envNote string
+}
+
+// valuesTargetForEnv 解析指定环境的 values 读写目标：
+//   - 绑定环境（接管绑定或 GitOps 绑定命中该环境）用绑定路径；
+//   - 接管应用只能编辑其绑定环境；
+//   - 存量单文件绑定（EnvironmentID 为空）在所有环境共享同一文件（EnvNote 提示）；
+//   - 其余普通应用环境用环境目录规范路径 apps/<env>/<app>/values.yaml，
+//     文件须已存在（由该环境首次部署初始化），不在此代建。
+//
+// 返回的 binding 是解析后的目标（app.Takeover 不被改写），审批门禁按目标环境判定。
+func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID string) (*envValuesTarget, error) {
+	// API 边界防护：environment_id 非 UUID 直接按环境不存在处理，避免透传底层解析错误
+	if _, perr := uuid.Parse(envID); perr != nil {
+		return nil, errx.NotFound("目标环境不存在")
+	}
+	env, err := s.envs.FindByID(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	if env == nil {
+		return nil, errx.NotFound("目标环境不存在")
+	}
+	app, err := s.apps.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	binding := app.Takeover
+	if binding == nil {
+		b, derr := s.defaultValuesBinding(ctx, app)
+		if derr != nil {
+			return nil, derr
+		}
+		binding = b
+	}
+	if binding.Status != model.TakeoverBindingStatusRegistered {
+		return nil, errx.Conflict("应用尚未绑定有效的部署模板")
+	}
+	adopted := app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered
+	note := ""
+	switch {
+	case adopted && binding.EnvironmentID != "" && binding.EnvironmentID != envID:
+		return nil, errx.Conflict("接管应用只能编辑其绑定环境的部署配置")
+	case binding.EnvironmentID == envID:
+		// 绑定环境：绑定路径即目标
+	case binding.EnvironmentID == "":
+		// 存量单文件：所有环境共享同一文件，保持原路径不迁移
+		note = "该应用为存量单文件 values，所有环境共享同一文件"
+	default:
+		envDir := "apps/" + env.Name + "/" + app.Name + "/values.yaml"
+		if binding.ValuesPath != envDir {
+			// 非绑定环境：切换到环境目录路径，文件须已存在（由部署初始化）
+			probe := *app
+			probe.Takeover = binding
+			c, project, cerr := s.valuesClient(ctx, &probe)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if _, ferr := c.GetFile(ctx, project, envDir, binding.Revision); ferr != nil {
+				if errors.Is(ferr, gitlab.ErrNotFound) {
+					return nil, errx.NotFound("环境 " + env.Name + " 尚无部署配置（apps/" + env.Name + "/" + app.Name + "/values.yaml 不存在）；向该环境发起一次部署即会自动生成")
+				}
+				return nil, valuesGitError(ferr)
+			}
+			binding.ValuesPath = envDir
+			binding.Namespace = app.Name
+		}
+	}
+	if !valuesPathSupported(binding.ValuesPath, app.Name) || !strings.HasPrefix(binding.ChartPath, "templates/") || strings.Contains(strings.TrimPrefix(binding.ChartPath, "templates/"), "/") || strings.Contains(binding.ChartPath, "..") || binding.Revision == "" {
+		return nil, errx.Conflict("部署模板绑定不完整或路径不受支持")
+	}
+	resolved := *app
+	resolved.Takeover = binding
+	c, project, err := s.valuesClient(ctx, &resolved)
+	if err != nil {
+		return nil, err
+	}
+	return &envValuesTarget{app: app, env: env, binding: binding, client: c, project: project, envNote: note}, nil
+}
+
 func (s *ApplicationService) valuesRequireApproval(ctx context.Context, app *model.Application) (bool, error) {
 	var envIDs []string
 	if app.Takeover.EnvironmentID != "" {
@@ -180,12 +273,27 @@ func valuesGitError(err error) error {
 		return errx.ServiceUnavailable("GitLab 操作未完成，请检查连接；提交失败时请先重新加载确认结果")
 	}
 }
-func (s *ApplicationService) GetValues(ctx context.Context, id string) (*ApplicationValues, error) {
-	app, c, project, err := s.valuesTarget(ctx, id)
-	if err != nil {
-		return nil, err
+func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*ApplicationValues, error) {
+	var app *model.Application
+	var b *model.TakeoverBinding
+	var c *gitlab.Client
+	var project string
+	var err error
+	var env *model.Environment
+	envNote := ""
+	if envID == "" {
+		app, c, project, err = s.valuesTarget(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		b = app.Takeover
+	} else {
+		t, terr := s.valuesTargetForEnv(ctx, id, envID)
+		if terr != nil {
+			return nil, terr
+		}
+		app, env, b, c, project, envNote = t.app, t.env, t.binding, t.client, t.project, t.envNote
 	}
-	b := app.Takeover
 	f, err := c.GetFile(ctx, project, b.ValuesPath, b.Revision)
 	if err != nil {
 		return nil, valuesGitError(err)
@@ -197,15 +305,20 @@ func (s *ApplicationService) GetValues(ctx context.Context, id string) (*Applica
 	if len(content) > 1<<20 {
 		return nil, errx.Validation("values 文件超过 1 MiB，暂不支持在线编辑")
 	}
-	out := &ApplicationValues{RepoURL: b.RepoURL, Branch: b.Revision, ChartPath: b.ChartPath, FilePath: b.ValuesPath, Content: content, LastCommitID: f.LastCommitID}
+	out := &ApplicationValues{RepoURL: b.RepoURL, Branch: b.Revision, ChartPath: b.ChartPath, FilePath: b.ValuesPath, Content: content, LastCommitID: f.LastCommitID, EnvironmentID: envID, EnvNote: envNote}
 	out.DeploymentConfig, err = readDeploymentConfig(content, app.Name, b.Namespace)
 	if err != nil {
 		// YAML 编辑器仍可用于修复不受结构化表单支持的字段。
 		out.DeploymentConfigError = "副本及资源配置无法解析，请检查 values YAML"
 	}
-	requireApproval, err := s.valuesRequireApproval(ctx, app)
-	if err != nil {
-		return nil, err
+	var requireApproval bool
+	if envID == "" {
+		requireApproval, err = s.valuesRequireApproval(ctx, app)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		requireApproval = env.RequireApproval
 	}
 	if requireApproval {
 		out.ReadOnlyReason = "该环境要求部署审批，请通过现有审批流程修改 GitOps 配置"
@@ -237,7 +350,7 @@ func validateValues(content, name, namespace string) (map[string]any, error) {
 	}
 	return values, nil
 }
-func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveApplicationValues, operator string) (string, error) {
+func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveApplicationValues, operator, envID string) (string, error) {
 	deadline := time.Now().Add(60 * time.Second)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -246,23 +359,40 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 		return "", err
 	}
 	defer release()
-	app, c, project, err := s.valuesTarget(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	requireApproval, err := s.valuesRequireApproval(ctx, app)
-	if err != nil {
-		return "", err
+	var app *model.Application
+	var b *model.TakeoverBinding
+	var c *gitlab.Client
+	var project string
+	var requireApproval bool
+	if envID == "" {
+		app, c, project, err = s.valuesTarget(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		b = app.Takeover
+		requireApproval, err = s.valuesRequireApproval(ctx, app)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		var t *envValuesTarget
+		t, err = s.valuesTargetForEnv(ctx, id, envID)
+		if err != nil {
+			return "", err
+		}
+		app, b, c, project = t.app, t.binding, t.client, t.project
+		requireApproval = t.env.RequireApproval
 	}
 	if requireApproval {
 		return "", errx.Forbidden("该环境要求审批，不能通过直接提交绕过部署审批")
 	}
-	commit, err := saveValuesTarget(ctx, app, c, project, in, operator, s.gitOpsLocker)
+	commit, err := saveValuesTarget(ctx, app, b, c, project, in, operator, s.gitOpsLocker)
 	if err != nil {
 		return "", err
 	}
 	// 提交成功后用已知内容即时刷新快照,编辑保存不必等后台周期
-	s.storeDeploymentConfigSnapshot(ctx, app, in.Content)
+	// （快照为应用级展示回退，多环境各自编辑时以最后一次保存为准）
+	s.storeDeploymentConfigSnapshot(ctx, app, b.Namespace, in.Content)
 	return commit, nil
 }
 
@@ -276,8 +406,7 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 // 已知窗口：LastCommitID 未变仅证明 values 文件本身未变；chart 侧并发变更
 // （如接管写入更新 templates/）不经过该锁，渲染校验极端情况下基于旧 chart。
 // 提交的 values 不会损坏，ArgoCD 同步时会暴露渲染差异，可人工纠正。
-func saveValuesTarget(ctx context.Context, app *model.Application, c *gitlab.Client, project string, in SaveApplicationValues, operator string, locker gitops.Locker) (string, error) {
-	b := app.Takeover
+func saveValuesTarget(ctx context.Context, app *model.Application, b *model.TakeoverBinding, c *gitlab.Client, project string, in SaveApplicationValues, operator string, locker gitops.Locker) (string, error) {
 	// 锁外慢校验：结构校验 + 版本预检 + chart 下载渲染（chart 快照来自
 	// f0.CommitID，不可变；锁内重读以 LastCommitID 未变保证 values 文件未变，
 	// 从而 f0.CommitID 快照仍是用户所见版本的渲染依据）
@@ -299,7 +428,7 @@ func saveValuesTarget(ctx context.Context, app *model.Application, c *gitlab.Cli
 	if old == in.Content {
 		return "", errx.Validation("values 没有变化，无需提交")
 	}
-	if err := validateRenderedDeployment(ctx, app, c, project, values, f0.CommitID); err != nil {
+	if err := validateRenderedDeployment(ctx, app, b, c, project, values, f0.CommitID); err != nil {
 		return "", err
 	}
 
@@ -473,9 +602,9 @@ func lockGitOpsRepo(ctx context.Context, locker gitops.Locker, repoURL string) (
 }
 
 // validateRenderedDeployment 用不可变 CommitID 的 chart 快照渲染校验用户提交的
-// values（重操作：全量下载 chart + Helm 引擎渲染，禁止在仓库锁内执行）
-func validateRenderedDeployment(ctx context.Context, app *model.Application, c *gitlab.Client, project string, values map[string]any, chartRef string) error {
-	b := app.Takeover
+// values（重操作：全量下载 chart + Helm 引擎渲染，禁止在仓库锁内执行）。
+// 绑定显式传入：毕业应用 Takeover 已清空，取 app.Takeover 会丢失环境绑定
+func validateRenderedDeployment(ctx context.Context, app *model.Application, b *model.TakeoverBinding, c *gitlab.Client, project string, values map[string]any, chartRef string) error {
 	source, err := takeover.NewRemoteChartSource(&gitlabChartFetcher{client: c, projectID: project, branch: chartRef})
 	if err != nil {
 		return err

@@ -200,6 +200,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	appSvc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(testDB))
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
@@ -427,16 +428,16 @@ func TestApplicationLifecycle(t *testing.T) {
 
 	t.Run("更新应用信息", func(t *testing.T) {
 		env := requireEnvelope(t, doRequest(t, server, http.MethodPut, "/api/v1/applications/"+appID, developerTok, map[string]any{
-			"dockerfile_path": "/build/Dockerfile",
+			"git_repo": "https://git.example.com/team/user-service-v2.git",
 		}), http.StatusOK, 0)
 		var updated model.Application
 		if err := json.Unmarshal(env.Data, &updated); err != nil {
 			t.Fatalf("解析更新结果失败: %v", err)
 		}
-		if updated.DefaultReplicas != 1 || updated.CPULimit != "250m" || updated.MemoryLimit != "512Mi" || updated.DockerfilePath != "/build/Dockerfile" {
+		if updated.DefaultReplicas != 1 || updated.CPULimit != "250m" || updated.MemoryLimit != "512Mi" || updated.DockerfilePath != "/Dockerfile" {
 			t.Fatalf("更新未生效: %+v", updated)
 		}
-		if updated.Name != appName || updated.GitRepo != createBody["git_repo"] {
+		if updated.Name != appName || updated.GitRepo != "https://git.example.com/team/user-service-v2.git" {
 			t.Fatalf("未提交的字段不应被修改: %+v", updated)
 		}
 	})
