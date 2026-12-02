@@ -158,6 +158,16 @@ func AutoMigrate(db *gorm.DB) error {
 	`).Error; err != nil {
 		return err
 	}
+	// 补齐构建记录按环境筛选的关联索引（与 migrations/0067 等价）：
+	// pipeline run 列表按 environment_id 过滤时经 pipeline_run_nodes.external_ref
+	// 关联 deployment_records，该索引避免子查询全表扫描
+	if err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_pipeline_run_nodes_type_external_ref
+		    ON pipeline_run_nodes (node_type, external_ref)
+		    WHERE external_ref <> ''
+	`).Error; err != nil {
+		return err
+	}
 	// 清理历史版本 AutoMigrate 依据模型声明的冗余非唯一索引（覆盖列与上面的
 	// 部分唯一索引完全相同，保留会造成写放大）
 	return db.Exec(`DROP INDEX IF EXISTS idx_app_build_configs_lookup`).Error

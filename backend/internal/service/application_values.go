@@ -185,7 +185,7 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 			}
 			if _, ferr := c.GetFile(ctx, project, envDir, binding.Revision); ferr != nil {
 				if errors.Is(ferr, gitlab.ErrNotFound) {
-					return nil, errx.NotFound("环境 " + env.Name + " 尚无部署配置（apps/" + env.Name + "/" + app.Name + "/values.yaml 不存在）；向该环境发起一次部署即会自动生成")
+					return nil, errx.NotFound("环境 " + env.Name + " 尚无独立 values 文件（apps/" + env.Name + "/" + app.Name + "/values.yaml 不存在）：请先向该环境发起一次部署以自动初始化（首次部署按 chart 默认模板创建），或由管理员在 GitOps 仓库创建该文件")
 				}
 				return nil, valuesGitError(ferr)
 			}
@@ -205,10 +205,10 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	return &envValuesTarget{app: app, env: env, binding: binding, client: c, project: project, envNote: note}, nil
 }
 
-// valuesRequireApproval 判定应用的任意部署环境是否开启审批流，
-// 用于存量单文件 values（所有环境共享）与应用级路径的统一门禁：任一相关环境开审批即禁止直写。
-// 检查范围：Takeover/GitOps 绑定环境 + 全部已部署环境（去重）
-func (s *ApplicationService) valuesRequireApproval(ctx context.Context, app *model.Application) (bool, error) {
+// valuesApprovalFlags 单次扫描应用相关环境（Takeover/GitOps 绑定 + 全部已部署环境），
+// 返回「是否有环境开启审批」与「是否存在生产未开审批」。一次查询同时服务
+// valuesRequireApproval / valuesHasProdUnapprovedEnv 两类判定，避免重复扫环境（N+1）。
+func (s *ApplicationService) valuesApprovalFlags(ctx context.Context, app *model.Application) (bool, bool, error) {
 	var envIDs []string
 	if app.Takeover != nil && app.Takeover.EnvironmentID != "" {
 		envIDs = append(envIDs, app.Takeover.EnvironmentID)
@@ -219,11 +219,12 @@ func (s *ApplicationService) valuesRequireApproval(ctx context.Context, app *mod
 	if s.deploys != nil {
 		deployedEnvIDs, err := s.deploys.FindEnvironmentIDsByApplication(ctx, app.ID)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		envIDs = append(envIDs, deployedEnvIDs...)
 	}
 	seen := make(map[string]struct{}, len(envIDs))
+	requireApproval, hasProdUnapproved := false, false
 	for _, envID := range envIDs {
 		if envID == "" {
 			continue
@@ -233,17 +234,26 @@ func (s *ApplicationService) valuesRequireApproval(ctx context.Context, app *mod
 		}
 		seen[envID] = struct{}{}
 		if s.envs == nil {
-			return false, errx.ServiceUnavailable("环境服务未配置")
+			return false, false, errx.ServiceUnavailable("环境服务未配置")
 		}
 		env, err := s.envs.FindByID(ctx, envID)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
-		if env != nil && env.RequireApproval {
-			return true, nil
+		if env == nil {
+			continue
+		}
+		if env.RequireApproval {
+			requireApproval = true
+		}
+		if env.IsProduction && !env.RequireApproval {
+			hasProdUnapproved = true
+		}
+		if requireApproval && hasProdUnapproved {
+			break
 		}
 	}
-	return false, nil
+	return requireApproval, hasProdUnapproved, nil
 }
 
 // valuesProdEditGate 生产环境 values 直写门禁：
@@ -260,47 +270,6 @@ func valuesProdEditGate(env *model.Environment) error {
 	return errx.Forbidden(
 		"生产环境必须开启部署审批后才能直接编辑 values；请通过部署流程或由管理员为环境开启审批流",
 	)
-}
-
-// valuesHasProdUnapprovedEnv 判定应用的任意相关环境是否为生产且未开启审批。
-// 用于存量共享 values.yaml（envID==""）场景：若有任何生产环境未开审批，developer
-// 直写共享 values 即可影响生产环境，等价绕过审批
-func (s *ApplicationService) valuesHasProdUnapprovedEnv(ctx context.Context, app *model.Application) (bool, error) {
-	var envIDs []string
-	if app.Takeover != nil && app.Takeover.EnvironmentID != "" {
-		envIDs = append(envIDs, app.Takeover.EnvironmentID)
-	}
-	if app.GitOps != nil && app.GitOps.EnvironmentID != "" {
-		envIDs = append(envIDs, app.GitOps.EnvironmentID)
-	}
-	if s.deploys != nil {
-		deployedEnvIDs, err := s.deploys.FindEnvironmentIDsByApplication(ctx, app.ID)
-		if err != nil {
-			return false, err
-		}
-		envIDs = append(envIDs, deployedEnvIDs...)
-	}
-	seen := make(map[string]struct{}, len(envIDs))
-	for _, envID := range envIDs {
-		if envID == "" {
-			continue
-		}
-		if _, ok := seen[envID]; ok {
-			continue
-		}
-		seen[envID] = struct{}{}
-		if s.envs == nil {
-			return false, errx.ServiceUnavailable("环境服务未配置")
-		}
-		env, err := s.envs.FindByID(ctx, envID)
-		if err != nil {
-			return false, err
-		}
-		if env != nil && env.IsProduction && !env.RequireApproval {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (s *ApplicationService) valuesClient(ctx context.Context, app *model.Application) (*gitlab.Client, string, error) {
@@ -382,45 +351,26 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 		// YAML 编辑器仍可用于修复不受结构化表单支持的字段。
 		out.DeploymentConfigError = "副本及资源配置无法解析，请检查 values YAML"
 	}
-	var requireApproval bool
-	if envID == "" {
-		requireApproval, err = s.valuesRequireApproval(ctx, app)
+	// 门禁口径：应用级/存量共享文件扫全部相关环境；环境级绑定只看目标环境。
+	// 单次扫描同时得到「是否要求审批」与「是否生产未开审批」，避免重复查询（N+1）
+	sharedBinding := envID == "" || (t != nil && t.binding.EnvironmentID == "")
+	var requireApproval, hasProdUnapproved bool
+	if sharedBinding {
+		requireApproval, hasProdUnapproved, err = s.valuesApprovalFlags(ctx, app)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		if t.binding.EnvironmentID == "" {
-			// 存量单文件绑定（所有环境共享同一 values.yaml）：门禁扫全部部署环境
-			requireApproval, err = s.valuesRequireApproval(ctx, app)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			requireApproval = t.env.RequireApproval
-		}
+	} else if t != nil && t.env != nil {
+		requireApproval = t.env.RequireApproval
+		hasProdUnapproved = t.env.IsProduction && !t.env.RequireApproval
 	}
 	if requireApproval {
 		out.ReadOnlyReason = "该环境要求部署审批，请通过现有审批流程修改 GitOps 配置"
 	}
-	// 生产环境未开审批时同样不可直写：与 SaveValues 的 valuesProdEditGate /
-	// valuesHasProdUnapprovedEnv 门禁对齐，避免 UI 显示可编辑但保存必然失败
-	if out.ReadOnlyReason == "" {
-		prodLocked := false
-		switch {
-		case envID == "":
-			prodLocked, err = s.valuesHasProdUnapprovedEnv(ctx, app)
-		case t != nil && t.binding.EnvironmentID == "":
-			// 存量共享文件：任一生产环境未开审批即整体只读
-			prodLocked, err = s.valuesHasProdUnapprovedEnv(ctx, app)
-		case t != nil && t.env != nil && t.env.IsProduction && !t.env.RequireApproval:
-			prodLocked = true
-		}
-		if err != nil {
-			return nil, err
-		}
-		if prodLocked {
-			out.ReadOnlyReason = "生产环境未开启部署审批，禁止直接编辑 GitOps 配置；请由管理员为环境开启审批流，或通过部署流程变更"
-		}
+	// 生产环境未开审批时同样不可直写：与 SaveValues 门禁对齐，
+	// 避免 UI 显示可编辑但保存必然失败
+	if out.ReadOnlyReason == "" && hasProdUnapproved {
+		out.ReadOnlyReason = "生产环境未开启部署审批，禁止直接编辑 GitOps 配置；请由管理员为环境开启审批流，或通过部署流程变更"
 	}
 	if _, err := c.GetBranch(ctx, project, b.Revision); err != nil {
 		out.ReadOnlyReason = "当前引用不是可读取的分支，不能直接提交"
@@ -462,20 +412,15 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 	var b *model.TakeoverBinding
 	var c *gitlab.Client
 	var project string
-	var requireApproval bool
+	var requireApproval, hasProdUnapproved bool
 	if envID == "" {
 		app, c, project, err = s.valuesTarget(ctx, id)
 		if err != nil {
 			return "", err
 		}
 		b = app.Takeover
-		requireApproval, err = s.valuesRequireApproval(ctx, app)
-		if err != nil {
-			return "", err
-		}
-		// B2 应用级/存量 values 也要走生产门禁：若任一相关环境是生产且未开审批，
-		// developer 可绕过审批直写共享 values.yaml
-		hasProdUnapproved, err := s.valuesHasProdUnapprovedEnv(ctx, app)
+		// B2 应用级/存量 values 也要走生产门禁：单次扫描同时得到审批与生产未审批标记
+		requireApproval, hasProdUnapproved, err = s.valuesApprovalFlags(ctx, app)
 		if err != nil {
 			return "", err
 		}
@@ -493,16 +438,12 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 		app, b, c, project = t.app, t.binding, t.client, t.project
 		if t.binding.EnvironmentID == "" {
 			// 存量单文件绑定（所有环境共享）：门禁扫全部部署环境
-			requireApproval, err = s.valuesRequireApproval(ctx, app)
+			requireApproval, hasProdUnapproved, err = s.valuesApprovalFlags(ctx, app)
 			if err != nil {
 				return "", err
 			}
 			// 共享文件写一次即影响所有环境，任一生产环境未开审批都必须拒绝；
 			// 仅校验请求里的目标环境会让带非生产 environment_id 的请求绕过生产保护
-			hasProdUnapproved, err := s.valuesHasProdUnapprovedEnv(ctx, app)
-			if err != nil {
-				return "", err
-			}
 			if hasProdUnapproved {
 				return "", errx.Forbidden(
 					"存量共享 values 文件下存在未开启审批的生产环境，请先为相关生产环境开启审批流",

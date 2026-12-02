@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
@@ -307,12 +308,15 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 			entry.Detail = sanitizeForAudit(body)
 		}
 		// B11 environment_id 审计留痕：query 中的环境 ID 一并写入 Detail，
-		// 同名应用多环境 values/构建配置变更可按环境区分（应用级 :id 无法区分）
+		// 同名应用多环境 values/构建配置变更可按环境区分（应用级 :id 无法区分）。
+		// 仅记录合法 UUID，避免把任意文本注入审计明细
 		if envID := strings.TrimSpace(c.Query("environment_id")); envID != "" {
-			if entry.Detail == nil {
-				entry.Detail = model.JSONValue{}
+			if _, err := uuid.Parse(envID); err == nil {
+				if entry.Detail == nil {
+					entry.Detail = model.JSONValue{}
+				}
+				entry.Detail["environment_id"] = envID
 			}
-			entry.Detail["environment_id"] = envID
 		}
 		if extra, ok := c.Get(CtxAuditDetail); ok {
 			if m, ok := extra.(map[string]any); ok {
