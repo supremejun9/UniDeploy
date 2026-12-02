@@ -7,7 +7,7 @@ import GitOpsSourceCard from './GitOpsSourceCard'
 import BuildConfigPanel from './BuildConfigPanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Badge, Button, Modal, Skeleton, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
@@ -140,6 +140,9 @@ export default function ApplicationDetailPage() {
         page_size: 50,
       }),
     enabled: !!id,
+    // 切环境换 queryKey 时保留上一环境数据，避免页头镜像/健康徽标、最近部署
+    // 与部署历史在请求返回前闪空；操作类（同步）在占位期禁用，防止误操作旧环境
+    placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
@@ -251,7 +254,9 @@ export default function ApplicationDetailPage() {
     onError: (error) => message.error(extractErrorMessage(error)),
   })
   const syncDisabled =
-    !envLatestDeployment || !['pending', 'running', 'approved'].includes(envLatestDeployment.status)
+    deploymentsQuery.isPlaceholderData ||
+    !envLatestDeployment ||
+    !['pending', 'running', 'approved'].includes(envLatestDeployment.status)
   const onSync = () => {
     if (!envLatestDeployment) return
     syncMutation.mutate()
