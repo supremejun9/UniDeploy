@@ -342,11 +342,11 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 	// 资源级隔离，与 SSE 可见性同口径 VisibleApplicationIDs），防止持
 	// pipelines:view 的用户翻页枚举全部应用的 run 元数据
 	envIDStr := strings.TrimSpace(c.Query("environment_id"))
-	// B9 environment_id 非法值不直透 SQL（22P02 会 500），按空列表处理
-	invalidEnv := false
+	// B9 environment_id 非法值返回 400（原实现返回空列表让前端无法区分"无构建"与"参数非法"）
 	if envIDStr != "" {
 		if _, err := uuid.Parse(envIDStr); err != nil {
-			invalidEnv = true
+			response.Fail(c, errx.Validation("environment_id 必须是合法 UUID"))
+			return
 		}
 	}
 	filter := repository.PipelineRunListFilter{
@@ -381,15 +381,6 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 			return
 		}
 		filter.CreatedAfter = &t
-	}
-	if invalidEnv {
-		response.OK(c, repository.PipelineRunListResult{
-			Items:    []model.PipelineRun{},
-			Total:    0,
-			Page:     page,
-			PageSize: pageSize,
-		})
-		return
 	}
 	result, err := h.svc.ListRuns(c.Request.Context(), filter)
 	if err != nil {

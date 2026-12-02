@@ -192,12 +192,14 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	}
 	// B5 凭证变更基线：先读出当前环境已保存的行（而非应用级初始值），
 	// 用户把环境行改回与应用级相同的凭证时也应触发 Secret 刷新
-	existingRow, _ := s.buildConfigs.Find(ctx, app.ID, envID)
-	prevCredentialID := ""
+	// 读取失败 fail closed：同文件 B13 已要求 effectiveBuildConfig 失败时不得静默继续
+	existingRow, err := s.buildConfigs.Find(ctx, app.ID, envID)
+	if err != nil {
+		return nil, err
+	}
+	prevCredentialID := app.RegistryCredentialID
 	if existingRow != nil {
 		prevCredentialID = existingRow.RegistryCredentialID
-	} else {
-		prevCredentialID = app.RegistryCredentialID
 	}
 	row := &model.ApplicationBuildConfig{
 		ApplicationID:        app.ID,

@@ -262,6 +262,47 @@ func valuesProdEditGate(env *model.Environment) error {
 	)
 }
 
+// valuesHasProdUnapprovedEnv 判定应用的任意相关环境是否为生产且未开启审批。
+// 用于存量共享 values.yaml（envID==""）场景：若有任何生产环境未开审批，developer
+// 直写共享 values 即可影响生产环境，等价绕过审批
+func (s *ApplicationService) valuesHasProdUnapprovedEnv(ctx context.Context, app *model.Application) (bool, error) {
+	var envIDs []string
+	if app.Takeover != nil && app.Takeover.EnvironmentID != "" {
+		envIDs = append(envIDs, app.Takeover.EnvironmentID)
+	}
+	if app.GitOps != nil && app.GitOps.EnvironmentID != "" {
+		envIDs = append(envIDs, app.GitOps.EnvironmentID)
+	}
+	if s.deploys != nil {
+		deployedEnvIDs, err := s.deploys.FindEnvironmentIDsByApplication(ctx, app.ID)
+		if err != nil {
+			return false, err
+		}
+		envIDs = append(envIDs, deployedEnvIDs...)
+	}
+	seen := make(map[string]struct{}, len(envIDs))
+	for _, envID := range envIDs {
+		if envID == "" {
+			continue
+		}
+		if _, ok := seen[envID]; ok {
+			continue
+		}
+		seen[envID] = struct{}{}
+		if s.envs == nil {
+			return false, errx.ServiceUnavailable("环境服务未配置")
+		}
+		env, err := s.envs.FindByID(ctx, envID)
+		if err != nil {
+			return false, err
+		}
+		if env != nil && env.IsProduction && !env.RequireApproval {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *ApplicationService) valuesClient(ctx context.Context, app *model.Application) (*gitlab.Client, string, error) {
 	b := app.Takeover
 	if b == nil || b.Status != "registered" {
@@ -411,6 +452,17 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 		requireApproval, err = s.valuesRequireApproval(ctx, app)
 		if err != nil {
 			return "", err
+		}
+		// B2 应用级/存量 values 也要走生产门禁：若任一相关环境是生产且未开审批，
+		// developer 可绕过审批直写共享 values.yaml
+		hasProdUnapproved, err := s.valuesHasProdUnapprovedEnv(ctx, app)
+		if err != nil {
+			return "", err
+		}
+		if hasProdUnapproved {
+			return "", errx.Forbidden(
+				"应用级 values 共享文件下存在未开启审批的生产环境，请先为相关生产环境开启审批流",
+			)
 		}
 	} else {
 		var t *envValuesTarget
