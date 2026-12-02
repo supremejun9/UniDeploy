@@ -205,19 +205,33 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	return &envValuesTarget{app: app, env: env, binding: binding, client: c, project: project, envNote: note}, nil
 }
 
+// valuesRequireApproval 判定应用的任意部署环境是否开启审批流，
+// 用于存量单文件 values（所有环境共享）与应用级路径的统一门禁：任一相关环境开审批即禁止直写。
+// 检查范围：Takeover/GitOps 绑定环境 + 全部已部署环境（去重）
 func (s *ApplicationService) valuesRequireApproval(ctx context.Context, app *model.Application) (bool, error) {
 	var envIDs []string
-	if app.Takeover.EnvironmentID != "" {
-		envIDs = []string{app.Takeover.EnvironmentID}
+	if app.Takeover != nil && app.Takeover.EnvironmentID != "" {
+		envIDs = append(envIDs, app.Takeover.EnvironmentID)
 	}
-	if s.deploys != nil && (app.Takeover.EnvironmentID == "" || app.GitOps != nil) {
+	if app.GitOps != nil && app.GitOps.EnvironmentID != "" {
+		envIDs = append(envIDs, app.GitOps.EnvironmentID)
+	}
+	if s.deploys != nil {
 		deployedEnvIDs, err := s.deploys.FindEnvironmentIDsByApplication(ctx, app.ID)
 		if err != nil {
 			return false, err
 		}
 		envIDs = append(envIDs, deployedEnvIDs...)
 	}
+	seen := make(map[string]struct{}, len(envIDs))
 	for _, envID := range envIDs {
+		if envID == "" {
+			continue
+		}
+		if _, ok := seen[envID]; ok {
+			continue
+		}
+		seen[envID] = struct{}{}
 		if s.envs == nil {
 			return false, errx.ServiceUnavailable("环境服务未配置")
 		}
@@ -225,11 +239,27 @@ func (s *ApplicationService) valuesRequireApproval(ctx context.Context, app *mod
 		if err != nil {
 			return false, err
 		}
-		if env.RequireApproval {
+		if env != nil && env.RequireApproval {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// valuesProdEditGate 生产环境 values 直写门禁：
+// 生产环境必须开启审批流才能在 UI 上直写 values / 部署配置（否则 developer 可绕过部署授权
+// 直接改 GitOps，ArgoCD 自动同步即生效）。
+// 非生产环境一律放行；handler 层的 requireManageable 已确保调用者具备应用管理权限
+func valuesProdEditGate(env *model.Environment) error {
+	if env == nil || !env.IsProduction {
+		return nil
+	}
+	if env.RequireApproval {
+		return nil
+	}
+	return errx.Forbidden(
+		"生产环境必须开启部署审批后才能直接编辑 values；请通过部署流程或由管理员为环境开启审批流",
+	)
 }
 
 func (s *ApplicationService) valuesClient(ctx context.Context, app *model.Application) (*gitlab.Client, string, error) {
@@ -279,7 +309,7 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 	var c *gitlab.Client
 	var project string
 	var err error
-	var env *model.Environment
+	var t *envValuesTarget
 	envNote := ""
 	if envID == "" {
 		app, c, project, err = s.valuesTarget(ctx, id)
@@ -288,11 +318,11 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 		}
 		b = app.Takeover
 	} else {
-		t, terr := s.valuesTargetForEnv(ctx, id, envID)
-		if terr != nil {
-			return nil, terr
+		t, err = s.valuesTargetForEnv(ctx, id, envID)
+		if err != nil {
+			return nil, err
 		}
-		app, env, b, c, project, envNote = t.app, t.env, t.binding, t.client, t.project, t.envNote
+		app, b, c, project, envNote = t.app, t.binding, t.client, t.project, t.envNote
 	}
 	f, err := c.GetFile(ctx, project, b.ValuesPath, b.Revision)
 	if err != nil {
@@ -318,7 +348,15 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 			return nil, err
 		}
 	} else {
-		requireApproval = env.RequireApproval
+		if t.binding.EnvironmentID == "" {
+			// 存量单文件绑定（所有环境共享同一 values.yaml）：门禁扫全部部署环境
+			requireApproval, err = s.valuesRequireApproval(ctx, app)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			requireApproval = t.env.RequireApproval
+		}
 	}
 	if requireApproval {
 		out.ReadOnlyReason = "该环境要求部署审批，请通过现有审批流程修改 GitOps 配置"
@@ -381,7 +419,19 @@ func (s *ApplicationService) SaveValues(ctx context.Context, id string, in SaveA
 			return "", err
 		}
 		app, b, c, project = t.app, t.binding, t.client, t.project
-		requireApproval = t.env.RequireApproval
+		if t.binding.EnvironmentID == "" {
+			// 存量单文件绑定（所有环境共享）：门禁扫全部部署环境
+			requireApproval, err = s.valuesRequireApproval(ctx, app)
+			if err != nil {
+				return "", err
+			}
+		} else {
+			requireApproval = t.env.RequireApproval
+		}
+		// B2 生产环境未开审批时禁止直写：避免 developer 绕过部署授权直接改 GitOps
+		if err := valuesProdEditGate(t.env); err != nil {
+			return "", err
+		}
 	}
 	if requireApproval {
 		return "", errx.Forbidden("该环境要求审批，不能通过直接提交绕过部署审批")

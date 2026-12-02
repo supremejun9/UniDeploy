@@ -56,42 +56,14 @@ export default function ApplicationDetailPage() {
     refetchInterval: 60000,
   })
 
-  // 部署记录页面级一次拉取：页头「重新同步」与部署历史 Tab 共用；存在活跃记录时 3s 轮询
-  const deploymentsQuery = useQuery({
-    queryKey: ['application-detail-deployments', id],
-    queryFn: () => listDeployments({ application_id: id, page: 1, page_size: 20 }),
-    enabled: !!id,
-    refetchInterval: (query) => {
-      const items = query.state.data?.items ?? []
-      const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
-      return hasActive ? 3000 : false
-    },
-  })
-  const latestDeployment = deploymentsQuery.data?.items?.[0] ?? null
-
-  // 集群 Pod 列表：告警横幅点名异常 Pod（CrashLoopBackOff 等）与对比表实际镜像；60s 轮询对齐运行态刷新
-  const podsQuery = useQuery({
-    queryKey: ['application-detail-pods', id],
-    queryFn: () => listApplicationPods(id!),
-    enabled: !!id,
-    refetchInterval: 60000,
-  })
-
-  // ArgoCD Live 状态（health/sync）：页头双徽标与告警横幅共用；跟随最近一次部署记录，30s 轮询
-  const argocdStatusQuery = useQuery({
-    queryKey: ['application-argocd-status', latestDeployment?.id],
-    queryFn: () => getDeploymentStatus(latestDeployment!.id),
-    enabled: !!latestDeployment?.id,
-    refetchInterval: 30000,
-  })
-
   // 环境列表：取 ArgoCD 控制台地址（在 ArgoCD 中打开 / ArgoCD 应用跳转）
   const environmentsQuery = useQuery({
     queryKey: ['environments-active'],
     queryFn: () => listEnvironments({ is_active: true }),
   })
 
-  // 环境选项卡数据源：部署位置三路合并（部署记录 / GitOps 绑定 / 接管绑定），与后端 RuntimeConfigs 同源；
+  // 环境选项卡数据源：三路合并（部署位置 deployment_locations / 集群运行态 runtime / GitOps/接管绑定），
+  // 不再依赖部署记录列表（deploymentsQuery 后续按 activeEnvId 服务端过滤）；
   // 名称以 locations/runtime 行为准，缺名称时回退显示环境 ID
   const envTabs = useMemo(() => {
     const names = new Map<string, string>()
@@ -109,37 +81,71 @@ export default function ApplicationDetailPage() {
     for (const r of runtimeQuery.data ?? []) push(r.environment_id, r.environment_name)
     push(app?.gitops?.environment_id)
     push(app?.takeover?.environment_id)
-    for (const r of deploymentsQuery.data?.items ?? []) push(r.environment_id)
     return order.map((envId) => ({ id: envId, name: names.get(envId) || envId }))
-  }, [app, runtimeQuery.data, deploymentsQuery.data])
+  }, [app, runtimeQuery.data])
 
   const requestedEnv = searchParams.get('env') ?? ''
   const activeEnvId = envTabs.some((e) => e.id === requestedEnv)
     ? requestedEnv
     : envTabs[0]?.id
 
-  // 当前环境的运行态/部署记录/绑定：跨环境接管时接管与毕业绑定分属两环境
+  // 当前环境的运行态：跨环境接管时接管与毕业绑定分属两环境
   const envRows = useMemo(
     () => (runtimeQuery.data ?? []).filter((r) => r.environment_id === activeEnvId),
     [runtimeQuery.data, activeEnvId],
   )
-  // 告警横幅只点名当前环境的异常 Pod，不跨环境误报
-  const envPods = useMemo(() => {
-    const envName = envRows[0]?.environment_name
-    const all = podsQuery.data ?? []
-    return envName ? all.filter((p) => p.environment === envName) : all
-  }, [envRows, podsQuery.data])
-  const envDeployments = useMemo(
-    () => (deploymentsQuery.data?.items ?? []).filter((d) => d.environment_id === activeEnvId),
-    [deploymentsQuery.data, activeEnvId],
-  )
-  const envLatestDeployment = envDeployments[0] ?? null
   const envBinding =
     activeEnvId && app?.takeover?.environment_id === activeEnvId
       ? app.takeover
       : activeEnvId && app?.gitops?.environment_id === activeEnvId
         ? app.gitops
         : undefined
+
+  // 部署记录按当前环境服务端分页拉取：避免前端 page_size 截断导致环境旧记录挤出；
+  // queryKey 加 activeEnvId 保证跨环境切换时缓存隔离；存在活跃记录时 3s 轮询
+  const deploymentsQuery = useQuery({
+    queryKey: ['application-detail-deployments', id, activeEnvId ?? 'all'],
+    queryFn: () =>
+      listDeployments({
+        application_id: id,
+        ...(activeEnvId ? { environment_id: activeEnvId } : {}),
+        page: 1,
+        page_size: 50,
+      }),
+    enabled: !!id,
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? []
+      const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
+      return hasActive ? 3000 : false
+    },
+  })
+
+  // 集群 Pod 列表：告警横幅点名异常 Pod（CrashLoopBackOff 等）与对比表实际镜像；60s 轮询对齐运行态刷新
+  const podsQuery = useQuery({
+    queryKey: ['application-detail-pods', id],
+    queryFn: () => listApplicationPods(id!),
+    enabled: !!id,
+    refetchInterval: 60000,
+  })
+
+  const envDeployments = deploymentsQuery.data?.items ?? []
+  const envLatestDeployment = envDeployments[0] ?? null
+
+  // 告警横幅只点名当前环境的异常 Pod，无本环境运行态时不传 pods 避免跨环境误报
+  const envPods = useMemo(() => {
+    if (envRows.length === 0) return undefined
+    const envName = envRows[0]?.environment_name
+    const all = podsQuery.data ?? []
+    return envName ? all.filter((p) => p.environment === envName) : all
+  }, [envRows, podsQuery.data])
+
+  // ArgoCD Live 状态（health/sync）：按本环境最近部署记录查询；queryKey 加 activeEnvId 缓存隔离
+  const argocdStatusQuery = useQuery({
+    queryKey: ['application-argocd-status', activeEnvId ?? 'all', envLatestDeployment?.id],
+    queryFn: () => getDeploymentStatus(envLatestDeployment!.id),
+    enabled: !!envLatestDeployment?.id,
+    refetchInterval: 30000,
+  })
 
   // 切 tab/环境时保留对方参数，不整表覆盖 URL
   const updateParams = (mutate: (p: URLSearchParams) => void) =>
@@ -157,39 +163,25 @@ export default function ApplicationDetailPage() {
       else p.set('env', envId)
     })
 
-  // 重新同步：对最近一次部署的 ArgoCD Application 触发 sync（仅限在途记录，
+  // 重新同步：对本环境最近部署的 ArgoCD Application 触发 sync（仅限在途记录，
   // 终态记录后端 409 拒绝；终态时按钮禁用并提示由 ArgoCD 自动收敛）
   const syncMutation = useMutation({
-    mutationFn: () => syncDeployment(latestDeployment!.id),
+    mutationFn: () => syncDeployment(envLatestDeployment!.id),
     onSuccess: () => {
       message.success('已触发 ArgoCD 重新同步')
       void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', id] })
-      void queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', id] })
+      void queryClient.invalidateQueries({
+        queryKey: ['application-detail-deployments', id, activeEnvId ?? 'all'],
+      })
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
   const syncDisabled =
-    !latestDeployment || !['pending', 'running', 'approved'].includes(latestDeployment.status)
+    !envLatestDeployment || !['pending', 'running', 'approved'].includes(envLatestDeployment.status)
   const onSync = () => {
-    if (!latestDeployment) return
+    if (!envLatestDeployment) return
     syncMutation.mutate()
   }
-
-  // ArgoCD 控制台地址：{环境 argocd_url}/applications/{argocd 应用名}（与后端部署命名规则一致）
-  const argocdUrl = useMemo(() => {
-    const envs = environmentsQuery.data ?? []
-    const binding = app?.takeover ?? app?.gitops
-    const envId = binding?.environment_id ?? runtimeQuery.data?.[0]?.environment_id
-    const env = envs.find((e) => e.id === envId)
-    if (!env?.argocd_url || !app) return undefined
-    // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装
-    const argoAppName = app.takeover?.argocd_application
-      ?? app.gitops?.argocd_application
-      ?? (runtimeQuery.data?.[0]?.environment_name ? `${app.name}-${runtimeQuery.data[0].environment_name}` : '')
-    return argoAppName
-      ? `${env.argocd_url.replace(/\/+$/, '')}/applications/${argoAppName}`
-      : undefined
-  }, [app, environmentsQuery.data, runtimeQuery.data])
 
   // 本环境绑定的 ArgoCD 控制台 URL：仅当绑定属于当前选中环境时计算（供环境概览 GitOps 卡跳转）
   const envArgocdUrl = useMemo(() => {
@@ -264,8 +256,8 @@ export default function ApplicationDetailPage() {
         app={app}
         environmentId={activeEnvId}
         argocd={argocdStatusQuery.data?.argocd ?? null}
-        argocdUrl={argocdUrl}
-        latestDeployment={latestDeployment}
+        argocdUrl={envArgocdUrl}
+        latestDeployment={envLatestDeployment}
         onSync={onSync}
         syncing={syncMutation.isPending}
         syncDisabled={syncDisabled}
@@ -287,7 +279,7 @@ export default function ApplicationDetailPage() {
         loading={runtimeQuery.isLoading}
         pods={envPods}
         argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
-        deploymentId={latestDeployment?.id}
+        deploymentId={envLatestDeployment?.id}
         onOpenPods={onOpenLogs}
         onOpenArtifacts={onOpenArtifacts}
         onSync={onSync}
@@ -569,6 +561,7 @@ function tabItems({
           <DeploymentReleaseList
             records={envDeployments}
             loading={deploymentsLoading}
+            environmentId={activeEnvId}
           />
         </GlassCard>
       ),

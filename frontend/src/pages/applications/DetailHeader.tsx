@@ -148,8 +148,10 @@ export default function DetailHeader({
     mutationFn: (reason: string) => rollbackDeployment(latestDeployment!.id, reason),
     onSuccess: () => {
       message.success('已触发回滚，可在部署历史中查看进度')
-      void queryClient.invalidateQueries({ queryKey: ['application-detail-deployments'] })
-      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['application-detail-deployments', app.id, environmentId ?? 'all'],
+      })
+      void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', app.id] })
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
