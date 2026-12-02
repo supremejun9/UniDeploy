@@ -402,6 +402,26 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 	if requireApproval {
 		out.ReadOnlyReason = "该环境要求部署审批，请通过现有审批流程修改 GitOps 配置"
 	}
+	// 生产环境未开审批时同样不可直写：与 SaveValues 的 valuesProdEditGate /
+	// valuesHasProdUnapprovedEnv 门禁对齐，避免 UI 显示可编辑但保存必然失败
+	if out.ReadOnlyReason == "" {
+		prodLocked := false
+		switch {
+		case envID == "":
+			prodLocked, err = s.valuesHasProdUnapprovedEnv(ctx, app)
+		case t != nil && t.binding.EnvironmentID == "":
+			// 存量共享文件：任一生产环境未开审批即整体只读
+			prodLocked, err = s.valuesHasProdUnapprovedEnv(ctx, app)
+		case t != nil && t.env != nil && t.env.IsProduction && !t.env.RequireApproval:
+			prodLocked = true
+		}
+		if err != nil {
+			return nil, err
+		}
+		if prodLocked {
+			out.ReadOnlyReason = "生产环境未开启部署审批，禁止直接编辑 GitOps 配置；请由管理员为环境开启审批流，或通过部署流程变更"
+		}
+	}
 	if _, err := c.GetBranch(ctx, project, b.Revision); err != nil {
 		out.ReadOnlyReason = "当前引用不是可读取的分支，不能直接提交"
 	}
