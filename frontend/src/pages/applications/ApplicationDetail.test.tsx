@@ -338,6 +338,27 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     expect(search).not.toContain('tab=')
   })
 
+  it('非法 ?env= 归一化为默认环境并从 URL 移除', async () => {
+    let search = ''
+    vi.mocked(getApplication).mockResolvedValue(app)
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/applications/app-1?env=not-exist']}>
+          <Routes>
+            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+          </Routes>
+          <LocationProbe onChange={(s) => (search = s)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await screen.findByText('接管中')
+    // 非法环境 ID 回退到默认环境（接管绑定），并 replace 掉脏参数
+    await waitFor(() => expect(search).not.toContain('env='))
+    expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
+  })
+
   it('跨环境接管展示双环境选项卡，切换写入 ?env= 且概览按环境挑绑定', async () => {
     const { status: _reg, ...gitopsBinding } = app.takeover!
     const crossEnvApp: Application = {

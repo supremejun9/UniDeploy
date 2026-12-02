@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import DeploymentReleaseList from './DeploymentReleaseList'
 import DetailHeader from './DetailHeader'
@@ -93,10 +93,18 @@ export default function ApplicationDetailPage() {
     }))
   }, [app, runtimeQuery.data, environmentsQuery.data])
 
+  // 默认环境口径固定为部署位置首项（其次接管/毕业绑定），不随 runtime 先到后到的合并顺序漂移
+  const defaultEnvId = useMemo(
+    () =>
+      app?.deployment_locations?.[0]?.environment_id ||
+      app?.takeover?.environment_id ||
+      app?.gitops?.environment_id ||
+      envTabs[0]?.id,
+    [app, envTabs],
+  )
+
   const requestedEnv = searchParams.get('env') ?? ''
-  const activeEnvId = envTabs.some((e) => e.id === requestedEnv)
-    ? requestedEnv
-    : envTabs[0]?.id
+  const activeEnvId = envTabs.some((e) => e.id === requestedEnv) ? requestedEnv : defaultEnvId
 
   // 当前环境的运行态：跨环境接管时接管与毕业绑定分属两环境
   const envRows = useMemo(
@@ -198,7 +206,7 @@ export default function ApplicationDetailPage() {
     if (envId === activeEnvId) return
     confirmDiscardDeployDraft(() =>
       updateParams((p) => {
-        if (envId === envTabs[0]?.id) p.delete('env')
+        if (envId === defaultEnvId) p.delete('env')
         else p.set('env', envId)
       }, { replace: true }),
     )
@@ -213,6 +221,21 @@ export default function ApplicationDetailPage() {
     if (tab === 'deployconf') confirmDiscardDeployDraft(apply)
     else apply()
   }
+
+  // 非法/冗余 ?env= 归一化：默认环境删除参数、非法值替换为默认环境，
+  // 避免地址栏与页面状态长期不一致（刷新/分享继续携带脏参数）
+  useEffect(() => {
+    if (!activeEnvId) return
+    const expected = activeEnvId === defaultEnvId ? null : activeEnvId
+    const current = searchParams.get('env')
+    if (expected === null ? current === null : current === expected) return
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (expected === null) next.delete('env')
+      else next.set('env', expected)
+      return next
+    }, { replace: true })
+  }, [activeEnvId, defaultEnvId, searchParams, setSearchParams])
 
   // 重新同步：对本环境最近部署的 ArgoCD Application 触发 sync（仅限在途记录，
   // 终态记录后端 409 拒绝；终态时按钮禁用并提示由 ArgoCD 自动收敛）
