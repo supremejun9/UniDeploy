@@ -14,9 +14,14 @@ import { hasPerm, PERM } from '../../auth/permissions'
 
 export default function DeploymentTemplatePanel({
   app,
+  environmentId,
+  environmentName,
   onDirtyChange,
 }: {
   app: Application
+  /** 环境上下文：传入后读写该环境的 values 文件（apps/<env>/<app>/values.yaml） */
+  environmentId?: string
+  environmentName?: string
   onDirtyChange?: (dirty: boolean) => void
 }) {
   const user = useAuthStore((s) => s.user)
@@ -31,8 +36,8 @@ export default function DeploymentTemplatePanel({
   const [loadError, setLoadError] = useState('')
   const valid = !app.takeover || app.takeover.status === 'registered'
   const query = useQuery({
-    queryKey: ['application-values', user?.id, app.id],
-    queryFn: () => getApplicationValues(app.id),
+    queryKey: ['application-values', user?.id, app.id, environmentId ?? ''],
+    queryFn: () => getApplicationValues(app.id, environmentId),
     enabled: valid,
     refetchOnWindowFocus: false,
   })
@@ -74,18 +79,22 @@ export default function DeploymentTemplatePanel({
   }, [dirty])
   const mutation = useMutation({
     mutationFn: () =>
-      saveApplicationValues(app.id, {
-        content,
-        last_commit_id: snapshot!.last_commit_id,
-        message: commitMessage,
-      }),
+      saveApplicationValues(
+        app.id,
+        {
+          content,
+          last_commit_id: snapshot!.last_commit_id,
+          message: commitMessage,
+        },
+        environmentId,
+      ),
     onSuccess: async (result) => {
       setCommit(result.commit_id)
       setReview(false)
       setEditing(false)
       // Record our committed snapshot before refreshing repository-backed summaries.
       setSnapshot((s) => (s ? { ...s, content, last_commit_id: result.commit_id } : s))
-      queryClient.setQueryData(['application-values', user?.id, app.id], {
+      queryClient.setQueryData(['application-values', user?.id, app.id, environmentId ?? ''], {
         ...snapshot,
         content,
         last_commit_id: result.commit_id,
@@ -132,9 +141,14 @@ export default function DeploymentTemplatePanel({
       <Alert
         type="info"
         showIcon
-        message="编辑 GitOps 部署配置"
-        description="同步 GitLab 只提交 values 文件，不主动执行 ArgoCD 同步。若 ArgoCD 已开启自动同步，本次提交可能自动部署到集群。"
+        message={
+          environmentId
+            ? `编辑 GitOps 部署配置${environmentName ? `（环境：${environmentName}）` : ''}`
+            : '编辑 GitOps 部署配置'
+        }
+        description="同步 GitLab 只提交该环境的 values 文件，不主动执行 ArgoCD 同步。若 ArgoCD 已开启自动同步，本次提交可能自动部署到集群。"
       />
+      {snapshot.env_note ? <Alert type="warning" showIcon message={snapshot.env_note} /> : null}
       {/* 固定两列：antd 响应式 column 对象在桌面断点回退默认 3 列，span=2 的长内容会被压缩错位 */}
       <Descriptions bordered size="small" column={2}>
         <Descriptions.Item label="GitOps 仓库" span={2}>

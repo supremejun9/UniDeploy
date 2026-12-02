@@ -74,6 +74,8 @@ export async function listPipelineRuns(params: {
   pipeline_id?: string
   status?: string
   created_after?: string
+  /** 环境过滤：仅返回经 DAG 部署节点部署到该环境的 run（纯构建 run 不归属环境，不返回） */
+  environment_id?: string
   page?: number
   page_size?: number
 }): Promise<PipelineRunListResult> {

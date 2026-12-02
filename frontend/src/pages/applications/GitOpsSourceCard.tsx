@@ -9,12 +9,20 @@ interface GitOpsSourceCardProps {
   app: Application
   /** ArgoCD 控制台中该应用的 URL（环境 argocd_url + 应用名），为空时不可跳转 */
   argocdUrl?: string
+  /** 环境选项卡场景：只展示属于该环境的绑定（跨环境接管时接管与毕业绑定分属两环境）；缺省回退 takeover ?? gitops */
+  environmentId?: string
 }
 
 /** 右卡「GitOps 配置」：ArgoCD 应用（可跳转）/ GitOps 仓库 / 分支 / Chart 路径 / Values 路径 / 默认副本数；
  * 标题旁标注 ArgoCD 项目。环境与命名空间在页头已展示，此处不再重复。 */
-export default function GitOpsSourceCard({ app, argocdUrl }: GitOpsSourceCardProps) {
-  const binding = app.takeover ?? app.gitops
+export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitOpsSourceCardProps) {
+  const binding = environmentId
+    ? app.takeover?.environment_id === environmentId
+      ? app.takeover
+      : app.gitops?.environment_id === environmentId
+        ? app.gitops
+        : undefined
+    : (app.takeover ?? app.gitops)
   const locations = app.deployment_locations ?? []
   const boundEnv = binding
     ? (locations.find((l) => l.environment_id === binding.environment_id)?.environment_name ??
@@ -71,7 +79,9 @@ export default function GitOpsSourceCard({ app, argocdUrl }: GitOpsSourceCardPro
       ) : null}
       {!binding ? (
         <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
-          未绑定独立 GitOps 仓库，部署由平台流程统一管理
+          {environmentId
+            ? '本环境暂无 GitOps 绑定：绑定按环境独立，接管登记或首次发布毕业后在此出现'
+            : '未绑定独立 GitOps 仓库，部署由平台流程统一管理'}
         </Typography.Text>
       ) : null}
     </GlassCard>

@@ -115,11 +115,13 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
 interface PipelinePanelProps {
   applicationId: string
   applicationName?: string
+  /** 环境上下文（应用详情环境选项卡）：构建历史仅显示部署到该环境的 run */
+  environmentId?: string
   onDeploy?: () => void
   showHistory?: boolean
 }
 
-export default function PipelinePanel({ applicationId, applicationName, onDeploy, showHistory = true }: PipelinePanelProps) {
+export default function PipelinePanel({ applicationId, applicationName, environmentId, onDeploy, showHistory = true }: PipelinePanelProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
@@ -153,8 +155,14 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
   })
 
   const runsQuery = useQuery({
-    queryKey: ['pipeline-runs', applicationId, pipeline?.id],
-    queryFn: () => listPipelineRuns({ pipeline_id: pipeline!.id, page: 1, page_size: 20 }),
+    queryKey: ['pipeline-runs', applicationId, pipeline?.id, environmentId ?? ''],
+    queryFn: () =>
+      listPipelineRuns({
+        pipeline_id: pipeline!.id,
+        environment_id: environmentId,
+        page: 1,
+        page_size: 20,
+      }),
     enabled: showHistory && !!pipeline,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
@@ -494,6 +502,11 @@ export default function PipelinePanel({ applicationId, applicationName, onDeploy
       ) : pipeline ? (
         <>
           <RulesBar pipeline={pipeline} />
+          {showHistory && environmentId && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              仅显示部署到本环境的构建；纯构建（未触发部署）的记录请到部署控制台查看全量
+            </Typography.Text>
+          )}
           {showHistory && (
             <Table<PipelineRun>
               rowKey="id"

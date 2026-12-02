@@ -156,21 +156,13 @@ export interface CreateApplicationPayload {
   registry_credential_id?: string
 }
 
+// 镜像仓库/Dockerfile 已按环境隔离（build-config API），应用级仅保留名称/源码仓
 export interface UpdateApplicationPayload {
   name?: string
   git_repo?: string
-  dockerfile_path?: string
-  dockerfile_source?: DockerfileSource
-  build_template_id?: string
-  build_template_params?: Record<string, string>
-  dockerfile_inline?: string
   default_replicas?: number
   cpu_limit?: string
   memory_limit?: string
-  registry_type?: string
-  registry_url?: string
-  registry_project?: string
-  registry_credential_id?: string
 }
 
 // 应用实际运行配置(集群 Deployment 只读读取,与 GitOps 期望配置互为对照)

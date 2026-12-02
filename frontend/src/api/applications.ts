@@ -11,6 +11,7 @@ import type {
   CreateApplicationPayload,
   DeploymentConfig,
   DeploymentLocationOptions,
+  DockerfileSource,
   ImageTagInfo,
   UpdateApplicationPayload,
 } from '../types/application'
@@ -132,10 +133,14 @@ export async function listManagedArgoApps(id: string): Promise<ApplicationDeleti
   return res.data
 }
 
-export async function listApplicationImages(id: string, limit = 50): Promise<ImageTagInfo[]> {
+export async function listApplicationImages(
+  id: string,
+  limit = 50,
+  environmentId?: string,
+): Promise<ImageTagInfo[]> {
   const res = await client.get<ApiEnvelope<ImageTagInfo[]>, ApiEnvelope<ImageTagInfo[]>>(
     `/v1/applications/${id}/images`,
-    { params: { limit } },
+    { params: { limit, ...(environmentId ? { environment_id: environmentId } : {}) } },
   )
   return res.data
 }
@@ -187,6 +192,10 @@ export interface ApplicationValues {
   content: string
   last_commit_id: string
   read_only_reason?: string
+  /** 按环境读取时的目标环境 ID（应用维度读取为空） */
+  environment_id?: string
+  /** 存量单文件 values 在所有环境共享时的提示文案 */
+  env_note?: string
 }
 
 export interface UpdateDeploymentConfigPayload {
@@ -198,26 +207,84 @@ export interface UpdateDeploymentConfigPayload {
 export async function saveDeploymentConfig(
   id: string,
   payload: UpdateDeploymentConfigPayload,
+  environmentId?: string,
 ): Promise<{ commit_id: string }> {
   const res = await client.put<
     ApiEnvelope<{ commit_id: string }>,
     ApiEnvelope<{ commit_id: string }>
-  >(`/v1/applications/${id}/deployment-config`, payload, { timeout: 90000 })
+  >(`/v1/applications/${id}/deployment-config`, payload, {
+    timeout: 90000,
+    params: environmentId ? { environment_id: environmentId } : undefined,
+  })
   return res.data
 }
-export async function getApplicationValues(id: string): Promise<ApplicationValues> {
+export async function getApplicationValues(id: string, environmentId?: string): Promise<ApplicationValues> {
   const res = await client.get<ApiEnvelope<ApplicationValues>, ApiEnvelope<ApplicationValues>>(
     `/v1/applications/${id}/template-values`,
+    { params: environmentId ? { environment_id: environmentId } : undefined },
   )
   return res.data
 }
 export async function saveApplicationValues(
   id: string,
   payload: { content: string; last_commit_id: string; message: string },
+  environmentId?: string,
 ): Promise<{ commit_id: string }> {
   const res = await client.put<
     ApiEnvelope<{ commit_id: string }>,
     ApiEnvelope<{ commit_id: string }>
-  >(`/v1/applications/${id}/template-values`, payload, { timeout: 90000 })
+  >(`/v1/applications/${id}/template-values`, payload, {
+    timeout: 90000,
+    params: environmentId ? { environment_id: environmentId } : undefined,
+  })
+  return res.data
+}
+
+export interface ApplicationBuildConfig {
+  environment_id: string
+  /** Git 仓库为应用级共享，仅回显 */
+  git_repo: string
+  registry_type: string
+  registry_url: string
+  registry_project?: string
+  registry_credential_id?: string
+  dockerfile_source: DockerfileSource
+  dockerfile_path?: string
+  build_template_id?: string
+  build_template_params?: Record<string, string>
+  dockerfile_inline?: string
+  /** true = 该环境尚未单独保存，当前值为创建应用时填写的应用级初始值 */
+  inherited: boolean
+}
+
+export async function getApplicationBuildConfig(id: string, environmentId: string): Promise<ApplicationBuildConfig> {
+  const res = await client.get<ApiEnvelope<ApplicationBuildConfig>, ApiEnvelope<ApplicationBuildConfig>>(
+    `/v1/applications/${id}/build-config`,
+    { params: { environment_id: environmentId } },
+  )
+  return res.data
+}
+
+export async function saveApplicationBuildConfig(
+  id: string,
+  environmentId: string,
+  payload: {
+    registry_type: string
+    registry_url?: string
+    registry_project?: string
+    registry_credential_id?: string
+    dockerfile_source: DockerfileSource
+    dockerfile_path?: string
+    build_template_id?: string
+    build_template_params?: Record<string, string>
+    dockerfile_inline?: string
+  },
+): Promise<ApplicationBuildConfig> {
+  const res = await client.put<
+    ApiEnvelope<ApplicationBuildConfig>,
+    ApiEnvelope<ApplicationBuildConfig>
+  >(`/v1/applications/${id}/build-config`, payload, {
+    params: { environment_id: environmentId },
+  })
   return res.data
 }

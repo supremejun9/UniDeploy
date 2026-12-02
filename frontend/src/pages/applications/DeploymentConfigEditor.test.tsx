@@ -200,12 +200,6 @@ describe('副本和资源配置', () => {
     )
     expect(updateApplication).toHaveBeenCalledWith('app-1', {
       git_repo: 'https://git.example/new-source.git',
-      dockerfile_source: 'repo',
-      dockerfile_path: '/Dockerfile',
-      registry_type: '',
-      registry_url: undefined,
-      registry_project: '',
-      registry_credential_id: '',
     })
     expect(vi.mocked(updateApplication).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(saveDeploymentConfig).mock.invocationCallOrder[0],
