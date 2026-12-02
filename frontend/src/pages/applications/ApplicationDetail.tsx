@@ -122,6 +122,12 @@ export default function ApplicationDetailPage() {
     () => (runtimeQuery.data ?? []).filter((r) => r.environment_id === activeEnvId),
     [runtimeQuery.data, activeEnvId],
   )
+  // 告警横幅只点名当前环境的异常 Pod，不跨环境误报
+  const envPods = useMemo(() => {
+    const envName = envRows[0]?.environment_name
+    const all = podsQuery.data ?? []
+    return envName ? all.filter((p) => p.environment === envName) : all
+  }, [envRows, podsQuery.data])
   const envDeployments = useMemo(
     () => (deploymentsQuery.data?.items ?? []).filter((d) => d.environment_id === activeEnvId),
     [deploymentsQuery.data, activeEnvId],
@@ -149,7 +155,8 @@ export default function ApplicationDetailPage() {
       else p.set('env', envId)
     })
 
-  // 重新同步：对最近一次部署的 ArgoCD Application 触发 sync（终态记录由后端 409 拒绝并提示）
+  // 重新同步：对最近一次部署的 ArgoCD Application 触发 sync（仅限在途记录，
+  // 终态记录后端 409 拒绝；终态时按钮禁用并提示由 ArgoCD 自动收敛）
   const syncMutation = useMutation({
     mutationFn: () => syncDeployment(latestDeployment!.id),
     onSuccess: () => {
@@ -159,7 +166,8 @@ export default function ApplicationDetailPage() {
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
-  const syncDisabled = !latestDeployment
+  const syncDisabled =
+    !latestDeployment || !['pending', 'running', 'approved'].includes(latestDeployment.status)
   const onSync = () => {
     if (!latestDeployment) return
     syncMutation.mutate()
@@ -252,6 +260,7 @@ export default function ApplicationDetailPage() {
     <div>
       <DetailHeader
         app={app}
+        environmentId={activeEnvId}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={argocdUrl}
         latestDeployment={latestDeployment}
@@ -272,9 +281,9 @@ export default function ApplicationDetailPage() {
         />
       )}
       <GitOpsHealthBanner
-        rows={runtimeQuery.data ?? []}
+        rows={envRows}
         loading={runtimeQuery.isLoading}
-        pods={podsQuery.data}
+        pods={envPods}
         argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
         deploymentId={latestDeployment?.id}
         onOpenPods={onOpenLogs}

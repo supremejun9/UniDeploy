@@ -21,6 +21,8 @@ import type { DeploymentRecord } from '../../types/deployment'
 
 interface DetailHeaderProps {
   app: Application
+  /** 当前环境选项卡的环境 ID：编辑应用的资源/副本跟随该环境的 values */
+  environmentId?: string
   /** ArgoCD Live 状态（health/sync），来自最近一次部署记录的状态接口 */
   argocd?: { health: string; sync: string } | null
   /** 在 ArgoCD 控制台中打开该应用的完整 URL；环境无 ArgoCD 地址时为空 */
@@ -93,6 +95,7 @@ function gitCommitUrl(gitRepo: string, sha: string): string | undefined {
 
 export default function DetailHeader({
   app,
+  environmentId,
   argocd,
   argocdUrl,
   onSync,
@@ -298,21 +301,31 @@ export default function DetailHeader({
         ) : null}
       </div>
       <Space wrap>
-        <Button
-          type="primary"
-          icon={
-            <span aria-hidden="true">
-              <ReloadOutlined />
-            </span>
+        <Tooltip
+          title={
+            syncDisabled
+              ? '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
+              : undefined
           }
-          loading={syncing}
-          disabled={syncDisabled || !canSync}
-          onClick={onSync}
         >
-          同步
-        </Button>
+          <span style={{ display: 'inline-flex' }}>
+            <Button
+              type="primary"
+              icon={
+                <span aria-hidden="true">
+                  <ReloadOutlined />
+                </span>
+              }
+              loading={syncing}
+              disabled={syncDisabled || !canSync}
+              onClick={onSync}
+            >
+              同步
+            </Button>
+          </span>
+        </Tooltip>
         <Button onClick={onOpenLogs}>控制台日志</Button>
-        <ApplicationEditor app={app} />
+        <ApplicationEditor app={app} environmentId={environmentId} />
         <Dropdown menu={{ items: moreItems }} trigger={['click']}>
           <Button icon={<DownOutlined />} aria-label="更多操作" />
         </Dropdown>

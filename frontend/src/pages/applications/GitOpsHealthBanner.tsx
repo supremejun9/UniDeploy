@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Button, List, Modal, Spin, Tag, Typography } from 'antd'
+import { Alert, Button, List, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
 import { getDeploymentEvents } from '../../api/deployments'
 import { radius, colors } from '../../theme/tokens'
 import RelativeTime from '../../components/ui/RelativeTime'
@@ -203,9 +203,19 @@ export default function GitOpsHealthBanner({
     return (
       <span style={{ display: 'inline-flex', gap: 10, flexWrap: 'wrap' }}>
         {!failedRead.length ? (
-          <Button danger icon={undefined} loading={syncing} disabled={syncDisabled} onClick={onSync}>
-            同步
-          </Button>
+          <Tooltip
+            title={
+              syncDisabled
+                ? '没有在途发布可重新同步；ArgoCD 正在自动收敛，可等待约 3 分钟或到 ArgoCD 控制台手动同步'
+                : undefined
+            }
+          >
+            <span style={{ display: 'inline-flex' }}>
+              <Button danger icon={undefined} loading={syncing} disabled={syncDisabled} onClick={onSync}>
+                同步
+              </Button>
+            </span>
+          </Tooltip>
         ) : null}
         {viewEventsBtn}
       </span>

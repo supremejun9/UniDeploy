@@ -78,20 +78,40 @@ func WorkloadTree(ctx context.Context, kubeconfig []byte, namespace string) ([]W
 	}
 
 	podStatus := func(pod corev1.Pod) string {
+		// 与 pod.go 的 podPhase 保持同一套 kubectl 风格状态：等待原因直出、Terminating/Init:Error 显式区分
+		if pod.DeletionTimestamp != nil {
+			return "Terminating"
+		}
+		for _, cs := range pod.Status.InitContainerStatuses {
+			if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+				return "Init:Error"
+			}
+			if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+				return cs.State.Waiting.Reason
+			}
+		}
 		switch pod.Status.Phase {
 		case corev1.PodRunning:
-			// 以第一个容器（主容器）为准：仅主容器异常时视为 Failed，
+			// 以第一个容器（主容器）为准：仅主容器异常时状态跟随等待原因，
 			// 避免 sidecar CrashLoop 把整体状态带偏
 			if len(pod.Status.ContainerStatuses) > 0 {
 				main := pod.Status.ContainerStatuses[0]
-				if main.State.Waiting != nil && main.State.Waiting.Reason != "ContainerCreating" {
-					return "Failed"
+				if main.State.Waiting != nil && main.State.Waiting.Reason != "" {
+					return main.State.Waiting.Reason
 				}
 			}
 			return "Running"
 		case corev1.PodPending:
+			for _, cs := range pod.Status.ContainerStatuses {
+				if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+					return cs.State.Waiting.Reason
+				}
+			}
 			return "Pending"
 		case corev1.PodFailed:
+			if pod.Status.Reason != "" {
+				return pod.Status.Reason
+			}
 			return "Failed"
 		case corev1.PodSucceeded:
 			return "Succeeded"

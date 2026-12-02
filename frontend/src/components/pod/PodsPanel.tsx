@@ -52,10 +52,18 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     staleTime: 60_000,
   })
 
+  // 详情页环境选项卡传入 environmentId 时锁定该环境（等环境列表解析出名称），
+  // 只显示本环境 Pod；无环境上下文（独立使用）时保留「全部环境」筛选
+  const envName = useMemo(
+    () => (environmentId ? envQuery.data?.find((e) => e.id === environmentId)?.name : undefined),
+    [envQuery.data, environmentId],
+  )
+  const scopedEnvironment = environmentId ? (envName ?? '') : environment
+
   const podsQuery = useQuery({
-    queryKey: ['application-pods', applicationId, environment, status],
-    queryFn: () => listApplicationPods(applicationId, { environment, status }),
-    enabled: !!applicationId,
+    queryKey: ['application-pods', applicationId, scopedEnvironment, status],
+    queryFn: () => listApplicationPods(applicationId, { environment: scopedEnvironment, status }),
+    enabled: !!applicationId && scopedEnvironment !== '',
     refetchInterval: 60000, // 60s 兜底：部署事件经 SSE 触发失效刷新（useSSEInvalidation）
   })
 
@@ -74,7 +82,19 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
 
   const statusOptions = useMemo(
     () =>
-      ['Running', 'Pending', 'Failed', 'Succeeded', 'Unknown'].map((s) => ({
+      [
+        'Running',
+        'Pending',
+        'ContainerCreating',
+        'PodInitializing',
+        'CrashLoopBackOff',
+        'ImagePullBackOff',
+        'ErrImagePull',
+        'Terminating',
+        'Succeeded',
+        'Failed',
+        'Unknown',
+      ].map((s) => ({
         value: s.toLowerCase(),
         label: s,
       })),
@@ -91,7 +111,11 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
           <Tooltip title={name}>
             <Typography.Text className="pods-panel__name">{name}</Typography.Text>
           </Tooltip>
-          {record.reason && <Tooltip title={record.reason}><Tag color="orange" className="pods-panel__reason">{record.reason}</Tag></Tooltip>}
+          {record.reason && record.reason !== record.status && (
+            <Tooltip title={record.reason}>
+              <Tag color="orange" className="pods-panel__reason">{record.reason}</Tag>
+            </Tooltip>
+          )}
         </div>
       ),
     },
@@ -222,18 +246,27 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     <div className="pods-panel">
       <Form layout="inline" component="div" className="pods-panel__filters">
         <Form.Item label="环境" style={{ marginBottom: 8 }}>
-          <Select
-            style={{ width: 160 }}
-            value={environment}
-            onChange={setEnvironment}
-            options={[
-              { value: 'all', label: environmentId ? '绑定环境' : '全部环境' },
-              ...(envQuery.data ?? [])
-                .filter((env) => !environmentId || env.id === environmentId)
-                .map((env) => ({ value: env.name, label: env.name })),
-            ]}
-            placeholder="选择环境"
-          />
+          {environmentId ? (
+            <Select
+              style={{ width: 160 }}
+              value={envName}
+              disabled
+              loading={envQuery.isLoading}
+              options={envName ? [{ value: envName, label: envName }] : []}
+              placeholder="加载环境…"
+            />
+          ) : (
+            <Select
+              style={{ width: 160 }}
+              value={environment}
+              onChange={setEnvironment}
+              options={[
+                { value: 'all', label: '全部环境' },
+                ...(envQuery.data ?? []).map((env) => ({ value: env.name, label: env.name })),
+              ]}
+              placeholder="选择环境"
+            />
+          )}
         </Form.Item>
         <Form.Item label="状态" style={{ marginBottom: 8 }}>
           <Select

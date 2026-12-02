@@ -153,11 +153,12 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     show('bound-env')
     expect(await screen.findByText('kr-local')).toBeInTheDocument()
     expect(screen.getByText('office-bpm-pod')).toBeInTheDocument()
-    expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'all', status: undefined })
+    // 环境选项卡传入 environmentId 时锁定该环境：按环境名查询，不再用 all 聚合
+    expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'zh', status: undefined })
     await userEvent.click(screen.getByRole('button', { name: /日志/ }))
     expect(screen.getByText('日志目标 app-1/kr-local/office-bpm-pod/zh')).toBeInTheDocument()
-    await userEvent.click(screen.getAllByRole('combobox')[0])
-    await waitFor(() => expect(screen.getByRole('option', { name: 'zh' })).toBeInTheDocument())
+    // 锁定态环境下拉不可切换，其他环境不出现在选项中
+    expect(screen.getAllByRole('combobox')[0]).toBeDisabled()
     expect(screen.queryByText('other', { exact: true })).not.toBeInTheDocument()
   })
 

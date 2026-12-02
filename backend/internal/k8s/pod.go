@@ -113,25 +113,43 @@ func podInfos(pods []corev1.Pod) []PodInfo {
 	return out
 }
 
+// podPhase 以 kubectl get pods 的 STATUS 列为准返回细粒度状态：
+// 容器 Waiting 时直接返回等待原因（CrashLoopBackOff/ImagePullBackOff/ContainerCreating 等），
+// 而非笼统的 Running/Failed；reason 同步回填供告警横幅等按原因分派动作。
+// 与 WorkloadTree 的 podStatus 保持同一套状态语义。
 func podPhase(pod corev1.Pod) (string, string) {
+	if pod.DeletionTimestamp != nil {
+		return "Terminating", ""
+	}
+	for _, cs := range pod.Status.InitContainerStatuses {
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			return "Init:Error", ""
+		}
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			return cs.State.Waiting.Reason, cs.State.Waiting.Reason
+		}
+	}
 	switch pod.Status.Phase {
 	case corev1.PodRunning:
-		// 与 WorkloadTree 一致：主容器 Waiting（非 ContainerCreating）视为 Failed（如 CrashLoopBackOff）
+		// 仅主容器参与判定，避免 sidecar CrashLoop 把整体状态带偏
 		if len(pod.Status.ContainerStatuses) > 0 {
 			main := pod.Status.ContainerStatuses[0]
-			if main.State.Waiting != nil && main.State.Waiting.Reason != "ContainerCreating" {
-				return "Failed", main.State.Waiting.Reason
+			if main.State.Waiting != nil && main.State.Waiting.Reason != "" {
+				return main.State.Waiting.Reason, main.State.Waiting.Reason
 			}
 		}
 		return "Running", ""
 	case corev1.PodPending:
 		for _, cs := range pod.Status.ContainerStatuses {
 			if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
-				return "Pending", cs.State.Waiting.Reason
+				return cs.State.Waiting.Reason, cs.State.Waiting.Reason
 			}
 		}
 		return "Pending", ""
 	case corev1.PodFailed:
+		if pod.Status.Reason != "" {
+			return pod.Status.Reason, ""
+		}
 		return "Failed", ""
 	case corev1.PodSucceeded:
 		return "Succeeded", ""

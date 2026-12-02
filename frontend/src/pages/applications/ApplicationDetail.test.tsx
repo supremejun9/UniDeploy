@@ -495,7 +495,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
       application_id: 'app-1',
       environment_id: 'env-1',
       image_tag: 'v1',
-      status: 'failed',
+      status: 'running',
       description: '',
       operator: 'admin',
       started_at: null,

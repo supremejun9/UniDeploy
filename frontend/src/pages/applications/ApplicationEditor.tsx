@@ -69,7 +69,14 @@ function SectionTitle({ index, title }: { index: string; title: string }) {
 // GitOps 同步提示：柔和圆角 + 浅蓝底（mockup 蓝底信息卡），与 antd Alert 语义一致
 const alertRadius = { borderRadius: 12 } as const
 
-export default function ApplicationEditor({ app }: { app: Application }) {
+export default function ApplicationEditor({
+  app,
+  environmentId,
+}: {
+  app: Application
+  /** 当前环境选项卡的环境 ID：副本与资源跟随该环境的 values 读写（缺省回退应用级绑定） */
+  environmentId?: string
+}) {
   const [open, setOpen] = useState(false)
   const [form] = Form.useForm<EditValues>()
   const [originalRepository, setOriginalRepository] = useState<UpdateApplicationPayload>()
@@ -80,8 +87,9 @@ export default function ApplicationEditor({ app }: { app: Application }) {
   const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const valid = !app.takeover || app.takeover.status === 'registered'
   const query = useQuery({
-    queryKey: ['application-values', user?.id, app.id],
-    queryFn: () => getApplicationValues(app.id),
+    queryKey: ['application-values', user?.id, app.id, environmentId],
+    queryFn: () =>
+      environmentId ? getApplicationValues(app.id, environmentId) : getApplicationValues(app.id),
     enabled: open,
     refetchOnWindowFocus: false,
     retry: false,
@@ -154,7 +162,9 @@ export default function ApplicationEditor({ app }: { app: Application }) {
       }
       if (deploymentChanged) {
         try {
-          const result = await saveDeploymentConfig(app.id, deployment)
+          const result = environmentId
+            ? await saveDeploymentConfig(app.id, deployment, environmentId)
+            : await saveDeploymentConfig(app.id, deployment)
           return { changed: true, commitId: result.commit_id }
         } catch (error) {
           if (repositoryChanged) {
