@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/unideploy/unideploy/internal/jenkins"
@@ -340,10 +341,18 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 	// 聚合路由（/pipeline-runs 无 pipeline_id）按用户可见应用集合过滤（R01
 	// 资源级隔离，与 SSE 可见性同口径 VisibleApplicationIDs），防止持
 	// pipelines:view 的用户翻页枚举全部应用的 run 元数据
+	envIDStr := strings.TrimSpace(c.Query("environment_id"))
+	// B9 environment_id 非法值不直透 SQL（22P02 会 500），按空列表处理
+	invalidEnv := false
+	if envIDStr != "" {
+		if _, err := uuid.Parse(envIDStr); err != nil {
+			invalidEnv = true
+		}
+	}
 	filter := repository.PipelineRunListFilter{
 		PipelineID:    pipelineID,
 		Status:        c.Query("status"),
-		EnvironmentID: c.Query("environment_id"),
+		EnvironmentID: envIDStr,
 		Page:          page,
 		PageSize:      pageSize,
 	}
@@ -372,6 +381,15 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 			return
 		}
 		filter.CreatedAfter = &t
+	}
+	if invalidEnv {
+		response.OK(c, repository.PipelineRunListResult{
+			Items:    []model.PipelineRun{},
+			Total:    0,
+			Page:     page,
+			PageSize: pageSize,
+		})
+		return
 	}
 	result, err := h.svc.ListRuns(c.Request.Context(), filter)
 	if err != nil {

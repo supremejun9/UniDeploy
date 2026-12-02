@@ -153,8 +153,11 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	if s.buildConfigs == nil {
 		return nil, errx.ServiceUnavailable("构建配置存储未装配")
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	// B4 租约延长：claim 前把 deadline 覆盖到 refreshBudget 之后，
+	// 否则后台 Secret 刷新 goroutine 仍在跑时租约已过期（release 被调用），
+	// 写入领取状态被后台协程 cleanup 掉导致刷新失败
 	const refreshBudget = 2 * time.Minute
+	deadline := time.Now().Add(30 * time.Second + refreshBudget)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	_, release, err := claimApplicationWrite(ctx, s.apps, appID, deadline, false)
@@ -171,6 +174,15 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	if err != nil {
 		return nil, err
 	}
+	// B5 凭证变更基线：先读出当前环境已保存的行（而非应用级初始值），
+	// 用户把环境行改回与应用级相同的凭证时也应触发 Secret 刷新
+	existingRow, _ := s.buildConfigs.Find(ctx, app.ID, envID)
+	prevCredentialID := ""
+	if existingRow != nil {
+		prevCredentialID = existingRow.RegistryCredentialID
+	} else {
+		prevCredentialID = app.RegistryCredentialID
+	}
 	row := &model.ApplicationBuildConfig{
 		ApplicationID:        app.ID,
 		EnvironmentID:        envID,
@@ -181,7 +193,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		DockerfileSource:     strings.TrimSpace(in.DockerfileSource),
 		DockerfilePath:       strings.TrimSpace(in.DockerfilePath),
 		BuildTemplateID:      strings.TrimSpace(in.BuildTemplateID),
-		BuildTemplateParams:  in.BuildTemplateParams,
+		BuildTemplateParams:  normalizeBuildTemplateParams(in.BuildTemplateParams),
 		DockerfileInline:     in.DockerfileInline,
 	}
 	probe := *app
@@ -209,7 +221,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	if err := model.ValidateRegistryConfig(probe.RegistryType, probe.RegistryURL); err != nil {
 		return nil, errx.Validation(err.Error())
 	}
-	credentialChanged := probe.RegistryCredentialID != app.RegistryCredentialID
+	credentialChanged := probe.RegistryCredentialID != prevCredentialID
 	row.RegistryType = probe.RegistryType
 	row.RegistryURL = probe.RegistryURL
 	row.RegistryProject = probe.RegistryProject
@@ -234,4 +246,15 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		})
 	}
 	return s.buildConfigDTO(ctx, app.ID, envID)
+}
+
+// normalizeBuildTemplateParams 把 nil 归一成空 map：
+// Postgres JSONB 不接受 NULL，保存时统一存为 {}。Create 路径
+// （repository BeforeCreate）已做过，Update 路径（repository Save）
+// 不触发 hook，这里在 service 层兜底
+func normalizeBuildTemplateParams(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
 }

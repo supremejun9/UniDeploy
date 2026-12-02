@@ -62,9 +62,7 @@ export default function ExpectedVsActualCard({
   updatedAt,
 }: ExpectedVsActualCardProps) {
   const dataSource = useMemo<CompareRow[]>(() => {
-    const expectedReplicas = app.deployment_config?.replicas ?? app.default_replicas
     const expectedTag = latestDeployment?.image_tag
-    const expectedContainer = app.deployment_config?.containers?.[0]
     const multi = rows.length > 1
 
     return rows.flatMap((r) => {
@@ -72,6 +70,10 @@ export default function ExpectedVsActualCard({
       const envPods = pods?.filter((p) => p.environment === r.environment_name) ?? []
       const actualImage = envPods[0]?.containers?.[0]?.image
       const actualContainer = r.containers?.[0]
+      // F5 期望副本/资源用当前环境 GitOps spec（r.desired_replicas / r.containers），
+      // 而非应用级 app.deployment_config — 各环境 values 可独立配置不同规格
+      const expectedReplicas = r.desired_replicas
+      const expectedContainer = r.containers?.[0]
 
       const rowsOut: CompareRow[] = []
 

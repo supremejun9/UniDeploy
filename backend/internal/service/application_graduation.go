@@ -112,7 +112,9 @@ func (s *ApplicationService) graduate(ctx context.Context, app *model.Applicatio
 	if err := s.validateGraduationImageRepository(ctx, app, &updated); err != nil {
 		return false, err
 	}
-	return s.takeovers.GraduateRegistration(ctx, app, updated.RegistryURL, proof, s.events)
+	// B3 毕业四字段一并落库：GraduateRegistration 需看到 updated 的 RegistryType/Project/CredentialID
+	// 才能在校验后一并写回；传 app 会导致四个字段为空/旧值
+	return s.takeovers.GraduateRegistration(ctx, &updated, updated.RegistryURL, proof, s.events)
 }
 
 // platformImageRepository 平台构建产物的推送仓库（不含 tag），与 Native 构建

@@ -306,6 +306,14 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
 		}
+		// B11 environment_id 审计留痕：query 中的环境 ID 一并写入 Detail，
+		// 同名应用多环境 values/构建配置变更可按环境区分（应用级 :id 无法区分）
+		if envID := strings.TrimSpace(c.Query("environment_id")); envID != "" {
+			if entry.Detail == nil {
+				entry.Detail = model.JSONValue{}
+			}
+			entry.Detail["environment_id"] = envID
+		}
 		if extra, ok := c.Get(CtxAuditDetail); ok {
 			if m, ok := extra.(map[string]any); ok {
 				if entry.Detail == nil {

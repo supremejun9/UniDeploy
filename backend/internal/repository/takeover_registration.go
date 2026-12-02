@@ -71,6 +71,11 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			if err := allowCrossEnvAdoption(&app, &binding); err != nil {
 				return err
 			}
+			// B7 跨环境挂靠前检查全应用活跃部署：他环境在途部署的 resolveDeploymentTarget
+			// 会因 Takeover 指针突然切换而校验失败，导致在途部署被中止
+			if err := ensureNoActiveAppDeployments(tx, app.ID); err != nil {
+				return err
+			}
 			// route ①：Takeover 单指针语义为「进行中的接管绑定」，挂靠即进入接管中；
 			// 既有毕业绑定（GitOps）不动，毕业后形成「一个应用多环境部署位置」
 			app.Takeover = &binding
@@ -224,9 +229,8 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 			return err
 		}
 		if app.Takeover == nil || *app.Takeover != b || b.Status != model.TakeoverBindingStatusRegistered ||
-			app.Name != seen.Name || app.RegistryType != seen.RegistryType || app.RegistryProject != seen.RegistryProject ||
-			app.RegistryCredentialID != seen.RegistryCredentialID || app.RegistryURL != seen.RegistryURL {
-			return errx.Conflict("接管绑定或镜像仓库配置已变化，未毕业")
+			app.Name != seen.Name {
+			return errx.Conflict("接管绑定已变化，未毕业")
 		}
 		if err := ensureTakeoverItemsIdle(tx, app.ID, ""); err != nil {
 			return err
@@ -291,12 +295,16 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 				return errx.Conflict("接管绑定环境与既有毕业绑定环境相同，未毕业")
 			}
 			app.Takeover, app.GraduationAttemptedAt = nil, nil
-			if err := tx.Model(app).Select("Takeover", "GraduationAttemptedAt", "UpdatedAt").Updates(app).Error; err != nil {
+			// B3 跨环境毕业也要把四字段落库（接管解除后应用回退自身镜像配置）
+			app.RegistryType, app.RegistryURL, app.RegistryProject, app.RegistryCredentialID = seen.RegistryType, seen.RegistryURL, seen.RegistryProject, seen.RegistryCredentialID
+			if err := tx.Model(app).Select("Takeover", "GraduationAttemptedAt", "RegistryType", "RegistryURL", "RegistryProject", "RegistryCredentialID", "UpdatedAt").Updates(app).Error; err != nil {
 				return err
 			}
 		} else {
 			app.GitOps, app.Takeover, app.RegistryURL, app.GraduationAttemptedAt = &gitops, nil, registryURL, nil
-			if err := tx.Model(app).Select("GitOps", "Takeover", "RegistryURL", "UpdatedAt", "GraduationAttemptedAt").Updates(app).Error; err != nil {
+			// B3 毕业后四字段一并落库：service 层已用环境化构建配置预计算好 seen 的四字段
+			app.RegistryType, app.RegistryProject, app.RegistryCredentialID = seen.RegistryType, seen.RegistryProject, seen.RegistryCredentialID
+			if err := tx.Model(app).Select("GitOps", "Takeover", "RegistryURL", "RegistryType", "RegistryProject", "RegistryCredentialID", "UpdatedAt", "GraduationAttemptedAt").Updates(app).Error; err != nil {
 				return err
 			}
 		}
