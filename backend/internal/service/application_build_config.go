@@ -3,13 +3,15 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
-	"strings"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
 )
 
 // ApplicationBuildConfig 应用单个环境构建配置的读写 DTO。
@@ -166,14 +168,14 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	if s.buildConfigs == nil {
 		return nil, errx.ServiceUnavailable("构建配置存储未装配")
 	}
-	// B4 租约延长：claim 前把 deadline 覆盖到 refreshBudget 之后，
-	// 否则后台 Secret 刷新 goroutine 仍在跑时租约已过期（release 被调用），
-	// 写入领取状态被后台协程 cleanup 掉导致刷新失败
+	// B4 租约拆分：普通保存路径只用 30s 租约，崩溃残留窗口从 2m50s 降到 50s；
+	// 凭证变更需要后台刷新时才在移交前把租约延长到 refreshBudget，
+	// 保证后台 Secret 刷新期间不被删除互斥/其他副本抢占
 	const refreshBudget = 2 * time.Minute
-	deadline := time.Now().Add(30*time.Second + refreshBudget)
+	deadline := time.Now().Add(30 * time.Second)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	_, release, err := claimApplicationWrite(ctx, s.apps, appID, deadline, false)
+	claimUntil, release, err := claimApplicationWrite(ctx, s.apps, appID, deadline, false)
 	if err != nil {
 		return nil, err
 	}
@@ -254,9 +256,25 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	}
 	if refresh := s.pullSecretRefresher; credentialChanged && refresh != nil {
 		transferred = true
-		// 写入领取随后台刷新移交，不能在 HTTP 响应返回时释放
+		// 写入领取随后台刷新移交：先延长租约覆盖刷新预算，再移交释放。
+		// 延长失败时退回原租约释放，刷新仍会执行（失败会记录日志）
+		refreshUntil := claimUntil
+		renewUntil := time.Now().Add(refreshBudget + appWriteReleaseGrace).Truncate(time.Microsecond)
+		if err := s.apps.RenewExternalWrite(context.WithoutCancel(ctx), app.ID, claimUntil, renewUntil); err != nil {
+			logger.WithCtx(ctx).Warn("延长应用写入领取失败，后台刷新可能超出租约",
+				zap.String("application", app.ID), zap.Error(err))
+		} else {
+			refreshUntil = renewUntil
+		}
 		goSafe("refresh-registry-pull-secrets", func() {
-			defer release()
+			defer func() {
+				releaseCtx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer rcancel()
+				if err := s.apps.ReleaseExternalWrite(releaseCtx, app.ID, refreshUntil); err != nil {
+					logger.WithCtx(releaseCtx).Warn("释放应用写入领取失败",
+						zap.String("application", app.ID), zap.Error(err))
+				}
+			}()
 			// 独立 context：刷新须过请求生命周期（删除互斥依赖其存活）
 			refreshCtx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBudget)
 			defer rcancel()

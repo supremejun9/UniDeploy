@@ -43,8 +43,9 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 		}
 		created := false
 		adopted := false
+		var candidate model.Application
 		if seen.ApplicationID == "" {
-			candidate := model.Application{Name: seen.AppName, CreatedBy: task.CreatedBy, Takeover: &binding}
+			candidate = model.Application{Name: seen.AppName, CreatedBy: task.CreatedBy, Takeover: &binding}
 			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&candidate)
 			if result.Error != nil {
 				return result.Error
@@ -54,12 +55,20 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			// 持有完全相同绑定的视为同批幂等登记，走原校验路径
 			adopted = !created
 		}
-		appQuery := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("name = ?", seen.AppName)
-		if seen.ApplicationID != "" {
-			appQuery = appQuery.Where("id = ?", seen.ApplicationID)
-		}
-		if err := appQuery.First(&app).Error; err != nil {
-			return err
+		if created {
+			// 新建后立即按主键加写锁，消除插入与按名回查之间的并发更新窗口
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				First(&app, "id = ?", candidate.ID).Error; err != nil {
+				return err
+			}
+		} else {
+			appQuery := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("name = ?", seen.AppName)
+			if seen.ApplicationID != "" {
+				appQuery = appQuery.Where("id = ?", seen.ApplicationID)
+			}
+			if err := appQuery.First(&app).Error; err != nil {
+				return err
+			}
 		}
 		if err := checkApplicationWritable(&app); err != nil {
 			return err
@@ -83,7 +92,7 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 				return err
 			}
 		} else if app.GitOps != nil || app.Takeover == nil || *app.Takeover != binding {
-			return errx.Conflict("已有同名应用且配置不同，未覆盖；请人工核对应用归属")
+			return errx.Conflict("已有同名应用且接管/毕业绑定不同，未覆盖以免破坏现有环境；请改用其他应用名，或先在应用详情清理旧绑定后重试")
 		}
 		var item model.TakeoverItem
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&item, "id = ?", seen.ID).Error; err != nil {

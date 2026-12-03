@@ -119,6 +119,14 @@ func (r *ApplicationRepository) ReleaseExternalWrite(ctx context.Context, id str
 		Where("id = ? AND external_write_until = ?", id, until).UpdateColumn("external_write_until", nil).Error
 }
 
+// RenewExternalWrite 延长写入领取：仅在当前租约仍等于 expectedUntil 时更新，
+// 避免覆盖其他副本已重新领取的租约
+func (r *ApplicationRepository) RenewExternalWrite(ctx context.Context, id string, expectedUntil, nextUntil time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.Application{}).
+		Where("id = ? AND external_write_until = ?", id, expectedUntil).
+		UpdateColumn("external_write_until", nextUntil).Error
+}
+
 func (r *ApplicationRepository) ApplicationDeletionPlan(ctx context.Context, id string) ([]model.ApplicationDeletionTarget, bool, error) {
 	app, err := r.FindByID(ctx, id)
 	if err != nil {
