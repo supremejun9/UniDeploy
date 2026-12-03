@@ -503,6 +503,9 @@ func (s *DeploymentService) mirrorConfirmedDeploymentImage(ctx context.Context, 
 			current.Application.ExternalWriteUntil == nil || !current.Application.ExternalWriteUntil.Equal(until) || !until.After(time.Now()) {
 			return nil, errx.Conflict("发布目标或写入领取已变化，未双写 Git")
 		}
+		if err := s.scopeAppToTargetEnv(ctx, current.Application, current.EnvironmentID); err != nil {
+			return nil, err
+		}
 		if _, err := deploymentTargetForRecord(current, current.Application, current.Environment); err != nil {
 			return nil, err
 		}

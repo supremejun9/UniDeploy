@@ -13,10 +13,18 @@ import (
 
 type TakeoverRepository struct {
 	db *gorm.DB
+	// gitopsBindings 按环境 GitOps 绑定仓储（可选装配）：毕业登记新绑定行、
+	// 跨环境挂靠守卫按绑定表判定环境占用；未装配时回退 applications.gitops 主绑定
+	gitopsBindings *ApplicationGitOpsBindingRepository
 }
 
 func NewTakeoverRepository(db *gorm.DB) *TakeoverRepository {
 	return &TakeoverRepository{db: db}
+}
+
+// SetGitOpsBindingRepository 装配按环境 GitOps 绑定仓储（main 装配点）
+func (r *TakeoverRepository) SetGitOpsBindingRepository(b *ApplicationGitOpsBindingRepository) {
+	r.gitopsBindings = b
 }
 
 func (r *TakeoverRepository) CreateTask(ctx context.Context, task *model.TakeoverTask) error {

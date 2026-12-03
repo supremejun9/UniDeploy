@@ -112,6 +112,8 @@ func main() {
 	credentialRepo := repository.NewRegistryCredentialRepository(db)
 	// 按环境构建配置库：镜像仓库/Dockerfile 按 (应用×环境) 隔离
 	buildConfigRepo := repository.NewApplicationBuildConfigRepository(db)
+	// 按环境 GitOps 绑定库：部署源按 (应用×环境) 多行，根治跨环境毕业「无格子转正」
+	gitopsBindingRepo := repository.NewApplicationGitOpsBindingRepository(db)
 	outboxRepo := repository.NewOutboxRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
 	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
@@ -148,6 +150,7 @@ func main() {
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	appSvc.SetBuildConfigRepo(buildConfigRepo)
+	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
@@ -170,6 +173,7 @@ func main() {
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
 	// 接管仓储共用：毕业（归属转移）落库与接管服务同仓
 	takeoverRepo := repository.NewTakeoverRepository(db)
+	takeoverRepo.SetGitOpsBindingRepository(gitopsBindingRepo)
 	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
 	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
 	deploySvc.SetPermissionService(permSvc)
@@ -181,6 +185,7 @@ func main() {
 	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
 	pipelineSvc.SetEvents(eventRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
+	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)

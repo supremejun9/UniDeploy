@@ -82,6 +82,9 @@ type ApplicationService struct {
 	// buildConfigs 按环境构建配置仓储（可选装配）：镜像仓库/Dockerfile 按 (应用×环境)
 	// 隔离；未装配时读取回退应用级初始值，保存报错（防静默放行）
 	buildConfigs *repository.ApplicationBuildConfigRepository
+	// gitopsBindings 按环境 GitOps 绑定仓储（可选装配）：部署源按 (应用×环境) 多行，
+	// 根治跨环境毕业「无格子转正」；未装配时解析回退 applications.gitops 主绑定（兼容旧路径）
+	gitopsBindings *repository.ApplicationGitOpsBindingRepository
 	// events 平台事件总线（可选装配）：毕业发布 takeover.graduated 审计留痕
 	events *repository.PlatformEventRepository
 	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：

@@ -152,6 +152,11 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	if err != nil {
 		return nil, err
 	}
+	// 按环境解析绑定：跨环境毕业的环境在绑定表有独立行，不 scope 会被当成非绑定环境
+	// 误切到标准 envDir 路径，丢失其绑定的 values/chart/repo
+	if err := s.ScopeAppToEnv(ctx, app, envID); err != nil {
+		return nil, err
+	}
 	binding := app.Takeover
 	if binding == nil {
 		b, derr := s.defaultValuesBinding(ctx, app)
@@ -215,6 +220,18 @@ func (s *ApplicationService) valuesApprovalFlags(ctx context.Context, app *model
 	}
 	if app.GitOps != nil && app.GitOps.EnvironmentID != "" {
 		envIDs = append(envIDs, app.GitOps.EnvironmentID)
+	}
+	// 跨环境毕业的环境在绑定表有独立行，一并纳入审批扫描（即使尚无部署记录）
+	if s.gitopsBindings != nil {
+		bindings, berr := s.gitopsBindings.ListByApp(ctx, app.ID)
+		if berr != nil {
+			return false, false, berr
+		}
+		for i := range bindings {
+			if bindings[i].EnvironmentID != "" {
+				envIDs = append(envIDs, bindings[i].EnvironmentID)
+			}
+		}
 	}
 	if s.deploys != nil {
 		deployedEnvIDs, err := s.deploys.FindEnvironmentIDsByApplication(ctx, app.ID)

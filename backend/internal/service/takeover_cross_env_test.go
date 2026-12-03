@@ -15,7 +15,7 @@ import (
 func TestCrossEnvTakeoverLifecycle(t *testing.T) {
 	db := testServiceDB(t)
 	if err := db.AutoMigrate(&model.User{}, &model.Environment{}, &model.Application{}, &model.ApplicationMember{},
-		&model.TakeoverTask{}, &model.TakeoverItem{}, &model.PlatformEvent{}); err != nil {
+		&model.TakeoverTask{}, &model.TakeoverItem{}, &model.PlatformEvent{}, &model.ApplicationGitOpsBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -46,6 +46,7 @@ func TestCrossEnvTakeoverLifecycle(t *testing.T) {
 	mustCreate(t, tx, &item)
 
 	takeovers := repository.NewTakeoverRepository(tx)
+	takeovers.SetGitOpsBindingRepository(repository.NewApplicationGitOpsBindingRepository(tx))
 	registered, err := takeovers.RegisterApplication(ctx, item.ID, binding, item.ArgoUID, item.ArgoURL)
 	if err != nil {
 		t.Fatalf("跨环境挂靠登记失败: %v", err)
@@ -90,7 +91,7 @@ func TestCrossEnvTakeoverLifecycle(t *testing.T) {
 	seen := saved
 	seen.RegistryType, seen.RegistryURL = "harbor", "https://env-b.example.com"
 	seen.RegistryProject, seen.RegistryCredentialID = "env-b", "cred-b"
-	graduated, err := takeovers.GraduateRegistration(ctx, &seen, seen.RegistryURL, nil, repository.NewPlatformEventRepository(tx))
+	graduated, err := takeovers.GraduateRegistration(ctx, &seen, seen.RegistryURL, nil, repository.NewPlatformEventRepository(tx), false)
 	if err != nil || !graduated {
 		t.Fatalf("跨环境毕业失败: %v %v", graduated, err)
 	}
@@ -103,6 +104,15 @@ func TestCrossEnvTakeoverLifecycle(t *testing.T) {
 	}
 	if after.GitOps == nil || after.GitOps.EnvironmentID != envA {
 		t.Fatalf("跨环境毕业应保留首毕业绑定(env-a): %+v", after.GitOps)
+	}
+	// 核心：跨环境毕业应登记本环境(env-b)绑定行，dev 不消失
+	var envBBinding model.ApplicationGitOpsBinding
+	if err := tx.Where("application_id = ? AND environment_id = ?", app.ID, envB).First(&envBBinding).Error; err != nil {
+		t.Fatalf("跨环境毕业应登记 env-b 绑定行: %v", err)
+	}
+	if envBBinding.ArgoCDApplication != name+"-b" || envBBinding.Namespace != "ns-b" ||
+		envBBinding.ValuesPath != "apps/dev/"+name+"/values.yaml" {
+		t.Fatalf("env-b 绑定行字段不符: %+v", envBBinding)
 	}
 	// R4：应用级 registry 兜底值不被本次毕业环境覆盖
 	if after.RegistryURL != "https://ops.example.com" || after.RegistryProject != "ops" || after.RegistryCredentialID != "cred-ops" {

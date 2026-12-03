@@ -351,14 +351,23 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 	response.OK(c, app)
 }
 
+// GraduateRequest 毕业请求（body 可选；不传即默认转正保留）
+type GraduateRequest struct {
+	// UnbindOnly 仅跨环境毕业生效：true=解除离开（只清接管，不登记本环境绑定，旧行为）；
+	// false（默认）=转正保留（登记本环境绑定行，dev 不消失）
+	UnbindOnly bool `json:"unbind_only"`
+}
+
 // Graduate
 //
 //	@Summary		接管应用毕业（归属转移）
-//	@Description	将已核验的原接管绑定转入 GitOps 并清除接管标记。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。
+//	@Description	将已核验的原接管绑定转入 GitOps 并清除接管标记。跨环境毕业默认转正保留（登记本环境绑定），传 unbind_only=true 则仅解除接管。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。
 //	@Tags			应用
+//	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			id	path		string					true	"应用 ID（UUID）"
+//	@Param			id		path		string				true	"应用 ID（UUID）"
+//	@Param			request	body		GraduateRequest		false	"毕业参数（body 可选）"
 //	@Success		200	{object}	response.Envelope{data=model.Application}	"毕业后的应用"
 //	@Failure		400	{object}	response.ErrorEnvelope	"镜像仓库配置不完整"
 //	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
@@ -370,7 +379,18 @@ func (h *ApplicationHandler) Graduate(c *gin.Context) {
 	if !h.requireManageable(c, c.Param("id")) {
 		return
 	}
-	app, err := h.svc.Graduate(c.Request.Context(), c.Param("id"))
+	unbindOnly := false
+	if c.Request.ContentLength != 0 {
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+		dec.DisallowUnknownFields()
+		var req GraduateRequest
+		if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
+			response.Fail(c, errx.Validation("毕业参数无效，未毕业"))
+			return
+		}
+		unbindOnly = req.UnbindOnly
+	}
+	app, err := h.svc.Graduate(c.Request.Context(), c.Param("id"), unbindOnly)
 	if err != nil {
 		response.Fail(c, err)
 		return

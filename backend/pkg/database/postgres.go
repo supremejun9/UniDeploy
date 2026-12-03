@@ -109,6 +109,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BaseImage{},
 		&model.BuildTemplate{},
 		&model.ApplicationBuildConfig{},
+		&model.ApplicationGitOpsBinding{},
 		&model.UserIdentity{},
 	); err != nil {
 		return err
@@ -154,6 +155,14 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := db.Exec(`
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_build_configs_app_env
 		    ON application_build_configs (application_id, environment_id)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐按环境 GitOps 绑定的 (应用×环境) 唯一约束（与 migrations/0068 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gitops_bindings_app_env
+		    ON application_gitops_bindings (application_id, environment_id)
 		    WHERE deleted_at IS NULL
 	`).Error; err != nil {
 		return err

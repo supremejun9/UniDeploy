@@ -9,7 +9,9 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 )
 
-func (s *ApplicationService) Graduate(ctx context.Context, id string) (*model.Application, error) {
+// Graduate 手动毕业入口。unbindOnly 仅对跨环境毕业生效：true=解除离开（只清 takeover，
+// 不登记本环境绑定，旧行为）；false（默认）=转正保留（登记本环境绑定行，dev 不消失）。
+func (s *ApplicationService) Graduate(ctx context.Context, id string, unbindOnly bool) (*model.Application, error) {
 	app, err := s.apps.FindByID(ctx, id)
 	if errors.Is(err, model.ErrApplicationNotFound) {
 		return nil, errx.NotFound("应用不存在")
@@ -20,7 +22,7 @@ func (s *ApplicationService) Graduate(ctx context.Context, id string) (*model.Ap
 	if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
 		return nil, errx.Conflict("应用未处于接管登记状态")
 	}
-	if _, err := s.graduate(ctx, app, nil); err != nil {
+	if _, err := s.graduate(ctx, app, nil, unbindOnly); err != nil {
 		return nil, err
 	}
 	return s.apps.FindByID(ctx, id)
@@ -75,10 +77,11 @@ func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *mod
 	if status != model.DeploymentStatusSuccess {
 		return false, errx.Conflict("当前 ArgoCD 状态不能确认原发布成功，暂不毕业")
 	}
-	return s.graduate(ctx, app, &candidate)
+	// 自动毕业恒为转正保留：登记本环境绑定行，绝不静默丢环境
+	return s.graduate(ctx, app, &candidate, false)
 }
 
-func (s *ApplicationService) graduate(ctx context.Context, app *model.Application, proof *model.DeploymentRecord) (bool, error) {
+func (s *ApplicationService) graduate(ctx context.Context, app *model.Application, proof *model.DeploymentRecord, unbindOnly bool) (bool, error) {
 	if s.takeovers == nil {
 		return false, errx.ServiceUnavailable("毕业功能未装配，请稍后重试")
 	}
@@ -114,7 +117,7 @@ func (s *ApplicationService) graduate(ctx context.Context, app *model.Applicatio
 	}
 	// B3 毕业四字段一并落库：GraduateRegistration 需看到 updated 的 RegistryType/Project/CredentialID
 	// 才能在校验后一并写回；传 app 会导致四个字段为空/旧值
-	return s.takeovers.GraduateRegistration(ctx, &updated, updated.RegistryURL, proof, s.events)
+	return s.takeovers.GraduateRegistration(ctx, &updated, updated.RegistryURL, proof, s.events, unbindOnly)
 }
 
 // platformImageRepository 平台构建产物的推送仓库（不含 tag），与 Native 构建

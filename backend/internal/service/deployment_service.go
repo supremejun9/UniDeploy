@@ -114,6 +114,17 @@ func (s *DeploymentService) approvalExpireWindow() time.Duration {
 
 func (s *DeploymentService) SetApplicationService(apps *ApplicationService) { s.applicationSvc = apps }
 
+// scopeAppToTargetEnv 把应用的 GitOps 绑定指向目标环境：跨环境毕业的环境在绑定表有
+// 独立行，applications.gitops 主绑定指向首毕业环境；不 scope 会让 resolveDeploymentTarget
+// / deploymentTargetForRecord / deploymentObservationTarget 等纯函数读到他环境的部署源，
+// 导致受理后的观测、同步、回滚判定目标 drift（即「dev 消失」）。
+func (s *DeploymentService) scopeAppToTargetEnv(ctx context.Context, app *model.Application, envID string) error {
+	if app == nil || s.applicationSvc == nil {
+		return nil
+	}
+	return s.applicationSvc.ScopeAppToEnv(ctx, app, envID)
+}
+
 // SetPermissionService 装配权限解析（B9 可选注入）：生产环境下自定义角色的
 // 部署/回滚发起需经显式权限判定；未装配时生产环境对自定义角色 fail-closed
 // （内置 admin/ops/developer 语义不依赖本装配，行为不变）
@@ -453,6 +464,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		return nil, errx.Conflict("该应用在此环境已有进行中的部署（" + active.Status + "），请等待其结束后再发起")
 	}
 
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		return nil, err
+	}
 	target, err := resolveDeploymentTarget(app, env, in.Path, in.TargetRevision)
 	if err != nil {
 		return nil, err
@@ -626,6 +640,9 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	if app == nil || env == nil {
 		return errx.Conflict("应用或环境已删除，无法执行部署")
 	}
+	if err := s.scopeAppToTargetEnv(ctx, app, record.EnvironmentID); err != nil {
+		return err
+	}
 	if _, err := deploymentTargetForRecord(record, app, env); err != nil {
 		return err
 	}
@@ -666,6 +683,9 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 	app, env := record.Application, record.Environment
 	if app == nil || env == nil {
 		return errx.Conflict("应用或环境已删除，无法执行部署")
+	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		return err
 	}
 	target, err := deploymentTargetForRecord(record, app, env)
 	if err != nil {
@@ -875,6 +895,9 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		return nil, err
 	}
 	if record.Status == model.DeploymentStatusApproved {
+		if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+			return nil, err
+		}
 		if _, err := deploymentTargetForRecord(record, record.Application, record.Environment); err != nil {
 			return nil, err
 		}
@@ -898,6 +921,9 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		return nil, err
+	}
 	target, err := deploymentTargetForRecord(record, app, env)
 	if err != nil {
 		return nil, err
@@ -918,6 +944,9 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		current.Target == nil || *current.Target != target || !current.AppliedAt.Equal(*record.AppliedAt) ||
 		current.Environment.ArgoCDToken != env.ArgoCDToken {
 		return nil, errx.Conflict("发布状态或目标已变化，不能同步")
+	}
+	if err := s.scopeAppToTargetEnv(ctx, current.Application, current.EnvironmentID); err != nil {
+		return nil, err
 	}
 	if _, err := deploymentTargetForRecord(current, current.Application, current.Environment); err != nil {
 		return nil, err
@@ -1054,6 +1083,9 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		if errors.Is(err, model.ErrApplicationNotFound) {
 			return nil, errx.NotFound("应用不存在，无法回滚")
 		}
+		return nil, err
+	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
 		return nil, err
 	}
 	current, err := resolveDeploymentTarget(app, env, "", "")
@@ -1263,6 +1295,10 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 		return result, nil
 	}
 	if record.ArgoCDApplicationName == "" {
+		return result, nil
+	}
+	if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+		result.Error = err.Error()
 		return result, nil
 	}
 	target, err := deploymentObservationTarget(record)
@@ -1544,6 +1580,10 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 			s.failApprovalExecution(ctx, record.ID, model.DeploymentStatusApproved, "应用已删除，无法执行部署")
 			return nil, errx.ServiceUnavailable("应用已删除，无法执行部署")
 		}
+		return nil, err
+	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		s.failApprovalExecution(ctx, record.ID, model.DeploymentStatusApproved, err.Error())
 		return nil, err
 	}
 	if _, err := deploymentTargetForRecord(record, app, env); err != nil {
@@ -1844,6 +1884,9 @@ func (s *DeploymentService) resumeDeployment(ctx context.Context, record *model.
 }
 
 func (s *DeploymentService) observeDeployment(ctx context.Context, record *model.DeploymentRecord) (string, error) {
+	if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+		return "", err
+	}
 	target, err := deploymentObservationTarget(record)
 	if err != nil {
 		return "", err

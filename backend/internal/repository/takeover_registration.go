@@ -219,11 +219,16 @@ func (r *TakeoverRepository) MarkRegistrationRolledBack(ctx context.Context, app
 	})
 }
 
-func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *model.Application, registryURL string, proof *model.DeploymentRecord, events *PlatformEventRepository) (bool, error) {
+func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *model.Application, registryURL string, proof *model.DeploymentRecord, events *PlatformEventRepository, unbindOnly bool) (bool, error) {
 	b := *seen.Takeover
 	gitops := model.GitOpsBinding{
 		EnvironmentID: b.EnvironmentID, Namespace: b.Namespace, ArgoCDApplication: b.ArgoCDApplication,
 		Project: b.Project, RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath,
+	}
+	bindingRow := &model.ApplicationGitOpsBinding{
+		ApplicationID: seen.ID, EnvironmentID: b.EnvironmentID, Namespace: b.Namespace, RepoURL: b.RepoURL,
+		Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath,
+		ArgoCDApplication: b.ArgoCDApplication, Project: b.Project,
 	}
 	var graduated bool
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -233,6 +238,14 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 		}
 		if app.Takeover == nil && app.GitOps != nil && *app.GitOps == gitops {
 			return nil
+		}
+		// 幂等：takeover 已清且绑定表已有该环境行 → 已毕业，重复调用直接成功
+		if app.Takeover == nil && r.gitopsBindings != nil {
+			var existing model.ApplicationGitOpsBinding
+			if qerr := tx.Where("application_id = ? AND environment_id = ?", app.ID, b.EnvironmentID).
+				First(&existing).Error; qerr == nil {
+				return nil
+			}
 		}
 		if err := checkApplicationWritable(app); err != nil {
 			return err
@@ -297,12 +310,34 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 			}
 		}
 		now := time.Now()
-		if app.GitOps != nil {
-			// 跨环境毕业：应用已有毕业绑定环境（route ① 单 GitOps 指针保留首毕业环境），
-			// 本次仅解除接管，新增环境的 GitOps 走部署链路的标准命名 应用名-环境名
-			if app.GitOps.EnvironmentID == b.EnvironmentID {
-				return errx.Conflict("接管绑定环境与既有毕业绑定环境相同，未毕业")
+		// 冲突：主绑定或绑定表已登记该环境（重复毕业防护）
+		if app.GitOps != nil && app.GitOps.EnvironmentID == b.EnvironmentID {
+			return errx.Conflict("接管绑定环境与既有毕业绑定环境相同，未毕业")
+		}
+		if r.gitopsBindings != nil {
+			var existing model.ApplicationGitOpsBinding
+			if qerr := tx.Where("application_id = ? AND environment_id = ?", app.ID, b.EnvironmentID).
+				First(&existing).Error; qerr == nil {
+				return errx.Conflict("该环境已存在毕业绑定，未毕业")
+			} else if !errors.Is(qerr, gorm.ErrRecordNotFound) {
+				return qerr
 			}
+		}
+		if app.GitOps == nil {
+			// 首次毕业：主绑定写入 applications.gitops（兼容旧读路径），并在绑定表落镜像行
+			app.GitOps, app.Takeover, app.RegistryURL, app.GraduationAttemptedAt = &gitops, nil, registryURL, nil
+			// B3 毕业后四字段一并落库：service 层已用环境化构建配置预计算好 seen 的四字段
+			app.RegistryType, app.RegistryProject, app.RegistryCredentialID = seen.RegistryType, seen.RegistryProject, seen.RegistryCredentialID
+			if err := tx.Model(app).Select("GitOps", "Takeover", "RegistryURL", "RegistryType", "RegistryProject", "RegistryCredentialID", "UpdatedAt", "GraduationAttemptedAt").Updates(app).Error; err != nil {
+				return err
+			}
+			if r.gitopsBindings != nil {
+				if err := r.gitopsBindings.UpsertTx(ctx, tx, bindingRow); err != nil {
+					return err
+				}
+			}
+		} else if unbindOnly {
+			// 跨环境毕业 · 解除离开：只清 takeover，不登记绑定行（显式放弃本环境，旧行为）
 			app.Takeover, app.GraduationAttemptedAt = nil, nil
 			// R4 跨环境毕业不覆盖应用级 registry 四字段：应用级是首毕业环境确定的
 			// 运维统一仓库兜底值，本次毕业环境已有独立 build_config 行；
@@ -311,10 +346,16 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 				return err
 			}
 		} else {
-			app.GitOps, app.Takeover, app.RegistryURL, app.GraduationAttemptedAt = &gitops, nil, registryURL, nil
-			// B3 毕业后四字段一并落库：service 层已用环境化构建配置预计算好 seen 的四字段
-			app.RegistryType, app.RegistryProject, app.RegistryCredentialID = seen.RegistryType, seen.RegistryProject, seen.RegistryCredentialID
-			if err := tx.Model(app).Select("GitOps", "Takeover", "RegistryURL", "RegistryType", "RegistryProject", "RegistryCredentialID", "UpdatedAt", "GraduationAttemptedAt").Updates(app).Error; err != nil {
+			// 跨环境毕业 · 转正保留（默认）：登记本环境绑定行 + 清 takeover；
+			// 主绑定（applications.gitops）不动，本环境从此有独立格子 → dev 不消失
+			if r.gitopsBindings == nil {
+				return errx.ServiceUnavailable("毕业功能未装配，请稍后重试")
+			}
+			app.Takeover, app.GraduationAttemptedAt = nil, nil
+			if err := tx.Model(app).Select("Takeover", "GraduationAttemptedAt", "UpdatedAt").Updates(app).Error; err != nil {
+				return err
+			}
+			if err := r.gitopsBindings.UpsertTx(ctx, tx, bindingRow); err != nil {
 				return err
 			}
 		}
