@@ -410,6 +410,7 @@ func main() {
 	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
+	takeoverSvc.SetGitOpsBindingRepository(gitopsBindingRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
 	// registered 两段式删除第二段的接管资源清理（删除应用入口回调）
 

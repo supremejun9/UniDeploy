@@ -77,7 +77,7 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			adopted = false
 		}
 		if adopted {
-			if err := allowCrossEnvAdoption(&app, &binding); err != nil {
+			if err := allowCrossEnvAdoption(tx, &app, &binding); err != nil {
 				return err
 			}
 			// B7 跨环境挂靠前检查全应用活跃部署：他环境在途部署的 resolveDeploymentTarget
@@ -166,12 +166,19 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 }
 
 // allowCrossEnvAdoption 跨环境挂靠守卫：同名应用已在其他环境由本平台管理（毕业绑定或
-// 历史回滚）时放行挂靠；本环境已被管理或他环境接管中（route ① 进行中绑定唯一）则拒绝
-func allowCrossEnvAdoption(app *model.Application, binding *model.TakeoverBinding) error {
-	if platformBindingManagesEnv(app, binding.EnvironmentID) {
+// 历史回滚）时放行挂靠；本环境已被管理或他环境接管中（route ① 进行中绑定唯一）则拒绝。
+// 已管理判定同时纳入绑定表（application_gitops_bindings）登记的环境，避免跨环境毕业
+// 转正后的环境被当作可挂靠而重复接管
+func allowCrossEnvAdoption(tx *gorm.DB, app *model.Application, binding *model.TakeoverBinding) error {
+	var managedEnvs []string
+	if err := tx.Model(&model.ApplicationGitOpsBinding{}).
+		Where("application_id = ?", app.ID).Pluck("environment_id", &managedEnvs).Error; err != nil {
+		return err
+	}
+	if platformBindingManagesEnv(app, binding.EnvironmentID, managedEnvs) {
 		return errx.Conflict("同名应用已管理该环境，不能重复接管；请人工核对应用归属")
 	}
-	if app.GitOps == nil && app.Takeover == nil {
+	if app.GitOps == nil && app.Takeover == nil && len(managedEnvs) == 0 {
 		// 普通应用且无任何绑定：归属不明，保守拒绝挂靠（与扫描占用判定同口径）
 		return errx.Conflict("已被本平台普通应用占用，请先在应用管理处理同名应用后重试")
 	}
@@ -186,14 +193,22 @@ func allowCrossEnvAdoption(app *model.Application, binding *model.TakeoverBindin
 	return nil
 }
 
-// platformBindingManagesEnv 与 service 层 platformManagesEnv 同口径：毕业绑定或进行中
-// 接管绑定指向该环境即视为已管理（仓储层无法反向依赖 service，独立实现并保持一致）
-func platformBindingManagesEnv(app *model.Application, envID string) bool {
+// platformBindingManagesEnv 与 service 层扫描占用判定同口径：主绑定、进行中接管绑定
+// 或绑定表登记行指向该环境即视为已管理（仓储层无法反向依赖 service，独立实现并保持一致）
+func platformBindingManagesEnv(app *model.Application, envID string, managedEnvs []string) bool {
 	if app.GitOps != nil && app.GitOps.EnvironmentID == envID {
 		return true
 	}
-	return app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
-		app.Takeover.EnvironmentID == envID
+	if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
+		app.Takeover.EnvironmentID == envID {
+		return true
+	}
+	for _, e := range managedEnvs {
+		if e == envID {
+			return true
+		}
+	}
+	return false
 }
 
 // Keep the application for audit after an explicit takeover rollback; do not

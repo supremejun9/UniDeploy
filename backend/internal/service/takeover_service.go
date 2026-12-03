@@ -35,6 +35,9 @@ type TakeoverService struct {
 	clientsets *k8s.ClientsetCache
 	// apps 平台应用表（接管占用校验；未装配时跳过标注，仅测试场景）
 	apps *repository.ApplicationRepository
+	// gitopsBindings 按环境 GitOps 绑定表（跨环境毕业的环境占用判定 + 自家产物识别）；
+	// 未装配时回退 applications.gitops 主绑定，单环境老应用行为不变
+	gitopsBindings *repository.ApplicationGitOpsBindingRepository
 
 	// chartSource 惰性初始化的模板 chart 源（同一模板进程内只拉一次）
 	chartMu      sync.Mutex
@@ -60,6 +63,144 @@ func NewTakeoverService(envRepo *repository.EnvironmentRepository, gitlabRepoRep
 
 // SetApplicationRepository 装配平台应用表（接管占用校验依赖）
 func (s *TakeoverService) SetApplicationRepository(r *repository.ApplicationRepository) { s.apps = r }
+
+// SetGitOpsBindingRepository 装配按环境 GitOps 绑定仓储（main 装配点）
+func (s *TakeoverService) SetGitOpsBindingRepository(r *repository.ApplicationGitOpsBindingRepository) {
+	s.gitopsBindings = r
+}
+
+// loadBindings 批量加载同名应用的按环境绑定行，并返回环境集合（主绑定 + 绑定表行）与原始行。
+// 环境集合用于扫描占用判定，原始行用于识别本平台已毕业的 ArgoCD 应用（自家产物）；
+// 查询失败回退仅主绑定判定，不阻断扫描
+func (s *TakeoverService) loadBindings(ctx context.Context, apps []model.Application) (map[string]map[string]struct{}, []model.ApplicationGitOpsBinding) {
+	envSet := make(map[string]map[string]struct{}, len(apps))
+	for i := range apps {
+		envSet[apps[i].ID] = map[string]struct{}{}
+		if apps[i].GitOps != nil && apps[i].GitOps.EnvironmentID != "" {
+			envSet[apps[i].ID][apps[i].GitOps.EnvironmentID] = struct{}{}
+		}
+	}
+	if s.gitopsBindings == nil || len(apps) == 0 {
+		return envSet, nil
+	}
+	ids := make([]string, 0, len(apps))
+	for id := range envSet {
+		ids = append(ids, id)
+	}
+	rows, err := s.gitopsBindings.ListByAppIDs(ctx, ids)
+	if err != nil {
+		return envSet, nil
+	}
+	for i := range rows {
+		r := &rows[i]
+		if set, ok := envSet[r.ApplicationID]; ok {
+			set[r.EnvironmentID] = struct{}{}
+		}
+	}
+	return envSet, rows
+}
+
+// hasBindingEnv 辅助：判断应用在指定环境是否有绑定（主绑定或绑定表行）
+func hasBindingEnv(bindingEnvs map[string]map[string]struct{}, appID, envID string) bool {
+	if envID == "" {
+		return false
+	}
+	set, ok := bindingEnvs[appID]
+	if !ok {
+		return false
+	}
+	_, ok = set[envID]
+	return ok
+}
+
+// platformArgoAppNames 收集同名平台应用拥有的全部 ArgoCD 应用名（主绑定 + 绑定表行 + 接管绑定）。
+// 显式登记的 argocd_application 优先；为空时按平台命名规则 <appName>-<envName>（全局裸绑定为 <appName>）兜底
+func platformArgoAppNames(apps []model.Application, rows []model.ApplicationGitOpsBinding, envNames map[string]string) map[string]struct{} {
+	owned := map[string]struct{}{}
+	add := func(name string) {
+		if name != "" {
+			owned[name] = struct{}{}
+		}
+	}
+	appByID := make(map[string]model.Application, len(apps))
+	for _, a := range apps {
+		appByID[a.ID] = a
+		if a.Takeover != nil {
+			add(a.Takeover.ArgoCDApplication)
+		}
+		if a.GitOps != nil {
+			if a.GitOps.ArgoCDApplication != "" {
+				add(a.GitOps.ArgoCDApplication)
+			} else if a.GitOps.EnvironmentID == "" {
+				add(a.Name)
+			} else if name := envNames[a.GitOps.EnvironmentID]; name != "" {
+				add(a.Name + "-" + name)
+			}
+		}
+	}
+	for i := range rows {
+		r := &rows[i]
+		if r.ArgoCDApplication != "" {
+			add(r.ArgoCDApplication)
+			continue
+		}
+		app, ok := appByID[r.ApplicationID]
+		if !ok {
+			continue
+		}
+		if name := envNames[r.EnvironmentID]; name != "" {
+			add(app.Name + "-" + name)
+		}
+	}
+	return owned
+}
+
+// relaxAlreadyManagedForOwnArtifacts 阶段1②：扫描目标命中本平台已毕业绑定的 ArgoCD 应用时，
+// 清除 already_managed 标记，使重新纳管无需手工删除 ArgoCD 应用 / 清痕。
+// 本环境已管理（PlatformManaged）与他环境接管中（CrossEnvLocked）不放宽——硬门禁仍会拦截，
+// 仅让可跨环境挂靠 / 自由项重新可选。命中口径与 scan.inArgoCD 一致：<name> 或 <name>-<scanEnvName>
+func relaxAlreadyManagedForOwnArtifacts(items []takeover.ScannedDeployment, apps []model.Application, bindingEnvs map[string]map[string]struct{}, rows []model.ApplicationGitOpsBinding, envNames map[string]string, scanEnvID string) {
+	if len(items) == 0 || len(apps) == 0 {
+		return
+	}
+	owned := platformArgoAppNames(apps, rows, envNames)
+	if len(owned) == 0 {
+		return
+	}
+	byName := make(map[string]model.Application, len(apps))
+	for _, a := range apps {
+		byName[a.Name] = a
+	}
+	scanEnvName := envNames[scanEnvID]
+	for i := range items {
+		it := &items[i]
+		if !it.AlreadyManaged {
+			continue
+		}
+		app, ok := byName[it.Name]
+		if !ok {
+			continue
+		}
+		// 本环境已管理：保持 already_managed（rejectPlatformManaged 仍硬拦截）
+		if (app.GitOps != nil && app.GitOps.EnvironmentID == scanEnvID) || hasBindingEnv(bindingEnvs, app.ID, scanEnvID) {
+			continue
+		}
+		// 他环境接管中（进行中绑定全局唯一）：保持暂锁
+		if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+			continue
+		}
+		candidates := []string{it.Name}
+		if scanEnvName != "" {
+			candidates = append(candidates, it.Name+"-"+scanEnvName)
+		}
+		for _, c := range candidates {
+			if _, hit := owned[c]; hit {
+				items[i].AlreadyManaged = false
+				break
+			}
+		}
+	}
+}
 
 // chartSourceFor 返回模板 chart 源：purpose=template 的 GitLab 仓库（配置变更时重建）。
 // 未配置模板仓时报错提示用户先配置。
@@ -154,7 +295,15 @@ func (s *TakeoverService) Scan(ctx context.Context, envID string) ([]takeover.Sc
 			names = append(names, d.Name)
 		}
 		if apps, err := s.apps.FindActiveByNames(ctx, names); err == nil && len(apps) > 0 {
-			annotatePlatformManaged(result, apps, s.envNamesFor(ctx, apps), envID)
+			envNames := s.envNamesFor(ctx, apps)
+			if _, ok := envNames[envID]; !ok {
+				if env, e := s.envRepo.FindByID(ctx, envID); e == nil {
+					envNames[envID] = env.Name
+				}
+			}
+			bindingEnvs, bindingRows := s.loadBindings(ctx, apps)
+			annotatePlatformManaged(result, apps, envNames, envID, bindingEnvs)
+			relaxAlreadyManagedForOwnArtifacts(result, apps, bindingEnvs, bindingRows, envNames, envID)
 		} else if err != nil {
 			logger.L.Warn("接管占用标注查询失败，按未占用处理", zap.Error(err))
 		}
@@ -942,21 +1091,13 @@ func resolveTakeoverTargets(all []takeover.DiscoveredDeployment, requested []str
 	return out, nil
 }
 
-// platformManagesEnv 判定同名应用是否已管理给定环境：进行中接管绑定或毕业绑定指向该环境。
-// 占用判定的环境维度基准，扫描标注、预览/执行硬门禁与登记挂靠共用同一口径
-func platformManagesEnv(app *model.Application, envID string) bool {
-	if app.GitOps != nil && app.GitOps.EnvironmentID == envID {
-		return true
-	}
-	return app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
-		app.Takeover.EnvironmentID == envID
-}
-
 // annotatePlatformManaged 用平台应用记录标注扫描结果。
 // 占用判定按「同名且同环境」：同名应用仅在管理当前扫描环境时视为占用（PlatformManaged）；
 // 其他环境同名按跨环境接管语义标注——接管中暂锁（PlatformCrossEnvLocked，进行中绑定
-// 全局唯一）或可挂靠为新增环境（PlatformCrossEnvAvailable，已毕业/历史回滚）
-func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, envNames map[string]string, scanEnvID string) {
+// 全局唯一）或可挂靠为新增环境（PlatformCrossEnvAvailable，已毕业/历史回滚）。
+// bindingEnvs 传入绑定表登记的环境集合（主绑定 + 按环境绑定行），跨环境毕业的环境
+// 在此集合内时同样视为已管理（避免被误标为可挂靠新增环境）
+func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, envNames map[string]string, scanEnvID string, bindingEnvs map[string]map[string]struct{}) {
 	byName := make(map[string]model.Application, len(apps))
 	for _, a := range apps {
 		byName[a.Name] = a
@@ -971,9 +1112,9 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 			items[i].PlatformManaged = true
 			items[i].PlatformBindingStatus = model.TakeoverBindingStatusRegistered
 			items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
-		case app.GitOps != nil && app.GitOps.EnvironmentID == scanEnvID:
+		case (app.GitOps != nil && app.GitOps.EnvironmentID == scanEnvID) || hasBindingEnv(bindingEnvs, app.ID, scanEnvID):
 			items[i].PlatformManaged = true
-			items[i].PlatformManagedEnv = envNames[app.GitOps.EnvironmentID]
+			items[i].PlatformManagedEnv = envNames[scanEnvID]
 		case app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered:
 			items[i].PlatformManaged = true
 			items[i].PlatformBindingStatus = model.TakeoverBindingStatusRegistered
@@ -1004,9 +1145,9 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 }
 
 // rejectPlatformManaged 预览/执行前置校验：仅拦截占用与暂锁场景，跨环境可挂靠放行。
-// 占用=同名应用管理当前扫描环境；暂锁=他环境接管中（进行中绑定全局唯一）。
+// 占用=同名应用管理当前扫描环境（主绑定或绑定表登记行）；暂锁=他环境接管中（进行中绑定全局唯一）。
 // 文案按绑定状态判定，不用 PlatformManagedEnv 空串判据（环境缺失的 registered 会误判）
-func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, scanEnvID string, envNames map[string]string) error {
+func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Application, scanEnvID string, envNames map[string]string, bindingEnvs map[string]map[string]struct{}) error {
 	byName := make(map[string]model.Application, len(apps))
 	for _, a := range apps {
 		byName[a.Name] = a
@@ -1028,8 +1169,8 @@ func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Appl
 			}
 			return errx.Conflict(fmt.Sprintf("%s 已被本平台接管，不能重复接管", d.Name))
 		}
-		if app.GitOps != nil && app.GitOps.EnvironmentID == scanEnvID {
-			return errx.Conflict(fmt.Sprintf("%s 已被本平台应用管理（环境 %s），不能重复接管", d.Name, envName(app.GitOps.EnvironmentID)))
+		if (app.GitOps != nil && app.GitOps.EnvironmentID == scanEnvID) || hasBindingEnv(bindingEnvs, app.ID, scanEnvID) {
+			return errx.Conflict(fmt.Sprintf("%s 已被本平台应用管理（环境 %s），不能重复接管", d.Name, envName(scanEnvID)))
 		}
 		if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered {
 			return errx.Conflict(fmt.Sprintf("%s 正在其他环境接管中（环境 %s），待其毕业或回滚后才能接管本环境", d.Name, envName(app.Takeover.EnvironmentID)))
@@ -1063,8 +1204,9 @@ func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, envID stri
 		infos = append(infos, d.Info)
 	}
 	envNames := s.envNamesFor(ctx, apps)
-	annotatePlatformManaged(infos, apps, envNames, envID)
-	return rejectPlatformManaged(infos, apps, envID, envNames)
+	bindingEnvs, _ := s.loadBindings(ctx, apps)
+	annotatePlatformManaged(infos, apps, envNames, envID, bindingEnvs)
+	return rejectPlatformManaged(infos, apps, envID, envNames, bindingEnvs)
 }
 
 // envNamesFor 批量解析接管绑定与毕业绑定所在环境名（环境已删除/查询失败时不写入，保持空）
