@@ -22,6 +22,13 @@ func (s *ApplicationService) Graduate(ctx context.Context, id string, unbindOnly
 	if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
 		return nil, errx.Conflict("应用未处于接管登记状态")
 	}
+	// 显式 unbind_only=true 要求跨环境（已存在毕业绑定）：首次毕业无既有绑定时
+	// 解除离开语义无意义（会导致既无 takeover 也无 gitops，毕业等于空转），
+	// 显式拒绝比静默忽略更不易误用（前端永远不会这么传，接口层锁死语义）
+	if unbindOnly && app.GitOps == nil {
+		return nil, errx.Conflict("首次毕业不能选择「解除离开」，请用转正保留；" +
+			"解除离开仅适用于已有其他毕业绑定的跨环境场景")
+	}
 	if _, err := s.graduate(ctx, app, nil, unbindOnly); err != nil {
 		return nil, err
 	}

@@ -55,7 +55,10 @@ func (r *ApplicationGitOpsBindingRepository) ListByAppIDs(ctx context.Context, a
 	return rows, err
 }
 
-// FindByEnvironment 列出落在该环境的未软删绑定（环境删除前置校验用）
+// FindByEnvironment 列出落在该环境的「按环境绑定行」（不含 applications.gitops 主绑定）。
+// 环境删除前置校验的完整口径请用 ApplicationRepository.FindGitOpsByEnvironment
+// （SQL 子查询已 UNION 主绑定 + 本表）；本方法主要供位置 SQL / 绑定遍历等只关心
+// 多绑定行的调用方使用。
 func (r *ApplicationGitOpsBindingRepository) FindByEnvironment(ctx context.Context, environmentID string) ([]model.ApplicationGitOpsBinding, error) {
 	var rows []model.ApplicationGitOpsBinding
 	err := r.db.WithContext(ctx).
