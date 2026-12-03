@@ -6,7 +6,7 @@ import {
   ReloadOutlined,
   SwapOutlined,
 } from '@ant-design/icons'
-import { Button, Dropdown, Form, Input, Modal, Space, Tooltip, Typography, message } from 'antd'
+import { Button, Dropdown, Form, Input, Modal, Radio, Space, Tooltip, Typography, message } from 'antd'
 import ApplicationEditor from './ApplicationEditor'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
@@ -188,15 +188,28 @@ export default function DetailHeader({
   })
   const canGraduate = canEdit && (user?.role === 'admin' ||
     members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
-  // 跨环境毕业：已有毕业绑定时本次仅解除接管，既有 GitOps 保持不变
+  // 跨环境毕业：已有毕业绑定时，默认「转正保留」（登记本环境绑定，不丢其他环境）；
+  // 可显式选择「解除离开」（旧行为，仅清 takeover 不登记新绑定）
   const crossEnvGraduation = isTakeoverRegistered && !!app.gitops
   const [graduateOpen, setGraduateOpen] = useState(false)
+  const [graduateUnbindOnly, setGraduateUnbindOnly] = useState(false)
+  const openGraduate = () => {
+    setGraduateUnbindOnly(false)
+    setGraduateOpen(true)
+  }
   const graduateMutation = useMutation({
-    mutationFn: () => graduateApplication(app.id),
-    onSuccess: () => {
-      message.success(crossEnvGraduation
-        ? '毕业完成，本环境接管绑定已解除，既有毕业绑定保持不变'
-        : '毕业完成，绑定已转移为 GitOps 管理')
+    mutationFn: (unbindOnly?: boolean) =>
+      unbindOnly === undefined
+        ? graduateApplication(app.id)
+        : graduateApplication(app.id, { unbindOnly }),
+    onSuccess: (_, unbindOnly) => {
+      if (crossEnvGraduation && unbindOnly) {
+        message.success('已解除当前环境接管绑定，未登记新环境（解除离开）')
+      } else if (crossEnvGraduation) {
+        message.success('毕业完成，本环境已登记为新绑定，其他环境保持不变')
+      } else {
+        message.success('毕业完成，绑定已转移为 GitOps 管理')
+      }
       setGraduateOpen(false)
       void queryClient.invalidateQueries({ queryKey: ['application', app.id] })
     },
@@ -218,7 +231,7 @@ export default function DetailHeader({
             key: 'graduate',
             label: '毕业（归属转移）',
             icon: <SwapOutlined aria-hidden="true" />,
-            onClick: () => setGraduateOpen(true),
+            onClick: openGraduate,
           },
         ]
       : []),
@@ -378,17 +391,27 @@ export default function DetailHeader({
         title={`毕业（归属转移）${app.name}`}
         open={graduateOpen}
         confirmLoading={graduateMutation.isPending}
-        onOk={() => graduateMutation.mutate()}
+        onOk={() => graduateMutation.mutate(crossEnvGraduation ? graduateUnbindOnly : undefined)}
         onCancel={() => setGraduateOpen(false)}
         okText="确认毕业"
         cancelText="取消"
       >
         <p>毕业后该应用的 GitOps 资源（ArgoCD Application、模板仓 values）从接管批次转入应用生命周期管理：</p>
         {crossEnvGraduation ? (
-          <p>
-            该应用已有毕业绑定环境，本次为跨环境毕业：仅解除当前接管环境的绑定，既有毕业绑定保持不变；
-            新增环境后续发布走标准命名（应用名-环境名）。
-          </p>
+          <>
+            <Typography.Text type="warning" style={{ display: 'block', margin: '8px 0' }}>
+              该应用已有毕业绑定环境，本次为跨环境毕业。默认「转正保留」会把当前接管环境登记为该应用的新绑定，
+              其他环境不会消失；选择「解除离开」则仅解除当前接管、不登记新环境（旧行为，本环境绑定将丢失）。
+            </Typography.Text>
+            <Radio.Group
+              value={graduateUnbindOnly}
+              onChange={(e) => setGraduateUnbindOnly(e.target.value)}
+              style={{ marginBottom: 8 }}
+            >
+              <Radio value={false}>转正保留（推荐）：登记本环境，其他环境不变</Radio>
+              <Radio value={true}>解除离开：仅解除本环境接管，不登记新绑定</Radio>
+            </Radio.Group>
+          </>
         ) : null}
         <ul style={{ paddingLeft: 20, margin: '8px 0' }}>
           <li>后续发布、回滚、删除走应用自身流程，接管批次整批回滚不再触碰该应用</li>

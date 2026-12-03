@@ -105,9 +105,15 @@ export async function deleteApplication(id: string, historical?: { confirmation:
   })
 }
 
-// 毕业手动入口：接管登记的绑定转移为 GitOps（批次 A），ArgoCD/模板仓资源归应用生命周期
-export async function graduateApplication(id: string): Promise<void> {
-  await client.post(`/v1/applications/${id}/graduate`)
+// 毕业手动入口：接管登记的绑定转移为 GitOps（批次 A），ArgoCD/模板仓资源归应用生命周期。
+// 跨环境已毕业应用再次毕业时：默认转正保留（unbindOnly=false，登记本环境绑定、不丢环境）；
+// 显式 unbindOnly=true 走「解除离开」（旧行为，清空 takeover 不登记新绑定）。
+export async function graduateApplication(
+  id: string,
+  opts?: { unbindOnly?: boolean },
+): Promise<void> {
+  const body = opts?.unbindOnly === undefined ? undefined : { unbind_only: opts.unbindOnly }
+  await client.post(`/v1/applications/${id}/graduate`, body)
 }
 
 export interface ManagedArgoApp {
