@@ -336,6 +336,11 @@ func deleteApplicationTx(tx *gorm.DB, app *model.Application) error {
 	} else if result.RowsAffected != 1 {
 		return errx.NotFound("应用不存在")
 	}
+	// 按环境绑定行随应用一并软删：避免孤儿绑定残留（环境占用判定/位置展示引用本表），
+	// 也防止应用重建时 (application_id, environment_id) 唯一索引冲突
+	if err := tx.Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{}).Error; err != nil {
+		return err
+	}
 	if err := tx.Delete(&model.ApplicationMember{}, "application_id = ?", app.ID).Error; err != nil {
 		return err
 	}
