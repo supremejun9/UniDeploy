@@ -1,6 +1,6 @@
 # UniDeploy 平台全景快照
 
-> **快照版本**：v2.0（基于 2026-11-16 代码库状态，分支 `xueyanjun` @ `7ec656d0`）
+> **快照版本**：v2.1（基于 2026-12-03 代码库状态，`master @ 886c42f3`（v1.3.0-rc.10））
 > **生成方式**：从代码库反向统计（不依赖历史文档），逐项核对模块/迁移/端点/指标/CI/测试
 > **用途**：给新人和评审一个「平台现在长什么样」的准确全景；细粒度设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，逐项门槛见 [PRODUCTION_READINESS_PLAN.md](PRODUCTION_READINESS_PLAN.md)
 
@@ -8,19 +8,19 @@
 
 | 维度 | 数值 |
 |---|---|
-| 后端 Go 文件 / 行数 | 463 / 106,582 |
+| 后端 Go 文件 / 行数 | 496 / 125,543（含测试） |
 | 后端内部模块（internal/） | 31 |
-| 通用库（pkg/） | 9（crypto / database / errx / jwtx / logger / response / rt / safego + database 迁移器） |
-| SQL 迁移 | 54 个（0001～0055，缺 0050 编号，`embed.go` 内嵌） |
-| API 路由注册 | 159 条（`/api/v1`，Gin） |
-| handler 文件 | 27 |
+| 通用库（pkg/） | 8（crypto / database（含迁移器）/ errx / jwtx / logger / response / rt / safego） |
+| SQL 迁移 | 67 个（0001～0068，缺 0050 编号，`embed.go` 内嵌） |
+| API 路由注册 | 168 条（`/api/v1`，Gin） |
+| handler 文件 | 28 |
 | DAG 执行器 | 7（shell / git_clone / buildkit / argocd_deploy / ssh_deploy / notify / approval） |
 | Leader 周期任务 | 13（见 §5） |
 | Prometheus 指标 | 30 个 `unideploy_*`（见 §6） |
-| 前端 TS/TSX 文件 / 行数 | 225 / 36,817 |
+| 前端 TS/TSX 文件 / 行数 | 237 / 41,825 |
 | 前端页面（pages/） | 27 |
-| 前端组件测试 | 76 文件 / 551 用例（Vitest） |
-| 后端测试 | 44 包默认并行全绿（integration 335.9s）+ e2e 12.3s（2026-11-16 基线） |
+| 前端组件测试 | 82 文件 / 634 用例（4 跳过；Vitest，2026-12-03 基线） |
+| 后端测试 | 46 包默认并行全绿（2026-12-03 复核；integration 335.9s / e2e 12.3s 为 2026-11-16 基线） |
 | CI Job | backend / frontend / e2e / config-scan / build-images（5 个） |
 | 部署形态 | Docker Compose（8 服务）· K8s Kustomize（base + dev/prod overlay）· 原生 systemd |
 | Helm 模板种子 | 4 套（java-springboot / go-generic / node-generic / generic） |
@@ -32,12 +32,12 @@
 | 应用部署（ArgoCD GitOps） | Application 创建/更新、5s 轮询 + Webhook + reconciler 三入口统一目标镜像判定（spec tag ∧ live images） | ✅ |
 | 回滚 | 先落库 `rollback_from` 新记录再执行；回滚可独立要求审批 | ✅ |
 | 部署审批 | 单/多级审批链（any/all）、超时过期、终态守卫（ensureDecidable）、悬挂审批单清理器 | ✅ |
-| 存量应用接管 | 只读扫描 → values 反推 → 渲染一致性校验 → GitLab 原子写入 → ArgoCD 纳管；批量/重试/回滚 | ✅ |
+| 存量应用接管 | 只读扫描 → values 反推 → 渲染一致性校验 → GitLab 原子写入 → ArgoCD 纳管；批量/重试/回滚；占用判定与挂靠守卫按环境绑定表（4a512b36） | ✅ |
 | 流水线（三引擎） | jenkins / native（单节点）/ dag（可视化编排，7 种节点、并行分支、变量优先级） | ✅ |
 | DAG 可靠性 | 运行定义冻结（0052）、租约单执行者 + fencing（0053）、argocd_deploy 幂等键（0054） | ✅ |
-| 构建凭证 | 应用流水线级绑定，保存/执行期同源校验；触发入参不可注入 | ✅（环境级隔离未达成） |
+| 构建凭证 | 应用流水线级绑定，保存/执行期同源校验；触发入参不可注入；构建配置（镜像仓库/Dockerfile）按环境隔离（bb031384） | ✅ |
 | 制品库 | 仓库/制品 CRUD、SHA256 校验、S3/local 双后端、删除同事务软删收敛、墓碑 GC、用量导出 | ✅ |
-| 多环境 | kubeconfig/ArgoCD Token 加密落库、连通性测试、显式 `is_production` 门禁（无名称推断） | ✅ |
+| 多环境 | kubeconfig/ArgoCD Token 加密落库、连通性测试、显式 `is_production` 门禁（无名称推断）；GitOps 绑定按环境独立成行（0068），毕业不消失 | ✅ |
 | 认证 | 账号密码 / LDAP（集成级 fake 测试）/ OAuth2（issuer+subject 绑定）/ 个人 API Token（SHA256） | ✅ |
 | 会话 | 短效 JWT + jti 吊销（登出即 401、续期轮换）、WS 一次性票据、Redis 故障 fail-closed | ✅ |
 | 审计 | 可靠 outbox（0055）：同步入队、dedupe 幂等投递、退避补派、积压/终态 failed 指标 | ✅ |
@@ -80,6 +80,7 @@
 | 0042–0044 | DAG 数据模型、节点归档、流水线审批 |
 | 0045–0049 | platform_events/部署/接管性能索引、审批 order 校验 |
 | 0051–0055 | OAuth 身份绑定（0050 缺号）、DAG 快照冻结、运行租约、部署幂等键、审计 outbox |
+| 0056–0068 | 构建模板、接管毕业/操作状态、部署目标、构建镜像预留（+catchup）、应用删除、生命周期重试、接管登记评审、流水线审批尝试、环境级构建配置、节点外部引用索引、按环境 GitOps 绑定（0068） |
 
 迁移统一由内嵌 SQL 迁移器执行（advisory lock 串行化），GORM AutoMigrate 仅用于测试建库与漂移门禁比对。
 
@@ -113,7 +114,7 @@
 | Job | 内容 |
 |---|---|
 | backend | gofmt / golangci-lint / vet / govulncheck / trivy fs / `-race` 默认并行全量测试（每包独立 schema）/ 漂移比对 |
-| frontend | eslint / tsc / vitest（551 例 + 覆盖率门禁）/ build |
+| frontend | eslint / tsc / vitest（634 例 + 覆盖率门禁）/ build |
 | e2e | 后端 e2e 冒烟（登录→构建→审批→部署→回滚）——发布门禁依赖 |
 | config-scan | `kubeconform -strict`（全 overlay + 未知字段负向样例）/ promtool check（14+5 规则）/ 备份脚本 22 项回归 |
 | build-images | `main` 分支且 E2E 门禁通过后构建推送 GHCR（backend/frontend） |

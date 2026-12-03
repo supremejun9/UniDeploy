@@ -34,7 +34,7 @@
 
 | config 字段 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `source` | string | ❌ | `git` | `git`＝原生克隆流水线仓；`upstream`＝消费上游 `WORKSPACE_REF` 压缩包（[buildkit.go:65-79](../backend/internal/pipeline/executors/buildkit.go#L65)） |
+| `source` | string | ❌ | `git` | `git`＝原生克隆流水线仓；`upstream`＝消费上游 `WORKSPACE_REF` 压缩包（[buildkit.go:65-79](../backend/internal/pipeline/executors/buildkit.go#L65)）。画布节点库新建的节点默认 `upstream`（b45cac2f）；存量节点空值仍按 `git` 执行，编辑时请注意下拉回退值 |
 | `image_tag` | string | ❌ | 触发参数/应用配置推导 | 显式注入 `TAG` 参数决定产物 tag（[buildkit.go:109-114](../backend/internal/pipeline/executors/buildkit.go#L109)） |
 | `base_image` | string | ❌ | Dockerfile 自带 `FROM` | 编译镜像（编译底座，系统设置 → 基础镜像库中选）；注入 build-arg `BUILD_BASE_IMAGE`，要求 Dockerfile 编译阶段首行为 `FROM ${BUILD_BASE_IMAGE}`；节点值覆盖流水线级 `NativeConfig["base_image"]`（[buildkit.go:84-106](../backend/internal/pipeline/executors/buildkit.go#L84)） |
 | `runtime_base_image` | string | ❌ | Dockerfile 自带 `FROM` | 运行镜像（运行底座，数据源同上）；注入 build-arg `RUNTIME_BASE_IMAGE`，要求 Dockerfile 运行阶段首行为 `FROM ${RUNTIME_BASE_IMAGE}`；节点值覆盖流水线级 `NativeConfig["runtime_base_image"]`。多阶段构建中与 `base_image` 分别控制编译/运行两个阶段，最终推送到 Harbor 的是运行阶段镜像 |
@@ -53,6 +53,7 @@
 | `force` | string | ❌ | `false` | `true`/`false`；`true` 表示编排者已确认接管迁移首部署的工作负载差异（等价人工部署 40901 确认后重提交），其他取值节点报配置错误 |
 
 - 部署记录幂等：凭幂等键 `dag:<node_run_id>:<attempt>` 查回原记录；恢复重放复用 `ResumeRef`，**不产生第二条发布**。
+- 画布上下文锁定（b45cac2f）：从应用详情环境页签进入编排画布（URL 带 `app_name`/`env_id`）时，`app_name`/`env_name` 强制为当前应用与进入环境且不可编辑（从 uat 进入只能发 uat）；从运行记录等无环境上下文的入口进入时保持可编辑。
 - 仓库一致性守卫：上游 `IMAGE_REF` 的仓库段与部署配置 values 主容器镜像仓库不一致时**拒绝受理**（只改 `image.tag` 会沿用旧仓库部署到非本次构建的镜像）；请先在部署配置对齐 `image.repository` 再重跑。
 - **产出**：`DEPLOYMENT_ID`（部署记录 ID，下游/审计引用）。
 
