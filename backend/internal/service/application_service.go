@@ -396,9 +396,10 @@ func (s *ApplicationService) List(ctx context.Context, filter repository.Applica
 	}, nil
 }
 
-// ListDeploymentLocationOptions 应用部署位置筛选选项（应用管理下拉数据源）
-func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) (*repository.DeploymentLocationOptions, error) {
-	return s.apps.ListDeploymentLocationOptions(ctx, memberUserID, memberIsAdmin)
+// ListDeploymentLocationOptions 应用部署位置筛选选项（应用管理下拉数据源）；
+// environmentID 非空时命名空间选项只取该环境的部署位置（首页环境→命名空间级联）
+func (s *ApplicationService) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool, environmentID string) (*repository.DeploymentLocationOptions, error) {
+	return s.apps.ListDeploymentLocationOptions(ctx, memberUserID, memberIsAdmin, environmentID)
 }
 
 // ListOptions 应用下拉选项（批次 3.8）：权限过滤与列表接口一致

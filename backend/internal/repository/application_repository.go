@@ -196,11 +196,15 @@ type EnvironmentOption struct {
 	Name string `json:"name"`
 }
 
-func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool) (*DeploymentLocationOptions, error) {
+func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Context, memberUserID string, memberIsAdmin bool, environmentID string) (*DeploymentLocationOptions, error) {
 	query := r.db.WithContext(ctx).Model(&model.Application{}).
 		Select("DISTINCT e.id, e.name, loc.namespace").
 		Joins(applicationLocationsJoin).
 		Joins("JOIN environments e ON e.id::text = loc.environment_id AND e.deleted_at IS NULL")
+	// 应用管理首页环境→命名空间级联：选定环境后命名空间选项只取该环境的部署位置
+	if environmentID != "" {
+		query = query.Where("loc.environment_id = ?", environmentID)
+	}
 	if memberUserID != "" && !memberIsAdmin {
 		query = query.Where("EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = applications.id AND m.user_id = ? AND m.deleted_at IS NULL)", memberUserID)
 	}

@@ -279,7 +279,7 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}) {
 			t.Fatalf("删除环境后仍保留历史显示: %+v", withHistory.DeploymentLocations)
 		}
-		opts, err := r.ListDeploymentLocationOptions(ctx, "", true)
+		opts, err := r.ListDeploymentLocationOptions(ctx, "", true, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,7 +291,7 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 	})
 
 	t.Run("筛选选项", func(t *testing.T) {
-		opts, err := r.ListDeploymentLocationOptions(ctx, "", false)
+		opts, err := r.ListDeploymentLocationOptions(ctx, "", false, "")
 		if err != nil {
 			t.Fatalf("选项查询失败: %v", err)
 		}
@@ -351,7 +351,7 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 
 		// 非成员用户:仅见成员应用(normalApp)的环境与命名空间,
 		// 无成员应用的部署位置(solo)与接管绑定(boundApp)均不可见
-		opts, err := r.ListDeploymentLocationOptions(ctx, memberUserID, false)
+		opts, err := r.ListDeploymentLocationOptions(ctx, memberUserID, false, "")
 		if err != nil {
 			t.Fatalf("member 视角选项查询失败: %v", err)
 		}
@@ -366,7 +366,7 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		}
 
 		// admin 视角:全量可见
-		adminOpts, err := r.ListDeploymentLocationOptions(ctx, memberUserID, true)
+		adminOpts, err := r.ListDeploymentLocationOptions(ctx, memberUserID, true, "")
 		if err != nil {
 			t.Fatalf("admin 视角选项查询失败: %v", err)
 		}
@@ -388,7 +388,7 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		if err != nil || res.Total != 0 {
 			t.Fatalf("软删成员不再看到应用: %+v (%v)", res, err)
 		}
-		opts, err = r.ListDeploymentLocationOptions(ctx, memberUserID, false)
+		opts, err = r.ListDeploymentLocationOptions(ctx, memberUserID, false, "")
 		if err != nil || len(opts.Environments) != 0 || len(opts.Namespaces) != 0 {
 			t.Fatalf("软删成员不再看到下拉选项: %+v (%v)", opts, err)
 		}

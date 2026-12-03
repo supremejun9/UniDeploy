@@ -37,6 +37,7 @@ import {
   savePipelineNodes,
   triggerPipelineBuild,
 } from '../../../api/pipelines'
+import { listEnvironments } from '../../../api/environments'
 import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
 import { checkStageConnection, loadStageModel, toSavePayload, COL_WIDTH, xOfStage, type StageModel } from './stageModel'
@@ -72,6 +73,10 @@ export function extractNodeFromWarning(w: string): string | null {
 export interface PipelineEditorProps {
   pipelineId: string
   applicationName?: string
+  /** 写死 argocd_deploy 目标应用：当前流水线所属应用（从应用详情进入时由宿主传入） */
+  fixedAppName?: string
+  /** 写死 argocd_deploy 目标环境：进入流水线的环境页签 ID，编辑器内解析为环境名 */
+  fixedEnvId?: string
   onBack?: () => void
   /** dirty 状态上抛：宿主页据此做路由离开拦截（useBlocker） */
   onDirtyChange?: (dirty: boolean) => void
@@ -90,6 +95,8 @@ export interface PipelineEditorProps {
 function EditorInner({
   pipelineId,
   applicationName,
+  fixedAppName,
+  fixedEnvId,
   onBack,
   onDirtyChange,
   onTriggered,
@@ -120,6 +127,17 @@ function EditorInner({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
+
+  // 写死目标环境：把进入时的环境页签 ID 解析为环境名，传给属性面板锁定 deploy 节点目标
+  const fixedEnvQuery = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled: !!fixedEnvId,
+    staleTime: 60_000,
+  })
+  const fixedEnvName = fixedEnvId
+    ? fixedEnvQuery.data?.find((e) => e.id === fixedEnvId)?.name
+    : undefined
 
   // After initialization the canvas owns the draft, even if the query cache changes.
   useEffect(() => {
@@ -373,6 +391,8 @@ function EditorInner({
     <PropertiesPanel
       selected={selected ?? null}
       pipelineId={pipelineId}
+      fixedAppName={fixedAppName}
+      fixedEnvName={fixedEnvName}
       onChange={(patch) => {
         if (!flow.selectedId) return
         flow.updateNode(flow.selectedId, {
