@@ -32,6 +32,8 @@ interface DetailHeaderProps {
   syncDisabled: boolean
   onOpenLogs: () => void
   latestDeployment?: DeploymentRecord | null
+  /** 切换环境后的占位数据：仍展示上一环境记录，但标注陈旧并禁用回滚等操作 */
+  dataStale?: boolean
 }
 
 // 白色圆角卡片承载的页头：
@@ -103,6 +105,7 @@ export default function DetailHeader({
   syncDisabled,
   onOpenLogs,
   latestDeployment,
+  dataStale,
 }: DetailHeaderProps) {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -110,7 +113,14 @@ export default function DetailHeader({
   const canSync = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   const locations = app.deployment_locations ?? []
-  const binding = app.takeover ?? app.gitops
+  // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
+  const binding = environmentId
+    ? app.takeover?.environment_id === environmentId
+      ? app.takeover
+      : app.gitops?.environment_id === environmentId
+        ? app.gitops
+        : undefined
+    : (app.takeover ?? app.gitops)
   // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境
   const envPills = (() => {
     const map = new Map<string, string>()
@@ -149,7 +159,7 @@ export default function DetailHeader({
   // ··· 菜单：回滚最近一次部署（弹原因确认）；重启待后端端点补充后再加入
   const [rollbackOpen, setRollbackOpen] = useState(false)
   const [rollbackForm] = Form.useForm<{ reason: string }>()
-  const canRollback = canSync && !!latestDeployment
+  const canRollback = canSync && !!latestDeployment && !dataStale
   const rollbackMutation = useMutation({
     mutationFn: (reason: string) => rollbackDeployment(latestDeployment!.id, reason),
     onSuccess: () => {
@@ -167,7 +177,9 @@ export default function DetailHeader({
   const isTakeoverRegistered =
     app.takeover?.status === 'registered' &&
     (!environmentId || app.takeover.environment_id === environmentId)
-  const isTakeoverRolledBack = app.takeover?.status === 'rolled_back'
+  const isTakeoverRolledBack =
+    app.takeover?.status === 'rolled_back' &&
+    (!environmentId || app.takeover.environment_id === environmentId)
   const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const members = useQuery({
     queryKey: ['application-members', app.id, user?.id],
@@ -302,6 +314,14 @@ export default function DetailHeader({
                 {latestDeployment.image_tag}
               </Typography.Text>
             </Typography.Text>
+            {dataStale ? (
+              <span
+                style={{ ...pillStyle(colors.warning, hexToRgba(colors.warning, 0.08)), cursor: 'default' }}
+                title="正在切换环境，以下为上一环境的最近部署"
+              >
+                更新中
+              </span>
+            ) : null}
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
               最近发布{' '}
               <RelativeTime

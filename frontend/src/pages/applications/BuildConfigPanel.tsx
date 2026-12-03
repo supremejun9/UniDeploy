@@ -15,10 +15,13 @@ export default function BuildConfigPanel({
   app,
   environmentId,
   environmentName,
+  onDirtyChange,
 }: {
   app: Application
   environmentId?: string
   environmentName?: string
+  /** 表单脏状态上抛：切换环境/tab 前确认，避免静默丢弃未保存配置 */
+  onDirtyChange?: (dirty: boolean) => void
 }) {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -26,6 +29,12 @@ export default function BuildConfigPanel({
   const permitted = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const [form] = Form.useForm()
   const [editing, setEditing] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
+  // 面板卸载（切环境/tab）时清除父级脏标记，避免残留误提示
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
   const query = useQuery({
     queryKey: ['application-build-config', user?.id, app.id, environmentId ?? ''],
     queryFn: () => getApplicationBuildConfig(app.id, environmentId!),
@@ -46,6 +55,7 @@ export default function BuildConfigPanel({
         build_template_params: cfg.build_template_params || {},
         dockerfile_inline: cfg.dockerfile_inline,
       })
+      setDirty(false)
     }
   }, [cfg, form])
   const mutation = useMutation({
@@ -65,6 +75,7 @@ export default function BuildConfigPanel({
     },
     onSuccess: (saved) => {
       setEditing(false)
+      setDirty(false)
       queryClient.setQueryData(
         ['application-build-config', user?.id, app.id, environmentId ?? ''],
         saved,
@@ -141,6 +152,7 @@ export default function BuildConfigPanel({
               onClick={() => {
                 mutation.reset()
                 setEditing(true)
+                setDirty(false)
               }}
             >
               编辑本环境构建配置
@@ -151,7 +163,7 @@ export default function BuildConfigPanel({
           ) : null}
         </>
       ) : (
-        <Form form={form} layout="vertical" disabled={mutation.isPending}>
+        <Form form={form} layout="vertical" disabled={mutation.isPending} onValuesChange={() => setDirty(true)}>
           <RegistryRepoFields form={form} />
           <DockerfileSourceFields form={form} />
           <Space wrap>
@@ -177,6 +189,7 @@ export default function BuildConfigPanel({
                     title: '放弃未保存的修改？',
                     onOk: () => {
                       setEditing(false)
+                      setDirty(false)
                       if (cfg) form.resetFields()
                     },
                   })

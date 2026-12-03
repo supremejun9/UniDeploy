@@ -36,6 +36,7 @@ export default function ApplicationDetailPage() {
   const user = useAuthStore((s) => s.user)
   // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
   const [deployDraftDirty, setDeployDraftDirty] = useState(false)
+  const [buildDraftDirty, setBuildDraftDirty] = useState(false)
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
@@ -139,8 +140,8 @@ export default function ApplicationDetailPage() {
         page: 1,
         page_size: 50,
       }),
-    // 首帧 activeEnvId 尚未解析时不发全量（all）请求，避免多环境应用先拉全量再按环境重拉
-    enabled: !!id && !!activeEnvId,
+    // 等应用数据就绪再发起：多环境应用避免先拉全量；无任何环境的边缘应用仍可加载全部记录
+    enabled: !!id && !!app,
     // 切环境换 queryKey 时保留上一环境数据，避免页头镜像/健康徽标、最近部署
     // 与部署历史在请求返回前闪空；操作类（同步）在占位期禁用，防止误操作旧环境
     placeholderData: keepPreviousData,
@@ -161,6 +162,8 @@ export default function ApplicationDetailPage() {
 
   const envDeployments = deploymentsQuery.data?.items ?? []
   const envLatestDeployment = envDeployments[0] ?? null
+  // R5 占位窗口：切环境换 key 时这里仍是上一环境数据，展示需标注陈旧，操作需禁用
+  const deploymentsStale = deploymentsQuery.isPlaceholderData
 
   // 告警横幅只点名当前环境的异常 Pod，无本环境运行态时不传 pods 避免跨环境误报
   const envPods = useMemo(() => {
@@ -174,7 +177,8 @@ export default function ApplicationDetailPage() {
   const argocdStatusQuery = useQuery({
     queryKey: ['application-argocd-status', activeEnvId ?? 'all', envLatestDeployment?.id],
     queryFn: () => getDeploymentStatus(envLatestDeployment!.id),
-    enabled: !!envLatestDeployment?.id,
+    // 占位期 dep id 属于上一环境，不能按它拉 ArgoCD 状态（否则徽标误标新环境）
+    enabled: !!envLatestDeployment?.id && !deploymentsStale,
     refetchInterval: 30000,
   })
 
@@ -186,29 +190,36 @@ export default function ApplicationDetailPage() {
       mutate(next)
       return next
     }, opts)
-  const onOpenLogs = () => updateParams((p) => p.set('tab', 'pods'))
-  const onOpenArtifacts = () => updateParams((p) => p.set('tab', 'artifacts'))
-  const onOpenDeployments = () => updateParams((p) => p.set('tab', 'deployments'))
-  // 离开部署配置（切环境/切 tab）前确认：面板随 key 卸载，未保存内容会直接丢失
-  const confirmDiscardDeployDraft = (action: () => void) => {
-    if (!deployDraftDirty) {
+  // 离开部署/构建配置（切环境/切 tab/快捷跳转）前确认：面板随 key 卸载，未保存内容会直接丢失
+  const confirmDiscardDrafts = (action: () => void) => {
+    if (!deployDraftDirty && !buildDraftDirty) {
       action()
       return
     }
+    const kinds = [deployDraftDirty ? '部署配置' : '', buildDraftDirty ? '构建配置' : '']
+      .filter(Boolean)
+      .join('与')
     Modal.confirm({
-      title: '有未保存的部署配置修改',
-      content: '离开当前环境将丢弃未保存的 values 修改，确定继续吗？',
+      title: `有未保存的${kinds}修改`,
+      content: '离开当前环境将丢弃未保存的修改，确定继续吗？',
       okText: '放弃并离开',
       cancelText: '继续编辑',
       onOk: () => {
         setDeployDraftDirty(false)
+        setBuildDraftDirty(false)
         action()
       },
     })
   }
+  // 快捷跳转同样走草稿确认，避免页头「控制台日志」/横幅按钮旁路 dirty guard
+  const onOpenLogs = () => confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'pods')))
+  const onOpenArtifacts = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'artifacts')))
+  const onOpenDeployments = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'deployments')))
   const onSwitchEnv = (envId: string) => {
     if (envId === activeEnvId) return
-    confirmDiscardDeployDraft(() =>
+    confirmDiscardDrafts(() =>
       updateParams((p) => {
         if (envId === defaultEnvId) p.delete('env')
         else p.set('env', envId)
@@ -222,7 +233,7 @@ export default function ApplicationDetailPage() {
         if (key === 'overview') p.delete('tab')
         else p.set('tab', key)
       })
-    if (tab === 'deployconf') confirmDiscardDeployDraft(apply)
+    if (deployDraftDirty || buildDraftDirty) confirmDiscardDrafts(apply)
     else apply()
   }
 
@@ -338,6 +349,7 @@ export default function ApplicationDetailPage() {
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={envArgocdUrl}
         latestDeployment={envLatestDeployment}
+        dataStale={deploymentsStale}
         onSync={onSync}
         syncing={syncMutation.isPending}
         syncDisabled={syncDisabled}
@@ -373,7 +385,7 @@ export default function ApplicationDetailPage() {
         loading={runtimeQuery.isLoading}
         pods={envPods}
         argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
-        deploymentId={envLatestDeployment?.id}
+        deploymentId={deploymentsStale ? undefined : envLatestDeployment?.id}
         onOpenPods={onOpenLogs}
         onOpenArtifacts={onOpenArtifacts}
         onSync={onSync}
@@ -460,8 +472,12 @@ export default function ApplicationDetailPage() {
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
           deploymentsTotal: deploymentsQuery.data?.total,
+          deploymentsStale,
+          deploymentsError: deploymentsQuery.isError,
+          onRetryDeployments: () => void deploymentsQuery.refetch(),
           onOpenDeployments,
           onDeployDraftDirtyChange: setDeployDraftDirty,
+          onBuildDraftDirtyChange: setBuildDraftDirty,
         })
         const firstShared = items.findIndex((t) => t.shared)
         return (
@@ -554,10 +570,17 @@ interface TabItemsInput {
   deploymentsLoading: boolean
   /** 当前环境部署记录总数（用于「展示最近 N 条 / 共 M 条」） */
   deploymentsTotal?: number
+  /** 环境切换占位期：记录仍属上一环境，需标注并禁用相关操作 */
+  deploymentsStale?: boolean
+  /** 部署记录加载失败：展示错误态而非空态 */
+  deploymentsError?: boolean
+  onRetryDeployments?: () => void
   /** 概览「最近部署」跳转部署历史 tab */
   onOpenDeployments: () => void
   /** 部署配置面板脏状态上抛：离开前确认未保存草稿 */
   onDeployDraftDirtyChange: (dirty: boolean) => void
+  /** 构建配置面板脏状态上抛：切换环境/tab 前确认 */
+  onBuildDraftDirtyChange: (dirty: boolean) => void
 }
 
 // 应用级共享小徽标：标注该 tab 不随环境选项卡切换
@@ -608,8 +631,12 @@ function tabItems({
   runtimeUpdatedAt,
   deploymentsLoading,
   deploymentsTotal,
+  deploymentsStale,
+  deploymentsError,
+  onRetryDeployments,
   onOpenDeployments,
   onDeployDraftDirtyChange,
+  onBuildDraftDirtyChange,
 }: TabItemsInput): TabItem[] {
   // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
   const podsLabel = (
@@ -635,14 +662,19 @@ function tabItems({
             <ExpectedVsActualCard
               app={app}
               rows={envRows}
-              latestDeployment={envLatestDeployment}
+              // 占位期最近部署属于上一环境，期望镜像不能取它，否则对比表误标
+              latestDeployment={deploymentsStale ? null : envLatestDeployment}
               pods={pods}
               expectedConfig={expectedConfig}
               loading={runtimeLoading}
               updatedAt={runtimeUpdatedAt}
             />
             {/* 补充卡：最近部署摘要，与右列高度均衡 */}
-            <RecentDeploymentsCard records={envDeployments} onOpenAll={onOpenDeployments} />
+            <RecentDeploymentsCard
+              records={envDeployments}
+              stale={deploymentsStale}
+              onOpenAll={onOpenDeployments}
+            />
           </div>
           <div className="ud-overview-col">
             {/* 辅卡：本环境 GitOps 绑定；values 编辑在环境区「部署配置」tab */}
@@ -665,6 +697,9 @@ function tabItems({
             total={deploymentsTotal}
             loading={deploymentsLoading}
             environmentId={activeEnvId}
+            error={deploymentsError}
+            onRetry={onRetryDeployments}
+            stale={deploymentsStale}
           />
         </GlassCard>
       ),
@@ -698,6 +733,7 @@ function tabItems({
               app={app}
               environmentId={activeEnvId}
               environmentName={activeEnvName}
+              onDirtyChange={onBuildDraftDirtyChange}
             />
           </GlassCard>
         ) : null,

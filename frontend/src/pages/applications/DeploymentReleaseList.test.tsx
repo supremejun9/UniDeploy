@@ -38,12 +38,20 @@ function makeRecord(patch: Partial<DeploymentRecord>): DeploymentRecord {
   }
 }
 
-function renderList(records: DeploymentRecord[]) {
+function renderList(
+  records: DeploymentRecord[],
+  extra: Partial<{
+    total: number
+    error: boolean
+    onRetry: () => void
+    stale: boolean
+  }> = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <DeploymentReleaseList records={records} loading={false} />
+        <DeploymentReleaseList records={records} loading={false} {...extra} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -68,6 +76,31 @@ describe('应用详情部署历史 Tab', () => {
     renderList([makeRecord({ status: 'failed', description: 'ImagePullBackOff', duration_seconds: 45 })])
     expect(screen.getByText(/原因：ImagePullBackOff/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /重试/ })).toBeInTheDocument()
+  })
+
+  it('服务端总数大于当前页时提示只展示最近 N 条', () => {
+    renderList([makeRecord({}), makeRecord({ id: 'd2' })], { total: 12 })
+    expect(screen.getByText('共 12 条，展示最近 2 条')).toBeInTheDocument()
+  })
+
+  it('总数未超过当前页时展示完整计数', () => {
+    renderList([makeRecord({}), makeRecord({ id: 'd2' })], { total: 2 })
+    expect(screen.getByText('共 2 条')).toBeInTheDocument()
+  })
+
+  it('加载失败展示错误与重试，不伪装成空记录', async () => {
+    const user = (await import('@testing-library/user-event')).default
+    const onRetry = vi.fn()
+    renderList([], { error: true, onRetry })
+    expect(screen.getByText('部署记录加载失败')).toBeInTheDocument()
+    expect(screen.queryByText('该应用还没有部署记录')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /重\s?试/ }))
+    expect(onRetry).toHaveBeenCalled()
+  })
+
+  it('占位数据标注上一环境', () => {
+    renderList([makeRecord({})], { stale: true })
+    expect(screen.getByText(/切换环境中，以下为上一环境数据/)).toBeInTheDocument()
   })
 
   it('回滚确认弹窗提交原因后调用 rollbackDeployment', async () => {

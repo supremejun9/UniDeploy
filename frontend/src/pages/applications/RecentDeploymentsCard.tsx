@@ -7,20 +7,27 @@ import { ui } from '../../theme/tokens'
 
 interface RecentDeploymentsCardProps {
   records: DeploymentRecord[]
+  /** 环境切换占位期：记录属于上一环境，需标注 */
+  stale?: boolean
   /** 跳转部署历史 tab（行点击与「查看全部」共用） */
   onOpenAll: () => void
 }
 
 /** 环境概览左列「最近部署」：当前环境最近 3 条记录摘要（状态/tag/操作人/时间），平衡左右列高度 */
-export default function RecentDeploymentsCard({ records, onOpenAll }: RecentDeploymentsCardProps) {
+export default function RecentDeploymentsCard({ records, stale, onOpenAll }: RecentDeploymentsCardProps) {
   const items = records.slice(0, 3)
   return (
     <GlassCard
       title={<span style={{ fontWeight: 600 }}>最近部署</span>}
       extra={
-        <Button type="link" size="small" style={{ paddingInline: 0 }} onClick={onOpenAll}>
-          查看全部
-        </Button>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          {stale ? (
+            <span style={{ fontSize: 12, color: ui.neutral }}>更新中（上一环境数据）</span>
+          ) : null}
+          <Button type="link" size="small" style={{ paddingInline: 0 }} onClick={onOpenAll}>
+            查看全部
+          </Button>
+        </span>
       }
       styles={{ body: { paddingTop: 8 } }}
     >
