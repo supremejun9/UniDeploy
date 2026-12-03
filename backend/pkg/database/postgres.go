@@ -158,9 +158,9 @@ func AutoMigrate(db *gorm.DB) error {
 	`).Error; err != nil {
 		return err
 	}
-	// 补齐构建记录按环境筛选的关联索引（与 migrations/0067 等价）：
-	// pipeline run 列表按 environment_id 过滤时经 pipeline_run_nodes.external_ref
-	// 关联 deployment_records，该索引避免子查询全表扫描
+	// 补齐构建记录按环境筛选的关联索引：pipeline run 列表按 environment_id 过滤时
+	// 经 pipeline_run_nodes.external_ref 关联 deployment_records，该索引避免子查询全表扫描。
+	// 开发/AutoMigrate 路径用普通建索引（SQLite 兼容）；生产迁移 0067 使用 CONCURRENTLY
 	if err := db.Exec(`
 		CREATE INDEX IF NOT EXISTS idx_pipeline_run_nodes_type_external_ref
 		    ON pipeline_run_nodes (node_type, external_ref)

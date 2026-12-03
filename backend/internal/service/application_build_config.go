@@ -261,8 +261,8 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		refreshUntil := claimUntil
 		renewUntil := time.Now().Add(refreshBudget + appWriteReleaseGrace).Truncate(time.Microsecond)
 		if err := s.apps.RenewExternalWrite(context.WithoutCancel(ctx), app.ID, claimUntil, renewUntil); err != nil {
-			logger.WithCtx(ctx).Warn("延长应用写入领取失败，后台刷新可能超出租约",
-				zap.String("application", app.ID), zap.Error(err))
+			logger.WithCtx(ctx).Warn("延长应用写入领取失败，后台刷新降级执行",
+				zap.String("application", app.ID), zap.Bool("degraded", true), zap.Error(err))
 		} else {
 			refreshUntil = renewUntil
 		}

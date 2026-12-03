@@ -316,6 +316,9 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 					entry.Detail = model.JSONValue{}
 				}
 				entry.Detail["environment_id"] = envID
+			} else {
+				// 非法值不进入审计明细，但保留可观测性，避免无痕丢弃
+				logger.L.Debug("审计 environment_id 非法，已忽略", zap.String("environment_id", envID))
 			}
 		}
 		if extra, ok := c.Get(CtxAuditDetail); ok {

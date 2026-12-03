@@ -185,7 +185,7 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 			}
 			if _, ferr := c.GetFile(ctx, project, envDir, binding.Revision); ferr != nil {
 				if errors.Is(ferr, gitlab.ErrNotFound) {
-					return nil, errx.NotFound("环境 " + env.Name + " 尚无独立 values 文件（apps/" + env.Name + "/" + app.Name + "/values.yaml 不存在）：请先向该环境发起一次部署以自动初始化（首次部署按 chart 默认模板创建），或由管理员在 GitOps 仓库创建该文件")
+					return nil, errx.NotFound("环境 " + env.Name + " 尚无独立 values 文件（apps/" + env.Name + "/" + app.Name + "/values.yaml 不存在）：该文件在创建应用并绑定此环境时自动初始化；请先完成环境绑定，或由管理员在 GitOps 仓库创建该文件")
 				}
 				return nil, valuesGitError(ferr)
 			}
@@ -365,7 +365,7 @@ func (s *ApplicationService) GetValues(ctx context.Context, id, envID string) (*
 		hasProdUnapproved = t.env.IsProduction && !t.env.RequireApproval
 	}
 	if requireApproval {
-		out.ReadOnlyReason = "该环境要求部署审批，请通过现有审批流程修改 GitOps 配置"
+		out.ReadOnlyReason = "该环境要求部署审批，当前不可直接编辑；请通过部署流程变更，或联系管理员调整环境的审批设置"
 	}
 	// 生产环境未开审批时同样不可直写：与 SaveValues 门禁对齐，
 	// 避免 UI 显示可编辑但保存必然失败
