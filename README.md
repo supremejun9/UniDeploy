@@ -113,8 +113,8 @@ UniDeploy/
 │   ├── internal/                 # 业务实现（argocd/jenkins/k8s/registry/gitlab/takeover/
 │   │                             #   eventbus/poller/leader/dashboard/handler/service/
 │   │                             #   repository/model/router/middleware/metrics 等）
-│   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt）
-│   ├── migrations/0001~0055     # 全量建表与变更脚本（幂等；0033+ 为 CONCURRENTLY 索引，漂移门禁测试锁定）
+│   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt/safego）
+│   ├── migrations/0001~0068     # 全量建表与变更脚本（幂等；0033+ 为 CONCURRENTLY 索引，漂移门禁测试锁定）
 │   └── tests/                    # integration（真实 PG + 模拟 K8s/ArgoCD/Jenkins）/ e2e 冒烟
 ├── frontend/                     # React 前端（Vite 构建，src/{api,components,pages,router,stores,types}）
 ├── deploy/                       # 部署全套
@@ -222,9 +222,9 @@ cd frontend && npm run lint && npm test && npm run build
 - 集成测试（`backend/tests/integration`）走完整 HTTP 栈（真实 PG + 模拟 K8s/ArgoCD/Jenkins）
 - schema 漂移门禁：同一模型分别跑 SQL 迁移与 GORM AutoMigrate，逐表比对，漂移即 CI 失败
 - e2e 冒烟（`backend/tests/e2e`）：进程内全链路 登录 → 构建 → 审批 → 部署 → 回滚，纳入发布门禁
-- 前端：Vitest 单测（551 例）+ Playwright 冒烟（`frontend/e2e`）
+- 前端：Vitest 单测（82 文件 / 634 用例）+ Playwright 冒烟（`frontend/e2e`）
 - CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / trivy / `-race` 默认并行测试 / 漂移比对 / 覆盖率门禁 / promtool 与 `kubeconform -strict`（全 overlay + 负向样例）/ 前端 lint+test+build / npm audit 阻断；E2E 门禁通过后 `main` 才构建推送 GHCR 镜像
-- 当前基线（2026-11-16）：后端 44 包默认并行全绿（integration 335.9s）+ e2e 12.3s；前端 551 用例 / tsc / eslint 0 错误
+- 当前基线（2026-12-03）：后端 46 包默认并行全量测试全绿（integration/e2e 耗时以 2026-11-16 基线 335.9s / 12.3s 计）；前端 82 文件 / 634 用例（4 跳过）/ tsc / eslint 0 错误
 
 ## 数据库迁移
 

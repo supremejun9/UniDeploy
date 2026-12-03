@@ -256,13 +256,15 @@ flowchart TD
 
 ## 9. 数据模型（核心 ER）
 
-**图型**：erDiagram。**说明**：核心表关系（省略字段，只画关系）；迁移至 0055（audit outbox）。
+**图型**：erDiagram。**说明**：核心表关系（省略字段，只画关系）；迁移至 0068（含按环境 GitOps 绑定）。
 
 ```mermaid
 erDiagram
     users ||--o{ user_identities : "OAuth issuer+subject 绑定"
     users ||--o{ api_tokens : "个人 Token（SHA256 落库）"
     environments ||--o{ applications : "多环境登记"
+    applications ||--o{ application_gitops_bindings : "应用×环境 GitOps 绑定（0068）"
+    environments ||--o{ application_gitops_bindings : "绑定归属环境（毕业不消失）"
     applications ||--o{ deployment_records : "发布记录"
     deployment_records ||--o{ deployment_events : "事件"
     applications ||--o{ artifacts : "制品（仓库软删同事务收敛）"
@@ -273,7 +275,7 @@ erDiagram
     platform_events ||--o{ event_deliveries : "SSE / Webhook / 通知"
 ```
 
-**关键假设**：`deployment_records.idempotency_key`（0054）唯一索引支撑创建幂等；`pipeline_runs` 租约三列（0053）支撑单执行者；审计/通知 outbox 均带终态 failed 指标与告警。
+**关键假设**：`deployment_records.idempotency_key`（0054）唯一索引支撑创建幂等；`pipeline_runs` 租约三列（0053）支撑单执行者；审计/通知 outbox 均带终态 failed 指标与告警；`application_gitops_bindings`（0068）是 GitOps 配置权威源（应用 × 环境一行，主绑定兜底），毕业 = 绑定保留，仅显式「解除离开」删除本环境绑定。
 
 ## 10. 部署拓扑（K8s）
 
