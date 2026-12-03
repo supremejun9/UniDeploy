@@ -120,11 +120,18 @@ func (r *ApplicationRepository) ReleaseExternalWrite(ctx context.Context, id str
 }
 
 // RenewExternalWrite 延长写入领取：仅在当前租约仍等于 expectedUntil 时更新，
-// 避免覆盖其他副本已重新领取的租约
+// 避免覆盖其他副本已重新领取的租约；未命中说明租约已被接管/释放，按冲突返回
 func (r *ApplicationRepository) RenewExternalWrite(ctx context.Context, id string, expectedUntil, nextUntil time.Time) error {
-	return r.db.WithContext(ctx).Model(&model.Application{}).
+	res := r.db.WithContext(ctx).Model(&model.Application{}).
 		Where("id = ? AND external_write_until = ?", id, expectedUntil).
-		UpdateColumn("external_write_until", nextUntil).Error
+		UpdateColumn("external_write_until", nextUntil)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errx.Conflict("应用写入领取已变化，未延长租约")
+	}
+	return nil
 }
 
 func (r *ApplicationRepository) ApplicationDeletionPlan(ctx context.Context, id string) ([]model.ApplicationDeletionTarget, bool, error) {

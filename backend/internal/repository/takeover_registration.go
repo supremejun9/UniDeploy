@@ -55,7 +55,7 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			// 持有完全相同绑定的视为同批幂等登记，走原校验路径
 			adopted = !created
 		}
-		if created {
+		if created && candidate.ID != "" {
 			// 新建后立即按主键加写锁，消除插入与按名回查之间的并发更新窗口
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 				First(&app, "id = ?", candidate.ID).Error; err != nil {
