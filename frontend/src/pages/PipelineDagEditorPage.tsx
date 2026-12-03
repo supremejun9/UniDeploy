@@ -1,15 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Modal } from 'antd'
-import { useBlocker, useNavigate, useParams } from 'react-router-dom'
+import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import PipelineEditor from '../components/pipeline/editor/PipelineEditor'
 
 /**
  * DAG 编排画布页：React Flow 三栏编辑器，占满内容区高度（MainLayout 面包屑已标识页面）。
  * dirty 时统一拦截离开：返回按钮/路由跳转经 useBlocker（data router）弹确认，
  * 刷新/关页由编辑器内 beforeunload 兜底。
+ *
+ * 应用详情环境页签进入时经 URL 携带 app_name/env_id 上下文：
+ * 编辑器把 deploy 节点目标写死为「当前应用 + 进入时环境」（uat 进入只能发 uat）。
  */
 export default function PipelineDagEditorPage() {
   const { pipelineId } = useParams<{ pipelineId: string }>()
+  const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const [dirty, setDirty] = useState(false)
   const blocker = useBlocker(dirty)
@@ -34,6 +38,8 @@ export default function PipelineDagEditorPage() {
   return (
     <PipelineEditor
       pipelineId={pipelineId}
+      fixedAppName={searchParams.get('app_name') ?? undefined}
+      fixedEnvId={searchParams.get('env_id') ?? undefined}
       onDirtyChange={setDirty}
       onBack={() => navigate(-1)}
       onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}

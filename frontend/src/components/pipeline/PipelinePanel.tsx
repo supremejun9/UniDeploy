@@ -126,6 +126,14 @@ interface PipelinePanelProps {
 
 export default function PipelinePanel({ applicationId, applicationName, environmentId, onDeploy, showHistory = true }: PipelinePanelProps) {
   const navigate = useNavigate()
+  // 编排画布上下文：deploy 节点目标写死为「当前应用 + 进入时环境页签」
+  const editorContext = () => {
+    const sp = new URLSearchParams()
+    if (applicationName) sp.set('app_name', applicationName)
+    if (environmentId) sp.set('env_id', environmentId)
+    const q = sp.toString()
+    return q ? `?${q}` : ''
+  }
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -240,7 +248,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
       if (canvasRedirectRef.current) {
         canvasRedirectRef.current = false
         // 首次配置时闭包里的 pipeline 仍为空，须用保存接口返回的记录
-        navigate(`/pipelines/dag/${saved.id}/edit`)
+        navigate(`/pipelines/dag/${saved.id}/edit${editorContext()}`)
       }
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -475,7 +483,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
             </Button>
           )}
           {pipeline?.provider === 'dag' && canManage && (
-            <Button icon={<PartitionOutlined />} onClick={() => navigate(`/pipelines/dag/${pipeline.id}/edit`)}>
+            <Button icon={<PartitionOutlined />} onClick={() => navigate(`/pipelines/dag/${pipeline.id}/edit${editorContext()}`)}>
               编排画布
             </Button>
           )}

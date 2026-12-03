@@ -188,7 +188,7 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 //	@Router			/api/v1/applications/deployment-locations [get]
 func (h *ApplicationHandler) ListDeploymentLocations(c *gin.Context) {
 	user := middleware.GetUser(c)
-	opts, err := h.svc.ListDeploymentLocationOptions(c.Request.Context(), user.ID, user.Role == model.RoleAdmin)
+	opts, err := h.svc.ListDeploymentLocationOptions(c.Request.Context(), user.ID, user.Role == model.RoleAdmin, strings.TrimSpace(c.Query("environment_id")))
 	if err != nil {
 		response.Fail(c, err)
 		return

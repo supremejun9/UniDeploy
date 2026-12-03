@@ -117,8 +117,8 @@ describe('应用列表部署环境与命名空间列', () => {
     expect((await screen.findAllByText('未部署')).length).toBeGreaterThanOrEqual(2)
   })
 
-  it('环境选项卡选择后请求携带筛选参数', async () => {
-    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
+  it('环境筛选下拉选择后请求携带筛选参数，命名空间选项按环境级联', async () => {
+    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
     renderPage()
     const user = userEvent.setup()
     // antd Select 以 mousedown 打开下拉，选项渲染在 body 顶层；
@@ -131,11 +131,17 @@ describe('应用列表部署环境与命名空间列', () => {
         candidates[0]
       await user.click(target)
     }
-    await user.click(await screen.findByRole('tab', { name: /prod/ }))
+    // 旧首页环境下划线选项卡已移除，环境筛选收敛进工具栏下拉
+    expect(screen.queryByRole('tab', { name: /全部环境/ })).not.toBeInTheDocument()
+    await pick(screen.getByRole('combobox', { name: '按环境筛选' }), 'prod')
     await waitFor(() =>
       expect(listApplications).toHaveBeenCalledWith(
         expect.objectContaining({ environment_id: 'env-2', page: 1 }),
       ),
+    )
+    // 命名空间选项按选定环境级联请求
+    await waitFor(() =>
+      expect(listDeploymentLocationOptions).toHaveBeenLastCalledWith('env-2'),
     )
     await pick(screen.getByRole('combobox', { name: '按命名空间筛选' }), 'ns-takeover')
     await waitFor(() =>

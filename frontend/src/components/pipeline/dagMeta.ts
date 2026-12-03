@@ -53,8 +53,8 @@ export const NODE_TYPE_META: Record<PipelineNodeType, NodeTypeMeta> = {
     label: '镜像构建 (BuildKit)',
     icon: ToolOutlined,
     color: pipelineNodeTypes.buildkit,
-    defaultConfig: { image_tag: '' },
-    hint: '复用流水线 Native 构建链路（凭证取自流水线配置）；source=git 克隆流水线仓库（默认），source=upstream 下载上游 git_clone 产出的工作区压缩包；成功后产出 IMAGE_REF 供下游部署',
+    defaultConfig: { source: 'upstream', image_tag: '' },
+    hint: '复用流水线 Native 构建链路（凭证取自流水线配置）；默认 source=upstream 下载上游 git_clone 产出的工作区压缩包，source=git 可改为克隆流水线仓库；成功后产出 IMAGE_REF 供下游部署',
   },
   argocd_deploy: {
     type: 'argocd_deploy',
@@ -146,7 +146,7 @@ export const PALETTE_GROUPS: Array<{ key: string; title: string; items: PaletteI
     title: '构建与测试',
     items: [
       item({ key: 'git_clone', type: 'git_clone', label: '源码克隆', prefix: 'clone', desc: '拉取 Git 仓库源码', icon: BranchesOutlined, color: pipelineNodeTypes.gitClone, defaultConfig: { ...NODE_TYPE_META.git_clone.defaultConfig }, hint: NODE_TYPE_META.git_clone.hint }),
-      item({ key: 'buildkit', type: 'buildkit', label: '镜像构建 (BuildKit)', prefix: 'buildkit', desc: '多架构容器镜像编译', icon: ToolOutlined, color: pipelineNodeTypes.buildkit, defaultConfig: { image_tag: '' }, hint: NODE_TYPE_META.buildkit.hint }),
+      item({ key: 'buildkit', type: 'buildkit', label: '镜像构建 (BuildKit)', prefix: 'buildkit', desc: '多架构容器镜像编译', icon: ToolOutlined, color: pipelineNodeTypes.buildkit, defaultConfig: { ...NODE_TYPE_META.buildkit.defaultConfig }, hint: NODE_TYPE_META.buildkit.hint }),
       item({
         key: 'unit-test',
         type: 'shell',

@@ -21,6 +21,10 @@ interface PropertiesPanelProps {
   onStageChange?: (stageId: string) => void
   /** 所属流水线：git_clone 节点拉取真实分支/Tag 列表用 */
   pipelineId?: string
+  /** 写死目标应用（当前流水线所属应用）：提供后 argocd_deploy 的目标应用不可编辑并强制回写 */
+  fixedAppName?: string
+  /** 写死目标环境（进入流水线的环境页签）：提供后 argocd_deploy 的目标环境不可编辑并强制回写 */
+  fixedEnvName?: string
   /** 节点重命名回调（编辑器模式提供；返回是否成功）；缺省时隐藏改名输入框（如只读复用场景） */
   onRename?: (newName: string) => boolean
 }
@@ -58,7 +62,7 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 }
 
 /** 右侧属性面板：按节点类型/变体渲染对应 config 表单 + 所属阶段下拉，变更实时同步画布 */
-export default function PropertiesPanel({ selected, onChange, stages, stageId, onStageChange, pipelineId, onRename }: PropertiesPanelProps) {
+export default function PropertiesPanel({ selected, onChange, stages, stageId, onStageChange, pipelineId, fixedAppName, fixedEnvName, onRename }: PropertiesPanelProps) {
   const [testing, setTesting] = useState(false)
   const [sshTesting, setSshTesting] = useState(false)
   // ssh_deploy 字段失焦后才显示对应错误（避免一进来满屏红），点「测试连接」时全量展示
@@ -85,6 +89,17 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     enabled: selected?.data.nodeType === 'buildkit',
     retry: false,
   })
+  // argocd_deploy 目标写死强制回写：从应用详情环境页签进入编辑器时，
+  // 部署节点只能发「当前应用 + 进入时的环境」；旧草稿手填的其他目标在选中该节点时立即纠正
+  const deployTarget = selected && selected.data.nodeType === 'argocd_deploy' ? selected : null
+  useEffect(() => {
+    if (!deployTarget || (!fixedAppName && !fixedEnvName)) return
+    const cfg = deployTarget.data.config
+    const patch: Record<string, unknown> = {}
+    if (fixedAppName && cfg.app_name !== fixedAppName) patch.app_name = fixedAppName
+    if (fixedEnvName && cfg.env_name !== fixedEnvName) patch.env_name = fixedEnvName
+    if (Object.keys(patch).length > 0) onChange({ config: { ...cfg, ...patch } })
+  }, [deployTarget, fixedAppName, fixedEnvName, onChange])
   const baseImageOptions = (baseImagesQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
   if (!selected) {
     return (
@@ -430,19 +445,31 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         )}
         {selected.data.nodeType === 'argocd_deploy' && (
           <>
-            <Form.Item label="目标应用" required style={{ marginBottom: 10 }}>
+            <Form.Item
+              label="目标应用"
+              required
+              style={{ marginBottom: 10 }}
+              extra={fixedAppName ? '写死为当前流水线所属应用，不可修改' : undefined}
+            >
               <Input
                 data-testid="prop-deploy-app"
                 placeholder="应用名（平台内注册名）"
-                value={str('app_name')}
+                value={fixedAppName ?? str('app_name')}
+                disabled={!!fixedAppName}
                 onChange={(e) => setConfig('app_name', e.target.value)}
               />
             </Form.Item>
-            <Form.Item label="目标环境" required style={{ marginBottom: 10 }}>
+            <Form.Item
+              label="目标环境"
+              required
+              style={{ marginBottom: 10 }}
+              extra={fixedEnvName ? '写死为进入流水线的环境页签：从 uat 进入只能发 uat，dev 发布到 dev' : undefined}
+            >
               <Input
                 data-testid="prop-deploy-env"
                 placeholder="环境名（如 prod）"
-                value={str('env_name')}
+                value={fixedEnvName ?? str('env_name')}
+                disabled={!!fixedEnvName}
                 onChange={(e) => setConfig('env_name', e.target.value)}
               />
             </Form.Item>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, EnvironmentOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
+import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
@@ -45,7 +45,7 @@ export default function ApplicationListPage() {
     namespace: searchParams.get('namespace') ?? undefined,
     status: (searchParams.get('status') ?? '') as '' | 'healthy' | 'unhealthy',
     page: pageParam(searchParams, 'page', 1),
-    page_size: pageParam(searchParams, 'page_size', 10),
+    page_size: pageParam(searchParams, 'page_size', 20),
   }
   const setParams = (updater: (p: typeof params) => typeof params) => {
     const next = updater(params)
@@ -56,7 +56,7 @@ export default function ApplicationListPage() {
       namespace: next.namespace,
       status: next.status || undefined,
       page: next.page === 1 ? undefined : String(next.page),
-      page_size: next.page_size === 10 ? undefined : String(next.page_size),
+      page_size: next.page_size === 20 ? undefined : String(next.page_size),
     }
     for (const [k, v] of Object.entries(entries)) {
       if (v) sp.set(k, v)
@@ -93,10 +93,11 @@ export default function ApplicationListPage() {
       }),
     placeholderData: keepPreviousData,
   })
-  // 部署位置选项：同一应用可部署在多个环境/命名空间，选项按位置维度去重
+  // 部署位置选项：同一应用可部署在多个环境/命名空间，选项按位置维度去重；
+  // 选定环境后命名空间选项只取该环境的部署位置（环境→命名空间级联）
   const { data: locationOptions } = useQuery({
-    queryKey: ['application-deployment-locations'],
-    queryFn: listDeploymentLocationOptions,
+    queryKey: ['application-deployment-locations', params.environment_id],
+    queryFn: () => listDeploymentLocationOptions(params.environment_id),
     staleTime: 60_000,
   })
 
@@ -348,6 +349,20 @@ export default function ApplicationListPage() {
               onSearch={(q) => setParams((p) => ({ ...p, q, page: 1 }))}
             />
             <Select
+              aria-label="按环境筛选"
+              placeholder="全部环境"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              style={{ width: 150 }}
+              value={params.environment_id || undefined}
+              onChange={(v) =>
+                // 切环境后旧命名空间可能不属于新环境，命名空间选项已按环境级联，筛选值一并重置
+                setParams((p) => ({ ...p, environment_id: v || undefined, namespace: undefined, page: 1 }))
+              }
+              options={(locationOptions?.environments ?? []).map((e) => ({ label: e.name, value: e.id }))}
+            />
+            <Select
               aria-label="按命名空间筛选"
               placeholder="全部命名空间"
               allowClear
@@ -362,49 +377,6 @@ export default function ApplicationListPage() {
               新建应用
             </PrimaryButton>
         </Space>
-      </div>
-      {/* 环境下划线选项卡（GitLab 风格）：与状态 pill 行分开两个维度，共用 environment_id 参数 */}
-      <div
-        role="tablist"
-        aria-label="按部署环境筛选"
-        style={{ display: 'flex', gap: 4, marginBottom: 12, borderBottom: '1px solid var(--ud-glass-border)' }}
-      >
-        {[
-          { id: '', name: '全部环境', icon: null as React.ReactNode },
-          ...(locationOptions?.environments ?? []).map((e) => ({
-            ...e,
-            icon: <EnvironmentOutlined style={{ fontSize: 13 }} />,
-          })),
-        ].map((env) => {
-          const active = (params.environment_id ?? '') === env.id
-          return (
-            <button
-              key={env.id || 'all-envs'}
-              role="tab"
-              aria-selected={active}
-              onClick={() =>
-                setParams((p) => ({ ...p, environment_id: env.id || undefined, page: 1 }))
-              }
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '7px 14px',
-                marginBottom: -1,
-                border: 'none',
-                borderBottom: `2px solid ${active ? colors.primary : 'transparent'}`,
-                background: 'transparent',
-                cursor: 'pointer',
-                fontSize: 13,
-                fontWeight: active ? 600 : 500,
-                color: active ? colors.primary : ui.textSecondary,
-              }}
-            >
-              {env.icon}
-              {env.name}
-            </button>
-          )
-        })}
       </div>
       <Space wrap size={8} style={{ marginBottom: 16 }}>
         {STATUS_TABS.map((tab) => {

@@ -27,11 +27,13 @@ export async function listApplications(
 }
 
 // 应用部署位置筛选选项：环境下拉与命名空间下拉数据源
-export async function listDeploymentLocationOptions(): Promise<DeploymentLocationOptions> {
+export async function listDeploymentLocationOptions(environmentId?: string): Promise<DeploymentLocationOptions> {
   const res = await client.get<
     ApiEnvelope<DeploymentLocationOptions>,
     ApiEnvelope<DeploymentLocationOptions>
-  >('/v1/applications/deployment-locations')
+  >('/v1/applications/deployment-locations', {
+    params: environmentId ? { environment_id: environmentId } : undefined,
+  })
   return res.data
 }
 

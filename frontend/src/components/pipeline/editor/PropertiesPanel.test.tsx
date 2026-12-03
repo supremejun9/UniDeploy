@@ -102,6 +102,35 @@ describe('PropertiesPanel 属性面板', () => {
     expect(onChange).toHaveBeenLastCalledWith({ config: { app_name: 'demo', env_name: 'prod', force: 'false' } })
   })
 
+  // 从应用详情环境页签进入编辑器：deploy 节点目标写死当前应用/进入环境，旧草稿手填值被强制纠正
+  it('argocd 节点提供写死上下文时目标应用/环境禁用并强制回写', async () => {
+    const onChange = vi.fn()
+    const { rerender } = withClient(
+      <PropertiesPanel
+        selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'other-app', env_name: 'prod' } })}
+        onChange={onChange}
+        fixedAppName="office-bpm"
+        fixedEnvName="uat"
+      />,
+    )
+    const app = screen.getByTestId('prop-deploy-app') as HTMLInputElement
+    const env = screen.getByTestId('prop-deploy-env') as HTMLInputElement
+    expect(app.value).toBe('office-bpm')
+    expect(env.value).toBe('uat')
+    expect(app).toBeDisabled()
+    expect(env).toBeDisabled()
+    // 旧草稿的手填目标立即纠正为写死值
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({ config: { app_name: 'office-bpm', env_name: 'uat' } }),
+    )
+    // 无写死上下文时保持可编辑（旧用例行为）
+    rerender(
+      <PropertiesPanel selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'demo', env_name: 'prod' } })} onChange={onChange} />,
+    )
+    expect((screen.getByTestId('prop-deploy-app') as HTMLInputElement).value).toBe('demo')
+    expect(screen.getByTestId('prop-deploy-app')).toBeEnabled()
+  })
+
   it('超时字段回写 timeoutSeconds（清空为 null）', () => {
     const onChange = vi.fn()
     withClient(<PropertiesPanel selected={node({ timeoutSeconds: 600 })} onChange={onChange} />)

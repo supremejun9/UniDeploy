@@ -85,6 +85,13 @@ describe('节点库分类', () => {
     expect(specOfNodeType('git_clone').prefix).toBe('clone')
   })
 
+  // buildkit 拖入默认源码来源=上游节点提供（source=upstream）；空 source 的旧节点仍按 git 语义
+  it('buildkit 拖入默认 source=upstream，预填规格与类型回退一致', () => {
+    expect(NODE_TYPE_META.buildkit.defaultConfig.source).toBe('upstream')
+    expect(specOfItemType('buildkit')!.defaultConfig.source).toBe('upstream')
+    expect(specOfNodeType('buildkit').defaultConfig.source).toBe('upstream')
+  })
+
   it('全部后端节点类型都有展示元数据与默认 config', () => {
     const types: PipelineNodeType[] = ['shell', 'git_clone', 'buildkit', 'argocd_deploy', 'ssh_deploy', 'notify', 'approval']
     for (const t of types) {
