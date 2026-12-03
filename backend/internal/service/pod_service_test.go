@@ -280,3 +280,68 @@ func TestListForApplicationGitOpsAggregatesDeploymentLocations(t *testing.T) {
 		t.Fatalf("软删环境位置应跳过,实际: %+v", pods)
 	}
 }
+
+// 跨环境接管应用：接管环境 + 毕业绑定环境按部署位置聚合 Pod（与 GitOps 应用同源）。
+// 回归点：旧单环境路径只返回接管环境 Pod，毕业环境页签的 Pods/对比卡拿不到集群
+// 实际（实际镜像显示 '-'）
+func TestListForApplicationTakeoverAggregatesBindingLocations(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.ApplicationGitOpsBinding{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	tsTake := httptest.NewTLSServer((&fakePodCluster{tag: "take"}).handler())
+	t.Cleanup(tsTake.Close)
+	tsBound := httptest.NewTLSServer((&fakePodCluster{tag: "bound"}).handler())
+	t.Cleanup(tsBound.Close)
+
+	mkEnv := func(id, name string, ts *httptest.Server) *model.Environment {
+		env := seedPodEnv(t, db, id)
+		env.Name = name
+		env.K8sKubeconfig = kubeconfigFor(t, ts)
+		if err := db.Model(env).Select("name", "k8s_kubeconfig").Updates(env).Error; err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	envTake := mkEnv("00000000-0000-0000-0000-00000000e041", "ut-take-env", tsTake)
+	envBound := mkEnv("00000000-0000-0000-0000-00000000e042", "ut-bound-env", tsBound)
+
+	svc := NewPodService(repository.NewApplicationRepository(db), repository.NewEnvironmentRepository(db), false)
+	app := seedPodApp(t, db, "unideploy", &model.TakeoverBinding{
+		Status: "registered", EnvironmentID: envTake.ID, Namespace: "ut-ns", ArgoCDApplication: "unideploy-take",
+	})
+	if err := db.Model(app).Select("gitops").Updates(&model.Application{GitOps: &model.GitOpsBinding{
+		RepoURL: "https://git.example.com/t/p.git", EnvironmentID: envBound.ID, Namespace: "ut-ns",
+	}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	row := &model.ApplicationGitOpsBinding{ApplicationID: app.ID, EnvironmentID: envBound.ID, Namespace: "ut-ns", RepoURL: "https://git.example.com/t/p.git"}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(row) })
+
+	pods, err := svc.ListForApplication(context.Background(), app.ID, "all", "")
+	if err != nil {
+		t.Fatalf("跨环境接管聚合查询失败: %v", err)
+	}
+	if len(pods) != 2 {
+		t.Fatalf("应聚合接管环境与毕业绑定环境各 1 个 Pod，实际: %+v", pods)
+	}
+	byEnv := map[string]string{}
+	for _, p := range pods {
+		byEnv[p.Environment] = p.Name
+	}
+	if byEnv["ut-take-env"] != "pod-take" || byEnv["ut-bound-env"] != "pod-bound" {
+		t.Fatalf("各环境应命中各自集群 Pod，实际: %+v", pods)
+	}
+
+	// 指定毕业环境 → 只返回该环境 Pod（旧路径在此返回空）
+	pods, err = svc.ListForApplication(context.Background(), app.ID, "ut-bound-env", "")
+	if err != nil {
+		t.Fatalf("指定毕业环境查询失败: %v", err)
+	}
+	if len(pods) != 1 || pods[0].Name != "pod-bound" {
+		t.Fatalf("指定毕业环境应只返回该环境 Pod，实际: %+v", pods)
+	}
+}

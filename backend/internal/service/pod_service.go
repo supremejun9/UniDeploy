@@ -112,13 +112,32 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 			return nil, err
 		}
 		if environment != "" && environment != "all" && environment != env.Name {
-			return []PodSummary{}, nil
+			// 请求的是非接管环境（跨环境接管的毕业绑定环境页签等）：
+			// 按部署位置聚合对应环境 Pod（失败静默跳过，与 GitOps 应用一致）。
+			// 旧单环境路径在这里返回空，毕业环境页签的 Pods/对比卡拿不到集群实际（实际镜像 '-'）
+			if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
+				return nil, err
+			}
+			return s.podsForLocations(ctx, app, environment, status, "")
 		}
+		// 接管环境：读取失败保持响亮报错（集群不可达不能呈现为空成功）
 		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.Takeover.Namespace, app.Name)
 		if err != nil {
 			return nil, errx.ServiceUnavailable("读取接管应用 Pod 失败，请检查绑定环境的 K8s 连接和工作负载读取权限")
 		}
-		return summarizePods(pods, env.Name, status), nil
+		out := summarizePods(pods, env.Name, status)
+		// all/未指定环境：附加毕业绑定等其他部署位置（失败静默跳过），
+		// 跨环境接管时毕业环境页签同样可见集群实际
+		if environment == "" || environment == "all" {
+			if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
+				return nil, err
+			}
+			extra, err := s.podsForLocations(ctx, app, "", status, env.ID)
+			if err == nil {
+				out = append(out, extra...)
+			}
+		}
+		return out, nil
 	}
 	// GitOps 应用按部署位置聚合：与列表/详情的位置装配同源（历史部署位置优先，
 	// 无历史回退 GitOps 绑定），迁移环境后旧环境的残留 Pod 仍可见，
@@ -128,7 +147,7 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 			return nil, err
 		}
 		if len(app.DeploymentLocations) > 0 {
-			return s.podsForLocations(ctx, app, environment, status)
+			return s.podsForLocations(ctx, app, environment, status, "")
 		}
 	}
 	var envs []model.Environment
@@ -169,13 +188,17 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 // podsForLocations 按部署位置聚合并行查询 Pod：每个位置用各自的环境集群与
 // namespace（历史记录的 namespace 可能与当前绑定不同）；环境已删除或不可加载、
 // 单集群查询失败都只跳过该位置，不阻断其余位置
-func (s *PodService) podsForLocations(ctx context.Context, app *model.Application, environment, status string) ([]PodSummary, error) {
+// skipEnvID 需要从聚合中剔除的环境（接管分支已响亮读取接管环境，附加其余位置时跳过避免重复）
+func (s *PodService) podsForLocations(ctx context.Context, app *model.Application, environment, status, skipEnvID string) ([]PodSummary, error) {
 	type target struct {
 		env       *model.Environment
 		namespace string
 	}
 	targets := make([]target, 0, len(app.DeploymentLocations))
 	for _, loc := range app.DeploymentLocations {
+		if loc.EnvironmentID == skipEnvID {
+			continue
+		}
 		if environment != "" && environment != "all" && environment != loc.EnvironmentName {
 			continue
 		}
