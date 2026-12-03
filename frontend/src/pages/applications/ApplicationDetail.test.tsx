@@ -8,6 +8,8 @@ import {
   getApplication,
   getApplicationRuntimeConfig,
   getApplicationValues,
+  getApplicationBuildConfig,
+  saveApplicationBuildConfig,
   updateApplication,
 } from '../../api/applications'
 import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
@@ -23,6 +25,8 @@ vi.mock('../../api/applications', async (importOriginal) => ({
   getApplicationValues: vi.fn(),
   updateApplication: vi.fn(),
   getApplicationRuntimeConfig: vi.fn(),
+  getApplicationBuildConfig: vi.fn(),
+  saveApplicationBuildConfig: vi.fn(),
 }))
 vi.mock('../../api/pods', () => ({
   listApplicationPods: vi.fn(async () => []),
@@ -41,11 +45,26 @@ vi.mock('../../api/settings', () => ({
   listCredentialProjects: vi.fn(async () => []),
   listBuildTemplateOptions: vi.fn(async () => []),
 }))
-vi.mock('./DeploymentTemplatePanel', () => ({ default: () => <div>部署配置面板</div> }))
-vi.mock('../../components/pipeline/PipelinePanel', () => ({
-  default: ({ applicationId, onDeploy }: { applicationId: string; onDeploy?: () => void }) => (
+vi.mock('./DeploymentTemplatePanel', () => ({
+  default: ({
+    environmentId,
+    environmentName,
+    onDirtyChange,
+  }: {
+    environmentId?: string
+    environmentName?: string
+    onDirtyChange?: (dirty: boolean) => void
+  }) => (
     <div>
-      流水线面板 {applicationId}
+      部署配置面板{environmentId ? ` @${environmentId}${environmentName ? `(${environmentName})` : ''}` : ''}
+      <button onClick={() => onDirtyChange?.(true)}>把草稿标记为脏</button>
+    </div>
+  ),
+}))
+vi.mock('../../components/pipeline/PipelinePanel', () => ({
+  default: ({ applicationId, environmentId, onDeploy }: { applicationId: string; environmentId?: string; onDeploy?: () => void }) => (
+    <div>
+      流水线面板 {applicationId}{environmentId ? ` @${environmentId}` : ''}
       <button onClick={onDeploy}>{onDeploy ? '打开 GitOps 发布' : '打开部署控制台'}</button>
     </div>
   ),
@@ -171,10 +190,17 @@ it('自动毕业回查失败保留详情，收到新绑定后移除提示并显�
 describe('应用仓库编辑', () => {
   it.each(['普通应用', '接管应用'])('%s 可以进入流水线和 Pods 页签', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
-    const pipelineTab = await screen.findByRole('tab', { name: '流水线' })
+    const pipelineTab = await screen.findByRole('tab', { name: /^流水线/ })
     expect(pipelineTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(pipelineTab)
-    expect(await screen.findByText('流水线面板 app-1')).toBeInTheDocument()
+    expect(
+      await screen.findByText(kind === '普通应用' ? '流水线面板 app-1' : '流水线面板 app-1 @env-1'),
+    ).toBeInTheDocument()
+    // 部署配置在环境区：有环境上下文时按环境读写该环境的 values 文件
+    await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
+    expect(
+      await screen.findByText(kind === '普通应用' ? '部署配置面板' : '部署配置面板 @env-1(env-1)'),
+    ).toBeInTheDocument()
     const podTab = screen.getByRole('tab', { name: /^Pods/ })
     expect(podTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(podTab)
@@ -185,16 +211,35 @@ describe('应用仓库编辑', () => {
 
   it('接管应用构建后的部署使用普通控制台入口', async () => {
     show()
-    await userEvent.click(await screen.findByRole('tab', { name: '流水线' }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^流水线/ }))
     expect(screen.getByRole('button', { name: '打开部署控制台' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '打开 GitOps 发布' })).not.toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '流水线' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^流水线/ })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('接管应用可只配置镜像仓库，地址按凭证与所选项目派生', async () => {
+  it('接管应用在环境区按环境编辑构建配置（镜像仓库 + Dockerfile）', async () => {
+    vi.mocked(getApplicationBuildConfig).mockResolvedValue({
+      environment_id: 'env-1',
+      git_repo: '',
+      registry_type: '',
+      registry_url: '',
+      registry_project: '',
+      registry_credential_id: '',
+      dockerfile_source: 'repo',
+      dockerfile_path: '/Dockerfile',
+      inherited: true,
+    })
     show()
-    await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
-    expect(screen.getByRole('radio', { name: '仓库内文件' })).toBeInTheDocument()
+    await screen.findByText('接管中')
+    await userEvent.click(screen.getByRole('tab', { name: /^构建配置/ }))
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /^构建配置/ })).toHaveAttribute('aria-selected', 'true'),
+    )
+    expect(await screen.findByText('应用级初始值')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /env-1/ })).toHaveAttribute('aria-selected', 'true'),
+    )
+    await userEvent.click(screen.getByRole('button', { name: '编辑本环境构建配置' }))
     await userEvent.click(screen.getByLabelText('镜像仓库类型'))
     await userEvent.click(await screen.findByText('Harbor', { exact: true }))
     await userEvent.click(screen.getByLabelText('镜像凭证'))
@@ -207,21 +252,29 @@ describe('应用仓库编辑', () => {
     await userEvent.click(
       await screen.findByText('team-a', { selector: '.ant-select-item-option-content' }),
     )
-    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await userEvent.click(screen.getByRole('radio', { name: '自定义内容' }))
+    await userEvent.type(
+      screen.getByRole('textbox', { name: 'Dockerfile 内容' }),
+      'FROM alpine:3.20',
+    )
+    await userEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }))
+    await userEvent.click(await screen.findByRole('button', { name: /^确\s*定$|^OK$/ }))
     await waitFor(() =>
-      expect(updateApplication).toHaveBeenCalledWith('app-1', {
-        git_repo: '',
-        dockerfile_source: 'repo',
-        dockerfile_path: '/Dockerfile',
+      expect(saveApplicationBuildConfig).toHaveBeenCalledWith('app-1', 'env-1', {
         registry_type: 'harbor',
         registry_url: undefined,
         registry_project: 'team-a',
         registry_credential_id: 'cred-1',
+        dockerfile_source: 'inline',
+        dockerfile_path: undefined,
+        build_template_id: undefined,
+        build_template_params: undefined,
+        dockerfile_inline: 'FROM alpine:3.20',
       }),
     )
   })
 
-  it.each(['普通应用', '接管应用'])('%s 可以添加或修改源码仓库', async (kind) => {
+  it.each(['普通应用', '接管应用'])('%s 可以添加或修改源码仓库（仅 git_repo）', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
     await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
     await userEvent.type(
@@ -232,37 +285,16 @@ describe('应用仓库编辑', () => {
     await waitFor(() =>
       expect(updateApplication).toHaveBeenCalledWith('app-1', {
         git_repo: 'https://git.example/source.git',
-        dockerfile_source: 'repo',
-        dockerfile_path: '/Dockerfile',
-        registry_type: '',
-        registry_url: undefined,
-        registry_project: '',
-        registry_credential_id: '',
       }),
     )
   })
 
-  it('接管应用可选自定义 Dockerfile 内容保存', async () => {
+  it('编辑应用表单不再包含镜像仓库与 Dockerfile 字段（改在环境构建配置维护）', async () => {
     show()
     await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
-    await userEvent.click(screen.getByRole('radio', { name: '自定义内容' }))
-    await userEvent.type(
-      screen.getByRole('textbox', { name: 'Dockerfile 内容' }),
-      'FROM alpine:3.20',
-    )
-    await userEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() =>
-      expect(updateApplication).toHaveBeenCalledWith('app-1', {
-        git_repo: '',
-        dockerfile_source: 'inline',
-        dockerfile_path: undefined,
-        dockerfile_inline: 'FROM alpine:3.20',
-        registry_type: '',
-        registry_url: undefined,
-        registry_project: '',
-        registry_credential_id: '',
-      }),
-    )
+    expect(screen.queryByLabelText('镜像仓库类型')).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: '仓库内文件' })).not.toBeInTheDocument()
+    expect(await screen.findByText('镜像仓库与 Dockerfile 按环境独立配置')).toBeInTheDocument()
   })
 
   it('没有应用编辑权限时隐藏入口', async () => {
@@ -271,7 +303,7 @@ describe('应用仓库编辑', () => {
       .setAuth({ id: 'u2', username: 'viewer', email: 'v@b.c', role: 'developer' })
     useAuthStore.getState().setPermissions(['applications:view'])
     show()
-    await screen.findByText(/已登记（接管）/)
+    await screen.findByText('接管中')
     expect(screen.queryByRole('button', { name: /编辑应用/ })).not.toBeInTheDocument()
   })
 })
@@ -284,7 +316,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     return null
   }
 
-  it('切 tab 写入 ?tab=，切回基本信息清参数', async () => {
+  it('切 tab 写入 ?tab=，切回环境概览清参数', async () => {
     let search = ''
     vi.mocked(getApplication).mockResolvedValue(app)
     render(
@@ -299,11 +331,179 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    await screen.findByText(/已登记（接管）/)
-    await userEvent.click(screen.getByRole('tab', { name: '流水线' }))
+    await screen.findByText('接管中')
+    await userEvent.click(screen.getByRole('tab', { name: /^流水线/ }))
     expect(search).toContain('tab=pipeline')
-    await userEvent.click(screen.getByRole('tab', { name: '基本信息' }))
+    await userEvent.click(screen.getByRole('tab', { name: /^环境概览/ }))
     expect(search).not.toContain('tab=')
+  })
+
+  it('非法 ?env= 归一化为默认环境并从 URL 移除', async () => {
+    let search = ''
+    vi.mocked(getApplication).mockResolvedValue(app)
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/applications/app-1?env=not-exist']}>
+          <Routes>
+            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+          </Routes>
+          <LocationProbe onChange={(s) => (search = s)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await screen.findByText('接管中')
+    // 非法环境 ID 回退到默认环境（接管绑定），并 replace 掉脏参数
+    await waitFor(() => expect(search).not.toContain('env='))
+    expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
+  })
+
+  it('跨环境接管展示双环境选项卡，切换写入 ?env= 且概览按环境挑绑定', async () => {
+    const { status: _reg, ...gitopsBinding } = app.takeover!
+    const crossEnvApp: Application = {
+      ...app,
+      gitops: {
+        ...gitopsBinding,
+        environment_id: 'env-2',
+        values_path: 'apps/uat/office-bpm/values.yaml',
+        argocd_application: 'office-bpm-uat',
+      },
+    }
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
+      {
+        environment_id: 'env-1',
+        environment_name: 'dev',
+        namespace: 'kr-local',
+        desired_replicas: 1,
+        ready_replicas: 1,
+        containers: null,
+        not_found: false,
+      },
+      {
+        environment_id: 'env-2',
+        environment_name: 'uat',
+        namespace: 'office',
+        desired_replicas: 2,
+        ready_replicas: 2,
+        containers: null,
+        not_found: false,
+      },
+    ])
+    let search = ''
+    vi.mocked(getApplication).mockResolvedValue(crossEnvApp)
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/applications/app-1']}>
+          <Routes>
+            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+          </Routes>
+          <LocationProbe onChange={(s) => (search = s)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    // 默认选中第一个环境 dev，GitOps 卡显示 dev 的接管绑定；环境选项卡带接管状态小标签
+    await screen.findByText('接管中')
+    expect(screen.getByRole('tab', { name: 'dev' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(screen.getByRole('tab', { name: 'dev' })).getByText('已接管')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'uat' })).toBeInTheDocument()
+    expect(within(screen.getByRole('tab', { name: 'uat' })).getByText('已毕业')).toBeInTheDocument()
+    expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
+    // dev 为接管环境：页头显示接管中，GitOps 卡显示接管绑定的 ArgoCD 应用
+    expect(screen.getByText('office-bpm-zh')).toBeInTheDocument()
+    expect(screen.getByText('接管中')).toBeInTheDocument()
+    // 切到 uat：URL 写入 env=env-2，GitOps 卡切换为毕业绑定
+    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    expect(search).toContain('env=env-2')
+    expect(await screen.findByText('apps/uat/office-bpm/values.yaml')).toBeInTheDocument()
+    // uat 已毕业：ArgoCD 应用跟随当前环境，接管中胶囊与接管绑定提示不再显示
+    expect(screen.getByText('office-bpm-uat')).toBeInTheDocument()
+    expect(screen.queryByText('office-bpm-zh')).not.toBeInTheDocument()
+    expect(screen.queryByText('接管中')).not.toBeInTheDocument()
+    expect(screen.queryByText(/当前展示接管中的绑定/)).not.toBeInTheDocument()
+  })
+
+  it('部署记录与重新同步按当前环境取数，跨环境不串台', async () => {
+    useAuthStore.getState().setPermissions(['applications:view', 'applications:edit', 'deployments:create'])
+    const { status: _status, ...gitopsBinding } = app.takeover!
+    const crossEnvApp: Application = {
+      ...app,
+      gitops: { ...gitopsBinding, environment_id: 'env-2', values_path: 'apps/uat/office-bpm/values.yaml' },
+    }
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
+      { environment_id: 'env-1', environment_name: 'dev', namespace: 'kr-local', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+      { environment_id: 'env-2', environment_name: 'uat', namespace: 'office', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+    ])
+    const deployment = (id: string, envId: string): DeploymentRecord => ({
+      id,
+      application_id: 'app-1',
+      environment_id: envId,
+      image_tag: 'v1',
+      status: 'running',
+      description: '',
+      operator: 'admin',
+      started_at: null,
+      finished_at: null,
+      duration_seconds: null,
+      argocd_application_name: 'argo',
+      namespace: 'default',
+      rollback_from: null,
+      created_at: '2026-11-01T10:00:00Z',
+      updated_at: '2026-11-01T10:00:00Z',
+    })
+    vi.mocked(listDeployments).mockImplementation(async (params) => ({
+      items: [params.environment_id === 'env-2' ? deployment('dep-uat', 'env-2') : deployment('dep-dev', 'env-1')],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    }))
+    show(crossEnvApp)
+    // 默认环境 dev：部署记录查询携带 env-1
+    await waitFor(() =>
+      expect(listDeployments).toHaveBeenCalledWith(
+        expect.objectContaining({ application_id: 'app-1', environment_id: 'env-1' }),
+      ),
+    )
+    await userEvent.click(await screen.findByRole('tab', { name: 'uat' }))
+    // 切到 uat 后按 env-2 重新拉取，重新同步命中该环境最近记录
+    await waitFor(() =>
+      expect(listDeployments).toHaveBeenCalledWith(
+        expect.objectContaining({ application_id: 'app-1', environment_id: 'env-2' }),
+      ),
+    )
+    await waitFor(() => expect(getDeploymentStatus).toHaveBeenCalledWith('dep-uat'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^同\s?步$/ })).toBeEnabled())
+    await userEvent.click(screen.getByRole('button', { name: /^同\s?步$/ }))
+    await waitFor(() => expect(syncDeployment).toHaveBeenCalledWith('dep-uat'))
+  })
+
+  it('部署配置有未保存修改时，切环境先确认；取消留下，确认后切换', async () => {
+    const { status: _dirtyStatus, ...gitopsBinding } = app.takeover!
+    const crossEnvApp: Application = {
+      ...app,
+      gitops: { ...gitopsBinding, environment_id: 'env-2', values_path: 'apps/uat/office-bpm/values.yaml' },
+    }
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([
+      { environment_id: 'env-1', environment_name: 'dev', namespace: 'kr-local', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+      { environment_id: 'env-2', environment_name: 'uat', namespace: 'office', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
+    ])
+    show(crossEnvApp)
+    await screen.findByText('接管中')
+    await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
+    expect(await screen.findByText(/部署配置面板 @env-1/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '把草稿标记为脏' }))
+    // 未保存时切环境：弹确认，取消后仍留在 dev
+    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    // antd Modal 标题同时渲染在 aria 镜像与正文，findByText 会命中两个节点
+    expect((await screen.findAllByText('有未保存的部署配置修改')).length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: /继续编辑/ }))
+    expect(screen.getByRole('tab', { name: 'dev' })).toHaveAttribute('aria-selected', 'true')
+    // 再次切换并确认放弃：进入 uat
+    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    await userEvent.click(await screen.findByRole('button', { name: /放弃并离开/ }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'uat' })).toHaveAttribute('aria-selected', 'true'))
   })
 
   it('加载失败渲染错误 Alert 并支持重试与返回', async () => {
@@ -316,7 +516,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     expect(screen.queryByText('应用不存在或已删除')).toBeNull()
     // 重试命中队列后续的 resolved mock，恢复详情渲染
     await userEvent.click(retryBtn)
-    expect(await screen.findByText(/已登记（接管）/)).toBeInTheDocument()
+    expect(await screen.findByText('接管中')).toBeInTheDocument()
   })
 })
 
@@ -381,7 +581,8 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(screen.queryByText('Deployment Alert')).not.toBeInTheDocument()
     // 对症按钮：查看日志 + 查看 Pod 事件（不统一给「重新 Sync」）
     expect(screen.getByRole('button', { name: /^查\s?看日志$/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /查看 Pod 事件/ })).toBeInTheDocument()
+    // 部署记录按环境生效后才带出该按钮（首帧不再拉全量，故等待记录返回）
+    expect(await screen.findByRole('button', { name: /查看 Pod 事件/ })).toBeInTheDocument()
     // Pods Tab 徽标展示实时 ready/desired 数字（限定 tab bar，避开横幅文案）
     expect(
       within(screen.getByRole('tab', { name: /^Pods/ })).getByText('0/1'),
@@ -402,7 +603,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
 
   it('无运行记录时横幅与 Pods 徽标均不渲染', async () => {
     show()
-    expect(await screen.findByText(/已登记（接管）/)).toBeInTheDocument()
+    expect(await screen.findByText('接管中')).toBeInTheDocument()
     expect(screen.queryByText(/集群运行副本数不符合期望/)).not.toBeInTheDocument()
     expect(
       within(screen.getByRole('tab', { name: /^Pods/ })).queryByText('0/1'),
@@ -421,7 +622,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
       application_id: 'app-1',
       environment_id: 'env-1',
       image_tag: 'v1',
-      status: 'failed',
+      status: 'running',
       description: '',
       operator: 'admin',
       started_at: null,

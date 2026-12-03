@@ -68,10 +68,18 @@ func registryDockerConfigJSON(cred *model.RegistryCredential) ([]byte, error) {
 // 读改写时同时完成解绑后的参数清除）。下发失败返回错误阻断部署：
 // Secret 缺失时 Pod 必然 ImagePullBackOff，继续同步只会得到一个坏部署
 func (s *DeploymentService) ensureRegistryPullSecret(ctx context.Context, app *model.Application, env *model.Environment, namespace string) (string, error) {
-	if app == nil || app.RegistryCredentialID == "" || s.applicationSvc == nil {
+	if app == nil || s.applicationSvc == nil || env == nil {
 		return "", nil
 	}
-	cred, err := s.applicationSvc.FindRegistryCredential(ctx, app.RegistryCredentialID)
+	// 凭证按目标环境的构建配置解析（回退应用级初始值），各环境可用不同镜像仓库
+	cfg, err := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
+	if err != nil {
+		return "", err
+	}
+	if cfg.RegistryCredentialID == "" {
+		return "", nil
+	}
+	cred, err := s.applicationSvc.FindRegistryCredential(ctx, cfg.RegistryCredentialID)
 	if err != nil {
 		return "", errx.Validation("应用关联的镜像凭证不可用，无法下发拉取凭证")
 	}
@@ -125,7 +133,7 @@ func (s *DeploymentService) pullSecretParamIndex(ctx context.Context, app *model
 // 尽力而为：环境不可读或下发失败仅告警，不阻断换绑保存（未刷新的环境
 // 随下次部署经 ensureRegistryPullSecret 收敛）
 func (s *DeploymentService) RefreshRegistryPullSecrets(ctx context.Context, app *model.Application) {
-	if s.applicationSvc == nil || app == nil || app.RegistryCredentialID == "" {
+	if s.applicationSvc == nil || app == nil {
 		return
 	}
 	namespaces, err := s.deploys.LatestNamespaceByApplication(ctx, app.ID)
@@ -134,13 +142,27 @@ func (s *DeploymentService) RefreshRegistryPullSecrets(ctx context.Context, app 
 		return
 	}
 	for envID, namespace := range namespaces {
+		// 各环境凭证按其构建配置独立解析：环境未单独配置时回退应用级初始值
+		cfg, err := s.applicationSvc.effectiveBuildConfig(ctx, app, envID)
+		if err != nil {
+			logger.L.Warn("解析环境构建配置失败，跳过拉取凭证刷新", zap.String("env", envID), zap.Error(err))
+			continue
+		}
+		if cfg.RegistryCredentialID == "" {
+			continue
+		}
 		env, err := s.envs.FindByID(ctx, envID)
 		if err != nil {
 			logger.L.Warn("加载环境失败，跳过拉取凭证刷新", zap.String("env", envID), zap.Error(err))
 			continue
 		}
 		if strings.TrimSpace(namespace) == "" {
-			namespace = app.DeploymentNamespace()
+			// 空命名空间的旧记录按目标环境绑定解析：跨环境多绑定时主绑定指向他环境，
+			// 不能用作该环境兜底；仍无绑定回退应用名
+			namespace = app.Name
+			if b, berr := s.applicationSvc.GitOpsBindingForEnv(ctx, app, envID); berr == nil && b != nil && b.Namespace != "" {
+				namespace = b.Namespace
+			}
 		}
 		if _, err := s.ensureRegistryPullSecret(ctx, app, env, namespace); err != nil {
 			logger.L.Warn("刷新环境拉取凭证失败",

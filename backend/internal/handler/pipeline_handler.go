@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/middleware"
@@ -340,11 +341,20 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 	// 聚合路由（/pipeline-runs 无 pipeline_id）按用户可见应用集合过滤（R01
 	// 资源级隔离，与 SSE 可见性同口径 VisibleApplicationIDs），防止持
 	// pipelines:view 的用户翻页枚举全部应用的 run 元数据
+	envIDStr := strings.TrimSpace(c.Query("environment_id"))
+	// B9 environment_id 非法值返回 400（原实现返回空列表让前端无法区分"无构建"与"参数非法"）
+	if envIDStr != "" {
+		if _, err := uuid.Parse(envIDStr); err != nil {
+			response.Fail(c, errx.Validation("environment_id 必须是合法 UUID"))
+			return
+		}
+	}
 	filter := repository.PipelineRunListFilter{
-		PipelineID: pipelineID,
-		Status:     c.Query("status"),
-		Page:       page,
-		PageSize:   pageSize,
+		PipelineID:    pipelineID,
+		Status:        c.Query("status"),
+		EnvironmentID: envIDStr,
+		Page:          page,
+		PageSize:      pageSize,
 	}
 	if pipelineID == "" {
 		user := middleware.GetUser(c)

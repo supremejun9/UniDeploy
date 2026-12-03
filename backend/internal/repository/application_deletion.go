@@ -119,6 +119,21 @@ func (r *ApplicationRepository) ReleaseExternalWrite(ctx context.Context, id str
 		Where("id = ? AND external_write_until = ?", id, until).UpdateColumn("external_write_until", nil).Error
 }
 
+// RenewExternalWrite 延长写入领取：仅在当前租约仍等于 expectedUntil 时更新，
+// 避免覆盖其他副本已重新领取的租约；未命中说明租约已被接管/释放，按冲突返回
+func (r *ApplicationRepository) RenewExternalWrite(ctx context.Context, id string, expectedUntil, nextUntil time.Time) error {
+	res := r.db.WithContext(ctx).Model(&model.Application{}).
+		Where("id = ? AND external_write_until = ?", id, expectedUntil).
+		UpdateColumn("external_write_until", nextUntil)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errx.Conflict("应用写入领取已变化，未延长租约")
+	}
+	return nil
+}
+
 func (r *ApplicationRepository) ApplicationDeletionPlan(ctx context.Context, id string) ([]model.ApplicationDeletionTarget, bool, error) {
 	app, err := r.FindByID(ctx, id)
 	if err != nil {
@@ -320,6 +335,11 @@ func deleteApplicationTx(tx *gorm.DB, app *model.Application) error {
 		return result.Error
 	} else if result.RowsAffected != 1 {
 		return errx.NotFound("应用不存在")
+	}
+	// 按环境绑定行随应用一并软删：避免孤儿绑定残留（环境占用判定/位置展示引用本表），
+	// 也防止应用重建时 (application_id, environment_id) 唯一索引冲突
+	if err := tx.Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{}).Error; err != nil {
+		return err
 	}
 	if err := tx.Delete(&model.ApplicationMember{}, "application_id = ?", app.ID).Error; err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
@@ -44,18 +45,20 @@ var auditRoutes = map[string]struct {
 	// 应用编排配置：模板渲染值与部署配置直写发布链路
 	"PUT /api/v1/applications/:id/template-values":   {"application.update_template_values", "application"},
 	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
-	"POST /api/v1/users":                             {"user.invite", "user"},
-	"PUT /api/v1/users/:id/role":                     {"user.update_role", "user"},
-	"PUT /api/v1/users/:id/roles":                    {"user.update_roles", "user"},
-	"DELETE /api/v1/users/:id":                       {"user.delete", "user"},
-	"POST /api/v1/roles":                             {"role.create", "role"},
-	"PUT /api/v1/roles/:id":                          {"role.update", "role"},
-	"DELETE /api/v1/roles/:id":                       {"role.delete", "role"},
-	"PUT /api/v1/settings/notifications":             {"setting.update_notifications", "setting"},
-	"PUT /api/v1/settings/webhooks":                  {"setting.update_webhooks", "setting"},
-	"PUT /api/v1/settings/ldap":                      {"setting.update_ldap", "setting"},
-	"PUT /api/v1/settings/jenkins":                   {"setting.update_jenkins", "setting"},
-	"POST /api/v1/settings/ldap/sync":                {"setting.ldap_sync", "setting"},
+	// 按环境构建配置：镜像仓库/Dockerfile 环境化写入，影响构建推送目标
+	"PUT /api/v1/applications/:id/build-config": {"application.update_build_config", "application"},
+	"POST /api/v1/users":                        {"user.invite", "user"},
+	"PUT /api/v1/users/:id/role":                {"user.update_role", "user"},
+	"PUT /api/v1/users/:id/roles":               {"user.update_roles", "user"},
+	"DELETE /api/v1/users/:id":                  {"user.delete", "user"},
+	"POST /api/v1/roles":                        {"role.create", "role"},
+	"PUT /api/v1/roles/:id":                     {"role.update", "role"},
+	"DELETE /api/v1/roles/:id":                  {"role.delete", "role"},
+	"PUT /api/v1/settings/notifications":        {"setting.update_notifications", "setting"},
+	"PUT /api/v1/settings/webhooks":             {"setting.update_webhooks", "setting"},
+	"PUT /api/v1/settings/ldap":                 {"setting.update_ldap", "setting"},
+	"PUT /api/v1/settings/jenkins":              {"setting.update_jenkins", "setting"},
+	"POST /api/v1/settings/ldap/sync":           {"setting.ldap_sync", "setting"},
 	// /ldap/sync 顶层别名（router.go 顶层别名组）与 settings 路径同义，同样入审计
 	"POST /api/v1/ldap/sync": {"setting.ldap_sync", "setting"},
 	// GitLab 仓库接入配置（模板仓等，含出站凭据）
@@ -303,6 +306,20 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 		}
 		if len(body) > 0 {
 			entry.Detail = sanitizeForAudit(body)
+		}
+		// B11 environment_id 审计留痕：query 中的环境 ID 一并写入 Detail，
+		// 同名应用多环境 values/构建配置变更可按环境区分（应用级 :id 无法区分）。
+		// 仅记录合法 UUID，避免把任意文本注入审计明细
+		if envID := strings.TrimSpace(c.Query("environment_id")); envID != "" {
+			if _, err := uuid.Parse(envID); err == nil {
+				if entry.Detail == nil {
+					entry.Detail = model.JSONValue{}
+				}
+				entry.Detail["environment_id"] = envID
+			} else {
+				// 非法值不进入审计明细，但保留可观测性，避免无痕丢弃
+				logger.L.Debug("审计 environment_id 非法，已忽略", zap.String("environment_id", envID))
+			}
 		}
 		if extra, ok := c.Get(CtxAuditDetail); ok {
 			if m, ok := extra.(map[string]any); ok {

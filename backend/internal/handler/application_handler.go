@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -47,20 +49,52 @@ type CreateApplicationRequest struct {
 }
 
 type UpdateApplicationRequest struct {
-	Name                 *string            `json:"name" example:"user-service"`
-	GitRepo              *string            `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
-	DockerfilePath       *string            `json:"dockerfile_path" example:"/build/Dockerfile"`
-	DefaultReplicas      *int               `json:"default_replicas" example:"2"`
-	CPULimit             *string            `json:"cpu_limit" example:"1000m"`
-	MemoryLimit          *string            `json:"memory_limit" example:"2Gi"`
-	RegistryType         *string            `json:"registry_type" example:"harbor"`
-	RegistryURL          *string            `json:"registry_url" example:"https://harbor.example.com/team"`
-	RegistryProject      *string            `json:"registry_project" example:"team"`
-	RegistryCredentialID *string            `json:"registry_credential_id" example:"c1b2c3d4-..."`
-	DockerfileSource     *string            `json:"dockerfile_source" example:"template"`
-	BuildTemplateID      *string            `json:"build_template_id" example:"t1b2c3d4-..."`
-	BuildTemplateParams  *map[string]string `json:"build_template_params"`
-	DockerfileInline     *string            `json:"dockerfile_inline"`
+	Name            *string `json:"name" example:"user-service"`
+	GitRepo         *string `json:"git_repo" example:"https://git.example.com/team/user-service.git"`
+	DefaultReplicas *int    `json:"default_replicas" example:"2"`
+	CPULimit        *string `json:"cpu_limit" example:"1000m"`
+	MemoryLimit     *string `json:"memory_limit" example:"2Gi"`
+}
+
+// updateApplicationOldFieldSet 是原先挂在 PUT /applications/{id} 上但已迁移到
+// /applications/{id}/build-config?environment_id=xxx 或 deployment-config 的字段。
+// 仍在发送这些字段的旧客户端应当立即报错而不是被静默忽略。
+var updateApplicationOldFieldSet = map[string]string{
+	// 镜像仓库 / Dockerfile / 构建模板 → 按环境 build-config
+	"registry_type":          "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"registry_url":           "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"registry_project":       "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"registry_credential_id": "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"dockerfile_path":        "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"dockerfile_source":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"dockerfile_inline":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"build_template_id":      "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	"build_template_params":  "PUT /api/v1/applications/{id}/build-config?environment_id=xxx",
+	// 部署副本和资源限制 → 按环境 deployment-config
+	// （UpdateApplicationRequest 仍持有 default_replicas/cpu_limit/memory_limit 以便与
+	// UpdateApplicationInput 对齐；真正的运行时编辑请走 deployment-config，service 层已拒绝非空值）
+}
+
+// scanOldFields 扫描 JSON body 中是否出现 knownOldFields 的 key，返回命中列表和
+// 第一个命中字段对应的迁移目标 endpoint。body 必须是 valid JSON。
+func scanOldFields(body []byte, knownOldFields map[string]string) ([]string, string) {
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, ""
+	}
+	var bad []string
+	for key := range knownOldFields {
+		if _, hit := raw[key]; hit {
+			bad = append(bad, key)
+		}
+	}
+	// map 遍历无序：排序后保证错误文案稳定，便于调用方与测试断言
+	sort.Strings(bad)
+	where := ""
+	if len(bad) > 0 {
+		where = knownOldFields[bad[0]]
+	}
+	return bad, where
 }
 
 // requireVisible 归属判定（R01）：应用不存在或当前用户（非 admin）无归属时统一 404
@@ -275,6 +309,23 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 	if !h.requireVisible(c, c.Param("id")) {
 		return
 	}
+	// 旧字段前置扫描：body 里出现 registry_* / dockerfile_* / build_template_*
+	// 等已迁移字段时立即报错，避免调用方误以为"改成功了其实没改"的静默失效。
+	// 限制请求体上限，避免 GetRawData 无界读取
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
+	body, err := c.GetRawData()
+	if err != nil {
+		response.Fail(c, errx.Validation("请求体读取失败或内容过大"))
+		return
+	}
+	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+	if bad, where := scanOldFields(body, updateApplicationOldFieldSet); len(bad) > 0 {
+		response.Fail(c, errx.Validation(
+			"以下字段已从 PUT /applications/{id} 迁移："+strings.Join(bad, ", ")+
+				"；请改用 "+where,
+		))
+		return
+	}
 	var req UpdateApplicationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
@@ -287,20 +338,11 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 		}
 	}
 	app, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateApplicationInput{
-		Name:                 req.Name,
-		GitRepo:              req.GitRepo,
-		DockerfilePath:       req.DockerfilePath,
-		DefaultReplicas:      req.DefaultReplicas,
-		CPULimit:             req.CPULimit,
-		MemoryLimit:          req.MemoryLimit,
-		RegistryType:         req.RegistryType,
-		RegistryURL:          req.RegistryURL,
-		RegistryProject:      req.RegistryProject,
-		RegistryCredentialID: req.RegistryCredentialID,
-		DockerfileSource:     req.DockerfileSource,
-		BuildTemplateID:      req.BuildTemplateID,
-		BuildTemplateParams:  req.BuildTemplateParams,
-		DockerfileInline:     req.DockerfileInline,
+		Name:            req.Name,
+		GitRepo:         req.GitRepo,
+		DefaultReplicas: req.DefaultReplicas,
+		CPULimit:        req.CPULimit,
+		MemoryLimit:     req.MemoryLimit,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -309,14 +351,23 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 	response.OK(c, app)
 }
 
+// GraduateRequest 毕业请求（body 可选；不传即默认转正保留）
+type GraduateRequest struct {
+	// UnbindOnly 仅跨环境毕业生效：true=解除离开（只清接管，不登记本环境绑定，旧行为）；
+	// false（默认）=转正保留（登记本环境绑定行，dev 不消失）
+	UnbindOnly bool `json:"unbind_only"`
+}
+
 // Graduate
 //
 //	@Summary		接管应用毕业（归属转移）
-//	@Description	将已核验的原接管绑定转入 GitOps 并清除接管标记。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。
+//	@Description	将已核验的原接管绑定转入 GitOps 并清除接管标记。跨环境毕业默认转正保留（登记本环境绑定），传 unbind_only=true 则仅解除接管。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。
 //	@Tags			应用
+//	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			id	path		string					true	"应用 ID（UUID）"
+//	@Param			id		path		string				true	"应用 ID（UUID）"
+//	@Param			request	body		GraduateRequest		false	"毕业参数（body 可选）"
 //	@Success		200	{object}	response.Envelope{data=model.Application}	"毕业后的应用"
 //	@Failure		400	{object}	response.ErrorEnvelope	"镜像仓库配置不完整"
 //	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
@@ -328,7 +379,18 @@ func (h *ApplicationHandler) Graduate(c *gin.Context) {
 	if !h.requireManageable(c, c.Param("id")) {
 		return
 	}
-	app, err := h.svc.Graduate(c.Request.Context(), c.Param("id"))
+	unbindOnly := false
+	if c.Request.ContentLength != 0 {
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+		dec.DisallowUnknownFields()
+		var req GraduateRequest
+		if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
+			response.Fail(c, errx.Validation("毕业参数无效，未毕业"))
+			return
+		}
+		unbindOnly = req.UnbindOnly
+	}
+	app, err := h.svc.Graduate(c.Request.Context(), c.Param("id"), unbindOnly)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -456,7 +518,7 @@ func (h *ApplicationHandler) ListImages(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(registry.DefaultTagLimit)))
-	tags, err := h.svc.ListImageTags(c.Request.Context(), c.Param("id"), limit)
+	tags, err := h.svc.ListImageTags(c.Request.Context(), c.Param("id"), c.Query("environment_id"), limit)
 	if err != nil {
 		response.Fail(c, err)
 		return

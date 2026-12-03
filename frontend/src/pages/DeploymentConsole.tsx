@@ -208,23 +208,6 @@ export default function DeploymentConsolePage() {
     queryFn: () => listEnvironments({ is_active: true }),
   })
 
-  const {
-    data: remoteTags,
-    isLoading: tagsLoading,
-    error: tagsError,
-  } = useQuery({
-    queryKey: ['application-images', applicationId],
-    queryFn: () => listApplicationImages(applicationId!),
-    enabled: !!selectedApp,
-  })
-
-  const imageTagOptions = useMemo(() => {
-    return (remoteTags ?? []).map((t) => ({
-      label: `${t.tag}（${dayjs(t.created_at).format('YYYY-MM-DD HH:mm')}）`,
-      value: t.tag,
-    }))
-  }, [remoteTags])
-
   const deployMutation = useMutation({
     mutationFn: createDeployment,
     onSuccess: (record) => {
@@ -343,6 +326,23 @@ export default function DeploymentConsolePage() {
   )
   const boundEnvironment = gitOpsApp?.takeover?.environment_id
   const targetEnvironmentId = boundEnvironment ?? environmentId
+  // 镜像 Tag 按目标环境的构建配置定位仓库（回退应用级初始值）
+  const {
+    data: remoteTags,
+    isLoading: tagsLoading,
+    error: tagsError,
+  } = useQuery({
+    queryKey: ['application-images', applicationId, targetEnvironmentId ?? ''],
+    queryFn: () => listApplicationImages(applicationId!, 50, targetEnvironmentId),
+    enabled: !!selectedApp && !!targetEnvironmentId,
+  })
+  const imageTagOptions = useMemo(() => {
+    return (remoteTags ?? []).map((t) => ({
+      label: `${t.tag}（${dayjs(t.created_at).format('YYYY-MM-DD HH:mm')}）`,
+      value: t.tag,
+    }))
+  }, [remoteTags])
+
   const envOptions = (environments ?? [])
     .filter((e) => !boundEnvironment || e.id === boundEnvironment)
     .map((e) => ({ label: e.name, value: e.id }))
@@ -461,8 +461,12 @@ export default function DeploymentConsolePage() {
               placeholder="选择环境"
               value={targetEnvironmentId}
               onChange={(id) => {
+                if (id === targetEnvironmentId) return
                 formEdited.current = true
                 setEnvironmentId(id)
+                // 镜像列表按目标环境的仓库读取，旧 tag 可能在新环境不存在，切环境即清空重选
+                setImageTag(undefined)
+                setConfirmOpen(false)
               }}
               options={envOptions}
               notFoundContent="暂无活跃环境"

@@ -1,17 +1,16 @@
-import { useMemo } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import DeploymentReleaseList from './DeploymentReleaseList'
 import DetailHeader from './DetailHeader'
 import GitOpsHealthBanner from './GitOpsHealthBanner'
 import GitOpsSourceCard from './GitOpsSourceCard'
-import BuildConfigCard from './BuildConfigCard'
+import BuildConfigPanel from './BuildConfigPanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Badge, Button, Skeleton, Space, Tabs, Typography, message } from 'antd'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Alert, Badge, Button, Modal, Skeleton, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
-import type { UseQueryResult } from '@tanstack/react-query'
-import { getApplication, getApplicationRuntimeConfig } from '../../api/applications'
+import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
@@ -20,32 +19,30 @@ import PipelinePanel from '../../components/pipeline/PipelinePanel'
 import ApplicationArtifacts from '../../components/artifact/ApplicationArtifacts'
 import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
+import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
-import { colors } from '../../theme/tokens'
-import type { Paged } from '../../types/api'
-import type { Application, ApplicationRuntimeConfig } from '../../types/application'
+import { alpha, colors, hexToRgba, slate, ui } from '../../theme/tokens'
+import type { Application } from '../../types/application'
+import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
-import {
-  ClockCircleOutlined,
-  ClusterOutlined,
-  CodeSandboxOutlined,
-  FileTextOutlined,
-  InfoCircleOutlined,
-  PartitionOutlined,
-  TeamOutlined,
-} from '@ant-design/icons'
+import { EnvironmentOutlined } from '@ant-design/icons'
+import { useAuthStore } from '../../stores/authStore'
 
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净
+  const user = useAuthStore((s) => s.user)
+  // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
+  const [deployDraftDirty, setDeployDraftDirty] = useState(false)
+  const [buildDraftDirty, setBuildDraftDirty] = useState(false)
+  // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
-  const VALID_TABS = ['info', 'template', 'deployments', 'pipeline', 'pods', 'artifacts', 'members']
-  const rawTab = searchParams.get('tab') ?? 'info'
-  const tab = VALID_TABS.includes(rawTab) ? rawTab : 'info'
+  const VALID_TABS = ['overview', 'deployments', 'pipeline', 'buildconf', 'deployconf', 'pods', 'artifacts', 'members']
+  const rawTab = searchParams.get('tab') ?? 'overview'
+  const tab = VALID_TABS.includes(rawTab) ? rawTab : 'overview'
 
   const appQuery = useQuery({
     queryKey: ['application', id],
@@ -64,18 +61,96 @@ export default function ApplicationDetailPage() {
     refetchInterval: 60000,
   })
 
-  // 部署记录页面级一次拉取：页头「重新同步」与部署历史 Tab 共用；存在活跃记录时 3s 轮询
+  // 环境列表：取 ArgoCD 控制台地址（在 ArgoCD 中打开 / ArgoCD 应用跳转）
+  const environmentsQuery = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+  })
+
+  // 环境选项卡数据源：三路合并（部署位置 deployment_locations / 集群运行态 runtime / GitOps/接管绑定），
+  // 不再依赖部署记录列表（deploymentsQuery 后续按 activeEnvId 服务端过滤）；
+  // 名称以 locations/runtime 行为准，缺名称时回退显示环境 ID
+  const envTabs = useMemo(() => {
+    const names = new Map<string, string>()
+    const order: string[] = []
+    // 环境字典兜底名称：仅存在于 GitOps/接管绑定、缺少 locations/runtime 行时避免显示原始 env ID
+    const envNamesById = new Map((environmentsQuery.data ?? []).map((e) => [e.id, e.name]))
+    const push = (envId?: string | null, name?: string | null) => {
+      if (!envId) return
+      if (!names.has(envId)) {
+        order.push(envId)
+        names.set(envId, name || '')
+      } else if (name && !names.get(envId)) {
+        names.set(envId, name)
+      }
+    }
+    for (const l of app?.deployment_locations ?? []) push(l.environment_id, l.environment_name)
+    for (const r of runtimeQuery.data ?? []) push(r.environment_id, r.environment_name)
+    push(app?.gitops?.environment_id)
+    push(app?.takeover?.environment_id)
+    return order.map((envId) => ({
+      id: envId,
+      name: names.get(envId) || envNamesById.get(envId) || envId,
+    }))
+  }, [app, runtimeQuery.data, environmentsQuery.data])
+
+  // 默认环境口径固定为部署位置首项（其次接管/毕业绑定），不随 runtime 先到后到的合并顺序漂移
+  const defaultEnvId = useMemo(
+    () =>
+      app?.deployment_locations?.[0]?.environment_id ||
+      app?.takeover?.environment_id ||
+      app?.gitops?.environment_id ||
+      envTabs[0]?.id,
+    [app, envTabs],
+  )
+
+  const requestedEnv = searchParams.get('env') ?? ''
+  const activeEnvId = envTabs.some((e) => e.id === requestedEnv) ? requestedEnv : defaultEnvId
+
+  // 当前环境的运行态：跨环境接管时接管与毕业绑定分属两环境
+  const envRows = useMemo(
+    () => (runtimeQuery.data ?? []).filter((r) => r.environment_id === activeEnvId),
+    [runtimeQuery.data, activeEnvId],
+  )
+  const envBinding =
+    activeEnvId && app?.takeover?.environment_id === activeEnvId
+      ? app.takeover
+      : activeEnvId && app?.gitops?.environment_id === activeEnvId
+        ? app.gitops
+        : undefined
+
+  // 本环境 GitOps 期望配置：对比表「期望」列的数据源，与集群实读分开。
+  // 读取失败（如该环境尚未生成 values）时静默回退应用级快照，不阻断运行态展示
+  const valuesQuery = useQuery({
+    queryKey: ['application-values', user?.id, id, activeEnvId ?? ''],
+    queryFn: () => getApplicationValues(id!, activeEnvId!),
+    enabled: !!id && !!activeEnvId,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+
+  // 部署记录按当前环境服务端分页拉取：避免前端 page_size 截断导致环境旧记录挤出；
+  // queryKey 加 activeEnvId 保证跨环境切换时缓存隔离；存在活跃记录时 3s 轮询
   const deploymentsQuery = useQuery({
-    queryKey: ['application-detail-deployments', id],
-    queryFn: () => listDeployments({ application_id: id, page: 1, page_size: 20 }),
-    enabled: !!id,
+    queryKey: ['application-detail-deployments', id, activeEnvId ?? 'all'],
+    queryFn: () =>
+      listDeployments({
+        application_id: id,
+        ...(activeEnvId ? { environment_id: activeEnvId } : {}),
+        page: 1,
+        page_size: 50,
+      }),
+    // 等应用数据就绪再发起：多环境应用避免先拉全量；无任何环境的边缘应用仍可加载全部记录
+    enabled: !!id && !!app,
+    // 切环境换 queryKey 时保留上一环境数据，避免页头镜像/健康徽标、最近部署
+    // 与部署历史在请求返回前闪空；操作类（同步）在占位期禁用，防止误操作旧环境
+    placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const hasActive = items.some((r) => r.status === 'pending' || r.status === 'running')
       return hasActive ? 3000 : false
     },
   })
-  const latestDeployment = deploymentsQuery.data?.items?.[0] ?? null
 
   // 集群 Pod 列表：告警横幅点名异常 Pod（CrashLoopBackOff 等）与对比表实际镜像；60s 轮询对齐运行态刷新
   const podsQuery = useQuery({
@@ -85,62 +160,143 @@ export default function ApplicationDetailPage() {
     refetchInterval: 60000,
   })
 
-  // ArgoCD Live 状态（health/sync）：页头双徽标与告警横幅共用；跟随最近一次部署记录，30s 轮询
+  const envDeployments = deploymentsQuery.data?.items ?? []
+  const envLatestDeployment = envDeployments[0] ?? null
+  // R5 占位窗口：切环境换 key 时这里仍是上一环境数据，展示需标注陈旧，操作需禁用
+  const deploymentsStale = deploymentsQuery.isPlaceholderData
+
+  // 告警横幅只点名当前环境的异常 Pod，无本环境运行态时不传 pods 避免跨环境误报
+  const envPods = useMemo(() => {
+    if (envRows.length === 0) return undefined
+    const envName = envRows[0]?.environment_name
+    const all = podsQuery.data ?? []
+    return envName ? all.filter((p) => p.environment === envName) : all
+  }, [envRows, podsQuery.data])
+
+  // ArgoCD Live 状态（health/sync）：按本环境最近部署记录查询；queryKey 加 activeEnvId 缓存隔离
   const argocdStatusQuery = useQuery({
-    queryKey: ['application-argocd-status', latestDeployment?.id],
-    queryFn: () => getDeploymentStatus(latestDeployment!.id),
-    enabled: !!latestDeployment?.id,
+    queryKey: ['application-argocd-status', activeEnvId ?? 'all', envLatestDeployment?.id],
+    queryFn: () => getDeploymentStatus(envLatestDeployment!.id),
+    // 占位期 dep id 属于上一环境，不能按它拉 ArgoCD 状态（否则徽标误标新环境）
+    enabled: !!envLatestDeployment?.id && !deploymentsStale,
     refetchInterval: 30000,
   })
 
-  // 环境列表：取 ArgoCD 控制台地址（在 ArgoCD 中打开 / ArgoCD 应用跳转）
-  const environmentsQuery = useQuery({
-    queryKey: ['environments-active'],
-    queryFn: () => listEnvironments({ is_active: true }),
-  })
+  // 切 tab/环境时保留对方参数，不整表覆盖 URL；环境切换用 replace，
+  // 避免返回键在环境之间逐级后退
+  const updateParams = (mutate: (p: URLSearchParams) => void, opts?: { replace?: boolean }) =>
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      mutate(next)
+      return next
+    }, opts)
+  // 离开部署/构建配置（切环境/切 tab/快捷跳转）前确认：面板随 key 卸载，未保存内容会直接丢失
+  const confirmDiscardDrafts = (action: () => void) => {
+    if (!deployDraftDirty && !buildDraftDirty) {
+      action()
+      return
+    }
+    const kinds = [deployDraftDirty ? '部署配置' : '', buildDraftDirty ? '构建配置' : '']
+      .filter(Boolean)
+      .join('与')
+    Modal.confirm({
+      title: `有未保存的${kinds}修改`,
+      content: '离开当前环境将丢弃未保存的修改，确定继续吗？',
+      okText: '放弃并离开',
+      cancelText: '继续编辑',
+      onOk: () => {
+        setDeployDraftDirty(false)
+        setBuildDraftDirty(false)
+        action()
+      },
+    })
+  }
+  // 快捷跳转同样走草稿确认，避免页头「控制台日志」/横幅按钮旁路 dirty guard
+  const onOpenLogs = () => confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'pods')))
+  const onOpenArtifacts = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'artifacts')))
+  const onOpenDeployments = () =>
+    confirmDiscardDrafts(() => updateParams((p) => p.set('tab', 'deployments')))
+  const onSwitchEnv = (envId: string) => {
+    if (envId === activeEnvId) return
+    confirmDiscardDrafts(() =>
+      updateParams((p) => {
+        if (envId === defaultEnvId) p.delete('env')
+        else p.set('env', envId)
+      }, { replace: true }),
+    )
+  }
+  const onSwitchTab = (key: string) => {
+    if (key === tab) return
+    const apply = () =>
+      updateParams((p) => {
+        if (key === 'overview') p.delete('tab')
+        else p.set('tab', key)
+      })
+    if (deployDraftDirty || buildDraftDirty) confirmDiscardDrafts(apply)
+    else apply()
+  }
 
-  // 重新同步：对最近一次部署的 ArgoCD Application 触发 sync（终态记录由后端 409 拒绝并提示）
+  // 非法/冗余 ?env= 归一化：默认环境删除参数、非法值替换为默认环境，
+  // 避免地址栏与页面状态长期不一致（刷新/分享继续携带脏参数）
+  useEffect(() => {
+    if (!activeEnvId) return
+    const expected = activeEnvId === defaultEnvId ? null : activeEnvId
+    const current = searchParams.get('env')
+    if (expected === null ? current === null : current === expected) return
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (expected === null) next.delete('env')
+      else next.set('env', expected)
+      return next
+    }, { replace: true })
+  }, [activeEnvId, defaultEnvId, searchParams, setSearchParams])
+
+  // 重新同步：对本环境最近部署的 ArgoCD Application 触发 sync（仅限在途记录，
+  // 终态记录后端 409 拒绝；终态时按钮禁用并提示由 ArgoCD 自动收敛）
   const syncMutation = useMutation({
-    mutationFn: () => syncDeployment(latestDeployment!.id),
+    mutationFn: () => syncDeployment(envLatestDeployment!.id),
     onSuccess: () => {
       message.success('已触发 ArgoCD 重新同步')
       void queryClient.invalidateQueries({ queryKey: ['application-runtime-config', id] })
-      void queryClient.invalidateQueries({ queryKey: ['application-detail-deployments', id] })
+      void queryClient.invalidateQueries({
+        queryKey: ['application-detail-deployments', id, activeEnvId ?? 'all'],
+      })
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
-  const syncDisabled = !latestDeployment
+  const syncDisabled =
+    deploymentsQuery.isPlaceholderData ||
+    !envLatestDeployment ||
+    !['pending', 'running', 'approved'].includes(envLatestDeployment.status)
   const onSync = () => {
-    if (!latestDeployment) return
+    if (!envLatestDeployment) return
     syncMutation.mutate()
   }
-  const onOpenLogs = () => setSearchParams({ tab: 'pods' })
-  const onOpenArtifacts = () => setSearchParams({ tab: 'artifacts' })
 
-  // ArgoCD 控制台地址：{环境 argocd_url}/applications/{argocd 应用名}（与后端部署命名规则一致）
-  const argocdUrl = useMemo(() => {
-    const envs = environmentsQuery.data ?? []
-    const binding = app?.takeover ?? app?.gitops
-    const envId = binding?.environment_id ?? runtimeQuery.data?.[0]?.environment_id
-    const env = envs.find((e) => e.id === envId)
-    if (!env?.argocd_url || !app) return undefined
-    // 毕业迁移保留既有 ArgoCD 应用名；普通应用按 {app}-{环境名} 拼装
-    const argoAppName = app.takeover?.argocd_application
-      ?? app.gitops?.argocd_application
-      ?? (runtimeQuery.data?.[0]?.environment_name ? `${app.name}-${runtimeQuery.data[0].environment_name}` : '')
+  // 本环境绑定的 ArgoCD 控制台 URL：仅当绑定属于当前选中环境时计算（供环境概览 GitOps 卡跳转）
+  const envArgocdUrl = useMemo(() => {
+    if (!app || !envBinding || envBinding.environment_id !== activeEnvId) return undefined
+    const env = (environmentsQuery.data ?? []).find((e) => e.id === activeEnvId)
+    if (!env?.argocd_url) return undefined
+    const isTakeover = app.takeover?.environment_id === activeEnvId
+    const envName = envTabs.find((e) => e.id === activeEnvId)?.name ?? activeEnvId
+    const argoAppName = isTakeover
+      ? app.takeover!.argocd_application
+      : (app.gitops?.argocd_application ?? `${app.name}-${envName}`)
     return argoAppName
       ? `${env.argocd_url.replace(/\/+$/, '')}/applications/${argoAppName}`
       : undefined
-  }, [app, environmentsQuery.data, runtimeQuery.data])
+  }, [app, envBinding, activeEnvId, environmentsQuery.data, envTabs])
 
-  // Pods Tab 实时徽标：聚合各环境 ready/desired；无运行记录时不展示数字
+  // Pods Tab 实时徽标（当前环境）：无运行记录时不展示数字
   const podsBadge = useMemo(() => {
-    const live = (runtimeQuery.data ?? []).filter((r) => !r.not_found && !r.error)
+    const live = envRows.filter((r) => !r.not_found && !r.error)
     if (live.length === 0) return null
     const ready = live.reduce((sum, r) => sum + r.ready_replicas, 0)
     const desired = live.reduce((sum, r) => sum + r.desired_replicas, 0)
     return { text: `${ready}/${desired}`, healthy: desired > 0 && ready >= desired }
-  }, [runtimeQuery.data])
+  }, [envRows])
 
   if (appQuery.isLoading) {
     return <Skeleton active paragraph={{ rows: 8 }} title />
@@ -170,6 +326,17 @@ export default function ApplicationDetailPage() {
     return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
   }
 
+  // 环境选项卡状态小标签：接管中显示「已接管」/「已毕业」（毕业绑定保留在 gitops），其余应用不标
+  const takeoverActive = app?.takeover?.status === 'registered'
+  const envTagOf = (envId: string): { text: string; color: string; bg: string } | null => {
+    if (!takeoverActive) return null
+    if (app?.takeover?.environment_id === envId)
+      return { text: '已接管', color: slate[600], bg: slate[100] }
+    if (app?.gitops?.environment_id === envId)
+      return { text: '已毕业', color: colors.success, bg: hexToRgba(colors.success, 0.08) }
+    return null
+  }
+
   const graduationAttempt = app.takeover?.status === 'registered' && app.graduation_attempted_at
     ? dayjs(app.graduation_attempted_at)
     : null
@@ -178,9 +345,11 @@ export default function ApplicationDetailPage() {
     <div>
       <DetailHeader
         app={app}
+        environmentId={activeEnvId}
         argocd={argocdStatusQuery.data?.argocd ?? null}
-        argocdUrl={argocdUrl}
-        latestDeployment={latestDeployment}
+        argocdUrl={envArgocdUrl}
+        latestDeployment={envLatestDeployment}
+        dataStale={deploymentsStale}
         onSync={onSync}
         syncing={syncMutation.isPending}
         syncDisabled={syncDisabled}
@@ -197,62 +366,281 @@ export default function ApplicationDetailPage() {
             : '应用仍由原接管任务管理。'}
         />
       )}
+      {runtimeQuery.isError && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="本环境运行态读取失败"
+          description="无法获取当前环境的集群运行态，告警横幅与期望/实际对比可能不完整。"
+          action={
+            <Button size="small" onClick={() => void runtimeQuery.refetch()}>
+              重试
+            </Button>
+          }
+        />
+      )}
       <GitOpsHealthBanner
-        rows={runtimeQuery.data ?? []}
+        rows={envRows}
         loading={runtimeQuery.isLoading}
-        pods={podsQuery.data}
+        pods={envPods}
         argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
-        deploymentId={latestDeployment?.id}
+        deploymentId={deploymentsStale ? undefined : envLatestDeployment?.id}
         onOpenPods={onOpenLogs}
         onOpenArtifacts={onOpenArtifacts}
         onSync={onSync}
         syncing={syncMutation.isPending}
         syncDisabled={syncDisabled}
       />
-      {/* Tab 导航裸露（无卡片背景），内容区各 tab 独立白色圆角卡 */}
-      <Tabs
-        activeKey={tab}
-        onChange={(k) => setSearchParams(k === 'info' ? {} : { tab: k })}
-        items={tabItems({
+      {/* 环境下划线选项卡（原型对齐）：环境域按环境隔离，右侧提示共享范围 */}
+      {envTabs.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="应用环境"
+          style={{
+            display: 'flex',
+            gap: 4,
+            marginBottom: 4,
+            alignItems: 'center',
+          }}
+        >
+          {envTabs.map((e) => {
+            const active = e.id === activeEnvId
+            const tag = envTagOf(e.id)
+            return (
+              <button
+                key={e.id}
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSwitchEnv(e.id)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '10px 16px',
+                  border: 'none',
+                  borderBottom: `2px solid ${active ? colors.primary : 'transparent'}`,
+                  background: 'transparent',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  fontWeight: active ? 600 : 500,
+                  color: active ? colors.primary : ui.textSecondary,
+                }}
+              >
+                <span aria-hidden="true"><EnvironmentOutlined style={{ fontSize: 13 }} /></span>
+                {e.name}
+                {tag && (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      fontSize: 11,
+                      lineHeight: '18px',
+                      padding: '0 8px',
+                      borderRadius: 999,
+                      background: tag.bg,
+                      color: tag.color,
+                      fontWeight: 400,
+                    }}
+                  >
+                    {tag.text}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+          <span style={{ marginLeft: 'auto', fontSize: 12, color: ui.textTertiary, paddingRight: 8 }}>
+            环境独立：部署历史 / 流水线 / 构建配置 / 部署配置 / Pods / GitOps 按环境隔离
+          </span>
+        </div>
+      )}
+      {/* 区块选项卡（原型对齐）：环境域 | 分隔线 + 应用级共享分组 */}
+      {(() => {
+        const items = tabItems({
           app,
           tab,
-          deploymentsQuery,
+          envRows,
+          envDeployments,
+          envLatestDeployment,
+          envBinding,
+          activeEnvId,
+          activeEnvName: envTabs.find((e) => e.id === activeEnvId)?.name,
           podsBadge,
-          runtimeQuery,
           pods: podsQuery.data,
-          latestDeployment,
-          argocdUrl,
-        })}
-      />
+          envArgocdUrl,
+          expectedConfig: valuesQuery.data?.deployment_config ?? null,
+          runtimeLoading: runtimeQuery.isLoading,
+          runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
+          deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
+          deploymentsTotal: deploymentsQuery.data?.total,
+          deploymentsStale,
+          deploymentsError: deploymentsQuery.isError,
+          onRetryDeployments: () => void deploymentsQuery.refetch(),
+          onOpenDeployments,
+          onDeployDraftDirtyChange: setDeployDraftDirty,
+          onBuildDraftDirtyChange: setBuildDraftDirty,
+        })
+        const firstShared = items.findIndex((t) => t.shared)
+        return (
+          <>
+            <div
+              role="tablist"
+              aria-label="详情区块"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '0 4px',
+                borderBottom: '1px solid var(--ud-glass-border)',
+                marginBottom: 12,
+                overflowX: 'auto',
+              }}
+            >
+              {items.map((t, i) => {
+                const active = tab === t.key
+                return (
+                  <Fragment key={t.key}>
+                    {i === firstShared && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          style={{ width: 1, height: 18, background: 'var(--ud-glass-border)', margin: '0 10px', flex: 'none' }}
+                        />
+                        <span style={{ fontSize: 11, color: ui.textTertiary, padding: '0 4px', flex: 'none', whiteSpace: 'nowrap' }}>
+                          应用级 · 各环境共享
+                        </span>
+                      </>
+                    )}
+                    <button
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => onSwitchTab(t.key)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '8px 14px',
+                        border: 'none',
+                        borderRadius: 6,
+                        background: active ? alpha.primarySoftBg : 'transparent',
+                        cursor: 'pointer',
+                        fontSize: 13,
+                        fontWeight: active ? 500 : 400,
+                        color: active ? colors.primary : ui.textSecondary,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  </Fragment>
+                )
+              })}
+            </div>
+            {items.find((t) => t.key === tab)?.children}
+          </>
+        )
+      })()}
     </div>
   )
+}
+
+interface TabItem {
+  key: string
+  label: ReactNode
+  /** 应用级共享：渲染在「应用级 · 各环境共享」分组内 */
+  shared?: boolean
+  children: ReactNode
 }
 
 interface TabItemsInput {
   app: Application
   tab: string
-  deploymentsQuery: UseQueryResult<Paged<DeploymentRecord>>
+  envRows: ApplicationRuntimeConfig[]
+  envDeployments: DeploymentRecord[]
+  envLatestDeployment: DeploymentRecord | null
+  envBinding: Application['takeover'] | Application['gitops']
+  activeEnvId?: string
+  activeEnvName?: string
   podsBadge: { text: string; healthy: boolean } | null
-  runtimeQuery: UseQueryResult<ApplicationRuntimeConfig[]>
   pods?: PodSummary[]
-  latestDeployment: DeploymentRecord | null
-  argocdUrl?: string
+  envArgocdUrl?: string
+  /** 本环境 GitOps 期望配置（对比表「期望」列） */
+  expectedConfig?: DeploymentConfig | null
+  runtimeLoading: boolean
+  runtimeUpdatedAt: number
+  deploymentsLoading: boolean
+  /** 当前环境部署记录总数（用于「展示最近 N 条 / 共 M 条」） */
+  deploymentsTotal?: number
+  /** 环境切换占位期：记录仍属上一环境，需标注并禁用相关操作 */
+  deploymentsStale?: boolean
+  /** 部署记录加载失败：展示错误态而非空态 */
+  deploymentsError?: boolean
+  onRetryDeployments?: () => void
+  /** 概览「最近部署」跳转部署历史 tab */
+  onOpenDeployments: () => void
+  /** 部署配置面板脏状态上抛：离开前确认未保存草稿 */
+  onDeployDraftDirtyChange: (dirty: boolean) => void
+  /** 构建配置面板脏状态上抛：切换环境/tab 前确认 */
+  onBuildDraftDirtyChange: (dirty: boolean) => void
+}
+
+// 应用级共享小徽标：标注该 tab 不随环境选项卡切换
+function AppScopeBadge() {
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        fontSize: 10,
+        lineHeight: '16px',
+        padding: '0 5px',
+        borderRadius: 4,
+        border: '1px solid var(--ud-border)',
+        color: 'var(--ud-text-secondary)',
+        fontWeight: 400,
+      }}
+    >
+      应用
+    </span>
+  )
+}
+
+// 本环境无 GitOps 绑定时的占位卡：绑定按环境独立，接管/毕业/首发布后出现
+function EnvBindingEmptyCard() {
+  return (
+    <GlassCard title="GitOps 配置">
+      <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+        本环境暂无 GitOps 绑定：绑定按环境独立，接管登记或首次发布毕业后在此出现。
+      </Typography.Text>
+    </GlassCard>
+  )
 }
 
 function tabItems({
   app,
   tab,
-  deploymentsQuery,
+  envRows,
+  envDeployments,
+  envLatestDeployment,
+  envBinding,
+  activeEnvId,
+  activeEnvName,
   podsBadge,
-  runtimeQuery,
   pods,
-  latestDeployment,
-  argocdUrl,
-}: TabItemsInput) {
+  envArgocdUrl,
+  expectedConfig,
+  runtimeLoading,
+  runtimeUpdatedAt,
+  deploymentsLoading,
+  deploymentsTotal,
+  deploymentsStale,
+  deploymentsError,
+  onRetryDeployments,
+  onOpenDeployments,
+  onDeployDraftDirtyChange,
+  onBuildDraftDirtyChange,
+}: TabItemsInput): TabItem[] {
   // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
   const podsLabel = (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-      <span aria-hidden="true"><ClusterOutlined /></span>
       Pods
       {podsBadge && !podsBadge.healthy ? (
         <Badge
@@ -265,71 +653,105 @@ function tabItems({
   )
   return [
     {
-      key: 'info',
-      label: (
-        <span>
-          <span aria-hidden="true"><InfoCircleOutlined /></span> 基本信息
-        </span>
-      ),
+      key: 'overview',
+      label: <span>环境概览</span>,
       children: (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* 通栏「期望 vs 实际」对比表，先回答应用现在好不好 */}
-          <ExpectedVsActualCard
-            app={app}
-            rows={runtimeQuery.data ?? []}
-            latestDeployment={latestDeployment}
-            pods={pods}
-            loading={runtimeQuery.isLoading}
-            updatedAt={runtimeQuery.dataUpdatedAt}
-          />
-          {/* 下方两栏：构建配置 | GitOps 配置（窄屏自动叠为单列） */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: 16, alignItems: 'stretch' }}>
-            <BuildConfigCard app={app} />
-            <GitOpsSourceCard app={app} argocdUrl={argocdUrl} />
+        <div className="ud-overview-grid">
+          <div className="ud-overview-col">
+            {/* 主卡：期望 vs 实际对比表（当前环境），先回答应用现在好不好 */}
+            <ExpectedVsActualCard
+              app={app}
+              rows={envRows}
+              // 占位期最近部署属于上一环境，期望镜像不能取它，否则对比表误标
+              latestDeployment={deploymentsStale ? null : envLatestDeployment}
+              pods={pods}
+              expectedConfig={expectedConfig}
+              loading={runtimeLoading}
+              updatedAt={runtimeUpdatedAt}
+            />
+            {/* 补充卡：最近部署摘要，与右列高度均衡 */}
+            <RecentDeploymentsCard
+              records={envDeployments}
+              stale={deploymentsStale}
+              onOpenAll={onOpenDeployments}
+            />
+          </div>
+          <div className="ud-overview-col">
+            {/* 辅卡：本环境 GitOps 绑定；values 编辑在环境区「部署配置」tab */}
+            {envBinding ? (
+              <GitOpsSourceCard app={app} argocdUrl={envArgocdUrl} environmentId={envBinding.environment_id} />
+            ) : (
+              <EnvBindingEmptyCard />
+            )}
           </div>
         </div>
       ),
     },
     {
-      key: 'template',
-      label: (
-        <span>
-          <span aria-hidden="true"><FileTextOutlined /></span> 部署模板
-        </span>
-      ),
-      children: (
-        <GlassCard>
-          <DeploymentTemplatePanel key={app.id} app={app} />
-        </GlassCard>
-      ),
-    },
-    {
       key: 'deployments',
-      label: (
-        <span>
-          <span aria-hidden="true"><ClockCircleOutlined /></span> 部署历史
-        </span>
-      ),
+      label: <span>部署历史</span>,
       children: (
         <GlassCard title="部署历史">
           <DeploymentReleaseList
-            records={deploymentsQuery.data?.items ?? []}
-            loading={deploymentsQuery.isFetching && !deploymentsQuery.data}
+            records={envDeployments}
+            total={deploymentsTotal}
+            loading={deploymentsLoading}
+            environmentId={activeEnvId}
+            error={deploymentsError}
+            onRetry={onRetryDeployments}
+            stale={deploymentsStale}
           />
         </GlassCard>
       ),
     },
     {
       key: 'pipeline',
-      label: (
-        <span>
-          <span aria-hidden="true"><PartitionOutlined /></span> 流水线
-        </span>
-      ),
+      label: <span>流水线</span>,
+      // 环境上下文传 environmentId 过滤（仅部署到该环境的 run）；无环境上下文回退应用级全量
       children:
         tab === 'pipeline' ? (
           <GlassCard>
-            <PipelinePanel key={app.id} applicationId={app.id} applicationName={app.name} />
+            <PipelinePanel
+              key={`${app.id}-${activeEnvId ?? 'all'}`}
+              applicationId={app.id}
+              applicationName={app.name}
+              environmentId={activeEnvId}
+            />
+          </GlassCard>
+        ) : null,
+    },
+    {
+      key: 'buildconf',
+      label: <span>构建配置</span>,
+      // 镜像仓库/Dockerfile 按环境隔离（回退应用级初始值）：各环境可推送不同仓库、
+      // 使用不同 Dockerfile；Git 仓库应用级共享
+      children:
+        tab === 'buildconf' ? (
+          <GlassCard>
+            <BuildConfigPanel
+              key={`${app.id}-${activeEnvId}`}
+              app={app}
+              environmentId={activeEnvId}
+              environmentName={activeEnvName}
+              onDirtyChange={onBuildDraftDirtyChange}
+            />
+          </GlassCard>
+        ) : null,
+    },
+    {
+      key: 'deployconf',
+      label: <span>部署配置</span>,
+      // 环境上下文传 environmentId（读写该环境 values 文件）；无环境上下文回退应用级绑定文件
+      children:
+        tab === 'deployconf' ? (
+          <GlassCard>
+            <DeploymentTemplatePanel
+              key={`${app.id}-${activeEnvId}`}
+              app={app}
+              environmentId={activeEnvId}
+              environmentName={activeEnvName}
+              onDirtyChange={onDeployDraftDirtyChange}
+            />
           </GlassCard>
         ) : null,
     },
@@ -340,9 +762,9 @@ function tabItems({
         tab === 'pods' ? (
           <GlassCard>
             <PodsPanel
-              key={app.id}
+              key={`${app.id}-${activeEnvId ?? 'all'}`}
               applicationId={app.id}
-              environmentId={app.takeover?.environment_id ?? app.gitops?.environment_id}
+              environmentId={activeEnvId}
             />
           </GlassCard>
         ) : null,
@@ -351,9 +773,10 @@ function tabItems({
       key: 'artifacts',
       label: (
         <span>
-          <span aria-hidden="true"><CodeSandboxOutlined /></span> 制品
+          制品 <AppScopeBadge />
         </span>
       ),
+      shared: true,
       children: tab === 'artifacts' ? (
         <GlassCard>
           <ApplicationArtifacts applicationId={app.id} />
@@ -364,9 +787,10 @@ function tabItems({
       key: 'members',
       label: (
         <span>
-          <span aria-hidden="true"><TeamOutlined /></span> 成员管理
+          成员管理 <AppScopeBadge />
         </span>
       ),
+      shared: true,
       children: tab === 'members' ? (
         <GlassCard>
           <MemberPanel applicationId={app.id} />

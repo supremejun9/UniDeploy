@@ -117,7 +117,7 @@ describe('应用列表部署环境与命名空间列', () => {
     expect((await screen.findAllByText('未部署')).length).toBeGreaterThanOrEqual(2)
   })
 
-  it('筛选下拉选项来自部署位置接口，选择后请求携带筛选参数', async () => {
+  it('环境选项卡选择后请求携带筛选参数', async () => {
     vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
     renderPage()
     const user = userEvent.setup()
@@ -131,7 +131,7 @@ describe('应用列表部署环境与命名空间列', () => {
         candidates[0]
       await user.click(target)
     }
-    await pick(await screen.findByRole('combobox', { name: '按部署环境筛选' }), 'prod')
+    await user.click(await screen.findByRole('tab', { name: /prod/ }))
     await waitFor(() =>
       expect(listApplications).toHaveBeenCalledWith(
         expect.objectContaining({ environment_id: 'env-2', page: 1 }),

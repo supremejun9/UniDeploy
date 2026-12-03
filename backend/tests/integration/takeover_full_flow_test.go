@@ -181,9 +181,10 @@ func bindLifecycleRegistry(t *testing.T, fx *takeoverFixture, appIDs ...string) 
 		}
 	})
 	for _, appID := range appIDs {
-		requireEnvelope(t, doRequest(t, fx.server, http.MethodPut, "/api/v1/applications/"+appID, adminTok, map[string]any{
-			"registry_type": model.CredentialTypeHarbor, "registry_credential_id": credential.ID, "registry_project": "dist",
-		}), http.StatusOK, 0)
+		requireEnvelope(t, doRequest(t, fx.server, http.MethodPut,
+			"/api/v1/applications/"+appID+"/build-config?environment_id="+fx.envID, adminTok, map[string]any{
+				"registry_type": model.CredentialTypeHarbor, "registry_credential_id": credential.ID, "registry_project": "dist",
+			}), http.StatusOK, 0)
 	}
 }
 

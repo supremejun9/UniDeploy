@@ -571,3 +571,42 @@ func TestUpdatePersistsRegistryProject(t *testing.T) {
 		t.Fatalf("registry_project 未持久化: project=%q url=%q", saved.RegistryProject, saved.RegistryURL)
 	}
 }
+
+// 租约续期必须基于当前值条件更新：命中才延长，未命中（已被接管/释放）不得静默成功
+func TestRenewExternalWriteRequiresMatchingLease(t *testing.T) {
+	db := repoTestDB(t)
+	tx := db.Begin()
+	defer tx.Rollback()
+	app := &model.Application{Name: fmt.Sprintf("lease-%d", time.Now().UnixNano()), CreatedBy: "admin"}
+	if err := tx.Create(app).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewApplicationRepository(tx)
+	ctx := context.Background()
+	first := time.Now().Add(time.Minute).Truncate(time.Microsecond)
+	if err := repo.ClaimExternalWrite(ctx, app.ID, first, false); err != nil {
+		t.Fatal(err)
+	}
+	next := first.Add(time.Minute)
+	if err := repo.RenewExternalWrite(ctx, app.ID, first, next); err != nil {
+		t.Fatalf("租约续期失败: %v", err)
+	}
+	saved, err := repo.FindByID(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ExternalWriteUntil == nil || !saved.ExternalWriteUntil.Equal(next) {
+		t.Fatalf("租约未延长到预期值: %+v", saved.ExternalWriteUntil)
+	}
+	// 过期基线续期必须失败，且不覆盖当前租约
+	if err := repo.RenewExternalWrite(ctx, app.ID, first, next.Add(time.Minute)); err == nil {
+		t.Fatal("基线不匹配时续期应失败")
+	}
+	after, err := repo.FindByID(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ExternalWriteUntil == nil || !after.ExternalWriteUntil.Equal(next) {
+		t.Fatalf("续期失败时不应改动租约: %+v", after.ExternalWriteUntil)
+	}
+}

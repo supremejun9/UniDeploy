@@ -21,6 +21,9 @@ import (
 type PodService struct {
 	apps *repository.ApplicationRepository
 	envs *repository.EnvironmentRepository
+	// applicationSvc 按环境解析 GitOps 绑定（跨环境毕业的环境在绑定表有独立行）；
+	// 未装配时回退 applications.gitops 主绑定，单环境老应用行为不变
+	applicationSvc *ApplicationService
 	// prodOpsEnabled 生产环境 Pod 运维操作全局开关（默认禁用），
 	// 与 handler 层前置检查形成双保险，防止绕过应用维度入口的调用路径
 	prodOpsEnabled bool
@@ -28,6 +31,22 @@ type PodService struct {
 
 func NewPodService(apps *repository.ApplicationRepository, envs *repository.EnvironmentRepository, prodOpsEnabled bool) *PodService {
 	return &PodService{apps: apps, envs: envs, prodOpsEnabled: prodOpsEnabled}
+}
+
+// SetApplicationService 装配应用服务（main 装配点）
+func (s *PodService) SetApplicationService(as *ApplicationService) { s.applicationSvc = as }
+
+// envGitOpsBinding 解析指定环境的绑定（不含 takeover，接管由调用方优先判断）；
+// 出错或无绑定时返回 nil，调用方回退标准路径
+func (s *PodService) envGitOpsBinding(ctx context.Context, app *model.Application, envID string) *model.GitOpsBinding {
+	if s.applicationSvc == nil || app == nil {
+		return nil
+	}
+	b, err := s.applicationSvc.GitOpsBindingForEnv(ctx, app, envID)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // guardProdOps 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关拦截：
@@ -187,11 +206,37 @@ func (s *PodService) podsForLocations(ctx context.Context, app *model.Applicatio
 	return out, nil
 }
 
-// podsForEnv 查询单个环境的 Pod：GitOps 应用按 namespace+名称过滤，
-// 普通应用按「应用-环境」工作负载标签圈定，标签无命中回退全 namespace 列表
+// podsForEnv 查询单个环境的 Pod：该环境有绑定（接管或 GitOps 绑定行）时按
+// 绑定 namespace+名称过滤；普通应用按「应用-环境」工作负载标签圈定，标签无命中回退全 namespace 列表。
+// 命名空间与 ArgoCD 名按 environmentId 解析——跨环境毕业的环境在绑定表有独立行，
+// 不能再读 applications.gitops 主绑定（指向首毕业环境）。
 func (s *PodService) podsForEnv(ctx context.Context, app *model.Application, env *model.Environment, status string) []PodSummary {
-	if app.GitOps != nil {
-		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), app.DeploymentNamespace(), app.Name)
+	namespace := app.DeploymentNamespace()
+	argocdName := ArgoCDApplicationName(app.Name, env.Name)
+	bound := false
+	switch {
+	case app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered && app.Takeover.EnvironmentID == env.ID:
+		// 接管进行中：ArgoCD 名与 namespace 以 takeover binding 为准
+		bound = true
+		if app.Takeover.ArgoCDApplication != "" {
+			argocdName = app.Takeover.ArgoCDApplication
+		}
+		if app.Takeover.Namespace != "" {
+			namespace = app.Takeover.Namespace
+		}
+	default:
+		if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil {
+			bound = true
+			if b.ArgoCDApplication != "" {
+				argocdName = b.ArgoCDApplication
+			}
+			if b.Namespace != "" {
+				namespace = b.Namespace
+			}
+		}
+	}
+	if bound {
+		pods, err := k8s.ListDeploymentPods(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
 		if err != nil {
 			return nil
 		}
@@ -199,20 +244,7 @@ func (s *PodService) podsForEnv(ctx context.Context, app *model.Application, env
 	}
 	// 环境交付单元过滤：多环境可共享同一集群，按「应用-环境」的工作负载标签
 	// （app=<ArgoCD 应用名>-demo，与部署 chart 约定一致）圈定各自的 Pod，避免同一
-	// Pod 被多个环境重复上报、环境间互相串显；
-	// 标签无命中时回退到未过滤列表，兼容非本平台 chart 约定的应用；
-	// 接管应用改读绑定信息：ArgoCD 名与 namespace 以 takeover binding 为准
-	binding := takeoverBindingForEnv(app, env)
-	argocdName := ArgoCDApplicationName(app.Name, env.Name)
-	namespace := app.DeploymentNamespace()
-	if binding != nil {
-		if binding.ArgoCDApplication != "" {
-			argocdName = binding.ArgoCDApplication
-		}
-		if binding.Namespace != "" {
-			namespace = binding.Namespace
-		}
-	}
+	// Pod 被多个环境重复上报、环境间互相串显；标签无命中时回退到未过滤列表，兼容非本平台 chart 约定的应用
 	selector := "app=" + argocdName + "-demo"
 	pods, err := k8s.ListPods(ctx, []byte(env.K8sKubeconfig), namespace, selector)
 	if err != nil {
@@ -360,6 +392,10 @@ func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace s
 		env, err = s.resolveEnv(ctx, environment)
 		if err != nil {
 			return nil, err
+		}
+		// 跨环境毕业的环境在绑定表有独立 namespace，须按环境绑定校验，不能用主绑定 namespace
+		if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil && b.Namespace != "" {
+			want = b.Namespace
 		}
 	}
 	if namespace != want {

@@ -153,11 +153,12 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     show('bound-env')
     expect(await screen.findByText('kr-local')).toBeInTheDocument()
     expect(screen.getByText('office-bpm-pod')).toBeInTheDocument()
-    expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'all', status: undefined })
+    // 环境选项卡传入 environmentId 时锁定该环境：按环境名查询，不再用 all 聚合
+    expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'zh', status: undefined })
     await userEvent.click(screen.getByRole('button', { name: /日志/ }))
     expect(screen.getByText('日志目标 app-1/kr-local/office-bpm-pod/zh')).toBeInTheDocument()
-    await userEvent.click(screen.getAllByRole('combobox')[0])
-    await waitFor(() => expect(screen.getByRole('option', { name: 'zh' })).toBeInTheDocument())
+    // 锁定态环境下拉不可切换，其他环境不出现在选项中
+    expect(screen.getAllByRole('combobox')[0]).toBeDisabled()
     expect(screen.queryByText('other', { exact: true })).not.toBeInTheDocument()
   })
 
@@ -166,5 +167,25 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     await screen.findByText('kr-local')
     await userEvent.click(screen.getAllByRole('combobox')[0])
     expect(await screen.findByText('other', { exact: true })).toBeInTheDocument()
+  })
+
+  it('环境名解析失败时展示原因并可重试', async () => {
+    vi.mocked(listEnvironments).mockRejectedValueOnce(new Error('offline'))
+    show('bound-env')
+    // 环境名未知时按环境名查询无法发起，明确提示失败原因并提供重试
+    expect(await screen.findByText('环境信息加载失败')).toBeInTheDocument()
+    expect(listApplicationPods).not.toHaveBeenCalled()
+    vi.mocked(listEnvironments).mockResolvedValue([{ id: 'bound-env', name: 'zh' } as Environment])
+    await userEvent.click(screen.getByRole('button', { name: /重试/ }))
+    await waitFor(() =>
+      expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'zh', status: undefined }),
+    )
+  })
+
+  it('锁定环境不在活跃列表中时提示环境不存在或已停用', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([{ id: 'other-env', name: 'other' } as Environment])
+    show('bound-env')
+    expect(await screen.findByText('环境不存在或已停用')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
   })
 })

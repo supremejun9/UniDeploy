@@ -44,8 +44,8 @@ type DeploymentService struct {
 	argo           ArgoCDClientFactory
 	events         *repository.PlatformEventRepository
 	perms          *PermissionService
-	pollInterval    time.Duration
-	pollTimeout     time.Duration
+	pollInterval   time.Duration
+	pollTimeout    time.Duration
 	// approvalExpire 新建审批单的过期窗口（纳秒）：平台设置可运行期热更新，
 	// 已创建审批单按创建时窗口判定
 	approvalExpire atomic.Int64
@@ -113,6 +113,17 @@ func (s *DeploymentService) approvalExpireWindow() time.Duration {
 }
 
 func (s *DeploymentService) SetApplicationService(apps *ApplicationService) { s.applicationSvc = apps }
+
+// scopeAppToTargetEnv 把应用的 GitOps 绑定指向目标环境：跨环境毕业的环境在绑定表有
+// 独立行，applications.gitops 主绑定指向首毕业环境；不 scope 会让 resolveDeploymentTarget
+// / deploymentTargetForRecord / deploymentObservationTarget 等纯函数读到他环境的部署源，
+// 导致受理后的观测、同步、回滚判定目标 drift（即「dev 消失」）。
+func (s *DeploymentService) scopeAppToTargetEnv(ctx context.Context, app *model.Application, envID string) error {
+	if app == nil || s.applicationSvc == nil {
+		return nil
+	}
+	return s.applicationSvc.ScopeAppToEnv(ctx, app, envID)
+}
 
 // SetPermissionService 装配权限解析（B9 可选注入）：生产环境下自定义角色的
 // 部署/回滚发起需经显式权限判定；未装配时生产环境对自定义角色 fail-closed
@@ -453,6 +464,9 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		return nil, errx.Conflict("该应用在此环境已有进行中的部署（" + active.Status + "），请等待其结束后再发起")
 	}
 
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		return nil, err
+	}
 	target, err := resolveDeploymentTarget(app, env, in.Path, in.TargetRevision)
 	if err != nil {
 		return nil, err
@@ -626,6 +640,9 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	if app == nil || env == nil {
 		return errx.Conflict("应用或环境已删除，无法执行部署")
 	}
+	if err := s.scopeAppToTargetEnv(ctx, app, record.EnvironmentID); err != nil {
+		return err
+	}
 	if _, err := deploymentTargetForRecord(record, app, env); err != nil {
 		return err
 	}
@@ -666,6 +683,9 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 	app, env := record.Application, record.Environment
 	if app == nil || env == nil {
 		return errx.Conflict("应用或环境已删除，无法执行部署")
+	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		return err
 	}
 	target, err := deploymentTargetForRecord(record, app, env)
 	if err != nil {
@@ -720,7 +740,17 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		}
 		return false, errx.Conflict("发布记录缺少受理时的 ArgoCD 应用身份，请重新发起")
 	}
-	if rollback || (app.RegistryCredentialID != "" && s.applicationSvc != nil) {
+	// B14 live 预检条件按目标环境构建配置判定，与应用级初始值解耦：
+	// 环境级配了凭证时也须校验 ArgoCD 应用 UID / 源，避免跳过预检
+	envHasPullCredential := false
+	if s.applicationSvc != nil {
+		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
+		if cerr != nil {
+			return false, errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
+		}
+		envHasPullCredential = cfg.RegistryCredentialID != ""
+	}
+	if rollback || envHasPullCredential {
 		live, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
 		if err != nil {
 			return false, deploymentArgoWriteError(err)
@@ -865,6 +895,9 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		return nil, err
 	}
 	if record.Status == model.DeploymentStatusApproved {
+		if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+			return nil, err
+		}
 		if _, err := deploymentTargetForRecord(record, record.Application, record.Environment); err != nil {
 			return nil, err
 		}
@@ -888,6 +921,9 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		return nil, err
+	}
 	target, err := deploymentTargetForRecord(record, app, env)
 	if err != nil {
 		return nil, err
@@ -908,6 +944,9 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		current.Target == nil || *current.Target != target || !current.AppliedAt.Equal(*record.AppliedAt) ||
 		current.Environment.ArgoCDToken != env.ArgoCDToken {
 		return nil, errx.Conflict("发布状态或目标已变化，不能同步")
+	}
+	if err := s.scopeAppToTargetEnv(ctx, current.Application, current.EnvironmentID); err != nil {
+		return nil, err
 	}
 	if _, err := deploymentTargetForRecord(current, current.Application, current.Environment); err != nil {
 		return nil, err
@@ -1044,6 +1083,9 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		if errors.Is(err, model.ErrApplicationNotFound) {
 			return nil, errx.NotFound("应用不存在，无法回滚")
 		}
+		return nil, err
+	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
 		return nil, err
 	}
 	current, err := resolveDeploymentTarget(app, env, "", "")
@@ -1253,6 +1295,10 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 		return result, nil
 	}
 	if record.ArgoCDApplicationName == "" {
+		return result, nil
+	}
+	if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+		result.Error = err.Error()
 		return result, nil
 	}
 	target, err := deploymentObservationTarget(record)
@@ -1534,6 +1580,10 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 			s.failApprovalExecution(ctx, record.ID, model.DeploymentStatusApproved, "应用已删除，无法执行部署")
 			return nil, errx.ServiceUnavailable("应用已删除，无法执行部署")
 		}
+		return nil, err
+	}
+	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+		s.failApprovalExecution(ctx, record.ID, model.DeploymentStatusApproved, err.Error())
 		return nil, err
 	}
 	if _, err := deploymentTargetForRecord(record, app, env); err != nil {
@@ -1834,6 +1884,9 @@ func (s *DeploymentService) resumeDeployment(ctx context.Context, record *model.
 }
 
 func (s *DeploymentService) observeDeployment(ctx context.Context, record *model.DeploymentRecord) (string, error) {
+	if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+		return "", err
+	}
 	target, err := deploymentObservationTarget(record)
 	if err != nil {
 		return "", err

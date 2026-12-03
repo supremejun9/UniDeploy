@@ -131,7 +131,9 @@ func (r *TakeoverRepository) ConfirmCleanup(ctx context.Context, seen *model.Tak
 			if item.Status == model.TakeoverStatusRolledBack {
 				binding.Status = model.TakeoverBindingStatusRolledBack
 			}
-			if owner.GitOps != nil || owner.Takeover == nil || *owner.Takeover != binding || unexpired(owner.DeletionClaimUntil) ||
+			// GitOps 既有毕业绑定指向本条目环境才视为已毕业冲突（跨环境挂靠应用允许在
+			// 保留其他环境毕业绑定的同时回滚本环境接管）；DeletionPlan 非本条目目标即拒
+			if (owner.GitOps != nil && owner.GitOps.EnvironmentID == binding.EnvironmentID) || owner.Takeover == nil || *owner.Takeover != binding || unexpired(owner.DeletionClaimUntil) ||
 				(owner.DeletionPlan != nil && (len(owner.DeletionPlan) != 1 || owner.DeletionPlan[0] != takeoverItemDeletionTargetWithState(item, owner.DeletionPlan[0].State))) {
 				return errx.Conflict("应用归属或原清理清单已变化，保留接管记录")
 			}

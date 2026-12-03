@@ -52,6 +52,9 @@ type NativeProvider struct {
 	// buildTemplates 平台托管 Dockerfile 模板库：template 模式构建期渲染来源
 	// （nil 时 template 应用触发前拒绝，repo/inline 应用不受影响）
 	buildTemplates *repository.BuildTemplateRepository
+	// buildConfigs 按环境构建配置仓储（可选装配）：镜像仓库/Dockerfile 按 (应用×环境) 解析，
+	// 无行回退应用级初始值；nil 时全部走应用级字段
+	buildConfigs *repository.ApplicationBuildConfigRepository
 	buildkitImage string
 	gitCloneImage string
 	buildkitdToml string
@@ -104,6 +107,12 @@ func (p *NativeProvider) SetBuildCredentials(r *repository.BuildCredentialReposi
 // SetBuildTemplates 注入构建模板库（main 装配；template 模式构建期渲染用）
 func (p *NativeProvider) SetBuildTemplates(r *repository.BuildTemplateRepository) {
 	p.buildTemplates = r
+}
+
+// SetBuildConfigRepo 注入按环境构建配置仓储（main 装配）。
+// 未注入时保持历史行为：镜像仓库/Dockerfile 全走应用级字段
+func (p *NativeProvider) SetBuildConfigRepo(r *repository.ApplicationBuildConfigRepository) {
+	p.buildConfigs = r
 }
 
 // SetClusterResolver 注入按环境解析构建集群的解析器（main 装配）。
@@ -264,6 +273,18 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	if err != nil {
 		return nil, errx.NotFound("应用不存在")
 	}
+	// 构建配置按环境解析：目标环境的独立配置优先，无行回退应用级初始值
+	envID := appBuildEnvID(app)
+	buildCfg := appLevelBuildConfig(app)
+	if p.buildConfigs != nil && envID != "" {
+		row, cerr := p.buildConfigs.Find(ctx, app.ID, envID)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if row != nil {
+			buildCfg = row
+		}
+	}
 	var gitURL string
 	var gitSecretSpec *corev1.Secret
 	if sourceArchiveURL == "" {
@@ -280,22 +301,22 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 			return nil, errx.Validation("Git 仓库地址无法解析: " + err.Error())
 		}
 	}
-	if app.RegistryCredentialID == "" {
+	if buildCfg.RegistryCredentialID == "" {
 		return nil, errx.Validation("应用未配置镜像仓库凭证，无法执行 Native 构建")
 	}
-	cred, err := p.creds.FindByID(ctx, app.RegistryCredentialID)
+	cred, err := p.creds.FindByID(ctx, buildCfg.RegistryCredentialID)
 	if err != nil {
 		return nil, errx.Validation("镜像仓库凭证不存在或已删除")
 	}
-	registryHost := registryURLHost(app.RegistryURL)
+	registryHost := registryURLHost(buildCfg.RegistryURL)
 	if registryHost == "" {
 		return nil, errx.Validation("应用未配置镜像仓库地址（registry_url），无法推送构建产物")
 	}
 	// 项目名：registry_project 显式配置优先；为空时从 registry_url 路径段推导
 	// （如 https://host/dist → dist），避免根命名空间引用被 Harbor 拒绝
-	project := strings.TrimSpace(app.RegistryProject)
+	project := strings.TrimSpace(buildCfg.RegistryProject)
 	if project == "" {
-		project = registryURLProject(app.RegistryURL)
+		project = registryURLProject(buildCfg.RegistryURL)
 	}
 	tag := strings.TrimSpace(params["TAG"])
 	if tag == "" {
@@ -309,21 +330,21 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	// template/inline 由平台托管内容经 BuildInput.DockerfileInline 注入
 	dockerfilePath := pipeline.NativeConfig["dockerfile_path"]
 	if strings.TrimSpace(dockerfilePath) == "" {
-		dockerfilePath = app.DockerfilePath
+		dockerfilePath = buildCfg.DockerfilePath
 	}
 	var dockerfileInline string
 	var templateArgs map[string]string
 	var snapshotJSON string
-	switch app.DockerfileSource {
+	switch buildCfg.DockerfileSource {
 	case model.DockerfileSourceTemplate:
 		if p.buildTemplates == nil {
 			return nil, errx.Validation("应用使用平台构建模板，但模板库未装配")
 		}
-		tmpl, err := p.buildTemplates.FindByID(ctx, app.BuildTemplateID)
+		tmpl, err := p.buildTemplates.FindByID(ctx, buildCfg.BuildTemplateID)
 		if err != nil {
 			return nil, errx.Validation("应用绑定的构建模板不存在或已删除，请在应用配置中重新选择")
 		}
-		args, err := ResolveTemplateParams(tmpl, app.BuildTemplateParams)
+		args, err := ResolveTemplateParams(tmpl, buildCfg.BuildTemplateParams)
 		if err != nil {
 			return nil, errx.Validation("模板参数校验失败: " + err.Error())
 		}
@@ -339,14 +360,14 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 			ContentSHA256:   contentSHA256(tmpl.Content),
 		})
 	case model.DockerfileSourceInline:
-		if strings.TrimSpace(app.DockerfileInline) == "" {
+		if strings.TrimSpace(buildCfg.DockerfileInline) == "" {
 			return nil, errx.Validation("应用配置了自定义 Dockerfile 但内容为空")
 		}
-		dockerfileInline = app.DockerfileInline
+		dockerfileInline = buildCfg.DockerfileInline
 		dockerfilePath = ""
 		snapshotJSON = dockerfileSnapshotJSON(dockerfileBuildSnapshot{
 			Source:        model.DockerfileSourceInline,
-			ContentSHA256: contentSHA256(app.DockerfileInline),
+			ContentSHA256: contentSHA256(buildCfg.DockerfileInline),
 		})
 	}
 	jobName := native.DeriveJobName(runID, time.Now())
@@ -391,7 +412,7 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	}
 	return &nativeBuild{
 		runID:              runID,
-		envID:              appBuildEnvID(app),
+		envID:              envID,
 		spec:               spec,
 		gitSecret:          gitSecretSpec,
 		registrySecret:     registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
@@ -575,9 +596,6 @@ func imageReference(registryHost, project string, app *model.Application, tag st
 	name = strings.Trim(name, "-")
 	if name == "" {
 		name = "app"
-	}
-	if project == "" {
-		project = strings.TrimSpace(app.RegistryProject)
 	}
 	if project != "" {
 		return fmt.Sprintf("%s/%s/%s:%s", registryHost, project, name, tag)

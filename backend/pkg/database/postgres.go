@@ -108,6 +108,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BuildCredential{},
 		&model.BaseImage{},
 		&model.BuildTemplate{},
+		&model.ApplicationBuildConfig{},
+		&model.ApplicationGitOpsBinding{},
 		&model.UserIdentity{},
 	); err != nil {
 		return err
@@ -142,11 +144,42 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 	// 补齐基础镜像同名唯一约束（与 migrations/0041 等价，仅约束未软删记录）
-	return db.Exec(`
+	if err := db.Exec(`
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_base_images_name
 		    ON base_images (name)
 		    WHERE deleted_at IS NULL
-	`).Error
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐按环境构建配置的 (应用×环境) 唯一约束（与 migrations/0066 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_build_configs_app_env
+		    ON application_build_configs (application_id, environment_id)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐按环境 GitOps 绑定的 (应用×环境) 唯一约束（与 migrations/0068 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gitops_bindings_app_env
+		    ON application_gitops_bindings (application_id, environment_id)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐构建记录按环境筛选的关联索引：pipeline run 列表按 environment_id 过滤时
+	// 经 pipeline_run_nodes.external_ref 关联 deployment_records，该索引避免子查询全表扫描。
+	// 开发/AutoMigrate 路径用普通建索引（SQLite 兼容）；生产迁移 0067 使用 CONCURRENTLY
+	if err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_pipeline_run_nodes_type_external_ref
+		    ON pipeline_run_nodes (node_type, external_ref)
+		    WHERE external_ref <> ''
+	`).Error; err != nil {
+		return err
+	}
+	// 清理历史版本 AutoMigrate 依据模型声明的冗余非唯一索引（覆盖列与上面的
+	// 部分唯一索引完全相同，保留会造成写放大）
+	return db.Exec(`DROP INDEX IF EXISTS idx_app_build_configs_lookup`).Error
 }
 
 // SeedSystemRoles 启动时写入/回填内置角色（admin/ops/developer，is_system=true）：

@@ -129,7 +129,7 @@ func TestGraduateTakeover(t *testing.T) {
 		t.Fatalf("登记失败: %v", err)
 	}
 
-	saved, err := appSvc.Graduate(ctx, app.ID)
+	saved, err := appSvc.Graduate(ctx, app.ID, false)
 	if err != nil {
 		t.Fatalf("毕业失败: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestGraduateTakeover(t *testing.T) {
 	}
 
 	// 重复毕业：幂等拒绝且状态不变，不重复发事件
-	if _, err := appSvc.Graduate(ctx, app.ID); err == nil || !strings.Contains(err.Error(), "接管登记状态") {
+	if _, err := appSvc.Graduate(ctx, app.ID, false); err == nil || !strings.Contains(err.Error(), "接管登记状态") {
 		t.Fatalf("重复毕业应拒绝: %v", err)
 	}
 	var again model.Application
@@ -196,7 +196,7 @@ func TestGraduateTakeoverRequiresRegistry(t *testing.T) {
 	if err := db.Model(app).Updates(map[string]any{"registry_type": "", "registry_credential_id": ""}).Error; err != nil {
 		t.Fatalf("清空 registry 配置失败: %v", err)
 	}
-	if _, err := appSvc.Graduate(ctx, app.ID); err == nil || !strings.Contains(err.Error(), "前置校验") {
+	if _, err := appSvc.Graduate(ctx, app.ID, false); err == nil || !strings.Contains(err.Error(), "前置校验") {
 		t.Fatalf("缺 registry 配置应被前置校验拒绝: %v", err)
 	}
 	var saved model.Application
@@ -453,7 +453,7 @@ func TestGraduateRejectsImageRepositoryMismatch(t *testing.T) {
 	if err := db.Model(&model.Application{}).Where("id = ?", app.ID).Update("registry_project", "other-team").Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err := appSvc.Graduate(ctx, app.ID)
+	_, err := appSvc.Graduate(ctx, app.ID, false)
 	if err == nil || !strings.Contains(err.Error(), "不一致") ||
 		!strings.Contains(err.Error(), "harbor.example.com/team-a/") || !strings.Contains(err.Error(), "harbor.example.com/other-team/") {
 		t.Fatalf("仓库不一致应拒绝毕业并指明两侧仓库: %v", err)

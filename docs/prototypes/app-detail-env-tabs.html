@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>原型 · 应用详情环境选项卡 — office-bpm</title>
+<style>
+:root{
+  --page-bg:#f5f7fa; --card-bg:#ffffff;
+  --border:#e2e8f0; --border-strong:#cbd5e1;
+  --text:#0f172a; --text-2:#475569; --text-3:#94a3b8;
+  --primary:#2563eb; --primary-bg:#eff6ff;
+  --emerald:#059669; --emerald-bg:#ecfdf5;
+  --amber:#d97706; --amber-bg:#fffbeb;
+  --rose:#e11d48; --rose-bg:#fff1f2;
+  --radius:8px; --radius-sm:6px;
+  --shadow:0 1px 2px rgba(15,23,42,.05);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font);background:var(--page-bg);color:var(--text);font-size:14px;line-height:1.6}
+.proto-note{background:var(--amber-bg);border-bottom:1px solid #fde68a;color:var(--amber);padding:6px 24px;font-size:12px;text-align:center}
+.topbar{display:flex;align-items:center;gap:16px;padding:0 24px;height:48px;background:#fff;border-bottom:1px solid var(--border)}
+.topbar .menu{color:var(--text-2);cursor:pointer}
+.breadcrumb{color:var(--text-3);font-size:13px}
+.breadcrumb a{color:var(--primary);text-decoration:none}
+.breadcrumb .sep{margin:0 8px}
+.breadcrumb .cur{color:var(--text)}
+.topbar .right{margin-left:auto;display:flex;align-items:center;gap:14px;color:var(--text-2)}
+.avatar{width:28px;height:28px;border-radius:50%;background:var(--primary);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:13px}
+.page{max-width:1440px;margin:0 auto;padding:16px 24px 48px}
+.card{background:var(--card-bg);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+/* 应用头部（应用级共享） */
+.app-head{padding:20px 24px;display:flex;align-items:flex-start;gap:24px;flex-wrap:wrap}
+.app-title{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:600}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:400;border:1px solid var(--border);color:var(--text-2);background:#fff}
+.chip.env-uat{border-color:#93c5fd;background:var(--primary-bg);color:var(--primary);border:none}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:4px}
+.dot.ok{background:var(--emerald)} .dot.info{background:var(--primary)} .dot.warn{background:var(--amber)} .dot.err{background:var(--rose)}
+.app-sub{margin-top:8px;color:var(--text-2);font-size:13px;display:flex;gap:16px;flex-wrap:wrap}
+.app-sub .dim{color:var(--text-3)}
+.app-actions{margin-left:auto;display:flex;gap:10px;align-items:center}
+.btn{padding:6px 16px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:#fff;color:var(--text);cursor:pointer;font-size:13px;font-family:inherit}
+.btn:hover{border-color:var(--primary);color:var(--primary)}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn.primary:hover{opacity:.9;color:#fff}
+.icon-btn{border:1px solid var(--border-strong);background:#fff;border-radius:var(--radius-sm);width:32px;height:32px;cursor:pointer;color:var(--text-2)}
+/* 环境选项卡 */
+.env-tabs{margin-top:16px;background:#fff;border:1px solid var(--border);border-radius:var(--radius) var(--radius) 0 0;border-bottom:none;padding:0 16px;display:flex;align-items:center;gap:4px}
+.env-tab{position:relative;padding:12px 20px;cursor:pointer;color:var(--text-2);font-size:14px;display:flex;align-items:center;gap:8px;border-radius:var(--radius-sm) var(--radius-sm) 0 0}
+.env-tab:hover{color:var(--primary)}
+.env-tab.active{color:var(--primary);font-weight:600}
+.env-tab.active::after{content:"";position:absolute;left:12px;right:12px;bottom:-1px;height:2px;background:var(--primary);border-radius:2px}
+.env-tab .tag{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--emerald-bg);color:var(--emerald)}
+.env-tab.dev .tag{background:#f1f5f9;color:var(--text-2)}
+.env-hint{margin-left:auto;font-size:12px;color:var(--text-3);padding-right:8px}
+/* 区块选项卡 */
+.sec-tabs{display:flex;align-items:center;gap:2px;padding:0 16px;background:#fff;border:1px solid var(--border);border-bottom:1px solid var(--border);overflow-x:auto}
+.sec-tab{padding:10px 14px;cursor:pointer;color:var(--text-2);font-size:13px;white-space:nowrap;border-radius:var(--radius-sm);display:flex;align-items:center;gap:6px}
+.sec-tab:hover{background:#f8fafc;color:var(--primary)}
+.sec-tab.active{color:var(--primary);background:var(--primary-bg);font-weight:500}
+.sec-tabs .divider{width:1px;height:18px;background:var(--border-strong);margin:0 10px;flex:none}
+.sec-tabs .group-label{font-size:11px;color:var(--text-3);padding:0 4px;flex:none}
+.badge-app{font-size:10px;padding:1px 6px;border-radius:4px;background:#f1f5f9;color:var(--text-3);border:1px solid var(--border)}
+/* 内容区 */
+.panel-wrap{background:#fff;border:1px solid var(--border);border-top:none;border-radius:0 0 var(--radius) var(--radius);padding:24px;min-height:520px}
+.panel{display:none}
+.panel.show{display:block}
+.sec-title{font-size:15px;font-weight:600;margin-bottom:4px}
+.sec-desc{font-size:12px;color:var(--text-3);margin-bottom:16px}
+.split{display:grid;grid-template-columns:7fr 5fr;gap:16px}
+.subcard{border:1px solid var(--border);border-radius:var(--radius);padding:16px 20px;margin-bottom:16px;background:#fff}
+.subcard h4{font-size:13px;font-weight:600;margin-bottom:2px}
+.subcard .cap{font-size:11px;color:var(--text-3);margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:500;color:var(--text-3);font-size:12px;padding:8px 12px;background:#f8fafc;border-bottom:1px solid var(--border)}
+td{padding:10px 12px;border-bottom:1px solid var(--border);color:var(--text-2);vertical-align:top}
+tr:last-child td{border-bottom:none}
+.kv{display:grid;grid-template-columns:120px 1fr;row-gap:10px;font-size:13px}
+.kv .k{color:var(--text-3)}
+.kv .v{color:var(--text);word-break:break-all}
+.kv .v a{color:var(--primary);text-decoration:none}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:#f8fafc;border:1px solid var(--border);border-radius:4px;padding:1px 6px}
+.status{display:inline-flex;align-items:center;font-size:12px;font-weight:500}
+.status.ok{color:var(--emerald)} .status.err{color:var(--rose)} .status.run{color:var(--primary)} .status.warn{color:var(--amber)}
+/* 空状态 */
+.empty{text-align:center;padding:48px 24px;color:var(--text-3)}
+.empty .ico{font-size:36px;margin-bottom:8px;opacity:.5}
+.empty .t{font-size:14px;color:var(--text-2);margin-bottom:4px}
+.empty .d{font-size:12px}
+.empty .d b{color:var(--primary);font-weight:500}
+/* 流水线阶段 */
+.stages{display:flex;align-items:center;gap:0;flex-wrap:wrap;margin-top:8px}
+.stage{display:flex;flex-direction:column;align-items:center;min-width:96px;padding:8px 4px;border-radius:var(--radius-sm)}
+.stage .ic{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff;margin-bottom:6px}
+.stage.ok .ic{background:var(--emerald)} .stage.run .ic{background:var(--primary)} .stage.idle .ic{background:#cbd5e1}
+.stage .nm{font-size:12px;color:var(--text-2)}
+.stage .st{font-size:11px;margin-top:2px}
+.stage.ok .st{color:var(--emerald)} .stage.run .st{color:var(--primary)} .stage.idle .st{color:var(--text-3)}
+.arrow{color:var(--border-strong);font-size:16px;margin:0 2px;transform:translateY(-10px)}
+.legend{margin-top:16px;padding:10px 14px;background:#f8fafc;border-radius:var(--radius-sm);font-size:12px;color:var(--text-3)}
+@media (max-width:960px){.split{grid-template-columns:1fr}.app-actions{margin-left:0}}
+</style>
+</head>
+<body>
+<div class="proto-note">原型 · 仅用于布局方向确认（mock 数据，未接接口）— 方案：环境选项卡 uat/dev 独立管理环境域，构建配置/制品/成员管理为应用级共享</div>
+<div class="topbar">
+  <span class="menu">☰</span>
+  <span class="breadcrumb"><a href="#">应用管理</a><span class="sep">/</span><span class="cur">office-bpm</span></span>
+  <div class="right"><span>🔍</span><span>⌘K</span><span class="avatar">A</span><span>admin</span></div>
+</div>
+<div class="page">
+
+  <!-- 应用头部：应用级共享，不随环境切换 -->
+  <div class="card app-head">
+    <div>
+      <div class="app-title">office-bpm
+        <span class="chip">ns: kr-local</span>
+        <span class="chip">⎇ master</span>
+        <span class="chip"><span class="dot ok"></span>构建配置共享</span>
+      </div>
+      <div class="app-sub">
+        <span>镜像 <b>RC_261123_01-5</b></span>
+        <span class="dim">最近发布 5 天前 · pipeline</span>
+        <span>Commit <span class="mono">master</span></span>
+      </div>
+    </div>
+    <div class="app-actions">
+      <button class="btn primary">⟳ 同步</button>
+      <button class="btn">控制台日志</button>
+      <button class="btn">编辑应用</button>
+      <button class="icon-btn">⋯</button>
+    </div>
+  </div>
+
+  <!-- 环境选项卡 -->
+  <div class="env-tabs">
+    <div class="env-tab uat active" id="envtab-uat" onclick="switchEnv('uat')">☁ UAT <span class="tag">已毕业</span></div>
+    <div class="env-tab dev" id="envtab-dev" onclick="switchEnv('dev')">☁ dev <span class="tag">已接管</span></div>
+    <div class="env-hint">环境独立：部署历史 / 流水线 / Pods / GitOps / 环境配置 按环境隔离</div>
+  </div>
+
+  <!-- 区块选项卡 -->
+  <div class="sec-tabs">
+    <div class="sec-tab active" data-sec="overview" onclick="switchSec('overview')">环境概览</div>
+    <div class="sec-tab" data-sec="history" onclick="switchSec('history')">部署历史</div>
+    <div class="sec-tab" data-sec="pipeline" onclick="switchSec('pipeline')">流水线</div>
+    <div class="sec-tab" data-sec="pods" onclick="switchSec('pods')">Pods</div>
+    <div class="divider"></div>
+    <span class="group-label">应用级 · 各环境共享</span>
+    <div class="sec-tab" data-sec="build" onclick="switchSec('build')">构建配置 <span class="badge-app">应用</span></div>
+    <div class="sec-tab" data-sec="artifacts" onclick="switchSec('artifacts')">制品 <span class="badge-app">应用</span></div>
+    <div class="sec-tab" data-sec="members" onclick="switchSec('members')">成员管理 <span class="badge-app">应用</span></div>
+  </div>
+
+  <div class="panel-wrap">
+    <!-- ============ 环境概览 ============ -->
+    <div class="panel show" id="panel-overview-uat">
+      <div class="sec-title">期望配置 vs 集群实际 <span class="status ok" style="margin-left:8px"><span class="dot ok"></span>Healthy · Synced</span></div>
+      <div class="sec-desc">期望来自 GitOps · 实际读取自 Deployment · 环境源：<b>apps/uat/office-bpm/values.yaml</b></div>
+      <div class="split">
+        <div>
+          <div class="subcard" style="padding:0">
+            <table>
+              <tr><th>项目</th><th>GitOps 期望</th><th>集群实际</th><th>状态</th></tr>
+              <tr><td>副本数</td><td>1</td><td>1 ready</td><td><span class="status ok"><span class="dot ok"></span>一致</span></td></tr>
+              <tr><td>镜像</td><td>RC_261123_01-5</td><td>zh-harbor…/dist/office-bpm:RC_261123_01-5</td><td><span class="status ok"><span class="dot ok"></span>一致</span></td></tr>
+              <tr><td>CPU</td><td>— / 1</td><td>— / 1</td><td><span class="status ok"><span class="dot ok"></span>一致</span></td></tr>
+              <tr><td>内存</td><td>— / 3Gi</td><td>— / 3Gi</td><td><span class="status ok"><span class="dot ok"></span>一致</span></td></tr>
+            </table>
+          </div>
+          <div class="subcard">
+            <h4>GitOps 配置</h4>
+            <div class="cap">ArgoCD 项目：uat</div>
+            <div class="kv">
+              <span class="k">ArgoCD 应用</span><span class="v"><a href="#">office-bpm-uat</a></span>
+              <span class="k">GitOps 仓库</span><span class="v"><a href="#">gitlab…/devops/gitops-configs.git</a></span>
+              <span class="k">分支</span><span class="v">master</span>
+              <span class="k">Chart 路径</span><span class="v">templates/java-springboot</span>
+              <span class="k">Values 路径</span><span class="v"><span class="mono">apps/uat/office-bpm/values.yaml</span></span>
+              <span class="k">绑定来源</span><span class="v"><span class="chip" style="border-color:#a7f3d0;background:var(--emerald-bg);color:var(--emerald)">首次毕业绑定 · 保留</span></span>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="subcard">
+            <h4>环境配置</h4>
+            <div class="cap">来自 apps/uat/office-bpm/values.yaml · 各环境独立</div>
+            <div class="kv">
+              <span class="k">默认副本数</span><span class="v">1</span>
+              <span class="k">CPU limit</span><span class="v">1</span>
+              <span class="k">内存 limit</span><span class="v">3Gi</span>
+              <span class="k">部署位置</span><span class="v"><span class="chip env-uat">uat</span></span>
+              <span class="k">命名空间</span><span class="v">kr-local</span>
+            </div>
+          </div>
+          <div class="subcard">
+            <h4>环境时间线</h4>
+            <div class="cap">仅记录本环境事件</div>
+            <table>
+              <tr><td style="width:130px;color:var(--text-3)">2026-11-26</td><td><span class="status ok"><span class="dot ok"></span>跨环境毕业</span> — 保留 GitOps 绑定，解除接管</td></tr>
+              <tr><td style="color:var(--text-3)">2026-11-23</td><td>发布 RC_261123_01-5 · pipeline</td></tr>
+              <tr><td style="color:var(--text-3)">2026-11-19</td><td>应用创建并绑定 GitOps</td></tr>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- dev 环境概览：展示空状态（暂无部署记录） -->
+    <div class="panel" id="panel-overview-dev">
+      <div class="sec-title">期望配置 vs 集群实际 <span class="status ok" style="margin-left:8px"><span class="dot ok"></span>Healthy · Synced</span></div>
+      <div class="sec-desc">期望来自 GitOps · 实际读取自 Deployment · 环境源：<b>apps/dev/office-bpm/values.yaml</b></div>
+      <div class="split">
+        <div>
+          <div class="subcard" style="padding:0">
+            <table>
+              <tr><th>项目</th><th>GitOps 期望</th><th>集群实际</th><th>状态</th></tr>
+              <tr><td>副本数</td><td>1</td><td>1 ready</td><td><span class="status ok"><span class="dot ok"></span>一致</span></td></tr>
+              <tr><td>镜像</td><td>RC_261123_01-5</td><td>zh-harbor…/dist/office-bpm:RC_261123_01-5</td><td><span class="status ok"><span class="dot ok"></span>一致</span></td></tr>
+              <tr><td>CPU</td><td>— / 1</td><td>— / 1</td><td><span class="status ok"><span class="dot ok"></span>一致</span></td></tr>
+            </table>
+          </div>
+          <div class="subcard">
+            <h4>GitOps 配置</h4>
+            <div class="cap">ArgoCD 项目：dev</div>
+            <div class="kv">
+              <span class="k">ArgoCD 应用</span><span class="v"><a href="#">office-bpm-dev</a></span>
+              <span class="k">GitOps 仓库</span><span class="v"><a href="#">gitlab…/devops/gitops-configs.git</a></span>
+              <span class="k">分支</span><span class="v">master</span>
+              <span class="k">Chart 路径</span><span class="v">templates/java-springboot</span>
+              <span class="k">Values 路径</span><span class="v"><span class="mono">apps/dev/office-bpm/values.yaml</span></span>
+              <span class="k">绑定来源</span><span class="v"><span class="chip" style="border-color:#fcd34d;background:var(--amber-bg);color:var(--amber)">跨环境接管生成 · 已毕业归档</span></span>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="subcard">
+            <h4>环境配置</h4>
+            <div class="cap">来自 apps/dev/office-bpm/values.yaml · 各环境独立</div>
+            <div class="kv">
+              <span class="k">默认副本数</span><span class="v">1</span>
+              <span class="k">CPU limit</span><span class="v">1</span>
+              <span class="k">内存 limit</span><span class="v">3Gi</span>
+              <span class="k">部署位置</span><span class="v">
+                <span class="empty" style="padding:8px 0;text-align:left">
+                  <span class="d">暂无部署记录 —— 首次经平台向 <b>dev 发布</b>后，位置与历史会出现在这里</span>
+                </span>
+              </span>
+              <span class="k">命名空间</span><span class="v">kr-local</span>
+            </div>
+          </div>
+          <div class="subcard">
+            <h4>环境时间线</h4>
+            <div class="cap">仅记录本环境事件</div>
+            <table>
+              <tr><td style="width:130px;color:var(--text-3)">2026-12-01</td><td><span class="status ok"><span class="dot ok"></span>跨环境接管毕业</span> — 接管绑定解除，dev 发布走标准链路</td></tr>
+              <tr><td style="color:var(--text-3)">2026-12-01</td><td><span class="status run"><span class="dot info"></span>接管登记</span> — 挂靠既有应用 office-bpm</td></tr>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- ============ 部署历史（按环境两份） ============ -->
+    <div class="panel" id="panel-history-uat">
+      <div class="sec-title">部署历史 <span class="chip env-uat" style="margin-left:8px">UAT</span></div>
+      <div class="sec-desc">仅本环境的发布记录</div>
+      <div class="subcard" style="padding:0">
+        <table>
+          <tr><th>版本</th><th>方式</th><th>状态</th><th>触发人</th><th>时间</th><th>操作</th></tr>
+          <tr><td><span class="mono">RC_261123_01-5</span></td><td>pipeline</td><td><span class="status ok"><span class="dot ok"></span>success</span></td><td>admin</td><td>5 天前</td><td><a href="#" style="color:var(--primary);text-decoration:none">日志</a></td></tr>
+          <tr><td><span class="mono">RC_261119_01-4</span></td><td>pipeline</td><td><span class="status ok"><span class="dot ok"></span>success</span></td><td>admin</td><td>12 天前</td><td><a href="#" style="color:var(--primary);text-decoration:none">日志</a></td></tr>
+          <tr><td><span class="mono">RC_261112_03-3</span></td><td>手动</td><td><span class="status err"><span class="dot err"></span>failed</span></td><td>admin</td><td>19 天前</td><td><a href="#" style="color:var(--primary);text-decoration:none">日志</a></td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="panel" id="panel-history-dev">
+      <div class="sec-title">部署历史 <span class="chip" style="margin-left:8px;border-color:#93c5fd;color:var(--primary);background:var(--primary-bg)">dev</span></div>
+      <div class="sec-desc">仅本环境的发布记录</div>
+      <div class="subcard">
+        <div class="empty">
+          <div class="ico">🗂</div>
+          <div class="t">dev 环境暂无部署记录</div>
+          <div class="d">接管毕业登记不产生部署记录；<b>发布到 dev</b> 后此处将出现 dev 独立的历史列表</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 流水线 ============ -->
+    <div class="panel" id="panel-pipeline-uat">
+      <div class="sec-title">流水线 <span class="chip env-uat" style="margin-left:8px">UAT</span></div>
+      <div class="sec-desc">最近一次运行 · 阶段执行状态按环境隔离</div>
+      <div class="subcard">
+        <div class="stages">
+          <div class="stage ok"><div class="ic">✓</div><div class="nm">构建</div><div class="st">2m14s</div></div><span class="arrow">→</span>
+          <div class="stage ok"><div class="ic">✓</div><div class="nm">镜像推送</div><div class="st">48s</div></div><span class="arrow">→</span>
+          <div class="stage ok"><div class="ic">✓</div><div class="nm">GitOps 渲染</div><div class="st">6s</div></div><span class="arrow">→</span>
+          <div class="stage ok"><div class="ic">✓</div><div class="nm">ArgoCD 同步</div><div class="st">35s</div></div><span class="arrow">→</span>
+          <div class="stage ok"><div class="ic">✓</div><div class="nm">Pod Ready</div><div class="st">22s</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="panel" id="panel-pipeline-dev">
+      <div class="sec-title">流水线 <span class="chip" style="margin-left:8px;border-color:#93c5fd;color:var(--primary);background:var(--primary-bg)">dev</span></div>
+      <div class="sec-desc">最近一次运行 · 阶段执行状态按环境隔离</div>
+      <div class="subcard"><div class="empty"><div class="ico">⚙</div><div class="t">dev 环境暂无流水线运行</div><div class="d"><b>发布到 dev</b> 后此处展示 dev 独立的阶段状态</div></div></div>
+    </div>
+
+    <!-- ============ Pods ============ -->
+    <div class="panel" id="panel-pods-uat">
+      <div class="sec-title">Pods <span class="chip env-uat" style="margin-left:8px">UAT · kr-local</span></div>
+      <div class="sec-desc">实时读取自环境集群</div>
+      <div class="subcard" style="padding:0">
+        <table>
+          <tr><th>Pod</th><th>状态</th><th>重启</th><th>镜像</th><th>节点</th><th>操作</th></tr>
+          <tr><td><span class="mono">office-bpm-7d9f6c-**lq2</span></td><td><span class="status ok"><span class="dot ok"></span>Running</span></td><td>0</td><td class="mono">…:RC_261123_01-5</td><td>uat-node-02</td><td><a href="#" style="color:var(--primary);text-decoration:none">日志</a> · <a href="#" style="color:var(--primary);text-decoration:none">终端</a></td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="panel" id="panel-pods-dev">
+      <div class="sec-title">Pods <span class="chip" style="margin-left:8px;border-color:#93c5fd;color:var(--primary);background:var(--primary-bg)">dev · kr-local</span></div>
+      <div class="sec-desc">实时读取自环境集群（dev 集群 10.80.8.5）</div>
+      <div class="subcard" style="padding:0">
+        <table>
+          <tr><th>Pod</th><th>状态</th><th>重启</th><th>镜像</th><th>节点</th><th>操作</th></tr>
+          <tr><td><span class="mono">office-bpm-5c8d2b-**xn7</span></td><td><span class="status ok"><span class="dot ok"></span>Running</span></td><td>0</td><td class="mono">…:RC_261123_01-5</td><td>dev-node-01</td><td><a href="#" style="color:var(--primary);text-decoration:none">日志</a> · <a href="#" style="color:var(--primary);text-decoration:none">终端</a></td></tr>
+        </table>
+      </div>
+    </div>
+    <!-- ============ 应用级共享：构建配置 ============ -->
+    <div class="panel" id="panel-build">
+      <div class="sec-title">构建配置 <span class="badge-app">应用级 · 各环境共享</span></div>
+      <div class="sec-desc">一个逻辑应用构建一次镜像，多环境共用 —— 切换 uat / dev 选项卡此页不变</div>
+      <div class="subcard" style="max-width:720px">
+        <div class="kv">
+          <span class="k">Git 仓库</span><span class="v"><a href="#">gitlab…/office/bpm/bpm-boot.git</a></span>
+          <span class="k">Dockerfile</span><span class="v"><span class="mono">/Dockerfile</span></span>
+          <span class="k">镜像仓库</span><span class="v"><span class="chip">Harbor</span> zh-harbor.dev.bitv-ex.com/dist/dist</span>
+          <span class="k">管理方式</span><span class="v">平台管理</span>
+          <span class="k">创建人</span><span class="v">admin</span>
+          <span class="k">创建时间</span><span class="v">2026-11-19 15:33</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 应用级共享：制品 ============ -->
+    <div class="panel" id="panel-artifacts">
+      <div class="sec-title">制品 <span class="badge-app">应用级 · 各环境共享</span></div>
+      <div class="sec-desc">镜像构建产物，发布到哪个环境由部署记录决定</div>
+      <div class="subcard" style="padding:0;max-width:900px">
+        <table>
+          <tr><th>镜像 Tag</th><th>构建时间</th><th>大小</th><th>已部署环境</th></tr>
+          <tr><td><span class="mono">RC_261123_01-5</span></td><td>2026-11-23</td><td>412 MB</td><td><span class="chip env-uat">uat</span> <span class="chip">dev（接管同步）</span></td></tr>
+          <tr><td><span class="mono">RC_261119_01-4</span></td><td>2026-11-19</td><td>410 MB</td><td>—</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <!-- ============ 应用级共享：成员管理 ============ -->
+    <div class="panel" id="panel-members">
+      <div class="sec-title">成员管理 <span class="badge-app">应用级 · 各环境共享</span></div>
+      <div class="sec-desc">权限按应用授予；环境级权限体系如需另立，另行评审</div>
+      <div class="subcard" style="padding:0;max-width:720px">
+        <table>
+          <tr><th>成员</th><th>角色</th><th>加入时间</th></tr>
+          <tr><td>admin</td><td><span class="chip" style="border-color:#93c5fd;color:var(--primary);background:var(--primary-bg)">管理员</span></td><td>2026-11-19</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+let curEnv='uat', curSec='overview';
+const APP_SECS=['build','artifacts','members'];
+function render(){
+  document.querySelectorAll('.env-tab').forEach(t=>t.classList.toggle('active',t.classList.contains(curEnv)));
+  document.querySelectorAll('.sec-tab').forEach(t=>t.classList.toggle('active',t.dataset.sec===curSec));
+  document.querySelectorAll('.panel').forEach(p=>p.classList.remove('show'));
+  const id=APP_SECS.includes(curSec)?('panel-'+curSec):('panel-'+curSec+'-'+curEnv);
+  const el=document.getElementById(id);
+  if(el)el.classList.add('show');
+}
+function switchEnv(env){curEnv=env;render();}
+function switchSec(sec){curSec=sec;render();}
+render();
+</script>
+</body>
+</html>

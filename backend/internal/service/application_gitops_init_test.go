@@ -19,7 +19,7 @@ import (
 
 func TestBootstrapValuesSelectedNamespace(t *testing.T) {
 	app := &model.Application{Name: "unideploy", DefaultReplicas: 1, CPULimit: "500m", MemoryLimit: "1Gi"}
-	content, err := bootstrapValues("service: {enabled: true}\n", app, "", "kr-local")
+	content, err := bootstrapValues("service: {enabled: true}\n", app, "", "", "kr-local")
 	if err != nil {
 		t.Fatal(err)
 	}

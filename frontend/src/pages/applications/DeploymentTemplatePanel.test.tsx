@@ -65,11 +65,15 @@ describe('部署模板', () => {
     expect(dialog.getByRole('textbox', { name: '修改前' })).toHaveValue(content)
     await userEvent.click(dialog.getByRole('button', { name: '确认提交' }))
     await waitFor(() =>
-      expect(saveApplicationValues).toHaveBeenCalledWith('app-1', {
-        content: content.replace('replicas: 1', 'replicas: 2'),
-        last_commit_id: 'old',
-        message: '',
-      }),
+      expect(saveApplicationValues).toHaveBeenCalledWith(
+        'app-1',
+        {
+          content: content.replace('replicas: 1', 'replicas: 2'),
+          last_commit_id: 'old',
+          message: '',
+        },
+        undefined,
+      ),
     )
     expect(await screen.findByText('已提交到 GitLab')).toBeInTheDocument()
   })

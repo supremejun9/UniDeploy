@@ -98,9 +98,9 @@ func (s *ApplicationService) syncDeploymentConfigSnapshot(ctx context.Context, a
 
 // storeDeploymentConfigSnapshot 以已知 values 内容直接落快照(保存提交后调用,
 // 免二次 GitLab 往返);解析失败静默丢弃,由后台周期与下次读取兜底。
-// 调用点须保证 app.Takeover 非空(SaveValues 经 valuesTarget 已填充)。
-func (s *ApplicationService) storeDeploymentConfigSnapshot(ctx context.Context, app *model.Application, content string) {
-	cfg, err := readDeploymentConfig(content, app.Name, app.Takeover.Namespace)
+// namespace 显式传入:按环境编辑路径不改写 app.Takeover(毕业应用为空)。
+func (s *ApplicationService) storeDeploymentConfigSnapshot(ctx context.Context, app *model.Application, namespace, content string) {
+	cfg, err := readDeploymentConfig(content, app.Name, namespace)
 	if err != nil {
 		return
 	}

@@ -247,7 +247,7 @@ describe('接管页', () => {
     const row = screen.getByText('rolled-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
     fireEvent.mouseEnter(screen.getByText('本平台接管'))
-    expect(await screen.findByText(/存在历史接管记录（已回滚）/)).toBeInTheDocument()
+    expect(await screen.findByText(/存在本环境历史接管记录（已回滚）/)).toBeInTheDocument()
   })
 
   it('被普通应用占用的名称提示处理同名应用且不可选择', async () => {
@@ -260,7 +260,54 @@ describe('接管页', () => {
     const row = screen.getByText('plain-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
     fireEvent.mouseEnter(screen.getByText('本平台接管'))
-    expect(await screen.findByText(/已被本平台应用占用/)).toBeInTheDocument()
+    expect(await screen.findByText(/已被本平台普通应用占用/)).toBeInTheDocument()
+  })
+
+  it('本环境已毕业的应用显示应用管理占用文案', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{ ...platformRow, name: 'managed-app', platform_binding_status: undefined }],
+    })
+    renderPage()
+    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    expect(await screen.findByText(/已被本平台应用管理（环境 prod）/)).toBeInTheDocument()
+  })
+
+  it('他环境接管中的应用显示暂锁标签且不可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{ ...platformRow, name: 'locked-app', platform_cross_env_locked: true }],
+    })
+    renderPage()
+    expect(await screen.findByText('他环境接管中')).toBeInTheDocument()
+    const row = screen.getByText('locked-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+    fireEvent.mouseEnter(screen.getByText('他环境接管中'))
+    expect(
+      await screen.findByText(/正在其他环境接管中（环境 prod），待其毕业或回滚后才能接管本环境/),
+    ).toBeInTheDocument()
+  })
+
+  it('他环境已毕业的同名应用可跨环境挂靠且可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{
+        ...platformRow,
+        name: 'graduated-app',
+        platform_managed: false,
+        platform_binding_status: undefined,
+        platform_cross_env_available: true,
+      }],
+    })
+    renderPage()
+    expect(await screen.findByText('可跨环境挂靠')).toBeInTheDocument()
+    const row = screen.getByText('graduated-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).not.toBeDisabled()
+    fireEvent.mouseEnter(screen.getByText('可跨环境挂靠'))
+    expect(
+      await screen.findByText(/同名应用已在环境 prod 纳管，本次接管将挂靠该应用为新增环境/),
+    ).toBeInTheDocument()
   })
 
   it('任务页签展示历史任务入口', async () => {

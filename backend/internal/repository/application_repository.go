@@ -54,20 +54,39 @@ func (r *ApplicationRepository) MarkGraduationAttempt(ctx context.Context, id st
 }
 
 // 筛选、展示和下拉共享同一位置集合，避免环境与命名空间分别命中不同记录。
+// 跨环境接管中（takeover 与 gitops 并存）时，非接管环境的毕业位置与历史部署位置
+// 仍然展示：各段以「环境未被进行中接管绑定覆盖」为排除条件，而非 takeover IS NULL
 const applicationLocationsSQL = `
 	SELECT applications.takeover->>'environment_id' AS environment_id,
 	       COALESCE(applications.takeover->>'namespace', '') AS namespace
 	WHERE applications.takeover->>'status' = 'registered'
 	UNION ALL
 	SELECT DISTINCT dr.environment_id::text,
-	       COALESCE(NULLIF(dr.namespace, ''), NULLIF(applications.gitops->>'namespace', ''), applications.name)
+	       COALESCE(NULLIF(dr.namespace, ''),
+	         (SELECT b.namespace FROM application_gitops_bindings b
+	          WHERE b.application_id = applications.id AND b.environment_id::text = dr.environment_id::text AND b.deleted_at IS NULL LIMIT 1),
+	         NULLIF(applications.gitops->>'namespace', ''), applications.name)
 	FROM deployment_records dr
-	WHERE dr.application_id = applications.id AND applications.takeover IS NULL
+	WHERE dr.application_id = applications.id
+	  AND (applications.takeover IS NULL
+	       OR (applications.gitops IS NOT NULL AND dr.environment_id::text IS DISTINCT FROM applications.takeover->>'environment_id'))
 	UNION ALL
 	SELECT applications.gitops->>'environment_id',
 	       COALESCE(NULLIF(applications.gitops->>'namespace', ''), applications.name)
-	WHERE applications.takeover IS NULL
+	WHERE applications.gitops IS NOT NULL
+	  AND (applications.takeover IS NULL OR applications.takeover->>'status' <> 'registered'
+	       OR applications.takeover->>'environment_id' IS DISTINCT FROM applications.gitops->>'environment_id')
 	  AND NOT EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id)
+	UNION ALL
+	-- 跨环境毕业的绑定行：本环境尚无部署记录时也展示（保证 dev 不消失）；
+	-- 排除 takeover 环境（第一段已覆盖）、主绑定环境（第三段已覆盖）、已有部署记录的环境（第二段已覆盖），避免重复
+	SELECT b.environment_id::text, COALESCE(NULLIF(b.namespace, ''), applications.name)
+	FROM application_gitops_bindings b
+	WHERE b.application_id = applications.id AND b.deleted_at IS NULL
+	  AND (applications.takeover IS NULL OR applications.takeover->>'status' <> 'registered'
+	       OR b.environment_id::text IS DISTINCT FROM applications.takeover->>'environment_id')
+	  AND NOT EXISTS (SELECT 1 FROM deployment_records dr WHERE dr.application_id = applications.id AND dr.environment_id::text = b.environment_id::text)
+	  AND (applications.gitops IS NULL OR b.environment_id::text IS DISTINCT FROM applications.gitops->>'environment_id')
 `
 
 const applicationLocationsJoin = "CROSS JOIN LATERAL (" + applicationLocationsSQL + ") AS loc"
@@ -221,8 +240,9 @@ func (r *ApplicationRepository) FindRegisteredTakeoverByEnvironment(ctx context.
 // 含毕业后的接管应用与普通 GitOps 应用；environment_id 为空的旧式全局绑定不计入
 func (r *ApplicationRepository) FindGitOpsByEnvironment(ctx context.Context, environmentID string) ([]model.Application, error) {
 	var apps []model.Application
+	// 主绑定（applications.gitops）或按环境绑定行命中该环境都算占用，环境删除前置校验用
 	err := r.db.WithContext(ctx).
-		Where("gitops IS NOT NULL AND gitops->>'environment_id' = ?", environmentID).
+		Where("(gitops IS NOT NULL AND gitops->>'environment_id' = ?) OR id IN (SELECT application_id FROM application_gitops_bindings WHERE environment_id = ? AND deleted_at IS NULL)", environmentID, environmentID).
 		Find(&apps).Error
 	return apps, err
 }

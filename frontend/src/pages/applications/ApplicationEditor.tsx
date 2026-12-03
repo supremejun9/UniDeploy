@@ -30,42 +30,16 @@ import type {
   DeploymentConfig,
   UpdateApplicationPayload,
 } from '../../types/application'
-import RegistryRepoFields from '../../components/registry/RegistryRepoFields'
-import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
 
 interface EditValues {
   git_repo: string
-  dockerfile_path?: string
-  dockerfile_source?: 'repo' | 'template' | 'inline'
-  build_template_id?: string
-  build_template_params?: Record<string, string>
-  dockerfile_inline?: string
-  registry_type?: string
-  registry_url?: string
-  registry_project?: string
-  registry_credential_id?: string
   replicas?: number
   containers?: DeploymentConfig['containers']
 }
 
 function repositoryPayload(values: EditValues): UpdateApplicationPayload {
-  const registryType = values.registry_type ?? ''
-  const source = values.dockerfile_source ?? 'repo'
   return {
     git_repo: (values.git_repo ?? '').trim(),
-    dockerfile_source: source,
-    dockerfile_path: source !== 'repo' ? undefined : values.dockerfile_path,
-    build_template_id: source !== 'template' ? undefined : values.build_template_id ?? '',
-    build_template_params:
-      source !== 'template' ? undefined : values.build_template_params ?? {},
-    dockerfile_inline: source !== 'inline' ? undefined : values.dockerfile_inline ?? '',
-    registry_type: registryType,
-    // Harbor/SWR 地址由后端按「凭证地址 + 项目」派生（undefined 不改动已保存地址）；
-    // 仅 Docker Hub 保留命名空间输入
-    registry_url:
-      registryType === 'dockerhub' ? (values.registry_url ?? '').trim() : undefined,
-    registry_project: registryType ? (values.registry_project ?? '') : '',
-    registry_credential_id: registryType ? (values.registry_credential_id ?? '') : '',
   }
 }
 
@@ -95,7 +69,14 @@ function SectionTitle({ index, title }: { index: string; title: string }) {
 // GitOps 同步提示：柔和圆角 + 浅蓝底（mockup 蓝底信息卡），与 antd Alert 语义一致
 const alertRadius = { borderRadius: 12 } as const
 
-export default function ApplicationEditor({ app }: { app: Application }) {
+export default function ApplicationEditor({
+  app,
+  environmentId,
+}: {
+  app: Application
+  /** 当前环境选项卡的环境 ID：副本与资源跟随该环境的 values 读写（缺省回退应用级绑定） */
+  environmentId?: string
+}) {
   const [open, setOpen] = useState(false)
   const [form] = Form.useForm<EditValues>()
   const [originalRepository, setOriginalRepository] = useState<UpdateApplicationPayload>()
@@ -106,8 +87,10 @@ export default function ApplicationEditor({ app }: { app: Application }) {
   const canEdit = hasPerm(user, permissions, PERM.ApplicationsEdit)
   const valid = !app.takeover || app.takeover.status === 'registered'
   const query = useQuery({
-    queryKey: ['application-values', user?.id, app.id],
-    queryFn: () => getApplicationValues(app.id),
+    // 与 DeploymentTemplatePanel 保持同一缓存键口径（缺省环境用空串），避免重复请求
+    queryKey: ['application-values', user?.id, app.id, environmentId ?? ''],
+    queryFn: () =>
+      environmentId ? getApplicationValues(app.id, environmentId) : getApplicationValues(app.id),
     enabled: open,
     refetchOnWindowFocus: false,
     retry: false,
@@ -180,7 +163,9 @@ export default function ApplicationEditor({ app }: { app: Application }) {
       }
       if (deploymentChanged) {
         try {
-          const result = await saveDeploymentConfig(app.id, deployment)
+          const result = environmentId
+            ? await saveDeploymentConfig(app.id, deployment, environmentId)
+            : await saveDeploymentConfig(app.id, deployment)
           return { changed: true, commitId: result.commit_id }
         } catch (error) {
           if (repositoryChanged) {
@@ -215,18 +200,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
           onClick={() => {
             mutation.reset()
             form.resetFields()
-            form.setFieldsValue({
-              git_repo: app.git_repo,
-              dockerfile_path: app.dockerfile_path,
-              dockerfile_source: app.dockerfile_source ?? 'repo',
-              build_template_id: app.build_template_id || undefined,
-              build_template_params: app.build_template_params ?? {},
-              dockerfile_inline: app.dockerfile_inline || undefined,
-              registry_type: app.registry_type || undefined,
-              registry_url: app.registry_url || undefined,
-              registry_project: app.registry_project || undefined,
-              registry_credential_id: app.registry_credential_id || undefined,
-            })
+            form.setFieldsValue({ git_repo: app.git_repo })
             setOriginalRepository(repositoryPayload(app))
             setOpen(true)
           }}
@@ -253,7 +227,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
         onOk={() => mutation.mutate()}
       >
         <Form form={form} layout="vertical" disabled={mutation.isPending}>
-          <SectionTitle index="01" title="仓库与镜像配置" />
+          <SectionTitle index="01" title="源码仓库" />
           <Form.Item
             name="git_repo"
             label="源码 Git 仓库地址"
@@ -266,7 +240,7 @@ export default function ApplicationEditor({ app }: { app: Application }) {
             ]}
             extra={
               app.takeover
-                ? '可留空，单独配置镜像仓库。'
+                ? '可留空，发布走镜像 Tag。'
                 : app.gitops
                   ? '可留空（纯镜像应用）；留空后无法执行源码构建，仅支持按镜像 Tag 发布。'
                   : undefined
@@ -274,10 +248,13 @@ export default function ApplicationEditor({ app }: { app: Application }) {
           >
             <Input placeholder="https://git.example.com/team/user-service.git" />
           </Form.Item>
-          <Row gutter={16}>
-            <RegistryRepoFields form={form} grid />
-          </Row>
-          <DockerfileSourceFields form={form} />
+          <Alert
+            type="info"
+            showIcon
+            style={alertRadius}
+            message="镜像仓库与 Dockerfile 按环境独立配置"
+            description="请在应用详情页对应环境选项卡的「构建配置」中维护（各环境可用不同镜像仓库与 Dockerfile）。"
+          />
           <SectionTitle index="02" title="副本与资源配额" />
           {query.isFetching ? (
             <Spin />

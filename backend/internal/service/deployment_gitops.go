@@ -151,6 +151,11 @@ func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model
 	if err != nil {
 		return nil, "", err
 	}
+	// 接管应用的镜像仓库/凭证按绑定环境的构建配置解析（回退应用级初始值）
+	cfg, err := s.effectiveBuildConfig(ctx, app, bound.Takeover.EnvironmentID)
+	if err != nil {
+		return nil, "", err
+	}
 	f, err := c.GetFile(ctx, project, bound.Takeover.ValuesPath, bound.Takeover.Revision)
 	if err != nil {
 		return nil, "", valuesGitError(err)
@@ -171,8 +176,8 @@ func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model
 		return nil, "", errx.Validation("镜像凭证服务未配置")
 	}
 	var chosen *model.RegistryCredential
-	if app.RegistryCredentialID != "" {
-		chosen, err = s.creds.FindByID(ctx, app.RegistryCredentialID)
+	if cfg.RegistryCredentialID != "" {
+		chosen, err = s.creds.FindByID(ctx, cfg.RegistryCredentialID)
 		if err != nil {
 			return nil, "", errx.Validation("应用关联的镜像凭证不存在，请重新选择")
 		}
@@ -187,7 +192,7 @@ func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model
 		for i := range creds {
 			if credentialRegistryHost(creds[i]) == host {
 				if chosen != nil {
-					return nil, "", errx.Validation("该镜像仓库有多个凭证，请在编辑应用中选择")
+					return nil, "", errx.Validation("该镜像仓库有多个凭证，请在环境构建配置中选择")
 				}
 				chosen = &creds[i]
 			}
@@ -197,11 +202,11 @@ func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model
 		client, _, e := registry.ClientForCredential(registry.CredentialParams{Type: chosen.Type, RegistryURL: chosen.RegistryURL, Username: chosen.Username, Secret: chosen.Secret, Region: chosen.Region, ProjectID: chosen.ProjectID})
 		return client, repo, e
 	}
-	if app.RegistryType != "" && s.registry != nil {
-		if credentialRegistryHost(model.RegistryCredential{Type: app.RegistryType, RegistryURL: app.RegistryURL}) != host {
+	if cfg.RegistryType != "" && s.registry != nil {
+		if credentialRegistryHost(model.RegistryCredential{Type: cfg.RegistryType, RegistryURL: cfg.RegistryURL}) != host {
 			return nil, "", errx.Validation("values 镜像地址与应用镜像仓库不匹配")
 		}
-		client, _, e := s.registry.ClientFor(app.RegistryType, app.RegistryURL)
+		client, _, e := s.registry.ClientFor(cfg.RegistryType, cfg.RegistryURL)
 		return client, repo, e
 	}
 	if host == "docker.io" {
@@ -345,7 +350,18 @@ func deploymentApplicationUID(live map[string]any) (string, error) {
 }
 
 func (s *DeploymentService) createDeploymentApplication(ctx context.Context, client *argocd.Client, record *model.DeploymentRecord, app *model.Application, env *model.Environment, target model.DeploymentTarget, spec argocd.ApplicationSpec) (bool, error) {
-	if app.RegistryCredentialID != "" && s.applicationSvc != nil {
+	// 凭证按目标环境的构建配置解析（回退应用级初始值）
+	// B13 构建配置读取失败必须 fail closed：配置库故障时若继续，会创建不带
+	// imagePullSecret 的 ArgoCD 应用，镜像拉取必然失败
+	envHasPullCredential := false
+	if s.applicationSvc != nil {
+		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
+		if cerr != nil {
+			return false, errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
+		}
+		envHasPullCredential = cfg.RegistryCredentialID != ""
+	}
+	if envHasPullCredential {
 		spec.ImagePullSecret = registryPullSecretName(app.Name)
 		index, err := s.pullSecretParamIndex(ctx, app, target)
 		if err != nil {
@@ -486,6 +502,9 @@ func (s *DeploymentService) mirrorConfirmedDeploymentImage(ctx context.Context, 
 			current.Target == nil || *current.Target != expected || current.ImageTag != dispatched.ImageTag ||
 			current.Application.ExternalWriteUntil == nil || !current.Application.ExternalWriteUntil.Equal(until) || !until.After(time.Now()) {
 			return nil, errx.Conflict("发布目标或写入领取已变化，未双写 Git")
+		}
+		if err := s.scopeAppToTargetEnv(ctx, current.Application, current.EnvironmentID); err != nil {
+			return nil, err
 		}
 		if _, err := deploymentTargetForRecord(current, current.Application, current.Environment); err != nil {
 			return nil, err
@@ -919,7 +938,16 @@ func (s *DeploymentService) dryRunWorkloadDiff(ctx context.Context, app *model.A
 
 	// 干跑渲染目标与实际部署对齐：绑定凭证的应用部署时会把平台凭证追加到
 	// imagePullSecrets 列表末尾（索引=列表长度），渲染 values 同步追加，避免差异误报
-	if app.RegistryCredentialID != "" {
+	// B13 读取失败 fail closed：否则干跑会漏注入凭证，与真实部署产生假差异
+	envHasPullCredential := false
+	if s.applicationSvc != nil {
+		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
+		if cerr != nil {
+			return nil, "", errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
+		}
+		envHasPullCredential = cfg.RegistryCredentialID != ""
+	}
+	if envHasPullCredential {
 		list, _ := values["imagePullSecrets"].([]any)
 		values["imagePullSecrets"] = append(list, map[string]any{"name": registryPullSecretName(app.Name)})
 	}

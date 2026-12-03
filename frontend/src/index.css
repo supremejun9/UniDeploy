@@ -868,6 +868,38 @@ body {
   background: color-mix(in srgb, var(--ud-error) 6%, var(--ud-mix-base));
 }
 
+/* 环境概览双栏：期望 vs 实际为主（3fr）、GitOps 绑定为辅（2fr）；
+   窄屏（<1100px）叠回单列；两列等高：列内卡片自然高度打底，剩余空间由卡片均摊拉伸，
+   底边对齐不再参差 */
+.ud-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+.ud-overview-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ud-overview-col > .ant-card {
+  flex: 1 0 auto;
+}
+
+/* 并排后对比表变窄：表头不折行（GitOps 期望/集群实际），数据列靠 项目/状态 固定宽吃剩余 */
+.ud-overview-grid .ant-table-thead > tr > th {
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .ud-overview-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* 应用列表运行状态灯：healthy 绿点、unhealthy 红点呼吸扩散、unknown 灰点 */
 .app-status-dot {
   width: 8px;

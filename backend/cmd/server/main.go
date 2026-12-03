@@ -110,6 +110,10 @@ func main() {
 	roleRepo := repository.NewRoleRepository(db)
 	artifactRepo := repository.NewArtifactRepository(db)
 	credentialRepo := repository.NewRegistryCredentialRepository(db)
+	// 按环境构建配置库：镜像仓库/Dockerfile 按 (应用×环境) 隔离
+	buildConfigRepo := repository.NewApplicationBuildConfigRepository(db)
+	// 按环境 GitOps 绑定库：部署源按 (应用×环境) 多行，根治跨环境毕业「无格子转正」
+	gitopsBindingRepo := repository.NewApplicationGitOpsBindingRepository(db)
 	outboxRepo := repository.NewOutboxRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
 	auditOutboxRepo := repository.NewAuditOutboxRepository(db)
@@ -145,6 +149,8 @@ func main() {
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
+	appSvc.SetBuildConfigRepo(buildConfigRepo)
+	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
@@ -167,6 +173,7 @@ func main() {
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, eventRepo, cfg.Notify.ApprovalExpire)
 	// 接管仓储共用：毕业（归属转移）落库与接管服务同仓
 	takeoverRepo := repository.NewTakeoverRepository(db)
+	takeoverRepo.SetGitOpsBindingRepository(gitopsBindingRepo)
 	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
 	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
 	deploySvc.SetPermissionService(permSvc)
@@ -178,6 +185,7 @@ func main() {
 	jenkinsProvider.SetBuildResolver(pipelineSvc.BackfillBuildID)
 	pipelineSvc.SetEvents(eventRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
+	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
@@ -331,6 +339,7 @@ func main() {
 	// 构建凭证库接线（build_credential_ids 解析来源；顺序晚于 0040 表就绪）
 	nativeProvider.SetBuildCredentials(buildCredentialRepo)
 	nativeProvider.SetBuildTemplates(buildTemplateRepo)
+	nativeProvider.SetBuildConfigRepo(buildConfigRepo)
 	nativeProvider.SetClusterResolver(nativeClusterResolver)
 	// 流水线保存期同样校验绑定凭证存在（生产就绪第 12 项，与执行期解析同源）
 	pipelineSvc.SetBuildCredentials(buildCredentialRepo)
@@ -401,6 +410,7 @@ func main() {
 	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)
 	takeoverSvc.SetApplicationRepository(appRepo)
+	takeoverSvc.SetGitOpsBindingRepository(gitopsBindingRepo)
 	takeoverSvc.SetGitOpsLocker(gitOpsLocker)
 	// registered 两段式删除第二段的接管资源清理（删除应用入口回调）
 

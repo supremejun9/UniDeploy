@@ -1,0 +1,105 @@
+package repository
+
+import (
+	"context"
+	"errors"
+
+	"github.com/unideploy/unideploy/internal/model"
+	"gorm.io/gorm"
+)
+
+// ApplicationGitOpsBindingRepository 应用×环境 GitOps 绑定的持久化，镜像
+// ApplicationBuildConfigRepository 的按环境模式。
+type ApplicationGitOpsBindingRepository struct {
+	db *gorm.DB
+}
+
+func NewApplicationGitOpsBindingRepository(db *gorm.DB) *ApplicationGitOpsBindingRepository {
+	return &ApplicationGitOpsBindingRepository{db: db}
+}
+
+// Find 按（应用×环境）取绑定；无行返回 (nil, nil)，由服务层回退 applications.gitops 主绑定
+func (r *ApplicationGitOpsBindingRepository) Find(ctx context.Context, applicationID, environmentID string) (*model.ApplicationGitOpsBinding, error) {
+	var row model.ApplicationGitOpsBinding
+	err := r.db.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ?", applicationID, environmentID).
+		First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+// ListByApp 列出应用全部未软删绑定（按环境升序），清理链路遍历用
+func (r *ApplicationGitOpsBindingRepository) ListByApp(ctx context.Context, applicationID string) ([]model.ApplicationGitOpsBinding, error) {
+	var rows []model.ApplicationGitOpsBinding
+	err := r.db.WithContext(ctx).
+		Where("application_id = ?", applicationID).
+		Order("environment_id ASC").
+		Find(&rows).Error
+	return rows, err
+}
+
+// ListByAppIDs 批量取多个应用的绑定，供扫描占用判定一次性加载（避免 N+1）
+func (r *ApplicationGitOpsBindingRepository) ListByAppIDs(ctx context.Context, applicationIDs []string) ([]model.ApplicationGitOpsBinding, error) {
+	if len(applicationIDs) == 0 {
+		return nil, nil
+	}
+	var rows []model.ApplicationGitOpsBinding
+	err := r.db.WithContext(ctx).
+		Where("application_id IN ?", applicationIDs).
+		Find(&rows).Error
+	return rows, err
+}
+
+// FindByEnvironment 列出落在该环境的「按环境绑定行」（不含 applications.gitops 主绑定）。
+// 环境删除前置校验的完整口径请用 ApplicationRepository.FindGitOpsByEnvironment
+// （SQL 子查询已 UNION 主绑定 + 本表）；本方法主要供位置 SQL / 绑定遍历等只关心
+// 多绑定行的调用方使用。
+func (r *ApplicationGitOpsBindingRepository) FindByEnvironment(ctx context.Context, environmentID string) ([]model.ApplicationGitOpsBinding, error) {
+	var rows []model.ApplicationGitOpsBinding
+	err := r.db.WithContext(ctx).
+		Where("environment_id = ?", environmentID).
+		Find(&rows).Error
+	return rows, err
+}
+
+// Save 按（应用×环境）upsert：存在覆盖全字段，不存在创建。非事务路径用（如初始化主绑定）。
+func (r *ApplicationGitOpsBindingRepository) Save(ctx context.Context, row *model.ApplicationGitOpsBinding) error {
+	existing, err := r.Find(ctx, row.ApplicationID, row.EnvironmentID)
+	if err != nil {
+		return err
+	}
+	return r.SaveWithExisting(ctx, row, existing)
+}
+
+// SaveWithExisting 调用方已读当前行时直接 upsert，避免一次重复 Find
+func (r *ApplicationGitOpsBindingRepository) SaveWithExisting(ctx context.Context, row, existing *model.ApplicationGitOpsBinding) error {
+	if existing == nil {
+		return r.db.WithContext(ctx).Create(row).Error
+	}
+	row.ID = existing.ID
+	row.CreatedAt = existing.CreatedAt
+	return r.db.WithContext(ctx).Save(row).Error
+}
+
+// UpsertTx 在给定事务内 upsert（毕业事务内登记新绑定行用）。传 tx 而非 r.db，
+// 保证与 takeover 清空、item 标记同事务原子。
+func (r *ApplicationGitOpsBindingRepository) UpsertTx(ctx context.Context, tx *gorm.DB, row *model.ApplicationGitOpsBinding) error {
+	var existing model.ApplicationGitOpsBinding
+	err := tx.WithContext(ctx).
+		Where("application_id = ? AND environment_id = ?", row.ApplicationID, row.EnvironmentID).
+		First(&existing).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return tx.WithContext(ctx).Create(row).Error
+	}
+	row.ID = existing.ID
+	row.CreatedAt = existing.CreatedAt
+	return tx.WithContext(ctx).Save(row).Error
+}

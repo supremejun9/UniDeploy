@@ -72,6 +72,9 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     await user.click(await screen.findByText('毕业（归属转移）'))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('绑定元组随登记快照留痕')
+    // 非跨环境（首次毕业，无既有 gitops 绑定）不应出现转正/解除选项
+    expect(within(dialog).queryByRole('radio', { name: /转正保留/ })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('radio', { name: /解除离开/ })).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: /确\s*认\s*毕\s*业/ }))
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1'))
   })
@@ -79,6 +82,46 @@ describe('DetailHeader 接管状态与毕业入口', () => {
   it('普通应用无接管胶囊与毕业菜单', () => {
     renderHeader(app({}))
     expect(screen.queryByText('接管中')).not.toBeInTheDocument()
+  })
+
+  it('跨环境毕业默认转正保留（unbind_only=false），选解除离开传 true', async () => {
+    const user = userEvent.setup()
+    vi.mocked(graduateApplication).mockResolvedValue(undefined)
+    const takeover = {
+      status: 'registered' as const,
+      environment_id: 'env-1',
+      namespace: 'ns',
+      argocd_application: 'app-a-dev',
+      project: 'dev',
+      repo_url: 'https://git.example.com/devops/gitops-configs.git',
+      revision: 'master',
+      chart_path: 'templates/java-springboot',
+      values_path: 'apps/dev/app-a/values.yaml',
+    }
+    renderHeader(app({
+      takeover,
+      gitops: { ...takeover, environment_id: 'env-2', argocd_application: 'app-a-prod', project: 'prod' },
+    }))
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByText('毕业（归属转移）'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('转正保留')
+
+    // 默认转正保留（组件以 camelCase opts 调 API，真实 API 再转 snake_case 发请求）
+    await user.click(within(dialog).getByRole('button', { name: /确\s*认\s*毕\s*业/ }))
+    await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: false }))
+
+    // 重新打开，选择「解除离开」：须先勾选确认才能提交（二次确认防误丢环境）
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByText('毕业（归属转移）'))
+    const dialog2 = await screen.findByRole('dialog')
+    await user.click(within(dialog2).getByRole('radio', { name: /解除离开/ }))
+    const okButton = within(dialog2).getByRole('button', { name: /确\s*认\s*毕\s*业/ })
+    expect(okButton).toBeDisabled()
+    await user.click(within(dialog2).getByRole('checkbox', { name: /我确认放弃本环境绑定/ }))
+    expect(okButton).toBeEnabled()
+    await user.click(okButton)
+    await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: true }))
   })
 })
 

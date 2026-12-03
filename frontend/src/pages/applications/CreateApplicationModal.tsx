@@ -268,7 +268,15 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
           </Col>
         </Row>
 
-        {/* 次级可选行：仓库类型（Dockerfile 来源三选一独立成区） */}
+        {/* 次级可选行：仓库类型（Dockerfile 来源三选一独立成区）。
+            此处填写的是各环境初始值：创建后每个环境可在详情页「构建配置」独立修改 */}
+        <Alert
+          type="info"
+          showIcon
+          message="以下镜像仓库与 Dockerfile 为各环境的初始构建配置"
+          description="创建后可在应用详情页各环境选项卡的「构建配置」中按环境独立修改（如测试用 Harbor、生产用华为云 SWR）。"
+          style={{ marginBottom: 12 }}
+        />
         <Row gutter={16}>
           <Col span={12}>
             <Form.Item name="registry_type" label="仓库类型（可选，默认 Harbor）" style={itemStyle}>

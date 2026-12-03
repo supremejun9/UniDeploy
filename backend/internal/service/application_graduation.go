@@ -9,7 +9,9 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 )
 
-func (s *ApplicationService) Graduate(ctx context.Context, id string) (*model.Application, error) {
+// Graduate 手动毕业入口。unbindOnly 仅对跨环境毕业生效：true=解除离开（只清 takeover，
+// 不登记本环境绑定，旧行为）；false（默认）=转正保留（登记本环境绑定行，dev 不消失）。
+func (s *ApplicationService) Graduate(ctx context.Context, id string, unbindOnly bool) (*model.Application, error) {
 	app, err := s.apps.FindByID(ctx, id)
 	if errors.Is(err, model.ErrApplicationNotFound) {
 		return nil, errx.NotFound("应用不存在")
@@ -20,7 +22,14 @@ func (s *ApplicationService) Graduate(ctx context.Context, id string) (*model.Ap
 	if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
 		return nil, errx.Conflict("应用未处于接管登记状态")
 	}
-	if _, err := s.graduate(ctx, app, nil); err != nil {
+	// 显式 unbind_only=true 要求跨环境（已存在毕业绑定）：首次毕业无既有绑定时
+	// 解除离开语义无意义（会导致既无 takeover 也无 gitops，毕业等于空转），
+	// 显式拒绝比静默忽略更不易误用（前端永远不会这么传，接口层锁死语义）
+	if unbindOnly && app.GitOps == nil {
+		return nil, errx.Conflict("首次毕业不能选择「解除离开」，请用转正保留；" +
+			"解除离开仅适用于已有其他毕业绑定的跨环境场景")
+	}
+	if _, err := s.graduate(ctx, app, nil, unbindOnly); err != nil {
 		return nil, err
 	}
 	return s.apps.FindByID(ctx, id)
@@ -57,6 +66,11 @@ func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *mod
 	}
 	candidate := *record
 	candidate.Application, candidate.Environment = app, env
+	// 与其他部署目标消费方同口径：先 scope 再解析（跨环境毕业环境在绑定表有独立行，
+	// 不 scope 会让 deploymentTargetForRecord 读到主绑定环境的部署源）
+	if err := s.ScopeAppToEnv(ctx, app, record.EnvironmentID); err != nil {
+		return false, err
+	}
 	target, err := deploymentTargetForRecord(&candidate, app, env)
 	if err != nil {
 		return false, err
@@ -75,17 +89,32 @@ func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *mod
 	if status != model.DeploymentStatusSuccess {
 		return false, errx.Conflict("当前 ArgoCD 状态不能确认原发布成功，暂不毕业")
 	}
-	return s.graduate(ctx, app, &candidate)
+	// 自动毕业恒为转正保留：登记本环境绑定行，绝不静默丢环境
+	return s.graduate(ctx, app, &candidate, false)
 }
 
-func (s *ApplicationService) graduate(ctx context.Context, app *model.Application, proof *model.DeploymentRecord) (bool, error) {
+func (s *ApplicationService) graduate(ctx context.Context, app *model.Application, proof *model.DeploymentRecord, unbindOnly bool) (bool, error) {
 	if s.takeovers == nil {
 		return false, errx.ServiceUnavailable("毕业功能未装配，请稍后重试")
 	}
-	if app.RegistryType == "" || app.RegistryCredentialID == "" || s.creds == nil {
-		return false, errx.Validation("毕业前置校验失败：请先为应用配置镜像仓库类型与凭证")
+	// 镜像仓库/凭证按接管绑定环境的构建配置解析（回退应用级初始值）：
+	// 毕业后构建与部署都落在该环境配置的仓库上
+	envID := ""
+	if app.Takeover != nil {
+		envID = app.Takeover.EnvironmentID
+	}
+	cfg, err := s.effectiveBuildConfig(ctx, app, envID)
+	if err != nil {
+		return false, err
+	}
+	if cfg.RegistryType == "" || cfg.RegistryCredentialID == "" || s.creds == nil {
+		return false, errx.Validation("毕业前置校验失败：请先为该环境配置镜像仓库类型与凭证")
 	}
 	updated := *app
+	updated.RegistryType = cfg.RegistryType
+	updated.RegistryURL = cfg.RegistryURL
+	updated.RegistryProject = cfg.RegistryProject
+	updated.RegistryCredentialID = cfg.RegistryCredentialID
 	if err := s.applyRegistryProject(ctx, &updated); err != nil {
 		return false, err
 	}
@@ -98,7 +127,9 @@ func (s *ApplicationService) graduate(ctx context.Context, app *model.Applicatio
 	if err := s.validateGraduationImageRepository(ctx, app, &updated); err != nil {
 		return false, err
 	}
-	return s.takeovers.GraduateRegistration(ctx, app, updated.RegistryURL, proof, s.events)
+	// B3 毕业四字段一并落库：GraduateRegistration 需看到 updated 的 RegistryType/Project/CredentialID
+	// 才能在校验后一并写回；传 app 会导致四个字段为空/旧值
+	return s.takeovers.GraduateRegistration(ctx, &updated, updated.RegistryURL, proof, s.events, unbindOnly)
 }
 
 // platformImageRepository 平台构建产物的推送仓库（不含 tag），与 Native 构建

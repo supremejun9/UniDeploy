@@ -4,7 +4,7 @@ import type { ColumnsType } from 'antd/es/table'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
 import type { Application } from '../../types/application'
-import type { ApplicationRuntimeConfig } from '../../types/application'
+import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
 import { colors, ui } from '../../theme/tokens'
@@ -14,6 +14,8 @@ interface ExpectedVsActualCardProps {
   rows: ApplicationRuntimeConfig[]
   latestDeployment?: DeploymentRecord | null
   pods?: PodSummary[]
+  /** 本环境 GitOps 期望配置（template-values 按 environment_id 读取）；缺失时回退应用级快照 */
+  expectedConfig?: DeploymentConfig | null
   loading: boolean
   /** 集群运行态最近刷新时间（runtimeQuery.dataUpdatedAt） */
   updatedAt: number
@@ -58,14 +60,19 @@ export default function ExpectedVsActualCard({
   rows,
   latestDeployment,
   pods,
+  expectedConfig,
   loading,
   updatedAt,
 }: ExpectedVsActualCardProps) {
   const dataSource = useMemo<CompareRow[]>(() => {
-    const expectedReplicas = app.deployment_config?.replicas ?? app.default_replicas
     const expectedTag = latestDeployment?.image_tag
-    const expectedContainer = app.deployment_config?.containers?.[0]
     const multi = rows.length > 1
+    // 期望副本/资源取本环境 GitOps values（template-values.deployment_config），
+    // 而不是集群 runtime 实读值——否则期望列与实际列同源，永远显示一致
+    const expectedReplicas =
+      expectedConfig?.replicas ?? app.deployment_config?.replicas ?? app.default_replicas
+    const expectedContainer =
+      expectedConfig?.containers?.[0] ?? app.deployment_config?.containers?.[0]
 
     return rows.flatMap((r) => {
       const envSuffix = multi ? `（${r.environment_name}）` : ''
@@ -186,10 +193,10 @@ export default function ExpectedVsActualCard({
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods])
+  }, [app, rows, latestDeployment, pods, expectedConfig])
 
   const columns: ColumnsType<CompareRow> = [
-    { title: '项目', dataIndex: 'item', width: 220 },
+    { title: '项目', dataIndex: 'item', width: 190 },
     {
       title: 'GitOps 期望',
       dataIndex: 'expected',
@@ -199,29 +206,34 @@ export default function ExpectedVsActualCard({
       title: '集群实际',
       dataIndex: 'actual',
       render: (v: string, row) => (
-        <span
-          className="ud-mono"
-          style={{
-            fontSize: 12.5,
-            color: row.bad ? colors.error : undefined,
-            fontWeight: row.bad ? 600 : undefined,
-            wordBreak: 'break-all',
-          }}
-        >
-          {row.actualError ? (
-            <Tooltip title={v}>
-              <span>读取失败</span>
-            </Tooltip>
-          ) : (
-            v
-          )}
-        </span>
+        <Tooltip title={row.actualError ? undefined : v} placement="topLeft">
+          <span
+            className="ud-mono"
+            style={{
+              fontSize: 12.5,
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              color: row.bad ? colors.error : undefined,
+              fontWeight: row.bad ? 600 : undefined,
+            }}
+          >
+            {row.actualError ? (
+              <Tooltip title={v}>
+                <span>读取失败</span>
+              </Tooltip>
+            ) : (
+              v
+            )}
+          </span>
+        </Tooltip>
       ),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 120,
+      width: 110,
       render: (v: RowStatus, row) => (
         <span
           style={{
