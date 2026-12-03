@@ -66,6 +66,11 @@ func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *mod
 	}
 	candidate := *record
 	candidate.Application, candidate.Environment = app, env
+	// 与其他部署目标消费方同口径：先 scope 再解析（跨环境毕业环境在绑定表有独立行，
+	// 不 scope 会让 deploymentTargetForRecord 读到主绑定环境的部署源）
+	if err := s.ScopeAppToEnv(ctx, app, record.EnvironmentID); err != nil {
+		return false, err
+	}
 	target, err := deploymentTargetForRecord(&candidate, app, env)
 	if err != nil {
 		return false, err

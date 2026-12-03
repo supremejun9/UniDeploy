@@ -111,12 +111,16 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     await user.click(within(dialog).getByRole('button', { name: /确\s*认\s*毕\s*业/ }))
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: false }))
 
-    // 重新打开，选择「解除离开」
+    // 重新打开，选择「解除离开」：须先勾选确认才能提交（二次确认防误丢环境）
     await user.click(screen.getByRole('button', { name: '更多操作' }))
     await user.click(await screen.findByText('毕业（归属转移）'))
     const dialog2 = await screen.findByRole('dialog')
     await user.click(within(dialog2).getByRole('radio', { name: /解除离开/ }))
-    await user.click(within(dialog2).getByRole('button', { name: /确\s*认\s*毕\s*业/ }))
+    const okButton = within(dialog2).getByRole('button', { name: /确\s*认\s*毕\s*业/ })
+    expect(okButton).toBeDisabled()
+    await user.click(within(dialog2).getByRole('checkbox', { name: /我确认放弃本环境绑定/ }))
+    expect(okButton).toBeEnabled()
+    await user.click(okButton)
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: true }))
   })
 })

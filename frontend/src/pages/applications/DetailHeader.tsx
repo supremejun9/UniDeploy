@@ -6,7 +6,7 @@ import {
   ReloadOutlined,
   SwapOutlined,
 } from '@ant-design/icons'
-import { Button, Dropdown, Form, Input, Modal, Radio, Space, Tooltip, Typography, message } from 'antd'
+import { Button, Checkbox, Dropdown, Form, Input, Modal, Radio, Space, Tooltip, Typography, message } from 'antd'
 import ApplicationEditor from './ApplicationEditor'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
@@ -193,8 +193,10 @@ export default function DetailHeader({
   const crossEnvGraduation = isTakeoverRegistered && !!app.gitops
   const [graduateOpen, setGraduateOpen] = useState(false)
   const [graduateUnbindOnly, setGraduateUnbindOnly] = useState(false)
+  const [unbindAcknowledged, setUnbindAcknowledged] = useState(false)
   const openGraduate = () => {
     setGraduateUnbindOnly(false)
+    setUnbindAcknowledged(false)
     setGraduateOpen(true)
   }
   const graduateMutation = useMutation({
@@ -391,6 +393,7 @@ export default function DetailHeader({
         title={`毕业（归属转移）${app.name}`}
         open={graduateOpen}
         confirmLoading={graduateMutation.isPending}
+        okButtonProps={{ disabled: crossEnvGraduation && graduateUnbindOnly && !unbindAcknowledged }}
         onOk={() => graduateMutation.mutate(crossEnvGraduation ? graduateUnbindOnly : undefined)}
         onCancel={() => setGraduateOpen(false)}
         okText="确认毕业"
@@ -405,12 +408,24 @@ export default function DetailHeader({
             </Typography.Text>
             <Radio.Group
               value={graduateUnbindOnly}
-              onChange={(e) => setGraduateUnbindOnly(e.target.value)}
+              onChange={(e) => {
+                setGraduateUnbindOnly(e.target.value)
+                if (!e.target.value) setUnbindAcknowledged(false)
+              }}
               style={{ marginBottom: 8 }}
             >
               <Radio value={false}>转正保留（推荐）：登记本环境，其他环境不变</Radio>
               <Radio value={true}>解除离开：仅解除本环境接管，不登记新绑定</Radio>
             </Radio.Group>
+            {graduateUnbindOnly ? (
+              <Checkbox
+                checked={unbindAcknowledged}
+                onChange={(e) => setUnbindAcknowledged(e.target.checked)}
+                style={{ display: 'block', marginBottom: 8 }}
+              >
+                我确认放弃本环境绑定（毕业后该环境从应用详情消失，不可恢复）
+              </Checkbox>
+            ) : null}
           </>
         ) : null}
         <ul style={{ paddingLeft: 20, margin: '8px 0' }}>

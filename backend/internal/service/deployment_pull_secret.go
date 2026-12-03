@@ -157,7 +157,12 @@ func (s *DeploymentService) RefreshRegistryPullSecrets(ctx context.Context, app 
 			continue
 		}
 		if strings.TrimSpace(namespace) == "" {
-			namespace = app.DeploymentNamespace()
+			// 空命名空间的旧记录按目标环境绑定解析：跨环境多绑定时主绑定指向他环境，
+			// 不能用作该环境兜底；仍无绑定回退应用名
+			namespace = app.Name
+			if b, berr := s.applicationSvc.GitOpsBindingForEnv(ctx, app, envID); berr == nil && b != nil && b.Namespace != "" {
+				namespace = b.Namespace
+			}
 		}
 		if _, err := s.ensureRegistryPullSecret(ctx, app, env, namespace); err != nil {
 			logger.L.Warn("刷新环境拉取凭证失败",
