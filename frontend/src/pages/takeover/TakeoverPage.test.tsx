@@ -229,11 +229,11 @@ describe('接管页', () => {
   it('接管中的应用显示占用标签且不可选择', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: [platformRow] })
     renderPage()
-    expect(await screen.findByText('本平台接管中')).toBeInTheDocument()
+    expect(await screen.findByText('本平台已接管')).toBeInTheDocument()
     const row = screen.getByText('platform-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
     // Tooltip 悬停后提示接管所在环境
-    fireEvent.mouseEnter(screen.getByText('本平台接管中'))
+    fireEvent.mouseEnter(screen.getByText('本平台已接管'))
     expect(await screen.findByText(/已被本平台接管（环境 prod）/)).toBeInTheDocument()
   })
 
@@ -280,12 +280,12 @@ describe('接管页', () => {
       deployments: [{ ...platformRow, name: 'locked-app', platform_cross_env_locked: true }],
     })
     renderPage()
-    expect(await screen.findByText('他环境接管中')).toBeInTheDocument()
+    expect(await screen.findByText('他环境已接管')).toBeInTheDocument()
     const row = screen.getByText('locked-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
-    fireEvent.mouseEnter(screen.getByText('他环境接管中'))
+    fireEvent.mouseEnter(screen.getByText('他环境已接管'))
     expect(
-      await screen.findByText(/正在其他环境接管中（环境 prod），待其毕业或回滚后才能接管本环境/),
+      await screen.findByText(/已在其他环境接管（环境 prod），待其毕业或回滚后才能接管本环境/),
     ).toBeInTheDocument()
   })
 

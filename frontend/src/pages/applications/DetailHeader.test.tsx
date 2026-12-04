@@ -77,7 +77,7 @@ beforeEach(() => {
 })
 
 describe('DetailHeader 接管状态与毕业入口', () => {
-  it('registered 应用展示接管中胶囊与毕业菜单，确认后调用毕业接口', async () => {
+  it('registered 应用展示「已接管（托管中）」胶囊与毕业菜单，确认后调用毕业接口', async () => {
     const user = userEvent.setup()
     vi.mocked(graduateApplication).mockResolvedValue(undefined)
     renderHeader(app({
@@ -93,7 +93,7 @@ describe('DetailHeader 接管状态与毕业入口', () => {
         values_path: 'apps/dev/app-a/values.yaml',
       },
     }))
-    expect(screen.getByText('接管中')).toBeInTheDocument()
+    expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
     await user.click(await screen.findByText('毕业（归属转移）'))
     const dialog = await screen.findByRole('dialog')
@@ -115,7 +115,7 @@ describe('DetailHeader 接管状态与毕业入口', () => {
 
   it('普通应用无接管胶囊与毕业菜单', () => {
     renderHeader(app({}))
-    expect(screen.queryByText('接管中')).not.toBeInTheDocument()
+    expect(screen.queryByText('已接管（托管中）')).not.toBeInTheDocument()
   })
 
   it('跨环境毕业默认转正保留（unbind_only=false），选解除离开传 true', async () => {

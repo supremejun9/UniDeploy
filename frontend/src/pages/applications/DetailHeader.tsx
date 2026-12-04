@@ -178,7 +178,7 @@ export default function DetailHeader({
   })
 
   // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期。
-  // 环境选项卡场景下按当前环境判断，避免毕业环境仍显示「接管中」
+  // 环境选项卡场景下按当前环境判断，避免毕业环境仍显示「已接管」
   const isTakeoverRegistered =
     app.takeover?.status === 'registered' &&
     (!environmentId || app.takeover.environment_id === environmentId)
@@ -312,9 +312,9 @@ export default function DetailHeader({
             </span>
           ) : null}
           {isTakeoverRegistered ? (
-            <Tooltip title="该应用由接管批次托管 GitOps 资源，首次发布成功后自动毕业，也可手动毕业">
+            <Tooltip title="该应用已由接管批次接管 GitOps 资源（托管中），首次发布成功后自动毕业，也可手动毕业">
               <span style={{ ...pillStyle(colors.warning, hexToRgba(colors.warning, 0.08)), cursor: 'default' }}>
-                接管中
+                已接管（托管中）
               </span>
             </Tooltip>
           ) : null}
@@ -443,7 +443,7 @@ export default function DetailHeader({
         <ul style={{ paddingLeft: 20, margin: '8px 0' }}>
           <li>后续发布、回滚、删除走应用自身流程，接管批次整批回滚不再触碰该应用</li>
           <li>绑定元组随登记快照留痕于接管批次，审计可回溯</li>
-          <li>接管任务详情中该项将标记为「已归属」</li>
+          <li>接管任务详情中该项将标记为「已毕业」</li>
         </ul>
         <Typography.Text type="warning">
           毕业不可撤销，接管批次整批回滚也会跳过已毕业项。如需重新接管，先删除应用释放应用名；

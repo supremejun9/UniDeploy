@@ -327,7 +327,7 @@ export default function ApplicationDetailPage() {
     return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
   }
 
-  // 环境选项卡状态小标签：接管中显示「已接管」/「已毕业」（毕业绑定保留在 gitops），其余应用不标
+  // 环境选项卡状态小标签：当前接管环境标「已接管」、其余已绑定环境标「已毕业」（毕业绑定保留在 gitops），普通应用不标
   const takeoverActive = app?.takeover?.status === 'registered'
   const envTagOf = (envId: string): { text: string; color: string; bg: string } | null => {
     if (!takeoverActive) return null

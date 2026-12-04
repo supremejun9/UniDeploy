@@ -261,8 +261,8 @@ export default function TakeoverTaskPage() {
       render: (status: TakeoverStatus, record) => {
         if (record.graduated_at) {
           return (
-            <Tooltip title={`已毕业（${record.graduated_at}）：ArgoCD 和模板仓资源已归属应用`}>
-              <Tag color="purple">已归属</Tag>
+            <Tooltip title={`已毕业（${record.graduated_at}）：ArgoCD 和模板仓资源已归属该应用`}>
+              <Tag color="purple">已毕业</Tag>
             </Tooltip>
           )
         }
