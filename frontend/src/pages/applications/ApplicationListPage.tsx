@@ -70,7 +70,7 @@ export default function ApplicationListPage() {
   const [cleanupEvidence, setCleanupEvidence] = useState<{ confirmation: string; reason: string } | null>(null)
   const [historicalSeen, setHistoricalSeen] = useState<string | null>(null)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, error: listError, refetch } = useQuery({
     // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
     queryKey: [
       'applications',
@@ -407,6 +407,20 @@ export default function ApplicationListPage() {
           )
         })}
       </Space>
+      {listError && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="applications-error"
+          style={{ marginBottom: 12 }}
+          message={`应用列表加载失败：${extractErrorMessage(listError)}`}
+          action={(
+            <Button size="small" loading={isFetching} onClick={() => void refetch()}>
+              重新加载
+            </Button>
+          )}
+        />
+      )}
       <GlassCard>
         <Table<Application>
           rowKey="id"
@@ -419,7 +433,10 @@ export default function ApplicationListPage() {
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }
           locale={{
-            emptyText: (
+            emptyText: listError ? (
+              // 接口失败不能落成「还没有应用」空态，否则用户会误以为数据被清空
+              <EmptyState description="应用列表暂时无法加载，请点击上方重新加载" />
+            ) : (
               <EmptyState
                 description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
                 action={

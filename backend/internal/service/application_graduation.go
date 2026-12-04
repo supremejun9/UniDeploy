@@ -20,6 +20,11 @@ func (s *ApplicationService) Graduate(ctx context.Context, id string, unbindOnly
 		return nil, err
 	}
 	if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
+		// 「解除离开」为幂等操作：takeover 已清且主绑定仍在时，重复提交视为已毕业（网络重试/双击安全）；
+		// 对从未接管的应用而言解除离开本身也是无操作，同样返回当前状态而非冲突
+		if unbindOnly && app.Takeover == nil && app.GitOps != nil {
+			return app, nil
+		}
 		return nil, errx.Conflict("应用未处于接管登记状态")
 	}
 	// 显式 unbind_only=true 要求跨环境（已存在毕业绑定）：首次毕业无既有绑定时

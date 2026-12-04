@@ -426,6 +426,22 @@ describe('列表 Dockerfile 列', () => {
   })
 })
 
+describe('列表接口失败错误态', () => {
+  it('加载失败显示错误与重试入口，不渲染无数据空态', async () => {
+    vi.mocked(listApplications)
+      .mockRejectedValueOnce(new Error('backend offline'))
+      .mockResolvedValue({ items: [app({})], total: 1, page: 1, page_size: 10 })
+    renderPage()
+    const alert = await screen.findByTestId('applications-error')
+    expect(alert).toHaveTextContent('应用列表加载失败')
+    expect(screen.queryByText('还没有应用，从新建第一个应用开始')).not.toBeInTheDocument()
+    expect(screen.getByText('应用列表暂时无法加载，请点击上方重新加载')).toBeInTheDocument()
+    await userEvent.click(within(alert).getByRole('button', { name: /重新加载/ }))
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('applications-error')).not.toBeInTheDocument())
+  })
+})
+
 describe('接管 registered 应用的删除弹窗', () => {
   beforeEach(() => {
     vi.mocked(listApplications).mockResolvedValue({
