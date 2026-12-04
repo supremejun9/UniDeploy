@@ -251,20 +251,6 @@ export default function ApplicationListPage() {
       },
     },
     {
-      title: '运行副本 (Ready)',
-      key: 'ready',
-      width: 130,
-      align: 'center',
-      render: (_, record: Application) => <ReadyCell app={record} />,
-    },
-    {
-      title: '资源限制',
-      key: 'limits',
-      width: 150,
-      responsive: ['lg'],
-      render: (_, record) => <LimitsCell app={record} />,
-    },
-    {
       title: '创建人',
       dataIndex: 'created_by',
       width: 100,
@@ -568,81 +554,6 @@ function RuntimeDot({ app }: { app: Application }) {
         tabIndex={0}
         aria-label={`运行状态：${statusLabel}`}
       />
-    </Tooltip>
-  )
-}
-
-// ReadyCell 运行副本：ready / desired；异常红色加粗，未知灰显
-function ReadyCell({ app }: { app: Application }) {
-  const rs = app.runtime_status
-  if (!rs) return <span style={{ color: ui.textTertiary }}>—</span>
-  const text = `${rs.ready_replicas} / ${rs.desired_replicas}`
-  if (rs.status === 'unhealthy') {
-    return (
-      <Tooltip title="存在副本未就绪，请检查 Pod 事件">
-        <span
-          style={{
-            ...monoText,
-            color: ui.errorText,
-            fontWeight: 700,
-            background: hexToRgba(colors.error, 0.08),
-            padding: '2px 8px',
-            borderRadius: 6,
-          }}
-        >
-          {text}
-        </span>
-      </Tooltip>
-    )
-  }
-  if (rs.status === 'unknown') {
-    return (
-      <Tooltip title="集群读取失败，运行状态未知">
-        <span style={{ ...monoText, color: ui.textTertiary, fontWeight: 600 }}>{text}</span>
-      </Tooltip>
-    )
-  }
-  return (
-    <span
-      style={{
-        ...monoText,
-        fontWeight: 600,
-        color: rs.desired_replicas === 0 ? ui.textSecondary : ui.successText,
-      }}
-    >
-      {text}
-    </span>
-  )
-}
-
-// LimitsCell 资源限制：单容器直接展示 CPU / 内存，多容器在 Tooltip 展开
-function LimitsCell({ app }: { app: Application }) {
-  const cfg = app.deployment_config
-  // containers 可能缺失/为 null（库内快照残缺，如空对象），不能假定字段存在
-  if (!cfg || !cfg.containers || cfg.containers.length === 0) {
-    return (
-      <Tooltip title={app.deployment_config_error || '部署配置尚未同步'}>
-        <span style={{ color: ui.textTertiary }}>未同步</span>
-      </Tooltip>
-    )
-  }
-  const first = cfg.containers[0]
-  const text = `${first.cpu_limit || '未限制'} / ${first.memory_limit || '未限制'}`
-  return (
-    <Tooltip
-      title={
-        cfg.containers.length > 1 ? (
-          <>
-            {cfg.containers.map((c) => (
-              <div key={c.name}>
-                {c.name}: {c.cpu_limit || '未限制'} / {c.memory_limit || '未限制'}
-              </div>
-            ))}
-          </>
-        ) : undefined
-      }
-    >
-      <span style={{ ...monoText, color: ui.textSecondary }}>{text}</span>
     </Tooltip>
   )
 }

@@ -73,7 +73,7 @@ beforeEach(() => {
 })
 
 // antd v5 响应式断点只使用 min-width（xs 用 max-width）；按视口宽度真值模拟，
-// 保证 md/lg 列（含资源限制列 LimitsCell）在桌面宽度下正常渲染
+// 保证 md/lg 列在桌面宽度下正常渲染
 function installMatchMedia(width: number) {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -290,7 +290,7 @@ describe('应用删除和历史清单核验', () => {
   })
 })
 
-describe('状态 Tab 与运行副本列', () => {
+describe('状态 Tab 与运行状态', () => {
   it('Tab 计数来自 status_counts，点击后请求携带 status 参数', async () => {
     vi.mocked(listApplications).mockResolvedValue({
       items: [app({})],
@@ -324,7 +324,7 @@ describe('状态 Tab 与运行副本列', () => {
     expect(screen.queryByText(/全部应用 \(/)).not.toBeInTheDocument()
   })
 
-  it('异常应用 Ready 红色高亮且整行带告警背景，健康应用绿色显示', async () => {
+  it('运行副本列已移除，异常行仍带告警背景与状态灯', async () => {
     vi.mocked(listApplications).mockResolvedValue({
       items: [
         app({
@@ -369,11 +369,15 @@ describe('状态 Tab 与运行副本列', () => {
       page_size: 10,
     })
     renderPage()
-    expect(await screen.findByText('0 / 1')).toBeInTheDocument()
-    expect(screen.getByText('1 / 1')).toBeInTheDocument()
+    expect(await screen.findByText('unideploy')).toBeInTheDocument()
+    // 运行副本列已删除：不再出现 ready/desired 文本与表头
+    expect(screen.queryByText('0 / 1')).not.toBeInTheDocument()
+    expect(screen.queryByText('1 / 1')).not.toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    expect(headers.some((h) => h.textContent?.includes('运行副本'))).toBe(false)
+    // 应用级告警保留：异常行背景 + 状态灯（健康绿点 / 异常红点呼吸）
     const badRow = screen.getByText('unideploy').closest('tr')
     expect(badRow).toHaveClass('ud-row-bad')
-    // 状态灯：异常红点呼吸 + 健康绿点
     expect(badRow!.querySelector('.app-status-dot.is-unhealthy')).not.toBeNull()
     expect(screen.getByText('office-bpm').closest('tr')!.querySelector('.app-status-dot.is-healthy')).not.toBeNull()
     // 请求默认携带运行状态装配参数
@@ -381,10 +385,10 @@ describe('状态 Tab 与运行副本列', () => {
   })
 })
 
-describe('资源限制列对残缺快照的容错', () => {
+describe('资源限制列已移除，残缺快照不崩溃', () => {
   // 库内快照可能残缺（如空对象 `{}`，Go 序列化后 containers=null）：
-  // LimitsCell 不能假定 containers 字段存在，整页崩溃（ErrorBoundary 兜底）是回归
-  it('deployment_config.containers 为 null 时显示未同步，不崩溃', async () => {
+  // 列已删除，但列表页仍不得因此崩溃（ErrorBoundary 兜底是回归）
+  it('deployment_config.containers 为 null 时不崩溃，且不再出现资源限制列', async () => {
     vi.mocked(listApplications).mockResolvedValue({
       items: [
         app({ deployment_config: { replicas: 1, containers: null as unknown as [] } }),
@@ -397,10 +401,12 @@ describe('资源限制列对残缺快照的容错', () => {
     renderPage()
     expect(await screen.findByText('app-a')).toBeInTheDocument()
     expect(screen.getByText('app-b')).toBeInTheDocument()
-    expect(screen.getAllByText('未同步').length).toBeGreaterThan(0)
+    expect(screen.queryByText('未同步')).not.toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    expect(headers.some((h) => h.textContent?.includes('资源限制'))).toBe(false)
   })
 
-  it('快照缺失（undefined）时同样显示未同步', async () => {
+  it('快照缺失（undefined）时正常渲染', async () => {
     vi.mocked(listApplications).mockResolvedValue({
       items: [app({})],
       total: 1,
@@ -409,7 +415,7 @@ describe('资源限制列对残缺快照的容错', () => {
     })
     renderPage()
     expect(await screen.findByText('app-a')).toBeInTheDocument()
-    expect(screen.getByText('未同步')).toBeInTheDocument()
+    expect(screen.queryByText('未同步')).not.toBeInTheDocument()
   })
 })
 
@@ -562,6 +568,6 @@ describe.each([1280, 1440, 1680])('应用列表响应式 %ipx', (width) => {
     expect(action).toBeTruthy()
     expect(action!.className).toContain('ant-table-cell-fix-right')
     expect(headers.some((h) => h.textContent?.includes('创建人'))).toBe(true)
-    expect(headers.some((h) => h.textContent?.includes('资源限制'))).toBe(true)
+    expect(headers.some((h) => h.textContent?.includes('资源限制'))).toBe(false)
   })
 })
