@@ -3,6 +3,7 @@ import { Button, Typography } from 'antd'
 import GlassCard from '../../components/ui/GlassCard'
 import { CardTitle, CodeValue, InfoRow, TextValue } from './fields'
 import type { Application } from '../../types/application'
+import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
 import { pipelineNodeTypes } from '../../theme/tokens'
 
 interface GitOpsSourceCardProps {
@@ -16,13 +17,7 @@ interface GitOpsSourceCardProps {
 /** 右卡「GitOps 配置」：ArgoCD 应用（可跳转）/ GitOps 仓库 / 分支 / Chart 路径 / Values 路径 / 默认副本数；
  * 标题旁标注 ArgoCD 项目。环境与命名空间在页头已展示，此处不再重复。 */
 export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitOpsSourceCardProps) {
-  const binding = environmentId
-    ? app.takeover?.environment_id === environmentId
-      ? app.takeover
-      : app.gitops?.environment_id === environmentId
-        ? app.gitops
-        : undefined
-    : (app.takeover ?? app.gitops)
+  const binding = resolveEnvironmentBinding(app, environmentId)
   const locations = app.deployment_locations ?? []
   const boundEnv = binding
     ? (locations.find((l) => l.environment_id === binding.environment_id)?.environment_name ??

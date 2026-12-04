@@ -110,6 +110,9 @@ type Application struct {
 	Takeover                 *TakeoverBinding `gorm:"serializer:json;type:jsonb" json:"takeover,omitempty"`
 	// DeploymentLocations 普通应用优先取历史位置，无历史时回退 GitOps 绑定；接管应用仅取有效登记。
 	DeploymentLocations []DeploymentLocation `gorm:"-" json:"deployment_locations,omitempty"`
+	// GitOpsBindings 详情接口装配的按环境绑定（非持久化，权威来源 application_gitops_bindings）：
+	// 单个环境可能有独立绑定，applications.gitops 仅保留为主绑定兼容旧读路径。
+	GitOpsBindings []*GitOpsBinding `gorm:"-" json:"gitops_bindings,omitempty"`
 	// RuntimeStatus 列表接口 with_runtime=true 时装配的运行状态（非持久化）：
 	// 聚合各部署位置的集群 Deployment 副本数，供列表页状态灯与 Ready 列展示
 	RuntimeStatus *ApplicationRuntimeStatus `gorm:"-" json:"runtime_status,omitempty"`

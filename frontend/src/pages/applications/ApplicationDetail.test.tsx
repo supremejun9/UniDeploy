@@ -187,6 +187,41 @@ it('自动毕业回查失败保留详情，收到新绑定后移除提示并显�
   expect(screen.queryByText('自动毕业尚未完成')).not.toBeInTheDocument()
 })
 
+it('多绑定应用切换到非主绑定环境时展示该环境的 GitOps 配置', async () => {
+  const mainBinding = {
+    environment_id: 'env-1',
+    namespace: 'ns-main',
+    repo_url: 'https://git.example.com/main.git',
+    revision: 'main',
+    chart_path: 'charts/main',
+    values_path: 'values/main.yaml',
+  }
+  show({
+    ...app,
+    takeover: undefined,
+    gitops: mainBinding,
+    gitops_bindings: [
+      mainBinding,
+      {
+        environment_id: 'env-2',
+        namespace: 'ns-b',
+        repo_url: 'https://git.example.com/env-b.git',
+        revision: 'release',
+        chart_path: 'charts/env-b',
+        values_path: 'values/env-b.yaml',
+      },
+    ],
+    deployment_locations: [
+      { environment_id: 'env-1', environment_name: 'env-1', namespace: 'ns-main' },
+      { environment_id: 'env-2', environment_name: 'env-2', namespace: 'ns-b' },
+    ],
+  })
+
+  await userEvent.click(await screen.findByRole('tab', { name: /env-2/ }))
+  expect(await screen.findByText('values/env-b.yaml')).toBeInTheDocument()
+  expect(screen.queryByText(/本环境暂无 GitOps 绑定/)).not.toBeInTheDocument()
+})
+
 describe('应用仓库编辑', () => {
   it.each(['普通应用', '接管应用'])('%s 可以进入流水线和 Pods 页签', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)

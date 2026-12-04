@@ -111,6 +111,58 @@ func TestApplicationServiceRejectsInvalidName(t *testing.T) {
 	}
 }
 
+// 详情接口必须返回全部环境绑定：多绑定环境下前端按页签选择，
+// 只回主绑定会导致非主绑定环境误显示“暂无 GitOps 绑定”
+func TestApplicationGetIncludesEnvGitOpsBindings(t *testing.T) {
+	db := testServiceDB(t)
+	svc := NewApplicationService(repository.NewApplicationRepository(db), registry.NewManager("", "", "", ""),
+		nil, nil, nil, repository.NewApplicationMemberRepository(db), nil)
+	bindingRepo := repository.NewApplicationGitOpsBindingRepository(db)
+	svc.SetGitOpsBindingRepo(bindingRepo)
+	ctx := context.Background()
+
+	suffix := model.NewUUID()[:8]
+	app := &model.Application{Name: "ut-bindings-" + suffix, GitRepo: "https://git.example.com/t/b.git", CreatedBy: "ut"}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{}) })
+
+	envA := &model.Environment{Name: "ut-bind-a-" + suffix}
+	envB := &model.Environment{Name: "ut-bind-b-" + suffix}
+	for _, env := range []*model.Environment{envA, envB} {
+		if err := db.Create(env).Error; err != nil {
+			t.Fatalf("创建环境失败: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Unscoped().Delete(env).Error })
+	}
+	for _, row := range []*model.ApplicationGitOpsBinding{
+		{ApplicationID: app.ID, EnvironmentID: envA.ID, RepoURL: "https://git.example.com/a.git", Revision: "main", ChartPath: "charts/a", ValuesPath: "values/a.yaml"},
+		{ApplicationID: app.ID, EnvironmentID: envB.ID, RepoURL: "https://git.example.com/b.git", Revision: "release", ChartPath: "charts/b", ValuesPath: "values/b.yaml"},
+	} {
+		if err := bindingRepo.Save(ctx, row); err != nil {
+			t.Fatalf("写入环境绑定失败: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Unscoped().Delete(row).Error })
+	}
+
+	got, err := svc.Get(ctx, app.ID)
+	if err != nil {
+		t.Fatalf("查询应用详情失败: %v", err)
+	}
+	if len(got.GitOpsBindings) != 2 {
+		t.Fatalf("详情应返回 2 条环境绑定，实际 %d", len(got.GitOpsBindings))
+	}
+	byEnv := map[string]*model.GitOpsBinding{}
+	for _, b := range got.GitOpsBindings {
+		byEnv[b.EnvironmentID] = b
+	}
+	if byEnv[envA.ID] == nil || byEnv[envA.ID].Revision != "main" ||
+		byEnv[envB.ID] == nil || byEnv[envB.ID].Revision != "release" {
+		t.Fatalf("环境绑定内容不正确: %+v", got.GitOpsBindings)
+	}
+}
+
 func TestDeleteApplicationTakeoverGuards(t *testing.T) {
 	db := testServiceDB(t)
 	migrate := func() {

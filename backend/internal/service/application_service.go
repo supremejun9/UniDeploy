@@ -314,6 +314,21 @@ func (s *ApplicationService) Get(ctx context.Context, id string) (*model.Applica
 		}
 		return nil, err
 	}
+	// 多环境绑定：详情按（应用×环境）返回全部 GitOps 绑定，前端按当前页签选择；
+	// 读失败 fail closed，避免页面把“读取失败”误显示为“本环境无绑定”
+	if s.gitopsBindings != nil {
+		rows, err := s.gitopsBindings.ListByApp(ctx, app.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) > 0 {
+			bindings := make([]*model.GitOpsBinding, 0, len(rows))
+			for i := range rows {
+				bindings = append(bindings, rows[i].ToBinding())
+			}
+			app.GitOpsBindings = bindings
+		}
+	}
 	// 详情接口与列表接口对齐：装配部署位置（普通应用部署记录/接管应用 binding）
 	if err := s.apps.AttachDeploymentLocationsByID(ctx, app); err != nil {
 		return nil, err

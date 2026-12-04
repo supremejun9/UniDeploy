@@ -19,6 +19,18 @@ export interface DeploymentLocation {
   namespace: string
 }
 
+/** 应用在单个环境的 GitOps 绑定（详情接口按环境返回，权威来源绑定表） */
+export interface ApplicationGitOpsBinding {
+  environment_id: string
+  namespace?: string
+  repo_url: string
+  revision: string
+  chart_path: string
+  values_path: string
+  argocd_application?: string
+  project?: string
+}
+
 export interface Application {
   deployment_config?: DeploymentConfig
   deployment_config_error?: string
@@ -37,6 +49,8 @@ export interface Application {
     argocd_application?: string
     project?: string
   }
+  // 详情接口返回的多环境绑定；列表接口不装配。仅在无该字段时回退 gitops 主绑定
+  gitops_bindings?: ApplicationGitOpsBinding[]
   // 列表接口装配的部署位置；详情等接口可能不带
   deployment_locations?: DeploymentLocation[]
   // 列表接口 with_runtime=true 装配的聚合运行状态；详情接口可能不带

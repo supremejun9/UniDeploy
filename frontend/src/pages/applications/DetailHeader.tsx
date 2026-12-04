@@ -18,6 +18,7 @@ import RelativeTime from '../../components/ui/RelativeTime'
 import { colors, hexToRgba, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
+import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
 
 interface DetailHeaderProps {
   app: Application
@@ -114,13 +115,7 @@ export default function DetailHeader({
 
   const locations = app.deployment_locations ?? []
   // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
-  const binding = environmentId
-    ? app.takeover?.environment_id === environmentId
-      ? app.takeover
-      : app.gitops?.environment_id === environmentId
-        ? app.gitops
-        : undefined
-    : (app.takeover ?? app.gitops)
+  const binding = resolveEnvironmentBinding(app, environmentId)
   // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境
   const envPills = (() => {
     const map = new Map<string, string>()
