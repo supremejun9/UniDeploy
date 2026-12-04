@@ -193,7 +193,7 @@ export default function BuildCredentialSettingsPage() {
       }
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button icon={<ReloadOutlined />} aria-label="刷新构建凭证" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -216,6 +216,7 @@ export default function BuildCredentialSettingsPage() {
       <Table<BuildCredential>
         rowKey="id"
         size="middle"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

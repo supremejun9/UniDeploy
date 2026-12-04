@@ -185,9 +185,13 @@ func (s *PodService) ListForApplication(ctx context.Context, appID string, envir
 	return out, nil
 }
 
+// podsLocationConcurrency 按部署位置查询 Pod 的最大并发，与运行时状态聚合口径一致
+const podsLocationConcurrency = 8
+
 // podsForLocations 按部署位置聚合并行查询 Pod：每个位置用各自的环境集群与
 // namespace（历史记录的 namespace 可能与当前绑定不同）；环境已删除或不可加载、
-// 单集群查询失败都只跳过该位置，不阻断其余位置
+// 单集群查询失败都只跳过该位置，不阻断其余位置；全部位置失败时返回聚合错误，
+// 避免前端把集群故障误显示为「无 Pod」
 // skipEnvID 需要从聚合中剔除的环境（接管分支已响亮读取接管环境，附加其余位置时跳过避免重复）
 func (s *PodService) podsForLocations(ctx context.Context, app *model.Application, environment, status, skipEnvID string) ([]PodSummary, error) {
 	type target struct {
@@ -209,19 +213,37 @@ func (s *PodService) podsForLocations(ctx context.Context, app *model.Applicatio
 		targets = append(targets, target{env: env, namespace: loc.Namespace})
 	}
 	results := make([][]PodSummary, len(targets))
+	failures := make([]error, len(targets))
+	// 按位置并发查询需要限流：位置数随应用部署历史增长，不限并发会同时打满多个集群
+	sem := make(chan struct{}, podsLocationConcurrency)
 	var wg sync.WaitGroup
 	for i := range targets {
 		wg.Add(1)
 		go func(i int, tg target) {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			pods, err := k8s.ListDeploymentPods(ctx, []byte(tg.env.K8sKubeconfig), tg.namespace, app.Name)
 			if err != nil {
+				failures[i] = fmt.Errorf("%s/%s: %w", tg.env.Name, tg.namespace, err)
 				return
 			}
 			results[i] = summarizePods(pods, tg.env.Name, status)
 		}(i, targets[i])
 	}
 	wg.Wait()
+	// 部分位置成功时仍返回可用结果；全部失败必须返回错误，避免页面误显示「无 Pod」
+	if len(targets) > 0 {
+		var failed []error
+		for _, err := range failures {
+			if err != nil {
+				failed = append(failed, err)
+			}
+		}
+		if len(failed) == len(targets) {
+			return nil, errx.ServiceUnavailable(fmt.Sprintf("全部 %d 个部署位置的 Pod 查询均失败: %v", len(targets), errors.Join(failed...)))
+		}
+	}
 	out := make([]PodSummary, 0, 8)
 	for _, pods := range results {
 		out = append(out, pods...)

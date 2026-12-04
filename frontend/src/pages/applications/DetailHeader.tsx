@@ -15,9 +15,13 @@ import { rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import RelativeTime from '../../components/ui/RelativeTime'
-import { colors, hexToRgba, ui } from '../../theme/tokens'
+import StatusPill from '../../components/ui/StatusPill'
+import { argoTone, environmentTone } from '../../components/ui/statusMeta'
+import { ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
+import type { Environment } from '../../types/environment'
+import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
 
 interface DetailHeaderProps {
   app: Application
@@ -34,59 +38,15 @@ interface DetailHeaderProps {
   latestDeployment?: DeploymentRecord | null
   /** 切换环境后的占位数据：仍展示上一环境记录，但标注陈旧并禁用回滚等操作 */
   dataStale?: boolean
+  /** 环境字典：环境胶囊的生产标记以 is_production 为准，不再按名称猜 */
+  environments?: Environment[]
 }
 
 // 白色圆角卡片承载的页头：
 // 第一行 应用名 + 环境/命名空间/分支胶囊 + 健康/同步状态徽标；
 // 第二行 镜像 Tag · 最近发布 + 操作人 · Commit 短哈希；
 // 右侧操作组：同步（主）、控制台日志、编辑、···（回滚 / 在 ArgoCD 中打开）。
-const pillStyle = (color: string, bg: string, border?: string) => ({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 5,
-  padding: '3px 12px',
-  borderRadius: 999,
-  fontSize: 13,
-  lineHeight: '20px',
-  color,
-  background: bg,
-  border: border ?? 'none',
-})
-
-// 状态徽标（原型 .st）：圆点 + 文案，语义色仅用于健康/同步
-const statusPill = (text: string, color: string, bg: string) => (
-  <span style={{ ...pillStyle(color, bg), fontWeight: 500, fontSize: 12, padding: '3px 10px' }}>
-    <span
-      style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor', display: 'inline-block' }}
-    />
-    {text}
-  </span>
-)
-
-const healthMeta: Record<string, { text: string; color: string; bg: string }> = {
-  Healthy: { text: 'Healthy', color: colors.success, bg: hexToRgba(colors.success, 0.08) },
-  Degraded: { text: 'Degraded', color: colors.error, bg: hexToRgba(colors.error, 0.08) },
-  Progressing: { text: 'Progressing', color: colors.running, bg: hexToRgba(colors.running, 0.08) },
-  Missing: { text: 'Missing', color: colors.warning, bg: hexToRgba(colors.warning, 0.08) },
-  Suspended: { text: 'Suspended', color: colors.warning, bg: hexToRgba(colors.warning, 0.08) },
-  Unknown: { text: 'Unknown', color: ui.neutral, bg: hexToRgba(ui.neutral, 0.08) },
-}
-
-const syncMeta: Record<string, { text: string; color: string; bg: string }> = {
-  Synced: { text: 'Synced', color: colors.success, bg: hexToRgba(colors.success, 0.08) },
-  OutOfSync: { text: 'OutOfSync', color: colors.warning, bg: hexToRgba(colors.warning, 0.08) },
-  Progressing: { text: 'Progressing', color: colors.running, bg: hexToRgba(colors.running, 0.08) },
-  Unknown: { text: 'Unknown', color: ui.neutral, bg: hexToRgba(ui.neutral, 0.08) },
-}
-
-// 环境标签语义着色（prod 红 / staging 橙 / dev 蓝 / 其余中性灰），命名空间与分支一律中性灰
-function envPillMeta(name: string): { color: string; bg: string } {
-  const n = name.toLowerCase()
-  if (n.includes('prod')) return { color: colors.error, bg: hexToRgba(colors.error, 0.08) }
-  if (n.includes('stag')) return { color: colors.warning, bg: hexToRgba(colors.warning, 0.08) }
-  if (n.includes('dev')) return { color: colors.running, bg: hexToRgba(colors.running, 0.08) }
-  return { color: ui.neutral, bg: hexToRgba(ui.neutral, 0.08) }
-}
+// 所有胶囊统一走 StatusPill，语义 tone 由 statusMeta 提供。
 
 // Commit 短哈希跳转链接：按 GitLab 仓库规则拼 {repo}/-/commit/{sha}；非 GitLab 仓库不做跳转
 function gitCommitUrl(gitRepo: string, sha: string): string | undefined {
@@ -106,21 +66,19 @@ export default function DetailHeader({
   onOpenLogs,
   latestDeployment,
   dataStale,
+  environments,
 }: DetailHeaderProps) {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const queryClient = useQueryClient()
   const canSync = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  // 回滚与同步是后端两个独立权限（deployments:rollback / deployments:create），
+  // 自定义角色可能只有其一，前端按真实权限门控，避免「可见可点但 403」
+  const canRollbackPerm = hasPerm(user, permissions, PERM.DeploymentsRollback)
 
   const locations = app.deployment_locations ?? []
   // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
-  const binding = environmentId
-    ? app.takeover?.environment_id === environmentId
-      ? app.takeover
-      : app.gitops?.environment_id === environmentId
-        ? app.gitops
-        : undefined
-    : (app.takeover ?? app.gitops)
+  const binding = resolveEnvironmentBinding(app, environmentId)
   // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境
   const envPills = (() => {
     const map = new Map<string, string>()
@@ -149,9 +107,9 @@ export default function DetailHeader({
     ),
   ]
   const branch = binding?.revision
+  // 环境 ID → is_production：胶囊生产色以显式标记为准
+  const envProduction = new Map((environments ?? []).map((e) => [e.id, e.is_production]))
 
-  const health = argocd?.health ? healthMeta[argocd.health] : undefined
-  const sync = argocd?.sync ? syncMeta[argocd.sync] : undefined
   const commitUrl = latestDeployment?.target_revision
     ? gitCommitUrl(app.git_repo, latestDeployment.target_revision)
     : undefined
@@ -159,7 +117,14 @@ export default function DetailHeader({
   // ··· 菜单：回滚最近一次部署（弹原因确认）；重启待后端端点补充后再加入
   const [rollbackOpen, setRollbackOpen] = useState(false)
   const [rollbackForm] = Form.useForm<{ reason: string }>()
-  const canRollback = canSync && !!latestDeployment && !dataStale
+  const canRollback = canRollbackPerm && !!latestDeployment && !dataStale
+  const rollbackDisabledReason = !canRollbackPerm
+    ? '当前账号无回滚权限（deployments:rollback）'
+    : dataStale
+      ? '正在切换环境，稍后可回滚'
+      : !latestDeployment
+        ? '暂无部署记录可回滚'
+        : ''
   const rollbackMutation = useMutation({
     mutationFn: (reason: string) => rollbackDeployment(latestDeployment!.id, reason),
     onSuccess: () => {
@@ -173,7 +138,7 @@ export default function DetailHeader({
   })
 
   // 毕业手动入口（接管 registered）：绑定转移 GitOps，发布/回滚/删除归应用生命周期。
-  // 环境选项卡场景下按当前环境判断，避免毕业环境仍显示「接管中」
+  // 环境选项卡场景下按当前环境判断，避免毕业环境仍显示「已接管」
   const isTakeoverRegistered =
     app.takeover?.status === 'registered' &&
     (!environmentId || app.takeover.environment_id === environmentId)
@@ -220,7 +185,14 @@ export default function DetailHeader({
   const moreItems = [
     {
       key: 'rollback',
-      label: '回滚最近部署',
+      label: (
+        <span>
+          回滚最近部署
+          {!canRollback && rollbackDisabledReason ? (
+            <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{rollbackDisabledReason}）</span>
+          ) : null}
+        </span>
+      ),
       disabled: !canRollback,
       onClick: () => {
         rollbackForm.resetFields()
@@ -267,54 +239,43 @@ export default function DetailHeader({
           <Typography.Title level={3} className="ud-page-title" style={{ margin: 0, fontWeight: 700, fontSize: 18, lineHeight: '26px' }}>
             {app.name}
           </Typography.Title>
-          {envPills.map((e) => {
-            const meta = envPillMeta(e.name)
-            return (
-              <span
-                key={e.id}
-                title={e.active ? '当前环境' : undefined}
-                style={{
-                  ...pillStyle(
-                    meta.color,
-                    e.active ? meta.bg : hexToRgba(ui.neutral, 0.05),
-                    e.active ? `1px solid ${hexToRgba(meta.color, 0.45)}` : '1px solid transparent',
-                  ),
-                  fontWeight: e.active ? 600 : 400,
-                  opacity: e.active ? 1 : 0.75,
-                }}
-              >
-                <CloudOutlined style={{ fontSize: 13 }} />
-                {e.name}
-              </span>
-            )
-          })}
+          {envPills.map((e) => (
+            <StatusPill
+              key={e.id}
+              tone={environmentTone(e.name, envProduction.get(e.id))}
+              icon={<CloudOutlined />}
+              active={e.active}
+              title={e.active ? '当前环境' : undefined}
+            >
+              {e.name}
+            </StatusPill>
+          ))}
           {namespaces.map((ns) => (
-            <span key={ns} style={pillStyle(ui.neutral, hexToRgba(ui.neutral, 0.08))}>
+            <StatusPill key={ns} tone="neutral" dot={false}>
               ns: {ns}
-            </span>
+            </StatusPill>
           ))}
           {branch ? (
-            <span style={pillStyle(ui.neutral, hexToRgba(ui.neutral, 0.08))}>
-              <BranchesOutlined style={{ fontSize: 13 }} />
+            <StatusPill tone="neutral" icon={<BranchesOutlined />}>
               {branch}
-            </span>
+            </StatusPill>
           ) : null}
           {isTakeoverRegistered ? (
-            <Tooltip title="该应用由接管批次托管 GitOps 资源，首次发布成功后自动毕业，也可手动毕业">
-              <span style={{ ...pillStyle(colors.warning, hexToRgba(colors.warning, 0.08)), cursor: 'default' }}>
-                接管中
-              </span>
+            <Tooltip title="该应用已由接管批次接管 GitOps 资源（托管中），首次发布成功后自动毕业，也可手动毕业">
+              <StatusPill tone="warning">已接管（托管中）</StatusPill>
             </Tooltip>
           ) : null}
           {isTakeoverRolledBack ? (
             <Tooltip title="接管已回滚（ArgoCD 与模板仓文件已清理），可正常编辑发布或删除释放应用名">
-              <span style={{ ...pillStyle(ui.neutral, hexToRgba(ui.neutral, 0.08)), cursor: 'default' }}>
-                已回滚
-              </span>
+              <StatusPill tone="neutral">已回滚</StatusPill>
             </Tooltip>
           ) : null}
-          {health ? statusPill(health.text, health.color, health.bg) : null}
-          {sync ? statusPill(sync.text, sync.color, sync.bg) : null}
+          {argocd?.health ? (
+            <StatusPill tone={argoTone('health', argocd.health)}>{argocd.health}</StatusPill>
+          ) : null}
+          {argocd?.sync ? (
+            <StatusPill tone={argoTone('sync', argocd.sync)}>{argocd.sync}</StatusPill>
+          ) : null}
         </Space>
         {latestDeployment ? (
           <Space
@@ -330,12 +291,9 @@ export default function DetailHeader({
               </Typography.Text>
             </Typography.Text>
             {dataStale ? (
-              <span
-                style={{ ...pillStyle(colors.warning, hexToRgba(colors.warning, 0.08)), cursor: 'default' }}
-                title="正在切换环境，以下为上一环境的最近部署"
-              >
+              <StatusPill tone="warning" title="正在切换环境，以下为上一环境的最近部署">
                 更新中
-              </span>
+              </StatusPill>
             ) : null}
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
               最近发布{' '}
@@ -431,7 +389,7 @@ export default function DetailHeader({
         <ul style={{ paddingLeft: 20, margin: '8px 0' }}>
           <li>后续发布、回滚、删除走应用自身流程，接管批次整批回滚不再触碰该应用</li>
           <li>绑定元组随登记快照留痕于接管批次，审计可回溯</li>
-          <li>接管任务详情中该项将标记为「已归属」</li>
+          <li>接管任务详情中该项将标记为「已毕业」</li>
         </ul>
         <Typography.Text type="warning">
           毕业不可撤销，接管批次整批回滚也会跳过已毕业项。如需重新接管，先删除应用释放应用名；

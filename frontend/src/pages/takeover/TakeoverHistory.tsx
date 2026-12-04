@@ -30,7 +30,7 @@ export default function TakeoverHistory({
     },
   })
   const states: Record<TakeoverStatus, { color: string; label: string }> = {
-    success: { color: 'success', label: '接管完成' },
+    success: { color: 'success', label: '已接管' },
     failed: { color: 'error', label: '失败' },
     pending: { color: 'default', label: '等待中' },
     running: { color: 'processing', label: '进行中' },
@@ -50,6 +50,7 @@ export default function TakeoverHistory({
       ) : null}
       <Table<TakeoverTask>
         rowKey="id"
+        scroll={{ x: 'max-content' }}
         loading={query.isFetching}
         dataSource={query.data?.items ?? []}
         pagination={{

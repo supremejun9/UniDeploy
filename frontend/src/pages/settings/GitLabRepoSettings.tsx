@@ -229,6 +229,7 @@ export default function GitLabRepoSettingsPage() {
       <Table<GitLabRepo>
         rowKey="id"
         size="middle"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

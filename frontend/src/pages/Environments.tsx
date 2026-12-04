@@ -49,6 +49,18 @@ import type { ApprovalStepConfig, ConnectionTestResult, Environment } from '../t
 
 type ConnState = { status: 'ok' | 'failed'; result: ConnectionTestResult }
 
+/** URL 类单元格：列宽受限时截断展示，悬停 Tooltip 显示完整值 */
+function renderUrlCell(value?: string) {
+  if (!value) return <span style={{ color: 'var(--ud-text-tertiary)' }}>-</span>
+  return (
+    <Tooltip title={value} placement="topLeft">
+      <span className="ud-mono" style={{ fontSize: 12 }}>
+        {value}
+      </span>
+    </Tooltip>
+  )
+}
+
 /** 删除确认描述：counts 显示有关联时前置提示关联明细，与后端删除 409 文案呼应 */
 function deleteDescription(env: Environment): string {
   const c = env.counts
@@ -165,6 +177,7 @@ export default function EnvironmentsPage() {
       width: '13%',
       ellipsis: true,
       responsive: ['md'],
+      render: (v: string) => renderUrlCell(v),
     },
     {
       title: 'ArgoCD',
@@ -172,6 +185,7 @@ export default function EnvironmentsPage() {
       width: '13%',
       ellipsis: true,
       responsive: ['lg'],
+      render: (v: string) => renderUrlCell(v),
     },
     {
       title: '镜像仓库',
@@ -179,6 +193,7 @@ export default function EnvironmentsPage() {
       // 不设宽度吃剩余空间，避免三个百分比列取整产生数像素横向溢出
       ellipsis: true,
       responsive: ['lg'],
+      render: (v: string) => renderUrlCell(v),
     },
     {
       title: '应用 / 部署',
@@ -342,6 +357,7 @@ export default function EnvironmentsPage() {
           <Space>
             <Select
               style={{ width: 120 }}
+              aria-label="按启用状态筛选"
               value={activeFilter === undefined ? 'all' : activeFilter}
               onChange={(v) => setActiveFilter(v === 'all' ? undefined : (v as boolean))}
               options={[
@@ -350,7 +366,7 @@ export default function EnvironmentsPage() {
                 { label: '仅停用', value: false },
               ]}
             />
-            <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
+            <Button icon={<ReloadOutlined />} aria-label="刷新环境列表" onClick={() => refetch()} />
             {canManage ? (
               <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 新建环境

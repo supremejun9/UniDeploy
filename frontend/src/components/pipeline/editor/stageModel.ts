@@ -135,6 +135,30 @@ export function loadStageModel(defs: PipelineNodeDef[]): StageModel {
 }
 
 /**
+ * 写死部署目标：从应用环境页签进入时，所有 argocd_deploy 节点只能指向当前应用/环境。
+ * 纯函数，供加载、固定环境解析完成、保存前三个边界复用；已一致时不改引用。
+ */
+export function normalizeDeployTargets(
+  model: StageModel,
+  fixedAppName?: string,
+  fixedEnvName?: string,
+): { model: StageModel; corrected: number } {
+  if (!fixedAppName && !fixedEnvName) return { model, corrected: 0 }
+  let corrected = 0
+  const nodes = model.nodes.map((node) => {
+    if (node.nodeType !== 'argocd_deploy') return node
+    const config = node.config ?? {}
+    const patch: Record<string, unknown> = {}
+    if (fixedAppName && config.app_name !== fixedAppName) patch.app_name = fixedAppName
+    if (fixedEnvName && config.env_name !== fixedEnvName) patch.env_name = fixedEnvName
+    if (Object.keys(patch).length === 0) return node
+    corrected += 1
+    return { ...node, config: { ...config, ...patch } }
+  })
+  return corrected > 0 ? { model: { ...model, nodes }, corrected } : { model, corrected: 0 }
+}
+
+/**
  * 序列化：泳道模型 → 保存请求体。
  * - 列名快照写进 config.stage_name；列序 → position_x，行序 → position_y；
  * - depends_on 由边对推导；

@@ -100,7 +100,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
       dataIndex: 'role',
       width: 120,
       render: (r: ApplicationMember['role']) =>
-        r === 'owner' ? <Tag color="gold">owner</Tag> : <Tag color="blue">member</Tag>,
+        r === 'owner' ? <Tag color="gold">所有者</Tag> : <Tag color="blue">成员</Tag>,
     },
     {
       title: '加入时间',
@@ -147,6 +147,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
       <Table<ApplicationMember>
         rowKey="user_id"
         size="middle"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={members}
         loading={membersQuery.isFetching && !membersQuery.data}

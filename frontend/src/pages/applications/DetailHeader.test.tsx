@@ -7,6 +7,7 @@ import DetailHeader from './DetailHeader'
 import { graduateApplication } from '../../api/applications'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
+import type { DeploymentRecord } from '../../types/deployment'
 
 vi.mock('../../api/applications', () => ({
   graduateApplication: vi.fn(),
@@ -33,15 +34,40 @@ function app(overrides: Partial<Application>): Application {
   }
 }
 
-function renderHeader(appObj: Application) {
+function renderHeader(appObj: Application, latestDeployment?: DeploymentRecord | null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <DetailHeader app={appObj} onSync={() => {}} syncing={false} syncDisabled onOpenLogs={() => {}} />
+        <DetailHeader
+          app={appObj}
+          latestDeployment={latestDeployment}
+          onSync={() => {}}
+          syncing={false}
+          syncDisabled
+          onOpenLogs={() => {}}
+        />
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+const deployment: DeploymentRecord = {
+  id: 'd1',
+  application_id: 'a1',
+  environment_id: 'env-1',
+  image_tag: 'v1.0.0',
+  status: 'success',
+  description: '',
+  operator: 'admin',
+  started_at: null,
+  finished_at: null,
+  duration_seconds: null,
+  argocd_application_name: 'app-a-dev',
+  namespace: 'ns',
+  rollback_from: null,
+  created_at: '2026-09-24T00:00:00Z',
+  updated_at: '2026-09-24T00:00:00Z',
 }
 
 beforeEach(() => {
@@ -51,7 +77,7 @@ beforeEach(() => {
 })
 
 describe('DetailHeader 接管状态与毕业入口', () => {
-  it('registered 应用展示接管中胶囊与毕业菜单，确认后调用毕业接口', async () => {
+  it('registered 应用展示「已接管（托管中）」胶囊与毕业菜单，确认后调用毕业接口', async () => {
     const user = userEvent.setup()
     vi.mocked(graduateApplication).mockResolvedValue(undefined)
     renderHeader(app({
@@ -67,7 +93,7 @@ describe('DetailHeader 接管状态与毕业入口', () => {
         values_path: 'apps/dev/app-a/values.yaml',
       },
     }))
-    expect(screen.getByText('接管中')).toBeInTheDocument()
+    expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
     await user.click(await screen.findByText('毕业（归属转移）'))
     const dialog = await screen.findByRole('dialog')
@@ -79,9 +105,19 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1'))
   })
 
+  it('无 deployments:rollback 权限时回滚菜单禁用并说明原因', async () => {
+    const user = userEvent.setup()
+    useAuthStore.getState().setPermissions(['applications:view'])
+    renderHeader(app({}), deployment)
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const item = await screen.findByRole('menuitem', { name: /回滚最近部署/ })
+    expect(item).toHaveAttribute('aria-disabled', 'true')
+    expect(await screen.findByText(/deployments:rollback/)).toBeInTheDocument()
+  })
+
   it('普通应用无接管胶囊与毕业菜单', () => {
     renderHeader(app({}))
-    expect(screen.queryByText('接管中')).not.toBeInTheDocument()
+    expect(screen.queryByText('已接管（托管中）')).not.toBeInTheDocument()
   })
 
   it('跨环境毕业默认转正保留（unbind_only=false），选解除离开传 true', async () => {

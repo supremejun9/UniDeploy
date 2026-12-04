@@ -21,9 +21,13 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
-import { alpha, colors, hexToRgba, slate, ui } from '../../theme/tokens'
+import { alpha, colors, hexToRgba, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
+import {
+  resolveEnvironmentBinding,
+  type ApplicationEnvironmentBinding,
+} from '../../utils/applicationBinding'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
 import { EnvironmentOutlined } from '@ant-design/icons'
@@ -86,6 +90,7 @@ export default function ApplicationDetailPage() {
     }
     for (const l of app?.deployment_locations ?? []) push(l.environment_id, l.environment_name)
     for (const r of runtimeQuery.data ?? []) push(r.environment_id, r.environment_name)
+    for (const b of app?.gitops_bindings ?? []) push(b.environment_id)
     push(app?.gitops?.environment_id)
     push(app?.takeover?.environment_id)
     return order.map((envId) => ({
@@ -100,6 +105,7 @@ export default function ApplicationDetailPage() {
       app?.deployment_locations?.[0]?.environment_id ||
       app?.takeover?.environment_id ||
       app?.gitops?.environment_id ||
+      app?.gitops_bindings?.[0]?.environment_id ||
       envTabs[0]?.id,
     [app, envTabs],
   )
@@ -112,12 +118,7 @@ export default function ApplicationDetailPage() {
     () => (runtimeQuery.data ?? []).filter((r) => r.environment_id === activeEnvId),
     [runtimeQuery.data, activeEnvId],
   )
-  const envBinding =
-    activeEnvId && app?.takeover?.environment_id === activeEnvId
-      ? app.takeover
-      : activeEnvId && app?.gitops?.environment_id === activeEnvId
-        ? app.gitops
-        : undefined
+  const envBinding = resolveEnvironmentBinding(app, activeEnvId)
 
   // 本环境 GitOps 期望配置：对比表「期望」列的数据源，与集群实读分开。
   // 读取失败（如该环境尚未生成 values）时静默回退应用级快照，不阻断运行态展示
@@ -283,7 +284,7 @@ export default function ApplicationDetailPage() {
     const envName = envTabs.find((e) => e.id === activeEnvId)?.name ?? activeEnvId
     const argoAppName = isTakeover
       ? app.takeover!.argocd_application
-      : (app.gitops?.argocd_application ?? `${app.name}-${envName}`)
+      : (envBinding.argocd_application ?? `${app.name}-${envName}`)
     return argoAppName
       ? `${env.argocd_url.replace(/\/+$/, '')}/applications/${argoAppName}`
       : undefined
@@ -326,14 +327,18 @@ export default function ApplicationDetailPage() {
     return <Typography.Text type="danger">应用不存在或已删除</Typography.Text>
   }
 
-  // 环境选项卡状态小标签：接管中显示「已接管」/「已毕业」（毕业绑定保留在 gitops），其余应用不标
+  // 环境选项卡状态小标签：当前接管环境标「已接管」、其余已绑定环境标「已毕业」（毕业绑定保留在 gitops），普通应用不标
   const takeoverActive = app?.takeover?.status === 'registered'
   const envTagOf = (envId: string): { text: string; color: string; bg: string } | null => {
     if (!takeoverActive) return null
     if (app?.takeover?.environment_id === envId)
-      return { text: '已接管', color: slate[600], bg: slate[100] }
-    if (app?.gitops?.environment_id === envId)
-      return { text: '已毕业', color: colors.success, bg: hexToRgba(colors.success, 0.08) }
+      // 使用主题令牌：暗色下自动换成深底浅字，避免固定浅灰底形成亮色胶囊
+      return { text: '已接管', color: ui.textSecondary, bg: ui.subtleBg }
+    if (
+      app?.gitops?.environment_id === envId ||
+      app?.gitops_bindings?.some((b) => b.environment_id === envId)
+    )
+      return { text: '已毕业', color: ui.successText, bg: hexToRgba(colors.success, 0.08) }
     return null
   }
 
@@ -346,6 +351,7 @@ export default function ApplicationDetailPage() {
       <DetailHeader
         app={app}
         environmentId={activeEnvId}
+        environments={environmentsQuery.data}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={envArgocdUrl}
         latestDeployment={envLatestDeployment}
@@ -557,7 +563,7 @@ interface TabItemsInput {
   envRows: ApplicationRuntimeConfig[]
   envDeployments: DeploymentRecord[]
   envLatestDeployment: DeploymentRecord | null
-  envBinding: Application['takeover'] | Application['gitops']
+  envBinding: ApplicationEnvironmentBinding | undefined
   activeEnvId?: string
   activeEnvName?: string
   podsBadge: { text: string; healthy: boolean } | null
@@ -589,7 +595,7 @@ function AppScopeBadge() {
     <span
       aria-hidden="true"
       style={{
-        fontSize: 10,
+        fontSize: 11,
         lineHeight: '16px',
         padding: '0 5px',
         borderRadius: 4,

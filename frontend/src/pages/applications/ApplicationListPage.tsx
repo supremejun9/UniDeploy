@@ -16,8 +16,9 @@ import { PERM, hasPerm } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
+import PageHeader from '../../components/ui/PageHeader'
 import RelativeTime from '../../components/ui/RelativeTime'
-import { alpha, colors, fontMono, hexToRgba, rose, shadows, ui } from '../../theme/tokens'
+import { alpha, colors, fontMono, hexToRgba, ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
@@ -36,6 +37,7 @@ export default function ApplicationListPage() {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
+  const canCreate = hasPerm(user, permissions, PERM.ApplicationsCreate)
 
   // 筛选状态 URL 化：q/environment_id/namespace/status/page/page_size 写入地址栏，刷新/分享可还原
   const [searchParams, setSearchParams] = useSearchParams()
@@ -70,7 +72,7 @@ export default function ApplicationListPage() {
   const [cleanupEvidence, setCleanupEvidence] = useState<{ confirmation: string; reason: string } | null>(null)
   const [historicalSeen, setHistoricalSeen] = useState<string | null>(null)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, error: listError, refetch } = useQuery({
     // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
     queryKey: [
       'applications',
@@ -154,7 +156,7 @@ export default function ApplicationListPage() {
   const renderLocations = (
     record: Application,
     pick: (l: DeploymentLocation) => string,
-    tagColor: (v: string) => string,
+    tagColor: (v: string, record: Application) => string,
   ) => {
     const locs = record.deployment_locations ?? []
     if (locs.length === 0) return <span style={{ color: ui.textTertiary }}>未部署</span>
@@ -162,7 +164,7 @@ export default function ApplicationListPage() {
     return (
       <Space size={4} wrap>
         {values.map((v) => (
-          <Tag key={v} color={tagColor(v)} style={{ marginInlineEnd: 0 }}>
+          <Tag key={v} color={tagColor(v, record)} style={{ marginInlineEnd: 0 }}>
             {v}
           </Tag>
         ))}
@@ -176,7 +178,13 @@ export default function ApplicationListPage() {
       dataIndex: 'deployment_locations',
       width: 110,
       responsive: ['md'],
-      render: (_, record) => renderLocations(record, (l) => l.environment_name, () => 'blue'),
+      // 生产环境以显式 is_production 标记渲染红色，非生产沿用蓝色
+      render: (_, record) =>
+        renderLocations(record, (l) => l.environment_name, (v) =>
+          (record.deployment_locations ?? []).some((l) => l.environment_name === v && l.is_production)
+            ? 'red'
+            : 'blue',
+        ),
     },
     {
       title: '命名空间',
@@ -274,6 +282,8 @@ export default function ApplicationListPage() {
             title: '操作',
             key: 'action',
             width: 150,
+            // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见
+            fixed: 'right' as const,
             render: (_: unknown, record: Application) => (
               <Space>
                 <Link to={`/applications/${record.id}`}>
@@ -311,32 +321,13 @@ export default function ApplicationListPage() {
 
   return (
     <div>
-      {/* 原型结构：标题块与工具栏同卡（bg-white p-4 rounded-xl border shadow-sm） */}
-      <div
-        style={{
-          background: ui.containerBg,
-          border: ui.border,
-          borderRadius: 12,
-          padding: 16,
-          boxShadow: shadows.card,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
-          marginBottom: 12,
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 700, lineHeight: '26px', color: ui.textPrimary }}>
-            应用管理
-          </div>
-          <div style={{ fontSize: 12, color: ui.textSecondary, marginTop: 2 }}>
-            应用清单、部署位置与生命周期管理
-          </div>
-        </div>
-        <Space wrap>
+      <PageHeader
+        title="应用管理"
+        subtitle="应用清单、部署位置与生命周期管理"
+        extra={
+          <Space wrap>
             <Input.Search
+              aria-label="搜索应用"
               placeholder="搜索应用名称 / 仓库..."
               allowClear
               style={{ width: 220 }}
@@ -372,17 +363,20 @@ export default function ApplicationListPage() {
               onChange={(v) => setParams((p) => ({ ...p, namespace: v, page: 1 }))}
               options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
             />
-            <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
-            <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-              新建应用
-            </PrimaryButton>
-        </Space>
-      </div>
+            <Button icon={<ReloadOutlined />} aria-label="刷新应用列表" onClick={() => refetch()} />
+            {canCreate && (
+              <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                新建应用
+              </PrimaryButton>
+            )}
+          </Space>
+        }
+      />
       <Space wrap size={8} style={{ marginBottom: 16 }}>
         {STATUS_TABS.map((tab) => {
           const active = params.status === tab.key
           const count = counts?.[tab.countKey]
-          const tone = tab.danger ? colors.error : colors.primary
+          const tone = tab.danger ? ui.errorText : colors.primary
           return (
             <Button
               key={tab.key}
@@ -394,8 +388,10 @@ export default function ApplicationListPage() {
                 borderRadius: 8,
                 fontWeight: active ? 700 : 500,
                 borderColor: active ? tone : undefined,
-                background: active ? (tab.danger ? rose[50] : alpha.primarySoftBg) : undefined,
-                color: tab.danger ? colors.error : active ? tone : ui.textSecondary,
+                background: active
+                  ? (tab.danger ? hexToRgba(colors.error, 0.08) : alpha.primarySoftBg)
+                  : undefined,
+                color: tab.danger ? ui.errorText : active ? tone : ui.textSecondary,
               }}
             >
               {tab.danger && (
@@ -407,6 +403,20 @@ export default function ApplicationListPage() {
           )
         })}
       </Space>
+      {listError && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="applications-error"
+          style={{ marginBottom: 12 }}
+          message={`应用列表加载失败：${extractErrorMessage(listError)}`}
+          action={(
+            <Button size="small" loading={isFetching} onClick={() => void refetch()}>
+              重新加载
+            </Button>
+          )}
+        />
+      )}
       <GlassCard>
         <Table<Application>
           rowKey="id"
@@ -419,11 +429,16 @@ export default function ApplicationListPage() {
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }
           locale={{
-            emptyText: (
+            emptyText: listError ? (
+              // 接口失败不能落成「还没有应用」空态，否则用户会误以为数据被清空
+              <EmptyState description="应用列表暂时无法加载，请点击上方重新加载" />
+            ) : (
               <EmptyState
                 description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
                 action={
-                  filtered ? undefined : { label: '新建应用', onClick: () => setCreateOpen(true) }
+                  filtered || !canCreate
+                    ? undefined
+                    : { label: '新建应用', onClick: () => setCreateOpen(true) }
                 }
               />
             ),
@@ -543,9 +558,16 @@ function RuntimeDot({ app }: { app: Application }) {
           : `${l.ready_replicas}/${l.desired_replicas}`
       return `${l.environment_name} / ${l.namespace}：${state}`
     }) ?? []
+  // 状态不能只靠颜色表达：给读屏与键盘用户提供文本语义
+  const statusLabel = st === 'healthy' ? '健康' : st === 'unhealthy' ? '异常' : '未知'
   return (
     <Tooltip title={tip.length > 0 ? tip.map((t) => <div key={t}>{t}</div>) : '运行状态未知'}>
-      <span className={`app-status-dot is-${st}`} />
+      <span
+        className={`app-status-dot is-${st}`}
+        role="img"
+        tabIndex={0}
+        aria-label={`运行状态：${statusLabel}`}
+      />
     </Tooltip>
   )
 }
@@ -561,7 +583,7 @@ function ReadyCell({ app }: { app: Application }) {
         <span
           style={{
             ...monoText,
-            color: colors.error,
+            color: ui.errorText,
             fontWeight: 700,
             background: hexToRgba(colors.error, 0.08),
             padding: '2px 8px',
@@ -585,7 +607,7 @@ function ReadyCell({ app }: { app: Application }) {
       style={{
         ...monoText,
         fontWeight: 600,
-        color: rs.desired_replicas === 0 ? ui.textSecondary : colors.success,
+        color: rs.desired_replicas === 0 ? ui.textSecondary : ui.successText,
       }}
     >
       {text}

@@ -226,14 +226,14 @@ describe('接管页', () => {
     platform_binding_status: 'registered',
   }
 
-  it('平台已接管的应用显示占用标签且不可选择', async () => {
+  it('接管中的应用显示占用标签且不可选择', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: [platformRow] })
     renderPage()
-    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    expect(await screen.findByText('本平台已接管')).toBeInTheDocument()
     const row = screen.getByText('platform-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
     // Tooltip 悬停后提示接管所在环境
-    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    fireEvent.mouseEnter(screen.getByText('本平台已接管'))
     expect(await screen.findByText(/已被本平台接管（环境 prod）/)).toBeInTheDocument()
   })
 
@@ -243,10 +243,10 @@ describe('接管页', () => {
       deployments: [{ ...platformRow, name: 'rolled-app', platform_managed_env: undefined, platform_binding_status: 'rolled_back' }],
     })
     renderPage()
-    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    expect(await screen.findByText('历史接管已回滚')).toBeInTheDocument()
     const row = screen.getByText('rolled-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
-    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    fireEvent.mouseEnter(screen.getByText('历史接管已回滚'))
     expect(await screen.findByText(/存在本环境历史接管记录（已回滚）/)).toBeInTheDocument()
   })
 
@@ -256,10 +256,10 @@ describe('接管页', () => {
       deployments: [{ ...platformRow, name: 'plain-app', platform_managed_env: undefined, platform_binding_status: undefined }],
     })
     renderPage()
-    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
+    expect(await screen.findByText('平台应用占用')).toBeInTheDocument()
     const row = screen.getByText('plain-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
-    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    fireEvent.mouseEnter(screen.getByText('平台应用占用'))
     expect(await screen.findByText(/已被本平台普通应用占用/)).toBeInTheDocument()
   })
 
@@ -269,8 +269,8 @@ describe('接管页', () => {
       deployments: [{ ...platformRow, name: 'managed-app', platform_binding_status: undefined }],
     })
     renderPage()
-    expect(await screen.findByText('本平台接管')).toBeInTheDocument()
-    fireEvent.mouseEnter(screen.getByText('本平台接管'))
+    expect(await screen.findByText('平台应用占用')).toBeInTheDocument()
+    fireEvent.mouseEnter(screen.getByText('平台应用占用'))
     expect(await screen.findByText(/已被本平台应用管理（环境 prod）/)).toBeInTheDocument()
   })
 
@@ -280,12 +280,12 @@ describe('接管页', () => {
       deployments: [{ ...platformRow, name: 'locked-app', platform_cross_env_locked: true }],
     })
     renderPage()
-    expect(await screen.findByText('他环境接管中')).toBeInTheDocument()
+    expect(await screen.findByText('他环境已接管')).toBeInTheDocument()
     const row = screen.getByText('locked-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
-    fireEvent.mouseEnter(screen.getByText('他环境接管中'))
+    fireEvent.mouseEnter(screen.getByText('他环境已接管'))
     expect(
-      await screen.findByText(/正在其他环境接管中（环境 prod），待其毕业或回滚后才能接管本环境/),
+      await screen.findByText(/已在其他环境接管（环境 prod），待其毕业或回滚后才能接管本环境/),
     ).toBeInTheDocument()
   })
 

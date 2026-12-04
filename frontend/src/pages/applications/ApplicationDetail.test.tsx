@@ -187,6 +187,41 @@ it('自动毕业回查失败保留详情，收到新绑定后移除提示并显�
   expect(screen.queryByText('自动毕业尚未完成')).not.toBeInTheDocument()
 })
 
+it('多绑定应用切换到非主绑定环境时展示该环境的 GitOps 配置', async () => {
+  const mainBinding = {
+    environment_id: 'env-1',
+    namespace: 'ns-main',
+    repo_url: 'https://git.example.com/main.git',
+    revision: 'main',
+    chart_path: 'charts/main',
+    values_path: 'values/main.yaml',
+  }
+  show({
+    ...app,
+    takeover: undefined,
+    gitops: mainBinding,
+    gitops_bindings: [
+      mainBinding,
+      {
+        environment_id: 'env-2',
+        namespace: 'ns-b',
+        repo_url: 'https://git.example.com/env-b.git',
+        revision: 'release',
+        chart_path: 'charts/env-b',
+        values_path: 'values/env-b.yaml',
+      },
+    ],
+    deployment_locations: [
+      { environment_id: 'env-1', environment_name: 'env-1', namespace: 'ns-main' },
+      { environment_id: 'env-2', environment_name: 'env-2', namespace: 'ns-b' },
+    ],
+  })
+
+  await userEvent.click(await screen.findByRole('tab', { name: /env-2/ }))
+  expect(await screen.findByText('values/env-b.yaml')).toBeInTheDocument()
+  expect(screen.queryByText(/本环境暂无 GitOps 绑定/)).not.toBeInTheDocument()
+})
+
 describe('应用仓库编辑', () => {
   it.each(['普通应用', '接管应用'])('%s 可以进入流水线和 Pods 页签', async (kind) => {
     show(kind === '普通应用' ? { ...app, takeover: undefined } : app)
@@ -230,7 +265,7 @@ describe('应用仓库编辑', () => {
       inherited: true,
     })
     show()
-    await screen.findByText('接管中')
+    await screen.findByText('已接管（托管中）')
     await userEvent.click(screen.getByRole('tab', { name: /^构建配置/ }))
     await waitFor(() =>
       expect(screen.getByRole('tab', { name: /^构建配置/ })).toHaveAttribute('aria-selected', 'true'),
@@ -303,7 +338,7 @@ describe('应用仓库编辑', () => {
       .setAuth({ id: 'u2', username: 'viewer', email: 'v@b.c', role: 'developer' })
     useAuthStore.getState().setPermissions(['applications:view'])
     show()
-    await screen.findByText('接管中')
+    await screen.findByText('已接管（托管中）')
     expect(screen.queryByRole('button', { name: /编辑应用/ })).not.toBeInTheDocument()
   })
 })
@@ -331,7 +366,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    await screen.findByText('接管中')
+    await screen.findByText('已接管（托管中）')
     await userEvent.click(screen.getByRole('tab', { name: /^流水线/ }))
     expect(search).toContain('tab=pipeline')
     await userEvent.click(screen.getByRole('tab', { name: /^环境概览/ }))
@@ -353,7 +388,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    await screen.findByText('接管中')
+    await screen.findByText('已接管（托管中）')
     // 非法环境 ID 回退到默认环境（接管绑定），并 replace 掉脏参数
     await waitFor(() => expect(search).not.toContain('env='))
     expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
@@ -405,23 +440,23 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
       </QueryClientProvider>,
     )
     // 默认选中第一个环境 dev，GitOps 卡显示 dev 的接管绑定；环境选项卡带接管状态小标签
-    await screen.findByText('接管中')
+    await screen.findByText('已接管（托管中）')
     expect(screen.getByRole('tab', { name: 'dev' })).toHaveAttribute('aria-selected', 'true')
     expect(within(screen.getByRole('tab', { name: 'dev' })).getByText('已接管')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'uat' })).toBeInTheDocument()
     expect(within(screen.getByRole('tab', { name: 'uat' })).getByText('已毕业')).toBeInTheDocument()
     expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
-    // dev 为接管环境：页头显示接管中，GitOps 卡显示接管绑定的 ArgoCD 应用
+    // dev 为接管环境：页头显示「已接管（托管中）」，GitOps 卡显示接管绑定的 ArgoCD 应用
     expect(screen.getByText('office-bpm-zh')).toBeInTheDocument()
-    expect(screen.getByText('接管中')).toBeInTheDocument()
+    expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
     // 切到 uat：URL 写入 env=env-2，GitOps 卡切换为毕业绑定
     await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
     expect(search).toContain('env=env-2')
     expect(await screen.findByText('apps/uat/office-bpm/values.yaml')).toBeInTheDocument()
-    // uat 已毕业：ArgoCD 应用跟随当前环境，接管中胶囊与接管绑定提示不再显示
+    // uat 已毕业：ArgoCD 应用跟随当前环境，已接管胶囊与接管绑定提示不再显示
     expect(screen.getByText('office-bpm-uat')).toBeInTheDocument()
     expect(screen.queryByText('office-bpm-zh')).not.toBeInTheDocument()
-    expect(screen.queryByText('接管中')).not.toBeInTheDocument()
+    expect(screen.queryByText('已接管（托管中）')).not.toBeInTheDocument()
     expect(screen.queryByText(/当前展示接管中的绑定/)).not.toBeInTheDocument()
   })
 
@@ -490,7 +525,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
       { environment_id: 'env-2', environment_name: 'uat', namespace: 'office', desired_replicas: 1, ready_replicas: 1, containers: null, not_found: false },
     ])
     show(crossEnvApp)
-    await screen.findByText('接管中')
+    await screen.findByText('已接管（托管中）')
     await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
     expect(await screen.findByText(/部署配置面板 @env-1/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '把草稿标记为脏' }))
@@ -516,7 +551,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     expect(screen.queryByText('应用不存在或已删除')).toBeNull()
     // 重试命中队列后续的 resolved mock，恢复详情渲染
     await userEvent.click(retryBtn)
-    expect(await screen.findByText('接管中')).toBeInTheDocument()
+    expect(await screen.findByText('已接管（托管中）')).toBeInTheDocument()
   })
 })
 
@@ -603,7 +638,7 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
 
   it('无运行记录时横幅与 Pods 徽标均不渲染', async () => {
     show()
-    expect(await screen.findByText('接管中')).toBeInTheDocument()
+    expect(await screen.findByText('已接管（托管中）')).toBeInTheDocument()
     expect(screen.queryByText(/集群运行副本数不符合期望/)).not.toBeInTheDocument()
     expect(
       within(screen.getByRole('tab', { name: /^Pods/ })).queryByText('0/1'),

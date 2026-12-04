@@ -282,6 +282,7 @@ export default function LDAPSettingsPage() {
             <Table<LDAPUser>
               rowKey="dn"
               size="middle"
+              scroll={{ x: 'max-content' }}
               columns={userColumns}
               dataSource={usersQuery.data ?? []}
               loading={usersQuery.isFetching && !usersQuery.data}

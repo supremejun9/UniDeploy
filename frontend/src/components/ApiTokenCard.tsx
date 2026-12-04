@@ -179,6 +179,7 @@ export default function ApiTokenCard() {
       <Table
         rowKey="id"
         size="small"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={tokens ?? []}
         loading={isLoading}

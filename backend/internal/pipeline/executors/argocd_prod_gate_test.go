@@ -192,11 +192,12 @@ func newProdGateExecutor(db *gorm.DB) *ArgoCDDeployExecutor {
 }
 
 // prodGateTaskContext 部署节点上下文：wait_timeout_hours=0 提交即返回，不进入等待
-func prodGateTaskContext(appName, envName string) (*pipeline.TaskContext, *[]string) {
+func prodGateTaskContext(appID, appName, envName string) (*pipeline.TaskContext, *[]string) {
 	logs := &[]string{}
 	tc := &pipeline.TaskContext{
-		RunID:     uuid.New(),
-		NodeRunID: uuid.New(),
+		RunID:         uuid.New(),
+		NodeRunID:     uuid.New(),
+		ApplicationID: appID,
 		Node: &model.PipelineNode{NodeName: "deploy-prod", NodeType: "argocd_deploy", Config: model.JSONMap{
 			"app_name":           appName,
 			"env_name":           envName,
@@ -250,7 +251,7 @@ func TestArgoCDDeployProdWithoutApprovalRejected(t *testing.T) {
 	db := prodGateTestDB(t)
 	app, env := seedProdGateAppEnv(t, db, true, false)
 	e := newProdGateExecutor(db)
-	tc, _ := prodGateTaskContext(app.Name, env.Name)
+	tc, _ := prodGateTaskContext(app.ID, app.Name, env.Name)
 
 	err := e.Execute(context.Background(), tc)
 	if err == nil {
@@ -264,13 +265,43 @@ func TestArgoCDDeployProdWithoutApprovalRejected(t *testing.T) {
 	}
 }
 
+// TestArgoCDDeployRejectsForeignApplicationTarget 节点 app_name 可被编排成员改写：
+// 部署必须限定在流水线所属应用内，跨应用目标在创建部署前拒绝
+func TestArgoCDDeployRejectsForeignApplicationTarget(t *testing.T) {
+	db := prodGateTestDB(t)
+	app, env := seedProdGateAppEnv(t, db, false, false)
+	e := newProdGateExecutor(db)
+
+	t.Run("目标应用不属于流水线", func(t *testing.T) {
+		tc, _ := prodGateTaskContext(uuid.NewString(), app.Name, env.Name)
+		err := e.Execute(context.Background(), tc)
+		if err == nil || !strings.Contains(err.Error(), "不属于当前流水线") {
+			t.Fatalf("跨应用目标应被拒绝: %v", err)
+		}
+		if records := countDeployments(t, db, env.ID); len(records) != 0 {
+			t.Fatalf("拒绝后不应创建部署记录，实际 %d 条", len(records))
+		}
+	})
+
+	t.Run("缺少流水线应用上下文", func(t *testing.T) {
+		tc, _ := prodGateTaskContext("", app.Name, env.Name)
+		err := e.Execute(context.Background(), tc)
+		if err == nil || !strings.Contains(err.Error(), "缺少流水线应用上下文") {
+			t.Fatalf("缺少应用上下文应拒绝执行: %v", err)
+		}
+		if records := countDeployments(t, db, env.ID); len(records) != 0 {
+			t.Fatalf("拒绝后不应创建部署记录，实际 %d 条", len(records))
+		}
+	})
+}
+
 func TestArgoCDDeployRequiresWaitingForApproval(t *testing.T) {
 	for _, prod := range []bool{true, false} {
 		t.Run(fmt.Sprintf("production=%t", prod), func(t *testing.T) {
 			db := prodGateTestDB(t)
 			app, env := seedProdGateAppEnv(t, db, prod, true)
 			e := newProdGateExecutor(db)
-			tc, _ := prodGateTaskContext(app.Name, env.Name)
+			tc, _ := prodGateTaskContext(app.ID, app.Name, env.Name)
 			if err := e.Execute(context.Background(), tc); err == nil || !strings.Contains(err.Error(), "wait_timeout_hours") {
 				t.Fatalf("零等待模式必须拒绝需要审批的环境: %v", err)
 			}

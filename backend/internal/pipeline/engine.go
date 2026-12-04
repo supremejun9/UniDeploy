@@ -87,7 +87,11 @@ type ResourceResumer interface {
 type TaskContext struct {
 	RunID     uuid.UUID
 	NodeRunID uuid.UUID // 定位 pipeline_run_nodes 行（状态上报、日志、外部引用都挂它）
-	Node      *model.PipelineNode
+	// ApplicationID 流水线所属应用：节点配置中的应用名仅作展示/解析，
+	// 涉及应用级副作用（如部署）的执行器必须校验解析结果与之相同，
+	// 防止节点配置被改成其他应用后跨应用操作
+	ApplicationID string
+	Node          *model.PipelineNode
 	// Variables 全局变量 + 触发参数 + 上游节点 outputs 的合并视图（后者覆盖前者）
 	Variables map[string]string
 	// ResumeRef 恢复重放时携带的重启前外部引用（仅可恢复执行器的 running 节点

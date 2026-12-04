@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, Button, List, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
 import { getDeploymentEvents } from '../../api/deployments'
-import { radius, colors } from '../../theme/tokens'
+import { radius, ui } from '../../theme/tokens'
 import RelativeTime from '../../components/ui/RelativeTime'
 import type { ApplicationRuntimeConfig } from '../../types/application'
 import type { PodSummary } from '../../types/pod'
@@ -231,8 +231,8 @@ export default function GitOpsHealthBanner({
         description={
           <div>
             <span style={{ display: 'block' }}>
-              期望 <Typography.Text strong style={{ color: colors.error }}>{totalDesired}</Typography.Text> 个副本，
-              实际 <Typography.Text strong style={{ color: colors.error }}>{totalReady}</Typography.Text>{' '}
+              期望 <Typography.Text strong style={{ color: ui.dangerText }}>{totalDesired}</Typography.Text> 个副本，
+              实际 <Typography.Text strong style={{ color: ui.dangerText }}>{totalReady}</Typography.Text>{' '}
               个就绪
               {badPod ? (
                 <>
@@ -241,7 +241,7 @@ export default function GitOpsHealthBanner({
                     {badPod.name}
                   </Typography.Text>{' '}
                   处于{' '}
-                  <Typography.Text strong style={{ color: colors.error }}>
+                  <Typography.Text strong style={{ color: ui.dangerText }}>
                     {badReason || badPod.status}
                   </Typography.Text>
                 </>
@@ -249,7 +249,7 @@ export default function GitOpsHealthBanner({
               。
             </span>
             {IMAGE_PULL_REASONS.includes(badReason) && badImage ? (
-              <ul style={{ margin: '10px 0 0', paddingInlineStart: 18, fontSize: 13, color: '#5D2A2C' }}>
+              <ul style={{ margin: '10px 0 0', paddingInlineStart: 18, fontSize: 13, color: ui.dangerText }}>
                 <li>
                   镜像 <Typography.Text className="ud-mono" style={{ fontSize: 12 }} code>{badImage}</Typography.Text>{' '}
                   在仓库中可能不存在

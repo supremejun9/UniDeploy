@@ -520,7 +520,12 @@ func (s *scheduler) executeNode(name string) {
 	startedAt := time.Now()
 	ctx := context.WithoutCancel(s.runCtx)
 	if s.runCtx.Err() != nil {
-		return // FinishRun 收敛尚未开始执行的节点。
+		// spawnLocked 已把内存态置 running，但取消先于本 goroutine 落库：
+		// 仍按 aborted 落库，避免 DB 停留 pending 与内存语义不一致，
+		// 也防止恢复扫描把已被 fail-fast 掐断的节点当成未执行重跑
+		now := time.Now()
+		_ = s.persistNodeStatus(ctx, nodeRunID, model.NodeStatusAborted, nil, &now, "")
+		return
 	}
 
 	// 状态落库失败即拒绝执行：DB 是恢复的真相源，跟踪断裂时执行副作用节点，
@@ -698,15 +703,20 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 	if varErr != nil {
 		return varErr, "", nil
 	}
+	appID := ""
+	if s.run.Pipeline != nil {
+		appID = s.run.Pipeline.ApplicationID
+	}
 	taskCtx := &TaskContext{
-		RunID:     s.runID,
-		NodeRunID: nodeRunID,
-		Node:      node,
-		Variables: vars,
-		ResumeRef: s.resumedRefs[node.NodeName],
-		Attempt:   attempt,
-		Lease:     s.lease,
-		WriteLog:  s.writeLogFunc(nodeRunID),
+		RunID:         s.runID,
+		NodeRunID:     nodeRunID,
+		ApplicationID: appID,
+		Node:          node,
+		Variables:     vars,
+		ResumeRef:     s.resumedRefs[node.NodeName],
+		Attempt:       attempt,
+		Lease:         s.lease,
+		WriteLog:      s.writeLogFunc(nodeRunID),
 		SetExternalRef: func(ref string) {
 			externalRef = ref
 			_ = s.store.UpdateNodeStatus(context.WithoutCancel(s.runCtx), nodeRunID, model.NodeStatusRunning, nil, nil, ref, s.lease)

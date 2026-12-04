@@ -12,7 +12,7 @@ import { extractErrorMessage } from '../../api/client'
 import { isSSEHealthy } from '../../api/sse'
 import BuildLogModal from '../BuildLogModal'
 import PipelineStages from './PipelineStages'
-import { BUILD_STATUS_TEXT } from '../StatusTag'
+import { BUILD_STATUS_TEXT } from '../ui/statusMeta'
 import type { PipelineRun, PipelineRunStatus } from '../../types/pipeline'
 
 export interface BuildLogDrawerProps {

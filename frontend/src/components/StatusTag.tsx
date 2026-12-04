@@ -1,44 +1,5 @@
 import StatusPill from './ui/StatusPill'
-import type { PillTone } from './ui/StatusPill'
-
-// 语义总表（spec §3.1）：approved=已批准待执行归 running；rejected/expired/queued 为无风险终态归 neutral
-const STATUS_TONE: Record<string, PillTone> = {
-  success: 'success',
-  failed: 'error',
-  running: 'running',
-  pending: 'running',
-  pending_approval: 'warning',
-  rollback: 'warning',
-  rejected: 'neutral',
-  expired: 'neutral',
-  approved: 'running',
-  aborted: 'warning',
-  queued: 'neutral',
-}
-
-const STATUS_TEXT: Record<string, string> = {
-  success: '成功',
-  failed: '失败',
-  running: '部署中',
-  pending: '等待中',
-  pending_approval: '等待审批',
-  rollback: '已回滚',
-  rejected: '已拒绝',
-  expired: '已过期',
-  approved: '已批准',
-  aborted: '已中止',
-  queued: '排队中',
-}
-
-/** 构建语境文案：全局 running 默认是部署语义“部署中”，构建记录以本表覆盖 */
-// eslint-disable-next-line react-refresh/only-export-components
-export const BUILD_STATUS_TEXT: Record<string, string> = {
-  pending: '排队中',
-  running: '构建中',
-  success: '成功',
-  failed: '失败',
-  aborted: '已中止',
-}
+import { STATUS_TEXT, STATUS_TONE } from './ui/statusMeta'
 
 interface StatusTagProps {
   status: string

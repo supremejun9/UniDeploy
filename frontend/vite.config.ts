@@ -36,9 +36,10 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['./src/test/setup.ts'],
     // AntD 交互测试为 CPU 密集型：并发过高时单用例被拉慢 3-5 倍，全量跑超时抖动。
-    // Worker 数压半 + 放宽单用例超时，用少量总时长换全量跑稳定
+    // Worker 数压半 + 放宽单用例超时，用少量总时长换全量跑稳定。
+    // 实测最重的高交互用例单跑约 11s，CI 争用下可超过 60s，故留足 90s 余量。
     maxWorkers: '50%',
-    testTimeout: 30000,
+    testTimeout: 90000,
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}'],

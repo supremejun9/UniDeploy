@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
+
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -48,6 +50,10 @@ func (s *ApplicationMemberService) VisibleApplicationIDs(ctx context.Context, us
 // RequireVisible 校验用户可见指定应用：
 // 应用不存在与非成员统一 404，不泄露应用存在性
 func (s *ApplicationMemberService) RequireVisible(ctx context.Context, applicationID string, userID string, isAdmin bool) error {
+	// 非法 UUID（路径参数伪造）按不存在处理，避免 PG 类型错误穿透为 500
+	if _, err := uuid.Parse(applicationID); err != nil {
+		return errx.NotFound("应用不存在")
+	}
 	if _, err := s.apps.FindByID(ctx, applicationID); err != nil {
 		if errors.Is(err, model.ErrApplicationNotFound) {
 			return errx.NotFound("应用不存在")
@@ -70,6 +76,10 @@ func (s *ApplicationMemberService) RequireVisible(ctx context.Context, applicati
 // RequireManageable 校验用户可管理应用成员（owner 或 admin）：
 // 非成员与不存在统一 404；成员但非 owner 返回 403
 func (s *ApplicationMemberService) RequireManageable(ctx context.Context, applicationID string, userID string, isAdmin bool) error {
+	// 非法 UUID 同上：非 admin 分支直接查成员表也会触发 PG 类型错误
+	if _, err := uuid.Parse(applicationID); err != nil {
+		return errx.NotFound("应用不存在")
+	}
 	if isAdmin {
 		if _, err := s.apps.FindByID(ctx, applicationID); err != nil {
 			if errors.Is(err, model.ErrApplicationNotFound) {

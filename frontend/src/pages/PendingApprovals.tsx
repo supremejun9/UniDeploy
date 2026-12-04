@@ -39,7 +39,7 @@ import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
 import RelativeTime from '../components/ui/RelativeTime'
-import { colors } from '../theme/tokens'
+import { ui } from '../theme/tokens'
 import type { DeploymentRecord } from '../types/deployment'
 
 const URGENT_THRESHOLD_MS = 4 * 3600000
@@ -53,7 +53,7 @@ function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
       value={dayjs(expiresAt).valueOf()}
       format="HH:mm:ss"
       suffix="内需处理"
-      valueStyle={{ fontSize: 14, color: ms < URGENT_THRESHOLD_MS ? colors.error : undefined }}
+      valueStyle={{ fontSize: 14, color: ms < URGENT_THRESHOLD_MS ? ui.errorText : undefined }}
     />
   )
 }
@@ -323,12 +323,23 @@ export default function PendingApprovalsPage() {
         <Table<DeploymentRecord>
           rowKey="id"
           size="middle"
+          scroll={{ x: 'max-content' }}
           columns={columns}
           dataSource={items}
           loading={isFetching && !data}
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           onRow={(record) => ({
             onClick: () => setDetail(record),
+            // 行点击需键盘可达：Enter/Space 打开审批详情
+            onKeyDown: (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                setDetail(record)
+              }
+            },
+            role: 'button',
+            tabIndex: 0,
+            'aria-label': `查看 ${record.application?.name ?? record.application_id} 的审批详情`,
             style: { cursor: 'pointer' },
           })}
           locale={{ emptyText: '当前没有待审批的部署申请' }}

@@ -134,6 +134,11 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 	}
 
 	t.Run("列表装配部署位置", func(t *testing.T) {
+		// 标记普通环境为生产：位置行须携带 is_production，列表页据此渲染生产红标签
+		if err := db.Model(normalEnv).Update("is_production", true).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Model(normalEnv).Update("is_production", false) })
 		res, err := r.List(ctx, ApplicationListFilter{Query: "ut-loc-", Page: 1, PageSize: 50})
 		if err != nil {
 			t.Fatalf("列表失败: %v", err)
@@ -142,8 +147,8 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		if normal == nil || len(normal.DeploymentLocations) != 1 {
 			t.Fatalf("普通应用应装配 1 个部署位置: %+v", normal)
 		}
-		if loc := normal.DeploymentLocations[0]; loc.EnvironmentID != normalEnv.ID || loc.EnvironmentName != normalEnv.Name || loc.Namespace != normalApp.Name {
-			t.Fatalf("普通应用部署位置不符: %+v", loc)
+		if loc := normal.DeploymentLocations[0]; loc.EnvironmentID != normalEnv.ID || loc.EnvironmentName != normalEnv.Name || loc.Namespace != normalApp.Name || !loc.IsProduction {
+			t.Fatalf("普通应用部署位置不符（含 is_production）: %+v", loc)
 		}
 		bound := findByName(res.Items, boundApp.Name)
 		if bound == nil || len(bound.DeploymentLocations) != 1 {
@@ -317,8 +322,53 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		if !hasNS(normalApp.Name) || !hasNS("ns-bound") {
 			t.Fatalf("命名空间下拉应包含应用名与接管命名空间: %+v", opts.Namespaces)
 		}
+		// 环境选项必须携带 is_production：前端据此把生产环境下拉/标签渲染为红色
+		envProduction := func(list []EnvironmentOption, id string) (bool, bool) {
+			for _, e := range list {
+				if e.ID == id {
+					return e.IsProduction, true
+				}
+			}
+			return false, false
+		}
+		if prod, ok := envProduction(opts.Environments, normalEnv.ID); !ok || prod {
+			t.Fatalf("普通环境 is_production 应为 false: %+v", opts.Environments)
+		}
+		if err := db.Model(normalEnv).Update("is_production", true).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Model(normalEnv).Update("is_production", false) })
+		prodOpts, err := r.ListDeploymentLocationOptions(ctx, "", false, "")
+		if err != nil {
+			t.Fatalf("生产环境选项查询失败: %v", err)
+		}
+		if prod, ok := envProduction(prodOpts.Environments, normalEnv.ID); !ok || !prod {
+			t.Fatalf("生产环境 is_production 应为 true: %+v", prodOpts.Environments)
+		}
 		if hasNS("ns-rolled") {
 			t.Fatalf("已回滚绑定不应出现在命名空间下拉: %+v", opts.Namespaces)
+		}
+
+		// 选定环境后：环境选项仍为全量（可直接切换），仅命名空间按环境级联过滤
+		filtered, err := r.ListDeploymentLocationOptions(ctx, "", false, normalEnv.ID)
+		if err != nil {
+			t.Fatalf("按环境过滤选项查询失败: %v", err)
+		}
+		filteredEnv := func(id string) bool {
+			for _, e := range filtered.Environments {
+				if e.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		if !filteredEnv(normalEnv.ID) || !filteredEnv(boundEnv.ID) {
+			t.Fatalf("选定环境后环境下拉应保持全量: %+v", filtered.Environments)
+		}
+		for _, ns := range filtered.Namespaces {
+			if ns == "ns-bound" {
+				t.Fatalf("命名空间应只取选定环境: %+v", filtered.Namespaces)
+			}
 		}
 	})
 

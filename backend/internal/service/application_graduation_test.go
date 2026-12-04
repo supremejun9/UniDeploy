@@ -189,6 +189,57 @@ func TestGraduateTakeover(t *testing.T) {
 	_ = takeovers
 }
 
+// 跨环境毕业选「解除离开」：清 takeover、保留主绑定；重复提交幂等成功且不重复发事件
+func TestGraduateUnbindOnlyIsIdempotent(t *testing.T) {
+	appSvc, takeovers, db, app, _ := graduateFixture(t)
+	events := repository.NewPlatformEventRepository(db)
+	appSvc.SetPlatformEvents(events)
+	ctx := context.Background()
+
+	item := graduateSeedItem(t, db, app.Name, app.ID, *app.Takeover)
+	if _, err := takeovers.RegisterApplication(ctx, item.ID, *app.Takeover, "fixture-uid", "https://argo.example"); err != nil {
+		t.Fatalf("登记失败: %v", err)
+	}
+
+	// 主绑定指向另一个环境 → 本次毕业按跨环境处理（须在登记后写入，避免登记冲突校验）
+	mainBinding := model.GitOpsBinding{
+		EnvironmentID: model.NewUUID(), Namespace: app.Takeover.Namespace,
+		ArgoCDApplication: app.Takeover.ArgoCDApplication, Project: app.Takeover.Project,
+		RepoURL: app.Takeover.RepoURL, Revision: app.Takeover.Revision,
+		ChartPath: app.Takeover.ChartPath, ValuesPath: app.Takeover.ValuesPath,
+	}
+	app.GitOps = &mainBinding
+	if err := db.Model(app).Select("GitOps").Updates(app).Error; err != nil {
+		t.Fatalf("写入主绑定失败: %v", err)
+	}
+
+	first, err := appSvc.Graduate(ctx, app.ID, true)
+	if err != nil {
+		t.Fatalf("解除离开毕业失败: %v", err)
+	}
+	if first.Takeover != nil || first.GitOps == nil || first.GitOps.EnvironmentID != mainBinding.EnvironmentID {
+		t.Fatalf("解除离开应清 takeover 并保留主绑定: %+v", first)
+	}
+
+	again, err := appSvc.Graduate(ctx, app.ID, true)
+	if err != nil {
+		t.Fatalf("重复解除离开应幂等成功: %v", err)
+	}
+	if again.Takeover != nil || again.GitOps == nil || again.GitOps.EnvironmentID != mainBinding.EnvironmentID {
+		t.Fatalf("重复调用不应改变状态: %+v", again)
+	}
+
+	var graduatedEvents int64
+	if err := db.Model(&model.PlatformEvent{}).
+		Where("topic = ? AND aggregate_id = ?", model.TopicTakeoverGraduated, app.ID).
+		Count(&graduatedEvents).Error; err != nil {
+		t.Fatalf("查询毕业事件失败: %v", err)
+	}
+	if graduatedEvents != 1 {
+		t.Fatalf("重复解除离开不应重复发事件，实际 %d 条", graduatedEvents)
+	}
+}
+
 // 缺口①前置校验：缺镜像仓库配置时毕业失败，状态不变
 func TestGraduateTakeoverRequiresRegistry(t *testing.T) {
 	appSvc, _, db, app, _ := graduateFixture(t)

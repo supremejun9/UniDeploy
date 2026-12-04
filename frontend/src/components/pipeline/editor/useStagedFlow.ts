@@ -7,6 +7,7 @@ import {
   insertNodeAtRow,
   isValidNodeName,
   localYOfRow,
+  normalizeDeployTargets as normalizeStageDeployTargets,
   reorderRowsByDepth,
   stageHeight,
   uniqueStageName,
@@ -30,7 +31,7 @@ export interface StagedFlowApi {
   readonly canUndo: boolean
   readonly canRedo: boolean
   select: (id: string | null) => void
-  load: (m: StageModel) => void
+  load: (m: StageModel, dirty?: boolean) => void
   clearDirty: () => void
   undo: () => void
   redo: () => void
@@ -47,6 +48,7 @@ export interface StagedFlowApi {
   assignToStage: (nodeId: string, stageId: string) => boolean
   renameNode: (oldId: string, newId: string) => boolean
   updateNode: (nodeId: string, patch: { config?: Record<string, unknown>; timeoutSeconds?: number | null }) => void
+  normalizeDeployTargets: (fixedAppName?: string, fixedEnvName?: string) => { corrected: number; model: StageModel }
   connect: (sourceId: string, targetId: string) => boolean
   reorderRowsByDeps: () => void
   commitStageDrop: (nodeId: string, draggedX: number | undefined) => boolean
@@ -384,6 +386,19 @@ export function useStagedFlow() {
     }))
   }
 
+  /** 写死部署目标：一次性纠正全部 argocd_deploy 节点，返回纠正数量与归一化后的模型 */
+  const normalizeDeployTargets = (
+    fixedAppName?: string,
+    fixedEnvName?: string,
+  ): { corrected: number; model: StageModel } => {
+    let result: { corrected: number; model: StageModel } = { corrected: 0, model }
+    apply((m) => {
+      result = normalizeStageDeployTargets(m, fixedAppName, fixedEnvName)
+      return result.model
+    })
+    return result
+  }
+
   /** 属性面板换列：追加到目标列末尾；换列后与既有连线方向冲突时拒绝（返回 false，模型不动） */
   const assignToStage = (nodeId: string, stageId: string): boolean =>
     apply((m) => {
@@ -414,13 +429,13 @@ export function useStagedFlow() {
     apply((m) => ({ ...m, nodes: reorderRowsByDepth(m.nodes, m.edgePairs) }))
   }
 
-  /** 加载（反序列化结果）：整体重置画布，同时清空撤销栈与 dirty 标记 */
-  const load = (m: StageModel): void => {
+  /** 加载（反序列化结果）：整体重置画布，同时清空撤销栈；dirty 用于加载时已纠正目标的情况 */
+  const load = (m: StageModel, dirty = false): void => {
     dragPositions.current.clear()
     undoStack.current = []
     redoStack.current = []
     setModel(m)
-    setDirty(false)
+    setDirty(dirty)
     select(null)
   }
 
@@ -470,6 +485,7 @@ export function useStagedFlow() {
     assignToStage,
     renameNode,
     updateNode,
+    normalizeDeployTargets,
     connect,
     reorderRowsByDeps,
     commitStageDrop,
@@ -518,6 +534,7 @@ export function useStagedFlow() {
       addSerialDownstream: (...args) => apiRef.current!.addSerialDownstream(...args),
       addParallelSibling: (...args) => apiRef.current!.addParallelSibling(...args),
       assignToStage: (...args) => apiRef.current!.assignToStage(...args),
+      normalizeDeployTargets: (...args) => apiRef.current!.normalizeDeployTargets(...args),
       renameNode: (...args) => apiRef.current!.renameNode(...args),
       updateNode: (...args) => apiRef.current!.updateNode(...args),
       connect: (...args) => apiRef.current!.connect(...args),

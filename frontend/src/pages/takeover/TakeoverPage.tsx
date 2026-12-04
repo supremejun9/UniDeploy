@@ -46,7 +46,7 @@ function blockReason(d: ScannedDeployment): string {
   if (d.platform_managed) {
     if (d.platform_binding_status === 'registered') {
       if (d.platform_cross_env_locked)
-        return `同名应用正在其他环境接管中（环境 ${d.platform_managed_env}），待其毕业或回滚后才能接管本环境`
+        return `同名应用已在其他环境接管（环境 ${d.platform_managed_env}），待其毕业或回滚后才能接管本环境`
       return d.platform_managed_env
         ? `已被本平台接管（环境 ${d.platform_managed_env}），不能重复接管`
         : '已被本平台接管，不能重复接管'
@@ -234,12 +234,26 @@ function Workbench({ userID }: { userID: string }) {
           if (record.platform_cross_env_locked)
             return (
               <Tooltip title={blockReason(record)}>
-                <Tag color="orange">他环境接管中</Tag>
+                <Tag color="orange">他环境已接管</Tag>
+              </Tooltip>
+            )
+          // 与页头口径一致：registered=已接管、rolled_back=已回滚、
+          // 其余（毕业绑定/普通应用）只是占用了同名应用，不再笼统标成「接管」
+          if (record.platform_binding_status === 'registered')
+            return (
+              <Tooltip title={blockReason(record)}>
+                <Tag color="gold">本平台已接管</Tag>
+              </Tooltip>
+            )
+          if (record.platform_binding_status === 'rolled_back')
+            return (
+              <Tooltip title={blockReason(record)}>
+                <Tag>历史接管已回滚</Tag>
               </Tooltip>
             )
           return (
             <Tooltip title={blockReason(record)}>
-              <Tag color="gold">本平台接管</Tag>
+              <Tag color="gold">平台应用占用</Tag>
             </Tooltip>
           )
         }
@@ -391,7 +405,7 @@ function Workbench({ userID }: { userID: string }) {
                       { value: 'managed', label: '已有管理标记' },
                       { value: 'owned', label: '其他控制器管理' },
                       { value: 'unmatched', label: '未匹配模板' },
-                      { value: 'platform', label: '本平台接管' },
+                      { value: 'platform', label: '被平台占用' },
                     ]}
                   />
                   <Select
@@ -438,6 +452,7 @@ function Workbench({ userID }: { userID: string }) {
                 <Table<ScannedDeployment>
                   rowKey={resourceKey}
                   size="middle"
+                  scroll={{ x: 'max-content' }}
                   loading={scanQuery.isFetching}
                   columns={columns}
                   dataSource={filtered}

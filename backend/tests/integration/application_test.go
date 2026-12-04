@@ -522,6 +522,29 @@ func TestDeleteApplicationRequestValidation(t *testing.T) {
 	}
 }
 
+// 非法 UUID 路径参数（伪造 URL）统一 404：不能把 PG 类型错误暴露成 500
+func TestApplicationInvalidUUIDPath(t *testing.T) {
+	server := newTestServer(t)
+	cases := []struct {
+		name, method, path string
+		body               any
+	}{
+		{"详情", http.MethodGet, "/api/v1/applications/not-a-uuid", nil},
+		{"更新", http.MethodPut, "/api/v1/applications/not-a-uuid", map[string]any{}},
+		{"删除", http.MethodDelete, "/api/v1/applications/not-a-uuid", nil},
+		{"成员列表", http.MethodGet, "/api/v1/applications/not-a-uuid/members", nil},
+		{"添加成员", http.MethodPost, "/api/v1/applications/not-a-uuid/members",
+			map[string]any{"user_id": "00000000-0000-0000-0000-00000000a002", "role": "member"}},
+		{"移除成员", http.MethodDelete, "/api/v1/applications/not-a-uuid/members/00000000-0000-0000-0000-00000000a002", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// admin 具备全部权限点，避免在权限中间件处提前 403，确保命中处理器/服务层
+			requireEnvelope(t, doRequest(t, server, tc.method, tc.path, adminTok, tc.body), http.StatusNotFound, 40401)
+		})
+	}
+}
+
 func TestApplicationOptions(t *testing.T) {
 	server := newTestServer(t)
 	prefix := "opts-"

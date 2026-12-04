@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach, beforeAll } from 'vitest'
+import { describe, expect, it, vi, beforeEach, beforeAll, afterEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
@@ -25,8 +25,8 @@ const admin = { id: 'u1', username: 'admin', email: 'a@a.b', role: 'admin' as co
 
 const locations: DeploymentLocationOptions = {
   environments: [
-    { id: 'env-1', name: 'dev' },
-    { id: 'env-2', name: 'prod' },
+    { id: 'env-1', name: 'dev', is_production: false },
+    { id: 'env-2', name: 'prod', is_production: true },
   ],
   namespaces: ['app-multi', 'ns-takeover'],
 }
@@ -72,23 +72,30 @@ beforeEach(() => {
   useAuthStore.getState().setPermissions(['applications:view', 'applications:delete'])
 })
 
-// 全局 stub 的 matchMedia 恒为 false，responsive 列（md/lg 断点）会被隐藏；
-// 此处按 min-width 命中规则覆盖，保证 md/lg 列（含资源限制列 LimitsCell）正常渲染
-beforeAll(() => {
+// antd v5 响应式断点只使用 min-width（xs 用 max-width）；按视口宽度真值模拟，
+// 保证 md/lg 列（含资源限制列 LimitsCell）在桌面宽度下正常渲染
+function installMatchMedia(width: number) {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
-    value: (query: string) => ({
-      matches: /min-width:\s*(576|768|992)px/.test(query),
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
+    value: (query: string) => {
+      const min = query.match(/min-width:\s*(\d+(?:\.\d+)?)px/)
+      const max = query.match(/max-width:\s*(\d+(?:\.\d+)?)px/)
+      const matches = (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]))
+      return {
+        matches,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }
+    },
   })
-})
+}
+
+beforeAll(() => installMatchMedia(1440))
 
 // 同名应用可部署在多个环境/命名空间：列展示为多值 Tag，未部署占位
 describe('应用列表部署环境与命名空间列', () => {
@@ -99,8 +106,8 @@ describe('应用列表部署环境与命名空间列', () => {
           id: 'a-multi',
           name: 'app-multi',
           deployment_locations: [
-            { environment_id: 'env-1', environment_name: 'dev', namespace: 'app-multi' },
-            { environment_id: 'env-2', environment_name: 'prod', namespace: 'app-multi' },
+            { environment_id: 'env-1', environment_name: 'dev', namespace: 'app-multi', is_production: false },
+            { environment_id: 'env-2', environment_name: 'prod', namespace: 'app-multi', is_production: true },
           ],
         }),
         app({ id: 'a-nd', name: 'app-none' }),
@@ -112,6 +119,15 @@ describe('应用列表部署环境与命名空间列', () => {
     renderPage()
     expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(1)
     expect((await screen.findAllByText('prod')).length).toBeGreaterThanOrEqual(1)
+    // 生产环境 Tag 用红色语义（is_production=true），非生产保持蓝色
+    const prodTag = (await screen.findAllByText('prod'))
+      .map((el) => el.closest('.ant-tag'))
+      .find((el): el is HTMLElement => !!el)
+    expect(prodTag?.className).toContain('ant-tag-red')
+    const devTag = (await screen.findAllByText('dev'))
+      .map((el) => el.closest('.ant-tag'))
+      .find((el): el is HTMLElement => !!el)
+    expect(devTag?.className).toContain('ant-tag-blue')
     // 命名空间列与下拉选项共享 mock 数据：'app-multi' 同时出现在名称与命名空间 Tag
     expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(2)
     expect((await screen.findAllByText('未部署')).length).toBeGreaterThanOrEqual(2)
@@ -149,6 +165,27 @@ describe('应用列表部署环境与命名空间列', () => {
         expect.objectContaining({ namespace: 'ns-takeover', page: 1 }),
       ),
     )
+  })
+
+  it('选中环境后环境下拉仍保留其他环境选项（仅命名空间级联）', async () => {
+    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    renderPage()
+    const user = userEvent.setup()
+    const envCombobox = screen.getByRole('combobox', { name: '按环境筛选' })
+    fireEvent.mouseDown(envCombobox)
+    const prod = (await screen.findAllByText('prod')).find((el) =>
+      el.className.includes('ant-select-item-option-content'),
+    )
+    await user.click(prod!)
+    await waitFor(() => expect(listDeploymentLocationOptions).toHaveBeenLastCalledWith('env-2'))
+    // 重新展开：选项源应为后端返回的全量环境，不能塌缩成只剩当前选中项
+    fireEvent.mouseDown(envCombobox)
+    await waitFor(() => {
+      const labels = [...document.querySelectorAll('.ant-select-item-option-content')].map(
+        (el) => el.textContent,
+      )
+      expect(labels).toEqual(expect.arrayContaining(['dev', 'prod']))
+    })
   })
 })
 
@@ -426,6 +463,22 @@ describe('列表 Dockerfile 列', () => {
   })
 })
 
+describe('列表接口失败错误态', () => {
+  it('加载失败显示错误与重试入口，不渲染无数据空态', async () => {
+    vi.mocked(listApplications)
+      .mockRejectedValueOnce(new Error('backend offline'))
+      .mockResolvedValue({ items: [app({})], total: 1, page: 1, page_size: 10 })
+    renderPage()
+    const alert = await screen.findByTestId('applications-error')
+    expect(alert).toHaveTextContent('应用列表加载失败')
+    expect(screen.queryByText('还没有应用，从新建第一个应用开始')).not.toBeInTheDocument()
+    expect(screen.getByText('应用列表暂时无法加载，请点击上方重新加载')).toBeInTheDocument()
+    await userEvent.click(within(alert).getByRole('button', { name: /重新加载/ }))
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('applications-error')).not.toBeInTheDocument())
+  })
+})
+
 describe('接管 registered 应用的删除弹窗', () => {
   beforeEach(() => {
     vi.mocked(listApplications).mockResolvedValue({
@@ -468,5 +521,47 @@ describe('接管 registered 应用的删除弹窗', () => {
     expect(dialog.queryByRole('button', { name: '仅删除平台记录' })).not.toBeInTheDocument()
     await userEvent.click(submit)
     expect(deleteApplication).not.toHaveBeenCalled()
+  })
+})
+
+describe('新建应用权限门控', () => {
+  it('无 applications:create 权限时不展示新建入口与空态动作', async () => {
+    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    renderPage()
+    expect(await screen.findByText('应用管理')).toBeInTheDocument()
+    // 纯图标按钮必须有可访问名称
+    expect(screen.getByRole('button', { name: '刷新应用列表' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /新建应用/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('新建应用')).not.toBeInTheDocument()
+  })
+
+  it('有 applications:create 权限时展示新建入口', async () => {
+    useAuthStore.getState().setAuth(admin, ['applications:view', 'applications:create'])
+    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    renderPage()
+    expect((await screen.findAllByText('新建应用')).length).toBeGreaterThanOrEqual(1)
+  })
+})
+
+// P2-8 回归：桌面三档宽度下操作列常驻可见（fixed right），低优列按断点渲染
+describe.each([1280, 1440, 1680])('应用列表响应式 %ipx', (width) => {
+  afterEach(() => installMatchMedia(1440))
+
+  it('操作列固定右侧，md/lg 列可见', async () => {
+    installMatchMedia(width)
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ id: 'a1', name: 'app-a' })],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    renderPage()
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    const action = headers.find((h) => h.textContent?.includes('操作'))
+    expect(action).toBeTruthy()
+    expect(action!.className).toContain('ant-table-cell-fix-right')
+    expect(headers.some((h) => h.textContent?.includes('创建人'))).toBe(true)
+    expect(headers.some((h) => h.textContent?.includes('资源限制'))).toBe(true)
   })
 })

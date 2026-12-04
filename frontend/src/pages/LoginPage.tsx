@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { LockOutlined, UserOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, CheckOutlined, LockOutlined, UserOutlined } from '@ant-design/icons'
 import { Button, Checkbox, Divider, Form, Input, Typography, message } from 'antd'
 import { login, oauth2LoginURL, fetchPublicConfig } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
@@ -76,10 +76,10 @@ export default function LoginPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <span className="ud-brand-mark">U</span>
           <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
-            <span style={{ fontWeight: 700, color: '#fff', letterSpacing: 1 }}>UniDeploy</span>
+            <span style={{ fontWeight: 700, color: 'var(--ud-on-brand)', letterSpacing: 1 }}>UniDeploy</span>
             <span
               style={{
-                fontSize: 10,
+                fontSize: 11,
                 color: 'rgba(255,255,255,0.55)',
                 fontFamily: "'JetBrains Mono', 'SF Mono', Consolas, monospace",
                 letterSpacing: 2,
@@ -103,7 +103,7 @@ export default function LoginPage() {
                 <span key={s.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
                   {i > 0 && (
                     <span className="login-pipeline-arrow" aria-hidden="true">
-                      ➔
+                      <ArrowRightOutlined />
                     </span>
                   )}
                   <span className={s.cls}>{s.name}</span>
@@ -193,7 +193,15 @@ export default function LoginPage() {
                 disabled={phase !== 'idle'}
                 className={phase === 'success' ? 'login-submit-success' : 'ud-primary-btn'}
               >
-                {phase === 'loading' ? '正在验证身份...' : phase === 'success' ? '✓ 登录成功，正在进入控制台' : '登 录'}
+                {phase === 'loading' ? (
+                  '正在验证身份...'
+                ) : phase === 'success' ? (
+                  <>
+                    <CheckOutlined /> 登录成功，正在进入控制台
+                  </>
+                ) : (
+                  '登 录'
+                )}
               </Button>
             </Form.Item>
           </Form>

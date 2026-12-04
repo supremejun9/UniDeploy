@@ -393,7 +393,7 @@ export default function MainLayout() {
                   <kbd
                     style={{
                       fontFamily: 'inherit',
-                      fontSize: 10,
+                      fontSize: 11,
                       padding: '0 5px',
                       borderRadius: 5,
                       border: '1px solid var(--ud-glass-border)',
@@ -408,6 +408,7 @@ export default function MainLayout() {
               }
             />
             <Dropdown
+            trigger={['hover', 'click']}
             menu={{
               items: userMenuItems,
               onClick: ({ key }) => {
@@ -426,7 +427,9 @@ export default function MainLayout() {
               },
             }}
           >
-            <span
+            <button
+              type="button"
+              aria-haspopup="menu"
               style={{
                 cursor: 'pointer',
                 display: 'flex',
@@ -434,6 +437,10 @@ export default function MainLayout() {
                 gap: 8,
                 padding: '4px 8px',
                 borderRadius: 8,
+                border: 'none',
+                background: 'transparent',
+                color: 'inherit',
+                font: 'inherit',
               }}
             >
               {/* 渐变描边头像 */}
@@ -441,7 +448,7 @@ export default function MainLayout() {
                 <Avatar size={26} icon={<UserOutlined />} />
               </span>
               {user?.username ?? '未知用户'}
-            </span>
+            </button>
           </Dropdown>
           </div>
         </Header>

@@ -1,4 +1,6 @@
-/* frontend/src/index.css */
+/* frontend/src/index.css
+   响应式断点沿用 antd 标尺：max-width 取 575.98 / 767.98 / 991.98 / 1199.98，
+   与 min-width 侧（576/768/992/1200）互补，避免边界重叠。 */
 html,
 body,
 #root {
@@ -12,6 +14,27 @@ body {
   font-size: 13px;
   color: var(--ud-text-primary);
   background: var(--ud-bg-page);
+}
+
+/* 键盘焦点统一可见：自定义按钮/可点击行（环境标签页、部署记录行等）在键盘导航时
+   都能看到一致的轮廓；antd 控件自带的焦点环不受影响 */
+:is(a, button, [role='button'], [role='tab']):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ud-primary) 70%, transparent);
+  outline-offset: 2px;
+}
+
+/* 设置页：左侧分区导航（桌面）与内容区间距收敛，窄屏回退顶部标签 */
+.ud-settings-tabs > .ant-tabs-nav {
+  margin-block-end: 20px;
+}
+
+.ud-settings-tabs.ant-tabs-left > .ant-tabs-nav {
+  min-inline-size: 150px;
+  padding-inline-end: 12px;
+}
+
+.ud-settings-tabs .ant-tabs-tabpane {
+  min-inline-size: 0;
 }
 
 /* 玻璃 Card：白色描边与体系玻璃边框保持一致（圆角由组件层统一设置） */
@@ -379,7 +402,7 @@ body {
   gap: 4px;
   flex: none;
   color: var(--ud-text-secondary-hover);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 650;
   white-space: nowrap;
 }
@@ -460,7 +483,7 @@ body {
 .ud-dag-timeline-axis {
   padding-inline-start: calc(var(--ud-dag-time-label) + 6px);
   color: var(--ud-text-secondary);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .ud-dag-timeline-axis > div { display: flex; justify-content: space-between; gap: 2px; }
@@ -582,7 +605,7 @@ body {
   }
 }
 
-@media (max-width: 991px) {
+@media (max-width: 991.98px) {
   .ud-dag-workbench { display: block; block-size: auto; }
   .ud-dag-rail { border-inline-end: 0; }
   .ud-dag-inspector { border-inline-start: 0; border-block-start: 1px solid var(--ud-border); }
@@ -595,7 +618,7 @@ body {
   .ud-dag-actions .ant-btn { min-block-size: 36px; }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 575.98px) {
   .ud-dag-page { --ud-dag-panel-inset: 10px; }
   .ud-dag-summary > .ud-dag-actions { inline-size: 100%; }
   .ud-dag-summary > .ud-dag-actions .ant-btn { flex: 1; padding-inline: 6px; }
@@ -669,7 +692,7 @@ body {
 }
 
 .ud-palette-desc {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ud-text-tertiary);
   margin-top: 1px;
 }
@@ -737,7 +760,11 @@ body {
 }
 
 @media (hover: none) {
-  .ud-run-node-actions { display: none; }
+  /* 触屏没有 hover：操作常显，不能直接隐藏功能入口 */
+  .ud-run-node-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -894,7 +921,7 @@ body {
   white-space: nowrap;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1199.98px) {
   .ud-overview-grid {
     grid-template-columns: 1fr;
   }

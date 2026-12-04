@@ -194,7 +194,7 @@ export default function BuildTemplateSettingsPage() {
       }
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button icon={<ReloadOutlined />} aria-label="刷新构建模板" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -217,6 +217,7 @@ export default function BuildTemplateSettingsPage() {
       <Table<BuildTemplate>
         rowKey="id"
         size="middle"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

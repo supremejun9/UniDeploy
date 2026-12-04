@@ -56,19 +56,19 @@ function KindIcon({ kind }: { kind: Exclude<EmptyStateKind, 'default'> }) {
   const palette: Record<Exclude<EmptyStateKind, 'default'>, { lightBg: string; lightIcon: string; darkBg: string; darkIcon: string }> = {
     approval: {
       lightBg: 'rgba(37,99,235,0.08)', lightIcon: 'var(--ud-primary)',
-      darkBg: 'rgba(37,99,235,0.15)', darkIcon: '#93c5fd',
+      darkBg: 'rgba(37,99,235,0.15)', darkIcon: 'var(--ud-info-text)',
     },
     artifact: {
       lightBg: 'rgba(217,119,6,0.08)', lightIcon: 'var(--ud-warning)',
-      darkBg: 'rgba(217,119,6,0.15)', darkIcon: '#fcd34d',
+      darkBg: 'rgba(217,119,6,0.15)', darkIcon: 'var(--ud-warning-text)',
     },
     detail: {
       lightBg: 'rgba(115,115,115,0.1)', lightIcon: 'var(--ud-text-secondary)',
-      darkBg: 'rgba(115,115,115,0.15)', darkIcon: '#a3a3a3',
+      darkBg: 'rgba(115,115,115,0.15)', darkIcon: 'var(--ud-text-secondary)',
     },
     dag: {
-      lightBg: 'rgba(124,58,237,0.08)', lightIcon: '#7c3aed',
-      darkBg: 'rgba(124,58,237,0.15)', darkIcon: '#c4b5fd',
+      lightBg: 'rgba(124,58,237,0.08)', lightIcon: 'var(--ud-accent-text)',
+      darkBg: 'rgba(124,58,237,0.15)', darkIcon: 'var(--ud-accent-text)',
     },
   }
   const p = palette[kind]
@@ -108,12 +108,12 @@ function KindIcon({ kind }: { kind: Exclude<EmptyStateKind, 'default'> }) {
         .ud-empty-kind-icon[data-kind="${kind}"] {
           background: ${p.lightBg};
           color: ${p.lightIcon};
-          border: 1px solid rgba(0,0,0,0.05);
+          border: 1px solid var(--ud-border-soft);
         }
         :root[data-theme="dark"] .ud-empty-kind-icon[data-kind="${kind}"] {
           background: ${p.darkBg};
           color: ${p.darkIcon};
-          border: 1px solid rgba(255,255,255,0.06);
+          border: 1px solid var(--ud-border);
         }
       `}</style>
     </div>

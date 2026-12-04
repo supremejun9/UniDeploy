@@ -47,6 +47,7 @@ import RelativeTime from '../components/ui/RelativeTime'
 import Reveal from '../components/ui/Reveal'
 import StatusPill from '../components/ui/StatusPill'
 import type { PillTone } from '../components/ui/StatusPill'
+import { ACTIVITY_STATUS_META } from '../components/ui/statusMeta'
 import { colors } from '../theme/tokens'
 import type {
   DashboardActivity,
@@ -61,18 +62,6 @@ import type {
 ensureUdChartTheme()
 const POLL_FALLBACK_MS = 60000
 const FAILURE_RATE_ALERT = 0.15
-
-const activityStatusMeta: Record<string, { tone: PillTone; text: string }> = {
-  success: { tone: 'success', text: '成功' },
-  failed: { tone: 'error', text: '失败' },
-  aborted: { tone: 'warning', text: '中止' },
-  rollback: { tone: 'warning', text: '回滚' },
-  running: { tone: 'running', text: '进行中' },
-  pending: { tone: 'running', text: '排队中' },
-  pending_approval: { tone: 'warning', text: '待审批' },
-  approved: { tone: 'running', text: '已批准' },
-  rejected: { tone: 'neutral', text: '已拒绝' },
-}
 
 // ============================================================
 // 主组件
@@ -147,7 +136,7 @@ export default function DashboardPage() {
           <div className="ud-dashboard-refresh">
             <span className="ud-chip-live">
               <span className="ud-chip-live-dot" />
-              Auto-refresh · 15s
+              实时同步 · {POLL_FALLBACK_MS / 1000}s 兜底
             </span>
             <Switch
               size="small"
@@ -328,9 +317,6 @@ function DashboardHero({
       ? `${envs.length} 集群健康 · 所有 pods Ready`
       : '环境数据加载中'
 
-  // tiny sparkline：最近 7 天的 success rate 示意（用环境成功率平均）
-  const sparkBars = [0.35, 0.55, 0.28, 0.7, 0.4, 0.15, unhealthyCount > 0 ? 0.3 : 0.48]
-
   return (
     <section className={`ud-hero${alert ? ' ud-hero-alert' : allOk ? ' ud-hero-success' : ''}`}>
       <div className="ud-hero-row">
@@ -375,17 +361,6 @@ function DashboardHero({
               {alert ? unhealthyCount : '—'}
             </div>
             <div className="ud-hero-big-lb">{alert ? '异常环境' : allOk ? '异常环境' : '状态'}</div>
-            {envs.length > 0 && (
-              <div className="ud-hero-spark" aria-hidden="true">
-                {sparkBars.map((h, i) => (
-                  <span
-                    key={i}
-                    style={{ height: `${h * 100}%` }}
-                    className={i === sparkBars.length - 1 && alert ? 'on fail' : i === sparkBars.length - 1 ? 'on' : ''}
-                  />
-                ))}
-              </div>
-            )}
           </div>
           <span className="ud-hero-sep" aria-hidden="true" />
           <div className="ud-hero-metric">
@@ -793,7 +768,7 @@ function ActivityStream({
       ) : (
         <div className="ud-stream">
           {list.slice(0, 10).map((item) => {
-            const meta = activityStatusMeta[item.status] ?? {
+            const meta = ACTIVITY_STATUS_META[item.status] ?? {
               tone: 'neutral' as PillTone,
               text: item.status,
             }
@@ -929,7 +904,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          fontSize: 10,
+          fontSize: 11,
           margin: 12,
           interval: Math.max(0, Math.ceil(dates.length / 10) - 1),
         },
@@ -939,7 +914,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         minInterval: 1,
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { fontSize: 10 },
+        axisLabel: { fontSize: 11 },
         splitLine: { lineStyle: { color: '#F4F4F5', type: 'dashed' } },
       },
       series: [
