@@ -38,8 +38,9 @@ FROM applications a
 WHERE a.gitops IS NOT NULL
   AND a.deleted_at IS NULL
   AND COALESCE(a.gitops->>'environment_id', '') <> ''
-  -- 历史脏数据兜底：environment_id 非 UUID 时跳过而非中断整个迁移
-  AND (a.gitops->>'environment_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  -- 历史脏数据兜底：environment_id 非 UUID 时跳过而非中断整个迁移。
+  -- PG15 无 pg_input_is_valid，正则兼容带/不带连字符与花括号的合法写法，其余脏值跳过。
+  AND (a.gitops->>'environment_id') ~* '^\{?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\}?$'
   AND NOT EXISTS (
       SELECT 1 FROM application_gitops_bindings b
       WHERE b.application_id = a.id

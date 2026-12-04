@@ -110,6 +110,8 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     useAuthStore.getState().setPermissions(['applications:view'])
     renderHeader(app({}), deployment)
     await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const item = await screen.findByRole('menuitem', { name: /回滚最近部署/ })
+    expect(item).toHaveAttribute('aria-disabled', 'true')
     expect(await screen.findByText(/deployments:rollback/)).toBeInTheDocument()
   })
 
