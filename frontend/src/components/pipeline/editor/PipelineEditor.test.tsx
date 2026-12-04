@@ -3,9 +3,11 @@ import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import PipelineEditor, { extractNodeFromWarning, type PipelineEditorProps } from './PipelineEditor'
 import { savePipelineNodes, listPipelineNodes, triggerPipelineBuild, listPipelineRuns } from '../../../api/pipelines'
+import { listEnvironments } from '../../../api/environments'
 import { useAuthStore } from '../../../stores/authStore'
 import { COL_WIDTH, STAGE_COL_GAP, xOfStage } from './stageModel'
 import type { PipelineNodeDef, PipelineRun } from '../../../types/pipeline'
+import type { Environment } from '../../../types/environment'
 
 vi.mock('../../../api/pipelines', async (original) => ({
   ...(await original<typeof import('../../../api/pipelines')>()),
@@ -14,6 +16,7 @@ vi.mock('../../../api/pipelines', async (original) => ({
   triggerPipelineBuild: vi.fn(),
   listPipelineRuns: vi.fn(),
 }))
+vi.mock('../../../api/environments', () => ({ listEnvironments: vi.fn() }))
 
 function def(partial: Partial<PipelineNodeDef>): PipelineNodeDef {
   return {
@@ -64,6 +67,7 @@ function show(props?: Partial<PipelineEditorProps>) {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(listEnvironments).mockResolvedValue([])
   useAuthStore.getState().setAuth({ id: 'u1', username: 'owner', email: '', role: 'developer' })
   useAuthStore.getState().setPermissions(['pipelines:view', 'pipelines:configure'])
 })
@@ -135,6 +139,51 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(c.position_x).toBeGreaterThan(b.position_x)
     // 各列首行：行序在列内比较，跨列 y 相同
     expect(b.position_y).toBe(c.position_y)
+  })
+
+  it('写死目标：未选中节点直接保存也会纠正旧 deploy 目标', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        id: 'env-uat', name: 'uat', k8s_cluster_url: '', argocd_url: '', registry_url: '',
+        is_active: true, require_approval: false, default_approvers: [], is_production: false,
+        rollback_require_approval: false, last_connection_status: 'unknown', last_connection_at: null,
+        created_at: '', updated_at: '',
+      } as Environment,
+    ])
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({
+        node_name: 'deploy-1',
+        node_type: 'argocd_deploy',
+        config: { stage_name: '部署', app_name: 'other-app', env_name: 'prod' },
+      }),
+    ])
+    vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: '2026-01-01T00:00:00Z', warnings: [] })
+    show({ fixedAppName: 'demo', fixedEnvId: 'env-uat' })
+    await screen.findAllByTestId('dag-editor-node')
+    await waitFor(() => expect(listEnvironments).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByTestId('save-pipeline'))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
+    await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
+
+    const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as {
+      nodes: Array<{ node_name: string; config: Record<string, unknown> }>
+    }
+    const deploy = payload.nodes.find((n) => n.node_name === 'deploy-1')!
+    expect(deploy.config.app_name).toBe('demo')
+    expect(deploy.config.env_name).toBe('uat')
+  })
+
+  it('固定环境无法解析时 fail closed：禁用保存与触发并展示错误提示', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([])
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'deploy-1', node_type: 'argocd_deploy', config: { stage_name: '部署' } }),
+    ])
+    show({ fixedAppName: 'demo', fixedEnvId: 'env-missing' })
+    await screen.findAllByTestId('dag-editor-node')
+    expect(await screen.findByTestId('fixed-env-error')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('save-pipeline')).toBeDisabled())
+    expect(screen.getByTestId('trigger-build')).toBeDisabled()
   })
 
   it('列内排序：被依赖的节点排在依赖方之后（依赖深度升序）', async () => {

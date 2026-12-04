@@ -9,6 +9,7 @@ import {
   isValidNodeName,
   loadStageModel,
   localYOfRow,
+  normalizeDeployTargets,
   reorderRowsByDepth,
   stageHeight,
   toSavePayload,
@@ -81,6 +82,56 @@ describe('loadStageModel 反序列化', () => {
     ])
     expect(model.stages.map((s) => s.name)).toEqual(['源', '构建', '检查'])
     expect(model.edgePairs).toEqual([])
+  })
+})
+
+describe('normalizeDeployTargets 写死部署目标', () => {
+  const model = loadStageModel([
+    def({
+      node_name: 'deploy-1',
+      node_type: 'argocd_deploy',
+      config: { stage_name: '部署', app_name: 'other-app', env_name: 'prod' },
+    }),
+    def({
+      node_name: 'deploy-2',
+      node_type: 'argocd_deploy',
+      config: { stage_name: '部署', app_name: 'demo', env_name: 'uat' },
+    }),
+    def({ node_name: 'build-1', node_type: 'buildkit', config: { stage_name: '构建' } }),
+  ])
+
+  it('纠正全部 deploy 节点，非 deploy 节点保持不变', () => {
+    const result = normalizeDeployTargets(model, 'demo', 'uat')
+    expect(result.corrected).toBe(1)
+    expect(result.model.nodes.find((n) => n.id === 'deploy-1')?.config).toMatchObject({
+      app_name: 'demo',
+      env_name: 'uat',
+    })
+    expect(result.model.nodes.find((n) => n.id === 'deploy-2')?.config).toMatchObject({
+      app_name: 'demo',
+      env_name: 'uat',
+    })
+    expect(result.model.nodes.find((n) => n.id === 'build-1')?.config).toEqual({ stage_name: '构建' })
+  })
+
+  it('仅固定应用时只纠正应用名', () => {
+    const result = normalizeDeployTargets(model, 'demo', undefined)
+    const deploy1 = result.model.nodes.find((n) => n.id === 'deploy-1')!.config
+    expect(deploy1.app_name).toBe('demo')
+    expect(deploy1.env_name).toBe('prod')
+  })
+
+  it('已一致时不改引用、不计数', () => {
+    const result = normalizeDeployTargets(model, 'demo', 'uat')
+    const again = normalizeDeployTargets(result.model, 'demo', 'uat')
+    expect(again.corrected).toBe(0)
+    expect(again.model).toBe(result.model)
+  })
+
+  it('无固定目标时原样返回', () => {
+    const result = normalizeDeployTargets(model)
+    expect(result.corrected).toBe(0)
+    expect(result.model).toBe(model)
   })
 })
 

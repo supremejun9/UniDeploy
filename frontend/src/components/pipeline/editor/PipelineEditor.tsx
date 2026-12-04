@@ -40,7 +40,15 @@ import {
 import { listEnvironments } from '../../../api/environments'
 import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
-import { checkStageConnection, loadStageModel, toSavePayload, COL_WIDTH, xOfStage, type StageModel } from './stageModel'
+import {
+  checkStageConnection,
+  loadStageModel,
+  normalizeDeployTargets as normalizeStageDeployTargets,
+  toSavePayload,
+  COL_WIDTH,
+  xOfStage,
+  type StageModel,
+} from './stageModel'
 import { useStagedFlow } from './useStagedFlow'
 import { StagedFlowProvider } from './StagedFlowProvider'
 import CanvasNode from './CanvasNode'
@@ -119,6 +127,8 @@ function EditorInner({
   const graphVisible = !isMobile || surface === 'graph'
   const { focusNode: focusViewport, fitGraph } = useDagViewport(graphVisible)
   const inspectorRef = useRef<HTMLDivElement>(null)
+  // 已应用过的写死目标快照：固定环境名异步解析完成后只补一次，避免重复提示/undo 噪声
+  const normalizedTargetsRef = useRef<string | null>(null)
 
   const defsQuery = useQuery({
     queryKey: ['pipeline-nodes', pipelineId],
@@ -138,13 +148,36 @@ function EditorInner({
   const fixedEnvName = fixedEnvId
     ? fixedEnvQuery.data?.find((e) => e.id === fixedEnvId)?.name
     : undefined
+  // 进入时指定的环境解析失败（停用/删除/查询失败）：无法确认写死目标，fail closed 禁止保存/触发
+  const fixedEnvUnavailable = !!fixedEnvId && !fixedEnvName && !fixedEnvQuery.isFetching
 
   // After initialization the canvas owns the draft, even if the query cache changes.
   useEffect(() => {
     if (ready || defsQuery.isFetching || defsQuery.isError || !defsQuery.data) return
-    flow.load(loadStageModel(defsQuery.data))
+    const loaded = normalizeStageDeployTargets(
+      loadStageModel(defsQuery.data),
+      fixedAppName,
+      fixedEnvName,
+    )
+    flow.load(loaded.model, loaded.corrected > 0)
+    normalizedTargetsRef.current = `${fixedAppName ?? ''}|${fixedEnvName ?? ''}`
     setReady(true)
-  }, [ready, defsQuery.isFetching, defsQuery.isError, defsQuery.data, flow])
+    if (loaded.corrected > 0) {
+      messageApi.info(`已将 ${loaded.corrected} 个部署节点的目标纠正为当前应用/环境，保存后生效`)
+    }
+  }, [ready, defsQuery.isFetching, defsQuery.isError, defsQuery.data, flow, fixedAppName, fixedEnvName, messageApi])
+
+  // 固定环境名是异步解析的：解析完成后补一次全量纠正，覆盖加载时只有应用名的场景
+  useEffect(() => {
+    if (!ready || (!fixedAppName && !fixedEnvName)) return
+    const key = `${fixedAppName ?? ''}|${fixedEnvName ?? ''}`
+    if (normalizedTargetsRef.current === key) return
+    normalizedTargetsRef.current = key
+    const { corrected } = flow.normalizeDeployTargets(fixedAppName, fixedEnvName)
+    if (corrected > 0) {
+      messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境，保存后生效`)
+    }
+  }, [ready, fixedAppName, fixedEnvName, flow, messageApi])
 
   // dirty 状态上抛宿主页（路由拦截），并挂 beforeunload 兜底（刷新/关页提示）
   useEffect(() => {
@@ -447,8 +480,14 @@ function EditorInner({
             icon={<RocketOutlined />}
             data-testid="trigger-build"
             loading={triggerMutation.isPending}
-            disabled={!ready || !nodes.length || flow.dirty || saveMutation.isPending}
-            title={flow.dirty ? '有未保存的修改，请先保存编排再触发' : '以服务端已保存的编排触发一次运行'}
+            disabled={!ready || !nodes.length || flow.dirty || saveMutation.isPending || fixedEnvUnavailable}
+            title={
+              fixedEnvUnavailable
+                ? '无法确认进入时的环境，已禁用触发'
+                : flow.dirty
+                  ? '有未保存的修改，请先保存编排再触发'
+                  : '以服务端已保存的编排触发一次运行'
+            }
             onClick={() => triggerMutation.mutate()}
           >
             触发构建
@@ -457,10 +496,17 @@ function EditorInner({
             type="primary"
             icon={<SaveOutlined />}
             loading={saveMutation.isPending}
-            disabled={!ready || !nodes.length}
+            disabled={!ready || !nodes.length || fixedEnvUnavailable}
+            title={fixedEnvUnavailable ? '无法确认进入时的环境，已禁用保存' : undefined}
             data-testid="save-pipeline"
             aria-haspopup="dialog"
-            onClick={() => setSaveConfirmOpen(true)}
+            onClick={() => {
+              const { corrected } = flow.normalizeDeployTargets(fixedAppName, fixedEnvName)
+              if (corrected > 0) {
+                messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境，确认后保存`)
+              }
+              setSaveConfirmOpen(true)
+            }}
           >
             保存编排
           </Button>
@@ -518,6 +564,15 @@ function EditorInner({
           data-testid="last-run-error"
           message={lastRunError}
           onClose={() => setLastRunError(null)}
+        />
+      )}
+      {fixedEnvUnavailable && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="fixed-env-error"
+          message="无法确认进入时的环境，已禁用保存与触发"
+          description="该环境可能已停用、删除或加载失败。为避免把部署节点写死到错误环境，请返回环境页签后重试。"
         />
       )}
 
@@ -698,7 +753,11 @@ function EditorInner({
         cancelText="取消"
         onCancel={() => setSaveConfirmOpen(false)}
         onOk={() => {
-          const draft = flow.model
+          // 防御：固定环境在弹窗打开期间才解析完成时，确认保存前再归一化一次
+          const { corrected, model: draft } = flow.normalizeDeployTargets(fixedAppName, fixedEnvName)
+          if (corrected > 0) {
+            messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境`)
+          }
           if (!draft.nodes.length) return
           setSaveConfirmOpen(false)
           saveMutation.mutate(draft)
