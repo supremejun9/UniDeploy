@@ -161,6 +161,8 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show({ fixedAppName: 'demo', fixedEnvId: 'env-uat' })
     await screen.findAllByTestId('dag-editor-node')
     await waitFor(() => expect(listEnvironments).toHaveBeenCalled())
+    // 页级可见上下文：无需选中节点即可知道来源与目标已锁定
+    expect(await screen.findByTestId('dag-context')).toHaveTextContent('来源：demo / uat')
 
     fireEvent.click(screen.getByTestId('save-pipeline'))
     fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))

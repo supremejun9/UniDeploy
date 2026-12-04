@@ -201,10 +201,6 @@ func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Contex
 		Select("DISTINCT e.id, e.name, loc.namespace").
 		Joins(applicationLocationsJoin).
 		Joins("JOIN environments e ON e.id::text = loc.environment_id AND e.deleted_at IS NULL")
-	// 应用管理首页环境→命名空间级联：选定环境后命名空间选项只取该环境的部署位置
-	if environmentID != "" {
-		query = query.Where("loc.environment_id = ?", environmentID)
-	}
 	if memberUserID != "" && !memberIsAdmin {
 		query = query.Where("EXISTS (SELECT 1 FROM application_members m WHERE m.application_id = applications.id AND m.user_id = ? AND m.deleted_at IS NULL)", memberUserID)
 	}
@@ -221,6 +217,11 @@ func (r *ApplicationRepository) ListDeploymentLocationOptions(ctx context.Contex
 		if !envSeen[row.ID] {
 			envSeen[row.ID] = true
 			out.Environments = append(out.Environments, row.EnvironmentOption)
+		}
+		// 环境下拉始终返回全量，保证选中某环境后仍可直接切到其他环境；
+		// 仅命名空间按 environment_id 级联过滤
+		if environmentID != "" && row.ID != environmentID {
+			continue
 		}
 		if row.Namespace != "" && !nsSeen[row.Namespace] {
 			nsSeen[row.Namespace] = true

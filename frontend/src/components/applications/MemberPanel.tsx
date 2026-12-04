@@ -100,7 +100,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
       dataIndex: 'role',
       width: 120,
       render: (r: ApplicationMember['role']) =>
-        r === 'owner' ? <Tag color="gold">owner</Tag> : <Tag color="blue">member</Tag>,
+        r === 'owner' ? <Tag color="gold">所有者</Tag> : <Tag color="blue">成员</Tag>,
     },
     {
       title: '加入时间',

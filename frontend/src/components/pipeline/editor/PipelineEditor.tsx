@@ -575,6 +575,20 @@ function EditorInner({
           description="该环境可能已停用、删除或加载失败。为避免把部署节点写死到错误环境，请返回环境页签后重试。"
         />
       )}
+      {(fixedAppName || fixedEnvName) && !fixedEnvUnavailable && (
+        <Alert
+          type="info"
+          showIcon
+          data-testid="dag-context"
+          message={
+            <span>
+              来源：{fixedAppName ?? '当前应用'}
+              {fixedEnvName ? ` / ${fixedEnvName}` : ''}，部署目标已锁定
+            </span>
+          }
+          description="部署节点只能发布到进入时的应用与环境；如需发布其他目标，请返回对应环境页签重新进入。"
+        />
+      )}
 
       {!ready ? (
         <div className="ud-dag-load" aria-busy={!defsQuery.isError}>

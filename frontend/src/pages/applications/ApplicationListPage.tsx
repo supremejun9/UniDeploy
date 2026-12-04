@@ -16,8 +16,9 @@ import { PERM, hasPerm } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
+import PageHeader from '../../components/ui/PageHeader'
 import RelativeTime from '../../components/ui/RelativeTime'
-import { alpha, colors, fontMono, hexToRgba, shadows, ui } from '../../theme/tokens'
+import { alpha, colors, fontMono, hexToRgba, ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
@@ -36,6 +37,7 @@ export default function ApplicationListPage() {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
+  const canCreate = hasPerm(user, permissions, PERM.ApplicationsCreate)
 
   // 筛选状态 URL 化：q/environment_id/namespace/status/page/page_size 写入地址栏，刷新/分享可还原
   const [searchParams, setSearchParams] = useSearchParams()
@@ -313,31 +315,11 @@ export default function ApplicationListPage() {
 
   return (
     <div>
-      {/* 原型结构：标题块与工具栏同卡（bg-white p-4 rounded-xl border shadow-sm） */}
-      <div
-        style={{
-          background: ui.containerBg,
-          border: ui.border,
-          borderRadius: 12,
-          padding: 16,
-          boxShadow: shadows.card,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
-          marginBottom: 12,
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 700, lineHeight: '26px', color: ui.textPrimary }}>
-            应用管理
-          </div>
-          <div style={{ fontSize: 12, color: ui.textSecondary, marginTop: 2 }}>
-            应用清单、部署位置与生命周期管理
-          </div>
-        </div>
-        <Space wrap>
+      <PageHeader
+        title="应用管理"
+        subtitle="应用清单、部署位置与生命周期管理"
+        extra={
+          <Space wrap>
             <Input.Search
               placeholder="搜索应用名称 / 仓库..."
               allowClear
@@ -374,12 +356,15 @@ export default function ApplicationListPage() {
               onChange={(v) => setParams((p) => ({ ...p, namespace: v, page: 1 }))}
               options={(locationOptions?.namespaces ?? []).map((n) => ({ label: n, value: n }))}
             />
-            <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
-            <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-              新建应用
-            </PrimaryButton>
-        </Space>
-      </div>
+            <Button icon={<ReloadOutlined />} aria-label="刷新应用列表" onClick={() => refetch()} />
+            {canCreate && (
+              <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                新建应用
+              </PrimaryButton>
+            )}
+          </Space>
+        }
+      />
       <Space wrap size={8} style={{ marginBottom: 16 }}>
         {STATUS_TABS.map((tab) => {
           const active = params.status === tab.key
@@ -444,7 +429,9 @@ export default function ApplicationListPage() {
               <EmptyState
                 description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
                 action={
-                  filtered ? undefined : { label: '新建应用', onClick: () => setCreateOpen(true) }
+                  filtered || !canCreate
+                    ? undefined
+                    : { label: '新建应用', onClick: () => setCreateOpen(true) }
                 }
               />
             ),

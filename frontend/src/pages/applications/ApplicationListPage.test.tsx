@@ -486,3 +486,22 @@ describe('接管 registered 应用的删除弹窗', () => {
     expect(deleteApplication).not.toHaveBeenCalled()
   })
 })
+
+describe('新建应用权限门控', () => {
+  it('无 applications:create 权限时不展示新建入口与空态动作', async () => {
+    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    renderPage()
+    expect(await screen.findByText('应用管理')).toBeInTheDocument()
+    // 纯图标按钮必须有可访问名称
+    expect(screen.getByRole('button', { name: '刷新应用列表' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /新建应用/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('新建应用')).not.toBeInTheDocument()
+  })
+
+  it('有 applications:create 权限时展示新建入口', async () => {
+    useAuthStore.getState().setAuth(admin, ['applications:view', 'applications:create'])
+    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    renderPage()
+    expect((await screen.findAllByText('新建应用')).length).toBeGreaterThanOrEqual(1)
+  })
+})

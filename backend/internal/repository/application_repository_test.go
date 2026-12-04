@@ -320,6 +320,28 @@ func TestApplicationListDeploymentLocations(t *testing.T) {
 		if hasNS("ns-rolled") {
 			t.Fatalf("已回滚绑定不应出现在命名空间下拉: %+v", opts.Namespaces)
 		}
+
+		// 选定环境后：环境选项仍为全量（可直接切换），仅命名空间按环境级联过滤
+		filtered, err := r.ListDeploymentLocationOptions(ctx, "", false, normalEnv.ID)
+		if err != nil {
+			t.Fatalf("按环境过滤选项查询失败: %v", err)
+		}
+		filteredEnv := func(id string) bool {
+			for _, e := range filtered.Environments {
+				if e.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		if !filteredEnv(normalEnv.ID) || !filteredEnv(boundEnv.ID) {
+			t.Fatalf("选定环境后环境下拉应保持全量: %+v", filtered.Environments)
+		}
+		for _, ns := range filtered.Namespaces {
+			if ns == "ns-bound" {
+				t.Fatalf("命名空间应只取选定环境: %+v", filtered.Namespaces)
+			}
+		}
 	})
 
 	t.Run("归属过滤:非成员仅见成员应用的位置", func(t *testing.T) {

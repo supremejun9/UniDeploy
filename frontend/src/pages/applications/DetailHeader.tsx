@@ -112,6 +112,9 @@ export default function DetailHeader({
   const permissions = useAuthStore((s) => s.permissions)
   const queryClient = useQueryClient()
   const canSync = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  // 回滚与同步是后端两个独立权限（deployments:rollback / deployments:create），
+  // 自定义角色可能只有其一，前端按真实权限门控，避免「可见可点但 403」
+  const canRollbackPerm = hasPerm(user, permissions, PERM.DeploymentsRollback)
 
   const locations = app.deployment_locations ?? []
   // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
@@ -154,7 +157,14 @@ export default function DetailHeader({
   // ··· 菜单：回滚最近一次部署（弹原因确认）；重启待后端端点补充后再加入
   const [rollbackOpen, setRollbackOpen] = useState(false)
   const [rollbackForm] = Form.useForm<{ reason: string }>()
-  const canRollback = canSync && !!latestDeployment && !dataStale
+  const canRollback = canRollbackPerm && !!latestDeployment && !dataStale
+  const rollbackDisabledReason = !canRollbackPerm
+    ? '当前账号无回滚权限（deployments:rollback）'
+    : dataStale
+      ? '正在切换环境，稍后可回滚'
+      : !latestDeployment
+        ? '暂无部署记录可回滚'
+        : ''
   const rollbackMutation = useMutation({
     mutationFn: (reason: string) => rollbackDeployment(latestDeployment!.id, reason),
     onSuccess: () => {
@@ -215,7 +225,14 @@ export default function DetailHeader({
   const moreItems = [
     {
       key: 'rollback',
-      label: '回滚最近部署',
+      label: (
+        <span>
+          回滚最近部署
+          {!canRollback && rollbackDisabledReason ? (
+            <span style={{ color: ui.textTertiary, fontSize: 12 }}>（{rollbackDisabledReason}）</span>
+          ) : null}
+        </span>
+      ),
       disabled: !canRollback,
       onClick: () => {
         rollbackForm.resetFields()

@@ -21,7 +21,7 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
-import { alpha, colors, hexToRgba, slate, ui } from '../../theme/tokens'
+import { alpha, colors, hexToRgba, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import {
@@ -332,7 +332,8 @@ export default function ApplicationDetailPage() {
   const envTagOf = (envId: string): { text: string; color: string; bg: string } | null => {
     if (!takeoverActive) return null
     if (app?.takeover?.environment_id === envId)
-      return { text: '已接管', color: slate[600], bg: slate[100] }
+      // 使用主题令牌：暗色下自动换成深底浅字，避免固定浅灰底形成亮色胶囊
+      return { text: '已接管', color: ui.textSecondary, bg: ui.subtleBg }
     if (
       app?.gitops?.environment_id === envId ||
       app?.gitops_bindings?.some((b) => b.environment_id === envId)

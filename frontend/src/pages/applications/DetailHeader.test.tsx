@@ -7,6 +7,7 @@ import DetailHeader from './DetailHeader'
 import { graduateApplication } from '../../api/applications'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
+import type { DeploymentRecord } from '../../types/deployment'
 
 vi.mock('../../api/applications', () => ({
   graduateApplication: vi.fn(),
@@ -33,15 +34,40 @@ function app(overrides: Partial<Application>): Application {
   }
 }
 
-function renderHeader(appObj: Application) {
+function renderHeader(appObj: Application, latestDeployment?: DeploymentRecord | null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <DetailHeader app={appObj} onSync={() => {}} syncing={false} syncDisabled onOpenLogs={() => {}} />
+        <DetailHeader
+          app={appObj}
+          latestDeployment={latestDeployment}
+          onSync={() => {}}
+          syncing={false}
+          syncDisabled
+          onOpenLogs={() => {}}
+        />
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+const deployment: DeploymentRecord = {
+  id: 'd1',
+  application_id: 'a1',
+  environment_id: 'env-1',
+  image_tag: 'v1.0.0',
+  status: 'success',
+  description: '',
+  operator: 'admin',
+  started_at: null,
+  finished_at: null,
+  duration_seconds: null,
+  argocd_application_name: 'app-a-dev',
+  namespace: 'ns',
+  rollback_from: null,
+  created_at: '2026-09-24T00:00:00Z',
+  updated_at: '2026-09-24T00:00:00Z',
 }
 
 beforeEach(() => {
@@ -77,6 +103,14 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     expect(within(dialog).queryByRole('radio', { name: /解除离开/ })).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: /确\s*认\s*毕\s*业/ }))
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1'))
+  })
+
+  it('无 deployments:rollback 权限时回滚菜单禁用并说明原因', async () => {
+    const user = userEvent.setup()
+    useAuthStore.getState().setPermissions(['applications:view'])
+    renderHeader(app({}), deployment)
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByText(/deployments:rollback/)).toBeInTheDocument()
   })
 
   it('普通应用无接管胶囊与毕业菜单', () => {
