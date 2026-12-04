@@ -237,9 +237,23 @@ function Workbench({ userID }: { userID: string }) {
                 <Tag color="orange">他环境接管中</Tag>
               </Tooltip>
             )
+          // 与页头口径一致：registered=接管中、rolled_back=已回滚、
+          // 其余（毕业绑定/普通应用）只是占用了同名应用，不再笼统标成「接管」
+          if (record.platform_binding_status === 'registered')
+            return (
+              <Tooltip title={blockReason(record)}>
+                <Tag color="gold">本平台接管中</Tag>
+              </Tooltip>
+            )
+          if (record.platform_binding_status === 'rolled_back')
+            return (
+              <Tooltip title={blockReason(record)}>
+                <Tag>历史接管已回滚</Tag>
+              </Tooltip>
+            )
           return (
             <Tooltip title={blockReason(record)}>
-              <Tag color="gold">本平台接管</Tag>
+              <Tag color="gold">平台应用占用</Tag>
             </Tooltip>
           )
         }
@@ -391,7 +405,7 @@ function Workbench({ userID }: { userID: string }) {
                       { value: 'managed', label: '已有管理标记' },
                       { value: 'owned', label: '其他控制器管理' },
                       { value: 'unmatched', label: '未匹配模板' },
-                      { value: 'platform', label: '本平台接管' },
+                      { value: 'platform', label: '被平台占用' },
                     ]}
                   />
                   <Select

@@ -17,7 +17,7 @@ import EmptyState from '../../components/EmptyState'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
 import RelativeTime from '../../components/ui/RelativeTime'
-import { alpha, colors, fontMono, hexToRgba, rose, shadows, ui } from '../../theme/tokens'
+import { alpha, colors, fontMono, hexToRgba, shadows, ui } from '../../theme/tokens'
 import { pageParam } from '../../utils/params'
 import type { Application, DeploymentLocation } from '../../types/application'
 import CreateApplicationModal from './CreateApplicationModal'
@@ -274,6 +274,8 @@ export default function ApplicationListPage() {
             title: '操作',
             key: 'action',
             width: 150,
+            // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见
+            fixed: 'right' as const,
             render: (_: unknown, record: Application) => (
               <Space>
                 <Link to={`/applications/${record.id}`}>
@@ -394,7 +396,9 @@ export default function ApplicationListPage() {
                 borderRadius: 8,
                 fontWeight: active ? 700 : 500,
                 borderColor: active ? tone : undefined,
-                background: active ? (tab.danger ? rose[50] : alpha.primarySoftBg) : undefined,
+                background: active
+                  ? (tab.danger ? hexToRgba(colors.error, 0.08) : alpha.primarySoftBg)
+                  : undefined,
                 color: tab.danger ? colors.error : active ? tone : ui.textSecondary,
               }}
             >

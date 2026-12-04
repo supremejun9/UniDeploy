@@ -15,6 +15,8 @@
   --ud-running: #2563eb;
   --ud-warning: #d97706;
   --ud-error: #e11d48;
+  /* 危险/错误文字：浅色用 rose-700（白底 AA），暗色换 rose-400（深底 AA）；语义底色仍用 --ud-error */
+  --ud-danger-text: #be123c;
   --ud-neutral: #64748b;
   --ud-sidebar-start: #ffffff;
   --ud-sidebar-end: #ffffff;
@@ -71,6 +73,7 @@
   --ud-info-soft: rgba(59, 130, 246, 0.12);
   --ud-info-border: rgba(59, 130, 246, 0.3);
   --ud-info-text: #93c5fd;
+  --ud-danger-text: #fb7185;
   --ud-neutral: #a3a3a3;
   /* 侧边栏：中性灰，选中态蓝点缀 */
   --ud-sidebar-start: #121212;

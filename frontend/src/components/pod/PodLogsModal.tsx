@@ -253,12 +253,12 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
                 borderRadius: 12,
               }}
             >
-              <div style={{ fontWeight: 700, color: colors.error, marginBottom: 4 }}>
+              <div style={{ fontWeight: 700, color: ui.dangerText, marginBottom: 4 }}>
                 🔴 [Kubelet Error] {pod.reason || diagnosticEvent?.reason}
               </div>
               <div
                 className="ud-mono"
-                style={{ fontSize: 11, color: colors.error, opacity: 0.85, whiteSpace: 'pre-wrap' }}
+                style={{ fontSize: 12, color: ui.dangerText, whiteSpace: 'pre-wrap' }}
               >
                 {diagnosticEvent?.message ??
                   '容器镜像拉取失败，Kubelet 将按退避策略自动重试；请核对镜像 Tag 是否存在、仓库凭证（imagePullSecret）是否有效。'}

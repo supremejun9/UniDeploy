@@ -138,6 +138,8 @@ export const ui = {
   textPrimary: 'var(--ud-text-primary)',
   textSecondary: 'var(--ud-text-secondary)',
   textTertiary: 'var(--ud-text-tertiary)',
+  /** 危险/错误文字：浅色 rose-700、暗色 rose-400，深底可读；底色仍用 colors.error */
+  dangerText: 'var(--ud-danger-text)',
   neutral: 'var(--ud-neutral)',
   containerBg: 'var(--ud-glass-bg)',
   border: '1px solid var(--ud-glass-border)',

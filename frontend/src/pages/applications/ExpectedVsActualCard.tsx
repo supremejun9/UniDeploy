@@ -215,7 +215,7 @@ export default function ExpectedVsActualCard({
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              color: row.bad ? colors.error : undefined,
+              color: row.bad ? ui.dangerText : undefined,
               fontWeight: row.bad ? 600 : undefined,
             }}
           >
@@ -239,7 +239,7 @@ export default function ExpectedVsActualCard({
           style={{
             fontSize: 12.5,
             whiteSpace: 'nowrap',
-            color: row.bad ? colors.error : v === '一致' ? colors.success : ui.textTertiary,
+            color: row.bad ? ui.dangerText : v === '一致' ? colors.success : ui.textTertiary,
             fontWeight: row.bad ? 600 : undefined,
           }}
         >
