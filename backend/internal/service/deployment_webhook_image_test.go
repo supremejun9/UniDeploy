@@ -140,6 +140,10 @@ func TestReconcileTimedOutDeployments(t *testing.T) {
 	t.Cleanup(unavailable.Close)
 	svc := newPollingTestService(t, db, nil)
 	svc.pollTimeout = 10 * time.Minute
+	// 本用例聚焦定时对账：Sweep 会为恢复记录启动 20ms 后台轮询，
+	// 轮询与下方 Reconcile 断言共享 DB/假 Argo 状态，会产生时序竞态。
+	// 关闭轮询准入，确保对账结果只由显式调用推进。
+	svc.SetPollingGate(func() bool { return false })
 
 	ctx := context.Background()
 	reached := seedStartedFixture(t, db, argo.URL)
