@@ -338,7 +338,7 @@ export default function ApplicationDetailPage() {
       app?.gitops?.environment_id === envId ||
       app?.gitops_bindings?.some((b) => b.environment_id === envId)
     )
-      return { text: '已毕业', color: colors.success, bg: hexToRgba(colors.success, 0.08) }
+      return { text: '已毕业', color: ui.successText, bg: hexToRgba(colors.success, 0.08) }
     return null
   }
 
@@ -351,6 +351,7 @@ export default function ApplicationDetailPage() {
       <DetailHeader
         app={app}
         environmentId={activeEnvId}
+        environments={environmentsQuery.data}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={envArgocdUrl}
         latestDeployment={envLatestDeployment}
@@ -594,7 +595,7 @@ function AppScopeBadge() {
     <span
       aria-hidden="true"
       style={{
-        fontSize: 10,
+        fontSize: 11,
         lineHeight: '16px',
         padding: '0 5px',
         borderRadius: 4,

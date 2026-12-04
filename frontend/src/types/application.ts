@@ -17,6 +17,8 @@ export interface DeploymentLocation {
   environment_id: string
   environment_name: string
   namespace: string
+  /** 生产标记来自环境显式字段 is_production，列表页据此渲染红色标签 */
+  is_production?: boolean
 }
 
 /** 应用在单个环境的 GitOps 绑定（详情接口按环境返回，权威来源绑定表） */
@@ -139,7 +141,7 @@ export interface ApplicationListParams {
 
 // 应用部署位置筛选选项（环境下拉与命名空间下拉数据源）
 export interface DeploymentLocationOptions {
-  environments: { id: string; name: string }[]
+  environments: { id: string; name: string; is_production: boolean }[]
   namespaces: string[]
 }
 

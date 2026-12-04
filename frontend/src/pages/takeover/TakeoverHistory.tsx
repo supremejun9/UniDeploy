@@ -50,6 +50,7 @@ export default function TakeoverHistory({
       ) : null}
       <Table<TakeoverTask>
         rowKey="id"
+        scroll={{ x: 'max-content' }}
         loading={query.isFetching}
         dataSource={query.data?.items ?? []}
         pagination={{

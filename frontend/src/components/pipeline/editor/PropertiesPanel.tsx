@@ -569,7 +569,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                       <Tag
                         color="success"
                         data-testid="prop-ssh-cred-configured"
-                        style={{ marginLeft: 8, fontSize: 10, lineHeight: '16px', padding: '0 6px', marginRight: 0 }}
+                        style={{ marginLeft: 8, fontSize: 11, lineHeight: '16px', padding: '0 6px', marginRight: 0 }}
                       >
                         已配置
                       </Tag>

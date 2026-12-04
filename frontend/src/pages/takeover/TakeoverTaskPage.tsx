@@ -594,22 +594,22 @@ export default function TakeoverTaskPage() {
               <Statistic
                 title="已接管"
                 value={counts.success}
-                valueStyle={{ color: counts.success ? colors.success : ui.textTertiary }}
+                valueStyle={{ color: counts.success ? ui.successText : ui.textTertiary }}
               />
               <Statistic
                 title="失败"
                 value={counts.failed}
-                valueStyle={{ color: counts.failed ? colors.error : ui.textTertiary }}
+                valueStyle={{ color: counts.failed ? ui.errorText : ui.textTertiary }}
               />
               <Statistic
                 title="已跳过"
                 value={counts.skipped}
-                valueStyle={{ color: counts.skipped ? colors.warning : ui.textTertiary }}
+                valueStyle={{ color: counts.skipped ? ui.warningText : ui.textTertiary }}
               />
               <Statistic
                 title="等待 / 进行中"
                 value={counts.pending + counts.running}
-                valueStyle={{ color: counts.pending + counts.running ? colors.running : ui.textTertiary }}
+                valueStyle={{ color: counts.pending + counts.running ? ui.runningText : ui.textTertiary }}
               />
             </div>
           </Card>

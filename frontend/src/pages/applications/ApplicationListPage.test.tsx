@@ -25,8 +25,8 @@ const admin = { id: 'u1', username: 'admin', email: 'a@a.b', role: 'admin' as co
 
 const locations: DeploymentLocationOptions = {
   environments: [
-    { id: 'env-1', name: 'dev' },
-    { id: 'env-2', name: 'prod' },
+    { id: 'env-1', name: 'dev', is_production: false },
+    { id: 'env-2', name: 'prod', is_production: true },
   ],
   namespaces: ['app-multi', 'ns-takeover'],
 }
@@ -106,8 +106,8 @@ describe('应用列表部署环境与命名空间列', () => {
           id: 'a-multi',
           name: 'app-multi',
           deployment_locations: [
-            { environment_id: 'env-1', environment_name: 'dev', namespace: 'app-multi' },
-            { environment_id: 'env-2', environment_name: 'prod', namespace: 'app-multi' },
+            { environment_id: 'env-1', environment_name: 'dev', namespace: 'app-multi', is_production: false },
+            { environment_id: 'env-2', environment_name: 'prod', namespace: 'app-multi', is_production: true },
           ],
         }),
         app({ id: 'a-nd', name: 'app-none' }),
@@ -119,6 +119,15 @@ describe('应用列表部署环境与命名空间列', () => {
     renderPage()
     expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(1)
     expect((await screen.findAllByText('prod')).length).toBeGreaterThanOrEqual(1)
+    // 生产环境 Tag 用红色语义（is_production=true），非生产保持蓝色
+    const prodTag = (await screen.findAllByText('prod'))
+      .map((el) => el.closest('.ant-tag'))
+      .find((el): el is HTMLElement => !!el)
+    expect(prodTag?.className).toContain('ant-tag-red')
+    const devTag = (await screen.findAllByText('dev'))
+      .map((el) => el.closest('.ant-tag'))
+      .find((el): el is HTMLElement => !!el)
+    expect(devTag?.className).toContain('ant-tag-blue')
     // 命名空间列与下拉选项共享 mock 数据：'app-multi' 同时出现在名称与命名空间 Tag
     expect((await screen.findAllByText('app-multi')).length).toBeGreaterThanOrEqual(2)
     expect((await screen.findAllByText('未部署')).length).toBeGreaterThanOrEqual(2)

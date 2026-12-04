@@ -253,7 +253,7 @@ export default function RoleManagementPage() {
       }
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching} />
+          <Button icon={<ReloadOutlined />} aria-label="刷新角色列表" onClick={() => refetch()} loading={isFetching} />
           <Button type="primary" onClick={openCreate}>
             新建角色
           </Button>
@@ -262,6 +262,7 @@ export default function RoleManagementPage() {
     >
       <Table<Role>
         rowKey="id"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={roles}
         loading={isFetching && !data}

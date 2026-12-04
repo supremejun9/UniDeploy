@@ -357,6 +357,7 @@ export default function EnvironmentsPage() {
           <Space>
             <Select
               style={{ width: 120 }}
+              aria-label="按启用状态筛选"
               value={activeFilter === undefined ? 'all' : activeFilter}
               onChange={(v) => setActiveFilter(v === 'all' ? undefined : (v as boolean))}
               options={[
@@ -365,7 +366,7 @@ export default function EnvironmentsPage() {
                 { label: '仅停用', value: false },
               ]}
             />
-            <Button icon={<ReloadOutlined />} onClick={() => refetch()} />
+            <Button icon={<ReloadOutlined />} aria-label="刷新环境列表" onClick={() => refetch()} />
             {canManage ? (
               <PrimaryButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 新建环境

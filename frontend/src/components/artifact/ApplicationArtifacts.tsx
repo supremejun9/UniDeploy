@@ -160,6 +160,7 @@ export default function ApplicationArtifacts({ applicationId }: { applicationId:
     <Table<Artifact>
       rowKey="id"
       size="middle"
+      scroll={{ x: 'max-content' }}
       columns={columns}
       dataSource={artifacts}
       loading={reposQuery.isFetching || (artifactsQueries.isFetching && !artifactsQueries.data)}

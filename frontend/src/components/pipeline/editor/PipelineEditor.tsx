@@ -16,6 +16,7 @@ import {
   AppstoreOutlined,
   ArrowLeftOutlined,
   BgColorsOutlined,
+  BulbOutlined,
   CloseOutlined,
   CodeSandboxOutlined,
   EditOutlined,
@@ -714,7 +715,7 @@ function EditorInner({
                     {helpOpen ? (
                       <div className="ud-canvas-help" data-testid="canvas-help">
                         <div className="ud-canvas-help-head">
-                          <span>💡 连线与操作</span>
+                          <span><BulbOutlined /> 连线与操作</span>
                           <Button
                             type="text"
                             size="small"

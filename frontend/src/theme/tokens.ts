@@ -140,6 +140,11 @@ export const ui = {
   textTertiary: 'var(--ud-text-tertiary)',
   /** 危险/错误文字：浅色 rose-700、暗色 rose-400，深底可读；底色仍用 colors.error */
   dangerText: 'var(--ud-danger-text)',
+  // 语义文字色：随主题切换（暗色换 400 档），用于状态数字/标签等小字
+  successText: 'var(--ud-success)',
+  runningText: 'var(--ud-running)',
+  warningText: 'var(--ud-warning)',
+  errorText: 'var(--ud-error)',
   neutral: 'var(--ud-neutral)',
   containerBg: 'var(--ud-glass-bg)',
   border: '1px solid var(--ud-glass-border)',

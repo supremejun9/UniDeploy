@@ -7,7 +7,7 @@ import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
-import { colors, ui } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 
 interface ExpectedVsActualCardProps {
   app: Application
@@ -239,7 +239,7 @@ export default function ExpectedVsActualCard({
           style={{
             fontSize: 12.5,
             whiteSpace: 'nowrap',
-            color: row.bad ? ui.dangerText : v === '一致' ? colors.success : ui.textTertiary,
+            color: row.bad ? ui.dangerText : v === '一致' ? ui.successText : ui.textTertiary,
             fontWeight: row.bad ? 600 : undefined,
           }}
         >

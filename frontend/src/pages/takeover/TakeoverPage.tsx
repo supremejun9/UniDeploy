@@ -452,6 +452,7 @@ function Workbench({ userID }: { userID: string }) {
                 <Table<ScannedDeployment>
                   rowKey={resourceKey}
                   size="middle"
+                  scroll={{ x: 'max-content' }}
                   loading={scanQuery.isFetching}
                   columns={columns}
                   dataSource={filtered}

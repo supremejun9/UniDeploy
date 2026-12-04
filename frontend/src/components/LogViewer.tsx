@@ -303,6 +303,7 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
           <Input.Search
             size="small"
             allowClear
+            aria-label="搜索日志"
             placeholder="搜索日志…"
             prefix={<Typography.Text style={{ fontSize: 12, color: 'rgba(201,209,217,0.45)' }}>⌕</Typography.Text>}
             value={keyword}

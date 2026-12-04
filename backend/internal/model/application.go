@@ -50,6 +50,9 @@ type DeploymentLocation struct {
 	EnvironmentID   string `json:"environment_id"`
 	EnvironmentName string `json:"environment_name"`
 	Namespace       string `json:"namespace"`
+	// IsProduction 环境的生产标记：列表页据此把生产环境渲染为红色，
+	// 以显式标记为准而非环境名称推断；环境已删除时回退 false
+	IsProduction bool `json:"is_production"`
 }
 
 // ApplicationRuntimeLocation 单个部署位置的集群读取明细（多位置应用的 Tooltip 展示）

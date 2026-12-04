@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { CopyOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { CopyOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined, WarningOutlined } from '@ant-design/icons'
 import { Button, Input, Modal, Select, Switch, Typography } from 'antd'
 import { getPodEvents, getPodLogs } from '../../api/pods'
 import { subscribeEvents } from '../../api/sse'
@@ -254,7 +254,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
               }}
             >
               <div style={{ fontWeight: 700, color: ui.dangerText, marginBottom: 4 }}>
-                🔴 [Kubelet Error] {pod.reason || diagnosticEvent?.reason}
+                <WarningOutlined /> [Kubelet Error] {pod.reason || diagnosticEvent?.reason}
               </div>
               <div
                 className="ud-mono"

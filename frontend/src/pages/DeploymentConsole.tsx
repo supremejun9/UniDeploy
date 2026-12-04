@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AuditOutlined } from '@ant-design/icons'
+import { AuditOutlined, FileTextOutlined, ProfileOutlined, RocketOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -47,6 +47,7 @@ import GlassCard from '../components/ui/GlassCard'
 import PrimaryButton from '../components/ui/PrimaryButton'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
+import { argoTone } from '../components/ui/statusMeta'
 import { fontMono, ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
@@ -380,7 +381,7 @@ export default function DeploymentConsolePage() {
       dataIndex: 'health',
       width: 120,
       render: (h: string) => (
-        <StatusPill tone={h === 'Healthy' ? 'success' : h === 'Degraded' ? 'error' : 'running'}>
+        <StatusPill tone={argoTone('health', h)}>
           {h}
         </StatusPill>
       ),
@@ -392,11 +393,11 @@ export default function DeploymentConsolePage() {
       align: 'right',
       render: () => (
         <Space size={8}>
-          <Button size="small" onClick={() => setDiagnosis('logs')}>
-            📄 查看日志
+          <Button size="small" icon={<FileTextOutlined />} onClick={() => setDiagnosis('logs')}>
+            查看日志
           </Button>
-          <Button size="small" onClick={() => setDiagnosis('events')}>
-            🕸 查看 Events
+          <Button size="small" icon={<ProfileOutlined />} onClick={() => setDiagnosis('events')}>
+            查看 Events
           </Button>
         </Space>
       ),
@@ -419,13 +420,14 @@ export default function DeploymentConsolePage() {
         title="部署控制台"
         subtitle="选择应用与镜像发起部署，全程跟踪发布状态"
       />
-      <GlassCard title="🚀 发起部署">
+      <GlassCard title={<span><RocketOutlined /> 发起部署</span>}>
         <Row gutter={[16, 16]}>
           <Col xs={24} md={8}>
             <div style={formLabelStyle}>选择应用</div>
             <Select
               style={{ width: '100%' }}
               showSearch
+              aria-label="选择应用"
               optionFilterProp="label"
               placeholder="搜索并选择应用"
               value={applicationId}
@@ -496,12 +498,13 @@ export default function DeploymentConsolePage() {
                 }}
               />
               <PrimaryButton
+                icon={<RocketOutlined />}
                 disabled={!canDeploy}
                 loading={deployMutation.isPending}
                 onClick={handleDeployClick}
                 style={{ flexShrink: 0 }}
               >
-                🚀 发起部署
+                发起部署
               </PrimaryButton>
             </div>
           </Col>
@@ -684,6 +687,7 @@ export default function DeploymentConsolePage() {
                 <Table<ResourceNode>
                   rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
                   size="small"
+                  scroll={{ x: 'max-content' }}
                   columns={resourceColumns}
                   dataSource={status?.resources ?? []}
                   loading={statusLoading && !status}

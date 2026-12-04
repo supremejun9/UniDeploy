@@ -53,7 +53,7 @@
 .takeover-stats .ant-statistic-content {
   font-size: 26px;
 }
-@media (max-width: 768px) {
+@media (max-width: 767.98px) {
   .takeover-page {
     padding: 12px;
   }
@@ -153,7 +153,7 @@
 .takeover-task-detail .ant-table-tbody > tr > td {
   padding-block: 22px;
 }
-@media (max-width: 768px) {
+@media (max-width: 767.98px) {
   .takeover-task-detail .ant-card-body {
     padding: 16px;
   }

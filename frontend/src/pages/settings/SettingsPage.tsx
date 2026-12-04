@@ -1,5 +1,5 @@
 import { useSearchParams } from 'react-router-dom'
-import { Tabs } from 'antd'
+import { Grid, Tabs } from 'antd'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import GlassCard from '../../components/ui/GlassCard'
@@ -25,6 +25,8 @@ export default function SettingsPage() {
   const canUsers = hasPerm(user, permissions, PERM.UsersManage)
   // 接管存量是业务动作，权限沿用主导航时期的 deployments:create
   const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  // 设置分区多达 11 个：桌面改左侧分区导航避免顶部拥挤，窄屏仍回退顶部标签
+  const screens = Grid.useBreakpoint()
 
   const tabs = [
     ...(canManage
@@ -70,7 +72,14 @@ export default function SettingsPage() {
     <div>
       <PageHeader title="系统设置" subtitle="通知、认证、流水线与访问控制" />
       <GlassCard>
-        <Tabs activeKey={activeKey} items={tabs} onChange={setTab} destroyOnHidden={false} />
+        <Tabs
+          className="ud-settings-tabs"
+          activeKey={activeKey}
+          items={tabs}
+          onChange={setTab}
+          destroyOnHidden={false}
+          tabPosition={screens.lg ? 'left' : 'top'}
+        />
       </GlassCard>
     </div>
   )

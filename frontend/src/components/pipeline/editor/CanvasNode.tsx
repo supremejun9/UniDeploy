@@ -112,7 +112,7 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
               ctx.addParallelSibling(data.nodeName)
             }}
           >
-            <PlusOutlined style={{ fontSize: 10 }} /> 并行
+            <PlusOutlined style={{ fontSize: 11 }} /> 并行
           </span>
         </>
       )}

@@ -207,12 +207,13 @@ export default function UserManagementPage() {
           <Select
             style={{ width: 140 }}
             allowClear
+            aria-label="按角色筛选"
             placeholder="按角色筛选"
             value={roleFilter}
             onChange={(v) => setRoleFilter(v)}
             options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
           />
-          <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching} />
+          <Button icon={<ReloadOutlined />} aria-label="刷新用户列表" onClick={() => refetch()} loading={isFetching} />
           <Button type="primary" icon={<UserAddOutlined />} onClick={openInvite}>
             邀请用户
           </Button>
@@ -221,6 +222,7 @@ export default function UserManagementPage() {
     >
       <Table<User>
         rowKey="id"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={users}
         loading={isFetching && !data}

@@ -147,6 +147,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
       <Table<ApplicationMember>
         rowKey="user_id"
         size="middle"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={members}
         loading={membersQuery.isFetching && !membersQuery.data}

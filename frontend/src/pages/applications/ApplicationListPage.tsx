@@ -156,7 +156,7 @@ export default function ApplicationListPage() {
   const renderLocations = (
     record: Application,
     pick: (l: DeploymentLocation) => string,
-    tagColor: (v: string) => string,
+    tagColor: (v: string, record: Application) => string,
   ) => {
     const locs = record.deployment_locations ?? []
     if (locs.length === 0) return <span style={{ color: ui.textTertiary }}>未部署</span>
@@ -164,7 +164,7 @@ export default function ApplicationListPage() {
     return (
       <Space size={4} wrap>
         {values.map((v) => (
-          <Tag key={v} color={tagColor(v)} style={{ marginInlineEnd: 0 }}>
+          <Tag key={v} color={tagColor(v, record)} style={{ marginInlineEnd: 0 }}>
             {v}
           </Tag>
         ))}
@@ -178,7 +178,13 @@ export default function ApplicationListPage() {
       dataIndex: 'deployment_locations',
       width: 110,
       responsive: ['md'],
-      render: (_, record) => renderLocations(record, (l) => l.environment_name, () => 'blue'),
+      // 生产环境以显式 is_production 标记渲染红色，非生产沿用蓝色
+      render: (_, record) =>
+        renderLocations(record, (l) => l.environment_name, (v) =>
+          (record.deployment_locations ?? []).some((l) => l.environment_name === v && l.is_production)
+            ? 'red'
+            : 'blue',
+        ),
     },
     {
       title: '命名空间',
@@ -321,6 +327,7 @@ export default function ApplicationListPage() {
         extra={
           <Space wrap>
             <Input.Search
+              aria-label="搜索应用"
               placeholder="搜索应用名称 / 仓库..."
               allowClear
               style={{ width: 220 }}
@@ -369,7 +376,7 @@ export default function ApplicationListPage() {
         {STATUS_TABS.map((tab) => {
           const active = params.status === tab.key
           const count = counts?.[tab.countKey]
-          const tone = tab.danger ? colors.error : colors.primary
+          const tone = tab.danger ? ui.errorText : colors.primary
           return (
             <Button
               key={tab.key}
@@ -384,7 +391,7 @@ export default function ApplicationListPage() {
                 background: active
                   ? (tab.danger ? hexToRgba(colors.error, 0.08) : alpha.primarySoftBg)
                   : undefined,
-                color: tab.danger ? colors.error : active ? tone : ui.textSecondary,
+                color: tab.danger ? ui.errorText : active ? tone : ui.textSecondary,
               }}
             >
               {tab.danger && (
@@ -551,9 +558,16 @@ function RuntimeDot({ app }: { app: Application }) {
           : `${l.ready_replicas}/${l.desired_replicas}`
       return `${l.environment_name} / ${l.namespace}：${state}`
     }) ?? []
+  // 状态不能只靠颜色表达：给读屏与键盘用户提供文本语义
+  const statusLabel = st === 'healthy' ? '健康' : st === 'unhealthy' ? '异常' : '未知'
   return (
     <Tooltip title={tip.length > 0 ? tip.map((t) => <div key={t}>{t}</div>) : '运行状态未知'}>
-      <span className={`app-status-dot is-${st}`} />
+      <span
+        className={`app-status-dot is-${st}`}
+        role="img"
+        tabIndex={0}
+        aria-label={`运行状态：${statusLabel}`}
+      />
     </Tooltip>
   )
 }
@@ -569,7 +583,7 @@ function ReadyCell({ app }: { app: Application }) {
         <span
           style={{
             ...monoText,
-            color: colors.error,
+            color: ui.errorText,
             fontWeight: 700,
             background: hexToRgba(colors.error, 0.08),
             padding: '2px 8px',
@@ -593,7 +607,7 @@ function ReadyCell({ app }: { app: Application }) {
       style={{
         ...monoText,
         fontWeight: 600,
-        color: rs.desired_replicas === 0 ? ui.textSecondary : colors.success,
+        color: rs.desired_replicas === 0 ? ui.textSecondary : ui.successText,
       }}
     >
       {text}

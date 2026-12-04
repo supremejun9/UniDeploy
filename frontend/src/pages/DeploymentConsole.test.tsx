@@ -258,7 +258,7 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(1, /v9\.9\.9/)
     await pickSelectOption(2, 'zh')
     expect(screen.queryByText('其他')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '🚀 发起部署' }))
+    await userEvent.click(screen.getByRole('button', { name: /发起部署/ }))
     await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1))
     expect(mockedCreate.mock.calls[0][0]).toEqual({
       application_id: 'gitops-app',
@@ -272,13 +272,13 @@ describe('DeploymentConsole 部署发起', () => {
   it('接管应用预填镜像链接可直接发布，切换应用清除镜像与环境', async () => {
     await withGitOpsApplication()
     renderConsole('/deployments?application=gitops-app&image=v9.9.9')
-    await waitFor(() => expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: /发起部署/ })).toBeEnabled())
     expect(screen.getAllByRole('combobox')).toHaveLength(3)
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app', 50, 'env-zh'))
     await pickSelectOption(0, 'order-service')
     // 切换普通应用后环境被清空，镜像列表不再按环境加载
     expect(mockedImages).not.toHaveBeenCalledWith('app-1', 50, 'env-zh')
-    expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /发起部署/ })).toBeDisabled()
     expect(mockedCreate).not.toHaveBeenCalled()
   })
 
@@ -287,7 +287,7 @@ describe('DeploymentConsole 部署发起', () => {
     mockedEnvs.mockResolvedValue([makeEnv('other', '其他', false)])
     renderConsole('/deployments?application=gitops-app&image=v9.9.9')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app', 50, 'env-zh'))
-    expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /发起部署/ })).toBeDisabled()
     expect(mockedCreate).not.toHaveBeenCalled()
   })
 
@@ -299,12 +299,12 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(2, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
     await pickSelectOption(1, /v9\.9\.9/)
-    expect(await screen.findByRole('button', { name: '🚀 发起部署' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: /发起部署/ })).toBeEnabled()
 
     // 切到 uat：镜像 tag 清空，需按新环境仓库重新选择
     await pickSelectOption(2, 'uat')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-uat'))
-    expect(screen.getByRole('button', { name: '🚀 发起部署' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /发起部署/ })).toBeDisabled()
     expect(mockedCreate).not.toHaveBeenCalled()
   })
 
@@ -318,8 +318,8 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(2, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
     await pickSelectOption(1, /v9\.9\.9/)
-    // antd Button 按钮文案「🚀 发起部署」为 accessible name
-    await user.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
+    // antd Button 按钮文案含「发起部署」，图标不影响按名称定位
+    await user.click(await screen.findByRole('button', { name: /发起部署/ }))
 
     await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1))
     // useMutation 的 mutationFn 会附加 react-query 执行上下文作为第二参数
@@ -342,7 +342,7 @@ describe('DeploymentConsole 部署发起', () => {
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-prod'))
     await pickSelectOption(1, /v9\.9\.9/)
 
-    await user.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
+    await user.click(await screen.findByRole('button', { name: /发起部署/ }))
 
     // 弹出确认框并展示关键信息，此时尚未发起部署
     expect(await screen.findByText('生产环境部署确认')).toBeInTheDocument()
@@ -405,7 +405,7 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(2, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
     await pickSelectOption(1, /v9\.9\.9/)
-    await userEvent.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
+    await userEvent.click(await screen.findByRole('button', { name: /发起部署/ }))
 
     // 首次提交 40901 → 弹差异确认 Modal（含 diff），未发起第二次请求
     expect(await screen.findByText('迁移首部署工作负载差异确认')).toBeInTheDocument()
@@ -452,7 +452,7 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(2, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
     await pickSelectOption(1, /v9\.9\.9/)
-    await userEvent.click(await screen.findByRole('button', { name: '🚀 发起部署' }))
+    await userEvent.click(await screen.findByRole('button', { name: /发起部署/ }))
     await screen.findByText('迁移首部署工作负载差异确认')
     await userEvent.click(screen.getByRole('button', { name: '取 消' }))
     await waitFor(() =>
@@ -479,7 +479,8 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole('/deployments?deployment=d1')
 
     expect(await screen.findByText('确认写入')).toBeInTheDocument()
-    expect(screen.getByText('发起部署')).toBeInTheDocument()
+    // 卡片标题与步骤条都含「发起部署」，这里只确认渲染存在即可
+    expect(screen.getAllByText('发起部署').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('ArgoCD 同步')).toBeInTheDocument()
     expect(screen.getByText('Pod 就绪')).toBeInTheDocument()
     // 关键信息网格（描述、ArgoCD 应用等独有字段）
@@ -489,8 +490,8 @@ describe('DeploymentConsole 部署发起', () => {
     expect(screen.getByText('Health: Degraded')).toBeInTheDocument()
     expect(screen.getByText('Sync: Unknown')).toBeInTheDocument()
     // 资源表快捷诊断按钮
-    expect(screen.getByRole('button', { name: '📄 查看日志' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '🕸 查看 Events' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /查看日志/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /查看 Events/ })).toBeInTheDocument()
   })
 
   it.each(['application_create', 'rollback_sync'] as const)('仅核验原发布的 %s 回执，不把旧健康冒认为本次成功', async (kind) => {
@@ -574,7 +575,7 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole('/deployments?deployment=d1')
 
     expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '📄 查看日志' }))
+    await userEvent.click(screen.getByRole('button', { name: /查看日志/ }))
     expect(await screen.findByText('部署诊断')).toBeInTheDocument()
     // 弹层内 Pod 下拉为第 4 个 combobox（前 3 个为表单应用/镜像/环境）
     await pickSelectOption(3, 'unideploy-abc')
@@ -606,7 +607,7 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole('/deployments?deployment=d1')
 
     expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '🕸 查看 Events' }))
+    await userEvent.click(screen.getByRole('button', { name: /查看 Events/ }))
     expect(await screen.findByText('部署诊断')).toBeInTheDocument()
     expect(screen.getByText('BackOff')).toBeInTheDocument()
     expect(screen.getByText('Back-off restarting failed container')).toBeInTheDocument()

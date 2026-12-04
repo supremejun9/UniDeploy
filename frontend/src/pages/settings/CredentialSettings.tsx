@@ -211,7 +211,7 @@ export default function CredentialSettingsPage() {
       }
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
+          <Button icon={<ReloadOutlined />} aria-label="刷新镜像凭证" onClick={() => listQuery.refetch()} loading={listQuery.isFetching} />
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -234,6 +234,7 @@ export default function CredentialSettingsPage() {
       <Table<RegistryCredential>
         rowKey="id"
         size="middle"
+        scroll={{ x: 'max-content' }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}
