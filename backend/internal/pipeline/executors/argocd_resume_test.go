@@ -42,7 +42,7 @@ func seedResumeDeployment(t *testing.T, db *gorm.DB, appID, envID, status, idemK
 }
 
 // resumeTaskContext 部署恢复节点上下文（ResumeRef / Attempt 可选注入）
-func resumeTaskContext(nodeRunID uuid.UUID, appName, envName string, resumeRef string, attempt int, setRef func(string)) *pipeline.TaskContext {
+func resumeTaskContext(nodeRunID uuid.UUID, appID, appName, envName string, resumeRef string, attempt int, setRef func(string)) *pipeline.TaskContext {
 	cfg := model.JSONMap{
 		"app_name":           appName,
 		"env_name":           envName,
@@ -51,6 +51,7 @@ func resumeTaskContext(nodeRunID uuid.UUID, appName, envName string, resumeRef s
 	tc := &pipeline.TaskContext{
 		RunID:          uuid.New(),
 		NodeRunID:      nodeRunID,
+		ApplicationID:  appID,
 		Node:           &model.PipelineNode{NodeName: "deploy", NodeType: "argocd_deploy", Config: cfg},
 		Variables:      map[string]string{"IMAGE_REF": "registry.example.com/ut/prodgate:v1.2.3"},
 		ResumeRef:      resumeRef,
@@ -116,7 +117,7 @@ func TestArgoCDResumeReusesOriginalRecord(t *testing.T) {
 			}
 
 			setRef := ""
-			tc := resumeTaskContext(uuid.New(), app.Name, env.Name, rec.ID, 0, func(ref string) { setRef = ref })
+			tc := resumeTaskContext(uuid.New(), app.ID, app.Name, env.Name, rec.ID, 0, func(ref string) { setRef = ref })
 			if c.flipTo != "" {
 				tc.Node.Config["wait_timeout_hours"] = "1"
 			}
@@ -149,7 +150,7 @@ func TestArgoCDResumeRejectsForeignRef(t *testing.T) {
 	rec := seedResumeDeployment(t, db, foreignApp.ID, foreignEnv.ID, model.DeploymentStatusSuccess, "")
 
 	e := newProdGateExecutor(db)
-	tc := resumeTaskContext(uuid.New(), app.Name, env.Name, rec.ID, 0, func(string) {})
+	tc := resumeTaskContext(uuid.New(), app.ID, app.Name, env.Name, rec.ID, 0, func(string) {})
 	err := e.Execute(context.Background(), tc)
 	if err == nil || !strings.Contains(err.Error(), "归属不符") {
 		t.Fatalf("跨归属引用应拒绝: %v", err)
@@ -170,7 +171,7 @@ func TestArgoCDCrashWindowFindsByIdempotencyKey(t *testing.T) {
 
 	e := newProdGateExecutor(db)
 	setRef := ""
-	tc := resumeTaskContext(nodeRunID, app.Name, env.Name, "", 0, func(ref string) { setRef = ref })
+	tc := resumeTaskContext(nodeRunID, app.ID, app.Name, env.Name, "", 0, func(ref string) { setRef = ref })
 	if err := e.Execute(context.Background(), tc); err != nil {
 		t.Fatalf("崩溃窗口恢复不应报错: %v", err)
 	}
@@ -189,7 +190,7 @@ func TestArgoCDCreatesWithIdempotencyKey(t *testing.T) {
 	nodeRunID := uuid.New()
 
 	e := newProdGateExecutor(db)
-	tc := resumeTaskContext(nodeRunID, app.Name, env.Name, "", 0, func(string) {})
+	tc := resumeTaskContext(nodeRunID, app.ID, app.Name, env.Name, "", 0, func(string) {})
 	tc.Node.Config["wait_timeout_hours"] = "1"
 	seedRunningDeployNode(t, db, app.ID, tc)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -217,7 +218,7 @@ func TestArgoCDAttemptChangesIdempotencyKey(t *testing.T) {
 		fmt.Sprintf("dag:%s:0", nodeRunID))
 
 	e := newProdGateExecutor(db)
-	tc := resumeTaskContext(nodeRunID, app.Name, env.Name, "", 1, func(string) {})
+	tc := resumeTaskContext(nodeRunID, app.ID, app.Name, env.Name, "", 1, func(string) {})
 	tc.Node.Config["wait_timeout_hours"] = "1"
 	seedRunningDeployNode(t, db, app.ID, tc)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -245,7 +246,7 @@ func TestArgoCDResumeAttemptStableAfterRestart(t *testing.T) {
 		fmt.Sprintf("dag:%s:0", nodeRunID))
 
 	e := newProdGateExecutor(db)
-	tc := resumeTaskContext(nodeRunID, app.Name, env.Name, "", 0, func(string) {})
+	tc := resumeTaskContext(nodeRunID, app.ID, app.Name, env.Name, "", 0, func(string) {})
 	if err := e.Execute(context.Background(), tc); err != nil {
 		t.Fatalf("恢复不应报错: %v", err)
 	}

@@ -111,6 +111,14 @@ func (e *ArgoCDDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskCon
 	if err != nil {
 		return fmt.Errorf("目标应用不存在: %s", appName)
 	}
+	// 节点配置中的 app_name 可被有编排权限的成员改写：部署必须限定在流水线
+	// 所属应用内，否则会以系统身份对任意应用产生部署副作用
+	if tc.ApplicationID == "" {
+		return fmt.Errorf("部署节点缺少流水线应用上下文，拒绝执行")
+	}
+	if app.ID != tc.ApplicationID {
+		return fmt.Errorf("部署节点目标应用 %s 不属于当前流水线，拒绝跨应用部署", appName)
+	}
 	env, err := e.envs.FindByName(ctx, envName)
 	if err != nil {
 		return fmt.Errorf("目标环境不存在: %s", envName)
