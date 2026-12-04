@@ -16,6 +16,25 @@ function cssVar(name: string): string {
   return m[1].trim()
 }
 
+function cssVarIn(block: string, name: string): string {
+  const m = block.match(new RegExp(`--${name}:\\s*([^;]+);`))
+  if (!m) throw new Error(`motion.css 暗色块缺少 --${name}`)
+  return m[1].trim()
+}
+
+/** WCAG 相对亮度与对比度：用于锁定语义文字在浅/暗底上的 AA 可读性 */
+function hexLuminance(hex: string): number {
+  const raw = hex.replace('#', '')
+  const channels = [0, 2, 4].map((i) => parseInt(raw.slice(i, i + 2), 16) / 255)
+  const linear = channels.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const [light, dark] = [hexLuminance(foreground), hexLuminance(background)].sort((a, b) => b - a)
+  return (light + 0.05) / (dark + 0.05)
+}
+
 describe('motion.css 与 tokens 漂移护栏', () => {
   it('色板变量与 tokens.colors 一致（大小写不敏感）', () => {
     expect(cssVar('ud-primary').toLowerCase()).toBe(colors.primary.toLowerCase())
@@ -61,8 +80,19 @@ describe('motion.css 与 tokens 漂移护栏', () => {
       'ud-bg-page', 'ud-page-gradient', 'ud-bg-subtle', 'ud-bg-faint', 'ud-border',
       'ud-text-primary', 'ud-text-secondary', 'ud-text-tertiary',
       'ud-glass-bg', 'ud-glass-border', 'ud-sidebar-start', 'ud-sidebar-selected',
+      'ud-warning-text', 'ud-accent-text',
     ]) {
       expect(dark).toContain(`--${name}:`)
+    }
+  })
+
+  it('语义文字在浅色/暗色底上均满足 WCAG AA（4.5:1）', () => {
+    const dark = css.slice(css.indexOf(":root[data-theme='dark']"))
+    const lightBg = cssVar('ud-bg-page')
+    const darkBg = cssVarIn(dark, 'ud-bg-page')
+    for (const name of ['ud-danger-text', 'ud-warning-text', 'ud-accent-text', 'ud-info-text', 'ud-text-secondary']) {
+      expect(contrastRatio(cssVar(name), lightBg)).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(cssVarIn(dark, name), darkBg)).toBeGreaterThanOrEqual(4.5)
     }
   })
 })

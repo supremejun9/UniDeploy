@@ -17,6 +17,11 @@
   --ud-error: #e11d48;
   /* 危险/错误文字：浅色用 rose-700（白底 AA），暗色换 rose-400（深底 AA）；语义底色仍用 --ud-error */
   --ud-danger-text: #be123c;
+  /* 语义文字色：浅色取深一档保证白底可读，暗色在 dark 块换成浅色 */
+  --ud-warning-text: #b45309;
+  --ud-accent-text: #7c3aed;
+  /* 品牌面板上的文字/图标：登录页渐变底固定为深色，两种主题都保持白色 */
+  --ud-on-brand: #ffffff;
   --ud-neutral: #64748b;
   --ud-sidebar-start: #ffffff;
   --ud-sidebar-end: #ffffff;
@@ -74,6 +79,8 @@
   --ud-info-border: rgba(59, 130, 246, 0.3);
   --ud-info-text: #93c5fd;
   --ud-danger-text: #fb7185;
+  --ud-warning-text: #fcd34d;
+  --ud-accent-text: #c4b5fd;
   --ud-neutral: #a3a3a3;
   /* 侧边栏：中性灰，选中态蓝点缀 */
   --ud-sidebar-start: #121212;

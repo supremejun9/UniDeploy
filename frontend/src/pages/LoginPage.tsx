@@ -76,7 +76,7 @@ export default function LoginPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <span className="ud-brand-mark">U</span>
           <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
-            <span style={{ fontWeight: 700, color: '#fff', letterSpacing: 1 }}>UniDeploy</span>
+            <span style={{ fontWeight: 700, color: 'var(--ud-on-brand)', letterSpacing: 1 }}>UniDeploy</span>
             <span
               style={{
                 fontSize: 10,

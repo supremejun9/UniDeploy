@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach, beforeAll } from 'vitest'
+import { describe, expect, it, vi, beforeEach, beforeAll, afterEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
@@ -72,23 +72,30 @@ beforeEach(() => {
   useAuthStore.getState().setPermissions(['applications:view', 'applications:delete'])
 })
 
-// 全局 stub 的 matchMedia 恒为 false，responsive 列（md/lg 断点）会被隐藏；
-// 此处按 min-width 命中规则覆盖，保证 md/lg 列（含资源限制列 LimitsCell）正常渲染
-beforeAll(() => {
+// antd v5 响应式断点只使用 min-width（xs 用 max-width）；按视口宽度真值模拟，
+// 保证 md/lg 列（含资源限制列 LimitsCell）在桌面宽度下正常渲染
+function installMatchMedia(width: number) {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
-    value: (query: string) => ({
-      matches: /min-width:\s*(576|768|992)px/.test(query),
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
+    value: (query: string) => {
+      const min = query.match(/min-width:\s*(\d+(?:\.\d+)?)px/)
+      const max = query.match(/max-width:\s*(\d+(?:\.\d+)?)px/)
+      const matches = (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]))
+      return {
+        matches,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }
+    },
   })
-})
+}
+
+beforeAll(() => installMatchMedia(1440))
 
 // 同名应用可部署在多个环境/命名空间：列展示为多值 Tag，未部署占位
 describe('应用列表部署环境与命名空间列', () => {
@@ -149,6 +156,27 @@ describe('应用列表部署环境与命名空间列', () => {
         expect.objectContaining({ namespace: 'ns-takeover', page: 1 }),
       ),
     )
+  })
+
+  it('选中环境后环境下拉仍保留其他环境选项（仅命名空间级联）', async () => {
+    vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    renderPage()
+    const user = userEvent.setup()
+    const envCombobox = screen.getByRole('combobox', { name: '按环境筛选' })
+    fireEvent.mouseDown(envCombobox)
+    const prod = (await screen.findAllByText('prod')).find((el) =>
+      el.className.includes('ant-select-item-option-content'),
+    )
+    await user.click(prod!)
+    await waitFor(() => expect(listDeploymentLocationOptions).toHaveBeenLastCalledWith('env-2'))
+    // 重新展开：选项源应为后端返回的全量环境，不能塌缩成只剩当前选中项
+    fireEvent.mouseDown(envCombobox)
+    await waitFor(() => {
+      const labels = [...document.querySelectorAll('.ant-select-item-option-content')].map(
+        (el) => el.textContent,
+      )
+      expect(labels).toEqual(expect.arrayContaining(['dev', 'prod']))
+    })
   })
 })
 
@@ -503,5 +531,28 @@ describe('新建应用权限门控', () => {
     vi.mocked(listApplications).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
     renderPage()
     expect((await screen.findAllByText('新建应用')).length).toBeGreaterThanOrEqual(1)
+  })
+})
+
+// P2-8 回归：桌面三档宽度下操作列常驻可见（fixed right），低优列按断点渲染
+describe.each([1280, 1440, 1680])('应用列表响应式 %ipx', (width) => {
+  afterEach(() => installMatchMedia(1440))
+
+  it('操作列固定右侧，md/lg 列可见', async () => {
+    installMatchMedia(width)
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ id: 'a1', name: 'app-a' })],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    renderPage()
+    expect(await screen.findByText('app-a')).toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    const action = headers.find((h) => h.textContent?.includes('操作'))
+    expect(action).toBeTruthy()
+    expect(action!.className).toContain('ant-table-cell-fix-right')
+    expect(headers.some((h) => h.textContent?.includes('创建人'))).toBe(true)
+    expect(headers.some((h) => h.textContent?.includes('资源限制'))).toBe(true)
   })
 })
