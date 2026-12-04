@@ -104,4 +104,48 @@ describe('ExpectedVsActualCard', () => {
     expect(screen.getByText('集群读取')).toBeInTheDocument()
     expect(screen.getByText('读取失败')).toBeInTheDocument()
   })
+
+  it('对比表使用固定布局，长镜像串不得撑开列宽（回归：表格溢出视口）', () => {
+    const app = { default_replicas: 1 } as Application
+    const rows: ApplicationRuntimeConfig[] = [
+      {
+        environment_id: 'env-1',
+        environment_name: 'dev',
+        namespace: 'demo',
+        desired_replicas: 1,
+        ready_replicas: 1,
+        containers: [{ name: 'demo', cpu_limit: '500m', memory_limit: '1Gi' }],
+        not_found: false,
+      },
+    ]
+    const longImage =
+      'zh-harbor.dev.bitv-ex.com/uat/kr-fe-pro-beta:BITV_TEST_WITHDRAW_1-3-aaaaaaaaaaaaaaaaaaaa'
+    render(
+      <ExpectedVsActualCard
+        app={app}
+        rows={rows}
+        latestDeployment={{ image_tag: 'v1' } as DeploymentRecord}
+        pods={[
+          {
+            name: 'demo-0',
+            namespace: 'demo',
+            environment: 'dev',
+            status: 'Running',
+            node: 'node-1',
+            restarts: 0,
+            created_at: '2026-12-04T00:00:00Z',
+            containers: [{ name: 'demo', image: longImage, ready: true, restarts: 0, state: 'Running' }],
+          },
+        ]}
+        expectedConfig={null}
+        loading={false}
+        updatedAt={0}
+      />,
+    )
+    // table-layout 必须为 fixed：auto 布局下 nowrap 长串会把整卡推出容器/视口
+    const table = document.querySelector('.ud-overview-col table, table')
+    expect(table).not.toBeNull()
+    expect((table as HTMLElement).style.tableLayout).toBe('fixed')
+    expect(screen.getByText(longImage)).toBeInTheDocument()
+  })
 })
