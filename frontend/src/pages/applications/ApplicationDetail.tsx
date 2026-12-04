@@ -21,7 +21,7 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
-import { alpha, colors, hexToRgba, ui } from '../../theme/tokens'
+import { alpha, colors, ui } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import {
@@ -30,8 +30,8 @@ import {
 } from '../../utils/applicationBinding'
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
-import { EnvironmentOutlined } from '@ant-design/icons'
 import { useAuthStore } from '../../stores/authStore'
+import { Tooltip } from 'antd'
 
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -329,16 +329,14 @@ export default function ApplicationDetailPage() {
 
   // 环境选项卡状态小标签：当前接管环境标「已接管」、其余已绑定环境标「已毕业」（毕业绑定保留在 gitops），普通应用不标
   const takeoverActive = app?.takeover?.status === 'registered'
-  const envTagOf = (envId: string): { text: string; color: string; bg: string } | null => {
+  const envTagOf = (envId: string): string | null => {
     if (!takeoverActive) return null
-    if (app?.takeover?.environment_id === envId)
-      // 使用主题令牌：暗色下自动换成深底浅字，避免固定浅灰底形成亮色胶囊
-      return { text: '已接管', color: ui.textSecondary, bg: ui.subtleBg }
+    if (app?.takeover?.environment_id === envId) return '已接管'
     if (
       app?.gitops?.environment_id === envId ||
       app?.gitops_bindings?.some((b) => b.environment_id === envId)
     )
-      return { text: '已毕业', color: ui.successText, bg: hexToRgba(colors.success, 0.08) }
+      return '已毕业'
     return null
   }
 
@@ -398,62 +396,42 @@ export default function ApplicationDetailPage() {
         syncing={syncMutation.isPending}
         syncDisabled={syncDisabled}
       />
-      {/* 环境下划线选项卡（原型对齐）：环境域按环境隔离，右侧提示共享范围 */}
+      {/* 环境胶囊选项卡（方案2）：胶囊分段 + 运行状态灯，右侧提示共享范围 */}
       {envTabs.length > 0 && (
-        <div
-          role="tablist"
-          aria-label="应用环境"
-          style={{
-            display: 'flex',
-            gap: 4,
-            marginBottom: 4,
-            alignItems: 'center',
-          }}
-        >
-          {envTabs.map((e) => {
-            const active = e.id === activeEnvId
-            const tag = envTagOf(e.id)
-            return (
-              <button
-                key={e.id}
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSwitchEnv(e.id)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '10px 16px',
-                  border: 'none',
-                  borderBottom: `2px solid ${active ? colors.primary : 'transparent'}`,
-                  background: 'transparent',
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  fontWeight: active ? 600 : 500,
-                  color: active ? colors.primary : ui.textSecondary,
-                }}
-              >
-                <span aria-hidden="true"><EnvironmentOutlined style={{ fontSize: 13 }} /></span>
-                {e.name}
-                {tag && (
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      fontSize: 11,
-                      lineHeight: '18px',
-                      padding: '0 8px',
-                      borderRadius: 999,
-                      background: tag.bg,
-                      color: tag.color,
-                      fontWeight: 400,
-                    }}
+        <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12 }}>
+          <div role="tablist" aria-label="应用环境" className="ud-env-seg">
+            {envTabs.map((e) => {
+              const active = e.id === activeEnvId
+              const tag = envTagOf(e.id)
+              const rows = (runtimeQuery.data ?? []).filter((r) => r.environment_id === e.id)
+              const health = envTabHealth(rows)
+              // 生产环境显式标记：琥珀「生产」角标（选中态白字），不再依赖颜色区分
+              const production = app?.deployment_locations?.some(
+                (l) => l.environment_id === e.id && l.is_production,
+              )
+              return (
+                <Tooltip key={e.id} title={health.tip.map((t) => <div key={t}>{t}</div>)} placement="topLeft">
+                  <button
+                    role="tab"
+                    aria-selected={active}
+                    aria-label={`${e.name}${production ? '（生产）' : ''}：${health.tip.join('；')}`}
+                    onClick={() => onSwitchEnv(e.id)}
+                    className={active ? 'ud-env-seg-item is-active' : 'ud-env-seg-item'}
                   >
-                    {tag.text}
-                  </span>
-                )}
-              </button>
-            )
-          })}
+                    <span className={`ud-env-seg-dot is-${health.state}`} aria-hidden="true" />
+                    {production && <span className="ud-env-seg-prod" aria-hidden="true">生产</span>}
+                    {e.name}
+                    {health.replicas && <span className="ud-env-seg-replicas">{health.replicas}</span>}
+                    {tag && (
+                      <span aria-hidden="true" className="ud-env-seg-prod is-neutral">
+                        {tag}
+                      </span>
+                    )}
+                  </button>
+                </Tooltip>
+              )
+            })}
+          </div>
           <span style={{ marginLeft: 'auto', fontSize: 12, color: ui.textTertiary, paddingRight: 8 }}>
             环境独立：部署历史 / 流水线 / 构建配置 / 部署配置 / Pods / GitOps 按环境隔离
           </span>
@@ -587,6 +565,41 @@ interface TabItemsInput {
   onDeployDraftDirtyChange: (dirty: boolean) => void
   /** 构建配置面板脏状态上抛：切换环境/tab 前确认 */
   onBuildDraftDirtyChange: (dirty: boolean) => void
+}
+
+// 环境胶囊健康汇总：该环境多条命名空间运行行取最差状态
+// （error > degraded > undeployed > ok，无运行行 unknown）；tip 逐命名空间展开副本明细
+type EnvTabHealth = {
+  state: 'ok' | 'degraded' | 'error' | 'undeployed' | 'unknown'
+  tip: string[]
+  replicas?: string
+}
+
+function envTabHealth(rows: ApplicationRuntimeConfig[]): EnvTabHealth {
+  if (rows.length === 0) return { state: 'unknown', tip: ['暂无运行数据'] }
+  let state: EnvTabHealth['state'] = 'ok'
+  let ready = 0
+  let desired = 0
+  let hasDeployed = false
+  const tip: string[] = []
+  for (const r of rows) {
+    if (r.error) {
+      state = 'error'
+      tip.push(`${r.namespace}：读取失败：${r.error}`)
+      continue
+    }
+    if (r.not_found) {
+      if (state === 'ok') state = 'undeployed'
+      tip.push(`${r.namespace}：未部署`)
+      continue
+    }
+    hasDeployed = true
+    if (r.ready_replicas < r.desired_replicas && state !== 'error') state = 'degraded'
+    ready += r.ready_replicas
+    desired += r.desired_replicas
+    tip.push(`${r.namespace}：${r.ready_replicas}/${r.desired_replicas}`)
+  }
+  return { state, tip, replicas: hasDeployed ? `${ready}/${desired}` : undefined }
 }
 
 // 应用级共享小徽标：标注该 tab 不随环境选项卡切换

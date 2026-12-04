@@ -971,6 +971,102 @@ body {
   }
 }
 
+/* 应用详情页环境胶囊选项卡：Segmented 风格 + 运行状态灯（全用主题令牌，暗色自适应） */
+.ud-env-seg {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--ud-bg-subtle);
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.ud-env-seg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  padding: 7px 16px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ud-text-secondary);
+  cursor: pointer;
+  transition:
+    background var(--ud-dur-fast) var(--ud-easing),
+    color var(--ud-dur-fast) var(--ud-easing);
+}
+
+.ud-env-seg-item:hover:not(.is-active) {
+  background: color-mix(in srgb, var(--ud-text-primary) 5%, transparent);
+  color: var(--ud-text-secondary-hover);
+}
+
+.ud-env-seg-item.is-active {
+  background: var(--ud-primary);
+  color: var(--ud-on-brand);
+  font-weight: 600;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--ud-primary) 35%, transparent);
+}
+
+.ud-env-seg-item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ud-primary) 70%, transparent);
+  outline-offset: 1px;
+}
+
+.ud-env-seg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.ud-env-seg-dot.is-ok {
+  background: var(--ud-success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ud-success) 18%, transparent);
+}
+
+.ud-env-seg-dot.is-degraded,
+.ud-env-seg-dot.is-error {
+  background: var(--ud-error);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ud-error) 18%, transparent);
+}
+
+.ud-env-seg-dot.is-undeployed,
+.ud-env-seg-dot.is-unknown {
+  background: var(--ud-text-tertiary);
+}
+
+.ud-env-seg-replicas {
+  font-size: 11.5px;
+  font-weight: 400;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 胶囊内角标：「生产」琥珀 / 接管状态中性；选中态反白保证蓝底可读 */
+.ud-env-seg-prod {
+  font-size: 10.5px;
+  line-height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ud-warning) 14%, transparent);
+  color: var(--ud-warning-text);
+  font-weight: 500;
+}
+
+.ud-env-seg-prod.is-neutral {
+  background: color-mix(in srgb, var(--ud-text-primary) 8%, transparent);
+  color: var(--ud-text-secondary);
+  font-weight: 400;
+}
+
+.ud-env-seg-item.is-active .ud-env-seg-prod {
+  background: rgba(255, 255, 255, 0.22);
+  color: var(--ud-on-brand);
+}
+
+
 /* 应用列表异常行悬停加深（常态背景复用 .ud-row-bad） */
 .ant-table .ud-row-bad:hover > td {
   background: color-mix(in srgb, var(--ud-error) 12%, var(--ud-mix-base));
