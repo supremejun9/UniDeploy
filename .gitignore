@@ -56,3 +56,9 @@ frontend/coverage/
 
 # 备份演练产物（dump 文件不入库）
 backups/
+
+# 本地临时产物：原型预览 HTML、会话笔记、误跑工具的测试结果、Trae 共享缓存
+docs/preview/
+debug-sse-disconnect.md
+test-results/
+.trae-html-share-packages/
