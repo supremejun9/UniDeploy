@@ -486,7 +486,8 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	if pipeline.Provider == model.PipelineProviderDAG {
 		return s.startDAGBuild(ctx, pipeline, paramOverrides, triggeredBy)
 	}
-	if _, err := s.apps.FindByID(ctx, pipeline.ApplicationID); err != nil {
+	app, err := s.apps.FindByID(ctx, pipeline.ApplicationID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -510,12 +511,13 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	}
 	now := time.Now()
 	run := &model.PipelineRun{
-		PipelineID:  pipeline.ID,
-		Status:      model.PipelineRunStatusPending,
-		Provider:    pipeline.Provider,
-		TriggeredBy: triggeredBy,
-		Parameters:  merged,
-		StartedAt:   &now,
+		PipelineID:      pipeline.ID,
+		ApplicationName: app.Name,
+		Status:          model.PipelineRunStatusPending,
+		Provider:        pipeline.Provider,
+		TriggeredBy:     triggeredBy,
+		Parameters:      merged,
+		StartedAt:       &now,
 	}
 	// 先落库（pending）再触发引擎：本地创建失败时引擎侧未被触发，
 	// 不会产生「引擎已构建但平台无记录」的构建孤儿；
@@ -593,7 +595,8 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 	if s.dagEngine == nil {
 		return nil, errx.ServiceUnavailable("DAG 调度引擎未就绪")
 	}
-	if _, err := s.apps.FindByID(ctx, dag.ApplicationID); err != nil {
+	app, err := s.apps.FindByID(ctx, dag.ApplicationID)
+	if err != nil {
 		return nil, err
 	}
 	defs, err := s.pipelines.FindNodesByPipeline(ctx, dag.ID)
@@ -621,12 +624,13 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 	}
 	now := time.Now()
 	run := &model.PipelineRun{
-		PipelineID:  dag.ID,
-		Status:      model.PipelineRunStatusPending,
-		Provider:    model.PipelineProviderDAG,
-		TriggeredBy: triggeredBy,
-		Parameters:  merged,
-		StartedAt:   &now,
+		PipelineID:      dag.ID,
+		ApplicationName: app.Name,
+		Status:          model.PipelineRunStatusPending,
+		Provider:        model.PipelineProviderDAG,
+		TriggeredBy:     triggeredBy,
+		Parameters:      merged,
+		StartedAt:       &now,
 	}
 	if err := s.pipelines.CreateRun(ctx, run); err != nil {
 		return nil, err

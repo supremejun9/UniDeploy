@@ -134,3 +134,40 @@ func TestRetryDAGRunRunningRejected(t *testing.T) {
 		t.Fatal("运行中重试应报错")
 	}
 }
+
+// DAG 触发同样写入应用名快照：应用删除后运行详情仍能展示所属应用
+func TestTriggerDAGBuildSnapshotsApplicationName(t *testing.T) {
+	repo, saveSvc, pipeline := seedNodesFixture(t)
+	db := testServiceDB(t)
+	ctx := context.Background()
+	if _, err := saveSvc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 120),
+	}, ""); err != nil {
+		t.Fatalf("保存编排失败: %v", err)
+	}
+	if err := db.Model(&model.Pipeline{}).Where("id = ?", pipeline.ID).
+		Update("provider", model.PipelineProviderDAG).Error; err != nil {
+		t.Fatalf("切换 DAG 引擎失败: %v", err)
+	}
+	appRepo := repository.NewApplicationRepository(db)
+	app, err := appRepo.FindByID(ctx, pipeline.ApplicationID)
+	if err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	svc := NewPipelineService(appRepo, repo, nil)
+	engine := &fakeDAGEngine{runCalled: make(chan struct{}, 1)}
+	svc.SetDAGEngine(engine)
+
+	run, err := svc.TriggerBuild(ctx, pipeline.ID, nil, "ut")
+	if err != nil {
+		t.Fatalf("触发 DAG 构建失败: %v", err)
+	}
+	if run.ApplicationName != app.Name {
+		t.Fatalf("运行应带应用名快照 %q，实际 %q", app.Name, run.ApplicationName)
+	}
+	select {
+	case <-engine.runCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("引擎 Run 未被调用")
+	}
+}

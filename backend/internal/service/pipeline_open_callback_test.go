@@ -228,7 +228,7 @@ func (f *fakePipelineProvider) setTerminal(buildID int, status string, log strin
 func TestPipelineServiceWithInjectedProvider(t *testing.T) {
 	db := testServiceDB(t)
 	repo := repository.NewPipelineRepository(db)
-	_, pipeline := seedPipelineFixture(t, db, model.ParamMap{"BRANCH": "main"})
+	app, pipeline := seedPipelineFixture(t, db, model.ParamMap{"BRANCH": "main"})
 
 	fake := newFakePipelineProvider()
 	svc := NewPipelineService(repository.NewApplicationRepository(db), repo, fake)
@@ -247,6 +247,17 @@ func TestPipelineServiceWithInjectedProvider(t *testing.T) {
 	}
 	if run.JenkinsBuildID == 0 {
 		t.Fatal("触发成功后应回填构建号")
+	}
+	// 应用名快照：应用删除后历史构建记录仍可展示归属应用
+	if run.ApplicationName != app.Name {
+		t.Fatalf("运行应带应用名快照 %q，实际 %q", app.Name, run.ApplicationName)
+	}
+	stored, err := repo.FindRunByID(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("读取运行记录失败: %v", err)
+	}
+	if stored.ApplicationName != app.Name {
+		t.Fatalf("落库的应用名快照应为 %q，实际 %q", app.Name, stored.ApplicationName)
 	}
 
 	// 状态刷新：引擎 RUNNING → running；SUCCESS → success

@@ -439,9 +439,12 @@ func (f *FailureDetail) FormatLines(runID string, jobName string) []string {
 }
 
 type PipelineRun struct {
-	ID             string `gorm:"primaryKey;type:uuid" json:"id"`
-	PipelineID     string `gorm:"column:pipeline_id;type:uuid;not null;index" json:"pipeline_id"`
-	JenkinsBuildID int    `gorm:"column:jenkins_build_id;default:0" json:"jenkins_build_id"`
+	ID         string `gorm:"primaryKey;type:uuid" json:"id"`
+	PipelineID string `gorm:"column:pipeline_id;type:uuid;not null;index" json:"pipeline_id"`
+	// ApplicationName 触发时的应用名快照：应用/流水线删除后历史构建仍可读；
+	// 迁移前旧记录由 migrations/0069 按现存应用回填
+	ApplicationName string `gorm:"column:application_name;size:255;not null;default:''" json:"application_name"`
+	JenkinsBuildID  int    `gorm:"column:jenkins_build_id;default:0" json:"jenkins_build_id"`
 	// Provider 触发时的引擎快照：引擎切换后历史记录仍按原引擎解释（回看日志、恢复轮询）
 	Provider string `gorm:"column:provider;size:20;not null;default:jenkins" json:"provider"`
 	// ExternalRef 引擎侧外部引用：native 存 namespace/job-name，jenkins 为空串
