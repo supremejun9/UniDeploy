@@ -56,7 +56,15 @@ export default function DeploymentReleaseList({
             environmentId ? '当前环境还没有部署记录' : '该应用还没有部署记录'
           } />
         ) : (
-          <div className="ud-deploy-list">
+          <div className="ud-deploy-table" role="table" aria-label="部署历史">
+            <div className="ud-deploy-thead" role="row">
+              <span role="columnheader">版本</span>
+              <span role="columnheader">状态</span>
+              <span role="columnheader">环境 / 命名空间</span>
+              <span role="columnheader">操作人</span>
+              <span role="columnheader">时间 · 耗时</span>
+              <span role="columnheader">操作</span>
+            </div>
             {records.map((r) => (
               <DeploymentRecordCard
                 key={r.id}

@@ -96,6 +96,23 @@ describe('PipelineConsolePage', () => {
     expect(screen.getAllByText('#12').length).toBeGreaterThanOrEqual(2)
   })
 
+  it('应用已删除时回退展示应用名快照', async () => {
+    mockedRuns.mockResolvedValue({
+      items: [
+        makeRun({
+          pipeline: null,
+          application_name: 'legacy-app',
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    renderPage()
+    expect(await screen.findByText('legacy-app')).toBeInTheDocument()
+    expect(screen.queryByText(/已删除应用/)).not.toBeInTheDocument()
+  })
+
   it('URL status 参数透传给列表接口', async () => {
     mockedRuns.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
     renderPage('/pipelines?status=running')

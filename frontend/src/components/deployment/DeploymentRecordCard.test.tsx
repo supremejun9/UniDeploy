@@ -45,4 +45,20 @@ describe('DeploymentRecordCard 诊断入口（P4）', () => {
     renderCard()
     expect(screen.queryByRole('button', { name: /诊断/ })).toBeNull()
   })
+
+  it('成功记录操作收进更多菜单，包含详情与回滚', async () => {
+    const user = (await import('@testing-library/user-event')).default.setup()
+    renderCard({ record: { ...record, status: 'success' } })
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: /查看部署详情/ })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /回滚到此版本/ })).toBeInTheDocument()
+  })
+
+  it('排队等非成功非失败记录不提供回滚入口', async () => {
+    const user = (await import('@testing-library/user-event')).default.setup()
+    renderCard({ record: { ...record, status: 'running' } })
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: /查看部署详情/ })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /回滚到此版本/ })).toBeNull()
+  })
 })

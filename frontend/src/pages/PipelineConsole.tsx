@@ -8,7 +8,7 @@ import {
   ReloadOutlined,
   RocketOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Pagination, Select, Skeleton, Table, Tag } from 'antd'
+import { Alert, Button, Modal, Pagination, Segmented, Select, Skeleton, Table, Tag, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listApplicationOptions } from '../api/applications'
@@ -33,6 +33,17 @@ const pageSize = 20
 const statusOptions = Object.entries(BUILD_STATUS_TEXT).map(([value, label]) => ({ label, value }))
 const isActive = (r: PipelineRun) => r.status === 'pending' || r.status === 'running'
 
+type RecordView = 'table' | 'cards'
+const RECORD_VIEW_KEY = 'unideploy-records-view'
+
+function readRecordView(): RecordView {
+  try {
+    return localStorage.getItem(RECORD_VIEW_KEY) === 'cards' ? 'cards' : 'table'
+  } catch {
+    return 'table'
+  }
+}
+
 function BuildReference({ run }: { run: PipelineRun }) {
   const provider = run.provider === 'native' ? 'Native' : run.provider === 'dag' ? 'DAG' : 'Jenkins'
   return (
@@ -48,6 +59,16 @@ function BuildReference({ run }: { run: PipelineRun }) {
 export default function PipelineConsolePage({ embedded = false }: { embedded?: boolean } = {}) {
   const navigate = useNavigate()
   const compact = useIsMobile(1199)
+  const [view, setView] = useState<RecordView>(readRecordView)
+  const cards = compact || view === 'cards'
+  const changeView = (next: RecordView) => {
+    setView(next)
+    try {
+      localStorage.setItem(RECORD_VIEW_KEY, next)
+    } catch {
+      // 隐私模式下写入失败不影响本次切换
+    }
+  }
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
@@ -58,6 +79,17 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const applicationId = filters.get('application_id') || undefined
   const page = pageParam(filters, 'page', 1)
   const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
+  const [reasonDetail, setReasonDetail] = useState<string | null>(null)
+  // 失败原因可能很长：点击打开全文弹层，移动端也可读，并支持一键复制
+  const copyReason = async () => {
+    if (!reasonDetail) return
+    try {
+      await navigator.clipboard.writeText(reasonDetail)
+      message.success('已复制失败原因')
+    } catch {
+      message.error('复制失败，请手动选择文本')
+    }
+  }
   const update = (patch: Parameters<typeof updateRecordFilters>[2]) => {
     const next = updateRecordFilters(params, 'builds', patch, embedded)
     if (next.toString() !== params.toString()) setParams(next)
@@ -103,7 +135,11 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const items = runs.data?.items ?? []
   const getAppName = (run: PipelineRun) => {
     const id = run.pipeline?.application_id
-    return run.pipeline?.application?.name || (id && appNameById.get(id)) || '未知应用'
+    // 优先实时名称；应用已删除时回退到触发时的快照（后端 application_name）
+    const name = run.pipeline?.application?.name || run.application_name || (id && appNameById.get(id))
+    if (name) return name
+    // 有 ID 但名称缺失：应用已被删除，给出可定位的短 ID，而不是笼统的「未知应用」
+    return id ? `已删除应用 · ${id.slice(0, 8)}` : '未知应用'
   }
   const renderActions = (run: PipelineRun) => {
     const appId = run.pipeline?.application_id
@@ -155,7 +191,14 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
         <div className="ud-build-app">
           <strong>{getAppName(run)}</strong>
           {run.status === 'failed' && run.failure_detail?.summary && (
-            <span title={run.failure_detail.summary}>{run.failure_detail.summary}</span>
+            <button
+              type="button"
+              className="ud-reason-btn"
+              title={`${run.failure_detail.summary}（点击查看全文）`}
+              onClick={() => setReasonDetail(run.failure_detail!.summary!)}
+            >
+              {run.failure_detail.summary}
+            </button>
           )}
         </div>
       ),
@@ -226,6 +269,17 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             options={statusOptions}
             onChange={(value) => update({ status: value, page: undefined })}
           />
+          {!compact && (
+            <Segmented
+              aria-label="记录视图"
+              value={view}
+              onChange={(v) => changeView(v as RecordView)}
+              options={[
+                { label: '卡片', value: 'cards' },
+                { label: '表格', value: 'table' },
+              ]}
+            />
+          )}
           {createdAfter && (
             <Button
               onClick={() => update({ created_after: undefined, page: undefined })}
@@ -283,7 +337,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           />
         ) : loading ? (
           <Skeleton active title={false} paragraph={{ rows: 4 }} />
-        ) : compact ? (
+        ) : cards ? (
           items.length === 0 ? (
             empty
           ) : (
@@ -303,8 +357,15 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                     )}
                   </div>
                   {run.status === 'failed' && run.failure_detail?.summary && (
-                    <div className="ud-deploy-reason" title={run.failure_detail.summary}>
-                      {run.failure_detail.summary}
+                    <div className="ud-deploy-reason">
+                      <button
+                        type="button"
+                        className="ud-reason-btn"
+                        title={`${run.failure_detail.summary}（点击查看全文）`}
+                        onClick={() => setReasonDetail(run.failure_detail!.summary!)}
+                      >
+                        {run.failure_detail.summary}
+                      </button>
                     </div>
                   )}
                   {renderActions(run)}
@@ -344,6 +405,22 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           onRunUpdate={() => void runs.refetch()}
         />
       )}
+      <Modal
+        open={!!reasonDetail}
+        title="失败原因"
+        width={560}
+        onCancel={() => setReasonDetail(null)}
+        footer={[
+          <Button key="copy" onClick={copyReason}>
+            复制
+          </Button>,
+          <Button key="close" type="primary" onClick={() => setReasonDetail(null)}>
+            关闭
+          </Button>,
+        ]}
+      >
+        <p className="ud-reason-full">{reasonDetail}</p>
+      </Modal>
     </div>
   )
 }
