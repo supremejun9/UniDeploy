@@ -60,6 +60,7 @@ export default function BaseImageSettingsPage() {
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['base-images'] })
 
   const saveMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: async (values: BaseImageFormValues) => {
       const payload = {
         name: values.name.trim(),

@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { echarts, ensureUdChartTheme } from '../theme/echartsTheme'
+import { echarts, ensureUdChartTheme, chartThemeName } from '../theme/echartsTheme'
+import type { ChartThemeMode } from '../theme/echartsTheme'
 import {
   AlertOutlined,
+  ArrowRightOutlined,
   BarChartOutlined,
   BuildOutlined,
   CheckCircleOutlined,
@@ -37,6 +39,7 @@ import {
 } from '../api/dashboard'
 import { listDeployments } from '../api/deployments'
 import { useAuthStore } from '../stores/authStore'
+import { useThemeStore } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import ResourceUsageCard from '../components/dashboard/ResourceUsageCard'
 import { formatDuration } from '../utils/format'
@@ -48,7 +51,7 @@ import Reveal from '../components/ui/Reveal'
 import StatusPill from '../components/ui/StatusPill'
 import type { PillTone } from '../components/ui/StatusPill'
 import { ACTIVITY_STATUS_META } from '../components/ui/statusMeta'
-import { colors } from '../theme/tokens'
+import { chartTheme, colors } from '../theme/tokens'
 import type {
   DashboardActivity,
   DashboardOverview,
@@ -115,17 +118,34 @@ export default function DashboardPage() {
     refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
   })
 
-  const refreshAll = () => {
-    void overviewQuery.refetch()
-    void trendsQuery.refetch()
-    void environmentsQuery.refetch()
-    void activityQuery.refetch()
-    void resourcesQuery.refetch()
-    void doraQuery.refetch()
+  const [manualRefreshing, setManualRefreshing] = useState(false)
+  const refreshAll = async () => {
+    setManualRefreshing(true)
+    try {
+      await Promise.all([
+        overviewQuery.refetch(),
+        trendsQuery.refetch(),
+        environmentsQuery.refetch(),
+        activityQuery.refetch(),
+        resourcesQuery.refetch(),
+        doraQuery.refetch(),
+      ])
+    } finally {
+      setManualRefreshing(false)
+    }
   }
 
   const envs = environmentsQuery.data ?? []
   const unhealthyCount = envs.filter((e) => e.cluster_status === 'unhealthy').length
+
+  // 空平台判定：概览与环境均已加载、且尚无任何应用时进入引导态；
+  // 若已存在环境（有集群无应用），引导与常规面板并存，不丢弃环境健康信息。
+  const overviewLoaded = !!overviewQuery.data && !overviewQuery.isLoading
+  const hasApp = (overviewQuery.data?.total_applications ?? 0) > 0
+  const hasEnv = envs.length > 0
+  const showOnboard = overviewLoaded && !environmentsQuery.isLoading && !hasApp
+  const fullyFresh = showOnboard && !hasEnv
+  const hasQueryError = overviewQuery.isError || environmentsQuery.isError
 
   return (
     <div className="ud-dashboard">
@@ -144,15 +164,36 @@ export default function DashboardPage() {
               checked={autoRefresh}
               onChange={setAutoRefresh}
             />
-            <Button aria-label="刷新仪表盘" icon={<ReloadOutlined />} onClick={refreshAll}>
+            <Button
+              aria-label="刷新仪表盘"
+              icon={<ReloadOutlined />}
+              loading={manualRefreshing}
+              disabled={manualRefreshing}
+              onClick={refreshAll}
+            >
               刷新
             </Button>
           </div>
         }
       />
 
-      {/* Hero —— 全宽视觉核 */}
-      <DashboardHero
+      {/* 查询失败：明确提示 + 一键重试，避免面板只剩「--」看起来像坏了 */}
+      {hasQueryError && (
+        <div className="ud-dash-error" role="alert">
+          <span className="ud-dash-error-text">部分数据加载失败，请检查后端连接后重试。</span>
+          <Button size="small" loading={manualRefreshing} onClick={refreshAll}>
+            重试
+          </Button>
+        </div>
+      )}
+
+      {/* 空数据引导：无应用时展示三步上手清单，避免仪表盘落成一张空白面板 */}
+      {showOnboard && <OnboardingGuide hasEnv={hasEnv} onNavigate={navigate} />}
+
+      {!fullyFresh && (
+        <>
+          {/* Hero —— 全宽视觉核 */}
+          <DashboardHero
         environments={environmentsQuery.data}
         unhealthyCount={unhealthyCount}
         runningCount={runningCountQuery.data}
@@ -225,6 +266,83 @@ export default function DashboardPage() {
             />
           </GlassCard>
         </Reveal>
+      </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+// ============================================================
+// 空平台引导 —— 三步上手清单（无应用时的仪表盘骨架）
+// ============================================================
+const ONBOARD_STEPS = [
+  {
+    key: 'env',
+    title: '连接第一个集群环境',
+    desc: '配置 K8s 集群访问，为后续部署提供目标环境',
+    cta: '环境管理',
+    to: '/environments',
+  },
+  {
+    key: 'app',
+    title: '注册第一个应用',
+    desc: '接入 Git 仓库与构建配置，纳管应用全生命周期',
+    cta: '创建应用',
+    to: '/applications',
+  },
+  {
+    key: 'deploy',
+    title: '发起第一次部署',
+    desc: '选择镜像与目标环境，跑通从代码到集群的发布闭环',
+    cta: '部署控制台',
+    to: '/deployments',
+  },
+] as const
+
+function OnboardingGuide({
+  hasEnv,
+  onNavigate,
+}: {
+  hasEnv: boolean
+  onNavigate: (to: string) => void
+}) {
+  // 第 1 步是否完成取决于是否已有环境；应用/部署在前置未满足时标记为待办
+  const doneMap: Record<string, boolean> = { env: hasEnv, app: false, deploy: false }
+  const doneCount = Object.values(doneMap).filter(Boolean).length
+  return (
+    <div className="ud-onboard">
+      <div className="ud-onboard-head">
+        <div>
+          <h2>开始使用 UniDeploy</h2>
+          <p>按以下三步打通交付链路，完成后这里会呈现完整的发布大盘。</p>
+        </div>
+        <span className="ud-onboard-progress">{doneCount}/3 已完成</span>
+      </div>
+      <div className="ud-onboard-steps">
+        {ONBOARD_STEPS.map((s, i) => {
+          const done = doneMap[s.key]
+          return (
+            <button
+              key={s.key}
+              type="button"
+              className={`ud-onboard-step${done ? ' is-done' : ''}`}
+              onClick={() => onNavigate(s.to)}
+            >
+              <span className="ud-onboard-index" aria-hidden="true">
+                {done ? <CheckCircleOutlined /> : i + 1}
+              </span>
+              <span className="ud-onboard-copy">
+                <strong>{s.title}</strong>
+                <small>{s.desc}</small>
+              </span>
+              <span className="ud-onboard-cta">
+                {s.cta}
+                <ArrowRightOutlined />
+              </span>
+            </button>
+          )
+        })}
       </div>
     </div>
   )
@@ -331,6 +449,7 @@ function DashboardHero({
           <span className="ud-hero-pulse" aria-hidden="true" />
         </div>
         <div className="ud-hero-text">
+          <span className="ud-hero-kicker">UniDeploy · Cloud Native</span>
           <h2>{stateText}</h2>
           <p>
             {stateSub}
@@ -862,24 +981,32 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
   const chartRef = useRef<HTMLDivElement>(null)
   const chartInstance = useRef<echarts.ECharts | null>(null)
   const trends = query.data
+  // 跟随系统时取解析后的实际配色，canvas 主题才会随系统深色切换
+  const mode = useThemeStore((s) => s.resolvedMode) as ChartThemeMode
 
+  // 按当前主题 init：主题切换时 disposed 旧实例并用另一套主题重建（canvas 不随 CSS 变）
   useEffect(() => {
     if (!chartRef.current) return
-    chartInstance.current = echarts.init(chartRef.current, 'ud')
-    const onResize = () => chartInstance.current?.resize()
+    ensureUdChartTheme(mode)
+    const instance = echarts.init(chartRef.current, chartThemeName(mode))
+    chartInstance.current = instance
+    const onResize = () => instance.resize()
     const ro = new ResizeObserver(onResize)
     ro.observe(chartRef.current)
     window.addEventListener('resize', onResize)
     return () => {
       ro.disconnect()
       window.removeEventListener('resize', onResize)
-      chartInstance.current?.dispose()
+      instance.dispose()
       chartInstance.current = null
     }
-  }, [])
+  }, [mode])
 
   useEffect(() => {
     if (!chartInstance.current || !trends) return
+    const dark = mode === 'dark'
+    // 图表系列/网格色统一取 tokens 的单一来源，避免页面内散落 hex
+    const palette = chartTheme[dark ? 'dark' : 'light']
     const depPoints = trends.deployments.slice(-7)
     const bldPoints = trends.builds.slice(-7)
     const dates = depPoints.map((p) => p.date.slice(5))
@@ -915,7 +1042,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: { fontSize: 11 },
-        splitLine: { lineStyle: { color: '#F4F4F5', type: 'dashed' } },
+        splitLine: { lineStyle: { color: palette.splitLine, type: 'dashed' } },
       },
       series: [
         {
@@ -923,7 +1050,7 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
           type: 'bar',
           barWidth: 7,
           data: isEmpty ? [] : depPoints.map((p) => p.count),
-          itemStyle: { color: colors.primary, borderRadius: [3, 3, 0, 0] },
+          itemStyle: { color: palette.series[0], borderRadius: [3, 3, 0, 0] },
         },
         {
           name: '构建',
@@ -931,11 +1058,11 @@ function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
           barWidth: 7,
           barGap: '30%',
           data: isEmpty ? [] : bldPoints.map((p) => p.count),
-          itemStyle: { color: colors.success, borderRadius: [3, 3, 0, 0] },
+          itemStyle: { color: palette.series[1], borderRadius: [3, 3, 0, 0] },
         },
       ],
     })
-  }, [trends])
+  }, [trends, mode])
 
   const isEmpty =
     !!trends &&

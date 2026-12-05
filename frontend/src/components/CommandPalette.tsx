@@ -30,7 +30,6 @@ import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
-import { alpha, colors, ui } from '../theme/tokens'
 
 interface CommandItem {
   key: string
@@ -179,7 +178,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
           size="large"
           variant="borderless"
           autoFocus
-          prefix={<SearchOutlined style={{ color: ui.textTertiary }} />}
+          prefix={<SearchOutlined style={{ color: 'var(--ud-text-tertiary)' }} />}
           placeholder="搜索动作、页面、应用、环境…（↑↓ 选择，Enter 跳转）"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
@@ -188,20 +187,13 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       </div>
       <div style={{ maxHeight: 360, overflowY: 'auto', padding: '8px 8px 12px' }}>
         {groups.length === 0 && (
-          <div style={{ padding: '24px 0', textAlign: 'center', color: ui.textTertiary, fontSize: 13 }}>
+          <div className="ud-cmd-empty" style={{ padding: '24px 0', textAlign: 'center', fontSize: 13 }}>
             无匹配结果
           </div>
         )}
         {groups.map(({ group, list }) => (
           <div key={group}>
-            <div
-              style={{
-                padding: '8px 12px 4px',
-                fontSize: 12,
-                color: ui.textTertiary,
-                fontWeight: 500,
-              }}
-            >
+            <div className="ud-cmd-group" style={{ padding: '8px 12px 4px', fontSize: 12, fontWeight: 500 }}>
               {group}
             </div>
             {list.map((item) => {
@@ -211,6 +203,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
                 <div
                   key={item.key}
                   ref={isActive ? activeRef : undefined}
+                  className={`ud-cmd-item${isActive ? ' is-active' : ''}`}
                   onClick={() => run(item)}
                   onMouseEnter={() => setActive(idx)}
                   style={{
@@ -219,13 +212,10 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
                     gap: 10,
                     padding: '8px 12px',
                     borderRadius: 8,
-                    cursor: 'pointer',
                     fontSize: 13,
-                    color: isActive ? colors.primary : ui.textPrimary,
-                    background: isActive ? alpha.primarySoftBg : 'transparent',
                   }}
                 >
-                  <span style={{ color: ui.textTertiary, display: 'inline-flex' }}>{item.icon}</span>
+                  <span className="ud-cmd-icon">{item.icon}</span>
                   <span data-testid="command-label">{item.label}</span>
                 </div>
               )

@@ -5,7 +5,7 @@ import { Tooltip, Typography } from 'antd'
 import { NODE_STATUS_STYLE, NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
 import { dagHandleStyle, nodeCardShell, nodeIconBadge } from '../nodeCardStyle'
 import { getNodeApproval } from '../../../api/pipelines'
-import { amber, colors, hexToRgba, rose } from '../../../theme/tokens'
+import { colors, hexToRgba } from '../../../theme/tokens'
 import type { PipelineFailureDetail, PipelineNodeRunStatus, PipelineNodeType } from '../../../types/pipeline'
 
 export interface RunNodeData extends Record<string, unknown> {
@@ -213,9 +213,10 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
               lineHeight: '15px',
               padding: '0 6px',
               borderRadius: 6,
-              color: rose[700],
-              background: 'rgba(255, 241, 242, 0.6)',
-              border: '1px solid rgba(254, 205, 211, 0.6)',
+              // 失败原因胶囊随主题取语义色，暗色下不再是浅粉底 + 深红字
+              color: 'var(--ud-danger-text)',
+              background: 'color-mix(in srgb, var(--ud-error) 10%, var(--ud-mix-base))',
+              border: '1px solid color-mix(in srgb, var(--ud-error) 28%, transparent)',
               fontFamily: 'JetBrains Mono, SF Mono, Consolas, monospace',
             }}
           >
@@ -234,9 +235,10 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
               lineHeight: '15px',
               padding: '0 6px',
               borderRadius: 6,
-              color: amber[800],
-              background: 'rgba(255, 251, 235, 0.85)',
-              border: '1px solid rgba(253, 230, 138, 0.8)',
+              // 审批倒计时胶囊同样随主题取色（浅色暖黄底，暗色深黄底 + 亮黄字）
+              color: 'var(--ud-warning-text)',
+              background: 'color-mix(in srgb, var(--ud-warning) 12%, var(--ud-mix-base))',
+              border: '1px solid color-mix(in srgb, var(--ud-warning) 30%, transparent)',
               fontWeight: 600,
             }}
           >

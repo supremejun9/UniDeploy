@@ -6,7 +6,6 @@ import { Button, Checkbox, Divider, Form, Input, Typography, message } from 'ant
 import { login, oauth2LoginURL, fetchPublicConfig } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
-import { colors } from '../theme/tokens'
 
 // 登录页特性 chips（品牌叙事区）
 const featureChips = ['灰度发布', '一键回滚', 'DORA 度量']
@@ -19,6 +18,12 @@ const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? 'v2.6.0'
 
 // 「记住登录状态」：仅本地记住用户名（会话凭证在 HttpOnly Cookie，无法前端记住）
 const REMEMBER_KEY = 'ud-login-username'
+
+/** 只允许站内绝对路径：拒绝 https://…、//evil.com 等跨站/协议相对地址 */
+function safeRedirect(target?: string | null): string {
+  if (!target || !target.startsWith('/') || target.startsWith('//')) return '/dashboard'
+  return target
+}
 
 // 品牌区 DAG 拓扑示意卡：clone → buildkit → argocd 流转
 const pipelineStages = [
@@ -35,6 +40,10 @@ export default function LoginPage() {
   const setAuth = useAuthStore((s) => s.setAuth)
   const [phase, setPhase] = useState<LoginPhase>('idle')
   const [remember, setRemember] = useState(() => !!localStorage.getItem(REMEMBER_KEY))
+
+  useEffect(() => {
+    document.title = '登录 · UniDeploy'
+  }, [])
   const [form] = Form.useForm()
 
   const { data: publicConfig } = useQuery({
@@ -48,6 +57,16 @@ export default function LoginPage() {
     if (saved) form.setFieldsValue({ username: saved })
   }, [form])
 
+  // 401 拦截器跳转时带 expired=1：明确告知被登出的原因，并清理标记避免刷新重复提示
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('expired') !== '1') return
+    message.warning('登录状态已失效，请重新登录')
+    params.delete('expired')
+    const qs = params.toString()
+    window.history.replaceState({}, '', `/login${qs ? `?${qs}` : ''}`)
+  }, [])
+
   const onFinish = async (values: { username: string; password: string }) => {
     setPhase('loading')
     try {
@@ -59,8 +78,9 @@ export default function LoginPage() {
       setPhase('success')
       // 优先取 401 拦截器保留的 redirect，其次路由 state，最后回仪表盘
       const redirectParam = new URLSearchParams(window.location.search).get('redirect')
-      const from =
-        redirectParam ?? (location.state as { from?: string } | null)?.from ?? '/dashboard'
+      const from = safeRedirect(
+        redirectParam ?? (location.state as { from?: string } | null)?.from,
+      )
       // 短暂呈现「登录成功」状态再进入控制台
       window.setTimeout(() => navigate(from, { replace: true }), 600)
     } catch (error) {
@@ -163,14 +183,19 @@ export default function LoginPage() {
           >
             <Form.Item
               name="username"
-              label={<span className="login-field-label">账号 / Username</span>}
+              label={<span className="login-field-label">账号</span>}
               rules={[{ required: true, message: '请输入用户名' }]}
             >
-              <Input prefix={<UserOutlined />} placeholder="用户名" autoComplete="username" />
+              <Input
+                prefix={<UserOutlined />}
+                placeholder="用户名"
+                autoComplete="username"
+                autoFocus
+              />
             </Form.Item>
             <Form.Item
               name="password"
-              label={<span className="login-field-label">密码 / Password</span>}
+              label={<span className="login-field-label">密码</span>}
               rules={[{ required: true, message: '请输入密码' }]}
             >
               <Input.Password
@@ -221,7 +246,7 @@ export default function LoginPage() {
             style={{
               textAlign: 'center',
               fontSize: 12,
-              color: colors.textTertiary,
+              color: 'var(--ud-text-tertiary)',
               marginTop: 40,
             }}
           >

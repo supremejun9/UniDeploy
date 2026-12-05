@@ -47,13 +47,25 @@ describe('MainLayout', () => {
     localStorage.clear()
   })
 
-  it('主题切换按钮：点击后 html data-theme 切暗色并持久化，再点恢复浅色', async () => {
+  it('主题菜单：可切换暗色/浅色/跟随系统，html 标记同步', async () => {
     renderLayout()
-    await userEvent.click(screen.getByTestId('theme-toggle'))
+    const openAndPick = async (label: string) => {
+      await userEvent.click(screen.getByTestId('theme-toggle'))
+      // 菜单项前面有图标（aria-label 为英文），用正则匹配文字部分
+      await userEvent.click(await screen.findByRole('menuitem', { name: new RegExp(label) }))
+    }
+
+    await openAndPick('暗色')
     expect(useThemeStore.getState().mode).toBe('dark')
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
-    await userEvent.click(screen.getByTestId('theme-toggle'))
+
+    await openAndPick('浅色')
     expect(useThemeStore.getState().mode).toBe('light')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+
+    // 测试环境 prefers-color-scheme 默认非深色 → 跟随系统解析为浅色
+    await openAndPick('跟随系统')
+    expect(useThemeStore.getState().mode).toBe('system')
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
   })
 

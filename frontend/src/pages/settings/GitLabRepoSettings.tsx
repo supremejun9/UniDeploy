@@ -76,6 +76,7 @@ export default function GitLabRepoSettingsPage() {
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['gitlab-repos'] })
 
   const saveMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: async (values: GitLabRepoFormValues) => {
       const payload = {
         name: values.name.trim(),

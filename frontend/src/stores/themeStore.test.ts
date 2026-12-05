@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useThemeStore } from './themeStore'
 
-function resetStorage(mode?: 'light' | 'dark') {
+function resetStorage(mode?: 'light' | 'dark' | 'system') {
   localStorage.clear()
   if (mode) localStorage.setItem('unideploy-theme', JSON.stringify({ state: { mode }, version: 0 }))
 }
@@ -13,9 +13,11 @@ describe('themeStore', () => {
     useThemeStore.setState({ mode: 'light' })
   })
 
-  it('默认浅色，且不在 html 上写暗色标记', () => {
-    expect(useThemeStore.getState().mode).toBe('light')
-    expect(document.documentElement.getAttribute('data-theme')).not.toBe('dark')
+  it('跟随系统：按系统偏好解析，测试环境为浅色', () => {
+    useThemeStore.getState().setMode('system')
+    expect(useThemeStore.getState().mode).toBe('system')
+    expect(useThemeStore.getState().resolvedMode).toBe('light')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
   })
 
   it('toggle 切换暗色：store、html data-theme 与 localStorage 三处一致', () => {

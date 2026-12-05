@@ -35,6 +35,7 @@ export default function PlatformSettingsPage() {
   }, [settingsQuery.data, form])
 
   const saveMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: (values: FormValues) => {
       const payload: PlatformSettings = {
         max_inflight: values.max_inflight ?? 0,

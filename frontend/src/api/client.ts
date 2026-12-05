@@ -37,7 +37,7 @@ client.interceptors.response.use(
         const redirect = encodeURIComponent(
           window.location.pathname + window.location.search,
         )
-        window.location.assign(`/login?redirect=${redirect}`)
+        window.location.assign(`/login?redirect=${redirect}&expired=1`)
       }
     }
     return Promise.reject(error)

@@ -31,6 +31,7 @@ export default function JenkinsSettingsPage() {
   }, [configQuery.data, form])
 
   const saveMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: (values: FormValues) =>
       updateJenkinsConfig({
         url: values.url.trim(),

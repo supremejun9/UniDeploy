@@ -469,7 +469,12 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
       <header className="ud-dag-page-head">
         <div>
           <p className="ud-dag-kicker">流水线工作台</p>
-          <h1>{run?.pipeline?.application?.name ? `${run.pipeline.application.name} · ` : ''}DAG 运行详情</h1>
+          <h1>
+            {(run?.pipeline?.application?.name || run?.application_name)
+              ? `${run.pipeline?.application?.name || run.application_name} · `
+              : ''}
+            DAG 运行详情
+          </h1>
           <p>从任务状态定位失败，先看诊断，再按需查看日志。</p>
         </div>
         <div className="ud-dag-actions">

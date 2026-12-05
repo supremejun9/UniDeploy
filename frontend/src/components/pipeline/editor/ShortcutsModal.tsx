@@ -33,8 +33,9 @@ export default function ShortcutsModal({ open, onClose }: { open: boolean; onClo
               style={{
                 minWidth: 220,
                 fontSize: 12,
-                background: 'rgba(241,245,249,0.9)',
-                border: '1px solid rgba(0,0,0,0.08)',
+                // 快捷键键帽随主题取底色/边框，暗色下不再是浅色块
+                background: 'var(--ud-bg-subtle)',
+                border: '1px solid var(--ud-border)',
                 borderRadius: 6,
                 padding: '2px 8px',
               }}

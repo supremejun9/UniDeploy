@@ -16,6 +16,11 @@ body {
   background: var(--ud-bg-page);
 }
 
+/* 舒适密度：基准字号升到 14px（antd token 同步放大，控件高度 28→32） */
+html[data-density='comfortable'] body {
+  font-size: 14px;
+}
+
 /* 键盘焦点统一可见：自定义按钮/可点击行（环境标签页、部署记录行等）在键盘导航时
    都能看到一致的轮廓；antd 控件自带的焦点环不受影响 */
 :is(a, button, [role='button'], [role='tab']):focus-visible {
@@ -28,9 +33,35 @@ body {
   margin-block-end: 20px;
 }
 
+/* 桌面左导航：加宽 + 右侧分隔 + 吸顶（长表单滚动时导航常驻） */
 .ud-settings-tabs.ant-tabs-left > .ant-tabs-nav {
-  min-inline-size: 150px;
-  padding-inline-end: 12px;
+  min-inline-size: 168px;
+  padding-inline-end: 16px;
+  border-inline-end: 1px solid var(--ud-border-soft);
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+}
+
+/* 左导航项：胶囊 hover/选中淡底，选中文字品牌色加粗（与侧栏选中态语言一致） */
+.ud-settings-tabs.ant-tabs-left .ant-tabs-tab {
+  margin-block: 2px !important;
+  padding: 8px 12px;
+  border-radius: 8px;
+  transition: background var(--ud-dur-fast) ease;
+}
+
+.ud-settings-tabs.ant-tabs-left .ant-tabs-tab:hover {
+  background: var(--ud-sidebar-hover);
+}
+
+.ud-settings-tabs.ant-tabs-left .ant-tabs-tab-active {
+  background: var(--ud-sidebar-selected);
+}
+
+.ud-settings-tabs.ant-tabs-left .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--ud-primary-text);
+  font-weight: 600;
 }
 
 .ud-settings-tabs .ant-tabs-tabpane {
@@ -63,7 +94,7 @@ body {
 }
 
 .dag-add-btn:hover {
-  color: var(--ud-primary);
+  color: var(--ud-primary-text);
   border-color: var(--ud-primary);
 }
 
@@ -828,7 +859,7 @@ body {
 }
 
 .ud-stage-add:hover {
-  color: var(--ud-primary);
+  color: var(--ud-primary-text);
   border-color: var(--ud-primary);
 }
 
@@ -850,7 +881,7 @@ body {
 }
 
 .ud-canvas-help-fab:hover {
-  color: var(--ud-primary);
+  color: var(--ud-primary-text);
   border-color: rgba(37, 99, 235, 0.4);
 }
 

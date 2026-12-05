@@ -51,30 +51,10 @@ function LineArt() {
   )
 }
 
-/** 语义化空态图标：按 kind 返回不同底色 + 图标 */
+/** 语义化空态图标：底色/图标色由 motion.css 的 .ud-empty-kind-icon[data-kind] 提供（亮暗两套） */
 function KindIcon({ kind }: { kind: Exclude<EmptyStateKind, 'default'> }) {
-  const palette: Record<Exclude<EmptyStateKind, 'default'>, { lightBg: string; lightIcon: string; darkBg: string; darkIcon: string }> = {
-    approval: {
-      lightBg: 'rgba(37,99,235,0.08)', lightIcon: 'var(--ud-primary)',
-      darkBg: 'rgba(37,99,235,0.15)', darkIcon: 'var(--ud-info-text)',
-    },
-    artifact: {
-      lightBg: 'rgba(217,119,6,0.08)', lightIcon: 'var(--ud-warning)',
-      darkBg: 'rgba(217,119,6,0.15)', darkIcon: 'var(--ud-warning-text)',
-    },
-    detail: {
-      lightBg: 'rgba(115,115,115,0.1)', lightIcon: 'var(--ud-text-secondary)',
-      darkBg: 'rgba(115,115,115,0.15)', darkIcon: 'var(--ud-text-secondary)',
-    },
-    dag: {
-      lightBg: 'rgba(124,58,237,0.08)', lightIcon: 'var(--ud-accent-text)',
-      darkBg: 'rgba(124,58,237,0.15)', darkIcon: 'var(--ud-accent-text)',
-    },
-  }
-  const p = palette[kind]
-  // 在组件内通过 antd theme 判断明暗，或用 CSS 变量；这里用两层（亮/暗各画一个 div，用 media query 切）
   return (
-    <div className="ud-empty-kind-icon" data-kind={kind} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 72, height: 72, borderRadius: 14 }}>
+    <div className="ud-empty-kind-icon" data-kind={kind}>
       {kind === 'approval' && (
         <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M9 12l2 2 4-4" />
@@ -104,18 +84,6 @@ function KindIcon({ kind }: { kind: Exclude<EmptyStateKind, 'default'> }) {
           <path d="M6 18h6l6-4" />
         </svg>
       )}
-      <style>{`
-        .ud-empty-kind-icon[data-kind="${kind}"] {
-          background: ${p.lightBg};
-          color: ${p.lightIcon};
-          border: 1px solid var(--ud-border-soft);
-        }
-        :root[data-theme="dark"] .ud-empty-kind-icon[data-kind="${kind}"] {
-          background: ${p.darkBg};
-          color: ${p.darkIcon};
-          border: 1px solid var(--ud-border);
-        }
-      `}</style>
     </div>
   )
 }

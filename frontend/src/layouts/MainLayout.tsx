@@ -1,10 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppstoreOutlined,
   AuditOutlined,
   CloudServerOutlined,
+  CompressOutlined,
   DashboardOutlined,
+  DesktopOutlined,
+  ExpandOutlined,
   HistoryOutlined,
   KeyOutlined,
   LogoutOutlined,
@@ -18,6 +22,7 @@ import {
   UserOutlined,
   FileZipOutlined,
   LockOutlined,
+  VerticalAlignTopOutlined,
 } from '@ant-design/icons'
 import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
 import type { MenuProps } from 'antd'
@@ -26,9 +31,11 @@ import { useIsMobile } from '../theme/hooks'
 import { amber } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
+import type { ThemeMode } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
+import { useSSEStatus } from '../api/useSSEStatus'
 import { getApplication } from '../api/applications'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
@@ -133,6 +140,23 @@ const SIDER_COLLAPSE_KEY = 'ud.sider-collapsed'
 // ⌘K 展示按平台区分（spec 4.6）：Mac 系显示 ⌘K，其余平台显示 Ctrl K
 const PALETTE_KBD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
 
+// 主题三档：浅色 / 暗色 / 跟随系统
+const THEME_LABELS: Record<ThemeMode, string> = {
+  light: '浅色',
+  dark: '暗色',
+  system: '跟随系统',
+}
+const THEME_ICONS: Record<ThemeMode, ReactNode> = {
+  light: <SunOutlined />,
+  dark: <MoonOutlined />,
+  system: <DesktopOutlined />,
+}
+const THEME_MENU_ITEMS: MenuProps['items'] = [
+  { key: 'light', icon: <SunOutlined />, label: '浅色' },
+  { key: 'dark', icon: <MoonOutlined />, label: '暗色' },
+  { key: 'system', icon: <DesktopOutlined />, label: '跟随系统' },
+]
+
 // 路由 → 页面标题（Header 左侧展示）；取最长前缀匹配，详情页归入其列表页标题
 function resolveTitle(pathname: string): string {
   let best = ''
@@ -154,6 +178,30 @@ function isFullBleedPath(pathname: string): boolean {
   return FULL_BLEED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
 }
 
+const SSE_STATUS_META = {
+  connected: { label: '实时已连接', tone: 'success' },
+  reconnecting: { label: '重连中', tone: 'warning' },
+  disconnected: { label: '离线', tone: 'neutral' },
+} as const
+
+// 路由 → 页面名：用于 document.title 与屏幕阅读器导航播报（更具体的路径排在前面）
+const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
+  ['/deployments/pending-approvals', '待审批'],
+  ['/dashboard', '仪表盘'],
+  ['/applications', '应用管理'],
+  ['/deployments', '部署控制台'],
+  ['/records', '发布记录'],
+  ['/artifacts', '制品管理'],
+  ['/environments', '环境管理'],
+  ['/pipelines', '流水线'],
+  ['/takeover', '接管任务'],
+  ['/settings', '系统设置'],
+]
+
+function routeTitle(pathname: string): string {
+  return ROUTE_TITLES.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? ''
+}
+
 export default function MainLayout() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -161,7 +209,39 @@ export default function MainLayout() {
   const permissions = useAuthStore((s) => s.permissions)
   const logout = useAuthStore((s) => s.logout)
   const themeMode = useThemeStore((s) => s.mode)
-  const toggleTheme = useThemeStore((s) => s.toggle)
+  const setThemeMode = useThemeStore((s) => s.setMode)
+  const density = useThemeStore((s) => s.density)
+  const toggleDensity = useThemeStore((s) => s.toggleDensity)
+  const sseStatus = useSSEStatus()
+  const sseMeta = SSE_STATUS_META[sseStatus]
+  const mainRef = useRef<HTMLElement | null>(null)
+  const firstRender = useRef(true)
+  const [announcement, setAnnouncement] = useState('')
+  const [showBackTop, setShowBackTop] = useState(false)
+
+  // 长页面滚动后显示「回到顶部」
+  useEffect(() => {
+    const onScroll = () => setShowBackTop(window.scrollY > 480)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    onScroll()
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
+
+  // 路由切换：更新浏览器标题、播报页面名，并把焦点移交主内容。
+  // 首次加载只设标题，不抢焦点、不播报，保证 Tab 首站是跳转链接。
+  useEffect(() => {
+    const title = routeTitle(location.pathname)
+    document.title = title ? `${title} · UniDeploy` : 'UniDeploy - 统一云原生交付平台'
+    if (firstRender.current) {
+      firstRender.current = false
+      return
+    }
+    setAnnouncement(title ? `已导航到${title}` : '')
+    // 切页重置滚动位置，避免新页面停在上一页的滚动位置
+    window.scrollTo?.({ top: 0 })
+    mainRef.current?.scrollTo?.({ top: 0 })
+    mainRef.current?.focus({ preventScroll: true })
+  }, [location.pathname])
 
   // 应用详情页面包屑（spec：顶栏 应用管理 / 应用名，可点击返回列表）；
   // 订阅式读取：详情数据到达时重渲染（getQueryData 非响应式，会一直显示 UUID）
@@ -288,6 +368,14 @@ export default function MainLayout() {
 
   return (
     <Layout style={{ minHeight: '100vh' }} className="ud-page-bg">
+      {/* 键盘用户跳转链接：Tab 首次聚焦时浮出，直达主内容 */}
+      <a className="ud-skip-link" href="#ud-main-content">
+        跳到主内容
+      </a>
+      {/* 屏幕阅读器导航播报（视觉隐藏） */}
+      <div className="ud-sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
       {isMobile ? (
         // 窄屏：导航收进抽屉，由 Header 汉堡键唤出（原实现恒为 0 宽且无法打开）
         <Drawer
@@ -320,6 +408,20 @@ export default function MainLayout() {
         >
           {brandBlock(collapsed)}
           {menuBlock(collapsed)}
+          {/* 折叠控制贴在侧栏底部：靠近导航、位置固定，比顶栏图标更易发现 */}
+          <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
+            <Button
+              type="text"
+              data-testid="sider-toggle"
+              aria-pressed={collapsed}
+              aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+              title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed((v) => !v)}
+            >
+              {!collapsed && '收起'}
+            </Button>
+          </div>
         </Sider>
       )}
       <Layout style={{ background: 'transparent' }}>
@@ -336,22 +438,18 @@ export default function MainLayout() {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Button
-              type="text"
-              aria-pressed={isMobile ? mobileNavOpen : collapsed}
-              aria-label={isMobile ? '打开导航菜单' : collapsed ? '展开侧边栏' : '收起侧边栏'}
-              data-testid="sider-toggle"
-              icon={
-                (isMobile ? mobileNavOpen : !collapsed) ? (
-                  <MenuFoldOutlined />
-                ) : (
-                  <MenuUnfoldOutlined />
-                )
-              }
-              onClick={() =>
-                isMobile ? setMobileNavOpen((v) => !v) : setCollapsed((v) => !v)
-              }
-            />
+            {/* 顶栏汉堡仅窄屏：打开导航抽屉；桌面折叠控制已移至侧栏底部 */}
+            {isMobile && (
+              <Button
+                type="text"
+                aria-pressed={mobileNavOpen}
+                aria-label={mobileNavOpen ? '关闭导航菜单' : '打开导航菜单'}
+                title={mobileNavOpen ? '关闭导航菜单' : '打开导航菜单'}
+                data-testid="sider-toggle"
+                icon={mobileNavOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+                onClick={() => setMobileNavOpen((v) => !v)}
+              />
+            )}
             {detailAppId ? (
               <nav
                 style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
@@ -372,15 +470,43 @@ export default function MainLayout() {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            {/* 全局上下文：实时通道状态，窄屏只保留圆点 */}
+            <span
+              className="ud-conn-status"
+              data-tone={sseMeta.tone}
+              title={`实时通道：${sseMeta.label}`}
+            >
+              <span className="ud-conn-dot" aria-hidden="true" />
+              <span className="ud-conn-label">{sseMeta.label}</span>
+            </span>
             <Button
               type="text"
-              data-testid="theme-toggle"
-              aria-label="切换主题"
-              title={themeMode === 'light' ? '切换暗色主题' : '切换浅色主题'}
-              icon={themeMode === 'light' ? <MoonOutlined /> : <SunOutlined />}
-              onClick={toggleTheme}
+              data-testid="density-toggle"
+              aria-label="切换密度"
+              title={density === 'compact' ? '切换为舒适密度' : '切换为紧凑密度'}
+              icon={density === 'compact' ? <ExpandOutlined /> : <CompressOutlined />}
+              onClick={toggleDensity}
               style={{ color: 'var(--ud-text-tertiary)' }}
             />
+            <Dropdown
+              trigger={['click']}
+              placement="bottomRight"
+              menu={{
+                items: THEME_MENU_ITEMS,
+                selectable: true,
+                selectedKeys: [themeMode],
+                onClick: ({ key }) => setThemeMode(key as ThemeMode),
+              }}
+            >
+              <Button
+                type="text"
+                data-testid="theme-toggle"
+                aria-label={`主题：${THEME_LABELS[themeMode]}`}
+                title={`主题：${THEME_LABELS[themeMode]}`}
+                icon={THEME_ICONS[themeMode]}
+                style={{ color: 'var(--ud-text-tertiary)' }}
+              />
+            </Dropdown>
             <Button
               type="text"
               data-testid="command-palette-trigger"
@@ -452,12 +578,34 @@ export default function MainLayout() {
           </Dropdown>
           </div>
         </Header>
-        <Content className={`ud-main-content${isFullBleedPath(location.pathname) ? ' ud-main-content-bleed' : ''}`}>
+        <Content
+          id="ud-main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          className={`ud-main-content${isFullBleedPath(location.pathname) ? ' ud-main-content-bleed' : ''}`}
+        >
           <div className="ud-page-enter" key={location.pathname}>
             <ErrorBoundary>
               <Outlet />
             </ErrorBoundary>
           </div>
+          {showBackTop && (
+            <Button
+              className="ud-back-top"
+              shape="circle"
+              icon={<VerticalAlignTopOutlined />}
+              aria-label="回到顶部"
+              title="回到顶部"
+              onClick={() =>
+                window.scrollTo({
+                  top: 0,
+                  behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                    ? 'auto'
+                    : 'smooth',
+                })
+              }
+            />
+          )}
         </Content>
       </Layout>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />

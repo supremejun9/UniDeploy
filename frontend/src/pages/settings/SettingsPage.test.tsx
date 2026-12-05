@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { render, screen } from '@testing-library/react'
 import SettingsPage from './SettingsPage'
 import { useAuthStore } from '../../stores/authStore'
@@ -19,11 +19,13 @@ vi.mock('../takeover/TakeoverPage', () => ({ default: () => <div>takeover-pane</
 
 function renderPage(search = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // useBlocker 需要数据路由，与应用运行时保持一致
+  const router = createMemoryRouter([{ path: '/settings', element: <SettingsPage /> }], {
+    initialEntries: [`/settings${search}`],
+  })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/settings${search}`]}>
-        <SettingsPage />
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   )
 }

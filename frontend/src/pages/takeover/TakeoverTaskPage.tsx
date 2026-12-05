@@ -41,7 +41,7 @@ import {
 import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
-import { colors, ui } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverStatus, TakeoverTaskItem } from '../../types/takeover'
@@ -212,7 +212,7 @@ export default function TakeoverTaskPage() {
       width: '18%',
       render: (name: string) => (
         <Space>
-          <AppstoreOutlined style={{ color: colors.running }} />
+          <AppstoreOutlined style={{ color: ui.runningText }} />
           <Typography.Text strong>{name}</Typography.Text>
         </Space>
       ),

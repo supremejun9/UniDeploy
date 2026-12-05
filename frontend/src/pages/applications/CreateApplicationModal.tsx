@@ -6,7 +6,7 @@ import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
 import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
-import { colors } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
 
 interface FormValues {
@@ -345,7 +345,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
             color: 'var(--ud-info-text)',
           }}
         >
-          <span style={{ fontWeight: 700, color: colors.primary }}>ⓘ</span>
+          <span style={{ fontWeight: 700, color: ui.primaryText }}>ⓘ</span>
           <span>
             系统将在 GitOps 仓库自动生成{' '}
             <code style={{ background: 'var(--ud-bg-subtle)', padding: '0 4px', borderRadius: 4 }}>

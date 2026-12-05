@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Component, Suspense } from 'react'
-import { Button, Result, Spin } from 'antd'
+import { Button, Result } from 'antd'
 
 // 懒加载 chunk 加载失败的典型特征：前端发新版后旧标签页仍持有旧模块图，
 // 首次切换路由时请求已被新镜像删除的旧 chunk → 404 → import() promise reject。
@@ -76,14 +76,15 @@ class LazyLoadBoundary extends Component<{ children: ReactNode }, BoundaryState>
   }
 }
 
-// 懒加载页面的切页占位：垂直居中 Spin，与整站布局一致
+// 懒加载页面的切页占位：顶部进度条 + 居中加载态，避免白屏与高度跳动
 export default function LazyPage({ children }: { children: ReactNode }) {
   return (
     <LazyLoadBoundary>
       <Suspense
         fallback={
-          <div style={{ display: 'flex', justifyContent: 'center', padding: '120px 0' }}>
-            <Spin size="large" />
+          <div className="ud-page-loading" role="status" aria-live="polite">
+            <span className="ud-page-loading-bar" aria-hidden="true" />
+            <span className="ud-page-loading-text">加载中…</span>
           </div>
         }
       >

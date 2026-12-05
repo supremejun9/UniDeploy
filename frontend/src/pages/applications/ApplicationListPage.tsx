@@ -362,7 +362,7 @@ export default function ApplicationListPage() {
         {STATUS_TABS.map((tab) => {
           const active = params.status === tab.key
           const count = counts?.[tab.countKey]
-          const tone = tab.danger ? ui.errorText : colors.primary
+          const tone = tab.danger ? ui.errorText : ui.primaryText
           return (
             <Button
               key={tab.key}

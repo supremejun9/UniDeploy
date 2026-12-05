@@ -86,6 +86,7 @@ export default function BuildTemplateSettingsPage() {
   }
 
   const saveMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: async (values: TemplateFormValues) => {
       const payload = {
         name: values.name.trim(),

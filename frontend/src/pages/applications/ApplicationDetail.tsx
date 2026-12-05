@@ -139,7 +139,7 @@ export default function ApplicationDetailPage() {
         application_id: id,
         ...(activeEnvId ? { environment_id: activeEnvId } : {}),
         page: 1,
-        page_size: 50,
+        page_size: 10,
       }),
     // 等应用数据就绪再发起：多环境应用避免先拉全量；无任何环境的边缘应用仍可加载全部记录
     enabled: !!id && !!app,

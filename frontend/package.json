@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "npm run gen:cssvars",
     "build": "tsc -b && vite build",
+    "prebuild": "npm run gen:cssvars",
+    "gen:cssvars": "node scripts/generate-css-vars.mjs",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",

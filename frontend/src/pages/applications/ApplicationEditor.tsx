@@ -24,7 +24,7 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { hasPerm, PERM } from '../../auth/permissions'
-import { colors } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 import type {
   Application,
   DeploymentConfig,
@@ -58,7 +58,7 @@ function SectionTitle({ index, title }: { index: string; title: string }) {
       }}
     >
       <Typography.Text
-        style={{ color: colors.primary, fontWeight: 700, fontSize: 12, letterSpacing: '0.06em' }}
+        style={{ color: ui.primaryText, fontWeight: 700, fontSize: 12, letterSpacing: '0.06em' }}
       >
         {index}. {title}
       </Typography.Text>

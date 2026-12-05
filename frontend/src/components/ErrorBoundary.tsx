@@ -1,6 +1,6 @@
 import { Component } from 'react'
 import type { ErrorInfo, ReactNode } from 'react'
-import { Button, Result } from 'antd'
+import { Button, Result, Space } from 'antd'
 
 interface Props {
   children: ReactNode
@@ -47,9 +47,13 @@ export default class ErrorBoundary extends Component<Props, State> {
           title="页面出现异常"
           subTitle={this.state.error.message || '渲染过程中发生未知错误'}
           extra={
-            <Button type="primary" onClick={this.reset}>
-              {this.props.resetLabel ?? '返回仪表盘'}
-            </Button>
+            <Space>
+              <Button type="primary" onClick={this.reset}>
+                {this.props.resetLabel ?? '返回仪表盘'}
+              </Button>
+              {/* 重置仍无法恢复时（如依赖状态损坏），刷新页面是最后的逃生入口 */}
+              <Button onClick={() => window.location.reload()}>刷新页面</Button>
+            </Space>
           }
         />
       )

@@ -7,46 +7,63 @@ import {
   TooltipComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { colors, fontSans } from './tokens'
+import { chartTheme, fontSans } from './tokens'
 
 echarts.use([LineChart, BarChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
-let registered = false
+export type ChartThemeMode = 'light' | 'dark'
 
-// 图表统一主题：克制中性色板 + 白卡 tooltip + 淡化轴系 + 入场 stagger（60ms/系列项）。
-// 页面一律 echarts.init(el, 'ud')，不得在 setOption 里私定品牌色。
-export function ensureUdChartTheme(): void {
-  if (registered) return
-  echarts.registerTheme('ud', {
-    color: [colors.primary, colors.success, colors.warning, colors.error, colors.neutral],
+// 亮/暗各注册一套主题名。canvas 不吃 CSS 变量，主题色必须直接给 hex，
+// 由调用方按当前 data-theme 选择主题名：echarts.init(el, chartThemeName(mode))。
+const THEME_NAME: Record<ChartThemeMode, string> = { light: 'ud-light', dark: 'ud-dark' }
+
+// 图表统一主题：克制中性色板 + 卡片同色 tooltip + 淡化轴系 + 入场 stagger（60ms/系列项）。
+// 所有色值统一取 chartTheme[mode]（tokens.ts 的单一来源），此处不再手写 hex。
+function buildTheme(mode: ChartThemeMode) {
+  const t = chartTheme[mode]
+  return {
+    color: t.series,
     textStyle: { fontFamily: fontSans },
     animationDuration: 600,
     animationDelay: (idx: number) => idx * 60,
-    // 白卡 tooltip：与实色卡片体系同语言（细边 + 中性投影 + 8px 圆角）
+    // 卡片同色 tooltip：亮色白卡、暗色深卡，与实色卡片体系同语言
     tooltip: {
-      backgroundColor: '#FFFFFF',
-      borderColor: '#E4E4E7',
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
       borderWidth: 1,
       padding: [8, 12],
-      textStyle: { color: colors.textPrimary, fontSize: 12 },
+      textStyle: { color: t.tooltipText, fontSize: 12 },
       extraCssText: 'box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); border-radius: 8px;',
     },
-    // 轴系淡化：轴线 zinc-200、刻度字 zinc-400、网格线 zinc-100
+    // 轴系淡化：亮色 zinc-200/100，暗色中性深灰
     xAxis: {
-      axisLine: { lineStyle: { color: '#E4E4E7' } },
+      axisLine: { lineStyle: { color: t.axisLine } },
       axisTick: { show: false },
-      axisLabel: { color: colors.textTertiary, fontSize: 11 },
+      axisLabel: { color: t.axisLabel, fontSize: 11 },
       splitLine: { show: false },
     },
     yAxis: {
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: colors.textTertiary, fontSize: 11 },
-      splitLine: { lineStyle: { color: '#F4F4F5' } },
+      axisLabel: { color: t.axisLabel, fontSize: 11 },
+      splitLine: { lineStyle: { color: t.splitLine } },
     },
-    legend: { textStyle: { color: colors.textSecondary, fontSize: 12 } },
-  })
-  registered = true
+    legend: { textStyle: { color: t.legendText, fontSize: 12 } },
+  }
+}
+
+const registered = new Set<ChartThemeMode>()
+
+// 幂等注册指定主题；图表 init 前调用。切换主题时用另一套主题名重新 init。
+export function ensureUdChartTheme(mode: ChartThemeMode = 'light'): void {
+  if (registered.has(mode)) return
+  echarts.registerTheme(THEME_NAME[mode], buildTheme(mode))
+  registered.add(mode)
+}
+
+/** 当前模式对应的 echarts 主题名，供 echarts.init(el, name) 使用。 */
+export function chartThemeName(mode: ChartThemeMode): string {
+  return THEME_NAME[mode]
 }
 
 export { echarts }
