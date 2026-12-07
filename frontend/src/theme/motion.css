@@ -292,6 +292,12 @@
   overflow-wrap: anywhere;
 }
 
+/* 表格行内操作固定单行（列宽已预留「阶段 / 日志 + DAG + 部署」）；
+   卡片与窄屏继续允许换行，避免按钮挤压 */
+.ant-table .ud-build-actions {
+  flex-wrap: nowrap;
+}
+
 .ud-deploy-title strong {
   color: var(--ud-text-primary);
   font-size: 14px;
@@ -1280,6 +1286,8 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  /* Header 行高为 56px，胶囊继承会被撑高并溢出；显式收回行高 */
+  line-height: 1;
   color: var(--ud-text-secondary);
   background: var(--ud-bg-faint);
   border: 1px solid var(--ud-border-soft);

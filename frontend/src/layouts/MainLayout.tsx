@@ -469,7 +469,8 @@ export default function MainLayout() {
               </Typography.Text>
             )}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          {/* Header 默认继承 56px 行高，会把纯文本按钮撑高溢出；此处收回正常行高 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, lineHeight: 'normal' }}>
             {/* 全局上下文：实时通道状态，窄屏只保留圆点 */}
             <span
               className="ud-conn-status"

@@ -224,7 +224,8 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
       render: (v) => <span className="ud-mono">{formatDuration(v)}</span>,
       sorter: (a, b) => (a.duration_seconds ?? 0) - (b.duration_seconds ?? 0),
     },
-    { title: '操作', key: 'actions', width: 252, render: (_, run) => renderActions(run) },
+    // 列宽按「阶段 / 日志 + DAG + 部署」单行排布预留，避免部署按钮换行
+    { title: '操作', key: 'actions', width: 284, render: (_, run) => renderActions(run) },
   ]
   const retry = () => void runs.refetch()
   const loading = (!!applicationId && pipeline.isPending) || (runs.isFetching && !runs.data)
