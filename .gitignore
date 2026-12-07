@@ -62,3 +62,6 @@ docs/preview/
 debug-sse-disconnect.md
 test-results/
 .trae-html-share-packages/
+
+# 本地 e2e GitLab 自签 CA（仅本机生效，不入库）
+deploy/e2e-tls/
