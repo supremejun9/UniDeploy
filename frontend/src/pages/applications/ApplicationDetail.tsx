@@ -452,6 +452,7 @@ export default function ApplicationDetailPage() {
           pods: podsQuery.data,
           envArgocdUrl,
           expectedConfig: valuesQuery.data?.deployment_config ?? null,
+          expectedValuesError: valuesQuery.isError,
           runtimeLoading: runtimeQuery.isLoading,
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
@@ -549,6 +550,8 @@ interface TabItemsInput {
   envArgocdUrl?: string
   /** 本环境 GitOps 期望配置（对比表「期望」列） */
   expectedConfig?: DeploymentConfig | null
+  /** 本环境 values 读取失败：对比表期望列标「读取失败」，不回退应用级快照比对 */
+  expectedValuesError?: boolean
   runtimeLoading: boolean
   runtimeUpdatedAt: number
   deploymentsLoading: boolean
@@ -646,6 +649,7 @@ function tabItems({
   pods,
   envArgocdUrl,
   expectedConfig,
+  expectedValuesError,
   runtimeLoading,
   runtimeUpdatedAt,
   deploymentsLoading,
@@ -685,6 +689,7 @@ function tabItems({
               latestDeployment={deploymentsStale ? null : envLatestDeployment}
               pods={pods}
               expectedConfig={expectedConfig}
+              expectedValuesError={expectedValuesError}
               loading={runtimeLoading}
               updatedAt={runtimeUpdatedAt}
             />
