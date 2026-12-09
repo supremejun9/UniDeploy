@@ -34,7 +34,7 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'flex-start',
-        padding: '10px 11px',
+        padding: '8px 11px',
         cursor: 'grab',
       }}
     >

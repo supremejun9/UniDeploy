@@ -177,7 +177,7 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
         flexDirection: 'column',
         justifyContent: 'flex-start',
         gap: 2,
-        padding: '10px 11px',
+        padding: '8px 11px',
         cursor: 'pointer',
         transition: 'border-color 150ms ease, background 150ms ease, box-shadow 150ms ease',
         overflow: 'hidden',

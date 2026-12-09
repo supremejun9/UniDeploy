@@ -50,6 +50,8 @@ export interface PipelineRun {
   finished_at: string | null
   duration_seconds: number | null
   failure_detail?: PipelineFailureDetail | null
+  /** 目标环境快照：触发时按编排部署节点定死；纯构建 run 为空 */
+  environment_ids?: string[]
   created_at: string
   updated_at: string
   pipeline?: Pipeline | null

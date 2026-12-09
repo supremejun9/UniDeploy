@@ -62,7 +62,7 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
               onChange={(e) => setDraft(e.target.value)}
               onBlur={commitEdit}
               onPressEnter={(e) => (e.target as HTMLInputElement).blur()}
-              style={{ width: 110, height: 22 }}
+              style={{ width: 152, height: 22 }}
             />
           ) : (
             <span

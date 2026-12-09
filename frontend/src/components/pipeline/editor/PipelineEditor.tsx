@@ -46,6 +46,7 @@ import {
 import { useStagedFlow } from './useStagedFlow'
 import { StagedFlowProvider } from './StagedFlowProvider'
 import CanvasNode from './CanvasNode'
+import SameStageEdge from './SameStageEdge'
 import StageNode from './StageNode'
 import PropertiesPanel from './PropertiesPanel'
 import { hexToRgba, slate } from '../../../theme/tokens'
@@ -75,6 +76,7 @@ function formatRunTime(value: string | null | undefined): string {
 }
 
 const nodeTypes = { dagNode: CanvasNode, stage: StageNode }
+const edgeTypes = { sameStage: SameStageEdge }
 
 /** MiniMap 显示阈值：节点数超过才渲染缩略导航，小画布不占右上空间 */
 const MINIMAP_MIN_NODES = 8
@@ -799,6 +801,7 @@ function EditorInner({
                   onNodeDragStop={onNodeDragStop}
                   onPaneClick={() => flow.select(null)}
                   nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
                   minZoom={DAG_MIN_ZOOM}
                   connectionRadius={48}
                   // 禁用内置双击缩放，双击空白行为统一由 setCenter 接管

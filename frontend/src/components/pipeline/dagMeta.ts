@@ -14,9 +14,9 @@ import {
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
 import { pipelineNodeTypes, pipelineStatus, slate } from '../../theme/tokens'
 
-/** 节点在画布上的固定尺寸（布局函数与命中计算共用） */
-export const NODE_WIDTH = 156
-export const NODE_HEIGHT = 88
+/** 节点在画布上的固定尺寸（布局函数与命中计算共用）；高度预留名称/摘要两行，避免文字截断 */
+export const NODE_WIDTH = 184
+export const NODE_HEIGHT = 120
 
 interface NodeTypeMeta {
   type: PipelineNodeType
@@ -252,15 +252,19 @@ export function buildNotifyScript(webhookUrl: string, message: string): string {
   return `curl -sS -X POST -H 'Content-Type: application/json' -d ${shellQuote(body)} ${shellQuote(webhookUrl)}\n`
 }
 
-/** DAG 边统一视觉：平滑阶梯线 + 指向下游的箭头（依赖方向自左向右） */
-export function makeDagEdge(id: string, source: string, target: string): DagFlowEdgeShape {
+/**
+ * DAG 边统一视觉：平滑阶梯线 + 指向下游的箭头（依赖方向自左向右）。
+ * compact 用于同阶段竖向短连线，箭头缩小以适配卡片之间的窄间距。
+ */
+export function makeDagEdge(id: string, source: string, target: string, compact = false): DagFlowEdgeShape {
+  const size = compact ? 10 : 16
   return {
     id,
     source,
     target,
     type: 'smoothstep',
-    style: { strokeWidth: 1.8, stroke: slate[300] },
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: slate[400] },
+    style: { strokeWidth: compact ? 1.6 : 1.8, stroke: slate[300] },
+    markerEnd: { type: MarkerType.ArrowClosed, width: size, height: size, color: slate[400] },
   }
 }
 

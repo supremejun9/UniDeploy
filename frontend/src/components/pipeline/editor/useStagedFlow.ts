@@ -172,13 +172,20 @@ export function useStagedFlow() {
     setFlowNodes(computeBaseNodes())
   }, [computeBaseNodes, dragTick])
 
-  const flowEdges = useMemo<DagFlowEdge[]>(
-    () => edgePairs.map(({ source, target }) => {
+  const flowEdges = useMemo<DagFlowEdge[]>(() => {
+    // 同阶段依赖走「下 → 上」短竖线，避免 smoothstep 为左右手柄绕一大圈
+    const stageOf = new Map(nodes.map((node) => [node.id, node.stageId]))
+    return edgePairs.map(({ source, target }) => {
       const id = `${source}->${target}`
-      return { ...makeDagEdge(id, source, target), selected: id === selectedEdgeId }
-    }),
-    [edgePairs, selectedEdgeId],
-  )
+      const sameStage = stageOf.has(source) && stageOf.get(source) === stageOf.get(target)
+      return {
+        ...makeDagEdge(id, source, target, sameStage),
+        // 同阶段依赖用专用边组件直接连接上下卡片边缘，避免左右手柄绕行
+        ...(sameStage ? { type: 'sameStage' as const } : null),
+        selected: id === selectedEdgeId,
+      }
+    })
+  }, [edgePairs, nodes, selectedEdgeId])
 
   /** 拖动覆盖：仅被拖节点换引用（data 保持），无变化返回原数组引用（同引用 setState React 跳过重渲染） */
   const applyDrag = (prev: EditorFlowNode[]): EditorFlowNode[] => {
