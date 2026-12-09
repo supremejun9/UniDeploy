@@ -314,6 +314,7 @@ func main() {
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
 	appSvc.SetGitLabRepositories(gitlabRepoRepo)
 	pipelineSvc.SetGitLabRepos(gitlabRepoRepo)
+	pipelineSvc.SetEnvironments(envRepo)
 	// Native Builder：平台所在集群 in-cluster 构建（unideploy-builds 命名空间）；
 	// 本地开发经 BUILDER_KUBECONFIG 指定 kubeconfig 文件（native.Client 消费）。
 	// 同一 client 实例同时供构建触发与 WS 日志流使用

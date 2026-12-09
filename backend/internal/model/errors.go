@@ -8,6 +8,9 @@ var (
 	ErrDeploymentNotFound    = errors.New("deployment not found")
 	ErrPipelineNotFound      = errors.New("pipeline not found")
 	ErrPipelineRunNotFound   = errors.New("pipeline run not found")
+	// ErrPipelineRunActiveConflict 在途互斥部分唯一索引（migrations/0070）冲突：
+	// 同应用并发触发构建/发布时后者被拒
+	ErrPipelineRunActiveConflict = errors.New("pipeline run active conflict")
 	ErrApprovalNotFound      = errors.New("approval not found")
 	ErrApprovalExpired       = errors.New("approval expired")
 	ErrApprovalNotCurrent    = errors.New("approval attempt is no longer active")

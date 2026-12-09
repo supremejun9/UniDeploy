@@ -458,6 +458,10 @@ type PipelineRun struct {
 	LogSnapshot     *string    `gorm:"column:log_snapshot;type:text" json:"-"`
 	// FailureDetail 失败诊断（触发失败/轮询超时等无日志场景的原因回看）
 	FailureDetail *FailureDetail `gorm:"column:failure_detail;type:jsonb" json:"failure_detail,omitempty"`
+	// EnvironmentIDs 目标环境快照（migrations/0071）：触发时按编排定义 argocd_deploy
+	// 节点的 env_name 解析为环境 ID 定死，环境改名不影响历史 run 归属；流水线 tab
+	// 环境过滤据此在部署执行前即可归属 run。纯构建 run（无部署节点）为 NULL
+	EnvironmentIDs StringList `gorm:"column:environment_ids;type:jsonb" json:"environment_ids,omitempty"`
 	// DAG 租约三列（migrations/0053）：单执行者约束。lease_owner 空串/租约过期 = 可认领；
 	// 认领/续租/过期判断一律用数据库 now()，这些字段仅供读回展示与测试断言
 	LeaseOwner      string     `gorm:"column:lease_owner;size:80" json:"-"`
