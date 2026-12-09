@@ -172,10 +172,17 @@ function resolveTitle(pathname: string): string {
 // 窄屏导航改由 Drawer 承载，宽屏保留可折叠 Sider（64px 图标栏）
 
 // 画布类路由内容区不设 max-width（画布越大越好用），其余页面约束居中
-const FULL_BLEED_PREFIXES = ['/pipelines/dag', '/takeover/tasks']
+const FULL_BLEED_PREFIXES = ['/pipelines/dag', '/pipelines/dag-runs', '/takeover/tasks']
 
 function isFullBleedPath(pathname: string): boolean {
   return FULL_BLEED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
+}
+
+// DAG 编辑 / 运行页进入专注模式：隐藏全局顶栏，侧边栏收成图标栏（与工作台预览一致）
+const FOCUS_PREFIXES = ['/pipelines/dag', '/pipelines/dag-runs']
+
+function isFocusPath(pathname: string): boolean {
+  return FOCUS_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
 }
 
 const SSE_STATUS_META = {
@@ -253,6 +260,13 @@ export default function MainLayout() {
     staleTime: 30_000,
   }).data?.name
 
+  // 应用详情标题跟随具体应用名（B7）：详情数据到达后覆盖路由级「应用管理」
+  useEffect(() => {
+    if (detailAppId && detailAppName) {
+      document.title = `${detailAppName} · UniDeploy`
+    }
+  }, [detailAppId, detailAppName])
+
   // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
   const menuCtx: MenuContext = { user, permissions }
   // 待审批全局角标：deployment.* SSE 事件即时失效，60s 轮询兜底
@@ -283,8 +297,13 @@ export default function MainLayout() {
         ? '/settings'
         : resolveMenuKey(location.pathname)
   const isMobile = useIsMobile()
+  const focusMode = isFocusPath(location.pathname)
+  // 运行详情预览为整页沉浸式（无侧栏）：保留返回与「查看编排」作为导航出口
+  const hideSider = focusMode && location.pathname.startsWith('/pipelines/dag-runs')
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDER_COLLAPSE_KEY) === '1')
+  // 专注模式只影响展示，不写回用户折叠偏好
+  const collapsedView = focusMode || collapsed
   // 窄屏导航抽屉：与宽屏折叠偏好独立，避免移动端开关污染桌面记忆
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   // 折叠偏好持久化
@@ -390,12 +409,12 @@ export default function MainLayout() {
           {brandBlock(false)}
           {menuBlock(false)}
         </Drawer>
-      ) : (
+      ) : hideSider ? null : (
         <Sider
           /* 原型：w-64（256px） */
           width={256}
           collapsedWidth={64}
-          collapsed={collapsed}
+          collapsed={collapsedView}
           trigger={null}
           theme="light"
           className="ud-sider-shell"
@@ -406,10 +425,10 @@ export default function MainLayout() {
             overflow: 'auto',
           }}
         >
-          {brandBlock(collapsed)}
-          {menuBlock(collapsed)}
+          {brandBlock(collapsedView)}
+          {menuBlock(collapsedView)}
           {/* 折叠控制贴在侧栏底部：靠近导航、位置固定，比顶栏图标更易发现 */}
-          <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
+          {!focusMode && <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
             <Button
               type="text"
               data-testid="sider-toggle"
@@ -421,10 +440,12 @@ export default function MainLayout() {
             >
               {!collapsed && '收起'}
             </Button>
-          </div>
+          </div>}
         </Sider>
       )}
       <Layout style={{ background: 'transparent' }}>
+        {/* 专注模式（DAG 编辑 / 运行）：页面自带面包屑顶栏，隐藏全局 Header 与页面标题 */}
+        {(!focusMode || isMobile) && (
         <Header
           className="ud-glass-strong ud-header"
           style={{
@@ -574,16 +595,17 @@ export default function MainLayout() {
               <span className="ud-avatar-ring">
                 <Avatar size={26} icon={<UserOutlined />} />
               </span>
-              {user?.username ?? '未知用户'}
+              <span className="ud-header-username">{user?.username ?? '未知用户'}</span>
             </button>
           </Dropdown>
           </div>
         </Header>
+        )}
         <Content
           id="ud-main-content"
           ref={mainRef}
           tabIndex={-1}
-          className={`ud-main-content${isFullBleedPath(location.pathname) ? ' ud-main-content-bleed' : ''}`}
+          className={`ud-main-content${isFullBleedPath(location.pathname) ? ' ud-main-content-bleed' : ''}${focusMode ? ' ud-main-content-focus' : ''}`}
         >
           <div className="ud-page-enter" key={location.pathname}>
             <ErrorBoundary>

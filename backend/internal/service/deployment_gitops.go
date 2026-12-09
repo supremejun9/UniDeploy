@@ -791,34 +791,43 @@ func hasUnexpectedWorkloadChange(details []takeover.DiffDetail, targetImage stri
 	return unexpected
 }
 
-func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, client *argocd.Client, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec, uid string, force, approved bool) error {
+// updateDeploymentApplication 写入 ArgoCD 应用；changed 表示本次是否真正改动了 spec。
+// 同 Tag 重部署时 changed=false：调用方据此跳过「等待新 rollout」，直接复用当前健康状态（B12）。
+func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, client *argocd.Client, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec, uid string, force, approved bool) (bool, error) {
 	imageOnly := approved && app.Takeover == nil
-	return client.EnsureApplicationChecked(ctx, spec, false, func(live, desired map[string]any) (bool, error) {
-		if err := checkDeploymentArgoUID(live, uid); err != nil {
-			return false, err
-		}
-		source, err := liveDeploymentSource(live, spec, app.Takeover != nil || imageOnly)
-		if err != nil {
-			return false, err
-		}
-		if imageOnly {
-			return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
-		}
-		if app.Takeover != nil {
-			if liveHasImageTagParameter(live) && liveHasAutomatedSync(live) {
+	changed := false
+	err := client.EnsureApplicationChecked(ctx, spec, false, func(live, desired map[string]any) (bool, error) {
+		change, err := func() (bool, error) {
+			if err := checkDeploymentArgoUID(live, uid); err != nil {
+				return false, err
+			}
+			source, err := liveDeploymentSource(live, spec, app.Takeover != nil || imageOnly)
+			if err != nil {
+				return false, err
+			}
+			if imageOnly {
 				return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
 			}
-			if !force {
-				if err := s.checkTakeoverWorkloadDiff(ctx, app, env, spec.ImageTag); err != nil {
-					return false, err
+			if app.Takeover != nil {
+				if liveHasImageTagParameter(live) && liveHasAutomatedSync(live) {
+					return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+				}
+				if !force {
+					if err := s.checkTakeoverWorkloadDiff(ctx, app, env, spec.ImageTag); err != nil {
+						return false, err
+					}
 				}
 			}
+			if reflect.DeepEqual(live["spec"], desired["spec"]) {
+				return false, nil
+			}
+			live["spec"] = desired["spec"]
+			return true, nil
+		}()
+		if err == nil && change {
+			changed = true
 		}
-		if reflect.DeepEqual(live["spec"], desired["spec"]) {
-			return false, nil
-		}
-		live["spec"] = desired["spec"]
-		return true, nil
+		return change, err
 	}, func(live map[string]any) error {
 		if err := checkDeploymentArgoUID(live, uid); err != nil {
 			return err
@@ -831,6 +840,7 @@ func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, cli
 		}
 		return nil
 	})
+	return changed, err
 }
 
 func liveHasAutomatedSync(live map[string]any) bool {

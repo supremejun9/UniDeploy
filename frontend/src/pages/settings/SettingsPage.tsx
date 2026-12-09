@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBlocker, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { Modal, Tabs } from 'antd'
+import { Modal, Select, Tabs } from 'antd'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useIsMobile } from '../../theme/hooks'
@@ -127,14 +127,34 @@ export default function SettingsPage() {
     <div ref={rootRef}>
       <PageHeader title="系统设置" subtitle="通知、认证、流水线与访问控制" />
       <GlassCard>
-        <Tabs
-          className="ud-settings-tabs"
-          activeKey={activeKey}
-          items={tabs}
-          onChange={setTab}
-          destroyOnHidden={false}
-          tabPosition={isMobile ? 'top' : 'left'}
-        />
+        {isMobile ? (
+          // 窄屏分区改用下拉导航：11 个分区在顶部 Tab 会收进无文字的「…」，
+          // 点击不稳定且不可发现（B9 / 设计项 6）
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+              <span style={{ fontSize: 13, color: 'var(--ud-text-secondary)', flexShrink: 0 }}>
+                设置分区
+              </span>
+              <Select
+                aria-label="设置分区"
+                style={{ flex: 1, minWidth: 0 }}
+                value={activeKey}
+                onChange={setTab}
+                options={tabs.map((t) => ({ label: t.label, value: t.key }))}
+              />
+            </div>
+            {tabs.find((t) => t.key === activeKey)?.children}
+          </div>
+        ) : (
+          <Tabs
+            className="ud-settings-tabs"
+            activeKey={activeKey}
+            items={tabs}
+            onChange={setTab}
+            destroyOnHidden={false}
+            tabPosition="left"
+          />
+        )}
       </GlassCard>
       <Modal
         open={blocker.state === 'blocked'}

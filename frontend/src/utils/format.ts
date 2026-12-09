@@ -1,7 +1,31 @@
+import dayjs from 'dayjs'
+
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return '-'
   if (seconds < 60) return `${seconds}s`
-  const m = Math.floor(seconds / 60)
-  const s = seconds % 60
-  return s > 0 ? `${m}m ${s}s` : `${m}m`
+  if (seconds < 3600) {
+    const m = Math.floor(seconds / 60)
+    const s = seconds % 60
+    return s > 0 ? `${m}m ${s}s` : `${m}m`
+  }
+  // 超过 1 小时升为 h/m，避免 MTTR 3476m 这类不可读的大分钟数（审查设计项 9）
+  const h = Math.floor(seconds / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  return m > 0 ? `${h}h ${m}m` : `${h}h`
+}
+
+/** 行首日志时间戳：[2026-12-07 10:11:46Z] / [2026-12-07 18:11:46+08:00] / 旧日志 [2026-12-07 03:34:05] */
+const LOG_TS_RE = /^\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:\d{2})?\]/
+
+/**
+ * 把后端日志行首的时间戳换算为浏览器本地时区（B3）。
+ * 无偏移的旧日志由后端在 UTC 容器内生成，按 UTC 解析；显式偏移以偏移为准。
+ */
+export function localizeLogTimestamp(line: string): string {
+  const m = LOG_TS_RE.exec(line)
+  if (!m) return line
+  const zone = m[3] ?? 'Z'
+  const parsed = dayjs(`${m[1]}T${m[2]}${zone}`)
+  if (!parsed.isValid()) return line
+  return `[${parsed.format('YYYY-MM-DD HH:mm:ss')}]${line.slice(m[0].length)}`
 }

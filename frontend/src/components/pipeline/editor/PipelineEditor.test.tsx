@@ -5,7 +5,7 @@ import PipelineEditor, { extractNodeFromWarning, type PipelineEditorProps } from
 import { savePipelineNodes, listPipelineNodes, triggerPipelineBuild, listPipelineRuns } from '../../../api/pipelines'
 import { listEnvironments } from '../../../api/environments'
 import { useAuthStore } from '../../../stores/authStore'
-import { COL_WIDTH, STAGE_COL_GAP, xOfStage } from './stageModel'
+import { COL_WIDTH, STAGE_COL_GAP, localXOfCol, xOfStage } from './stageModel'
 import type { PipelineNodeDef, PipelineRun } from '../../../types/pipeline'
 import type { Environment } from '../../../types/environment'
 
@@ -81,7 +81,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show()
     expect(await screen.findByTestId('stage-title-默认阶段')).toBeInTheDocument()
     await screen.findAllByTestId('dag-editor-node')
-    // 同列两节点：列内局部 x 相同、y 递增（行槽等距）
+    // 同列两节点：x 相同、y 递增（纵向堆叠）
     const a = nodePos('a-1')
     const b = nodePos('b-1')
     expect(a.x).toBe(b.x)
@@ -135,7 +135,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(b.config.image).toBe('alpine:3.20')
     expect(c.config.stage_name).toBe('检查')
     expect(c.depends_on).toEqual(['b-1'])
-    expect(b.position_x).toBe(xOfStage(0))
+    expect(b.position_x).toBe(localXOfCol(0))
     expect(c.position_x).toBeGreaterThan(b.position_x)
     // 各列首行：行序在列内比较，跨列 y 相同
     expect(b.position_y).toBe(c.position_y)
@@ -176,6 +176,32 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(deploy.config.env_name).toBe('uat')
   })
 
+  it('写死目标支持直传环境名（fixedEnvName，运行详情回跳场景）', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({
+        node_name: 'deploy-1',
+        node_type: 'argocd_deploy',
+        config: { stage_name: '部署', app_name: 'other-app', env_name: 'prod' },
+      }),
+    ])
+    vi.mocked(savePipelineNodes).mockResolvedValue({ nodes: [], updated_at: '2026-01-01T00:00:00Z', warnings: [] })
+    show({ fixedAppName: 'demo', fixedEnvName: 'uat' })
+    await screen.findAllByTestId('dag-editor-node')
+    // 直传环境名不依赖 environments 查询解析，无需等 listEnvironments
+    expect(await screen.findByTestId('dag-context')).toHaveTextContent('来源：demo / uat')
+
+    fireEvent.click(screen.getByTestId('save-pipeline'))
+    fireEvent.click(await screen.findByRole('button', { name: '确认保存' }))
+    await waitFor(() => expect(savePipelineNodes).toHaveBeenCalled())
+
+    const payload = vi.mocked(savePipelineNodes).mock.calls[0][1] as {
+      nodes: Array<{ node_name: string; config: Record<string, unknown> }>
+    }
+    const deploy = payload.nodes.find((n) => n.node_name === 'deploy-1')!
+    expect(deploy.config.app_name).toBe('demo')
+    expect(deploy.config.env_name).toBe('uat')
+  })
+
   it('固定环境无法解析时 fail closed：禁用保存与触发并展示错误提示', async () => {
     vi.mocked(listEnvironments).mockResolvedValue([])
     vi.mocked(listPipelineNodes).mockResolvedValue([
@@ -188,7 +214,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     expect(screen.getByTestId('trigger-build')).toBeDisabled()
   })
 
-  it('列内排序：被依赖的节点排在依赖方之后（依赖深度升序）', async () => {
+  it('列内排序：被依赖的节点排在依赖方之后（依赖深度升序，纵向）', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([
       def({ node_name: 'a-1', position_x: 0, position_y: 40 }),
       def({ node_name: 'b-1', position_x: 0, position_y: 200 }),
@@ -301,22 +327,23 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await waitFor(() => expect(dispatchUnload()).toBe(false))
   })
 
-  it('换列方向冲突：把被下游依赖的节点换到下游同列被拒绝并提示，模型不变', async () => {
+  it('换列方向冲突：把下游节点换到上游阶段被拒绝并提示，模型不变', async () => {
     vi.mocked(listPipelineNodes).mockResolvedValue([
       def({ node_name: 'a-1', config: { stage_name: '源' }, position_x: 0 }),
-      def({ node_name: 'c-1', config: { stage_name: '部署' }, position_x: 600, depends_on: ['a-1'] }),
+      def({ node_name: 'b-1', config: { stage_name: '构建' }, position_x: 300, depends_on: ['a-1'] }),
+      def({ node_name: 'c-1', config: { stage_name: '部署' }, position_x: 600, depends_on: ['b-1'] }),
     ])
     show()
     await screen.findAllByTestId('dag-editor-node')
-    // 选中 a-1 → 属性面板换列到「部署」（a-1→c-1 将变同列，方向违例）
-    fireEvent.click(document.querySelector('.react-flow__node[data-id="a-1"]')!)
+    // 选中 c-1 → 属性面板换列到「源」（b-1(构建)→c-1(源) 将变右到左，方向违例）
+    fireEvent.click(document.querySelector('.react-flow__node[data-id="c-1"]')!)
     expect(await screen.findByTestId('prop-stage')).toBeInTheDocument()
     fireEvent.mouseDown(screen.getByTestId('prop-stage').querySelector('.ant-select-selector')!)
-    fireEvent.click(await screen.findByText('部署', { selector: '.ant-select-item-option-content' }))
-    expect(await screen.findByText(/节点 a-1 移动后与既有连线方向冲突/)).toBeInTheDocument()
-    // 模型未变：所属阶段仍为「源」（受控下拉值来自编排模型）
+    fireEvent.click(await screen.findByText('源', { selector: '.ant-select-item-option-content' }))
+    expect(await screen.findByText(/节点 c-1 移动后与既有连线方向冲突/)).toBeInTheDocument()
+    // 模型未变：所属阶段仍为「部署」（受控下拉值来自编排模型）
     await waitFor(() =>
-      expect(screen.getByTestId('prop-stage').querySelector('.ant-select-selection-item')!.textContent).toBe('源'),
+      expect(screen.getByTestId('prop-stage').querySelector('.ant-select-selection-item')!.textContent).toBe('部署'),
     )
   })
 
@@ -525,11 +552,12 @@ describe('PipelineEditor 草稿与编排导航', () => {
     fireEvent.click(screen.getByTestId('add-stage'))
     expect(await screen.findByTestId('stage-title-阶段 2')).toBeInTheDocument()
     changePipeline('pipe-2')
-    expect(await screen.findByTestId('dag-outline-node-pipe-2')).toHaveAttribute('aria-pressed', 'false')
+    // 检查器常驻：切换流水线后自动选中新流水线的首个节点
+    expect(await screen.findByTestId('dag-outline-node-pipe-2')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByTestId('dag-outline-node-pipe-1')).not.toBeInTheDocument()
     expect(screen.queryByTestId('stage-title-阶段 2')).not.toBeInTheDocument()
     expect(screen.getByTestId('undo')).toBeDisabled()
-    expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('与已保存编排一致')
+    expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('已保存')
   })
 })
 

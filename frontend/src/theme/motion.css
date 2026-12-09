@@ -771,6 +771,15 @@
   }
 }
 
+/* 弱渲染 / 减少动画环境：动画可能停在 opacity:0，直接呈现最终态（优化项 9） */
+@media (prefers-reduced-motion: reduce) {
+  .ud-page-enter {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* ---- 品牌元素 ---- */
 .ud-brand-mark {
   width: 30px;

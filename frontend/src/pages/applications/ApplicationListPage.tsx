@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
+import { DeleteOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
+import { Alert, Button, Dropdown, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
   deleteApplication,
@@ -267,28 +267,37 @@ export default function ApplicationListPage() {
           {
             title: '操作',
             key: 'action',
-            width: 150,
-            // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见
+            width: 108,
+            // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见；
+            // 删除收进「更多」菜单，避免危险操作与详情按钮常驻并排（设计项 4）
             fixed: 'right' as const,
             render: (_: unknown, record: Application) => (
-              <Space>
+              <Space size={4}>
                 <Link to={`/applications/${record.id}`}>
                   <Button size="small" icon={<RightOutlined />}>
                     详情
                   </Button>
                 </Link>
-                <Button
-                  danger
-                  size="small"
-                  icon={<DeleteOutlined />}
-                  onClick={() => {
-                    setCleanupEvidence(null)
-                    setHistoricalSeen(null)
-                    setDeleting(record)
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      {
+                        key: 'delete',
+                        danger: true,
+                        icon: <DeleteOutlined />,
+                        label: '删除应用',
+                      },
+                    ],
+                    onClick: () => {
+                      setCleanupEvidence(null)
+                      setHistoricalSeen(null)
+                      setDeleting(record)
+                    },
                   }}
                 >
-                  删除
-                </Button>
+                  <Button size="small" icon={<MoreOutlined />} aria-label="更多操作" />
+                </Dropdown>
               </Space>
             ),
           } as ColumnsType<Application>[number],

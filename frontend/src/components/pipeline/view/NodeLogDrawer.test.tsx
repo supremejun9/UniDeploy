@@ -59,7 +59,7 @@ describe('NodeLogDrawer 日志快照', () => {
     act(() => wsInstances[0].onmessage?.({ data: JSON.stringify({ type: 'log', content: 'building…' }) }))
     expect(await screen.findByText('building…')).toBeInTheDocument()
     rerender(<NodeLogDrawer node={{ ...liveView, status: 'failed', finished_at: '2026-01-01T00:01:00Z' }} onClose={onClose} />)
-    expect(await screen.findByText('已结束（日志快照）')).toBeInTheDocument()
+    expect(await screen.findByText('已结束 · 快照')).toBeInTheDocument()
     expect(screen.getByText('building…')).toBeInTheDocument()
     expect(wsInstances).toHaveLength(1)
   })

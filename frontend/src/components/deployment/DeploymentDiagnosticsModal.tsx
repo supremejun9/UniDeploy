@@ -156,23 +156,6 @@ export default function DeploymentDiagnosticsModal({
         defaultActiveKey={mode}
         items={[
           {
-            key: 'events',
-            label: `Events${warningCount > 0 ? `（${warningCount} Warning）` : ''}`,
-            children: eventsQuery.isFetching && events.length === 0 ? (
-              <Spin style={{ display: 'block', margin: '24px auto' }} />
-            ) : (
-              <Table<PodEvent>
-                rowKey={(e) => `${e.object_name}-${e.reason}-${e.last_seen}`}
-                size="small"
-                loading={eventsQuery.isFetching}
-                dataSource={events}
-                columns={eventColumns}
-                pagination={{ pageSize: 8, hideOnSinglePage: true }}
-                locale={{ emptyText: '暂无事件（Pod 可能尚未创建，可稍后刷新）' }}
-              />
-            ),
-          },
-          {
             key: 'logs',
             label: '日志',
             children: (
@@ -233,6 +216,23 @@ export default function DeploymentDiagnosticsModal({
                   />
                 )}
               </div>
+            ),
+          },
+          {
+            key: 'events',
+            label: `Events${warningCount > 0 ? `（${warningCount} Warning）` : ''}`,
+            children: eventsQuery.isFetching && events.length === 0 ? (
+              <Spin style={{ display: 'block', margin: '24px auto' }} />
+            ) : (
+              <Table<PodEvent>
+                rowKey={(e) => `${e.object_name}-${e.reason}-${e.last_seen}`}
+                size="small"
+                loading={eventsQuery.isFetching}
+                dataSource={events}
+                columns={eventColumns}
+                pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                locale={{ emptyText: '暂无事件（Pod 可能尚未创建，可稍后刷新）' }}
+              />
             ),
           },
         ]}

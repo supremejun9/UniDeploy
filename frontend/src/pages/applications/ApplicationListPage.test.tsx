@@ -199,7 +199,9 @@ describe('应用删除和历史清单核验', () => {
   const empty = { items: [], confirmation: '', in_progress: false, cleanup_git_files: false }
   const reasonLabel = '核验依据或工单编号'
   const open = async () => {
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
+    // 删除已收进行内「更多操作」菜单（危险操作分组）
+    await userEvent.click(await screen.findByRole('button', { name: '更多操作' }, { timeout: 5000 }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /删除应用/ }))
     return within(await screen.findByRole('dialog'))
   }
 
@@ -518,7 +520,8 @@ describe('接管 registered 应用的删除弹窗', () => {
 
   it('原清单涉及 Git 三件套时必须先到接管明细核验', async () => {
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /删\s*除/ }, { timeout: 5000 }))
+    await userEvent.click(await screen.findByRole('button', { name: '更多操作' }, { timeout: 5000 }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /删除应用/ }))
     const dialog = within(await screen.findByRole('dialog'))
     expect(await dialog.findByText('请先在原接管任务明细核验 ArgoCD 和 Git 清理结果。')).toBeInTheDocument()
     const submit = dialog.getByRole('button', { name: '核验并收尾' })

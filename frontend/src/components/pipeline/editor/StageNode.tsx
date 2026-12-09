@@ -1,18 +1,15 @@
 import { memo, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
-import { Button, Dropdown, Input, Tooltip } from 'antd'
-import { STAGE_HEADER_H } from './stageModel'
+import { Dropdown, Input } from 'antd'
 import { NODE_TYPE_META } from '../dagMeta'
 import { useOptionalStagedFlow } from './useStagedFlow'
 import type { StageFlowNode } from './types'
 
 /**
- * 泳道阶段列（group 节点）：浅灰底纹虚线框 + 列头（双击重命名/删除）+ 底部「+ 添加节点」占位框。
- * 业务节点通过 parentId 叠放其上，松手后由 useStagedFlow 归一化吸附到行槽。
- * 列头/按钮区域带 nodrag，避免交互误触发整列拖动。
- * 无 StagedFlowProvider 时（运行视图复用）自动只读：隐藏重命名/删除/添加入口。
- * memo：运行视图中阶段列数据不变时跳过重渲染。
+ * 泳道阶段列（group 节点）：虚线圆角框 + 左上角阶段名/计数 + 右上角「添加节点」。
+ * 业务节点由 React Flow 作为子节点叠放在 y = 阶段头高位置，横向排列。
+ * 无 StagedFlowProvider 时（运行视图复用）自动只读：只展示阶段名与任务数。
  */
 function StageNode({ id, data }: NodeProps<StageFlowNode>) {
   const ctx = useOptionalStagedFlow()
@@ -48,86 +45,66 @@ function StageNode({ id, data }: NodeProps<StageFlowNode>) {
     onClick: ({ key }: { key: string }) => ctx?.addNodeToStage(id, { type: key as never }),
   }
 
-  if (!interactive) {
-    return (
-      <div className="ud-dag-lane ud-dag-lane-readonly" data-testid={`stage-col-${data.name}`} style={{ height: data.height }}>
-        <div className="ud-dag-lane-head" style={{ height: STAGE_HEADER_H }}>
-          <span className="ud-dag-truncate" title={data.name} data-testid={`stage-title-${data.name}`}>{data.name}</span>
-          <small>{data.childCount} 任务</small>
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div
       data-testid={`stage-col-${data.name}`}
-      className="ud-dag-lane ud-dag-lane-editable"
+      className="ud-dag-lane"
       style={{ height: data.height }}
     >
-      <div className="ud-dag-lane-head nodrag nowheel" style={{ height: STAGE_HEADER_H }}>
-        {editing ? (
-          <Input
-            data-testid={`stage-rename-input-${data.name}`}
-            size="small"
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commitEdit}
-            onPressEnter={(e) => (e.target as HTMLInputElement).blur()}
-            style={{ flex: 1, minWidth: 0 }}
-          />
-        ) : (
-          <Tooltip title="双击重命名阶段" mouseEnterDelay={0.6}>
+      <div className="ud-dag-lane-head nodrag nowheel">
+        <div className="ud-dag-lane-title">
+          {editing ? (
+            <Input
+              data-testid={`stage-rename-input-${data.name}`}
+              size="small"
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitEdit}
+              onPressEnter={(e) => (e.target as HTMLInputElement).blur()}
+              style={{ width: 110, height: 22 }}
+            />
+          ) : (
             <span
+              className="ud-dag-lane-name"
               data-testid={`stage-title-${data.name}`}
               onDoubleClick={beginEdit}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                fontWeight: 700,
-                fontSize: 12,
-                color: 'var(--ud-text-primary)',
-                cursor: 'text',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
+              title={interactive ? '双击重命名阶段' : data.name}
             >
               {data.name}
             </span>
-          </Tooltip>
-        )}
-        <small>{data.childCount} 节点</small>
-        {interactive && (
-          <Tooltip title={data.childCount > 0 ? '请先移走或删除列内节点' : '删除该空阶段'}>
-            <Button
-              type="text"
-              size="small"
-              data-testid={`stage-delete-${data.name}`}
-              disabled={data.childCount > 0}
-              icon={<DeleteOutlined style={{ fontSize: 12 }} />}
-              onClick={() => ctx?.removeStage(id)}
-              danger
-              aria-label={`删除阶段 ${data.name}`}
-            />
-          </Tooltip>
-        )}
-      </div>
-
-      {/* 行槽区域：业务节点由 React Flow 叠放，这里只留弹性空隙 */}
-
-      {/* 底部占位框：点击选类型向该列添加节点，也是拖入落点；只读视图隐藏 */}
-      {interactive && (
-        <div className="nodrag" style={{ marginTop: 'auto', padding: '0 12px 12px' }}>
-          <Dropdown menu={menu} trigger={['click']}>
-            <button type="button" data-testid={`stage-add-${data.name}`} className="ud-stage-add">
-              <PlusOutlined aria-hidden="true" />
-              添加节点
-            </button>
-          </Dropdown>
+          )}
+          {interactive && (
+            <>
+              <button
+                type="button"
+                className="ud-dag-stage-del"
+                data-testid={`stage-delete-${data.name}`}
+                disabled={data.childCount > 0}
+                title={data.childCount > 0 ? '请先移走或删除列内节点' : '删除该空阶段'}
+                aria-label={`删除阶段 ${data.name}`}
+                onClick={() => ctx?.removeStage(id)}
+              >
+                <DeleteOutlined aria-hidden="true" />
+              </button>
+              <Dropdown menu={menu} trigger={['click']}>
+                <button
+                  type="button"
+                  data-testid={`stage-add-${data.name}`}
+                  className="ud-dag-lane-add nodrag"
+                  title="加入当前阶段；同阶段可用连线定义先后，不连线则并行执行"
+                >
+                  <PlusOutlined aria-hidden="true" /> 添加
+                </button>
+              </Dropdown>
+            </>
+          )}
         </div>
-      )}
+        <div className="ud-dag-lane-sub">
+          {data.childCount} {interactive ? '节点 · 可串行/并行' : '任务'}
+          {!interactive && data.failedCount ? ` · ${data.failedCount} 失败` : ''}
+        </div>
+      </div>
     </div>
   )
 }

@@ -27,15 +27,16 @@ export default function RunInspector({ node, upstream, downstream, onSelect, onO
   const meta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
   const Icon = meta?.icon
   const detail = node?.status === 'failed' ? node.failure_detail : null
-  const dependencies = (title: string, nodes: PipelineRunNodeView[]) => (
-    <section className="ud-dag-dependencies">
-      <h3>{title}</h3>
-      {nodes.length ? (
-        <ul>{nodes.map((item) => (
-          <li key={item.id}><Button size="small" icon={<LinkOutlined />} onClick={() => onSelect(item.id)}>{item.node_name}</Button></li>
-        ))}</ul>
-      ) : <span>无</span>}
-    </section>
+  const dependencyCell = (items: PipelineRunNodeView[]) => (
+    items.length ? (
+      <span className="ud-dag-dep-chips">
+        {items.map((item) => (
+          <Button key={item.id} size="small" icon={<LinkOutlined />} onClick={() => onSelect(item.id)}>
+            {item.node_name}
+          </Button>
+        ))}
+      </span>
+    ) : <span className="ud-dag-muted">无</span>
   )
 
   return (
@@ -65,6 +66,8 @@ export default function RunInspector({ node, upstream, downstream, onSelect, onO
           <dl className="ud-dag-facts">
             <div><dt>执行耗时</dt><dd><ClockCircleOutlined aria-hidden="true" /> {node.duration_seconds == null ? '—' : `${node.duration_seconds} 秒`}</dd></div>
             <div><dt>所在阶段</dt><dd>{stageNameOfConfig(node.config_snapshot)}</dd></div>
+            <div><dt>上游依赖</dt><dd>{dependencyCell(upstream)}</dd></div>
+            <div><dt>直接下游</dt><dd>{dependencyCell(downstream)}</dd></div>
             {detail?.stage && <div><dt>失败阶段</dt><dd>{detail.stage}</dd></div>}
             {detail?.category && <div><dt>失败类别</dt><dd>{detail.category}</dd></div>}
           </dl>
@@ -79,8 +82,6 @@ export default function RunInspector({ node, upstream, downstream, onSelect, onO
               查看部署单
             </Button>
           )}
-          {dependencies('上游依赖', upstream)}
-          {dependencies('直接下游', downstream)}
           <Button block icon={<FileTextOutlined />} data-testid="run-open-node-log" disabled={node.status === 'skipped'} onClick={() => onOpenLog(node.id)}>
             查看节点日志
           </Button>

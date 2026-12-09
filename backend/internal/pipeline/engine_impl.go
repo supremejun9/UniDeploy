@@ -773,7 +773,9 @@ func (s *scheduler) writeLogFunc(nodeRunID uuid.UUID) func(content string) {
 	return func(content string) {
 		ctx := context.WithoutCancel(s.runCtx)
 		// 脱敏前置：执行器脚本误打的密码/token 键值对不落库、不进日志流
-		line := fmt.Sprintf("[%s] %s", time.Now().Format("2006-01-02 15:04:05"), RedactLine(content))
+		// 带时区偏移（如 +08:00 / Z），前端据此统一换算为浏览器本地时间，
+		// 避免平台页头本地时间与日志 UTC 时间同屏不一致（B3）
+		line := fmt.Sprintf("[%s] %s", time.Now().Format("2006-01-02 15:04:05Z07:00"), RedactLine(content))
 		// SSE 实时推送不缓冲（前端日志流实时性优先）；落库走缓冲合并刷盘，
 		// 历史回看由终态强制 flush 兜底完整
 		s.sink.LogAppended(ctx, s.runID, nodeRunID, line)

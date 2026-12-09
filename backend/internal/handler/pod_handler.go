@@ -203,6 +203,11 @@ func (h *PodHandler) AppLogs(c *gin.Context) {
 	if !h.requireAppVisible(c, c.Param("id")) {
 		return
 	}
+	// environment 必填：缺省回退「第一个启用环境」会静默读错集群，应按参数错误返回 400（N2）
+	if strings.TrimSpace(c.Query("environment")) == "" {
+		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
+		return
+	}
 	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))
 	if err != nil {
 		response.Fail(c, err)
@@ -246,6 +251,11 @@ func (h *PodHandler) AppLogs(c *gin.Context) {
 //	@Router			/api/v1/applications/{id}/pods/{namespace}/{name}/events [get]
 func (h *PodHandler) AppPodEvents(c *gin.Context) {
 	if !h.requireAppVisible(c, c.Param("id")) {
+		return
+	}
+	// environment 必填：缺省回退第一个启用环境会静默读错集群，应按参数错误返回 400（N2）
+	if strings.TrimSpace(c.Query("environment")) == "" {
+		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
 		return
 	}
 	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Query("environment"))

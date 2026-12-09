@@ -350,6 +350,31 @@ func pinExistingDeploymentFixture(t *testing.T, db *gorm.DB, record *model.Deplo
 	}
 }
 
+// TestDeploymentSameTagNoChangeConvergesSuccess B12 回归：同 Tag 重部署 spec 未改动、
+// ArgoCD 已 Healthy+Synced 时应直接收敛成功，不再等待不存在的 rollout 而误判超时失败。
+func TestDeploymentSameTagNoChangeConvergesSuccess(t *testing.T) {
+	db := testServiceDB(t)
+	argo, keeper := newFakeArgoWriter(t, "v2", "Healthy", "Synced")
+	record := seedStartedFixture(t, db, argo.URL)
+	pinExistingDeploymentFixture(t, db, record, keeper.seedDeployment(t, db, record, "v2", true), true)
+
+	events := repository.NewPlatformEventRepository(db)
+	t.Cleanup(func() {
+		db.Where("aggregate_id = ?", record.ID).Delete(&model.PlatformEvent{})
+	})
+	svc := newPollingTestService(t, db, events)
+	saved, err := repository.NewDeploymentRepository(db).FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.finishNoChangeDeployment(context.Background(), saved) {
+		t.Fatal("同 Tag 无改动且 ArgoCD Healthy/Synced 时应立即收敛成功")
+	}
+	if got := recordStatus(t, db, record.ID); got != model.DeploymentStatusSuccess {
+		t.Fatalf("同 Tag 重部署应收敛 success, got %s", got)
+	}
+}
+
 // TestDeploymentPolling_OldHealthyDoesNotSucceed A3 回归：普通部署轮询必须与
 // Webhook/Reconciler 同口径校验目标镜像——旧镜像上的 Healthy 不得收敛 success；
 // 目标镜像生效后正常收敛且终态事件只发一次

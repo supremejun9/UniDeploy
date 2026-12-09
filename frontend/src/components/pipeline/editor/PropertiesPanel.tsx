@@ -151,8 +151,9 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         </span>
         <div>
           <h3>{selected.data.nodeName}</h3>
-          <span>{meta.label} · {meta.hint}</span>
+          <span>{meta.label}</span>
         </div>
+        <span className="ud-dag-config-pill">已配置</span>
       </div>
       <Form layout="vertical" size="small" component={false}>
         <SectionTitle>基础信息</SectionTitle>
@@ -371,7 +372,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 value={str('source') || 'git'}
                 options={[
                   { value: 'git', label: '原生 Git 拉取（流水线仓库）' },
-                  { value: 'upstream', label: '上游节点提供（git_clone 产出）' },
+                  { value: 'upstream', label: '上游节点提供（源码克隆产出）' },
                 ]}
                 onChange={(v) => setConfig('source', v === 'git' ? '' : v)}
                 style={{ width: '100%' }}
@@ -380,7 +381,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             {(str('source') || 'git') === 'upstream' && (
               <Form.Item label="上游工作区" style={{ marginBottom: 10 }}>
                 <Input
-                  value="WORKSPACE_REF（由上游 git_clone 节点产出，自动注入）"
+                  value="由上游源码克隆节点产出，构建时自动注入"
                   disabled
                 />
               </Form.Item>
@@ -661,6 +662,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
           />
         </Form.Item>
       </Form>
+      <div className="ud-dag-hintbox">参数修改会实时写入本地草稿；点击「保存编排」后才写回服务端。</div>
     </aside>
   )
 }

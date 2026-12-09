@@ -455,12 +455,17 @@ func (r *PipelineRepository) FinishRun(ctx context.Context, runID uuid.UUID, sta
 
 // Called with the run row locked: failure committed before cancellation takes precedence.
 func (r *PipelineRepository) finishDAGRunTx(tx *gorm.DB, run *model.PipelineRun, status string, now time.Time) (string, dagDeploymentClosures, error) {
-	detail, err := dagFailureDetail(tx, run.ID)
+	detail, failedNodeID, err := dagFailureDetail(tx, run.ID)
 	if err != nil {
 		return "", dagDeploymentClosures{}, err
 	}
 	if detail != nil {
 		status = model.PipelineRunStatusFailed
+		// 诊断同步回写失败节点行：前端节点详情/日志 Dock 的结构化失败摘要来源
+		if err := tx.Model(&model.PipelineRunNode{}).Where("id = ?", failedNodeID).
+			Update("failure_detail", detail).Error; err != nil {
+			return "", dagDeploymentClosures{}, err
+		}
 	} else if run.CancelRequested {
 		status = model.PipelineRunStatusAborted
 	}
@@ -631,6 +636,7 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 			Updates(map[string]any{
 				"status":           model.NodeStatusPending,
 				"log_snapshot":     nil,
+				"failure_detail":   nil,
 				"outputs":          model.JSONMap{},
 				"external_ref":     "",
 				"started_at":       nil,
@@ -660,15 +666,16 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 }
 
 // dagFailureDetail 聚合 DAG 失败详情：取最早终态的失败节点，
-// 摘要取节点日志最后一行 [失败] 前缀（执行器统一写入格式），缺失时退化为节点名提示
-func dagFailureDetail(tx *gorm.DB, runID string) (*model.FailureDetail, error) {
+// 摘要取节点日志最后一行 [失败] 前缀（执行器统一写入格式），缺失时退化为节点名提示；
+// 同时返回该节点 ID 供 finishDAGRunTx 把诊断回写到节点行（前端节点级诊断摘要数据源）
+func dagFailureDetail(tx *gorm.DB, runID string) (*model.FailureDetail, string, error) {
 	var nodes []model.PipelineRunNode
-	if err := tx.Select("node_name", "log_snapshot").
+	if err := tx.Select("id", "node_name", "log_snapshot").
 		Where("run_id = ? AND status = ?", runID, model.NodeStatusFailed).
 		Order("finished_at ASC NULLS LAST, created_at ASC, id ASC").
 		Limit(1).
 		Find(&nodes).Error; err != nil || len(nodes) == 0 {
-		return nil, err
+		return nil, "", err
 	}
 	n := nodes[0]
 	summary := ""
@@ -691,7 +698,7 @@ func dagFailureDetail(tx *gorm.DB, runID string) (*model.FailureDetail, error) {
 		Suggestion: "查看该节点的完整日志定位根因，修正后重新触发构建",
 		Source:     model.SourcePlatform,
 		OccurredAt: time.Now(),
-	}, nil
+	}, n.ID, nil
 }
 
 // FindNodesByPipeline 返回流水线的节点定义（编排预检与 LoadRunGraph 共用）；

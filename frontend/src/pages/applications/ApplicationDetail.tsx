@@ -398,7 +398,7 @@ export default function ApplicationDetailPage() {
       />
       {/* 环境胶囊选项卡（方案2）：胶囊分段 + 运行状态灯，右侧提示共享范围 */}
       {envTabs.length > 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12 }}>
+        <div className="ud-env-tabbar">
           <div role="tablist" aria-label="应用环境" className="ud-env-seg">
             {envTabs.map((e) => {
               const active = e.id === activeEnvId
@@ -432,7 +432,7 @@ export default function ApplicationDetailPage() {
               )
             })}
           </div>
-          <span style={{ marginLeft: 'auto', fontSize: 12, color: ui.textTertiary, paddingRight: 8 }}>
+          <span className="ud-env-tabbar-hint">
             环境独立：部署历史 / 流水线 / 构建配置 / 部署配置 / Pods / GitOps 按环境隔离
           </span>
         </div>

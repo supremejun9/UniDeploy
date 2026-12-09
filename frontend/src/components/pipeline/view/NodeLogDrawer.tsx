@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Typography } from 'antd'
+import { Alert } from 'antd'
 import { buildNodeLogsWebSocketUrl, type NodeLogFrame } from '../../../api/pipelines'
 import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
@@ -10,16 +10,22 @@ import type { PipelineRunNodeView } from '../../../types/pipeline'
 interface NodeLogDrawerProps {
   node: PipelineRunNodeView | null
   onClose: () => void
+  /** 上游/下游节点名，用于 Dock 底部链路提示 */
+  upstream?: Array<{ node_name: string }>
+  downstream?: Array<{ node_name: string }>
 }
 
 const RECONNECT_DELAY_MS = 3000
+/** 错误行高亮关键词：常量引用，避免日志流式更新时重复扫描 */
+const ERROR_KEYWORDS = ['error', 'failed', '失败', '异常', 'exception', 'traceback', 'fatal']
+const TERMINAL_STATUSES = new Set(['success', 'failed', 'aborted', 'skipped'])
 
 /**
- * 节点日志抽屉：统一走节点 WS（后端对终态节点回放 log_snapshot，
+ * 节点日志面板：在运行页右侧 Dock 内展示，统一走节点 WS（后端对终态节点回放 log_snapshot，
  * 活跃节点流式跟随容器）。ws_unsupported（argocd 等无 K8s Job 类型）与
  * missing_external_ref（Job 尚未拉起）显示明确提示，后者自动延迟重连。
  */
-export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
+export default function NodeLogDrawer({ node, onClose, upstream = [], downstream = [] }: NodeLogDrawerProps) {
   const [lines, setLines] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
@@ -97,12 +103,25 @@ export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
 
   const statusStyle = node ? (NODE_STATUS_STYLE[node.status] ?? NODE_STATUS_STYLE.pending) : null
   const nodeMeta = node ? metaOfNode(node.node_type, node.config_snapshot) : null
+  const ended = !!node && TERMINAL_STATUSES.has(node.status)
+  const dockSubject = node
+    ? `${node.node_name}${node.duration_seconds != null ? ` · ${node.duration_seconds}s` : ''}`
+    : undefined
+  const dockMeta = node ? (
+    <>
+      {nodeMeta && <span>{nodeMeta.label}</span>}
+      {node.external_ref && (
+        <span className="ud-log-dock-ref" title={node.external_ref}>ref: {node.external_ref}</span>
+      )}
+      {ended && <span>已结束 · 快照</span>}
+    </>
+  ) : undefined
 
   return (
     <BuildLogModal
       isOpen={!!node}
       onClose={onClose}
-      title={node ? `节点日志 · ${node.node_name}` : '节点日志'}
+      title="节点日志"
       status={node?.status ?? 'pending'}
       statusText={statusStyle?.text}
       logs={lines}
@@ -110,6 +129,17 @@ export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
       showLineNumbers
       emptyText={closed ? '该节点没有产生日志' : '等待日志输出…'}
       downloadName={`node-${node?.node_name ?? 'node'}.log`}
+      variant="dock"
+      errorKeywords={ERROR_KEYWORDS}
+      dockSubject={dockSubject}
+      dockMeta={dockMeta}
+      footer={
+        <div className="ud-log-dock-foot-row">
+          <span>上游 {upstream.length ? upstream.map((n) => n.node_name).join(' / ') : '—'}</span>
+          <span>下游 {downstream.length ? downstream.map((n) => n.node_name).join(' / ') : '—'}</span>
+          <span className="ud-log-dock-hint">横向滚动查看完整行 · 换行可切换</span>
+        </div>
+      }
     >
       {node && (
         <>
@@ -127,12 +157,6 @@ export default function NodeLogDrawer({ node, onClose }: NodeLogDrawerProps) {
                 </div>
               }
             />
-          )}
-          {nodeMeta && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {nodeMeta.label}
-              {node.external_ref ? ` · ref: ${node.external_ref}` : ''}
-            </Typography.Text>
           )}
         </>
       )}

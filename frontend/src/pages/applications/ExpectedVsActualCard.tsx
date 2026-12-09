@@ -229,7 +229,22 @@ export default function ExpectedVsActualCard({
     {
       title: 'GitOps 期望',
       dataIndex: 'expected',
-      render: (v: string) => <span className="ud-mono" style={{ fontSize: 12.5 }}>{v}</span>,
+      render: (v: string) => (
+        <Tooltip title={v} placement="topLeft">
+          <span
+            className="ud-mono"
+            style={{
+              fontSize: 12.5,
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {v}
+          </span>
+        </Tooltip>
+      ),
     },
     {
       title: '集群实际',
@@ -306,6 +321,8 @@ export default function ExpectedVsActualCard({
         rowKey="key"
         columns={columns}
         dataSource={dataSource}
+        // 窄屏不再把「值」列压成一字一行：表格在容器内横向滚动
+        scroll={{ x: 560 }}
         pagination={false}
         rowClassName={(row) => (row.bad ? 'ud-row-bad' : '')}
       />

@@ -693,7 +693,7 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 	}
 	rollback := record.RollbackFrom != nil
 	if record.AppliedAt == nil {
-		applied, err := s.applyDeployment(ctx, record, app, env, target, approved)
+		applied, noChange, err := s.applyDeployment(ctx, record, app, env, target, approved)
 		if err != nil || !applied {
 			return err
 		}
@@ -701,9 +701,39 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 		if err != nil {
 			return err
 		}
+		// 同 Tag 重部署没有新 rollout：若 ArgoCD 当前已 Healthy+Synced，
+		// 直接以成功收敛，避免轮询按镜像列表匹配失败后误判超时失败（B12）
+		if noChange && s.finishNoChangeDeployment(ctx, record) {
+			return nil
+		}
 	}
 	s.trackAppliedDeployment(ctx, record, approved, rollback)
 	return nil
+}
+
+// finishNoChangeDeployment 处理「spec 未改动」的部署：仅当 ArgoCD 已成功终态时立即收敛成功，
+// 其余状态（Progressing / Degraded）仍交回轮询继续跟踪。返回是否已收敛。
+func (s *DeploymentService) finishNoChangeDeployment(ctx context.Context, record *model.DeploymentRecord) bool {
+	target, err := deploymentObservationTarget(record)
+	if err != nil {
+		return false
+	}
+	live, _, err := readDeploymentApplication(ctx, s.argo(record.Environment), record, target)
+	if err != nil {
+		return false
+	}
+	status := argocd.StatusFromApplication(live)
+	if status.Health != model.ArgoHealthHealthy || status.Sync != model.ArgoSyncSynced {
+		return false
+	}
+	now := time.Now()
+	updated, err := s.deploys.UpdateObservedStatus(ctx, record.ID, model.DeploymentStatusSuccess, &now)
+	if err != nil || !updated {
+		return false
+	}
+	record.Status, record.FinishedAt = model.DeploymentStatusSuccess, &now
+	s.onDeploymentTerminal(record, now)
+	return true
 }
 
 func (s *DeploymentService) trackConfirmedArgoWrite(ctx context.Context, id string, approved bool) error {
@@ -730,15 +760,18 @@ func (s *DeploymentService) trackAppliedDeployment(ctx context.Context, record *
 	}
 }
 
-func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.DeploymentRecord, app *model.Application, env *model.Environment, target model.DeploymentTarget, approved bool) (bool, error) {
+// applyDeployment 写入 ArgoCD 应用并标记 applied。noChange 表示本次 spec 未发生改动
+// （同 Tag 重部署），调用方无需等待新 rollout，可直接按当前 ArgoCD 健康状态收敛（B12）。
+func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.DeploymentRecord, app *model.Application, env *model.Environment, target model.DeploymentTarget, approved bool) (applied bool, noChange bool, err error) {
 	client := s.argo(env)
 	spec := deploymentSpec(target, app, record.ImageTag)
 	rollback := record.RollbackFrom != nil
 	if target.ArgoUID == "" {
 		if !rollback && app.Takeover == nil && target.ArgoCreateState == model.ArgoCreateAllowed {
-			return s.createDeploymentApplication(ctx, client, record, app, env, target, spec)
+			ok, err := s.createDeploymentApplication(ctx, client, record, app, env, target, spec)
+			return ok, false, err
 		}
-		return false, errx.Conflict("发布记录缺少受理时的 ArgoCD 应用身份，请重新发起")
+		return false, false, errx.Conflict("发布记录缺少受理时的 ArgoCD 应用身份，请重新发起")
 	}
 	// B14 live 预检条件按目标环境构建配置判定，与应用级初始值解耦：
 	// 环境级配了凭证时也须校验 ArgoCD 应用 UID / 源，避免跳过预检
@@ -746,54 +779,61 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 	if s.applicationSvc != nil {
 		cfg, cerr := s.applicationSvc.effectiveBuildConfig(ctx, app, env.ID)
 		if cerr != nil {
-			return false, errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
+			return false, false, errx.InternalDetail("读取目标环境构建配置失败: ", cerr)
 		}
 		envHasPullCredential = cfg.RegistryCredentialID != ""
 	}
 	if rollback || envHasPullCredential {
 		live, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
 		if err != nil {
-			return false, deploymentArgoWriteError(err)
+			return false, false, deploymentArgoWriteError(err)
 		}
 		if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
-			return false, err
+			return false, false, err
 		}
 		if rollback {
 			if _, err := rollbackDeploymentSource(live, spec, true, app.Takeover != nil); err != nil {
-				return false, err
+				return false, false, err
 			}
 			if takeoverArgoOperationActive(live) {
-				return false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
+				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 			}
 		} else if _, err := liveDeploymentSource(live, spec, app.Takeover != nil || approved); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	pullSecret, err := s.ensureRegistryPullSecret(ctx, app, env, target.Namespace)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	spec.ImagePullSecret = pullSecret
 	if pullSecret != "" {
 		index, err := s.pullSecretParamIndex(ctx, app, target)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		spec.ImagePullSecretIndex = index
 	}
+	specChanged := false
 	if rollback {
 		err = client.EnsureApplicationChecked(ctx, spec, false, func(live, _ map[string]any) (bool, error) {
-			source, err := rollbackDeploymentSource(live, spec, true, app.Takeover != nil)
-			if err != nil {
-				return false, err
+			change, err := func() (bool, error) {
+				source, err := rollbackDeploymentSource(live, spec, true, app.Takeover != nil)
+				if err != nil {
+					return false, err
+				}
+				if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
+					return false, err
+				}
+				if takeoverArgoOperationActive(live) {
+					return false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
+				}
+				return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+			}()
+			if err == nil && change {
+				specChanged = true
 			}
-			if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
-				return false, err
-			}
-			if takeoverArgoOperationActive(live) {
-				return false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
-			}
-			return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+			return change, err
 		}, func(live map[string]any) error {
 			if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
 				return err
@@ -804,30 +844,32 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			return verifyDeploymentImageSpec(live, spec)
 		})
 	} else {
-		err = s.updateDeploymentApplication(ctx, client, app, env, spec, target.ArgoUID, record.Force, approved)
+		specChanged, err = s.updateDeploymentApplication(ctx, client, app, env, spec, target.ArgoUID, record.Force, approved)
 	}
 	if err != nil {
-		return false, deploymentArgoWriteError(err)
+		return false, false, deploymentArgoWriteError(err)
 	}
 	if rollback && app.Takeover == nil {
 		live, err := readAppliedDeployment(ctx, client, record, spec)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if !liveHasAutomatedSync(live) {
 			if takeoverArgoOperationActive(live) {
-				return false, errx.Conflict("ArgoCD 应用正在执行其他操作，未发送回滚同步")
+				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，未发送回滚同步")
 			}
 			claimed, err := s.deploys.ClaimRollbackSync(ctx, record.ID, time.Now())
 			if err != nil || !claimed {
-				return false, err
+				return false, false, err
 			}
 			sendErr := client.SyncApplicationTracked(ctx, target.Name, target.Project, "rollback:"+record.ID)
-			return s.confirmAfterArgoDispatch(ctx, record.ID, sendErr)
+			ok, err := s.confirmAfterArgoDispatch(ctx, record.ID, sendErr)
+			return ok, false, err
 		}
 	}
 	s.commitImageTagGit(ctx, app, target, record, nil)
-	return s.deploys.MarkApplied(ctx, record.ID, time.Now())
+	ok, err := s.deploys.MarkApplied(ctx, record.ID, time.Now())
+	return ok, !specChanged, err
 }
 
 func checkDeploymentArgoUID(live map[string]any, uid string) error {

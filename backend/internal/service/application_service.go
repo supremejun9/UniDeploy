@@ -198,6 +198,9 @@ func (s *ApplicationService) applyRegistryProject(ctx context.Context, app *mode
 	if app.RegistryProject == "" {
 		return nil
 	}
+	if app.RegistryCredentialID == "" {
+		return errx.Validation("选择了镜像项目但未选择镜像凭证，请先选择凭证")
+	}
 	cred, err := s.creds.FindByID(ctx, app.RegistryCredentialID)
 	if err != nil {
 		if errors.Is(err, model.ErrCredentialNotFound) {

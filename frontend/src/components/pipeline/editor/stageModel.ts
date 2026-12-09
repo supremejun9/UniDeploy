@@ -3,13 +3,21 @@ import { NODE_HEIGHT, NODE_WIDTH } from '../dagMeta'
 
 /** 泳道布局常量：列/行几何由这里唯一派生，画布坐标是派生产物而非自由值 */
 export const DEFAULT_STAGE_NAME = '默认阶段'
-export const STAGE_PAD_X = 20
+export const STAGE_PAD_X = 16
 export const STAGE_COL_GAP = 48
-export const STAGE_HEADER_H = 44
+/** 两行阶段头（名称/操作 + 并行说明） */
+export const STAGE_HEADER_H = 46
 export const STAGE_ROW_GAP = 32
-export const STAGE_ADD_SLOT_H = 56
+/** 阶段内纵向堆叠时相邻卡片的间隙 */
+export const STAGE_NODE_GAP = 14
+export const STAGE_ADD_SLOT_H = 0
 export const STAGE_BOTTOM_PAD = 16
+/** 单列阶段宽度：一张节点卡 + 左右内边距，不再预留额外留白 */
 export const COL_WIDTH = NODE_WIDTH + STAGE_PAD_X * 2
+/** 阶段内节点的统一 x（相对阶段） */
+export const STAGE_NODE_X = STAGE_PAD_X
+/** 兼容旧调用：纵向布局下节点的 x 恒为列内左边距 */
+export const STAGE_NODE_Y = STAGE_HEADER_H
 
 /** 泳道阶段：数组顺序即列顺序（画布唯一事实源） */
 export interface Stage {
@@ -51,19 +59,46 @@ export interface SaveNodeInput {
   position_y: number
 }
 
-/** 列几何：列 x 由列序决定 */
+/** 列几何：单节点阶段的基准 x（旧调用/测试用；多节点阶段请用 stageLayout） */
 export function xOfStage(index: number): number {
   return index * (COL_WIDTH + STAGE_COL_GAP)
 }
 
-/** 列内行 y（局部坐标）：列头之下按行号等距排列 */
-export function localYOfRow(row: number): number {
-  return STAGE_HEADER_H + row * (NODE_HEIGHT + STAGE_ROW_GAP)
+/** 阶段宽度：单列固定宽度，节点纵向堆叠，画布不会被并行节点拉长 */
+export function stageWidth(_childCount: number): number {
+  return COL_WIDTH
 }
 
-/** 阶段框高度：列头 + 行数 + 底部「添加节点」占位区 */
+/** 阶段内节点的相对 x（纵向布局下所有节点同列） */
+export function localXOfCol(_col: number): number {
+  return STAGE_PAD_X
+}
+
+/** 阶段横向布局：按阶段顺序累计宽度，返回每列绝对 x 与宽度 */
+export function stageLayout(
+  stages: Stage[],
+  nodes: StagedNode[],
+): Map<string, { x: number; width: number }> {
+  const out = new Map<string, { x: number; width: number }>()
+  let x = 0
+  for (const stage of stages) {
+    const count = nodes.filter((n) => n.stageId === stage.id).length
+    const width = stageWidth(count)
+    out.set(stage.id, { x, width })
+    x += width + STAGE_COL_GAP
+  }
+  return out
+}
+
+/** 列内第 row 个节点的相对 y（纵向堆叠） */
+export function localYOfRow(row: number): number {
+  return STAGE_HEADER_H + Math.max(0, row) * (NODE_HEIGHT + STAGE_NODE_GAP)
+}
+
+/** 阶段框高度：阶段头 + N 张卡片 + 间隙 + 底部留白；空阶段保留一张卡的高度 */
 export function stageHeight(childCount: number): number {
-  return STAGE_HEADER_H + childCount * (NODE_HEIGHT + STAGE_ROW_GAP) + STAGE_ADD_SLOT_H + STAGE_BOTTOM_PAD
+  const rows = Math.max(1, childCount)
+  return STAGE_HEADER_H + rows * NODE_HEIGHT + (rows - 1) * STAGE_NODE_GAP + STAGE_ADD_SLOT_H + STAGE_BOTTOM_PAD
 }
 
 /** 读取 config 里的阶段名：缺失/空白回退「默认阶段」（旧数据兼容） */
@@ -120,7 +155,7 @@ export function loadStageModel(defs: PipelineNodeDef[]): StageModel {
   const nodes: StagedNode[] = sortedStages.flatMap((stage) =>
     entries
       .filter((e) => e.node.stageId === stage.id)
-      .sort((a, b) => (a.y ?? Infinity) - (b.y ?? Infinity))
+      .sort((a, b) => ((a.y ?? Infinity) - (b.y ?? Infinity)) || ((a.x ?? Infinity) - (b.x ?? Infinity)))
       .map((e) => e.node),
   )
 
@@ -169,12 +204,14 @@ export function toSavePayload(
 ): { nodes: SaveNodeInput[]; droppedStages: string[] } {
   const payload: SaveNodeInput[] = []
   const droppedStages: string[] = []
-  model.stages.forEach((stage, stageIndex) => {
+  const layout = stageLayout(model.stages, model.nodes)
+  model.stages.forEach((stage) => {
     const rows = model.nodes.filter((n) => n.stageId === stage.id)
     if (rows.length === 0) {
       droppedStages.push(stage.name)
       return
     }
+    const geo = layout.get(stage.id)
     rows.forEach((node, rowIndex) => {
       payload.push({
         node_name: node.id,
@@ -182,7 +219,7 @@ export function toSavePayload(
         config: { ...node.config, stage_name: stage.name },
         depends_on: model.edgePairs.filter((e) => e.target === node.id).map((e) => e.source),
         timeout_seconds: node.timeoutSeconds,
-        position_x: xOfStage(stageIndex),
+        position_x: (geo?.x ?? 0) + STAGE_PAD_X,
         position_y: localYOfRow(rowIndex),
       })
     })
@@ -190,7 +227,7 @@ export function toSavePayload(
   return { nodes: payload, droppedStages }
 }
 
-/** 把业务节点按松手局部 y 吸附到目标列的行槽：移除后按 y 推导行号插入（同列=行重排，跨列=归列） */
+/** 把业务节点按松手局部 y 吸附到目标列的纵向槽位：同列=上下重排，跨列=归列 */
 export function insertNodeAtRow(
   nodes: StagedNode[],
   nodeId: string,
@@ -201,7 +238,7 @@ export function insertNodeAtRow(
   if (!moved) return nodes
   const rest = nodes.filter((n) => n.id !== nodeId)
   const stageNodes = rest.filter((n) => n.stageId === stageId)
-  const raw = Math.round((localY - STAGE_HEADER_H) / (NODE_HEIGHT + STAGE_ROW_GAP))
+  const raw = Math.round((localY - STAGE_HEADER_H) / (NODE_HEIGHT + STAGE_NODE_GAP))
   const row = Math.max(0, Math.min(raw, stageNodes.length))
   const withMoved: StagedNode = { ...moved, stageId }
   let inserted = false
@@ -218,15 +255,15 @@ export function insertNodeAtRow(
 }
 
 /**
- * 连线校验（泳道语义）：依赖只允许自左向右跨列。
- * 返回错误码；null 表示允许。
+ * 连线校验（阶段语义）：同阶段内允许连线（表示串行依赖，不连线即并行）；
+ * 跨阶段只允许自左向右。返回错误码；null 表示允许。
  */
 export function checkStageConnection(
   stages: Stage[],
   nodes: StagedNode[],
   sourceId: string,
   targetId: string,
-): 'self' | 'same_stage' | 'right_to_left' | null {
+): 'self' | 'right_to_left' | null {
   if (sourceId === targetId) return 'self'
   const indexOf = (id: string) => {
     const node = nodes.find((n) => n.id === id)
@@ -235,14 +272,33 @@ export function checkStageConnection(
   const si = indexOf(sourceId)
   const ti = indexOf(targetId)
   if (si < 0 || ti < 0) return 'self'
-  if (si === ti) return 'same_stage'
   if (si > ti) return 'right_to_left'
   return null
 }
 
+/** 新边是否成环：从 target 沿既有依赖能否走回 source */
+export function createsCycle(edgePairs: EdgePair[], source: string, target: string): boolean {
+  const next = new Map<string, string[]>()
+  for (const e of edgePairs) {
+    const list = next.get(e.source) ?? []
+    list.push(e.target)
+    next.set(e.source, list)
+  }
+  const seen = new Set<string>()
+  const stack = [target]
+  while (stack.length) {
+    const id = stack.pop()!
+    if (id === source) return true
+    if (seen.has(id)) continue
+    seen.add(id)
+    for (const n of next.get(id) ?? []) stack.push(n)
+  }
+  return false
+}
+
 /**
- * 全量边方向校验（搬移/换列后把关）：要求每条边 from 列序 < to 列序（跨多列合法）。
- * 返回第一条违例边；null 表示全部合法。搬移提交前调用，违例即拒绝提交。
+ * 全量边方向校验（搬移/换列后把关）：跨阶段时要求 from 列序 < to 列序；
+ * 同阶段边表示串行，合法。返回第一条违例边；null 表示全部合法。
  */
 export function firstEdgeDirectionViolation(
   stages: Stage[],
@@ -254,7 +310,7 @@ export function firstEdgeDirectionViolation(
     const si = colOf.get(e.source)
     const ti = colOf.get(e.target)
     if (si == null || ti == null || si < 0 || ti < 0) continue
-    if (si >= ti) return e
+    if (si > ti) return e
   }
   return null
 }

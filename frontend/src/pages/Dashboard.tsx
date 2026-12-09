@@ -243,6 +243,7 @@ export default function DashboardPage() {
             title={
               <PanelTitle icon={<FundOutlined />}>
                 DORA 指标
+                <span className="ud-chip-base" style={{ marginLeft: 8 }}>近 30 天</span>
                 {doraQuery.data?.methodology && (
                   <Popover
                     content={<div style={{ maxWidth: 420 }}>{doraQuery.data.methodology}</div>}
@@ -383,11 +384,13 @@ function doraGrade(
   metric: 'freq' | 'lead' | 'mttr' | 'cfr',
   value: number,
 ): { tone: DoraGradeTone; text: string } {
+  // 中文档位：LOW 直接用于「变更失败率」时容易被读成「失败率低 = 好」，
+  // 改为「待改进」等可读档位，避免语义反向（审查 B5 / 设计项 2）
   if (metric === 'freq') {
-    if (value >= 1) return { tone: 'elite', text: 'ELITE' }
-    if (value >= 1 / 7) return { tone: 'high', text: 'HIGH' }
-    if (value >= 1 / 30) return { tone: 'medium', text: 'MEDIUM' }
-    return { tone: 'low', text: 'LOW' }
+    if (value >= 1) return { tone: 'elite', text: '精英' }
+    if (value >= 1 / 7) return { tone: 'high', text: '高效' }
+    if (value >= 1 / 30) return { tone: 'medium', text: '中等' }
+    return { tone: 'low', text: '待改进' }
   }
   const thresholds: Record<'lead' | 'mttr' | 'cfr', number[]> = {
     lead: [3600, 86400, 604800],
@@ -395,10 +398,10 @@ function doraGrade(
     cfr: [0.05, 0.1, 0.15],
   }
   const [eliteMax, highMax, mediumMax] = thresholds[metric]
-  if (value < eliteMax) return { tone: 'elite', text: 'ELITE' }
-  if (value < highMax) return { tone: 'high', text: 'HIGH' }
-  if (value < mediumMax) return { tone: 'medium', text: 'MEDIUM' }
-  return { tone: 'low', text: 'LOW' }
+  if (value < eliteMax) return { tone: 'elite', text: '精英' }
+  if (value < highMax) return { tone: 'high', text: '高效' }
+  if (value < mediumMax) return { tone: 'medium', text: '中等' }
+  return { tone: 'low', text: '待改进' }
 }
 
 // ============================================================
@@ -422,18 +425,25 @@ function DashboardHero({
   const envs = environments ?? []
   const healthyCount = envs.filter((e) => e.cluster_status === 'healthy').length
   const totalPods = envs.reduce((sum, e) => sum + e.total_pods, 0)
-  const alert = unhealthyCount > 0
+  // 部署成功率低于阈值也是「需关注」信号：避免「平台运行正常」与红色成功率同屏矛盾（设计项 1）
+  const lowSuccess = successRate != null && successRate < 90
+  const envAlert = unhealthyCount > 0
+  const alert = envAlert || lowSuccess
   const allOk = !alert && envs.length > 0
-  const stateText = alert
+  const stateText = envAlert
     ? `${unhealthyCount} 个环境异常 · 需要关注`
-    : allOk
-      ? '平台运行正常'
-      : '等待环境数据'
-  const stateSub = alert
+    : lowSuccess
+      ? '部署成功率低于阈值 · 需要关注'
+      : allOk
+        ? '平台运行正常'
+        : '等待环境数据'
+  const stateSub = envAlert
     ? '部分 pods 未就绪，建议优先处理'
-    : allOk
-      ? `${envs.length} 集群健康 · 所有 pods Ready`
-      : '环境数据加载中'
+    : lowSuccess
+      ? `${envs.length} 集群健康，但累计部署成功率 ${successRate}%，低于 90% 阈值`
+      : allOk
+        ? `${envs.length} 集群健康 · 所有 pods Ready`
+        : '环境数据加载中'
 
   return (
     <section className={`ud-hero${alert ? ' ud-hero-alert' : allOk ? ' ud-hero-success' : ''}`}>
@@ -476,15 +486,15 @@ function DashboardHero({
         </div>
         <div className="ud-hero-metrics">
           <div className="ud-hero-metric">
-            <div className={`ud-hero-big${alert ? ' er' : allOk ? ' ok' : ''}`}>
-              {alert ? unhealthyCount : '—'}
+            <div className={`ud-hero-big${envAlert ? ' er' : envs.length > 0 ? ' ok' : ''}`}>
+              {envs.length > 0 ? unhealthyCount : '—'}
             </div>
-            <div className="ud-hero-big-lb">{alert ? '异常环境' : allOk ? '异常环境' : '状态'}</div>
+            <div className="ud-hero-big-lb">异常环境</div>
           </div>
           <span className="ud-hero-sep" aria-hidden="true" />
           <div className="ud-hero-metric">
             <div className="ud-hero-big">{successRate != null ? `${successRate}%` : '—'}</div>
-            <div className="ud-hero-big-lb">部署成功率 (24h)</div>
+            <div className="ud-hero-big-lb">部署成功率（累计）</div>
             <div className={`ud-hero-big-dlt${successRate != null && successRate < 90 ? ' dn' : ' up'}`}>
               {successRate != null
                 ? successRate < 90
@@ -515,26 +525,24 @@ function KpiStrip({ overview }: { overview?: DashboardOverview }) {
     {
       lb: '应用总数',
       val: o?.total_applications ?? '--',
-      dlt: <span className="ud-chip-base">本月 +1</span>,
+      dlt: <span className="ud-chip-base">全部应用</span>,
       icon: <RocketOutlined />,
     },
     {
       lb: '构建成功率',
       val: o?.build_success_rate != null ? o.build_success_rate : '—',
       suffix: '%',
-      dlt: (
-        <>
-          <span className="ud-chip-base">vs 7d avg</span>
-        </>
-      ),
+      dlt: <span className="ud-chip-base">累计</span>,
       tone: o?.build_success_rate != null && o.build_success_rate >= 90 ? 'success' : 'warning',
       icon: <BuildOutlined />,
     },
     {
-      lb: '变更失败率',
+      // 与 DORA 的「变更失败率（近 30 天）」区分：此处是 overview 的累计部署失败率，
+      // 避免同名指标两个不同窗口数值互相矛盾（B5）
+      lb: '部署失败率',
       val: o?.deployment_success_rate != null ? (100 - o.deployment_success_rate).toFixed(1) : '—',
       suffix: '%',
-      dlt: <span className="ud-chip-base">近 30d</span>,
+      dlt: <span className="ud-chip-base">累计</span>,
       tone:
         o?.deployment_success_rate != null && o.deployment_success_rate < 90 ? 'error' : 'success',
       icon: <SwapOutlined />,
@@ -542,7 +550,7 @@ function KpiStrip({ overview }: { overview?: DashboardOverview }) {
     {
       lb: '平均部署耗时',
       val: o?.avg_deployment_duration != null ? formatDuration(o.avg_deployment_duration) : '--',
-      dlt: <span className="ud-chip-base">vs 上月</span>,
+      dlt: <span className="ud-chip-base">近 30 天</span>,
       tone: 'default',
       icon: <ClockCircleOutlined />,
     },
@@ -740,9 +748,9 @@ function DoraPanel({ dora }: { dora?: DoraSummary }) {
       : totalDeps === 0
         ? '统计窗口内暂无部署记录'
         : hasAnyGrade
-          ? `4 项指标中 ${allGrades.filter((g) => g.tone === 'elite').length} 项 Elite，${
+          ? `4 项指标中 ${allGrades.filter((g) => g.tone === 'elite').length} 项精英，${
               allGrades.filter((g) => g.tone === 'high').length
-            } 项 High${totalDeps < LEAD_MIN_SAMPLE ? ` · 样本不足 ${LEAD_MIN_SAMPLE} 次` : ''}`
+            } 项高效${totalDeps < LEAD_MIN_SAMPLE ? ` · 样本不足 ${LEAD_MIN_SAMPLE} 次` : ''}`
           : `样本 ${sampleTotal} 次，不足以评级`
 
   return (
@@ -958,19 +966,25 @@ function TrendSummary({ query }: { query: QueryLike<DashboardTrends> }) {
   return (
     <span className="ud-trend-summary">
       <span>
-        部署 <b>{dep}</b>
+        部署 <b>{dep}</b> 次
         {depPct !== null && (
-          <em className={depPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
-            {depPct >= 0 ? '+' : ''}{depPct}%
-          </em>
+          <>
+            {' · '}
+            <em className={depPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
+              {depPct >= 0 ? '+' : ''}{depPct}%
+            </em>
+          </>
         )}
       </span>
       <span>
-        构建 <b>{bld}</b>
+        构建 <b>{bld}</b> 次
         {bldPct !== null && (
-          <em className={bldPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
-            {bldPct >= 0 ? '+' : ''}{bldPct}%
-          </em>
+          <>
+            {' · '}
+            <em className={bldPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
+              {bldPct >= 0 ? '+' : ''}{bldPct}%
+            </em>
+          </>
         )}
       </span>
     </span>

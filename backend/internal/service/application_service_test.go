@@ -741,3 +741,14 @@ func TestTakeoverApplicationRepositoryEditing(t *testing.T) {
 		t.Fatal("rejected changes altered the application")
 	}
 }
+
+// 选择了镜像项目但未选凭证时必须返回参数校验错误，
+// 不能让空串进入 uuid 查询导致 SQL 500（历史回归）
+func TestApplyRegistryProjectWithoutCredential(t *testing.T) {
+	svc := &ApplicationService{}
+	app := &model.Application{RegistryType: "harbor", RegistryProject: "team"}
+	err := svc.applyRegistryProject(context.Background(), app)
+	if err == nil || errx.Code(err) != 40001 {
+		t.Fatalf("未选凭证时应返回校验错误，实际: %v", err)
+	}
+}

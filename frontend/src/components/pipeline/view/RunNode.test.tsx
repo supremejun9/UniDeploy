@@ -4,7 +4,7 @@ import { MarkerType, Position, ReactFlowProvider } from '@xyflow/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import RunNode, { RunNodeActionsContext, type RunNodeData } from './RunNode'
 import { toFlowModels } from './PipelineRunView'
-import { STAGE_PAD_X, localYOfRow } from '../editor/stageModel'
+import { localXOfCol, localYOfRow } from '../editor/stageModel'
 import type { RunStageFlowNode } from './PipelineRunView'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 import { getNodeApproval } from '../../../api/pipelines'
@@ -106,11 +106,11 @@ describe('RunNode 状态样式', () => {
     expect(Position.Right).toBeDefined()
   })
 
-  it('节点卡片含顶部状态条，成功为绿色', () => {
-    const { container } = renderNode('success')
-    const bar = container.querySelector('[data-testid="run-node-status-bar"]') as HTMLElement
-    expect(bar).not.toBeNull()
-    expect(bar.style.background).toContain('5, 150, 105')
+  it('节点卡片状态胶囊展示成功', () => {
+    renderNode('success')
+    const pill = screen.getByTestId('run-node-status')
+    expect(pill).toHaveTextContent('成功')
+    expect(pill).toHaveAttribute('data-status', 'success')
   })
 
   it('config_snapshot 有内容时卡片显示执行摘要（buildkit Target 标签）', () => {
@@ -193,8 +193,8 @@ describe('toFlowModels（运行视图泳道数据转换）', () => {
     const runNodes = nodes.filter((n) => n.type === 'runNode')
     expect(runNodes.map((n) => n.id)).toEqual(['rn-build', 'rn-deploy'])
     expect(runNodes.every((n) => n.parentId === stage.id)).toBe(true)
-    expect(runNodes[0].position).toEqual({ x: STAGE_PAD_X, y: localYOfRow(0) })
-    expect(runNodes[1].position).toEqual({ x: STAGE_PAD_X, y: localYOfRow(1) })
+    expect(runNodes[0].position).toEqual({ x: localXOfCol(0), y: localYOfRow(0) })
+    expect(runNodes[1].position).toEqual({ x: localXOfCol(0), y: localYOfRow(1) })
     expect(runNodes.every((n) => n.draggable === false)).toBe(true)
 
     // 边按 node_run_id 关联并携带下游状态（中点圆点 SSE 变色数据源）

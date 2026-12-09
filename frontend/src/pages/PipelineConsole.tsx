@@ -44,6 +44,14 @@ function readRecordView(): RecordView {
   }
 }
 
+/** 失败摘要中的长 UUID 折叠为前 8 位，避免首屏被内部标识占满（设计项 3） */
+function shortenFailureSummary(text: string): string {
+  return text.replace(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+    (id) => `${id.slice(0, 8)}…`,
+  )
+}
+
 function BuildReference({ run }: { run: PipelineRun }) {
   const provider = run.provider === 'native' ? 'Native' : run.provider === 'dag' ? 'DAG' : 'Jenkins'
   return (
@@ -156,11 +164,11 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
         {run.provider === 'dag' && (
           <Button
             size={compact ? 'middle' : 'small'}
-            aria-label="查看 DAG"
+            aria-label="查看 DAG 运行"
             icon={<PartitionOutlined />}
             onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
           >
-            DAG
+            编排
           </Button>
         )}
         {canDeploy && run.status === 'success' && appId && (
@@ -197,7 +205,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
               title={`${run.failure_detail.summary}（点击查看全文）`}
               onClick={() => setReasonDetail(run.failure_detail!.summary!)}
             >
-              {run.failure_detail.summary}
+              {shortenFailureSummary(run.failure_detail.summary)}
             </button>
           )}
         </div>

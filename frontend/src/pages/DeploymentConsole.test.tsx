@@ -163,22 +163,28 @@ describe('DeploymentConsole 部署发起', () => {
     await waitFor(() => expect(mockedStatus).toHaveBeenCalledWith('d1'))
   })
 
-  it('详情链接刷新后重新读取记录并恢复应用、镜像和环境', async () => {
+  it('详情链接刷新后只恢复跟踪状态，不回填发起表单', async () => {
     mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false)])
     const first = renderConsole('/deployments?deployment=d1')
     expect(await screen.findByText('部署状态')).toBeInTheDocument()
-    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-1'), { timeout: 5000 })
-    expect(sessionStorage.getItem('unideploy-last-deployment:console-user')).toBe('d1')
+    await waitFor(() =>
+      expect(sessionStorage.getItem('unideploy-last-deployment:console-user')).toBe('d1'),
+    )
     first.unmount()
     renderConsole('/deployments?deployment=d1')
     expect(await screen.findByText('ArgoCD 实时状态：')).toBeInTheDocument()
     await waitFor(() => expect(mockedStatus).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-1'), { timeout: 5000 })
+    // 打开部署详情不得把记录回填为新的发起表单，避免误点重复部署（B2）
+    expect(mockedImages).not.toHaveBeenCalled()
     expect(screen.getAllByRole('combobox')[0].closest('.ant-select')).toHaveTextContent(
-      'order-service',
+      '搜索并选择应用',
     )
-    expect(screen.getAllByRole('combobox')[1].closest('.ant-select')).toHaveTextContent('v9.9.9')
-    expect(screen.getAllByRole('combobox')[2].closest('.ant-select')).toHaveTextContent('dev')
+    expect(screen.getAllByRole('combobox')[1].closest('.ant-select')).toHaveTextContent(
+      '请先选择应用',
+    )
+    expect(screen.getAllByRole('combobox')[2].closest('.ant-select')).toHaveTextContent(
+      '请先选择应用',
+    )
     expect(mockedCreate).not.toHaveBeenCalled()
   })
 
@@ -255,8 +261,8 @@ describe('DeploymentConsole 部署发起', () => {
     await pickSelectOption(0, 'office-bpm')
     expect(screen.getAllByRole('combobox')).toHaveLength(3)
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('gitops-app', 50, 'env-zh'))
-    await pickSelectOption(1, /v9\.9\.9/)
-    await pickSelectOption(2, 'zh')
+    // 表单顺序：应用 → 目标环境 → 镜像版本；接管应用环境已绑定，只需选镜像
+    await pickSelectOption(2, /v9\.9\.9/)
     expect(screen.queryByText('其他')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /发起部署/ }))
     await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1))
@@ -296,13 +302,13 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole()
 
     await pickSelectOption(0, 'order-service')
-    await pickSelectOption(2, 'dev')
+    await pickSelectOption(1, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
-    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, /v9\.9\.9/)
     expect(await screen.findByRole('button', { name: /发起部署/ })).toBeEnabled()
 
     // 切到 uat：镜像 tag 清空，需按新环境仓库重新选择
-    await pickSelectOption(2, 'uat')
+    await pickSelectOption(1, 'uat')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-uat'))
     expect(screen.getByRole('button', { name: /发起部署/ })).toBeDisabled()
     expect(mockedCreate).not.toHaveBeenCalled()
@@ -314,10 +320,10 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole()
 
     await pickSelectOption(0, 'order-service')
-    // 镜像列表按环境仓库加载：先选环境再选镜像
-    await pickSelectOption(2, 'dev')
+    // 镜像列表按环境仓库加载：表单顺序为应用 → 环境 → 镜像
+    await pickSelectOption(1, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
-    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, /v9\.9\.9/)
     // antd Button 按钮文案含「发起部署」，图标不影响按名称定位
     await user.click(await screen.findByRole('button', { name: /发起部署/ }))
 
@@ -338,9 +344,9 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole()
 
     await pickSelectOption(0, 'order-service')
-    await pickSelectOption(2, 'prod')
+    await pickSelectOption(1, 'prod')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-prod'))
-    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, /v9\.9\.9/)
 
     await user.click(await screen.findByRole('button', { name: /发起部署/ }))
 
@@ -402,9 +408,9 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole()
 
     await pickSelectOption(0, 'order-service')
-    await pickSelectOption(2, 'dev')
+    await pickSelectOption(1, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
-    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, /v9\.9\.9/)
     await userEvent.click(await screen.findByRole('button', { name: /发起部署/ }))
 
     // 首次提交 40901 → 弹差异确认 Modal（含 diff），未发起第二次请求
@@ -449,9 +455,9 @@ describe('DeploymentConsole 部署发起', () => {
     renderConsole()
 
     await pickSelectOption(0, 'order-service')
-    await pickSelectOption(2, 'dev')
+    await pickSelectOption(1, 'dev')
     await waitFor(() => expect(mockedImages).toHaveBeenCalledWith('app-1', 50, 'env-dev'))
-    await pickSelectOption(1, /v9\.9\.9/)
+    await pickSelectOption(2, /v9\.9\.9/)
     await userEvent.click(await screen.findByRole('button', { name: /发起部署/ }))
     await screen.findByText('迁移首部署工作负载差异确认')
     await userEvent.click(screen.getByRole('button', { name: '取 消' }))
