@@ -9,6 +9,7 @@ import {
   listDeploymentLocationOptions,
   deleteApplication,
   listManagedArgoApps,
+  listLiveCleanupTargets,
 } from '../../api/applications'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application, DeploymentLocationOptions } from '../../types/application'
@@ -18,6 +19,7 @@ vi.mock('../../api/applications', () => ({
   listApplications: vi.fn(),
   listDeploymentLocationOptions: vi.fn(),
   listManagedArgoApps: vi.fn(),
+  listLiveCleanupTargets: vi.fn(),
 }))
 vi.mock('./CreateApplicationModal', () => ({ default: () => <div /> }))
 
@@ -68,6 +70,7 @@ function renderPage() {
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(listDeploymentLocationOptions).mockResolvedValue(locations)
+  vi.mocked(listLiveCleanupTargets).mockResolvedValue({ targets: [], blocked: '' })
   useAuthStore.getState().setAuth(admin)
   useAuthStore.getState().setPermissions(['applications:view', 'applications:delete'])
 })
@@ -219,7 +222,47 @@ describe('应用删除和历史清单核验', () => {
     await waitFor(() => expect(remove).toBeEnabled())
     expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument()
     await userEvent.click(remove)
-    await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined))
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined, undefined))
+  })
+
+  it('实时清理：勾选环境后需应用名与理由确认，按新参数提交', async () => {
+    vi.mocked(listManagedArgoApps).mockResolvedValue(empty)
+    vi.mocked(listLiveCleanupTargets).mockResolvedValue({
+      targets: [{ environment_id: 'env-1', environment_name: 'dev', argo_app: 'app-a-dev',
+        project: 'dev', namespace: 'app-a', repo_url: 'https://git.example.com/team/config.git',
+        values_dir: 'apps/dev/app-a', values_path: 'apps/dev/app-a/values.yaml', revision: 'main' }],
+    })
+    renderPage()
+    const dialog = await open()
+    expect(await dialog.findByText('app-a-dev')).toBeInTheDocument()
+    // 未勾选时保持「仅删除平台记录」
+    const plain = dialog.getByRole('button', { name: '仅删除平台记录' })
+    await waitFor(() => expect(plain).toBeEnabled())
+    await userEvent.click(dialog.getByRole('checkbox', { name: '清理-dev' }))
+    // 勾选后按钮换文案并要求应用名 + 理由
+    const submit = dialog.getByRole('button', { name: '清理并删除记录' })
+    expect(submit).toBeDisabled()
+    fireEvent.change(dialog.getByRole('textbox', { name: '输入应用名确认清理' }), { target: { value: 'wrong' } })
+    fireEvent.change(dialog.getByRole('textbox', { name: '清理依据或工单编号' }), { target: { value: '工单 UAT-9' } })
+    expect(submit).toBeDisabled()
+    fireEvent.change(dialog.getByRole('textbox', { name: '输入应用名确认清理' }), { target: { value: 'app-a' } })
+    await userEvent.click(submit)
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined,
+      { envIds: ['env-1'], confirmed: 'app-a', reason: '工单 UAT-9' }))
+  })
+
+  it('实时清理目标仅管理员可见控制项', async () => {
+    useAuthStore.getState().setAuth({ ...admin, role: 'developer' }, ['applications:view', 'applications:delete'])
+    vi.mocked(listManagedArgoApps).mockResolvedValue(empty)
+    vi.mocked(listLiveCleanupTargets).mockResolvedValue({
+      targets: [{ environment_id: 'env-1', environment_name: 'dev', argo_app: 'app-a-dev',
+        project: 'dev', namespace: 'app-a', repo_url: '', values_dir: 'apps/dev/app-a', values_path: '', revision: 'main' }],
+    })
+    renderPage()
+    const dialog = await open()
+    expect(await dialog.findByText(/实时清理仅管理员可用/)).toBeInTheDocument()
+    expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(deleteApplication).not.toHaveBeenCalled()
   })
 
   it('首次读取清单失败时不能删除', async () => {
@@ -246,7 +289,7 @@ describe('应用删除和历史清单核验', () => {
     await userEvent.click(submit)
     await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', {
       confirmation: 'original-plan', reason: '工单 UAT-101',
-    }))
+    }, undefined))
   })
 
   it('核验失败后只重读，清单恢复也不会自动重发', async () => {
@@ -264,7 +307,7 @@ describe('应用删除和历史清单核验', () => {
     await waitFor(() => expect(dialog.queryByRole('button', { name: '重新读取清单' })).not.toBeInTheDocument())
     expect(dialog.getByRole('textbox', { name: reasonLabel })).toHaveValue('')
     expect(submit).toBeDisabled()
-    expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', { confirmation: 'original-plan', reason: '工单 UAT-102' })
+    expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', { confirmation: 'original-plan', reason: '工单 UAT-102' }, undefined)
   })
 
   it.each([true, false])('清单换摘要=%s 时不继承理由或降级删除', async (changed) => {

@@ -404,6 +404,10 @@ type DeleteApplicationRequest struct {
 	CleanupArgo  *bool  `json:"cleanup_argo"`
 	Confirmation string `json:"confirmation"`
 	Reason       string `json:"reason"`
+	// CleanupEnvIDs 可选实时清理：同步删除勾选环境的 ArgoCD 应用与 GitOps values 目录（仅自建应用）
+	CleanupEnvIDs []string `json:"cleanup_env_ids"`
+	// CleanupConfirmed 防误删确认：必须等于应用名
+	CleanupConfirmed string `json:"cleanup_confirmed"`
 }
 
 // Delete
@@ -438,8 +442,16 @@ func (h *ApplicationHandler) Delete(c *gin.Context) {
 		}
 		input.CleanupArgo, input.Confirmation, input.Reason = *req.CleanupArgo, req.Confirmation, req.Reason
 		input.User, input.IP = middleware.GetUser(c), c.ClientIP()
-		if !input.CleanupArgo && (input.Confirmation != "" || input.Reason != "") {
+		if !input.CleanupArgo && (input.Confirmation != "" || input.Reason != "") && len(input.CleanupEnvIDs) == 0 {
 			response.Fail(c, errx.Validation("清理确认仅用于核验已有清理清单"))
+			return
+		}
+		if input.CleanupArgo && len(input.CleanupEnvIDs) > 0 {
+			response.Fail(c, errx.Validation("原清单核验与实时清理不可同时使用"))
+			return
+		}
+		if len(input.CleanupEnvIDs) > 0 && (strings.TrimSpace(input.CleanupConfirmed) == "" || strings.TrimSpace(input.Reason) == "") {
+			response.Fail(c, errx.Validation("实时清理需输入应用名确认并填写清理依据"))
 			return
 		}
 	}
@@ -473,6 +485,30 @@ func (h *ApplicationHandler) ManagedArgoApps(c *gin.Context) {
 		return
 	}
 	response.OK(c, apps)
+}
+
+// LiveCleanupTargets
+//
+//	@Summary		应用实时清理目标预览
+//	@Description	按当前 GitOps 绑定推导删除时可同步清理的环境目标（ArgoCD 应用 + values 目录）；接管/历史清单应用返回 blocked，不访问 ArgoCD。
+//	@Tags			应用
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string														true	"应用 ID（UUID）"
+//	@Success		200		{object}	response.Envelope{data=service.LiveCleanupPreview}			"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope										"未认证"
+//	@Failure		404		{object}	response.ErrorEnvelope										"应用不存在"
+//	@Router			/api/v1/applications/{id}/live-cleanup-targets [get]
+func (h *ApplicationHandler) LiveCleanupTargets(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	preview, err := h.svc.LiveCleanupTargets(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, preview)
 }
 
 // RuntimeConfigs

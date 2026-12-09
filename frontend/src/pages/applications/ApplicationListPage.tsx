@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { DeleteOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Alert, Button, Dropdown, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
+import { Alert, Button, Checkbox, Dropdown, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
   deleteApplication,
   listApplications,
   listDeploymentLocationOptions,
   listManagedArgoApps,
+  listLiveCleanupTargets,
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
@@ -71,6 +72,13 @@ export default function ApplicationListPage() {
   const [deleting, setDeleting] = useState<Application | null>(null)
   const [cleanupEvidence, setCleanupEvidence] = useState<{ confirmation: string; reason: string } | null>(null)
   const [historicalSeen, setHistoricalSeen] = useState<string | null>(null)
+  // 实时可选清理（自建应用）：勾选环境 + 输入应用名确认；切换应用时重置
+  const [cleanupChecked, setCleanupChecked] = useState<string[]>([])
+  const [cleanupConfirmName, setCleanupConfirmName] = useState('')
+  useEffect(() => {
+    setCleanupChecked([])
+    setCleanupConfirmName('')
+  }, [deleting?.id])
 
   const { data, isFetching, error: listError, refetch } = useQuery({
     // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
@@ -117,6 +125,20 @@ export default function ApplicationListPage() {
   const cleanupInProgress = deletionPreview?.in_progress ?? false
   const hasHistoricalPlan = cleanupInProgress || !!deletionPreview?.confirmation || !!deletionPreview?.items.length
   const needsVerification = hasHistoricalPlan || (!!deleting && historicalSeen === deleting.id)
+  // 实时清理目标：仅在无历史清单路径且管理员时读取（接管应用走核验收尾）
+  const {
+    data: liveCleanupPreview,
+    isFetching: liveCleanupLoading,
+    error: liveCleanupError,
+  } = useQuery({
+    queryKey: ['live-cleanup-targets', deleting?.id],
+    queryFn: () => listLiveCleanupTargets(deleting!.id),
+    enabled: !!deleting && !needsVerification,
+    retry: false,
+  })
+  const liveTargets = liveCleanupPreview?.targets ?? []
+  const anyCleanupChecked = cleanupChecked.length > 0
+  const cleanupNameValid = !!deleting && cleanupConfirmName.trim() === deleting.name
   useEffect(() => {
     if (deleting && hasHistoricalPlan) setHistoricalSeen(deleting.id)
   }, [deleting, hasHistoricalPlan])
@@ -127,15 +149,16 @@ export default function ApplicationListPage() {
   }, [deletionPreview?.confirmation, managedLoading, managedError])
   const reason = cleanupEvidence?.confirmation === deletionPreview?.confirmation ? cleanupEvidence?.reason.trim() ?? '' : ''
   const validReason = reason.length > 0 && new TextEncoder().encode(reason).length <= 1000
+  const cleanupReady = anyCleanupChecked && cleanupNameValid && validReason && !liveCleanupLoading && !liveCleanupError
   const deleteDisabled = !canDelete || managedLoading || !!managedError || !deletionPreview ||
     (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || user?.role !== 'admin' || !deletionPreview.confirmation || !validReason))
 
   const deleteMutation = useMutation({
-    mutationFn: ({ id, historical }: { id: string; historical?: { confirmation: string; reason: string } }) =>
-      deleteApplication(id, historical),
+    mutationFn: ({ id, historical, liveCleanup }: { id: string; historical?: { confirmation: string; reason: string }; liveCleanup?: { envIds: string[]; confirmed: string; reason: string } }) =>
+      deleteApplication(id, historical, liveCleanup),
     retry: false,
     onSuccess: async () => {
-      message.success('平台应用记录已删除')
+      message.success(anyCleanupChecked ? '应用记录与外部清理已完成' : '平台应用记录已删除')
       setDeleting(null)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['applications'] }),
@@ -145,7 +168,10 @@ export default function ApplicationListPage() {
     onError: async (error, { id }) => {
       message.error(extractErrorMessage(error))
       setCleanupEvidence((prior) => prior && { ...prior, reason: '' })
-      await queryClient.invalidateQueries({ queryKey: ['managed-argo-apps', id] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['managed-argo-apps', id] }),
+        queryClient.invalidateQueries({ queryKey: ['live-cleanup-targets', id] }),
+      ])
     },
   })
 
@@ -455,17 +481,21 @@ export default function ApplicationListPage() {
         closable={!deleteMutation.isPending}
         maskClosable={!deleteMutation.isPending}
         cancelButtonProps={{ disabled: deleteMutation.isPending }}
-        okText={needsVerification ? '核验并收尾' : '仅删除平台记录'}
+        okText={needsVerification ? '核验并收尾' : anyCleanupChecked ? '清理并删除记录' : '仅删除平台记录'}
         okButtonProps={{
           danger: true,
           loading: deleteMutation.isPending,
-          disabled: deleteDisabled,
+          disabled: deleteDisabled || (anyCleanupChecked && !cleanupReady),
         }}
         onOk={() => {
           if (!deleting || !deletionPreview || deleteDisabled || deleteMutation.isPending) return
+          if (anyCleanupChecked && !cleanupReady) return
           deleteMutation.mutate({
             id: deleting.id,
             historical: cleanupInProgress ? { confirmation: deletionPreview.confirmation, reason } : undefined,
+            liveCleanup: !cleanupInProgress && anyCleanupChecked
+              ? { envIds: cleanupChecked, confirmed: cleanupConfirmName.trim(), reason }
+              : undefined,
           })
         }}
       >
@@ -519,6 +549,60 @@ export default function ApplicationListPage() {
               </Button>
             )}
           />
+        )}
+        {!needsVerification && user?.role === 'admin' && !!liveTargets.length && (
+          <div style={{ marginBottom: 12 }}>
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 8 }}
+              message="可选实时清理：勾选环境将删除对应的 ArgoCD 应用（级联删除集群工作负载）与 GitOps values 目录，不可恢复。"
+            />
+            <Table
+              rowKey="environment_id"
+              size="small"
+              loading={liveCleanupLoading}
+              pagination={false}
+              dataSource={liveTargets}
+              columns={[
+                {
+                  title: '清理',
+                  width: 60,
+                  render: (_, r) => (
+                    <Checkbox
+                      aria-label={`清理-${r.environment_name}`}
+                      checked={cleanupChecked.includes(r.environment_id)}
+                      onChange={(e) => setCleanupChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
+                    />
+                  ),
+                },
+                { title: '环境', dataIndex: 'environment_name' },
+                { title: 'ArgoCD 应用', dataIndex: 'argo_app' },
+                { title: 'GitOps 目录', dataIndex: 'values_dir' },
+              ]}
+            />
+            <Input
+              aria-label="输入应用名确认清理"
+              placeholder={`输入应用名「${deleting?.name ?? ''}」确认清理`}
+              value={cleanupConfirmName}
+              onChange={(e) => setCleanupConfirmName(e.target.value)}
+              disabled={deleteMutation.isPending || liveCleanupLoading}
+              style={{ marginTop: 8 }}
+            />
+            <Input.TextArea
+              aria-label="清理依据或工单编号"
+              placeholder="清理依据或工单编号（勾选清理时必填，请勿填写凭据）"
+              value={cleanupEvidence?.confirmation === '' ? cleanupEvidence.reason : ''}
+              onChange={(e) => setCleanupEvidence({ confirmation: '', reason: e.target.value })}
+              disabled={deleteMutation.isPending}
+              status={anyCleanupChecked && !validReason ? 'error' : undefined}
+              rows={2}
+              style={{ marginTop: 8 }}
+            />
+          </div>
+        )}
+        {!needsVerification && user?.role !== 'admin' && !!liveTargets.length && (
+          <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>实时清理仅管理员可用，可仅删除平台记录。</p>
         )}
         {cleanupInProgress && (user?.role !== 'admin' ? (
           <p>请联系管理员核验历史清理。</p>

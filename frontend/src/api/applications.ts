@@ -100,10 +100,17 @@ export async function updateApplication(
   return res.data
 }
 
-export async function deleteApplication(id: string, historical?: { confirmation: string; reason: string }): Promise<void> {
+export async function deleteApplication(
+  id: string,
+  historical?: { confirmation: string; reason: string },
+  liveCleanup?: { envIds: string[]; confirmed: string; reason: string },
+): Promise<void> {
+  let data: unknown
+  if (historical) data = { cleanup_argo: true, ...historical }
+  else if (liveCleanup) data = { cleanup_env_ids: liveCleanup.envIds, cleanup_confirmed: liveCleanup.confirmed, reason: liveCleanup.reason }
   await client.delete(`/v1/applications/${id}`, {
-    data: historical ? { cleanup_argo: true, ...historical } : undefined,
-    timeout: historical ? 60_000 : undefined,
+    data,
+    timeout: historical || liveCleanup ? 60_000 : undefined,
   })
 }
 
@@ -138,6 +145,31 @@ export async function listManagedArgoApps(id: string): Promise<ApplicationDeleti
     ApiEnvelope<ApplicationDeletionPreview>,
     ApiEnvelope<ApplicationDeletionPreview>
   >(`/v1/applications/${id}/managed-argo-apps`)
+  return res.data
+}
+
+export interface LiveCleanupTarget {
+  environment_id: string
+  environment_name: string
+  argo_app: string
+  project: string
+  namespace: string
+  repo_url: string
+  values_dir: string
+  values_path: string
+  revision: string
+}
+
+export interface LiveCleanupPreview {
+  targets: LiveCleanupTarget[]
+  /** 非空表示不可选实时清理（接管/历史清单应用走原清单核验收尾） */
+  blocked?: string
+}
+
+export async function listLiveCleanupTargets(id: string): Promise<LiveCleanupPreview> {
+  const res = await client.get<ApiEnvelope<LiveCleanupPreview>, ApiEnvelope<LiveCleanupPreview>>(
+    `/v1/applications/${id}/live-cleanup-targets`,
+  )
   return res.data
 }
 

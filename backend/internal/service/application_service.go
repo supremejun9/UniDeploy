@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
@@ -85,6 +87,8 @@ type ApplicationService struct {
 	// gitopsBindings 按环境 GitOps 绑定仓储（可选装配）：部署源按 (应用×环境) 多行，
 	// 根治跨环境毕业「无格子转正」；未装配时解析回退 applications.gitops 主绑定（兼容旧路径）
 	gitopsBindings *repository.ApplicationGitOpsBindingRepository
+	// audits 审计仓储（可选装配）：实时清理动作留痕；未装配时仅记日志不落审计表
+	audits *repository.AuditRepository
 	// events 平台事件总线（可选装配）：毕业发布 takeover.graduated 审计留痕
 	events *repository.PlatformEventRepository
 	// snapshotRefreshMu/Running 部署配置快照异步补齐的 single-flight（4.2）：
@@ -97,6 +101,9 @@ type ApplicationService struct {
 func (s *ApplicationService) SetPullSecretRefresher(f func(context.Context, *model.Application)) {
 	s.pullSecretRefresher = f
 }
+
+// SetAudits 装配审计仓储（main 装配点）：实时清理动作审计留痕
+func (s *ApplicationService) SetAudits(r *repository.AuditRepository) { s.audits = r }
 
 // SetGitOpsLocker 装配 GitOps 并发锁（main 装配点）。多副本部署必须启用
 // Redis 锁：REDIS_ADDR 未配置时锁退化为单副本语义，跨副本并发写入不受保护。
@@ -629,6 +636,10 @@ type DeleteApplicationInput struct {
 	Reason       string
 	User         middleware.CurrentUser
 	IP           string
+	// CleanupEnvIDs 可选实时清理：勾选要同步清理 ArgoCD 应用与 GitOps 目录的环境（仅自建 GitOps 应用）
+	CleanupEnvIDs []string
+	// CleanupConfirmed 防误删确认：必须等于应用名
+	CleanupConfirmed string
 }
 
 func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id string) (*ApplicationDeletionPreview, error) {
@@ -666,6 +677,11 @@ func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id str
 
 func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApplicationInput) error {
 	if !in.CleanupArgo {
+		if len(in.CleanupEnvIDs) > 0 {
+			if err := s.cleanupLiveTargets(ctx, id, in); err != nil {
+				return err
+			}
+		}
 		return s.apps.Delete(ctx, id)
 	}
 	if in.Confirmation == "" {
@@ -733,4 +749,250 @@ func verifyArgoAbsence(ctx context.Context, client *argocd.Client, name, project
 		}
 	}
 	return errx.Conflict("无法确认原 ArgoCD 应用已不存在，将保留原清理记录：" + name)
+}
+
+// ---- 实时可选清理：自建 GitOps 应用删除时按当前绑定同步清理 ArgoCD 应用与 GitOps 目录 ----
+// 11-24 曾暂停无清单的自动清理（接管对齐期间平台库与真实 ArgoCD 对象存在错位风险）；
+// 本路径恢复该能力但加三重闸：仅管理员 + 输入应用名确认 + 删除前逐字段校验 ArgoCD
+// 对象与平台绑定一致（repoURL/path/project/valueFiles/destination 不一致一律保留）。
+
+type LiveCleanupTarget struct {
+	EnvironmentID   string `json:"environment_id"`
+	EnvironmentName string `json:"environment_name"`
+	ArgoApp         string `json:"argo_app"`
+	Project         string `json:"project"`
+	Namespace       string `json:"namespace"`
+	RepoURL         string `json:"repo_url"`
+	ValuesDir       string `json:"values_dir"`
+	ValuesPath      string `json:"values_path"`
+	Revision        string `json:"revision"`
+}
+
+type LiveCleanupPreview struct {
+	Targets []LiveCleanupTarget `json:"targets"`
+	// Blocked 非空表示该应用不可选实时清理（接管/历史清单应用走原清单核验收尾）
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// LiveCleanupTargets 预览当前可实时清理的目标（不访问 ArgoCD，纯绑定推导）
+func (s *ApplicationService) LiveCleanupTargets(ctx context.Context, id string) (*LiveCleanupPreview, error) {
+	app, err := s.apps.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(app.DeletionPlan) != 0 || app.DeletionPlan != nil {
+		return &LiveCleanupPreview{Targets: []LiveCleanupTarget{}, Blocked: "接管/历史清单应用请走原清单核验收尾"}, nil
+	}
+	targets, err := s.liveCleanupTargets(ctx, app)
+	if err != nil {
+		return nil, err
+	}
+	return &LiveCleanupPreview{Targets: targets}, nil
+}
+
+// liveCleanupTargets 从主 GitOps 绑定与按环境绑定行推导可清理目标
+func (s *ApplicationService) liveCleanupTargets(ctx context.Context, app *model.Application) ([]LiveCleanupTarget, error) {
+	bindings := make([]*model.GitOpsBinding, 0, 4)
+	if app.GitOps != nil && strings.TrimSpace(app.GitOps.EnvironmentID) != "" {
+		bindings = append(bindings, app.GitOps)
+	}
+	if s.gitopsBindings != nil {
+		rows, err := s.gitopsBindings.ListByApp(ctx, app.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			bindings = append(bindings, row.ToBinding())
+		}
+	}
+	seen := map[string]bool{}
+	targets := make([]LiveCleanupTarget, 0, len(bindings))
+	for _, b := range bindings {
+		envID := strings.TrimSpace(b.EnvironmentID)
+		if envID == "" || seen[envID] {
+			continue
+		}
+		seen[envID] = true
+		env, err := s.envs.FindByID(ctx, envID)
+		if err != nil || env == nil || !env.IsActive {
+			continue
+		}
+		if !valuesPathSupported(b.ValuesPath, app.Name) {
+			continue
+		}
+		name := b.ArgoCDApplication
+		if name == "" {
+			name = ArgoCDApplicationName(app.Name, env.Name)
+		}
+		project := b.Project
+		if project == "" {
+			project = env.Name
+		}
+		targets = append(targets, LiveCleanupTarget{
+			EnvironmentID:   envID,
+			EnvironmentName: env.Name,
+			ArgoApp:         name,
+			Project:         project,
+			Namespace:       b.Namespace,
+			RepoURL:         b.RepoURL,
+			ValuesDir:       path.Dir(b.ValuesPath),
+			ValuesPath:      b.ValuesPath,
+			Revision:        b.Revision,
+		})
+	}
+	return targets, nil
+}
+
+// cleanupLiveTargets 执行勾选环境的实时清理；任一步失败保留平台记录（ArgoCD 已删/
+// Git 已删的项幂等跳过，可重试补齐）
+func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, in DeleteApplicationInput) error {
+	if in.User.Role != model.RoleAdmin {
+		return errx.Forbidden("实时清理仅管理员可用；可仅删除平台记录")
+	}
+	app, err := s.apps.FindByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(in.CleanupConfirmed) != app.Name {
+		return errx.Validation("请输入应用名确认实时清理")
+	}
+	if len(app.DeletionPlan) != 0 || app.DeletionPlan != nil {
+		return errx.Conflict("接管/历史清单应用请走原清单核验收尾，不能实时清理")
+	}
+	targets, err := s.liveCleanupTargets(ctx, app)
+	if err != nil {
+		return err
+	}
+	byEnv := make(map[string]LiveCleanupTarget, len(targets))
+	for _, t := range targets {
+		byEnv[t.EnvironmentID] = t
+	}
+	selected := make([]LiveCleanupTarget, 0, len(in.CleanupEnvIDs))
+	for _, envID := range in.CleanupEnvIDs {
+		t, ok := byEnv[envID]
+		if !ok {
+			return errx.Conflict("勾选的环境没有可选清理目标")
+		}
+		selected = append(selected, t)
+	}
+	if len(selected) == 0 {
+		return errx.Validation("请勾选要清理的环境")
+	}
+
+	audit, err := newLifecycleAudit(ctx, in.User, model.AuditApplicationLiveCleanup, "application", id, in.Reason, in.IP)
+	if err != nil {
+		return err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+
+	// 第一阶段：ArgoCD 应用（级联删工作负载，finalizer 由平台自建模板保证）
+	deletedArgo := make([]string, 0, len(selected))
+	for _, t := range selected {
+		env, err := s.envs.FindByID(opCtx, t.EnvironmentID)
+		if err != nil || env == nil {
+			return errx.Conflict("目标环境不可用，应用未删除：" + t.EnvironmentName)
+		}
+		client := s.argo(env)
+		if _, err := client.GetApplicationInProject(opCtx, t.ArgoApp, t.Project); errors.Is(err, argocd.ErrApplicationAbsent) {
+			deletedArgo = append(deletedArgo, t.ArgoApp)
+			continue
+		} else if err != nil {
+			return errx.Conflict("ArgoCD 应用读取失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
+		}
+		if err := validateLiveCleanupSpec(opCtx, client, t); err != nil {
+			return err
+		}
+		if err := client.DeleteApplication(opCtx, t.ArgoApp); err != nil {
+			return errx.Conflict("ArgoCD 应用删除失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
+		}
+		deletedArgo = append(deletedArgo, t.ArgoApp)
+	}
+
+	// 第二阶段：GitOps 目录（values），按仓库分组一次提交
+	deletedFiles := make([]string, 0, 8)
+	byRepo := map[string][]LiveCleanupTarget{}
+	for _, t := range selected {
+		byRepo[t.RepoURL] = append(byRepo[t.RepoURL], t)
+	}
+	for repoURL, group := range byRepo {
+		client, projectID, err := s.liveCleanupGitClient(ctx, app, repoURL, group[0])
+		if err != nil {
+			return err
+		}
+		for _, t := range group {
+			entries, err := client.ListTreeEntries(opCtx, projectID, t.ValuesDir, t.Revision)
+			if err != nil {
+				return errx.Conflict("GitOps 目录读取失败，应用未删除：" + t.ValuesDir + "：" + err.Error())
+			}
+			actions := make([]gitlab.CommitAction, 0, len(entries))
+			for _, e := range entries {
+				if e.Type == "blob" {
+					actions = append(actions, gitlab.CommitAction{Action: "delete", FilePath: e.Path})
+				}
+			}
+			if len(actions) == 0 {
+				continue
+			}
+			if _, err := client.CommitFiles(opCtx, projectID, t.Revision,
+				"chore: remove "+app.Name+" values ("+t.EnvironmentName+") on application delete", actions); err != nil {
+				return errx.Conflict("GitOps 目录删除失败，应用未删除：" + t.ValuesDir + "：" + err.Error())
+			}
+			for _, e := range entries {
+				if e.Type == "blob" {
+					deletedFiles = append(deletedFiles, e.Path)
+				}
+			}
+		}
+	}
+
+	// 审计：两阶段动作与涉及对象留痕（幂等重试时含已清理项）
+	if s.audits != nil {
+		audit.Detail = model.JSONValue{"reason": strings.TrimSpace(in.Reason),
+			"cleanup_envs": in.CleanupEnvIDs, "argo_apps": deletedArgo, "values_files": deletedFiles}
+		audit.ActorUsername, audit.ActorRole = in.User.Username, in.User.Role
+		if err := s.audits.Create(opCtx, audit); err != nil {
+			logger.WithCtx(ctx).Warn("实时清理审计写入失败", zap.String("application_id", id), zap.Error(err))
+		}
+	}
+	return nil
+}
+
+// validateLiveCleanupSpec 删除前逐字段校验 ArgoCD 对象与平台绑定一致，防误删同名/易主对象
+func validateLiveCleanupSpec(ctx context.Context, client *argocd.Client, t LiveCleanupTarget) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	live, err := client.GetApplicationInProject(ctx, t.ArgoApp, t.Project)
+	if err != nil {
+		return errx.Conflict("ArgoCD 应用读取失败，应用未删除：" + t.ArgoApp + "：" + err.Error())
+	}
+	spec, _ := live["spec"].(map[string]any)
+	source, _ := spec["source"].(map[string]any)
+	dest, _ := spec["destination"].(map[string]any)
+	helm, _ := source["helm"].(map[string]any)
+	valueFiles, _ := helm["valueFiles"].([]any)
+	hasValues := false
+	for _, vf := range valueFiles {
+		if s, _ := vf.(string); strings.TrimPrefix(s, "$") == t.ValuesPath || strings.Contains(s, t.ValuesPath) {
+			hasValues = true
+			break
+		}
+	}
+	repoURL, _ := source["repoURL"].(string)
+	srcPath, _ := source["path"].(string)
+	project, _ := live["project"].(string)
+	ns, _ := dest["namespace"].(string)
+	if repoURL != t.RepoURL || srcPath == "" || project != t.Project || ns != t.Namespace ||
+		(!hasValues && len(valueFiles) > 0) {
+		return errx.Conflict("ArgoCD 应用与平台绑定不一致，已保留：" + t.ArgoApp)
+	}
+	return nil
+}
+
+// liveCleanupGitClient 解析指定仓库的 GitLab 写入客户端（凭证走应用 values 同源）
+func (s *ApplicationService) liveCleanupGitClient(ctx context.Context, app *model.Application, repoURL string, t LiveCleanupTarget) (*gitlab.Client, string, error) {
+	copy := *app
+	copy.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered,
+		RepoURL: repoURL, Revision: t.Revision, ChartPath: "templates/generic", ValuesPath: t.ValuesPath, Namespace: t.Namespace}
+	return s.valuesClient(ctx, &copy)
 }

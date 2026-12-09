@@ -87,6 +87,7 @@ const (
 	ApplicationDeleteAcknowledged = "acknowledged"
 	ApplicationDeleteDone         = "done"
 	AuditApplicationResumeDelete  = "application.resume_verified_cleanup"
+	AuditApplicationLiveCleanup   = "application.live_cleanup_delete"
 )
 
 type ApplicationDeletionTarget struct {

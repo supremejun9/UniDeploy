@@ -151,6 +151,7 @@ func main() {
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
 	appSvc.SetBuildConfigRepo(buildConfigRepo)
 	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
+	appSvc.SetAudits(auditRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
