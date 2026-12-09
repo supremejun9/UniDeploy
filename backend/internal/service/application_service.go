@@ -1010,6 +1010,9 @@ func validateLiveCleanupSpec(ctx context.Context, client *argocd.Client, t LiveC
 	repoURL, _ := source["repoURL"].(string)
 	srcPath, _ := source["path"].(string)
 	project, _ := live["project"].(string)
+	if project == "" {
+		project, _ = spec["project"].(string)
+	}
 	ns, _ := dest["namespace"].(string)
 	if repoURL != t.RepoURL || srcPath == "" || project != t.Project || ns != t.Namespace ||
 		(!hasValues && len(valueFiles) > 0) {
