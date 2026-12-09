@@ -26,6 +26,9 @@ type ApplicationBuildConfig struct {
 	BuildTemplateID      string            `gorm:"column:build_template_id;size:64;default:''" json:"build_template_id,omitempty"`
 	BuildTemplateParams  map[string]string `gorm:"serializer:json;type:jsonb;column:build_template_params" json:"build_template_params,omitempty"`
 	DockerfileInline     string            `gorm:"column:dockerfile_inline;type:text;default:''" json:"dockerfile_inline,omitempty"`
+	// InlineParams inline Dockerfile 的 ARG 参数覆盖值（migrations/0072）：仅存非空值
+	// （空值=沿用 Dockerfile 里 ARG 默认值）；ARG 声明解析自正文，构建期 build-arg 注入
+	InlineParams map[string]string `gorm:"serializer:json;type:jsonb;column:inline_params" json:"inline_params,omitempty"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
@@ -41,6 +44,9 @@ func (c *ApplicationBuildConfig) BeforeCreate(tx *gorm.DB) error {
 	// json 序列化器把 nil map 写成 SQL NULL，会绕过列默认值触发 NOT NULL（23502）
 	if c.BuildTemplateParams == nil {
 		c.BuildTemplateParams = map[string]string{}
+	}
+	if c.InlineParams == nil {
+		c.InlineParams = map[string]string{}
 	}
 	return nil
 }

@@ -115,3 +115,42 @@ it('切换来源不清空其它来源已填值', async () => {
   await userEvent.click(screen.getByRole('radio', { name: '仓库内文件' }))
   expect(await screen.findByRole('textbox', { name: 'Dockerfile 路径' })).toHaveValue('/build/Dockerfile')
 })
+it('inline 内容声明 ARG 后出现参数输入，无默认值必填、保留键不展示', async () => {
+  show()
+  await userEvent.click(await screen.findByRole('radio', { name: '自定义内容' }))
+  const textarea = await screen.findByRole('textbox', { name: 'Dockerfile 内容' })
+  await userEvent.type(
+    textarea,
+    'ARG NPM_REGISTRY=https://npm.bitv-ex.com\nARG BUILD_COMMAND\nARG BUILD_BASE_IMAGE\nFROM alpine:3.20',
+  )
+  const registry = await screen.findByRole('textbox', { name: '参数 NPM_REGISTRY' })
+  expect(registry).toBeInTheDocument()
+  expect(screen.queryByLabelText('参数 BUILD_BASE_IMAGE')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('参数 BUILD_COMMAND')).toBeInTheDocument()
+
+  // 无默认值的 BUILD_COMMAND 必填：留空校验拦截，填值后通过
+  await waitFor(async () => {
+    const err = await formRef.validateFields().then(
+      () => null,
+      (e) => e,
+    )
+    expect(JSON.stringify(err)).toContain('无默认值')
+  })
+  await userEvent.type(screen.getByRole('textbox', { name: '参数 BUILD_COMMAND' }), 'pnpm build')
+  await waitFor(async () => {
+    await expect(formRef.validateFields()).resolves.toBeTruthy()
+  })
+})
+
+it('enableInlineParams=false 时不渲染参数输入（应用级创建表单无参数通道）', async () => {
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <Form form={formRef!}>
+        <DockerfileSourceFields form={formRef!} enableInlineParams={false} />
+      </Form>
+    </QueryClientProvider>,
+  )
+  await userEvent.click(await screen.findByRole('radio', { name: '自定义内容' }))
+  await userEvent.type(await screen.findByRole('textbox', { name: 'Dockerfile 内容' }), 'ARG NPM_REGISTRY\nFROM alpine')
+  expect(screen.queryByLabelText('参数 NPM_REGISTRY')).not.toBeInTheDocument()
+})

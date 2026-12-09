@@ -293,6 +293,8 @@ export interface ApplicationBuildConfig {
   build_template_id?: string
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
+  /** inline Dockerfile 的 ARG 参数覆盖值：仅非空值生效，空值=ARG 默认值 */
+  inline_params?: Record<string, string>
   /** true = 该环境尚未单独保存，当前值为创建应用时填写的应用级初始值 */
   inherited: boolean
 }
@@ -318,6 +320,7 @@ export async function saveApplicationBuildConfig(
     build_template_id?: string
     build_template_params?: Record<string, string>
     dockerfile_inline?: string
+    inline_params?: Record<string, string>
   },
 ): Promise<ApplicationBuildConfig> {
   const res = await client.put<

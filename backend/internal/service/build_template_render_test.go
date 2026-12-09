@@ -111,3 +111,50 @@ func TestResolveTemplateParams(t *testing.T) {
 		}
 	})
 }
+
+// inline Dockerfile 参数：正文 ARG 声明即清单，仅注入非空值（空值=ARG 默认值生效）
+func TestResolveInlineParams(t *testing.T) {
+	content := "ARG NPM_REGISTRY=https://registry.npmmirror.com\nARG BUILD_COMMAND\nFROM alpine\nRUN sh -c \"${BUILD_COMMAND}\""
+
+	t.Run("非空值注入且空值跳过", func(t *testing.T) {
+		got, err := ResolveInlineParams(content, map[string]string{
+			"NPM_REGISTRY":  "https://npm.bitv-ex.com",
+			"BUILD_COMMAND": "pnpm build",
+			"IGNORED":       "   ",
+		})
+		if err != nil {
+			t.Fatalf("应通过: %v", err)
+		}
+		if len(got) != 2 || got["NPM_REGISTRY"] != "https://npm.bitv-ex.com" || got["BUILD_COMMAND"] != "pnpm build" {
+			t.Fatalf("注入值不符: %#v", got)
+		}
+	})
+
+	t.Run("未声明键拒绝", func(t *testing.T) {
+		if _, err := ResolveInlineParams(content, map[string]string{"NOT_DECLARED": "x"}); err == nil {
+			t.Fatal("未声明 ARG 的键应拒绝")
+		}
+	})
+
+	t.Run("保留键拒绝", func(t *testing.T) {
+		c := "ARG BUILD_BASE_IMAGE\nFROM ${BUILD_BASE_IMAGE}"
+		if _, err := ResolveInlineParams(c, map[string]string{"BUILD_BASE_IMAGE": "alpine"}); err == nil {
+			t.Fatal("保留键应拒绝")
+		}
+	})
+
+	t.Run("非法键名与非法值拒绝", func(t *testing.T) {
+		if _, err := ResolveInlineParams(content, map[string]string{"lower_key": "x"}); err == nil {
+			t.Fatal("非法键名应拒绝")
+		}
+		if _, err := ResolveInlineParams(content, map[string]string{"BUILD_COMMAND": "a\nb"}); err == nil {
+			t.Fatal("值含换行应拒绝")
+		}
+	})
+
+	t.Run("空参数表通过", func(t *testing.T) {
+		if got, err := ResolveInlineParams(content, nil); err != nil || len(got) != 0 {
+			t.Fatalf("nil 参数应得空 map: %#v, %v", got, err)
+		}
+	})
+}

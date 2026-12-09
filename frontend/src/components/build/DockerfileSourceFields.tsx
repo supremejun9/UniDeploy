@@ -1,5 +1,6 @@
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Form, Input, Radio, Select } from 'antd'
+import { Form, Input, Radio, Select, Typography } from 'antd'
 import type { FormInstance } from 'antd'
 import { listBuildTemplateOptions } from '../../api/settings'
 import type { DockerfileSource } from '../../types/application'
@@ -7,14 +8,34 @@ import type { DockerfileSource } from '../../types/application'
 interface Props {
   form: FormInstance
   disabled?: boolean
+  /** inline ARG 参数输入是否可编辑（应用级创建表单无参数存储通道，仅模板/环境构建配置支持） */
+  enableInlineParams?: boolean
+}
+
+// 平台保留键：基础镜像注入专用，不作为用户参数输入展示
+const RESERVED_INLINE_ARGS = ['BUILD_BASE_IMAGE', 'RUNTIME_BASE_IMAGE']
+
+// 解析 inline 内容的 ARG 声明：声明即参数清单，无默认值的 ARG 视为必填
+function parseInlineArgs(content: string): { name: string; required: boolean }[] {
+  const out: { name: string; required: boolean }[] = []
+  const seen = new Set<string>()
+  for (const m of content.matchAll(/^\s*ARG\s+([A-Z][A-Z0-9_]*)(?:\s*=\s*(.+))?$/gim)) {
+    const name = m[1]
+    if (seen.has(name) || RESERVED_INLINE_ARGS.includes(name)) continue
+    seen.add(name)
+    out.push({ name, required: m[2] === undefined })
+  }
+  return out
 }
 
 // 应用 Dockerfile 来源三选一（新建/编辑共用）：
 // repo 仓库内路径 / template 平台模板+ARG 参数 / inline 自定义内容。
 // 切换来源不清空其它字段值——保存时后端按来源归一化清空无关字段
-export default function DockerfileSourceFields({ form, disabled }: Props) {
+export default function DockerfileSourceFields({ form, disabled, enableInlineParams = true }: Props) {
   const source = (Form.useWatch('dockerfile_source', form) ?? 'repo') as DockerfileSource
   const templateId = Form.useWatch('build_template_id', form) as string | undefined
+  const inlineContent = (Form.useWatch('dockerfile_inline', form) ?? '') as string
+  const inlineArgs = useMemo(() => parseInlineArgs(inlineContent), [inlineContent])
   const optionsQuery = useQuery({
     queryKey: ['build-template-options'],
     queryFn: listBuildTemplateOptions,
@@ -113,6 +134,23 @@ export default function DockerfileSourceFields({ form, disabled }: Props) {
             style={{ fontFamily: 'monospace', fontSize: 12 }}
           />
         </Form.Item>
+      ) : null}
+      {source === 'inline' && enableInlineParams && inlineArgs.length > 0 ? (
+        <>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ARG 参数：构建时经 build-arg 注入，留空使用 Dockerfile 默认值；改 ARG 声明后参数表单自动跟随
+          </Typography.Text>
+          {inlineArgs.map((a) => (
+            <Form.Item
+              key={a.name}
+              name={['inline_params', a.name]}
+              label={`参数 ${a.name}`}
+              rules={a.required ? [{ required: true, message: `ARG ${a.name} 无默认值，须填写` }] : undefined}
+            >
+              <Input disabled={disabled} placeholder={a.required ? '必填（ARG 无默认值）' : '留空 = ARG 默认值'} />
+            </Form.Item>
+          ))}
+        </>
       ) : null}
     </>
   )

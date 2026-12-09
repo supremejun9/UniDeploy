@@ -293,7 +293,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
             </Form.Item>
           </Col>
         </Row>
-        <DockerfileSourceFields form={form} />
+        <DockerfileSourceFields form={form} enableInlineParams={false} />
 
         {environmentsQuery.isError && (
           <Alert

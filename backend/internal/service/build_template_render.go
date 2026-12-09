@@ -82,3 +82,34 @@ func ResolveTemplateParams(tmpl *model.BuildTemplate, params map[string]string) 
 	}
 	return resolved, nil
 }
+
+// ResolveInlineParams inline Dockerfile 参数解析：正文 ARG 声明即参数清单，
+// 与模板参数同机制（build-arg 注入，不做文本替换）。差异点：
+//   - 无 schema，仅注入非空值——空值=未提供，ARG 自带默认值生效；
+//     注入空串会覆盖掉 Dockerfile 默认值，故显式跳过
+//   - 保留键拒绝（基础镜像由流水线基础镜像配置注入，参数不得旁路）
+//   - 未声明的键拒绝（BuildKit 对未声明 build-arg 仅告警不生效，防误配静默失效）
+func ResolveInlineParams(content string, params map[string]string) (map[string]string, error) {
+	declared := declaredArgs(content)
+	resolved := make(map[string]string, len(params))
+	for k, v := range params {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if !buildArgNamePattern.MatchString(k) {
+			return nil, fmt.Errorf("参数名非法（须为大写字母开头的 [A-Z0-9_]）: %s", k)
+		}
+		if reservedBuildArgs[k] {
+			return nil, fmt.Errorf("参数 %s 为平台保留键（基础镜像注入专用，由流水线基础镜像配置提供）", k)
+		}
+		if !declared[k] {
+			return nil, fmt.Errorf("参数 %s 未在 Dockerfile 声明 ARG，请先在内容中添加 ARG %s", k, k)
+		}
+		if strings.ContainsAny(v, "\n\"'") {
+			return nil, fmt.Errorf("参数 %s 值非法（不允许换行或引号）", k)
+		}
+		resolved[k] = v
+	}
+	return resolved, nil
+}
