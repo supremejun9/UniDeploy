@@ -65,3 +65,6 @@ test-results/
 
 # 本地 e2e GitLab 自签 CA（仅本机生效，不入库）
 deploy/e2e-tls/
+
+# 本地原型预览产物（12-08 走查用 HTML/PNG）
+docs/previews/
