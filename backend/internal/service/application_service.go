@@ -636,8 +636,11 @@ type DeleteApplicationInput struct {
 	Reason       string
 	User         middleware.CurrentUser
 	IP           string
-	// CleanupEnvIDs 可选实时清理：勾选要同步清理 ArgoCD 应用与 GitOps 目录的环境（仅自建 GitOps 应用）
-	CleanupEnvIDs []string
+	// CleanupArgoEnvIDs / CleanupGitEnvIDs 可选实时清理：按环境分别勾选删除
+	// ArgoCD 应用与 GitOps values 目录（仅自建 GitOps 应用），可只删其一以保留
+	// GitOps 文件供同名应用重建时复用
+	CleanupArgoEnvIDs []string
+	CleanupGitEnvIDs  []string
 	// CleanupConfirmed 防误删确认：必须等于应用名
 	CleanupConfirmed string
 }
@@ -677,7 +680,7 @@ func (s *ApplicationService) ManagedArgoApplications(ctx context.Context, id str
 
 func (s *ApplicationService) Delete(ctx context.Context, id string, in DeleteApplicationInput) error {
 	if !in.CleanupArgo {
-		if len(in.CleanupEnvIDs) > 0 {
+		if len(in.CleanupArgoEnvIDs) > 0 || len(in.CleanupGitEnvIDs) > 0 {
 			if err := s.cleanupLiveTargets(ctx, id, in); err != nil {
 				return err
 			}
@@ -863,17 +866,34 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 	if err != nil {
 		return err
 	}
+	selected := make([]LiveCleanupTarget, 0, len(in.CleanupArgoEnvIDs)+len(in.CleanupGitEnvIDs))
 	byEnv := make(map[string]LiveCleanupTarget, len(targets))
 	for _, t := range targets {
 		byEnv[t.EnvironmentID] = t
 	}
-	selected := make([]LiveCleanupTarget, 0, len(in.CleanupEnvIDs))
-	for _, envID := range in.CleanupEnvIDs {
-		t, ok := byEnv[envID]
-		if !ok {
+	wantArgo := make(map[string]bool, len(in.CleanupArgoEnvIDs))
+	for _, envID := range in.CleanupArgoEnvIDs {
+		if _, ok := byEnv[envID]; !ok {
 			return errx.Conflict("勾选的环境没有可选清理目标")
 		}
-		selected = append(selected, t)
+		if wantArgo[envID] {
+			continue
+		}
+		wantArgo[envID] = true
+		selected = append(selected, byEnv[envID])
+	}
+	wantGit := make(map[string]bool, len(in.CleanupGitEnvIDs))
+	for _, envID := range in.CleanupGitEnvIDs {
+		if _, ok := byEnv[envID]; !ok {
+			return errx.Conflict("勾选的环境没有可选清理目标")
+		}
+		if wantGit[envID] {
+			continue
+		}
+		wantGit[envID] = true
+		if !wantArgo[envID] {
+			selected = append(selected, byEnv[envID])
+		}
 	}
 	if len(selected) == 0 {
 		return errx.Validation("请勾选要清理的环境")
@@ -886,9 +906,13 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 	opCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	// 第一阶段：ArgoCD 应用（级联删工作负载，finalizer 由平台自建模板保证）
+	// 第一阶段：ArgoCD 应用（级联删工作负载，finalizer 由平台自建模板保证），
+	// 仅处理勾选「删 ArgoCD」的环境
 	deletedArgo := make([]string, 0, len(selected))
 	for _, t := range selected {
+		if !wantArgo[t.EnvironmentID] {
+			continue
+		}
 		env, err := s.envs.FindByID(opCtx, t.EnvironmentID)
 		if err != nil || env == nil {
 			return errx.Conflict("目标环境不可用，应用未删除：" + t.EnvironmentName)
@@ -909,10 +933,14 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 		deletedArgo = append(deletedArgo, t.ArgoApp)
 	}
 
-	// 第二阶段：GitOps 目录（values），按仓库分组一次提交
+	// 第二阶段：GitOps 目录（values），按仓库分组一次提交；仅勾选「删 Git 目录」的环境，
+	// 保留文件时同名应用重建可直接复用（initializeGitOps 校验通过不覆盖）
 	deletedFiles := make([]string, 0, 8)
 	byRepo := map[string][]LiveCleanupTarget{}
 	for _, t := range selected {
+		if !wantGit[t.EnvironmentID] {
+			continue
+		}
 		byRepo[t.RepoURL] = append(byRepo[t.RepoURL], t)
 	}
 	for repoURL, group := range byRepo {
@@ -949,7 +977,8 @@ func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, 
 	// 审计：两阶段动作与涉及对象留痕（幂等重试时含已清理项）
 	if s.audits != nil {
 		audit.Detail = model.JSONValue{"reason": strings.TrimSpace(in.Reason),
-			"cleanup_envs": in.CleanupEnvIDs, "argo_apps": deletedArgo, "values_files": deletedFiles}
+			"cleanup_argo_envs": in.CleanupArgoEnvIDs, "cleanup_git_envs": in.CleanupGitEnvIDs,
+			"argo_apps": deletedArgo, "values_files": deletedFiles}
 		audit.ActorUsername, audit.ActorRole = in.User.Username, in.User.Role
 		if err := s.audits.Create(opCtx, audit); err != nil {
 			logger.WithCtx(ctx).Warn("实时清理审计写入失败", zap.String("application_id", id), zap.Error(err))

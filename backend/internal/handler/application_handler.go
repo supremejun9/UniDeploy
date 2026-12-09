@@ -404,8 +404,9 @@ type DeleteApplicationRequest struct {
 	CleanupArgo  *bool  `json:"cleanup_argo"`
 	Confirmation string `json:"confirmation"`
 	Reason       string `json:"reason"`
-	// CleanupEnvIDs 可选实时清理：同步删除勾选环境的 ArgoCD 应用与 GitOps values 目录（仅自建应用）
-	CleanupEnvIDs []string `json:"cleanup_env_ids"`
+	// CleanupArgoEnvIDs / CleanupGitEnvIDs 可选实时清理：按环境分别勾选删除 ArgoCD 应用与 GitOps values 目录（仅自建应用）
+	CleanupArgoEnvIDs []string `json:"cleanup_argo_env_ids"`
+	CleanupGitEnvIDs  []string `json:"cleanup_git_env_ids"`
 	// CleanupConfirmed 防误删确认：必须等于应用名
 	CleanupConfirmed string `json:"cleanup_confirmed"`
 }
@@ -442,18 +443,21 @@ func (h *ApplicationHandler) Delete(c *gin.Context) {
 		}
 		input.CleanupArgo, input.Confirmation, input.Reason = *req.CleanupArgo, req.Confirmation, req.Reason
 		input.User, input.IP = middleware.GetUser(c), c.ClientIP()
-		if !input.CleanupArgo && (input.Confirmation != "" || input.Reason != "") && len(input.CleanupEnvIDs) == 0 {
+		liveCleanup := len(req.CleanupArgoEnvIDs) > 0 || len(req.CleanupGitEnvIDs) > 0
+		if !input.CleanupArgo && (input.Confirmation != "" || input.Reason != "") && !liveCleanup {
 			response.Fail(c, errx.Validation("清理确认仅用于核验已有清理清单"))
 			return
 		}
-		if input.CleanupArgo && len(input.CleanupEnvIDs) > 0 {
+		if input.CleanupArgo && liveCleanup {
 			response.Fail(c, errx.Validation("原清单核验与实时清理不可同时使用"))
 			return
 		}
-		if len(input.CleanupEnvIDs) > 0 && (strings.TrimSpace(input.CleanupConfirmed) == "" || strings.TrimSpace(input.Reason) == "") {
+		if liveCleanup && (strings.TrimSpace(req.CleanupConfirmed) == "" || strings.TrimSpace(req.Reason) == "") {
 			response.Fail(c, errx.Validation("实时清理需输入应用名确认并填写清理依据"))
 			return
 		}
+		input.CleanupArgoEnvIDs, input.CleanupGitEnvIDs = req.CleanupArgoEnvIDs, req.CleanupGitEnvIDs
+		input.CleanupConfirmed, input.Reason = req.CleanupConfirmed, req.Reason
 	}
 	if err := h.svc.Delete(c.Request.Context(), c.Param("id"), input); err != nil {
 		response.Fail(c, err)

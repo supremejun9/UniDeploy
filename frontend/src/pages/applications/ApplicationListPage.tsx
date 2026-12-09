@@ -73,10 +73,12 @@ export default function ApplicationListPage() {
   const [cleanupEvidence, setCleanupEvidence] = useState<{ confirmation: string; reason: string } | null>(null)
   const [historicalSeen, setHistoricalSeen] = useState<string | null>(null)
   // 实时可选清理（自建应用）：勾选环境 + 输入应用名确认；切换应用时重置
-  const [cleanupChecked, setCleanupChecked] = useState<string[]>([])
+  const [cleanupArgoChecked, setCleanupArgoChecked] = useState<string[]>([])
+  const [cleanupGitChecked, setCleanupGitChecked] = useState<string[]>([])
   const [cleanupConfirmName, setCleanupConfirmName] = useState('')
   useEffect(() => {
-    setCleanupChecked([])
+    setCleanupArgoChecked([])
+    setCleanupGitChecked([])
     setCleanupConfirmName('')
   }, [deleting?.id])
 
@@ -137,7 +139,7 @@ export default function ApplicationListPage() {
     retry: false,
   })
   const liveTargets = liveCleanupPreview?.targets ?? []
-  const anyCleanupChecked = cleanupChecked.length > 0
+  const anyCleanupChecked = cleanupArgoChecked.length > 0 || cleanupGitChecked.length > 0
   const cleanupNameValid = !!deleting && cleanupConfirmName.trim() === deleting.name
   useEffect(() => {
     if (deleting && hasHistoricalPlan) setHistoricalSeen(deleting.id)
@@ -154,7 +156,7 @@ export default function ApplicationListPage() {
     (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || user?.role !== 'admin' || !deletionPreview.confirmation || !validReason))
 
   const deleteMutation = useMutation({
-    mutationFn: ({ id, historical, liveCleanup }: { id: string; historical?: { confirmation: string; reason: string }; liveCleanup?: { envIds: string[]; confirmed: string; reason: string } }) =>
+    mutationFn: ({ id, historical, liveCleanup }: { id: string; historical?: { confirmation: string; reason: string }; liveCleanup?: { argoEnvIds: string[]; gitEnvIds: string[]; confirmed: string; reason: string } }) =>
       deleteApplication(id, historical, liveCleanup),
     retry: false,
     onSuccess: async () => {
@@ -494,7 +496,7 @@ export default function ApplicationListPage() {
             id: deleting.id,
             historical: cleanupInProgress ? { confirmation: deletionPreview.confirmation, reason } : undefined,
             liveCleanup: !cleanupInProgress && anyCleanupChecked
-              ? { envIds: cleanupChecked, confirmed: cleanupConfirmName.trim(), reason }
+              ? { argoEnvIds: cleanupArgoChecked, gitEnvIds: cleanupGitChecked, confirmed: cleanupConfirmName.trim(), reason }
               : undefined,
           })
         }}
@@ -556,7 +558,7 @@ export default function ApplicationListPage() {
               type="warning"
               showIcon
               style={{ marginBottom: 8 }}
-              message="可选实时清理：勾选环境将删除对应的 ArgoCD 应用（级联删除集群工作负载）与 GitOps values 目录，不可恢复。"
+              message="可选实时清理：按环境分别勾选删除 ArgoCD 应用（级联删除集群工作负载）与 GitOps values 目录，勾选项不可恢复；保留 GitOps 文件可在重建同名应用时直接复用。"
             />
             <Table
               rowKey="environment_id"
@@ -565,20 +567,33 @@ export default function ApplicationListPage() {
               pagination={false}
               dataSource={liveTargets}
               columns={[
+                { title: '环境', dataIndex: 'environment_name' },
                 {
-                  title: '清理',
-                  width: 60,
+                  title: '删 ArgoCD 应用',
                   render: (_, r) => (
-                    <Checkbox
-                      aria-label={`清理-${r.environment_name}`}
-                      checked={cleanupChecked.includes(r.environment_id)}
-                      onChange={(e) => setCleanupChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
-                    />
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Checkbox
+                        aria-label={`删ArgoCD-${r.environment_name}`}
+                        checked={cleanupArgoChecked.includes(r.environment_id)}
+                        onChange={(e) => setCleanupArgoChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
+                      />
+                      {r.argo_app}
+                    </label>
                   ),
                 },
-                { title: '环境', dataIndex: 'environment_name' },
-                { title: 'ArgoCD 应用', dataIndex: 'argo_app' },
-                { title: 'GitOps 目录', dataIndex: 'values_dir' },
+                {
+                  title: '删 GitOps 目录',
+                  render: (_, r) => (
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Checkbox
+                        aria-label={`删GitOps-${r.environment_name}`}
+                        checked={cleanupGitChecked.includes(r.environment_id)}
+                        onChange={(e) => setCleanupGitChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
+                      />
+                      {r.values_dir}
+                    </label>
+                  ),
+                },
               ]}
             />
             <Input

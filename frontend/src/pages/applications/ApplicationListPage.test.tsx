@@ -225,7 +225,7 @@ describe('应用删除和历史清单核验', () => {
     await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined, undefined))
   })
 
-  it('实时清理：勾选环境后需应用名与理由确认，按新参数提交', async () => {
+  it('实时清理：分列勾选 ArgoCD 与 GitOps，需应用名与理由确认，按新参数提交', async () => {
     vi.mocked(listManagedArgoApps).mockResolvedValue(empty)
     vi.mocked(listLiveCleanupTargets).mockResolvedValue({
       targets: [{ environment_id: 'env-1', environment_name: 'dev', argo_app: 'app-a-dev',
@@ -238,8 +238,8 @@ describe('应用删除和历史清单核验', () => {
     // 未勾选时保持「仅删除平台记录」
     const plain = dialog.getByRole('button', { name: '仅删除平台记录' })
     await waitFor(() => expect(plain).toBeEnabled())
-    await userEvent.click(dialog.getByRole('checkbox', { name: '清理-dev' }))
-    // 勾选后按钮换文案并要求应用名 + 理由
+    // 仅勾 GitOps 目录（保留 ArgoCD 应用）
+    await userEvent.click(dialog.getByRole('checkbox', { name: '删GitOps-dev' }))
     const submit = dialog.getByRole('button', { name: '清理并删除记录' })
     expect(submit).toBeDisabled()
     fireEvent.change(dialog.getByRole('textbox', { name: '输入应用名确认清理' }), { target: { value: 'wrong' } })
@@ -248,7 +248,26 @@ describe('应用删除和历史清单核验', () => {
     fireEvent.change(dialog.getByRole('textbox', { name: '输入应用名确认清理' }), { target: { value: 'app-a' } })
     await userEvent.click(submit)
     await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined,
-      { envIds: ['env-1'], confirmed: 'app-a', reason: '工单 UAT-9' }))
+      { argoEnvIds: [], gitEnvIds: ['env-1'], confirmed: 'app-a', reason: '工单 UAT-9' }))
+  })
+
+  it('实时清理：两列都勾选时提交完整清理参数', async () => {
+    vi.mocked(listManagedArgoApps).mockResolvedValue(empty)
+    vi.mocked(listLiveCleanupTargets).mockResolvedValue({
+      targets: [{ environment_id: 'env-1', environment_name: 'dev', argo_app: 'app-a-dev',
+        project: 'dev', namespace: 'app-a', repo_url: 'https://git.example.com/team/config.git',
+        values_dir: 'apps/dev/app-a', values_path: 'apps/dev/app-a/values.yaml', revision: 'main' }],
+    })
+    renderPage()
+    const dialog = await open()
+    await userEvent.click(await dialog.findByRole('checkbox', { name: '删ArgoCD-dev' }))
+    await userEvent.click(dialog.getByRole('checkbox', { name: '删GitOps-dev' }))
+    const submit = dialog.getByRole('button', { name: '清理并删除记录' })
+    fireEvent.change(dialog.getByRole('textbox', { name: '输入应用名确认清理' }), { target: { value: 'app-a' } })
+    fireEvent.change(dialog.getByRole('textbox', { name: '清理依据或工单编号' }), { target: { value: '工单 UAT-10' } })
+    await userEvent.click(submit)
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined,
+      { argoEnvIds: ['env-1'], gitEnvIds: ['env-1'], confirmed: 'app-a', reason: '工单 UAT-10' }))
   })
 
   it('实时清理目标仅管理员可见控制项', async () => {

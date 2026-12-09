@@ -25,11 +25,13 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 	valuesPath := "apps/" + envName + "/" + name + "/values.yaml"
 
 	var argoDeletes atomic.Int32
+	argoDeleted := atomic.Bool{}
 	repo := model.GitLabRepo{Name: "cfg-live-del", URL: "", DefaultBranch: "main", Purpose: model.GitLabRepoPurposeTemplate, Token: "t"}
 	boundRepoURL := func() string { return repo.URL }
 	argoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			argoDeletes.Add(1)
+			argoDeleted.Store(true)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
 			return
@@ -37,6 +39,11 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/applications/"+name+"-"+envName) {
 			t.Errorf("unexpected argo request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if argoDeleted.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":5,"message":"not found"}`))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -125,8 +132,9 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 	defer argoSrvMismatch.Close()
 	env.ArgoCDURL = argoSrvMismatch.URL
 	_ = db.Save(env)
-	err = svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupEnvIDs: []string{env.ID},
-		CleanupConfirmed: name, Reason: "UT-202", User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}})
+	err = svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupArgoEnvIDs: []string{env.ID},
+		CleanupGitEnvIDs: []string{env.ID}, CleanupConfirmed: name, Reason: "UT-202",
+		User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}})
 	if err == nil || !strings.Contains(err.Error(), "不一致") {
 		t.Fatalf("mismatch should abort cleanup, got %v", err)
 	}
@@ -134,11 +142,21 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 		t.Fatalf("app must survive mismatched cleanup: %v", err)
 	}
 
-	// spec 一致：删 ArgoCD + 删 Git 目录 + 平台账删
+	// 仅删 ArgoCD：Git 目录保留（gitCommits=0）
 	env.ArgoCDURL = argoSrv.URL
 	_ = db.Save(env)
-	if err := svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupEnvIDs: []string{env.ID},
-		CleanupConfirmed: name, Reason: "UT-201", User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}}); err != nil {
+	if err := svc.cleanupLiveTargets(ctx, app.ID, DeleteApplicationInput{CleanupArgoEnvIDs: []string{env.ID},
+		CleanupConfirmed: name, Reason: "UT-203", User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}}); err != nil {
+		t.Fatalf("argo-only cleanup failed: %v", err)
+	}
+	if argoDeletes.Load() != 1 || gitCommits.Load() != 0 {
+		t.Fatalf("argo-only: argoDeletes=%d gitCommits=%d", argoDeletes.Load(), gitCommits.Load())
+	}
+
+	// spec 一致：完整删除走幂等（ArgoCD 已删跳过）+ 删 Git 目录 + 平台账删
+	if err := svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupArgoEnvIDs: []string{env.ID},
+		CleanupGitEnvIDs: []string{env.ID}, CleanupConfirmed: name, Reason: "UT-201",
+		User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}}); err != nil {
 		t.Fatalf("live cleanup delete failed: %v", err)
 	}
 	if argoDeletes.Load() != 1 || gitCommits.Load() != 1 {
@@ -149,7 +167,7 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 	}
 	var audits int64
 	db.Model(&model.AuditLog{}).Where("action = ? AND resource_id = ?", model.AuditApplicationLiveCleanup, app.ID).Count(&audits)
-	if audits != 1 {
+	if audits != 2 {
 		t.Fatalf("live cleanup audit = %d", audits)
 	}
 }
@@ -164,12 +182,12 @@ func TestDeleteLiveCleanupGuards(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(&app) })
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), envs: repository.NewEnvironmentRepository(db)}
-	err := svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupEnvIDs: []string{"e1"},
+	err := svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupArgoEnvIDs: []string{"e1"},
 		CleanupConfirmed: "ut-live-guard", Reason: "x", User: middleware.CurrentUser{ID: model.NewUUID(), Username: "dev", Role: model.RoleDeveloper}})
 	if err == nil || !strings.Contains(err.Error(), "管理员") {
 		t.Fatalf("non-admin should be rejected, got %v", err)
 	}
-	err = svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupEnvIDs: []string{"e1"},
+	err = svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupGitEnvIDs: []string{"e1"},
 		CleanupConfirmed: "wrong", Reason: "x", User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}})
 	if err == nil || !strings.Contains(err.Error(), "应用名") {
 		t.Fatalf("wrong confirm name should be rejected, got %v", err)
