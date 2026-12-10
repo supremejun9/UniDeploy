@@ -13,25 +13,18 @@ import {
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
-  AppstoreOutlined,
   ArrowLeftOutlined,
-  BgColorsOutlined,
   BulbOutlined,
   CloseOutlined,
-  CodeSandboxOutlined,
-  EditOutlined,
   HistoryOutlined,
-  InfoCircleOutlined,
   NodeIndexOutlined,
   OrderedListOutlined,
   PlusOutlined,
   QuestionOutlined,
   RedoOutlined,
-  RocketOutlined,
-  SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Modal, Result, Spin, Tag, message } from 'antd'
+import { Alert, Button, Modal, Result, Spin, message } from 'antd'
 import {
   listPipelineNodes,
   listPipelineRuns,
@@ -43,31 +36,47 @@ import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
 import {
   checkStageConnection,
+  createsCycle,
   loadStageModel,
   normalizeDeployTargets as normalizeStageDeployTargets,
   toSavePayload,
-  COL_WIDTH,
-  xOfStage,
+  stageLayout,
   type StageModel,
 } from './stageModel'
 import { useStagedFlow } from './useStagedFlow'
 import { StagedFlowProvider } from './StagedFlowProvider'
 import CanvasNode from './CanvasNode'
+import SameStageEdge from './SameStageEdge'
 import StageNode from './StageNode'
-import NodePalette from './NodePalette'
 import PropertiesPanel from './PropertiesPanel'
 import { hexToRgba, slate } from '../../../theme/tokens'
 import { useIsMobile } from '../../../theme/hooks'
 import ShortcutsModal from './ShortcutsModal'
-import SpecifyImageModal, { type ImageTagTarget } from './SpecifyImageModal'
-import { metaOfNode, type PaletteItem } from '../dagMeta'
+import { metaOfNode } from '../dagMeta'
 import DagOutline from '../DagOutline'
 import DagCanvasTools from '../DagCanvasTools'
 import { DAG_MIN_ZOOM, useDagViewport } from '../useDagViewport'
 import type { DagFlowNode } from './types'
-import type { PipelineNodeType } from '../../../types/pipeline'
+import type { PipelineNodeType, PipelineRun } from '../../../types/pipeline'
+
+/** 运行 Tab 状态文案（与运行页保持一致） */
+const RUN_STATUS_LABEL: Record<string, string> = {
+  pending: '等待中',
+  running: '运行中',
+  success: '成功',
+  failed: '失败',
+  skipped: '已跳过',
+  aborted: '已中止',
+  cancelled: '已取消',
+}
+
+function formatRunTime(value: string | null | undefined): string {
+  if (!value) return '—'
+  return new Date(value).toLocaleString('zh-CN', { hour12: false })
+}
 
 const nodeTypes = { dagNode: CanvasNode, stage: StageNode }
+const edgeTypes = { sameStage: SameStageEdge }
 
 /** MiniMap 显示阈值：节点数超过才渲染缩略导航，小画布不占右上空间 */
 const MINIMAP_MIN_NODES = 8
@@ -86,6 +95,8 @@ export interface PipelineEditorProps {
   fixedAppName?: string
   /** 写死 argocd_deploy 目标环境：进入流水线的环境页签 ID，编辑器内解析为环境名 */
   fixedEnvId?: string
+  /** 写死 argocd_deploy 目标环境名：已知环境名场景直接传（运行详情回跳；与 fixedEnvId 二选一） */
+  fixedEnvName?: string
   onBack?: () => void
   /** dirty 状态上抛：宿主页据此做路由离开拦截（useBlocker） */
   onDirtyChange?: (dirty: boolean) => void
@@ -106,6 +117,7 @@ function EditorInner({
   applicationName,
   fixedAppName,
   fixedEnvId,
+  fixedEnvName,
   onBack,
   onDirtyChange,
   onTriggered,
@@ -121,7 +133,7 @@ function EditorInner({
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false)
   const [saveWarnings, setSaveWarnings] = useState<string[]>([])
   const [ready, setReady] = useState(false)
-  const [railMode, setRailMode] = useState<'outline' | 'library'>('outline')
+  const [railCollapsed, setRailCollapsed] = useState(false)
   const [keyword, setKeyword] = useState('')
   const [surface, setSurface] = useState<'nodes' | 'graph'>('nodes')
   const isMobile = useIsMobile()
@@ -139,18 +151,18 @@ function EditorInner({
     refetchOnReconnect: false,
   })
 
-  // 写死目标环境：把进入时的环境页签 ID 解析为环境名，传给属性面板锁定 deploy 节点目标
+  // 写死目标环境：宿主直传环境名（fixedEnvName）或给环境页签 ID 由编辑器解析，二选一
   const fixedEnvQuery = useQuery({
     queryKey: ['environments-active'],
     queryFn: () => listEnvironments({ is_active: true }),
     enabled: !!fixedEnvId,
     staleTime: 60_000,
   })
-  const fixedEnvName = fixedEnvId
+  const lockedEnvName = fixedEnvName ?? (fixedEnvId
     ? fixedEnvQuery.data?.find((e) => e.id === fixedEnvId)?.name
-    : undefined
+    : undefined)
   // 进入时指定的环境解析失败（停用/删除/查询失败）：无法确认写死目标，fail closed 禁止保存/触发
-  const fixedEnvUnavailable = !!fixedEnvId && !fixedEnvName && !fixedEnvQuery.isFetching
+  const fixedEnvUnavailable = !fixedEnvName && !!fixedEnvId && !lockedEnvName && !fixedEnvQuery.isFetching
 
   // After initialization the canvas owns the draft, even if the query cache changes.
   useEffect(() => {
@@ -158,27 +170,27 @@ function EditorInner({
     const loaded = normalizeStageDeployTargets(
       loadStageModel(defsQuery.data),
       fixedAppName,
-      fixedEnvName,
+      lockedEnvName,
     )
     flow.load(loaded.model, loaded.corrected > 0)
-    normalizedTargetsRef.current = `${fixedAppName ?? ''}|${fixedEnvName ?? ''}`
+    normalizedTargetsRef.current = `${fixedAppName ?? ''}|${lockedEnvName ?? ''}`
     setReady(true)
     if (loaded.corrected > 0) {
       messageApi.info(`已将 ${loaded.corrected} 个部署节点的目标纠正为当前应用/环境，保存后生效`)
     }
-  }, [ready, defsQuery.isFetching, defsQuery.isError, defsQuery.data, flow, fixedAppName, fixedEnvName, messageApi])
+  }, [ready, defsQuery.isFetching, defsQuery.isError, defsQuery.data, flow, fixedAppName, lockedEnvName, messageApi])
 
   // 固定环境名是异步解析的：解析完成后补一次全量纠正，覆盖加载时只有应用名的场景
   useEffect(() => {
-    if (!ready || (!fixedAppName && !fixedEnvName)) return
-    const key = `${fixedAppName ?? ''}|${fixedEnvName ?? ''}`
+    if (!ready || (!fixedAppName && !lockedEnvName)) return
+    const key = `${fixedAppName ?? ''}|${lockedEnvName ?? ''}`
     if (normalizedTargetsRef.current === key) return
     normalizedTargetsRef.current = key
-    const { corrected } = flow.normalizeDeployTargets(fixedAppName, fixedEnvName)
+    const { corrected } = flow.normalizeDeployTargets(fixedAppName, lockedEnvName)
     if (corrected > 0) {
       messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境，保存后生效`)
     }
-  }, [ready, fixedAppName, fixedEnvName, flow, messageApi])
+  }, [ready, fixedAppName, lockedEnvName, flow, messageApi])
 
   // dirty 状态上抛宿主页（路由拦截），并挂 beforeunload 兜底（刷新/关页提示）
   useEffect(() => {
@@ -228,7 +240,7 @@ function EditorInner({
     [screenToFlowPosition, setCenter, getZoom],
   )
 
-  // 连线校验（泳道语义）：只允许自左向右跨阶段；同列即并行，禁止连线
+  // 连线校验：同阶段内允许连线（串行依赖），跨阶段只允许自左向右，且不能成环
   const onConnect = useCallback(
     (connection: Connection) => {
       const { source, target } = connection
@@ -238,12 +250,12 @@ function EditorInner({
         messageApi.warning('节点不能依赖自己')
         return
       }
-      if (err === 'same_stage') {
-        messageApi.warning('同一阶段内的节点为并行执行，不能相互连线')
+      if (err === 'right_to_left') {
+        messageApi.warning('跨阶段依赖必须自左向右：只能从上游阶段连向下游阶段')
         return
       }
-      if (err === 'right_to_left') {
-        messageApi.warning('依赖方向必须自左向右：只能从上游阶段连向下游阶段')
+      if (createsCycle(flow.model.edgePairs, source, target)) {
+        messageApi.warning('该连线会形成循环依赖，已阻止')
         return
       }
       if (!flow.connect(source, target)) messageApi.warning('两个节点之间已有一条连线')
@@ -259,12 +271,16 @@ function EditorInner({
       const presetKey = event.dataTransfer.getData('application/unideploy-node-preset')
       if (!type || !stages.length) return
       const pos = screenToFlowPosition({ x: event.clientX, y: event.clientY })
-      const hit = stages.findIndex((_, i) => pos.x >= xOfStage(i) && pos.x < xOfStage(i) + COL_WIDTH)
+      const layout = stageLayout(stages, nodes)
+      const hit = stages.findIndex((s) => {
+        const geo = layout.get(s.id)
+        return !!geo && pos.x >= geo.x && pos.x < geo.x + geo.width
+      })
       const stageId = stages[hit >= 0 ? hit : 0].id
       const name = flow.addNodeToStage(stageId, { type, presetKey: presetKey || undefined })
       if (name) flow.select(name)
     },
-    [stages, screenToFlowPosition, flow],
+    [stages, nodes, screenToFlowPosition, flow],
   )
 
   // 松手提交：列节点→按 x 重排列序；业务节点→行吸附/跨列归列，列外弹回、方向冲突拒绝
@@ -344,6 +360,26 @@ function EditorInner({
     onError: (err) => messageApi.error(extractErrorMessage(err)),
   })
 
+  // 保存是唯一主操作：按钮与 ⌘S / Ctrl+S 共用同一条入口
+  const requestSave = useCallback(() => {
+    if (!ready || !nodes.length || saveMutation.isPending || fixedEnvUnavailable) return
+    const { corrected } = flow.normalizeDeployTargets(fixedAppName, lockedEnvName)
+    if (corrected > 0) {
+      messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境，确认后保存`)
+    }
+    setSaveConfirmOpen(true)
+  }, [ready, nodes.length, saveMutation.isPending, fixedEnvUnavailable, flow, fixedAppName, lockedEnvName, messageApi])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return
+      event.preventDefault()
+      requestSave()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [requestSave])
+
   // 触发构建：成功回调宿主跳运行详情；失败信息落 Alert（如未配编排节点/成环/幽灵依赖的后端 400）
   const [triggerError, setTriggerError] = useState<string | null>(null)
   const triggerMutation = useMutation({
@@ -360,6 +396,9 @@ function EditorInner({
   // in-flight 守卫防连点重复请求
   const [lastRunError, setLastRunError] = useState<string | null>(null)
   const [lastRunLoading, setLastRunLoading] = useState(false)
+  const [inspectorTab, setInspectorTab] = useState<'node' | 'stage' | 'pipeline'>('node')
+  const [latestRun, setLatestRun] = useState<PipelineRun | null>(null)
+  const [latestRunLoading, setLatestRunLoading] = useState(false)
   const openLastRun = useCallback(async () => {
     if (lastRunLoading) return
     setLastRunLoading(true)
@@ -379,30 +418,22 @@ function EditorInner({
     }
   }, [lastRunLoading, pipelineId, onOpenRun, messageApi])
 
-  // 指定镜像：面向画布上全部 buildkit 节点的镜像 Tag 批量/逐个回写（image_tag 写入节点 config）
-  const [specifyImageOpen, setSpecifyImageOpen] = useState(false)
-  const imageTargets = useMemo<ImageTagTarget[]>(
-    () =>
-      nodes
-        .filter((n) => n.nodeType === 'buildkit')
-        .map((n) => ({ nodeName: n.id, imageTag: typeof n.config.image_tag === 'string' ? n.config.image_tag : '' })),
-    [nodes],
-  )
-  const applyImageTag = useCallback(
-    (nodeName: string, imageTag: string) => {
-      const node = nodes.find((n) => n.id === nodeName)
-      if (!node) return
-      flow.updateNode(nodeName, { config: { ...node.config, image_tag: imageTag } })
-    },
-    [nodes, flow],
-  )
-  const openSpecifyImage = useCallback(() => {
-    if (imageTargets.length === 0) {
-      messageApi.info('画布上暂无镜像构建（BuildKit）节点：先从左侧节点库拖入一个')
-      return
-    }
-    setSpecifyImageOpen(true)
-  }, [imageTargets.length, messageApi])
+  // 选中节点时回到「节点」Tab；运行/编排 Tab 不打断画布选择
+  useEffect(() => {
+    if (selected?.id) setInspectorTab('node')
+  }, [selected?.id])
+
+  // 编排 Tab 打开时按需拉取最近一次运行
+  useEffect(() => {
+    if (inspectorTab !== 'pipeline') return
+    let alive = true
+    setLatestRunLoading(true)
+    listPipelineRuns({ pipeline_id: pipelineId, page_size: 1 })
+      .then((res) => { if (alive) setLatestRun(res.items[0] ?? null) })
+      .catch(() => { if (alive) setLatestRun(null) })
+      .finally(() => { if (alive) setLatestRunLoading(false) })
+    return () => { alive = false }
+  }, [inspectorTab, pipelineId])
 
   const revealProperties = () => {
     requestAnimationFrame(() => inspectorRef.current?.scrollIntoView?.({ block: 'start' }))
@@ -411,22 +442,13 @@ function EditorInner({
     focusNode(id)
     if (isMobile) revealProperties()
   }
-  const addFromLibrary = (stageId: string, item: PaletteItem) => {
-    const id = flow.addNodeToStage(stageId, { type: item.type, presetKey: item.key })
-    if (!id) return
-    setRailMode('outline')
-    setKeyword('')
-    flow.select(id)
-    focusViewport(id)
-    if (isMobile) revealProperties()
-  }
 
   const propertiesPanel = (
     <PropertiesPanel
       selected={selected ?? null}
       pipelineId={pipelineId}
       fixedAppName={fixedAppName}
-      fixedEnvName={fixedEnvName}
+      fixedEnvName={lockedEnvName}
       onChange={(patch) => {
         if (!flow.selectedId) return
         flow.updateNode(flow.selectedId, {
@@ -451,34 +473,98 @@ function EditorInner({
     />
   )
 
+  const currentStage = stages.find((stage) => stage.id === selectedStageId)
+  const stagePanel = (
+    <div className="ud-dag-inspector-pane" data-testid="inspector-stage">
+      {currentStage ? (
+        <>
+          <dl className="ud-dag-kv">
+            <div><dt>阶段</dt><dd>{currentStage.name}</dd></div>
+            <div><dt>节点数</dt><dd>{nodes.filter((n) => n.stageId === currentStage.id).length}</dd></div>
+          </dl>
+          <div className="ud-dag-stage-list">
+            {nodes.filter((n) => n.stageId === currentStage.id).map((node) => (
+              <button
+                key={node.id}
+                type="button"
+                className="ud-dag-stage-list-row is-button"
+                onClick={() => focusNode(node.id)}
+              >
+                <span className="ud-dag-truncate">{node.id}</span>
+                <small>在画布中定位</small>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : <div className="ud-dag-empty">从画布或大纲选择节点后查看所属阶段。</div>}
+    </div>
+  )
+
+  const pipelinePanel = (
+    <div className="ud-dag-inspector-pane" data-testid="inspector-pipeline">
+      <dl className="ud-dag-kv">
+        <div><dt>应用</dt><dd>{applicationName || '—'}</dd></div>
+        <div><dt>环境</dt><dd>{lockedEnvName || '未绑定'}</dd></div>
+        <div><dt>阶段</dt><dd>{stages.length}</dd></div>
+        <div><dt>节点</dt><dd>{nodes.length}</dd></div>
+        <div><dt>依赖</dt><dd>{flow.flowEdges.length}</dd></div>
+      </dl>
+      <div className="ud-dag-stage-list">
+        {stages.map((stage) => {
+          const count = nodes.filter((n) => n.stageId === stage.id).length
+          return (
+            <div key={stage.id} className="ud-dag-stage-list-row">
+              <span>{stage.name}</span>
+              <small>{count} 节点</small>
+            </div>
+          )
+        })}
+      </div>
+      {latestRunLoading && <div className="ud-dag-empty">读取最近运行…</div>}
+      {latestRun && (
+        <div className="ud-dag-stage-list-row">
+          <span>最近运行 {RUN_STATUS_LABEL[latestRun.status] ?? latestRun.status}</span>
+          <small>{formatRunTime(latestRun.started_at)}</small>
+        </div>
+      )}
+      {onOpenRun && latestRun && (
+        <Button block icon={<HistoryOutlined />} onClick={() => onOpenRun(latestRun.id)}>打开运行详情</Button>
+      )}
+      {lastRunError && <Alert type="error" showIcon message={lastRunError} />}
+    </div>
+  )
+
   return (
     <div className="ud-dag-page ud-dag-editor">
       {contextHolder}
-      <header className="ud-dag-page-head">
-        <div>
-          <p className="ud-dag-kicker">流水线工作台</p>
-          <h1>{applicationName || 'DAG 编排'}{applicationName && <Tag>DAG 编排</Tag>}</h1>
-          <p>按阶段组织节点与依赖，选择节点即可配置参数。</p>
-        </div>
-        {onBack && <Button data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack}>返回</Button>}
-      </header>
-      <section className="ud-dag-summary" aria-label="编排摘要">
-        <div className="ud-dag-summary-main">
-          <span className="ud-dag-summary-icon" aria-hidden="true"><EditOutlined /></span>
-          <div>
-            <strong>编排草稿</strong>
-            <small data-testid="editor-draft-status" role="status">
-              {!ready ? defsQuery.isError ? '加载失败' : '加载中' : flow.dirty ? '有未保存的修改' : '与已保存编排一致'}
-            </small>
-          </div>
-          <span className="ud-dag-summary-meta">{stages.length} 个阶段 · {nodes.length} 个节点</span>
+      <header className="ud-dag-topbar">
+        <div className="ud-dag-topbar-main">
+          {onBack && (
+            <Button type="text" data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack} aria-label="返回" />
+          )}
+          <nav className="ud-dag-breadcrumb" aria-label="面包屑">
+            <span>应用</span>
+            <span className="sep" aria-hidden="true">/</span>
+            {applicationName && (
+              <>
+                <span>{applicationName}</span>
+                <span className="sep" aria-hidden="true">/</span>
+              </>
+            )}
+            <strong>DAG 编排</strong>
+          </nav>
+          <span className="ud-dag-save-state" data-testid="editor-draft-status" role="status" data-dirty={flow.dirty ? 'true' : 'false'}>
+            <i aria-hidden="true" />
+            {!ready
+              ? defsQuery.isError ? '加载失败' : '加载中'
+              : flow.dirty ? '有未保存的修改' : `已保存 · ${stages.length} 阶段 · ${nodes.length} 节点`}
+          </span>
         </div>
         <div className="ud-dag-actions">
-          <Button icon={<HistoryOutlined />} data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
+          <Button type="text" data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
             最近运行
           </Button>
           <Button
-            icon={<RocketOutlined />}
             data-testid="trigger-build"
             loading={triggerMutation.isPending}
             disabled={!ready || !nodes.length || flow.dirty || saveMutation.isPending || fixedEnvUnavailable}
@@ -495,24 +581,17 @@ function EditorInner({
           </Button>
           <Button
             type="primary"
-            icon={<SaveOutlined />}
             loading={saveMutation.isPending}
             disabled={!ready || !nodes.length || fixedEnvUnavailable}
             title={fixedEnvUnavailable ? '无法确认进入时的环境，已禁用保存' : undefined}
             data-testid="save-pipeline"
             aria-haspopup="dialog"
-            onClick={() => {
-              const { corrected } = flow.normalizeDeployTargets(fixedAppName, fixedEnvName)
-              if (corrected > 0) {
-                messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境，确认后保存`)
-              }
-              setSaveConfirmOpen(true)
-            }}
+            onClick={requestSave}
           >
-            保存编排
+            保存编排 <kbd className="ud-dag-kbd">⌘S</kbd>
           </Button>
         </div>
-      </section>
+      </header>
 
       {saveWarnings.length > 0 && (
         <Alert
@@ -576,7 +655,7 @@ function EditorInner({
           description="该环境可能已停用、删除或加载失败。为避免把部署节点写死到错误环境，请返回环境页签后重试。"
         />
       )}
-      {(fixedAppName || fixedEnvName) && !fixedEnvUnavailable && (
+      {(fixedAppName || lockedEnvName) && !fixedEnvUnavailable && (
         <Alert
           type="info"
           showIcon
@@ -584,7 +663,7 @@ function EditorInner({
           message={
             <span>
               来源：{fixedAppName ?? '当前应用'}
-              {fixedEnvName ? ` / ${fixedEnvName}` : ''}，部署目标已锁定
+              {lockedEnvName ? ` / ${lockedEnvName}` : ''}，部署目标已锁定
             </span>
           }
           description="部署节点只能发布到进入时的应用与环境；如需发布其他目标，请返回对应环境页签重新进入。"
@@ -601,43 +680,78 @@ function EditorInner({
         </div>
       ) : (
       <>
-        <div className="ud-dag-worktools" aria-label="编排工具">
-          <Button type="text" icon={<UndoOutlined />} disabled={!flow.canUndo} data-testid="undo" title="撤销（Ctrl+Z）" onClick={flow.undo}>撤销</Button>
-          <Button type="text" icon={<RedoOutlined />} disabled={!flow.canRedo} data-testid="redo" title="重做（Ctrl+Shift+Z / Ctrl+Y）" onClick={flow.redo}>重做</Button>
-          <Button type="text" icon={<PlusOutlined />} data-testid="add-stage" onClick={() => flow.addStage()}>添加阶段</Button>
-          <Button
-            type="text" icon={<BgColorsOutlined />} data-testid="auto-layout" disabled={!nodes.length}
-            title="按依赖深度整理各阶段列内行序"
-            onClick={() => {
-              flow.reorderRowsByDeps()
-              if (graphVisible) fitGraph()
-            }}
-          >整理布局</Button>
-          <Button type="text" icon={<CodeSandboxOutlined />} data-testid="specify-image" onClick={openSpecifyImage}>指定镜像</Button>
-        </div>
         {isMobile && (
           <div className="ud-dag-switch ud-dag-surface" role="group" aria-label="窄屏编排视图">
             <button type="button" aria-pressed={surface === 'nodes'} onClick={() => setSurface('nodes')}><OrderedListOutlined aria-hidden="true" /> 节点导航</button>
             <button type="button" aria-pressed={surface === 'graph'} onClick={() => setSurface('graph')}><NodeIndexOutlined aria-hidden="true" /> 依赖画布</button>
           </div>
         )}
-        <div className="ud-dag-workbench">
+        <div className="ud-dag-workbench" data-rail-collapsed={!isMobile && railCollapsed ? 'true' : undefined}>
           <aside className="ud-dag-rail" aria-label="节点导航" hidden={isMobile && graphVisible}>
             <div className="ud-dag-panel-head">
-              <div className="ud-dag-switch" role="group" aria-label="编排导航">
-                <button type="button" aria-pressed={railMode === 'outline'} onClick={() => setRailMode('outline')}><OrderedListOutlined aria-hidden="true" /> 编排大纲</button>
-                <button type="button" aria-pressed={railMode === 'library'} onClick={() => setRailMode('library')}><AppstoreOutlined aria-hidden="true" /> 节点库</button>
+              <h2>编排大纲</h2>
+              <div className="ud-dag-panel-actions">
+                <button
+                  type="button" className="ud-dag-icon-btn" data-testid="undo" title="撤销（Ctrl+Z）"
+                  aria-label="撤销" disabled={!flow.canUndo} onClick={flow.undo}
+                >
+                  <UndoOutlined aria-hidden="true" />
+                </button>
+                <button
+                  type="button" className="ud-dag-icon-btn" data-testid="redo" title="重做（Ctrl+Shift+Z / Ctrl+Y）"
+                  aria-label="重做" disabled={!flow.canRedo} onClick={flow.redo}
+                >
+                  <RedoOutlined aria-hidden="true" />
+                </button>
+                {!isMobile && (
+                  <button type="button" className="ud-dag-panel-link" onClick={() => setRailCollapsed((v) => !v)}>
+                    {railCollapsed ? '展开' : '可折叠'}
+                  </button>
+                )}
               </div>
             </div>
-            {railMode === 'outline' ? (
-              <DagOutline groups={outlineGroups} selectedId={flow.selectedId} keyword={keyword} onSearch={setKeyword}
-                onSelect={selectFromRail} emptyText="添加阶段后，可从节点库添加节点。" />
-            ) : <NodePalette stages={stages} selectedStageId={selectedStageId} touch={isMobile} onAdd={addFromLibrary} />}
+            <DagOutline groups={outlineGroups} selectedId={flow.selectedId} keyword={keyword} onSearch={setKeyword}
+              onSelect={selectFromRail} emptyText="添加阶段后，点击阶段右上角「添加节点」。" variant="editor" />
+            <button
+              type="button"
+              className="ud-dag-add-stage"
+              data-testid="add-stage"
+              onClick={() => {
+                const id = flow.addStage()
+                // 新阶段追加在最右侧，等节点挂载后平移视口，避免「点了没反应」
+                window.setTimeout(() => focusViewport(id), 60)
+              }}
+            >
+              <PlusOutlined aria-hidden="true" /> 添加阶段
+            </button>
           </aside>
           <section className="ud-dag-center" aria-label="编辑依赖画布" hidden={!graphVisible}>
             <div className="ud-dag-panel-head">
-              <h2><NodeIndexOutlined aria-hidden="true" /> 依赖画布</h2>
-              <span className="ud-dag-panel-hint">{flow.model.edgePairs.length} 条依赖</span>
+              <div className="ud-dag-canvas-title">
+                <b>依赖画布</b>
+                <span className="ud-dag-pill">左 → 右</span>
+              </div>
+              <div className="ud-dag-canvas-title">
+                <span>{flow.model.edgePairs.length} 条依赖</span>
+                {!isMobile && railCollapsed && (
+                  <button type="button" className="ud-dag-pill ud-dag-pill-button" onClick={() => setRailCollapsed(false)}>
+                    显示大纲
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ud-dag-pill ud-dag-pill-button"
+                  data-testid="auto-layout"
+                  disabled={!nodes.length}
+                  title="按依赖深度整理各阶段列内节点顺序"
+                  onClick={() => {
+                    flow.reorderRowsByDeps()
+                    if (graphVisible) fitGraph()
+                  }}
+                >
+                  自动布局
+                </button>
+              </div>
             </div>
             <div
               data-testid="dag-canvas"
@@ -687,6 +801,7 @@ function EditorInner({
                   onNodeDragStop={onNodeDragStop}
                   onPaneClick={() => flow.select(null)}
                   nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
                   minZoom={DAG_MIN_ZOOM}
                   connectionRadius={48}
                   // 禁用内置双击缩放，双击空白行为统一由 setCenter 接管
@@ -694,7 +809,7 @@ function EditorInner({
                   deleteKeyCode={['Backspace', 'Delete']}
                   defaultEdgeOptions={{ type: 'smoothstep' }}
                 >
-                  <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--ud-border-strong)" />
+                  <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--ud-border-strong)" />
                   {!isMobile && nodes.length > MINIMAP_MIN_NODES && (
                     <MiniMap
                       position="top-right"
@@ -752,11 +867,38 @@ function EditorInner({
             </StagedFlowProvider>
             </div>
             <div className="ud-dag-canvas-footer">
-              <span><InfoCircleOutlined aria-hidden="true" /> 同阶段并行 · 跨阶段依赖</span>
+              <div className="ud-dag-legend-pill">同阶段可串行/并行 · 跨阶段连线表示阶段顺序</div>
               <DagCanvasTools disabled={!stages.length} onFit={fitGraph} />
             </div>
           </section>
-          <div className="ud-dag-inspector" ref={inspectorRef}>{propertiesPanel}</div>
+          <div className="ud-dag-inspector ud-dag-inspector-with-tabs" ref={inspectorRef}>
+            <div className="ud-dag-inspector-tabbar" role="tablist" aria-label="检查器">
+              {([['node', '节点'], ['stage', '阶段'], ['pipeline', '编排']] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === key}
+                  data-testid={`inspector-tab-${key}`}
+                  className={inspectorTab === key ? 'ud-dag-inspector-tab is-active' : 'ud-dag-inspector-tab'}
+                  onClick={() => setInspectorTab(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="ud-dag-inspector-body">
+              {inspectorTab === 'node' && propertiesPanel}
+              {inspectorTab === 'stage' && stagePanel}
+              {inspectorTab === 'pipeline' && pipelinePanel}
+            </div>
+            {inspectorTab === 'node' && selected && (
+              <div className="ud-dag-inspector-foot">
+                <Button danger onClick={() => flow.removeNode(selected.id)}>删除节点</Button>
+                <Button onClick={() => focusViewport(selected.id)}>在画布中定位</Button>
+              </div>
+            )}
+          </div>
         </div>
       </>
       )}
@@ -769,7 +911,7 @@ function EditorInner({
         onCancel={() => setSaveConfirmOpen(false)}
         onOk={() => {
           // 防御：固定环境在弹窗打开期间才解析完成时，确认保存前再归一化一次
-          const { corrected, model: draft } = flow.normalizeDeployTargets(fixedAppName, fixedEnvName)
+          const { corrected, model: draft } = flow.normalizeDeployTargets(fixedAppName, lockedEnvName)
           if (corrected > 0) {
             messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境`)
           }
@@ -781,15 +923,6 @@ function EditorInner({
         阶段名写入节点配置；空阶段不会被保存；删除的节点若已被运行引用将归档保留。
       </Modal>
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      <SpecifyImageModal
-        open={specifyImageOpen}
-        targets={imageTargets}
-        onCancel={() => setSpecifyImageOpen(false)}
-        onApply={(nodeName, imageTag) => {
-          applyImageTag(nodeName, imageTag)
-          messageApi.success(`已更新节点 ${nodeName} 的镜像 Tag`)
-        }}
-      />
     </div>
   )
 }

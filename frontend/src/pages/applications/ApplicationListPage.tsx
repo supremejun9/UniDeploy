@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { DeleteOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
+import { DeleteOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Dropdown, Input, Modal, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType, TablePaginationConfig } from 'antd/es/table'
 import {
   deleteApplication,
   listApplications,
   listDeploymentLocationOptions,
   listManagedArgoApps,
+  listLiveCleanupTargets,
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
@@ -71,6 +72,15 @@ export default function ApplicationListPage() {
   const [deleting, setDeleting] = useState<Application | null>(null)
   const [cleanupEvidence, setCleanupEvidence] = useState<{ confirmation: string; reason: string } | null>(null)
   const [historicalSeen, setHistoricalSeen] = useState<string | null>(null)
+  // 实时可选清理（自建应用）：勾选环境 + 输入应用名确认；切换应用时重置
+  const [cleanupArgoChecked, setCleanupArgoChecked] = useState<string[]>([])
+  const [cleanupGitChecked, setCleanupGitChecked] = useState<string[]>([])
+  const [cleanupConfirmName, setCleanupConfirmName] = useState('')
+  useEffect(() => {
+    setCleanupArgoChecked([])
+    setCleanupGitChecked([])
+    setCleanupConfirmName('')
+  }, [deleting?.id])
 
   const { data, isFetching, error: listError, refetch } = useQuery({
     // queryKey 展开为原始值，避免 params 每次渲染生成新对象导致无谓 refetch
@@ -117,6 +127,20 @@ export default function ApplicationListPage() {
   const cleanupInProgress = deletionPreview?.in_progress ?? false
   const hasHistoricalPlan = cleanupInProgress || !!deletionPreview?.confirmation || !!deletionPreview?.items.length
   const needsVerification = hasHistoricalPlan || (!!deleting && historicalSeen === deleting.id)
+  // 实时清理目标：仅在无历史清单路径且管理员时读取（接管应用走核验收尾）
+  const {
+    data: liveCleanupPreview,
+    isFetching: liveCleanupLoading,
+    error: liveCleanupError,
+  } = useQuery({
+    queryKey: ['live-cleanup-targets', deleting?.id],
+    queryFn: () => listLiveCleanupTargets(deleting!.id),
+    enabled: !!deleting && !needsVerification,
+    retry: false,
+  })
+  const liveTargets = liveCleanupPreview?.targets ?? []
+  const anyCleanupChecked = cleanupArgoChecked.length > 0 || cleanupGitChecked.length > 0
+  const cleanupNameValid = !!deleting && cleanupConfirmName.trim() === deleting.name
   useEffect(() => {
     if (deleting && hasHistoricalPlan) setHistoricalSeen(deleting.id)
   }, [deleting, hasHistoricalPlan])
@@ -127,15 +151,16 @@ export default function ApplicationListPage() {
   }, [deletionPreview?.confirmation, managedLoading, managedError])
   const reason = cleanupEvidence?.confirmation === deletionPreview?.confirmation ? cleanupEvidence?.reason.trim() ?? '' : ''
   const validReason = reason.length > 0 && new TextEncoder().encode(reason).length <= 1000
+  const cleanupReady = anyCleanupChecked && cleanupNameValid && validReason && !liveCleanupLoading && !liveCleanupError
   const deleteDisabled = !canDelete || managedLoading || !!managedError || !deletionPreview ||
     (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || user?.role !== 'admin' || !deletionPreview.confirmation || !validReason))
 
   const deleteMutation = useMutation({
-    mutationFn: ({ id, historical }: { id: string; historical?: { confirmation: string; reason: string } }) =>
-      deleteApplication(id, historical),
+    mutationFn: ({ id, historical, liveCleanup }: { id: string; historical?: { confirmation: string; reason: string }; liveCleanup?: { argoEnvIds: string[]; gitEnvIds: string[]; confirmed: string; reason: string } }) =>
+      deleteApplication(id, historical, liveCleanup),
     retry: false,
     onSuccess: async () => {
-      message.success('平台应用记录已删除')
+      message.success(anyCleanupChecked ? '应用记录与外部清理已完成' : '平台应用记录已删除')
       setDeleting(null)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['applications'] }),
@@ -145,7 +170,10 @@ export default function ApplicationListPage() {
     onError: async (error, { id }) => {
       message.error(extractErrorMessage(error))
       setCleanupEvidence((prior) => prior && { ...prior, reason: '' })
-      await queryClient.invalidateQueries({ queryKey: ['managed-argo-apps', id] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['managed-argo-apps', id] }),
+        queryClient.invalidateQueries({ queryKey: ['live-cleanup-targets', id] }),
+      ])
     },
   })
 
@@ -251,20 +279,6 @@ export default function ApplicationListPage() {
       },
     },
     {
-      title: '运行副本 (Ready)',
-      key: 'ready',
-      width: 130,
-      align: 'center',
-      render: (_, record: Application) => <ReadyCell app={record} />,
-    },
-    {
-      title: '资源限制',
-      key: 'limits',
-      width: 150,
-      responsive: ['lg'],
-      render: (_, record) => <LimitsCell app={record} />,
-    },
-    {
       title: '创建人',
       dataIndex: 'created_by',
       width: 100,
@@ -281,28 +295,37 @@ export default function ApplicationListPage() {
           {
             title: '操作',
             key: 'action',
-            width: 150,
-            // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见
+            width: 108,
+            // 列宽合计超过 1440 视口，操作列固定右侧保证常驻可见；
+            // 删除收进「更多」菜单，避免危险操作与详情按钮常驻并排（设计项 4）
             fixed: 'right' as const,
             render: (_: unknown, record: Application) => (
-              <Space>
+              <Space size={4}>
                 <Link to={`/applications/${record.id}`}>
                   <Button size="small" icon={<RightOutlined />}>
                     详情
                   </Button>
                 </Link>
-                <Button
-                  danger
-                  size="small"
-                  icon={<DeleteOutlined />}
-                  onClick={() => {
-                    setCleanupEvidence(null)
-                    setHistoricalSeen(null)
-                    setDeleting(record)
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      {
+                        key: 'delete',
+                        danger: true,
+                        icon: <DeleteOutlined />,
+                        label: '删除应用',
+                      },
+                    ],
+                    onClick: () => {
+                      setCleanupEvidence(null)
+                      setHistoricalSeen(null)
+                      setDeleting(record)
+                    },
                   }}
                 >
-                  删除
-                </Button>
+                  <Button size="small" icon={<MoreOutlined />} aria-label="更多操作" />
+                </Dropdown>
               </Space>
             ),
           } as ColumnsType<Application>[number],
@@ -376,7 +399,7 @@ export default function ApplicationListPage() {
         {STATUS_TABS.map((tab) => {
           const active = params.status === tab.key
           const count = counts?.[tab.countKey]
-          const tone = tab.danger ? ui.errorText : colors.primary
+          const tone = tab.danger ? ui.errorText : ui.primaryText
           return (
             <Button
               key={tab.key}
@@ -460,17 +483,21 @@ export default function ApplicationListPage() {
         closable={!deleteMutation.isPending}
         maskClosable={!deleteMutation.isPending}
         cancelButtonProps={{ disabled: deleteMutation.isPending }}
-        okText={needsVerification ? '核验并收尾' : '仅删除平台记录'}
+        okText={needsVerification ? '核验并收尾' : anyCleanupChecked ? '清理并删除记录' : '仅删除平台记录'}
         okButtonProps={{
           danger: true,
           loading: deleteMutation.isPending,
-          disabled: deleteDisabled,
+          disabled: deleteDisabled || (anyCleanupChecked && !cleanupReady),
         }}
         onOk={() => {
           if (!deleting || !deletionPreview || deleteDisabled || deleteMutation.isPending) return
+          if (anyCleanupChecked && !cleanupReady) return
           deleteMutation.mutate({
             id: deleting.id,
             historical: cleanupInProgress ? { confirmation: deletionPreview.confirmation, reason } : undefined,
+            liveCleanup: !cleanupInProgress && anyCleanupChecked
+              ? { argoEnvIds: cleanupArgoChecked, gitEnvIds: cleanupGitChecked, confirmed: cleanupConfirmName.trim(), reason }
+              : undefined,
           })
         }}
       >
@@ -525,6 +552,73 @@ export default function ApplicationListPage() {
             )}
           />
         )}
+        {!needsVerification && user?.role === 'admin' && !!liveTargets.length && (
+          <div style={{ marginBottom: 12 }}>
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 8 }}
+              message="可选实时清理：按环境分别勾选删除 ArgoCD 应用（级联删除集群工作负载）与 GitOps values 目录，勾选项不可恢复；保留 GitOps 文件可在重建同名应用时直接复用。"
+            />
+            <Table
+              rowKey="environment_id"
+              size="small"
+              loading={liveCleanupLoading}
+              pagination={false}
+              dataSource={liveTargets}
+              columns={[
+                { title: '环境', dataIndex: 'environment_name' },
+                {
+                  title: '删 ArgoCD 应用',
+                  render: (_, r) => (
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Checkbox
+                        aria-label={`删ArgoCD-${r.environment_name}`}
+                        checked={cleanupArgoChecked.includes(r.environment_id)}
+                        onChange={(e) => setCleanupArgoChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
+                      />
+                      {r.argo_app}
+                    </label>
+                  ),
+                },
+                {
+                  title: '删 GitOps 目录',
+                  render: (_, r) => (
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Checkbox
+                        aria-label={`删GitOps-${r.environment_name}`}
+                        checked={cleanupGitChecked.includes(r.environment_id)}
+                        onChange={(e) => setCleanupGitChecked((prev) => e.target.checked ? [...prev, r.environment_id] : prev.filter((v) => v !== r.environment_id))}
+                      />
+                      {r.values_dir}
+                    </label>
+                  ),
+                },
+              ]}
+            />
+            <Input
+              aria-label="输入应用名确认清理"
+              placeholder={`输入应用名「${deleting?.name ?? ''}」确认清理`}
+              value={cleanupConfirmName}
+              onChange={(e) => setCleanupConfirmName(e.target.value)}
+              disabled={deleteMutation.isPending || liveCleanupLoading}
+              style={{ marginTop: 8 }}
+            />
+            <Input.TextArea
+              aria-label="清理依据或工单编号"
+              placeholder="清理依据或工单编号（勾选清理时必填，请勿填写凭据）"
+              value={cleanupEvidence?.confirmation === '' ? cleanupEvidence.reason : ''}
+              onChange={(e) => setCleanupEvidence({ confirmation: '', reason: e.target.value })}
+              disabled={deleteMutation.isPending}
+              status={anyCleanupChecked && !validReason ? 'error' : undefined}
+              rows={2}
+              style={{ marginTop: 8 }}
+            />
+          </div>
+        )}
+        {!needsVerification && user?.role !== 'admin' && !!liveTargets.length && (
+          <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>实时清理仅管理员可用，可仅删除平台记录。</p>
+        )}
         {cleanupInProgress && (user?.role !== 'admin' ? (
           <p>请联系管理员核验历史清理。</p>
         ) : deletionPreview?.confirmation ? (
@@ -568,81 +662,6 @@ function RuntimeDot({ app }: { app: Application }) {
         tabIndex={0}
         aria-label={`运行状态：${statusLabel}`}
       />
-    </Tooltip>
-  )
-}
-
-// ReadyCell 运行副本：ready / desired；异常红色加粗，未知灰显
-function ReadyCell({ app }: { app: Application }) {
-  const rs = app.runtime_status
-  if (!rs) return <span style={{ color: ui.textTertiary }}>—</span>
-  const text = `${rs.ready_replicas} / ${rs.desired_replicas}`
-  if (rs.status === 'unhealthy') {
-    return (
-      <Tooltip title="存在副本未就绪，请检查 Pod 事件">
-        <span
-          style={{
-            ...monoText,
-            color: ui.errorText,
-            fontWeight: 700,
-            background: hexToRgba(colors.error, 0.08),
-            padding: '2px 8px',
-            borderRadius: 6,
-          }}
-        >
-          {text}
-        </span>
-      </Tooltip>
-    )
-  }
-  if (rs.status === 'unknown') {
-    return (
-      <Tooltip title="集群读取失败，运行状态未知">
-        <span style={{ ...monoText, color: ui.textTertiary, fontWeight: 600 }}>{text}</span>
-      </Tooltip>
-    )
-  }
-  return (
-    <span
-      style={{
-        ...monoText,
-        fontWeight: 600,
-        color: rs.desired_replicas === 0 ? ui.textSecondary : ui.successText,
-      }}
-    >
-      {text}
-    </span>
-  )
-}
-
-// LimitsCell 资源限制：单容器直接展示 CPU / 内存，多容器在 Tooltip 展开
-function LimitsCell({ app }: { app: Application }) {
-  const cfg = app.deployment_config
-  // containers 可能缺失/为 null（库内快照残缺，如空对象），不能假定字段存在
-  if (!cfg || !cfg.containers || cfg.containers.length === 0) {
-    return (
-      <Tooltip title={app.deployment_config_error || '部署配置尚未同步'}>
-        <span style={{ color: ui.textTertiary }}>未同步</span>
-      </Tooltip>
-    )
-  }
-  const first = cfg.containers[0]
-  const text = `${first.cpu_limit || '未限制'} / ${first.memory_limit || '未限制'}`
-  return (
-    <Tooltip
-      title={
-        cfg.containers.length > 1 ? (
-          <>
-            {cfg.containers.map((c) => (
-              <div key={c.name}>
-                {c.name}: {c.cpu_limit || '未限制'} / {c.memory_limit || '未限制'}
-              </div>
-            ))}
-          </>
-        ) : undefined
-      }
-    >
-      <span style={{ ...monoText, color: ui.textSecondary }}>{text}</span>
     </Tooltip>
   )
 }

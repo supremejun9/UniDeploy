@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CodeOutlined, FileTextOutlined, GlobalOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
@@ -21,7 +21,6 @@ import DisabledWithReason from '../DisabledWithReason'
 import EmptyState from '../EmptyState'
 import StatusTag, { k8sStatusToTag } from '../StatusTag'
 import PodLogsModal from './PodLogsModal'
-import PodTerminalModal from './PodTerminalModal'
 import NetworkTestModal from './NetworkTestModal'
 import type { PodSummary } from '../../types/pod'
 import './pods-panel.css'
@@ -32,6 +31,9 @@ interface PodsPanelProps {
 }
 
 type ModalTarget = { kind: 'logs' | 'shell' | 'nettest'; pod: PodSummary }
+
+// xterm 体积较大且只有打开 Shell 时才需要；按交互懒加载，避免应用详情页首屏拉取终端依赖
+const PodTerminalModal = lazy(() => import('./PodTerminalModal'))
 
 // imageTag 从镜像引用提取短版本号：registry 可能带端口（host:8443/repo:tag），
 // 取最后一个 '/' 之后的最后一段 ':' 之后内容；无 tag 时原样返回
@@ -326,11 +328,15 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         pod={target?.kind === 'logs' ? target.pod : null}
         onClose={() => setTarget(null)}
       />
-      <PodTerminalModal
-        applicationId={applicationId}
-        pod={target?.kind === 'shell' ? target.pod : null}
-        onClose={() => setTarget(null)}
-      />
+      {target?.kind === 'shell' && (
+        <Suspense fallback={null}>
+          <PodTerminalModal
+            applicationId={applicationId}
+            pod={target.pod}
+            onClose={() => setTarget(null)}
+          />
+        </Suspense>
+      )}
       <NetworkTestModal
         pod={target?.kind === 'nettest' ? target.pod : null}
         onClose={() => setTarget(null)}

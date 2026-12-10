@@ -16,6 +16,21 @@ export interface DagOutlineGroup {
   }>
 }
 
+/** 大纲右侧短类型（与预览一致：构建 / 克隆 / 部署） */
+const SHORT_TYPE: Partial<Record<PipelineNodeType, string>> = {
+  buildkit: '构建',
+  git_clone: '克隆',
+  argocd_deploy: '部署',
+  ssh_deploy: '部署',
+  shell: '脚本',
+  notify: '通知',
+  approval: '审批',
+}
+
+/**
+ * 编排大纲 / 任务大纲：阶段分组卡片 + 节点行（字母徽标 + 名称 + 右侧短类型或状态）。
+ * 编辑态展示节点类型，运行态展示执行状态；选中行高亮。
+ */
 export default function DagOutline({
   groups,
   selectedId,
@@ -24,6 +39,7 @@ export default function DagOutline({
   onSelect,
   failedOnly = false,
   emptyText = '暂无节点',
+  variant = 'editor',
 }: {
   groups: DagOutlineGroup[]
   selectedId: string | null
@@ -32,6 +48,7 @@ export default function DagOutline({
   onSelect: (id: string) => void
   failedOnly?: boolean
   emptyText?: string
+  variant?: 'editor' | 'run'
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const term = keyword.trim().toLowerCase()
@@ -63,7 +80,7 @@ export default function DagOutline({
         <Input
           type="search"
           aria-label="搜索已有节点"
-          placeholder="搜索已有节点"
+          placeholder={variant === 'run' ? '搜索节点' : '搜索阶段或节点'}
           prefix={<SearchOutlined aria-hidden="true" />}
           allowClear
           value={keyword}
@@ -76,16 +93,17 @@ export default function DagOutline({
             {term ? '没有匹配的节点' : failedOnly ? '没有失败节点' : emptyText}
           </div>
         )}
-        {visibleGroups.map(({ id, name, index, items }) => (
-          <section className="ud-dag-group" key={id} aria-label={name}>
-            <h3 className="ud-dag-group-head">
-              <span className="ud-dag-stage-index" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
-              <span className="ud-dag-truncate" title={name}>{name}</span>
-              <span className="ud-dag-group-count">{items.length}</span>
+        {visibleGroups.map(({ id, name, items }) => (
+          <section className="ud-dag-stage-group" key={id} aria-label={name}>
+            <h3 className="ud-dag-stage-group-head">
+              <b className="ud-dag-truncate" title={name}>{name}</b>
+              <span className="ud-dag-stage-group-count">
+                {items.length} {variant === 'run' ? '任务' : '节点'}
+              </span>
             </h3>
             {items.length === 0 && <div className="ud-dag-group-empty">尚未添加节点</div>}
             {items.map(({ id: nodeId, name: nodeName, meta, status }) => {
-              const Icon = meta.icon
+              const letter = (nodeName.trim()[0] ?? '?').toUpperCase()
               return (
                 <button
                   type="button"
@@ -97,14 +115,22 @@ export default function DagOutline({
                   onClick={() => onSelect(nodeId)}
                   title={nodeName}
                 >
-                  <span className="ud-palette-icon" style={{ color: meta.color, background: `${meta.color}1A` }} aria-hidden="true">
-                    <Icon />
+                  <span className="ud-dag-node-badge" style={{ background: `${meta.color}14`, color: meta.color }} aria-hidden="true">
+                    {letter}
                   </span>
                   <span className="ud-dag-outline-copy">
-                    <strong className="ud-dag-truncate">{nodeName}</strong>
-                    <small className="ud-dag-truncate">{meta.label}</small>
+                    <span className="ud-dag-outline-name ud-dag-truncate">{nodeName}</span>
+                    {variant === 'run' && (
+                      <small className="ud-dag-outline-sub ud-dag-truncate">{meta.label}</small>
+                    )}
                   </span>
-                  {status && <span className="ud-dag-status" data-status={status}>{NODE_STATUS_STYLE[status]?.text ?? status}</span>}
+                  {variant === 'run' && status ? (
+                    <span className="ud-dag-outline-status" data-status={status}>
+                      {NODE_STATUS_STYLE[status]?.text ?? status}
+                    </span>
+                  ) : (
+                    <span className="ud-dag-outline-type">{SHORT_TYPE[meta.type] ?? meta.label}</span>
+                  )}
                 </button>
               )
             })}

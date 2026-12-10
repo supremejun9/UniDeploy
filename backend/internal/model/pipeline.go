@@ -439,9 +439,12 @@ func (f *FailureDetail) FormatLines(runID string, jobName string) []string {
 }
 
 type PipelineRun struct {
-	ID             string `gorm:"primaryKey;type:uuid" json:"id"`
-	PipelineID     string `gorm:"column:pipeline_id;type:uuid;not null;index" json:"pipeline_id"`
-	JenkinsBuildID int    `gorm:"column:jenkins_build_id;default:0" json:"jenkins_build_id"`
+	ID         string `gorm:"primaryKey;type:uuid" json:"id"`
+	PipelineID string `gorm:"column:pipeline_id;type:uuid;not null;index" json:"pipeline_id"`
+	// ApplicationName 触发时的应用名快照：应用/流水线删除后历史构建仍可读；
+	// 迁移前旧记录由 migrations/0069 按现存应用回填
+	ApplicationName string `gorm:"column:application_name;size:255;not null;default:''" json:"application_name"`
+	JenkinsBuildID  int    `gorm:"column:jenkins_build_id;default:0" json:"jenkins_build_id"`
 	// Provider 触发时的引擎快照：引擎切换后历史记录仍按原引擎解释（回看日志、恢复轮询）
 	Provider string `gorm:"column:provider;size:20;not null;default:jenkins" json:"provider"`
 	// ExternalRef 引擎侧外部引用：native 存 namespace/job-name，jenkins 为空串
@@ -455,6 +458,10 @@ type PipelineRun struct {
 	LogSnapshot     *string    `gorm:"column:log_snapshot;type:text" json:"-"`
 	// FailureDetail 失败诊断（触发失败/轮询超时等无日志场景的原因回看）
 	FailureDetail *FailureDetail `gorm:"column:failure_detail;type:jsonb" json:"failure_detail,omitempty"`
+	// EnvironmentIDs 目标环境快照（migrations/0071）：触发时按编排定义 argocd_deploy
+	// 节点的 env_name 解析为环境 ID 定死，环境改名不影响历史 run 归属；流水线 tab
+	// 环境过滤据此在部署执行前即可归属 run。纯构建 run（无部署节点）为 NULL
+	EnvironmentIDs StringList `gorm:"column:environment_ids;type:jsonb" json:"environment_ids,omitempty"`
 	// DAG 租约三列（migrations/0053）：单执行者约束。lease_owner 空串/租约过期 = 可认领；
 	// 认领/续租/过期判断一律用数据库 now()，这些字段仅供读回展示与测试断言
 	LeaseOwner      string     `gorm:"column:lease_owner;size:80" json:"-"`

@@ -1,6 +1,15 @@
+import { Fragment, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowRightOutlined, BugOutlined, RedoOutlined, RollbackOutlined } from '@ant-design/icons'
-import { Button, Tooltip, Typography } from 'antd'
+import {
+  ArrowRightOutlined,
+  BugOutlined,
+  CaretDownOutlined,
+  CaretUpOutlined,
+  MoreOutlined,
+  RedoOutlined,
+  RollbackOutlined,
+} from '@ant-design/icons'
+import { Button, Dropdown, Tooltip, Typography } from 'antd'
 import dayjs from 'dayjs'
 import DisabledWithReason from '../DisabledWithReason'
 import StatusTag from '../StatusTag'
@@ -35,11 +44,16 @@ export default function DeploymentRecordCard({
   onDiagnose,
 }: DeploymentRecordCardProps) {
   const navigate = useNavigate()
+  const [detailOpen, setDetailOpen] = useState(true)
   const failed = r.status === 'failed'
   const name = r.application?.name || applicationName
   const namespace = r.namespace || name
   const environment = r.environment?.name ?? (r.environment_id ? '环境已删除' : '未知环境')
   const duration = formatDuration(r.duration_seconds)
+  const created = dayjs(r.created_at)
+  const timeText = created.isSame(dayjs(), 'year')
+    ? created.format('MM-DD HH:mm')
+    : created.format('YYYY-MM-DD HH:mm')
   const retry = (
     <Button
       icon={<RedoOutlined />}
@@ -50,107 +64,142 @@ export default function DeploymentRecordCard({
       重试
     </Button>
   )
-  const rollback = (
-    <Button icon={<RollbackOutlined />} disabled={!canRollback} onClick={() => onRollback(r)}>
-      回滚到此版本
-    </Button>
+  const appName = name ? (
+    <strong>{name}</strong>
+  ) : (
+    <strong>
+      已删除应用{' '}
+      <Typography.Text
+        className="ud-mono"
+        title={r.application_id}
+        copyable={{
+          text: r.application_id,
+          tooltips: ['复制应用 ID', '已复制应用 ID'],
+        }}
+      >
+        {r.application_id.slice(0, 8)}
+      </Typography.Text>
+    </strong>
   )
 
+  const openDetail = () => {
+    navigate(`/deployments?${new URLSearchParams({ deployment: r.id })}#deployment-details`)
+  }
+
+  const menuItems = [
+    { key: 'detail', icon: <ArrowRightOutlined />, label: '查看部署详情' },
+    ...(r.status === 'success'
+      ? [
+          {
+            key: 'rollback',
+            icon: <RollbackOutlined />,
+            disabled: !canRollback,
+            label: (
+              <span title={canRollback ? undefined : '当前账号无回滚权限（deployments:rollback），请联系管理员'}>
+                回滚到此版本
+              </span>
+            ),
+          },
+        ]
+      : []),
+  ]
+
   return (
-    <article className={`ud-deploy-item${highlighted ? ' deployment-row-highlight' : ''}`}>
-      <div className="ud-deploy-content">
-        <div className="ud-deploy-title">
-          {showApplication ? (
-            name ? (
-              <strong>{name}</strong>
-            ) : (
-              <strong>
-                已删除应用{' '}
-                <Typography.Text
-                  className="ud-mono"
-                  title={r.application_id}
-                  copyable={{
-                    text: r.application_id,
-                    tooltips: ['复制应用 ID', '已复制应用 ID'],
-                  }}
-                >
-                  {r.application_id.slice(0, 8)}
-                </Typography.Text>
-              </strong>
-            )
-          ) : (
-            <strong className="ud-mono">{r.image_tag}</strong>
-          )}
+    <Fragment>
+      <div
+        role="row"
+        className={`ud-deploy-item ud-deploy-trow${failed ? ' ud-deploy-trow-failed' : ''}${
+          highlighted ? ' deployment-row-highlight' : ''
+        }`}
+      >
+        <div role="cell" className="ud-deploy-c-app">
+          {showApplication && appName}
+          <strong className="ud-mono">{r.image_tag}</strong>
+        </div>
+        <div role="cell">
           <StatusTag status={r.status} text={queuePositionText(r)} />
         </div>
-        <div className="ud-deploy-meta">
-          <span>
-            {environment}
-            {namespace && (
-              <>
-                {' '}
-                / <span className="ud-mono">{namespace}</span>
-              </>
-            )}
-          </span>
-          {showApplication && (
-            <span className="ud-code-chip" title={r.image_tag}>
-              {r.image_tag}
-            </span>
-          )}
-          {r.target_revision && (
-            <Tooltip title={`Git 版本：${r.target_revision}`}>
-              <span className="ud-code-chip">{r.target_revision.slice(0, 16)}</span>
-            </Tooltip>
+        <div role="cell" className="ud-deploy-c-env">
+          {environment}
+          {namespace && (
+            <>
+              {' '}
+              / <span className="ud-mono">{namespace}</span>
+            </>
           )}
         </div>
-        <div className="ud-deploy-byline">
-          <time dateTime={r.created_at} className="ud-mono">
-            {dayjs(r.created_at).format('YYYY-MM-DD HH:mm')}
+        <div role="cell" className="ud-deploy-c-op" title={r.operator || undefined}>
+          {r.operator || '—'}
+        </div>
+        <div role="cell" className="ud-deploy-c-time">
+          <time dateTime={r.created_at} className="ud-mono" title={created.format('YYYY-MM-DD HH:mm:ss')}>
+            {timeText}
           </time>
-          {r.operator && <span>操作人：{r.operator}</span>}
-          {r.duration_seconds != null && <span>耗时：{duration}</span>}
+          {r.duration_seconds != null && <span>· {duration}</span>}
         </div>
-        {failed && r.description && (
-          <div className="ud-deploy-reason" title={r.description}>
-            原因：{r.description}
+        <div role="cell" className="ud-deploy-actions">
+          {failed ? (
+            <Button
+              icon={detailOpen ? <CaretUpOutlined /> : <CaretDownOutlined />}
+              aria-expanded={detailOpen}
+              aria-label={detailOpen ? '收起失败详情' : '展开失败详情'}
+              onClick={() => setDetailOpen((v) => !v)}
+            />
+          ) : (
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: menuItems,
+                onClick: ({ key }) => {
+                  if (key === 'detail') openDetail()
+                  if (key === 'rollback') onRollback(r)
+                },
+              }}
+            >
+              <Button icon={<MoreOutlined />} aria-label="更多操作" />
+            </Dropdown>
+          )}
+        </div>
+      </div>
+      {failed && detailOpen && (
+        <div role="row" className="ud-deploy-detail">
+          <div role="cell" className="ud-deploy-detail-body">
+            <div className="ud-deploy-detail-info">
+              {r.description ? (
+                <div className="ud-deploy-reason" title={r.description}>
+                  原因：{r.description}
+                </div>
+              ) : (
+                <div className="ud-deploy-reason">原因：暂无失败摘要，详见部署详情</div>
+              )}
+              {r.target_revision && (
+                <Tooltip title={`Git 版本：${r.target_revision}`}>
+                  <span className="ud-code-chip">{r.target_revision.slice(0, 16)}</span>
+                </Tooltip>
+              )}
+            </div>
+            <div className="ud-deploy-actions">
+              <Button type="primary" icon={<ArrowRightOutlined />} onClick={openDetail}>
+                查看失败详情
+              </Button>
+              {onDiagnose && (
+                <Tooltip title="打开运行时诊断（Pod 日志与 Events）">
+                  <Button icon={<BugOutlined />} onClick={() => onDiagnose(r, 'logs')}>
+                    诊断
+                  </Button>
+                </Tooltip>
+              )}
+              {canCreate ? (
+                retry
+              ) : (
+                <DisabledWithReason reason="当前账号无部署权限（deployments:create），请联系管理员">
+                  {retry}
+                </DisabledWithReason>
+              )}
+            </div>
           </div>
-        )}
-      </div>
-      <div className="ud-deploy-actions">
-        <Button
-          type={failed ? 'primary' : 'default'}
-          icon={<ArrowRightOutlined />}
-          onClick={() => {
-            navigate(`/deployments?${new URLSearchParams({ deployment: r.id })}#deployment-details`)
-          }}
-        >
-          {failed ? '查看失败详情' : '查看部署详情'}
-        </Button>
-        {failed && onDiagnose && (
-          <Tooltip title="打开运行时诊断（Pod 日志与 Events）">
-            <Button icon={<BugOutlined />} onClick={() => onDiagnose(r, 'logs')}>
-              诊断
-            </Button>
-          </Tooltip>
-        )}
-        {failed &&
-          (canCreate ? (
-            retry
-          ) : (
-            <DisabledWithReason reason="当前账号无部署权限（deployments:create），请联系管理员">
-              {retry}
-            </DisabledWithReason>
-          ))}
-        {r.status === 'success' &&
-          (canRollback ? (
-            rollback
-          ) : (
-            <DisabledWithReason reason="当前账号无回滚权限（deployments:rollback），请联系管理员">
-              {rollback}
-            </DisabledWithReason>
-          ))}
-      </div>
-    </article>
+        </div>
+      )}
+    </Fragment>
   )
 }

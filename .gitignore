@@ -56,3 +56,15 @@ frontend/coverage/
 
 # 备份演练产物（dump 文件不入库）
 backups/
+
+# 本地临时产物：原型预览 HTML、会话笔记、误跑工具的测试结果、Trae 共享缓存
+docs/preview/
+debug-sse-disconnect.md
+test-results/
+.trae-html-share-packages/
+
+# 本地 e2e GitLab 自签 CA（仅本机生效，不入库）
+deploy/e2e-tls/
+
+# 本地原型预览产物（12-08 走查用 HTML/PNG）
+docs/previews/

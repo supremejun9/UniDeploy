@@ -17,6 +17,8 @@ export interface StageNodeData extends Record<string, unknown> {
   name: string
   childCount: number
   height: number
+  /** 运行视图：阶段内失败节点数（阶段标题右上角展示） */
+  failedCount?: number
 }
 
 export type StageFlowNode = Node<StageNodeData, 'stage'>

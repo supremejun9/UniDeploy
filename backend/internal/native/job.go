@@ -445,7 +445,7 @@ func buildkitCommand(in BuildInput) []string {
 // filename 仅在非默认值时显式传递；build-arg（含平台注入的 BUILD_BASE_IMAGE）
 // 按键排序保证渲染输出确定
 func buildctlArgs(in BuildInput) []string {
-	dockerfileDir := workspaceMountPath + path.Dir(in.DockerfilePath)
+	dockerfileDir := path.Join(workspaceMountPath, path.Dir(in.DockerfilePath))
 	filename := path.Base(in.DockerfilePath)
 	if strings.TrimSpace(in.DockerfileInline) != "" {
 		// 平台托管模式：Dockerfile 由主容器落盘到独立目录，与仓库内容解耦

@@ -299,6 +299,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
 			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)
 			apps.GET("/:id/managed-argo-apps", perm.Require(model.PermApplicationsView), h.Application.ManagedArgoApps)
+			apps.GET("/:id/live-cleanup-targets", perm.Require(model.PermApplicationsView), h.Application.LiveCleanupTargets)
 			apps.GET("/:id/runtime-config", perm.Require(model.PermApplicationsView), h.Application.RuntimeConfigs)
 			apps.GET("/:id/pipeline", perm.Require(model.PermPipelinesView), h.Pipeline.GetForApplication)
 			apps.POST("/:id/pipeline", perm.Require(model.PermPipelinesConfigure), h.Pipeline.UpsertForApplication)

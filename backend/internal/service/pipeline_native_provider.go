@@ -365,9 +365,15 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		}
 		dockerfileInline = buildCfg.DockerfileInline
 		dockerfilePath = ""
+		args, err := ResolveInlineParams(buildCfg.DockerfileInline, buildCfg.InlineParams)
+		if err != nil {
+			return nil, errx.Validation("自定义 Dockerfile 参数校验失败: " + err.Error())
+		}
+		templateArgs = args
 		snapshotJSON = dockerfileSnapshotJSON(dockerfileBuildSnapshot{
 			Source:        model.DockerfileSourceInline,
 			ContentSHA256: contentSHA256(buildCfg.DockerfileInline),
+			Params:        args,
 		})
 	}
 	jobName := native.DeriveJobName(runID, time.Now())

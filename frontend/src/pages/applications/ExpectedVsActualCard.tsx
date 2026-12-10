@@ -16,6 +16,8 @@ interface ExpectedVsActualCardProps {
   pods?: PodSummary[]
   /** 本环境 GitOps 期望配置（template-values 按 environment_id 读取）；缺失时回退应用级快照 */
   expectedConfig?: DeploymentConfig | null
+  /** 本环境 values 读取失败：期望列不得回退应用级快照比对，改标「读取失败」（快照可能属于其他环境，误标不一致） */
+  expectedValuesError?: boolean
   loading: boolean
   /** 集群运行态最近刷新时间（runtimeQuery.dataUpdatedAt） */
   updatedAt: number
@@ -61,6 +63,7 @@ export default function ExpectedVsActualCard({
   latestDeployment,
   pods,
   expectedConfig,
+  expectedValuesError,
   loading,
   updatedAt,
 }: ExpectedVsActualCardProps) {
@@ -73,6 +76,9 @@ export default function ExpectedVsActualCard({
       expectedConfig?.replicas ?? app.deployment_config?.replicas ?? app.default_replicas
     const expectedContainer =
       expectedConfig?.containers?.[0] ?? app.deployment_config?.containers?.[0]
+    // values 读取失败时期望列不可用：展示读取失败占位而非比对回退快照，
+    // 避免把其他环境的配置当成期望值误标「不一致」
+    const expectedLost = expectedValuesError === true
 
     return rows.flatMap((r) => {
       const envSuffix = multi ? `（${r.environment_name}）` : ''
@@ -87,9 +93,9 @@ export default function ExpectedVsActualCard({
           {
             key: `${r.environment_id}-replicas`,
             item: `副本数${envSuffix}`,
-            expected: String(expectedReplicas),
+            expected: expectedLost ? '读取失败' : String(expectedReplicas),
             actual: '未部署',
-            status: '未部署',
+            status: expectedLost ? '未知' : '未部署',
             bad: false,
           },
           {
@@ -143,14 +149,35 @@ export default function ExpectedVsActualCard({
             : '不一致'
           : '未知'
 
-      rowsOut.push({
-        key: `${r.environment_id}-replicas`,
-        item: `副本数${envSuffix}`,
-        expected: String(expectedReplicas),
-        actual: `${r.ready_replicas} ready`,
-        status: r.ready_replicas < r.desired_replicas ? '未就绪' : '一致',
-        bad: r.ready_replicas < r.desired_replicas,
-      })
+      // 副本数与 GitOps 期望比对：ready<desired 只说明未就绪，集群被手动扩缩
+      // （desired≠期望）时必须标「不一致」，不能因集群内部自洽而显示一致
+      const replicasRow: CompareRow = expectedLost
+        ? {
+            key: `${r.environment_id}-replicas`,
+            item: `副本数${envSuffix}`,
+            expected: '读取失败',
+            actual: `${r.ready_replicas} ready`,
+            status: '未知',
+            bad: false,
+          }
+        : {
+            key: `${r.environment_id}-replicas`,
+            item: `副本数${envSuffix}`,
+            expected: String(expectedReplicas),
+            actual: `${r.ready_replicas} ready`,
+            status:
+              expectedReplicas == null
+                ? '未知'
+                : r.ready_replicas < r.desired_replicas
+                  ? '未就绪'
+                  : r.desired_replicas !== expectedReplicas
+                    ? '不一致'
+                    : '一致',
+            bad:
+              expectedReplicas != null &&
+              (r.ready_replicas < r.desired_replicas || r.desired_replicas !== expectedReplicas),
+          }
+      rowsOut.push(replicasRow)
       rowsOut.push({
         key: `${r.environment_id}-image`,
         item: `镜像${envSuffix}`,
@@ -162,15 +189,16 @@ export default function ExpectedVsActualCard({
       rowsOut.push({
         key: `${r.environment_id}-cpu`,
         item: `CPU（requests / limits）${envSuffix}`,
-        expected: limitPair(expectedContainer?.cpu_limit),
+        expected: expectedLost ? '读取失败' : limitPair(expectedContainer?.cpu_limit),
         actual: limitPair(actualContainer?.cpu_limit),
         status:
-          expectedContainer?.cpu_limit && actualContainer?.cpu_limit
-            ? expectedContainer.cpu_limit === actualContainer.cpu_limit
+          expectedLost || !expectedContainer?.cpu_limit || !actualContainer?.cpu_limit
+            ? '未知'
+            : expectedContainer.cpu_limit === actualContainer.cpu_limit
               ? '一致'
-              : '不一致'
-            : '未知',
+              : '不一致',
         bad:
+          !expectedLost &&
           !!expectedContainer?.cpu_limit &&
           !!actualContainer?.cpu_limit &&
           expectedContainer.cpu_limit !== actualContainer.cpu_limit,
@@ -178,29 +206,45 @@ export default function ExpectedVsActualCard({
       rowsOut.push({
         key: `${r.environment_id}-memory`,
         item: `内存（requests / limits）${envSuffix}`,
-        expected: limitPair(expectedContainer?.memory_limit),
+        expected: expectedLost ? '读取失败' : limitPair(expectedContainer?.memory_limit),
         actual: limitPair(actualContainer?.memory_limit),
         status:
-          expectedContainer?.memory_limit && actualContainer?.memory_limit
-            ? expectedContainer.memory_limit === actualContainer.memory_limit
+          expectedLost || !expectedContainer?.memory_limit || !actualContainer?.memory_limit
+            ? '未知'
+            : expectedContainer.memory_limit === actualContainer.memory_limit
               ? '一致'
-              : '不一致'
-            : '未知',
+              : '不一致',
         bad:
+          !expectedLost &&
           !!expectedContainer?.memory_limit &&
           !!actualContainer?.memory_limit &&
           expectedContainer.memory_limit !== actualContainer.memory_limit,
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods, expectedConfig])
+  }, [app, rows, latestDeployment, pods, expectedConfig, expectedValuesError])
 
   const columns: ColumnsType<CompareRow> = [
     { title: '项目', dataIndex: 'item', width: 190 },
     {
       title: 'GitOps 期望',
       dataIndex: 'expected',
-      render: (v: string) => <span className="ud-mono" style={{ fontSize: 12.5 }}>{v}</span>,
+      render: (v: string) => (
+        <Tooltip title={v} placement="topLeft">
+          <span
+            className="ud-mono"
+            style={{
+              fontSize: 12.5,
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {v}
+          </span>
+        </Tooltip>
+      ),
     },
     {
       title: '集群实际',
@@ -255,6 +299,9 @@ export default function ExpectedVsActualCard({
       extra={
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           期望来自 GitOps · 实际读取自 Deployment
+          {expectedValuesError ? (
+            <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
+          ) : null}
           {updatedAt ? (
             <>
               {' · '}
@@ -267,10 +314,15 @@ export default function ExpectedVsActualCard({
     >
       <Table<CompareRow>
         size="small"
+        // 固定布局：镜像等长串不能撑开列宽（auto 布局下 nowrap 内容会把卡片推出视口），
+        // 「集群实际」单元格的 ellipsis+Tooltip 依赖列宽被约束后才生效
+        tableLayout="fixed"
         loading={loading && dataSource.length === 0}
         rowKey="key"
         columns={columns}
         dataSource={dataSource}
+        // 窄屏不再把「值」列压成一字一行：表格在容器内横向滚动
+        scroll={{ x: 560 }}
         pagination={false}
         rowClassName={(row) => (row.bad ? 'ud-row-bad' : '')}
       />

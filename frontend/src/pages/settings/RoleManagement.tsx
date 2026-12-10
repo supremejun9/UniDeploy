@@ -24,7 +24,7 @@ import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../../types/role'
 import type { Role } from '../../types/role'
-import { colors, ui } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 
 interface RoleFormValues {
   name: string
@@ -147,6 +147,7 @@ export default function RoleManagementPage() {
   }
 
   const saveMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: (values: RoleFormValues) => {
       const payload = {
         name: values.name,
@@ -276,7 +277,7 @@ export default function RoleManagementPage() {
         title={
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span>{editing ? `编辑角色：${editing.name}` : '新建角色'}</span>
-            <Typography.Text style={{ fontSize: 12, color: colors.primary, fontWeight: 500 }}>
+            <Typography.Text style={{ fontSize: 12, color: ui.primaryText, fontWeight: 500 }}>
               已选 {selectedPerms?.length ?? 0} / {ALL_PERMISSIONS.length} 项权限
             </Typography.Text>
           </div>

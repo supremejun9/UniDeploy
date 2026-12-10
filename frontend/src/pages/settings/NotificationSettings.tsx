@@ -23,7 +23,7 @@ import {
 } from 'antd'
 import { getNotificationSettings, updateNotificationSettings } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
-import { colors } from '../../theme/tokens'
+import { ui } from '../../theme/tokens'
 import type { NotificationSettings } from '../../types/setting'
 
 interface FormValues {
@@ -56,6 +56,8 @@ export default function NotificationSettingsPage() {
   }, [settingsQuery.data, form])
 
   const saveMutation = useMutation({
+    // 设置页「未保存改动静止」依赖此 key 识别保存成功
+    mutationKey: ['settings-save'],
     mutationFn: (values: NotificationSettings) => updateNotificationSettings(values),
     onSuccess: () => message.success('通知配置已保存并即时生效'),
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -111,7 +113,7 @@ export default function NotificationSettingsPage() {
 
             <Divider orientation="left" plain>
               <Space>
-                <DingdingOutlined style={{ color: colors.primary }} />
+                <DingdingOutlined style={{ color: ui.primaryText }} />
                 钉钉机器人
               </Space>
             </Divider>
@@ -138,7 +140,7 @@ export default function NotificationSettingsPage() {
 
             <Divider orientation="left" plain>
               <Space>
-                <SendOutlined style={{ color: colors.primary }} />
+                <SendOutlined style={{ color: ui.primaryText }} />
                 飞书机器人
               </Space>
             </Divider>

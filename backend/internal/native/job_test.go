@@ -167,8 +167,8 @@ func TestBuildJobSpecFull(t *testing.T) {
 	if got[2] != "--local=context=/workspace" {
 		t.Errorf("context 应为仓库根: %s", got[2])
 	}
-	// 默认 /Dockerfile：目录为仓库根、filename 为默认值不显式传递
-	if got[3] != "--local=dockerfile=/workspace/" {
+	// 默认 /Dockerfile：目录为仓库根（path.Join 清洗掉 path.Dir 的 "."）、filename 为默认值不显式传递
+	if got[3] != "--local=dockerfile=/workspace" {
 		t.Errorf("dockerfile 目录不符: %s", got[3])
 	}
 	for _, a := range got {
@@ -196,6 +196,27 @@ func TestBuildJobSpecFull(t *testing.T) {
 	}
 	if main.Resources.Requests.Cpu().String() != "500m" || main.Resources.Requests.Memory().String() != "4Gi" {
 		t.Errorf("资源请求不符: %v", main.Resources.Requests)
+	}
+}
+
+// 仓库根相对路径 Dockerfile（不带前导 /）：path.Dir 返回 "."，
+// dockerfile 目录必须清洗为仓库根而非 /workspace.（历史回归）
+func TestBuildJobSpecRelativeDockerfile(t *testing.T) {
+	in := validBuildInput()
+	in.DockerfilePath = "Dockerfile"
+
+	job, err := BuildJobSpec(in)
+	if err != nil {
+		t.Fatalf("渲染失败: %v", err)
+	}
+	main := job.Spec.Template.Spec.Containers[0]
+	if main.Args[3] != "--local=dockerfile=/workspace" {
+		t.Errorf("dockerfile 目录应为仓库根: %s", main.Args[3])
+	}
+	for _, a := range main.Args {
+		if a == "--opt=filename=Dockerfile" {
+			t.Error("默认 Dockerfile 不应显式传 filename")
+		}
 	}
 }
 

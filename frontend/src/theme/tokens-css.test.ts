@@ -8,10 +8,13 @@ import { colors, durations, easing, glass, gradients } from './tokens'
 
 // 从项目根解析源文件；不可用 new URL(..., import.meta.url)——vite 会将其识别为静态资产引用而失效
 // token/基底/通用工具类在 motion.css，仪表盘页面样式已拆到 dashboard.css，两者拼一起做漂移校验
+// 变量本身由 tokens.generated.css 提供（由 gen:cssvars 生成），一并读入
 // @ts-expect-error process 类型随 @types/node 缺失
 const css = readFileSync(resolve(process.cwd(), 'src/theme/motion.css'), 'utf8') +
   // @ts-expect-error process 类型随 @types/node 缺失
-  readFileSync(resolve(process.cwd(), 'src/theme/dashboard.css'), 'utf8')
+  readFileSync(resolve(process.cwd(), 'src/theme/dashboard.css'), 'utf8') +
+  // @ts-expect-error process 类型随 @types/node 缺失
+  readFileSync(resolve(process.cwd(), 'src/theme/tokens.generated.css'), 'utf8')
 
 function cssVar(name: string): string {
   const m = css.match(new RegExp(`--${name}:\\s*([^;]+);`))

@@ -441,16 +441,16 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     )
     // 默认选中第一个环境 dev，GitOps 卡显示 dev 的接管绑定；环境选项卡带接管状态小标签
     await screen.findByText('已接管（托管中）')
-    expect(screen.getByRole('tab', { name: 'dev' })).toHaveAttribute('aria-selected', 'true')
-    expect(within(screen.getByRole('tab', { name: 'dev' })).getByText('已接管')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'uat' })).toBeInTheDocument()
-    expect(within(screen.getByRole('tab', { name: 'uat' })).getByText('已毕业')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^dev/ })).toHaveAttribute('aria-selected', 'true')
+    expect(within(screen.getByRole('tab', { name: /^dev/ })).getByText('已接管')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^uat/ })).toBeInTheDocument()
+    expect(within(screen.getByRole('tab', { name: /^uat/ })).getByText('已毕业')).toBeInTheDocument()
     expect(screen.getByText('apps/office-bpm/values.yaml')).toBeInTheDocument()
     // dev 为接管环境：页头显示「已接管（托管中）」，GitOps 卡显示接管绑定的 ArgoCD 应用
     expect(screen.getByText('office-bpm-zh')).toBeInTheDocument()
     expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
     // 切到 uat：URL 写入 env=env-2，GitOps 卡切换为毕业绑定
-    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    await userEvent.click(screen.getByRole('tab', { name: /^uat/ }))
     expect(search).toContain('env=env-2')
     expect(await screen.findByText('apps/uat/office-bpm/values.yaml')).toBeInTheDocument()
     // uat 已毕业：ArgoCD 应用跟随当前环境，已接管胶囊与接管绑定提示不再显示
@@ -501,7 +501,7 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
         expect.objectContaining({ application_id: 'app-1', environment_id: 'env-1' }),
       ),
     )
-    await userEvent.click(await screen.findByRole('tab', { name: 'uat' }))
+    await userEvent.click(await screen.findByRole('tab', { name: /^uat/ }))
     // 切到 uat 后按 env-2 重新拉取，重新同步命中该环境最近记录
     await waitFor(() =>
       expect(listDeployments).toHaveBeenCalledWith(
@@ -530,15 +530,15 @@ describe('tab 进 URL 与错误态（spec 4.4）', () => {
     expect(await screen.findByText(/部署配置面板 @env-1/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '把草稿标记为脏' }))
     // 未保存时切环境：弹确认，取消后仍留在 dev
-    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    await userEvent.click(screen.getByRole('tab', { name: /^uat/ }))
     // antd Modal 标题同时渲染在 aria 镜像与正文，findByText 会命中两个节点
     expect((await screen.findAllByText('有未保存的部署配置修改')).length).toBeGreaterThan(0)
     await userEvent.click(screen.getByRole('button', { name: /继续编辑/ }))
-    expect(screen.getByRole('tab', { name: 'dev' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^dev/ })).toHaveAttribute('aria-selected', 'true')
     // 再次切换并确认放弃：进入 uat
-    await userEvent.click(screen.getByRole('tab', { name: 'uat' }))
+    await userEvent.click(screen.getByRole('tab', { name: /^uat/ }))
     await userEvent.click(await screen.findByRole('button', { name: /放弃并离开/ }))
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'uat' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^uat/ })).toHaveAttribute('aria-selected', 'true'))
   })
 
   it('加载失败渲染错误 Alert 并支持重试与返回', async () => {

@@ -8,13 +8,13 @@ import {
   insertNodeAtRow,
   isValidNodeName,
   loadStageModel,
+  localXOfCol,
   localYOfRow,
   normalizeDeployTargets,
   reorderRowsByDepth,
   stageHeight,
   toSavePayload,
   uniqueStageName,
-  xOfStage,
 } from './stageModel'
 import { NODE_HEIGHT } from '../dagMeta'
 import type { PipelineNodeDef } from '../../../types/pipeline'
@@ -136,7 +136,7 @@ describe('normalizeDeployTargets 写死部署目标', () => {
 })
 
 describe('toSavePayload 序列化', () => {
-  it('列名写入 config.stage_name，列序→position_x，行序→position_y，depends_on 从边对推导', () => {
+  it('列名写入 config.stage_name，列序→position_x，列内纵向槽位→position_y；depends_on 从边对推导', () => {
     const model = loadStageModel([
       def({
         node_name: 'a-1',
@@ -161,7 +161,7 @@ describe('toSavePayload 序列化', () => {
     expect(b.config.stage_name).toBe('部署')
     expect(b.depends_on).toEqual(['a-1'])
     expect(b.position_x - a.position_x).toBe(COL_WIDTH + STAGE_COL_GAP)
-    expect(a.position_x).toBe(xOfStage(0))
+    expect(a.position_x).toBe(localXOfCol(0))
     expect(a.position_y).toBe(localYOfRow(0))
   })
 
@@ -190,9 +190,9 @@ describe('checkStageConnection 连线校验', () => {
     expect(checkStageConnection(stages, nodes, 'a-1', 'a-1')).toBe('self')
   })
 
-  it('同列拒绝（同列即并行）', () => {
-    expect(checkStageConnection(stages, nodes, 'b-1', 'b-2')).toBe('same_stage')
-    expect(checkStageConnection(stages, nodes, 'b-2', 'b-1')).toBe('same_stage')
+  it('同阶段允许（连线表示串行依赖）', () => {
+    expect(checkStageConnection(stages, nodes, 'b-1', 'b-2')).toBeNull()
+    expect(checkStageConnection(stages, nodes, 'b-2', 'b-1')).toBeNull()
   })
 
   it('反向拒绝（右列 → 左列）', () => {
@@ -216,16 +216,13 @@ describe('firstEdgeDirectionViolation 全量方向校验', () => {
     expect(firstEdgeDirectionViolation(stages, nodes, [...edgePairs, { source: 'a-1', target: 'c-1' }])).toBeNull()
   })
 
-  it('from 列序 ≥ to 列序即违例：返回该边', () => {
+  it('右列 → 左列违例；同阶段边合法', () => {
     expect(firstEdgeDirectionViolation(stages, nodes, [{ source: 'c-1', target: 'a-1' }])).toEqual({
       source: 'c-1',
       target: 'a-1',
     })
-    // 同列边（理论上有 checkStageConnection 前置，这里防御性视为违例）
-    expect(firstEdgeDirectionViolation(stages, nodes, [{ source: 'b-1', target: 'b-1' }])).toEqual({
-      source: 'b-1',
-      target: 'b-1',
-    })
+    // 同阶段连线表示串行，不再视为方向违例
+    expect(firstEdgeDirectionViolation(stages, nodes, [{ source: 'b-1', target: 'b-1' }])).toBeNull()
   })
 
   it('指向未知节点的脏边不参与校验', () => {
@@ -261,17 +258,17 @@ describe('insertNodeAtRow 行吸附', () => {
   ])
   const stageB = base.stages[1].id
 
-  it('同列内按 y 换位：拖到行 1 槽位则插到第 2 行', () => {
+  it('同列内按 y 换位：拖到第 2 个纵向槽位则插到第 2 位', () => {
     const out = insertNodeAtRow(base.nodes, 'b-1', stageB, localYOfRow(1))
     expect(out.map((n) => n.id)).toEqual(['a-1', 'b-2', 'b-1', 'b-3'])
   })
 
-  it('跨列归列：y 太小钳制到行 0', () => {
+  it('跨列归列：x 太小钳制到槽位 0', () => {
     const out = insertNodeAtRow(base.nodes, 'a-1', stageB, 0)
     expect(out.filter((n) => n.stageId === stageB).map((n) => n.id)).toEqual(['a-1', 'b-1', 'b-2', 'b-3'])
   })
 
-  it('行号超出末尾时追加到最后一行', () => {
+  it('槽位超出末尾时追加到最后一位', () => {
     const out = insertNodeAtRow(base.nodes, 'a-1', stageB, localYOfRow(99))
     expect(out.filter((n) => n.stageId === stageB).map((n) => n.id)).toEqual(['b-1', 'b-2', 'b-3', 'a-1'])
   })
@@ -301,7 +298,7 @@ describe('reorderRowsByDepth 列内拓扑排序', () => {
 })
 
 describe('几何与命名辅助', () => {
-  it('stageHeight 至少容纳占位区；uniqueStageName 去重', () => {
+  it('stageHeight 随纵向行数增长；uniqueStageName 去重', () => {
     expect(stageHeight(0)).toBeGreaterThan(localYOfRow(0))
     expect(stageHeight(2)).toBeGreaterThan(stageHeight(1))
     expect(uniqueStageName(['阶段 2'], '阶段 2')).toBe('阶段 2 2')

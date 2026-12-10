@@ -126,6 +126,14 @@ func AutoMigrate(db *gorm.DB) error {
 	`).Error; err != nil {
 		return err
 	}
+	// 补齐构建并发互斥约束（与 migrations/0070 等价）：同流水线仅一条在途 run
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_runs_active_pipeline
+		    ON pipeline_runs (pipeline_id)
+		    WHERE status IN ('pending', 'running')
+	`).Error; err != nil {
+		return err
+	}
 	// 补齐制品同名同版本唯一约束（与 migrations/0018 等价）：
 	// 上传查重与落库之间的并发窗口由此兜底，见 artifact_service.Upload
 	if err := db.Exec(`

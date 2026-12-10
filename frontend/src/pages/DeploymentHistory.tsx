@@ -253,21 +253,28 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
             }
           />
         ) : (
-          <div className="ud-deploy-list" role="list" aria-label="部署结果">
+          <div className="ud-deploy-table" role="table" aria-label="部署结果">
+            <div className="ud-deploy-thead" role="row">
+              <span role="columnheader">应用 / 版本</span>
+              <span role="columnheader">状态</span>
+              <span role="columnheader">环境 / 命名空间</span>
+              <span role="columnheader">操作人</span>
+              <span role="columnheader">时间 · 耗时</span>
+              <span role="columnheader">操作</span>
+            </div>
             {items.map((r) => (
-              <div role="listitem" key={r.id}>
-                <DeploymentRecordCard
-                  record={r}
-                  applicationName={appNameById.get(r.application_id)}
-                  highlighted={r.id === highlightId}
-                  retrying={retryingId === r.id}
-                  canCreate={canCreate}
-                  canRollback={canRollback}
-                  onRetry={handleRetry}
-                  onRollback={openRollback}
-                  onDiagnose={openDiagnosis}
-                />
-              </div>
+              <DeploymentRecordCard
+                key={r.id}
+                record={r}
+                applicationName={appNameById.get(r.application_id)}
+                highlighted={r.id === highlightId}
+                retrying={retryingId === r.id}
+                canCreate={canCreate}
+                canRollback={canRollback}
+                onRetry={handleRetry}
+                onRollback={openRollback}
+                onDiagnose={openDiagnosis}
+              />
             ))}
           </div>
         )}

@@ -54,6 +54,7 @@ export default function BuildConfigPanel({
         build_template_id: cfg.build_template_id || undefined,
         build_template_params: cfg.build_template_params || {},
         dockerfile_inline: cfg.dockerfile_inline,
+        inline_params: cfg.inline_params || {},
       })
       setDirty(false)
     }
@@ -71,6 +72,7 @@ export default function BuildConfigPanel({
         build_template_id: values.build_template_id,
         build_template_params: values.build_template_params,
         dockerfile_inline: values.dockerfile_inline,
+        inline_params: values.inline_params,
       })
     },
     onSuccess: (saved) => {

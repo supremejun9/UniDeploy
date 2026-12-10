@@ -104,4 +104,115 @@ describe('ExpectedVsActualCard', () => {
     expect(screen.getByText('集群读取')).toBeInTheDocument()
     expect(screen.getByText('读取失败')).toBeInTheDocument()
   })
+
+  it('对比表使用固定布局，长镜像串不得撑开列宽（回归：表格溢出视口）', () => {
+    const app = { default_replicas: 1 } as Application
+    const rows: ApplicationRuntimeConfig[] = [
+      {
+        environment_id: 'env-1',
+        environment_name: 'dev',
+        namespace: 'demo',
+        desired_replicas: 1,
+        ready_replicas: 1,
+        containers: [{ name: 'demo', cpu_limit: '500m', memory_limit: '1Gi' }],
+        not_found: false,
+      },
+    ]
+    const longImage =
+      'zh-harbor.dev.bitv-ex.com/uat/kr-fe-pro-beta:BITV_TEST_WITHDRAW_1-3-aaaaaaaaaaaaaaaaaaaa'
+    render(
+      <ExpectedVsActualCard
+        app={app}
+        rows={rows}
+        latestDeployment={{ image_tag: 'v1' } as DeploymentRecord}
+        pods={[
+          {
+            name: 'demo-0',
+            namespace: 'demo',
+            environment: 'dev',
+            status: 'Running',
+            node: 'node-1',
+            restarts: 0,
+            created_at: '2026-12-04T00:00:00Z',
+            containers: [{ name: 'demo', image: longImage, ready: true, restarts: 0, state: 'Running' }],
+          },
+        ]}
+        expectedConfig={null}
+        loading={false}
+        updatedAt={0}
+      />,
+    )
+    // table-layout 必须为 fixed：auto 布局下 nowrap 长串会把整卡推出容器/视口
+    const table = document.querySelector('.ud-overview-col table, table')
+    expect(table).not.toBeNull()
+    expect((table as HTMLElement).style.tableLayout).toBe('fixed')
+    expect(screen.getByText(longImage)).toBeInTheDocument()
+  })
+
+  it('values 读取失败时期望列标「读取失败」，不回退应用级快照误标不一致（回归：GitLab 断连误报漂移）', () => {
+    const app = {
+      default_replicas: 1,
+      deployment_config: { replicas: 1, containers: [{ name: 'demo', cpu_limit: '200m', memory_limit: '128Mi' }] },
+    } as Application
+    const rows: ApplicationRuntimeConfig[] = [
+      {
+        environment_id: 'env-b',
+        environment_name: 'prod',
+        namespace: 'demo',
+        desired_replicas: 2,
+        ready_replicas: 2,
+        containers: [{ name: 'demo', cpu_limit: '250m', memory_limit: '256Mi' }],
+        not_found: false,
+      },
+    ]
+    render(
+      <ExpectedVsActualCard
+        app={app}
+        rows={rows}
+        latestDeployment={null}
+        pods={[]}
+        expectedConfig={null}
+        expectedValuesError
+        loading={false}
+        updatedAt={0}
+      />,
+    )
+    // 应用级快照（1 副本 / 200m / 128Mi）不得当成期望值比对出红色「不一致」
+    expect(screen.queryByText('— / 200m')).not.toBeInTheDocument()
+    expect(screen.getAllByText('读取失败').length).toBeGreaterThanOrEqual(3)
+    expect(screen.queryByText('不一致', { exact: false })).not.toBeInTheDocument()
+    expect(screen.getByText('2 ready')).toBeInTheDocument()
+    expect(screen.getByText('— / 250m')).toBeInTheDocument()
+  })
+
+  it('集群被手动扩缩时副本数标「不一致」，不因集群内部自洽而显示一致', () => {
+    const app = { default_replicas: 1 } as Application
+    const rows: ApplicationRuntimeConfig[] = [
+      {
+        environment_id: 'env-b',
+        environment_name: 'prod',
+        namespace: 'demo',
+        desired_replicas: 2,
+        ready_replicas: 2,
+        containers: [{ name: 'demo', cpu_limit: '250m', memory_limit: '256Mi' }],
+        not_found: false,
+      },
+    ]
+    render(
+      <ExpectedVsActualCard
+        app={app}
+        rows={rows}
+        latestDeployment={null}
+        pods={[]}
+        expectedConfig={{
+          replicas: 1,
+          containers: [{ name: 'demo', cpu_limit: '250m', memory_limit: '256Mi' }],
+        }}
+        loading={false}
+        updatedAt={0}
+      />,
+    )
+    expect(screen.getByText('2 ready')).toBeInTheDocument()
+    expect(screen.getByText('不一致', { exact: false })).toBeInTheDocument()
+  })
 })

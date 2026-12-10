@@ -29,6 +29,7 @@ type ApplicationBuildConfig struct {
 	BuildTemplateID      string            `json:"build_template_id,omitempty"`
 	BuildTemplateParams  map[string]string `json:"build_template_params,omitempty"`
 	DockerfileInline     string            `json:"dockerfile_inline,omitempty"`
+	InlineParams         map[string]string `json:"inline_params,omitempty"`
 	Inherited            bool              `json:"inherited"`
 }
 
@@ -42,6 +43,7 @@ type SaveApplicationBuildConfig struct {
 	BuildTemplateID      string            `json:"build_template_id"`
 	BuildTemplateParams  map[string]string `json:"build_template_params"`
 	DockerfileInline     string            `json:"dockerfile_inline"`
+	InlineParams         map[string]string `json:"inline_params"`
 }
 
 // SetBuildConfigRepo 装配按环境构建配置仓储（main 装配点）；
@@ -87,6 +89,7 @@ func appLevelBuildConfig(app *model.Application) *model.ApplicationBuildConfig {
 		BuildTemplateID:      app.BuildTemplateID,
 		BuildTemplateParams:  params,
 		DockerfileInline:     app.DockerfileInline,
+		InlineParams:         map[string]string{},
 	}
 }
 
@@ -145,6 +148,7 @@ func (s *ApplicationService) buildConfigDTO(ctx context.Context, app *model.Appl
 		BuildTemplateID:      cfg.BuildTemplateID,
 		BuildTemplateParams:  cfg.BuildTemplateParams,
 		DockerfileInline:     cfg.DockerfileInline,
+		InlineParams:         cfg.InlineParams,
 		Inherited:            row == nil,
 	}, nil
 }
@@ -215,6 +219,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		BuildTemplateID:      strings.TrimSpace(in.BuildTemplateID),
 		BuildTemplateParams:  normalizeBuildTemplateParams(in.BuildTemplateParams),
 		DockerfileInline:     in.DockerfileInline,
+		InlineParams:         normalizeInlineParams(in.InlineParams),
 	}
 	probe := *app
 	probe.RegistryType = row.RegistryType
@@ -228,6 +233,12 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	probe.DockerfileInline = row.DockerfileInline
 	if err := s.validateDockerfileSource(ctx, &probe); err != nil {
 		return nil, err
+	}
+	// inline 参数校验：probe 是应用模型无 inline_params 字段，直接用环境行值校验
+	if probe.DockerfileSource == model.DockerfileSourceInline {
+		if _, err := ResolveInlineParams(row.DockerfileInline, row.InlineParams); err != nil {
+			return nil, errx.Validation("自定义 Dockerfile 参数校验失败: " + err.Error())
+		}
 	}
 	if err := model.ValidateRegistryProject(probe.RegistryType, probe.RegistryProject); err != nil {
 		return nil, errx.Validation(err.Error())
@@ -294,6 +305,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		BuildTemplateID:      row.BuildTemplateID,
 		BuildTemplateParams:  row.BuildTemplateParams,
 		DockerfileInline:     row.DockerfileInline,
+		InlineParams:         row.InlineParams,
 		Inherited:            false,
 	}, nil
 }
@@ -307,4 +319,17 @@ func normalizeBuildTemplateParams(m map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return m
+}
+
+// normalizeInlineParams nil 归一空 map 并剪掉空白值：空值=未提供（ARG 默认值生效），
+// 与 ResolveInlineParams 的注入语义一致，不落库占位
+func normalizeInlineParams(m map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }

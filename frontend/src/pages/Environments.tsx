@@ -288,6 +288,8 @@ export default function EnvironmentsPage() {
       title: '操作',
       key: 'action',
       width: 190,
+      // 平板宽度下操作列常驻右侧，避免删除按钮落在横向可视区外（设计项 8）
+      fixed: 'right' as const,
       render: (_, record) => (
         <Space size={4}>
           {canManage ? (

@@ -46,11 +46,11 @@ export function nodeIconBadge(color: string): CSSProperties {
 
 export function dagHandleStyle(color: string): CSSProperties {
   return {
-    width: 12,
-    height: 12,
+    width: 14,
+    height: 14,
     background: color,
     border: `2px solid ${alpha.container}`,
-    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.3)',
+    boxShadow: '0 1px 5px rgba(0, 0, 0, 0.32)',
     zIndex: 10,
   }
 }

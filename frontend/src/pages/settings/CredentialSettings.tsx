@@ -81,6 +81,7 @@ export default function CredentialSettingsPage() {
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['credentials'] })
 
   const saveMutation = useMutation({
+    mutationKey: ['settings-save'],
     mutationFn: async (values: CredentialFormValues) => {
       const payload = {
         name: values.name.trim(),

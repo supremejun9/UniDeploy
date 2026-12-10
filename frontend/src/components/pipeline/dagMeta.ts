@@ -14,9 +14,9 @@ import {
 import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeline'
 import { pipelineNodeTypes, pipelineStatus, slate } from '../../theme/tokens'
 
-/** 节点在画布上的固定尺寸（布局函数与命中计算共用） */
-export const NODE_WIDTH = 240
-export const NODE_HEIGHT = 64
+/** 节点在画布上的固定尺寸（布局函数与命中计算共用）；高度预留名称/摘要两行，避免文字截断 */
+export const NODE_WIDTH = 184
+export const NODE_HEIGHT = 120
 
 interface NodeTypeMeta {
   type: PipelineNodeType
@@ -50,11 +50,11 @@ export const NODE_TYPE_META: Record<PipelineNodeType, NodeTypeMeta> = {
   },
   buildkit: {
     type: 'buildkit',
-    label: '镜像构建 (BuildKit)',
+    label: '镜像构建 · BuildKit',
     icon: ToolOutlined,
     color: pipelineNodeTypes.buildkit,
     defaultConfig: { source: 'upstream', image_tag: '' },
-    hint: '复用流水线 Native 构建链路（凭证取自流水线配置）；默认 source=upstream 下载上游 git_clone 产出的工作区压缩包，source=git 可改为克隆流水线仓库；成功后产出 IMAGE_REF 供下游部署',
+    hint: '复用流水线 Native 构建链路（凭证取自流水线配置）；默认为「上游节点提供」，下载上游源码克隆节点产出的工作区压缩包，也可改为直接克隆流水线仓库；成功后产出镜像引用供下游部署',
   },
   argocd_deploy: {
     type: 'argocd_deploy',
@@ -62,7 +62,7 @@ export const NODE_TYPE_META: Record<PipelineNodeType, NodeTypeMeta> = {
     icon: DeploymentUnitOutlined,
     color: pipelineNodeTypes.argocd,
     defaultConfig: { app_name: '', env_name: '' },
-    hint: '消费上游产出的 IMAGE_REF 创建部署记录，走平台部署全链路（互斥/审批/事件）',
+    hint: '消费上游产出的镜像引用创建部署记录，走平台部署全链路（互斥/审批/事件）',
   },
   ssh_deploy: {
     type: 'ssh_deploy',
@@ -252,15 +252,19 @@ export function buildNotifyScript(webhookUrl: string, message: string): string {
   return `curl -sS -X POST -H 'Content-Type: application/json' -d ${shellQuote(body)} ${shellQuote(webhookUrl)}\n`
 }
 
-/** DAG 边统一视觉：平滑阶梯线 + 指向下游的箭头（依赖方向自左向右） */
-export function makeDagEdge(id: string, source: string, target: string): DagFlowEdgeShape {
+/**
+ * DAG 边统一视觉：平滑阶梯线 + 指向下游的箭头（依赖方向自左向右）。
+ * compact 用于同阶段竖向短连线，箭头缩小以适配卡片之间的窄间距。
+ */
+export function makeDagEdge(id: string, source: string, target: string, compact = false): DagFlowEdgeShape {
+  const size = compact ? 10 : 16
   return {
     id,
     source,
     target,
     type: 'smoothstep',
-    style: { strokeWidth: 1.8, stroke: slate[300] },
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: slate[400] },
+    style: { strokeWidth: compact ? 1.6 : 1.8, stroke: slate[300] },
+    markerEnd: { type: MarkerType.ArrowClosed, width: size, height: size, color: slate[400] },
   }
 }
 

@@ -3,13 +3,15 @@ import { ConfigProvider, theme as antdTheme } from 'antd'
 import type { ThemeConfig } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { alpha, colors, fontSans, radius, slate } from './tokens'
-import { useThemeStore } from '../stores/themeStore'
+import { resolveTheme, useThemeStore } from '../stores/themeStore'
+import type { Density } from '../stores/themeStore'
 
 // antd 主题唯一封装：全局 token + 组件级 token 都在此处，
 // 页面代码通过 antd 组件默认样式即可获得浅色玻璃观感。
 // 暗色模式：切 darkAlgorithm + colorBgBase 锚定 slate-900 派生（P1-5），
 // 实色白容器/浅灰表头等浅色专属覆盖在暗色下让位于算法派生值。
-function buildTheme(isDark: boolean): ThemeConfig {
+function buildTheme(isDark: boolean, density: Density = 'compact'): ThemeConfig {
+  const comfortable = density === 'comfortable'
   return {
     algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
     token: {
@@ -22,9 +24,9 @@ function buildTheme(isDark: boolean): ThemeConfig {
       colorError: isDark ? '#fb7185' : colors.error,
       borderRadius: radius.control,
       fontFamily: fontSans,
-      // 正文字号 13px、控件高度 28px（辅助信息 12px，标题 18px，档位收敛）
-      fontSize: 13,
-      controlHeight: 28,
+      // 字号/控件高度随密度档位：紧凑 13px/28px（默认），舒适 14px/32px
+      fontSize: comfortable ? 14 : 13,
+      controlHeight: comfortable ? 32 : 28,
       wireframe: false,
       // 浅色：实色白容器（层次由卡片边框与中性阴影承担）+ 深色文字档；
       // 暗色：全部钉死中性灰（hue≈0）—— antd darkAlgorithm 默认从 slate-900(#0F172A)
@@ -70,8 +72,8 @@ function buildTheme(isDark: boolean): ThemeConfig {
         headerBg: isDark ? '#1f1f1f' : slate[50],
         headerColor: isDark ? '#a3a3a3' : colors.textTertiary,
         headerSplitColor: 'transparent',
-        cellPaddingBlock: 10,
-        cellPaddingInline: 14,
+        cellPaddingBlock: comfortable ? 14 : 10,
+        cellPaddingInline: comfortable ? 16 : 14,
         rowHoverBg: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)',
       },
       // 设置页 Info Bar：antd 默认蓝底太扎眼。改中性灰底 + 左侧 3px 品牌蓝条
@@ -95,7 +97,10 @@ ConfigProvider.config({
   holderRender: (children) => (
     <ConfigProvider
       locale={zhCN}
-      theme={buildTheme(useThemeStore.getState().mode === 'dark')}
+      theme={buildTheme(
+        resolveTheme(useThemeStore.getState().mode) === 'dark',
+        useThemeStore.getState().density,
+      )}
     >
       {children}
     </ConfigProvider>
@@ -104,8 +109,12 @@ ConfigProvider.config({
 
 export default function AntdTheme({ children }: { children: ReactNode }) {
   const mode = useThemeStore((s) => s.mode)
+  const resolvedMode = useThemeStore((s) => s.resolvedMode)
+  const density = useThemeStore((s) => s.density)
+  // 跟随系统时用解析后的配色；手动浅/暗直接取 mode（保持既有测试语义）
+  const isDark = mode === 'system' ? resolvedMode === 'dark' : mode === 'dark'
   return (
-    <ConfigProvider locale={zhCN} theme={buildTheme(mode === 'dark')}>
+    <ConfigProvider locale={zhCN} theme={buildTheme(isDark, density)}>
       {children}
     </ConfigProvider>
   )

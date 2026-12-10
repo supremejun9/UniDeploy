@@ -55,11 +55,13 @@ export default function PipelineStages({ runId, active, hasBuild, provider }: {
     }
   }, [active, hasBuild, selectedId, refreshStages, refreshLogs])
   if (!hasBuild) {
-    // 阶段视图仅 Jenkins 引擎提供；DAG/Native 运行无构建号概念，文案按引擎区分
-    const queued = active ? '构建正在排队，分配构建号后显示阶段' : undefined
-    const message = queued ?? (provider && provider !== 'jenkins'
+    // 阶段视图仅 Jenkins 引擎提供：DAG/Native 即使仍在运行也没有构建号，
+    // 不能再提示「排队中」，否则与实际已输出的日志矛盾（B4）
+    const message = provider && provider !== 'jenkins'
       ? `${provider === 'dag' ? 'DAG' : 'Native'} 构建无 Jenkins 阶段视图，请查看下方节点日志与失败诊断`
-      : '未创建 Jenkins 构建，请查看下方失败诊断')
+      : active
+        ? '构建正在排队，分配构建号后显示阶段'
+        : '未创建 Jenkins 构建，请查看下方失败诊断'
     return <Alert showIcon type="info" message={message} />
   }
   return (

@@ -36,6 +36,8 @@ export interface PipelineFailureDetail {
 export interface PipelineRun {
   id: string
   pipeline_id: string
+  /** 触发时的应用名快照：应用删除后仍可展示历史构建所属应用 */
+  application_name?: string
   jenkins_build_id: number
   /** 触发时的引擎快照：native 构建走 WS 日志流，jenkins 走增量轮询 */
   provider?: 'jenkins' | 'native' | 'dag'
@@ -48,6 +50,8 @@ export interface PipelineRun {
   finished_at: string | null
   duration_seconds: number | null
   failure_detail?: PipelineFailureDetail | null
+  /** 目标环境快照：触发时按编排部署节点定死；纯构建 run 为空 */
+  environment_ids?: string[]
   created_at: string
   updated_at: string
   pipeline?: Pipeline | null

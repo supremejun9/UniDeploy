@@ -64,10 +64,10 @@ describe('useStagedFlow 泳道状态中枢', () => {
 
   it('commitNodeDrop：搬移后与既有连线方向冲突返回 blocked，模型回滚', () => {
     const { result } = renderHook(() => useStagedFlow())
-    act(() => result.current.load(loadTwoColumns()))
+    act(() => result.current.load(loadThreeColumns()))
     const before = result.current.model
     const stageOf = (name: string) => result.current.model.stages.find((s) => s.name === name)!.id
-    // c-1（有入边 a-1→c-1）从「部署」拖回「源」列 → 边变右到左，违例拒绝
+    // c-1（有入边 b-1→c-1）从「部署」拖回「源」列 → 跨阶段边变右到左，违例拒绝
     act(() => {
       expect(result.current.commitNodeDrop({ id: 'c-1', parentId: stageOf('源'), position: { x: 20, y: 0 } })).toBe('blocked')
     })
@@ -79,11 +79,11 @@ describe('useStagedFlow 泳道状态中枢', () => {
     const { result } = renderHook(() => useStagedFlow())
     act(() => result.current.load(loadThreeColumns()))
     const before = result.current.model
-    const stageDeploy = result.current.model.stages.find((s) => s.name === '部署')!.id
+    const stageSource = result.current.model.stages.find((s) => s.name === '源')!.id
     const stageBuild = result.current.model.stages.find((s) => s.name === '构建')!.id
-    // b-1 换到「部署」列 → b-1→c-1 变同列，违例
+    // c-1 换到「源」列 → b-1(构建)→c-1(源) 变右到左，违例
     act(() => {
-      expect(result.current.assignToStage('b-1', stageDeploy)).toBe(false)
+      expect(result.current.assignToStage('c-1', stageSource)).toBe(false)
     })
     expect(result.current.model).toEqual(before)
     // a-1 无任何边，换列合法

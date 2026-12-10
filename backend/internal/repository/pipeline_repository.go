@@ -10,6 +10,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -126,7 +127,15 @@ func (r *PipelineRepository) CreateRun(ctx context.Context, run *model.PipelineR
 		if err := guardPipelineMutation(tx, run.PipelineID); err != nil {
 			return err
 		}
-		return tx.Create(run).Error
+		if err := tx.Create(run).Error; err != nil {
+			// 在途互斥部分唯一索引（migrations/0070）兜底：并发触发越过应用层预检时在此拦截
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return model.ErrPipelineRunActiveConflict
+			}
+			return err
+		}
+		return nil
 	})
 }
 
@@ -203,11 +212,18 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 		query = query.Where("status = ?", filter.Status)
 	}
 	if filter.EnvironmentID != "" {
-		query = query.Where("id IN (?)", r.db.Model(&model.PipelineRunNode{}).
-			Select("pipeline_run_nodes.run_id").
-			Joins("JOIN deployment_records ON deployment_records.id::text = pipeline_run_nodes.external_ref").
-			Where("pipeline_run_nodes.node_type = ? AND pipeline_run_nodes.external_ref <> ''", model.NodeTypeArgoCDDeploy).
-			Where("deployment_records.environment_id = ?", filter.EnvironmentID))
+		// 双路匹配：0071 目标环境快照（构建/部署执行前即归属）OR 既有部署记录推导
+		snapshot, err := json.Marshal([]string{filter.EnvironmentID})
+		if err != nil {
+			return nil, err
+		}
+		query = query.Where(
+			"environment_ids @> ?::jsonb OR id IN (?)", string(snapshot),
+			r.db.Model(&model.PipelineRunNode{}).
+				Select("pipeline_run_nodes.run_id").
+				Joins("JOIN deployment_records ON deployment_records.id::text = pipeline_run_nodes.external_ref").
+				Where("pipeline_run_nodes.node_type = ? AND pipeline_run_nodes.external_ref <> ''", model.NodeTypeArgoCDDeploy).
+				Where("deployment_records.environment_id = ?", filter.EnvironmentID))
 	}
 	if filter.CreatedAfter != nil {
 		query = query.Where("created_at >= ?", *filter.CreatedAfter)
@@ -346,6 +362,25 @@ func (r *PipelineRepository) FindActiveRunByBuild(ctx context.Context, jobName s
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, model.ErrPipelineRunNotFound
+		}
+		return nil, err
+	}
+	return &run, nil
+}
+
+// FindActiveRunByApplication 返回应用（经流水线关联）最新的 pending/running 构建/发布
+// 运行记录；无在途 run 返回 (nil, nil)。触发并发互斥预检用
+func (r *PipelineRepository) FindActiveRunByApplication(ctx context.Context, applicationID string) (*model.PipelineRun, error) {
+	var run model.PipelineRun
+	err := r.db.WithContext(ctx).
+		Joins("JOIN pipelines ON pipelines.id = pipeline_runs.pipeline_id").
+		Where("pipelines.application_id = ? AND pipelines.deleted_at IS NULL AND pipeline_runs.status IN ?",
+			applicationID, []string{model.PipelineRunStatusPending, model.PipelineRunStatusRunning}).
+		Order("pipeline_runs.created_at DESC").
+		First(&run).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
 		}
 		return nil, err
 	}

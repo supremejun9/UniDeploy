@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Form, Input, Modal, Typography, message } from 'antd'
+import { Alert, Form, Input, Modal, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { createDeployment, extractWorkloadChangeDetail, rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
@@ -32,6 +32,7 @@ export function useDeploymentActions() {
   const [diagnosis, setDiagnosis] = useState<{ record: DeploymentRecord; mode: DiagnosticsMode } | null>(null)
   const retryPayloadRef = useRef<RetryPayload | null>(null)
   const [form] = Form.useForm<{ reason: string }>()
+  const rollbackReason = Form.useWatch('reason', form) ?? ''
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['deployments'] })
 
@@ -111,12 +112,18 @@ export function useDeploymentActions() {
         onCancel={closeRollbackModal}
         confirmLoading={rollbackSubmitting}
         okText="确认回滚"
-        okButtonProps={{ danger: true }}
+        okButtonProps={{ danger: true, disabled: rollbackReason.trim() === '' }}
         cancelText="取消"
         destroyOnHidden
       >
         {rollbackTarget && (
           <>
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="若目标环境已开启「回滚审批」，提交后将进入待审批，审批人批准后才会执行回滚。"
+            />
             <p>
               将应用{' '}
               <Typography.Text strong>

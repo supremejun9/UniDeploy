@@ -213,21 +213,21 @@ describe('DashboardPage DoraPanel', () => {
     renderPage()
 
     expect(await screen.findByText('DORA 指标')).toBeInTheDocument()
-    // 数据就绪后：频率 0.23 次/天；MTTR 7200s → 120m；前置时间 3600s → 60m；失败率 89.0%
+    // 数据就绪后：频率 0.23 次/天；MTTR 7200s → 2h；前置时间 3600s → 1h；失败率 89.0%
     expect(await screen.findByText('0.23')).toBeInTheDocument()
     expect(screen.getByText('部署频率')).toBeInTheDocument()
     expect(screen.getByText('次/天')).toBeInTheDocument()
     expect(screen.getByText('MTTR')).toBeInTheDocument()
-    expect(screen.getByText('120m')).toBeInTheDocument()
+    expect(screen.getByText('2h')).toBeInTheDocument()
     expect(screen.getByText('前置时间')).toBeInTheDocument()
-    expect(screen.getByText('60m')).toBeInTheDocument()
+    expect(screen.getByText('1h')).toBeInTheDocument()
     // DoraPanel grid 内的变更失败率数字（与 KpiStrip 区分）
     const doraPanel = document.querySelector('.ud-dora-grid')!
     expect(doraPanel.textContent).toContain('89.0')
     // 4 个指标评级徽章
     expect(document.querySelectorAll('.ud-dora-grade')).toHaveLength(4)
-    expect(screen.getAllByText('HIGH')).toHaveLength(3)
-    expect(screen.getByText('LOW')).toBeInTheDocument()
+    expect(screen.getAllByText('高效')).toHaveLength(3)
+    expect(screen.getByText('待改进')).toBeInTheDocument()
     // 仅失败率盒带预警样式
     expect(document.querySelectorAll('.ud-dora-item-alert')).toHaveLength(1)
   })
@@ -305,12 +305,12 @@ describe('DashboardPage KpiStrip', () => {
   it('渲染 KPI strip 4 项指标', async () => {
     renderPage()
 
-    // 4 个 KPI 标签（"变更失败率" 同时出现在 DoraPanel，用 KpiStrip 容器限定）
+    // 4 个 KPI 标签（DoraPanel 的同口径指标为「变更失败率」，KPI 累计口径为「部署失败率」）
     const kpiStrip = document.querySelector('.ud-kpi-strip')!
     expect(kpiStrip).not.toBeNull()
     expect(kpiStrip.textContent).toContain('应用总数')
     expect(kpiStrip.textContent).toContain('构建成功率')
-    expect(kpiStrip.textContent).toContain('变更失败率')
+    expect(kpiStrip.textContent).toContain('部署失败率')
     expect(kpiStrip.textContent).toContain('平均部署耗时')
 
     // 应用总数 4 渲染到位

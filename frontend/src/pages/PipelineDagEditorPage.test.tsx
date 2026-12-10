@@ -1,8 +1,15 @@
 import { act } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import PipelineDagEditorPage from './PipelineDagEditorPage'
+
+// 面包屑应用名回退查询：测试桩返回空列表，页面不发起真实请求
+vi.mock('../api/pipelines', async (original) => ({
+  ...(await original<typeof import('../api/pipelines')>()),
+  listPipelineRuns: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 1 }),
+}))
 
 // 编辑器替身：仅捕获 onDirtyChange/onBack，隔离画布与数据依赖
 let editorProps: { onDirtyChange?: (d: boolean) => void; onBack?: () => void } = {}
@@ -22,7 +29,11 @@ function renderPage() {
     // 预置一条历史：保证「返回」(navigate(-1)) 有可回退目标
     { initialEntries: ['/elsewhere', '/pipelines/p1/edit'], initialIndex: 1 },
   )
-  render(<RouterProvider router={router} />)
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
   return router
 }
 

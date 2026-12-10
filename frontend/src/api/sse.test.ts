@@ -186,6 +186,73 @@ describe('sse', () => {
     }
   })
 
+  it('事件流连续失败时重试间隔指数退避 3s→6s→12s', async () => {
+    vi.useFakeTimers()
+    try {
+      const { subscribeEvents: sub } = await import('./sse')
+      const off = sub(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      const first = MockEventSource.instances[0]
+      first.onopen?.()
+      first.onerror?.()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(MockEventSource.instances).toHaveLength(2)
+
+      // 第二次建连尚未 open 就失败：不能重置为 3s，应继续退避到 6s
+      MockEventSource.instances[1].onerror?.()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(MockEventSource.instances).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(MockEventSource.instances).toHaveLength(3)
+
+      MockEventSource.instances[2].onerror?.()
+      await vi.advanceTimersByTimeAsync(12000)
+      expect(MockEventSource.instances).toHaveLength(4)
+      off()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('取票期间快速隐藏再恢复时，旧请求不会创建或覆盖连接', async () => {
+    const clientMod = await import('./client')
+    let resolveOld!: (value: never) => void
+    let resolveCurrent!: (value: never) => void
+    const oldTicket = new Promise<never>((resolve) => { resolveOld = resolve })
+    const currentTicket = new Promise<never>((resolve) => { resolveCurrent = resolve })
+    vi.mocked(clientMod.client.get)
+      .mockImplementationOnce(() => oldTicket)
+      .mockImplementationOnce(() => currentTicket)
+    let hidden = false
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+
+    const { subscribeEvents: sub } = await import('./sse')
+    const off = sub(() => {})
+    await vi.waitFor(() => expect(clientMod.client.get).toHaveBeenCalledTimes(1))
+
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    // 前序用例可能残留 document visibility 监听；恢复可见时先保持登出，
+    // 再仅通过当前模块的 auth 订阅触发重连，避免旧模块共享 client mock 造成额外请求
+    authUser = null
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    notifyAuthChange({ id: 'u1' })
+    await vi.waitFor(() => expect(clientMod.client.get).toHaveBeenCalledTimes(2))
+
+    // 新请求先完成，建立唯一受控连接
+    resolveCurrent({ data: { ticket: 'current' } } as never)
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+    expect(MockEventSource.instances[0].url).toContain('ticket=current')
+
+    // 旧请求后完成：不得再创建第二条流，也不得覆盖 current
+    resolveOld({ data: { ticket: 'stale' } } as never)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(MockEventSource.instances).toHaveLength(1)
+    expect(MockEventSource.instances[0].url).toContain('ticket=current')
+    off()
+  })
+
   it('登出后关闭连接且不再重试', async () => {
     vi.useFakeTimers()
     try {

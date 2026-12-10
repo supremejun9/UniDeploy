@@ -2,16 +2,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import type { NodeChange, OnDelete, OnEdgesChange, XYPosition } from '@xyflow/react'
 import { makeDagEdge, nextNodeName, specOfItemType, specOfNodeType } from '../dagMeta'
 import {
-  COL_WIDTH,
-  STAGE_PAD_X,
   insertNodeAtRow,
   isValidNodeName,
+  localXOfCol,
   localYOfRow,
   normalizeDeployTargets as normalizeStageDeployTargets,
   reorderRowsByDepth,
   stageHeight,
+  stageLayout,
   uniqueStageName,
-  xOfStage,
 } from './stageModel'
 import { firstEdgeDirectionViolation } from './stageModel'
 import type { StageModel, StagedNode } from './stageModel'
@@ -48,6 +47,7 @@ export interface StagedFlowApi {
   assignToStage: (nodeId: string, stageId: string) => boolean
   renameNode: (oldId: string, newId: string) => boolean
   updateNode: (nodeId: string, patch: { config?: Record<string, unknown>; timeoutSeconds?: number | null }) => void
+  removeNode: (nodeId: string) => void
   normalizeDeployTargets: (fixedAppName?: string, fixedEnvName?: string) => { corrected: number; model: StageModel }
   connect: (sourceId: string, targetId: string) => boolean
   reorderRowsByDeps: () => void
@@ -129,18 +129,20 @@ export function useStagedFlow() {
 
   // —— 基础派生：模型/选中变化时全量重建（低频）；拖动中走 applyDrag 仅换被拖节点引用
   const computeBaseNodes = useCallback((): EditorFlowNode[] => {
-    const stageNodes: EditorFlowNode[] = stages.map((stage, i) => {
+    const layout = stageLayout(stages, nodes)
+    const stageNodes: EditorFlowNode[] = stages.map((stage) => {
       const childCount = nodes.filter((n) => n.stageId === stage.id).length
       const height = stageHeight(childCount)
+      const geo = layout.get(stage.id)
       return {
         id: stage.id,
         type: 'stage' as const,
         draggable: true,
         selectable: false,
         deletable: false,
-        position: dragPositions.current.get(stage.id) ?? { x: xOfStage(i), y: 0 },
+        position: dragPositions.current.get(stage.id) ?? { x: geo?.x ?? 0, y: 0 },
         data: { name: stage.name, childCount, height },
-        style: { width: COL_WIDTH, height },
+        style: { width: geo?.width ?? 0, height },
       }
     })
     const dagNodes: EditorFlowNode[] = nodes.map((n, idx) => {
@@ -152,7 +154,7 @@ export function useStagedFlow() {
         draggable: true,
         selected: selectedId === n.id,
         position:
-          dragPositions.current.get(n.id) ?? { x: STAGE_PAD_X, y: localYOfRow(rowIndex) },
+          dragPositions.current.get(n.id) ?? { x: localXOfCol(0), y: localYOfRow(rowIndex) },
         data: {
           nodeName: n.id,
           nodeType: n.nodeType,
@@ -170,13 +172,20 @@ export function useStagedFlow() {
     setFlowNodes(computeBaseNodes())
   }, [computeBaseNodes, dragTick])
 
-  const flowEdges = useMemo<DagFlowEdge[]>(
-    () => edgePairs.map(({ source, target }) => {
+  const flowEdges = useMemo<DagFlowEdge[]>(() => {
+    // 同阶段依赖走「下 → 上」短竖线，避免 smoothstep 为左右手柄绕一大圈
+    const stageOf = new Map(nodes.map((node) => [node.id, node.stageId]))
+    return edgePairs.map(({ source, target }) => {
       const id = `${source}->${target}`
-      return { ...makeDagEdge(id, source, target), selected: id === selectedEdgeId }
-    }),
-    [edgePairs, selectedEdgeId],
-  )
+      const sameStage = stageOf.has(source) && stageOf.get(source) === stageOf.get(target)
+      return {
+        ...makeDagEdge(id, source, target, sameStage),
+        // 同阶段依赖用专用边组件直接连接上下卡片边缘，避免左右手柄绕行
+        ...(sameStage ? { type: 'sameStage' as const } : null),
+        selected: id === selectedEdgeId,
+      }
+    })
+  }, [edgePairs, nodes, selectedEdgeId])
 
   /** 拖动覆盖：仅被拖节点换引用（data 保持），无变化返回原数组引用（同引用 setState React 跳过重渲染） */
   const applyDrag = (prev: EditorFlowNode[]): EditorFlowNode[] => {
@@ -216,13 +225,14 @@ export function useStagedFlow() {
   /** 松手提交（列节点）：按拖放后的 x 稳定重排列序，坐标随派生归一化；无位移返回 false */
   const commitStageDrop = (nodeId: string, draggedX: number | undefined): boolean =>
     apply((m) => {
+      const layout = stageLayout(m.stages, m.nodes)
       const xs = new Map<string, number>()
-      m.stages.forEach((s, i) =>
+      m.stages.forEach((s) =>
         xs.set(
           s.id,
           s.id === nodeId
-            ? (draggedX ?? xOfStage(i))
-            : (dragPositions.current.get(s.id)?.x ?? xOfStage(i)),
+            ? (draggedX ?? layout.get(s.id)?.x ?? 0)
+            : (dragPositions.current.get(s.id)?.x ?? layout.get(s.id)?.x ?? 0),
         ),
       )
       const sorted = [...m.stages].sort((a, b) => (xs.get(a.id) ?? 0) - (xs.get(b.id) ?? 0))
@@ -241,15 +251,21 @@ export function useStagedFlow() {
   }): NodeDropResult => {
     const parentId = node.parentId
     if (!parentId) return 'escape'
-    const parentIdx = stages.findIndex((s) => s.id === parentId)
-    if (parentIdx < 0) return 'escape'
-    const absX = xOfStage(parentIdx) + node.position.x
-    const hit = stages.findIndex((_, i) => absX >= xOfStage(i) && absX < xOfStage(i) + COL_WIDTH)
+    const layout = stageLayout(stages, nodes)
+    const parentGeo = layout.get(parentId)
+    if (!parentGeo) return 'escape'
+    const absX = parentGeo.x + node.position.x
+    const hit = stages.findIndex((s) => {
+      const geo = layout.get(s.id)
+      return !!geo && absX >= geo.x && absX < geo.x + geo.width
+    })
     if (hit < 0) return 'escape'
     const target = stages[hit]
+    // 阶段列统一 y=0，节点 position 相对阶段，可直接作为列内纵向槽位
+    const localY = node.position.y
     let result: NodeDropResult = 'snap'
     apply((m) => {
-      const next = { ...m, nodes: insertNodeAtRow(m.nodes, node.id, target.id, node.position.y) }
+      const next = { ...m, nodes: insertNodeAtRow(m.nodes, node.id, target.id, localY) }
       // 方向把关：搬移后任一边 from 列序 ≥ to 列序即违例，回滚本次提交
       if (firstEdgeDirectionViolation(next.stages, next.nodes, next.edgePairs)) {
         result = 'blocked'
@@ -386,6 +402,16 @@ export function useStagedFlow() {
     }))
   }
 
+  /** 删除单个节点及其关联连线（检查器底部「删除节点」入口） */
+  const removeNode = (nodeId: string): void => {
+    apply((m) => ({
+      ...m,
+      nodes: m.nodes.filter((n) => n.id !== nodeId),
+      edgePairs: m.edgePairs.filter((e) => e.source !== nodeId && e.target !== nodeId),
+    }))
+    if (selectedId === nodeId) setSelectedId(null)
+  }
+
   /** 写死部署目标：一次性纠正全部 argocd_deploy 节点，返回纠正数量与归一化后的模型 */
   const normalizeDeployTargets = (
     fixedAppName?: string,
@@ -436,7 +462,8 @@ export function useStagedFlow() {
     redoStack.current = []
     setModel(m)
     setDirty(dirty)
-    select(null)
+    // 检查器常驻：加载完成即选中首个节点，右侧「节点」Tab 直接有内容
+    setSelectedId(m.nodes[0]?.id ?? null)
   }
 
   /** 保存成功后由外层调用：清除 dirty 标记（当前模型已是已保存状态） */
@@ -485,6 +512,7 @@ export function useStagedFlow() {
     assignToStage,
     renameNode,
     updateNode,
+    removeNode,
     normalizeDeployTargets,
     connect,
     reorderRowsByDeps,
@@ -537,6 +565,7 @@ export function useStagedFlow() {
       normalizeDeployTargets: (...args) => apiRef.current!.normalizeDeployTargets(...args),
       renameNode: (...args) => apiRef.current!.renameNode(...args),
       updateNode: (...args) => apiRef.current!.updateNode(...args),
+      removeNode: (...args) => apiRef.current!.removeNode(...args),
       connect: (...args) => apiRef.current!.connect(...args),
       reorderRowsByDeps: () => apiRef.current!.reorderRowsByDeps(),
       commitStageDrop: (...args) => apiRef.current!.commitStageDrop(...args),

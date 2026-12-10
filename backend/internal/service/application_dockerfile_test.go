@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,5 +190,72 @@ func TestSaveBuildConfigInlinePersistsNormalizedParams(t *testing.T) {
 	other, err := svc.GetBuildConfig(ctx, app.ID, otherEnv.ID)
 	if err != nil || !other.Inherited || other.DockerfileSource != model.DockerfileSourceRepo {
 		t.Fatalf("其他环境应回退应用级初始值: %+v, %v", other, err)
+	}
+}
+
+// inline 参数（0072）随环境构建配置保存：非空值落库、未知 ARG 键保存即拒
+func TestSaveBuildConfigInlineParamsPersistAndValidate(t *testing.T) {
+	db := testServiceDB(t)
+	ctx := context.Background()
+	apps := repository.NewApplicationRepository(db)
+	app := &model.Application{
+		Name:                fmt.Sprintf("ut-ilprm-%d", time.Now().UnixNano()),
+		CreatedBy:           "admin",
+		DockerfileSource:    model.DockerfileSourceRepo,
+		BuildTemplateParams: map[string]string{},
+	}
+	if err := apps.Create(ctx, app); err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&model.Application{}, "id = ?", app.ID) })
+	env := &model.Environment{Name: "ut-ilprm-env"}
+	if err := db.Create(env).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(env) })
+	svc := NewApplicationService(apps, registry.NewManager("", "", "", ""), nil, repository.NewEnvironmentRepository(db), nil, nil, nil)
+	svc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(db))
+	repo := repository.NewApplicationBuildConfigRepository(db)
+
+	// 未知 ARG 键：保存即拒（防误配静默不生效）
+	_, err := svc.SaveBuildConfig(ctx, app.ID, env.ID, SaveApplicationBuildConfig{
+		DockerfileSource: model.DockerfileSourceInline,
+		DockerfileInline: "ARG NPM_REGISTRY\nFROM alpine",
+		InlineParams:     map[string]string{"NOT_DECLARED": "x"},
+	}, "admin")
+	if err == nil || !strings.Contains(err.Error(), "未在 Dockerfile 声明") {
+		t.Fatalf("未知 ARG 键应保存即拒: %v", err)
+	}
+
+	inline := "ARG NPM_REGISTRY=https://registry.npmmirror.com\nFROM alpine\nRUN echo hi"
+	if _, err := svc.SaveBuildConfig(ctx, app.ID, env.ID, SaveApplicationBuildConfig{
+		DockerfileSource: model.DockerfileSourceInline,
+		DockerfileInline: inline,
+		InlineParams:     map[string]string{"NPM_REGISTRY": "https://npm.bitv-ex.com", "EMPTY": "  "},
+	}, "admin"); err != nil {
+		t.Fatalf("合法 inline 参数保存失败: %v", err)
+	}
+	saved, err := repo.Find(ctx, app.ID, env.ID)
+	if err != nil || saved == nil {
+		t.Fatalf("环境构建配置未落库: %v", err)
+	}
+	if saved.InlineParams["NPM_REGISTRY"] != "https://npm.bitv-ex.com" {
+		t.Fatalf("inline 参数应落库: %#v", saved.InlineParams)
+	}
+	if _, has := saved.InlineParams["EMPTY"]; has {
+		t.Fatalf("空值不应落库（空=ARG 默认值生效）: %#v", saved.InlineParams)
+	}
+
+	// Dockerfile 与参数解耦更新：改内容重存后参数仍在
+	if _, err := svc.SaveBuildConfig(ctx, app.ID, env.ID, SaveApplicationBuildConfig{
+		DockerfileSource: model.DockerfileSourceInline,
+		DockerfileInline: inline + "\nRUN echo v2",
+		InlineParams:     map[string]string{"NPM_REGISTRY": "https://npm.bitv-ex.com"},
+	}, "admin"); err != nil {
+		t.Fatalf("重存失败: %v", err)
+	}
+	saved2, err := repo.Find(ctx, app.ID, env.ID)
+	if err != nil || saved2 == nil || saved2.InlineParams["NPM_REGISTRY"] == "" {
+		t.Fatalf("重存后参数应保留: %#v, %v", saved2, err)
 	}
 }

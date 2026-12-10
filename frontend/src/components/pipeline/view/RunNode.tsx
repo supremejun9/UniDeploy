@@ -1,11 +1,11 @@
 import { createContext, useContext, memo, useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { Handle, Position } from '@xyflow/react'
 import { FileTextOutlined, LoadingOutlined, RedoOutlined } from '@ant-design/icons'
-import { Tooltip, Typography } from 'antd'
+import { Tooltip } from 'antd'
 import { NODE_STATUS_STYLE, NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
-import { dagHandleStyle, nodeCardShell, nodeIconBadge } from '../nodeCardStyle'
+import { dagHandleStyle, nodeCardShell } from '../nodeCardStyle'
 import { getNodeApproval } from '../../../api/pipelines'
-import { amber, colors, hexToRgba, rose } from '../../../theme/tokens'
+import { colors, hexToRgba } from '../../../theme/tokens'
 import type { PipelineFailureDetail, PipelineNodeRunStatus, PipelineNodeType } from '../../../types/pipeline'
 
 export interface RunNodeData extends Record<string, unknown> {
@@ -88,10 +88,10 @@ function useApprovalPending(runId: string | undefined, nodeRunId: string | undef
   return { pending, expiresAt, now }
 }
 
-/** failed 浅红高亮 / aborted 琥珀边：按状态覆盖卡片底色与投影 */
+/** failed 浅红高亮 / aborted 琥珀边：按状态覆盖卡片投影 */
 const statusAccent: Partial<Record<PipelineNodeRunStatus, string>> = {
-  failed: `0 4px 14px ${hexToRgba(colors.error, 0.12)}`,
-  aborted: `0 4px 14px ${hexToRgba(colors.warning, 0.12)}`,
+  failed: `0 0 0 3px ${hexToRgba(colors.error, 0.10)}`,
+  aborted: `0 0 0 3px ${hexToRgba(colors.warning, 0.10)}`,
 }
 
 /** 节点卡片右上角快捷操作（hover 浮现）：毛玻璃小胶囊内紧凑图标键 */
@@ -133,24 +133,25 @@ function HoverAction({
   )
 }
 
-/** 运行视图自定义节点：状态驱动配色（pending 灰 / running 蓝+转圈 / success 绿 /
- * failed 浅红高亮+ERR 原因 / skipped 降透明度灰虚线 / aborted 琥珀边）。
- * memo：配合画布层引用保持，状态推送只重渲染状态变化的节点。 */
+/**
+ * 运行视图自定义节点：横向紧凑卡片（字母徽标 + 名称/类型 + 状态胶囊 + 耗时）。
+ * 状态驱动边框色：pending 灰 / running 蓝+转圈 / success 绿 / failed 红 / skipped 虚线灰。
+ * memo：配合画布层引用保持，状态推送只重渲染状态变化的节点。
+ */
 function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selected?: boolean }) {
   const status = NODE_STATUS_STYLE[data.status] ?? NODE_STATUS_STYLE.pending
   const meta = metaOfNode(data.nodeType, data.config)
-  const Icon = meta.icon
   const summary = data.config ? nodeSummary(data.nodeType, data.config) : undefined
   const accent = statusAccent[data.status]
   const isFailed = data.status === 'failed'
   const isSkipped = data.status === 'skipped'
   const actions = useContext(RunNodeActionsContext)
+  const letter = (data.nodeName.trim()[0] ?? '?').toUpperCase()
   const errText = isFailed && data.failureDetail?.summary ? `ERR: ${data.failureDetail.summary}` : undefined
-  // 审批挂起：approval 节点 running 即视为等待人工审批（引擎内无其它 running 语义），
-  // 黄色呼吸灯 + 摘要区倒计时让“卡在哪、还剩多久”在画布上直接可读
   const approvalWaiting = data.nodeType === 'approval' && data.status === 'running'
   const { pending: approvalPending, expiresAt, now } = useApprovalPending(data.runId, id, approvalWaiting)
   const countdown = approvalPending && expiresAt ? approvalCountdownText(expiresAt, now) : null
+  const durationText = data.durationSeconds != null ? `${data.durationSeconds} 秒` : undefined
   const stop = (fn: () => void) => (e: MouseEvent) => {
     e.stopPropagation()
     fn()
@@ -160,7 +161,7 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
       data-testid="dag-run-node"
       data-status={data.status}
       data-approval-pending={approvalPending ? 'true' : undefined}
-      className={`ud-run-card${approvalPending ? ' ud-approval-pulse' : status.breathing ? ' ud-status-breathe' : ''}`}
+      className={`ud-run-card ud-dag-card${approvalPending ? ' ud-approval-pulse' : status.breathing ? ' ud-status-breathe' : ''}`}
       style={{
         position: 'relative',
         width: NODE_WIDTH,
@@ -173,82 +174,31 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
         ...(approvalPending ? { borderColor: colors.warning } : {}),
         ...(!selected && accent ? { boxShadow: accent } : {}),
         display: 'flex',
-        alignItems: 'center',
-        gap: 10,
-        padding: '0 12px',
+        flexDirection: 'column',
+        justifyContent: 'flex-start',
+        gap: 2,
+        padding: '8px 11px',
         cursor: 'pointer',
         transition: 'border-color 150ms ease, background 150ms ease, box-shadow 150ms ease',
         overflow: 'hidden',
         opacity: isSkipped ? 0.6 : 1,
       }}
     >
-      {/* 顶部状态条：一眼识别该节点当前状态色 */}
-      <span
-        data-testid="run-node-status-bar"
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 4,
-          background: status.color,
-          opacity: data.status === 'pending' ? 0.35 : 0.9,
-        }}
-      />
-      <span style={nodeIconBadge(status.color)}>
-        {status.spinning ? <LoadingOutlined spin /> : <Icon />}
-      </span>
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <Typography.Text strong ellipsis style={{ display: 'block', fontSize: 13, lineHeight: '18px' }}>
-          {data.nodeName}
-        </Typography.Text>
-        {errText ? (
-          <Typography.Text
-            ellipsis
-            style={{
-              display: 'block',
-              maxWidth: '100%',
-              width: 'fit-content',
-              fontSize: 11,
-              lineHeight: '15px',
-              padding: '0 6px',
-              borderRadius: 6,
-              color: rose[700],
-              background: 'rgba(255, 241, 242, 0.6)',
-              border: '1px solid rgba(254, 205, 211, 0.6)',
-              fontFamily: 'JetBrains Mono, SF Mono, Consolas, monospace',
-            }}
-          >
-            {errText}
-          </Typography.Text>
-        ) : countdown ? (
-          <span
-            data-testid="approval-countdown"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              width: 'fit-content',
-              maxWidth: '100%',
-              fontSize: 11,
-              lineHeight: '15px',
-              padding: '0 6px',
-              borderRadius: 6,
-              color: amber[800],
-              background: 'rgba(255, 251, 235, 0.85)',
-              border: '1px solid rgba(253, 230, 138, 0.8)',
-              fontWeight: 600,
-            }}
-          >
-            ⏳ {countdown}
-          </span>
-        ) : (
-          <Typography.Text type="secondary" ellipsis style={{ display: 'block', fontSize: 11, lineHeight: '15px' }}>
-            {summary ?? (data.durationSeconds != null ? `${data.durationSeconds} 秒` : meta.label)}
-          </Typography.Text>
-        )}
+      <div className="ud-dag-card-head">
+        <span className="ud-dag-node-badge" style={{ background: `${meta.color}14`, color: meta.color }}>
+          {status.spinning ? <LoadingOutlined spin /> : letter}
+        </span>
+        <div className="ud-dag-card-copy">
+          <strong title={data.nodeName}>{data.nodeName}</strong>
+          <small title={meta.label}>{meta.label}</small>
+        </div>
+        <span className="ud-dag-status ud-run-node-badge" data-testid="run-node-status" data-status={data.status}>{status.text}</span>
       </div>
-      <span className="ud-dag-status ud-run-node-badge">{status.text}</span>
+      <div className="ud-dag-card-meta">
+        {errText ? <span className="ud-run-card-err" data-testid="run-node-err">{errText}</span>
+          : countdown ? <span className="ud-run-card-countdown" data-testid="approval-countdown">⏳ {countdown}</span>
+            : <span>{durationText ?? summary ?? '—'}</span>}
+      </div>
       {!isSkipped && (
         <div className="ud-run-node-actions">
           <HoverAction
@@ -262,13 +212,13 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
               icon={<RedoOutlined />}
               label="重试（断点续跑）"
               color="var(--ud-text-secondary-hover)"
-              onClick={stop(actions.retryRun)}
+              onClick={stop(() => actions.retryRun())}
             />
           )}
         </div>
       )}
-      <Handle type="target" position={Position.Left} style={dagHandleStyle(status.color)} />
-      <Handle type="source" position={Position.Right} style={dagHandleStyle(status.color)} />
+      <Handle type="target" position={Position.Left} style={{ ...dagHandleStyle(status.color), opacity: 0 }} />
+      <Handle type="source" position={Position.Right} style={{ ...dagHandleStyle(status.color), opacity: 0 }} />
     </div>
   )
 }

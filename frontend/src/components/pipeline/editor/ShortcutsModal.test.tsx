@@ -14,8 +14,8 @@ describe('ShortcutsModal', () => {
     expect(screen.getByText('撤销')).toBeTruthy()
     expect(screen.getByText('重做')).toBeTruthy()
     expect(screen.getByText('删除选中节点')).toBeTruthy()
-    expect(screen.getByText('建立连线（仅限自左向右跨阶段）')).toBeTruthy()
-    expect(screen.getByText(/同列并行节点/)).toBeTruthy()
+    expect(screen.getByText('建立依赖：同阶段=串行，跨阶段仅限自左向右')).toBeTruthy()
+    expect(screen.getByText('向当前阶段追加节点；不连线即并行')).toBeTruthy()
     expect(screen.getByText('双击画布空白居中该点')).toBeTruthy()
   })
 

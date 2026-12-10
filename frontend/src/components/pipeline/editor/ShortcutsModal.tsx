@@ -6,10 +6,9 @@ const SHORTCUTS: Array<{ keys: string; desc: string }> = [
   { keys: 'Ctrl/Cmd + Shift + Z 或 Ctrl + Y', desc: '重做' },
   { keys: 'Delete / Backspace', desc: '删除选中节点' },
   { keys: '点击连线后 Delete', desc: '删除连线' },
-  { keys: '从右侧圆点拖到左侧圆点', desc: '建立连线（仅限自左向右跨阶段）' },
+  { keys: '从右侧圆点拖到左侧圆点', desc: '建立依赖：同阶段=串行，跨阶段仅限自左向右' },
+  { keys: '阶段右上「添加」', desc: '向当前阶段追加节点；不连线即并行' },
   { keys: '拖动节点到其他列', desc: '调整所属阶段（落点在列外时弹回）' },
-  { keys: '节点右侧「+」', desc: '右侧新建阶段并串行连线' },
-  { keys: '节点下方「+ 并行」', desc: '同列并行节点（共享上游）' },
   { keys: '双击阶段名', desc: '重命名阶段' },
   { keys: '拖动阶段列空白处', desc: '左右拖动调整阶段顺序' },
   { keys: '双击画布空白', desc: '双击画布空白居中该点' },
@@ -33,8 +32,9 @@ export default function ShortcutsModal({ open, onClose }: { open: boolean; onClo
               style={{
                 minWidth: 220,
                 fontSize: 12,
-                background: 'rgba(241,245,249,0.9)',
-                border: '1px solid rgba(0,0,0,0.08)',
+                // 快捷键键帽随主题取底色/边框，暗色下不再是浅色块
+                background: 'var(--ud-bg-subtle)',
+                border: '1px solid var(--ud-border)',
                 borderRadius: 6,
                 padding: '2px 8px',
               }}

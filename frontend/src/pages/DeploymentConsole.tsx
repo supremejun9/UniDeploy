@@ -67,6 +67,20 @@ const formLabelStyle: CSSProperties = {
   marginBottom: 8,
 }
 
+const requiredStyle: CSSProperties = {
+  color: ui.dangerText,
+  marginLeft: 2,
+}
+
+const missingSelectionText = (app: boolean, env: boolean, image: boolean): string => {
+  const missing = [
+    !app ? '应用' : '',
+    !env ? '目标环境' : '',
+    !image ? '镜像版本' : '',
+  ].filter(Boolean)
+  return missing.length > 0 ? `请先选择${missing.join('、')}` : ''
+}
+
 const metaGridStyle: CSSProperties = {
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
@@ -114,7 +128,6 @@ export default function DeploymentConsolePage() {
       return null
     }
   })
-  const formEdited = useRef(hasPreset)
   // 支持从构建记录页「部署」跳转预填：?application=<id>&image=<tag>
   const [applicationId, setApplicationId] = useState<string | undefined>(
     searchParams.get('application') ?? undefined,
@@ -212,7 +225,11 @@ export default function DeploymentConsolePage() {
   const deployMutation = useMutation({
     mutationFn: createDeployment,
     onSuccess: (record) => {
-      message.success('部署已发起，正在跟踪状态')
+      message.success(
+        record.status === 'pending_approval'
+          ? '已提交审批，等待审批人处理'
+          : '部署已发起，正在跟踪状态',
+      )
       setConfirmOpen(false)
       setWorkloadChange(null)
       setDeploymentId(record.id)
@@ -280,7 +297,7 @@ export default function DeploymentConsolePage() {
     },
   })
 
-  // A persisted record is the source for restoring the form, never a new deployment request.
+  // 仅记住正在跟踪的部署 id；不回填发起表单，避免打开详情后误点重复部署。
   useEffect(() => {
     const record = status?.record
     if (!record || record.id !== deploymentId) return
@@ -292,11 +309,6 @@ export default function DeploymentConsolePage() {
         /* optional resume */
       }
     }
-    if (formEdited.current) return
-    setApplicationId(record.application_id)
-    setEnvironmentId(record.environment_id)
-    setImageTag(record.image_tag)
-    setDescription(record.description ?? '')
   }, [status?.record, deploymentId, resumeKey])
 
   const awaitingApproval = status?.record.status === 'pending_approval'
@@ -310,8 +322,12 @@ export default function DeploymentConsolePage() {
   // 取消在途部署（pending_approval → rejected / approved → failed），立即释放应用×环境互斥
   const cancelMutation = useMutation({
     mutationFn: cancelDeployment,
-    onSuccess: () => {
-      message.success('部署已取消')
+    onSuccess: (record) => {
+      message.success(
+        record.status === 'rejected'
+          ? '已撤回部署申请，审批单已关闭'
+          : '已取消部署',
+      )
       refetchStatus()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -338,10 +354,19 @@ export default function DeploymentConsolePage() {
     enabled: !!selectedApp && !!targetEnvironmentId,
   })
   const imageTagOptions = useMemo(() => {
-    return (remoteTags ?? []).map((t) => ({
-      label: `${t.tag}（${dayjs(t.created_at).format('YYYY-MM-DD HH:mm')}）`,
-      value: t.tag,
-    }))
+    // 同一 Tag 可能因多环境仓库返回重复项：按 tag 去重，避免下拉出现两条相同版本
+    const seen = new Set<string>()
+    return (remoteTags ?? []).flatMap((t) => {
+      if (seen.has(t.tag)) return []
+      seen.add(t.tag)
+      const size = t.size > 0 ? ` · ${(t.size / 1024 / 1024).toFixed(1)} MB` : ''
+      return [
+        {
+          label: `${t.tag}（${dayjs(t.created_at).format('YYYY-MM-DD HH:mm')}${size}）`,
+          value: t.tag,
+        },
+      ]
+    })
   }, [remoteTags])
 
   const envOptions = (environments ?? [])
@@ -351,7 +376,6 @@ export default function DeploymentConsolePage() {
 
   const selectApplication = (id: string) => {
     if (id === applicationId) return
-    formEdited.current = true
     setApplicationId(id)
     setImageTag(undefined)
     setEnvironmentId(undefined)
@@ -413,6 +437,16 @@ export default function DeploymentConsolePage() {
   const stepIndex = !record ? 0 : record.status === 'success' ? 4 : status?.applied_at ? 2 : 1
   const deployFailed =
     record?.status === 'failed' || record?.status === 'rejected' || record?.status === 'rollback'
+  // 在途部署的异常提前告警：状态仍在进行，但 ArgoCD / 资源健康已异常，避免等到超时才发现
+  const unhealthyResources = (status?.resources ?? []).filter(
+    (r) => r.health === 'Degraded' || r.health === 'Missing',
+  )
+  const inFlightAnomaly =
+    !!record &&
+    (record.status === 'pending' || record.status === 'running') &&
+    (status?.argocd?.health === 'Degraded' ||
+      status?.argocd?.health === 'Missing' ||
+      unhealthyResources.length > 0)
 
   return (
     <div>
@@ -423,7 +457,7 @@ export default function DeploymentConsolePage() {
       <GlassCard title={<span><RocketOutlined /> 发起部署</span>}>
         <Row gutter={[16, 16]}>
           <Col xs={24} md={8}>
-            <div style={formLabelStyle}>选择应用</div>
+            <div style={formLabelStyle}>选择应用 <span style={requiredStyle}>*</span></div>
             <Select
               style={{ width: '100%' }}
               showSearch
@@ -436,43 +470,59 @@ export default function DeploymentConsolePage() {
             />
           </Col>
           <Col xs={24} md={8}>
-            <div style={formLabelStyle}>
-              镜像版本
-              <span style={{ fontSize: 11, fontWeight: 400, color: ui.textTertiary, marginLeft: 8 }}>
-                来自应用镜像仓库，按推送时间倒序
-              </span>
-            </div>
-            <Select
-              style={{ width: '100%' }}
-              placeholder={tagsLoading ? '正在拉取镜像列表…' : '选择镜像 Tag'}
-              value={imageTag}
-              onChange={(v) => {
-                formEdited.current = true
-                setImageTag(v)
-                consumePresetParams()
-              }}
-              options={imageTagOptions}
-              loading={tagsLoading}
-              notFoundContent={tagsError ? extractErrorMessage(tagsError) : '暂无可用版本'}
-            />
+            <div style={formLabelStyle}>目标环境 <span style={requiredStyle}>*</span></div>
+            <Tooltip title={!selectedApp ? '请先选择应用' : undefined}>
+              <Select
+                style={{ width: '100%' }}
+                placeholder={selectedApp ? '选择环境' : '请先选择应用'}
+                value={targetEnvironmentId}
+                disabled={!selectedApp}
+                onChange={(id) => {
+                  if (id === targetEnvironmentId) return
+                  setEnvironmentId(id)
+                  // 镜像列表按目标环境的仓库读取，旧 tag 可能在新环境不存在，切环境即清空重选
+                  setImageTag(undefined)
+                  setConfirmOpen(false)
+                }}
+                options={envOptions}
+                notFoundContent="暂无活跃环境"
+              />
+            </Tooltip>
           </Col>
           <Col xs={24} md={8}>
-            <div style={formLabelStyle}>目标环境</div>
-            <Select
-              style={{ width: '100%' }}
-              placeholder="选择环境"
-              value={targetEnvironmentId}
-              onChange={(id) => {
-                if (id === targetEnvironmentId) return
-                formEdited.current = true
-                setEnvironmentId(id)
-                // 镜像列表按目标环境的仓库读取，旧 tag 可能在新环境不存在，切环境即清空重选
-                setImageTag(undefined)
-                setConfirmOpen(false)
-              }}
-              options={envOptions}
-              notFoundContent="暂无活跃环境"
-            />
+            <div style={formLabelStyle}>
+              镜像版本 <span style={requiredStyle}>*</span>
+              <span style={{ fontSize: 11, fontWeight: 400, color: ui.textTertiary, marginLeft: 8 }}>
+                来自目标环境镜像仓库，按推送时间倒序
+              </span>
+            </div>
+            <Tooltip title={!targetEnvironmentId ? '请先选择目标环境，镜像版本依赖目标环境的仓库' : undefined}>
+              <Select
+                style={{ width: '100%' }}
+                placeholder={
+                  !selectedApp
+                    ? '请先选择应用'
+                    : !targetEnvironmentId
+                      ? '请先选择目标环境'
+                      : tagsLoading
+                        ? '正在拉取镜像列表…'
+                        : '选择镜像 Tag'
+                }
+                value={imageTag}
+                disabled={!targetEnvironmentId}
+                onChange={(v) => {
+                  setImageTag(v)
+                  consumePresetParams()
+                }}
+                options={imageTagOptions}
+                loading={tagsLoading}
+                notFoundContent={
+                  tagsError
+                    ? extractErrorMessage(tagsError)
+                    : '该环境暂无镜像版本，请先完成一次构建推送'
+                }
+              />
+            </Tooltip>
           </Col>
           <Col xs={24}>
             {selectedEnv?.require_approval && (
@@ -492,20 +542,20 @@ export default function DeploymentConsolePage() {
                 style={{ flex: 1, minWidth: 220 }}
                 placeholder="如：修复登录超时问题"
                 value={description}
-                onChange={(e) => {
-                  formEdited.current = true
-                  setDescription(e.target.value)
-                }}
+                onChange={(e) => setDescription(e.target.value)}
               />
-              <PrimaryButton
-                icon={<RocketOutlined />}
-                disabled={!canDeploy}
-                loading={deployMutation.isPending}
-                onClick={handleDeployClick}
-                style={{ flexShrink: 0 }}
-              >
-                发起部署
-              </PrimaryButton>
+              <Tooltip title={canDeploy ? undefined : missingSelectionText(!!selectedApp, !!targetEnvironmentId, !!imageTag)}>
+                <span style={{ flexShrink: 0 }}>
+                  <PrimaryButton
+                    icon={<RocketOutlined />}
+                    disabled={!canDeploy}
+                    loading={deployMutation.isPending}
+                    onClick={handleDeployClick}
+                  >
+                    发起部署
+                  </PrimaryButton>
+                </span>
+              </Tooltip>
             </div>
           </Col>
         </Row>
@@ -580,6 +630,23 @@ export default function DeploymentConsolePage() {
             />
           ) : status?.error && (
             <Alert type="warning" showIcon message={status.error} style={{ marginBottom: 16 }} />
+          )}
+          {inFlightAnomaly && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="部署仍在进行，但已检测到异常"
+              description={`${
+                status?.argocd?.health === 'Degraded' || status?.argocd?.health === 'Missing'
+                  ? `ArgoCD 健康状态为 ${status.argocd.health}；`
+                  : ''
+              }${
+                unhealthyResources.length > 0
+                  ? `${unhealthyResources.length} 个资源处于 Degraded / Missing。`
+                  : ''
+              }建议立即查看下方资源诊断或 Pod 日志，必要时取消部署。`}
+            />
           )}
           {awaitingApproval && (
             <Alert

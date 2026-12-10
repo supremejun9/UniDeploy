@@ -58,6 +58,9 @@ type PipelineService struct {
 	// gitRefsCache 分支/Tag 列表缓存（ListGitRefs 专用）：get 命中返回共享指针，
 	// 调用方只读，不得 append/修改（缓存内引用同一底层数组）
 	gitRefsCache *simpleTTLCache[*GitRefs]
+	// envs 环境仓库（可选，main 装配）：触发 DAG run 时将编排定义部署节点的
+	// env_name 解析为环境 ID 落目标环境快照（migrations/0071）
+	envs *repository.EnvironmentRepository
 	// dagEngine DAG 调度引擎（可选，main 装配）：provider=dag 的运行由此接管
 	dagEngine pipeline.Engine
 
@@ -314,6 +317,8 @@ func (s *PipelineService) ListPipelines(ctx context.Context) ([]model.Pipeline, 
 // SetGitLabRepos 注入 GitLab 仓库接入配置（可选）：读取应用源码仓分支/Tag 列表
 func (s *PipelineService) SetGitLabRepos(r *repository.GitLabRepoRepository) { s.gitlabRepos = r }
 
+func (s *PipelineService) SetEnvironments(r *repository.EnvironmentRepository) { s.envs = r }
+
 // GitRefs 应用源码仓库的分支与 Tag 列表（触发构建的 TAG 下拉数据源）
 type GitRefs struct {
 	Branches []string `json:"branches"`
@@ -482,11 +487,20 @@ func providerUnavailableMessage(providerName string) string {
 }
 
 func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
+	// 构建并发互斥：同应用同时只允许一条在途 run（pending/running，单构建与 DAG 均算）。
+	// 部署互斥（migrations/0012）只覆盖 deployment_records，拦不住构建期——两次发布
+	// 并行会在构建阶段完全并发，直到 argocd_deploy 节点才被拦，故在触发入口直接拒绝
+	if active, err := s.pipelines.FindActiveRunByApplication(ctx, pipeline.ApplicationID); err != nil {
+		return nil, err
+	} else if active != nil {
+		return nil, errx.Conflict("该应用已有进行中的构建/发布（" + active.Status + "），请等待其结束后再触发")
+	}
 	// DAG 编排流水线不走单构建引擎链路：落 run 后由调度引擎异步接管
 	if pipeline.Provider == model.PipelineProviderDAG {
 		return s.startDAGBuild(ctx, pipeline, paramOverrides, triggeredBy)
 	}
-	if _, err := s.apps.FindByID(ctx, pipeline.ApplicationID); err != nil {
+	app, err := s.apps.FindByID(ctx, pipeline.ApplicationID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -510,17 +524,22 @@ func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeli
 	}
 	now := time.Now()
 	run := &model.PipelineRun{
-		PipelineID:  pipeline.ID,
-		Status:      model.PipelineRunStatusPending,
-		Provider:    pipeline.Provider,
-		TriggeredBy: triggeredBy,
-		Parameters:  merged,
-		StartedAt:   &now,
+		PipelineID:      pipeline.ID,
+		ApplicationName: app.Name,
+		Status:          model.PipelineRunStatusPending,
+		Provider:        pipeline.Provider,
+		TriggeredBy:     triggeredBy,
+		Parameters:      merged,
+		StartedAt:       &now,
 	}
 	// 先落库（pending）再触发引擎：本地创建失败时引擎侧未被触发，
 	// 不会产生「引擎已构建但平台无记录」的构建孤儿；
 	// 触发失败时记录已存在，走下方补偿路径收敛为 failed
 	if err := s.pipelines.CreateRun(ctx, run); err != nil {
+		// 在途互斥索引兜底：并发触发越过上方预检时被 0070 部分唯一索引拦截
+		if errors.Is(err, model.ErrPipelineRunActiveConflict) {
+			return nil, errx.Conflict("该应用已有进行中的构建/发布，请等待其结束后再触发")
+		}
 		return nil, err
 	}
 	result, err := provider.TriggerBuild(ctx, pipeline, run.ID, merged, "")
@@ -585,6 +604,33 @@ func (s *PipelineService) ListRuns(ctx context.Context, filter repository.Pipeli
 	return s.pipelines.ListRuns(ctx, filter)
 }
 
+// resolveDeployEnvs 从编排定义解析目标环境 ID 集合：argocd_deploy 节点的 env_name
+// 在触发时定死为环境 ID 快照（环境改名不影响历史 run 归属）。环境仓库未装配时
+// 返回空（run 仍可经部署记录推导归属）；引用的环境不存在属编排错误，触发即拒绝
+func (s *PipelineService) resolveDeployEnvs(ctx context.Context, defs []*model.PipelineNode) (model.StringList, error) {
+	if s.envs == nil {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var ids model.StringList
+	for _, def := range defs {
+		if def.NodeType != model.NodeTypeArgoCDDeploy {
+			continue
+		}
+		name, _ := def.Config["env_name"].(string)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		env, err := s.envs.FindByName(ctx, name)
+		if err != nil {
+			return nil, errx.Validation(fmt.Sprintf("部署节点 %q 引用的环境 %q 不存在，请修正编排后再触发", def.NodeName, name))
+		}
+		ids = append(ids, env.ID)
+	}
+	return ids, nil
+}
+
 // startDAGBuild DAG 流水线触发：仅落 run（pending）后交调度引擎异步接管
 // （初始化 run_nodes 快照、拓扑并发调度、节点状态与日志落库、事件广播）。
 // 触发前预检编排合法性（无节点/成环/幽灵依赖），引擎内 BuildGraph 二次兜底；
@@ -593,7 +639,8 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 	if s.dagEngine == nil {
 		return nil, errx.ServiceUnavailable("DAG 调度引擎未就绪")
 	}
-	if _, err := s.apps.FindByID(ctx, dag.ApplicationID); err != nil {
+	app, err := s.apps.FindByID(ctx, dag.ApplicationID)
+	if err != nil {
 		return nil, err
 	}
 	defs, err := s.pipelines.FindNodesByPipeline(ctx, dag.ID)
@@ -605,6 +652,11 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 	}
 	if _, err := pipeline.BuildGraph(defs); err != nil {
 		return nil, errx.Validation("流水线编排非法: " + err.Error())
+	}
+	// 目标环境快照：触发时按编排定义定死（0071），部署执行前环境过滤即可归属 run
+	envIDs, err := s.resolveDeployEnvs(ctx, defs)
+	if err != nil {
+		return nil, err
 	}
 	// 参数基底：pipeline.variables（转字符串）+ 触发参数覆盖
 	merged := model.ParamMap{}
@@ -621,14 +673,20 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 	}
 	now := time.Now()
 	run := &model.PipelineRun{
-		PipelineID:  dag.ID,
-		Status:      model.PipelineRunStatusPending,
-		Provider:    model.PipelineProviderDAG,
-		TriggeredBy: triggeredBy,
-		Parameters:  merged,
-		StartedAt:   &now,
+		PipelineID:      dag.ID,
+		ApplicationName: app.Name,
+		Status:          model.PipelineRunStatusPending,
+		Provider:        model.PipelineProviderDAG,
+		TriggeredBy:     triggeredBy,
+		Parameters:      merged,
+		EnvironmentIDs:  envIDs,
+		StartedAt:       &now,
 	}
 	if err := s.pipelines.CreateRun(ctx, run); err != nil {
+		// 在途互斥索引兜底：并发触发越过 startBuild 预检时被 0070 部分唯一索引拦截
+		if errors.Is(err, model.ErrPipelineRunActiveConflict) {
+			return nil, errx.Conflict("该应用已有进行中的构建/发布，请等待其结束后再触发")
+		}
 		return nil, err
 	}
 	run.Pipeline = dag

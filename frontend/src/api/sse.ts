@@ -44,6 +44,8 @@ const RETRY_MAX_MS = 60000
 
 let es: EventSource | null = null
 let connecting = false
+// 连接代次：页面隐藏/恢复或退订会使仍在取票的旧请求失效，避免覆盖新连接
+let connectGeneration = 0
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let visibilityHooked = false
 let retryDelay = RETRY_BASE_MS
@@ -98,7 +100,8 @@ function streamUrl(ticket: string): string {
   return `${apiBaseUrl}/v1/events/stream?${q.toString()}`
 }
 
-function teardown() {
+function teardown(resetRetry = true) {
+  connectGeneration += 1
   if (reconnectTimer) {
     clearTimeout(reconnectTimer)
     reconnectTimer = null
@@ -108,7 +111,9 @@ function teardown() {
     es = null
   }
   connecting = false
-  retryDelay = RETRY_BASE_MS
+  // 只有主动断开（页面隐藏、退订、登出）才重置退避；
+  // 错误重连必须保留递增延迟，否则连续失败会退化成固定 3s 重试
+  if (resetRetry) retryDelay = RETRY_BASE_MS
   setConnectionStatus('disconnected')
 }
 
@@ -128,9 +133,12 @@ async function connect() {
   if (es || connecting || listeners.size === 0 || document.hidden) return
   // 未登录不连接：票据接口必 401，且会触发 client 全局登出逻辑
   if (!useAuthStore.getState().user) return
+  const generation = ++connectGeneration
   connecting = true
   try {
     const ticket = await fetchTicket()
+    // 取票期间可能已隐藏、退订、登出或发起新连接：旧代次不得再创建流
+    if (generation !== connectGeneration || document.hidden || listeners.size === 0 || !useAuthStore.getState().user) return
     const source = new EventSource(streamUrl(ticket))
     for (const name of ['deployment.updated', 'pipeline.updated']) {
       source.addEventListener(name, (e) => {
@@ -146,25 +154,30 @@ async function connect() {
         }
       })
     }
-    source.onopen = () => setConnectionStatus('connected')
+    source.onopen = () => {
+      if (es !== source) return
+      // 只有真正建连成功才复位；新建实例但尚未 open 时不能重置失败退避
+      retryDelay = RETRY_BASE_MS
+      setConnectionStatus('connected')
+    }
     source.onerror = () => {
       // 票据已消费：原生重连必然 401，关闭后换新票据重建
       if (es === source) {
-        teardown()
+        teardown(false)
         if (!document.hidden && listeners.size > 0) {
           scheduleReconnect()
         }
       }
     }
     es = source
-    retryDelay = RETRY_BASE_MS
   } catch {
     // ticket 签发失败：指数退避后重试（登录过期等场景由 client 统一处理）
-    if (!document.hidden && listeners.size > 0) {
+    if (generation === connectGeneration && !document.hidden && listeners.size > 0) {
       scheduleReconnect()
     }
   } finally {
-    connecting = false
+    // 旧请求结束不能提前解除新请求的 connecting 锁
+    if (generation === connectGeneration) connecting = false
   }
 }
 

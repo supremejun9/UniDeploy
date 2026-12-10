@@ -105,7 +105,7 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(screen.getByTestId('stage-title-部署')).toBeInTheDocument()
     const runNodes = await screen.findAllByTestId('dag-run-node')
     expect(runNodes).toHaveLength(2)
-    expect(screen.getAllByTestId('run-node-status-bar')).toHaveLength(2)
+    expect(screen.getAllByTestId('run-node-status')).toHaveLength(2)
     // 只读：编辑器交互入口不渲染
     expect(screen.queryByTestId('stage-add-构建')).toBeNull()
     expect(screen.queryByTestId('stage-delete-构建')).toBeNull()
@@ -236,7 +236,9 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     show()
     const alert = await screen.findByTestId('retry-alert')
     expect(alert.textContent).toContain('断点续跑')
-    expect(alert.contains(screen.getByTestId('run-retry'))).toBe(true)
+    // 重试主操作位于顶部栏，提示条只保留说明
+    expect(screen.getByTestId('run-retry')).toBeInTheDocument()
+    expect(alert.contains(screen.getByTestId('run-retry'))).toBe(false)
   })
 
   it('终态运行（success）不渲染取消/重试按钮', async () => {
@@ -263,7 +265,7 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(within(screen.getByTestId('run-inspector')).getByRole('heading', { name: 'build-1' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('run-open-node-log'))
-    expect(await screen.findByRole('dialog', { name: /节点日志 · build-1/ })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: /节点日志 · build-1/ })).toBeInTheDocument()
   })
 
   it('首屏定位失败但不打开日志；手动定位可清除遮挡失败节点的搜索词', async () => {
@@ -295,7 +297,8 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'run-1' } })
     changeRun('run-2')
     expect(await screen.findByTestId('dag-outline-shared-node-id')).toHaveTextContent('run-2')
-    expect(screen.getByTestId('dag-outline-shared-node-id')).toHaveAttribute('aria-pressed', 'false')
+    // 切换运行后默认选中首个节点，检查器常驻有内容
+    expect(screen.getByTestId('dag-outline-shared-node-id')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('searchbox')).toHaveValue('')
     act(() => sseListeners.forEach((fn) => fn({ run_id: 'run-1', topic: 'pipeline.node_status', node_run_id: 'shared-node-id', status: 'failed' })))
     expect(screen.getByTestId('dag-outline-shared-node-id')).toHaveAttribute('data-status', 'running')
@@ -323,17 +326,37 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     expect(screen.queryByTestId('run-timeline')).toBeNull()
   })
 
-  it('运行视图提供查看编排入口并回传 pipeline_id', async () => {
+  it('运行视图提供查看编排入口并回传 pipeline_id 与来源应用/环境', async () => {
     vi.mocked(getPipelineRunStatus).mockResolvedValue({
       ...runRow('running'),
       pipeline_id: 'pl-77',
+      application_name: 'demo-app',
     } as PipelineRun)
-    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ id: 'rn-1', status: 'success', node_name: 'build-1' })])
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-1', status: 'success', node_name: 'build-1' }),
+      view({ id: 'rn-deploy', node_name: 'deploy-1', node_type: 'argocd_deploy', status: 'success',
+        config_snapshot: { app_name: 'demo-app', env_name: 'uat' } }),
+    ])
     const onOpenEditor = vi.fn()
     show({ onOpenEditor })
     expect(await screen.findByTestId('open-editor')).toBeTruthy()
     fireEvent.click(screen.getByTestId('open-editor'))
-    expect(onOpenEditor).toHaveBeenCalledWith('pl-77')
+    expect(onOpenEditor).toHaveBeenCalledWith('pl-77', { appName: 'demo-app', envName: 'uat' })
+  })
+
+  it('日志 Dock 打开时跟随大纲选中的节点', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([
+      view({ id: 'rn-1', node_name: 'clone-1', node_type: 'git_clone', status: 'success' }),
+      view({ id: 'rn-2', node_name: 'build-1', status: 'success' }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-run-node')
+    // 打开 clone-1 的日志 Dock
+    fireEvent.click(await screen.findByTestId('run-open-node-log'))
+    expect(await screen.findByTestId('node-log-dock')).toHaveAttribute('aria-label', expect.stringContaining('clone-1'))
+    // 大纲切换到 build-1：Dock 内容跟随，不再停留在 clone-1
+    fireEvent.click(screen.getByTestId('dag-outline-rn-2'))
+    expect(await screen.findByTestId('node-log-dock')).toHaveAttribute('aria-label', expect.stringContaining('build-1'))
   })
 
   it('HUD Commit 胶囊：git_clone 节点产出 GIT_COMMIT 时展示短哈希', async () => {
