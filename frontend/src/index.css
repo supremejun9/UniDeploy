@@ -1032,6 +1032,7 @@ html[data-density='comfortable'] body {
 .ud-env-seg {
   display: inline-flex;
   gap: 4px;
+  border: 1px solid var(--ud-border);
   background: var(--ud-bg-subtle);
   border-radius: 10px;
   padding: 3px;
@@ -1041,7 +1042,7 @@ html[data-density='comfortable'] body {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  border: 1px solid var(--ud-border);
+  border: 1px solid transparent;
   background: transparent;
   border-radius: 8px;
   padding: 7px 16px;
@@ -1056,9 +1057,9 @@ html[data-density='comfortable'] body {
 }
 
 .ud-env-seg-item:hover:not(.is-active) {
-  background: color-mix(in srgb, var(--ud-text-primary) 5%, transparent);
-  border-color: color-mix(in srgb, var(--ud-primary) 40%, var(--ud-border));
+  background: var(--ud-glass-bg);
   color: var(--ud-text-secondary-hover);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ud-text-primary) 8%, transparent);
 }
 
 .ud-env-seg-item.is-active {
@@ -2362,7 +2363,7 @@ html[data-density='comfortable'] body {
   color: var(--ud-primary);
 }
 
-/* ---- 应用详情：区块选项卡按钮化（描边 chip，选中主色柔底描边） ---- */
+/* ---- 应用详情：区块选项卡分段控件（浅灰容器 + 选中白底浮起，替代散装透明 chip） ---- */
 .ud-detail-tabbar {
   display: flex;
   align-items: center;
@@ -2376,9 +2377,13 @@ html[data-density='comfortable'] body {
 .ud-detail-tabbar::-webkit-scrollbar { display: none; }
 
 .ud-detail-tabgroup {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--ud-border);
+  border-radius: 10px;
+  background: var(--ud-bg-subtle);
   min-width: 0;
 }
 
@@ -2388,9 +2393,9 @@ html[data-density='comfortable'] body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
-  border: 1px solid var(--ud-border);
-  border-radius: 8px;
+  padding: 5px 13px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
   color: var(--ud-text-secondary);
   font-size: 13px;
@@ -2400,11 +2405,12 @@ html[data-density='comfortable'] body {
   transition:
     background var(--ud-dur-fast) var(--ud-easing),
     border-color var(--ud-dur-fast) var(--ud-easing),
-    color var(--ud-dur-fast) var(--ud-easing);
+    color var(--ud-dur-fast) var(--ud-easing),
+    box-shadow var(--ud-dur-fast) var(--ud-easing);
 }
 
-.ud-detail-tab:hover {
-  border-color: color-mix(in srgb, var(--ud-primary) 40%, var(--ud-border));
+.ud-detail-tab:hover:not(.is-active) {
+  background: color-mix(in srgb, var(--ud-glass-bg) 70%, transparent);
   color: var(--ud-primary);
 }
 
@@ -2414,29 +2420,26 @@ html[data-density='comfortable'] body {
 }
 
 .ud-detail-tab.is-active {
-  background: color-mix(in srgb, var(--ud-primary) 8%, var(--ud-glass-bg));
-  border-color: color-mix(in srgb, var(--ud-primary) 45%, transparent);
+  background: var(--ud-glass-bg);
+  border-color: var(--ud-border);
   color: var(--ud-primary);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ud-text-primary) 10%, transparent);
 }
 
 .ud-detail-tab.is-shared {
   padding: 4px 10px;
   font-size: 12.5px;
-  border-color: var(--ud-border-soft);
   color: var(--ud-text-tertiary);
 }
 
-.ud-detail-tab.is-shared:hover {
-  border-color: color-mix(in srgb, var(--ud-primary) 40%, var(--ud-border));
+.ud-detail-tab.is-shared:hover:not(.is-active) {
   color: var(--ud-primary);
 }
 
 .ud-detail-tab.is-shared.is-active {
-  background: color-mix(in srgb, var(--ud-primary) 8%, var(--ud-glass-bg));
-  border-color: color-mix(in srgb, var(--ud-primary) 45%, transparent);
   color: var(--ud-primary);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 /* ---- 新建应用分步向导（Modal 内嵌） ---- */
