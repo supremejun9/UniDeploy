@@ -1,7 +1,7 @@
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Space, message } from 'antd'
-import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CloseCircleFilled, ReloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import {
   getPipelineRunLogs,
@@ -111,23 +111,27 @@ export default function BuildDetailPage() {
       )}
 
       {detail && (
-        <Alert
-          type="error"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message={detail.summary || '构建失败'}
-          description={
-            <Space direction="vertical" size={2}>
-              <span>失败阶段：{detail.stage}</span>
+        <div className="ud-build-failure" role="alert">
+          <CloseCircleFilled />
+          <div className="ud-build-failure-body">
+            <div className="ud-build-failure-summary" title={detail.summary || '构建失败'}>
+              {detail.summary || '构建失败'}
+            </div>
+            <div className="ud-build-failure-meta">
+              {detail.stage && <span>失败阶段：{detail.stage}</span>}
               <span>
-                原因来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
+                来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
                 {detail.upstream_status ? `（HTTP ${detail.upstream_status}）` : ''}
                 {detail.method && detail.path ? ` · ${detail.method} ${detail.path}` : ''}
               </span>
-              {detail.suggestion && <span>建议：{detail.suggestion}</span>}
-            </Space>
-          }
-        />
+            </div>
+            {detail.suggestion && (
+              <div className="ud-build-failure-tip" title={detail.suggestion}>
+                建议：{detail.suggestion}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       <div className="ud-build-detail">

@@ -2802,6 +2802,59 @@ html[data-density='comfortable'] body {
   font-weight: 400;
 }
 
+/* 构建失败条：紧凑三行（摘要省略 + 元信息一行 + 建议单行省略悬停看全文） */
+.ud-build-failure {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--ud-error) 35%, var(--ud-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ud-error) 5%, var(--ud-glass-bg));
+}
+
+.ud-build-failure > .anticon {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 3px;
+  color: var(--ud-error);
+  font-size: 14px;
+}
+
+.ud-build-failure-body {
+  flex: 1;
+  min-inline-size: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.ud-build-failure-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ud-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ud-build-failure-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  color: var(--ud-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ud-build-failure-tip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ud-text-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 @media (max-width: 991.98px) {
   .ud-build-detail { grid-template-columns: 1fr; }
 }
