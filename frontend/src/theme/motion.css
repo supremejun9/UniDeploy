@@ -586,6 +586,7 @@
 /* 侧栏底部折叠栏：细上分隔 + 全宽文字按钮，折叠后居中图标 */
 .ud-sider-foot {
   flex: none;
+  margin-top: auto;
   padding: 10px 12px;
   border-top: 1px solid var(--ud-bg-subtle);
 }
@@ -609,16 +610,16 @@
   padding-inline: 0;
 }
 .ud-sider.ant-menu .ant-menu-item {
-  /* 原型：px-3 py-2.5（≈40px）rounded-lg，text-sm medium，gap-3 图标 16px */
-  height: 40px;
-  line-height: 40px;
-  margin-block: 4px;
-  font-size: 14px;
-  font-weight: 500;
-  border-radius: 8px;
+  /* 对齐预览方案：px-3 py-2 rounded-lg，13px 常规字重，图标 15px */
+  height: 37px;
+  line-height: 37px;
+  margin-block: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  border-radius: 7px;
 }
 .ud-sider.ant-menu .ant-menu-item .anticon {
-  font-size: 16px;
+  font-size: 15px;
 }
 .ud-sider.ant-menu .ant-menu-item-selected {
   /* 选中态：淡品牌底 + 左侧 2px 品牌蓝条 + 文字加深，双信号便于快速定位当前页 */
@@ -1177,6 +1178,14 @@
   font-size: 18px;
   line-height: 26px;
   font-weight: 700;
+}
+
+.ud-page-eyebrow {
+  font-size: 10.5px;
+  letter-spacing: .16em;
+  color: var(--ud-text-tertiary);
+  font-weight: 600;
+  margin-block-end: 4px;
 }
 
 .ud-page-header-copy p {

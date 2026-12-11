@@ -9,7 +9,7 @@ import {
   InfoCircleOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
-import { Button, Segmented, Skeleton, Switch } from 'antd'
+import { Button, Segmented, Skeleton } from 'antd'
 import dayjs from 'dayjs'
 import {
   getDashboardActivity,
@@ -66,10 +66,10 @@ const TREND_DAYS = 14
 // ============================================================
 export default function DashboardPage() {
   const navigate = useNavigate()
-  const [autoRefresh, setAutoRefresh] = useState(true)
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
-  const poll: { refetchInterval: number | false } = { refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false }
+  // 自动刷新常开（60s 兜底轮询）；页头动作区按原型仅保留 刷新 + 新建部署
+  const poll: { refetchInterval: number | false } = { refetchInterval: POLL_FALLBACK_MS }
 
   const overviewQuery = useQuery({ queryKey: ['dashboard-overview'], queryFn: getDashboardOverview, ...poll })
   const trendsQuery = useQuery({
@@ -151,20 +151,11 @@ export default function DashboardPage() {
   return (
     <div className="ud-dashboard">
       <PageHeader
+        eyebrow="DELIVERY OVERVIEW"
         title="运营仪表盘"
         subtitle="交付健康、待办与今日节奏"
         extra={
           <div className="ud-dashboard-refresh">
-            <span className="ud-chip-live">
-              <span className="ud-chip-live-dot" />
-              实时同步 · {POLL_FALLBACK_MS / 1000}s 兜底
-            </span>
-            <Switch
-              size="small"
-              aria-label="自动刷新"
-              checked={autoRefresh}
-              onChange={setAutoRefresh}
-            />
             <Button
               aria-label="刷新仪表盘"
               icon={<ReloadOutlined />}
@@ -174,6 +165,7 @@ export default function DashboardPage() {
             >
               刷新
             </Button>
+            <Button type="primary" onClick={() => navigate('/deployments')}>+ 新建部署</Button>
           </div>
         }
       />
@@ -205,7 +197,7 @@ export default function DashboardPage() {
             <Reveal delay={120} className="ud-dash-span8">
               <GlassCard
                 title={<PanelTitle>交付趋势</PanelTitle>}
-                extra={<TrendLegend dora={doraQuery.data} />}
+                extra={<TrendLegend />}
               >
                 <TrendCard trendsQuery={trendsQuery} dora={doraQuery.data} />
               </GlassCard>
@@ -378,30 +370,22 @@ function StatLine({
     return d >= 0 ? `较昨日 +${d}` : `较昨日 ${d}`
   }
   return (
-    <div className="ud-dstat">
-      <div className="ud-dstat-item">
-        <span className="ud-dstat-lb">今日构建</span>
-        <span className="ud-dstat-val">{overview ? overview.total_builds_today : '--'}</span>
-        <span className="ud-dstat-dlt">{deltaText(buildDelta)}</span>
+    <div className="ud-statline">
+      <div>
+        <b>{overview ? overview.total_builds_today : '--'}</b>今日构建
+        <em>{deltaText(buildDelta)}</em>
       </div>
-      <div className="ud-dstat-item">
-        <span className="ud-dstat-lb">今日部署</span>
-        <span className="ud-dstat-val">{overview ? overview.total_deployments_today : '--'}</span>
-        <span className="ud-dstat-dlt">{deltaText(deployDelta)}</span>
+      <div>
+        <b>{overview ? overview.total_deployments_today : '--'}</b>今日部署
+        <em>{deltaText(deployDelta)}</em>
       </div>
-      <div className="ud-dstat-item">
-        <span className="ud-dstat-lb">平均构建</span>
-        <span className="ud-dstat-val">
-          {overview?.avg_build_duration != null ? formatDuration(overview.avg_build_duration) : '--'}
-        </span>
-        <span className="ud-dstat-dlt">近 30 天</span>
+      <div>
+        <b>{overview?.avg_build_duration != null ? formatDuration(overview.avg_build_duration) : '--'}</b>平均构建
+        <em>近 30 天</em>
       </div>
-      <div className="ud-dstat-item">
-        <span className="ud-dstat-lb">进行中</span>
-        <span className="ud-dstat-val ud-dstat-live">
-          {runningCount != null ? runningCount : '--'}
-        </span>
-        <span className="ud-dstat-dlt">部署实时</span>
+      <div>
+        <b className="is-ok">{runningCount != null ? runningCount : '--'}</b>进行中
+        <em>部署实时</em>
       </div>
     </div>
   )
@@ -444,17 +428,8 @@ function dimTone(v: number): 'ok' | 'warn' | 'bad' {
 }
 
 function HealthExtra({ health }: { health?: DashboardHealth }) {
-  if (!health) return <span className="ud-panel-note">近 30 天</span>
-  let delta: string | undefined
-  if (health.score != null && health.prev_score != null) {
-    const d = Math.round((health.score - health.prev_score) * 10) / 10
-    delta = d >= 0 ? `较上一周期 +${d}` : `较上一周期 ${d}`
-  }
-  return (
-    <span className="ud-panel-note">
-      近 30 天{delta ? ` · ${delta}` : ''}
-    </span>
-  )
+  void health
+  return <span className="ud-panel-note">近 30 天 · 综合 4 个维度</span>
 }
 
 function HealthPanel({ query, loading }: { query: { data?: DashboardHealth; isError: boolean }; loading: boolean }) {
@@ -474,80 +449,75 @@ function HealthPanel({ query, loading }: { query: { data?: DashboardHealth; isEr
     : `${weakest.label}偏低${weakest.detail ? `（${weakest.detail}）` : ''}，建议先处理该项再安排发布`
   const noteTone = allClean ? 'clean' : 'warn'
 
-  // 环形仪表： circumference = 2πr，r=40
+  // 环形仪表： circumference = 2πr，r=40；描边固定绿→蓝渐变（原型拍板，不随评级变色）
   const C = 2 * Math.PI * 40
   const ratio = health.score == null ? 0 : Math.min(100, Math.max(0, health.score)) / 100
-  const strokeColor =
-    health.score == null
-      ? 'var(--ud-text-tertiary)'
-      : health.score >= 90
-        ? 'var(--ud-success)'
-        : health.score >= 75
-          ? 'var(--ud-primary)'
-          : health.score >= 60
-            ? 'var(--ud-warning)'
-            : 'var(--ud-error)'
+  let delta: { text: string; tone: 'ok' | 'bad' } | null = null
+  if (health.score != null && health.prev_score != null) {
+    const d = Math.round((health.score - health.prev_score) * 10) / 10
+    delta = { text: d >= 0 ? `+${d}` : `${d}`, tone: d >= 0 ? 'ok' : 'bad' }
+  }
 
   return (
     <div className="ud-health">
-      <div className="ud-health-head">
-        <div className="ud-health-gauge" role="img" aria-label={`交付健康分 ${health.score ?? '无样本'}，评级 ${health.grade || '无'}`}>
-          <svg viewBox="0 0 100 100">
-            <defs>
-              <linearGradient id="ud-health-grad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="var(--ud-primary)" />
-                <stop offset="100%" stopColor="var(--ud-success)" />
-              </linearGradient>
-            </defs>
-            <circle className="ud-health-track" cx="50" cy="50" r="40" />
-            <circle
-              className="ud-health-arc"
-              cx="50"
-              cy="50"
-              r="40"
-              stroke={strokeColor}
-              strokeDasharray={`${C * ratio} ${C}`}
-            />
-          </svg>
-          <div className="ud-health-gauge-inner">
-            <span className="ud-health-score">
-              {health.score != null ? Math.round(health.score) : '—'}
-            </span>
-            <span className="ud-health-total">/ 100</span>
+      <div className="ud-health-body">
+        <div className="ud-health-scorecol">
+          <div className="ud-health-gauge" role="img" aria-label={`交付健康分 ${health.score ?? '无样本'}，评级 ${health.grade || '无'}`}>
+            <svg viewBox="0 0 100 100">
+              <defs>
+                <linearGradient id="ud-health-grad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stopColor="var(--ud-success)" />
+                  <stop offset="100%" stopColor="var(--ud-primary)" />
+                </linearGradient>
+              </defs>
+              <circle className="ud-health-track" cx="50" cy="50" r="40" />
+              <circle
+                className="ud-health-arc"
+                cx="50"
+                cy="50"
+                r="40"
+                stroke={health.score == null ? 'var(--ud-border-strong)' : 'url(#ud-health-grad)'}
+                strokeDasharray={`${C * ratio} ${C}`}
+              />
+            </svg>
+            <div className="ud-health-gauge-inner">
+              <span className="ud-health-score">
+                {health.score != null ? Math.round(health.score) : '—'}
+              </span>
+              <span className="ud-health-total">/ 100</span>
+            </div>
           </div>
-        </div>
-        <div className="ud-health-side">
           {health.grade ? (
             <span className={`ud-grade-pill ud-grade-${gradeTone(health.grade)}`}>{health.grade}</span>
           ) : (
             <span className="ud-grade-pill ud-grade-none">无样本</span>
           )}
-          <p className="ud-health-side-note">
-            {health.score == null
-              ? '近 30 天暂无交付数据，完成首次构建或部署后自动生成'
-              : '四维加权合成：构建稳定性 / 部署成功率 / 审批时效 / GitOps 一致性'}
-          </p>
+          {delta && (
+            <small className={`ud-health-delta is-${delta.tone}`}>较上一周期 <b>{delta.text}</b></small>
+          )}
         </div>
+        <ul className="ud-health-dims">
+          {dims.map((d) => (
+            <li key={d.key} className="ud-health-dim">
+              <div className="ud-health-dim-l">
+                <span className="ud-health-dim-lb" title={d.detail}>
+                  {d.label}
+                  {d.detail ? <em className="ud-health-dim-detail">{d.detail}</em> : null}
+                </span>
+                <b className="ud-health-dim-val">
+                  {d.value != null ? `${Math.round(d.value)}%` : '—'}
+                </b>
+              </div>
+              <span className="ud-health-dim-track">
+                <i
+                  className={`ud-health-dim-bar is-${d.value == null ? 'none' : dimTone(d.value)}`}
+                  style={{ width: `${d.value == null ? 0 : Math.min(100, Math.max(4, d.value))}%` }}
+                />
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
-      <ul className="ud-health-dims">
-        {dims.map((d) => (
-          <li key={d.key} className="ud-health-dim">
-            <span className="ud-health-dim-lb" title={d.detail}>
-              {d.label}
-              {d.detail ? <em className="ud-health-dim-detail">{d.detail}</em> : null}
-            </span>
-            <span className="ud-health-dim-track">
-              <i
-                className={`ud-health-dim-bar is-${d.value == null ? 'none' : dimTone(d.value)}`}
-                style={{ width: `${d.value == null ? 0 : Math.min(100, Math.max(4, d.value))}%` }}
-              />
-            </span>
-            <span className="ud-health-dim-val">
-              {d.value != null ? `${Math.round(d.value)}%` : '—'}
-            </span>
-          </li>
-        ))}
-      </ul>
       <div className={`ud-health-note is-${noteTone}`}>
         {allClean ? <CheckCircleOutlined /> : <InfoCircleOutlined />}
         <span>{note}</span>
@@ -559,9 +529,15 @@ function HealthPanel({ query, loading }: { query: { data?: DashboardHealth; isEr
 // ============================================================
 // 交付趋势：14 天细柱（部署/构建）+ 失败散点（DORA daily），支持 每日/每周
 // ============================================================
-function TrendLegend({ dora }: { dora?: DoraSummary }) {
-  const totalFail = (dora?.daily ?? []).reduce((acc, d) => acc + d.failures, 0)
-  return <span className="ud-panel-note">14 天 · 失败 {totalFail} 次</span>
+function TrendLegend() {
+  // 原型拍板：图例在卡头右侧，构建=蓝 / 部署=绿 / 失败=红点
+  return (
+    <span className="ud-trend-legend">
+      <span><i className="is-build" />构建</span>
+      <span><i className="is-deploy" />部署</span>
+      <span><i className="is-fail" />失败</span>
+    </span>
+  )
 }
 
 function aggregateWeekly(points: TrendPoint[]): TrendPoint[] {
@@ -617,26 +593,28 @@ function TrendCard({
     const builds = data?.builds ?? []
     const depSeries = grain === 'weekly' ? aggregateWeekly(deployments) : deployments
     const bldSeries = grain === 'weekly' ? aggregateWeekly(builds) : builds
-    const labels = depSeries.map((p) => dayjs(p.date).format('MM-DD'))
-    const maxBar = Math.max(1, ...depSeries.map((p) => p.count), ...bldSeries.map((p) => p.count))
-    const failPoints = depSeries
-      .map((p, i) => {
-        const f = failuresByDate.get(p.date) ?? 0
-        return f > 0 ? [i, p.count + maxBar * 0.12 + 0.3] as [number, number] : null
+    // x 轴取部署/构建日期的并集：失败可能发生在只有构建、没有部署的日期，
+    // 只按部署日期建轴会丢失败红点
+    const dateSet = new Set<string>([...depSeries.map((p) => p.date), ...bldSeries.map((p) => p.date)])
+    const dates = [...dateSet].sort((a, b) => (a < b ? -1 : 1))
+    const depByDate = new Map(depSeries.map((p) => [p.date, p.count]))
+    const bldByDate = new Map(bldSeries.map((p) => [p.date, p.count]))
+    const labels = dates.map((d) => dayjs(d).format('MM-DD'))
+    const depCounts = dates.map((d) => depByDate.get(d) ?? 0)
+    const bldCounts = dates.map((d) => bldByDate.get(d) ?? 0)
+    const maxBar = Math.max(1, ...depCounts, ...bldCounts)
+    const failPoints = dates
+      .map((d, i) => {
+        const f = failuresByDate.get(d) ?? 0
+        const top = Math.max(depCounts[i], bldCounts[i])
+        return f > 0 ? [i, top + maxBar * 0.12 + 0.3] as [number, number] : null
       })
       .filter((v): v is [number, number] => v != null)
 
     chartIns.current.setOption({
       animation: false,
-      grid: { left: 36, right: 12, top: 16, bottom: 48 },
+      grid: { left: 36, right: 12, top: 16, bottom: 24 },
       tooltip: { trigger: 'axis' },
-      legend: {
-        bottom: 0,
-        left: 'center',
-        itemWidth: 10,
-        itemHeight: 10,
-        textStyle: { color: palette.legendText, fontSize: 11 },
-      },
       xAxis: {
         type: 'category',
         data: labels,
@@ -652,16 +630,16 @@ function TrendCard({
       },
       series: [
         {
-          name: '部署',
+          name: '构建',
           type: 'bar',
-          data: depSeries.map((p) => p.count),
+          data: bldCounts,
           barWidth: grain === 'weekly' ? 18 : 13,
           itemStyle: { color: palette.series[0], borderRadius: [3, 3, 0, 0] },
         },
         {
-          name: '构建',
+          name: '部署',
           type: 'bar',
-          data: bldSeries.map((p) => p.count),
+          data: depCounts,
           barWidth: grain === 'weekly' ? 18 : 13,
           itemStyle: { color: palette.series[1], borderRadius: [3, 3, 0, 0] },
         },
@@ -678,6 +656,9 @@ function TrendCard({
   }, [data, grain, theme, palette, failuresByDate])
 
   const empty = !data || (data.deployments.length === 0 && data.builds.length === 0)
+  const sumB = (data?.builds ?? []).reduce((a, p) => a + p.count, 0)
+  const sumD = (data?.deployments ?? []).reduce((a, p) => a + p.count, 0)
+  const sumF = (dora?.daily ?? []).reduce((a, d) => a + d.failures, 0)
   return (
     <div className="ud-trend-chart">
       <div className="ud-trend-toolbar">
@@ -690,6 +671,7 @@ function TrendCard({
             { label: '每周', value: 'weekly' },
           ]}
         />
+        <span className="ud-panel-note">构建 {sumB} · 部署 {sumD} · 失败 {sumF}</span>
       </div>
       <div ref={chartRef} style={{ width: '100%', flex: 1, minHeight: 220 }} />
       {empty && (
@@ -789,11 +771,14 @@ function buildQueue(
 }
 
 function QueueExtra({ queue }: { queue: QueueItem[] }) {
-  const hot = queue.filter((q) => q.hot).length
+  const hot = queue.filter((q) => q.hot).reduce((a, q) => a + q.count, 0)
   if (queue.length === 0) return <span className="ud-panel-note">全部清空</span>
   return (
-    <span className="ud-panel-note">
-      {queue.length} 项{hot > 0 ? ` · ${hot} 项紧急` : ''}
+    <span className="ud-queue-extra">
+      <span className="ud-panel-note">{queue.reduce((a, q) => a + q.count, 0)} 项</span>
+      {hot > 0 && (
+        <span className="ud-queue-hotpill"><i className="ud-queue-hotdot" />{hot} 项紧急</span>
+      )}
     </span>
   )
 }
@@ -811,8 +796,12 @@ function QueueCard({ queue, onNavigate }: { queue: QueueItem[]; onNavigate: (to:
     <ul className="ud-queue">
       {queue.map((q) => (
         <li key={q.key}>
-          <button type="button" className="ud-queue-item" onClick={() => onNavigate(q.to)}>
-            <span className={`ud-queue-dot${q.hot ? ' is-hot' : ''}`} aria-hidden="true" />
+          <button
+            type="button"
+            className={`ud-queue-item${q.hot ? ' is-hot' : ''}`}
+            onClick={() => onNavigate(q.to)}
+          >
+            <i className="ud-queue-bar" aria-hidden="true" />
             <span className="ud-queue-copy">
               <span className="ud-queue-title">
                 {q.title}
@@ -821,10 +810,17 @@ function QueueCard({ queue, onNavigate }: { queue: QueueItem[]; onNavigate: (to:
               <span className="ud-queue-sub">{q.sub}</span>
             </span>
             <span className="ud-queue-count">{q.count}</span>
+            <span className="ud-queue-go" aria-hidden="true">›</span>
           </button>
         </li>
       ))}
-      <li className="ud-queue-foot">按优先级排序，处理后自动消失</li>
+      <li className="ud-queue-foot">
+        按优先级排序，处理后自动消失
+        <span className="ud-queue-foot-sp" />
+        <a className="ud-panel-extra" onClick={() => onNavigate('/deployments/pending-approvals')}>
+          全部处理 →
+        </a>
+      </li>
     </ul>
   )
 }
@@ -852,37 +848,43 @@ function EnvMatrix({
       <div className="ud-envmat-head" aria-hidden="true">
         <span>环境</span>
         <span>Pods</span>
-        <span>近 24h 成功率</span>
-        {syncVisible && <span>GitOps</span>}
+        <span>成功率</span>
+        {syncVisible && <span>同步</span>}
       </div>
-      {envs.map((e) => (
-        <div key={e.environment} className="ud-envmat-row">
-          <span className="ud-envmat-name">
-            <i
-              className={`ud-envmat-dot is-${e.cluster_status === 'healthy' ? 'ok' : 'bad'}`}
-              aria-hidden="true"
-            />
-            {e.environment}
-          </span>
-          <span className="ud-envmat-num">{e.total_pods}</span>
-          <span className="ud-envmat-rate">
-            <i
-              className="ud-envmat-bar"
-              style={{
-                width: `${e.deployment_success_rate == null ? 0 : Math.min(100, e.deployment_success_rate)}%`,
-              }}
-            />
-            <em>
-              {e.deployment_success_rate != null ? `${Math.round(e.deployment_success_rate)}%` : '—'}
-            </em>
-          </span>
-          {syncVisible && (
-            <span className={`ud-sync-pill ${driftEnvs.has(e.environment) ? 'is-drift' : 'is-sync'}`}>
-              {driftEnvs.has(e.environment) ? '待同步' : '已同步'}
+      {envs.map((e) => {
+        const ok = e.cluster_status === 'healthy'
+        return (
+          <div key={e.environment} className="ud-envmat-row">
+            <span className="ud-envmat-name">
+              <span className={`ud-envmat-pill is-${ok ? 'ok' : 'bad'}`}>
+                <i aria-hidden="true" />{ok ? '健康' : '异常'}
+              </span>
+              <span className="ud-envmat-envname">{e.environment}</span>
             </span>
-          )}
-        </div>
-      ))}
+            <span className="ud-envmat-num">
+              {e.total_pods} <small>Pods</small>
+            </span>
+            <span className="ud-envmat-rate">
+              <span className="ud-envmat-track">
+                <i
+                  className="ud-envmat-bar"
+                  style={{
+                    width: `${e.deployment_success_rate == null ? 0 : Math.min(100, e.deployment_success_rate)}%`,
+                  }}
+                />
+              </span>
+              <em>
+                {e.deployment_success_rate != null ? `${Math.round(e.deployment_success_rate)}%` : '—'}
+              </em>
+            </span>
+            {syncVisible && (
+              <span className={`ud-sync-pill ${driftEnvs.has(e.environment) ? 'is-drift' : 'is-sync'}`}>
+                {driftEnvs.has(e.environment) ? '待同步' : '已同步'}
+              </span>
+            )}
+          </div>
+        )
+      })}
       <div className="ud-envmat-foot">成功率口径：近 24 小时部署，无部署显示 —</div>
     </div>
   )
@@ -910,13 +912,17 @@ function FailurePanel({ query }: { query: { data?: FailureReasonsResult; isLoadi
       <ul>
         {result.items.map((it) => (
           <li key={it.reason} className="ud-faildist-item">
-            <span className="ud-faildist-reason" title={it.reason}>
-              {it.reason}
+            <span className="ud-faildist-l">
+              <span className="ud-faildist-reason" title={it.reason}>
+                {it.reason}
+              </span>
+              <span className="ud-faildist-track">
+                <i style={{ width: `${Math.max(6, (it.count / max) * 100)}%` }} />
+              </span>
             </span>
-            <span className="ud-faildist-track">
-              <i style={{ width: `${Math.max(6, (it.count / max) * 100)}%` }} />
+            <span className="ud-faildist-count">
+              {it.count} <small>次</small>
             </span>
-            <span className="ud-faildist-count">{it.count}</span>
           </li>
         ))}
       </ul>
@@ -928,15 +934,24 @@ function FailurePanel({ query }: { query: { data?: FailureReasonsResult; isLoadi
 // 发布时段热力图：4h × 星期分桶（UTC 口径与趋势图一致）
 // ============================================================
 const DOW_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'] // 列序：周一为首
-const BUCKET_LABELS = ['00–04', '04–08', '08–12', '12–16', '16–20', '20–24'] // UTC
+// 后端分桶为 UTC（bucket 0-5 = UTC 00-04/04-08/…）；展示一律换算本地时区（拍板：本地表述）
+const hh = (h: number) => String(((h % 24) + 24) % 24).padStart(2, '0')
+function localBucketLabels(): string[] {
+  const off = -new Date().getTimezoneOffset() / 60
+  return [0, 1, 2, 3, 4, 5].map((b) => {
+    const start = (b * 4 + off) % 24
+    return `${hh(start)}–${hh(start + 4)}`
+  })
+}
 
 function HeatExtra({ heat }: { heat?: HeatmapResult }) {
   if (!heat || heat.cells.length === 0) return <span className="ud-panel-note">近 14 天</span>
   const top = heat.cells.reduce((a, b) => (b.count > a.count ? b : a))
   const col = (top.dow + 6) % 7
+  const bucketLabels = localBucketLabels()
   return (
     <span className="ud-panel-note">
-      近 14 天 · 最集中 {DOW_LABELS[col]} {BUCKET_LABELS[top.bucket]}（UTC）
+      近 14 天 · 最集中 {DOW_LABELS[col]} {bucketLabels[top.bucket]}
     </span>
   )
 }
@@ -954,6 +969,7 @@ function HeatPanel({ query }: { query: { data?: HeatmapResult; isLoading: boolea
     total += c.count
   }
   const max = Math.max(...grid.values(), 0)
+  const bucketLabels = localBucketLabels()
   const level = (v: number) => {
     if (v <= 0) return 0
     const r = v / Math.max(max, 1)
@@ -971,19 +987,17 @@ function HeatPanel({ query }: { query: { data?: HeatmapResult; isLoading: boolea
             {d}
           </span>
         ))}
-        {BUCKET_LABELS.map((b, bucket) => (
-          <Fragment key={b}>
-            <span className="ud-heat-row-lb">{b}</span>
+        {bucketLabels.map((label, bucket) => (
+          <Fragment key={label}>
+            <span className="ud-heat-row-lb">{label}</span>
             {DOW_LABELS.map((d, col) => {
               const v = grid.get(`${bucket}-${col}`) ?? 0
               return (
                 <span
                   key={d}
                   className={`ud-heat-cell is-l${level(v)}`}
-                  title={`${DOW_LABELS[col]} ${b} UTC · ${v} 次`}
-                >
-                  {v > 0 ? v : ''}
-                </span>
+                  title={`${DOW_LABELS[col]} ${label} · ${v} 次`}
+                />
               )
             })}
           </Fragment>
@@ -1070,8 +1084,9 @@ function DoraCard({ dora, overview }: { dora?: DoraSummary; overview?: Dashboard
   const cells = [
     {
       label: '部署频率',
-      value: dora.deployment_frequency != null ? dora.deployment_frequency.toFixed(2) : '—',
-      unit: '次/天',
+      // 展示口径与目标行一致（次/周）；评级仍按 次/天 阈值计算
+      value: dora.deployment_frequency != null ? (dora.deployment_frequency * 7).toFixed(1) : '—',
+      unit: '次/周',
       grade: freq,
       target: '目标 ≥ 2 次/周',
     },
@@ -1106,11 +1121,13 @@ function DoraCard({ dora, overview }: { dora?: DoraSummary; overview?: Dashboard
     <div className="ud-doragrid">
       {cells.map((c) => (
         <div key={c.label} className={`ud-doragrid-cell${c.alert ? ' is-alert' : ''}`}>
-          <span className="ud-doragrid-lb">{c.label}</span>
+          <span className="ud-doragrid-top">
+            <span className="ud-doragrid-lb">{c.label}</span>
+            {c.grade && <span className={`ud-dora-grade ud-dora-grade-${c.grade.cls}`}>{c.grade.label}</span>}
+          </span>
           <span className="ud-doragrid-valrow">
             <b className="ud-doragrid-val">{c.value}</b>
-            {c.unit && <em className="ud-doragrid-unit">{c.unit}</em>}
-            {c.grade && <span className={`ud-dora-grade ud-dora-grade-${c.grade.cls}`}>{c.grade.label}</span>}
+            {c.unit && c.value !== '—' && <em className="ud-doragrid-unit">{c.unit}</em>}
           </span>
           <span className="ud-doragrid-target">{c.target}</span>
         </div>
@@ -1149,11 +1166,12 @@ function RecentTable({
           <tr>
             <th>应用</th>
             <th>环境</th>
+            <th>流水线</th>
             <th>状态</th>
             <th>镜像</th>
             <th>耗时</th>
             <th>操作人</th>
-            <th>时间</th>
+            <th className="ud-recent-time-h">时间</th>
           </tr>
         </thead>
         <tbody>
@@ -1174,17 +1192,18 @@ function RecentTable({
                   </span>
                 </td>
                 <td>{a.environment ?? '—'}</td>
+                <td className="ud-recent-mono">{a.pipeline_name ?? '—'}</td>
                 <td>
                   <StatusPill tone={meta?.tone}>{meta?.text ?? a.status}</StatusPill>
                 </td>
                 <td>
-                  <code className="ud-recent-tag">{a.image_tag ?? '—'}</code>
+                  <code className="ud-recent-mono">{a.image_tag ?? '—'}</code>
                 </td>
                 <td className="ud-recent-num">
                   {a.duration_seconds != null ? formatDuration(a.duration_seconds) : '—'}
                 </td>
                 <td>{a.operator ?? '—'}</td>
-                <td className="ud-recent-num">
+                <td className="ud-recent-num ud-recent-time">
                   <RelativeTime value={a.created_at} />
                 </td>
               </tr>

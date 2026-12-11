@@ -37,7 +37,7 @@
   --ud-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 16px rgba(15, 23, 42, 0.03);
   --ud-shadow-card-hover: 0 2px 4px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.08);
   --ud-bg-page: #FFFFFF;
-  --ud-page-gradient: linear-gradient(180deg, #FFFFFF 0%, #FFFFFF 100%);
+  --ud-page-gradient: radial-gradient(1100px 430px at 72% -160px, rgba(37, 99, 235, 0.12), transparent 68%), radial-gradient(760px 360px at 4% 18%, rgba(16, 185, 129, 0.055), transparent 72%), linear-gradient(180deg, #FBFDFF 0%, #F3F7FD 50%, #EAF0F8 100%);
   --ud-bg-subtle: #F1F5F9;
   --ud-bg-faint: #F8FAFC;
   --ud-bg-hover-strong: #E2E8F0;

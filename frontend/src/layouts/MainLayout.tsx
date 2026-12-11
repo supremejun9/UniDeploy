@@ -194,26 +194,32 @@ const SSE_STATUS_META = {
   disconnected: { label: '离线', tone: 'neutral' },
 } as const
 
-// 侧边栏控制面状态：平台后端进程 CPU / RSS（15s 轮询，失败静默）。
-// 从仪表盘迁出：资源是全局运行态，展示位置与导航同级更直觉（合并方案 D3）
-function ControlPlaneStatus({ expanded }: { expanded: boolean }) {
+// 侧边栏底部控制面状态：平台后端进程 CPU / RSS（15s 轮询，失败静默）。
+// 从仪表盘迁出：资源是全局运行态，展示位置与导航同级更直觉（合并方案 D3）；
+// 原型拍板：置于侧栏底部 foot（实例在线状态 + CPU/RSS 两行）
+function ControlPlaneStatus() {
   const query = useQuery({
     queryKey: ['dashboard-resources'],
     queryFn: getDashboardResources,
     refetchInterval: 15000,
     staleTime: 10000,
   })
-  if (!expanded) return null
   const data: ResourceUsage | undefined = query.data
   const cpu = data?.cpu_percent != null ? `${data.cpu_percent.toFixed(1)}%` : '—'
   const rss =
     data?.memory_rss_bytes != null ? `${(data.memory_rss_bytes / 1024 / 1024).toFixed(0)}M` : '—'
   return (
     <div className="ud-sider-cp" data-testid="sider-control-plane" title="平台后端进程资源（15s 采样）">
-      <span className="ud-sider-cp-lb">控制面</span>
-      <span className="ud-sider-cp-val">
-        CPU {cpu} · RSS {rss}
-      </span>
+      <div className="ud-sider-cp-row">
+        <span>控制面实例</span>
+        <span className={`ud-sider-cp-state${query.data ? ' is-ok' : ''}`}>
+          {query.data ? '● 在线' : '● 离线'}
+        </span>
+      </div>
+      <div className="ud-sider-cp-row">
+        <span>CPU / RSS</span>
+        <b>{cpu} · {rss}</b>
+      </div>
     </div>
   )
 }
@@ -457,11 +463,9 @@ export default function MainLayout() {
         >
           {brandBlock(collapsedView)}
           {menuBlock(collapsedView)}
-          {can(menuCtx, PERM.DeploymentsView) && !focusMode && (
-            <ControlPlaneStatus expanded={!collapsedView} />
-          )}
           {/* 折叠控制贴在侧栏底部：靠近导航、位置固定，比顶栏图标更易发现 */}
           {!focusMode && <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
+            {can(menuCtx, PERM.DeploymentsView) && !collapsed && <ControlPlaneStatus />}
             <Button
               type="text"
               data-testid="sider-toggle"

@@ -180,10 +180,9 @@ describe('DashboardPage 页面骨架', () => {
     )
     renderPage()
     const statline = await screen.findByText('今日构建')
-    expect(statline.closest('.ud-dstat')!.textContent).toContain('今日部署')
-    expect(statline.closest('.ud-dstat')!.textContent).toContain('今日部署')
+    expect(statline.closest('.ud-statline')!.textContent).toContain('今日部署')
     await waitFor(() =>
-      expect(statline.closest('.ud-dstat')!.textContent).toContain('2'),
+      expect(statline.closest('.ud-statline')!.textContent).toContain('2'),
     )
   })
 
@@ -229,7 +228,9 @@ describe('DashboardPage 交付健康度', () => {
     await waitFor(() => expect(screen.getByText('无样本')).toBeInTheDocument())
     const healthCard = document.querySelector('.ud-health')!
     expect(healthCard.textContent).toContain('—')
-    expect(healthCard.textContent).toContain('暂无交付数据')
+    // 原型拍板：无「四维加权合成」解释块，无样本时 delta 不渲染
+    expect(healthCard.textContent).not.toContain('四维加权合成')
+    expect(healthCard.textContent).not.toContain('较上一周期')
   })
 })
 
@@ -318,13 +319,13 @@ describe('DashboardPage 环境状态矩阵', () => {
     expect(screen.getByText('待同步')).toBeInTheDocument()
   })
 
-  it('异常环境显示红色状态点', async () => {
+  it('异常环境显示异常 pill', async () => {
     vi.mocked(getDashboardEnvironments).mockResolvedValue([
       { ...devEnv, cluster_status: 'unhealthy' },
     ])
     renderPage()
     await waitFor(() =>
-      expect(document.querySelector('.ud-envmat-dot.is-bad')).toBeInTheDocument(),
+      expect(document.querySelector('.ud-envmat-pill.is-bad')).toBeInTheDocument(),
     )
     expect(document.querySelector('.ud-envmat')!.textContent).toContain('dev')
   })
@@ -365,13 +366,19 @@ describe('DashboardPage 失败原因分布与热力图', () => {
       ],
     })
     renderPage()
-    await waitFor(() => {
-      const heat = document.querySelector('.ud-heat')!
-      expect(heat.textContent).toContain('5')
-      expect(heat.textContent).toContain('2')
+    const heat = await waitFor(() => {
+      const el = document.querySelector('.ud-heat')
+      if (!el) throw new Error('heat not rendered yet')
+      return el
     })
+    // 原型拍板：格子纯色无数字；计数在 foot 汇总行
+    expect(heat.textContent).toContain('单桶最高 5 次')
     expect(document.querySelectorAll('.ud-heat-cell')).toHaveLength(42)
-    expect(screen.getByText(/最集中 周三 12–16/)).toBeInTheDocument()
+    // 展示口径为本地时区（后端 bucket 为 UTC），期望值按测试环境时区换算
+    const off = -new Date().getTimezoneOffset() / 60
+    const hh = (h: number) => String(((h % 24) + 24) % 24).padStart(2, '0')
+    const label = `${hh(3 * 4 + off)}–${hh(3 * 4 + off + 4)}`
+    expect(screen.getByText(new RegExp(`最集中 周三 ${label}`))).toBeInTheDocument()
     expect(document.querySelector('.ud-heat-scale')).toBeInTheDocument()
   })
 })
@@ -379,7 +386,9 @@ describe('DashboardPage 失败原因分布与热力图', () => {
 describe('DashboardPage 交付效能与最近部署', () => {
   it('DORA 4 盒渲染数值与评级', async () => {
     renderPage()
-    expect(await screen.findByText('0.23')).toBeInTheDocument()
+    // 部署频率展示口径为次/周（0.23 次/天 × 7 ≈ 1.6）
+    expect(await screen.findByText('1.6')).toBeInTheDocument()
+    expect(screen.getByText('次/周')).toBeInTheDocument()
     expect(screen.getByText('部署频率')).toBeInTheDocument()
     expect(screen.getByText('变更前置时间')).toBeInTheDocument()
     expect(screen.getByText('变更失败率')).toBeInTheDocument()
@@ -446,8 +455,9 @@ describe('DashboardPage 趋势图（echarts）', () => {
       series: { name: string; data: unknown[] }[]
     }
     expect(option.xAxis.data).toEqual(['09-05', '09-06'])
-    expect(option.series[0]).toMatchObject({ name: '部署', data: [2, 5] })
-    expect(option.series[1]).toMatchObject({ name: '构建', data: [3, 7] })
+    // 原型拍板：构建=蓝在左（series[0]）、部署=绿在右（series[1]）
+    expect(option.series[0]).toMatchObject({ name: '构建', data: [3, 7] })
+    expect(option.series[1]).toMatchObject({ name: '部署', data: [2, 5] })
     expect(option.series[2]).toMatchObject({ name: '失败' })
     expect(option.series[2].data).toEqual([[1, expect.any(Number)]])
   })

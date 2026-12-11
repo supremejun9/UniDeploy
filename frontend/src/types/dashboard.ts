@@ -27,6 +27,8 @@ export interface DashboardActivity {
   detail_url: string
   /** 失败简报：仅 failed/aborted 非空（部署取 description，构建取 failure_detail.summary） */
   error_summary?: string | null
+  /** 来源流水线运行短号：DAG 触发的部署为 #xxxxxxxx，人工部署/构建行为空 */
+  pipeline_name?: string | null
 }
 
 export interface EnvironmentHealth {
