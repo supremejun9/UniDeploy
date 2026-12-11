@@ -329,7 +329,7 @@ describe('应用仓库编辑', () => {
     await userEvent.click(await screen.findByRole('button', { name: /编辑应用/ }))
     expect(screen.queryByLabelText('镜像仓库类型')).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: '仓库内文件' })).not.toBeInTheDocument()
-    expect(await screen.findByText('镜像仓库与 Dockerfile 按环境独立配置')).toBeInTheDocument()
+    expect(await screen.findByText(/镜像仓库与 Dockerfile 按环境独立配置/)).toBeInTheDocument()
   })
 
   it('没有应用编辑权限时隐藏入口', async () => {

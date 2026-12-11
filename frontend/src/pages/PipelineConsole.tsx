@@ -4,7 +4,6 @@ import { useQuery } from '@tanstack/react-query'
 import axios from 'axios'
 import {
   FileTextOutlined,
-  MoreOutlined,
   PartitionOutlined,
   ReloadOutlined,
   RocketOutlined,
@@ -12,7 +11,6 @@ import {
 import {
   Alert,
   Button,
-  Dropdown,
   Modal,
   Pagination,
   Segmented,
@@ -182,52 +180,33 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   }
   const renderActions = (run: PipelineRun) => {
     const appId = run.pipeline?.application_id
-    // 行内只留一个主操作，DAG 与部署收进 ⋮，避免每行出现多个实心按钮
-    const extraItems = [
-      ...(run.provider === 'dag'
-        ? [
-            {
-              key: 'dag',
-              icon: <PartitionOutlined />,
-              label: '查看 DAG 运行',
-            },
-          ]
-        : []),
-      ...(canDeploy && run.status === 'success' && appId
-        ? [
-            {
-              key: 'deploy',
-              icon: <RocketOutlined />,
-              label: '部署此构建',
-            },
-          ]
-        : []),
-    ]
     return (
       <div className="ud-build-actions">
         <Button
           size={compact ? 'middle' : 'small'}
-          type="link"
           danger={run.status === 'failed'}
           icon={<FileTextOutlined />}
           onClick={() => navigate(`/builds/${run.id}`)}
         >
           {run.status === 'failed' ? '失败日志' : '阶段 / 日志'}
         </Button>
-        {extraItems.length > 0 && (
-          <Dropdown
-            trigger={['click']}
-            menu={{
-              items: extraItems,
-              onClick: ({ key }) => {
-                if (key === 'dag') navigate(`/pipelines/dag-runs/${run.id}`)
-                if (key === 'deploy' && appId)
-                  navigate(`/deployments?${new URLSearchParams({ application: appId })}`)
-              },
-            }}
+        {run.provider === 'dag' && (
+          <Button
+            size={compact ? 'middle' : 'small'}
+            icon={<PartitionOutlined />}
+            onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
           >
-            <Button size={compact ? 'middle' : 'small'} icon={<MoreOutlined />} aria-label="更多操作" />
-          </Dropdown>
+            查看 DAG 运行
+          </Button>
+        )}
+        {canDeploy && run.status === 'success' && appId && (
+          <Button
+            size={compact ? 'middle' : 'small'}
+            icon={<RocketOutlined />}
+            onClick={() => navigate(`/deployments?${new URLSearchParams({ application: appId })}`)}
+          >
+            部署此构建
+          </Button>
         )}
       </div>
     )
@@ -281,8 +260,8 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
       render: (v) => <span className="ud-mono">{formatDuration(v)}</span>,
       sorter: (a, b) => (a.duration_seconds ?? 0) - (b.duration_seconds ?? 0),
     },
-    // 列宽按「阶段 / 日志 + DAG + 部署」单行排布预留，避免部署按钮换行
-    { title: '操作', key: 'actions', width: 284, render: (_, run) => renderActions(run) },
+    // 列宽按「阶段 / 日志 + DAG + 部署」三个按钮单行排布预留，按钮组靠右
+    { title: '操作', key: 'actions', width: 372, align: 'right', render: (_, run) => renderActions(run) },
   ]
   const retry = () => void runs.refetch()
   const loading = (!!applicationId && pipeline.isPending) || (runs.isFetching && !runs.data)
@@ -446,7 +425,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             dataSource={items}
             size="small"
             pagination={false}
-            scroll={items.length ? { x: 810 } : undefined}
+            scroll={items.length ? { x: 900 } : undefined}
             locale={{ emptyText: empty }}
           />
         )}

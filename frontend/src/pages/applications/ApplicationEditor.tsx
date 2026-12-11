@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { EditOutlined } from '@ant-design/icons'
+import { EditOutlined, InfoCircleOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -248,13 +248,10 @@ export default function ApplicationEditor({
           >
             <Input placeholder="https://git.example.com/team/user-service.git" />
           </Form.Item>
-          <Alert
-            type="info"
-            showIcon
-            style={alertRadius}
-            message="镜像仓库与 Dockerfile 按环境独立配置"
-            description="请在应用详情页对应环境选项卡的「构建配置」中维护（各环境可用不同镜像仓库与 Dockerfile）。"
-          />
+          <div className="ud-editor-hint">
+            <InfoCircleOutlined />
+            <span>镜像仓库与 Dockerfile 按环境独立配置，请在应用详情页对应环境选项卡的「构建配置」中维护。</span>
+          </div>
           <SectionTitle index="02" title="副本与资源配额" />
           {query.isFetching ? (
             <Spin />
@@ -269,21 +266,13 @@ export default function ApplicationEditor({
             />
           ) : snapshot ? (
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
-              <Alert
-                type="info"
-                showIcon
-                style={alertRadius}
-                message="副本和资源从部署配置仓库读取，保存后同步 Git。"
-                description={
-                  <>
-                    {snapshot.repo_url}
-                    <br />
-                    {snapshot.branch} / {snapshot.file_path}
-                    <br />
-                    ArgoCD 开启自动同步时，提交可能自动部署到集群。
-                  </>
-                }
-              />
+              <div className="ud-editor-hint" style={{ marginBottom: 0 }}>
+                <InfoCircleOutlined />
+                <span>
+                  副本和资源读取自 <span className="ud-mono">{snapshot.branch} / {snapshot.file_path}</span>
+                  （{snapshot.repo_url}）；保存后同步 Git，ArgoCD 开启自动同步时，提交可能自动部署到集群。
+                </span>
+              </div>
               {snapshot.read_only_reason ? (
                 <Alert type="warning" style={alertRadius} message={snapshot.read_only_reason} />
               ) : null}

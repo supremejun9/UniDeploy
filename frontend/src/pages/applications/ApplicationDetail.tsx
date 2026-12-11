@@ -21,7 +21,7 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
-import { alpha, colors, ui } from '../../theme/tokens'
+import { colors } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import {
@@ -471,21 +471,8 @@ export default function ApplicationDetailPage() {
         const sharedItems = firstShared >= 0 ? items.slice(firstShared) : []
         return (
           <>
-            <div
-              role="tablist"
-              aria-label="详情区块"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                padding: '0 4px',
-                borderBottom: '1px solid var(--ud-glass-border)',
-                marginBottom: 12,
-                overflowX: 'auto',
-              }}
-            >
-              <div role="presentation" style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+            <div role="tablist" aria-label="详情区块" className="ud-detail-tabbar">
+              <div role="presentation" className="ud-detail-tabgroup">
                 {envItems.map((t) => {
                   const active = tab === t.key
                   return (
@@ -494,20 +481,7 @@ export default function ApplicationDetailPage() {
                       role="tab"
                       aria-selected={active}
                       onClick={() => onSwitchTab(t.key)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '8px 14px',
-                        border: 'none',
-                        borderRadius: 6,
-                        background: active ? alpha.primarySoftBg : 'transparent',
-                        cursor: 'pointer',
-                        fontSize: 13,
-                        fontWeight: active ? 500 : 400,
-                        color: active ? colors.primary : ui.textSecondary,
-                        whiteSpace: 'nowrap',
-                      }}
+                      className={active ? 'ud-detail-tab is-active' : 'ud-detail-tab'}
                     >
                       {t.label}
                     </button>
@@ -518,7 +492,7 @@ export default function ApplicationDetailPage() {
                 <div
                   role="presentation"
                   aria-label="应用级 · 各环境共享"
-                  style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}
+                  className="ud-detail-tabgroup is-shared"
                 >
                   {sharedItems.map((t) => {
                     const active = tab === t.key
@@ -529,20 +503,7 @@ export default function ApplicationDetailPage() {
                         aria-selected={active}
                         title="应用级 · 各环境共享"
                         onClick={() => onSwitchTab(t.key)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          padding: '5px 10px',
-                          border: 'none',
-                          borderRadius: 6,
-                          background: 'transparent',
-                          cursor: 'pointer',
-                          fontSize: 12.5,
-                          fontWeight: active ? 500 : 400,
-                          color: active ? colors.primary : ui.textTertiary,
-                          whiteSpace: 'nowrap',
-                        }}
+                        className={active ? 'ud-detail-tab is-shared is-active' : 'ud-detail-tab is-shared'}
                       >
                         {t.label}
                       </button>
@@ -746,7 +707,7 @@ function tabItems({
       key: 'deployments',
       label: <span>部署历史</span>,
       children: (
-        <GlassCard title="部署历史">
+        <GlassCard title="部署历史" className="ud-deploy-history-card">
           <DeploymentReleaseList
             records={envDeployments}
             total={deploymentsTotal}

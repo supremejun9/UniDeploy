@@ -490,7 +490,7 @@ export default function DeploymentConsolePage() {
             </div>
           )}
         </GlassCard>
-        <GlassCard title="该应用最近部署" style={{ marginTop: 12 }}>
+        <GlassCard title="该应用最近部署">
           {recent.length ? (
             recent.slice(0, 4).map((r) => (
               <div className="ud-deploy-recent" key={r.id}>

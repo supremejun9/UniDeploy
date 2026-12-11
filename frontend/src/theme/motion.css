@@ -171,7 +171,8 @@
 }
 
 .ud-deploy-table {
-  --ud-deploy-cols: minmax(0, 2.1fr) 112px minmax(0, 1.8fr) 104px max-content 96px;
+  /* 时间列必须固定宽：每行是独立 grid，max-content 会随时长文字长短带动 fr 列漂移 */
+  --ud-deploy-cols: minmax(0, 2.1fr) 112px minmax(0, 1.8fr) 104px 150px 96px;
   display: grid;
   gap: 6px;
 }
@@ -184,6 +185,12 @@
   padding: 2px 14px;
   font-size: 12px;
   color: var(--ud-text-tertiary);
+}
+
+/* 时间值与操作按钮都靠列尾对齐，列名同步右对齐避免悬空错位 */
+.ud-deploy-thead > :nth-child(5),
+.ud-deploy-thead > :nth-child(6) {
+  text-align: right;
 }
 
 .ud-deploy-item {
@@ -306,10 +313,11 @@
   overflow-wrap: anywhere;
 }
 
-/* 表格行内操作固定单行（列宽已预留「阶段 / 日志 + DAG + 部署」）；
+/* 表格行内操作固定单行且靠右（列宽已预留「阶段 / 日志 + DAG + 部署」）；
    卡片与窄屏继续允许换行，避免按钮挤压 */
 .ant-table .ud-build-actions {
   flex-wrap: nowrap;
+  justify-content: flex-end;
 }
 
 .ud-deploy-title strong {

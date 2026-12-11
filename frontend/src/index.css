@@ -1041,7 +1041,7 @@ html[data-density='comfortable'] body {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  border: none;
+  border: 1px solid var(--ud-border);
   background: transparent;
   border-radius: 8px;
   padding: 7px 16px;
@@ -1051,16 +1051,19 @@ html[data-density='comfortable'] body {
   cursor: pointer;
   transition:
     background var(--ud-dur-fast) var(--ud-easing),
+    border-color var(--ud-dur-fast) var(--ud-easing),
     color var(--ud-dur-fast) var(--ud-easing);
 }
 
 .ud-env-seg-item:hover:not(.is-active) {
   background: color-mix(in srgb, var(--ud-text-primary) 5%, transparent);
+  border-color: color-mix(in srgb, var(--ud-primary) 40%, var(--ud-border));
   color: var(--ud-text-secondary-hover);
 }
 
 .ud-env-seg-item.is-active {
   background: var(--ud-primary);
+  border-color: var(--ud-primary);
   color: var(--ud-on-brand);
   font-weight: 600;
   box-shadow: 0 1px 4px color-mix(in srgb, var(--ud-primary) 35%, transparent);
@@ -2336,6 +2339,106 @@ html[data-density='comfortable'] body {
   flex-shrink: 1;
 }
 
+/* 部署历史卡：标题与表头/行内文本对齐（卡体内边距 20 + 表头内边距 14） */
+.ud-deploy-history-card > .ant-card-head {
+  padding-inline: 34px;
+}
+
+/* 编辑应用弹窗：紧凑提示行（替代大块 Alert，节省纵向空间） */
+.ud-editor-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 16px;
+  color: var(--ud-text-tertiary);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.ud-editor-hint > .anticon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--ud-primary);
+}
+
+/* ---- 应用详情：区块选项卡按钮化（描边 chip，选中主色柔底描边） ---- */
+.ud-detail-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ud-detail-tabbar::-webkit-scrollbar { display: none; }
+
+.ud-detail-tabgroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ud-detail-tabgroup.is-shared { flex: none; }
+
+.ud-detail-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--ud-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ud-text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--ud-dur-fast) var(--ud-easing),
+    border-color var(--ud-dur-fast) var(--ud-easing),
+    color var(--ud-dur-fast) var(--ud-easing);
+}
+
+.ud-detail-tab:hover {
+  border-color: color-mix(in srgb, var(--ud-primary) 40%, var(--ud-border));
+  color: var(--ud-primary);
+}
+
+.ud-detail-tab:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ud-primary) 70%, transparent);
+  outline-offset: 1px;
+}
+
+.ud-detail-tab.is-active {
+  background: color-mix(in srgb, var(--ud-primary) 8%, var(--ud-glass-bg));
+  border-color: color-mix(in srgb, var(--ud-primary) 45%, transparent);
+  color: var(--ud-primary);
+  font-weight: 500;
+}
+
+.ud-detail-tab.is-shared {
+  padding: 4px 10px;
+  font-size: 12.5px;
+  border-color: var(--ud-border-soft);
+  color: var(--ud-text-tertiary);
+}
+
+.ud-detail-tab.is-shared:hover {
+  border-color: color-mix(in srgb, var(--ud-primary) 40%, var(--ud-border));
+  color: var(--ud-primary);
+}
+
+.ud-detail-tab.is-shared.is-active {
+  background: color-mix(in srgb, var(--ud-primary) 8%, var(--ud-glass-bg));
+  border-color: color-mix(in srgb, var(--ud-primary) 45%, transparent);
+  color: var(--ud-primary);
+  font-weight: 500;
+}
+
 /* ---- 新建应用分步向导（Modal 内嵌） ---- */
 .ud-wizard {
   display: flex;
@@ -2705,10 +2808,17 @@ html[data-density='comfortable'] body {
   display: grid;
   grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr);
   gap: 14px;
-  align-items: start;
 }
 
-.ud-deploy-rail { min-inline-size: 0; }
+.ud-deploy-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+/* 右栏末卡撑满，保证与左栏底边对齐 */
+.ud-deploy-rail > .ud-glass:last-child { flex: 1; }
 
 .ud-deploy-steps {
   display: flex;
@@ -2871,15 +2981,22 @@ html[data-density='comfortable'] body {
   font-size: 12px;
 }
 
+/* 分组标题：分隔线 + 更深色号，和可点击的设置项拉开层级 */
 .ud-settings-group {
-  padding: 12px 16px 5px;
-  color: var(--ud-text-tertiary);
-  font-size: 11.5px;
+  margin: 6px 12px 2px;
+  padding: 12px 4px 6px;
+  border-block-start: 1px solid var(--ud-border);
+  color: var(--ud-text-secondary);
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;
 }
 
-.ud-settings-group-wrap:first-child .ud-settings-group { padding-block-start: 4px; }
+.ud-settings-group-wrap:first-child .ud-settings-group {
+  margin-block-start: 0;
+  border-block-start: 0;
+  padding-block-start: 6px;
+}
 
 .ud-settings-navitem {
   display: block;
