@@ -761,7 +761,8 @@ func TestDeploymentCreateConfirmation(t *testing.T) {
 			}
 			keeper.setBlockReads(false)
 			admin := seedApprovalActor(t, db, "receipt-reviewer", model.RoleAdmin)
-			if tc.alter != "" || tc.postStatus != 0 {
+			if tc.alter != "" {
+				// 应用存在但证据不符：不存在路径不适用，继续挂起并占用互斥
 				recoverRecord()
 				if _, err := restarted.ConfirmDeploymentWrite(ctx, record.ID, admin, "UAT-104", "127.0.0.1"); errx.Code(err) != 40901 {
 					t.Fatalf("confirmation without original evidence must conflict: %v", err)
@@ -769,6 +770,29 @@ func TestDeploymentCreateConfirmation(t *testing.T) {
 				assertUnconfirmed()
 				if _, err := restarted.CreateDeployment(ctx, CreateDeploymentInput{ApplicationID: seed.ApplicationID, EnvironmentID: seed.EnvironmentID, ImageTag: "v3"}, admin); errx.Code(err) != 40901 {
 					t.Fatalf("unconfirmed write must continue blocking another deployment: %v", err)
+				}
+				return
+			}
+			if tc.postStatus != 0 {
+				// 回查持续确认应用不存在且超过宽限期：判定创建未落地，自动收敛失败并释放互斥
+				recoverRecord()
+				saved, err := restarted.deploys.FindByID(ctx, record.ID)
+				if err != nil || saved.Status != model.DeploymentStatusFailed || saved.AppliedAt != nil || saved.FinishedAt == nil {
+					t.Fatalf("absent create past grace must converge to failed: %+v err=%v", saved, err)
+				}
+				if posts, _ := keeper.writeAttempts(); posts != 1 {
+					t.Fatalf("convergence must never resend the create: POST=%d", posts)
+				}
+				requireEventCount(t, db, model.TopicDeploymentFailed, record.ID, 1, "创建未落地收敛发失败事件")
+				if _, err := restarted.ConfirmDeploymentWrite(ctx, record.ID, admin, "UAT-104", "127.0.0.1"); errx.Code(err) != 40901 {
+					t.Fatalf("settled deployment must reject further confirmation: %v", err)
+				}
+				var active int64
+				if err := db.Model(&model.DeploymentRecord{}).
+					Where("application_id = ? AND environment_id = ? AND status IN ?", seed.ApplicationID, seed.EnvironmentID,
+						[]string{model.DeploymentStatusPendingApproval, model.DeploymentStatusApproved, model.DeploymentStatusPending, model.DeploymentStatusRunning}).
+					Count(&active).Error; err != nil || active != 0 {
+					t.Fatalf("absent create must release the app+env mutex: active=%d err=%v", active, err)
 				}
 				return
 			}

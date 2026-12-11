@@ -1333,7 +1333,7 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 		result.Error = "回滚同步结果待确认；平台会回查 ArgoCD，不会自动重发"
 		return result, nil
 	case model.DeploymentWriteCreate:
-		result.Error = "应用创建结果待确认；平台会回查 ArgoCD，不会自动重发"
+		result.Error = "应用创建结果待确认；平台会回查 ArgoCD，不会自动重发，持续 10 分钟确认不到应用将自动置为失败"
 		return result, nil
 	}
 	if record.ArgoCDApplicationName == "" {

@@ -426,7 +426,7 @@ func (s *DeploymentService) confirmAfterArgoDispatch(ctx context.Context, id str
 	}
 	// The intent is already durable; return it to the caller and let reconciliation retry the read.
 	logger.WithCtx(ctx).Warn("ArgoCD 写入回执尚未确认", zap.String("deployment", id),
-		zap.Bool("dispatch_error", sendErr != nil), zap.Error(err))
+		zap.Bool("dispatch_error", sendErr != nil), zap.NamedError("dispatch_send_error", sendErr), zap.Error(err))
 	return false, nil
 }
 
@@ -436,6 +436,13 @@ func (s *DeploymentService) confirmArgoWrite(ctx context.Context, record *model.
 	}
 	uid, err := s.readArgoWriteEvidence(ctx, record, record.Environment)
 	if err != nil {
+		converged, convergeErr := s.failAbsentArgoCreate(ctx, record, err)
+		if convergeErr != nil {
+			logger.WithCtx(ctx).Warn("自动收敛未落地的 ArgoCD 创建失败", zap.String("deployment", record.ID), zap.Error(convergeErr))
+		}
+		if converged {
+			return "", errx.Conflict("ArgoCD 未收到创建请求（应用不存在），已将部署收敛为失败并释放发布互斥")
+		}
 		return "", errx.Conflict("未能核验原 ArgoCD 写入回执；不会重发或释放发布互斥")
 	}
 	confirmed, err := s.deploys.ConfirmArgoWrite(ctx, record, uid, audit)
@@ -443,6 +450,30 @@ func (s *DeploymentService) confirmArgoWrite(ctx context.Context, record *model.
 		return "", err
 	}
 	return uid, nil
+}
+
+// 创建是同步写：落地即立即可见，回查持续确认不存在（项目域 404）即证明请求未落地。
+// 宽限期覆盖 POST 已被受理但回读尚未可见的瞬时窗口。
+const argoCreateAbsentGrace = 10 * time.Minute
+
+func (s *DeploymentService) failAbsentArgoCreate(ctx context.Context, record *model.DeploymentRecord, evidenceErr error) (bool, error) {
+	if record.UnconfirmedArgoWrite() != model.DeploymentWriteCreate || record.StartedAt == nil ||
+		!errors.Is(evidenceErr, argocd.ErrApplicationAbsent) {
+		return false, nil
+	}
+	now := time.Now()
+	if now.Sub(*record.StartedAt) < argoCreateAbsentGrace {
+		return false, nil
+	}
+	failed, err := s.deploys.FailArgoCreateAfterAbsent(ctx, record.ID, now, now.Add(-argoCreateAbsentGrace))
+	if err != nil || !failed {
+		return false, err
+	}
+	record.Status, record.FinishedAt = model.DeploymentStatusFailed, &now
+	s.onDeploymentTerminal(record, now)
+	logger.WithCtx(ctx).Warn("ArgoCD 创建请求未落地，自动收敛为失败",
+		zap.String("deployment", record.ID), zap.String("argocd_app", record.ArgoCDApplicationName))
+	return true, nil
 }
 
 func (s *DeploymentService) readArgoWriteEvidence(ctx context.Context, dispatched *model.DeploymentRecord, env *model.Environment) (string, error) {
