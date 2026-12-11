@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Badge, Space } from 'antd'
+import { Alert, Badge } from 'antd'
+import { CloseCircleFilled } from '@ant-design/icons'
 import {
   buildRunLogsWebSocketUrl,
   getPipelineRunLogs,
@@ -219,24 +220,35 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
       {runQuery.isError && <Alert type="warning" message={extractErrorMessage(runQuery.error)} />}
       <PipelineStages key={run.id} runId={run.id} active={isActiveRun} hasBuild={currentRun.jenkins_build_id > 0} provider={currentRun.provider} />
       {detail && (
-        <Alert
-          type="error"
-          showIcon
-          style={{ marginBottom: 0 }}
-          message={detail.summary || '构建失败'}
-          description={
-            <Space direction="vertical" size={2}>
-              <span>失败阶段：{detail.stage}</span>
+        <div className="ud-build-failure is-flush" role="alert">
+          <CloseCircleFilled />
+          <div className="ud-build-failure-body">
+            <div className="ud-build-failure-summary" title={detail.summary || '构建失败'}>
+              {detail.summary || '构建失败'}
+            </div>
+            <div className="ud-build-failure-meta">
+              {detail.stage && <span>失败阶段：{detail.stage}</span>}
               <span>
-                原因来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
+                来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
                 {detail.upstream_status ? `（HTTP ${detail.upstream_status}）` : ''}
                 {detail.method && detail.path ? ` · ${detail.method} ${detail.path}` : ''}
               </span>
-              {detail.suggestion && <span>建议：{detail.suggestion}</span>}
-              {detail.request_id && <span style={{ fontSize: 12 }}>追踪编号：request_id={detail.request_id} run_id={run.id}</span>}
-            </Space>
-          }
-        />
+            </div>
+            {detail.suggestion && (
+              <div className="ud-build-failure-tip" title={detail.suggestion}>
+                建议：{detail.suggestion}
+              </div>
+            )}
+            {detail.request_id && (
+              <div
+                className="ud-build-failure-trace ud-mono"
+                title={`request_id=${detail.request_id} run_id=${run.id}`}
+              >
+                追踪编号：request_id={detail.request_id} run_id={run.id}
+              </div>
+            )}
+          </div>
+        </div>
       )}
       {fetchError && (
         <Alert

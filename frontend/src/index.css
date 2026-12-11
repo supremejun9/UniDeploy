@@ -2855,6 +2855,17 @@ html[data-density='comfortable'] body {
   line-height: 1.5;
 }
 
+.ud-build-failure-trace {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ud-text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ud-build-failure.is-flush { margin-bottom: 0; }
+
 @media (max-width: 991.98px) {
   .ud-build-detail { grid-template-columns: 1fr; }
 }
