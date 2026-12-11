@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import PendingApprovalsPage from './PendingApprovals'
 import { listDeployments } from '../api/deployments'
 import { useAuthStore } from '../stores/authStore'
@@ -59,9 +59,13 @@ beforeEach(() => {
 
 async function openApprovalDrawer() {
   renderPage()
-  // 点击表格行打开审批抽屉
+  // 点击审批行打开审批抽屉
   fireEvent.click(await screen.findByText('order-service'))
-  await screen.findByRole('button', { name: /批 准|批准/ })
+  await screen.findByRole('dialog')
+}
+
+function drawer() {
+  return within(screen.getByRole('dialog'))
 }
 
 // F-11：审批「批准/拒绝」按钮消费后端 permissions（approvals:approve / approvals:reject）
@@ -70,9 +74,9 @@ describe('审批写操作按钮权限显隐', () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view', 'approvals:view'])
     await openApprovalDrawer()
-    const approve = await screen.findByRole('button', { name: /批\s*准/ })
+    const approve = drawer().getByRole('button', { name: /批\s*准/ })
     expect(approve).toBeDisabled()
-    await waitFor(() => expect(screen.getByRole('button', { name: /拒\s*绝|拒绝/ })).toBeDisabled())
+    await waitFor(() => expect(drawer().getByRole('button', { name: /拒\s*绝|拒绝/ })).toBeDisabled())
   })
 
   it('有 approvals 权限时批准与拒绝按钮可用', async () => {
@@ -81,10 +85,10 @@ describe('审批写操作按钮权限显隐', () => {
       .getState()
       .setPermissions(['deployments:view', 'approvals:view', 'approvals:approve', 'approvals:reject'])
     await openApprovalDrawer()
-    const approve = await screen.findByRole('button', { name: /批\s*准/ })
+    const approve = drawer().getByRole('button', { name: /批\s*准/ })
     await waitFor(() => expect(approve).not.toBeDisabled())
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /拒\s*绝|拒绝/ })).not.toBeDisabled(),
+      expect(drawer().getByRole('button', { name: /拒\s*绝|拒绝/ })).not.toBeDisabled(),
     )
   })
 })

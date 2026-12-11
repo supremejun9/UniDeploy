@@ -414,6 +414,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			dash.GET("/trends", perm.Require(model.PermDeploymentsView), h.Dashboard.Trends)
 			dash.GET("/dora", perm.Require(model.PermDeploymentsView), h.Dashboard.DORA)
 			dash.GET("/drift", perm.Require(model.PermEnvironmentsView), h.Dashboard.Drift)
+			dash.GET("/health", perm.Require(model.PermDeploymentsView), h.Dashboard.Health)
+			dash.GET("/failure-reasons", perm.Require(model.PermDeploymentsView), h.Dashboard.FailureReasons)
+			dash.GET("/heatmap", perm.Require(model.PermDeploymentsView), h.Dashboard.Heatmap)
 		}
 
 		// ---- Pod 运维（全局维度：任意 namespace，需 pods:logs / pods:exec）----

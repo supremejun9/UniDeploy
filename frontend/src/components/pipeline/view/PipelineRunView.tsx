@@ -17,7 +17,7 @@ import { extractErrorMessage } from '../../../api/client'
 import { subscribeEvents } from '../../../api/sse'
 import { useSSEStatus } from '../../../api/useSSEStatus'
 import { loadStageModel, localXOfCol, localYOfRow, stageHeight, stageLayout } from '../editor/stageModel'
-import { makeDagEdge } from '../dagMeta'
+import { makeDagEdge, RUN_NODE_HEIGHT, RUN_NODE_WIDTH } from '../dagMeta'
 import type { RunNodeData } from './RunNode'
 import RunLaneCanvas, { type RunLane } from './RunLaneCanvas'
 import RunTimeline from './RunTimeline'
@@ -192,13 +192,13 @@ export function toFlowModels(views: PipelineRunNodeView[]): {
   )
   const byName = new Map(views.map((v) => [v.node_name, v]))
 
-  const layout = stageLayout(model.stages, model.nodes)
+  const layout = stageLayout(model.stages, model.nodes, RUN_NODE_WIDTH)
 
   const stageNodes: RunStageFlowNode[] = model.stages.map((stage) => {
     const stageNodesOfStage = model.nodes.filter((n) => n.stageId === stage.id)
     const childCount = stageNodesOfStage.length
     const failedCount = stageNodesOfStage.filter((n) => byName.get(n.id)?.status === 'failed').length
-    const height = stageHeight(childCount)
+    const height = stageHeight(childCount, RUN_NODE_HEIGHT)
     const geo = layout.get(stage.id)
     return {
       id: stage.id,
@@ -228,7 +228,7 @@ export function toFlowModels(views: PipelineRunNodeView[]): {
       parentId: n.stageId,
       draggable: false,
       connectable: false,
-      position: { x: localXOfCol(0), y: localYOfRow(col) },
+      position: { x: localXOfCol(0), y: localYOfRow(col, RUN_NODE_HEIGHT) },
       data: {
         nodeName: v.node_name,
         nodeType: v.node_type,
@@ -422,6 +422,14 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     if (logNodeId !== null && selectedId) setLogNodeId(selectedId)
   }, [logNodeId, selectedId])
 
+  // 失败运行首屏直接打开失败节点日志 Dock（与预览一致：失败优先看日志）；仅自动打开一次
+  const logAutoOpenedRef = useRef(false)
+  useEffect(() => {
+    if (logAutoOpenedRef.current || run?.status !== 'failed' || !firstFailedId) return
+    logAutoOpenedRef.current = true
+    setLogNodeId(firstFailedId)
+  }, [run?.status, firstFailedId])
+
   // 部署节点快照里的环境名：查看编排回跳时锁定编辑器 deploy 目标（与来源应用成对）
   const deployEnvName = useMemo(() => {
     for (const view of views) {
@@ -490,6 +498,12 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
           </span>
           <span className="ud-dag-run-id ud-mono" title={runId}>{runId.slice(0, 12)}</span>
           <div className="ud-dag-topbar-meta">
+            {run?.triggered_by && (
+              <span data-testid="run-triggered-by" title={`触发人 ${run.triggered_by}`}>触发人 {run.triggered_by}</span>
+            )}
+            {run?.started_at && (
+              <span data-testid="run-started-at" title="开始时间">{dayjs(run.started_at).format('MM-DD HH:mm')}</span>
+            )}
             {commitSha && <span data-testid="run-commit" title={commitSha}><BranchesOutlined aria-hidden="true" /> <span className="ud-mono">{commitSha.slice(0, 8)}</span></span>}
             {run?.started_at && (runActive || run.finished_at || run.duration_seconds != null) && (
               <span data-testid="run-elapsed" title="运行总耗时"><ClockCircleOutlined aria-hidden="true" />
@@ -521,7 +535,7 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
           {canRetry && (
             <Button type="primary" icon={<RedoOutlined />} loading={retryMutation.isPending}
               data-testid="run-retry" onClick={() => retryMutation.mutate()}>
-              一键重试
+              重新运行
             </Button>
           )}
           {run && onOpenEditor && (
@@ -603,7 +617,9 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
                       <span className="ud-dag-pill">{counts.failed ? '失败链路' : '全部依赖'}</span>
                     </div>
                     <div className="ud-dag-canvas-title">
-                      <span>{models.edges.length} 条依赖</span>
+                      <span data-testid="run-node-counts">
+                        {views.length} 个节点 · 成功 {counts.success} · 失败 {counts.failed} · 跳过 {counts.skipped}
+                      </span>
                     </div>
                   </div>
                   <RunLaneCanvas

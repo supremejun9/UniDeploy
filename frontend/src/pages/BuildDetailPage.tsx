@@ -1,0 +1,221 @@
+import { useNavigate, useParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Alert, Button, Space, message } from 'antd'
+import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
+import {
+  getPipelineRunLogs,
+  getPipelineRunStatus,
+  retryPipelineRun,
+} from '../api/pipelines'
+import { extractErrorMessage } from '../api/client'
+import LogViewer from '../components/LogViewer'
+import PipelineStages from '../components/pipeline/PipelineStages'
+import StatusTag from '../components/StatusTag'
+import { BUILD_STATUS_TEXT } from '../components/ui/statusMeta'
+import GlassCard from '../components/ui/GlassCard'
+import PageHeader from '../components/ui/PageHeader'
+import { fontMono, ui } from '../theme/tokens'
+import type { PipelineRun } from '../types/pipeline'
+import { formatDuration } from '../utils/format'
+
+const providerText = (provider?: PipelineRun['provider']) =>
+  provider === 'dag' ? 'DAG 编排' : provider === 'native' ? '平台内建构建' : 'Jenkins'
+
+/** 构建详情独立页：/builds/:id，替代日志弹窗，日志与阶段在页面内展开 */
+export default function BuildDetailPage() {
+  const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+
+  const runQuery = useQuery({
+    queryKey: ['pipeline-run-detail', id],
+    queryFn: () => getPipelineRunStatus(id!),
+    enabled: !!id,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      return status === 'pending' || status === 'running' ? 3000 : false
+    },
+    retry: false,
+  })
+  const run = runQuery.data
+  const active = run?.status === 'pending' || run?.status === 'running'
+
+  const logsQuery = useQuery({
+    queryKey: ['build-detail-logs', id],
+    queryFn: () => getPipelineRunLogs(id!, 0),
+    enabled: !!id,
+    refetchInterval: active ? 3000 : false,
+    retry: false,
+  })
+
+  const retryMutation = useMutation({
+    mutationFn: retryPipelineRun,
+    onSuccess: async (next) => {
+      message.success('已重新触发构建')
+      await queryClient.invalidateQueries({ queryKey: ['pipeline-runs-all'] })
+      navigate(`/builds/${next.id}`)
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  if (!id) return null
+  const status = run?.status ?? 'pending'
+  const lines = logsQuery.data?.lines ?? []
+  const diagnostics = logsQuery.data?.diagnostics ?? []
+  const detail = run?.failure_detail
+  const copyText = [...diagnostics, ...lines].join('\n')
+  const appName = run?.pipeline?.application?.name || run?.application_name || '构建详情'
+  const subtitle = run
+    ? [
+        run.jenkins_build_id > 0 ? `#${run.jenkins_build_id}` : `#${run.id.slice(0, 8)}`,
+        providerText(run.provider),
+        `触发人 ${run.triggered_by}`,
+        dayjs(run.created_at).format('YYYY-MM-DD HH:mm'),
+        run.duration_seconds != null ? `耗时 ${formatDuration(run.duration_seconds)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '加载构建记录…'
+
+  return (
+    <div>
+      <PageHeader
+        title={`${appName} · 构建详情`}
+        subtitle={subtitle}
+        extra={
+          <Space>
+            <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/records?tab=builds')}>
+              返回构建记录
+            </Button>
+            {run?.status === 'failed' && (
+              <Button
+                icon={<ReloadOutlined />}
+                loading={retryMutation.isPending}
+                onClick={() => retryMutation.mutate(id)}
+              >
+                重新构建
+              </Button>
+            )}
+          </Space>
+        }
+      />
+
+      {runQuery.isError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`构建详情加载失败：${extractErrorMessage(runQuery.error)}`}
+        />
+      )}
+
+      {detail && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={detail.summary || '构建失败'}
+          description={
+            <Space direction="vertical" size={2}>
+              <span>失败阶段：{detail.stage}</span>
+              <span>
+                原因来源：{detail.source === 'jenkins' ? 'Jenkins 原文' : '平台推断'}
+                {detail.upstream_status ? `（HTTP ${detail.upstream_status}）` : ''}
+                {detail.method && detail.path ? ` · ${detail.method} ${detail.path}` : ''}
+              </span>
+              {detail.suggestion && <span>建议：{detail.suggestion}</span>}
+            </Space>
+          }
+        />
+      )}
+
+      <div className="ud-build-detail">
+        <div>
+          <GlassCard title="阶段与节点">
+            {run ? (
+              <PipelineStages
+                runId={run.id}
+                active={!!active}
+                hasBuild={run.jenkins_build_id > 0}
+                provider={run.provider}
+              />
+            ) : (
+              <span style={{ color: ui.textTertiary }}>加载中…</span>
+            )}
+          </GlassCard>
+          <GlassCard
+            title={
+              <span>
+                节点日志
+                {diagnostics.length > 0 && (
+                  <span className="ud-build-log-count">{diagnostics.length} 条诊断</span>
+                )}
+              </span>
+            }
+            style={{ marginTop: 12 }}
+          >
+            {logsQuery.isError && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message={`拉取构建日志失败：${extractErrorMessage(logsQuery.error)}`}
+              />
+            )}
+            <LogViewer
+              lines={lines}
+              height={520}
+              copyText={copyText}
+              showLineNumbers
+              downloadName={`build-${id}.log`}
+              emptyText={active ? '构建进行中，日志即将输出…' : '本次构建没有日志输出'}
+            />
+          </GlassCard>
+        </div>
+
+        <div>
+          <GlassCard title="构建信息">
+            <dl className="ud-build-meta">
+              <dt>状态</dt>
+              <dd>
+                <StatusTag status={status} text={BUILD_STATUS_TEXT[status]} />
+              </dd>
+              <dt>应用</dt>
+              <dd>{appName}</dd>
+              <dt>来源</dt>
+              <dd>{providerText(run?.provider)}</dd>
+              <dt>触发人</dt>
+              <dd>{run?.triggered_by ?? '—'}</dd>
+              <dt>开始时间</dt>
+              <dd className="mono">
+                {run?.created_at ? dayjs(run.created_at).format('YYYY-MM-DD HH:mm:ss') : '—'}
+              </dd>
+              <dt>结束时间</dt>
+              <dd className="mono">
+                {run?.finished_at ? dayjs(run.finished_at).format('YYYY-MM-DD HH:mm:ss') : '—'}
+              </dd>
+              <dt>耗时</dt>
+              <dd>{run?.duration_seconds != null ? formatDuration(run.duration_seconds) : '—'}</dd>
+              <dt>追踪编号</dt>
+              <dd className="mono" style={{ fontFamily: fontMono }}>
+                {id}
+              </dd>
+            </dl>
+          </GlassCard>
+          <GlassCard title="关联部署" style={{ marginTop: 12 }}>
+            {run?.environment_ids?.length ? (
+              <div style={{ fontSize: 12, color: ui.textSecondary }}>
+                本次构建关联 {run.environment_ids.length} 个环境，部署记录可在「发布记录 → 部署」查看。
+              </div>
+            ) : (
+              <div style={{ fontSize: 12, color: ui.textTertiary }}>
+                本次构建未产生部署记录；修复后重新构建即可进入部署流程。
+              </div>
+            )}
+          </GlassCard>
+        </div>
+      </div>
+    </div>
+  )
+}

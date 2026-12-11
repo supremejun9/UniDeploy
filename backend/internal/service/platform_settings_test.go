@@ -66,11 +66,16 @@ func TestPlatformSettingsDefaultsOverrideApplier(t *testing.T) {
 	}
 
 	// 保存覆盖配置：生效值切换 + 热更新回调收到新值
+	// （健康分权重为新增字段，库值保存后读取时会归一化，这里显式带上）
 	updated := model.PlatformSettings{
-		MaxInflight:         20,
-		ApprovalExpireHours: 72,
-		BuildTimeoutMinutes: 60,
-		StaleActiveDays:     14,
+		MaxInflight:          20,
+		ApprovalExpireHours:  72,
+		BuildTimeoutMinutes:  60,
+		StaleActiveDays:      14,
+		HealthWeightBuild:    30,
+		HealthWeightDeploy:   30,
+		HealthWeightApproval: 20,
+		HealthWeightGitops:   20,
 	}
 	saved, err := svc.UpdatePlatformSettings(ctx, updated)
 	if err != nil {
@@ -108,7 +113,9 @@ func TestPlatformSettingsLoadOnStartup(t *testing.T) {
 	})
 
 	defaults := model.PlatformSettings{MaxInflight: 10, ApprovalExpireHours: 48, BuildTimeoutMinutes: 30, StaleActiveDays: 7}
-	saved := model.PlatformSettings{MaxInflight: 5, ApprovalExpireHours: 24, BuildTimeoutMinutes: 45, StaleActiveDays: 3}
+	// 加载时 NormalizeHealthWeights 会把缺省权重归一化为各 25，saved 需带上
+	saved := model.PlatformSettings{MaxInflight: 5, ApprovalExpireHours: 24, BuildTimeoutMinutes: 45, StaleActiveDays: 3,
+		HealthWeightBuild: 25, HealthWeightDeploy: 25, HealthWeightApproval: 25, HealthWeightGitops: 25}
 
 	// 预置库中覆盖记录（模拟另一副本保存）
 	writer := newSettingServiceForTest(t)

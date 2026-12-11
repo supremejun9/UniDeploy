@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import PipelinePanel from './PipelinePanel'
 import { getApplicationPipeline, listPipelineRuns, triggerPipelineBuild, upsertApplicationPipeline } from '../../api/pipelines'
+import { listEnvironments } from '../../api/environments'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import type { Pipeline } from '../../types/pipeline'
@@ -18,6 +19,11 @@ vi.mock('../../api/settings', async (original) => ({
   ...(await original<typeof import('../../api/settings')>()),
   listBuildCredentialOptions: vi.fn(),
   listBaseImageOptions: vi.fn(),
+}))
+
+vi.mock('../../api/environments', async (original) => ({
+  ...(await original<typeof import('../../api/environments')>()),
+  listEnvironments: vi.fn(),
 }))
 
 const pipeline: Pipeline = {
@@ -37,6 +43,9 @@ beforeEach(() => {
   useAuthStore.getState().setPermissions(['pipelines:view', 'pipelines:configure', 'pipelines:trigger', 'deployments:create'])
   vi.mocked(getApplicationPipeline).mockResolvedValue(pipeline)
   vi.mocked(listPipelineRuns).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+  vi.mocked(listEnvironments).mockResolvedValue([
+    { id: 'env-1', name: 'dev', k8s_cluster_url: '', argocd_url: '', registry_url: '', is_active: true, require_approval: false, default_approvers: [], is_production: false, rollback_require_approval: false, last_connection_status: 'unknown', last_connection_at: null, created_at: '', updated_at: '' },
+  ])
   vi.mocked(upsertApplicationPipeline).mockResolvedValue(pipeline)
   vi.mocked(listBuildCredentialOptions).mockResolvedValue([
     { id: 'cred-mvn', name: 'nexus-maven', type: 'maven_settings' },
@@ -229,8 +238,28 @@ it('已配置 Jenkins 流水线时可切换为原生构建引擎', async () => {
   await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', expect.objectContaining({ provider: 'native' })))
 })
 
-it('构建历史展示来源徽标：Jenkins 蓝色 / Native 绿色', async () => {
+it('构建记录不按环境过滤：未产生部署的构建也展示并标注未部署', async () => {
   vi.mocked(listPipelineRuns).mockResolvedValue({ items: [
+    {
+      id: 'run-pure', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
+      triggered_by: 'owner', parameters: {}, started_at: null, finished_at: null,
+      duration_seconds: null, created_at: '', updated_at: '', environment_ids: [],
+    },
+    {
+      id: 'run-deployed', pipeline_id: 'pipe-1', jenkins_build_id: 3, provider: 'dag', status: 'success',
+      triggered_by: 'owner', parameters: {}, started_at: null, finished_at: null,
+      duration_seconds: 8, created_at: '', updated_at: '', environment_ids: ['env-1'],
+    },
+  ], total: 2, page: 1, page_size: 20 })
+  show()
+
+  await screen.findAllByText('DAG 日志')
+  expect(listPipelineRuns).toHaveBeenCalledWith(expect.not.objectContaining({ environment_id: expect.anything() }))
+  expect(screen.getByText('未部署')).toBeInTheDocument()
+  expect(screen.getByText('dev')).toBeInTheDocument()
+})
+
+it('构建历史展示来源徽标：Jenkins 蓝色 / Native 绿色', async () => {  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [
     {
       id: 'run-j', pipeline_id: 'pipe-1', jenkins_build_id: 9, status: 'success', triggered_by: 'owner',
       parameters: {}, started_at: null, finished_at: null, duration_seconds: 5, created_at: '', updated_at: '',

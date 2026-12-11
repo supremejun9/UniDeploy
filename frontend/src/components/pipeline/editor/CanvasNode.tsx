@@ -21,6 +21,11 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
   const summary = nodeSummary(data.nodeType, data.config)
   const letter = (data.nodeName.trim()[0] ?? '?').toUpperCase()
   const count = configuredCount(data.config)
+  const timeout = data.timeoutSeconds
+    ? data.timeoutSeconds >= 60
+      ? `${Math.round(data.timeoutSeconds / 60)}m`
+      : `${data.timeoutSeconds}s`
+    : null
 
   return (
     <div
@@ -34,7 +39,7 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'flex-start',
-        padding: '8px 11px',
+        padding: '10px 13px',
         cursor: 'grab',
       }}
     >
@@ -48,8 +53,11 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
         </div>
       </div>
       <div className="ud-dag-card-meta" title={summary}>{summary ?? '—'}</div>
+      <div className="ud-dag-card-deps" title={data.dependsOn?.join(' / ')}>
+        {data.dependsOn?.length ? `上游：${data.dependsOn.join(' / ')}` : '起始节点'}
+      </div>
       <div className="ud-dag-card-foot">
-        <span><i aria-hidden="true" /> 已配置 {count} 参数</span>
+        <span><i aria-hidden="true" /> {timeout ? `超时 ${timeout} · ` : ''}已配置 {count} 参数</span>
       </div>
       {/* 连线手柄：左右可见圆点，拖动右侧圆点到下游节点左侧圆点建立依赖 */}
       <Handle

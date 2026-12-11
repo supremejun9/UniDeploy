@@ -11,6 +11,10 @@ interface FormValues {
   approval_expire_hours: number | null
   build_timeout_minutes: number | null
   stale_active_days: number | null
+  health_weight_build: number | null
+  health_weight_deploy: number | null
+  health_weight_approval: number | null
+  health_weight_gitops: number | null
 }
 
 export default function PlatformSettingsPage() {
@@ -30,6 +34,10 @@ export default function PlatformSettingsPage() {
         approval_expire_hours: effective.approval_expire_hours,
         build_timeout_minutes: effective.build_timeout_minutes,
         stale_active_days: effective.stale_active_days,
+        health_weight_build: effective.health_weight_build,
+        health_weight_deploy: effective.health_weight_deploy,
+        health_weight_approval: effective.health_weight_approval,
+        health_weight_gitops: effective.health_weight_gitops,
       })
     }
   }, [settingsQuery.data, form])
@@ -42,6 +50,10 @@ export default function PlatformSettingsPage() {
         approval_expire_hours: values.approval_expire_hours ?? 48,
         build_timeout_minutes: values.build_timeout_minutes ?? 30,
         stale_active_days: values.stale_active_days ?? 7,
+        health_weight_build: values.health_weight_build ?? 25,
+        health_weight_deploy: values.health_weight_deploy ?? 25,
+        health_weight_approval: values.health_weight_approval ?? 25,
+        health_weight_gitops: values.health_weight_gitops ?? 25,
       }
       return updatePlatformSettings(payload)
     },
@@ -62,6 +74,10 @@ export default function PlatformSettingsPage() {
       approval_expire_hours: defaults.approval_expire_hours,
       build_timeout_minutes: defaults.build_timeout_minutes,
       stale_active_days: defaults.stale_active_days,
+      health_weight_build: defaults.health_weight_build,
+      health_weight_deploy: defaults.health_weight_deploy,
+      health_weight_approval: defaults.health_weight_approval,
+      health_weight_gitops: defaults.health_weight_gitops,
     })
     message.info('已回填环境变量引导默认值，点击保存后生效')
   }
@@ -138,6 +154,42 @@ export default function PlatformSettingsPage() {
               extra="超过该天数仍停留在 pending/running/approved 的部署记录由后台扫描强制收敛为 failed，0 = 关闭清理"
             >
               <InputNumber min={0} max={365} style={{ width: 160 }} placeholder="7" />
+            </Form.Item>
+            <Typography.Title level={5} style={{ margin: '8px 0 4px' }}>
+              交付健康分权重（%）
+            </Typography.Title>
+            <Typography.Paragraph type="secondary" style={{ marginTop: 0, fontSize: 12 }}>
+              仪表盘「交付健康度」按 4 个维度加权合成 0-100 分，无样本维度自动剔除；全 0 保存按各 25 生效
+            </Typography.Paragraph>
+            <Form.Item
+              name="health_weight_build"
+              label="构建稳定性权重"
+              rules={[{ required: true, message: '权重不能为空' }]}
+            >
+              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
+            </Form.Item>
+            <Form.Item
+              name="health_weight_deploy"
+              label="部署成功率权重"
+              rules={[{ required: true, message: '权重不能为空' }]}
+            >
+              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
+            </Form.Item>
+            <Form.Item
+              name="health_weight_approval"
+              label="审批时效权重"
+              rules={[{ required: true, message: '权重不能为空' }]}
+              extra="口径：审批单在 4 小时 SLA 内完成裁决的比例"
+            >
+              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
+            </Form.Item>
+            <Form.Item
+              name="health_weight_gitops"
+              label="GitOps 一致性权重"
+              rules={[{ required: true, message: '权重不能为空' }]}
+              extra="口径：100% ×（1 − 漂移应用数 / 应用总数），数据源为 drift 检测"
+            >
+              <InputNumber min={0} max={100} style={{ width: 160 }} placeholder="25" />
             </Form.Item>
             <Space>
               <Button type="primary" loading={saveMutation.isPending} onClick={() => form.submit()}>

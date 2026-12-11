@@ -125,7 +125,7 @@ interface LogViewerProps {
   wrap?: boolean
   /** 自定义行号（如「仅错误」过滤后保留原始行号） */
   lineNumbers?: number[]
-  /** 关闭内置悬浮工具栏：操作收敛到外部统一工具栏时使用（默认 true 保持内嵌工具栏） */
+  /** 关闭内置工具栏：操作收敛到外部统一工具栏时使用（默认 true，工具栏渲染在日志区上方不遮挡内容） */
   toolbar?: boolean
   /** 拆分行首时间戳为弱化列（DAG 日志 Dock 使用） */
   showTimestamp?: boolean
@@ -373,9 +373,20 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
   }))
 
   return (
-    <div style={{ position: 'relative', height }}>
+    <div style={{ position: 'relative', height, display: 'flex', flexDirection: 'column' }}>
       {toolbar && (
-        <Space style={{ position: 'absolute', top: 8, right: 12, zIndex: 2 }} size={8}>
+        <Space
+          style={{
+            flex: 'none',
+            justifyContent: 'flex-end',
+            padding: '6px 12px',
+            background: terminal.background,
+            borderTopLeftRadius: 8,
+            borderTopRightRadius: 8,
+          }}
+          size={8}
+          wrap
+        >
           {kw !== '' && (
             <span
               style={{
@@ -424,10 +435,10 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
           background: terminal.background,
           color: terminal.foreground,
           boxSizing: 'border-box',
-          padding: toolbar ? 16 : 12,
-          paddingTop: toolbar ? 40 : 12,
-          borderRadius: toolbar ? 8 : 0,
-          height: '100%',
+          padding: 12,
+          borderRadius: toolbar ? '0 0 8px 8px' : 0,
+          flex: 1,
+          minHeight: 0,
           overflow: 'auto',
           fontSize: 12,
           lineHeight: '20px',

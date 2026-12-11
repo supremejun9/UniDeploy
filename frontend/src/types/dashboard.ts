@@ -88,3 +88,48 @@ export interface ResourceUsage {
   sampled_at: string
   sample_interval_seconds: number
 }
+
+/** 交付健康度单维度（value=null 表示窗口内无样本，不参与合成） */
+export interface HealthDimension {
+  key: 'build' | 'deploy' | 'approval' | 'gitops'
+  label: string
+  value: number | null
+  weight: number
+  /** 口径说明（如 "4h SLA · 3 单"、"1/3 漂移"） */
+  detail?: string
+}
+
+export interface DashboardHealth {
+  /** 0-100，全部维度无样本时为 null */
+  score: number | null
+  /** 上一个 30 天窗口的健康分（无样本为 null），展示「较上一周期」 */
+  prev_score: number | null
+  /** 优秀 / 良好 / 中等 / 需关注，score 为 null 时空串 */
+  grade: string
+  window_days: number
+  dimensions: HealthDimension[]
+}
+
+export interface FailureReasonItem {
+  reason: string
+  count: number
+}
+
+export interface FailureReasonsResult {
+  window_hours: number
+  total: number
+  items: FailureReasonItem[]
+}
+
+export interface HeatCell {
+  /** 0=周日（PostgreSQL DOW 口径，UTC） */
+  dow: number
+  /** 0..5，对应 00-04 / 04-08 / 08-12 / 12-16 / 16-20 / 20-24（UTC） */
+  bucket: number
+  count: number
+}
+
+export interface HeatmapResult {
+  days: number
+  cells: HeatCell[]
+}

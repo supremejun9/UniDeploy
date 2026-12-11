@@ -18,6 +18,83 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc, resources: newResourceSampler()}
 }
 
+// Health
+//
+//	@Summary		交付健康度
+//	@Description	四维加权合成 0-100 健康分（构建稳定性/部署成功率/审批时效 4h SLA/GitOps 一致性），权重为平台运行参数；附上一窗口分数
+//	@Tags			仪表盘
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	response.Envelope{data=dashboard.HealthResult}	"成功"
+//	@Failure		401	{object}	response.ErrorEnvelope	"未认证"
+//	@Router			/api/v1/dashboard/health [get]
+func (h *Handler) Health(c *gin.Context) {
+	result, err := h.svc.Health(c.Request.Context())
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+// FailureReasons
+//
+//	@Summary		失败原因分布
+//	@Description	近 N 小时构建与部署失败原因归一化合并计数（默认 24h，上限 720h）
+//	@Tags			仪表盘
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			hours	query	int	false	"统计小时数（默认 24，范围 1-720）"
+//	@Success		200		{object}	response.Envelope{data=dashboard.FailureReasonsResult}	"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
+//	@Router			/api/v1/dashboard/failure-reasons [get]
+func (h *Handler) FailureReasons(c *gin.Context) {
+	hours := 0
+	if raw := c.Query("hours"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			response.Fail(c, errx.Validation("hours 必须为正整数"))
+			return
+		}
+		hours = n
+	}
+	result, err := h.svc.FailureReasons(c.Request.Context(), hours)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+// Heatmap
+//
+//	@Summary		发布时段热力图
+//	@Description	部署记录按 4 小时 × 星期分桶计数（默认 14 天，范围 1-30）
+//	@Tags			仪表盘
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			days	query	int	false	"统计天数（默认 14，范围 1-30）"
+//	@Success		200		{object}	response.Envelope{data=dashboard.HeatmapResult}	"成功"
+//	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
+//	@Router			/api/v1/dashboard/heatmap [get]
+func (h *Handler) Heatmap(c *gin.Context) {
+	days := 0
+	if raw := c.Query("days"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			response.Fail(c, errx.Validation("days 必须为正整数"))
+			return
+		}
+		days = n
+	}
+	result, err := h.svc.Heatmap(c.Request.Context(), days)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
 // Overview
 //
 //	@Summary		仪表盘全局概览

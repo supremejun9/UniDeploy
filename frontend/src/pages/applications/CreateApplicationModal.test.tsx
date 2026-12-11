@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
@@ -23,15 +24,21 @@ function renderModal() {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   return render(
-    <QueryClientProvider client={client}>
-      <CreateApplicationModal open onClose={vi.fn()} onSuccess={vi.fn()} />
-    </QueryClientProvider>,
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <CreateApplicationModal open onClose={vi.fn()} onSuccess={vi.fn()} />
+      </QueryClientProvider>
+    </MemoryRouter>,
   )
 }
 
 async function choose(label: string, text: string) {
   fireEvent.mouseDown(screen.getByLabelText(label))
   fireEvent.click(await screen.findByText(text, { selector: '.ant-select-item-option-content' }))
+}
+
+async function nextStep() {
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
 }
 
 beforeEach(() => {
@@ -60,9 +67,14 @@ describe('创建应用名称空间', () => {
     await choose('K8s 环境', '测试环境')
     await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
     await choose('命名空间', 'kr-local')
+    await nextStep()
+
     await choose('镜像凭证', 'harbor 主仓库（admin）')
     await choose('Harbor 项目', 'team')
-    fireEvent.click(screen.getByRole('button', { name: '创 建' }))
+    await nextStep()
+
+    await screen.findByText('核对信息')
+    fireEvent.click(screen.getByRole('button', { name: '创建应用' }))
     await waitFor(() =>
       expect(createApplication).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -104,8 +116,10 @@ describe('创建应用名称空间', () => {
     await choose('K8s 环境', '测试环境')
     await screen.findByText('集群不可达')
     expect(screen.getByLabelText('命名空间')).toBeDisabled()
-    expect(screen.getByRole('button', { name: '创 建' })).toBeDisabled()
     expect(screen.getByRole('button', { name: /刷新名称空间/ })).toBeEnabled()
+    await nextStep()
+    // 名称空间读取失败时无法进入下一步，仍停留在基本信息
+    expect(document.querySelector('.ud-wz-step.is-active')?.textContent).toContain('基本信息')
     expect(createApplication).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import DeploymentReleaseList from './DeploymentReleaseList'
 import DetailHeader from './DetailHeader'
@@ -465,6 +465,10 @@ export default function ApplicationDetailPage() {
           onBuildDraftDirtyChange: setBuildDraftDirty,
         })
         const firstShared = items.findIndex((t) => t.shared)
+        // B7 信息架构：环境级 Tab 居左为一级；应用级共享 Tab 收成右侧次要组，
+        // 去掉内联「应用级 · 各环境共享」分隔标签（窄屏挤压导致两行标题）
+        const envItems = firstShared >= 0 ? items.slice(0, firstShared) : items
+        const sharedItems = firstShared >= 0 ? items.slice(firstShared) : []
         return (
           <>
             <div
@@ -473,29 +477,20 @@ export default function ApplicationDetailPage() {
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 2,
+                justifyContent: 'space-between',
+                gap: 8,
                 padding: '0 4px',
                 borderBottom: '1px solid var(--ud-glass-border)',
                 marginBottom: 12,
                 overflowX: 'auto',
               }}
             >
-              {items.map((t, i) => {
-                const active = tab === t.key
-                return (
-                  <Fragment key={t.key}>
-                    {i === firstShared && (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          style={{ width: 1, height: 18, background: 'var(--ud-glass-border)', margin: '0 10px', flex: 'none' }}
-                        />
-                        <span style={{ fontSize: 11, color: ui.textTertiary, padding: '0 4px', flex: 'none', whiteSpace: 'nowrap' }}>
-                          应用级 · 各环境共享
-                        </span>
-                      </>
-                    )}
+              <div role="presentation" style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+                {envItems.map((t) => {
+                  const active = tab === t.key
+                  return (
                     <button
+                      key={t.key}
                       role="tab"
                       aria-selected={active}
                       onClick={() => onSwitchTab(t.key)}
@@ -516,9 +511,45 @@ export default function ApplicationDetailPage() {
                     >
                       {t.label}
                     </button>
-                  </Fragment>
-                )
-              })}
+                  )
+                })}
+              </div>
+              {sharedItems.length > 0 && (
+                <div
+                  role="presentation"
+                  aria-label="应用级 · 各环境共享"
+                  style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}
+                >
+                  {sharedItems.map((t) => {
+                    const active = tab === t.key
+                    return (
+                      <button
+                        key={t.key}
+                        role="tab"
+                        aria-selected={active}
+                        title="应用级 · 各环境共享"
+                        onClick={() => onSwitchTab(t.key)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '5px 10px',
+                          border: 'none',
+                          borderRadius: 6,
+                          background: 'transparent',
+                          cursor: 'pointer',
+                          fontSize: 12.5,
+                          fontWeight: active ? 500 : 400,
+                          color: active ? colors.primary : ui.textTertiary,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {t.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
             {items.find((t) => t.key === tab)?.children}
           </>

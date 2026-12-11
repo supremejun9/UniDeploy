@@ -78,7 +78,7 @@ export default function RunInspector({ node, upstream, downstream, onSelect, onO
           {(node.node_type === 'argocd_deploy' || node.node_type === 'ssh_deploy') && node.external_ref && (
             <Button block icon={<DeploymentUnitOutlined />}
               data-testid="run-open-deployment"
-              onClick={() => navigate(`/deployments?deployment=${node.external_ref}`)}>
+              onClick={() => navigate(`/deployments/${node.external_ref}`)}>
               查看部署单
             </Button>
           )}

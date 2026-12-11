@@ -1,14 +1,27 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import axios from 'axios'
 import {
   FileTextOutlined,
+  MoreOutlined,
   PartitionOutlined,
   ReloadOutlined,
   RocketOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Modal, Pagination, Segmented, Select, Skeleton, Table, Tag, message } from 'antd'
+import {
+  Alert,
+  Button,
+  Dropdown,
+  Modal,
+  Pagination,
+  Segmented,
+  Select,
+  Skeleton,
+  Table,
+  Tag,
+  message,
+} from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listApplicationOptions } from '../api/applications'
@@ -17,7 +30,7 @@ import { getApplicationPipeline, listPipelineRuns } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
 import EmptyState from '../components/EmptyState'
-import PipelinePanel, { BuildLogDrawer } from '../components/pipeline/PipelinePanel'
+import PipelinePanel from '../components/pipeline/PipelinePanel'
 import StatusTag from '../components/StatusTag'
 import { BUILD_STATUS_TEXT } from '../components/ui/statusMeta'
 import GlassCard from '../components/ui/GlassCard'
@@ -50,6 +63,25 @@ function shortenFailureSummary(text: string): string {
     /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
     (id) => `${id.slice(0, 8)}…`,
   )
+}
+
+/** 记录按天分组，跨天时可快速定位 */
+function dayLabel(value: string) {
+  const d = dayjs(value)
+  if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
+  if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
+  return d.format('YYYY 年 M 月 D 日')
+}
+
+function groupByDay<T>(items: T[], getDate: (item: T) => string) {
+  const groups: { label: string; rows: T[] }[] = []
+  for (const item of items) {
+    const label = dayLabel(getDate(item))
+    const last = groups[groups.length - 1]
+    if (last?.label === label) last.rows.push(item)
+    else groups.push({ label, rows: [item] })
+  }
+  return groups
 }
 
 function BuildReference({ run }: { run: PipelineRun }) {
@@ -86,7 +118,6 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const createdAfter = filters.get('created_after') || undefined
   const applicationId = filters.get('application_id') || undefined
   const page = pageParam(filters, 'page', 1)
-  const [logsRun, setLogsRun] = useState<PipelineRun | null>(null)
   const [reasonDetail, setReasonDetail] = useState<string | null>(null)
   // 失败原因可能很长：点击打开全文弹层，移动端也可读，并支持一键复制
   const copyReason = async () => {
@@ -151,34 +182,52 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   }
   const renderActions = (run: PipelineRun) => {
     const appId = run.pipeline?.application_id
+    // 行内只留一个主操作，DAG 与部署收进 ⋮，避免每行出现多个实心按钮
+    const extraItems = [
+      ...(run.provider === 'dag'
+        ? [
+            {
+              key: 'dag',
+              icon: <PartitionOutlined />,
+              label: '查看 DAG 运行',
+            },
+          ]
+        : []),
+      ...(canDeploy && run.status === 'success' && appId
+        ? [
+            {
+              key: 'deploy',
+              icon: <RocketOutlined />,
+              label: '部署此构建',
+            },
+          ]
+        : []),
+    ]
     return (
       <div className="ud-build-actions">
         <Button
           size={compact ? 'middle' : 'small'}
-          type={run.status === 'failed' ? 'primary' : 'default'}
+          type="link"
+          danger={run.status === 'failed'}
           icon={<FileTextOutlined />}
-          onClick={() => setLogsRun(run)}
+          onClick={() => navigate(`/builds/${run.id}`)}
         >
           {run.status === 'failed' ? '失败日志' : '阶段 / 日志'}
         </Button>
-        {run.provider === 'dag' && (
-          <Button
-            size={compact ? 'middle' : 'small'}
-            aria-label="查看 DAG 运行"
-            icon={<PartitionOutlined />}
-            onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
+        {extraItems.length > 0 && (
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: extraItems,
+              onClick: ({ key }) => {
+                if (key === 'dag') navigate(`/pipelines/dag-runs/${run.id}`)
+                if (key === 'deploy' && appId)
+                  navigate(`/deployments?${new URLSearchParams({ application: appId })}`)
+              },
+            }}
           >
-            编排
-          </Button>
-        )}
-        {canDeploy && run.status === 'success' && appId && (
-          <Button
-            size={compact ? 'middle' : 'small'}
-            icon={<RocketOutlined />}
-            onClick={() => navigate(`/deployments?${new URLSearchParams({ application: appId })}`)}
-          >
-            部署
-          </Button>
+            <Button size={compact ? 'middle' : 'small'} icon={<MoreOutlined />} aria-label="更多操作" />
+          </Dropdown>
         )}
       </div>
     )
@@ -351,34 +400,41 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             empty
           ) : (
             <div className="ud-deploy-list" role="list" aria-label="构建结果">
-              {items.map((run) => (
-                <div key={run.id} role="listitem" className="ud-build-card">
-                  <div className="ud-deploy-title">
-                    <strong>{getAppName(run)}</strong>
-                    {renderStatus(run.status)}
+              {groupByDay(items, (run) => run.created_at).map((group) => (
+                <Fragment key={group.label}>
+                  <div className="ud-record-day" role="listitem">
+                    {group.label}
                   </div>
-                  <BuildReference run={run} />
-                  <div className="ud-deploy-byline">
-                    {renderTime(run.created_at)}
-                    <span>{run.triggered_by}</span>
-                    {run.duration_seconds != null && (
-                      <span>耗时：{formatDuration(run.duration_seconds)}</span>
-                    )}
-                  </div>
-                  {run.status === 'failed' && run.failure_detail?.summary && (
-                    <div className="ud-deploy-reason">
-                      <button
-                        type="button"
-                        className="ud-reason-btn"
-                        title={`${run.failure_detail.summary}（点击查看全文）`}
-                        onClick={() => setReasonDetail(run.failure_detail!.summary!)}
-                      >
-                        {run.failure_detail.summary}
-                      </button>
+                  {group.rows.map((run) => (
+                    <div key={run.id} role="listitem" className="ud-build-card">
+                      <div className="ud-deploy-title">
+                        <strong>{getAppName(run)}</strong>
+                        {renderStatus(run.status)}
+                      </div>
+                      <BuildReference run={run} />
+                      <div className="ud-deploy-byline">
+                        {renderTime(run.created_at)}
+                        <span>{run.triggered_by}</span>
+                        {run.duration_seconds != null && (
+                          <span>耗时：{formatDuration(run.duration_seconds)}</span>
+                        )}
+                      </div>
+                      {run.status === 'failed' && run.failure_detail?.summary && (
+                        <div className="ud-deploy-reason">
+                          <button
+                            type="button"
+                            className="ud-reason-btn"
+                            title={`${run.failure_detail.summary}（点击查看全文）`}
+                            onClick={() => setReasonDetail(run.failure_detail!.summary!)}
+                          >
+                            {run.failure_detail.summary}
+                          </button>
+                        </div>
+                      )}
+                      {renderActions(run)}
                     </div>
-                  )}
-                  {renderActions(run)}
-                </div>
+                  ))}
+                </Fragment>
               ))}
             </div>
           )
@@ -406,14 +462,6 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           />
         )}
       </GlassCard>
-      {logsRun && (
-        <BuildLogDrawer
-          key={logsRun.id}
-          run={logsRun}
-          onClose={() => setLogsRun(null)}
-          onRunUpdate={() => void runs.refetch()}
-        />
-      )}
       <Modal
         open={!!reasonDetail}
         title="失败原因"

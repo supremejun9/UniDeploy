@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DeploymentConsolePage from './DeploymentConsole'
-import { confirmDeploymentWrite, createDeployment, getDeploymentStatus, getDeploymentResources, getDeploymentEvents, getDeploymentPodLog } from '../api/deployments'
+import { confirmDeploymentWrite, createDeployment, getDeploymentStatus, getDeploymentResources, getDeploymentEvents, getDeploymentPodLog, listDeployments } from '../api/deployments'
 import { listAllApplications, listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
 import type { Environment } from '../types/environment'
@@ -22,6 +22,7 @@ vi.mock('../api/environments', () => ({
 vi.mock('../api/deployments', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/deployments')>()),
   createDeployment: vi.fn(),
+  listDeployments: vi.fn(),
   getDeploymentStatus: vi.fn(),
   getDeploymentApproval: vi.fn(),
   syncDeployment: vi.fn(),
@@ -36,6 +37,7 @@ const mockedApps = vi.mocked(listAllApplications)
 const mockedImages = vi.mocked(listApplicationImages)
 const mockedEnvs = vi.mocked(listEnvironments)
 const mockedCreate = vi.mocked(createDeployment)
+const mockedRecent = vi.mocked(listDeployments)
 const mockedStatus = vi.mocked(getDeploymentStatus)
 const mockedResources = vi.mocked(getDeploymentResources)
 const mockedEvents = vi.mocked(getDeploymentEvents)
@@ -126,6 +128,7 @@ beforeEach(() => {
     .getState()
     .setAuth({ id: 'console-user', username: 'dev', email: '', role: 'developer' })
   useAuthStore.getState().setPermissions(['deployments:view', 'deployments:create'])
+  mockedRecent.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 5 } as never)
   mockedApps.mockResolvedValue([
     {
       id: 'app-1',

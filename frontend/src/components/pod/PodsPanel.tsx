@@ -178,6 +178,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       title: '节点',
       dataIndex: 'node',
       width: 110,
+      responsive: ['xxl'],
       ellipsis: true,
       render: (n: string) => <Typography.Text type="secondary">{n || '-'}</Typography.Text>,
     },
@@ -192,11 +193,14 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       title: '创建时间',
       dataIndex: 'created_at',
       width: 165,
+      responsive: ['xxl'],
       render: (v: string) => <span className="pods-panel__timestamp">{dayjs(v).format('YYYY-MM-DD HH:mm:ss')}</span>,
     },
     {
       title: '操作',
       key: 'actions',
+      width: 250,
+      fixed: 'right',
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
         const logsBlocked = isProd && !canLogs

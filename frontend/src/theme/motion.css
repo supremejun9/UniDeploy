@@ -194,6 +194,20 @@
   padding-block: 8px;
 }
 
+/* 记录按天分组的分隔标题 */
+.ud-record-day {
+  padding: 14px 14px 4px;
+  color: var(--ud-text-tertiary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ud-deploy-id {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
 .ud-deploy-trow-failed {
   border-color: color-mix(in srgb, var(--ud-error) 30%, var(--ud-border));
 }
@@ -361,8 +375,12 @@
   color: var(--ud-text-secondary);
 }
 
+/* C1：记录页来源标签（DAG/Native/Jenkins）字号钉到 12px，
+   避免沿用紧凑密度派生出的 10px（低于标签下限 11–12px）；
+   仅作用于该来源标签，不影响 DAG 画布等按 12-10 拍板保留的 10px 辅助文本 */
 .ud-build-reference .ant-tag {
   margin-inline-end: 0;
+  font-size: 12px;
 }
 
 @container (max-width: 720px) {

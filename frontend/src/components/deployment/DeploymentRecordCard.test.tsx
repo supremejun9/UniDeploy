@@ -32,6 +32,8 @@ describe('DeploymentRecordCard 诊断入口（P4）', () => {
   it('失败记录提供诊断按钮，点击以 logs 模式回调', () => {
     const onDiagnose = vi.fn()
     renderCard({ onDiagnose })
+    // 失败详情默认折叠，先展开再点击诊断
+    fireEvent.click(screen.getByRole('button', { name: /展开失败详情/ }))
     fireEvent.click(screen.getByRole('button', { name: /诊断/ }))
     expect(onDiagnose).toHaveBeenCalledWith(record, 'logs')
   })

@@ -2,11 +2,14 @@ import { client } from './client'
 import type { ApiEnvelope } from '../types/api'
 import type {
   DashboardActivity,
+  DashboardHealth,
   DashboardOverview,
   DashboardTrends,
   DoraSummary,
   DriftSummary,
   EnvironmentHealth,
+  FailureReasonsResult,
+  HeatmapResult,
   ResourceUsage,
 } from '../types/dashboard'
 
@@ -57,6 +60,28 @@ export async function getDashboardDrift(): Promise<DriftSummary> {
 export async function getDashboardResources(): Promise<ResourceUsage> {
   const res = await client.get<ApiEnvelope<ResourceUsage>, ApiEnvelope<ResourceUsage>>(
     '/v1/dashboard/resources',
+  )
+  return res.data
+}
+
+export async function getDashboardHealth(): Promise<DashboardHealth> {
+  const res = await client.get<ApiEnvelope<DashboardHealth>, ApiEnvelope<DashboardHealth>>(
+    '/v1/dashboard/health',
+  )
+  return res.data
+}
+
+export async function getDashboardFailureReasons(): Promise<FailureReasonsResult> {
+  const res = await client.get<ApiEnvelope<FailureReasonsResult>, ApiEnvelope<FailureReasonsResult>>(
+    '/v1/dashboard/failure-reasons',
+  )
+  return res.data
+}
+
+export async function getDashboardHeatmap(days = 14): Promise<HeatmapResult> {
+  const res = await client.get<ApiEnvelope<HeatmapResult>, ApiEnvelope<HeatmapResult>>(
+    '/v1/dashboard/heatmap',
+    { params: { days } },
   )
   return res.data
 }

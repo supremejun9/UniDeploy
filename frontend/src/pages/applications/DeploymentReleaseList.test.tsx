@@ -75,8 +75,10 @@ describe('应用详情部署历史 Tab', () => {
     expect(screen.getByRole('menuitem', { name: /回滚到此版本/ })).toBeInTheDocument()
   })
 
-  it('失败记录展示原因并提供重试入口', () => {
+  it('失败记录展开详情后展示原因并提供重试入口', async () => {
+    const user = userEvent.setup()
     renderList([makeRecord({ status: 'failed', description: 'ImagePullBackOff', duration_seconds: 45 })])
+    await user.click(screen.getByRole('button', { name: '展开失败详情' }))
     expect(screen.getByText(/原因：ImagePullBackOff/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /重试/ })).toBeInTheDocument()
   })

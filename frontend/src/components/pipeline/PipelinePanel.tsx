@@ -33,6 +33,7 @@ import {
   upsertApplicationPipeline,
 } from '../../api/pipelines'
 import { listApplicationGitRefs } from '../../api/applications'
+import { listEnvironments } from '../../api/environments'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
@@ -119,7 +120,7 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
 interface PipelinePanelProps {
   applicationId: string
   applicationName?: string
-  /** 环境上下文（应用详情环境选项卡）：构建历史仅显示部署到该环境的 run */
+  /** 环境上下文（应用详情环境选项卡）：编排画布默认定位的环境 */
   environmentId?: string
   onDeploy?: () => void
   showHistory?: boolean
@@ -172,11 +173,10 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   })
 
   const runsQuery = useQuery({
-    queryKey: ['pipeline-runs', applicationId, pipeline?.id, environmentId ?? '', runPage],
+    queryKey: ['pipeline-runs', applicationId, pipeline?.id, runPage],
     queryFn: () =>
       listPipelineRuns({
         pipeline_id: pipeline!.id,
-        environment_id: environmentId,
         page: runPage,
         page_size: RUN_PAGE_SIZE,
       }),
@@ -188,6 +188,15 @@ export default function PipelinePanel({ applicationId, applicationName, environm
       return hasActive ? 60000 : false
     },
   })
+
+  // 部署环境列名称映射：环境列表轻量、变化低频，长缓存
+  const environmentsQuery = useQuery({
+    queryKey: ['environments'],
+    queryFn: () => listEnvironments(),
+    enabled: showHistory && !!pipeline,
+    staleTime: 5 * 60_000,
+  })
+  const envNameById = new Map((environmentsQuery.data ?? []).map((e) => [e.id, e.name]))
 
   // 分支/Tag 下拉数据源：弹窗打开时读取应用源码仓分支与 Tag 列表
   const gitRefsQuery = useQuery({
@@ -368,6 +377,15 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           <Tag color="blue">Jenkins</Tag>
         ),
     },
+    {
+      title: '部署环境',
+      dataIndex: 'environment_ids',
+      width: 110,
+      render: (ids?: string[]) => {
+        if (!ids?.length) return <Typography.Text type="secondary">未部署</Typography.Text>
+        return <Typography.Text style={{ fontSize: 12 }}>{ids.map((id) => envNameById.get(id) ?? id).join('、')}</Typography.Text>
+      },
+    },
     { title: '触发人', dataIndex: 'triggered_by', width: 110 },
     {
       title: '参数',
@@ -523,7 +541,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           <RulesBar pipeline={pipeline} />
           {showHistory && environmentId && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              仅显示部署到本环境的构建；纯构建（未触发部署）记录可在「发布记录 · 构建记录」查看全量
+              显示本应用全部构建记录（含未触发部署的构建），部署去向见「部署环境」列
             </Typography.Text>
           )}
           {showHistory && (

@@ -618,7 +618,7 @@ describe('新建应用权限门控', () => {
 describe.each([1280, 1440, 1680])('应用列表响应式 %ipx', (width) => {
   afterEach(() => installMatchMedia(1440))
 
-  it('操作列固定右侧，md/lg 列可见', async () => {
+  it('操作列固定右侧，次要列按断点折叠', async () => {
     installMatchMedia(width)
     vi.mocked(listApplications).mockResolvedValue({
       items: [app({ id: 'a1', name: 'app-a' })],
@@ -632,7 +632,10 @@ describe.each([1280, 1440, 1680])('应用列表响应式 %ipx', (width) => {
     const action = headers.find((h) => h.textContent?.includes('操作'))
     expect(action).toBeTruthy()
     expect(action!.className).toContain('ant-table-cell-fix-right')
-    expect(headers.some((h) => h.textContent?.includes('创建人'))).toBe(true)
+    // A2 层2：创建人/创建时间为 xxl 折叠列，仅 ≥1600 视口显示
+    const creatorVisible = headers.some((h) => h.textContent?.includes('创建人'))
+    if (width >= 1600) expect(creatorVisible).toBe(true)
+    else expect(creatorVisible).toBe(false)
     expect(headers.some((h) => h.textContent?.includes('资源限制'))).toBe(false)
   })
 })

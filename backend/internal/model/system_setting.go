@@ -68,6 +68,24 @@ type PlatformSettings struct {
 	// 默认 7 天，0=关闭）：超期停留在 pending/running/approved 的记录由
 	// leader 扫描器强制收敛为 failed
 	StaleActiveDays int `json:"stale_active_days"`
+	// 交付健康分四维权重（%，全 0 视为未配置，归一化为各 25）：
+	// score = Σ(维度值×权重)/Σ(权重)，仅计有样本维度
+	HealthWeightBuild    int `json:"health_weight_build"`
+	HealthWeightDeploy   int `json:"health_weight_deploy"`
+	HealthWeightApproval int `json:"health_weight_approval"`
+	HealthWeightGitops   int `json:"health_weight_gitops"`
+}
+
+// NormalizeHealthWeights 健康分权重归一化：四项全 0（历史库记录缺字段、
+// 引导值未覆盖）时回退默认各 25，避免权重和为 0 导致健康分无法合成
+func (p *PlatformSettings) NormalizeHealthWeights() {
+	if p.HealthWeightBuild == 0 && p.HealthWeightDeploy == 0 &&
+		p.HealthWeightApproval == 0 && p.HealthWeightGitops == 0 {
+		p.HealthWeightBuild = 25
+		p.HealthWeightDeploy = 25
+		p.HealthWeightApproval = 25
+		p.HealthWeightGitops = 25
+	}
 }
 
 // JSONValue 以 JSONB 存储的任意 JSON 结构

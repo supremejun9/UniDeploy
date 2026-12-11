@@ -5,6 +5,7 @@ import {
   AuditOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
+  CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   PlusOutlined,
@@ -27,7 +28,6 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
 import {
   createEnvironment,
   deleteEnvironment,
@@ -44,21 +44,19 @@ import EmptyState from '../components/EmptyState'
 import PrimaryButton from '../components/ui/PrimaryButton'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
+import RelativeTime from '../components/ui/RelativeTime'
 import StatusPill from '../components/ui/StatusPill'
 import type { ApprovalStepConfig, ConnectionTestResult, Environment } from '../types/environment'
 
 type ConnState = { status: 'ok' | 'failed'; result: ConnectionTestResult }
 
-/** URL 类单元格：列宽受限时截断展示，悬停 Tooltip 显示完整值 */
-function renderUrlCell(value?: string) {
-  if (!value) return <span style={{ color: 'var(--ud-text-tertiary)' }}>-</span>
-  return (
-    <Tooltip title={value} placement="topLeft">
-      <span className="ud-mono" style={{ fontSize: 12 }}>
-        {value}
-      </span>
-    </Tooltip>
-  )
+/** 环境地址只展示主机名，完整值在复制/Tooltip 中保留，避免长串截断无法辨识 */function hostOf(value?: string) {
+  if (!value) return '-'
+  try {
+    return new URL(value).host
+  } catch {
+    return value.replace(/^https?:\/\//, '').split('/')[0]
+  }
 }
 
 /** 删除确认描述：counts 显示有关联时前置提示关联明细，与后端删除 409 文案呼应 */
@@ -159,41 +157,76 @@ export default function EnvironmentsPage() {
     }
   }
 
+  const copyHost = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(hostOf(value))
+      message.success('已复制环境地址')
+    } catch {
+      message.error('复制失败，请手动选择地址')
+    }
+  }
+
   const columns: ColumnsType<Environment> = [
     {
-      title: '环境名称',
+      title: '环境',
       dataIndex: 'name',
-      width: 110,
+      width: 210,
       render: (name: string, record) => (
-        <Space size={4}>
-          <Tag color="geekblue">{name}</Tag>
-          {record.is_production && <Tag color="red">生产</Tag>}
-        </Space>
+        <div>
+          <Space size={4} wrap>
+            <Tag color="geekblue">{name}</Tag>
+            {!record.is_active && <Tag>停用</Tag>}
+            {record.counts?.active_deployments ? (
+              <StatusPill tone="warning">{record.counts.active_deployments} 在途</StatusPill>
+            ) : null}
+          </Space>
+          {record.k8s_cluster_url && (
+            <div className="ud-env-host">
+              <span className="ud-mono" title={record.k8s_cluster_url}>
+                {hostOf(record.k8s_cluster_url)}
+              </span>
+              <Tooltip title="复制地址">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CopyOutlined />}
+                  aria-label="复制集群地址"
+                  onClick={() => void copyHost(record.k8s_cluster_url!)}
+                />
+              </Tooltip>
+            </div>
+          )}
+        </div>
       ),
     },
     {
-      title: 'K8s 集群',
-      dataIndex: 'k8s_cluster_url',
-      width: '13%',
-      ellipsis: true,
-      responsive: ['md'],
-      render: (v: string) => renderUrlCell(v),
+      title: '类型',
+      dataIndex: 'is_production',
+      width: 96,
+      render: (isProduction: boolean) =>
+        isProduction ? <Tag color="red">生产</Tag> : <Tag>非生产</Tag>,
     },
     {
-      title: 'ArgoCD',
-      dataIndex: 'argocd_url',
-      width: '13%',
-      ellipsis: true,
-      responsive: ['lg'],
-      render: (v: string) => renderUrlCell(v),
-    },
-    {
-      title: '镜像仓库',
-      dataIndex: 'registry_url',
-      // 不设宽度吃剩余空间，避免三个百分比列取整产生数像素横向溢出
-      ellipsis: true,
-      responsive: ['lg'],
-      render: (v: string) => renderUrlCell(v),
+      title: '连接',
+      key: 'conn',
+      width: 104,
+      render: (_, record) => {
+        const conn = connStates[record.id]
+        if (conn) {
+          if (conn.status === 'ok') return <StatusPill tone="success">正常</StatusPill>
+          return (
+            <Tooltip title={`${conn.result.k8s.message} / ${conn.result.argocd.message}`}>
+              <StatusPill tone="error">异常</StatusPill>
+            </Tooltip>
+          )
+        }
+        const health = healthByName.get(record.name)
+        if (health?.cluster_status === 'healthy')
+          return <StatusPill tone="success">正常</StatusPill>
+        if (health?.cluster_status === 'unhealthy')
+          return <StatusPill tone="error">异常</StatusPill>
+        return <StatusPill tone="neutral">未测试</StatusPill>
+      },
     },
     {
       title: '应用 / 部署',
@@ -202,26 +235,8 @@ export default function EnvironmentsPage() {
       render: (_, record) => {
         const c = record.counts
         if (!c) return '-'
-        return (
-          <Space size={4}>
-            <span className="ud-mono">{`${c.applications} 应用 · ${c.deployments} 部署`}</span>
-            {c.active_deployments > 0 && (
-              <StatusPill tone="warning">{c.active_deployments} 在途</StatusPill>
-            )}
-          </Space>
-        )
+        return <span className="ud-mono">{`${c.applications} 应用 · ${c.deployments} 部署`}</span>
       },
-    },
-    {
-      title: '状态',
-      dataIndex: 'is_active',
-      width: 80,
-      render: (active: boolean) =>
-        active ? (
-          <StatusPill tone="success">启用</StatusPill>
-        ) : (
-          <StatusPill tone="neutral">停用</StatusPill>
-        ),
     },
     {
       title: '审批',
@@ -255,34 +270,11 @@ export default function EnvironmentsPage() {
       },
     },
     {
-      title: '连通状态',
-      key: 'conn',
-      width: 100,
-      render: (_, record) => {
-        const conn = connStates[record.id]
-        if (conn) {
-          if (conn.status === 'ok') return <StatusPill tone="success">正常</StatusPill>
-          return (
-            <Tooltip title={`${conn.result.k8s.message} / ${conn.result.argocd.message}`}>
-              <StatusPill tone="error">异常</StatusPill>
-            </Tooltip>
-          )
-        }
-        const health = healthByName.get(record.name)
-        if (health?.cluster_status === 'healthy')
-          return <StatusPill tone="success">正常</StatusPill>
-        if (health?.cluster_status === 'unhealthy')
-          return <StatusPill tone="error">异常</StatusPill>
-        return <StatusPill tone="neutral">未测试</StatusPill>
-      },
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'created_at',
-      width: 160,
-      // 仅超宽屏展示，避免常规桌面视口挤压 URL 列触发横向滚动
-      responsive: ['xxl'],
-      render: (t: string) => dayjs(t).format('YYYY-MM-DD HH:mm'),
+      title: '最近检测',
+      dataIndex: 'last_connection_at',
+      width: 110,
+      render: (value: string | null) =>
+        value ? <RelativeTime value={value} /> : <span style={{ color: 'var(--ud-text-tertiary)' }}>—</span>,
     },
     {
       title: '操作',

@@ -277,6 +277,10 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
       view({ id: 'skipped', node_name: 'deploy-next', status: 'skipped', depends_on: ['build-1'] }),
     ])
     show()
+    // 失败运行首屏自动打开失败节点日志 Dock；返回节点详情后继续校验诊断联动
+    const dock = await screen.findByTestId('node-log-dock')
+    expect(dock).toHaveAttribute('aria-label', expect.stringContaining('build-1'))
+    fireEvent.click(within(dock).getByRole('button', { name: '返回节点详情' }))
     expect(await screen.findByTestId('run-node-diagnosis')).toHaveTextContent('没有找到 Dockerfile')
     expect(screen.getByTestId('dag-outline-bad')).toHaveAttribute('aria-pressed', 'true')
     const search = screen.getByRole('searchbox', { name: '搜索已有节点' })

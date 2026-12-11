@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ArtifactsPage from './Artifacts'
 import { listArtifactRepositories } from '../api/artifacts'
 import { listApplicationOptions } from '../api/applications'
@@ -55,8 +55,9 @@ describe('制品库写操作按钮权限显隐', () => {
     useAuthStore.getState().setPermissions(['artifacts:view'])
     renderPage()
     expect(await screen.findByRole('button', { name: /上传制品/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /新建仓库/ })).toBeDisabled()
-    await waitFor(() => expect(screen.getByRole('button', { name: /删除/ })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: /管理仓库/ }))
+    expect(await screen.findByRole('button', { name: /新建仓库/ })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: /删除仓库/ })).toBeDisabled())
   })
 
   it('有对应权限时写按钮可用', async () => {
@@ -65,8 +66,12 @@ describe('制品库写操作按钮权限显隐', () => {
       .getState()
       .setPermissions(['artifacts:view', 'artifacts:upload', 'artifacts:delete'])
     renderPage()
-    expect(await screen.findByRole('button', { name: /上传制品/ })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: /新建仓库/ })).not.toBeDisabled()
-    await waitFor(() => expect(screen.getByRole('button', { name: /删除/ })).not.toBeDisabled())
+    // 仓库列表加载后自动选中首个仓库，上传按钮才可用
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /上传制品/ })).not.toBeDisabled(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /管理仓库/ }))
+    expect(await screen.findByRole('button', { name: /新建仓库/ })).not.toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: /删除仓库/ })).not.toBeDisabled())
   })
 })

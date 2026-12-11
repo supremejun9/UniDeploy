@@ -94,7 +94,7 @@ function KindIcon({ kind }: { kind: Exclude<EmptyStateKind, 'default'> }) {
  */
 export default function EmptyState({ description, action, kind = 'default', children }: EmptyStateProps) {
   return (
-    <div className="ud-empty-state" style={{ padding: '28px 0', textAlign: 'center' }}>
+    <div className="ud-empty-state" style={{ padding: '20px 0', textAlign: 'center' }}>
       {kind === 'default' ? <LineArt /> : <KindIcon kind={kind} />}
       <div style={{ marginTop: kind === 'default' ? 8 : 10, fontSize: 13, color: ui.textTertiary }}>
         {description}

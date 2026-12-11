@@ -153,6 +153,16 @@ export default function BuildLogModal({
             >
               仅看错误 {errorIndices.length}
             </Button>
+            {!errorsOnly && errorIndices.length > 0 && (
+              <button
+                type="button"
+                className="ud-log-dock-jump"
+                onClick={() => viewerRef.current?.jumpToNextError()}
+                title="滚动到下一个错误行"
+              >
+                跳到错误（{errorIndices.length}）
+              </button>
+            )}
             <Button
               size="small"
               icon={<MenuOutlined />}
@@ -171,11 +181,6 @@ export default function BuildLogModal({
             </Button>
           </div>
           <div className="ud-log-dock-viewer">
-            {!errorsOnly && errorIndices.length > 0 && (
-              <button type="button" className="ud-log-dock-jump" onClick={() => viewerRef.current?.jumpToNextError()}>
-                跳到错误行（{errorIndices.length}）
-              </button>
-            )}
             <LogViewer
               ref={viewerRef}
               lines={shownLogs}

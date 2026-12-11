@@ -172,12 +172,14 @@ export default function UserManagementPage() {
       title: '创建时间',
       dataIndex: 'created_at',
       width: 170,
+      responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'actions',
       width: 110,
+      fixed: 'right',
       render: (_, record) =>
         record.username === currentUser?.username ? (
           <Typography.Text type="secondary">-</Typography.Text>

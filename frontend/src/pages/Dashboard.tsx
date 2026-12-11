@@ -1,47 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { echarts, ensureUdChartTheme, chartThemeName } from '../theme/echartsTheme'
+import { echarts, ensureUdChartTheme } from '../theme/echartsTheme'
 import type { ChartThemeMode } from '../theme/echartsTheme'
 import {
-  AlertOutlined,
   ArrowRightOutlined,
-  BarChartOutlined,
-  BuildOutlined,
   CheckCircleOutlined,
-  ClockCircleOutlined,
-  CloudServerOutlined,
-  FileTextOutlined,
-  FundOutlined,
-  HistoryOutlined,
   InfoCircleOutlined,
   ReloadOutlined,
-  RocketOutlined,
-  SwapOutlined,
 } from '@ant-design/icons'
-import {
-  Button,
-  Popover,
-  Segmented,
-  Skeleton,
-  Spin,
-  Switch,
-} from 'antd'
+import { Button, Segmented, Skeleton, Switch } from 'antd'
 import dayjs from 'dayjs'
 import {
   getDashboardActivity,
   getDashboardDora,
+  getDashboardDrift,
   getDashboardEnvironments,
+  getDashboardFailureReasons,
+  getDashboardHealth,
+  getDashboardHeatmap,
   getDashboardOverview,
   getDashboardTrends,
-  getDashboardResources,
 } from '../api/dashboard'
 import { listDeployments } from '../api/deployments'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
-import ResourceUsageCard from '../components/dashboard/ResourceUsageCard'
 import { formatDuration } from '../utils/format'
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
@@ -51,71 +35,84 @@ import Reveal from '../components/ui/Reveal'
 import StatusPill from '../components/ui/StatusPill'
 import type { PillTone } from '../components/ui/StatusPill'
 import { ACTIVITY_STATUS_META } from '../components/ui/statusMeta'
-import { chartTheme, colors } from '../theme/tokens'
+import { chartTheme } from '../theme/tokens'
 import type {
   DashboardActivity,
+  DashboardHealth,
   DashboardOverview,
   DashboardTrends,
   DoraSummary,
   EnvironmentHealth,
-  ResourceUsage,
+  FailureReasonsResult,
+  HeatCell,
+  HeatmapResult,
+  HealthDimension,
   TrendPoint,
 } from '../types/dashboard'
+import type { DeploymentRecord } from '../types/deployment'
 
 ensureUdChartTheme()
 const POLL_FALLBACK_MS = 60000
 const FAILURE_RATE_ALERT = 0.15
+const CFR_MIN_SAMPLE = 10
+const LEAD_MIN_SAMPLE = 5
+const APPROVAL_SLA_MS = 4 * 3600_000
+const TREND_DAYS = 14
 
 // ============================================================
-// 主组件
+// 主组件 —— 合并方案信息架构：
+// statline → 交付健康度 / 交付趋势 / 需要你处理 / 环境状态 /
+// 失败原因分布 / 发布时段 / 交付效能 / 最近部署
 // ============================================================
 export default function DashboardPage() {
   const navigate = useNavigate()
   const [autoRefresh, setAutoRefresh] = useState(true)
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
+  const poll: { refetchInterval: number | false } = { refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false }
 
-  const overviewQuery = useQuery({
-    queryKey: ['dashboard-overview'],
-    queryFn: getDashboardOverview,
-    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
-  })
+  const overviewQuery = useQuery({ queryKey: ['dashboard-overview'], queryFn: getDashboardOverview, ...poll })
   const trendsQuery = useQuery({
     queryKey: ['dashboard-trends-14d'],
-    queryFn: () => getDashboardTrends(14),
-    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
+    queryFn: () => getDashboardTrends(TREND_DAYS),
+    ...poll,
   })
+  const healthQuery = useQuery({ queryKey: ['dashboard-health'], queryFn: getDashboardHealth, ...poll })
   const environmentsQuery = useQuery({
     queryKey: ['dashboard-environments'],
     queryFn: getDashboardEnvironments,
-    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
+    ...poll,
   })
-  const activityQuery = useQuery({
-    queryKey: ['dashboard-activity'],
-    queryFn: getDashboardActivity,
-    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
+  const activityQuery = useQuery({ queryKey: ['dashboard-activity'], queryFn: getDashboardActivity, ...poll })
+  const doraQuery = useQuery({ queryKey: ['dashboard-dora'], queryFn: () => getDashboardDora(30) })
+  const failureQuery = useQuery({
+    queryKey: ['dashboard-failure-reasons'],
+    queryFn: getDashboardFailureReasons,
+    ...poll,
   })
-  const resourcesQuery = useQuery({
-    queryKey: ['dashboard-resources'],
-    queryFn: getDashboardResources,
-    refetchInterval: autoRefresh ? 10000 : false,
+  const heatmapQuery = useQuery({
+    queryKey: ['dashboard-heatmap-14d'],
+    queryFn: () => getDashboardHeatmap(TREND_DAYS),
+    ...poll,
   })
-  const doraQuery = useQuery({
-    queryKey: ['dashboard-dora'],
-    queryFn: () => getDashboardDora(30),
+  const driftEnabled = hasPerm(user, permissions, PERM.EnvironmentsView)
+  const driftQuery = useQuery({
+    queryKey: ['dashboard-drift'],
+    queryFn: getDashboardDrift,
+    enabled: driftEnabled,
+    ...poll,
   })
   const runningCountQuery = useQuery({
     queryKey: ['deployments', { scope: 'hero-running-count' }],
     queryFn: async () => (await listDeployments({ status: 'running', page: 1, page_size: 1 })).total,
-    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
+    ...poll,
   })
   const canViewApprovals = hasPerm(user, permissions, PERM.ApprovalsView)
-  const pendingCountQuery = useQuery({
-    queryKey: ['pending-approvals-count'],
-    queryFn: async () =>
-      (await listDeployments({ status: 'pending_approval', page: 1, page_size: 1 })).total,
+  const pendingListQuery = useQuery({
+    queryKey: ['pending-approvals-list'],
+    queryFn: () => listDeployments({ status: 'pending_approval', page: 1, page_size: 20 }),
     enabled: canViewApprovals,
-    refetchInterval: autoRefresh ? POLL_FALLBACK_MS : false,
+    ...poll,
   })
 
   const [manualRefreshing, setManualRefreshing] = useState(false)
@@ -125,10 +122,15 @@ export default function DashboardPage() {
       await Promise.all([
         overviewQuery.refetch(),
         trendsQuery.refetch(),
+        healthQuery.refetch(),
         environmentsQuery.refetch(),
         activityQuery.refetch(),
-        resourcesQuery.refetch(),
         doraQuery.refetch(),
+        failureQuery.refetch(),
+        heatmapQuery.refetch(),
+        driftQuery.refetch(),
+        runningCountQuery.refetch(),
+        pendingListQuery.refetch(),
       ])
     } finally {
       setManualRefreshing(false)
@@ -136,7 +138,7 @@ export default function DashboardPage() {
   }
 
   const envs = environmentsQuery.data ?? []
-  const unhealthyCount = envs.filter((e) => e.cluster_status === 'unhealthy').length
+  const hasQueryError = overviewQuery.isError || environmentsQuery.isError
 
   // 空平台判定：概览与环境均已加载、且尚无任何应用时进入引导态；
   // 若已存在环境（有集群无应用），引导与常规面板并存，不丢弃环境健康信息。
@@ -145,13 +147,12 @@ export default function DashboardPage() {
   const hasEnv = envs.length > 0
   const showOnboard = overviewLoaded && !environmentsQuery.isLoading && !hasApp
   const fullyFresh = showOnboard && !hasEnv
-  const hasQueryError = overviewQuery.isError || environmentsQuery.isError
 
   return (
     <div className="ud-dashboard">
       <PageHeader
         title="运营仪表盘"
-        subtitle="全环境发布状态与交付效能一览"
+        subtitle="交付健康、待办与今日节奏"
         extra={
           <div className="ud-dashboard-refresh">
             <span className="ud-chip-live">
@@ -177,7 +178,6 @@ export default function DashboardPage() {
         }
       />
 
-      {/* 查询失败：明确提示 + 一键重试，避免面板只剩「--」看起来像坏了 */}
       {hasQueryError && (
         <div className="ud-dash-error" role="alert">
           <span className="ud-dash-error-text">部分数据加载失败，请检查后端连接后重试。</span>
@@ -187,87 +187,96 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* 空数据引导：无应用时展示三步上手清单，避免仪表盘落成一张空白面板 */}
       {showOnboard && <OnboardingGuide hasEnv={hasEnv} onNavigate={navigate} />}
 
       {!fullyFresh && (
         <>
-          {/* Hero —— 全宽视觉核 */}
-          <DashboardHero
-        environments={environmentsQuery.data}
-        unhealthyCount={unhealthyCount}
-        runningCount={runningCountQuery.data}
-        pendingCount={canViewApprovals ? pendingCountQuery.data : null}
-        successRate={overviewQuery.data?.deployment_success_rate}
-        latestActivityAt={activityQuery.data
-          ?.map((i) => i.created_at)
-          .sort((a, b) => (a < b ? -1 : 1))
-          .pop()}
-      />
+          <StatLine
+            overview={overviewQuery.data}
+            runningCount={runningCountQuery.data}
+          />
 
-      {/* KPI strip —— 4 格 */}
-      <KpiStrip overview={overviewQuery.data} />
-
-      {/* Main grid：趋势 + 环境 */}
-      <div className="ud-dashboard-main">
-        <Reveal delay={120}>
-          <GlassCard
-            title={
-              <PanelTitle icon={<BarChartOutlined />}>近 7 天 部署 / 构建趋势</PanelTitle>
-            }
-            extra={<TrendSummary query={trendsQuery} />}
-          >
-            <TrendChart query={trendsQuery} />
-          </GlassCard>
-        </Reveal>
-        <Reveal delay={180}>
-          <GlassCard
-            title={<PanelTitle icon={<CloudServerOutlined />} green>环境健康</PanelTitle>}
-            extra={
-              hasPerm(user, permissions, PERM.EnvironmentsView) ? (
-                <a className="ud-panel-extra" onClick={() => navigate('/environments')}>
-                  环境管理 →
-                </a>
-              ) : undefined
-            }
-          >
-            <EnvironmentPanel query={environmentsQuery} resources={resourcesQuery} />
-          </GlassCard>
-        </Reveal>
-      </div>
-
-      {/* Bottom grid：DORA + 活动流（span 2） */}
-      <div className="ud-dashboard-bottom">
-        <Reveal delay={240}>
-          <GlassCard
-            title={
-              <PanelTitle icon={<FundOutlined />}>
-                DORA 指标
-                <span className="ud-chip-base" style={{ marginLeft: 8 }}>近 30 天</span>
-                {doraQuery.data?.methodology && (
-                  <Popover
-                    content={<div style={{ maxWidth: 420 }}>{doraQuery.data.methodology}</div>}
-                    title="统计口径"
-                  >
-                    <InfoCircleOutlined className="ud-dora-info" aria-label="统计口径" />
-                  </Popover>
-                )}
-              </PanelTitle>
-            }
-          >
-            <DoraPanel dora={doraQuery.data} />
-          </GlassCard>
-        </Reveal>
-        <Reveal delay={300}>
-          <GlassCard title={<PanelTitle icon={<HistoryOutlined />}>活动流</PanelTitle>}>
-            <ActivityStream
-              items={activityQuery.data}
-              loading={activityQuery.isLoading}
-              onSelect={(item) => navigate(item.detail_url)}
-            />
-          </GlassCard>
-        </Reveal>
-      </div>
+          <div className="ud-dash-grid">
+            <Reveal delay={80} className="ud-dash-span4">
+              <GlassCard title={<PanelTitle>交付健康度</PanelTitle>} extra={<HealthExtra health={healthQuery.data} />}>
+                <HealthPanel query={healthQuery} loading={healthQuery.isLoading} />
+              </GlassCard>
+            </Reveal>
+            <Reveal delay={120} className="ud-dash-span8">
+              <GlassCard
+                title={<PanelTitle>交付趋势</PanelTitle>}
+                extra={<TrendLegend dora={doraQuery.data} />}
+              >
+                <TrendCard trendsQuery={trendsQuery} dora={doraQuery.data} />
+              </GlassCard>
+            </Reveal>
+            <Reveal delay={160} className="ud-dash-span4">
+              <GlassCard
+                title={<PanelTitle>需要你处理</PanelTitle>}
+                extra={<QueueExtra queue={buildQueue(envs, failureQuery.data, driftQuery.data, pendingListQuery.data, canViewApprovals)} />}
+              >
+                <QueueCard
+                  queue={buildQueue(envs, failureQuery.data, driftQuery.data, pendingListQuery.data, canViewApprovals)}
+                  onNavigate={navigate}
+                />
+              </GlassCard>
+            </Reveal>
+            <Reveal delay={200} className="ud-dash-span4">
+              <GlassCard
+                title={<PanelTitle>环境状态</PanelTitle>}
+                extra={
+                  driftEnabled ? (
+                    <a className="ud-panel-extra" onClick={() => navigate('/environments')}>
+                      环境管理 →
+                    </a>
+                  ) : undefined
+                }
+              >
+                <EnvMatrix
+                  query={environmentsQuery}
+                  drift={driftQuery.data}
+                  syncVisible={driftEnabled}
+                />
+              </GlassCard>
+            </Reveal>
+            <Reveal delay={240} className="ud-dash-span4">
+              <GlassCard title={<PanelTitle>失败原因分布</PanelTitle>} extra={<span className="ud-panel-note">近 24h</span>}>
+                <FailurePanel query={failureQuery} />
+              </GlassCard>
+            </Reveal>
+            <Reveal delay={280} className="ud-dash-span8">
+              <GlassCard title={<PanelTitle>发布时段</PanelTitle>} extra={<HeatExtra heat={heatmapQuery.data} />}>
+                <HeatPanel query={heatmapQuery} />
+              </GlassCard>
+            </Reveal>
+            <Reveal delay={320} className="ud-dash-span4">
+              <GlassCard
+                title={
+                  <PanelTitle>
+                    交付效能
+                    {doraQuery.data?.methodology && (
+                      <DoraInfo text={doraQuery.data.methodology} />
+                    )}
+                  </PanelTitle>
+                }
+                extra={<span className="ud-panel-note">近 30 天</span>}
+              >
+                <DoraCard dora={doraQuery.data} overview={overviewQuery.data} />
+              </GlassCard>
+            </Reveal>
+            <Reveal delay={360} className="ud-dash-span12">
+              <GlassCard
+                title={<PanelTitle>最近部署</PanelTitle>}
+                extra={
+                  <a className="ud-panel-extra" onClick={() => navigate('/records')}>
+                    查看全部 →
+                  </a>
+                }
+              >
+                <RecentTable items={activityQuery.data} loading={activityQuery.isLoading} onNavigate={navigate} />
+              </GlassCard>
+            </Reveal>
+          </div>
         </>
       )}
     </div>
@@ -308,7 +317,6 @@ function OnboardingGuide({
   hasEnv: boolean
   onNavigate: (to: string) => void
 }) {
-  // 第 1 步是否完成取决于是否已有环境；应用/部署在前置未满足时标记为待办
   const doneMap: Record<string, boolean> = { env: hasEnv, app: false, deploy: false }
   const doneCount = Object.values(doneMap).filter(Boolean).length
   return (
@@ -350,756 +358,841 @@ function OnboardingGuide({
 }
 
 // ============================================================
-// 公共 helpers / types
+// 顶部 statline：今日节奏 4 格（构建/部署/平均构建/进行中）
 // ============================================================
-function PanelTitle({
-  icon,
-  children,
-  green = false,
-}: {
-  icon: ReactNode
-  children: ReactNode
-  green?: boolean
-}) {
-  return (
-    <span className="ud-panel-title">
-      <span className={`ud-panel-icon${green ? ' ud-panel-icon-green' : ''}`} aria-hidden="true">
-        {icon}
-      </span>
-      {children}
-    </span>
-  )
-}
-
-interface QueryLike<T> {
-  data?: T
-  isLoading: boolean
-  isFetching: boolean
-  isError: boolean
-}
-
-type DoraGradeTone = 'elite' | 'high' | 'medium' | 'low'
-
-function doraGrade(
-  metric: 'freq' | 'lead' | 'mttr' | 'cfr',
-  value: number,
-): { tone: DoraGradeTone; text: string } {
-  // 中文档位：LOW 直接用于「变更失败率」时容易被读成「失败率低 = 好」，
-  // 改为「待改进」等可读档位，避免语义反向（审查 B5 / 设计项 2）
-  if (metric === 'freq') {
-    if (value >= 1) return { tone: 'elite', text: '精英' }
-    if (value >= 1 / 7) return { tone: 'high', text: '高效' }
-    if (value >= 1 / 30) return { tone: 'medium', text: '中等' }
-    return { tone: 'low', text: '待改进' }
-  }
-  const thresholds: Record<'lead' | 'mttr' | 'cfr', number[]> = {
-    lead: [3600, 86400, 604800],
-    mttr: [3600, 86400, 604800],
-    cfr: [0.05, 0.1, 0.15],
-  }
-  const [eliteMax, highMax, mediumMax] = thresholds[metric]
-  if (value < eliteMax) return { tone: 'elite', text: '精英' }
-  if (value < highMax) return { tone: 'high', text: '高效' }
-  if (value < mediumMax) return { tone: 'medium', text: '中等' }
-  return { tone: 'low', text: '待改进' }
-}
-
-// ============================================================
-// HERO —— 全宽视觉核
-// ============================================================
-function DashboardHero({
-  environments,
-  unhealthyCount,
+function StatLine({
+  overview,
   runningCount,
-  pendingCount,
-  successRate,
-  latestActivityAt,
 }: {
-  environments?: EnvironmentHealth[]
-  unhealthyCount: number
+  overview?: DashboardOverview
   runningCount?: number
-  pendingCount?: number | null
-  successRate?: number | null
-  latestActivityAt?: string
 }) {
-  const envs = environments ?? []
-  const healthyCount = envs.filter((e) => e.cluster_status === 'healthy').length
-  const totalPods = envs.reduce((sum, e) => sum + e.total_pods, 0)
-  // 部署成功率低于阈值也是「需关注」信号：避免「平台运行正常」与红色成功率同屏矛盾（设计项 1）
-  const lowSuccess = successRate != null && successRate < 90
-  const envAlert = unhealthyCount > 0
-  const alert = envAlert || lowSuccess
-  const allOk = !alert && envs.length > 0
-  const stateText = envAlert
-    ? `${unhealthyCount} 个环境异常 · 需要关注`
-    : lowSuccess
-      ? '部署成功率低于阈值 · 需要关注'
-      : allOk
-        ? '平台运行正常'
-        : '等待环境数据'
-  const stateSub = envAlert
-    ? '部分 pods 未就绪，建议优先处理'
-    : lowSuccess
-      ? `${envs.length} 集群健康，但累计部署成功率 ${successRate}%，低于 90% 阈值`
-      : allOk
-        ? `${envs.length} 集群健康 · 所有 pods Ready`
-        : '环境数据加载中'
-
-  return (
-    <section className={`ud-hero${alert ? ' ud-hero-alert' : allOk ? ' ud-hero-success' : ''}`}>
-      <div className="ud-hero-row">
-        <div className="ud-hero-icon">
-          {alert ? (
-            <AlertOutlined />
-          ) : allOk ? (
-            <CheckCircleOutlined />
-          ) : (
-            <ClockCircleOutlined />
-          )}
-          <span className="ud-hero-pulse" aria-hidden="true" />
-        </div>
-        <div className="ud-hero-text">
-          <span className="ud-hero-kicker">UniDeploy · Cloud Native</span>
-          <h2>{stateText}</h2>
-          <p>
-            {stateSub}
-            {latestActivityAt && (
-              <>
-                {' · '}最近部署 <RelativeTime value={latestActivityAt} />
-              </>
-            )}
-          </p>
-          <div className="ud-hero-tags">
-            <span className="ud-hero-tag">
-              <span className="ud-hero-tag-num">{pendingCount ?? '--'}</span>待审批
-            </span>
-            <span className="ud-hero-tag">
-              <span className="ud-hero-tag-num">{runningCount ?? '--'}</span>进行中
-            </span>
-            <span className="ud-hero-tag">
-              <span className="ud-hero-tag-num">{healthyCount}</span>健康环境
-            </span>
-            <span className="ud-hero-tag">
-              <span className="ud-hero-tag-num">{totalPods}</span>Pods
-            </span>
-          </div>
-        </div>
-        <div className="ud-hero-metrics">
-          <div className="ud-hero-metric">
-            <div className={`ud-hero-big${envAlert ? ' er' : envs.length > 0 ? ' ok' : ''}`}>
-              {envs.length > 0 ? unhealthyCount : '—'}
-            </div>
-            <div className="ud-hero-big-lb">异常环境</div>
-          </div>
-          <span className="ud-hero-sep" aria-hidden="true" />
-          <div className="ud-hero-metric">
-            <div className="ud-hero-big">{successRate != null ? `${successRate}%` : '—'}</div>
-            <div className="ud-hero-big-lb">部署成功率（累计）</div>
-            <div className={`ud-hero-big-dlt${successRate != null && successRate < 90 ? ' dn' : ' up'}`}>
-              {successRate != null
-                ? successRate < 90
-                  ? '↓ 低于 90% 阈值'
-                  : '↑ 在目标区间'
-                : '—'}
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-// ============================================================
-// KPI STRIP —— 合并 OverviewGroups 为 4 格
-// ============================================================
-function KpiStrip({ overview }: { overview?: DashboardOverview }) {
-  const o = overview
-  const kpis: {
-    lb: string
-    val: ReactNode
-    suffix?: string
-    dlt?: ReactNode
-    tone?: 'default' | 'success' | 'warning' | 'error'
-    icon: ReactNode
-  }[] = [
-    {
-      lb: '应用总数',
-      val: o?.total_applications ?? '--',
-      dlt: <span className="ud-chip-base">全部应用</span>,
-      icon: <RocketOutlined />,
-    },
-    {
-      lb: '构建成功率',
-      val: o?.build_success_rate != null ? o.build_success_rate : '—',
-      suffix: '%',
-      dlt: <span className="ud-chip-base">累计</span>,
-      tone: o?.build_success_rate != null && o.build_success_rate >= 90 ? 'success' : 'warning',
-      icon: <BuildOutlined />,
-    },
-    {
-      // 与 DORA 的「变更失败率（近 30 天）」区分：此处是 overview 的累计部署失败率，
-      // 避免同名指标两个不同窗口数值互相矛盾（B5）
-      lb: '部署失败率',
-      val: o?.deployment_success_rate != null ? (100 - o.deployment_success_rate).toFixed(1) : '—',
-      suffix: '%',
-      dlt: <span className="ud-chip-base">累计</span>,
-      tone:
-        o?.deployment_success_rate != null && o.deployment_success_rate < 90 ? 'error' : 'success',
-      icon: <SwapOutlined />,
-    },
-    {
-      lb: '平均部署耗时',
-      val: o?.avg_deployment_duration != null ? formatDuration(o.avg_deployment_duration) : '--',
-      dlt: <span className="ud-chip-base">近 30 天</span>,
-      tone: 'default',
-      icon: <ClockCircleOutlined />,
-    },
-  ]
-
-  return (
-    <Reveal>
-      <div className="ud-kpi-strip">
-        {kpis.map((k, i) => (
-          <div
-            key={k.lb}
-            className={`ud-kpi ud-kpi-${k.tone ?? 'default'}`}
-            style={{ animationDelay: `${i * 60}ms` }}
-          >
-            <span className="ud-kpi-topline" aria-hidden="true" />
-            <div className="ud-kpi-lb">
-              <span>{k.lb}</span>
-              <span className="ud-kpi-ic">{k.icon}</span>
-            </div>
-            <div className="ud-kpi-val-row">
-              <span className="ud-kpi-val" data-testid="stat-value">
-                {k.val}
-              </span>
-              {k.suffix && <span className="ud-kpi-unit">{k.suffix}</span>}
-            </div>
-            {k.dlt && <div className="ud-kpi-dlt">{k.dlt}</div>}
-          </div>
-        ))}
-      </div>
-    </Reveal>
-  )
-}
-
-// ============================================================
-// 环境健康 —— 3-col 紧凑网格 + pulse dot
-// ============================================================
-function EnvironmentPanel({
-  query,
-  resources,
-}: {
-  query: QueryLike<EnvironmentHealth[]>
-  resources: QueryLike<ResourceUsage>
-}) {
-  if (query.isLoading) {
-    return <Skeleton active paragraph={{ rows: 4 }} title={false} />
+  const buildDelta = overview ? overview.total_builds_today - overview.builds_yesterday : null
+  const deployDelta = overview
+    ? overview.total_deployments_today - overview.deployments_yesterday
+    : null
+  const deltaText = (d: number | null) => {
+    if (d === null || !overview) return '较昨日 —'
+    if (overview.builds_yesterday === 0 && overview.deployments_yesterday === 0 && d === 0)
+      return '较昨日 —'
+    return d >= 0 ? `较昨日 +${d}` : `较昨日 ${d}`
   }
-  const envs = query.data ?? []
   return (
-    <>
-      {envs.length === 0 ? (
-        <EmptyState description="暂无环境数据" />
-      ) : (
-        <div className="ud-env-grid">
-          {envs.map((env) => {
-            const tone =
-              env.cluster_status === 'healthy'
-                ? 'success'
-                : env.cluster_status === 'unhealthy'
-                  ? 'error'
-                  : 'neutral'
-            return (
-              <div
-                key={env.environment}
-                className={`ud-env${tone === 'error' ? ' ud-env-bad' : tone === 'neutral' ? ' ud-env-warn' : ''}`}
-              >
-                <div className="ud-env-row">
-                  <span className="ud-env-name">{env.environment}</span>
-                  <span className={`ud-env-dot ud-env-dot-${tone}`} aria-hidden="true" />
-                </div>
-                <div className="ud-env-tag">
-                  {env.cluster_status === 'healthy' ? (
-                    <span className="ud-env-tag-s">健康</span>
-                  ) : env.cluster_status === 'unhealthy' ? (
-                    <span className="ud-env-tag-s ud-env-tag-s-bad">
-                      异常{env.degraded_apps > 0 ? ` · ${env.degraded_apps} 降级` : ''}
-                    </span>
-                  ) : (
-                    <span className="ud-env-tag-s">未知</span>
-                  )}{' '}
-                  · {env.total_pods} pods · 24h {env.deployments_last_24h}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-      {envs.length > 0 && (
-        <div className="ud-env-summary">
-          <div>
-            <div className="ud-env-sum-lbl">24h 总部署</div>
-            <div className="ud-env-sum-val">
-              {envs.reduce((s, e) => s + e.deployments_last_24h, 0)}
-            </div>
-          </div>
-          <div>
-            <div className="ud-env-sum-lbl">Pods 总数</div>
-            <div className="ud-env-sum-val">
-              {envs.reduce((s, e) => s + e.total_pods, 0)}
-            </div>
-          </div>
-          <div>
-            <div className="ud-env-sum-lbl">异常集群</div>
-            <div className="ud-env-sum-val ud-env-sum-bad">
-              {envs.filter((e) => e.cluster_status === 'unhealthy').length}
-            </div>
-          </div>
-        </div>
-      )}
-      <ResourceUsageCard query={resources} />
-    </>
-  )
-}
-
-// ============================================================
-// DORA —— radial gauge + 2x2 metrics
-// ============================================================
-function DoraPanel({ dora }: { dora?: DoraSummary }) {
-  const totalDeps = dora?.daily.reduce((sum, p) => sum + p.deployments, 0) ?? 0
-  const totalFails = dora?.daily.reduce((sum, p) => sum + p.failures, 0) ?? 0
-  // 变更失败率分母是 success + failed，样本量必须按两者之和判断
-  const sampleTotal = totalDeps + totalFails
-  const CFR_MIN_SAMPLE = 10
-  const LEAD_MIN_SAMPLE = 5
-  const freqGrade = dora && totalDeps >= LEAD_MIN_SAMPLE ? doraGrade('freq', dora.deployment_frequency) : null
-  const leadGrade =
-    dora?.lead_time_seconds != null && totalDeps >= LEAD_MIN_SAMPLE
-      ? doraGrade('lead', dora.lead_time_seconds)
-      : null
-  const mttrGrade = dora?.mttr_seconds != null ? doraGrade('mttr', dora.mttr_seconds) : null
-  const cfrSampled = sampleTotal >= CFR_MIN_SAMPLE
-  const cfrGrade = dora && cfrSampled ? doraGrade('cfr', dora.change_failure_rate) : null
-  const failureAlert = cfrSampled && (dora?.change_failure_rate ?? 0) > FAILURE_RATE_ALERT
-
-  // 综合评级：elite=4, high=3, medium=2, low=1，取平均向下取整
-  const allGrades = [freqGrade, leadGrade, mttrGrade, cfrGrade].filter(
-    (g): g is NonNullable<typeof g> => g != null,
-  )
-  const hasAnyGrade = allGrades.length > 0
-  const toneScore: Record<DoraGradeTone, number> = { elite: 4, high: 3, medium: 2, low: 1 }
-  const avgScore = hasAnyGrade
-    ? allGrades.reduce((s, g) => s + toneScore[g.tone], 0) / allGrades.length
-    : 0
-  const overallTone: DoraGradeTone =
-    avgScore >= 3.75 ? 'elite' : avgScore >= 2.75 ? 'high' : avgScore >= 1.75 ? 'medium' : 'low'
-  const overallLabel = !hasAnyGrade
-    ? '—'
-    : overallTone === 'elite'
-      ? 'A+'
-      : overallTone === 'high'
-        ? 'B+'
-        : overallTone === 'medium'
-          ? 'C'
-          : 'D'
-  // gauge percent：映射 tone 到 0~1 (elite=0.9, high=0.7, medium=0.5, low=0.3)；无评级时留空环
-  const gaugePct = !hasAnyGrade
-    ? 0
-    : overallTone === 'elite'
-      ? 0.9
-      : overallTone === 'high'
-        ? 0.7
-        : overallTone === 'medium'
-          ? 0.5
-          : 0.3
-
-  const metricRow = (
-    label: string,
-    value: ReactNode,
-    unit?: string,
-    grade: { tone: DoraGradeTone; text: string } | null = null,
-    pct: number = 0,
-    barTone: 'ok' | 'warn' = 'ok',
-  ) => (
-    <div className={`ud-dora-item${failureAlert && label === '变更失败率' ? ' ud-dora-item-alert' : ''}`}>
-      <span className="ud-dora-item-lb">
-        <span>{label}</span>
-        {grade && <span className={`ud-dora-grade ud-dora-grade-${grade.tone}`}>{grade.text}</span>}
-      </span>
-      <span className="ud-dora-item-val">
-        {value}
-        {unit && <span className="ud-dora-item-unit">{unit}</span>}
-      </span>
-      {pct > 0 && (
-        <div className={`ud-dora-item-bar${barTone === 'warn' ? ' ud-dora-item-bar-warn' : ''}`}>
-          <span style={{ width: `${Math.min(100, pct)}%` }} />
-        </div>
-      )}
-    </div>
-  )
-
-  // 无成功部署时把原因写清楚，避免四个破折号被误读为功能异常
-  const summaryText = !dora
-    ? '统计数据加载中'
-    : totalDeps === 0 && totalFails > 0
-      ? `近 30 天无成功部署（${totalFails} 次失败），频率 / 前置时间 / MTTR 无法计算`
-      : totalDeps === 0
-        ? '统计窗口内暂无部署记录'
-        : hasAnyGrade
-          ? `4 项指标中 ${allGrades.filter((g) => g.tone === 'elite').length} 项精英，${
-              allGrades.filter((g) => g.tone === 'high').length
-            } 项高效${totalDeps < LEAD_MIN_SAMPLE ? ` · 样本不足 ${LEAD_MIN_SAMPLE} 次` : ''}`
-          : `样本 ${sampleTotal} 次，不足以评级`
-
-  return (
-    <>
-      <div className="ud-dora-top">
-        <RadialGauge pct={gaugePct} label={overallLabel} tone={overallTone} />
-        <div className="ud-dora-overall">
-          <h4>DORA 综合评分</h4>
-          <p>{summaryText}</p>
-          <ul>
-            {freqGrade && <li className="ud-dora-tag-ok">部署频率 {freqGrade.text}</li>}
-            {leadGrade && <li className="ud-dora-tag-ok">前置时间 {leadGrade.text}</li>}
-            {mttrGrade && <li className="ud-dora-tag-ok">MTTR {mttrGrade.text}</li>}
-            {cfrGrade && (
-              <li className={cfrGrade.tone === 'low' ? 'ud-dora-tag-warn' : 'ud-dora-tag-ok'}>
-                变更失败率 {cfrGrade.text}
-              </li>
-            )}
-          </ul>
-        </div>
+    <div className="ud-dstat">
+      <div className="ud-dstat-item">
+        <span className="ud-dstat-lb">今日构建</span>
+        <span className="ud-dstat-val">{overview ? overview.total_builds_today : '--'}</span>
+        <span className="ud-dstat-dlt">{deltaText(buildDelta)}</span>
       </div>
-      <div className="ud-dora-grid">
-        {metricRow(
-          '部署频率',
-          dora ? dora.deployment_frequency.toFixed(2) : '--',
-          ' 次/天',
-          freqGrade,
-          freqGrade ? (freqGrade.tone === 'elite' ? 90 : freqGrade.tone === 'high' ? 70 : 40) : 0,
-          'ok',
-        )}
-        {metricRow(
-          '变更失败率',
-          sampleTotal > 0 ? ((dora?.change_failure_rate ?? 0) * 100).toFixed(1) : '—',
-          sampleTotal > 0 ? ' %' : undefined,
-          cfrGrade,
-          sampleTotal > 0
-            ? Math.min(100, ((dora?.change_failure_rate ?? 0) / 0.2) * 100)
-            : 0,
-          failureAlert ? 'warn' : 'ok',
-        )}
-        {metricRow(
-          'MTTR',
-          dora?.mttr_seconds != null ? formatDuration(Math.round(dora.mttr_seconds)) : '--',
-          undefined,
-          mttrGrade,
-          mttrGrade ? (mttrGrade.tone === 'elite' ? 90 : mttrGrade.tone === 'high' ? 70 : 40) : 0,
-          'ok',
-        )}
-        {metricRow(
-          '前置时间',
-          dora?.lead_time_seconds != null ? formatDuration(Math.round(dora.lead_time_seconds)) : '--',
-          undefined,
-          leadGrade,
-          leadGrade ? (leadGrade.tone === 'elite' ? 90 : leadGrade.tone === 'high' ? 70 : 40) : 0,
-          'ok',
-        )}
+      <div className="ud-dstat-item">
+        <span className="ud-dstat-lb">今日部署</span>
+        <span className="ud-dstat-val">{overview ? overview.total_deployments_today : '--'}</span>
+        <span className="ud-dstat-dlt">{deltaText(deployDelta)}</span>
       </div>
-    </>
-  )
-}
-
-function RadialGauge({
-  pct,
-  label,
-  tone,
-}: {
-  pct: number
-  label: string
-  tone: DoraGradeTone
-}) {
-  const C = 2 * Math.PI * 42
-  const strokeDashoffset = C * (1 - pct)
-  const stroke = tone === 'elite' ? colors.success : tone === 'high' ? colors.primary : tone === 'medium' ? colors.warning : colors.error
-  return (
-    <div className="ud-dora-gauge">
-      <svg viewBox="0 0 100 100">
-        <circle className="ud-dora-gauge-bg" cx="50" cy="50" r="42" />
-        <circle
-          className="ud-dora-gauge-fg"
-          cx="50" cy="50" r="42"
-          stroke={stroke}
-          strokeDasharray={C}
-          strokeDashoffset={strokeDashoffset}
-        />
-      </svg>
-      <div className="ud-dora-gauge-inner">
-        <span className="ud-dora-g">{label}</span>
-        <span className="ud-dora-gl">综合评级</span>
+      <div className="ud-dstat-item">
+        <span className="ud-dstat-lb">平均构建</span>
+        <span className="ud-dstat-val">
+          {overview?.avg_build_duration != null ? formatDuration(overview.avg_build_duration) : '--'}
+        </span>
+        <span className="ud-dstat-dlt">近 30 天</span>
+      </div>
+      <div className="ud-dstat-item">
+        <span className="ud-dstat-lb">进行中</span>
+        <span className="ud-dstat-val ud-dstat-live">
+          {runningCount != null ? runningCount : '--'}
+        </span>
+        <span className="ud-dstat-dlt">部署实时</span>
       </div>
     </div>
   )
 }
 
-// ============================================================
-// 活动流 —— compact stream，状态点带光晕
-// ============================================================
-function ActivityStream({
-  items,
-  loading,
-  onSelect,
-}: {
-  items?: DashboardActivity[]
-  loading: boolean
-  onSelect: (item: DashboardActivity) => void
-}) {
-  const [filter, setFilter] = useState<'all' | 'failed' | 'running' | 'approval'>('all')
-  const all = useMemo(
-    () =>
-      [...(items ?? [])]
-        .sort((a, b) => dayjs(b.created_at).valueOf() - dayjs(a.created_at).valueOf())
-        .slice(0, 20),
-    [items],
-  )
-  const list = useMemo(() => {
-    if (filter === 'failed') return all.filter((i) => i.status === 'failed' || i.status === 'aborted')
-    if (filter === 'running')
-      return all.filter((i) => ['running', 'pending', 'approved'].includes(i.status))
-    if (filter === 'approval') return all.filter((i) => i.status === 'pending_approval')
-    return all
-  }, [all, filter])
-
-  if (loading) return <Skeleton active paragraph={{ rows: 5 }} title={false} />
-  if (all.length === 0) return <EmptyState description="暂无活动记录" />
-
-  return (
-    <>
-      <div className="ud-act-filters">
-        <Segmented
-          size="small"
-          options={[
-            { label: '全部', value: 'all' },
-            { label: '失败', value: 'failed' },
-            { label: '运行中', value: 'running' },
-            { label: '待审批', value: 'approval' },
-          ]}
-          value={filter}
-          onChange={(v) => setFilter(v as typeof filter)}
-        />
-      </div>
-      {list.length === 0 ? (
-        <EmptyState description="没有匹配的活动记录" />
-      ) : (
-        <div className="ud-stream">
-          {list.slice(0, 10).map((item) => {
-            const meta = ACTIVITY_STATUS_META[item.status] ?? {
-              tone: 'neutral' as PillTone,
-              text: item.status,
-            }
-            const toneClass =
-              meta.tone === 'success'
-                ? 'ok'
-                : meta.tone === 'error'
-                  ? 'fail'
-                  : meta.tone === 'running'
-                    ? 'run'
-                    : meta.tone === 'warning'
-                      ? 'wait'
-                      : 'ok'
-            const isBuild = item.type === 'build'
-            const verb = isBuild ? '构建' : '部署'
-            return (
-              <div
-                key={item.id}
-                className="ud-stream-item"
-                onClick={() => onSelect(item)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => e.key === 'Enter' && onSelect(item)}
-              >
-                <span className={`ud-stream-dot ud-stream-dot-${toneClass}`} aria-hidden="true" />
-                <div className="ud-stream-body">
-                  <div className="ud-stream-title">
-                    <span className="ud-stream-app">{item.application_name}</span> {verb}{' '}
-                    {item.image_tag || (item.build_number ? `#${item.build_number}` : '')}{' '}
-                    <StatusPill tone={meta.tone} pulsing={meta.tone === 'running'}>
-                      {meta.text}
-                    </StatusPill>
-                  </div>
-                  <div className="ud-stream-meta">
-                    {item.environment && `${item.environment} · `}
-                    {item.operator}
-                    {item.duration_seconds != null && ` · ${formatDuration(item.duration_seconds)}`}
-                  </div>
-                </div>
-                <span className="ud-stream-when">
-                  <RelativeTime value={item.created_at} />
-                </span>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </>
-  )
+function PanelTitle({ children }: { children: React.ReactNode }) {
+  return <span className="ud-panel-title">{children}</span>
 }
 
-// ============================================================
-// 趋势图 —— eCharts
-// ============================================================
-
-function TrendSummary({ query }: { query: QueryLike<DashboardTrends> }) {
-  const t = query.data
-  if (!t) return null
-  const sum = (points: TrendPoint[]) => points.reduce((acc, p) => acc + p.count, 0)
-  const dep = sum(t.deployments.slice(-7))
-  const bld = sum(t.builds.slice(-7))
-  const depPrev = sum(t.deployments.slice(0, -7))
-  const bldPrev = sum(t.builds.slice(0, -7))
-  const pct = (cur: number, prev: number) =>
-    prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null
-  const depPct = pct(dep, depPrev)
-  const bldPct = pct(bld, bldPrev)
+function DoraInfo({ text }: { text: string }) {
   return (
-    <span className="ud-trend-summary">
-      <span>
-        部署 <b>{dep}</b> 次
-        {depPct !== null && (
-          <>
-            {' · '}
-            <em className={depPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
-              {depPct >= 0 ? '+' : ''}{depPct}%
-            </em>
-          </>
-        )}
-      </span>
-      <span>
-        构建 <b>{bld}</b> 次
-        {bldPct !== null && (
-          <>
-            {' · '}
-            <em className={bldPct >= 0 ? 'ud-trend-up' : 'ud-trend-down'}>
-              {bldPct >= 0 ? '+' : ''}{bldPct}%
-            </em>
-          </>
-        )}
-      </span>
+    <span className="ud-dora-info" title={text}>
+      <InfoCircleOutlined />
     </span>
   )
 }
 
-function TrendChart({ query }: { query: QueryLike<DashboardTrends> }) {
-  const chartRef = useRef<HTMLDivElement>(null)
-  const chartInstance = useRef<echarts.ECharts | null>(null)
-  const trends = query.data
-  // 跟随系统时取解析后的实际配色，canvas 主题才会随系统深色切换
-  const mode = useThemeStore((s) => s.resolvedMode) as ChartThemeMode
+// ============================================================
+// 交付健康度：四维加权分（30d 窗口）+ 上一周期对比
+// ============================================================
+function gradeTone(grade: string): PillTone | undefined {
+  switch (grade) {
+    case '优秀':
+      return 'success'
+    case '良好':
+      return 'running'
+    case '中等':
+      return 'warning'
+    case '需关注':
+      return 'error'
+    default:
+      return undefined
+  }
+}
 
-  // 按当前主题 init：主题切换时 disposed 旧实例并用另一套主题重建（canvas 不随 CSS 变）
+function dimTone(v: number): 'ok' | 'warn' | 'bad' {
+  if (v >= 90) return 'ok'
+  if (v >= 70) return 'warn'
+  return 'bad'
+}
+
+function HealthExtra({ health }: { health?: DashboardHealth }) {
+  if (!health) return <span className="ud-panel-note">近 30 天</span>
+  let delta: string | undefined
+  if (health.score != null && health.prev_score != null) {
+    const d = Math.round((health.score - health.prev_score) * 10) / 10
+    delta = d >= 0 ? `较上一周期 +${d}` : `较上一周期 ${d}`
+  }
+  return (
+    <span className="ud-panel-note">
+      近 30 天{delta ? ` · ${delta}` : ''}
+    </span>
+  )
+}
+
+function HealthPanel({ query, loading }: { query: { data?: DashboardHealth; isError: boolean }; loading: boolean }) {
+  const health = query.data
+  if (loading && !health) return <Skeleton active paragraph={{ rows: 5 }} />
+  if (query.isError || !health) {
+    return <EmptyState description="健康度数据加载失败，稍后自动重试" />
+  }
+
+  const dims = health.dimensions
+  const weakest = dims
+    .filter((d): d is HealthDimension & { value: number } => d.value != null)
+    .sort((a, b) => a.value - b.value)[0]
+  const allClean = !weakest || weakest.value >= 90
+  const note = allClean
+    ? '各维度均衡，无待处理风险，可安排下一次发布窗口'
+    : `${weakest.label}偏低${weakest.detail ? `（${weakest.detail}）` : ''}，建议先处理该项再安排发布`
+  const noteTone = allClean ? 'clean' : 'warn'
+
+  // 环形仪表： circumference = 2πr，r=40
+  const C = 2 * Math.PI * 40
+  const ratio = health.score == null ? 0 : Math.min(100, Math.max(0, health.score)) / 100
+  const strokeColor =
+    health.score == null
+      ? 'var(--ud-text-tertiary)'
+      : health.score >= 90
+        ? 'var(--ud-success)'
+        : health.score >= 75
+          ? 'var(--ud-primary)'
+          : health.score >= 60
+            ? 'var(--ud-warning)'
+            : 'var(--ud-error)'
+
+  return (
+    <div className="ud-health">
+      <div className="ud-health-head">
+        <div className="ud-health-gauge" role="img" aria-label={`交付健康分 ${health.score ?? '无样本'}，评级 ${health.grade || '无'}`}>
+          <svg viewBox="0 0 100 100">
+            <defs>
+              <linearGradient id="ud-health-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="var(--ud-primary)" />
+                <stop offset="100%" stopColor="var(--ud-success)" />
+              </linearGradient>
+            </defs>
+            <circle className="ud-health-track" cx="50" cy="50" r="40" />
+            <circle
+              className="ud-health-arc"
+              cx="50"
+              cy="50"
+              r="40"
+              stroke={strokeColor}
+              strokeDasharray={`${C * ratio} ${C}`}
+            />
+          </svg>
+          <div className="ud-health-gauge-inner">
+            <span className="ud-health-score">
+              {health.score != null ? Math.round(health.score) : '—'}
+            </span>
+            <span className="ud-health-total">/ 100</span>
+          </div>
+        </div>
+        <div className="ud-health-side">
+          {health.grade ? (
+            <span className={`ud-grade-pill ud-grade-${gradeTone(health.grade)}`}>{health.grade}</span>
+          ) : (
+            <span className="ud-grade-pill ud-grade-none">无样本</span>
+          )}
+          <p className="ud-health-side-note">
+            {health.score == null
+              ? '近 30 天暂无交付数据，完成首次构建或部署后自动生成'
+              : '四维加权合成：构建稳定性 / 部署成功率 / 审批时效 / GitOps 一致性'}
+          </p>
+        </div>
+      </div>
+      <ul className="ud-health-dims">
+        {dims.map((d) => (
+          <li key={d.key} className="ud-health-dim">
+            <span className="ud-health-dim-lb" title={d.detail}>
+              {d.label}
+              {d.detail ? <em className="ud-health-dim-detail">{d.detail}</em> : null}
+            </span>
+            <span className="ud-health-dim-track">
+              <i
+                className={`ud-health-dim-bar is-${d.value == null ? 'none' : dimTone(d.value)}`}
+                style={{ width: `${d.value == null ? 0 : Math.min(100, Math.max(4, d.value))}%` }}
+              />
+            </span>
+            <span className="ud-health-dim-val">
+              {d.value != null ? `${Math.round(d.value)}%` : '—'}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <div className={`ud-health-note is-${noteTone}`}>
+        {allClean ? <CheckCircleOutlined /> : <InfoCircleOutlined />}
+        <span>{note}</span>
+      </div>
+    </div>
+  )
+}
+
+// ============================================================
+// 交付趋势：14 天细柱（部署/构建）+ 失败散点（DORA daily），支持 每日/每周
+// ============================================================
+function TrendLegend({ dora }: { dora?: DoraSummary }) {
+  const totalFail = (dora?.daily ?? []).reduce((acc, d) => acc + d.failures, 0)
+  return <span className="ud-panel-note">14 天 · 失败 {totalFail} 次</span>
+}
+
+function aggregateWeekly(points: TrendPoint[]): TrendPoint[] {
+  const weeks = new Map<string, number>()
+  for (const p of points) {
+    const d = dayjs(p.date)
+    // ISO 周：以周一为一周起点
+    const weekStart = d.subtract((d.day() + 6) % 7, 'day').format('YYYY-MM-DD')
+    weeks.set(weekStart, (weeks.get(weekStart) ?? 0) + p.count)
+  }
+  return [...weeks.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([date, count]) => ({ date, count }))
+}
+
+function TrendCard({
+  trendsQuery,
+  dora,
+}: {
+  trendsQuery: { data?: DashboardTrends; isError: boolean }
+  dora?: DoraSummary
+}) {
+  const mode = useThemeStore((s) => s.resolvedMode)
+  const theme: ChartThemeMode = mode === 'dark' ? 'dark' : 'light'
+  const palette = chartTheme[theme]
+  const [grain, setGrain] = useState<'daily' | 'weekly'>('daily')
+  const chartRef = useRef<HTMLDivElement | null>(null)
+  const chartIns = useRef<ReturnType<typeof echarts.init> | null>(null)
+
+  const data = trendsQuery.data
+  const failuresByDate = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const d of dora?.daily ?? []) m.set(d.date, d.failures)
+    return m
+  }, [dora])
+
   useEffect(() => {
-    if (!chartRef.current) return
-    ensureUdChartTheme(mode)
-    const instance = echarts.init(chartRef.current, chartThemeName(mode))
-    chartInstance.current = instance
-    const onResize = () => instance.resize()
-    const ro = new ResizeObserver(onResize)
-    ro.observe(chartRef.current)
+    const el = chartRef.current
+    if (!el) return
+    chartIns.current = echarts.init(el, theme)
+    const onResize = () => chartIns.current?.resize()
     window.addEventListener('resize', onResize)
     return () => {
-      ro.disconnect()
       window.removeEventListener('resize', onResize)
-      instance.dispose()
-      chartInstance.current = null
+      chartIns.current?.dispose()
+      chartIns.current = null
     }
-  }, [mode])
+  }, [theme])
 
   useEffect(() => {
-    if (!chartInstance.current || !trends) return
-    const dark = mode === 'dark'
-    // 图表系列/网格色统一取 tokens 的单一来源，避免页面内散落 hex
-    const palette = chartTheme[dark ? 'dark' : 'light']
-    const depPoints = trends.deployments.slice(-7)
-    const bldPoints = trends.builds.slice(-7)
-    const dates = depPoints.map((p) => p.date.slice(5))
-    // 全 0 时不画平线：清空 series，交给空态插图（避免图线与空态文案重叠）
-    const isEmpty = [...depPoints, ...bldPoints].every((p) => p.count === 0)
-    chartInstance.current.setOption({
-      // tooltip / 轴字色 / 网格线色统一由 'ud' 主题提供（canvas 不吃 CSS 变量）
+    if (!chartIns.current) return
+    const deployments = data?.deployments ?? []
+    const builds = data?.builds ?? []
+    const depSeries = grain === 'weekly' ? aggregateWeekly(deployments) : deployments
+    const bldSeries = grain === 'weekly' ? aggregateWeekly(builds) : builds
+    const labels = depSeries.map((p) => dayjs(p.date).format('MM-DD'))
+    const maxBar = Math.max(1, ...depSeries.map((p) => p.count), ...bldSeries.map((p) => p.count))
+    const failPoints = depSeries
+      .map((p, i) => {
+        const f = failuresByDate.get(p.date) ?? 0
+        return f > 0 ? [i, p.count + maxBar * 0.12 + 0.3] as [number, number] : null
+      })
+      .filter((v): v is [number, number] => v != null)
+
+    chartIns.current.setOption({
+      animation: false,
+      grid: { left: 36, right: 12, top: 16, bottom: 48 },
+      tooltip: { trigger: 'axis' },
       legend: {
-        data: ['部署', '构建'],
-        top: 0,
-        right: 0,
-        icon: 'circle',
-        itemWidth: 8,
-        itemHeight: 8,
-        itemGap: 18,
+        bottom: 0,
+        left: 'center',
+        itemWidth: 10,
+        itemHeight: 10,
+        textStyle: { color: palette.legendText, fontSize: 11 },
       },
-      grid: { left: 34, right: 10, top: 34, bottom: 22 },
-      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       xAxis: {
         type: 'category',
-        data: dates,
-        axisLine: { show: false },
+        data: labels,
+        axisLine: { lineStyle: { color: palette.splitLine } },
         axisTick: { show: false },
-        axisLabel: {
-          fontSize: 11,
-          margin: 12,
-          interval: Math.max(0, Math.ceil(dates.length / 10) - 1),
-        },
+        axisLabel: { color: palette.axisLabel, fontSize: 10.5 },
       },
       yAxis: {
         type: 'value',
         minInterval: 1,
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: { fontSize: 11 },
-        splitLine: { lineStyle: { color: palette.splitLine, type: 'dashed' } },
+        axisLabel: { color: palette.axisLabel, fontSize: 10.5 },
+        splitLine: { lineStyle: { color: palette.splitLine } },
       },
       series: [
         {
           name: '部署',
           type: 'bar',
-          barWidth: 7,
-          data: isEmpty ? [] : depPoints.map((p) => p.count),
+          data: depSeries.map((p) => p.count),
+          barWidth: grain === 'weekly' ? 18 : 13,
           itemStyle: { color: palette.series[0], borderRadius: [3, 3, 0, 0] },
         },
         {
           name: '构建',
           type: 'bar',
-          barWidth: 7,
-          barGap: '30%',
-          data: isEmpty ? [] : bldPoints.map((p) => p.count),
+          data: bldSeries.map((p) => p.count),
+          barWidth: grain === 'weekly' ? 18 : 13,
           itemStyle: { color: palette.series[1], borderRadius: [3, 3, 0, 0] },
+        },
+        {
+          name: '失败',
+          type: 'scatter',
+          data: failPoints,
+          symbolSize: 7,
+          itemStyle: { color: palette.series[3] },
+          tooltip: { show: true },
         },
       ],
     })
-  }, [trends, mode])
+  }, [data, grain, theme, palette, failuresByDate])
 
-  const isEmpty =
-    !!trends &&
-    !query.isLoading &&
-    [...trends.deployments, ...trends.builds].every((p) => p.count === 0)
-
+  const empty = !data || (data.deployments.length === 0 && data.builds.length === 0)
   return (
     <div className="ud-trend-chart">
-      <div ref={chartRef} style={{ flex: 1, minHeight: 200, opacity: query.isLoading ? 0.35 : 1 }} />
-      {isEmpty && (
+      <div className="ud-trend-toolbar">
+        <Segmented
+          size="small"
+          value={grain}
+          onChange={(v) => setGrain(v as 'daily' | 'weekly')}
+          options={[
+            { label: '每日', value: 'daily' },
+            { label: '每周', value: 'weekly' },
+          ]}
+        />
+      </div>
+      <div ref={chartRef} style={{ width: '100%', flex: 1, minHeight: 220 }} />
+      {empty && (
         <div className="ud-trend-empty">
-          <span className="ud-trend-empty-ic">
-            <FileTextOutlined />
-          </span>
-          <span className="ud-trend-empty-t">暂无部署与构建活动</span>
-          <span className="ud-trend-empty-s">近 7 天还没有产生部署或构建记录</span>
+          <span className="ud-trend-empty-ic">📊</span>
+          <span className="ud-trend-empty-t">暂无趋势数据</span>
+          <span className="ud-trend-empty-s">发起一次构建或部署后自动生成</span>
         </div>
       )}
-      {query.isLoading && (
-        <Spin
-          style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }}
-        />
+      {trendsQuery.isError && (
+        <div className="ud-trend-empty">
+          <span className="ud-trend-empty-t">趋势数据加载失败</span>
+        </div>
       )}
     </div>
   )
 }
+
+// ============================================================
+// 需要你处理：跨域待办队列（审批/环境异常/漂移/失败），按优先级排序
+// ============================================================
+interface QueueItem {
+  key: string
+  title: string
+  sub: string
+  count: number
+  hot?: boolean
+  to: string
+}
+
+function buildQueue(
+  envs: EnvironmentHealth[],
+  failure?: FailureReasonsResult,
+  drift?: { total_apps: number; drift_apps: number; items: { environment: string }[] },
+  pendingList?: { total: number; items: DeploymentRecord[] },
+  canViewApprovals?: boolean,
+): QueueItem[] {
+  const items: QueueItem[] = []
+
+  if (canViewApprovals && pendingList && pendingList.total > 0) {
+    const earliest = [...pendingList.items].sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+    )[0]
+    let sub = '等待人工裁决'
+    if (earliest) {
+      const remainingMs = new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now()
+      if (remainingMs <= 0) {
+        sub = `${earliest.application?.name ?? ''} · 已超 SLA`
+      } else {
+        const mins = Math.floor(remainingMs / 60000)
+        sub = `${earliest.application?.name ?? ''} · 最早剩余 ${mins >= 60 ? `${Math.floor(mins / 60)}h` : ''}${mins % 60}m`
+      }
+    }
+    items.push({
+      key: 'approvals',
+      title: '待审批部署',
+      sub,
+      count: pendingList.total,
+      hot: !!earliest && new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now() < 3600_000,
+      to: '/deployments/pending-approvals',
+    })
+  }
+
+  const badEnvs = envs.filter((e) => e.cluster_status === 'unhealthy')
+  if (badEnvs.length > 0) {
+    items.push({
+      key: 'envs',
+      title: '环境异常',
+      sub: badEnvs.map((e) => e.environment).join('、'),
+      count: badEnvs.length,
+      hot: true,
+      to: '/environments',
+    })
+  }
+
+  if (drift && drift.drift_apps > 0) {
+    const envNames = [...new Set(drift.items.map((i) => i.environment))].join('、')
+    items.push({
+      key: 'drift',
+      title: 'GitOps 漂移',
+      sub: `${envNames} · 与期望配置不一致`,
+      count: drift.drift_apps,
+      to: '/environments',
+    })
+  }
+
+  if (failure && failure.total > 0) {
+    items.push({
+      key: 'failures',
+      title: '构建 / 部署失败',
+      sub: failure.items[0] ? failure.items[0].reason : '近 24h 多次失败',
+      count: failure.total,
+      to: '/records',
+    })
+  }
+  return items
+}
+
+function QueueExtra({ queue }: { queue: QueueItem[] }) {
+  const hot = queue.filter((q) => q.hot).length
+  if (queue.length === 0) return <span className="ud-panel-note">全部清空</span>
+  return (
+    <span className="ud-panel-note">
+      {queue.length} 项{hot > 0 ? ` · ${hot} 项紧急` : ''}
+    </span>
+  )
+}
+
+function QueueCard({ queue, onNavigate }: { queue: QueueItem[]; onNavigate: (to: string) => void }) {
+  if (queue.length === 0) {
+    return (
+      <div className="ud-queue">
+        <EmptyState description="没有待审批、异常环境、配置漂移或近 24h 失败"
+        />
+      </div>
+    )
+  }
+  return (
+    <ul className="ud-queue">
+      {queue.map((q) => (
+        <li key={q.key}>
+          <button type="button" className="ud-queue-item" onClick={() => onNavigate(q.to)}>
+            <span className={`ud-queue-dot${q.hot ? ' is-hot' : ''}`} aria-hidden="true" />
+            <span className="ud-queue-copy">
+              <span className="ud-queue-title">
+                {q.title}
+                {q.hot && <em className="ud-queue-hot">紧急</em>}
+              </span>
+              <span className="ud-queue-sub">{q.sub}</span>
+            </span>
+            <span className="ud-queue-count">{q.count}</span>
+          </button>
+        </li>
+      ))}
+      <li className="ud-queue-foot">按优先级排序，处理后自动消失</li>
+    </ul>
+  )
+}
+
+// ============================================================
+// 环境状态：行式矩阵（pods / 近 24h 成功率 / GitOps 同步态）
+// ============================================================
+function EnvMatrix({
+  query,
+  drift,
+  syncVisible,
+}: {
+  query: { data?: EnvironmentHealth[]; isLoading: boolean; isError: boolean }
+  drift?: { total_apps: number; drift_apps: number; items: { environment: string }[] }
+  syncVisible: boolean
+}) {
+  if (query.isLoading && !query.data) return <Skeleton active paragraph={{ rows: 4 }} />
+  const envs = query.data ?? []
+  if (query.isError || envs.length === 0) {
+    return <EmptyState description="连接集群环境后此处展示各环境运行态" />
+  }
+  const driftEnvs = new Set((drift?.items ?? []).map((i) => i.environment))
+  return (
+    <div className="ud-envmat">
+      <div className="ud-envmat-head" aria-hidden="true">
+        <span>环境</span>
+        <span>Pods</span>
+        <span>近 24h 成功率</span>
+        {syncVisible && <span>GitOps</span>}
+      </div>
+      {envs.map((e) => (
+        <div key={e.environment} className="ud-envmat-row">
+          <span className="ud-envmat-name">
+            <i
+              className={`ud-envmat-dot is-${e.cluster_status === 'healthy' ? 'ok' : 'bad'}`}
+              aria-hidden="true"
+            />
+            {e.environment}
+          </span>
+          <span className="ud-envmat-num">{e.total_pods}</span>
+          <span className="ud-envmat-rate">
+            <i
+              className="ud-envmat-bar"
+              style={{
+                width: `${e.deployment_success_rate == null ? 0 : Math.min(100, e.deployment_success_rate)}%`,
+              }}
+            />
+            <em>
+              {e.deployment_success_rate != null ? `${Math.round(e.deployment_success_rate)}%` : '—'}
+            </em>
+          </span>
+          {syncVisible && (
+            <span className={`ud-sync-pill ${driftEnvs.has(e.environment) ? 'is-drift' : 'is-sync'}`}>
+              {driftEnvs.has(e.environment) ? '待同步' : '已同步'}
+            </span>
+          )}
+        </div>
+      ))}
+      <div className="ud-envmat-foot">成功率口径：近 24 小时部署，无部署显示 —</div>
+    </div>
+  )
+}
+
+// ============================================================
+// 失败原因分布：归一化合并后的 top 原因
+// ============================================================
+function FailurePanel({ query }: { query: { data?: FailureReasonsResult; isLoading: boolean; isError: boolean } }) {
+  if (query.isLoading && !query.data) return <Skeleton active paragraph={{ rows: 4 }} />
+  const result = query.data
+  if (query.isError || !result || result.total === 0) {
+    return (
+      <div className="ud-faildist">
+        <EmptyState description="构建与部署运行平稳" />
+      </div>
+    )
+  }
+  const max = Math.max(...result.items.map((i) => i.count), 1)
+  return (
+    <div className="ud-faildist">
+      <div className="ud-faildist-total">
+        近 {result.window_hours}h 共 <b>{result.total}</b> 次失败
+      </div>
+      <ul>
+        {result.items.map((it) => (
+          <li key={it.reason} className="ud-faildist-item">
+            <span className="ud-faildist-reason" title={it.reason}>
+              {it.reason}
+            </span>
+            <span className="ud-faildist-track">
+              <i style={{ width: `${Math.max(6, (it.count / max) * 100)}%` }} />
+            </span>
+            <span className="ud-faildist-count">{it.count}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+// ============================================================
+// 发布时段热力图：4h × 星期分桶（UTC 口径与趋势图一致）
+// ============================================================
+const DOW_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'] // 列序：周一为首
+const BUCKET_LABELS = ['00–04', '04–08', '08–12', '12–16', '16–20', '20–24'] // UTC
+
+function HeatExtra({ heat }: { heat?: HeatmapResult }) {
+  if (!heat || heat.cells.length === 0) return <span className="ud-panel-note">近 14 天</span>
+  const top = heat.cells.reduce((a, b) => (b.count > a.count ? b : a))
+  const col = (top.dow + 6) % 7
+  return (
+    <span className="ud-panel-note">
+      近 14 天 · 最集中 {DOW_LABELS[col]} {BUCKET_LABELS[top.bucket]}（UTC）
+    </span>
+  )
+}
+
+function HeatPanel({ query }: { query: { data?: HeatmapResult; isLoading: boolean; isError: boolean } }) {
+  if (query.isLoading && !query.data) return <Skeleton active paragraph={{ rows: 4 }} />
+  const heat = query.data
+  if (query.isError || !heat) {
+    return <EmptyState description="发布时段数据加载失败，稍后自动重试" />
+  }
+  const grid = new Map<string, number>()
+  let total = 0
+  for (const c of heat.cells as HeatCell[]) {
+    grid.set(`${c.bucket}-${(c.dow + 6) % 7}`, c.count)
+    total += c.count
+  }
+  const max = Math.max(...grid.values(), 0)
+  const level = (v: number) => {
+    if (v <= 0) return 0
+    const r = v / Math.max(max, 1)
+    if (r > 0.75) return 4
+    if (r > 0.5) return 3
+    if (r > 0.25) return 2
+    return 1
+  }
+  return (
+    <div className="ud-heat" role="img" aria-label="近 14 天发布时段热力图">
+      <div className="ud-heat-grid">
+        <div className="ud-heat-corner" />
+        {DOW_LABELS.map((d) => (
+          <span key={d} className="ud-heat-col-lb">
+            {d}
+          </span>
+        ))}
+        {BUCKET_LABELS.map((b, bucket) => (
+          <Fragment key={b}>
+            <span className="ud-heat-row-lb">{b}</span>
+            {DOW_LABELS.map((d, col) => {
+              const v = grid.get(`${bucket}-${col}`) ?? 0
+              return (
+                <span
+                  key={d}
+                  className={`ud-heat-cell is-l${level(v)}`}
+                  title={`${DOW_LABELS[col]} ${b} UTC · ${v} 次`}
+                >
+                  {v > 0 ? v : ''}
+                </span>
+              )
+            })}
+          </Fragment>
+        ))}
+      </div>
+      <div className="ud-heat-foot">
+        <span>
+          {total > 0
+            ? `近 ${heat.days} 天 ${total} 次部署 · 单桶最高 ${max} 次`
+            : `近 ${heat.days} 天暂无部署`}
+        </span>
+        <span className="ud-heat-scale" aria-hidden="true">
+          少
+          <i className="is-l0" />
+          <i className="is-l1" />
+          <i className="is-l2" />
+          <i className="is-l3" />
+          <i className="is-l4" />
+          多
+        </span>
+      </div>
+    </div>
+  )
+}
+
+// ============================================================
+// 交付效能：DORA 4 盒（部署频率/前置时间/变更失败率/平均部署耗时）
+// ============================================================
+function doraGrade(
+  kind: 'freq' | 'lead' | 'cfr' | 'mttr',
+  value: number,
+  sample?: number,
+): { label: string; cls: string } | null {
+  if (kind === 'cfr' && (sample ?? 0) < CFR_MIN_SAMPLE) return null
+  if (kind === 'lead' && (sample ?? 0) < LEAD_MIN_SAMPLE) return null
+  switch (kind) {
+    case 'freq':
+      // 精英 ≥1 次/天；良好 ≥1 次/周；其余按月级
+      if (value >= 1) return { label: '精英', cls: 'elite' }
+      if (value >= 1 / 7) return { label: '高效', cls: 'high' }
+      if (value >= 1 / 30) return { label: '中等', cls: 'medium' }
+      return { label: '待改进', cls: 'low' }
+    case 'lead': {
+      const h = value / 3600
+      if (h < 1) return { label: '精英', cls: 'elite' }
+      if (h < 24) return { label: '高效', cls: 'high' }
+      if (h < 168) return { label: '中等', cls: 'medium' }
+      return { label: '待改进', cls: 'low' }
+    }
+    case 'cfr':
+      if (value <= 0.05) return { label: '精英', cls: 'elite' }
+      if (value <= 0.1) return { label: '高效', cls: 'high' }
+      if (value <= 0.2) return { label: '中等', cls: 'medium' }
+      return { label: '待改进', cls: 'low' }
+    case 'mttr': {
+      const h = value / 3600
+      if (h < 1) return { label: '精英', cls: 'elite' }
+      if (h < 24) return { label: '高效', cls: 'high' }
+      if (h < 168) return { label: '中等', cls: 'medium' }
+      return { label: '待改进', cls: 'low' }
+    }
+  }
+}
+
+// 平均部署耗时无 DORA 标准档位，按平台口径划分展示档
+function durationGrade(seconds: number): { label: string; cls: string } {
+  if (seconds < 180) return { label: '精英', cls: 'elite' }
+  if (seconds < 600) return { label: '高效', cls: 'high' }
+  if (seconds < 1800) return { label: '中等', cls: 'medium' }
+  return { label: '待改进', cls: 'low' }
+}
+
+function DoraCard({ dora, overview }: { dora?: DoraSummary; overview?: DashboardOverview }) {
+  if (!dora) return <Skeleton active paragraph={{ rows: 4 }} />
+  const freq = doraGrade('freq', dora.deployment_frequency)
+  const lead =
+    dora.lead_time_seconds != null
+      ? doraGrade('lead', dora.lead_time_seconds, (dora.daily ?? []).reduce((a, d) => a + d.deployments + d.failures, 0))
+      : null
+  const cfr = dora.change_failure_rate != null ? doraGrade('cfr', dora.change_failure_rate) : null
+  const cfrSample = (dora.daily ?? []).reduce((a, d) => a + d.failures, 0)
+  const avgDur = overview?.avg_deployment_duration ?? null
+
+  const cells = [
+    {
+      label: '部署频率',
+      value: dora.deployment_frequency != null ? dora.deployment_frequency.toFixed(2) : '—',
+      unit: '次/天',
+      grade: freq,
+      target: '目标 ≥ 2 次/周',
+    },
+    {
+      label: '变更前置时间',
+      value: dora.lead_time_seconds != null ? formatDuration(dora.lead_time_seconds) : '—',
+      unit: '',
+      grade: lead,
+      target: '目标 < 1 天',
+    },
+    {
+      label: '变更失败率',
+      value: dora.change_failure_rate != null && cfrSample >= CFR_MIN_SAMPLE
+        ? `${(dora.change_failure_rate * 100).toFixed(1)}`
+        : '—',
+      unit: '%',
+      grade: cfr,
+      target: '目标 ≤ 15%',
+      alert: cfrSample >= CFR_MIN_SAMPLE && dora.change_failure_rate != null && dora.change_failure_rate > FAILURE_RATE_ALERT,
+    },
+    {
+      label: '平均部署耗时',
+      value: avgDur != null ? formatDuration(avgDur) : '—',
+      unit: '',
+      grade: avgDur != null ? durationGrade(avgDur) : null,
+      target: '目标 < 10 分钟',
+    },
+  ]
+  const onTarget =
+    dora.deployment_frequency != null && dora.deployment_frequency >= 2 / 7
+  return (
+    <div className="ud-doragrid">
+      {cells.map((c) => (
+        <div key={c.label} className={`ud-doragrid-cell${c.alert ? ' is-alert' : ''}`}>
+          <span className="ud-doragrid-lb">{c.label}</span>
+          <span className="ud-doragrid-valrow">
+            <b className="ud-doragrid-val">{c.value}</b>
+            {c.unit && <em className="ud-doragrid-unit">{c.unit}</em>}
+            {c.grade && <span className={`ud-dora-grade ud-dora-grade-${c.grade.cls}`}>{c.grade.label}</span>}
+          </span>
+          <span className="ud-doragrid-target">{c.target}</span>
+        </div>
+      ))}
+      <div className="ud-doragrid-foot">
+        {onTarget ? <CheckCircleOutlined /> : <InfoCircleOutlined />}
+        <span>部署频率目标 ≥ 2 次/周 · {onTarget ? '已达标' : '未达标'}</span>
+      </div>
+    </div>
+  )
+}
+
+// ============================================================
+// 最近部署：活动流筛选出部署行（最新 8 条）
+// ============================================================
+function RecentTable({
+  items,
+  loading,
+  onNavigate,
+}: {
+  items?: DashboardActivity[]
+  loading: boolean
+  onNavigate: (to: string) => void
+}) {
+  if (loading && !items) return <Skeleton active paragraph={{ rows: 4 }} />
+  const deployments = (items ?? [])
+    .filter((a) => a.type === 'deployment')
+    .slice(0, 8)
+  if (deployments.length === 0) {
+    return <EmptyState description="发起一次部署后此处展示最近发布" />
+  }
+  return (
+    <div className="ud-recent" style={{ overflowX: 'auto' }}>
+      <table className="ud-recent-table">
+        <thead>
+          <tr>
+            <th>应用</th>
+            <th>环境</th>
+            <th>状态</th>
+            <th>镜像</th>
+            <th>耗时</th>
+            <th>操作人</th>
+            <th>时间</th>
+          </tr>
+        </thead>
+        <tbody>
+          {deployments.map((a) => {
+            const meta = ACTIVITY_STATUS_META[a.status as keyof typeof ACTIVITY_STATUS_META]
+            return (
+              <tr
+                key={a.id}
+                className="ud-recent-row"
+                onClick={() => a.detail_url && onNavigate(a.detail_url)}
+              >
+                <td>
+                  <span className="ud-recent-app">
+                    <i className="ud-recent-avatar" aria-hidden="true">
+                      {a.application_name.slice(0, 2)}
+                    </i>
+                    {a.application_name}
+                  </span>
+                </td>
+                <td>{a.environment ?? '—'}</td>
+                <td>
+                  <StatusPill tone={meta?.tone}>{meta?.text ?? a.status}</StatusPill>
+                </td>
+                <td>
+                  <code className="ud-recent-tag">{a.image_tag ?? '—'}</code>
+                </td>
+                <td className="ud-recent-num">
+                  {a.duration_seconds != null ? formatDuration(a.duration_seconds) : '—'}
+                </td>
+                <td>{a.operator ?? '—'}</td>
+                <td className="ud-recent-num">
+                  <RelativeTime value={a.created_at} />
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+

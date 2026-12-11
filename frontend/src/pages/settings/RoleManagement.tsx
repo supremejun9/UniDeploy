@@ -212,12 +212,14 @@ export default function RoleManagementPage() {
       title: '更新时间',
       dataIndex: 'updated_at',
       width: 170,
+      responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
       key: 'actions',
       width: 160,
+      fixed: 'right',
       render: (_, record) =>
         record.is_system ? (
           <Typography.Text type="secondary">内置角色不可修改</Typography.Text>
