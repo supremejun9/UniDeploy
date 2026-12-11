@@ -1,5 +1,4 @@
 import type { CSSProperties } from 'react'
-import { alpha } from '../../theme/tokens'
 
 /**
  * 三类节点卡片共享视觉规范（底座批收敛，避免 CanvasNode/RunNode/StageNode 三处手写漂移）。
@@ -46,11 +45,11 @@ export function nodeIconBadge(color: string): CSSProperties {
 
 export function dagHandleStyle(color: string): CSSProperties {
   return {
-    width: 14,
-    height: 14,
-    background: color,
-    border: `2px solid ${alpha.container}`,
-    boxShadow: '0 1px 5px rgba(0, 0, 0, 0.32)',
+    width: 10,
+    height: 10,
+    background: 'var(--ud-glass-bg)',
+    border: `2px solid ${color}`,
+    boxShadow: '0 0 0 3px var(--ud-glass-bg)',
     zIndex: 10,
   }
 }

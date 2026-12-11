@@ -30,12 +30,12 @@ describe('nodeCardStyle', () => {
     expect(badge.background).toBe('#16A34A14')
   })
 
-  it('连线手柄：14px 白边圆点', () => {
+  it('连线手柄：10px 空心圆点，描边随节点类型色', () => {
     expect(dagHandleStyle('#DC2626')).toMatchObject({
-      width: 14,
-      height: 14,
-      background: '#DC2626',
-      border: '2px solid #FFFFFF',
+      width: 10,
+      height: 10,
+      background: 'var(--ud-glass-bg)',
+      border: '2px solid #DC2626',
       zIndex: 10,
     })
   })

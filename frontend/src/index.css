@@ -1978,6 +1978,14 @@ html[data-density='comfortable'] body {
   background: rgba(255, 255, 255, 0.72);
 }
 
+/* 编辑器泳道：实底白卡，与画布底色拉开层次（运行页泳道保持上方虚线样式） */
+.ud-dag-editor .ud-dag-lane {
+  border: 1px solid var(--ud-border);
+  border-radius: 16px;
+  background: var(--ud-glass-bg);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
 .ud-dag-page .ud-dag-lane-head {
   position: absolute;
   inset: 10px 10px auto 12px;
@@ -2021,14 +2029,22 @@ html[data-density='comfortable'] body {
   flex: none;
   align-items: center;
   gap: 3px;
+  block-size: 22px;
   margin-inline-start: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  padding: 0 8px;
+  border: 1px dashed color-mix(in srgb, var(--ud-primary) 45%, var(--ud-border));
+  border-radius: 6px;
+  background: var(--ud-glass-bg);
   color: var(--ud-primary);
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.ud-dag-lane-add:hover {
+  border-color: var(--ud-primary);
+  background: color-mix(in srgb, var(--ud-primary) 8%, var(--ud-glass-bg));
 }
 
 .ud-dag-stage-del {
@@ -2142,6 +2158,65 @@ html[data-density='comfortable'] body {
 }
 .ud-run-card .ud-dag-card-copy strong { font-size: 15px; line-height: 19px; }
 .ud-run-card .ud-dag-card-copy small { font-size: 12px; line-height: 15px; }
+
+/* —— 编辑器节点卡片精修（方案 A）——
+   统一收窄字号 + 内嵌代码体块；仅 .ud-dag-editor 生效，运行页 RunNode 保持不变 */
+.ud-dag-editor .ud-dag-lane-head { inset: 10px 12px auto 14px; align-items: stretch; gap: 2px; }
+.ud-dag-editor .ud-dag-lane-name { color: var(--ud-text-primary); font-size: 13px; }
+.ud-dag-editor .ud-dag-lane-sub { font-size: 11px; }
+
+.ud-dag-editor .ud-dag-card .ud-dag-card-head { gap: 9px; }
+.ud-dag-editor .ud-dag-card .ud-dag-node-badge {
+  inline-size: 30px;
+  block-size: 30px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.ud-dag-editor .ud-dag-card .ud-dag-card-copy strong {
+  display: block;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ud-dag-editor .ud-dag-card .ud-dag-card-copy small { font-size: 11px; line-height: 14px; }
+
+/* 摘要/上游内嵌块：浅底等宽小字，与头部大字号拉开密度 */
+.ud-dag-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-block-size: 0;
+  margin-block-start: 7px;
+  padding: 4px 8px;
+  border: 1px solid var(--ud-border-soft);
+  border-radius: 8px;
+  background: var(--ud-bg-subtle);
+  overflow: hidden;
+}
+.ud-dag-card-body .ud-dag-card-meta,
+.ud-dag-card-body .ud-dag-card-deps {
+  margin-block-start: 0;
+  font-family: var(--ud-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+.ud-dag-card-body .ud-dag-card-meta { color: var(--ud-text-secondary); }
+.ud-dag-card-body .ud-dag-card-deps { color: var(--ud-text-tertiary); }
+
+.ud-dag-editor .ud-dag-card .ud-dag-card-foot {
+  gap: 5px;
+  padding-block-start: 4px;
+  border-block-start: 0;
+  color: var(--ud-text-secondary);
+  font-size: 11px;
+  line-height: 15px;
+}
+.ud-dag-editor .ud-dag-card .ud-dag-card-foot span:first-child { color: var(--ud-text-secondary); }
+.ud-dag-editor .ud-dag-card .ud-dag-card-foot i { inline-size: 6px; block-size: 6px; }
 .ud-run-card-meta {
   display: flex;
   align-items: center;

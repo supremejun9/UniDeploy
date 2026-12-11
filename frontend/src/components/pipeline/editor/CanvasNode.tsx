@@ -35,11 +35,15 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
         position: 'relative',
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
-        ...nodeCardShell('var(--ud-primary)', selected ?? false, { mutedBorder: 'var(--ud-border-strong)' }),
+        ...nodeCardShell('var(--ud-primary)', selected ?? false, { mutedBorder: 'var(--ud-border)' }),
+        borderWidth: 1,
+        boxShadow: selected
+          ? '0 0 0 3px color-mix(in srgb, var(--ud-primary) 12%, transparent), 0 8px 20px color-mix(in srgb, var(--ud-primary) 10%, transparent)'
+          : '0 1px 3px rgba(15, 23, 42, 0.06)',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'flex-start',
-        padding: '10px 13px',
+        padding: '10px 12px 9px',
         cursor: 'grab',
       }}
     >
@@ -52,9 +56,11 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
           <small title={meta.label}>{meta.label}</small>
         </div>
       </div>
-      <div className="ud-dag-card-meta" title={summary}>{summary ?? '—'}</div>
-      <div className="ud-dag-card-deps" title={data.dependsOn?.join(' / ')}>
-        {data.dependsOn?.length ? `上游：${data.dependsOn.join(' / ')}` : '起始节点'}
+      <div className="ud-dag-card-body">
+        <div className="ud-dag-card-meta" title={summary}>{summary ?? '—'}</div>
+        <div className="ud-dag-card-deps" title={data.dependsOn?.join(' / ')}>
+          {data.dependsOn?.length ? `上游：${data.dependsOn.join(' / ')}` : '起始节点'}
+        </div>
       </div>
       <div className="ud-dag-card-foot">
         <span><i aria-hidden="true" /> {timeout ? `超时 ${timeout} · ` : ''}已配置 {count} 参数</span>
@@ -63,12 +69,12 @@ function CanvasNode({ data, selected }: { data: DagNodeData; selected?: boolean 
       <Handle
         type="target" position={Position.Left} className="dag-handle"
         title="接收上游连线"
-        style={{ ...dagHandleStyle(meta.color), left: -7 }}
+        style={{ ...dagHandleStyle(meta.color), left: -5 }}
       />
       <Handle
         type="source" position={Position.Right} className="dag-handle"
         title="拖到下游节点左侧圆点连线"
-        style={{ ...dagHandleStyle(meta.color), right: -7 }}
+        style={{ ...dagHandleStyle(meta.color), right: -5 }}
       />
     </div>
   )
