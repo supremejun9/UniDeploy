@@ -8,6 +8,7 @@ import BuildConfigPanel from './BuildConfigPanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import axios from 'axios'
 import { Alert, Badge, Button, Modal, Skeleton, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
@@ -129,6 +130,11 @@ export default function ApplicationDetailPage() {
     refetchOnWindowFocus: false,
     retry: false,
   })
+  // 404/409 = 该环境未绑定模板或 values 未生成（业务性缺失），与网络/服务端故障区分开
+  const valuesUnbound =
+    valuesQuery.isError &&
+    axios.isAxiosError(valuesQuery.error) &&
+    [404, 409].includes(valuesQuery.error.response?.status ?? 0)
 
   // 部署记录按当前环境服务端分页拉取：避免前端 page_size 截断导致环境旧记录挤出；
   // queryKey 加 activeEnvId 保证跨环境切换时缓存隔离；存在活跃记录时 3s 轮询
@@ -453,6 +459,7 @@ export default function ApplicationDetailPage() {
           envArgocdUrl,
           expectedConfig: valuesQuery.data?.deployment_config ?? null,
           expectedValuesError: valuesQuery.isError,
+          expectedValuesUnbound: valuesUnbound,
           runtimeLoading: runtimeQuery.isLoading,
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
@@ -544,6 +551,8 @@ interface TabItemsInput {
   expectedConfig?: DeploymentConfig | null
   /** 本环境 values 读取失败：对比表期望列标「读取失败」，不回退应用级快照比对 */
   expectedValuesError?: boolean
+  /** 缺失属业务性（未绑定模板/values 未生成）：顶部提示用中性文案 */
+  expectedValuesUnbound?: boolean
   runtimeLoading: boolean
   runtimeUpdatedAt: number
   deploymentsLoading: boolean
@@ -642,6 +651,7 @@ function tabItems({
   envArgocdUrl,
   expectedConfig,
   expectedValuesError,
+  expectedValuesUnbound,
   runtimeLoading,
   runtimeUpdatedAt,
   deploymentsLoading,
@@ -682,6 +692,7 @@ function tabItems({
               pods={pods}
               expectedConfig={expectedConfig}
               expectedValuesError={expectedValuesError}
+              expectedValuesUnbound={expectedValuesUnbound}
               loading={runtimeLoading}
               updatedAt={runtimeUpdatedAt}
             />

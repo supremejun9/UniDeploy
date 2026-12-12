@@ -18,6 +18,8 @@ interface ExpectedVsActualCardProps {
   expectedConfig?: DeploymentConfig | null
   /** 本环境 values 读取失败：期望列不得回退应用级快照比对，改标「读取失败」（快照可能属于其他环境，误标不一致） */
   expectedValuesError?: boolean
+  /** 缺失原因属业务性（未绑定模板/values 未生成）：顶部提示用中性文案而非警示色 */
+  expectedValuesUnbound?: boolean
   loading: boolean
   /** 集群运行态最近刷新时间（runtimeQuery.dataUpdatedAt） */
   updatedAt: number
@@ -64,6 +66,7 @@ export default function ExpectedVsActualCard({
   pods,
   expectedConfig,
   expectedValuesError,
+  expectedValuesUnbound,
   loading,
   updatedAt,
 }: ExpectedVsActualCardProps) {
@@ -300,7 +303,11 @@ export default function ExpectedVsActualCard({
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           期望来自 GitOps · 实际读取自 Deployment
           {expectedValuesError ? (
-            <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
+            expectedValuesUnbound ? (
+              <span style={{ color: ui.textTertiary }}> · 该环境未初始化 GitOps，期望列不可用</span>
+            ) : (
+              <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
+            )
           ) : null}
           {updatedAt ? (
             <>
