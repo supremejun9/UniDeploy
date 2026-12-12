@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -55,6 +56,11 @@ func ListDeploymentPods(ctx context.Context, kubeconfig []byte, namespace, deplo
 	}
 	dep, err := clientset.AppsV1().Deployments(namespace).Get(ctx, deployment, metav1.GetOptions{})
 	if err != nil {
+		// Deployment 尚未下发（ArgoCD 首次同步前）或已被清理：按无 Pod 处理，
+		// 事件/日志面板展示空态而非 500。
+		if apierrors.IsNotFound(err) {
+			return []PodInfo{}, nil
+		}
 		return nil, fmt.Errorf("读取应用 Deployment 失败: %w", err)
 	}
 	if dep.UID == "" || dep.Spec.Selector == nil {
