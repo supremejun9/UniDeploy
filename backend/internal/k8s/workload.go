@@ -2,11 +2,14 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -245,6 +248,13 @@ func ListPodEvents(ctx context.Context, kubeconfig []byte, namespace string, pod
 		}
 	}
 	return out, nil
+}
+
+// IsPodLogInvalid 判定日志请求本身无效（容器不存在、Pod 已消失等 API Server 400）：
+// 调用方应映射为用户可理解的校验错误，而非 500
+func IsPodLogInvalid(err error) bool {
+	var se *apierrors.StatusError
+	return errors.As(err, &se) && se.ErrStatus.Code == http.StatusBadRequest
 }
 
 // GetPodLog 读取 Pod 指定容器最近 tailLines 行日志；previous=true 时读上一次容器
