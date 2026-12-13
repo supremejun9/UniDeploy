@@ -139,7 +139,7 @@ export default function NotificationSettingsPage() {
               >
                 <Input placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx" />
               </Form.Item>
-              <Form.Item name="dingtalk_secret" label="加签密钥（可选）" style={{ marginBottom: 0 }}>
+              <Form.Item name="dingtalk_secret" label="加签密钥（可选）" extra="Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）" style={{ marginBottom: 0 }}>
                 <Input.Password
                   placeholder="安全设置选择「加签」时的密钥"
                   autoComplete="new-password"
@@ -172,7 +172,7 @@ export default function NotificationSettingsPage() {
               >
                 <Input placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxx" />
               </Form.Item>
-              <Form.Item name="feishu_secret" label="签名校验密钥（可选）" style={{ marginBottom: 0 }}>
+              <Form.Item name="feishu_secret" label="签名校验密钥（可选）" extra="Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）" style={{ marginBottom: 0 }}>
                 <Input.Password placeholder="开启签名校验时的密钥" autoComplete="new-password" />
               </Form.Item>
             </Card>
@@ -203,8 +203,8 @@ export default function NotificationSettingsPage() {
                 <Input placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx" />
               </Form.Item>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                企业微信渠道使用 Markdown 消息推送，审批申请会自动 @ 审批人（用户名需与企微 userid
-                一致）
+                Webhook URL 清空保存即移除该渠道（掩码值原样提交=保持不变）；企业微信渠道使用
+                Markdown 消息推送，审批申请会自动 @ 审批人（用户名需与企微 userid 一致）
               </Typography.Text>
             </Card>
 

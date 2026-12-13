@@ -163,21 +163,13 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		return nil, errx.Validation("启用通知时至少配置一个渠道的 Webhook URL")
 	}
 
-	// 密钥留空沿用旧值（Webhook URL 未变时才沿用，避免换机器人后仍用旧密钥）
-	if in.DingTalkSecret == "" && existing.DingTalkWebhookURL == in.DingTalkWebhookURL {
+	// URL 留空 = 清空该渠道（掩码回显值仍还原为原配置；要保留请原样提交掩码）。
+	// 此前的「空值沿用旧值」语义会导致配置错误后无法通过 API/UI 清除
+	if in.DingTalkSecret == "" && in.DingTalkWebhookURL != "" && existing.DingTalkWebhookURL == in.DingTalkWebhookURL {
 		in.DingTalkSecret = existing.DingTalkSecret
 	}
-	if in.FeishuSecret == "" && existing.FeishuWebhookURL == in.FeishuWebhookURL {
+	if in.FeishuSecret == "" && in.FeishuWebhookURL != "" && existing.FeishuWebhookURL == in.FeishuWebhookURL {
 		in.FeishuSecret = existing.FeishuSecret
-	}
-	if in.DingTalkWebhookURL == "" {
-		in.DingTalkWebhookURL = existing.DingTalkWebhookURL
-	}
-	if in.FeishuWebhookURL == "" {
-		in.FeishuWebhookURL = existing.FeishuWebhookURL
-	}
-	if in.WecomWebhookURL == "" {
-		in.WecomWebhookURL = existing.WecomWebhookURL
 	}
 
 	// 热更新须用加密前的明文：渠道直接以 URL/密钥发起请求
