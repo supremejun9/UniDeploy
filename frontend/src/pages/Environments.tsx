@@ -600,7 +600,7 @@ function ApprovalFields({ requireApproval }: { requireApproval: boolean }) {
               name="default_approvers"
               label="默认审批人（用户名）"
               rules={[{ required: true, message: '开启审批后必须配置审批人' }]}
-              extra="输入用户名后回车，可添加多个"
+              extra="输入用户名后回车，可添加多个；也可填内置角色 admin/developer/ops（须为已存在用户，否则保存被拒绝）"
             >
               <Select mode="tags" placeholder="如 zhangsan" open={false} suffixIcon={null} />
             </Form.Item>

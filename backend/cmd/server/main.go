@@ -152,7 +152,7 @@ func main() {
 	appSvc.SetBuildConfigRepo(buildConfigRepo)
 	appSvc.SetGitOpsBindingRepo(gitopsBindingRepo)
 	appSvc.SetAudits(auditRepo)
-	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo)
+	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo, userRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
 	roleSvc := service.NewRoleService(roleRepo)
