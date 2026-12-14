@@ -30,6 +30,11 @@ type SSEHandler struct {
 	hub      *eventbus.SSEHub
 	members  *service.ApplicationMemberService
 	replayer SSEEventReplayer
+	// drainCh 服务排空广播（SetDrainContext 注入）：http.Server.Shutdown 不取消
+	// 在途请求的 context，SSE 长连接等不到 Request.Context 的 Done，会让 Shutdown
+	// 等满 10s 超时并打 Error（E5 发现 27）；main 关闭序列先取消排空 ctx 再 Shutdown。
+	// nil channel 在 select 中永久阻塞，未装配时行为不变
+	drainCh <-chan struct{}
 }
 
 // SSEEventReplayer SSE 断线重放依赖抽象（批次 3.4）：与
@@ -41,6 +46,15 @@ type SSEEventReplayer interface {
 
 func NewSSEHandler(hub *eventbus.SSEHub, members *service.ApplicationMemberService, replayer SSEEventReplayer) *SSEHandler {
 	return &SSEHandler{hub: hub, members: members, replayer: replayer}
+}
+
+// SetDrainContext 注入服务排空上下文（关闭序列取消后 SSE 立即退出，连接关闭
+// 由客户端 EventSource 自动重连到其他副本兜底）
+func (h *SSEHandler) SetDrainContext(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	h.drainCh = ctx.Done()
 }
 
 // platformEventReplayer PlatformEventRepository → SSEEventReplayer 适配器：
@@ -199,6 +213,8 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 	for {
 		select {
 		case <-c.Request.Context().Done():
+			return
+		case <-h.drainCh:
 			return
 		case <-heartbeat.C:
 			if !write(": ping\n\n") {

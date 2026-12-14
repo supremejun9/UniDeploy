@@ -22,6 +22,7 @@ import (
 	"github.com/unideploy/unideploy/internal/dashboard"
 	"github.com/unideploy/unideploy/internal/eventbus"
 	"github.com/unideploy/unideploy/internal/gitops"
+	"github.com/unideploy/unideploy/internal/graceful"
 	"github.com/unideploy/unideploy/internal/handler"
 	"github.com/unideploy/unideploy/internal/jenkins"
 	"github.com/unideploy/unideploy/internal/leader"
@@ -618,6 +619,12 @@ func main() {
 		logger.L.Fatal("获取数据库连接池失败", zap.Error(sqlDBErr))
 	}
 
+	// SSE 排空上下文：关闭序列取消后 SSE 长连接立即退出，否则 Shutdown 会等满
+	// 超时（http.Server.Shutdown 不取消在途请求 context，E5 发现 27）
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	sseHandler := handler.NewSSEHandler(sseHub, memberSvc, handler.NewPlatformEventReplayer(eventRepo))
+	sseHandler.SetDrainContext(sseCtx)
+
 	engine := router.New(cfg, router.Handlers{
 		Auth:             authHandler,
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
@@ -638,7 +645,7 @@ func main() {
 		Pod:              podHandler,
 		Audit:            handler.NewAuditHandler(auditRepo),
 		Token:            handler.NewTokenHandler(tokenSvc),
-		SSE:              handler.NewSSEHandler(sseHub, memberSvc, handler.NewPlatformEventReplayer(eventRepo)),
+		SSE:              sseHandler,
 		Takeover:         handler.NewTakeoverHandler(takeoverSvc),
 		GitLabRepo:       handler.NewGitLabRepoHandler(gitlabRepoSvc),
 		BuildCredential:  handler.NewBuildCredentialHandler(buildCredentialSvc),
@@ -653,10 +660,12 @@ func main() {
 		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),
 	}, jwtMgr)
 
+	connTracker := graceful.NewConnTracker()
 	srv := &http.Server{
 		Addr:              ":" + cfg.Server.Port,
 		Handler:           engine,
 		ReadHeaderTimeout: 10 * time.Second,
+		ConnState:         connTracker.ConnState,
 	}
 	go func() {
 		logger.L.Info("UniDeploy 后端启动", zap.String("addr", srv.Addr), zap.String("mode", cfg.Server.Mode))
@@ -691,15 +700,31 @@ func main() {
 	// 直接 srv.Shutdown 只等在途请求完成，期间新请求仍可能被路由进来造成瞬窗 502
 	shuttingDown.Store(true)
 	logger.L.Info("正在关闭服务...", zap.Bool("readiness_draining", true))
+
+	// 先释放 leader lease（ReleaseOnCancel）再排空 HTTP：关闭耗时不应推迟其他
+	// 副本的 leader 接管（发现 36 附带影响：10s 停顿把接管从 ~6s 推到 ~18s）。
+	// 在途 leader 任务由下方 stopTasks 的 5s 排空窗口收尾，未完成部分由接管副本
+	// 的 recoveryScanner 兜底（发现 42 修复）；HTTP 在途请求不依赖 leadership
+	rootCancel()
+	sseCancel()
+	// Shutdown 不关闭 StateNew（已 accept 未读到请求）连接，会阻塞至超时
+	// （发现 36 间歇性停顿根因）；此类连接无在途请求，主动断开无副作用
+	if n := connTracker.CloseNew(); n > 0 {
+		logger.L.Info("已断开尚未读到请求的新建连接", zap.Int("count", n))
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.L.Error("服务关闭异常", zap.Error(err))
+		// 超时兜底：在途请求已给满 10s，强制断开剩余连接避免拖穿退出预算；
+		// 剩余连接计数用于定位泄漏的长请求（WebSocket 已 Hijack 不在计数内）
+		newN, activeN, idleN := connTracker.Counts()
+		logger.L.Warn("优雅关闭超时，强制断开剩余连接",
+			zap.Int("new_conns", newN), zap.Int("active_conns", activeN), zap.Int("idle_conns", idleN), zap.Error(err))
+		_ = srv.Close()
 	}
-	// 通知选主器退出并释放 lease（ReleaseOnCancel），随后排空后台任务（最多 5 秒）：
-	// 轮询/派发/扫描被硬杀会丢失终态收敛与通知投递时机，先取消在途工作再等待退出；
-	// 超时后放弃（未完成部分由重启/接管后的恢复逻辑兜底）
-	rootCancel()
+	// 排空后台任务（最多 5 秒）：轮询/派发/扫描被硬杀会丢失终态收敛与通知投递
+	// 时机，先取消在途工作再等待退出；超时后放弃（未完成部分由重启/接管后的
+	// 恢复逻辑兜底）
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	stopTasks(drainCtx)
 	drainCancel()
