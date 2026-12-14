@@ -378,7 +378,7 @@ func (s *Service) degradedApps(ctx context.Context, env *model.Environment) (int
 		client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
 		if apps, err := client.ListApplications(callCtx); err == nil {
 			for _, app := range apps {
-				if app.DestinationServer != "" && app.DestinationServer != env.K8sClusterURL {
+				if !argoAppTargetsEnv(&app, env) {
 					continue
 				}
 				health.total++

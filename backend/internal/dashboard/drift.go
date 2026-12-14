@@ -39,6 +39,30 @@ type DriftSummary struct {
 	UnavailableEnvs []string `json:"unavailable_envs,omitempty"`
 }
 
+// argoAppTargetsEnv 判定 ArgoCD 应用是否指向该环境绑定的集群：
+// 显式地址与环境 k8s_cluster_url 一致，或为 in-cluster 地址
+// （https://kubernetes.default.svc 及变体——接管应用按此形态创建，
+// 且每个环境绑定专属 ArgoCD 实例，in-cluster 即该环境自身集群）；
+// 空 destination 视为指向本实例集群
+func argoAppTargetsEnv(app *argocd.ApplicationSummary, env *model.Environment) bool {
+	if app.DestinationServer == "" {
+		return true
+	}
+	if app.DestinationServer == env.K8sClusterURL {
+		return true
+	}
+	return inClusterServers[app.DestinationServer]
+}
+
+var inClusterServers = map[string]bool{
+	"https://kubernetes.default.svc":               true,
+	"https://kubernetes.default.svc.cluster.local": true,
+	"https://kubernetes.default":                   true,
+	"http://kubernetes.default.svc":                true,
+	"http://kubernetes.default.svc.cluster.local":  true,
+	"http://kubernetes.default":                    true,
+}
+
 // GetDriftSummary 遍历全部环境拉取 ArgoCD 应用列表（每环境 60s 缓存），
 // 返回 Sync == OutOfSync 的应用清单。环境不可达时跳过该环境（不阻塞其余环境），
 // 并将其环境名记入 UnavailableEnvs 供调用方显式提示「检测不可用」
@@ -102,8 +126,8 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment) ([
 		success = true
 		checkedAt := time.Now()
 		for _, app := range apps {
-			if app.DestinationServer != "" && app.DestinationServer != env.K8sClusterURL {
-				continue // 与环境健康统计同口径：只统计指向本集群的应用
+			if !argoAppTargetsEnv(&app, env) {
+				continue // 只统计指向本集群的应用
 			}
 			names = append(names, app.Name)
 			if app.Sync == "OutOfSync" {
