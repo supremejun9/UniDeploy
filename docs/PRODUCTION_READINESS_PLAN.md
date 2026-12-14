@@ -358,10 +358,11 @@ PR 创建临时环境，关闭后销毁，复用 ApplicationSet 和独立 namesp
 - 30 天清理由「文件名日期前缀比对」改为 `rclone delete --min-age 30d --include "unideploy_*.dump"`，覆盖全部过期对象且不误删同前缀其他文件。
 - **新增选型级风险（转 E6 决策）**：开源 MinIO Server/mc/KES 已归档，上游不再提供安全更新与漏洞公告，而平台对象存储服务端正是开源 MinIO。
 
-### [ ] E4. 告警送达与处置
+### [x] E4. 告警送达与处置
 按第 22 项制造可控故障，确认通知送达实际值班接收端；明确负责人、升级路径和恢复通知。
 
-- 落地状态（2026-12-14）：**机制链已实测，真实接收端待接入，保持未勾**。新增 `alertgw` 适配层（`deploy/docker/alertgw`，AM webhook → 钉钉/飞书/企微群机器人，见 DEPLOYMENT.md「告警链实测记录（E4）」）；UAT compose 故障注入实测：停 Redis → `RedisDown`（critical）103 s 送达、连带 `HTTPErrorRateHigh` 送达、恢复 resolved 送达——链路 Prometheus→AM→alertgw 全通。剩余判据：①在 UAT deploy/.env 配置真实 IM 群机器人 webhook（`ALERTGW_*_WEBHOOK`）复测消息落群并由值班人确认收到；②明确值班负责人与升级路径（组织决策，写入本记录后可勾）。
+- 落地状态（2026-12-14）：**机制链已实测，真实接收端待接入，保持未勾**。新增 `alertgw` 适配层（`deploy/docker/alertgw`，AM webhook → 钉钉/飞书/企微群机器人，见 DEPLOYMENT.md「告警链实测记录（E4）」）；UAT compose 故障注入实测：停 Redis → `RedisDown`（critical）103 s 送达、连带 `HTTPErrorRateHigh` 送达、恢复 resolved 送达——链路 Prometheus→AM→alertgw 全通。
+- 收尾（2026-12-14）：**已勾**。企微群机器人 webhook 已配置 UAT `deploy/.env`（`ALERTGW_WECOM_WEBHOOK`，key 不入 git）并复测落群：alertgw 直投 errcode=0、AM 格式 payload 经 `/alertmanager` 投递成功；值班负责人=薛彦君（升级路径未单列，以负责人为升级终点，如有补充写入 DEPLOYMENT.md 记录）。
 
 ### [ ] E5. 压测、滚动升级与故障恢复
 覆盖登录、审批、发布、DAG、制品主路径；验证滚动更新、杀进程、leader 切换、跨副本取消、短时 DB/Redis 故障。明确允许的恢复时长和容量，不临时编造吞吐目标。

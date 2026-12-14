@@ -1001,6 +1001,13 @@ AM receiver 由 `deploy/.env` 的 `ALERTMANAGER_WEBHOOK_URL` / `ALERTMANAGER_ONC
 （+ `ALERTGW_FEISHU_SECRET` 签名）后 `docker compose up -d alertgw`，AM 与规则无需改动。
 webhook 凭证不落 alertgw 日志（query 部分掩码）。
 
+**真实接收端接入记录（E4 收尾，2026-12-14）**：企微群机器人 webhook 已配置 UAT `deploy/.env`
+（`ALERTGW_WECOM_WEBHOOK`，key 不入 git），重建 alertgw 后双重复测通过：
+①alertgw 直投 Markdown 群消息，企微返回 `{"errcode":0,"errmsg":"ok"}`；
+②AM 格式 payload POST `/alertmanager` → alertgw 渲染 → 企微投递成功（日志掩码回显）。
+值班负责人：薛彦君（升级路径未单列，以负责人为升级终点）。AM→alertgw 全链故障注入
+（RedisDown 103 s 送达）已于同日早前实测，见上表。
+
 ## 备份恢复演练（K8s 方式）
 
 备份由 `deploy/k8s/backup-cronjob.yaml` 承担：CronJob 每天 02:00（Asia/Shanghai）
