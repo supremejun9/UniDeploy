@@ -743,6 +743,7 @@
 .ud-sync-pill{font-size:11px;font-weight:500;padding:2px 10px;border-radius:99px}
 .ud-sync-pill.is-sync{background:color-mix(in srgb,var(--ud-success) 12%,var(--ud-mix-base));color:var(--ud-success)}
 .ud-sync-pill.is-drift{background:color-mix(in srgb,var(--ud-warning) 16%,var(--ud-mix-base));color:var(--ud-warning)}
+.ud-sync-pill.is-unknown{background:var(--ud-bg-subtle);color:var(--ud-text-tertiary)}
 .ud-envmat-foot{margin-top:auto;padding-top:10px;font-size:11px;color:var(--ud-text-tertiary)}
 .ud-faildist{display:flex;flex-direction:column;gap:12px;flex:1}
 .ud-faildist-total{font-size:12px;color:var(--ud-text-secondary)}

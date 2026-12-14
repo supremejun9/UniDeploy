@@ -81,6 +81,8 @@ export interface DriftSummary {
   total_apps: number
   drift_apps: number
   items: DriftItem[]
+  /** ArgoCD 应用列表拉取失败的环境名：这些环境不在 total_apps 口径内 */
+  unavailable_envs?: string[]
 }
 
 export interface ResourceUsage {
@@ -91,12 +93,14 @@ export interface ResourceUsage {
   sample_interval_seconds: number
 }
 
-/** 交付健康度单维度（value=null 表示窗口内无样本，不参与合成） */
+/** 交付健康度单维度（value=null 表示窗口内无样本，不参与合成；sample<5 时样本不足同样不合成） */
 export interface HealthDimension {
   key: 'build' | 'deploy' | 'approval' | 'gitops'
   label: string
   value: number | null
   weight: number
+  /** 参与该维度比率的样本数（0 表示无样本） */
+  sample?: number
   /** 口径说明（如 "4h SLA · 3 单"、"1/3 漂移"） */
   detail?: string
 }

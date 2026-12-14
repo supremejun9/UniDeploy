@@ -329,6 +329,30 @@ describe('DashboardPage 环境状态矩阵', () => {
     )
     expect(document.querySelector('.ud-envmat')!.textContent).toContain('dev')
   })
+
+  it('部分环境 ArgoCD 列表失败时该环境同步态显示未知而非已同步', async () => {
+    vi.mocked(getDashboardDrift).mockResolvedValue({
+      total_apps: 3,
+      drift_apps: 0,
+      unavailable_envs: ['dev'],
+      items: [],
+    })
+    renderPage()
+    await waitFor(() => expect(screen.getByText('dev')).toBeInTheDocument())
+    const pill = document.querySelector('.ud-sync-pill.is-unknown')
+    expect(pill).toBeInTheDocument()
+    expect(pill!.textContent).toBe('未知')
+    expect(screen.queryByText('已同步')).not.toBeInTheDocument()
+  })
+
+  it('drift 查询整体失败时全部环境同步态显示未知', async () => {
+    vi.mocked(getDashboardDrift).mockRejectedValue(new Error('argo down'))
+    renderPage()
+    await waitFor(() =>
+      expect(document.querySelector('.ud-sync-pill.is-unknown')).toBeInTheDocument(),
+    )
+    expect(screen.queryByText('已同步')).not.toBeInTheDocument()
+  })
 })
 
 describe('DashboardPage 失败原因分布与热力图', () => {

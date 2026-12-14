@@ -227,6 +227,7 @@ export default function DashboardPage() {
                 <EnvMatrix
                   query={environmentsQuery}
                   drift={driftQuery.data}
+                  driftUnavailable={driftQuery.isError}
                   syncVisible={driftEnabled}
                 />
               </GlassCard>
@@ -503,6 +504,9 @@ function HealthPanel({ query, loading }: { query: { data?: DashboardHealth; isEr
                 <span className="ud-health-dim-lb" title={d.detail}>
                   {d.label}
                   {d.detail ? <em className="ud-health-dim-detail">{d.detail}</em> : null}
+                  {d.value != null && d.sample != null && d.sample > 0 && d.sample < 5 ? (
+                    <em className="ud-health-dim-detail">样本不足，不计入总分</em>
+                  ) : null}
                 </span>
                 <b className="ud-health-dim-val">
                   {d.value != null ? `${Math.round(d.value)}%` : '—'}
@@ -833,10 +837,13 @@ function QueueCard({ queue, onNavigate }: { queue: QueueItem[]; onNavigate: (to:
 function EnvMatrix({
   query,
   drift,
+  driftUnavailable,
   syncVisible,
 }: {
   query: { data?: EnvironmentHealth[]; isLoading: boolean; isError: boolean }
-  drift?: { total_apps: number; drift_apps: number; items: { environment: string }[] }
+  drift?: { total_apps: number; drift_apps: number; unavailable_envs?: string[]; items: { environment: string }[] }
+  /** drift 查询本身失败：所有环境同步态均为未知，不得默认「已同步」 */
+  driftUnavailable?: boolean
   syncVisible: boolean
 }) {
   if (query.isLoading && !query.data) return <Skeleton active paragraph={{ rows: 4 }} />
@@ -845,6 +852,12 @@ function EnvMatrix({
     return <EmptyState description="连接集群环境后此处展示各环境运行态" />
   }
   const driftEnvs = new Set((drift?.items ?? []).map((i) => i.environment))
+  const unavailableEnvs = new Set(drift?.unavailable_envs ?? [])
+  const syncStateOf = (env: string): 'sync' | 'drift' | 'unknown' => {
+    if (driftUnavailable || unavailableEnvs.has(env)) return 'unknown'
+    return driftEnvs.has(env) ? 'drift' : 'sync'
+  }
+  const syncText = { sync: '已同步', drift: '待同步', unknown: '未知' } as const
   return (
     <div className="ud-envmat">
       <div className="ud-envmat-head" aria-hidden="true">
@@ -855,6 +868,7 @@ function EnvMatrix({
       </div>
       {envs.map((e) => {
         const ok = e.cluster_status === 'healthy'
+        const sync = syncStateOf(e.environment)
         return (
           <div key={e.environment} className="ud-envmat-row">
             <span className="ud-envmat-name">
@@ -880,8 +894,8 @@ function EnvMatrix({
               </em>
             </span>
             {syncVisible && (
-              <span className={`ud-sync-pill ${driftEnvs.has(e.environment) ? 'is-drift' : 'is-sync'}`}>
-                {driftEnvs.has(e.environment) ? '待同步' : '已同步'}
+              <span className={`ud-sync-pill is-${sync}`} title={sync === 'unknown' ? 'GitOps 漂移检测不可用' : undefined}>
+                {syncText[sync]}
               </span>
             )}
           </div>

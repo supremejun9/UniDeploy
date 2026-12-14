@@ -13,7 +13,7 @@ import (
 // ---- 纯函数：健康分合成与评级 ----
 
 func dim(v *float64, w int) HealthDimension {
-	return HealthDimension{Value: v, Weight: w}
+	return HealthDimension{Value: v, Weight: w, Sample: minHealthSample}
 }
 
 func fptr(v float64) *float64 { return &v }
@@ -34,6 +34,18 @@ func TestHealthScoreSkipsMissingDims(t *testing.T) {
 	}
 	if got := healthScore(dims); got == nil || *got != 90 {
 		t.Fatalf("缺失维度应被剔除后合成，期望 90，实际 %v", got)
+	}
+}
+
+// 少样本维度不参与合成：上一窗口仅 1 次部署成功即得 100% 属统计噪声
+func TestHealthScoreSkipsSmallSampleDims(t *testing.T) {
+	small := HealthDimension{Value: fptr(100), Weight: 25, Sample: 1}
+	enough := HealthDimension{Value: fptr(80), Weight: 25, Sample: minHealthSample}
+	if got := healthScore([]HealthDimension{small, enough}); got == nil || *got != 80 {
+		t.Fatalf("样本不足维度应被剔除，期望 80，实际 %v", got)
+	}
+	if got := healthScore([]HealthDimension{small}); got != nil {
+		t.Fatalf("全部维度样本不足时应返回 nil，实际 %v", got)
 	}
 }
 

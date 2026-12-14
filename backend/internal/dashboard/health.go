@@ -7,6 +7,7 @@ package dashboard
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -17,6 +18,9 @@ import (
 const (
 	healthWindowDays    = 30
 	approvalSLADuration = 4 * time.Hour
+	// minHealthSample 单维度参与合成的最少样本数：窗口内样本过少时比率随机性
+	// 极大（如上一窗口仅 1 次成功部署即得 100%），不计入健康分合成
+	minHealthSample = 5
 )
 
 type HealthDimension struct {
@@ -24,6 +28,8 @@ type HealthDimension struct {
 	Label  string   `json:"label"`
 	Value  *float64 `json:"value"`
 	Weight int      `json:"weight"`
+	// Sample 参与该维度比率的样本数；< minHealthSample 时该维度不合成（前端可据此展示）
+	Sample int `json:"sample"`
 	// Detail 口径说明（如 "4h SLA"、"1/3 漂移"），前端展示用
 	Detail string `json:"detail,omitempty"`
 }
@@ -80,13 +86,13 @@ WHERE created_at >= ? AND created_at < ?`, table), start, end).Scan(&st).Error
 	return st, err
 }
 
-func (st rateStats) rate() *float64 {
+func (st rateStats) rate() (*float64, int) {
 	denominator := st.Success + st.Failed + st.Rollback + st.Aborted
 	if denominator == 0 {
-		return nil
+		return nil, 0
 	}
 	v := round1(float64(st.Success) / float64(denominator) * 100)
-	return &v
+	return &v, int(denominator)
 }
 
 // approvalSLA 窗口内已裁决审批单的 4h SLA 达成率：分母为 approved/rejected/expired
@@ -116,19 +122,23 @@ WHERE deleted_at IS NULL AND created_at >= ? AND created_at < ?`,
 }
 
 // gitopsConsistency GitOps 一致性：100% ×（1 - 漂移应用数/总应用数），
-// 数据源为 drift 检测（60s 缓存）；无应用或全部环境不可达时为 null。
-// 返回值附带 "已漂移/总数" 详情供前端展示
-func (s *Service) gitopsConsistency(ctx context.Context) (*float64, string, error) {
+// 数据源为 drift 检测（60s 缓存）；无应用时为 null；任一环境 ArgoCD 列表
+// 拉取失败时检测不完整，返回 nil 并以 unavailable 标注原因。
+// 返回值（比率, 口径详情, 样本数=可比对应用总数, error）
+func (s *Service) gitopsConsistency(ctx context.Context) (*float64, string, int, error) {
 	summary, err := s.GetDriftSummary(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
+	}
+	if len(summary.UnavailableEnvs) > 0 {
+		return nil, fmt.Sprintf("检测不可用（%s ArgoCD 列表失败）", strings.Join(summary.UnavailableEnvs, "、")), 0, nil
 	}
 	if summary.TotalApps == 0 {
-		return nil, "", nil
+		return nil, "", 0, nil
 	}
 	v := round1(float64(1-summary.DriftApps) / float64(summary.TotalApps) * 100)
 	detail := fmt.Sprintf("%d/%d 漂移", summary.DriftApps, summary.TotalApps)
-	return &v, detail, nil
+	return &v, detail, summary.TotalApps, nil
 }
 
 func (s *Service) Health(ctx context.Context) (*HealthResult, error) {
@@ -168,10 +178,12 @@ func (s *Service) healthDimensions(ctx context.Context, weights model.PlatformSe
 	if err != nil {
 		return nil, fmt.Errorf("deploy stats: %w", err)
 	}
+	buildRate, buildSample := buildStats.rate()
+	deployRate, deploySample := deployStats.rate()
 
 	dims := []HealthDimension{
-		{Key: "build", Label: "构建稳定性", Value: buildStats.rate(), Weight: weights.HealthWeightBuild},
-		{Key: "deploy", Label: "部署成功率", Value: deployStats.rate(), Weight: weights.HealthWeightDeploy},
+		{Key: "build", Label: "构建稳定性", Value: buildRate, Weight: weights.HealthWeightBuild, Sample: buildSample},
+		{Key: "deploy", Label: "部署成功率", Value: deployRate, Weight: weights.HealthWeightDeploy, Sample: deploySample},
 	}
 	// 审批时效与 drift 为当前快照口径，仅本窗口（start 为窗口起点、end 为 now）计算
 	if end.Sub(start) <= healthWindowDays*24*time.Hour && time.Now().Sub(end) < time.Minute {
@@ -181,15 +193,16 @@ func (s *Service) healthDimensions(ctx context.Context, weights model.PlatformSe
 		}
 		dims = append(dims, HealthDimension{
 			Key: "approval", Label: "审批时效", Value: sla,
-			Weight: weights.HealthWeightApproval, Detail: fmt.Sprintf("4h SLA · %d 单", decided),
+			Weight: weights.HealthWeightApproval, Sample: int(decided),
+			Detail: fmt.Sprintf("4h SLA · %d 单", decided),
 		})
-		consistency, detail, err := s.gitopsConsistency(ctx)
+		consistency, detail, sample, err := s.gitopsConsistency(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("gitops consistency: %w", err)
 		}
 		dims = append(dims, HealthDimension{
 			Key: "gitops", Label: "GitOps 一致性", Value: consistency,
-			Weight: weights.HealthWeightGitops, Detail: detail,
+			Weight: weights.HealthWeightGitops, Sample: sample, Detail: detail,
 		})
 	}
 	return dims, nil
@@ -198,7 +211,7 @@ func (s *Service) healthDimensions(ctx context.Context, weights model.PlatformSe
 func healthScore(dims []HealthDimension) *float64 {
 	weightedSum, weightSum := 0.0, 0
 	for _, d := range dims {
-		if d.Value == nil {
+		if d.Value == nil || d.Sample < minHealthSample {
 			continue
 		}
 		weightedSum += *d.Value * float64(d.Weight)
