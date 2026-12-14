@@ -121,6 +121,11 @@ WHERE deleted_at IS NULL AND created_at >= ? AND created_at < ?`,
 	return &v, row.Decided, nil
 }
 
+// gitopsConsistencyValue 一致性 = 100 × (1 - 漂移占比)
+func gitopsConsistencyValue(total, drifted int) float64 {
+	return round1((1 - float64(drifted)/float64(total)) * 100)
+}
+
 // gitopsConsistency GitOps 一致性：100% ×（1 - 漂移应用数/总应用数），
 // 数据源为 drift 检测（60s 缓存）；无应用时为 null；任一环境 ArgoCD 列表
 // 拉取失败时检测不完整，返回 nil 并以 unavailable 标注原因。
@@ -136,7 +141,9 @@ func (s *Service) gitopsConsistency(ctx context.Context) (*float64, string, int,
 	if summary.TotalApps == 0 {
 		return nil, "", 0, nil
 	}
-	v := round1(float64(1-summary.DriftApps) / float64(summary.TotalApps) * 100)
+	// 一致性 = 100 × (1 - 漂移占比)；此前误写为 (1-漂移数)/总数×100，
+	// 漂移数≥1 即得负分，被 total_apps 恒 0 掩盖
+	v := gitopsConsistencyValue(summary.TotalApps, summary.DriftApps)
 	detail := fmt.Sprintf("%d/%d 漂移", summary.DriftApps, summary.TotalApps)
 	return &v, detail, summary.TotalApps, nil
 }
