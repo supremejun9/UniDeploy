@@ -354,7 +354,7 @@ export default function ArtifactsPage() {
   return (
     <div className="ud-artifacts">
       <PageHeader
-        title="制品"
+        title="制品管理"
         subtitle="镜像与构建产物 · 按仓库查看"
         extra={
           <Space wrap>

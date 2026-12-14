@@ -98,7 +98,8 @@ function ApprovalRow({
 }) {
   const pending = tab === 'pending'
   const remaining = approvalRemaining(record.created_at)
-  const appName = record.application?.name ?? record.application_id
+  // 应用被删除后只剩 UUID：截短展示并保留完整 ID 悬浮/复制，避免裸 UUID 铺满卡片
+  const appName = record.application?.name ?? `已删除应用 ${record.application_id.slice(0, 8)}`
   const envName = record.environment?.name ?? record.environment_id
   const tone = tab === 'approved' ? 'success' : tab === 'rejected' ? 'error' : 'warning'
   const toneText = tab === 'approved' ? '已通过' : tab === 'rejected' ? '已拒绝' : '待审批'
@@ -145,9 +146,11 @@ function ApprovalRow({
         </div>
         <div className="ud-approval-change">
           变更：镜像 {record.image_tag} · 目标环境 {envName}
-          <span className="ud-approval-desc">
-            说明“{record.description?.trim() || '未填写说明'}”
-          </span>
+          {record.description?.trim() ? (
+            <span className="ud-approval-desc">说明“{record.description.trim()}”</span>
+          ) : (
+            <span className="ud-approval-desc ud-approval-nodesc">暂无变更说明</span>
+          )}
         </div>
         <div className="ud-approval-tags">
           {record.namespace && <span className="ud-approval-tag">目标 ns {record.namespace}</span>}
@@ -247,7 +250,9 @@ function ApprovalDrawer({
       }
     >
       <Descriptions bordered size="small" column={1}>
-        <Descriptions.Item label="应用">{record.application?.name ?? record.application_id}</Descriptions.Item>
+        <Descriptions.Item label="应用">
+          {record.application?.name ?? `已删除应用 ${record.application_id.slice(0, 8)}`}
+        </Descriptions.Item>
         <Descriptions.Item label="环境">{record.environment?.name ?? record.environment_id}</Descriptions.Item>
         <Descriptions.Item label="镜像 Tag">
           <Typography.Text code>{record.image_tag}</Typography.Text>

@@ -80,8 +80,10 @@ export default function ExpectedVsActualCard({
     const expectedContainer =
       expectedConfig?.containers?.[0] ?? app.deployment_config?.containers?.[0]
     // values 读取失败时期望列不可用：展示读取失败占位而非比对回退快照，
-    // 避免把其他环境的配置当成期望值误标「不一致」
+    // 避免把其他环境的配置当成期望值误标「不一致」；
+    // 未绑定模板/values 未生成属业务性缺失，用中性「未初始化」而非警示「读取失败」
     const expectedLost = expectedValuesError === true
+    const expectedLostText = expectedValuesUnbound ? '未初始化' : '读取失败'
 
     return rows.flatMap((r) => {
       const envSuffix = multi ? `（${r.environment_name}）` : ''
@@ -96,7 +98,7 @@ export default function ExpectedVsActualCard({
           {
             key: `${r.environment_id}-replicas`,
             item: `副本数${envSuffix}`,
-            expected: expectedLost ? '读取失败' : String(expectedReplicas),
+            expected: expectedLost ? expectedLostText : String(expectedReplicas),
             actual: '未部署',
             status: expectedLost ? '未知' : '未部署',
             bad: false,
@@ -158,7 +160,7 @@ export default function ExpectedVsActualCard({
         ? {
             key: `${r.environment_id}-replicas`,
             item: `副本数${envSuffix}`,
-            expected: '读取失败',
+            expected: expectedLostText,
             actual: `${r.ready_replicas} ready`,
             status: '未知',
             bad: false,
@@ -192,7 +194,7 @@ export default function ExpectedVsActualCard({
       rowsOut.push({
         key: `${r.environment_id}-cpu`,
         item: `CPU（requests / limits）${envSuffix}`,
-        expected: expectedLost ? '读取失败' : limitPair(expectedContainer?.cpu_limit),
+        expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.cpu_limit),
         actual: limitPair(actualContainer?.cpu_limit),
         status:
           expectedLost || !expectedContainer?.cpu_limit || !actualContainer?.cpu_limit
@@ -209,7 +211,7 @@ export default function ExpectedVsActualCard({
       rowsOut.push({
         key: `${r.environment_id}-memory`,
         item: `内存（requests / limits）${envSuffix}`,
-        expected: expectedLost ? '读取失败' : limitPair(expectedContainer?.memory_limit),
+        expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.memory_limit),
         actual: limitPair(actualContainer?.memory_limit),
         status:
           expectedLost || !expectedContainer?.memory_limit || !actualContainer?.memory_limit
@@ -225,7 +227,7 @@ export default function ExpectedVsActualCard({
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods, expectedConfig, expectedValuesError])
+  }, [app, rows, latestDeployment, pods, expectedConfig, expectedValuesError, expectedValuesUnbound])
 
   const columns: ColumnsType<CompareRow> = [
     { title: '项目', dataIndex: 'item', width: 190 },

@@ -34,8 +34,8 @@ const roleMeta: Record<UserRole, { color: string; text: string }> = {
 
 const roleOptions = [
   { label: '管理员（全部权限）', value: 'admin' },
-  { label: '运维（部署/审批/环境）', value: 'ops' },
-  { label: '开发（应用/部署申请）', value: 'developer' },
+  { label: '运维（部署/审批/环境，无用户与设置管理）', value: 'ops' },
+  { label: '开发（只读 + 基础操作）', value: 'developer' },
 ]
 
 function mergeRoleOptions(roles: Role[]) {

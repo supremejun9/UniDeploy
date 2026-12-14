@@ -419,7 +419,10 @@ export default function ApplicationListPage() {
               }}
             >
               {tab.danger && (
-                <span className="app-status-dot is-unhealthy" style={{ marginRight: 6 }} />
+                <span
+                  className="app-status-dot is-unhealthy"
+                  style={{ marginRight: 6, opacity: count === 0 ? 0.3 : undefined }}
+                />
               )}
               {tab.label}
               {count !== undefined ? ` (${count})` : ''}

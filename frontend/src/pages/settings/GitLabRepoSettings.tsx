@@ -137,7 +137,8 @@ export default function GitLabRepoSettingsPage() {
       title: '用途',
       dataIndex: 'purpose',
       width: 120,
-      responsive: ['xxl'],
+      // 1440 桌面宽度（xl）即展示：用途是区分 template/clone 两类凭证的关键信息
+      responsive: ['xl'],
       render: (p: string) => <Tag color="purple">{purposeLabels[p] ?? p}</Tag>,
     },
     {

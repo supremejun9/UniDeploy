@@ -85,9 +85,9 @@ describe('MainLayout', () => {
 
   it('应用详情页顶栏渲染面包屑（应用管理可返回列表）', () => {
     renderLayout('/applications/abc')
-    // 无应用缓存时面包屑当前级回退显示路由 id；「应用管理」链接可点击返回
+    // 无应用缓存时面包屑加载期显示占位、失败回退短 id；「应用管理」链接可点击返回
     expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('应用管理')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('abc')
+    expect(screen.getByTestId('page-title')).toHaveTextContent(/加载中|abc/)
   })
 
   it('窄屏下导航收进抽屉，汉堡键可打开并展示菜单', async () => {

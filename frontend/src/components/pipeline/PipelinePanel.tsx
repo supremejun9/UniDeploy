@@ -419,6 +419,8 @@ export default function PipelinePanel({ applicationId, applicationName, environm
       key: 'actions',
       width: 330,
       align: 'right',
+      // 9 列总宽超过 1440 视口：固定右侧保证 阶段/日志、DAG、部署 常驻可见
+      fixed: 'right' as const,
       render: (_, record) => (
         <Space
           size={4}

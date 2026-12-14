@@ -568,11 +568,13 @@ function TrendCard({
   const chartIns = useRef<ReturnType<typeof echarts.init> | null>(null)
 
   const data = trendsQuery.data
+  // 失败红点与柱状图共用同一套日期轴：周视图下失败也按周聚合，
+  // 否则按日键查询周起始日恒为空，红点全部丢失
   const failuresByDate = useMemo(() => {
-    const m = new Map<string, number>()
-    for (const d of dora?.daily ?? []) m.set(d.date, d.failures)
-    return m
-  }, [dora])
+    const daily = (dora?.daily ?? []).map((d) => ({ date: d.date, count: d.failures }))
+    const points = grain === 'weekly' ? aggregateWeekly(daily) : daily
+    return new Map(points.map((p) => [p.date, p.count]))
+  }, [dora, grain])
 
   useEffect(() => {
     const el = chartRef.current

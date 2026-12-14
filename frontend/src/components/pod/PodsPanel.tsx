@@ -254,20 +254,10 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         <Form.Item label="环境" style={{ marginBottom: 8 }}>
           {environmentId ? (
             <Space size={4}>
-              <Select
-                style={{ width: 160 }}
-                value={envName}
-                disabled
-                loading={envQuery.isLoading}
-                options={envName ? [{ value: envName, label: envName }] : []}
-                placeholder={
-                  envQuery.isLoading
-                    ? '加载环境…'
-                    : envQuery.isError
-                      ? '环境信息加载失败'
-                      : '环境不存在或已停用'
-                }
-              />
+              {/* 详情页已有页级环境切换器，这里锁环境只读展示即可，不再渲染冗余的禁用下拉 */}
+              <Typography.Text strong>
+                {envQuery.isLoading ? '加载环境…' : envName || (envQuery.isError ? '环境信息加载失败' : '环境不存在或已停用')}
+              </Typography.Text>
               {/* 环境名解析失败时 Pod 查询按环境名过滤，无法发起；给出原因并提供重试入口 */}
               {envQuery.isError ? (
                 <Button size="small" icon={<ReloadOutlined />} onClick={() => void envQuery.refetch()}>

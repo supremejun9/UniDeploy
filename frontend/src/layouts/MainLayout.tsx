@@ -294,7 +294,8 @@ export default function MainLayout() {
     queryFn: () => getApplication(detailAppId!),
     enabled: !!detailAppId,
     staleTime: 30_000,
-  }).data?.name
+  })
+  const { data: detailAppData, isLoading: isLoadingDetail } = detailAppName
 
   // 应用详情标题跟随具体应用名（B7）：详情数据到达后覆盖路由级「应用管理」
   useEffect(() => {
@@ -518,7 +519,7 @@ export default function MainLayout() {
                 </Typography.Link>
                 <Typography.Text type="secondary">/</Typography.Text>
                 <Typography.Text strong data-testid="page-title" ellipsis style={{ maxWidth: 320 }}>
-                  {detailAppName ?? detailAppId}
+                  {detailAppData?.name ?? (isLoadingDetail ? '加载中…' : detailAppId.slice(0, 8))}
                 </Typography.Text>
               </nav>
             ) : buildDetailId ? (

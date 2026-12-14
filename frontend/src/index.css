@@ -3289,6 +3289,7 @@ html[data-density='comfortable'] body {
 }
 
 .ud-approval-desc { margin-inline-start: 6px; color: var(--ud-text-tertiary); }
+.ud-approval-nodesc { font-style: italic; }
 
 .ud-approval-tags {
   display: flex;

@@ -183,6 +183,7 @@ export default function BuildTemplateSettingsPage() {
               删除
             </Button>
           </Popconfirm>
+          {record.is_builtin && <Typography.Text type="secondary">内置模板不可删除</Typography.Text>}
         </Space>
       ),
     },
