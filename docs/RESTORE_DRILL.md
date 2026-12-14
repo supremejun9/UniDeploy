@@ -178,3 +178,37 @@
   - 清理坑：s5cmd 时代的两个备份 Pod 在镜像被 `crictl rmi` 后**长期卡 Terminating**
     （deletionTimestamp 已过 2 h、init 容器仍 `PodInitializing`、无 Events），常规删除无效，
     须 `--grace-period=0 --force`；容器从未启动，强删无写路径风险。
+
+## 演练四：E7 变更窗口配套（UAT compose，2026-12-14）
+
+生产就绪 E7「数据库迁移后的恢复不能仅靠回滚镜像」的直接证据：正式变更窗口操作序列中，
+备份（pg_dump -Fc）→ 恢复验证（隔离库 dump 重放）全链在 UAT 实测。
+
+### 环境与对象
+
+| 项 | 值 |
+|---|---|
+| 环境 | UAT 10.80.2.18 compose（deploy_default 网络），`unideploy-postgres`（postgres:15） |
+| 源库 | `unideploy`（UAT 真实数据：users 174 / takeover_items 77 / pipeline_runs 49 / deployment_records 35 / platform_events 435 / schema_migrations 71） |
+| 备份入口 | `scripts/db-backup/backup.sh` 经一次性 postgres:15 容器执行（模拟容器化生产形态，不经宿主机 pg_dump） |
+| 凭据 | `DATABASE_URL` 由 600 权限 env 文件注入（密码取自 postgres 容器 env），演练后即删 |
+| 验证方式 | `verify.sh`：恢复进 `unideploy_verify_<随机后缀>` 临时库 → `pg_tables` 取业务表逐表 `SELECT count(*)` → 临时库自动删除 |
+
+### 结果
+
+| 步骤 | 结果 |
+|---|---|
+| 备份 | ✅ `unideploy_20261214_072751.dump`（788,099 字节，-Fc 格式） |
+| 恢复验证 | ✅ **35 张业务表逐表行数抽查全部通过**（users 174 / takeover_items 77 / pipeline_run_nodes 159 / platform_events 435 等），结论「备份可恢复」，exit 0 |
+| 残留 | 临时库自动删除；env 凭据文件已删；dump 留存 `/tmp/e7-backup/`（tmpfs 自动老化） |
+
+### 踩坑
+
+- 两个脚本均 bash 语法（`[[ ]]`），一次性容器必须 `bash /scripts/xxx.sh` 而非 `sh`（alpine/postgres:15 镜像内 sh 不支持）。
+- UAT `deploy/.env` 无 `POSTGRES_PASSWORD`（compose 由 override/env 注入），凭据应从 postgres 容器 `printenv POSTGRES_PASSWORD` 取。
+- **坑 7 升级**：UAT sshd 节流在密集轮询（30s 间隔）下会升级为长封禁，且封禁期内每次失败重试都会重置计时——彻底静默 15 分钟才解禁。可靠形态：连接间隔 ≥2 分钟，或单连接内远端 `until … done` 轮询 + 服务端 nohup。
+
+### E7 剩余判据（非技术）
+
+正式变更窗口的**部署授权、窗口、操作者、版本**须单独确认（生产写操作不由本计划自动授权）；
+演练证据已齐备（UPGRADE_RUNBOOK 流程 + 本节备份恢复证据），待用户拍板窗口参数后可勾。

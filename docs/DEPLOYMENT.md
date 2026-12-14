@@ -982,6 +982,25 @@ docker compose start postgres
 备份类告警依赖 kube-state-metrics，K8s 未部署 KSM 时 absent 守卫会告警（预期：指标缺失即灾备链路不可信）；
 compose 形态不加载 `alerts-k8s.yml`，避免无备份 CronJob 时持续误报。
 
+### 告警链实测记录（生产就绪 E4，UAT compose，2026-12-14）
+
+补齐「真实投递链」实测：Alertmanager 的 webhook receiver 指向新增的 `alertgw` 适配层
+（`deploy/docker/alertgw`，AM webhook JSON → 钉钉（含加签）/飞书（含签名）/企业微信 Markdown
+群机器人；`ALERTGW_*_WEBHOOK` 全空时退化为日志接收端）。UAT 故障注入演练（生产 `for` 未改动）：
+
+| 告警 | 触发方式 | 结果 |
+| --- | --- | --- |
+| `RedisDown`（critical，for 1m 生产值） | `docker stop unideploy-redis` | alertgw 收到 firing **103 s**（探针 10s + Prometheus 评估 15s + for 1m + critical group_wait 10s）；Redis 不可用连带 5xx 升高，`HTTPErrorRateHigh`（critical）同链送达；Redis 重启后收到 resolved（消息含持续时间） |
+
+链路：backend redis_probe（10s）→ Prometheus（评估间隔 15s）→ Alertmanager（critical group_wait 10s）→ alertgw。
+AM receiver 由 `deploy/.env` 的 `ALERTMANAGER_WEBHOOK_URL` / `ALERTMANAGER_ONCALL_WEBHOOK_URL` 渲染，
+接入 alertgw 时设为 compose 内网名 `alertgw:8080`（UAT 2026-12-14 已切换）。
+
+**接入真实值班接收端**（钉钉/飞书/企微群机器人）只需在 `deploy/.env` 配置 `ALERTGW_WECOM_WEBHOOK` /
+`ALERTGW_DINGTALK_WEBHOOK`（+ `ALERTGW_DINGTALK_SECRET` 加签）/ `ALERTGW_FEISHU_WEBHOOK`
+（+ `ALERTGW_FEISHU_SECRET` 签名）后 `docker compose up -d alertgw`，AM 与规则无需改动。
+webhook 凭证不落 alertgw 日志（query 部分掩码）。
+
 ## 备份恢复演练（K8s 方式）
 
 备份由 `deploy/k8s/backup-cronjob.yaml` 承担：CronJob 每天 02:00（Asia/Shanghai）
