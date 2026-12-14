@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import PendingApprovalsPage from './PendingApprovals'
-import { listDeployments } from '../api/deployments'
+import { getDeploymentApproval, listDeployments } from '../api/deployments'
 import { useAuthStore } from '../stores/authStore'
-import type { DeploymentRecord } from '../types/deployment'
+import type { DeploymentApproval, DeploymentRecord } from '../types/deployment'
 
 vi.mock('../api/deployments', () => ({
   approveDeployment: vi.fn(),
@@ -90,5 +90,32 @@ describe('审批写操作按钮权限显隐', () => {
     await waitFor(() =>
       expect(drawer().getByRole('button', { name: /拒\s*绝|拒绝/ })).not.toBeDisabled(),
     )
+  })
+})
+
+// 已处理（拒绝/通过）的审批不再显示剩余时间倒计时
+describe('已处理审批不显示倒计时', () => {
+  it('已拒绝的审批详情显示处理时间而非剩余时间', async () => {
+    const record = { ...makePendingRecord(), status: 'rejected' as const }
+    vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
+    const approval: DeploymentApproval = {
+      id: 'a1',
+      deployment_id: 'd9',
+      status: 'rejected',
+      approvers: ['admin'],
+      approved_by: null,
+      rejected_by: 'admin',
+      comment: '不符合发布窗口',
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      created_at: '2026-09-11T00:00:00Z',
+    }
+    vi.mocked(getDeploymentApproval).mockResolvedValue(approval)
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view', 'approvals:view'])
+    await openApprovalDrawer()
+    await waitFor(() => expect(drawer().getByText('处理时间')).toBeInTheDocument())
+    expect(drawer().getByText(/2026-09-11 0[08]:00/)).toBeInTheDocument()
+    expect(drawer().queryByText('剩余时间')).not.toBeInTheDocument()
+    expect(drawer().queryByText('内需处理')).not.toBeInTheDocument()
   })
 })

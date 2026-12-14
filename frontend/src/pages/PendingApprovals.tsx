@@ -268,9 +268,15 @@ function ApprovalDrawer({
                 ))}
               </Space>
             </Descriptions.Item>
-            <Descriptions.Item label="剩余时间">
-              <ApprovalCountdown expiresAt={approval.expires_at} />
-            </Descriptions.Item>
+            {approval.status === 'pending' ? (
+              <Descriptions.Item label="剩余时间">
+                <ApprovalCountdown expiresAt={approval.expires_at} />
+              </Descriptions.Item>
+            ) : (
+              <Descriptions.Item label="处理时间">
+                {dayjs(record.updated_at).format('YYYY-MM-DD HH:mm')}
+              </Descriptions.Item>
+            )}
           </>
         )}
       </Descriptions>
