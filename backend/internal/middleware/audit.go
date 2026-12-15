@@ -101,6 +101,7 @@ var auditRoutes = map[string]struct {
 	"DELETE /api/v1/tokens/:id": {"token.delete", "api_token"},
 	// 存量接管：execute/retry/rollback 直写 GitOps 仓库（preview 为只读预览，不审计）
 	"POST /api/v1/takeover/execute":                   {"takeover.execute", "takeover_task"},
+	"POST /api/v1/dashboard/drift/backfill":           {"drift.backfill", "drift_item"},
 	"POST /api/v1/takeover/tasks/:id/retry":           {"takeover.task_retry", "takeover_task"},
 	"POST /api/v1/takeover/tasks/:id/rollback":        {"takeover.task_rollback", "takeover_task"},
 	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
@@ -133,6 +134,8 @@ var auditIgnoredWriteRoutes = map[string]struct{}{
 	"POST /api/v1/credentials/:id/test":           {},
 	// 接管预览：反推 values 并干跑渲染，不写入任何目标（Git/ArgoCD/K8s）
 	"POST /api/v1/takeover/preview": {},
+	// 漂移回填预览：以集群反推 values 并 diff，只读不写入
+	"POST /api/v1/dashboard/drift/backfill/preview": {},
 	// 模板试渲染：纯函数渲染正文与 build-arg，不写入任何目标
 	"POST /api/v1/settings/build-templates/:id/preview": {},
 }

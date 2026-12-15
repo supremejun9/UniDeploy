@@ -85,6 +85,36 @@ export interface DriftSummary {
   unavailable_envs?: string[]
 }
 
+/** 漂移回填状态：ready=可回填；unmanaged=非管辖；no_change=values 已一致（建议免管）；blocked=渲染护栏阻断；missing_live=集群无此工作负载 */
+export type DriftBackfillStatus = 'ready' | 'unmanaged' | 'no_change' | 'blocked' | 'missing_live'
+
+export interface DriftBackfillDiffDetail {
+  path: string
+  existing: unknown
+  rendered: unknown
+}
+
+export interface DriftBackfillPreview {
+  status: DriftBackfillStatus
+  /** 非 ready 状态的说明文案 */
+  message?: string
+  application: string
+  platform_app?: string
+  environment: string
+  namespace?: string
+  repo_url?: string
+  branch?: string
+  values_path?: string
+  /** 仓库当前 values 与目标 values（仅 ready/no_change 返回） */
+  current_content?: string
+  target_content?: string
+  /** ready 状态的行级 diff（-/+ 前缀） */
+  diff?: string
+  /** 渲染校验等级：minor 可提交需确认，major 已阻断 */
+  render_severity?: 'none' | 'minor' | 'major'
+  render_details?: DriftBackfillDiffDetail[]
+}
+
 export interface ResourceUsage {
   cpu_percent: number | null
   cpu_pending: boolean

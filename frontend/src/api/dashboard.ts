@@ -6,6 +6,7 @@ import type {
   DashboardOverview,
   DashboardTrends,
   DoraSummary,
+  DriftBackfillPreview,
   DriftSummary,
   EnvironmentHealth,
   FailureReasonsResult,
@@ -53,6 +54,31 @@ export async function getDashboardDora(days = 30): Promise<DoraSummary> {
 export async function getDashboardDrift(): Promise<DriftSummary> {
   const res = await client.get<ApiEnvelope<DriftSummary>, ApiEnvelope<DriftSummary>>(
     '/v1/dashboard/drift',
+  )
+  return res.data
+}
+
+/** 漂移回填预览：以集群 live 反推目标 values，附管辖/渲染护栏结论（只读） */
+export async function previewDriftBackfill(payload: {
+  environment: string
+  application: string
+}): Promise<DriftBackfillPreview> {
+  const res = await client.post<ApiEnvelope<DriftBackfillPreview>, ApiEnvelope<DriftBackfillPreview>>(
+    '/v1/dashboard/drift/backfill/preview',
+    payload,
+  )
+  return res.data
+}
+
+/** 漂移回填提交：target_content 必须为预览返回的目标 values 原文（集群再变化护栏） */
+export async function commitDriftBackfill(payload: {
+  environment: string
+  application: string
+  target_content: string
+}): Promise<{ commit_id: string }> {
+  const res = await client.post<ApiEnvelope<{ commit_id: string }>, ApiEnvelope<{ commit_id: string }>>(
+    '/v1/dashboard/drift/backfill',
+    payload,
   )
   return res.data
 }

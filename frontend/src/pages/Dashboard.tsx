@@ -9,9 +9,11 @@ import {
   InfoCircleOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
-import { Button, Segmented, Skeleton } from 'antd'
+import { Alert, Button, Descriptions, Drawer, Segmented, Skeleton, Space, Table, Tag, message } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
+  commitDriftBackfill,
   getDashboardActivity,
   getDashboardDora,
   getDashboardDrift,
@@ -21,8 +23,10 @@ import {
   getDashboardHeatmap,
   getDashboardOverview,
   getDashboardTrends,
+  previewDriftBackfill,
 } from '../api/dashboard'
 import { listDeployments } from '../api/deployments'
+import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -33,6 +37,8 @@ import EmptyState from '../components/EmptyState'
 import RelativeTime from '../components/ui/RelativeTime'
 import Reveal from '../components/ui/Reveal'
 import StatusPill from '../components/ui/StatusPill'
+import DiffView from '../components/takeover/DiffView'
+import type { TakeoverDiffDetail } from '../types/takeover'
 import type { PillTone } from '../components/ui/StatusPill'
 import { ACTIVITY_STATUS_META } from '../components/ui/statusMeta'
 import { chartTheme } from '../theme/tokens'
@@ -42,6 +48,8 @@ import type {
   DashboardOverview,
   DashboardTrends,
   DoraSummary,
+  DriftBackfillPreview,
+  DriftItem,
   EnvironmentHealth,
   FailureReasonsResult,
   HeatCell,
@@ -116,6 +124,49 @@ export default function DashboardPage() {
   })
 
   const [manualRefreshing, setManualRefreshing] = useState(false)
+
+  // ---- 漂移治理（一键回填 Git）----
+  const [driftDrawerOpen, setDriftDrawerOpen] = useState(false)
+  const [backfillPreview, setBackfillPreview] = useState<DriftBackfillPreview | null>(null)
+  const [backfillLoading, setBackfillLoading] = useState(false)
+  const [backfillCommitting, setBackfillCommitting] = useState(false)
+  const canBackfill =
+    driftEnabled && hasPerm(user, permissions, PERM.ApplicationsEdit) && hasPerm(user, permissions, PERM.DeploymentsCreate)
+
+  const openBackfillPreview = async (item: DriftItem) => {
+    setBackfillLoading(true)
+    setBackfillPreview(null)
+    try {
+      const data = await previewDriftBackfill({ environment: item.environment, application: item.application })
+      setBackfillPreview(data)
+    } catch (err) {
+      message.error(extractErrorMessage(err))
+    } finally {
+      setBackfillLoading(false)
+    }
+  }
+
+  const commitBackfill = async () => {
+    if (!backfillPreview || backfillPreview.status !== 'ready' || !backfillPreview.target_content) return
+    setBackfillCommitting(true)
+    try {
+      const res = await commitDriftBackfill({
+        environment: backfillPreview.environment,
+        application: backfillPreview.application,
+        target_content: backfillPreview.target_content,
+      })
+      message.success(`已提交回填 commit ${res.commit_id}，ArgoCD 将自动收敛`)
+      setBackfillPreview(null)
+      setDriftDrawerOpen(false)
+      driftQuery.refetch()
+    } catch (err) {
+      // 含集群再变化护栏（409）：集群或仓库在预览后再次变化，需重新预览
+      message.error(extractErrorMessage(err))
+    } finally {
+      setBackfillCommitting(false)
+    }
+  }
+
   const refreshAll = async () => {
     setManualRefreshing(true)
     try {
@@ -209,7 +260,13 @@ export default function DashboardPage() {
               >
                 <QueueCard
                   queue={buildQueue(envs, failureQuery.data, driftQuery.data, pendingListQuery.data, canViewApprovals)}
-                  onNavigate={navigate}
+                  onNavigate={(to) => {
+                    if (to === 'drift-governance') {
+                      setDriftDrawerOpen(true)
+                      return
+                    }
+                    navigate(to)
+                  }}
                 />
               </GlassCard>
             </Reveal>
@@ -272,7 +329,183 @@ export default function DashboardPage() {
           </div>
         </>
       )}
+
+      <DriftDrawer
+        open={driftDrawerOpen}
+        items={driftQuery.data?.items ?? []}
+        unavailableEnvs={driftQuery.data?.unavailable_envs ?? []}
+        canBackfill={canBackfill}
+        onClose={() => setDriftDrawerOpen(false)}
+        onBackfill={openBackfillPreview}
+      />
+
+      <DriftBackfillDrawer
+        preview={backfillPreview}
+        loading={backfillLoading}
+        committing={backfillCommitting}
+        canCommit={canBackfill}
+        onClose={() => setBackfillPreview(null)}
+        onCommit={commitBackfill}
+      />
+
     </div>
+  )
+}
+
+// ============================================================
+// 漂移治理 —— 漂移列表抽屉 + 一键回填预览抽屉
+// 回填方向恒为「以集群为准回填 Git」，绝不反向 sync（防版本回滚/缩副本/删负载）
+// ============================================================
+const DRIFT_BACKFILL_ALERT: Record<DriftBackfillPreview['status'], { type: 'success' | 'info' | 'warning' | 'error'; title: string }> = {
+  ready: { type: 'success', title: '可以回填：把集群 live 状态反推回 Git values，ArgoCD 将自动收敛' },
+  unmanaged: { type: 'warning', title: '非管辖应用' },
+  no_change: { type: 'info', title: 'values 已与集群一致' },
+  blocked: { type: 'error', title: '已阻断提交' },
+  missing_live: { type: 'warning', title: '集群工作负载不存在' },
+}
+
+interface DriftDrawerProps {
+  open: boolean
+  items: DriftItem[]
+  unavailableEnvs: string[]
+  canBackfill: boolean
+  onClose: () => void
+  onBackfill: (item: DriftItem) => void
+}
+
+function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose, onBackfill }: DriftDrawerProps) {
+  const columns: ColumnsType<DriftItem> = [
+    { title: '应用', dataIndex: 'application', width: '34%' },
+    { title: '环境', dataIndex: 'environment', width: 80 },
+    {
+      title: '状态',
+      dataIndex: 'sync_status',
+      width: 100,
+      render: (v: string) => <Tag color="orange">{v === 'OutOfSync' ? 'OutOfSync' : v}</Tag>,
+    },
+    {
+      title: '检测时间',
+      dataIndex: 'checked_at',
+      width: 120,
+      render: (v: string) => <RelativeTime value={v} />,
+    },
+    {
+      title: '操作',
+      width: 110,
+      render: (_, record) =>
+        canBackfill ? (
+          <Button size="small" type="primary" ghost onClick={() => onBackfill(record)}>
+            回填预览
+          </Button>
+        ) : null,
+    },
+  ]
+  return (
+    <Drawer open={open} onClose={onClose} width={760} title="GitOps 漂移">
+      <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        {unavailableEnvs.length > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            message={`以下环境检测不可用：${unavailableEnvs.join('、')}`}
+            description="这些环境的同步状态未知，未计入统计。"
+          />
+        )}
+        {items.length === 0 ? (
+          <EmptyState description="当前没有漂移应用" />
+        ) : (
+          <Table<DriftItem>
+            rowKey={(r) => `${r.environment}|${r.application}`}
+            size="small"
+            pagination={false}
+            columns={columns}
+            dataSource={items}
+          />
+        )}
+        <span className="ud-panel-note">
+          回填方向恒为「以集群为准回填 Git」：只把 live 状态写回 values，绝不反向 sync，避免版本回滚、缩副本或删除负载。
+        </span>
+      </Space>
+    </Drawer>
+  )
+}
+
+interface DriftBackfillDrawerProps {
+  preview: DriftBackfillPreview | null
+  loading: boolean
+  committing: boolean
+  canCommit: boolean
+  onClose: () => void
+  onCommit: () => void
+}
+
+function DriftBackfillDrawer({ preview, loading, committing, canCommit, onClose, onCommit }: DriftBackfillDrawerProps) {
+
+  const alert = preview ? DRIFT_BACKFILL_ALERT[preview.status] : null
+  const renderDetails: TakeoverDiffDetail[] = (preview?.render_details ?? []).map((d) => ({
+    path: d.path,
+    existing: d.existing,
+    rendered: d.rendered,
+  }))
+  return (
+    <Drawer
+      open={!!preview || loading}
+      onClose={onClose}
+      width={880}
+      title={preview ? `回填预览 · ${preview.application}` : '回填预览'}
+      footer={
+        <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
+          <Button onClick={onClose}>关闭</Button>
+          <Button
+            type="primary"
+            loading={committing}
+            disabled={!preview || preview.status !== 'ready' || !canCommit}
+            onClick={onCommit}
+          >
+            提交回填
+          </Button>
+        </Space>
+      }
+    >
+      {loading && <Skeleton active />}
+      {!loading && preview && alert && (
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Alert type={alert.type} showIcon message={alert.title} description={preview.message} />
+          {preview.render_severity === 'minor' && preview.status === 'ready' && (
+            <Alert
+              type="warning"
+              showIcon
+              message="渲染校验存在轻微差异（仅标签/注解类字段），确认后仍可提交"
+            />
+          )}
+          <Descriptions
+            size="small"
+            column={2}
+            items={[
+              { key: 'app', label: '平台应用', children: preview.platform_app ?? '—' },
+              { key: 'ns', label: '命名空间', children: preview.namespace ?? '—' },
+              { key: 'repo', label: '配置仓库', children: preview.repo_url ?? '—', span: 2 },
+              { key: 'branch', label: '分支', children: preview.branch ?? '—' },
+              { key: 'path', label: 'values 路径', children: preview.values_path ?? '—' },
+            ]}
+          />
+          {preview.status === 'ready' && preview.diff && (
+            <>
+              <span className="ud-panel-note">values 变更（Git 当前 → 集群反推目标）</span>
+              <DiffView diff={preview.diff} details={[]} />
+            </>
+          )}
+          {renderDetails.length > 0 && (
+            <>
+              <span className="ud-panel-note">
+                {preview.status === 'blocked' ? '渲染一致性差异（阻断原因）' : '渲染校验差异明细'}
+              </span>
+              <DiffView diff="" details={renderDetails} />
+            </>
+          )}
+        </Space>
+      )}
+    </Drawer>
   )
 }
 
@@ -760,7 +993,7 @@ function buildQueue(
       title: 'GitOps 漂移',
       sub: `${envNames} · 与期望配置不一致`,
       count: drift.drift_apps,
-      to: '/environments',
+      to: 'drift-governance',
     })
   }
 

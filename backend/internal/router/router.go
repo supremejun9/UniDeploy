@@ -414,6 +414,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			dash.GET("/trends", perm.Require(model.PermDeploymentsView), h.Dashboard.Trends)
 			dash.GET("/dora", perm.Require(model.PermDeploymentsView), h.Dashboard.DORA)
 			dash.GET("/drift", perm.Require(model.PermEnvironmentsView), h.Dashboard.Drift)
+			// 漂移回填（以集群为准回填 Git）：写路径权限与 values 在线编辑一致
+			dash.POST("/drift/backfill/preview", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.PreviewDriftBackfill)
+			dash.POST("/drift/backfill", perm.Require(model.PermApplicationsEdit), perm.Require(model.PermDeploymentsCreate), h.Application.CommitDriftBackfill)
 			dash.GET("/health", perm.Require(model.PermDeploymentsView), h.Dashboard.Health)
 			dash.GET("/failure-reasons", perm.Require(model.PermDeploymentsView), h.Dashboard.FailureReasons)
 			dash.GET("/heatmap", perm.Require(model.PermDeploymentsView), h.Dashboard.Heatmap)
