@@ -51,6 +51,40 @@ func (r *OutboxRepository) EnqueuePipelineApprovalRequest(ctx context.Context, r
 	return r.enqueue(ctx, model.OutboxTopicPipelineApprovalRequest, runID, payload)
 }
 
+// EnqueueDriftBypass 漂移旁路写入归因通知入队:
+// deployment_id 列为 uuid 类型且无对应部署记录，落随机 UUID 占位；
+// 聚合键 "drift:<环境名>:<ArgoCD应用名>" 与去重签名一并放 payload
+func (r *OutboxRepository) EnqueueDriftBypass(ctx context.Context, aggregate string, payload model.JSONValue) error {
+	if payload == nil {
+		payload = model.JSONValue{}
+	}
+	if _, ok := payload["aggregate"]; !ok {
+		payload["aggregate"] = aggregate
+	}
+	return r.enqueue(ctx, model.OutboxTopicDriftBypass, model.NewUUID(), payload)
+}
+
+// ListDriftBypassSignatures 已入箱（非 failed）漂移通知的去重签名集合:
+// 签名 = 环境|应用|写入者|操作|写入时间,写入者再次直发会推进 managedFields 时间自然产生新签名;
+// failed 通知允许同签名重入(下游故障不应吞掉后续告警)。
+// 按主题全量扫描后在内存过滤——漂移通知量级极小且保留策略按期清理，不值得引入 JSONB 方言
+func (r *OutboxRepository) ListDriftBypassSignatures(ctx context.Context) (map[string]bool, error) {
+	var rows []model.NotificationOutbox
+	err := r.db.WithContext(ctx).
+		Where("topic = ? AND status <> ?", model.OutboxTopicDriftBypass, model.OutboxStatusFailed).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	signatures := make(map[string]bool, len(rows))
+	for i := range rows {
+		if sig, _ := rows[i].Payload["signature"].(string); sig != "" {
+			signatures[sig] = true
+		}
+	}
+	return signatures, nil
+}
+
 // OutboxBacklog 积压统计：pending 消息数量与最老消息滞留秒数（含到期重试），
 // 供积压指标与告警使用；无积压时 oldestAgeSeconds 为 0
 func (r *OutboxRepository) OutboxBacklog(ctx context.Context) (count int64, oldestAgeSeconds float64, err error) {

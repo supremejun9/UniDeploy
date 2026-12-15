@@ -270,6 +270,8 @@ func main() {
 	outboxDispatcher := service.NewOutboxDispatcher(outboxRepo, deployRepo, dynamicNotifier)
 	// 审计发件箱派发器（生产就绪第 15 项；Start 在 leader-only 装配内调用）
 	auditDispatcher := service.NewAuditOutboxDispatcher(auditOutboxRepo)
+	// 漂移归因周期任务（治理层 1）：漂移列表 → managedFields 归因 → 旁路写入入通知发件箱
+	driftAttributionWatcher := service.NewDriftAttributionWatcher(dashboardSvc.GetDriftSummary, appSvc, outboxRepo)
 
 	// 平台事件分发器（R27，Start 在 leader-only 装配内调用）：
 	// 订阅者 = 通知转写（outbox 表保留给通知）+ 出站 Webhook + SSE fanout（R31）。
@@ -439,6 +441,7 @@ func main() {
 		approvalSvc:      approvalSvc,
 		outboxDispatcher: outboxDispatcher,
 		auditDispatcher:  auditDispatcher,
+		driftWatcher:     driftAttributionWatcher,
 		eventDispatcher:  eventDispatcher,
 		envSvc:           envSvc,
 		retentionSvc:     retentionSvc,

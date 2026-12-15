@@ -6,6 +6,7 @@ import type {
   DashboardOverview,
   DashboardTrends,
   DoraSummary,
+  DriftAttributionResult,
   DriftBackfillPreview,
   DriftSummary,
   EnvironmentHealth,
@@ -54,6 +55,18 @@ export async function getDashboardDora(days = 30): Promise<DoraSummary> {
 export async function getDashboardDrift(): Promise<DriftSummary> {
   const res = await client.get<ApiEnvelope<DriftSummary>, ApiEnvelope<DriftSummary>>(
     '/v1/dashboard/drift',
+  )
+  return res.data
+}
+
+/** 漂移归因：按 managedFields 分析漂移应用工作负载的写入来源（只读） */
+export async function getDriftAttribution(params: {
+  environment: string
+  application: string
+}): Promise<DriftAttributionResult> {
+  const res = await client.get<ApiEnvelope<DriftAttributionResult>, ApiEnvelope<DriftAttributionResult>>(
+    '/v1/dashboard/drift/attribution',
+    { params },
   )
   return res.data
 }

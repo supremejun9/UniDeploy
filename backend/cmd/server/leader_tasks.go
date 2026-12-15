@@ -64,6 +64,7 @@ type leaderTaskDeps struct {
 	approvalSvc      *service.ApprovalService
 	outboxDispatcher *service.OutboxDispatcher
 	auditDispatcher  *service.AuditOutboxDispatcher
+	driftWatcher     *service.DriftAttributionWatcher
 	eventDispatcher  *eventbus.Dispatcher
 	envSvc           *service.EnvironmentService
 	retentionSvc     *service.RetentionService
@@ -357,6 +358,17 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 		n, err := d.deploySvc.ReconcilePendingGraduations(runCtx)
 		if n > 0 {
 			logger.L.Info("接管毕业补偿完成", zap.Int("graduated", n))
+		}
+		return err
+	})
+
+	// 漂移归因扫描（治理层 1，每 5 分钟）：对漂移应用做 managedFields 写入者归因，
+	// 旁路写入按签名去重后入通知发件箱（由 outbox.dispatcher 投递 @应用负责人）；
+	// 漂移列表复用 dashboard 60s 缓存，归因只读集群/ArgoCD
+	drainTasks["漂移归因"] = startLeaderTicker(ctx, "dashboard.driftAttributionWatcher", 2*time.Minute, 5*time.Minute, 4*time.Minute, func(runCtx context.Context) error {
+		n, err := d.driftWatcher.ScanOnce(runCtx)
+		if n > 0 {
+			logger.L.Warn("漂移旁路写入通知已入箱", zap.Int("enqueued", n))
 		}
 		return err
 	})

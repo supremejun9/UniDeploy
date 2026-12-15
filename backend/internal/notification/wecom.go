@@ -33,11 +33,14 @@ func NewWecomNotifier(webhookURL string) *WecomNotifier {
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (w *WecomNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	if payload.Deployment == nil {
-		// 流水线审批通知无部署记录，按流水线维度渲染
-		if payload.Pipeline == nil {
-			return fmt.Errorf("wecom 通知缺少部署记录 (topic=%s)", payload.Topic)
+		// 流水线审批/漂移旁路通知无部署记录，按各自维度渲染
+		switch {
+		case payload.Pipeline != nil:
+			return w.send(ctx, w.pipelineApprovalRequestContent(payload.Pipeline), payload.Approvers)
+		case payload.Drift != nil:
+			return w.send(ctx, w.driftBypassContent(payload.Drift), payload.Approvers)
 		}
-		return w.send(ctx, w.pipelineApprovalRequestContent(payload.Pipeline), payload.Approvers)
+		return fmt.Errorf("wecom 通知缺少部署记录 (topic=%s)", payload.Topic)
 	}
 	var content string
 	var mentioned []string
@@ -104,6 +107,21 @@ func (w *WecomNotifier) send(ctx context.Context, content string, mentioned []st
 func (w *WecomNotifier) pipelineApprovalRequestContent(n *PipelineApprovalNotice) string {
 	return fmt.Sprintf("## 【审批待处理】流水线节点审批\n>**流水线:** %s\n**节点:** %s\n**运行:** %s\n**截止:** %s\n\n请前往 UniDeploy 平台流水线运行详情页处理。",
 		n.PipelineName, n.NodeName, n.RunID, n.ExpiresAt)
+}
+
+// driftBypassContent 漂移旁路写入归因通知：点出嫌疑写入者与改动字段，
+// 引导负责人走回填或恢复；owners 非空时由 send 追加 <@userid> 提醒
+func (w *WecomNotifier) driftBypassContent(n *DriftBypassNotice) string {
+	platform := n.PlatformApp
+	if platform == "" {
+		platform = "未登记（请确认归属或完成接管登记）"
+	}
+	fields := strings.Join(n.Fields, ", ")
+	if fields == "" {
+		fields = "—"
+	}
+	return fmt.Sprintf("## 【漂移归因】检测到旁路写入\n>**应用:** %s\n**环境:** %s\n**命名空间:** %s\n**平台应用:** %s\n**嫌疑写入者:** %s（%s）\n**写入时间:** %s\n**改动字段:** %s\n\n集群状态已偏离 Git 期望配置，请应用负责人确认：变更保留请到仪表盘「GitOps 漂移」回填 Git；误操作请尽快恢复。",
+		n.Application, n.Environment, n.Namespace, platform, n.Manager, n.Operation, n.WriteTime, fields)
 }
 
 func (w *WecomNotifier) wecomSummary(deployment *model.DeploymentRecord) string {

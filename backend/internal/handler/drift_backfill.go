@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -63,4 +64,31 @@ func (h *ApplicationHandler) CommitDriftBackfill(c *gin.Context) {
 		return
 	}
 	response.OK(c, gin.H{"commit_id": commit})
+}
+
+// GetDriftAttribution 漂移归因：按 managedFields 分析漂移应用工作负载的写入者（只读）
+//
+//	@Summary		漂移归因
+//	@Description	解析 ArgoCD 应用对应的 live Deployment，按 managedFields 字段所有权归因写入来源，旁路写入命中给出嫌疑写入者与改动字段
+//	@Tags			仪表盘
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			environment	query		string	true	"环境名"
+//	@Param			application	query		string	true	"ArgoCD 应用名"
+//	@Success		200			{object}	response.Envelope{data=service.DriftAttributionResult}	"成功"
+//	@Failure		401			{object}	response.ErrorEnvelope	"未认证"
+//	@Router			/api/v1/dashboard/drift/attribution [get]
+func (h *ApplicationHandler) GetDriftAttribution(c *gin.Context) {
+	environment := strings.TrimSpace(c.Query("environment"))
+	application := strings.TrimSpace(c.Query("application"))
+	if environment == "" || application == "" {
+		response.Fail(c, errx.Validation("environment 与 application 必填"))
+		return
+	}
+	out, err := h.svc.DriftAttribution(c.Request.Context(), environment, application)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, out)
 }

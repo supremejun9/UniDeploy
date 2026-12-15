@@ -20,6 +20,19 @@ type PipelineApprovalNotice struct {
 	ExpiresAt    string
 }
 
+// DriftBypassNotice 漂移旁路写入归因通知数据：
+// 无部署记录，携带漂移应用与嫌疑写入者明细
+type DriftBypassNotice struct {
+	Application string
+	Environment string
+	PlatformApp string
+	Namespace   string
+	Manager     string
+	Operation   string
+	WriteTime   string
+	Fields      []string
+}
+
 // NotificationPayload 通知统一载荷：Topic 决定消息模板，
 // 其余字段按 Topic 取用（部署类主题发送前 Deployment 必须非 nil；
 // pipeline 审批主题发送前 Pipeline 必须非 nil，两者互斥）
@@ -28,6 +41,7 @@ type NotificationPayload struct {
 	Approvers  []string
 	Deployment *model.DeploymentRecord
 	Pipeline   *PipelineApprovalNotice
+	Drift      *DriftBypassNotice
 	Status     string
 	Comment    string
 }

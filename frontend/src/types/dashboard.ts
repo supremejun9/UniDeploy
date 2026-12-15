@@ -115,6 +115,34 @@ export interface DriftBackfillPreview {
   render_details?: DriftBackfillDiffDetail[]
 }
 
+/** 漂移归因结论：bypass_suspected=命中旁路写入；argocd_only=全部来自 ArgoCD 调谐；unknown=无法归因 */
+export type DriftAttributionStatus = 'bypass_suspected' | 'argocd_only' | 'unknown'
+
+/** 单条 managedFields 写入记录（服务端字段所有权） */
+export interface DriftAttributionEntry {
+  manager: string
+  operation: string
+  time?: string
+  /** argocd / kubectl / rancher / system / other */
+  classification: string
+  fields?: string[]
+}
+
+export interface DriftAttributionResult {
+  status: DriftAttributionStatus
+  message?: string
+  application: string
+  environment: string
+  namespace?: string
+  platform_app?: string
+  /** 最近一次非 ArgoCD 写入（旁路嫌疑） */
+  suspect?: DriftAttributionEntry
+  /** 写入者时间线（按时间倒序） */
+  entries: DriftAttributionEntry[]
+  /** 平台应用负责人用户名（企微 @ 目标）；未登记应用为空 */
+  owners?: string[]
+}
+
 export interface ResourceUsage {
   cpu_percent: number | null
   cpu_pending: boolean

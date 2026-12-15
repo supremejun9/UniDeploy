@@ -138,7 +138,7 @@ func (d *OutboxDispatcher) ProcessOnce(ctx context.Context) {
 	}
 	// 批量预载本批部署记录：同批常有多条通知指向同一部署，IN 查询替代逐条 FindByID；
 	// 预载失败降级为逐条查询，不阻断派发。
-	// 流水线审批通知无部署记录（deployment_id 承载 run ID），不参与预载
+	// 流水线审批与漂移旁路通知无部署记录，不参与预载
 	records, loadErr := d.loadRecords(ctx, rows)
 	if loadErr != nil {
 		logger.WithCtx(ctx).Warn("批量加载部署记录失败，回退逐条查询", zap.Error(loadErr))
@@ -156,8 +156,8 @@ func (d *OutboxDispatcher) loadRecords(ctx context.Context, rows []model.Notific
 	seen := make(map[string]struct{}, len(rows))
 	ids := make([]string, 0, len(rows))
 	for i := range rows {
-		if rows[i].Topic == model.OutboxTopicPipelineApprovalRequest {
-			continue // 流水线审批通知无部署记录，跳过批量预载
+		if rows[i].Topic == model.OutboxTopicPipelineApprovalRequest || rows[i].Topic == model.OutboxTopicDriftBypass {
+			continue // 流水线审批/漂移旁路通知无部署记录，跳过批量预载
 		}
 		if _, ok := seen[rows[i].DeploymentID]; ok {
 			continue
@@ -185,6 +185,9 @@ func (d *OutboxDispatcher) dispatch(ctx context.Context, row *model.Notification
 	case model.OutboxTopicPipelineApprovalRequest:
 		// 流水线审批申请：无部署记录，直接按 payload 渲染
 		sendErr = d.sendPipelineApprovalRequest(sendCtx, row)
+	case model.OutboxTopicDriftBypass:
+		// 漂移旁路写入归因：无部署记录，直接按 payload 渲染
+		sendErr = d.sendDriftBypass(sendCtx, row)
 	default:
 		logger.L.Warn("未知通知主题，直接标记失败", zap.String("topic", row.Topic), zap.String("id", row.ID))
 		sendErr = context.DeadlineExceeded
@@ -295,4 +298,34 @@ func decodeOutboxPayload(payload model.JSONValue, target any) {
 		return
 	}
 	decodeJSON(map[string]any(payload), target)
+}
+
+// sendDriftBypass 漂移旁路写入归因通知：payload 携带嫌疑写入者/字段/负责人
+func (d *OutboxDispatcher) sendDriftBypass(ctx context.Context, row *model.NotificationOutbox) error {
+	var payload struct {
+		Application string   `json:"application"`
+		Environment string   `json:"environment"`
+		Namespace   string   `json:"namespace"`
+		PlatformApp string   `json:"platform_app"`
+		Manager     string   `json:"manager"`
+		Operation   string   `json:"operation"`
+		WriteTime   string   `json:"write_time"`
+		Fields      []string `json:"fields"`
+		Owners      []string `json:"owners"`
+	}
+	decodeOutboxPayload(row.Payload, &payload)
+	return d.notifier.Send(ctx, notification.NotificationPayload{
+		Topic:     model.OutboxTopicDriftBypass,
+		Approvers: payload.Owners,
+		Drift: &notification.DriftBypassNotice{
+			Application: payload.Application,
+			Environment: payload.Environment,
+			Namespace:   payload.Namespace,
+			PlatformApp: payload.PlatformApp,
+			Manager:     payload.Manager,
+			Operation:   payload.Operation,
+			WriteTime:   payload.WriteTime,
+			Fields:      payload.Fields,
+		},
+	})
 }

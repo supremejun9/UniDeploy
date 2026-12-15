@@ -9,7 +9,7 @@ import {
   InfoCircleOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Descriptions, Drawer, Segmented, Skeleton, Space, Table, Tag, message } from 'antd'
+import { Alert, Button, Descriptions, Drawer, Modal, Segmented, Skeleton, Space, Table, Tag, Timeline, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import {
@@ -23,6 +23,7 @@ import {
   getDashboardHeatmap,
   getDashboardOverview,
   getDashboardTrends,
+  getDriftAttribution,
   previewDriftBackfill,
 } from '../api/dashboard'
 import { listDeployments } from '../api/deployments'
@@ -48,6 +49,8 @@ import type {
   DashboardOverview,
   DashboardTrends,
   DoraSummary,
+  DriftAttributionEntry,
+  DriftAttributionResult,
   DriftBackfillPreview,
   DriftItem,
   EnvironmentHealth,
@@ -167,6 +170,22 @@ export default function DashboardPage() {
     }
   }
 
+  // ---- 漂移归因（谁改的）----
+  const [attribution, setAttribution] = useState<DriftAttributionResult | null>(null)
+  const [attributionLoading, setAttributionLoading] = useState(false)
+
+  const openDriftAttribution = async (item: DriftItem) => {
+    setAttributionLoading(true)
+    setAttribution(null)
+    try {
+      const data = await getDriftAttribution({ environment: item.environment, application: item.application })
+      setAttribution(data)
+    } catch (err) {
+      message.error(extractErrorMessage(err))
+    } finally {
+      setAttributionLoading(false)
+    }
+  }
   const refreshAll = async () => {
     setManualRefreshing(true)
     try {
@@ -337,6 +356,7 @@ export default function DashboardPage() {
         canBackfill={canBackfill}
         onClose={() => setDriftDrawerOpen(false)}
         onBackfill={openBackfillPreview}
+        onAttribution={openDriftAttribution}
       />
 
       <DriftBackfillDrawer
@@ -348,6 +368,11 @@ export default function DashboardPage() {
         onCommit={commitBackfill}
       />
 
+      <DriftAttributionModal
+        result={attribution}
+        loading={attributionLoading}
+        onClose={() => setAttribution(null)}
+      />
     </div>
   )
 }
@@ -371,9 +396,10 @@ interface DriftDrawerProps {
   canBackfill: boolean
   onClose: () => void
   onBackfill: (item: DriftItem) => void
+  onAttribution: (item: DriftItem) => void
 }
 
-function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose, onBackfill }: DriftDrawerProps) {
+function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose, onBackfill, onAttribution }: DriftDrawerProps) {
   const columns: ColumnsType<DriftItem> = [
     { title: '应用', dataIndex: 'application', width: '34%' },
     { title: '环境', dataIndex: 'environment', width: 80 },
@@ -391,13 +417,22 @@ function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose, onBac
     },
     {
       title: '操作',
-      width: 110,
+      width: 170,
       render: (_, record) =>
         canBackfill ? (
-          <Button size="small" type="primary" ghost onClick={() => onBackfill(record)}>
-            回填预览
+          <Space size={4}>
+            <Button size="small" onClick={() => onAttribution(record)}>
+              归因
+            </Button>
+            <Button size="small" type="primary" ghost onClick={() => onBackfill(record)}>
+              回填预览
+            </Button>
+          </Space>
+        ) : (
+          <Button size="small" onClick={() => onAttribution(record)}>
+            归因
           </Button>
-        ) : null,
+        ),
     },
   ]
   return (
@@ -427,6 +462,108 @@ function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose, onBac
         </span>
       </Space>
     </Drawer>
+  )
+}
+
+// ---- 漂移归因弹窗：managedFields 写入者时间线 ----
+const DRIFT_MANAGER_META: Record<string, { label: string; color: string }> = {
+  argocd: { label: 'ArgoCD 调谐器', color: 'processing' },
+  kubectl: { label: 'kubectl', color: 'error' },
+  rancher: { label: 'Rancher', color: 'error' },
+  system: { label: '系统控制器', color: 'default' },
+  other: { label: '其他客户端', color: 'error' },
+}
+
+function DriftAttributionModal({
+  result,
+  loading,
+  onClose,
+}: {
+  result: DriftAttributionResult | null
+  loading: boolean
+  onClose: () => void
+}) {
+  return (
+    <Modal
+      open={!!result || loading}
+      onCancel={onClose}
+      footer={<Button onClick={onClose}>关闭</Button>}
+      width={720}
+      title={result ? `漂移归因 · ${result.application}` : '漂移归因'}
+    >
+      {loading ? (
+        <Skeleton active />
+      ) : result ? (
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          {result.status === 'bypass_suspected' && (
+            <Alert
+              type="warning"
+              showIcon
+              message="检测到旁路写入"
+              description={
+                <>
+                  {result.message}
+                  {result.suspect && (
+                    <div className="ud-panel-note" style={{ marginTop: 4 }}>
+                      最近旁路写入：{result.suspect.manager}
+                      {result.suspect.time ? ` · ${dayjs(result.suspect.time).format('YYYY-MM-DD HH:mm')}` : ''}
+                      {result.suspect.fields?.length ? ` · 改动字段 ${result.suspect.fields.join('、')}` : ''}
+                    </div>
+                  )}
+                </>
+              }
+            />
+          )}
+          {result.status === 'argocd_only' && (
+            <Alert type="success" showIcon message="未发现旁路写入" description={result.message} />
+          )}
+          {result.status === 'unknown' && (
+            <Alert type="info" showIcon message="无法归因" description={result.message} />
+          )}
+          <Descriptions
+            size="small"
+            column={2}
+            items={[
+              { key: 'ns', label: '命名空间', children: result.namespace || '—' },
+              { key: 'app', label: '平台应用', children: result.platform_app || '未登记接管' },
+              {
+                key: 'owners',
+                label: '负责人',
+                children: result.owners?.length ? result.owners.join('、') : '—',
+              },
+            ]}
+          />
+          <span className="ud-panel-note">写入者时间线（managedFields，最近优先）</span>
+          {result.entries.length === 0 ? (
+            <span className="ud-panel-note">集群未返回 managedFields，无法展示写入来源</span>
+          ) : (
+            <Timeline
+              items={result.entries.map((e: DriftAttributionEntry) => {
+                const meta = DRIFT_MANAGER_META[e.classification] ?? DRIFT_MANAGER_META.other
+                return {
+                  color: e.classification === 'argocd' ? 'green' : e.classification === 'system' ? 'gray' : 'red',
+                  children: (
+                    <div>
+                      <Space size={6} wrap>
+                        <Tag color={meta.color}>{meta.label}</Tag>
+                        <code>{e.manager}</code>
+                        <span className="ud-panel-note">
+                          {e.operation === 'Apply' ? '服务端 Apply' : '更新'}
+                          {e.time ? ` · ${dayjs(e.time).format('YYYY-MM-DD HH:mm')}` : ''}
+                        </span>
+                      </Space>
+                      {e.fields?.length ? (
+                        <div className="ud-panel-note">{e.fields.slice(0, 8).join('、')}{e.fields.length > 8 ? ` 等 ${e.fields.length} 个字段` : ''}</div>
+                      ) : null}
+                    </div>
+                  ),
+                }
+              })}
+            />
+          )}
+        </Space>
+      ) : null}
+    </Modal>
   )
 }
 

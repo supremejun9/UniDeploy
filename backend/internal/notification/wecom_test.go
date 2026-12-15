@@ -117,3 +117,39 @@ func TestWecomUnknownTopic(t *testing.T) {
 		t.Fatal("未知主题 Send 应返回 error")
 	}
 }
+
+func TestWecomSendDriftBypass(t *testing.T) {
+	var payload map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &payload)
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+	}))
+	defer server.Close()
+
+	notifier := NewWecomNotifier(server.URL)
+	if err := notifier.Send(context.Background(), NotificationPayload{
+		Topic:     model.OutboxTopicDriftBypass,
+		Approvers: []string{"zhangsan"},
+		Drift: &DriftBypassNotice{
+			Application: "vgateway-dev",
+			Environment: "dev",
+			Namespace:   "quotation",
+			PlatformApp: "",
+			Manager:     "kubectl-edit",
+			Operation:   "更新",
+			WriteTime:   "2026-12-15T09:30:00Z",
+			Fields:      []string{"spec.replicas", "spec.template.spec.containers.[main].image"},
+		},
+	}); err != nil {
+		t.Fatalf("发送应成功: %v", err)
+	}
+
+	markdown := payload["markdown"].(map[string]any)
+	content, _ := markdown["content"].(string)
+	for _, keyword := range []string{"漂移归因", "旁路写入", "vgateway-dev", "kubectl-edit", "spec.replicas", "<@zhangsan>", "未登记"} {
+		if !strings.Contains(content, keyword) {
+			t.Fatalf("内容缺少 %q: %s", keyword, content)
+		}
+	}
+}

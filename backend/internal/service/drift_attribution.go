@@ -1,0 +1,389 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	appsv1 "k8s.io/api/apps/v1"
+
+	"github.com/unideploy/unideploy/internal/argocd"
+	"github.com/unideploy/unideploy/internal/dashboard"
+	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/repository"
+	"github.com/unideploy/unideploy/pkg/errx"
+	"github.com/unideploy/unideploy/pkg/logger"
+	"go.uber.org/zap"
+)
+
+// 漂移归因（治理层 1）：live Deployment 的 managedFields（服务端字段所有权，
+// API Server 为每次写入记录 manager/operation/时间/字段集）回答「谁改的这个工作负载」。
+// 全程只读：对集群与 ArgoCD 均只做 GET；旁路写入命中时经 outbox 通知应用负责人。
+
+// 归因结论状态
+const (
+	// DriftAttributionBypass 存在非 ArgoCD/系统控制器的写入者：旁路写入嫌疑成立
+	DriftAttributionBypass = "bypass_suspected"
+	// DriftAttributionArgoCD 全部写入者均为 ArgoCD 调谐器（或仅系统控制器）
+	DriftAttributionArgoCD = "argocd_only"
+	// DriftAttributionUnknown 集群未返回 managedFields（旧版本/被策略剥离），无法归因
+	DriftAttributionUnknown = "unknown"
+)
+
+// manager 写入者分类
+const (
+	DriftManagerArgoCD  = "argocd"
+	DriftManagerKubectl = "kubectl"
+	DriftManagerRancher = "rancher"
+	DriftManagerSystem  = "system"
+	DriftManagerOther   = "other"
+)
+
+// DriftAttributionEntry 单条写入记录（已按时间倒序输出）
+type DriftAttributionEntry struct {
+	Manager        string   `json:"manager"`
+	Operation      string   `json:"operation"`
+	Time           string   `json:"time,omitempty"`
+	Classification string   `json:"classification"`
+	Fields         []string `json:"fields,omitempty"`
+}
+
+// DriftAttributionResult 归因结果：Suspect 为最近一次非 ArgoCD 写入（旁路嫌疑）
+type DriftAttributionResult struct {
+	Status      string                   `json:"status"`
+	Message     string                   `json:"message,omitempty"`
+	Application string                   `json:"application"`
+	Environment string                   `json:"environment"`
+	Namespace   string                   `json:"namespace,omitempty"`
+	PlatformApp string                   `json:"platform_app,omitempty"`
+	Suspect     *DriftAttributionEntry   `json:"suspect,omitempty"`
+	Entries     []DriftAttributionEntry  `json:"entries"`
+	// Owners 平台应用负责人用户名（企微 userid 对齐时 @ 生效）；未登记应用为空
+	Owners    []string `json:"owners,omitempty"`
+	Signature string   `json:"-"`
+}
+
+// classifyDriftManager 按 manager 名分类写入来源；判定顺序即优先级
+// （argocd-controller 同样以 -controller 结尾，须先于系统控制器判定）
+func classifyDriftManager(manager string) string {
+	switch {
+	case manager == "argocd-controller" || strings.HasPrefix(manager, "argocd"):
+		return DriftManagerArgoCD
+	case manager == "kubectl" || strings.HasPrefix(manager, "kubectl-"):
+		return DriftManagerKubectl
+	case strings.Contains(manager, "rancher"):
+		return DriftManagerRancher
+	case strings.HasSuffix(manager, "-controller") || strings.HasPrefix(manager, "kube-") || manager == "kube-apiserver":
+		return DriftManagerSystem
+	default:
+		return DriftManagerOther
+	}
+}
+
+// extractFieldPaths 从 fieldsV1 提取改动字段路径（f: → 路径段；k: → [键] 段；
+// v: 为具体取值叶点，路径已含语义故不展开），深度与条数双上限防长路径刷屏
+func extractFieldPaths(fieldsV1 *metav1.FieldsV1, maxPaths int) []string {
+	if fieldsV1 == nil || len(fieldsV1.Raw) == 0 {
+		return nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal(fieldsV1.Raw, &root); err != nil {
+		return nil
+	}
+	const maxDepth = 6
+	var out []string
+	var walk func(m map[string]any, prefix string, depth int)
+	walk = func(m map[string]any, prefix string, depth int) {
+		if len(out) >= maxPaths {
+			return
+		}
+		if depth > maxDepth {
+			// 超深路径整体记录为一条叶点，不再展开
+			out = append(out, strings.TrimSuffix(prefix, "."))
+			return
+		}
+		for k, v := range m {
+			if len(out) >= maxPaths {
+				return
+			}
+			var seg string
+			switch {
+			case strings.HasPrefix(k, "f:"):
+				seg = k[2:]
+			case strings.HasPrefix(k, "k:"):
+				seg = mapKeySegment(k[2:])
+			case strings.HasPrefix(k, "v:"):
+				out = append(out, prefix+k[2:])
+				continue
+			default:
+				continue
+			}
+			path := prefix + seg
+			if child, ok := v.(map[string]any); ok && len(child) > 0 {
+				walk(child, path+".", depth+1)
+				continue
+			}
+			out = append(out, strings.TrimSuffix(path, "."))
+		}
+	}
+	walk(root, "", 1)
+	return out
+}
+
+// mapKeySegment k:{"name":"main"} → "[main]"（取第一个值；解析失败退化为 "[...]"）
+func mapKeySegment(raw string) string {
+	var kv map[string]any
+	if err := json.Unmarshal([]byte(raw), &kv); err != nil || len(kv) == 0 {
+		return "[...]"
+	}
+	for _, val := range kv {
+		return fmt.Sprintf("[%v]", val)
+	}
+	return "[...]"
+}
+
+// analyzeManagedFields 汇总写入者时间线并选出旁路嫌疑：
+// argocd/系统控制器的记录只进时间线；kubectl/rancher/其他中取时间最近者
+func analyzeManagedFields(d *appsv1.Deployment) []DriftAttributionEntry {
+	entries := make([]DriftAttributionEntry, 0, len(d.ManagedFields))
+	for _, mf := range d.ManagedFields {
+		entry := DriftAttributionEntry{
+			Manager:        mf.Manager,
+			Operation:      string(mf.Operation),
+			Classification: classifyDriftManager(mf.Manager),
+		}
+		if mf.Time != nil {
+			entry.Time = mf.Time.UTC().Format(time.RFC3339)
+		}
+		entry.Fields = extractFieldPaths(mf.FieldsV1, 20)
+		entries = append(entries, entry)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		ti, _ := time.Parse(time.RFC3339, entries[i].Time)
+		tj, _ := time.Parse(time.RFC3339, entries[j].Time)
+		return ti.After(tj)
+	})
+	return entries
+}
+
+// suspectOf 时间线上最近一次非 ArgoCD/系统写入
+func suspectOf(entries []DriftAttributionEntry) *DriftAttributionEntry {
+	for i := range entries {
+		switch entries[i].Classification {
+		case DriftManagerKubectl, DriftManagerRancher, DriftManagerOther:
+			e := entries[i]
+			return &e
+		}
+	}
+	return nil
+}
+
+// buildDriftSignature 通知去重签名：同一 (写入者, 操作, 写入时间) 只通知一次，
+// 写入者再次直发（managedFields 时间推进）自然产生新签名
+func buildDriftSignature(env, app string, e *DriftAttributionEntry) string {
+	return env + "|" + app + "|" + e.Manager + "|" + e.Operation + "|" + e.Time
+}
+
+// DriftAttribution 对单个漂移应用归因：ArgoCD 应用清单解析命名空间 →
+// 定位 live Deployment → managedFields 分析 → 平台应用负责人解析（只读）
+func (s *ApplicationService) DriftAttribution(ctx context.Context, environment, application string) (*DriftAttributionResult, error) {
+	environment = strings.TrimSpace(environment)
+	application = strings.TrimSpace(application)
+	if environment == "" || application == "" {
+		return nil, errx.Validation("environment 与 application 必填")
+	}
+	env, err := s.envs.FindByName(ctx, environment)
+	if err != nil {
+		return nil, err
+	}
+	if env == nil {
+		return nil, errx.NotFound("目标环境不存在")
+	}
+	app, err := s.resolveDriftBackfillApp(ctx, env, application)
+	if err != nil {
+		return nil, err
+	}
+	out := &DriftAttributionResult{
+		Status:      DriftAttributionUnknown,
+		Application: application,
+		Environment: environment,
+		Entries:     []DriftAttributionEntry{},
+	}
+	if app != nil {
+		out.PlatformApp = app.Name
+		owners, err := s.driftAppOwners(ctx, app.ID)
+		if err != nil {
+			return nil, err
+		}
+		out.Owners = owners
+	}
+	namespace, err := s.driftAppNamespace(ctx, env, application)
+	if err != nil {
+		return nil, err
+	}
+	out.Namespace = namespace
+	live, err := k8s.FindDeploymentByInstance(ctx, []byte(env.K8sKubeconfig), namespace, application)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// 工作负载不在/已删除：漂移形态超出归因语义，优雅降级而非报错
+			out.Status = DriftAttributionUnknown
+			out.Message = fmt.Sprintf("在命名空间 %s 未找到该 ArgoCD 应用对应的 Deployment，无法归因（工作负载可能已删除或命名空间归属特殊）", namespace)
+			return out, nil
+		}
+		return nil, errx.ServiceUnavailableDetail("无法读取集群工作负载: ", err)
+	}
+	out.Entries = analyzeManagedFields(live)
+	if len(out.Entries) == 0 {
+		out.Status = DriftAttributionUnknown
+		out.Message = "集群未返回 managedFields 字段所有权信息，无法归因写入来源"
+		return out, nil
+	}
+	if suspect := suspectOf(out.Entries); suspect != nil {
+		out.Status = DriftAttributionBypass
+		out.Suspect = suspect
+		out.Message = fmt.Sprintf("检测到旁路写入：最近一次非平台写入来自 %s（%s），平台期望配置被绕过",
+			suspect.Manager, driftOperationLabel(suspect.Operation))
+		out.Signature = buildDriftSignature(environment, application, suspect)
+		return out, nil
+	}
+	out.Status = DriftAttributionArgoCD
+	out.Message = "全部写入均来自 ArgoCD 调谐器（或仅系统控制器），未发现旁路写入"
+	return out, nil
+}
+
+// driftAppNamespace 漂移应用的工作负载命名空间：ArgoCD 应用清单的 destination.namespace
+// （漂移列表本就来自该 ArgoCD 实例，与其口径一致，接管与否无关）
+func (s *ApplicationService) driftAppNamespace(ctx context.Context, env *model.Environment, argoAppName string) (string, error) {
+	client, err := s.driftArgoClient(env)
+	if err != nil {
+		return "", err
+	}
+	manifest, err := client.GetApplication(ctx, argoAppName)
+	if err != nil {
+		return "", errx.ServiceUnavailableDetail("无法读取 ArgoCD 应用清单: ", err)
+	}
+	if spec, ok := manifest["spec"].(map[string]any); ok {
+		if dest, ok := spec["destination"].(map[string]any); ok {
+			if ns, _ := dest["namespace"].(string); ns != "" {
+				return ns, nil
+			}
+		}
+	}
+	return "default", nil
+}
+
+func (s *ApplicationService) driftArgoClient(env *model.Environment) (*argocd.Client, error) {
+	if s.argo != nil {
+		return s.argo(env), nil
+	}
+	return argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken), nil
+}
+
+// driftAppOwners 平台应用负责人（owner 角色）用户名列表
+func (s *ApplicationService) driftAppOwners(ctx context.Context, appID string) ([]string, error) {
+	if s.members == nil {
+		return nil, nil
+	}
+	members, err := s.members.ListByApplication(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	owners := make([]string, 0, len(members))
+	for _, m := range members {
+		if m.Role == model.AppMemberRoleOwner && m.Username != "" {
+			owners = append(owners, m.Username)
+		}
+	}
+	return owners, nil
+}
+
+func driftOperationLabel(op string) string {
+	if op == "Apply" {
+		return "服务端 Apply"
+	}
+	return "更新"
+}
+
+// DriftAttributionWatcher 漂移归因周期任务：取漂移列表（复用 dashboard 60s 缓存）
+// → 逐应用归因 → 旁路写入按签名去重后入通知发件箱（由 OutboxDispatcher 投递 @负责人）
+type DriftAttributionWatcher struct {
+	driftList func(ctx context.Context) (*dashboard.DriftSummary, error)
+	apps      *ApplicationService
+	outbox    *repository.OutboxRepository
+}
+
+func NewDriftAttributionWatcher(driftList func(ctx context.Context) (*dashboard.DriftSummary, error), apps *ApplicationService, outbox *repository.OutboxRepository) *DriftAttributionWatcher {
+	return &DriftAttributionWatcher{driftList: driftList, apps: apps, outbox: outbox}
+}
+
+// ScanOnce 执行一轮归因扫描：单应用失败跳过不阻塞其余；返回本轮新入箱通知数
+func (w *DriftAttributionWatcher) ScanOnce(ctx context.Context) (int, error) {
+	if w.driftList == nil || w.apps == nil || w.outbox == nil {
+		return 0, nil
+	}
+	summary, err := w.driftList(ctx)
+	if err != nil {
+		return 0, err
+	}
+	enqueued := 0
+	for _, item := range summary.Items {
+		if ctx.Err() != nil {
+			return enqueued, ctx.Err()
+		}
+		result, err := w.apps.DriftAttribution(ctx, item.Environment, item.Application)
+		if err != nil {
+			logger.L.Warn("漂移归因失败，跳过该应用",
+				zap.String("application", item.Application),
+				zap.String("environment", item.Environment), zap.Error(err))
+			continue
+		}
+		if result.Status != DriftAttributionBypass || result.Suspect == nil || result.Signature == "" {
+			continue
+		}
+		aggregate := "drift:" + item.Environment + ":" + item.Application
+		seen, err := w.outbox.ListDriftBypassSignatures(ctx)
+		if err != nil {
+			return enqueued, err
+		}
+		if seen[result.Signature] {
+			continue
+		}
+		payload := model.JSONValue{
+			"application":  result.Application,
+			"environment":  result.Environment,
+			"namespace":    result.Namespace,
+			"platform_app": result.PlatformApp,
+			"manager":      result.Suspect.Manager,
+			"operation":    result.Suspect.Operation,
+			"write_time":   result.Suspect.Time,
+			"fields":       anySlice(result.Suspect.Fields),
+			"owners":       anySlice(result.Owners),
+			"signature":    result.Signature,
+		}
+		if err := w.outbox.EnqueueDriftBypass(ctx, aggregate, payload); err != nil {
+			return enqueued, err
+		}
+		enqueued++
+		logger.L.Warn("检测到旁路写入，已入通知发件箱",
+			zap.String("application", result.Application),
+			zap.String("environment", result.Environment),
+			zap.String("manager", result.Suspect.Manager),
+			zap.String("signature", result.Signature))
+	}
+	return enqueued, nil
+}
+
+func anySlice(in []string) []any {
+	out := make([]any, len(in))
+	for i, v := range in {
+		out[i] = v
+	}
+	return out
+}
