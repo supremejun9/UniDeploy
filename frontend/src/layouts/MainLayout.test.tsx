@@ -18,6 +18,11 @@ vi.mock('../components/ChangePasswordModal', () => ({
   default: () => <div data-testid="pwd-modal" />,
 }))
 vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
+// ControlPlaneStatus 打真接口；本机 80/8080 若有 Compose 栈会返回真 401，
+// 触发 client.ts 统一登出清空 authStore，权限门控菜单（待审批角标）随之消失
+vi.mock('../api/dashboard', () => ({
+  getDashboardResources: vi.fn().mockResolvedValue({ cpu_percent: 1.5, memory_rss_bytes: 1024 }),
+}))
 // 待审批角标轮询源：默认 mock pending total=3
 vi.mock('../api/deployments', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/deployments')>()),
@@ -193,7 +198,7 @@ describe('待审批角标', () => {
     })
     const { queryClient } = renderLayout()
     await waitFor(() => expect(queryClient.getQueryData(['pending-approvals-count'])).toBe(0))
-    expect(screen.getByRole('menuitem', { name: /待审批/ })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: /待审批/ })).toBeInTheDocument()
     expect(screen.queryByTestId('pending-approval-badge')).not.toBeInTheDocument()
   })
 })
