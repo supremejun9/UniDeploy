@@ -14,6 +14,7 @@ import type {
   DockerfileSource,
   ImageTagInfo,
   UpdateApplicationPayload,
+  TakeoverBinding,
 } from '../types/application'
 
 export async function listApplications(
@@ -123,6 +124,19 @@ export async function graduateApplication(
 ): Promise<void> {
   const body = opts?.unbindOnly === undefined ? undefined : { unbind_only: opts.unbindOnly }
   await client.post(`/v1/applications/${id}/graduate`, body)
+}
+
+// 接管设置：免管字段整体覆写（合并 checksum 免管后透传 ArgoCD ignoreDifferences）
+export async function updateTakeoverIgnoreFields(
+  id: string,
+  fields: string[],
+): Promise<TakeoverBinding> {
+  const res = await client.put<ApiEnvelope<TakeoverBinding>>(
+    `/v1/applications/${id}/takeover/ignore-fields`,
+    { fields },
+    { timeout: 40_000 },
+  )
+  return res.data.data
 }
 
 export interface ManagedArgoApp {

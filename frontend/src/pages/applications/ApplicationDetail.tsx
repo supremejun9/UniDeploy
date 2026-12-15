@@ -32,6 +32,7 @@ import {
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
 import { useAuthStore } from '../../stores/authStore'
+import { PERM, hasPerm } from '../../auth/permissions'
 import { Tooltip } from 'antd'
 
 export default function ApplicationDetailPage() {
@@ -39,6 +40,7 @@ export default function ApplicationDetailPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
+  const storedPermissions = useAuthStore((s) => s.permissions)
   // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
   const [deployDraftDirty, setDeployDraftDirty] = useState(false)
   const [buildDraftDirty, setBuildDraftDirty] = useState(false)
@@ -470,6 +472,8 @@ export default function ApplicationDetailPage() {
           onOpenDeployments,
           onDeployDraftDirtyChange: setDeployDraftDirty,
           onBuildDraftDirtyChange: setBuildDraftDirty,
+          canManageIgnoreFields: hasPerm(user, storedPermissions, PERM.ApplicationsEdit),
+          onRefreshIgnoreFields: () => queryClient.invalidateQueries({ queryKey: ['application', id] }),
         })
         const firstShared = items.findIndex((t) => t.shared)
         // B7 信息架构：环境级 Tab 居左为一级；应用级共享 Tab 收成右侧次要组，
@@ -569,6 +573,10 @@ interface TabItemsInput {
   onDeployDraftDirtyChange: (dirty: boolean) => void
   /** 构建配置面板脏状态上抛：切换环境/tab 前确认 */
   onBuildDraftDirtyChange: (dirty: boolean) => void
+  /** 接管免管字段设置入口（applications:edit） */
+  canManageIgnoreFields?: boolean
+  /** 免管字段保存后刷新应用详情 */
+  onRefreshIgnoreFields?: () => void
 }
 
 // 环境胶囊健康汇总：该环境多条命名空间运行行取最差状态
@@ -662,6 +670,8 @@ function tabItems({
   onOpenDeployments,
   onDeployDraftDirtyChange,
   onBuildDraftDirtyChange,
+  canManageIgnoreFields,
+  onRefreshIgnoreFields,
 }: TabItemsInput): TabItem[] {
   // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
   const podsLabel = (
@@ -706,7 +716,13 @@ function tabItems({
           <div className="ud-overview-col">
             {/* 辅卡：本环境 GitOps 绑定；values 编辑在环境区「部署配置」tab */}
             {envBinding ? (
-              <GitOpsSourceCard app={app} argocdUrl={envArgocdUrl} environmentId={envBinding.environment_id} />
+              <GitOpsSourceCard
+                app={app}
+                argocdUrl={envArgocdUrl}
+                environmentId={envBinding.environment_id}
+                canManage={canManageIgnoreFields}
+                onRefresh={onRefreshIgnoreFields}
+              />
             ) : (
               <EnvBindingEmptyCard />
             )}

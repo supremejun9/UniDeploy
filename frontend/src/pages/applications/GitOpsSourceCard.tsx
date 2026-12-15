@@ -1,7 +1,9 @@
-import { BranchesOutlined, ExportOutlined } from '@ant-design/icons'
+import { useState } from 'react'
+import { BranchesOutlined, ExportOutlined, SettingOutlined } from '@ant-design/icons'
 import { Button, Typography } from 'antd'
 import GlassCard from '../../components/ui/GlassCard'
 import { CardTitle, CodeValue, InfoRow, TextValue } from './fields'
+import { IgnoreFieldTags, TakeoverIgnoreFieldsModal } from './TakeoverIgnoreFields'
 import type { Application } from '../../types/application'
 import { resolveEnvironmentBinding } from '../../utils/applicationBinding'
 import { pipelineNodeTypes } from '../../theme/tokens'
@@ -12,12 +14,18 @@ interface GitOpsSourceCardProps {
   argocdUrl?: string
   /** 环境选项卡场景：只展示属于该环境的绑定（跨环境接管时接管与毕业绑定分属两环境）；缺省回退 takeover ?? gitops */
   environmentId?: string
+  /** 免管字段设置入口（接管登记应用 + applications:edit 权限） */
+  canManage?: boolean
+  /** 免管字段保存成功后的父级刷新 */
+  onRefresh?: () => void
 }
 
 /** 右卡「GitOps 配置」：ArgoCD 应用（可跳转）/ GitOps 仓库 / 分支 / Chart 路径 / Values 路径 / 默认副本数；
  * 标题旁标注 ArgoCD 项目。环境与命名空间在页头已展示，此处不再重复。 */
-export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitOpsSourceCardProps) {
+export default function GitOpsSourceCard({ app, argocdUrl, environmentId, canManage, onRefresh }: GitOpsSourceCardProps) {
   const binding = resolveEnvironmentBinding(app, environmentId)
+  const [ignoreOpen, setIgnoreOpen] = useState(false)
+  const isRegisteredTakeover = binding === app.takeover && app.takeover?.status === 'registered'
   const locations = app.deployment_locations ?? []
   const boundEnv = binding
     ? (locations.find((l) => l.environment_id === binding.environment_id)?.environment_name ??
@@ -62,10 +70,31 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitO
         <InfoRow label="Values 路径">
           <CodeValue value={binding?.values_path} />
         </InfoRow>
+        {isRegisteredTakeover && (
+          <InfoRow label="免管字段">
+            <IgnoreFieldTags fields={app.takeover?.ignore_fields} />
+            {canManage && (
+              <Button
+                size="small"
+                type="link"
+                icon={<SettingOutlined />}
+                style={{ marginLeft: 4, padding: 0 }}
+                onClick={() => setIgnoreOpen(true)}
+              >
+                设置
+              </Button>
+            )}
+          </InfoRow>
+        )}
         <InfoRow label="默认副本数">
           <CodeValue value={String(app.default_replicas)} />
         </InfoRow>
       </div>
+      {isRegisteredTakeover && (app.takeover?.ignore_fields?.length ?? 0) > 0 && (
+        <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+          以上字段不再参与漂移检测（ArgoCD ignoreDifferences）
+        </Typography.Text>
+      )}
       {binding === app.takeover && !!app.gitops ? (
         <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
           当前展示接管中的绑定；既有毕业绑定保留（Values：{app.gitops.values_path}）
@@ -85,6 +114,16 @@ export default function GitOpsSourceCard({ app, argocdUrl, environmentId }: GitO
           </Button>
         </div>
       ) : null}
+      {isRegisteredTakeover && (
+        <TakeoverIgnoreFieldsModal
+          appId={app.id}
+          appName={app.name}
+          fields={app.takeover?.ignore_fields ?? []}
+          open={ignoreOpen}
+          onClose={() => setIgnoreOpen(false)}
+          onSaved={onRefresh}
+        />
+      )}
     </GlassCard>
   )
 }

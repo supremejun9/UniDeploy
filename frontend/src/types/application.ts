@@ -10,6 +10,8 @@ export interface TakeoverBinding {
   revision: string
   chart_path: string
   values_path: string
+  /** 差异免管字段（JSON Pointer）：透传 ArgoCD ignoreDifferences，不再参与漂移检测 */
+  ignore_fields?: string[]
 }
 
 // 应用的一次部署位置：环境 + 命名空间（同名应用可部署到多个环境/命名空间）

@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,21 @@ type TakeoverBinding struct {
 	Revision          string `json:"revision"`
 	ChartPath         string `json:"chart_path"`
 	ValuesPath        string `json:"values_path"`
+	// IgnoreFields 用户显式配置的差异免管字段（JSON Pointer，/ 转义为 ~1）：
+	// 透传 ArgoCD Application spec.ignoreDifferences，这些字段不再参与漂移检测
+	// （Rancher live-only 元数据等）；默认空，checksum/* 注解免管与此列表合并管理
+	IgnoreFields []string `json:"ignore_fields,omitempty"`
+}
+
+// Equal 绑定等值判定（归属幂等、清理核验等处原先用结构体 == 比较；
+// IgnoreFields 引入切片后不可比较，统一收敛到这里；nil 与空切片视为一致）
+func (b TakeoverBinding) Equal(o TakeoverBinding) bool {
+	if b.Status != o.Status || b.EnvironmentID != o.EnvironmentID || b.Namespace != o.Namespace ||
+		b.ArgoCDApplication != o.ArgoCDApplication || b.Project != o.Project || b.RepoURL != o.RepoURL ||
+		b.Revision != o.Revision || b.ChartPath != o.ChartPath || b.ValuesPath != o.ValuesPath {
+		return false
+	}
+	return slices.Equal(b.IgnoreFields, o.IgnoreFields)
 }
 
 // GitOpsBinding pins a normal application's deployment source independently of its code repository.

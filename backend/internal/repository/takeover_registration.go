@@ -73,7 +73,7 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 		if err := checkApplicationWritable(&app); err != nil {
 			return err
 		}
-		if adopted && app.Takeover != nil && *app.Takeover == binding {
+		if adopted && app.Takeover != nil && app.Takeover.Equal(binding) {
 			adopted = false
 		}
 		if adopted {
@@ -91,7 +91,7 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 			if err := tx.Model(&app).Update("takeover", app.Takeover).Error; err != nil {
 				return err
 			}
-		} else if app.GitOps != nil || app.Takeover == nil || *app.Takeover != binding {
+		} else if app.GitOps != nil || app.Takeover == nil || !app.Takeover.Equal(binding) {
 			return errx.Conflict("已有同名应用且接管/毕业绑定不同，未覆盖以免破坏现有环境；请改用其他应用名，或先在应用详情清理旧绑定后重试")
 		}
 		var item model.TakeoverItem
@@ -100,7 +100,7 @@ func (r *TakeoverRepository) registerApplication(ctx context.Context, seen *mode
 		}
 		if originalEnv != nil {
 			if !item.UpdatedAt.Equal(seen.UpdatedAt) || item.ApplicationID != seen.ApplicationID || item.AppName != seen.AppName ||
-				item.Template != seen.Template || TakeoverItemBinding(&item) != TakeoverItemBinding(seen) ||
+				item.Template != seen.Template || !TakeoverItemBinding(&item).Equal(TakeoverItemBinding(seen)) ||
 				item.ArgoUID != seen.ArgoUID || item.ArgoURL != seen.ArgoURL || item.RegistrationReviewRequired != seen.RegistrationReviewRequired {
 				return errx.Conflict("原接管明细已变化，未登记")
 			}
@@ -211,6 +211,31 @@ func platformBindingManagesEnv(app *model.Application, envID string, managedEnvs
 	return false
 }
 
+// UpdateTakeoverIgnoreFields 持久化接管绑定的免管字段列表（行锁 + registered 校验，
+// 整体覆写 applications.takeover JSONB）。返回绑定快照供服务层推送 ArgoCD 清单。
+func (r *TakeoverRepository) UpdateTakeoverIgnoreFields(ctx context.Context, appID string, fields []string) (*model.TakeoverBinding, error) {
+	var binding *model.TakeoverBinding
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var app model.Application
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&app, "id = ?", appID).Error; err != nil {
+			return err
+		}
+		if app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
+			return errx.Conflict("应用不是已登记接管状态，不能配置免管字段")
+		}
+		app.Takeover.IgnoreFields = fields
+		if err := tx.Model(&app).Select("takeover", "updated_at").Updates(&app).Error; err != nil {
+			return err
+		}
+		binding = app.Takeover
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return binding, nil
+}
+
 // Keep the application for audit after an explicit takeover rollback; do not
 // convert it to a normal app or silently re-enable normal deployment operations.
 func (r *TakeoverRepository) MarkRegistrationRolledBack(ctx context.Context, appID string) error {
@@ -265,7 +290,7 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 		if err := checkApplicationWritable(app); err != nil {
 			return err
 		}
-		if app.Takeover == nil || *app.Takeover != b || b.Status != model.TakeoverBindingStatusRegistered ||
+		if app.Takeover == nil || !app.Takeover.Equal(b) || b.Status != model.TakeoverBindingStatusRegistered ||
 			app.Name != seen.Name {
 			return errx.Conflict("接管绑定已变化，未毕业")
 		}
@@ -289,7 +314,7 @@ func (r *TakeoverRepository) GraduateRegistration(ctx context.Context, seen *mod
 			if item.RegistrationReviewRequired {
 				return errx.Conflict("历史接管登记待核验，未毕业")
 			}
-			if TakeoverItemBinding(item) != b || takeoverItemDeletionTarget(item, false) != target || validateDeletionTarget(target) != nil {
+			if !TakeoverItemBinding(item).Equal(b) || takeoverItemDeletionTarget(item, false) != target || validateDeletionTarget(target) != nil {
 				return errx.Conflict("原登记快照不完整或不一致，请核对 ArgoCD 应用后重新登记")
 			}
 			ids = append(ids, item.ID)

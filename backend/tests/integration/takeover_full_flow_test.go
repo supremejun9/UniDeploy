@@ -252,7 +252,7 @@ func TestTakeoverManualGraduationPermissionsAndDeletion(t *testing.T) {
 	if err := testDB.Take(&registered, "id = ?", ownerID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if registered.GitOps != nil || registered.Takeover == nil || *registered.Takeover != *apps[ownerApp].Takeover {
+	if registered.GitOps != nil || registered.Takeover == nil || !registered.Takeover.Equal(*apps[ownerApp].Takeover) {
 		t.Fatal("拒绝毕业不得修改接管归属")
 	}
 
@@ -384,7 +384,7 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	if rec := deploymentStatusByID(t, accepted.ID); rec.Status != model.DeploymentStatusRunning || rec.FinishedAt != nil {
 		t.Fatalf("旧镜像仍为 Healthy/Synced，不应完成发布: %s", rec.Status)
 	}
-	if current := loadApp(); current.Takeover == nil || *current.Takeover != bound || current.GitOps != nil {
+	if current := loadApp(); current.Takeover == nil || !current.Takeover.Equal(bound) || current.GitOps != nil {
 		t.Fatal("观察到旧镜像时不得迁移应用归属")
 	}
 

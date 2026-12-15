@@ -49,7 +49,9 @@ type DriftBackfillPreview struct {
 	Message     string `json:"message,omitempty"`
 	Application string `json:"application"`
 	PlatformApp string `json:"platform_app,omitempty"`
-	Environment string `json:"environment"`
+	// PlatformAppID 平台应用 ID：no_change 状态前端据此跳转应用详情配置免管字段
+	PlatformAppID string `json:"platform_app_id,omitempty"`
+	Environment   string `json:"environment"`
 	Namespace   string `json:"namespace,omitempty"`
 	RepoURL     string `json:"repo_url,omitempty"`
 	Branch      string `json:"branch,omitempty"`
@@ -154,7 +156,7 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 
 	if plan.current == plan.target {
 		plan.status = DriftBackfillNoChange
-		plan.message = "以集群反推的 values 与仓库完全一致：漂移来自 live-only 元数据（如 Rancher 注入的 cattle.io 注解），values 回填无法消除。请改在接管设置中为这些字段配置 ignoreDifferences 免管"
+		plan.message = "以集群反推的 values 与仓库完全一致：漂移来自 live-only 元数据（如 Rancher 注入的 cattle.io 注解），values 回填无法消除。请在该应用详情的「GitOps 配置」卡中配置免管字段（ignoreDifferences），这些字段将不再参与漂移检测"
 		return plan, nil
 	}
 
@@ -202,6 +204,7 @@ func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftB
 	}
 	if plan.app != nil {
 		out.PlatformApp = plan.app.Name
+		out.PlatformAppID = plan.app.ID
 	}
 	if plan.t != nil {
 		out.Namespace = plan.t.binding.Namespace

@@ -100,6 +100,8 @@ export interface DriftBackfillPreview {
   message?: string
   application: string
   platform_app?: string
+  /** 平台应用 ID：no_change 状态跳转应用详情配置免管字段 */
+  platform_app_id?: string
   environment: string
   namespace?: string
   repo_url?: string

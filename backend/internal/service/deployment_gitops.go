@@ -944,7 +944,7 @@ func (s *DeploymentService) dryRunWorkloadDiff(ctx context.Context, app *model.A
 	if err != nil {
 		return nil, "", err
 	}
-	if bound.Takeover == nil || *bound.Takeover != *b {
+	if bound.Takeover == nil || !bound.Takeover.Equal(*b) {
 		return nil, "", errx.Conflict("应用绑定已变化，请重新发起发布")
 	}
 	f, err := c.GetFile(ctx, project, b.ValuesPath, b.Revision)

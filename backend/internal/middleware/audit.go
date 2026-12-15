@@ -42,6 +42,8 @@ var auditRoutes = map[string]struct {
 	"DELETE /api/v1/applications/:id":               {"application.delete", "application"},
 	// 接管应用毕业（归属转移，不可逆，须审计留痕）
 	"POST /api/v1/applications/:id/graduate": {"takeover.graduate", "application"},
+	// 接管设置：免管字段变更直接改变漂移检测口径，须审计留痕
+	"PUT /api/v1/applications/:id/takeover/ignore-fields": {"takeover.update_ignore_fields", "application"},
 	// 应用编排配置：模板渲染值与部署配置直写发布链路
 	"PUT /api/v1/applications/:id/template-values":   {"application.update_template_values", "application"},
 	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},

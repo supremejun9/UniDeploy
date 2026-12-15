@@ -1521,6 +1521,70 @@
                 }
             }
         },
+        "/api/v1/applications/{id}/takeover/ignore-fields": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "校验 JSON Pointer 字段列表，合并 checksum/* 注解免管后写入 ArgoCD Application spec.ignoreDifferences 并持久化接管绑定；这些字段不再参与漂移检测",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "应用管理"
+                ],
+                "summary": "更新接管免管字段",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "免管字段列表（整体覆写）",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.TakeoverIgnoreFieldsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "更新后的接管绑定",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.TakeoverBinding"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/artifact-repositories": {
             "get": {
                 "security": [
@@ -2505,6 +2569,182 @@
                                     "properties": {
                                         "data": {
                                             "$ref": "#/definitions/internal_dashboard.DriftSummary"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/drift/attribution": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "解析 ArgoCD 应用对应的 live Deployment，按 managedFields 字段所有权归因写入来源，旁路写入命中给出嫌疑写入者与改动字段",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "漂移归因",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "环境名",
+                        "name": "environment",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ArgoCD 应用名",
+                        "name": "application",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftAttributionResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/drift/backfill": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "以集群为准回填 Git：重算目标 values 与预览内容比对一致后，经审批门禁、应用写互斥、仓库锁与乐观锁提交",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "漂移回填提交",
+                "parameters": [
+                    {
+                        "description": "回填提交请求（target_content 为预览返回的目标 values 原文）",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftBackfillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "commit_id",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/drift/backfill/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按环境名 + ArgoCD 应用名解析平台接管绑定，反推集群 live 为目标 values，附管辖/渲染护栏结论与行级 diff",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "漂移回填预览",
+                "parameters": [
+                    {
+                        "description": "回填预览请求",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftBackfillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftBackfillPreview"
                                         }
                                     }
                                 }
@@ -10417,6 +10657,13 @@
                 "environment_id": {
                     "type": "string"
                 },
+                "ignore_fields": {
+                    "description": "IgnoreFields 用户显式配置的差异免管字段（JSON Pointer，/ 转义为 ~1）：\n透传 ArgoCD Application spec.ignoreDifferences，这些字段不再参与漂移检测\n（Rancher live-only 元数据等）；默认空，checksum/* 注解免管与此列表合并管理",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "namespace": {
                     "type": "string"
                 },
@@ -10982,6 +11229,142 @@
                 }
             }
         },
+        "github_com_unideploy_unideploy_internal_service.DriftAttributionEntry": {
+            "type": "object",
+            "properties": {
+                "classification": {
+                    "type": "string"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "manager": {
+                    "type": "string"
+                },
+                "operation": {
+                    "type": "string"
+                },
+                "time": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.DriftAttributionResult": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "type": "string"
+                },
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftAttributionEntry"
+                    }
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "owners": {
+                    "description": "Owners 平台应用负责人用户名（企微 userid 对齐时 @ 生效）；未登记应用为空",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "platform_app": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "suspect": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftAttributionEntry"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.DriftBackfillPreview": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "type": "string"
+                },
+                "branch": {
+                    "type": "string"
+                },
+                "current_content": {
+                    "description": "CurrentContent 仓库当前 values；TargetContent 以集群 live 反推的目标 values",
+                    "type": "string"
+                },
+                "diff": {
+                    "type": "string"
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "platform_app": {
+                    "type": "string"
+                },
+                "platform_app_id": {
+                    "description": "PlatformAppID 平台应用 ID：no_change 状态前端据此跳转应用详情配置免管字段",
+                    "type": "string"
+                },
+                "render_details": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_takeover.DiffDetail"
+                    }
+                },
+                "render_severity": {
+                    "description": "RenderSeverity none/minor/major；minor 仍可提交（需确认），major 已阻断",
+                    "type": "string"
+                },
+                "repo_url": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "target_content": {
+                    "type": "string"
+                },
+                "values_path": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.DriftBackfillRequest": {
+            "type": "object",
+            "required": [
+                "application",
+                "environment"
+            ],
+            "properties": {
+                "application": {
+                    "type": "string"
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "target_content": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_unideploy_unideploy_internal_service.GitRefs": {
             "type": "object",
             "properties": {
@@ -11359,6 +11742,17 @@
                 }
             }
         },
+        "github_com_unideploy_unideploy_internal_service.TakeoverIgnoreFieldsRequest": {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "github_com_unideploy_unideploy_internal_service.TemplatePreview": {
             "type": "object",
             "properties": {
@@ -11397,6 +11791,16 @@
                 "token": {
                     "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.APIToken"
                 }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_takeover.DiffDetail": {
+            "type": "object",
+            "properties": {
+                "existing": {},
+                "path": {
+                    "type": "string"
+                },
+                "rendered": {}
             }
         },
         "github_com_unideploy_unideploy_pkg_response.Envelope": {
@@ -11461,6 +11865,10 @@
                     "type": "string"
                 },
                 "operator": {
+                    "type": "string"
+                },
+                "pipeline_name": {
+                    "description": "PipelineName 来源流水线运行短号（DAG 触发的部署为 #xxxxxxxx，人工/普通构建为空）；\n管道无名称字段（pipeline 按应用一一对应），以运行短号标识来源",
                     "type": "string"
                 },
                 "status": {
@@ -11553,6 +11961,13 @@
                 },
                 "total_apps": {
                     "type": "integer"
+                },
+                "unavailable_envs": {
+                    "description": "UnavailableEnvs ArgoCD 应用列表拉取失败的环境名：这些环境不在 total_apps\n口径内，前端不得将它们显示为「已同步」",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -11630,6 +12045,10 @@
                 },
                 "label": {
                     "type": "string"
+                },
+                "sample": {
+                    "description": "Sample 参与该维度比率的样本数；\u003c minHealthSample 时该维度不合成（前端可据此展示）",
+                    "type": "integer"
                 },
                 "value": {
                     "type": "number"

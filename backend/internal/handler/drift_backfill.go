@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/unideploy/unideploy/internal/middleware"
+	_ "github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -91,4 +92,32 @@ func (h *ApplicationHandler) GetDriftAttribution(c *gin.Context) {
 		return
 	}
 	response.OK(c, out)
+}
+
+// PutTakeoverIgnoreFields 接管设置：更新免管字段列表（合并 checksum 免管后透传 ArgoCD ignoreDifferences）
+//
+//	@Summary		更新接管免管字段
+//	@Description	校验 JSON Pointer 字段列表，合并 checksum/* 注解免管后写入 ArgoCD Application spec.ignoreDifferences 并持久化接管绑定；这些字段不再参与漂移检测
+//	@Tags			应用管理
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path	string						true	"应用 ID"
+//	@Param			request	body	service.TakeoverIgnoreFieldsRequest	true	"免管字段列表（整体覆写）"
+//	@Success		200		{object}	response.Envelope{data=model.TakeoverBinding}	"更新后的接管绑定"
+//	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
+//	@Router			/api/v1/applications/{id}/takeover/ignore-fields [put]
+func (h *ApplicationHandler) PutTakeoverIgnoreFields(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var in service.TakeoverIgnoreFieldsRequest
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, errx.Validation("请求参数无效"))
+		return
+	}
+	binding, err := h.svc.UpdateTakeoverIgnoreFields(c.Request.Context(), c.Param("id"), in.Fields)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, binding)
 }

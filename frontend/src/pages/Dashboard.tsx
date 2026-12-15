@@ -577,7 +577,7 @@ interface DriftBackfillDrawerProps {
 }
 
 function DriftBackfillDrawer({ preview, loading, committing, canCommit, onClose, onCommit }: DriftBackfillDrawerProps) {
-
+  const navigate = useNavigate()
   const alert = preview ? DRIFT_BACKFILL_ALERT[preview.status] : null
   const renderDetails: TakeoverDiffDetail[] = (preview?.render_details ?? []).map((d) => ({
     path: d.path,
@@ -608,6 +608,18 @@ function DriftBackfillDrawer({ preview, loading, committing, canCommit, onClose,
       {!loading && preview && alert && (
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
           <Alert type={alert.type} showIcon message={alert.title} description={preview.message} />
+          {preview.status === 'no_change' && preview.platform_app_id && (
+            <Button
+              type="primary"
+              ghost
+              onClick={() => {
+                onClose()
+                navigate(`/applications/${preview.platform_app_id}`)
+              }}
+            >
+              前往配置免管字段
+            </Button>
+          )}
           {preview.render_severity === 'minor' && preview.status === 'ready' && (
             <Alert
               type="warning"
