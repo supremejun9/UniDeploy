@@ -509,6 +509,16 @@ func main() {
 			settingSvc.RefreshPlatformSettings(ctx)
 		}
 	})
+	// 同款收敛覆盖通知渠道与 Jenkins 客户端：二者在保存副本外只生效于重启，
+	// 通知派发（leader）与构建触发（任意副本）都会用到过期配置
+	safego.Go("settings.notifyJenkinsRefresh", func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			settingSvc.RefreshNotificationSettings(ctx)
+			settingSvc.RefreshJenkinsSettings(ctx)
+		}
+	})
 	if cfg.Jenkins.URL != "" && cfg.Jenkins.WebhookToken == "" {
 		logger.L.Warn("JENKINS_URL 已配置但 JENKINS_WEBHOOK_TOKEN 为空，Jenkins 构建回调将被全部拒绝（401）；" +
 			"请在 Jenkins Notification Webhook 中配置请求头 X-UniDeploy-Token")
@@ -559,7 +569,7 @@ func main() {
 	podHandler := handler.NewPodHandler(podSvc, middleware.NewPermissionGuard(permSvc), memberSvc, cfg.Server.CORSOrigins, cfg.Pod.ProdOperationsEnabled)
 	podHandler.SetAuditRepo(auditRepo)
 
-	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo)
+	gitlabRepoSvc := service.NewGitLabRepoService(gitlabRepoRepo, appRepo, gitopsBindingRepo)
 
 	buildCredentialSvc := service.NewBuildCredentialService(buildCredentialRepo, pipelineRepo)
 	baseImageRepo := repository.NewBaseImageRepository(db)

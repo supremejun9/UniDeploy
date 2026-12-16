@@ -239,7 +239,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	auditOutboxRepo := repository.NewAuditOutboxRepository(testDB)
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(testDB), userRepo)
 	tokenSvc.SetAudit(auditOutboxRepo)
-	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB))
+	gitlabRepoSvc := service.NewGitLabRepoService(repository.NewGitLabRepoRepository(testDB), appRepo, repository.NewApplicationGitOpsBindingRepository(testDB))
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	takeoverSvc.SetApplicationRepository(appRepo)
 	// 对齐 main.go 生产装配：registered 两段式删除第二段的接管资源清理

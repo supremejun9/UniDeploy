@@ -66,12 +66,25 @@ func (r *BuildTemplateRepository) ExistsByName(ctx context.Context, name string,
 	return n > 0, err
 }
 
-// CountBoundApplications 统计按该模板配置构建的应用数（删除/升级影响面提示用）
+// CountBoundApplications 统计按该模板配置构建的应用数（删除/升级影响面提示用）。
+// 应用级 build_template_id 与按环境隔离的 application_build_configs.build_template_id
+// 两处都可能绑定（环境配置可脱离应用级字段独立引用模板），任一处命中即算
 func (r *BuildTemplateRepository) CountBoundApplications(ctx context.Context, templateID string) (int64, error) {
 	var n int64
 	err := r.db.WithContext(ctx).
 		Model(&model.Application{}).
 		Where("build_template_id = ?", templateID).
 		Count(&n).Error
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	var envN int64
+	err = r.db.WithContext(ctx).
+		Model(&model.ApplicationBuildConfig{}).
+		Where("build_template_id = ?", templateID).
+		Count(&envN).Error
+	if err != nil {
+		return 0, err
+	}
+	return n + envN, nil
 }

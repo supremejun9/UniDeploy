@@ -686,6 +686,12 @@ func (c *Config) validate() {
 		}
 		log.Println("警告: " + err.Error() + "（开发环境放行）")
 	}
+	// 占位/已知默认值（如文档示例 change-me-... 43 字节可过长度门槛）release 直接拒绝
+	if c.IsRelease() {
+		if err := checkStrongSecret("JWT_SECRET", c.JWT.Secret); err != nil {
+			log.Fatal(err)
+		}
+	}
 	// 弱默认管理员口令/占位符在 release 模式直接拒绝启动（防弱口令上线）
 	if c.IsRelease() {
 		if err := checkStrongSecret("INIT_ADMIN_PASSWORD", c.Admin.Password); err != nil {
@@ -723,6 +729,22 @@ func (c *Config) validate() {
 	// 端点误暴露即泄露；无监控部署应显式生成随机令牌而非裸奔）
 	if err := c.ValidateMetricsToken(); err != nil {
 		log.Fatal(err)
+	}
+	// 弱/占位令牌在 release 同样拒绝：仅查非空挡不住 "123" 这类值
+	if c.IsRelease() {
+		if err := checkStrongSecret("METRICS_TOKEN", c.Security.MetricsToken); err != nil {
+			log.Fatal(err)
+		}
+		if c.Redis.Addr != "" {
+			if err := checkStrongSecret("REDIS_PASSWORD", c.Redis.Password); err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+	// JWT 有效期上限：吊销名单（logout/改密）按 RevokedSessionTTL=24h 兜底，
+	// TTL 超过 24h 的 Token 登出后到期会复活，release 直接拒绝
+	if c.IsRelease() && c.JWT.TTL > 24*time.Hour {
+		log.Fatalf("JWT_TTL=%s 超过 24h 上限：登出吊销记录最长保留 24h，超长 Token 会吊销到期后复活", c.JWT.TTL)
 	}
 	// 多副本共享原语校验：release + 选主多副本未配 Redis 直接拒绝启动
 	if err := c.ValidateRedisRequirement(); err != nil {
@@ -762,9 +784,15 @@ func (c *Config) validate() {
 }
 
 func DSN(c *Config) string {
+	// 密码与 sslrootcert 同样需要引号+转义：DSN 是空格分隔 key=value，
+	// 含空格/引号/反斜杠的密码既解析失败，也可借"值内空格 + 重复 key 后者生效"
+	// 注入 sslmode=disable 之类的参数降级 TLS
+	password := c.Database.Password
+	password = strings.ReplaceAll(password, `\`, `\\`)
+	password = strings.ReplaceAll(password, `'`, `\'`)
 	dsn := fmt.Sprintf(
-		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s TimeZone=UTC",
-		c.Database.Host, c.Database.Port, c.Database.User, c.Database.Password, c.Database.Name, c.Database.SSLMode,
+		"host=%s port=%s user=%s password='%s' dbname=%s sslmode=%s TimeZone=UTC",
+		c.Database.Host, c.Database.Port, c.Database.User, password, c.Database.Name, c.Database.SSLMode,
 	)
 	// verify-full 通路：显式 CA 时 libpq 据此校验服务器证书链与主机名（CN/SAN）。
 	// DSN 是空格分隔的 key=value：路径必须单引号包裹并转义内嵌反斜杠/单引号，

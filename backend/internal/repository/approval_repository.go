@@ -256,11 +256,10 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID, userID
 		// 单级路径（向后兼容，旧数据不迁移）
 		res := tx.Model(&model.DeploymentApproval{}).
 			Where("deployment_id = ? AND status = ?", deploymentID, model.ApprovalStatusPending).
-			Updates(map[string]any{
+			Updates(approvalHeadUpdates(map[string]any{
 				"status":      model.ApprovalStatusApproved,
 				"approved_by": approver,
-				"updated_at":  time.Now(),
-			})
+			}, comment))
 		if res.Error != nil {
 			return res.Error
 		}
@@ -293,6 +292,16 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID, userID
 		return false, err
 	}
 	return updated, nil
+}
+
+// approvalHeadUpdates 审批头表更新公共字段：updated_at 恒带，comment 非空才写
+// （与 RejectTx 的条件写法对齐；通过意见此前在单级/链尾两条路径都被丢弃）
+func approvalHeadUpdates(base map[string]any, comment string) map[string]any {
+	base["updated_at"] = time.Now()
+	if comment != "" {
+		base["comment"] = comment
+	}
+	return base
 }
 
 // approveChainStepTx 链模式通过（R22）：在 ApproveTx 事务内执行。
@@ -392,11 +401,10 @@ func (r *ApprovalRepository) approveChainStepTx(
 func (r *ApprovalRepository) finalizeChainApprovalTx(tx *gorm.DB, head *model.DeploymentApproval, deploymentID string, approver string, comment string) error {
 	if err := tx.Model(&model.DeploymentApproval{}).
 		Where("id = ? AND status = ?", head.ID, model.ApprovalStatusPending).
-		Updates(map[string]any{
+		Updates(approvalHeadUpdates(map[string]any{
 			"status":      model.ApprovalStatusApproved,
 			"approved_by": approver,
-			"updated_at":  time.Now(),
-		}).Error; err != nil {
+		}, comment)).Error; err != nil {
 		return err
 	}
 	res2 := tx.Model(&model.DeploymentRecord{}).

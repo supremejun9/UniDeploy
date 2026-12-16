@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
@@ -12,11 +13,13 @@ import (
 
 // GitLabRepoService GitLab 仓库配置管理（模板仓等用途的接入配置）
 type GitLabRepoService struct {
-	repos *repository.GitLabRepoRepository
+	repos    *repository.GitLabRepoRepository
+	apps     *repository.ApplicationRepository
+	bindings *repository.ApplicationGitOpsBindingRepository
 }
 
-func NewGitLabRepoService(repos *repository.GitLabRepoRepository) *GitLabRepoService {
-	return &GitLabRepoService{repos: repos}
+func NewGitLabRepoService(repos *repository.GitLabRepoRepository, apps *repository.ApplicationRepository, bindings *repository.ApplicationGitOpsBindingRepository) *GitLabRepoService {
+	return &GitLabRepoService{repos: repos, apps: apps, bindings: bindings}
 }
 
 // List 仓库列表（Token 不回显，model json:"-" 天然脱敏）
@@ -126,12 +129,57 @@ func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLab
 }
 
 // Delete 删除仓库配置
+// Delete 删除仓库配置；仍被引用时拒绝：
+//   - 模板仓：应用 GitOps 绑定的 repo_url（归一化后）指向该仓库
+//   - 克隆凭证：应用源码仓库 host 与该 GitLab 实例相同（凭证按实例匹配）
 func (s *GitLabRepoService) Delete(ctx context.Context, id string) error {
+	repo, err := s.repos.FindByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, model.ErrGitLabRepoNotFound) {
+			return errx.NotFound("仓库不存在")
+		}
+		return err
+	}
+	if err := s.ensureNotReferenced(ctx, repo); err != nil {
+		return err
+	}
 	if err := s.repos.Delete(ctx, id); err != nil {
 		if errors.Is(err, model.ErrGitLabRepoNotFound) {
 			return errx.NotFound("仓库不存在")
 		}
 		return err
+	}
+	return nil
+}
+
+func canonicalRepoURL(v string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(v), "/"), ".git")
+}
+
+func (s *GitLabRepoService) ensureNotReferenced(ctx context.Context, repo *model.GitLabRepo) error {
+	if repo.Purpose == model.GitLabRepoPurposeTemplate {
+		urls, err := s.bindings.ListRepoURLs(ctx)
+		if err != nil {
+			return err
+		}
+		target := canonicalRepoURL(repo.URL)
+		for _, u := range urls {
+			if canonicalRepoURL(u) == target {
+				return errx.Conflict("该模板仓仍被应用的部署配置绑定，请先解除相关应用的环境绑定再删除")
+			}
+		}
+		return nil
+	}
+	// 克隆凭证按 GitLab 实例（host）匹配，不看具体项目路径
+	urls, err := s.apps.ListGitRepos(ctx)
+	if err != nil {
+		return err
+	}
+	host := gitRepoHost(repo.URL)
+	for _, u := range urls {
+		if gitRepoHost(u) == host {
+			return errx.Conflict("该 GitLab 实例的克隆凭证仍被应用源码仓库使用，请先更换相关应用的克隆凭证再删除")
+		}
 	}
 	return nil
 }

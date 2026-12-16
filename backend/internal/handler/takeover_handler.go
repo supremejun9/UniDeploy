@@ -152,7 +152,7 @@ func (h *TakeoverHandler) Execute(c *gin.Context) {
 		response.Fail(c, errx.Validation("请求体非法: "+err.Error()))
 		return
 	}
-	operator := middleware.GetUser(c).Username
+	operator := middleware.GetUser(c)
 	task, err := h.svc.Execute(c.Request.Context(), service.ExecuteRequest{
 		EnvID:       req.EnvID,
 		Deployments: req.Deployments,
@@ -162,7 +162,7 @@ func (h *TakeoverHandler) Execute(c *gin.Context) {
 			CommitMessage: req.Options.CommitMessage,
 			Overwrite:     req.Options.Overwrite,
 		},
-	}, operator)
+	}, operator.Username, operator.Role)
 	if err != nil {
 		response.Fail(c, err)
 		return

@@ -430,6 +430,7 @@ func (h *PodHandler) runExec(c *gin.Context, target *service.ExecTarget) {
 	defer conn.Close()
 
 	session := newWSTerminal(conn)
+	defer session.endSession()
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 
@@ -448,6 +449,7 @@ func (h *PodHandler) runExec(c *gin.Context, target *service.ExecTarget) {
 	})
 
 	command := []string{target.Shell}
+	defer session.endSession()
 	execErr := k8s.ExecStream(ctx, target.Kubeconfig, target.Namespace, target.Pod, target.Container,
 		command, session, session, session, session)
 	code := websocket.CloseNormalClosure
@@ -474,19 +476,32 @@ type wsTerminal struct {
 	conn      *websocket.Conn
 	sizeQueue chan remotecommand.TerminalSize
 	writeMu   sync.Mutex
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func newWSTerminal(conn *websocket.Conn) *wsTerminal {
 	return &wsTerminal{
 		conn:      conn,
 		sizeQueue: make(chan remotecommand.TerminalSize, 8),
+		done:      make(chan struct{}),
 	}
+}
+
+// endSession 会话结束时释放 Next 的等待者：client-go 的 resize 转发 goroutine
+// 以 Next 返回 nil 为唯一退出条件，不释放会随会话数永久泄漏
+func (t *wsTerminal) endSession() {
+	t.closeOnce.Do(func() { close(t.done) })
 }
 
 // Next 实现 remotecommand.TerminalSizeQueue：阻塞等待下一次 resize
 func (t *wsTerminal) Next() *remotecommand.TerminalSize {
-	size := <-t.sizeQueue
-	return &size
+	select {
+	case size := <-t.sizeQueue:
+		return &size
+	case <-t.done:
+		return nil
+	}
 }
 
 // Read 实现 io.Reader（exec stdin）：二进制帧透传；resize 文本帧转发至 sizeQueue

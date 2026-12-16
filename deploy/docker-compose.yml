@@ -265,6 +265,8 @@ services:
     container_name: unideploy-alertgw
     restart: unless-stopped
     environment:
+      # 共享令牌（可选）：配置后 AM webhook 需带 X-AlertGW-Token 头，空=网络隔离即裸跑
+      - ALERTGW_SHARED_TOKEN=${ALERTGW_SHARED_TOKEN:-}
       - ALERTGW_WECOM_WEBHOOK=${ALERTGW_WECOM_WEBHOOK:-}
       - ALERTGW_DINGTALK_WEBHOOK=${ALERTGW_DINGTALK_WEBHOOK:-}
       - ALERTGW_DINGTALK_SECRET=${ALERTGW_DINGTALK_SECRET:-}

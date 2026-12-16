@@ -137,8 +137,10 @@ func (s *TokenService) AuthenticateToken(ctx context.Context, raw string) (middl
 		return zero, errx.Unauthorized("Token 无效或已过期")
 	}
 	scopes := []string(token.Scopes)
-	if scopes == nil {
-		scopes = []string{}
+	if len(scopes) == 0 {
+		// scope 为空的 API Token 会在 TokenScopeGate 按「JWT 请求」放行成全权，
+		// fail-open 不可接受（仅可能来自历史数据/手工插库；服务层创建强制 ≥1 scope）
+		return zero, errx.Unauthorized("Token 无效或已过期")
 	}
 	return middleware.TokenPrincipal{
 		UserID:      user.ID,

@@ -351,7 +351,9 @@ type ExecuteRequest struct {
 
 // Execute 创建接管任务并异步执行。同步段完成扫描校验与 task/items 落库，
 // 返回后由后台 goroutine 逐项执行：反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建。
-func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, operator string) (*model.TakeoverTask, error) {
+// 生产环境仅 admin/ops 可执行：接管直写 GitOps 仓与 ArgoCD、绕过部署审批门禁，
+// developer（仅持有 deployments:create）放行会打开生产旁路（预览仍可用）
+func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, operator string, role string) (*model.TakeoverTask, error) {
 	// The Application is always created with manual sync. A request from an older
 	// frontend must not silently turn automated sync back on.
 	if req.Options.AutoSync {
@@ -363,6 +365,9 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	env, err := s.envRepo.FindByID(ctx, req.EnvID)
 	if err != nil {
 		return nil, err
+	}
+	if env.IsProduction && role != model.RoleAdmin && role != model.RoleOps {
+		return nil, errx.Forbidden("生产环境存量接管仅 admin/ops 可执行；developer 可使用预览确认影响面")
 	}
 	discovered, err := s.scan(ctx, req.EnvID)
 	if err != nil {

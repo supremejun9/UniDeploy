@@ -184,6 +184,8 @@ var sensitiveReadPrefixes = []string{
 	"/api/v1/users",
 	"/api/v1/roles",
 	"/api/v1/settings",
+	// LDAP 用户列表是顶层别名路由（router.go /ldap/users），与 settings 同级敏感
+	"/api/v1/ldap",
 	"/api/v1/audit-logs",
 	"/api/v1/credentials",
 	"/api/v1/tokens",

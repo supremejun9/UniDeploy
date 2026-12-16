@@ -10,7 +10,7 @@ import (
 func TestTakeoverRejectsLegacyAutomaticOptions(t *testing.T) {
 	svc := &TakeoverService{}
 	for _, options := range []ExecuteOptions{{AutoSync: true}, {CreateMR: true}} {
-		_, err := svc.Execute(context.Background(), ExecuteRequest{Options: options}, "admin")
+		_, err := svc.Execute(context.Background(), ExecuteRequest{Options: options}, "admin", model.RoleAdmin)
 		if err == nil {
 			t.Fatalf("legacy option must be rejected: %+v", options)
 		}

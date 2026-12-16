@@ -109,6 +109,12 @@ var auditRoutes = map[string]struct {
 	"POST /api/v1/takeover/tasks/:id/register-failed": {"takeover.register_failed", "takeover_task"},
 	"POST /api/v1/takeover/items/:itemID/register":    {"takeover.register", "takeover_item"},
 	"POST /api/v1/takeover/items/:itemID/sync":        {"takeover.sync", "takeover_item"},
+	// 接管清理确认：删除集群内存量 Deployment，不可逆动作必须留痕
+	"POST /api/v1/takeover/items/:itemID/confirm-cleanup": {"takeover.confirm_cleanup", "takeover_item"},
+	// ArgoCD 写入确认：跳过预览直写目标环境，改变集群实际状态
+	"POST /api/v1/deployments/:id/confirm-argo-write": {"deployment.confirm_argo_write", "deployment"},
+	// 平台运行参数（并发上限/审批窗口/构建超时/健康分权重）热更新，影响全平台行为
+	"PUT /api/v1/settings/platform": {"setting.update_platform", "setting"},
 	// 制品库：仓库生命周期与制品上传/删除
 	"POST /api/v1/artifact-repositories":               {"artifact_repository.create", "artifact_repository"},
 	"DELETE /api/v1/artifact-repositories/:id":         {"artifact_repository.delete", "artifact_repository"},

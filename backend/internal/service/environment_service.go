@@ -418,8 +418,9 @@ func (s *EnvironmentService) probeEnvironment(ctx context.Context, env *model.En
 	} else {
 		result.ArgoCD = ConnectionComponentResult{OK: true, Message: "连接成功", Version: info.Version}
 	}
+	// 双组件都通才算 healthy：ArgoCD 挂了部署链路不可用，只看 K8s 会假绿
 	status := "unhealthy"
-	if result.K8s.OK {
+	if result.K8s.OK && result.ArgoCD.OK {
 		status = "healthy"
 	}
 	return result, status

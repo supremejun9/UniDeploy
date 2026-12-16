@@ -415,6 +415,18 @@ func (r *ApplicationRepository) ListAllApplications(ctx context.Context) ([]mode
 	return apps, nil
 }
 
+// ListGitRepos 全量应用的源码仓库地址（GitLab 克隆凭证删除保护用；只取地址列，
+// 实例 host 匹配在 service 层做）
+func (r *ApplicationRepository) ListGitRepos(ctx context.Context) ([]string, error) {
+	var urls []string
+	err := r.db.WithContext(ctx).
+		Model(&model.Application{}).
+		Where("git_repo <> ''").
+		Distinct("git_repo").
+		Pluck("git_repo", &urls).Error
+	return urls, err
+}
+
 // CreateWithOwner reserves the unique application name before external initialization.
 // Git failures roll back both application and membership; retries reuse valid existing values.
 func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.Application, ownerID string, initialize func() error) error {

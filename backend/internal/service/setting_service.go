@@ -216,6 +216,36 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 	return s.GetNotificationSettings(ctx)
 }
 
+// RefreshNotificationSettings 多副本收敛：非保存副本周期读库热更新通知渠道
+// （保存副本保存即 Reload，其余副本经此感知；库中无配置行时保持当前值不回退 env）
+func (s *SettingService) RefreshNotificationSettings(ctx context.Context) {
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyNotifications)
+	if err != nil || setting == nil {
+		return
+	}
+	saved, err := s.loadNotificationSettings(ctx)
+	if err != nil {
+		return
+	}
+	s.notifier.Reload(notification.Build(notification.ChannelConfig{
+		Enabled:            saved.Enabled,
+		DingTalkWebhookURL: saved.DingTalkWebhookURL,
+		DingTalkSecret:     saved.DingTalkSecret,
+		FeishuWebhookURL:   saved.FeishuWebhookURL,
+		FeishuSecret:       saved.FeishuSecret,
+		WecomWebhookURL:    saved.WecomWebhookURL,
+	}))
+}
+
+// RefreshJenkinsSettings 多副本收敛：非保存副本周期读库热更新 Jenkins 客户端
+func (s *SettingService) RefreshJenkinsSettings(ctx context.Context) {
+	saved, err := s.loadJenkinsSettings(ctx)
+	if err != nil || saved == nil || saved.URL == "" {
+		return
+	}
+	s.jenkins.Update(saved.URL, saved.Username, saved.APIToken)
+}
+
 // LoadNotificationSettingsOnStartup 服务启动时从数据库加载通知配置（库中无配置时保持 env 初始值）
 func (s *SettingService) LoadNotificationSettingsOnStartup(ctx context.Context) error {
 	saved, err := s.loadNotificationSettings(ctx)
