@@ -154,6 +154,9 @@ func TestSSHProbeResources(t *testing.T) {
 		if secret == nil || string(secret.Data["password"]) != "s3cret" {
 			t.Fatalf("secret must carry password, got %v", secret.Data)
 		}
+		if job.Spec.Template.Spec.AutomountServiceAccountToken == nil || *job.Spec.Template.Spec.AutomountServiceAccountToken {
+			t.Fatal("ssh_probe Pod 应关闭 automountServiceAccountToken（与 native/job.go 同规则）")
+		}
 	})
 
 	t.Run("非法配置直接报错不产出资源", func(t *testing.T) {

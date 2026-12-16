@@ -109,6 +109,8 @@ func SSHProbeResources(name, namespace, image string, cfg model.JSONMap) (*batch
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					// 与 native/job.go 同规则：构建 Pod 不挂载 ServiceAccount Token
+					AutomountServiceAccountToken: newBoolPtr(false),
 					Volumes: []corev1.Volume{{
 						Name: "ssh-auth",
 						VolumeSource: corev1.VolumeSource{

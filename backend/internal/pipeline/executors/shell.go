@@ -181,6 +181,9 @@ func shellJobSpec(in shellJobInput) *batchv1.Job {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					// 与 native/job.go 同规则：构建 Pod 不挂载 ServiceAccount Token，
+					// 持 K8s API 凭据等于把权限放大到集群控制面
+					AutomountServiceAccountToken: newBoolPtr(false),
 					Containers: []corev1.Container{{
 						Name:    shellContainerName,
 						Image:   in.image,
@@ -203,3 +206,5 @@ func shellJobSpec(in shellJobInput) *batchv1.Job {
 }
 
 func newInt32(v int32) *int32 { return &v }
+
+func newBoolPtr(v bool) *bool { return &v }

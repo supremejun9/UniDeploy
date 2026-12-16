@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -92,6 +93,39 @@ func (s *ApplicationService) resolveDriftBackfillApp(ctx context.Context, env *m
 		}
 		if b.ArgoCDApplication == argoAppName || ArgoCDApplicationName(apps[i].Name, env.Name) == argoAppName {
 			return &apps[i], nil
+		}
+	}
+	// 毕业应用：takeover 已清空，部署源迁到 (应用×环境) 绑定表或主绑定 gitops——
+	// 同样是平台管辖的 values 通道，漂移归因/回填按同一 ArgoCD 应用名寻址
+	if s.gitopsBindings != nil {
+		rows, err := s.gitopsBindings.FindByEnvironment(ctx, env.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			app, err := s.apps.FindByID(ctx, row.ApplicationID)
+			if err != nil {
+				if errors.Is(err, model.ErrApplicationNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			if row.ArgoCDApplication == argoAppName || ArgoCDApplicationName(app.Name, env.Name) == argoAppName {
+				return app, nil
+			}
+		}
+	}
+	mains, err := s.apps.FindGitOpsByEnvironment(ctx, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range mains {
+		g := mains[i].GitOps
+		if g == nil {
+			continue
+		}
+		if g.ArgoCDApplication == argoAppName || ArgoCDApplicationName(mains[i].Name, env.Name) == argoAppName {
+			return &mains[i], nil
 		}
 	}
 	return nil, nil

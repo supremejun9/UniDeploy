@@ -338,13 +338,19 @@ func ResolveDBSSLMode(explicit string, release bool) string {
 }
 
 // ValidateNotifyWebhookURLs 通知机器人回调必须 https：
-// Webhook URL 携带 access_token/secret 凭证，明文 http 会把凭证暴露在传输路径
+// Webhook URL 携带 access_token/secret 凭证，明文 http 会把凭证暴露在传输路径。
+// 两类值不算违规：通知关闭（provider=none）时 URL 不会被使用；未替换的清单
+// 占位值（<placeholder-*> 等）按未配置处理——否则 k8s secrets.yaml 原样 apply
+// 的生产清单会因自带占位 URL 在 release 模式启动即崩
 func ValidateNotifyWebhookURLs(cfg *Config) error {
+	if cfg.Notify.Provider == "none" {
+		return nil
+	}
 	for _, item := range []struct{ label, value string }{
 		{"DINGTALK_WEBHOOK_URL", cfg.Notify.DingTalkWebhookURL},
 		{"FEISHU_WEBHOOK_URL", cfg.Notify.FeishuWebhookURL},
 	} {
-		if strings.TrimSpace(item.value) == "" {
+		if strings.TrimSpace(item.value) == "" || looksLikePlaceholder(item.value) {
 			continue
 		}
 		if !strings.HasPrefix(item.value, "https://") {

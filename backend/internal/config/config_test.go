@@ -157,6 +157,38 @@ func TestValidateNotifyWebhookURLs(t *testing.T) {
 			t.Fatalf("未配置 webhook 不应报错: %v", err)
 		}
 	})
+	t.Run("通知关闭时占位 URL 放行", func(t *testing.T) {
+		// k8s secrets.yaml 原样 apply：provider=none + 占位 webhook，release 启动不得被阻断
+		cfg := &Config{Notify: NotifyConfig{
+			Provider:           "none",
+			DingTalkWebhookURL: "<placeholder-dingtalk-webhook-url>",
+			DingTalkSecret:     "<placeholder-dingtalk-secret>",
+			FeishuWebhookURL:   "<placeholder-feishu-webhook-url>",
+			FeishuSecret:       "<placeholder-feishu-secret>",
+		}}
+		if err := ValidateNotifyWebhookURLs(cfg); err != nil {
+			t.Fatalf("provider=none 的占位 webhook 不应阻断启动: %v", err)
+		}
+	})
+	t.Run("占位值按未配置跳过（provider 开启）", func(t *testing.T) {
+		cfg := &Config{Notify: NotifyConfig{
+			Provider:           "dingtalk",
+			DingTalkWebhookURL: "<placeholder-dingtalk-webhook-url>",
+			FeishuWebhookURL:   "<placeholder-feishu-webhook-url>",
+		}}
+		if err := ValidateNotifyWebhookURLs(cfg); err != nil {
+			t.Fatalf("占位 webhook 应按未配置跳过: %v", err)
+		}
+	})
+	t.Run("通知开启时真实 http 仍拒绝", func(t *testing.T) {
+		cfg := &Config{Notify: NotifyConfig{
+			Provider:           "dingtalk",
+			DingTalkWebhookURL: "http://oapi.dingtalk.com/robot/send?access_token=abc",
+		}}
+		if err := ValidateNotifyWebhookURLs(cfg); err == nil {
+			t.Fatal("通知开启时明文 http webhook 仍应被拒绝")
+		}
+	})
 }
 
 // SECRET_ENCRYPT_KEY 校验：release 缺失拒绝启动（防环境密钥明文落库）；

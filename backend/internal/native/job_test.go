@@ -302,6 +302,8 @@ func TestBuildJobSpecValidation(t *testing.T) {
 		{"缺RegistrySecret", func(i *BuildInput) { i.RegistrySecretName = "" }},
 		{"缺ImageRef", func(i *BuildInput) { i.ImageRef = "" }},
 		{"缺DockerfilePath", func(i *BuildInput) { i.DockerfilePath = " " }},
+		{"DockerfilePath越界", func(i *BuildInput) { i.DockerfilePath = "../../etc/Dockerfile" }},
+		{"ContextDir越界", func(i *BuildInput) { i.ContextDir = "../host-secrets" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

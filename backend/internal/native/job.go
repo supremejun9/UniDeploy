@@ -243,6 +243,10 @@ func validateInput(in BuildInput) error {
 		return fmt.Errorf("ImageRef 不能为空")
 	case strings.TrimSpace(in.DockerfilePath) == "" && strings.TrimSpace(in.DockerfileInline) == "":
 		return fmt.Errorf("DockerfilePath 与 DockerfileInline 必须配置其一（仓库内文件或平台托管内容）")
+	case hasDotDotSegment(in.DockerfilePath):
+		return fmt.Errorf("DockerfilePath 不允许 .. 路径段（防止逃出工作区挂载）: %s", in.DockerfilePath)
+	case hasDotDotSegment(in.ContextDir):
+		return fmt.Errorf("ContextDir 不允许 .. 路径段（防止逃出工作区挂载）: %s", in.ContextDir)
 	case in.BaseImage != "" && (strings.TrimSpace(in.BaseImage) != in.BaseImage || strings.ContainsAny(in.BaseImage, " \t\n\"'")):
 		return fmt.Errorf("BaseImage 非法（镜像引用不允许空白或引号）: %s", in.BaseImage)
 	case in.RuntimeBaseImage != "" && (strings.TrimSpace(in.RuntimeBaseImage) != in.RuntimeBaseImage || strings.ContainsAny(in.RuntimeBaseImage, " \t\n\"'")):
@@ -490,6 +494,18 @@ func normalizeSubDir(dir string) string {
 		return ""
 	}
 	return "/" + dir
+}
+
+// hasDotDotSegment 路径含 ".." 段即拒绝：normalizeSubDir 的 Clean 会把越界 ".."
+// 折叠回挂载根（ContextDir 实际不可逃逸），但 DockerfilePath 经 path.Dir+Join
+// 直拼，"../.." 形态可指向工作区挂载外的容器路径——入口统一拒绝而非依赖下游
+func hasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func int32Ptr(v int32) *int32 { return &v }

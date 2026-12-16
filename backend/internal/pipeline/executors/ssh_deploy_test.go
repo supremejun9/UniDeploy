@@ -301,6 +301,9 @@ func TestSSHDeployExecutorPasswordSecretContent(t *testing.T) {
 	if job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != sshJobDeadline {
 		t.Errorf("Job 应带超时兜底, got %v", job.Spec.ActiveDeadlineSeconds)
 	}
+	if job.Spec.Template.Spec.AutomountServiceAccountToken == nil || *job.Spec.Template.Spec.AutomountServiceAccountToken {
+		t.Error("ssh_deploy Pod 应关闭 automountServiceAccountToken（与 native/job.go 同规则）")
+	}
 }
 
 func TestSSHDeployExecutorPrivateKeyContent(t *testing.T) {
