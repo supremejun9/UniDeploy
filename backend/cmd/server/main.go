@@ -312,6 +312,9 @@ func main() {
 		logger.L.Warn("GITOPS_RETRY_MAX 配置非法（<=0），回退默认 5 次冲突重试")
 	}
 	appSvc.SetGitOpsLocker(gitOpsLocker)
+	// 漂移回填/归因的归属闸（P0 越权封堵）：按 环境名+ArgoCD 应用名 寻址的接口
+	// 必须经应用成员判定
+	appSvc.SetMemberGate(memberSvc)
 	appSvc.SetGitOpsWriterPolicy(gitops.WriterPolicy{MaxAttempts: cfg.GitOps.RetryMax, LockBudget: budget})
 
 	gitlabRepoRepo := repository.NewGitLabRepoRepository(db)
@@ -485,54 +488,6 @@ func main() {
 		metrics.SetRedisUp(true)
 	}
 
-	if cfg.Leader.Namespace != "" && cfg.Leader.Mode != "off" {
-		// 多副本（R08）：K8s Lease 选主（lease unideploy-backend-leader@POD_NAMESPACE，
-		// 15s/10s/2s，主动退出即释放）；仅 leader 执行后台任务，非 leader 副本
-		// 正常服务 HTTP/WS。非 K8s 形态（compose/本地）POD_NAMESPACE 为空，
-		// 走 else 分支单实例直跑，行为向后兼容
-		k8sClient, err := newKubernetesClient()
-		if err != nil {
-			logger.L.Fatal("构建 K8s 客户端失败（LEADER_ELECTION 需要）", zap.Error(err))
-		}
-		identity, identityErr := os.Hostname()
-		if identityErr != nil || identity == "" {
-			identity = "unideploy-backend-" + cfg.Server.Port
-		}
-		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
-		// SSE 跨副本桥（批次 3.4）：事件到达任一副本 hub 后广播至全部副本，
-		// 连非 leader 副本的 SSE 客户端实时可收；Redis 未配置/不可用时退化为
-		// 现行为（leader-only 推送 + 前端 60s 兜底轮询）。装配须先于选主启动
-		// （SetPublisher 写对 leader 分发 goroutine 的 OnEvent 读先行可见）
-		if redisClient != nil {
-			sseBridge := eventbus.NewRedisSSEBridge(sseHub, redisClient, identity)
-			sseHub.SetPublisher(sseBridge.Publish)
-			safego.Go("sse.redisBridge", func() { sseBridge.Start(rootCtx) })
-		}
-		// 轮询收敛（D8）：仅 leader 副本本地拉起部署轮询；onStarted/onStopped
-		// 先翻转 State 再执行任务启停，保证 RecoverActiveDeployments 执行时
-		// gate 已放行、失主副本在 DrainPollers 前已拒绝新拉起
-		state := &leader.State{}
-		deploySvc.SetPollingGate(state.IsLeader)
-		safego.Go("leader.election", func() {
-			leader.Run(rootCtx, lock, leader.Options{
-				Namespace: cfg.Leader.Namespace,
-				Identity:  identity,
-			},
-				func(leaderCtx context.Context) {
-					state.Set(true)
-					startTasks(leaderCtx)
-				},
-				func() {
-					state.Set(false)
-					drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
-					stopTasks(drainCtx)
-					drainCancel()
-				})
-		})
-	} else {
-		startTasks(rootCtx)
-	}
-
 	ctx := context.Background()
 	// 启动时优先加载库中的通知配置（覆盖 env 初始值）
 	if err := settingSvc.LoadNotificationSettingsOnStartup(ctx); err != nil {
@@ -641,7 +596,7 @@ func main() {
 		Dashboard:        dashboard.NewHandler(dashboardSvc),
 		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:             handler.NewRoleHandler(roleSvc),
+		Role:             handler.NewRoleHandler(roleSvc, permSvc),
 		LDAP:             handler.NewLDAPHandler(ldapSvc),
 		Artifact:         handler.NewArtifactHandler(artifactSvc),
 		Credential:       handler.NewCredentialHandler(credentialSvc),
@@ -662,6 +617,58 @@ func main() {
 		TokenAuth:        tokenSvc,
 		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),
 	}, jwtMgr)
+
+	// 选主与后台任务启动（P0-17 顺序修复）：必须在 DB 配置加载（通知/Jenkins/
+	// 平台参数）与全部 Set* 依赖注入（TakeoverGraduator/MemberGate 等）完成之后，
+	// 否则启动期恢复会在依赖就绪前跑——毕业/通知丢失且存在注入竞态。
+	// HTTP 尚未 Listen，此窗口内无请求到达，顺序移动无行为影响
+	if cfg.Leader.Namespace != "" && cfg.Leader.Mode != "off" {
+		// 多副本（R08）：K8s Lease 选主（lease unideploy-backend-leader@POD_NAMESPACE，
+		// 15s/10s/2s，主动退出即释放）；仅 leader 执行后台任务，非 leader 副本
+		// 正常服务 HTTP/WS。非 K8s 形态（compose/本地）POD_NAMESPACE 为空，
+		// 走 else 分支单实例直跑，行为向后兼容
+		k8sClient, err := newKubernetesClient()
+		if err != nil {
+			logger.L.Fatal("构建 K8s 客户端失败（LEADER_ELECTION 需要）", zap.Error(err))
+		}
+		identity, identityErr := os.Hostname()
+		if identityErr != nil || identity == "" {
+			identity = "unideploy-backend-" + cfg.Server.Port
+		}
+		lock := leader.NewLeaseLock(k8sClient, cfg.Leader.Namespace, identity)
+		// SSE 跨副本桥（批次 3.4）：事件到达任一副本 hub 后广播至全部副本，
+		// 连非 leader 副本的 SSE 客户端实时可收；Redis 未配置/不可用时退化为
+		// 现行为（leader-only 推送 + 前端 60s 兜底轮询）。装配须先于选主启动
+		// （SetPublisher 写对 leader 分发 goroutine 的 OnEvent 读先行可见）
+		if redisClient != nil {
+			sseBridge := eventbus.NewRedisSSEBridge(sseHub, redisClient, identity)
+			sseHub.SetPublisher(sseBridge.Publish)
+			safego.Go("sse.redisBridge", func() { sseBridge.Start(rootCtx) })
+		}
+		// 轮询收敛（D8）：仅 leader 副本本地拉起部署轮询；onStarted/onStopped
+		// 先翻转 State 再执行任务启停，保证 RecoverActiveDeployments 执行时
+		// gate 已放行、失主副本在 DrainPollers 前已拒绝新拉起
+		state := &leader.State{}
+		deploySvc.SetPollingGate(state.IsLeader)
+		safego.Go("leader.election", func() {
+			leader.Run(rootCtx, lock, leader.Options{
+				Namespace: cfg.Leader.Namespace,
+				Identity:  identity,
+			},
+				func(leaderCtx context.Context) {
+					state.Set(true)
+					startTasks(leaderCtx)
+				},
+				func() {
+					state.Set(false)
+					drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					stopTasks(drainCtx)
+					drainCancel()
+				})
+		})
+	} else {
+		startTasks(rootCtx)
+	}
 
 	connTracker := graceful.NewConnTracker()
 	srv := &http.Server{

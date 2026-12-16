@@ -255,7 +255,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 		Dashboard:        dashboard.NewHandler(dashboardSvc),
 		Approval:         handler.NewApprovalHandler(approvalSvc, memberSvc),
 		Setting:          handler.NewSettingHandler(settingSvc, ldapSvc),
-		Role:             handler.NewRoleHandler(roleSvc),
+		Role:             handler.NewRoleHandler(roleSvc, permSvc),
 		LDAP:             handler.NewLDAPHandler(ldapSvc),
 		Artifact:         handler.NewArtifactHandler(artifactSvc),
 		Credential:       handler.NewCredentialHandler(credentialSvc),

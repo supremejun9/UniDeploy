@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -727,16 +728,21 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 }
 
 // buildVariables 合并变量（生产就绪第 19d 项，优先级从低到高）：
-// 全局变量 < 触发参数（两者在 run 创建时已合并进 baseVars）< 直接上游 outputs。
+// 全局变量 < 触发参数（两者在 run 创建时已合并进 baseVars）< 全部上游（传递闭包）产出。
+// 闭包口径与保存期 ${VAR} 静态校验（collectVarWarnings 的上游可达闭包）一致：
+// build → approval → deploy 这类中间插入节点的链路，下游同样能透传 IMAGE_REF。
 // 并行上游产出同名键且值不同时显式失败，而不是按依赖顺序静默择一——
 // 后者会让下游拿到不可预期的值且无法追溯来源
 func (s *scheduler) buildVariables(node *model.PipelineNode) (map[string]string, error) {
 	vars := make(map[string]string, len(s.baseVars))
 	maps.Copy(vars, s.baseVars)
+	ancestors := ancestorNames(s.graph, node.NodeName)
+	// 排序保证多上游同名产出时冲突判定的确定性（冲突消息与命中方可复现）
+	sort.Strings(ancestors)
 	producer := map[string]string{}
 	var conflict error
 	s.mu.Lock()
-	for _, dep := range node.DependsOn {
+	for _, dep := range ancestors {
 		for k, v := range s.outputs[dep] {
 			val := fmt.Sprintf("%v", v)
 			if prev, ok := producer[k]; ok {
@@ -758,6 +764,35 @@ func (s *scheduler) buildVariables(node *model.PipelineNode) (map[string]string,
 		return nil, conflict
 	}
 	return vars, nil
+}
+
+// ancestorNames 返回 nodeName 的全部上游（传递闭包，含间接前驱，不含自身）；
+// graph 在运行定义冻结后不可变，无需加锁
+func ancestorNames(g *Graph, nodeName string) []string {
+	if g == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var walk func(name string)
+	walk = func(name string) {
+		n, ok := g.Node(name)
+		if !ok {
+			return
+		}
+		for _, dep := range n.DependsOn {
+			if _, done := seen[dep]; done {
+				continue
+			}
+			seen[dep] = struct{}{}
+			walk(dep)
+		}
+	}
+	walk(nodeName)
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	return out
 }
 
 // logFlushLines 节点日志缓冲阈值：达到即刷盘一次（终态强制刷盘另计）。

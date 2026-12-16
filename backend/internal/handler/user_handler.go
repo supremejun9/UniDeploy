@@ -18,6 +18,21 @@ func NewUserHandler(svc *service.UserService, roles *service.RoleService) *UserH
 	return &UserHandler{svc: svc, roles: roles}
 }
 
+// ensureAdminGrantAllowed 角色天花板：admin 是最高角色，仅 admin 可以把 admin
+// 授予他人（含邀请时直接发 admin、改角色、批量多角色），防止仅持 users:manage
+// 的自定义角色借初始密码或角色变更垂直提权
+func ensureAdminGrantAllowed(c *gin.Context, roles ...string) error {
+	if middleware.GetUser(c).Role == model.RoleAdmin {
+		return nil
+	}
+	for _, r := range roles {
+		if r == model.RoleAdmin {
+			return errx.Forbidden("角色天花板：仅 admin 可以授予 admin 角色")
+		}
+	}
+	return nil
+}
+
 // List
 //
 //	@Summary		用户列表
@@ -85,6 +100,10 @@ func (h *UserHandler) Invite(c *gin.Context) {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
 		return
 	}
+	if err := ensureAdminGrantAllowed(c, req.Role); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	user, initialPassword, err := h.svc.Invite(c.Request.Context(), req.Username, req.Email, req.Role)
 	if err != nil {
 		response.Fail(c, err)
@@ -116,6 +135,10 @@ func (h *UserHandler) UpdateRole(c *gin.Context) {
 	var req UpdateRoleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if err := ensureAdminGrantAllowed(c, req.Role); err != nil {
+		response.Fail(c, err)
 		return
 	}
 	user := middleware.GetUser(c)
@@ -170,6 +193,10 @@ func (h *UserHandler) SetRoles(c *gin.Context) {
 	var req SetRolesRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if err := ensureAdminGrantAllowed(c, req.Roles...); err != nil {
+		response.Fail(c, err)
 		return
 	}
 	user := middleware.GetUser(c)

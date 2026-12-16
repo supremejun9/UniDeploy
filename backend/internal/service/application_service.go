@@ -65,6 +65,8 @@ type ApplicationService struct {
 	// members 应用成员归属表（R01）：应用创建者自动写入 owner；
 	// 仅用于创建时的归属初始化，归属判定统一走 ApplicationMemberService
 	members *repository.ApplicationMemberRepository
+	// memberGate 应用成员归属闸（SetMemberGate 装配）：漂移回填/归因的归属校验
+	memberGate *ApplicationMemberService
 	argo    ArgoCDClientFactory
 	// gitOpsLocker GitOps 并发锁（可选装配）：values 编辑与初始化写入的
 	// 读-提交串行化。多副本部署必须装配 Redis 锁（gitops.NewLocker），
@@ -144,6 +146,12 @@ func (s *ApplicationService) SetTakeoverRepository(takeovers *repository.Takeove
 // SetPlatformEvents 装配平台事件总线（main.go 可选装配，毕业审计留痕依赖）
 func (s *ApplicationService) SetPlatformEvents(events *repository.PlatformEventRepository) {
 	s.events = events
+}
+
+// SetMemberGate 装配应用成员归属闸（main.go 装配）：漂移回填/归因按
+// 环境名+ArgoCD 应用名寻址，必须经成员归属判定才能触达 values 通道
+func (s *ApplicationService) SetMemberGate(g *ApplicationMemberService) {
+	s.memberGate = g
 }
 
 type CreateApplicationInput struct {

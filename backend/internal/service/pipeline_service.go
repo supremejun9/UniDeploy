@@ -853,6 +853,10 @@ func (s *PipelineService) HandleCICallback(ctx context.Context, pipelineID strin
 		}
 		return false, err
 	}
+	// DAG 运行的状态推进由引擎租约独占，外部 CI 回调不允许越租约改写终态
+	if run.Provider == model.PipelineProviderDAG {
+		return false, errx.Validation("DAG 流水线不接受外部 CI 回调，状态由编排引擎推进")
+	}
 	if imageTag != "" {
 		if err := s.pipelines.MergeRunParams(ctx, run.ID, map[string]string{"IMAGE_TAG": imageTag}); err != nil {
 			return false, err
@@ -868,12 +872,13 @@ func (s *PipelineService) HandleCICallback(ctx context.Context, pipelineID strin
 	}
 	// 状态映射统一走 NormalizeCIStatus（Provider 大写与回调小写两套命名收拢）；
 	// 未知状态维持 400 拒绝，不静默吞掉
-	switch NormalizeCIStatus(status) {
+	normalized := NormalizeCIStatus(status)
+	switch normalized {
 	case model.PipelineRunStatusRunning:
 		return s.pipelines.UpdateRunStatusIfActive(ctx, run.ID, model.PipelineRunStatusRunning, nil, nil, nil)
 	case model.PipelineRunStatusSuccess, model.PipelineRunStatusFailed, model.PipelineRunStatusAborted:
 		// buildID 为 nil：不触发 finishRun 内的引擎日志快照回拉（回调已自带日志）
-		return s.finishRun(ctx, run.ID, status, nil, nil)
+		return s.finishRun(ctx, run.ID, normalized, nil, nil)
 	default:
 		return false, errx.Validation("不支持的构建状态: " + status)
 	}

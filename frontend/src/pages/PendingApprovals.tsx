@@ -224,27 +224,35 @@ function ApprovalDrawer({
       footer={
         <Space style={{ float: 'right' }}>
           <Button onClick={onClose}>关闭</Button>
-          {canApprove ? (
-            <Button type="primary" icon={<CheckOutlined />} onClick={() => onDecide('approve')}>
-              批准
-            </Button>
+          {record.status === 'pending_approval' ? (
+            <>
+              {canApprove ? (
+                <Button type="primary" icon={<CheckOutlined />} onClick={() => onDecide('approve')}>
+                  批准
+                </Button>
+              ) : (
+                <DisabledWithReason reason="当前账号无审批权限（approvals:approve），请联系管理员">
+                  <Button type="primary" icon={<CheckOutlined />} disabled>
+                    批准
+                  </Button>
+                </DisabledWithReason>
+              )}
+              {canReject ? (
+                <Button danger icon={<CloseOutlined />} onClick={() => onDecide('reject')}>
+                  拒绝
+                </Button>
+              ) : (
+                <DisabledWithReason reason="当前账号无审批权限（approvals:reject），请联系管理员">
+                  <Button danger icon={<CloseOutlined />} disabled>
+                    拒绝
+                  </Button>
+                </DisabledWithReason>
+              )}
+            </>
           ) : (
-            <DisabledWithReason reason="当前账号无审批权限（approvals:approve），请联系管理员">
-              <Button type="primary" icon={<CheckOutlined />} disabled>
-                批准
-              </Button>
-            </DisabledWithReason>
-          )}
-          {canReject ? (
-            <Button danger icon={<CloseOutlined />} onClick={() => onDecide('reject')}>
-              拒绝
-            </Button>
-          ) : (
-            <DisabledWithReason reason="当前账号无审批权限（approvals:reject），请联系管理员">
-              <Button danger icon={<CloseOutlined />} disabled>
-                拒绝
-              </Button>
-            </DisabledWithReason>
+            <StatusPill tone={record.status === 'approved' ? 'success' : 'error'}>
+              {record.status === 'approved' ? '已通过' : '已拒绝'}
+            </StatusPill>
           )}
         </Space>
       }

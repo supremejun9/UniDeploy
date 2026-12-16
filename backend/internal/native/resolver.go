@@ -10,6 +10,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/model"
 )
 
@@ -118,7 +119,11 @@ func (r *Resolver) Client(ctx context.Context, locator string) (*Client, string,
 }
 
 func clientsetFromKubeconfig(kubeconfig []byte) (kubernetes.Interface, error) {
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	clean, err := k8s.SanitizeKubeconfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	config, err := clientcmd.RESTConfigFromKubeConfig(clean)
 	if err != nil {
 		return nil, err
 	}

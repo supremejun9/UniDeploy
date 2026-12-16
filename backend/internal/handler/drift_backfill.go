@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/unideploy/unideploy/internal/middleware"
-	_ "github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -32,7 +32,7 @@ func (h *ApplicationHandler) PreviewDriftBackfill(c *gin.Context) {
 		response.Fail(c, errx.Validation("请求参数无效"))
 		return
 	}
-	out, err := h.svc.DriftBackfillPreview(c.Request.Context(), in)
+	out, err := h.svc.DriftBackfillPreview(c.Request.Context(), in, middleware.GetUser(c).ID, middleware.GetUser(c).Role == model.RoleAdmin)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -59,7 +59,8 @@ func (h *ApplicationHandler) CommitDriftBackfill(c *gin.Context) {
 		response.Fail(c, errx.Validation("请求参数无效或内容过大"))
 		return
 	}
-	commit, err := h.svc.DriftBackfillCommit(c.Request.Context(), in, middleware.GetUser(c).Username)
+	user := middleware.GetUser(c)
+	commit, err := h.svc.DriftBackfillCommit(c.Request.Context(), in, user.Username, user.ID, user.Role == model.RoleAdmin)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -86,7 +87,7 @@ func (h *ApplicationHandler) GetDriftAttribution(c *gin.Context) {
 		response.Fail(c, errx.Validation("environment 与 application 必填"))
 		return
 	}
-	out, err := h.svc.DriftAttribution(c.Request.Context(), environment, application)
+	out, err := h.svc.DriftAttribution(c.Request.Context(), environment, application, middleware.GetUser(c).ID, middleware.GetUser(c).Role == model.RoleAdmin)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -108,6 +109,10 @@ func (h *ApplicationHandler) GetDriftAttribution(c *gin.Context) {
 //	@Failure		401		{object}	response.ErrorEnvelope	"未认证"
 //	@Router			/api/v1/applications/{id}/takeover/ignore-fields [put]
 func (h *ApplicationHandler) PutTakeoverIgnoreFields(c *gin.Context) {
+	// 归属校验：免管字段改写他人应用等同篡改其 GitOps 漂移治理策略
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 	var in service.TakeoverIgnoreFieldsRequest
 	if err := c.ShouldBindJSON(&in); err != nil {

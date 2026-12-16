@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // ClientsetCache 按 env.ID 缓存 K8s clientset，避免每次操作重建连接。
@@ -58,7 +57,7 @@ func (c *ClientsetCache) Get(envID string, kubeconfig []byte) (kubernetes.Interf
 			delete(c.entries, id)
 		}
 	}
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	config, err := RESTConfigFromCleanKubeconfig(kubeconfig)
 	if err != nil {
 		return nil, err
 	}

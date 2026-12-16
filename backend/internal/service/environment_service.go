@@ -490,15 +490,24 @@ func decodeKubeconfig(input string) (string, error) {
 	if cleaned == "" {
 		return "", errx.Validation("kubeconfig 不能为空")
 	}
+	var candidate string
 	if strings.Contains(cleaned, "apiVersion:") {
-		return cleaned, nil
+		candidate = cleaned
+	} else {
+		compact := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(cleaned)
+		if data, err := base64.StdEncoding.DecodeString(compact); err == nil {
+			candidate = string(data)
+		} else if data, err := base64.RawStdEncoding.DecodeString(compact); err == nil {
+			candidate = string(data)
+		} else {
+			return "", errx.Validation("kubeconfig 必须为合法的 base64 内容（或直接粘贴 kubeconfig YAML）")
+		}
 	}
-	compact := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(cleaned)
-	if data, err := base64.StdEncoding.DecodeString(compact); err == nil {
-		return string(data), nil
+	// 入库即清洗（P0 安全封堵）：剥离 exec/tokenFile/证书文件路径等本地执行面，
+	// 仅保留内联凭证；使用侧 k8s.RESTConfigFromCleanKubeconfig 再兜底一次
+	sanitized, err := k8s.SanitizeKubeconfig([]byte(candidate))
+	if err != nil {
+		return "", errx.Validation("kubeconfig 无法解析: " + err.Error())
 	}
-	if data, err := base64.RawStdEncoding.DecodeString(compact); err == nil {
-		return string(data), nil
-	}
-	return "", errx.Validation("kubeconfig 必须为合法的 base64 内容（或直接粘贴 kubeconfig YAML）")
+	return string(sanitized), nil
 }

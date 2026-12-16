@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/yaml"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
@@ -99,7 +99,7 @@ func (s *ApplicationService) resolveDriftBackfillApp(ctx context.Context, env *m
 
 // computeDriftBackfillPlan 解析目标 → 读 live → 反推 values → 读仓库 → 渲染校验。
 // 管辖/无变化/阻断/缺 live 都以 plan.status 表达，不作为错误上抛（前端按状态渲染）
-func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in DriftBackfillRequest) (*driftBackfillPlan, error) {
+func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in DriftBackfillRequest, userID string, isAdmin bool) (*driftBackfillPlan, error) {
 	plan := &driftBackfillPlan{}
 	env, err := s.envs.FindByName(ctx, in.Environment)
 	if err != nil {
@@ -119,6 +119,13 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 		return plan, nil
 	}
 	plan.app = app
+	// 归属校验（P0 越权封堵）：漂移接口按 环境名+ArgoCD 应用名 寻址，
+	// 未经应用成员判定任何人都能预览/提交他人应用的 values
+	if s.memberGate != nil {
+		if err := s.memberGate.RequireVisible(ctx, app.ID, userID, isAdmin); err != nil {
+			return nil, err
+		}
+	}
 	t, err := s.valuesTargetForEnv(ctx, app.ID, env.ID)
 	if err != nil {
 		return nil, err
@@ -191,8 +198,8 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 
 // DriftBackfillPreview 漂移回填预览：以集群 live 反推目标 values 并与仓库 diff，
 // 附管辖/渲染护栏结论，不写入任何目标（Git/ArgoCD/K8s 均只读）
-func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftBackfillRequest) (*DriftBackfillPreview, error) {
-	plan, err := s.computeDriftBackfillPlan(ctx, in)
+func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftBackfillRequest, userID string, isAdmin bool) (*DriftBackfillPreview, error) {
+	plan, err := s.computeDriftBackfillPlan(ctx, in, userID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -228,8 +235,8 @@ func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftB
 
 // DriftBackfillCommit 漂移回填提交：重算目标 values（含集群再变化校验），
 // 走与在线编辑同款的 审批门禁 → 应用写互斥 → 仓库锁 → 乐观锁 提交链
-func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBackfillRequest, operator string) (string, error) {
-	plan, err := s.computeDriftBackfillPlan(ctx, in)
+func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBackfillRequest, operator string, userID string, isAdmin bool) (string, error) {
+	plan, err := s.computeDriftBackfillPlan(ctx, in, userID, isAdmin)
 	if err != nil {
 		return "", err
 	}

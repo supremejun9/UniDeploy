@@ -559,6 +559,14 @@ func (s *AuthService) BindOAuthIdentity(ctx context.Context, userID, subject, op
 		}
 		return nil, err
 	}
+	// 权限天花板：目标是 admin 账号时要求操作者自身是 admin，
+	// 防止仅持 users:manage 的自定义角色借 SSO 绑定接管管理员账号
+	if user.Role == model.RoleAdmin {
+		op, ferr := s.users.FindByUsername(ctx, operator)
+		if ferr != nil || op.Role != model.RoleAdmin {
+			return nil, errx.Forbidden("仅 admin 可以绑定 admin 账号的 SSO 身份")
+		}
+	}
 	ident := &model.UserIdentity{UserID: user.ID, Issuer: issuer, Subject: subject}
 	if err := s.users.CreateIdentity(ctx, ident); err != nil {
 		switch {

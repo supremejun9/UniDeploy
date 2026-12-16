@@ -289,20 +289,20 @@ export default function MainLayout() {
   const detailAppId = /^\/applications\/([^/]+)$/.exec(location.pathname)?.[1]
   // 构建详情页面包屑（B3）：发布记录 / 构建详情，与其它模块「列表 / 详情」结构一致
   const buildDetailId = /^\/builds\/([^/]+)$/.exec(location.pathname)?.[1]
-  const detailAppName = useQuery({
+  const detailAppQuery = useQuery({
     queryKey: ['application', detailAppId],
     queryFn: () => getApplication(detailAppId!),
     enabled: !!detailAppId,
     staleTime: 30_000,
   })
-  const { data: detailAppData, isLoading: isLoadingDetail } = detailAppName
+  const { data: detailAppData, isLoading: isLoadingDetail } = detailAppQuery
 
   // 应用详情标题跟随具体应用名（B7）：详情数据到达后覆盖路由级「应用管理」
   useEffect(() => {
-    if (detailAppId && detailAppName) {
-      document.title = `${detailAppName} · UniDeploy`
+    if (detailAppId && detailAppData) {
+      document.title = `${detailAppData.name} · UniDeploy`
     }
-  }, [detailAppId, detailAppName])
+  }, [detailAppId, detailAppData])
 
   // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
   const menuCtx: MenuContext = { user, permissions }

@@ -192,13 +192,13 @@ func (r *PipelineRepository) initRunNodesFromDefs(ctx context.Context, run *mode
 			return err
 		}
 		// 参数冻结与快照初始化同事务提交：pipeline.variables 打底、触发参数覆盖
-		for k, v := range current.Parameters {
-			frozen[k] = v
-		}
 		if run.Pipeline != nil {
 			for k, v := range run.Pipeline.Variables {
 				frozen[k] = fmt.Sprintf("%v", v)
 			}
+		}
+		for k, v := range current.Parameters {
+			frozen[k] = v
 		}
 		if err := tx.Model(&model.PipelineRun{}).
 			Where("id = ?", run.ID).

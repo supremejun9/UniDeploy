@@ -643,6 +643,35 @@ func TestEngineVariablesCarryOutputs(t *testing.T) {
 	}
 }
 
+// ---------- P0-6：跨节点变量透传（传递闭包口径） ----------
+// 中间插入无产出节点（如 approval/shell）后，下游仍应能拿到间接前驱的产出——
+// 与保存期静态校验的上游可达闭包口径一致，否则保存通过运行必败
+func TestEngineVariablesCarryOutputsThroughIntermediateNode(t *testing.T) {
+	defs := []*model.PipelineNode{
+		def("build", "shell"),
+		def("approval", "shell", "build"),
+		def("deploy", "shell", "approval"),
+	}
+	var gotRef string
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"build": func(_ context.Context, tc *TaskContext) error {
+			tc.ReportOutput("IMAGE_REF", "harbor.local/dist/app:v9")
+			return nil
+		},
+		"approval": func(_ context.Context, _ *TaskContext) error { return nil },
+		"deploy": func(_ context.Context, tc *TaskContext) error {
+			gotRef = tc.Variables["IMAGE_REF"]
+			return nil
+		},
+	})
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if gotRef != "harbor.local/dist/app:v9" {
+		t.Errorf("隔一个中间节点后 Variables[IMAGE_REF] = %q, want 间接前驱产出值", gotRef)
+	}
+}
+
 // ---------- 19d：并行上游同名产出冲突 ----------
 // 同名键同值可合并；不同值必须显式失败并指明冲突节点，不得按依赖顺序静默择一
 func TestEngineVariablesParallelConflict(t *testing.T) {
