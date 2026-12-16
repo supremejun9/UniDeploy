@@ -87,7 +87,7 @@ const openConfirmModal = async () => {
   renderPage()
   await openRowSelect()
   // multiple Select：加选「运维」→ 新角色集 ['developer','ops']
-  fireEvent.click(await screen.findByText('运维（部署/审批/环境）'))
+  fireEvent.click(await screen.findByText('运维（部署/审批/环境，无用户与设置管理）'))
   await screen.findByText('确认变更角色？')
 }
 
@@ -131,7 +131,7 @@ describe('用户角色变更', () => {
     renderPage()
     await openRowSelect()
     // antd multiple Select：点击已选中 option 即取消选中，唯一角色被取消即清空
-    fireEvent.click(await screen.findByText('开发（应用/部署申请）'))
+    fireEvent.click(await screen.findByText('开发（只读 + 基础操作）'))
     await waitFor(() => expect(message.warning).toHaveBeenCalledWith('至少保留一个角色'))
     // 清空被拦截，确认弹窗未打开，不存在提交路径
     expect(screen.queryByText('确认变更角色？')).not.toBeInTheDocument()

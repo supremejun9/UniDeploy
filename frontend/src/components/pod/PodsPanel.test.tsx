@@ -157,8 +157,9 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     expect(listApplicationPods).toHaveBeenCalledWith('app-1', { environment: 'zh', status: undefined })
     await userEvent.click(screen.getByRole('button', { name: /日志/ }))
     expect(screen.getByText('日志目标 app-1/kr-local/office-bpm-pod/zh')).toBeInTheDocument()
-    // 锁定态环境下拉不可切换，其他环境不出现在选项中
-    expect(screen.getAllByRole('combobox')[0]).toBeDisabled()
+    // 锁定态环境只读展示环境名（无环境下拉，仅剩状态筛选一个下拉）
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
+    expect(screen.getAllByText('zh').length).toBeGreaterThan(0)
     expect(screen.queryByText('other', { exact: true })).not.toBeInTheDocument()
   })
 

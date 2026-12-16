@@ -4,12 +4,12 @@ import { NODE_HEIGHT, NODE_WIDTH } from '../dagMeta'
 /** 泳道布局常量：列/行几何由这里唯一派生，画布坐标是派生产物而非自由值 */
 export const DEFAULT_STAGE_NAME = '默认阶段'
 export const STAGE_PAD_X = 16
-export const STAGE_COL_GAP = 48
+export const STAGE_COL_GAP = 44
 /** 两行阶段头（名称/操作 + 并行说明） */
-export const STAGE_HEADER_H = 46
+export const STAGE_HEADER_H = 54
 export const STAGE_ROW_GAP = 32
 /** 阶段内纵向堆叠时相邻卡片的间隙 */
-export const STAGE_NODE_GAP = 14
+export const STAGE_NODE_GAP = 16
 export const STAGE_ADD_SLOT_H = 0
 export const STAGE_BOTTOM_PAD = 16
 /** 单列阶段宽度：一张节点卡 + 左右内边距，不再预留额外留白 */
@@ -65,8 +65,8 @@ export function xOfStage(index: number): number {
 }
 
 /** 阶段宽度：单列固定宽度，节点纵向堆叠，画布不会被并行节点拉长 */
-export function stageWidth(_childCount: number): number {
-  return COL_WIDTH
+export function stageWidth(_childCount: number, nodeWidth = NODE_WIDTH): number {
+  return nodeWidth + STAGE_PAD_X * 2
 }
 
 /** 阶段内节点的相对 x（纵向布局下所有节点同列） */
@@ -78,12 +78,13 @@ export function localXOfCol(_col: number): number {
 export function stageLayout(
   stages: Stage[],
   nodes: StagedNode[],
+  nodeWidth = NODE_WIDTH,
 ): Map<string, { x: number; width: number }> {
   const out = new Map<string, { x: number; width: number }>()
   let x = 0
   for (const stage of stages) {
     const count = nodes.filter((n) => n.stageId === stage.id).length
-    const width = stageWidth(count)
+    const width = stageWidth(count, nodeWidth)
     out.set(stage.id, { x, width })
     x += width + STAGE_COL_GAP
   }
@@ -91,14 +92,14 @@ export function stageLayout(
 }
 
 /** 列内第 row 个节点的相对 y（纵向堆叠） */
-export function localYOfRow(row: number): number {
-  return STAGE_HEADER_H + Math.max(0, row) * (NODE_HEIGHT + STAGE_NODE_GAP)
+export function localYOfRow(row: number, nodeHeight = NODE_HEIGHT): number {
+  return STAGE_HEADER_H + Math.max(0, row) * (nodeHeight + STAGE_NODE_GAP)
 }
 
 /** 阶段框高度：阶段头 + N 张卡片 + 间隙 + 底部留白；空阶段保留一张卡的高度 */
-export function stageHeight(childCount: number): number {
+export function stageHeight(childCount: number, nodeHeight = NODE_HEIGHT): number {
   const rows = Math.max(1, childCount)
-  return STAGE_HEADER_H + rows * NODE_HEIGHT + (rows - 1) * STAGE_NODE_GAP + STAGE_ADD_SLOT_H + STAGE_BOTTOM_PAD
+  return STAGE_HEADER_H + rows * nodeHeight + (rows - 1) * STAGE_NODE_GAP + STAGE_ADD_SLOT_H + STAGE_BOTTOM_PAD
 }
 
 /** 读取 config 里的阶段名：缺失/空白回退「默认阶段」（旧数据兼容） */

@@ -282,12 +282,13 @@ export default function ApplicationListPage() {
       title: '创建人',
       dataIndex: 'created_by',
       width: 100,
-      responsive: ['md'],
+      responsive: ['xxl'],
     },
     {
       title: '创建时间',
       dataIndex: 'created_at',
       width: 130,
+      responsive: ['xxl'],
       render: (t) => <RelativeTime value={t} />,
     },
     ...(canDelete
@@ -418,7 +419,10 @@ export default function ApplicationListPage() {
               }}
             >
               {tab.danger && (
-                <span className="app-status-dot is-unhealthy" style={{ marginRight: 6 }} />
+                <span
+                  className="app-status-dot is-unhealthy"
+                  style={{ marginRight: 6, opacity: count === 0 ? 0.3 : undefined }}
+                />
               )}
               {tab.label}
               {count !== undefined ? ` (${count})` : ''}
@@ -472,7 +476,7 @@ export default function ApplicationListPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         onSuccess={async () => {
-          setCreateOpen(false)
+          // 关闭动作交给向导的「去应用列表」；这里只刷新列表，保留创建结果页
           await queryClient.invalidateQueries({ queryKey: ['applications'] })
         }}
       />

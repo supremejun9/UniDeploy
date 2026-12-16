@@ -78,7 +78,7 @@ export function CodeValue({
       <Typography.Text
         className="ud-mono"
         copyable={{ icon: <CopyOutlined />, tooltips: ['复制', '已复制'] }}
-        style={{ fontSize: 13, maxWidth: '100%', minWidth: 0 }}
+        style={{ fontSize: 13, maxWidth: '100%', minWidth: 0, whiteSpace: 'nowrap' }}
       >
         {href ? (
           <a href={href} target="_blank" rel="noreferrer" style={ellipsisStyle}>

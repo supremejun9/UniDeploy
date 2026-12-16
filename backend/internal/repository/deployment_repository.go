@@ -523,6 +523,13 @@ func (r *DeploymentRepository) FailArgoCreateBeforeDispatch(ctx context.Context,
 	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt, argoCreateSent+" AND applied_at IS NULL")
 }
 
+// FailArgoCreateAfterAbsent converges dispatched creates whose evidence read kept proving
+// the Application absent; dispatchedBefore pins the grace window so a fresh dispatch owns the row.
+func (r *DeploymentRepository) FailArgoCreateAfterAbsent(ctx context.Context, id string, finishedAt, dispatchedBefore time.Time) (bool, error) {
+	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt,
+		argoCreateSent+" AND applied_at IS NULL AND rollback_from IS NULL AND rollback_sync_sent_at IS NULL AND started_at < ?", dispatchedBefore)
+}
+
 func (r *DeploymentRepository) activeUnappliedDeployment(ctx context.Context, id string) *gorm.DB {
 	return r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 		Where("id = ? AND started_at IS NOT NULL AND applied_at IS NULL AND status IN ?", id,

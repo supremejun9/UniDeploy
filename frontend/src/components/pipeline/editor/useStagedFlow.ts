@@ -160,11 +160,12 @@ export function useStagedFlow() {
           nodeType: n.nodeType,
           config: n.config,
           timeoutSeconds: n.timeoutSeconds,
+          dependsOn: edgePairs.filter((edge) => edge.target === n.id).map((edge) => edge.source),
         },
       }
     })
     return [...stageNodes, ...dagNodes]
-  }, [stages, nodes, selectedId])
+  }, [stages, nodes, edgePairs, selectedId])
 
   const [flowNodes, setFlowNodes] = useState<EditorFlowNode[]>(() => computeBaseNodes())
   // 模型/选中变化或松手清覆盖（dragTick）后全量重算；拖动中的 tick 更新不经过这里

@@ -22,6 +22,9 @@ const (
 	// OutboxTopicPipelineApprovalRequest DAG 流水线审批节点申请通知:
 	// 无部署记录,deployment_id 字段承载流水线 run ID(聚合 ID 语义)
 	OutboxTopicPipelineApprovalRequest = "pipeline_approval_request"
+	// OutboxTopicDriftBypass 漂移旁路写入归因通知:无部署记录,
+	// deployment_id 承载聚合键 "drift:<环境名>:<ArgoCD应用名>",payload 携带签名与写入者明细
+	OutboxTopicDriftBypass = "drift_bypass"
 )
 
 // NotificationOutbox 通知发件箱：先落库后派发，保证审批类通知在进程重启/下游抖动下不丢。

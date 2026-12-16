@@ -135,12 +135,13 @@ export default function BuildTemplateSettingsPage() {
         </Space>
       ),
     },
-    { title: '形态', dataIndex: 'category', width: 150, render: (v: string) => v || '-' },
-    { title: '版本', dataIndex: 'version', width: 70, render: (v: number) => `v${v}` },
+    { title: '形态', dataIndex: 'category', width: 150, responsive: ['xxl'], render: (v: string) => v || '-' },
+    { title: '版本', dataIndex: 'version', width: 70, responsive: ['xxl'], render: (v: number) => `v${v}` },
     {
       title: '参数',
       key: 'params',
       width: 90,
+      responsive: ['xxl'],
       render: (_, record) => `${record.params_schema?.length ?? 0} 个`,
     },
     { title: '备注', dataIndex: 'remarks', ellipsis: true, render: (v: string | undefined) => v || '-' },
@@ -148,12 +149,14 @@ export default function BuildTemplateSettingsPage() {
       title: '更新时间',
       dataIndex: 'updated_at',
       width: 165,
+      responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
       width: 200,
+      fixed: 'right',
       render: (_, record) => (
         <Space>
           <Button
@@ -180,6 +183,7 @@ export default function BuildTemplateSettingsPage() {
               删除
             </Button>
           </Popconfirm>
+          {record.is_builtin && <Typography.Text type="secondary">内置模板不可删除</Typography.Text>}
         </Space>
       ),
     },

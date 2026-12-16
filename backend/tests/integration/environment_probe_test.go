@@ -33,7 +33,8 @@ func newProbeEnv(t *testing.T, name string, k8sURL string, argocdURL string) *mo
 
 func newProbeService() *service.EnvironmentService {
 	return service.NewEnvironmentService(repository.NewEnvironmentRepository(testDB),
-		repository.NewDeploymentRepository(testDB), repository.NewApplicationRepository(testDB))
+		repository.NewDeploymentRepository(testDB), repository.NewApplicationRepository(testDB),
+		repository.NewUserRepository(testDB))
 }
 
 // sweepEnvironmentsForProbe 探活清场：ProbeAllEnvironments 扫描全表，

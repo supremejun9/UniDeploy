@@ -42,7 +42,7 @@ export interface JenkinsConfig {
   token_set: boolean
 }
 
-/** 平台运行参数（发布并发上限/审批窗口/构建超时/在途清理阈值） */
+/** 平台运行参数（发布并发上限/审批窗口/构建超时/在途清理阈值/健康分权重） */
 export interface PlatformSettings {
   /** 发布并发上限：同时在执行的部署数，0=不限 */
   max_inflight: number
@@ -52,6 +52,14 @@ export interface PlatformSettings {
   build_timeout_minutes: number
   /** 在途部署清理阈值（天），0=关闭 */
   stale_active_days: number
+  /** 健康分权重（%）：构建稳定性 */
+  health_weight_build: number
+  /** 健康分权重（%）：部署成功率 */
+  health_weight_deploy: number
+  /** 健康分权重（%）：审批时效 */
+  health_weight_approval: number
+  /** 健康分权重（%）：GitOps 一致性 */
+  health_weight_gitops: number
 }
 
 export interface PlatformSettingsView {

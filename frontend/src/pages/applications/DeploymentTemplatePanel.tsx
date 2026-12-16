@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import axios from 'axios'
 import { Alert, Button, Descriptions, Input, Modal, Space, Tag, Typography, Skeleton } from 'antd'
 import {
   getApplicationValues,
@@ -127,7 +128,19 @@ export default function DeploymentTemplatePanel({
       />
     )
   if (query.isLoading && !snapshot) return <Skeleton active paragraph={{ rows: 4 }} title={false} />
-  if (!snapshot)
+  if (!snapshot) {
+    // 404/409 是「该环境未绑定模板 / values 尚未生成」的业务性缺失，不是故障：
+    // 用中性提示替代红色报错，避免存量环境被误读为平台异常
+    const status = axios.isAxiosError(query.error) ? query.error.response?.status : undefined
+    if (status === 404 || status === 409)
+      return (
+        <Alert
+          type="info"
+          showIcon
+          message="该环境暂无可编辑的部署配置"
+          description={extractErrorMessage(query.error)}
+        />
+      )
     return (
       <Alert
         type="error"
@@ -136,6 +149,7 @@ export default function DeploymentTemplatePanel({
         action={<Button onClick={() => void query.refetch()}>重试</Button>}
       />
     )
+  }
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Alert

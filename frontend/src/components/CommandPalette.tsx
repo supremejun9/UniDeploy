@@ -16,6 +16,7 @@ import {
   HistoryOutlined,
   ImportOutlined,
   KeyOutlined,
+  NotificationOutlined,
   RocketOutlined,
   SafetyOutlined,
   SearchOutlined,
@@ -59,6 +60,8 @@ const PAGE_ITEMS: CommandItem[] = [
   },
   { key: 'act-deploy', group: '动作', icon: <RocketOutlined />, label: '发起部署', path: '/deployments', permAny: [PERM.DeploymentsCreate] },
   { key: 'act-build', group: '动作', icon: <CaretRightOutlined />, label: '触发构建', path: '/pipelines', permAny: [PERM.PipelinesTrigger] },
+  { key: 'set-notifications', group: '设置', icon: <NotificationOutlined />, label: '通知配置', path: '/settings?tab=notifications', permAny: [PERM.SettingsManage] },
+  { key: 'set-platform', group: '设置', icon: <SettingOutlined />, label: '平台设置', path: '/settings?tab=platform', permAny: [PERM.SettingsManage] },
   { key: 'set-users', group: '设置', icon: <UserOutlined />, label: '用户管理', path: '/settings?tab=users', permAny: [PERM.UsersManage] },
   { key: 'set-roles', group: '设置', icon: <TeamOutlined />, label: '角色管理', path: '/settings?tab=roles', permAny: [PERM.SettingsManage] },
   { key: 'set-ldap', group: '设置', icon: <CloudOutlined />, label: 'LDAP 配置', path: '/settings?tab=ldap', permAny: [PERM.SettingsManage] },
@@ -67,6 +70,7 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'set-credentials', group: '设置', icon: <KeyOutlined />, label: '镜像凭证', path: '/settings?tab=credentials', permAny: [PERM.SettingsManage] },
   { key: 'set-build-cred', group: '设置', icon: <SafetyOutlined />, label: '构建凭证', path: '/settings?tab=build-credentials', permAny: [PERM.SettingsManage] },
   { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
+  { key: 'set-build-templates', group: '设置', icon: <CaretRightOutlined />, label: '构建模板', path: '/settings?tab=build-templates', permAny: [PERM.SettingsManage] },
   { key: 'set-takeover', group: '设置', icon: <ImportOutlined />, label: '接管存量应用', path: '/settings?tab=takeover', permAny: [PERM.DeploymentsCreate] },
 ]
 

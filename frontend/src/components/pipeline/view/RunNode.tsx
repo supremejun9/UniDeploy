@@ -2,7 +2,7 @@ import { createContext, useContext, memo, useEffect, useState, type MouseEvent, 
 import { Handle, Position } from '@xyflow/react'
 import { FileTextOutlined, LoadingOutlined, RedoOutlined } from '@ant-design/icons'
 import { Tooltip } from 'antd'
-import { NODE_STATUS_STYLE, NODE_HEIGHT, NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
+import { NODE_STATUS_STYLE, RUN_NODE_HEIGHT, RUN_NODE_WIDTH, metaOfNode, nodeSummary } from '../dagMeta'
 import { dagHandleStyle, nodeCardShell } from '../nodeCardStyle'
 import { getNodeApproval } from '../../../api/pipelines'
 import { colors, hexToRgba } from '../../../theme/tokens'
@@ -164,8 +164,8 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
       className={`ud-run-card ud-dag-card${approvalPending ? ' ud-approval-pulse' : status.breathing ? ' ud-status-breathe' : ''}`}
       style={{
         position: 'relative',
-        width: NODE_WIDTH,
-        height: NODE_HEIGHT,
+        width: RUN_NODE_WIDTH,
+        height: RUN_NODE_HEIGHT,
         ...nodeCardShell(status.color, selected ?? false, {
           dashed: status.dashed,
           background: data.status === 'running' || isFailed
@@ -176,8 +176,8 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'flex-start',
-        gap: 2,
-        padding: '8px 11px',
+        gap: 3,
+        padding: '10px 10px',
         cursor: 'pointer',
         transition: 'border-color 150ms ease, background 150ms ease, box-shadow 150ms ease',
         overflow: 'hidden',
@@ -192,12 +192,12 @@ function RunNode({ id, data, selected }: { id?: string; data: RunNodeData; selec
           <strong title={data.nodeName}>{data.nodeName}</strong>
           <small title={meta.label}>{meta.label}</small>
         </div>
-        <span className="ud-dag-status ud-run-node-badge" data-testid="run-node-status" data-status={data.status}>{status.text}</span>
       </div>
-      <div className="ud-dag-card-meta">
-        {errText ? <span className="ud-run-card-err" data-testid="run-node-err">{errText}</span>
-          : countdown ? <span className="ud-run-card-countdown" data-testid="approval-countdown">⏳ {countdown}</span>
-            : <span>{durationText ?? summary ?? '—'}</span>}
+      <div className="ud-dag-card-meta ud-run-card-meta">
+        <span className="ud-dag-status ud-run-node-badge" data-testid="run-node-status" data-status={data.status}>{status.text}</span>
+        {errText ? <span className="ud-run-card-err ud-run-card-meta-text" data-testid="run-node-err" title={errText}>{errText}</span>
+          : countdown ? <span className="ud-run-card-countdown ud-run-card-meta-text" data-testid="approval-countdown" title={countdown}>⏳ {countdown}</span>
+            : <span className="ud-run-card-meta-text">{durationText ?? summary ?? '—'}</span>}
       </div>
       {!isSkipped && (
         <div className="ud-run-node-actions">

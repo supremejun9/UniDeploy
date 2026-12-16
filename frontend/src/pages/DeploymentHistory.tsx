@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { CalendarOutlined, ReloadOutlined } from '@ant-design/icons'
@@ -35,6 +35,25 @@ const dateFieldValue = (value?: string) =>
   value && dayjs(value).isValid() ? dayjs(value).format('YYYY-MM-DDTHH:mm') : ''
 const toIso = (value: string) =>
   value && dayjs(value).isValid() ? dayjs(value).toISOString() : undefined
+
+/** 记录按天分组，跨天时可快速定位 */
+function dayLabel(value: string) {
+  const d = dayjs(value)
+  if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
+  if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
+  return d.format('YYYY 年 M 月 D 日')
+}
+
+function groupByDay<T>(items: T[], getDate: (item: T) => string) {
+  const groups: { label: string; rows: T[] }[] = []
+  for (const item of items) {
+    const label = dayLabel(getDate(item))
+    const last = groups[groups.length - 1]
+    if (last?.label === label) last.rows.push(item)
+    else groups.push({ label, rows: [item] })
+  }
+  return groups
+}
 
 export default function DeploymentHistoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const navigate = useNavigate()
@@ -262,19 +281,26 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
               <span role="columnheader">时间 · 耗时</span>
               <span role="columnheader">操作</span>
             </div>
-            {items.map((r) => (
-              <DeploymentRecordCard
-                key={r.id}
-                record={r}
-                applicationName={appNameById.get(r.application_id)}
-                highlighted={r.id === highlightId}
-                retrying={retryingId === r.id}
-                canCreate={canCreate}
-                canRollback={canRollback}
-                onRetry={handleRetry}
-                onRollback={openRollback}
-                onDiagnose={openDiagnosis}
-              />
+            {groupByDay(items, (r) => r.created_at).map((group) => (
+              <Fragment key={group.label}>
+                <div className="ud-record-day" role="row">
+                  <span role="cell">{group.label}</span>
+                </div>
+                {group.rows.map((r) => (
+                  <DeploymentRecordCard
+                    key={r.id}
+                    record={r}
+                    applicationName={appNameById.get(r.application_id)}
+                    highlighted={r.id === highlightId}
+                    retrying={retryingId === r.id}
+                    canCreate={canCreate}
+                    canRollback={canRollback}
+                    onRetry={handleRetry}
+                    onRollback={openRollback}
+                    onDiagnose={openDiagnosis}
+                  />
+                ))}
+              </Fragment>
             ))}
           </div>
         )}

@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import RunNode, { RunNodeActionsContext, type RunNodeData } from './RunNode'
 import { toFlowModels } from './PipelineRunView'
 import { localXOfCol, localYOfRow } from '../editor/stageModel'
+import { RUN_NODE_HEIGHT } from '../dagMeta'
 import type { RunStageFlowNode } from './PipelineRunView'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 import { getNodeApproval } from '../../../api/pipelines'
@@ -193,8 +194,8 @@ describe('toFlowModels（运行视图泳道数据转换）', () => {
     const runNodes = nodes.filter((n) => n.type === 'runNode')
     expect(runNodes.map((n) => n.id)).toEqual(['rn-build', 'rn-deploy'])
     expect(runNodes.every((n) => n.parentId === stage.id)).toBe(true)
-    expect(runNodes[0].position).toEqual({ x: localXOfCol(0), y: localYOfRow(0) })
-    expect(runNodes[1].position).toEqual({ x: localXOfCol(0), y: localYOfRow(1) })
+    expect(runNodes[0].position).toEqual({ x: localXOfCol(0), y: localYOfRow(0, RUN_NODE_HEIGHT) })
+    expect(runNodes[1].position).toEqual({ x: localXOfCol(0), y: localYOfRow(1, RUN_NODE_HEIGHT) })
     expect(runNodes.every((n) => n.draggable === false)).toBe(true)
 
     // 边按 node_run_id 关联并携带下游状态（中点圆点 SSE 变色数据源）

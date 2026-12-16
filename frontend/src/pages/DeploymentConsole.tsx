@@ -1,64 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
-import { useLocation, useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AuditOutlined, FileTextOutlined, ProfileOutlined, RocketOutlined } from '@ant-design/icons'
+import type { CSSProperties } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { AuditOutlined, QuestionCircleOutlined, RocketOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
   Col,
   Input,
-  Modal,
-  Popconfirm,
   Row,
   Select,
-  Space,
-  Spin,
-  Steps,
-  Table,
-  Tag,
   Tooltip,
-  Typography,
   message,
 } from 'antd'
-import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listAllApplications } from '../api/applications'
 import { listApplicationImages } from '../api/applications'
 import { listEnvironments } from '../api/environments'
-import {
-  cancelDeployment,
-  confirmDeploymentWrite,
-  createDeployment,
-  extractWorkloadChangeDetail,
-  getDeploymentApproval,
-  getDeploymentStatus,
-} from '../api/deployments'
+import { createDeployment, extractWorkloadChangeDetail, getDeploymentStatus, listDeployments } from '../api/deployments'
 import { extractErrorMessage } from '../api/client'
-import { PERM, hasPerm } from '../auth/permissions'
-import FailedDeploymentPanel from '../components/deployment/FailedDeploymentPanel'
-import DeploymentDiagnosticsModal from '../components/deployment/DeploymentDiagnosticsModal'
-import type { DiagnosticsMode } from '../components/deployment/DeploymentDiagnosticsModal'
+import DeploymentDetailPanel from '../components/deployment/DeploymentDetailPanel'
 import ProdDeployConfirmModal from '../components/deployment/ProdDeployConfirmModal'
 import WorkloadChangeConfirmModal from '../components/deployment/WorkloadChangeConfirmModal'
-import EmptyState from '../components/EmptyState'
 import StatusTag from '../components/StatusTag'
 import GlassCard from '../components/ui/GlassCard'
 import PrimaryButton from '../components/ui/PrimaryButton'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
-import { argoTone } from '../components/ui/statusMeta'
-import { fontMono, ui } from '../theme/tokens'
+import { ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
-import type { CreateDeploymentPayload, ResourceNode, WorkloadChangeDetail } from '../types/deployment'
-import { deploymentActive, queuePositionText } from '../types/deployment'
-
-const DEPLOY_STEP_ITEMS = [
-  { title: '发起部署' },
-  { title: '确认写入' },
-  { title: 'ArgoCD 同步' },
-  { title: 'Pod 就绪' },
-]
+import type { CreateDeploymentPayload, WorkloadChangeDetail } from '../types/deployment'
 
 const formLabelStyle: CSSProperties = {
   fontSize: 12,
@@ -81,43 +52,11 @@ const missingSelectionText = (app: boolean, env: boolean, image: boolean): strin
   return missing.length > 0 ? `请先选择${missing.join('、')}` : ''
 }
 
-const metaGridStyle: CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-  gap: '16px 24px',
-  padding: 16,
-  background: ui.faintBg,
-  border: ui.border,
-  borderRadius: 12,
-}
-
-function MetaItem({ label, mono, children }: { label: string; mono?: boolean; children: ReactNode }) {
-  return (
-    <div>
-      <div style={{ fontSize: 12, color: ui.textTertiary, marginBottom: 4 }}>{label}</div>
-      <div
-        style={{
-          fontSize: 13,
-          fontWeight: 600,
-          color: ui.textPrimary,
-          fontFamily: mono ? fontMono : undefined,
-        }}
-      >
-        {children}
-      </div>
-    </div>
-  )
-}
-
 export default function DeploymentConsolePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { hash } = useLocation()
-  const queryClient = useQueryClient()
-  const user = useAuthStore((s) => s.user)
-  const permissions = useAuthStore((s) => s.permissions)
-  const canVerifyWrite = user?.role === 'admin' && hasPerm(user, permissions, PERM.DeploymentsView)
-  const userId = user?.id
-  const [writeEvidence, setWriteEvidence] = useState<{ id: string; reason: string } | null>(null)
+  const navigate = useNavigate()
+  const userId = useAuthStore((s) => s.user?.id)
   const resumeKey = userId ? `unideploy-last-deployment:${userId}` : null
   const hasPreset = searchParams.has('application') || searchParams.has('image')
   const [resumedDeploymentId, setResumedDeploymentId] = useState<string | null>(() => {
@@ -139,8 +78,6 @@ export default function DeploymentConsolePage() {
   const [description, setDescription] = useState('')
   // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
   const [confirmOpen, setConfirmOpen] = useState(false)
-  // 资源表快捷诊断：'logs' | 'events' 指定弹层初始页签，null 关闭
-  const [diagnosis, setDiagnosis] = useState<DiagnosticsMode | null>(null)
   // 40901 工作负载差异确认：接管应用迁移首部署需用户核对 diff 后带 force 重提交
   const [workloadChange, setWorkloadChange] = useState<WorkloadChangeDetail | null>(null)
   const lastDeployPayload = useRef<CreateDeploymentPayload | null>(null)
@@ -164,7 +101,6 @@ export default function DeploymentConsolePage() {
     }
   }
   const setDeploymentId = (id: string | null) => {
-    setWriteEvidence(null)
     rememberDeployment(id)
     setSearchParams(
       (prev) => {
@@ -267,34 +203,11 @@ export default function DeploymentConsolePage() {
     deployMutation.mutate({ ...lastDeployPayload.current, force: true })
   }
 
-  const {
-    data: status,
-    isFetching: statusLoading,
-    error: statusError,
-    refetch: refetchStatus,
-  } = useQuery({
+  const { data: status } = useQuery({
     queryKey: ['deployment-status', deploymentId],
     queryFn: () => getDeploymentStatus(deploymentId!),
     enabled: !!deploymentId,
     refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
-  })
-
-  const confirmWriteMutation = useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) => confirmDeploymentWrite(id, reason),
-    onSuccess: () => {
-      setWriteEvidence(null)
-      message.success('已核验本次写入，发布结果仍以部署记录为准')
-    },
-    onError: (error) => {
-      setWriteEvidence((evidence) => evidence && { ...evidence, reason: '' })
-      message.error(extractErrorMessage(error))
-    },
-    onSettled: async (_, __, { id }) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['deployment-status', id] }),
-        queryClient.invalidateQueries({ queryKey: ['deployments'] }),
-      ])
-    },
   })
 
   // 仅记住正在跟踪的部署 id；不回填发起表单，避免打开详情后误点重复部署。
@@ -310,28 +223,6 @@ export default function DeploymentConsolePage() {
       }
     }
   }, [status?.record, deploymentId, resumeKey])
-
-  const awaitingApproval = status?.record.status === 'pending_approval'
-  const { data: approval } = useQuery({
-    queryKey: ['deployment-approval', deploymentId],
-    queryFn: () => getDeploymentApproval(deploymentId!),
-    enabled: !!deploymentId && awaitingApproval,
-    refetchInterval: 60000, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
-  })
-
-  // 取消在途部署（pending_approval → rejected / approved → failed），立即释放应用×环境互斥
-  const cancelMutation = useMutation({
-    mutationFn: cancelDeployment,
-    onSuccess: (record) => {
-      message.success(
-        record.status === 'rejected'
-          ? '已撤回部署申请，审批单已关闭'
-          : '已取消部署',
-      )
-      refetchStatus()
-    },
-    onError: (error) => message.error(extractErrorMessage(error)),
-  })
 
   const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
   const selectedEnv = useMemo(
@@ -374,6 +265,30 @@ export default function DeploymentConsolePage() {
     .map((e) => ({ label: e.name, value: e.id }))
   const canDeploy = !!selectedApp && !!selectedEnv && !!imageTag
 
+  // 右侧上下文：该应用在此环境的最近部署，用于展示当前版本与再次发布
+  const { data: recentDeployments } = useQuery({
+    queryKey: [
+      'deployments',
+      { application_id: applicationId, environment_id: targetEnvironmentId, page: 1, page_size: 5 },
+    ],
+    queryFn: () =>
+      listDeployments({
+        application_id: applicationId!,
+        environment_id: targetEnvironmentId!,
+        page: 1,
+        page_size: 5,
+      }),
+    enabled: !!applicationId && !!targetEnvironmentId,
+  })
+  const recent = recentDeployments?.items ?? []
+  const currentVersion = recent.find((r) => r.status === 'success')?.image_tag
+  const envHealthy =
+    selectedEnv?.last_connection_status === 'healthy'
+      ? { tone: 'success' as const, text: '健康' }
+      : selectedEnv?.last_connection_status === 'unhealthy'
+        ? { tone: 'error' as const, text: '异常' }
+        : { tone: 'neutral' as const, text: '未知' }
+
   const selectApplication = (id: string) => {
     if (id === applicationId) return
     setApplicationId(id)
@@ -396,64 +311,34 @@ export default function DeploymentConsolePage() {
     submitDeployment()
   }
 
-  const resourceColumns: ColumnsType<ResourceNode> = [
-    { title: '类型', dataIndex: 'kind', width: 140 },
-    { title: '名称', dataIndex: 'name' },
-    { title: '命名空间', dataIndex: 'namespace', width: 140, responsive: ['md'] },
-    {
-      title: '健康',
-      dataIndex: 'health',
-      width: 120,
-      render: (h: string) => (
-        <StatusPill tone={argoTone('health', h)}>
-          {h}
-        </StatusPill>
-      ),
-    },
-    {
-      title: '操作诊断',
-      key: 'diagnosis',
-      width: 220,
-      align: 'right',
-      render: () => (
-        <Space size={8}>
-          <Button size="small" icon={<FileTextOutlined />} onClick={() => setDiagnosis('logs')}>
-            查看日志
-          </Button>
-          <Button size="small" icon={<ProfileOutlined />} onClick={() => setDiagnosis('events')}>
-            查看 Events
-          </Button>
-        </Space>
-      ),
-    },
-  ]
-
-  const record = status?.record
-  const unconfirmedWrite = status?.unconfirmed_write
-  const verifyWriteOpen = !!(canVerifyWrite && !statusError && unconfirmedWrite && writeEvidence?.id === deploymentId)
-  const writeReason = writeEvidence?.reason.trim() ?? ''
-  const canSubmitWrite = verifyWriteOpen && !statusLoading && writeReason.length > 0 && new TextEncoder().encode(writeReason).length <= 1000
-  // Live health may still belong to the previous rollout.
-  const stepIndex = !record ? 0 : record.status === 'success' ? 4 : status?.applied_at ? 2 : 1
-  const deployFailed =
-    record?.status === 'failed' || record?.status === 'rejected' || record?.status === 'rollback'
-  // 在途部署的异常提前告警：状态仍在进行，但 ArgoCD / 资源健康已异常，避免等到超时才发现
-  const unhealthyResources = (status?.resources ?? []).filter(
-    (r) => r.health === 'Degraded' || r.health === 'Missing',
-  )
-  const inFlightAnomaly =
-    !!record &&
-    (record.status === 'pending' || record.status === 'running') &&
-    (status?.argocd?.health === 'Degraded' ||
-      status?.argocd?.health === 'Missing' ||
-      unhealthyResources.length > 0)
-
   return (
     <div>
       <PageHeader
         title="部署控制台"
         subtitle="选择应用与镜像发起部署，全程跟踪发布状态"
       />
+      <div className="ud-deploy-steps">
+        {[
+          { label: '选择应用', value: appName || '待选择', done: !!selectedApp },
+          {
+            label: '目标环境',
+            value: selectedEnv
+              ? `${selectedEnv.name} · ${selectedEnv.require_approval ? '需审批' : '无需审批'}`
+              : '待选择',
+            done: !!selectedEnv,
+          },
+          { label: '镜像版本', value: imageTag || '待选择', done: !!imageTag },
+        ].map((s, i) => (
+          <div key={s.label} className={`ud-deploy-step${s.done ? ' is-done' : ''}`}>
+            <span className="n">{s.done ? '✓' : i + 1}</span>
+            <div>
+              <div className="t">{s.label}</div>
+              <div className="v">{s.value}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="ud-deploy-workbench">
       <GlassCard title={<span><RocketOutlined /> 发起部署</span>}>
         <Row gutter={[16, 16]}>
           <Col xs={24} md={8}>
@@ -492,9 +377,11 @@ export default function DeploymentConsolePage() {
           <Col xs={24} md={8}>
             <div style={formLabelStyle}>
               镜像版本 <span style={requiredStyle}>*</span>
-              <span style={{ fontSize: 11, fontWeight: 400, color: ui.textTertiary, marginLeft: 8 }}>
-                来自目标环境镜像仓库，按推送时间倒序
-              </span>
+              <Tooltip title="来自目标环境镜像仓库，按推送时间倒序">
+                <QuestionCircleOutlined
+                  style={{ marginLeft: 6, fontSize: 12, color: ui.textTertiary }}
+                />
+              </Tooltip>
             </div>
             <Tooltip title={!targetEnvironmentId ? '请先选择目标环境，镜像版本依赖目标环境的仓库' : undefined}>
               <Select
@@ -537,28 +424,36 @@ export default function DeploymentConsolePage() {
           </Col>
           <Col xs={24}>
             <div style={formLabelStyle}>部署描述（可选）</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-              <Input
-                style={{ flex: 1, minWidth: 220 }}
-                placeholder="如：修复登录超时问题"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-              <Tooltip title={canDeploy ? undefined : missingSelectionText(!!selectedApp, !!targetEnvironmentId, !!imageTag)}>
-                <span style={{ flexShrink: 0 }}>
-                  <PrimaryButton
-                    icon={<RocketOutlined />}
-                    disabled={!canDeploy}
-                    loading={deployMutation.isPending}
-                    onClick={handleDeployClick}
-                  >
-                    发起部署
-                  </PrimaryButton>
-                </span>
-              </Tooltip>
-            </div>
+            <Input
+              style={{ width: '100%' }}
+              placeholder="如：修复登录超时问题"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </Col>
+          <Col xs={24} style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Tooltip title={canDeploy ? undefined : missingSelectionText(!!selectedApp, !!targetEnvironmentId, !!imageTag)}>
+              <span>
+                <PrimaryButton
+                  icon={<RocketOutlined />}
+                  disabled={!canDeploy}
+                  loading={deployMutation.isPending}
+                  onClick={handleDeployClick}
+                >
+                  发起部署
+                </PrimaryButton>
+              </span>
+            </Tooltip>
           </Col>
         </Row>
+        {canDeploy && (
+          <div className="ud-deploy-summary">
+            将 <b>{appName}</b> 的 <span className="mono">{imageTag}</span> 发布到{' '}
+            <b>{envName}</b>
+            {currentVersion ? `（当前 ${currentVersion}）` : ''} ·{' '}
+            {selectedEnv?.require_approval ? '提交后需审批，通过后自动执行' : '无需审批，提交后立即执行'}
+          </div>
+        )}
         {tagsError && (
           <Alert
             type="warning"
@@ -569,238 +464,66 @@ export default function DeploymentConsolePage() {
         )}
       </GlassCard>
 
-      {deploymentId && (
+      <aside className="ud-deploy-rail">
         <GlassCard
-          id="deployment-details"
-          role="region"
-          aria-label="部署状态"
-          tabIndex={-1}
-          title="部署状态"
-          style={{ marginTop: 16 }}
-          extra={
-            <Space wrap>
-              {statusLoading && <Spin size="small" />}
-              <Button size="small" onClick={() => setDeploymentId(null)}>
-                收起详情
-              </Button>
-              {!unconfirmedWrite && (record?.status === 'pending_approval' || record?.status === 'approved') && (
-                <Popconfirm
-                  title="取消部署"
-                  description="取消后将释放该应用在此环境的在途互斥，确定取消？"
-                  okText="取消部署"
-                  okButtonProps={{ danger: true }}
-                  cancelText="返回"
-                  onConfirm={() => {
-                    if (deploymentId) cancelMutation.mutate(deploymentId)
-                  }}
-                >
-                  <Button size="small" danger loading={cancelMutation.isPending}>
-                    取消部署
-                  </Button>
-                </Popconfirm>
-              )}
-            </Space>
-          }
+          title={selectedEnv ? `目标环境 · ${selectedEnv.name}` : '目标环境'}
+          extra={selectedEnv ? <StatusPill tone={envHealthy.tone}>{envHealthy.text}</StatusPill> : undefined}
         >
-          {statusError && (
-            <Alert
-              type="error"
-              showIcon
-              message={`部署详情加载失败：${extractErrorMessage(statusError)}`}
-              action={
-                <Button size="small" onClick={() => refetchStatus()}>
-                  重试
-                </Button>
-              }
-              style={{ marginBottom: 16 }}
-            />
-          )}
-          {unconfirmedWrite ? (
-            <Alert
-              type="warning"
-              showIcon
-              message={status?.error ?? '本次写入结果待确认'}
-              description="核验只读取本次操作的回执，不重发请求；结果未确认前保留该应用在此环境的发布互斥。"
-              action={canVerifyWrite && !statusError && (
-                <Button size="small" disabled={statusLoading || confirmWriteMutation.isPending} onClick={() => setWriteEvidence({ id: deploymentId, reason: '' })}>
-                  核验发布回执
-                </Button>
-              )}
-              style={{ marginBottom: 16 }}
-            />
-          ) : status?.error && (
-            <Alert type="warning" showIcon message={status.error} style={{ marginBottom: 16 }} />
-          )}
-          {inFlightAnomaly && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 16 }}
-              message="部署仍在进行，但已检测到异常"
-              description={`${
-                status?.argocd?.health === 'Degraded' || status?.argocd?.health === 'Missing'
-                  ? `ArgoCD 健康状态为 ${status.argocd.health}；`
-                  : ''
-              }${
-                unhealthyResources.length > 0
-                  ? `${unhealthyResources.length} 个资源处于 Degraded / Missing。`
-                  : ''
-              }建议立即查看下方资源诊断或 Pod 日志，必要时取消部署。`}
-            />
-          )}
-          {awaitingApproval && (
-            <Alert
-              type="info"
-              showIcon
-              icon={<AuditOutlined />}
-              style={{ marginBottom: 16 }}
-              message={
-                <Space wrap>
-                  <span>等待审批中，已通知审批人：</span>
-                  {(approval?.approvers ?? []).map((name) => (
-                    <Tag key={name} color="purple">
-                      {name}
-                    </Tag>
-                  ))}
-                  {approval?.expires_at && (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      审批截止：{dayjs(approval.expires_at).format('YYYY-MM-DD HH:mm')}
-                      （超时自动拒绝）
-                    </Typography.Text>
-                  )}
-                </Space>
-              }
-              description="审批人批准后将自动执行部署；也可前往「待审批」页面查看详情。"
-            />
-          )}
-          {record && (
-            <>
-              <Steps
-                size="small"
-                current={stepIndex}
-                status={deployFailed ? 'error' : 'process'}
-                items={DEPLOY_STEP_ITEMS}
-                style={{ marginBottom: 20 }}
-              />
-              <div style={metaGridStyle}>
-                <MetaItem label="状态">
-                  <StatusTag status={record.status} text={queuePositionText(record)} />
-                </MetaItem>
-                <MetaItem label="应用">{record.application?.name ?? record.application_id}</MetaItem>
-                <MetaItem label="环境">
-                  {record.environment?.name ??
-                    (record.environment_id ? (
-                      <Tooltip title={record.environment_id}>环境已删除</Tooltip>
-                    ) : (
-                      '-'
-                    ))}
-                </MetaItem>
-                <MetaItem label="命名空间" mono>
-                  {record.namespace || record.application?.name || '-'}
-                </MetaItem>
-                <MetaItem label="镜像版本" mono>
-                  {record.image_tag}
-                </MetaItem>
-                <MetaItem label="ArgoCD 应用" mono>
-                  {record.argocd_application_name || '-'}
-                </MetaItem>
-                <MetaItem label="操作人">{record.operator}</MetaItem>
-                <MetaItem label="开始时间" mono>
-                  {record.started_at ? dayjs(record.started_at).format('YYYY-MM-DD HH:mm:ss') : '-'}
-                </MetaItem>
-                {status?.applied_at && (
-                  <MetaItem label="写入确认时间" mono>
-                    {dayjs(status.applied_at).format('YYYY-MM-DD HH:mm:ss')}
-                  </MetaItem>
-                )}
-                <MetaItem label="结束时间" mono>
-                  {record.finished_at
-                    ? dayjs(record.finished_at).format('YYYY-MM-DD HH:mm:ss')
-                    : '-'}
-                </MetaItem>
-                <MetaItem label="描述">{record.description || '-'}</MetaItem>
-              </div>
-              {!unconfirmedWrite && status?.argocd && (
-                <Space style={{ margin: '16px 0 8px' }}>
-                  <span>ArgoCD 实时状态：</span>
-                  <StatusPill
-                    tone={
-                      status.argocd.health === 'Healthy'
-                        ? 'success'
-                        : status.argocd.health === 'Degraded'
-                          ? 'error'
-                          : 'running'
-                    }
-                  >
-                    Health: {status.argocd.health}
-                  </StatusPill>
-                  <StatusPill
-                    tone={
-                      status.argocd.sync === 'Synced'
-                        ? 'success'
-                        : status.argocd.sync === 'Unknown'
-                          ? 'neutral'
-                          : 'warning'
-                    }
-                  >
-                    Sync: {status.argocd.sync}
-                  </StatusPill>
-                </Space>
-              )}
-              {record.status === 'failed' ? (
-                // 失败下钻：Pod 状态 / Warning 事件 / 日志原位展示，免去跳转历史页
-                <FailedDeploymentPanel deploymentId={record.id} />
-              ) : !unconfirmedWrite && (
-                <Table<ResourceNode>
-                  rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
-                  size="small"
-                  scroll={{ x: 'max-content' }}
-                  columns={resourceColumns}
-                  dataSource={status?.resources ?? []}
-                  loading={statusLoading && !status}
-                  pagination={false}
-                  locale={{
-                    emptyText: (
-                      <EmptyState description="该部署暂无资源树，部署开始后自动出现" kind="detail" />
-                    ),
-                  }}
-                />
-              )}
-            </>
+          {selectedEnv ? (
+            <dl className="ud-deploy-context">
+              <dt>当前版本</dt>
+              <dd className="mono">{currentVersion ?? '—'}</dd>
+              <dt>审批策略</dt>
+              <dd>
+                {selectedEnv.require_approval
+                  ? `需审批（${(selectedEnv.default_approvers ?? []).join('、') || '未配置审批人'}）`
+                  : '无需审批'}
+              </dd>
+              <dt>最近检测</dt>
+              <dd>{selectedEnv.last_connection_at ? dayjs(selectedEnv.last_connection_at).format('MM-DD HH:mm') : '—'}</dd>
+              <dt>生产环境</dt>
+              <dd>{selectedEnv.is_production ? '是（需二次确认）' : '否'}</dd>
+            </dl>
+          ) : (
+            <div className="ud-deploy-empty">
+              按顺序完成左侧三步：选择应用 → 选择环境 → 选择镜像版本，此处将展示环境上下文与审批策略
+            </div>
           )}
         </GlassCard>
-      )}
+        <GlassCard title="该应用最近部署">
+          {recent.length ? (
+            recent.slice(0, 4).map((r) => (
+              <div className="ud-deploy-recent" key={r.id}>
+                <StatusTag status={r.status} />
+                <div className="grow">
+                  <div className="nm mono">{r.image_tag} → {r.environment?.name ?? envName}</div>
+                  <div className="meta">
+                    {dayjs(r.created_at).format('MM-DD HH:mm')} · {r.operator || '—'}
+                  </div>
+                </div>
+                {r.status === 'failed' ? (
+                  <Button size="small" type="link" onClick={() => navigate(`/deployments/${r.id}`)}>
+                    诊断
+                  </Button>
+                ) : (
+                  <Button size="small" type="link" onClick={() => setImageTag(r.image_tag)}>
+                    再次发布
+                  </Button>
+                )}
+              </div>
+            ))
+          ) : (
+            <div className="ud-deploy-empty">
+              {applicationId && targetEnvironmentId ? '该环境暂无部署记录' : '选择应用与环境后展示最近部署'}
+            </div>
+          )}
+        </GlassCard>
+      </aside>
+      </div>
 
-      <Modal
-        title="核验发布回执"
-        open={verifyWriteOpen}
-        okText="提交核验"
-        cancelText="取消"
-        confirmLoading={confirmWriteMutation.isPending}
-        closable={!confirmWriteMutation.isPending}
-        maskClosable={false}
-        cancelButtonProps={{ disabled: confirmWriteMutation.isPending }}
-        okButtonProps={{ disabled: !canSubmitWrite }}
-        onCancel={() => { if (!confirmWriteMutation.isPending) setWriteEvidence(null) }}
-        onOk={() => {
-          if (canSubmitWrite && writeEvidence && !confirmWriteMutation.isPending) {
-            confirmWriteMutation.mutate({ id: writeEvidence.id, reason: writeReason })
-          }
-        }}
-      >
-        <p>仅核验原发布请求的 ArgoCD 回执，不重发请求，也不直接标记发布成功。</p>
-        <Input.TextArea
-          aria-label="核验依据或工单编号"
-          placeholder="核验依据或工单编号（请勿填写凭据，最多 1000 字节）"
-          value={writeEvidence?.reason ?? ''}
-          onChange={(event) => {
-            const reason = event.target.value
-            setWriteEvidence((evidence) => evidence && { ...evidence, reason })
-          }}
-          disabled={confirmWriteMutation.isPending}
-          rows={2}
-        />
-      </Modal>
+      {deploymentId && (
+        <DeploymentDetailPanel deploymentId={deploymentId} onClose={() => setDeploymentId(null)} />
+      )}
 
       <ProdDeployConfirmModal
         open={confirmOpen}
@@ -821,17 +544,6 @@ export default function DeploymentConsolePage() {
         onConfirm={confirmWorkloadChange}
         onCancel={() => setWorkloadChange(null)}
       />
-
-      {deploymentId && (
-        <DeploymentDiagnosticsModal
-          deploymentId={deploymentId}
-          open={diagnosis !== null}
-          mode={diagnosis ?? 'logs'}
-          active={!!status?.record && deploymentActive(status.record.status)}
-          pipelineRunId={status?.record?.pipeline_run_id}
-          onClose={() => setDiagnosis(null)}
-        />
-      )}
     </div>
   )
 }

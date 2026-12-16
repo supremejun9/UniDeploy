@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import DeploymentReleaseList from './DeploymentReleaseList'
 import DetailHeader from './DetailHeader'
@@ -8,6 +8,7 @@ import BuildConfigPanel from './BuildConfigPanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import axios from 'axios'
 import { Alert, Badge, Button, Modal, Skeleton, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
@@ -21,7 +22,7 @@ import PodsPanel from '../../components/pod/PodsPanel'
 import MemberPanel from '../../components/applications/MemberPanel'
 import RecentDeploymentsCard from './RecentDeploymentsCard'
 import GlassCard from '../../components/ui/GlassCard'
-import { alpha, colors, ui } from '../../theme/tokens'
+import { colors } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import {
@@ -31,6 +32,7 @@ import {
 import type { DeploymentRecord } from '../../types/deployment'
 import type { PodSummary } from '../../types/pod'
 import { useAuthStore } from '../../stores/authStore'
+import { PERM, hasPerm } from '../../auth/permissions'
 import { Tooltip } from 'antd'
 
 export default function ApplicationDetailPage() {
@@ -38,6 +40,7 @@ export default function ApplicationDetailPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
+  const storedPermissions = useAuthStore((s) => s.permissions)
   // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
   const [deployDraftDirty, setDeployDraftDirty] = useState(false)
   const [buildDraftDirty, setBuildDraftDirty] = useState(false)
@@ -129,6 +132,11 @@ export default function ApplicationDetailPage() {
     refetchOnWindowFocus: false,
     retry: false,
   })
+  // 404/409 = 该环境未绑定模板或 values 未生成（业务性缺失），与网络/服务端故障区分开
+  const valuesUnbound =
+    valuesQuery.isError &&
+    axios.isAxiosError(valuesQuery.error) &&
+    [404, 409].includes(valuesQuery.error.response?.status ?? 0)
 
   // 部署记录按当前环境服务端分页拉取：避免前端 page_size 截断导致环境旧记录挤出；
   // queryKey 加 activeEnvId 保证跨环境切换时缓存隔离；存在活跃记录时 3s 轮询
@@ -453,6 +461,7 @@ export default function ApplicationDetailPage() {
           envArgocdUrl,
           expectedConfig: valuesQuery.data?.deployment_config ?? null,
           expectedValuesError: valuesQuery.isError,
+          expectedValuesUnbound: valuesUnbound,
           runtimeLoading: runtimeQuery.isLoading,
           runtimeUpdatedAt: runtimeQuery.dataUpdatedAt,
           deploymentsLoading: deploymentsQuery.isFetching && !deploymentsQuery.data,
@@ -463,62 +472,56 @@ export default function ApplicationDetailPage() {
           onOpenDeployments,
           onDeployDraftDirtyChange: setDeployDraftDirty,
           onBuildDraftDirtyChange: setBuildDraftDirty,
+          canManageIgnoreFields: hasPerm(user, storedPermissions, PERM.ApplicationsEdit),
+          onRefreshIgnoreFields: () => queryClient.invalidateQueries({ queryKey: ['application', id] }),
         })
         const firstShared = items.findIndex((t) => t.shared)
+        // B7 信息架构：环境级 Tab 居左为一级；应用级共享 Tab 收成右侧次要组，
+        // 去掉内联「应用级 · 各环境共享」分隔标签（窄屏挤压导致两行标题）
+        const envItems = firstShared >= 0 ? items.slice(0, firstShared) : items
+        const sharedItems = firstShared >= 0 ? items.slice(firstShared) : []
         return (
           <>
-            <div
-              role="tablist"
-              aria-label="详情区块"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 2,
-                padding: '0 4px',
-                borderBottom: '1px solid var(--ud-glass-border)',
-                marginBottom: 12,
-                overflowX: 'auto',
-              }}
-            >
-              {items.map((t, i) => {
-                const active = tab === t.key
-                return (
-                  <Fragment key={t.key}>
-                    {i === firstShared && (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          style={{ width: 1, height: 18, background: 'var(--ud-glass-border)', margin: '0 10px', flex: 'none' }}
-                        />
-                        <span style={{ fontSize: 11, color: ui.textTertiary, padding: '0 4px', flex: 'none', whiteSpace: 'nowrap' }}>
-                          应用级 · 各环境共享
-                        </span>
-                      </>
-                    )}
+            <div role="tablist" aria-label="详情区块" className="ud-detail-tabbar">
+              <div role="presentation" className="ud-detail-tabgroup">
+                {envItems.map((t) => {
+                  const active = tab === t.key
+                  return (
                     <button
+                      key={t.key}
                       role="tab"
                       aria-selected={active}
                       onClick={() => onSwitchTab(t.key)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '8px 14px',
-                        border: 'none',
-                        borderRadius: 6,
-                        background: active ? alpha.primarySoftBg : 'transparent',
-                        cursor: 'pointer',
-                        fontSize: 13,
-                        fontWeight: active ? 500 : 400,
-                        color: active ? colors.primary : ui.textSecondary,
-                        whiteSpace: 'nowrap',
-                      }}
+                      className={active ? 'ud-detail-tab is-active' : 'ud-detail-tab'}
                     >
                       {t.label}
                     </button>
-                  </Fragment>
-                )
-              })}
+                  )
+                })}
+              </div>
+              {sharedItems.length > 0 && (
+                <div
+                  role="presentation"
+                  aria-label="应用级 · 各环境共享"
+                  className="ud-detail-tabgroup is-shared"
+                >
+                  {sharedItems.map((t) => {
+                    const active = tab === t.key
+                    return (
+                      <button
+                        key={t.key}
+                        role="tab"
+                        aria-selected={active}
+                        title="应用级 · 各环境共享"
+                        onClick={() => onSwitchTab(t.key)}
+                        className={active ? 'ud-detail-tab is-shared is-active' : 'ud-detail-tab is-shared'}
+                      >
+                        {t.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
             {items.find((t) => t.key === tab)?.children}
           </>
@@ -552,6 +555,8 @@ interface TabItemsInput {
   expectedConfig?: DeploymentConfig | null
   /** 本环境 values 读取失败：对比表期望列标「读取失败」，不回退应用级快照比对 */
   expectedValuesError?: boolean
+  /** 缺失属业务性（未绑定模板/values 未生成）：顶部提示用中性文案 */
+  expectedValuesUnbound?: boolean
   runtimeLoading: boolean
   runtimeUpdatedAt: number
   deploymentsLoading: boolean
@@ -568,6 +573,10 @@ interface TabItemsInput {
   onDeployDraftDirtyChange: (dirty: boolean) => void
   /** 构建配置面板脏状态上抛：切换环境/tab 前确认 */
   onBuildDraftDirtyChange: (dirty: boolean) => void
+  /** 接管免管字段设置入口（applications:edit） */
+  canManageIgnoreFields?: boolean
+  /** 免管字段保存后刷新应用详情 */
+  onRefreshIgnoreFields?: () => void
 }
 
 // 环境胶囊健康汇总：该环境多条命名空间运行行取最差状态
@@ -650,6 +659,7 @@ function tabItems({
   envArgocdUrl,
   expectedConfig,
   expectedValuesError,
+  expectedValuesUnbound,
   runtimeLoading,
   runtimeUpdatedAt,
   deploymentsLoading,
@@ -660,6 +670,8 @@ function tabItems({
   onOpenDeployments,
   onDeployDraftDirtyChange,
   onBuildDraftDirtyChange,
+  canManageIgnoreFields,
+  onRefreshIgnoreFields,
 }: TabItemsInput): TabItem[] {
   // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
   const podsLabel = (
@@ -690,6 +702,7 @@ function tabItems({
               pods={pods}
               expectedConfig={expectedConfig}
               expectedValuesError={expectedValuesError}
+              expectedValuesUnbound={expectedValuesUnbound}
               loading={runtimeLoading}
               updatedAt={runtimeUpdatedAt}
             />
@@ -703,7 +716,13 @@ function tabItems({
           <div className="ud-overview-col">
             {/* 辅卡：本环境 GitOps 绑定；values 编辑在环境区「部署配置」tab */}
             {envBinding ? (
-              <GitOpsSourceCard app={app} argocdUrl={envArgocdUrl} environmentId={envBinding.environment_id} />
+              <GitOpsSourceCard
+                app={app}
+                argocdUrl={envArgocdUrl}
+                environmentId={envBinding.environment_id}
+                canManage={canManageIgnoreFields}
+                onRefresh={onRefreshIgnoreFields}
+              />
             ) : (
               <EnvBindingEmptyCard />
             )}
@@ -715,7 +734,7 @@ function tabItems({
       key: 'deployments',
       label: <span>部署历史</span>,
       children: (
-        <GlassCard title="部署历史">
+        <GlassCard title="部署历史" className="ud-deploy-history-card">
           <DeploymentReleaseList
             records={envDeployments}
             total={deploymentsTotal}

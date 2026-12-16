@@ -39,14 +39,15 @@ type EnvironmentService struct {
 	envs    *repository.EnvironmentRepository
 	deploys *repository.DeploymentRepository
 	apps    *repository.ApplicationRepository
+	users   *repository.UserRepository
 	// countsCache 环境列表 counts 装配缓存（List 专用，60s TTL）：环境列表页
 	// 高频刷新时避免每次执行两个批量计数 SQL。查询失败不上抛缓存
 	// （put 仅在计数成功后调用）
 	countsCache *simpleTTLCache[*model.EnvironmentCounts]
 }
 
-func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repository.DeploymentRepository, apps *repository.ApplicationRepository) *EnvironmentService {
-	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps, countsCache: newSimpleTTLCache[*model.EnvironmentCounts](60*time.Second, 512)}
+func NewEnvironmentService(envs *repository.EnvironmentRepository, deploys *repository.DeploymentRepository, apps *repository.ApplicationRepository, users *repository.UserRepository) *EnvironmentService {
+	return &EnvironmentService{envs: envs, deploys: deploys, apps: apps, users: users, countsCache: newSimpleTTLCache[*model.EnvironmentCounts](60*time.Second, 512)}
 }
 
 type CreateEnvironmentInput struct {
@@ -152,7 +153,7 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	if err := in.ApprovalStepsConfig.Validate(); err != nil {
 		return nil, errx.Validation("审批链配置不合法: " + err.Error())
 	}
-	if err := validateApprovers(env); err != nil {
+	if err := s.validateApprovers(ctx, env); err != nil {
 		return nil, err
 	}
 	if err := s.envs.Create(ctx, env); err != nil {
@@ -285,7 +286,7 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 	if in.IsProduction != nil {
 		env.IsProduction = *in.IsProduction
 	}
-	if err := validateApprovers(env); err != nil {
+	if err := s.validateApprovers(ctx, env); err != nil {
 		return nil, err
 	}
 	if err := s.envs.Update(ctx, env); err != nil {
@@ -295,11 +296,25 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 }
 
 // validateApprovers 部署审批或回滚审批任一开启都必须有审批人，
-// 否则回滚审批要到故障回滚时才报错
-func validateApprovers(env *model.Environment) error {
+// 否则回滚审批要到故障回滚时才报错。审批单按 username 匹配审批人
+// （审批链步骤才用 user_id），default_approvers 存入用户 ID 会让审批
+// 永远无法通过，保存时即拒绝
+func (s *EnvironmentService) validateApprovers(ctx context.Context, env *model.Environment) error {
 	if (env.RequireApproval || env.RollbackRequireApproval) &&
 		len(env.DefaultApprovers) == 0 && len(env.ApprovalStepsConfig) == 0 {
 		return errx.Validation("开启部署审批或回滚审批后必须配置默认审批人（default_approvers）或审批链（approval_steps_config）")
+	}
+	invalid := make([]string, 0, len(env.DefaultApprovers))
+	for _, name := range env.DefaultApprovers {
+		if model.IsValidRole(name) {
+			continue
+		}
+		if _, err := s.users.FindByUsername(ctx, name); err != nil {
+			invalid = append(invalid, name)
+		}
+	}
+	if len(invalid) > 0 {
+		return errx.Validation("审批人必须是存在的用户名或内置角色（admin/developer/ops），未识别: " + strings.Join(invalid, "、"))
 	}
 	return nil
 }

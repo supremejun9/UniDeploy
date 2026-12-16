@@ -34,6 +34,7 @@ import {
 import { listEnvironments } from '../../../api/environments'
 import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
+import StatusPill from '../../ui/StatusPill'
 import {
   checkStageConnection,
   createsCycle,
@@ -212,7 +213,6 @@ function EditorInner({
   )
 
   const { stages, nodes } = flow.model
-  const selectedStageId = nodes.find((node) => node.id === selected?.id)?.stageId
   const outlineGroups = useMemo(() => stages.map((stage) => ({
     id: stage.id,
     name: stage.name,
@@ -396,7 +396,7 @@ function EditorInner({
   // in-flight 守卫防连点重复请求
   const [lastRunError, setLastRunError] = useState<string | null>(null)
   const [lastRunLoading, setLastRunLoading] = useState(false)
-  const [inspectorTab, setInspectorTab] = useState<'node' | 'stage' | 'pipeline'>('node')
+  const [inspectorTab, setInspectorTab] = useState<'node' | 'run' | 'pipeline'>('node')
   const [latestRun, setLatestRun] = useState<PipelineRun | null>(null)
   const [latestRunLoading, setLatestRunLoading] = useState(false)
   const openLastRun = useCallback(async () => {
@@ -423,9 +423,9 @@ function EditorInner({
     if (selected?.id) setInspectorTab('node')
   }, [selected?.id])
 
-  // 编排 Tab 打开时按需拉取最近一次运行
+  // 运行 Tab 打开时按需拉取最近一次运行
   useEffect(() => {
-    if (inspectorTab !== 'pipeline') return
+    if (inspectorTab !== 'run') return
     let alive = true
     setLatestRunLoading(true)
     listPipelineRuns({ pipeline_id: pipelineId, page_size: 1 })
@@ -473,30 +473,21 @@ function EditorInner({
     />
   )
 
-  const currentStage = stages.find((stage) => stage.id === selectedStageId)
-  const stagePanel = (
-    <div className="ud-dag-inspector-pane" data-testid="inspector-stage">
-      {currentStage ? (
-        <>
-          <dl className="ud-dag-kv">
-            <div><dt>阶段</dt><dd>{currentStage.name}</dd></div>
-            <div><dt>节点数</dt><dd>{nodes.filter((n) => n.stageId === currentStage.id).length}</dd></div>
-          </dl>
-          <div className="ud-dag-stage-list">
-            {nodes.filter((n) => n.stageId === currentStage.id).map((node) => (
-              <button
-                key={node.id}
-                type="button"
-                className="ud-dag-stage-list-row is-button"
-                onClick={() => focusNode(node.id)}
-              >
-                <span className="ud-dag-truncate">{node.id}</span>
-                <small>在画布中定位</small>
-              </button>
-            ))}
-          </div>
-        </>
-      ) : <div className="ud-dag-empty">从画布或大纲选择节点后查看所属阶段。</div>}
+  const runPanel = (
+    <div className="ud-dag-inspector-pane" data-testid="inspector-run">
+      <dl className="ud-dag-kv">
+        <div><dt>最近运行</dt><dd>{latestRun ? RUN_STATUS_LABEL[latestRun.status] ?? latestRun.status : '暂无记录'}</dd></div>
+        {latestRun && <div><dt>开始时间</dt><dd>{formatRunTime(latestRun.started_at)}</dd></div>}
+        {latestRun && <div><dt>运行耗时</dt><dd>{latestRun.duration_seconds == null ? '—' : `${latestRun.duration_seconds} 秒`}</dd></div>}
+        <div><dt>节点 / 阶段</dt><dd>{nodes.length} / {stages.length}</dd></div>
+      </dl>
+      {latestRunLoading && <div className="ud-dag-empty">读取最近运行…</div>}
+      {lastRunError && <Alert type="error" showIcon message={lastRunError} />}
+      {onOpenRun && latestRun ? (
+        <Button block icon={<HistoryOutlined />} onClick={() => onOpenRun(latestRun.id)}>打开运行详情</Button>
+      ) : (
+        <div className="ud-dag-empty">保存后点「试运行」触发一次，运行结果会出现在这里。</div>
+      )}
     </div>
   )
 
@@ -520,19 +511,16 @@ function EditorInner({
           )
         })}
       </div>
-      {latestRunLoading && <div className="ud-dag-empty">读取最近运行…</div>}
-      {latestRun && (
-        <div className="ud-dag-stage-list-row">
-          <span>最近运行 {RUN_STATUS_LABEL[latestRun.status] ?? latestRun.status}</span>
-          <small>{formatRunTime(latestRun.started_at)}</small>
-        </div>
-      )}
-      {onOpenRun && latestRun && (
-        <Button block icon={<HistoryOutlined />} onClick={() => onOpenRun(latestRun.id)}>打开运行详情</Button>
-      )}
-      {lastRunError && <Alert type="error" showIcon message={lastRunError} />}
     </div>
   )
+
+  // 顶部校验状态：空画布待编排；有变量引用警告时提示；否则视为通过
+  const validation: { tone: 'success' | 'warning' | 'neutral'; text: string } =
+    !ready || nodes.length === 0
+      ? { tone: 'neutral', text: '待编排' }
+      : saveWarnings.length > 0
+        ? { tone: 'warning', text: `${saveWarnings.length} 项警告` }
+        : { tone: 'success', text: '校验通过' }
 
   return (
     <div className="ud-dag-page ud-dag-editor">
@@ -559,6 +547,7 @@ function EditorInner({
               ? defsQuery.isError ? '加载失败' : '加载中'
               : flow.dirty ? '有未保存的修改' : `已保存 · ${stages.length} 阶段 · ${nodes.length} 节点`}
           </span>
+          <StatusPill tone={validation.tone} dot={false}>{validation.text}</StatusPill>
         </div>
         <div className="ud-dag-actions">
           <Button type="text" data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
@@ -577,7 +566,7 @@ function EditorInner({
             }
             onClick={() => triggerMutation.mutate()}
           >
-            触发构建
+            试运行
           </Button>
           <Button
             type="primary"
@@ -873,7 +862,7 @@ function EditorInner({
           </section>
           <div className="ud-dag-inspector ud-dag-inspector-with-tabs" ref={inspectorRef}>
             <div className="ud-dag-inspector-tabbar" role="tablist" aria-label="检查器">
-              {([['node', '节点'], ['stage', '阶段'], ['pipeline', '编排']] as const).map(([key, label]) => (
+              {([['node', '节点'], ['run', '运行'], ['pipeline', '编排']] as const).map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
@@ -889,7 +878,7 @@ function EditorInner({
             </div>
             <div className="ud-dag-inspector-body">
               {inspectorTab === 'node' && propertiesPanel}
-              {inspectorTab === 'stage' && stagePanel}
+              {inspectorTab === 'run' && runPanel}
               {inspectorTab === 'pipeline' && pipelinePanel}
             </div>
             {inspectorTab === 'node' && selected && (

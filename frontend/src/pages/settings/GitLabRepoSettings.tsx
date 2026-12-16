@@ -127,16 +127,18 @@ export default function GitLabRepoSettingsPage() {
       title: '地址',
       dataIndex: 'url',
       render: (v: string) => (
-        <Typography.Text code ellipsis style={{ maxWidth: 360 }}>
+        <Typography.Text code ellipsis style={{ maxWidth: 300 }}>
           {v}
         </Typography.Text>
       ),
     },
-    { title: '分支', dataIndex: 'default_branch', width: 110 },
+    { title: '分支', dataIndex: 'default_branch', width: 110, responsive: ['xxl'] },
     {
       title: '用途',
       dataIndex: 'purpose',
       width: 120,
+      // 1440 桌面宽度（xl）即展示：用途是区分 template/clone 两类凭证的关键信息
+      responsive: ['xl'],
       render: (p: string) => <Tag color="purple">{purposeLabels[p] ?? p}</Tag>,
     },
     {
@@ -149,12 +151,14 @@ export default function GitLabRepoSettingsPage() {
       title: '更新时间',
       dataIndex: 'updated_at',
       width: 165,
+      responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
       width: 220,
+      fixed: 'right',
       render: (_, record) => (
         <Space>
           <Button

@@ -53,7 +53,30 @@ function show() {
   )
 }
 
+// antd v5 响应式断点只使用 min-width；列表断言覆盖 xxl 折叠列（版本/参数），按宽视口模拟
+function installMatchMedia(width: number) {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    value: (query: string) => {
+      const min = query.match(/min-width:\s*(\d+(?:\.\d+)?)px/)
+      const max = query.match(/max-width:\s*(\d+(?:\.\d+)?)px/)
+      const matches = (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]))
+      return {
+        matches,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }
+    },
+  })
+}
+
 beforeEach(() => {
+  installMatchMedia(1600)
   vi.resetAllMocks()
   vi.mocked(listBuildTemplates).mockResolvedValue([javaTemplate, nodeTemplate])
   vi.mocked(createBuildTemplate).mockResolvedValue(javaTemplate)

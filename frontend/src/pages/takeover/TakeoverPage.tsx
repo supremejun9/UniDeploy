@@ -291,6 +291,22 @@ function Workbench({ userID }: { userID: string }) {
         <TakeoverHistory userID={userID} environments={environments ?? []} />
       ) : (
         <>
+          <Card className="takeover-intro">
+            <div className="takeover-intro-grid">
+              <div>
+                <b>会做什么</b>
+                <span>读取命名空间与 Deployment，生成待接管列表与模板匹配结果</span>
+              </div>
+              <div>
+                <b>不会改什么</b>
+                <span>不重启、不修改现有工作负载；确认前不会写入任何配置</span>
+              </div>
+              <div>
+                <b>接管后</b>
+                <span>登记 GitOps 绑定，后续发布由平台统一管理与审计</span>
+              </div>
+            </div>
+          </Card>
           <Card>
             <Space wrap>
               <Select

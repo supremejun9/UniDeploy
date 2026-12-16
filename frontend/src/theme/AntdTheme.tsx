@@ -97,6 +97,7 @@ ConfigProvider.config({
   holderRender: (children) => (
     <ConfigProvider
       locale={zhCN}
+      button={{ autoInsertSpace: false }}
       theme={buildTheme(
         resolveTheme(useThemeStore.getState().mode) === 'dark',
         useThemeStore.getState().density,
@@ -114,7 +115,7 @@ export default function AntdTheme({ children }: { children: ReactNode }) {
   // 跟随系统时用解析后的配色；手动浅/暗直接取 mode（保持既有测试语义）
   const isDark = mode === 'system' ? resolvedMode === 'dark' : mode === 'dark'
   return (
-    <ConfigProvider locale={zhCN} theme={buildTheme(isDark, density)}>
+    <ConfigProvider locale={zhCN} button={{ autoInsertSpace: false }} theme={buildTheme(isDark, density)}>
       {children}
     </ConfigProvider>
   )

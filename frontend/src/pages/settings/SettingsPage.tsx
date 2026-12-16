@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBlocker, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { Modal, Select, Tabs } from 'antd'
+import { Input, Modal, Select } from 'antd'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { useIsMobile } from '../../theme/hooks'
@@ -86,25 +86,38 @@ export default function SettingsPage() {
   const tabs = [
     ...(canManage
       ? [
-          { key: 'notifications', label: '通知配置', children: <NotificationSettingsPage /> },
-          { key: 'platform', label: '平台设置', children: <PlatformSettingsPage /> },
-          { key: 'ldap', label: 'LDAP 配置', children: <LDAPSettingsPage /> },
-          { key: 'jenkins', label: 'Jenkins 配置', children: <JenkinsSettingsPage /> },
-          { key: 'credentials', label: '镜像凭证', children: <CredentialSettingsPage /> },
-          { key: 'build-credentials', label: '构建凭证', children: <BuildCredentialSettingsPage /> },
-          { key: 'base-images', label: '基础镜像', children: <BaseImageSettingsPage /> },
-          { key: 'build-templates', label: '构建模板', children: <BuildTemplateSettingsPage /> },
-          { key: 'gitlab', label: 'GitLab 仓库', children: <GitLabRepoSettingsPage /> },
-          { key: 'roles', label: '角色管理', children: <RoleManagementPage /> },
+          { key: 'notifications', label: '通知配置', group: '通用', children: <NotificationSettingsPage /> },
+          { key: 'platform', label: '平台设置', group: '通用', children: <PlatformSettingsPage /> },
+          { key: 'ldap', label: 'LDAP 配置', group: '认证与集成', children: <LDAPSettingsPage /> },
+          { key: 'jenkins', label: 'Jenkins 配置', group: '认证与集成', children: <JenkinsSettingsPage /> },
+          { key: 'gitlab', label: 'GitLab 仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
+          { key: 'credentials', label: '镜像凭证', group: '构建与制品', children: <CredentialSettingsPage /> },
+          { key: 'build-credentials', label: '构建凭证', group: '构建与制品', children: <BuildCredentialSettingsPage /> },
+          { key: 'base-images', label: '基础镜像', group: '构建与制品', children: <BaseImageSettingsPage /> },
+          { key: 'build-templates', label: '构建模板', group: '构建与制品', children: <BuildTemplateSettingsPage /> },
+          { key: 'roles', label: '角色管理', group: '权限与成员', children: <RoleManagementPage /> },
         ]
       : []),
     ...(canUsers
-      ? [{ key: 'users', label: '用户管理', children: <UserManagementPage /> }]
+      ? [{ key: 'users', label: '用户管理', group: '权限与成员', children: <UserManagementPage /> }]
       : []),
     ...(canTakeover
-      ? [{ key: 'takeover', label: '接管存量应用', children: <TakeoverPage /> }]
+      ? [{ key: 'takeover', label: '接管存量应用', group: '运维', children: <TakeoverPage /> }]
       : []),
   ]
+
+  // 按职责分组：11 个分区平铺时难以定位，分组后导航更短；支持按名称过滤
+  const [navQuery, setNavQuery] = useState('')
+  const keyword = navQuery.trim().toLowerCase()
+  const visibleTabs = keyword
+    ? tabs.filter((tab) => tab.label.toLowerCase().includes(keyword))
+    : tabs
+  const groups = visibleTabs.reduce<{ name: string; items: typeof tabs }[]>((acc, tab) => {
+    const group = acc.find((g) => g.name === tab.group)
+    if (group) group.items.push(tab)
+    else acc.push({ name: tab.group, items: [tab] })
+    return acc
+  }, [])
 
   // URL ?tab= 为唯一事实源：刷新/分享链接后停留在同一设置分区；
   // 无权限访问该分区或未指定时回退到第一个可见分区
@@ -146,14 +159,47 @@ export default function SettingsPage() {
             {tabs.find((t) => t.key === activeKey)?.children}
           </div>
         ) : (
-          <Tabs
-            className="ud-settings-tabs"
-            activeKey={activeKey}
-            items={tabs}
-            onChange={setTab}
-            destroyOnHidden={false}
-            tabPosition="left"
-          />
+          <div className="ud-settings-shell">
+            <div
+              className="ud-settings-nav"
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label="设置分区"
+            >
+              <div className="ud-settings-search">
+                <Input.Search
+                  allowClear
+                  size="small"
+                  placeholder="搜索设置项…"
+                  aria-label="搜索设置项"
+                  value={navQuery}
+                  onChange={(event) => setNavQuery(event.target.value)}
+                />
+              </div>
+              {groups.length === 0 && <div className="ud-settings-navempty">没有匹配的设置项</div>}
+              {groups.map((group) => (
+                <div key={group.name} className="ud-settings-group-wrap">
+                  <div className="ud-settings-group">{group.name}</div>
+                  {group.items.map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab.key === activeKey}
+                      tabIndex={tab.key === activeKey ? 0 : -1}
+                      className={`ud-settings-navitem${tab.key === activeKey ? ' is-active' : ''}`}
+                      onClick={() => setTab(tab.key)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <div className="ud-settings-panel">
+              {tabs.find((t) => t.key === activeKey)?.children}
+            </div>
+          </div>
         )}
       </GlassCard>
       <Modal

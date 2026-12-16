@@ -62,6 +62,7 @@ function renderPage(initial = '/deployments/history') {
         <Routes>
           <Route path="/deployments/history" element={<DeploymentHistoryPage />} />
           <Route path="/deployments" element={<DetailURL />} />
+          <Route path="/deployments/:id" element={<DetailURL />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -99,15 +100,15 @@ describe('部署历史回滚按钮权限显隐', () => {
     renderPage()
     const user = userEvent.setup()
     if (status === 'failed') {
+      // 失败原因默认折叠，先展开再进入失败详情
+      await user.click(await screen.findByRole('button', { name: /展开失败详情/ }, { timeout: 5000 }))
       await user.click(await screen.findByRole('button', { name: /查看失败详情/ }, { timeout: 5000 }))
     } else {
       // 常态记录操作收进「更多操作」下拉
       await user.click(await screen.findByRole('button', { name: '更多操作' }, { timeout: 5000 }))
       await user.click(await screen.findByRole('menuitem', { name: /查看部署详情/ }))
     }
-    expect(
-      await screen.findByText('/deployments?deployment=d1#deployment-details'),
-    ).toBeInTheDocument()
+    expect(await screen.findByText('/deployments/d1')).toBeInTheDocument()
   })
   it('无 deployments:rollback 权限时菜单项禁用', async () => {
     useAuthStore.getState().setAuth(developer)

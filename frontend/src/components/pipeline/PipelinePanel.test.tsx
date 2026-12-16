@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import PipelinePanel from './PipelinePanel'
 import { getApplicationPipeline, listPipelineRuns, triggerPipelineBuild, upsertApplicationPipeline } from '../../api/pipelines'
+import { listEnvironments } from '../../api/environments'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../api/settings'
 import { useAuthStore } from '../../stores/authStore'
 import type { Pipeline } from '../../types/pipeline'
@@ -18,6 +19,11 @@ vi.mock('../../api/settings', async (original) => ({
   ...(await original<typeof import('../../api/settings')>()),
   listBuildCredentialOptions: vi.fn(),
   listBaseImageOptions: vi.fn(),
+}))
+
+vi.mock('../../api/environments', async (original) => ({
+  ...(await original<typeof import('../../api/environments')>()),
+  listEnvironments: vi.fn(),
 }))
 
 const pipeline: Pipeline = {
@@ -37,6 +43,9 @@ beforeEach(() => {
   useAuthStore.getState().setPermissions(['pipelines:view', 'pipelines:configure', 'pipelines:trigger', 'deployments:create'])
   vi.mocked(getApplicationPipeline).mockResolvedValue(pipeline)
   vi.mocked(listPipelineRuns).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+  vi.mocked(listEnvironments).mockResolvedValue([
+    { id: 'env-1', name: 'dev', k8s_cluster_url: '', argocd_url: '', registry_url: '', is_active: true, require_approval: false, default_approvers: [], is_production: false, rollback_require_approval: false, last_connection_status: 'unknown', last_connection_at: null, created_at: '', updated_at: '' },
+  ])
   vi.mocked(upsertApplicationPipeline).mockResolvedValue(pipeline)
   vi.mocked(listBuildCredentialOptions).mockResolvedValue([
     { id: 'cred-mvn', name: 'nexus-maven', type: 'maven_settings' },
@@ -93,19 +102,28 @@ it('可新增流水线变量行并随保存提交', async () => {
   })))
 })
 
-it('选择原生构建时展示 Dockerfile 路径并隐藏 Jenkins Job 名', async () => {
+it('存量 native 流水线打开弹窗回显 Dockerfile 路径并隐藏 Jenkins Job 名', async () => {
+  vi.mocked(getApplicationPipeline).mockResolvedValue({
+    ...pipeline, provider: 'native', native_config: { dockerfile_path: '/docker/Dockerfile' },
+  })
+  show()
+  await userEvent.click(await screen.findByRole('button', { name: /修改配置/ }))
+  expect(screen.queryByRole('textbox', { name: 'Jenkins Job 名' })).not.toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Dockerfile 路径' })).toHaveValue('/docker/Dockerfile')
+  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
+  await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', {
+    jenkins_job_name: '', jenkins_params: { BRANCH: 'main' }, variables: {}, provider: 'native',
+    native_dockerfile_path: '/docker/Dockerfile', native_base_image: '', native_build_credential_ids: [], auto_trigger: false,
+  }))
+})
+
+it('构建引擎选项不再提供原生构建', async () => {
   vi.mocked(getApplicationPipeline).mockRejectedValue({ response: { status: 404 } })
   show()
   await userEvent.click(await screen.findByRole('button', { name: /配置流水线/ }))
-  await userEvent.click(screen.getByRole('radio', { name: /原生构建/ }))
-  expect(screen.queryByRole('textbox', { name: 'Jenkins Job 名' })).not.toBeInTheDocument()
-  const dockerfileInput = screen.getByRole('textbox', { name: 'Dockerfile 路径' })
-  await userEvent.type(dockerfileInput, '/docker/Dockerfile')
-  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
-  await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', {
-    jenkins_job_name: '', jenkins_params: {}, variables: {}, provider: 'native',
-    native_dockerfile_path: '/docker/Dockerfile', native_base_image: '', native_build_credential_ids: [], auto_trigger: false,
-  }))
+  expect(screen.queryByRole('radio', { name: /原生构建/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('radio', { name: 'Jenkins' })).toBeInTheDocument()
+  expect(screen.getByRole('radio', { name: /可视化编排/ })).toBeInTheDocument()
 })
 
 it('选择 DAG 引擎时隐藏单节点配置，保存后跳转编排画布', async () => {
@@ -154,11 +172,10 @@ it('首次配置 DAG 进入编排画布时使用保存返回的流水线 ID', as
   await waitFor(() => expect(pathname).toBe('/pipelines/dag/pipe-new/edit'))
 })
 
-it('原生构建从镜像库下拉选择基础镜像后随保存提交', async () => {
-  vi.mocked(getApplicationPipeline).mockRejectedValue({ response: { status: 404 } })
+it('存量 native 流水线从镜像库下拉选择基础镜像后随保存提交', async () => {
+  vi.mocked(getApplicationPipeline).mockResolvedValue({ ...pipeline, provider: 'native' })
   show()
-  await userEvent.click(await screen.findByRole('button', { name: /配置流水线/ }))
-  await userEvent.click(screen.getByRole('radio', { name: /原生构建/ }))
+  await userEvent.click(await screen.findByRole('button', { name: /修改配置/ }))
 
   // 基础镜像下拉：仅展示名称（镜像地址不可见），选中后镜像地址随 payload 提交
   const baseImageSelect = screen.getByRole('combobox', { name: '基础镜像' })
@@ -204,11 +221,10 @@ it('存量手填的非库内镜像地址在弹窗中回显并随保存保留', a
 })
 
 it('镜像库不可用时提示且可留空保存', async () => {
-  vi.mocked(getApplicationPipeline).mockRejectedValue({ response: { status: 404 } })
+  vi.mocked(getApplicationPipeline).mockResolvedValue({ ...pipeline, provider: 'native' })
   vi.mocked(listBaseImageOptions).mockRejectedValue(new Error('boom'))
   show()
-  await userEvent.click(await screen.findByRole('button', { name: /配置流水线/ }))
-  await userEvent.click(screen.getByRole('radio', { name: /原生构建/ }))
+  await userEvent.click(await screen.findByRole('button', { name: /修改配置/ }))
 
   expect(screen.getByText(/镜像库暂不可用/)).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
@@ -218,19 +234,28 @@ it('镜像库不可用时提示且可留空保存', async () => {
   })))
 })
 
-it('已配置 Jenkins 流水线时可切换为原生构建引擎', async () => {
+it('构建记录不按环境过滤：未产生部署的构建也展示并标注未部署', async () => {
+  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [
+    {
+      id: 'run-pure', pipeline_id: 'pipe-1', jenkins_build_id: 0, provider: 'dag', status: 'failed',
+      triggered_by: 'owner', parameters: {}, started_at: null, finished_at: null,
+      duration_seconds: null, created_at: '', updated_at: '', environment_ids: [],
+    },
+    {
+      id: 'run-deployed', pipeline_id: 'pipe-1', jenkins_build_id: 3, provider: 'dag', status: 'success',
+      triggered_by: 'owner', parameters: {}, started_at: null, finished_at: null,
+      duration_seconds: 8, created_at: '', updated_at: '', environment_ids: ['env-1'],
+    },
+  ], total: 2, page: 1, page_size: 20 })
   show()
-  await userEvent.click(await screen.findByRole('button', { name: /修改配置/ }))
-  await screen.findByText('构建引擎')
-  await userEvent.click(screen.getByRole('radio', { name: /原生构建/ }))
-  expect(screen.queryByRole('textbox', { name: 'Jenkins Job 名' })).not.toBeInTheDocument()
-  expect(screen.getByRole('textbox', { name: 'Dockerfile 路径' })).toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
-  await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', expect.objectContaining({ provider: 'native' })))
+
+  await screen.findAllByText('DAG 日志')
+  expect(listPipelineRuns).toHaveBeenCalledWith(expect.not.objectContaining({ environment_id: expect.anything() }))
+  expect(screen.getByText('未部署')).toBeInTheDocument()
+  expect(screen.getByText('dev')).toBeInTheDocument()
 })
 
-it('构建历史展示来源徽标：Jenkins 蓝色 / Native 绿色', async () => {
-  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [
+it('构建历史展示来源徽标：Jenkins 蓝色 / Native 绿色', async () => {  vi.mocked(listPipelineRuns).mockResolvedValue({ items: [
     {
       id: 'run-j', pipeline_id: 'pipe-1', jenkins_build_id: 9, status: 'success', triggered_by: 'owner',
       parameters: {}, started_at: null, finished_at: null, duration_seconds: 5, created_at: '', updated_at: '',

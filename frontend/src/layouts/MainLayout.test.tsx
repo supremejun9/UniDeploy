@@ -18,6 +18,11 @@ vi.mock('../components/ChangePasswordModal', () => ({
   default: () => <div data-testid="pwd-modal" />,
 }))
 vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
+// ControlPlaneStatus 打真接口；本机 80/8080 若有 Compose 栈会返回真 401，
+// 触发 client.ts 统一登出清空 authStore，权限门控菜单（待审批角标）随之消失
+vi.mock('../api/dashboard', () => ({
+  getDashboardResources: vi.fn().mockResolvedValue({ cpu_percent: 1.5, memory_rss_bytes: 1024 }),
+}))
 // 待审批角标轮询源：默认 mock pending total=3
 vi.mock('../api/deployments', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/deployments')>()),
@@ -85,9 +90,9 @@ describe('MainLayout', () => {
 
   it('应用详情页顶栏渲染面包屑（应用管理可返回列表）', () => {
     renderLayout('/applications/abc')
-    // 无应用缓存时面包屑当前级回退显示路由 id；「应用管理」链接可点击返回
+    // 无应用缓存时面包屑加载期显示占位、失败回退短 id；「应用管理」链接可点击返回
     expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('应用管理')
-    expect(screen.getByTestId('page-title')).toHaveTextContent('abc')
+    expect(screen.getByTestId('page-title')).toHaveTextContent(/加载中|abc/)
   })
 
   it('窄屏下导航收进抽屉，汉堡键可打开并展示菜单', async () => {
@@ -193,7 +198,7 @@ describe('待审批角标', () => {
     })
     const { queryClient } = renderLayout()
     await waitFor(() => expect(queryClient.getQueryData(['pending-approvals-count'])).toBe(0))
-    expect(screen.getByRole('menuitem', { name: /待审批/ })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: /待审批/ })).toBeInTheDocument()
     expect(screen.queryByTestId('pending-approval-badge')).not.toBeInTheDocument()
   })
 })

@@ -39,7 +39,7 @@ func readBoundTakeoverApp(ctx context.Context, client *argocd.Client, item *mode
 	if err != nil {
 		return nil, err
 	}
-	if *binding != repository.TakeoverItemBinding(item) {
+	if !binding.Equal(repository.TakeoverItemBinding(item)) {
 		return nil, errx.Conflict("Application 与原接管绑定不一致")
 	}
 	return live, nil

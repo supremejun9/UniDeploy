@@ -104,7 +104,14 @@ export default function BuildConfigPanel({
         action={<Button onClick={() => void query.refetch()}>重试</Button>}
       />
     )
-  const registryAddress = [cfg.registry_url, cfg.registry_project].filter(Boolean).join('/')
+  // harbor/swr 保存时 registry_url 已含项目段（后端派生），仅 dockerhub 是根地址 + 命名空间
+  const registryAddress = (() => {
+    const url = (cfg.registry_url || '').replace(/\/+$/, '')
+    const project = cfg.registry_project || ''
+    if (!url) return project
+    if (!project || url.endsWith(`/${project}`)) return url
+    return `${url}/${project}`
+  })()
   const registryTypeText =
     cfg.registry_type === 'harbor'
       ? 'Harbor'

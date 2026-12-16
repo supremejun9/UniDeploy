@@ -375,6 +375,9 @@ func (s *PodService) podLogInEnv(ctx context.Context, env *model.Environment, na
 	}
 	log, err := k8s.GetPodLogSince(ctx, []byte(env.K8sKubeconfig), namespace, pod, container, tailLines, sinceSeconds)
 	if err != nil {
+		if k8s.IsPodLogInvalid(err) {
+			return nil, errx.Validation("Pod 日志读取失败：容器不存在或请求无效，请确认容器名")
+		}
 		return nil, err
 	}
 	return &PodLogResult{

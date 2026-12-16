@@ -258,7 +258,7 @@ func TestTakeoverCleanupRetainsUnverifiedTargets(t *testing.T) {
 			}
 			if !reflect.DeepEqual(before, getTaskView(t, fx.server, taskID)) || !maps.Equal(files, fx.gl.Files()) ||
 				got.CleanupArgoDeleteState != state || !reflect.DeepEqual(got.CleanupTarget, item.CleanupTarget) ||
-				app.Takeover == nil || *app.Takeover != item.CleanupTarget.Binding || audits != 0 {
+				app.Takeover == nil || !app.Takeover.Equal(item.CleanupTarget.Binding) || audits != 0 {
 				t.Fatal("核验失败必须保留原任务、快照和应用绑定，且不写成功审计")
 			}
 		})

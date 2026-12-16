@@ -133,8 +133,8 @@ func (r *TakeoverRepository) ClaimItemSync(ctx context.Context, seen *model.Take
 		if item.RegistrationReviewRequired {
 			return errx.Conflict("历史接管登记待核验，不能同步")
 		}
-		if owner == nil || owner.GitOps != nil || owner.Takeover == nil || *owner.Takeover != binding ||
-			TakeoverItemBinding(item) != binding || item.ArgoUID == "" || item.ArgoUID != seen.ArgoUID || item.ArgoURL == "" || item.ArgoURL != seen.ArgoURL ||
+		if owner == nil || owner.GitOps != nil || owner.Takeover == nil || !owner.Takeover.Equal(binding) ||
+			!TakeoverItemBinding(item).Equal(binding) || item.ArgoUID == "" || item.ArgoUID != seen.ArgoUID || item.ArgoURL == "" || item.ArgoURL != seen.ArgoURL ||
 			item.GraduatedAt != nil || item.Status != model.TakeoverStatusSuccess || item.CleanupTarget != nil ||
 			(item.SyncStatus != model.TakeoverSyncPending && item.SyncStatus != model.TakeoverSyncFailed) {
 			return errx.Conflict("接管归属或同步状态已变化，请刷新后重试")

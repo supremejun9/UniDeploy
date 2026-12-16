@@ -141,24 +141,23 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
         </div>
       }
     >
-      {node && (
-        <>
-          {node.status === 'failed' && node.failure_detail && (
-            <Alert
-              type="error"
-              showIcon
-              data-testid="node-failure-summary"
-              message={node.failure_detail.summary}
-              description={
-                <div style={{ fontSize: 12 }}>
-                  {node.failure_detail.category ? <div>类别：{node.failure_detail.category}</div> : null}
-                  {node.failure_detail.evidence ? <div>证据：{node.failure_detail.evidence}</div> : null}
-                  {node.failure_detail.suggestion ? <div>建议：{node.failure_detail.suggestion}</div> : null}
-                </div>
-              }
-            />
-          )}
-        </>
+      {node && node.status === 'failed' && node.failure_detail && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="node-failure-summary"
+          message={node.failure_detail.summary}
+          // 紧凑两行：摘要 + 单行「类别 · 证据 · 建议」，避免详情块挤压日志区
+          description={
+            <span style={{ fontSize: 12 }}>
+              {[
+                node.failure_detail.category ? `类别 ${node.failure_detail.category}` : null,
+                node.failure_detail.evidence ? `证据 ${node.failure_detail.evidence}` : null,
+                node.failure_detail.suggestion ? `建议 ${node.failure_detail.suggestion}` : null,
+              ].filter(Boolean).join(' · ') || undefined}
+            </span>
+          }
+        />
       )}
     </BuildLogModal>
   )

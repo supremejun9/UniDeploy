@@ -55,11 +55,14 @@ func (d *DingTalkNotifier) sign() (string, string) {
 // 编码失败 / 网络错误 / HTTP 非 200 / 业务 errcode 非 0 均返回 error
 func (d *DingTalkNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	if payload.Deployment == nil {
-		// 流水线审批通知无部署记录，按流水线维度渲染
-		if payload.Pipeline == nil {
-			return fmt.Errorf("dingtalk 通知缺少部署记录 (topic=%s)", payload.Topic)
+		// 流水线审批/漂移旁路通知无部署记录，按各自维度渲染
+		switch {
+		case payload.Pipeline != nil:
+			return d.send(ctx, d.pipelineApprovalRequestMsg(payload.Pipeline, payload.Approvers))
+		case payload.Drift != nil:
+			return d.send(ctx, d.driftBypassMsg(payload.Drift, payload.Approvers))
 		}
-		return d.send(ctx, d.pipelineApprovalRequestMsg(payload.Pipeline, payload.Approvers))
+		return fmt.Errorf("dingtalk 通知缺少部署记录 (topic=%s)", payload.Topic)
 	}
 	var msg map[string]any
 	switch payload.Topic {
@@ -162,6 +165,27 @@ func (d *DingTalkNotifier) pipelineApprovalRequestMsg(n *PipelineApprovalNotice,
 		"msgtype": "markdown",
 		"markdown": map[string]any{
 			"title": "【审批待处理】流水线节点审批 - " + n.PipelineName,
+			"text":  text,
+		},
+		"at": map[string]any{
+			"isAtAll": false,
+		},
+	}
+}
+
+// driftBypassMsg 漂移旁路写入归因通知（@负责人）
+func (d *DingTalkNotifier) driftBypassMsg(n *DriftBypassNotice, owners []string) map[string]any {
+	mentions := make([]string, 0, len(owners))
+	for _, name := range owners {
+		mentions = append(mentions, "@"+name)
+	}
+	text := fmt.Sprintf("### 【漂移归因】检测到旁路写入\n\n应用 **%s**（环境 %s，命名空间 %s）的集群状态被 %s（%s）于 %s 直写，改动字段: %s。\n\n请负责人 %s 确认：变更保留请到仪表盘「GitOps 漂移」回填 Git；误操作请尽快恢复。",
+		n.Application, n.Environment, n.Namespace, n.Manager, n.Operation, n.WriteTime,
+		strings.Join(n.Fields, ", "), strings.Join(mentions, " "))
+	return map[string]any{
+		"msgtype": "markdown",
+		"markdown": map[string]any{
+			"title": "【漂移归因】旁路写入 - " + n.Application,
 			"text":  text,
 		},
 		"at": map[string]any{

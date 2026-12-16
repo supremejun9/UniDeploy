@@ -1,11 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import PendingApprovalsPage from './PendingApprovals'
-import { listDeployments } from '../api/deployments'
+import { getDeploymentApproval, listDeployments } from '../api/deployments'
 import { useAuthStore } from '../stores/authStore'
-import type { DeploymentRecord } from '../types/deployment'
+import type { DeploymentApproval, DeploymentRecord } from '../types/deployment'
 
 vi.mock('../api/deployments', () => ({
   approveDeployment: vi.fn(),
@@ -59,9 +59,13 @@ beforeEach(() => {
 
 async function openApprovalDrawer() {
   renderPage()
-  // 点击表格行打开审批抽屉
+  // 点击审批行打开审批抽屉
   fireEvent.click(await screen.findByText('order-service'))
-  await screen.findByRole('button', { name: /批 准|批准/ })
+  await screen.findByRole('dialog')
+}
+
+function drawer() {
+  return within(screen.getByRole('dialog'))
 }
 
 // F-11：审批「批准/拒绝」按钮消费后端 permissions（approvals:approve / approvals:reject）
@@ -70,9 +74,9 @@ describe('审批写操作按钮权限显隐', () => {
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['deployments:view', 'approvals:view'])
     await openApprovalDrawer()
-    const approve = await screen.findByRole('button', { name: /批\s*准/ })
+    const approve = drawer().getByRole('button', { name: /批\s*准/ })
     expect(approve).toBeDisabled()
-    await waitFor(() => expect(screen.getByRole('button', { name: /拒\s*绝|拒绝/ })).toBeDisabled())
+    await waitFor(() => expect(drawer().getByRole('button', { name: /拒\s*绝|拒绝/ })).toBeDisabled())
   })
 
   it('有 approvals 权限时批准与拒绝按钮可用', async () => {
@@ -81,10 +85,37 @@ describe('审批写操作按钮权限显隐', () => {
       .getState()
       .setPermissions(['deployments:view', 'approvals:view', 'approvals:approve', 'approvals:reject'])
     await openApprovalDrawer()
-    const approve = await screen.findByRole('button', { name: /批\s*准/ })
+    const approve = drawer().getByRole('button', { name: /批\s*准/ })
     await waitFor(() => expect(approve).not.toBeDisabled())
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /拒\s*绝|拒绝/ })).not.toBeDisabled(),
+      expect(drawer().getByRole('button', { name: /拒\s*绝|拒绝/ })).not.toBeDisabled(),
     )
+  })
+})
+
+// 已处理（拒绝/通过）的审批不再显示剩余时间倒计时
+describe('已处理审批不显示倒计时', () => {
+  it('已拒绝的审批详情显示处理时间而非剩余时间', async () => {
+    const record = { ...makePendingRecord(), status: 'rejected' as const }
+    vi.mocked(listDeployments).mockResolvedValue({ items: [record], total: 1 } as never)
+    const approval: DeploymentApproval = {
+      id: 'a1',
+      deployment_id: 'd9',
+      status: 'rejected',
+      approvers: ['admin'],
+      approved_by: null,
+      rejected_by: 'admin',
+      comment: '不符合发布窗口',
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      created_at: '2026-09-11T00:00:00Z',
+    }
+    vi.mocked(getDeploymentApproval).mockResolvedValue(approval)
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view', 'approvals:view'])
+    await openApprovalDrawer()
+    await waitFor(() => expect(drawer().getByText('处理时间')).toBeInTheDocument())
+    expect(drawer().getByText(/2026-09-11 0[08]:00/)).toBeInTheDocument()
+    expect(drawer().queryByText('剩余时间')).not.toBeInTheDocument()
+    expect(drawer().queryByText('内需处理')).not.toBeInTheDocument()
   })
 })

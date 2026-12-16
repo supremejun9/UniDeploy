@@ -44,7 +44,8 @@ export default function DeploymentRecordCard({
   onDiagnose,
 }: DeploymentRecordCardProps) {
   const navigate = useNavigate()
-  const [detailOpen, setDetailOpen] = useState(true)
+  // 失败原因默认折叠成一行，展开后才显示操作，避免失败行占满列表
+  const [detailOpen, setDetailOpen] = useState(false)
   const failed = r.status === 'failed'
   const name = r.application?.name || applicationName
   const namespace = r.namespace || name
@@ -83,7 +84,7 @@ export default function DeploymentRecordCard({
   )
 
   const openDetail = () => {
-    navigate(`/deployments?${new URLSearchParams({ deployment: r.id })}#deployment-details`)
+    navigate(`/deployments/${r.id}`)
   }
 
   const menuItems = [
@@ -115,6 +116,14 @@ export default function DeploymentRecordCard({
         <div role="cell" className="ud-deploy-c-app">
           {showApplication && appName}
           <strong className="ud-mono">{r.image_tag}</strong>
+          <Typography.Text
+            type="secondary"
+            className="ud-mono ud-deploy-id"
+            title={r.id}
+            copyable={{ text: r.id, tooltips: ['复制部署 ID', '已复制部署 ID'] }}
+          >
+            #{r.id.slice(0, 6)}
+          </Typography.Text>
         </div>
         <div role="cell">
           <StatusTag status={r.status} text={queuePositionText(r)} />
@@ -146,18 +155,23 @@ export default function DeploymentRecordCard({
               onClick={() => setDetailOpen((v) => !v)}
             />
           ) : (
-            <Dropdown
-              trigger={['click']}
-              menu={{
-                items: menuItems,
-                onClick: ({ key }) => {
-                  if (key === 'detail') openDetail()
-                  if (key === 'rollback') onRollback(r)
-                },
-              }}
-            >
-              <Button icon={<MoreOutlined />} aria-label="更多操作" />
-            </Dropdown>
+            <>
+              <Button type="link" size="small" onClick={openDetail}>
+                详情
+              </Button>
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: menuItems,
+                  onClick: ({ key }) => {
+                    if (key === 'detail') openDetail()
+                    if (key === 'rollback') onRollback(r)
+                  },
+                }}
+              >
+                <Button icon={<MoreOutlined />} aria-label="更多操作" />
+              </Dropdown>
+            </>
           )}
         </div>
       </div>

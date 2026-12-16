@@ -8,6 +8,8 @@ export interface DagNodeData extends Record<string, unknown> {
   nodeType: PipelineNodeType
   config: Record<string, unknown>
   timeoutSeconds?: number | null
+  /** 上游依赖节点名：卡片上直接展示，避免只看连线判断先后 */
+  dependsOn?: string[]
 }
 
 export type DagFlowNode = Node<DagNodeData, 'dagNode'>

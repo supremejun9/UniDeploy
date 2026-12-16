@@ -88,6 +88,9 @@ type ActivityItem struct {
 	// ErrorSummary 失败简报：部署取 description、构建取 failure_detail.summary，
 	// 仅终态失败/中止时非空，供仪表盘活动流失败项展开展示
 	ErrorSummary *string `json:"error_summary,omitempty"`
+	// PipelineName 来源流水线运行短号（DAG 触发的部署为 #xxxxxxxx，人工/普通构建为空）；
+	// 管道无名称字段（pipeline 按应用一一对应），以运行短号标识来源
+	PipelineName *string `json:"pipeline_name,omitempty"`
 }
 
 type EnvironmentHealth struct {
@@ -230,7 +233,8 @@ func (s *Service) Activity(ctx context.Context) ([]ActivityItem, error) {
 SELECT * FROM (
 	SELECT d.id, 'deployment' AS type, a.name AS application_name, e.name AS environment,
 	       d.image_tag, d.status, d.operator, d.duration_seconds, NULL::int AS build_number, d.created_at,
-	       CASE WHEN d.status IN ('failed','aborted') THEN NULLIF(TRIM(d.description), '') END AS error_summary
+	       CASE WHEN d.status IN ('failed','aborted') THEN NULLIF(TRIM(d.description), '') END AS error_summary,
+	       CASE WHEN d.idempotency_key LIKE 'dag:%' THEN '#' || substr(split_part(d.idempotency_key, ':', 2), 1, 8) END AS pipeline_name
 	FROM deployment_records d
 	JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL
 	LEFT JOIN environments e ON e.id = d.environment_id
@@ -241,7 +245,8 @@ UNION ALL
 SELECT * FROM (
 	SELECT r.id, 'build', a.name, NULL::varchar, NULL::varchar, r.status, r.triggered_by,
 	       r.duration_seconds, r.jenkins_build_id, r.created_at,
-	       CASE WHEN r.status = 'failed' THEN r.failure_detail->>'summary' END AS error_summary
+	       CASE WHEN r.status = 'failed' THEN r.failure_detail->>'summary' END AS error_summary,
+	       NULL::varchar AS pipeline_name
 	FROM pipeline_runs r
 	JOIN pipelines p ON p.id = r.pipeline_id AND p.deleted_at IS NULL
 	JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL
@@ -373,7 +378,7 @@ func (s *Service) degradedApps(ctx context.Context, env *model.Environment) (int
 		client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
 		if apps, err := client.ListApplications(callCtx); err == nil {
 			for _, app := range apps {
-				if app.DestinationServer != "" && app.DestinationServer != env.K8sClusterURL {
+				if !argoAppTargetsEnv(&app, env) {
 					continue
 				}
 				health.total++

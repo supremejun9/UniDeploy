@@ -119,12 +119,14 @@ export default function BaseImageSettingsPage() {
       title: '更新时间',
       dataIndex: 'updated_at',
       width: 165,
+      responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
       width: 150,
+      fixed: 'right',
       render: (_, record) => (
         <Space>
           <Button

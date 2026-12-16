@@ -1333,7 +1333,7 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 		result.Error = "回滚同步结果待确认；平台会回查 ArgoCD，不会自动重发"
 		return result, nil
 	case model.DeploymentWriteCreate:
-		result.Error = "应用创建结果待确认；平台会回查 ArgoCD，不会自动重发"
+		result.Error = "应用创建结果待确认；平台会回查 ArgoCD，不会自动重发，持续 10 分钟确认不到应用将自动置为失败"
 		return result, nil
 	}
 	if record.ArgoCDApplicationName == "" {
@@ -1443,7 +1443,14 @@ func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string,
 		if _, ok := owned[podName]; !ok {
 			return nil, errx.NotFound("Pod 不属于该应用的 Deployment")
 		}
-		return k8s.GetPodLog(ctx, kubeconfig, namespace, podName, container, tailLines, previous)
+		log, err := k8s.GetPodLog(ctx, kubeconfig, namespace, podName, container, tailLines, previous)
+		if err != nil {
+			if k8s.IsPodLogInvalid(err) {
+				return nil, errx.Validation("Pod 日志读取失败：容器不存在或请求无效，请确认容器名（" + strings.TrimSpace(strings.TrimPrefix(err.Error(), "读取 Pod 日志失败: ")) + "）")
+			}
+			return nil, err
+		}
+		return log, nil
 	})
 	if err != nil {
 		return "", err

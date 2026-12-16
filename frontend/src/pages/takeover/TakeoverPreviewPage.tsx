@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   Checkbox,
+  Empty,
   Form,
   Modal,
   Space,
@@ -88,17 +89,27 @@ export default function TakeoverPreviewPage() {
 
   if (!envId || apps.length === 0) {
     return (
-      <Alert
-        type="warning"
-        showIcon
-        message="缺少扫描参数"
-        description="请从接管页选择 Deployment 后再进入预览。"
-        action={
-          <Button size="small" onClick={() => navigate('/takeover')}>
+      <div
+        style={{
+          minHeight: '60vh',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 16,
+        }}
+      >
+        <Typography.Title level={4} style={{ margin: 0 }}>
+          反推结果预览
+        </Typography.Title>
+        <Empty
+          description="缺少扫描参数：请从接管页选择 Deployment 后再进入预览"
+        >
+          <Button type="primary" onClick={() => navigate('/takeover')}>
             返回接管页
           </Button>
-        }
-      />
+        </Empty>
+      </div>
     )
   }
 

@@ -15,8 +15,11 @@ import type { PipelineNodeRunStatus, PipelineNodeType } from '../../types/pipeli
 import { pipelineNodeTypes, pipelineStatus, slate } from '../../theme/tokens'
 
 /** 节点在画布上的固定尺寸（布局函数与命中计算共用）；高度预留名称/摘要两行，避免文字截断 */
-export const NODE_WIDTH = 184
-export const NODE_HEIGHT = 120
+export const NODE_WIDTH = 204
+export const NODE_HEIGHT = 142
+/** 运行查看页节点卡更紧凑：窄卡 + 矮卡，和编辑画布区分 */
+export const RUN_NODE_WIDTH = 128
+export const RUN_NODE_HEIGHT = 104
 
 interface NodeTypeMeta {
   type: PipelineNodeType

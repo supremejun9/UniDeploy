@@ -92,7 +92,7 @@ func CheckTakeoverCleanupSnapshot(item *model.TakeoverItem) error {
 	if item.GraduatedAt != nil || item.RegistrationReviewRequired || target == nil || target.FileVersions == nil ||
 		(item.Status != model.TakeoverStatusSuccess && item.Status != model.TakeoverStatusFailed && item.Status != model.TakeoverStatusRolledBack) ||
 		(item.CleanupArgoDeleteState != model.TakeoverArgoDeleteSent && item.CleanupArgoDeleteState != model.TakeoverArgoDeleteAcknowledged) ||
-		target.ArgoUID != item.ArgoUID || target.ArgoURL != item.ArgoURL || target.Binding != TakeoverItemBinding(item) {
+		target.ArgoUID != item.ArgoUID || target.ArgoURL != item.ArgoURL || !target.Binding.Equal(TakeoverItemBinding(item)) {
 		return errx.Conflict("原接管清理快照不可核验，保留接管记录和外部资源")
 	}
 	if err := validateDeletionTarget(takeoverItemDeletionTarget(item, true)); err != nil {
@@ -123,7 +123,7 @@ func (r *TakeoverRepository) ConfirmCleanup(ctx context.Context, seen *model.Tak
 		target, expected := item.CleanupTarget, seen.CleanupTarget
 		if expected == nil || gitHead == "" || item.TaskID != seen.TaskID || item.AppName != seen.AppName || item.Status != seen.Status ||
 			item.GitCommitSHA != seen.GitCommitSHA || item.CleanupArgoDeleteState != seen.CleanupArgoDeleteState || target.ArgoURL != expected.ArgoURL ||
-			target.ArgoUID != expected.ArgoUID || target.Binding != expected.Binding || !maps.Equal(target.FileVersions, expected.FileVersions) {
+			target.ArgoUID != expected.ArgoUID || !target.Binding.Equal(expected.Binding) || !maps.Equal(target.FileVersions, expected.FileVersions) {
 			return errx.Conflict("原接管清理快照已变化，请重新核验")
 		}
 		if owner != nil {
@@ -133,7 +133,7 @@ func (r *TakeoverRepository) ConfirmCleanup(ctx context.Context, seen *model.Tak
 			}
 			// GitOps 既有毕业绑定指向本条目环境才视为已毕业冲突（跨环境挂靠应用允许在
 			// 保留其他环境毕业绑定的同时回滚本环境接管）；DeletionPlan 非本条目目标即拒
-			if (owner.GitOps != nil && owner.GitOps.EnvironmentID == binding.EnvironmentID) || owner.Takeover == nil || *owner.Takeover != binding || unexpired(owner.DeletionClaimUntil) ||
+			if (owner.GitOps != nil && owner.GitOps.EnvironmentID == binding.EnvironmentID) || owner.Takeover == nil || !owner.Takeover.Equal(binding) || unexpired(owner.DeletionClaimUntil) ||
 				(owner.DeletionPlan != nil && (len(owner.DeletionPlan) != 1 || owner.DeletionPlan[0] != takeoverItemDeletionTargetWithState(item, owner.DeletionPlan[0].State))) {
 				return errx.Conflict("应用归属或原清理清单已变化，保留接管记录")
 			}

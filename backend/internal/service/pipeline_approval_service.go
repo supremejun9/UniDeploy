@@ -126,5 +126,9 @@ func (s *PipelineApprovalService) TestNotify(ctx context.Context, req TestNotify
 		// 用户可纠正的目标配置问题，返回 400；固定文案不回显解析出的 IP
 		return errx.Validation("Webhook 目标地址不允许：不得指向内网/回环/链路本地/云元数据地址（含重定向目标）；如确需访问，请联系运维配置 OUTBOUND_WEBHOOK_ALLOWLIST")
 	}
-	return err
+	if err != nil {
+		// webhook 拒绝/HTTP 非 200/网络错误等均为用户可纠正的配置问题，映射 400 并透出真实原因
+		return errx.Validation("通知发送失败: " + err.Error())
+	}
+	return nil
 }

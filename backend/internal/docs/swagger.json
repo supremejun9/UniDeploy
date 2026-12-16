@@ -563,7 +563,10 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "将已核验的原接管绑定转入 GitOps 并清除接管标记。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。",
+                "description": "将已核验的原接管绑定转入 GitOps 并清除接管标记。跨环境毕业默认转正保留（登记本环境绑定），传 unbind_only=true 则仅解除接管。要求应用空闲、镜像仓库配置完整，且操作者是 owner 或 admin 并具备 applications:edit。",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -578,6 +581,14 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "毕业参数（body 可选）",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.GraduateRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -699,6 +710,64 @@
                     },
                     "404": {
                         "description": "应用或镜像仓库不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/live-cleanup-targets": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按当前 GitOps 绑定推导删除时可同步清理的环境目标（ArgoCD 应用 + values 目录）；接管/历史清单应用返回 blocked，不访问 ArgoCD。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "应用"
+                ],
+                "summary": "应用实时清理目标预览",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID（UUID）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.LiveCleanupPreview"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "应用不存在",
                         "schema": {
                             "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
@@ -1445,6 +1514,70 @@
                     },
                     "404": {
                         "description": "应用不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/applications/{id}/takeover/ignore-fields": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "校验 JSON Pointer 字段列表，合并 checksum/* 注解免管后写入 ArgoCD Application spec.ignoreDifferences 并持久化接管绑定；这些字段不再参与漂移检测",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "应用管理"
+                ],
+                "summary": "更新接管免管字段",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "应用 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "免管字段列表（整体覆写）",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.TakeoverIgnoreFieldsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "更新后的接管绑定",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.TakeoverBinding"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
                         "schema": {
                             "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
                         }
@@ -2451,6 +2584,182 @@
                 }
             }
         },
+        "/api/v1/dashboard/drift/attribution": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "解析 ArgoCD 应用对应的 live Deployment，按 managedFields 字段所有权归因写入来源，旁路写入命中给出嫌疑写入者与改动字段",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "漂移归因",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "环境名",
+                        "name": "environment",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ArgoCD 应用名",
+                        "name": "application",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftAttributionResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/drift/backfill": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "以集群为准回填 Git：重算目标 values 与预览内容比对一致后，经审批门禁、应用写互斥、仓库锁与乐观锁提交",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "漂移回填提交",
+                "parameters": [
+                    {
+                        "description": "回填提交请求（target_content 为预览返回的目标 values 原文）",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftBackfillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "commit_id",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/drift/backfill/preview": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按环境名 + ArgoCD 应用名解析平台接管绑定，反推集群 live 为目标 values，附管辖/渲染护栏结论与行级 diff",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "漂移回填预览",
+                "parameters": [
+                    {
+                        "description": "回填预览请求",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftBackfillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftBackfillPreview"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/dashboard/environments": {
             "get": {
                 "security": [
@@ -2482,6 +2791,151 @@
                                             "items": {
                                                 "$ref": "#/definitions/internal_dashboard.EnvironmentHealth"
                                             }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/failure-reasons": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "近 N 小时构建与部署失败原因归一化合并计数（默认 24h，上限 720h）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "失败原因分布",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "统计小时数（默认 24，范围 1-720）",
+                        "name": "hours",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_dashboard.FailureReasonsResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/health": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "四维加权合成 0-100 健康分（构建稳定性/部署成功率/审批时效 4h SLA/GitOps 一致性），权重为平台运行参数；附上一窗口分数",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "交付健康度",
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_dashboard.HealthResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未认证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/dashboard/heatmap": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "部署记录按 4 小时 × 星期分桶计数（默认 14 天，范围 1-30）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "仪表盘"
+                ],
+                "summary": "发布时段热力图",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "统计天数（默认 14，范围 1-30）",
+                        "name": "days",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "成功",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_unideploy_unideploy_pkg_response.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_dashboard.HeatmapResult"
                                         }
                                     }
                                 }
@@ -9078,6 +9532,13 @@
                 "gitops": {
                     "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.GitOpsBinding"
                 },
+                "gitops_bindings": {
+                    "description": "GitOpsBindings 详情接口装配的按环境绑定（非持久化，权威来源 application_gitops_bindings）：\n单个环境可能有独立绑定，applications.gitops 仅保留为主绑定兼容旧读路径。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.GitOpsBinding"
+                    }
+                },
                 "graduation_attempted_at": {
                     "type": "string"
                 },
@@ -9512,6 +9973,10 @@
                 },
                 "environment_name": {
                     "type": "string"
+                },
+                "is_production": {
+                    "description": "IsProduction 环境的生产标记：列表页据此把生产环境渲染为红色，\n以显式标记为准而非环境名称推断；环境已删除时回退 false",
+                    "type": "boolean"
                 },
                 "namespace": {
                     "type": "string"
@@ -10015,12 +10480,23 @@
         "github_com_unideploy_unideploy_internal_model.PipelineRun": {
             "type": "object",
             "properties": {
+                "application_name": {
+                    "description": "ApplicationName 触发时的应用名快照：应用/流水线删除后历史构建仍可读；\n迁移前旧记录由 migrations/0069 按现存应用回填",
+                    "type": "string"
+                },
                 "created_at": {
                     "description": "构建创建时间：构建列表按时间倒序，索引对齐 migrations/0019",
                     "type": "string"
                 },
                 "duration_seconds": {
                     "type": "integer"
+                },
+                "environment_ids": {
+                    "description": "EnvironmentIDs 目标环境快照（migrations/0071）：触发时按编排定义 argocd_deploy\n节点的 env_name 解析为环境 ID 定死，环境改名不影响历史 run 归属；流水线 tab\n环境过滤据此在部署执行前即可归属 run。纯构建 run（无部署节点）为 NULL",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "external_ref": {
                     "description": "ExternalRef 引擎侧外部引用：native 存 namespace/job-name，jenkins 为空串",
@@ -10079,6 +10555,19 @@
                 },
                 "build_timeout_minutes": {
                     "description": "BuildTimeoutMinutes 构建超时（BUILD_TIMEOUT_MINUTES，默认 30 分钟）：\nNative 构建 Job 的 activeDeadlineSeconds；在途构建不追溯，新构建生效",
+                    "type": "integer"
+                },
+                "health_weight_approval": {
+                    "type": "integer"
+                },
+                "health_weight_build": {
+                    "description": "交付健康分四维权重（%，全 0 视为未配置，归一化为各 25）：\nscore = Σ(维度值×权重)/Σ(权重)，仅计有样本维度",
+                    "type": "integer"
+                },
+                "health_weight_deploy": {
+                    "type": "integer"
+                },
+                "health_weight_gitops": {
                     "type": "integer"
                 },
                 "max_inflight": {
@@ -10167,6 +10656,13 @@
                 },
                 "environment_id": {
                     "type": "string"
+                },
+                "ignore_fields": {
+                    "description": "IgnoreFields 用户显式配置的差异免管字段（JSON Pointer，/ 转义为 ~1）：\n透传 ArgoCD Application spec.ignoreDifferences，这些字段不再参与漂移检测\n（Rancher live-only 元数据等）；默认空，checksum/* 注解免管与此列表合并管理",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "namespace": {
                     "type": "string"
@@ -10495,6 +10991,10 @@
                 "id": {
                     "type": "string"
                 },
+                "is_production": {
+                    "description": "IsProduction 生产标记：筛选下拉据此给生产环境加红色语义",
+                    "type": "boolean"
+                },
                 "name": {
                     "type": "string"
                 }
@@ -10729,6 +11229,142 @@
                 }
             }
         },
+        "github_com_unideploy_unideploy_internal_service.DriftAttributionEntry": {
+            "type": "object",
+            "properties": {
+                "classification": {
+                    "type": "string"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "manager": {
+                    "type": "string"
+                },
+                "operation": {
+                    "type": "string"
+                },
+                "time": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.DriftAttributionResult": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "type": "string"
+                },
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftAttributionEntry"
+                    }
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "owners": {
+                    "description": "Owners 平台应用负责人用户名（企微 userid 对齐时 @ 生效）；未登记应用为空",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "platform_app": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "suspect": {
+                    "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.DriftAttributionEntry"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.DriftBackfillPreview": {
+            "type": "object",
+            "properties": {
+                "application": {
+                    "type": "string"
+                },
+                "branch": {
+                    "type": "string"
+                },
+                "current_content": {
+                    "description": "CurrentContent 仓库当前 values；TargetContent 以集群 live 反推的目标 values",
+                    "type": "string"
+                },
+                "diff": {
+                    "type": "string"
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "platform_app": {
+                    "type": "string"
+                },
+                "platform_app_id": {
+                    "description": "PlatformAppID 平台应用 ID：no_change 状态前端据此跳转应用详情配置免管字段",
+                    "type": "string"
+                },
+                "render_details": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_takeover.DiffDetail"
+                    }
+                },
+                "render_severity": {
+                    "description": "RenderSeverity none/minor/major；minor 仍可提交（需确认），major 已阻断",
+                    "type": "string"
+                },
+                "repo_url": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "target_content": {
+                    "type": "string"
+                },
+                "values_path": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.DriftBackfillRequest": {
+            "type": "object",
+            "required": [
+                "application",
+                "environment"
+            ],
+            "properties": {
+                "application": {
+                    "type": "string"
+                },
+                "environment": {
+                    "type": "string"
+                },
+                "target_content": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_unideploy_unideploy_internal_service.GitRefs": {
             "type": "object",
             "properties": {
@@ -10743,6 +11379,53 @@
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.LiveCleanupPreview": {
+            "type": "object",
+            "properties": {
+                "blocked": {
+                    "description": "Blocked 非空表示该应用不可选实时清理（接管/历史清单应用走原清单核验收尾）",
+                    "type": "string"
+                },
+                "targets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_unideploy_unideploy_internal_service.LiveCleanupTarget"
+                    }
+                }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_service.LiveCleanupTarget": {
+            "type": "object",
+            "properties": {
+                "argo_app": {
+                    "type": "string"
+                },
+                "environment_id": {
+                    "type": "string"
+                },
+                "environment_name": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "project": {
+                    "type": "string"
+                },
+                "repo_url": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "values_dir": {
+                    "type": "string"
+                },
+                "values_path": {
+                    "type": "string"
                 }
             }
         },
@@ -11059,6 +11742,17 @@
                 }
             }
         },
+        "github_com_unideploy_unideploy_internal_service.TakeoverIgnoreFieldsRequest": {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "github_com_unideploy_unideploy_internal_service.TemplatePreview": {
             "type": "object",
             "properties": {
@@ -11097,6 +11791,16 @@
                 "token": {
                     "$ref": "#/definitions/github_com_unideploy_unideploy_internal_model.APIToken"
                 }
+            }
+        },
+        "github_com_unideploy_unideploy_internal_takeover.DiffDetail": {
+            "type": "object",
+            "properties": {
+                "existing": {},
+                "path": {
+                    "type": "string"
+                },
+                "rendered": {}
             }
         },
         "github_com_unideploy_unideploy_pkg_response.Envelope": {
@@ -11161,6 +11865,10 @@
                     "type": "string"
                 },
                 "operator": {
+                    "type": "string"
+                },
+                "pipeline_name": {
+                    "description": "PipelineName 来源流水线运行短号（DAG 触发的部署为 #xxxxxxxx，人工/普通构建为空）；\n管道无名称字段（pipeline 按应用一一对应），以运行短号标识来源",
                     "type": "string"
                 },
                 "status": {
@@ -11253,6 +11961,13 @@
                 },
                 "total_apps": {
                     "type": "integer"
+                },
+                "unavailable_envs": {
+                    "description": "UnavailableEnvs ArgoCD 应用列表拉取失败的环境名：这些环境不在 total_apps\n口径内，前端不得将它们显示为「已同步」",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -11273,6 +11988,7 @@
                     "type": "integer"
                 },
                 "deployment_success_rate": {
+                    "description": "24h 无部署时为 null，前端显示「—」",
                     "type": "number"
                 },
                 "deployments_last_24h": {
@@ -11285,6 +12001,113 @@
                     "type": "boolean"
                 },
                 "total_pods": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.FailureReason": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_dashboard.FailureReasonsResult": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_dashboard.FailureReason"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "window_hours": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.HealthDimension": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "description": "Detail 口径说明（如 \"4h SLA\"、\"1/3 漂移\"），前端展示用",
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "sample": {
+                    "description": "Sample 参与该维度比率的样本数；\u003c minHealthSample 时该维度不合成（前端可据此展示）",
+                    "type": "integer"
+                },
+                "value": {
+                    "type": "number"
+                },
+                "weight": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.HealthResult": {
+            "type": "object",
+            "properties": {
+                "dimensions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_dashboard.HealthDimension"
+                    }
+                },
+                "grade": {
+                    "type": "string"
+                },
+                "prev_score": {
+                    "description": "PrevScore 上一个 30 天窗口的健康分（无样本为 null），前端展示「较上一周期」",
+                    "type": "number"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "window_days": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.HeatCell": {
+            "type": "object",
+            "properties": {
+                "bucket": {
+                    "description": "Bucket 0..5，对应 00-04 / 04-08 / 08-12 / 12-16 / 16-20 / 20-24（4h 桶，UTC）",
+                    "type": "integer"
+                },
+                "count": {
+                    "type": "integer"
+                },
+                "dow": {
+                    "description": "Dow 0=周日（PostgreSQL DOW 口径，UTC），前端转周一为首列",
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_dashboard.HeatmapResult": {
+            "type": "object",
+            "properties": {
+                "cells": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_dashboard.HeatCell"
+                    }
+                },
+                "days": {
                     "type": "integer"
                 }
             }
@@ -11305,6 +12128,7 @@
                     "type": "integer"
                 },
                 "deployment_success_rate": {
+                    "description": "成功率无样本（无终态记录）时为 null，前端显示「—」而非误导性 0%",
                     "type": "number"
                 },
                 "deployments_yesterday": {
@@ -11847,6 +12671,23 @@
                     "description": "CleanupArgo 仅核验并收尾已有的外部清理清单，不发起新的外部删除。",
                     "type": "boolean"
                 },
+                "cleanup_argo_env_ids": {
+                    "description": "CleanupArgoEnvIDs / CleanupGitEnvIDs 可选实时清理：按环境分别勾选删除 ArgoCD 应用与 GitOps values 目录（仅自建应用）",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "cleanup_confirmed": {
+                    "description": "CleanupConfirmed 防误删确认：必须等于应用名",
+                    "type": "string"
+                },
+                "cleanup_git_env_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "confirmation": {
                     "type": "string"
                 },
@@ -11888,6 +12729,15 @@
                             "type": "boolean"
                         }
                     }
+                }
+            }
+        },
+        "internal_handler.GraduateRequest": {
+            "type": "object",
+            "properties": {
+                "unbind_only": {
+                    "description": "UnbindOnly 仅跨环境毕业生效：true=解除离开（只清接管，不登记本环境绑定，旧行为）；\nfalse（默认）=转正保留（登记本环境绑定行，dev 不消失）",
+                    "type": "boolean"
                 }
             }
         },
@@ -12260,16 +13110,6 @@
         "internal_handler.UpdateApplicationRequest": {
             "type": "object",
             "properties": {
-                "build_template_id": {
-                    "type": "string",
-                    "example": "t1b2c3d4-..."
-                },
-                "build_template_params": {
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
-                },
                 "cpu_limit": {
                     "type": "string",
                     "example": "1000m"
@@ -12277,17 +13117,6 @@
                 "default_replicas": {
                     "type": "integer",
                     "example": 2
-                },
-                "dockerfile_inline": {
-                    "type": "string"
-                },
-                "dockerfile_path": {
-                    "type": "string",
-                    "example": "/build/Dockerfile"
-                },
-                "dockerfile_source": {
-                    "type": "string",
-                    "example": "template"
                 },
                 "git_repo": {
                     "type": "string",
@@ -12300,22 +13129,6 @@
                 "name": {
                     "type": "string",
                     "example": "user-service"
-                },
-                "registry_credential_id": {
-                    "type": "string",
-                    "example": "c1b2c3d4-..."
-                },
-                "registry_project": {
-                    "type": "string",
-                    "example": "team"
-                },
-                "registry_type": {
-                    "type": "string",
-                    "example": "harbor"
-                },
-                "registry_url": {
-                    "type": "string",
-                    "example": "https://harbor.example.com/team"
                 }
             }
         },

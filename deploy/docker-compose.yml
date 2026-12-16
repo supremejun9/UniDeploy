@@ -256,6 +256,24 @@ services:
       # 仅本机访问；UI: http://127.0.0.1:9093
       - "127.0.0.1:9093:9093"
 
+  # Alertmanager→IM 适配层（E4）：AM webhook JSON → 钉钉/飞书/企微群机器人。
+  # 渠道经 ALERTGW_*_WEBHOOK 配置（全空=日志接收端，仅机制演练）；
+  # AM 的 ALERTMANAGER_WEBHOOK_URL 建议直接指向本服务（compose 内网名 alertgw:8080）
+  alertgw:
+    build: ./docker/alertgw
+    image: ${ALERTGW_IMAGE:-unideploy/alertgw:local}
+    container_name: unideploy-alertgw
+    restart: unless-stopped
+    environment:
+      - ALERTGW_WECOM_WEBHOOK=${ALERTGW_WECOM_WEBHOOK:-}
+      - ALERTGW_DINGTALK_WEBHOOK=${ALERTGW_DINGTALK_WEBHOOK:-}
+      - ALERTGW_DINGTALK_SECRET=${ALERTGW_DINGTALK_SECRET:-}
+      - ALERTGW_FEISHU_WEBHOOK=${ALERTGW_FEISHU_WEBHOOK:-}
+      - ALERTGW_FEISHU_SECRET=${ALERTGW_FEISHU_SECRET:-}
+    ports:
+      # 本机探活；UI: 无
+      - "127.0.0.1:5001:8080"
+
   # ---- 可视化（观测栈收尾）：数据源与仪表盘经 provisioning 自动装配 ----
   grafana:
     image: ${GRAFANA_IMAGE:-grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205}

@@ -35,6 +35,8 @@ import type { ThemeMode } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
+import { getDashboardResources } from '../api/dashboard'
+import type { ResourceUsage } from '../types/dashboard'
 import { useSSEStatus } from '../api/useSSEStatus'
 import { getApplication } from '../api/applications'
 import ChangePasswordModal from '../components/ChangePasswordModal'
@@ -65,6 +67,7 @@ const pageTitles: Record<string, string> = {
   '/applications': '应用管理',
   '/deployments': '部署控制台',
   '/records': '发布记录',
+  '/builds': '构建详情',
   '/deployments/pending-approvals': '待审批',
   // DAG 流水线详情族：/dag 前缀只命中编排页，不误吞 /dag-runs（后续以 - 相连）
   '/pipelines/dag': '流水线编排',
@@ -191,6 +194,36 @@ const SSE_STATUS_META = {
   disconnected: { label: '离线', tone: 'neutral' },
 } as const
 
+// 侧边栏底部控制面状态：平台后端进程 CPU / RSS（15s 轮询，失败静默）。
+// 从仪表盘迁出：资源是全局运行态，展示位置与导航同级更直觉（合并方案 D3）；
+// 原型拍板：置于侧栏底部 foot（实例在线状态 + CPU/RSS 两行）
+function ControlPlaneStatus() {
+  const query = useQuery({
+    queryKey: ['dashboard-resources'],
+    queryFn: getDashboardResources,
+    refetchInterval: 15000,
+    staleTime: 10000,
+  })
+  const data: ResourceUsage | undefined = query.data
+  const cpu = data?.cpu_percent != null ? `${data.cpu_percent.toFixed(1)}%` : '—'
+  const rss =
+    data?.memory_rss_bytes != null ? `${(data.memory_rss_bytes / 1024 / 1024).toFixed(0)}M` : '—'
+  return (
+    <div className="ud-sider-cp" data-testid="sider-control-plane" title="平台后端进程资源（15s 采样）">
+      <div className="ud-sider-cp-row">
+        <span>控制面实例</span>
+        <span className={`ud-sider-cp-state${query.data ? ' is-ok' : ''}`}>
+          {query.data ? '● 在线' : '● 离线'}
+        </span>
+      </div>
+      <div className="ud-sider-cp-row">
+        <span>CPU / RSS</span>
+        <b>{cpu} · {rss}</b>
+      </div>
+    </div>
+  )
+}
+
 // 路由 → 页面名：用于 document.title 与屏幕阅读器导航播报（更具体的路径排在前面）
 const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
   ['/deployments/pending-approvals', '待审批'],
@@ -198,6 +231,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
   ['/applications', '应用管理'],
   ['/deployments', '部署控制台'],
   ['/records', '发布记录'],
+  ['/builds', '构建详情'],
   ['/artifacts', '制品管理'],
   ['/environments', '环境管理'],
   ['/pipelines', '流水线'],
@@ -253,12 +287,15 @@ export default function MainLayout() {
   // 应用详情页面包屑（spec：顶栏 应用管理 / 应用名，可点击返回列表）；
   // 订阅式读取：详情数据到达时重渲染（getQueryData 非响应式，会一直显示 UUID）
   const detailAppId = /^\/applications\/([^/]+)$/.exec(location.pathname)?.[1]
+  // 构建详情页面包屑（B3）：发布记录 / 构建详情，与其它模块「列表 / 详情」结构一致
+  const buildDetailId = /^\/builds\/([^/]+)$/.exec(location.pathname)?.[1]
   const detailAppName = useQuery({
     queryKey: ['application', detailAppId],
     queryFn: () => getApplication(detailAppId!),
     enabled: !!detailAppId,
     staleTime: 30_000,
-  }).data?.name
+  })
+  const { data: detailAppData, isLoading: isLoadingDetail } = detailAppName
 
   // 应用详情标题跟随具体应用名（B7）：详情数据到达后覆盖路由级「应用管理」
   useEffect(() => {
@@ -429,6 +466,7 @@ export default function MainLayout() {
           {menuBlock(collapsedView)}
           {/* 折叠控制贴在侧栏底部：靠近导航、位置固定，比顶栏图标更易发现 */}
           {!focusMode && <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
+            {can(menuCtx, PERM.DeploymentsView) && !collapsed && <ControlPlaneStatus />}
             <Button
               type="text"
               data-testid="sider-toggle"
@@ -481,7 +519,20 @@ export default function MainLayout() {
                 </Typography.Link>
                 <Typography.Text type="secondary">/</Typography.Text>
                 <Typography.Text strong data-testid="page-title" ellipsis style={{ maxWidth: 320 }}>
-                  {detailAppName ?? detailAppId}
+                  {detailAppData?.name ?? (isLoadingDetail ? '加载中…' : detailAppId.slice(0, 8))}
+                </Typography.Text>
+              </nav>
+            ) : buildDetailId ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/records?tab=builds')}>
+                  发布记录
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title">
+                  构建详情
                 </Typography.Text>
               </nav>
             ) : (

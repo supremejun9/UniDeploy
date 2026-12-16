@@ -16,6 +16,8 @@ const DashboardPage = lazy(() => import('../pages/Dashboard'))
 const ApplicationListPage = lazy(() => import('../pages/applications/ApplicationListPage'))
 const ApplicationDetailPage = lazy(() => import('../pages/applications/ApplicationDetail'))
 const DeploymentConsolePage = lazy(() => import('../pages/DeploymentConsole'))
+const DeploymentDetailPage = lazy(() => import('../pages/DeploymentDetailPage'))
+const BuildDetailPage = lazy(() => import('../pages/BuildDetailPage'))
 const RecordsPage = lazy(() => import('../pages/RecordsPage'))
 const TakeoverPreviewPage = lazy(() => import('../pages/takeover/TakeoverPreviewPage'))
 const TakeoverTaskPage = lazy(() => import('../pages/takeover/TakeoverTaskPage'))
@@ -55,6 +57,8 @@ export const router = createBrowserRouter(
           { path: 'applications', element: <LazyPage><ApplicationListPage /></LazyPage> },
           { path: 'applications/:id', element: <LazyPage><ApplicationDetailPage /></LazyPage> },
           { path: 'deployments', element: <LazyPage><DeploymentConsolePage /></LazyPage> },
+          { path: 'deployments/:id', element: <LazyPage><DeploymentDetailPage /></LazyPage> },
+          { path: 'builds/:id', element: <LazyPage><BuildDetailPage /></LazyPage> },
           {
             path: 'pipelines/dag/:pipelineId/edit',
             element: <PermRoute perm={PERM.PipelinesConfigure} />,

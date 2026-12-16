@@ -54,11 +54,14 @@ func (f *FeishuNotifier) sign() (ts string, sign string, err error) {
 // 编码失败 / 加签失败 / 网络错误 / HTTP 非 200 / 业务 code 非 0 均返回 error
 func (f *FeishuNotifier) Send(ctx context.Context, payload NotificationPayload) error {
 	if payload.Deployment == nil {
-		// 流水线审批通知无部署记录，按流水线维度渲染
-		if payload.Pipeline == nil {
-			return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
+		// 流水线审批/漂移旁路通知无部署记录，按各自维度渲染
+		switch {
+		case payload.Pipeline != nil:
+			return f.send(ctx, f.pipelineApprovalRequestCard(payload.Pipeline, payload.Approvers))
+		case payload.Drift != nil:
+			return f.send(ctx, f.driftBypassCard(payload.Drift, payload.Approvers))
 		}
-		return f.send(ctx, f.pipelineApprovalRequestCard(payload.Pipeline, payload.Approvers))
+		return fmt.Errorf("feishu 通知缺少部署记录 (topic=%s)", payload.Topic)
 	}
 	var card map[string]any
 	switch payload.Topic {
@@ -197,6 +200,26 @@ func (f *FeishuNotifier) pipelineApprovalRequestCard(n *PipelineApprovalNotice, 
 			fmt.Sprintf("**运行:** %s  **截止:** %s", n.RunID, n.ExpiresAt),
 			"**审批人:** " + strings.Join(mentions, " "),
 			"请前往 UniDeploy 平台流水线运行详情页处理。",
+		},
+	)
+}
+
+// driftBypassCard 漂移旁路写入归因卡片（@负责人）
+func (f *FeishuNotifier) driftBypassCard(n *DriftBypassNotice, owners []string) map[string]any {
+	mentions := make([]string, 0, len(owners))
+	for _, name := range owners {
+		mentions = append(mentions, "<at id="+name+"></at>")
+	}
+	return feishuCard(
+		"【漂移归因】旁路写入 "+n.Application,
+		"red",
+		[]string{
+			fmt.Sprintf("**应用:** %s  **环境:** %s", n.Application, n.Environment),
+			fmt.Sprintf("**命名空间:** %s  **平台应用:** %s", n.Namespace, n.PlatformApp),
+			fmt.Sprintf("**嫌疑写入者:** %s（%s）  **写入时间:** %s", n.Manager, n.Operation, n.WriteTime),
+			"**改动字段:** " + strings.Join(n.Fields, ", "),
+			"**负责人:** " + strings.Join(mentions, " "),
+			"请确认：变更保留请到仪表盘「GitOps 漂移」回填 Git；误操作请尽快恢复。",
 		},
 	)
 }

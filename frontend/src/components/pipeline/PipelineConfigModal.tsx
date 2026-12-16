@@ -80,7 +80,8 @@ export default function PipelineConfigModal({
             disabled={!canManage}
             options={[
               { value: 'jenkins', label: 'Jenkins' },
-              { value: 'native', label: '原生构建' },
+              // 2026-12-14 隐藏「原生构建」新建/切换入口（无存量使用，UAT 10 条全 dag）；
+              // 下方 native 条件块保留供历史 native 流水线回看编辑，后端链路仍被 DAG buildkit 节点复用
               { value: 'dag', label: '可视化编排 (DAG)' },
             ]}
           />

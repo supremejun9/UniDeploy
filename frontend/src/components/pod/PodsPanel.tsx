@@ -178,6 +178,7 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       title: '节点',
       dataIndex: 'node',
       width: 110,
+      responsive: ['xxl'],
       ellipsis: true,
       render: (n: string) => <Typography.Text type="secondary">{n || '-'}</Typography.Text>,
     },
@@ -192,11 +193,14 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       title: '创建时间',
       dataIndex: 'created_at',
       width: 165,
+      responsive: ['xxl'],
       render: (v: string) => <span className="pods-panel__timestamp">{dayjs(v).format('YYYY-MM-DD HH:mm:ss')}</span>,
     },
     {
       title: '操作',
       key: 'actions',
+      width: 250,
+      fixed: 'right',
       render: (_, record) => {
         const isProd = prodEnvs.has(record.environment)
         const logsBlocked = isProd && !canLogs
@@ -250,20 +254,10 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
         <Form.Item label="环境" style={{ marginBottom: 8 }}>
           {environmentId ? (
             <Space size={4}>
-              <Select
-                style={{ width: 160 }}
-                value={envName}
-                disabled
-                loading={envQuery.isLoading}
-                options={envName ? [{ value: envName, label: envName }] : []}
-                placeholder={
-                  envQuery.isLoading
-                    ? '加载环境…'
-                    : envQuery.isError
-                      ? '环境信息加载失败'
-                      : '环境不存在或已停用'
-                }
-              />
+              {/* 详情页已有页级环境切换器，这里锁环境只读展示即可，不再渲染冗余的禁用下拉 */}
+              <Typography.Text strong>
+                {envQuery.isLoading ? '加载环境…' : envName || (envQuery.isError ? '环境信息加载失败' : '环境不存在或已停用')}
+              </Typography.Text>
               {/* 环境名解析失败时 Pod 查询按环境名过滤，无法发起；给出原因并提供重试入口 */}
               {envQuery.isError ? (
                 <Button size="small" icon={<ReloadOutlined />} onClick={() => void envQuery.refetch()}>

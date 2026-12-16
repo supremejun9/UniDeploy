@@ -163,21 +163,13 @@ func (s *SettingService) UpdateNotificationSettings(ctx context.Context, in mode
 		return nil, errx.Validation("启用通知时至少配置一个渠道的 Webhook URL")
 	}
 
-	// 密钥留空沿用旧值（Webhook URL 未变时才沿用，避免换机器人后仍用旧密钥）
-	if in.DingTalkSecret == "" && existing.DingTalkWebhookURL == in.DingTalkWebhookURL {
+	// URL 留空 = 清空该渠道（掩码回显值仍还原为原配置；要保留请原样提交掩码）。
+	// 此前的「空值沿用旧值」语义会导致配置错误后无法通过 API/UI 清除
+	if in.DingTalkSecret == "" && in.DingTalkWebhookURL != "" && existing.DingTalkWebhookURL == in.DingTalkWebhookURL {
 		in.DingTalkSecret = existing.DingTalkSecret
 	}
-	if in.FeishuSecret == "" && existing.FeishuWebhookURL == in.FeishuWebhookURL {
+	if in.FeishuSecret == "" && in.FeishuWebhookURL != "" && existing.FeishuWebhookURL == in.FeishuWebhookURL {
 		in.FeishuSecret = existing.FeishuSecret
-	}
-	if in.DingTalkWebhookURL == "" {
-		in.DingTalkWebhookURL = existing.DingTalkWebhookURL
-	}
-	if in.FeishuWebhookURL == "" {
-		in.FeishuWebhookURL = existing.FeishuWebhookURL
-	}
-	if in.WecomWebhookURL == "" {
-		in.WecomWebhookURL = existing.WecomWebhookURL
 	}
 
 	// 热更新须用加密前的明文：渠道直接以 URL/密钥发起请求
@@ -498,13 +490,18 @@ func (s *SettingService) SetPlatformRuntime(defaults model.PlatformSettings, app
 	s.platformApply = apply
 }
 
-// PlatformDefaultsFromConfig 从环境变量配置提取平台运行参数引导值
+// PlatformDefaultsFromConfig 从环境变量配置提取平台运行参数引导值；
+// 健康分权重无环境变量，固定引导默认各 25
 func PlatformDefaultsFromConfig(cfg *config.Config) model.PlatformSettings {
 	return model.PlatformSettings{
 		MaxInflight:         cfg.Deployment.MaxInflight,
 		ApprovalExpireHours: int(cfg.Notify.ApprovalExpire.Hours()),
 		BuildTimeoutMinutes: cfg.Build.TimeoutMinutes,
 		StaleActiveDays:     cfg.Deployment.StaleActiveDays,
+		HealthWeightBuild:   25,
+		HealthWeightDeploy:  25,
+		HealthWeightApproval: 25,
+		HealthWeightGitops:  25,
 	}
 }
 
@@ -521,6 +518,8 @@ func (s *SettingService) loadPlatformSettings(ctx context.Context) (model.Platfo
 	if err := setting.Decode(&saved); err != nil {
 		return saved, false, errx.InternalDetail("解析平台运行参数失败: ", err)
 	}
+	// 历史库记录缺健康分权重字段（解码为全 0）时归一化为默认，回显与生效同口径
+	saved.NormalizeHealthWeights()
 	return saved, true, nil
 }
 
@@ -551,6 +550,14 @@ func validatePlatformSettings(in model.PlatformSettings) error {
 	}
 	if in.StaleActiveDays < 0 || in.StaleActiveDays > 365 {
 		return errx.Validation("在途部署清理阈值须在 0~365 天之间（0=关闭）")
+	}
+	// 健康分权重：单项 0~100，可全 0（历史表单/库记录缺字段形态，加载时
+	// NormalizeHealthWeights 归一化为各 25）；合成时按实际权重和归一，无求和约束
+	weights := []int{in.HealthWeightBuild, in.HealthWeightDeploy, in.HealthWeightApproval, in.HealthWeightGitops}
+	for _, w := range weights {
+		if w < 0 || w > 100 {
+			return errx.Validation("健康分权重每项须在 0~100 之间")
+		}
 	}
 	return nil
 }

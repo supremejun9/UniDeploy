@@ -58,8 +58,12 @@ export const sidebar = {
 export const gradients = {
   brand: `linear-gradient(135deg, ${colors.primary} 0%, ${colors.primarySecondary} 100%)`,
   brandWide: `linear-gradient(90deg, ${colors.primary} 0%, ${colors.accent} 100%)`,
-  // 全站背景基底：纯白大背景，白卡靠细边框与双层阴影区分轮廓
-  page: 'linear-gradient(180deg, #FFFFFF 0%, #FFFFFF 100%)',
+  // 全站背景基底：对齐仪表盘预览方案（蓝/绿双径向光晕 + 冷调纵向渐变）
+  page: [
+    'radial-gradient(1100px 430px at 72% -160px, rgba(37, 99, 235, 0.12), transparent 68%)',
+    'radial-gradient(760px 360px at 4% 18%, rgba(16, 185, 129, 0.055), transparent 72%)',
+    'linear-gradient(180deg, #FBFDFF 0%, #F3F7FD 50%, #EAF0F8 100%)',
+  ].join(', '),
 } as const
 
 // 主色的透明度变体（底色/表头等弱化场景）；容器档位为实色白
