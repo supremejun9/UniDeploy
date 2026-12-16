@@ -68,3 +68,10 @@ deploy/e2e-tls/
 
 # 本地原型预览产物（12-08 走查用 HTML/PNG）
 docs/previews/
+
+# 会话走查临时截图/草稿（Playwright 截图、画布设计稿、mermaid 渲染缓存）
+.tmp-diagrams/
+frontend/.tmp-*
+/运行页节点对比.html
+/package.json
+/package-lock.json
