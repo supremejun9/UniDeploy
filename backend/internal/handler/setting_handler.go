@@ -222,6 +222,12 @@ type PlatformSettingsRequest struct {
 	ApprovalExpireHours int `json:"approval_expire_hours" example:"48"`
 	BuildTimeoutMinutes int `json:"build_timeout_minutes" example:"30"`
 	StaleActiveDays     int `json:"stale_active_days" example:"7"`
+	// 交付健康分四维权重（%）：前端一直随保存提交，漏收会把已配置权重
+	// 静默清零（全 0 归一化回各 25）
+	HealthWeightBuild    int `json:"health_weight_build" example:"25"`
+	HealthWeightDeploy   int `json:"health_weight_deploy" example:"25"`
+	HealthWeightApproval int `json:"health_weight_approval" example:"25"`
+	HealthWeightGitops   int `json:"health_weight_gitops" example:"25"`
 }
 
 // GetPlatformSettings
@@ -264,10 +270,14 @@ func (h *SettingHandler) UpdatePlatformSettings(c *gin.Context) {
 		return
 	}
 	saved, err := h.svc.UpdatePlatformSettings(c.Request.Context(), model.PlatformSettings{
-		MaxInflight:         req.MaxInflight,
-		ApprovalExpireHours: req.ApprovalExpireHours,
-		BuildTimeoutMinutes: req.BuildTimeoutMinutes,
-		StaleActiveDays:     req.StaleActiveDays,
+		MaxInflight:          req.MaxInflight,
+		ApprovalExpireHours:  req.ApprovalExpireHours,
+		BuildTimeoutMinutes:  req.BuildTimeoutMinutes,
+		StaleActiveDays:      req.StaleActiveDays,
+		HealthWeightBuild:    req.HealthWeightBuild,
+		HealthWeightDeploy:   req.HealthWeightDeploy,
+		HealthWeightApproval: req.HealthWeightApproval,
+		HealthWeightGitops:   req.HealthWeightGitops,
 	})
 	if err != nil {
 		response.Fail(c, err)

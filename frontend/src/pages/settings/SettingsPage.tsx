@@ -34,6 +34,10 @@ export default function SettingsPage() {
   const rootRef = useRef<HTMLDivElement>(null)
   const queryClient = useQueryClient()
   const [dirty, setDirty] = useState(false)
+  // 脏表单跟踪：input/change 只增不清——弹窗表单取消卸载后若不清 dirty，
+  // useBlocker 会带着已消失的「未保存改动」卡死切 Tab；按表单元素跟踪，
+  // 卸载（含 antd Modal destroyOnHidden）后无在挂脏表单即重置
+  const dirtyFormsRef = useRef<Set<Element>>(new Set())
 
   // 未保存改动检测：只统计表单字段（搜索框/筛选器不算）
   useEffect(() => {
@@ -41,13 +45,25 @@ export default function SettingsPage() {
     if (!el) return
     const onEdit = (e: Event) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest('.ant-form')) setDirty(true)
+      const form = target?.closest('.ant-form')
+      if (!form || !el.contains(form)) return
+      dirtyFormsRef.current.add(form)
+      setDirty(true)
     }
     el.addEventListener('input', onEdit, true)
     el.addEventListener('change', onEdit, true)
+    const observer = new MutationObserver(() => {
+      const forms = dirtyFormsRef.current
+      for (const form of forms) {
+        if (!form.isConnected) forms.delete(form)
+      }
+      if (forms.size === 0) setDirty(false)
+    })
+    observer.observe(el, { childList: true, subtree: true })
     return () => {
       el.removeEventListener('input', onEdit, true)
       el.removeEventListener('change', onEdit, true)
+      observer.disconnect()
     }
   }, [])
 

@@ -21,9 +21,21 @@ function debounceInvalidate(
   }
 }
 
-/** dashboard 聚合失效 10s 去抖：部署生命周期连发多条事件时合并为一次重拉 */
+/** dashboard 聚合失效 10s 去抖：部署生命周期连发多条事件时合并为一次重拉。
+ *  key 须与各卡片的实际 queryKey 对齐（dashboard-trends-14d 等，错一字节即失效不了） */
 const invalidateDashboardDebounced = debounceInvalidate(
-  ['dashboard-overview', 'dashboard-activity', 'dashboard-trends', 'dashboard-dora', 'applications'],
+  [
+    'dashboard-overview',
+    'dashboard-activity',
+    'dashboard-trends-14d',
+    'dashboard-dora',
+    'dashboard-health',
+    'dashboard-environments',
+    'dashboard-failure-reasons',
+    'dashboard-heatmap-14d',
+    'dashboard-drift',
+    'applications',
+  ],
   10_000,
 )
 /** pipeline 列表聚合失效 10s 去抖：运行期节点状态/日志事件连发时合并为一次重拉 */
@@ -95,7 +107,10 @@ export function useSSEInvalidation(): void {
             queryClient.invalidateQueries({ queryKey: ['deployment-pod-log', evt.id] })
             queryClient.invalidateQueries({ queryKey: ['application-pods'] })
           }
-          queryClient.invalidateQueries({ queryKey: ['pending-approvals'] })
+          // 待审批：角标（pending-approvals-count）与待审批中心列表（['approvals', tab]）
+          // 及仪表盘待审批卡（pending-approvals-list）三处消费者，key 各自对齐
+          queryClient.invalidateQueries({ queryKey: ['approvals'] })
+          queryClient.invalidateQueries({ queryKey: ['pending-approvals-list'] })
           queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
           queryClient.invalidateQueries({ queryKey: ['deployments'] })
           queryClient.invalidateQueries({ queryKey: ['application-detail-deployments'] })
@@ -107,9 +122,13 @@ export function useSSEInvalidation(): void {
           if (evt.run_id) {
             // run 级查询即时失效（runId 不同不合并）：DAG 运行页终态不再冻结；
             // 节点列表同失效——全部终态后 10s 轮询兜底会停止，断网窗口丢的事件
-            // 若不失效画布将与库内终态长期不一致（P1-2）
+            // 若不失效画布将与库内终态长期不一致（P1-2）。
+            // pipeline-run-detail/pipeline-stages 为构建详情页与阶段视图的
+            // 同 run 消费者，一并失效保持三处形态同源
             void queryClient.invalidateQueries({ queryKey: ['pipeline-run', evt.run_id] })
             void queryClient.invalidateQueries({ queryKey: ['pipeline-run-nodes', evt.run_id] })
+            void queryClient.invalidateQueries({ queryKey: ['pipeline-run-detail', evt.run_id] })
+            void queryClient.invalidateQueries({ queryKey: ['pipeline-stages', evt.run_id] })
           }
           // 列表类粗失效走 10s 去抖（比照 dashboard 分支），合并运行期连发事件
           invalidatePipelineDebounced(queryClient)

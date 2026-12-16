@@ -1476,7 +1476,10 @@ function DoraCard({ dora, overview }: { dora?: DoraSummary; overview?: Dashboard
       ? doraGrade('lead', dora.lead_time_seconds, (dora.daily ?? []).reduce((a, d) => a + d.deployments + d.failures, 0))
       : null
   const cfr = dora.change_failure_rate != null ? doraGrade('cfr', dora.change_failure_rate) : null
-  const cfrSample = (dora.daily ?? []).reduce((a, d) => a + d.failures, 0)
+  // 样本量 = 变更总数（部署+失败），失败率按总变更计——只累加 failures 会把
+  // 「失败极少」误判成样本不足（显示 — 却挂评级徽章）
+  const cfrSample = (dora.daily ?? []).reduce((a, d) => a + d.deployments + d.failures, 0)
+  const cfrGraded = cfrSample >= CFR_MIN_SAMPLE ? cfr : null
   const avgDur = overview?.avg_deployment_duration ?? null
 
   const cells = [
@@ -1501,7 +1504,7 @@ function DoraCard({ dora, overview }: { dora?: DoraSummary; overview?: Dashboard
         ? `${(dora.change_failure_rate * 100).toFixed(1)}`
         : '—',
       unit: '%',
-      grade: cfr,
+      grade: cfrGraded,
       target: '目标 ≤ 15%',
       alert: cfrSample >= CFR_MIN_SAMPLE && dora.change_failure_rate != null && dora.change_failure_rate > FAILURE_RATE_ALERT,
     },
