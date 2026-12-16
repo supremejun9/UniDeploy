@@ -87,13 +87,13 @@ func validateSSHProbeHost(host string) error {
 	return nil
 }
 
-// probeScript 渲染探测容器脚本：安装 ssh 客户端（密码模式加 sshpass），
-// 连接目标机远端仅执行 echo 探针标记，退出码即连通性结论
+// probeScript 渲染探测容器脚本：预装镜像复用自带 ssh 工具、缺失才补装
+// （与部署共用 renderSSHLaunch），连接目标机远端仅执行 echo 探针标记，
+// 退出码即连通性结论
 func probeScript(cfg *sshConfig) string {
+	passwordMode := cfg.authType == "password"
 	authPrefix := "ssh -i /root/.ssh/private_key"
-	pkgs := "openssh-client"
-	if cfg.authType == "password" {
-		pkgs += " sshpass"
+	if passwordMode {
 		authPrefix = "sshpass -f /root/.ssh/password ssh"
 	}
 	opts := fmt.Sprintf(
@@ -106,8 +106,7 @@ func probeScript(cfg *sshConfig) string {
 			sshProbeConnectTimeoutSecs,
 		)
 	}
-	return fmt.Sprintf("set -e\napk add --no-cache %s\nexec %s %s -p %d %s@%s %s\n",
-		pkgs, authPrefix, opts, cfg.port, cfg.username, cfg.host, shQuote("echo SSH_PROBE_OK"))
+	return renderSSHLaunch(passwordMode, authPrefix, opts, cfg.port, cfg.username, cfg.host, "echo SSH_PROBE_OK")
 }
 
 // SSHProbeResources 产出连通性探测的 Job 与凭证 Secret：复用部署 Job 形态

@@ -12,7 +12,7 @@ func TestAlpineImageConfig(t *testing.T) {
 	t.Setenv("APP_MODE", "debug")
 	t.Setenv("ALPINE_IMAGE", "")
 	cfg := Load()
-	if cfg.Build.AlpineImage != "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20" {
+	if cfg.Build.AlpineImage != "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh" {
 		t.Fatalf("默认任务镜像不符: %s", cfg.Build.AlpineImage)
 	}
 

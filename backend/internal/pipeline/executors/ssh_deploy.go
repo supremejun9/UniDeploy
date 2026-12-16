@@ -309,22 +309,35 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// containerScript 渲染 Pod 主容器脚本：安装 ssh 客户端（密码模式加 sshpass），
+// containerScript 渲染 Pod 主容器脚本：预装镜像（alpine-ssh）直接复用自带
+// openssh-client/sshpass，缺哪个补装哪个（在线 apk add 仅作回退）；
 // 经挂载的凭证连接目标机执行远端命令。exec 前置让 ssh 成为 PID 1，
 // 退出码即容器退出码。known_hosts 非空时切换严格指纹校验选项
 func containerScript(cfg *sshConfig) string {
+	passwordMode := cfg.authType == "password"
 	authPrefix := "ssh -i /root/.ssh/private_key"
-	pkgs := "openssh-client"
-	if cfg.authType == "password" {
-		pkgs += " sshpass"
+	if passwordMode {
 		authPrefix = "sshpass -f /root/.ssh/password ssh"
 	}
 	opts := sshOptions
 	if cfg.knownHosts != "" {
 		opts = sshOptionsHostKeyPinned
 	}
-	return fmt.Sprintf("set -e\napk add --no-cache %s\nexec %s %s -p %d %s@%s %s\n",
-		pkgs, authPrefix, opts, cfg.port, cfg.username, cfg.host, shQuote(remoteCommand(cfg)))
+	return renderSSHLaunch(passwordMode, authPrefix, opts, cfg.port, cfg.username, cfg.host, remoteCommand(cfg))
+}
+
+// renderSSHLaunch 渲染 SSH Job 主容器脚本的公共段（部署与探测共用，安装逻辑
+// 保持同源）：逐项探测 ssh/sshpass 是否已预装，只补装缺失包，避免纯 alpine
+// 基础镜像场景下的全量在线安装
+func renderSSHLaunch(passwordMode bool, authPrefix, opts string, port int, username, host, remote string) string {
+	var b strings.Builder
+	b.WriteString("set -e\nneed=\"\"\ncommand -v ssh >/dev/null 2>&1 || need=\"$need openssh-client\"\n")
+	if passwordMode {
+		b.WriteString("command -v sshpass >/dev/null 2>&1 || need=\"$need sshpass\"\n")
+	}
+	fmt.Fprintf(&b, "[ -z \"$need\" ] || apk add --no-cache$need\nexec %s %s -p %d %s@%s %s\n",
+		authPrefix, opts, port, username, host, shQuote(remote))
+	return b.String()
 }
 
 type sshJobInput struct {

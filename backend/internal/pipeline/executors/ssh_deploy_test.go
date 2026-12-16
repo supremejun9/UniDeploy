@@ -182,8 +182,8 @@ func TestContainerScript(t *testing.T) {
 		image: "app:v1", containerName: "app", ports: []string{"8080:80"},
 	}
 	pw := containerScript(cfg)
-	if !strings.Contains(pw, "apk add --no-cache openssh-client sshpass") {
-		t.Errorf("密码模式应安装 sshpass: %s", pw)
+	if !strings.Contains(pw, "command -v sshpass") || !strings.Contains(pw, "apk add --no-cache$need") {
+		t.Errorf("密码模式应含 sshpass 条件补装（预装镜像跳过在线安装）: %s", pw)
 	}
 	if !strings.Contains(pw, "sshpass -f /root/.ssh/password ssh") {
 		t.Errorf("密码模式经 sshpass 读挂载文件: %s", pw)
@@ -337,7 +337,7 @@ func TestSSHDeployKnownHostsConfig(t *testing.T) {
 	if !strings.Contains(script, "UserKnownHostsFile=/root/.ssh/known_hosts") {
 		t.Errorf("known_hosts 模式应指向挂载路径: %s", script)
 	}
-	if strings.Contains(script, "StrictHostKeyChecking=no") || strings.Contains(script, "/dev/null") {
+	if strings.Contains(script, "StrictHostKeyChecking=no") || strings.Contains(script, "UserKnownHostsFile=/dev/null") {
 		t.Errorf("known_hosts 模式不应再跳过指纹确认: %s", script)
 	}
 	if !strings.Contains(script, "StrictHostKeyChecking=yes") {

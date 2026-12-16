@@ -183,7 +183,7 @@ services:
       # 原默认：moby/buildkit:buildx-stable-1-rootless；可在 deploy/.env 覆盖
       BUILDKIT_IMAGE: ${BUILDKIT_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless}
       # Shell、SSH 部署与 SSH 探测任务镜像；原默认：alpine:3.20；可在 deploy/.env 覆盖
-      ALPINE_IMAGE: ${ALPINE_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20}
+      ALPINE_IMAGE: ${ALPINE_IMAGE:-zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh}
       # buildkitd 守护进程配置：harbor.test 为 plain-http registry（BuildKit 拉基础镜像
       # 与推送产物共用）；生产留空使用 buildkitd 默认配置
       BUILDKITD_TOML: |
