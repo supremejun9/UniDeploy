@@ -23,7 +23,7 @@ import {
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, PERM } from '../../auth/permissions'
+import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
 import { ui } from '../../theme/tokens'
 import type {
   Application,
@@ -98,13 +98,13 @@ export default function ApplicationEditor({
   const members = useQuery({
     queryKey: ['application-members', app.id, user?.id],
     queryFn: () => listApplicationMembers(app.id),
-    enabled: open && user?.role !== 'admin',
+    enabled: open && !isAdminUser(user),
     retry: false,
   })
   const permitted =
     canEdit &&
     hasPerm(user, permissions, PERM.DeploymentsCreate) &&
-    (user?.role === 'admin' ||
+    (isAdminUser(user) ||
       members.data?.some((m) => m.user_id === user?.id && m.role === 'owner'))
   const snapshot = query.data
   const editableResources =

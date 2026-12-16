@@ -1,6 +1,8 @@
 package database
 
 import (
+	"errors"
+
 	"github.com/unideploy/unideploy/internal/model"
 	"gorm.io/gorm"
 )
@@ -136,7 +138,8 @@ func builtinBuildTemplates() []model.BuildTemplate {
 }
 
 // SeedBuildTemplates 启动时写入/回填内置构建模板（按名 First-OrCreate，
-// 不覆盖既有内容——用户改动后以库内版本为准）。IsBuiltin=true 不可删除
+// 不覆盖既有内容——用户改动后以库内版本为准）。IsBuiltin=true 不可删除。
+// 同时补齐当前版本的不可变快照（版本历史表 build_template_versions，幂等）
 func SeedBuildTemplates(db *gorm.DB) error {
 	seed := builtinBuildTemplates()
 	for i := range seed {
@@ -144,11 +147,43 @@ func SeedBuildTemplates(db *gorm.DB) error {
 		var existing model.BuildTemplate
 		err := db.Where("name = ?", tmpl.Name).First(&existing).Error
 		if err == nil {
+			if err := ensureBuildTemplateVersionSnapshot(db, &existing); err != nil {
+				return err
+			}
 			continue
 		}
-		if err := db.Create(&tmpl).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&tmpl).Error; err != nil {
+				return err
+			}
+			return ensureBuildTemplateVersionSnapshot(tx, &tmpl)
+		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ensureBuildTemplateVersionSnapshot 当前版本快照缺失时补一行（幂等）
+func ensureBuildTemplateVersionSnapshot(db *gorm.DB, tmpl *model.BuildTemplate) error {
+	var n int64
+	if err := db.Model(&model.BuildTemplateVersion{}).
+		Where("template_id = ? AND version = ?", tmpl.ID, tmpl.Version).
+		Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	return db.Create(&model.BuildTemplateVersion{
+		TemplateID:   tmpl.ID,
+		Version:      tmpl.Version,
+		ParamsSchema: tmpl.ParamsSchema,
+		Content:      tmpl.Content,
+		Remarks:      tmpl.Remarks,
+		CreatedBy:    tmpl.CreatedBy,
+	}).Error
 }

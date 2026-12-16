@@ -29,6 +29,7 @@ import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
 import { ui } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
+import { PERM, hasPerm } from '../auth/permissions'
 import type { CreateDeploymentPayload, WorkloadChangeDetail } from '../types/deployment'
 
 const formLabelStyle: CSSProperties = {
@@ -57,6 +58,9 @@ export default function DeploymentConsolePage() {
   const { hash } = useLocation()
   const navigate = useNavigate()
   const userId = useAuthStore((s) => s.user?.id)
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canCreate = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const resumeKey = userId ? `unideploy-last-deployment:${userId}` : null
   const hasPreset = searchParams.has('application') || searchParams.has('image')
   const [resumedDeploymentId, setResumedDeploymentId] = useState<string | null>(() => {
@@ -263,7 +267,7 @@ export default function DeploymentConsolePage() {
   const envOptions = (environments ?? [])
     .filter((e) => !boundEnvironment || e.id === boundEnvironment)
     .map((e) => ({ label: e.name, value: e.id }))
-  const canDeploy = !!selectedApp && !!selectedEnv && !!imageTag
+  const canDeploy = canCreate && !!selectedApp && !!selectedEnv && !!imageTag
 
   // 右侧上下文：该应用在此环境的最近部署，用于展示当前版本与再次发布
   const { data: recentDeployments } = useQuery({
@@ -432,7 +436,15 @@ export default function DeploymentConsolePage() {
             />
           </Col>
           <Col xs={24} style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Tooltip title={canDeploy ? undefined : missingSelectionText(!!selectedApp, !!targetEnvironmentId, !!imageTag)}>
+            <Tooltip
+              title={
+                canDeploy
+                  ? undefined
+                  : !canCreate
+                    ? '当前账号无部署创建权限（deployments:create）'
+                    : missingSelectionText(!!selectedApp, !!targetEnvironmentId, !!imageTag)
+              }
+            >
               <span>
                 <PrimaryButton
                   icon={<RocketOutlined />}

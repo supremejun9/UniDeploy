@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/unideploy/unideploy/internal/middleware"
-	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -32,7 +31,7 @@ func (h *ApplicationHandler) PreviewDriftBackfill(c *gin.Context) {
 		response.Fail(c, errx.Validation("请求参数无效"))
 		return
 	}
-	out, err := h.svc.DriftBackfillPreview(c.Request.Context(), in, middleware.GetUser(c).ID, middleware.GetUser(c).Role == model.RoleAdmin)
+	out, err := h.svc.DriftBackfillPreview(c.Request.Context(), in, middleware.GetUser(c).ID, middleware.GetUser(c).IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -60,7 +59,7 @@ func (h *ApplicationHandler) CommitDriftBackfill(c *gin.Context) {
 		return
 	}
 	user := middleware.GetUser(c)
-	commit, err := h.svc.DriftBackfillCommit(c.Request.Context(), in, user.Username, user.ID, user.Role == model.RoleAdmin)
+	commit, err := h.svc.DriftBackfillCommit(c.Request.Context(), in, user.Username, user.ID, user.IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -87,7 +86,7 @@ func (h *ApplicationHandler) GetDriftAttribution(c *gin.Context) {
 		response.Fail(c, errx.Validation("environment 与 application 必填"))
 		return
 	}
-	out, err := h.svc.DriftAttribution(c.Request.Context(), environment, application, middleware.GetUser(c).ID, middleware.GetUser(c).Role == model.RoleAdmin)
+	out, err := h.svc.DriftAttribution(c.Request.Context(), environment, application, middleware.GetUser(c).ID, middleware.GetUser(c).IsAdmin())
 	if err != nil {
 		response.Fail(c, err)
 		return

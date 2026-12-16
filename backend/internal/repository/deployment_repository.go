@@ -441,11 +441,16 @@ func (r *DeploymentRepository) UpdateStatus(ctx context.Context, id string, stat
 // 返回是否有行被更新。finishedAt 非空时视为终态并计算 duration_seconds。
 // 目标状态先经状态机校验：必须可从在途状态（pending/running）合法到达
 func (r *DeploymentRepository) UpdateStatusIfActive(ctx context.Context, id string, status string, finishedAt *time.Time) (bool, error) {
+	return r.UpdateStatusIfActiveWithMessage(ctx, id, status, finishedAt, "")
+}
+
+// UpdateStatusIfActiveWithMessage 同 UpdateStatusIfActive，并在 errorMessage 非空时落库失败原因
+func (r *DeploymentRepository) UpdateStatusIfActiveWithMessage(ctx context.Context, id string, status string, finishedAt *time.Time, errorMessage string) (bool, error) {
 	condition := ""
 	if finishedAt != nil {
 		condition = externalWriteNotUnconfirmed
 	}
-	return r.updateStatusIfActive(ctx, id, status, finishedAt, condition)
+	return r.updateStatusIfActive(ctx, id, status, finishedAt, errorMessage, condition)
 }
 
 const rollbackSyncNotUnconfirmed = "(rollback_sync_sent_at IS NULL OR applied_at IS NOT NULL)"
@@ -454,23 +459,33 @@ const externalWriteNotUnconfirmed = rollbackSyncNotUnconfirmed + " AND (NOT COAL
 const deploymentCanObserve = "started_at IS NOT NULL AND (target IS NULL OR applied_at IS NOT NULL) AND " + externalWriteNotUnconfirmed
 
 func (r *DeploymentRepository) UpdateObservedStatus(ctx context.Context, id string, status string, finishedAt *time.Time) (bool, error) {
+	return r.UpdateObservedStatusWithMessage(ctx, id, status, finishedAt, "")
+}
+
+// UpdateObservedStatusWithMessage 同 UpdateObservedStatus，并在 errorMessage 非空时落库失败原因
+func (r *DeploymentRepository) UpdateObservedStatusWithMessage(ctx context.Context, id string, status string, finishedAt *time.Time, errorMessage string) (bool, error) {
 	condition := deploymentCanObserve
 	if status == model.DeploymentStatusRunning {
 		condition += " AND status = 'pending'"
 	}
-	return r.updateStatusIfActive(ctx, id, status, finishedAt, condition)
+	return r.updateStatusIfActive(ctx, id, status, finishedAt, errorMessage, condition)
 }
 
 func (r *DeploymentRepository) ExpireUnapplied(ctx context.Context, id string, started bool, cutoff, now time.Time) (bool, error) {
+	return r.ExpireUnappliedWithMessage(ctx, id, started, cutoff, now, "")
+}
+
+// ExpireUnappliedWithMessage 同 ExpireUnapplied，并落库失败原因
+func (r *DeploymentRepository) ExpireUnappliedWithMessage(ctx context.Context, id string, started bool, cutoff, now time.Time, errorMessage string) (bool, error) {
 	condition := "status = 'pending' AND started_at IS NULL AND created_at < ?"
 	if started {
 		condition = "started_at < ? AND target IS NOT NULL"
 	}
-	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &now,
+	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &now, errorMessage,
 		condition+" AND applied_at IS NULL AND "+externalWriteNotUnconfirmed, cutoff)
 }
 
-func (r *DeploymentRepository) updateStatusIfActive(ctx context.Context, id string, status string, finishedAt *time.Time, condition string, args ...any) (bool, error) {
+func (r *DeploymentRepository) updateStatusIfActive(ctx context.Context, id string, status string, finishedAt *time.Time, errorMessage string, condition string, args ...any) (bool, error) {
 	to := model.DeploymentStatus(status)
 	if !model.CanTransition(model.DeploymentStatusPending, to) &&
 		!model.CanTransition(model.DeploymentStatusRunning, to) {
@@ -486,6 +501,9 @@ func (r *DeploymentRepository) updateStatusIfActive(ctx context.Context, id stri
 			"CASE WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::int) ELSE NULL END",
 			*finishedAt,
 		)
+	}
+	if errorMessage != "" {
+		updates["error_message"] = errorMessage
 	}
 	query := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 		Where("id = ? AND status IN ?", id, []string{
@@ -520,13 +538,21 @@ func (r *DeploymentRepository) ClaimArgoApplicationCreate(ctx context.Context, i
 
 // FailArgoCreateBeforeDispatch is only valid when the claimant never entered the ArgoCD POST.
 func (r *DeploymentRepository) FailArgoCreateBeforeDispatch(ctx context.Context, id string, finishedAt time.Time) (bool, error) {
-	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt, argoCreateSent+" AND applied_at IS NULL")
+	return r.FailArgoCreateBeforeDispatchWithMessage(ctx, id, finishedAt, "")
+}
+
+func (r *DeploymentRepository) FailArgoCreateBeforeDispatchWithMessage(ctx context.Context, id string, finishedAt time.Time, errorMessage string) (bool, error) {
+	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt, errorMessage, argoCreateSent+" AND applied_at IS NULL")
 }
 
 // FailArgoCreateAfterAbsent converges dispatched creates whose evidence read kept proving
 // the Application absent; dispatchedBefore pins the grace window so a fresh dispatch owns the row.
 func (r *DeploymentRepository) FailArgoCreateAfterAbsent(ctx context.Context, id string, finishedAt, dispatchedBefore time.Time) (bool, error) {
-	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt,
+	return r.FailArgoCreateAfterAbsentWithMessage(ctx, id, finishedAt, dispatchedBefore, "")
+}
+
+func (r *DeploymentRepository) FailArgoCreateAfterAbsentWithMessage(ctx context.Context, id string, finishedAt, dispatchedBefore time.Time, errorMessage string) (bool, error) {
+	return r.updateStatusIfActive(ctx, id, model.DeploymentStatusFailed, &finishedAt, errorMessage,
 		argoCreateSent+" AND applied_at IS NULL AND rollback_from IS NULL AND rollback_sync_sent_at IS NULL AND started_at < ?", dispatchedBefore)
 }
 
@@ -670,22 +696,34 @@ func (r *DeploymentRepository) TransitionStatus(ctx context.Context, id string, 
 // 审批执行失败/滞留收敛场景（approved → failed），与 TransitionStatus 不同的是
 // 终态必须落 finished_at，否则耗时统计与超时判定会缺失依据
 func (r *DeploymentRepository) TransitionToFailed(ctx context.Context, id string, fromStatus string, finishedAt time.Time) (bool, error) {
-	return transitionDeploymentToFailed(r.db.WithContext(ctx), id, fromStatus, finishedAt)
+	return r.TransitionToFailedWithMessage(ctx, id, fromStatus, finishedAt, "")
+}
+
+func (r *DeploymentRepository) TransitionToFailedWithMessage(ctx context.Context, id string, fromStatus string, finishedAt time.Time, errorMessage string) (bool, error) {
+	return transitionDeploymentToFailed(r.db.WithContext(ctx), id, fromStatus, finishedAt, errorMessage)
 }
 
 func (r *DeploymentRepository) TransitionStaleToFailed(ctx context.Context, id string, fromStatus string, cutoff, finishedAt time.Time) (bool, error) {
-	return transitionDeploymentToFailed(r.db.WithContext(ctx).Where(activeDeploymentOlderThan, cutoff), id, fromStatus, finishedAt)
+	return r.TransitionStaleToFailedWithMessage(ctx, id, fromStatus, cutoff, finishedAt, "")
 }
 
-func transitionDeploymentToFailed(db *gorm.DB, id string, fromStatus string, finishedAt time.Time) (bool, error) {
+func (r *DeploymentRepository) TransitionStaleToFailedWithMessage(ctx context.Context, id string, fromStatus string, cutoff, finishedAt time.Time, errorMessage string) (bool, error) {
+	return transitionDeploymentToFailed(r.db.WithContext(ctx).Where(activeDeploymentOlderThan, cutoff), id, fromStatus, finishedAt, errorMessage)
+}
+
+func transitionDeploymentToFailed(db *gorm.DB, id string, fromStatus string, finishedAt time.Time, errorMessage string) (bool, error) {
+	updates := map[string]any{
+		"status":      model.DeploymentStatusFailed,
+		"finished_at": finishedAt,
+		"updated_at":  finishedAt,
+	}
+	if errorMessage != "" {
+		updates["error_message"] = errorMessage
+	}
 	res := db.Model(&model.DeploymentRecord{}).
 		Where("id = ? AND status = ?", id, fromStatus).
 		Where(externalWriteNotUnconfirmed).
-		Updates(map[string]any{
-			"status":      model.DeploymentStatusFailed,
-			"finished_at": finishedAt,
-			"updated_at":  finishedAt,
-		})
+		Updates(updates)
 	updated := res.Error == nil && res.RowsAffected == 1
 	if updated {
 		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
@@ -807,19 +845,25 @@ func (r *DeploymentRepository) CreateRollbackTx(ctx context.Context, record *mod
 // app+env 在途部署互斥唯一索引，导致该应用该环境无法再发起任何部署；
 // 条件写仅命中 approved，避免覆盖其他状态
 func (r *DeploymentRepository) ExpireStaleApproved(ctx context.Context, cutoff time.Time) (int64, error) {
+	ids, err := r.ExpireStaleApprovedWithMessage(ctx, cutoff, "")
+	return int64(len(ids)), err
+}
+
+// ExpireStaleApprovedWithMessage 同 ExpireStaleApproved，落库失败原因并返回被收敛记录 ID
+// （服务层据此逐条发布终态事件）
+func (r *DeploymentRepository) ExpireStaleApprovedWithMessage(ctx context.Context, cutoff time.Time, errorMessage string) ([]string, error) {
 	now := time.Now()
-	res := r.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Where("status = ? AND updated_at < ?", model.DeploymentStatusApproved, cutoff).
-		Updates(map[string]any{
-			"status":      model.DeploymentStatusFailed,
-			"finished_at": now,
-			"updated_at":  now,
-		})
-	if res.Error == nil && res.RowsAffected > 0 {
+	var ids []string
+	res := r.db.WithContext(ctx).Raw(`
+UPDATE deployment_records SET status = ?, finished_at = ?, updated_at = ?, error_message = ?
+WHERE status = ? AND updated_at < ?
+RETURNING id`,
+		model.DeploymentStatusFailed, now, now, errorMessage, model.DeploymentStatusApproved, cutoff).Scan(&ids)
+	if res.Error == nil && len(ids) > 0 {
 		metrics.IncDeploymentResult(model.DeploymentStatusFailed)
-		metrics.IncStaleApprovedConverged(res.RowsAffected)
+		metrics.IncStaleApprovedConverged(int64(len(ids)))
 	}
-	return res.RowsAffected, res.Error
+	return ids, res.Error
 }
 
 const dagDeploymentNodePattern = `^dag:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):[0-9]+$`
@@ -911,7 +955,12 @@ func closeUnclaimedDAGDeploymentsTx(tx *gorm.DB, runID string, now time.Time) (d
 	// Preserve completed approval decisions; only the unclaimed execution is canceled.
 	if len(approved) > 0 {
 		if err := tx.Model(&model.DeploymentRecord{}).Where("id IN ?", approved).
-			Updates(map[string]any{"status": model.DeploymentStatusFailed, "finished_at": now, "updated_at": now}).Error; err != nil {
+			Updates(map[string]any{
+				"status":        model.DeploymentStatusFailed,
+				"error_message": "流水线已结束、取消或已重试",
+				"finished_at":   now,
+				"updated_at":    now,
+			}).Error; err != nil {
 			return closures, err
 		}
 	}
@@ -963,7 +1012,12 @@ func rejectPendingDeploymentsTx(tx *gorm.DB, deploymentIDs []string, reason stri
 		return err
 	}
 	return tx.Model(&model.DeploymentRecord{}).Where("id IN ?", deploymentIDs).
-		Updates(map[string]any{"status": model.DeploymentStatusRejected, "finished_at": now, "updated_at": now}).Error
+		Updates(map[string]any{
+			"status":        model.DeploymentStatusRejected,
+			"error_message": reason,
+			"finished_at":   now,
+			"updated_at":    now,
+		}).Error
 }
 
 func (r *DeploymentRepository) UpdateGitOpsImage(ctx context.Context, id, image string) error {
@@ -995,6 +1049,21 @@ func (r *DeploymentRepository) DeleteTerminalRecordsBefore(ctx context.Context, 
 		}
 		if len(ids) == 0 {
 			return nil
+		}
+		// 审批链步骤行（R22）无外键约束，审批单删除后成为永久孤儿——同批先删
+		var approvalIDs []string
+		if err := tx.Model(&model.DeploymentApproval{}).
+			Select("id").
+			Where("deployment_id IN ?", ids).
+			Pluck("id", &approvalIDs).Error; err != nil {
+			return err
+		}
+		if len(approvalIDs) > 0 {
+			if err := tx.Unscoped().
+				Where("approval_id IN ?", approvalIDs).
+				Delete(&model.ApprovalStep{}).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Unscoped().
 			Where("deployment_id IN ?", ids).

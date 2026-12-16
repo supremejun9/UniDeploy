@@ -28,6 +28,8 @@ import ErrorBoundary from '../../ErrorBoundary'
 import type { DagFlowEdge, StageFlowNode } from '../editor/types'
 import type { PipelineNodeRunStatus, PipelineRunNodeView, PipelineRunStatus } from '../../../types/pipeline'
 import { useIsMobile } from '../../../theme/hooks'
+import { useAuthStore } from '../../../stores/authStore'
+import { PERM, hasPerm } from '../../../auth/permissions'
 
 const runLabels: Record<PipelineRunStatus, string> = {
   pending: '等待执行', running: '运行中', success: '运行成功', failed: '运行失败', aborted: '运行已中止',
@@ -457,9 +459,13 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
     },
     onError: (err) => message.error(extractErrorMessage(err)),
   })
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
+  const canConfigure = hasPerm(user, permissions, PERM.PipelinesConfigure)
   const runActive = run?.status === 'running' || run?.status === 'pending'
-  const canCancel = runActive
-  const canRetry = run?.status === 'failed' || run?.status === 'aborted'
+  const canCancel = runActive && canTrigger
+  const canRetry = (run?.status === 'failed' || run?.status === 'aborted') && canTrigger
 
   // 加载失败兜底：节点列表失败 → 画布区 Result；运行状态失败 → 顶部告警（画布数据不受牵连）
   const viewsError = viewsQuery.isError
@@ -538,7 +544,7 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
               重新运行
             </Button>
           )}
-          {run && onOpenEditor && (
+          {run && onOpenEditor && canConfigure && (
             <Button icon={<EditOutlined />} data-testid="open-editor"
               onClick={() => onOpenEditor(run.pipeline_id, { appName: appName || undefined, envName: deployEnvName })}>
               查看编排

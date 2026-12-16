@@ -94,7 +94,7 @@ type UpsertPipelineRequest struct {
 // requireAppVisible 应用流水线接口的归属判定（R01）：应用不存在或无归属统一 404
 func (h *PipelineHandler) requireAppVisible(c *gin.Context, applicationID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -203,7 +203,7 @@ type TriggerBuildRequest struct {
 // requirePipelineVisible 按流水线 ID 操作接口的归属判定（R01）：pipeline→应用无归属统一 404
 func (h *PipelineHandler) requirePipelineVisible(c *gin.Context, pipelineID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequirePipelineVisible(c.Request.Context(), pipelineID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequirePipelineVisible(c.Request.Context(), pipelineID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -214,7 +214,7 @@ func (h *PipelineHandler) requirePipelineVisible(c *gin.Context, pipelineID stri
 // 非成员 404）。两个 handler 共用（批次4 复核收敛重复谓词）。
 func requirePipelineRunVisible(c *gin.Context, members *service.ApplicationMemberService, runID string) bool {
 	user := middleware.GetUser(c)
-	if err := members.RequirePipelineRunVisible(c.Request.Context(), runID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := members.RequirePipelineRunVisible(c.Request.Context(), runID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -358,7 +358,7 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 	}
 	if pipelineID == "" {
 		user := middleware.GetUser(c)
-		if user.Role != model.RoleAdmin {
+		if !user.IsAdmin() {
 			visible, err := h.members.VisibleApplicationIDs(c.Request.Context(), user.ID)
 			if err != nil {
 				response.Fail(c, errx.Internal("加载应用可见性失败"))

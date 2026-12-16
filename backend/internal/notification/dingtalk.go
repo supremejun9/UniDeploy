@@ -221,7 +221,9 @@ func (d *DingTalkNotifier) approvalRequestMsg(approvers []string, deployment *mo
 // approvalResultMsg 审批结果（发给发起人所在群）
 func (d *DingTalkNotifier) approvalResultMsg(deployment *model.DeploymentRecord, status string, comment string) map[string]any {
 	title := "【审批结果】部署申请已通过"
-	if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
+	if status == string(model.ApprovalStatusExpired) {
+		title = "【审批结果】审批已超时"
+	} else if status == string(model.ApprovalStatusRejected) || deployment.Status == model.DeploymentStatusRejected {
 		title = "【审批结果】部署申请被拒绝"
 	}
 	text := fmt.Sprintf("### %s\n\n%s", title, deploymentSummary(deployment))

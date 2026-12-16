@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 	_ "github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/middleware"
-	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -37,7 +36,7 @@ type CreateDeploymentRequest struct {
 // requireAppVisible deployments:create 的归属判定（R01）：目标应用不存在或无归属统一 404
 func (h *DeploymentHandler) requireAppVisible(c *gin.Context, applicationID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -88,7 +87,7 @@ func (h *DeploymentHandler) Create(c *gin.Context) {
 // 记录不存在或对应应用无归属统一 404
 func (h *DeploymentHandler) requireDeploymentVisible(c *gin.Context, deploymentID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -151,7 +150,7 @@ func (h *DeploymentHandler) List(c *gin.Context) {
 		Page:             page,
 		PageSize:         pageSize,
 		MemberUserID:     user.ID,
-		MemberIsAdmin:    user.Role == model.RoleAdmin,
+		MemberIsAdmin:    user.IsAdmin(),
 		ApproverUsername: user.Username,
 		ApproverRole:     user.Role,
 	}
@@ -208,7 +207,7 @@ func (h *DeploymentHandler) Rollback(c *gin.Context) {
 	}
 	// deployments:rollback 归属判定（R01）：由部署记录定位应用，非成员统一 404
 	user := middleware.GetUser(c)
-	if err := h.members.RequireDeploymentVisible(c.Request.Context(), c.Param("id"), user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireDeploymentVisible(c.Request.Context(), c.Param("id"), user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return
 	}

@@ -52,6 +52,7 @@ export default function BuildConfigPanel({
         dockerfile_source: cfg.dockerfile_source || 'repo',
         dockerfile_path: cfg.dockerfile_path,
         build_template_id: cfg.build_template_id || undefined,
+        build_template_version: cfg.build_template_version || undefined,
         build_template_params: cfg.build_template_params || {},
         dockerfile_inline: cfg.dockerfile_inline,
         inline_params: cfg.inline_params || {},
@@ -70,6 +71,10 @@ export default function BuildConfigPanel({
         dockerfile_source: values.dockerfile_source ?? 'repo',
         dockerfile_path: values.dockerfile_path,
         build_template_id: values.build_template_id,
+        build_template_version:
+          (values.dockerfile_source ?? 'repo') === 'template'
+            ? values.build_template_version || undefined
+            : undefined,
         build_template_params: values.build_template_params,
         dockerfile_inline: values.dockerfile_inline,
         inline_params: values.inline_params,
@@ -124,7 +129,9 @@ export default function BuildConfigPanel({
     cfg.dockerfile_source === 'repo'
       ? cfg.dockerfile_path || '/Dockerfile'
       : cfg.dockerfile_source === 'template'
-        ? '平台构建模板'
+        ? cfg.build_template_version
+          ? `平台构建模板（v${cfg.build_template_version}）`
+          : '平台构建模板'
         : '自定义内容（存平台）'
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>

@@ -299,6 +299,8 @@ func TestProdGateBuiltinRolesUnchanged(t *testing.T) {
 		t.Fatalf("ops 生产回滚应放行：%v", err)
 	}
 	t.Cleanup(func() { cleanupGateEvents(db, r.ID, rolledBack.ID) })
+	// 回滚执行链已异步化：等后台链结束后断言 ArgoCD 写入已确认
+	waitForBackgroundChain(t, svc, rolledBack.ID)
 	saved, err := repository.NewDeploymentRepository(db).FindByID(context.Background(), rolledBack.ID)
 	if err != nil || saved.AppliedAt == nil {
 		t.Fatalf("免审批回滚应确认写入：record=%+v err=%v", saved, err)
@@ -427,4 +429,38 @@ func TestProdGatePermQueryErrorDenied(t *testing.T) {
 	_, err = svc.RollbackDeployment(context.Background(), r.ID, RollbackInput{Reason: "db err"}, user)
 	assertForbidden(t, err, "权限查询失败时生产回滚")
 	cleanupGateEvents(db, r.ID)
+}
+
+// 多角色用户主角色为 developer、有效角色并集含 admin/ops 时，
+// 生产部署门禁应按有效角色放行（审计 P1-19 multi-role isAdmin）
+func TestProdGateMultiRoleEffectiveAdmin(t *testing.T) {
+	db := testServiceDB(t)
+	svc := newProdGateService(db, newGatePermService(db))
+	ctx := context.Background()
+
+	for _, extra := range []string{model.RoleAdmin, model.RoleOps} {
+		record := seedProdGateFixture(t, db, model.DeploymentStatusSuccess, false, false)
+		user := middleware.CurrentUser{
+			ID: model.NewUUID(), Username: "gate-multi-" + extra, Role: model.RoleDeveloper,
+			Roles: []string{model.RoleDeveloper, extra},
+		}
+		created, err := svc.CreateDeployment(ctx, CreateDeploymentInput{
+			ApplicationID: record.ApplicationID,
+			EnvironmentID: record.EnvironmentID,
+			ImageTag:      "v0.0.2",
+		}, user)
+		if err != nil {
+			t.Fatalf("多角色含 %s 应在生产部署门禁放行，实际: %v", extra, err)
+		}
+		cleanupGateEvents(db, created.ID)
+
+		rbRecord := seedProdGateFixture(t, db, model.DeploymentStatusSuccess, false, false)
+		svc.SetPollingGate(func() bool { return false })
+		rolledBack, err := svc.RollbackDeployment(ctx, rbRecord.ID, RollbackInput{Reason: "multi-role"}, user)
+		if err != nil {
+			t.Fatalf("多角色含 %s 应在生产回滚门禁放行，实际: %v", extra, err)
+		}
+		cleanupGateEvents(db, rbRecord.ID, rolledBack.ID)
+		waitForBackgroundChain(t, svc, rolledBack.ID)
+	}
 }

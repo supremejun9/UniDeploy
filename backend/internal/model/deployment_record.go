@@ -44,13 +44,16 @@ type DeploymentTarget struct {
 }
 
 type DeploymentRecord struct {
-	ID                    string     `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID         string     `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
-	EnvironmentID         string     `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
-	GitOpsImage           string     `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
-	ImageTag              string     `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
-	Status                string     `gorm:"size:50;not null;default:pending;index" json:"status"`
-	Description           string     `gorm:"type:text" json:"description"`
+	ID            string `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID string `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
+	EnvironmentID string `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
+	GitOpsImage   string `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
+	ImageTag      string `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
+	Status        string `gorm:"size:50;not null;default:pending;index" json:"status"`
+	Description   string `gorm:"type:text" json:"description"`
+	// ErrorMessage 系统写入的失败原因（终态收敛/执行失败路径落库）；
+	// description 为用户发布备注，两者不可混用
+	ErrorMessage          string     `gorm:"column:error_message;type:text" json:"error_message,omitempty"`
 	Operator              string     `gorm:"size:255;not null" json:"operator"`
 	StartedAt             *time.Time `gorm:"column:started_at" json:"started_at"`
 	FinishedAt            *time.Time `gorm:"column:finished_at" json:"finished_at"`

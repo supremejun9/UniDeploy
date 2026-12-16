@@ -12,6 +12,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Divider,
   Form,
@@ -79,7 +80,7 @@ export default function EnvironmentsPage() {
   const [testingId, setTestingId] = useState<string | null>(null)
   const canManage = hasPerm(user, storedPermissions, PERM.EnvironmentsManage)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['environments', activeFilter],
     queryFn: () =>
       listEnvironments(activeFilter === undefined ? undefined : { is_active: activeFilter }),
@@ -375,6 +376,20 @@ export default function EnvironmentsPage() {
           </Space>
         }
       />
+      {isError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="环境列表加载失败"
+          description={extractErrorMessage(error)}
+          action={
+            <Button size="small" onClick={() => void refetch()}>
+              重试
+            </Button>
+          }
+        />
+      )}
       <GlassCard>
         <Table<Environment>
           rowKey="id"
@@ -384,7 +399,9 @@ export default function EnvironmentsPage() {
           pagination={false}
           scroll={{ x: 960 }}
           locale={{
-            emptyText: (
+            emptyText: isError ? (
+              <EmptyState description="环境列表加载失败，请稍后重试" />
+            ) : (
               <EmptyState
                 description="还没有环境，先接入一个 K8s 集群才能部署"
                 action={

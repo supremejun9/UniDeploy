@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/metrics"
@@ -43,6 +44,9 @@ type Dispatcher struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	batchWG     sync.WaitGroup
+	// inFlight 上一批未确认时跳过新 tick：慢订阅背压下不限量叠加并行批次
+	// 会线性放大 goroutine 与重复领取（停滞回收会把旧批 sending 重投）
+	inFlight atomic.Bool
 }
 
 // events 参数为 eventStore 接口：生产传入 *repository.PlatformEventRepository（隐式实现）
@@ -72,9 +76,13 @@ func (d *Dispatcher) Start(ctx context.Context) {
 		case <-runCtx.Done():
 			return
 		case <-ticker.C:
+			if !d.inFlight.CompareAndSwap(false, true) {
+				continue // 上一批仍在分发（慢订阅确认背压），本轮不叠加并行批次
+			}
 			d.batchWG.Add(1)
 			batchCtx := runCtx
 			safego.Go("eventbus.dispatch", func() {
+				defer d.inFlight.Store(false)
 				defer d.batchWG.Done()
 				d.ProcessOnce(batchCtx)
 			})

@@ -34,7 +34,7 @@ func NewTakeoverHandler(svc *service.TakeoverService) *TakeoverHandler {
 //	@Failure		409	{object}	response.ErrorEnvelope
 //	@Router			/api/v1/takeover/items/{itemID}/register [post]
 func (h *TakeoverHandler) RegisterApplication(c *gin.Context) {
-	if middleware.GetUser(c).Role != "admin" {
+	if !middleware.GetUser(c).IsAdmin() {
 		response.Fail(c, errx.Forbidden("仅管理员可补登记接管应用"))
 		return
 	}
@@ -162,7 +162,7 @@ func (h *TakeoverHandler) Execute(c *gin.Context) {
 			CommitMessage: req.Options.CommitMessage,
 			Overwrite:     req.Options.Overwrite,
 		},
-	}, operator.Username, operator.Role)
+	}, operator.Username, operator.Role, operator.Roles...)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -254,8 +254,8 @@ func (h *TakeoverHandler) RetryTask(c *gin.Context) {
 		IncludeOverwriteSkipped bool `json:"include_overwrite_skipped"`
 	}
 	_ = c.ShouldBindJSON(&in) // body 可选
-	operator := middleware.GetUser(c).Username
-	task, err := h.svc.RetryTask(c.Request.Context(), c.Param("id"), operator, in.IncludeOverwriteSkipped)
+	user := middleware.GetUser(c)
+	task, err := h.svc.RetryTask(c.Request.Context(), c.Param("id"), user.Username, user.Role, in.IncludeOverwriteSkipped, user.Roles...)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -322,7 +322,7 @@ func (h *TakeoverHandler) ConfirmCleanup(c *gin.Context) {
 //	@Failure		403	{object}	response.ErrorEnvelope	"非管理员"
 //	@Router			/api/v1/takeover/tasks/{id}/register-failed [post]
 func (h *TakeoverHandler) RegisterTaskFailed(c *gin.Context) {
-	if middleware.GetUser(c).Role != "admin" {
+	if !middleware.GetUser(c).IsAdmin() {
 		response.Fail(c, errx.Forbidden("仅管理员可补登记接管应用"))
 		return
 	}

@@ -37,7 +37,7 @@ func TestUnifiedLineDiff(t *testing.T) {
 			want:    []string{"a: 1", "+ b: 2"},
 		},
 		{
-			name: "超长上下文折叠",
+			name:    "超长上下文折叠",
 			oldText: strings.Repeat("same: x\n", 20) + "replicas: 2\n" + strings.Repeat("tail: y\n", 20),
 			newText: strings.Repeat("same: x\n", 20) + "replicas: 3\n" + strings.Repeat("tail: y\n", 20),
 			want: []string{

@@ -629,3 +629,38 @@ func TestCheckStrongSecretJWTPlaceholder(t *testing.T) {
 		t.Fatalf("强随机密钥不应被拒绝: %v", err)
 	}
 }
+
+func TestRegistryAllowPrivateEndpointsDefault(t *testing.T) {
+	t.Setenv("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", "")
+	t.Setenv("APP_MODE", "debug")
+	if !Load().Registry.AllowPrivateEndpoints {
+		t.Fatal("debug 模式默认应放行内网仓库端点")
+	}
+	// release 模式 Load 会执行完整启动校验，先补齐必需强凭据
+	t.Setenv("JWT_SECRET", strings.Repeat("a1", 32))
+	t.Setenv("INIT_ADMIN_PASSWORD", "Str0ng-Adm1n-Pass!")
+	t.Setenv("DB_PASSWORD", "Str0ng-Db-Pass!")
+	t.Setenv("METRICS_TOKEN", strings.Repeat("b2", 16))
+	t.Setenv("SECRET_ENCRYPT_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("APP_MODE", "release")
+	if Load().Registry.AllowPrivateEndpoints {
+		t.Fatal("release 模式默认应拒绝内网仓库端点（SSRF 防线）")
+	}
+	t.Setenv("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", "1")
+	if !Load().Registry.AllowPrivateEndpoints {
+		t.Fatal("显式 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 应放行")
+	}
+}
+
+func TestTrustedProxiesConfig(t *testing.T) {
+	t.Setenv("APP_MODE", "debug")
+	t.Setenv("TRUSTED_PROXIES", "")
+	if got := Load().Server.TrustedProxies; len(got) != 0 {
+		t.Fatalf("默认不应信任任何代理头: %v", got)
+	}
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8, 172.16.1.5")
+	got := Load().Server.TrustedProxies
+	if len(got) != 2 || got[0] != "10.0.0.0/8" || got[1] != "172.16.1.5" {
+		t.Fatalf("TRUSTED_PROXIES 解析不符: %v", got)
+	}
+}

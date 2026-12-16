@@ -141,7 +141,7 @@ func (h *SSEHandler) Stream(c *gin.Context) {
 	// 应用可见性快照：连接生命周期内固定；新授权的应用需重连生效（60s 兜底
 	// 轮询覆盖该窗口），成员被移除后推送也继续到断开——与轮询语义差异可接受
 	var apps map[string]struct{}
-	if user.Role != model.RoleAdmin {
+	if !user.IsAdmin() {
 		ids, err := h.members.VisibleApplicationIDs(c.Request.Context(), user.ID)
 		if err != nil {
 			response.Fail(c, errx.Internal("加载应用可见性失败"))

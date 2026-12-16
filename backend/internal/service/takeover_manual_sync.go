@@ -55,7 +55,7 @@ func (s *TakeoverService) SyncItem(ctx context.Context, id string) (*model.Takeo
 
 func takeoverSyncPreflight(ctx context.Context, client *argocd.Client, item *model.TakeoverItem, env *model.Environment) (map[string]any, error) {
 	if env.RequireApproval {
-		return nil, errx.Forbidden("该环境要求部署审批，不能直接执行同步")
+		return nil, errx.Forbidden("该环境要求部署审批，不能直接执行同步；请通过部署流程发起变更并审批，由统一部署链路完成同步")
 	}
 	live, err := readBoundTakeoverApp(ctx, client, item, env)
 	if err != nil {

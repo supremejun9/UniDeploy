@@ -425,3 +425,117 @@ func NewClient(timeout time.Duration) *http.Client {
 		},
 	}
 }
+
+// IsMetadataIP 云元数据/链路本地地址黑名单：链路本地单播/组播（169.254.0.0/16、
+// fe80::/10）与未指定地址。任何出站客户端（含允许内网的受信基础设施客户端）都不得访问
+func IsMetadataIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
+
+// ValidateInfraURL 受信基础设施出站目标校验（ArgoCD/Jenkins/GitLab 重定向目标用）：
+// schema 仅 http/https、主机必填，IP 字面量拒绝链路本地/云元数据/未指定地址；
+// 与 ValidateURL 不同，私网与回环地址放行（内网服务是平台核心对接形态），
+// 域名目标的 DNS 复查由 NewInfraClient 的拨号层完成
+func ValidateInfraURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("%w：URL 为空", ErrNotAllowed)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("%w：URL 无法解析", ErrNotAllowed)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("%w：仅支持 http/https 协议", ErrNotAllowed)
+	}
+	host := normalizeHost(u.Hostname())
+	if host == "" {
+		return fmt.Errorf("%w：URL 缺少主机名", ErrNotAllowed)
+	}
+	if ip := net.ParseIP(host); ip != nil && IsMetadataIP(ip) {
+		return fmt.Errorf("%w：%s 指向链路本地/云元数据或未指定地址", ErrNotAllowed, host)
+	}
+	return nil
+}
+
+// infraGuardedDialContext 受信基础设施客户端拨号复查：IP 字面量直接拦元数据段；
+// 域名重新解析，任一候选命中链路本地/云元数据/未指定地址即整体拒绝，
+// 再逐个直拨已校验 IP（防 DNS rebinding）；私网/回环候选照常拨号
+func infraGuardedDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	r, dial, _ := snapshot()
+	rawHost, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("%w：目标地址缺少端口", ErrNotAllowed)
+	}
+	host := normalizeHost(rawHost)
+	if _, isProxy := proxyAddrs()[net.JoinHostPort(host, port)]; isProxy {
+		return dial(ctx, network, addr)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if IsMetadataIP(ip) {
+			return nil, fmt.Errorf("%w：%s 指向链路本地/云元数据或未指定地址", ErrNotAllowed, host)
+		}
+		return dial(ctx, network, addr)
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, dnsResolveTimeout)
+	defer cancel()
+	addrs, err := r.LookupIPAddr(resolveCtx, host)
+	if err != nil {
+		return nil, fmt.Errorf("%w：域名 %s 解析失败", ErrNotAllowed, host)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("%w：域名 %s 无解析记录", ErrNotAllowed, host)
+	}
+	for _, a := range addrs {
+		if IsMetadataIP(a.IP) {
+			return nil, fmt.Errorf("%w：域名 %s 解析到链路本地/云元数据地址", ErrNotAllowed, host)
+		}
+	}
+	var lastErr error
+	for _, a := range addrs {
+		conn, derr := dial(ctx, network, net.JoinHostPort(a.IP.String(), port))
+		if derr == nil {
+			return conn, nil
+		}
+		lastErr = derr
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("%w：域名 %s 无可用连接地址", ErrNotAllowed, host)
+}
+
+// infraTransport 受信基础设施客户端共享 Transport：ArgoCD/Jenkins/GitLab 等
+// 对接内网服务是正常形态（放行私网/回环），但不允许被指向云元数据/链路本地地址
+var infraTransport = &http.Transport{
+	Proxy:               http.ProxyFromEnvironment,
+	DialContext:         infraGuardedDialContext,
+	ForceAttemptHTTP2:   true,
+	MaxIdleConns:        100,
+	IdleConnTimeout:     90 * time.Second,
+	TLSHandshakeTimeout: 10 * time.Second,
+}
+
+// NewInfraClient 平台受信基础设施出站 http.Client：允许私网/回环目标，
+// 拨号时刻阻断链路本地/云元数据地址；重定向最多 3 跳且每跳重新校验
+func NewInfraClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: infraTransport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirectHops {
+				return fmt.Errorf("%w：重定向超过 %d 跳上限", ErrNotAllowed, maxRedirectHops)
+			}
+			if err := ValidateInfraURL(req.URL.String()); err != nil {
+				return fmt.Errorf("重定向目标被拒绝: %w", err)
+			}
+			return nil
+		},
+	}
+}

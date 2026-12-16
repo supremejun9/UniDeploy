@@ -8,7 +8,10 @@ vi.mock('../../../api/pipelines', () => ({ buildNodeLogsWebSocketUrl: vi.fn(() =
 
 // WebSocket stub：捕获实例，测试中手动推送日志帧（无消息时组件挂起等待，不报错）。
 // stub 放 beforeEach（而非模块顶层）——afterEach unstub 后每个用例重新注入，杜绝泄漏
-const wsInstances: Array<{ onmessage: ((e: { data: string }) => void) | null }> = []
+const wsInstances: Array<{
+  onmessage: ((e: { data: string }) => void) | null
+  onclose: (() => void) | null
+}> = []
 class WsStub {
   onmessage: ((e: { data: string }) => void) | null = null
   onerror: (() => void) | null = null
@@ -24,6 +27,7 @@ beforeEach(() => {
 
 // 防 stub 泄漏到同文件后续新增的真实 WebSocket 用例
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   wsInstances.length = 0
 })
@@ -74,5 +78,25 @@ describe('NodeLogDrawer 日志快照', () => {
     expect(await screen.findByText('ERROR: exit code 1')).toBeInTheDocument()
     expect(document.querySelector('.ud-log-lineno')).toBeInTheDocument()
     expect(screen.getByText('1')).toBeInTheDocument()
+  })
+
+  it('连接意外断开时保留日志并延迟重连', async () => {
+    vi.useFakeTimers()
+    render(<NodeLogDrawer node={failedView} onClose={() => {}} />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(wsInstances).toHaveLength(1)
+    act(() => wsInstances[0].onmessage?.({ data: JSON.stringify({ type: 'log', content: 'before-drop' }) }))
+    act(() => wsInstances[0].onclose?.())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(screen.getByText('before-drop')).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100)
+    })
+    expect(wsInstances).toHaveLength(2)
+    expect(screen.getByText('before-drop')).toBeInTheDocument()
   })
 })

@@ -27,6 +27,7 @@ type ApplicationBuildConfig struct {
 	DockerfileSource     string            `json:"dockerfile_source"`
 	DockerfilePath       string            `json:"dockerfile_path"`
 	BuildTemplateID      string            `json:"build_template_id,omitempty"`
+	BuildTemplateVersion int               `json:"build_template_version,omitempty"`
 	BuildTemplateParams  map[string]string `json:"build_template_params,omitempty"`
 	DockerfileInline     string            `json:"dockerfile_inline,omitempty"`
 	InlineParams         map[string]string `json:"inline_params,omitempty"`
@@ -41,6 +42,7 @@ type SaveApplicationBuildConfig struct {
 	DockerfileSource     string            `json:"dockerfile_source"`
 	DockerfilePath       string            `json:"dockerfile_path"`
 	BuildTemplateID      string            `json:"build_template_id"`
+	BuildTemplateVersion int               `json:"build_template_version"`
 	BuildTemplateParams  map[string]string `json:"build_template_params"`
 	DockerfileInline     string            `json:"dockerfile_inline"`
 	InlineParams         map[string]string `json:"inline_params"`
@@ -87,6 +89,7 @@ func appLevelBuildConfig(app *model.Application) *model.ApplicationBuildConfig {
 		DockerfileSource:     app.DockerfileSource,
 		DockerfilePath:       path,
 		BuildTemplateID:      app.BuildTemplateID,
+		BuildTemplateVersion: app.BuildTemplateVersion,
 		BuildTemplateParams:  params,
 		DockerfileInline:     app.DockerfileInline,
 		InlineParams:         map[string]string{},
@@ -146,6 +149,7 @@ func (s *ApplicationService) buildConfigDTO(ctx context.Context, app *model.Appl
 		DockerfileSource:     cfg.DockerfileSource,
 		DockerfilePath:       cfg.DockerfilePath,
 		BuildTemplateID:      cfg.BuildTemplateID,
+		BuildTemplateVersion: cfg.BuildTemplateVersion,
 		BuildTemplateParams:  cfg.BuildTemplateParams,
 		DockerfileInline:     cfg.DockerfileInline,
 		InlineParams:         cfg.InlineParams,
@@ -204,8 +208,12 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		return nil, err
 	}
 	prevCredentialID := app.RegistryCredentialID
+	prevTemplateID := app.BuildTemplateID
+	prevTemplateVersion := app.BuildTemplateVersion
 	if existingRow != nil {
 		prevCredentialID = existingRow.RegistryCredentialID
+		prevTemplateID = existingRow.BuildTemplateID
+		prevTemplateVersion = existingRow.BuildTemplateVersion
 	}
 	row := &model.ApplicationBuildConfig{
 		ApplicationID:        app.ID,
@@ -217,9 +225,19 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		DockerfileSource:     strings.TrimSpace(in.DockerfileSource),
 		DockerfilePath:       strings.TrimSpace(in.DockerfilePath),
 		BuildTemplateID:      strings.TrimSpace(in.BuildTemplateID),
+		BuildTemplateVersion: in.BuildTemplateVersion,
 		BuildTemplateParams:  normalizeBuildTemplateParams(in.BuildTemplateParams),
 		DockerfileInline:     in.DockerfileInline,
 		InlineParams:         normalizeInlineParams(in.InlineParams),
+	}
+	if row.BuildTemplateVersion < 0 {
+		return nil, errx.Validation("构建模板版本非法")
+	}
+	// 旧客户端未携带版本（0）：同模板保留既有钉住版本，避免改其他字段时被静默升级到最新；
+	// 新绑定/换模板保持 0，由 validateDockerfileSource 解析当前版本后回写钉住
+	if row.DockerfileSource == model.DockerfileSourceTemplate && row.BuildTemplateVersion == 0 &&
+		prevTemplateVersion > 0 && row.BuildTemplateID == prevTemplateID {
+		row.BuildTemplateVersion = prevTemplateVersion
 	}
 	probe := *app
 	probe.RegistryType = row.RegistryType
@@ -229,6 +247,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	probe.DockerfileSource = row.DockerfileSource
 	probe.DockerfilePath = row.DockerfilePath
 	probe.BuildTemplateID = row.BuildTemplateID
+	probe.BuildTemplateVersion = row.BuildTemplateVersion
 	probe.BuildTemplateParams = row.BuildTemplateParams
 	probe.DockerfileInline = row.DockerfileInline
 	if err := s.validateDockerfileSource(ctx, &probe); err != nil {
@@ -260,6 +279,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	row.DockerfileSource = probe.DockerfileSource
 	row.DockerfilePath = probe.DockerfilePath
 	row.BuildTemplateID = probe.BuildTemplateID
+	row.BuildTemplateVersion = probe.BuildTemplateVersion
 	row.BuildTemplateParams = probe.BuildTemplateParams
 	row.DockerfileInline = probe.DockerfileInline
 	if err := s.buildConfigs.SaveWithExisting(ctx, row, existingRow); err != nil {
@@ -303,6 +323,7 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 		DockerfileSource:     row.DockerfileSource,
 		DockerfilePath:       row.DockerfilePath,
 		BuildTemplateID:      row.BuildTemplateID,
+		BuildTemplateVersion: row.BuildTemplateVersion,
 		BuildTemplateParams:  row.BuildTemplateParams,
 		DockerfileInline:     row.DockerfileInline,
 		InlineParams:         row.InlineParams,

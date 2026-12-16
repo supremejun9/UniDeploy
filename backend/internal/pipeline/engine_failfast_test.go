@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,5 +86,25 @@ func TestEngineFailFastDeepSkip(t *testing.T) {
 	}
 	if got := f.store.runStatus(t, f.runID); got != model.PipelineRunStatusFailed {
 		t.Errorf("run status = %q, want failed", got)
+	}
+}
+
+// 失败原因行也必须经统一脱敏（此前 "[失败] "+err 直写缓冲旁路 RedactLine）
+func TestEngineFailureLogRedactsSecrets(t *testing.T) {
+	defs := []*model.PipelineNode{def("a", "shell")}
+	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
+		"a": func(_ context.Context, _ *TaskContext) error {
+			return errors.New("connect failed password=supersecret https://user:tok@git.example/repo.git")
+		},
+	})
+	if err := f.engine.Run(context.Background(), f.runID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	logs := strings.Join(f.store.LogLines(context.Background(), f.nodeRunID("a")), "\n")
+	if strings.Contains(logs, "supersecret") || strings.Contains(logs, "user:tok") {
+		t.Fatalf("失败日志疑似泄漏凭据: %q", logs)
+	}
+	if !strings.Contains(logs, "[REDACTED]") {
+		t.Fatalf("失败日志应包含脱敏占位: %q", logs)
 	}
 }

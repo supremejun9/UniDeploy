@@ -121,7 +121,7 @@ func NewPodHandler(svc *service.PodService, guard *middleware.PermissionGuard, m
 // 应用不存在或当前用户（非 admin）无归属时统一 404
 func (h *PodHandler) requireAppVisible(c *gin.Context, applicationID string) bool {
 	user := middleware.GetUser(c)
-	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.Role == model.RoleAdmin); err != nil {
+	if err := h.members.RequireVisible(c.Request.Context(), applicationID, user.ID, user.IsAdmin()); err != nil {
 		response.Fail(c, err)
 		return false
 	}
@@ -524,11 +524,21 @@ func (t *wsTerminal) Read(p []byte) (int, error) {
 				Cols int    `json:"cols"`
 				Rows int    `json:"rows"`
 			}
-			if json.Unmarshal(data, &ev) == nil && ev.Type == "resize" && ev.Cols > 0 && ev.Rows > 0 {
-				select {
-				case t.sizeQueue <- remotecommand.TerminalSize{Width: uint16(ev.Cols), Height: uint16(ev.Rows)}:
-				default:
+			if json.Unmarshal(data, &ev) != nil {
+				continue
+			}
+			switch ev.Type {
+			case "resize":
+				if ev.Cols > 0 && ev.Rows > 0 {
+					select {
+					case t.sizeQueue <- remotecommand.TerminalSize{Width: uint16(ev.Cols), Height: uint16(ev.Rows)}:
+					default:
+					}
 				}
+			case "ping":
+				// 应用层心跳：浏览器 WebSocket API 不暴露 Ping/Pong 帧事件，
+				// 由客户端定时发 {"type":"ping"}、服务端回 {"type":"pong"} 判别链路存活
+				t.writeText(`{"type":"pong"}`)
 			}
 		case websocket.CloseMessage:
 			return 0, io.EOF
@@ -544,6 +554,13 @@ func (t *wsTerminal) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// writeText 发送文本控制帧（应用层 pong）；与终端输出共用 writeMu 串行化
+func (t *wsTerminal) writeText(payload string) {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = t.conn.WriteMessage(websocket.TextMessage, []byte(payload))
 }
 
 func parseInt64Query(c *gin.Context, key string, def int64) (int64, bool) {

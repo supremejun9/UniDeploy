@@ -530,3 +530,71 @@ func TestPermissionGuardHas(t *testing.T) {
 		t.Fatal("底层错误时 Has 应返回 false（fail-closed）")
 	}
 }
+
+// fakeRoleValidator 同时实现 UserRoleResolver：返回多角色并集
+type fakeRoleValidator struct {
+	role  string
+	roles []string
+	err   error
+}
+
+func (f fakeRoleValidator) ValidateTokenUser(context.Context, string, int) (string, string, error) {
+	return "multi-user", f.role, nil
+}
+
+func (f fakeRoleValidator) EffectiveRoles(context.Context, string) ([]string, error) {
+	return f.roles, f.err
+}
+
+// 多角色用户：主角色非 admin 但有效角色并集含 admin 时，admin 判定与
+// RequireRoles 均应按并集放行（审计 P1-19 multi-role isAdmin）
+func TestEffectiveRolesMultiRoleAdmin(t *testing.T) {
+	m := newTestJWTManager()
+	token, err := m.Generate("u9", "multi-user", model.RoleDeveloper, 1)
+	if err != nil {
+		t.Fatalf("签发失败: %v", err)
+	}
+	validator := fakeRoleValidator{role: model.RoleDeveloper, roles: []string{model.RoleDeveloper, model.RoleAdmin}}
+	r := probeRouter(http.MethodGet, "/probe", Auth(m, validator, nil), RequireRoles(model.RoleAdmin))
+	w, probe := doProbe(t, r, http.MethodGet, "/probe", token, false)
+	assertStatus(t, w, http.StatusOK, "有效角色含 admin 应放行")
+	if !probe.User.IsAdmin() || !probe.User.HasRole(model.RoleAdmin) {
+		t.Fatalf("GetUser 应按有效角色并集判定 admin: %+v", probe.User)
+	}
+	if probe.User.Role != model.RoleDeveloper {
+		t.Fatalf("主角色应保持为 JWT/回查主角色: %s", probe.User.Role)
+	}
+
+	viewer := fakeRoleValidator{role: model.RoleDeveloper, roles: []string{model.RoleDeveloper}}
+	r2 := probeRouter(http.MethodGet, "/probe", Auth(m, viewer, nil))
+	w2, probe2 := doProbe(t, r2, http.MethodGet, "/probe", token, false)
+	assertStatus(t, w2, http.StatusOK, "普通开发者请求通过")
+	if probe2.User.IsAdmin() {
+		t.Fatalf("非 admin 有效角色不应判为 admin: %+v", probe2.User)
+	}
+
+	// 有效角色查询失败 fail-closed（503）
+	broken := fakeRoleValidator{role: model.RoleDeveloper, err: errors.New("db down")}
+	r3 := probeRouter(http.MethodGet, "/probe", Auth(m, broken, nil))
+	w3, _ := doProbe(t, r3, http.MethodGet, "/probe", token, false)
+	assertStatus(t, w3, http.StatusServiceUnavailable, "角色查询失败应拒绝")
+}
+
+// API Token 路径：TokenPrincipal.Roles 多角色并集注入上下文
+func TestTokenPrincipalRolesContext(t *testing.T) {
+	m := newTestJWTManager()
+	tokens := &fakeTokenAuthenticator{
+		principal: TokenPrincipal{
+			UserID: "u10", Username: "api-user", Role: model.RoleDeveloper,
+			Roles: []string{model.RoleDeveloper, model.RoleAdmin}, Scopes: []string{model.TokenScopeRead},
+			TokenID: "t1", TokenPrefix: "unid_test",
+		},
+		recordCh: make(chan TokenPrincipal, 1),
+	}
+	r := probeRouter(http.MethodGet, "/probe", Auth(m, nil, tokens))
+	w, probe := doProbe(t, r, http.MethodGet, "/probe", model.TokenPrefix+"dummy", false)
+	assertStatus(t, w, http.StatusOK, "API Token 认证")
+	if !probe.User.IsAdmin() || probe.User.Role != model.RoleDeveloper {
+		t.Fatalf("API Token 多角色并集应生效: %+v", probe.User)
+	}
+}

@@ -578,7 +578,7 @@ func (s *scheduler) executeNode(name string) {
 		status = model.NodeStatusFailed
 	}
 	if status == model.NodeStatusFailed && execErr != nil {
-		s.bufferNodeLog(nodeRunID, "[失败] "+execErr.Error())
+		s.bufferNodeLog(nodeRunID, RedactLine("[失败] "+execErr.Error()))
 	}
 	s.flushNodeLog(ctx, nodeRunID)
 
@@ -661,7 +661,7 @@ func (s *scheduler) persistNodeOutputs(ctx context.Context, nodeRunID uuid.UUID,
 // failNodeBeforeExecute 状态落库失败时的执行前失败收敛：复用既有 failed 簿记
 // （fail-fast 取消 + 级联 skip），节点不执行、run 收敛 failed、原因进节点日志
 func (s *scheduler) failNodeBeforeExecute(name string, nodeRunID uuid.UUID, ctx context.Context, now time.Time, persistErr error) {
-	s.bufferNodeLog(nodeRunID, "[失败] "+persistErr.Error())
+	s.bufferNodeLog(nodeRunID, RedactLine("[失败] "+persistErr.Error()))
 	s.flushNodeLog(ctx, nodeRunID)
 
 	var toSkip []string

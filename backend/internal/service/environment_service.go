@@ -316,6 +316,29 @@ func (s *EnvironmentService) validateApprovers(ctx context.Context, env *model.E
 	if len(invalid) > 0 {
 		return errx.Validation("审批人必须是存在的用户名或内置角色（admin/developer/ops），未识别: " + strings.Join(invalid, "、"))
 	}
+	// 审批链步骤同样校验（R22）：Roles 比对 actor.Role、UserIDs 按用户名比对
+	// （前端即按用户名采集），拼错的用户名会让该步骤永远无法通过、部署只能
+	// 等审批超时——保存时即拒绝
+	for _, step := range env.ApprovalStepsConfig {
+		invalidRoles := make([]string, 0, len(step.Roles))
+		for _, role := range step.Roles {
+			if !model.IsValidRole(role) {
+				invalidRoles = append(invalidRoles, role)
+			}
+		}
+		if len(invalidRoles) > 0 {
+			return errx.Validation(fmt.Sprintf("第 %d 步的角色必须是内置角色（admin/developer/ops），未识别: %s", step.Order, strings.Join(invalidRoles, "、")))
+		}
+		invalidUsers := make([]string, 0, len(step.UserIDs))
+		for _, name := range step.UserIDs {
+			if _, err := s.users.FindByUsername(ctx, name); err != nil {
+				invalidUsers = append(invalidUsers, name)
+			}
+		}
+		if len(invalidUsers) > 0 {
+			return errx.Validation(fmt.Sprintf("第 %d 步的指名审批人必须是存在的用户名，未识别: %s", step.Order, strings.Join(invalidUsers, "、")))
+		}
+	}
 	return nil
 }
 

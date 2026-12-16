@@ -160,6 +160,26 @@ func (h *BuildTemplateHandler) Delete(c *gin.Context) {
 	response.OK(c, nil)
 }
 
+// ListVersions
+//
+//	@Summary	构建模板版本历史
+//	@Description	返回模板各版本不可变快照（正文与参数 schema，新版本在前）
+//	@Tags		构建模板
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		id	path		string													true	"模板 ID（UUID）"
+//	@Success	200	{object}	response.Envelope{data=[]model.BuildTemplateVersion}	"成功"
+//	@Failure	404	{object}	response.ErrorEnvelope									"构建模板不存在"
+//	@Router		/api/v1/settings/build-templates/{id}/versions [get]
+func (h *BuildTemplateHandler) ListVersions(c *gin.Context) {
+	versions, err := h.svc.ListVersions(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, versions)
+}
+
 // Preview
 //
 //	@Summary	模板试渲染预览

@@ -66,11 +66,17 @@ func (r *ApprovalRepository) publishDeploymentCreatedTx(tx *gorm.DB, record *mod
 }
 
 // publishApprovalRequestedTx 审批申请事件（审批人列表随 payload 携带，
-// 通知订阅者转写审批申请通知时依赖）
-func (r *ApprovalRepository) publishApprovalRequestedTx(tx *gorm.DB, deploymentID string, approvers model.StringList) error {
-	return r.publishEventTx(tx, model.TopicApprovalRequested, deploymentID, model.JSONValue{
+// 通知订阅者转写审批申请通知时依赖）。multiStep=true 表示多级审批链：
+// 头表审批人是全链并集，申请通知须按「当前步骤」由 approval.step_requested
+// 逐级发送，通知订阅者据此跳过本条通用申请通知避免越步/重复
+func (r *ApprovalRepository) publishApprovalRequestedTx(tx *gorm.DB, deploymentID string, approvers model.StringList, multiStep bool) error {
+	payload := model.JSONValue{
 		"approvers": approvers,
-	})
+	}
+	if multiStep {
+		payload["multi_step"] = true
+	}
+	return r.publishEventTx(tx, model.TopicApprovalRequested, deploymentID, payload)
 }
 
 func (r *ApprovalRepository) Create(ctx context.Context, approval *model.DeploymentApproval) error {
@@ -113,7 +119,7 @@ func (r *ApprovalRepository) CreateWithDeploymentTx(
 		if err := r.publishDeploymentCreatedTx(tx, record, app, env); err != nil {
 			return err
 		}
-		if err := r.publishApprovalRequestedTx(tx, record.ID, approval.Approvers); err != nil {
+		if err := r.publishApprovalRequestedTx(tx, record.ID, approval.Approvers, len(steps) > 0); err != nil {
 			return err
 		}
 		// R22：展开写入步骤链并通知首步审批人
@@ -492,10 +498,20 @@ func lockLifecycleAdminTx(tx *gorm.DB, audit *model.AuditLog, permission string)
 		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
 	}
 	actor, err := lockApprovalActorTx(tx, *audit.ActorID, permission)
-	if errors.Is(err, model.ErrNotAnApprover) || (err == nil && actor.Role != model.RoleAdmin) {
+	if errors.Is(err, model.ErrNotAnApprover) {
 		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
 	}
-	return actor, err
+	if err != nil {
+		return nil, err
+	}
+	isAdmin, rerr := effectiveRoleAllowedTx(tx, actor.ID, model.RoleAdmin)
+	if rerr != nil {
+		return nil, errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", rerr)
+	}
+	if !isAdmin {
+		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
+	}
+	return actor, nil
 }
 
 func recordLifecycleAuditTx(tx *gorm.DB, audit *model.AuditLog, permission string, evidence model.JSONValue) error {

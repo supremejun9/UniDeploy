@@ -267,6 +267,67 @@ func TestSensitiveConfigMasking(t *testing.T) {
 	}
 }
 
+// notify 节点 webhook_url 读路径掩码、回写掩码回退原值；shell 通知变体不掩码（脚本按明文 URL 合成）
+func TestSensitiveConfigMaskingNotifyWebhook(t *testing.T) {
+	repo, svc, pipeline := seedNodesFixture(t)
+	ctx := context.Background()
+	notifyNode := SaveNodesInput{
+		NodeName: "notify",
+		NodeType: model.NodeTypeNotify,
+		Config:   model.JSONMap{"webhook_url": "https://hook.example/send?key=hook-secret", "message": "done", "format": "wecom"},
+	}
+	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{notifyNode}, "")
+	if err != nil {
+		t.Fatalf("保存 notify 失败: %v", err)
+	}
+	if got := first.Nodes[0].Config["webhook_url"]; got != sensitiveMask {
+		t.Fatalf("保存响应 webhook_url 应掩码，实际 %v", got)
+	}
+	nodes, err := svc.ListPipelineNodes(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("加载编排失败: %v", err)
+	}
+	if got := nodes[0].Config["webhook_url"]; got != sensitiveMask {
+		t.Fatalf("列表 webhook_url 应掩码，实际 %v", got)
+	}
+	// 掩码回写：库中恢复真实 URL
+	notifyNode.Config["webhook_url"] = sensitiveMask
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{notifyNode}, ""); err != nil {
+		t.Fatalf("掩码回写保存失败: %v", err)
+	}
+	raw, err := repo.FindNodesByPipeline(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("读库失败: %v", err)
+	}
+	if got := raw[0].Config["webhook_url"]; got != "https://hook.example/send?key=hook-secret" {
+		t.Fatalf("库中 webhook_url 应回退原值，实际 %v", got)
+	}
+	// shell 通知变体：不掩码 webhook_url
+	shellNotify := SaveNodesInput{
+		NodeName: "notify-shell",
+		NodeType: model.NodeTypeShell,
+		Config: model.JSONMap{
+			"preset":      "notify",
+			"webhook_url": "https://hook.example/send?key=shell-hook",
+			"message":     "done",
+			"script":      "curl https://hook.example/send?key=shell-hook",
+		},
+	}
+	res, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{notifyNode, shellNotify}, "")
+	if err != nil {
+		t.Fatalf("保存 shell notify 失败: %v", err)
+	}
+	var shellSaved *model.PipelineNode
+	for _, n := range res.Nodes {
+		if n.NodeName == "notify-shell" {
+			shellSaved = n
+		}
+	}
+	if shellSaved == nil || shellSaved.Config["webhook_url"] != "https://hook.example/send?key=shell-hook" {
+		t.Fatalf("shell 通知变体 webhook_url 不应掩码: %+v", shellSaved)
+	}
+}
+
 // 类型白名单错误文案：列出全部 7 种合法类型（由 allNodeTypes 生成，不漂移）
 func TestSavePipelineNodesTypeMessage(t *testing.T) {
 	_, svc, pipeline := seedNodesFixture(t)
@@ -373,6 +434,62 @@ func TestGetRunNodeViews(t *testing.T) {
 	}
 }
 
+// 运行视图依赖边取运行时冻结快照：运行后编辑定义（改连线）不得改写历史运行的画布边
+func TestGetRunNodeViewsPreferFrozenSnapshot(t *testing.T) {
+	repo, svc, pipeline := seedNodesFixture(t)
+	db := testServiceDB(t)
+	ctx := context.Background()
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 10),
+		nodeInput("deploy", model.NodeTypeArgoCDDeploy, []string{"build"}, 20),
+	}, ""); err != nil {
+		t.Fatalf("保存编排失败: %v", err)
+	}
+	run := newPendingDAGRun(t, repo, pipeline.ID)
+	defs, err := repo.FindNodesByPipeline(ctx, pipeline.ID)
+	if err != nil {
+		t.Fatalf("加载节点定义失败: %v", err)
+	}
+	// 运行时的真实依赖：deploy 依赖 build（冻结快照）
+	snap := model.StringSlice{"build"}
+	created := make([]*model.PipelineRunNode, 0, len(defs))
+	for _, def := range defs {
+		rn := &model.PipelineRunNode{
+			RunID: run.ID, NodeID: def.ID, NodeName: def.NodeName, NodeType: def.NodeType,
+			ConfigSnapshot: def.Config, Status: model.NodeStatusSuccess,
+			DependsOnSnapshot: &model.StringSlice{},
+		}
+		if def.NodeName == "deploy" {
+			rn.DependsOnSnapshot = &snap
+		}
+		created = append(created, rn)
+	}
+	if err := db.Create(&created).Error; err != nil {
+		t.Fatalf("初始化运行节点失败: %v", err)
+	}
+	// 运行后编辑定义：deploy 改为依赖空（根节点）——模拟编排被改动
+	if _, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{
+		nodeInput("build", model.NodeTypeBuildKit, nil, 10),
+		nodeInput("deploy", model.NodeTypeArgoCDDeploy, nil, 20),
+	}, ""); err != nil {
+		t.Fatalf("编辑编排失败: %v", err)
+	}
+	views, err := svc.GetRunNodeViews(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("节点视图查询失败: %v", err)
+	}
+	for _, v := range views {
+		if v.NodeName != "deploy" {
+			continue
+		}
+		if len(v.DependsOn) != 1 || v.DependsOn[0] != "build" {
+			t.Fatalf("依赖边应取冻结快照（build），被活定义改写: %v", v.DependsOn)
+		}
+		return
+	}
+	t.Fatal("未找到 deploy 视图")
+}
+
 // 非 DAG 运行（run_nodes 为空）返回空数组而非 404；不存在的运行返回 404
 func TestGetRunNodeViewsEmptyAndMissing(t *testing.T) {
 	repo, svc, pipeline := seedNodesFixture(t)
@@ -414,7 +531,7 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 		return SaveNodesInput{
 			NodeName: "ssh",
 			NodeType: model.NodeTypeSSHDeploy,
-			Config:   model.JSONMap{"host": "10.0.0.1", "password": pw, "private_key": key},
+			Config:   model.JSONMap{"host": "10.0.0.1", "password": pw, "private_key": key, "webhook_url": "https://hook.example/send?key=hook-secret"},
 		}
 	}
 	first, err := svc.SavePipelineNodes(ctx, pipeline.ID, []SaveNodesInput{sshNode("s3cret", "pk-1")}, "")
@@ -423,7 +540,7 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 	}
 	nodeID := first.Nodes[0].ID
 	cfg := rawNodeConfig(t, "SELECT config FROM pipeline_nodes WHERE id = ?", nodeID)
-	for _, key := range []string{"password", "private_key"} {
+	for _, key := range []string{"password", "private_key", "webhook_url"} {
 		s, _ := cfg[key].(string)
 		if !strings.HasPrefix(s, "enc:v1:") {
 			t.Fatalf("库中 %s 应为密文，实际 %q", key, s)
@@ -432,7 +549,7 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 			t.Fatalf("库中 %s 应恰一层密文前缀，实际 %q", key, s)
 		}
 	}
-	want := map[string]string{"password": "s3cret", "private_key": "pk-1"}
+	want := map[string]string{"password": "s3cret", "private_key": "pk-1", "webhook_url": "https://hook.example/send?key=hook-secret"}
 	for key, plain := range want {
 		got, err := crypto.DecryptIfEncrypted(cfg[key].(string))
 		if err != nil || got != plain {
@@ -457,6 +574,13 @@ func TestSavePipelineNodesEncryptedAtRest(t *testing.T) {
 	}
 	if got := cfg["private_key"]; got != "" {
 		t.Fatalf("原值为空应存空串，实际 %v", got)
+	}
+	hook, _ := cfg["webhook_url"].(string)
+	if !strings.HasPrefix(hook, "enc:v1:") || strings.Count(hook, "enc:v1:") != 1 {
+		t.Fatalf("掩码回退后库中 webhook_url 应保持单层密文，实际 %q", hook)
+	}
+	if got, err := crypto.DecryptIfEncrypted(hook); err != nil || got != "https://hook.example/send?key=hook-secret" {
+		t.Fatalf("掩码回退后库中 webhook_url 解密应得原值，实际 %q (err=%v)", got, err)
 	}
 }
 

@@ -228,6 +228,20 @@ describe('PropertiesPanel 属性面板', () => {
     expect(await screen.findByText('测试消息已发送，请到群内确认')).toBeInTheDocument()
   })
 
+  it('notify 测试发送：Webhook URL 为已保存脱敏值时拦截，不发请求', async () => {
+    const { testNotifyWebhook } = await import('../../../api/pipelines')
+    vi.mocked(testNotifyWebhook).mockClear()
+    withClient(
+      <PropertiesPanel
+        selected={node({ nodeName: 'notify-1', nodeType: 'notify', config: { webhook_url: '******', message: 'hi', format: 'wecom' } })}
+        onChange={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('prop-notify-test'))
+    expect(await screen.findByText('已保存的 Webhook URL 已脱敏，请重新填写后再测试')).toBeInTheDocument()
+    expect(testNotifyWebhook).not.toHaveBeenCalled()
+  })
+
   it('approval 节点审批人从用户列表搜索选择并回写 config', async () => {
     const { listUsers } = await import('../../../api/users')
     vi.mocked(listUsers).mockResolvedValue([
@@ -379,5 +393,64 @@ describe('PropertiesPanel ssh_deploy 即时校验与连通测试', () => {
   it('凭证为空时不显示已配置标记', () => {
     withClient(<PropertiesPanel selected={sshNode({ host: 'h1', username: 'root', password: '' })} onChange={vi.fn()} />)
     expect(screen.queryByTestId('prop-ssh-cred-configured')).not.toBeInTheDocument()
+  })
+})
+
+describe('PropertiesPanel 节点配置真实校验（非 ssh 节点）', () => {
+  it('notify 缺 Webhook/消息时显示待完善数量与问题列表，补齐后恢复已配置', () => {
+    const { rerender } = withClient(
+      <PropertiesPanel
+        selected={node({ nodeName: 'notify-1', nodeType: 'notify', config: { webhook_url: '', message: '', format: 'wecom' } })}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('prop-config-pill')).toHaveTextContent('待完善 2 项')
+    const issues = screen.getByTestId('prop-config-issues')
+    expect(issues.textContent).toContain('Webhook URL：请填写 Webhook URL')
+    expect(issues.textContent).toContain('消息内容：请填写消息内容')
+
+    rerender(
+      <PropertiesPanel
+        selected={node({ nodeName: 'notify-1', nodeType: 'notify', config: { webhook_url: 'https://hook.example.com/x', message: '完成', format: 'wecom' } })}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('prop-config-pill')).toHaveTextContent('已配置')
+    expect(screen.queryByTestId('prop-config-issues')).not.toBeInTheDocument()
+  })
+
+  it('shell 缺脚本、argocd 缺环境、approval 缺审批人时均提示待完善', () => {
+    const { rerender } = withClient(<PropertiesPanel selected={node({ config: {} })} onChange={vi.fn()} />)
+    expect(screen.getByTestId('prop-config-pill')).toHaveTextContent('待完善 1 项')
+    expect(screen.getByTestId('prop-config-issues').textContent).toContain('脚本：请填写脚本')
+
+    rerender(
+      <PropertiesPanel
+        selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'demo', env_name: '' } })}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('prop-config-issues').textContent).toContain('目标环境：请填写目标环境')
+
+    rerender(
+      <PropertiesPanel
+        selected={node({ nodeName: 'approval-1', nodeType: 'approval', config: { approvers: '' } })}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('prop-config-issues').textContent).toContain('审批人：请选择审批人')
+  })
+
+  it('argocd 写死目标应用/环境时按写死值参与校验，不误报缺目标', () => {
+    withClient(
+      <PropertiesPanel
+        selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: {} })}
+        onChange={vi.fn()}
+        fixedAppName="office-bpm"
+        fixedEnvName="uat"
+      />,
+    )
+    expect(screen.getByTestId('prop-config-pill')).toHaveTextContent('已配置')
+    expect(screen.queryByTestId('prop-config-issues')).not.toBeInTheDocument()
   })
 })

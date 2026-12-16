@@ -25,6 +25,8 @@ import {
   UndoOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Modal, Result, Spin, message } from 'antd'
+import { useAuthStore } from '../../../stores/authStore'
+import { PERM, hasPerm } from '../../../auth/permissions'
 import {
   listPipelineNodes,
   listPipelineRuns,
@@ -50,6 +52,7 @@ import CanvasNode from './CanvasNode'
 import SameStageEdge from './SameStageEdge'
 import StageNode from './StageNode'
 import PropertiesPanel from './PropertiesPanel'
+import { validateEditorNodes } from './nodeValidation'
 import { hexToRgba, slate } from '../../../theme/tokens'
 import { useIsMobile } from '../../../theme/hooks'
 import ShortcutsModal from './ShortcutsModal'
@@ -128,6 +131,9 @@ function EditorInner({
   const { screenToFlowPosition, setCenter, getZoom } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
   // 画布右下帮助浮窗（默认收起为悬浮按钮，替代原常驻横幅释放画布空间）
   const [helpOpen, setHelpOpen] = useState(false)
   const savedVersion = useRef<string | null>(null)
@@ -213,6 +219,22 @@ function EditorInner({
   )
 
   const { stages, nodes } = flow.model
+  // 实时汇总各节点必填项/格式问题：顶部校验状态与待完善提示不再写死「校验通过」
+  const nodeIssues = useMemo(
+    () => (ready
+      ? validateEditorNodes(nodes.map((n) => ({ nodeName: n.id, nodeType: n.nodeType, config: n.config })))
+      : []),
+    [ready, nodes],
+  )
+  const issuesByNode = useMemo(() => {
+    const grouped = new Map<string, string[]>()
+    for (const issue of nodeIssues) {
+      const list = grouped.get(issue.nodeName) ?? []
+      list.push(`${issue.label}：${issue.message}`)
+      grouped.set(issue.nodeName, list)
+    }
+    return grouped
+  }, [nodeIssues])
   const outlineGroups = useMemo(() => stages.map((stage) => ({
     id: stage.id,
     name: stage.name,
@@ -514,13 +536,15 @@ function EditorInner({
     </div>
   )
 
-  // 顶部校验状态：空画布待编排；有变量引用警告时提示；否则视为通过
+  // 顶部校验状态：空画布待编排；有配置待完善项优先提示；其次变量引用警告；全部通过才显示通过
   const validation: { tone: 'success' | 'warning' | 'neutral'; text: string } =
     !ready || nodes.length === 0
       ? { tone: 'neutral', text: '待编排' }
-      : saveWarnings.length > 0
-        ? { tone: 'warning', text: `${saveWarnings.length} 项警告` }
-        : { tone: 'success', text: '校验通过' }
+      : nodeIssues.length > 0
+        ? { tone: 'warning', text: `${nodeIssues.length} 项待完善` }
+        : saveWarnings.length > 0
+          ? { tone: 'warning', text: `${saveWarnings.length} 项警告` }
+          : { tone: 'success', text: '校验通过' }
 
   return (
     <div className="ud-dag-page ud-dag-editor">
@@ -556,13 +580,15 @@ function EditorInner({
           <Button
             data-testid="trigger-build"
             loading={triggerMutation.isPending}
-            disabled={!ready || !nodes.length || flow.dirty || saveMutation.isPending || fixedEnvUnavailable}
+            disabled={!ready || !nodes.length || flow.dirty || saveMutation.isPending || fixedEnvUnavailable || !canTrigger}
             title={
-              fixedEnvUnavailable
-                ? '无法确认进入时的环境，已禁用触发'
-                : flow.dirty
-                  ? '有未保存的修改，请先保存编排再触发'
-                  : '以服务端已保存的编排触发一次运行'
+              !canTrigger
+                ? '当前账号无触发权限（pipelines:trigger）'
+                : fixedEnvUnavailable
+                  ? '无法确认进入时的环境，已禁用触发'
+                  : flow.dirty
+                    ? '有未保存的修改，请先保存编排再触发'
+                    : '以服务端已保存的编排触发一次运行'
             }
             onClick={() => triggerMutation.mutate()}
           >
@@ -581,6 +607,33 @@ function EditorInner({
           </Button>
         </div>
       </header>
+
+      {ready && nodeIssues.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          data-testid="node-config-issues"
+          message={`节点配置待完善（${nodeIssues.length} 项）：以下必填项缺失或格式非法，运行时将失败`}
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {Array.from(issuesByNode.entries()).map(([nodeName, issues]) => (
+                <div key={nodeName} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 12 }}>{`${nodeName}：${issues.join('；')}`}</span>
+                  <Button
+                    type="link"
+                    size="small"
+                    data-testid={`issue-locate-${nodeName}`}
+                    style={{ padding: 0, height: 'auto' }}
+                    onClick={() => focusNode(nodeName)}
+                  >
+                    定位节点
+                  </Button>
+                </div>
+              ))}
+            </div>
+          }
+        />
+      )}
 
       {saveWarnings.length > 0 && (
         <Alert

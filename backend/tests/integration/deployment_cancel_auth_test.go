@@ -39,9 +39,25 @@ func TestCancelApprovedAuthorization(t *testing.T) {
 		t.Fatalf("developer 取消应被拒绝，记录不应被改写，实际 %s", rec.Status)
 	}
 
-	// 管理员取消 → 成功，记录收敛 failed 并释放互斥
+	// 管理员取消 → 成功，记录收敛 failed、失败原因入库、终态事件落库并释放互斥
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+recordID+"/cancel", adminTok, nil),
 		http.StatusOK, 0)
+	var cancelled model.DeploymentRecord
+	if err := testDB.Where("id = ?", recordID).First(&cancelled).Error; err != nil {
+		t.Fatalf("查询部署记录失败: %v", err)
+	}
+	if cancelled.Status != model.DeploymentStatusFailed || cancelled.ErrorMessage != "部署已取消" {
+		t.Fatalf("取消已批准部署应收敛 failed 且写入 error_message，实际 status=%s error=%q", cancelled.Status, cancelled.ErrorMessage)
+	}
+	var failedEvents int64
+	if err := testDB.Model(&model.PlatformEvent{}).
+		Where("aggregate_id = ? AND topic = ?", recordID, model.TopicDeploymentFailed).
+		Count(&failedEvents).Error; err != nil {
+		t.Fatal(err)
+	}
+	if failedEvents != 1 {
+		t.Fatalf("取消已批准部署应发布 1 条 deployment.failed 终态事件，实际 %d", failedEvents)
+	}
 	assertActiveReleased(t, appID, envID)
 }
 
@@ -62,6 +78,18 @@ func TestCancelPendingApprovalByOperator(t *testing.T) {
 	}
 	if rec.Status != model.DeploymentStatusRejected {
 		t.Fatalf("发起人撤回应置 rejected，实际 %s", rec.Status)
+	}
+	if rec.ErrorMessage != "部署申请已撤回" {
+		t.Fatalf("撤回待审申请应写入 error_message，实际 %q", rec.ErrorMessage)
+	}
+	var failedEvents int64
+	if err := testDB.Model(&model.PlatformEvent{}).
+		Where("aggregate_id = ? AND topic = ?", recordID, model.TopicDeploymentFailed).
+		Count(&failedEvents).Error; err != nil {
+		t.Fatal(err)
+	}
+	if failedEvents != 1 {
+		t.Fatalf("撤回待审部署应发布 1 条 deployment.failed 终态事件，实际 %d", failedEvents)
 	}
 	assertActiveReleased(t, appID, envID)
 }

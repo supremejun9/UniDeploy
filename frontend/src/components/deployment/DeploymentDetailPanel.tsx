@@ -26,7 +26,7 @@ import {
   getDeploymentStatus,
 } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
-import { PERM, hasPerm } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { ResourceNode } from '../../types/deployment'
 import { deploymentActive, queuePositionText } from '../../types/deployment'
@@ -89,7 +89,8 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
-  const canVerifyWrite = user?.role === 'admin' && hasPerm(user, permissions, PERM.DeploymentsView)
+  const canVerifyWrite = isAdminUser(user) && hasPerm(user, permissions, PERM.DeploymentsView)
+  const canCancelDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const [writeEvidence, setWriteEvidence] = useState<{ id: string; reason: string } | null>(null)
   const [diagnosis, setDiagnosis] = useState<DiagnosticsMode | null>(null)
 
@@ -214,7 +215,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                 收起详情
               </Button>
             )}
-            {!unconfirmedWrite && (record?.status === 'pending_approval' || record?.status === 'approved') && (
+            {canCancelDeploy && !unconfirmedWrite && (record?.status === 'pending_approval' || record?.status === 'approved') && (
               <Popconfirm
                 title="取消部署"
                 description="取消后将释放该应用在此环境的在途互斥，确定取消？"

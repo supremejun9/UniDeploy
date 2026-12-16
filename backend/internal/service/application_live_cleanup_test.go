@@ -50,7 +50,7 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 			// 真实 ArgoCD API 响应顶层无 project 字段（仅 spec.project），按真实形态构造
 			"metadata": map[string]any{"name": name + "-" + envName},
 			"spec": map[string]any{
-				"project": envName,
+				"project":     envName,
 				"destination": map[string]any{"namespace": name, "server": "https://k8s.example.test"},
 				"source": map[string]any{
 					"repoURL": boundRepoURL(), "targetRevision": "main", "path": "templates/generic",
@@ -105,7 +105,10 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 	if err := db.Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{}); db.Unscoped().Delete(&app) })
+	t.Cleanup(func() {
+		db.Unscoped().Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{})
+		db.Unscoped().Delete(&app)
+	})
 
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), envs: repository.NewEnvironmentRepository(db),
 		gitlabs: repository.NewGitLabRepoRepository(db), gitopsBindings: repository.NewApplicationGitOpsBindingRepository(db),
@@ -124,7 +127,7 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 	argoSrvMismatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"metadata": map[string]any{"name": name + "-" + envName},
-			"spec":     map[string]any{"project": envName,
+			"spec": map[string]any{"project": envName,
 				"destination": map[string]any{"namespace": name},
 				"source":      map[string]any{"repoURL": "https://other.example.test/x.git", "path": "templates/generic"}},
 		})

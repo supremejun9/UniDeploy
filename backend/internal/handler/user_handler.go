@@ -22,7 +22,7 @@ func NewUserHandler(svc *service.UserService, roles *service.RoleService) *UserH
 // 授予他人（含邀请时直接发 admin、改角色、批量多角色），防止仅持 users:manage
 // 的自定义角色借初始密码或角色变更垂直提权
 func ensureAdminGrantAllowed(c *gin.Context, roles ...string) error {
-	if middleware.GetUser(c).Role == model.RoleAdmin {
+	if middleware.GetUser(c).IsAdmin() {
 		return nil
 	}
 	for _, r := range roles {

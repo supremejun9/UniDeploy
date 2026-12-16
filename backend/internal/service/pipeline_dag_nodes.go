@@ -30,22 +30,29 @@ var allNodeTypes = []string{
 	model.NodeTypeApproval,
 }
 
-// sensitiveNodeConfigKeys 敏感配置键集合（ssh_deploy 节点的凭证字段）：
+// sensitiveNodeConfigKeys 敏感配置键集合（ssh_deploy 凭证字段与 notify webhook_url，
+// webhook URL 的 query 含 access_token/key 等凭据）：
 // 读路径统一替换为 sensitiveMask，写路径命中掩码值时回退库中原值，
 // 保证执行器（executors/ssh_deploy.go 读 config）拿到的永远是真实值
 var sensitiveNodeConfigKeys = map[string]struct{}{
 	"password":    {},
 	"private_key": {},
+	"webhook_url": {},
 }
 
 // sensitiveMask 敏感值掩码：编辑器回显用；保存时该值视为"未修改"回退原值
 const sensitiveMask = "******"
 
 // maskSensitiveConfig 就地打码 config 中的敏感键：值非空字符串时替换为掩码。
-// 编辑器加载编排与运行视图的 config 快照出接口前统一调用
-func maskSensitiveConfig(cfg model.JSONMap) {
+// 编辑器加载编排与运行视图的 config 快照出接口前统一调用；
+// webhook_url 仅对 notify 节点掩码（shell 通知变体的 config.script 由前端按
+// webhook_url 重新生成，掩码回显会把掩码字面量拼进脚本）
+func maskSensitiveConfig(cfg model.JSONMap, nodeType string) {
 	for key, v := range cfg {
 		if _, hit := sensitiveNodeConfigKeys[key]; !hit {
+			continue
+		}
+		if key == "webhook_url" && nodeType != model.NodeTypeNotify {
 			continue
 		}
 		if s, ok := v.(string); ok && s != "" {
@@ -193,7 +200,7 @@ func (s *PipelineService) ListPipelineNodes(ctx context.Context, pipelineID stri
 		return nil, err
 	}
 	for _, n := range nodes {
-		maskSensitiveConfig(n.Config)
+		maskSensitiveConfig(n.Config, n.NodeType)
 	}
 	return nodes, nil
 }
@@ -305,7 +312,7 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		return nil, err
 	}
 	for _, n := range saved {
-		maskSensitiveConfig(n.Config)
+		maskSensitiveConfig(n.Config, n.NodeType)
 	}
 	return &SaveNodesResult{
 		Nodes:     saved,
@@ -354,15 +361,21 @@ func (s *PipelineService) GetRunNodeViews(ctx context.Context, runID string) ([]
 	for _, rn := range runNodes {
 		view := RunNodeView{PipelineRunNode: rn}
 		// 运行视图与编辑器同策略：config 快照敏感键掩码后出接口
-		maskSensitiveConfig(view.ConfigSnapshot)
+		maskSensitiveConfig(view.ConfigSnapshot, view.NodeType)
 		def := byID[rn.NodeID]
 		if def == nil {
 			def = byName[rn.NodeName]
 		}
 		if def != nil {
-			view.DependsOn = def.DependsOn
 			view.PositionX = def.PositionX
 			view.PositionY = def.PositionY
+		}
+		// 依赖边优先取运行时冻结快照：运行后编辑定义（改连线）不得改写历史运行画布；
+		// nil 为迁移前历史行才回退定义侧（非 nil 空数组即真实根节点，不可当缺失）
+		if rn.DependsOnSnapshot != nil {
+			view.DependsOn = *rn.DependsOnSnapshot
+		} else if def != nil {
+			view.DependsOn = def.DependsOn
 		}
 		views = append(views, view)
 	}

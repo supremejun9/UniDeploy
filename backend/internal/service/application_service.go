@@ -67,7 +67,7 @@ type ApplicationService struct {
 	members *repository.ApplicationMemberRepository
 	// memberGate 应用成员归属闸（SetMemberGate 装配）：漂移回填/归因的归属校验
 	memberGate *ApplicationMemberService
-	argo    ArgoCDClientFactory
+	argo       ArgoCDClientFactory
 	// gitOpsLocker GitOps 并发锁（可选装配）：values 编辑与初始化写入的
 	// 读-提交串行化。多副本部署必须装配 Redis 锁（gitops.NewLocker），
 	// 单副本可装配进程内 Mutex；未装配时仅靠 last_commit_id 乐观锁兜底
@@ -162,6 +162,7 @@ type CreateApplicationInput struct {
 	DockerfilePath       string
 	DockerfileSource     string
 	BuildTemplateID      string
+	BuildTemplateVersion int
 	BuildTemplateParams  map[string]string
 	DockerfileInline     string
 	DefaultReplicas      int
@@ -285,6 +286,7 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 		DockerfilePath:       in.DockerfilePath,
 		DockerfileSource:     strings.TrimSpace(in.DockerfileSource),
 		BuildTemplateID:      strings.TrimSpace(in.BuildTemplateID),
+		BuildTemplateVersion: in.BuildTemplateVersion,
 		BuildTemplateParams:  in.BuildTemplateParams,
 		DockerfileInline:     in.DockerfileInline,
 		DefaultReplicas:      in.DefaultReplicas,
@@ -857,7 +859,7 @@ func (s *ApplicationService) liveCleanupTargets(ctx context.Context, app *model.
 // cleanupLiveTargets 执行勾选环境的实时清理；任一步失败保留平台记录（ArgoCD 已删/
 // Git 已删的项幂等跳过，可重试补齐）
 func (s *ApplicationService) cleanupLiveTargets(ctx context.Context, id string, in DeleteApplicationInput) error {
-	if in.User.Role != model.RoleAdmin {
+	if !in.User.IsAdmin() {
 		return errx.Forbidden("实时清理仅管理员可用；可仅删除平台记录")
 	}
 	app, err := s.apps.FindByID(ctx, id)

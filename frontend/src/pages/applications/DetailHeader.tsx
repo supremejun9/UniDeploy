@@ -9,7 +9,7 @@ import {
 import { Button, Checkbox, Dropdown, Form, Input, Modal, Radio, Space, Tooltip, Typography, message } from 'antd'
 import ApplicationEditor from './ApplicationEditor'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, PERM } from '../../auth/permissions'
+import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
 import { graduateApplication, listApplicationMembers } from '../../api/applications'
 import { rollbackDeployment } from '../../api/deployments'
 import { extractErrorMessage } from '../../api/client'
@@ -149,9 +149,9 @@ export default function DetailHeader({
   const members = useQuery({
     queryKey: ['application-members', app.id, user?.id],
     queryFn: () => listApplicationMembers(app.id),
-    enabled: !!user && user.role !== 'admin' && isTakeoverRegistered && canEdit,
+    enabled: !!user && !isAdminUser(user) && isTakeoverRegistered && canEdit,
   })
-  const canGraduate = canEdit && (user?.role === 'admin' ||
+  const canGraduate = canEdit && (isAdminUser(user) ||
     members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
   // 跨环境毕业：已有毕业绑定时，默认「转正保留」（登记本环境绑定，不丢其他环境）；
   // 可显式选择「解除离开」（旧行为，仅清 takeover 不登记新绑定）

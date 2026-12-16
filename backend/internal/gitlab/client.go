@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"io"
 	"net/http"
 	"net/url"
@@ -64,7 +65,7 @@ func NewClient(baseURL string, token string, opts ...Option) *Client {
 	c := &Client{
 		baseURL: normalizeBaseURL(baseURL),
 		token:   token,
-		http:    &http.Client{Timeout: defaultTimeout},
+		http:    netguard.NewInfraClient(defaultTimeout),
 		retries: defaultRetries,
 	}
 	for _, opt := range opts {

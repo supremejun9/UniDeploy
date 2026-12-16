@@ -119,3 +119,14 @@ describe('已处理审批不显示倒计时', () => {
     expect(drawer().queryByText('内需处理')).not.toBeInTheDocument()
   })
 })
+
+describe('审批列表加载失败错误态', () => {
+  it('接口失败展示错误告警与重试入口，不误显示无审批空态；重试成功后恢复列表', async () => {
+    vi.mocked(listDeployments).mockRejectedValueOnce(new Error('network down'))
+    renderPage()
+    expect(await screen.findByText('审批列表加载失败')).toBeInTheDocument()
+    expect(screen.queryByText(/暂无.*的审批记录/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }))
+    expect(await screen.findByText('order-service')).toBeInTheDocument()
+  })
+})

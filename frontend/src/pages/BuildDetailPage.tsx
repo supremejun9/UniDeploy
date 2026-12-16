@@ -18,6 +18,8 @@ import PageHeader from '../components/ui/PageHeader'
 import { fontMono, ui } from '../theme/tokens'
 import type { PipelineRun } from '../types/pipeline'
 import { formatDuration } from '../utils/format'
+import { useAuthStore } from '../stores/authStore'
+import { PERM, hasPerm } from '../auth/permissions'
 
 const providerText = (provider?: PipelineRun['provider']) =>
   provider === 'dag' ? 'DAG 编排' : provider === 'native' ? '平台内建构建' : 'Jenkins'
@@ -27,6 +29,9 @@ export default function BuildDetailPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
 
   const runQuery = useQuery({
     queryKey: ['pipeline-run-detail', id],
@@ -88,7 +93,7 @@ export default function BuildDetailPage() {
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/records?tab=builds')}>
               返回构建记录
             </Button>
-            {run?.status === 'failed' && (
+            {run?.status === 'failed' && canTrigger && (
               <Button
                 icon={<ReloadOutlined />}
                 loading={retryMutation.isPending}

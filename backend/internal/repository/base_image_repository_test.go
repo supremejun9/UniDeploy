@@ -56,7 +56,7 @@ func TestBaseImageRepositoryCRUD(t *testing.T) {
 
 func TestBaseImageRepositoryCountBoundPipelines(t *testing.T) {
 	db := repoTestDB(t)
-	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}); err != nil {
+	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}, &model.PipelineNode{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 	repo := NewBaseImageRepository(db)
@@ -94,5 +94,48 @@ func TestBaseImageRepositoryCountBoundPipelines(t *testing.T) {
 	}
 	if n, err := repo.CountBoundPipelines(context.Background(), ref); err != nil || n != 0 {
 		t.Fatalf("软删流水线不应计入引用: n=%d err=%v", n, err)
+	}
+}
+
+// DAG buildkit 节点级镜像覆盖（base_image/runtime_base_image）同样构成引用；
+// 归档节点不计，软删流水线下的节点不计
+func TestBaseImageRepositoryCountBoundPipelinesDAGNodes(t *testing.T) {
+	db := repoTestDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Pipeline{}, &model.PipelineNode{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+	repo := NewBaseImageRepository(db)
+
+	const ref = "harbor.example.com/base/ut-node-jdk:21"
+	app := &model.Application{Name: "ut-bi-node-app", GitRepo: "https://git.example.com/team/app", CreatedBy: "ut"}
+	if err := db.Create(app).Error; err != nil {
+		t.Fatalf("创建应用失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(app) })
+	pl := &model.Pipeline{ApplicationID: app.ID, JenkinsJob: "ut-bi-node-job"}
+	if err := db.Create(pl).Error; err != nil {
+		t.Fatalf("创建流水线失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(pl) })
+	node := &model.PipelineNode{
+		PipelineID: pl.ID, NodeName: "build", NodeType: model.NodeTypeBuildKit,
+		Config: model.JSONMap{"runtime_base_image": ref},
+	}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatalf("创建节点失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(node) })
+
+	if n, err := repo.CountBoundPipelines(context.Background(), ref); err != nil || n != 1 {
+		t.Fatalf("DAG 节点覆盖引用应命中 1: n=%d err=%v", n, err)
+	}
+
+	// 归档节点（历史运行占位）不计为引用
+	node.Archived = true
+	if err := db.Save(node).Error; err != nil {
+		t.Fatalf("归档节点失败: %v", err)
+	}
+	if n, err := repo.CountBoundPipelines(context.Background(), ref); err != nil || n != 0 {
+		t.Fatalf("归档节点不应计入引用: n=%d err=%v", n, err)
 	}
 }

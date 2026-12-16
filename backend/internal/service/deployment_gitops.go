@@ -396,7 +396,8 @@ func (s *DeploymentService) createDeploymentApplication(ctx context.Context, cli
 			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			now := time.Now()
-			updated, persistErr := s.deploys.FailArgoCreateBeforeDispatch(persistCtx, record.ID, now)
+			updated, persistErr := s.deploys.FailArgoCreateBeforeDispatchWithMessage(persistCtx, record.ID, now,
+				"准备镜像拉取 Secret 失败，未向 ArgoCD 发起创建")
 			if updated {
 				record.Status, record.FinishedAt = model.DeploymentStatusFailed, &now
 				s.onDeploymentTerminal(record, now)
@@ -465,7 +466,8 @@ func (s *DeploymentService) failAbsentArgoCreate(ctx context.Context, record *mo
 	if now.Sub(*record.StartedAt) < argoCreateAbsentGrace {
 		return false, nil
 	}
-	failed, err := s.deploys.FailArgoCreateAfterAbsent(ctx, record.ID, now, now.Add(-argoCreateAbsentGrace))
+	failed, err := s.deploys.FailArgoCreateAfterAbsentWithMessage(ctx, record.ID, now, now.Add(-argoCreateAbsentGrace),
+		"ArgoCD 未收到应用创建请求（应用不存在），自动收敛为 failed")
 	if err != nil || !failed {
 		return false, err
 	}
@@ -849,10 +851,24 @@ func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, cli
 					}
 				}
 			}
-			if reflect.DeepEqual(live["spec"], desired["spec"]) {
+			desiredSpec, _ := desired["spec"].(map[string]any)
+			mergedSpec := make(map[string]any, len(desiredSpec)+1)
+			for key, value := range desiredSpec {
+				mergedSpec[key] = value
+			}
+			// 免管规则只存在于 ArgoCD 应用 live spec，desired 模板不渲染它；
+			// 重建 spec 时必须原样保留，且不改写重试共享的 desired
+			if _, has := mergedSpec["ignoreDifferences"]; !has {
+				if liveSpec, ok := live["spec"].(map[string]any); ok {
+					if rules, ok := liveSpec["ignoreDifferences"]; ok {
+						mergedSpec["ignoreDifferences"] = rules
+					}
+				}
+			}
+			if reflect.DeepEqual(live["spec"], mergedSpec) {
 				return false, nil
 			}
-			live["spec"] = desired["spec"]
+			live["spec"] = mergedSpec
 			return true, nil
 		}()
 		if err == nil && change {

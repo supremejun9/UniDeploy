@@ -42,6 +42,9 @@ func TestApprovedExecutionPersistsBeforeExternal(t *testing.T) {
 	if rec.StartedAt == nil {
 		t.Fatal("ArgoCD 调用前应已先落库转 pending 并写 started_at（3.3），实际 started_at 为空")
 	}
+	if rec.ErrorMessage == "" || rec.ErrorMessage == "发版申请" {
+		t.Fatalf("执行失败应写入系统 error_message（不得与发布备注混用），实际 %q", rec.ErrorMessage)
+	}
 	if patches, syncs, creates := fake.counts(); patches != 1 || syncs != 0 || creates != 0 {
 		t.Fatalf("应恰好尝试一次 PATCH，实际 create=%d patch=%d sync=%d", creates, patches, syncs)
 	}

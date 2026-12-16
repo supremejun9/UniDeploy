@@ -56,6 +56,16 @@ const BUILTIN_ROLE_PERMISSIONS: Record<string, string[]> = {
 }
 
 /**
+ * 管理员判定：优先用后端下发的有效角色标记 is_admin（兼容多角色与自定义管理员角色），
+ * 旧会话/测试数据缺该字段时回退内置主角色名 admin。
+ */
+export function isAdminUser(user: AuthUser | null | undefined): boolean {
+  if (!user) return false
+  if (typeof user.is_admin === 'boolean') return user.is_admin
+  return user.role === 'admin'
+}
+
+/**
  * 计算用户有效权限集合：
  * 优先使用后端返回的 permissions（支持自定义角色），缺失时回退内置角色映射。
  */

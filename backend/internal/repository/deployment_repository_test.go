@@ -764,3 +764,64 @@ func TestDeploymentAttachPipelineRunIDs(t *testing.T) {
 		t.Fatalf("人工部署/畸形键不应装配: %q %q", items[1].PipelineRunID, items[2].PipelineRunID)
 	}
 }
+
+// 保留策略删终态部署记录时，审批链步骤行（approval_steps，无外键约束）
+// 必须同批清理，否则成为永久孤儿堆积
+func TestDeleteTerminalRecordsBeforeCleansApprovalSteps(t *testing.T) {
+	db := repoTestDB(t)
+	ctx := context.Background()
+	old := time.Now().Add(-48 * time.Hour)
+	app, env, history := seedStateFixture(t, db, model.DeploymentStatusPendingApproval, &old, nil)
+	// 夹具记录占用在途互斥唯一索引：先收敛为终态腾位
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", history.ID).
+		Update("status", model.DeploymentStatusSuccess).Error; err != nil {
+		t.Fatal(err)
+	}
+	deployments := NewDeploymentRepository(db)
+	approvals := NewApprovalRepository(db)
+	approvals.SetEventSink(NewPlatformEventRepository(db))
+	record := &model.DeploymentRecord{ID: model.NewUUID(), ApplicationID: app.ID, EnvironmentID: env.ID,
+		ImageTag: "v1", Status: model.DeploymentStatusPendingApproval, Operator: "ut", CreatedAt: old}
+	if err := approvals.CreateWithDeploymentTx(ctx, record, func(r *model.DeploymentRecord) *model.DeploymentApproval {
+		return &model.DeploymentApproval{DeploymentID: r.ID, Approvers: model.StringList{"rev"}, ExpiresAt: time.Now().Add(time.Hour)}
+	}, app, env,
+		model.ApprovalStep{StepOrder: 1, ApproverRoles: model.StringList{model.RoleAdmin}},
+		model.ApprovalStep{StepOrder: 2, ApproverUserIDs: model.StringList{"alice"}}); err != nil {
+		t.Fatalf("创建审批链部署失败: %v", err)
+	}
+	if err := db.Model(&model.DeploymentRecord{}).Where("id = ?", record.ID).
+		Update("status", model.DeploymentStatusSuccess).Error; err != nil {
+		t.Fatal(err)
+	}
+	head, err := approvals.FindByDeploymentID(ctx, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Unscoped().Where("approval_id = ?", head.ID).Delete(&model.ApprovalStep{}).Error
+		_ = db.Unscoped().Where("deployment_id = ?", record.ID).Delete(&model.DeploymentApproval{}).Error
+		_ = db.Unscoped().Delete(&model.DeploymentRecord{}, "id = ?", record.ID).Error
+	})
+
+	n, err := deployments.DeleteTerminalRecordsBefore(ctx, time.Now().Add(-24*time.Hour), 100)
+	if err != nil {
+		t.Fatalf("保留删除失败: %v", err)
+	}
+	if n == 0 {
+		t.Fatal("终态记录应被删除")
+	}
+	var steps int64
+	if err := db.Model(&model.ApprovalStep{}).Where("approval_id = ?", head.ID).Count(&steps).Error; err != nil {
+		t.Fatal(err)
+	}
+	if steps != 0 {
+		t.Fatalf("审批链步骤行应同批清理，残留 %d 行", steps)
+	}
+	var heads int64
+	if err := db.Unscoped().Model(&model.DeploymentApproval{}).Where("id = ?", head.ID).Count(&heads).Error; err != nil {
+		t.Fatal(err)
+	}
+	if heads != 0 {
+		t.Fatal("审批单应同批删除")
+	}
+}

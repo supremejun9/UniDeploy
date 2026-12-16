@@ -168,3 +168,20 @@ func TestSSHProbeResources(t *testing.T) {
 		}
 	})
 }
+
+// 探测目标安全网段校验：元数据/环回/本机名拒绝，私网目标允许
+func TestSSHProbeHostSafety(t *testing.T) {
+	blocked := []string{"169.254.169.254", "127.0.0.1", "0.0.0.0", "224.0.0.1", "localhost"}
+	for _, host := range blocked {
+		cfg := validProbeConfig()
+		cfg["host"] = host
+		if _, err := ParseSSHProbeConfig(cfg); err == nil {
+			t.Fatalf("host %q 应被拒绝", host)
+		}
+	}
+	cfg := validProbeConfig()
+	cfg["host"] = "10.0.0.8"
+	if _, err := ParseSSHProbeConfig(cfg); err != nil {
+		t.Fatalf("私网目标不应被拒绝: %v", err)
+	}
+}

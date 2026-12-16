@@ -43,6 +43,8 @@ export interface DeploymentRecord {
   image_tag: string
   status: DeploymentStatus
   description: string
+  /** 系统写入的失败原因（error_message），与用户发布备注 description 分离 */
+  error_message?: string
   operator: string
   started_at: string | null
   finished_at: string | null

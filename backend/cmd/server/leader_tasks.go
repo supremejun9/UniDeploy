@@ -341,6 +341,9 @@ func startLeaderTasks(parent context.Context, d leaderTaskDeps) func(drainCtx co
 	// 已发送或无法证明未发送的同步只回查，不重发。
 	drainTasks["接管同步恢复"] = startLeaderTicker(ctx, "takeover.staleSyncRecover", 0, 5*time.Minute, 30*time.Second, d.takeoverSvc.RecoverStaleItemSync)
 
+	// 执行进程中断遗留的悬挂接管任务收敛 failed（未完结明细同步收敛，恢复重试入口）
+	drainTasks["接管任务恢复"] = startLeaderTicker(ctx, "takeover.staleTaskRecover", 0, 5*time.Minute, 30*time.Second, d.takeoverSvc.RecoverStaleTasks)
+
 	// 高频轮询截止后保留五分钟宽限，再由对账确认发布终态。
 	drainTasks["部署终态收敛"] = startLeaderTicker(ctx, "deployment.terminalReconciler", time.Minute, 10*time.Minute, 5*time.Minute, func(runCtx context.Context) error {
 		n, err := d.deploySvc.ReconcileTimedOutDeployments(runCtx)

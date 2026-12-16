@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
+	"github.com/unideploy/unideploy/internal/gitops"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -46,25 +47,29 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 		return err
 	}
 	// 初始化写入纳入仓库锁：探测与 create 提交串行化，与部署 patch、接管写入互斥
-	release, lockErr := lockGitOpsRepo(ctx, s.gitOpsLocker, binding.RepoURL)
+	lockCtx, release, lockErr := lockGitOpsRepo(ctx, s.gitOpsLocker, binding.RepoURL)
 	if lockErr != nil {
 		return lockErr
 	}
 	defer release()
 	// A missing branch or shared Chart must fail before trying to create values.
-	if _, err = client.GetBranch(ctx, project, binding.Revision); err != nil {
+	// 锁内操作限时（与 saveValuesTarget/CommitImageTag 同款）：Redis 锁走自动续租，
+	// 续租丢失 lockCtx 立即取消；预算兜底防 GitLab 半挂起时无互斥提交
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
+	defer cancel()
+	if _, err = client.GetBranch(opCtx, project, binding.Revision); err != nil {
 		return valuesGitError(err)
 	}
-	if _, err = client.GetFile(ctx, project, binding.ChartPath+"/Chart.yaml", binding.Revision); err != nil {
+	if _, err = client.GetFile(opCtx, project, binding.ChartPath+"/Chart.yaml", binding.Revision); err != nil {
 		return valuesGitError(err)
 	}
-	file, err := client.GetFile(ctx, project, binding.ValuesPath, binding.Revision)
+	file, err := client.GetFile(opCtx, project, binding.ValuesPath, binding.Revision)
 	if err == nil {
 		if err := validateBootstrapFile(file, app.Name, binding.Namespace); err != nil {
 			return err
 		}
 	} else if errors.Is(err, gitlab.ErrNotFound) {
-		defaults, err := client.GetFile(ctx, project, binding.ChartPath+"/values.yaml", binding.Revision)
+		defaults, err := client.GetFile(opCtx, project, binding.ChartPath+"/values.yaml", binding.Revision)
 		if err != nil {
 			return valuesGitError(err)
 		}
@@ -89,10 +94,10 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 		if err != nil {
 			return err
 		}
-		_, err = client.CommitFiles(ctx, project, binding.Revision, "feat: initialize "+app.Name+" deployment values", []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
+		_, err = client.CommitFiles(opCtx, project, binding.Revision, "feat: initialize "+app.Name+" deployment values", []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
 		if err != nil {
 			// The request may have succeeded before a transport timeout; never overwrite or delete a file to retry.
-			existing, readErr := client.GetFile(ctx, project, binding.ValuesPath, binding.Revision)
+			existing, readErr := client.GetFile(opCtx, project, binding.ValuesPath, binding.Revision)
 			if readErr != nil {
 				return valuesGitError(err)
 			}

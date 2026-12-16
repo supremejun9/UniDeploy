@@ -164,6 +164,8 @@ func TestArgoCDWebhook(t *testing.T) {
 		requireEnvelope(t, sendWebhook(t, rec.Name, "Healthy", "whs-secret"), http.StatusOK, 0)
 		if got := deploymentStatusByID(t, rec.ID); got.Status != model.DeploymentStatusFailed || got.FinishedAt == nil {
 			t.Fatalf("应按回读结果收敛为 failed，实际 %s", got.Status)
+		} else if got.ErrorMessage != "ArgoCD 报告应用健康状态为 Degraded" {
+			t.Fatalf("失败部署应写入健康状态失败原因，实际 %q", got.ErrorMessage)
 		}
 	})
 }

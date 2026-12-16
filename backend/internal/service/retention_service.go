@@ -42,7 +42,7 @@ type RetentionService struct {
 
 // workspaceObjectStore 工作区对象删除通道（storage.Client 子集，便于测试注入）
 type workspaceObjectStore interface {
-	DeleteObject(ctx context.Context, key string) error
+	DeletePrefix(ctx context.Context, prefix string) error
 }
 
 // SetWorkspaceStore 注入工作区对象存储（19e 补偿 GC）；nil/未启用时跳过
@@ -140,7 +140,7 @@ func (s *RetentionService) CleanRunWorkspaces(ctx context.Context, olderThan tim
 			}
 			continue
 		}
-		if err := s.workspace.DeleteObject(ctx, pipeline.WorkspaceObjectKey(runID)); err != nil {
+		if err := s.workspace.DeletePrefix(ctx, pipeline.WorkspaceRunPrefix(runID)); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("删除工作区对象失败 run=%s: %w", id, err)
 			}

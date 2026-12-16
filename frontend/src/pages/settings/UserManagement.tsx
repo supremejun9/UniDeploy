@@ -64,7 +64,7 @@ export default function UserManagementPage() {
   const [initialPassword, setInitialPassword] = useState<{ username: string; password: string } | null>(null)
   const [roleDraft, setRoleDraft] = useState<{ record: User; roles: string[] } | null>(null)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['users', roleFilter],
     queryFn: () => listUsers(roleFilter ? { role: roleFilter } : {}),
   })
@@ -222,6 +222,20 @@ export default function UserManagementPage() {
         </Space>
       }
     >
+      {isError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="用户列表加载失败"
+          description={extractErrorMessage(error)}
+          action={
+            <Button size="small" onClick={() => void refetch()}>
+              重试
+            </Button>
+          }
+        />
+      )}
       <Table<User>
         rowKey="id"
         scroll={{ x: 'max-content' }}
@@ -230,7 +244,9 @@ export default function UserManagementPage() {
         loading={isFetching && !data}
         pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
         locale={{
-          emptyText: (
+          emptyText: isError ? (
+            <EmptyState description="用户列表加载失败，请稍后重试" />
+          ) : (
             <EmptyState
               description="还没有用户，邀请第一位成员加入"
               action={{

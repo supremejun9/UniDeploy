@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Form, Input, Radio, Select, Typography } from 'antd'
+import { Button, Form, Input, Radio, Select, Space, Typography } from 'antd'
 import type { FormInstance } from 'antd'
 import { listBuildTemplateOptions } from '../../api/settings'
 import type { DockerfileSource } from '../../types/application'
@@ -80,6 +80,7 @@ export default function DockerfileSourceFields({
 }: Props) {
   const source = (Form.useWatch('dockerfile_source', form) ?? 'repo') as DockerfileSource
   const templateId = Form.useWatch('build_template_id', form) as string | undefined
+  const templateVersion = Form.useWatch('build_template_version', form) as number | undefined
   const inlineContent = (Form.useWatch('dockerfile_inline', form) ?? '') as string
   const inlineArgs = useMemo(() => parseInlineArgs(inlineContent), [inlineContent])
   const optionsQuery = useQuery({
@@ -89,6 +90,36 @@ export default function DockerfileSourceFields({
   })
   const options = optionsQuery.data ?? []
   const selected = options.find((t) => t.id === templateId)
+  const versions = selected?.versions ?? []
+  const pinnedVersion =
+    typeof templateVersion === 'number' && templateVersion > 0
+      ? templateVersion
+      : (selected?.version ?? 0)
+  const versionEntry = versions.find((v) => v.version === pinnedVersion)
+  // 按钉住版本取参数 schema；旧接口无 versions 时回退当前模板 schema
+  const templateSchema = versionEntry?.params_schema ?? selected?.params_schema ?? []
+  const latestVersion = selected?.version ?? 0
+  const canUpgrade = !!selected && pinnedVersion > 0 && latestVersion > pinnedVersion
+  const versionMissing =
+    !!selected &&
+    typeof templateVersion === 'number' &&
+    templateVersion > 0 &&
+    versions.length > 0 &&
+    !versions.some((v) => v.version === templateVersion)
+  const handleUpgrade = () => {
+    if (!selected) return
+    const currentParams = (form.getFieldValue('build_template_params') ?? {}) as Record<string, string>
+    const nextParams: Record<string, string> = {}
+    for (const p of selected.params_schema ?? []) {
+      nextParams[p.name] = Object.prototype.hasOwnProperty.call(currentParams, p.name)
+        ? (currentParams[p.name] ?? '')
+        : (p.default ?? '')
+    }
+    form.setFieldsValue({
+      build_template_version: selected.version,
+      build_template_params: nextParams,
+    })
+  }
 
   return (
     <>
@@ -118,11 +149,14 @@ export default function DockerfileSourceFields({
       ) : null}
       {source === 'template' ? (
         <>
+          <Form.Item name="build_template_version" hidden>
+            <Input />
+          </Form.Item>
           <Form.Item
             name="build_template_id"
             label="构建模板"
             rules={[{ required: true, message: '请选择构建模板' }]}
-            extra="在「系统设置 → 构建模板」维护；参数经 build-arg 注入模板 ARG"
+            extra="在「系统设置 → 构建模板」维护；参数经 build-arg 注入模板 ARG；应用固定所选版本，模板升级不自动波及"
           >
             <Select
               disabled={disabled}
@@ -136,17 +170,38 @@ export default function DockerfileSourceFields({
               }))}
               notFoundContent={optionsQuery.isError ? '模板加载失败' : '暂无模板'}
               onChange={(id) => {
-                // 选中模板即按 schema 默认值预填参数表单
+                // 选中模板即按当前最新版本 + schema 默认值预填参数表单
                 const tmpl = options.find((t) => t.id === id)
                 const defaults: Record<string, string> = {}
                 for (const p of tmpl?.params_schema ?? []) {
                   if (p.default) defaults[p.name] = p.default
                 }
-                form.setFieldValue('build_template_params', defaults)
+                form.setFieldsValue({
+                  build_template_version: tmpl?.version,
+                  build_template_params: defaults,
+                })
               }}
             />
           </Form.Item>
-          {(selected?.params_schema ?? []).map((p) => (
+          {selected ? (
+            <Form.Item label="模板版本">
+              <Space wrap size={8}>
+                <Typography.Text type={versionMissing ? 'danger' : undefined}>
+                  {versionMissing
+                    ? `固定版本 v${templateVersion} 不存在，请重新选择模板`
+                    : canUpgrade
+                      ? `当前固定 v${pinnedVersion}，最新 v${latestVersion}`
+                      : `当前固定 v${pinnedVersion}（最新）`}
+                </Typography.Text>
+                {canUpgrade ? (
+                  <Button size="small" type="link" disabled={disabled} onClick={handleUpgrade}>
+                    升级到 v{latestVersion}
+                  </Button>
+                ) : null}
+              </Space>
+            </Form.Item>
+          ) : null}
+          {templateSchema.map((p) => (
             <Form.Item
               key={p.name}
               name={['build_template_params', p.name]}

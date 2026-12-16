@@ -69,7 +69,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(listEnvironments).mockResolvedValue([])
   useAuthStore.getState().setAuth({ id: 'u1', username: 'owner', email: '', role: 'developer' })
-  useAuthStore.getState().setPermissions(['pipelines:view', 'pipelines:configure'])
+  useAuthStore.getState().setPermissions(['pipelines:view', 'pipelines:configure', 'pipelines:trigger'])
 })
 
 describe('PipelineEditor 泳道画布（组件级）', () => {
@@ -558,6 +558,34 @@ describe('PipelineEditor 草稿与编排导航', () => {
     expect(screen.queryByTestId('stage-title-阶段 2')).not.toBeInTheDocument()
     expect(screen.getByTestId('undo')).toBeDisabled()
     expect(screen.getByTestId('editor-draft-status')).toHaveTextContent('已保存')
+  })
+})
+
+describe('PipelineEditor 节点配置校验状态', () => {
+  it('节点缺必填项时顶部显示待完善数量并列出问题/定位入口，不再写死校验通过', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'notify-1', node_type: 'notify', config: { webhook_url: '', message: '', format: 'wecom' } }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    const alert = await screen.findByTestId('node-config-issues')
+    expect(alert.textContent).toContain('notify-1')
+    expect(alert.textContent).toContain('Webhook URL：请填写 Webhook URL')
+    expect(alert.textContent).toContain('消息内容：请填写消息内容')
+    expect(screen.getByText('2 项待完善')).toBeInTheDocument()
+    expect(screen.queryByText('校验通过')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('issue-locate-notify-1'))
+    expect(screen.getAllByTestId('dag-editor-node').length).toBeGreaterThan(0)
+  })
+
+  it('节点配置完整且无警告时顶部显示校验通过', async () => {
+    vi.mocked(listPipelineNodes).mockResolvedValue([
+      def({ node_name: 'shell-1', config: { image: 'alpine:3.20', script: 'echo ok' } }),
+    ])
+    show()
+    await screen.findAllByTestId('dag-editor-node')
+    expect(await screen.findByText('校验通过')).toBeInTheDocument()
+    expect(screen.queryByTestId('node-config-issues')).not.toBeInTheDocument()
   })
 })
 

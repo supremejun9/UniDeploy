@@ -39,6 +39,25 @@ func (s *PermissionService) HasPermission(ctx context.Context, userID, perm stri
 	return ok, nil
 }
 
+// IsAdmin 判断用户有效角色是否含 admin（多角色并集 + 自定义角色授权均按有效角色判定，
+// 前端据此替代硬编码 user.role === 'admin'）
+func (s *PermissionService) IsAdmin(ctx context.Context, userID string) (bool, error) {
+	id, err := uuid.Parse(userID)
+	if err != nil {
+		return false, nil
+	}
+	roles, err := s.roles.EffectiveRoles(ctx, id.String())
+	if err != nil {
+		return false, err
+	}
+	for _, r := range roles {
+		if r == model.RoleAdmin {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // PermissionList 返回用户有效权限列表（排序后输出，供登录/Profile 响应做前端按钮级控制）
 func (s *PermissionService) PermissionList(ctx context.Context, userID string) ([]string, error) {
 	perms, err := s.permissionsOf(ctx, userID)

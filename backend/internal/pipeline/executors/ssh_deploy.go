@@ -1,7 +1,6 @@
 package executors
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"regexp"
@@ -78,9 +77,15 @@ func NewSSHDeployExecutor(client *native.Client, image string) *SSHDeployExecuto
 func (e *SSHDeployExecutor) Type() string { return "ssh_deploy" }
 
 // CancelExternal 恢复重放路径回收孤儿 SSH 部署 Job（统一 Cancel 接口）。
-// 取消中断远端 docker 滚动替换属预期语义：目标机状态以重跑节点为准
+// 取消中断远端 docker 滚动替换属预期语义：目标机状态以重跑节点为准。
+// 重启后 Execute 的 defer 回收已消亡，Job 与凭证 Secret 都要按名补删
 func (e *SSHDeployExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
 	deleteJobOnCancel(ctx, e.client, externalRef, tc, "SSH 部署")
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer scancel()
+	if err := e.client.DeleteJobSecrets(sctx, externalRef, sshSecretSuffix); err != nil {
+		tc.WriteLog("回收 SSH 凭证 Secret 失败: " + err.Error())
+	}
 }
 
 // sshConfig 校验后的节点配置
@@ -130,6 +135,9 @@ func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	})
 	if err := e.client.CreateJob(ctx, job); err != nil {
 		return fmt.Errorf("创建 SSH 部署 Job 失败: %w", err)
+	}
+	if err := e.client.AttachJobOwner(ctx, jobName, secretName); err != nil {
+		tc.WriteLog("设置 SSH 凭证 Secret 级联回收失败（不影响本次执行）: " + err.Error())
 	}
 	tc.SetExternalRef(jobName)
 	tc.WriteLog(fmt.Sprintf("SSH 部署 Job 已创建: %s（%s@%s:%d，镜像 %s，容器 %s）",
@@ -187,33 +195,7 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 // streamLogs 等 Pod 出现后跟读主容器日志逐行上报；读取错误静默结束
 // （终态判定以 Job 状态为准，日志是尽力而为的数据面）
 func (e *SSHDeployExecutor) streamLogs(ctx context.Context, jobName string, tc *pipeline.TaskContext) {
-	deadline := time.Now().Add(shellLogWaitTimeout)
-	var pod *corev1.Pod
-	for {
-		pod, _ = e.client.JobPod(ctx, jobName)
-		if pod != nil || time.Now().After(deadline) || ctx.Err() != nil {
-			break
-		}
-		time.Sleep(executorPollEvery)
-	}
-	if pod == nil {
-		return
-	}
-	tc.WriteLog("Pod " + pod.Name + " 已启动，开始跟读部署日志")
-	reader, err := e.client.FollowContainerLog(ctx, pod.Name, sshContainerName)
-	if err != nil {
-		return
-	}
-	defer reader.Close()
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for scanner.Scan() {
-		tc.WriteLog(scanner.Text())
-	}
-	// 扫描异常退出（如超长行外的 IO 错误）不静默：写一行告警便于排查
-	if err := scanner.Err(); err != nil {
-		tc.WriteLog("日志流读取异常终止: " + err.Error())
-	}
+	followPodLogs(ctx, e.client, jobName, sshContainerName, tc, nil)
 }
 
 // parseSSHConfig 读取并校验节点配置：必填项、白名单字符集、端口范围、

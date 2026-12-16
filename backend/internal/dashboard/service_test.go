@@ -82,12 +82,6 @@ func TestEnvironmentsParallelUnderSlowK8s(t *testing.T) {
 	t.Cleanup(argoServer.Close)
 	kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: " + server.URL + "\ncontexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\nusers:\n- name: u\n  user: {}\n"
 
-	// 进程级缓存跨测试共享：测试前清空，避免其他用例的缓存条目干扰计数断言
-	externalMu.Lock()
-	podCache = make(map[string]cachedValue[int])
-	argoCache = make(map[string]cachedValue[argoHealth])
-	externalMu.Unlock()
-
 	// 隔离遗留环境：集成测试的 fixture（指向死域名/死端口）会被 Environments
 	// 一并列出，各自等满外部调用超时，污染计时断言。临时软删、结束时恢复，
 	// 不破坏其他测试的数据；本测试环境用后硬删

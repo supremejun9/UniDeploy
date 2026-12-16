@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	appsv1 "k8s.io/api/apps/v1"
 
@@ -57,14 +57,14 @@ type DriftAttributionEntry struct {
 
 // DriftAttributionResult 归因结果：Suspect 为最近一次非 ArgoCD 写入（旁路嫌疑）
 type DriftAttributionResult struct {
-	Status      string                   `json:"status"`
-	Message     string                   `json:"message,omitempty"`
-	Application string                   `json:"application"`
-	Environment string                   `json:"environment"`
-	Namespace   string                   `json:"namespace,omitempty"`
-	PlatformApp string                   `json:"platform_app,omitempty"`
-	Suspect     *DriftAttributionEntry   `json:"suspect,omitempty"`
-	Entries     []DriftAttributionEntry  `json:"entries"`
+	Status      string                  `json:"status"`
+	Message     string                  `json:"message,omitempty"`
+	Application string                  `json:"application"`
+	Environment string                  `json:"environment"`
+	Namespace   string                  `json:"namespace,omitempty"`
+	PlatformApp string                  `json:"platform_app,omitempty"`
+	Suspect     *DriftAttributionEntry  `json:"suspect,omitempty"`
+	Entries     []DriftAttributionEntry `json:"entries"`
 	// Owners 平台应用负责人用户名（企微 userid 对齐时 @ 生效）；未登记应用为空
 	Owners    []string `json:"owners,omitempty"`
 	Signature string   `json:"-"`
@@ -363,6 +363,11 @@ func (w *DriftAttributionWatcher) ScanOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	enqueued := 0
+	// 旁路写入签名清单每轮只查一次：循环内逐应用查询构成 N+1 全表扫描
+	seen, err := w.outbox.ListDriftBypassSignatures(ctx)
+	if err != nil {
+		return 0, err
+	}
 	for _, item := range summary.Items {
 		if ctx.Err() != nil {
 			return enqueued, ctx.Err()
@@ -378,10 +383,6 @@ func (w *DriftAttributionWatcher) ScanOnce(ctx context.Context) (int, error) {
 			continue
 		}
 		aggregate := "drift:" + item.Environment + ":" + item.Application
-		seen, err := w.outbox.ListDriftBypassSignatures(ctx)
-		if err != nil {
-			return enqueued, err
-		}
 		if seen[result.Signature] {
 			continue
 		}

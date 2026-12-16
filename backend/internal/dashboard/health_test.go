@@ -187,7 +187,7 @@ func TestFailureReasonsGrouping(t *testing.T) {
 		_ = dashTestDB.Unscoped().Table("pipelines").Where("id = ?", pipeline["id"]).Delete(nil).Error
 	})
 
-	mkDeploy := func(id, status, desc string) {
+	mkDeploy := func(id, status, reason, desc string) {
 		record := map[string]any{
 			"id":             id,
 			"application_id": appID,
@@ -196,6 +196,7 @@ func TestFailureReasonsGrouping(t *testing.T) {
 			"status":         status,
 			"operator":       "tester",
 			"description":    desc,
+			"error_message":  reason,
 			"created_at":     now,
 			"updated_at":     now,
 		}
@@ -208,10 +209,12 @@ func TestFailureReasonsGrouping(t *testing.T) {
 	}
 	// 归一化语义：首尾空白剔除、连续空白折叠为单个空格——
 	// 两行差异仅首尾空白的合并为一条；中间空白的折叠为另一条
-	mkDeploy("f2000000-0000-0000-0000-000000000001", "failed", "镜像拉取超时")
-	mkDeploy("f2000000-0000-0000-0000-000000000002", "failed", "  镜像拉取超时\t")
-	mkDeploy("f2000000-0000-0000-0000-000000000003", "aborted", " 镜像拉取超时 ")
-	mkDeploy("f2000000-0000-0000-0000-000000000004", "success", "不应计入")
+	mkDeploy("f2000000-0000-0000-0000-000000000001", "failed", "镜像拉取超时", "发布备注 A")
+	mkDeploy("f2000000-0000-0000-0000-000000000002", "failed", "  镜像拉取超时\t", "")
+	mkDeploy("f2000000-0000-0000-0000-000000000003", "aborted", " 镜像拉取超时 ", "发布备注 C")
+	mkDeploy("f2000000-0000-0000-0000-000000000004", "success", "不应计入", "")
+	// 只有用户发布备注、无系统失败原因：不得把 description 当失败原因计入
+	mkDeploy("f2000000-0000-0000-0000-000000000005", "failed", "", "仅发布备注不是失败原因")
 
 	mkBuild := func(id, summary string) {
 		record := map[string]any{

@@ -66,6 +66,8 @@ export interface Application {
   /** Dockerfile 来源三选一：repo 仓库内（默认）/ template 平台模板 / inline 自定义内容 */
   dockerfile_source?: DockerfileSource
   build_template_id?: string
+  /** 钉住的构建模板版本号（>0 按版本快照解析；缺省/0 兼容历史数据） */
+  build_template_version?: number
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   default_replicas: number
@@ -163,6 +165,7 @@ export interface CreateApplicationPayload {
   dockerfile_path?: string
   dockerfile_source?: DockerfileSource
   build_template_id?: string
+  build_template_version?: number
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   default_replicas?: number

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -18,9 +19,11 @@ import (
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/native"
+	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/redact"
 	"github.com/unideploy/unideploy/pkg/safego"
 	"go.uber.org/zap"
 )
@@ -54,7 +57,7 @@ type NativeProvider struct {
 	buildTemplates *repository.BuildTemplateRepository
 	// buildConfigs 按环境构建配置仓储（可选装配）：镜像仓库/Dockerfile 按 (应用×环境) 解析，
 	// 无行回退应用级初始值；nil 时全部走应用级字段
-	buildConfigs *repository.ApplicationBuildConfigRepository
+	buildConfigs  *repository.ApplicationBuildConfigRepository
 	buildkitImage string
 	gitCloneImage string
 	buildkitdToml string
@@ -224,6 +227,11 @@ func (p *NativeProvider) submitBuild(ctx context.Context, input *nativeBuild) (*
 		p.cleanupSecrets(client, input.runID)
 		return nil, errx.ServiceUnavailable("创建构建 Job 失败: " + err.Error())
 	}
+	// Secret 级联回收（Job TTL/删除时由 K8s GC 清理）：尽力而为，失败不阻断构建，
+	// 显式清理（终态/取消）仍是主路径
+	if err := client.AttachJobOwner(ctx, job.Name, input.spec.GitSecretName, input.spec.RegistrySecretName, input.spec.DependencySecretName); err != nil {
+		logger.L.Warn("设置构建凭证 Secret 级联回收失败", zap.String("job", job.Name), zap.Error(err))
+	}
 	return &TriggerResult{ExternalRef: native.Locator(input.envID, job.Name), ImageRef: input.spec.ImageRef, DockerfileSnapshot: input.dockerfileSnapshot}, nil
 }
 
@@ -340,9 +348,15 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		if p.buildTemplates == nil {
 			return nil, errx.Validation("应用使用平台构建模板，但模板库未装配")
 		}
-		tmpl, err := p.buildTemplates.FindByID(ctx, buildCfg.BuildTemplateID)
+		tmpl, err := resolveBuildTemplate(ctx, p.buildTemplates, buildCfg.BuildTemplateID, buildCfg.BuildTemplateVersion)
 		if err != nil {
-			return nil, errx.Validation("应用绑定的构建模板不存在或已删除，请在应用配置中重新选择")
+			if errors.Is(err, model.ErrBuildTemplateVersionNotFound) {
+				return nil, errx.Validation("应用绑定的构建模板版本不存在，请在应用配置中重新选择版本")
+			}
+			if errors.Is(err, model.ErrBuildTemplateNotFound) {
+				return nil, errx.Validation("应用绑定的构建模板不存在或已删除，请在应用配置中重新选择")
+			}
+			return nil, err
 		}
 		args, err := ResolveTemplateParams(tmpl, buildCfg.BuildTemplateParams)
 		if err != nil {
@@ -416,12 +430,17 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 		spec.GitSecretName = native.SecretName(jobName, "git")
 		gitSecretSpec = gitSecret(spec.GitSecretName, pipeline, runID, gitURL)
 	}
+	// SWR docker 登录凭证按官方规则从 AK/SK 派生（裸 AK/SK 推送认证 401）
+	regUser, regPass := cred.Username, cred.Secret
+	if cred.Type == model.CredentialTypeHuaweiCloudSWR {
+		regUser, regPass = registry.SWRDockerLoginCredential(cred.Region, cred.Username, cred.Secret)
+	}
 	return &nativeBuild{
 		runID:              runID,
 		envID:              envID,
 		spec:               spec,
 		gitSecret:          gitSecretSpec,
-		registrySecret:     registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, cred.Username, cred.Secret),
+		registrySecret:     registrySecret(spec.RegistrySecretName, pipeline, runID, registryHost, regUser, regPass),
 		dependencySecret:   depSecret,
 		dockerfileSnapshot: snapshotJSON,
 	}, nil
@@ -759,6 +778,11 @@ func (p *NativeProvider) CancelBuild(ctx context.Context, locator string) {
 		logger.L.Warn("取消构建删除 Job 失败（等待 TTL 兜底回收）", zap.String("job", jobName), zap.Error(err))
 		return
 	}
+	// 凭证 Secret 无 TTL 与 OwnerReferences，取消路径必须按名补删
+	// （reg/git/deps 全部由 Job 名派生，NotFound 幂等）
+	if err := client.DeleteJobSecrets(cctx, jobName, "reg", "git", "deps"); err != nil {
+		logger.L.Warn("取消构建回收凭证 Secret 失败", zap.String("job", jobName), zap.Error(err))
+	}
 	logger.L.Info("取消构建已删除 Job", zap.String("job", jobName))
 }
 
@@ -870,7 +894,9 @@ func (p *NativeProvider) buildLogText(ctx context.Context, locator string) (stri
 	// 容器日志读取失败（未启动/回收中）按空串处理，不阻断另一段
 	initLog, _ := client.ContainerLog(ctx, pod.Name, "git-clone")
 	mainLog, _ := client.ContainerLog(ctx, pod.Name, "buildkit")
-	return p.scheduleProgress(jobName, pod) + initLog + mainLog, nil
+	// 容器原始日志含脚本误打的凭据，先脱敏再返回：偏移语义基于脱敏后长度，
+	// 同一前缀每次脱敏结果恒定，增量轮询的字节偏移保持一致
+	return redact.Text(p.scheduleProgress(jobName, pod) + initLog + mainLog), nil
 }
 
 // scheduleProgress 由 Pod 状态推导调度进展行并按 job 记忆：状态变化时追加新行，

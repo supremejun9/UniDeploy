@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -523,15 +524,15 @@ func saveValuesTarget(ctx context.Context, app *model.Application, b *model.Take
 		return "", err
 	}
 
-	release, err := lockGitOpsRepo(ctx, locker, b.RepoURL)
+	lockCtx, release, err := lockGitOpsRepo(ctx, locker, b.RepoURL)
 	if err != nil {
 		return "", err
 	}
 	defer release()
 
-	// 锁内操作限时：与 gitops.Writer 同款预算，防止 GitLab 半挂起时锁被
-	// TTL 回收后仍在无互斥状态下提交
-	opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+	// 锁内操作限时：预算兜底 + Redis 租约自动续租（续租丢失 lockCtx 立即取消），
+	// 防止 GitLab 半挂起时继续无互斥提交
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
 
 	// 锁内重读确认版本未被并发修改（平台外写入者兜底）；分支可提交性检查
@@ -577,12 +578,12 @@ func (s *ApplicationService) CommitImageTag(ctx context.Context, appID string, t
 		return false, err
 	}
 	b := app.Takeover
-	release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
+	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
 	if err != nil {
 		return false, err
 	}
 	defer release()
-	opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
 	f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
 	if err != nil {
@@ -677,19 +678,50 @@ func confirmValuesRevision(ctx context.Context, c *gitlab.Client, project, path,
 }
 
 // lockGitOpsRepo service 层仓库锁包装：锁超时映射为明确文案，其余失败保留
-// errx 包装；locker 未装配（测试/单进程场景）时返回空释放函数
-func lockGitOpsRepo(ctx context.Context, locker gitops.Locker, repoURL string) (func(), error) {
+// errx 包装；locker 未装配（测试/单进程场景）时返回空释放函数。
+// locker 实现 gitops.LeaseLocker（Redis 锁）时走自动续租租约，续租丢失立即取消
+// 返回的 lockCtx，调用方据此派生锁内操作 ctx 以停止提交；仅实现 Locker 的替身
+// 按原 Lock 语义兜底。
+func lockGitOpsRepo(ctx context.Context, locker gitops.Locker, repoURL string) (context.Context, func(), error) {
 	if locker == nil {
-		return func() {}, nil
+		return ctx, func() {}, nil
 	}
-	release, err := locker.Lock(ctx, gitops.LockKey(repoURL))
+	lockKey := gitops.LockKey(repoURL)
+	if ll, ok := locker.(gitops.LeaseLocker); ok {
+		lease, err := ll.Acquire(ctx, lockKey)
+		if err != nil {
+			if errors.Is(err, gitops.ErrLockTimeout) {
+				return nil, nil, errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
+			}
+			return nil, nil, errx.ServiceUnavailable("等待配置仓库锁失败，请稍后重试")
+		}
+		lockCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-lease.Lost():
+				cancel()
+			case <-done:
+			}
+		}()
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				cancel()
+				close(done)
+				lease.Release()
+			})
+		}
+		return lockCtx, release, nil
+	}
+	release, err := locker.Lock(ctx, lockKey)
 	if err != nil {
 		if errors.Is(err, gitops.ErrLockTimeout) {
-			return nil, errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
+			return nil, nil, errx.ServiceUnavailable("等待配置仓库锁超时，请稍后重试")
 		}
-		return nil, errx.ServiceUnavailable("等待配置仓库锁失败，请稍后重试")
+		return nil, nil, errx.ServiceUnavailable("等待配置仓库锁失败，请稍后重试")
 	}
-	return release, nil
+	return ctx, release, nil
 }
 
 // validateRenderedDeployment 用不可变 CommitID 的 chart 快照渲染校验用户提交的

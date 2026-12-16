@@ -43,6 +43,10 @@ type ServerConfig struct {
 	Mode        string
 	CORSOrigins []string
 	DocsEnabled bool
+	// TrustedProxies 可信反向代理 IP/CIDR（TRUSTED_PROXIES，逗号分隔）：
+	// 仅当 TCP 对端命中时才采信 X-Forwarded-For/真实 IP 头；默认空=不信任任何代理头，
+	// 防止伪造 XFF 绕过登录限流、污染审计来源 IP。部署在 LB/Nginx 之后按实际入口地址配置。
+	TrustedProxies []string
 }
 
 type DatabaseConfig struct {
@@ -164,8 +168,8 @@ type RegistryConfig struct {
 	DockerHubUsername string
 	DockerHubToken    string
 	// AllowPrivateEndpoints 允许仓库端点指向内网/回环地址（SSRF 白名单开关）：
-	// 默认放行——内网自建 Harbor 是产品预期部署形态；
-	// 公网部署可置 false 收紧 SSRF 防线
+	// release 模式默认拒绝（防指向内网/云元数据），内网自建 Harbor 部署经
+	// REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行；debug 模式默认放行便于本地联调
 	AllowPrivateEndpoints bool
 }
 
@@ -396,10 +400,11 @@ func Load() *Config {
 	release := mode == "release"
 	cfg := &Config{
 		Server: ServerConfig{
-			Port:        getEnvString("SERVER_PORT", "8080"),
-			Mode:        mode,
-			CORSOrigins: splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
-			DocsEnabled: getEnvBool("SWAGGER_ENABLED", mode != "release", release),
+			Port:           getEnvString("SERVER_PORT", "8080"),
+			Mode:           mode,
+			CORSOrigins:    splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
+			DocsEnabled:    getEnvBool("SWAGGER_ENABLED", mode != "release", release),
+			TrustedProxies: splitCSV(getEnvString("TRUSTED_PROXIES", "")),
 		},
 		Database: DatabaseConfig{
 			Host:           getEnvString("DB_HOST", "localhost"),
@@ -452,7 +457,7 @@ func Load() *Config {
 			HarborPassword:        getEnvString("REGISTRY_HARBOR_PASSWORD", ""),
 			DockerHubUsername:     getEnvString("REGISTRY_DOCKERHUB_USERNAME", ""),
 			DockerHubToken:        getEnvString("REGISTRY_DOCKERHUB_TOKEN", ""),
-			AllowPrivateEndpoints: getEnvBool("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", true, release),
+			AllowPrivateEndpoints: getEnvBool("REGISTRY_ALLOW_PRIVATE_ENDPOINTS", !release, release),
 		},
 		Jenkins: JenkinsConfig{
 			URL:          strings.TrimRight(getEnvString("JENKINS_URL", ""), "/"),

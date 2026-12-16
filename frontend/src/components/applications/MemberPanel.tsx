@@ -19,6 +19,7 @@ import dayjs from 'dayjs'
 import { addApplicationMember, listApplicationMembers, removeApplicationMember } from '../../api/applications'
 import { listUsers } from '../../api/users'
 import { extractErrorMessage } from '../../api/client'
+import { isAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import EmptyState from '../EmptyState'
 import type { ApplicationMember } from '../../types/application'
@@ -44,7 +45,7 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
   })
   const members = membersQuery.data ?? []
 
-  const isAdmin = user?.role === 'admin'
+  const isAdmin = isAdminUser(user)
   const myRole = members.find((m) => m.user_id === user?.id)?.role
   const canManage = isAdmin || myRole === 'owner'
 

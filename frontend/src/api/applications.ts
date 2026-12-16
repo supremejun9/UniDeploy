@@ -305,6 +305,8 @@ export interface ApplicationBuildConfig {
   dockerfile_source: DockerfileSource
   dockerfile_path?: string
   build_template_id?: string
+  /** 钉住的构建模板版本号（>0 按版本快照解析；缺省/0 兼容历史数据） */
+  build_template_version?: number
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   /** inline Dockerfile 的 ARG 参数覆盖值：仅非空值生效，空值=ARG 默认值 */
@@ -332,6 +334,7 @@ export async function saveApplicationBuildConfig(
     dockerfile_source: DockerfileSource
     dockerfile_path?: string
     build_template_id?: string
+    build_template_version?: number
     build_template_params?: Record<string, string>
     dockerfile_inline?: string
     inline_params?: Record<string, string>

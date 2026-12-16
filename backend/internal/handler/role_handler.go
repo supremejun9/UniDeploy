@@ -3,7 +3,6 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
-	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -22,7 +21,7 @@ func NewRoleHandler(svc *service.RoleService, perms *service.PermissionService) 
 // 防止仅持 settings:manage 的角色自我扩权至全权限（垂直提权）
 func (h *RoleHandler) ensurePermissionCeiling(c *gin.Context, permissions []string) error {
 	operator := middleware.GetUser(c)
-	if operator.Role == model.RoleAdmin {
+	if operator.IsAdmin() {
 		return nil
 	}
 	for _, p := range permissions {

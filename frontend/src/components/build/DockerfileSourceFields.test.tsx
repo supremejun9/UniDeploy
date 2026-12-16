@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Form } from 'antd'
@@ -69,7 +69,61 @@ it('切到平台模板后选择模板按 schema 默认值预填参数', async ()
   expect(await screen.findByRole('textbox', { name: '参数 SERVER_PORT' })).toHaveValue('8080')
   expect(screen.getByRole('textbox', { name: '参数 JAVA_OPTS' })).toHaveValue('')
   expect(formRef.getFieldValue('build_template_id')).toBe('tpl-java')
+  expect(formRef.getFieldValue('build_template_version')).toBe(2)
   expect(formRef.getFieldValue('build_template_params')).toEqual({ SERVER_PORT: '8080' })
+})
+
+it('按钉住版本渲染参数表单，可升级到最新版本并补齐新增参数默认值', async () => {
+  const versioned: BuildTemplateOption = {
+    ...javaTemplate,
+    version: 3,
+    params_schema: [
+      { name: 'SERVER_PORT', description: '服务端口', required: true, default: '8080' },
+      { name: 'JAVA_OPTS', description: 'JVM 参数' },
+      { name: 'JAVA_VERSION', description: 'JDK 版本', default: '21' },
+    ],
+    versions: [
+      { version: 3, params_schema: [
+        { name: 'SERVER_PORT', description: '服务端口', required: true, default: '8080' },
+        { name: 'JAVA_OPTS', description: 'JVM 参数' },
+        { name: 'JAVA_VERSION', description: 'JDK 版本', default: '21' },
+      ] },
+      { version: 2, params_schema: [
+        { name: 'SERVER_PORT', description: '服务端口', required: true, default: '8080' },
+        { name: 'JAVA_OPTS', description: 'JVM 参数' },
+      ] },
+      { version: 1, params_schema: [
+        { name: 'SERVER_PORT', description: '服务端口', required: true, default: '8080' },
+      ] },
+    ],
+  }
+  vi.mocked(listBuildTemplateOptions).mockResolvedValue([versioned])
+  show()
+  await userEvent.click(await screen.findByRole('radio', { name: '平台模板' }))
+  await chooseTemplate('java-springboot（v3）')
+  expect(formRef.getFieldValue('build_template_version')).toBe(3)
+
+  // 编辑历史配置：应用钉住 v1
+  await act(async () => {
+    formRef.setFieldsValue({
+      build_template_version: 1,
+      build_template_params: { SERVER_PORT: '8081' },
+    })
+  })
+  expect(await screen.findByText('当前固定 v1，最新 v3')).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: '参数 SERVER_PORT' })).toHaveValue('8081')
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: '参数 JAVA_VERSION' })).not.toBeInTheDocument())
+
+  await userEvent.click(screen.getByRole('button', { name: '升级到 v3' }))
+  await waitFor(() => expect(formRef.getFieldValue('build_template_version')).toBe(3))
+  expect(await screen.findByRole('textbox', { name: '参数 JAVA_VERSION' })).toHaveValue('21')
+  expect(screen.getByRole('textbox', { name: '参数 SERVER_PORT' })).toHaveValue('8081')
+  expect(formRef.getFieldValue('build_template_params')).toEqual({
+    SERVER_PORT: '8081',
+    JAVA_OPTS: '',
+    JAVA_VERSION: '21',
+  })
+  expect(screen.getByText('当前固定 v3（最新）')).toBeInTheDocument()
 })
 
 it('模板必填参数缺失时校验拦截', async () => {

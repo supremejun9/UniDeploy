@@ -26,7 +26,7 @@ func NewApprovalHandler(svc *service.ApprovalService, members *service.Applicati
 // 非成员但被指派为该待审批单审批人时放行，仅限审批接口
 func (h *ApprovalHandler) requireDeploymentVisible(c *gin.Context, deploymentID string) bool {
 	user := middleware.GetUser(c)
-	err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.Role == model.RoleAdmin)
+	err := h.members.RequireDeploymentVisible(c.Request.Context(), deploymentID, user.ID, user.IsAdmin())
 	if err == nil {
 		return true
 	}

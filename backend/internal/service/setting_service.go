@@ -524,14 +524,14 @@ func (s *SettingService) SetPlatformRuntime(defaults model.PlatformSettings, app
 // 健康分权重无环境变量，固定引导默认各 25
 func PlatformDefaultsFromConfig(cfg *config.Config) model.PlatformSettings {
 	return model.PlatformSettings{
-		MaxInflight:         cfg.Deployment.MaxInflight,
-		ApprovalExpireHours: int(cfg.Notify.ApprovalExpire.Hours()),
-		BuildTimeoutMinutes: cfg.Build.TimeoutMinutes,
-		StaleActiveDays:     cfg.Deployment.StaleActiveDays,
-		HealthWeightBuild:   25,
-		HealthWeightDeploy:  25,
+		MaxInflight:          cfg.Deployment.MaxInflight,
+		ApprovalExpireHours:  int(cfg.Notify.ApprovalExpire.Hours()),
+		BuildTimeoutMinutes:  cfg.Build.TimeoutMinutes,
+		StaleActiveDays:      cfg.Deployment.StaleActiveDays,
+		HealthWeightBuild:    25,
+		HealthWeightDeploy:   25,
 		HealthWeightApproval: 25,
-		HealthWeightGitops:  25,
+		HealthWeightGitops:   25,
 	}
 }
 

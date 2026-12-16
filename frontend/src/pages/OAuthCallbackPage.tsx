@@ -29,7 +29,7 @@ export default function OAuthCallbackPage() {
       // SSO 会话凭证已在回调响应的 Set-Cookie（HttpOnly）中下发，用户与权限一律读 profile
       try {
         const profile = await fetchProfile()
-        setAuth(profile.user, profile.permissions)
+        setAuth({ ...profile.user, is_admin: profile.is_admin ?? profile.user.is_admin }, profile.permissions)
         navigate('/dashboard', { replace: true })
       } catch {
         setError('登录成功但获取用户信息失败，请重试')

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -235,7 +236,12 @@ func TestDORAIncludesTakeoverItems(t *testing.T) {
 		t.Fatalf("部署频率应 0.07（平台 1 + 接管去重 1）: %v", dora.DeploymentFrequency)
 	}
 	// 逐日趋势锚点日：平台 1 + 接管去重 1 = 2（日期取夹具锚点，与运行时刻解耦）
-	day := anchor.Format("2006-01-02")
+	// 逐日趋势按看板受众时区（Asia/Shanghai）翻日，断言同步换算
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	day := anchor.In(loc).Format("2006-01-02")
 	found := false
 	for _, p := range dora.Daily {
 		if p.Date != day {
@@ -345,5 +351,82 @@ func TestDashboardDrift(t *testing.T) {
 	}
 	if drift.Items[0].Application != "drift-app" || drift.Items[0].Environment != "drift-env" {
 		t.Fatalf("去重后应保留首个命中环境条目: %+v", drift.Items[0])
+	}
+}
+
+// 共享同一 ArgoCD 的多个环境：in-cluster 应用按平台命名 -{envName} 归属对应环境，
+// 不再全部算给首个环境；无后缀匹配的归首个环境兜底且不重复计数
+func TestDashboardDriftSharedArgoCDInClusterAttribution(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	server := newTestServer(t)
+	stamp := fmt.Sprintf("%d", time.Now().UnixNano())
+	envAName := "inc-a-" + stamp
+	envBName := "inc-b-" + stamp
+	argoPayload := fmt.Sprintf(`{"items":[
+		{"metadata":{"name":"svc-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
+		{"metadata":{"name":"svc-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
+		{"metadata":{"name":"orphan-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"OutOfSync"}}},
+		{"metadata":{"name":"synced-%s"},"spec":{"destination":{"server":"https://kubernetes.default.svc"}},"status":{"health":{"status":"Healthy"},"sync":{"status":"Synced"}}}
+	]}`, envAName, envBName, stamp, stamp)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/applications", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(argoPayload))
+	})
+	fakeArgo := httptest.NewServer(mux)
+	t.Cleanup(fakeArgo.Close)
+
+	mkEnv := func(name string) *model.Environment {
+		return &model.Environment{
+			Name:          name,
+			K8sClusterURL: "https://unused-" + name + ".example.com:6443",
+			K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+			ArgoCDURL:     fakeArgo.URL,
+			ArgoCDToken:   "tok",
+			RegistryURL:   "registry.example.com/team",
+		}
+	}
+	if err := testDB.Create(mkEnv(envAName)).Error; err != nil {
+		t.Fatalf("创建环境 A 失败: %v", err)
+	}
+	if err := testDB.Create(mkEnv(envBName)).Error; err != nil {
+		t.Fatalf("创建环境 B 失败: %v", err)
+	}
+
+	resp := requireEnvelope(t, doRequest(t, server, http.MethodGet, "/api/v1/dashboard/drift", adminTok, nil), http.StatusOK, 0)
+	var drift struct {
+		TotalApps int `json:"total_apps"`
+		DriftApps int `json:"drift_apps"`
+		Items     []struct {
+			Application string `json:"application"`
+			Environment string `json:"environment"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(resp.Data, &drift); err != nil {
+		t.Fatalf("解析漂移响应失败: %v", err)
+	}
+	if drift.TotalApps != 4 {
+		t.Fatalf("共享 ArgoCD 组总应用应 4（不重复/不丢失）: %d items=%+v", drift.TotalApps, drift.Items)
+	}
+	if drift.DriftApps != 3 {
+		t.Fatalf("共享 ArgoCD 组漂移应 3: %d", drift.DriftApps)
+	}
+	gotEnv := map[string]string{}
+	for _, it := range drift.Items {
+		gotEnv[it.Application] = it.Environment
+	}
+	if gotEnv["svc-"+envAName] != envAName {
+		t.Fatalf("svc-%s 应归属 %s，实际 %q", envAName, envAName, gotEnv["svc-"+envAName])
+	}
+	if gotEnv["svc-"+envBName] != envBName {
+		t.Fatalf("svc-%s 应归属 %s（不得算给首个环境），实际 %q", envBName, envBName, gotEnv["svc-"+envBName])
+	}
+	if gotEnv["orphan-"+stamp] != envAName {
+		t.Fatalf("无后缀匹配应用应由首个环境兜底，实际 %q", gotEnv["orphan-"+stamp])
+	}
+	if _, ok := gotEnv["synced-"+stamp]; ok {
+		t.Fatal("Synced 应用不应出现在漂移条目")
 	}
 }

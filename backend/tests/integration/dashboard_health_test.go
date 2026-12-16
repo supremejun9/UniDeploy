@@ -80,7 +80,8 @@ func TestDashboardFailureReasonsEndpoint(t *testing.T) {
 		"image_tag":      "v1.0.0",
 		"status":         "failed",
 		"operator":       "tester",
-		"description":    "健康检查未通过  ",
+		"description":    "发布备注不应作为失败原因",
+		"error_message":  "健康检查未通过  ",
 		"created_at":     now,
 		"updated_at":     now,
 	}
@@ -126,6 +127,9 @@ func TestDashboardFailureReasonsEndpoint(t *testing.T) {
 	}
 	if reasons["健康检查未通过"] < 1 {
 		t.Fatalf("部署失败原因应出现在分布中，实际 %+v", result.Items)
+	}
+	if _, ok := reasons["发布备注不应作为失败原因"]; ok {
+		t.Fatalf("用户发布备注不得被当作失败原因: %+v", result.Items)
 	}
 	if reasons["镜像拉取超时"] < 1 {
 		t.Fatalf("构建失败原因应出现在分布中，实际 %+v", result.Items)

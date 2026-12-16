@@ -335,7 +335,7 @@ func (r *ApplicationRepository) Create(ctx context.Context, app *model.Applicati
 func (r *ApplicationRepository) Update(ctx context.Context, app *model.Application, until time.Time) error {
 	res := r.db.WithContext(ctx).Model(app).
 		Where("external_write_until = ? AND external_write_until > clock_timestamp()", until).
-		Select("name", "git_repo", "dockerfile_path", "dockerfile_source", "build_template_id", "build_template_params", "dockerfile_inline", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
+		Select("name", "git_repo", "dockerfile_path", "dockerfile_source", "build_template_id", "build_template_version", "build_template_params", "dockerfile_inline", "registry_type", "registry_url", "registry_project", "registry_credential_id", "updated_at").
 		Updates(app)
 	if res.Error != nil {
 		return res.Error

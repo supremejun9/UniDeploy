@@ -17,7 +17,10 @@ vi.mock('./PipelineStages', () => ({ default: () => <div data-testid="pipeline-s
 
 // WebSocket stub：捕获实例，测试中手动推送日志帧（无消息时组件挂起等待，不报错）。
 // stub 放 beforeEach（而非模块顶层）——afterEach unstub 后每个用例重新注入，杜绝泄漏
-const wsInstances: Array<{ onmessage: ((e: { data: string }) => void) | null }> = []
+const wsInstances: Array<{
+  onmessage: ((e: { data: string }) => void) | null
+  onclose: (() => void) | null
+}> = []
 class WsStub {
   onmessage: ((e: { data: string }) => void) | null = null
   onerror: (() => void) | null = null
@@ -78,6 +81,19 @@ describe('BuildLogDrawer 渲染', () => {
       wsInstances[0]?.onmessage?.({ data: JSON.stringify({ type: 'log', content: 'Step 1/4: FROM jdk17' }) })
     })
     expect(await screen.findByText('Step 1/4: FROM jdk17')).toBeInTheDocument()
+  })
+
+  it('WS 意外断开时保留日志并回退轮询', async () => {
+    show(nativeRunning)
+    await waitFor(() => expect(wsInstances.length).toBeGreaterThan(0))
+    act(() => {
+      wsInstances[0]?.onmessage?.({ data: JSON.stringify({ type: 'log', content: 'partial-line' }) })
+    })
+    expect(await screen.findByText('partial-line')).toBeInTheDocument()
+    expect(screen.getByText('实时')).toBeInTheDocument()
+    act(() => wsInstances[0]?.onclose?.())
+    expect(await screen.findByText('轮询中')).toBeInTheDocument()
+    expect(screen.getByText('partial-line')).toBeInTheDocument()
   })
 
   it('失败构建展示失败诊断摘要', async () => {

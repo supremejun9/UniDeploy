@@ -45,17 +45,20 @@ func registryDockerConfigJSON(cred *model.RegistryCredential) ([]byte, error) {
 	}
 	// SWR host 按 Region 派生：Region 是用户输入，下发前套用既有格式校验，
 	// 防止畸形值随 Secret 落到目标集群（部署链路后置校验无法收回已下发内容）
+	username, password := cred.Username, cred.Secret
 	if cred.Type == model.CredentialTypeHuaweiCloudSWR {
 		if err := registry.ValidateSWRRegion(cred.Region); err != nil {
 			return nil, errx.Validation("SWR 区域格式非法，请先修正镜像凭证")
 		}
+		// SWR docker 登录凭证须按官方规则从 AK/SK 派生（裸 AK/SK 会 401）
+		username, password = registry.SWRDockerLoginCredential(cred.Region, cred.Username, cred.Secret)
 	}
-	auth := base64.StdEncoding.EncodeToString([]byte(cred.Username + ":" + cred.Secret))
+	auth := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
 	return json.Marshal(map[string]any{
 		"auths": map[string]any{
 			host: map[string]string{
-				"username": cred.Username,
-				"password": cred.Secret,
+				"username": username,
+				"password": password,
 				"auth":     auth,
 			},
 		},

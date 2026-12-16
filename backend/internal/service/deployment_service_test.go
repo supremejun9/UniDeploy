@@ -297,8 +297,9 @@ func TestExecuteDeploymentAbortsWhenConditionWriteMisses(t *testing.T) {
 }
 
 // TestSyncDeploymentPublishesCreatedEvent 手动同步成功发起 ArgoCD 写入后
-// 与受理路径同构发布 deployment.created：多副本非 leader 副本 startPolling
-// 被 gate 拦截，轮询由 leader 消费该事件拉起，记录不悬挂
+// 手动同步发布独立 deployment.synced 事件：同一记录的 created 已存在，
+// PublishDeploymentOnce 按 (topic, aggregate) 去重会吞掉重复 created，
+// 多副本非 leader 副本必须用独立主题才能唤醒 leader 轮询
 func TestSyncDeploymentPublishesCreatedEvent(t *testing.T) {
 	db := testServiceDB(t)
 	argo, keeper := newFakeArgoWriter(t, "v2", "Progressing", "OutOfSync")
@@ -324,15 +325,15 @@ func TestSyncDeploymentPublishesCreatedEvent(t *testing.T) {
 	}
 
 	var evt model.PlatformEvent
-	if err := db.Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentCreated, record.ID).
+	if err := db.Where("topic = ? AND aggregate_id = ?", model.TopicDeploymentSynced, record.ID).
 		First(&evt).Error; err != nil {
-		t.Fatal("手动同步成功后应发布 deployment.created 事件")
+		t.Fatal("手动同步成功后应发布 deployment.synced 事件（created 已被 Once 去重占用）")
 	}
 	if evt.Payload["status"] != model.DeploymentStatusRunning {
-		t.Fatalf("created 事件 payload status 应为 running: %v", evt.Payload)
+		t.Fatalf("synced 事件 payload status 应为 running: %v", evt.Payload)
 	}
 	if evt.Payload["deployment_id"] != record.ID {
-		t.Fatalf("created 事件 payload deployment_id 不正确: %v", evt.Payload)
+		t.Fatalf("synced 事件 payload deployment_id 不正确: %v", evt.Payload)
 	}
 
 	// 收尾：取消轮询 goroutine 并清理事件，避免污染共享测试库

@@ -22,6 +22,7 @@ interface FormValues {
   dockerfile_path?: string
   dockerfile_source?: 'repo' | 'template' | 'inline'
   build_template_id?: string
+  build_template_version?: number
   build_template_params?: Record<string, string>
   dockerfile_inline?: string
   registry_type?: string
@@ -68,6 +69,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const dockerfileSource = Form.useWatch('dockerfile_source', form)
   const dockerfilePath = Form.useWatch('dockerfile_path', form)
   const buildTemplateId = Form.useWatch('build_template_id', form)
+  const buildTemplateVersion = Form.useWatch('build_template_version', form)
   const matchedType = registryType === 'harbor' || registryType === 'huaweicloud_swr'
 
   const environmentsQuery = useQuery({
@@ -123,7 +125,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const templateName = (templatesQuery.data ?? []).find((t) => t.id === buildTemplateId)?.name
   const dockerfileSummary =
     dockerfileSource === 'template'
-      ? `平台模板 · ${templateName ?? '已选择模板'}`
+      ? `平台模板 · ${templateName ?? '已选择模板'}${buildTemplateVersion ? `（v${buildTemplateVersion}）` : ''}`
       : dockerfileSource === 'inline'
         ? '自定义内容'
         : `仓库内文件 · ${dockerfilePath || '/Dockerfile'}`
@@ -216,6 +218,8 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       dockerfile_source: source,
       dockerfile_path: source === 'repo' ? values.dockerfile_path || undefined : undefined,
       build_template_id: source === 'template' ? values.build_template_id : undefined,
+      build_template_version:
+        source === 'template' ? values.build_template_version : undefined,
       build_template_params: source === 'template' ? values.build_template_params ?? {} : undefined,
       dockerfile_inline: source === 'inline' ? values.dockerfile_inline : undefined,
       registry_type: values.registry_type || undefined,

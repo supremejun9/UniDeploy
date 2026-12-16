@@ -153,6 +153,63 @@ func (r *RoleRepository) EffectivePermissions(ctx context.Context, userID string
 	return perms, nil
 }
 
+// EffectiveRoles 返回用户全部有效角色名（多角色判定单一事实源，与 EffectivePermissions 同源）：
+// 有显式 user_roles 分配时取全部分配且未软删的角色名；无显式分配时回退内置主角色 users.role。
+// 用户不存在/无有效角色返回空切片（调用方回退主角色或拒绝）
+func (r *RoleRepository) EffectiveRoles(ctx context.Context, userID string) ([]string, error) {
+	var rows []struct {
+		PrimaryRole string
+		Assignment  *string
+		RoleName    *string
+	}
+	if err := r.db.WithContext(ctx).Table("users u").
+		Select("u.role AS primary_role, ur.role_id AS assignment, r.name AS role_name").
+		Joins("LEFT JOIN user_roles ur ON ur.user_id = u.id").
+		Joins("LEFT JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL").
+		Where("u.id = ? AND u.deleted_at IS NULL", userID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	roles := make([]string, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		name := row.PrimaryRole
+		if row.Assignment != nil {
+			name = ""
+			if row.RoleName != nil {
+				name = *row.RoleName
+			}
+		}
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		roles = append(roles, name)
+	}
+	return roles, nil
+}
+
+// effectiveRoleAllowedTx 在事务内判定用户是否具备指定有效角色（多角色并集，含无显式分配时
+// 的主角色回退）。有效角色为空（用户无显式分配且无主角色 / 分配已失效）按不命中处理
+func effectiveRoleAllowedTx(tx *gorm.DB, userID, want string) (bool, error) {
+	ctx := context.Background()
+	if tx.Statement != nil && tx.Statement.Context != nil {
+		ctx = tx.Statement.Context
+	}
+	roles, err := NewRoleRepository(tx).EffectiveRoles(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range roles {
+		if r == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // UserRoleIDs 返回用户显式分配的角色 ID
 func (r *RoleRepository) UserRoleIDs(ctx context.Context, userID string) ([]string, error) {
 	var links []model.UserRole

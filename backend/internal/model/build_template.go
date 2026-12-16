@@ -9,6 +9,8 @@ import (
 
 var ErrBuildTemplateNotFound = errors.New("build template not found")
 
+var ErrBuildTemplateVersionNotFound = errors.New("build template version not found")
+
 // DockerfileSource 应用 Dockerfile 来源三选一：
 //   - "" / "repo"：仓库内 Dockerfile（dockerfile_path，现状默认，存量应用零迁移）
 //   - "template"：平台模板 + 参数（ARG 注入，参数经 build-arg 覆盖模板默认值）
@@ -67,3 +69,27 @@ func (t *BuildTemplate) BeforeCreate(tx *gorm.DB) error {
 
 // TableName 对齐 migrations/0056 表名
 func (BuildTemplate) TableName() string { return "build_templates" }
+
+// BuildTemplateVersion 模板版本不可变快照：每次内容/参数变更保存时落一行，
+// 应用按「模板 ID + 版本号」钉住解析，模板继续升级不影响存量应用
+type BuildTemplateVersion struct {
+	ID         string `gorm:"primaryKey;type:uuid" json:"id"`
+	TemplateID string `gorm:"column:template_id;type:uuid;not null;uniqueIndex:idx_build_template_versions_template_version,priority:1" json:"template_id"`
+	Version    int    `gorm:"column:version;not null;uniqueIndex:idx_build_template_versions_template_version,priority:2" json:"version"`
+	// ParamsSchema 该版本的参数定义快照（按固定版本渲染/校验参数）
+	ParamsSchema []BuildTemplateParam `gorm:"serializer:json;type:jsonb" json:"params_schema"`
+	// Content 该版本的模板正文快照
+	Content   string    `gorm:"type:text;not null" json:"content"`
+	Remarks   string    `gorm:"size:500;not null;default:''" json:"remarks,omitempty"`
+	CreatedBy string    `gorm:"size:255;not null;default:''" json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (v *BuildTemplateVersion) BeforeCreate(tx *gorm.DB) error {
+	if v.ID == "" {
+		v.ID = NewUUID()
+	}
+	return nil
+}
+
+func (BuildTemplateVersion) TableName() string { return "build_template_versions" }

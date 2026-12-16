@@ -13,7 +13,7 @@ import {
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
-import { PERM, hasPerm } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
@@ -153,7 +153,7 @@ export default function ApplicationListPage() {
   const validReason = reason.length > 0 && new TextEncoder().encode(reason).length <= 1000
   const cleanupReady = anyCleanupChecked && cleanupNameValid && validReason && !liveCleanupLoading && !liveCleanupError
   const deleteDisabled = !canDelete || managedLoading || !!managedError || !deletionPreview ||
-    (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || user?.role !== 'admin' || !deletionPreview.confirmation || !validReason))
+    (needsVerification && (!cleanupInProgress || deletionPreview.cleanup_git_files || !isAdminUser(user) || !deletionPreview.confirmation || !validReason))
 
   const deleteMutation = useMutation({
     mutationFn: ({ id, historical, liveCleanup }: { id: string; historical?: { confirmation: string; reason: string }; liveCleanup?: { argoEnvIds: string[]; gitEnvIds: string[]; confirmed: string; reason: string } }) =>
@@ -556,7 +556,7 @@ export default function ApplicationListPage() {
             )}
           />
         )}
-        {!needsVerification && user?.role === 'admin' && !!liveTargets.length && (
+        {!needsVerification && isAdminUser(user) && !!liveTargets.length && (
           <div style={{ marginBottom: 12 }}>
             <Alert
               type="warning"
@@ -620,10 +620,10 @@ export default function ApplicationListPage() {
             />
           </div>
         )}
-        {!needsVerification && user?.role !== 'admin' && !!liveTargets.length && (
+        {!needsVerification && !isAdminUser(user) && !!liveTargets.length && (
           <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>实时清理仅管理员可用，可仅删除平台记录。</p>
         )}
-        {cleanupInProgress && (user?.role !== 'admin' ? (
+        {cleanupInProgress && (!isAdminUser(user) ? (
           <p>请联系管理员核验历史清理。</p>
         ) : deletionPreview?.confirmation ? (
           <Input.TextArea

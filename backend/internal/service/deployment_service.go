@@ -1008,9 +1008,10 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	}
 	record.Status = model.DeploymentStatusRunning
 	// 多副本非 leader 副本 startPolling 被 gate 拦截，轮询由 leader 消费部署
-	// 事件拉起（D8）：手动同步成功发起 ArgoCD 写入后与受理路径同构发布 created
-	// 事件，记录不悬挂；失败路径不发布（与受理路径语义一致）
-	s.publishDeploymentEvent(ctx, model.TopicDeploymentCreated, record, app, env)
+	// 事件拉起（D8）：手动同步发布独立 synced 主题——同一记录的 created 事件
+	// 已存在，PublishDeploymentOnce 按 (topic, aggregate) 去重会吞掉重复的
+	// created，leader 永远收不到唤醒；失败路径不发布（与受理路径语义一致）
+	s.publishDeploymentEvent(ctx, model.TopicDeploymentSynced, record, app, env)
 	s.startPolling(record)
 	return record, nil
 }
@@ -1044,8 +1045,9 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 		if !updated {
 			return nil, errx.Conflict("部署状态已变更，请刷新后重试")
 		}
+		s.publishTerminalEvent(id, model.DeploymentStatusRejected)
 	case model.DeploymentStatusApproved:
-		updated, err := s.deploys.TransitionToFailed(ctx, id, model.DeploymentStatusApproved, time.Now())
+		updated, err := s.deploys.TransitionToFailedWithMessage(ctx, id, model.DeploymentStatusApproved, time.Now(), "部署已取消")
 		if err != nil {
 			return nil, err
 		}
@@ -1065,7 +1067,7 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 //   - approved（撤销已批准待执行的部署=否决审批）：仅管理员/运维或该部署的审批人，
 //     developer 不得取消他人的已批准部署
 func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Environment, record *model.DeploymentRecord, user middleware.CurrentUser) error {
-	if user.Role == model.RoleAdmin || user.Role == model.RoleOps {
+	if user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
 		return nil
 	}
 	if record.Status == model.DeploymentStatusPendingApproval {
@@ -1100,6 +1102,12 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	}
 	if target.Status == model.DeploymentStatusPending || target.Status == model.DeploymentStatusRunning {
 		return nil, errx.Conflict("部署正在进行中（" + target.Status + "），不能回滚")
+	}
+	// 回滚语义是「回到历史成功状态」：failed/rejected/cancelled 记录从未成功上线
+	// （failed 多为审批后执行失败），以其为回滚目标等于把未验证镜像走回滚通道重发；
+	// 需要 该镜像 应走正常发布流程（含审批与互斥）
+	if target.Status != model.DeploymentStatusSuccess {
+		return nil, errx.Conflict("只能回滚到已成功上线的历史发布（该记录状态为 " + target.Status + "）")
 	}
 	env, err := s.envs.FindByID(ctx, target.EnvironmentID)
 	if err != nil {
@@ -1235,10 +1243,19 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 		return nil, err
 	}
-	if err := s.applyAndTrack(ctx, record.ID, false); err != nil {
-		s.finish(record.ID, model.DeploymentStatusFailed, err.Error())
-		return nil, err
-	}
+	// 执行链脱离请求生命周期（审批执行同规则）：ArgoCD 写入生效后浏览器断开
+	// 不应把已生效的回滚标失败；失败由 finish(failed) 统一收敛。
+	// 预算 pollTimeout+30s 与 goExecuteDeployment 对齐
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), s.pollTimeout+30*time.Second)
+	s.executing.Store(record.ID, struct{}{})
+	safego.Go("deployment.rollback", func() {
+		defer cancel()
+		defer s.executing.Delete(record.ID)
+		chainCtx := logger.WithDeploymentID(rollbackCtx, record.ID)
+		if err := s.applyAndTrack(chainCtx, record.ID, false); err != nil {
+			s.finish(record.ID, model.DeploymentStatusFailed, err.Error())
+		}
+	})
 	logger.L.Info("发起回滚",
 		zap.String("deployment", record.ID),
 		zap.String("rollback_from", target.ID),
@@ -1262,7 +1279,7 @@ func (s *DeploymentService) HandleArgoCDStatusChange(ctx context.Context, appNam
 	if err != nil {
 		return record, false, err
 	}
-	updated, err := s.recordDeploymentObservation(ctx, record, terminal)
+	updated, err := s.recordDeploymentObservation(ctx, record, terminal, observedDeploymentFailureReason(record, terminal))
 	return record, updated, err
 }
 
@@ -1304,7 +1321,7 @@ func (s *DeploymentService) ConfirmDeploymentWrite(ctx context.Context, id strin
 }
 
 func newLifecycleAudit(ctx context.Context, user middleware.CurrentUser, action, resource, id, reason, ip string) (*model.AuditLog, error) {
-	if user.ID == "" || user.Role != model.RoleAdmin {
+	if user.ID == "" || !user.IsAdmin() {
 		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
 	}
 	reason = strings.TrimSpace(reason)
@@ -1535,10 +1552,10 @@ func (s *DeploymentService) authorize(ctx context.Context, env *model.Environmen
 	if !env.IsProduction {
 		return nil
 	}
-	switch user.Role {
-	case model.RoleAdmin, model.RoleOps:
+	switch {
+	case user.HasRole(model.RoleAdmin), user.HasRole(model.RoleOps):
 		return nil
-	case model.RoleDeveloper:
+	case user.HasRole(model.RoleDeveloper):
 		// 环境开启审批流时允许 developer 发起（由审批人把关），否则维持角色限制
 		if env.RequireApproval {
 			return nil
@@ -1580,10 +1597,10 @@ func (s *DeploymentService) hasPermFailClosed(ctx context.Context, user middlewa
 //   - 自定义角色默认拒绝：显式持有 deployments:rollback 且回滚审批开启时允许发起；
 //     PermissionService 未装配或查询失败 fail-closed
 func (s *DeploymentService) authorizeRollback(ctx context.Context, env *model.Environment, user middleware.CurrentUser) error {
-	if !env.IsProduction || user.Role == model.RoleAdmin || user.Role == model.RoleOps {
+	if !env.IsProduction || user.HasRole(model.RoleAdmin) || user.HasRole(model.RoleOps) {
 		return nil
 	}
-	if user.Role == model.RoleDeveloper {
+	if user.HasRole(model.RoleDeveloper) {
 		// 3.6: 回滚审批开关独立判定，不再叠加 require_approval
 		if env.RollbackRequireApproval {
 			return nil
@@ -1661,7 +1678,7 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 }
 
 func (s *DeploymentService) failApprovalExecution(ctx context.Context, recordID, fromStatus, message string) bool {
-	updated, err := s.deploys.TransitionToFailed(ctx, recordID, fromStatus, time.Now())
+	updated, err := s.deploys.TransitionToFailedWithMessage(ctx, recordID, fromStatus, time.Now(), message)
 	if err != nil {
 		logger.L.Error("标记审批部署失败时出错", zap.String("deployment", recordID), zap.Error(err))
 		return false
@@ -1730,7 +1747,7 @@ func (s *DeploymentService) startPolling(record *model.DeploymentRecord) {
 				}
 				terminal, err := s.observeDeployment(ctx, current)
 				if err == nil {
-					_, err = s.recordDeploymentObservation(ctx, current, terminal)
+					_, err = s.recordDeploymentObservation(ctx, current, terminal, observedDeploymentFailureReason(current, terminal))
 				}
 				if err != nil && !errors.Is(err, errTrackedRollbackPending) {
 					logger.WithCtx(ctx).Warn("轮询确认部署状态失败", zap.Error(err))
@@ -1903,7 +1920,11 @@ func (s *DeploymentService) recoverActiveDeployments(ctx context.Context, sweepM
 
 func (s *DeploymentService) expireUnappliedDeployment(ctx context.Context, record *model.DeploymentRecord, started bool) (bool, error) {
 	now := time.Now()
-	updated, err := s.deploys.ExpireUnapplied(ctx, record.ID, started, now.Add(-s.pollTimeout), now)
+	reason := "部署长时间未启动，已自动收敛为 failed"
+	if started {
+		reason = "部署长时间未完成 ArgoCD 写入，已自动收敛为 failed"
+	}
+	updated, err := s.deploys.ExpireUnappliedWithMessage(ctx, record.ID, started, now.Add(-s.pollTimeout), now, reason)
 	if updated {
 		record.Status, record.FinishedAt = model.DeploymentStatusFailed, &now
 		s.onDeploymentTerminal(record, now)
@@ -1992,7 +2013,18 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 	return "", nil
 }
 
-func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, record *model.DeploymentRecord, terminal string) (bool, error) {
+// observedDeploymentFailureReason 按观测到的终态失败派生失败原因（成功不写原因）
+func observedDeploymentFailureReason(record *model.DeploymentRecord, terminal string) string {
+	if terminal != model.DeploymentStatusFailed {
+		return ""
+	}
+	if record.RollbackSyncSentAt != nil {
+		return "回滚同步失败（ArgoCD 同步阶段报告 Failed/Error）"
+	}
+	return "ArgoCD 报告应用健康状态为 Degraded"
+}
+
+func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, record *model.DeploymentRecord, terminal string, errorMessage string) (bool, error) {
 	if terminal == "" {
 		if record.Status != model.DeploymentStatusPending {
 			return false, nil
@@ -2003,11 +2035,15 @@ func (s *DeploymentService) recordDeploymentObservation(ctx context.Context, rec
 		}
 		return updated, err
 	}
+	if terminal != model.DeploymentStatusFailed {
+		errorMessage = ""
+	}
 	now := time.Now()
-	updated, err := s.deploys.UpdateObservedStatus(ctx, record.ID, terminal, &now)
+	updated, err := s.deploys.UpdateObservedStatusWithMessage(ctx, record.ID, terminal, &now, errorMessage)
 	if updated {
 		s.stopPolling(record.ID)
 		record.Status, record.FinishedAt = terminal, &now
+		record.ErrorMessage = errorMessage
 		s.onDeploymentTerminal(record, now)
 	}
 	return updated, err
@@ -2036,8 +2072,20 @@ func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (i
 		readCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		terminal, readErr := s.observeDeployment(readCtx, record)
 		cancel()
+		reason := ""
+		// 回滚同步终态读不出（ArgoCD 丢 operation / 并发写覆盖）时有限宽限：
+		// 超过 pollTimeout+30min 仍无终态即强制收敛 failed，释放 app+env 在途
+		// 互斥——否则本循环永久跳过，只剩 FailStaleActiveDeployments 7 天兜底，
+		// 期间该应用环境无法发起任何部署
 		if errors.Is(readErr, errTrackedRollbackPending) || (record.RollbackSyncSentAt != nil && readErr != nil) {
-			continue
+			if record.StartedAt == nil || time.Since(*record.StartedAt) < s.pollTimeout+30*time.Minute {
+				continue
+			}
+			logger.WithCtx(ctx).Warn("回滚同步终态超宽限窗未读出，强制收敛 failed",
+				zap.String("deployment", record.ID))
+			readErr = nil
+			terminal = model.DeploymentStatusFailed
+			reason = "回滚同步终态超宽限窗未读出，已自动收敛为 failed"
 		}
 		if readErr != nil && !errors.Is(readErr, errDeploymentTargetDrift) && !errors.Is(readErr, argocd.ErrApplicationAbsent) {
 			logger.WithCtx(ctx).Warn("超时部署回查暂不可用", zap.String("deployment", record.ID), zap.Error(readErr))
@@ -2045,8 +2093,18 @@ func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (i
 		}
 		if terminal == "" {
 			terminal = model.DeploymentStatusFailed
+			reason = "部署超时未收敛，对账自动收敛为 failed"
 		}
-		updated, err := s.recordDeploymentObservation(ctx, record, terminal)
+		if reason == "" {
+			if errors.Is(readErr, errDeploymentTargetDrift) {
+				reason = "部署目标已偏离，超时对账收敛为 failed"
+			} else if errors.Is(readErr, argocd.ErrApplicationAbsent) {
+				reason = "目标 ArgoCD 应用不存在，超时对账收敛为 failed"
+			} else {
+				reason = observedDeploymentFailureReason(record, terminal)
+			}
+		}
+		updated, err := s.recordDeploymentObservation(ctx, record, terminal, reason)
 		if err != nil {
 			return converged, err
 		}
@@ -2062,7 +2120,15 @@ func (s *DeploymentService) ReconcileTimedOutDeployments(ctx context.Context) (i
 // 收敛为 failed。覆盖无需重启的丢失场景（执行 goroutine panic 漏网、外部误改状态等）；
 // 建议由审批超时扫描器随周期调用
 func (s *DeploymentService) FailStaleApprovedDeployments(ctx context.Context, olderThan time.Duration) (int64, error) {
-	return s.deploys.ExpireStaleApproved(ctx, time.Now().Add(-olderThan))
+	ids, err := s.deploys.ExpireStaleApprovedWithMessage(ctx, time.Now().Add(-olderThan),
+		"审批通过后长时间未执行，已自动收敛为 failed")
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		s.publishTerminalEvent(id, model.DeploymentStatusFailed)
+	}
+	return int64(len(ids)), nil
 }
 
 // FailStaleActiveDeployments 在途部署清理（第二步 C）：将超过 olderThan 仍停留在
@@ -2084,7 +2150,8 @@ func (s *DeploymentService) FailStaleActiveDeployments(ctx context.Context, olde
 	var converged int64
 	for i := range records {
 		record := &records[i]
-		updated, err := s.deploys.TransitionStaleToFailed(ctx, record.ID, record.Status, cutoff, now)
+		updated, err := s.deploys.TransitionStaleToFailedWithMessage(ctx, record.ID, record.Status, cutoff, now,
+			"部署长时间未收敛，已自动收敛为 failed")
 		if err != nil {
 			logger.L.Error("在途部署收敛失败",
 				zap.String("deployment", record.ID), zap.Error(err))
@@ -2132,7 +2199,11 @@ func (s *DeploymentService) finish(recordID string, status string, message strin
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	now := time.Now()
-	updated, err := s.deploys.UpdateStatusIfActive(ctx, recordID, status, &now)
+	errorMessage := ""
+	if status == model.DeploymentStatusFailed {
+		errorMessage = message
+	}
+	updated, err := s.deploys.UpdateStatusIfActiveWithMessage(ctx, recordID, status, &now, errorMessage)
 	if err != nil {
 		logger.L.Error("更新部署终态失败", zap.String("deployment", recordID), zap.Error(err))
 		return false

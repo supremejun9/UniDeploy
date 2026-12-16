@@ -2,7 +2,9 @@ package executors
 
 import (
 	"fmt"
+	"net"
 	"strconv"
+	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -57,11 +59,32 @@ func ParseSSHProbeConfig(cfg map[string]any) (*sshConfig, error) {
 	if !sshHostPattern.MatchString(c.host) {
 		return nil, fmt.Errorf("host 非法（仅允许域名或 IPv4）: %s", c.host)
 	}
+	if err := validateSSHProbeHost(c.host); err != nil {
+		return nil, err
+	}
 	if !sshUserPattern.MatchString(c.username) {
 		return nil, fmt.Errorf("username 非法（仅允许字母、数字与 . _ -）: %s", c.username)
 	}
 	c.knownHosts = configStr(cfg, "known_hosts")
 	return c, nil
+}
+
+// validateSSHProbeHost 探测目标安全网段校验：拒绝本机名与环回/链路本地/
+// 未指定/组播 IP 字面量（防探测 Job 被当作访问云元数据或本机的跳板）；
+// 私网与公网目标照常允许（目标机内网部署是正常形态）
+func validateSSHProbeHost(host string) error {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return fmt.Errorf("host 非法（不允许本机地址）: %s", host)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return nil
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("host 非法（不允许环回/链路本地/组播地址）: %s", host)
+	}
+	return nil
 }
 
 // probeScript 渲染探测容器脚本：安装 ssh 客户端（密码模式加 sshpass），

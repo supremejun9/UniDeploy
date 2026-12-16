@@ -41,8 +41,77 @@ func (r *BuildTemplateRepository) Create(ctx context.Context, tmpl *model.BuildT
 	return r.db.WithContext(ctx).Create(tmpl).Error
 }
 
+// CreateWithSnapshot 创建模板并在同一事务落当前版本（v1）快照
+func (r *BuildTemplateRepository) CreateWithSnapshot(ctx context.Context, tmpl *model.BuildTemplate) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(tmpl).Error; err != nil {
+			return err
+		}
+		return tx.Create(templateVersionSnapshot(tmpl)).Error
+	})
+}
+
 func (r *BuildTemplateRepository) Update(ctx context.Context, tmpl *model.BuildTemplate) error {
 	return r.db.WithContext(ctx).Save(tmpl).Error
+}
+
+// UpdateWithSnapshot 保存模板；版本号递增（内容/参数变更）时同事务追加版本快照
+func (r *BuildTemplateRepository) UpdateWithSnapshot(ctx context.Context, tmpl *model.BuildTemplate, snapshot bool) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(tmpl).Error; err != nil {
+			return err
+		}
+		if !snapshot {
+			return nil
+		}
+		return tx.Create(templateVersionSnapshot(tmpl)).Error
+	})
+}
+
+func templateVersionSnapshot(tmpl *model.BuildTemplate) *model.BuildTemplateVersion {
+	return &model.BuildTemplateVersion{
+		TemplateID:   tmpl.ID,
+		Version:      tmpl.Version,
+		ParamsSchema: tmpl.ParamsSchema,
+		Content:      tmpl.Content,
+		Remarks:      tmpl.Remarks,
+		CreatedBy:    tmpl.CreatedBy,
+	}
+}
+
+// ListVersions 模板全部版本快照（新版本在前）
+func (r *BuildTemplateRepository) ListVersions(ctx context.Context, templateID string) ([]model.BuildTemplateVersion, error) {
+	var versions []model.BuildTemplateVersion
+	if err := r.db.WithContext(ctx).
+		Where("template_id = ?", templateID).
+		Order("version DESC").
+		Find(&versions).Error; err != nil {
+		return nil, err
+	}
+	return versions, nil
+}
+
+// ListAllVersions 全部模板版本快照（下拉选项附带各版本参数 schema 用）
+func (r *BuildTemplateRepository) ListAllVersions(ctx context.Context) ([]model.BuildTemplateVersion, error) {
+	var versions []model.BuildTemplateVersion
+	if err := r.db.WithContext(ctx).Order("template_id, version DESC").Find(&versions).Error; err != nil {
+		return nil, err
+	}
+	return versions, nil
+}
+
+// FindVersion 单版本快照；不存在返回 model.ErrBuildTemplateVersionNotFound
+func (r *BuildTemplateRepository) FindVersion(ctx context.Context, templateID string, version int) (*model.BuildTemplateVersion, error) {
+	var v model.BuildTemplateVersion
+	if err := r.db.WithContext(ctx).
+		Where("template_id = ? AND version = ?", templateID, version).
+		First(&v).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrBuildTemplateVersionNotFound
+		}
+		return nil, err
+	}
+	return &v, nil
 }
 
 func (r *BuildTemplateRepository) Delete(ctx context.Context, id string) error {

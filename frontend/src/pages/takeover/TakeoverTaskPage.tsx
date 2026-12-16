@@ -42,7 +42,7 @@ import { listEnvironments } from '../../api/environments'
 import { extractErrorMessage } from '../../api/client'
 import EmptyState from '../../components/EmptyState'
 import { ui } from '../../theme/tokens'
-import { PERM, hasPerm } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import { useAuthStore } from '../../stores/authStore'
 import type { TakeoverStatus, TakeoverTaskItem } from '../../types/takeover'
 import { syncStatusMeta } from './workbench'
@@ -81,7 +81,7 @@ export default function TakeoverTaskPage() {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
-  const canVerifyCleanup = canTakeover && user?.role === 'admin'
+  const canVerifyCleanup = canTakeover && isAdminUser(user)
   const [cleanupEvidence, setCleanupEvidence] = useState<{ item: TakeoverTaskItem; reason: string } | null>(null)
 
   const { data, isLoading, isFetching, error } = useQuery({
@@ -231,7 +231,7 @@ export default function TakeoverTaskPage() {
             <Tag color="warning">登记待核验</Tag>
           ) : null}
           {record.status === 'success' && record.argocd_app_name && !record.graduated_at && !record.cleanup_argo_status &&
-          canTakeover && user?.role === 'admin' && (!record.application_id || record.registration_review_required) ? (
+          canTakeover && isAdminUser(user) && (!record.application_id || record.registration_review_required) ? (
             <Button
               type="link"
               size="small"

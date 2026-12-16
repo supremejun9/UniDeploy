@@ -39,10 +39,11 @@ type TakeoverService struct {
 	// 未装配时回退 applications.gitops 主绑定，单环境老应用行为不变
 	gitopsBindings *repository.ApplicationGitOpsBindingRepository
 
-	// chartSource 惰性初始化的模板 chart 源（同一模板进程内只拉一次）
-	chartMu      sync.Mutex
-	chartSource  takeover.ChartSource
-	chartRepoKey string
+	// chartSource 惰性初始化的模板 chart 源（TTL 内复用，过期重建以拉取模板仓更新）
+	chartMu       sync.Mutex
+	chartSource   takeover.ChartSource
+	chartRepoKey  string
+	chartSourceAt time.Time
 
 	// gitOpsLocker GitOps 并发锁（可选装配，SetGitOpsLocker）：接管三件套写入
 	// 与部署 patch 同仓库互斥；未装配时仅靠 last_commit_id 乐观锁兜底
@@ -202,7 +203,11 @@ func relaxAlreadyManagedForOwnArtifacts(items []takeover.ScannedDeployment, apps
 	}
 }
 
-// chartSourceFor 返回模板 chart 源：purpose=template 的 GitLab 仓库（配置变更时重建）。
+// chartCacheTTL 模板 chart 本地缓存有效期：模板仓内容修订无版本事件，
+// 过期重建远端源以重新拉取 chart（配置变更/进程重启同样重建）
+const chartCacheTTL = 5 * time.Minute
+
+// chartSourceFor 返回模板 chart 源：purpose=template 的 GitLab 仓库（配置变更或缓存过期时重建）。
 // 未配置模板仓时报错提示用户先配置。
 func (s *TakeoverService) chartSourceFor(ctx context.Context) (takeover.ChartSource, error) {
 	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
@@ -220,7 +225,7 @@ func (s *TakeoverService) chartSourceForRepo(repo *model.GitLabRepo) (takeover.C
 	key := repo.ID + "|" + repo.URL + "|" + repo.Token + "|" + repo.DefaultBranch
 	s.chartMu.Lock()
 	defer s.chartMu.Unlock()
-	if s.chartSource != nil && s.chartRepoKey == key {
+	if s.chartSource != nil && s.chartRepoKey == key && time.Since(s.chartSourceAt) < chartCacheTTL {
 		return s.chartSource, nil
 	}
 	if s.chartSource != nil {
@@ -237,6 +242,7 @@ func (s *TakeoverService) chartSourceForRepo(repo *model.GitLabRepo) (takeover.C
 	}
 	s.chartSource = source
 	s.chartRepoKey = key
+	s.chartSourceAt = time.Now()
 	return source, nil
 }
 
@@ -353,7 +359,24 @@ type ExecuteRequest struct {
 // 返回后由后台 goroutine 逐项执行：反推 → 渲染验证 → GitLab 写入 → ArgoCD 创建。
 // 生产环境仅 admin/ops 可执行：接管直写 GitOps 仓与 ArgoCD、绕过部署审批门禁，
 // developer（仅持有 deployments:create）放行会打开生产旁路（预览仍可用）
-func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, operator string, role string) (*model.TakeoverTask, error) {
+// takeoverRoleAllowed 接管执行类写操作的岗位门禁：生产环境或开启部署审批的环境
+// 仅 admin/ops 可执行（developer 可扫描/预览确认影响面）
+func takeoverRoleAllowed(env *model.Environment, role string, extraRoles ...string) bool {
+	if !env.IsProduction && !env.RequireApproval {
+		return true
+	}
+	if role == model.RoleAdmin || role == model.RoleOps {
+		return true
+	}
+	for _, r := range extraRoles {
+		if r == model.RoleAdmin || r == model.RoleOps {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, operator string, role string, extraRoles ...string) (*model.TakeoverTask, error) {
 	// The Application is always created with manual sync. A request from an older
 	// frontend must not silently turn automated sync back on.
 	if req.Options.AutoSync {
@@ -366,8 +389,8 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	if err != nil {
 		return nil, err
 	}
-	if env.IsProduction && role != model.RoleAdmin && role != model.RoleOps {
-		return nil, errx.Forbidden("生产环境存量接管仅 admin/ops 可执行；developer 可使用预览确认影响面")
+	if !takeoverRoleAllowed(env, role, extraRoles...) {
+		return nil, errx.Forbidden("生产/需审批环境的存量接管仅 admin/ops 可执行；developer 可使用预览确认影响面")
 	}
 	discovered, err := s.scan(ctx, req.EnvID)
 	if err != nil {
@@ -419,6 +442,27 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	return task, nil
 }
 
+// takeoverRunTimeout 单次接管任务执行上限：runTask/runItems 共用；
+// 悬挂任务恢复阈值在此基础上留落库收尾余量，避免误判其它副本仍在执行的合法任务
+const (
+	takeoverRunTimeout     = 30 * time.Minute
+	takeoverStaleTaskAfter = takeoverRunTimeout + 10*time.Minute
+)
+
+// RecoverStaleTasks 恢复进程中断遗留的悬挂接管任务（leader 周期调用）：
+// 执行者崩溃后任务永久停在 pending/running 且无重试入口；超阈值未推进的任务
+// 收敛 failed，未完结明细同步收敛，使 RetryTask 可用
+func (s *TakeoverService) RecoverStaleTasks(ctx context.Context) error {
+	n, err := s.takeoverRepo.RecoverStaleTasks(ctx, time.Now().Add(-takeoverStaleTaskAfter))
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		logger.L.Warn("恢复悬挂接管任务（执行进程中断遗留）", zap.Int64("recovered", n))
+	}
+	return nil
+}
+
 // runTask 后台逐项执行接管流水线
 func (s *TakeoverService) runTask(taskID string) {
 	// 后台 goroutine 不在 Gin Recovery 覆盖内，panic 会崩整个进程；
@@ -438,7 +482,7 @@ func (s *TakeoverService) runTask(taskID string) {
 			}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), takeoverRunTimeout)
 	defer cancel()
 
 	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
@@ -762,7 +806,8 @@ func retryableItems(items []model.TakeoverItem, includeOverwriteSkipped bool) []
 
 // RetryTask 重试任务中可重试的项（failed 恒可重试；overwrite 冲突的 skipped 需显式开关）。
 // 重置后后台重跑完整流水线；重试次数上限 MaxTakeoverRetry，Completed 以现有成功数为基数累计。
-func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string, includeOverwriteSkipped bool) (*model.TakeoverTask, error) {
+// 重试等同重新执行接管写入，生产/需审批环境与 Execute 同口径仅 admin/ops 可操作。
+func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator, role string, includeOverwriteSkipped bool, extraRoles ...string) (*model.TakeoverTask, error) {
 	task, err := s.takeoverRepo.FindTaskByID(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -772,6 +817,13 @@ func (s *TakeoverService) RetryTask(ctx context.Context, taskID, operator string
 	}
 	if task.RetryCount >= model.MaxTakeoverRetry {
 		return nil, errx.Conflict(fmt.Sprintf("已重试 %d 次，请核对环境后重新发起接管", model.MaxTakeoverRetry))
+	}
+	env, err := s.envRepo.FindByID(ctx, task.EnvID)
+	if err != nil {
+		return nil, err
+	}
+	if !takeoverRoleAllowed(env, role, extraRoles...) {
+		return nil, errx.Forbidden("生产/需审批环境的存量接管仅 admin/ops 可执行；developer 可使用预览确认影响面")
 	}
 	items, err := s.takeoverRepo.ListItemsByTask(ctx, taskID)
 	if err != nil {
@@ -851,7 +903,7 @@ func (s *TakeoverService) runItems(spec runSpec) {
 			}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), takeoverRunTimeout)
 	defer cancel()
 
 	if spec.discovered == nil {
@@ -992,6 +1044,11 @@ func (s *TakeoverService) validateItem(ctx context.Context, chartSource takeover
 		return nil, err
 	}
 	renderedDeployment, err := takeover.ExtractRenderedDeployment(rendered, d.Info.Name)
+	if err != nil {
+		return nil, err
+	}
+	// 与 live 同一 typed 表达（Quantity 规范化等），避免等价量值（0.1 vs 100m）误判 major
+	renderedDeployment, err = takeover.NormalizeDeploymentTyped(renderedDeployment)
 	if err != nil {
 		return nil, err
 	}

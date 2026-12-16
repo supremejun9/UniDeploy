@@ -108,6 +108,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BuildCredential{},
 		&model.BaseImage{},
 		&model.BuildTemplate{},
+		&model.BuildTemplateVersion{},
 		&model.ApplicationBuildConfig{},
 		&model.ApplicationGitOpsBinding{},
 		&model.UserIdentity{},

@@ -5,6 +5,7 @@ import { fetchWsTicket } from '../../../api/pods'
 import { extractErrorMessage } from '../../../api/client'
 import BuildLogModal from '../../BuildLogModal'
 import { NODE_STATUS_STYLE, metaOfNode } from '../dagMeta'
+import { useBatchedLogLines } from '../../../utils/useBatchedLogLines'
 import type { PipelineRunNodeView } from '../../../types/pipeline'
 
 interface NodeLogDrawerProps {
@@ -26,7 +27,7 @@ const TERMINAL_STATUSES = new Set(['success', 'failed', 'aborted', 'skipped'])
  * missing_external_ref（Job 尚未拉起）显示明确提示，后者自动延迟重连。
  */
 export default function NodeLogDrawer({ node, onClose, upstream = [], downstream = [] }: NodeLogDrawerProps) {
-  const [lines, setLines] = useState<string[]>([])
+  const { lines, appendLines, resetLines, flushLines } = useBatchedLogLines()
   const [notice, setNotice] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
@@ -37,7 +38,8 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
   useEffect(() => {
     if (!nodeRunId) return
     let disposed = false
-    setLines([])
+    let finished = false
+    resetLines()
     setNotice(null)
     setClosed(false)
 
@@ -47,6 +49,14 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
         retryRef.current = null
       }
     }
+    const scheduleRetry = () => {
+      if (disposed || finished) return
+      clearRetry()
+      retryRef.current = setTimeout(() => {
+        retryRef.current = null
+        if (!disposed) void connect()
+      }, RECONNECT_DELAY_MS)
+    }
 
     const connect = async () => {
       try {
@@ -54,26 +64,30 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
         if (disposed) return
         const ws = new WebSocket(buildNodeLogsWebSocketUrl(nodeRunId, ticket))
         wsRef.current = ws
+        ws.onopen = () => {
+          if (!disposed) setNotice(null)
+        }
         ws.onmessage = (e) => {
           if (disposed) return
           try {
             const frame = JSON.parse(e.data as string) as NodeLogFrame
             if (frame.type === 'log' && frame.content) {
-              setLines((prev) => [...prev, frame.content as string])
+              appendLines(frame.content as string)
             } else if (frame.type === 'error') {
               if (frame.reason === 'ws_unsupported') {
+                finished = true
                 setNotice('该节点类型无 K8s 日志流（部署走部署记录链路），可在部署历史查看详情')
               } else if (frame.reason === 'missing_external_ref') {
                 setNotice('节点任务尚未拉起（排队/调度中），稍后自动重试…')
-                clearRetry()
-                retryRef.current = setTimeout(() => {
-                  if (!disposed) void connect()
-                }, RECONNECT_DELAY_MS)
+                scheduleRetry()
               } else {
+                finished = true
                 setNotice(`日志流错误：${frame.reason}`)
               }
               ws.close()
             } else if (frame.type === 'done') {
+              finished = true
+              flushLines()
               setClosed(true)
               ws.close()
             }
@@ -86,9 +100,16 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
         }
         ws.onclose = () => {
           if (wsRef.current === ws) wsRef.current = null
+          if (disposed || finished) return
+          // 非主动关闭：保留已收日志并延迟重连（后端对终态节点回放快照，重连可补齐缺帧）
+          setNotice('日志连接已断开，正在重连…')
+          scheduleRetry()
         }
       } catch (err) {
-        if (!disposed) setNotice(extractErrorMessage(err))
+        if (!disposed) {
+          setNotice(extractErrorMessage(err))
+          scheduleRetry()
+        }
       }
     }
 
@@ -99,7 +120,7 @@ export default function NodeLogDrawer({ node, onClose, upstream = [], downstream
       wsRef.current?.close()
       wsRef.current = null
     }
-  }, [nodeRunId, externalRef])
+  }, [nodeRunId, externalRef, appendLines, resetLines, flushLines])
 
   const statusStyle = node ? (NODE_STATUS_STYLE[node.status] ?? NODE_STATUS_STYLE.pending) : null
   const nodeMeta = node ? metaOfNode(node.node_type, node.config_snapshot) : null

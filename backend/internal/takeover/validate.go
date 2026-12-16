@@ -525,6 +525,11 @@ func ValidateFromFiles(chartDir string, values map[string]any, existing *appsv1.
 	if err != nil {
 		return nil, err
 	}
+	// 与 live 同一 typed 表达（Quantity 规范化等），避免等价量值字面差异误判
+	rendered, err = NormalizeDeploymentTyped(rendered)
+	if err != nil {
+		return nil, err
+	}
 	existingMap, err := DeploymentToMap(existing)
 	if err != nil {
 		return nil, err

@@ -219,6 +219,34 @@ func (c *Client) DeleteObject(ctx context.Context, key string) error {
 // （runs/<uuid>/<name>），杜绝路径穿越与任意对象读写
 var keyPattern = regexp.MustCompile(`^runs/[0-9a-fA-F-]{36}/[A-Za-z0-9._-]+$`)
 
+// runPrefixPattern run 级前缀白名单（工作区按前缀回收）
+var runPrefixPattern = regexp.MustCompile(`^runs/[0-9a-fA-F-]{36}/$`)
+
+// DeletePrefix 删除指定 run 前缀下的全部对象（终态回收：单 run 可含多个
+// git_clone 节点产物）。幂等：前缀下无对象视为成功；对象不存在按成功处理
+func (c *Client) DeletePrefix(ctx context.Context, prefix string) error {
+	if c.disabled {
+		return ErrDisabled
+	}
+	if !runPrefixPattern.MatchString(prefix) {
+		return fmt.Errorf("对象前缀非法（应为 runs/<runID>/）: %s", prefix)
+	}
+	opts := minio.ListObjectsOptions{Prefix: prefix, Recursive: true}
+	for obj := range c.mc.ListObjects(ctx, c.bucket, opts) {
+		if obj.Err != nil {
+			return fmt.Errorf("列出对象失败: %w", obj.Err)
+		}
+		if err := c.mc.RemoveObject(ctx, c.bucket, obj.Key, minio.RemoveObjectOptions{}); err != nil {
+			var resp minio.ErrorResponse
+			if errors.As(err, &resp) && resp.Code == "NoSuchKey" {
+				continue
+			}
+			return fmt.Errorf("删除对象失败: %w", err)
+		}
+	}
+	return nil
+}
+
 func validateKey(key string) error {
 	if !keyPattern.MatchString(key) {
 		return fmt.Errorf("对象键非法（应为 runs/<runID>/<文件名>）: %s", key)

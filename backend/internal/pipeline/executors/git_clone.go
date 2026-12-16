@@ -1,7 +1,6 @@
 package executors
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"regexp"
@@ -62,7 +61,8 @@ func NewGitCloneExecutor(resolver *native.Resolver, runs *repository.PipelineRep
 
 func (e *GitCloneExecutor) Type() string { return "git_clone" }
 
-// CancelExternal 恢复重放路径回收孤儿克隆 Job（统一 Cancel 接口）
+// CancelExternal 恢复重放路径回收孤儿克隆 Job（统一 Cancel 接口）：
+// 重启后 Execute 的 defer 回收已消亡，Job 与凭证 Secret 都要按名补删
 func (e *GitCloneExecutor) CancelExternal(ctx context.Context, tc *pipeline.TaskContext, externalRef string) {
 	client, jobName, err := e.resolver.Client(ctx, externalRef)
 	if err != nil {
@@ -70,6 +70,11 @@ func (e *GitCloneExecutor) CancelExternal(ctx context.Context, tc *pipeline.Task
 		return
 	}
 	deleteJobOnCancel(ctx, client, jobName, tc, "源码克隆")
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer scancel()
+	if err := client.DeleteJobSecrets(sctx, jobName, cloneSecretSuffix); err != nil {
+		tc.WriteLog("回收克隆凭证 Secret 失败: " + err.Error())
+	}
 }
 
 // cloneConfig 校验后的节点配置
@@ -108,7 +113,7 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 		return err
 	}
 
-	objectKey := pipeline.WorkspaceObjectKey(tc.RunID)
+	objectKey := pipeline.WorkspaceObjectKey(tc.RunID, tc.NodeRunID)
 	uploadURL, err := e.store.PresignPutObject(ctx, objectKey)
 	if err != nil {
 		return fmt.Errorf("生成工作区上传签名失败: %w", err)
@@ -140,6 +145,9 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	})
 	if err := client.CreateJob(ctx, job); err != nil {
 		return fmt.Errorf("创建源码克隆 Job 失败: %w", err)
+	}
+	if err := client.AttachJobOwner(ctx, jobName, secretName); err != nil {
+		tc.WriteLog("设置克隆凭证 Secret 级联回收失败（不影响本次执行）: " + err.Error())
 	}
 	tc.SetExternalRef(native.Locator(envID, jobName))
 	refDesc := cfg.ref
@@ -352,39 +360,8 @@ func deleteJobOnCancel(ctx context.Context, client *native.Client, jobName strin
 	tc.WriteLog(stagePrefix + "已取消，已删除 Job: " + jobName)
 }
 
-// streamPodLogs 等 Pod 出现后跟读主容器日志逐行上报并回调 onLine；
-// 读取错误静默结束（终态判定以 Job 状态为准，日志是尽力而为的数据面）
+// streamPodLogs 跟读主容器日志逐行上报并回调 onLine（GIT_COMMIT 捕获），
+// 统一走 followPodLogs（带容器 waiting 重试）
 func streamPodLogs(ctx context.Context, client *native.Client, jobName string, tc *pipeline.TaskContext, onLine func(string)) {
-	deadline := time.Now().Add(shellLogWaitTimeout)
-	var pod *corev1.Pod
-	for {
-		pod, _ = client.JobPod(ctx, jobName)
-		if pod != nil || time.Now().After(deadline) || ctx.Err() != nil {
-			break
-		}
-		time.Sleep(executorPollEvery)
-	}
-	if pod == nil {
-		return
-	}
-	tc.WriteLog("Pod " + pod.Name + " 已启动，开始跟读日志")
-	reader, err := client.FollowContainerLog(ctx, pod.Name, shellContainerName)
-	if err != nil {
-		return
-	}
-	defer reader.Close()
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		tc.WriteLog(line)
-		if onLine != nil {
-			onLine(line)
-		}
-	}
-	// 扫描异常退出（如超长行外的 IO 错误）不静默：写一行告警便于排查
-	// （GIT_COMMIT 捕获可能因此缺失，节点日志留痕）
-	if err := scanner.Err(); err != nil {
-		tc.WriteLog("日志流读取异常终止: " + err.Error())
-	}
+	followPodLogs(ctx, client, jobName, shellContainerName, tc, onLine)
 }

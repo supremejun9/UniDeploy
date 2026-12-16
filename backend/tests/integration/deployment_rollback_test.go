@@ -209,6 +209,10 @@ func TestRollbackPreservesLiveReplicas(t *testing.T) {
 		t.Fatalf("解析回滚记录失败: %v", err)
 	}
 
+	waitForIntegrationCondition(t, "回滚 PATCH 落地", func() bool {
+		_, gotPatches := store.writeCounts()
+		return gotPatches > patches
+	})
 	if gotCreates, gotPatches := store.writeCounts(); gotCreates != creates || gotPatches != patches+1 {
 		t.Fatalf("回滚应只 PATCH 一次：create %d→%d patch %d→%d", creates, gotCreates, patches, gotPatches)
 	}
@@ -295,6 +299,10 @@ func TestDeploymentRollback(t *testing.T) {
 			t.Fatalf("操作人不正确: %s", newRecord.Operator)
 		}
 		name := deploymentStatusByID(t, newRecord.ID).ArgoCDApplicationName
+		waitForIntegrationCondition(t, "回滚 PATCH 落地", func() bool {
+			_, gotPatches := store.writeCounts()
+			return gotPatches >= 2
+		})
 		if got := argocd.HelmParameterValue(store.response(name, nil), "image.tag"); got != "v1.2.2" {
 			t.Fatalf("回滚应将 image.tag 更新为 v1.2.2，实际 %s", got)
 		}

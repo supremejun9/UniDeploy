@@ -74,6 +74,59 @@ func (r *TakeoverRepository) CreateTaskWithItems(ctx context.Context, task *mode
 	})
 }
 
+// RecoverStaleTasks 恢复执行进程中断遗留的悬挂任务：status pending/running 且
+// updated_at 早于 staleBefore（执行者已失联）的任务收敛 failed，未完结明细
+// （pending/running）同步收敛 failed 并回填错误，使 RetryTask 可重试；
+// 已完成明细保持原状，任务计数以明细实际状态重算。返回恢复的任务数
+func (r *TakeoverRepository) RecoverStaleTasks(ctx context.Context, staleBefore time.Time) (int64, error) {
+	var recovered int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var tasks []model.TakeoverTask
+		if err := tx.Where("status IN ? AND updated_at < ?",
+			[]string{model.TakeoverStatusPending, model.TakeoverStatusRunning}, staleBefore).
+			Order("updated_at, id").Limit(100).Find(&tasks).Error; err != nil {
+			return err
+		}
+		now := time.Now()
+		for i := range tasks {
+			task := &tasks[i]
+			if err := tx.Model(&model.TakeoverItem{}).
+				Where("task_id = ? AND status IN ?", task.ID, []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+				Updates(map[string]any{
+					"status":      model.TakeoverStatusFailed,
+					"error":       "接管执行进程中断，任务未完成，请重试",
+					"finished_at": now,
+				}).Error; err != nil {
+				return err
+			}
+			var completed, failed int64
+			if err := tx.Model(&model.TakeoverItem{}).Where("task_id = ? AND status = ?", task.ID, model.TakeoverStatusSuccess).
+				Count(&completed).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&model.TakeoverItem{}).Where("task_id = ? AND status = ?", task.ID, model.TakeoverStatusFailed).
+				Count(&failed).Error; err != nil {
+				return err
+			}
+			res := tx.Model(&model.TakeoverTask{}).
+				Where("id = ? AND status IN ? AND updated_at < ?", task.ID,
+					[]string{model.TakeoverStatusPending, model.TakeoverStatusRunning}, staleBefore).
+				Updates(map[string]any{
+					"status":      model.TakeoverStatusFailed,
+					"completed":   completed,
+					"failed":      failed,
+					"finished_at": now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			recovered += res.RowsAffected
+		}
+		return nil
+	})
+	return recovered, err
+}
+
 func (r *TakeoverRepository) ListItemsByTask(ctx context.Context, taskID string) ([]model.TakeoverItem, error) {
 	var items []model.TakeoverItem
 	if err := r.db.WithContext(ctx).Where("task_id = ?", taskID).Order("created_at ASC").Find(&items).Error; err != nil {

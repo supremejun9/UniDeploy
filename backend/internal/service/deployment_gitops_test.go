@@ -306,8 +306,14 @@ func TestGitOpsUnifiedRollbackAndApproval(t *testing.T) {
 				t.Fatalf("publish must finish before rollback: %v", err)
 			}
 			rolled, err := svc.RollbackDeployment(ctx, seed.ID, RollbackInput{Reason: "restore"}, user)
-			if err != nil || rolled.RollbackFrom == nil || *rolled.RollbackFrom != seed.ID || argoState.writeCount() != 2 || argoState.currentImageTag(binding.ArgoCDApplication) != "v2" {
+			if err != nil || rolled.RollbackFrom == nil || *rolled.RollbackFrom != seed.ID {
 				t.Fatalf("expected rollback to the historical tag: %+v, %v", rolled, err)
+			}
+			// 回滚执行链已异步化（脱离 HTTP ctx）：等待后台链结束后再断言写入与镜像
+			waitForBackgroundChain(t, svc, rolled.ID)
+			if argoState.writeCount() != 2 || argoState.currentImageTag(binding.ArgoCDApplication) != "v2" {
+				t.Fatalf("expected rollback to write historical tag: writes=%d tag=%s",
+					argoState.writeCount(), argoState.currentImageTag(binding.ArgoCDApplication))
 			}
 			commits := gitState.commits()
 			if len(commits) != 2 {
@@ -544,5 +550,67 @@ func TestRollbackApprovalFlagIndependent(t *testing.T) {
 	}
 	if record.RollbackFrom == nil || *record.RollbackFrom != target.ID {
 		t.Fatalf("rollback intent must link source record: %+v", record.RollbackFrom)
+	}
+}
+
+// TestUpdateDeploymentApplicationPreservesIgnoreDifferences P1 回归：
+// 全量 spec 覆盖不得抹除 ArgoCD live spec 上的免管规则；同参数二次执行应
+// changed=false 且不产生额外 PATCH；重试共享的 desired 不被回写污染。
+func TestUpdateDeploymentApplicationPreservesIgnoreDifferences(t *testing.T) {
+	db := testServiceDB(t)
+	argo, keeper := newFakeArgoWriter(t, "v1", "Healthy", "Synced")
+	record := seedStartedFixture(t, db, argo.URL)
+	uid := keeper.seedDeployment(t, db, record, "v1", true)
+	pinExistingDeploymentFixture(t, db, record, uid, true)
+	saved, err := repository.NewDeploymentRepository(db).FindByID(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := deploymentSpec(*saved.Target, saved.Application, "v2")
+	ignoreRules := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "jsonPointers": []any{"/spec/replicas"}},
+		map[string]any{"group": "batch", "kind": "Job", "jqPathExpressions": []any{".spec.template.metadata.labels"}},
+	}
+	keeper.mu.Lock()
+	liveSpec, _ := keeper.apps[spec.Name]["spec"].(map[string]any)
+	liveSpec["ignoreDifferences"] = ignoreRules
+	keeper.mu.Unlock()
+
+	svc := newPollingTestService(t, db, nil)
+	client := argocd.NewClient(argo.URL, saved.Environment.ArgoCDToken)
+	changed, err := svc.updateDeploymentApplication(context.Background(), client, saved.Application, saved.Environment, spec, uid, false, false)
+	if err != nil || !changed {
+		t.Fatalf("首次覆盖应变更 spec：changed=%v err=%v", changed, err)
+	}
+	keeper.mu.Lock()
+	after, _ := keeper.apps[spec.Name]["spec"].(map[string]any)
+	_, stillThere := after["ignoreDifferences"]
+	afterRules, _ := json.Marshal(after["ignoreDifferences"])
+	wantRules, _ := json.Marshal(ignoreRules)
+	gotTag := argocd.HelmParameterValue(map[string]any{"spec": after}, "image.tag")
+	patchesAfterFirst, attemptsAfterFirst := keeper.patches, keeper.writes
+	keeper.mu.Unlock()
+	if !stillThere || string(afterRules) != string(wantRules) {
+		t.Fatalf("全量覆盖后免管规则丢失或被改写: %s", afterRules)
+	}
+	if gotTag != "v2" {
+		t.Fatalf("镜像参数应更新为 v2，实际 %q", gotTag)
+	}
+	if patchesAfterFirst != 1 {
+		t.Fatalf("首次覆盖应只 PATCH 一次，实际 %d", patchesAfterFirst)
+	}
+
+	changed, err = svc.updateDeploymentApplication(context.Background(), client, saved.Application, saved.Environment, spec, uid, false, false)
+	if err != nil || changed {
+		t.Fatalf("同参数重复执行应 changed=false：changed=%v err=%v", changed, err)
+	}
+	keeper.mu.Lock()
+	defer keeper.mu.Unlock()
+	if keeper.patches != patchesAfterFirst || keeper.writes != attemptsAfterFirst {
+		t.Fatalf("幂等重放不应产生额外写入：patch %d→%d write %d→%d",
+			patchesAfterFirst, keeper.patches, attemptsAfterFirst, keeper.writes)
+	}
+	if _, ok := keeper.apps[spec.Name]["spec"].(map[string]any)["ignoreDifferences"]; !ok {
+		t.Fatal("重复执行后免管规则应保持存在")
 	}
 }

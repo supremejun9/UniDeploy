@@ -23,13 +23,14 @@ func TestEncryptConfigSecrets(t *testing.T) {
 	cfg := JSONMap{
 		"password":    "s3cret",
 		"private_key": "-----BEGIN OPENSSH PRIVATE KEY-----",
+		"webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=hook-secret",
 		"host":        "10.0.0.1",
 		"port":        22,
 	}
 	if err := EncryptConfigSecrets(cfg); err != nil {
 		t.Fatalf("加密 config 失败: %v", err)
 	}
-	for _, key := range []string{"password", "private_key"} {
+	for _, key := range []string{"password", "private_key", "webhook_url"} {
 		s, _ := cfg[key].(string)
 		if !strings.HasPrefix(s, "enc:v1:") {
 			t.Fatalf("%s 应带密文前缀，实际 %q", key, s)
@@ -44,6 +45,9 @@ func TestEncryptConfigSecrets(t *testing.T) {
 		if key == "private_key" && plain != "-----BEGIN OPENSSH PRIVATE KEY-----" {
 			t.Fatalf("private_key 密文解密不匹配: %q", plain)
 		}
+		if key == "webhook_url" && plain != "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=hook-secret" {
+			t.Fatalf("webhook_url 密文解密不匹配: %q", plain)
+		}
 	}
 	if cfg["host"] != "10.0.0.1" || cfg["port"] != 22 {
 		t.Fatalf("非敏感键应原样保留: host=%v port=%v", cfg["host"], cfg["port"])
@@ -57,7 +61,7 @@ func TestEncryptConfigSecretsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("预加密失败: %v", err)
 	}
-	cfg := JSONMap{"password": cipher, "private_key": ""}
+	cfg := JSONMap{"password": cipher, "private_key": "", "webhook_url": cipher}
 	if err := EncryptConfigSecrets(cfg); err != nil {
 		t.Fatalf("加密已密文 config 失败: %v", err)
 	}
@@ -66,6 +70,9 @@ func TestEncryptConfigSecretsIdempotent(t *testing.T) {
 	}
 	if cfg["private_key"] != "" {
 		t.Fatalf("空值应原样保留，实际 %q", cfg["private_key"])
+	}
+	if cfg["webhook_url"] != cipher {
+		t.Fatalf("webhook_url 已密文值应原样保留，实际 %q", cfg["webhook_url"])
 	}
 }
 
@@ -94,12 +101,19 @@ func TestDecryptConfigSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("预加密失败: %v", err)
 	}
-	cfg := JSONMap{"password": pwdCipher, "private_key": keyCipher, "host": "10.0.0.1"}
+	hookCipher, err := crypto.Encrypt("https://example.com/hook?key=hook-secret")
+	if err != nil {
+		t.Fatalf("预加密失败: %v", err)
+	}
+	cfg := JSONMap{"password": pwdCipher, "private_key": keyCipher, "webhook_url": hookCipher, "host": "10.0.0.1"}
 	if err := DecryptConfigSecrets(cfg); err != nil {
 		t.Fatalf("解密 config 失败: %v", err)
 	}
 	if cfg["password"] != "s3cret" || cfg["private_key"] != "-----BEGIN KEY-----" {
 		t.Fatalf("解密结果不匹配: password=%v private_key=%v", cfg["password"], cfg["private_key"])
+	}
+	if cfg["webhook_url"] != "https://example.com/hook?key=hook-secret" {
+		t.Fatalf("webhook_url 解密不匹配: %v", cfg["webhook_url"])
 	}
 	if cfg["host"] != "10.0.0.1" {
 		t.Fatalf("非敏感键应原样保留: %v", cfg["host"])

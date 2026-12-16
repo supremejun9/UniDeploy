@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Modal } from 'antd'
 import EnvironmentsPage from './Environments'
@@ -251,3 +251,15 @@ describe('环境页回滚审批开关', () => {
 // 防止未使用导入告警：这些 mock 函数通过 vi.mock 生效
 void deleteEnvironment
 void testEnvironmentConnection
+
+describe('环境列表加载失败错误态', () => {
+  it('接口失败展示错误告警与重试入口，重试后恢复列表', async () => {
+    vi.mocked(listEnvironments).mockRejectedValueOnce(new Error('network down'))
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['environments:view'])
+    renderPage()
+    expect(await screen.findByText('环境列表加载失败')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }))
+    expect(await screen.findByText('dev')).toBeInTheDocument()
+  })
+})

@@ -9,6 +9,7 @@ import (
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
+	"github.com/unideploy/unideploy/pkg/errx"
 )
 
 type PipelineApprovalRepository struct {
@@ -203,7 +204,11 @@ func requireApprovalMembershipTx(tx *gorm.DB, pipelineID string, actor *model.Us
 		}
 		return "", err
 	}
-	if actor.Role != model.RoleAdmin {
+	isAdmin, roleErr := effectiveRoleAllowedTx(tx, actor.ID, model.RoleAdmin)
+	if roleErr != nil {
+		return "", errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", roleErr)
+	}
+	if !isAdmin {
 		// Do not take the app lock: retry and deletion take it before the run lock.
 		var member model.ApplicationMember
 		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Take(&member,

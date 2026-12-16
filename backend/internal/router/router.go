@@ -117,10 +117,19 @@ func DrainAwarePing(ping func(ctx context.Context) error, draining *atomic.Bool)
 func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 	gin.SetMode(cfg.Server.Mode)
 	r := gin.New()
-	// 不信任任何反向代理头（X-Forwarded-For 等）：ClientIP 一律取 TCP 对端地址，
-	// 防止伪造 XFF 绕过登录限流、污染审计日志中的来源 IP。
-	// 部署在负载均衡之后时，应在上层按部署清单配置真实透传，而非放宽此处
-	r.SetTrustedProxies(nil)
+	// 反向代理头信任列表由 TRUSTED_PROXIES（IP/CIDR CSV）显式配置，默认空 =
+	// 不信任任何代理头，ClientIP 取 TCP 对端地址，防伪造 XFF 绕过登录限流或污染审计来源 IP。
+	// 仅当平台部署在 LB/Nginx 之后时配置真实入口地址；配置非法时回退为不信任并告警，
+	// 避免错误配置静默放宽来源校验
+	if len(cfg.Server.TrustedProxies) > 0 {
+		if err := r.SetTrustedProxies(cfg.Server.TrustedProxies); err != nil {
+			logger.L.Error("TRUSTED_PROXIES 配置非法，已回退为不信任任何代理头",
+				zap.Strings("trusted_proxies", cfg.Server.TrustedProxies), zap.Error(err))
+			_ = r.SetTrustedProxies(nil)
+		}
+	} else {
+		_ = r.SetTrustedProxies(nil)
+	}
 	r.Use(
 		middleware.RequestID(),
 		middleware.RequestLogger(),
@@ -243,6 +252,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				settings.PUT("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Update)
 				settings.DELETE("/build-templates/:id", perm.Require(model.PermSettingsManage), h.BuildTemplate.Delete)
 				settings.POST("/build-templates/:id/preview", perm.Require(model.PermSettingsManage), h.BuildTemplate.Preview)
+				settings.GET("/build-templates/:id/versions", perm.Require(model.PermSettingsManage), h.BuildTemplate.ListVersions)
 			}
 		}
 

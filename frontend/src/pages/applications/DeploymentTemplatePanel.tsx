@@ -11,7 +11,7 @@ import type { ApplicationValues } from '../../api/applications'
 import type { Application } from '../../types/application'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
-import { hasPerm, PERM } from '../../auth/permissions'
+import { hasPerm, isAdminUser, PERM } from '../../auth/permissions'
 
 export default function DeploymentTemplatePanel({
   app,
@@ -45,12 +45,12 @@ export default function DeploymentTemplatePanel({
   const members = useQuery({
     queryKey: ['application-members', app.id, user?.id],
     queryFn: () => listApplicationMembers(app.id),
-    enabled: valid && user?.role !== 'admin',
+    enabled: valid && !isAdminUser(user),
   })
   const permitted =
     hasPerm(user, permissions, PERM.ApplicationsEdit) &&
     hasPerm(user, permissions, PERM.DeploymentsCreate) &&
-    (user?.role === 'admin' ||
+    (isAdminUser(user) ||
       members.data?.some((m) => m.user_id === user?.id && m.role === 'owner'))
   useEffect(() => {
     if (

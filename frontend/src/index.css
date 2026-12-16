@@ -2313,6 +2313,19 @@ html[data-density='comfortable'] body {
   white-space: nowrap;
 }
 
+.ud-dag-config-pill.is-incomplete {
+  border-color: color-mix(in srgb, var(--ud-warning) 32%, transparent);
+  background: color-mix(in srgb, var(--ud-warning) 10%, var(--ud-glass-bg));
+  color: var(--ud-warning);
+}
+
+.ud-dag-config-issues {
+  margin: 0;
+  padding-inline-start: 16px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .ud-dag-hintbox {
   margin-block: 12px 14px;
   padding: 9px 10px;

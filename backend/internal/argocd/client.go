@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unideploy/unideploy/internal/netguard"
 	"io"
 	"maps"
 	"net/http"
@@ -87,7 +88,7 @@ func NewClient(baseURL string, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		token:   token,
-		http:    &http.Client{Timeout: 15 * time.Second},
+		http:    netguard.NewInfraClient(15 * time.Second),
 	}
 }
 

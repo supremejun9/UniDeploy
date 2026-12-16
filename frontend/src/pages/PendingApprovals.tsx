@@ -8,6 +8,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Descriptions,
   Drawer,
@@ -402,7 +403,7 @@ export default function PendingApprovalsPage() {
   const canApprove = hasPerm(user, permissions, PERM.ApprovalsApprove)
   const canReject = hasPerm(user, permissions, PERM.ApprovalsReject)
 
-  const { data, isFetching, refetch } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['approvals', tab],
     queryFn: () => listDeployments({ status: TAB_STATUS[tab], page: 1, page_size: 50 }),
     refetchInterval: tab === 'pending' ? 60000 : false, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
@@ -460,7 +461,19 @@ export default function PendingApprovalsPage() {
               : TAB_LABEL[key],
           }))}
         />
-        {items.length === 0 && !isFetching ? (
+        {isError ? (
+          <Alert
+            type="error"
+            showIcon
+            message="审批列表加载失败"
+            description={extractErrorMessage(error)}
+            action={
+              <Button size="small" onClick={() => void refetch()}>
+                重试
+              </Button>
+            }
+          />
+        ) : items.length === 0 && !isFetching ? (
           tab === 'pending' ? (
             <EmptyState
               description="当前没有待审批的申请，去【部署控制台】发起一个？"

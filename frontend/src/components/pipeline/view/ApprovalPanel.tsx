@@ -6,6 +6,7 @@ import { Button, Input, Space, Statistic, Tag, Typography, message } from 'antd'
 import { approveNodeApproval, getNodeApproval, rejectNodeApproval } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
 import { useAuthStore } from '../../../stores/authStore'
+import { PERM, hasPerm } from '../../../auth/permissions'
 
 interface ApprovalPanelProps {
   runId: string
@@ -30,8 +31,9 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }:
   const [draft, setDraft] = useState<{ key: string; comment: string }>()
   const [acting, setActing] = useState(false)
   const inFlight = useRef(false)
-  // 审批权限：当前用户名命中审批人列表，或其角色命中（approvers 可能含角色名）
+  // 审批权限：当前用户名/角色命中审批人列表（approvers 可能含角色名），且具备对应审批权限键
   const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
 
   const approvalQuery = useQuery({
     queryKey: ['pipeline-node-approval', runId, nodeRunId],
@@ -48,13 +50,18 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }:
   const tag = APPROVAL_STATUS_TAG[approval.status] ?? APPROVAL_STATUS_TAG.pending
   const pending = approval.status === 'pending'
   const validAttempt = Number.isInteger(approval.attempt) && approval.attempt >= 0
-  const canOperate =
+  const isApprover =
     !!user && (approval.approvers.includes(user.username) || approval.approvers.includes(user.role))
+  const canApprove = isApprover && hasPerm(user, permissions, PERM.ApprovalsApprove)
+  const canReject = isApprover && hasPerm(user, permissions, PERM.ApprovalsReject)
+  const canOperate = canApprove || canReject
   const scope = `${runId}:${nodeRunId}:${approval.attempt}`
   const comment = draft?.key === scope ? draft.comment : ''
 
   const decide = async (action: 'approve' | 'reject') => {
     if (inFlight.current || !awaiting || !pending || !canOperate || !validAttempt || approvalQuery.isError) return
+    if (action === 'approve' && !canApprove) return
+    if (action === 'reject' && !canReject) return
     if (action === 'reject' && !comment.trim()) {
       message.warning('拒绝时必须填写原因')
       return
@@ -126,9 +133,14 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }:
           {approval.approved_by ? `（${approval.approved_by}）` : approval.rejected_by ? `（${approval.rejected_by}）` : ''}
         </Typography.Text>
       )}
-      {pending && !canOperate && (
+      {pending && !isApprover && (
         <Typography.Text type="secondary" data-testid="approval-forbidden" style={{ fontSize: 12 }}>
           当前用户不在审批人列表，无法操作
+        </Typography.Text>
+      )}
+      {pending && isApprover && !canOperate && (
+        <Typography.Text type="secondary" data-testid="approval-forbidden" style={{ fontSize: 12 }}>
+          当前账号无审批权限（approvals:approve / approvals:reject）
         </Typography.Text>
       )}
       {awaiting && (approvalQuery.isError || !validAttempt) && (
@@ -145,26 +157,30 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }:
             onChange={(e) => setDraft({ key: scope, comment: e.target.value })}
           />
           <Space>
-            <Button
-              data-testid="approval-approve"
-              size="small"
-              type="primary"
-              icon={<CheckOutlined />}
-              loading={acting}
-              onClick={() => void decide('approve')}
-            >
-              通过
-            </Button>
-            <Button
-              data-testid="approval-reject"
-              size="small"
-              danger
-              icon={<CloseOutlined />}
-              loading={acting}
-              onClick={() => void decide('reject')}
-            >
-              拒绝
-            </Button>
+            {canApprove && (
+              <Button
+                data-testid="approval-approve"
+                size="small"
+                type="primary"
+                icon={<CheckOutlined />}
+                loading={acting}
+                onClick={() => void decide('approve')}
+              >
+                通过
+              </Button>
+            )}
+            {canReject && (
+              <Button
+                data-testid="approval-reject"
+                size="small"
+                danger
+                icon={<CloseOutlined />}
+                loading={acting}
+                onClick={() => void decide('reject')}
+              >
+                拒绝
+              </Button>
+            )}
           </Space>
         </>
       )}

@@ -17,7 +17,7 @@ type TerminalStatus = 'connecting' | 'connected' | 'reconnecting' | 'failed' | '
 
 // 心跳巡检周期：每 15 秒检查一次链路活跃度
 const HEARTBEAT_INTERVAL_MS = 15_000
-// 距最近一次 pong/消息超过 90 秒即判定链路假死（后端每 30 秒发一次 Ping）
+// 距最近一次应用层 pong/输出超过 90 秒即判定链路假死（浏览器不暴露协议层 Pong，靠应用层 ping/pong 探活）
 const IDLE_TIMEOUT_MS = 90_000
 // 重连退避：初始 1 秒，指数翻倍，上限 30 秒
 const RECONNECT_BASE_MS = 1_000
@@ -28,8 +28,8 @@ const MAX_RECONNECT_ATTEMPTS = 10
 /**
  * Pod 交互式终端（xterm.js + WebSocket exec）：
  * - 二进制帧：终端输入/输出
- * - 文本帧：{"type":"resize","cols":N,"rows":N}
- * - 心跳保活：监听 Pong 帧并巡检活跃时间，链路假死时按指数退避自动重连
+ * - 文本帧：{"type":"resize","cols":N,"rows":N}；{"type":"ping"}/{"type":"pong"} 应用层探活
+ * - 心跳保活：每 15 秒发 ping，收到 pong/输出刷新活跃时间，假死时按指数退避自动重连
  */
 export default function PodTerminalModal({ applicationId, pod, onClose }: PodTerminalModalProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -110,7 +110,6 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
       currentWs.onmessage = null
       currentWs.onerror = null
       currentWs.onclose = null
-      currentWs.removeEventListener('pong', markActive)
       try {
         currentWs.close()
       } catch {
@@ -171,8 +170,6 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
       currentWs = ws
       wsRef.current = ws
       markActive()
-      // 浏览器规范不向脚本暴露 Pong 事件；部分运行时（如 Node 'ws'）会派发 'pong'，尽力监听
-      ws.addEventListener('pong', markActive)
 
       ws.onopen = () => {
         // 重连成功：重置退避与计数
@@ -180,7 +177,7 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
         backoffMsRef.current = RECONNECT_BASE_MS
         setReconnectAttempt(0)
         setStatus('connected')
-        term.clear()
+        // 重连不清屏：保留断线前滚动缓冲，便于对照上下文
         term.focus()
         // 同步初始终端尺寸到远端 PTY
         try {
@@ -191,9 +188,16 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
         ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
       }
       ws.onmessage = (event) => {
-        // 有数据流动说明链路活着
+        // 有数据流动（含应用层 pong）说明链路活着
         markActive()
         if (typeof event.data === 'string') {
+          // 应用层 pong 是控制帧，不写入终端；其余文本按终端输出渲染
+          try {
+            const ctrl = JSON.parse(event.data) as { type?: string }
+            if (ctrl && ctrl.type === 'pong') return
+          } catch {
+            // 非 JSON 文本照常输出
+          }
           term.write(event.data)
           return
         }
@@ -217,22 +221,29 @@ export default function PodTerminalModal({ applicationId, pod, onClose }: PodTer
       }
     }
 
-    // 心跳巡检：超过 IDLE_TIMEOUT_MS 未收到 pong/消息即主动关闭并重连
+    // 心跳巡检：每 15 秒发应用层 ping；超过 IDLE_TIMEOUT_MS 未收到 pong/输出即主动关闭并重连
     heartbeatTimerRef.current = setInterval(() => {
-      const idleMs = Date.now() - lastActiveAtRef.current
-      if (idleMs <= IDLE_TIMEOUT_MS) return
       const ws = currentWs
-      if (!ws) return
-      term.writeln('\r\n\x1b[33m超过 90 秒未收到链路响应，判定连接假死，正在重建…\x1b[0m')
-      // 摘掉 onclose 避免 close 事件与这里的显式重连重复调度
-      ws.onclose = null
-      try {
-        ws.close()
-      } catch {
-        // ignore
+      if (!ws || ws.readyState !== WebSocket.OPEN) return
+      const idleMs = Date.now() - lastActiveAtRef.current
+      if (idleMs > IDLE_TIMEOUT_MS) {
+        term.writeln('\r\n\x1b[33m超过 90 秒未收到链路响应，判定连接假死，正在重建…\x1b[0m')
+        // 摘掉 onclose 避免 close 事件与这里的显式重连重复调度
+        ws.onclose = null
+        try {
+          ws.close()
+        } catch {
+          // ignore
+        }
+        teardownSocket()
+        scheduleReconnect()
+        return
       }
-      teardownSocket()
-      scheduleReconnect()
+      try {
+        ws.send(JSON.stringify({ type: 'ping' }))
+      } catch {
+        // 发送失败交由 onclose 触发重连
+      }
     }, HEARTBEAT_INTERVAL_MS)
 
     connect()

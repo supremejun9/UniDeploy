@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"sigs.k8s.io/yaml"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/yaml"
 
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
@@ -53,10 +53,10 @@ type DriftBackfillPreview struct {
 	// PlatformAppID 平台应用 ID：no_change 状态前端据此跳转应用详情配置免管字段
 	PlatformAppID string `json:"platform_app_id,omitempty"`
 	Environment   string `json:"environment"`
-	Namespace   string `json:"namespace,omitempty"`
-	RepoURL     string `json:"repo_url,omitempty"`
-	Branch      string `json:"branch,omitempty"`
-	ValuesPath  string `json:"values_path,omitempty"`
+	Namespace     string `json:"namespace,omitempty"`
+	RepoURL       string `json:"repo_url,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	ValuesPath    string `json:"values_path,omitempty"`
 	// CurrentContent 仓库当前 values；TargetContent 以集群 live 反推的目标 values
 	CurrentContent string `json:"current_content,omitempty"`
 	TargetContent  string `json:"target_content,omitempty"`
@@ -311,12 +311,12 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 		return "", err
 	}
 	defer release()
-	releaseRepo, err := lockGitOpsRepo(ctx, s.gitOpsLocker, plan.t.binding.RepoURL)
+	lockCtx, releaseRepo, err := lockGitOpsRepo(ctx, s.gitOpsLocker, plan.t.binding.RepoURL)
 	if err != nil {
 		return "", err
 	}
 	defer releaseRepo()
-	opCtx, cancel := context.WithTimeout(ctx, gitops.DefaultLockBudget)
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
 	if _, err := plan.t.client.GetBranch(opCtx, plan.t.project, plan.t.binding.Revision); err != nil {
 		return "", valuesGitError(err)

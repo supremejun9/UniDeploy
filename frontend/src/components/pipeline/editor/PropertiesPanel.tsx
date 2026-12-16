@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { SettingOutlined } from '@ant-design/icons'
-import { Button, Collapse, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
+import { Alert, Button, Collapse, Form, Input, InputNumber, Select, Spin, Switch, Tag, message } from 'antd'
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
 import { listBaseImageOptions } from '../../../api/settings'
 import { extractErrorMessage } from '../../../api/client'
 import GitRefSelect from './GitRefSelect'
+import { nodeConfigErrors, sshFieldErrors } from './nodeValidation'
 import type { Stage } from './stageModel'
 import type { DagFlowNode, DagNodeData } from './types'
 
@@ -31,30 +32,6 @@ interface PropertiesPanelProps {
 
 /** 审批人候选中的可选项角色（与平台内置角色一致，value 即角色名） */
 const APPROVER_ROLE_OPTIONS = ['admin', 'ops', 'developer']
-
-// 与后端 executors/ssh_deploy.go 白名单同源，前端先拦一道减少无效提交
-const SSH_HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
-const SSH_USER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/
-
-/** ssh_deploy 字段即时校验：返回 { 字段名: 错误文案 }，无错误为空对象（端口可缺省默认 22） */
-function sshFieldErrors(config: Record<string, unknown>): Record<string, string> {  const strOf = (key: string): string => {
-    const v = config[key]
-    return typeof v === 'string' ? v : ''
-  }
-  const errors: Record<string, string> = {}
-  if (!strOf('host')) errors.host = '请输入主机'
-  else if (!SSH_HOST_RE.test(strOf('host'))) errors.host = '主机需为合法域名或 IPv4'
-  const port = strOf('port')
-  if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) errors.port = '端口需为 1-65535 的数字'
-  if (!strOf('username')) errors.username = '请输入用户名'
-  else if (!SSH_USER_RE.test(strOf('username'))) errors.username = '用户名仅允许字母、数字与 . _ -'
-  if ((strOf('auth_type') || 'password') === 'password') {
-    if (!strOf('password')) errors.password = '请输入密码'
-  } else if (!strOf('private_key')) {
-    errors.private_key = '请输入私钥内容'
-  }
-  return errors
-}
 
 /** 表单分区标题：11px 三级文本 + 底部细分隔线，把长表单切成「基础信息/节点参数/高级」区块 */
 function SectionTitle({ children }: { children: React.ReactNode }) {
@@ -119,6 +96,7 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     const v = config[key]
     return typeof v === 'string' ? v : ''
   }
+  const maskedWebhook = str('webhook_url') === '******'
   const setConfig = (key: string, value: unknown) =>
     onChange({ config: { ...config, [key]: value } })
   // 通知变体：Webhook/消息内容变更时同步合成执行脚本（后端 ShellExecutor 只认 config.script）
@@ -129,6 +107,13 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
       config: { ...config, webhook_url, message, script: buildNotifyScript(webhook_url, message) },
     })
   }
+  // 写死目标写回前也按写死值参与校验，避免加载瞬间误报缺目标
+  const effectiveConfig = {
+    ...config,
+    ...(fixedAppName ? { app_name: fixedAppName } : {}),
+    ...(fixedEnvName ? { env_name: fixedEnvName } : {}),
+  }
+  const configIssues = nodeConfigErrors(selected.data.nodeType, effectiveConfig)
   const sshErrors = selected.data.nodeType === 'ssh_deploy' ? sshFieldErrors(config) : {}
   const sshItemProps = (key: string) =>
     sshTouched[key] && sshErrors[key]
@@ -153,8 +138,29 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
           <h3>{selected.data.nodeName}</h3>
           <span>{meta.label}</span>
         </div>
-        <span className="ud-dag-config-pill">已配置</span>
+        <span
+          className={`ud-dag-config-pill${configIssues.length > 0 ? ' is-incomplete' : ''}`}
+          data-testid="prop-config-pill"
+        >
+          {configIssues.length > 0 ? `待完善 ${configIssues.length} 项` : '已配置'}
+        </span>
       </div>
+      {configIssues.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          data-testid="prop-config-issues"
+          style={{ marginBottom: 12 }}
+          message="节点配置待完善"
+          description={
+            <ul className="ud-dag-config-issues">
+              {configIssues.map((issue) => (
+                <li key={`${issue.field}-${issue.message}`}>{`${issue.label}：${issue.message}`}</li>
+              ))}
+            </ul>
+          }
+        />
+      )}
       <Form layout="vertical" size="small" component={false}>
         <SectionTitle>基础信息</SectionTitle>
         {onRename && (
@@ -222,6 +228,10 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 onClick={async () => {
                   if (!str('webhook_url') || !str('message')) {
                     message.warning('请先填写 Webhook URL 与消息内容')
+                    return
+                  }
+                  if (maskedWebhook) {
+                    message.warning('已保存的 Webhook URL 已脱敏，请重新填写后再测试')
                     return
                   }
                   setTesting(true)

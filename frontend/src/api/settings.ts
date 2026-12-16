@@ -19,6 +19,7 @@ import type {
   BuildTemplateOption,
   BuildTemplateParam,
   BuildTemplatePreview,
+  BuildTemplateVersion,
 } from '../types/setting'
 import type { Role } from '../types/role'
 
@@ -440,5 +441,13 @@ export async function listBuildTemplateOptions(): Promise<BuildTemplateOption[]>
     ApiEnvelope<BuildTemplateOption[]>,
     ApiEnvelope<BuildTemplateOption[]>
   >('/v1/settings/build-template-options')
+  return res.data
+}
+
+export async function listBuildTemplateVersions(id: string): Promise<BuildTemplateVersion[]> {
+  const res = await client.get<
+    ApiEnvelope<BuildTemplateVersion[]>,
+    ApiEnvelope<BuildTemplateVersion[]>
+  >(`/v1/settings/build-templates/${id}/versions`)
   return res.data
 }

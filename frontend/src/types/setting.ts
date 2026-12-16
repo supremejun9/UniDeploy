@@ -139,6 +139,26 @@ export interface BuildTemplate {
   updated_at: string
 }
 
+/** 模板版本快照选项：按钉住版本渲染参数 schema 用 */
+export interface BuildTemplateVersionOption {
+  version: number
+  params_schema: BuildTemplateParam[] | null
+  remarks?: string
+  created_at?: string
+}
+
+/** 模板版本不可变快照（版本历史） */
+export interface BuildTemplateVersion {
+  id: string
+  template_id: string
+  version: number
+  params_schema: BuildTemplateParam[] | null
+  content: string
+  remarks?: string
+  created_by?: string
+  created_at: string
+}
+
 /** 应用表单模板下拉选项：含参数 schema 供动态参数表单，不含正文 */
 export interface BuildTemplateOption {
   id: string
@@ -147,6 +167,8 @@ export interface BuildTemplateOption {
   version: number
   is_builtin: boolean
   params_schema: BuildTemplateParam[] | null
+  /** 各历史版本参数 schema（新版本在前），按钉住版本渲染参数表单 */
+  versions?: BuildTemplateVersionOption[]
 }
 
 /** 模板试渲染预览：正文 + 将注入的 build-arg 键值 */

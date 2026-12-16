@@ -11,6 +11,7 @@ import PipelineRunView, {
 } from './PipelineRunView'
 import { cancelPipelineRun, getPipelineRunNodes, getPipelineRunStatus, retryPipelineRun } from '../../../api/pipelines'
 import { subscribeEvents } from '../../../api/sse'
+import { useAuthStore } from '../../../stores/authStore'
 import type { PipelineRun, PipelineRunNodeView } from '../../../types/pipeline'
 
 vi.mock('../../../api/pipelines', async (original) => ({
@@ -81,6 +82,10 @@ const runRow = (status: string) =>
 beforeEach(() => {
   vi.clearAllMocks()
   sseListeners.length = 0
+  useAuthStore.getState().setAuth(
+    { id: 'u1', username: 'owner', email: '', role: 'developer' },
+    ['pipelines:view', 'pipelines:trigger', 'pipelines:configure'],
+  )
   vi.mocked(getPipelineRunStatus).mockResolvedValue(runRow('running'))
   vi.mocked(cancelPipelineRun).mockResolvedValue(undefined)
   vi.mocked(retryPipelineRun).mockResolvedValue(runRow('running'))
@@ -377,6 +382,18 @@ describe('PipelineRunView 泳道只读画布（组件级）', () => {
     show()
     await screen.findAllByTestId('dag-run-node')
     expect(screen.queryByTestId('run-commit')).toBeNull()
+  })
+})
+
+describe('PipelineRunView 操作按钮权限对齐', () => {
+  it('仅有 pipelines:view 权限时不渲染取消/重试/查看编排入口', async () => {
+    vi.mocked(getPipelineRunNodes).mockResolvedValue([view({ status: 'running' })])
+    useAuthStore.getState().setAuth({ id: 'u1', username: 'viewer', email: '', role: 'developer' }, ['pipelines:view'])
+    const onOpenEditor = vi.fn()
+    show({ onOpenEditor })
+    await screen.findByTestId('stage-title-默认阶段')
+    expect(screen.queryByTestId('run-cancel')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('open-editor')).not.toBeInTheDocument()
   })
 })
 

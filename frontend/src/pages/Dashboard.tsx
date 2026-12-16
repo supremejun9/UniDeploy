@@ -135,6 +135,7 @@ export default function DashboardPage() {
   const [backfillCommitting, setBackfillCommitting] = useState(false)
   const canBackfill =
     driftEnabled && hasPerm(user, permissions, PERM.ApplicationsEdit) && hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   const openBackfillPreview = async (item: DriftItem) => {
     setBackfillLoading(true)
@@ -235,7 +236,11 @@ export default function DashboardPage() {
             >
               刷新
             </Button>
-            <Button type="primary" onClick={() => navigate('/deployments')}>+ 新建部署</Button>
+            {canDeploy && (
+              <Button type="primary" onClick={() => navigate('/deployments')}>
+                + 新建部署
+              </Button>
+            )}
           </div>
         }
       />
@@ -1283,7 +1288,7 @@ function EnvMatrix({
           </div>
         )
       })}
-      <div className="ud-envmat-foot">成功率口径：近 24 小时部署，无部署显示 —</div>
+      <div className="ud-envmat-foot">成功率口径：近 24 小时终态部署（成功 /(成功+失败+回滚+中止)），无样本显示 —</div>
     </div>
   )
 }

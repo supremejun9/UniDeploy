@@ -19,6 +19,7 @@ import (
 	"github.com/unideploy/unideploy/internal/native"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
+	"github.com/unideploy/unideploy/pkg/redact"
 	"github.com/unideploy/unideploy/pkg/response"
 	"github.com/unideploy/unideploy/pkg/safego"
 )
@@ -35,12 +36,13 @@ const (
 )
 
 // nodeContainers 节点类型 → K8s Job 容器跟随顺序（日志顺序 = 构建顺序）。
-// 返回 nil 表示该类型无 K8s 日志流（如 argocd_deploy 走部署记录链路）
+// git_clone 与 ssh_deploy 同为单容器 Job（主容器 main），此前漏配导致
+// 两类节点在 WS 上被误判为无日志流（ws_unsupported 降级轮询）
 func nodeContainers(nodeType string) []string {
 	switch nodeType {
 	case model.NodeTypeBuildKit:
 		return []string{logSourceGit, logSourceBuildkit}
-	case model.NodeTypeShell:
+	case model.NodeTypeShell, model.NodeTypeGitClone, model.NodeTypeSSHDeploy:
 		return []string{logSourceMain}
 	}
 	return nil
@@ -324,14 +326,15 @@ func (h *PipelineHandler) followContainer(conn *websocket.Conn, ctx context.Cont
 }
 
 // drainContainerLog 排空单容器日志流；中断仅记日志——单容器流故障不应切断
-// 整体推送，交给终态轮询收敛
+// 整体推送，交给终态轮询收敛。每行先脱敏：容器原始 stdout 不经执行器
+// WriteLog 通道，凭据过滤必须在此补齐（与落库快照同口径）
 func (h *PipelineHandler) drainContainerLog(conn *websocket.Conn, ctx context.Context, container string, stream io.ReadCloser) bool {
 	defer stream.Close()
 	reader := bufio.NewReader(stream)
 	for {
 		line, rerr := reader.ReadString('\n')
 		if line != "" {
-			if !h.writeFrame(conn, wsFrame{Type: "log", Container: container, Content: strings.TrimSuffix(line, "\n")}) {
+			if !h.writeFrame(conn, wsFrame{Type: "log", Container: container, Content: redact.Line(strings.TrimSuffix(line, "\n"))}) {
 				return false // 客户端断开
 			}
 		}

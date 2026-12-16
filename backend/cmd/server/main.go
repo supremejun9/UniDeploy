@@ -135,8 +135,8 @@ func main() {
 		cfg.Registry.DockerHubUsername,
 		cfg.Registry.DockerHubToken,
 	)
-	// SSRF 端点白名单开关：默认放行（内网自建 Harbor 是预期部署形态），
-	// 公网部署可经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=0 收紧
+	// SSRF 端点白名单开关：release 模式默认拒绝内网/回环仓库端点（防云元数据等 SSRF），
+	// 内网自建 Harbor 部署经 REGISTRY_ALLOW_PRIVATE_ENDPOINTS=1 显式放行
 	registry.SetAllowPrivateEndpoints(cfg.Registry.AllowPrivateEndpoints)
 	// 出站 Webhook SSRF 防护无开发模式放行：确需通知内网目标时经
 	// OUTBOUND_WEBHOOK_ALLOWLIST 显式放行（非法条目拒绝启动）
@@ -144,9 +144,11 @@ func main() {
 		logger.L.Fatal("出站 Webhook allowlist 配置非法", zap.Error(err))
 	}
 	authSvc := service.NewAuthService(cfg, userRepo, jwtMgr)
+	authSvc.SetRoleRepository(roleRepo)
 	// 个人 API Token（R21）：认证中间件查表路径 + 个人 CRUD；创建/删除/首次使用入审计
 	tokenSvc := service.NewTokenService(repository.NewAPITokenRepository(db), userRepo)
 	tokenSvc.SetAudit(auditOutboxRepo)
+	tokenSvc.SetRoleRepository(roleRepo)
 	// 应用成员归属（R01）：创建者自动写 owner；非 admin 用户对应用的可见/可操作按归属过滤
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
@@ -593,6 +595,10 @@ func main() {
 	sseHandler := handler.NewSSEHandler(sseHub, memberSvc, handler.NewPlatformEventReplayer(eventRepo))
 	sseHandler.SetDrainContext(sseCtx)
 
+	// 鉴权用户回查器附带有效角色解析：多角色用户的 admin/ops 判定按并集生效
+	tokenValidator := service.NewTokenValidator(userRepo)
+	tokenValidator.SetRoleRepository(roleRepo)
+
 	engine := router.New(cfg, router.Handlers{
 		Auth:             authHandler,
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
@@ -623,7 +629,7 @@ func main() {
 		Permission:       permSvc,
 		WSTickets:        wsTickets,
 		Sessions:         sessionStore,
-		TokenUser:        service.NewTokenValidator(userRepo),
+		TokenUser:        tokenValidator,
 		TokenAuth:        tokenSvc,
 		DBPing:           router.DrainAwarePing(sqlDB.PingContext, &shuttingDown),
 	}, jwtMgr)
@@ -757,5 +763,5 @@ type workspaceReleaser struct {
 }
 
 func (r workspaceReleaser) ReleaseWorkspace(ctx context.Context, runID uuid.UUID) error {
-	return r.store.DeleteObject(ctx, pipeline.WorkspaceObjectKey(runID))
+	return r.store.DeletePrefix(ctx, pipeline.WorkspaceRunPrefix(runID))
 }
