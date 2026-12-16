@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
-	"strings"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -20,14 +21,14 @@ import (
 // 飞书签名、企微 Markdown）——本服务在中间转换，全部环境变量可选：
 // 未配置的渠道静默跳过，全空时退化为日志接收端（机制演练用）。
 //
-//   ALERTGW_LISTEN                  监听地址（默认 :8080）
-//   ALERTGW_SHARED_TOKEN            端点共享令牌（可选）：配置后请求必须带
-//                                   X-AlertGW-Token 头，未配置时保持网络隔离即裸跑
-//   ALERTGW_WECOM_WEBHOOK           企业微信群机器人 webhook
-//   ALERTGW_DINGTALK_WEBHOOK        钉钉群机器人 webhook
-//   ALERTGW_DINGTALK_SECRET         钉钉加签密钥（安全设置选「加签」时）
-//   ALERTGW_FEISHU_WEBHOOK          飞书群机器人 webhook
-//   ALERTGW_FEISHU_SECRET           飞书签名校验密钥（开启签名校验时）
+//	ALERTGW_LISTEN                  监听地址（默认 :8080）
+//	ALERTGW_SHARED_TOKEN            端点共享令牌（可选）：配置后请求必须带
+//	                                X-AlertGW-Token 头，未配置时保持网络隔离即裸跑
+//	ALERTGW_WECOM_WEBHOOK           企业微信群机器人 webhook
+//	ALERTGW_DINGTALK_WEBHOOK        钉钉群机器人 webhook
+//	ALERTGW_DINGTALK_SECRET         钉钉加签密钥（安全设置选「加签」时）
+//	ALERTGW_FEISHU_WEBHOOK          飞书群机器人 webhook
+//	ALERTGW_FEISHU_SECRET           飞书签名校验密钥（开启签名校验时）
 type config struct {
 	listen string
 	token  string
@@ -68,16 +69,23 @@ func main() {
 		}
 	}
 	log.Printf("alertgw 启动 listen=%s 渠道=%d 鉴权=%t（全空=日志接收端）", cfg.listen, channels, cfg.token != "")
+	if channels > 0 && cfg.token == "" {
+		log.Printf("警告: 已配置投递渠道但 ALERTGW_SHARED_TOKEN 为空，/alertmanager 端点无鉴权；生产请配置共享令牌")
+	}
+	if err := http.ListenAndServe(cfg.listen, newMux(cfg)); err != nil {
+		log.Fatal(err)
+	}
+}
 
+// newMux 装配 HTTP 路由：抽成函数便于单测直接覆盖鉴权与投递失败回 503
+func newMux(cfg config) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/alertmanager", func(w http.ResponseWriter, r *http.Request) {
-		if cfg.token != "" &&
-			r.Header.Get("X-AlertGW-Token") != cfg.token &&
-			r.URL.Query().Get("token") != cfg.token {
+		if !authorized(r, cfg.token) {
 			// 请求头与 URL query 均可携带：Alertmanager webhook_configs 设自定义头
 			// 需较新版本，URL 直接拼 ?token= 兼容所有版本（日志经 maskWebhook 脱敏）
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -121,9 +129,20 @@ func main() {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	if err := http.ListenAndServe(cfg.listen, mux); err != nil {
-		log.Fatal(err)
+	return mux
+}
+
+// authorized 端点共享令牌校验：未配置令牌（本地日志接收端/网络隔离）放行；
+// 配置后须在 X-AlertGW-Token 头或 token query 携带，常量时间比较防时序侧信道
+func authorized(r *http.Request, token string) bool {
+	if token == "" {
+		return true
 	}
+	got := r.Header.Get("X-AlertGW-Token")
+	if got == "" {
+		got = r.URL.Query().Get("token")
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 }
 
 func envOr(k, d string) string {
@@ -245,12 +264,17 @@ func sendFeishu(client *http.Client, webhook, secret, text string) bool {
 	return postJSON(client, webhook, body)
 }
 
-// maskWebhook 日志只留主机路径形态，不回显 query（钉钉/企微/飞书 webhook 含 token）
-func maskWebhook(url string) string {
-	for i := 0; i < len(url); i++ {
-		if url[i] == '?' {
-			return url[:i] + "?***"
-		}
+// maskWebhook 日志脱敏：query 一律截断（钉钉/企微 access_token、签名参数），
+// 飞书 webhook 的 token 位于路径 /open-apis/bot/v2/hook/<token>，路径尾段同样打码
+func maskWebhook(raw string) string {
+	base := raw
+	suffix := ""
+	if i := strings.Index(base, "?"); i >= 0 {
+		base = base[:i]
+		suffix = "?***"
 	}
-	return url
+	if i := strings.Index(base, "/hook/"); i >= 0 {
+		base = base[:i+len("/hook/")] + "***"
+	}
+	return base + suffix
 }

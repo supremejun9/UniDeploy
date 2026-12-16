@@ -154,6 +154,8 @@ services:
       DB_AUTO_MIGRATE: "false"
       DB_MIGRATE_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      # 可信反向代理 IP/CIDR CSV（默认空 = 不信任代理头）；仅在 LB/Nginx 之后部署时配置
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       REDIS_ADDR: redis:6379 # 多副本必配：票据/限流/GitOps 分布式锁共享存储；置空则退回单副本内存模式（GitOps 并发锁仅单副本安全）
       # 与 redis 服务 requirepass 同源，两侧须一致（dev 缺省 unideploy-redis-dev，生产改 .env）
       REDIS_PASSWORD: ${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}
