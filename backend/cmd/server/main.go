@@ -216,6 +216,7 @@ func main() {
 		}
 	}
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+	artifactSvc.SetMemberGate(memberSvc)
 
 	// R13 制品用量导出（leader-only，见 leader_tasks.go）的统计入口：
 	// 按后端分派（local 目录扫描 / s3 桶聚合）；制品存储不可用时为 nil，导出任务跳过

@@ -20,6 +20,9 @@ type DeploymentListFilter struct {
 	ApplicationID string
 	EnvironmentID string
 	Status        string
+	// ApprovalStatus 按关联审批单状态筛选（pending/approved/rejected/expired）：
+	// 部署审批通过后会立即流转 pending→running→success，不能仅靠 deployment_records.status='approved' 查询已通过历史
+	ApprovalStatus string
 	// Search 模糊匹配操作人/镜像 Tag/目标 revision/说明（部署历史工具栏搜索框）
 	Search    string
 	StartTime *time.Time
@@ -129,6 +132,14 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
 	}
+	if filter.ApprovalStatus != "" {
+		query = query.Where(
+			"EXISTS (SELECT 1 FROM deployment_approvals da_filter "+
+				"WHERE da_filter.deployment_id = deployment_records.id "+
+				"AND da_filter.status = ? AND da_filter.deleted_at IS NULL)",
+			filter.ApprovalStatus,
+		)
+	}
 	if filter.Search != "" {
 		like := "%" + filter.Search + "%"
 		query = query.Where(
@@ -162,12 +173,23 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 			}
 		}
 		if len(approverChecks) > 0 {
-			memberClause = "(" + memberClause + " OR (deployment_records.status = ? AND EXISTS (" +
-				"SELECT 1 FROM deployment_approvals da WHERE da.deployment_id = deployment_records.id " +
-				"AND da.status = ? AND da.deleted_at IS NULL " +
-				"AND (" + strings.Join(approverChecks, " OR ") + "))))"
-			args = append(args, model.DeploymentStatusPendingApproval, model.ApprovalStatusPending)
-			args = append(args, approverArgs...)
+			if filter.ApprovalStatus != "" && filter.ApprovalStatus != model.ApprovalStatusPending {
+				// 审批历史页（已通过/已拒绝/已过期）：非成员审批人也可回看自己参与或被指派的审批单
+				memberClause = "(" + memberClause + " OR EXISTS (" +
+					"SELECT 1 FROM deployment_approvals da WHERE da.deployment_id = deployment_records.id " +
+					"AND da.status = ? AND da.deleted_at IS NULL " +
+					"AND (" + strings.Join(approverChecks, " OR ") + " OR da.approved_by = ? OR da.rejected_by = ?)))"
+				args = append(args, filter.ApprovalStatus)
+				args = append(args, approverArgs...)
+				args = append(args, filter.ApproverUsername, filter.ApproverUsername)
+			} else {
+				memberClause = "(" + memberClause + " OR (deployment_records.status = ? AND EXISTS (" +
+					"SELECT 1 FROM deployment_approvals da WHERE da.deployment_id = deployment_records.id " +
+					"AND da.status = ? AND da.deleted_at IS NULL " +
+					"AND (" + strings.Join(approverChecks, " OR ") + "))))"
+				args = append(args, model.DeploymentStatusPendingApproval, model.ApprovalStatusPending)
+				args = append(args, approverArgs...)
+			}
 		}
 		query = query.Where(memberClause, args...)
 	}

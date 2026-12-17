@@ -61,9 +61,10 @@ type DeploymentService struct {
 	graduator TakeoverGraduator
 	// inflight 全局执行信号量（批次 3.5）：并发执行上限，超出的受理记录在后台链
 	// 排队等待槽位；进程级实现（单副本语义，多副本全局上限需 Redis 分布式信号量，
-	// 见 spec 风险对策）。nil = 不限流（未装配/显式置 0）；容量可运行期热调整
-	// （平台设置保存），调整不抢占在途执行
-	inflight *inflightLimiter
+	// 见 spec 风险对策）。通过 ensureInflight 单例懒初始化（默认不限流 cap=1<<30），
+	// 运行期热调整只调 resize，避免指针替换 Data Race 及从不限流切限流时的计数变负
+	inflightOnce sync.Once
+	inflight     *inflightLimiter
 	// executing 本实例正在后台执行的记录（发现 42 周期孤儿恢复的本地跳过集）：
 	// goExecuteDeployment 启动时登记、执行 goroutine 退出时清除
 	executing sync.Map // recordID -> struct{}
@@ -201,12 +202,25 @@ func (l *inflightLimiter) acquire(ctx context.Context) error {
 	}
 }
 
+const inflightUnlimited = 1 << 30
+
 func (l *inflightLimiter) release() {
 	l.mu.Lock()
-	l.used--
+	if l.used > 0 {
+		l.used--
+	}
 	close(l.wake)
 	l.wake = make(chan struct{})
 	l.mu.Unlock()
+}
+
+func (s *DeploymentService) ensureInflight() *inflightLimiter {
+	s.inflightOnce.Do(func() {
+		if s.inflight == nil {
+			s.inflight = newInflightLimiter(inflightUnlimited)
+		}
+	})
+	return s.inflight
 }
 
 // SetMaxInflight 装配全局并发执行上限（0 或负数 = 不限流）。
@@ -220,34 +234,22 @@ func (s *DeploymentService) SetMaxInflight(n int) {
 // 0 或负数 = 切换为不限流（排队中的等待者随之放行）
 func (s *DeploymentService) UpdateMaxInflight(n int) {
 	if n <= 0 {
-		if s.inflight != nil {
-			s.inflight.resize(1 << 30)
-		}
-		return
+		n = inflightUnlimited
 	}
-	if s.inflight == nil {
-		s.inflight = newInflightLimiter(n)
-		return
-	}
-	s.inflight.resize(n)
+	s.ensureInflight().resize(n)
 }
 
-// acquireInflight 获取全局执行槽位：未装配信号量（不限流）时零开销直通。
+// acquireInflight 获取全局执行槽位：未限流（cap=1<<30）时同样计入在途数，
+// 确保运行期从不限流热切到限流时既无 Data Race，也不会在 release 时把 used 减成负数。
 // 等待上限为调用方的后台链 ctx 预算（pollTimeout+30s），超预算返回 ctx 错误，
 // 由 executeDeployment 翻译为「排队超时」的 409 语义
 func (s *DeploymentService) acquireInflight(ctx context.Context) error {
-	if s.inflight == nil {
-		return nil
-	}
-	return s.inflight.acquire(ctx)
+	return s.ensureInflight().acquire(ctx)
 }
 
 // releaseInflight 释放执行槽位：仅在 acquire 成功后的 defer 中调用
 func (s *DeploymentService) releaseInflight() {
-	if s.inflight == nil {
-		return
-	}
-	s.inflight.release()
+	s.ensureInflight().release()
 }
 
 func (s *DeploymentService) EnsurePolling(ctx context.Context, deploymentID string) error {
@@ -475,7 +477,7 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		return nil, errx.Validation("镜像 Tag 格式无效")
 	}
 	if in.ImageRepository != "" && target.ValuesPath != "" && s.applicationSvc != nil {
-		repo, err := s.applicationSvc.ValuesImageRepository(ctx, app.ID)
+		repo, err := s.applicationSvc.ValuesImageRepositoryForEnv(ctx, app.ID, env.ID)
 		if err != nil {
 			return nil, err
 		}

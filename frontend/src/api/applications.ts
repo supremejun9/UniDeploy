@@ -131,12 +131,12 @@ export async function updateTakeoverIgnoreFields(
   id: string,
   fields: string[],
 ): Promise<TakeoverBinding> {
-  const res = await client.put<ApiEnvelope<TakeoverBinding>>(
+  const res = await client.put<ApiEnvelope<TakeoverBinding>, ApiEnvelope<TakeoverBinding>>(
     `/v1/applications/${id}/takeover/ignore-fields`,
     { fields },
     { timeout: 40_000 },
   )
-  return res.data.data
+  return res.data
 }
 
 export interface ManagedArgoApp {

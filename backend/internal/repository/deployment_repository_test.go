@@ -825,3 +825,82 @@ func TestDeleteTerminalRecordsBeforeCleansApprovalSteps(t *testing.T) {
 		t.Fatal("审批单应同批删除")
 	}
 }
+
+// 审批「已通过」Tab：部署审批通过后会立即流转 pending→running→success，
+// 按 ApprovalStatus="approved" 筛选必须能查到已执行完成的部署，且非成员审批人可见自己参与审批的历史。
+func TestDeploymentListFilterByApprovalStatus(t *testing.T) {
+	db := repoTestDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.DeploymentRecord{}, &model.DeploymentApproval{}, &model.ApplicationMember{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+	ctx := context.Background()
+	r := NewDeploymentRepository(db)
+
+	app, env, rec := seedStateFixture(t, db, model.DeploymentStatusSuccess, nil, nil)
+	approvedBy := "approver-bob"
+	approval := &model.DeploymentApproval{
+		DeploymentID: rec.ID,
+		Status:       model.ApprovalStatusApproved,
+		Approvers:    model.StringList{"approver-bob"},
+		ApprovedBy:   &approvedBy,
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}
+	if err := db.Create(approval).Error; err != nil {
+		t.Fatalf("创建审批单失败: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Unscoped().Where("id = ?", approval.ID).Delete(&model.DeploymentApproval{}).Error
+	})
+
+	// 1. 管理员按 ApprovalStatus="approved" 查询能命中 status=success 的已通过记录
+	res, err := r.List(ctx, DeploymentListFilter{
+		ApplicationID:  app.ID,
+		EnvironmentID:  env.ID,
+		ApprovalStatus: model.ApprovalStatusApproved,
+		MemberIsAdmin:  true,
+		Page:           1,
+		PageSize:       20,
+	})
+	if err != nil {
+		t.Fatalf("按 approval_status 列表查询失败: %v", err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].ID != rec.ID {
+		t.Fatalf("应命中已通过且执行成功的部署记录，实际 total=%d items=%d", res.Total, len(res.Items))
+	}
+
+	// 2. 非成员但为审批人的用户也能看到自己通过的审批历史
+	approverRes, err := r.List(ctx, DeploymentListFilter{
+		ApplicationID:    app.ID,
+		ApprovalStatus:   model.ApprovalStatusApproved,
+		MemberUserID:     model.NewUUID(),
+		MemberIsAdmin:    false,
+		ApproverUsername: "approver-bob",
+		ApproverRole:     "ops",
+		Page:             1,
+		PageSize:         20,
+	})
+	if err != nil {
+		t.Fatalf("审批人查已通过历史失败: %v", err)
+	}
+	if approverRes.Total != 1 {
+		t.Fatalf("非成员审批人应能看到自己通过的历史记录，实际 total=%d", approverRes.Total)
+	}
+
+	// 3. 无关非成员用户看不到该记录
+	strangerRes, err := r.List(ctx, DeploymentListFilter{
+		ApplicationID:    app.ID,
+		ApprovalStatus:   model.ApprovalStatusApproved,
+		MemberUserID:     model.NewUUID(),
+		MemberIsAdmin:    false,
+		ApproverUsername: "stranger",
+		ApproverRole:     "developer",
+		Page:             1,
+		PageSize:         20,
+	})
+	if err != nil {
+		t.Fatalf("陌生用户查询失败: %v", err)
+	}
+	if strangerRes.Total != 0 {
+		t.Fatalf("陌生非成员不应看到他方审批历史，实际 total=%d", strangerRes.Total)
+	}
+}

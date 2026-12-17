@@ -111,6 +111,12 @@ type ArtifactPage struct {
 // ListArtifacts 制品分页列表（可按文件名/版本模糊过滤；批次 3.9 支持 application_id
 // 过滤：应用详情制品页服务端过滤，替代全量拉取后前端 filter；默认 20 条/页，上限 100）
 func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID string, search string, applicationID string, page int, pageSize int) (*ArtifactPage, error) {
+	return r.ListArtifactsForUser(ctx, repositoryID, search, applicationID, "", true, page, pageSize)
+}
+
+// ListArtifactsForUser 制品分页列表（R01 应用成员隔离）：非管理员仅返回未绑定应用的公共制品
+// （application_id IS NULL）以及用户所属应用的制品。
+func (r *ArtifactRepository) ListArtifactsForUser(ctx context.Context, repositoryID string, search string, applicationID string, memberUserID string, isAdmin bool, page int, pageSize int) (*ArtifactPage, error) {
 	page = ClampPage(page)
 	pageSize = ClampPageSize(pageSize, 20, 100)
 	query := r.db.WithContext(ctx).Model(&model.Artifact{}).
@@ -122,6 +128,18 @@ func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID str
 	}
 	if applicationID != "" {
 		query = query.Where("application_id = ?", applicationID)
+	}
+	if !isAdmin {
+		if memberUserID == "" {
+			query = query.Where("application_id IS NULL")
+		} else {
+			query = query.Where(
+				"application_id IS NULL OR EXISTS (SELECT 1 FROM application_members am "+
+					"WHERE am.application_id = artifacts.application_id "+
+					"AND am.user_id = ? AND am.deleted_at IS NULL)",
+				memberUserID,
+			)
+		}
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -135,6 +153,23 @@ func (r *ArtifactRepository) ListArtifacts(ctx context.Context, repositoryID str
 		return nil, err
 	}
 	return &ArtifactPage{Items: artifacts, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+// HasInaccessibleAppArtifact 判断仓库内是否存在绑定了「当前非管理员无权访问应用」的未删除制品。
+func (r *ArtifactRepository) HasInaccessibleAppArtifact(ctx context.Context, repositoryID string, memberUserID string) (bool, error) {
+	var count int64
+	query := r.db.WithContext(ctx).Model(&model.Artifact{}).
+		Where("repository_id = ? AND application_id IS NOT NULL", repositoryID)
+	if memberUserID != "" {
+		query = query.Where(
+			"NOT EXISTS (SELECT 1 FROM application_members am "+
+				"WHERE am.application_id = artifacts.application_id "+
+				"AND am.user_id = ? AND am.deleted_at IS NULL)",
+			memberUserID,
+		)
+	}
+	err := query.Count(&count).Error
+	return count > 0, err
 }
 
 func (r *ArtifactRepository) FindArtifactByID(ctx context.Context, id string) (*model.Artifact, error) {

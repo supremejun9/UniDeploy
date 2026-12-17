@@ -208,6 +208,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsTestClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+	artifactSvc.SetMemberGate(memberSvc)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
 	if testCfg.deploySvcHook != nil {

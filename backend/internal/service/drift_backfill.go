@@ -292,12 +292,12 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 	if in.TargetContent != plan.target {
 		return "", errx.Conflict("集群或仓库状态在预览后再次变化，本次预览内容已失效，请重新预览后提交")
 	}
-	// 门禁与在线编辑对齐：要求审批的环境与未开审批的生产环境禁止直写，
-	// 防止「旁路改集群 → 回填洗白」绕过部署审批
-	if err := valuesProdEditGate(plan.t.env); err != nil {
-		return "", err
+	// 门禁与在线编辑对齐：生产环境一律禁止直接提交漂移回填，非生产且要求审批的环境同样禁止直写，
+	// 防止「旁路改集群 → 回填洗白」绕过部署授权
+	if plan.t.env != nil && plan.t.env.IsProduction {
+		return "", errx.Forbidden("生产环境禁止直接提交漂移回填，请通过标准部署或 Git MR 流程处理")
 	}
-	if plan.t.env.RequireApproval {
+	if plan.t.env != nil && plan.t.env.RequireApproval {
 		return "", errx.Forbidden("该环境要求部署审批，漂移回填不能绕过审批；请通过部署流程变更，或联系管理员调整环境的审批设置")
 	}
 

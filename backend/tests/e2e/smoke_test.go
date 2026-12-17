@@ -245,6 +245,7 @@ func newE2EServer(t *testing.T, jenkinsURL string, openCallbackToken string, arg
 	settingSvc := service.NewSettingService(settingRepo, notification.NewDynamicNotifier(nil), jenkinsClient)
 	ldapSvc := service.NewLDAPService(settingRepo, userRepo)
 	artifactSvc := service.NewArtifactService(artifactRepo, appRepo, artifactStorage)
+	artifactSvc.SetMemberGate(memberSvc)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, nil, 48*time.Hour)
 	pipelineSvc := service.NewPipelineService(appRepo, pipelineRepo, service.NewJenkinsProvider(jenkinsClient))

@@ -46,10 +46,11 @@ const URGENT_THRESHOLD_MS = 4 * 3600000
 
 type ApprovalTab = 'pending' | 'approved' | 'rejected'
 
-const TAB_STATUS: Record<ApprovalTab, string> = {
-  pending: 'pending_approval',
-  approved: 'approved',
-  rejected: 'rejected',
+const TAB_QUERY: Record<ApprovalTab, { status?: string; approval_status?: 'approved' | 'rejected' }> = {
+  pending: { status: 'pending_approval' },
+  // 审批通过后部署记录会迅速流转 pending→running→success，必须按审批单状态查而非 deployment.status='approved'
+  approved: { approval_status: 'approved' },
+  rejected: { approval_status: 'rejected' },
 }
 
 const TAB_LABEL: Record<ApprovalTab, string> = {
@@ -191,10 +192,12 @@ function ApprovalRow({
 
 function ApprovalDrawer({
   record,
+  tab,
   onClose,
   onDecide,
 }: {
   record: DeploymentRecord
+  tab: ApprovalTab
   onClose: () => void
   onDecide: (action: 'approve' | 'reject') => void
 }) {
@@ -208,6 +211,20 @@ function ApprovalDrawer({
     queryKey: ['approval-detail', record.id],
     queryFn: () => getDeploymentApproval(record.id),
   })
+
+  const isPending = record.status === 'pending_approval' && (!approval || approval.status === 'pending')
+  const decidedStatus =
+    approval?.status && approval.status !== 'pending'
+      ? approval.status
+      : tab === 'approved' || record.status === 'approved'
+        ? 'approved'
+        : 'rejected'
+  const decidedPill =
+    decidedStatus === 'approved'
+      ? { tone: 'success' as const, label: '已通过' }
+      : decidedStatus === 'expired'
+        ? { tone: 'warning' as const, label: '已过期' }
+        : { tone: 'error' as const, label: '已拒绝' }
 
   return (
     <Drawer
@@ -225,7 +242,7 @@ function ApprovalDrawer({
       footer={
         <Space style={{ float: 'right' }}>
           <Button onClick={onClose}>关闭</Button>
-          {record.status === 'pending_approval' ? (
+          {isPending ? (
             <>
               {canApprove ? (
                 <Button type="primary" icon={<CheckOutlined />} onClick={() => onDecide('approve')}>
@@ -251,9 +268,7 @@ function ApprovalDrawer({
               )}
             </>
           ) : (
-            <StatusPill tone={record.status === 'approved' ? 'success' : 'error'}>
-              {record.status === 'approved' ? '已通过' : '已拒绝'}
-            </StatusPill>
+            <StatusPill tone={decidedPill.tone}>{decidedPill.label}</StatusPill>
           )}
         </Space>
       }
@@ -405,7 +420,7 @@ export default function PendingApprovalsPage() {
 
   const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['approvals', tab],
-    queryFn: () => listDeployments({ status: TAB_STATUS[tab], page: 1, page_size: 50 }),
+    queryFn: () => listDeployments({ ...TAB_QUERY[tab], page: 1, page_size: 50 }),
     refetchInterval: tab === 'pending' ? 60000 : false, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
@@ -502,6 +517,7 @@ export default function PendingApprovalsPage() {
       {detail && (
         <ApprovalDrawer
           record={detail}
+          tab={tab}
           onClose={() => setDetail(null)}
           onDecide={(action) => openDecision(detail, action)}
         />

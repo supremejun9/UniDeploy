@@ -130,3 +130,40 @@ describe('审批列表加载失败错误态', () => {
     expect(await screen.findByText('order-service')).toBeInTheDocument()
   })
 })
+
+describe('已通过 Tab 查询与抽屉状态展示', () => {
+  it('切到「已通过」Tab 使用 approval_status=approved，且部署已流转 success 时抽屉仍显示已通过', async () => {
+    const approvedAndSucceeded = { ...makePendingRecord(), status: 'success' as const }
+    vi.mocked(listDeployments).mockImplementation(async (params) => {
+      if (params.approval_status === 'approved') {
+        return { items: [approvedAndSucceeded], total: 1 } as never
+      }
+      return { items: [], total: 0 } as never
+    })
+    const approval: DeploymentApproval = {
+      id: 'a2',
+      deployment_id: 'd9',
+      status: 'approved',
+      approvers: ['admin'],
+      approved_by: 'admin',
+      rejected_by: null,
+      comment: '核对无误',
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      created_at: '2026-09-11T00:00:00Z',
+    }
+    vi.mocked(getDeploymentApproval).mockResolvedValue(approval)
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['deployments:view', 'approvals:view', 'approvals:approve', 'approvals:reject'])
+
+    renderPage()
+    fireEvent.click(screen.getByRole('tab', { name: '已通过' }))
+    await waitFor(() =>
+      expect(listDeployments).toHaveBeenCalledWith({ approval_status: 'approved', page: 1, page_size: 50 }),
+    )
+    fireEvent.click(await screen.findByText('order-service'))
+    await screen.findByRole('dialog')
+    await waitFor(() => expect(drawer().getByText('已通过')).toBeInTheDocument())
+    expect(drawer().queryByText('已拒绝')).not.toBeInTheDocument()
+    expect(drawer().queryByRole('button', { name: /批\s*准/ })).not.toBeInTheDocument()
+  })
+})

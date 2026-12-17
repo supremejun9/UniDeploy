@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	_ "github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/middleware"
+	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -141,11 +142,21 @@ func (h *DeploymentHandler) Sync(c *gin.Context) {
 func (h *DeploymentHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	approvalStatus := c.Query("approval_status")
+	if approvalStatus != "" {
+		switch approvalStatus {
+		case model.ApprovalStatusPending, model.ApprovalStatusApproved, model.ApprovalStatusRejected, model.ApprovalStatusExpired:
+		default:
+			response.Fail(c, errx.Validation("approval_status 仅支持 pending/approved/rejected/expired"))
+			return
+		}
+	}
 	user := middleware.GetUser(c)
 	filter := repository.DeploymentListFilter{
 		ApplicationID:    c.Query("application_id"),
 		EnvironmentID:    c.Query("environment_id"),
 		Status:           c.Query("status"),
+		ApprovalStatus:   approvalStatus,
 		Search:           c.Query("search"),
 		Page:             page,
 		PageSize:         pageSize,
