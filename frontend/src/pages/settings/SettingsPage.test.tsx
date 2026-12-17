@@ -15,6 +15,7 @@ vi.mock('./BuildTemplateSettings', () => ({ default: () => <div>build-template-p
 vi.mock('./GitLabRepoSettings', () => ({ default: () => <div /> }))
 vi.mock('./RoleManagement', () => ({ default: () => <div /> }))
 vi.mock('./UserManagement', () => ({ default: () => ({}) }))
+vi.mock('./AuditLogSettings', () => ({ default: () => <div>audit-logs-pane</div> }))
 
 function renderPage(search = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -63,5 +64,12 @@ describe('接管深链重定向', () => {
     renderPage('?tab=base-images')
     expect(screen.getByRole('tab', { name: '基础镜像' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('base-image-pane')).toBeInTheDocument()
+  })
+
+  it('S9：仅持有 settings:view 权限时展示审计日志分区', () => {
+    useAuthStore.getState().setPermissions(['settings:view'])
+    renderPage('?tab=audit-logs')
+    expect(screen.getByRole('tab', { name: '审计日志' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('audit-logs-pane')).toBeInTheDocument()
   })
 })

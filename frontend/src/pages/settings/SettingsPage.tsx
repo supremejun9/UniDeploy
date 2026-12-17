@@ -18,6 +18,7 @@ import BuildTemplateSettingsPage from './BuildTemplateSettings'
 import GitLabRepoSettingsPage from './GitLabRepoSettings'
 import RoleManagementPage from './RoleManagement'
 import UserManagementPage from './UserManagement'
+import AuditLogSettingsPage from './AuditLogSettings'
 
 export default function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -25,6 +26,7 @@ export default function SettingsPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canManage = hasPerm(user, permissions, PERM.SettingsManage)
   const canUsers = hasPerm(user, permissions, PERM.UsersManage)
+  const canAudit = hasPerm(user, permissions, PERM.SettingsView)
   // 设置分区多达 10 个：桌面改左侧分区导航避免顶部拥挤，窄屏仍回退顶部标签
   // 断点复用全站唯一的 useIsMobile（<992px），比 antd Grid.useBreakpoint 更可靠
   const isMobile = useIsMobile()
@@ -113,6 +115,9 @@ export default function SettingsPage() {
       : []),
     ...(canUsers
       ? [{ key: 'users', label: '用户管理', group: '权限与成员', children: <UserManagementPage /> }]
+      : []),
+    ...(canAudit
+      ? [{ key: 'audit-logs', label: '审计日志', group: '权限与成员', children: <AuditLogSettingsPage /> }]
       : []),
   ]
 

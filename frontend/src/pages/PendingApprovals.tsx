@@ -362,6 +362,7 @@ function PipelineApprovalRow({
   tab,
   canApprove,
   canReject,
+  currentUsername,
   onOpen,
   onOpenRun,
   onDecide,
@@ -370,11 +371,13 @@ function PipelineApprovalRow({
   tab: ApprovalTab
   canApprove: boolean
   canReject: boolean
+  currentUsername?: string
   onOpen: () => void
   onOpenRun: () => void
   onDecide: (action: 'approve' | 'reject') => void
 }) {
   const pending = tab === 'pending'
+  const isSelfInitiated = !!currentUsername && !!item.triggered_by && item.triggered_by === currentUsername
   const appName = item.application_name || `应用 ${item.application_id.slice(0, 8)}`
   const tone = tab === 'approved' ? 'success' : tab === 'rejected' ? 'error' : 'warning'
   const toneText = tab === 'approved' ? '已通过' : tab === 'rejected' ? '已拒绝' : '待审批'
@@ -452,12 +455,18 @@ function PipelineApprovalRow({
                 </Button>
               </DisabledWithReason>
             )}
-            {canApprove ? (
+            {canApprove && !isSelfInitiated ? (
               <Button type="primary" size="small" icon={<CheckOutlined />} onClick={() => onDecide('approve')}>
                 批准
               </Button>
             ) : (
-              <DisabledWithReason reason="当前账号无审批权限（approvals:approve），请联系管理员">
+              <DisabledWithReason
+                reason={
+                  isSelfInitiated
+                    ? '不允许审批自己发起的流水线运行（职责分离）'
+                    : '当前账号无审批权限（approvals:approve），请联系管理员'
+                }
+              >
                 <Button type="primary" size="small" icon={<CheckOutlined />} disabled>
                   批准
                 </Button>
@@ -486,6 +495,7 @@ function PipelineApprovalDrawer({
   const permissions = useAuthStore((s) => s.permissions)
   const canApprove = hasPerm(user, permissions, PERM.ApprovalsApprove)
   const canReject = hasPerm(user, permissions, PERM.ApprovalsReject)
+  const isSelfInitiated = !!user?.username && !!item.triggered_by && item.triggered_by === user.username
   const isPending = item.status === 'pending'
   const decidedPill =
     item.status === 'approved'
@@ -515,12 +525,18 @@ function PipelineApprovalDrawer({
           <Button onClick={onClose}>关闭</Button>
           {isPending ? (
             <>
-              {canApprove ? (
+              {canApprove && !isSelfInitiated ? (
                 <Button type="primary" icon={<CheckOutlined />} onClick={() => onDecide('approve')}>
                   批准
                 </Button>
               ) : (
-                <DisabledWithReason reason="当前账号无审批权限（approvals:approve），请联系管理员">
+                <DisabledWithReason
+                  reason={
+                    isSelfInitiated
+                      ? '不允许审批自己发起的流水线运行（职责分离）'
+                      : '当前账号无审批权限（approvals:approve），请联系管理员'
+                  }
+                >
                   <Button type="primary" icon={<CheckOutlined />} disabled>
                     批准
                   </Button>
@@ -832,6 +848,7 @@ export default function PendingApprovalsPage() {
                       tab={tab}
                       canApprove={canApprove}
                       canReject={canReject}
+                      currentUsername={user?.username}
                       onOpen={() => setDetail({ kind: 'pipeline', item: entry.item })}
                       onOpenRun={() => navigate(`/pipelines/dag-runs/${entry.item.run_id}`)}
                       onDecide={(action) => setDecision({ kind: 'pipeline', item: entry.item, action })}

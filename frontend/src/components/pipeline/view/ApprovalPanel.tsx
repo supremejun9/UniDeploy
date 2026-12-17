@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { CheckOutlined, CloseOutlined } from '@ant-design/icons'
-import { Button, Input, Space, Statistic, Tag, Typography, message } from 'antd'
+import { Button, Input, Space, Statistic, Tag, Tooltip, Typography, message } from 'antd'
 import { approveNodeApproval, getNodeApproval, rejectNodeApproval } from '../../../api/pipelines'
 import { extractErrorMessage } from '../../../api/client'
 import { useAuthStore } from '../../../stores/authStore'
@@ -12,6 +12,8 @@ interface ApprovalPanelProps {
   runId: string
   nodeRunId: string
   awaiting: boolean
+  /** S9：运行发起人用户名，用于职责分离（SoD）前端预置灰「通过」按钮 */
+  triggeredBy?: string
   /** 审批动作成功后回调（运行画布刷新节点状态） */
   onChanged?: () => void
 }
@@ -27,7 +29,7 @@ const APPROVAL_STATUS_TAG: Record<string, { color: string; text: string }> = {
  * 审批操作面板：审批单状态 + 剩余时间倒计时 + 通过/拒绝。
  * pending 时 10s 轮询兜底审批单状态推进（放行后节点转 success 由 SSE/轮询同步画布）。
  */
-export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }: ApprovalPanelProps) {
+export default function ApprovalPanel({ runId, nodeRunId, awaiting, triggeredBy, onChanged }: ApprovalPanelProps) {
   const [draft, setDraft] = useState<{ key: string; comment: string }>()
   const [acting, setActing] = useState(false)
   const inFlight = useRef(false)
@@ -52,9 +54,10 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }:
   const validAttempt = Number.isInteger(approval.attempt) && approval.attempt >= 0
   const isApprover =
     !!user && (approval.approvers.includes(user.username) || approval.approvers.includes(user.role))
-  const canApprove = isApprover && hasPerm(user, permissions, PERM.ApprovalsApprove)
+  const isSelfInitiated = !!user?.username && !!triggeredBy && triggeredBy === user.username
+  const canApprove = isApprover && hasPerm(user, permissions, PERM.ApprovalsApprove) && !isSelfInitiated
   const canReject = isApprover && hasPerm(user, permissions, PERM.ApprovalsReject)
-  const canOperate = canApprove || canReject
+  const canOperate = isApprover && (hasPerm(user, permissions, PERM.ApprovalsApprove) || canReject)
   const scope = `${runId}:${nodeRunId}:${approval.attempt}`
   const comment = draft?.key === scope ? draft.comment : ''
 
@@ -157,17 +160,33 @@ export default function ApprovalPanel({ runId, nodeRunId, awaiting, onChanged }:
             onChange={(e) => setDraft({ key: scope, comment: e.target.value })}
           />
           <Space>
-            {canApprove && (
-              <Button
-                data-testid="approval-approve"
-                size="small"
-                type="primary"
-                icon={<CheckOutlined />}
-                loading={acting}
-                onClick={() => void decide('approve')}
-              >
-                通过
-              </Button>
+            {isApprover && hasPerm(user, permissions, PERM.ApprovalsApprove) && (
+              isSelfInitiated ? (
+                <Tooltip title="不允许审批自己发起的流水线运行（职责分离）">
+                  <span>
+                    <Button
+                      data-testid="approval-approve"
+                      size="small"
+                      type="primary"
+                      icon={<CheckOutlined />}
+                      disabled
+                    >
+                      通过
+                    </Button>
+                  </span>
+                </Tooltip>
+              ) : (
+                <Button
+                  data-testid="approval-approve"
+                  size="small"
+                  type="primary"
+                  icon={<CheckOutlined />}
+                  loading={acting}
+                  onClick={() => void decide('approve')}
+                >
+                  通过
+                </Button>
+              )
             )}
             {canReject && (
               <Button

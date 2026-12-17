@@ -2080,6 +2080,28 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 			return terminal, nil
 		}
 	}
+	// S9：部分 ArgoCD 实例/版本在 status.summary.images 中不填充镜像列表（空 slice）；
+	// 仅在 summary.images 为空时直查目标集群 Deployment 的实时容器镜像与 rollout 就绪态，
+	// 非空且指向旧镜像的 summary 依然权威，绝不掩盖旧版本。
+	if len(status.Images) == 0 && record.Environment != nil && record.Environment.K8sKubeconfig != "" && record.Application != nil {
+		if ns := deploymentNamespace(record, record.Application); ns != "" {
+			matched, err := k8s.DeploymentHasImageTag(
+				ctx,
+				[]byte(record.Environment.K8sKubeconfig),
+				ns,
+				record.Application.Name,
+				repo,
+				record.ImageTag,
+				status.Health == model.ArgoHealthHealthy && status.Sync == model.ArgoSyncSynced,
+			)
+			if err != nil {
+				return "", err
+			}
+			if matched {
+				return terminal, nil
+			}
+		}
+	}
 	return "", nil
 }
 

@@ -141,4 +141,13 @@ describe('ApprovalPanel 审批面板', () => {
     expect(screen.queryByTestId('approval-approve')).not.toBeInTheDocument()
     expect(screen.getByText(/意见：ok/)).toBeInTheDocument()
   })
+
+  it('S9：发起人本人查看审批面板时置灰禁用「通过」按钮，保留「拒绝」可用', async () => {
+    const { getNodeApproval } = await import('../../../api/pipelines')
+    vi.mocked(getNodeApproval).mockResolvedValue(approval({ approvers: ['alice'] }))
+    login('alice', 'ops')
+    withClient(<ApprovalPanel runId="run-1" nodeRunId="node-1" awaiting triggeredBy="alice" />)
+    expect(await screen.findByTestId('approval-approve')).toBeDisabled()
+    expect(screen.getByTestId('approval-reject')).toBeEnabled()
+  })
 })

@@ -16,6 +16,8 @@ interface ExpectedVsActualCardProps {
   pods?: PodSummary[]
   /** 本环境 GitOps 期望配置（template-values 按 environment_id 读取）；缺失时回退应用级快照 */
   expectedConfig?: DeploymentConfig | null
+  /** S9：本环境 Git values.yaml 中的 image.tag（纯 GitOps 单一真相源，优先于部署历史记录） */
+  expectedImageTag?: string
   /** 本环境 values 读取失败：期望列不得回退应用级快照比对，改标「读取失败」（快照可能属于其他环境，误标不一致） */
   expectedValuesError?: boolean
   /** 缺失原因属业务性（未绑定模板/values 未生成）：顶部提示用中性文案而非警示色 */
@@ -65,13 +67,20 @@ export default function ExpectedVsActualCard({
   latestDeployment,
   pods,
   expectedConfig,
+  expectedImageTag,
   expectedValuesError,
   expectedValuesUnbound,
   loading,
   updatedAt,
 }: ExpectedVsActualCardProps) {
   const dataSource = useMemo<CompareRow[]>(() => {
-    const expectedTag = latestDeployment?.image_tag
+    const fallbackDeployTag =
+      latestDeployment &&
+      latestDeployment.status !== 'failed' &&
+      latestDeployment.status !== 'rejected'
+        ? latestDeployment.image_tag
+        : undefined
+    const expectedTag = expectedImageTag || fallbackDeployTag
     const multi = rows.length > 1
     // 期望副本/资源取本环境 GitOps values（template-values.deployment_config），
     // 而不是集群 runtime 实读值——否则期望列与实际列同源，永远显示一致
@@ -227,7 +236,7 @@ export default function ExpectedVsActualCard({
       })
       return rowsOut
     })
-  }, [app, rows, latestDeployment, pods, expectedConfig, expectedValuesError, expectedValuesUnbound])
+  }, [app, rows, latestDeployment, pods, expectedConfig, expectedImageTag, expectedValuesError, expectedValuesUnbound])
 
   const columns: ColumnsType<CompareRow> = [
     { title: '项目', dataIndex: 'item', width: 190 },

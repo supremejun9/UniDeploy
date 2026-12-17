@@ -58,7 +58,7 @@ const PAGE_ITEMS: CommandItem[] = [
     icon: <SettingOutlined />,
     label: '系统设置',
     path: '/settings',
-    permAny: [PERM.SettingsManage, PERM.UsersManage],
+    permAny: [PERM.SettingsManage, PERM.UsersManage, PERM.SettingsView],
   },
   { key: 'act-deploy', group: '动作', icon: <RocketOutlined />, label: '发起部署', path: '/deployments', permAny: [PERM.DeploymentsCreate] },
   // S6：触发构建归属应用级流水线，不再跳转只读构建历史页 /pipelines（→ /records?tab=builds）
@@ -74,6 +74,7 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'set-build-cred', group: '设置', icon: <SafetyOutlined />, label: '构建凭证', path: '/settings?tab=build-credentials', permAny: [PERM.SettingsManage] },
   { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
   { key: 'set-build-templates', group: '设置', icon: <CaretRightOutlined />, label: '构建模板', path: '/settings?tab=build-templates', permAny: [PERM.SettingsManage] },
+  { key: 'set-audit-logs', group: '设置', icon: <AuditOutlined />, label: '审计日志', path: '/settings?tab=audit-logs', permAny: [PERM.SettingsView] },
 ]
 
 const GROUP_ORDER: CommandItem['group'][] = ['动作', '页面', '应用', '环境', '设置']

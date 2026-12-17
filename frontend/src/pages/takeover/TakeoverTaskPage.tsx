@@ -209,9 +209,10 @@ export default function TakeoverTaskPage() {
     {
       title: '应用名称',
       dataIndex: 'app_name',
-      width: '18%',
+      width: 168,
+      ellipsis: true,
       render: (name: string) => (
-        <Space>
+        <Space size={6}>
           <AppstoreOutlined style={{ color: ui.runningText }} />
           <Typography.Text strong>{name}</Typography.Text>
         </Space>
@@ -220,6 +221,7 @@ export default function TakeoverTaskPage() {
     {
       title: '应用管理',
       key: 'registration',
+      width: 112,
       render: (_, record) => (
         <Space className="task-row-actions" size={8} wrap>
           {record.application_id ? (
@@ -247,17 +249,17 @@ export default function TakeoverTaskPage() {
         </Space>
       ),
     },
-    { title: '命名空间', dataIndex: 'namespace', width: '14%' },
+    { title: '命名空间', dataIndex: 'namespace', width: 108, ellipsis: true },
     {
       title: '模板',
       dataIndex: 'template',
-      width: '14%',
+      width: 96,
       render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '-'),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: '12%',
+      width: 120,
       render: (status: TakeoverStatus, record) => {
         if (record.graduated_at) {
           return (
@@ -291,7 +293,8 @@ export default function TakeoverTaskPage() {
     {
       title: 'ArgoCD',
       dataIndex: 'argocd_app_name',
-      width: '16%',
+      width: 170,
+      ellipsis: true,
       render: (v: string, record) =>
         record.status === 'success' && v ? (
           <Typography.Link
@@ -309,7 +312,8 @@ export default function TakeoverTaskPage() {
     {
       title: '操作',
       key: 'operation',
-      width: 120,
+      width: 88,
+      fixed: 'right',
       render: (_, record) => {
         if (canVerifyCleanup && canVerifyItemCleanup(record)) {
           return (
@@ -634,7 +638,8 @@ export default function TakeoverTaskPage() {
                   columns[7],
                   columns[5],
                 ]}
-                scroll={{ x: 'max-content' }}
+                tableLayout="fixed"
+                scroll={{ x: 960 }}
                 dataSource={items}
                 pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
               />

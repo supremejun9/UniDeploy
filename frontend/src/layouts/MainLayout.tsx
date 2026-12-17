@@ -140,8 +140,8 @@ function buildMenuItems(
   if (can(ctx, PERM.EnvironmentsView)) {
     items.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })
   }
-  // 系统设置聚合入口：所有设置分区收敛到 /settings 单页（按权限显隐分区）
-  if (can(ctx, PERM.SettingsManage) || can(ctx, PERM.UsersManage)) {
+  // 系统设置聚合入口：所有设置分区收敛到 /settings 单页（按权限显隐分区，含 settings:view 审计日志）
+  if (can(ctx, PERM.SettingsManage) || can(ctx, PERM.UsersManage) || can(ctx, PERM.SettingsView)) {
     items.push({
       key: '/settings',
       icon: <SettingOutlined />,
@@ -508,7 +508,7 @@ export default function MainLayout() {
             paddingInline: 16,
             position: 'sticky',
             top: 0,
-            zIndex: 10,
+            zIndex: 100,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -623,6 +623,8 @@ export default function MainLayout() {
             />
             <Dropdown
             trigger={['hover', 'click']}
+            placement="bottomRight"
+            overlayStyle={{ zIndex: 1100 }}
             menu={{
               items: userMenuItems,
               onClick: ({ key }) => {

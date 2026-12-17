@@ -250,7 +250,16 @@ export default function ApplicationListPage() {
             target="_blank"
             rel="noreferrer"
             title={repo}
-            style={{ ...monoText, color: ui.textSecondary }}
+            style={{
+              ...monoText,
+              color: ui.textSecondary,
+              display: 'inline-block',
+              maxWidth: 220,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              verticalAlign: 'bottom',
+            }}
           >
             {repo.replace(/^https?:\/\//, '')}
           </a>

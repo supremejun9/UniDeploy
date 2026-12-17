@@ -28,6 +28,7 @@ import { colors } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import {
+  extractExpectedImageTag,
   resolveEnvironmentBinding,
   type ApplicationEnvironmentBinding,
 } from '../../utils/applicationBinding'
@@ -518,6 +519,7 @@ export default function ApplicationDetailPage() {
           pods: podsQuery.data,
           envArgocdUrl,
           expectedConfig: valuesQuery.data?.deployment_config ?? null,
+          expectedImageTag: extractExpectedImageTag(valuesQuery.data?.content),
           expectedValuesError: valuesQuery.isError,
           expectedValuesUnbound: valuesUnbound,
           runtimeLoading: runtimeQuery.isLoading,
@@ -612,6 +614,8 @@ interface TabItemsInput {
   envArgocdUrl?: string
   /** 本环境 GitOps 期望配置（对比表「期望」列） */
   expectedConfig?: DeploymentConfig | null
+  /** S9：本环境 Git values.yaml 中的 image.tag */
+  expectedImageTag?: string
   /** 本环境 values 读取失败：对比表期望列标「读取失败」，不回退应用级快照比对 */
   expectedValuesError?: boolean
   /** 缺失属业务性（未绑定模板/values 未生成）：顶部提示用中性文案 */
@@ -719,6 +723,7 @@ function tabItems({
   pods,
   envArgocdUrl,
   expectedConfig,
+  expectedImageTag,
   expectedValuesError,
   expectedValuesUnbound,
   runtimeLoading,
@@ -763,6 +768,7 @@ function tabItems({
               latestDeployment={deploymentsStale ? null : envLatestDeployment}
               pods={pods}
               expectedConfig={expectedConfig}
+              expectedImageTag={expectedImageTag}
               expectedValuesError={expectedValuesError}
               expectedValuesUnbound={expectedValuesUnbound}
               loading={runtimeLoading}

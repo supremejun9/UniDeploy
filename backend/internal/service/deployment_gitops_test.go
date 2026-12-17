@@ -65,6 +65,89 @@ func TestGitOpsMissingImageSummaryFallsBackToBoundDeployment(t *testing.T) {
 	}
 }
 
+// S9：纯 GitOps / 标准部署在 ArgoCD 省略 status.summary.images 时，直查目标集群 Deployment 收敛终态
+func TestPureGitOpsMissingImageSummaryFallsBackToClusterDeployment(t *testing.T) {
+	calls := 0
+	image := "zh-harbor.dev.bitv-ex.com/dist/demo:latest-4"
+	ready := int32(1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/apis/apps/v1/namespaces/kr-local/deployments/demo" {
+			t.Errorf("unexpected workload read: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"apiVersion": "apps/v1",
+			"kind":       "Deployment",
+			"metadata":   map[string]any{"name": "demo", "generation": 2},
+			"spec": map[string]any{
+				"replicas": 1,
+				"template": map[string]any{
+					"spec": map[string]any{
+						"containers": []any{map[string]any{"name": "demo", "image": image}},
+					},
+				},
+			},
+			"status": map[string]any{
+				"observedGeneration": 2,
+				"replicas":           1,
+				"updatedReplicas":    ready,
+				"readyReplicas":      ready,
+				"availableReplicas":  ready,
+			},
+		})
+	}))
+	defer server.Close()
+
+	env := &model.Environment{
+		ID:            "dev",
+		K8sKubeconfig: "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + server.URL + "\ncontexts:\n- name: local\n  context: {cluster: local, user: reader}\ncurrent-context: local\nusers:\n- name: reader\n  user: {}\n",
+	}
+	record := &model.DeploymentRecord{
+		EnvironmentID: "dev",
+		Namespace:     "kr-local",
+		ImageTag:      "latest-4",
+		Target:        &model.DeploymentTarget{ValuesPath: "apps/dev/demo/values.yaml"},
+		Application:   &model.Application{Name: "demo"},
+		Environment:   env,
+	}
+	source := map[string]any{"helm": map[string]any{}}
+	liveOf := func(health, sync string, images []any) map[string]any {
+		return map[string]any{
+			"status": map[string]any{
+				"health":  map[string]any{"status": health},
+				"sync":    map[string]any{"status": sync},
+				"summary": map[string]any{"images": images},
+			},
+		}
+	}
+
+	// 1. summary.images 为空 + 集群已就绪新镜像 → 收敛 success
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", nil), source); err != nil || got != model.DeploymentStatusSuccess || calls != 1 {
+		t.Fatalf("expected success via cluster fallback, got=%q err=%v calls=%d", got, err, calls)
+	}
+	// 2. 集群仍在跑旧镜像 → 不收敛
+	image = "zh-harbor.dev.bitv-ex.com/dist/demo:latest-3"
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", nil), source); err != nil || got != "" {
+		t.Fatalf("old cluster image must not converge, got=%q err=%v", got, err)
+	}
+	// 3. 集群切了新镜像但 rollout 未就绪 → 不收敛
+	image = "zh-harbor.dev.bitv-ex.com/dist/demo:latest-4"
+	ready = 0
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", nil), source); err != nil || got != "" {
+		t.Fatalf("unready rollout must not converge, got=%q err=%v", got, err)
+	}
+	// 4. 新镜像已下发且 ArgoCD Degraded → 立即收敛 failed
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Degraded", "Synced", nil), source); err != nil || got != model.DeploymentStatusFailed {
+		t.Fatalf("degraded new image must converge failed, got=%q err=%v", got, err)
+	}
+	// 5. summary.images 非空且明确是旧镜像 → 权威保留，不走 K8s 兜底
+	before := calls
+	if got, err := observedDeploymentStatus(context.Background(), record, liveOf("Healthy", "Synced", []any{"zh-harbor.dev.bitv-ex.com/dist/demo:latest-3"}), source); err != nil || got != "" || calls != before {
+		t.Fatalf("explicit old summary must not be masked, got=%q err=%v calls=%d/%d", got, err, calls, before)
+	}
+}
+
 func TestGitOpsImageTagsUseValuesRepositoryAndMatchingCredential(t *testing.T) {
 	db := testServiceDB(t)
 	tx := db.Begin()

@@ -671,6 +671,7 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp 
                   />
                 ) : (
                   <RunInspector node={selectedNode} upstream={related.upstream} downstream={related.downstream}
+                    triggeredBy={run?.triggered_by}
                     onSelect={selectAndReveal} onOpenLog={openLogDrawer} onApprovalChanged={refreshAfterApproval} />
                 )}
               </div>

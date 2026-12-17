@@ -144,22 +144,23 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   })
 
   const resourceColumns: ColumnsType<ResourceNode> = [
-    { title: '类型', dataIndex: 'kind', width: 140 },
-    { title: '名称', dataIndex: 'name' },
-    { title: '命名空间', dataIndex: 'namespace', width: 140, responsive: ['md'] },
+    { title: '类型', dataIndex: 'kind', width: 112 },
+    { title: '名称', dataIndex: 'name', ellipsis: true },
+    { title: '命名空间', dataIndex: 'namespace', width: 120, responsive: ['md'], ellipsis: true },
     {
       title: '健康',
       dataIndex: 'health',
-      width: 120,
+      width: 104,
       render: (h: string) => <StatusPill tone={argoTone('health', h)}>{h}</StatusPill>,
     },
     {
       title: '操作诊断',
       key: 'diagnosis',
-      width: 220,
+      width: 196,
       align: 'right',
+      fixed: 'right',
       render: () => (
-        <Space size={8}>
+        <Space size={6}>
           <Button size="small" icon={<FileTextOutlined />} onClick={() => setDiagnosis('logs')}>
             查看日志
           </Button>
@@ -393,7 +394,8 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                 <Table<ResourceNode>
                   rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
                   size="small"
-                  scroll={{ x: 'max-content' }}
+                  tableLayout="fixed"
+                  scroll={{ x: 640 }}
                   columns={resourceColumns}
                   dataSource={status?.resources ?? []}
                   loading={statusLoading && !status}

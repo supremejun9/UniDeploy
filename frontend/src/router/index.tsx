@@ -119,9 +119,9 @@ export const router = createBrowserRouter(
           },
           {
             path: 'settings',
-            // 聚合页任一分区可见即可进入：设置管理、用户管理
+            // 聚合页任一分区可见即可进入：设置管理、用户管理、审计日志查看（settings:view）
             element: (
-              <PermRoute perms={[PERM.SettingsManage, PERM.UsersManage]} />
+              <PermRoute perms={[PERM.SettingsManage, PERM.UsersManage, PERM.SettingsView]} />
             ),
             children: [{ index: true, element: <LazyPage><SettingsPage /></LazyPage> }],
           },
