@@ -34,8 +34,8 @@ func TestGitOpsFirstDeploymentDestination(t *testing.T) {
 	if !reflect.DeepEqual(helm["valueFiles"], []any{"../../apps/unideploy/values.yaml"}) {
 		t.Fatal("lost application values file")
 	}
-	if !reflect.DeepEqual(helm["parameters"], []any{map[string]any{"name": "image.tag", "value": "origin-master-6"}}) {
-		t.Fatal("must only override the requested image tag")
+	if _, hasParams := helm["parameters"]; hasParams {
+		t.Fatalf("S5 pure GitOps must not emit image.tag helm.parameters: %+v", helm["parameters"])
 	}
 	if !liveHasAutomatedSync(manifest) {
 		t.Fatal("first creation must enable automatic sync")

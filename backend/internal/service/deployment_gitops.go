@@ -376,6 +376,13 @@ func (s *DeploymentService) createDeploymentApplication(ctx context.Context, cli
 	if !errors.Is(err, argocd.ErrApplicationAbsent) {
 		return false, deploymentArgoWriteError(err)
 	}
+	// S5 纯 GitOps 单一真相源：新建 ArgoCD 应用前先把目标 image.tag 强一致提交到
+	// Git values.yaml，避免 ArgoCD 首次 auto-sync 拉到旧 tag；Git 提交失败直接中止
+	if spec.PureGitOps {
+		if _, err := s.commitPureGitOpsImageTag(ctx, app, target, record); err != nil {
+			return false, err
+		}
+	}
 	// ArgoCD 对不带 project 的缺失应用恒返 403，跨项目同名由 Secret 归属注解与创建冲突兜底
 	manifest, err := argocd.RenderApplicationMap(spec)
 	if err != nil {
@@ -606,24 +613,34 @@ func argoCreateSourceDigest(application map[string]any, name string) (string, er
 	if helm["ignoreMissingValueFiles"] == false {
 		delete(helm, "ignoreMissingValueFiles")
 	}
-	parameters, ok := helm["parameters"].([]any)
-	if !ok || len(parameters) == 0 {
-		return "", errx.Conflict("ArgoCD Helm 参数缺失")
-	}
-	// Keep order and multiplicity: a duplicate or reordered assignment need not be equivalent to the dispatched source.
-	normalized := make([]map[string]any, 0, len(parameters))
-	for _, raw := range parameters {
-		parameter, ok := raw.(map[string]any)
+	// S5 纯 GitOps 形态在未配置 imagePullSecret 时无 helm.parameters（omitempty）；
+	// 缺失或空列表均归一化为删除键，非空时保持顺序与重数严格核验
+	if rawParams, exists := helm["parameters"]; !exists || rawParams == nil {
+		delete(helm, "parameters")
+	} else {
+		parameters, ok := rawParams.([]any)
 		if !ok {
 			return "", errx.Conflict("ArgoCD Helm 参数不可核验")
 		}
-		parameter = maps.Clone(parameter)
-		if parameter["forceString"] == false {
-			delete(parameter, "forceString")
+		if len(parameters) == 0 {
+			delete(helm, "parameters")
+		} else {
+			// Keep order and multiplicity: a duplicate or reordered assignment need not be equivalent to the dispatched source.
+			normalized := make([]map[string]any, 0, len(parameters))
+			for _, raw := range parameters {
+				parameter, ok := raw.(map[string]any)
+				if !ok {
+					return "", errx.Conflict("ArgoCD Helm 参数不可核验")
+				}
+				parameter = maps.Clone(parameter)
+				if parameter["forceString"] == false {
+					delete(parameter, "forceString")
+				}
+				normalized = append(normalized, parameter)
+			}
+			helm["parameters"] = normalized
 		}
-		normalized = append(normalized, parameter)
 	}
-	helm["parameters"] = normalized
 	encoded, err := json.Marshal(source)
 	if err != nil {
 		return "", err
@@ -757,6 +774,7 @@ func deploymentTargetSpec(target model.DeploymentTarget) argocd.ApplicationSpec 
 	if target.ValuesPath != "" {
 		spec.ValuesFiles = []string{"../../" + target.ValuesPath}
 		spec.UseValuesReplicas = true
+		spec.PureGitOps = true
 	}
 	return spec
 }
@@ -826,8 +844,14 @@ func hasUnexpectedWorkloadChange(details []takeover.DiffDetail, targetImage stri
 
 // updateDeploymentApplication 写入 ArgoCD 应用；changed 表示本次是否真正改动了 spec。
 // 同 Tag 重部署时 changed=false：调用方据此跳过「等待新 rollout」，直接复用当前健康状态（B12）。
+// S5 纯 GitOps（spec.PureGitOps=true）：不再向 ArgoCD 写入 image.tag 参数，并对存量遗留的
+// image.tag 参数执行自动清除（传空 tag 给 PatchDeploymentImage），确保 Git values.yaml 是唯一真相源。
 func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, client *argocd.Client, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec, uid string, force, approved bool) (bool, error) {
 	imageOnly := approved && app.Takeover == nil
+	patchTag := spec.ImageTag
+	if spec.PureGitOps {
+		patchTag = ""
+	}
 	changed := false
 	err := client.EnsureApplicationChecked(ctx, spec, false, func(live, desired map[string]any) (bool, error) {
 		change, err := func() (bool, error) {
@@ -839,11 +863,15 @@ func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, cli
 				return false, err
 			}
 			if imageOnly {
-				return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+				return argocd.PatchDeploymentImage(source, patchTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
 			}
 			if app.Takeover != nil {
-				if liveHasImageTagParameter(live) && liveHasAutomatedSync(live) {
-					return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+				migrated := liveHasAutomatedSync(live)
+				if !spec.PureGitOps {
+					migrated = migrated && liveHasImageTagParameter(live)
+				}
+				if migrated {
+					return argocd.PatchDeploymentImage(source, patchTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
 				}
 				if !force {
 					if err := s.checkTakeoverWorkloadDiff(ctx, app, env, spec.ImageTag); err != nil {
@@ -902,8 +930,14 @@ func rollbackDeploymentSource(live map[string]any, spec argocd.ApplicationSpec, 
 	if err != nil {
 		return nil, err
 	}
-	if requireMigrated && (helmSourceParameter(source, "image.tag") == "" || !liveHasAutomatedSync(live)) {
-		return nil, errx.Conflict("接管应用尚未迁移到平台发布形态，请先完成首次发布")
+	if requireMigrated {
+		migrated := liveHasAutomatedSync(live)
+		if !spec.PureGitOps {
+			migrated = migrated && helmSourceParameter(source, "image.tag") != ""
+		}
+		if !migrated {
+			return nil, errx.Conflict("接管应用尚未迁移到平台发布形态，请先完成首次发布")
+		}
 	}
 	return source, nil
 }
@@ -913,7 +947,11 @@ func verifyDeploymentImageSpec(live map[string]any, spec argocd.ApplicationSpec)
 	if err != nil {
 		return err
 	}
-	if helmSourceParameter(source, "image.tag") != spec.ImageTag ||
+	wantTag := spec.ImageTag
+	if spec.PureGitOps {
+		wantTag = ""
+	}
+	if helmSourceParameter(source, "image.tag") != wantTag ||
 		helmSourceParameter(source, argocd.ImagePullSecretParamKeyAt(spec.ImagePullSecretIndex)) != spec.ImagePullSecret {
 		return errx.Conflict("ArgoCD 尚未确认本次镜像或拉取凭证配置")
 	}

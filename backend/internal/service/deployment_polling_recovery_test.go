@@ -28,9 +28,10 @@ type fakeArgoWriter struct {
 	liveTag     string
 	health      string
 	syncSt      string
-	writes      int
-	reads       int
-	posts       int
+	writes       int
+	reads        int
+	refreshes    int
+	posts        int
 	patches     int
 	syncPosts   int
 	deleteCalls int
@@ -126,6 +127,9 @@ func (f *fakeArgoWriter) serve(w http.ResponseWriter, r *http.Request) {
 	manifest := f.apps[name]
 	if r.Method == http.MethodGet {
 		f.reads++
+		if r.URL.Query().Get("refresh") == "hard" {
+			f.refreshes++
+		}
 		if f.blockReads {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -241,6 +245,12 @@ func (f *fakeArgoWriter) syncCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.syncPosts
+}
+
+func (f *fakeArgoWriter) refreshCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refreshes
 }
 
 func (f *fakeArgoWriter) writeAttempts() (posts, patches int) {

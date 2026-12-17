@@ -785,7 +785,8 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 		}
 		envHasPullCredential = cfg.RegistryCredentialID != ""
 	}
-	if rollback || envHasPullCredential {
+	precheckedTakeoverDiff := false
+	if rollback || envHasPullCredential || spec.PureGitOps {
 		live, err := client.GetApplicationInProject(ctx, spec.Name, spec.Project)
 		if err != nil {
 			return false, false, deploymentArgoWriteError(err)
@@ -800,8 +801,18 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			if takeoverArgoOperationActive(live) {
 				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 			}
-		} else if _, err := liveDeploymentSource(live, spec, app.Takeover != nil || approved); err != nil {
-			return false, false, err
+		} else {
+			if _, err := liveDeploymentSource(live, spec, app.Takeover != nil || approved); err != nil {
+				return false, false, err
+			}
+			// S5 纯 GitOps 接管首部署：在写 Git values.yaml 前先做工作负载差异干跑，
+			// 避免 409 差异拦截前已经污染 Git 历史
+			if spec.PureGitOps && app.Takeover != nil && !liveHasAutomatedSync(live) && !record.Force {
+				if err := s.checkTakeoverWorkloadDiff(ctx, app, env, spec.ImageTag); err != nil {
+					return false, false, err
+				}
+				precheckedTakeoverDiff = true
+			}
 		}
 	}
 	pullSecret, err := s.ensureRegistryPullSecret(ctx, app, env, target.Namespace)
@@ -815,6 +826,18 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			return false, false, err
 		}
 		spec.ImagePullSecretIndex = index
+	}
+	// S5 纯 GitOps 单一真相源：Git values.yaml 优先强一致提交；失败直接中止部署，不触碰 ArgoCD
+	gitChanged := false
+	if spec.PureGitOps {
+		gitChanged, err = s.commitPureGitOpsImageTag(ctx, app, target, record)
+		if err != nil {
+			return false, false, err
+		}
+	}
+	patchTag := spec.ImageTag
+	if spec.PureGitOps {
+		patchTag = ""
 	}
 	specChanged := false
 	if rollback {
@@ -830,7 +853,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 				if takeoverArgoOperationActive(live) {
 					return false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 				}
-				return argocd.PatchDeploymentImage(source, spec.ImageTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
+				return argocd.PatchDeploymentImage(source, patchTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
 			}()
 			if err == nil && change {
 				specChanged = true
@@ -846,10 +869,17 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			return verifyDeploymentImageSpec(live, spec)
 		})
 	} else {
-		specChanged, err = s.updateDeploymentApplication(ctx, client, app, env, spec, target.ArgoUID, record.Force, approved)
+		specChanged, err = s.updateDeploymentApplication(ctx, client, app, env, spec, target.ArgoUID, record.Force || precheckedTakeoverDiff, approved)
 	}
 	if err != nil {
 		return false, false, deploymentArgoWriteError(err)
+	}
+	// S5 纯 GitOps：Git 提交后通知 ArgoCD 硬刷新，秒级感知新 commit 而不干等 3 分钟默认轮询
+	if spec.PureGitOps && gitChanged {
+		if rerr := client.RefreshApplicationInProject(ctx, target.Name, target.Project); rerr != nil {
+			logger.WithCtx(ctx).Warn("纯 GitOps 触发 ArgoCD 刷新失败（等待 ArgoCD 定时轮询收敛）",
+				zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
+		}
 	}
 	if rollback && app.Takeover == nil {
 		live, err := readAppliedDeployment(ctx, client, record, spec)
@@ -869,9 +899,8 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			return ok, false, err
 		}
 	}
-	s.commitImageTagGit(ctx, app, target, record, nil)
 	ok, err := s.deploys.MarkApplied(ctx, record.ID, time.Now())
-	return ok, !specChanged, err
+	return ok, !specChanged && !gitChanged, err
 }
 
 func checkDeploymentArgoUID(live map[string]any, uid string) error {
@@ -896,7 +925,14 @@ func readAppliedDeployment(ctx context.Context, client *argocd.Client, record *m
 	if err != nil {
 		return nil, err
 	}
-	if helmSourceParameter(source, "image.tag") != record.ImageTag {
+	paramTag := helmSourceParameter(source, "image.tag")
+	if spec.PureGitOps {
+		// 纯 GitOps 允许无 image.tag 参数（标准态）或与本次一致的旧在途兼容态，
+		// 仅拒绝残留其他版本的覆盖参数
+		if paramTag != "" && paramTag != record.ImageTag {
+			return nil, errx.Conflict("ArgoCD 仍存在与本次部署不一致的 image.tag 参数覆盖")
+		}
+	} else if paramTag != record.ImageTag {
 		return nil, errx.Conflict("本次部署的目标镜像尚未写入 ArgoCD")
 	}
 	return live, nil
@@ -1520,10 +1556,31 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 	return fn([]byte(env.K8sKubeconfig), deploymentNamespace(record, app), app)
 }
 
-// commitImageTagGit 镜像变更 Git 双写（D1 一期）：ArgoCD 镜像参数写入成功后，
-// 把新 tag 提交到 values 文件（Git 期望与 live spec 对齐，按 Git 重建即得当前
-// 版本）。best-effort：Git 提交失败不回滚部署——ArgoCD 参数仍是事实来源
-// （patch 优先，双写为对账），仅告警日志提示 values 落后于 live
+// commitPureGitOpsImageTag S5 纯 GitOps 强一致写入：在触碰 ArgoCD 之前将目标
+// image.tag 提交到 Git values.yaml，失败直接阻断部署，不再静默降级为双写。
+func (s *DeploymentService) commitPureGitOpsImageTag(ctx context.Context, app *model.Application, target model.DeploymentTarget, record *model.DeploymentRecord) (bool, error) {
+	if target.ValuesPath == "" || record.ImageTag == "" {
+		return false, nil
+	}
+	if s.applicationSvc == nil {
+		return false, errx.ServiceUnavailable("GitOps 配置服务未装配，无法写入 values.yaml")
+	}
+	committed, err := s.applicationSvc.CommitImageTag(ctx, app.ID, target, record.ImageTag, record.Operator, record.ID, nil)
+	if err != nil {
+		logger.WithCtx(ctx).Warn("纯 GitOps 写入 values.yaml 失败，已中止部署",
+			zap.String("deployment", record.ID), zap.String("app", app.Name),
+			zap.String("image_tag", record.ImageTag), zap.Error(err))
+		return false, err
+	}
+	if committed {
+		logger.WithCtx(ctx).Info("纯 GitOps 已提交镜像版本至 Git values.yaml",
+			zap.String("deployment", record.ID), zap.String("app", app.Name),
+			zap.String("image_tag", record.ImageTag))
+	}
+	return committed, nil
+}
+
+// commitImageTagGit 镜像变更 Git 双写（仅保留给旧版在途回执确认兼容）
 func (s *DeploymentService) commitImageTagGit(ctx context.Context, app *model.Application, target model.DeploymentTarget, record *model.DeploymentRecord, beforeCommit func(context.Context) error) {
 	if s.applicationSvc == nil || target.ValuesPath == "" || record.ImageTag == "" {
 		return
@@ -2002,7 +2059,18 @@ func observedDeploymentStatus(ctx context.Context, record *model.DeploymentRecor
 		return terminal, nil
 	}
 	// ArgoCD may still report the previous workload's health after accepting the new spec.
-	if record.ImageTag == "" || helmSourceParameter(source, "image.tag") != record.ImageTag {
+	if record.ImageTag == "" {
+		return "", nil
+	}
+	paramTag := helmSourceParameter(source, "image.tag")
+	pureGitOps := record.Target != nil && record.Target.ValuesPath != ""
+	if pureGitOps {
+		// S5 纯 GitOps：标准态无 image.tag 参数（兼容滚动升级前在途记录保留同 tag 参数）；
+		// 若存在指向其他版本的残留覆盖参数则不得误判收敛
+		if paramTag != "" && paramTag != record.ImageTag {
+			return "", nil
+		}
+	} else if paramTag != record.ImageTag {
 		return "", nil
 	}
 	repo := helmSourceParameter(source, "image.repository")

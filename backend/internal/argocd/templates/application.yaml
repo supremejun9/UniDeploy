@@ -23,10 +23,12 @@ spec:
         - {{ printf "%q" . }}
       {{- end }}
       {{- end }}
-      {{- if not .Takeover }}
+      {{- if and (not .Takeover) (or (not .PureGitOps) (ne .ImagePullSecret "") (not .UseValuesReplicas)) }}
       parameters:
+        {{- if not .PureGitOps }}
         - name: image.tag
           value: "{{ .ImageTag }}"
+        {{- end }}
         {{- if .ImagePullSecret }}
         - name: "imagePullSecrets[{{ .ImagePullSecretIndex }}].name"
           value: "{{ .ImagePullSecret }}"

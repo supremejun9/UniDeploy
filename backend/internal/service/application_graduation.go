@@ -84,7 +84,13 @@ func (s *ApplicationService) GraduateDeployment(ctx context.Context, record *mod
 	if err != nil {
 		return false, err
 	}
-	if !liveHasAutomatedSync(live) || takeoverArgoOperationActive(live) || helmSourceParameter(source, "image.tag") != candidate.ImageTag {
+	paramTag := helmSourceParameter(source, "image.tag")
+	paramMismatch := paramTag != candidate.ImageTag
+	if target.ValuesPath != "" {
+		// S5 纯 GitOps：已清除 image.tag 参数（""）或旧版同 tag 均视为合法，后续由 observedDeploymentStatus 核验集群实际镜像
+		paramMismatch = paramTag != "" && paramTag != candidate.ImageTag
+	}
+	if !liveHasAutomatedSync(live) || takeoverArgoOperationActive(live) || paramMismatch {
 		return false, errx.Conflict("原发布未保持平台管理形态或仍有操作在途，暂不毕业")
 	}
 	status, err := observedDeploymentStatus(ctx, &candidate, live, source)
