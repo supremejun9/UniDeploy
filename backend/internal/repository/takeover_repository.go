@@ -147,7 +147,7 @@ func (r *TakeoverRepository) FindItemByID(ctx context.Context, id string) (*mode
 }
 
 func (r *TakeoverRepository) SaveExecutionItem(ctx context.Context, item *model.TakeoverItem, from string) error {
-	res := r.db.WithContext(ctx).Model(item).Where("status = ? AND application_id = '' AND cleanup_target IS NULL", from).
+	res := r.db.WithContext(ctx).Model(item).Where("status = ? AND application_id IS NULL AND cleanup_target IS NULL", from).
 		Select("Status", "Error", "FinishedAt", "RenderConsistent", "Severity", "Diff", "GitCommitSHA", "ArgoCDAppName",
 			"ArgoProject", "ArgoUID", "ArgoURL", "RepoURL", "Revision", "ChartPath", "ValuesPath", "EnvironmentID", "UpdatedAt").Updates(item)
 	if res.Error != nil {
@@ -161,7 +161,7 @@ func (r *TakeoverRepository) SaveExecutionItem(ctx context.Context, item *model.
 
 func (r *TakeoverRepository) SaveRegistrationError(ctx context.Context, id, message string) error {
 	return r.db.WithContext(ctx).Model(&model.TakeoverItem{}).
-		Where("id = ? AND status = ? AND application_id = '' AND cleanup_target IS NULL", id, model.TakeoverStatusSuccess).
+		Where("id = ? AND status = ? AND application_id IS NULL AND cleanup_target IS NULL", id, model.TakeoverStatusSuccess).
 		Update("registration_error", message).Error
 }
 
@@ -260,7 +260,7 @@ func (r *TakeoverRepository) PrepareTaskRetry(ctx context.Context, task *model.T
 		}
 		for _, item := range items {
 			res := tx.Model(&model.TakeoverItem{}).
-				Where("id = ? AND task_id = ? AND status = ? AND error IS NOT DISTINCT FROM ? AND application_id = '' AND graduated_at IS NULL AND cleanup_target IS NULL",
+				Where("id = ? AND task_id = ? AND status = ? AND error IS NOT DISTINCT FROM ? AND application_id IS NULL AND graduated_at IS NULL AND cleanup_target IS NULL",
 					item.ID, task.ID, item.Status, item.Error).
 				Updates(map[string]any{"status": model.TakeoverStatusPending, "error": "", "finished_at": nil})
 			if res.Error != nil {

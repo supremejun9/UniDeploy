@@ -90,7 +90,7 @@ type TakeoverCleanupTarget struct {
 
 // TakeoverItem 接管任务明细（一个 Deployment 一条）
 type TakeoverItem struct {
-	ApplicationID              string  `gorm:"size:64" json:"application_id"`
+	ApplicationID              string  `gorm:"column:application_id;type:uuid;serializer:nullableuuid" json:"application_id"`
 	RegistrationError          string  `gorm:"type:text" json:"registration_error"`
 	RegistrationReviewRequired bool    `gorm:"not null;default:false" json:"registration_review_required,omitempty"`
 	ID                         string  `gorm:"primaryKey;type:uuid" json:"id"`
@@ -116,7 +116,7 @@ type TakeoverItem struct {
 	Revision               string                 `gorm:"column:revision;size:100;not null;default:''" json:"revision,omitempty"`
 	ChartPath              string                 `gorm:"column:chart_path;size:255;not null;default:''" json:"chart_path,omitempty"`
 	ValuesPath             string                 `gorm:"column:values_path;size:255;not null;default:''" json:"values_path,omitempty"`
-	EnvironmentID          string                 `gorm:"column:environment_id;size:64" json:"environment_id,omitempty"`
+	EnvironmentID          string                 `gorm:"column:environment_id;type:uuid;serializer:nullableuuid" json:"environment_id,omitempty"`
 	ArgoProject            string                 `gorm:"size:255;not null;default:''" json:"-"`
 	ArgoUID                string                 `gorm:"size:64;not null;default:''" json:"-"`
 	ArgoURL                string                 `gorm:"size:500;not null;default:''" json:"-"`
