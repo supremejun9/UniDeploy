@@ -83,18 +83,60 @@ func parseBuildSource(cfg model.JSONMap, vars map[string]string) (*buildSource, 
 	}
 }
 
-// pipelineForBuild 节点级基础镜像/运行镜像覆盖流水线级 NativeConfig：
-// DAG 流水线没有引擎配置表单，编译镜像（base_image→BUILD_BASE_IMAGE）与运行镜像
-// （runtime_base_image→RUNTIME_BASE_IMAGE）在 buildkit 节点上选择（数据源＝系统设置
-// 基础镜像库）。浅拷贝并克隆 NativeConfig，不污染缓存中的 pipeline 对象；
+// configStringList 从节点 config 抽取去空去重保序的字符串列表，同时兼容
+// JSON 字符串数组（[]any / []string）与逗号分隔字符串两种形态。
+func configStringList(cfg model.JSONMap, key string) []string {
+	raw, ok := cfg[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	var candidates []string
+	switch v := raw.(type) {
+	case string:
+		candidates = strings.Split(v, ",")
+	case []string:
+		candidates = v
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				candidates = append(candidates, s)
+			}
+		}
+	default:
+		return nil
+	}
+	out := make([]string, 0, len(candidates))
+	seen := make(map[string]struct{}, len(candidates))
+	for _, item := range candidates {
+		id := strings.TrimSpace(item)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// pipelineForBuild 节点级构建配置覆盖流水线级 NativeConfig：
+// DAG 流水线没有引擎配置表单，编译镜像（base_image→BUILD_BASE_IMAGE）、运行镜像
+// （runtime_base_image→RUNTIME_BASE_IMAGE）、构建上下文子目录（context_dir）与
+// 私有依赖凭证（build_credential_ids）均在 buildkit 节点上配置。
+// 浅拷贝并克隆 NativeConfig，不污染缓存中的 pipeline 对象；
 // 节点均未配置时原样返回（保留流水线级缺省，格式校验由 Job 渲染层统一把关）
 func pipelineForBuild(pipeline *model.Pipeline, cfg model.JSONMap) *model.Pipeline {
-	overrideKeys := []string{"base_image", "runtime_base_image"}
-	overrides := make(map[string]string, len(overrideKeys))
+	overrideKeys := []string{"base_image", "runtime_base_image", "context_dir"}
+	overrides := make(map[string]string, len(overrideKeys)+1)
 	for _, key := range overrideKeys {
 		if v := strings.TrimSpace(configStr(cfg, key)); v != "" {
 			overrides[key] = v
 		}
+	}
+	if credIDs := configStringList(cfg, "build_credential_ids"); len(credIDs) > 0 {
+		overrides["build_credential_ids"] = strings.Join(credIDs, ",")
 	}
 	if len(overrides) == 0 {
 		return pipeline

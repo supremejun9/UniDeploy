@@ -35,6 +35,10 @@ vi.mock('../../../api/settings', () => ({
     { image_ref: 'harbor.example.com/base/node:14', name: 'node14' },
     { image_ref: 'harbor.example.com/base/jdk:21', name: 'jdk21' },
   ]),
+  listBuildCredentialOptions: vi.fn().mockResolvedValue([
+    { id: 'cred-maven', name: 'nexus-maven', type: 'maven_settings' },
+    { id: 'cred-git', name: 'corp-gitlab', type: 'git_token', host: 'gitlab.company.com' },
+  ]),
 }))
 
 describe('PropertiesPanel 属性面板', () => {
@@ -73,9 +77,16 @@ describe('PropertiesPanel 属性面板', () => {
     expect(screen.getByTestId('prop-buildkit-runtime-image')).toBeInTheDocument()
 
     rerender(
-      <PropertiesPanel selected={node({ nodeName: 'build-2', nodeType: 'buildkit', config: { image_tag: 'v1.0', runtime_base_image: 'harbor.example.com/base/jdk:21' } })} onChange={onChange} />,
+      <PropertiesPanel selected={node({ nodeName: 'build-2', nodeType: 'buildkit', config: { image_tag: 'v1.0', runtime_base_image: 'harbor.example.com/base/jdk:21', build_credential_ids: ['cred-maven'], context_dir: 'services/api' } })} onChange={onChange} />,
     )
     expect(await screen.findByText('jdk21')).toBeInTheDocument()
+    expect(screen.getByTestId('prop-buildkit-credentials')).toBeInTheDocument()
+    expect(await screen.findByText('nexus-maven (maven_settings)')).toBeInTheDocument()
+    expect((screen.getByTestId('prop-buildkit-context-dir') as HTMLInputElement).value).toBe('services/api')
+    fireEvent.change(screen.getByTestId('prop-buildkit-context-dir'), { target: { value: 'apps/web' } })
+    expect(onChange).toHaveBeenCalledWith({
+      config: { image_tag: 'v1.0', runtime_base_image: 'harbor.example.com/base/jdk:21', build_credential_ids: ['cred-maven'], context_dir: 'apps/web' },
+    })
 
     rerender(
       <PropertiesPanel selected={node({ nodeName: 'deploy-1', nodeType: 'argocd_deploy', config: { app_name: 'demo', env_name: 'prod' } })} onChange={onChange} />,

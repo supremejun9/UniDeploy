@@ -29,6 +29,7 @@ const FIELD_LABELS: Record<string, string> = {
   git_ref: '分支 / Tag',
   depth: '克隆深度',
   source: '源码来源',
+  context_dir: '构建上下文目录',
   script: '脚本',
 }
 
@@ -170,6 +171,10 @@ export function nodeConfigErrors(
     case 'buildkit': {
       const source = trimmed(config, 'source')
       if (source && source !== 'git' && source !== 'upstream') push(out, 'source', '源码来源仅支持 git / upstream')
+      const contextDir = trimmed(config, 'context_dir')
+      if (contextDir && contextDir.split(/[/\\]/).some((seg) => seg === '..')) {
+        push(out, 'context_dir', '构建上下文目录不允许包含 .. 路径段')
+      }
       break
     }
     case 'argocd_deploy': {

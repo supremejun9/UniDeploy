@@ -119,3 +119,25 @@ func TestPipelineForBuildBaseImage(t *testing.T) {
 		}
 	})
 }
+
+func TestPipelineForBuildOverridesCredentialsAndContextDir(t *testing.T) {
+	bare := &model.Pipeline{ID: "p3", NativeConfig: model.ParamMap{"build_credential_ids": "legacy-cred"}}
+	got := pipelineForBuild(bare, model.JSONMap{
+		"build_credential_ids": []any{"cred-a", " cred-b ", "cred-a", ""},
+		"context_dir":          " services/api ",
+	})
+	if got.NativeConfig["build_credential_ids"] != "cred-a,cred-b" {
+		t.Errorf("期望去重逗号串 cred-a,cred-b，实际 %q", got.NativeConfig["build_credential_ids"])
+	}
+	if got.NativeConfig["context_dir"] != "services/api" {
+		t.Errorf("期望 context_dir=services/api，实际 %q", got.NativeConfig["context_dir"])
+	}
+	if bare.NativeConfig["build_credential_ids"] != "legacy-cred" || bare.NativeConfig["context_dir"] != "" {
+		t.Errorf("原 pipeline 被污染: %+v", bare.NativeConfig)
+	}
+
+	gotStr := pipelineForBuild(bare, model.JSONMap{"build_credential_ids": "cred-x, cred-y"})
+	if gotStr.NativeConfig["build_credential_ids"] != "cred-x,cred-y" {
+		t.Errorf("逗号字符串形态应透传，实际 %q", gotStr.NativeConfig["build_credential_ids"])
+	}
+}

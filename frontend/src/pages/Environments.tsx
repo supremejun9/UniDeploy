@@ -650,7 +650,6 @@ interface CreateEnvironmentFormValues extends ApprovalFormValues {
   kubeconfig: string
   argocd_url: string
   argocd_token: string
-  registry_url: string
   is_active: boolean
   is_production: boolean
 }
@@ -776,16 +775,6 @@ function CreateEnvironmentModal({
           <Input.TextArea rows={2} placeholder="ArgoCD 项目/账户 Token" />
         </Form.Item>
         <Divider plain orientation="left">
-          镜像仓库
-        </Divider>
-        <Form.Item
-          name="registry_url"
-          label="镜像仓库地址"
-          rules={[{ required: true, message: '镜像仓库地址不能为空' }]}
-        >
-          <Input placeholder="registry.example.com/team" />
-        </Form.Item>
-        <Divider plain orientation="left">
           审批策略
         </Divider>
         <ApprovalFields requireApproval={requireApproval} />
@@ -800,7 +789,6 @@ interface EditEnvironmentFormValues extends ApprovalFormValues {
   kubeconfig?: string
   argocd_url: string
   argocd_token?: string
-  registry_url: string
   is_active: boolean
   is_production: boolean
 }
@@ -825,7 +813,6 @@ function EditEnvironmentModal({
         kubeconfig: values.kubeconfig?.trim() ? values.kubeconfig.trim() : undefined,
         argocd_url: values.argocd_url,
         argocd_token: values.argocd_token?.trim() ? values.argocd_token.trim() : undefined,
-        registry_url: values.registry_url,
         is_active: values.is_active,
         is_production: values.is_production,
         require_approval: values.require_approval,
@@ -865,7 +852,6 @@ function EditEnvironmentModal({
                 name: env.name,
                 k8s_cluster_url: env.k8s_cluster_url,
                 argocd_url: env.argocd_url,
-                registry_url: env.registry_url,
                 is_active: env.is_active,
                 is_production: env.is_production,
                 ...approvalFormDefaults(env),
@@ -927,16 +913,6 @@ function EditEnvironmentModal({
           extra="留空则不修改，填写新值将覆盖旧值（加密存储）"
         >
           <Input.TextArea rows={2} placeholder="已配置，留空则不修改；粘贴新 Token 将覆盖旧值" />
-        </Form.Item>
-        <Divider plain orientation="left">
-          镜像仓库
-        </Divider>
-        <Form.Item
-          name="registry_url"
-          label="镜像仓库地址"
-          rules={[{ required: true, message: '镜像仓库地址不能为空' }]}
-        >
-          <Input placeholder="registry.example.com/team" />
         </Form.Item>
         <Divider plain orientation="left">
           审批策略

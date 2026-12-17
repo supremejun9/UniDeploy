@@ -112,9 +112,6 @@ func (s *EnvironmentService) Create(ctx context.Context, in CreateEnvironmentInp
 	if err := validateURL("ArgoCD 地址", in.ArgoCDURL); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.RegistryURL) == "" {
-		return nil, errx.Validation("镜像仓库地址不能为空")
-	}
 	if strings.TrimSpace(in.ArgoCDToken) == "" {
 		return nil, errx.Validation("ArgoCD Token 不能为空")
 	}
@@ -260,9 +257,6 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 		env.ArgoCDToken = strings.TrimSpace(*in.ArgoCDToken)
 	}
 	if in.RegistryURL != nil {
-		if strings.TrimSpace(*in.RegistryURL) == "" {
-			return nil, errx.Validation("镜像仓库地址不能为空")
-		}
 		env.RegistryURL = strings.TrimSpace(*in.RegistryURL)
 	}
 	if in.IsActive != nil {

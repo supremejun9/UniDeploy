@@ -5,7 +5,7 @@ import { Alert, Button, Collapse, Form, Input, InputNumber, Select, Spin, Switch
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
-import { listBaseImageOptions } from '../../../api/settings'
+import { listBaseImageOptions, listBuildCredentialOptions } from '../../../api/settings'
 import { extractErrorMessage } from '../../../api/client'
 import GitRefSelect from './GitRefSelect'
 import { nodeConfigErrors, sshFieldErrors } from './nodeValidation'
@@ -66,6 +66,13 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     enabled: selected?.data.nodeType === 'buildkit',
     retry: false,
   })
+  // buildkit 构建凭证候选：系统设置 → 构建凭证（Maven/NPM/Git 私有依赖）
+  const buildCredentialsQuery = useQuery({
+    queryKey: ['build-credential-options'],
+    queryFn: listBuildCredentialOptions,
+    enabled: selected?.data.nodeType === 'buildkit',
+    retry: false,
+  })
   // argocd_deploy 目标写死强制回写：从应用详情环境页签进入编辑器时，
   // 部署节点只能发「当前应用 + 进入时的环境」；旧草稿手填的其他目标在选中该节点时立即纠正
   const deployTarget = selected && selected.data.nodeType === 'argocd_deploy' ? selected : null
@@ -78,6 +85,10 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     if (Object.keys(patch).length > 0) onChange({ config: { ...cfg, ...patch } })
   }, [deployTarget, fixedAppName, fixedEnvName, onChange])
   const baseImageOptions = (baseImagesQuery.data ?? []).map((o) => ({ value: o.image_ref, label: o.name }))
+  const buildCredentialOptions = (buildCredentialsQuery.data ?? []).map((o) => ({
+    value: o.id,
+    label: o.host ? `${o.name} (${o.type} · ${o.host})` : `${o.name} (${o.type})`,
+  }))
   if (!selected) {
     return (
       <aside className="ud-properties" aria-label="属性配置" data-testid="properties-empty">
@@ -450,6 +461,50 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
                 placeholder="留空则由触发参数 TAG 推导"
                 value={str('image_tag')}
                 onChange={(e) => setConfig('image_tag', e.target.value)}
+              />
+            </Form.Item>
+            <Form.Item
+              label="构建凭证"
+              style={{ marginBottom: 10 }}
+              extra="可选：挂载进构建容器的私有依赖凭证（Maven settings.xml / NPM .npmrc / Git Token）"
+            >
+              <Select
+                data-testid="prop-buildkit-credentials"
+                mode="multiple"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={
+                  buildCredentialsQuery.isError
+                    ? '构建凭证列表暂不可用，请稍后重试'
+                    : buildCredentialOptions.length > 0
+                      ? '选择构建凭证（可多选）'
+                      : '暂无构建凭证，可到系统设置 → 构建凭证中添加'
+                }
+                loading={buildCredentialsQuery.isPending}
+                options={buildCredentialOptions}
+                value={
+                  Array.isArray(config.build_credential_ids)
+                    ? config.build_credential_ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                    : str('build_credential_ids')
+                        .split(',')
+                        .map((x) => x.trim())
+                        .filter(Boolean)
+                }
+                onChange={(vals: string[]) => setConfig('build_credential_ids', vals.length > 0 ? vals : undefined)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item
+              label="构建上下文目录"
+              style={{ marginBottom: 10 }}
+              extra="Monorepo 场景可指定相对仓库根的子目录（如 services/api），留空默认仓库根目录"
+            >
+              <Input
+                data-testid="prop-buildkit-context-dir"
+                placeholder="留空表示仓库根目录"
+                value={str('context_dir')}
+                onChange={(e) => setConfig('context_dir', e.target.value)}
               />
             </Form.Item>
           </>

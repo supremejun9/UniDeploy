@@ -31,10 +31,12 @@ import type { GitLabRepo } from '../../types/setting'
 
 const purposeLabels: Record<string, string> = {
   template: '应用模板仓',
-  clone: '代码克隆凭证',
+  clone: '代码克隆凭证（历史兼容）',
 }
 
-const purposeOptions = (Object.keys(purposeLabels) as string[]).map((value) => ({
+const createPurposeOptions = [{ value: 'template', label: purposeLabels.template }]
+
+const editPurposeOptions = (Object.keys(purposeLabels) as string[]).map((value) => ({
   value,
   label: purposeLabels[value],
 }))
@@ -229,7 +231,7 @@ export default function GitLabRepoSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="应用模板仓（purpose=template）：存量接管与平台新建应用从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置（存量旧目录应用不受影响）；代码克隆凭证（purpose=clone）：流水线构建拉取项目源码与分支/Tag 下拉均按 git 协议（info/refs 协商）访问，按 GitLab 实例（host）匹配、项目路径不参与，只读权限即可，地址请填该 Token 可访问的任一仓库 URL。两类凭证相互独立，Token 加密存储、不回显"
+        message="配置 GitOps 应用模板仓（purpose=template）：存量接管与平台新建应用从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置。代码克隆与分支/Tag 拉取凭证已统一收敛至「构建凭证 → Git Token」（存量代码克隆凭证仍兼容生效，可择机迁移后删除）"
       />
       <Table<GitLabRepo>
         rowKey="id"
@@ -300,8 +302,13 @@ export default function GitLabRepoSettingsPage() {
           <Form.Item name="default_branch" label="默认分支">
             <Input placeholder="main" />
           </Form.Item>
-          <Form.Item name="purpose" label="用途" rules={[{ required: true, message: '请选择用途' }]}>
-            <Select options={purposeOptions} />
+          <Form.Item
+            name="purpose"
+            label="用途"
+            rules={[{ required: true, message: '请选择用途' }]}
+            extra={editing?.purpose === 'clone' ? '代码克隆凭证已收敛至「构建凭证 → Git Token」，建议迁移后删除本条历史记录' : undefined}
+          >
+            <Select options={editing?.purpose === 'clone' ? editPurposeOptions : createPurposeOptions} disabled={!editing || editing.purpose === 'clone'} />
           </Form.Item>
         </Form>
       </Modal>

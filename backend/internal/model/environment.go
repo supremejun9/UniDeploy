@@ -15,7 +15,8 @@ type Environment struct {
 	K8sKubeconfig string `gorm:"column:k8s_kubeconfig;type:text;not null" json:"-"`
 	ArgoCDURL     string `gorm:"column:argocd_url;size:255;not null" json:"argocd_url"`
 	ArgoCDToken   string `gorm:"column:argocd_token;size:500;not null" json:"-"`
-	RegistryURL   string `gorm:"column:registry_url;size:255;not null" json:"registry_url"`
+	// RegistryURL 历史遗留字段（已由应用/环境构建配置 + 镜像凭证取代，保留列兼容旧响应与回滚，不再必填）
+	RegistryURL   string `gorm:"column:registry_url;size:255;not null;default:''" json:"registry_url"`
 	IsActive      bool   `gorm:"column:is_active;default:true" json:"is_active"`
 	// 生产部署审批配置
 	RequireApproval  bool       `gorm:"column:require_approval;default:false" json:"require_approval"`

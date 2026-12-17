@@ -35,7 +35,7 @@ type CreateEnvironmentRequest struct {
 	Kubeconfig       string   `json:"kubeconfig" binding:"required" example:"<base64 kubeconfig>"`
 	ArgoCDURL        string   `json:"argocd_url" binding:"required" example:"https://argocd-dev.example.com"`
 	ArgoCDToken      string   `json:"argocd_token" binding:"required"`
-	RegistryURL      string   `json:"registry_url" binding:"required" example:"registry.example.com/team"`
+	RegistryURL      string   `json:"registry_url" example:"registry.example.com/team"`
 	IsActive         *bool    `json:"is_active"`
 	RequireApproval  bool     `json:"require_approval" example:"false"`
 	DefaultApprovers []string `json:"default_approvers" example:"zhangsan,lisi"`

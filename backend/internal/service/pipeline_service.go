@@ -118,6 +118,10 @@ func (s *PipelineService) SetBuildTimeoutMinutes(minutes int) {
 // 与触发/执行期解析同一事实来源，缺失/已删直接拒绝，避免配置期写入注定失败的绑定
 func (s *PipelineService) validateBuildCredentials(ctx context.Context, nativeConfig model.ParamMap) error {
 	ids := splitIDs(strings.TrimSpace(nativeConfig["build_credential_ids"]))
+	return s.validateBuildCredentialIDs(ctx, ids)
+}
+
+func (s *PipelineService) validateBuildCredentialIDs(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -335,8 +339,15 @@ func gitRepoHost(raw string) string {
 	return norm
 }
 
-// ListGitRefs 读取应用源码仓库的分支与 Tag 列表：
-// 按仓库 host 匹配用途为 clone 的代码克隆凭证（系统设置 → GitLab 仓库），
+func gitRepoBaseURL(raw, host string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "http://") {
+		return "http://" + host
+	}
+	return "https://" + host
+}
+
+// ListGitRefs 读取应用源码仓库的分支与 Tag 列表（S2 凭证中心收敛）：
+// 按仓库 host 优先匹配构建凭证库（type=git_token），未命中平滑回退存量 GitLab 仓库（purpose=clone），
 // 复用其 Token 走 git 协议 info/refs 协商列举（只读克隆 Token 无 REST API 权限）
 func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string) (*GitRefs, error) {
 	app, err := s.apps.FindByID(ctx, applicationID)
@@ -349,38 +360,51 @@ func (s *PipelineService) ListGitRefs(ctx context.Context, applicationID string)
 	if strings.TrimSpace(app.GitRepo) == "" {
 		return nil, errx.Validation("应用未配置源码 Git 仓库地址")
 	}
-	if s.gitlabRepos == nil {
-		return nil, errx.Validation("平台未配置 GitLab 仓库接入，无法读取分支/Tag 列表")
-	}
-	repos, err := s.gitlabRepos.List(ctx, model.GitLabRepoPurposeClone)
-	if err != nil {
-		return nil, err
+	if s.buildCreds == nil && s.gitlabRepos == nil {
+		return nil, errx.Validation("平台未配置 Git 凭证接入，无法读取分支/Tag 列表")
 	}
 	host := gitRepoHost(app.GitRepo)
-	var matched *model.GitLabRepo
-	for i := range repos {
-		if repos[i].Token == "" {
-			continue
+	var baseURL, token string
+	if s.buildCreds != nil && host != "" {
+		cred, err := s.buildCreds.FindGitTokenByHost(ctx, host)
+		if err != nil {
+			return nil, err
 		}
-		if gitRepoHost(repos[i].URL) == host {
-			matched = &repos[i]
-			break
+		if cred != nil && strings.TrimSpace(cred.Secret) != "" {
+			baseURL = gitRepoBaseURL(app.GitRepo, host)
+			token = cred.Secret
 		}
 	}
-	if matched == nil {
-		return nil, errx.Validation("未找到该仓库所在 GitLab 实例的代码克隆凭证（系统设置 → GitLab 仓库，用途=代码克隆凭证），无法读取分支/Tag 列表")
+	if token == "" && s.gitlabRepos != nil {
+		repos, err := s.gitlabRepos.List(ctx, model.GitLabRepoPurposeClone)
+		if err != nil {
+			return nil, err
+		}
+		for i := range repos {
+			if repos[i].Token == "" {
+				continue
+			}
+			if gitRepoHost(repos[i].URL) == host {
+				baseURL = repos[i].URL
+				token = repos[i].Token
+				break
+			}
+		}
+	}
+	if token == "" {
+		return nil, errx.Validation("未找到该仓库所在 Git 实例的访问令牌（请在「系统设置 → 构建凭证」新增 Git Token 并填写对应 Host，也兼容存量 GitLab 代码克隆凭证），无法读取分支/Tag 列表")
 	}
 	projectID, err := gitlab.ParseProjectID(app.GitRepo)
 	if err != nil {
 		return nil, errx.Validation(err.Error())
 	}
-	// 缓存命中直接返回（批次 3.3）：键含 GitLab 实例标识与 projectID，
-	// 同应用换 GitLab 接入的低频场景可接受 45s 陈旧
-	cacheKey := app.ID + "|" + matched.URL + "|" + projectID
+	// 缓存命中直接返回（批次 3.3）：键含 Git 实例标识与 projectID，
+	// 同应用换凭证的低频场景可接受 45s 陈旧
+	cacheKey := app.ID + "|" + baseURL + "|" + projectID
 	if cached, ok := s.gitRefsCache.get(cacheKey); ok {
 		return cached, nil
 	}
-	client := gitlab.NewClient(matched.URL, matched.Token, gitlab.WithRetries(1))
+	client := gitlab.NewClient(baseURL, token, gitlab.WithRetries(1))
 	// git 协议 info/refs 列举（与构建克隆同鉴权链路）：只读克隆 Token 调 REST branches/tags 会 403
 	branchNames, tagNames, err := client.ListRefs(ctx, projectID)
 	if err != nil {

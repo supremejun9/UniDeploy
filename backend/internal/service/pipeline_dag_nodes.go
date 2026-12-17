@@ -298,6 +298,11 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		}
 		// 敏感键写路径：掩码值回退库中原值（同名节点不存在时回退空串）
 		restoreSensitiveConfig(def.Config, oldByName[name])
+		if def.NodeType == model.NodeTypeBuildKit {
+			if err := s.validateBuildKitNodeConfig(ctx, name, def.Config); err != nil {
+				return nil, err
+			}
+		}
 		defs = append(defs, def)
 	}
 	// 拓扑校验与引擎执行共用同一实现：保存合法 ⇔ 触发可执行
@@ -392,4 +397,51 @@ func (s *PipelineService) GetRunNode(ctx context.Context, nodeRunID string) (*mo
 		return nil, err
 	}
 	return node, nil
+}
+
+// validateBuildKitNodeConfig 校验 DAG buildkit 节点级构建配置（S2-C）：
+//   - context_dir 禁止包含 .. 路径段（防止逃逸 /workspace）；
+//   - build_credential_ids（支持 JSON 字符串数组或逗号分隔串）需全部存在且未软删。
+func (s *PipelineService) validateBuildKitNodeConfig(ctx context.Context, nodeName string, cfg model.JSONMap) error {
+	if rawDir, ok := cfg["context_dir"]; ok && rawDir != nil {
+		dirStr, isStr := rawDir.(string)
+		if !isStr {
+			return errx.Validation(fmt.Sprintf("节点 %q 的 context_dir 需为字符串", nodeName))
+		}
+		for _, seg := range strings.FieldsFunc(strings.TrimSpace(dirStr), func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return errx.Validation(fmt.Sprintf("节点 %q 的构建上下文目录不允许包含 .. 路径段", nodeName))
+			}
+		}
+	}
+	rawCreds, ok := cfg["build_credential_ids"]
+	if !ok || rawCreds == nil {
+		return nil
+	}
+	var ids []string
+	switch v := rawCreds.(type) {
+	case string:
+		ids = splitIDs(v)
+	case []string:
+		ids = splitIDs(strings.Join(v, ","))
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			str, ok := item.(string)
+			if !ok {
+				return errx.Validation(fmt.Sprintf("节点 %q 的 build_credential_ids 元素需为字符串", nodeName))
+			}
+			parts = append(parts, str)
+		}
+		ids = splitIDs(strings.Join(parts, ","))
+	default:
+		return errx.Validation(fmt.Sprintf("节点 %q 的 build_credential_ids 格式非法", nodeName))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := s.validateBuildCredentialIDs(ctx, ids); err != nil {
+		return err
+	}
+	return nil
 }

@@ -507,26 +507,39 @@ func missingIDs(ids []string, creds []model.BuildCredential) []string {
 	return out
 }
 
-// resolveGitToken 按仓库 host 匹配用途为 clone 的平台代码克隆凭证；未配置的实例直接拒绝
-// （凭证分离决策：模板仓 Token 不再参与源码克隆，克隆凭证只读即可）
+// resolveGitToken 按仓库 host 匹配平台 Git 克隆令牌（S2 凭证中心收敛）：
+// 1. 优先命中构建凭证库（系统设置 → 构建凭证，type=git_token, host=仓库 host）；
+// 2. 未命中时平滑回退存量 GitLab 仓库（purpose=clone），兼容存量 UAT/生产配置零中断；
+// 3. 均未配置则拒绝（模板仓 Token 不参与源码克隆）
 func (p *NativeProvider) resolveGitToken(ctx context.Context, gitRepo string) (string, error) {
-	if p.gitlabRepos == nil {
-		return "", errx.Validation("平台未配置 GitLab 仓库接入，Native 构建暂不支持该仓库")
-	}
-	repos, err := p.gitlabRepos.List(ctx, model.GitLabRepoPurposeClone)
-	if err != nil {
-		return "", errx.ServiceUnavailable("读取代码克隆凭证失败，请稍后重试")
+	if p.buildCreds == nil && p.gitlabRepos == nil {
+		return "", errx.Validation("平台未配置 Git 凭证接入，构建暂不支持该仓库")
 	}
 	host := gitRepoHost(gitRepo)
-	for i := range repos {
-		if repos[i].Token == "" {
-			continue
+	if p.buildCreds != nil && host != "" {
+		cred, err := p.buildCreds.FindGitTokenByHost(ctx, host)
+		if err != nil {
+			return "", errx.ServiceUnavailable("读取构建凭证失败，请稍后重试")
 		}
-		if gitRepoHost(repos[i].URL) == host {
-			return repos[i].Token, nil
+		if cred != nil && strings.TrimSpace(cred.Secret) != "" {
+			return cred.Secret, nil
 		}
 	}
-	return "", errx.Validation("未找到该仓库所在 GitLab 实例的代码克隆凭证（系统设置 → GitLab 仓库，用途=代码克隆凭证），Native 构建暂不支持：请先添加该 GitLab 实例的只读克隆凭证后重试")
+	if p.gitlabRepos != nil {
+		repos, err := p.gitlabRepos.List(ctx, model.GitLabRepoPurposeClone)
+		if err != nil {
+			return "", errx.ServiceUnavailable("读取代码克隆凭证失败，请稍后重试")
+		}
+		for i := range repos {
+			if repos[i].Token == "" {
+				continue
+			}
+			if gitRepoHost(repos[i].URL) == host {
+				return repos[i].Token, nil
+			}
+		}
+	}
+	return "", errx.Validation("未找到该仓库所在 Git 实例的访问令牌（请在「系统设置 → 构建凭证」新增 Git Token 并填写对应 Host，也兼容存量 GitLab 代码克隆凭证），构建暂不支持该仓库")
 }
 
 // rewriteGitURL 将仓库地址改写为带克隆凭证的 HTTPS URL（凭证只进 Secret 不进日志）

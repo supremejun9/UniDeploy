@@ -621,3 +621,60 @@ func TestLoadRunGraphSnapshotPlaintextForExecutor(t *testing.T) {
 		t.Fatalf("库中 config_snapshot 解密应得原值，实际 %q (err=%v)", got, err)
 	}
 }
+
+// S2-C：保存 DAG buildkit 节点时校验 context_dir 路径穿越与 build_credential_ids 存在性
+func TestSavePipelineNodesBuildKitConfigValidation(t *testing.T) {
+	_, svc, pl := seedNodesFixture(t)
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.BuildCredential{}); err != nil {
+		t.Fatal(err)
+	}
+	credRepo := repository.NewBuildCredentialRepository(db)
+	svc.SetBuildCredentials(credRepo)
+	ctx := context.Background()
+
+	cred := &model.BuildCredential{
+		Name:      "ut-dag-bk-" + model.NewUUID()[:8],
+		Type:      model.BuildCredentialTypeMavenSettings,
+		Secret:    "<settings/>",
+		CreatedBy: "ut",
+	}
+	if err := credRepo.Create(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(cred) })
+
+	// 1. context_dir 含 .. 路径段被拒
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "build",
+		NodeType: model.NodeTypeBuildKit,
+		Config:   model.JSONMap{"context_dir": "../secret"},
+	}}, ""); errx.Code(err) != 40001 {
+		t.Fatalf("context_dir 含 .. 应返回 40001，实际: %v", err)
+	}
+
+	// 2. 不存在的 build_credential_ids 被拒
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "build",
+		NodeType: model.NodeTypeBuildKit,
+		Config:   model.JSONMap{"build_credential_ids": []any{"00000000-0000-0000-0000-000000000001"}},
+	}}, ""); errx.Code(err) != 40001 {
+		t.Fatalf("不存在的 build_credential_ids 应返回 40001，实际: %v", err)
+	}
+
+	// 3. 合法 context_dir + 存在的 build_credential_ids 保存成功
+	res, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "build",
+		NodeType: model.NodeTypeBuildKit,
+		Config: model.JSONMap{
+			"context_dir":          "services/api",
+			"build_credential_ids": []any{cred.ID},
+		},
+	}}, "")
+	if err != nil {
+		t.Fatalf("合法 buildkit 配置保存应成功: %v", err)
+	}
+	if len(res.Nodes) != 1 || res.Nodes[0].Config["context_dir"] != "services/api" {
+		t.Fatalf("保存结果不符合预期: %+v", res.Nodes)
+	}
+}

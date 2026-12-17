@@ -94,7 +94,6 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.SystemSetting{},
 		&model.ArtifactRepository{},
 		&model.Artifact{},
-		&model.Credential{},
 		&model.RegistryCredential{},
 		&model.NotificationOutbox{},
 		&model.AuditLog{},

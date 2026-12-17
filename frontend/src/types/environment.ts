@@ -38,7 +38,7 @@ export interface CreateEnvironmentPayload {
   kubeconfig: string
   argocd_url: string
   argocd_token: string
-  registry_url: string
+  registry_url?: string
   is_active?: boolean
   require_approval?: boolean
   default_approvers?: string[]

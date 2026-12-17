@@ -59,10 +59,11 @@ describe('nodeConfigErrors 按后端执行器约束校验节点配置', () => {
     expect(nodeConfigErrors('git_clone', { git_ref: 'release/1.0', depth: '5' })).toEqual([])
   })
 
-  it('buildkit：无必填项，source 仅允许 git/upstream', () => {
+  it('buildkit：无必填项，source 仅允许 git/upstream，context_dir 拒绝 .. 路径穿越', () => {
     expect(nodeConfigErrors('buildkit', {})).toEqual([])
-    expect(fields('buildkit', { source: 'upstream' })).toEqual([])
+    expect(fields('buildkit', { source: 'upstream', context_dir: 'services/api' })).toEqual([])
     expect(fields('buildkit', { source: 'svn' })).toEqual(['source'])
+    expect(fields('buildkit', { context_dir: '../etc' })).toEqual(['context_dir'])
   })
 
   it('argocd_deploy：目标应用/环境必填，等待超时与 force 布尔校验', () => {
