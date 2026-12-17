@@ -1771,7 +1771,7 @@ html[data-density='comfortable'] body {
 
 .ud-dag-page .ud-dag-rail {
   border-inline-end: 1px solid var(--ud-border);
-  background: #FCFDFF;
+  background: var(--ud-bg-faint);
 }
 
 .ud-dag-page .ud-dag-panel-head {
@@ -2141,7 +2141,7 @@ html[data-density='comfortable'] body {
   gap: 6px;
   margin-block-start: auto;
   padding-block-start: 6px;
-  border-block-start: 1px solid #F0F3F8;
+  border-block-start: 1px solid var(--ud-border-soft);
   color: var(--ud-text-tertiary);
   font-size: 13px;
 }
