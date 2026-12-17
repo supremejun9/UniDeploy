@@ -40,6 +40,7 @@ import { listPipelineApprovals } from '../api/pipelines'
 import { getDashboardResources } from '../api/dashboard'
 import type { ResourceUsage } from '../types/dashboard'
 import { useSSEStatus } from '../api/useSSEStatus'
+import { usePlatformFeatures } from '../api/features'
 import { getApplication } from '../api/applications'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import ApiTokenCard from '../components/ApiTokenCard'
@@ -82,7 +83,11 @@ const pageTitles: Record<string, string> = {
   '/settings': '系统设置',
 }
 
-function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuProps['items'] {
+function buildMenuItems(
+  ctx: MenuContext,
+  pendingApprovalCount?: number,
+  artifactsEnabled = false,
+): MenuProps['items'] {
   const items: MenuProps['items'] = []
   if (can(ctx, PERM.DeploymentsView)) {
     items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' })
@@ -126,7 +131,9 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
         ),
     })
   }
-  items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
+  if (artifactsEnabled) {
+    items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
+  }
   if (can(ctx, PERM.DeploymentsCreate)) {
     items.push({ key: '/takeover', icon: <ImportOutlined />, label: '接管工作台' })
   }
@@ -329,7 +336,8 @@ export default function MainLayout() {
     enabled: canApprove,
     refetchInterval: 60_000,
   })
-  const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data)
+  const features = usePlatformFeatures(!!user)
+  const menuItems = buildMenuItems(menuCtx, pendingApprovalCount.data, features.artifacts_enabled)
   const menuKeys = (menuItems ?? []).map((it) => String(it?.key ?? ''))
   // 子页（如应用详情）按最长前缀归入列表页菜单选中态
   const resolveMenuKey = (pathname: string): string => {

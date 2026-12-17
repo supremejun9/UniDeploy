@@ -971,10 +971,19 @@ function TrendCard({
     const el = chartRef.current
     if (!el) return
     chartIns.current = echarts.init(el, theme)
-    const onResize = () => chartIns.current?.resize()
+    let raf = 0
+    const onResize = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => chartIns.current?.resize())
+    }
     window.addEventListener('resize', onResize)
+    // S8：同时监听容器宽度变化（侧栏折叠、1440↔1280 切换），防止 canvas 滞留旧宽度撑破卡片
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
+    ro?.observe(el)
     return () => {
+      cancelAnimationFrame(raf)
       window.removeEventListener('resize', onResize)
+      ro?.disconnect()
       chartIns.current?.dispose()
       chartIns.current = null
     }

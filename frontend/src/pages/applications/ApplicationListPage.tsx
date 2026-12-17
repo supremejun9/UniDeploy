@@ -456,19 +456,23 @@ export default function ApplicationListPage() {
             record.runtime_status?.status === 'unhealthy' ? 'ud-row-bad' : ''
           }
           locale={{
-            emptyText: listError ? (
-              // 接口失败不能落成「还没有应用」空态，否则用户会误以为数据被清空
-              <EmptyState description="应用列表暂时无法加载，请点击上方重新加载" />
-            ) : (
-              <EmptyState
-                description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
-                action={
-                  filtered || !canCreate
-                    ? undefined
-                    : { label: '新建应用', onClick: () => setCreateOpen(true) }
-                }
-              />
-            ),
+            emptyText:
+              isFetching && !data ? (
+                // 首次加载中不闪现「还没有应用」空态
+                <div style={{ minHeight: 160 }} />
+              ) : listError ? (
+                // 接口失败不能落成「还没有应用」空态，否则用户会误以为数据被清空
+                <EmptyState description="应用列表暂时无法加载，请点击上方重新加载" />
+              ) : (
+                <EmptyState
+                  description={filtered ? '没有符合条件的应用' : '还没有应用，从新建第一个应用开始'}
+                  action={
+                    filtered || !canCreate
+                      ? undefined
+                      : { label: '新建应用', onClick: () => setCreateOpen(true) }
+                  }
+                />
+              ),
           }}
         />
       </GlassCard>

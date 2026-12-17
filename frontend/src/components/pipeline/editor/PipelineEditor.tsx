@@ -34,6 +34,7 @@ import {
   triggerPipelineBuild,
 } from '../../../api/pipelines'
 import { listEnvironments } from '../../../api/environments'
+import { usePlatformFeatures } from '../../../api/features'
 import { extractErrorMessage } from '../../../api/client'
 import EmptyState from '../../EmptyState'
 import StatusPill from '../../ui/StatusPill'
@@ -46,7 +47,7 @@ import {
   stageLayout,
   type StageModel,
 } from './stageModel'
-import { useStagedFlow } from './useStagedFlow'
+import { SSHDeployFeatureContext, useStagedFlow } from './useStagedFlow'
 import { StagedFlowProvider } from './StagedFlowProvider'
 import CanvasNode from './CanvasNode'
 import SameStageEdge from './SameStageEdge'
@@ -128,6 +129,7 @@ function EditorInner({
   onOpenRun,
 }: PipelineEditorProps) {
   const flow = useStagedFlow()
+  const features = usePlatformFeatures()
   const { screenToFlowPosition, setCenter, getZoom } = useReactFlow()
   const [messageApi, contextHolder] = message.useMessage()
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -697,15 +699,15 @@ function EditorInner({
           description="该环境可能已停用、删除或加载失败。为避免把部署节点写死到错误环境，请返回环境页签后重试。"
         />
       )}
-      {(fixedAppName || lockedEnvName) && !fixedEnvUnavailable && (
+      {/* S8：仅当显式锁死单一环境时展示锁定提示；S3 应用级流水线不再误显「部署目标已锁定」 */}
+      {lockedEnvName && !fixedEnvUnavailable && (
         <Alert
           type="info"
           showIcon
           data-testid="dag-context"
           message={
             <span>
-              来源：{fixedAppName ?? '当前应用'}
-              {lockedEnvName ? ` / ${lockedEnvName}` : ''}，部署目标已锁定
+              来源：{fixedAppName ?? '当前应用'} / {lockedEnvName}，部署目标已锁定
             </span>
           }
           description="部署节点只能发布到进入时的应用与环境；如需发布其他目标，请返回对应环境页签重新进入。"
@@ -803,6 +805,7 @@ function EditorInner({
               onKeyDown={onCanvasKeyDown}
               onDoubleClick={onCanvasDoubleClick}
             >
+            <SSHDeployFeatureContext.Provider value={features.ssh_deploy_enabled}>
             <StagedFlowProvider value={flow}>
               <div style={{ position: 'relative', height: '100%' }}>
                 {stages.length === 0 && (
@@ -907,6 +910,7 @@ function EditorInner({
                 </ReactFlow>
               </div>
             </StagedFlowProvider>
+            </SSHDeployFeatureContext.Provider>
             </div>
             <div className="ud-dag-canvas-footer">
               <div className="ud-dag-legend-pill">同阶段可串行/并行 · 跨阶段连线表示阶段顺序</div>

@@ -302,25 +302,31 @@ export default function ExpectedVsActualCard({
     <GlassCard
       title={<span style={{ fontWeight: 600 }}>期望配置 vs 集群实际</span>}
       extra={
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          期望来自 GitOps · 实际读取自 Deployment
-          {expectedValuesError ? (
-            expectedValuesUnbound ? (
-              <span style={{ color: ui.textTertiary }}> · 该环境未初始化 GitOps，期望列不可用</span>
-            ) : (
-              <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
-            )
-          ) : null}
-          {updatedAt ? (
-            <>
-              {' · '}
-              <RelativeTime value={new Date(updatedAt).toISOString()} suffix=" 刷新" />
-            </>
-          ) : null}
-        </Typography.Text>
+        updatedAt ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+            <RelativeTime value={new Date(updatedAt).toISOString()} suffix=" 刷新" />
+          </Typography.Text>
+        ) : undefined
       }
       styles={{ body: { paddingTop: 0, paddingBottom: 0 } }}
     >
+      <div
+        style={{
+          padding: '8px 0',
+          fontSize: 12,
+          color: ui.textTertiary,
+          borderBottom: '1px solid var(--ud-border-soft, var(--ud-border))',
+        }}
+      >
+        期望来自 GitOps · 实际读取自 Deployment
+        {expectedValuesError ? (
+          expectedValuesUnbound ? (
+            <span> · 该环境未初始化 GitOps，期望列不可用</span>
+          ) : (
+            <span style={{ color: ui.warningText ?? '#d46b08' }}> · GitOps 期望读取失败，无法比对</span>
+          )
+        ) : null}
+      </div>
       <Table<CompareRow>
         size="small"
         // 固定布局：镜像等长串不能撑开列宽（auto 布局下 nowrap 内容会把卡片推出视口），

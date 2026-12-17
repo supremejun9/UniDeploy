@@ -410,13 +410,17 @@ func main() {
 	dagEngine.RegisterExecutor(executors.NewApprovalExecutor(pipelineApprovalRepo, outboxRepo, pipelineRepo, appRepo))
 	pipelineSvc.SetDAGEngine(dagEngine)
 
+	pipelineSvc.SetSSHDeployEnabled(cfg.Features.SSHDeployEnabled)
 	pipelineHandler := handler.NewPipelineHandler(pipelineSvc, memberSvc, cfg.GitHook.Secret, cfg.Jenkins.WebhookToken, cfg.OpenCallback.Token)
 	pipelineHandler.SetGuard(middleware.NewPermissionGuard(permSvc))
 	pipelineHandler.SetNativeClient(nativeBuilderClient)
 	pipelineHandler.SetNativeResolver(nativeClusterResolver)
 	pipelineHandler.SetWSUpgrader(handler.NewLogWSUpgrader(cfg.Server.CORSOrigins))
 	pipelineApprovalHandler := handler.NewPipelineApprovalHandler(pipelineApprovalSvc, memberSvc)
-	pipelineSSHHandler := handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient, cfg.Build.AlpineImage))
+	var pipelineSSHHandler *handler.PipelineSSHHandler
+	if cfg.Features.SSHDeployEnabled {
+		pipelineSSHHandler = handler.NewPipelineSSHHandler(sshtest.NewService(nativeBuilderClient, cfg.Build.AlpineImage))
+	}
 	deploySvc.SetApplicationService(appSvc)
 	appSvc.SetPullSecretRefresher(deploySvc.RefreshRegistryPullSecrets)
 	takeoverSvc := service.NewTakeoverService(envRepo, gitlabRepoRepo, takeoverRepo)

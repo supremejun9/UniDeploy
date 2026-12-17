@@ -202,6 +202,14 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		authed.PUT("/roles/:id", perm.Require(model.PermSettingsManage), h.Role.Update)
 		authed.DELETE("/roles/:id", perm.Require(model.PermSettingsManage), h.Role.Delete)
 
+		// ---- 平台特性开关（S8：前后端同源消费实验性功能开关）----
+		authed.GET("/features", func(c *gin.Context) {
+			response.OK(c, gin.H{
+				"ssh_deploy_enabled": cfg.Features.SSHDeployEnabled,
+				"artifacts_enabled":  cfg.Features.ArtifactsEnabled,
+			})
+		})
+
 		// ---- 系统设置（settings:*）----
 		settings := authed.Group("/settings")
 		{

@@ -242,9 +242,10 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     {
       title: '应用',
       key: 'application',
+      width: 180,
       render: (_, run) => (
-        <div className="ud-build-app">
-          <strong>{getAppName(run)}</strong>
+        <div className="ud-build-app" style={{ minWidth: 140 }}>
+          <strong style={{ whiteSpace: 'nowrap' }}>{getAppName(run)}</strong>
           {run.status === 'failed' && run.failure_detail?.summary && (
             <button
               type="button"

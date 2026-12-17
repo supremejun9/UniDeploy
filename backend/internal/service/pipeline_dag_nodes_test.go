@@ -678,3 +678,48 @@ func TestSavePipelineNodesBuildKitConfigValidation(t *testing.T) {
 		t.Fatalf("保存结果不符合预期: %+v", res.Nodes)
 	}
 }
+
+// S8：SSH_DEPLOY_ENABLED=false 时禁止新增 ssh_deploy 节点，同时保留历史 ssh_deploy 节点可继续保存
+func TestSavePipelineNodesSSHDeployFeatureFlag(t *testing.T) {
+	_, svc, pl := seedNodesFixture(t)
+	ctx := context.Background()
+
+	// 1. 先在开启状态下落库一个历史 ssh_deploy 节点
+	svc.SetSSHDeployEnabled(true)
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{{
+		NodeName: "legacy-ssh",
+		NodeType: model.NodeTypeSSHDeploy,
+		Config:   model.JSONMap{"host": "10.0.0.10", "container_name": "demo"},
+	}}, ""); err != nil {
+		t.Fatalf("开启开关时应允许保存 ssh_deploy: %v", err)
+	}
+
+	// 2. 关闭开关后：保留历史同名节点允许保存（如调整其他节点）
+	svc.SetSSHDeployEnabled(false)
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{
+		{
+			NodeName: "legacy-ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.10", "container_name": "demo"},
+		},
+		nodeInput("notify", model.NodeTypeNotify, []string{"legacy-ssh"}, 100),
+	}, ""); err != nil {
+		t.Fatalf("关闭开关后历史 ssh_deploy 节点应可保留保存: %v", err)
+	}
+
+	// 3. 关闭开关后：新增 ssh_deploy 节点必须返回 403
+	if _, err := svc.SavePipelineNodes(ctx, pl.ID, []SaveNodesInput{
+		{
+			NodeName: "legacy-ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.10", "container_name": "demo"},
+		},
+		{
+			NodeName: "new-ssh",
+			NodeType: model.NodeTypeSSHDeploy,
+			Config:   model.JSONMap{"host": "10.0.0.11", "container_name": "demo2"},
+		},
+	}, ""); errx.Code(err) != 40301 {
+		t.Fatalf("关闭开关后新增 ssh_deploy 应返回 40301，实际: %v (code=%d)", err, errx.Code(err))
+	}
+}

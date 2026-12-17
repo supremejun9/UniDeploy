@@ -1135,8 +1135,9 @@
   background: rgba(37, 99, 235, 0.35);
 }
 
-/* 主按钮：纯主色更利落（渐变仅保留给品牌 mark 等点缀元素），压过 antd CSS-in-JS 的后置注入 */
-.ant-btn.ud-primary-btn {
+/* 主按钮：纯主色更利落（渐变仅保留给品牌 mark 等点缀元素），压过 antd CSS-in-JS 的后置注入；
+ * 仅对可用态生效，避免禁用态出现亮蓝底叠加暗灰字（S8） */
+.ant-btn.ud-primary-btn:not(:disabled):not(.ant-btn-disabled) {
   background: var(--ud-primary);
 }
 

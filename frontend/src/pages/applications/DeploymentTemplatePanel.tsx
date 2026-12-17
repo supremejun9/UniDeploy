@@ -40,6 +40,8 @@ export default function DeploymentTemplatePanel({
     queryKey: ['application-values', user?.id, app.id, environmentId ?? ''],
     queryFn: () => getApplicationValues(app.id, environmentId),
     enabled: valid,
+    // S8：环境未初始化 values.yaml 时返回业务 404，禁止指数退避重试 3 次导致骨架屏卡顿 ~7s
+    retry: false,
     refetchOnWindowFocus: false,
   })
   const members = useQuery({

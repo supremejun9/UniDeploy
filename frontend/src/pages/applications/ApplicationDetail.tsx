@@ -16,6 +16,7 @@ import { getApplication, getApplicationRuntimeConfig, getApplicationValues } fro
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
 import { listEnvironments } from '../../api/environments'
+import { usePlatformFeatures } from '../../api/features'
 import { extractErrorMessage } from '../../api/client'
 import PipelinePanel from '../../components/pipeline/PipelinePanel'
 import ApplicationArtifacts from '../../components/artifact/ApplicationArtifacts'
@@ -42,6 +43,7 @@ export default function ApplicationDetailPage() {
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const storedPermissions = useAuthStore((s) => s.permissions)
+  const features = usePlatformFeatures()
   // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
   const [deployDraftDirty, setDeployDraftDirty] = useState(false)
   const [buildDraftDirty, setBuildDraftDirty] = useState(false)
@@ -50,9 +52,11 @@ export default function ApplicationDetailPage() {
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
-  const VALID_TABS = ['overview', 'deployments', 'pipeline', 'buildconf', 'deployconf', 'pods', 'artifacts', 'members']
+  const validTabs = features.artifacts_enabled
+    ? ['overview', 'deployments', 'pipeline', 'buildconf', 'deployconf', 'pods', 'artifacts', 'members']
+    : ['overview', 'deployments', 'pipeline', 'buildconf', 'deployconf', 'pods', 'members']
   const rawTab = searchParams.get('tab') ?? 'overview'
-  const tab = VALID_TABS.includes(rawTab) ? rawTab : 'overview'
+  const tab = validTabs.includes(rawTab) ? rawTab : 'overview'
 
   const appQuery = useQuery({
     queryKey: ['application', id],
@@ -528,6 +532,7 @@ export default function ApplicationDetailPage() {
           onBuildDraftDirtyChange: setBuildDraftDirty,
           canManageIgnoreFields: hasPerm(user, storedPermissions, PERM.ApplicationsEdit),
           onRefreshIgnoreFields: () => queryClient.invalidateQueries({ queryKey: ['application', id] }),
+          artifactsEnabled: features.artifacts_enabled,
         })
         const firstShared = items.findIndex((t) => t.shared)
         // B7 信息架构：环境级 Tab 居左为一级；应用级共享 Tab 收成右侧次要组，
@@ -631,6 +636,8 @@ interface TabItemsInput {
   canManageIgnoreFields?: boolean
   /** 免管字段保存后刷新应用详情 */
   onRefreshIgnoreFields?: () => void
+  /** S8：平台特性开关（默认关闭隐藏「制品」Tab） */
+  artifactsEnabled?: boolean
 }
 
 // 环境胶囊健康汇总：该环境多条命名空间运行行取最差状态
@@ -726,6 +733,7 @@ function tabItems({
   onBuildDraftDirtyChange,
   canManageIgnoreFields,
   onRefreshIgnoreFields,
+  artifactsEnabled = false,
 }: TabItemsInput): TabItem[] {
   // Pods Tab 实时徽标：仅未全就绪时显示红色 0/1，全就绪不显示
   const podsLabel = (
@@ -870,20 +878,25 @@ function tabItems({
           </GlassCard>
         ) : null,
     },
-    {
-      key: 'artifacts',
-      label: (
-        <span>
-          制品 <AppScopeBadge />
-        </span>
-      ),
-      shared: true,
-      children: tab === 'artifacts' ? (
-        <GlassCard>
-          <ApplicationArtifacts applicationId={app.id} />
-        </GlassCard>
-      ) : null,
-    },
+    ...(artifactsEnabled
+      ? [
+          {
+            key: 'artifacts',
+            label: (
+              <span>
+                制品 <AppScopeBadge />
+              </span>
+            ),
+            shared: true,
+            children:
+              tab === 'artifacts' ? (
+                <GlassCard>
+                  <ApplicationArtifacts applicationId={app.id} />
+                </GlassCard>
+              ) : null,
+          },
+        ]
+      : []),
     {
       key: 'members',
       label: (

@@ -263,6 +263,12 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		if !model.IsValidNodeType(in.NodeType) {
 			return nil, errx.Validation(fmt.Sprintf("节点 %q 的类型 %q 非法（仅支持 %s）", name, in.NodeType, strings.Join(allNodeTypes, "/")))
 		}
+		// S8 特性开关：关闭 ssh_deploy 时禁止新建该类节点（已有存量节点允许原样保留编辑其他节点）
+		if in.NodeType == model.NodeTypeSSHDeploy && s.sshDeployDisabled {
+			if _, existed := oldByName[name]; !existed {
+				return nil, errx.Forbidden("SSH 主机部署节点为实验性能力，当前环境未启用（SSH_DEPLOY_ENABLED=false）")
+			}
+		}
 		// 依赖去空去重保序：画布重复连线不应造成脏数据
 		deps := make([]string, 0, len(in.DependsOn))
 		depSeen := make(map[string]struct{}, len(in.DependsOn))

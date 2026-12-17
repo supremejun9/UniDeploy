@@ -75,6 +75,8 @@ type PipelineService struct {
 	// replayWg 在途 DAG 恢复重放 goroutine 计数（RecoverActiveRuns 拉起）：
 	// 失主排空等待归零，防止分区失主的旧重放与新 leader 恢复双拉起同一 run
 	replayWg sync.WaitGroup
+	// sshDeployDisabled S8 特性开关：为 true 时拒绝新建 ssh_deploy 节点（保留历史存量回看）
+	sshDeployDisabled bool
 }
 
 func NewPipelineService(
@@ -102,6 +104,11 @@ func NewPipelineService(
 // SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
 func (s *PipelineService) SetBuildCredentials(r *repository.BuildCredentialRepository) {
 	s.buildCreds = r
+}
+
+// SetSSHDeployEnabled 控制是否允许编排新建 ssh_deploy 节点（main 按 SSH_DEPLOY_ENABLED 装配）
+func (s *PipelineService) SetSSHDeployEnabled(enabled bool) {
+	s.sshDeployDisabled = !enabled
 }
 
 // SetBuildTimeoutMinutes 运行期热更新构建超时联动（平台设置保存路径）：

@@ -36,6 +36,15 @@ type Config struct {
 	Leader       LeaderConfig
 	S3           S3Config
 	Artifact     ArtifactConfig
+	Features     FeaturesConfig
+}
+
+// FeaturesConfig 平台实验性/按需模块特性开关（后端与前端通过 /api/v1/features 同源消费）
+type FeaturesConfig struct {
+	// SSHDeployEnabled 是否开启 DAG ssh_deploy 节点新建与 /ssh/test 探测（默认 false，历史只读保留）
+	SSHDeployEnabled bool
+	// ArtifactsEnabled 是否在前端展示「制品管理」导航与应用「制品」Tab（默认 false，后端保留）
+	ArtifactsEnabled bool
 }
 
 type ServerConfig struct {
@@ -406,6 +415,10 @@ func Load() *Config {
 			CORSOrigins:    splitCSV(getEnvString("CORS_ORIGINS", "http://localhost:5173")),
 			DocsEnabled:    getEnvBool("SWAGGER_ENABLED", mode != "release", release),
 			TrustedProxies: splitCSV(getEnvString("TRUSTED_PROXIES", "")),
+		},
+		Features: FeaturesConfig{
+			SSHDeployEnabled: getEnvBool("SSH_DEPLOY_ENABLED", false, release),
+			ArtifactsEnabled: getEnvBool("ARTIFACTS_ENABLED", false, release),
 		},
 		Database: DatabaseConfig{
 			Host:           getEnvString("DB_HOST", "localhost"),

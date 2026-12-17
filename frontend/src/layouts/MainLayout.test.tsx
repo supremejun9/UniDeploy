@@ -24,6 +24,9 @@ vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
 vi.mock('../api/dashboard', () => ({
   getDashboardResources: vi.fn().mockResolvedValue({ cpu_percent: 1.5, memory_rss_bytes: 1024 }),
 }))
+vi.mock('../api/features', () => ({
+  usePlatformFeatures: vi.fn().mockReturnValue({ ssh_deploy_enabled: false, artifacts_enabled: false }),
+}))
 // 待审批角标轮询源：默认 mock pending total=3（部署 3 + 流水线 0）
 vi.mock('../api/deployments', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/deployments')>()),
@@ -79,13 +82,14 @@ describe('MainLayout', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
   })
 
-  it('渲染品牌区与全部基础菜单', () => {
+  it('渲染品牌区与全部基础菜单（默认隐藏实验性制品管理）', () => {
     renderLayout()
     expect(screen.getByText('UniDeploy')).toBeInTheDocument()
     // /dashboard 下 Header 页面标题与菜单项文本相同，需用 All 变体
     expect(screen.getAllByText('仪表盘').length).toBeGreaterThan(0)
     expect(screen.getByText('部署控制台')).toBeInTheDocument()
     expect(screen.getByText('发布记录')).toBeInTheDocument()
+    expect(screen.queryByText('制品管理')).not.toBeInTheDocument()
   })
 
   it('Header 显示当前页面标题', () => {

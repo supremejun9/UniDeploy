@@ -347,9 +347,13 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 		t.Fatalf("发布未复用原接管目标: %+v", applied.Target)
 	}
 	manifest := fx.argo.Manifest(argoName)
-	if !fx.argo.AutoSyncEnabled(argoName) || argocd.HelmParameterValue(manifest, "image.tag") != newTag ||
+	// S5 纯 GitOps：部署优先提交 Git values.yaml，不再向 ArgoCD 写入 image.tag 参数覆盖
+	if !fx.argo.AutoSyncEnabled(argoName) || argocd.HelmParameterValue(manifest, "image.tag") != "" ||
 		argocd.HelmParameterValue(manifest, argocd.ImagePullSecretParamKeyAt(1)) != "unideploy-regcred-"+name {
-		t.Fatal("发布未启用自动同步或未注入期望镜像/拉取凭证")
+		t.Fatal("发布未启用自动同步、残留 image.tag 覆盖或未注入拉取凭证")
+	}
+	if committed := fx.gl.Files()[bound.ValuesPath]; !strings.Contains(committed, "tag: "+newTag) {
+		t.Fatalf("S5 纯 GitOps 应将新 tag=%s 写入 Git values.yaml，实际:\n%s", newTag, committed)
 	}
 	if argocd.HelmParameterValue(manifest, argocd.ImagePullSecretParamKey) != "" {
 		t.Fatal("平台拉取凭证不得顶替 values 原有第一项 imagePullSecrets[0]")
@@ -441,8 +445,8 @@ func TestTakeoverDeploymentGraduationLifecycle(t *testing.T) {
 	rec := waitDeploymentApplied(t, rollback.ID)
 	live := fx.argo.Manifest(argoName)
 	if rec.Target == nil || rec.Target.ArgoUID != history.Target.ArgoUID || live["metadata"].(map[string]any)["uid"] != history.Target.ArgoUID ||
-		argocd.HelmParameterValue(live, "image.tag") != newTag {
-		t.Fatal("已毕业应用必须回滚原 UID 上的镜像")
+		argocd.HelmParameterValue(live, "image.tag") != "" || !strings.Contains(fx.gl.Files()[bound.ValuesPath], "tag: "+newTag) {
+		t.Fatal("已毕业应用必须以纯 GitOps 回滚原 UID 上的镜像")
 	}
 	mutateFakeDeployment(t, fx.k8s, name, func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Image = newImage })
 	fx.argo.setObservation(t, argoName, "Healthy", "Synced", newImage)

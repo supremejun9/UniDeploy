@@ -33,15 +33,15 @@ const roleMeta: Record<UserRole, { color: string; text: string }> = {
 }
 
 const roleOptions = [
-  { label: '管理员（全部权限）', value: 'admin' },
-  { label: '运维（部署/审批/环境，无用户与设置管理）', value: 'ops' },
-  { label: '开发（只读 + 基础操作）', value: 'developer' },
+  { label: '管理员（全部权限）', shortLabel: '管理员', value: 'admin' },
+  { label: '运维（部署/审批/环境，无用户与设置管理）', shortLabel: '运维', value: 'ops' },
+  { label: '开发（只读 + 基础操作）', shortLabel: '开发', value: 'developer' },
 ]
 
 function mergeRoleOptions(roles: Role[]) {
   const custom = roles
     .filter((r) => !r.is_system && !['admin', 'ops', 'developer'].includes(r.name))
-    .map((r) => ({ label: `${r.name}（自定义）`, value: r.name }))
+    .map((r) => ({ label: `${r.name}（自定义）`, shortLabel: r.name, value: r.name }))
   return [...roleOptions, ...custom]
 }
 
@@ -151,10 +151,12 @@ export default function UserManagementPage() {
           <Select
             size="small"
             mode="multiple"
-            style={{ minWidth: 200 }}
+            style={{ width: '100%', maxWidth: 236 }}
             placeholder="选择角色"
             value={roles}
             options={allRoleOptions}
+            optionLabelProp="shortLabel"
+            popupMatchSelectWidth={320}
             maxTagCount="responsive"
             onChange={(value) => {
               if (!value.length) {

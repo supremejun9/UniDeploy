@@ -129,22 +129,24 @@ export default function CredentialSettingsPage() {
   }
 
   const columns: ColumnsType<RegistryCredential> = [
-    { title: '名称', dataIndex: 'name', width: 200 },
+    { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
     {
       title: '类型',
       dataIndex: 'type',
-      width: 130,
+      width: 112,
       render: (t: CredentialType) => <Tag color="geekblue">{typeLabels[t] ?? t}</Tag>,
     },
     {
       title: '用户名 / AK',
       dataIndex: 'username',
-      width: 200,
+      width: 140,
+      ellipsis: true,
       render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
     },
     {
       title: '地址 / 区域',
       key: 'target',
+      ellipsis: true,
       render: (_, r) =>
         r.type === 'huaweicloud_swr'
           ? r.region || '-'
@@ -155,19 +157,21 @@ export default function CredentialSettingsPage() {
     {
       title: '状态',
       key: 'status',
-      width: 110,
+      width: 84,
       render: () => <Tag color="green">已配置</Tag>,
     },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
       width: 165,
+      responsive: ['xxl'],
       render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 220,
+      width: 196,
+      fixed: 'right',
       render: (_, record) => (
         <Space>
           <Button
@@ -235,7 +239,8 @@ export default function CredentialSettingsPage() {
       <Table<RegistryCredential>
         rowKey="id"
         size="middle"
-        scroll={{ x: 'max-content' }}
+        tableLayout="fixed"
+        scroll={{ x: 780 }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

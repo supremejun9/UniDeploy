@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Key } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ScanOutlined } from '@ant-design/icons'
+import { InfoCircleOutlined, ScanOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -108,6 +108,8 @@ function Workbench({ userID }: { userID: string }) {
   }
   const [executeTarget, setExecuteTarget] = useState<string[]>() // 待确认接管的名单
   const [executeForm] = Form.useForm<ExecuteFormValues>()
+  // S8：说明卡默认折叠，把首屏 1280px 留给环境选择与扫描结果表
+  const [introExpanded, setIntroExpanded] = useState(false)
 
   const { data: environments, isLoading: envLoading } = useQuery({
     queryKey: ['environments-active', userID],
@@ -291,51 +293,63 @@ function Workbench({ userID }: { userID: string }) {
         <TakeoverHistory userID={userID} environments={environments ?? []} />
       ) : (
         <>
-          <Card className="takeover-intro">
-            <div className="takeover-intro-grid">
-              <div>
-                <b>会做什么</b>
-                <span>读取命名空间与 Deployment，生成待接管列表与模板匹配结果</span>
+          {introExpanded && (
+            <Card className="takeover-intro" size="small">
+              <div className="takeover-intro-grid">
+                <div>
+                  <b>会做什么</b>
+                  <span>读取命名空间与 Deployment，生成待接管列表与模板匹配结果</span>
+                </div>
+                <div>
+                  <b>不会改什么</b>
+                  <span>不重启、不修改现有工作负载；确认前不会写入任何配置</span>
+                </div>
+                <div>
+                  <b>接管后</b>
+                  <span>登记 GitOps 绑定，后续发布由平台统一管理与审计</span>
+                </div>
               </div>
-              <div>
-                <b>不会改什么</b>
-                <span>不重启、不修改现有工作负载；确认前不会写入任何配置</span>
-              </div>
-              <div>
-                <b>接管后</b>
-                <span>登记 GitOps 绑定，后续发布由平台统一管理与审计</span>
-              </div>
-            </div>
-          </Card>
+            </Card>
+          )}
           <Card>
-            <Space wrap>
-              <Select
-                showSearch
-                optionFilterProp="label"
-                style={{ width: 280 }}
-                placeholder="选择环境"
-                loading={envLoading}
-                value={envId}
-                onChange={(v) => {
-                  setPrefs((p) => ({ ...defaults, pageSize: p.pageSize, env: v }))
-                  setSelectedNames([])
-                  setExecuteTarget(undefined)
-                }}
-                options={(environments ?? []).map((e) => ({ label: e.name, value: e.id }))}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <Space wrap>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  style={{ width: 280 }}
+                  placeholder="选择环境"
+                  loading={envLoading}
+                  value={envId}
+                  onChange={(v) => {
+                    setPrefs((p) => ({ ...defaults, pageSize: p.pageSize, env: v }))
+                    setSelectedNames([])
+                    setExecuteTarget(undefined)
+                  }}
+                  options={(environments ?? []).map((e) => ({ label: e.name, value: e.id }))}
+                />
+                <Button
+                  type="primary"
+                  icon={<ScanOutlined />}
+                  loading={scanQuery.isFetching}
+                  disabled={!validEnv}
+                  onClick={() => {
+                    setSelectedNames([])
+                    void scanQuery.refetch()
+                  }}
+                >
+                  {scanQuery.data ? '刷新扫描' : '扫描'}
+                </Button>
+              </Space>
               <Button
-                type="primary"
-                icon={<ScanOutlined />}
-                loading={scanQuery.isFetching}
-                disabled={!validEnv}
-                onClick={() => {
-                  setSelectedNames([])
-                  void scanQuery.refetch()
-                }}
+                type="text"
+                size="small"
+                icon={<InfoCircleOutlined />}
+                onClick={() => setIntroExpanded((v) => !v)}
               >
-                {scanQuery.data ? '刷新扫描' : '扫描'}
+                {introExpanded ? '收起接管说明' : '接管说明（不修改现有负载）'}
               </Button>
-            </Space>
+            </div>
             {scanQuery.isError ? (
               <Alert
                 style={{ marginTop: 12 }}

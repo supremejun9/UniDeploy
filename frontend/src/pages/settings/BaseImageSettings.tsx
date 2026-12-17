@@ -91,15 +91,17 @@ export default function BaseImageSettingsPage() {
   })
 
   const columns: ColumnsType<BaseImage> = [
-    { title: '名称', dataIndex: 'name', width: 200 },
+    { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
     {
       title: '镜像地址',
       dataIndex: 'image_ref',
-      width: 360,
+      width: 280,
       ellipsis: { showTitle: false },
       render: (v: string) => (
         <Tooltip title={v}>
-          <Typography.Text code copyable>{v}</Typography.Text>
+          <Typography.Text code copyable style={{ maxWidth: '100%' }} ellipsis>
+            {v}
+          </Typography.Text>
         </Tooltip>
       ),
     },
@@ -112,7 +114,7 @@ export default function BaseImageSettingsPage() {
     {
       title: '状态',
       key: 'status',
-      width: 100,
+      width: 80,
       render: () => <Tag color="green">可用</Tag>,
     },
     {
@@ -125,7 +127,7 @@ export default function BaseImageSettingsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 136,
       fixed: 'right',
       render: (_, record) => (
         <Space>
@@ -182,12 +184,13 @@ export default function BaseImageSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="管理原生构建的基础镜像库（如 JDK 21、JDK 17 等），应用在流水线配置中下拉选择；镜像地址以快照写入流水线，后续修改此处不影响已配置的应用"
+        message="管理 DAG 构建（buildkit）使用的基础镜像库（如 JDK 21、JDK 17、Node 20 等），编排时下拉选择；镜像地址以快照写入流水线，后续修改此处不影响已配置的应用"
       />
       <Table<BaseImage>
         rowKey="id"
         size="middle"
-        scroll={{ x: 'max-content' }}
+        tableLayout="fixed"
+        scroll={{ x: 760 }}
         columns={columns}
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}

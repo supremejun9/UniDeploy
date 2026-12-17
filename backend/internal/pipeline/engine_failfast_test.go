@@ -17,9 +17,21 @@ func TestEngineFailFastLatency(t *testing.T) {
 		def("a", "shell"),
 		def("b", "shell"),
 	}
+	// 显式同步 b 进入执行体后再让 a 失败，消除高负载下 a 先 cancel 导致 b 从未启动的竞态
+	bStarted := make(chan struct{})
 	f := newFixture(defs, map[string]func(ctx context.Context, tc *TaskContext) error{
-		"a": func(_ context.Context, _ *TaskContext) error { return errors.New("boom") },
-		"b": sleepRun(60 * time.Second),
+		"a": func(ctx context.Context, _ *TaskContext) error {
+			select {
+			case <-bStarted:
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+			return errors.New("boom")
+		},
+		"b": func(ctx context.Context, tc *TaskContext) error {
+			close(bStarted)
+			return sleepRun(60 * time.Second)(ctx, tc)
+		},
 	})
 
 	start := time.Now()

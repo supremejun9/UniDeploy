@@ -192,6 +192,9 @@ services:
       # 制品本地存储：挂持久卷（artifacts_data），容器重建不丢；未配 ARTIFACT_LOCAL_TTL
       # 时仅观测磁盘用量不做回收（回收开关见 config）
       ARTIFACT_STORAGE_DIR: /var/lib/unideploy/artifacts
+      # 实验性/低频功能入口开关（S8，默认关闭，保留后端链路）
+      SSH_DEPLOY_ENABLED: ${SSH_DEPLOY_ENABLED:-false}
+      ARTIFACTS_ENABLED: ${ARTIFACTS_ENABLED:-false}
     volumes:
       # 本地构建凭证：deploy/builder-kubeconfig.local 由运维生成（.gitignore 保护），
       # 生产环境无此文件时 Docker 会挂载空目录，因变量为空不会被读取

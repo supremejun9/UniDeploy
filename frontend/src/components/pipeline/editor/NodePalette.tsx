@@ -45,11 +45,13 @@ export default function NodePalette({
   selectedStageId,
   onAdd,
   touch = false,
+  sshDeployEnabled = true,
 }: {
   stages?: Stage[]
   selectedStageId?: string
   onAdd?: (stageId: string, item: PaletteItem) => void
   touch?: boolean
+  sshDeployEnabled?: boolean
 }) {
   const [targetId, setTargetId] = useState<string>()
   const activeStage = stages?.find((stage) => stage.id === targetId || (!targetId && stage.id === selectedStageId))?.id ?? stages?.[0]?.id
@@ -61,13 +63,13 @@ export default function NodePalette({
     () =>
       PALETTE_GROUPS.map((group) => ({
         ...group,
-        items: kw
-          ? group.items.filter(
-              (i) => i.label.toLowerCase().includes(kw) || i.desc.toLowerCase().includes(kw) || i.key.toLowerCase().includes(kw),
-            )
-          : group.items,
+        items: group.items.filter((i) => {
+          if (!sshDeployEnabled && i.type === 'ssh_deploy') return false
+          if (!kw) return true
+          return i.label.toLowerCase().includes(kw) || i.desc.toLowerCase().includes(kw) || i.key.toLowerCase().includes(kw)
+        }),
       })).filter((group) => group.items.length > 0),
-    [kw],
+    [kw, sshDeployEnabled],
   )
   const activeKeys = kw ? PALETTE_GROUPS.map((g) => g.key) : openKeys
   return (

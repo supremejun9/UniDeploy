@@ -31,6 +31,7 @@ import { useAuthStore } from '../stores/authStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { listApplicationOptions } from '../api/applications'
 import { listEnvironments } from '../api/environments'
+import { usePlatformFeatures } from '../api/features'
 
 interface CommandItem {
   key: string
@@ -87,6 +88,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
+  const features = usePlatformFeatures(open)
   const [keyword, setKeyword] = useState('')
   const [active, setActive] = useState(0)
   const inputRef = useRef<InputRef>(null)
@@ -106,7 +108,9 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const items = useMemo<CommandItem[]>(() => {
     const ctx = { user, permissions }
     const visiblePages = PAGE_ITEMS.filter(
-      (it) => !it.permAny || it.permAny.some((p) => hasPerm(ctx.user, ctx.permissions, p)),
+      (it) =>
+        (it.key !== 'nav-artifacts' || features.artifacts_enabled) &&
+        (!it.permAny || it.permAny.some((p) => hasPerm(ctx.user, ctx.permissions, p))),
     )
     const appItems: CommandItem[] = (apps.data ?? []).map((a) => ({
       key: `app-${a.id}`,
@@ -123,7 +127,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       path: `/environments?highlight=${e.id}`,
     }))
     return [...visiblePages, ...appItems, ...envItems]
-  }, [user, permissions, apps.data, envs.data])
+  }, [user, permissions, features.artifacts_enabled, apps.data, envs.data])
 
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase()

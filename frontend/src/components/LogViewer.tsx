@@ -381,6 +381,7 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
             justifyContent: 'flex-end',
             padding: '6px 12px',
             background: terminal.background,
+            borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
             borderTopLeftRadius: 8,
             borderTopRightRadius: 8,
           }}
