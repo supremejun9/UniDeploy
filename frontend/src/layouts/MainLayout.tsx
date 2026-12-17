@@ -10,6 +10,7 @@ import {
   DesktopOutlined,
   ExpandOutlined,
   HistoryOutlined,
+  ImportOutlined,
   KeyOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
@@ -74,6 +75,7 @@ const pageTitles: Record<string, string> = {
   '/pipelines/dag-runs': 'DAG 运行详情',
   '/takeover/tasks': '接管任务详情',
   '/takeover/preview': '反推结果预览',
+  '/takeover': '接管工作台',
   '/artifacts': '制品管理',
   '/environments': '环境管理',
   '/settings': '系统设置',
@@ -124,6 +126,9 @@ function buildMenuItems(ctx: MenuContext, pendingApprovalCount?: number): MenuPr
     })
   }
   items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
+  if (can(ctx, PERM.DeploymentsCreate)) {
+    items.push({ key: '/takeover', icon: <ImportOutlined />, label: '接管工作台' })
+  }
   if (can(ctx, PERM.EnvironmentsView)) {
     items.push({ key: '/environments', icon: <CloudServerOutlined />, label: '环境管理' })
   }
@@ -235,7 +240,9 @@ const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
   ['/artifacts', '制品管理'],
   ['/environments', '环境管理'],
   ['/pipelines', '流水线'],
-  ['/takeover', '接管任务'],
+  ['/takeover/tasks', '接管任务详情'],
+  ['/takeover/preview', '反推结果预览'],
+  ['/takeover', '接管工作台'],
   ['/settings', '系统设置'],
 ]
 
@@ -304,7 +311,7 @@ export default function MainLayout() {
     }
   }, [detailAppId, detailAppData])
 
-  // 接管存量已收敛进系统设置（?tab=takeover），其子页面（preview/tasks）保持设置菜单高亮
+  // 接管工作台为独立导航入口；preview/tasks 子页经最长前缀归入其选中态
   const menuCtx: MenuContext = { user, permissions }
   // 待审批全局角标：deployment.* SSE 事件即时失效，60s 轮询兜底
   // （断线、多副本丢推送时的补偿路径）。
@@ -328,11 +335,7 @@ export default function MainLayout() {
     return hit ?? pathname
   }
   const selectedKey =
-    location.pathname === '/'
-      ? '/dashboard'
-      : location.pathname.startsWith('/takeover')
-        ? '/settings'
-        : resolveMenuKey(location.pathname)
+    location.pathname === '/' ? '/dashboard' : resolveMenuKey(location.pathname)
   const isMobile = useIsMobile()
   const focusMode = isFocusPath(location.pathname)
   // 运行详情预览为整页沉浸式（无侧栏）：保留返回与「查看编排」作为导航出口
@@ -384,8 +387,8 @@ export default function MainLayout() {
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
   ]
 
-  // 标题按真实 pathname 解析：takeover 子页（tasks/preview）不走 selectedKey 的设置折叠，
-  // 才能命中各自条目；根路径与菜单高亮一样归入仪表盘
+  // 标题按真实 pathname 解析：takeover 子页（tasks/preview）须命中各自条目，
+  // 根路径与菜单高亮一样归入仪表盘
   const pageTitle = resolveTitle(location.pathname === '/' ? '/dashboard' : location.pathname)
 
   const brandBlock = (collapsedView: boolean) => (

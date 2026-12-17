@@ -104,9 +104,9 @@ describe('CommandPalette', () => {
     fireEvent.change(input, { target: { value: '用户管理' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/settings?tab=users'))
-    // 搜「接管」→ 接管存量应用子分区
+    // 搜「接管」→ 接管工作台独立页
     fireEvent.change(input, { target: { value: '接管' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/settings?tab=takeover'))
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/takeover'))
   })
 })

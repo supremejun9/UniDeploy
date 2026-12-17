@@ -15,14 +15,20 @@ vi.mock('./BuildTemplateSettings', () => ({ default: () => <div>build-template-p
 vi.mock('./GitLabRepoSettings', () => ({ default: () => <div /> }))
 vi.mock('./RoleManagement', () => ({ default: () => <div /> }))
 vi.mock('./UserManagement', () => ({ default: () => ({}) }))
-vi.mock('../takeover/TakeoverPage', () => ({ default: () => <div>takeover-pane</div> }))
 
 function renderPage(search = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   // useBlocker 需要数据路由，与应用运行时保持一致
-  const router = createMemoryRouter([{ path: '/settings', element: <SettingsPage /> }], {
-    initialEntries: [`/settings${search}`],
-  })
+  const router = createMemoryRouter(
+    [
+      { path: '/settings', element: <SettingsPage /> },
+      // 接管已迁出为独立工作台：供 ?tab=takeover 深链重定向断言
+      { path: '/takeover', element: <div>takeover-workbench</div> },
+    ],
+    {
+      initialEntries: [`/settings${search}`],
+    },
+  )
   return render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -37,34 +43,12 @@ beforeEach(() => {
   useAuthStore.getState().setPermissions([])
 })
 
-// 接管存量入口从主导航收敛到系统设置：无设置管理权限的 developer 也能经此分区触达
-describe('系统设置接管存量分区', () => {
-  it('仅 deployments:create 权限时只见接管分区并默认选中', () => {
-    useAuthStore.getState().setPermissions(['deployments:create'])
-    renderPage()
-    expect(screen.getByRole('tab', { name: '接管存量应用' })).toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: '通知配置' })).not.toBeInTheDocument()
-    expect(screen.getByText('takeover-pane')).toBeInTheDocument()
-  })
-
-  it('?tab=takeover 时选中接管分区', () => {
-    useAuthStore
-      .getState()
-      .setPermissions(['settings:manage', 'deployments:create'])
-    renderPage('?tab=takeover')
-    expect(screen.getByRole('tab', { name: '接管存量应用' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
-    expect(screen.getByText('takeover-pane')).toBeInTheDocument()
-  })
-
-  it('无 deployments:create 权限时不渲染接管分区', () => {
+// 接管已迁出为独立运维工作台 /takeover：设置页不再承载该分区，旧深链重定向
+describe('接管深链重定向', () => {
+  it('?tab=takeover 重定向到 /takeover 工作台', () => {
     useAuthStore.getState().setPermissions(['settings:manage'])
     renderPage('?tab=takeover')
-    expect(screen.queryByRole('tab', { name: '接管存量应用' })).not.toBeInTheDocument()
-    // 无权限访问请求的分区时回退到第一个可见分区
-    expect(screen.getByRole('tab', { name: '通知配置' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('takeover-workbench')).toBeInTheDocument()
   })
 
   it('settings:manage 权限时渲染构建凭证分区', () => {

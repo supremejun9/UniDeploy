@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useBlocker, useSearchParams } from 'react-router-dom'
+import { useBlocker, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { Input, Modal, Select } from 'antd'
 import { useAuthStore } from '../../stores/authStore'
@@ -18,7 +18,6 @@ import BuildTemplateSettingsPage from './BuildTemplateSettings'
 import GitLabRepoSettingsPage from './GitLabRepoSettings'
 import RoleManagementPage from './RoleManagement'
 import UserManagementPage from './UserManagement'
-import TakeoverPage from '../takeover/TakeoverPage'
 
 export default function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -26,9 +25,7 @@ export default function SettingsPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canManage = hasPerm(user, permissions, PERM.SettingsManage)
   const canUsers = hasPerm(user, permissions, PERM.UsersManage)
-  // 接管存量是业务动作，权限沿用主导航时期的 deployments:create
-  const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
-  // 设置分区多达 11 个：桌面改左侧分区导航避免顶部拥挤，窄屏仍回退顶部标签
+  // 设置分区多达 10 个：桌面改左侧分区导航避免顶部拥挤，窄屏仍回退顶部标签
   // 断点复用全站唯一的 useIsMobile（<992px），比 antd Grid.useBreakpoint 更可靠
   const isMobile = useIsMobile()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -117,9 +114,6 @@ export default function SettingsPage() {
     ...(canUsers
       ? [{ key: 'users', label: '用户管理', group: '权限与成员', children: <UserManagementPage /> }]
       : []),
-    ...(canTakeover
-      ? [{ key: 'takeover', label: '接管存量应用', group: '运维', children: <TakeoverPage /> }]
-      : []),
   ]
 
   // 按职责分组：11 个分区平铺时难以定位，分组后导航更短；支持按名称过滤
@@ -140,6 +134,12 @@ export default function SettingsPage() {
   const tabParam = searchParams.get('tab') ?? ''
   const visibleKeys = tabs.map((t) => t.key)
   const activeKey: string = visibleKeys.includes(tabParam) ? tabParam : visibleKeys[0]
+
+  // 旧深链 ?tab=takeover：接管已迁出为独立运维工作台 /takeover
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (tabParam === 'takeover') navigate('/takeover', { replace: true })
+  }, [tabParam, navigate])
 
   const setTab = (key: string) => {
     setSearchParams(

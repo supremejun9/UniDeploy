@@ -276,7 +276,7 @@ function Workbench({ userID }: { userID: string }) {
   return (
     <Space className="takeover-page" direction="vertical" size={12} style={{ width: '100%' }}>
       <Typography.Title level={4} style={{ margin: 0 }}>
-        接管存量应用
+        接管工作台
       </Typography.Title>
 
       <Tabs

@@ -49,6 +49,7 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'nav-records', group: '页面', icon: <HistoryOutlined />, label: '发布记录', path: '/records' },
   { key: 'nav-approvals', group: '页面', icon: <AuditOutlined />, label: '待审批', path: '/deployments/pending-approvals', permAny: [PERM.ApprovalsView] },
   { key: 'nav-artifacts', group: '页面', icon: <FileZipOutlined />, label: '制品管理', path: '/artifacts' },
+  { key: 'nav-takeover', group: '页面', icon: <ImportOutlined />, label: '接管工作台', path: '/takeover', permAny: [PERM.DeploymentsCreate] },
   { key: 'nav-envs', group: '页面', icon: <CloudServerOutlined />, label: '环境管理', path: '/environments', permAny: [PERM.EnvironmentsView] },
   {
     key: 'nav-settings',
@@ -71,7 +72,6 @@ const PAGE_ITEMS: CommandItem[] = [
   { key: 'set-build-cred', group: '设置', icon: <SafetyOutlined />, label: '构建凭证', path: '/settings?tab=build-credentials', permAny: [PERM.SettingsManage] },
   { key: 'set-base-images', group: '设置', icon: <BlockOutlined />, label: '基础镜像', path: '/settings?tab=base-images', permAny: [PERM.SettingsManage] },
   { key: 'set-build-templates', group: '设置', icon: <CaretRightOutlined />, label: '构建模板', path: '/settings?tab=build-templates', permAny: [PERM.SettingsManage] },
-  { key: 'set-takeover', group: '设置', icon: <ImportOutlined />, label: '接管存量应用', path: '/settings?tab=takeover', permAny: [PERM.DeploymentsCreate] },
 ]
 
 const GROUP_ORDER: CommandItem['group'][] = ['动作', '页面', '应用', '环境', '设置']
