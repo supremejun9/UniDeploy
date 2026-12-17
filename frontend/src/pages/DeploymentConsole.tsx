@@ -62,7 +62,8 @@ export default function DeploymentConsolePage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canCreate = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const resumeKey = userId ? `unideploy-last-deployment:${userId}` : null
-  const hasPreset = searchParams.has('application') || searchParams.has('image')
+  const hasPreset =
+    searchParams.has('application') || searchParams.has('env') || searchParams.has('image')
   const [resumedDeploymentId, setResumedDeploymentId] = useState<string | null>(() => {
     if (!resumeKey || hasPreset) return null
     try {
@@ -71,11 +72,13 @@ export default function DeploymentConsolePage() {
       return null
     }
   })
-  // 支持从构建记录页「部署」跳转预填：?application=<id>&image=<tag>
+  // 支持从应用详情 / 构建记录页跳转预填：?application=<id>&env=<envId>&image=<tag>
   const [applicationId, setApplicationId] = useState<string | undefined>(
     searchParams.get('application') ?? undefined,
   )
-  const [environmentId, setEnvironmentId] = useState<string>()
+  const [environmentId, setEnvironmentId] = useState<string | undefined>(
+    searchParams.get('env') ?? undefined,
+  )
   const [imageTag, setImageTag] = useState<string | undefined>(
     searchParams.get('image') ?? undefined,
   )
@@ -112,6 +115,7 @@ export default function DeploymentConsolePage() {
         if (id) {
           next.set('deployment', id)
           next.delete('application')
+          next.delete('env')
           next.delete('image')
         } else {
           next.delete('deployment')
@@ -135,13 +139,14 @@ export default function DeploymentConsolePage() {
     )
   }, [deploymentId, urlDeploymentId, setSearchParams])
 
-  // 应用/镜像仅在初始跳转时作为预填参数，选择变化后即从 URL 清除，避免残留回填
+  // 应用/环境/镜像仅在初始跳转时作为预填参数，选择变化后即从 URL 清除，避免残留回填
   const consumePresetParams = () => {
-    if (searchParams.has('application') || searchParams.has('image')) {
+    if (searchParams.has('application') || searchParams.has('env') || searchParams.has('image')) {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev)
           next.delete('application')
+          next.delete('env')
           next.delete('image')
           return next
         },
@@ -368,10 +373,13 @@ export default function DeploymentConsolePage() {
                 disabled={!selectedApp}
                 onChange={(id) => {
                   if (id === targetEnvironmentId) return
+                  const hadEnv = !!targetEnvironmentId
                   setEnvironmentId(id)
-                  // 镜像列表按目标环境的仓库读取，旧 tag 可能在新环境不存在，切环境即清空重选
-                  setImageTag(undefined)
+                  // 镜像列表按目标环境的仓库读取：在已选环境间切换时清空旧 tag；
+                  // 首次从构建记录带着 ?image= 预填过来选环境时，保留预填的镜像 Tag
+                  if (hadEnv) setImageTag(undefined)
                   setConfirmOpen(false)
+                  consumePresetParams()
                 }}
                 options={envOptions}
                 notFoundContent="暂无活跃环境"

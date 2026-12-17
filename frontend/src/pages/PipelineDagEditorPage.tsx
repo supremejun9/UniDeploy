@@ -10,9 +10,8 @@ import { listPipelineRuns } from '../api/pipelines'
  * dirty 时统一拦截离开：返回按钮/路由跳转经 useBlocker（data router）弹确认，
  * 刷新/关页由编辑器内 beforeunload 兜底。
  *
- * 应用详情环境页签进入时经 URL 携带 app_name/env_id 上下文（运行详情「查看编排」
- * 回跳携带 app_name/env_name），编辑器把 deploy 节点目标写死为「当前应用 + 进入时环境」
- * （uat 进入只能发 uat）。
+ * S3 流水线归属应用级：仅按 app_name 锁定所属应用，不再按单一环境锁死 deploy 节点，
+ * 允许单条 DAG 编排跨环境晋升（如 build → dev → approval → prod）。
  */
 export default function PipelineDagEditorPage() {
   const { pipelineId } = useParams<{ pipelineId: string }>()
@@ -53,8 +52,6 @@ export default function PipelineDagEditorPage() {
       pipelineId={pipelineId}
       applicationName={applicationName}
       fixedAppName={appNameParam}
-      fixedEnvId={searchParams.get('env_id') ?? undefined}
-      fixedEnvName={searchParams.get('env_name') ?? undefined}
       onDirtyChange={setDirty}
       onBack={() => navigate(-1)}
       onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}

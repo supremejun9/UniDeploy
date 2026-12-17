@@ -15,6 +15,7 @@ import {
 import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import { listDeployments, syncDeployment, getDeploymentStatus } from '../../api/deployments'
 import { listApplicationPods } from '../../api/pods'
+import { listEnvironments } from '../../api/environments'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
@@ -229,7 +230,7 @@ describe('应用仓库编辑', () => {
     expect(pipelineTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(pipelineTab)
     expect(
-      await screen.findByText(kind === '普通应用' ? '流水线面板 app-1' : '流水线面板 app-1 @env-1'),
+      await screen.findByText('流水线面板 app-1'),
     ).toBeInTheDocument()
     // 部署配置在环境区：有环境上下文时按环境读写该环境的 values 文件
     await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
@@ -708,5 +709,17 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     show()
     await userEvent.click(await screen.findByRole('button', { name: /^查\s?看日志$/ }))
     expect(await screen.findByText('Pod 面板 app-1 env-1')).toBeInTheDocument()
+  })
+
+  it('S3：环境栏支持「接入环境」在首次发布前主动预配新环境', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-1', name: 'dev', is_production: false },
+      { id: 'env-prod', name: 'prod', is_production: true },
+    ] as never)
+    show()
+    const addBtn = await screen.findByTestId('add-env-btn')
+    await userEvent.click(addBtn)
+    await userEvent.click(await screen.findByText('prod'))
+    expect(await screen.findByRole('tab', { name: /prod（生产）/ })).toHaveAttribute('aria-selected', 'true')
   })
 })

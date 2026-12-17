@@ -482,7 +482,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                 />
 
                 <div className="ud-wz-infobar">
-                  这些值是各环境的<b>初始</b>构建配置。创建后可在应用详情 →「配置」里按环境独立修改（如测试用 Harbor、生产用 SWR）。
+                  这些值是各环境的<b>初始</b>构建配置。创建后可在应用详情 →「构建配置」里按环境独立修改（如测试用 Harbor、生产用 SWR）。
                 </div>
               </div>
 
@@ -521,7 +521,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     </li>
                     <li>
                       <span className="ck" aria-hidden>✓</span>
-                      <div>写入镜像凭证与构建配置，可在「配置」中按环境调整</div>
+                      <div>写入镜像凭证与构建配置，可在「构建配置 / 部署配置」中按环境调整</div>
                     </li>
                   </ul>
                 </div>
@@ -556,7 +556,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   </div>
                 </div>
                 <div className="ud-wz-infobar" style={{ marginTop: 12 }}>
-                  下一步：发起首次部署，或在「配置」中调整构建与部署参数；也可以先邀请成员。
+                  下一步：配置并触发首次流水线构建，或在「构建配置 / 部署配置」中调整参数；也可以先邀请成员。
                 </div>
                 <div className="ud-wz-done-actions">
                   <Button onClick={() => created && go(`/applications/${created.id}?tab=members`)}>
@@ -565,8 +565,11 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   <Button onClick={() => created && go(`/applications/${created.id}?tab=buildconf`)}>
                     编辑构建配置
                   </Button>
-                  <Button type="primary" onClick={() => created && go(`/deployments?application=${created.id}`)}>
-                    发起首次部署
+                  <Button onClick={() => created && go(`/applications/${created.id}`)}>
+                    查看应用详情
+                  </Button>
+                  <Button type="primary" onClick={() => created && go(`/applications/${created.id}?tab=pipeline`)}>
+                    去配置流水线
                   </Button>
                 </div>
               </div>
@@ -592,11 +595,15 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
           </div>
 
           <div className="ud-wz-foot">
-            <span className="ud-wz-foot-hint">步骤 {step + 1} / 4 · 可随时返回上一步修改</span>
+            <span className="ud-wz-foot-hint">
+              {step === 3 ? '应用已创建完成' : `步骤 ${step + 1} / 4 · 可随时返回上一步修改`}
+            </span>
             <span style={{ flex: 1 }} />
-            <Button onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
-              上一步
-            </Button>
+            {step < 3 && (
+              <Button onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
+                上一步
+              </Button>
+            )}
             {step < 2 && (
               <Button type="primary" onClick={() => void handleNext()}>
                 下一步

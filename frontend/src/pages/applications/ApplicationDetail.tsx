@@ -9,7 +9,8 @@ import ExpectedVsActualCard from './ExpectedVsActualCard'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
-import { Alert, Badge, Button, Modal, Skeleton, Space, Typography, message } from 'antd'
+import { Alert, Badge, Button, Dropdown, Modal, Skeleton, Space, Typography, message } from 'antd'
+import { PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { getApplication, getApplicationRuntimeConfig, getApplicationValues } from '../../api/applications'
 import { getDeploymentStatus, listDeployments, syncDeployment } from '../../api/deployments'
@@ -44,6 +45,8 @@ export default function ApplicationDetailPage() {
   // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
   const [deployDraftDirty, setDeployDraftDirty] = useState(false)
   const [buildDraftDirty, setBuildDraftDirty] = useState(false)
+  // S3 预接入环境：允许在首次发布到新环境前主动切入该环境配置构建/部署参数（打破鸡生蛋死锁）
+  const [extraEnvIds, setExtraEnvIds] = useState<string[]>([])
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
@@ -74,9 +77,11 @@ export default function ApplicationDetailPage() {
     queryFn: () => listEnvironments({ is_active: true }),
   })
 
-  // 环境选项卡数据源：三路合并（部署位置 deployment_locations / 集群运行态 runtime / GitOps/接管绑定），
+  const requestedEnv = searchParams.get('env') ?? ''
+
+  // 环境选项卡数据源：四路合并（部署位置 / 集群运行态 / GitOps与接管绑定 / 用户主动预接入环境），
   // 不再依赖部署记录列表（deploymentsQuery 后续按 activeEnvId 服务端过滤）；
-  // 名称以 locations/runtime 行为准，缺名称时回退显示环境 ID
+  // 名称以 locations/runtime 行为准，缺名称时回退环境字典或环境 ID
   const envTabs = useMemo(() => {
     const names = new Map<string, string>()
     const order: string[] = []
@@ -96,11 +101,22 @@ export default function ApplicationDetailPage() {
     for (const b of app?.gitops_bindings ?? []) push(b.environment_id)
     push(app?.gitops?.environment_id)
     push(app?.takeover?.environment_id)
+    for (const extraId of extraEnvIds) {
+      if (envNamesById.has(extraId)) push(extraId, envNamesById.get(extraId))
+    }
+    if (requestedEnv && envNamesById.has(requestedEnv)) {
+      push(requestedEnv, envNamesById.get(requestedEnv))
+    }
     return order.map((envId) => ({
       id: envId,
       name: names.get(envId) || envNamesById.get(envId) || envId,
     }))
-  }, [app, runtimeQuery.data, environmentsQuery.data])
+  }, [app, runtimeQuery.data, environmentsQuery.data, extraEnvIds, requestedEnv])
+
+  const availableEnvsToAdd = useMemo(
+    () => (environmentsQuery.data ?? []).filter((e) => !envTabs.some((t) => t.id === e.id)),
+    [environmentsQuery.data, envTabs],
+  )
 
   // 默认环境口径固定为部署位置首项（其次接管/毕业绑定），不随 runtime 先到后到的合并顺序漂移
   const defaultEnvId = useMemo(
@@ -113,7 +129,6 @@ export default function ApplicationDetailPage() {
     [app, envTabs],
   )
 
-  const requestedEnv = searchParams.get('env') ?? ''
   const activeEnvId = envTabs.some((e) => e.id === requestedEnv) ? requestedEnv : defaultEnvId
 
   // 当前环境的运行态：跨环境接管时接管与毕业绑定分属两环境
@@ -404,44 +419,83 @@ export default function ApplicationDetailPage() {
         syncing={syncMutation.isPending}
         syncDisabled={syncDisabled}
       />
-      {/* 环境胶囊选项卡（方案2）：胶囊分段 + 运行状态灯，右侧提示共享范围 */}
-      {envTabs.length > 0 && (
+      {/* 环境胶囊选项卡（方案2）：胶囊分段 + 运行状态灯 + 接入新环境入口，右侧提示共享范围 */}
+      {(envTabs.length > 0 || availableEnvsToAdd.length > 0) && (
         <div className="ud-env-tabbar">
-          <div role="tablist" aria-label="应用环境" className="ud-env-seg">
-            {envTabs.map((e) => {
-              const active = e.id === activeEnvId
-              const tag = envTagOf(e.id)
-              const rows = (runtimeQuery.data ?? []).filter((r) => r.environment_id === e.id)
-              const health = envTabHealth(rows)
-              // 生产环境显式标记：琥珀「生产」角标（选中态白字），不再依赖颜色区分
-              const production = app?.deployment_locations?.some(
-                (l) => l.environment_id === e.id && l.is_production,
-              )
-              return (
-                <Tooltip key={e.id} title={health.tip.map((t) => <div key={t}>{t}</div>)} placement="topLeft">
-                  <button
-                    role="tab"
-                    aria-selected={active}
-                    aria-label={`${e.name}${production ? '（生产）' : ''}：${health.tip.join('；')}`}
-                    onClick={() => onSwitchEnv(e.id)}
-                    className={active ? 'ud-env-seg-item is-active' : 'ud-env-seg-item'}
-                  >
-                    <span className={`ud-env-seg-dot is-${health.state}`} aria-hidden="true" />
-                    {production && <span className="ud-env-seg-prod" aria-hidden="true">生产</span>}
-                    {e.name}
-                    {health.replicas && <span className="ud-env-seg-replicas">{health.replicas}</span>}
-                    {tag && (
-                      <span aria-hidden="true" className="ud-env-seg-prod is-neutral">
-                        {tag}
-                      </span>
-                    )}
-                  </button>
-                </Tooltip>
-              )
-            })}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {envTabs.length > 0 && (
+              <div role="tablist" aria-label="应用环境" className="ud-env-seg">
+                {envTabs.map((e) => {
+                  const active = e.id === activeEnvId
+                  const tag = envTagOf(e.id)
+                  const rows = (runtimeQuery.data ?? []).filter((r) => r.environment_id === e.id)
+                  const health = envTabHealth(rows)
+                  // 生产环境显式标记：优先查部署位置，新预接入环境回退环境字典 is_production
+                  const production =
+                    app?.deployment_locations?.some((l) => l.environment_id === e.id && l.is_production) ||
+                    environmentsQuery.data?.some((env) => env.id === e.id && env.is_production)
+                  return (
+                    <Tooltip key={e.id} title={health.tip.map((t) => <div key={t}>{t}</div>)} placement="topLeft">
+                      <button
+                        role="tab"
+                        aria-selected={active}
+                        aria-label={`${e.name}${production ? '（生产）' : ''}：${health.tip.join('；')}`}
+                        onClick={() => onSwitchEnv(e.id)}
+                        className={active ? 'ud-env-seg-item is-active' : 'ud-env-seg-item'}
+                      >
+                        <span className={`ud-env-seg-dot is-${health.state}`} aria-hidden="true" />
+                        {production && <span className="ud-env-seg-prod" aria-hidden="true">生产</span>}
+                        {e.name}
+                        {health.replicas && <span className="ud-env-seg-replicas">{health.replicas}</span>}
+                        {tag && (
+                          <span aria-hidden="true" className="ud-env-seg-prod is-neutral">
+                            {tag}
+                          </span>
+                        )}
+                      </button>
+                    </Tooltip>
+                  )
+                })}
+              </div>
+            )}
+            {availableEnvsToAdd.length > 0 && (
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: availableEnvsToAdd.map((env) => ({
+                    key: env.id,
+                    label: (
+                      <Space size={6}>
+                        <span>{env.name}</span>
+                        {env.is_production && (
+                          <span className="ud-env-seg-prod" style={{ fontSize: 11 }}>
+                            生产
+                          </span>
+                        )}
+                      </Space>
+                    ),
+                    onClick: () => {
+                      confirmDiscardDrafts(() => {
+                        setExtraEnvIds((prev) => (prev.includes(env.id) ? prev : [...prev, env.id]))
+                        updateParams(
+                          (p) => {
+                            p.set('env', env.id)
+                          },
+                          { replace: true },
+                        )
+                      })
+                    },
+                  })),
+                }}
+              >
+                <Button size="small" type="dashed" icon={<PlusOutlined />} data-testid="add-env-btn">
+                  接入环境
+                </Button>
+              </Dropdown>
+            )}
           </div>
           <span className="ud-env-tabbar-hint">
-            环境独立：部署历史 / 流水线 / 构建配置 / 部署配置 / Pods / GitOps 按环境隔离
+            环境独立：环境概览 / 部署历史 / 构建配置 / 部署配置 / Pods 按环境隔离；流水线为应用级共享
           </span>
         </div>
       )}
@@ -748,22 +802,6 @@ function tabItems({
       ),
     },
     {
-      key: 'pipeline',
-      label: <span>流水线</span>,
-      // 环境上下文传 environmentId 过滤（仅部署到该环境的 run）；无环境上下文回退应用级全量
-      children:
-        tab === 'pipeline' ? (
-          <GlassCard>
-            <PipelinePanel
-              key={`${app.id}-${activeEnvId ?? 'all'}`}
-              applicationId={app.id}
-              applicationName={app.name}
-              environmentId={activeEnvId}
-            />
-          </GlassCard>
-        ) : null,
-    },
-    {
       key: 'buildconf',
       label: <span>构建配置</span>,
       // 镜像仓库/Dockerfile 按环境隔离（回退应用级初始值）：各环境可推送不同仓库、
@@ -808,6 +846,26 @@ function tabItems({
               key={`${app.id}-${activeEnvId ?? 'all'}`}
               applicationId={app.id}
               environmentId={activeEnvId}
+            />
+          </GlassCard>
+        ) : null,
+    },
+    {
+      key: 'pipeline',
+      label: (
+        <span>
+          流水线 <AppScopeBadge />
+        </span>
+      ),
+      shared: true,
+      // S3 流水线收口为应用级共享（1 应用 : 1 流水线），不再绑定单一环境或随环境切换重置
+      children:
+        tab === 'pipeline' ? (
+          <GlassCard>
+            <PipelinePanel
+              key={app.id}
+              applicationId={app.id}
+              applicationName={app.name}
             />
           </GlassCard>
         ) : null,

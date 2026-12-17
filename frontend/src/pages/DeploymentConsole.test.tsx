@@ -621,4 +621,14 @@ describe('DeploymentConsole 部署发起', () => {
     expect(screen.getByText('BackOff')).toBeInTheDocument()
     expect(screen.getByText('Back-off restarting failed container')).toBeInTheDocument()
   })
+
+  it('S3：携带 ?application=&env=&image= 进入时自动预填目标环境与镜像 Tag，首次选环境不清空预填 Tag', async () => {
+    mockedEnvs.mockResolvedValue([makeEnv('env-1', 'dev', false), makeEnv('env-2', 'prod', true)])
+    mockedImages.mockResolvedValue([
+      { tag: 'v2.3.4', pushed_at: '2026-12-17T00:00:00Z' },
+    ] as never)
+    renderConsole('/deployments?application=app-1&env=env-1&image=v2.3.4')
+    expect(await screen.findByText(/dev · 无需审批/)).toBeInTheDocument()
+    expect(screen.getAllByText('v2.3.4').length).toBeGreaterThan(0)
+  })
 })

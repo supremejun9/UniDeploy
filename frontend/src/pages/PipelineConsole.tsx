@@ -203,7 +203,12 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           <Button
             size={compact ? 'middle' : 'small'}
             icon={<RocketOutlined />}
-            onClick={() => navigate(`/deployments?${new URLSearchParams({ application: appId })}`)}
+            onClick={() => {
+              const sp = new URLSearchParams({ application: appId })
+              const tag = (run.parameters?.TAG || run.parameters?.IMAGE_TAG || '').trim()
+              if (tag) sp.set('image', tag)
+              navigate(`/deployments?${sp.toString()}`)
+            }}
           >
             部署此构建
           </Button>

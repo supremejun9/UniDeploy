@@ -30,6 +30,13 @@ vi.mock('../../../api/users', () => ({
   listUsers: vi.fn(),
 }))
 
+vi.mock('../../../api/environments', () => ({
+  listEnvironments: vi.fn().mockResolvedValue([
+    { id: 'env-dev', name: 'dev', is_production: false },
+    { id: 'env-prod', name: 'prod', is_production: true },
+  ]),
+}))
+
 vi.mock('../../../api/settings', () => ({
   listBaseImageOptions: vi.fn().mockResolvedValue([
     { image_ref: 'harbor.example.com/base/node:14', name: 'node14' },

@@ -91,6 +91,30 @@ describe('创建应用名称空间', () => {
     expect(listEnvironmentNamespaces).toHaveBeenCalledWith('env-1')
   })
 
+  it('S3：创建完成页主按钮为「去配置流水线」且隐藏「上一步」防重复提交', async () => {
+    vi.mocked(createApplication).mockResolvedValue({
+      id: 'app-new-1',
+      name: 'unideploy',
+    } as never)
+    renderModal()
+    fireEvent.change(screen.getByLabelText('应用名称'), { target: { value: 'unideploy' } })
+    fireEvent.change(screen.getByLabelText('源码 Git 地址'), {
+      target: { value: 'https://git.example/test.git' },
+    })
+    await choose('K8s 环境', '测试环境')
+    await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
+    await choose('命名空间', 'kr-local')
+    await nextStep()
+    await choose('镜像凭证', 'harbor 主仓库（admin）')
+    await choose('Harbor 项目', 'team')
+    await nextStep()
+    await screen.findByText('核对信息')
+    fireEvent.click(screen.getByRole('button', { name: '创建应用' }))
+    expect(await screen.findByRole('button', { name: '去配置流水线' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '发起首次部署' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '上一步' })).not.toBeInTheDocument()
+  })
+
   it('切换环境后清空旧名称空间', async () => {
     renderModal()
     await choose('K8s 环境', '测试环境')

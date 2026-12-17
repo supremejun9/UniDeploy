@@ -6,6 +6,7 @@ import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
 import { listBaseImageOptions, listBuildCredentialOptions } from '../../../api/settings'
+import { listEnvironments } from '../../../api/environments'
 import { extractErrorMessage } from '../../../api/client'
 import GitRefSelect from './GitRefSelect'
 import { nodeConfigErrors, sshFieldErrors } from './nodeValidation'
@@ -71,6 +72,14 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
     queryKey: ['build-credential-options'],
     queryFn: listBuildCredentialOptions,
     enabled: selected?.data.nodeType === 'buildkit',
+    retry: false,
+  })
+  // argocd_deploy 目标环境候选：应用级 DAG 允许不同部署节点选择不同环境
+  const deployEnvsQuery = useQuery({
+    queryKey: ['environments-active'],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled: selected?.data.nodeType === 'argocd_deploy' && !fixedEnvName,
+    staleTime: 60_000,
     retry: false,
   })
   // argocd_deploy 目标写死强制回写：从应用详情环境页签进入编辑器时，
@@ -529,15 +538,36 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
               label="目标环境"
               required
               style={{ marginBottom: 10 }}
-              extra={fixedEnvName ? '写死为进入流水线的环境页签：从 uat 进入只能发 uat，dev 发布到 dev' : undefined}
+              extra={
+                fixedEnvName
+                  ? '写死为进入流水线的环境页签：从 uat 进入只能发 uat，dev 发布到 dev'
+                  : '可为不同部署节点选择不同环境（如先发 dev、审批后再发 prod）'
+              }
             >
               <Input
                 data-testid="prop-deploy-env"
-                placeholder="环境名（如 prod）"
+                placeholder="环境名（如 dev / uat / prod）"
                 value={fixedEnvName ?? str('env_name')}
                 disabled={!!fixedEnvName}
                 onChange={(e) => setConfig('env_name', e.target.value)}
               />
+              {!fixedEnvName && (deployEnvsQuery.data ?? []).length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                  {(deployEnvsQuery.data ?? []).map((env) => {
+                    const active = str('env_name') === env.name
+                    return (
+                      <Tag
+                        key={env.id}
+                        color={active ? 'blue' : env.is_production ? 'orange' : 'default'}
+                        style={{ cursor: 'pointer', marginRight: 0 }}
+                        onClick={() => setConfig('env_name', env.name)}
+                      >
+                        {env.name}{env.is_production ? '（生产）' : ''}
+                      </Tag>
+                    )
+                  })}
+                </div>
+              )}
             </Form.Item>
             <Form.Item
               label="确认工作负载差异"

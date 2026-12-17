@@ -159,5 +159,11 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     await user.click(okButton)
     await waitFor(() => expect(graduateApplication).toHaveBeenCalledWith('a1', { unbindOnly: true }))
   })
+
+  it('S3：页头渲染「发起部署」主按钮，具备 deployments:create 权限时可用', () => {
+    useAuthStore.getState().setPermissions(['applications:view', 'deployments:create'])
+    renderHeader(app({}))
+    expect(screen.getByRole('button', { name: /发起部署/ })).toBeEnabled()
+  })
 })
 

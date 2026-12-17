@@ -128,11 +128,11 @@ interface PipelinePanelProps {
 
 export default function PipelinePanel({ applicationId, applicationName, environmentId, onDeploy, showHistory = true }: PipelinePanelProps) {
   const navigate = useNavigate()
-  // 编排画布上下文：deploy 节点目标写死为「当前应用 + 进入时环境页签」
+  // 编排画布上下文（S3 流水线收口为应用级）：仅锁定当前应用，不再强制锁定单一环境，
+  // 允许单条 DAG 编排跨环境晋升（如 build → dev → approval → prod）
   const editorContext = () => {
     const sp = new URLSearchParams()
     if (applicationName) sp.set('app_name', applicationName)
-    if (environmentId) sp.set('env_id', environmentId)
     const q = sp.toString()
     return q ? `?${q}` : ''
   }
@@ -143,10 +143,16 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
-  // 构建成功 → 部署控制台并预填该应用：打通 CI→CD 链路（镜像 Tag 仍需人工选择）
-  const deployThis = () => {
-    if (onDeploy) onDeploy()
-    else navigate(`/deployments?application=${applicationId}`)
+  // 构建成功 → 部署控制台并预填该应用与镜像 Tag（若触发参数含 TAG/IMAGE_TAG）
+  const deployThis = (run?: PipelineRun) => {
+    if (onDeploy) {
+      onDeploy()
+      return
+    }
+    const sp = new URLSearchParams({ application: applicationId })
+    const tag = (run?.parameters?.TAG || run?.parameters?.IMAGE_TAG || '').trim()
+    if (tag) sp.set('image', tag)
+    navigate(`/deployments?${sp.toString()}`)
   }
 
   const [configOpen, setConfigOpen] = useState(false)
@@ -462,7 +468,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
                 type="primary"
                 ghost
                 icon={<RocketOutlined />}
-                onClick={deployThis}
+                onClick={() => deployThis(record)}
               >
                 部署
               </Button>

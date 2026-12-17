@@ -1,9 +1,11 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   BranchesOutlined,
   CloudOutlined,
   DownOutlined,
   ReloadOutlined,
+  RocketOutlined,
   SwapOutlined,
 } from '@ant-design/icons'
 import { Button, Checkbox, Dropdown, Form, Input, Modal, Radio, Space, Tooltip, Typography, message } from 'antd'
@@ -70,6 +72,7 @@ export default function DetailHeader({
 }: DetailHeaderProps) {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const canSync = hasPerm(user, permissions, PERM.DeploymentsCreate)
   // 回滚与同步是后端两个独立权限（deployments:rollback / deployments:create），
@@ -318,6 +321,28 @@ export default function DetailHeader({
       </div>
       <Space wrap>
         <Tooltip
+          title={!canSync ? '当前账号无部署权限（deployments:create），请联系管理员' : undefined}
+        >
+          <span style={{ display: 'inline-flex' }}>
+            <Button
+              type="primary"
+              icon={
+                <span aria-hidden="true">
+                  <RocketOutlined />
+                </span>
+              }
+              disabled={!canSync}
+              onClick={() => {
+                const sp = new URLSearchParams({ application: app.id })
+                if (environmentId) sp.set('env', environmentId)
+                navigate(`/deployments?${sp.toString()}`)
+              }}
+            >
+              发起部署
+            </Button>
+          </span>
+        </Tooltip>
+        <Tooltip
           title={
             syncDisabled
               ? '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
@@ -326,7 +351,6 @@ export default function DetailHeader({
         >
           <span style={{ display: 'inline-flex' }}>
             <Button
-              type="primary"
               icon={
                 <span aria-hidden="true">
                   <ReloadOutlined />
