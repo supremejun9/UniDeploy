@@ -230,7 +230,7 @@ describe('应用仓库编辑', () => {
     expect(pipelineTab).not.toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(pipelineTab)
     expect(
-      await screen.findByText('流水线面板 app-1'),
+      await screen.findByText(kind === '普通应用' ? '流水线面板 app-1' : '流水线面板 app-1 @env-1'),
     ).toBeInTheDocument()
     // 部署配置在环境区：有环境上下文时按环境读写该环境的 values 文件
     await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))

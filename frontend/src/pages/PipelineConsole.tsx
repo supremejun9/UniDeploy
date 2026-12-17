@@ -161,14 +161,13 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const queryParams = {
     status,
     created_after: createdAfter,
-    pipeline_id: pipeline.data?.id,
+    application_id: applicationId,
     page,
     page_size: pageSize,
   }
   const runs = useQuery({
     queryKey: ['pipeline-runs-all', applicationId, queryParams],
     queryFn: () => listPipelineRuns(queryParams),
-    enabled: !applicationId || !!pipeline.data?.id,
     refetchInterval: ({ state }) =>
       state.data?.items.some(isActive) ? (isSSEHealthy() ? 15000 : 3000) : false,
   })
@@ -284,8 +283,8 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     { title: '操作', key: 'actions', width: 372, align: 'right', render: (_, run) => renderActions(run) },
   ]
   const retry = () => void runs.refetch()
-  const loading = (!!applicationId && pipeline.isPending) || (runs.isFetching && !runs.data)
-  const canRefresh = !applicationId || !!pipeline.data?.id
+  const loading = runs.isFetching && !runs.data
+  const canRefresh = true
   const empty = (
     <EmptyState
       description={
@@ -376,7 +375,14 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                 <Button
                   size="small"
                   icon={<PartitionOutlined />}
-                  onClick={() => navigate(`/pipelines/dag/${pipeline.data!.id}/edit`)}
+                  onClick={() => {
+                    const sp = new URLSearchParams()
+                    const name = appNameById.get(applicationId)
+                    if (name) sp.set('app_name', name)
+                    if (pipeline.data?.environment_id) sp.set('env_id', pipeline.data.environment_id)
+                    const qs = sp.toString()
+                    navigate(`/pipelines/dag/${pipeline.data!.id}/edit${qs ? `?${qs}` : ''}`)
+                  }}
                 >
                   编排画布
                 </Button>

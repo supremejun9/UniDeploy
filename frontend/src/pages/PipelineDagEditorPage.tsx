@@ -10,8 +10,8 @@ import { listPipelineRuns } from '../api/pipelines'
  * dirty 时统一拦截离开：返回按钮/路由跳转经 useBlocker（data router）弹确认，
  * 刷新/关页由编辑器内 beforeunload 兜底。
  *
- * S3 流水线归属应用级：仅按 app_name 锁定所属应用，不再按单一环境锁死 deploy 节点，
- * 允许单条 DAG 编排跨环境晋升（如 build → dev → approval → prod）。
+ * 按「应用 × 环境」独立流水线（方案 A）：传入 env_id / env_name 时锁定 argocd_deploy
+ * 目标环境，避免 dev 流水线误发 uat 或反向覆盖。
  */
 export default function PipelineDagEditorPage() {
   const { pipelineId } = useParams<{ pipelineId: string }>()
@@ -21,6 +21,8 @@ export default function PipelineDagEditorPage() {
   const blocker = useBlocker(dirty)
   const { state: blockerState, proceed, reset } = blocker
   const appNameParam = searchParams.get('app_name') ?? undefined
+  const envIdParam = searchParams.get('env_id') ?? undefined
+  const envNameParam = searchParams.get('env_name') ?? undefined
 
   // 直接访问编排页（无 app_name 上下文）时，用最近一次运行反查应用名，面包屑保持完整
   const { data: latestRun } = useQuery({
@@ -52,6 +54,8 @@ export default function PipelineDagEditorPage() {
       pipelineId={pipelineId}
       applicationName={applicationName}
       fixedAppName={appNameParam}
+      fixedEnvId={envIdParam}
+      fixedEnvName={envNameParam}
       onDirtyChange={setDirty}
       onBack={() => navigate(-1)}
       onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}

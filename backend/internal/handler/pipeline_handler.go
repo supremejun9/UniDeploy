@@ -72,6 +72,8 @@ func (h *PipelineHandler) SetNativeResolver(r *native.Resolver) {
 func (h *PipelineHandler) SetWSUpgrader(upgrader websocket.Upgrader) { h.wsUpgrader = upgrader }
 
 type UpsertPipelineRequest struct {
+	// EnvironmentID 流水线归属环境 ID（按应用 × 环境隔离，缺省兼容历史调用）
+	EnvironmentID string            `json:"environment_id"`
 	JenkinsJob    string            `json:"jenkins_job_name" binding:"-" example:"user-service/build"`
 	JenkinsParams map[string]string `json:"jenkins_params" example:"BRANCH:main"`
 	// Provider 构建引擎：空视为 jenkins（向后兼容）
@@ -155,7 +157,12 @@ func (h *PipelineHandler) UpsertForApplication(c *gin.Context) {
 		pm := model.ParamMap(req.Variables)
 		inputVariables = &pm
 	}
+	envID := strings.TrimSpace(req.EnvironmentID)
+	if envID == "" {
+		envID = strings.TrimSpace(c.Query("environment_id"))
+	}
 	pipeline, created, err := h.svc.UpsertForApplication(c.Request.Context(), c.Param("id"), service.UpsertPipelineInput{
+		EnvironmentID: envID,
 		Provider:      req.Provider,
 		JenkinsJob:    req.JenkinsJob,
 		JenkinsParams: req.JenkinsParams,
@@ -188,7 +195,7 @@ func (h *PipelineHandler) GetForApplication(c *gin.Context) {
 	if !h.requireAppVisible(c, c.Param("id")) {
 		return
 	}
-	pipeline, err := h.svc.GetForApplication(c.Request.Context(), c.Param("id"))
+	pipeline, err := h.svc.GetForApplicationEnv(c.Request.Context(), c.Param("id"), c.Query("environment_id"))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -349,6 +356,13 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 			return
 		}
 	}
+	appIDStr := strings.TrimSpace(c.Query("application_id"))
+	if appIDStr != "" {
+		if _, err := uuid.Parse(appIDStr); err != nil {
+			response.Fail(c, errx.Validation("application_id 必须是合法 UUID"))
+			return
+		}
+	}
 	filter := repository.PipelineRunListFilter{
 		PipelineID:    pipelineID,
 		Status:        c.Query("status"),
@@ -364,12 +378,22 @@ func (h *PipelineHandler) ListRuns(c *gin.Context) {
 				response.Fail(c, errx.Internal("加载应用可见性失败"))
 				return
 			}
-			ids := make([]string, 0, len(visible))
-			for id := range visible {
-				ids = append(ids, id)
+			if appIDStr != "" {
+				if _, ok := visible[appIDStr]; ok {
+					filter.ApplicationIDs = []string{appIDStr}
+				} else {
+					filter.ApplicationIDs = []string{}
+				}
+			} else {
+				ids := make([]string, 0, len(visible))
+				for id := range visible {
+					ids = append(ids, id)
+				}
+				// 非 nil 即开启过滤：空集由 repo 层返回空列表（列表语义，不 404）
+				filter.ApplicationIDs = ids
 			}
-			// 非 nil 即开启过滤：空集由 repo 层返回空列表（列表语义，不 404）
-			filter.ApplicationIDs = ids
+		} else if appIDStr != "" {
+			filter.ApplicationIDs = []string{appIDStr}
 		}
 	} else if !h.requirePipelineVisible(c, pipelineID) {
 		return

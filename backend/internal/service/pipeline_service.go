@@ -200,6 +200,8 @@ func (s *PipelineService) SetDAGEngine(e pipeline.Engine) {
 }
 
 type UpsertPipelineInput struct {
+	// EnvironmentID 流水线归属环境（方案 A：按「应用 × 环境」独立隔离；空串兼容历史未选环境调用）
+	EnvironmentID string
 	// Provider 构建引擎选型：空视为 jenkins（向后兼容）
 	Provider      string
 	JenkinsJob    string
@@ -284,8 +286,22 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 			pipelineVariables[key] = v
 		}
 	}
+	envID := strings.TrimSpace(in.EnvironmentID)
+	var envIDPtr *string
+	if envID != "" {
+		if s.envs != nil {
+			if _, err := s.envs.FindByID(ctx, envID); err != nil {
+				if errors.Is(err, model.ErrEnvironmentNotFound) {
+					return nil, false, errx.NotFound("目标环境不存在")
+				}
+				return nil, false, err
+			}
+		}
+		envIDPtr = &envID
+	}
 	pipeline := &model.Pipeline{
 		ApplicationID: app.ID,
+		EnvironmentID: envIDPtr,
 		JenkinsJob:    job,
 		JenkinsParams: params,
 		Provider:      provider,
@@ -297,7 +313,7 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 	if err != nil {
 		return nil, false, err
 	}
-	saved, err := s.pipelines.FindByApplicationID(ctx, app.ID)
+	saved, err := s.pipelines.FindByApplicationAndEnv(ctx, app.ID, envID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -305,13 +321,17 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 }
 
 func (s *PipelineService) GetForApplication(ctx context.Context, applicationID string) (*model.Pipeline, error) {
+	return s.GetForApplicationEnv(ctx, applicationID, "")
+}
+
+func (s *PipelineService) GetForApplicationEnv(ctx context.Context, applicationID, environmentID string) (*model.Pipeline, error) {
 	if _, err := s.apps.FindByID(ctx, applicationID); err != nil {
 		if errors.Is(err, model.ErrApplicationNotFound) {
 			return nil, errx.NotFound("应用不存在")
 		}
 		return nil, err
 	}
-	pipeline, err := s.pipelines.FindByApplicationID(ctx, applicationID)
+	pipeline, err := s.pipelines.FindByApplicationAndEnv(ctx, applicationID, environmentID)
 	if err != nil {
 		if errors.Is(err, model.ErrPipelineNotFound) {
 			return nil, errx.NotFound("该应用尚未配置流水线")
@@ -518,13 +538,11 @@ func providerUnavailableMessage(providerName string) string {
 }
 
 func (s *PipelineService) startBuild(ctx context.Context, pipeline *model.Pipeline, paramOverrides model.ParamMap, triggeredBy string) (*model.PipelineRun, error) {
-	// 构建并发互斥：同应用同时只允许一条在途 run（pending/running，单构建与 DAG 均算）。
-	// 部署互斥（migrations/0012）只覆盖 deployment_records，拦不住构建期——两次发布
-	// 并行会在构建阶段完全并发，直到 argocd_deploy 节点才被拦，故在触发入口直接拒绝
-	if active, err := s.pipelines.FindActiveRunByApplication(ctx, pipeline.ApplicationID); err != nil {
+	// 构建并发互斥：按流水线维度（应用 × 环境）互斥，不同环境的独立流水线互不阻塞
+	if active, err := s.pipelines.FindLatestActiveByPipeline(ctx, pipeline.ID); err != nil && !errors.Is(err, model.ErrPipelineRunNotFound) {
 		return nil, err
 	} else if active != nil {
-		return nil, errx.Conflict("该应用已有进行中的构建/发布（" + active.Status + "），请等待其结束后再触发")
+		return nil, errx.Conflict("该流水线已有进行中的构建/发布（" + active.Status + "），请等待其结束后再触发")
 	}
 	// DAG 编排流水线不走单构建引擎链路：落 run 后由调度引擎异步接管
 	if pipeline.Provider == model.PipelineProviderDAG {
@@ -684,10 +702,22 @@ func (s *PipelineService) startDAGBuild(ctx context.Context, dag *model.Pipeline
 	if _, err := pipeline.BuildGraph(defs); err != nil {
 		return nil, errx.Validation("流水线编排非法: " + err.Error())
 	}
-	// 目标环境快照：触发时按编排定义定死（0071），部署执行前环境过滤即可归属 run
+	// 目标环境快照：合并流水线自身绑定环境（0077）与编排 argocd_deploy 目标环境（0071）
 	envIDs, err := s.resolveDeployEnvs(ctx, defs)
 	if err != nil {
 		return nil, err
+	}
+	if boundEnv := dag.EnvID(); boundEnv != "" {
+		has := false
+		for _, id := range envIDs {
+			if id == boundEnv {
+				has = true
+				break
+			}
+		}
+		if !has {
+			envIDs = append([]string{boundEnv}, envIDs...)
+		}
 	}
 	// 参数基底：pipeline.variables（转字符串）+ 触发参数覆盖
 	merged := model.ParamMap{}

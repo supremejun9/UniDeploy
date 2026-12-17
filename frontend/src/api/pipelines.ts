@@ -42,9 +42,13 @@ export function extractTriggerFailure(error: unknown): TriggerFailureData | null
   return null
 }
 
-export async function getApplicationPipeline(applicationId: string): Promise<Pipeline> {
+export async function getApplicationPipeline(
+  applicationId: string,
+  environmentId?: string,
+): Promise<Pipeline> {
   const res = await client.get<ApiEnvelope<Pipeline>, ApiEnvelope<Pipeline>>(
     `/v1/applications/${applicationId}/pipeline`,
+    environmentId ? { params: { environment_id: environmentId } } : undefined,
   )
   return res.data
 }
@@ -73,9 +77,10 @@ export async function triggerPipelineBuild(
 
 export async function listPipelineRuns(params: {
   pipeline_id?: string
+  application_id?: string
   status?: string
   created_after?: string
-  /** 环境过滤：仅返回经 DAG 部署节点部署到该环境的 run（纯构建 run 不归属环境，不返回） */
+  /** 环境过滤：返回归属该环境流水线或经 DAG 部署节点部署到该环境的 run */
   environment_id?: string
   page?: number
   page_size?: number

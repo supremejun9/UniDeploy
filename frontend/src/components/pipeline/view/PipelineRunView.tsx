@@ -268,11 +268,11 @@ export interface PipelineRunViewProps {
   runId: string
   onBack?: () => void
   /** 查看编排回调（宿主按 run.pipeline_id + 应用/环境上下文组装编辑页路径跳转） */
-  onOpenEditor?: (pipelineId: string, ctx?: { appName?: string; envName?: string }) => void
+  onOpenEditor?: (pipelineId: string, ctx?: { appName?: string; envId?: string; envName?: string }) => void
   /** S6 形态互通：跳转到聚合构建日志页（/builds/:runId） */
   onOpenBuildLogs?: (runId: string) => void
-  /** S6 形态互通：从面包屑跳回所属应用流水线页 */
-  onOpenApp?: (applicationId: string) => void
+  /** S6 形态互通：从面包屑跳回所属应用流水线页（携带环境 ID 自动定位到对应环境页签） */
+  onOpenApp?: (applicationId: string, envId?: string) => void
 }
 
 /**
@@ -502,7 +502,7 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp 
                     type="link"
                     size="small"
                     style={{ padding: 0, height: 'auto', fontSize: 'inherit' }}
-                    onClick={() => onOpenApp(appId)}
+                    onClick={() => onOpenApp(appId, run?.pipeline?.environment_id ?? undefined)}
                   >
                     {appName}
                   </Button>
@@ -568,7 +568,11 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp 
           )}
           {run && onOpenEditor && canConfigure && (
             <Button icon={<EditOutlined />} data-testid="open-editor"
-              onClick={() => onOpenEditor(run.pipeline_id, { appName: appName || undefined, envName: deployEnvName })}>
+              onClick={() => onOpenEditor(run.pipeline_id, {
+                appName: appName || undefined,
+                envId: run.pipeline?.environment_id ?? undefined,
+                envName: deployEnvName,
+              })}>
               查看编排
             </Button>
           )}

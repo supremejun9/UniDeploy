@@ -723,3 +723,78 @@ func TestSavePipelineNodesSSHDeployFeatureFlag(t *testing.T) {
 		t.Fatalf("关闭开关后新增 ssh_deploy 应返回 40301，实际: %v (code=%d)", err, errx.Code(err))
 	}
 }
+
+// 方案 A：同一应用可为 dev / uat 分别建立独立流水线，互不覆盖且部署节点受目标环境强约束
+func TestPipelinePerEnvironmentIsolation(t *testing.T) {
+	db := testServiceDB(t)
+	if err := db.AutoMigrate(&model.Application{}, &model.Environment{}, &model.Pipeline{}, &model.PipelineNode{}); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	appRepo := repository.NewApplicationRepository(db)
+	envRepo := repository.NewEnvironmentRepository(db)
+	plRepo := repository.NewPipelineRepository(db)
+	svc := NewPipelineService(appRepo, plRepo, nil)
+	svc.SetEnvironments(envRepo)
+	ctx := context.Background()
+
+	app := &model.Application{Name: "app-env-iso-" + model.NewUUID()[:8], GitRepo: "https://git.local/a.git"}
+	if err := appRepo.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	devEnv := &model.Environment{Name: "dev-" + model.NewUUID()[:6], K8sClusterURL: "https://k8s-dev", ArgoCDURL: "https://argo-dev"}
+	uatEnv := &model.Environment{Name: "uat-" + model.NewUUID()[:6], K8sClusterURL: "https://k8s-uat", ArgoCDURL: "https://argo-uat"}
+	if err := envRepo.Create(ctx, devEnv); err != nil {
+		t.Fatal(err)
+	}
+	if err := envRepo.Create(ctx, uatEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	plDev, createdDev, err := svc.UpsertForApplication(ctx, app.ID, UpsertPipelineInput{
+		EnvironmentID: devEnv.ID,
+		Provider:      model.PipelineProviderDAG,
+	})
+	if err != nil || !createdDev || plDev.EnvID() != devEnv.ID {
+		t.Fatalf("创建 dev 流水线失败: pl=%+v created=%v err=%v", plDev, createdDev, err)
+	}
+	plUat, createdUat, err := svc.UpsertForApplication(ctx, app.ID, UpsertPipelineInput{
+		EnvironmentID: uatEnv.ID,
+		Provider:      model.PipelineProviderDAG,
+	})
+	if err != nil || !createdUat || plUat.EnvID() != uatEnv.ID || plUat.ID == plDev.ID {
+		t.Fatalf("创建 uat 流水线应与 dev 独立: dev=%s uat=%s err=%v", plDev.ID, plUat.ID, err)
+	}
+
+	// dev 流水线里只能部署到 dev，误配 uat 必须拒绝
+	if _, err := svc.SavePipelineNodes(ctx, plDev.ID, []SaveNodesInput{{
+		NodeName: "deploy",
+		NodeType: model.NodeTypeArgoCDDeploy,
+		Config:   model.JSONMap{"app_name": app.Name, "env_name": uatEnv.Name},
+	}}, ""); errx.Code(err) != 40001 {
+		t.Fatalf("dev 流水线部署节点越界指向 uat 应被拒绝 (40001)，实际: %v", err)
+	}
+	// dev / uat 分别保存各自目标环境均成功且互不干扰
+	if _, err := svc.SavePipelineNodes(ctx, plDev.ID, []SaveNodesInput{{
+		NodeName: "deploy-dev",
+		NodeType: model.NodeTypeArgoCDDeploy,
+		Config:   model.JSONMap{"app_name": app.Name, "env_name": devEnv.Name},
+	}}, ""); err != nil {
+		t.Fatalf("保存 dev 编排失败: %v", err)
+	}
+	if _, err := svc.SavePipelineNodes(ctx, plUat.ID, []SaveNodesInput{{
+		NodeName: "deploy-uat",
+		NodeType: model.NodeTypeArgoCDDeploy,
+		Config:   model.JSONMap{"app_name": app.Name, "env_name": uatEnv.Name},
+	}}, ""); err != nil {
+		t.Fatalf("保存 uat 编排失败: %v", err)
+	}
+
+	gotDev, err := svc.GetForApplicationEnv(ctx, app.ID, devEnv.ID)
+	if err != nil || gotDev.ID != plDev.ID {
+		t.Fatalf("按 dev 查询应返回 dev 流水线: got=%+v err=%v", gotDev, err)
+	}
+	gotUat, err := svc.GetForApplicationEnv(ctx, app.ID, uatEnv.ID)
+	if err != nil || gotUat.ID != plUat.ID {
+		t.Fatalf("按 uat 查询应返回 uat 流水线: got=%+v err=%v", gotUat, err)
+	}
+}

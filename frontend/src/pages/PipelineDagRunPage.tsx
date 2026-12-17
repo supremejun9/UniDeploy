@@ -8,15 +8,19 @@ export default function PipelineDagRunPage() {
     <PipelineRunView
       runId={runId}
       onBack={() => navigate(-1)}
-      // 回跳编辑器仅携带来源应用（S3 流水线归属应用级，不强制锁死单一环境）
+      // 回跳编辑器携带来源应用与环境上下文，锁定目标环境防误发
       onOpenEditor={(pid, ctx) => {
         const params = new URLSearchParams()
         if (ctx?.appName) params.set('app_name', ctx.appName)
+        if (ctx?.envId) params.set('env_id', ctx.envId)
+        if (ctx?.envName) params.set('env_name', ctx.envName)
         const qs = params.toString()
         navigate(`/pipelines/dag/${pid}/edit${qs ? `?${qs}` : ''}`)
       }}
       onOpenBuildLogs={(id) => navigate(`/builds/${id}`)}
-      onOpenApp={(appId) => navigate(`/applications/${appId}?tab=pipeline`)}
+      onOpenApp={(appId, envId) =>
+        navigate(`/applications/${appId}?tab=pipeline${envId ? `&env=${encodeURIComponent(envId)}` : ''}`)
+      }
     />
   )
 }

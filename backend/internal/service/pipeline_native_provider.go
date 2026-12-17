@@ -152,9 +152,13 @@ func (p *NativeProvider) resolveRef(ctx context.Context, locator string) (*nativ
 	return p.resolver.Client(ctx, locator)
 }
 
-// BuildEnvID 流水线所属应用的构建集群环境绑定（GitOps/接管绑定的环境，缺省空串=默认集群）。
+// BuildEnvID 流水线的构建集群环境绑定：优先取流水线自身绑定的 environment_id（方案 A），
+// 未绑定时回退应用 GitOps/接管绑定环境（缺省空串=默认集群）。
 // 供 DAG 执行器与 provider 共用同一推导，保证 Job 创建、取消、日志走同一集群
 func (p *NativeProvider) BuildEnvID(ctx context.Context, pipeline *model.Pipeline) (string, error) {
+	if envID := pipeline.EnvID(); envID != "" {
+		return envID, nil
+	}
 	app, err := p.apps.FindByID(ctx, pipeline.ApplicationID)
 	if err != nil {
 		return "", errx.NotFound("应用不存在")
@@ -281,8 +285,11 @@ func (p *NativeProvider) buildInput(ctx context.Context, pipeline *model.Pipelin
 	if err != nil {
 		return nil, errx.NotFound("应用不存在")
 	}
-	// 构建配置按环境解析：目标环境的独立配置优先，无行回退应用级初始值
-	envID := appBuildEnvID(app)
+	// 构建配置按环境解析：流水线所属环境优先，其次应用主绑定环境，无独立配置行回退应用级初始值
+	envID := pipeline.EnvID()
+	if envID == "" {
+		envID = appBuildEnvID(app)
+	}
 	buildCfg := appLevelBuildConfig(app)
 	if p.buildConfigs != nil && envID != "" {
 		row, cerr := p.buildConfigs.Find(ctx, app.ID, envID)

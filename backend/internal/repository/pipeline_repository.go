@@ -48,7 +48,7 @@ func NewPipelineRepository(db *gorm.DB) *PipelineRepository {
 	return &PipelineRepository{db: db}
 }
 
-// Upsert 为应用配置流水线（每个应用一条配置，重复提交即更新），返回是否为新建
+// Upsert 为应用（按环境维度）配置流水线（同一 application_id × environment_id 重复提交即更新），返回是否为新建
 func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipeline) (bool, error) {
 	var created bool
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -56,7 +56,13 @@ func (r *PipelineRepository) Upsert(ctx context.Context, pipeline *model.Pipelin
 			return err
 		}
 		var existing model.Pipeline
-		err := tx.Take(&existing, "application_id = ?", pipeline.ApplicationID).Error
+		q := tx.Where("application_id = ?", pipeline.ApplicationID)
+		if envID := pipeline.EnvID(); envID != "" {
+			q = q.Where("environment_id = ?", envID)
+		} else {
+			q = q.Where("environment_id IS NULL")
+		}
+		err := q.Take(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			created = true
 			return tx.Create(pipeline).Error
@@ -89,8 +95,21 @@ func (r *PipelineRepository) FindByID(ctx context.Context, id string) (*model.Pi
 }
 
 func (r *PipelineRepository) FindByApplicationID(ctx context.Context, applicationID string) (*model.Pipeline, error) {
+	return r.FindByApplicationAndEnv(ctx, applicationID, "")
+}
+
+// FindByApplicationAndEnv 按「应用 × 环境」查询流水线：
+//   - environmentID 非空时精确命中该环境的独立流水线；
+//   - environmentID 为空时（兼容旧调用）优先返回未绑定环境的默认行，其次按创建时间取最早一条。
+func (r *PipelineRepository) FindByApplicationAndEnv(ctx context.Context, applicationID, environmentID string) (*model.Pipeline, error) {
 	var pipeline model.Pipeline
-	if err := r.db.WithContext(ctx).Where("application_id = ?", applicationID).First(&pipeline).Error; err != nil {
+	q := r.db.WithContext(ctx).Where("application_id = ?", applicationID)
+	if envID := strings.TrimSpace(environmentID); envID != "" {
+		q = q.Where("environment_id = ?", envID)
+	} else {
+		q = q.Order("CASE WHEN environment_id IS NULL THEN 0 ELSE 1 END, created_at ASC")
+	}
+	if err := q.First(&pipeline).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, model.ErrPipelineNotFound
 		}
@@ -212,13 +231,15 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 		query = query.Where("status = ?", filter.Status)
 	}
 	if filter.EnvironmentID != "" {
-		// 双路匹配：0071 目标环境快照（构建/部署执行前即归属）OR 既有部署记录推导
+		// 三路匹配：流水线环境归属（0077）OR 目标环境快照（0071）OR 既有部署记录推导
 		snapshot, err := json.Marshal([]string{filter.EnvironmentID})
 		if err != nil {
 			return nil, err
 		}
 		query = query.Where(
-			"environment_ids @> ?::jsonb OR id IN (?)", string(snapshot),
+			"pipeline_id IN (?) OR environment_ids @> ?::jsonb OR id IN (?)",
+			r.db.Model(&model.Pipeline{}).Select("id").Where("environment_id = ?", filter.EnvironmentID),
+			string(snapshot),
 			r.db.Model(&model.PipelineRunNode{}).
 				Select("pipeline_run_nodes.run_id").
 				Joins("JOIN deployment_records ON deployment_records.id::text = pipeline_run_nodes.external_ref").

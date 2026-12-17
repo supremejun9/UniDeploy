@@ -344,3 +344,40 @@ it('后端 404 视为未配置流水线，走空态引导而非错误告警', as
   expect(await screen.findByText(/尚未配置流水线/)).toBeInTheDocument()
   expect(screen.queryByText('流水线加载失败')).not.toBeInTheDocument()
 })
+
+it('按环境隔离：加载/保存携带 environment_id，进入画布锁定 env_id 与 env_name', async () => {
+  vi.mocked(getApplicationPipeline).mockRejectedValueOnce(
+    Object.assign(new Error('Not Found'), { isAxiosError: true, response: { status: 404 } }),
+  )
+  vi.mocked(upsertApplicationPipeline).mockResolvedValue({ ...pipeline, id: 'pipe-dev', provider: 'dag', environment_id: 'env-dev' })
+  let search = ''
+  function LocationProbe() {
+    search = useLocation().search
+    return null
+  }
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <LocationProbe />
+        <PipelinePanel applicationId="app-1" applicationName="office-bpm" environmentId="env-dev" environmentName="dev" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByText(/当前环境（dev）尚未配置流水线/)).toBeInTheDocument()
+  expect(getApplicationPipeline).toHaveBeenCalledWith('app-1', 'env-dev')
+  await userEvent.click(screen.getByRole('button', { name: /配置流水线/ }))
+  await userEvent.click(screen.getByRole('radio', { name: /可视化编排/ }))
+  await userEvent.click(screen.getByRole('button', { name: /进入编排画布/ }))
+  await waitFor(() =>
+    expect(upsertApplicationPipeline).toHaveBeenCalledWith(
+      'app-1',
+      expect.objectContaining({ environment_id: 'env-dev', provider: 'dag' }),
+    ),
+  )
+  await waitFor(() => {
+    const sp = new URLSearchParams(search)
+    expect(sp.get('app_name')).toBe('office-bpm')
+    expect(sp.get('env_id')).toBe('env-dev')
+    expect(sp.get('env_name')).toBe('dev')
+  })
+})

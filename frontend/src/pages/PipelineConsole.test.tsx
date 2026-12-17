@@ -119,19 +119,19 @@ describe('PipelineConsolePage', () => {
     )
   })
 
-  it('带 application_id 时解析流水线用于过滤', async () => {
+  it('带 application_id 时直接按 application_id 过滤全环境构建记录', async () => {
     mockedRuns.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
     mockedPipeline.mockResolvedValue({ id: 'p1' } as never)
     renderPage('/pipelines?application_id=a1')
-    await waitFor(() => expect(mockedPipeline).toHaveBeenCalledWith('a1'))
     await waitFor(() =>
-      expect(mockedRuns).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ pipeline_id: 'p1' }),
+      expect(mockedRuns).toHaveBeenCalledWith(
+        expect.objectContaining({ application_id: 'a1' }),
       ),
     )
   })
 
-  it('选定应用尚无流水线时不请求全量构建记录', async () => {
+  it('选定应用尚无流水线时展示空态提示', async () => {
+    mockedRuns.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
     mockedPipeline.mockRejectedValueOnce(
       new AxiosError('未找到流水线', undefined, undefined, undefined, {
         status: 404,
@@ -139,7 +139,6 @@ describe('PipelineConsolePage', () => {
     )
     renderPage('/pipelines?application_id=a1')
     expect(await screen.findByText('该应用尚无流水线构建记录')).toBeInTheDocument()
-    expect(mockedRuns).not.toHaveBeenCalled()
   })
 
   it('S6：选定应用展示只读上下文条并可直达应用流水线与编排画布', async () => {

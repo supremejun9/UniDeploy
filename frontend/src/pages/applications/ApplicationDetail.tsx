@@ -500,7 +500,7 @@ export default function ApplicationDetailPage() {
             )}
           </div>
           <span className="ud-env-tabbar-hint">
-            环境独立：环境概览 / 部署历史 / 构建配置 / 部署配置 / Pods 按环境隔离；流水线为应用级共享
+            环境独立：环境概览 / 部署历史 / 构建配置 / 部署配置 / Pods / 流水线按环境隔离；成员管理为应用级共享
           </span>
         </div>
       )}
@@ -866,20 +866,17 @@ function tabItems({
     },
     {
       key: 'pipeline',
-      label: (
-        <span>
-          流水线 <AppScopeBadge />
-        </span>
-      ),
-      shared: true,
-      // S3 流水线收口为应用级共享（1 应用 : 1 流水线），不再绑定单一环境或随环境切换重置
+      label: <span>流水线</span>,
+      // 按「应用 × 环境」独立配置：每个环境拥有各自流水线与构建历史，互不覆盖
       children:
         tab === 'pipeline' ? (
           <GlassCard>
             <PipelinePanel
-              key={app.id}
+              key={`${app.id}-${activeEnvId ?? 'default'}`}
               applicationId={app.id}
               applicationName={app.name}
+              environmentId={activeEnvId}
+              environmentName={activeEnvName}
             />
           </GlassCard>
         ) : null,

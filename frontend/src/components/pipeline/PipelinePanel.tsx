@@ -120,19 +120,28 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
 interface PipelinePanelProps {
   applicationId: string
   applicationName?: string
-  /** 环境上下文（应用详情环境选项卡）：编排画布默认定位的环境 */
+  /** 环境上下文（应用详情环境选项卡）：按应用 × 环境隔离独立流水线，编排画布锁定该目标环境 */
   environmentId?: string
+  environmentName?: string
   onDeploy?: () => void
   showHistory?: boolean
 }
 
-export default function PipelinePanel({ applicationId, applicationName, environmentId, onDeploy, showHistory = true }: PipelinePanelProps) {
+export default function PipelinePanel({
+  applicationId,
+  applicationName,
+  environmentId,
+  environmentName,
+  onDeploy,
+  showHistory = true,
+}: PipelinePanelProps) {
   const navigate = useNavigate()
-  // 编排画布上下文（S3 流水线收口为应用级）：仅锁定当前应用，不再强制锁定单一环境，
-  // 允许单条 DAG 编排跨环境晋升（如 build → dev → approval → prod）
+  // 编排画布上下文：按应用 × 环境锁定部署目标（dev 流水线只能发 dev，uat 只能发 uat）
   const editorContext = () => {
     const sp = new URLSearchParams()
     if (applicationName) sp.set('app_name', applicationName)
+    if (environmentId) sp.set('env_id', environmentId)
+    if (environmentName) sp.set('env_name', environmentName)
     const q = sp.toString()
     return q ? `?${q}` : ''
   }
@@ -169,8 +178,8 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   const [triggerForm] = Form.useForm<TriggerFormValues>()
 
   const pipelineQuery = useQuery({
-    queryKey: ['pipeline', applicationId],
-    queryFn: () => getApplicationPipeline(applicationId),
+    queryKey: ['pipeline', applicationId, environmentId ?? ''],
+    queryFn: () => getApplicationPipeline(applicationId, environmentId),
     retry: false,
   })
   const pipeline = pipelineQuery.data
@@ -240,13 +249,15 @@ export default function PipelinePanel({ applicationId, applicationName, environm
   // 「进入编排画布」时置位：保存成功后先落库引擎切换，再跳转画布路由
   const canvasRedirectRef = useRef(false)
 
+  const envScopeLabel = environmentName ? `当前环境（${environmentName}）` : '该应用'
   const emptyPipelineHint = canManage
-    ? '该应用尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG'
-    : '该应用尚未配置流水线，请联系管理员配置'
+    ? `${envScopeLabel}尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG`
+    : `${envScopeLabel}尚未配置流水线，请联系管理员配置`
 
   const saveMutation = useMutation({
     mutationFn: (values: PipelineFormValues) =>
       upsertApplicationPipeline(applicationId, {
+        environment_id: environmentId,
         jenkins_job_name: values.jenkins_job_name ?? '',
         jenkins_params: pairsToRecord(values.params),
         variables: pairsToRecord(values.variables),
@@ -259,7 +270,7 @@ export default function PipelinePanel({ applicationId, applicationName, environm
     onSuccess: async (saved) => {
       message.success('流水线配置已保存')
       setConfigOpen(false)
-      await queryClient.invalidateQueries({ queryKey: ['pipeline', applicationId] })
+      await queryClient.invalidateQueries({ queryKey: ['pipeline', applicationId, environmentId ?? ''] })
       await invalidateRuns()
       if (canvasRedirectRef.current) {
         canvasRedirectRef.current = false
@@ -491,9 +502,16 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           marginBottom: 16,
         }}
       >
-        <Typography.Text strong style={{ fontSize: 14, color: ui.textPrimary }}>
-          流水线{applicationName ? ` · ${applicationName}` : ''}
-        </Typography.Text>
+        <Space size={8} align="center">
+          <Typography.Text strong style={{ fontSize: 14, color: ui.textPrimary }}>
+            流水线{applicationName ? ` · ${applicationName}` : ''}
+          </Typography.Text>
+          {environmentName && (
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+              {environmentName}
+            </Tag>
+          )}
+        </Space>
         <Space wrap>
           <Button
             icon={<ReloadOutlined />}
@@ -547,9 +565,9 @@ export default function PipelinePanel({ applicationId, applicationName, environm
       ) : pipeline ? (
         <>
           <RulesBar pipeline={pipeline} />
-          {showHistory && environmentId && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              显示本应用全部构建记录（含未触发部署的构建），部署去向见「部署环境」列
+          {showHistory && environmentName && (
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>
+              当前为 {environmentName} 环境独立流水线，构建配置与发布目标均与 {environmentName} 环境绑定
             </Typography.Text>
           )}
           {showHistory && (

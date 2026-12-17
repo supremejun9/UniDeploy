@@ -175,6 +175,21 @@ func AutoMigrate(db *gorm.DB) error {
 	`).Error; err != nil {
 		return err
 	}
+	// 补齐按环境流水线的 (应用×环境) 唯一约束（与 migrations/0077 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS uk_pipelines_app_env_active
+		    ON pipelines (application_id, environment_id)
+		    WHERE deleted_at IS NULL AND environment_id IS NOT NULL
+	`).Error; err != nil {
+		return err
+	}
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS uk_pipelines_app_default_active
+		    ON pipelines (application_id)
+		    WHERE deleted_at IS NULL AND environment_id IS NULL
+	`).Error; err != nil {
+		return err
+	}
 	// 补齐构建记录按环境筛选的关联索引：pipeline run 列表按 environment_id 过滤时
 	// 经 pipeline_run_nodes.external_ref 关联 deployment_records，该索引避免子查询全表扫描。
 	// 开发/AutoMigrate 路径用普通建索引（SQLite 兼容）；生产迁移 0067 使用 CONCURRENTLY

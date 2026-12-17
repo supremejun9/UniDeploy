@@ -245,6 +245,18 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			return nil, errx.Conflict("编排已被他人更新，请刷新画布后重新保存")
 		}
 	}
+	// 若流水线已绑定单一环境（方案 A），解析该环境名以校验 argocd_deploy 目标不越界
+	var lockedEnvName string
+	if envID := dag.EnvID(); envID != "" && s.envs != nil {
+		env, eerr := s.envs.FindByID(ctx, envID)
+		if eerr != nil {
+			if errors.Is(eerr, model.ErrEnvironmentNotFound) {
+				return nil, errx.NotFound("流水线绑定的目标环境不存在或已删除")
+			}
+			return nil, eerr
+		}
+		lockedEnvName = strings.TrimSpace(env.Name)
+	}
 	seen := make(map[string]struct{}, len(inputs))
 	defs := make([]*model.PipelineNode, 0, len(inputs))
 	for i := range inputs {
@@ -307,6 +319,11 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 		if def.NodeType == model.NodeTypeBuildKit {
 			if err := s.validateBuildKitNodeConfig(ctx, name, def.Config); err != nil {
 				return nil, err
+			}
+		}
+		if def.NodeType == model.NodeTypeArgoCDDeploy && lockedEnvName != "" {
+			if targetEnv, _ := def.Config["env_name"].(string); strings.TrimSpace(targetEnv) != "" && strings.TrimSpace(targetEnv) != lockedEnvName {
+				return nil, errx.Validation(fmt.Sprintf("节点 %q 的目标环境 %q 与该流水线绑定环境 %q 不一致", name, strings.TrimSpace(targetEnv), lockedEnvName))
 			}
 		}
 		defs = append(defs, def)
