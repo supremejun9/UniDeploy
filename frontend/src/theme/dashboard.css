@@ -288,7 +288,7 @@
   border: 1px solid color-mix(in srgb, var(--ud-success) 35%, var(--ud-border));
   background: linear-gradient(90deg, color-mix(in srgb, var(--ud-success) 8%, var(--ud-mix-base)) 0%, var(--ud-mix-base) 55%);
 }
-.ud-banner-main { display: flex; align-items-center; gap: 12px; min-width: 0; }
+.ud-banner-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .ud-banner-icon {
   width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
   font-size: 18px; flex-shrink: 0;

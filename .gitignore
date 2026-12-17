@@ -71,7 +71,11 @@ docs/previews/
 
 # 会话走查临时截图/草稿（Playwright 截图、画布设计稿、mermaid 渲染缓存）
 .tmp-diagrams/
+.screenshots/
+.kilo/
 frontend/.tmp-*
+/dashboard-refactor-preview.html
+/ui-audit-preview.html
 /运行页节点对比.html
 /package.json
 /package-lock.json

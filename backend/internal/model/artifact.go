@@ -9,7 +9,7 @@ import (
 // ArtifactRepository 制品仓库（逻辑分组；存储路径由 storage 抽象解析）
 type ArtifactRepository struct {
 	ID          string         `gorm:"primaryKey;type:uuid" json:"id"`
-	Name        string         `gorm:"uniqueIndex;size:255;not null" json:"name"`
+	Name        string         `gorm:"uniqueIndex:idx_artifact_repos_name_active,where:deleted_at IS NULL;size:255;not null" json:"name"`
 	Description string         `gorm:"size:500" json:"description"`
 	StoragePath string         `gorm:"column:storage_path;size:500;not null;default:''" json:"storage_path"`
 	CreatedBy   string         `gorm:"column:created_by;size:255;not null" json:"created_by"`

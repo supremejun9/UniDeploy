@@ -95,7 +95,7 @@ func BuiltinPermissions(role string) []string {
 // Role 角色（is_system 的内置角色不可修改/删除）
 type Role struct {
 	ID          string         `gorm:"primaryKey;type:uuid" json:"id"`
-	Name        string         `gorm:"uniqueIndex;size:100;not null" json:"name"`
+	Name        string         `gorm:"uniqueIndex:idx_roles_name_active,where:deleted_at IS NULL;size:100;not null" json:"name"`
 	Description string         `gorm:"size:500" json:"description"`
 	Permissions StringList     `gorm:"column:permissions;type:jsonb;not null" json:"permissions"`
 	IsSystem    bool           `gorm:"column:is_system;not null;default:false" json:"is_system"`
