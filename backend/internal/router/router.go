@@ -400,6 +400,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/approve", perm.Require(model.PermApprovalsApprove), h.PipelineApproval.ApproveNode)
 			pipelineRuns.POST("/:id/nodes/:nodeRunId/approval/reject", perm.Require(model.PermApprovalsReject), h.PipelineApproval.RejectNode)
 		}
+		// 统一待审批中心：分页列举 DAG 节点审批单（复用 approvals:view）
+		authed.GET("/pipeline-approvals", perm.Require(model.PermApprovalsView), h.PipelineApproval.List)
 
 		// ---- 制品库（artifacts:*）----
 		repos := authed.Group("/artifact-repositories")

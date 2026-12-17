@@ -55,6 +55,20 @@ func (s *PipelineApprovalService) loadNodeApproval(ctx context.Context, runID, n
 	return approval, node, nil
 }
 
+// ListApprovals 分页列出 DAG 流水线审批单（统一「待审批」中心与侧栏角标计数）
+func (s *PipelineApprovalService) ListApprovals(ctx context.Context, filter repository.PipelineApprovalFilter) (*repository.PipelineApprovalPage, error) {
+	status := strings.TrimSpace(filter.Status)
+	if status != "" {
+		switch status {
+		case model.ApprovalStatusPending, model.ApprovalStatusApproved, model.ApprovalStatusRejected, model.ApprovalStatusExpired:
+		default:
+			return nil, errx.Validation("status 仅支持 pending/approved/rejected/expired")
+		}
+	}
+	filter.Status = status
+	return s.approvals.List(ctx, filter)
+}
+
 // GetNodeApproval 审批单详情（运行详情页审批面板数据源）
 func (s *PipelineApprovalService) GetNodeApproval(ctx context.Context, runID, nodeRunID string) (*model.PipelineApproval, error) {
 	approval, node, err := s.loadNodeApproval(ctx, runID, nodeRunID)

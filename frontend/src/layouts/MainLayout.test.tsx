@@ -7,6 +7,7 @@ import MainLayout from './MainLayout'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import * as deploymentsApi from '../api/deployments'
+import * as pipelinesApi from '../api/pipelines'
 
 vi.mock('../api/auth', () => ({ logout: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('../api/applications', () => ({
@@ -23,10 +24,14 @@ vi.mock('../components/ApiTokenCard', () => ({ default: () => <div /> }))
 vi.mock('../api/dashboard', () => ({
   getDashboardResources: vi.fn().mockResolvedValue({ cpu_percent: 1.5, memory_rss_bytes: 1024 }),
 }))
-// 待审批角标轮询源：默认 mock pending total=3
+// 待审批角标轮询源：默认 mock pending total=3（部署 3 + 流水线 0）
 vi.mock('../api/deployments', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/deployments')>()),
   listDeployments: vi.fn().mockResolvedValue({ items: [], total: 3, page: 1, page_size: 1 }),
+}))
+vi.mock('../api/pipelines', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/pipelines')>()),
+  listPipelineApprovals: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 1 }),
 }))
 
 function renderLayout(path = '/dashboard') {
@@ -158,6 +163,9 @@ describe('待审批角标', () => {
     vi.mocked(deploymentsApi.listDeployments).mockReset().mockResolvedValue({
       items: [], total: 3, page: 1, page_size: 1,
     })
+    vi.mocked(pipelinesApi.listPipelineApprovals).mockReset().mockResolvedValue({
+      items: [], total: 0, page: 1, page_size: 1,
+    })
     useAuthStore.setState({
       user: { id: 'u1', username: 'ops1', email: 'ops1@example.com', role: 'ops' },
       permissions: null,
@@ -200,5 +208,17 @@ describe('待审批角标', () => {
     await waitFor(() => expect(queryClient.getQueryData(['pending-approvals-count'])).toBe(0))
     expect(await screen.findByRole('menuitem', { name: /待审批/ })).toBeInTheDocument()
     expect(screen.queryByTestId('pending-approval-badge')).not.toBeInTheDocument()
+  })
+
+  it('S4：侧栏待审批角标合并部署审批与 DAG 流水线审批总数', async () => {
+    vi.mocked(deploymentsApi.listDeployments).mockResolvedValue({
+      items: [], total: 3, page: 1, page_size: 1,
+    })
+    vi.mocked(pipelinesApi.listPipelineApprovals).mockResolvedValue({
+      items: [], total: 2, page: 1, page_size: 1,
+    })
+    renderLayout()
+    const badge = await screen.findByText('5')
+    expect(screen.getByText('待审批').closest('li')).toContainElement(badge)
   })
 })

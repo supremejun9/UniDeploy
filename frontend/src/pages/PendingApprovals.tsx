@@ -5,6 +5,7 @@ import {
   AuditOutlined,
   CheckOutlined,
   CloseOutlined,
+  PartitionOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
 import {
@@ -31,6 +32,11 @@ import {
   listDeployments,
   rejectDeployment,
 } from '../api/deployments'
+import {
+  approveNodeApproval,
+  listPipelineApprovals,
+  rejectNodeApproval,
+} from '../api/pipelines'
 import { extractErrorMessage } from '../api/client'
 import { PERM, hasPerm } from '../auth/permissions'
 import { useAuthStore } from '../stores/authStore'
@@ -41,6 +47,7 @@ import StatusPill from '../components/ui/StatusPill'
 import RelativeTime from '../components/ui/RelativeTime'
 import { ui } from '../theme/tokens'
 import type { DeploymentRecord } from '../types/deployment'
+import type { PipelineApprovalItem } from '../types/pipeline'
 
 const URGENT_THRESHOLD_MS = 4 * 3600000
 
@@ -155,6 +162,7 @@ function ApprovalRow({
           )}
         </div>
         <div className="ud-approval-tags">
+          <span className="ud-approval-tag">部署审批</span>
           {record.namespace && <span className="ud-approval-tag">目标 ns {record.namespace}</span>}
           <span className="ud-approval-tag">应用 {appName}</span>
           <span className="ud-approval-tag">{pending ? 'SLA 4 小时' : TAB_LABEL[tab]}</span>
@@ -348,27 +356,278 @@ function ApprovalDrawer({
   )
 }
 
-/** 批准/拒绝意见弹窗：批准意见可选，拒绝原因必填 */
+/** 单条 DAG 流水线审批节点申请行（S4 统一审批中心） */
+function PipelineApprovalRow({
+  item,
+  tab,
+  canApprove,
+  canReject,
+  onOpen,
+  onOpenRun,
+  onDecide,
+}: {
+  item: PipelineApprovalItem
+  tab: ApprovalTab
+  canApprove: boolean
+  canReject: boolean
+  onOpen: () => void
+  onOpenRun: () => void
+  onDecide: (action: 'approve' | 'reject') => void
+}) {
+  const pending = tab === 'pending'
+  const appName = item.application_name || `应用 ${item.application_id.slice(0, 8)}`
+  const tone = tab === 'approved' ? 'success' : tab === 'rejected' ? 'error' : 'warning'
+  const toneText = tab === 'approved' ? '已通过' : tab === 'rejected' ? '已拒绝' : '待审批'
+  const msLeft = dayjs(item.expires_at).diff(dayjs())
+  const remainingText =
+    msLeft <= 0
+      ? '已超时'
+      : `剩 ${Math.floor(msLeft / 3600000)}h ${Math.floor((msLeft % 3600000) / 60000)}m`
+
+  return (
+    <div
+      className="ud-approval-row"
+      role="button"
+      tabIndex={0}
+      aria-label={`查看流水线 ${appName} · ${item.node_name} 的审批详情`}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen()
+        }
+      }}
+    >
+      <div className="ud-approval-state">
+        <StatusPill tone={tone}>{toneText}</StatusPill>
+      </div>
+      <div className="ud-approval-main">
+        <div className="ud-approval-title">
+          <Tag color="cyan" icon={<PartitionOutlined />} style={{ marginRight: 2 }}>
+            流水线审批
+          </Tag>
+          <strong>{appName}</strong>
+          <span className="ud-approval-sep">·</span>
+          <Typography.Text code className="ud-mono">
+            {item.node_name}
+          </Typography.Text>
+        </div>
+        <div className="ud-approval-meta">
+          <span>触发人 {item.triggered_by || '—'}</span>
+          <span>{dayjs(item.created_at).format('MM-DD HH:mm')} 提交</span>
+          {pending ? (
+            <span className={msLeft <= 0 ? 'ud-approval-overdue' : msLeft < 3600000 ? 'ud-approval-urgent' : undefined}>
+              {remainingText}
+            </span>
+          ) : (
+            <span>{dayjs(item.updated_at).format('MM-DD HH:mm')} 处理</span>
+          )}
+        </div>
+        <div className="ud-approval-change">
+          审批人：{item.approvers.length > 0 ? item.approvers.join('、') : '—'}
+          {item.comment?.trim() ? (
+            <span className="ud-approval-desc">意见“{item.comment.trim()}”</span>
+          ) : null}
+        </div>
+        <div className="ud-approval-tags">
+          <span className="ud-approval-tag">DAG 节点审批</span>
+          <span className="ud-approval-tag">应用 {appName}</span>
+          <span className="ud-approval-tag">节点 {item.node_name}</span>
+        </div>
+      </div>
+      <div className="ud-approval-actions" onClick={(event) => event.stopPropagation()}>
+        <Button size="small" icon={<PartitionOutlined />} onClick={onOpenRun}>
+          查看运行
+        </Button>
+        {pending && (
+          <>
+            {canReject ? (
+              <Button size="small" icon={<CloseOutlined />} onClick={() => onDecide('reject')}>
+                拒绝
+              </Button>
+            ) : (
+              <DisabledWithReason reason="当前账号无审批权限（approvals:reject），请联系管理员">
+                <Button size="small" icon={<CloseOutlined />} disabled>
+                  拒绝
+                </Button>
+              </DisabledWithReason>
+            )}
+            {canApprove ? (
+              <Button type="primary" size="small" icon={<CheckOutlined />} onClick={() => onDecide('approve')}>
+                批准
+              </Button>
+            ) : (
+              <DisabledWithReason reason="当前账号无审批权限（approvals:approve），请联系管理员">
+                <Button type="primary" size="small" icon={<CheckOutlined />} disabled>
+                  批准
+                </Button>
+              </DisabledWithReason>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** DAG 流水线审批详情抽屉 */
+function PipelineApprovalDrawer({
+  item,
+  onClose,
+  onOpenRun,
+  onDecide,
+}: {
+  item: PipelineApprovalItem
+  onClose: () => void
+  onOpenRun: () => void
+  onDecide: (action: 'approve' | 'reject') => void
+}) {
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canApprove = hasPerm(user, permissions, PERM.ApprovalsApprove)
+  const canReject = hasPerm(user, permissions, PERM.ApprovalsReject)
+  const isPending = item.status === 'pending'
+  const decidedPill =
+    item.status === 'approved'
+      ? { tone: 'success' as const, label: '已通过' }
+      : item.status === 'expired'
+        ? { tone: 'warning' as const, label: '已过期' }
+        : { tone: 'error' as const, label: '已拒绝' }
+
+  return (
+    <Drawer
+      title={
+        <Space>
+          <PartitionOutlined />
+          <span>流水线审批 · {item.application_name || item.application_id}</span>
+          <Tag color="cyan">{item.node_name}</Tag>
+        </Space>
+      }
+      open
+      onClose={onClose}
+      width={520}
+      destroyOnHidden
+      footer={
+        <Space style={{ float: 'right' }}>
+          <Button icon={<PartitionOutlined />} onClick={onOpenRun}>
+            查看 DAG 运行
+          </Button>
+          <Button onClick={onClose}>关闭</Button>
+          {isPending ? (
+            <>
+              {canApprove ? (
+                <Button type="primary" icon={<CheckOutlined />} onClick={() => onDecide('approve')}>
+                  批准
+                </Button>
+              ) : (
+                <DisabledWithReason reason="当前账号无审批权限（approvals:approve），请联系管理员">
+                  <Button type="primary" icon={<CheckOutlined />} disabled>
+                    批准
+                  </Button>
+                </DisabledWithReason>
+              )}
+              {canReject ? (
+                <Button danger icon={<CloseOutlined />} onClick={() => onDecide('reject')}>
+                  拒绝
+                </Button>
+              ) : (
+                <DisabledWithReason reason="当前账号无审批权限（approvals:reject），请联系管理员">
+                  <Button danger icon={<CloseOutlined />} disabled>
+                    拒绝
+                  </Button>
+                </DisabledWithReason>
+              )}
+            </>
+          ) : (
+            <StatusPill tone={decidedPill.tone}>{decidedPill.label}</StatusPill>
+          )}
+        </Space>
+      }
+    >
+      <Descriptions bordered size="small" column={1}>
+        <Descriptions.Item label="应用">
+          {item.application_name || `已删除应用 ${item.application_id.slice(0, 8)}`}
+        </Descriptions.Item>
+        <Descriptions.Item label="审批节点">
+          <Typography.Text code>{item.node_name}</Typography.Text>
+        </Descriptions.Item>
+        <Descriptions.Item label="触发人">{item.triggered_by || '—'}</Descriptions.Item>
+        <Descriptions.Item label="发起时间">
+          <RelativeTime value={item.created_at} />
+        </Descriptions.Item>
+        <Descriptions.Item label="审批人">
+          <Space wrap>
+            {item.approvers.map((name) => (
+              <Tag key={name} color="cyan">
+                {name}
+              </Tag>
+            ))}
+          </Space>
+        </Descriptions.Item>
+        {isPending ? (
+          <Descriptions.Item label="剩余时间">
+            <ApprovalCountdown expiresAt={item.expires_at} />
+          </Descriptions.Item>
+        ) : (
+          <Descriptions.Item label="处理时间">
+            {dayjs(item.updated_at).format('YYYY-MM-DD HH:mm')}
+          </Descriptions.Item>
+        )}
+        {item.approved_by && <Descriptions.Item label="批准人">{item.approved_by}</Descriptions.Item>}
+        {item.rejected_by && <Descriptions.Item label="拒绝人">{item.rejected_by}</Descriptions.Item>}
+        {item.comment && <Descriptions.Item label="审批意见">{item.comment}</Descriptions.Item>}
+      </Descriptions>
+    </Drawer>
+  )
+}
+
+type DecisionTarget =
+  | { kind: 'deployment'; record: DeploymentRecord; action: 'approve' | 'reject' }
+  | { kind: 'pipeline'; item: PipelineApprovalItem; action: 'approve' | 'reject' }
+
+/** 批准/拒绝意见弹窗：批准意见可选，拒绝原因必填（统一支持部署审批与 DAG 流水线审批） */
 function DecisionModal({
-  record,
-  action,
+  target,
   onClose,
 }: {
-  record: DeploymentRecord
-  action: 'approve' | 'reject'
+  target: DecisionTarget
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
   const [form] = Form.useForm<{ comment: string }>()
-  const approve = action === 'approve'
+  const approve = target.action === 'approve'
 
-  const mutation = useMutation({
-    mutationFn: (comment: string) =>
-      approve ? approveDeployment(record.id, comment.trim() || undefined) : rejectDeployment(record.id, comment.trim()),
+  const mutation = useMutation<unknown, Error, string>({
+    mutationFn: async (comment: string) => {
+      if (target.kind === 'pipeline') {
+        const { item } = target
+        return approve
+          ? approveNodeApproval(item.run_id, item.node_run_id, item.attempt, comment.trim() || undefined)
+          : rejectNodeApproval(item.run_id, item.node_run_id, item.attempt, comment.trim())
+      }
+      const { record } = target
+      return approve
+        ? approveDeployment(record.id, comment.trim() || undefined)
+        : rejectDeployment(record.id, comment.trim())
+    },
     onSuccess: async () => {
-      message.success(approve ? '已批准，部署开始执行' : '已拒绝该部署申请')
-      await queryClient.invalidateQueries({ queryKey: ['approvals'] })
-      await queryClient.invalidateQueries({ queryKey: ['approval-detail', record.id] })
+      message.success(
+        target.kind === 'pipeline'
+          ? approve
+            ? '已批准，流水线继续执行下游节点'
+            : '已拒绝该流水线审批节点'
+          : approve
+            ? '已批准，部署开始执行'
+            : '已拒绝该部署申请',
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+        queryClient.invalidateQueries({ queryKey: ['pipeline-approvals'] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] }),
+        target.kind === 'deployment'
+          ? queryClient.invalidateQueries({ queryKey: ['approval-detail', target.record.id] })
+          : queryClient.invalidateQueries({ queryKey: ['pipeline-run-nodes', target.item.run_id] }),
+      ])
       onClose()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
@@ -376,7 +635,15 @@ function DecisionModal({
 
   return (
     <Modal
-      title={approve ? '批准部署申请' : '拒绝部署申请'}
+      title={
+        target.kind === 'pipeline'
+          ? approve
+            ? '批准流水线节点'
+            : '拒绝流水线节点'
+          : approve
+            ? '批准部署申请'
+            : '拒绝部署申请'
+      }
       open
       onCancel={onClose}
       onOk={async () => {
@@ -399,7 +666,7 @@ function DecisionModal({
             rows={3}
             maxLength={200}
             showCount
-            placeholder={approve ? '如：已验证镜像与回滚预案' : '如：镜像版本不正确，请重新构建'}
+            placeholder={approve ? '如：已验证构建产物与变更范围' : '如：镜像版本或变更窗口不符合要求'}
           />
         </Form.Item>
       </Form>
@@ -407,11 +674,19 @@ function DecisionModal({
   )
 }
 
+type UnifiedApproval =
+  | { kind: 'deployment'; key: string; createdAt: string; updatedAt: string; record: DeploymentRecord }
+  | { kind: 'pipeline'; key: string; createdAt: string; updatedAt: string; item: PipelineApprovalItem }
+
 export default function PendingApprovalsPage() {
   const navigate = useNavigate()
   const [tab, setTab] = useState<ApprovalTab>('pending')
-  const [detail, setDetail] = useState<DeploymentRecord | null>(null)
-  const [decision, setDecision] = useState<{ record: DeploymentRecord; action: 'approve' | 'reject' } | null>(null)
+  const [detail, setDetail] = useState<
+    | { kind: 'deployment'; record: DeploymentRecord }
+    | { kind: 'pipeline'; item: PipelineApprovalItem }
+    | null
+  >(null)
+  const [decision, setDecision] = useState<DecisionTarget | null>(null)
 
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
@@ -424,22 +699,46 @@ export default function PendingApprovalsPage() {
     refetchInterval: tab === 'pending' ? 60000 : false, // 60s 兜底：常态由 SSE 推送驱动（useSSEInvalidation）
   })
 
-  const items = useMemo(() => {
-    const list = [...(data?.items ?? [])]
+  const pipelineQuery = useQuery({
+    queryKey: ['pipeline-approvals', tab],
+    queryFn: () => listPipelineApprovals({ status: tab, page: 1, page_size: 50 }),
+    refetchInterval: tab === 'pending' ? 60000 : false,
+    retry: false,
+  })
+
+  const items = useMemo<UnifiedApproval[]>(() => {
+    const merged: UnifiedApproval[] = [
+      ...(data?.items ?? []).map((record) => ({
+        kind: 'deployment' as const,
+        key: `deploy:${record.id}`,
+        createdAt: record.created_at,
+        updatedAt: record.updated_at,
+        record,
+      })),
+      ...(pipelineQuery.data?.items ?? []).map((item) => ({
+        kind: 'pipeline' as const,
+        key: `pipeline:${item.id}`,
+        createdAt: item.created_at,
+        updatedAt: item.updated_at,
+        item,
+      })),
+    ]
     return tab === 'pending'
-      ? list.sort((a, b) => dayjs(a.created_at).valueOf() - dayjs(b.created_at).valueOf())
-      : list.sort((a, b) => dayjs(b.updated_at).valueOf() - dayjs(a.updated_at).valueOf())
-  }, [data, tab])
+      ? merged.sort((a, b) => dayjs(a.createdAt).valueOf() - dayjs(b.createdAt).valueOf())
+      : merged.sort((a, b) => dayjs(b.updatedAt).valueOf() - dayjs(a.updatedAt).valueOf())
+  }, [data, pipelineQuery.data, tab])
+
+  const loadingAny = isFetching || pipelineQuery.isFetching
+  const refetchAll = () => {
+    void refetch()
+    void pipelineQuery.refetch()
+  }
 
   const subtitle = useMemo(() => {
     if (tab !== 'pending') return `${items.length} 条${TAB_LABEL[tab]}的审批记录`
-    if (items.length === 0) return '需要审批人放行的部署申请，批准后自动执行'
-    return `${items.length} 条待处理 · 最早一条${approvalRemaining(items[0].created_at).text}`
+    if (items.length === 0) return '统一处理部署发布审批与 DAG 流水线人工审批，批准后自动继续执行'
+    return `${items.length} 条待处理 · 最早一条${approvalRemaining(items[0].createdAt).text}`
   }, [items, tab])
-
-  const openDecision = (record: DeploymentRecord, action: 'approve' | 'reject') => {
-    setDecision({ record, action })
-  }
 
   return (
     <div>
@@ -449,7 +748,7 @@ export default function PendingApprovalsPage() {
         extra={
           <Space wrap>
             <StatusPill tone="warning">SLA 4 小时</StatusPill>
-            <Button icon={<ReloadOutlined />} onClick={() => refetch()} loading={isFetching}>
+            <Button icon={<ReloadOutlined />} onClick={refetchAll} loading={loadingAny}>
               刷新
             </Button>
           </Space>
@@ -459,7 +758,7 @@ export default function PendingApprovalsPage() {
         title={
           <Space>
             <AuditOutlined />
-            <span>部署审批</span>
+            <span>审批中心（部署与流水线）</span>
           </Space>
         }
       >
@@ -476,57 +775,94 @@ export default function PendingApprovalsPage() {
               : TAB_LABEL[key],
           }))}
         />
-        {isError ? (
+        {isError && items.length === 0 ? (
           <Alert
             type="error"
             showIcon
             message="审批列表加载失败"
             description={extractErrorMessage(error)}
             action={
-              <Button size="small" onClick={() => void refetch()}>
+              <Button size="small" onClick={refetchAll}>
                 重试
               </Button>
             }
           />
-        ) : items.length === 0 && !isFetching ? (
-          tab === 'pending' ? (
-            <EmptyState
-              description="当前没有待审批的申请，去【部署控制台】发起一个？"
-              action={{ label: '前往部署控制台', onClick: () => navigate('/deployments') }}
-              kind="approval"
-            />
-          ) : (
-            <EmptyState description={`暂无${TAB_LABEL[tab]}的审批记录`} kind="approval" />
-          )
         ) : (
-          <div className="ud-approval-list" aria-busy={isFetching}>
-            {items.map((record) => (
-              <ApprovalRow
-                key={record.id}
-                record={record}
-                tab={tab}
-                canApprove={canApprove}
-                canReject={canReject}
-                onOpen={() => setDetail(record)}
-                onDecide={(action) => openDecision(record, action)}
+          <>
+            {pipelineQuery.isError && !isError && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="流水线审批列表加载失败，当前仅展示部署审批"
+                action={
+                  <Button size="small" onClick={() => void pipelineQuery.refetch()}>
+                    重试
+                  </Button>
+                }
               />
-            ))}
-          </div>
+            )}
+            {items.length === 0 && !loadingAny ? (
+              tab === 'pending' ? (
+                <EmptyState
+                  description="当前没有待审批的部署或流水线申请，去【部署控制台】发起一个？"
+                  action={{ label: '前往部署控制台', onClick: () => navigate('/deployments') }}
+                  kind="approval"
+                />
+              ) : (
+                <EmptyState description={`暂无${TAB_LABEL[tab]}的审批记录`} kind="approval" />
+              )
+            ) : (
+              <div className="ud-approval-list" aria-busy={loadingAny}>
+                {items.map((entry) =>
+                  entry.kind === 'deployment' ? (
+                    <ApprovalRow
+                      key={entry.key}
+                      record={entry.record}
+                      tab={tab}
+                      canApprove={canApprove}
+                      canReject={canReject}
+                      onOpen={() => setDetail({ kind: 'deployment', record: entry.record })}
+                      onDecide={(action) => setDecision({ kind: 'deployment', record: entry.record, action })}
+                    />
+                  ) : (
+                    <PipelineApprovalRow
+                      key={entry.key}
+                      item={entry.item}
+                      tab={tab}
+                      canApprove={canApprove}
+                      canReject={canReject}
+                      onOpen={() => setDetail({ kind: 'pipeline', item: entry.item })}
+                      onOpenRun={() => navigate(`/pipelines/dag-runs/${entry.item.run_id}`)}
+                      onDecide={(action) => setDecision({ kind: 'pipeline', item: entry.item, action })}
+                    />
+                  ),
+                )}
+              </div>
+            )}
+          </>
         )}
       </GlassCard>
-      {detail && (
+      {detail?.kind === 'deployment' && (
         <ApprovalDrawer
-          record={detail}
+          record={detail.record}
           tab={tab}
           onClose={() => setDetail(null)}
-          onDecide={(action) => openDecision(detail, action)}
+          onDecide={(action) => setDecision({ kind: 'deployment', record: detail.record, action })}
+        />
+      )}
+      {detail?.kind === 'pipeline' && (
+        <PipelineApprovalDrawer
+          item={detail.item}
+          onClose={() => setDetail(null)}
+          onOpenRun={() => navigate(`/pipelines/dag-runs/${detail.item.run_id}`)}
+          onDecide={(action) => setDecision({ kind: 'pipeline', item: detail.item, action })}
         />
       )}
       {decision && (
         <DecisionModal
-          key={`${decision.record.id}-${decision.action}`}
-          record={decision.record}
-          action={decision.action}
+          key={`${decision.kind}-${decision.kind === 'deployment' ? decision.record.id : decision.item.id}-${decision.action}`}
+          target={decision}
           onClose={() => {
             setDecision(null)
             setDetail(null)

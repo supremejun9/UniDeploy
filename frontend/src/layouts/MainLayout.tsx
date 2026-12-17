@@ -36,6 +36,7 @@ import type { ThemeMode } from '../stores/themeStore'
 import { PERM, hasPerm } from '../auth/permissions'
 import { logout as apiLogout } from '../api/auth'
 import { listDeployments } from '../api/deployments'
+import { listPipelineApprovals } from '../api/pipelines'
 import { getDashboardResources } from '../api/dashboard'
 import type { ResourceUsage } from '../types/dashboard'
 import { useSSEStatus } from '../api/useSSEStatus'
@@ -313,14 +314,17 @@ export default function MainLayout() {
 
   // 接管工作台为独立导航入口；preview/tasks 子页经最长前缀归入其选中态
   const menuCtx: MenuContext = { user, permissions }
-  // 待审批全局角标：deployment.* SSE 事件即时失效，60s 轮询兜底
-  // （断线、多副本丢推送时的补偿路径）。
+  // 待审批全局角标（S4 统一口径）：合并部署待审批 + DAG 流水线审批节点待审批，
+  // deployment.* 与 pipeline.* SSE 事件即时失效，60s 轮询兜底。
   const canApprove = can(menuCtx, PERM.ApprovalsView)
   const pendingApprovalCount = useQuery({
     queryKey: ['pending-approvals-count'],
     queryFn: async () => {
-      const res = await listDeployments({ status: 'pending_approval', page: 1, page_size: 1 })
-      return res.total
+      const [deployRes, pipelineRes] = await Promise.all([
+        listDeployments({ status: 'pending_approval', page: 1, page_size: 1 }),
+        listPipelineApprovals({ status: 'pending', page: 1, page_size: 1 }).catch(() => ({ total: 0 })),
+      ])
+      return (deployRes?.total ?? 0) + (pipelineRes?.total ?? 0)
     },
     enabled: canApprove,
     refetchInterval: 60_000,

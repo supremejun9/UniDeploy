@@ -4,14 +4,22 @@ import { MemoryRouter } from 'react-router-dom'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import PendingApprovalsPage from './PendingApprovals'
 import { getDeploymentApproval, listDeployments } from '../api/deployments'
+import { approveNodeApproval, listPipelineApprovals, rejectNodeApproval } from '../api/pipelines'
 import { useAuthStore } from '../stores/authStore'
 import type { DeploymentApproval, DeploymentRecord } from '../types/deployment'
+import type { PipelineApprovalItem } from '../types/pipeline'
 
 vi.mock('../api/deployments', () => ({
   approveDeployment: vi.fn(),
   getDeploymentApproval: vi.fn(),
   listDeployments: vi.fn(),
   rejectDeployment: vi.fn(),
+}))
+
+vi.mock('../api/pipelines', () => ({
+  listPipelineApprovals: vi.fn(),
+  approveNodeApproval: vi.fn(),
+  rejectNodeApproval: vi.fn(),
 }))
 
 const developer = { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' as const }
@@ -55,6 +63,12 @@ beforeEach(() => {
     items: [makePendingRecord()],
     total: 1,
   } as never)
+  vi.mocked(listPipelineApprovals).mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 50,
+  })
 })
 
 async function openApprovalDrawer() {
@@ -165,5 +179,53 @@ describe('已通过 Tab 查询与抽屉状态展示', () => {
     await waitFor(() => expect(drawer().getByText('已通过')).toBeInTheDocument())
     expect(drawer().queryByText('已拒绝')).not.toBeInTheDocument()
     expect(drawer().queryByRole('button', { name: /批\s*准/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('S4：统一审批中心纳入 DAG 流水线审批节点', () => {
+  it('展示流水线审批单并支持在待审批中心直接批准', async () => {
+    const pipelineItem: PipelineApprovalItem = {
+      id: 'pa-1',
+      run_id: 'run-9',
+      node_run_id: 'nr-3',
+      attempt: 2,
+      status: 'pending',
+      approvers: ['admin', 'ops'],
+      approved_by: null,
+      rejected_by: null,
+      comment: null,
+      expires_at: new Date(Date.now() + 7200_000).toISOString(),
+      created_at: '2026-12-17T01:00:00Z',
+      updated_at: '2026-12-17T01:00:00Z',
+      application_id: 'app-2',
+      application_name: 'payment-api',
+      node_name: 'prod-gate',
+      triggered_by: 'alice',
+      run_status: 'running',
+    }
+    vi.mocked(listDeployments).mockResolvedValue({ items: [], total: 0 } as never)
+    vi.mocked(listPipelineApprovals).mockResolvedValue({
+      items: [pipelineItem],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    })
+    vi.mocked(approveNodeApproval).mockResolvedValue({ ...pipelineItem, status: 'approved' })
+    useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
+    useAuthStore.getState().setPermissions(['deployments:view', 'approvals:view', 'approvals:approve', 'approvals:reject'])
+
+    renderPage()
+    expect(await screen.findByText('payment-api')).toBeInTheDocument()
+    expect(screen.getByText('prod-gate')).toBeInTheDocument()
+    expect(screen.getByText('流水线审批')).toBeInTheDocument()
+
+    // 行内直接点击批准 → 弹窗确认 → 调用 approveNodeApproval
+    fireEvent.click(screen.getByRole('button', { name: /批\s*准/ }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: /确认批准/ }))
+    await waitFor(() =>
+      expect(approveNodeApproval).toHaveBeenCalledWith('run-9', 'nr-3', 2, undefined),
+    )
+    expect(rejectNodeApproval).not.toHaveBeenCalled()
   })
 })

@@ -1,9 +1,10 @@
 import axios from 'axios'
 import { apiBaseUrl, client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import type { ApiEnvelope, Paged } from '../types/api'
 import type { ApplicationGitRefs } from './applications'
 import type {
   Pipeline,
+  PipelineApprovalItem,
   PipelineNodeApproval,
   PipelineNodeDef,
   PipelineRun,
@@ -216,6 +217,19 @@ export function buildNodeLogsWebSocketUrl(nodeRunId: string, ticket: string): st
     ? apiBaseUrl.replace(/^http/, 'ws')
     : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}${apiBaseUrl}`
   return `${base}/v1/pipeline-run-nodes/${encodeURIComponent(nodeRunId)}/logs/ws?${qs.toString()}`
+}
+
+/** 统一待审批中心：分页查询当前用户可见的 DAG approval 节点审批单 */
+export async function listPipelineApprovals(params?: {
+  status?: 'pending' | 'approved' | 'rejected' | 'expired'
+  page?: number
+  page_size?: number
+}): Promise<Paged<PipelineApprovalItem>> {
+  const res = await client.get<
+    ApiEnvelope<Paged<PipelineApprovalItem>>,
+    ApiEnvelope<Paged<PipelineApprovalItem>>
+  >('/v1/pipeline-approvals', { params })
+  return res.data
 }
 
 /** DAG approval 节点审批单详情 */

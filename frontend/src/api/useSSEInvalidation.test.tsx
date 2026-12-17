@@ -150,6 +150,14 @@ describe('useSSEInvalidation dashboard 去抖', () => {
     unmount()
   })
 
+  it('S4: pipeline 事件同步即时失效 pipeline-approvals 与侧栏 pending-approvals-count', () => {
+    const { spy, unmount } = setup()
+    emit('pipeline.node_status', 'dep-1', 'run-9')
+    expect(countCalls(spy, 'pipeline-approvals')).toBe(1)
+    expect(countCalls(spy, 'pending-approvals-count')).toBe(1)
+    unmount()
+  })
+
   it('unmount 后去抖窗口照常结算：queryClient 是全局单例，invalidate 只标记 stale，无挂载 observer 时不产生重拉', () => {
     const { spy, unmount } = setup()
     emit('deployment.updated')

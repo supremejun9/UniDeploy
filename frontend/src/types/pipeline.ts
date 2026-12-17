@@ -184,3 +184,12 @@ export interface PipelineNodeApproval {
   created_at: string
   updated_at: string
 }
+
+/** 统一待审批中心使用的 DAG 审批单行（含应用/节点/触发人上下文） */
+export interface PipelineApprovalItem extends PipelineNodeApproval {
+  application_id: string
+  application_name: string
+  node_name: string
+  triggered_by: string
+  run_status: PipelineRunStatus
+}

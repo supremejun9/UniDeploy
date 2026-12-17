@@ -130,6 +130,9 @@ export function useSSEInvalidation(): void {
             void queryClient.invalidateQueries({ queryKey: ['pipeline-run-detail', evt.run_id] })
             void queryClient.invalidateQueries({ queryKey: ['pipeline-stages', evt.run_id] })
           }
+          // S4 审批中心统一：DAG 审批节点进入/结束时同步刷新流水线审批列表与侧栏合并角标
+          void queryClient.invalidateQueries({ queryKey: ['pipeline-approvals'] })
+          void queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
           // 列表类粗失效走 10s 去抖（比照 dashboard 分支），合并运行期连发事件
           invalidatePipelineDebounced(queryClient)
         }

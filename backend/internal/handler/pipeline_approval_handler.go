@@ -1,9 +1,12 @@
 package handler
 
 import (
+	"strconv"
+
 	"github.com/gin-gonic/gin"
 	"github.com/unideploy/unideploy/internal/middleware"
 	_ "github.com/unideploy/unideploy/internal/model" // Swagger response types
+	"github.com/unideploy/unideploy/internal/repository"
 	"github.com/unideploy/unideploy/internal/service"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/response"
@@ -24,6 +27,36 @@ func NewPipelineApprovalHandler(svc *service.PipelineApprovalService, members *s
 // 运行记录不存在或对应应用无归属统一 404（先于审批人判定）
 func (h *PipelineApprovalHandler) requirePipelineRunVisible(c *gin.Context, runID string) bool {
 	return requirePipelineRunVisible(c, h.members, runID)
+}
+
+// List
+//
+//	@Summary		流水线审批单列表
+//	@Description	分页返回当前用户可见的 DAG approval 节点审批单（支持按 pending/approved/rejected/expired 筛选，用于统一待审批中心与角标计数）
+//	@Tags			流水线审批
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			status		query		string											false	"审批状态（pending/approved/rejected/expired）"
+//	@Param			page		query		int												false	"页码"	default(1)
+//	@Param			page_size	query		int												false	"每页条数"	default(20)
+//	@Success		200			{object}	response.Envelope{data=repository.PipelineApprovalPage}	"成功"
+//	@Router			/api/v1/pipeline-approvals [get]
+func (h *PipelineApprovalHandler) List(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	user := middleware.GetUser(c)
+	result, err := h.svc.ListApprovals(c.Request.Context(), repository.PipelineApprovalFilter{
+		Status:        c.Query("status"),
+		MemberUserID:  user.ID,
+		MemberIsAdmin: user.IsAdmin(),
+		Page:          page,
+		PageSize:      pageSize,
+	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
 }
 
 // GetNodeApproval
