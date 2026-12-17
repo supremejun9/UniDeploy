@@ -1,7 +1,7 @@
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Space, message } from 'antd'
-import { ArrowLeftOutlined, CloseCircleFilled, ReloadOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CloseCircleFilled, PartitionOutlined, ReloadOutlined, RocketOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import {
   getPipelineRunLogs,
@@ -32,6 +32,7 @@ export default function BuildDetailPage() {
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   const runQuery = useQuery({
     queryKey: ['pipeline-run-detail', id],
@@ -59,7 +60,7 @@ export default function BuildDetailPage() {
     onSuccess: async (next) => {
       message.success('已重新触发构建')
       await queryClient.invalidateQueries({ queryKey: ['pipeline-runs-all'] })
-      navigate(`/builds/${next.id}`)
+      navigate(next.provider === 'dag' ? `/pipelines/dag-runs/${next.id}` : `/builds/${next.id}`)
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -70,7 +71,9 @@ export default function BuildDetailPage() {
   const diagnostics = logsQuery.data?.diagnostics ?? []
   const detail = run?.failure_detail
   const copyText = [...diagnostics, ...lines].join('\n')
+  const appId = run?.pipeline?.application_id
   const appName = run?.pipeline?.application?.name || run?.application_name || '构建详情'
+  const builtTag = (run?.parameters?.TAG || run?.parameters?.IMAGE_TAG || '').trim()
   const subtitle = run
     ? [
         run.jenkins_build_id > 0 ? `#${run.jenkins_build_id}` : `#${run.id.slice(0, 8)}`,
@@ -89,10 +92,32 @@ export default function BuildDetailPage() {
         title={`${appName} · 构建详情`}
         subtitle={subtitle}
         extra={
-          <Space>
+          <Space wrap>
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/records?tab=builds')}>
               返回构建记录
             </Button>
+            {run?.provider === 'dag' && (
+              <Button
+                type="primary"
+                icon={<PartitionOutlined />}
+                onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
+              >
+                查看 DAG 画布
+              </Button>
+            )}
+            {run?.status === 'success' && canDeploy && appId && (
+              <Button
+                type={run.provider === 'dag' ? 'default' : 'primary'}
+                icon={<RocketOutlined />}
+                onClick={() => {
+                  const sp = new URLSearchParams({ application: appId })
+                  if (builtTag) sp.set('image', builtTag)
+                  navigate(`/deployments?${sp.toString()}`)
+                }}
+              >
+                部署此构建
+              </Button>
+            )}
             {run?.status === 'failed' && canTrigger && (
               <Button
                 icon={<ReloadOutlined />}
@@ -191,7 +216,20 @@ export default function BuildDetailPage() {
                 <StatusTag status={status} text={BUILD_STATUS_TEXT[status]} />
               </dd>
               <dt>应用</dt>
-              <dd>{appName}</dd>
+              <dd>
+                {appId ? (
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0, height: 'auto' }}
+                    onClick={() => navigate(`/applications/${appId}?tab=pipeline`)}
+                  >
+                    {appName}
+                  </Button>
+                ) : (
+                  appName
+                )}
+              </dd>
               <dt>来源</dt>
               <dd>{providerText(run?.provider)}</dd>
               <dt>触发人</dt>

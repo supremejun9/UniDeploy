@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Badge } from 'antd'
-import { CloseCircleFilled } from '@ant-design/icons'
+import { Alert, Badge, Button, Space } from 'antd'
+import { CloseCircleFilled, ExportOutlined, PartitionOutlined } from '@ant-design/icons'
 import {
   buildRunLogsWebSocketUrl,
   getPipelineRunLogs,
@@ -21,6 +21,10 @@ export interface BuildLogDrawerProps {
   run: PipelineRun
   onClose: () => void
   onRunUpdate: (run: PipelineRun) => void
+  /** S6 形态互通：在独立构建详情页（/builds/:id）打开 */
+  onOpenDetailPage?: () => void
+  /** S6 形态互通：对 DAG 运行在画布运行页（/pipelines/dag-runs/:id）打开 */
+  onOpenDagRun?: () => void
 }
 
 // 与后端 FailureDetail.FormatLines 同构：诊断行本地即时渲染，轮询返回后覆盖
@@ -44,7 +48,13 @@ function formatFailureLines(
   return lines
 }
 
-export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDrawerProps) {
+export default function BuildLogDrawer({
+  run,
+  onClose,
+  onRunUpdate,
+  onOpenDetailPage,
+  onOpenDagRun,
+}: BuildLogDrawerProps) {
   const runQuery = useQuery({
     queryKey: ['pipeline-run-detail', run.id],
     queryFn: () => getPipelineRunStatus(run.id),
@@ -224,6 +234,22 @@ export default function BuildLogDrawer({ run, onClose, onRunUpdate }: BuildLogDr
       status={currentRun.status}
       statusText={BUILD_STATUS_TEXT[currentRun.status]}
       liveBadge={liveBadge}
+      headerExtra={
+        (onOpenDetailPage || (currentRun.provider === 'dag' && onOpenDagRun)) ? (
+          <Space size={4}>
+            {currentRun.provider === 'dag' && onOpenDagRun && (
+              <Button size="small" icon={<PartitionOutlined />} onClick={onOpenDagRun}>
+                DAG 画布
+              </Button>
+            )}
+            {onOpenDetailPage && (
+              <Button size="small" icon={<ExportOutlined />} onClick={onOpenDetailPage}>
+                独立页打开
+              </Button>
+            )}
+          </Space>
+        ) : undefined
+      }
       logs={lines}
       copyText={copyText}
     >

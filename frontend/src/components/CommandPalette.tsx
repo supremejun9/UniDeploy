@@ -60,7 +60,8 @@ const PAGE_ITEMS: CommandItem[] = [
     permAny: [PERM.SettingsManage, PERM.UsersManage],
   },
   { key: 'act-deploy', group: '动作', icon: <RocketOutlined />, label: '发起部署', path: '/deployments', permAny: [PERM.DeploymentsCreate] },
-  { key: 'act-build', group: '动作', icon: <CaretRightOutlined />, label: '触发构建', path: '/pipelines', permAny: [PERM.PipelinesTrigger] },
+  // S6：触发构建归属应用级流水线，不再跳转只读构建历史页 /pipelines（→ /records?tab=builds）
+  { key: 'act-build', group: '动作', icon: <CaretRightOutlined />, label: '触发构建（选择应用）', path: '/applications', permAny: [PERM.PipelinesTrigger] },
   { key: 'set-notifications', group: '设置', icon: <NotificationOutlined />, label: '通知配置', path: '/settings?tab=notifications', permAny: [PERM.SettingsManage] },
   { key: 'set-platform', group: '设置', icon: <SettingOutlined />, label: '平台设置', path: '/settings?tab=platform', permAny: [PERM.SettingsManage] },
   { key: 'set-users', group: '设置', icon: <UserOutlined />, label: '用户管理', path: '/settings?tab=users', permAny: [PERM.UsersManage] },

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
 import type { AxiosResponse } from 'axios'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PipelineConsolePage from './PipelineConsole'
 import { listApplicationOptions } from '../api/applications'
 import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
@@ -17,12 +17,8 @@ vi.mock('../api/pipelines', () => ({
   listPipelineRuns: vi.fn(),
   getApplicationPipeline: vi.fn(),
 }))
-// SSE 健康探测与重型面板子组件不进本页测试面
+// SSE 健康探测不进本页测试面
 vi.mock('../api/sse', () => ({ isSSEHealthy: vi.fn(() => true) }))
-vi.mock('../components/pipeline/PipelinePanel', () => ({
-  default: () => <div data-testid="pipeline-panel" />,
-  BuildLogDrawer: () => null,
-}))
 
 const mockedApps = vi.mocked(listApplicationOptions)
 const mockedRuns = vi.mocked(listPipelineRuns)
@@ -144,5 +140,25 @@ describe('PipelineConsolePage', () => {
     renderPage('/pipelines?application_id=a1')
     expect(await screen.findByText('该应用尚无流水线构建记录')).toBeInTheDocument()
     expect(mockedRuns).not.toHaveBeenCalled()
+  })
+
+  it('S6：选定应用展示只读上下文条并可直达应用流水线与编排画布', async () => {
+    mockedRuns.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    mockedPipeline.mockResolvedValue({ id: 'p-dag', provider: 'dag' } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/pipelines?application_id=a1']}>
+          <Routes>
+            <Route path="/pipelines" element={<PipelineConsolePage />} />
+            <Route path="/applications/:id" element={<div>应用流水线页</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByTestId('records-app-context')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /编排画布/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /前往应用流水线/ }))
+    expect(await screen.findByText('应用流水线页')).toBeInTheDocument()
   })
 })

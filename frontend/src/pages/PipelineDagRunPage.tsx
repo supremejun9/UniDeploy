@@ -15,6 +15,8 @@ export default function PipelineDagRunPage() {
         const qs = params.toString()
         navigate(`/pipelines/dag/${pid}/edit${qs ? `?${qs}` : ''}`)
       }}
+      onOpenBuildLogs={(id) => navigate(`/builds/${id}`)}
+      onOpenApp={(appId) => navigate(`/applications/${appId}?tab=pipeline`)}
     />
   )
 }

@@ -108,5 +108,9 @@ describe('CommandPalette', () => {
     fireEvent.change(input, { target: { value: '接管' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/takeover'))
+    // S6：搜「触发构建」→ 应用列表（不再误跳只读构建历史页 /pipelines）
+    fireEvent.change(input, { target: { value: '触发构建' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/applications'))
   })
 })

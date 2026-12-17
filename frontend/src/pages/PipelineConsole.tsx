@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import axios from 'axios'
 import {
+  ArrowRightOutlined,
   FileTextOutlined,
   PartitionOutlined,
   ReloadOutlined,
@@ -16,8 +17,10 @@ import {
   Segmented,
   Select,
   Skeleton,
+  Space,
   Table,
   Tag,
+  Typography,
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -28,7 +31,6 @@ import { getApplicationPipeline, listPipelineRuns } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
 import EmptyState from '../components/EmptyState'
-import PipelinePanel from '../components/pipeline/PipelinePanel'
 import StatusTag from '../components/StatusTag'
 import { BUILD_STATUS_TEXT } from '../components/ui/statusMeta'
 import GlassCard from '../components/ui/GlassCard'
@@ -110,6 +112,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
+  const canConfigurePipeline = hasPerm(user, permissions, PERM.PipelinesConfigure)
   const [params, setParams] = useSearchParams()
   const filters = readRecordFilters(params, 'builds', embedded)
   const status = filters.get('status') || undefined
@@ -182,21 +185,32 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     const appId = run.pipeline?.application_id
     return (
       <div className="ud-build-actions">
-        <Button
-          size={compact ? 'middle' : 'small'}
-          danger={run.status === 'failed'}
-          icon={<FileTextOutlined />}
-          onClick={() => navigate(`/builds/${run.id}`)}
-        >
-          {run.status === 'failed' ? '失败日志' : '阶段 / 日志'}
-        </Button>
-        {run.provider === 'dag' && (
+        {run.provider === 'dag' ? (
+          <>
+            <Button
+              size={compact ? 'middle' : 'small'}
+              danger={run.status === 'failed'}
+              icon={<PartitionOutlined />}
+              onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
+            >
+              查看 DAG 运行
+            </Button>
+            <Button
+              size={compact ? 'middle' : 'small'}
+              icon={<FileTextOutlined />}
+              onClick={() => navigate(`/builds/${run.id}`)}
+            >
+              聚合日志
+            </Button>
+          </>
+        ) : (
           <Button
             size={compact ? 'middle' : 'small'}
-            icon={<PartitionOutlined />}
-            onClick={() => navigate(`/pipelines/dag-runs/${run.id}`)}
+            danger={run.status === 'failed'}
+            icon={<FileTextOutlined />}
+            onClick={() => navigate(`/builds/${run.id}`)}
           >
-            查看 DAG 运行
+            {run.status === 'failed' ? '失败日志' : '阶段 / 日志'}
           </Button>
         )}
         {canDeploy && run.status === 'success' && appId && (
@@ -278,7 +292,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           ? '该应用尚无流水线构建记录'
           : hasFilters
             ? '未找到符合条件的构建记录'
-            : '还没有构建记录，选择应用可配置并触发流水线'
+            : '还没有构建记录，前往应用详情「流水线」配置并触发构建'
       }
         kind="dag"
     />
@@ -332,13 +346,50 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
           )}
         </div>
         {applicationId && (
-          <div className="ud-build-pipeline">
-            <PipelinePanel
-              key={applicationId}
-              applicationId={applicationId}
-              applicationName={appNameById.get(applicationId)}
-              showHistory={false}
-            />
+          <div
+            className="ud-build-pipeline"
+            data-testid="records-app-context"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '10px 14px',
+              marginBottom: 12,
+              borderRadius: 8,
+              background: 'var(--ud-bg-subtle, rgba(128,128,128,0.06))',
+              border: '1px solid var(--ud-border-subtle, rgba(128,128,128,0.16))',
+            }}
+          >
+            <Space size={8} wrap>
+              <Typography.Text strong>
+                {appNameById.get(applicationId) ?? `应用 ${applicationId.slice(0, 8)}`}
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                发布记录仅展示构建历史；触发构建与编排请前往应用详情「流水线」
+              </Typography.Text>
+            </Space>
+            <Space size={8} wrap>
+              {pipeline.data?.provider === 'dag' && canConfigurePipeline && (
+                <Button
+                  size="small"
+                  icon={<PartitionOutlined />}
+                  onClick={() => navigate(`/pipelines/dag/${pipeline.data!.id}/edit`)}
+                >
+                  编排画布
+                </Button>
+              )}
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<ArrowRightOutlined />}
+                onClick={() => navigate(`/applications/${applicationId}?tab=pipeline`)}
+              >
+                前往应用流水线
+              </Button>
+            </Space>
           </div>
         )}
         <div className="ud-record-results">

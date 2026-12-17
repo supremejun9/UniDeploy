@@ -3,7 +3,7 @@ import type { Node } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, EditOutlined,
-  ExclamationCircleOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
+  ExclamationCircleOutlined, FileTextOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Popconfirm, Result, Spin, message } from 'antd'
 import dayjs from 'dayjs'
@@ -269,6 +269,10 @@ export interface PipelineRunViewProps {
   onBack?: () => void
   /** 查看编排回调（宿主按 run.pipeline_id + 应用/环境上下文组装编辑页路径跳转） */
   onOpenEditor?: (pipelineId: string, ctx?: { appName?: string; envName?: string }) => void
+  /** S6 形态互通：跳转到聚合构建日志页（/builds/:runId） */
+  onOpenBuildLogs?: (runId: string) => void
+  /** S6 形态互通：从面包屑跳回所属应用流水线页 */
+  onOpenApp?: (applicationId: string) => void
 }
 
 /**
@@ -291,7 +295,7 @@ export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; f
   return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
 }
 
-function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
+function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp }: PipelineRunViewProps) {
   const [logNodeId, setLogNodeId] = useState<string | null>(null)
   const [selection, setSelection] = useState<string | null>()
   const [keyword, setKeyword] = useState('')
@@ -479,6 +483,7 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
   }, [viewsError, runError, refetchViews, refetchRun])
 
   const runIcon = run?.status === 'failed' ? <ExclamationCircleOutlined /> : run?.status === 'success' ? <CheckCircleOutlined /> : <PlayCircleOutlined />
+  const appId = run?.pipeline?.application_id
   const appName = run?.pipeline?.application?.name || run?.application_name || ''
   const refreshAfterApproval = () => { void Promise.all([refetchViews(), refetchRun()]) }
 
@@ -492,7 +497,18 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
             <span className="sep" aria-hidden="true">/</span>
             {appName && (
               <>
-                <span>{appName}</span>
+                {appId && onOpenApp ? (
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0, height: 'auto', fontSize: 'inherit' }}
+                    onClick={() => onOpenApp(appId)}
+                  >
+                    {appName}
+                  </Button>
+                ) : (
+                  <span>{appName}</span>
+                )}
                 <span className="sep" aria-hidden="true">/</span>
               </>
             )}
@@ -542,6 +558,12 @@ function RunViewInner({ runId, onBack, onOpenEditor }: PipelineRunViewProps) {
             <Button type="primary" icon={<RedoOutlined />} loading={retryMutation.isPending}
               data-testid="run-retry" onClick={() => retryMutation.mutate()}>
               重新运行
+            </Button>
+          )}
+          {onOpenBuildLogs && (
+            <Button icon={<FileTextOutlined />} data-testid="open-build-detail"
+              onClick={() => onOpenBuildLogs(runId)}>
+              聚合日志
             </Button>
           )}
           {run && onOpenEditor && canConfigure && (

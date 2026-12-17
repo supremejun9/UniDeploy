@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import BuildLogDrawer from './BuildLogDrawer'
@@ -118,5 +118,33 @@ describe('BuildLogDrawer 渲染', () => {
     expect(screen.getByText(/失败阶段：build/)).toBeInTheDocument()
     expect(screen.getByText('失败')).toBeInTheDocument()
     expect(screen.queryByText('实时')).not.toBeInTheDocument()
+  })
+
+  it('S6：支持从日志弹窗跳转到独立构建详情页与 DAG 画布', async () => {
+    const dagRun: PipelineRun = { ...nativeRunning, id: 'run-dag-1', provider: 'dag', status: 'success' }
+    vi.mocked(getPipelineRunStatus).mockResolvedValue(dagRun)
+    vi.mocked(getPipelineRunLogs).mockResolvedValue({
+      lines: ['done'],
+      next: 4,
+      status: 'success',
+      finished: true,
+    })
+    const onOpenDetailPage = vi.fn()
+    const onOpenDagRun = vi.fn()
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <BuildLogDrawer
+          run={dagRun}
+          onClose={() => {}}
+          onRunUpdate={() => undefined}
+          onOpenDetailPage={onOpenDetailPage}
+          onOpenDagRun={onOpenDagRun}
+        />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /DAG 画布/ }))
+    expect(onOpenDagRun).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: /独立页打开/ }))
+    expect(onOpenDetailPage).toHaveBeenCalledTimes(1)
   })
 })

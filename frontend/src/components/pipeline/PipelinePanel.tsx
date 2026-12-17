@@ -614,6 +614,20 @@ export default function PipelinePanel({ applicationId, applicationName, environm
           key={logsRun.id}
           run={logsRun}
           onClose={() => setLogsRun(null)}
+          onOpenDetailPage={() => {
+            const id = logsRun.id
+            setLogsRun(null)
+            navigate(`/builds/${id}`)
+          }}
+          onOpenDagRun={
+            logsRun.provider === 'dag'
+              ? () => {
+                  const id = logsRun.id
+                  setLogsRun(null)
+                  navigate(`/pipelines/dag-runs/${id}`)
+                }
+              : undefined
+          }
           onRunUpdate={(updated) => {
             void invalidateRuns()
             if (updated.status !== logsRun.status) {
