@@ -118,12 +118,23 @@ func valuesPathSupported(path, appName string) bool {
 	return rest != path && len(parts) == 3 && parts[0] != "" && parts[1] == appName && parts[2] == "values.yaml"
 }
 
-// 普通应用使用唯一的部署配置仓库；多个仓库时拒绝猜测写入目标。
-// 绑定仅用于本次仓库操作，不改变应用类型或数据库中的 takeover 字段。
+// defaultValuesBinding 主绑定形态的便捷入口：以 applications.gitops 主绑定为基础
+// 解析仓库操作目标（不改变应用类型或数据库中的 takeover 字段）
 func (s *ApplicationService) defaultValuesBinding(ctx context.Context, app *model.Application) (*model.TakeoverBinding, error) {
-	if app.GitOps != nil {
-		b := app.GitOps
-		return &model.TakeoverBinding{Status: "registered", RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: app.DeploymentNamespace(), EnvironmentID: b.EnvironmentID}, nil
+	return s.defaultValuesBindingFor(ctx, app, app.GitOps)
+}
+
+// defaultValuesBindingFor 以调用方显式传入的绑定为基础解析仓库操作目标。
+// 普通应用使用唯一的部署配置仓库；多个仓库时拒绝猜测写入目标。
+func (s *ApplicationService) defaultValuesBindingFor(ctx context.Context, app *model.Application, b *model.GitOpsBinding) (*model.TakeoverBinding, error) {
+	if b != nil {
+		// 命名空间取传入绑定而非 app.DeploymentNamespace()（后者读主绑定，
+		// 跨环境场景会拿到主绑定环境的命名空间）
+		ns := b.Namespace
+		if ns == "" {
+			ns = app.Name
+		}
+		return &model.TakeoverBinding{Status: "registered", RepoURL: b.RepoURL, Revision: b.Revision, ChartPath: b.ChartPath, ValuesPath: b.ValuesPath, Namespace: ns, EnvironmentID: b.EnvironmentID}, nil
 	}
 	if s.gitlabs == nil {
 		return nil, errx.ServiceUnavailable("GitLab 仓库服务未配置")
@@ -175,14 +186,19 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	if err != nil {
 		return nil, err
 	}
-	// 按环境解析绑定：跨环境毕业的环境在绑定表有独立行，不 scope 会被当成非绑定环境
-	// 误切到标准 envDir 路径，丢失其绑定的 values/chart/repo
-	if err := s.ScopeAppToEnv(ctx, app, envID); err != nil {
-		return nil, err
-	}
+	// 按环境显式解析绑定（跨环境毕业的环境在绑定表有独立行，不解析会被当成
+	// 非绑定环境误切到标准 envDir 路径，丢失其绑定的 values/chart/repo）；
+	// 无环境绑定行时保留主绑定，与旧 ScopeAppToEnv 变异无操作语义对齐
 	binding := app.Takeover
 	if binding == nil {
-		b, derr := s.defaultValuesBinding(ctx, app)
+		envBinding, berr := s.gitopsBindingForEnv(ctx, app, envID)
+		if berr != nil {
+			return nil, berr
+		}
+		if envBinding == nil {
+			envBinding = app.GitOps
+		}
+		b, derr := s.defaultValuesBindingFor(ctx, app, envBinding)
 		if derr != nil {
 			return nil, derr
 		}

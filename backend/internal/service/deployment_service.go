@@ -115,15 +115,22 @@ func (s *DeploymentService) approvalExpireWindow() time.Duration {
 
 func (s *DeploymentService) SetApplicationService(apps *ApplicationService) { s.applicationSvc = apps }
 
-// scopeAppToTargetEnv 把应用的 GitOps 绑定指向目标环境：跨环境毕业的环境在绑定表有
-// 独立行，applications.gitops 主绑定指向首毕业环境；不 scope 会让 resolveDeploymentTarget
-// / deploymentTargetForRecord / deploymentObservationTarget 等纯函数读到他环境的部署源，
-// 导致受理后的观测、同步、回滚判定目标 drift（即「dev 消失」）。
-func (s *DeploymentService) scopeAppToTargetEnv(ctx context.Context, app *model.Application, envID string) error {
-	if app == nil || s.applicationSvc == nil {
-		return nil
+// envBinding 按目标环境显式解析部署链使用的 GitOps 绑定（取代历史的
+// scopeAppToTargetEnv 就地变异 app.GitOps）。语义与 ScopeAppToEnv 时期的
+// 变异终值完全一致：绑定表行优先，回退主绑定（环境命中或存量全局绑定）；
+// 无绑定返回 nil，resolveDeploymentTarget 走标准路径。applicationSvc 未装配
+// 时（部分单测场景）按主绑定回退口径原地解析，行为与旧 no-op scope 相同。
+func (s *DeploymentService) envBinding(ctx context.Context, app *model.Application, envID string) (*model.GitOpsBinding, error) {
+	if app == nil {
+		return nil, nil
 	}
-	return s.applicationSvc.ScopeAppToEnv(ctx, app, envID)
+	if s.applicationSvc != nil {
+		return s.applicationSvc.GitOpsBindingForEnv(ctx, app, envID)
+	}
+	if app.GitOps != nil && (app.GitOps.EnvironmentID == envID || app.GitOps.EnvironmentID == "") {
+		return app.GitOps, nil
+	}
+	return nil, nil
 }
 
 // SetPermissionService 装配权限解析（B9 可选注入）：生产环境下自定义角色的
@@ -466,10 +473,11 @@ func (s *DeploymentService) CreateDeployment(ctx context.Context, in CreateDeplo
 		return nil, errx.Conflict("该应用在此环境已有进行中的部署（" + active.Status + "），请等待其结束后再发起")
 	}
 
-	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
 		return nil, err
 	}
-	target, err := resolveDeploymentTarget(app, env, in.Path, in.TargetRevision)
+	target, err := resolveDeploymentTarget(app, env, in.Path, in.TargetRevision, binding)
 	if err != nil {
 		return nil, err
 	}
@@ -642,10 +650,11 @@ func (s *DeploymentService) executeDeployment(ctx context.Context, recordID stri
 	if app == nil || env == nil {
 		return errx.Conflict("应用或环境已删除，无法执行部署")
 	}
-	if err := s.scopeAppToTargetEnv(ctx, app, record.EnvironmentID); err != nil {
+	binding, err := s.envBinding(ctx, app, record.EnvironmentID)
+	if err != nil {
 		return err
 	}
-	if _, err := deploymentTargetForRecord(record, app, env); err != nil {
+	if _, err := deploymentTargetForRecord(record, app, env, binding); err != nil {
 		return err
 	}
 	// 执行起点落库（第二道防线，TOCTOU 条件写闭环）：仅当记录仍为 pending 且
@@ -686,10 +695,11 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 	if app == nil || env == nil {
 		return errx.Conflict("应用或环境已删除，无法执行部署")
 	}
-	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
 		return err
 	}
-	target, err := deploymentTargetForRecord(record, app, env)
+	target, err := deploymentTargetForRecord(record, app, env, binding)
 	if err != nil {
 		return err
 	}
@@ -716,7 +726,11 @@ func (s *DeploymentService) applyAndTrack(ctx context.Context, recordID string, 
 // finishNoChangeDeployment 处理「spec 未改动」的部署：仅当 ArgoCD 已成功终态时立即收敛成功，
 // 其余状态（Progressing / Degraded）仍交回轮询继续跟踪。返回是否已收敛。
 func (s *DeploymentService) finishNoChangeDeployment(ctx context.Context, record *model.DeploymentRecord) bool {
-	target, err := deploymentObservationTarget(record)
+	binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
+	if err != nil {
+		return false
+	}
+	target, err := deploymentObservationTarget(record, binding)
 	if err != nil {
 		return false
 	}
@@ -975,10 +989,11 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		return nil, err
 	}
 	if record.Status == model.DeploymentStatusApproved {
-		if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+		binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := deploymentTargetForRecord(record, record.Application, record.Environment); err != nil {
+		if _, err := deploymentTargetForRecord(record, record.Application, record.Environment, binding); err != nil {
 			return nil, err
 		}
 		return s.ExecuteApprovedDeployment(ctx, record.ID)
@@ -1001,10 +1016,11 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 	if err := s.authorize(ctx, env, user); err != nil {
 		return nil, err
 	}
-	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
 		return nil, err
 	}
-	target, err := deploymentTargetForRecord(record, app, env)
+	target, err := deploymentTargetForRecord(record, app, env, binding)
 	if err != nil {
 		return nil, err
 	}
@@ -1025,10 +1041,11 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 		current.Environment.ArgoCDToken != env.ArgoCDToken {
 		return nil, errx.Conflict("发布状态或目标已变化，不能同步")
 	}
-	if err := s.scopeAppToTargetEnv(ctx, current.Application, current.EnvironmentID); err != nil {
+	binding, err = s.envBinding(ctx, current.Application, current.EnvironmentID)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := deploymentTargetForRecord(current, current.Application, current.Environment); err != nil {
+	if _, err := deploymentTargetForRecord(current, current.Application, current.Environment, binding); err != nil {
 		return nil, err
 	}
 	if err := s.authorize(ctx, current.Environment, user); err != nil {
@@ -1173,10 +1190,11 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 		return nil, err
 	}
-	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
 		return nil, err
 	}
-	current, err := resolveDeploymentTarget(app, env, "", "")
+	current, err := resolveDeploymentTarget(app, env, "", "", binding)
 	if err != nil {
 		return nil, err
 	}
@@ -1394,11 +1412,12 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 	if record.ArgoCDApplicationName == "" {
 		return result, nil
 	}
-	if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+	binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
+	if err != nil {
 		result.Error = err.Error()
 		return result, nil
 	}
-	target, err := deploymentObservationTarget(record)
+	target, err := deploymentObservationTarget(record, binding)
 	if err != nil {
 		result.Error = err.Error()
 		return result, nil
@@ -1707,11 +1726,12 @@ func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deplo
 		}
 		return nil, err
 	}
-	if err := s.scopeAppToTargetEnv(ctx, app, env.ID); err != nil {
+	binding, err := s.envBinding(ctx, app, env.ID)
+	if err != nil {
 		s.failApprovalExecution(ctx, record.ID, model.DeploymentStatusApproved, err.Error())
 		return nil, err
 	}
-	if _, err := deploymentTargetForRecord(record, app, env); err != nil {
+	if _, err := deploymentTargetForRecord(record, app, env, binding); err != nil {
 		s.failApprovalExecution(ctx, record.ID, model.DeploymentStatusApproved, err.Error())
 		return nil, err
 	}
@@ -2013,10 +2033,11 @@ func (s *DeploymentService) resumeDeployment(ctx context.Context, record *model.
 }
 
 func (s *DeploymentService) observeDeployment(ctx context.Context, record *model.DeploymentRecord) (string, error) {
-	if err := s.scopeAppToTargetEnv(ctx, record.Application, record.EnvironmentID); err != nil {
+	binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
+	if err != nil {
 		return "", err
 	}
-	target, err := deploymentObservationTarget(record)
+	target, err := deploymentObservationTarget(record, binding)
 	if err != nil {
 		return "", err
 	}

@@ -50,22 +50,3 @@ func (s *ApplicationService) gitopsBindingForEnv(ctx context.Context, app *model
 	}
 	return nil, nil
 }
-
-// ScopeAppToEnv 把 app.GitOps 指向目标环境的绑定（已登记的绑定环境），使后续
-// resolveDeploymentTarget / valuesClient 等直接读 app.GitOps 的纯函数无需改签名。
-// 接管进行中（Takeover 命中该环境）时不动 app.GitOps —— Takeover 分支优先。
-// 非绑定环境保留 app.GitOps 原值（主绑定可能指向他环境，default 分支走标准路径）。
-func (s *ApplicationService) ScopeAppToEnv(ctx context.Context, app *model.Application, envID string) error {
-	if app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered &&
-		app.Takeover.EnvironmentID == envID {
-		return nil
-	}
-	b, err := s.gitopsBindingForEnv(ctx, app, envID)
-	if err != nil {
-		return err
-	}
-	if b != nil {
-		app.GitOps = b
-	}
-	return nil
-}

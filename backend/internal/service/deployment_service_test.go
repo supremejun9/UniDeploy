@@ -490,19 +490,19 @@ func TestDeploymentObservationTargetGraduatedLegacyRecord(t *testing.T) {
 		ArgoCDApplicationName: "order-service-legacy", Namespace: app.Name}
 
 	record.GitOpsImage = "harbor.example/team/order-service:v1"
-	target, err := deploymentObservationTarget(record)
+	target, err := deploymentObservationTarget(record, app.GitOps)
 	if err != nil || target.Name != "order-service-legacy" || target.Namespace != "shared-ns" {
 		t.Fatalf("毕业后 GitOpsImage 旧记录应按毕业绑定解析: %+v err=%v", target, err)
 	}
 
 	record.GitOpsImage = ""
-	target, err = deploymentObservationTarget(record)
+	target, err = deploymentObservationTarget(record, app.GitOps)
 	if err != nil || target.Namespace != "shared-ns" {
 		t.Fatalf("误存应用名命名空间的旧记录毕业后应兼容: %+v err=%v", target, err)
 	}
 
 	app.GitOps.EnvironmentID = "other-env"
-	if _, err := deploymentObservationTarget(record); !errors.Is(err, errDeploymentTargetDrift) {
+	if _, err := deploymentObservationTarget(record, app.GitOps); !errors.Is(err, errDeploymentTargetDrift) {
 		t.Fatalf("其他环境的记录不得套用毕业绑定: %v", err)
 	}
 }

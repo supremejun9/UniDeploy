@@ -66,7 +66,7 @@ func (f *fakeArgoWriter) seedDeployment(t *testing.T, db *gorm.DB, record *model
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision))
+	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision), saved.Application.GitOps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func pinExistingDeploymentFixture(t *testing.T, db *gorm.DB, record *model.Deplo
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision))
+	target, err := resolveDeploymentTarget(saved.Application, saved.Environment, stringValue(saved.Path), stringValue(saved.TargetRevision), saved.Application.GitOps)
 	if err != nil {
 		t.Fatal(err)
 	}

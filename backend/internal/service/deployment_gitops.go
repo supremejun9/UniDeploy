@@ -224,7 +224,11 @@ func validateTakeoverEnvironment(app *model.Application, env *model.Environment)
 	return nil
 }
 
-func resolveDeploymentTarget(app *model.Application, env *model.Environment, path, revision string) (model.DeploymentTarget, error) {
+// resolveDeploymentTarget 解析部署目标。binding 是调用方按目标环境显式解析的
+// GitOps 绑定（gitopsBindingForEnv / GitOpsBindingForEnv），取代历史上的
+// scopeAppToTargetEnv 就地变异 app.GitOps——隐式变异依赖 AST 护栏才能防串环境，
+// 现在绑定作为独立参数沿调用链传递，未传即编译期可见。
+func resolveDeploymentTarget(app *model.Application, env *model.Environment, path, revision string, binding *model.GitOpsBinding) (model.DeploymentTarget, error) {
 	if !env.IsActive {
 		return model.DeploymentTarget{}, errx.Validation("环境已停用: " + env.Name)
 	}
@@ -267,7 +271,7 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 		if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
 			return model.DeploymentTarget{}, err
 		}
-	} else if b := app.GitOps; b != nil {
+	} else if b := binding; b != nil {
 		switch {
 		case b.EnvironmentID == env.ID && b.EnvironmentID != "":
 			if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
@@ -290,12 +294,12 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 	return target, nil
 }
 
-func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Application, env *model.Environment) (model.DeploymentTarget, error) {
+func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Application, env *model.Environment, binding *model.GitOpsBinding) (model.DeploymentTarget, error) {
 	if record.Target == nil && app.Takeover != nil && (stringValue(record.Path) != app.Takeover.ChartPath ||
 		stringValue(record.TargetRevision) != app.Takeover.Revision || record.Path == nil || record.TargetRevision == nil) {
 		return model.DeploymentTarget{}, errx.Conflict("旧发布记录与当前接管来源不一致，请重新发起部署")
 	}
-	target, err := resolveDeploymentTarget(app, env, stringValue(record.Path), stringValue(record.TargetRevision))
+	target, err := resolveDeploymentTarget(app, env, stringValue(record.Path), stringValue(record.TargetRevision), binding)
 	if err != nil {
 		return model.DeploymentTarget{}, err
 	}
@@ -311,7 +315,7 @@ func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Applic
 	// 早期误存应用名的旧记录兼容：接管绑定与毕业后的 GitOps 绑定都会把工作负载
 	// 迁到绑定命名空间，旧记录按当前绑定解析（毕业清空 takeover 后仍须兼容）
 	legacyTakeoverNamespace := record.Namespace == app.Name &&
-		(app.Takeover != nil || (app.GitOps != nil && app.GitOps.EnvironmentID == record.EnvironmentID))
+		(app.Takeover != nil || (binding != nil && binding.EnvironmentID == record.EnvironmentID))
 	if record.Target == nil && record.Namespace != "" && record.Namespace != target.Namespace && !legacyTakeoverNamespace {
 		return model.DeploymentTarget{}, errx.Conflict("发布记录的命名空间与当前目标不一致")
 	}
@@ -544,10 +548,11 @@ func (s *DeploymentService) mirrorConfirmedDeploymentImage(ctx context.Context, 
 			current.Application.ExternalWriteUntil == nil || !current.Application.ExternalWriteUntil.Equal(until) || !until.After(time.Now()) {
 			return nil, errx.Conflict("发布目标或写入领取已变化，未双写 Git")
 		}
-		if err := s.scopeAppToTargetEnv(ctx, current.Application, current.EnvironmentID); err != nil {
+		binding, err := s.envBinding(ctx, current.Application, current.EnvironmentID)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := deploymentTargetForRecord(current, current.Application, current.Environment); err != nil {
+		if _, err := deploymentTargetForRecord(current, current.Application, current.Environment, binding); err != nil {
 			return nil, err
 		}
 		return current, nil
@@ -651,7 +656,7 @@ func argoCreateSourceDigest(application map[string]any, name string) (string, er
 
 var errDeploymentTargetDrift = errors.New("发布目标归属无法确认")
 
-func deploymentObservationTarget(record *model.DeploymentRecord) (model.DeploymentTarget, error) {
+func deploymentObservationTarget(record *model.DeploymentRecord, binding *model.GitOpsBinding) (model.DeploymentTarget, error) {
 	if record.Application == nil || record.Environment == nil {
 		return model.DeploymentTarget{}, fmt.Errorf("%w：应用或环境已删除", errDeploymentTargetDrift)
 	}
@@ -660,16 +665,16 @@ func deploymentObservationTarget(record *model.DeploymentRecord) (model.Deployme
 	if record.Target == nil && record.GitOpsImage != "" {
 		// 早期按完整镜像跟踪的接管记录没有持久化 chart/branch，以仍匹配的接管绑定补齐；
 		// 毕业后 takeover 已清空，用毕业环境的 GitOps 绑定补齐（旧 Argo 名保留在绑定中）
-		graduatedBinding := record.Application.GitOps != nil && record.Application.GitOps.EnvironmentID == record.EnvironmentID
+		graduatedBinding := binding != nil && binding.EnvironmentID == record.EnvironmentID
 		if record.Application.Takeover == nil && !graduatedBinding {
 			return target, errDeploymentTargetDrift
 		}
-		target, err = resolveDeploymentTarget(record.Application, record.Environment, stringValue(record.Path), stringValue(record.TargetRevision))
+		target, err = resolveDeploymentTarget(record.Application, record.Environment, stringValue(record.Path), stringValue(record.TargetRevision), binding)
 		if err == nil && record.ArgoCDApplicationName != target.Name {
 			err = errDeploymentTargetDrift
 		}
 	} else {
-		target, err = deploymentTargetForRecord(record, record.Application, record.Environment)
+		target, err = deploymentTargetForRecord(record, record.Application, record.Environment, binding)
 	}
 	if err != nil || target.Name == "" || target.Project == "" || target.ArgoURL == "" {
 		if err == nil {
