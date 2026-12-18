@@ -2,88 +2,9 @@ import { ensureUdChartTheme } from '../../theme/echartsTheme'
 import { Skeleton } from 'antd'
 import EmptyState from '../../components/EmptyState'
 import type { EnvironmentHealth, FailureReasonsResult } from '../../types/dashboard'
-import type { DeploymentRecord } from '../../types/deployment'
+import type { QueueItem } from './utils'
 
 ensureUdChartTheme()
-
-const APPROVAL_SLA_MS = 4 * 3600_000
-
-interface QueueItem {
-  key: string
-  title: string
-  sub: string
-  count: number
-  hot?: boolean
-  to: string
-}
-
-export function buildQueue(
-  envs: EnvironmentHealth[],
-  failure?: FailureReasonsResult,
-  drift?: { total_apps: number; drift_apps: number; items: { environment: string }[] },
-  pendingList?: { total: number; items: DeploymentRecord[] },
-  canViewApprovals?: boolean,
-): QueueItem[] {
-  const items: QueueItem[] = []
-
-  if (canViewApprovals && pendingList && pendingList.total > 0) {
-    const earliest = [...pendingList.items].sort(
-      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
-    )[0]
-    let sub = '等待人工裁决'
-    if (earliest) {
-      const remainingMs = new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now()
-      if (remainingMs <= 0) {
-        sub = `${earliest.application?.name ?? ''} · 已超 SLA`
-      } else {
-        const mins = Math.floor(remainingMs / 60000)
-        sub = `${earliest.application?.name ?? ''} · 最早剩余 ${mins >= 60 ? `${Math.floor(mins / 60)}h` : ''}${mins % 60}m`
-      }
-    }
-    items.push({
-      key: 'approvals',
-      title: '待审批部署',
-      sub,
-      count: pendingList.total,
-      hot: !!earliest && new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now() < 3600_000,
-      to: '/deployments/pending-approvals',
-    })
-  }
-
-  const badEnvs = envs.filter((e) => e.cluster_status === 'unhealthy')
-  if (badEnvs.length > 0) {
-    items.push({
-      key: 'envs',
-      title: '环境异常',
-      sub: badEnvs.map((e) => e.environment).join('、'),
-      count: badEnvs.length,
-      hot: true,
-      to: '/environments',
-    })
-  }
-
-  if (drift && drift.drift_apps > 0) {
-    const envNames = [...new Set(drift.items.map((i) => i.environment))].join('、')
-    items.push({
-      key: 'drift',
-      title: 'GitOps 漂移',
-      sub: `${envNames} · 与期望配置不一致`,
-      count: drift.drift_apps,
-      to: 'drift-governance',
-    })
-  }
-
-  if (failure && failure.total > 0) {
-    items.push({
-      key: 'failures',
-      title: '构建 / 部署失败',
-      sub: failure.items[0] ? failure.items[0].reason : '近 24h 多次失败',
-      count: failure.total,
-      to: '/records',
-    })
-  }
-  return items
-}
 
 export function QueueExtra({ queue }: { queue: QueueItem[] }) {
   const hot = queue.filter((q) => q.hot).reduce((a, q) => a + q.count, 0)

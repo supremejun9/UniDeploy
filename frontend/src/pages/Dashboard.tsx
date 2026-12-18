@@ -71,7 +71,8 @@ import { DoraCard, HeatExtra, HeatPanel, RecentTable } from './dashboard/HeatDor
 
 import { OnboardingGuide } from './dashboard/OnboardingGuide'
 
-import { EnvMatrix, FailurePanel, QueueCard, QueueExtra, buildQueue } from './dashboard/QueueEnvFailure'
+import { EnvMatrix, FailurePanel, QueueCard, QueueExtra } from './dashboard/QueueEnvFailure'
+import { buildQueue } from './dashboard/utils'
 
 const POLL_FALLBACK_MS = 60000
 const TREND_DAYS = 14

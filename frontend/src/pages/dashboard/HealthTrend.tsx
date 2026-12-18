@@ -7,8 +7,8 @@ import dayjs from 'dayjs'
 import { useThemeStore } from '../../stores/themeStore'
 import { formatDuration } from '../../utils/format'
 import EmptyState from '../../components/EmptyState'
-import type { PillTone } from '../../components/ui/StatusPill'
 import { chartTheme } from '../../theme/tokens'
+import { dimTone, gradeTone } from './utils'
 import type { DashboardHealth, DashboardOverview, DashboardTrends, DoraSummary, HealthDimension, TrendPoint } from '../../types/dashboard'
 
 ensureUdChartTheme()
@@ -63,30 +63,6 @@ export function DoraInfo({ text }: { text: string }) {
       <InfoCircleOutlined />
     </span>
   )
-}
-
-// ============================================================
-// 交付健康度：四维加权分（30d 窗口）+ 上一周期对比
-// ============================================================
-export function gradeTone(grade: string): PillTone | undefined {
-  switch (grade) {
-    case '优秀':
-      return 'success'
-    case '良好':
-      return 'running'
-    case '中等':
-      return 'warning'
-    case '需关注':
-      return 'error'
-    default:
-      return undefined
-  }
-}
-
-export function dimTone(v: number): 'ok' | 'warn' | 'bad' {
-  if (v >= 90) return 'ok'
-  if (v >= 70) return 'warn'
-  return 'bad'
 }
 
 export function HealthExtra({ health }: { health?: DashboardHealth }) {
