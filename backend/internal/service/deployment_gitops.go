@@ -216,6 +216,15 @@ func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model
 	return nil, "", errx.Validation("未找到 values 镜像仓库对应的凭证，请在编辑应用中配置")
 }
 
+// isTakeoverEnv 判断应用在目标环境是否处于进行中的接管绑定（跨环境接管并存时，
+// 仅接管环境本身走接管分支，其他已毕业/GitOps 绑定环境走标准 GitOps 路径）
+func isTakeoverEnv(app *model.Application, envID string) bool {
+	if app == nil || app.Takeover == nil {
+		return false
+	}
+	return app.Takeover.EnvironmentID == "" || (envID != "" && app.Takeover.EnvironmentID == envID)
+}
+
 func validateTakeoverEnvironment(app *model.Application, env *model.Environment) error {
 	b := app.Takeover
 	if b == nil || b.Status != "registered" || b.EnvironmentID != env.ID || b.Namespace == "" || b.ArgoCDApplication == "" || !env.IsActive {
@@ -264,10 +273,11 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 		}
 		return nil
 	}
-	if b := app.Takeover; b != nil {
+	if isTakeoverEnv(app, env.ID) {
 		if err := validateTakeoverEnvironment(app, env); err != nil {
 			return model.DeploymentTarget{}, err
 		}
+		b := app.Takeover
 		if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
 			return model.DeploymentTarget{}, err
 		}
@@ -278,6 +288,10 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 		b := binding
 		if b == nil {
 			b = app.GitOps
+		}
+		// 纯接管应用部署到未绑定环境仍按接管环境约束拒绝；跨环境接管并存时已绑定环境放行走 GitOps 分支
+		if app.Takeover != nil && (b == nil || b.EnvironmentID != env.ID) {
+			return model.DeploymentTarget{}, validateTakeoverEnvironment(app, env)
 		}
 		if b != nil {
 			switch {
@@ -309,7 +323,7 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 }
 
 func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Application, env *model.Environment, binding *model.GitOpsBinding) (model.DeploymentTarget, error) {
-	if record.Target == nil && app.Takeover != nil && (stringValue(record.Path) != app.Takeover.ChartPath ||
+	if record.Target == nil && isTakeoverEnv(app, env.ID) && (stringValue(record.Path) != app.Takeover.ChartPath ||
 		stringValue(record.TargetRevision) != app.Takeover.Revision || record.Path == nil || record.TargetRevision == nil) {
 		return model.DeploymentTarget{}, errx.Conflict("旧发布记录与当前接管来源不一致，请重新发起部署")
 	}
@@ -329,7 +343,7 @@ func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Applic
 	// 早期误存应用名的旧记录兼容：接管绑定与毕业后的 GitOps 绑定都会把工作负载
 	// 迁到绑定命名空间，旧记录按当前绑定解析（毕业清空 takeover 后仍须兼容）
 	legacyTakeoverNamespace := record.Namespace == app.Name &&
-		(app.Takeover != nil || (binding != nil && binding.EnvironmentID == record.EnvironmentID))
+		(isTakeoverEnv(app, record.EnvironmentID) || (binding != nil && binding.EnvironmentID == record.EnvironmentID))
 	if record.Target == nil && record.Namespace != "" && record.Namespace != target.Namespace && !legacyTakeoverNamespace {
 		return model.DeploymentTarget{}, errx.Conflict("发布记录的命名空间与当前目标不一致")
 	}
@@ -361,8 +375,9 @@ func (s *DeploymentService) rejectUnmanagedDeploymentBeforeCreate(ctx context.Co
 func (s *DeploymentService) pinDeploymentTarget(ctx context.Context, app *model.Application, env *model.Environment, target *model.DeploymentTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, deploymentAdmissionReadTimeout)
 	defer cancel()
+	envTakeover := isTakeoverEnv(app, env.ID)
 	live, err := s.argo(env).GetApplicationInProject(ctx, target.Name, target.Project)
-	if errors.Is(err, argocd.ErrApplicationAbsent) && app.Takeover == nil {
+	if errors.Is(err, argocd.ErrApplicationAbsent) && !envTakeover {
 		if err := s.rejectUnmanagedDeploymentBeforeCreate(ctx, app, env, target.Namespace); err != nil {
 			return err
 		}
@@ -372,7 +387,7 @@ func (s *DeploymentService) pinDeploymentTarget(ctx context.Context, app *model.
 	if err != nil {
 		return deploymentArgoWriteError(err)
 	}
-	if _, err := liveDeploymentSource(live, deploymentSpec(*target, app, ""), app.Takeover != nil || env.RequireApproval); err != nil {
+	if _, err := liveDeploymentSource(live, deploymentSpec(*target, app, ""), envTakeover || env.RequireApproval); err != nil {
 		return err
 	}
 	target.ArgoUID, err = deploymentApplicationUID(live)
@@ -704,7 +719,7 @@ func deploymentObservationTarget(record *model.DeploymentRecord, binding *model.
 		// 早期按完整镜像跟踪的接管记录没有持久化 chart/branch，以仍匹配的接管绑定补齐；
 		// 毕业后 takeover 已清空，用毕业环境的 GitOps 绑定补齐（旧 Argo 名保留在绑定中）
 		graduatedBinding := binding != nil && binding.EnvironmentID == record.EnvironmentID
-		if record.Application.Takeover == nil && !graduatedBinding {
+		if !isTakeoverEnv(record.Application, record.EnvironmentID) && !graduatedBinding {
 			return target, errDeploymentTargetDrift
 		}
 		target, err = resolveDeploymentTarget(record.Application, record.Environment, stringValue(record.Path), stringValue(record.TargetRevision), binding)
@@ -891,7 +906,8 @@ func hasUnexpectedWorkloadChange(details []takeover.DiffDetail, targetImage stri
 // S5 纯 GitOps（spec.PureGitOps=true）：不再向 ArgoCD 写入 image.tag 参数，并对存量遗留的
 // image.tag 参数执行自动清除（传空 tag 给 PatchDeploymentImage），确保 Git values.yaml 是唯一真相源。
 func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, client *argocd.Client, app *model.Application, env *model.Environment, spec argocd.ApplicationSpec, uid string, force, approved bool) (bool, error) {
-	imageOnly := approved && app.Takeover == nil
+	envTakeover := isTakeoverEnv(app, env.ID)
+	imageOnly := approved && !envTakeover
 	patchTag := spec.ImageTag
 	if spec.PureGitOps {
 		patchTag = ""
@@ -902,14 +918,14 @@ func (s *DeploymentService) updateDeploymentApplication(ctx context.Context, cli
 			if err := checkDeploymentArgoUID(live, uid); err != nil {
 				return false, err
 			}
-			source, err := liveDeploymentSource(live, spec, app.Takeover != nil || imageOnly)
+			source, err := liveDeploymentSource(live, spec, envTakeover || imageOnly)
 			if err != nil {
 				return false, err
 			}
 			if imageOnly {
 				return argocd.PatchDeploymentImage(source, patchTag, spec.ImagePullSecret, spec.ImagePullSecretIndex)
 			}
-			if app.Takeover != nil {
+			if envTakeover {
 				migrated := liveHasAutomatedSync(live)
 				if !spec.PureGitOps {
 					migrated = migrated && liveHasImageTagParameter(live)

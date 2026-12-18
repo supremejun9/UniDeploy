@@ -47,8 +47,8 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			// 真实 ArgoCD API 响应顶层无 project 字段（仅 spec.project），按真实形态构造
-			"metadata": map[string]any{"name": name + "-" + envName},
+			// 真实 ArgoCD API 响应顶层无 project 字段（仅 spec.project），metadata 携带 uid
+			"metadata": map[string]any{"name": name + "-" + envName, "uid": "ut-live-uid"},
 			"spec": map[string]any{
 				"project":     envName,
 				"destination": map[string]any{"namespace": name, "server": "https://k8s.example.test"},

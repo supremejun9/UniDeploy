@@ -181,6 +181,8 @@ func main() {
 	// 生产环境自定义角色门禁（B9）：注入权限解析，authorize/authorizeRollback
 	// 按显式权限 fail-closed 判定；未注入时生产环境对自定义角色一律拒绝
 	deploySvc.SetPermissionService(permSvc)
+	// 生产环境部署单 Pod 日志/事件读取全局开关（与 PodService 同口径）
+	deploySvc.SetProdOpsEnabled(cfg.Pod.ProdOperationsEnabled)
 	// 全局并发执行上限（批次 3.5）：超限受理在后台链排队（0=不限流）
 	deploySvc.SetMaxInflight(cfg.Deployment.MaxInflight)
 	// 拆出 provider 变量：装配构建号后台回填回调（批次 3.3 快返回）
@@ -191,6 +193,7 @@ func main() {
 	podSvc := service.NewPodService(appRepo, envRepo, cfg.Pod.ProdOperationsEnabled)
 	podSvc.SetApplicationService(appSvc)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
+	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
 	dashboardSvc := dashboard.NewService(db, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 	// 制品存储：后端按 ARTIFACT_STORAGE_BACKEND 选择（local 默认 / s3）；
@@ -604,10 +607,13 @@ func main() {
 	tokenValidator := service.NewTokenValidator(userRepo)
 	tokenValidator.SetRoleRepository(roleRepo)
 
+	userHandler := handler.NewUserHandler(userSvc, roleSvc)
+	userHandler.SetPermissionService(permSvc)
+
 	engine := router.New(cfg, router.Handlers{
 		Auth:             authHandler,
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
-		User:             handler.NewUserHandler(userSvc, roleSvc),
+		User:             userHandler,
 		Environment:      handler.NewEnvironmentHandler(envSvc),
 		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
 		Webhook:          handler.NewWebhookHandler(deploySvc, cfg.ArgoCD.WebhookToken),

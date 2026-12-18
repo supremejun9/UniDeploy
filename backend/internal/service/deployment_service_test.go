@@ -412,7 +412,7 @@ func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
 		repository.NewDeploymentRepository(db), DefaultArgoCDClientFactory, nil, nil, time.Hour)
 
 	var got string
-	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string, _ *model.Application) (any, error) {
+	_, err := svc.withEnvKubeconfig(context.Background(), record.ID, func(_ *model.Environment, _ []byte, ns string, _ *model.Application) (any, error) {
 		got = ns
 		return nil, nil
 	})
@@ -430,7 +430,7 @@ func TestWithEnvKubeconfigNamespaceFromRecord(t *testing.T) {
 	if err := db.Preload("Application").First(record, "id = ?", record.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ []byte, ns string, _ *model.Application) (any, error) {
+	_, err = svc.withEnvKubeconfig(context.Background(), record.ID, func(_ *model.Environment, _ []byte, ns string, _ *model.Application) (any, error) {
 		got = ns
 		return nil, nil
 	})

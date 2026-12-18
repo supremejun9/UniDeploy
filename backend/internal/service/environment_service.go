@@ -19,7 +19,6 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 var envNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -223,6 +222,9 @@ func (s *EnvironmentService) Update(ctx context.Context, id string, in UpdateEnv
 			return nil, errx.Validation("环境名称仅支持小写字母、数字与中划线")
 		}
 		if name != env.Name {
+			if err := s.envs.CheckRenameAllowed(ctx, id); err != nil {
+				return nil, err
+			}
 			exists, err := s.envs.ExistsByName(ctx, name, id)
 			if err != nil {
 				return nil, err
@@ -355,52 +357,8 @@ func cleanApprovers(approvers []string) model.StringList {
 }
 
 func (s *EnvironmentService) Delete(ctx context.Context, id string) error {
-	if _, err := s.envs.FindByID(ctx, id); err != nil {
-		if errors.Is(err, model.ErrEnvironmentNotFound) {
-			return errx.NotFound("环境不存在")
-		}
-		return err
-	}
-	// 环境删除前置校验：在途部署未收敛时静默删环境会让部署执行悬空
-	if n, err := s.deploys.CountActiveByEnvironment(ctx, id); err != nil {
-		return err
-	} else if n > 0 {
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 条在途部署（待审批/执行中），请先取消或等待完成后再删除", n))
-	}
-	// registered 接管绑定表示环境仍被 GitOps 通道管理，删除会破坏接管回滚链
-	if bound, err := s.apps.FindRegisteredTakeoverByEnvironment(ctx, id); err != nil {
-		return err
-	} else if len(bound) > 0 {
-		names := make([]string, 0, len(bound))
-		for _, a := range bound {
-			names = append(names, a.Name)
-		}
-		if len(names) > 5 {
-			names = append(names[:5], "…")
-		}
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 registered 接管应用（%s），请先整批回滚后再删除", len(bound), strings.Join(names, "、")))
-	}
-	// GitOps 绑定（含毕业后接管应用与普通 GitOps 应用）同样依赖该环境的 ArgoCD/集群，
-	// 删环境会让发布与回滚悬空
-	if gitopsBound, err := s.apps.FindGitOpsByEnvironment(ctx, id); err != nil {
-		return err
-	} else if len(gitopsBound) > 0 {
-		names := make([]string, 0, len(gitopsBound))
-		for _, a := range gitopsBound {
-			names = append(names, a.Name)
-		}
-		if len(names) > 5 {
-			names = append(names[:5], "…")
-		}
-		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 GitOps 绑定应用（%s），请先删除或迁移这些应用后再删除", len(gitopsBound), strings.Join(names, "、")))
-	}
-	if err := s.envs.Delete(ctx, id); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errx.NotFound("环境不存在")
-		}
-		return err
-	}
-	return nil
+	// 单事务锁定环境行并校验在途部署/接管应用/GitOps 绑定/关联流水线后再软删
+	return s.envs.DeleteGuarded(ctx, id)
 }
 
 func (s *EnvironmentService) TestConnection(ctx context.Context, id string) (*ConnectionTestResult, error) {
@@ -472,7 +430,11 @@ func (s *EnvironmentService) ProbeAllEnvironments(ctx context.Context) (probed i
 			defer cancel()
 			result, status := s.probeEnvironment(probeCtx, env)
 			now := time.Now()
-			if updateErr := s.envs.UpdateConnectionStatus(probeCtx, env.ID, status, &now); updateErr != nil {
+			// 写库使用脱离 probeCtx 超时约束的独立写超时，避免探测超时导致 unhealthy 状态写库因 context deadline exceeded 失败
+			writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			updateErr := s.envs.UpdateConnectionStatus(writeCtx, env.ID, status, &now)
+			writeCancel()
+			if updateErr != nil {
 				logger.L.Error("环境探活结果写入失败",
 					zap.String("environment", env.Name), zap.Error(updateErr))
 			}

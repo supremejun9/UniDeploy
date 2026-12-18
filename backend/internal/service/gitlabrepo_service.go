@@ -115,6 +115,12 @@ func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLab
 	} else if exists {
 		return nil, errx.Conflict("仓库名称已存在: " + in.Name)
 	}
+	// 修改仓库地址或用途前检查是否仍被应用/绑定引用，避免孤立现存应用的 GitOps/接管/克隆引用
+	if canonicalRepoURL(in.URL) != canonicalRepoURL(repo.URL) || in.Purpose != repo.Purpose {
+		if err := s.ensureNotReferenced(ctx, repo); err != nil {
+			return nil, err
+		}
+	}
 	repo.Name = in.Name
 	repo.URL = in.URL
 	repo.DefaultBranch = in.DefaultBranch
@@ -158,14 +164,27 @@ func canonicalRepoURL(v string) string {
 
 func (s *GitLabRepoService) ensureNotReferenced(ctx context.Context, repo *model.GitLabRepo) error {
 	if repo.Purpose == model.GitLabRepoPurposeTemplate {
-		urls, err := s.bindings.ListRepoURLs(ctx)
-		if err != nil {
-			return err
-		}
 		target := canonicalRepoURL(repo.URL)
-		for _, u := range urls {
-			if canonicalRepoURL(u) == target {
-				return errx.Conflict("该模板仓仍被应用的部署配置绑定，请先解除相关应用的环境绑定再删除")
+		if s.bindings != nil {
+			urls, err := s.bindings.ListRepoURLs(ctx)
+			if err != nil {
+				return err
+			}
+			for _, u := range urls {
+				if canonicalRepoURL(u) == target {
+					return errx.Conflict("该模板仓仍被应用的部署配置绑定，请先解除相关应用的环境绑定后再修改或删除")
+				}
+			}
+		}
+		if s.apps != nil {
+			appURLs, err := s.apps.ListTemplateRepoURLs(ctx)
+			if err != nil {
+				return err
+			}
+			for _, u := range appURLs {
+				if canonicalRepoURL(u) == target {
+					return errx.Conflict("该模板仓仍被应用的 GitOps 或接管配置引用，请先解除关联后再修改或删除")
+				}
 			}
 		}
 		return nil
@@ -178,7 +197,7 @@ func (s *GitLabRepoService) ensureNotReferenced(ctx context.Context, repo *model
 	host := gitRepoHost(repo.URL)
 	for _, u := range urls {
 		if gitRepoHost(u) == host {
-			return errx.Conflict("该 GitLab 实例的克隆凭证仍被应用源码仓库使用，请先更换相关应用的克隆凭证再删除")
+			return errx.Conflict("该 GitLab 实例的克隆凭证仍被应用源码仓库使用，请先更换相关应用的克隆凭证后再修改或删除")
 		}
 	}
 	return nil

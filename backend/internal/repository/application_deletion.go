@@ -67,6 +67,22 @@ func guardDeploymentAdmission(tx *gorm.DB, record *model.DeploymentRecord) error
 	if b == nil {
 		return nil
 	}
+	// 跨环境接管并存：非接管环境存在有效 GitOps 绑定时，走正常 GitOps 部署准入，
+	// 不再被接管环境的绑定一致性校验误拒
+	if b.EnvironmentID != record.EnvironmentID {
+		if app.GitOps != nil && app.GitOps.EnvironmentID == record.EnvironmentID {
+			return nil
+		}
+		var cnt int64
+		if err := tx.Model(&model.ApplicationGitOpsBinding{}).
+			Where("application_id = ? AND environment_id = ?", app.ID, record.EnvironmentID).
+			Count(&cnt).Error; err != nil {
+			return err
+		}
+		if cnt > 0 {
+			return nil
+		}
+	}
 	t := record.Target
 	if b.Status != model.TakeoverBindingStatusRegistered || t == nil || t.ArgoUID == "" || b.EnvironmentID != record.EnvironmentID ||
 		b.Namespace != t.Namespace || b.ArgoCDApplication != t.Name || (b.Project != "" && b.Project != t.Project) ||
@@ -183,6 +199,10 @@ func checkApplicationDeleteIdle(tx *gorm.DB, app *model.Application, exceptItem 
 	if unexpired(app.ExternalWriteUntil) {
 		return errx.Conflict("应用正在保存配置或发起同步，不能删除")
 	}
+	return checkApplicationDeleteWorkloadsIdle(tx, app, exceptItem)
+}
+
+func checkApplicationDeleteWorkloadsIdle(tx *gorm.DB, app *model.Application, exceptItem string) error {
 	if err := ensureNoActiveAppDeployments(tx, app.ID); err != nil {
 		return err
 	}
@@ -199,6 +219,54 @@ func checkApplicationDeleteIdle(tx *gorm.DB, app *model.Application, exceptItem 
 		return errx.Conflict("应用还有进行中的流水线，不能删除")
 	}
 	return nil
+}
+
+// ClaimLiveCleanup 实时清理前置领取：在触碰 ArgoCD/Git 前单事务校验应用空闲（无在途部署/流水线/外部写）
+// 且非接管/历史清单应用，并占位 external_write_until 阻止并发部署与配置写入
+func (r *ApplicationRepository) ClaimLiveCleanup(ctx context.Context, id string, until time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		app, err := lockApplication(tx, id)
+		if err != nil {
+			return err
+		}
+		if err := checkApplicationNotDeleting(app); err != nil {
+			return err
+		}
+		if app.Takeover != nil {
+			return errx.Conflict("接管应用不能通过实时清理删除，请走接管回滚与原清单核验收尾")
+		}
+		if err := checkApplicationDeleteIdle(tx, app, ""); err != nil {
+			return err
+		}
+		if !until.After(time.Now()) {
+			return errx.Conflict("应用删除清理领取已超时，请重试")
+		}
+		return tx.Model(app).UpdateColumn("external_write_until", until).Error
+	})
+}
+
+// FinishLiveCleanupDelete 完成实时清理后的原子软删除：校验仍持有原 external_write_until 租约
+// 且期间无新增活跃工作负载，随后与关联表同事务软删
+func (r *ApplicationRepository) FinishLiveCleanupDelete(ctx context.Context, id string, until time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		app, err := lockApplication(tx, id)
+		if err != nil {
+			return err
+		}
+		if err := checkApplicationNotDeleting(app); err != nil {
+			return err
+		}
+		if app.Takeover != nil {
+			return errx.Conflict("接管应用不能通过实时清理删除，请走接管回滚与原清单核验收尾")
+		}
+		if app.ExternalWriteUntil == nil || !app.ExternalWriteUntil.Equal(until) || !unexpired(app.ExternalWriteUntil) {
+			return errx.Conflict("应用删除清理租约已变化或过期，请重试")
+		}
+		if err := checkApplicationDeleteWorkloadsIdle(tx, app, ""); err != nil {
+			return err
+		}
+		return deleteApplicationTx(tx, app)
+	})
 }
 
 func (r *ApplicationRepository) ClaimDeletion(ctx context.Context, id, token string, until time.Time, audit *model.AuditLog) ([]model.ApplicationDeletionTarget, error) {
@@ -339,6 +407,10 @@ func deleteApplicationTx(tx *gorm.DB, app *model.Application) error {
 	// 按环境绑定行随应用一并软删：避免孤儿绑定残留（环境占用判定/位置展示引用本表），
 	// 也防止应用重建时 (application_id, environment_id) 唯一索引冲突
 	if err := tx.Where("application_id = ?", app.ID).Delete(&model.ApplicationGitOpsBinding{}).Error; err != nil {
+		return err
+	}
+	// 按环境构建配置随应用一并软删：避免凭证删除保护被已删应用的构建配置误阻断
+	if err := tx.Where("application_id = ?", app.ID).Delete(&model.ApplicationBuildConfig{}).Error; err != nil {
 		return err
 	}
 	if err := tx.Delete(&model.ApplicationMember{}, "application_id = ?", app.ID).Error; err != nil {

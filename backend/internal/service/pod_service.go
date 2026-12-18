@@ -416,6 +416,7 @@ func takeoverBindingForEnv(app *model.Application, env *model.Environment) *mode
 
 // appScopedEnv 校验 Pod 的 namespace 归属并解析环境：
 // 普通应用 namespace 必须等于 GitOps 部署名称空间（旧应用回退应用名）；接管应用必须等于绑定 namespace，
+// 跨环境接管并存时仅接管环境走接管绑定，已毕业的 GitOps 环境按其环境绑定校验，
 // 防止借应用入口越权访问其他命名空间
 func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace string, environment string) (*model.Environment, error) {
 	app, err := s.apps.FindByID(ctx, appID)
@@ -426,24 +427,32 @@ func (s *PodService) appScopedEnv(ctx context.Context, appID string, namespace s
 		return nil, err
 	}
 	want := app.DeploymentNamespace()
+	requested := strings.TrimSpace(environment)
 	var env *model.Environment
-	if app.Takeover != nil {
+	if requested == "" && app.Takeover != nil {
 		env, err = s.takeoverEnv(ctx, app)
 		if err != nil {
 			return nil, err
 		}
-		if requested := strings.TrimSpace(environment); requested != "" && requested != env.Name {
-			return nil, errx.Forbidden("Pod 环境与应用接管绑定不一致")
-		}
 		want = app.Takeover.Namespace
 	} else {
-		env, err = s.resolveEnv(ctx, environment)
+		env, err = s.resolveEnv(ctx, requested)
 		if err != nil {
 			return nil, err
 		}
-		// 跨环境毕业的环境在绑定表有独立 namespace，须按环境绑定校验，不能用主绑定 namespace
-		if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil && b.Namespace != "" {
-			want = b.Namespace
+		if isTakeoverEnv(app, env.ID) {
+			env, err = s.takeoverEnv(ctx, app)
+			if err != nil {
+				return nil, err
+			}
+			want = app.Takeover.Namespace
+		} else if b := s.envGitOpsBinding(ctx, app, env.ID); b != nil {
+			// 跨环境毕业的环境在绑定表有独立 namespace，须按环境绑定校验，不能用主绑定 namespace
+			if b.Namespace != "" {
+				want = b.Namespace
+			}
+		} else if app.Takeover != nil {
+			return nil, errx.Forbidden("Pod 环境与应用接管绑定不一致")
 		}
 	}
 	if namespace != want {
@@ -564,17 +573,49 @@ type NetworkTestResult struct {
 
 // NetworkTest 从 Pod 内部测试到 目标地址:端口 的 TCP 连通性（nc，回退 bash /dev/tcp）
 func (s *PodService) NetworkTest(ctx context.Context, namespace string, pod string, container string, environment string, host string, port int) (*NetworkTestResult, error) {
-	host = strings.TrimSpace(host)
-	if host == "" || !hostPattern.MatchString(host) {
-		return nil, errx.Validation("目标地址非法（仅支持 IP / 域名）")
-	}
-	if port < 1 || port > 65535 {
-		return nil, errx.Validation("端口必须在 1-65535 之间")
+	host, err := validateNetworkTestTarget(host, port)
+	if err != nil {
+		return nil, err
 	}
 	env, err := s.resolveForPod(ctx, namespace, pod, environment)
 	if err != nil {
 		return nil, err
 	}
+	return s.networkTestInEnv(ctx, env, namespace, pod, container, host, port)
+}
+
+// AppNetworkTest 应用维度 Pod 网络测试：校验应用运行位置与 Pod 归属，
+// 允许具备应用可见权的开发者在非生产环境执行网络探测；生产环境受 POD_PROD_OPERATIONS_ENABLED 保护
+func (s *PodService) AppNetworkTest(ctx context.Context, appID string, namespace string, pod string, container string, environment string, host string, port int) (*NetworkTestResult, error) {
+	host, err := validateNetworkTestTarget(host, port)
+	if err != nil {
+		return nil, err
+	}
+	env, err := s.appScopedEnv(ctx, appID, namespace, environment)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.guardProdOps(env); err != nil {
+		return nil, err
+	}
+	if err := s.requireApplicationPod(ctx, appID, env, namespace, pod); err != nil {
+		return nil, err
+	}
+	return s.networkTestInEnv(ctx, env, namespace, pod, container, host, port)
+}
+
+func validateNetworkTestTarget(host string, port int) (string, error) {
+	host = strings.TrimSpace(host)
+	if host == "" || !hostPattern.MatchString(host) {
+		return "", errx.Validation("目标地址非法（仅支持 IP / 域名）")
+	}
+	if port < 1 || port > 65535 {
+		return "", errx.Validation("端口必须在 1-65535 之间")
+	}
+	return host, nil
+}
+
+func (s *PodService) networkTestInEnv(ctx context.Context, env *model.Environment, namespace string, pod string, container string, host string, port int) (*NetworkTestResult, error) {
 	if err := s.guardProdOps(env); err != nil {
 		return nil, err
 	}

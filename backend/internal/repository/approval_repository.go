@@ -241,7 +241,7 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID, userID
 		if err != nil || head == nil {
 			return err
 		}
-		actor, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsApprove)
+		actor, actorRoles, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsApprove)
 		if err != nil {
 			return err
 		}
@@ -257,7 +257,7 @@ func (r *ApprovalRepository) ApproveTx(ctx context.Context, deploymentID, userID
 			if head.CurrentStep == nil {
 				return model.ErrApprovalNotFound
 			}
-			return r.approveChainStepTx(tx, head, deploymentID, actor, comment, &updated)
+			return r.approveChainStepTx(tx, head, deploymentID, actor, actorRoles, comment, &updated)
 		}
 		// 单级路径（向后兼容，旧数据不迁移）
 		res := tx.Model(&model.DeploymentApproval{}).
@@ -318,6 +318,7 @@ func (r *ApprovalRepository) approveChainStepTx(
 	head *model.DeploymentApproval,
 	deploymentID string,
 	actor *model.User,
+	actorRoles []string,
 	comment string,
 	updated *bool,
 ) error {
@@ -333,7 +334,7 @@ func (r *ApprovalRepository) approveChainStepTx(
 		}
 		return err
 	}
-	if !step.ApproverUserIDs.Contains(approver) && !step.ApproverRoles.Contains(actor.Role) {
+	if !step.ApproverUserIDs.Contains(approver) && !rolesMatchStringList(step.ApproverRoles, actorRoles) {
 		return model.ErrNotAnApprover
 	}
 
@@ -453,11 +454,25 @@ func allStepMembersDoneTx(tx *gorm.DB, step model.ApprovalStep, list model.Strin
 		seen[r] = struct{}{}
 		uniqRoles = append(uniqRoles, r)
 	}
+	if len(list) == 0 {
+		return false, nil
+	}
+	// 按用户有效角色并集统计（显式 user_roles 优先，无分配回退 users.role），与审批资格判定同口径
 	var covered int64
-	if err := tx.Model(&model.User{}).
-		Where("username IN ? AND role IN ?", []string(list), uniqRoles).
-		Distinct("role").
-		Count(&covered).Error; err != nil {
+	if err := tx.Raw(`
+		SELECT COUNT(DISTINCT effective_role) FROM (
+			SELECT r.name AS effective_role
+			FROM users u
+			JOIN user_roles ur ON ur.user_id = u.id
+			JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL
+			WHERE u.deleted_at IS NULL AND u.username IN ? AND r.name IN ?
+			UNION
+			SELECT u.role AS effective_role
+			FROM users u
+			WHERE u.deleted_at IS NULL AND u.username IN ? AND u.role IN ?
+			  AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)
+		) t
+	`, []string(list), uniqRoles, []string(list), uniqRoles).Scan(&covered).Error; err != nil {
 		return false, err
 	}
 	return int(covered) == len(uniqRoles), nil
@@ -475,22 +490,50 @@ func hasApprovalStepsTx(tx *gorm.DB, approvalID string) (bool, error) {
 	return n > 0, nil
 }
 
-func authorizeDeploymentDecision(tx *gorm.DB, head *model.DeploymentApproval, userID, permission string) (*model.User, error) {
-	actor, err := lockApprovalActorTx(tx, userID, permission)
+func rolesMatchStringList(allowed model.StringList, roles []string) bool {
+	for _, r := range roles {
+		if r != "" && allowed.Contains(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func actorEffectiveRolesTx(tx *gorm.DB, actor *model.User) ([]string, error) {
+	ctx := context.Background()
+	if tx.Statement != nil && tx.Statement.Context != nil {
+		ctx = tx.Statement.Context
+	}
+	roles, err := NewRoleRepository(tx).EffectiveRoles(ctx, actor.ID)
 	if err != nil {
 		return nil, err
 	}
-	if !head.Approvers.Contains(actor.Username) && !head.Approvers.Contains(actor.Role) {
-		return nil, model.ErrNotAnApprover
+	if len(roles) == 0 && actor.Role != "" {
+		return []string{actor.Role}, nil
+	}
+	return roles, nil
+}
+
+func authorizeDeploymentDecision(tx *gorm.DB, head *model.DeploymentApproval, userID, permission string) (*model.User, []string, error) {
+	actor, err := lockApprovalActorTx(tx, userID, permission)
+	if err != nil {
+		return nil, nil, err
+	}
+	actorRoles, err := actorEffectiveRolesTx(tx, actor)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !head.Approvers.Contains(actor.Username) && !rolesMatchStringList(head.Approvers, actorRoles) {
+		return nil, nil, model.ErrNotAnApprover
 	}
 	var live bool
 	if err := tx.Raw("SELECT ? > clock_timestamp()", head.ExpiresAt).Scan(&live).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !live {
-		return nil, model.ErrApprovalExpired
+		return nil, nil, model.ErrApprovalExpired
 	}
-	return actor, nil
+	return actor, actorRoles, nil
 }
 
 func lockLifecycleAdminTx(tx *gorm.DB, audit *model.AuditLog, permission string) (*model.User, error) {
@@ -579,7 +622,7 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID, userID,
 		if err != nil || head == nil {
 			return err
 		}
-		actor, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsReject)
+		actor, actorRoles, err := authorizeDeploymentDecision(tx, head, userID, model.PermApprovalsReject)
 		if err != nil {
 			return err
 		}
@@ -600,7 +643,7 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID, userID,
 			if head.CurrentStep == nil {
 				return model.ErrApprovalNotFound
 			}
-			if err := r.rejectChainStepTx(tx, head, deploymentID, actor, comment); err != nil {
+			if err := r.rejectChainStepTx(tx, head, deploymentID, actor, actorRoles, comment); err != nil {
 				return err
 			}
 			updated = true
@@ -656,7 +699,7 @@ func (r *ApprovalRepository) RejectTx(ctx context.Context, deploymentID, userID,
 
 // rejectChainStepTx 链模式拒绝（R22）：校验拒绝者是当前步骤审批人后，
 // 当前步骤 → rejected、头表 → rejected、部署记录 → rejected（同一事务）
-func (r *ApprovalRepository) rejectChainStepTx(tx *gorm.DB, head *model.DeploymentApproval, deploymentID string, actor *model.User, comment string) error {
+func (r *ApprovalRepository) rejectChainStepTx(tx *gorm.DB, head *model.DeploymentApproval, deploymentID string, actor *model.User, actorRoles []string, comment string) error {
 	rejecter := actor.Username
 	var step model.ApprovalStep
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -668,7 +711,7 @@ func (r *ApprovalRepository) rejectChainStepTx(tx *gorm.DB, head *model.Deployme
 		}
 		return err
 	}
-	if !step.ApproverUserIDs.Contains(rejecter) && !step.ApproverRoles.Contains(actor.Role) {
+	if !step.ApproverUserIDs.Contains(rejecter) && !rolesMatchStringList(step.ApproverRoles, actorRoles) {
 		return model.ErrNotAnApprover
 	}
 	stepUpdates := map[string]any{

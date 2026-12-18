@@ -29,6 +29,9 @@ const (
 	// CtxTokenJTI JWT 会话标识：登吊销名单按 jti 逐会话撤销（token_version 负责全局撤销）；
 	// WS 票据负载携带该值，消费端一致回查
 	CtxTokenJTI = "auth.tokenJTI"
+	// CtxTokenExpiresAt JWT 自然过期时刻（time.Time）：续期/登出按真实剩余有效期写入吊销名单，
+	// 避免长 TTL（>24h）Token 在吊销记录提前过期后复活
+	CtxTokenExpiresAt = "auth.tokenExpiresAt"
 )
 
 type CurrentUser struct {
@@ -395,6 +398,9 @@ func setAuthContext(c *gin.Context, claims *jwtx.Claims) {
 	// A4：token_version 随上下文携带，供 WS 票据签发端写入票据负载
 	c.Set(CtxTokenVersion, claims.TokenVersion)
 	c.Set(CtxTokenJTI, claims.ID)
+	if claims.ExpiresAt != nil {
+		c.Set(CtxTokenExpiresAt, claims.ExpiresAt.Time)
+	}
 }
 
 func GetUser(c *gin.Context) CurrentUser {

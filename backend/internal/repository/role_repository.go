@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -83,6 +84,10 @@ func (r *RoleRepository) SetUserRoles(ctx context.Context, userID string, roleNa
 	var user model.User
 	resolved := make([]model.Role, 0, len(roleNames))
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		adminIDs, err := lockUsersAndActiveAdminsTx(tx, userID)
+		if err != nil {
+			return err
+		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errx.NotFound("用户不存在")
@@ -91,6 +96,22 @@ func (r *RoleRepository) SetUserRoles(ctx context.Context, userID string, roleNa
 		}
 		if user.Username == operator {
 			return errx.Validation("不能修改自己的角色（避免失去管理员权限）")
+		}
+		if slices.Contains(adminIDs, user.ID) {
+			var op model.User
+			if err := tx.Select("id", "role").Where("username = ?", operator).First(&op).Error; err != nil {
+				return errx.Forbidden("仅 admin 可以修改 admin 账号的角色")
+			}
+			opIsAdmin, oerr := effectiveRoleAllowedTx(tx, op.ID, model.RoleAdmin)
+			if oerr != nil {
+				return errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", oerr)
+			}
+			if !opIsAdmin {
+				return errx.Forbidden("仅 admin 可以修改 admin 账号的角色")
+			}
+			if !slices.Contains(roleNames, model.RoleAdmin) && len(adminIDs) <= 1 {
+				return errx.Conflict("系统至少保留一名活跃管理员，不能降级最后一个管理员账号")
+			}
 		}
 		// Role deletion must not pass its membership check while a new assignment is being committed.
 		var roles []model.Role
@@ -231,4 +252,40 @@ func (r *RoleRepository) UserRoles(ctx context.Context, userID string) ([]model.
 		Where("ur.user_id = ?", userID).
 		Find(&roles).Error
 	return roles, err
+}
+
+// PermissionsForRoles 解析一组角色名对应的权限并集（用于 users:manage 权限天花板校验）：
+// 优先查 roles 表，内置角色未入表时回退 BuiltinPermissions；存在未识别角色返回验证错误
+func (r *RoleRepository) PermissionsForRoles(ctx context.Context, roleNames []string) ([]string, error) {
+	if len(roleNames) == 0 {
+		return nil, nil
+	}
+	var roles []model.Role
+	if err := r.db.WithContext(ctx).Where("name IN ?", roleNames).Find(&roles).Error; err != nil {
+		return nil, err
+	}
+	byName := make(map[string][]string, len(roles))
+	for _, role := range roles {
+		byName[role.Name] = role.Permissions
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 16)
+	for _, name := range roleNames {
+		perms, ok := byName[name]
+		if !ok {
+			if model.IsValidRole(name) {
+				perms = model.BuiltinPermissions(name)
+			} else {
+				return nil, errx.Validation("角色不存在: " + name)
+			}
+		}
+		for _, p := range perms {
+			if _, dup := seen[p]; dup {
+				continue
+			}
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }

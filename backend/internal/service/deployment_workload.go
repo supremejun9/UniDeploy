@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/unideploy/unideploy/internal/k8s"
+	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
@@ -30,7 +31,7 @@ func (s *DeploymentService) recreatedEnvHistoryExists(ctx context.Context, env *
 // LoadWorkloadTree 加载部署应用的 K8s 工作负载树（Deployment → Pod → Container）。
 // 只返回本应用的工作负载：同 namespace 可能共存多个应用，整 namespace 返回会越权串显
 func (s *DeploymentService) LoadWorkloadTree(ctx context.Context, deploymentID string) (any, error) {
-	return s.withEnvKubeconfig(ctx, deploymentID, func(kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+	return s.withEnvKubeconfig(ctx, deploymentID, func(_ *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error) {
 		tree, err := k8s.WorkloadTree(ctx, kubeconfig, namespace)
 		if err != nil {
 			return nil, err
@@ -45,9 +46,33 @@ func (s *DeploymentService) LoadWorkloadTree(ctx context.Context, deploymentID s
 	})
 }
 
-// LoadPodEvents 加载部署应用的 Pod 事件（可按 Pod 过滤），只保留本应用工作负载的事件
-func (s *DeploymentService) LoadPodEvents(ctx context.Context, deploymentID string, podName string) (any, error) {
-	return s.withEnvKubeconfig(ctx, deploymentID, func(kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+// guardProdPodAccess 生产环境部署单 Pod 日志/事件读取门禁（与 PodHandler/PodService 同口径）：
+//   - env.IsProduction == false 不限制；
+//   - prodOpsEnabled == false 全局禁用返回 403；
+//   - 生产环境要求 PermPodsLogs（admin 有效角色绕过，其余用户经 PermissionService fail-closed 判定）
+func (s *DeploymentService) guardProdPodAccess(ctx context.Context, env *model.Environment, user middleware.CurrentUser, actionLabel string) error {
+	if env == nil || !env.IsProduction {
+		return nil
+	}
+	if !s.prodOpsEnabled {
+		return errx.Forbidden("生产环境 " + actionLabel + " 已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）")
+	}
+	if user.IsAdmin() {
+		return nil
+	}
+	if !s.hasPermFailClosed(ctx, user, model.PermPodsLogs) {
+		return errx.Forbidden("生产环境 " + actionLabel + " 需要 pods:logs 权限")
+	}
+	return nil
+}
+
+// LoadPodEvents 加载部署应用的 Pod 事件（可按 Pod 过滤），只保留本应用工作负载的事件；
+// 生产环境受 POD_PROD_OPERATIONS_ENABLED 与 pods:logs 双重门禁保护
+func (s *DeploymentService) LoadPodEvents(ctx context.Context, deploymentID string, podName string, user middleware.CurrentUser) (any, error) {
+	return s.withEnvKubeconfig(ctx, deploymentID, func(env *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+		if err := s.guardProdPodAccess(ctx, env, user, "Pod 诊断"); err != nil {
+			return nil, err
+		}
 		owned, err := deploymentPodNames(ctx, kubeconfig, namespace, app.Name)
 		if err != nil {
 			return nil, err
@@ -73,9 +98,12 @@ func (s *DeploymentService) LoadPodEvents(ctx context.Context, deploymentID stri
 }
 
 // LoadPodLog 读取指定 Pod 容器日志（tailLines 行），Pod 须归属本应用工作负载；
-// previous=true 读崩溃前的上一次容器实例日志
-func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string, podName string, container string, tailLines int64, previous bool) (string, error) {
-	result, err := s.withEnvKubeconfig(ctx, deploymentID, func(kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+// previous=true 读崩溃前的上一次容器实例日志；生产环境受 POD_PROD_OPERATIONS_ENABLED 与 pods:logs 双重门禁保护
+func (s *DeploymentService) LoadPodLog(ctx context.Context, deploymentID string, podName string, container string, tailLines int64, previous bool, user middleware.CurrentUser) (string, error) {
+	result, err := s.withEnvKubeconfig(ctx, deploymentID, func(env *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error) {
+		if err := s.guardProdPodAccess(ctx, env, user, "Pod 日志"); err != nil {
+			return nil, err
+		}
 		owned, err := deploymentPodNames(ctx, kubeconfig, namespace, app.Name)
 		if err != nil {
 			return nil, err
@@ -113,7 +141,7 @@ func deploymentPodNames(ctx context.Context, kubeconfig []byte, namespace, appNa
 }
 
 // withEnvKubeconfig 加载部署记录与其环境的解密 kubeconfig，namespace 读记录落库值（旧记录回退应用名）
-func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID string, fn func(kubeconfig []byte, namespace string, app *model.Application) (any, error)) (any, error) {
+func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID string, fn func(env *model.Environment, kubeconfig []byte, namespace string, app *model.Application) (any, error)) (any, error) {
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {
 		if errors.Is(err, model.ErrDeploymentNotFound) {
@@ -135,10 +163,17 @@ func (s *DeploymentService) withEnvKubeconfig(ctx context.Context, deploymentID 
 		}
 		return nil, err
 	}
+	// 跨环境接管并存：接管环境与已毕业 GitOps 环境共存时，非接管环境只要存在有效 GitOps 绑定即放行
 	if app.Takeover != nil && app.Takeover.EnvironmentID != env.ID {
-		return nil, errx.Conflict("部署环境与当前应用绑定不一致")
+		binding, berr := s.envBinding(ctx, app, env.ID)
+		if berr != nil {
+			return nil, berr
+		}
+		if binding == nil || (binding.EnvironmentID != "" && binding.EnvironmentID != env.ID) {
+			return nil, errx.Conflict("部署环境与当前应用绑定不一致")
+		}
 	}
-	return fn([]byte(env.K8sKubeconfig), deploymentNamespace(record, app), app)
+	return fn(env, []byte(env.K8sKubeconfig), deploymentNamespace(record, app), app)
 }
 
 // commitPureGitOpsImageTag S5 纯 GitOps 强一致写入：在触碰 ArgoCD 之前将目标

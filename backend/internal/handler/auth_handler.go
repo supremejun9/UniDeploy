@@ -191,8 +191,14 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 //	@Failure		503	{object}	response.ErrorEnvelope	"会话续期存储不可用"
 //	@Router			/api/v1/auth/refresh [post]
 func (h *AuthHandler) Refresh(c *gin.Context) {
+	var remaining time.Duration
+	if raw, ok := c.Get(middleware.CtxTokenExpiresAt); ok {
+		if exp, ok := raw.(time.Time); ok && !exp.IsZero() {
+			remaining = time.Until(exp)
+		}
+	}
 	token, err := h.svc.RefreshSession(c.Request.Context(),
-		c.GetString(middleware.CtxUserID), c.GetString(middleware.CtxTokenJTI))
+		c.GetString(middleware.CtxUserID), c.GetString(middleware.CtxTokenJTI), remaining)
 	if err != nil {
 		response.Fail(c, err)
 		return

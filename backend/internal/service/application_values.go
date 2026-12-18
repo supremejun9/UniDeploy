@@ -45,6 +45,9 @@ type SaveApplicationValues struct {
 func (s *ApplicationService) valuesTarget(ctx context.Context, id string) (*model.Application, *gitlab.Client, string, error) {
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, nil, "", errx.NotFound("应用不存在")
+		}
 		return nil, nil, "", err
 	}
 	if app.Takeover == nil {
@@ -177,6 +180,9 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	}
 	env, err := s.envs.FindByID(ctx, envID)
 	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
 		return nil, err
 	}
 	if env == nil {
@@ -184,16 +190,23 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	}
 	app, err := s.apps.FindByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
 		return nil, err
 	}
-	// 按环境显式解析绑定（跨环境毕业的环境在绑定表有独立行，不解析会被当成
-	// 非绑定环境误切到标准 envDir 路径，丢失其绑定的 values/chart/repo）；
-	// 无环境绑定行时保留主绑定，与旧 ScopeAppToEnv 变异无操作语义对齐
-	binding := app.Takeover
-	if binding == nil {
+	// 按环境显式解析绑定（跨环境接管并存时，仅接管环境走 takeover，已毕业环境按绑定表/主绑定解析）；
+	// 纯接管应用访问非接管环境仍明确拒绝
+	var binding *model.TakeoverBinding
+	if isTakeoverEnv(app, envID) {
+		binding = app.Takeover
+	} else {
 		envBinding, berr := s.gitopsBindingForEnv(ctx, app, envID)
 		if berr != nil {
 			return nil, berr
+		}
+		if envBinding == nil && app.Takeover != nil {
+			return nil, errx.Conflict("接管应用只能编辑其绑定环境的部署配置")
 		}
 		if envBinding == nil {
 			envBinding = app.GitOps
@@ -207,7 +220,7 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 	if binding.Status != model.TakeoverBindingStatusRegistered {
 		return nil, errx.Conflict("应用尚未绑定有效的部署模板")
 	}
-	adopted := app.Takeover != nil && app.Takeover.Status == model.TakeoverBindingStatusRegistered
+	adopted := isTakeoverEnv(app, envID) && app.Takeover.Status == model.TakeoverBindingStatusRegistered
 	note := ""
 	switch {
 	case adopted && binding.EnvironmentID != "" && binding.EnvironmentID != envID:
@@ -294,6 +307,10 @@ func (s *ApplicationService) valuesApprovalFlags(ctx context.Context, app *model
 		}
 		env, err := s.envs.FindByID(ctx, envID)
 		if err != nil {
+			if errors.Is(err, model.ErrEnvironmentNotFound) {
+				// 历史部署记录引用的环境可能已被软删除，跳过避免阻断在线查看/编辑
+				continue
+			}
 			return false, false, err
 		}
 		if env == nil {

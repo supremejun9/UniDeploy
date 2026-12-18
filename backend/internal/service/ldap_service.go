@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 
 	"github.com/unideploy/unideploy/internal/ldap"
 	"github.com/unideploy/unideploy/internal/model"
@@ -154,8 +156,13 @@ func (s *LDAPService) SyncUsers(ctx context.Context) (created int, skipped int, 
 	if err != nil {
 		return 0, 0, errx.ServiceUnavailableDetail("LDAP 目录操作失败", err)
 	}
+	// 批量加载全部已存在用户名（含已软删除账号）：一次查询消除 N+1，且避免管理员删除的 LDAP 账号被定时同步静默复活
+	existingNames, err := s.users.ListAllUsernamesUnscoped(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
 	for _, u := range ldapUsers {
-		if _, err := s.users.FindByUsername(ctx, u.Username); err == nil {
+		if _, exists := existingNames[u.Username]; exists {
 			skipped++
 			continue
 		}
@@ -179,6 +186,7 @@ func (s *LDAPService) SyncUsers(ctx context.Context) (created int, skipped int, 
 				zap.String("username", u.Username), zap.Error(err))
 			continue
 		}
+		existingNames[u.Username] = struct{}{}
 		created++
 	}
 	logger.L.Info("LDAP 用户同步完成", zap.Int("created", created), zap.Int("skipped", skipped))
@@ -197,9 +205,18 @@ func (s *LDAPService) AuthenticateLogin(ctx context.Context, username string, pa
 	if err != nil {
 		return nil, true, errx.Unauthorized("用户名或密码错误")
 	}
-	// auto-provision：首次登录自动创建平台账号
+	// auto-provision：首次登录自动创建平台账号；必须区分 ErrRecordNotFound 与 DB 故障，
+	// 并通过 Unscoped 查询拒绝已被管理员软删除的 LDAP 账号自动复活
 	user, err := s.users.FindByUsername(ctx, ldapUser.Username)
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, true, err
+		}
+		if _, uerr := s.users.FindByUsernameUnscoped(ctx, ldapUser.Username); uerr == nil {
+			return nil, true, errx.Forbidden("该账号已被管理员停用或删除，请联系管理员恢复")
+		} else if !errors.Is(uerr, gorm.ErrRecordNotFound) {
+			return nil, true, uerr
+		}
 		buf := make([]byte, 24)
 		if _, err := rand.Read(buf); err != nil {
 			return nil, true, err

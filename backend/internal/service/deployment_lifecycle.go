@@ -86,6 +86,13 @@ func (s *DeploymentService) authorizeRollback(ctx context.Context, env *model.En
 // 让「已批准」状态产生不可预期的额外延迟；与受理路径的排队语义刻意区分，
 // 后续维护者勿误补 acquireInflight
 func (s *DeploymentService) ExecuteApprovedDeployment(ctx context.Context, deploymentID string) (*model.DeploymentRecord, error) {
+	// 登记到本实例在途执行集：防止周期孤儿扫描 SweepOrphanedDeployments 或并发手动 Sync
+	// 与正在执行的审批部署竞态重复触发
+	if _, already := s.executing.LoadOrStore(deploymentID, struct{}{}); already {
+		return nil, errx.Conflict("部署记录正在执行中，请勿重复触发")
+	}
+	defer s.executing.Delete(deploymentID)
+
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {
 		if errors.Is(err, model.ErrDeploymentNotFound) {

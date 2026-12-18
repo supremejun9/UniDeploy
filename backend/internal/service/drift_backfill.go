@@ -133,10 +133,14 @@ func (s *ApplicationService) resolveDriftBackfillApp(ctx context.Context, env *m
 
 // computeDriftBackfillPlan 解析目标 → 读 live → 反推 values → 读仓库 → 渲染校验。
 // 管辖/无变化/阻断/缺 live 都以 plan.status 表达，不作为错误上抛（前端按状态渲染）
-func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in DriftBackfillRequest, userID string, isAdmin bool) (*driftBackfillPlan, error) {
+// requireManage=true 时要求应用管理权（owner/admin，用于 Commit 写路径）；false 要求可见权（Preview 只读）
+func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in DriftBackfillRequest, userID string, isAdmin bool, requireManage bool) (*driftBackfillPlan, error) {
 	plan := &driftBackfillPlan{}
 	env, err := s.envs.FindByName(ctx, in.Environment)
 	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
 		return nil, err
 	}
 	if env == nil {
@@ -154,10 +158,16 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 	}
 	plan.app = app
 	// 归属校验（P0 越权封堵）：漂移接口按 环境名+ArgoCD 应用名 寻址，
-	// 未经应用成员判定任何人都能预览/提交他人应用的 values
+	// 预览要求应用可见（RequireVisible），提交回填要求应用管理权（RequireManageable：owner/admin）
 	if s.memberGate != nil {
-		if err := s.memberGate.RequireVisible(ctx, app.ID, userID, isAdmin); err != nil {
-			return nil, err
+		if requireManage {
+			if err := s.memberGate.RequireManageable(ctx, app.ID, userID, isAdmin); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := s.memberGate.RequireVisible(ctx, app.ID, userID, isAdmin); err != nil {
+				return nil, err
+			}
 		}
 	}
 	t, err := s.valuesTargetForEnv(ctx, app.ID, env.ID)
@@ -233,7 +243,7 @@ func (s *ApplicationService) computeDriftBackfillPlan(ctx context.Context, in Dr
 // DriftBackfillPreview 漂移回填预览：以集群 live 反推目标 values 并与仓库 diff，
 // 附管辖/渲染护栏结论，不写入任何目标（Git/ArgoCD/K8s 均只读）
 func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftBackfillRequest, userID string, isAdmin bool) (*DriftBackfillPreview, error) {
-	plan, err := s.computeDriftBackfillPlan(ctx, in, userID, isAdmin)
+	plan, err := s.computeDriftBackfillPlan(ctx, in, userID, isAdmin, false)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +280,7 @@ func (s *ApplicationService) DriftBackfillPreview(ctx context.Context, in DriftB
 // DriftBackfillCommit 漂移回填提交：重算目标 values（含集群再变化校验），
 // 走与在线编辑同款的 审批门禁 → 应用写互斥 → 仓库锁 → 乐观锁 提交链
 func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBackfillRequest, operator string, userID string, isAdmin bool) (string, error) {
-	plan, err := s.computeDriftBackfillPlan(ctx, in, userID, isAdmin)
+	plan, err := s.computeDriftBackfillPlan(ctx, in, userID, isAdmin, true)
 	if err != nil {
 		return "", err
 	}
@@ -292,8 +302,21 @@ func (s *ApplicationService) DriftBackfillCommit(ctx context.Context, in DriftBa
 	if in.TargetContent != plan.target {
 		return "", errx.Conflict("集群或仓库状态在预览后再次变化，本次预览内容已失效，请重新预览后提交")
 	}
-	// 门禁与在线编辑对齐：生产环境一律禁止直接提交漂移回填，非生产且要求审批的环境同样禁止直写，
-	// 防止「旁路改集群 → 回填洗白」绕过部署授权
+	// 门禁与在线编辑对齐：生产环境一律禁止直接提交漂移回填，非生产且要求审批的环境同样禁止直写；
+	// 存量共享单文件绑定（binding.EnvironmentID == ""）一次提交影响所有环境，须经 valuesApprovalFlags 扫全量关联环境，
+	// 防止借非生产环境回填绕过生产/审批保护
+	if plan.t.binding != nil && plan.t.binding.EnvironmentID == "" {
+		requireApproval, hasProd, ferr := s.valuesApprovalFlags(ctx, plan.app)
+		if ferr != nil {
+			return "", ferr
+		}
+		if hasProd {
+			return "", errx.Forbidden("存量共享 values 文件涉及生产环境，禁止直接提交漂移回填，请通过标准部署或 Git MR 流程处理")
+		}
+		if requireApproval {
+			return "", errx.Forbidden("存量共享 values 文件涉及要求审批的环境，漂移回填不能绕过审批；请通过部署流程变更，或联系管理员调整环境的审批设置")
+		}
+	}
 	if plan.t.env != nil && plan.t.env.IsProduction {
 		return "", errx.Forbidden("生产环境禁止直接提交漂移回填，请通过标准部署或 Git MR 流程处理")
 	}

@@ -381,15 +381,18 @@ func (s *SettingService) UpdateJenkinsSettings(ctx context.Context, in UpdateJen
 	return s.GetJenkinsSettings(ctx)
 }
 
-// TestJenkinsSettings 测试 Jenkins 连接：参数为空时回退到已保存配置
+// TestJenkinsSettings 测试 Jenkins 连接：仅在地址与用户名均未变化时沿用已保存 Token，
+// 防止修改 URL 指向攻击者服务器时将已存明文 Token 透传外泄（SSRF 凭据窃取防护）
 func (s *SettingService) TestJenkinsSettings(ctx context.Context, in UpdateJenkinsSettingsInput) error {
 	in.URL = strings.TrimSpace(in.URL)
 	in.Username = strings.TrimSpace(in.Username)
-	if in.URL == "" || in.APIToken == "" {
+	if in.URL == "" || in.Username == "" || in.APIToken == "" {
 		existing, err := s.loadJenkinsSettings(ctx)
 		if err != nil {
 			return err
 		}
+		sameURL := in.URL == "" || in.URL == existing.URL
+		sameUsername := in.Username == "" || in.Username == existing.Username
 		if in.URL == "" {
 			in.URL = existing.URL
 		}
@@ -397,11 +400,17 @@ func (s *SettingService) TestJenkinsSettings(ctx context.Context, in UpdateJenki
 			in.Username = existing.Username
 		}
 		if in.APIToken == "" {
+			if !sameURL || !sameUsername {
+				return errx.Validation("修改 Jenkins 地址或用户名测试连接时必须重新填写 API Token")
+			}
 			in.APIToken = existing.APIToken
 		}
 	}
 	if in.URL == "" {
 		return errx.Validation("Jenkins URL 不能为空")
+	}
+	if err := validateWebhookURL("Jenkins URL", in.URL); err != nil {
+		return err
 	}
 	client := jenkins.NewClient(in.URL, in.Username, in.APIToken)
 	if err := client.Ping(ctx); err != nil {

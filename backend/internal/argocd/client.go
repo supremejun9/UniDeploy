@@ -264,6 +264,11 @@ func (c *Client) DeleteApplication(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, appPath(name), nil, nil)
 }
 
+// DeleteApplicationInProject 按项目范围删除 Application（防止跨项目同名误删）
+func (c *Client) DeleteApplicationInProject(ctx context.Context, name, project string) error {
+	return c.withoutRedirects().do(ctx, http.MethodDelete, appPathInProject(name, project), nil, nil)
+}
+
 // maxUpdateRetries 读-改-写冲突重试上限：409 表示他人已先写入（resourceVersion 过期），
 // 重新 GET 最新状态后再次应用修改；进程内互斥锁只防本副本并发，跨副本/外部修改靠重试收敛
 const maxUpdateRetries = 3

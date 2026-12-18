@@ -186,6 +186,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		authed.POST("/tokens", h.Token.Create)
 		authed.DELETE("/tokens/:id", h.Token.Delete)
 
+		// ---- 轻量用户目录搜索（应用成员邀请下拉，任意已登录用户可读，仅返回 id/username/email）----
+		authed.GET("/users/options", h.User.ListOptions)
+
 		// ---- 用户管理（users:*）----
 		authed.GET("/users", perm.Require(model.PermUsersView), h.User.List)
 		authed.POST("/users", perm.Require(model.PermUsersManage), h.User.Invite)
@@ -333,6 +336,8 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
 			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
 			apps.GET("/:id/pods/:namespace/:name/events", perm.Require(model.PermApplicationsView), h.Pod.AppPodEvents)
+			// 应用维度 Pod 网络测试：非生产与 AppExec 同口径放行应用成员，生产额外要求开关与 pods:exec
+			apps.POST("/:id/pods/:namespace/:name/network-test", perm.Require(model.PermApplicationsView), h.Pod.AppNetworkTest)
 			// 应用成员（R01 归属模型）：读需 applications:view + 归属；增删由 handler 内 owner/admin 判定
 			apps.GET("/:id/members", perm.Require(model.PermApplicationsView), h.Application.ListMembers)
 			apps.POST("/:id/members", perm.Require(model.PermApplicationsView), h.Application.AddMember)

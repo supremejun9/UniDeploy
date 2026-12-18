@@ -164,6 +164,7 @@ func (h *DeploymentHandler) List(c *gin.Context) {
 		MemberIsAdmin:    user.IsAdmin(),
 		ApproverUsername: user.Username,
 		ApproverRole:     user.Role,
+		ApproverRoles:    user.Roles,
 	}
 	if v := c.Query("start_time"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)
@@ -357,7 +358,7 @@ func (h *DeploymentHandler) Events(c *gin.Context) {
 	if !h.requireDeploymentVisible(c, c.Param("id")) {
 		return
 	}
-	result, err := h.svc.LoadPodEvents(c.Request.Context(), c.Param("id"), c.Query("pod"))
+	result, err := h.svc.LoadPodEvents(c.Request.Context(), c.Param("id"), c.Query("pod"), middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -393,7 +394,7 @@ func (h *DeploymentHandler) PodLogs(c *gin.Context) {
 	}
 	tail, _ := strconv.ParseInt(c.DefaultQuery("tail", "1000"), 10, 64)
 	previous := c.Query("previous") == "true"
-	text, err := h.svc.LoadPodLog(c.Request.Context(), c.Param("id"), pod, c.Query("container"), tail, previous)
+	text, err := h.svc.LoadPodLog(c.Request.Context(), c.Param("id"), pod, c.Query("container"), tail, previous, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)
 		return

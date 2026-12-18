@@ -54,6 +54,37 @@ func TestMemorySessionStoreEmptyJTI(t *testing.T) {
 	}
 }
 
+// B8：JWT TTL 大于 24h 时，吊销记录不得被钳制到 24h（防止长 TTL Token 提前复活）；
+// 仅当 expiresIn <= 0 时才回退默认 RevokedSessionTTL
+func TestMemorySessionStorePreservesLongTTL(t *testing.T) {
+	mem := NewMemorySessionStore().(*memorySessionStore)
+	ctx := context.Background()
+
+	longTTL := 72 * time.Hour
+	before := time.Now()
+	if err := mem.Revoke(ctx, "jti-long", longTTL); err != nil {
+		t.Fatalf("吊销失败: %v", err)
+	}
+	mem.mu.Lock()
+	expiry := mem.revoked["jti-long"]
+	mem.mu.Unlock()
+	if expiry.Before(before.Add(71 * time.Hour)) {
+		t.Fatalf("长 TTL 不应被截断到 24h，实际剩余 %v", time.Until(expiry))
+	}
+
+	// expiresIn <= 0 回退兜底 24h
+	beforeFallback := time.Now()
+	if err := mem.Revoke(ctx, "jti-zero", 0); err != nil {
+		t.Fatalf("回退吊销失败: %v", err)
+	}
+	mem.mu.Lock()
+	fallbackExpiry := mem.revoked["jti-zero"]
+	mem.mu.Unlock()
+	if fallbackExpiry.Before(beforeFallback.Add(23*time.Hour)) || fallbackExpiry.After(beforeFallback.Add(25*time.Hour)) {
+		t.Fatalf("expiresIn<=0 应回退到 RevokedSessionTTL(24h)，实际 %v", time.Until(fallbackExpiry))
+	}
+}
+
 func TestRedisSessionStoreRevokeAndTTL(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})

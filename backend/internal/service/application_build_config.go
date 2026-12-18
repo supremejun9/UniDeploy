@@ -102,6 +102,9 @@ func (s *ApplicationService) requireEnvForBuildConfig(ctx context.Context, envID
 	}
 	env, err := s.envs.FindByID(ctx, envID)
 	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
 		return nil, err
 	}
 	if env == nil {
@@ -195,6 +198,9 @@ func (s *ApplicationService) SaveBuildConfig(ctx context.Context, appID, envID s
 	}()
 	app, err := s.apps.FindByID(ctx, appID)
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNotFound) {
+			return nil, errx.NotFound("应用不存在")
+		}
 		return nil, err
 	}
 	if app == nil {

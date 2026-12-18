@@ -33,10 +33,11 @@ type DeploymentListFilter struct {
 	MemberUserID string
 	// MemberIsAdmin 为 true 时跳过归属过滤（admin 全量）
 	MemberIsAdmin bool
-	// ApproverUsername/ApproverRole 归属过滤的补充：非成员也可看到审批人名单
-	// 含自己用户名或角色的待审批记录（与审批事务的审批人判定同口径）
+	// ApproverUsername/ApproverRole/ApproverRoles 归属过滤的补充：非成员也可看到审批人名单
+	// 含自己用户名或任一有效角色的待审批及历史审批记录（与审批事务的审批人判定同口径）
 	ApproverUsername string
 	ApproverRole     string
+	ApproverRoles    []string
 }
 
 type DeploymentListResult struct {
@@ -166,11 +167,22 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 		args := []any{filter.MemberUserID}
 		var approverChecks []string
 		var approverArgs []any
-		for _, name := range []string{filter.ApproverUsername, filter.ApproverRole} {
-			if name != "" {
-				approverChecks = append(approverChecks, "jsonb_exists(da.approvers, ?::text)")
-				approverArgs = append(approverArgs, name)
+		seenApproverKey := map[string]struct{}{}
+		addApproverKey := func(name string) {
+			if name == "" {
+				return
 			}
+			if _, dup := seenApproverKey[name]; dup {
+				return
+			}
+			seenApproverKey[name] = struct{}{}
+			approverChecks = append(approverChecks, "jsonb_exists(da.approvers, ?::text)")
+			approverArgs = append(approverArgs, name)
+		}
+		addApproverKey(filter.ApproverUsername)
+		addApproverKey(filter.ApproverRole)
+		for _, r := range filter.ApproverRoles {
+			addApproverKey(r)
 		}
 		if len(approverChecks) > 0 {
 			if filter.ApprovalStatus != "" && filter.ApprovalStatus != model.ApprovalStatusPending {

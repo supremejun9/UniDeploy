@@ -140,6 +140,9 @@ func (s *DeploymentService) CancelDeployment(ctx context.Context, id string, use
 	}
 	env, err := s.envs.FindByID(ctx, record.EnvironmentID)
 	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
 		return nil, err
 	}
 	if err := s.authorizeCancel(ctx, env, record, user); err != nil {
@@ -188,7 +191,7 @@ func (s *DeploymentService) authorizeCancel(ctx context.Context, env *model.Envi
 	approval, err := s.approvals.FindByDeploymentID(ctx, record.ID)
 	if err == nil && approval != nil {
 		for _, approver := range approval.Approvers {
-			if approver == user.Username {
+			if approver == user.Username || user.HasRole(approver) {
 				return nil
 			}
 		}
@@ -266,7 +269,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 	if err := checkDeploymentArgoUID(live, current.ArgoUID); err != nil {
 		return nil, errx.Conflict("历史发布所属的 ArgoCD 应用与当前对象不同，未回滚")
 	}
-	source, err := rollbackDeploymentSource(live, deploymentSpec(current, app, target.ImageTag), current.ValuesPath != "", app.Takeover != nil)
+	source, err := rollbackDeploymentSource(live, deploymentSpec(current, app, target.ImageTag), current.ValuesPath != "", isTakeoverEnv(app, env.ID))
 	if err != nil {
 		return nil, err
 	}

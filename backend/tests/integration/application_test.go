@@ -200,7 +200,8 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	memberRepo := repository.NewApplicationMemberRepository(testDB)
 	memberSvc := service.NewApplicationMemberService(memberRepo, appRepo, deployRepo, pipelineRepo, userRepo)
 	appSvc := service.NewApplicationService(appRepo, registryManager, credentialRepo, envRepo, deployRepo, memberRepo, service.DefaultArgoCDClientFactory)
-	appSvc.SetBuildConfigRepo(repository.NewApplicationBuildConfigRepository(testDB))
+	buildConfigRepo := repository.NewApplicationBuildConfigRepository(testDB)
+	appSvc.SetBuildConfigRepo(buildConfigRepo)
 	envSvc := service.NewEnvironmentService(envRepo, deployRepo, appRepo, userRepo)
 	userSvc := service.NewUserService(userRepo, roleRepo)
 	permSvc := service.NewPermissionService(roleRepo)
@@ -211,6 +212,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	artifactSvc.SetMemberGate(memberSvc)
 	authSvc.SetLDAP(ldapSvc)
 	deploySvc := service.NewDeploymentService(appRepo, envRepo, deployRepo, service.DefaultArgoCDClientFactory, approvalRepo, repository.NewPlatformEventRepository(testDB), 48*time.Hour)
+	deploySvc.SetPermissionService(permSvc)
 	if testCfg.deploySvcHook != nil {
 		testCfg.deploySvcHook(deploySvc)
 	}
@@ -234,6 +236,7 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	pipelineApprovalSvc := service.NewPipelineApprovalService(repository.NewPipelineApprovalRepository(testDB), pipelineRepo)
 	podSvc := service.NewPodService(appRepo, envRepo, false)
 	credentialSvc := service.NewCredentialService(credentialRepo, appRepo)
+	credentialSvc.SetBuildConfigRepo(buildConfigRepo)
 	dashboardSvc := dashboard.NewService(testDB, envRepo)
 	approvalSvc := service.NewApprovalService(approvalRepo, deployRepo, deploySvc, cfg.Notify.ApprovalExpire)
 	auditRepo := repository.NewAuditRepository(testDB)
@@ -244,10 +247,12 @@ func newTestServer(t *testing.T, opts ...testServerOption) *gin.Engine {
 	takeoverSvc := service.NewTakeoverService(envRepo, repository.NewGitLabRepoRepository(testDB), repository.NewTakeoverRepository(testDB))
 	takeoverSvc.SetApplicationRepository(appRepo)
 	// 对齐 main.go 生产装配：registered 两段式删除第二段的接管资源清理
+	userHandler := handler.NewUserHandler(userSvc, roleSvc)
+	userHandler.SetPermissionService(permSvc)
 	return router.New(cfg, router.Handlers{
 		Auth:             handler.NewAuthHandler(cfg, authSvc),
 		Application:      handler.NewApplicationHandler(appSvc, memberSvc),
-		User:             handler.NewUserHandler(userSvc, roleSvc),
+		User:             userHandler,
 		Environment:      handler.NewEnvironmentHandler(envSvc),
 		Deployment:       handler.NewDeploymentHandler(deploySvc, memberSvc),
 		Webhook:          handler.NewWebhookHandler(deploySvc, testCfg.webhookToken),

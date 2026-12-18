@@ -427,6 +427,21 @@ func (r *ApplicationRepository) ListGitRepos(ctx context.Context) ([]string, err
 	return urls, err
 }
 
+// ListTemplateRepoURLs 返回所有未软删应用在主绑定（gitops）或接管绑定（takeover）中引用的模板仓地址
+// （GitLab 模板仓删除/改址/改用途保护用）
+func (r *ApplicationRepository) ListTemplateRepoURLs(ctx context.Context) ([]string, error) {
+	var urls []string
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT DISTINCT url FROM (
+			SELECT COALESCE(gitops->>'repo_url', '') AS url FROM applications WHERE deleted_at IS NULL AND gitops IS NOT NULL
+			UNION ALL
+			SELECT COALESCE(takeover->>'repo_url', '') AS url FROM applications WHERE deleted_at IS NULL AND takeover IS NOT NULL
+		) t
+		WHERE url <> ''
+	`).Scan(&urls).Error
+	return urls, err
+}
+
 // CreateWithOwner reserves the unique application name before external initialization.
 // Git failures roll back both application and membership; retries reuse valid existing values.
 func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.Application, ownerID string, initialize func() error) error {

@@ -183,8 +183,9 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 	client := s.argo(env)
 	spec := deploymentSpec(target, app, record.ImageTag)
 	rollback := record.RollbackFrom != nil
+	envTakeover := isTakeoverEnv(app, env.ID)
 	if target.ArgoUID == "" {
-		if !rollback && app.Takeover == nil && target.ArgoCreateState == model.ArgoCreateAllowed {
+		if !rollback && !envTakeover && target.ArgoCreateState == model.ArgoCreateAllowed {
 			ok, err := s.createDeploymentApplication(ctx, client, record, app, env, target, spec)
 			return ok, false, err
 		}
@@ -210,19 +211,19 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			return false, false, err
 		}
 		if rollback {
-			if _, err := rollbackDeploymentSource(live, spec, true, app.Takeover != nil); err != nil {
+			if _, err := rollbackDeploymentSource(live, spec, true, envTakeover); err != nil {
 				return false, false, err
 			}
 			if takeoverArgoOperationActive(live) {
 				return false, false, errx.Conflict("ArgoCD 应用正在执行其他操作，暂不能回滚")
 			}
 		} else {
-			if _, err := liveDeploymentSource(live, spec, app.Takeover != nil || approved); err != nil {
+			if _, err := liveDeploymentSource(live, spec, envTakeover || approved); err != nil {
 				return false, false, err
 			}
 			// S5 纯 GitOps 接管首部署：在写 Git values.yaml 前先做工作负载差异干跑，
 			// 避免 409 差异拦截前已经污染 Git 历史
-			if spec.PureGitOps && app.Takeover != nil && !liveHasAutomatedSync(live) && !record.Force {
+			if spec.PureGitOps && envTakeover && !liveHasAutomatedSync(live) && !record.Force {
 				if err := s.checkTakeoverWorkloadDiff(ctx, app, env, spec.ImageTag); err != nil {
 					return false, false, err
 				}
@@ -258,7 +259,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 	if rollback {
 		err = client.EnsureApplicationChecked(ctx, spec, false, func(live, _ map[string]any) (bool, error) {
 			change, err := func() (bool, error) {
-				source, err := rollbackDeploymentSource(live, spec, true, app.Takeover != nil)
+				source, err := rollbackDeploymentSource(live, spec, true, envTakeover)
 				if err != nil {
 					return false, err
 				}
@@ -278,7 +279,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 			if err := checkDeploymentArgoUID(live, target.ArgoUID); err != nil {
 				return err
 			}
-			if _, err := rollbackDeploymentSource(live, spec, true, app.Takeover != nil); err != nil {
+			if _, err := rollbackDeploymentSource(live, spec, true, envTakeover); err != nil {
 				return err
 			}
 			return verifyDeploymentImageSpec(live, spec)
@@ -296,7 +297,7 @@ func (s *DeploymentService) applyDeployment(ctx context.Context, record *model.D
 				zap.String("deployment", record.ID), zap.String("argocd_app", target.Name), zap.Error(rerr))
 		}
 	}
-	if rollback && app.Takeover == nil {
+	if rollback && !envTakeover {
 		live, err := readAppliedDeployment(ctx, client, record, spec)
 		if err != nil {
 			return false, false, err

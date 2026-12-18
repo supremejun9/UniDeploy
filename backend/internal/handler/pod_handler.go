@@ -317,6 +317,63 @@ func (h *PodHandler) NetworkTest(c *gin.Context) {
 	response.OK(c, result)
 }
 
+// AppNetworkTest
+//
+//	@Summary		应用 Pod 网络测试（应用维度）
+//	@Description	校验应用运行位置与 Pod 归属后测试 TCP 连通性；非生产环境与 AppExec 同口径放行应用成员，生产环境额外要求开启全局开关与 pods:exec
+//	@Tags			Pod 管理
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id			path	string				true	"应用 ID（UUID）"
+//	@Param			namespace	path	string				true	"应用命名空间"
+//	@Param			name		path	string				true	"Pod 名称"
+//	@Param			request		body	NetworkTestRequest	true	"测试目标"
+//	@Success		200			{object}	response.Envelope{data=service.NetworkTestResult}	"成功"
+//	@Failure		400			{object}	response.ErrorEnvelope	"参数校验失败"
+//	@Failure		403			{object}	response.ErrorEnvelope	"越权或 prod 环境无 pods:exec 权限"
+//	@Router			/api/v1/applications/{id}/pods/{namespace}/{name}/network-test [post]
+func (h *PodHandler) AppNetworkTest(c *gin.Context) {
+	if !h.requireAppVisible(c, c.Param("id")) {
+		return
+	}
+	var req NetworkTestRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	envParam := strings.TrimSpace(req.Environment)
+	if envParam == "" {
+		envParam = strings.TrimSpace(c.Query("environment"))
+	}
+	if envParam == "" {
+		response.Fail(c, errx.Validation("缺少 environment 参数，无法确定 Pod 所在环境"))
+		return
+	}
+	envName, isProduction, err := h.svc.AppPodEnvName(c.Request.Context(), c.Param("id"), c.Param("namespace"), envParam)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if isProduction {
+		if !h.prodOpsEnabled {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 网络测试已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）"))
+			return
+		}
+		if !h.guard.Has(c, model.PermPodsExec) {
+			response.Fail(c, errx.Forbidden("生产环境 Pod 网络测试需要 pods:exec 权限"))
+			return
+		}
+	}
+	result, err := h.svc.AppNetworkTest(c.Request.Context(), c.Param("id"), c.Param("namespace"), c.Param("name"),
+		req.Container, envName, req.Host, req.Port)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
 // Exec
 //
 //	@Summary		Pod WebSocket 终端

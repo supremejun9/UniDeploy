@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -200,8 +201,12 @@ func (s *ApplicationService) DriftAttribution(ctx context.Context, environment, 
 		return nil, err
 	}
 	// 归属校验（P0 越权封堵）：归因结果含工作负载 managedFields 信息，
-	// 非应用成员不得探测他人应用的漂移来源
-	if app != nil && s.memberGate != nil {
+	// 非应用成员不得探测他人应用的漂移来源；未登记在平台的集群工作负载（app == nil）仅允许 admin 查看
+	if app == nil {
+		if !isAdmin {
+			return nil, errx.Forbidden("非平台登记应用的漂移归因仅管理员可查看")
+		}
+	} else if s.memberGate != nil {
 		if err := s.memberGate.RequireVisible(ctx, app.ID, userID, isAdmin); err != nil {
 			return nil, err
 		}
@@ -226,6 +231,9 @@ func (s *ApplicationService) resolveDriftAttributionTarget(ctx context.Context, 
 	}
 	env, err := s.envs.FindByName(ctx, environment)
 	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, nil, errx.NotFound("目标环境不存在")
+		}
 		return nil, nil, err
 	}
 	if env == nil {

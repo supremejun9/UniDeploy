@@ -173,9 +173,9 @@ func (s *AuthService) RevokeCurrentToken(ctx context.Context, token string) erro
 }
 
 // RefreshSession 会话续期（jti 轮换）：校验用户当前有效后签发新 JWT，
-// 旧 jti 立即进入吊销名单——旧凭据续期后不可再用（防「续期即无限展期」）。
+// 旧 jti 立即进入吊销名单直至其剩余有效期结束——旧凭据续期后不可再用（防「续期即无限展期」）。
 // 先吊销后签发：新凭据未签发时宁可要求重新登录，也不留下双活会话
-func (s *AuthService) RefreshSession(ctx context.Context, userID, jti string) (string, error) {
+func (s *AuthService) RefreshSession(ctx context.Context, userID, jti string, expiresIn ...time.Duration) (string, error) {
 	if userID == "" {
 		return "", errx.Unauthorized("缺少认证凭证")
 	}
@@ -190,7 +190,14 @@ func (s *AuthService) RefreshSession(ctx context.Context, userID, jti string) (s
 		if jti == "" {
 			return "", errx.Unauthorized("会话标识缺失，请重新登录")
 		}
-		if err := s.sessions.Revoke(ctx, jti, middleware.RevokedSessionTTL); err != nil {
+		ttl := middleware.RevokedSessionTTL
+		if s.cfg != nil && s.cfg.JWT.TTL > ttl {
+			ttl = s.cfg.JWT.TTL
+		}
+		if len(expiresIn) > 0 && expiresIn[0] > 0 {
+			ttl = expiresIn[0]
+		}
+		if err := s.sessions.Revoke(ctx, jti, ttl); err != nil {
 			return "", errx.ServiceUnavailableDetail("会话续期失败，请稍后重试", err)
 		}
 	}
@@ -655,6 +662,31 @@ func (s *AuthService) UnbindOAuthIdentity(ctx context.Context, userID, operator 
 	issuer := s.cfg.OAuth2.EffectiveIssuer()
 	if issuer == "" {
 		return nil, errx.ServiceUnavailable("OAuth2 issuer 未配置，无法解绑 SSO 身份")
+	}
+	user, err := s.users.FindByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errx.NotFound("用户不存在")
+		}
+		return nil, err
+	}
+	// 权限天花板：目标是 admin 账号时仅允许 admin 操作者解绑 SSO（防非 admin 踢掉管理员会话或阻断其 SSO 登录）
+	targetRoles, terr := effectiveRolesOf(ctx, s.roles, user.ID, user.Role)
+	if terr != nil {
+		return nil, errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", terr)
+	}
+	if rolesContain(targetRoles, model.RoleAdmin) {
+		op, ferr := s.users.FindByUsername(ctx, operator)
+		if ferr != nil {
+			return nil, errx.Forbidden("仅 admin 可以解绑 admin 账号的 SSO 身份")
+		}
+		opRoles, oerr := effectiveRolesOf(ctx, s.roles, op.ID, op.Role)
+		if oerr != nil {
+			return nil, errx.ServiceUnavailableDetail("角色信息查询失败，请稍后重试", oerr)
+		}
+		if !rolesContain(opRoles, model.RoleAdmin) {
+			return nil, errx.Forbidden("仅 admin 可以解绑 admin 账号的 SSO 身份")
+		}
 	}
 	ident, err := s.users.FindIdentityByUser(ctx, userID, issuer)
 	if err != nil {

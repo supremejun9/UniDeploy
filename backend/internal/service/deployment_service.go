@@ -63,6 +63,8 @@ type DeploymentService struct {
 	// statusCache 部署状态页 ArgoCD 双调缓存（spec 3.2）：详情页高频刷新
 	// 不再每次实时打 ArgoCD；record/环境加载不缓存
 	statusCache *argoStatusCache
+	// prodOpsEnabled 生产环境 Pod 日志/事件读取全局开关（默认禁用，与 PodService 同口径）
+	prodOpsEnabled bool
 }
 
 func NewDeploymentService(
@@ -129,6 +131,9 @@ func (s *DeploymentService) envBinding(ctx context.Context, app *model.Applicati
 // 部署/回滚发起需经显式权限判定；未装配时生产环境对自定义角色 fail-closed
 // （内置 admin/ops/developer 语义不依赖本装配，行为不变）
 func (s *DeploymentService) SetPermissionService(p *PermissionService) { s.perms = p }
+
+// SetProdOpsEnabled 装配生产环境 Pod 日志/事件全局开关（与 PodService 同口径，默认禁用）
+func (s *DeploymentService) SetProdOpsEnabled(enabled bool) { s.prodOpsEnabled = enabled }
 
 // SetEvents 注入平台事件发布器（R27，可选）：注入后部署生命周期事件写入
 // platform_events（通知/Webhook/SSE 订阅者消费）；未注入时跳过（部分测试场景）

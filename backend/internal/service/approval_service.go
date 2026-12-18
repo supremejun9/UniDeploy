@@ -69,9 +69,33 @@ func (s *ApprovalService) GetApproval(ctx context.Context, deploymentID string) 
 	return approval, nil
 }
 
-// IsPendingApprover 用户名或角色是否在该部署待处理审批单的审批人名单中
+// approvalMatchesActor 判断用户（用户名或任一有效角色）是否被指派到该审批单，或曾裁决过该审批单
+func approvalMatchesActor(approval *model.DeploymentApproval, username string, roles []string) bool {
+	if approval == nil {
+		return false
+	}
+	if username != "" {
+		if approval.Approvers.Contains(username) {
+			return true
+		}
+		if approval.ApprovedBy != nil && *approval.ApprovedBy == username {
+			return true
+		}
+		if approval.RejectedBy != nil && *approval.RejectedBy == username {
+			return true
+		}
+	}
+	for _, r := range roles {
+		if r != "" && approval.Approvers.Contains(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPendingApprover 用户名或任一有效角色是否在该部署待处理审批单的审批人名单中
 // （与审批事务 authorizeDeploymentDecision 同口径；已处理或无审批单返回 false）
-func (s *ApprovalService) IsPendingApprover(ctx context.Context, deploymentID, username, role string) (bool, error) {
+func (s *ApprovalService) IsPendingApprover(ctx context.Context, deploymentID, username string, roles ...string) (bool, error) {
 	approval, err := s.approvals.FindByDeploymentID(ctx, deploymentID)
 	if err != nil {
 		if errors.Is(err, model.ErrApprovalNotFound) {
@@ -82,8 +106,28 @@ func (s *ApprovalService) IsPendingApprover(ctx context.Context, deploymentID, u
 	if approval.Status != model.ApprovalStatusPending {
 		return false, nil
 	}
-	return (username != "" && approval.Approvers.Contains(username)) ||
-		(role != "" && approval.Approvers.Contains(role)), nil
+	if username != "" && approval.Approvers.Contains(username) {
+		return true, nil
+	}
+	for _, r := range roles {
+		if r != "" && approval.Approvers.Contains(r) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CanViewApproval 判断非应用成员是否可只读查看该部署的审批单（含历史已审批/已拒绝/已过期记录）：
+// 曾被指派在审批人名单中（按用户名或有效角色并集）或曾实际批准/拒绝者均可回看
+func (s *ApprovalService) CanViewApproval(ctx context.Context, deploymentID, username string, roles []string) (bool, error) {
+	approval, err := s.approvals.FindByDeploymentID(ctx, deploymentID)
+	if err != nil {
+		if errors.Is(err, model.ErrApprovalNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return approvalMatchesActor(approval, username, roles), nil
 }
 
 // Approve 审批通过：

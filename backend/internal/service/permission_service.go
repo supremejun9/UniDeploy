@@ -146,6 +146,11 @@ func (s *RoleService) SetUserRoles(ctx context.Context, userID string, roleNames
 	return roles, err
 }
 
+// PermissionsForRoles 解析一组角色名的权限并集（供 UserHandler 权限天花板校验）
+func (s *RoleService) PermissionsForRoles(ctx context.Context, roleNames []string) ([]string, error) {
+	return s.roles.PermissionsForRoles(ctx, roleNames)
+}
+
 // UserRoles 返回用户的有效角色名列表：优先显式分配，否则回退内置主角色
 func (s *RoleService) UserRoles(ctx context.Context, userID string, fallbackRole string) []string {
 	roles, err := s.roles.UserRoles(ctx, userID)
