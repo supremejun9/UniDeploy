@@ -67,3 +67,8 @@ patches:
           name: data
           persistentVolumeClaim:
             claimName: unideploy-redis-data
+      # RWO 单卷 + 滚动更新会因 Multi-Attach 跨节点卡死，必须先杀后起
+      - op: add
+        path: /spec/strategy
+        value:
+          type: Recreate
