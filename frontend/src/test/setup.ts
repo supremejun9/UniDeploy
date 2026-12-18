@@ -36,6 +36,19 @@ Object.defineProperty(window, 'ResizeObserver', {
   value: ResizeObserverStub,
 })
 
+// 禁止测试发起真实网络请求：jsdom 默认页面 URL 是 http://localhost:3000/，
+// 若本机恰好跑着真实后端，未 mock 的 API 调用会拿到真实响应（如 401），
+// 触发响应拦截器 logout() 污染 authStore，导致权限类断言随机失败。
+// 拦掉 open() 让未 mock 调用立即抛错，与「后端未启动」的干净环境行为一致。
+// axios 会把同步抛错包装为 rejected promise（网络错误语义，无 response），不会误触 401 逻辑。
+XMLHttpRequest.prototype.open = function blockedOpen(
+  _method: string,
+  _url: string | URL,
+  ..._rest: unknown[]
+): void {
+  throw new Error(`测试环境禁止真实网络请求（请 mock API）：${_method} ${_url}`)
+}
+
 afterEach(() => {
   cleanup()
   sessionStorage.clear()
