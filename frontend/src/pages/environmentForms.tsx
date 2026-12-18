@@ -1,0 +1,558 @@
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { Button, Divider, Form, Input, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd'
+import { createEnvironment, updateEnvironment } from '../api/environments'
+import { listRoles } from '../api/settings'
+import { listUsers } from '../api/users'
+import { extractErrorMessage } from '../api/client'
+import { PERM, hasPerm } from '../auth/permissions'
+import { useAuthStore } from '../stores/authStore'
+import type { ApprovalStepConfig, Environment } from '../types/environment'
+
+interface ApprovalFormValues {
+  require_approval: boolean
+  rollback_require_approval: boolean
+  default_approvers?: string[]
+  // 审批模式：single 单级（default_approvers）| chain 多级审批链（R22）
+  approval_mode?: 'single' | 'chain'
+  approval_steps_config?: ApprovalStepConfig[]
+}
+
+/** 表单值 → 后端审批链配置：链模式时按索引生成 order；单级模式返回空数组清空链 */
+function normalizeApprovalChain(values: ApprovalFormValues): ApprovalStepConfig[] | undefined {
+  if (values.approval_mode !== 'chain') return []
+  const steps = values.approval_steps_config ?? []
+  if (steps.length === 0) return undefined
+  return steps.map((step, index) => ({
+    order: index + 1,
+    mode: step.mode === 'all' ? 'all' : 'any',
+    roles: step.roles ?? [],
+    userIds: step.userIds ?? [],
+  }))
+}
+
+/** 环境数据 → 表单初始值：有链配置时默认选中链模式 */
+function approvalFormDefaults(env: {
+  require_approval: boolean
+  rollback_require_approval: boolean
+  default_approvers?: string[] | null
+  approval_steps_config?: ApprovalStepConfig[] | null
+}): ApprovalFormValues {
+  const chain = env.approval_steps_config ?? []
+  return {
+    require_approval: env.require_approval,
+    rollback_require_approval: env.rollback_require_approval,
+    default_approvers: env.default_approvers ?? [],
+    approval_mode: chain.length > 0 ? 'chain' : 'single',
+    approval_steps_config: chain,
+  }
+}
+
+/** 审批人/角色下拉选项：按用户名+邮箱搜索选人、下拉选角色（值仍为用户名/角色名，与后端 JSON 结构兼容）。
+ *  users:view / settings:view 权限缺失时返回空选项，表单回退为手输 tags。 */
+function useApproverOptions() {
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canListUsers = hasPerm(user, permissions, PERM.UsersView)
+  const canListRoles = hasPerm(user, permissions, PERM.SettingsView)
+  const usersQuery = useQuery({
+    queryKey: ['users'],
+    queryFn: () => listUsers(),
+    enabled: canListUsers,
+    retry: false,
+  })
+  const rolesQuery = useQuery({
+    queryKey: ['roles'],
+    queryFn: listRoles,
+    enabled: canListRoles,
+    retry: false,
+  })
+  const userOptions = (usersQuery.data ?? []).map((u) => ({
+    value: u.username,
+    label: `${u.username}${u.email ? `（${u.email}）` : ''}`,
+  }))
+  const roleOptions = (rolesQuery.data ?? []).map((r) => ({
+    value: r.name,
+    label: `${r.name}${r.is_system ? '' : '（自定义）'}`,
+  }))
+  return { userOptions, roleOptions, canListUsers, canListRoles }
+}
+
+/** 单步审批链编辑行：模式 + 角色/指名审批人（order 由索引生成） */
+function ApprovalChainFields() {
+  const form = Form.useFormInstance()
+  const { userOptions, roleOptions, canListUsers, canListRoles } = useApproverOptions()
+  return (
+    <Form.Item
+      label="审批链"
+      style={{ marginBottom: 0 }}
+      required
+      extra="按顺序逐级审批：any 模式一人通过即进下一步，all 模式全员通过才进下一步；任一步拒绝即整体终止"
+    >
+      <Form.List name="approval_steps_config">
+        {(fields, { add, remove, move }) => (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {fields.map((field, index) => (
+              <Space.Compact
+                key={field.key}
+                block
+                style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}
+              >
+                <Tag color="purple" style={{ marginTop: 5 }}>
+                  第 {index + 1} 步
+                </Tag>
+                <Form.Item
+                  name={[field.name, 'mode']}
+                  initialValue="any"
+                  noStyle
+                  rules={[{ required: true, message: '选择模式' }]}
+                >
+                  <Select
+                    style={{ width: 130 }}
+                    options={[
+                      { value: 'any', label: '任一人通过' },
+                      { value: 'all', label: '全员通过' },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name={[field.name, 'roles']}
+                  noStyle
+                  rules={[
+                    ({ getFieldValue }) => ({
+                      validator: () => {
+                        const step = (getFieldValue('approval_steps_config') ?? [])[index]
+                        const hasMember =
+                          (step?.roles?.length ?? 0) > 0 || (step?.userIds?.length ?? 0) > 0
+                        return hasMember
+                          ? Promise.resolve()
+                          : Promise.reject(new Error('每步至少一个角色或审批人'))
+                      },
+                    }),
+                  ]}
+                >
+                  <Select
+                    mode="tags"
+                    style={{ minWidth: 120, flex: 1 }}
+                    placeholder={canListRoles ? '选择审批角色' : '审批角色，如 admin / ops'}
+                    options={canListRoles ? roleOptions : undefined}
+                    open={canListRoles ? undefined : false}
+                    showSearch
+                    optionFilterProp="label"
+                    suffixIcon={canListRoles ? undefined : null}
+                    tokenSeparators={[',']}
+                  />
+                </Form.Item>
+                <Form.Item name={[field.name, 'userIds']} noStyle>
+                  <Select
+                    mode="tags"
+                    style={{ minWidth: 120, flex: 1 }}
+                    placeholder={canListUsers ? '按用户名/邮箱搜索选人' : '指名审批人（用户名）'}
+                    options={canListUsers ? userOptions : undefined}
+                    open={canListUsers ? undefined : false}
+                    showSearch
+                    optionFilterProp="label"
+                    suffixIcon={canListUsers ? undefined : null}
+                    tokenSeparators={[',']}
+                  />
+                </Form.Item>
+                <Button
+                  icon={<DeleteOutlined />}
+                  disabled={fields.length <= 1}
+                  onClick={() => remove(field.name)}
+                />
+                <Button disabled={index === 0} onClick={() => move(index, index - 1)}>
+                  ↑
+                </Button>
+              </Space.Compact>
+            ))}
+            <Button
+              type="dashed"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                const steps: ApprovalStepConfig[] =
+                  form.getFieldValue('approval_steps_config') ?? []
+                add({
+                  mode: 'any',
+                  roles: [],
+                  userIds: [],
+                  order: steps.length + 1,
+                })
+              }}
+              style={{ width: '100%' }}
+            >
+              添加审批步骤
+            </Button>
+          </div>
+        )}
+      </Form.List>
+    </Form.Item>
+  )
+}
+
+/** 单级审批人：下拉选用户（含邮箱搜索），保留手输内置角色（admin/developer/ops）的能力 */
+function DefaultApproversField() {
+  const { userOptions, canListUsers } = useApproverOptions()
+  return (
+    <Form.Item
+      name="default_approvers"
+      label="默认审批人（用户名）"
+      rules={[{ required: true, message: '开启审批后必须配置审批人' }]}
+      extra={
+        canListUsers
+          ? '下拉按用户名或邮箱搜索选人；也可手输内置角色 admin/developer/ops'
+          : '输入用户名后回车，可添加多个；也可填内置角色 admin/developer/ops（须为已存在用户，否则保存被拒绝）'
+      }
+    >
+      <Select
+        mode="tags"
+        placeholder={canListUsers ? '按用户名或邮箱搜索选人' : '如 zhangsan'}
+        options={canListUsers ? userOptions : undefined}
+        open={canListUsers ? undefined : false}
+        showSearch
+        optionFilterProp="label"
+        suffixIcon={canListUsers ? undefined : null}
+      />
+    </Form.Item>
+  )
+}
+
+function ApprovalFields({ requireApproval }: { requireApproval: boolean }) {
+  const form = Form.useFormInstance()
+  const approvalMode = Form.useWatch('approval_mode', form) ?? 'single'
+  const rollbackRequireApproval = Form.useWatch('rollback_require_approval', form) ?? false
+  return (
+    <>
+      <Form.Item
+        name="require_approval"
+        label="部署审批"
+        valuePropName="checked"
+        extra="开启后该环境的部署需先经审批人批准（developer 也可发起申请）"
+      >
+        <Switch />
+      </Form.Item>
+      <Form.Item
+        name="rollback_require_approval"
+        label="回滚审批"
+        valuePropName="checked"
+        extra="默认关闭以保证故障恢复速度；开启后回滚也需审批（与部署审批独立，共用下方审批人）"
+      >
+        <Switch aria-label="回滚审批" />
+      </Form.Item>
+      {(requireApproval || rollbackRequireApproval) && (
+        <>
+          <Form.Item name="approval_mode" label="审批模式" initialValue="single">
+            <Radio.Group
+              options={[
+                { value: 'single', label: '单级审批' },
+                { value: 'chain', label: '多级审批链' },
+              ]}
+              optionType="button"
+              buttonStyle="solid"
+            />
+          </Form.Item>
+          {approvalMode === 'chain' ? (
+            <ApprovalChainFields />
+          ) : (
+            <DefaultApproversField />
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
+const PRODUCTION_SWITCH_EXTRA =
+  '生产环境启用二次确认、developer 部署/回滚限制与 Pod 运维管控，以此开关为准（不依赖环境名称）'
+
+function ProductionField() {
+  return (
+    <Form.Item
+      name="is_production"
+      label="生产环境"
+      valuePropName="checked"
+      extra={PRODUCTION_SWITCH_EXTRA}
+    >
+      <Switch aria-label="生产环境" />
+    </Form.Item>
+  )
+}
+
+interface CreateEnvironmentFormValues extends ApprovalFormValues {
+  name: string
+  k8s_cluster_url: string
+  kubeconfig: string
+  argocd_url: string
+  argocd_token: string
+  is_active: boolean
+  is_production: boolean
+}
+
+export function CreateEnvironmentModal({
+  open,
+  onClose,
+  onSuccess,
+}: {
+  open: boolean
+  onClose: () => void
+  onSuccess: () => void | Promise<void>
+}) {
+  const [form] = Form.useForm<CreateEnvironmentFormValues>()
+  const requireApproval = Form.useWatch('require_approval', form) ?? false
+
+  const createMutation = useMutation({
+    mutationFn: (values: CreateEnvironmentFormValues) =>
+      createEnvironment({
+        ...values,
+        approval_steps_config: normalizeApprovalChain(values),
+      }),
+    onSuccess: async () => {
+      message.success('环境创建成功，密钥已加密存储')
+      await onSuccess()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  return (
+    <Modal
+      title="新建环境"
+      open={open}
+      onCancel={onClose}
+      onOk={async () => {
+        const values = await form.validateFields()
+        createMutation.mutate(values)
+      }}
+      confirmLoading={createMutation.isPending}
+      okText="创建"
+      cancelText="取消"
+      destroyOnHidden
+      width={640}
+    >
+      <Form
+        form={form}
+        layout="vertical"
+        autoComplete="off"
+        initialValues={{
+          is_active: true,
+          is_production: false,
+          require_approval: false,
+          rollback_require_approval: false,
+          default_approvers: [],
+        }}
+        onValuesChange={(changed: Partial<CreateEnvironmentFormValues>) => {
+          // 名称含 prod 时预填生产开关；用户手动拨过开关后不再覆盖
+          if (changed.name !== undefined && !form.isFieldTouched('is_production')) {
+            form.setFieldValue('is_production', changed.name.toLowerCase().includes('prod'))
+          }
+        }}
+        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
+      >
+        <Divider plain orientation="left">
+          集群连接
+        </Divider>
+        <Form.Item
+          name="name"
+          label="环境名称"
+          rules={[
+            { required: true, message: '环境名称不能为空' },
+            {
+              pattern: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
+              message: '仅支持小写字母、数字与中划线（如 dev/test/staging/prod）',
+            },
+          ]}
+        >
+          <Input placeholder="dev / test / staging / prod" />
+        </Form.Item>
+        <ProductionField />
+        <Form.Item
+          name="k8s_cluster_url"
+          label="K8s 集群地址"
+          rules={[
+            { required: true, message: 'K8s 集群地址不能为空' },
+            {
+              pattern: /^https?:\/\//,
+              message: '必须以 http:// 或 https:// 开头',
+            },
+          ]}
+        >
+          <Input placeholder="https://k8s-dev.example.com:6443" />
+        </Form.Item>
+        <Form.Item
+          name="kubeconfig"
+          label="kubeconfig（base64 或直接粘贴 YAML）"
+          rules={[{ required: true, message: 'kubeconfig 不能为空' }]}
+          extra="将以 AES-256-GCM 加密存储，不会在任何接口中回显"
+        >
+          <Input.TextArea rows={5} placeholder="base64 编码的 kubeconfig 内容" />
+        </Form.Item>
+        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+          <Switch />
+        </Form.Item>
+        <Divider plain orientation="left">
+          ArgoCD
+        </Divider>
+        <Form.Item
+          name="argocd_url"
+          label="ArgoCD 地址"
+          rules={[
+            { required: true, message: 'ArgoCD 地址不能为空' },
+            { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
+          ]}
+        >
+          <Input placeholder="https://argocd-dev.example.com" />
+        </Form.Item>
+        <Form.Item
+          name="argocd_token"
+          label="ArgoCD API Token"
+          rules={[{ required: true, message: 'ArgoCD Token 不能为空' }]}
+        >
+          <Input.TextArea rows={2} placeholder="ArgoCD 项目/账户 Token" />
+        </Form.Item>
+        <Divider plain orientation="left">
+          审批策略
+        </Divider>
+        <ApprovalFields requireApproval={requireApproval} />
+      </Form>
+    </Modal>
+  )
+}
+
+interface EditEnvironmentFormValues extends ApprovalFormValues {
+  name: string
+  k8s_cluster_url: string
+  kubeconfig?: string
+  argocd_url: string
+  argocd_token?: string
+  is_active: boolean
+  is_production: boolean
+}
+
+export function EditEnvironmentModal({
+  env,
+  onClose,
+  onSuccess,
+}: {
+  env: Environment | null
+  onClose: () => void
+  onSuccess: () => void | Promise<void>
+}) {
+  const [form] = Form.useForm<EditEnvironmentFormValues>()
+  const requireApproval = Form.useWatch('require_approval', form) ?? false
+
+  const updateMutation = useMutation({
+    mutationFn: (values: EditEnvironmentFormValues) =>
+      updateEnvironment(env!.id, {
+        name: values.name,
+        k8s_cluster_url: values.k8s_cluster_url,
+        kubeconfig: values.kubeconfig?.trim() ? values.kubeconfig.trim() : undefined,
+        argocd_url: values.argocd_url,
+        argocd_token: values.argocd_token?.trim() ? values.argocd_token.trim() : undefined,
+        is_active: values.is_active,
+        is_production: values.is_production,
+        require_approval: values.require_approval,
+        rollback_require_approval: values.rollback_require_approval,
+        default_approvers: values.default_approvers ?? [],
+        approval_steps_config: normalizeApprovalChain(values),
+      }),
+    onSuccess: async () => {
+      message.success('环境已更新')
+      await onSuccess()
+    },
+    onError: (error) => message.error(extractErrorMessage(error)),
+  })
+
+  return (
+    <Modal
+      title={`编辑环境 - ${env?.name ?? ''}`}
+      open={!!env}
+      onCancel={onClose}
+      onOk={async () => {
+        const values = await form.validateFields()
+        updateMutation.mutate(values)
+      }}
+      confirmLoading={updateMutation.isPending}
+      okText="保存"
+      cancelText="取消"
+      destroyOnHidden
+      width={640}
+    >
+      <Form
+        form={form}
+        layout="vertical"
+        autoComplete="off"
+        initialValues={
+          env
+            ? {
+                name: env.name,
+                k8s_cluster_url: env.k8s_cluster_url,
+                argocd_url: env.argocd_url,
+                is_active: env.is_active,
+                is_production: env.is_production,
+                ...approvalFormDefaults(env),
+              }
+            : undefined
+        }
+        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
+      >
+        <Divider plain orientation="left">
+          集群连接
+        </Divider>
+        <Form.Item
+          name="name"
+          label="环境名称"
+          rules={[{ required: true, message: '环境名称不能为空' }]}
+        >
+          <Input disabled />
+        </Form.Item>
+        <ProductionField />
+        <Form.Item
+          name="k8s_cluster_url"
+          label="K8s 集群地址"
+          rules={[
+            { required: true, message: 'K8s 集群地址不能为空' },
+            { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
+          ]}
+        >
+          <Input placeholder="https://k8s-dev.example.com:6443" />
+        </Form.Item>
+        <Form.Item
+          name="kubeconfig"
+          label="kubeconfig"
+          extra="留空则不修改，填写新值将覆盖旧值（支持 base64 或直接粘贴 YAML，加密存储）"
+        >
+          <Input.TextArea
+            rows={5}
+            placeholder="已配置，留空则不修改；填写新值请粘贴 base64 或 YAML"
+          />
+        </Form.Item>
+        <Form.Item name="is_active" label="启用环境" valuePropName="checked">
+          <Switch />
+        </Form.Item>
+        <Divider plain orientation="left">
+          ArgoCD
+        </Divider>
+        <Form.Item
+          name="argocd_url"
+          label="ArgoCD 地址"
+          rules={[
+            { required: true, message: 'ArgoCD 地址不能为空' },
+            { pattern: /^https?:\/\//, message: '必须以 http:// 或 https:// 开头' },
+          ]}
+        >
+          <Input placeholder="https://argocd-dev.example.com" />
+        </Form.Item>
+        <Form.Item
+          name="argocd_token"
+          label="ArgoCD API Token"
+          extra="留空则不修改，填写新值将覆盖旧值（加密存储）"
+        >
+          <Input.TextArea rows={2} placeholder="已配置，留空则不修改；粘贴新 Token 将覆盖旧值" />
+        </Form.Item>
+        <Divider plain orientation="left">
+          审批策略
+        </Divider>
+        <ApprovalFields requireApproval={requireApproval} />
+      </Form>
+    </Modal>
+  )
+}
