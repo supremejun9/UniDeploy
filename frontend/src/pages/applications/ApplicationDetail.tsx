@@ -6,6 +6,7 @@ import GitOpsHealthBanner from './GitOpsHealthBanner'
 import GitOpsSourceCard from './GitOpsSourceCard'
 import BuildConfigPanel from './BuildConfigPanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
+import OnboardEnvironmentModal from './OnboardEnvironmentModal'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
@@ -27,6 +28,7 @@ import GlassCard from '../../components/ui/GlassCard'
 import { colors } from '../../theme/tokens'
 import type { Application } from '../../types/application'
 import type { ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
+import type { Environment } from '../../types/environment'
 import {
   extractExpectedImageTag,
   resolveEnvironmentBinding,
@@ -48,8 +50,10 @@ export default function ApplicationDetailPage() {
   // 部署配置面板的未保存草稿标记：切环境/切 tab 会卸载面板，先确认避免静默丢失
   const [deployDraftDirty, setDeployDraftDirty] = useState(false)
   const [buildDraftDirty, setBuildDraftDirty] = useState(false)
-  // S3 预接入环境：允许在首次发布到新环境前主动切入该环境配置构建/部署参数（打破鸡生蛋死锁）
+  // 已接入环境本地兜底（显式接入成功后在 appQuery 回刷完成前立即稳定展示新 tab）
   const [extraEnvIds, setExtraEnvIds] = useState<string[]>([])
+  // 环境接入弹窗目标环境：先做集群同名存量负载探测，再决定初始化接入或引导走接管工作台
+  const [onboardTargetEnv, setOnboardTargetEnv] = useState<Environment | null>(null)
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白
@@ -463,41 +467,42 @@ export default function ApplicationDetailPage() {
                 })}
               </div>
             )}
-            {availableEnvsToAdd.length > 0 && (
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: availableEnvsToAdd.map((env) => ({
-                    key: env.id,
-                    label: (
-                      <Space size={6}>
-                        <span>{env.name}</span>
-                        {env.is_production && (
-                          <span className="ud-env-seg-prod" style={{ fontSize: 11 }}>
-                            生产
-                          </span>
-                        )}
-                      </Space>
-                    ),
-                    onClick: () => {
-                      confirmDiscardDrafts(() => {
-                        setExtraEnvIds((prev) => (prev.includes(env.id) ? prev : [...prev, env.id]))
-                        updateParams(
-                          (p) => {
-                            p.set('env', env.id)
-                          },
-                          { replace: true },
-                        )
-                      })
-                    },
-                  })),
-                }}
-              >
-                <Button size="small" type="dashed" icon={<PlusOutlined />} data-testid="add-env-btn">
-                  接入环境
-                </Button>
-              </Dropdown>
-            )}
+            {availableEnvsToAdd.length > 0 &&
+              (takeoverActive ? (
+                <Tooltip title="当前环境正在接管中，请先完成毕业或回滚后再接入新环境">
+                  <Button size="small" type="dashed" icon={<PlusOutlined />} disabled data-testid="add-env-btn">
+                    接入环境
+                  </Button>
+                </Tooltip>
+              ) : (
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: availableEnvsToAdd.map((env) => ({
+                      key: env.id,
+                      label: (
+                        <Space size={6}>
+                          <span>{env.name}</span>
+                          {env.is_production && (
+                            <span className="ud-env-seg-prod" style={{ fontSize: 11 }}>
+                              生产
+                            </span>
+                          )}
+                        </Space>
+                      ),
+                      onClick: () => {
+                        confirmDiscardDrafts(() => {
+                          setOnboardTargetEnv(env)
+                        })
+                      },
+                    })),
+                  }}
+                >
+                  <Button size="small" type="dashed" icon={<PlusOutlined />} data-testid="add-env-btn">
+                    接入环境
+                  </Button>
+                </Dropdown>
+              ))}
           </div>
           <span className="ud-env-tabbar-hint">
             环境独立：环境概览 / 部署历史 / 构建配置 / 部署配置 / Pods / 流水线按环境隔离；成员管理为应用级共享
@@ -588,6 +593,32 @@ export default function ApplicationDetailPage() {
           </>
         )
       })()}
+      <OnboardEnvironmentModal
+        open={!!onboardTargetEnv}
+        app={app}
+        targetEnv={onboardTargetEnv}
+        canBind={hasPerm(user, storedPermissions, PERM.ApplicationsEdit)}
+        onClose={() => setOnboardTargetEnv(null)}
+        onBound={(envId) => {
+          setOnboardTargetEnv(null)
+          setExtraEnvIds((prev) => (prev.includes(envId) ? prev : [...prev, envId]))
+          updateParams(
+            (p) => {
+              p.set('env', envId)
+            },
+            { replace: true },
+          )
+        }}
+        onSwitchExistingEnv={(envId) => {
+          setExtraEnvIds((prev) => (prev.includes(envId) ? prev : [...prev, envId]))
+          updateParams(
+            (p) => {
+              p.set('env', envId)
+            },
+            { replace: true },
+          )
+        }}
+      />
     </div>
   )
 }

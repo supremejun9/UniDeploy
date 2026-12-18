@@ -198,3 +198,35 @@ export interface ApplicationRuntimeConfig {
   not_found: boolean
   error?: string
 }
+
+// 目标集群中已存在的同名 Deployment 摘要（环境接入预检返回）
+export interface ExistingWorkloadDeployment {
+  name: string
+  namespace: string
+  image: string
+  replicas: number
+  ready_replicas: number
+  already_managed: boolean
+}
+
+export type EnvironmentOnboardPreflightStatus =
+  | 'ready'
+  | 'already_bound'
+  | 'takeover_locked'
+  | 'existing_workload'
+
+export interface EnvironmentOnboardPreflight {
+  environment_id: string
+  environment_name: string
+  status: EnvironmentOnboardPreflightStatus
+  reason?: string
+  blocking_env_name?: string
+  existing_deployments?: ExistingWorkloadDeployment[]
+  namespaces?: string[]
+  suggested_namespace?: string
+}
+
+export interface BindEnvironmentPayload {
+  environment_id: string
+  namespace: string
+}

@@ -660,6 +660,9 @@ func TestDeploymentAdmissionPinsArgoIdentity(t *testing.T) {
 					(!tc.replacing && record.Target.ArgoCreateState != model.ArgoCreateAllowed) {
 					t.Errorf("unexpected admission snapshot: %+v", record)
 				}
+				// 受理阶段（首次创建分支）会执行一次只读 K8s Deployment 存量探测，
+				// 此处清零以断言「身份变化后的执行阶段零集群调用」
+				clusterRequests.Store(0)
 				keeper.seedDeployment(t, db, seed, "current", true)
 			}()
 			if tc.approval {
@@ -706,6 +709,24 @@ func TestDeploymentCreateConfirmation(t *testing.T) {
 			keeper.postStatus, keeper.losePostAck = tc.postStatus, tc.postStatus == 0
 			keeper.mu.Unlock()
 			seed := seedDeploymentFixture(t, db, model.DeploymentStatusSuccess, "admin", argo.URL, nil)
+			// 首次建 ArgoCD 应用前后有集群存量 Deployment 探测护栏：fixture 默认假 kubeconfig
+			// 会被 fail-closed 拦死，改指 404 空集群（探测=无同名存量，放行）
+			cluster := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(cluster.Close)
+			seedEnv := seed.Environment
+			if seedEnv == nil {
+				byID, err := repository.NewDeploymentRepository(db).FindByID(ctx, seed.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedEnv = byID.Environment
+			}
+			seedEnv.K8sKubeconfig = "apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: " + cluster.URL + "\ncontexts:\n- name: local\n  context: {cluster: local, user: fixture}\ncurrent-context: local\nusers:\n- name: fixture\n  user: {}\n"
+			if err := db.Save(seedEnv).Error; err != nil {
+				t.Fatal(err)
+			}
 			events := repository.NewPlatformEventRepository(db)
 			svc := newPollingTestService(t, db, events)
 			svc.SetPollingGate(func() bool { return false })

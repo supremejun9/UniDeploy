@@ -313,6 +313,9 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			// 构建配置按环境读写（镜像仓库/Dockerfile 按 应用×环境 隔离，回退应用级初始值）
 			apps.GET("/:id/build-config", perm.Require(model.PermApplicationsView), h.Application.GetBuildConfig)
 			apps.PUT("/:id/build-config", perm.Require(model.PermApplicationsEdit), h.Application.SaveBuildConfig)
+			// 接入新环境：前置探测（接管锁 + 目标集群同名存量负载检测）与显式 GitOps 初始化绑定
+			apps.GET("/:id/environments/:envId/preflight", perm.Require(model.PermApplicationsView), h.Application.PreflightEnvironmentOnboard)
+			apps.POST("/:id/environments", perm.Require(model.PermApplicationsEdit), h.Application.BindEnvironment)
 			apps.GET("/:id/images", perm.Require(model.PermApplicationsView), h.Application.ListImages)
 			// 接管应用毕业（归属转移）：owner/admin（handler 归属判定），编辑门槛
 			apps.POST("/:id/graduate", perm.Require(model.PermApplicationsEdit), h.Application.Graduate)

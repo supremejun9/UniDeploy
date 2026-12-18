@@ -49,6 +49,8 @@ var auditRoutes = map[string]struct {
 	"PUT /api/v1/applications/:id/deployment-config": {"application.update_deployment_config", "application"},
 	// 按环境构建配置：镜像仓库/Dockerfile 环境化写入，影响构建推送目标
 	"PUT /api/v1/applications/:id/build-config": {"application.update_build_config", "application"},
+	// 接入新环境：初始化该环境 values.yaml 并登记按环境 GitOps 绑定
+	"POST /api/v1/applications/:id/environments": {"application.bind_environment", "application"},
 	"POST /api/v1/users":                        {"user.invite", "user"},
 	"PUT /api/v1/users/:id/role":                {"user.update_role", "user"},
 	"PUT /api/v1/users/:id/roles":               {"user.update_roles", "user"},

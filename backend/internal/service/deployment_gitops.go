@@ -271,23 +271,37 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 		if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
 			return model.DeploymentTarget{}, err
 		}
-	} else if b := binding; b != nil {
-		switch {
-		case b.EnvironmentID == env.ID && b.EnvironmentID != "":
-			if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
-				return model.DeploymentTarget{}, err
-			}
-		case b.EnvironmentID == "" && b.ValuesPath == "apps/"+app.Name+"/values.yaml" && b.ArgoCDApplication == "" && b.Project == "":
-			if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, "", ""); err != nil {
-				return model.DeploymentTarget{}, err
-			}
-		default:
-			if app.GitRepo == "" {
-				return model.DeploymentTarget{}, errx.Conflict("目标环境没有部署模板，且应用未配置源码仓库")
-			}
-			// A history retry can carry the original template path; it must not select it in another environment.
-			if path != "" && path == b.ChartPath {
-				return model.DeploymentTarget{}, errx.Conflict("不能在其他环境使用原 GitOps 部署来源")
+	} else {
+		// 环境级绑定未命中（nil）时回落主绑定：运行时调用方传的是 envBinding 的结果，
+		// 主绑定在其他环境时这里为 nil，若整段跳过会同时架空「禁止静默回退」护栏
+		// 与 GitRepo/ChartPath 校验；老源码仓应用 app.GitOps 同为 nil，不受影响。
+		b := binding
+		if b == nil {
+			b = app.GitOps
+		}
+		if b != nil {
+			switch {
+			case b.EnvironmentID == env.ID && b.EnvironmentID != "":
+				if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, b.Project, b.ArgoCDApplication); err != nil {
+					return model.DeploymentTarget{}, err
+				}
+			case b.EnvironmentID == "" && b.ValuesPath == "apps/"+app.Name+"/values.yaml" && b.ArgoCDApplication == "" && b.Project == "":
+				if err := bind(b.RepoURL, b.Revision, b.ChartPath, b.ValuesPath, b.Namespace, "", ""); err != nil {
+					return model.DeploymentTarget{}, err
+				}
+			default:
+				// 已绑定其他环境的 GitOps 应用不再静默回退到源码仓（k8s/<env>），
+				// 避免跳过环境接入与存量探测、在无绑定行的情况下直接新建 ArgoCD 应用
+				if b.EnvironmentID != "" {
+					return model.DeploymentTarget{}, errx.Conflict(fmt.Sprintf("目标环境 %s 尚未接入 GitOps 部署配置，请先在应用详情页「接入环境」；若该环境集群已存在存量同名负载，请前往接管工作台反推收编", env.Name))
+				}
+				if app.GitRepo == "" {
+					return model.DeploymentTarget{}, errx.Conflict("目标环境没有部署模板，且应用未配置源码仓库")
+				}
+				// A history retry can carry the original template path; it must not select it in another environment.
+				if path != "" && path == b.ChartPath {
+					return model.DeploymentTarget{}, errx.Conflict("不能在其他环境使用原 GitOps 部署来源")
+				}
 			}
 		}
 	}
@@ -323,15 +337,35 @@ func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Applic
 }
 
 const (
-	deploymentAdmissionReadTimeout = 3 * time.Second
+	deploymentAdmissionReadTimeout = 5 * time.Second
 	deploymentCreateAnnotation     = "unideploy.io/created-by-deployment"
 )
+
+// rejectUnmanagedDeploymentBeforeCreate 首次创建 ArgoCD 应用前的集群存量防覆盖护栏：
+// 若目标命名空间已存在同名 Deployment，直接拒绝首次建应用，防止新建带 auto-sync 的
+// ArgoCD 应用绕过接管链路静默收编并覆盖存量工作负载。
+func (s *DeploymentService) rejectUnmanagedDeploymentBeforeCreate(ctx context.Context, app *model.Application, env *model.Environment, namespace string) error {
+	if app == nil || env == nil || strings.TrimSpace(env.K8sKubeconfig) == "" || strings.TrimSpace(namespace) == "" {
+		return nil
+	}
+	exists, err := k8s.CheckDeploymentExists(ctx, []byte(env.K8sKubeconfig), namespace, app.Name)
+	if err != nil {
+		return errx.ServiceUnavailableDetail("探测目标集群存量 Deployment 失败，已中止首次创建 ArgoCD 应用: ", err)
+	}
+	if exists {
+		return errx.Conflict(fmt.Sprintf("目标环境 %s 的命名空间 %s 已存在存量同名 Deployment（%s），请先前往接管工作台反推收编，避免直接部署覆盖现有工作负载", env.Name, namespace, app.Name))
+	}
+	return nil
+}
 
 func (s *DeploymentService) pinDeploymentTarget(ctx context.Context, app *model.Application, env *model.Environment, target *model.DeploymentTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, deploymentAdmissionReadTimeout)
 	defer cancel()
 	live, err := s.argo(env).GetApplicationInProject(ctx, target.Name, target.Project)
 	if errors.Is(err, argocd.ErrApplicationAbsent) && app.Takeover == nil {
+		if err := s.rejectUnmanagedDeploymentBeforeCreate(ctx, app, env, target.Namespace); err != nil {
+			return err
+		}
 		target.ArgoCreateState = model.ArgoCreateAllowed
 		return nil
 	}
@@ -380,6 +414,10 @@ func (s *DeploymentService) createDeploymentApplication(ctx context.Context, cli
 	}
 	if !errors.Is(err, argocd.ErrApplicationAbsent) {
 		return false, deploymentArgoWriteError(err)
+	}
+	// 执行前二次复核目标集群无存量同名 Deployment，关闭审批/排队期间的 TOCTOU 窗口
+	if err := s.rejectUnmanagedDeploymentBeforeCreate(ctx, app, env, target.Namespace); err != nil {
+		return false, err
 	}
 	// S5 纯 GitOps 单一真相源：新建 ArgoCD 应用前先把目标 image.tag 强一致提交到
 	// Git values.yaml，避免 ArgoCD 首次 auto-sync 拉到旧 tag；Git 提交失败直接中止

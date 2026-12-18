@@ -85,3 +85,33 @@ func (h *ApplicationHandler) SaveBuildConfig(c *gin.Context) {
 	}
 	response.OK(c, cfg)
 }
+
+func (h *ApplicationHandler) PreflightEnvironmentOnboard(c *gin.Context) {
+	if !h.requireVisible(c, c.Param("id")) {
+		return
+	}
+	res, err := h.svc.PreflightEnvironmentOnboard(c.Request.Context(), c.Param("id"), c.Param("envId"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+func (h *ApplicationHandler) BindEnvironment(c *gin.Context) {
+	if !h.requireManageable(c, c.Param("id")) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var in service.BindEnvironmentInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, errx.Validation("环境接入参数无效"))
+		return
+	}
+	binding, err := h.svc.BindEnvironment(c.Request.Context(), c.Param("id"), in, middleware.GetUser(c).Username)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, binding)
+}

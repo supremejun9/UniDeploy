@@ -321,7 +321,7 @@ func TestProdGateNonProductionCustomRoleUnchanged(t *testing.T) {
 	t.Cleanup(func() { db.Unscoped().Where("id = ?", app.ID).Delete(&model.Application{}) })
 	env := &model.Environment{
 		Name: fmt.Sprintf("nonprod-gate-env-%d-%d", fixtureSeq, time.Now().UnixNano()), K8sClusterURL: "https://k8s-ut.example.com:6443",
-		K8sKubeconfig: "fake-kubeconfig", ArgoCDURL: argo.URL,
+		K8sKubeconfig: newMockOnboardCluster(t, nil, nil), ArgoCDURL: argo.URL,
 		ArgoCDToken: "fake-token", RegistryURL: "registry.example.com/team",
 		IsActive: true, RequireApproval: true, DefaultApprovers: model.StringList{"np-approver"},
 		IsProduction: false,
