@@ -40,7 +40,7 @@ func createOutboxFixture(t *testing.T) string {
 	env := &model.Environment{
 		Name:          "outbox-it-env",
 		K8sClusterURL: "https://k8s-outbox.example.com:6443",
-		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		K8sKubeconfig: fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		ArgoCDURL:     "https://argocd-outbox.example.com",
 		ArgoCDToken:   "outbox-it-argocd-token",
 		RegistryURL:   "registry.example.com/team",

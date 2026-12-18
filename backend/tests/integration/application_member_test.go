@@ -3,6 +3,7 @@ package integration
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -208,7 +209,7 @@ func TestApplicationMemberDeployAndRollback(t *testing.T) {
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":            "member-rollback-env",
 		"k8s_cluster_url": "https://k8s-mrb.example.com:6443",
-		"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":      fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":      argocdSrv.URL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",
@@ -275,7 +276,7 @@ func TestApplicationMemberDeployOps(t *testing.T) {
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":            "member-ops-env",
 		"k8s_cluster_url": "https://k8s-mo.example.com:6443",
-		"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":      fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":      argocdSrv.URL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",
@@ -324,14 +325,19 @@ func TestApplicationMemberDeployOps(t *testing.T) {
 	}
 	// success 为终态：sync 被状态机拒绝（409）而非归属拦截（404），即归属放行
 	requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/deployments/"+deploymentID+"/sync", dev2Tok, nil), http.StatusConflict, 40901)
-	// resources/events/pod-logs 走真实集群（kubeconfig 不可达 5xx），非 404/403 即归属放行
+	// resources/events/pod-logs 走真实集群（夹具为空集群）：403 或归属拦截语义的
+	// 404（「不存在或无权访问」）才算归属拦截；pod-logs 对空集群返回的
+	// 「Pod 不属于该应用的 Deployment」404 说明已通过归属校验、进入集群侧校验
 	for _, path := range []string{
 		"/api/v1/deployments/" + deploymentID + "/resources",
 		"/api/v1/deployments/" + deploymentID + "/events",
 		"/api/v1/deployments/" + deploymentID + "/pod-logs?pod=pod-0",
 	} {
-		if w := doRequest(t, server, http.MethodGet, path, dev2Tok, nil); w.Code == http.StatusNotFound || w.Code == http.StatusForbidden {
-			t.Fatalf("成员调用 %s 不应被归属拦截，实际 %d", path, w.Code)
+		w := doRequest(t, server, http.MethodGet, path, dev2Tok, nil)
+		ownershipBlocked := w.Code == http.StatusForbidden ||
+			(w.Code == http.StatusNotFound && strings.Contains(w.Body.String(), "无权访问"))
+		if ownershipBlocked {
+			t.Fatalf("成员调用 %s 不应被归属拦截，实际 %d: %s", path, w.Code, w.Body.String())
 		}
 	}
 
@@ -358,7 +364,7 @@ func TestApplicationMemberApprovalFlow(t *testing.T) {
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":              "member-approval-env",
 		"k8s_cluster_url":   "https://k8s-ma.example.com:6443",
-		"kubeconfig":        fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":        fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":        argocdSrv.URL,
 		"argocd_token":      "fake-argo-token",
 		"registry_url":      "registry.example.com/team",

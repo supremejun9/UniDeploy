@@ -41,6 +41,15 @@ func startFakeArgoCD(t *testing.T) *httptest.Server {
 	return server
 }
 
+// startEmptyFakeK8s 起一个空集群 fake K8s API：首次部署防覆盖护栏
+// （DeploymentService.rejectUnmanagedDeploymentBeforeCreate）会真实读取环境
+// kubeconfig 探测存量 Deployment，不可达地址会让首部署 503；空集群返回 404
+// 即「无存量同名 Deployment」，护栏放行
+func startEmptyFakeK8s(t *testing.T) *fakeK8s {
+	t.Helper()
+	return startFakeK8sWithDeployments(t)
+}
+
 func fakeKubeconfig(serverURL string) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: Config

@@ -60,7 +60,7 @@ func createRaceFixture(t *testing.T, expiresAt time.Time) string {
 	env := &model.Environment{
 		Name:          fmt.Sprintf("%s-%d", raceEnvName, fixtureEnvSeq.Add(1)),
 		K8sClusterURL: "https://k8s-race.example.com:6443",
-		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		K8sKubeconfig: fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		ArgoCDURL:     "https://argocd-race.example.com",
 		ArgoCDToken:   "race-argocd-token",
 		RegistryURL:   "registry.example.com/team",

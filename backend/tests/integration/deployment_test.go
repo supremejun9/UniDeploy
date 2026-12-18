@@ -71,7 +71,7 @@ func createAppAndEnv(t *testing.T, server *gin.Engine, appName string, envName s
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":            envName,
 		"k8s_cluster_url": "https://k8s-" + envName + ".example.com:6443",
-		"kubeconfig":      fakeKubeconfig("https://unused.example.com"),
+		"kubeconfig":      fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		"argocd_url":      argocdURL,
 		"argocd_token":    "fake-argo-token",
 		"registry_url":    "registry.example.com/team",

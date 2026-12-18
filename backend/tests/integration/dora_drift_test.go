@@ -30,7 +30,7 @@ func TestDashboardDORA(t *testing.T) {
 	env := &model.Environment{
 		Name:          "dora-env",
 		K8sClusterURL: "https://k8s-dora.example.com:6443",
-		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		K8sKubeconfig: fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		ArgoCDURL:     "https://argocd-dora.example.com",
 		ArgoCDToken:   "dora-token",
 		RegistryURL:   "registry.example.com/team",
@@ -147,7 +147,7 @@ func TestDORAIncludesTakeoverItems(t *testing.T) {
 	env := &model.Environment{
 		Name:          "dora-takeover-env",
 		K8sClusterURL: "https://k8s-dora-takeover.example.com:6443",
-		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		K8sKubeconfig: fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		ArgoCDURL:     "https://argocd-dora-takeover.example.com",
 		ArgoCDToken:   "dora-token",
 		RegistryURL:   "registry.example.com/team",
@@ -291,7 +291,7 @@ func TestDashboardDrift(t *testing.T) {
 	env := &model.Environment{
 		Name:          "drift-env",
 		K8sClusterURL: clusterURL,
-		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		K8sKubeconfig: fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		ArgoCDURL:     fakeArgo.URL,
 		ArgoCDToken:   "drift-token",
 		RegistryURL:   "registry.example.com/team",
@@ -328,7 +328,7 @@ func TestDashboardDrift(t *testing.T) {
 	envB := &model.Environment{
 		Name:          "drift-env-b",
 		K8sClusterURL: clusterURL,
-		K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+		K8sKubeconfig: fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 		ArgoCDURL:     fakeArgo.URL,
 		ArgoCDToken:   "drift-token-b",
 		RegistryURL:   "registry.example.com/team",
@@ -382,7 +382,7 @@ func TestDashboardDriftSharedArgoCDInClusterAttribution(t *testing.T) {
 		return &model.Environment{
 			Name:          name,
 			K8sClusterURL: "https://unused-" + name + ".example.com:6443",
-			K8sKubeconfig: fakeKubeconfig("https://unused.example.com"),
+			K8sKubeconfig: fakeKubeconfig(startEmptyFakeK8s(t).server.URL),
 			ArgoCDURL:     fakeArgo.URL,
 			ArgoCDToken:   "tok",
 			RegistryURL:   "registry.example.com/team",
