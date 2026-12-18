@@ -27,6 +27,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { listApplicationOptions } from '../api/applications'
 import { extractErrorMessage } from '../api/client'
+import { listEnvironments } from '../api/environments'
 import { getApplicationPipeline, listPipelineRuns } from '../api/pipelines'
 import { isSSEHealthy } from '../api/sse'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -57,7 +58,7 @@ function shortenFailureSummary(text: string): string {
 }
 
 function BuildReference({ run }: { run: PipelineRun }) {
-  const provider = run.provider === 'native' ? 'Native' : run.provider === 'dag' ? 'DAG' : 'Jenkins'
+  const provider = run.provider === 'native' ? 'Native' : run.provider === 'dag' ? 'DAG 编排' : 'Jenkins'
   return (
     <span className="ud-build-reference">
       <Tag>{provider}</Tag>
@@ -86,6 +87,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const status = filters.get('status') || undefined
   const createdAfter = filters.get('created_after') || undefined
   const applicationId = filters.get('application_id') || undefined
+  const environmentId = filters.get('environment_id') || undefined
   const page = pageParam(filters, 'page', 1)
   const [reasonDetail, setReasonDetail] = useState<string | null>(null)
   // 失败原因可能很长：点击打开全文弹层，移动端也可读，并支持一键复制
@@ -107,21 +109,35 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
       status: undefined,
       created_after: undefined,
       application_id: undefined,
+      environment_id: undefined,
       page: undefined,
     })
-  const hasFilters = !!(status || createdAfter || applicationId)
+  const hasFilters = !!(status || createdAfter || applicationId || environmentId)
   const { data: apps } = useQuery({
     queryKey: ['applications-for-pipeline'],
     queryFn: listApplicationOptions,
   })
+  const { data: environments } = useQuery({
+    queryKey: ['environments'],
+    queryFn: () => listEnvironments(),
+    staleTime: 5 * 60_000,
+  })
+  const envNameById = useMemo(
+    () => new Map((environments ?? []).map((e) => [e.id, e.name])),
+    [environments],
+  )
+  const envOptions = (environments ?? []).map((e) => ({ label: e.name, value: e.id }))
+  if (environmentId && !envNameById.has(environmentId)) {
+    envOptions.push({ label: `未知环境 · ${environmentId.slice(0, 8)}`, value: environmentId })
+  }
   const appNameById = useMemo(() => new Map(apps?.map((app) => [app.id, app.name])), [apps])
   const appOptions = (apps ?? []).map((app) => ({ label: app.name, value: app.id }))
   if (applicationId && !appNameById.has(applicationId)) {
     appOptions.push({ label: `未知应用 · ${applicationId.slice(0, 8)}`, value: applicationId })
   }
   const pipeline = useQuery({
-    queryKey: ['pipeline', applicationId],
-    queryFn: () => getApplicationPipeline(applicationId!),
+    queryKey: ['pipeline', applicationId, environmentId ?? ''],
+    queryFn: () => getApplicationPipeline(applicationId!, environmentId),
     enabled: !!applicationId,
     retry: false,
   })
@@ -130,6 +146,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     status,
     created_after: createdAfter,
     application_id: applicationId,
+    environment_id: environmentId,
     page,
     page_size: pageSize,
   }
@@ -148,8 +165,17 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
     // 有 ID 但名称缺失：应用已被删除，给出可定位的短 ID，而不是笼统的「未知应用」
     return id ? `已删除应用 · ${id.slice(0, 8)}` : '未知应用'
   }
+  const getEnvNames = (run: PipelineRun): string[] => {
+    const ids: string[] = []
+    if (run.pipeline?.environment_id) ids.push(run.pipeline.environment_id)
+    for (const id of run.environment_ids ?? []) {
+      if (id && !ids.includes(id)) ids.push(id)
+    }
+    return ids.map((id) => envNameById.get(id) ?? id.slice(0, 8))
+  }
   const renderActions = (run: PipelineRun) => {
     const appId = run.pipeline?.application_id
+    const targetEnvId = run.pipeline?.environment_id || environmentId
     return (
       <div className="ud-build-actions">
         {run.provider === 'dag' ? (
@@ -188,6 +214,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
               const sp = new URLSearchParams({ application: appId })
               const tag = (run.parameters?.TAG || run.parameters?.IMAGE_TAG || '').trim()
               if (tag) sp.set('image', tag)
+              if (targetEnvId) sp.set('env', targetEnvId)
               navigate(`/deployments?${sp.toString()}`)
             }}
           >
@@ -226,7 +253,25 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
         </div>
       ),
     },
-    { title: '构建号', key: 'build', width: 135, render: (_, run) => <BuildReference run={run} /> },
+    {
+      title: '环境',
+      key: 'environment',
+      width: 110,
+      render: (_, run) => {
+        const names = getEnvNames(run)
+        if (names.length === 0) return <Typography.Text type="secondary">-</Typography.Text>
+        return (
+          <Space size={4} wrap>
+            {names.map((name) => (
+              <Tag key={name} color="blue" style={{ marginInlineEnd: 0 }}>
+                {name}
+              </Tag>
+            ))}
+          </Space>
+        )
+      },
+    },
+    { title: '构建号', key: 'build', width: 145, render: (_, run) => <BuildReference run={run} /> },
     { title: '状态', dataIndex: 'status', width: 92, render: renderStatus },
     {
       title: '触发时间',
@@ -284,6 +329,16 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
             value={applicationId}
             options={appOptions}
             onChange={(value) => update({ application_id: value, page: undefined })}
+          />
+          <Select
+            aria-label="环境"
+            showSearch
+            optionFilterProp="label"
+            allowClear
+            placeholder="全部环境"
+            value={environmentId}
+            options={envOptions}
+            onChange={(value) => update({ environment_id: value, page: undefined })}
           />
           <Select
             aria-label="构建状态"
@@ -346,8 +401,10 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                   onClick={() => {
                     const sp = new URLSearchParams()
                     const name = appNameById.get(applicationId)
+                    const resolvedEnvId = pipeline.data?.environment_id || environmentId
+                    sp.set('app_id', applicationId)
                     if (name) sp.set('app_name', name)
-                    if (pipeline.data?.environment_id) sp.set('env_id', pipeline.data.environment_id)
+                    if (resolvedEnvId) sp.set('env_id', resolvedEnvId)
                     const qs = sp.toString()
                     navigate(`/pipelines/dag/${pipeline.data!.id}/edit${qs ? `?${qs}` : ''}`)
                   }}
@@ -360,7 +417,12 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                 type="primary"
                 ghost
                 icon={<ArrowRightOutlined />}
-                onClick={() => navigate(`/applications/${applicationId}?tab=pipeline`)}
+                onClick={() => {
+                  const sp = new URLSearchParams({ tab: 'pipeline' })
+                  const resolvedEnvId = environmentId || pipeline.data?.environment_id
+                  if (resolvedEnvId) sp.set('env', resolvedEnvId)
+                  navigate(`/applications/${applicationId}?${sp.toString()}`)
+                }}
               >
                 前往应用流水线
               </Button>
@@ -419,6 +481,11 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
                     <div key={run.id} role="listitem" className="ud-build-card">
                       <div className="ud-deploy-title">
                         <strong>{getAppName(run)}</strong>
+                        {getEnvNames(run).map((name) => (
+                          <Tag key={name} color="blue" style={{ marginInlineEnd: 0 }}>
+                            {name}
+                          </Tag>
+                        ))}
                         {renderStatus(run.status)}
                       </div>
                       <BuildReference run={run} />

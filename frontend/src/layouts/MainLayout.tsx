@@ -25,7 +25,7 @@ import {
   LockOutlined,
   VerticalAlignTopOutlined,
 } from '@ant-design/icons'
-import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd'
+import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Space, Tag, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { useIsMobile } from '../theme/hooks'
@@ -230,12 +230,17 @@ function ControlPlaneStatus() {
   const cpu = data?.cpu_percent != null ? `${data.cpu_percent.toFixed(1)}%` : '—'
   const rss =
     data?.memory_rss_bytes != null ? `${(data.memory_rss_bytes / 1024 / 1024).toFixed(0)}M` : '—'
+  const statusLabel = query.data
+    ? '● 在线'
+    : query.isError
+      ? '● 离线'
+      : '● 连接中'
   return (
     <div className="ud-sider-cp" data-testid="sider-control-plane" title="平台后端进程资源（15s 采样）">
       <div className="ud-sider-cp-row">
         <span>控制面实例</span>
         <span className={`ud-sider-cp-state${query.data ? ' is-ok' : ''}`}>
-          {query.data ? '● 在线' : '● 离线'}
+          {statusLabel}
         </span>
       </div>
       <div className="ud-sider-cp-row">
@@ -398,10 +403,35 @@ export default function MainLayout() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const effectiveRoles =
+    user?.roles && user.roles.length > 0
+      ? user.roles
+      : user?.role
+        ? [user.role]
+        : []
   const userMenuItems: MenuProps['items'] = [
     {
       key: 'profile',
-      label: `${user?.username ?? ''}（${roleLabels[user?.role ?? 'developer'] ?? user?.role ?? ''}）`,
+      label: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <Typography.Text strong style={{ fontSize: 13 }}>
+            {user?.username ?? '未知用户'}
+          </Typography.Text>
+          {effectiveRoles.length > 0 && (
+            <Space size={4} wrap>
+              {effectiveRoles.map((r) => (
+                <Tag
+                  key={r}
+                  color={r === 'admin' ? 'gold' : r === 'ops' ? 'purple' : 'blue'}
+                  style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px' }}
+                >
+                  {roleLabels[r] ?? r}
+                </Tag>
+              ))}
+            </Space>
+          )}
+        </div>
+      ),
       disabled: true,
     },
     { type: 'divider' },
@@ -492,7 +522,9 @@ export default function MainLayout() {
           {menuBlock(collapsedView)}
           {/* 折叠控制贴在侧栏底部：靠近导航、位置固定，比顶栏图标更易发现 */}
           {!focusMode && <div className={`ud-sider-foot${collapsed ? ' is-collapsed' : ''}`}>
-            {can(menuCtx, PERM.DeploymentsView) && !collapsed && <ControlPlaneStatus />}
+            {(can(menuCtx, PERM.SettingsView) || can(menuCtx, PERM.EnvironmentsManage)) && !collapsed && (
+              <ControlPlaneStatus />
+            )}
             <Button
               type="text"
               data-testid="sider-toggle"
@@ -559,6 +591,45 @@ export default function MainLayout() {
                 <Typography.Text type="secondary">/</Typography.Text>
                 <Typography.Text strong data-testid="page-title">
                   构建详情
+                </Typography.Text>
+              </nav>
+            ) : isDeploymentDetailPath(location.pathname) ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/records?tab=deploys')}>
+                  发布记录
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title">
+                  部署详情
+                </Typography.Text>
+              </nav>
+            ) : location.pathname === '/takeover/preview' ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
+                  接管工作台
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title">
+                  反推结果预览
+                </Typography.Text>
+              </nav>
+            ) : location.pathname.startsWith('/takeover/tasks/') ? (
+              <nav
+                style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                aria-label="面包屑"
+              >
+                <Typography.Link style={{ fontSize: 14 }} onClick={() => navigate('/takeover')}>
+                  接管工作台
+                </Typography.Link>
+                <Typography.Text type="secondary">/</Typography.Text>
+                <Typography.Text strong data-testid="page-title">
+                  接管任务详情
                 </Typography.Text>
               </nav>
             ) : (

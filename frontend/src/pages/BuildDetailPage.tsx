@@ -262,12 +262,49 @@ export default function BuildDetailPage() {
           </GlassCard>
           <GlassCard title="关联部署" style={{ marginTop: 12 }}>
             {run?.environment_ids?.length ? (
-              <div style={{ fontSize: 12, color: ui.textSecondary }}>
-                本次构建关联 {run.environment_ids.length} 个环境，部署记录可在「发布记录 → 部署」查看。
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                <div style={{ fontSize: 12, color: ui.textSecondary }}>
+                  本次构建关联 {run.environment_ids.length} 个环境，可在部署记录中追踪发布进度。
+                </div>
+                <Button
+                  size="small"
+                  onClick={() => navigate('/records?tab=deploys')}
+                >
+                  查看部署记录
+                </Button>
+              </Space>
+            ) : run?.status === 'success' ? (
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                <div style={{ fontSize: 12, color: ui.textSecondary }}>
+                  本次构建已成功完成，但流水线未自动触发部署，可携带本次镜像手动发起部署。
+                </div>
+                {canDeploy && appId ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<RocketOutlined />}
+                    onClick={() => {
+                      const sp = new URLSearchParams({ application: appId })
+                      if (builtTag) sp.set('image', builtTag)
+                      if (envId) sp.set('env', envId)
+                      navigate(`/deployments?${sp.toString()}`)
+                    }}
+                  >
+                    前往部署
+                  </Button>
+                ) : (
+                  <div style={{ fontSize: 12, color: ui.textTertiary }}>
+                    如需发布本次构建产物，请联系具备部署权限的成员操作。
+                  </div>
+                )}
+              </Space>
+            ) : active ? (
+              <div style={{ fontSize: 12, color: ui.textTertiary }}>
+                构建进行中，完成后将在此展示关联部署或发起部署入口。
               </div>
             ) : (
               <div style={{ fontSize: 12, color: ui.textTertiary }}>
-                本次构建未产生部署记录；修复后重新构建即可进入部署流程。
+                本次构建未完成，尚未产生部署记录；修复问题后重新构建即可进入部署流程。
               </div>
             )}
           </GlassCard>

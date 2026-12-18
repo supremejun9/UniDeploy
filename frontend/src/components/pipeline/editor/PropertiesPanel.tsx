@@ -138,13 +138,16 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
   const maskedWebhook = str('webhook_url') === '******'
   const setConfig = (key: string, value: unknown) =>
     onChange({ config: { ...config, [key]: value } })
-  // 通知变体：Webhook/消息内容变更时同步合成执行脚本（后端 ShellExecutor 只认 config.script）
+  // 通知变体：Webhook/消息内容变更时同步合成执行脚本（后端 ShellExecutor 只认 config.script）；
+  // 若 webhook_url 仍为后端脱敏掩码（******），切勿用掩码覆写已有 script
   const setNotify = (patch: { webhook_url?: string; message?: string }) => {
     const webhook_url = patch.webhook_url ?? str('webhook_url')
     const message = patch.message ?? str('message')
-    onChange({
-      config: { ...config, webhook_url, message, script: buildNotifyScript(webhook_url, message) },
-    })
+    const nextConfig: Record<string, unknown> = { ...config, webhook_url, message }
+    if (webhook_url !== '******') {
+      nextConfig.script = buildNotifyScript(webhook_url, message)
+    }
+    onChange({ config: nextConfig })
   }
   // 写死目标写回前也按写死值参与校验，避免加载瞬间误报缺目标
   const effectiveConfig = {
@@ -342,7 +345,16 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
         )}
         {selected.data.nodeType === 'shell' && isNotify && (
           <>
-            <Form.Item label="Webhook URL" required style={{ marginBottom: 10 }}>
+            <Form.Item
+              label="Webhook URL"
+              required
+              style={{ marginBottom: 10 }}
+              extra={
+                maskedWebhook
+                  ? '已脱敏隐藏；留空或保持掩码将保留原配置，修改消息内容时请重新填写完整 URL'
+                  : undefined
+              }
+            >
               <Input
                 data-testid="prop-notify-webhook"
                 placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"

@@ -143,10 +143,10 @@ export default function BuildCredentialSettingsPage() {
       render: (v: string | undefined) => v || '-',
     },
     {
-      title: '状态',
-      key: 'status',
-      width: 100,
-      render: () => <Tag color="green">已配置</Tag>,
+      title: '存储方式',
+      key: 'storage',
+      width: 108,
+      render: () => <Tag color="default">加密存储</Tag>,
     },
     {
       title: '更新时间',

@@ -1,7 +1,9 @@
 import { useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import { Alert, Button, Descriptions, Drawer, Modal, Skeleton, Space, Table, Tag, Timeline } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
+import { listEnvironments } from '../../api/environments'
 import EmptyState from '../../components/EmptyState'
 import RelativeTime from '../../components/ui/RelativeTime'
 import DiffView from '../../components/takeover/DiffView'
@@ -27,8 +29,26 @@ interface DriftDrawerProps {
 }
 
 export function DriftDrawer({ open, items, unavailableEnvs, canBackfill, onClose, onBackfill, onAttribution }: DriftDrawerProps) {
+  const navigate = useNavigate()
   const columns: ColumnsType<DriftItem> = [
-    { title: '应用', dataIndex: 'application', width: '34%' },
+    {
+      title: '应用',
+      dataIndex: 'application',
+      width: '34%',
+      render: (name: string) => (
+        <Button
+          type="link"
+          size="small"
+          style={{ padding: 0, height: 'auto' }}
+          onClick={() => {
+            onClose()
+            navigate(`/applications?q=${encodeURIComponent(name)}`)
+          }}
+        >
+          {name}
+        </Button>
+      ),
+    },
     { title: '环境', dataIndex: 'environment', width: 80 },
     {
       title: '状态',
@@ -208,6 +228,15 @@ interface DriftBackfillDrawerProps {
 
 export function DriftBackfillDrawer({ open, preview, loading, committing, canCommit, onClose, onCommit }: DriftBackfillDrawerProps) {
   const navigate = useNavigate()
+  const { data: environments } = useQuery({
+    queryKey: ['environments'],
+    queryFn: () => listEnvironments(),
+    enabled: open && !!preview?.environment,
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+  const resolvedEnvParam =
+    (environments ?? []).find((e) => e.name === preview?.environment)?.id ?? preview?.environment
   const alert = preview ? DRIFT_BACKFILL_ALERT[preview.status] : null
   const renderDetails: TakeoverDiffDetail[] = (preview?.render_details ?? []).map((d) => ({
     path: d.path,
@@ -244,7 +273,10 @@ export function DriftBackfillDrawer({ open, preview, loading, committing, canCom
               ghost
               onClick={() => {
                 onClose()
-                navigate(`/applications/${preview.platform_app_id}`)
+                const envQuery = resolvedEnvParam
+                  ? `?env=${encodeURIComponent(resolvedEnvParam)}`
+                  : ''
+                navigate(`/applications/${preview.platform_app_id}${envQuery}`)
               }}
             >
               前往配置免管字段

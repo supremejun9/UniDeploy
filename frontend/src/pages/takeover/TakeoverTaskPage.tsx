@@ -327,8 +327,19 @@ export default function TakeoverTaskPage() {
         if (!canTakeover || record.graduated_at || record.registration_review_required || record.cleanup_argo_status ||
           !record.application_id || !record.argocd_app_name || record.status !== 'success' ||
           (record.sync_status !== 'pending' && record.sync_status !== 'failed')) return null
+        if (env?.require_approval) {
+          return (
+            <Tooltip title="目标环境已开启部署审批，不支持在此直接同步；请前往应用详情发起部署走审批流程，或在检查差异后由管理员在 ArgoCD 控制台人工同步">
+              <span>
+                <Button type="link" disabled>
+                  {record.sync_status === 'failed' ? '重试同步' : '同步'}
+                </Button>
+              </span>
+            </Tooltip>
+          )
+        }
         return (
-          <Tooltip title="与应用详情页头「前往接管工作台同步」为同一能力：要求条目未毕业、同步状态为待同步/失败，且环境未开启部署审批（开启审批的环境由后端拒绝直接同步）">
+          <Tooltip title="将 GitOps 清单同步到集群（需条目未毕业、同步状态为待同步/失败且环境未开启审批）">
             <Button
               type="link"
               loading={syncMutation.isPending && syncMutation.variables === record.id}
@@ -374,7 +385,7 @@ export default function TakeoverTaskPage() {
       style={{ width: '100%' }}
     >
       <div className="task-breadcrumb">
-        <Typography.Link onClick={() => navigate('/takeover')}>接管存量应用</Typography.Link>
+        <Typography.Link onClick={() => navigate('/takeover')}>接管工作台</Typography.Link>
         <span>/</span>
         <span>任务详情</span>
       </div>
@@ -448,6 +459,15 @@ export default function TakeoverTaskPage() {
           showIcon
           message="任务查询失败"
           description={extractErrorMessage(error)}
+        />
+      ) : null}
+
+      {env?.require_approval ? (
+        <Alert
+          type="info"
+          showIcon
+          message={`目标环境「${env.name}」已开启部署审批，暂不支持在任务页直接触发同步`}
+          description="请点击明细行「查看应用」进入应用详情发起部署并走审批流程，或在核对差异后由具备权限的管理员在 ArgoCD 控制台执行人工同步。"
         />
       ) : null}
 

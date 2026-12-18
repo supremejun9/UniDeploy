@@ -123,7 +123,7 @@ it('构建引擎选项不再提供原生构建', async () => {
   await userEvent.click(await screen.findByRole('button', { name: /配置流水线/ }))
   expect(screen.queryByRole('radio', { name: /原生构建/ })).not.toBeInTheDocument()
   expect(screen.getByRole('radio', { name: 'Jenkins' })).toBeInTheDocument()
-  expect(screen.getByRole('radio', { name: /可视化编排/ })).toBeInTheDocument()
+  expect(screen.getByRole('radio', { name: 'DAG 编排' })).toBeInTheDocument()
 })
 
 it('选择 DAG 引擎时隐藏单节点配置，保存后跳转编排画布', async () => {
@@ -142,10 +142,10 @@ it('选择 DAG 引擎时隐藏单节点配置，保存后跳转编排画布', as
     </QueryClientProvider>,
   )
   await userEvent.click(await screen.findByRole('button', { name: /修改配置/ }))
-  await userEvent.click(screen.getByRole('radio', { name: /可视化编排/ }))
+  await userEvent.click(screen.getByRole('radio', { name: 'DAG 编排' }))
   expect(screen.queryByRole('textbox', { name: 'Jenkins Job 名' })).not.toBeInTheDocument()
   expect(screen.queryByRole('textbox', { name: 'Dockerfile 路径' })).not.toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: /进入编排画布/ }))
+  await userEvent.click(screen.getByRole('button', { name: /保存并进入编排画布/ }))
   await waitFor(() => expect(upsertApplicationPipeline).toHaveBeenCalledWith('app-1', expect.objectContaining({ provider: 'dag' })))
   await waitFor(() => expect(pathname).toBe('/pipelines/dag/pipe-1/edit'))
 })
@@ -167,8 +167,8 @@ it('首次配置 DAG 进入编排画布时使用保存返回的流水线 ID', as
     </QueryClientProvider>,
   )
   await userEvent.click(await screen.findByRole('button', { name: /配置流水线/ }))
-  await userEvent.click(screen.getByRole('radio', { name: /可视化编排/ }))
-  await userEvent.click(screen.getByRole('button', { name: /进入编排画布/ }))
+  await userEvent.click(screen.getByRole('radio', { name: 'DAG 编排' }))
+  await userEvent.click(screen.getByRole('button', { name: /保存并进入编排画布/ }))
   await waitFor(() => expect(pathname).toBe('/pipelines/dag/pipe-new/edit'))
 })
 
@@ -249,7 +249,7 @@ it('构建记录不按环境过滤：未产生部署的构建也展示并标注�
   ], total: 2, page: 1, page_size: 20 })
   show()
 
-  await screen.findAllByText('DAG 日志')
+  await screen.findAllByText('DAG 运行')
   expect(listPipelineRuns).toHaveBeenCalledWith(expect.not.objectContaining({ environment_id: expect.anything() }))
   expect(screen.getByText('未部署')).toBeInTheDocument()
   expect(screen.getByText('dev')).toBeInTheDocument()
@@ -314,7 +314,7 @@ it('无流水线触发权限时不显示重试', async () => {
   }], total: 1, page: 1, page_size: 20 })
   show()
 
-  expect(await screen.findByText('DAG 日志')).toBeInTheDocument()
+  expect(await screen.findByText('DAG 运行')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
 })
 
@@ -366,8 +366,8 @@ it('按环境隔离：加载/保存携带 environment_id，进入画布锁定 en
   expect(await screen.findByText(/当前环境（dev）尚未配置流水线/)).toBeInTheDocument()
   expect(getApplicationPipeline).toHaveBeenCalledWith('app-1', 'env-dev')
   await userEvent.click(screen.getByRole('button', { name: /配置流水线/ }))
-  await userEvent.click(screen.getByRole('radio', { name: /可视化编排/ }))
-  await userEvent.click(screen.getByRole('button', { name: /进入编排画布/ }))
+  await userEvent.click(screen.getByRole('radio', { name: 'DAG 编排' }))
+  await userEvent.click(screen.getByRole('button', { name: /保存并进入编排画布/ }))
   await waitFor(() =>
     expect(upsertApplicationPipeline).toHaveBeenCalledWith(
       'app-1',

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Tag, Typography } from 'antd'
 import { ThunderboltOutlined } from '@ant-design/icons'
-import { runNetworkTest } from '../../api/pods'
+import { runApplicationNetworkTest, runNetworkTest } from '../../api/pods'
 import { extractErrorMessage } from '../../api/client'
 import type { NetworkTestResult, PodSummary } from '../../types/pod'
 import { terminal } from '../../theme/tokens'
 
 interface NetworkTestModalProps {
+  applicationId?: string
   pod: PodSummary | null
   onClose: () => void
 }
@@ -20,7 +21,7 @@ interface FormValues {
 /**
  * Pod 网络测试弹窗：在目标 Pod 内执行 nc/curl 探测 目标地址:端口 的 TCP 连通性
  */
-export default function NetworkTestModal({ pod, onClose }: NetworkTestModalProps) {
+export default function NetworkTestModal({ applicationId, pod, onClose }: NetworkTestModalProps) {
   const [form] = Form.useForm<FormValues>()
   const [result, setResult] = useState<NetworkTestResult | null>(null)
   const [running, setRunning] = useState(false)
@@ -45,12 +46,15 @@ export default function NetworkTestModal({ pod, onClose }: NetworkTestModalProps
       setRunning(true)
       setError('')
       setResult(null)
-      const res = await runNetworkTest(pod.namespace, pod.name, {
+      const payload = {
         host: values.host.trim(),
         port: values.port,
         container: values.container || undefined,
         environment: pod.environment,
-      })
+      }
+      const res = applicationId
+        ? await runApplicationNetworkTest(applicationId, pod.namespace, pod.name, payload)
+        : await runNetworkTest(pod.namespace, pod.name, payload)
       setResult(res)
     } catch (err) {
       if (err && typeof err === 'object' && 'errorFields' in err) return

@@ -13,13 +13,16 @@ vi.mock('../../api/pods', () => ({
   listApplicationPods: vi.fn(),
   getPodLogs: vi.fn(),
   runNetworkTest: vi.fn(),
+  runApplicationNetworkTest: vi.fn(),
 }))
 vi.mock('../../api/environments', () => ({ listEnvironments: vi.fn() }))
 vi.mock('./PodLogsModal', () => ({ default: ({ applicationId, pod }: { applicationId: string; pod: PodSummary | null }) => (
   pod ? <div>日志目标 {applicationId}/{pod.namespace}/{pod.name}/{pod.environment}</div> : null
 ) }))
 vi.mock('./PodTerminalModal', () => ({ default: () => null }))
-vi.mock('./NetworkTestModal', () => ({ default: () => null }))
+vi.mock('./NetworkTestModal', () => ({ default: ({ applicationId, pod }: { applicationId?: string; pod: PodSummary | null }) => (
+  pod ? <div>网络测试目标 {applicationId}/{pod.namespace}/{pod.name}/{pod.environment}</div> : null
+) }))
 
 const developerUser = { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' as const }
 
@@ -78,7 +81,7 @@ describe('PodsPanel 操作按钮权限与环境显隐', () => {
     vi.mocked(listApplicationPods).mockResolvedValue([makePod('web-prod', 'prod'), makePod('web-dev', 'dev')])
   })
 
-  it('developer 无 pods 权限:网络测试禁用提示 pods:exec,prod 日志/Shell 禁用,dev 可点', async () => {
+  it('developer 无 pods 权限:非生产环境网络测试与 Shell 同口径放行，生产环境三操作按 pods:logs/exec 门控', async () => {
     useAuthStore.getState().setAuth(developerUser)
     useAuthStore.getState().setPermissions(['applications:view'])
     const user = userEvent.setup()
@@ -88,30 +91,29 @@ describe('PodsPanel 操作按钮权限与环境显隐', () => {
     const prodRow = rowOf('web-prod')
     const devRow = rowOf('web-dev')
 
-    // prod 行：日志/Shell 禁用，hover 经承接 span 出现权限提示
-    // antd 对两字按钮文案插空格（「日 志」），name 用正则匹配
+    // prod 行：日志/Shell/网络测试全部禁用，hover 出现权限提示
     const prodLogs = within(prodRow).getByRole('button', { name: /日\s*志/ })
     const prodShell = within(prodRow).getByRole('button', { name: /Shell/ })
+    const prodNettest = within(prodRow).getByRole('button', { name: /网络测试/ })
     expect(prodLogs).toBeDisabled()
     expect(prodShell).toBeDisabled()
+    expect(prodNettest).toBeDisabled()
     await user.hover(prodLogs.parentElement as HTMLElement)
     expect(await screen.findByText(/pods:logs/)).toBeInTheDocument()
     await user.unhover(prodLogs.parentElement as HTMLElement)
     await user.hover(prodShell.parentElement as HTMLElement)
     expect(await screen.findByText(/pods:exec/)).toBeInTheDocument()
     await user.unhover(prodShell.parentElement as HTMLElement)
+    await user.hover(prodNettest.parentElement as HTMLElement)
+    expect(await screen.findByText(/生产环境 Pod 网络测试需要 pods:exec/)).toBeInTheDocument()
 
-    // dev 行：登录即可操作
+    // dev 非生产行：应用成员全部可点，且打开网络测试弹窗透传 applicationId
     expect(within(devRow).getByRole('button', { name: /日\s*志/ })).not.toBeDisabled()
     expect(within(devRow).getByRole('button', { name: /Shell/ })).not.toBeDisabled()
-
-    // 网络测试全局要求 pods:exec，与生产标记无关
-    const prodNettest = within(prodRow).getByRole('button', { name: /网络测试/ })
     const devNettest = within(devRow).getByRole('button', { name: /网络测试/ })
-    expect(prodNettest).toBeDisabled()
-    expect(devNettest).toBeDisabled()
-    await user.hover(prodNettest.parentElement as HTMLElement)
-    expect(await screen.findByText(/网络测试需要 pods:exec/)).toBeInTheDocument()
+    expect(devNettest).not.toBeDisabled()
+    await user.click(devNettest)
+    expect(await screen.findByText('网络测试目标 a1/dev/web-dev/dev')).toBeInTheDocument()
   })
 
   it('持有 pods:logs/pods:exec 时三按钮全部可点', async () => {

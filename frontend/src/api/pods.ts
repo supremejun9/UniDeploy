@@ -73,6 +73,20 @@ export async function runNetworkTest(
   return res.data
 }
 
+/** 应用维度 Pod 网络连通性测试（非 prod 放行应用成员，prod 需全局开关与 pods:exec） */
+export async function runApplicationNetworkTest(
+  appId: string,
+  namespace: string,
+  pod: string,
+  payload: NetworkTestPayload,
+): Promise<NetworkTestResult> {
+  const res = await apiPost<NetworkTestResult>(
+    `/v1/applications/${appId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/network-test`,
+    payload,
+  )
+  return res.data
+}
+
 /** 获取一次性 WebSocket 连接票据（60 秒有效，消费即作废） */
 export async function fetchWsTicket(): Promise<string> {
   const res = await apiGet<{ ticket: string }>(

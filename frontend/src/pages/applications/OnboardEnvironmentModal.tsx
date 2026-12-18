@@ -5,6 +5,8 @@ import { Alert, Button, Form, Modal, Select, Skeleton, Space, Table, Tag, Typogr
 import type { ColumnsType } from 'antd/es/table'
 import { bindApplicationEnvironment, preflightEnvironmentOnboard } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
+import { PERM, hasPerm } from '../../auth/permissions'
+import { useAuthStore } from '../../stores/authStore'
 import type { Application, ExistingWorkloadDeployment } from '../../types/application'
 import type { Environment } from '../../types/environment'
 
@@ -54,6 +56,9 @@ export default function OnboardEnvironmentModal({
 }: OnboardEnvironmentModalProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const [namespace, setNamespace] = useState<string>('')
 
   const preflightQuery = useQuery({
@@ -132,11 +137,15 @@ export default function OnboardEnvironmentModal({
     if (preflight.status === 'existing_workload') {
       return [
         <Button key="close" onClick={handleClose}>
-          取消
+          {canTakeover ? '取消' : '关闭'}
         </Button>,
-        <Button key="takeover" type="primary" onClick={goTakeover}>
-          前往接管工作台
-        </Button>,
+        ...(canTakeover
+          ? [
+              <Button key="takeover" type="primary" onClick={goTakeover}>
+                前往接管工作台
+              </Button>,
+            ]
+          : []),
       ]
     }
     if (preflight.status === 'already_bound') {
@@ -238,6 +247,11 @@ export default function OnboardEnvironmentModal({
             columns={workloadColumns}
             dataSource={preflight.existing_deployments ?? []}
           />
+          {!canTakeover && (
+            <Typography.Text type="secondary">
+              当前账号缺少部署/接管权限（deployments:create），请联系应用负责人（owner）或管理员前往接管工作台处理。
+            </Typography.Text>
+          )}
         </Space>
       ) : preflight?.status === 'ready' ? (
         <Space direction="vertical" style={{ width: '100%' }} size={14}>
@@ -269,7 +283,7 @@ export default function OnboardEnvironmentModal({
           </Form>
           {!canBind && (
             <Typography.Text type="secondary">
-              仅具备应用编辑权限的应用负责人或管理员可执行环境接入。
+              仅具备应用编辑权限的应用负责人（owner）或管理员可执行环境接入。
             </Typography.Text>
           )}
           {bindMutation.isError && (

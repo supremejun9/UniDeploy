@@ -235,5 +235,40 @@ describe('待审批角标', () => {
     expect(screen.getByTestId('page-title')).toHaveTextContent('部署详情')
     // 无 applications:view 权限时不渲染「应用管理」菜单
     expect(screen.queryByRole('menuitem', { name: /应用管理/ })).not.toBeInTheDocument()
+    // 无 settings:view / environments:manage 权限时不渲染控制面资源状态
+    expect(screen.queryByTestId('sider-control-plane')).not.toBeInTheDocument()
+  })
+
+  it('S13：/deployments/:id、/takeover/preview、/takeover/tasks/:id 顶栏渲染完整面包屑，用户下拉展示多角色标签', async () => {
+    useAuthStore.setState({
+      user: {
+        id: 'u-multi',
+        username: 'alice',
+        email: 'a@b.c',
+        role: 'ops',
+        roles: ['ops', 'developer'],
+      },
+      permissions: ['deployments:view', 'settings:view'],
+    })
+
+    const { unmount: u1 } = renderLayout('/takeover/preview')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('接管工作台')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('反推结果预览')
+    u1()
+
+    const { unmount: u2 } = renderLayout('/takeover/tasks/task-1')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('接管工作台')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('接管任务详情')
+    u2()
+
+    renderLayout('/deployments/dep-99')
+    expect(screen.getByRole('navigation', { name: '面包屑' })).toHaveTextContent('发布记录')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('部署详情')
+    expect(screen.getByTestId('sider-control-plane')).toBeInTheDocument()
+
+    // 打开用户菜单验证多角色标签
+    await userEvent.click(screen.getByRole('button', { name: /alice/ }))
+    expect(await screen.findByText('运维人员')).toBeInTheDocument()
+    expect(await screen.findByText('开发人员')).toBeInTheDocument()
   })
 })

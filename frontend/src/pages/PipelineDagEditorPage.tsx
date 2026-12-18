@@ -32,6 +32,8 @@ export default function PipelineDagEditorPage() {
     staleTime: 60_000,
   })
   const applicationName = appNameParam ?? latestRun?.items?.[0]?.application_name
+  const applicationId =
+    searchParams.get('app_id') ?? latestRun?.items?.[0]?.pipeline?.application_id
 
   // 路由离开被拦截：弹确认框，确认放行导航、取消留在编辑页
   useEffect(() => {
@@ -58,6 +60,16 @@ export default function PipelineDagEditorPage() {
       fixedEnvName={envNameParam}
       onDirtyChange={setDirty}
       onBack={() => navigate(-1)}
+      onOpenApps={() => navigate('/applications')}
+      onOpenApp={
+        applicationId
+          ? () =>
+              navigate(
+                `/applications/${applicationId}?tab=pipeline${envIdParam ? `&env=${encodeURIComponent(envIdParam)}` : ''}`,
+              )
+          : undefined
+      }
+      onGoHome={() => navigate('/dashboard')}
       onTriggered={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
       onOpenRun={(runId) => navigate(`/pipelines/dag-runs/${runId}`)}
     />

@@ -5,6 +5,8 @@ export interface AuthUser {
   username: string
   email: string
   role: UserRole
+  /** 用户有效多角色列表（兼容自定义角色） */
+  roles?: string[]
   /** 后端按有效角色（含多角色/自定义角色）计算的管理员标记；旧会话缺失时回退 role === 'admin' */
   is_admin?: boolean
 }

@@ -763,7 +763,8 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(await screen.findByRole('tab', { name: /prod（生产）/ })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('环境栏「接入环境」：目标集群存在存量同名负载时阻断并引导跳接管工作台', async () => {
+  it('环境栏「接入环境」：目标集群存在存量同名负载时阻断并引导跳接管工作台（按 deployments:create 门控）', async () => {
+    useAuthStore.getState().setPermissions(['applications:view', 'applications:edit', 'deployments:create'])
     const graduated: Application = {
       ...app,
       takeover: undefined,
@@ -820,12 +821,50 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     expect(await screen.findByTestId('takeover-loc')).toHaveTextContent('/takeover?env=env-dev&q=office-bpm')
   })
 
-  it('接管进行中时禁用「接入环境」入口', async () => {
+  it('接管进行中时禁用「接入环境」入口，并展示托管状态横幅及毕业按钮', async () => {
     vi.mocked(listEnvironments).mockResolvedValue([
       { id: 'env-1', name: 'uat', is_production: false },
       { id: 'env-dev', name: 'dev', is_production: false },
     ] as never)
     show(app)
     expect(await screen.findByTestId('add-env-btn')).toBeDisabled()
+    const banner = await screen.findByTestId('takeover-status-banner')
+    expect(banner).toHaveTextContent('正处于接管托管状态')
+    expect(within(banner).getByRole('button', { name: /完成毕业/ })).toBeInTheDocument()
+  })
+
+  it('无 applications:edit 权限时隐藏「接入环境」按钮', async () => {
+    useAuthStore.getState().setPermissions(['applications:view'])
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-1', name: 'uat', is_production: false },
+      { id: 'env-dev', name: 'dev', is_production: false },
+    ] as never)
+    show({ ...app, takeover: undefined })
+    await screen.findByText('office-bpm')
+    expect(screen.queryByTestId('add-env-btn')).not.toBeInTheDocument()
+  })
+
+  it('ImagePullBackOff 告警横幅按 artifactsEnabled 与 settings:manage 门控按钮', async () => {
+    useAuthStore.getState().setAuth({ id: 'u2', username: 'dev', email: 'd@b.c', role: 'developer' })
+    useAuthStore.getState().setPermissions(['applications:view'])
+    vi.mocked(getApplicationRuntimeConfig).mockResolvedValue([runtimeRow(0)])
+    vi.mocked(listApplicationPods).mockResolvedValue([
+      {
+        name: 'bad-img-pod',
+        namespace: 'default',
+        environment: 'dev',
+        status: 'Pending',
+        reason: 'ImagePullBackOff',
+        node: 'n1',
+        restarts: 0,
+        created_at: '2026-11-05T10:00:00Z',
+        containers: [{ name: 'app', image: 'reg/app:bad', ready: false, restarts: 0, state: 'Waiting', state_reason: 'ImagePullBackOff' }],
+      },
+    ])
+    show()
+    expect(await screen.findByText(/镜像拉取失败/)).toBeInTheDocument()
+    // artifacts_enabled 默认为 false 且无 settings:manage 权限：两按钮均不渲染
+    expect(screen.queryByRole('button', { name: '在制品中查找该 Tag' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '检查仓库凭证' })).not.toBeInTheDocument()
   })
 })

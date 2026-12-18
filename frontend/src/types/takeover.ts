@@ -20,7 +20,7 @@ export interface ScannedDeployment {
   platform_managed_env?: string
   /** 占用应用的接管绑定状态（registered=活跃接管 / rolled_back=历史回滚 / 空=毕业绑定或普通应用占用） */
   platform_binding_status?: string
-  /** 同名应用正在其他环境接管中，待其毕业或回滚后才能接管本环境 */
+  /** 同名应用正在其他环境接管中，待其毕业或删除应用释放应用名后才能接管本环境 */
   platform_cross_env_locked?: boolean
   /** 同名应用已在其他环境毕业/回滚，可挂靠为该应用的新增环境 */
   platform_cross_env_available?: boolean

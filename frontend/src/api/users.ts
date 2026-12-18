@@ -1,6 +1,19 @@
 import { apiDelete, apiGet, apiPost, apiPut } from './client'
 
-import type { User, UserListParams, InviteUserPayload, InviteUserResult } from '../types/user'
+import type {
+  User,
+  UserOption,
+  UserListParams,
+  InviteUserPayload,
+  InviteUserResult,
+} from '../types/user'
+
+export async function listUserOptions(q?: string): Promise<UserOption[]> {
+  const res = await apiGet<UserOption[]>('/v1/users/options', {
+    params: q ? { q } : undefined,
+  })
+  return res.data
+}
 
 export async function listUsers(params: UserListParams = {}): Promise<User[]> {
   const res = await apiGet<User[]>('/v1/users', { params })

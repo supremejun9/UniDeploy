@@ -3,7 +3,7 @@ import type { Node } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, EditOutlined,
-  ExclamationCircleOutlined, FileTextOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
+  ExclamationCircleOutlined, FileTextOutlined, HomeOutlined, NodeIndexOutlined, OrderedListOutlined, PlayCircleOutlined, RedoOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Popconfirm, Result, Spin, message } from 'antd'
 import dayjs from 'dayjs'
@@ -273,6 +273,10 @@ export interface PipelineRunViewProps {
   onOpenBuildLogs?: (runId: string) => void
   /** S6 形态互通：从面包屑跳回所属应用流水线页（携带环境 ID 自动定位到对应环境页签） */
   onOpenApp?: (applicationId: string, envId?: string) => void
+  /** 面包屑「发布记录」跳转回调 */
+  onOpenRecords?: () => void
+  /** 焦点模式逃生出口：返回首页 */
+  onGoHome?: () => void
 }
 
 /**
@@ -295,7 +299,7 @@ export function ElapsedTicker({ startedAt, finishedAt }: { startedAt?: string; f
   return <>{secs >= 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`}</>
 }
 
-function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp }: PipelineRunViewProps) {
+function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp, onOpenRecords, onGoHome }: PipelineRunViewProps) {
   const [logNodeId, setLogNodeId] = useState<string | null>(null)
   const [selection, setSelection] = useState<string | null>()
   const [keyword, setKeyword] = useState('')
@@ -493,7 +497,18 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp 
         <div className="ud-dag-topbar-main">
           {onBack && <Button type="text" icon={<ArrowLeftOutlined />} onClick={onBack} aria-label="返回" />}
           <nav className="ud-dag-breadcrumb" aria-label="面包屑">
-            <span>流水线工作台</span>
+            {onOpenRecords ? (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto', fontSize: 'inherit' }}
+                onClick={onOpenRecords}
+              >
+                发布记录
+              </Button>
+            ) : (
+              <span>发布记录</span>
+            )}
             <span className="sep" aria-hidden="true">/</span>
             {appName && (
               <>
@@ -535,6 +550,9 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp 
           </div>
         </div>
         <div className="ud-dag-actions">
+          <Button type="text" size="small" data-testid="run-home" icon={<HomeOutlined />} onClick={() => onGoHome?.()}>
+            返回首页
+          </Button>
           {views.length > 0 && (
             <div className="ud-dag-progress" data-testid="run-progress">
               <span>{counts.success}/{views.length} 成功{progressStates.slice(1).map(([status, label]) => counts[status] > 0 && ` · ${counts[status]} ${label}`)}</span>

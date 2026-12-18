@@ -47,7 +47,7 @@ function blockReason(d: ScannedDeployment): string {
   if (d.platform_managed) {
     if (d.platform_binding_status === 'registered') {
       if (d.platform_cross_env_locked)
-        return `同名应用已在其他环境接管（环境 ${d.platform_managed_env}），待其毕业或回滚后才能接管本环境`
+        return `同名应用已在其他环境接管（环境 ${d.platform_managed_env}），请先完成毕业或删除应用释放应用名后再接管本环境`
       return d.platform_managed_env
         ? `已被本平台接管（环境 ${d.platform_managed_env}），不能重复接管`
         : '已被本平台接管，不能重复接管'

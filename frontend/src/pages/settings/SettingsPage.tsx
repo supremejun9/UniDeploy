@@ -48,12 +48,25 @@ export default function SettingsPage() {
   // 卸载（含 antd Modal destroyOnHidden）后无在挂脏表单即重置
   const dirtyFormsRef = useRef<Set<Element>>(new Set())
 
-  // 未保存改动检测：只统计表单字段（搜索框/筛选器不算）
+  // 未保存改动检测：仅统计真实配置表单字段，严格忽略搜索框、筛选下拉及行内筛选表单（如审计日志/用户筛选）
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
+    const isFilterInput = (target: HTMLElement | null): boolean => {
+      if (!target) return true
+      if (target.getAttribute('type') === 'search') return true
+      if (
+        target.closest(
+          '.ant-input-search, .ant-select-selection-search, .ud-settings-search, .ant-form-inline, [role="search"], [data-settings-filter="true"]',
+        )
+      ) {
+        return true
+      }
+      return false
+    }
     const onEdit = (e: Event) => {
       const target = e.target as HTMLElement | null
+      if (isFilterInput(target)) return
       const form = target?.closest('.ant-form')
       if (!form || !el.contains(form)) return
       dirtyFormsRef.current.add(form)
@@ -86,6 +99,7 @@ export default function SettingsPage() {
         mutation?.state.status === 'success' &&
         mutation.options.mutationKey?.[0] === 'settings-save'
       ) {
+        dirtyFormsRef.current.clear()
         setDirty(false)
       }
     })
@@ -115,13 +129,15 @@ export default function SettingsPage() {
           { key: 'platform', label: '平台设置', group: '通用', children: <PlatformSettingsPage /> },
           { key: 'ldap', label: 'LDAP 配置', group: '认证与集成', children: <LDAPSettingsPage /> },
           { key: 'jenkins', label: 'Jenkins 配置', group: '认证与集成', children: <JenkinsSettingsPage /> },
-          { key: 'gitlab', label: 'GitLab 仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
+          { key: 'gitlab', label: 'GitOps 模板仓库', group: '认证与集成', children: <GitLabRepoSettingsPage /> },
           { key: 'credentials', label: '镜像凭证', group: '构建与制品', children: <CredentialSettingsPage /> },
           { key: 'build-credentials', label: '构建凭证', group: '构建与制品', children: <BuildCredentialSettingsPage /> },
           { key: 'base-images', label: '基础镜像', group: '构建与制品', children: <BaseImageSettingsPage /> },
           { key: 'build-templates', label: '构建模板', group: '构建与制品', children: <BuildTemplateSettingsPage /> },
-          { key: 'roles', label: '角色管理', group: '权限与成员', children: <RoleManagementPage /> },
         ]
+      : []),
+    ...(canManage || canUsers
+      ? [{ key: 'roles', label: '角色管理', group: '权限与成员', children: <RoleManagementPage /> }]
       : []),
     ...(canUsers
       ? [{ key: 'users', label: '用户管理', group: '权限与成员', children: <UserManagementPage /> }]

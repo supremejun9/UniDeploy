@@ -286,6 +286,7 @@ export function nodeSummary(
     if (preset === 'notify') {
       const url = str('webhook_url')
       if (!url) return undefined
+      if (url === '******') return 'Webhook: 已配置'
       try {
         return `Webhook: ${new URL(url).host}`
       } catch {
@@ -304,6 +305,7 @@ export function nodeSummary(
   if (nodeType === 'notify') {
     const url = str('webhook_url')
     if (!url) return undefined
+    if (url === '******') return 'Webhook: 已配置'
     try {
       return `Webhook: ${new URL(url).host}`
     } catch {

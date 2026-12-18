@@ -76,12 +76,14 @@ export function EnvMatrix({
   drift,
   driftUnavailable,
   syncVisible,
+  onOpenDrift,
 }: {
   query: { data?: EnvironmentHealth[]; isLoading: boolean; isError: boolean }
   drift?: { total_apps: number; drift_apps: number; unavailable_envs?: string[]; items: { environment: string }[] }
   /** drift 查询本身失败：所有环境同步态均为未知，不得默认「已同步」 */
   driftUnavailable?: boolean
   syncVisible: boolean
+  onOpenDrift?: () => void
 }) {
   if (query.isLoading && !query.data) return <Skeleton active paragraph={{ rows: 4 }} />
   if (query.isError) {
@@ -134,9 +136,21 @@ export function EnvMatrix({
               </em>
             </span>
             {syncVisible && (
-              <span className={`ud-sync-pill is-${sync}`} title={sync === 'unknown' ? 'GitOps 漂移检测不可用' : undefined}>
-                {syncText[sync]}
-              </span>
+              sync !== 'sync' && onOpenDrift ? (
+                <button
+                  type="button"
+                  className={`ud-sync-pill is-${sync}`}
+                  style={{ border: 'none', cursor: 'pointer' }}
+                  title={sync === 'unknown' ? '点击查看不可达环境详情' : '点击查看漂移详情'}
+                  onClick={onOpenDrift}
+                >
+                  {syncText[sync]}
+                </button>
+              ) : (
+                <span className={`ud-sync-pill is-${sync}`} title={sync === 'unknown' ? 'GitOps 漂移检测不可用' : undefined}>
+                  {syncText[sync]}
+                </span>
+              )
             )}
           </div>
         )

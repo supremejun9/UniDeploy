@@ -639,3 +639,76 @@ describe.each([1280, 1440, 1680])('应用列表响应式 %ipx', (width) => {
     expect(headers.some((h) => h.textContent?.includes('资源限制'))).toBe(false)
   })
 })
+
+describe('S13：删除弹窗动态文案、非删权详情可见与成员隔离空态', () => {
+  it('无删除权限时操作列仍展示「详情」入口，但隐藏删除菜单', async () => {
+    useAuthStore.getState().setAuth(
+      { id: 'u2', username: 'dev', email: 'd@a.b', role: 'developer' },
+      ['applications:view'],
+    )
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ id: 'a1', name: 'app-a' })],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    renderPage()
+    expect(await screen.findByRole('button', { name: /详\s*情/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+  })
+
+  it('非管理员无筛选且列表为空时展示成员权限隔离提示卡片', async () => {
+    useAuthStore.getState().setAuth(
+      { id: 'u2', username: 'newcomer', email: 'n@a.b', role: 'developer' },
+      ['applications:view', 'applications:create'],
+    )
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+    })
+    renderPage()
+    const card = await screen.findByTestId('member-isolation-empty')
+    expect(card).toHaveTextContent('平台已启用应用成员权限隔离')
+    expect(card).toHaveTextContent('应用负责人（owner）')
+  })
+
+  it('删除弹窗说明文案随实时清理勾选状态动态切换，不再自相矛盾', async () => {
+    vi.mocked(listApplications).mockResolvedValue({
+      items: [app({ id: 'a1', name: 'app-a' })],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    vi.mocked(listManagedArgoApps).mockResolvedValue({
+      items: [],
+      confirmation: '',
+      in_progress: false,
+      cleanup_git_files: false,
+    })
+    vi.mocked(listLiveCleanupTargets).mockResolvedValue({
+      targets: [
+        {
+          environment_id: 'env-1',
+          environment_name: 'dev',
+          argo_app: 'app-a-dev',
+          project: 'dev',
+          namespace: 'app-a',
+          repo_url: 'https://git.example.com/team/config.git',
+          values_dir: 'apps/dev/app-a',
+          values_path: 'apps/dev/app-a/values.yaml',
+          revision: 'main',
+        },
+      ],
+    })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: '更多操作' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /删除应用/ }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/仅删除平台应用记录，不会删除 ArgoCD 应用/)).toBeInTheDocument()
+    await userEvent.click(await dialog.findByRole('checkbox', { name: '删ArgoCD-dev' }))
+    expect(dialog.getByText(/当前已勾选实时清理项，确认后将同步清理/)).toBeInTheDocument()
+    expect(dialog.queryByText(/仅删除平台应用记录，不会删除 ArgoCD 应用/)).not.toBeInTheDocument()
+  })
+})

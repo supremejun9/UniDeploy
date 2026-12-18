@@ -169,7 +169,13 @@ export default function DeploymentConsolePage() {
     queryFn: listAllApplications,
   })
   const selectedApp = (apps ?? []).find((app) => app.id === applicationId)
-  const gitOpsApp = selectedApp?.takeover ? selectedApp : undefined
+  // 仅当接管处于活跃托管态（registered）时才按接管环境锁定；已毕业/已回滚应用走普通多环境发布
+  const activeTakeover =
+    selectedApp?.takeover?.status === 'registered' ? selectedApp.takeover : undefined
+  const hasOtherBindings =
+    !!selectedApp?.gitops || (selectedApp?.gitops_bindings?.length ?? 0) > 0
+  const boundEnvironment =
+    activeTakeover && !hasOtherBindings ? activeTakeover.environment_id : undefined
 
   const { data: environments } = useQuery({
     queryKey: ['environments-active'],
@@ -243,15 +249,13 @@ export default function DeploymentConsolePage() {
   }, [status?.record, deploymentId, resumeKey])
 
   const appOptions = (apps ?? []).map((a) => ({ label: a.name, value: a.id }))
-  const selectedEnv = useMemo(
-    () =>
-      (environments ?? []).find(
-        (e) => e.id === (gitOpsApp?.takeover?.environment_id ?? environmentId),
-      ),
-    [environments, environmentId, gitOpsApp],
-  )
-  const boundEnvironment = gitOpsApp?.takeover?.environment_id
   const targetEnvironmentId = boundEnvironment ?? environmentId
+  const selectedEnv = useMemo(
+    () => (environments ?? []).find((e) => e.id === targetEnvironmentId),
+    [environments, targetEnvironmentId],
+  )
+  const isTakeoverTargetLocked =
+    !!activeTakeover && !!targetEnvironmentId && activeTakeover.environment_id === targetEnvironmentId
   // 镜像 Tag 按目标环境的构建配置定位仓库（回退应用级初始值）
   const {
     data: remoteTags,
@@ -433,6 +437,27 @@ export default function DeploymentConsolePage() {
             </Tooltip>
           </Col>
           <Col xs={24}>
+            {isTakeoverTargetLocked && selectedApp && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: selectedEnv?.require_approval ? 12 : 0 }}
+                message="当前环境处于接管托管状态"
+                description={
+                  boundEnvironment
+                    ? '该应用当前仅在接管环境托管中，目标环境已自动锁定。在此成功发布新版本后将自动完成毕业，或前往应用详情手动毕业后再接入其他环境。'
+                    : '该应用在所选环境仍处于接管托管中。在此成功发布新版本后将自动完成该环境毕业，您也可前往应用详情查看托管状态或手动毕业。'
+                }
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => navigate(`/applications/${selectedApp.id}?env=${targetEnvironmentId}`)}
+                  >
+                    查看应用详情
+                  </Button>
+                }
+              />
+            )}
             {selectedEnv?.require_approval && (
               <Alert
                 type="warning"
@@ -517,7 +542,9 @@ export default function DeploymentConsolePage() {
               <dt>审批策略</dt>
               <dd>
                 {selectedEnv.require_approval
-                  ? `需审批（${(selectedEnv.default_approvers ?? []).join('、') || '未配置审批人'}）`
+                  ? (selectedEnv.approval_steps_config?.length ?? 0) > 0
+                    ? `需 ${selectedEnv.approval_steps_config!.length} 级审批链`
+                    : `需审批（${(selectedEnv.default_approvers ?? []).join('、') || '未配置审批人'}）`
                   : '无需审批'}
               </dd>
               <dt>最近检测</dt>

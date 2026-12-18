@@ -18,6 +18,8 @@ export default function PipelineDagRunPage() {
         navigate(`/pipelines/dag/${pid}/edit${qs ? `?${qs}` : ''}`)
       }}
       onOpenBuildLogs={(id) => navigate(`/builds/${id}`)}
+      onOpenRecords={() => navigate('/records?tab=builds')}
+      onGoHome={() => navigate('/dashboard')}
       onOpenApp={(appId, envId) =>
         navigate(`/applications/${appId}?tab=pipeline${envId ? `&env=${encodeURIComponent(envId)}` : ''}`)
       }

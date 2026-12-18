@@ -286,7 +286,7 @@ describe('接管页', () => {
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
     fireEvent.mouseEnter(screen.getByText('他环境已接管'))
     expect(
-      await screen.findByText(/已在其他环境接管（环境 prod），待其毕业或回滚后才能接管本环境/),
+      await screen.findByText(/已在其他环境接管（环境 prod），请先完成毕业或删除应用释放应用名后再接管本环境/),
     ).toBeInTheDocument()
   })
 

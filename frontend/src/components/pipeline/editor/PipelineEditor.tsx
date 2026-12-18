@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, useReactFlow, type Connection, type FinalConnectionState } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowLeftOutlined, HistoryOutlined, NodeIndexOutlined, OrderedListOutlined } from '@ant-design/icons'
-import { Alert, Button, Modal, Result, Spin, message } from 'antd'
+import { ArrowLeftOutlined, HistoryOutlined, HomeOutlined, NodeIndexOutlined, OrderedListOutlined } from '@ant-design/icons'
+import { Alert, Button, Result, Spin, message } from 'antd'
 import { useAuthStore } from '../../../stores/authStore'
 import { PERM, hasPerm } from '../../../auth/permissions'
 import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
@@ -49,6 +49,11 @@ export interface PipelineEditorProps {
   /** 写死 argocd_deploy 目标环境名：已知环境名场景直接传（运行详情回跳；与 fixedEnvId 二选一） */
   fixedEnvName?: string
   onBack?: () => void
+  /** 面包屑「应用详情」/ 应用名跳转回调 */
+  onOpenApps?: () => void
+  onOpenApp?: () => void
+  /** 焦点模式逃生出口：返回首页（/dashboard） */
+  onGoHome?: () => void
   /** dirty 状态上抛：宿主页据此做路由离开拦截（useBlocker） */
   onDirtyChange?: (dirty: boolean) => void
   /** 触发成功回调（宿主跳转运行详情页） */
@@ -70,6 +75,9 @@ function EditorInner({
   fixedEnvId,
   fixedEnvName,
   onBack,
+  onOpenApps,
+  onOpenApp,
+  onGoHome,
   onDirtyChange,
   onTriggered,
   onOpenRun,
@@ -85,7 +93,6 @@ function EditorInner({
   // 画布右下帮助浮窗（默认收起为悬浮按钮，替代原常驻横幅释放画布空间）
   const [helpOpen, setHelpOpen] = useState(false)
   const savedVersion = useRef<string | null>(null)
-  const [saveConfirmOpen, setSaveConfirmOpen] = useState(false)
   const [saveWarnings, setSaveWarnings] = useState<string[]>([])
   const [ready, setReady] = useState(false)
   const [railCollapsed, setRailCollapsed] = useState(false)
@@ -330,15 +337,16 @@ function EditorInner({
     onError: (err) => messageApi.error(extractErrorMessage(err)),
   })
 
-  // 保存是唯一主操作：按钮与 ⌘S / Ctrl+S 共用同一条入口
+  // 保存是唯一主操作：按钮与 ⌘S / Ctrl+S 共用同一条入口，直接保存并轻提示 toast（不再弹阻塞确认弹窗）
   const requestSave = useCallback(() => {
     if (!ready || !nodes.length || saveMutation.isPending || fixedEnvUnavailable) return
-    const { corrected } = flow.normalizeDeployTargets(fixedAppName, lockedEnvName)
+    const { corrected, model: draft } = flow.normalizeDeployTargets(fixedAppName, lockedEnvName)
     if (corrected > 0) {
-      messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境，确认后保存`)
+      messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境`)
     }
-    setSaveConfirmOpen(true)
-  }, [ready, nodes.length, saveMutation.isPending, fixedEnvUnavailable, flow, fixedAppName, lockedEnvName, messageApi])
+    if (!draft.nodes.length) return
+    saveMutation.mutate(draft)
+  }, [ready, nodes.length, saveMutation, fixedEnvUnavailable, flow, fixedAppName, lockedEnvName, messageApi])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -419,7 +427,7 @@ function EditorInner({
       {onOpenRun && latestRun ? (
         <Button block icon={<HistoryOutlined />} onClick={() => onOpenRun(latestRun.id)}>打开运行详情</Button>
       ) : (
-        <div className="ud-dag-empty">保存后点「试运行」触发一次，运行结果会出现在这里。</div>
+        <div className="ud-dag-empty">点击「触发运行」发起一次运行，运行结果会出现在这里。</div>
       )}
     </div>
   )
@@ -457,6 +465,25 @@ function EditorInner({
           ? { tone: 'warning', text: `${saveWarnings.length} 项警告` }
           : { tone: 'success', text: '校验通过' }
 
+  const handleTriggerRun = async () => {
+    if (!ready || !nodes.length || saveMutation.isPending || triggerMutation.isPending || fixedEnvUnavailable || !canTrigger) {
+      return
+    }
+    if (flow.dirty) {
+      const { corrected, model: draft } = flow.normalizeDeployTargets(fixedAppName, lockedEnvName)
+      if (corrected > 0) {
+        messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境`)
+      }
+      if (!draft.nodes.length) return
+      try {
+        await saveMutation.mutateAsync(draft)
+      } catch {
+        return
+      }
+    }
+    triggerMutation.mutate()
+  }
+
   return (
     <div className="ud-dag-page ud-dag-editor">
       {contextHolder}
@@ -466,15 +493,37 @@ function EditorInner({
             <Button type="text" data-testid="editor-back" icon={<ArrowLeftOutlined />} onClick={onBack} aria-label="返回" />
           )}
           <nav className="ud-dag-breadcrumb" aria-label="面包屑">
-            <span>应用</span>
+            {onOpenApps ? (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto', fontSize: 'inherit' }}
+                onClick={onOpenApps}
+              >
+                应用详情
+              </Button>
+            ) : (
+              <span>应用详情</span>
+            )}
             <span className="sep" aria-hidden="true">/</span>
             {applicationName && (
               <>
-                <span>{applicationName}</span>
+                {onOpenApp ? (
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0, height: 'auto', fontSize: 'inherit' }}
+                    onClick={onOpenApp}
+                  >
+                    {applicationName}
+                  </Button>
+                ) : (
+                  <span>{applicationName}</span>
+                )}
                 <span className="sep" aria-hidden="true">/</span>
               </>
             )}
-            <strong>DAG 编排</strong>
+            <strong>编排画布</strong>
           </nav>
           <span className="ud-dag-save-state" data-testid="editor-draft-status" role="status" data-dirty={flow.dirty ? 'true' : 'false'}>
             <i aria-hidden="true" />
@@ -485,25 +534,28 @@ function EditorInner({
           <StatusPill tone={validation.tone} dot={false}>{validation.text}</StatusPill>
         </div>
         <div className="ud-dag-actions">
+          <Button type="text" size="small" data-testid="editor-home" icon={<HomeOutlined />} onClick={() => onGoHome?.()}>
+            返回首页
+          </Button>
           <Button type="text" data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
             最近运行
           </Button>
           <Button
             data-testid="trigger-build"
-            loading={triggerMutation.isPending}
-            disabled={!ready || !nodes.length || flow.dirty || saveMutation.isPending || fixedEnvUnavailable || !canTrigger}
+            loading={triggerMutation.isPending || (flow.dirty && saveMutation.isPending)}
+            disabled={!ready || !nodes.length || saveMutation.isPending || fixedEnvUnavailable || !canTrigger}
             title={
               !canTrigger
                 ? '当前账号无触发权限（pipelines:trigger）'
                 : fixedEnvUnavailable
                   ? '无法确认进入时的环境，已禁用触发'
                   : flow.dirty
-                    ? '有未保存的修改，请先保存编排再触发'
-                    : '以服务端已保存的编排触发一次运行'
+                    ? '自动保存当前修改并立即触发一次真实运行'
+                    : '以当前已保存的编排触发一次真实运行'
             }
-            onClick={() => triggerMutation.mutate()}
+            onClick={() => void handleTriggerRun()}
           >
-            试运行
+            {flow.dirty ? '保存并运行' : '触发运行'}
           </Button>
           <Button
             type="primary"
@@ -511,7 +563,6 @@ function EditorInner({
             disabled={!ready || !nodes.length || fixedEnvUnavailable}
             title={fixedEnvUnavailable ? '无法确认进入时的环境，已禁用保存' : undefined}
             data-testid="save-pipeline"
-            aria-haspopup="dialog"
             onClick={requestSave}
           >
             保存编排 <kbd className="ud-dag-kbd">⌘S</kbd>
@@ -704,26 +755,6 @@ function EditorInner({
         </div>
       </>
       )}
-      <Modal
-        open={saveConfirmOpen}
-        centered
-        title="以画布当前内容全量保存编排？"
-        okText="确认保存"
-        cancelText="取消"
-        onCancel={() => setSaveConfirmOpen(false)}
-        onOk={() => {
-          // 防御：固定环境在弹窗打开期间才解析完成时，确认保存前再归一化一次
-          const { corrected, model: draft } = flow.normalizeDeployTargets(fixedAppName, lockedEnvName)
-          if (corrected > 0) {
-            messageApi.info(`已将 ${corrected} 个部署节点的目标纠正为当前应用/环境`)
-          }
-          if (!draft.nodes.length) return
-          setSaveConfirmOpen(false)
-          saveMutation.mutate(draft)
-        }}
-      >
-        阶段名写入节点配置；空阶段不会被保存；删除的节点若已被运行引用将归档保留。
-      </Modal>
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   )

@@ -72,10 +72,16 @@ const alertRadius = { borderRadius: 12 } as const
 export default function ApplicationEditor({
   app,
   environmentId,
+  environmentName,
+  onOpenDeploymentConfig,
 }: {
   app: Application
   /** 当前环境选项卡的环境 ID：副本与资源跟随该环境的 values 读写（缺省回退应用级绑定） */
   environmentId?: string
+  /** 当前环境名称：用于弹窗标题与分区上下文标识 */
+  environmentName?: string
+  /** 跳转到「部署配置」Tab 以 Diff 评审方式修改 values.yaml */
+  onOpenDeploymentConfig?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [form] = Form.useForm<EditValues>()
@@ -209,7 +215,7 @@ export default function ApplicationEditor({
         </Button>
       ) : null}
       <Modal
-        title="编辑应用"
+        title={environmentName ? `编辑应用基础信息（当前环境：${environmentName}）` : '编辑应用'}
         open={open}
         width={800}
         styles={{ body: { maxHeight: '65vh', overflowY: 'auto' } }}
@@ -227,7 +233,7 @@ export default function ApplicationEditor({
         onOk={() => mutation.mutate()}
       >
         <Form form={form} layout="vertical" disabled={mutation.isPending}>
-          <SectionTitle index="01" title="源码仓库" />
+          <SectionTitle index="01" title="应用基础元数据（源码仓库）" />
           <Form.Item
             name="git_repo"
             label="源码 Git 仓库地址"
@@ -252,7 +258,30 @@ export default function ApplicationEditor({
             <InfoCircleOutlined />
             <span>镜像仓库与 Dockerfile 按环境独立配置，请在应用详情页对应环境选项卡的「构建配置」中维护。</span>
           </div>
-          <SectionTitle index="02" title="副本与资源配额" />
+          <SectionTitle
+            index="02"
+            title={environmentName ? `当前环境副本与资源配额（${environmentName}）` : '副本与资源配额'}
+          />
+          {onOpenDeploymentConfig && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ ...alertRadius, marginBottom: 16 }}
+              message="应用基础信息与各环境部署配置职责分离"
+              description="此处仅提供当前环境副本与资源配额的快捷修改；如需查看完整 YAML 并走 Diff 评审提交，请前往「部署配置」Tab。"
+              action={
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setOpen(false)
+                    onOpenDeploymentConfig()
+                  }}
+                >
+                  前往部署配置 Tab
+                </Button>
+              }
+            />
+          )}
           {query.isFetching ? (
             <Spin />
           ) : query.isError ? (
@@ -281,7 +310,7 @@ export default function ApplicationEditor({
               ) : null}
               {!permitted || !valid ? (
                 <Typography.Text type="secondary">
-                  副本和资源为只读，仅有应用编辑和部署权限的应用负责人或管理员可提交有效部署配置。
+                  副本和资源为只读，仅有应用编辑和部署权限的应用负责人（owner）或管理员可提交有效部署配置。
                 </Typography.Text>
               ) : null}
               {snapshot.deployment_config ? (

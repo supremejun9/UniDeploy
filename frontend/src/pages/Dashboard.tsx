@@ -338,6 +338,7 @@ export default function DashboardPage() {
                   drift={driftQuery.data}
                   driftUnavailable={driftQuery.isError}
                   syncVisible={driftEnabled}
+                  onOpenDrift={() => setDriftDrawerOpen(true)}
                 />
               </GlassCard>
             </Reveal>
@@ -368,9 +369,9 @@ export default function DashboardPage() {
             </Reveal>
             <Reveal delay={360} className="ud-dash-span12">
               <GlassCard
-                title={<PanelTitle>最近部署</PanelTitle>}
+                title={<PanelTitle>最近活动</PanelTitle>}
                 extra={
-                  <a className="ud-panel-extra" onClick={() => navigate('/records')}>
+                  <a className="ud-panel-extra" onClick={() => navigate('/records?tab=deploys')}>
                     查看全部 →
                   </a>
                 }

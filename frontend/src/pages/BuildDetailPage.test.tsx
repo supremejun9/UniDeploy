@@ -157,4 +157,16 @@ describe('BuildDetailPage S6 形态互通', () => {
     expect(await screen.findByText(/构建详情加载失败/)).toBeInTheDocument()
     expect(screen.queryByText('加载构建记录…')).not.toBeInTheDocument()
   })
+
+  it('构建成功且无关联部署时展示友好引导与可点击「前往部署」按钮，不误提示修复后重新构建', async () => {
+    renderDetail({ ...dagSuccessRun, environment_ids: [] })
+    expect(
+      await screen.findByText(/本次构建已成功完成，但流水线未自动触发部署/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/修复后重新构建/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /前往部署/ }))
+    expect(await screen.findByTestId('location-probe')).toHaveTextContent(
+      '/deployments?application=app-42&image=v2.4.0',
+    )
+  })
 })

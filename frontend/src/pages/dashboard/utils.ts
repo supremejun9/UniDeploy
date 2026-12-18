@@ -40,7 +40,12 @@ export function dimTone(v: number): 'ok' | 'warn' | 'bad' {
 export function buildQueue(
   envs: EnvironmentHealth[],
   failure?: FailureReasonsResult,
-  drift?: { total_apps: number; drift_apps: number; items: { environment: string }[] },
+  drift?: {
+    total_apps: number
+    drift_apps: number
+    unavailable_envs?: string[]
+    items: { environment: string }[]
+  },
   pendingList?: { total: number; items: DeploymentRecord[] },
   canViewApprovals?: boolean,
   pendingPipelineApprovals?: { total: number; items: PipelineApprovalItem[] },
@@ -102,13 +107,24 @@ export function buildQueue(
     })
   }
 
+  const unavailableEnvs = drift?.unavailable_envs ?? []
   if (drift && drift.drift_apps > 0) {
     const envNames = [...new Set(drift.items.map((i) => i.environment))].join('、')
+    const suffix =
+      unavailableEnvs.length > 0 ? `（另 ${unavailableEnvs.length} 个环境不可达）` : ''
     items.push({
       key: 'drift',
       title: 'GitOps 漂移',
-      sub: `${envNames} · 与期望配置不一致`,
+      sub: `${envNames} · 与期望配置不一致${suffix}`,
       count: drift.drift_apps,
+      to: 'drift-governance',
+    })
+  } else if (drift && unavailableEnvs.length > 0) {
+    items.push({
+      key: 'drift',
+      title: 'GitOps 检测受限',
+      sub: `${unavailableEnvs.join('、')} · 漂移检测不可达`,
+      count: unavailableEnvs.length,
       to: 'drift-governance',
     })
   }

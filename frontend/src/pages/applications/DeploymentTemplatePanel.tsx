@@ -184,7 +184,7 @@ export default function DeploymentTemplatePanel({
       ) : null}
       {!permitted ? (
         <Typography.Text type="secondary">
-          仅有应用编辑和部署权限的应用负责人或管理员可提交。
+          仅有应用编辑和部署权限的应用负责人（owner）或管理员可提交。
         </Typography.Text>
       ) : null}
       {loadError ? <Alert type="error" message={loadError} /> : null}

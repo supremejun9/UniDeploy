@@ -73,7 +73,14 @@ export default function TakeoverPreviewPage() {
     onError: (err) => message.error(extractErrorMessage(err)),
   })
 
-  const previews = data?.previews ?? []
+  const previews = useMemo(() => data?.previews ?? [], [data])
+  const isMajorDiff = (item: TakeoverPreviewItem) =>
+    item.render_consistent === false && item.severity === 'major'
+  const eligiblePreviews = useMemo(
+    () => previews.filter((p) => !isMajorDiff(p)),
+    [previews],
+  )
+  const majorCount = previews.length - eligiblePreviews.length
 
   const openExecute = (names: string[]) => {
     if (names.length === 0) return
@@ -124,10 +131,10 @@ export default function TakeoverPreviewPage() {
           <Button onClick={() => navigate('/takeover')}>取消</Button>
           <Button
             type="primary"
-            disabled={previews.length === 0}
-            onClick={() => openExecute(previews.map((p) => `${p.namespace}/${p.app}`))}
+            disabled={eligiblePreviews.length === 0}
+            onClick={() => openExecute(eligiblePreviews.map((p) => `${p.namespace}/${p.app}`))}
           >
-            全部接管（{previews.length}）
+            全部接管（{eligiblePreviews.length}）
           </Button>
         </Space>
       </Space>
@@ -143,6 +150,15 @@ export default function TakeoverPreviewPage() {
               返回接管页
             </Button>
           }
+        />
+      ) : null}
+
+      {majorCount > 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          message={`共 ${majorCount} 个应用存在重大渲染差异（major），已禁用接管并从「全部接管」中剔除`}
+          description="重大差异表示通用模板渲染结果与线上集群配置存在关键偏差，直接接管可能导致工作负载行为异常。请展开下方差异详情核对，在通用模板中补充映射或调整集群配置后重新扫描预览。"
         />
       ) : null}
 
@@ -175,11 +191,13 @@ export default function TakeoverPreviewPage() {
             }
             extra={
               <Space>
-                {item.render_consistent === false && item.severity === 'major' ? (
-                  <Tooltip title="渲染差异重大，执行接管时将被自动跳过">
-                    <Button size="small" onClick={() => openExecute([`${item.namespace}/${item.app}`])}>
-                      接管
-                    </Button>
+                {isMajorDiff(item) ? (
+                  <Tooltip title="存在重大渲染差异（major），已禁止直接接管；请先核对下方差异，调整模板或集群配置后重新预览">
+                    <span>
+                      <Button size="small" disabled>
+                        接管
+                      </Button>
+                    </span>
                   </Tooltip>
                 ) : (
                   <Button size="small" type="primary" onClick={() => openExecute([`${item.namespace}/${item.app}`])}>
@@ -202,6 +220,15 @@ export default function TakeoverPreviewPage() {
                   )
                 }
               >
+                {isMajorDiff(item) ? (
+                  <Alert
+                    type="error"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message="存在重大渲染差异，已拦截接管"
+                    description="请核对下方字段差异：若属于业务必需字段，请在「系统设置 → 模板管理」或对应通用 Chart 中补充参数映射，或先收敛集群 Deployment 配置后重新预览。"
+                  />
+                ) : null}
                 <DiffView diff={item.diff} details={item.diff_details} />
               </Card>
             ) : null}

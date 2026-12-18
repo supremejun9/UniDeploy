@@ -100,7 +100,8 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     expect(await screen.findByText('前往接管工作台同步')).toBeInTheDocument()
     await user.click(await screen.findByText('毕业（归属转移）'))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('绑定元组随登记快照留痕')
+    expect(dialog).toHaveTextContent('原接管历史记录中该项将保留快照并标记为「已毕业」')
+    expect(dialog).not.toHaveTextContent('整批回滚')
     // 非跨环境（首次毕业，无既有 gitops 绑定）不应出现转正/解除选项
     expect(within(dialog).queryByRole('radio', { name: /转正保留/ })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('radio', { name: /解除离开/ })).not.toBeInTheDocument()

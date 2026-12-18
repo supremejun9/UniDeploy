@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
@@ -13,6 +14,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -50,11 +52,13 @@ interface GitLabRepoFormValues {
 }
 
 export default function GitLabRepoSettingsPage() {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<GitLabRepo | null>(null)
   const [form] = Form.useForm<GitLabRepoFormValues>()
   const purpose = Form.useWatch('purpose', form)
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({})
 
   const listQuery = useQuery({
     queryKey: ['gitlab-repos'],
@@ -94,6 +98,13 @@ export default function GitLabRepoSettingsPage() {
     },
     onSuccess: () => {
       message.success(editing ? '仓库已更新' : '仓库已创建')
+      if (editing) {
+        setTestResults((prev) => {
+          const next = { ...prev }
+          delete next[editing.id]
+          return next
+        })
+      }
       setModalOpen(false)
       setEditing(null)
       void invalidate()
@@ -115,9 +126,13 @@ export default function GitLabRepoSettingsPage() {
     setTestingId(record.id)
     try {
       const result = await testGitLabRepo(record.id)
-      message.success(result.message || '连接成功')
+      const okMsg = result.message || '连接成功'
+      setTestResults((prev) => ({ ...prev, [record.id]: { ok: true, msg: okMsg } }))
+      message.success(okMsg)
     } catch (error) {
-      message.error(extractErrorMessage(error))
+      const errMsg = extractErrorMessage(error)
+      setTestResults((prev) => ({ ...prev, [record.id]: { ok: false, msg: errMsg } }))
+      message.error(errMsg)
     } finally {
       setTestingId(null)
     }
@@ -144,10 +159,19 @@ export default function GitLabRepoSettingsPage() {
       render: (p: string) => <Tag color="purple">{purposeLabels[p] ?? p}</Tag>,
     },
     {
-      title: '状态',
+      title: '连通状态',
       key: 'status',
-      width: 100,
-      render: () => <Tag color="green">已配置</Tag>,
+      width: 108,
+      render: (_, record) => {
+        const res = testResults[record.id]
+        if (!res) return <Tag color="default">未测试</Tag>
+        if (res.ok) return <Tag color="success">连接正常</Tag>
+        return (
+          <Tooltip title={res.msg}>
+            <Tag color="error">连接失败</Tag>
+          </Tooltip>
+        )
+      },
     },
     {
       title: '更新时间',
@@ -204,7 +228,7 @@ export default function GitLabRepoSettingsPage() {
       title={
         <Space>
           <ApiOutlined />
-          <span>GitLab 仓库</span>
+          <span>GitOps 模板仓库</span>
         </Space>
       }
       extra={
@@ -231,7 +255,16 @@ export default function GitLabRepoSettingsPage() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="配置 GitOps 应用模板仓（purpose=template）：存量接管与平台新建应用从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置。代码克隆与分支/Tag 拉取凭证已统一收敛至「构建凭证 → Git Token」（存量代码克隆凭证仍兼容生效，可择机迁移后删除）"
+        message="配置 GitOps 模板仓库（purpose=template）：存量接管与平台新建应用从这里读取 templates/ 通用模板并写入 apps/<环境>/<应用>/ 配置。代码克隆与分支/Tag 拉取凭证已统一收敛至「构建凭证 → Git Token」（存量代码克隆凭证仍兼容生效，可择机迁移后删除）"
+        action={
+          <Button
+            size="small"
+            type="link"
+            onClick={() => navigate('/settings?tab=build-credentials')}
+          >
+            前往构建凭证 → Git Token
+          </Button>
+        }
       />
       <Table<GitLabRepo>
         rowKey="id"
@@ -241,7 +274,7 @@ export default function GitLabRepoSettingsPage() {
         dataSource={listQuery.data ?? []}
         loading={listQuery.isLoading}
         pagination={false}
-        locale={{ emptyText: <EmptyState description="还没有配置 GitLab 仓库" /> }}
+        locale={{ emptyText: <EmptyState description="还没有配置 GitOps 模板仓库" /> }}
       />
 
       <Modal

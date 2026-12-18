@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -174,7 +174,7 @@ describe('DashboardPage 页面骨架', () => {
     expect(screen.getByText('失败原因分布')).toBeInTheDocument()
     expect(screen.getByText('发布时段')).toBeInTheDocument()
     expect(screen.getByText('交付效能')).toBeInTheDocument()
-    expect(screen.getByText('最近部署')).toBeInTheDocument()
+    expect(screen.getByText('最近活动')).toBeInTheDocument()
     // 趋势与热力图均带 14 天窗口参数
     await waitFor(() => expect(getDashboardTrends).toHaveBeenCalledWith(14))
     await waitFor(() => expect(getDashboardHeatmap).toHaveBeenCalledWith(14))
@@ -479,7 +479,7 @@ describe('DashboardPage 交付效能与最近部署', () => {
     expect(await screen.findByText('环境状态加载失败，稍后自动重试')).toBeInTheDocument()
   })
 
-  it('最近部署表渲染活动流中的部署行', async () => {
+  it('最近活动表同时渲染部署与构建行，并区分类型标签', async () => {
     vi.mocked(getDashboardActivity).mockResolvedValue([
       {
         id: '1',
@@ -511,10 +511,23 @@ describe('DashboardPage 交付效能与最近部署', () => {
       },
     ])
     renderPage()
-    expect(await screen.findByText('orders-api')).toBeInTheDocument()
+    expect((await screen.findAllByText('orders-api')).length).toBe(2)
     expect(screen.getByText('v1.2.0')).toBeInTheDocument()
-    // 构建类型行不进最近部署表
-    expect(document.querySelectorAll('.ud-recent-row')).toHaveLength(1)
+    expect(screen.getByText('#42')).toBeInTheDocument()
+    expect(document.querySelectorAll('.ud-recent-row')).toHaveLength(2)
+  })
+
+  it('drift_apps=0 但存在 unavailable_envs 时，队列展示「GitOps 检测受限」并可点开抽屉查看不可达环境', async () => {
+    vi.mocked(getDashboardDrift).mockResolvedValue({
+      total_apps: 0,
+      drift_apps: 0,
+      unavailable_envs: ['prod-hz'],
+      items: [],
+    })
+    renderPage()
+    const item = await screen.findByText('GitOps 检测受限')
+    fireEvent.click(item)
+    expect(await screen.findByText(/以下环境检测不可用：prod-hz/)).toBeInTheDocument()
   })
 })
 

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AuditOutlined,
   CheckOutlined,
@@ -66,24 +66,36 @@ const TAB_LABEL: Record<ApprovalTab, string> = {
   rejected: '已拒绝',
 }
 
-/** SLA：审批需在发起后 4 小时内处理，列表按剩余时间升序排 */
-function approvalRemaining(createdAt: string): { text: string; urgent: boolean; expired: boolean } {
+/** 4 小时响应 SLA 预警提示（仅提示响应节奏，与真实审批过期时间 expires_at 区分） */
+function slaWarning(createdAt: string): { text: string; breached: boolean } | null {
   const ms = dayjs(createdAt).add(4, 'hour').diff(dayjs())
-  if (ms <= 0) return { text: '已超时', urgent: true, expired: true }
-  const hours = Math.floor(ms / 3600000)
-  const minutes = Math.floor((ms % 3600000) / 60000)
-  return { text: `剩 ${hours}h ${minutes}m`, urgent: ms < 3600000, expired: false }
+  if (ms <= 0) return { text: '已超 4h 响应 SLA', breached: true }
+  if (ms < 3600000) return { text: '临近 4h 响应 SLA', breached: false }
+  return null
+}
+
+/** 真实审批过期倒计时（严格对齐 approval.expires_at） */
+function expiryRemaining(expiresAt?: string | null): { text: string; urgent: boolean; expired: boolean } | null {
+  if (!expiresAt) return null
+  const ms = dayjs(expiresAt).diff(dayjs())
+  if (ms <= 0) return { text: '已过期', urgent: true, expired: true }
+  const totalMinutes = Math.floor(ms / 60000)
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  const minutes = totalMinutes % 60
+  const label = days > 0 ? `距过期 ${days}天 ${hours}h` : `距过期 ${hours}h ${minutes}m`
+  return { text: label, urgent: ms < URGENT_THRESHOLD_MS, expired: false }
 }
 
 function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
   const ms = dayjs(expiresAt).diff(dayjs())
-  if (ms <= 0) return <Typography.Text type="danger">已超时</Typography.Text>
+  if (ms <= 0) return <Typography.Text type="danger">已过期</Typography.Text>
   return (
     <Statistic.Timer
       type="countdown"
       value={dayjs(expiresAt).valueOf()}
-      format="HH:mm:ss"
-      suffix="内需处理"
+      format="D 天 HH:mm:ss"
+      suffix="后过期"
       valueStyle={{ fontSize: 14, color: ms < URGENT_THRESHOLD_MS ? ui.errorText : undefined }}
     />
   )
@@ -93,6 +105,7 @@ function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
 function ApprovalRow({
   record,
   tab,
+  expiresAt,
   canApprove,
   canReject,
   onOpen,
@@ -100,13 +113,15 @@ function ApprovalRow({
 }: {
   record: DeploymentRecord
   tab: ApprovalTab
+  expiresAt?: string
   canApprove: boolean
   canReject: boolean
   onOpen: () => void
   onDecide: (action: 'approve' | 'reject') => void
 }) {
   const pending = tab === 'pending'
-  const remaining = approvalRemaining(record.created_at)
+  const expiry = expiryRemaining(expiresAt)
+  const sla = pending ? slaWarning(record.created_at) : null
   // 应用被删除后只剩 UUID：截短展示并保留完整 ID 悬浮/复制，避免裸 UUID 铺满卡片
   const appName = record.application?.name ?? `已删除应用 ${record.application_id.slice(0, 8)}`
   const envName = record.environment?.name ?? record.environment_id
@@ -144,11 +159,20 @@ function ApprovalRow({
           <span>申请人 {record.operator || '—'}</span>
           <span>{dayjs(record.created_at).format('MM-DD HH:mm')} 提交</span>
           {pending ? (
-            <span
-              className={remaining.expired ? 'ud-approval-overdue' : remaining.urgent ? 'ud-approval-urgent' : undefined}
-            >
-              {remaining.text}
-            </span>
+            <>
+              {expiry && (
+                <span
+                  className={expiry.expired ? 'ud-approval-overdue' : expiry.urgent ? 'ud-approval-urgent' : undefined}
+                >
+                  {expiry.text}
+                </span>
+              )}
+              {sla && (
+                <Tag color={sla.breached ? 'orange' : 'gold'} style={{ marginInlineEnd: 0 }}>
+                  {sla.text}
+                </Tag>
+              )}
+            </>
           ) : (
             <span>{dayjs(record.updated_at).format('MM-DD HH:mm')} 处理</span>
           )}
@@ -165,7 +189,7 @@ function ApprovalRow({
           <span className="ud-approval-tag">部署审批</span>
           {record.namespace && <span className="ud-approval-tag">目标 ns {record.namespace}</span>}
           <span className="ud-approval-tag">应用 {appName}</span>
-          <span className="ud-approval-tag">{pending ? 'SLA 4 小时' : TAB_LABEL[tab]}</span>
+          <span className="ud-approval-tag">{pending ? '建议 4h 内响应' : TAB_LABEL[tab]}</span>
         </div>
       </div>
       {pending && (
@@ -381,11 +405,8 @@ function PipelineApprovalRow({
   const appName = item.application_name || `应用 ${item.application_id.slice(0, 8)}`
   const tone = tab === 'approved' ? 'success' : tab === 'rejected' ? 'error' : 'warning'
   const toneText = tab === 'approved' ? '已通过' : tab === 'rejected' ? '已拒绝' : '待审批'
-  const msLeft = dayjs(item.expires_at).diff(dayjs())
-  const remainingText =
-    msLeft <= 0
-      ? '已超时'
-      : `剩 ${Math.floor(msLeft / 3600000)}h ${Math.floor((msLeft % 3600000) / 60000)}m`
+  const expiry = expiryRemaining(item.expires_at)
+  const sla = pending ? slaWarning(item.created_at) : null
 
   return (
     <div
@@ -419,9 +440,18 @@ function PipelineApprovalRow({
           <span>触发人 {item.triggered_by || '—'}</span>
           <span>{dayjs(item.created_at).format('MM-DD HH:mm')} 提交</span>
           {pending ? (
-            <span className={msLeft <= 0 ? 'ud-approval-overdue' : msLeft < 3600000 ? 'ud-approval-urgent' : undefined}>
-              {remainingText}
-            </span>
+            <>
+              {expiry && (
+                <span className={expiry.expired ? 'ud-approval-overdue' : expiry.urgent ? 'ud-approval-urgent' : undefined}>
+                  {expiry.text}
+                </span>
+              )}
+              {sla && (
+                <Tag color={sla.breached ? 'orange' : 'gold'} style={{ marginInlineEnd: 0 }}>
+                  {sla.text}
+                </Tag>
+              )}
+            </>
           ) : (
             <span>{dayjs(item.updated_at).format('MM-DD HH:mm')} 处理</span>
           )}
@@ -711,6 +741,7 @@ export default function PendingApprovalsPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canApprove = hasPerm(user, permissions, PERM.ApprovalsApprove)
   const canReject = hasPerm(user, permissions, PERM.ApprovalsReject)
+  const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['approvals', tab],
@@ -724,6 +755,28 @@ export default function PendingApprovalsPage() {
     refetchInterval: tab === 'pending' ? 60000 : false,
     retry: false,
   })
+
+  // 待审批部署单拉取审批详情（与抽屉共用 ['approval-detail', id] 缓存），以真实 approval.expires_at 驱动列表倒计时
+  const pendingDeployIds = useMemo(
+    () => (tab === 'pending' ? (data?.items ?? []).map((r) => r.id) : []),
+    [tab, data?.items],
+  )
+  const approvalDetailQueries = useQueries({
+    queries: pendingDeployIds.map((deployId) => ({
+      queryKey: ['approval-detail', deployId],
+      queryFn: () => getDeploymentApproval(deployId),
+      retry: false,
+      staleTime: 30_000,
+    })),
+  })
+  const expiresAtByDeploymentId = useMemo(() => {
+    const map = new Map<string, string>()
+    pendingDeployIds.forEach((deployId, index) => {
+      const expiresAt = approvalDetailQueries[index]?.data?.expires_at
+      if (expiresAt) map.set(deployId, expiresAt)
+    })
+    return map
+  }, [pendingDeployIds, approvalDetailQueries])
 
   const items = useMemo<UnifiedApproval[]>(() => {
     const merged: UnifiedApproval[] = [
@@ -756,8 +809,16 @@ export default function PendingApprovalsPage() {
   const subtitle = useMemo(() => {
     if (tab !== 'pending') return `${items.length} 条${TAB_LABEL[tab]}的审批记录`
     if (items.length === 0) return '统一处理部署发布审批与 DAG 流水线人工审批，批准后自动继续执行'
-    return `${items.length} 条待处理 · 最早一条${approvalRemaining(items[0].createdAt).text}`
-  }, [items, tab])
+    const first = items[0]
+    const firstExpiresAt =
+      first.kind === 'pipeline'
+        ? first.item.expires_at
+        : expiresAtByDeploymentId.get(first.record.id)
+    const exp = expiryRemaining(firstExpiresAt)
+    return exp
+      ? `${items.length} 条待处理 · 最早一条${exp.text}`
+      : `${items.length} 条待处理 · 最早提交于 ${dayjs(first.createdAt).format('MM-DD HH:mm')}`
+  }, [items, tab, expiresAtByDeploymentId])
 
   return (
     <div>
@@ -838,8 +899,16 @@ export default function PendingApprovalsPage() {
             {items.length === 0 && !loadingAny ? (
               tab === 'pending' ? (
                 <EmptyState
-                  description="当前没有待审批的部署或流水线申请，去【部署控制台】发起一个？"
-                  action={{ label: '前往部署控制台', onClick: () => navigate('/deployments') }}
+                  description={
+                    canDeploy
+                      ? '当前没有待审批的部署或流水线申请，去「部署控制台」发起一个？'
+                      : '当前没有待审批的部署或流水线申请'
+                  }
+                  action={
+                    canDeploy
+                      ? { label: '前往部署控制台', onClick: () => navigate('/deployments') }
+                      : undefined
+                  }
                   kind="approval"
                 />
               ) : (
@@ -853,6 +922,7 @@ export default function PendingApprovalsPage() {
                       key={entry.key}
                       record={entry.record}
                       tab={tab}
+                      expiresAt={expiresAtByDeploymentId.get(entry.record.id)}
                       canApprove={canApprove}
                       canReject={canReject}
                       onOpen={() => setDetail({ kind: 'deployment', record: entry.record })}

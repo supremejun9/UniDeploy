@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
 import { listBuildTemplateOptions, listCredentialOptions, listCredentialProjects } from '../../api/settings'
+import { useAuthStore } from '../../stores/authStore'
 import type { Environment } from '../../types/environment'
 import CreateApplicationModal from './CreateApplicationModal'
 
@@ -43,6 +44,8 @@ async function nextStep() {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
+  useAuthStore.getState().setPermissions(null)
   vi.mocked(listEnvironments).mockResolvedValue([
     { id: 'env-1', name: '测试环境' },
     { id: 'env-2', name: '另一个环境' },
@@ -140,7 +143,7 @@ describe('创建应用名称空间', () => {
     await choose('K8s 环境', '测试环境')
     await screen.findByText('集群不可达')
     expect(screen.getByLabelText('命名空间')).toBeDisabled()
-    expect(screen.getByRole('button', { name: /刷新名称空间/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /刷新命名空间/ })).toBeEnabled()
     await nextStep()
     // 名称空间读取失败时无法进入下一步，仍停留在基本信息
     expect(document.querySelector('.ud-wz-step.is-active')?.textContent).toContain('基本信息')
@@ -159,5 +162,31 @@ describe('创建应用名称空间', () => {
     expect(listEnvironments).not.toHaveBeenCalled()
     expect(listCredentialOptions).not.toHaveBeenCalled()
     expect(listBuildTemplateOptions).not.toHaveBeenCalled()
+  })
+
+  it('Step 4 完成页按角色权限动态展示 CTA（无部署/流水线配置权限时不显示无效按钮）', async () => {
+    useAuthStore
+      .getState()
+      .setAuth({ id: 'u2', username: 'viewer', email: 'v@b.c', role: 'developer' })
+    useAuthStore.getState().setPermissions(['applications:view', 'applications:create'])
+    vi.mocked(createApplication).mockResolvedValue({ id: 'app-new-2', name: 'demo-app' } as never)
+    renderModal()
+    fireEvent.change(screen.getByLabelText('应用名称'), { target: { value: 'demo-app' } })
+    fireEvent.change(screen.getByLabelText('源码 Git 地址'), {
+      target: { value: 'https://git.example/demo.git' },
+    })
+    await choose('K8s 环境', '测试环境')
+    await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
+    await choose('命名空间', 'kr-local')
+    await nextStep()
+    await choose('镜像凭证', 'harbor 主仓库（admin）')
+    await choose('Harbor 项目', 'team')
+    await nextStep()
+    await screen.findByText('核对信息')
+    fireEvent.click(screen.getByRole('button', { name: '创建应用' }))
+    expect(await screen.findByRole('button', { name: '查看应用详情' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '前往部署' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '去配置流水线' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '编辑构建配置' })).not.toBeInTheDocument()
   })
 })

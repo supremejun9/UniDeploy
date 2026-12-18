@@ -13,6 +13,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -57,6 +58,7 @@ export default function CredentialSettingsPage() {
   const [editing, setEditing] = useState<RegistryCredential | null>(null)
   const [form] = Form.useForm<CredentialFormValues>()
   const credType = Form.useWatch('type', form)
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({})
 
   const listQuery = useQuery({
     queryKey: ['credentials'],
@@ -100,6 +102,13 @@ export default function CredentialSettingsPage() {
     },
     onSuccess: () => {
       message.success(editing ? '凭证已更新' : '凭证已创建')
+      if (editing) {
+        setTestResults((prev) => {
+          const next = { ...prev }
+          delete next[editing.id]
+          return next
+        })
+      }
       setModalOpen(false)
       setEditing(null)
       void invalidate()
@@ -121,9 +130,13 @@ export default function CredentialSettingsPage() {
     setTestingId(record.id)
     try {
       const result = await testCredential(record.id)
-      message.success(result.message || '凭证验证通过')
+      const okMsg = result.message || '凭证验证通过'
+      setTestResults((prev) => ({ ...prev, [record.id]: { ok: true, msg: okMsg } }))
+      message.success(okMsg)
     } catch (error) {
-      message.error(extractErrorMessage(error))
+      const errMsg = extractErrorMessage(error)
+      setTestResults((prev) => ({ ...prev, [record.id]: { ok: false, msg: errMsg } }))
+      message.error(errMsg)
     } finally {
       setTestingId(null)
     }
@@ -156,10 +169,19 @@ export default function CredentialSettingsPage() {
             : '-',
     },
     {
-      title: '状态',
+      title: '验证状态',
       key: 'status',
-      width: 84,
-      render: () => <Tag color="green">已配置</Tag>,
+      width: 96,
+      render: (_, record) => {
+        const res = testResults[record.id]
+        if (!res) return <Tag color="default">未测试</Tag>
+        if (res.ok) return <Tag color="success">验证通过</Tag>
+        return (
+          <Tooltip title={res.msg}>
+            <Tag color="error">验证失败</Tag>
+          </Tooltip>
+        )
+      },
     },
     {
       title: '更新时间',

@@ -276,7 +276,7 @@ export function DoraCard({
 }
 
 // ============================================================
-// 最近部署：活动流筛选出部署行（最新 8 条）
+// 最近活动：展示最新 8 条部署与构建活动
 // ============================================================
 export function RecentTable({
   items,
@@ -288,11 +288,9 @@ export function RecentTable({
   onNavigate: (to: string) => void
 }) {
   if (loading && !items) return <Skeleton active paragraph={{ rows: 4 }} />
-  const deployments = (items ?? [])
-    .filter((a) => a.type === 'deployment')
-    .slice(0, 8)
-  if (deployments.length === 0) {
-    return <EmptyState description="发起一次部署后此处展示最近发布" />
+  const recent = (items ?? []).slice(0, 8)
+  if (recent.length === 0) {
+    return <EmptyState description="发起一次构建或部署后此处展示最近活动" />
   }
   return (
     <div className="ud-recent" style={{ overflowX: 'auto' }}>
@@ -300,21 +298,28 @@ export function RecentTable({
         <thead>
           <tr>
             <th>应用</th>
+            <th>类型</th>
             <th>环境</th>
             <th>流水线</th>
             <th>状态</th>
-            <th>镜像</th>
+            <th>镜像 / 构建号</th>
             <th>耗时</th>
             <th>操作人</th>
             <th className="ud-recent-time-h">时间</th>
           </tr>
         </thead>
         <tbody>
-          {deployments.map((a) => {
+          {recent.map((a) => {
             const meta = ACTIVITY_STATUS_META[a.status as keyof typeof ACTIVITY_STATUS_META]
+            const refText =
+              a.type === 'build'
+                ? a.build_number
+                  ? `#${a.build_number}`
+                  : a.image_tag ?? '—'
+                : a.image_tag ?? '—'
             return (
               <tr
-                key={a.id}
+                key={`${a.type}-${a.id}`}
                 className="ud-recent-row"
                 onClick={() => a.detail_url && onNavigate(a.detail_url)}
               >
@@ -326,13 +331,18 @@ export function RecentTable({
                     {a.application_name}
                   </span>
                 </td>
+                <td>
+                  <StatusPill tone={a.type === 'build' ? 'running' : 'neutral'} dot={false}>
+                    {a.type === 'build' ? '构建' : '部署'}
+                  </StatusPill>
+                </td>
                 <td>{a.environment ?? '—'}</td>
                 <td className="ud-recent-mono">{a.pipeline_name ?? '—'}</td>
                 <td>
                   <StatusPill tone={meta?.tone}>{meta?.text ?? a.status}</StatusPill>
                 </td>
                 <td>
-                  <code className="ud-recent-mono">{a.image_tag ?? '—'}</code>
+                  <code className="ud-recent-mono">{refText}</code>
                 </td>
                 <td className="ud-recent-num">
                   {a.duration_seconds != null ? formatDuration(a.duration_seconds) : '—'}

@@ -139,6 +139,7 @@ export default function PipelinePanel({
   // 编排画布上下文：按应用 × 环境锁定部署目标（dev 流水线只能发 dev，uat 只能发 uat）
   const editorContext = () => {
     const sp = new URLSearchParams()
+    if (applicationId) sp.set('app_id', applicationId)
     if (applicationName) sp.set('app_name', applicationName)
     if (environmentId) sp.set('env_id', environmentId)
     if (environmentName) sp.set('env_name', environmentName)
@@ -252,7 +253,7 @@ export default function PipelinePanel({
 
   const envScopeLabel = environmentName ? `当前环境（${environmentName}）` : '该应用'
   const emptyPipelineHint = canManage
-    ? `${envScopeLabel}尚未配置流水线，点击右上角「配置流水线」关联 Jenkins Job 或编排 DAG`
+    ? `${envScopeLabel}尚未配置流水线，点击右上角「配置流水线」选择 DAG 编排或 Jenkins`
     : `${envScopeLabel}尚未配置流水线，请联系管理员配置`
 
   const saveMutation = useMutation({
@@ -297,10 +298,15 @@ export default function PipelinePanel({
       setTriggerOpen(false)
       // 新构建属于第一页（按创建时间倒序），回到第 1 页避免停留在旧页码看不到新记录
       setRunPage(1)
+      await invalidateRuns()
+      // DAG 运行统一直接跳转到 /pipelines/dag-runs/:id，避免在抽屉与运行页间割裂
+      if (run.provider === 'dag' || pipeline?.provider === 'dag') {
+        navigate(`/pipelines/dag-runs/${run.id}`)
+        return
+      }
       setLogsRun(run)
       setHighlightRunId(run.id)
       window.setTimeout(() => setHighlightRunId(null), 30000)
-      await invalidateRuns()
     },
     onError: async (error) => {
       // 触发失败：展示简短原因，并凭 run_id 直接打开对应失败记录
@@ -373,11 +379,18 @@ export default function PipelinePanel({
       width: 100,
       align: 'center',
       render: (v: number, record) => (
-        <Button type="link" onClick={() => setLogsRun(record)}>
+        <Button
+          type="link"
+          onClick={() =>
+            record.provider === 'dag'
+              ? navigate(`/pipelines/dag-runs/${record.id}`)
+              : setLogsRun(record)
+          }
+        >
           {record.provider === 'native'
             ? 'Job 日志'
             : record.provider === 'dag'
-              ? 'DAG 日志'
+              ? 'DAG 运行'
               : v > 0
                 ? `#${v}`
                 : '未创建构建'}
@@ -393,7 +406,7 @@ export default function PipelinePanel({
         p === 'native' ? (
           <Tag color="green">Native</Tag>
         ) : p === 'dag' ? (
-          <Tag color="purple">DAG</Tag>
+          <Tag color="purple">DAG 编排</Tag>
         ) : (
           <Tag color="blue">Jenkins</Tag>
         ),
@@ -447,20 +460,30 @@ export default function PipelinePanel({
           size={4}
           style={{ display: 'flex', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}
         >
-          <Button
-            size="small"
-            icon={<FileTextOutlined />}
-            onClick={() => setLogsRun(record)}
-          >
-            阶段 / 日志
-          </Button>
-          {record.provider === 'dag' && (
+          {record.provider === 'dag' ? (
+            <>
+              <Button
+                size="small"
+                icon={<PartitionOutlined />}
+                onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+              >
+                查看 DAG
+              </Button>
+              <Button
+                size="small"
+                icon={<FileTextOutlined />}
+                onClick={() => navigate(`/builds/${record.id}`)}
+              >
+                聚合日志
+              </Button>
+            </>
+          ) : (
             <Button
               size="small"
-              icon={<PartitionOutlined />}
-              onClick={() => navigate(`/pipelines/dag-runs/${record.id}`)}
+              icon={<FileTextOutlined />}
+              onClick={() => setLogsRun(record)}
             >
-              查看 DAG
+              阶段 / 日志
             </Button>
           )}
           {canTrigger && record.status === 'failed' && (

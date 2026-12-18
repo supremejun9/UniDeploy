@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, Button, List, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
 import { getDeploymentEvents } from '../../api/deployments'
+import { PERM, hasPerm } from '../../auth/permissions'
+import { useAuthStore } from '../../stores/authStore'
 import { radius, ui } from '../../theme/tokens'
 import RelativeTime from '../../components/ui/RelativeTime'
 import type { ApplicationRuntimeConfig } from '../../types/application'
@@ -18,6 +20,8 @@ interface GitOpsHealthBannerProps {
   argocdHealth?: string | null
   /** 最近一次部署记录 id：查看 Pod 事件接口按部署记录寻址 */
   deploymentId?: string
+  /** 是否开启制品库能力（决定是否显示「在制品中查找该 Tag」） */
+  artifactsEnabled?: boolean
   onOpenPods: () => void
   onOpenArtifacts: () => void
   onSync: () => void
@@ -112,6 +116,7 @@ export default function GitOpsHealthBanner({
   pods,
   argocdHealth,
   deploymentId,
+  artifactsEnabled = false,
   onOpenPods,
   onOpenArtifacts,
   onSync,
@@ -119,6 +124,9 @@ export default function GitOpsHealthBanner({
   syncDisabled,
 }: GitOpsHealthBannerProps) {
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canManageSettings = hasPerm(user, permissions, PERM.SettingsManage)
   const [eventsOpen, setEventsOpen] = useState(false)
   if (loading && rows.length === 0) return null
   const live = rows.filter((r) => !r.not_found)
@@ -172,10 +180,14 @@ export default function GitOpsHealthBanner({
     if (IMAGE_PULL_REASONS.includes(badReason)) {
       return (
         <span style={{ display: 'inline-flex', gap: 10, flexWrap: 'wrap' }}>
-          <Button danger onClick={onOpenArtifacts}>
-            在制品中查找该 Tag
-          </Button>
-          <Button onClick={() => navigate('/settings?tab=credentials')}>检查仓库凭证</Button>
+          {artifactsEnabled && (
+            <Button danger onClick={onOpenArtifacts}>
+              在制品中查找该 Tag
+            </Button>
+          )}
+          {canManageSettings && (
+            <Button onClick={() => navigate('/settings?tab=credentials')}>检查仓库凭证</Button>
+          )}
           {viewEventsBtn}
         </span>
       )

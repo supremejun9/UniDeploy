@@ -274,4 +274,38 @@ describe('S4：统一审批中心纳入 DAG 流水线审批节点', () => {
     fireEvent.click(within(modal).getByRole('button', { name: /取\s*消/ }))
     expect(screen.getByText(/流水线审批 · billing-api/)).toBeInTheDocument()
   })
+
+  it('S13：列表倒计时对齐真实 approval.expires_at 并区分 4h SLA 预警；无部署权限隐藏空态控制台 CTA', async () => {
+    const oldCreatedAt = new Date(Date.now() - 6 * 3600_000).toISOString()
+    const expiresIn42h = new Date(Date.now() + 42 * 3600_000).toISOString()
+    vi.mocked(listDeployments).mockResolvedValue({
+      items: [{ ...makePendingRecord(), created_at: oldCreatedAt }],
+      total: 1,
+    } as never)
+    vi.mocked(getDeploymentApproval).mockResolvedValue({
+      id: 'a-real',
+      deployment_id: 'd9',
+      status: 'pending',
+      approvers: ['admin'],
+      approved_by: null,
+      rejected_by: null,
+      comment: null,
+      expires_at: expiresIn42h,
+      created_at: oldCreatedAt,
+    })
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['approvals:view'])
+    const { unmount } = renderPage()
+    // 超过 4h 但距真实过期仍有 42h：显示 SLA 预警标签 + 真实过期剩余，不再误标「已超时」
+    expect(await screen.findByText('已超 4h 响应 SLA')).toBeInTheDocument()
+    expect((await screen.findAllByText(/距过期 1天/)).length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('已超时')).not.toBeInTheDocument()
+    unmount()
+
+    // 空态且无 deployments:create 权限时，隐藏「前往部署控制台」按钮
+    vi.mocked(listDeployments).mockResolvedValue({ items: [], total: 0 } as never)
+    renderPage()
+    expect(await screen.findByText('当前没有待审批的部署或流水线申请')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '前往部署控制台' })).not.toBeInTheDocument()
+  })
 })

@@ -6,12 +6,16 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PipelineConsolePage from './PipelineConsole'
 import { listApplicationOptions } from '../api/applications'
+import { listEnvironments } from '../api/environments'
 import { listPipelineRuns, getApplicationPipeline } from '../api/pipelines'
 import { useAuthStore } from '../stores/authStore'
 import type { PipelineRun } from '../types/pipeline'
 
 vi.mock('../api/applications', () => ({
   listApplicationOptions: vi.fn(),
+}))
+vi.mock('../api/environments', () => ({
+  listEnvironments: vi.fn(),
 }))
 vi.mock('../api/pipelines', () => ({
   listPipelineRuns: vi.fn(),
@@ -62,6 +66,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   useAuthStore.getState().setAuth({ id: 'u1', username: 'root', email: 'r@a.b', role: 'admin' })
   mockedApps.mockResolvedValue([{ id: 'a1', name: 'orders-service' }])
+  vi.mocked(listEnvironments).mockResolvedValue([
+    { id: 'env-dev', name: 'dev' },
+    { id: 'env-prod', name: 'prod' },
+  ] as never)
 })
 
 describe('PipelineConsolePage', () => {
@@ -159,5 +167,45 @@ describe('PipelineConsolePage', () => {
     expect(await screen.findByRole('button', { name: /编排画布/ })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /前往应用流水线/ }))
     expect(await screen.findByText('应用流水线页')).toBeInTheDocument()
+  })
+
+  it('S13：支持 environment_id 筛选与环境列展示，调用 getApplicationPipeline 与部署跳转均携带 env', async () => {
+    mockedRuns.mockResolvedValue({
+      items: [
+        makeRun({
+          status: 'success',
+          parameters: { TAG: 'v1.5.0' },
+          pipeline: {
+            id: 'p1',
+            application_id: 'a1',
+            environment_id: 'env-prod',
+            application: { id: 'a1', name: 'orders-service' },
+          } as never,
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    mockedPipeline.mockResolvedValue({ id: 'p-prod', provider: 'dag', environment_id: 'env-prod' } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/pipelines?application_id=a1&environment_id=env-prod']}>
+          <Routes>
+            <Route path="/pipelines" element={<PipelineConsolePage />} />
+            <Route path="/deployments" element={<div data-testid="deploy-dest">deploy</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByRole('columnheader', { name: '环境' })).toBeInTheDocument()
+    await waitFor(() =>
+      expect(mockedRuns).toHaveBeenCalledWith(
+        expect.objectContaining({ application_id: 'a1', environment_id: 'env-prod' }),
+      ),
+    )
+    await waitFor(() => expect(mockedPipeline).toHaveBeenCalledWith('a1', 'env-prod'))
+    expect((await screen.findAllByText('prod')).length).toBeGreaterThanOrEqual(1)
   })
 })
