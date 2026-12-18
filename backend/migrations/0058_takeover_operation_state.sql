@@ -14,7 +14,8 @@ DO $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
-    WHERE table_name = 'takeover_items' AND column_name = 'environment_id' AND data_type = 'uuid'
+    WHERE table_name = 'takeover_items' AND column_name = 'environment_id'
+      AND table_schema = current_schema() AND data_type = 'uuid'
   ) THEN
     UPDATE takeover_items i
     SET repo_url = COALESCE(NULLIF(i.repo_url, ''), a.takeover->>'repo_url', ''),

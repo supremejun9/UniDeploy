@@ -247,9 +247,10 @@ func TestMigrateExecutorUpgradesLifecycleData(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 0057 于 5a4ba65c 受控修订（takeover_items 归属列升级原生 uuid 的配套：
-	// 回填语句兼容 varchar/uuid 两种列形态），此处为修订后的哈希——
-	// 守卫目的不变：未经评审的意外改写会在此报警。
-	if digest := fmt.Sprintf("%x", sha256.Sum256(legacySQL)); digest != "faf348c13669d54fcbc50c805ad31bf1279353c33776d51d5567525a6d64a215" {
+	// 回填语句兼容 varchar/uuid 两种列形态），本轮再补 information_schema
+	// 的 table_schema 过滤——此处为修订后的哈希，守卫目的不变：未经评审的
+	// 意外改写会在此报警。
+	if digest := fmt.Sprintf("%x", sha256.Sum256(legacySQL)); digest != "35a839f5c4280ddabce3e3abb4ec20b5c37b806e7febca81840c141dafa81775" {
 		t.Fatalf("已发布的 0057 不应改写: %s", digest)
 	}
 	upgrade("0057", 1, baseCount)

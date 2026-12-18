@@ -1,16 +1,19 @@
 package integration
 
 import (
+	"context"
+	"io/fs"
 	"testing"
 
 	"github.com/unideploy/unideploy/internal/model"
+	"github.com/unideploy/unideploy/migrations"
 )
 
 // TestTakeoverItemNullableUUIDColumns 0078 列类型升级 + nullableuuid serializer 语义：
 //   - takeover_items.application_id / environment_id 已升级为原生 uuid
 //     （测试库走 AutoMigrate 按新 tag 建列；存量库走 0078 迁移，幂等块按
 //     information_schema 跳过，两路径终态一致）
-//   - 空串写 NULL（历史 '' 哨兵语义由 NULL 承接）、NULL 读回空串
+//   - 空串写 NULL（历史 ” 哨兵语义由 NULL 承接）、NULL 读回空串
 //   - repository 同款 IS NULL 谓词可命中空串写入的行
 //
 // 注意：information_schema 查询必须限定 current_schema()——测试库同名残留表
@@ -119,3 +122,132 @@ func TestTakeoverItemNullableUUIDColumns(t *testing.T) {
 		t.Fatalf("再次置空应写 NULL，IS NULL 命中 %d 行", nullCount)
 	}
 }
+
+// TestTakeoverUUIDMigration0078Conversion 独立 schema 内复刻 0027 老 varchar
+// 形态（NOT NULL DEFAULT ”）实跑 0078，验证转换分支而非幂等跳过分支：
+//   - 列约束先退场（DROP DEFAULT / DROP NOT NULL）后清洗，置 NULL 不撞非空约束
+//   - 空串与非法脏串 → NULL，合法 UUID 原样保留
+//   - 终态列类型 uuid 且可空
+//
+// 用独立 schema + 单连接 SET search_path 执行，不污染测试库主 schema。
+func TestTakeoverUUIDMigration0078Conversion(t *testing.T) {
+	if testDB == nil {
+		t.Skip("集成测试未初始化")
+	}
+	const schemaName = "ut_0078_fix"
+	t.Cleanup(func() {
+		testDB.Exec("DROP SCHEMA IF EXISTS " + schemaName + " CASCADE")
+	})
+	if err := testDB.Exec("DROP SCHEMA IF EXISTS " + schemaName + " CASCADE").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testDB.Exec("CREATE SCHEMA " + schemaName).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := sqlDB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var origSearchPath string
+	if err := conn.QueryRowContext(ctx, "SHOW search_path").Scan(&origSearchPath); err != nil {
+		t.Fatal(err)
+	}
+	// 归还前必须恢复原 search_path：连接会回到 testDB 连接池，残留的
+	// fixture schema 路径（且随后被 DROP）会让后续测试 42P01
+	defer conn.Close()
+	defer func() {
+		_, _ = conn.ExecContext(ctx, "SELECT set_config('search_path', $1, false)", origSearchPath)
+	}()
+	if _, err := conn.ExecContext(ctx, "SET search_path = "+schemaName); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := `CREATE TABLE takeover_items (
+		id uuid PRIMARY KEY,
+		task_id uuid,
+		app_name varchar(128) NOT NULL DEFAULT '',
+		namespace varchar(128) NOT NULL DEFAULT '',
+		status varchar(32) NOT NULL DEFAULT '',
+		application_id varchar(64) NOT NULL DEFAULT '',
+		environment_id varchar(64)
+	)`
+	if _, err := conn.ExecContext(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	rows := []struct {
+		id    string
+		appID string
+		envID *string
+	}{
+		{"00000000-0000-0000-0000-000000007801", "", strPtr("")},                                                                         // 双空串哨兵
+		{"00000000-0000-0000-0000-000000007802", "00000000-0000-0000-0000-00000000a078", strPtr("00000000-0000-0000-0000-00000000e078")}, // 合法 UUID
+		{"00000000-0000-0000-0000-000000007803", "legacy-app-name", strPtr("not-a-uuid")},                                                // 非法脏串
+	}
+	for _, r := range rows {
+		if _, err := conn.ExecContext(ctx,
+			`INSERT INTO takeover_items (id, app_name, namespace, status, application_id, environment_id) VALUES ($1, 'svc', 'ns', 'success', $2, $3)`,
+			r.id, r.appID, r.envID,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	legacySQL, err := fs.ReadFile(migrations.FS, "0078_takeover_items_uuid.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, string(legacySQL)); err != nil {
+		t.Fatalf("0078 应能在 varchar 老形态上执行成功: %v", err)
+	}
+
+	assertType := func(col string) {
+		t.Helper()
+		var dataType string
+		var isNullable string
+		if err := conn.QueryRowContext(ctx,
+			`SELECT data_type, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'takeover_items' AND column_name = $1`,
+			col,
+		).Scan(&dataType, &isNullable); err != nil {
+			t.Fatal(err)
+		}
+		if dataType != "uuid" || isNullable != "YES" {
+			t.Fatalf("%s 应为可空 uuid，实际 type=%s nullable=%s", col, dataType, isNullable)
+		}
+	}
+	assertType("application_id")
+	assertType("environment_id")
+
+	var emptyApp, emptyEnv, validApp, validEnv, dirtyApp, dirtyEnv *string
+	if err := conn.QueryRowContext(ctx,
+		`SELECT application_id::text, environment_id::text FROM takeover_items WHERE id = $1`, rows[0].id,
+	).Scan(&emptyApp, &emptyEnv); err != nil {
+		t.Fatal(err)
+	}
+	if emptyApp != nil || emptyEnv != nil {
+		t.Fatalf("空串应转 NULL，实际 app=%v env=%v", emptyApp, emptyEnv)
+	}
+	if err := conn.QueryRowContext(ctx,
+		`SELECT application_id::text, environment_id::text FROM takeover_items WHERE id = $1`, rows[1].id,
+	).Scan(&validApp, &validEnv); err != nil {
+		t.Fatal(err)
+	}
+	if validApp == nil || *validApp != rows[1].appID || validEnv == nil || *validEnv != *rows[1].envID {
+		t.Fatalf("合法 UUID 应保留，实际 app=%v env=%v", validApp, validEnv)
+	}
+	if err := conn.QueryRowContext(ctx,
+		`SELECT application_id::text, environment_id::text FROM takeover_items WHERE id = $1`, rows[2].id,
+	).Scan(&dirtyApp, &dirtyEnv); err != nil {
+		t.Fatal(err)
+	}
+	if dirtyApp != nil || dirtyEnv != nil {
+		t.Fatalf("非法脏串应转 NULL，实际 app=%v env=%v", dirtyApp, dirtyEnv)
+	}
+}
+
+func strPtr(s string) *string { return &s }
