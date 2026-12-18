@@ -327,7 +327,13 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
               <MetaItem label="状态">
                 <StatusTag status={record.status} text={queuePositionText(record)} />
               </MetaItem>
-              <MetaItem label="应用">{record.application?.name ?? record.application_id}</MetaItem>
+              <MetaItem label="应用">
+                {record.application?.name ?? (
+                  <Tooltip title={record.application_id}>
+                    已删除应用 {record.application_id.slice(0, 8)}
+                  </Tooltip>
+                )}
+              </MetaItem>
               <MetaItem label="环境">
                 {record.environment?.name ??
                   (record.environment_id ? (

@@ -248,6 +248,18 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
     },
   ]
 
+  // 空态时去掉列固定宽与 fixed 粘性列：8 列固定宽总和约 1255px，仅取消 scroll.x
+  // 仍会把空表撑破 1440px 容器（1094px）并在底部出现多余横向滚动条
+  const hasPods = pods.length > 0
+  const tableColumns: ColumnsType<PodSummary> = hasPods
+    ? columns
+    : columns.map((col) => {
+        const next = { ...col }
+        delete next.width
+        delete next.fixed
+        return next
+      })
+
   return (
     <div className="pods-panel">
       <Form layout="inline" component="div" className="pods-panel__filters">
@@ -298,10 +310,11 @@ export default function PodsPanel({ applicationId, environmentId }: PodsPanelPro
       <Table<PodSummary>
         rowKey={(record) => `${record.environment}/${record.namespace}/${record.name}`}
         size="middle"
-        columns={columns}
+        columns={tableColumns}
         dataSource={pods}
         loading={podsQuery.isLoading}
-        scroll={pods.length ? { x: 'max-content' } : undefined}
+        tableLayout={hasPods ? undefined : 'fixed'}
+        scroll={hasPods ? { x: 'max-content' } : undefined}
         pagination={{ pageSize: 20, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 个 Pod` }}
         locale={{
           emptyText: (

@@ -189,4 +189,15 @@ describe('PodsPanel 接管应用命名空间与环境筛选', () => {
     expect(await screen.findByText('环境不存在或已停用')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
   })
+
+  it('空态不给列设置固定像素宽和粘性定位，避免撑出横向滚动条', async () => {
+    vi.mocked(listApplicationPods).mockResolvedValue([])
+    show('bound-env')
+    expect(await screen.findByText('当前筛选条件下没有 Pod')).toBeInTheDocument()
+    expect(document.querySelector('.ant-table-cell-fix-right')).not.toBeInTheDocument()
+    const colsWithWidth = Array.from(document.querySelectorAll('colgroup col')).filter(
+      (col) => (col as HTMLElement).style.width !== '',
+    )
+    expect(colsWithWidth).toHaveLength(0)
+  })
 })

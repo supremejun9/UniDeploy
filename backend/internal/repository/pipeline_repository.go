@@ -182,8 +182,9 @@ func guardPipelineMutation(tx *gorm.DB, pipelineID string) error {
 
 func (r *PipelineRepository) FindRunByID(ctx context.Context, id string) (*model.PipelineRun, error) {
 	var run model.PipelineRun
+	// 历史运行回看需兼容已软删的流水线定义（否则 run.Pipeline 为 nil，鉴权与日志查询会空指针崩溃）
 	if err := r.db.WithContext(ctx).
-		Preload("Pipeline").
+		Preload("Pipeline", func(db *gorm.DB) *gorm.DB { return db.Unscoped() }).
 		Where("id = ?", id).
 		First(&run).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -255,7 +256,7 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 	}
 	var items []model.PipelineRun
 	if err := query.
-		Preload("Pipeline").
+		Preload("Pipeline", func(db *gorm.DB) *gorm.DB { return db.Unscoped() }).
 		Preload("Pipeline.Application").
 		Order("created_at DESC").
 		Offset((filter.Page - 1) * filter.PageSize).

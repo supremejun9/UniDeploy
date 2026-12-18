@@ -98,8 +98,8 @@ func (s *PipelineService) RetryDAGRun(ctx context.Context, runID string) (*model
 	if run.Status != model.PipelineRunStatusFailed && run.Status != model.PipelineRunStatusAborted {
 		return nil, errx.Validation("仅失败或已取消的运行可重试")
 	}
-	if run.Pipeline == nil {
-		return nil, errx.NotFound("流水线定义不存在")
+	if run.Pipeline == nil || run.Pipeline.DeletedAt.Valid {
+		return nil, errx.NotFound("流水线定义不存在或已删除，无法重试")
 	}
 	id := mustRunUUID(runID)
 	prepared, err := s.pipelines.PrepareRunRetry(ctx, id)

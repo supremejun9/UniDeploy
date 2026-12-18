@@ -102,8 +102,32 @@ func (s *ApplicationMemberService) RequireManageable(ctx context.Context, applic
 	return nil
 }
 
-// RequireDeploymentVisible 由部署记录定位应用后校验可见性（deployments:rollback 等按记录 ID 操作的入口）
+// requireHistoricalAppVisible 历史记录（部署记录 / 构建运行）的归属校验：
+// 列表页保留已软删应用的历史记录用于审计排障，此处允许回看已软删应用的历史详情——
+// admin 全通；非 admin 仍按 application_members 判定，非成员统一返回 404 不泄露存在性。
+// 写操作（Sync / Rollback / Retry）仍由各自 service 校验应用与流水线处于活跃态。
+func (s *ApplicationMemberService) requireHistoricalAppVisible(ctx context.Context, applicationID string, userID string, isAdmin bool, notFoundMsg string) error {
+	if isAdmin {
+		return nil
+	}
+	if _, err := uuid.Parse(applicationID); err != nil {
+		return errx.NotFound(notFoundMsg)
+	}
+	isMember, err := s.members.IsMember(ctx, applicationID, userID)
+	if err != nil {
+		return err
+	}
+	if !isMember {
+		return errx.NotFound(notFoundMsg)
+	}
+	return nil
+}
+
+// RequireDeploymentVisible 由部署记录定位应用后校验可见性（支持已软删应用的历史详情回看）
 func (s *ApplicationMemberService) RequireDeploymentVisible(ctx context.Context, deploymentID string, userID string, isAdmin bool) error {
+	if _, err := uuid.Parse(deploymentID); err != nil {
+		return errx.NotFound("部署记录不存在")
+	}
 	record, err := s.deploys.FindByID(ctx, deploymentID)
 	if err != nil {
 		if errors.Is(err, model.ErrDeploymentNotFound) {
@@ -111,7 +135,7 @@ func (s *ApplicationMemberService) RequireDeploymentVisible(ctx context.Context,
 		}
 		return err
 	}
-	return s.RequireVisible(ctx, record.ApplicationID, userID, isAdmin)
+	return s.requireHistoricalAppVisible(ctx, record.ApplicationID, userID, isAdmin, "部署记录不存在")
 }
 
 // RequirePipelineVisible 由流水线定位应用后校验可见性（pipelines:build/runs 按 pipeline ID 操作的入口）
@@ -126,8 +150,11 @@ func (s *ApplicationMemberService) RequirePipelineVisible(ctx context.Context, p
 	return s.RequireVisible(ctx, pipeline.ApplicationID, userID, isAdmin)
 }
 
-// RequirePipelineRunVisible 由构建记录定位流水线与应用后校验可见性
+// RequirePipelineRunVisible 由构建记录定位流水线与应用后校验可见性（支持已软删应用/流水线的历史回看）
 func (s *ApplicationMemberService) RequirePipelineRunVisible(ctx context.Context, runID string, userID string, isAdmin bool) error {
+	if _, err := uuid.Parse(runID); err != nil {
+		return errx.NotFound("流水线运行记录不存在")
+	}
 	run, err := s.pipelines.FindRunByID(ctx, runID)
 	if err != nil {
 		if errors.Is(err, model.ErrPipelineRunNotFound) {
@@ -135,7 +162,11 @@ func (s *ApplicationMemberService) RequirePipelineRunVisible(ctx context.Context
 		}
 		return err
 	}
-	return s.RequireVisible(ctx, run.Pipeline.ApplicationID, userID, isAdmin)
+	appID := ""
+	if run.Pipeline != nil {
+		appID = run.Pipeline.ApplicationID
+	}
+	return s.requireHistoricalAppVisible(ctx, appID, userID, isAdmin, "流水线运行记录不存在")
 }
 
 // List 返回应用成员列表（成员与 admin 可读）

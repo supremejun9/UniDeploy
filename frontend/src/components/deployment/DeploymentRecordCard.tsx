@@ -147,6 +147,9 @@ export default function DeploymentRecordCard({
           {r.duration_seconds != null && <span>· {duration}</span>}
         </div>
         <div role="cell" className="ud-deploy-actions">
+          <Button type="link" size="small" onClick={openDetail}>
+            详情
+          </Button>
           {failed ? (
             <Button
               icon={detailOpen ? <CaretUpOutlined /> : <CaretDownOutlined />}
@@ -155,23 +158,18 @@ export default function DeploymentRecordCard({
               onClick={() => setDetailOpen((v) => !v)}
             />
           ) : (
-            <>
-              <Button type="link" size="small" onClick={openDetail}>
-                详情
-              </Button>
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: menuItems,
-                  onClick: ({ key }) => {
-                    if (key === 'detail') openDetail()
-                    if (key === 'rollback') onRollback(r)
-                  },
-                }}
-              >
-                <Button icon={<MoreOutlined />} aria-label="更多操作" />
-              </Dropdown>
-            </>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: menuItems,
+                onClick: ({ key }) => {
+                  if (key === 'detail') openDetail()
+                  if (key === 'rollback') onRollback(r)
+                },
+              }}
+            >
+              <Button icon={<MoreOutlined />} aria-label="更多操作" />
+            </Dropdown>
           )}
         </div>
       </div>

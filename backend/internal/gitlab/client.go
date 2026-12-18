@@ -233,8 +233,14 @@ func (c *Client) doOnce(ctx context.Context, method, path string, payload []byte
 		}
 		return nil
 	case resp.StatusCode == http.StatusUnauthorized:
-		return fmt.Errorf("%w: %s %s（HTTP 401）", ErrUnauthorized, method, path)
+		if detail := strings.TrimSpace(truncate(string(data), 160)); detail != "" {
+			return fmt.Errorf("%w: %s %s（HTTP 401，Token 可能已过期或被吊销: %s）", ErrUnauthorized, method, path, detail)
+		}
+		return fmt.Errorf("%w: %s %s（HTTP 401，Token 可能已过期或被吊销）", ErrUnauthorized, method, path)
 	case resp.StatusCode == http.StatusForbidden:
+		if detail := strings.TrimSpace(truncate(string(data), 160)); detail != "" {
+			return fmt.Errorf("%w: %s %s（HTTP 403: %s）", ErrForbidden, method, path, detail)
+		}
 		return fmt.Errorf("%w: %s %s（HTTP 403）", ErrForbidden, method, path)
 	case resp.StatusCode == http.StatusNotFound:
 		return fmt.Errorf("%w: %s %s（HTTP 404）", ErrNotFound, method, path)

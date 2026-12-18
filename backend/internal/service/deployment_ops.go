@@ -466,6 +466,10 @@ func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) 
 	if record.ArgoCDApplicationName == "" {
 		return result, nil
 	}
+	if record.Application == nil {
+		result.Error = "该部署关联的应用已删除，仅展示历史部署记录（无法查询实时 ArgoCD 状态）"
+		return result, nil
+	}
 	binding, err := s.envBinding(ctx, record.Application, record.EnvironmentID)
 	if err != nil {
 		result.Error = err.Error()

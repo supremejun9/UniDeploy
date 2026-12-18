@@ -100,12 +100,13 @@ export default function AuditLogSettingsPage() {
     }
   }
 
-  // 列宽总和压到 ~866px：1440px 视口下设置页内层容器约 900px，超出即出现无意义微滚动
+  // 1440px 视口扣除侧栏与设置导航后表格容器约 795px：来源 IP 收至 xxl（详情抽屉常驻可见），
+  // 其余 6 列总宽 734px < 795px，彻底消除 1440px 横向微滚动与右侧固定列遮挡
   const columns: ColumnsType<AuditLogItem> = [
     {
       title: '时间',
       dataIndex: 'created_at',
-      width: 150,
+      width: 146,
       render: (v: string) => (
         <span style={{ fontFamily: fontMono, fontSize: 12, whiteSpace: 'nowrap' }}>
           {dayjs(v).format('YYYY-MM-DD HH:mm:ss')}
@@ -115,7 +116,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '操作人',
       dataIndex: 'actor_username',
-      width: 124,
+      width: 120,
       ellipsis: true,
       render: (name: string, row) => (
         <Space size={4}>
@@ -129,7 +130,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '动作',
       dataIndex: 'action',
-      width: 184,
+      width: 176,
       ellipsis: true,
       render: (val: string) => (
         <Tooltip title={val}>
@@ -142,7 +143,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '资源',
       dataIndex: 'resource_type',
-      width: 160,
+      width: 156,
       ellipsis: true,
       render: (type: string, row) => (
         <Tooltip title={row.resource_id ? `${type} · ${row.resource_id}` : type}>
@@ -162,14 +163,14 @@ export default function AuditLogSettingsPage() {
     {
       title: '状态',
       dataIndex: 'status_code',
-      width: 64,
+      width: 62,
       render: (code?: number | null) => statusCodeTag(code),
     },
     {
       title: '来源 IP',
       dataIndex: 'ip',
       width: 108,
-      responsive: ['xl'],
+      responsive: ['xxl'],
       ellipsis: true,
       render: (ip: string) => (
         <span style={{ fontFamily: fontMono, fontSize: 12 }}>{ip || '-'}</span>
@@ -178,7 +179,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '详情',
       key: 'detail',
-      width: 76,
+      width: 74,
       fixed: 'right',
       render: (_, row) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setSelected(row)}>
@@ -286,7 +287,7 @@ export default function AuditLogSettingsPage() {
         rowKey="id"
         size="middle"
         tableLayout="fixed"
-        scroll={{ x: 866 }}
+        scroll={{ x: 734 }}
         columns={columns}
         dataSource={query.data?.items ?? []}
         loading={query.isLoading}

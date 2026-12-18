@@ -94,7 +94,10 @@ describe('DetailHeader 接管状态与毕业入口', () => {
       },
     }))
     expect(screen.getByText('已接管（托管中）')).toBeInTheDocument()
+    // 顶栏按钮数与毕业应用保持一致（不在顶栏额外塞长链接按钮导致整组按钮换行）
+    expect(screen.queryByRole('button', { name: /前往接管工作台同步/ })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByText('前往接管工作台同步')).toBeInTheDocument()
     await user.click(await screen.findByText('毕业（归属转移）'))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('绑定元组随登记快照留痕')

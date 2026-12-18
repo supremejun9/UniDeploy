@@ -27,7 +27,8 @@ export default function DeploymentDetailPage() {
   })
   if (!id) return null
   const record = data?.record
-  const appName = record ? record.application?.name ?? record.application_id : ''
+  const appDeleted = !!record && !record.application
+  const appName = record ? record.application?.name ?? `已删除应用 ${record.application_id.slice(0, 8)}` : ''
   const subtitle = record
     ? [
         `#${record.id.slice(0, 8)}`,
@@ -48,7 +49,7 @@ export default function DeploymentDetailPage() {
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/records?tab=deploys')}>
               返回发布记录
             </Button>
-            {record?.status === 'failed' && canCreate && (
+            {record?.status === 'failed' && canCreate && !appDeleted && (
               <Button
                 icon={<ReloadOutlined />}
                 loading={retryingId === record.id}
@@ -57,7 +58,7 @@ export default function DeploymentDetailPage() {
                 重试部署
               </Button>
             )}
-            {record?.status === 'success' && canRollback && (
+            {record?.status === 'success' && canRollback && !appDeleted && (
               <Button danger icon={<UndoOutlined />} onClick={() => openRollback(record)}>
                 回滚到此版本
               </Button>

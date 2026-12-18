@@ -1542,6 +1542,24 @@ html[data-density='comfortable'] body {
   border-inline-start: 6px solid var(--ud-border-strong);
 }
 
+/* 中等桌面（1280px 展开侧栏时画布约 700px）：收紧阶段间距与最小列宽，避免第 2 阶段右缘被微裁 */
+@media (max-width: 1360px) {
+  .ud-run-lanes {
+    gap: 16px;
+    padding: 16px 18px 20px;
+  }
+
+  .ud-run-lane {
+    flex: 1 1 260px;
+    min-inline-size: 256px;
+    padding: 12px 14px 16px;
+  }
+
+  .ud-run-stage-conn {
+    inline-size: 28px;
+  }
+}
+
 /* 窄屏改为纵向阶段栈：避免 300px 最小列宽把画布撑出横向滚动 */
 @media (max-width: 720px) {
   .ud-run-lanes {
