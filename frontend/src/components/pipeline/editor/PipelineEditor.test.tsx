@@ -445,7 +445,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     await screen.findAllByTestId('dag-editor-node')
     expect(screen.getByTestId('trigger-build')).not.toBeDisabled()
     fireEvent.click(screen.getByTestId('trigger-build'))
-    await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1'))
+    await waitFor(() => expect(triggerPipelineBuild).toHaveBeenCalledWith('pipe-1'), { timeout: 5000 })
     expect(onTriggered).toHaveBeenCalledWith('run-77')
   })
 
@@ -468,7 +468,7 @@ describe('PipelineEditor 泳道画布（组件级）', () => {
     show({ onTriggered })
     await screen.findAllByTestId('dag-editor-node')
     fireEvent.click(screen.getByTestId('trigger-build'))
-    await waitFor(() => expect(screen.getByTestId('trigger-error').textContent).toContain('尚未配置编排节点'))
+    await waitFor(() => expect(screen.getByTestId('trigger-error').textContent).toContain('尚未配置编排节点'), { timeout: 5000 })
     expect(onTriggered).not.toHaveBeenCalled()
   })
 

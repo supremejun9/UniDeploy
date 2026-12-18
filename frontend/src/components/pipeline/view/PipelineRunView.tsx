@@ -549,8 +549,15 @@ function RunViewInner({ runId, onBack, onOpenEditor, onOpenBuildLogs, onOpenApp 
             </Button>
           )}
           {canCancel && (
-            <Popconfirm title="取消该运行？" description="运行中的节点将被中止，未执行节点标记为跳过"
-              okText="确认取消" okButtonProps={{ danger: true }} onConfirm={() => cancelMutation.mutate()}>
+            <Popconfirm
+              title="取消该运行？"
+              description="运行中的节点将被中止，未执行节点标记为跳过"
+              okText="确认取消"
+              okButtonProps={{ danger: true }}
+              placement="bottomRight"
+              // 挂到顶栏内定位：页面入场动效（transform）期间 body 固定定位浮层会错位/被邻近层遮挡
+              getPopupContainer={(trigger) => trigger.closest('.ud-dag-topbar') ?? document.body}
+              onConfirm={() => cancelMutation.mutate()}>
               <Button danger icon={<StopOutlined />} loading={cancelMutation.isPending} data-testid="run-cancel">取消运行</Button>
             </Popconfirm>
           )}

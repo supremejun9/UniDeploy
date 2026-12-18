@@ -1,7 +1,7 @@
 import './takeover.css'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Key } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { InfoCircleOutlined, ScanOutlined } from '@ant-design/icons'
 import {
@@ -80,13 +80,45 @@ export default function TakeoverPage() {
 }
 function Workbench({ userID }: { userID: string }) {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedEnv = searchParams.get('env') ?? ''
+  const requestedQuery = searchParams.get('q') ?? ''
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canTakeover = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   const queryClient = useQueryClient()
   const storageKey = `takeover-workbench:v1:${userID}`
-  const [prefs, setPrefs] = useState(() => readPreferences(storageKey))
+  const [prefs, setPrefs] = useState<Preferences>(() => {
+    const stored = readPreferences(storageKey)
+    if (requestedEnv || requestedQuery) {
+      return {
+        ...stored,
+        env: requestedEnv || stored.env,
+        q: requestedQuery || stored.q,
+        namespace: '',
+        status: '',
+        template: '',
+        tab: 'resources',
+        page: 1,
+      }
+    }
+    return stored
+  })
+  useEffect(() => {
+    if (!requestedEnv && !requestedQuery) return
+    setPrefs((p) => ({
+      ...p,
+      env: requestedEnv || p.env,
+      q: requestedQuery || p.q,
+      namespace: '',
+      status: '',
+      template: '',
+      tab: 'resources',
+      page: 1,
+    }))
+    setSelectedNames([])
+  }, [requestedEnv, requestedQuery])
   const envId = prefs.env
   const selectionKey = useMemo(() => ['takeover-preview-selection', userID, envId], [userID, envId])
   const [selectedNames, setSelectedNames] = useState<Key[]>(

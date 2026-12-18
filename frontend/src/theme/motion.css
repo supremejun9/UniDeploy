@@ -57,6 +57,12 @@
 :root[data-theme='dark'] .ant-tag-purple { color: #D3ADF7; }
 :root[data-theme='dark'] .ant-tag-geekblue { color: #85A5FF; }
 
+/* 暗色下 default 次按钮默认描边（--ud-color-border #262626）与容器底色过近：
+   提到 --ud-border-strong（#3F3F3F）保证「部署此构建」等次按钮可辨识 */
+:root[data-theme='dark'] .ant-btn-default {
+  border-color: var(--ud-border-strong);
+}
+
 /* React Flow 归属标识默认白底半透明：暗色下是一块浅色补丁，文字对比也不足 */
 :root[data-theme='dark'] .react-flow__attribution {
   background: color-mix(in srgb, var(--ud-glass-bg) 75%, transparent) !important;
@@ -172,7 +178,8 @@
 
 .ud-deploy-table {
   /* 时间列必须固定宽：每行是独立 grid，max-content 会随时长文字长短带动 fr 列漂移 */
-  --ud-deploy-cols: minmax(0, 2.1fr) 112px minmax(0, 1.8fr) 104px 150px 96px;
+  /* 环境/命名空间给 180px 下限：部署网格被挤窄时该列最先截断，保底避免「环境 / ns」挤成竖排 */
+  --ud-deploy-cols: minmax(0, 2.1fr) 112px minmax(180px, 1.8fr) 104px 150px 96px;
   display: grid;
   gap: 6px;
 }

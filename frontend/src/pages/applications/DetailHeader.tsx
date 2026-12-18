@@ -7,6 +7,7 @@ import {
   ReloadOutlined,
   RocketOutlined,
   SwapOutlined,
+  SyncOutlined,
 } from '@ant-design/icons'
 import { Button, Checkbox, Dropdown, Form, Input, Modal, Radio, Space, Tooltip, Typography, message } from 'antd'
 import ApplicationEditor from './ApplicationEditor'
@@ -345,7 +346,9 @@ export default function DetailHeader({
         <Tooltip
           title={
             syncDisabled
-              ? '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
+              ? isTakeoverRegistered
+                ? '接管托管中的应用不提供页头直接同步：手动同步需在「存量接管工作台」对应任务明细中操作（要求该条目未毕业、同步状态为待同步/失败，且环境未开启部署审批）。Git YAML 变更仍由 ArgoCD 自动同步（约 3 分钟）。'
+                : '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
               : undefined
           }
         >
@@ -364,6 +367,16 @@ export default function DetailHeader({
             </Button>
           </span>
         </Tooltip>
+        {/* 与接管任务明细同一能力口径：页头不可直接同步时给出直达入口，消除两处「同步」可用性不一致的困惑 */}
+        {isTakeoverRegistered && syncDisabled && (
+          <Button
+            type="link"
+            icon={<span aria-hidden="true"><SyncOutlined /></span>}
+            onClick={() => navigate(`/takeover?q=${encodeURIComponent(app.name)}`)}
+          >
+            前往接管工作台同步
+          </Button>
+        )}
         <Button onClick={onOpenLogs}>控制台日志</Button>
         <ApplicationEditor app={app} environmentId={environmentId} />
         <Dropdown menu={{ items: moreItems }} trigger={['click']}>

@@ -70,11 +70,11 @@ const rows: ScannedDeployment[] = [
   },
 ]
 
-function renderPage() {
+function renderPage(initialPath = '/takeover') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/takeover']}>
+      <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
           <Route path="/takeover" element={<TakeoverPage />} />
           <Route path="/takeover/preview" element={<div>PREVIEW-ROUTE</div>} />
@@ -328,5 +328,16 @@ describe('接管页', () => {
     const taskRow = (await screen.findByRole('button', { name: '查看任务' })).closest('tr')
     expect(taskRow).toHaveTextContent('失败')
     expect(taskRow).toHaveTextContent('同步结果待确认')
+  })
+
+  it('支持经 ?env=&q= 跳转自动预选目标环境并过滤同名存量负载', async () => {
+    const devEnv: Environment = { ...env, id: 'env-dev', name: 'dev' }
+    vi.mocked(listEnvironments).mockResolvedValue([env, devEnv])
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-dev', deployments: rows })
+    renderPage('/takeover?env=env-dev&q=office-bpm')
+
+    await waitFor(() => expect(scanTakeoverDeployments).toHaveBeenCalledWith('env-dev'))
+    expect(await screen.findByText('office-bpm')).toBeInTheDocument()
+    expect(screen.queryByText('already-managed-app')).not.toBeInTheDocument()
   })
 })

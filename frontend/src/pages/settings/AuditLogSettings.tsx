@@ -100,11 +100,12 @@ export default function AuditLogSettingsPage() {
     }
   }
 
+  // 列宽总和压到 ~866px：1440px 视口下设置页内层容器约 900px，超出即出现无意义微滚动
   const columns: ColumnsType<AuditLogItem> = [
     {
       title: '时间',
       dataIndex: 'created_at',
-      width: 158,
+      width: 150,
       render: (v: string) => (
         <span style={{ fontFamily: fontMono, fontSize: 12, whiteSpace: 'nowrap' }}>
           {dayjs(v).format('YYYY-MM-DD HH:mm:ss')}
@@ -114,7 +115,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '操作人',
       dataIndex: 'actor_username',
-      width: 130,
+      width: 124,
       ellipsis: true,
       render: (name: string, row) => (
         <Space size={4}>
@@ -128,7 +129,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '动作',
       dataIndex: 'action',
-      width: 190,
+      width: 184,
       ellipsis: true,
       render: (val: string) => (
         <Tooltip title={val}>
@@ -141,7 +142,7 @@ export default function AuditLogSettingsPage() {
     {
       title: '资源',
       dataIndex: 'resource_type',
-      width: 170,
+      width: 160,
       ellipsis: true,
       render: (type: string, row) => (
         <Tooltip title={row.resource_id ? `${type} · ${row.resource_id}` : type}>
@@ -161,13 +162,13 @@ export default function AuditLogSettingsPage() {
     {
       title: '状态',
       dataIndex: 'status_code',
-      width: 72,
+      width: 64,
       render: (code?: number | null) => statusCodeTag(code),
     },
     {
       title: '来源 IP',
       dataIndex: 'ip',
-      width: 116,
+      width: 108,
       responsive: ['xl'],
       ellipsis: true,
       render: (ip: string) => (
@@ -285,7 +286,7 @@ export default function AuditLogSettingsPage() {
         rowKey="id"
         size="middle"
         tableLayout="fixed"
-        scroll={{ x: 760 }}
+        scroll={{ x: 866 }}
         columns={columns}
         dataSource={query.data?.items ?? []}
         loading={query.isLoading}

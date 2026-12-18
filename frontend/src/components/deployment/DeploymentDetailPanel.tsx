@@ -144,19 +144,20 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
   })
 
   const resourceColumns: ColumnsType<ResourceNode> = [
-    { title: '类型', dataIndex: 'kind', width: 112 },
+    { title: '类型', dataIndex: 'kind', width: 100 },
     { title: '名称', dataIndex: 'name', ellipsis: true },
-    { title: '命名空间', dataIndex: 'namespace', width: 120, responsive: ['md'], ellipsis: true },
+    { title: '命名空间', dataIndex: 'namespace', width: 112, responsive: ['md'], ellipsis: true },
     {
       title: '健康',
       dataIndex: 'health',
-      width: 104,
+      width: 92,
       render: (h: string) => <StatusPill tone={argoTone('health', h)}>{h}</StatusPill>,
     },
     {
+      // 双按钮 + 单元格内边距实际需要 ~212px：196px 会在 1440px 视口裁掉「查看 Events」尾字
       title: '操作诊断',
       key: 'diagnosis',
-      width: 196,
+      width: 216,
       align: 'right',
       fixed: 'right',
       render: () => (
@@ -395,7 +396,7 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
                   rowKey={(n) => `${n.kind}/${n.namespace}/${n.name}`}
                   size="small"
                   tableLayout="fixed"
-                  scroll={{ x: 640 }}
+                  scroll={{ x: 700 }}
                   columns={resourceColumns}
                   dataSource={status?.resources ?? []}
                   loading={statusLoading && !status}

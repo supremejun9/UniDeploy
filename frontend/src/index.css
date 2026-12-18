@@ -1142,6 +1142,9 @@ html[data-density='comfortable'] body {
   flex-wrap: wrap;
   min-block-size: 52px;
   padding: 6px 10px;
+  /* 顶栏内挂载 Popconfirm（入场动效期 body 固定定位浮层会错位）：需自身作为定位容器且不裁切 */
+  position: relative;
+  overflow: visible;
   border: 1px solid var(--ud-border);
   border-radius: 12px;
   background: var(--ud-glass-bg);

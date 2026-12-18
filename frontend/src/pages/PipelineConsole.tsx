@@ -40,22 +40,13 @@ import { useAuthStore } from '../stores/authStore'
 import { useIsMobile } from '../theme/hooks'
 import type { PipelineRun } from '../types/pipeline'
 import { formatDuration } from '../utils/format'
+import type { RecordView } from '../utils/recordView'
+import { readRecordView, saveRecordView } from '../utils/recordView'
 import { pageParam, readRecordFilters, updateRecordFilters } from '../utils/params'
 
 const pageSize = 20
 const statusOptions = Object.entries(BUILD_STATUS_TEXT).map(([value, label]) => ({ label, value }))
 const isActive = (r: PipelineRun) => r.status === 'pending' || r.status === 'running'
-
-type RecordView = 'table' | 'cards'
-const RECORD_VIEW_KEY = 'unideploy-records-view'
-
-function readRecordView(): RecordView {
-  try {
-    return localStorage.getItem(RECORD_VIEW_KEY) === 'cards' ? 'cards' : 'table'
-  } catch {
-    return 'table'
-  }
-}
 
 /** 失败摘要中的长 UUID 折叠为前 8 位，避免首屏被内部标识占满（设计项 3） */
 function shortenFailureSummary(text: string): string {
@@ -103,11 +94,7 @@ export default function PipelineConsolePage({ embedded = false }: { embedded?: b
   const cards = compact || view === 'cards'
   const changeView = (next: RecordView) => {
     setView(next)
-    try {
-      localStorage.setItem(RECORD_VIEW_KEY, next)
-    } catch {
-      // 隐私模式下写入失败不影响本次切换
-    }
+    saveRecordView(next)
   }
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)

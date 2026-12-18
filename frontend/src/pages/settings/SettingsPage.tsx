@@ -4,7 +4,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Input, Modal, Select } from 'antd'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
-import { useIsMobile } from '../../theme/hooks'
 import GlassCard from '../../components/ui/GlassCard'
 import PageHeader from '../../components/ui/PageHeader'
 import NotificationSettingsPage from './NotificationSettings'
@@ -28,9 +27,20 @@ export default function SettingsPage() {
   const canUsers = hasPerm(user, permissions, PERM.UsersManage)
   const canAudit = hasPerm(user, permissions, PERM.SettingsView)
   // 设置分区多达 10 个：桌面改左侧分区导航避免顶部拥挤，窄屏仍回退顶部标签
-  // 断点复用全站唯一的 useIsMobile（<992px），比 antd Grid.useBreakpoint 更可靠
-  const isMobile = useIsMobile()
+  // 折叠判定按设置卡内容实际宽度而非视口：1280px 视口展开侧栏时内容仍充足，
+  // 按视口（useIsMobile <992px）虽不会误判，但内容宽度口径对侧栏折叠/聚焦模式等布局变化更稳健
   const rootRef = useRef<HTMLDivElement>(null)
+  const [navNarrow, setNavNarrow] = useState(false)
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 760)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  const isMobile = navNarrow
   const queryClient = useQueryClient()
   const [dirty, setDirty] = useState(false)
   // 脏表单跟踪：input/change 只增不清——弹窗表单取消卸载后若不清 dirty，

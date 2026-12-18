@@ -36,6 +36,8 @@ import {
   testEnvironmentConnection,
   updateEnvironment,
 } from '../api/environments'
+import { listRoles } from '../api/settings'
+import { listUsers } from '../api/users'
 import { extractErrorMessage } from '../api/client'
 import { getDashboardEnvironments } from '../api/dashboard'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -471,9 +473,40 @@ function approvalFormDefaults(env: {
   }
 }
 
+/** 审批人/角色下拉选项：按用户名+邮箱搜索选人、下拉选角色（值仍为用户名/角色名，与后端 JSON 结构兼容）。
+ *  users:view / settings:view 权限缺失时返回空选项，表单回退为手输 tags。 */
+function useApproverOptions() {
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canListUsers = hasPerm(user, permissions, PERM.UsersView)
+  const canListRoles = hasPerm(user, permissions, PERM.SettingsView)
+  const usersQuery = useQuery({
+    queryKey: ['users'],
+    queryFn: () => listUsers(),
+    enabled: canListUsers,
+    retry: false,
+  })
+  const rolesQuery = useQuery({
+    queryKey: ['roles'],
+    queryFn: listRoles,
+    enabled: canListRoles,
+    retry: false,
+  })
+  const userOptions = (usersQuery.data ?? []).map((u) => ({
+    value: u.username,
+    label: `${u.username}${u.email ? `（${u.email}）` : ''}`,
+  }))
+  const roleOptions = (rolesQuery.data ?? []).map((r) => ({
+    value: r.name,
+    label: `${r.name}${r.is_system ? '' : '（自定义）'}`,
+  }))
+  return { userOptions, roleOptions, canListUsers, canListRoles }
+}
+
 /** 单步审批链编辑行：模式 + 角色/指名审批人（order 由索引生成） */
 function ApprovalChainFields() {
   const form = Form.useFormInstance()
+  const { userOptions, roleOptions, canListUsers, canListRoles } = useApproverOptions()
   return (
     <Form.Item
       label="审批链"
@@ -526,9 +559,12 @@ function ApprovalChainFields() {
                   <Select
                     mode="tags"
                     style={{ minWidth: 120, flex: 1 }}
-                    placeholder="审批角色，如 admin / ops"
-                    open={false}
-                    suffixIcon={null}
+                    placeholder={canListRoles ? '选择审批角色' : '审批角色，如 admin / ops'}
+                    options={canListRoles ? roleOptions : undefined}
+                    open={canListRoles ? undefined : false}
+                    showSearch
+                    optionFilterProp="label"
+                    suffixIcon={canListRoles ? undefined : null}
                     tokenSeparators={[',']}
                   />
                 </Form.Item>
@@ -536,9 +572,12 @@ function ApprovalChainFields() {
                   <Select
                     mode="tags"
                     style={{ minWidth: 120, flex: 1 }}
-                    placeholder="指名审批人（用户名）"
-                    open={false}
-                    suffixIcon={null}
+                    placeholder={canListUsers ? '按用户名/邮箱搜索选人' : '指名审批人（用户名）'}
+                    options={canListUsers ? userOptions : undefined}
+                    open={canListUsers ? undefined : false}
+                    showSearch
+                    optionFilterProp="label"
+                    suffixIcon={canListUsers ? undefined : null}
                     tokenSeparators={[',']}
                   />
                 </Form.Item>
@@ -572,6 +611,33 @@ function ApprovalChainFields() {
           </div>
         )}
       </Form.List>
+    </Form.Item>
+  )
+}
+
+/** 单级审批人：下拉选用户（含邮箱搜索），保留手输内置角色（admin/developer/ops）的能力 */
+function DefaultApproversField() {
+  const { userOptions, canListUsers } = useApproverOptions()
+  return (
+    <Form.Item
+      name="default_approvers"
+      label="默认审批人（用户名）"
+      rules={[{ required: true, message: '开启审批后必须配置审批人' }]}
+      extra={
+        canListUsers
+          ? '下拉按用户名或邮箱搜索选人；也可手输内置角色 admin/developer/ops'
+          : '输入用户名后回车，可添加多个；也可填内置角色 admin/developer/ops（须为已存在用户，否则保存被拒绝）'
+      }
+    >
+      <Select
+        mode="tags"
+        placeholder={canListUsers ? '按用户名或邮箱搜索选人' : '如 zhangsan'}
+        options={canListUsers ? userOptions : undefined}
+        open={canListUsers ? undefined : false}
+        showSearch
+        optionFilterProp="label"
+        suffixIcon={canListUsers ? undefined : null}
+      />
     </Form.Item>
   )
 }
@@ -613,14 +679,7 @@ function ApprovalFields({ requireApproval }: { requireApproval: boolean }) {
           {approvalMode === 'chain' ? (
             <ApprovalChainFields />
           ) : (
-            <Form.Item
-              name="default_approvers"
-              label="默认审批人（用户名）"
-              rules={[{ required: true, message: '开启审批后必须配置审批人' }]}
-              extra="输入用户名后回车，可添加多个；也可填内置角色 admin/developer/ops（须为已存在用户，否则保存被拒绝）"
-            >
-              <Select mode="tags" placeholder="如 zhangsan" open={false} suffixIcon={null} />
-            </Form.Item>
+            <DefaultApproversField />
           )}
         </>
       )}

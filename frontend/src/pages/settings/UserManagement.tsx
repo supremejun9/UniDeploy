@@ -112,11 +112,12 @@ export default function UserManagementPage() {
     onError: (error) => message.error(extractErrorMessage(error)),
   })
 
+  // 列宽总和 ~744px：1440px 视口下无横向滚动；邮箱给固定宽 + ellipsis，长地址截断不挤压角色列
   const columns: ColumnsType<User> = [
     {
       title: '用户名',
       dataIndex: 'username',
-      width: 160,
+      width: 150,
       render: (name: string, record) => (
         <Space>
           <Typography.Text strong>{name}</Typography.Text>
@@ -127,13 +128,14 @@ export default function UserManagementPage() {
     {
       title: '邮箱',
       dataIndex: 'email',
+      width: 220,
       ellipsis: true,
-      render: (v: string) => v || '-',
+      render: (v: string) => (v ? <Typography.Text ellipsis={{ tooltip: v }}>{v}</Typography.Text> : '-'),
     },
     {
       title: '角色',
       dataIndex: 'roles',
-      width: 260,
+      width: 240,
       render: (_, record) => {
         const roles = record.roles?.length ? record.roles : [record.role]
         if (record.username === currentUser?.username) {
@@ -151,7 +153,7 @@ export default function UserManagementPage() {
           <Select
             size="small"
             mode="multiple"
-            style={{ width: '100%', maxWidth: 236 }}
+            style={{ width: '100%', maxWidth: 216 }}
             placeholder="选择角色"
             value={roles}
             options={allRoleOptions}
@@ -240,7 +242,7 @@ export default function UserManagementPage() {
       )}
       <Table<User>
         rowKey="id"
-        scroll={{ x: 'max-content' }}
+        scroll={{ x: 744 }}
         columns={columns}
         dataSource={users}
         loading={isFetching && !data}

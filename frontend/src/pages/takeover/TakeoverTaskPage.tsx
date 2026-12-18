@@ -327,17 +327,19 @@ export default function TakeoverTaskPage() {
           !record.application_id || !record.argocd_app_name || record.status !== 'success' ||
           (record.sync_status !== 'pending' && record.sync_status !== 'failed')) return null
         return (
-          <Button
-            type="link"
-            loading={syncMutation.isPending && syncMutation.variables === record.id}
-            onClick={() => Modal.confirm({
-              title: `确认同步 ${record.app_name}？`,
-              content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
-              okText: '确认同步',
-              cancelText: '取消',
-              onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
-            })}
-          >{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
+          <Tooltip title="与应用详情页头「前往接管工作台同步」为同一能力：要求条目未毕业、同步状态为待同步/失败，且环境未开启部署审批（开启审批的环境由后端拒绝直接同步）">
+            <Button
+              type="link"
+              loading={syncMutation.isPending && syncMutation.variables === record.id}
+              onClick={() => Modal.confirm({
+                title: `确认同步 ${record.app_name}？`,
+                content: '将执行 ArgoCD Sync，把 GitOps 清单应用到集群。此操作可能修改现有 Deployment、Service、Ingress 等资源，请先检查 ArgoCD 差异。',
+                okText: '确认同步',
+                cancelText: '取消',
+                onOk: () => syncMutation.mutateAsync(record.id).then(() => undefined),
+              })}
+            >{record.sync_status === 'failed' ? '重试同步' : '同步'}</Button>
+          </Tooltip>
         )
       },
     },
