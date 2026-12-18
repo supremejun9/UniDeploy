@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// fetchTicket 走 client（axios）→ mock axios 层
+// fetchTicket 走 client 封装 apiGet → mock apiGet 层
 vi.mock('./client', () => ({
   apiBaseUrl: '/api',
+  apiGet: vi.fn(async () => ({ data: { ticket: 'ticket-1' } })),
   client: {
     get: vi.fn(async () => ({ data: { ticket: 'ticket-1' } })),
   },
@@ -147,7 +148,7 @@ describe('sse', () => {
     const clientMod = await import('./client')
     const off = sub(() => {})
     await new Promise((r) => setTimeout(r, 10))
-    expect(clientMod.client.get).not.toHaveBeenCalled()
+    expect(clientMod.apiGet).not.toHaveBeenCalled()
     expect(MockEventSource.instances).toHaveLength(0)
     off()
   })
@@ -167,19 +168,19 @@ describe('sse', () => {
     vi.useFakeTimers()
     try {
       const clientMod = await import('./client')
-      vi.mocked(clientMod.client.get).mockRejectedValue(new Error('boom'))
+      vi.mocked(clientMod.apiGet).mockRejectedValue(new Error('boom'))
       const { subscribeEvents: sub } = await import('./sse')
       const off = sub(() => {})
       await vi.advanceTimersByTimeAsync(0)
-      expect(clientMod.client.get).toHaveBeenCalledTimes(1)
+      expect(clientMod.apiGet).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(2999)
-      expect(clientMod.client.get).toHaveBeenCalledTimes(1)
+      expect(clientMod.apiGet).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(1)
-      expect(clientMod.client.get).toHaveBeenCalledTimes(2)
+      expect(clientMod.apiGet).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(6000)
-      expect(clientMod.client.get).toHaveBeenCalledTimes(3)
+      expect(clientMod.apiGet).toHaveBeenCalledTimes(3)
       await vi.advanceTimersByTimeAsync(12000)
-      expect(clientMod.client.get).toHaveBeenCalledTimes(4)
+      expect(clientMod.apiGet).toHaveBeenCalledTimes(4)
       off()
     } finally {
       vi.useRealTimers()
@@ -220,7 +221,7 @@ describe('sse', () => {
     let resolveCurrent!: (value: never) => void
     const oldTicket = new Promise<never>((resolve) => { resolveOld = resolve })
     const currentTicket = new Promise<never>((resolve) => { resolveCurrent = resolve })
-    vi.mocked(clientMod.client.get)
+    vi.mocked(clientMod.apiGet)
       .mockImplementationOnce(() => oldTicket)
       .mockImplementationOnce(() => currentTicket)
     let hidden = false
@@ -228,7 +229,7 @@ describe('sse', () => {
 
     const { subscribeEvents: sub } = await import('./sse')
     const off = sub(() => {})
-    await vi.waitFor(() => expect(clientMod.client.get).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(clientMod.apiGet).toHaveBeenCalledTimes(1))
 
     hidden = true
     document.dispatchEvent(new Event('visibilitychange'))
@@ -238,7 +239,7 @@ describe('sse', () => {
     hidden = false
     document.dispatchEvent(new Event('visibilitychange'))
     notifyAuthChange({ id: 'u1' })
-    await vi.waitFor(() => expect(clientMod.client.get).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(clientMod.apiGet).toHaveBeenCalledTimes(2))
 
     // 新请求先完成，建立唯一受控连接
     resolveCurrent({ data: { ticket: 'current' } } as never)
@@ -267,7 +268,7 @@ describe('sse', () => {
       // 即使此后连接报错也不应再换票据重连
       MockEventSource.instances[0].onerror?.()
       await vi.advanceTimersByTimeAsync(120000)
-      expect(clientMod.client.get).toHaveBeenCalledTimes(1)
+      expect(clientMod.apiGet).toHaveBeenCalledTimes(1)
       off()
     } finally {
       vi.useRealTimers()
@@ -353,7 +354,7 @@ describe('sse', () => {
 
     it('ticket 失败进入退避 → reconnecting', async () => {
       const clientMod = await import('./client')
-      vi.mocked(clientMod.client.get).mockRejectedValue(new Error('boom'))
+      vi.mocked(clientMod.apiGet).mockRejectedValue(new Error('boom'))
       const { subscribeEvents: sub, getSSEConnectionStatus } = await import('./sse')
       const off = sub(() => {})
       await new Promise((r) => setTimeout(r, 10))

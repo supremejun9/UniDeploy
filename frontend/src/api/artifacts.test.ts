@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
-import { client } from './client'
+import { apiGetBlob } from './client'
 import { downloadArtifact } from './artifacts'
 import type { Artifact } from '../types/artifact'
 
 vi.mock('./client', () => ({
+  apiGetBlob: vi.fn(),
   client: {
     get: vi.fn(),
     post: vi.fn(),
@@ -33,7 +34,7 @@ describe('downloadArtifact', () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.mocked(client.get).mockResolvedValue(new Blob(['data']))
+    vi.mocked(apiGetBlob).mockResolvedValue(new Blob(['data']))
     // jsdom 未实现 createObjectURL/revokeObjectURL，直接赋值 stub 以断言调用
     URL.createObjectURL = createObjectURLMock.mockReturnValue('blob:mock-url')
     URL.revokeObjectURL = revokeObjectURLMock
@@ -61,7 +62,7 @@ describe('downloadArtifact', () => {
 
   it('下载路径相对 client baseURL，不重复 /api 前缀', async () => {
     await downloadArtifact(artifact)
-    expect(client.get).toHaveBeenCalledWith('/v1/artifacts/art-1/download', expect.objectContaining({ responseType: 'blob' }))
+    expect(apiGetBlob).toHaveBeenCalledWith("/v1/artifacts/art-1/download", { timeout: 300000 })
   })
 
   it('触发下载后应移除节点并 revokeObjectURL 清理内存', async () => {
@@ -76,7 +77,7 @@ describe('downloadArtifact', () => {
   })
 
   it('请求失败时应向上抛错且不触发下载', async () => {
-    vi.mocked(client.get).mockRejectedValue(new Error('network down'))
+    vi.mocked(apiGetBlob).mockRejectedValue(new Error('network down'))
     await expect(downloadArtifact(artifact)).rejects.toThrow('network down')
     expect(clickSpy).not.toHaveBeenCalled()
   })

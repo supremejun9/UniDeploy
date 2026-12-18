@@ -1,5 +1,5 @@
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiGet } from './client'
+
 
 export interface AuditLogItem {
   id: string
@@ -34,7 +34,7 @@ export interface AuditLogQuery {
 }
 
 export async function listAuditLogs(params: AuditLogQuery): Promise<AuditLogListResult> {
-  const res = await client.get<ApiEnvelope<AuditLogListResult>, ApiEnvelope<AuditLogListResult>>(
+  const res = await apiGet<AuditLogListResult>(
     '/v1/audit-logs',
     { params },
   )

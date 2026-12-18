@@ -1,14 +1,14 @@
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiDelete,apiGet,apiPost,apiPut } from './client'
+
 import type { User, UserListParams, InviteUserPayload, InviteUserResult } from '../types/user'
 
 export async function listUsers(params: UserListParams = {}): Promise<User[]> {
-  const res = await client.get<ApiEnvelope<User[]>, ApiEnvelope<User[]>>('/v1/users', { params })
+  const res = await apiGet<User[]>('/v1/users', { params })
   return res.data
 }
 
 export async function inviteUser(payload: InviteUserPayload): Promise<InviteUserResult> {
-  const res = await client.post<ApiEnvelope<InviteUserResult>, ApiEnvelope<InviteUserResult>>(
+  const res = await apiPost<InviteUserResult>(
     '/v1/users',
     payload,
   )
@@ -16,14 +16,14 @@ export async function inviteUser(payload: InviteUserPayload): Promise<InviteUser
 }
 
 export async function updateUserRole(id: string, role: string): Promise<User> {
-  const res = await client.put<ApiEnvelope<User>, ApiEnvelope<User>>(`/v1/users/${id}/role`, {
+  const res = await apiPut<User>(`/v1/users/${id}/role`, {
     role,
   })
   return res.data
 }
 
 export async function setUserRoles(id: string, roles: string[]): Promise<string[]> {
-  const res = await client.put<ApiEnvelope<string[]>, ApiEnvelope<string[]>>(
+  const res = await apiPut<string[]>(
     `/v1/users/${id}/roles`,
     { roles },
   )
@@ -31,5 +31,5 @@ export async function setUserRoles(id: string, roles: string[]): Promise<string[
 }
 
 export async function deleteUser(id: string): Promise<void> {
-  await client.delete(`/v1/users/${id}`)
+  await apiDelete<void>(`/v1/users/${id}`)
 }

@@ -1,6 +1,6 @@
+import { apiGet } from './client'
 import { useQuery } from '@tanstack/react-query'
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+
 
 export interface PlatformFeatures {
   ssh_deploy_enabled: boolean
@@ -14,10 +14,7 @@ export const DEFAULT_PLATFORM_FEATURES: PlatformFeatures = {
 
 /** 读取后端平台特性开关（S8：控制 ssh_deploy 与制品管理实验入口显隐） */
 export async function getPlatformFeatures(): Promise<PlatformFeatures> {
-  const res = await client.get<
-    ApiEnvelope<PlatformFeatures>,
-    ApiEnvelope<PlatformFeatures>
-  >('/v1/features')
+  const res = await apiGet<PlatformFeatures>('/v1/features')
   return res.data ?? DEFAULT_PLATFORM_FEATURES
 }
 

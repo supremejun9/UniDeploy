@@ -1,6 +1,6 @@
+import { apiGet,apiPost } from './client'
 import type { Application } from '../types/application'
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+
 import type {
   PreviewResult,
   ScanResult,
@@ -11,7 +11,7 @@ import type {
 } from '../types/takeover'
 
 async function getWithTimeout<T>(url: string, params: Record<string, string>, timeoutMs: number): Promise<T> {
-  const res = await client.get<ApiEnvelope<T>, ApiEnvelope<T>>(url, { params, timeout: timeoutMs })
+  const res = await apiGet<T>(url, { params, timeout: timeoutMs })
   return res.data
 }
 
@@ -24,7 +24,7 @@ export async function previewTakeover(
   envId: string,
   deployments: string[],
 ): Promise<PreviewResult> {
-  const res = await client.post<ApiEnvelope<PreviewResult>, ApiEnvelope<PreviewResult>>(
+  const res = await apiPost<PreviewResult>(
     '/v1/takeover/preview',
     { env_id: envId, deployments },
     { timeout: 180_000 }, // 逐个反推 + Helm 渲染验证，放宽超时
@@ -37,14 +37,11 @@ export function executeTakeover(
   deployments: string[],
   options: TakeoverExecuteOptions,
 ): Promise<TakeoverExecuteResult> {
-  return client
-    .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
-      '/v1/takeover/execute',
-      { env_id: envId, deployments, options },
-    )
-    .then((res) => res.data)
+  return apiPost<TakeoverExecuteResult>(
+    '/v1/takeover/execute',
+    { env_id: envId, deployments, options },
+  ).then((res) => res.data)
 }
-
 export function getTakeoverTask(id: string): Promise<TakeoverTaskDetail> {
   return getWithTimeout<TakeoverTaskDetail>(`/v1/takeover/tasks/${id}`, {}, 15_000)
 }
@@ -67,20 +64,17 @@ export function retryTakeoverTask(
   id: string,
   opts?: { include_overwrite_skipped?: boolean },
 ): Promise<TakeoverExecuteResult> {
-  return client
-    .post<ApiEnvelope<TakeoverExecuteResult>, ApiEnvelope<TakeoverExecuteResult>>(
-      `/v1/takeover/tasks/${id}/retry`,
-      opts?.include_overwrite_skipped ? { include_overwrite_skipped: true } : undefined,
-    )
-    .then((res) => res.data)
+  return apiPost<TakeoverExecuteResult>(
+    `/v1/takeover/tasks/${id}/retry`,
+    opts?.include_overwrite_skipped ? { include_overwrite_skipped: true } : undefined,
+  ).then((res) => res.data)
 }
-
 export async function confirmTakeoverCleanup(itemID: string, reason: string): Promise<void> {
-  await client.post(`/v1/takeover/items/${itemID}/confirm-cleanup`, { reason }, { timeout: 40_000 })
+  await apiPost<void>(`/v1/takeover/items/${itemID}/confirm-cleanup`, { reason }, { timeout: 40_000 })
 }
 
 export function registerTakeoverApplication(itemID: string): Promise<Application> {
- return client.post<ApiEnvelope<Application>, ApiEnvelope<Application>>(`/v1/takeover/items/${itemID}/register`).then(res => res.data)
+  return apiPost<Application>(`/v1/takeover/items/${itemID}/register`).then((res) => res.data)
 }
 
 export interface RegisterTaskFailure {
@@ -95,13 +89,10 @@ export interface RegisterTaskFailedResult {
 }
 
 export function registerTaskFailedRegistrations(taskID: string): Promise<RegisterTaskFailedResult> {
-  return client
-    .post<ApiEnvelope<RegisterTaskFailedResult>, ApiEnvelope<RegisterTaskFailedResult>>(
-      `/v1/takeover/tasks/${taskID}/register-failed`,
-    )
-    .then((res) => res.data)
+  return apiPost<RegisterTaskFailedResult>(
+    `/v1/takeover/tasks/${taskID}/register-failed`,
+  ).then((res) => res.data)
 }
-
 export function syncTakeoverItem(itemID: string): Promise<void> {
-  return client.post(`/v1/takeover/items/${itemID}/sync`).then(() => undefined)
+  return apiPost<void>(`/v1/takeover/items/${itemID}/sync`).then(() => undefined)
 }

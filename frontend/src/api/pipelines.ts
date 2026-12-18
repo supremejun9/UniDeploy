@@ -1,6 +1,7 @@
+import { apiBaseUrl, apiGet, apiPost, apiPut } from './client'
 import axios from 'axios'
-import { apiBaseUrl, client } from './client'
-import type { ApiEnvelope, Paged } from '../types/api'
+
+import type { Paged } from '../types/api'
 import type { ApplicationGitRefs } from './applications'
 import type {
   Pipeline,
@@ -46,7 +47,7 @@ export async function getApplicationPipeline(
   applicationId: string,
   environmentId?: string,
 ): Promise<Pipeline> {
-  const res = await client.get<ApiEnvelope<Pipeline>, ApiEnvelope<Pipeline>>(
+  const res = await apiGet<Pipeline>(
     `/v1/applications/${applicationId}/pipeline`,
     environmentId ? { params: { environment_id: environmentId } } : undefined,
   )
@@ -57,7 +58,7 @@ export async function upsertApplicationPipeline(
   applicationId: string,
   payload: UpsertPipelinePayload,
 ): Promise<Pipeline> {
-  const res = await client.post<ApiEnvelope<Pipeline>, ApiEnvelope<Pipeline>>(
+  const res = await apiPost<Pipeline>(
     `/v1/applications/${applicationId}/pipeline`,
     payload,
   )
@@ -68,7 +69,7 @@ export async function triggerPipelineBuild(
   pipelineId: string,
   parameters?: Record<string, string>,
 ): Promise<PipelineRun> {
-  const res = await client.post<ApiEnvelope<PipelineRun>, ApiEnvelope<PipelineRun>>(
+  const res = await apiPost<PipelineRun>(
     `/v1/pipelines/${pipelineId}/build`,
     parameters ? { parameters } : {},
   )
@@ -85,7 +86,7 @@ export async function listPipelineRuns(params: {
   page?: number
   page_size?: number
 }): Promise<PipelineRunListResult> {
-  const res = await client.get<ApiEnvelope<PipelineRunListResult>, ApiEnvelope<PipelineRunListResult>>(
+  const res = await apiGet<PipelineRunListResult>(
     '/v1/pipeline-runs',
     { params },
   )
@@ -93,14 +94,14 @@ export async function listPipelineRuns(params: {
 }
 
 export async function getPipelineRunStatus(runId: string): Promise<PipelineRun> {
-  const res = await client.get<ApiEnvelope<PipelineRun>, ApiEnvelope<PipelineRun>>(
+  const res = await apiGet<PipelineRun>(
     `/v1/pipeline-runs/${runId}/status`,
   )
   return res.data
 }
 
 export async function getPipelineRunLogs(runId: string, since: number): Promise<PipelineRunLogs> {
-  const res = await client.get<ApiEnvelope<PipelineRunLogs>, ApiEnvelope<PipelineRunLogs>>(
+  const res = await apiGet<PipelineRunLogs>(
     `/v1/pipeline-runs/${runId}/logs`,
     { params: { since } },
   )
@@ -121,14 +122,14 @@ export interface PipelineStageLog {
 }
 
 export async function getPipelineRunStages(runId: string): Promise<PipelineStage[]> {
-  const res = await client.get<ApiEnvelope<PipelineStage[]>, ApiEnvelope<PipelineStage[]>>(
+  const res = await apiGet<PipelineStage[]>(
     `/v1/pipeline-runs/${runId}/stages`,
   )
   return res.data
 }
 
 export async function getPipelineStageLog(runId: string, stageId: string): Promise<PipelineStageLog> {
-  const res = await client.get<ApiEnvelope<PipelineStageLog>, ApiEnvelope<PipelineStageLog>>(
+  const res = await apiGet<PipelineStageLog>(
     `/v1/pipeline-runs/${runId}/stages/${encodeURIComponent(stageId)}/log`,
   )
   return res.data
@@ -160,7 +161,7 @@ export type NodeLogFrame = RunLogFrame
 
 /** 流水线编排节点列表（画布初始化数据源） */
 export async function listPipelineNodes(pipelineId: string): Promise<PipelineNodeDef[]> {
-  const res = await client.get<ApiEnvelope<PipelineNodeDef[]>, ApiEnvelope<PipelineNodeDef[]>>(
+  const res = await apiGet<PipelineNodeDef[]>(
     `/v1/pipelines/${pipelineId}/nodes`,
   )
   return res.data
@@ -168,7 +169,7 @@ export async function listPipelineNodes(pipelineId: string): Promise<PipelineNod
 
 /** 流水线应用源码仓分支/Tag 列表（编辑器 git_clone 节点下拉数据源；复用应用 git-refs 链路） */
 export async function listPipelineGitRefs(pipelineId: string): Promise<ApplicationGitRefs> {
-  const res = await client.get<ApiEnvelope<ApplicationGitRefs>, ApiEnvelope<ApplicationGitRefs>>(
+  const res = await apiGet<ApplicationGitRefs>(
     `/v1/pipelines/${pipelineId}/git-refs`,
   )
   return res.data
@@ -179,7 +180,7 @@ export async function savePipelineNodes(
   pipelineId: string,
   payload: SavePipelineNodesRequest,
 ): Promise<SavePipelineNodesResult> {
-  const res = await client.put<ApiEnvelope<SavePipelineNodesResult | PipelineNodeDef[]>, ApiEnvelope<SavePipelineNodesResult | PipelineNodeDef[]>>(
+  const res = await apiPut<SavePipelineNodesResult | PipelineNodeDef[]>(
     `/v1/pipelines/${pipelineId}/nodes`,
     payload,
   )
@@ -190,14 +191,14 @@ export async function savePipelineNodes(
 
 /** 取消运行：仅 pending/running 状态可调（后端校验，其余状态回错误） */
 export async function cancelPipelineRun(runId: string): Promise<void> {
-  await client.post<ApiEnvelope<null>, ApiEnvelope<null>>(
+  await apiPost<null>(
     `/v1/pipeline-runs/${encodeURIComponent(runId)}/cancel`,
   )
 }
 
 /** 重试运行：仅 failed/aborted 可调；后端断点续跑已成功节点 */
 export async function retryPipelineRun(runId: string): Promise<PipelineRun> {
-  const res = await client.post<ApiEnvelope<PipelineRun>, ApiEnvelope<PipelineRun>>(
+  const res = await apiPost<PipelineRun>(
     `/v1/pipeline-runs/${encodeURIComponent(runId)}/retry`,
   )
   return res.data
@@ -205,10 +206,7 @@ export async function retryPipelineRun(runId: string): Promise<PipelineRun> {
 
 /** 运行节点视图：运行时状态 + 定义侧依赖/坐标（DAG 运行画布初始化） */
 export async function getPipelineRunNodes(runId: string): Promise<PipelineRunNodeView[]> {
-  const res = await client.get<
-    ApiEnvelope<PipelineRunNodeView[]>,
-    ApiEnvelope<PipelineRunNodeView[]>
-  >(`/v1/pipeline-runs/${runId}/nodes`)
+  const res = await apiGet<PipelineRunNodeView[]>(`/v1/pipeline-runs/${runId}/nodes`)
   return res.data
 }
 
@@ -230,16 +228,13 @@ export async function listPipelineApprovals(params?: {
   page?: number
   page_size?: number
 }): Promise<Paged<PipelineApprovalItem>> {
-  const res = await client.get<
-    ApiEnvelope<Paged<PipelineApprovalItem>>,
-    ApiEnvelope<Paged<PipelineApprovalItem>>
-  >('/v1/pipeline-approvals', { params })
+  const res = await apiGet<Paged<PipelineApprovalItem>>('/v1/pipeline-approvals', { params })
   return res.data
 }
 
 /** DAG approval 节点审批单详情 */
 export async function getNodeApproval(runId: string, nodeRunId: string): Promise<PipelineNodeApproval> {
-  const res = await client.get<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
+  const res = await apiGet<PipelineNodeApproval>(
     `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval`,
   )
   return res.data
@@ -247,7 +242,7 @@ export async function getNodeApproval(runId: string, nodeRunId: string): Promise
 
 /** 审批通过：流水线继续执行下游节点 */
 export async function approveNodeApproval(runId: string, nodeRunId: string, attempt: number, comment?: string): Promise<PipelineNodeApproval> {
-  const res = await client.post<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
+  const res = await apiPost<PipelineNodeApproval>(
     `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval/approve`,
     { attempt, comment: comment ?? '' },
   )
@@ -256,7 +251,7 @@ export async function approveNodeApproval(runId: string, nodeRunId: string, atte
 
 /** 审批拒绝：节点转 failed（意见必填，后端校验） */
 export async function rejectNodeApproval(runId: string, nodeRunId: string, attempt: number, comment: string): Promise<PipelineNodeApproval> {
-  const res = await client.post<ApiEnvelope<PipelineNodeApproval>, ApiEnvelope<PipelineNodeApproval>>(
+  const res = await apiPost<PipelineNodeApproval>(
     `/v1/pipeline-runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeRunId)}/approval/reject`,
     { attempt, comment },
   )
@@ -265,12 +260,12 @@ export async function rejectNodeApproval(runId: string, nodeRunId: string, attem
 
 /** 通知节点测试发送（编辑器配置时直发一次验证 Webhook 可达性） */
 export async function testNotifyWebhook(payload: { webhook_url: string; format: string; message: string }): Promise<void> {
-  await client.post<ApiEnvelope<null>, ApiEnvelope<null>>('/v1/pipelines/notify/test', payload)
+  await apiPost<null>('/v1/pipelines/notify/test', payload)
 }
 
 /** SSH 部署节点连通性测试：后端起临时 K8s Job 试连一次目标机（探测最长 2 分钟，超时单独放宽） */
 export async function testSSHConnection(config: Record<string, string>): Promise<{ success: boolean }> {
-  const res = await client.post<ApiEnvelope<{ success: boolean }>, ApiEnvelope<{ success: boolean }>>(
+  const res = await apiPost<{ success: boolean }>(
     '/v1/pipelines/ssh/test',
     { config },
     { timeout: 150000 },

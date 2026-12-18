@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError } from 'axios'
-import { client, extractErrorMessage } from './client'
+import { apiDelete, apiGet, apiGetBlob, apiPatch, apiPost, apiPut, client, extractErrorMessage } from './client'
 import { useAuthStore } from '../stores/authStore'
 
 const developer = {
@@ -126,4 +126,72 @@ it('Jenkins 凭证业务错误保留平台会话', async () => {
   ))
   await expect(client.post('/v1/pipelines/p1/build', {}, { adapter })).rejects.toMatchObject({ response: { status: 400 } })
   expect(useAuthStore.getState().user?.username).toBe('alice')
+})
+
+describe('统一请求封装 apiGet/apiPost/apiPut/apiPatch/apiDelete', () => {
+  // 拦截器已把 AxiosResponse 剥成 ApiEnvelope：适配器直接回信封，
+  // 封装层的返回类型声明与运行时行为必须一致
+  function envelopeAdapter(payload: unknown) {
+    return vi.fn().mockImplementation((config) =>
+      Promise.resolve({
+        data: payload,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }),
+    )
+  }
+  const envelope = <T,>(data: T) => ({ code: 0, message: 'ok', data, timestamp: '2026-01-01T00:00:00Z' })
+
+  it('apiGet 直接返回 ApiEnvelope（调用方取 res.data 即业务数据）', async () => {
+    const adapter = envelopeAdapter(envelope({ ticket: 't-1' }))
+    const res = await apiGet<{ ticket: string }>('/v1/ws-ticket', { adapter })
+    expect(res.code).toBe(0)
+    expect(res.data.ticket).toBe('t-1')
+    expect(adapter.mock.calls[0][0].url).toBe('/v1/ws-ticket')
+  })
+
+  it('apiPost 携带请求体并透传 config', async () => {
+    const adapter = envelopeAdapter(envelope({ ok: true }))
+    const res = await apiPost<{ ok: boolean }>('/v1/things', { name: 'x' }, { adapter, timeout: 1000 })
+    expect(res.data.ok).toBe(true)
+    expect(JSON.parse(adapter.mock.calls[0][0].data)).toEqual({ name: 'x' })
+    expect(adapter.mock.calls[0][0].timeout).toBe(1000)
+  })
+
+  it('apiPut / apiPatch / apiDelete 各方法语义正确', async () => {
+    const adapter = envelopeAdapter(envelope({ v: 1 }))
+    await expect(apiPut<{ v: number }>('/v1/a/1', { v: 1 }, { adapter })).resolves.toMatchObject({ data: { v: 1 } })
+    expect(adapter.mock.calls[0][0].method).toBe('put')
+    await expect(apiPatch<{ v: number }>('/v1/a/1', { v: 2 }, { adapter })).resolves.toBeTruthy()
+    expect(adapter.mock.calls[1][0].method).toBe('patch')
+    await expect(apiDelete<{ v: number }>('/v1/a/1', { adapter })).resolves.toBeTruthy()
+    expect(adapter.mock.calls[2][0].method).toBe('delete')
+  })
+
+  it('apiGetBlob 返回 blob 且强制 responseType=blob', async () => {
+    const adapter = vi.fn().mockImplementation((config) =>
+      Promise.resolve({ data: new Blob(['bin']), status: 200, statusText: 'OK', headers: {}, config }),
+    )
+    const blob = await apiGetBlob('/v1/artifacts/1/download', { adapter })
+    expect(blob).toBeInstanceOf(Blob)
+    expect(adapter.mock.calls[0][0].responseType).toBe('blob')
+  })
+
+  it('业务错误经拦截器 reject 且保留 401 之外的会话', async () => {
+    useAuthStore.getState().setAuth(developer)
+    const adapter = vi.fn().mockImplementation((config) =>
+      Promise.reject(
+        new AxiosError('bad request', 'ERR_BAD_REQUEST', config, {}, {
+          status: 400, statusText: 'Bad Request', headers: {}, config,
+          data: { code: 40001, message: '参数不合法' },
+        } as never),
+      ),
+    )
+    await expect(apiGet<unknown>('/v1/things', { adapter })).rejects.toMatchObject({
+      response: { status: 400 },
+    })
+    expect(useAuthStore.getState().user?.username).toBe('alice')
+  })
 })

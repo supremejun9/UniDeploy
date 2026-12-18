@@ -1,5 +1,5 @@
-import { client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiDelete,apiGet,apiPost,apiPut } from './client'
+
 import type {
   NotificationSettings,
   LDAPConfig,
@@ -26,34 +26,28 @@ import type { Role } from '../types/role'
 // ---- 通知配置 ----
 
 export async function getNotificationSettings(): Promise<NotificationSettings> {
-  const res = await client.get<
-    ApiEnvelope<NotificationSettings>,
-    ApiEnvelope<NotificationSettings>
-  >('/v1/settings/notifications')
+  const res = await apiGet<NotificationSettings>('/v1/settings/notifications')
   return res.data
 }
 
 export async function updateNotificationSettings(
   payload: NotificationSettings,
 ): Promise<NotificationSettings> {
-  const res = await client.put<
-    ApiEnvelope<NotificationSettings>,
-    ApiEnvelope<NotificationSettings>
-  >('/v1/settings/notifications', payload)
+  const res = await apiPut<NotificationSettings>('/v1/settings/notifications', payload)
   return res.data
 }
 
 // ---- LDAP 配置 ----
 
 export async function getLDAPConfig(): Promise<LDAPConfig> {
-  const res = await client.get<ApiEnvelope<LDAPConfig>, ApiEnvelope<LDAPConfig>>(
+  const res = await apiGet<LDAPConfig>(
     '/v1/settings/ldap',
   )
   return res.data
 }
 
 export async function updateLDAPConfig(payload: LDAPConfig): Promise<LDAPConfig> {
-  const res = await client.put<ApiEnvelope<LDAPConfig>, ApiEnvelope<LDAPConfig>>(
+  const res = await apiPut<LDAPConfig>(
     '/v1/settings/ldap',
     payload,
   )
@@ -61,22 +55,19 @@ export async function updateLDAPConfig(payload: LDAPConfig): Promise<LDAPConfig>
 }
 
 export async function testLDAPConnection(): Promise<{ ok: boolean; message: string }> {
-  const res = await client.post<
-    ApiEnvelope<{ ok: boolean; message: string }>,
-    ApiEnvelope<{ ok: boolean; message: string }>
-  >('/v1/settings/ldap/test')
+  const res = await apiPost<{ ok: boolean; message: string }>('/v1/settings/ldap/test')
   return res.data
 }
 
 export async function syncLDAPUsers(): Promise<LDAPSyncResult> {
-  const res = await client.post<ApiEnvelope<LDAPSyncResult>, ApiEnvelope<LDAPSyncResult>>(
+  const res = await apiPost<LDAPSyncResult>(
     '/v1/settings/ldap/sync',
   )
   return res.data
 }
 
 export async function listLDAPUsers(): Promise<LDAPUser[]> {
-  const res = await client.get<ApiEnvelope<LDAPUser[]>, ApiEnvelope<LDAPUser[]>>(
+  const res = await apiGet<LDAPUser[]>(
     '/v1/settings/ldap/users',
   )
   return res.data
@@ -85,14 +76,14 @@ export async function listLDAPUsers(): Promise<LDAPUser[]> {
 // ---- Jenkins 全局配置 ----
 
 export async function getJenkinsConfig(): Promise<JenkinsConfig> {
-  const res = await client.get<ApiEnvelope<JenkinsConfig>, ApiEnvelope<JenkinsConfig>>(
+  const res = await apiGet<JenkinsConfig>(
     '/v1/settings/jenkins',
   )
   return res.data
 }
 
 export async function updateJenkinsConfig(payload: JenkinsConfig): Promise<JenkinsConfig> {
-  const res = await client.put<ApiEnvelope<JenkinsConfig>, ApiEnvelope<JenkinsConfig>>(
+  const res = await apiPut<JenkinsConfig>(
     '/v1/settings/jenkins',
     payload,
   )
@@ -102,40 +93,28 @@ export async function updateJenkinsConfig(payload: JenkinsConfig): Promise<Jenki
 export async function testJenkinsConnection(
   payload: Partial<JenkinsConfig> = {},
 ): Promise<{ ok: boolean; message: string }> {
-  const res = await client.post<
-    ApiEnvelope<{ ok: boolean; message: string }>,
-    ApiEnvelope<{ ok: boolean; message: string }>
-  >('/v1/settings/jenkins/test', payload)
+  const res = await apiPost<{ ok: boolean; message: string }>('/v1/settings/jenkins/test', payload)
   return res.data
 }
 
 // ---- 平台运行参数 ----
 
 export async function getPlatformSettings(): Promise<PlatformSettingsView> {
-  const res = await client.get<
-    ApiEnvelope<PlatformSettingsView>,
-    ApiEnvelope<PlatformSettingsView>
-  >('/v1/settings/platform')
+  const res = await apiGet<PlatformSettingsView>('/v1/settings/platform')
   return res.data
 }
 
 export async function updatePlatformSettings(
   payload: PlatformSettings,
 ): Promise<PlatformSettingsView> {
-  const res = await client.put<
-    ApiEnvelope<PlatformSettingsView>,
-    ApiEnvelope<PlatformSettingsView>
-  >('/v1/settings/platform', payload)
+  const res = await apiPut<PlatformSettingsView>('/v1/settings/platform', payload)
   return res.data
 }
 
 // ---- 镜像仓库凭证 ----
 
 export async function listCredentials(): Promise<RegistryCredential[]> {
-  const res = await client.get<
-    ApiEnvelope<RegistryCredential[]>,
-    ApiEnvelope<RegistryCredential[]>
-  >('/v1/credentials')
+  const res = await apiGet<RegistryCredential[]>('/v1/credentials')
   return res.data
 }
 
@@ -151,10 +130,7 @@ export interface CredentialPayload {
 }
 
 export async function createCredential(payload: CredentialPayload): Promise<RegistryCredential> {
-  const res = await client.post<
-    ApiEnvelope<RegistryCredential>,
-    ApiEnvelope<RegistryCredential>
-  >('/v1/credentials', payload)
+  const res = await apiPost<RegistryCredential>('/v1/credentials', payload)
   return res.data
 }
 
@@ -162,22 +138,16 @@ export async function updateCredential(
   id: string,
   payload: Partial<CredentialPayload>,
 ): Promise<RegistryCredential> {
-  const res = await client.put<
-    ApiEnvelope<RegistryCredential>,
-    ApiEnvelope<RegistryCredential>
-  >(`/v1/credentials/${id}`, payload)
+  const res = await apiPut<RegistryCredential>(`/v1/credentials/${id}`, payload)
   return res.data
 }
 
 export async function deleteCredential(id: string): Promise<void> {
-  await client.delete(`/v1/credentials/${id}`)
+  await apiDelete<void>(`/v1/credentials/${id}`)
 }
 
 export async function testCredential(id: string): Promise<{ ok: boolean; message: string }> {
-  const res = await client.post<
-    ApiEnvelope<{ ok: boolean; message: string }>,
-    ApiEnvelope<{ ok: boolean; message: string }>
-  >(`/v1/credentials/${id}/test`)
+  const res = await apiPost<{ ok: boolean; message: string }>(`/v1/credentials/${id}/test`)
   return res.data
 }
 
@@ -194,16 +164,13 @@ export interface CredentialOption {
 }
 
 export async function listCredentialOptions(): Promise<CredentialOption[]> {
-  const res = await client.get<
-    ApiEnvelope<CredentialOption[]>,
-    ApiEnvelope<CredentialOption[]>
-  >('/v1/registry/credential-options')
+  const res = await apiGet<CredentialOption[]>('/v1/registry/credential-options')
   return res.data
 }
 
 // 凭证对应仓库的项目/组织列表（Harbor 项目、华为云 SWR 组织）
 export async function listCredentialProjects(credentialId: string): Promise<string[]> {
-  const res = await client.get<ApiEnvelope<string[]>, ApiEnvelope<string[]>>(
+  const res = await apiGet<string[]>(
     `/v1/registry/credentials/${credentialId}/projects`,
   )
   return res.data
@@ -212,7 +179,7 @@ export async function listCredentialProjects(credentialId: string): Promise<stri
 // ---- GitLab 仓库接入配置 ----
 
 export async function listGitLabRepos(): Promise<GitLabRepo[]> {
-  const res = await client.get<ApiEnvelope<GitLabRepo[]>, ApiEnvelope<GitLabRepo[]>>(
+  const res = await apiGet<GitLabRepo[]>(
     '/v1/settings/gitlab/repos',
   )
   return res.data
@@ -228,7 +195,7 @@ export interface GitLabRepoPayload {
 }
 
 export async function createGitLabRepo(payload: GitLabRepoPayload): Promise<GitLabRepo> {
-  const res = await client.post<ApiEnvelope<GitLabRepo>, ApiEnvelope<GitLabRepo>>(
+  const res = await apiPost<GitLabRepo>(
     '/v1/settings/gitlab/repos',
     payload,
   )
@@ -239,7 +206,7 @@ export async function updateGitLabRepo(
   id: string,
   payload: Partial<GitLabRepoPayload>,
 ): Promise<GitLabRepo> {
-  const res = await client.put<ApiEnvelope<GitLabRepo>, ApiEnvelope<GitLabRepo>>(
+  const res = await apiPut<GitLabRepo>(
     `/v1/settings/gitlab/repos/${id}`,
     payload,
   )
@@ -247,21 +214,18 @@ export async function updateGitLabRepo(
 }
 
 export async function deleteGitLabRepo(id: string): Promise<void> {
-  await client.delete(`/v1/settings/gitlab/repos/${id}`)
+  await apiDelete<void>(`/v1/settings/gitlab/repos/${id}`)
 }
 
 export async function testGitLabRepo(id: string): Promise<{ ok: boolean; message: string }> {
-  const res = await client.post<
-    ApiEnvelope<{ ok: boolean; message: string }>,
-    ApiEnvelope<{ ok: boolean; message: string }>
-  >(`/v1/settings/gitlab/repos/${id}/test`)
+  const res = await apiPost<{ ok: boolean; message: string }>(`/v1/settings/gitlab/repos/${id}/test`)
   return res.data
 }
 
 // ---- 角色管理 ----
 
 export async function listRoles(): Promise<Role[]> {
-  const res = await client.get<ApiEnvelope<Role[]>, ApiEnvelope<Role[]>>('/v1/roles')
+  const res = await apiGet<Role[]>('/v1/roles')
   return res.data
 }
 
@@ -270,7 +234,7 @@ export async function createRole(payload: {
   description: string
   permissions: string[]
 }): Promise<Role> {
-  const res = await client.post<ApiEnvelope<Role>, ApiEnvelope<Role>>('/v1/roles', payload)
+  const res = await apiPost<Role>('/v1/roles', payload)
   return res.data
 }
 
@@ -278,7 +242,7 @@ export async function updateRole(
   id: string,
   payload: { name: string; description: string; permissions: string[] },
 ): Promise<Role> {
-  const res = await client.put<ApiEnvelope<Role>, ApiEnvelope<Role>>(
+  const res = await apiPut<Role>(
     `/v1/roles/${id}`,
     payload,
   )
@@ -286,16 +250,13 @@ export async function updateRole(
 }
 
 export async function deleteRole(id: string): Promise<void> {
-  await client.delete(`/v1/roles/${id}`)
+  await apiDelete<void>(`/v1/roles/${id}`)
 }
 
 // ---- Native 构建凭证（Maven settings.xml / NPM .npmrc / Git 私仓令牌）----
 
 export async function listBuildCredentials(): Promise<BuildCredential[]> {
-  const res = await client.get<
-    ApiEnvelope<BuildCredential[]>,
-    ApiEnvelope<BuildCredential[]>
-  >('/v1/settings/build-credentials')
+  const res = await apiGet<BuildCredential[]>('/v1/settings/build-credentials')
   return res.data
 }
 
@@ -310,10 +271,7 @@ export interface BuildCredentialPayload {
 }
 
 export async function createBuildCredential(payload: BuildCredentialPayload): Promise<BuildCredential> {
-  const res = await client.post<
-    ApiEnvelope<BuildCredential>,
-    ApiEnvelope<BuildCredential>
-  >('/v1/settings/build-credentials', payload)
+  const res = await apiPost<BuildCredential>('/v1/settings/build-credentials', payload)
   return res.data
 }
 
@@ -321,29 +279,23 @@ export async function updateBuildCredential(
   id: string,
   payload: Partial<BuildCredentialPayload>,
 ): Promise<BuildCredential> {
-  const res = await client.put<
-    ApiEnvelope<BuildCredential>,
-    ApiEnvelope<BuildCredential>
-  >(`/v1/settings/build-credentials/${id}`, payload)
+  const res = await apiPut<BuildCredential>(`/v1/settings/build-credentials/${id}`, payload)
   return res.data
 }
 
 export async function deleteBuildCredential(id: string): Promise<void> {
-  await client.delete(`/v1/settings/build-credentials/${id}`)
+  await apiDelete<void>(`/v1/settings/build-credentials/${id}`)
 }
 
 export async function listBuildCredentialOptions(): Promise<BuildCredentialOption[]> {
-  const res = await client.get<
-    ApiEnvelope<BuildCredentialOption[]>,
-    ApiEnvelope<BuildCredentialOption[]>
-  >('/v1/settings/build-credential-options')
+  const res = await apiGet<BuildCredentialOption[]>('/v1/settings/build-credential-options')
   return res.data
 }
 
 // ---- Native 基础镜像库（系统设置集中维护，流水线下拉选择）----
 
 export async function listBaseImages(): Promise<BaseImage[]> {
-  const res = await client.get<ApiEnvelope<BaseImage[]>, ApiEnvelope<BaseImage[]>>(
+  const res = await apiGet<BaseImage[]>(
     '/v1/settings/base-images',
   )
   return res.data
@@ -356,7 +308,7 @@ export interface BaseImagePayload {
 }
 
 export async function createBaseImage(payload: BaseImagePayload): Promise<BaseImage> {
-  const res = await client.post<ApiEnvelope<BaseImage>, ApiEnvelope<BaseImage>>(
+  const res = await apiPost<BaseImage>(
     '/v1/settings/base-images',
     payload,
   )
@@ -367,7 +319,7 @@ export async function updateBaseImage(
   id: string,
   payload: Partial<BaseImagePayload>,
 ): Promise<BaseImage> {
-  const res = await client.put<ApiEnvelope<BaseImage>, ApiEnvelope<BaseImage>>(
+  const res = await apiPut<BaseImage>(
     `/v1/settings/base-images/${id}`,
     payload,
   )
@@ -375,11 +327,11 @@ export async function updateBaseImage(
 }
 
 export async function deleteBaseImage(id: string): Promise<void> {
-  await client.delete(`/v1/settings/base-images/${id}`)
+  await apiDelete<void>(`/v1/settings/base-images/${id}`)
 }
 
 export async function listBaseImageOptions(): Promise<BaseImageOption[]> {
-  const res = await client.get<ApiEnvelope<BaseImageOption[]>, ApiEnvelope<BaseImageOption[]>>(
+  const res = await apiGet<BaseImageOption[]>(
     '/v1/settings/base-image-options',
   )
   return res.data
@@ -388,7 +340,7 @@ export async function listBaseImageOptions(): Promise<BaseImageOption[]> {
 // ---- 平台托管 Dockerfile 模板（系统设置集中维护，应用三选一引用）----
 
 export async function listBuildTemplates(): Promise<BuildTemplate[]> {
-  const res = await client.get<ApiEnvelope<BuildTemplate[]>, ApiEnvelope<BuildTemplate[]>>(
+  const res = await apiGet<BuildTemplate[]>(
     '/v1/settings/build-templates',
   )
   return res.data
@@ -403,7 +355,7 @@ export interface BuildTemplatePayload {
 }
 
 export async function createBuildTemplate(payload: BuildTemplatePayload): Promise<BuildTemplate> {
-  const res = await client.post<ApiEnvelope<BuildTemplate>, ApiEnvelope<BuildTemplate>>(
+  const res = await apiPost<BuildTemplate>(
     '/v1/settings/build-templates',
     payload,
   )
@@ -414,7 +366,7 @@ export async function updateBuildTemplate(
   id: string,
   payload: Partial<BuildTemplatePayload>,
 ): Promise<BuildTemplate> {
-  const res = await client.put<ApiEnvelope<BuildTemplate>, ApiEnvelope<BuildTemplate>>(
+  const res = await apiPut<BuildTemplate>(
     `/v1/settings/build-templates/${id}`,
     payload,
   )
@@ -422,32 +374,23 @@ export async function updateBuildTemplate(
 }
 
 export async function deleteBuildTemplate(id: string): Promise<void> {
-  await client.delete(`/v1/settings/build-templates/${id}`)
+  await apiDelete<void>(`/v1/settings/build-templates/${id}`)
 }
 
 export async function previewBuildTemplate(
   id: string,
   params: Record<string, string>,
 ): Promise<BuildTemplatePreview> {
-  const res = await client.post<
-    ApiEnvelope<BuildTemplatePreview>,
-    ApiEnvelope<BuildTemplatePreview>
-  >(`/v1/settings/build-templates/${id}/preview`, { params })
+  const res = await apiPost<BuildTemplatePreview>(`/v1/settings/build-templates/${id}/preview`, { params })
   return res.data
 }
 
 export async function listBuildTemplateOptions(): Promise<BuildTemplateOption[]> {
-  const res = await client.get<
-    ApiEnvelope<BuildTemplateOption[]>,
-    ApiEnvelope<BuildTemplateOption[]>
-  >('/v1/settings/build-template-options')
+  const res = await apiGet<BuildTemplateOption[]>('/v1/settings/build-template-options')
   return res.data
 }
 
 export async function listBuildTemplateVersions(id: string): Promise<BuildTemplateVersion[]> {
-  const res = await client.get<
-    ApiEnvelope<BuildTemplateVersion[]>,
-    ApiEnvelope<BuildTemplateVersion[]>
-  >(`/v1/settings/build-templates/${id}/versions`)
+  const res = await apiGet<BuildTemplateVersion[]>(`/v1/settings/build-templates/${id}/versions`)
   return res.data
 }

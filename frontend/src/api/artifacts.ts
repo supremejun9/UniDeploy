@@ -1,12 +1,10 @@
-import { client } from './client'
-import type { ApiEnvelope, Paged } from '../types/api'
+import { apiDelete, apiGetBlob, apiGet, apiPost } from './client'
+
+import type { Paged } from '../types/api'
 import type { Artifact, ArtifactRepository } from '../types/artifact'
 
 export async function listArtifactRepositories(): Promise<ArtifactRepository[]> {
-  const res = await client.get<
-    ApiEnvelope<ArtifactRepository[]>,
-    ApiEnvelope<ArtifactRepository[]>
-  >('/v1/artifact-repositories')
+  const res = await apiGet<ArtifactRepository[]>('/v1/artifact-repositories')
   return res.data
 }
 
@@ -15,22 +13,19 @@ export async function createArtifactRepository(payload: {
   description: string
   storage_path?: string
 }): Promise<ArtifactRepository> {
-  const res = await client.post<
-    ApiEnvelope<ArtifactRepository>,
-    ApiEnvelope<ArtifactRepository>
-  >('/v1/artifact-repositories', payload)
+  const res = await apiPost<ArtifactRepository>('/v1/artifact-repositories', payload)
   return res.data
 }
 
 export async function deleteArtifactRepository(id: string): Promise<void> {
-  await client.delete(`/v1/artifact-repositories/${id}`)
+  await apiDelete<void>(`/v1/artifact-repositories/${id}`)
 }
 
 export async function listArtifacts(
   repositoryId: string,
   params: { search?: string; application_id?: string; page?: number; page_size?: number } = {},
 ): Promise<Paged<Artifact>> {
-  const res = await client.get<ApiEnvelope<Paged<Artifact>>, ApiEnvelope<Paged<Artifact>>>(
+  const res = await apiGet<Paged<Artifact>>(
     `/v1/artifact-repositories/${repositoryId}/artifacts`,
     { params },
   )
@@ -45,7 +40,7 @@ export async function uploadArtifact(
   form.append('file', payload.file)
   if (payload.version) form.append('version', payload.version)
   if (payload.application_id) form.append('application_id', payload.application_id)
-  const res = await client.post<ApiEnvelope<Artifact>, ApiEnvelope<Artifact>>(
+  const res = await apiPost<Artifact>(
     `/v1/artifact-repositories/${repositoryId}/artifacts`,
     form,
     { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 300000 },
@@ -58,10 +53,7 @@ export function artifactDownloadURL(id: string): string {
 }
 
 export async function downloadArtifact(artifact: Artifact): Promise<void> {
-  const blob = await client.get<Blob, Blob>(artifactDownloadURL(artifact.id), {
-    responseType: 'blob',
-    timeout: 300000,
-  })
+  const blob = await apiGetBlob(artifactDownloadURL(artifact.id), { timeout: 300000 })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -77,5 +69,5 @@ export async function downloadArtifact(artifact: Artifact): Promise<void> {
 }
 
 export async function deleteArtifact(id: string): Promise<void> {
-  await client.delete(`/v1/artifacts/${id}`)
+  await apiDelete<void>(`/v1/artifacts/${id}`)
 }

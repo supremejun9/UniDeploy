@@ -1,9 +1,8 @@
-import { apiBaseUrl, client } from './client'
-import type { ApiEnvelope } from '../types/api'
+import { apiBaseUrl, apiGet, apiPost, apiPut } from './client'
 import type { LoginResult, ProfileResult, PublicConfig } from '../types/auth'
 
 export async function login(username: string, password: string): Promise<LoginResult> {
-  const res = await client.post<ApiEnvelope<LoginResult>, ApiEnvelope<LoginResult>>('/v1/login', {
+  const res = await apiPost<LoginResult>('/v1/login', {
     username,
     password,
   })
@@ -11,7 +10,7 @@ export async function login(username: string, password: string): Promise<LoginRe
 }
 
 export async function fetchProfile(): Promise<ProfileResult> {
-  const res = await client.get<ApiEnvelope<ProfileResult>, ApiEnvelope<ProfileResult>>('/v1/profile')
+  const res = await apiGet<ProfileResult>('/v1/profile')
   return res.data
 }
 
@@ -22,7 +21,7 @@ export interface ChangePasswordPayload {
 
 /** 修改密码：成功后旧会话全部吊销，新凭证经 HttpOnly Cookie 下发 */
 export async function changePassword(payload: ChangePasswordPayload): Promise<{ ok: boolean }> {
-  const res = await client.put<ApiEnvelope<{ ok: boolean }>, ApiEnvelope<{ ok: boolean }>>(
+  const res = await apiPut<{ ok: boolean }>(
     '/v1/profile/password',
     payload,
   )
@@ -31,11 +30,11 @@ export async function changePassword(payload: ChangePasswordPayload): Promise<{ 
 
 /** 退出登录：清除会话 Cookie */
 export async function logout(): Promise<void> {
-  await client.post('/v1/logout')
+  await apiPost<void>('/v1/logout')
 }
 
 export async function fetchPublicConfig(): Promise<PublicConfig> {
-  const res = await client.get<ApiEnvelope<PublicConfig>, ApiEnvelope<PublicConfig>>('/v1/config')
+  const res = await apiGet<PublicConfig>('/v1/config')
   return res.data
 }
 
