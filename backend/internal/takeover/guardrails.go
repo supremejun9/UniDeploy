@@ -151,11 +151,17 @@ func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.
 				break
 			}
 		}
+		// Deployment.Spec.Selector 可为 nil（K8s 允许无 selector 的 Deployment），
+		// 直接取 MatchLabels 会 panic
+		selector := map[string]string{}
+		if d.Spec.Selector != nil {
+			selector = d.Spec.Selector.MatchLabels
+		}
 		for _, w := range sts {
 			if w.Namespace != d.Namespace {
 				continue
 			}
-			if w.Name == d.Name || selectorMatches(d.Spec.Selector.MatchLabels, w.Spec.Template.Labels) {
+			if w.Name == d.Name || selectorMatches(selector, w.Spec.Template.Labels) {
 				info.CompanionWorkloads = append(info.CompanionWorkloads, "StatefulSet/"+w.Name)
 			}
 		}
@@ -163,7 +169,7 @@ func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.
 			if j.Namespace != d.Namespace {
 				continue
 			}
-			if j.Name == d.Name || selectorMatches(d.Spec.Selector.MatchLabels, j.Spec.JobTemplate.Spec.Template.Labels) {
+			if j.Name == d.Name || selectorMatches(selector, j.Spec.JobTemplate.Spec.Template.Labels) {
 				info.CompanionWorkloads = append(info.CompanionWorkloads, "CronJob/"+j.Name)
 			}
 		}

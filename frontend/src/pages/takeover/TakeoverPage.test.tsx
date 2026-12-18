@@ -310,6 +310,47 @@ describe('接管页', () => {
     ).toBeInTheDocument()
   })
 
+  it('护栏：HPA 冲突与明文敏感 env 标红阻断且不可选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{
+        ...rows[0],
+        name: 'hpa-app',
+        has_hpa: true,
+        plaintext_sensitive_env: ['main/DB_PASSWORD'],
+      }],
+    })
+    renderPage()
+    expect(await screen.findByText('HPA 冲突')).toBeInTheDocument()
+    expect(screen.getByText('明文敏感 env')).toBeInTheDocument()
+    const row = screen.getByText('hpa-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
+    // 悬停明文敏感 env 标签展示阻断原因
+    fireEvent.mouseEnter(screen.getByText('明文敏感 env'))
+    expect(await screen.findByText(/存在明文敏感环境变量（main\/DB_PASSWORD）/)).toBeInTheDocument()
+  })
+
+  it('护栏：伴生负载黄色告警、sidecar 信息提示且不阻断选择', async () => {
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({
+      env_id: 'env-1',
+      deployments: [{
+        ...rows[0],
+        name: 'advisory-app',
+        companion_workloads: ['CronJob/order-cleanup', 'StatefulSet/order-api'],
+        sidecars: ['mesh-proxy'],
+      }],
+    })
+    renderPage()
+    expect(await screen.findByText('伴生负载')).toBeInTheDocument()
+    expect(screen.getByText('sidecar')).toBeInTheDocument()
+    const row = screen.getByText('advisory-app').closest('tr')
+    expect(row?.querySelector('input[type=checkbox]')).not.toBeDisabled()
+    fireEvent.mouseEnter(screen.getByText('伴生负载'))
+    expect(
+      await screen.findByText(/CronJob\/order-cleanup、StatefulSet\/order-api/),
+    ).toBeInTheDocument()
+  })
+
   it('任务页签展示历史任务入口', async () => {
     vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: rows })
     vi.mocked(listTakeoverTasks).mockResolvedValue({

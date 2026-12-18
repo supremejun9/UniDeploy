@@ -227,6 +227,26 @@ func TestScannerCompanionListerFailureDegrades(t *testing.T) {
 	}
 }
 
+func TestScannerNilSelectorDeployment(t *testing.T) {
+	// 无 selector 的 Deployment（K8s 合法形态）不得让伴生标注 panic
+	target := fixtureGuardDeployment("order-api", "biz", corev1.Container{Name: "main", Image: "repo/x:1"})
+	target.Spec.Selector = nil
+	scanner := NewScanner(newFakeLister(t, target), nil, "dev").WithCompanions(CompanionListers{
+		StatefulSets: fakeSTSLister{items: appsv1.StatefulSetList{Items: []appsv1.StatefulSet{
+			fixtureSTS("order-api", "biz", nil),
+		}}},
+	})
+	discovered, err := scanner.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := discovered[0].Info
+	// 同名命中仍成立（selector 判空后走名称短路），其余伴生字段不 panic
+	if len(info.CompanionWorkloads) != 1 || info.CompanionWorkloads[0] != "StatefulSet/order-api" {
+		t.Fatalf("companion workloads=%v", info.CompanionWorkloads)
+	}
+}
+
 func TestGuardrailFindingsSeverities(t *testing.T) {
 	info := ScannedDeployment{
 		Name:                  "order-api",

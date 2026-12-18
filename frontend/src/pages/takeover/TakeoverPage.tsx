@@ -1,6 +1,6 @@
 import './takeover.css'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Key } from 'react'
+import type { Key, ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { InfoCircleOutlined, ScanOutlined } from '@ant-design/icons'
@@ -35,9 +35,10 @@ import TakeoverHistory from './TakeoverHistory'
 import { defaults, filterResources, readPreferences, resourceKey } from './workbench'
 import type { Preferences } from './workbench'
 
-/** 是否可选：未被本平台接管、未被纳管、无其它 owner、且匹配到了模板 */
+/** 是否可选：未被本平台接管、未被纳管、无其它 owner、匹配到了模板，且无阻断级护栏 */
 function isSelectable(d: ScannedDeployment): boolean {
   if (d.platform_managed) return false
+  if (d.has_hpa || (d.plaintext_sensitive_env?.length ?? 0) > 0) return false
   return !d.already_managed && !d.owner_referenced && d.matched_template !== ''
 }
 
@@ -60,6 +61,9 @@ function blockReason(d: ScannedDeployment): string {
   if (d.already_managed) return '已有管理标记或匹配到 ArgoCD 应用，需核对管理归属'
   if (d.owner_referenced) return '被其它资源（ownerReferences）管理'
   if (d.matched_template === '') return '未匹配到通用模板，无法反推接管'
+  if (d.has_hpa) return '存在指向本 Deployment 的 HPA，接管后副本管理冲突，请先删除 HPA 或调整其目标'
+  if ((d.plaintext_sensitive_env?.length ?? 0) > 0)
+    return `存在明文敏感环境变量（${d.plaintext_sensitive_env!.join('、')}），请改为 Secret 引用后重试`
   return ''
 }
 
@@ -301,6 +305,39 @@ function Workbench({ userID }: { userID: string }) {
             </Tooltip>
           )
         return <Tag color="processing">待接管</Tag>
+      },
+    },
+    {
+      title: '护栏',
+      width: '12%',
+      render: (_: unknown, record) => {
+        const tags: ReactNode[] = []
+        if (record.has_hpa)
+          tags.push(
+            <Tooltip key="hpa" title="存在指向本 Deployment 的 HPA，接管后副本管理冲突，已禁止接管">
+              <Tag color="error">HPA 冲突</Tag>
+            </Tooltip>,
+          )
+        if ((record.plaintext_sensitive_env?.length ?? 0) > 0)
+          tags.push(
+            <Tooltip key="env" title={`存在明文敏感环境变量（${record.plaintext_sensitive_env!.join('、')}），已禁止接管，请改为 Secret 引用后重试`}>
+              <Tag color="error">明文敏感 env</Tag>
+            </Tooltip>,
+          )
+        if ((record.companion_workloads?.length ?? 0) > 0)
+          tags.push(
+            <Tooltip key="companion" title={`同应用伴生工作负载（接管后需一并纳入管理）：${record.companion_workloads!.join('、')}`}>
+              <Tag color="warning">伴生负载</Tag>
+            </Tooltip>,
+          )
+        if ((record.sidecars?.length ?? 0) > 0)
+          tags.push(
+            <Tooltip key="sidecar" title={`sidecar 容器（接管后原样保留）：${record.sidecars!.join('、')}`}>
+              <Tag>sidecar</Tag>
+            </Tooltip>,
+          )
+        if (tags.length === 0) return <span style={{ color: 'var(--ud-text-quaternary, #bfbfbf)' }}>-</span>
+        return <Space size={4} wrap>{tags}</Space>
       },
     },
   ]
