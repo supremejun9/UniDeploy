@@ -51,6 +51,14 @@ type ScannedDeployment struct {
 	// PlatformCrossEnvAvailable 同名应用已在其他环境由本平台管理（已毕业或历史回滚），
 	// 可接管为当前环境的新增部署位置（挂靠同一平台应用）
 	PlatformCrossEnvAvailable bool `json:"platform_cross_env_available,omitempty"`
+	// HasHPA 存在指向本 Deployment 的 HPA（副本管理冲突，阻断接管）
+	HasHPA bool `json:"has_hpa,omitempty"`
+	// CompanionWorkloads 同应用的 StatefulSet/CronJob 形态（同名或 selector 命中，接管仅覆盖 Deployment）
+	CompanionWorkloads []string `json:"companion_workloads,omitempty"`
+	// PlaintextSensitiveEnv 明文写入值的敏感环境变量（"容器/键名"，阻断接管）
+	PlaintextSensitiveEnv []string `json:"plaintext_sensitive_env,omitempty"`
+	// Sidecars 主容器之外的容器名（随 values 保留，镜像升级仅作用主容器）
+	Sidecars []string `json:"sidecars,omitempty"`
 }
 
 // DiscoveredDeployment 内部扫描结果：携带完整 Deployment 供后续反推 values
@@ -65,6 +73,8 @@ type Scanner struct {
 	argocdApps ArgocdApps
 	// envName 平台环境名：平台自建 ArgoCD Application 命名为 <appName>-<envName>
 	envName string
+	// companions 可为 nil（未注入时跳过伴生资源/HPA 探测）
+	companions *CompanionListers
 }
 
 func NewScanner(lister DeploymentLister, argocdApps ArgocdApps, envName string) *Scanner {
@@ -88,6 +98,7 @@ func (s *Scanner) Scan(ctx context.Context) ([]DiscoveredDeployment, error) {
 			argoNames = nil
 		}
 	}
+	sts, jobs, hpas := s.scanCompanions(ctx)
 
 	result := make([]DiscoveredDeployment, 0, len(list.Items))
 	for i := range list.Items {
@@ -108,6 +119,7 @@ func (s *Scanner) Scan(ctx context.Context) ([]DiscoveredDeployment, error) {
 		info.AlreadyManaged = hasInstanceLabel(d) || s.inArgoCD(argoNames, d.Name)
 		result = append(result, DiscoveredDeployment{Info: info, Deployment: d})
 	}
+	s.annotateGuardrails(result, sts, jobs, hpas)
 	return result, nil
 }
 

@@ -1,0 +1,230 @@
+package takeover
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// 深度护栏差异级别（独立于渲染一致性验证的 SeverityNone/Major/Minor）
+const (
+	GuardrailBlock = "block" // 命中即拦截接管执行
+	GuardrailWarn  = "warn"  // 需人工确认影响面
+	GuardrailInfo  = "info"  // 仅提示，不拦截
+)
+
+// GuardrailFinding 深度护栏发现项
+type GuardrailFinding struct {
+	Kind     string `json:"kind"`     // plaintext_env / hpa_conflict / extra_workload / sidecar
+	Severity string `json:"severity"` // block / warn / info
+	Target   string `json:"target,omitempty"`
+	Message  string `json:"message"`
+}
+
+// StatefulSetLister / CronJobLister / HPALister 抽象伴生资源列表能力（生产为 clientset，测试为 fake）
+type (
+	StatefulSetLister interface {
+		List(ctx context.Context, opts metav1.ListOptions) (*appsv1.StatefulSetList, error)
+	}
+	CronJobLister interface {
+		List(ctx context.Context, opts metav1.ListOptions) (*batchv1.CronJobList, error)
+	}
+	HPALister interface {
+		List(ctx context.Context, opts metav1.ListOptions) (*autoscalingv2.HorizontalPodAutoscalerList, error)
+	}
+)
+
+// CompanionListers 伴生资源列表器集合（任一项可为 nil，nil 视为该类资源不可探测、跳过）
+type CompanionListers struct {
+	StatefulSets StatefulSetLister
+	CronJobs     CronJobLister
+	HPAs         HPALister
+}
+
+// WithCompanions 注入伴生资源列表器（未注入时仅做 Deployment 内生检查）
+func (s *Scanner) WithCompanions(c CompanionListers) *Scanner {
+	s.companions = &c
+	return s
+}
+
+// sensitiveEnvRe 明文敏感环境变量键名特征：值直接写在 env.value 而非引用 Secret/ConfigMap
+var sensitiveEnvRe = regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)`)
+
+// PlaintextSensitiveEnvs 收集 Deployment（含 init 容器）中明文写入值的敏感环境变量键，
+// 返回 "容器名/ENV_KEY" 形式列表（排序保证确定性）
+func PlaintextSensitiveEnvs(d *appsv1.Deployment) []string {
+	if d == nil {
+		return nil
+	}
+	var out []string
+	containers := d.Spec.Template.Spec.Containers
+	for i := range containers {
+		out = appendSensitive(out, containers[i].Name, containers[i].Env)
+	}
+	for i := range d.Spec.Template.Spec.InitContainers {
+		out = appendSensitive(out, d.Spec.Template.Spec.InitContainers[i].Name, d.Spec.Template.Spec.InitContainers[i].Env)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func appendSensitive(out []string, container string, envs []corev1.EnvVar) []string {
+	for _, e := range envs {
+		if e.Value == "" || e.ValueFrom != nil {
+			continue
+		}
+		if sensitiveEnvRe.MatchString(e.Name) {
+			out = append(out, container+"/"+e.Name)
+		}
+	}
+	return out
+}
+
+// SidecarNames 返回主容器（containers[0]）之外的容器名
+func SidecarNames(d *appsv1.Deployment) []string {
+	if d == nil || len(d.Spec.Template.Spec.Containers) <= 1 {
+		return nil
+	}
+	out := make([]string, 0, len(d.Spec.Template.Spec.Containers)-1)
+	for _, c := range d.Spec.Template.Spec.Containers[1:] {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+// selectorMatches 判断 workload 选择器是否命中目标标签集（全部 matchLabels 键值存在即命中）
+func selectorMatches(matchLabels, labels map[string]string) bool {
+	if len(matchLabels) == 0 {
+		return false
+	}
+	for k, v := range matchLabels {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// scanCompanions 列出伴生资源；任一列表器失败按空集降级（与 ArgoCD 查询失败降级同策略，不阻塞扫描）
+func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []autoscalingv2.HorizontalPodAutoscaler) {
+	if s.companions == nil {
+		return nil, nil, nil
+	}
+	if s.companions.StatefulSets != nil {
+		if list, err := s.companions.StatefulSets.List(ctx, metav1.ListOptions{}); err == nil {
+			sts = list.Items
+		}
+	}
+	if s.companions.CronJobs != nil {
+		if list, err := s.companions.CronJobs.List(ctx, metav1.ListOptions{}); err == nil {
+			jobs = list.Items
+		}
+	}
+	if s.companions.HPAs != nil {
+		if list, err := s.companions.HPAs.List(ctx, metav1.ListOptions{}); err == nil {
+			hpas = list.Items
+		}
+	}
+	return sts, jobs, hpas
+}
+
+// annotateGuardrails 在扫描结果上标注深度护栏信息：HPA 副本管理冲突、
+// 同应用多工作负载形态（StatefulSet/CronJob）、明文敏感 env、sidecar 容器
+func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []autoscalingv2.HorizontalPodAutoscaler) {
+	for i := range items {
+		d := items[i].Deployment
+		info := &items[i].Info
+		info.Sidecars = SidecarNames(d)
+		info.PlaintextSensitiveEnv = PlaintextSensitiveEnvs(d)
+		for _, hpa := range hpas {
+			ref := hpa.Spec.ScaleTargetRef
+			if hpa.Namespace == d.Namespace && ref.Kind == "Deployment" && ref.Name == d.Name {
+				info.HasHPA = true
+				break
+			}
+		}
+		for _, w := range sts {
+			if w.Namespace != d.Namespace {
+				continue
+			}
+			if w.Name == d.Name || selectorMatches(d.Spec.Selector.MatchLabels, w.Spec.Template.Labels) {
+				info.CompanionWorkloads = append(info.CompanionWorkloads, "StatefulSet/"+w.Name)
+			}
+		}
+		for _, j := range jobs {
+			if j.Namespace != d.Namespace {
+				continue
+			}
+			if j.Name == d.Name || selectorMatches(d.Spec.Selector.MatchLabels, j.Spec.JobTemplate.Spec.Template.Labels) {
+				info.CompanionWorkloads = append(info.CompanionWorkloads, "CronJob/"+j.Name)
+			}
+		}
+		sort.Strings(info.CompanionWorkloads)
+	}
+}
+
+// GuardrailFindings 汇总单个扫描结果条目的护栏发现项（block/warn/info）
+func GuardrailFindings(info ScannedDeployment) []GuardrailFinding {
+	var out []GuardrailFinding
+	if len(info.PlaintextSensitiveEnv) > 0 {
+		shown := info.PlaintextSensitiveEnv
+		if len(shown) > 5 {
+			shown = shown[:5]
+		}
+		out = append(out, GuardrailFinding{
+			Kind:     "plaintext_env",
+			Severity: GuardrailBlock,
+			Message: fmt.Sprintf("检测到明文敏感环境变量（%s%s）：接管会把 env 原样写入 GitOps 仓，请先改为 Secret 引用（valueFrom.secretKeyRef）再接管",
+				strings.Join(shown, "、"), pluralSuffix(len(info.PlaintextSensitiveEnv), 5)),
+		})
+	}
+	if info.HasHPA {
+		out = append(out, GuardrailFinding{
+			Kind:     "hpa_conflict",
+			Severity: GuardrailBlock,
+			Message:  "该 Deployment 被 HPA 管理副本数：接管后 values.replicas 与 HPA 期望互相覆盖，会引发副本震荡，请先删除 HPA 或确认扩缩容策略移交 GitOps",
+		})
+	}
+	if len(info.CompanionWorkloads) > 0 {
+		out = append(out, GuardrailFinding{
+			Kind:     "extra_workload",
+			Severity: GuardrailWarn,
+			Target:   strings.Join(info.CompanionWorkloads, "、"),
+			Message:  "同名应用存在其他工作负载形态，本次接管仅覆盖 Deployment，其余工作负载仍游离在 GitOps 之外",
+		})
+	}
+	if len(info.Sidecars) > 0 {
+		out = append(out, GuardrailFinding{
+			Kind:     "sidecar",
+			Severity: GuardrailInfo,
+			Target:   strings.Join(info.Sidecars, "、"),
+			Message:  "检测到 sidecar 容器：会随 values.containers 原样保留，平台镜像升级仅作用于主容器",
+		})
+	}
+	return out
+}
+
+// HasBlockingGuardrail 是否存在阻断级（block）发现项
+func HasBlockingGuardrail(info ScannedDeployment) bool {
+	for _, f := range GuardrailFindings(info) {
+		if f.Severity == GuardrailBlock {
+			return true
+		}
+	}
+	return false
+}
+
+func pluralSuffix(total, shown int) string {
+	if total > shown {
+		return fmt.Sprintf(" 等 %d 处", total)
+	}
+	return ""
+}

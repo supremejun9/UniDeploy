@@ -64,7 +64,12 @@ func (s *TakeoverService) scan(ctx context.Context, envID string) ([]takeover.Di
 		deployments: clientset.AppsV1().Deployments(corev1.NamespaceAll),
 	}
 	argo := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
-	scanner := takeover.NewScanner(lister, argocdAppNames{client: argo}, env.Name)
+	scanner := takeover.NewScanner(lister, argocdAppNames{client: argo}, env.Name).
+		WithCompanions(takeover.CompanionListers{
+			StatefulSets: clientset.AppsV1().StatefulSets(corev1.NamespaceAll),
+			CronJobs:     clientset.BatchV1().CronJobs(corev1.NamespaceAll),
+			HPAs:         clientset.AutoscalingV2().HorizontalPodAutoscalers(corev1.NamespaceAll),
+		})
 	discovered, err := scanner.Scan(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("扫描 Deployment 失败: %w", err)
@@ -144,6 +149,12 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 	}
 	if err := s.rejectPlatformOccupied(ctx, req.EnvID, selected); err != nil {
 		return nil, err
+	}
+	// 深度护栏同步拦截：明文敏感 env / HPA 副本冲突直接拒绝发起，避免生成注定失败的 task
+	for _, d := range selected {
+		if err := rejectGuardrailBlocking(d.Info); err != nil {
+			return nil, err
+		}
 	}
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
@@ -242,6 +253,20 @@ func (s *TakeoverService) runTask(taskID string) {
 }
 
 // findTarget 从预扫结果中定位 item 对应的 Deployment
+// rejectGuardrailBlocking 深度护栏：阻断级发现项（明文敏感 env / HPA 副本冲突）拒绝接管
+func rejectGuardrailBlocking(info takeover.ScannedDeployment) error {
+	var blocked []string
+	for _, f := range takeover.GuardrailFindings(info) {
+		if f.Severity == takeover.GuardrailBlock {
+			blocked = append(blocked, f.Message)
+		}
+	}
+	if len(blocked) == 0 {
+		return nil
+	}
+	return errx.Validation("深度护栏拦截：" + strings.Join(blocked, "；"))
+}
+
 func findTarget(discovered []takeover.DiscoveredDeployment, namespace, name string) *takeover.DiscoveredDeployment {
 	for i := range discovered {
 		if discovered[i].Info.Name == name && discovered[i].Info.Namespace == namespace {
@@ -291,6 +316,11 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	}
 	if target.Info.OwnerReferenced {
 		finish(model.TakeoverStatusSkipped, "被其它资源管理（ownerReferences），跳过")
+		return
+	}
+	// 深度护栏复检：扫描到执行之间集群可能新增 HPA/明文敏感 env，命中阻断级在触碰 GitLab/ArgoCD 前失败
+	if err := rejectGuardrailBlocking(target.Info); err != nil {
+		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
 
