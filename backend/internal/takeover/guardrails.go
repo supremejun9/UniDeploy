@@ -7,10 +7,14 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -40,6 +44,10 @@ type (
 	HPALister interface {
 		List(ctx context.Context, opts metav1.ListOptions) (*autoscalingv2.HorizontalPodAutoscalerList, error)
 	}
+	// HPAListerV1 兼容旧版 K8s 集群（未启用 autoscaling/v2 时降级使用 autoscaling/v1）
+	HPAListerV1 interface {
+		List(ctx context.Context, opts metav1.ListOptions) (*autoscalingv1.HorizontalPodAutoscalerList, error)
+	}
 )
 
 // CompanionListers 伴生资源列表器集合（任一项可为 nil，nil 视为该类资源不可探测、跳过）
@@ -47,6 +55,7 @@ type CompanionListers struct {
 	StatefulSets StatefulSetLister
 	CronJobs     CronJobLister
 	HPAs         HPALister
+	HPAsV1       HPAListerV1
 }
 
 // WithCompanions 注入伴生资源列表器（未注入时仅做 Deployment 内生检查）
@@ -57,6 +66,15 @@ func (s *Scanner) WithCompanions(c CompanionListers) *Scanner {
 
 // sensitiveEnvRe 明文敏感环境变量键名特征：值直接写在 env.value 而非引用 Secret/ConfigMap
 var sensitiveEnvRe = regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)`)
+
+// nonSensitiveEnvSuffixRe 排除非敏感配置项（长度限制、过期时间、文件路径、Header 名、开关等），避免误报
+var nonSensitiveEnvSuffixRe = regexp.MustCompile(`(?i)(_(min|max)_length|_length|_len|_expire(_seconds|_ms|_minutes|_hours|_days)?|_ttl(_seconds|_ms)?|_timeout(_seconds|_ms)?|_path|_file|_dir|_header(_name)?|_name|_type|_enabled|_disabled|_required|_mode|_format|_algorithm|_alg|_issuer|_audience|_prefix|_suffix|_count|_retries|_limit|_policy)$`)
+
+// credentialURIRe 识别环境变量值中内嵌明文凭证的 URI（如 postgres://user:pass@host、redis://:pass@host）
+var credentialURIRe = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@`)
+
+// inlineSecretFlagRe 识别命令行参数/JVM 参数中内嵌的明文凭证（如 -Dspring.datasource.password=xxx）
+var inlineSecretFlagRe = regexp.MustCompile(`(?i)(?:^|[\s,=;])(?:-D|--)?[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)\s*=\s*[^\s"'$]+`)
 
 // PlaintextSensitiveEnvs 收集 Deployment（含 init 容器）中明文写入值的敏感环境变量键，
 // 返回 "容器名/ENV_KEY" 形式列表（排序保证确定性）
@@ -81,7 +99,9 @@ func appendSensitive(out []string, container string, envs []corev1.EnvVar) []str
 		if e.Value == "" || e.ValueFrom != nil {
 			continue
 		}
-		if sensitiveEnvRe.MatchString(e.Name) {
+		keySensitive := sensitiveEnvRe.MatchString(e.Name) && !nonSensitiveEnvSuffixRe.MatchString(e.Name)
+		valSensitive := credentialURIRe.MatchString(e.Value) || inlineSecretFlagRe.MatchString(e.Value)
+		if keySensitive || valSensitive {
 			out = append(out, container+"/"+e.Name)
 		}
 	}
@@ -113,40 +133,114 @@ func selectorMatches(matchLabels, labels map[string]string) bool {
 	return true
 }
 
-// scanCompanions 列出伴生资源；任一列表器失败按空集降级（与 ArgoCD 查询失败降级同策略，不阻塞扫描）
-func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []autoscalingv2.HorizontalPodAutoscaler) {
-	if s.companions == nil {
-		return nil, nil, nil
-	}
-	if s.companions.StatefulSets != nil {
-		if list, err := s.companions.StatefulSets.List(ctx, metav1.ListOptions{}); err == nil {
-			sts = list.Items
-		}
-	}
-	if s.companions.CronJobs != nil {
-		if list, err := s.companions.CronJobs.List(ctx, metav1.ListOptions{}); err == nil {
-			jobs = list.Items
-		}
-	}
-	if s.companions.HPAs != nil {
-		if list, err := s.companions.HPAs.List(ctx, metav1.ListOptions{}); err == nil {
-			hpas = list.Items
-		}
-	}
-	return sts, jobs, hpas
+type hpaTarget struct {
+	Namespace string
+	Kind      string
+	Name      string
 }
 
-// annotateGuardrails 在扫描结果上标注深度护栏信息：HPA 副本管理冲突、
+func isAutoscalingV2Unsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "could not find the requested resource") || strings.Contains(msg, "no matches for kind")
+}
+
+// scanCompanions 使用 errgroup 并发列出伴生资源（尊重 ctx 超时）：
+// StatefulSet/CronJob 失败降级为空集不阻塞扫描；HPA 失败记录 hpaErr（支持 autoscaling/v2 404 时
+// 自动降级到 autoscaling/v1），由扫描侧暴露告警并在执行侧 fail-closed 拦截。
+func (s *Scanner) scanCompanions(ctx context.Context) (sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []hpaTarget, hpaErr error) {
+	if s.companions == nil {
+		return nil, nil, nil, nil
+	}
+	var g errgroup.Group
+	if s.companions.StatefulSets != nil {
+		lister := s.companions.StatefulSets
+		g.Go(func() error {
+			if list, err := lister.List(ctx, metav1.ListOptions{}); err == nil && list != nil {
+				sts = list.Items
+			}
+			return nil
+		})
+	}
+	if s.companions.CronJobs != nil {
+		lister := s.companions.CronJobs
+		g.Go(func() error {
+			if list, err := lister.List(ctx, metav1.ListOptions{}); err == nil && list != nil {
+				jobs = list.Items
+			}
+			return nil
+		})
+	}
+	if s.companions.HPAs != nil || s.companions.HPAsV1 != nil {
+		v2Lister := s.companions.HPAs
+		v1Lister := s.companions.HPAsV1
+		g.Go(func() error {
+			if v2Lister != nil {
+				list, err := v2Lister.List(ctx, metav1.ListOptions{})
+				if err == nil {
+					if list != nil {
+						targets := make([]hpaTarget, 0, len(list.Items))
+						for _, hpa := range list.Items {
+							targets = append(targets, hpaTarget{
+								Namespace: hpa.Namespace,
+								Kind:      hpa.Spec.ScaleTargetRef.Kind,
+								Name:      hpa.Spec.ScaleTargetRef.Name,
+							})
+						}
+						hpas = targets
+					}
+					return nil
+				}
+				if !isAutoscalingV2Unsupported(err) || v1Lister == nil {
+					hpaErr = err
+					return nil
+				}
+			}
+			if v1Lister != nil {
+				list, err := v1Lister.List(ctx, metav1.ListOptions{})
+				if err != nil {
+					hpaErr = err
+					return nil
+				}
+				if list != nil {
+					targets := make([]hpaTarget, 0, len(list.Items))
+					for _, hpa := range list.Items {
+						targets = append(targets, hpaTarget{
+							Namespace: hpa.Namespace,
+							Kind:      hpa.Spec.ScaleTargetRef.Kind,
+							Name:      hpa.Spec.ScaleTargetRef.Name,
+						})
+					}
+					hpas = targets
+				}
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+	return sts, jobs, hpas, hpaErr
+}
+
+// annotateGuardrails 在扫描结果上标注深度护栏信息：HPA 副本管理冲突（及探测失败告警）、
 // 同应用多工作负载形态（StatefulSet/CronJob）、明文敏感 env、sidecar 容器
-func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []autoscalingv2.HorizontalPodAutoscaler) {
+func (s *Scanner) annotateGuardrails(items []DiscoveredDeployment, sts []appsv1.StatefulSet, jobs []batchv1.CronJob, hpas []hpaTarget, hpaErr error) {
+	hpaWarn := ""
+	if hpaErr != nil {
+		hpaWarn = hpaErr.Error()
+	}
 	for i := range items {
 		d := items[i].Deployment
 		info := &items[i].Info
 		info.Sidecars = SidecarNames(d)
 		info.PlaintextSensitiveEnv = PlaintextSensitiveEnvs(d)
+		info.HPAProbeWarning = hpaWarn
 		for _, hpa := range hpas {
-			ref := hpa.Spec.ScaleTargetRef
-			if hpa.Namespace == d.Namespace && ref.Kind == "Deployment" && ref.Name == d.Name {
+			if hpa.Namespace == d.Namespace && hpa.Kind == "Deployment" && hpa.Name == d.Name {
 				info.HasHPA = true
 				break
 			}
@@ -197,6 +291,13 @@ func GuardrailFindings(info ScannedDeployment) []GuardrailFinding {
 			Kind:     "hpa_conflict",
 			Severity: GuardrailBlock,
 			Message:  "该 Deployment 被 HPA 管理副本数：接管后 values.replicas 与 HPA 期望互相覆盖，会引发副本震荡，请先删除 HPA 或确认扩缩容策略移交 GitOps",
+		})
+	}
+	if info.HPAProbeWarning != "" {
+		out = append(out, GuardrailFinding{
+			Kind:     "hpa_probe_failed",
+			Severity: GuardrailBlock,
+			Message:  "HPA 探测失败，无法确认是否存在副本管理冲突，已拒绝继续接管（请检查集群 autoscaling List 权限或连接状态）: " + info.HPAProbeWarning,
 		})
 	}
 	if len(info.CompanionWorkloads) > 0 {

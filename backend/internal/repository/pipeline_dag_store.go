@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
@@ -20,9 +21,8 @@ import (
 var _ pipeline.RunStore = (*PipelineRepository)(nil)
 
 // ErrRunSnapshotIncomplete 运行节点缺少初始化快照且定义行已缺失：
-// 历史行（depends_on 快照为 NULL）重放需回退定义行，定义也缺失时无法重建拓扑，
-// 必须显式失败暴露脏数据，禁止默默构造空图成功；流水线无可执行节点定义同属此类
-var ErrRunSnapshotIncomplete = errors.New("pipeline run snapshot incomplete")
+// 与 pipeline.ErrRunSnapshotIncomplete 共享同一哨兵，便于引擎直接按 errors.Is 收口失败终态
+var ErrRunSnapshotIncomplete = pipeline.ErrRunSnapshotIncomplete
 
 // errRunNodesInitialized init 事务复查发现 run_nodes 已被并发请求初始化（或唯一索引
 // 判定并发双写）：调用方改走快照重建路径，不视为错误
@@ -337,6 +337,11 @@ func (r *PipelineRepository) fencedNodeUpdate(ctx context.Context, nodeRunID uui
 		}
 		res := q.Updates(updates)
 		if res.Error != nil {
+			// 在途互斥部分唯一索引（migrations/0070）：已有同流水线活跃运行时重试转 409 冲突
+			var pgErr *pgconn.PgError
+			if errors.As(res.Error, &pgErr) && pgErr.Code == "23505" {
+				return model.ErrPipelineRunActiveConflict
+			}
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
@@ -623,6 +628,11 @@ func (r *PipelineRepository) PrepareRunRetry(ctx context.Context, runID uuid.UUI
 				"updated_at":       now,
 			})
 		if res.Error != nil {
+			// 在途互斥部分唯一索引（migrations/0070）：已有同流水线活跃运行时重试转 409 冲突
+			var pgErr *pgconn.PgError
+			if errors.As(res.Error, &pgErr) && pgErr.Code == "23505" {
+				return model.ErrPipelineRunActiveConflict
+			}
 			return res.Error
 		}
 		if res.RowsAffected != 1 {

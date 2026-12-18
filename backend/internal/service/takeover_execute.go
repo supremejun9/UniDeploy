@@ -89,10 +89,18 @@ func (s *TakeoverService) scan(ctx context.Context, envID string) ([]takeover.Di
 			StatefulSets: clientset.AppsV1().StatefulSets(corev1.NamespaceAll),
 			CronJobs:     clientset.BatchV1().CronJobs(corev1.NamespaceAll),
 			HPAs:         clientset.AutoscalingV2().HorizontalPodAutoscalers(corev1.NamespaceAll),
+			HPAsV1:       clientset.AutoscalingV1().HorizontalPodAutoscalers(corev1.NamespaceAll),
 		})
 	discovered, err := scanner.Scan(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("扫描 Deployment 失败: %w", err)
+	}
+	if len(discovered) > 0 && discovered[0].Info.HPAProbeWarning != "" {
+		logger.L.Warn("接管扫描 HPA 探测失败，执行阶段将 fail-closed 拦截",
+			zap.String("env_id", env.ID),
+			zap.String("env_name", env.Name),
+			zap.String("warning", discovered[0].Info.HPAProbeWarning),
+		)
 	}
 	return discovered, nil
 }
@@ -367,7 +375,11 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
-	files, err := takeover.GenerateFiles(target, env.Name, operator, time.Now())
+	createdAt := item.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	files, err := takeover.GenerateFiles(target, env.Name, operator, createdAt)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "反推失败: "+err.Error())
 		return
@@ -386,11 +398,12 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		finish(model.TakeoverStatusFailed, "原接管来源已变化，请先核对残留资源")
 		return
 	}
-	chartSource, err := s.chartSourceForRepo(repo)
+	chartSource, releaseChart, err := s.chartSourceForRepo(repo)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}
+	defer releaseChart()
 	validation, err := s.validateItem(ctx, chartSource, target)
 	if err != nil {
 		finish(model.TakeoverStatusFailed, "渲染验证失败: "+err.Error())
@@ -456,6 +469,8 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 		item.Revision = result.Branch
 		if result.CommitSHA != "" {
 			item.GitCommitSHA = result.CommitSHA
+		} else if item.GitCommitSHA == "" && result.ExistingCommitSHA != "" {
+			item.GitCommitSHA = result.ExistingCommitSHA
 		}
 		if err := s.takeoverRepo.SaveExecutionItem(ctx, item, model.TakeoverStatusRunning); err != nil {
 			finish(model.TakeoverStatusFailed, "保存模板仓写入结果失败: "+err.Error())

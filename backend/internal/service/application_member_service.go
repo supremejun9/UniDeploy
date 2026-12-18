@@ -140,6 +140,9 @@ func (s *ApplicationMemberService) RequireDeploymentVisible(ctx context.Context,
 
 // RequirePipelineVisible 由流水线定位应用后校验可见性（pipelines:build/runs 按 pipeline ID 操作的入口）
 func (s *ApplicationMemberService) RequirePipelineVisible(ctx context.Context, pipelineID string, userID string, isAdmin bool) error {
+	if _, err := uuid.Parse(pipelineID); err != nil {
+		return errx.NotFound("流水线不存在")
+	}
 	pipeline, err := s.pipelines.FindByID(ctx, pipelineID)
 	if err != nil {
 		if errors.Is(err, model.ErrPipelineNotFound) {
@@ -188,6 +191,9 @@ func (s *ApplicationMemberService) AddMember(ctx context.Context, applicationID 
 	if targetUserID == "" {
 		return nil, errx.Validation("目标用户不能为空")
 	}
+	if _, err := uuid.Parse(targetUserID); err != nil {
+		return nil, errx.Validation("目标用户不存在")
+	}
 	exists, err := s.users.ExistsByID(ctx, targetUserID)
 	if err != nil {
 		return nil, err
@@ -214,6 +220,9 @@ func (s *ApplicationMemberService) AddMember(ctx context.Context, applicationID 
 func (s *ApplicationMemberService) RemoveMember(ctx context.Context, applicationID string, operatorID string, isAdmin bool, targetUserID string) error {
 	if err := s.RequireManageable(ctx, applicationID, operatorID, isAdmin); err != nil {
 		return err
+	}
+	if _, err := uuid.Parse(targetUserID); err != nil {
+		return errx.NotFound("成员不存在")
 	}
 	return s.members.Remove(ctx, applicationID, targetUserID)
 }

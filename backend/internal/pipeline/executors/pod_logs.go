@@ -29,7 +29,13 @@ func followPodLogs(ctx context.Context, client *native.Client, jobName string, c
 		if pod != nil || time.Now().After(deadline) || ctx.Err() != nil {
 			break
 		}
-		time.Sleep(executorPollEvery)
+		timer := time.NewTimer(executorPollEvery)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
 	if pod == nil {
 		return
@@ -59,7 +65,13 @@ func followPodLogs(ctx context.Context, client *native.Client, jobName string, c
 		if attempt == 0 {
 			tc.WriteLog("容器尚未启动（拉取镜像或排队中），等待日志流…")
 		}
-		time.Sleep(executorPollEvery)
+		timer := time.NewTimer(executorPollEvery)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
 	defer reader.Close()
 	scanner := bufio.NewScanner(reader)

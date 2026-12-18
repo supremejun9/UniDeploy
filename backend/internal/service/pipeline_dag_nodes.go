@@ -43,16 +43,19 @@ var sensitiveNodeConfigKeys = map[string]struct{}{
 // sensitiveMask 敏感值掩码：编辑器回显用；保存时该值视为"未修改"回退原值
 const sensitiveMask = "******"
 
+func isSensitiveNodeConfigKey(key string) bool {
+	if _, hit := sensitiveNodeConfigKeys[key]; hit {
+		return true
+	}
+	lower := strings.ToLower(key)
+	return strings.HasSuffix(lower, "_webhook_url") || lower == "webhook_url"
+}
+
 // maskSensitiveConfig 就地打码 config 中的敏感键：值非空字符串时替换为掩码。
-// 编辑器加载编排与运行视图的 config 快照出接口前统一调用；
-// webhook_url 仅对 notify 节点掩码（shell 通知变体的 config.script 由前端按
-// webhook_url 重新生成，掩码回显会把掩码字面量拼进脚本）
-func maskSensitiveConfig(cfg model.JSONMap, nodeType string) {
+// 编辑器加载编排与运行视图的 config 快照出接口前统一调用，对所有节点类型统一脱敏。
+func maskSensitiveConfig(cfg model.JSONMap, _ string) {
 	for key, v := range cfg {
-		if _, hit := sensitiveNodeConfigKeys[key]; !hit {
-			continue
-		}
-		if key == "webhook_url" && nodeType != model.NodeTypeNotify {
+		if !isSensitiveNodeConfigKey(key) {
 			continue
 		}
 		if s, ok := v.(string); ok && s != "" {
@@ -65,8 +68,11 @@ func maskSensitiveConfig(cfg model.JSONMap, nodeType string) {
 // sensitiveMask 表示"保持原值"，从 old 中取回真实值（原值为空则存空串），
 // 避免把掩码字面量落库导致执行器拿到假凭证
 func restoreSensitiveConfig(cfg, old model.JSONMap) {
-	for key := range sensitiveNodeConfigKeys {
-		if s, ok := cfg[key].(string); !ok || s != sensitiveMask {
+	for key, v := range cfg {
+		if !isSensitiveNodeConfigKey(key) {
+			continue
+		}
+		if s, ok := v.(string); !ok || s != sensitiveMask {
 			continue
 		}
 		if oldVal, ok := old[key].(string); ok {

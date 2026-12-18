@@ -346,6 +346,12 @@ func Audit(rec AuditRecorder) gin.HandlerFunc {
 				}
 			}
 		}
+		// 流水线节点审批路由同时包含 :id（runID）与 :nodeRunId，资源 ID 优先记具体节点审批 ID
+		if rule.ResourceType == "pipeline_approval" {
+			if nodeRunID := c.Param("nodeRunId"); nodeRunID != "" {
+				entry.ResourceID = nodeRunID
+			}
+		}
 		// 无 :id 参数的路由资源 ID fallback：network-test 用 namespace/name 拼接，
 		// takeover items 用 :itemID（param 名非 id，需显式兼容），
 		// 流水线节点审批用 :nodeRunId

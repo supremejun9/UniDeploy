@@ -53,6 +53,9 @@ type ScannedDeployment struct {
 	PlatformCrossEnvAvailable bool `json:"platform_cross_env_available,omitempty"`
 	// HasHPA 存在指向本 Deployment 的 HPA（副本管理冲突，阻断接管）
 	HasHPA bool `json:"has_hpa,omitempty"`
+	// HPAProbeWarning HPA 探测失败时的告警原因（如缺少 list 权限或 API 超时）；
+	// 扫描侧保留告警提示，执行侧 fail-closed 拦截接管，防止在 HPA 状态未知时引发副本震荡
+	HPAProbeWarning string `json:"hpa_probe_warning,omitempty"`
 	// CompanionWorkloads 同应用的 StatefulSet/CronJob 形态（同名或 selector 命中，接管仅覆盖 Deployment）
 	CompanionWorkloads []string `json:"companion_workloads,omitempty"`
 	// PlaintextSensitiveEnv 明文写入值的敏感环境变量（"容器/键名"，阻断接管）
@@ -98,7 +101,7 @@ func (s *Scanner) Scan(ctx context.Context) ([]DiscoveredDeployment, error) {
 			argoNames = nil
 		}
 	}
-	sts, jobs, hpas := s.scanCompanions(ctx)
+	sts, jobs, hpas, hpaErr := s.scanCompanions(ctx)
 
 	result := make([]DiscoveredDeployment, 0, len(list.Items))
 	for i := range list.Items {
@@ -119,7 +122,7 @@ func (s *Scanner) Scan(ctx context.Context) ([]DiscoveredDeployment, error) {
 		info.AlreadyManaged = hasInstanceLabel(d) || s.inArgoCD(argoNames, d.Name)
 		result = append(result, DiscoveredDeployment{Info: info, Deployment: d})
 	}
-	s.annotateGuardrails(result, sts, jobs, hpas)
+	s.annotateGuardrails(result, sts, jobs, hpas, hpaErr)
 	return result, nil
 }
 

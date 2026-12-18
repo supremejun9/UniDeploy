@@ -33,8 +33,10 @@ type WriteOptions struct {
 
 // WriteResult 写入结果
 type WriteResult struct {
-	// CommitSHA 本次提交 SHA（全部文件内容已相同时为空）
+	// CommitSHA 本次新产生的提交 SHA（全部文件内容已相同时为空）
 	CommitSHA string
+	// ExistingCommitSHA 内容一致跳过提交时，已有文件的 LastCommitID（便于重试回填 GitCommitSHA）
+	ExistingCommitSHA string
 	// Skipped true 表示三件套内容与仓库完全一致，未产生提交
 	Skipped bool
 	// Branch 实际写入分支（default_branch 或 MR 分支）
@@ -116,16 +118,23 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 	actions := make([]gitlab.CommitAction, 0, len(files.Files))
 	conflictPath := ""
 	conflictPathCreated := false // conflictPath 探测时是否不存在（create 动作）
+	existingCommitSHA := ""
 	for _, path := range sortedStringKeys(files.Files) {
 		content := files.Files[path]
 		existing, err := w.client.GetFile(ctx, w.projectID, path, targetBranch)
 		switch {
 		case err == nil:
+			if existing.LastCommitID != "" {
+				// 优先取 values.yaml 的提交 SHA，其余文件兜底
+				if existingCommitSHA == "" || strings.HasSuffix(path, "/values.yaml") || path == "values.yaml" {
+					existingCommitSHA = existing.LastCommitID
+				}
+			}
 			existingContent, decErr := existing.DecodedContent()
 			if decErr != nil {
 				return nil, fmt.Errorf("读取已有文件 %s 失败: %w", path, decErr)
 			}
-			if existingContent == content {
+			if filesEquivalentForTakeover(path, existingContent, content) {
 				continue // 内容一致，跳过（幂等）
 			}
 			if !opts.Overwrite && !opts.CreateMR {
@@ -149,7 +158,7 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 		}
 	}
 	if len(actions) == 0 {
-		return &WriteResult{Skipped: true, Branch: targetBranch}, nil
+		return &WriteResult{Skipped: true, ExistingCommitSHA: existingCommitSHA, Branch: targetBranch}, nil
 	}
 
 	message := fmt.Sprintf("chore(takeover): add app template for %s in %s", files.AppName, files.Namespace)
@@ -174,6 +183,16 @@ func (w *TemplateWriter) writeLocked(ctx context.Context, files AppTemplateFiles
 		result.MRURL = mr.WebURL
 	}
 	return result, nil
+}
+
+func filesEquivalentForTakeover(filePath, existingContent, newContent string) bool {
+	if existingContent == newContent {
+		return true
+	}
+	if filePath == "meta.yaml" || strings.HasSuffix(filePath, "/meta.yaml") {
+		return MetaYAMLSemanticEqual(existingContent, newContent)
+	}
+	return false
 }
 
 func BoundAppFilePaths(envName, appName, valuesPath string) ([]string, error) {

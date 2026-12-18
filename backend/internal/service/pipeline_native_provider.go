@@ -787,23 +787,26 @@ func (p *NativeProvider) cleanupSecrets(client *native.Client, runID string) {
 // locator 为 run/节点 ExternalRef（可能带环境前缀），按其回源构建集群。
 // 失败仅记日志不报错——节点终态归 aborted，Job 残留由 TTL 兜底回收
 func (p *NativeProvider) CancelBuild(ctx context.Context, locator string) {
-	client, jobName, err := p.resolveRef(ctx, locator)
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	client, jobName, err := p.resolveRef(cctx, locator)
 	if err != nil {
 		logger.L.Warn("取消构建解析集群失败", zap.String("ref", locator), zap.Error(err))
 		return
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
+	jobDeleted := true
 	if err := client.DeleteJob(cctx, jobName, metav1.DeletePropagationBackground); err != nil {
+		jobDeleted = false
 		logger.L.Warn("取消构建删除 Job 失败（等待 TTL 兜底回收）", zap.String("job", jobName), zap.Error(err))
-		return
 	}
-	// 凭证 Secret 无 TTL 与 OwnerReferences，取消路径必须按名补删
+	// 凭证 Secret 无 TTL 与 OwnerReferences，即使 DeleteJob 失败，取消路径也必须继续按名补删
 	// （reg/git/deps 全部由 Job 名派生，NotFound 幂等）
 	if err := client.DeleteJobSecrets(cctx, jobName, "reg", "git", "deps"); err != nil {
 		logger.L.Warn("取消构建回收凭证 Secret 失败", zap.String("job", jobName), zap.Error(err))
 	}
-	logger.L.Info("取消构建已删除 Job", zap.String("job", jobName))
+	if jobDeleted {
+		logger.L.Info("取消构建已删除 Job", zap.String("job", jobName))
+	}
 }
 
 // ResolveGitURL 解析流水线绑定应用的克隆地址（含 token 重写）。

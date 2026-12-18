@@ -164,6 +164,27 @@ func (s *RoleService) UserRoles(ctx context.Context, userID string, fallbackRole
 	return []string{fallbackRole}
 }
 
+// UserRolesBatch 批量返回多个用户的有效角色名（优先显式分配，否则回退主角色），避免列表页 N+1 查询
+func (s *RoleService) UserRolesBatch(ctx context.Context, users []model.User) map[string][]string {
+	out := make(map[string][]string, len(users))
+	if len(users) == 0 {
+		return out
+	}
+	ids := make([]string, 0, len(users))
+	for _, u := range users {
+		ids = append(ids, u.ID)
+	}
+	explicit, err := s.roles.UserRolesBatch(ctx, ids)
+	for _, u := range users {
+		if err == nil && len(explicit[u.ID]) > 0 {
+			out[u.ID] = explicit[u.ID]
+		} else {
+			out[u.ID] = []string{u.Role}
+		}
+	}
+	return out
+}
+
 func trimString(s string) string {
 	out := []rune(s)
 	i, j := 0, len(out)-1

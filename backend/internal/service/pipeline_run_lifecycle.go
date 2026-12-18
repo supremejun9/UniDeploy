@@ -219,17 +219,25 @@ func (s *PipelineService) HandleGitPush(ctx context.Context, repoURLs []string, 
 		return nil, err
 	}
 	runs := make([]*model.PipelineRun, 0, len(pipelines))
+	pushedBranch := normalizeGitBranch(branch)
 	for i := range pipelines {
+		if pushedBranch != "" && !s.pipelineMatchesBranch(ctx, &pipelines[i], pushedBranch) {
+			logger.L.Info("Git Webhook 推送分支与流水线配置分支不匹配，跳过触发",
+				zap.String("pipeline", pipelines[i].ID),
+				zap.String("branch", pushedBranch),
+			)
+			continue
+		}
 		params := model.ParamMap{}
-		if branch != "" {
-			params["GIT_BRANCH"] = branch
-			params["BRANCH"] = branch
+		if pushedBranch != "" {
+			params["GIT_BRANCH"] = pushedBranch
+			params["BRANCH"] = pushedBranch
 		}
 		run, err := s.startBuild(ctx, &pipelines[i], params, "webhook")
 		if err != nil {
 			logger.L.Warn("Git Webhook 自动触发构建失败",
 				zap.String("pipeline", pipelines[i].ID),
-				zap.String("branch", branch),
+				zap.String("branch", pushedBranch),
 				zap.Error(err),
 			)
 			continue
@@ -237,6 +245,75 @@ func (s *PipelineService) HandleGitPush(ctx context.Context, repoURLs []string, 
 		runs = append(runs, run)
 	}
 	return runs, nil
+}
+
+// normalizeGitBranch 归一化 Git 分支名：去掉首尾空白与 refs/heads/ 前缀
+func normalizeGitBranch(ref string) string {
+	s := strings.TrimSpace(ref)
+	s = strings.TrimPrefix(s, "refs/heads/")
+	return strings.TrimSpace(s)
+}
+
+// isStaticGitRef 判断配置的 git_ref 是否为固定分支/Ref（排除 ${BRANCH} / {{...}} 等模板变量）
+func isStaticGitRef(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	return !strings.Contains(ref, "${") && !strings.Contains(ref, "{{")
+}
+
+// pipelineMatchesBranch 判断推送分支是否匹配流水线已配置的目标分支。
+// 依次从 DAG git_clone.config.git_ref、Variables["BRANCH"/"GIT_BRANCH"]、
+// JenkinsParams["BRANCH"/"GIT_BRANCH"] 解析固定分支；若未配置任何分支则兼容放行。
+func (s *PipelineService) pipelineMatchesBranch(ctx context.Context, p *model.Pipeline, pushedBranch string) bool {
+	if p == nil || pushedBranch == "" {
+		return true
+	}
+	var configured []string
+	if p.Provider == model.PipelineProviderDAG && s.pipelines != nil {
+		if nodes, err := s.pipelines.FindNodesByPipeline(ctx, p.ID); err == nil {
+			for _, n := range nodes {
+				if n == nil || n.NodeType != model.NodeTypeGitClone || n.Config == nil {
+					continue
+				}
+				raw, ok := n.Config["git_ref"].(string)
+				if !ok {
+					continue
+				}
+				ref := normalizeGitBranch(raw)
+				if isStaticGitRef(ref) {
+					configured = append(configured, ref)
+				}
+			}
+		}
+	}
+	if len(configured) == 0 && p.Variables != nil {
+		for _, key := range []string{"BRANCH", "GIT_BRANCH"} {
+			if raw, ok := p.Variables[key].(string); ok {
+				if ref := normalizeGitBranch(raw); isStaticGitRef(ref) {
+					configured = append(configured, ref)
+					break
+				}
+			}
+		}
+	}
+	if len(configured) == 0 && p.JenkinsParams != nil {
+		for _, key := range []string{"BRANCH", "GIT_BRANCH"} {
+			if ref := normalizeGitBranch(p.JenkinsParams[key]); isStaticGitRef(ref) {
+				configured = append(configured, ref)
+				break
+			}
+		}
+	}
+	if len(configured) == 0 {
+		return true
+	}
+	for _, want := range configured {
+		if want == pushedBranch {
+			return true
+		}
+	}
+	return false
 }
 
 // NormalizeGitURL 归一化 Git 仓库地址用于匹配：

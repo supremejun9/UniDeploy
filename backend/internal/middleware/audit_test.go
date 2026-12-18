@@ -282,8 +282,8 @@ func TestAuditBlindSpotRoutes(t *testing.T) {
 		if entry.Action != "approval.node_approve" || entry.ResourceType != "pipeline_approval" {
 			t.Fatalf("节点审批审计不符: %+v", entry)
 		}
-		if entry.ResourceID != "run-1" {
-			t.Fatalf("资源 ID 应取运行 ID: %s", entry.ResourceID)
+		if entry.ResourceID != "nr-7" {
+			t.Fatalf("资源 ID 应取节点运行 ID（nodeRunId）: %s", entry.ResourceID)
 		}
 	})
 }

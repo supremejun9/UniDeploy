@@ -9,14 +9,18 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// 系统标签/注解前缀与精确名：反推时排除，不进入 extraLabels/extraAnnotations
+// 系统标签/注解前缀与精确名：反推时排除，不进入 extraLabels/extraAnnotations。
+// 仅剥离平台/ArgoCD 冲突的 app.kubernetes.io/instance 与 app.kubernetes.io/managed-by，
+// 保留 app.kubernetes.io/name、component、part-of 等用户业务标签，避免破坏 Service/NetworkPolicy 选择器。
 var (
 	systemLabelNames = map[string]struct{}{
-		"app":                      {},
-		"pod-template-hash":        {},
-		"controller-revision-hash": {},
+		"app":                          {},
+		"pod-template-hash":            {},
+		"controller-revision-hash":     {},
+		"app.kubernetes.io/instance":   {},
+		"app.kubernetes.io/managed-by": {},
 	}
-	systemLabelPrefixes = []string{"app.kubernetes.io/"}
+	systemLabelPrefixes = []string{}
 
 	systemAnnotationPrefixes = []string{
 		"deployment.kubernetes.io/",
@@ -155,10 +159,13 @@ type ReversedValues struct {
 }
 
 // derivePullPolicy 按 K8s 默认规则推导镜像拉取策略（spec 未显式设置时保证渲染一致）：
-// 无 tag 或 tag=latest → Always，否则 IfNotPresent
-func derivePullPolicy(explicit, tag string) string {
+// digest 固定镜像（repo@sha256:...）默认 IfNotPresent；无 tag 或 tag=latest → Always；否则 IfNotPresent
+func derivePullPolicy(explicit, tag string, hasDigest bool) string {
 	if explicit != "" {
 		return explicit
+	}
+	if hasDigest {
+		return string(corev1.PullIfNotPresent)
 	}
 	if tag == "" || tag == "latest" {
 		return string(corev1.PullAlways)
@@ -194,10 +201,12 @@ func deriveContainerPullPolicy(c corev1.Container) string {
 		return string(c.ImagePullPolicy)
 	}
 	tag := ""
+	hasDigest := false
 	if ref, err := ParseImage(c.Image); err == nil {
 		tag = ref.Tag
+		hasDigest = ref.HasDigest
 	}
-	return derivePullPolicy("", tag)
+	return derivePullPolicy("", tag, hasDigest)
 }
 
 func convertContainers(list []corev1.Container) []ValuesContainer {
@@ -293,7 +302,7 @@ func ReverseDeployment(d *appsv1.Deployment) (*ReversedValues, error) {
 	} else {
 		values.Image.Tag = ref.Tag
 	}
-	values.Image.PullPolicy = derivePullPolicy(string(first.ImagePullPolicy), values.Image.Tag)
+	values.Image.PullPolicy = derivePullPolicy(string(first.ImagePullPolicy), values.Image.Tag, ref.HasDigest)
 
 	if d.Spec.Replicas == nil {
 		values.Replicas = 1

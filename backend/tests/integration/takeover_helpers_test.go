@@ -227,6 +227,22 @@ func startFakeK8sWithDeployments(t *testing.T, deps ...*appsv1.Deployment) *fake
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(list)
 	})
+	mux.HandleFunc("/apis/apps/v1/statefulsets", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"apps/v1","kind":"StatefulSetList","items":[]}`))
+	})
+	mux.HandleFunc("/apis/batch/v1/cronjobs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"batch/v1","kind":"CronJobList","items":[]}`))
+	})
+	mux.HandleFunc("/apis/autoscaling/v2/horizontalpodautoscalers", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscalerList","items":[]}`))
+	})
+	mux.HandleFunc("/apis/autoscaling/v1/horizontalpodautoscalers", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"autoscaling/v1","kind":"HorizontalPodAutoscalerList","items":[]}`))
+	})
 	// 单个 Deployment 读取（client-go GET .../namespaces/{ns}/deployments/{name}）：
 	// 接管应用部署的干跑校验（dryRunWorkloadDiff → k8s.GetDeployment）走此路径
 	mux.HandleFunc("/apis/apps/v1/namespaces/", func(w http.ResponseWriter, r *http.Request) {

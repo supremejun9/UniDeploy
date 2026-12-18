@@ -128,6 +128,20 @@ var inClusterServers = map[string]bool{
 // 返回 Sync == OutOfSync 的应用清单。环境不可达时跳过该环境（不阻塞其余环境），
 // 并将其环境名记入 UnavailableEnvs 供调用方显式提示「检测不可用」
 func (s *Service) GetDriftSummary(ctx context.Context) (*DriftSummary, error) {
+	return s.GetDriftSummaryForUser(ctx, "", true)
+}
+
+// GetDriftSummaryForUser 按 R01 成员隔离过滤漂移列表：admin 视角全量并刷新全局指标，
+// 非 admin 视角仅返回用户可见应用的漂移条目。
+func (s *Service) GetDriftSummaryForUser(ctx context.Context, userID string, isAdmin bool) (*DriftSummary, error) {
+	var allowedApps map[string]struct{}
+	if !isAdmin && strings.TrimSpace(userID) != "" {
+		var err error
+		allowedApps, err = s.visibleAppNameSet(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	envs, err := s.envs.List(ctx, repository.EnvironmentListFilter{})
 	if err != nil {
 		return nil, err
@@ -151,6 +165,14 @@ func (s *Service) GetDriftSummary(ctx context.Context) (*DriftSummary, error) {
 		// in-cluster 应用已按环境组归属过滤，归属环境独占该 key，
 		// 共享 ArgoCD 环境下 synced 与 drifted 应用均不得重复计数
 		for _, name := range names {
+			if allowedApps != nil {
+				platformName := strings.TrimSuffix(name, "-"+env.Name)
+				_, hitExact := allowedApps[name]
+				_, hitPlatform := allowedApps[platformName]
+				if !hitExact && !hitPlatform {
+					continue
+				}
+			}
 			key := env.ArgoCDURL + "|" + name
 			if seen[key] {
 				continue
@@ -163,7 +185,9 @@ func (s *Service) GetDriftSummary(ctx context.Context) (*DriftSummary, error) {
 		}
 	}
 	summary.DriftApps = len(summary.Items)
-	metrics.SetArgoCDDriftApps(summary.DriftApps)
+	if allowedApps == nil {
+		metrics.SetArgoCDDriftApps(summary.DriftApps)
+	}
 	return summary, nil
 }
 
@@ -181,7 +205,7 @@ func (s *Service) driftAppsOfEnv(ctx context.Context, env *model.Environment, gr
 		s.externalMu.Unlock()
 
 		snap := driftSnapshot{fetchedAt: time.Now()}
-		callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), externalCallTimeout)
 		defer cancel()
 		client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
 		if apps, err := client.ListApplications(callCtx); err == nil {

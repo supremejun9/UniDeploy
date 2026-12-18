@@ -302,7 +302,7 @@ func TestSensitiveConfigMaskingNotifyWebhook(t *testing.T) {
 	if got := raw[0].Config["webhook_url"]; got != "https://hook.example/send?key=hook-secret" {
 		t.Fatalf("库中 webhook_url 应回退原值，实际 %v", got)
 	}
-	// shell 通知变体：不掩码 webhook_url
+	// 所有节点类型（含 shell 通知变体）统一掩码 webhook_url，防止明文凭证回传
 	shellNotify := SaveNodesInput{
 		NodeName: "notify-shell",
 		NodeType: model.NodeTypeShell,
@@ -323,8 +323,8 @@ func TestSensitiveConfigMaskingNotifyWebhook(t *testing.T) {
 			shellSaved = n
 		}
 	}
-	if shellSaved == nil || shellSaved.Config["webhook_url"] != "https://hook.example/send?key=shell-hook" {
-		t.Fatalf("shell 通知变体 webhook_url 不应掩码: %+v", shellSaved)
+	if shellSaved == nil || shellSaved.Config["webhook_url"] != sensitiveMask {
+		t.Fatalf("shell 节点 webhook_url 也应统一掩码: %+v", shellSaved)
 	}
 }
 

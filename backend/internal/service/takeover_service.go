@@ -200,30 +200,34 @@ func relaxAlreadyManagedForOwnArtifacts(items []takeover.ScannedDeployment, apps
 // 过期重建远端源以重新拉取 chart（配置变更/进程重启同样重建）
 const chartCacheTTL = 5 * time.Minute
 
-// chartSourceFor 返回模板 chart 源：purpose=template 的 GitLab 仓库（配置变更或缓存过期时重建）。
-// 未配置模板仓时报错提示用户先配置。
-func (s *TakeoverService) chartSourceFor(ctx context.Context) (takeover.ChartSource, error) {
+// chartSourceFor 返回模板 chart 源及租约释放函数：purpose=template 的 GitLab 仓库（配置变更或缓存过期时重建）。
+// 调用方须 defer release()；缓存淘汰时若仍有活跃渲染，临时目录会延迟到租约归零后再删除。
+func (s *TakeoverService) chartSourceFor(ctx context.Context) (takeover.ChartSource, func(), error) {
 	repo, err := s.gitlabRepoRepo.FindFirstByPurpose(ctx, model.GitLabRepoPurposeTemplate)
 	if err != nil {
-		return nil, fmt.Errorf("未配置应用模板仓（purpose=template 的 GitLab 仓库），请先在系统中配置: %w", err)
+		return nil, nil, fmt.Errorf("未配置应用模板仓（purpose=template 的 GitLab 仓库），请先在系统中配置: %w", err)
 	}
 	return s.chartSourceForRepo(repo)
 }
 
-func (s *TakeoverService) chartSourceForRepo(repo *model.GitLabRepo) (takeover.ChartSource, error) {
+func (s *TakeoverService) chartSourceForRepo(repo *model.GitLabRepo) (takeover.ChartSource, func(), error) {
 	projectID, err := gitlab.ParseProjectID(repo.URL)
 	if err != nil {
-		return nil, fmt.Errorf("模板仓地址非法: %w", err)
+		return nil, nil, fmt.Errorf("模板仓地址非法: %w", err)
 	}
 	key := repo.ID + "|" + repo.URL + "|" + repo.Token + "|" + repo.DefaultBranch
 	s.chartMu.Lock()
 	defer s.chartMu.Unlock()
 	if s.chartSource != nil && s.chartRepoKey == key && time.Since(s.chartSourceAt) < chartCacheTTL {
-		return s.chartSource, nil
+		if lease, ok := s.chartSource.(interface{ Acquire() (func(), bool) }); ok {
+			if release, acquired := lease.Acquire(); acquired {
+				return s.chartSource, release, nil
+			}
+		} else {
+			return s.chartSource, func() {}, nil
+		}
 	}
-	if s.chartSource != nil {
-		_ = s.chartSource.Close()
-	}
+	old := s.chartSource
 	fetcher := &gitlabChartFetcher{
 		client:    gitlab.NewClient(repo.URL, repo.Token),
 		projectID: projectID,
@@ -231,12 +235,17 @@ func (s *TakeoverService) chartSourceForRepo(repo *model.GitLabRepo) (takeover.C
 	}
 	source, err := takeover.NewRemoteChartSource(fetcher)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	release, _ := source.Acquire()
 	s.chartSource = source
 	s.chartRepoKey = key
 	s.chartSourceAt = time.Now()
-	return source, nil
+	if old != nil {
+		// 若有并发渲染持有旧源租约，Close() 仅标记关闭，待最后一个 release() 释放后再清理目录
+		_ = old.Close()
+	}
+	return source, release, nil
 }
 
 // deploymentLister 适配全命名空间 Deployment 列表能力（满足 takeover.DeploymentLister）

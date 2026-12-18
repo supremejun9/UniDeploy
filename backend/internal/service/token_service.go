@@ -173,7 +173,7 @@ func (s *TokenService) RecordUse(ctx context.Context, principal middleware.Token
 		logger.L.Warn("更新 token 使用时间失败", zap.String("token_id", principal.TokenID), zap.Error(err))
 	}
 	if principal.FirstUse {
-		s.writeAudit(ctx, "token.use", principal.TokenPrefix, principal.UserID, requestID)
+		s.writeAudit(ctx, "token.use", principal.TokenPrefix, principal.UserID, principal.Username, principal.Role, ip, requestID)
 	}
 }
 
@@ -193,17 +193,20 @@ func hashTokenSecret(secret string) string {
 }
 
 // writeAudit token 生命周期审计（创建/删除/首次使用）；写入失败只记应用日志
-func (s *TokenService) writeAudit(ctx context.Context, action string, resourceID string, actorID string, requestID string) {
+func (s *TokenService) writeAudit(ctx context.Context, action, resourceID, actorID, actorUsername, actorRole, ip, requestID string) {
 	if s.audit == nil {
 		return
 	}
 	_ = ctx
 	entry := &model.AuditLog{
-		Action:       action,
-		ResourceType: "api_token",
-		ResourceID:   resourceID,
-		ActorID:      &actorID,
-		RequestID:    requestID,
+		Action:        action,
+		ResourceType:  "api_token",
+		ResourceID:    resourceID,
+		ActorID:       &actorID,
+		ActorUsername: actorUsername,
+		ActorRole:     actorRole,
+		IP:            ip,
+		RequestID:     requestID,
 	}
 	auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

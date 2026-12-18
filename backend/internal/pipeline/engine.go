@@ -30,6 +30,8 @@ var (
 	ErrRunCancellationRequested  = errors.New("pipeline run cancellation requested")
 	ErrNodeStateChanged          = errors.New("pipeline node is no longer in the expected state")
 	ErrApprovalHistoryUnverified = errors.New("历史审批轮次不可核验")
+	// ErrRunSnapshotIncomplete 运行节点缺少初始化快照且定义行已缺失（无法重建拓扑）
+	ErrRunSnapshotIncomplete = errors.New("pipeline run snapshot incomplete")
 	// ErrCycleDetected 节点依赖成环（含自依赖）
 	ErrCycleDetected = errors.New("pipeline node dependency cycle detected")
 	// ErrUnknownDependency depends_on 引用了未定义的节点名
@@ -91,6 +93,9 @@ type TaskContext struct {
 	// 涉及应用级副作用（如部署）的执行器必须校验解析结果与之相同，
 	// 防止节点配置被改成其他应用后跨应用操作
 	ApplicationID string
+	// EnvironmentID 流水线绑定环境（为空表示历史未绑定环境的流水线）：
+	// 部署节点执行器在非空时强校验目标环境与之一致，防止跨环境越权部署
+	EnvironmentID string
 	Node          *model.PipelineNode
 	// Variables 全局变量 + 触发参数 + 上游节点 outputs 的合并视图（后者覆盖前者）
 	Variables map[string]string

@@ -67,10 +67,12 @@ func TestReverseFullDeployment(t *testing.T) {
 	}
 	d.Labels = map[string]string{"app": "office-bpm"}
 	d.Spec.Template.Labels = map[string]string{
-		"app":                    "office-bpm",
-		"app.kubernetes.io/name": "office-bpm",
-		"team":                   "office",
-		"pod-template-hash":      "abc123",
+		"app":                          "office-bpm",
+		"app.kubernetes.io/name":       "office-bpm",
+		"app.kubernetes.io/instance":   "office-bpm-prod",
+		"app.kubernetes.io/managed-by": "Helm",
+		"team":                         "office",
+		"pod-template-hash":            "abc123",
 	}
 	podSpec := &d.Spec.Template.Spec
 	podSpec.InitContainers = []corev1.Container{{Name: "init-db", Image: "busybox:1.36", Command: []string{"sh", "-c", "until nc -z db 5432"}}}
@@ -123,8 +125,9 @@ func TestReverseFullDeployment(t *testing.T) {
 	if values.NodeSelector["pool"] != "general" {
 		t.Fatalf("nodeSelector 反推错误: %v", values.NodeSelector)
 	}
-	// 系统标签/注解被过滤，用户标签保留
-	if values.ExtraLabels["team"] != "office" || len(values.ExtraLabels) != 1 {
+	// 系统冲突标签（app.kubernetes.io/instance、managed-by、pod-template-hash）被过滤，
+	// 非冲突的 app.kubernetes.io/name 与用户标签 team 保留
+	if values.ExtraLabels["team"] != "office" || values.ExtraLabels["app.kubernetes.io/name"] != "office-bpm" || len(values.ExtraLabels) != 2 {
 		t.Fatalf("extraLabels 过滤错误: %v", values.ExtraLabels)
 	}
 	if values.ExtraAnnotations["team"] != "office" || len(values.ExtraAnnotations) != 1 {

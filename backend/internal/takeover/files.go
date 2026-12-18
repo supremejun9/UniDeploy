@@ -107,3 +107,25 @@ func ensureTrailingNewline(s string) string {
 	}
 	return s + "\n"
 }
+
+// MetaYAMLSemanticEqual 判断两份 meta.yaml 除 createdAt 时间戳外是否完全一致：
+// 重试接管时重新生成 meta.yaml 会带新时间戳，忽略 createdAt 差异可避免误报文件冲突。
+func MetaYAMLSemanticEqual(existingYAML, candidateYAML string) bool {
+	if existingYAML == candidateYAML {
+		return true
+	}
+	var a, b metaYAML
+	if err := yaml.Unmarshal([]byte(existingYAML), &a); err != nil {
+		return false
+	}
+	if err := yaml.Unmarshal([]byte(candidateYAML), &b); err != nil {
+		return false
+	}
+	// 须确认确实是有效的 meta.yaml（至少有 template 或 sourceDeployment），避免非结构化内容误判相等
+	if a.Template == "" && a.SourceDeployment == "" {
+		return false
+	}
+	a.CreatedAt = ""
+	b.CreatedAt = ""
+	return a == b
+}

@@ -13,11 +13,16 @@ import (
 	"github.com/unideploy/unideploy/internal/registry"
 	"github.com/unideploy/unideploy/pkg/errx"
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm"
 )
 
 // initializeGitOps creates only the application's values; the shared Chart is never overwritten.
 // A valid pre-existing values file can be reused after an ambiguous Git/DB result, without modifying it.
 func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Application, environmentID, namespace string) error {
+	return s.initializeGitOpsTx(ctx, nil, app, environmentID, namespace)
+}
+
+func (s *ApplicationService) initializeGitOpsTx(ctx context.Context, tx *gorm.DB, app *model.Application, environmentID, namespace string) error {
 	var env *model.Environment
 	if environmentID != "" {
 		found, err := s.envs.FindByID(ctx, environmentID)
@@ -26,20 +31,23 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 		}
 		env = found
 	}
-	created, err := s.initializeEnvGitOps(ctx, app, env, environmentID, namespace)
+	created, err := s.initializeEnvGitOps(ctx, app, env, environmentID, namespace, app.CreatedBy)
 	if err != nil {
 		return err
 	}
 	app.GitOps = created
-	// 同步登记主绑定行到绑定表（按 environmentId 解析的权威来源）；存量全局绑定
-	// （environmentID 为空）不写行，保持 applications.gitops 为其唯一来源。
-	// 非事务写入：失败会让整个创建事务回滚，避免 app.GitOps 与绑定表不一致。
+	// 在同一创建事务内登记主绑定行到 application_gitops_bindings：
+	// 若后续 tx.Save(app) 或事务提交失败，绑定行随主记录一起回滚，不留孤儿绑定阻塞模板仓删除。
 	if environmentID != "" && s.gitopsBindings != nil {
 		row := &model.ApplicationGitOpsBinding{
 			ApplicationID: app.ID, EnvironmentID: environmentID, Namespace: created.Namespace,
 			RepoURL: created.RepoURL, Revision: created.Revision, ChartPath: created.ChartPath, ValuesPath: created.ValuesPath,
 		}
-		if err := s.gitopsBindings.Save(ctx, row); err != nil {
+		if tx != nil {
+			if err := s.gitopsBindings.UpsertTx(ctx, tx, row); err != nil {
+				return err
+			}
+		} else if err := s.gitopsBindings.Save(ctx, row); err != nil {
 			return err
 		}
 	}
@@ -48,7 +56,7 @@ func (s *ApplicationService) initializeGitOps(ctx context.Context, app *model.Ap
 
 // initializeEnvGitOps 在部署配置仓初始化指定环境的 values.yaml（不改写 app.GitOps，
 // 供新建应用与「接入环境」绑定新环境共用）。
-func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model.Application, env *model.Environment, environmentID, namespace string) (*model.GitOpsBinding, error) {
+func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model.Application, env *model.Environment, environmentID, namespace, operator string) (*model.GitOpsBinding, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	binding, err := s.defaultValuesBinding(ctx, app)
@@ -119,7 +127,11 @@ func (s *ApplicationService) initializeEnvGitOps(ctx context.Context, app *model
 		if err != nil {
 			return nil, err
 		}
-		_, err = client.CommitFiles(opCtx, project, binding.Revision, "feat: initialize "+app.Name+" deployment values", []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
+		commitMsg := "feat: initialize " + app.Name + " deployment values"
+		if op := strings.TrimSpace(operator); op != "" {
+			commitMsg += " by " + op
+		}
+		_, err = client.CommitFiles(opCtx, project, binding.Revision, commitMsg, []gitlab.CommitAction{{Action: "create", FilePath: binding.ValuesPath, Content: content}})
 		if err != nil {
 			// The request may have succeeded before a transport timeout; never overwrite or delete a file to retry.
 			existing, readErr := client.GetFile(opCtx, project, binding.ValuesPath, binding.Revision)

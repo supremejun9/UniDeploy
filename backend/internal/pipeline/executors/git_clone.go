@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -156,20 +157,28 @@ func (e *GitCloneExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 	}
 	tc.WriteLog(fmt.Sprintf("源码克隆 Job 已创建: %s（ref=%s，depth=%d）", jobName, refDesc, cfg.depth))
 
-	// 轮询终态；日志 goroutine 捕获 GIT_COMMIT 行
-	var commit string
+	// 轮询终态；日志 goroutine 捕获 GIT_COMMIT 行（commitMu 消除日志排空超时时的并发读写竞态）
+	var (
+		commitMu sync.Mutex
+		commit   string
+	)
 	onLine := func(line string) {
 		if m := gitCommitLine.FindStringSubmatch(line); m != nil {
+			commitMu.Lock()
 			commit = m[1]
+			commitMu.Unlock()
 		}
 	}
 	if err := watchJobWithCapture(ctx, client, jobName, tc, "源码克隆", onLine); err != nil {
 		return err
 	}
 	tc.ReportOutput("WORKSPACE_REF", objectKey)
-	if commit != "" {
-		tc.ReportOutput("GIT_COMMIT", commit)
-		tc.WriteLog("源码定版: " + commit)
+	commitMu.Lock()
+	capturedCommit := commit
+	commitMu.Unlock()
+	if capturedCommit != "" {
+		tc.ReportOutput("GIT_COMMIT", capturedCommit)
+		tc.WriteLog("源码定版: " + capturedCommit)
 	} else {
 		tc.WriteLog("未捕获 GIT_COMMIT（日志流缺失），下游节点将无法审计定版")
 	}
@@ -261,7 +270,8 @@ func gitCloneJobSpec(in gitCloneJobInput) *batchv1.Job {
 			TTLSecondsAfterFinished: newInt32(3600),
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
+					RestartPolicy:                corev1.RestartPolicyNever,
+					AutomountServiceAccountToken: newBoolPtr(false),
 					Containers: []corev1.Container{{
 						Name:    shellContainerName, // main：日志 WS 按该名跟读
 						Image:   in.image,
@@ -303,13 +313,15 @@ func cloneSecretSpec(name, pipelineID, runID, gitURL, uploadURL string) *corev1.
 }
 
 // watchJobWithCapture 轮询 Job 终态（成功/失败/中止文案前缀可配）；
-// 日志独立 goroutine 流式跟读，onLine 回调逐行消费（如 GIT_COMMIT 捕获），
-// 终态后排空日志再返回，保证捕获完整
+// 日志独立 goroutine 绑定子 logCtx 流式跟读，onLine 回调逐行消费（如 GIT_COMMIT 捕获），
+// 终态排空后取消 logCtx 防止 goroutine 泄漏
 func watchJobWithCapture(ctx context.Context, client *native.Client, jobName string, tc *pipeline.TaskContext, stagePrefix string, onLine func(string)) error {
+	logCtx, logCancel := context.WithCancel(ctx)
+	defer logCancel()
 	logDone := make(chan struct{})
 	go func() {
 		defer close(logDone)
-		streamPodLogs(ctx, client, jobName, tc, onLine)
+		streamPodLogs(logCtx, client, jobName, tc, onLine)
 	}()
 
 	ticker := time.NewTicker(executorPollEvery)
@@ -318,7 +330,8 @@ func watchJobWithCapture(ctx context.Context, client *native.Client, jobName str
 	for {
 		select {
 		case <-ctx.Done():
-			<-logDone
+			logCancel()
+			waitLogDrain(logDone)
 			deleteJobOnCancel(ctx, client, jobName, tc, stagePrefix)
 			return ctx.Err()
 		case <-ticker.C:

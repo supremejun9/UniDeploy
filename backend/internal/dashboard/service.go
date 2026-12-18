@@ -175,7 +175,9 @@ func (s *Service) Overview(ctx context.Context) (*OverviewResult, error) {
 		if cached := s.cachedOverview(); cached != nil {
 			return cached, nil
 		}
-		res, err := s.overview(ctx)
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		res, err := s.overview(callCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -201,9 +203,9 @@ func (s *Service) cachedOverview() *OverviewResult {
 
 func (s *Service) overview(ctx context.Context) (*OverviewResult, error) {
 	result := &OverviewResult{}
-	startOfDay := time.Now().Truncate(24 * time.Hour)
+	startOfDay := time.Now().UTC().Truncate(24 * time.Hour)
 	startOfYesterday := startOfDay.Add(-24 * time.Hour)
-	thirtyDaysAgo := time.Now().Add(-30 * 24 * time.Hour)
+	thirtyDaysAgo := time.Now().UTC().Add(-30 * 24 * time.Hour)
 
 	var deployStats, buildStats overviewTableStats
 	// 每表一条聚合 SQL：单请求连接占用峰值 3（原 9 路并行会打满 25 连接池），
@@ -283,12 +285,19 @@ func avgDurationSeconds(avg *float64) *int {
 }
 
 func (s *Service) Activity(ctx context.Context) ([]ActivityItem, error) {
+	return s.ActivityForUser(ctx, "", true)
+}
+
+// ActivityForUser 返回最近活动：admin 视角全量，非 admin 仅返回用户为成员的应用活动（R01 隔离）
+func (s *Service) ActivityForUser(ctx context.Context, userID string, isAdmin bool) ([]ActivityItem, error) {
 	var items []ActivityItem
 	// 分支内先按 created_at DESC 取各自前 20 再合并（LIMIT 下推）：
 	// 全局前 20 必然落在各分支前 20 的并集内，语义与全量归并排序等价；
 	// 配合 idx_deployments_created_at / idx_pipeline_runs_created_at（migrations/0019），
 	// 每个分支沿索引倒序扫描 20 行即止，避免大表全量 JOIN + 归并排序
-	err := s.db.WithContext(ctx).Raw(`
+	var err error
+	if isAdmin || strings.TrimSpace(userID) == "" {
+		err = s.db.WithContext(ctx).Raw(`
 SELECT * FROM (
 	SELECT d.id, 'deployment' AS type, a.name AS application_name, e.name AS environment,
 	       d.image_tag, d.status, d.operator, d.duration_seconds, NULL::int AS build_number, d.created_at,
@@ -314,8 +323,41 @@ SELECT * FROM (
 ) builds
 ORDER BY created_at DESC
 LIMIT 20`).Scan(&items).Error
+	} else {
+		err = s.db.WithContext(ctx).Raw(`
+SELECT * FROM (
+	SELECT d.id, 'deployment' AS type, a.name AS application_name, e.name AS environment,
+	       d.image_tag, d.status, d.operator, d.duration_seconds, NULL::int AS build_number, d.created_at,
+	       CASE WHEN d.status IN ('failed','aborted') THEN NULLIF(TRIM(d.error_message), '') END AS error_summary,
+	       CASE WHEN d.idempotency_key LIKE 'dag:%' THEN '#' || substr(split_part(d.idempotency_key, ':', 2), 1, 8) END AS pipeline_name
+	FROM deployment_records d
+	JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL
+	JOIN application_members m ON m.application_id = a.id AND m.user_id = ?
+	LEFT JOIN environments e ON e.id = d.environment_id
+	ORDER BY d.created_at DESC
+	LIMIT 20
+) dep
+UNION ALL
+SELECT * FROM (
+	SELECT r.id, 'build', a.name, NULL::varchar, NULL::varchar, r.status, r.triggered_by,
+	       r.duration_seconds, r.jenkins_build_id, r.created_at,
+	       CASE WHEN r.status = 'failed' THEN r.failure_detail->>'summary' END AS error_summary,
+	       NULL::varchar AS pipeline_name
+	FROM pipeline_runs r
+	JOIN pipelines p ON p.id = r.pipeline_id AND p.deleted_at IS NULL
+	JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL
+	JOIN application_members m ON m.application_id = a.id AND m.user_id = ?
+	ORDER BY r.created_at DESC
+	LIMIT 20
+) builds
+ORDER BY created_at DESC
+LIMIT 20`, userID, userID).Scan(&items).Error
+	}
 	if err != nil {
 		return nil, err
+	}
+	if items == nil {
+		items = []ActivityItem{}
 	}
 	for i := range items {
 		if items[i].Type == "deployment" {
@@ -327,7 +369,49 @@ LIMIT 20`).Scan(&items).Error
 	return items, nil
 }
 
+// visibleAppNameSet 加载非 admin 用户可见的应用名与关联 ArgoCD 应用名集合（R01 隔离用）
+func (s *Service) visibleAppNameSet(ctx context.Context, userID string) (map[string]struct{}, error) {
+	if s.db == nil || strings.TrimSpace(userID) == "" {
+		return map[string]struct{}{}, nil
+	}
+	var apps []struct {
+		Name         string
+		TakeoverArgo string
+	}
+	if err := s.db.WithContext(ctx).Raw(`
+SELECT a.name, COALESCE(a.takeover->>'argocd_application', '') AS takeover_argo
+FROM applications a
+JOIN application_members m ON m.application_id = a.id
+WHERE m.user_id = ? AND a.deleted_at IS NULL`, userID).Scan(&apps).Error; err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]struct{}, len(apps)*2)
+	for _, a := range apps {
+		if a.Name != "" {
+			allowed[a.Name] = struct{}{}
+		}
+		if a.TakeoverArgo != "" {
+			allowed[a.TakeoverArgo] = struct{}{}
+		}
+	}
+	return allowed, nil
+}
+
 func (s *Service) Environments(ctx context.Context) ([]EnvironmentHealth, error) {
+	return s.EnvironmentsForUser(ctx, "", true)
+}
+
+// EnvironmentsForUser 返回环境健康摘要：环境级聚合统计保持全局口径，
+// 非 admin 视角按 R01 成员隔离过滤 DegradedAppNames（防止暴露他人私有应用名）。
+func (s *Service) EnvironmentsForUser(ctx context.Context, userID string, isAdmin bool) ([]EnvironmentHealth, error) {
+	var allowedApps map[string]struct{}
+	if !isAdmin && strings.TrimSpace(userID) != "" {
+		var err error
+		allowedApps, err = s.visibleAppNameSet(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	envs, err := s.envs.List(ctx, repository.EnvironmentListFilter{})
 	if err != nil {
 		return nil, err
@@ -391,7 +475,18 @@ func (s *Service) Environments(ctx context.Context) ([]EnvironmentHealth, error)
 				health.DeploymentSuccessRate = successRateCounts(st.Success, st.Failed, st.Rollback, st.Aborted)
 			}
 			health.TotalPods = s.podCount(ctx, &env)
-			health.DegradedApps, health.DegradedAppNames = s.degradedApps(ctx, &env, groups[env.ID])
+			degradedCount, degradedNames := s.degradedApps(ctx, &env, groups[env.ID])
+			if allowedApps != nil {
+				filtered := make([]string, 0, len(degradedNames))
+				for _, name := range degradedNames {
+					if _, ok := allowedApps[name]; ok {
+						filtered = append(filtered, name)
+					}
+				}
+				degradedNames = filtered
+			}
+			health.DegradedApps = degradedCount
+			health.DegradedAppNames = degradedNames
 			result[i] = health
 		}(i, envs[i])
 	}
@@ -412,7 +507,7 @@ func (s *Service) podCount(ctx context.Context, env *model.Environment) int {
 		s.externalMu.Unlock()
 
 		count := 0
-		callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), externalCallTimeout)
 		defer cancel()
 		if n, err := k8s.CountPods(callCtx, []byte(env.K8sKubeconfig)); err == nil && n >= 0 {
 			count = n
@@ -443,7 +538,7 @@ func (s *Service) degradedApps(ctx context.Context, env *model.Environment, grou
 		s.externalMu.Unlock()
 
 		snap := argoAppsSnapshot{}
-		callCtx, cancel := context.WithTimeout(ctx, externalCallTimeout)
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), externalCallTimeout)
 		defer cancel()
 		client := argocd.NewClient(env.ArgoCDURL, env.ArgoCDToken)
 		if apps, err := client.ListApplications(callCtx); err == nil {
@@ -484,7 +579,7 @@ func (s *Service) Trends(ctx context.Context, days int) (*TrendsResult, error) {
 	if days > 30 {
 		days = 30
 	}
-	start := time.Now().AddDate(0, 0, -(days - 1)).Truncate(24 * time.Hour)
+	start := time.Now().UTC().AddDate(0, 0, -(days - 1)).Truncate(24 * time.Hour)
 	deployments, err := s.trendCounts(ctx, "deployment_records", start, days)
 	if err != nil {
 		return nil, err
@@ -503,7 +598,7 @@ func (s *Service) trendCounts(ctx context.Context, table string, start time.Time
 	}
 	if err := s.db.WithContext(ctx).
 		Table(table).
-		Select("TO_CHAR(created_at, 'YYYY-MM-DD') AS day, COUNT(*) AS count").
+		Select("TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS count").
 		Where("created_at >= ?", start).
 		Group("day").
 		Scan(&rows).Error; err != nil {

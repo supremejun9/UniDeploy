@@ -82,10 +82,8 @@ type leaderTaskDeps struct {
 // startLeaderTicker leader 周期任务统一注册（批次4 复核收敛：ticker 型任务的
 // run closure + 单轮超时 + NewTicker + for/select 样板收敛为单实现）。
 // initialDelay 后执行首轮（0=立即；等于 interval 复刻 NewTicker 首等到点语义），
-// 此后每 interval 一轮。timeout>0 时单轮以独立超时 ctx 兜底（锚定 Background
-// 派生、不随 leader ctx 取消，排空时等待在途一轮完成，与既有各任务注释一致）；
-// timeout=0 沿用 leader ctx。run 失败统一记日志不中断后续轮次；ctx 取消即退出，
-// 返回 done 供排空等待（调用方决定是否登记排空表）。
+// 此后每 interval 一轮。timeout>0 时单轮从 leader ctx 派生超时 runCtx，
+// 失主后立即取消避免双主窗口继续推进；timeout=0 直接沿用 leader ctx。
 func startLeaderTicker(ctx context.Context, name string, initialDelay, interval, timeout time.Duration, run func(ctx context.Context) error) <-chan struct{} {
 	done := make(chan struct{})
 	safego.Go(name, func() {
@@ -94,7 +92,7 @@ func startLeaderTicker(ctx context.Context, name string, initialDelay, interval,
 			runCtx := ctx
 			if timeout > 0 {
 				var cancel context.CancelFunc
-				runCtx, cancel = context.WithTimeout(context.Background(), timeout)
+				runCtx, cancel = context.WithTimeout(ctx, timeout)
 				defer cancel()
 			}
 			if err := run(runCtx); err != nil {

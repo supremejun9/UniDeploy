@@ -58,6 +58,11 @@ func newTakeoverScanFixture(t *testing.T) (svc *TakeoverService, tx *gorm.DB, en
 			_ = json.NewEncoder(w).Encode(appsv1.DeploymentList{Items: []appsv1.Deployment{*dep}})
 			return
 		}
+		if r.URL.Path == "/apis/autoscaling/v2/horizontalpodautoscalers" && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscalerList","items":[]}`))
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(k8sSrv.Close)

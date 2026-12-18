@@ -98,16 +98,17 @@ func (h *UserHandler) List(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
-	// 附加有效角色名（显式分配优先，回退主角色）
+	// 批量附加有效角色名（单次查询消除 N+1；显式分配优先，回退主角色）
 	type userWithRoles struct {
 		model.User
 		Roles []string `json:"roles"`
 	}
+	rolesByUser := h.roles.UserRolesBatch(c.Request.Context(), users)
 	result := make([]userWithRoles, 0, len(users))
 	for _, u := range users {
 		result = append(result, userWithRoles{
 			User:  u,
-			Roles: h.roles.UserRoles(c.Request.Context(), u.ID, u.Role),
+			Roles: rolesByUser[u.ID],
 		})
 	}
 	response.OK(c, result)

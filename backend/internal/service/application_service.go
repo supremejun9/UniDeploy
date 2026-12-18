@@ -14,6 +14,7 @@ import (
 	"github.com/unideploy/unideploy/internal/argocd"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/gitops"
+	"github.com/unideploy/unideploy/internal/k8s"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/registry"
@@ -21,6 +22,7 @@ import (
 	"github.com/unideploy/unideploy/pkg/errx"
 	"github.com/unideploy/unideploy/pkg/logger"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // MaxAppNameLength 应用名称长度上限（RFC1123 标签最长 63 字符）
@@ -97,7 +99,12 @@ type ApplicationService struct {
 	// 同一应用并发触发只保留一个在跑，防列表请求风暴打爆 GitLab
 	snapshotRefreshMu      sync.Mutex
 	snapshotRefreshRunning map[string]struct{}
+	// clientsets 按 env.ID 缓存的 K8s clientset（环境接入预检/绑定复用）
+	clientsets *k8s.ClientsetCache
 }
+
+// SetClientsetCache 装配共享 K8s ClientsetCache（可选）
+func (s *ApplicationService) SetClientsetCache(cache *k8s.ClientsetCache) { s.clientsets = cache }
 
 // SetPullSecretRefresher 装配换绑凭证后的拉取 Secret 刷新回调（main 装配点）
 func (s *ApplicationService) SetPullSecretRefresher(f func(context.Context, *model.Application)) {
@@ -130,7 +137,7 @@ func NewApplicationService(
 	members *repository.ApplicationMemberRepository,
 	argo ArgoCDClientFactory,
 ) *ApplicationService {
-	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(), runtimeCache: newRuntimeStateCache()}
+	return &ApplicationService{apps: apps, registry: registryMgr, creds: creds, envs: envs, deploys: deploys, members: members, argo: argo, tagCache: newImageTagCache(), runtimeCache: newRuntimeStateCache(), clientsets: k8s.NewClientsetCache()}
 }
 
 // SetBuildTemplateRepository 装配构建模板仓储（main.go 可选装配）
@@ -314,12 +321,12 @@ func (s *ApplicationService) Create(ctx context.Context, in CreateApplicationInp
 	if err := model.ValidateRegistryConfig(app.RegistryType, app.RegistryURL); err != nil {
 		return nil, errx.Validation(err.Error())
 	}
-	if err := s.apps.CreateWithOwner(ctx, app, operatorID, func() error {
+	if err := s.apps.CreateWithOwner(ctx, app, operatorID, func(tx *gorm.DB) error {
 		// The production service always has repositories configured; legacy isolated services may omit them.
 		if s.gitlabs == nil {
 			return nil
 		}
-		return s.initializeGitOps(ctx, app, in.EnvironmentID, in.Namespace)
+		return s.initializeGitOpsTx(ctx, tx, app, in.EnvironmentID, in.Namespace)
 	}); err != nil {
 		return nil, err
 	}

@@ -19,9 +19,10 @@ import (
 // 执行器公共常量与轮询节奏（对齐 native 构建的资源观感）
 const (
 	shellContainerName  = "main"
-	executorPollEvery   = 2 * time.Second
 	shellLogWaitTimeout = 30 * time.Second // Job 终态后等待日志流排空的上限
 )
+
+var executorPollEvery = 2 * time.Second
 
 // ShellExecutor 通用脚本节点：在平台所在集群 unideploy-builds 命名空间
 // 拉起单容器 K8s Job 执行 config.script，标准输出/错误经 WriteLog 实时上报。
@@ -73,12 +74,14 @@ func (e *ShellExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) e
 	return e.watch(ctx, jobName, tc)
 }
 
-// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读，终态后排空后返回
+// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读（绑定子 logCtx），终态排空后取消防止 goroutine 泄漏
 func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.TaskContext) error {
+	logCtx, logCancel := context.WithCancel(ctx)
+	defer logCancel()
 	logDone := make(chan struct{})
 	go func() {
 		defer close(logDone)
-		e.streamLogs(ctx, jobName, tc)
+		e.streamLogs(logCtx, jobName, tc)
 	}()
 
 	ticker := time.NewTicker(executorPollEvery)
@@ -87,7 +90,8 @@ func (e *ShellExecutor) watch(ctx context.Context, jobName string, tc *pipeline.
 	for {
 		select {
 		case <-ctx.Done():
-			<-logDone
+			logCancel()
+			waitLogDrain(logDone)
 			deleteJobOnCancel(ctx, e.client, jobName, tc, "脚本")
 			return ctx.Err()
 		case <-ticker.C:

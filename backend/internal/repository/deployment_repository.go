@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/metrics"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/pkg/errx"
@@ -68,6 +69,9 @@ func (r *DeploymentRepository) Create(ctx context.Context, record *model.Deploym
 }
 
 func (r *DeploymentRepository) FindByID(ctx context.Context, id string) (*model.DeploymentRecord, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, model.ErrDeploymentNotFound
+	}
 	var record model.DeploymentRecord
 	if err := r.db.WithContext(ctx).
 		Preload("Application").
@@ -235,7 +239,7 @@ func (r *DeploymentRepository) List(ctx context.Context, filter DeploymentListFi
 // 人工/非 DAG 部署（idempotency_key 为空）保持空值
 func (r *DeploymentRepository) AttachPipelineRunIDs(ctx context.Context, items []model.DeploymentRecord) {
 	nodeIDs := make([]string, 0, len(items))
-	hit := make(map[string]int, len(items)) // node_run_id -> 首个待装配 item 下标
+	hit := make(map[string][]int, len(items)) // node_run_id -> 全部待装配 item 下标（同节点多次重试共享 node_run_id）
 	for i := range items {
 		key := items[i].IdempotencyKey
 		if key == nil || !strings.HasPrefix(*key, "dag:") {
@@ -245,8 +249,10 @@ func (r *DeploymentRepository) AttachPipelineRunIDs(ctx context.Context, items [
 		if len(parts) != 3 || parts[1] == "" {
 			continue
 		}
-		nodeIDs = append(nodeIDs, parts[1])
-		hit[parts[1]] = i
+		if _, seen := hit[parts[1]]; !seen {
+			nodeIDs = append(nodeIDs, parts[1])
+		}
+		hit[parts[1]] = append(hit[parts[1]], i)
 	}
 	if len(nodeIDs) == 0 {
 		return
@@ -259,8 +265,8 @@ func (r *DeploymentRepository) AttachPipelineRunIDs(ctx context.Context, items [
 		return
 	}
 	for _, n := range nodes {
-		if i, ok := hit[n.ID]; ok {
-			items[i].PipelineRunID = n.RunID
+		for _, idx := range hit[n.ID] {
+			items[idx].PipelineRunID = n.RunID
 		}
 	}
 }

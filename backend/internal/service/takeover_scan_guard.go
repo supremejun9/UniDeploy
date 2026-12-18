@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,10 +19,11 @@ func (s *TakeoverService) Preview(ctx context.Context, envID string, appNames []
 	if err != nil {
 		return nil, err
 	}
-	chartSource, err := s.chartSourceFor(ctx)
+	chartSource, releaseChart, err := s.chartSourceFor(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseChart()
 	selected, err := resolveTakeoverTargets(discovered, appNames)
 	if err != nil {
 		return nil, err
@@ -229,7 +231,7 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 			items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
 			items[i].PlatformCrossEnvLocked = true
 		default:
-			if app.GitOps == nil && app.Takeover == nil {
+			if app.GitOps == nil && app.Takeover == nil && len(bindingEnvs[app.ID]) == 0 {
 				// 普通应用且无任何绑定：无法确认同名 Deployment 归属环境，保守占用（原行为）
 				items[i].PlatformManaged = true
 				continue
@@ -240,16 +242,37 @@ func annotatePlatformManaged(items []takeover.ScannedDeployment, apps []model.Ap
 				items[i].PlatformBindingStatus = model.TakeoverBindingStatusRolledBack
 				continue
 			}
-			// 其他环境已毕业或存在历史回滚记录 → 可接管为新增环境
+			// 其他环境已毕业、已通过「接入环境」绑定或存在历史回滚记录 → 可接管为新增环境
 			items[i].PlatformCrossEnvAvailable = true
 			if app.GitOps != nil {
 				items[i].PlatformManagedEnv = envNames[app.GitOps.EnvironmentID]
-			} else {
+			} else if len(bindingEnvs[app.ID]) > 0 {
+				items[i].PlatformManagedEnv = firstBindingEnvName(bindingEnvs[app.ID], envNames)
+			} else if app.Takeover != nil {
 				items[i].PlatformBindingStatus = model.TakeoverBindingStatusRolledBack
 				items[i].PlatformManagedEnv = envNames[app.Takeover.EnvironmentID]
 			}
 		}
 	}
+}
+
+func firstBindingEnvName(envs map[string]struct{}, envNames map[string]string) string {
+	if len(envs) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(envs))
+	for id := range envs {
+		if name := envNames[id]; name != "" {
+			names = append(names, name)
+		} else if id != "" {
+			names = append(names, id)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	return names[0]
 }
 
 // rejectPlatformManaged 预览/执行前置校验：仅拦截占用与暂锁场景，跨环境可挂靠放行。
@@ -286,7 +309,7 @@ func rejectPlatformManaged(items []takeover.ScannedDeployment, apps []model.Appl
 		if app.Takeover != nil && app.Takeover.EnvironmentID == scanEnvID {
 			return errx.Conflict(fmt.Sprintf("%s 存在本环境历史接管记录（已回滚），请先在应用管理删除该应用后重试", d.Name))
 		}
-		if app.GitOps == nil && app.Takeover == nil {
+		if app.GitOps == nil && app.Takeover == nil && len(bindingEnvs[app.ID]) == 0 {
 			return errx.Conflict(fmt.Sprintf("%s 已被本平台普通应用占用，请先在应用管理处理同名应用后重试", d.Name))
 		}
 		// 其余情况：他环境已毕业 / 他环境历史回滚 → 跨环境挂靠放行

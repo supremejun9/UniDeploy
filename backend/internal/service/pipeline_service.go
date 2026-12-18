@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/pipeline"
 	"github.com/unideploy/unideploy/internal/poller"
@@ -230,6 +231,9 @@ func validateBranchParams(params model.ParamMap) error {
 }
 
 func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationID string, in UpsertPipelineInput) (*model.Pipeline, bool, error) {
+	if _, err := uuid.Parse(applicationID); err != nil {
+		return nil, false, errx.NotFound("应用不存在")
+	}
 	app, err := s.apps.FindByID(ctx, applicationID)
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNotFound) {
@@ -281,6 +285,9 @@ func (s *PipelineService) UpsertForApplication(ctx context.Context, applicationI
 	envID := strings.TrimSpace(in.EnvironmentID)
 	var envIDPtr *string
 	if envID != "" {
+		if _, err := uuid.Parse(envID); err != nil {
+			return nil, false, errx.Validation("环境 ID 无效")
+		}
 		if s.envs != nil {
 			if _, err := s.envs.FindByID(ctx, envID); err != nil {
 				if errors.Is(err, model.ErrEnvironmentNotFound) {

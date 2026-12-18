@@ -46,21 +46,21 @@ func (s *SettingService) loadNotificationSettings(ctx context.Context) (*model.N
 	if err := setting.Decode(result); err != nil {
 		return nil, errx.InternalDetail("解析通知配置失败: ", err)
 	}
-	// 兼容历史明文数据：仅当值是密文形态才解密
-	if v, err := crypto.DecryptIfEncrypted(result.DingTalkSecret); err == nil {
-		result.DingTalkSecret = v
+	// 兼容历史明文数据：仅当值是密文形态才解密；解密失败明确报错而非静默吞掉
+	if result.DingTalkSecret, err = crypto.DecryptIfEncrypted(result.DingTalkSecret); err != nil {
+		return nil, errx.InternalDetail("解密钉钉密钥失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.FeishuSecret); err == nil {
-		result.FeishuSecret = v
+	if result.FeishuSecret, err = crypto.DecryptIfEncrypted(result.FeishuSecret); err != nil {
+		return nil, errx.InternalDetail("解密飞书密钥失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.DingTalkWebhookURL); err == nil {
-		result.DingTalkWebhookURL = v
+	if result.DingTalkWebhookURL, err = crypto.DecryptIfEncrypted(result.DingTalkWebhookURL); err != nil {
+		return nil, errx.InternalDetail("解密钉钉 Webhook 失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.FeishuWebhookURL); err == nil {
-		result.FeishuWebhookURL = v
+	if result.FeishuWebhookURL, err = crypto.DecryptIfEncrypted(result.FeishuWebhookURL); err != nil {
+		return nil, errx.InternalDetail("解密飞书 Webhook 失败: ", err)
 	}
-	if v, err := crypto.DecryptIfEncrypted(result.WecomWebhookURL); err == nil {
-		result.WecomWebhookURL = v
+	if result.WecomWebhookURL, err = crypto.DecryptIfEncrypted(result.WecomWebhookURL); err != nil {
+		return nil, errx.InternalDetail("解密企业微信 Webhook 失败: ", err)
 	}
 	return result, nil
 }
@@ -248,12 +248,19 @@ func (s *SettingService) RefreshJenkinsSettings(ctx context.Context) {
 
 // LoadNotificationSettingsOnStartup 服务启动时从数据库加载通知配置（库中无配置时保持 env 初始值）
 func (s *SettingService) LoadNotificationSettingsOnStartup(ctx context.Context) error {
+	setting, err := s.settings.FindByKey(ctx, model.SettingKeyNotifications)
+	if err != nil {
+		return err
+	}
+	if setting == nil {
+		return nil // 库中无配置，保持 env 初始值
+	}
 	saved, err := s.loadNotificationSettings(ctx)
 	if err != nil {
 		return err
 	}
-	if saved == nil || (!saved.Enabled && saved.DingTalkWebhookURL == "" && saved.FeishuWebhookURL == "") {
-		return nil // 库中无配置，保持 env 初始值
+	if saved == nil || (!saved.Enabled && saved.DingTalkWebhookURL == "" && saved.FeishuWebhookURL == "" && saved.WecomWebhookURL == "") {
+		return nil
 	}
 	s.notifier.Reload(notification.Build(notification.ChannelConfig{
 		Enabled:            saved.Enabled,
@@ -608,6 +615,7 @@ func (s *SettingService) UpdatePlatformSettings(ctx context.Context, in model.Pl
 	if err := validatePlatformSettings(in); err != nil {
 		return nil, err
 	}
+	in.NormalizeHealthWeights()
 	value, err := model.FromStruct(in)
 	if err != nil {
 		return nil, err

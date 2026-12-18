@@ -254,6 +254,32 @@ func (r *RoleRepository) UserRoles(ctx context.Context, userID string) ([]model.
 	return roles, err
 }
 
+// UserRolesBatch 批量加载多个用户的显式分配角色名（单次 JOIN 查询消除用户列表 N+1）
+func (r *RoleRepository) UserRolesBatch(ctx context.Context, userIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	type row struct {
+		UserID string
+		Name   string
+	}
+	var rows []row
+	if err := r.db.WithContext(ctx).
+		Table("user_roles AS ur").
+		Select("ur.user_id, r.name").
+		Joins("JOIN roles AS r ON r.id = ur.role_id").
+		Where("ur.user_id IN ?", userIDs).
+		Order("r.name ASC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		out[item.UserID] = append(out[item.UserID], item.Name)
+	}
+	return out, nil
+}
+
 // PermissionsForRoles 解析一组角色名对应的权限并集（用于 users:manage 权限天花板校验）：
 // 优先查 roles 表，内置角色未入表时回退 BuiltinPermissions；存在未识别角色返回验证错误
 func (r *RoleRepository) PermissionsForRoles(ctx context.Context, roleNames []string) ([]string, error) {

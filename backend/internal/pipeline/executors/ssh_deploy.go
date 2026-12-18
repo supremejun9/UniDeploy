@@ -149,12 +149,14 @@ func (e *SSHDeployExecutor) Execute(ctx context.Context, tc *pipeline.TaskContex
 	return nil
 }
 
-// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读，终态后排空后返回
+// watch 轮询 Job 终态；日志由独立 goroutine 流式跟读（绑定子 logCtx），终态排空后取消防止 goroutine 泄漏
 func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipeline.TaskContext) error {
+	logCtx, logCancel := context.WithCancel(ctx)
+	defer logCancel()
 	logDone := make(chan struct{})
 	go func() {
 		defer close(logDone)
-		e.streamLogs(ctx, jobName, tc)
+		e.streamLogs(logCtx, jobName, tc)
 	}()
 
 	ticker := time.NewTicker(executorPollEvery)
@@ -163,7 +165,8 @@ func (e *SSHDeployExecutor) watch(ctx context.Context, jobName string, tc *pipel
 	for {
 		select {
 		case <-ctx.Done():
-			<-logDone
+			logCancel()
+			waitLogDrain(logDone)
 			deleteJobOnCancel(ctx, e.client, jobName, tc, "SSH 部署")
 			return ctx.Err()
 		case <-ticker.C:

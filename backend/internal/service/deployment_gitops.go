@@ -219,7 +219,7 @@ func (s *ApplicationService) takeoverImageClient(ctx context.Context, app *model
 // isTakeoverEnv 判断应用在目标环境是否处于进行中的接管绑定（跨环境接管并存时，
 // 仅接管环境本身走接管分支，其他已毕业/GitOps 绑定环境走标准 GitOps 路径）
 func isTakeoverEnv(app *model.Application, envID string) bool {
-	if app == nil || app.Takeover == nil {
+	if app == nil || app.Takeover == nil || app.Takeover.Status != model.TakeoverBindingStatusRegistered {
 		return false
 	}
 	return app.Takeover.EnvironmentID == "" || (envID != "" && app.Takeover.EnvironmentID == envID)
@@ -289,9 +289,12 @@ func resolveDeploymentTarget(app *model.Application, env *model.Environment, pat
 		if b == nil {
 			b = app.GitOps
 		}
-		// 纯接管应用部署到未绑定环境仍按接管环境约束拒绝；跨环境接管并存时已绑定环境放行走 GitOps 分支
+		// 纯接管应用部署到未绑定环境仍按接管环境约束拒绝；跨环境接管并存或已回滚后新接入环境时，已绑定环境放行走 GitOps 分支
 		if app.Takeover != nil && (b == nil || b.EnvironmentID != env.ID) {
-			return model.DeploymentTarget{}, validateTakeoverEnvironment(app, env)
+			if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+				return model.DeploymentTarget{}, validateTakeoverEnvironment(app, env)
+			}
+			return model.DeploymentTarget{}, errx.Conflict(fmt.Sprintf("目标环境 %s 尚未接入 GitOps 部署配置，请先在应用详情页「接入环境」", env.Name))
 		}
 		if b != nil {
 			switch {

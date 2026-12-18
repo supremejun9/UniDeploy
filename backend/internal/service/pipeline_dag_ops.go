@@ -106,6 +106,9 @@ func (s *PipelineService) RetryDAGRun(ctx context.Context, runID string) (*model
 	if errors.Is(err, pipeline.ErrApprovalHistoryUnverified) {
 		return nil, errx.Conflict("历史审批轮次不可核验；请先核对已发生的外部操作，再决定是否重新发起运行")
 	}
+	if errors.Is(err, model.ErrPipelineRunActiveConflict) {
+		return nil, errx.Conflict("该流水线已有进行中的运行，请等待其完成后再重试")
+	}
 	if err != nil {
 		return nil, err
 	}

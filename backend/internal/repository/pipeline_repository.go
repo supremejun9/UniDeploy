@@ -225,7 +225,7 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 		query = query.Where("pipeline_id = ?", filter.PipelineID)
 	}
 	if filter.ApplicationIDs != nil {
-		query = query.Where("pipeline_id IN (?)", r.db.Model(&model.Pipeline{}).
+		query = query.Where("pipeline_id IN (?)", r.db.Unscoped().Model(&model.Pipeline{}).
 			Select("id").Where("application_id IN ?", filter.ApplicationIDs))
 	}
 	if filter.Status != "" {
@@ -239,7 +239,7 @@ func (r *PipelineRepository) ListRuns(ctx context.Context, filter PipelineRunLis
 		}
 		query = query.Where(
 			"pipeline_id IN (?) OR environment_ids @> ?::jsonb OR id IN (?)",
-			r.db.Model(&model.Pipeline{}).Select("id").Where("environment_id = ?", filter.EnvironmentID),
+			r.db.Unscoped().Model(&model.Pipeline{}).Select("id").Where("environment_id = ?", filter.EnvironmentID),
 			string(snapshot),
 			r.db.Model(&model.PipelineRunNode{}).
 				Select("pipeline_run_nodes.run_id").

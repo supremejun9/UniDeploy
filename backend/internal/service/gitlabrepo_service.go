@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/gitlab"
 	"github.com/unideploy/unideploy/internal/model"
 	"github.com/unideploy/unideploy/internal/repository"
@@ -94,6 +95,9 @@ func (s *GitLabRepoService) Create(ctx context.Context, in SaveGitLabRepoInput) 
 
 // Update 更新仓库配置（Token 留空表示沿用已保存值）
 func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLabRepoInput) (*model.GitLabRepo, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, errx.NotFound("仓库不存在")
+	}
 	repo, err := s.repos.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrGitLabRepoNotFound) {
@@ -139,6 +143,9 @@ func (s *GitLabRepoService) Update(ctx context.Context, id string, in SaveGitLab
 //   - 模板仓：应用 GitOps 绑定的 repo_url（归一化后）指向该仓库
 //   - 克隆凭证：应用源码仓库 host 与该 GitLab 实例相同（凭证按实例匹配）
 func (s *GitLabRepoService) Delete(ctx context.Context, id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return errx.NotFound("仓库不存在")
+	}
 	repo, err := s.repos.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrGitLabRepoNotFound) {
@@ -205,6 +212,9 @@ func (s *GitLabRepoService) ensureNotReferenced(ctx context.Context, repo *model
 
 // Test 测试仓库连通性与 Token 有效性（使用已保存配置）
 func (s *GitLabRepoService) Test(ctx context.Context, id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return errx.NotFound("仓库不存在")
+	}
 	repo, err := s.repos.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, model.ErrGitLabRepoNotFound) {

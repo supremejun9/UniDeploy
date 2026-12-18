@@ -203,6 +203,7 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 
 	// 轮询终态 + 增量上报日志（provider 的增量语义为字节偏移）
 	since := 0
+	pollGuard := jobPollGuard{target: jobName}
 	ticker := time.NewTicker(executorPollEvery)
 	defer ticker.Stop()
 	for {
@@ -217,8 +218,12 @@ func (e *BuildKitExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext
 			since = e.drainLogs(ctx, jobName, since, tc)
 			status, err := e.provider.GetBuildStatus(ctx, jobName, 0)
 			if err != nil {
-				continue // 单次状态查询抖动不判死，以超时/取消兜底
+				if failErr := pollGuard.onErr(err); failErr != nil {
+					return failErr
+				}
+				continue // 阈值内瞬态状态查询抖动继续等待，连续超阈值判死防无限挂起
 			}
+			pollGuard.ok()
 			switch status {
 			case native.BuildStatusSuccess:
 				tc.ReportOutput("IMAGE_REF", result.ImageRef)

@@ -63,7 +63,9 @@ func (s *Service) DORA(ctx context.Context, days int) (*DORAResult, error) {
 		if cached := s.cachedDORA(days); cached != nil {
 			return cached, nil
 		}
-		res, err := s.dora(ctx, days)
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		res, err := s.dora(callCtx, days)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +212,9 @@ SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY lead_seconds) AS median FROM 
 	SELECT DISTINCT ON (d.id)
 		EXTRACT(EPOCH FROM (d.started_at - r.finished_at))::double precision AS lead_seconds
 	FROM deployment_records d
-	JOIN pipelines p ON p.application_id = d.application_id AND p.deleted_at IS NULL
+	JOIN pipelines p ON p.application_id = d.application_id
+		AND (p.environment_id = d.environment_id OR p.environment_id IS NULL)
+		AND p.deleted_at IS NULL
 	JOIN pipeline_runs r ON r.pipeline_id = p.id
 		AND r.status = 'success' AND r.finished_at IS NOT NULL
 	WHERE d.status = 'success' AND d.started_at IS NOT NULL

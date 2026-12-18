@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // argoInstanceLabel ArgoCD 默认追踪标签：值为其应用名
@@ -79,6 +80,11 @@ func FindDeploymentsByName(ctx context.Context, kubeconfig []byte, name string) 
 	if err != nil {
 		return nil, err
 	}
+	return FindDeploymentsByNameWithClient(ctx, client, name)
+}
+
+// FindDeploymentsByNameWithClient 复用已缓存的 kubernetes.Interface 探测同名存量 Deployment。
+func FindDeploymentsByNameWithClient(ctx context.Context, client kubernetes.Interface, name string) ([]ExistingDeployment, error) {
 	list, err := client.AppsV1().Deployments(corev1.NamespaceAll).List(ctx, metav1.ListOptions{
 		FieldSelector: "metadata.name=" + name,
 	})

@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -168,10 +170,24 @@ func (r *PipelineApprovalRepository) Decide(ctx context.Context, runID, nodeRunI
 				return nil
 			}
 			// The rejection must survive owner exit or cancellation before the next poll.
+			rejectReason := strings.TrimSpace(comment)
+			summary := fmt.Sprintf("审批被 %s 拒绝", actor.Username)
+			if rejectReason != "" {
+				summary = fmt.Sprintf("审批被 %s 拒绝：%s", actor.Username, rejectReason)
+			}
+			failureDetail := model.FailureDetail{
+				Stage:      "人工审批",
+				Category:   "rejected",
+				Summary:    summary,
+				Evidence:   rejectReason,
+				Source:     model.SourcePlatform,
+				OccurredAt: time.Now(),
+			}
 			if err := tx.Model(&model.PipelineRunNode{}).Where("id = ?", nodeRunID).Updates(map[string]any{
 				"status": model.NodeStatusFailed, "finished_at": gorm.Expr("clock_timestamp()"), "external_ref": approval.ID,
 				"duration_seconds": gorm.Expr("GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - COALESCE(started_at, created_at)))::int)"),
-				"log_snapshot":     gorm.Expr("RIGHT(COALESCE(log_snapshot, '') || ?, ?)", "[失败] 审批被拒绝\n", logSnapshotMaxChars),
+				"failure_detail":   failureDetail,
+				"log_snapshot":     gorm.Expr("RIGHT(COALESCE(log_snapshot, '') || ?, ?)", "[失败] "+summary+"\n", logSnapshotMaxChars),
 			}).Error; err != nil {
 				return err
 			}

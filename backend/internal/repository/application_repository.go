@@ -443,8 +443,9 @@ func (r *ApplicationRepository) ListTemplateRepoURLs(ctx context.Context) ([]str
 }
 
 // CreateWithOwner reserves the unique application name before external initialization.
-// Git failures roll back both application and membership; retries reuse valid existing values.
-func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.Application, ownerID string, initialize func() error) error {
+// Git failures roll back application, membership, and gitops bindings in one transaction;
+// retries reuse valid existing values.
+func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.Application, ownerID string, initialize func(tx *gorm.DB) error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(app).Error; err != nil {
 			return err
@@ -453,7 +454,7 @@ func (r *ApplicationRepository) CreateWithOwner(ctx context.Context, app *model.
 			return err
 		}
 		if initialize != nil {
-			if err := initialize(); err != nil {
+			if err := initialize(tx); err != nil {
 				return err
 			}
 			return tx.Save(app).Error

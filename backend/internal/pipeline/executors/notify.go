@@ -44,11 +44,13 @@ func (e *NotifyExecutor) Execute(ctx context.Context, tc *pipeline.TaskContext) 
 		return fmt.Errorf("通知消息变量解析失败: %w", err)
 	}
 	message = expanded
-	if len(message) > notifyMessageMaxLen {
-		message = message[:notifyMessageMaxLen]
+	runes := []rune(message)
+	if len(runes) > notifyMessageMaxLen {
+		message = string(runes[:notifyMessageMaxLen])
+		runes = runes[:notifyMessageMaxLen]
 		tc.WriteLog(fmt.Sprintf("消息超过 %d 字符上限，已截断", notifyMessageMaxLen))
 	}
-	tc.WriteLog(fmt.Sprintf("推送消息（format=%s，%d 字符）", format, len(message)))
+	tc.WriteLog(fmt.Sprintf("推送消息（format=%s，%d 字符）", format, len(runes)))
 	if err := notification.SendWebhookText(ctx, format, webhookURL, message); err != nil {
 		return fmt.Errorf("消息推送失败: %w", err)
 	}

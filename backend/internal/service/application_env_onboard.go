@@ -145,9 +145,9 @@ func (s *ApplicationService) PreflightEnvironmentOnboard(ctx context.Context, ap
 
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	existing, err := k8s.FindDeploymentsByName(probeCtx, []byte(env.K8sKubeconfig), app.Name)
+	existing, namespaces, err := s.probeClusterForOnboard(probeCtx, env, app.Name)
 	if err != nil {
-		return nil, errx.ServiceUnavailableDetail("探测目标集群存量工作负载失败，请检查环境连接与 deployments 的 list 权限: ", err)
+		return nil, err
 	}
 	if len(existing) > 0 {
 		res.Status = EnvOnboardStatusExistingWorkload
@@ -155,15 +155,43 @@ func (s *ApplicationService) PreflightEnvironmentOnboard(ctx context.Context, ap
 		res.Reason = fmt.Sprintf("目标环境 %s 集群中已存在同名存量 Deployment，建议前往接管工作台反推配置并安全收编，避免直接部署覆盖现有工作负载", env.Name)
 		return res, nil
 	}
-
-	namespaces, err := k8s.ListNamespaces(probeCtx, []byte(env.K8sKubeconfig))
-	if err != nil {
-		return nil, errx.ServiceUnavailable("读取目标环境 K8s 名称空间失败，请检查环境连接与 namespaces 的 list 权限")
-	}
 	res.Status = EnvOnboardStatusReady
 	res.Namespaces = namespaces
 	res.SuggestedNamespace = suggestOnboardNamespace(app, namespaces)
 	return res, nil
+}
+
+func (s *ApplicationService) probeClusterForOnboard(ctx context.Context, env *model.Environment, appName string) ([]k8s.ExistingDeployment, []string, error) {
+	if s.clientsets != nil {
+		client, err := s.clientsets.Get(env.ID, []byte(env.K8sKubeconfig))
+		if err != nil {
+			return nil, nil, errx.ServiceUnavailableDetail("探测目标集群存量工作负载失败，请检查环境连接与 kubeconfig 配置: ", err)
+		}
+		existing, err := k8s.FindDeploymentsByNameWithClient(ctx, client, appName)
+		if err != nil {
+			return nil, nil, errx.ServiceUnavailableDetail("探测目标集群存量工作负载失败，请检查环境连接与 deployments 的 list 权限: ", err)
+		}
+		if len(existing) > 0 {
+			return existing, nil, nil
+		}
+		namespaces, err := k8s.ListNamespacesWithClient(ctx, client)
+		if err != nil {
+			return nil, nil, errx.ServiceUnavailable("读取目标环境 K8s 名称空间失败，请检查环境连接与 namespaces 的 list 权限")
+		}
+		return nil, namespaces, nil
+	}
+	existing, err := k8s.FindDeploymentsByName(ctx, []byte(env.K8sKubeconfig), appName)
+	if err != nil {
+		return nil, nil, errx.ServiceUnavailableDetail("探测目标集群存量工作负载失败，请检查环境连接与 deployments 的 list 权限: ", err)
+	}
+	if len(existing) > 0 {
+		return existing, nil, nil
+	}
+	namespaces, err := k8s.ListNamespaces(ctx, []byte(env.K8sKubeconfig))
+	if err != nil {
+		return nil, nil, errx.ServiceUnavailable("读取目标环境 K8s 名称空间失败，请检查环境连接与 namespaces 的 list 权限")
+	}
+	return nil, namespaces, nil
 }
 
 // BindEnvironment 显式接入新环境：复核无接管锁、无重复绑定、目标集群无存量同名负载、
@@ -218,22 +246,18 @@ func (s *ApplicationService) BindEnvironment(ctx context.Context, appID string, 
 
 	probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer probeCancel()
-	existing, err := k8s.FindDeploymentsByName(probeCtx, []byte(env.K8sKubeconfig), app.Name)
+	existing, namespaces, err := s.probeClusterForOnboard(probeCtx, env, app.Name)
 	if err != nil {
-		return nil, errx.ServiceUnavailableDetail("探测目标集群存量工作负载失败，已中止接入: ", err)
+		return nil, err
 	}
 	if len(existing) > 0 {
 		return nil, errx.Conflict(fmt.Sprintf("目标环境 %s 集群中已存在同名存量 Deployment（%s/%s），请前往接管工作台反推收编", env.Name, existing[0].Namespace, existing[0].Name))
-	}
-	namespaces, err := k8s.ListNamespaces(probeCtx, []byte(env.K8sKubeconfig))
-	if err != nil {
-		return nil, errx.ServiceUnavailable("读取目标环境 K8s 名称空间失败，请检查环境连接与 namespaces 的 list 权限")
 	}
 	if !slices.Contains(namespaces, namespace) {
 		return nil, errx.Validation("所选名称空间不存在或正在删除，请刷新后重新选择")
 	}
 
-	created, err := s.initializeEnvGitOps(ctx, app, env, env.ID, namespace)
+	created, err := s.initializeEnvGitOps(ctx, app, env, env.ID, namespace, operator)
 	if err != nil {
 		return nil, err
 	}

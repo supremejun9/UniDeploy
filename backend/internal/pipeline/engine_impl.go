@@ -106,7 +106,7 @@ func (e *engine) Run(ctx context.Context, runID uuid.UUID) error {
 		return err
 	}
 	run, defs, runNodes, err := e.store.LoadRunGraph(ctx, runID)
-	if errors.Is(err, ErrApprovalHistoryUnverified) || errors.Is(err, ErrRunNotRunnable) {
+	if errors.Is(err, ErrApprovalHistoryUnverified) || errors.Is(err, ErrRunNotRunnable) || errors.Is(err, ErrRunSnapshotIncomplete) {
 		if _, finishErr := e.store.FinishRun(context.WithoutCancel(ctx), runID, model.PipelineRunStatusFailed, lease); finishErr != nil {
 			return errors.Join(err, finishErr)
 		}
@@ -153,7 +153,9 @@ func (e *engine) heartbeatLoop(runCtx context.Context, runID uuid.UUID, lease Ru
 			return
 		case <-ticker.C:
 		}
-		renewed, cancelRequested, err := e.store.RenewRunLease(runCtx, runID, lease, e.lease.LeaseTTL)
+		renewCtx, renewCancel := context.WithTimeout(runCtx, e.lease.HeartbeatInterval)
+		renewed, cancelRequested, err := e.store.RenewRunLease(renewCtx, runID, lease, e.lease.LeaseTTL)
+		renewCancel()
 		switch {
 		case err != nil:
 			// DB 错误与「失租」区别对待：计数容忍短故障，达阈值视同失租自杀
@@ -705,13 +707,16 @@ func (s *scheduler) runExecutor(node *model.PipelineNode, nodeRunID uuid.UUID, e
 		return varErr, "", nil
 	}
 	appID := ""
+	envID := ""
 	if s.run.Pipeline != nil {
 		appID = s.run.Pipeline.ApplicationID
+		envID = s.run.Pipeline.EnvID()
 	}
 	taskCtx := &TaskContext{
 		RunID:         s.runID,
 		NodeRunID:     nodeRunID,
 		ApplicationID: appID,
+		EnvironmentID: envID,
 		Node:          node,
 		Variables:     vars,
 		ResumeRef:     s.resumedRefs[node.NodeName],

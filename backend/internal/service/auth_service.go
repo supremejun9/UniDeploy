@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/google/uuid"
 	"github.com/unideploy/unideploy/internal/config"
 	"github.com/unideploy/unideploy/internal/middleware"
 	"github.com/unideploy/unideploy/internal/model"
@@ -612,6 +613,9 @@ func (s *AuthService) BindOAuthIdentity(ctx context.Context, userID, subject, op
 	if len(subject) > oauthMaxSubjectLen {
 		return nil, errx.Validation("subject 过长（最多 255 字符）")
 	}
+	if _, err := uuid.Parse(userID); err != nil {
+		return nil, errx.NotFound("用户不存在")
+	}
 	user, err := s.users.FindByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -662,6 +666,9 @@ func (s *AuthService) UnbindOAuthIdentity(ctx context.Context, userID, operator 
 	issuer := s.cfg.OAuth2.EffectiveIssuer()
 	if issuer == "" {
 		return nil, errx.ServiceUnavailable("OAuth2 issuer 未配置，无法解绑 SSO 身份")
+	}
+	if _, err := uuid.Parse(userID); err != nil {
+		return nil, errx.NotFound("用户不存在")
 	}
 	user, err := s.users.FindByID(ctx, userID)
 	if err != nil {

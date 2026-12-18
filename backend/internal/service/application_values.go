@@ -206,7 +206,10 @@ func (s *ApplicationService) valuesTargetForEnv(ctx context.Context, id, envID s
 			return nil, berr
 		}
 		if envBinding == nil && app.Takeover != nil {
-			return nil, errx.Conflict("接管应用只能编辑其绑定环境的部署配置")
+			if app.Takeover.Status == model.TakeoverBindingStatusRegistered {
+				return nil, errx.Conflict("接管应用只能编辑其绑定环境的部署配置")
+			}
+			return nil, errx.Conflict("该环境尚未接入部署模板，请先完成环境接入")
 		}
 		if envBinding == nil {
 			envBinding = app.GitOps

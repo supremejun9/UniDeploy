@@ -170,6 +170,9 @@ func (s *RetentionService) GcArtifactTombstones(ctx context.Context) (int64, err
 	cutoff := time.Now().Add(-artifactGCGrace)
 	var gcTotal int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return gcTotal, err
+		}
 		tombs, err := s.artifact.FindArtifactTombstonesBefore(ctx, cutoff, retentionBatchSize)
 		if err != nil {
 			return gcTotal, err
@@ -179,21 +182,26 @@ func (s *RetentionService) GcArtifactTombstones(ctx context.Context) (int64, err
 		}
 		var hardened []string
 		for _, tb := range tombs {
+			if ctx.Err() != nil {
+				break
+			}
 			if err := s.storage.Delete(ctx, tb.StorageKey); err != nil {
 				// 墓碑保留，下轮重试；不中断其余对象的对账
 				continue
 			}
 			hardened = append(hardened, tb.ID)
 		}
-		if len(hardened) > 0 {
-			n, err := s.artifact.HardDeleteArtifactsByID(ctx, hardened)
-			gcTotal += n
-			if n > 0 {
-				metrics.AddRetentionDeleted("artifacts_tombstones", n)
-			}
-			if err != nil {
-				return gcTotal, err
-			}
+		if len(hardened) == 0 {
+			// 对象存储不可用或本批全部删除失败时立刻退出，避免同批墓碑反复重扫陷入死循环
+			return gcTotal, ctx.Err()
+		}
+		n, err := s.artifact.HardDeleteArtifactsByID(ctx, hardened)
+		gcTotal += n
+		if n > 0 {
+			metrics.AddRetentionDeleted("artifacts_tombstones", n)
+		}
+		if err != nil {
+			return gcTotal, err
 		}
 		if len(tombs) < retentionBatchSize {
 			return gcTotal, nil

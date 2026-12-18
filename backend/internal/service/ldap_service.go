@@ -50,10 +50,12 @@ func (s *LDAPService) loadConfig(ctx context.Context) (*ldap.Config, error) {
 	if err := setting.Decode(cfg); err != nil {
 		return nil, errx.InternalDetail("解析 LDAP 配置失败: ", err)
 	}
-	// 兼容历史明文数据
-	if v, err := crypto.DecryptIfEncrypted(cfg.BindPassword); err == nil {
-		cfg.BindPassword = v
+	// 兼容历史明文数据；解密失败返回明确错误，避免把密文当作明文密码发起 LDAP Bind
+	decrypted, err := crypto.DecryptIfEncrypted(cfg.BindPassword)
+	if err != nil {
+		return nil, errx.InternalDetail("解密 LDAP Bind 密码失败: ", err)
 	}
+	cfg.BindPassword = decrypted
 	cfg.Defaults()
 	return cfg, nil
 }
@@ -99,15 +101,30 @@ func (s *LDAPService) UpdateConfig(ctx context.Context, cfg *ldap.Config) (*ldap
 	return s.GetConfig(ctx)
 }
 
-// Test 使用已保存（或传入）的配置测试连接
+// Test 使用已保存（或传入）的配置测试连接。
+// 传入配置且未传新密码时，仅在 (Host, Port, BindDN) 三元组与已保存配置完全一致时才复用已存密码，
+// 防止修改目标服务器后借测试连接把已存明文绑定密码外泄（SSRF 防护）。
 func (s *LDAPService) Test(ctx context.Context, override *ldap.Config) error {
-	cfg := override
-	if cfg == nil {
+	var cfg *ldap.Config
+	if override == nil {
 		saved, err := s.loadConfig(ctx)
 		if err != nil {
 			return err
 		}
 		cfg = saved
+	} else {
+		copied := *override
+		copied.Defaults()
+		if copied.BindPassword == "" {
+			saved, err := s.loadConfig(ctx)
+			if err != nil {
+				return err
+			}
+			if saved.Host == copied.Host && saved.Port == copied.Port && saved.BindDN == copied.BindDN {
+				copied.BindPassword = saved.BindPassword
+			}
+		}
+		cfg = &copied
 	}
 	cfg.Defaults()
 	if strings.TrimSpace(cfg.Host) == "" {

@@ -533,6 +533,7 @@ type wsTerminal struct {
 	conn      *websocket.Conn
 	sizeQueue chan remotecommand.TerminalSize
 	writeMu   sync.Mutex
+	pending   []byte
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -561,8 +562,17 @@ func (t *wsTerminal) Next() *remotecommand.TerminalSize {
 	}
 }
 
-// Read 实现 io.Reader（exec stdin）：二进制帧透传；resize 文本帧转发至 sizeQueue
+// Read 实现 io.Reader（exec stdin）：二进制帧透传（超出 len(p) 的尾部字节缓存到 t.pending，
+// 防止大段粘贴静默截断）；resize 文本帧转发至 sizeQueue
 func (t *wsTerminal) Read(p []byte) (int, error) {
+	if len(t.pending) > 0 {
+		n := copy(p, t.pending)
+		t.pending = t.pending[n:]
+		if len(t.pending) == 0 {
+			t.pending = nil
+		}
+		return n, nil
+	}
 	for {
 		msgType, data, err := t.conn.ReadMessage()
 		if err != nil {
@@ -574,6 +584,9 @@ func (t *wsTerminal) Read(p []byte) (int, error) {
 				continue
 			}
 			n := copy(p, data)
+			if n < len(data) {
+				t.pending = append(t.pending[:0], data[n:]...)
+			}
 			return n, nil
 		case websocket.TextMessage:
 			var ev struct {

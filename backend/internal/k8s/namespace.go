@@ -6,6 +6,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // ListNamespaces reads current, usable namespaces without modifying the cluster.
@@ -14,6 +15,11 @@ func ListNamespaces(ctx context.Context, kubeconfig []byte) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ListNamespacesWithClient(ctx, client)
+}
+
+// ListNamespacesWithClient 复用已缓存的 kubernetes.Interface 列出活跃命名空间。
+func ListNamespacesWithClient(ctx context.Context, client kubernetes.Interface) ([]string, error) {
 	names := make([]string, 0)
 	opts := metav1.ListOptions{Limit: 500}
 	for {
