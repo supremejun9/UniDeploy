@@ -35,7 +35,9 @@ export default function SettingsPage() {
     const el = rootRef.current
     if (!el) return
     const observer = new ResizeObserver(([entry]) => {
-      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 760)
+      // 左侧导航 210px + 面板与卡片留白 ~84px，右侧审计/用户表需 >= 744px 无横向滚动；
+      // 仅当设置卡宽 >= 1040px（1440px 桌面满屏）保留左侧竖栏，更窄视口切顶部下拉把全宽留给表格
+      setNavNarrow((entry?.contentRect.width ?? Number.POSITIVE_INFINITY) < 1040)
     })
     observer.observe(el)
     return () => observer.disconnect()

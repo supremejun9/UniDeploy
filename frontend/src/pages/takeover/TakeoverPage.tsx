@@ -243,7 +243,11 @@ function Workbench({ userID }: { userID: string }) {
       width: '22%',
       ellipsis: true,
       render: (v: string) => (
-        <Typography.Text copyable={{ text: v }} style={{ fontSize: 12 }}>
+        <Typography.Text
+          copyable={{ text: v }}
+          ellipsis={{ tooltip: v }}
+          style={{ fontSize: 12, maxWidth: '100%' }}
+        >
           {v}
         </Typography.Text>
       ),
@@ -560,7 +564,8 @@ function Workbench({ userID }: { userID: string }) {
                 <Table<ScannedDeployment>
                   rowKey={resourceKey}
                   size="middle"
-                  scroll={{ x: 'max-content' }}
+                  tableLayout="fixed"
+                  scroll={{ x: 960 }}
                   loading={scanQuery.isFetching}
                   columns={columns}
                   dataSource={filtered}
