@@ -1,42 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  Background,
-  BackgroundVariant,
-  MiniMap,
-  Panel,
-  ReactFlow,
-  ReactFlowProvider,
-  useReactFlow,
-  type Connection,
-  type FinalConnectionState,
-} from '@xyflow/react'
+import { ReactFlowProvider, useReactFlow, type Connection, type FinalConnectionState } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import {
-  ArrowLeftOutlined,
-  BulbOutlined,
-  CloseOutlined,
-  HistoryOutlined,
-  NodeIndexOutlined,
-  OrderedListOutlined,
-  PlusOutlined,
-  QuestionOutlined,
-  RedoOutlined,
-  UndoOutlined,
-} from '@ant-design/icons'
+import { ArrowLeftOutlined, HistoryOutlined, NodeIndexOutlined, OrderedListOutlined } from '@ant-design/icons'
 import { Alert, Button, Modal, Result, Spin, message } from 'antd'
 import { useAuthStore } from '../../../stores/authStore'
 import { PERM, hasPerm } from '../../../auth/permissions'
-import {
-  listPipelineNodes,
-  listPipelineRuns,
-  savePipelineNodes,
-  triggerPipelineBuild,
-} from '../../../api/pipelines'
+import { listPipelineNodes, savePipelineNodes } from '../../../api/pipelines'
 import { listEnvironments } from '../../../api/environments'
 import { usePlatformFeatures } from '../../../api/features'
 import { extractErrorMessage } from '../../../api/client'
-import EmptyState from '../../EmptyState'
 import StatusPill from '../../ui/StatusPill'
 import {
   checkStageConnection,
@@ -47,44 +20,17 @@ import {
   stageLayout,
   type StageModel,
 } from './stageModel'
-import { SSHDeployFeatureContext, useStagedFlow } from './useStagedFlow'
-import { StagedFlowProvider } from './StagedFlowProvider'
-import CanvasNode from './CanvasNode'
-import SameStageEdge from './SameStageEdge'
-import StageNode from './StageNode'
+import { useStagedFlow } from './useStagedFlow'
 import PropertiesPanel from './PropertiesPanel'
 import { validateEditorNodes } from './nodeValidation'
-import { hexToRgba, slate } from '../../../theme/tokens'
 import { useIsMobile } from '../../../theme/hooks'
 import ShortcutsModal from './ShortcutsModal'
-import { metaOfNode } from '../dagMeta'
-import DagOutline from '../DagOutline'
-import DagCanvasTools from '../DagCanvasTools'
-import { DAG_MIN_ZOOM, useDagViewport } from '../useDagViewport'
+import { useEditorRuns, RUN_STATUS_LABEL, formatRunTime } from './useEditorRuns'
+import EditorRail from './EditorRail'
+import EditorCanvas from './EditorCanvas'
+import { useDagViewport } from '../useDagViewport'
 import type { DagFlowNode } from './types'
-import type { PipelineNodeType, PipelineRun } from '../../../types/pipeline'
-
-/** 运行 Tab 状态文案（与运行页保持一致） */
-const RUN_STATUS_LABEL: Record<string, string> = {
-  pending: '等待中',
-  running: '运行中',
-  success: '成功',
-  failed: '失败',
-  skipped: '已跳过',
-  aborted: '已中止',
-  cancelled: '已取消',
-}
-
-function formatRunTime(value: string | null | undefined): string {
-  if (!value) return '—'
-  return new Date(value).toLocaleString('zh-CN', { hour12: false })
-}
-
-const nodeTypes = { dagNode: CanvasNode, stage: StageNode }
-const edgeTypes = { sameStage: SameStageEdge }
-
-/** MiniMap 显示阈值：节点数超过才渲染缩略导航，小画布不占右上空间 */
-const MINIMAP_MIN_NODES = 8
+import type { PipelineNodeType } from '../../../types/pipeline'
 
 /** 从后端保存警告文本提取节点名（格式固定：节点 %s 引用了不可达变量 ${%s}…），不匹配返回 null */
 // eslint-disable-next-line react-refresh/only-export-components -- 保存警告定位用纯函数，随组件导出便于单测
@@ -404,60 +350,23 @@ function EditorInner({
     return () => window.removeEventListener('keydown', onKey)
   }, [requestSave])
 
-  // 触发构建：成功回调宿主跳运行详情；失败信息落 Alert（如未配编排节点/成环/幽灵依赖的后端 400）
-  const [triggerError, setTriggerError] = useState<string | null>(null)
-  const triggerMutation = useMutation({
-    mutationFn: () => triggerPipelineBuild(pipelineId),
-    onSuccess: (run) => {
-      setTriggerError(null)
-      messageApi.success('已触发运行，即将打开运行视图')
-      onTriggered?.(run.id)
-    },
-    onError: (err) => setTriggerError(extractErrorMessage(err)),
-  })
-
-  // 查看最近运行：点击时手动查询（避免挂载即拉数据），无记录用 message 提示，查询失败落 Alert；
-  // in-flight 守卫防连点重复请求
-  const [lastRunError, setLastRunError] = useState<string | null>(null)
-  const [lastRunLoading, setLastRunLoading] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<'node' | 'run' | 'pipeline'>('node')
-  const [latestRun, setLatestRun] = useState<PipelineRun | null>(null)
-  const [latestRunLoading, setLatestRunLoading] = useState(false)
-  const openLastRun = useCallback(async () => {
-    if (lastRunLoading) return
-    setLastRunLoading(true)
-    setLastRunError(null)
-    try {
-      const res = await listPipelineRuns({ pipeline_id: pipelineId, page_size: 1 })
-      const latest = res.items[0]
-      if (!latest) {
-        messageApi.info('该流水线还没有运行记录，先触发一次构建吧')
-        return
-      }
-      onOpenRun?.(latest.id)
-    } catch (err) {
-      setLastRunError(extractErrorMessage(err))
-    } finally {
-      setLastRunLoading(false)
-    }
-  }, [lastRunLoading, pipelineId, onOpenRun, messageApi])
+  const {
+    triggerError,
+    setTriggerError,
+    triggerMutation,
+    lastRunError,
+    setLastRunError,
+    lastRunLoading,
+    latestRun,
+    latestRunLoading,
+    openLastRun,
+  } = useEditorRuns({ pipelineId, messageApi, inspectorTab, onTriggered, onOpenRun })
 
   // 选中节点时回到「节点」Tab；运行/编排 Tab 不打断画布选择
   useEffect(() => {
     if (selected?.id) setInspectorTab('node')
   }, [selected?.id])
-
-  // 运行 Tab 打开时按需拉取最近一次运行
-  useEffect(() => {
-    if (inspectorTab !== 'run') return
-    let alive = true
-    setLatestRunLoading(true)
-    listPipelineRuns({ pipeline_id: pipelineId, page_size: 1 })
-      .then((res) => { if (alive) setLatestRun(res.items[0] ?? null) })
-      .catch(() => { if (alive) setLatestRun(null) })
-      .finally(() => { if (alive) setLatestRunLoading(false) })
-    return () => { alive = false }
-  }, [inspectorTab, pipelineId])
 
   const revealProperties = () => {
     requestAnimationFrame(() => inspectorRef.current?.scrollIntoView?.({ block: 'start' }))
@@ -731,192 +640,39 @@ function EditorInner({
           </div>
         )}
         <div className="ud-dag-workbench" data-rail-collapsed={!isMobile && railCollapsed ? 'true' : undefined}>
-          <aside className="ud-dag-rail" aria-label="节点导航" hidden={isMobile && graphVisible}>
-            <div className="ud-dag-panel-head">
-              <h2>编排大纲</h2>
-              <div className="ud-dag-panel-actions">
-                <button
-                  type="button" className="ud-dag-icon-btn" data-testid="undo" title="撤销（Ctrl+Z）"
-                  aria-label="撤销" disabled={!flow.canUndo} onClick={flow.undo}
-                >
-                  <UndoOutlined aria-hidden="true" />
-                </button>
-                <button
-                  type="button" className="ud-dag-icon-btn" data-testid="redo" title="重做（Ctrl+Shift+Z / Ctrl+Y）"
-                  aria-label="重做" disabled={!flow.canRedo} onClick={flow.redo}
-                >
-                  <RedoOutlined aria-hidden="true" />
-                </button>
-                {!isMobile && (
-                  <button type="button" className="ud-dag-panel-link" onClick={() => setRailCollapsed((v) => !v)}>
-                    {railCollapsed ? '展开' : '可折叠'}
-                  </button>
-                )}
-              </div>
-            </div>
-            <DagOutline groups={outlineGroups} selectedId={flow.selectedId} keyword={keyword} onSearch={setKeyword}
-              onSelect={selectFromRail} emptyText="添加阶段后，点击阶段右上角「添加节点」。" variant="editor" />
-            <button
-              type="button"
-              className="ud-dag-add-stage"
-              data-testid="add-stage"
-              onClick={() => {
-                const id = flow.addStage()
-                // 新阶段追加在最右侧，等节点挂载后平移视口，避免「点了没反应」
-                window.setTimeout(() => focusViewport(id), 60)
-              }}
-            >
-              <PlusOutlined aria-hidden="true" /> 添加阶段
-            </button>
-          </aside>
-          <section className="ud-dag-center" aria-label="编辑依赖画布" hidden={!graphVisible}>
-            <div className="ud-dag-panel-head">
-              <div className="ud-dag-canvas-title">
-                <b>依赖画布</b>
-                <span className="ud-dag-pill">左 → 右</span>
-              </div>
-              <div className="ud-dag-canvas-title">
-                <span>{flow.model.edgePairs.length} 条依赖</span>
-                {!isMobile && railCollapsed && (
-                  <button type="button" className="ud-dag-pill ud-dag-pill-button" onClick={() => setRailCollapsed(false)}>
-                    显示大纲
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ud-dag-pill ud-dag-pill-button"
-                  data-testid="auto-layout"
-                  disabled={!nodes.length}
-                  title="按依赖深度整理各阶段列内节点顺序"
-                  onClick={() => {
-                    flow.reorderRowsByDeps()
-                    if (graphVisible) fitGraph()
-                  }}
-                >
-                  自动布局
-                </button>
-              </div>
-            </div>
-            <div
-              data-testid="dag-canvas"
-              className="ud-dag-viewport ud-dag-editor-viewport"
-              tabIndex={0}
-              aria-label="编排画布，按问号查看快捷键"
-              onKeyDown={onCanvasKeyDown}
-              onDoubleClick={onCanvasDoubleClick}
-            >
-            <SSHDeployFeatureContext.Provider value={features.ssh_deploy_enabled}>
-            <StagedFlowProvider value={flow}>
-              <div style={{ position: 'relative', height: '100%' }}>
-                {stages.length === 0 && (
-                  <div
-                    data-testid="canvas-empty-guide"
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      pointerEvents: 'none',
-                      zIndex: 5,
-                    }}
-                  >
-                    <EmptyState description="先添加阶段，再从节点库点击或拖入第一个节点。" kind="dag" />
-                  </div>
-                )}
-                <ReactFlow
-                  nodes={flow.flowNodes}
-                  edges={flow.flowEdges}
-                  onNodesChange={flow.onNodesChange}
-                  onEdgesChange={flow.onEdgesChange}
-                  onDelete={flow.onDelete}
-                  onConnect={onConnect}
-                  onConnectEnd={onConnectEnd}
-                  onDrop={onDrop}
-                  onDragOver={(e) => {
-                    e.preventDefault()
-                    e.dataTransfer.dropEffect = 'move'
-                  }}
-                  onNodeClick={(_, node) => {
-                    flow.select(node.type === 'dagNode' ? node.id : null)
-                    if (isMobile && node.type === 'dagNode') revealProperties()
-                  }}
-                  multiSelectionKeyCode={null}
-                  selectionKeyCode={null}
-                  onNodeDragStop={onNodeDragStop}
-                  onPaneClick={() => flow.select(null)}
-                  nodeTypes={nodeTypes}
-                  edgeTypes={edgeTypes}
-                  minZoom={DAG_MIN_ZOOM}
-                  connectionRadius={48}
-                  // 禁用内置双击缩放，双击空白行为统一由 setCenter 接管
-                  zoomOnDoubleClick={false}
-                  deleteKeyCode={['Backspace', 'Delete']}
-                  defaultEdgeOptions={{ type: 'smoothstep' }}
-                >
-                  <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--ud-border-strong)" />
-                  {!isMobile && nodes.length > MINIMAP_MIN_NODES && (
-                    <MiniMap
-                      position="top-right"
-                      pannable
-                      zoomable
-                      bgColor={hexToRgba(slate[100], 0.85)}
-                      maskColor={hexToRgba(slate[200], 0.55)}
-                      nodeColor={(n) =>
-                        n.type === 'dagNode'
-                          ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
-                              .color
-                          : slate[200]
-                      }
-                      nodeStrokeWidth={2}
-                    />
-                  )}
-                  <Panel position="bottom-right">
-                    {helpOpen ? (
-                      <div className="ud-canvas-help" data-testid="canvas-help">
-                        <div className="ud-canvas-help-head">
-                          <span><BulbOutlined /> 连线与操作</span>
-                          <Button
-                            type="text"
-                            size="small"
-                            icon={<CloseOutlined />}
-                            data-testid="canvas-help-close"
-                            onClick={() => setHelpOpen(false)}
-                          />
-                        </div>
-                        <p>从节点右侧圆点拖到目标节点左侧圆点连线（仅限自左向右）；选中连线按 Delete 断开；双击空白处将视口居中到该点。</p>
-                        <Button
-                          type="link"
-                          size="small"
-                          data-testid="open-shortcuts"
-                          onClick={() => setShortcutsOpen(true)}
-                          style={{ padding: 0, height: 'auto' }}
-                        >
-                          查看全部快捷键（?）
-                        </Button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="ud-canvas-help-fab"
-                        data-testid="canvas-help-toggle"
-                        title="连线与操作提示"
-                        onClick={() => setHelpOpen(true)}
-                      >
-                        <QuestionOutlined />
-                      </button>
-                    )}
-                  </Panel>
-                </ReactFlow>
-              </div>
-            </StagedFlowProvider>
-            </SSHDeployFeatureContext.Provider>
-            </div>
-            <div className="ud-dag-canvas-footer">
-              <div className="ud-dag-legend-pill">同阶段可串行/并行 · 跨阶段连线表示阶段顺序</div>
-              <DagCanvasTools disabled={!stages.length} onFit={fitGraph} />
-            </div>
-          </section>
+          <EditorRail
+            flow={flow}
+            outlineGroups={outlineGroups}
+            keyword={keyword}
+            setKeyword={setKeyword}
+            selectFromRail={selectFromRail}
+            railCollapsed={railCollapsed}
+            setRailCollapsed={setRailCollapsed}
+            isMobile={isMobile}
+            graphVisible={graphVisible}
+            focusViewport={focusViewport}
+          />
+          <EditorCanvas
+            flow={flow}
+            stageCount={stages.length}
+            nodeCount={nodes.length}
+            isMobile={isMobile}
+            graphVisible={graphVisible}
+            railCollapsed={railCollapsed}
+            setRailCollapsed={setRailCollapsed}
+            features={features}
+            helpOpen={helpOpen}
+            setHelpOpen={setHelpOpen}
+            setShortcutsOpen={setShortcutsOpen}
+            onCanvasKeyDown={onCanvasKeyDown}
+            onCanvasDoubleClick={onCanvasDoubleClick}
+            onConnect={onConnect}
+            onConnectEnd={onConnectEnd}
+            onDrop={onDrop}
+            onNodeDragStop={onNodeDragStop}
+            fitGraph={fitGraph}
+            revealProperties={revealProperties}
+          />
           <div className="ud-dag-inspector ud-dag-inspector-with-tabs" ref={inspectorRef}>
             <div className="ud-dag-inspector-tabbar" role="tablist" aria-label="检查器">
               {([['node', '节点'], ['run', '运行'], ['pipeline', '编排']] as const).map(([key, label]) => (
