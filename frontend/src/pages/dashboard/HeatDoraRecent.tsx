@@ -1,15 +1,12 @@
 import { Fragment } from 'react'
-import { ensureUdChartTheme } from '../../theme/echartsTheme'
 import { CheckCircleOutlined, InfoCircleOutlined } from '@ant-design/icons'
-import { Skeleton } from 'antd'
+import { Alert, Skeleton } from 'antd'
 import { formatDuration } from '../../utils/format'
 import EmptyState from '../../components/EmptyState'
 import RelativeTime from '../../components/ui/RelativeTime'
 import StatusPill from '../../components/ui/StatusPill'
 import { ACTIVITY_STATUS_META } from '../../components/ui/statusMeta'
 import type { DashboardActivity, DashboardOverview, DoraSummary, HeatCell, HeatmapResult } from '../../types/dashboard'
-
-ensureUdChartTheme()
 
 const FAILURE_RATE_ALERT = 0.15
 
@@ -18,24 +15,54 @@ const LEAD_MIN_SAMPLE = 5
 const CFR_MIN_SAMPLE = 10
 
 const DOW_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'] // 列序：周一为首
-// 后端分桶为 UTC（bucket 0-5 = UTC 00-04/04-08/…）；展示一律换算本地时区（拍板：本地表述）
-const hh = (h: number) => String(((h % 24) + 24) % 24).padStart(2, '0')
-function localBucketLabels(): string[] {
-  const off = -new Date().getTimezoneOffset() / 60
-  return [0, 1, 2, 3, 4, 5].map((b) => {
-    const start = (b * 4 + off) % 24
-    return `${hh(start)}–${hh(start + 4)}`
-  })
+// 后端分桶为 UTC（bucket 0-5 = UTC 00-04/04-08/…）；展示一律换算本地时区，跨午夜同步平移星期
+const hh = (h: number) => String(((Math.trunc(h) % 24) + 24) % 24).padStart(2, '0')
+
+interface LocalBucketMeta {
+  utcBucket: number
+  localStart: number
+  dayShift: number
+  label: string
+}
+
+function buildLocalBuckets(offHours = -new Date().getTimezoneOffset() / 60): LocalBucketMeta[] {
+  return [0, 1, 2, 3, 4, 5]
+    .map((utcBucket) => {
+      const rawStart = utcBucket * 4 + offHours
+      const dayShift = Math.floor(rawStart / 24)
+      const localStart = ((rawStart % 24) + 24) % 24
+      return {
+        utcBucket,
+        localStart,
+        dayShift,
+        label: `${hh(localStart)}–${hh(localStart + 4)}`,
+      }
+    })
+    .sort((a, b) => a.localStart - b.localStart)
+}
+
+function mapUtcCellToLocal(
+  cell: Pick<HeatCell, 'dow' | 'bucket'>,
+  buckets: LocalBucketMeta[],
+): { row: number; col: number; label: string } {
+  const row = Math.max(
+    0,
+    buckets.findIndex((b) => b.utcBucket === cell.bucket),
+  )
+  const meta = buckets[row]
+  const localDow = (((cell.dow + meta.dayShift) % 7) + 7) % 7
+  const col = (localDow + 6) % 7
+  return { row, col, label: meta.label }
 }
 
 export function HeatExtra({ heat }: { heat?: HeatmapResult }) {
   if (!heat || heat.cells.length === 0) return <span className="ud-panel-note">近 14 天</span>
   const top = heat.cells.reduce((a, b) => (b.count > a.count ? b : a))
-  const col = (top.dow + 6) % 7
-  const bucketLabels = localBucketLabels()
+  const buckets = buildLocalBuckets()
+  const { col, label } = mapUtcCellToLocal(top, buckets)
   return (
     <span className="ud-panel-note">
-      近 14 天 · 最集中 {DOW_LABELS[col]} {bucketLabels[top.bucket]}
+      近 14 天 · 最集中 {DOW_LABELS[col]} {label}
     </span>
   )
 }
@@ -46,14 +73,16 @@ export function HeatPanel({ query }: { query: { data?: HeatmapResult; isLoading:
   if (query.isError || !heat) {
     return <EmptyState description="发布时段数据加载失败，稍后自动重试" />
   }
+  const buckets = buildLocalBuckets()
   const grid = new Map<string, number>()
   let total = 0
   for (const c of heat.cells as HeatCell[]) {
-    grid.set(`${c.bucket}-${(c.dow + 6) % 7}`, c.count)
+    const { row, col } = mapUtcCellToLocal(c, buckets)
+    const key = `${row}-${col}`
+    grid.set(key, (grid.get(key) ?? 0) + c.count)
     total += c.count
   }
   const max = Math.max(...grid.values(), 0)
-  const bucketLabels = localBucketLabels()
   const level = (v: number) => {
     if (v <= 0) return 0
     const r = v / Math.max(max, 1)
@@ -71,16 +100,16 @@ export function HeatPanel({ query }: { query: { data?: HeatmapResult; isLoading:
             {d}
           </span>
         ))}
-        {bucketLabels.map((label, bucket) => (
-          <Fragment key={label}>
-            <span className="ud-heat-row-lb">{label}</span>
+        {buckets.map((meta, row) => (
+          <Fragment key={meta.label}>
+            <span className="ud-heat-row-lb">{meta.label}</span>
             {DOW_LABELS.map((d, col) => {
-              const v = grid.get(`${bucket}-${col}`) ?? 0
+              const v = grid.get(`${row}-${col}`) ?? 0
               return (
                 <span
                   key={d}
                   className={`ud-heat-cell is-l${level(v)}`}
-                  title={`${DOW_LABELS[col]} ${label} · ${v} 次`}
+                  title={`${DOW_LABELS[col]} ${meta.label} · ${v} 次`}
                 />
               )
             })}
@@ -154,18 +183,37 @@ function durationGrade(seconds: number): { label: string; cls: string } {
   return { label: '待改进', cls: 'low' }
 }
 
-export function DoraCard({ dora, overview }: { dora?: DoraSummary; overview?: DashboardOverview }) {
+export function DoraCard({
+  dora,
+  overview,
+  isError,
+}: {
+  dora?: DoraSummary
+  overview?: DashboardOverview
+  isError?: boolean
+}) {
+  if (isError && !dora) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        message="交付效能数据加载失败"
+        description="请检查后端连接，稍后自动重试。"
+      />
+    )
+  }
   if (!dora) return <Skeleton active paragraph={{ rows: 4 }} />
+  // 样本量 = 变更总数（部署+失败），先算样本再传给 doraGrade 避免 CFR 评级恒空
+  const cfrSample = (dora.daily ?? []).reduce((a, d) => a + d.deployments + d.failures, 0)
   const freq = doraGrade('freq', dora.deployment_frequency)
   const lead =
     dora.lead_time_seconds != null
-      ? doraGrade('lead', dora.lead_time_seconds, (dora.daily ?? []).reduce((a, d) => a + d.deployments + d.failures, 0))
+      ? doraGrade('lead', dora.lead_time_seconds, cfrSample)
       : null
-  const cfr = dora.change_failure_rate != null ? doraGrade('cfr', dora.change_failure_rate) : null
-  // 样本量 = 变更总数（部署+失败），失败率按总变更计——只累加 failures 会把
-  // 「失败极少」误判成样本不足（显示 — 却挂评级徽章）
-  const cfrSample = (dora.daily ?? []).reduce((a, d) => a + d.deployments + d.failures, 0)
-  const cfrGraded = cfrSample >= CFR_MIN_SAMPLE ? cfr : null
+  const cfrGraded =
+    dora.change_failure_rate != null
+      ? doraGrade('cfr', dora.change_failure_rate, cfrSample)
+      : null
   const avgDur = overview?.avg_deployment_duration ?? null
 
   const cells = [

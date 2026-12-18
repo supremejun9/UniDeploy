@@ -209,6 +209,8 @@ function Workbench({ userID }: { userID: string }) {
 
   const openExecute = (names: string[]) => {
     if (names.length === 0) return
+    executeForm.resetFields()
+    executeMutation.reset()
     setExecuteTarget(names)
   }
 
@@ -224,7 +226,7 @@ function Workbench({ userID }: { userID: string }) {
     {
       title: '应用名',
       dataIndex: 'name',
-      width: '20%',
+      width: '18%',
       render: (v: string, record) =>
         isSelectable(record) ? (
           v
@@ -234,11 +236,11 @@ function Workbench({ userID }: { userID: string }) {
           </Tooltip>
         ),
     },
-    { title: '命名空间', dataIndex: 'namespace', width: '14%' },
+    { title: '命名空间', dataIndex: 'namespace', width: '12%' },
     {
       title: '镜像版本',
       dataIndex: 'image',
-      width: '24%',
+      width: '22%',
       ellipsis: true,
       render: (v: string) => (
         <Typography.Text copyable={{ text: v }} style={{ fontSize: 12 }}>
@@ -249,13 +251,13 @@ function Workbench({ userID }: { userID: string }) {
     {
       title: '匹配模板',
       dataIndex: 'matched_template',
-      width: '14%',
+      width: '12%',
       render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <Tag>未匹配</Tag>),
     },
     {
       title: '置信度',
       dataIndex: 'confidence',
-      width: '10%',
+      width: '8%',
       render: (v: number, record) => {
         if (!record.matched_template) return '-'
         const pct = Math.round(v * 100)
@@ -266,7 +268,7 @@ function Workbench({ userID }: { userID: string }) {
     {
       title: '状态',
       dataIndex: 'status',
-      width: '18%',
+      width: '14%',
       render: (_: string, record) => {
         if (record.platform_managed) {
           if (record.platform_cross_env_locked)
@@ -298,6 +300,12 @@ function Workbench({ userID }: { userID: string }) {
         if (record.already_managed) return <Tag>已有管理标记</Tag>
         if (record.owner_referenced) return <Tag color="warning">被管理</Tag>
         if (!record.matched_template) return <Tag color="error">未匹配模板</Tag>
+        if (record.has_hpa || (record.plaintext_sensitive_env?.length ?? 0) > 0)
+          return (
+            <Tooltip title={blockReason(record)}>
+              <Tag color="error">护栏阻断</Tag>
+            </Tooltip>
+          )
         if (record.platform_cross_env_available)
           return (
             <Tooltip title={crossEnvHint(record)}>
@@ -309,7 +317,7 @@ function Workbench({ userID }: { userID: string }) {
     },
     {
       title: '护栏',
-      width: '12%',
+      width: '14%',
       render: (_: unknown, record) => {
         const tags: ReactNode[] = []
         if (record.has_hpa)
@@ -501,6 +509,7 @@ function Workbench({ userID }: { userID: string }) {
                     style={{ width: 170 }}
                     options={[
                       { value: 'ready', label: '待接管' },
+                      { value: 'blocked', label: '护栏阻断' },
                       { value: 'managed', label: '已有管理标记' },
                       { value: 'owned', label: '其他控制器管理' },
                       { value: 'unmatched', label: '未匹配模板' },
@@ -584,6 +593,7 @@ function Workbench({ userID }: { userID: string }) {
         confirmLoading={executeMutation.isPending}
         okText="开始接管"
         cancelText="取消"
+        destroyOnHidden
         onOk={() =>
           executeForm
             .validateFields()

@@ -25,6 +25,7 @@ import {
   updateBuildCredential,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { invalidateBuildCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import type { BuildCredential, BuildCredentialType } from '../../types/setting'
 
@@ -85,7 +86,7 @@ export default function BuildCredentialSettingsPage() {
     }
   }, [editing, form, modalOpen])
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['build-credentials'] })
+  const invalidate = () => invalidateBuildCredentials(queryClient)
 
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],

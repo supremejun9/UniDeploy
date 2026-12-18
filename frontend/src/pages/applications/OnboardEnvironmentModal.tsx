@@ -68,14 +68,14 @@ export default function OnboardEnvironmentModal({
   const preflight = preflightQuery.data
 
   useEffect(() => {
-    if (!open) {
+    if (!open || preflightQuery.isFetching) {
       setNamespace('')
       return
     }
     if (preflight?.status === 'ready') {
       setNamespace(preflight.suggested_namespace || '')
     }
-  }, [open, preflight])
+  }, [open, preflight, preflightQuery.isFetching])
 
   const bindMutation = useMutation({
     mutationFn: () =>
@@ -116,7 +116,13 @@ export default function OnboardEnvironmentModal({
   }
 
   const renderFooter = () => {
-    if (!targetEnv || preflightQuery.isLoading || preflightQuery.isError || !preflight) {
+    if (
+      !targetEnv ||
+      preflightQuery.isLoading ||
+      preflightQuery.isFetching ||
+      preflightQuery.isError ||
+      !preflight
+    ) {
       return [
         <Button key="close" onClick={handleClose}>
           关闭
@@ -184,7 +190,7 @@ export default function OnboardEnvironmentModal({
       maskClosable={!bindMutation.isPending}
       closable={!bindMutation.isPending}
     >
-      {preflightQuery.isLoading ? (
+      {preflightQuery.isLoading || preflightQuery.isFetching ? (
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
           <Typography.Text type="secondary">
             正在检测目标集群是否存在存量同名负载，并读取可用命名空间...

@@ -228,4 +228,50 @@ describe('S4：统一审批中心纳入 DAG 流水线审批节点', () => {
     )
     expect(rejectNodeApproval).not.toHaveBeenCalled()
   })
+
+  it('部署审批接口失败且流水线审批有数据时仍展示部署错误横幅，且取消审批弹窗不关闭详情抽屉', async () => {
+    const pipelineItem = {
+      id: 'pa-2',
+      run_id: 'run-10',
+      node_run_id: 'nr-4',
+      attempt: 1,
+      status: 'pending' as const,
+      approvers: ['admin'],
+      approved_by: null,
+      rejected_by: null,
+      comment: null,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      application_id: 'app-2',
+      application_name: 'billing-api',
+      node_name: 'prod-gate',
+      triggered_by: 'alice',
+      run_status: 'running' as const,
+    }
+    vi.mocked(listDeployments).mockRejectedValue(new Error('deploy api down'))
+    vi.mocked(listPipelineApprovals).mockResolvedValue({
+      items: [pipelineItem],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    })
+    useAuthStore.getState().setAuth({ id: 'u1', username: 'admin', email: 'a@b.c', role: 'admin' })
+    useAuthStore.getState().setPermissions(['deployments:view', 'approvals:view', 'approvals:approve', 'approvals:reject'])
+
+    renderPage()
+    expect(await screen.findByText('billing-api')).toBeInTheDocument()
+    expect(await screen.findByText(/部署审批列表加载失败/)).toBeInTheDocument()
+
+    // 打开流水线审批详情抽屉 → 点拒绝 → 取消弹窗，抽屉应保持打开
+    fireEvent.click(screen.getByText('billing-api'))
+    const drawerTitle = await screen.findByText(/流水线审批 · billing-api/)
+    expect(drawerTitle).toBeInTheDocument()
+    const drawer = drawerTitle.closest('.ant-drawer-content') as HTMLElement
+    fireEvent.click(within(drawer).getByRole('button', { name: /拒\s*绝/ }))
+    const modalTitle = await screen.findByText('拒绝流水线节点')
+    const modal = modalTitle.closest('.ant-modal-content') as HTMLElement
+    fireEvent.click(within(modal).getByRole('button', { name: /取\s*消/ }))
+    expect(screen.getByText(/流水线审批 · billing-api/)).toBeInTheDocument()
+  })
 })

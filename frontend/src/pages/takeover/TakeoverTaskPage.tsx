@@ -204,6 +204,7 @@ export default function TakeoverTaskPage() {
 
   const [retryModalOpen, setRetryModalOpen] = useState(false)
   const [retryOverwrite, setRetryOverwrite] = useState(false)
+  const retrySelectedCount = retryableFailed + (retryOverwrite ? conflictSkipped : 0)
 
   const columns: ColumnsType<TakeoverTaskItem> = [
     {
@@ -410,7 +411,7 @@ export default function TakeoverTaskPage() {
                 loading={retryMutation.isPending}
                 disabled={retryableCount === 0 || !!error || isFetching}
                 onClick={() => {
-                  setRetryOverwrite(false)
+                  setRetryOverwrite(retryableFailed === 0 && conflictSkipped > 0)
                   setRetryModalOpen(true)
                 }}
               >
@@ -495,11 +496,12 @@ export default function TakeoverTaskPage() {
       </Modal>
 
       <Modal
-        title={`重试 ${retryableFailed + (retryOverwrite ? conflictSkipped : 0)} 个失败/冲突应用？`}
+        title={`重试 ${retrySelectedCount} 个失败/冲突应用？`}
         open={retryModalOpen}
         okText="重试"
         cancelText="取消"
         confirmLoading={retryMutation.isPending}
+        okButtonProps={{ disabled: retrySelectedCount === 0 }}
         onOk={() =>
           retryMutation
             .mutateAsync({ includeOverwriteSkipped: retryOverwrite })
@@ -637,8 +639,8 @@ export default function TakeoverTaskPage() {
                   columns[4],
                   columns[1],
                   columns[6],
-                  columns[7],
                   columns[5],
+                  columns[7],
                 ]}
                 tableLayout="fixed"
                 scroll={{ x: 960 }}

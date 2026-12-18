@@ -5,9 +5,11 @@ import { Alert, Button, Collapse, Form, Input, InputNumber, Select, Spin, Switch
 import { buildNotifyScript, metaOfNode } from '../dagMeta'
 import { testNotifyWebhook, testSSHConnection } from '../../../api/pipelines'
 import { listUsers } from '../../../api/users'
-import { listBaseImageOptions, listBuildCredentialOptions } from '../../../api/settings'
+import { listBaseImageOptions, listBuildCredentialOptions, listRoles } from '../../../api/settings'
 import { listEnvironments } from '../../../api/environments'
 import { extractErrorMessage } from '../../../api/client'
+import { PERM, hasPerm } from '../../../auth/permissions'
+import { useAuthStore } from '../../../stores/authStore'
 import GitRefSelect from './GitRefSelect'
 import { nodeConfigErrors, sshFieldErrors } from './nodeValidation'
 import type { Stage } from './stageModel'
@@ -53,13 +55,30 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
   useEffect(() => {
     setNameDraft(selected?.data.nodeName ?? '')
   }, [selected?.data.nodeName])
-  // 审批人候选：平台用户搜索选择（能编辑流水线的角色均有 users:view 权限）
+  const user = useAuthStore((s) => s.user)
+  const permissions = useAuthStore((s) => s.permissions)
+  const canListUsers = !user || hasPerm(user, permissions, PERM.UsersView)
+  const canListRoles = !user || hasPerm(user, permissions, PERM.SettingsView)
+  // 审批人候选：平台用户与角色搜索选择，缺权限时仍可通过 tags 模式手输用户名或角色名
   const usersQuery = useQuery({
     queryKey: ['users'],
     queryFn: () => listUsers(),
-    enabled: selected?.data.nodeType === 'approval',
+    enabled: selected?.data.nodeType === 'approval' && canListUsers,
     retry: false,
   })
+  const rolesQuery = useQuery({
+    queryKey: ['roles'],
+    queryFn: listRoles,
+    enabled: selected?.data.nodeType === 'approval' && canListRoles,
+    retry: false,
+  })
+  const roleOptions =
+    rolesQuery.data && rolesQuery.data.length > 0
+      ? rolesQuery.data.map((r) => ({
+          value: r.name,
+          label: r.is_system ? r.name : `${r.name}（自定义）`,
+        }))
+      : APPROVER_ROLE_OPTIONS.map((r) => ({ value: r, label: r }))
   // buildkit 基础镜像候选：系统设置 → 基础镜像库（与流水线级配置同源）
   const baseImagesQuery = useQuery({
     queryKey: ['base-image-options'],
@@ -275,26 +294,33 @@ export default function PropertiesPanel({ selected, onChange, stages, stageId, o
             <Form.Item label="审批人（用户或角色）" required style={{ marginBottom: 10 }}>
               <Select
                 data-testid="prop-approval-approvers"
-                mode="multiple"
+                mode="tags"
                 showSearch
                 allowClear
+                tokenSeparators={[',']}
                 optionFilterProp="label"
-                placeholder="搜索并选择平台用户或角色"
-                loading={usersQuery.isLoading}
-                notFoundContent={usersQuery.isLoading ? <Spin size="small" /> : '无匹配用户'}
+                placeholder="搜索选择或直接输入用户名 / 角色名"
+                loading={usersQuery.isLoading || rolesQuery.isLoading}
+                notFoundContent={
+                  usersQuery.isLoading || rolesQuery.isLoading ? <Spin size="small" /> : '输入用户名或角色名后回车添加'
+                }
                 options={[
-                  {
-                    label: '用户',
-                    title: '用户',
-                    options: (usersQuery.data ?? []).map((u) => ({
-                      value: u.username,
-                      label: `${u.username}（${u.role}）`,
-                    })),
-                  },
+                  ...(canListUsers
+                    ? [
+                        {
+                          label: '用户',
+                          title: '用户',
+                          options: (usersQuery.data ?? []).map((u) => ({
+                            value: u.username,
+                            label: `${u.username}（${u.role}）`,
+                          })),
+                        },
+                      ]
+                    : []),
                   {
                     label: '角色',
                     title: '角色',
-                    options: APPROVER_ROLE_OPTIONS.map((r) => ({ value: r, label: r })),
+                    options: roleOptions,
                   },
                 ]}
                 value={str('approvers').split(',').map((s) => s.trim()).filter(Boolean)}

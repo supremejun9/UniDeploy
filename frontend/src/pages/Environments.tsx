@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ApiOutlined,
@@ -14,6 +15,7 @@ import {
 import { Alert, Button, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { deleteEnvironment, listEnvironments, testEnvironmentConnection } from '../api/environments'
+import { invalidateEnvironments } from '../api/queryKeys'
 import { extractErrorMessage } from '../api/client'
 import { getDashboardEnvironments } from '../api/dashboard'
 import { PERM, hasPerm } from '../auth/permissions'
@@ -50,6 +52,7 @@ function deleteDescription(env: Environment): string {
 
 export default function EnvironmentsPage() {
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const user = useAuthStore((s) => s.user)
   const storedPermissions = useAuthStore((s) => s.permissions)
   const [activeFilter, setActiveFilter] = useState<boolean | undefined>(undefined)
@@ -57,6 +60,7 @@ export default function EnvironmentsPage() {
   const [editingEnv, setEditingEnv] = useState<Environment | null>(null)
   const [connStates, setConnStates] = useState<Record<string, ConnState>>({})
   const [testingId, setTestingId] = useState<string | null>(null)
+  const [highlightId, setHighlightId] = useState<string | null>(null)
   const canManage = hasPerm(user, storedPermissions, PERM.EnvironmentsManage)
 
   const { data, isFetching, isError, error, refetch } = useQuery({
@@ -64,6 +68,27 @@ export default function EnvironmentsPage() {
     queryFn: () =>
       listEnvironments(activeFilter === undefined ? undefined : { is_active: activeFilter }),
   })
+
+  useEffect(() => {
+    const param = searchParams.get('highlight')
+    if (!param) return
+    setHighlightId(param)
+    const next = new URLSearchParams(searchParams)
+    next.delete('highlight')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
+  useEffect(() => {
+    if (!highlightId || !data?.some((e) => e.id === highlightId)) return
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(highlightId)
+        : highlightId.replace(/"/g, '\\"')
+    const row = document.querySelector<HTMLElement>(`tr[data-row-key="${escaped}"]`)
+    row?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+    const timer = window.setTimeout(() => setHighlightId(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [highlightId, data])
 
   // 连通状态主动检测：复用仪表盘环境健康的 cluster_status（后端探活结果），
   // 120s 轮询兜底；手动「测试连通」的细粒度结果优先展示
@@ -79,7 +104,7 @@ export default function EnvironmentsPage() {
     mutationFn: deleteEnvironment,
     onSuccess: async () => {
       message.success('环境已删除（软删除，历史数据保留）')
-      await queryClient.invalidateQueries({ queryKey: ['environments'] })
+      await invalidateEnvironments(queryClient)
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -299,7 +324,10 @@ export default function EnvironmentsPage() {
               title="确认删除该环境？"
               description={deleteDescription(record)}
               okText="删除"
-              okButtonProps={{ danger: true, loading: deleteMutation.isPending }}
+              okButtonProps={{
+                danger: true,
+                loading: deleteMutation.isPending && deleteMutation.variables === record.id,
+              }}
               onConfirm={() => deleteMutation.mutateAsync(record.id).catch(() => undefined)}
             >
               <Tooltip title="删除">
@@ -308,7 +336,7 @@ export default function EnvironmentsPage() {
                   size="small"
                   icon={<DeleteOutlined />}
                   aria-label="删除"
-                  loading={deleteMutation.isPending}
+                  loading={deleteMutation.isPending && deleteMutation.variables === record.id}
                 />
               </Tooltip>
             </Popconfirm>
@@ -377,6 +405,7 @@ export default function EnvironmentsPage() {
           loading={isFetching}
           pagination={false}
           scroll={{ x: 960 }}
+          rowClassName={(record) => (record.id === highlightId ? 'deployment-row-highlight' : '')}
           locale={{
             emptyText: isError ? (
               <EmptyState description="环境列表加载失败，请稍后重试" />
@@ -396,7 +425,7 @@ export default function EnvironmentsPage() {
         onClose={() => setCreateOpen(false)}
         onSuccess={async () => {
           setCreateOpen(false)
-          await queryClient.invalidateQueries({ queryKey: ['environments'] })
+          await invalidateEnvironments(queryClient)
         }}
       />
       <EditEnvironmentModal
@@ -404,7 +433,7 @@ export default function EnvironmentsPage() {
         onClose={() => setEditingEnv(null)}
         onSuccess={async () => {
           setEditingEnv(null)
-          await queryClient.invalidateQueries({ queryKey: ['environments'] })
+          await invalidateEnvironments(queryClient)
         }}
       />
     </div>

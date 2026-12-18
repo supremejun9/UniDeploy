@@ -54,6 +54,13 @@ export default function ApplicationDetailPage() {
   const [extraEnvIds, setExtraEnvIds] = useState<string[]>([])
   // 环境接入弹窗目标环境：先做集群同名存量负载探测，再决定初始化接入或引导走接管工作台
   const [onboardTargetEnv, setOnboardTargetEnv] = useState<Environment | null>(null)
+  // 跨应用跳转（/applications/:id1 → :id2）时重置应用局部状态，避免上一个应用的草稿标记或预接入环境串味
+  useEffect(() => {
+    setExtraEnvIds([])
+    setDeployDraftDirty(false)
+    setBuildDraftDirty(false)
+    setOnboardTargetEnv(null)
+  }, [id])
   // tab 进 URL（spec 4.4）：默认 tab 不占参数，URL 保持干净；环境进 ?env=（仅非默认环境时写入）
   const [searchParams, setSearchParams] = useSearchParams()
   // 非法 ?tab= 值兜底回默认页，避免 Tabs 无选中项主区空白

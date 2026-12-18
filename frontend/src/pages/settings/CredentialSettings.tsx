@@ -26,6 +26,7 @@ import {
   updateCredential,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { invalidateCredentials } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import type { CredentialType, RegistryCredential } from '../../types/setting'
 
@@ -78,7 +79,7 @@ export default function CredentialSettingsPage() {
     }
   }, [editing, form, modalOpen])
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['credentials'] })
+  const invalidate = () => invalidateCredentials(queryClient)
 
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],

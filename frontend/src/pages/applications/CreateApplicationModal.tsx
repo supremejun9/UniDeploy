@@ -88,18 +88,20 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const credentialsQuery = useQuery({
     queryKey: ['credential-options'],
     queryFn: listCredentialOptions,
+    enabled: open,
     retry: false,
   })
   const projectsQuery = useQuery({
     queryKey: ['credential-projects', credentialId],
     queryFn: () => listCredentialProjects(credentialId!),
-    enabled: matchedType && !!credentialId,
+    enabled: open && matchedType && !!credentialId,
     retry: false,
   })
   // 与 DockerfileSourceFields 共用缓存：确认页需要模板名称
   const templatesQuery = useQuery({
     queryKey: ['build-template-options'],
     queryFn: listBuildTemplateOptions,
+    enabled: open,
     retry: false,
   })
 

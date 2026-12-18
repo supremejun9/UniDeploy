@@ -45,11 +45,11 @@ interface CommandItem {
 
 const PAGE_ITEMS: CommandItem[] = [
   { key: 'nav-dashboard', group: '页面', icon: <DashboardOutlined />, label: '仪表盘', path: '/dashboard', permAny: [PERM.DeploymentsView] },
-  { key: 'nav-apps', group: '页面', icon: <AppstoreOutlined />, label: '应用管理', path: '/applications' },
-  { key: 'nav-deploy', group: '页面', icon: <RocketOutlined />, label: '部署控制台', path: '/deployments' },
-  { key: 'nav-records', group: '页面', icon: <HistoryOutlined />, label: '发布记录', path: '/records' },
+  { key: 'nav-apps', group: '页面', icon: <AppstoreOutlined />, label: '应用管理', path: '/applications', permAny: [PERM.ApplicationsView] },
+  { key: 'nav-deploy', group: '页面', icon: <RocketOutlined />, label: '部署控制台', path: '/deployments', permAny: [PERM.DeploymentsView] },
+  { key: 'nav-records', group: '页面', icon: <HistoryOutlined />, label: '发布记录', path: '/records', permAny: [PERM.PipelinesView, PERM.DeploymentsView] },
   { key: 'nav-approvals', group: '页面', icon: <AuditOutlined />, label: '待审批', path: '/deployments/pending-approvals', permAny: [PERM.ApprovalsView] },
-  { key: 'nav-artifacts', group: '页面', icon: <FileZipOutlined />, label: '制品管理', path: '/artifacts' },
+  { key: 'nav-artifacts', group: '页面', icon: <FileZipOutlined />, label: '制品管理', path: '/artifacts', permAny: [PERM.ArtifactsView] },
   { key: 'nav-takeover', group: '页面', icon: <ImportOutlined />, label: '接管工作台', path: '/takeover', permAny: [PERM.DeploymentsCreate] },
   { key: 'nav-envs', group: '页面', icon: <CloudServerOutlined />, label: '环境管理', path: '/environments', permAny: [PERM.EnvironmentsView] },
   {
@@ -95,15 +95,18 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const inputRef = useRef<InputRef>(null)
   const activeRef = useRef<HTMLDivElement>(null)
 
+  const canViewApps = hasPerm(user, permissions, PERM.ApplicationsView)
+  const canViewEnvs = hasPerm(user, permissions, PERM.EnvironmentsView)
+
   const apps = useQuery({
     queryKey: ['palette-applications'],
     queryFn: listApplicationOptions,
-    enabled: open,
+    enabled: open && canViewApps,
   })
   const envs = useQuery({
     queryKey: ['palette-environments'],
     queryFn: () => listEnvironments(),
-    enabled: open,
+    enabled: open && canViewEnvs,
   })
 
   const items = useMemo<CommandItem[]>(() => {
@@ -113,28 +116,43 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
         (it.key !== 'nav-artifacts' || features.artifacts_enabled) &&
         (!it.permAny || it.permAny.some((p) => hasPerm(ctx.user, ctx.permissions, p))),
     )
-    const appItems: CommandItem[] = (apps.data ?? []).map((a) => ({
-      key: `app-${a.id}`,
-      group: '应用',
-      icon: <AppstoreOutlined />,
-      label: a.name,
-      path: `/applications/${a.id}`,
-    }))
-    const envItems: CommandItem[] = (envs.data ?? []).map((e) => ({
-      key: `env-${e.id}`,
-      group: '环境',
-      icon: <EnvironmentOutlined />,
-      label: e.name,
-      path: `/environments?highlight=${e.id}`,
-    }))
+    const appItems: CommandItem[] = canViewApps
+      ? (apps.data ?? []).map((a) => ({
+          key: `app-${a.id}`,
+          group: '应用',
+          icon: <AppstoreOutlined />,
+          label: a.name,
+          path: `/applications/${a.id}`,
+        }))
+      : []
+    const envItems: CommandItem[] = canViewEnvs
+      ? (envs.data ?? []).map((e) => ({
+          key: `env-${e.id}`,
+          group: '环境',
+          icon: <EnvironmentOutlined />,
+          label: e.name,
+          path: `/environments?highlight=${e.id}`,
+        }))
+      : []
     return [...visiblePages, ...appItems, ...envItems]
-  }, [user, permissions, features.artifacts_enabled, apps.data, envs.data])
+  }, [user, permissions, features.artifacts_enabled, canViewApps, canViewEnvs, apps.data, envs.data])
 
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
     if (!kw) return items
     return items.filter((it) => it.label.toLowerCase().includes(kw))
   }, [items, keyword])
+
+  // 分组渲染与键盘上下选择共享同一有序序列（动作 → 页面 → 应用 → 环境 → 设置）
+  const groups = useMemo(
+    () =>
+      GROUP_ORDER.map((g) => ({
+        group: g,
+        list: filtered.filter((it) => it.group === g),
+      })).filter((g) => g.list.length > 0),
+    [filtered],
+  )
+  const orderedFiltered = useMemo(() => groups.flatMap((g) => g.list), [groups])
 
   // 关键词变化后高亮复位；面板重开时清关键词
   useEffect(() => setActive(0), [keyword])
@@ -146,7 +164,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   }, [open])
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: 'nearest' })
-  }, [active, filtered.length])
+  }, [active, orderedFiltered.length])
 
   const run = (item: CommandItem | undefined) => {
     if (!item) return
@@ -157,20 +175,17 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setActive((i) => (filtered.length ? (i + 1) % filtered.length : 0))
+      setActive((i) => (orderedFiltered.length ? (i + 1) % orderedFiltered.length : 0))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setActive((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0))
+      setActive((i) =>
+        orderedFiltered.length ? (i - 1 + orderedFiltered.length) % orderedFiltered.length : 0,
+      )
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      run(filtered[active])
+      run(orderedFiltered[active])
     }
   }
-
-  // 分组渲染：保持 动作 → 页面 → 应用 → 环境 → 设置 顺序，组内为过滤后子集
-  const groups = GROUP_ORDER.map((g) => ({ group: g, list: filtered.filter((it) => it.group === g) })).filter(
-    (g) => g.list.length > 0,
-  )
 
   return (
     <Modal
@@ -207,7 +222,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
               {group}
             </div>
             {list.map((item) => {
-              const idx = filtered.indexOf(item)
+              const idx = orderedFiltered.indexOf(item)
               const isActive = idx === active
               return (
                 <div

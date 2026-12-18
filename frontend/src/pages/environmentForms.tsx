@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Divider, Form, Input, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd'
@@ -89,8 +90,20 @@ function ApprovalChainFields() {
       required
       extra="按顺序逐级审批：any 模式一人通过即进下一步，all 模式全员通过才进下一步；任一步拒绝即整体终止"
     >
-      <Form.List name="approval_steps_config">
-        {(fields, { add, remove, move }) => (
+      <Form.List
+        name="approval_steps_config"
+        rules={[
+          {
+            validator: async (_, steps) => {
+              if (form.getFieldValue('approval_mode') !== 'chain') return
+              if (!Array.isArray(steps) || steps.length < 1) {
+                throw new Error('多级审批链至少需要 1 个审批步骤')
+              }
+            },
+          },
+        ]}
+      >
+        {(fields, { add, remove, move }, { errors }) => (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {fields.map((field, index) => (
               <Space.Compact
@@ -166,6 +179,7 @@ function ApprovalChainFields() {
                 </Button>
               </Space.Compact>
             ))}
+            <Form.ErrorList errors={errors} />
             <Button
               type="dashed"
               icon={<PlusOutlined />}
@@ -300,6 +314,10 @@ export function CreateEnvironmentModal({
   const [form] = Form.useForm<CreateEnvironmentFormValues>()
   const requireApproval = Form.useWatch('require_approval', form) ?? false
 
+  useEffect(() => {
+    form.resetFields()
+  }, [open, form])
+
   const createMutation = useMutation({
     mutationFn: (values: CreateEnvironmentFormValues) =>
       createEnvironment({
@@ -318,10 +336,7 @@ export function CreateEnvironmentModal({
       title="新建环境"
       open={open}
       onCancel={onClose}
-      onOk={async () => {
-        const values = await form.validateFields()
-        createMutation.mutate(values)
-      }}
+      onOk={() => form.submit()}
       confirmLoading={createMutation.isPending}
       okText="创建"
       cancelText="取消"
@@ -330,6 +345,7 @@ export function CreateEnvironmentModal({
     >
       <Form
         form={form}
+        preserve={false}
         layout="vertical"
         autoComplete="off"
         initialValues={{
@@ -338,14 +354,19 @@ export function CreateEnvironmentModal({
           require_approval: false,
           rollback_require_approval: false,
           default_approvers: [],
+          approval_mode: 'single',
+          approval_steps_config: [],
         }}
+        onFinish={(values) => createMutation.mutate(values)}
         onValuesChange={(changed: Partial<CreateEnvironmentFormValues>) => {
           // 名称含 prod 时预填生产开关；用户手动拨过开关后不再覆盖
           if (changed.name !== undefined && !form.isFieldTouched('is_production')) {
             form.setFieldValue('is_production', changed.name.toLowerCase().includes('prod'))
           }
         }}
-        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
+        onFinishFailed={({ errorFields }) => {
+          if (errorFields[0]) form.scrollToField(errorFields[0].name)
+        }}
       >
         <Divider plain orientation="left">
           集群连接
@@ -427,6 +448,19 @@ interface EditEnvironmentFormValues extends ApprovalFormValues {
   is_production: boolean
 }
 
+function envToFormValues(env: Environment): EditEnvironmentFormValues {
+  return {
+    name: env.name,
+    k8s_cluster_url: env.k8s_cluster_url,
+    kubeconfig: undefined,
+    argocd_url: env.argocd_url,
+    argocd_token: undefined,
+    is_active: env.is_active,
+    is_production: env.is_production,
+    ...approvalFormDefaults(env),
+  }
+}
+
 export function EditEnvironmentModal({
   env,
   onClose,
@@ -438,6 +472,13 @@ export function EditEnvironmentModal({
 }) {
   const [form] = Form.useForm<EditEnvironmentFormValues>()
   const requireApproval = Form.useWatch('require_approval', form) ?? false
+
+  useEffect(() => {
+    form.resetFields()
+    if (env) {
+      form.setFieldsValue(envToFormValues(env))
+    }
+  }, [env, form])
 
   const updateMutation = useMutation({
     mutationFn: (values: EditEnvironmentFormValues) =>
@@ -466,10 +507,7 @@ export function EditEnvironmentModal({
       title={`编辑环境 - ${env?.name ?? ''}`}
       open={!!env}
       onCancel={onClose}
-      onOk={async () => {
-        const values = await form.validateFields()
-        updateMutation.mutate(values)
-      }}
+      onOk={() => form.submit()}
       confirmLoading={updateMutation.isPending}
       okText="保存"
       cancelText="取消"
@@ -478,21 +516,14 @@ export function EditEnvironmentModal({
     >
       <Form
         form={form}
+        preserve={false}
         layout="vertical"
         autoComplete="off"
-        initialValues={
-          env
-            ? {
-                name: env.name,
-                k8s_cluster_url: env.k8s_cluster_url,
-                argocd_url: env.argocd_url,
-                is_active: env.is_active,
-                is_production: env.is_production,
-                ...approvalFormDefaults(env),
-              }
-            : undefined
-        }
-        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
+        initialValues={env ? envToFormValues(env) : undefined}
+        onFinish={(values) => updateMutation.mutate(values)}
+        onFinishFailed={({ errorFields }) => {
+          if (errorFields[0]) form.scrollToField(errorFields[0].name)
+        }}
       >
         <Divider plain orientation="left">
           集群连接

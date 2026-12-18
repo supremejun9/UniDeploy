@@ -83,16 +83,17 @@ export default function DetailHeader({
   const locations = app.deployment_locations ?? []
   // 当前环境的绑定优先：跨环境场景下避免毕业环境展示接管环境的分支/命名空间
   const binding = resolveEnvironmentBinding(app, environmentId)
-  // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境
+  // 环境胶囊：展示全部部署环境，并凸显当前选中环境；仅绑定无位置时回退绑定环境（优先查环境字典名称，避免裸露 UUID）
+  const envNames = new Map((environments ?? []).map((e) => [e.id, e.name]))
   const envPills = (() => {
     const map = new Map<string, string>()
     for (const l of locations) {
       if (l.environment_id && !map.has(l.environment_id)) {
-        map.set(l.environment_id, l.environment_name || l.environment_id)
+        map.set(l.environment_id, l.environment_name || envNames.get(l.environment_id) || l.environment_id)
       }
     }
     if (binding?.environment_id && !map.has(binding.environment_id)) {
-      map.set(binding.environment_id, binding.environment_id)
+      map.set(binding.environment_id, envNames.get(binding.environment_id) || binding.environment_id)
     }
     return [...map].map(([id, name]) => ({ id, name, active: id === environmentId }))
   })()
@@ -159,7 +160,8 @@ export default function DetailHeader({
     members.data?.some((member) => member.user_id === user?.id && member.role === 'owner'))
   // 跨环境毕业：已有毕业绑定时，默认「转正保留」（登记本环境绑定，不丢其他环境）；
   // 可显式选择「解除离开」（旧行为，仅清 takeover 不登记新绑定）
-  const crossEnvGraduation = isTakeoverRegistered && !!app.gitops
+  const crossEnvGraduation =
+    isTakeoverRegistered && (!!app.gitops || (app.gitops_bindings?.length ?? 0) > 0)
   const [graduateOpen, setGraduateOpen] = useState(false)
   const [graduateUnbindOnly, setGraduateUnbindOnly] = useState(false)
   const [unbindAcknowledged, setUnbindAcknowledged] = useState(false)

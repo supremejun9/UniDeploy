@@ -294,4 +294,33 @@ describe('毕业状态展示', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(screen.getByText('已毕业')).toBeInTheDocument()
   })
+
+  it('仅存在冲突跳过项时重试弹窗默认勾选覆盖且取消勾选后禁用确认按钮，且操作列位于错误列之后', async () => {
+    const d = detail({
+      taskStatus: 'success',
+      itemStatus: 'skipped',
+      error: '模板文件已存在且内容不同: values.yaml',
+    })
+    vi.mocked(getTakeoverTask).mockResolvedValue(d)
+    renderPage()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    // 验证表头列顺序：错误 / 原因 在 操作 之前
+    const headers = screen.getAllByRole('columnheader').map((th) => th.textContent?.trim())
+    expect(headers.indexOf('错误 / 原因')).toBeGreaterThan(-1)
+    expect(headers.indexOf('操作')).toBe(headers.length - 1)
+    expect(headers.indexOf('错误 / 原因')).toBeLessThan(headers.indexOf('操作'))
+
+    fireEvent.click(screen.getByRole('button', { name: /重试失败应用/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('重试 1 个失败/冲突应用？')).toBeInTheDocument()
+    const overwriteCb = dialog.getByRole('checkbox')
+    expect(overwriteCb).toBeChecked()
+    const okBtn = dialog.getByRole('button', { name: /重\s*试/ })
+    expect(okBtn).not.toBeDisabled()
+
+    fireEvent.click(overwriteCb)
+    expect(dialog.getByText('重试 0 个失败/冲突应用？')).toBeInTheDocument()
+    expect(okBtn).toBeDisabled()
+  })
 })

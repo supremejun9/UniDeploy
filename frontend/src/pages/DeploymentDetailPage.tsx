@@ -20,7 +20,7 @@ export default function DeploymentDetailPage() {
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
   const { handleRetry, openRollback, retryingId, modals } = useDeploymentActions()
   // 与详情面板共用 queryKey，数据只请求一次
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ['deployment-status', id],
     queryFn: () => getDeploymentStatus(id!),
     enabled: !!id,
@@ -38,7 +38,9 @@ export default function DeploymentDetailPage() {
       ]
         .filter(Boolean)
         .join(' · ')
-    : '加载部署记录…'
+    : isError
+      ? '部署记录加载失败'
+      : '加载部署记录…'
   return (
     <div>
       <PageHeader

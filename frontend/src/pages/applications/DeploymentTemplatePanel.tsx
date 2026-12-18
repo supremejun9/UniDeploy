@@ -70,6 +70,8 @@ export default function DeploymentTemplatePanel({
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
+  // 面板卸载（切环境/tab）时清除父级脏标记，避免残留误提示
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       if (dirty) {

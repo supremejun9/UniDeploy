@@ -25,6 +25,7 @@ import {
   updateBaseImage,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
+import { invalidateBaseImages } from '../../api/queryKeys'
 import EmptyState from '../../components/EmptyState'
 import type { BaseImage } from '../../types/setting'
 
@@ -57,7 +58,7 @@ export default function BaseImageSettingsPage() {
     }
   }, [editing, form, modalOpen])
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['base-images'] })
+  const invalidate = () => invalidateBaseImages(queryClient)
 
   const saveMutation = useMutation({
     mutationKey: ['settings-save'],

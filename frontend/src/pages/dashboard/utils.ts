@@ -2,6 +2,7 @@
 import type { PillTone } from '../../components/ui/StatusPill'
 import type { EnvironmentHealth, FailureReasonsResult } from '../../types/dashboard'
 import type { DeploymentRecord } from '../../types/deployment'
+import type { PipelineApprovalItem } from '../../types/pipeline'
 
 /** 审批 SLA：超时计入队列紧急项 */
 export const APPROVAL_SLA_MS = 4 * 3600_000
@@ -42,28 +43,48 @@ export function buildQueue(
   drift?: { total_apps: number; drift_apps: number; items: { environment: string }[] },
   pendingList?: { total: number; items: DeploymentRecord[] },
   canViewApprovals?: boolean,
+  pendingPipelineApprovals?: { total: number; items: PipelineApprovalItem[] },
 ): QueueItem[] {
   const items: QueueItem[] = []
 
-  if (canViewApprovals && pendingList && pendingList.total > 0) {
-    const earliest = [...pendingList.items].sort(
+  const deployTotal = pendingList?.total ?? 0
+  const pipelineTotal = pendingPipelineApprovals?.total ?? 0
+  const totalApprovals = deployTotal + pipelineTotal
+  if (canViewApprovals && totalApprovals > 0) {
+    const candidates = [
+      ...(pendingList?.items ?? []).map((d) => ({
+        created_at: d.created_at,
+        label: d.application?.name ?? '',
+      })),
+      ...(pendingPipelineApprovals?.items ?? []).map((p) => ({
+        created_at: p.created_at,
+        label: p.application_name || p.node_name || '',
+      })),
+    ]
+    const earliest = candidates.sort(
       (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
     )[0]
     let sub = '等待人工裁决'
     if (earliest) {
       const remainingMs = new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now()
       if (remainingMs <= 0) {
-        sub = `${earliest.application?.name ?? ''} · 已超 SLA`
+        sub = `${earliest.label} · 已超 SLA`
       } else {
         const mins = Math.floor(remainingMs / 60000)
-        sub = `${earliest.application?.name ?? ''} · 最早剩余 ${mins >= 60 ? `${Math.floor(mins / 60)}h` : ''}${mins % 60}m`
+        sub = `${earliest.label} · 最早剩余 ${mins >= 60 ? `${Math.floor(mins / 60)}h` : ''}${mins % 60}m`
       }
     }
+    const title =
+      deployTotal > 0 && pipelineTotal > 0
+        ? '待审批部署 / 流水线'
+        : pipelineTotal > 0
+          ? '待审批流水线'
+          : '待审批部署'
     items.push({
       key: 'approvals',
-      title: '待审批部署',
+      title,
       sub,
-      count: pendingList.total,
+      count: totalApprovals,
       hot: !!earliest && new Date(earliest.created_at).getTime() + APPROVAL_SLA_MS - Date.now() < 3600_000,
       to: '/deployments/pending-approvals',
     })

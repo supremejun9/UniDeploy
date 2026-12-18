@@ -1464,13 +1464,13 @@ html[data-density='comfortable'] body {
 .ud-run-lane-node:hover { border-color: var(--ud-primary); }
 
 .ud-run-lane-node.is-failed {
-  border-color: #F5B5B5;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.10);
+  border-color: color-mix(in srgb, var(--ud-error) 50%, var(--ud-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ud-error) 12%, transparent);
 }
 
 .ud-run-lane-node.is-skipped {
   border-style: dashed;
-  background: #FAFBFD;
+  background: var(--ud-bg-faint);
   opacity: 0.68;
 }
 

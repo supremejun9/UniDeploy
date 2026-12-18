@@ -1,10 +1,7 @@
-import { ensureUdChartTheme } from '../../theme/echartsTheme'
 import { Skeleton } from 'antd'
 import EmptyState from '../../components/EmptyState'
 import type { EnvironmentHealth, FailureReasonsResult } from '../../types/dashboard'
 import type { QueueItem } from './utils'
-
-ensureUdChartTheme()
 
 export function QueueExtra({ queue }: { queue: QueueItem[] }) {
   const hot = queue.filter((q) => q.hot).reduce((a, q) => a + q.count, 0)
@@ -19,7 +16,15 @@ export function QueueExtra({ queue }: { queue: QueueItem[] }) {
   )
 }
 
-export function QueueCard({ queue, onNavigate }: { queue: QueueItem[]; onNavigate: (to: string) => void }) {
+export function QueueCard({
+  queue,
+  canViewApprovals,
+  onNavigate,
+}: {
+  queue: QueueItem[]
+  canViewApprovals?: boolean
+  onNavigate: (to: string) => void
+}) {
   if (queue.length === 0) {
     return (
       <div className="ud-queue">
@@ -53,9 +58,11 @@ export function QueueCard({ queue, onNavigate }: { queue: QueueItem[]; onNavigat
       <li className="ud-queue-foot">
         按优先级排序，处理后自动消失
         <span className="ud-queue-foot-sp" />
-        <a className="ud-panel-extra" onClick={() => onNavigate('/deployments/pending-approvals')}>
-          全部处理 →
-        </a>
+        {canViewApprovals && (
+          <a className="ud-panel-extra" onClick={() => onNavigate('/deployments/pending-approvals')}>
+            全部处理 →
+          </a>
+        )}
       </li>
     </ul>
   )
@@ -77,8 +84,11 @@ export function EnvMatrix({
   syncVisible: boolean
 }) {
   if (query.isLoading && !query.data) return <Skeleton active paragraph={{ rows: 4 }} />
+  if (query.isError) {
+    return <EmptyState description="环境状态加载失败，稍后自动重试" />
+  }
   const envs = query.data ?? []
-  if (query.isError || envs.length === 0) {
+  if (envs.length === 0) {
     return <EmptyState description="连接集群环境后此处展示各环境运行态" />
   }
   const driftEnvs = new Set((drift?.items ?? []).map((i) => i.environment))
@@ -89,7 +99,7 @@ export function EnvMatrix({
   }
   const syncText = { sync: '已同步', drift: '待同步', unknown: '未知' } as const
   return (
-    <div className="ud-envmat">
+    <div className={`ud-envmat${syncVisible ? '' : ' is-no-sync'}`}>
       <div className="ud-envmat-head" aria-hidden="true">
         <span>环境</span>
         <span>Pods</span>
@@ -141,8 +151,15 @@ export function EnvMatrix({
 // ============================================================
 export function FailurePanel({ query }: { query: { data?: FailureReasonsResult; isLoading: boolean; isError: boolean } }) {
   if (query.isLoading && !query.data) return <Skeleton active paragraph={{ rows: 4 }} />
+  if (query.isError) {
+    return (
+      <div className="ud-faildist">
+        <EmptyState description="失败原因分布加载失败，稍后自动重试" />
+      </div>
+    )
+  }
   const result = query.data
-  if (query.isError || !result || result.total === 0) {
+  if (!result || result.total === 0) {
     return (
       <div className="ud-faildist">
         <EmptyState description="构建与部署运行平稳" />

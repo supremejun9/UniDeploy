@@ -36,6 +36,7 @@ interface PipelineConfigModalProps {
   buildCredentialError: boolean
   onCancel: () => void
   onSubmit: (values: PipelineFormValues) => void
+  onFinishFailed?: () => void
   /** 「进入编排画布」：先置位跳转标记再走保存提交，成功后由 Panel 跳画布 */
   onEnterCanvas: () => void
 }
@@ -54,6 +55,7 @@ export default function PipelineConfigModal({
   buildCredentialError,
   onCancel,
   onSubmit,
+  onFinishFailed,
   onEnterCanvas,
 }: PipelineConfigModalProps) {
   return (
@@ -73,7 +75,10 @@ export default function PipelineConfigModal({
         layout="vertical"
         initialValues={{ auto_trigger: false }}
         onFinish={onSubmit}
-        onFinishFailed={({ errorFields }) => form.scrollToField(errorFields[0].name)}
+        onFinishFailed={({ errorFields }) => {
+          onFinishFailed?.()
+          if (errorFields[0]) form.scrollToField(errorFields[0].name)
+        }}
       >
         <Form.Item name="provider" label="构建引擎">
           <Radio.Group

@@ -17,6 +17,7 @@ import DagCanvasTools from '../DagCanvasTools'
 import { metaOfNode } from '../dagMeta'
 import { DAG_MIN_ZOOM } from '../useDagViewport'
 import { hexToRgba, slate } from '../../../theme/tokens'
+import { useThemeStore } from '../../../stores/themeStore'
 import { usePlatformFeatures } from '../../../api/features'
 import type { DagFlowNode } from './types'
 
@@ -74,6 +75,8 @@ export default function EditorCanvas({
   fitGraph,
   revealProperties,
 }: EditorCanvasProps) {
+  const resolvedMode = useThemeStore((s) => s.resolvedMode)
+  const isDark = resolvedMode === 'dark'
   return (
     <section className="ud-dag-center" aria-label="编辑依赖画布" hidden={!graphVisible}>
       <div className="ud-dag-panel-head">
@@ -166,13 +169,15 @@ export default function EditorCanvas({
                 position="top-right"
                 pannable
                 zoomable
-                bgColor={hexToRgba(slate[100], 0.85)}
-                maskColor={hexToRgba(slate[200], 0.55)}
+                bgColor={isDark ? hexToRgba(slate[900], 0.88) : hexToRgba(slate[100], 0.85)}
+                maskColor={isDark ? hexToRgba(slate[700], 0.55) : hexToRgba(slate[200], 0.55)}
                 nodeColor={(n) =>
                   n.type === 'dagNode'
                     ? metaOfNode((n.data as DagFlowNode['data']).nodeType, (n.data as DagFlowNode['data']).config)
                         .color
-                    : slate[200]
+                    : isDark
+                      ? slate[700]
+                      : slate[200]
                 }
                 nodeStrokeWidth={2}
               />

@@ -29,7 +29,6 @@ import { Avatar, Button, Drawer, Dropdown, Layout, Menu, Typography } from 'antd
 import type { MenuProps } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { useIsMobile } from '../theme/hooks'
-import { amber } from '../theme/tokens'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import type { ThemeMode } from '../stores/themeStore'
@@ -92,9 +91,15 @@ function buildMenuItems(
   if (can(ctx, PERM.DeploymentsView)) {
     items.push({ key: '/dashboard', icon: <DashboardOutlined />, label: '仪表盘' })
   }
-  items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
-  items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
-  items.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
+  if (can(ctx, PERM.ApplicationsView)) {
+    items.push({ key: '/applications', icon: <AppstoreOutlined />, label: '应用管理' })
+  }
+  if (can(ctx, PERM.DeploymentsView)) {
+    items.push({ key: '/deployments', icon: <RocketOutlined />, label: '部署控制台' })
+  }
+  if (can(ctx, PERM.PipelinesView) || can(ctx, PERM.DeploymentsView)) {
+    items.push({ key: '/records', icon: <HistoryOutlined />, label: '发布记录' })
+  }
   if (can(ctx, PERM.ApprovalsView)) {
     const count = pendingApprovalCount ?? 0
     items.push({
@@ -104,7 +109,7 @@ function buildMenuItems(
       title: '待审批',
       label:
         count > 0 ? (
-          // 原型：琥珀色圆角胶囊角标（w-5 h-5 bg-amber-100 text-amber-700 rounded-full）
+          // 原型：琥珀色圆角胶囊角标（深浅主题自适应）
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <span>待审批</span>
             <span
@@ -118,8 +123,8 @@ function buildMenuItems(
                 justifyContent: 'center',
                 fontSize: 12,
                 fontWeight: 700,
-                background: amber[100],
-                color: amber[700],
+                background: 'color-mix(in srgb, var(--ud-warning) 18%, var(--ud-mix-base))',
+                color: 'var(--ud-warning)',
                 borderRadius: 999,
               }}
             >
@@ -131,7 +136,7 @@ function buildMenuItems(
         ),
     })
   }
-  if (artifactsEnabled) {
+  if (artifactsEnabled && can(ctx, PERM.ArtifactsView)) {
     items.push({ key: '/artifacts', icon: <FileZipOutlined />, label: '制品管理' })
   }
   if (can(ctx, PERM.DeploymentsCreate)) {
@@ -173,8 +178,12 @@ const THEME_MENU_ITEMS: MenuProps['items'] = [
   { key: 'system', icon: <DesktopOutlined />, label: '跟随系统' },
 ]
 
+const isDeploymentDetailPath = (pathname: string) =>
+  /^\/deployments\/(?!pending-approvals(?:\/|$)|history(?:\/|$))[^/]+$/.test(pathname)
+
 // 路由 → 页面标题（Header 左侧展示）；取最长前缀匹配，详情页归入其列表页标题
 function resolveTitle(pathname: string): string {
+  if (isDeploymentDetailPath(pathname)) return '部署详情'
   let best = ''
   for (const key of Object.keys(pageTitles)) {
     if ((pathname === key || pathname.startsWith(`${key}/`)) && key.length > best.length) {
@@ -255,6 +264,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [string, string]> = [
 ]
 
 function routeTitle(pathname: string): string {
+  if (isDeploymentDetailPath(pathname)) return '部署详情'
   return ROUTE_TITLES.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? ''
 }
 
@@ -304,10 +314,12 @@ export default function MainLayout() {
   const detailAppId = /^\/applications\/([^/]+)$/.exec(location.pathname)?.[1]
   // 构建详情页面包屑（B3）：发布记录 / 构建详情，与其它模块「列表 / 详情」结构一致
   const buildDetailId = /^\/builds\/([^/]+)$/.exec(location.pathname)?.[1]
+  const menuCtx: MenuContext = { user, permissions }
+  const canViewApps = can(menuCtx, PERM.ApplicationsView)
   const detailAppQuery = useQuery({
     queryKey: ['application', detailAppId],
     queryFn: () => getApplication(detailAppId!),
-    enabled: !!detailAppId,
+    enabled: !!detailAppId && canViewApps,
     staleTime: 30_000,
   })
   const { data: detailAppData, isLoading: isLoadingDetail } = detailAppQuery
@@ -320,7 +332,6 @@ export default function MainLayout() {
   }, [detailAppId, detailAppData])
 
   // 接管工作台为独立导航入口；preview/tasks 子页经最长前缀归入其选中态
-  const menuCtx: MenuContext = { user, permissions }
   // 待审批全局角标（S4 统一口径）：合并部署待审批 + DAG 流水线审批节点待审批，
   // deployment.* 与 pipeline.* SSE 事件即时失效，60s 轮询兜底。
   const canApprove = can(menuCtx, PERM.ApprovalsView)

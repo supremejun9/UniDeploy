@@ -65,6 +65,13 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
   })
   const viewerRef = useRef<LogViewerHandle>(null)
 
+  // 为当前 pod 派生合法容器名：切 Pod 首帧避免沿用旧 Pod 的容器名触发 400
+  const activeContainer = useMemo(() => {
+    if (!pod) return ''
+    if (container && pod.containers.some((c) => c.name === container)) return container
+    return pod.containers[0]?.name ?? ''
+  }, [pod, container])
+
   useEffect(() => {
     if (pod) {
       setContainer(pod.containers[0]?.name ?? '')
@@ -82,7 +89,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
     const fetchLogs = async () => {
       try {
         const result = await getPodLogs(applicationId, pod.namespace, pod.name, {
-          container: container || undefined,
+          container: activeContainer || undefined,
           environment: pod.environment,
           since: 30,
         })
@@ -97,11 +104,11 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
     }
 
     void fetchLogs()
-    // 兜底 60s 拉取；本应用的部署事件经 SSE 触发立即刷新（无关应用事件不重拉日志）
+    // 兜底 60s 拉取；仅本应用的部署事件经 SSE 触发立即刷新（无关应用/非部署事件不重拉日志）
     const timer = window.setInterval(fetchLogs, 60000)
     const unsubscribe = subscribeEvents((evt) => {
       if (stopped) return
-      if (evt.application_id && evt.application_id !== applicationId) return
+      if (!evt.topic.startsWith('deployment.') || evt.application_id !== applicationId) return
       void fetchLogs()
     })
     return () => {
@@ -109,7 +116,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
       window.clearInterval(timer)
       unsubscribe()
     }
-  }, [pod, container, applicationId, reloadKey])
+  }, [pod, activeContainer, applicationId, reloadKey])
 
   // Kubelet 诊断事件：与日志同频轮询，拉取失败态时驱动红底诊断框
   const { data: events } = useQuery({
@@ -185,7 +192,7 @@ export default function PodLogsModal({ applicationId, pod, onClose }: PodLogsMod
               <Select
                 size="small"
                 style={{ width: 180 }}
-                value={container}
+                value={activeContainer}
                 onChange={setContainer}
                 options={containerOptions}
                 placeholder="选择容器"

@@ -95,6 +95,7 @@ export default function ExpectedVsActualCard({
     const expectedLostText = expectedValuesUnbound ? '未初始化' : '读取失败'
 
     return rows.flatMap((r) => {
+      const rowPrefix = `${r.environment_id}-${r.namespace}`
       const envSuffix = multi ? `（${r.environment_name}）` : ''
       const envPods = pods?.filter((p) => p.environment === r.environment_name) ?? []
       const actualImage = envPods[0]?.containers?.[0]?.image
@@ -105,7 +106,7 @@ export default function ExpectedVsActualCard({
       if (r.not_found) {
         rowsOut.push(
           {
-            key: `${r.environment_id}-replicas`,
+            key: `${rowPrefix}-replicas`,
             item: `副本数${envSuffix}`,
             expected: expectedLost ? expectedLostText : String(expectedReplicas),
             actual: '未部署',
@@ -113,7 +114,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           },
           {
-            key: `${r.environment_id}-image`,
+            key: `${rowPrefix}-image`,
             item: `镜像${envSuffix}`,
             expected: expectedTag ?? '-',
             actual: '-',
@@ -121,7 +122,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           },
           {
-            key: `${r.environment_id}-cpu`,
+            key: `${rowPrefix}-cpu`,
             item: `CPU（requests / limits）${envSuffix}`,
             expected: limitPair(expectedContainer?.cpu_limit),
             actual: '-',
@@ -129,7 +130,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           },
           {
-            key: `${r.environment_id}-memory`,
+            key: `${rowPrefix}-memory`,
             item: `内存（requests / limits）${envSuffix}`,
             expected: limitPair(expectedContainer?.memory_limit),
             actual: '-',
@@ -142,7 +143,7 @@ export default function ExpectedVsActualCard({
 
       if (r.error) {
         const readFailed: CompareRow = {
-          key: `${r.environment_id}-read`,
+          key: `${rowPrefix}-read`,
           item: `集群读取${envSuffix}`,
           expected: '-',
           actual: r.error,
@@ -167,7 +168,7 @@ export default function ExpectedVsActualCard({
       // （desired≠期望）时必须标「不一致」，不能因集群内部自洽而显示一致
       const replicasRow: CompareRow = expectedLost
         ? {
-            key: `${r.environment_id}-replicas`,
+            key: `${rowPrefix}-replicas`,
             item: `副本数${envSuffix}`,
             expected: expectedLostText,
             actual: `${r.ready_replicas} ready`,
@@ -175,7 +176,7 @@ export default function ExpectedVsActualCard({
             bad: false,
           }
         : {
-            key: `${r.environment_id}-replicas`,
+            key: `${rowPrefix}-replicas`,
             item: `副本数${envSuffix}`,
             expected: String(expectedReplicas),
             actual: `${r.ready_replicas} ready`,
@@ -193,7 +194,7 @@ export default function ExpectedVsActualCard({
           }
       rowsOut.push(replicasRow)
       rowsOut.push({
-        key: `${r.environment_id}-image`,
+        key: `${rowPrefix}-image`,
         item: `镜像${envSuffix}`,
         expected: expectedTag ?? '-',
         actual: actualImage ?? '-',
@@ -201,7 +202,7 @@ export default function ExpectedVsActualCard({
         bad: imageStatus === '不一致' || imageStatus === '拉取失败',
       })
       rowsOut.push({
-        key: `${r.environment_id}-cpu`,
+        key: `${rowPrefix}-cpu`,
         item: `CPU（requests / limits）${envSuffix}`,
         expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.cpu_limit),
         actual: limitPair(actualContainer?.cpu_limit),
@@ -218,7 +219,7 @@ export default function ExpectedVsActualCard({
           expectedContainer.cpu_limit !== actualContainer.cpu_limit,
       })
       rowsOut.push({
-        key: `${r.environment_id}-memory`,
+        key: `${rowPrefix}-memory`,
         item: `内存（requests / limits）${envSuffix}`,
         expected: expectedLost ? expectedLostText : limitPair(expectedContainer?.memory_limit),
         actual: limitPair(actualContainer?.memory_limit),

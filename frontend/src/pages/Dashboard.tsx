@@ -1,17 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ensureUdChartTheme } from '../theme/echartsTheme'
-
-import {
-
-
-
-  ReloadOutlined,
-} from '@ant-design/icons'
+import { ReloadOutlined } from '@ant-design/icons'
 import { Button, message } from 'antd'
-
-
 import {
   commitDriftBackfill,
   getDashboardActivity,
@@ -27,50 +18,22 @@ import {
   previewDriftBackfill,
 } from '../api/dashboard'
 import { listDeployments } from '../api/deployments'
+import { listPipelineApprovals } from '../api/pipelines'
 import { extractErrorMessage } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
-
 import { PERM, hasPerm } from '../auth/permissions'
-
 import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
-
-
 import Reveal from '../components/ui/Reveal'
-
-
-
-
-
-
 import type {
- 
- 
- 
- 
- 
- 
   DriftAttributionResult,
   DriftBackfillPreview,
   DriftItem,
- 
- 
- 
- 
- 
- 
 } from '../types/dashboard'
-
-
-ensureUdChartTheme()
 import { DriftAttributionModal, DriftBackfillDrawer, DriftDrawer } from './dashboard/DriftDrawers'
-
 import { DoraInfo, HealthExtra, HealthPanel, PanelTitle, StatLine, TrendCard, TrendLegend } from './dashboard/HealthTrend'
-
 import { DoraCard, HeatExtra, HeatPanel, RecentTable } from './dashboard/HeatDoraRecent'
-
 import { OnboardingGuide } from './dashboard/OnboardingGuide'
-
 import { EnvMatrix, FailurePanel, QueueCard, QueueExtra } from './dashboard/QueueEnvFailure'
 import { buildQueue } from './dashboard/utils'
 
@@ -102,7 +65,7 @@ export default function DashboardPage() {
     ...poll,
   })
   const activityQuery = useQuery({ queryKey: ['dashboard-activity'], queryFn: getDashboardActivity, ...poll })
-  const doraQuery = useQuery({ queryKey: ['dashboard-dora'], queryFn: () => getDashboardDora(30) })
+  const doraQuery = useQuery({ queryKey: ['dashboard-dora'], queryFn: () => getDashboardDora(30), ...poll })
   const failureQuery = useQuery({
     queryKey: ['dashboard-failure-reasons'],
     queryFn: getDashboardFailureReasons,
@@ -132,29 +95,49 @@ export default function DashboardPage() {
     enabled: canViewApprovals,
     ...poll,
   })
+  const pendingPipelineApprovalsQuery = useQuery({
+    queryKey: ['pending-pipeline-approvals-list'],
+    queryFn: () => listPipelineApprovals({ status: 'pending', page: 1, page_size: 20 }),
+    enabled: canViewApprovals,
+    ...poll,
+  })
 
   const [manualRefreshing, setManualRefreshing] = useState(false)
 
   // ---- 漂移治理（一键回填 Git）----
   const [driftDrawerOpen, setDriftDrawerOpen] = useState(false)
+  const [backfillDrawerOpen, setBackfillDrawerOpen] = useState(false)
   const [backfillPreview, setBackfillPreview] = useState<DriftBackfillPreview | null>(null)
   const [backfillLoading, setBackfillLoading] = useState(false)
   const [backfillCommitting, setBackfillCommitting] = useState(false)
+  const backfillReqRef = useRef(0)
   const canBackfill =
     driftEnabled && hasPerm(user, permissions, PERM.ApplicationsEdit) && hasPerm(user, permissions, PERM.DeploymentsCreate)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
   const openBackfillPreview = async (item: DriftItem) => {
+    const reqId = ++backfillReqRef.current
+    setBackfillDrawerOpen(true)
     setBackfillLoading(true)
     setBackfillPreview(null)
     try {
       const data = await previewDriftBackfill({ environment: item.environment, application: item.application })
+      if (backfillReqRef.current !== reqId) return
       setBackfillPreview(data)
     } catch (err) {
+      if (backfillReqRef.current !== reqId) return
       message.error(extractErrorMessage(err))
+      setBackfillDrawerOpen(false)
     } finally {
-      setBackfillLoading(false)
+      if (backfillReqRef.current === reqId) setBackfillLoading(false)
     }
+  }
+
+  const closeBackfillDrawer = () => {
+    backfillReqRef.current += 1
+    setBackfillDrawerOpen(false)
+    setBackfillLoading(false)
+    setBackfillPreview(null)
   }
 
   const commitBackfill = async () => {
@@ -167,9 +150,9 @@ export default function DashboardPage() {
         target_content: backfillPreview.target_content,
       })
       message.success(`已提交回填 commit ${res.commit_id}，ArgoCD 将自动收敛`)
-      setBackfillPreview(null)
+      closeBackfillDrawer()
       setDriftDrawerOpen(false)
-      driftQuery.refetch()
+      if (driftEnabled) void driftQuery.refetch()
     } catch (err) {
       // 含集群再变化护栏（409）：集群或仓库在预览后再次变化，需重新预览
       message.error(extractErrorMessage(err))
@@ -179,25 +162,40 @@ export default function DashboardPage() {
   }
 
   // ---- 漂移归因（谁改的）----
+  const [attributionModalOpen, setAttributionModalOpen] = useState(false)
   const [attribution, setAttribution] = useState<DriftAttributionResult | null>(null)
   const [attributionLoading, setAttributionLoading] = useState(false)
+  const attributionReqRef = useRef(0)
 
   const openDriftAttribution = async (item: DriftItem) => {
+    const reqId = ++attributionReqRef.current
+    setAttributionModalOpen(true)
     setAttributionLoading(true)
     setAttribution(null)
     try {
       const data = await getDriftAttribution({ environment: item.environment, application: item.application })
+      if (attributionReqRef.current !== reqId) return
       setAttribution(data)
     } catch (err) {
+      if (attributionReqRef.current !== reqId) return
       message.error(extractErrorMessage(err))
+      setAttributionModalOpen(false)
     } finally {
-      setAttributionLoading(false)
+      if (attributionReqRef.current === reqId) setAttributionLoading(false)
     }
   }
+
+  const closeAttributionModal = () => {
+    attributionReqRef.current += 1
+    setAttributionModalOpen(false)
+    setAttributionLoading(false)
+    setAttribution(null)
+  }
+
   const refreshAll = async () => {
     setManualRefreshing(true)
     try {
-      await Promise.all([
+      const tasks: Promise<unknown>[] = [
         overviewQuery.refetch(),
         trendsQuery.refetch(),
         healthQuery.refetch(),
@@ -206,16 +204,38 @@ export default function DashboardPage() {
         doraQuery.refetch(),
         failureQuery.refetch(),
         heatmapQuery.refetch(),
-        driftQuery.refetch(),
         runningCountQuery.refetch(),
-        pendingListQuery.refetch(),
-      ])
+      ]
+      if (driftEnabled) tasks.push(driftQuery.refetch())
+      if (canViewApprovals) {
+        tasks.push(pendingListQuery.refetch(), pendingPipelineApprovalsQuery.refetch())
+      }
+      await Promise.all(tasks)
     } finally {
       setManualRefreshing(false)
     }
   }
 
-  const envs = environmentsQuery.data ?? []
+  const envs = useMemo(() => environmentsQuery.data ?? [], [environmentsQuery.data])
+  const queue = useMemo(
+    () =>
+      buildQueue(
+        envs,
+        failureQuery.data,
+        driftQuery.data,
+        pendingListQuery.data,
+        canViewApprovals,
+        pendingPipelineApprovalsQuery.data,
+      ),
+    [
+      envs,
+      failureQuery.data,
+      driftQuery.data,
+      pendingListQuery.data,
+      canViewApprovals,
+      pendingPipelineApprovalsQuery.data,
+    ],
+  )
   const hasQueryError = overviewQuery.isError || environmentsQuery.isError
 
   // 空平台判定：概览与环境均已加载、且尚无任何应用时进入引导态；
@@ -287,10 +307,11 @@ export default function DashboardPage() {
             <Reveal delay={160} className="ud-dash-span4">
               <GlassCard
                 title={<PanelTitle>需要你处理</PanelTitle>}
-                extra={<QueueExtra queue={buildQueue(envs, failureQuery.data, driftQuery.data, pendingListQuery.data, canViewApprovals)} />}
+                extra={<QueueExtra queue={queue} />}
               >
                 <QueueCard
-                  queue={buildQueue(envs, failureQuery.data, driftQuery.data, pendingListQuery.data, canViewApprovals)}
+                  queue={queue}
+                  canViewApprovals={canViewApprovals}
                   onNavigate={(to) => {
                     if (to === 'drift-governance') {
                       setDriftDrawerOpen(true)
@@ -342,7 +363,7 @@ export default function DashboardPage() {
                 }
                 extra={<span className="ud-panel-note">近 30 天</span>}
               >
-                <DoraCard dora={doraQuery.data} overview={overviewQuery.data} />
+                <DoraCard dora={doraQuery.data} overview={overviewQuery.data} isError={doraQuery.isError} />
               </GlassCard>
             </Reveal>
             <Reveal delay={360} className="ud-dash-span12">
@@ -372,18 +393,20 @@ export default function DashboardPage() {
       />
 
       <DriftBackfillDrawer
+        open={backfillDrawerOpen}
         preview={backfillPreview}
         loading={backfillLoading}
         committing={backfillCommitting}
         canCommit={canBackfill}
-        onClose={() => setBackfillPreview(null)}
+        onClose={closeBackfillDrawer}
         onCommit={commitBackfill}
       />
 
       <DriftAttributionModal
+        open={attributionModalOpen}
         result={attribution}
         loading={attributionLoading}
-        onClose={() => setAttribution(null)}
+        onClose={closeAttributionModal}
       />
     </div>
   )

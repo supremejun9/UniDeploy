@@ -78,6 +78,7 @@ export default function TakeoverPreviewPage() {
   const openExecute = (names: string[]) => {
     if (names.length === 0) return
     executeForm.resetFields()
+    executeMutation.reset()
     setExecuteTarget(names)
   }
 
@@ -214,6 +215,7 @@ export default function TakeoverPreviewPage() {
         confirmLoading={executeMutation.isPending}
         okText="开始接管"
         cancelText="取消"
+        destroyOnHidden
         onOk={() =>
           executeForm
             .validateFields()

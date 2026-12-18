@@ -73,9 +73,15 @@ export function useEditorRuns({ pipelineId, messageApi, inspectorTab, onTriggere
     if (inspectorTab !== 'run') return
     let alive = true
     setLatestRunLoading(true)
+    setLastRunError(null)
     listPipelineRuns({ pipeline_id: pipelineId, page_size: 1 })
       .then((res) => { if (alive) setLatestRun(res.items[0] ?? null) })
-      .catch(() => { if (alive) setLatestRun(null) })
+      .catch((err) => {
+        if (alive) {
+          setLatestRun(null)
+          setLastRunError(extractErrorMessage(err))
+        }
+      })
       .finally(() => { if (alive) setLatestRunLoading(false) })
     return () => { alive = false }
   }, [inspectorTab, pipelineId])

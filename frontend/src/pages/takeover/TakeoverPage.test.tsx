@@ -5,7 +5,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import TakeoverPage from './TakeoverPage'
 import { listEnvironments } from '../../api/environments'
-import { listTakeoverTasks, scanTakeoverDeployments } from '../../api/takeover'
+import { executeTakeover, listTakeoverTasks, scanTakeoverDeployments } from '../../api/takeover'
+import { resourceStatus } from './workbench'
 import { useAuthStore } from '../../stores/authStore'
 import type { Environment } from '../../types/environment'
 import type { ScannedDeployment } from '../../types/takeover'
@@ -323,11 +324,41 @@ describe('接管页', () => {
     renderPage()
     expect(await screen.findByText('HPA 冲突')).toBeInTheDocument()
     expect(screen.getByText('明文敏感 env')).toBeInTheDocument()
+    expect(screen.getByText('护栏阻断')).toBeInTheDocument()
+    expect(screen.queryByText('待接管')).not.toBeInTheDocument()
     const row = screen.getByText('hpa-app').closest('tr')
     expect(row?.querySelector('input[type=checkbox]')).toBeDisabled()
     // 悬停明文敏感 env 标签展示阻断原因
     fireEvent.mouseEnter(screen.getByText('明文敏感 env'))
     expect(await screen.findByText(/存在明文敏感环境变量（main\/DB_PASSWORD）/)).toBeInTheDocument()
+  })
+
+  it('护栏阻断资源的状态归类为 blocked 且重开执行弹窗时重置勾选与报错', async () => {
+    const blockedRow: ScannedDeployment = { ...rows[0], name: 'blocked-app', has_hpa: true }
+    expect(resourceStatus(blockedRow)).toBe('blocked')
+    expect(resourceStatus(rows[0])).toBe('ready')
+
+    vi.mocked(scanTakeoverDeployments).mockResolvedValue({ env_id: 'env-1', deployments: [rows[0]] })
+    vi.mocked(executeTakeover).mockRejectedValueOnce(new Error('boom'))
+    renderPage()
+
+    const checkboxes = within(await screen.findByRole('table')).getAllByRole('checkbox')
+    await userEvent.click(checkboxes[1])
+    await userEvent.click(screen.getByRole('button', { name: /批量接管/ }))
+
+    const dialog1 = await screen.findByRole('dialog')
+    const overwriteCb1 = within(dialog1).getByRole('checkbox', { name: /模板文件已存在时允许覆盖/ })
+    await userEvent.click(overwriteCb1)
+    expect(overwriteCb1).toBeChecked()
+    await userEvent.click(within(dialog1).getByRole('button', { name: /开始接管/ }))
+    expect(await within(dialog1).findByRole('alert')).toBeInTheDocument()
+    await userEvent.click(within(dialog1).getByRole('button', { name: /取.*消/ }))
+
+    await userEvent.click(screen.getByRole('button', { name: /批量接管/ }))
+    const dialog2 = await screen.findByRole('dialog')
+    const overwriteCb2 = within(dialog2).getByRole('checkbox', { name: /模板文件已存在时允许覆盖/ })
+    expect(overwriteCb2).not.toBeChecked()
+    expect(within(dialog2).queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('护栏：伴生负载黄色告警、sidecar 信息提示且不阻断选择', async () => {

@@ -1,5 +1,4 @@
 import { useNavigate } from 'react-router-dom'
-import { ensureUdChartTheme } from '../../theme/echartsTheme'
 import { Alert, Button, Descriptions, Drawer, Modal, Skeleton, Space, Table, Tag, Timeline } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
@@ -8,8 +7,6 @@ import RelativeTime from '../../components/ui/RelativeTime'
 import DiffView from '../../components/takeover/DiffView'
 import type { TakeoverDiffDetail } from '../../types/takeover'
 import type { DriftAttributionEntry, DriftAttributionResult, DriftBackfillPreview, DriftItem } from '../../types/dashboard'
-
-ensureUdChartTheme()
 
 const DRIFT_BACKFILL_ALERT: Record<DriftBackfillPreview['status'], { type: 'success' | 'info' | 'warning' | 'error'; title: string }> = {
   ready: { type: 'success', title: '可以回填：把集群 live 状态反推回 Git values，ArgoCD 将自动收敛' },
@@ -105,17 +102,19 @@ const DRIFT_MANAGER_META: Record<string, { label: string; color: string }> = {
 }
 
 export function DriftAttributionModal({
+  open,
   result,
   loading,
   onClose,
 }: {
+  open: boolean
   result: DriftAttributionResult | null
   loading: boolean
   onClose: () => void
 }) {
   return (
     <Modal
-      open={!!result || loading}
+      open={open}
       onCancel={onClose}
       footer={<Button onClick={onClose}>关闭</Button>}
       width={720}
@@ -198,6 +197,7 @@ export function DriftAttributionModal({
 }
 
 interface DriftBackfillDrawerProps {
+  open: boolean
   preview: DriftBackfillPreview | null
   loading: boolean
   committing: boolean
@@ -206,7 +206,7 @@ interface DriftBackfillDrawerProps {
   onCommit: () => void
 }
 
-export function DriftBackfillDrawer({ preview, loading, committing, canCommit, onClose, onCommit }: DriftBackfillDrawerProps) {
+export function DriftBackfillDrawer({ open, preview, loading, committing, canCommit, onClose, onCommit }: DriftBackfillDrawerProps) {
   const navigate = useNavigate()
   const alert = preview ? DRIFT_BACKFILL_ALERT[preview.status] : null
   const renderDetails: TakeoverDiffDetail[] = (preview?.render_details ?? []).map((d) => ({
@@ -216,7 +216,7 @@ export function DriftBackfillDrawer({ preview, loading, committing, canCommit, o
   }))
   return (
     <Drawer
-      open={!!preview || loading}
+      open={open}
       onClose={onClose}
       width={880}
       title={preview ? `回填预览 · ${preview.application}` : '回填预览'}

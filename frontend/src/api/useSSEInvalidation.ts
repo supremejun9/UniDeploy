@@ -104,8 +104,12 @@ export function useSSEInvalidation(): void {
             queryClient.invalidateQueries({ queryKey: ['approval-steps', evt.id] })
             queryClient.invalidateQueries({ queryKey: ['deployment-resources', evt.id] })
             queryClient.invalidateQueries({ queryKey: ['deployment-events', evt.id] })
-            queryClient.invalidateQueries({ queryKey: ['deployment-pod-log', evt.id] })
+            queryClient.invalidateQueries({ queryKey: ['deployment-diagnosis-pod-log', evt.id] })
+            queryClient.invalidateQueries({ queryKey: ['deployment-failed-pod-log', evt.id] })
             queryClient.invalidateQueries({ queryKey: ['application-pods'] })
+            queryClient.invalidateQueries({ queryKey: ['application-detail-pods'] })
+            queryClient.invalidateQueries({ queryKey: ['application-runtime-config'] })
+            queryClient.invalidateQueries({ queryKey: ['application-argocd-status'] })
           }
           // 待审批：角标（pending-approvals-count）与待审批中心列表（['approvals', tab]）
           // 及仪表盘待审批卡（pending-approvals-list）三处消费者，key 各自对齐
@@ -123,15 +127,18 @@ export function useSSEInvalidation(): void {
             // run 级查询即时失效（runId 不同不合并）：DAG 运行页终态不再冻结；
             // 节点列表同失效——全部终态后 10s 轮询兜底会停止，断网窗口丢的事件
             // 若不失效画布将与库内终态长期不一致（P1-2）。
-            // pipeline-run-detail/pipeline-stages 为构建详情页与阶段视图的
+            // pipeline-run-detail/pipeline-stages/build-detail-logs 为构建详情页与阶段视图的
             // 同 run 消费者，一并失效保持三处形态同源
             void queryClient.invalidateQueries({ queryKey: ['pipeline-run', evt.run_id] })
             void queryClient.invalidateQueries({ queryKey: ['pipeline-run-nodes', evt.run_id] })
             void queryClient.invalidateQueries({ queryKey: ['pipeline-run-detail', evt.run_id] })
             void queryClient.invalidateQueries({ queryKey: ['pipeline-stages', evt.run_id] })
+            void queryClient.invalidateQueries({ queryKey: ['build-detail-logs', evt.run_id] })
+            void queryClient.invalidateQueries({ queryKey: ['pipeline-node-approval', evt.run_id] })
           }
           // S4 审批中心统一：DAG 审批节点进入/结束时同步刷新流水线审批列表与侧栏合并角标
           void queryClient.invalidateQueries({ queryKey: ['pipeline-approvals'] })
+          void queryClient.invalidateQueries({ queryKey: ['pending-pipeline-approvals-list'] })
           void queryClient.invalidateQueries({ queryKey: ['pending-approvals-count'] })
           // 列表类粗失效走 10s 去抖（比照 dashboard 分支），合并运行期连发事件
           invalidatePipelineDebounced(queryClient)

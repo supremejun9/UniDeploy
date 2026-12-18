@@ -168,5 +168,74 @@ describe('DetailHeader 接管状态与毕业入口', () => {
     renderHeader(app({}))
     expect(screen.getByRole('button', { name: /发起部署/ })).toBeEnabled()
   })
+
+  it('新接入环境无 deployment_locations 时从 environments 字典解析环境名而不显示原始 UUID', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <DetailHeader
+            app={app({
+              gitops_bindings: [
+                {
+                  environment_id: 'env-uuid-99',
+                  namespace: 'default',
+                  argocd_application: 'app-a-staging',
+                  project: 'staging',
+                  repo_url: 'https://git.example.com/ops.git',
+                  revision: 'main',
+                  chart_path: 'charts/app',
+                  values_path: 'apps/staging/app-a/values.yaml',
+                },
+              ],
+            })}
+            environmentId="env-uuid-99"
+            environments={[{ id: 'env-uuid-99', name: 'staging', is_production: false } as never]}
+            onSync={() => {}}
+            syncing={false}
+            syncDisabled
+            onOpenLogs={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('staging')).toBeInTheDocument()
+    expect(screen.queryByText('env-uuid-99')).not.toBeInTheDocument()
+  })
+
+  it('仅存在 gitops_bindings（无单环境 app.gitops）时跨环境毕业同样展示转正保留选项', async () => {
+    const user = userEvent.setup()
+    renderHeader(
+      app({
+        takeover: {
+          status: 'registered',
+          environment_id: 'env-1',
+          namespace: 'ns',
+          argocd_application: 'app-a-dev',
+          project: 'dev',
+          repo_url: 'https://git.example.com/ops.git',
+          revision: 'main',
+          chart_path: 'charts/app',
+          values_path: 'apps/dev/app-a/values.yaml',
+        },
+        gitops_bindings: [
+          {
+            environment_id: 'env-2',
+            namespace: 'ns',
+            argocd_application: 'app-a-prod',
+            project: 'prod',
+            repo_url: 'https://git.example.com/ops.git',
+            revision: 'main',
+            chart_path: 'charts/app',
+            values_path: 'apps/prod/app-a/values.yaml',
+          },
+        ],
+      }),
+    )
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByText('毕业（归属转移）'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('radio', { name: /转正保留/ })).toBeInTheDocument()
+  })
 })
 

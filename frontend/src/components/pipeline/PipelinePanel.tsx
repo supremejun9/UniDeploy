@@ -39,7 +39,7 @@ import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm } from '../../auth/permissions'
 import { formatDuration } from '../../utils/format'
-import { radius, slate, ui } from '../../theme/tokens'
+import { radius, ui } from '../../theme/tokens'
 import StatusTag from '../StatusTag'
 import { BUILD_STATUS_TEXT } from '../ui/statusMeta'
 import StatusPill from '../ui/StatusPill'
@@ -95,7 +95,7 @@ function RulesBar({ pipeline }: { pipeline: Pipeline }) {
         padding: '10px 16px',
         marginBottom: 16,
         fontSize: 13,
-        background: slate[50],
+        background: 'var(--ud-bg-faint)',
         border: ui.border,
         borderRadius: radius.control,
       }}
@@ -152,7 +152,7 @@ export default function PipelinePanel({
   const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
 
-  // 构建成功 → 部署控制台并预填该应用与镜像 Tag（若触发参数含 TAG/IMAGE_TAG）
+  // 构建成功 → 部署控制台并预填该应用与镜像 Tag（若触发参数含 TAG/IMAGE_TAG）与当前环境
   const deployThis = (run?: PipelineRun) => {
     if (onDeploy) {
       onDeploy()
@@ -161,6 +161,7 @@ export default function PipelinePanel({
     const sp = new URLSearchParams({ application: applicationId })
     const tag = (run?.parameters?.TAG || run?.parameters?.IMAGE_TAG || '').trim()
     if (tag) sp.set('image', tag)
+    if (environmentId) sp.set('env', environmentId)
     navigate(`/deployments?${sp.toString()}`)
   }
 
@@ -278,7 +279,10 @@ export default function PipelinePanel({
         navigate(`/pipelines/dag/${saved.id}/edit${editorContext()}`)
       }
     },
-    onError: (error) => message.error(extractErrorMessage(error)),
+    onError: (error) => {
+      canvasRedirectRef.current = false
+      message.error(extractErrorMessage(error))
+    },
   })
 
   const triggerMutation = useMutation({
@@ -607,8 +611,14 @@ export default function PipelinePanel({
         buildCredentialOptions={buildCredOptionsQuery.data ?? []}
         buildCredentialLoading={buildCredOptionsQuery.isLoading}
         buildCredentialError={buildCredOptionsQuery.isError}
-        onCancel={() => setConfigOpen(false)}
+        onCancel={() => {
+          canvasRedirectRef.current = false
+          setConfigOpen(false)
+        }}
         onSubmit={(values) => saveMutation.mutate(values)}
+        onFinishFailed={() => {
+          canvasRedirectRef.current = false
+        }}
         onEnterCanvas={() => {
           canvasRedirectRef.current = true
           configForm.submit()

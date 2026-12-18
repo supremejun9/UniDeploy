@@ -326,18 +326,17 @@ export function TrendCard({
         <span className="ud-panel-note">构建 {sumB} · 部署 {sumD} · 失败 {sumF}</span>
       </div>
       <div ref={chartRef} style={{ width: '100%', flex: 1, minHeight: 220 }} />
-      {empty && (
+      {trendsQuery.isError ? (
+        <div className="ud-trend-empty">
+          <span className="ud-trend-empty-t">趋势数据加载失败</span>
+        </div>
+      ) : empty ? (
         <div className="ud-trend-empty">
           <span className="ud-trend-empty-ic">📊</span>
           <span className="ud-trend-empty-t">暂无趋势数据</span>
           <span className="ud-trend-empty-s">发起一次构建或部署后自动生成</span>
         </div>
-      )}
-      {trendsQuery.isError && (
-        <div className="ud-trend-empty">
-          <span className="ud-trend-empty-t">趋势数据加载失败</span>
-        </div>
-      )}
+      ) : null}
     </div>
   )
 }

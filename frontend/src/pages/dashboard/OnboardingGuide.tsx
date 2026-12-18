@@ -1,7 +1,4 @@
-import { ensureUdChartTheme } from '../../theme/echartsTheme'
 import { ArrowRightOutlined, CheckCircleOutlined } from '@ant-design/icons'
-
-ensureUdChartTheme()
 
 const ONBOARD_STEPS = [
   {

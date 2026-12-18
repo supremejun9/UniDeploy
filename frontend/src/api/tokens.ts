@@ -1,4 +1,4 @@
-import { apiDelete,apiGet,apiPost } from './client'
+import { apiDelete, apiGet, apiPost } from './client'
 
 
 /** 个人 API Token scope：read=全部 GET；deploy=部署提交/回滚/审批 */

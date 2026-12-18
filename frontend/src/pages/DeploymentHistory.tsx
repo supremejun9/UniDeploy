@@ -20,7 +20,7 @@ import GlassCard from '../components/ui/GlassCard'
 import PageHeader from '../components/ui/PageHeader'
 import StatusPill from '../components/ui/StatusPill'
 import { useIsMobile } from '../theme/hooks'
-import { formatDuration } from '../utils/format'
+import { formatDuration, groupByDay } from '../utils/format'
 import type { RecordView } from '../utils/recordView'
 import { readRecordView, saveRecordView } from '../utils/recordView'
 import { pageParam, readRecordFilters, updateRecordFilters } from '../utils/params'
@@ -43,25 +43,6 @@ const dateFieldValue = (value?: string) =>
   value && dayjs(value).isValid() ? dayjs(value).format('YYYY-MM-DDTHH:mm') : ''
 const toIso = (value: string) =>
   value && dayjs(value).isValid() ? dayjs(value).toISOString() : undefined
-
-/** 记录按天分组，跨天时可快速定位 */
-function dayLabel(value: string) {
-  const d = dayjs(value)
-  if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
-  if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
-  return d.format('YYYY 年 M 月 D 日')
-}
-
-function groupByDay<T>(items: T[], getDate: (item: T) => string) {
-  const groups: { label: string; rows: T[] }[] = []
-  for (const item of items) {
-    const label = dayLabel(getDate(item))
-    const last = groups[groups.length - 1]
-    if (last?.label === label) last.rows.push(item)
-    else groups.push({ label, rows: [item] })
-  }
-  return groups
-}
 
 export default function DeploymentHistoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const navigate = useNavigate()

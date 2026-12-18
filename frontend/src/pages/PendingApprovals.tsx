@@ -605,9 +605,11 @@ type DecisionTarget =
 function DecisionModal({
   target,
   onClose,
+  onSuccess,
 }: {
   target: DecisionTarget
   onClose: () => void
+  onSuccess: () => void
 }) {
   const queryClient = useQueryClient()
   const [form] = Form.useForm<{ comment: string }>()
@@ -644,7 +646,7 @@ function DecisionModal({
           ? queryClient.invalidateQueries({ queryKey: ['approval-detail', target.record.id] })
           : queryClient.invalidateQueries({ queryKey: ['pipeline-run-nodes', target.item.run_id] }),
       ])
-      onClose()
+      onSuccess()
     },
     onError: (error) => message.error(extractErrorMessage(error)),
   })
@@ -662,21 +664,22 @@ function DecisionModal({
       }
       open
       onCancel={onClose}
-      onOk={async () => {
-        const values = await form.validateFields()
-        mutation.mutate(values.comment ?? '')
-      }}
+      onOk={() => form.submit()}
       confirmLoading={mutation.isPending}
       okText={approve ? '确认批准' : '确认拒绝'}
       okButtonProps={approve ? undefined : { danger: true }}
       cancelText="取消"
       destroyOnHidden
     >
-      <Form form={form} layout="vertical">
+      <Form
+        form={form}
+        layout="vertical"
+        onFinish={(values) => mutation.mutate(values.comment ?? '')}
+      >
         <Form.Item
           name="comment"
           label={approve ? '审批意见（可选）' : '拒绝原因'}
-          rules={approve ? undefined : [{ required: true, message: '拒绝原因不能为空' }]}
+          rules={approve ? undefined : [{ required: true, whitespace: true, message: '拒绝原因不能为空' }]}
         >
           <Input.TextArea
             rows={3}
@@ -805,7 +808,21 @@ export default function PendingApprovalsPage() {
           />
         ) : (
           <>
-            {pipelineQuery.isError && !isError && (
+            {isError && (
+              <Alert
+                type="error"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="部署审批列表加载失败，当前仅展示流水线审批"
+                description={extractErrorMessage(error)}
+                action={
+                  <Button size="small" onClick={() => void refetch()}>
+                    重试
+                  </Button>
+                }
+              />
+            )}
+            {pipelineQuery.isError && (
               <Alert
                 type="warning"
                 showIcon
@@ -880,7 +897,8 @@ export default function PendingApprovalsPage() {
         <DecisionModal
           key={`${decision.kind}-${decision.kind === 'deployment' ? decision.record.id : decision.item.id}-${decision.action}`}
           target={decision}
-          onClose={() => {
+          onClose={() => setDecision(null)}
+          onSuccess={() => {
             setDecision(null)
             setDetail(null)
           }}

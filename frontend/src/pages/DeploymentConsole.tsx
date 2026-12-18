@@ -73,15 +73,24 @@ export default function DeploymentConsolePage() {
     }
   })
   // 支持从应用详情 / 构建记录页跳转预填：?application=<id>&env=<envId>&image=<tag>
+  const presetApp = searchParams.get('application')
+  const presetEnv = searchParams.get('env')
+  const presetImage = searchParams.get('image')
   const [applicationId, setApplicationId] = useState<string | undefined>(
-    searchParams.get('application') ?? undefined,
+    presetApp ?? undefined,
   )
   const [environmentId, setEnvironmentId] = useState<string | undefined>(
-    searchParams.get('env') ?? undefined,
+    presetEnv ?? undefined,
   )
   const [imageTag, setImageTag] = useState<string | undefined>(
-    searchParams.get('image') ?? undefined,
+    presetImage ?? undefined,
   )
+  useEffect(() => {
+    if (!presetApp && !presetEnv && !presetImage) return
+    if (presetApp) setApplicationId(presetApp)
+    if (presetEnv) setEnvironmentId(presetEnv)
+    if (presetImage) setImageTag(presetImage)
+  }, [presetApp, presetEnv, presetImage])
   const [description, setDescription] = useState('')
   // prod 二次确认：选择生产环境时点击部署先弹确认 Modal，确认后才真正发起
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -430,7 +439,19 @@ export default function DeploymentConsolePage() {
                 showIcon
                 icon={<AuditOutlined />}
                 message="该环境需要审批"
-                description={`提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`}
+                description={(() => {
+                  const steps = selectedEnv.approval_steps_config ?? []
+                  if (steps.length > 0) {
+                    const summary = steps
+                      .map((s, idx) => {
+                        const members = [...(s.userIds ?? []), ...(s.roles ?? [])].join('、') || '未配置'
+                        return `第${idx + 1}步：${members}（${s.mode === 'all' ? '全员' : '任一'}）`
+                      })
+                      .join(' → ')
+                    return `提交后将按 ${steps.length} 级审批链依次审批（${summary}），全部通过后自动执行部署。`
+                  }
+                  return `提交后将通知审批人（${(selectedEnv.default_approvers ?? []).join('、') || '未配置'}）批准后自动执行部署。`
+                })()}
               />
             )}
           </Col>

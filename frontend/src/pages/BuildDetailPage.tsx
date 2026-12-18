@@ -72,6 +72,7 @@ export default function BuildDetailPage() {
   const detail = run?.failure_detail
   const copyText = [...diagnostics, ...lines].join('\n')
   const appId = run?.pipeline?.application_id
+  const envId = run?.pipeline?.environment_id ?? ''
   const appName = run?.pipeline?.application?.name || run?.application_name || '构建详情'
   const builtTag = (run?.parameters?.TAG || run?.parameters?.IMAGE_TAG || '').trim()
   const subtitle = run
@@ -84,7 +85,9 @@ export default function BuildDetailPage() {
       ]
         .filter(Boolean)
         .join(' · ')
-    : '加载构建记录…'
+    : runQuery.isError
+      ? '构建记录加载失败'
+      : '加载构建记录…'
 
   return (
     <div>
@@ -112,13 +115,14 @@ export default function BuildDetailPage() {
                 onClick={() => {
                   const sp = new URLSearchParams({ application: appId })
                   if (builtTag) sp.set('image', builtTag)
+                  if (envId) sp.set('env', envId)
                   navigate(`/deployments?${sp.toString()}`)
                 }}
               >
                 部署此构建
               </Button>
             )}
-            {run?.status === 'failed' && canTrigger && (
+            {run?.status === 'failed' && run.provider === 'dag' && !!run.pipeline && canTrigger && (
               <Button
                 icon={<ReloadOutlined />}
                 loading={retryMutation.isPending}
@@ -175,7 +179,9 @@ export default function BuildDetailPage() {
                 provider={run.provider}
               />
             ) : (
-              <span style={{ color: ui.textTertiary }}>加载中…</span>
+              <span style={{ color: ui.textTertiary }}>
+                {runQuery.isError ? '构建记录加载失败' : '加载中…'}
+              </span>
             )}
           </GlassCard>
           <GlassCard
@@ -222,7 +228,11 @@ export default function BuildDetailPage() {
                     type="link"
                     size="small"
                     style={{ padding: 0, height: 'auto' }}
-                    onClick={() => navigate(`/applications/${appId}?tab=pipeline`)}
+                    onClick={() => {
+                      const sp = new URLSearchParams({ tab: 'pipeline' })
+                      if (envId) sp.set('env', envId)
+                      navigate(`/applications/${appId}?${sp.toString()}`)
+                    }}
                   >
                     {appName}
                   </Button>

@@ -46,6 +46,12 @@ vi.mock('../../../api/settings', () => ({
     { id: 'cred-maven', name: 'nexus-maven', type: 'maven_settings' },
     { id: 'cred-git', name: 'corp-gitlab', type: 'git_token', host: 'gitlab.company.com' },
   ]),
+  listRoles: vi.fn().mockResolvedValue([
+    { id: 'r1', name: 'admin', is_system: true },
+    { id: 'r2', name: 'ops', is_system: true },
+    { id: 'r3', name: 'developer', is_system: true },
+    { id: 'r4', name: 'release-lead', is_system: false },
+  ]),
 }))
 
 describe('PropertiesPanel 属性面板', () => {
@@ -309,6 +315,20 @@ describe('PropertiesPanel 属性面板', () => {
     )
     expect(screen.getByText('alice')).toBeInTheDocument()
     expect(screen.getByText('bob')).toBeInTheDocument()
+  })
+
+  it('approval 节点加载动态自定义角色列表并支持选择', async () => {
+    const onChange = vi.fn()
+    withClient(
+      <PropertiesPanel
+        selected={node({ nodeName: 'approval-1', nodeType: 'approval', config: { approvers: '' } })}
+        onChange={onChange}
+      />,
+    )
+    fireEvent.mouseDown(screen.getByTestId('prop-approval-approvers').querySelector('.ant-select-selector')!)
+    expect(await screen.findByText('release-lead（自定义）')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('release-lead（自定义）'))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ config: { approvers: 'release-lead' } }))
   })
 })
 

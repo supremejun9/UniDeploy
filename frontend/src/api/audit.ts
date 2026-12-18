@@ -1,4 +1,4 @@
-import { apiGet } from './client'
+import { apiGet, apiGetBlob } from './client'
 
 
 export interface AuditLogItem {
@@ -43,17 +43,8 @@ export async function listAuditLogs(params: AuditLogQuery): Promise<AuditLogList
 
 /** 通过已鉴权会话流式导出全量审计日志 CSV 并触发浏览器下载 */
 export async function exportAuditLogsCsv(): Promise<void> {
-  const res = await fetch('/api/v1/audit-logs/export', {
-    method: 'GET',
-    credentials: 'include',
-  })
-  if (!res.ok) {
-    throw new Error(`导出失败（HTTP ${res.status}）`)
-  }
-  const blob = await res.blob()
-  const disposition = res.headers.get('Content-Disposition') ?? ''
-  const match = /filename=([^;\s]+)/i.exec(disposition)
-  const filename = match?.[1]?.replace(/^"|"$/g, '') || `audit-logs-${Date.now()}.csv`
+  const blob = await apiGetBlob('/v1/audit-logs/export')
+  const filename = `audit-logs-${Date.now()}.csv`
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -61,5 +52,5 @@ export async function exportAuditLogsCsv(): Promise<void> {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

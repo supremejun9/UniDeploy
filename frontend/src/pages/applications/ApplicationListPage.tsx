@@ -12,6 +12,7 @@ import {
   listLiveCleanupTargets,
 } from '../../api/applications'
 import { extractErrorMessage } from '../../api/client'
+import { invalidateApplications } from '../../api/queryKeys'
 import { useAuthStore } from '../../stores/authStore'
 import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
@@ -162,10 +163,7 @@ export default function ApplicationListPage() {
     onSuccess: async () => {
       message.success(anyCleanupChecked ? '应用记录与外部清理已完成' : '平台应用记录已删除')
       setDeleting(null)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['applications'] }),
-        queryClient.invalidateQueries({ queryKey: ['application-deployment-locations'] }),
-      ])
+      await invalidateApplications(queryClient)
     },
     onError: async (error, { id }) => {
       message.error(extractErrorMessage(error))
@@ -490,7 +488,7 @@ export default function ApplicationListPage() {
         onClose={() => setCreateOpen(false)}
         onSuccess={async () => {
           // 关闭动作交给向导的「去应用列表」；这里只刷新列表，保留创建结果页
-          await queryClient.invalidateQueries({ queryKey: ['applications'] })
+          await invalidateApplications(queryClient)
         }}
       />
       <Modal

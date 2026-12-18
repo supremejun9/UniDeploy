@@ -39,7 +39,7 @@ import StatusPill from '../components/ui/StatusPill'
 import { useAuthStore } from '../stores/authStore'
 import { useIsMobile } from '../theme/hooks'
 import type { PipelineRun } from '../types/pipeline'
-import { formatDuration } from '../utils/format'
+import { formatDuration, groupByDay } from '../utils/format'
 import type { RecordView } from '../utils/recordView'
 import { readRecordView, saveRecordView } from '../utils/recordView'
 import { pageParam, readRecordFilters, updateRecordFilters } from '../utils/params'
@@ -54,25 +54,6 @@ function shortenFailureSummary(text: string): string {
     /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
     (id) => `${id.slice(0, 8)}…`,
   )
-}
-
-/** 记录按天分组，跨天时可快速定位 */
-function dayLabel(value: string) {
-  const d = dayjs(value)
-  if (d.isSame(dayjs(), 'day')) return `今天 · ${d.format('M 月 D 日')}`
-  if (d.isSame(dayjs().subtract(1, 'day'), 'day')) return `昨天 · ${d.format('M 月 D 日')}`
-  return d.format('YYYY 年 M 月 D 日')
-}
-
-function groupByDay<T>(items: T[], getDate: (item: T) => string) {
-  const groups: { label: string; rows: T[] }[] = []
-  for (const item of items) {
-    const label = dayLabel(getDate(item))
-    const last = groups[groups.length - 1]
-    if (last?.label === label) last.rows.push(item)
-    else groups.push({ label, rows: [item] })
-  }
-  return groups
 }
 
 function BuildReference({ run }: { run: PipelineRun }) {

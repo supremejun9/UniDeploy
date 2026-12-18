@@ -1,4 +1,4 @@
-import { apiGet,apiPost } from './client'
+import { apiGet, apiPost } from './client'
 import axios from 'axios'
 
 import type { ApiErrorEnvelope, Paged } from '../types/api'

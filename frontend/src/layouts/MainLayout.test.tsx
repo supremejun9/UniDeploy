@@ -225,4 +225,15 @@ describe('待审批角标', () => {
     const badge = await screen.findByText('5')
     expect(screen.getByText('待审批').closest('li')).toContainElement(badge)
   })
+
+  it('/deployments/:id 显示「部署详情」标题，且菜单项按路由权限严格门控', () => {
+    useAuthStore.setState({
+      user: { id: 'u3', username: 'viewer', email: 'v@a.b', role: 'developer' },
+      permissions: ['deployments:view'],
+    })
+    renderLayout('/deployments/dep-123')
+    expect(screen.getByTestId('page-title')).toHaveTextContent('部署详情')
+    // 无 applications:view 权限时不渲染「应用管理」菜单
+    expect(screen.queryByRole('menuitem', { name: /应用管理/ })).not.toBeInTheDocument()
+  })
 })

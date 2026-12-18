@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
-import { listCredentialOptions, listCredentialProjects } from '../../api/settings'
+import { listBuildTemplateOptions, listCredentialOptions, listCredentialProjects } from '../../api/settings'
 import type { Environment } from '../../types/environment'
 import CreateApplicationModal from './CreateApplicationModal'
 
@@ -145,5 +145,19 @@ describe('创建应用名称空间', () => {
     // 名称空间读取失败时无法进入下一步，仍停留在基本信息
     expect(document.querySelector('.ud-wz-step.is-active')?.textContent).toContain('基本信息')
     expect(createApplication).not.toHaveBeenCalled()
+  })
+
+  it('弹窗未打开时不提前拉取凭证与模板字典', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <CreateApplicationModal open={false} onClose={vi.fn()} onSuccess={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    expect(listEnvironments).not.toHaveBeenCalled()
+    expect(listCredentialOptions).not.toHaveBeenCalled()
+    expect(listBuildTemplateOptions).not.toHaveBeenCalled()
   })
 })
