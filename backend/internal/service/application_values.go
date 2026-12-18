@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -421,15 +422,28 @@ func validateValues(content, name, namespace string) (map[string]any, error) {
 	dec := yaml.NewDecoder(strings.NewReader(content))
 	var values map[string]any
 	if err := dec.Decode(&values); err != nil || len(values) == 0 {
-		return nil, errx.Validation("values 必须是有效的 YAML 对象，不能包含重复键")
+		// yaml TypeError 自带行号与字段路径（如 "line 3: field replicas already set"），
+		// 透传原始行号帮助定位；顶层错误再补应用名与修复建议
+		if err != nil {
+			return nil, errx.Validation(fmt.Sprintf(
+				"应用 %s 的 values YAML 解析失败：%s；请检查缩进、字段拼写与重复键后重试", name, err.Error()))
+		}
+		return nil, errx.Validation(fmt.Sprintf(
+			"应用 %s 的 values 必须是有效的 YAML 对象（非空文档、无重复键）", name))
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, errx.Validation("values 只能包含一个 YAML 文档")
+		return nil, errx.Validation("values 只能包含一个 YAML 文档（多个 --- 分隔的文档不被接受）")
 	}
 	app, ok := values["app"].(map[string]any)
 	if !ok || app["name"] != name || app["namespace"] != namespace {
-		return nil, errx.Validation("不能修改 app.name 或 app.namespace；它们必须与应用配置一致")
+		curName, curNS := any(nil), any(nil)
+		if ok {
+			curName, curNS = app["name"], app["namespace"]
+		}
+		return nil, errx.Validation(fmt.Sprintf(
+			"应用 %s 的 values 不能修改 app.name 或 app.namespace：当前 app.name=%v、app.namespace=%v，必须与应用配置一致（name=%s、namespace=%s）",
+			name, curName, curNS, name, namespace))
 	}
 	return values, nil
 }

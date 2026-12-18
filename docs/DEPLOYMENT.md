@@ -183,6 +183,12 @@ sudo certbot --nginx -d unideploy.example.com
 | Jenkins 构建回调 | `https://<域名>/api/v1/webhooks/jenkins` | Jenkins Job → Notification Plugin（JSON 格式） |
 | Git push 自动构建 | `https://<域名>/api/v1/webhooks/git` | GitHub/GitLab Webhook，Secret = `GIT_WEBHOOK_SECRET` |
 
+**ARGOCD_WEBHOOK_TOKEN 生产必配**（K8s 形态在 `unideploy-secrets` 中填随机长随机串，如 `openssl rand -hex 32`）：
+
+- 该路由**仅在配置了令牌时注册**（router 条件挂载）；不配置 = 接口不存在（404），部署状态完全依赖平台对 ArgoCD 的主动轮询（多副本下轮询由 leader 单点执行），不影响正确性、只影响状态刷新时效；
+- 配置后接口走 `X-ArgoCD-Webhook-Token` 头的恒定时间比对校验（`handler/webhook_handler.go`），令牌错误一律 401；
+- 轮换：更新 `unideploy-secrets` 后重启 backend 生效，ArgoCD 侧转发配置同步更新，注意轮换窗口内回传会 401（平台轮询兜底，不丢状态）。
+
 ### 8. 数据库 TLS 与证书（Compose 形态）
 
 compose 中 postgres 以 `ssl=on` 启动，`pg_hba.conf` 仅放行 `hostssl`（非 TLS 的 TCP 连接一律拒绝；本地 socket 保留给容器内健康检查/运维）。证书文件缺失时容器无法启动，本地开发由 `deploy/start-local.sh` 自动生成，生产按下述命令生成：

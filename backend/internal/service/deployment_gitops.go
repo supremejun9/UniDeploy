@@ -35,7 +35,8 @@ func primaryImageNode(content, name, namespace string) (*yaml.Node, *yaml.Node, 
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
-		return nil, nil, "", err
+		// validateValues 已做过一遍强校验，此处为防御分支；同样带上下文避免裸 err
+		return nil, nil, "", errx.Validation(fmt.Sprintf("应用 %s 的 values YAML 解析失败：%s", name, err.Error()))
 	}
 	root := doc.Content[0]
 	containers := yamlField(root, "containers")
