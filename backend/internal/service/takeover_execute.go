@@ -20,7 +20,7 @@ import (
 )
 
 func (s *TakeoverService) Scan(ctx context.Context, envID string) ([]takeover.ScannedDeployment, error) {
-	discovered, err := s.scan(ctx, envID)
+	discovered, err := s.scanAnnotated(ctx, envID)
 	if err != nil {
 		return nil, err
 	}
@@ -28,26 +28,46 @@ func (s *TakeoverService) Scan(ctx context.Context, envID string) ([]takeover.Sc
 	for _, d := range discovered {
 		result = append(result, d.Info)
 	}
-	if s.apps != nil && len(result) > 0 {
-		names := make([]string, 0, len(result))
-		for _, d := range result {
-			names = append(names, d.Name)
-		}
-		if apps, err := s.apps.FindActiveByNames(ctx, names); err == nil && len(apps) > 0 {
-			envNames := s.envNamesFor(ctx, apps)
-			if _, ok := envNames[envID]; !ok {
-				if env, e := s.envRepo.FindByID(ctx, envID); e == nil {
-					envNames[envID] = env.Name
-				}
-			}
-			bindingEnvs, bindingRows := s.loadBindings(ctx, apps)
-			annotatePlatformManaged(result, apps, envNames, envID, bindingEnvs)
-			relaxAlreadyManagedForOwnArtifacts(result, apps, bindingEnvs, bindingRows, envNames, envID)
-		} else if err != nil {
-			logger.L.Warn("接管占用标注查询失败，按未占用处理", zap.Error(err))
+	return result, nil
+}
+
+// scanAnnotated 扫描 + 平台占用标注 + 自家产物放宽：Scan / runItems / executeItem
+// 三处统一走此口径，保证 AlreadyManaged 判定完全一致——否则他环境自家产物触发的
+// already_managed 只在扫描侧被放宽，执行阶段仍按已纳管跳过（扫描可选但执行必跳）
+func (s *TakeoverService) scanAnnotated(ctx context.Context, envID string) ([]takeover.DiscoveredDeployment, error) {
+	discovered, err := s.scan(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	if s.apps == nil || len(discovered) == 0 {
+		return discovered, nil
+	}
+	names := make([]string, 0, len(discovered))
+	for _, d := range discovered {
+		names = append(names, d.Info.Name)
+	}
+	apps, err := s.apps.FindActiveByNames(ctx, names)
+	if err != nil {
+		logger.L.Warn("接管占用标注查询失败，按未占用处理", zap.Error(err))
+		return discovered, nil
+	}
+	bindingEnvs, bindingRows := s.loadBindings(ctx, apps)
+	envNames := s.envNamesFor(ctx, apps, bindingRows)
+	if _, ok := envNames[envID]; !ok {
+		if env, e := s.envRepo.FindByID(ctx, envID); e == nil {
+			envNames[envID] = env.Name
 		}
 	}
-	return result, nil
+	infos := make([]takeover.ScannedDeployment, len(discovered))
+	for i := range discovered {
+		infos[i] = discovered[i].Info
+	}
+	annotatePlatformManaged(infos, apps, envNames, envID, bindingEnvs)
+	relaxAlreadyManagedForOwnArtifacts(infos, apps, bindingEnvs, bindingRows, envNames, envID)
+	for i := range discovered {
+		discovered[i].Info = infos[i]
+	}
+	return discovered, nil
 }
 
 // scan 扫描环境并返回携带完整 Deployment 的内部结果
@@ -155,6 +175,18 @@ func (s *TakeoverService) Execute(ctx context.Context, req ExecuteRequest, opera
 		if err := rejectGuardrailBlocking(d.Info); err != nil {
 			return nil, err
 		}
+	}
+	// 在途去重：同一 (env_id, app_name) 已有 pending/running 明细时拒绝重复发起，防双击/并发建重
+	inflightNames := make([]string, 0, len(selected))
+	for _, d := range selected {
+		inflightNames = append(inflightNames, d.Info.Name)
+	}
+	inflight, err := s.takeoverRepo.InFlightAppNames(ctx, req.EnvID, inflightNames)
+	if err != nil {
+		return nil, err
+	}
+	if len(inflight) > 0 {
+		return nil, errx.Conflict(fmt.Sprintf("应用 %s 已有进行中的接管任务，请等待其完成后再发起", strings.Join(inflight, "、")))
 	}
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
@@ -299,7 +331,7 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 
 	if discovered == nil {
 		var err error
-		discovered, err = s.scan(ctx, envID)
+		discovered, err = s.scanAnnotated(ctx, envID)
 		if err != nil {
 			finish(model.TakeoverStatusFailed, "扫描失败: "+err.Error())
 			return
@@ -320,6 +352,12 @@ func (s *TakeoverService) executeItem(ctx context.Context, item *model.TakeoverI
 	}
 	// 深度护栏复检：扫描到执行之间集群可能新增 HPA/明文敏感 env，命中阻断级在触碰 GitLab/ArgoCD 前失败
 	if err := rejectGuardrailBlocking(target.Info); err != nil {
+		finish(model.TakeoverStatusFailed, err.Error())
+		return
+	}
+	// 平台占用复检：Execute/RetryTask 入口到后台执行之间他环境可能已进入接管或本环境已绑定；
+	// 命中占用在触碰 GitLab/ArgoCD 前直接失败，避免最后一步登记才报冲突留下外部孤儿资源
+	if err := s.rejectPlatformOccupied(ctx, envID, []takeover.DiscoveredDeployment{*target}); err != nil {
 		finish(model.TakeoverStatusFailed, err.Error())
 		return
 	}

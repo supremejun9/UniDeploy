@@ -49,7 +49,8 @@ func (h *TakeoverHandler) RegisterApplication(c *gin.Context) {
 // SyncItem starts the explicitly confirmed ArgoCD synchronization. Completion
 // is reported through the existing task detail polling endpoint.
 func (h *TakeoverHandler) SyncItem(c *gin.Context) {
-	item, err := h.svc.SyncItem(c.Request.Context(), c.Param("itemID"))
+	user := middleware.GetUser(c)
+	item, err := h.svc.SyncItem(c.Request.Context(), c.Param("itemID"), user.Role, user.Roles...)
 	if err != nil {
 		response.Fail(c, err)
 		return

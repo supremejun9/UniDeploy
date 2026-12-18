@@ -68,8 +68,16 @@ func (s *ApplicationService) UpdateTakeoverIgnoreFields(ctx context.Context, app
 	// 重取最新清单再次合并；跨副本/外部修改靠重试收敛
 	var pushErr error
 	for i := 0; i < 3; i++ {
-		manifest, err := client.GetApplication(ctx, name)
+		// 项目域 Token 读应用必须带 project 参数，否则 ArgoCD 恒返 403
+		// （且缺失应用也返 403 而非 404，ErrApplicationNotFound 分支会失效）
+		var manifest map[string]any
+		if b.Project != "" {
+			manifest, err = client.GetApplicationInProject(ctx, name, b.Project)
+		} else {
+			manifest, err = client.GetApplication(ctx, name)
+		}
 		if err != nil {
+			// ErrApplicationAbsent 包装了 ErrApplicationNotFound，errors.Is 两者均命中
 			if errors.Is(err, argocd.ErrApplicationNotFound) {
 				return nil, errx.Conflict("ArgoCD 接管应用不存在或已被删除，请先核实应用归属")
 			}

@@ -477,7 +477,7 @@ func (s *ApplicationService) Update(ctx context.Context, id string, in UpdateApp
 	}
 	// 接管应用的镜像仓库/Dockerfile 改在环境构建配置（build-config）中维护
 	if app.Takeover != nil && (in.Name != nil || in.GitRepo == nil) {
-		return nil, errx.Validation("接管应用仅支持修改名称与源码仓库；镜像仓库与 Dockerfile 请在环境构建配置中维护")
+		return nil, errx.Validation("接管应用仅支持修改源码仓库（不支持重命名）；镜像仓库与 Dockerfile 请在环境构建配置中维护")
 	}
 	if app.GitOps != nil && in.Name != nil && strings.TrimSpace(*in.Name) != app.Name {
 		return nil, errx.Conflict("已初始化 GitOps 模板的应用不支持重命名")

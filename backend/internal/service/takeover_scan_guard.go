@@ -311,14 +311,17 @@ func (s *TakeoverService) rejectPlatformOccupied(ctx context.Context, envID stri
 	for _, d := range selected {
 		infos = append(infos, d.Info)
 	}
-	envNames := s.envNamesFor(ctx, apps)
-	bindingEnvs, _ := s.loadBindings(ctx, apps)
+	bindingEnvs, bindingRows := s.loadBindings(ctx, apps)
+	envNames := s.envNamesFor(ctx, apps, bindingRows)
 	annotatePlatformManaged(infos, apps, envNames, envID, bindingEnvs)
 	return rejectPlatformManaged(infos, apps, envID, envNames, bindingEnvs)
 }
 
-// envNamesFor 批量解析接管绑定与毕业绑定所在环境名（环境已删除/查询失败时不写入，保持空）
-func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Application) map[string]string {
+// envNamesFor 批量解析接管绑定（任意状态）与毕业绑定/按环境绑定行所在环境名
+// （环境已删除/查询失败时不写入，保持空）。历史回滚（rolled_back）与绑定表行的
+// 环境同样解析：前者供跨环境回滚标注 PlatformManagedEnv，后者供 platformArgoAppNames
+// 派生 <appName>-<envName>（否则多环境绑定行的第 2/3 个环境被漏掉）
+func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Application, bindingRows []model.ApplicationGitOpsBinding) map[string]string {
 	out := map[string]string{}
 	resolve := func(envID string) {
 		if envID == "" {
@@ -332,12 +335,15 @@ func (s *TakeoverService) envNamesFor(ctx context.Context, apps []model.Applicat
 		}
 	}
 	for _, a := range apps {
-		if a.Takeover != nil && a.Takeover.Status == model.TakeoverBindingStatusRegistered {
+		if a.Takeover != nil && a.Takeover.EnvironmentID != "" {
 			resolve(a.Takeover.EnvironmentID)
 		}
 		if a.GitOps != nil {
 			resolve(a.GitOps.EnvironmentID)
 		}
+	}
+	for i := range bindingRows {
+		resolve(bindingRows[i].EnvironmentID)
 	}
 	return out
 }

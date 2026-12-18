@@ -206,7 +206,8 @@ func (s *TakeoverService) runItems(spec runSpec) {
 
 	if spec.discovered == nil {
 		var err error
-		spec.discovered, err = s.scan(ctx, task.EnvID)
+		// 与 Scan 同口径：标注 + 自家产物放宽，避免执行阶段对 AlreadyManaged 判定不一致
+		spec.discovered, err = s.scanAnnotated(ctx, task.EnvID)
 		if err != nil {
 			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer persistCancel()

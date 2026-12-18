@@ -135,6 +135,28 @@ func (r *TakeoverRepository) ListItemsByTask(ctx context.Context, taskID string)
 	return items, nil
 }
 
+// InFlightAppNames 返回指定环境中仍处于 pending/running 任务且明细未终态的应用名，
+// 供 Execute 在途去重（防双击/并发对同一 (env_id, app_name) 重复发起接管）
+func (r *TakeoverRepository) InFlightAppNames(ctx context.Context, envID string, appNames []string) ([]string, error) {
+	if len(appNames) == 0 {
+		return nil, nil
+	}
+	var out []string
+	err := r.db.WithContext(ctx).
+		Table("takeover_items AS i").
+		Joins("JOIN takeover_tasks t ON t.id = i.task_id").
+		Where("t.env_id = ?", envID).
+		Where("i.app_name IN ?", appNames).
+		Where("t.status IN ?", []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+		Where("i.status IN ?", []string{model.TakeoverStatusPending, model.TakeoverStatusRunning}).
+		Distinct().
+		Pluck("i.app_name", &out).Error
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *TakeoverRepository) FindItemByID(ctx context.Context, id string) (*model.TakeoverItem, error) {
 	var item model.TakeoverItem
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&item).Error; err != nil {
