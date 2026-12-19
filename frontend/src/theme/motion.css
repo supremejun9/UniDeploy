@@ -178,8 +178,8 @@
 
 .ud-deploy-table {
   /* 时间列必须固定宽：每行是独立 grid，max-content 会随时长文字长短带动 fr 列漂移 */
-  /* 环境/命名空间给 180px 下限：部署网格被挤窄时该列最先截断，保底避免「环境 / ns」挤成竖排 */
-  --ud-deploy-cols: minmax(0, 2.1fr) 112px minmax(180px, 1.8fr) 104px 150px 96px;
+  /* 首列需同时容纳「应用名 + 镜像版本 + #短 ID」，给 3.2fr 避免长名称/Tag 折成多行；环境/命名空间保留 150px 下限 */
+  --ud-deploy-cols: minmax(240px, 3.2fr) 96px minmax(150px, 1.3fr) 96px 144px 92px;
   display: grid;
   gap: 6px;
 }

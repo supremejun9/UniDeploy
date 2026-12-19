@@ -1,4 +1,4 @@
-import { PlusOutlined, RedoOutlined, UndoOutlined } from '@ant-design/icons'
+import { PlusOutlined } from '@ant-design/icons'
 import DagOutline from '../DagOutline'
 import { useStagedFlow } from './useStagedFlow'
 
@@ -35,18 +35,6 @@ export default function EditorRail({
       <div className="ud-dag-panel-head">
         <h2>编排大纲</h2>
         <div className="ud-dag-panel-actions">
-          <button
-            type="button" className="ud-dag-icon-btn" data-testid="undo" title="撤销（Ctrl+Z）"
-            aria-label="撤销" disabled={!flow.canUndo} onClick={flow.undo}
-          >
-            <UndoOutlined aria-hidden="true" />
-          </button>
-          <button
-            type="button" className="ud-dag-icon-btn" data-testid="redo" title="重做（Ctrl+Shift+Z / Ctrl+Y）"
-            aria-label="重做" disabled={!flow.canRedo} onClick={flow.redo}
-          >
-            <RedoOutlined aria-hidden="true" />
-          </button>
           {!isMobile && (
             <button type="button" className="ud-dag-panel-link" onClick={() => setRailCollapsed((v) => !v)}>
               {railCollapsed ? '展开' : '可折叠'}

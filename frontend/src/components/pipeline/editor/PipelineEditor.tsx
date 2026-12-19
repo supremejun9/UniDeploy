@@ -2,7 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, useReactFlow, type Connection, type FinalConnectionState } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowLeftOutlined, HistoryOutlined, HomeOutlined, NodeIndexOutlined, OrderedListOutlined } from '@ant-design/icons'
+import {
+  ArrowLeftOutlined,
+  HistoryOutlined,
+  HomeOutlined,
+  NodeIndexOutlined,
+  OrderedListOutlined,
+  RedoOutlined,
+  UndoOutlined,
+} from '@ant-design/icons'
 import { Alert, Button, Result, Spin, message } from 'antd'
 import { useAuthStore } from '../../../stores/authStore'
 import { PERM, hasPerm } from '../../../auth/permissions'
@@ -534,6 +542,28 @@ function EditorInner({
           <StatusPill tone={validation.tone} dot={false}>{validation.text}</StatusPill>
         </div>
         <div className="ud-dag-actions">
+          <Button
+            type="text"
+            size="small"
+            data-testid="undo"
+            aria-label="撤销"
+            title="撤销（Ctrl/Cmd+Z）"
+            icon={<UndoOutlined />}
+            disabled={!flow.canUndo}
+            onClick={flow.undo}
+          >
+            撤销
+          </Button>
+          <Button
+            type="text"
+            size="small"
+            data-testid="redo"
+            aria-label="重做"
+            title="重做（Ctrl/Cmd+Shift+Z / Ctrl+Y）"
+            icon={<RedoOutlined />}
+            disabled={!flow.canRedo}
+            onClick={flow.redo}
+          />
           <Button type="text" size="small" data-testid="editor-home" icon={<HomeOutlined />} onClick={() => onGoHome?.()}>
             返回首页
           </Button>
