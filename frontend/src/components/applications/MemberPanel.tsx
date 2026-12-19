@@ -11,6 +11,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
@@ -110,6 +111,8 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
     }
   }
 
+  const ownerCount = members.filter((m) => m.role === 'owner').length
+
   const columns: ColumnsType<ApplicationMember> = [
     { title: '用户名', dataIndex: 'username', width: 200 },
     {
@@ -128,17 +131,29 @@ export default function MemberPanel({ applicationId }: MemberPanelProps) {
     {
       title: '操作',
       width: 100,
-      render: (_, record) =>
-        canManage && record.role !== 'owner' ? (
+      render: (_, record) => {
+        if (!canManage) return null
+        // 至少保留一名应用负责人：仅当应用只有 1 位 owner 时禁删该负责人，多位 owner 允许移除多余负责人
+        if (record.role === 'owner' && ownerCount <= 1) {
+          return (
+            <Tooltip title="应用至少保留一名负责人（owner），请先添加其他负责人后再移除">
+              <Button type="link" danger size="small" icon={<DeleteOutlined />} disabled>
+                移除
+              </Button>
+            </Tooltip>
+          )
+        }
+        return (
           <Popconfirm
-            title={`确认移除成员 ${record.username}？`}
+            title={`确认移除${record.role === 'owner' ? '应用负责人' : '成员'} ${record.username}？`}
             onConfirm={() => removeMember(record)}
           >
             <Button type="link" danger size="small" icon={<DeleteOutlined />}>
               移除
             </Button>
           </Popconfirm>
-        ) : null,
+        )
+      },
     },
   ]
 

@@ -82,4 +82,36 @@ describe('MemberPanel 自助成员搜索邀请', () => {
       }),
     )
   })
+
+  it('唯一负责人禁用移除按钮，存在多位负责人时允许移除其他负责人', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderPanel()
+    const soleRemoveBtn = await screen.findByRole('button', { name: /移除/ })
+    expect(soleRemoveBtn).toBeDisabled()
+    unmount()
+
+    vi.mocked(listApplicationMembers).mockResolvedValue([
+      {
+        user_id: 'u-owner',
+        username: 'alice',
+        role: 'owner',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        user_id: 'u-bob',
+        username: 'bob',
+        role: 'owner',
+        created_at: '2026-12-02T00:00:00Z',
+      },
+    ])
+    renderPanel()
+    const removeButtons = await screen.findAllByRole('button', { name: /移除/ })
+    expect(removeButtons).toHaveLength(2)
+    expect(removeButtons[0]).toBeEnabled()
+    expect(removeButtons[1]).toBeEnabled()
+
+    await user.click(removeButtons[1])
+    await user.click(await screen.findByRole('button', { name: /确\s*定|OK/i }))
+    await waitFor(() => expect(removeApplicationMember).toHaveBeenCalledWith('app-1', 'u-bob'))
+  })
 })
