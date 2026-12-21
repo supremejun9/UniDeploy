@@ -1,6 +1,6 @@
 # UniDeploy 故障排查手册（TROUBLESHOOTING）
 
-> 按症状定位。当前覆盖：数据库备份与恢复、多副本问题、Docker Compose 部署网络；后续补充通知等章节。
+> 按症状定位。覆盖：Docker Compose 部署网络、LDAP 登录与软删防复活、出站 Webhook 与反代限流、生产环境 Pod 运维门禁、存量接管深度护栏、数据库备份与恢复、多副本与 K8s Redis PVC 挂载问题。
 
 ## Docker Compose 部署网络
 
@@ -48,8 +48,37 @@ SSRF 防线：release 模式下解析到私网/回环的仓库端点默认拒绝
 | `Unknown scheme '<host>'` | 客户端缺陷 | 镜像需包含 commit `6aff6bee`（dialURL 补 scheme）之后 |
 | `连接 LDAP 服务器失败`（超时） | 网络 | 容器内 `nc -zv -w3 <host> 389`；不通按上文网段冲突排查；宿主机 nc 通而容器不通即防火墙按源 IP 拦截，放行 docker 网段 |
 | `Bind DN 认证失败 (49)` | 凭据 | Bind 密码不回显，每次保存需重新输入；宿主机 `ldapsearch -x -H ldap://<host>:389 -D '<Bind DN>' -w '<密码>' -b '<Base DN>' '(uid=x)'` 独立验证；49 亦可能是账号锁定/过期（FreeIPA 密码策略） |
+| 已删除的 LDAP 账号无法再次登录或定时同步未重建 | 软删防复活（设计行为） | 平台启用了 **LDAP 软删防复活**保护（Unscoped 查重）：管理员软删除后的 LDAP 账号不会因定时同步或用户重试登录自动复活。如确认需要恢复该员工权限，请由管理员核实审计记录后按规范恢复账号记录（或重新分配新用户名），不要期待 LDAP 同步覆盖 |
 
 配置口径：端口 389 + 不勾 TLS = 明文/StartTLS；LDAPS 用 636 + 勾选 TLS；服务器为自签证书时勾选跳过证书校验（SkipVerify）。
+
+## 高频运行时门禁与网络拦截
+
+### 生产环境 Pod 日志 / 事件 / 终端 / 网络测试返回 403
+
+- **症状**：在标记 `is_production=true` 的环境点击 Pod 日志、诊断事件、Web 终端或应用级网络测试，返回 `403`（「生产环境 Pod … 已被全局禁用（POD_PROD_OPERATIONS_ENABLED=true 可开启）」）。
+- **原因**：后端默认 `POD_PROD_OPERATIONS_ENABLED=false`，全局保护生产环境免受交互式排障误操作（涵盖 logs / events / exec / network-test 全部四类动作）。
+- **处置**：确认具备变更授权与审计要求后，在后端环境变量显式设置 `POD_PROD_OPERATIONS_ENABLED=true` 并重启服务；变更窗口结束后建议按最小权限原则重新关闭。
+
+### 存量接管被深度护栏阻断（HPA 冲突 / HPA 探测 fail-closed / 明文敏感 env）
+
+| 报错 / 护栏提示 | 原因 | 处置 |
+| :-- | :-- | :-- |
+| 命中 `HPA 副本管理冲突` | 目标 Deployment 存在关联的 `HorizontalPodAutoscaler`，直接写入静态 `replicas` 会与 HPA 持续拉锯 | 确认是否适合纳管；如需纳管，先调整模板移除静态 replicas 或为 ArgoCD Application 配置忽略 `/spec/replicas` |
+| 扫描提示 `HPA 探测失败`、执行阶段被拦截 | 后端查询 `autoscaling/v2` 与 `autoscaling/v1` 均失败，执行阶段触发 **fail-closed** 保护（典型原因：目标集群 kubeconfig 缺少 `autoscaling` 组 `horizontalpodautoscalers` 的 `list` 权限） | 参照 `deploy/k8s/target-cluster-rbac.yaml` 为目标集群凭据补充 `autoscaling` HPA `list` 权限；用 `kubectl auth can-i list horizontalpodautoscalers.autoscaling -A` 验证通过后重新扫描 |
+| 命中 `明文敏感环境变量`（如 `main/DB_PASSWORD`、`init/JAVA_OPTS`） | 容器或 InitContainer 的 `env.value` 直接明文写了敏感键、带口令的连接 URI（`postgres://user:pass@...`）或 JVM/CLI 内联密码参数（`-D...password=...`），直接反推会导致密钥明文提交进 GitLab | 先在目标集群将敏感值迁移至 K8s Secret，并将 Deployment 改为 `envFrom` / `valueFrom.secretKeyRef` 引用，再重新扫描接管 |
+
+### 反向代理后多人/全员被登录限流误杀（429）
+
+- **症状**：少数用户输错密码后，同网段其他正常用户甚至全员登录都返回 `429` 触发 15 分钟锁定。
+- **原因**：平台部署在 Nginx / Ingress / SLB 之后，但后端未配置 `TRUSTED_PROXIES`（默认空 = 不信任任何 `X-Forwarded-For` / `X-Real-IP` 头），导致所有请求来源 IP 都被识别为反代节点本身，共享同一 IP 限流桶。
+- **处置**：在 `.env` 或 K8s Secret 配置真实反代入口 IP/CIDR（例如本机 Nginx 设 `TRUSTED_PROXIES=127.0.0.1`，K8s 设 Ingress Controller Pod CIDR，逗号分隔；切勿配置 `0.0.0.0/0`），重启后端；必要时按本文「限流计数不一致」清理 Redis 中误锁定的 `rl-lock:*` 键。
+
+### 出站 Webhook / 通知渠道 / DAG 通知节点报「出站目标地址不允许」
+
+- **症状**：保存系统设置通知渠道、出站 Webhook 或运行 DAG `notify` 节点时被拒，提示目标地址不允许或被 SSRF 防线拦截。
+- **原因**：`netguard` 出站防线在所有模式均默认拦截私网 IP、回环与未授权内网域名（无全局关闭开关）。
+- **处置**：确需向内网网关/自建告警中转（如 `alertgw` 或公司内网机器人网关）发请求时，在后端环境变量配置 `OUTBOUND_WEBHOOK_ALLOWLIST`（逗号分隔 CIDR/IP/精确主机名，例如 `10.20.0.0/16,hook.corp.example.com`），按最小范围精准放行并重启后端。注意：配置中含非法 CIDR/主机名会导致后端启动 fail-fast；云元数据段（`169.254.169.254`）任何情况下均不可放行。
 
 ## 备份与恢复
 
@@ -178,3 +207,4 @@ done
 |:--|:--|:--|
 | 多副本 backend CrashLoopBackOff，日志「多副本部署下 Redis 连接失败，拒绝启动」 | 设计行为：共享语义不可静默丢失 | 先恢复 Redis（`rollout restart deploy/unideploy-redis` 或检查其 PVC/资源），backend 自动恢复；不要通过清空 REDIS_ADDR 绕过 |
 | 指标 `unideploy_redis_up == 0` | backend 连不上 Redis（认证/网络/宕机），或配置了但启动降级 | `redis-cli -a "$REDIS_PASS" ping` 探活；认证错误查两侧密码同源（`unideploy-secrets` 的 `REDIS_PASSWORD`）；告警规则 `RedisDown` 见 `deploy/prometheus/alerts.yml` |
+| K8s prod 更新 `unideploy-redis` 新 Pod 长期 `ContainerCreating`，事件报 `Multi-Attach error for volume` | prod overlay 已为 Redis 挂载 RWO PVC（`unideploy-redis-data`）；若自定义 overlay 遗漏 `strategy.type: Recreate`，默认 RollingUpdate 会先在新节点起新 Pod 争抢同一 RWO 卷导致永久卡死 | 确认 Deployment 已应用 `deploy/overlays/prod/kustomization.yaml` 中的 `strategy: { type: Recreate }`（先终止旧 Pod 释放卷再起新 Pod）；已卡死时可手动删除卡住的旧/新 ReplicaSet Pod 恢复，并同步补齐 `Recreate` 策略 |

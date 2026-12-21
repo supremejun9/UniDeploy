@@ -89,7 +89,7 @@ openssl rand -base64 32 # -> SECRET_ENCRYPT_KEY（32 字节 base64）
 
 ### 2.1 制备私有镜像（任何新机器先跑这一步）
 
-`deploy/k8s/minio.yaml` 仍引用本地私有 tag `unideploy/minio:RELEASE.2025-04-22T22-12-26Z`；发布任务镜像已默认改用 Harbor 项目 `zh-harbor.dev.bitv-ex.com/unideploy`（`git-curl:v1`、`buildkit:buildx-stable-1-rootless`、`alpine:3.20`），可通过 `GIT_CLONE_IMAGE`、`BUILDKIT_IMAGE`、`ALPINE_IMAGE` 覆盖。minio 官方镜像 2025 年起已从 Docker Hub 下架，该版本以私有镜像留存，**新机器不可直接 pull**——先跑制备脚本（其中 `unideploy/git-curl:v1` 分支用于兼容旧离线包，新部署默认不再生成它）：
+`deploy/k8s/minio.yaml` 仍引用本地私有 tag `unideploy/minio:RELEASE.2025-04-22T22-12-26Z`；发布任务镜像已默认改用 Harbor 项目 `zh-harbor.dev.bitv-ex.com/unideploy`（`git-curl:v1`、`buildkit:buildx-stable-1-rootless`、`alpine:3.20-ssh`），可通过 `GIT_CLONE_IMAGE`、`BUILDKIT_IMAGE`、`ALPINE_IMAGE` 覆盖。minio 官方镜像 2025 年起已从 Docker Hub 下架，该版本以私有镜像留存，**新机器不可直接 pull**——先跑制备脚本（其中 `unideploy/git-curl:v1` 分支用于兼容旧离线包，新部署默认不再生成它）：
 
 ```bash
 cd deploy && bash prepare-images.sh
@@ -105,12 +105,12 @@ docker pull --platform=linux/amd64 postgres:15 redis:7-alpine prom/alertmanager:
   grafana/grafana:13.3.0 prom/prometheus:v3.14.0 golang:1.25-alpine node:20-alpine \
   nginxinc/nginx-unprivileged:1.27-alpine zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1 \
   zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless \
-  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20
+  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh
 docker save postgres:15 redis:7-alpine prom/alertmanager:v0.34.1 grafana/grafana:13.3.0 \
   prom/prometheus:v3.14.0 golang:1.25-alpine node:20-alpine \
   nginxinc/nginx-unprivileged:1.27-alpine zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1 \
   zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless \
-  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20 unideploy/minio:* | gzip > uat-images.tar.gz
+  zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh unideploy/minio:* | gzip > uat-images.tar.gz
 scp uat-images.tar.gz <目标机>:/tmp/ && ssh <目标机> 'gunzip -c /tmp/uat-images.tar.gz | docker load'
 ```
 
@@ -128,7 +128,7 @@ docker compose ps
 docker compose logs -f unideploy-backend
 ```
 
-首次启动后端会自动建表（GORM AutoMigrate）并创建初始管理员（`INIT_ADMIN_USERNAME` / `INIT_ADMIN_PASSWORD`）。
+首次启动后端会自动执行内嵌 SQL 迁移建表（默认 `DB_AUTO_MIGRATE=false`、`DB_MIGRATE_ENABLED=true`，按 `schema_migrations` 顺序应用全部未执行脚本）并创建初始管理员（`INIT_ADMIN_USERNAME` / `INIT_ADMIN_PASSWORD`）。
 
 ### 4. 验证
 
@@ -247,18 +247,40 @@ docker compose exec postgres psql "host=postgres user=unideploy dbname=unideploy
 
 | 变量 | release 拒绝条件 |
 | --- | --- |
+| `DB_AUTO_MIGRATE` | 设为 `true`（全模式拒绝，统一使用内嵌 SQL 迁移） |
 | `DB_SSLMODE` | 非 `require`/`verify-ca`/`verify-full`（`disable`/`allow`/`prefer`/未知值） |
 | `DB_SSLROOT_CERT` | `verify-ca`/`verify-full` 时为空 |
 | `DB_PASSWORD` | 空、已知默认值（`unideploy`/`minioadmin`/`change-me-strong-password`/`admin123`…）或占位符（`<...>`、`change-me-*`、`replace-with-*`、`your-*`） |
 | `INIT_ADMIN_PASSWORD` | 同上 |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | 启用对象存储（`ARTIFACT_STORAGE_BACKEND=s3` 或配置了 `S3_ENDPOINT`）时为空/默认值/占位符 |
 | `S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY` | `ARTIFACT_STORAGE_BACKEND=s3` 时任一缺失 |
-| `JWT_SECRET` | 缺失或短于 32 字节 |
-| `SECRET_ENCRYPT_KEY` | 缺失或格式非法 |
-| `METRICS_TOKEN` | 缺失 |
-| `REDIS_ADDR` | 多副本（配置 `POD_NAMESPACE`）时缺失 |
+| `JWT_SECRET` | 缺失、短于 32 字节、或命中弱默认值/占位符 |
+| `JWT_TTL` | 超过 `24h` 上限（默认 `8h`；吊销名单兜底 TTL 24h，超长 Token 会吊销到期后复活） |
+| `SECRET_ENCRYPT_KEY` | 缺失或格式非法（解码后非 32 字节，dev/release 双模式拒绝） |
+| `METRICS_TOKEN` | 缺失或命中弱默认值/占位符 |
+| `REDIS_ADDR` / `REDIS_PASSWORD` | 多副本（配置 `POD_NAMESPACE`）时 `REDIS_ADDR` 缺失；配置了 `REDIS_ADDR` 时 `REDIS_PASSWORD` 为空/弱默认值/占位符 |
+| `OAUTH2_ISSUER` 及 OAuth2 必填项 | `OAUTH2_ENABLED=true` 时 `OAUTH2_CLIENT_ID`/`CLIENT_SECRET`/`AUTH_URL`/`TOKEN_URL`/`USERINFO_URL` 缺失，或无法解析有效 `OAUTH2_ISSUER` |
+| 通知 Webhook URL（钉钉/飞书/企微） | release 模式下非 `https://` 协议（dev 模式告警放行） |
+| `OUTBOUND_WEBHOOK_ALLOWLIST` | 含非法 CIDR/IP/主机名条目（全模式前缀/语法校验 fail-fast） |
+| 布尔 / 整数 / 时长型环境变量 | release 模式下解析失败（如非法 bool/int/duration）直接 fail-fast 退出，不静默回退默认值 |
 
 `deploy/k8s/secrets.yaml` 中的 `<placeholder-*>` 值会在 release 启动时被识别并拒绝，未替换的清单无法上线。本地开发（`APP_MODE=debug`）保持宽松，compose 中 `unideploy`/`change-me-*` 等开发默认值可继续使用。
+
+### 10. 上线前最易踩的部署坑检查清单
+
+实际 UAT/生产落地中最常触发 403、阻断或限流误杀的配置项，上线前务必逐项核对：
+
+| 检查项 | 踩坑症状 | 正确配置 |
+| --- | --- | --- |
+| **`CORS_ORIGINS`** | **K8s 形态未配置时 WebSocket/SSE 握手直接 403**（Origin 校验拦截）或前端跨域失败 | 必须填浏览器实际访问的完整源（含协议与非默认端口，如 `https://unideploy.prod.example.com`，多源逗号分隔） |
+| **`REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true`** | 内网自建 Harbor 在 release 模式验证凭证 / 拉 Tag 报「域名解析到内网/回环地址」 | 内网私有镜像仓库**必配** `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true`（链路本地/云元数据 `169.254.169.254` 仍硬拒绝） |
+| **`OUTBOUND_WEBHOOK_ALLOWLIST`** | 通知渠道、平台出站 Webhook 或 DAG 通知节点指向内网网关/机器人时被 SSRF 防线拦截 | 按最小范围配置 CIDR/IP/精确主机名（如 `10.20.0.0/16,alertgw,hook.corp.example.com`），不要配过宽私网段 |
+| **`TRUSTED_PROXIES`** | 部署在 Nginx/Ingress/SLB 之后未配置时，平台看到的来源 IP 全为代理 IP，任意几人输错密码即导致**全员登录限流误杀** | 配置实际反代出口 IP 或网段（如单机本机 Nginx 配 `127.0.0.1`，K8s 配 Ingress Controller Pod 网段），禁止 `0.0.0.0/0` |
+| **目标集群最小 RBAC（含 HPA `list`）** | 存量接管扫描报 HPA 探测告警，**执行接管阶段 fail-closed 拦截失败** | 参考新建清单 `deploy/k8s/target-cluster-rbac.yaml` 授权，**务必包含 `autoscaling` 组 `horizontalpodautoscalers` 的 `list` 权限** |
+| **`native-builder-rbac.yaml`** | DAG 构建写/更新凭证 Secret 或 `unideploy-dev` 命名空间触发构建报 `403 Forbidden` | 同步应用最新版 `deploy/k8s/native-builder-rbac.yaml`（已含 `secrets` `get/update` 权限，并补充 `unideploy-dev` / `unideploy` / `unideploy-prod` 跨环境主体） |
+| **NetworkPolicy：`unideploy-builds` → `unideploy-minio:9000`** | 开启 NetworkPolicy 后 DAG `git_clone` 上传工作区或 `buildkit source=upstream` 拉取工作区超时 | 在平台侧 `unideploy-allow-minio` 与构建侧 `native-builder-netpol.yaml` 放通 `unideploy-builds` 命名空间到 `unideploy-minio:9000` |
+| **三大默认关闭开关** | 找不到侧边栏「制品管理」、无法新建 `ssh_deploy` 节点、生产环境点 Pod 日志/终端/网络测试报 403 | 均默认 `false`：`ARTIFACTS_ENABLED`（制品管理）、`SSH_DEPLOY_ENABLED`（SSH 部署节点）、`POD_PROD_OPERATIONS_ENABLED`（生产 Pod 日志/事件/终端/网络测试），按需显式置 `true` |
+| **`ALERTGW_SHARED_TOKEN`** | Alertmanager 推送到 `alertgw` 返回 401 Unauthorized，或告警网关被未授权调用 | 在 `.env` / Secret 中设置强随机 `ALERTGW_SHARED_TOKEN`，并确保 Alertmanager 与 `alertgw` 两侧同源配置 |
 
 对象存储连通性验收：运行一次含 `git_clone` 节点的 DAG（对象经预签名 PUT 上传、下游 `buildkit source=upstream` 经预签名 GET 下载）。首次接入时也可用 `mc` 等兼容 S3 客户端确认桶可写、预签名 URL 可读。第 20 项验收使用平台同一 `storage.Client` 代码路径实测：预签名 PUT 上传 54B → 预签名 GET 下载内容一致 → 删除对象，输出 `PASS`。
 
@@ -286,8 +308,10 @@ sudo apt-get install -y nodejs
 
 ```bash
 sudo systemctl enable --now postgresql
+# 请先确认本机 PostgreSQL 已启用 ssl = on（Ubuntu 官方包默认已生成 snakeoil 证书并开启 SSL）
+# 生成数据库强密码：openssl rand -hex 24
 sudo -u postgres psql <<'SQL'
-CREATE USER unideploy WITH PASSWORD 'change-me-strong-password';
+CREATE USER unideploy WITH PASSWORD '请替换为强随机数据库密码';
 CREATE DATABASE unideploy OWNER unideploy;
 SQL
 ```
@@ -313,26 +337,33 @@ sudo cp -r dist/* /var/www/unideploy/
 ### 4. 环境变量
 
 ```bash
+# 提前生成强随机密钥（切勿填入 change-me-* / <...> 占位串，release 模式会直接拒绝启动）：
+#   DB_PASSWORD / INIT_ADMIN_PASSWORD / METRICS_TOKEN: openssl rand -hex 24
+#   JWT_SECRET:         openssl rand -hex 32
+#   SECRET_ENCRYPT_KEY: openssl rand -base64 32
 sudo mkdir -p /etc/unideploy
 sudo tee /etc/unideploy/unideploy.env >/dev/null <<'EOF'
 APP_MODE=release
 SERVER_PORT=8080
 LOG_LEVEL=info
 CORS_ORIGINS=https://unideploy.example.com
+TRUSTED_PROXIES=127.0.0.1
 
 DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_USER=unideploy
-DB_PASSWORD=change-me-strong-password
+DB_PASSWORD=请替换为上面创建数据库用户时的强随机密码
 DB_NAME=unideploy
-DB_SSLMODE=disable
+DB_SSLMODE=require
 DB_AUTO_MIGRATE=false
 DB_MIGRATE_ENABLED=true
 
-JWT_SECRET=<openssl rand -hex 32 的输出>
-SECRET_ENCRYPT_KEY=<32 字符随机串>
+JWT_SECRET=请替换为_openssl_rand_-hex_32_输出
+JWT_TTL=8h
+SECRET_ENCRYPT_KEY=请替换为_openssl_rand_-base64_32_输出
+METRICS_TOKEN=请替换为_openssl_rand_-hex_24_输出
 INIT_ADMIN_USERNAME=admin
-INIT_ADMIN_PASSWORD=change-me-admin-password
+INIT_ADMIN_PASSWORD=请替换为强随机管理员密码
 
 NOTIFICATION_PROVIDER=none
 APPROVAL_EXPIRE_HOURS=48
@@ -414,8 +445,10 @@ HTTPS 同方式一第 6 步（certbot --nginx）。
 
 - **何时必须**：多副本部署（K8s `POD_NAMESPACE` 选主形态 / compose `--scale`）必须配置 `REDIS_ADDR`——WS 一次性票据、登录限流计数、JWT 会话吊销名单、GitOps 分布式锁都依赖跨副本共享；置空时退回单副本内存模式（GitOps 并发锁与登出吊销名单仅单副本安全）
 - **认证**：`REDIS_PASSWORD` 必配（生产），redis 服务端 `requirepass` 与 backend 连接同源同一变量。K8s 形态在 `deploy/k8s/secrets.yaml` 的 `REDIS_PASSWORD` 条目（redis 容器与 backend 经其注入，两侧自动一致）；compose 形态在 `deploy/.env`
-- **持久化语义（数据可丢，明确的设计取舍）**：Redis 只存短生命周期数据（票据 60s TTL、限流计数 15m TTL、锁租约），AOF（everysec）仅缩小进程重启的丢数据窗口；K8s 存储卷为 emptyDir，Pod 重建即丢全部数据，无业务影响
-- **不可用时的降级行为**：WS 票据 fail-closed（前端重新换票即可）；登录限流自动降级为各副本进程内存实现（限流能力保留，仅不再跨副本共享）；GitOps 锁等待超时快速失败（业务重试即可）
+- **持久化语义（base vs prod overlay）**：Redis 仅存短生命周期数据（票据 60s TTL、限流计数 15m TTL、JWT 登出吊销名单 ≤ 24h、GitOps 锁租约）并开启 AOF（`everysec`）：
+  - **K8s base / dev overlay**（`deploy/k8s/redis.yaml`）：使用 `emptyDir`，Pod 重建后数据清空，适合无持久化要求的开发/测试环境；
+  - **K8s prod overlay**（`deploy/overlays/prod/redis-pvc.yaml` + `kustomization.yaml`）：替换为 `PersistentVolumeClaim`（`unideploy-redis-data`）持久化 AOF，并显式配置 **`strategy: { type: Recreate }`**——防止 RWO 单卷在滚动更新时跨节点 Multi-Attach 卡死，同时保障 Pod 重建后未到期的登出吊销名单不丢失。
+- **不可用时的降级行为**：WS 票据与 JWT 吊销校验 fail-closed；登录限流自动降级为各副本进程内存实现（限流能力保留，仅不再跨副本共享）；GitOps 锁等待超时快速失败（业务重试即可）
 
 ### Redis 监控指标
 
@@ -430,7 +463,7 @@ HTTPS 同方式一第 6 步（certbot --nginx）。
 
 ## 登录会话（JWT）与吊销
 
-- **短效会话**：`JWT_TTL` 默认 `8h`（release 建议 2～8h）。Token 经 HttpOnly Cookie 下发，携带唯一 `jti`
+- **短效会话**：`JWT_TTL` 默认 `8h`（release 建议 2～8h，**硬上限 `24h`**，超过 24h 在 release 模式直接拒绝启动）。Token 经 HttpOnly Cookie 下发，携带唯一 `jti`
 - **续期**：`POST /api/v1/auth/refresh`（需登录态）签发新 Token 并把旧 `jti` 立即写入吊销名单——旧凭据续期后不可再用，不存在「无限展期」的双活会话。前端可在接近过期时调用，刷新 Cookie
 - **登出**：`POST /api/v1/logout` 吊销当前 `jti`（仅本会话，其他设备不受影响）并清 Cookie；吊销存储不可用时返回 503 且不清 Cookie（客户端重试），不产生「假登出」
 - **全局吊销**：改密、禁用/删除用户、解绑 SSO 身份会递增 `users.token_version`，该用户全部已签发 Token 与未消费 WS 票据即时 401；权限变更由权限守卫按请求实时判定
@@ -450,7 +483,7 @@ HTTPS 同方式一第 6 步（certbot --nginx）。
 | `monitoring` 命名空间 | backend | 8080 | Prometheus 抓取 `/metrics`（路径无法在 L3/4 策略中区分，视为受信监控面） |
 | backend、backup、restore Pod | postgres | 5432 | 数据面写/读与备份恢复 |
 | backend | redis | 6379 | 票据/限流/会话吊销名单/GitOps 锁 |
-| backend、backup Pod | minio | 9000 | 制品存储 / 异地备份上传（9001 控制台不开放入站） |
+| backend、backup、restore（`unideploy-db-restore`）Pod、以及 `unideploy-builds` 命名空间 | minio | 9000 | 制品存储 / 异地备份上传恢复 / DAG `git_clone` 与 `buildkit` 工作区对象读写（9001 控制台不开放入站） |
 | 其余来源 | 全部平台 Pod | — | 默认拒绝（`unideploy-default-deny-ingress`） |
 
 - **出站有意不设默认拒绝**：后端必须访问用户配置的外部系统（Git/镜像仓库、Webhook、ArgoCD、SMTP/LDAP/OAuth IdP），逐个白名单不现实。风险由 SSRF 校验（Webhook/端点守卫）与上表数据面入站矩阵承担；构建 Pod 的出站独立默认拒绝。
@@ -566,6 +599,20 @@ kubectl -n unideploy-prod exec statefulset/unideploy-postgres -- \
 - 演练记录留存：备份文件名、恢复耗时、抽查表数与行数、执行人
 - 恢复期间平台只读（恢复覆盖主库数据）；演练库与生产库隔离
 
+### Docker Compose / 单机定时备份速查
+
+Compose / 原生单机形态推荐使用仓库自带 `scripts/db-backup/`（`backup.sh` / `verify.sh` / `restore.sh`），也可按需配置基础 crontab：
+
+```bash
+# 每日备份（crontab 示例：凌晨 2 点）
+0 2 * * * docker exec unideploy-postgres pg_dump -U unideploy unideploy | gzip > /var/backups/unideploy-$(date +\%F).sql.gz
+
+# 恢复
+gunzip -c unideploy-2026-09-01.sql.gz | docker exec -i unideploy-postgres psql -U unideploy unideploy
+```
+
+> 务必另行备份 `SECRET_ENCRYPT_KEY`：丢失后环境中已加密的 kubeconfig / ArgoCD Token / 凭证将无法解密。
+
 ---
 
 ## 升级
@@ -588,7 +635,8 @@ cd ../frontend && npm ci && npm run build && sudo cp -r dist/* /var/www/unideplo
 - **开发 / compose / 生产 K8s 统一 SQL 路径**：默认 `DB_AUTO_MIGRATE=false`、`DB_MIGRATE_ENABLED=true`；后端启动时自动执行内嵌的 `backend/migrations/*.sql`（go:embed 打进二进制，与镜像版本严格配套）。旧配置 `DB_AUTO_MIGRATE=true` 会明确报错并拒绝启动，需在升级前改为 false。GORM AutoMigrate 仅供测试；只有 schema 已由外部流程管理时才显式关闭 `DB_MIGRATE_ENABLED`。执行器（`pkg/database/migrator.go`）语义：
   - 按 `schema_migrations` 版本表比对文件名前缀版本号，只执行未应用文件；重复启动跳过已应用版本，幂等；
   - 每文件单事务原子应用：DDL 与版本记录同事务提交，失败整体回滚、版本不落库，不存在半执行状态，重启自动重放（迁移脚本全部 `IF NOT EXISTS` / `IF EXISTS` 幂等）；
-  - 0033~0036 的 `CREATE INDEX CONCURRENTLY`（不锁写）不能进事务块，执行器自动对该类文件逐语句非事务执行；新增含 CONCURRENTLY 的迁移须保持单语句简单结构；
+  - 含 `CREATE INDEX CONCURRENTLY`（不锁写，如 0033~0036、0045~0048、0076）的文件不能进事务块，执行器自动对该类文件走**词法安全 SQL 语句切分器**（`pkg/database/sql_split.go`，正确识别字符串、注释与 dollar-quote 内的分号，不会错切）逐语句非事务执行，并在完成后校验索引 `indisvalid`；
+  - **0050 历史缺号说明**：迁移号 `0049` 之后直接为 `0051`（`0050` 为历史永久缺号，从未发布，详见 `backend/migrations/README.md`）。截至 `0079` 全量共 **78 个迁移文件**，migrator 按文件实际版本号升序执行，缺号属正常现象且禁止手工回填 `0050`；
   - Postgres advisory lock 互斥（try-lock 轮询）：滚动更新双副本同时启动时后到者等待先到者完成，不会并发竞争；
   - 存量库（AutoMigrate 或人工 psql 已建表、无版本表）首次接管会重放全部历史 SQL：幂等不等于无数据变更，0015 会按名称回填生产环境标记、0028 会回填接管同步状态、0049 会清理无效审批配置。升级前必须备份并在数据库副本演练，核对这些回填及唯一约束能否应用；不得盲目补录全部版本绕过接管；
   - 迁移失败进程 Fatal 退出（K8s 重启重试），schema 未就绪不起服务。K8s startupProbe 提供约 660 秒启动窗口，覆盖迁移执行器 10 分钟预算；启动探针通过前不执行存活/就绪探针。
@@ -637,13 +685,13 @@ kubectl apply -f deploy/k8s/native-builder.yaml
 - 引擎实现位于 `backend/internal/native`：每次构建渲染为一个 K8s Job（init 容器 `alpine/git` 浅克隆代码 → 主容器 `BUILDKIT_IMAGE` 经 `buildctl-daemonless.sh` 构建并推送镜像；默认 `zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless`，原默认 `moby/buildkit:buildx-stable-1-rootless`），日志即容器日志，由平台轮询聚合。
 - **构建集群按环境解析**：流水线所属应用的绑定环境（GitOps/接管关联的 `environment_id`）决定构建落哪个集群，凭证取环境表的 K8s kubeconfig；`run.ExternalRef` 与节点 ExternalRef 记为 `<环境ID>/<Job名>`，取消、状态轮询与日志流按该前缀回源同一集群。无环境绑定（存量应用）与历史纯 Job 名引用回退默认集群：in-cluster 或 `BUILDER_KUBECONFIG` 指定的 kubeconfig 文件。
 - Job 语义：`backoffLimit: 0`（失败不重试，重试归平台）、`activeDeadlineSeconds` 与平台轮询超时对齐、`ttlSecondsAfterFinished: 3600`（集群侧自清理）；构建凭证 Secret 由平台创建、构建结束即删除。
-- 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`ALPINE_IMAGE`（Shell/SSH 部署/SSH 探测任务镜像，默认 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20`，原默认 `alpine:3.20`）、`GIT_CLONE_IMAGE`（默认 `zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1`，原 Compose 默认 `unideploy/git-curl:v1`、原代码默认 `alpine/git:latest`）、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
+- 相关环境变量：`BUILD_NAMESPACE`（默认 `unideploy-builds`）、`BUILDKIT_IMAGE`、`ALPINE_IMAGE`（Shell/SSH 部署/SSH 探测任务镜像，默认 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh`，预装 ssh 工具）、`GIT_CLONE_IMAGE`（默认 `zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1`，原 Compose 默认 `unideploy/git-curl:v1`、原代码默认 `alpine/git:latest`）、`BUILDKITD_TOML`（私有 registry 的 http/insecure/mirror 配置整段注入）、`BUILD_TIMEOUT_MINUTES`。
 
 ### 前置要求
 
-1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 jobs、pods/log、secrets）、`kubectl apply -f deploy/k8s/native-builder-netpol.yaml`（构建命名空间默认拒绝出入站，见「网络边界（NetworkPolicy）」）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。这些文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。**按环境构建时每个可能被流水线绑定的环境集群都要预先在各自集群 apply 这三份清单**（`unideploy-builds` 命名空间平台不会自动创建）；环境 kubeconfig 需具备在 `unideploy-builds` 内创建 jobs/secrets 与读 Pod 日志的权限，建议直接复用 RBAC 清单创建的 ServiceAccount 令牌。
+1. **K8s 清单**：`kubectl apply -f deploy/k8s/native-builder-rbac.yaml`（构建命名空间 + ServiceAccount + Role/RoleBinding，权限覆盖 `jobs`、`pods/log`、`secrets` 含 `get/update`，并覆盖 `unideploy-dev`/`unideploy`/`unideploy-prod` 主体）、`kubectl apply -f deploy/k8s/native-builder-netpol.yaml`（构建命名空间默认拒绝出入站，若用 DAG `git_clone`→`buildkit` 需同时放通到 `unideploy-minio:9000`，见「网络边界（NetworkPolicy）」）与 `kubectl apply -f deploy/k8s/native-builder.yaml`（ResourceQuota/LimitRange 爆炸半径围栏）。这些文件均不纳入 base kustomization——base 的 `namespace: unideploy` 会把构建命名空间资源改写掉。**按环境构建时每个可能被流水线绑定的环境集群都要预先在各自集群 apply 这三份清单**（`unideploy-builds` 命名空间平台不会自动创建）；环境 kubeconfig 需具备在 `unideploy-builds` 内创建 jobs/secrets 与读 Pod 日志的权限，建议直接复用 RBAC 清单创建的 ServiceAccount 令牌。
 2. **Harbor 凭证**：应用绑定镜像凭证（系统设置 → 镜像凭证），平台生成 `dockerconfigjson` Secret 挂载给 buildkitd 推送认证。Harbor 走 HTTP 或自签证书时必须配置 `BUILDKITD_TOML`。
-3. **GitLab 授权**：仓库需在系统设置 → GitLab 仓库中接入**用途=代码克隆凭证（clone）**的记录（按 host 匹配注入克隆 Token，GIT_URL 经 Secret 注入 init 容器；只读权限即可，与模板仓凭证相互独立）。克隆凭证的「测试连接」与流水线编辑器的**分支/Tag 下拉**均按 git 协议验证（info/refs 协商，与构建容器内 clone 同链路，下拉直接从 ref advertisement 解析 refs/heads 与 refs/tags）——只读 Token 查 `GET /user` 或 REST branches API 会 403，属正常，不代表凭证不可用；地址填该 Token 可访问的任一仓库 URL 即可（匹配只看 host，路径不参与）。**暂不支持 GitHub 私有仓**——未接入的仓库触发构建直接拒绝。
+3. **代码克隆授权**：代码克隆凭证已收敛至 **系统设置 → 构建凭证 → Git Token**（与 **系统设置 → GitOps 模板仓库** 职责分离，只读权限即可）。克隆凭证的「测试连接」与流水线编辑器的**分支/Tag 下拉**均按 git 协议验证（info/refs 协商，与构建容器内 clone 同链路，下拉直接从 ref advertisement 解析 refs/heads 与 refs/tags）——只读 Token 查 `GET /user` 或 REST branches API 会 403，属正常，不代表凭证不可用。**暂不支持 GitHub 私有仓**——未接入的仓库触发构建直接拒绝。
 
 ### 安全约束
 
@@ -658,9 +706,9 @@ kubectl apply -f deploy/k8s/native-builder.yaml
   - 不要把平台数据库/Redis/对象存储/管理组件部署到构建节点池；节点池内任何同类工作负载都视为同一可信域。
 - **Rootless 为何不可用**：默认镜像虽为 rootless 变体，但实机验证部分宿主机内核未开启 user namespaces（`unpriv_userns` 限制/禁用），buildkitd rootless 运行直接失败，故回落特权模式并以配额隔离补偿。
 
-### 超时联动警告
+### 超时联动机制
 
-`BUILD_TIMEOUT_MINUTES` 必须**小于等于** `PipelineService.pollTimeout`（当前硬编码 30 分钟，backend/internal/service/pipeline_service.go:59）。该值同时约束 Job 的 `activeDeadlineSeconds`；调大后若不同步调大轮询超时，轮询会先于 Job 超时，平台把仍在运行的构建误判为 failed 并触发回调归档。
+`BUILD_TIMEOUT_MINUTES` 同时约束构建 Job 的 `activeDeadlineSeconds`，且 `PipelineService.pollTimeout` 已支持随 `BUILD_TIMEOUT_MINUTES` 动态热更新为 **`BUILD_TIMEOUT_MINUTES + 5m`**（5 分钟收敛缓冲，`backend/internal/service/pipeline_service.go`），不再受早期硬编码 30 分钟限制；调整构建超时后无需修改代码即可保持 Job 与轮询预算一致。
 
 ### 排障指南
 
@@ -742,18 +790,6 @@ EOF
 ### 观察期与收尾
 
 1~2 周无回滚诉求后，单独执行 `kubectl -n unideploy delete pvc unideploy-backend-artifacts`（不可逆；删前再跑一次 `unideploy-artifact-migrate --verify-only` 留档）。
-
-## 备份与恢复
-
-```bash
-# 每日备份（crontab 示例：凌晨 2 点）
-0 2 * * * docker exec unideploy-postgres pg_dump -U unideploy unideploy | gzip > /var/backups/unideploy-$(date +\%F).sql.gz
-
-# 恢复
-gunzip -c unideploy-2026-09-01.sql.gz | docker exec -i unideploy-postgres psql -U unideploy unideploy
-```
-
-> 务必另行备份 `SECRET_ENCRYPT_KEY`：丢失后环境中已加密的 kubeconfig / ArgoCD Token 将无法解密。
 
 ## PostgreSQL 传输加密（K8s 方式）
 
@@ -931,7 +967,7 @@ GITLAB_URL=… GITLAB_PROJECT=… GITLAB_TOKEN=… ./scripts/upload-templates.sh
 | `401 Unauthorized` | Secret 已下发但用户名/口令错误 | 核对凭据；平台 `/deployments/:id/resources` 可见 ImagePullBackOff |
 | 拉取长时间停滞、无网络请求 | 节点 containerd ingest 状态残留（演练踩到） | 重启节点 containerd（运行中容器由 shim 维持） |
 
-- **应用删除只软删平台记录**：普通应用、已登记接管及毕业应用都不新建外部清理清单，保留发布历史、ArgoCD Application、Git 文件、工作负载和拉取 Secret。退役资源及凭据应走独立、有审批的下线流程。
+- **应用删除与实时清理**：普通应用删除时支持按环境独立勾选实时清理 ArgoCD Application（`cleanup_argo_env_ids`）与 GitOps 目录（`cleanup_git_env_ids`）；不勾选时仅软删平台记录，保留发布历史与外部资源。已登记未毕业的接管应用不新建外部清理清单，退役工作负载及凭据应走独立审批下线流程。
 - **历史清理必须核验原清单**：整批外部回滚已暂停。对已派发过清理的接管明细，管理员在原任务内填写核验依据；平台只读原模板仓、原提交及绑定分支的固定 HEAD，检查三件套不存在，再分别按原项目和不限项目读取 ArgoCD。只有两次均明确返回不存在才记录核验结果；权限不足、读失败、分支变化或同名对象仍在时保留原登记。历史应用删除清单不能降级为普通软删；完成所关联明细核验后，管理员按原确认摘要和理由收尾。平台不补发外部删除。
 - **发布回执不明时不重发**：创建 Application 或回滚同步已派发但缺少本次操作证据时，系统保留互斥，不用 HTTP 返回码或旧的 `Healthy/Synced` 判定成功或失败。管理员在发布记录填写核验依据，只读核对原对象及本次操作标记；确认后从 `applied_at` 重开观察窗口，不直接置成功。普通应用和毕业应用的回滚均要求历史发布记录中的原 UID；缺 UID 或同名对象已重建时，改走正常发布流程。
 
@@ -1066,7 +1102,7 @@ kubectl -n unideploy delete job db-backup-manual
 - [ ] 集成密钥（ArgoCD Webhook Token / Jenkins Token / Git Webhook Secret）均为随机值
 - [ ] 配置 `METRICS_TOKEN`（/metrics 端点鉴权，见上节）
 - [ ] K8s 形态：TLS 材料与真实 Secret 值在 apply overlay 之前就位，apply 后逐键校验非空非占位并复验 TLS 握手（见「PostgreSQL 传输加密（K8s 方式）」生产必查；演练已复现占位值覆盖真值致 PG 重启即 CrashLoopBackOff）
-- [ ] K8s 多副本：配「租约 `renewTime` 陈旧 > 15 s」与「无 leader」告警，**不要只用 `leaseTransitions` 计切换次数**（进程崩溃后同名重获，该计数不变，E5-2 发现 31）；并知悉失主但未重启的副本永不再参选，处置是重启该副本（E5-2 发现 30，见 `MULTI_REPLICA_VERIFICATION.md` 验证 1）
+- [ ] K8s 多副本：配「租约 `renewTime` 陈旧 > 15 s」与「无 leader」告警，**不要只用 `leaseTransitions` 计切换次数**（进程崩溃后同名重获，该计数不变，E5-2 发现 31，见 `MULTI_REPLICA_VERIFICATION.md` 验证 1）
 
 ## 常见问题
 

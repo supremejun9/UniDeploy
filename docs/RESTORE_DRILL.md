@@ -218,3 +218,21 @@
 
 至此 E7 判据（授权/窗口/操作者/版本/恢复步骤）全部明确，生产就绪计划中已勾选。
 本拍板仅登记变更管理制度，不构成任何生产部署动作；实际首次上线仍须届时单独授权。
+
+---
+
+## 下轮季度演练基线提示（2026-12-21 更新）
+
+> 以上演练一～演练四为历史实测原始记录，原值保留不篡改。后续按季度开展新一轮恢复演练时，请对齐以下最新 `master`（v1.4.0）库结构基线：
+
+- **最新候选基线**：`master`（`d10a1e82`，v1.4.0）；
+- **迁移版本总数**：最新迁移号已推进至 **`0079`**，全量共 **78 个迁移文件**（其中 `0050` 为历史永久缺号，详见 `backend/migrations/README.md`，`schema_migrations` 计为 78 行，二次重启期望 `applied=0 skipped=78`）；
+- **表结构变更核对点（0073～0079）**：
+  - `0073`：`deployment_records` 新增 `error_message` 列；
+  - `0074`：新增 **`build_template_versions`** 表（演练逐表核对时需纳入该表）；
+  - `0075`：已删除零引用历史死表 **`credentials`**（总表数核对基线相应减 1，不要误判缺表）；
+  - `0076`：`roles(name)` 与 `artifact_repositories(name)` 改为 `WHERE deleted_at IS NULL` 部分唯一索引；
+  - `0077`：流水线按「应用 × 环境」独立拆分（`pipelines.environment_id`）；
+  - `0078`：`takeover_items` 的 `application_id` / `environment_id` 升级为原生 `UUID`（未登记语义为 `NULL`）；
+  - `0079`：`application_gitops_bindings` 幂等回填校验完成。
+- **K8s prod 额外核查**：prod overlay 中 `unideploy-redis` 已启用 PVC（`unideploy-redis-data`）与 `strategy: Recreate`，若恢复演练涉及整命名空间重建，需同步确认 Redis PVC 与策略就位。
