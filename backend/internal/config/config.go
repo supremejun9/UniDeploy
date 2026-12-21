@@ -417,7 +417,7 @@ func Load() *Config {
 			TrustedProxies: splitCSV(getEnvString("TRUSTED_PROXIES", "")),
 		},
 		Features: FeaturesConfig{
-			SSHDeployEnabled: getEnvBool("SSH_DEPLOY_ENABLED", false, release),
+			SSHDeployEnabled: getEnvBool("SSH_DEPLOY_ENABLED", true, release),
 			ArtifactsEnabled: getEnvBool("ARTIFACTS_ENABLED", false, release),
 		},
 		Database: DatabaseConfig{

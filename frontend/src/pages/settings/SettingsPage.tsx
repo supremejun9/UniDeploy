@@ -14,6 +14,8 @@ import CredentialSettingsPage from './CredentialSettings'
 import BuildCredentialSettingsPage from './BuildCredentialSettings'
 import BaseImageSettingsPage from './BaseImageSettings'
 import BuildTemplateSettingsPage from './BuildTemplateSettings'
+import DeployHostSettingsPage from './DeployHostSettings'
+import PipelineTemplateSettingsPage from './PipelineTemplateSettings'
 import GitLabRepoSettingsPage from './GitLabRepoSettings'
 import RoleManagementPage from './RoleManagement'
 import UserManagementPage from './UserManagement'
@@ -136,6 +138,8 @@ export default function SettingsPage() {
           { key: 'build-credentials', label: '构建凭证', group: '构建与制品', children: <BuildCredentialSettingsPage /> },
           { key: 'base-images', label: '基础镜像', group: '构建与制品', children: <BaseImageSettingsPage /> },
           { key: 'build-templates', label: '构建模板', group: '构建与制品', children: <BuildTemplateSettingsPage /> },
+          { key: 'deploy-hosts', label: '部署主机', group: '部署资源', children: <DeployHostSettingsPage /> },
+          { key: 'pipeline-templates', label: '流水线模板', group: '部署资源', children: <PipelineTemplateSettingsPage /> },
         ]
       : []),
     ...(canManage || canUsers

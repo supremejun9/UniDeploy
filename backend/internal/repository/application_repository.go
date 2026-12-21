@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/unideploy/unideploy/internal/model"
@@ -270,6 +271,68 @@ func (r *ApplicationRepository) CountRegisteredTakeoverByEnvironmentIDs(ctx cont
 		Where("takeover->>'status' = 'registered' AND takeover->>'environment_id' IN ?", environmentIDs).
 		Group("takeover->>'environment_id'").
 		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.EnvironmentID] = row.N
+	}
+	return out, nil
+}
+
+// CountAssociatedByEnvironmentIDs 批量统计与指定环境存在关联的未删除应用数
+// （覆盖 GitOps 主绑定/按环境绑定、接管绑定、部署记录、按环境构建配置与流水线；
+// 严格排除已软删除应用，避免应用已删除后仍误阻断环境删除）
+func (r *ApplicationRepository) CountAssociatedByEnvironmentIDs(ctx context.Context, environmentIDs []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(environmentIDs))
+	if len(environmentIDs) == 0 {
+		return out, nil
+	}
+	db := r.db.WithContext(ctx)
+	unions := []string{
+		`SELECT a.gitops->>'environment_id' AS environment_id, a.id AS application_id
+		 FROM applications a
+		 WHERE a.deleted_at IS NULL AND a.gitops IS NOT NULL AND a.gitops->>'environment_id' IN ?`,
+		`SELECT a.takeover->>'environment_id' AS environment_id, a.id AS application_id
+		 FROM applications a
+		 WHERE a.deleted_at IS NULL AND a.takeover IS NOT NULL AND a.takeover->>'status' = 'registered' AND a.takeover->>'environment_id' IN ?`,
+		`SELECT d.environment_id::text AS environment_id, d.application_id
+		 FROM deployment_records d
+		 JOIN applications a ON a.id = d.application_id AND a.deleted_at IS NULL
+		 WHERE d.environment_id IN ?`,
+	}
+	args := []any{environmentIDs, environmentIDs, environmentIDs}
+	if db.Migrator().HasTable(&model.ApplicationGitOpsBinding{}) {
+		unions = append(unions,
+			`SELECT b.environment_id::text AS environment_id, b.application_id
+			 FROM application_gitops_bindings b
+			 JOIN applications a ON a.id = b.application_id AND a.deleted_at IS NULL
+			 WHERE b.deleted_at IS NULL AND b.environment_id IN ?`)
+		args = append(args, environmentIDs)
+	}
+	if db.Migrator().HasTable(&model.ApplicationBuildConfig{}) {
+		unions = append(unions,
+			`SELECT bc.environment_id::text AS environment_id, bc.application_id
+			 FROM application_build_configs bc
+			 JOIN applications a ON a.id = bc.application_id AND a.deleted_at IS NULL
+			 WHERE bc.deleted_at IS NULL AND bc.environment_id IN ?`)
+		args = append(args, environmentIDs)
+	}
+	if db.Migrator().HasTable(&model.Pipeline{}) {
+		unions = append(unions,
+			`SELECT p.environment_id::text AS environment_id, p.application_id
+			 FROM pipelines p
+			 JOIN applications a ON a.id = p.application_id AND a.deleted_at IS NULL
+			 WHERE p.deleted_at IS NULL AND p.environment_id IN ?`)
+		args = append(args, environmentIDs)
+	}
+	sql := "SELECT environment_id, COUNT(DISTINCT application_id) AS n FROM (" +
+		strings.Join(unions, " UNION ") +
+		") t GROUP BY environment_id"
+	var rows []struct {
+		EnvironmentID string
+		N             int64
+	}
+	if err := db.Raw(sql, args...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {

@@ -54,6 +54,8 @@ type PipelineService struct {
 	// envs 环境仓库（可选，main 装配）：触发 DAG run 时将编排定义部署节点的
 	// env_name 解析为环境 ID 落目标环境快照（migrations/0071）
 	envs *repository.EnvironmentRepository
+	// deployHosts 部署主机仓库（可选，main 装配）：保存 ssh_deploy 节点时校验 host_ids 与环境边界
+	deployHosts *repository.DeployHostRepository
 	// dagEngine DAG 调度引擎（可选，main 装配）：provider=dag 的运行由此接管
 	dagEngine pipeline.Engine
 
@@ -97,6 +99,11 @@ func NewPipelineService(
 // SetBuildCredentials 注入构建凭证库（main 装配；setter 保持既有构造签名兼容）
 func (s *PipelineService) SetBuildCredentials(r *repository.BuildCredentialRepository) {
 	s.buildCreds = r
+}
+
+// SetDeployHosts 注入部署主机仓库（main 装配）
+func (s *PipelineService) SetDeployHosts(r *repository.DeployHostRepository) {
+	s.deployHosts = r
 }
 
 // SetSSHDeployEnabled 控制是否允许编排新建 ssh_deploy 节点（main 按 SSH_DEPLOY_ENABLED 装配）

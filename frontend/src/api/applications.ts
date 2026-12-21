@@ -349,3 +349,70 @@ export async function bindApplicationEnvironment(
   })
   return res.data
 }
+
+
+// ---- 非 K8s 主机环境的 Docker 容器实时查询 / 日志 / 重启 ----
+
+export interface HostDockerContainer {
+  host_id: string
+  host_name: string
+  host_addr: string
+  container_id: string
+  name: string
+  image: string
+  state: string
+  status: string
+  ports: string
+  created_at: string
+  cpu_percent?: string
+  mem_usage?: string
+  mem_percent?: string
+}
+
+export interface HostDockerHostError {
+  host_id: string
+  host_name: string
+  host_addr: string
+  error: string
+}
+
+export interface HostDockerListResult {
+  environment_id: string
+  filter_prefix: string
+  containers: HostDockerContainer[]
+  host_errors?: HostDockerHostError[]
+}
+
+export async function listHostDockerContainers(
+  applicationId: string,
+  environmentId: string,
+): Promise<HostDockerListResult> {
+  const res = await apiGet<HostDockerListResult>(
+    `/v1/applications/${encodeURIComponent(applicationId)}/docker/containers`,
+    { params: { environment_id: environmentId }, timeout: 20000 },
+  )
+  return res.data
+}
+
+export async function getHostDockerContainerLogs(
+  applicationId: string,
+  params: { environment_id: string; host_id: string; container: string; tail?: number },
+): Promise<{ logs: string }> {
+  const res = await apiGet<{ logs: string }>(
+    `/v1/applications/${encodeURIComponent(applicationId)}/docker/logs`,
+    { params, timeout: 20000 },
+  )
+  return res.data
+}
+
+export async function restartHostDockerContainer(
+  applicationId: string,
+  payload: { environment_id: string; host_id: string; container: string },
+): Promise<{ restarted: boolean }> {
+  const res = await apiPost<{ restarted: boolean }>(
+    `/v1/applications/${encodeURIComponent(applicationId)}/docker/restart`,
+    payload,
+    { timeout: 35000 },
+  )
+  return res.data
+}

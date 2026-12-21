@@ -203,3 +203,77 @@ export interface GitLabRepo {
   created_at: string
   updated_at: string
 }
+
+
+// ---- 部署主机池（系统设置 → 部署资源 → 部署主机）----
+
+export type SSHAuthType = 'password' | 'private_key'
+
+export interface DeployHost {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  auth_type: SSHAuthType
+  known_hosts?: string
+  tags: string[]
+  remarks?: string
+  last_connection_status: 'healthy' | 'unhealthy' | 'unknown'
+  last_connection_at?: string | null
+  has_password: boolean
+  has_private_key: boolean
+  created_by?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface DeployHostOption {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  tags: string[]
+  remarks?: string
+  last_connection_status: 'healthy' | 'unhealthy' | 'unknown'
+  last_connection_at?: string | null
+}
+
+export interface DeployHostTestResult {
+  ok: boolean
+  message: string
+  docker_version?: string
+  host_key_line?: string
+  host_key_fingerprint?: string
+}
+
+// ---- DAG 流水线模板（系统设置 → 部署资源 → 流水线模板）----
+
+export type PipelineTemplateScene = 'simple_host' | 'standard_k8s' | 'prod_approval' | 'custom'
+export type PipelineTemplateTargetEnvType = 'any' | 'host' | 'gitops'
+
+export interface PipelineTemplateNode {
+  node_name: string
+  node_type: 'shell' | 'git_clone' | 'buildkit' | 'argocd_deploy' | 'ssh_deploy' | 'notify' | 'approval'
+  config: Record<string, unknown>
+  depends_on: string[]
+  timeout_seconds?: number | null
+  position_x?: number | null
+  position_y?: number | null
+}
+
+export interface PipelineTemplate {
+  id: string
+  name: string
+  scene: PipelineTemplateScene
+  target_env_type: PipelineTemplateTargetEnvType
+  description: string
+  nodes: PipelineTemplateNode[]
+  version: number
+  is_builtin: boolean
+  is_active: boolean
+  created_by?: string
+  created_at: string
+  updated_at: string
+}

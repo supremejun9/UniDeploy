@@ -189,8 +189,11 @@ type Pipeline struct {
 	// NativeConfig native 引擎私有配置（context_dir、build_args 等），空对象即全默认
 	NativeConfig ParamMap `gorm:"column:native_config;type:jsonb;default:'{}'" json:"native_config"`
 	// Variables DAG 流水线全局变量：节点 Variables 的基底（触发参数与上游 outputs 依次覆盖）
-	Variables   JSONMap        `gorm:"column:variables;type:jsonb;default:'{}'" json:"variables"`
-	AutoTrigger bool           `gorm:"column:auto_trigger;default:false" json:"auto_trigger"`
+	Variables JSONMap `gorm:"column:variables;type:jsonb;default:'{}'" json:"variables"`
+	// SourceTemplateID/SourceTemplateVersion 套用 DAG 模板时的溯源信息（快照复制，不随模板升级自动覆盖）
+	SourceTemplateID      *string        `gorm:"column:source_template_id;type:uuid" json:"source_template_id,omitempty"`
+	SourceTemplateVersion *int           `gorm:"column:source_template_version" json:"source_template_version,omitempty"`
+	AutoTrigger           bool           `gorm:"column:auto_trigger;default:false" json:"auto_trigger"`
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`

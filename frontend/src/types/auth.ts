@@ -17,12 +17,15 @@ export interface LoginResult {
   permissions?: string[] | null
   /** 有效角色是否含 admin（自定义管理员角色为 true） */
   is_admin?: boolean
+  /** 用户全部有效角色列表（兼容多角色场景） */
+  roles?: string[]
 }
 
 export interface ProfileResult {
   user: AuthUser
   permissions?: string[] | null
   is_admin?: boolean
+  roles?: string[]
 }
 
 export interface PublicConfig {

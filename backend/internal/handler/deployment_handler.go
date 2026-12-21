@@ -191,7 +191,14 @@ func (h *DeploymentHandler) List(c *gin.Context) {
 }
 
 type RollbackDeploymentRequest struct {
-	Reason string `json:"reason" binding:"required" example:"新版本存在内存泄漏，回退到上一稳定版本"`
+	Reason        string `json:"reason" binding:"required" example:"新版本存在内存泄漏，回退到上一稳定版本"`
+	RestoreValues bool   `json:"restore_values" example:"false"`
+}
+
+type PromoteDeploymentRequest struct {
+	TargetEnvironmentID string `json:"target_environment_id" binding:"required" example:"<uuid>"`
+	Description         string `json:"description" example:"UAT 验证通过，晋升到生产环境"`
+	Force               bool   `json:"force" example:"false"`
 }
 
 // Rollback
@@ -224,7 +231,45 @@ func (h *DeploymentHandler) Rollback(c *gin.Context) {
 		return
 	}
 	record, err := h.svc.RollbackDeployment(c.Request.Context(), c.Param("id"), service.RollbackInput{
-		Reason: req.Reason,
+		Reason:        req.Reason,
+		RestoreValues: req.RestoreValues,
+	}, middleware.GetUser(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.Created(c, record)
+}
+
+// Promote
+//
+//	@Summary		环境晋升
+//	@Description	将已成功上线的部署记录携带相同镜像版本与 Digest 晋升至另一 GitOps 环境，完整遵循目标环境审批与权限门禁
+//	@Tags			部署
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string											true	"来源部署记录 ID（UUID）"
+//	@Param			request	body		PromoteDeploymentRequest						true	"晋升目标环境与备注"
+//	@Success		201		{object}	response.Envelope{data=model.DeploymentRecord}	"晋升部署已创建"
+//	@Failure		400		{object}	response.ErrorEnvelope	"参数不合法"
+//	@Failure		403		{object}	response.ErrorEnvelope	"无目标环境发布权限"
+//	@Failure		404		{object}	response.ErrorEnvelope	"部署记录或环境不存在"
+//	@Failure		409		{object}	response.ErrorEnvelope	"来源未成功或目标环境已有在途部署"
+//	@Router			/api/v1/deployments/{id}/promote [post]
+func (h *DeploymentHandler) Promote(c *gin.Context) {
+	var req PromoteDeploymentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, errx.Validation("参数校验失败: "+err.Error()))
+		return
+	}
+	if !h.requireDeploymentVisible(c, c.Param("id")) {
+		return
+	}
+	record, err := h.svc.PromoteDeployment(c.Request.Context(), c.Param("id"), service.PromoteInput{
+		TargetEnvironmentID: req.TargetEnvironmentID,
+		Description:         req.Description,
+		Force:               req.Force,
 	}, middleware.GetUser(c))
 	if err != nil {
 		response.Fail(c, err)

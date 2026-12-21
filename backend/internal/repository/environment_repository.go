@@ -65,8 +65,8 @@ func (r *EnvironmentRepository) Create(ctx context.Context, env *model.Environme
 
 func (r *EnvironmentRepository) Update(ctx context.Context, env *model.Environment) error {
 	return r.db.WithContext(ctx).Model(env).
-		Select("name", "k8s_cluster_url", "k8s_kubeconfig", "argocd_url", "argocd_token", "registry_url", "is_active",
-			"require_approval", "default_approvers", "rollback_require_approval", "is_production", "updated_at").
+		Select("name", "env_type", "host_tags", "build_env_id", "k8s_cluster_url", "k8s_kubeconfig", "argocd_url", "argocd_token", "registry_url", "is_active",
+			"require_approval", "default_approvers", "approval_steps_config", "rollback_require_approval", "is_production", "updated_at").
 		Updates(env).Error
 }
 
@@ -118,6 +118,33 @@ func checkEnvironmentReferencesTx(tx *gorm.DB, id string, action string) error {
 			names = append(names[:5], "…")
 		}
 		return errx.Conflict(fmt.Sprintf("环境存在 %d 个 GitOps 绑定应用（%s），请先删除或迁移这些应用后再%s", len(gitopsApps), strings.Join(names, "、"), action))
+	}
+
+	// 其他未删除的关联应用（如已部署至该环境的活跃应用、或存在按环境构建配置的应用）；
+	// 已软删除应用的历史部署记录不阻断环境删除
+	subqueries := []string{
+		"SELECT DISTINCT application_id FROM deployment_records WHERE environment_id = ?",
+	}
+	args := []any{id}
+	if tx.Migrator().HasTable(&model.ApplicationBuildConfig{}) {
+		subqueries = append(subqueries, "SELECT DISTINCT application_id FROM application_build_configs WHERE environment_id = ? AND deleted_at IS NULL")
+		args = append(args, id)
+	}
+	var relatedApps []model.Application
+	if err := tx.Select("name").
+		Where("id IN ("+strings.Join(subqueries, " UNION ")+")", args...).
+		Find(&relatedApps).Error; err != nil {
+		return err
+	}
+	if len(relatedApps) > 0 {
+		names := make([]string, 0, len(relatedApps))
+		for _, a := range relatedApps {
+			names = append(names, a.Name)
+		}
+		if len(names) > 5 {
+			names = append(names[:5], "…")
+		}
+		return errx.Conflict(fmt.Sprintf("环境存在 %d 个关联应用（%s），请先删除或迁移这些应用后再%s", len(relatedApps), strings.Join(names, "、"), action))
 	}
 
 	var pipelineCount int64

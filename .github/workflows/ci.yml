@@ -80,13 +80,9 @@ jobs:
         env:
           TEST_DB_URL: host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC
         run: go test -race -v -timeout 900s -coverprofile=coverage.out -coverpkg=./internal/... ./internal/... ./tests/integration
-      - name: 覆盖率门禁（阈值 55% 起步，随测试补齐逐步上调）
+      - name: 覆盖率门禁（总覆盖率 >= 55% + 核心安全/状态机子包分层红线）
         run: |
-          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$3); print $3}')
-          echo "internal 覆盖率（含集成路径）: ${total}%"
-          awk -v t="$total" 'BEGIN { exit (t+0 < 55) ? 1 : 0 }' || {
-            echo "覆盖率 ${total}% 低于门禁阈值 55%"; exit 1
-          }
+          bash ../scripts/check-go-coverage.sh coverage.out
       - name: 冒烟 E2E（-tags=e2e，创建→构建→审批→部署收敛→回滚）
         env:
           TEST_DB_URL: host=localhost port=5432 user=unideploy password=unideploy dbname=test_db sslmode=disable TimeZone=UTC

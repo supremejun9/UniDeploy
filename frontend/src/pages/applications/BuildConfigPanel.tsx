@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
-import { Form, Button, Alert, Descriptions, Space, Tag, Typography, Skeleton, Modal } from 'antd'
+import { useEffect, useMemo, useState } from 'react'
+import { Form, Button, Alert, AutoComplete, Descriptions, Space, Tag, Typography, Skeleton, Modal } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getApplicationBuildConfig, saveApplicationBuildConfig } from '../../api/applications'
+import { getApplicationPipeline, listPipelineNodes, savePipelineNodes } from '../../api/pipelines'
+import { listBaseImageOptions } from '../../api/settings'
 import type { Application } from '../../types/application'
 import { extractErrorMessage } from '../../api/client'
 import { useAuthStore } from '../../stores/authStore'
@@ -31,11 +33,13 @@ export default function BuildConfigPanel({
   app,
   environmentId,
   environmentName,
+  isHostEnv = false,
   onDirtyChange,
 }: {
   app: Application
   environmentId?: string
   environmentName?: string
+  isHostEnv?: boolean
   /** 表单脏状态上抛：切换环境/tab 前确认，避免静默丢弃未保存配置 */
   onDirtyChange?: (dirty: boolean) => void
 }) {
@@ -57,13 +61,52 @@ export default function BuildConfigPanel({
     enabled: !!environmentId,
     refetchOnWindowFocus: false,
   })
+  const pipelineQuery = useQuery({
+    queryKey: ['pipeline', app.id, environmentId ?? ''],
+    queryFn: () => getApplicationPipeline(app.id, environmentId),
+    enabled: !!environmentId && isHostEnv,
+    retry: false,
+  })
+  const nodesQuery = useQuery({
+    queryKey: ['pipeline-nodes', pipelineQuery.data?.id ?? ''],
+    queryFn: () => listPipelineNodes(pipelineQuery.data!.id),
+    enabled: !!pipelineQuery.data?.id && isHostEnv,
+    retry: false,
+  })
+  const baseImagesQuery = useQuery({
+    queryKey: ['base-image-options'],
+    queryFn: listBaseImageOptions,
+    enabled: !!environmentId && isHostEnv,
+    retry: false,
+  })
+  const buildkitNode = useMemo(
+    () => (nodesQuery.data ?? []).find((n) => n.node_type === 'buildkit'),
+    [nodesQuery.data],
+  )
+  const buildBaseImage =
+    typeof buildkitNode?.config?.base_image === 'string' ? buildkitNode.config.base_image : ''
+  const runtimeBaseImage =
+    typeof buildkitNode?.config?.runtime_base_image === 'string'
+      ? buildkitNode.config.runtime_base_image
+      : ''
+  const baseImageAutoOptions = useMemo(
+    () =>
+      (baseImagesQuery.data ?? []).map((img) => ({
+        value: img.image_ref,
+        label: `${img.name}（${img.image_ref}）`,
+      })),
+    [baseImagesQuery.data],
+  )
   const cfg = query.data
   useEffect(() => {
     if (cfg) {
-      form.setFieldsValue(cfgFormValues(cfg))
+      form.setFieldsValue({
+        ...cfgFormValues(cfg),
+        ...(isHostEnv ? { base_image: buildBaseImage, runtime_base_image: runtimeBaseImage } : {}),
+      })
       setDirty(false)
     }
-  }, [cfg, form])
+  }, [cfg, form, isHostEnv, buildBaseImage, runtimeBaseImage])
   const mutation = useMutation({
     mutationFn: async (values: {
       registry_type?: string
@@ -77,8 +120,10 @@ export default function BuildConfigPanel({
       build_template_params?: Record<string, string>
       dockerfile_inline?: string
       inline_params?: Record<string, string>
-    }) =>
-      saveApplicationBuildConfig(app.id, environmentId!, {
+      base_image?: string
+      runtime_base_image?: string
+    }) => {
+      const saved = await saveApplicationBuildConfig(app.id, environmentId!, {
         registry_type: values.registry_type ?? '',
         registry_url: values.registry_url,
         registry_project: values.registry_project,
@@ -93,7 +138,36 @@ export default function BuildConfigPanel({
         build_template_params: values.build_template_params,
         dockerfile_inline: values.dockerfile_inline,
         inline_params: values.inline_params,
-      }),
+      })
+      // 非 K8s 主机环境：把编译基础镜像 / 运行基础镜像直接同步到该环境 DAG 的 buildkit 节点，省去进画布修改
+      if (isHostEnv && pipelineQuery.data?.id && buildkitNode) {
+        const nextBase = (values.base_image ?? '').trim()
+        const nextRuntime = (values.runtime_base_image ?? '').trim()
+        if (nextBase !== buildBaseImage || nextRuntime !== runtimeBaseImage) {
+          const allNodes = nodesQuery.data ?? []
+          await savePipelineNodes(pipelineQuery.data.id, {
+            nodes: allNodes.map((n) => ({
+              node_name: n.node_name,
+              node_type: n.node_type,
+              config:
+                n.id === buildkitNode.id
+                  ? {
+                      ...(n.config ?? {}),
+                      base_image: nextBase,
+                      runtime_base_image: nextRuntime,
+                    }
+                  : n.config,
+              depends_on: n.depends_on ?? [],
+              timeout_seconds: n.timeout_seconds ?? null,
+              position_x: n.position_x ?? null,
+              position_y: n.position_y ?? null,
+            })),
+          })
+          void queryClient.invalidateQueries({ queryKey: ['pipeline-nodes', pipelineQuery.data.id] })
+        }
+      }
+      return saved
+    },
     onSuccess: (saved) => {
       setEditing(false)
       setDirty(false)
@@ -174,6 +248,20 @@ export default function BuildConfigPanel({
             <Descriptions.Item label="配置归属">
               {cfg.inherited ? <Tag>应用级初始值</Tag> : <Tag color="blue">本环境独立配置</Tag>}
             </Descriptions.Item>
+            {isHostEnv && (
+              <>
+                <Descriptions.Item label="编译基础镜像（BUILD_BASE_IMAGE）">
+                  <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
+                    {buildBaseImage || '使用 Dockerfile 自带 FROM'}
+                  </Typography.Text>
+                </Descriptions.Item>
+                <Descriptions.Item label="运行基础镜像（RUNTIME_BASE_IMAGE）">
+                  <Typography.Text className="ud-mono" style={{ fontSize: 12 }}>
+                    {runtimeBaseImage || '使用 Dockerfile 自带 FROM'}
+                  </Typography.Text>
+                </Descriptions.Item>
+              </>
+            )}
           </Descriptions>
           <Space wrap>
             <Button
@@ -181,7 +269,10 @@ export default function BuildConfigPanel({
               disabled={!permitted}
               onClick={() => {
                 mutation.reset()
-                form.setFieldsValue(cfgFormValues(cfg))
+                form.setFieldsValue({
+                  ...cfgFormValues(cfg),
+                  ...(isHostEnv ? { base_image: buildBaseImage, runtime_base_image: runtimeBaseImage } : {}),
+                })
                 setEditing(true)
                 setDirty(false)
               }}
@@ -203,6 +294,42 @@ export default function BuildConfigPanel({
         >
           <RegistryRepoFields form={form} />
           <DockerfileSourceFields form={form} />
+          {isHostEnv && (
+            <>
+              <Form.Item
+                name="base_image"
+                label="编译基础镜像（BUILD_BASE_IMAGE，可选）"
+                extra="对应 Maven/Node/Go 编译阶段镜像，可直接下拉选择或粘贴私有仓库镜像地址；保存自动同步至构建流水线"
+              >
+                <AutoComplete
+                  allowClear
+                  style={{ width: '100%' }}
+                  options={baseImageAutoOptions}
+                  filterOption={(input, option) =>
+                    String(option?.label ?? '').toLowerCase().includes(input.toLowerCase()) ||
+                    String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+                  }
+                  placeholder="如 zh-harbor.xxx/builder/maven:3.6.3"
+                />
+              </Form.Item>
+              <Form.Item
+                name="runtime_base_image"
+                label="运行基础镜像（RUNTIME_BASE_IMAGE，可选）"
+                extra="对应最终运行阶段镜像（如 Alpine JDK8），可直接下拉选择或粘贴镜像地址；留空使用 Dockerfile 自带 FROM"
+              >
+                <AutoComplete
+                  allowClear
+                  style={{ width: '100%' }}
+                  options={baseImageAutoOptions}
+                  filterOption={(input, option) =>
+                    String(option?.label ?? '').toLowerCase().includes(input.toLowerCase()) ||
+                    String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+                  }
+                  placeholder="如 zh-harbor.xxx/runtime/alpine:jdk8"
+                />
+              </Form.Item>
+            </>
+          )}
           <Space wrap>
             <Button
               type="primary"

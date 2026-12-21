@@ -6,9 +6,14 @@ export interface ApprovalStepConfig {
   mode: 'any' | 'all'
 }
 
+export type EnvironmentType = 'gitops' | 'host'
+
 export interface Environment {
   id: string
   name: string
+  env_type?: EnvironmentType
+  host_tags?: string[]
+  build_env_id?: string | null
   k8s_cluster_url: string
   argocd_url: string
   registry_url: string
@@ -34,10 +39,13 @@ export interface Environment {
 
 export interface CreateEnvironmentPayload {
   name: string
-  k8s_cluster_url: string
-  kubeconfig: string
-  argocd_url: string
-  argocd_token: string
+  env_type?: EnvironmentType
+  host_tags?: string[]
+  build_env_id?: string
+  k8s_cluster_url?: string
+  kubeconfig?: string
+  argocd_url?: string
+  argocd_token?: string
   registry_url?: string
   is_active?: boolean
   require_approval?: boolean
@@ -49,6 +57,9 @@ export interface CreateEnvironmentPayload {
 
 export interface UpdateEnvironmentPayload {
   name?: string
+  env_type?: EnvironmentType
+  host_tags?: string[]
+  build_env_id?: string
   k8s_cluster_url?: string
   kubeconfig?: string
   argocd_url?: string
@@ -71,4 +82,5 @@ export interface ConnectionComponentResult {
 export interface ConnectionTestResult {
   k8s: ConnectionComponentResult
   argocd: ConnectionComponentResult
+  hosts?: ConnectionComponentResult
 }

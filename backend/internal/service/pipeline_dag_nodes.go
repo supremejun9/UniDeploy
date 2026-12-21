@@ -93,6 +93,7 @@ var nodeDeclaredOutputs = map[string][]string{
 	model.NodeTypeGitClone:     {"WORKSPACE_REF", "GIT_COMMIT", "GIT_REF"},
 	model.NodeTypeBuildKit:     {"IMAGE_REF"},
 	model.NodeTypeArgoCDDeploy: {"DEPLOYMENT_ID"},
+	model.NodeTypeSSHDeploy:    {"DEPLOY_STATUS", "DEPLOY_IMAGE", "DEPLOY_HOSTS", "DEPLOY_MODE"},
 	model.NodeTypeApproval:     {"APPROVED_BY", "APPROVAL_COMMENT"},
 }
 
@@ -251,7 +252,8 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			return nil, errx.Conflict("编排已被他人更新，请刷新画布后重新保存")
 		}
 	}
-	// 若流水线已绑定单一环境（方案 A），解析该环境名以校验 argocd_deploy 目标不越界
+	// 若流水线已绑定单一环境（方案 A），解析该环境以校验 argocd_deploy / ssh_deploy 目标不越界
+	var lockedEnv *model.Environment
 	var lockedEnvName string
 	if envID := dag.EnvID(); envID != "" && s.envs != nil {
 		env, eerr := s.envs.FindByID(ctx, envID)
@@ -261,6 +263,7 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			}
 			return nil, eerr
 		}
+		lockedEnv = env
 		lockedEnvName = strings.TrimSpace(env.Name)
 	}
 	seen := make(map[string]struct{}, len(inputs))
@@ -328,8 +331,16 @@ func (s *PipelineService) SavePipelineNodes(ctx context.Context, pipelineID stri
 			}
 		}
 		if def.NodeType == model.NodeTypeArgoCDDeploy && lockedEnvName != "" {
+			if lockedEnv != nil && lockedEnv.IsHost() {
+				return nil, errx.Validation(fmt.Sprintf("节点 %q 为 ArgoCD 部署节点，不能用于 Docker 主机环境 %q", name, lockedEnvName))
+			}
 			if targetEnv, _ := def.Config["env_name"].(string); strings.TrimSpace(targetEnv) != "" && strings.TrimSpace(targetEnv) != lockedEnvName {
 				return nil, errx.Validation(fmt.Sprintf("节点 %q 的目标环境 %q 与该流水线绑定环境 %q 不一致", name, strings.TrimSpace(targetEnv), lockedEnvName))
+			}
+		}
+		if def.NodeType == model.NodeTypeSSHDeploy {
+			if err := s.validateSSHDeployNodeConfig(ctx, name, def.Config, lockedEnv); err != nil {
+				return nil, err
 			}
 		}
 		defs = append(defs, def)
@@ -471,6 +482,62 @@ func (s *PipelineService) validateBuildKitNodeConfig(ctx context.Context, nodeNa
 	}
 	if err := s.validateBuildCredentialIDs(ctx, ids); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateSSHDeployNodeConfig 校验 ssh_deploy 节点的 host_ids 引用：
+// 全部主机必须存在且未软删；若流水线绑定了 Host 型环境，还必须满足该环境的 host_tags 安全范围
+func (s *PipelineService) validateSSHDeployNodeConfig(ctx context.Context, nodeName string, cfg model.JSONMap, lockedEnv *model.Environment) error {
+	rawHostIDs, ok := cfg["host_ids"]
+	if !ok || rawHostIDs == nil {
+		return nil
+	}
+	var ids []string
+	switch v := rawHostIDs.(type) {
+	case string:
+		ids = splitIDs(v)
+	case []string:
+		ids = splitIDs(strings.Join(v, ","))
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			str, isStr := item.(string)
+			if !isStr {
+				return errx.Validation(fmt.Sprintf("节点 %q 的 host_ids 元素需为字符串", nodeName))
+			}
+			parts = append(parts, str)
+		}
+		ids = splitIDs(strings.Join(parts, ","))
+	default:
+		return errx.Validation(fmt.Sprintf("节点 %q 的 host_ids 格式非法", nodeName))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if s.deployHosts == nil {
+		return errx.ServiceUnavailable("部署主机服务未配置")
+	}
+	loaded, err := s.deployHosts.FindByIDs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]model.DeployHost, len(loaded))
+	for _, h := range loaded {
+		byID[h.ID] = h
+	}
+	var allowedTags []string
+	if lockedEnv != nil && lockedEnv.IsHost() {
+		allowedTags = lockedEnv.HostTags
+	}
+	for _, id := range ids {
+		h, exists := byID[id]
+		if !exists {
+			return errx.Validation(fmt.Sprintf("节点 %q 引用的部署主机不存在或已删除（%s）", nodeName, id))
+		}
+		if !h.MatchesEnvTags(allowedTags) {
+			return errx.Validation(fmt.Sprintf("节点 %q 引用的主机 %q 不在环境 %q 允许的标签范围内", nodeName, h.Name, lockedEnv.Name))
+		}
 	}
 	return nil
 }

@@ -57,10 +57,11 @@ func reencryptTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("连接临时库失败: %v", err)
 	}
-	// Run 全量扫六表：任一表缺失即读取失败，AutoMigrate 全部覆盖模型
+	// Run 全量扫七表：任一表缺失即读取失败，AutoMigrate 全部覆盖模型
 	if err := db.AutoMigrate(
 		&model.Environment{}, &model.RegistryCredential{}, &model.SystemSetting{},
 		&model.PipelineNode{}, &model.PipelineRunNode{}, &model.BuildCredential{},
+		&model.DeployHost{},
 	); err != nil {
 		t.Fatalf("迁移轮换覆盖表失败: %v", err)
 	}
@@ -122,6 +123,78 @@ func TestCoveredColumnsIncludeBuildCredentials(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("build_credentials 覆盖列 = %v, want 含 secret", cols)
+	}
+}
+
+// 场景：deploy_hosts.password 与 private_key 用旧密钥密文落库，轮换后必须可用新密钥解密
+func TestRunRotatesDeployHosts(t *testing.T) {
+	db := reencryptTestDB(t)
+	plainPass := "ssh-s3cr3t-pass!"
+	plainKey := "-----BEGIN OPENSSH PRIVATE KEY-----\ntest-key-body\n-----END OPENSSH PRIVATE KEY-----"
+
+	if err := crypto.Init(reencryptOldKey); err != nil {
+		t.Fatalf("旧密钥非法: %v", err)
+	}
+	host := &model.DeployHost{
+		Name:       "rot-test-host",
+		Host:       "10.0.0.88",
+		Port:       22,
+		Username:   "deploy",
+		AuthType:   model.SSHAuthTypePassword,
+		Password:   plainPass,
+		PrivateKey: plainKey,
+	}
+	if err := db.Create(host).Error; err != nil {
+		t.Fatalf("种子部署主机写入失败: %v", err)
+	}
+
+	n, err := Run(db, reencryptOldKey, reencryptNewKey, false)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if n < 1 {
+		t.Fatalf("processed = %d, want >= 1", n)
+	}
+
+	var raw struct {
+		Password   string `gorm:"column:password"`
+		PrivateKey string `gorm:"column:private_key"`
+	}
+	if err := db.Table("deploy_hosts").Select("password", "private_key").Where("id = ?", host.ID).Scan(&raw).Error; err != nil {
+		t.Fatalf("读回 deploy_hosts 密文失败: %v", err)
+	}
+	if !crypto.IsEncrypted(raw.Password) || !crypto.IsEncrypted(raw.PrivateKey) {
+		t.Fatalf("轮换后 deploy_hosts 凭据应为密文形态: pass=%q key=%q", raw.Password, raw.PrivateKey)
+	}
+	if err := crypto.Init(reencryptNewKey); err != nil {
+		t.Fatalf("新密钥非法: %v", err)
+	}
+	gotPass, err := crypto.Decrypt(raw.Password)
+	if err != nil || gotPass != plainPass {
+		t.Fatalf("password 新密钥解密不匹配: got=%q err=%v", gotPass, err)
+	}
+	gotKey, err := crypto.Decrypt(raw.PrivateKey)
+	if err != nil || gotKey != plainKey {
+		t.Fatalf("private_key 新密钥解密不匹配: got=%q err=%v", gotKey, err)
+	}
+}
+
+func TestCoveredColumnsIncludeDeployHosts(t *testing.T) {
+	covered := CoveredColumns()
+	cols, ok := covered["deploy_hosts"]
+	if !ok {
+		t.Fatal("CoveredColumns 未登记 deploy_hosts（轮换盲区）")
+	}
+	want := map[string]bool{"password": false, "private_key": false}
+	for _, c := range cols {
+		if _, exists := want[c]; exists {
+			want[c] = true
+		}
+	}
+	for col, found := range want {
+		if !found {
+			t.Errorf("deploy_hosts 覆盖列 = %v, 缺少 %s", cols, col)
+		}
 	}
 }
 

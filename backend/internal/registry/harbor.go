@@ -28,8 +28,9 @@ func NewHarborClient(baseURL string, username string, password string) *HarborCl
 }
 
 type harborArtifact struct {
-	Size int64 `json:"size"`
-	Tags []struct {
+	Digest string `json:"digest"`
+	Size   int64  `json:"size"`
+	Tags   []struct {
 		Name     string    `json:"name"`
 		PullTime time.Time `json:"pull_time"`
 		PushTime time.Time `json:"push_time"`
@@ -85,7 +86,7 @@ func (c *HarborClient) ListTags(ctx context.Context, repo string, limit int) ([]
 			if createdAt.IsZero() {
 				createdAt = tag.PullTime
 			}
-			tags = append(tags, TagInfo{Tag: tag.Name, CreatedAt: createdAt, Size: artifact.Size})
+			tags = append(tags, TagInfo{Tag: tag.Name, CreatedAt: createdAt, Size: artifact.Size, Digest: strings.TrimSpace(artifact.Digest)})
 		}
 	}
 	return SortByCreatedDesc(tags), nil

@@ -55,6 +55,12 @@ export interface DeploymentRecord {
   rollback_from: string | null
   /** GitOps 提交的镜像引用（GitOps 形态，omitempty） */
   gitops_image?: string
+  /** 镜像不可变摘要（sha256:...，omitempty） */
+  image_digest?: string
+  /** 本次发布落库/命中的 GitOps values.yaml Commit SHA（omitempty） */
+  git_commit_sha?: string
+  /** 环境晋升来源部署记录 ID（omitempty） */
+  promoted_from_id?: string | null
   /** GitOps 提交目标 revision（ArgoCD 形态，可空） */
   target_revision?: string | null
   /** GitOps 仓库内应用路径（ArgoCD 形态，可空） */
@@ -108,6 +114,12 @@ export interface CreateDeploymentPayload {
   path?: string
   description?: string
   /** 用户确认接管应用迁移首部署的工作负载差异后重提交（40901 确认链路） */
+  force?: boolean
+}
+
+export interface PromoteDeploymentPayload {
+  target_environment_id: string
+  description?: string
   force?: boolean
 }
 

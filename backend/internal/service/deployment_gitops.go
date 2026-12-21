@@ -338,6 +338,7 @@ func deploymentTargetForRecord(record *model.DeploymentRecord, app *model.Applic
 		target.ArgoUID = record.Target.ArgoUID
 		target.ArgoCreateState = record.Target.ArgoCreateState
 		target.ArgoCreateHelmDigest = record.Target.ArgoCreateHelmDigest
+		target.RestoreValuesCommitSHA = record.Target.RestoreValuesCommitSHA
 	}
 	if record.EnvironmentID != env.ID || record.ApplicationID != app.ID ||
 		record.ArgoCDApplicationName != target.Name || (record.Target != nil && (*record.Target != target || record.Namespace != target.Namespace)) {

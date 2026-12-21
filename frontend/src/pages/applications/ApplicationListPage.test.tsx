@@ -270,8 +270,27 @@ describe('应用删除和历史清单核验', () => {
       { argoEnvIds: ['env-1'], gitEnvIds: ['env-1'], confirmed: 'app-a', reason: '工单 UAT-10' }))
   })
 
-  it('实时清理目标仅管理员可见控制项', async () => {
-    useAuthStore.getState().setAuth({ ...admin, role: 'developer' }, ['applications:view', 'applications:delete'])
+  it('实时清理：运维角色可勾选删除 ArgoCD 与 GitOps 目录并提交', async () => {
+    useAuthStore.getState().setAuth({ ...admin, role: 'ops', is_admin: false }, ['applications:view', 'applications:delete'])
+    vi.mocked(listManagedArgoApps).mockResolvedValue(empty)
+    vi.mocked(listLiveCleanupTargets).mockResolvedValue({
+      targets: [{ environment_id: 'env-1', environment_name: 'dev', argo_app: 'app-a-dev',
+        project: 'dev', namespace: 'app-a', repo_url: 'https://git.example.com/team/config.git',
+        values_dir: 'apps/dev/app-a', values_path: 'apps/dev/app-a/values.yaml', revision: 'main' }],
+    })
+    renderPage()
+    const dialog = await open()
+    await userEvent.click(await dialog.findByRole('checkbox', { name: '删ArgoCD-dev' }))
+    await userEvent.click(dialog.getByRole('checkbox', { name: '删GitOps-dev' }))
+    fireEvent.change(dialog.getByRole('textbox', { name: '输入应用名确认清理' }), { target: { value: 'app-a' } })
+    fireEvent.change(dialog.getByRole('textbox', { name: '清理依据或工单编号' }), { target: { value: '运维下线工单 OPS-1' } })
+    await userEvent.click(dialog.getByRole('button', { name: '清理并删除记录' }))
+    await waitFor(() => expect(deleteApplication).toHaveBeenCalledExactlyOnceWith('a1', undefined,
+      { argoEnvIds: ['env-1'], gitEnvIds: ['env-1'], confirmed: 'app-a', reason: '运维下线工单 OPS-1' }))
+  })
+
+  it('实时清理目标仅管理员或运维可见控制项，开发角色不可操作', async () => {
+    useAuthStore.getState().setAuth({ ...admin, role: 'developer', is_admin: false }, ['applications:view', 'applications:delete'])
     vi.mocked(listManagedArgoApps).mockResolvedValue(empty)
     vi.mocked(listLiveCleanupTargets).mockResolvedValue({
       targets: [{ environment_id: 'env-1', environment_name: 'dev', argo_app: 'app-a-dev',
@@ -279,7 +298,7 @@ describe('应用删除和历史清单核验', () => {
     })
     renderPage()
     const dialog = await open()
-    expect(await dialog.findByText(/实时清理仅管理员可用/)).toBeInTheDocument()
+    expect(await dialog.findByText(/实时清理仅管理员或运维可用/)).toBeInTheDocument()
     expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument()
     expect(deleteApplication).not.toHaveBeenCalled()
   })

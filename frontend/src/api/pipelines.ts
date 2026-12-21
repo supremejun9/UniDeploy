@@ -2,6 +2,7 @@ import { apiBaseUrl, apiGet, apiPost, apiPut } from './client'
 import axios from 'axios'
 
 import type { Paged } from '../types/api'
+import type { PipelineTemplate, PipelineTemplateScene, PipelineTemplateTargetEnvType } from '../types/setting'
 import type { ApplicationGitRefs } from './applications'
 import type {
   Pipeline,
@@ -269,6 +270,35 @@ export async function testSSHConnection(config: Record<string, string>): Promise
     '/v1/pipelines/ssh/test',
     { config },
     { timeout: 150000 },
+  )
+  return res.data
+}
+
+/** 套用 DAG 模板到指定流水线（服务端上下文回填 + 归档旧节点 + 记录溯源） */
+export async function applyPipelineTemplate(
+  pipelineId: string,
+  templateId: string,
+): Promise<SavePipelineNodesResult> {
+  const res = await apiPost<SavePipelineNodesResult>(
+    `/v1/pipelines/${encodeURIComponent(pipelineId)}/apply-template`,
+    { template_id: templateId },
+  )
+  return res.data
+}
+
+/** 将指定流水线的当前画布另存为团队自定义模板（后端自动脱敏并占位符化） */
+export async function savePipelineAsTemplate(
+  pipelineId: string,
+  payload: {
+    name: string
+    scene?: PipelineTemplateScene
+    target_env_type?: PipelineTemplateTargetEnvType
+    description?: string
+  },
+): Promise<PipelineTemplate> {
+  const res = await apiPost<PipelineTemplate>(
+    `/v1/pipelines/${encodeURIComponent(pipelineId)}/save-as-template`,
+    payload,
   )
   return res.data
 }

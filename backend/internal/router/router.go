@@ -61,7 +61,13 @@ type Handlers struct {
 	BaseImage *handler.BaseImageHandler
 	// BuildTemplate 平台托管 Dockerfile 模板（settings:*；nil 时路由不注册，如部分测试场景）
 	BuildTemplate *handler.BuildTemplateHandler
-	Permission    *service.PermissionService
+	// DeployHost 全局部署主机池（settings:manage + 脱敏选项，nil 时跳过注册）
+	DeployHost *handler.DeployHostHandler
+	// PipelineTemplate DAG 流水线编排模板（settings:manage + 消费侧套用，nil 时跳过注册）
+	PipelineTemplate *handler.PipelineTemplateHandler
+	// HostDocker 非 K8s 主机环境的 Docker 容器查询/日志/重启（nil 时跳过注册）
+	HostDocker *handler.HostDockerHandler
+	Permission *service.PermissionService
 	// WSTickets WebSocket 一次性票据存储（/ws-ticket 签发与 AuthWS 消费共享同一实例）
 	WSTickets middleware.TicketStore
 	// TokenUser 鉴权中间件的用户回查器（存在性 + Token 版本），必填
@@ -265,6 +271,24 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 				settings.POST("/build-templates/:id/preview", perm.Require(model.PermSettingsManage), h.BuildTemplate.Preview)
 				settings.GET("/build-templates/:id/versions", perm.Require(model.PermSettingsManage), h.BuildTemplate.ListVersions)
 			}
+
+			// ---- 全局部署主机池（settings:manage）----
+			if h.DeployHost != nil {
+				settings.GET("/deploy-hosts", perm.Require(model.PermSettingsManage), h.DeployHost.List)
+				settings.POST("/deploy-hosts", perm.Require(model.PermSettingsManage), h.DeployHost.Create)
+				settings.PUT("/deploy-hosts/:id", perm.Require(model.PermSettingsManage), h.DeployHost.Update)
+				settings.DELETE("/deploy-hosts/:id", perm.Require(model.PermSettingsManage), h.DeployHost.Delete)
+				settings.POST("/deploy-hosts/:id/test", perm.Require(model.PermSettingsManage), h.DeployHost.TestConnection)
+			}
+
+			// ---- DAG 流水线编排模板（settings:manage）----
+			if h.PipelineTemplate != nil {
+				settings.GET("/pipeline-templates", perm.Require(model.PermSettingsManage), h.PipelineTemplate.List)
+				settings.POST("/pipeline-templates", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Create)
+				settings.PUT("/pipeline-templates/:id", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Update)
+				settings.DELETE("/pipeline-templates/:id", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Delete)
+				settings.POST("/pipeline-templates/:id/clone", perm.Require(model.PermSettingsManage), h.PipelineTemplate.Clone)
+			}
 		}
 
 		// ---- 流水线配置构建凭证下拉（轻量选项不含 Secret，登录即可读取）----
@@ -276,6 +300,16 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 		// ---- 应用表单构建模板下拉（轻量选项含参数 schema，登录即可读取）----
 		if h.BuildTemplate != nil {
 			authed.GET("/settings/build-template-options", h.BuildTemplate.ListOptions)
+		}
+
+		// ---- 部署主机下拉（脱敏轻量选项不含 SSH 凭证，支持 ?env_id= 过滤，登录即可读取）----
+		if h.DeployHost != nil {
+			authed.GET("/settings/deploy-host-options", h.DeployHost.ListOptions)
+		}
+
+		// ---- 流水线模板下拉（仅启用模板，支持 ?env_type= 推荐排序，登录即可读取）----
+		if h.PipelineTemplate != nil {
+			authed.GET("/settings/pipeline-template-options", h.PipelineTemplate.ListOptions)
 		}
 
 		// ---- 镜像仓库凭证（settings:manage 仅管理员）----
@@ -332,6 +366,11 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			// 源码仓分支/Tag 列表：触发构建的 TAG 下拉数据源
 			apps.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefs)
 			apps.GET("/:id/pods", perm.Require(model.PermApplicationsView), h.Pod.ListForApplication)
+			if h.HostDocker != nil {
+				apps.GET("/:id/docker/containers", perm.Require(model.PermApplicationsView), h.HostDocker.ListContainers)
+				apps.GET("/:id/docker/logs", perm.Require(model.PermApplicationsView), h.HostDocker.ContainerLogs)
+				apps.POST("/:id/docker/restart", perm.Require(model.PermApplicationsEdit), h.HostDocker.RestartContainer)
+			}
 			// 应用维度 Pod 日志：校验运行位置与归属，developer 可查自己应用；prod 额外要求 pods:logs（handler 内校验）
 			apps.GET("/:id/pods/:namespace/:name/logs", perm.Require(model.PermApplicationsView), h.Pod.AppLogs)
 			// 应用维度 Pod 事件：日志弹窗诊断框的 Kubelet 错误详情数据源，授权语义与 logs 一致
@@ -367,6 +406,7 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			deployments.GET("/:id/pod-logs", perm.Require(model.PermDeploymentsView), h.Deployment.PodLogs)
 			deployments.POST("/:id/sync", perm.Require(model.PermDeploymentsCreate), h.Deployment.Sync)
 			deployments.POST("/:id/rollback", perm.Require(model.PermDeploymentsRollback), h.Deployment.Rollback)
+			deployments.POST("/:id/promote", perm.Require(model.PermDeploymentsCreate), h.Deployment.Promote)
 			deployments.POST("/:id/cancel", perm.Require(model.PermDeploymentsCreate), h.Deployment.Cancel)
 			deployments.GET("/:id/approval", perm.Require(model.PermApprovalsView), h.Approval.GetApproval)
 			deployments.POST("/:id/approval/approve", perm.Require(model.PermApprovalsApprove), h.Approval.Approve)
@@ -397,6 +437,10 @@ func New(cfg *config.Config, h Handlers, jwtMgr *jwtx.Manager) *gin.Engine {
 			pipelines.GET("/:id/nodes", perm.Require(model.PermPipelinesView), h.Pipeline.ListNodes)
 			pipelines.GET("/:id/git-refs", perm.Require(model.PermPipelinesView), h.Pipeline.GetGitRefsForPipeline)
 			pipelines.PUT("/:id/nodes", perm.Require(model.PermPipelinesConfigure), h.Pipeline.SaveNodes)
+			if h.PipelineTemplate != nil {
+				pipelines.POST("/:id/apply-template", perm.Require(model.PermPipelinesConfigure), h.PipelineTemplate.ApplyTemplate)
+				pipelines.POST("/:id/save-as-template", perm.Require(model.PermSettingsManage), h.PipelineTemplate.SaveAsTemplate)
+			}
 			pipelines.POST("/notify/test", perm.Require(model.PermPipelinesConfigure), h.PipelineApproval.TestNotify)
 			pipelines.POST("/ssh/test", perm.Require(model.PermPipelinesConfigure), h.PipelineSSH.TestConnection)
 		}

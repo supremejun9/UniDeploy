@@ -14,6 +14,7 @@ type TagInfo struct {
 	Tag       string    `json:"tag"`
 	CreatedAt time.Time `json:"created_at"`
 	Size      int64     `json:"size"`
+	Digest    string    `json:"digest,omitempty"`
 }
 
 type Client interface {

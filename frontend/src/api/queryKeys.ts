@@ -63,6 +63,7 @@ export function invalidateApplications(queryClient: QueryClient): Promise<void[]
     queryClient.invalidateQueries({ queryKey: queryKeys.applications.options }),
     queryClient.invalidateQueries({ queryKey: queryKeys.applications.palette }),
     queryClient.invalidateQueries({ queryKey: queryKeys.applications.deploymentLocations }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.environments.all }),
   ])
 }
 

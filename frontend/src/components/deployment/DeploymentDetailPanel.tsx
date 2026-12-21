@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AuditOutlined, FileTextOutlined, ProfileOutlined } from '@ant-design/icons'
 import {
@@ -348,6 +349,33 @@ export default function DeploymentDetailPanel({ deploymentId, onClose }: Props) 
               <MetaItem label="镜像版本" mono>
                 {record.image_tag}
               </MetaItem>
+              {record.image_digest && (
+                <MetaItem label="镜像 Digest" mono>
+                  <Tooltip title={record.image_digest}>
+                    <Typography.Text copyable={{ text: record.image_digest }} style={{ fontSize: 12 }}>
+                      {record.image_digest.length > 24
+                        ? `${record.image_digest.slice(0, 22)}…`
+                        : record.image_digest}
+                    </Typography.Text>
+                  </Tooltip>
+                </MetaItem>
+              )}
+              {record.git_commit_sha && (
+                <MetaItem label="GitOps Commit" mono>
+                  <Tooltip title={record.git_commit_sha}>
+                    <Typography.Text copyable={{ text: record.git_commit_sha }} style={{ fontSize: 12 }}>
+                      {record.git_commit_sha.slice(0, 8)}
+                    </Typography.Text>
+                  </Tooltip>
+                </MetaItem>
+              )}
+              {record.promoted_from_id && (
+                <MetaItem label="晋升来源" mono>
+                  <Link to={`/deployments/${record.promoted_from_id}`}>
+                    #{record.promoted_from_id.slice(0, 8)}
+                  </Link>
+                </MetaItem>
+              )}
               <MetaItem label="ArgoCD 应用" mono>
                 {record.argocd_application_name || '-'}
               </MetaItem>

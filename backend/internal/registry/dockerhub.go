@@ -122,6 +122,7 @@ func (c *DockerHubClient) fetchTagDetail(ctx context.Context, repo string, tag s
 		}
 		return TagInfo{Tag: tag}, false
 	}
+	contentDigest := strings.TrimSpace(resp.Header.Get("Docker-Content-Digest"))
 	var manifest manifestResponse
 	err = json.NewDecoder(resp.Body).Decode(&manifest)
 	_ = resp.Body.Close()
@@ -137,6 +138,9 @@ func (c *DockerHubClient) fetchTagDetail(ctx context.Context, repo string, tag s
 			}
 			return TagInfo{Tag: tag}, false
 		}
+		if contentDigest == "" {
+			contentDigest = strings.TrimSpace(sub.Header.Get("Docker-Content-Digest"))
+		}
 		manifest = manifestResponse{}
 		err = json.NewDecoder(sub.Body).Decode(&manifest)
 		_ = sub.Body.Close()
@@ -144,7 +148,10 @@ func (c *DockerHubClient) fetchTagDetail(ctx context.Context, repo string, tag s
 			return TagInfo{Tag: tag}, false
 		}
 	}
-	info := TagInfo{Tag: tag, CreatedAt: time.Time{}}
+	if contentDigest == "" {
+		contentDigest = strings.TrimSpace(manifest.Config.Digest)
+	}
+	info := TagInfo{Tag: tag, CreatedAt: time.Time{}, Digest: contentDigest}
 	info.Size = manifest.Config.Size
 	for _, layer := range manifest.Layers {
 		info.Size += layer.Size

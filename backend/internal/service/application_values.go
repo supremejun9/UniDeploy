@@ -630,52 +630,146 @@ func saveValuesTarget(ctx context.Context, app *model.Application, b *model.Take
 // 刻意不做 valuesRequireApproval 门禁：本方法只被已通过授权/审批的部署链路调用，
 // 写入内容与已受理的部署完全一致，不构成审批绕过
 func (s *ApplicationService) CommitImageTag(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, beforeCommit func(context.Context) error) (bool, error) {
+	changed, _, err := s.CommitImageTagWithSHA(ctx, appID, target, imageTag, operator, deploymentID, beforeCommit)
+	return changed, err
+}
+
+// CommitImageTagWithSHA 与 CommitImageTag 等价，额外返回本次写入（或已命中无变更）的 GitOps Commit SHA
+func (s *ApplicationService) CommitImageTagWithSHA(ctx context.Context, appID string, target model.DeploymentTarget, imageTag, operator, deploymentID string, beforeCommit func(context.Context) error) (bool, string, error) {
 	if target.ValuesPath == "" {
-		return false, nil
+		return false, "", nil
 	}
 	app, err := s.apps.FindByID(ctx, appID)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	app.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, RepoURL: target.RepoURL,
 		Revision: target.Revision, ChartPath: target.Path, ValuesPath: target.ValuesPath, Namespace: target.Namespace}
 	c, project, err := s.valuesClient(ctx, app)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	b := app.Takeover
 	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer release()
 	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
 	defer cancel()
 	f, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
 	if err != nil {
-		return false, valuesGitError(err)
+		return false, "", valuesGitError(err)
 	}
 	content, err := f.DecodedContent()
 	if err != nil {
-		return false, errx.Validation("values 文件无法解码")
+		return false, "", errx.Validation("values 文件无法解码")
 	}
 	updated, changed, err := applyImageTag(content, app.Name, b.Namespace, imageTag)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !changed {
-		return false, nil
+		return false, strings.TrimSpace(f.LastCommitID), nil
 	}
 	if beforeCommit != nil {
 		if err := beforeCommit(opCtx); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
 	msg := "deploy " + app.Name + ": image tag -> " + imageTag + "\n\nUpdated via UniDeploy deployment " + deploymentID + " by " + operator
-	if _, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}}); err != nil {
-		return false, valuesGitError(err)
+	sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: updated, LastCommitID: f.LastCommitID}})
+	if err != nil {
+		return false, "", valuesGitError(err)
 	}
-	return true, nil
+	return true, strings.TrimSpace(sha), nil
+}
+
+// CommitValuesFromCommit 基于历史部署对应的 Git Commit SHA 还原整份 values.yaml 配置快照
+// （同时校验文件合法性与目标 imageTag 一致，避免还原损坏或错版本配置）
+func (s *ApplicationService) CommitValuesFromCommit(ctx context.Context, appID string, target model.DeploymentTarget, sourceCommitSHA, imageTag, operator, deploymentID string) (bool, string, error) {
+	if target.ValuesPath == "" || strings.TrimSpace(sourceCommitSHA) == "" {
+		return s.CommitImageTagWithSHA(ctx, appID, target, imageTag, operator, deploymentID, nil)
+	}
+	app, err := s.apps.FindByID(ctx, appID)
+	if err != nil {
+		return false, "", err
+	}
+	app.Takeover = &model.TakeoverBinding{Status: model.TakeoverBindingStatusRegistered, RepoURL: target.RepoURL,
+		Revision: target.Revision, ChartPath: target.Path, ValuesPath: target.ValuesPath, Namespace: target.Namespace}
+	c, project, err := s.valuesClient(ctx, app)
+	if err != nil {
+		return false, "", err
+	}
+	b := app.Takeover
+	lockCtx, release, err := lockGitOpsRepo(ctx, s.gitOpsLocker, b.RepoURL)
+	if err != nil {
+		return false, "", err
+	}
+	defer release()
+	opCtx, cancel := context.WithTimeout(lockCtx, gitops.DefaultLockBudget)
+	defer cancel()
+
+	// 读取历史 commit 时刻的 values.yaml 快照并校验结构与目标镜像版本
+	histFile, err := c.GetFile(opCtx, project, b.ValuesPath, strings.TrimSpace(sourceCommitSHA))
+	if err != nil {
+		return false, "", valuesGitError(err)
+	}
+	histContent, err := histFile.DecodedContent()
+	if err != nil {
+		return false, "", errx.Validation("历史 Commit 的 values 文件无法解码")
+	}
+	if _, err := validateValues(histContent, app.Name, b.Namespace); err != nil {
+		return false, "", err
+	}
+	// 确保还原内容中的主容器 tag 仍与目标回滚版本一致
+	restored, _, err := applyImageTag(histContent, app.Name, b.Namespace, imageTag)
+	if err != nil {
+		return false, "", err
+	}
+
+	curFile, err := c.GetFile(opCtx, project, b.ValuesPath, b.Revision)
+	if err != nil {
+		return false, "", valuesGitError(err)
+	}
+	curContent, err := curFile.DecodedContent()
+	if err != nil {
+		return false, "", errx.Validation("当前 values 文件无法解码")
+	}
+	if strings.TrimSpace(curContent) == strings.TrimSpace(restored) {
+		return false, strings.TrimSpace(curFile.LastCommitID), nil
+	}
+	shortSHA := strings.TrimSpace(sourceCommitSHA)
+	if len(shortSHA) > 8 {
+		shortSHA = shortSHA[:8]
+	}
+	msg := "rollback " + app.Name + ": restore values from " + shortSHA + " (tag " + imageTag + ")\n\nRestored via UniDeploy deployment " + deploymentID + " by " + operator
+	sha, err := c.CommitFiles(opCtx, project, b.Revision, msg, []gitlab.CommitAction{{Action: "update", FilePath: b.ValuesPath, Content: restored, LastCommitID: curFile.LastCommitID}})
+	if err != nil {
+		return false, "", valuesGitError(err)
+	}
+	return true, strings.TrimSpace(sha), nil
+}
+
+// ResolveImageDigest 尽力查询指定应用+环境中目标 Tag 对应的镜像 Digest（sha256:...）。
+// 仅用于溯源记录与晋升校验，查询超时或仓库不可达时静默返回空串，不阻断正常发布。
+func (s *ApplicationService) ResolveImageDigest(ctx context.Context, appID, envID, imageTag string) string {
+	tag := strings.TrimSpace(imageTag)
+	if tag == "" || s.registry == nil {
+		return ""
+	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tags, err := s.ListImageTags(qctx, appID, envID, 50)
+	if err != nil {
+		return ""
+	}
+	for _, t := range tags {
+		if t.Tag == tag {
+			return strings.TrimSpace(t.Digest)
+		}
+	}
+	return ""
 }
 
 // applyImageTag 原地修改 values 主容器镜像的 tag（YAML Node 往返，注释与键序

@@ -8,6 +8,7 @@ import type {
   DeploymentListParams,
   DeploymentRecord,
   DeploymentStatusResult,
+  PromoteDeploymentPayload,
   WorkloadChangeDetail,
 } from '../types/deployment'
 
@@ -47,10 +48,25 @@ export async function listDeployments(
   return res.data
 }
 
-export async function rollbackDeployment(id: string, reason: string): Promise<DeploymentRecord> {
+export async function rollbackDeployment(
+  id: string,
+  reason: string,
+  restoreValues = false,
+): Promise<DeploymentRecord> {
   const res = await apiPost<DeploymentRecord>(
     `/v1/deployments/${id}/rollback`,
-    { reason },
+    { reason, ...(restoreValues ? { restore_values: true } : {}) },
+  )
+  return res.data
+}
+
+export async function promoteDeployment(
+  id: string,
+  payload: PromoteDeploymentPayload,
+): Promise<DeploymentRecord> {
+  const res = await apiPost<DeploymentRecord>(
+    `/v1/deployments/${id}/promote`,
+    payload,
   )
   return res.data
 }

@@ -18,6 +18,8 @@ vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
   listBuildTemplateOptions: vi.fn(async () => []),
+  listBaseImageOptions: vi.fn(async () => []),
+  listDeployHostOptions: vi.fn(async () => []),
 }))
 
 function renderModal() {
@@ -67,7 +69,7 @@ describe('创建应用名称空间', () => {
     fireEvent.change(screen.getByLabelText('源码 Git 地址'), {
       target: { value: 'https://git.example/test.git' },
     })
-    await choose('K8s 环境', '测试环境')
+    await choose('部署环境', '测试环境')
     await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
     await choose('命名空间', 'kr-local')
     await nextStep()
@@ -104,7 +106,7 @@ describe('创建应用名称空间', () => {
     fireEvent.change(screen.getByLabelText('源码 Git 地址'), {
       target: { value: 'https://git.example/test.git' },
     })
-    await choose('K8s 环境', '测试环境')
+    await choose('部署环境', '测试环境')
     await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
     await choose('命名空间', 'kr-local')
     await nextStep()
@@ -120,10 +122,10 @@ describe('创建应用名称空间', () => {
 
   it('切换环境后清空旧名称空间', async () => {
     renderModal()
-    await choose('K8s 环境', '测试环境')
+    await choose('部署环境', '测试环境')
     await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
     await choose('命名空间', 'kr-local')
-    await choose('K8s 环境', '另一个环境')
+    await choose('部署环境', '另一个环境')
     await waitFor(() => expect(listEnvironmentNamespaces).toHaveBeenCalledWith('env-2'))
     expect(
       document
@@ -140,7 +142,7 @@ describe('创建应用名称空间', () => {
       response: { data: { message: '集群不可达' } },
     })
     renderModal()
-    await choose('K8s 环境', '测试环境')
+    await choose('部署环境', '测试环境')
     await screen.findByText('集群不可达')
     expect(screen.getByLabelText('命名空间')).toBeDisabled()
     expect(screen.getByRole('button', { name: /刷新命名空间/ })).toBeEnabled()
@@ -175,7 +177,7 @@ describe('创建应用名称空间', () => {
     fireEvent.change(screen.getByLabelText('源码 Git 地址'), {
       target: { value: 'https://git.example/demo.git' },
     })
-    await choose('K8s 环境', '测试环境')
+    await choose('部署环境', '测试环境')
     await waitFor(() => expect(screen.getByLabelText('命名空间')).not.toBeDisabled())
     await choose('命名空间', 'kr-local')
     await nextStep()

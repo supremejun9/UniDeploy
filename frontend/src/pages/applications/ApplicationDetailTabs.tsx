@@ -8,6 +8,7 @@ import GlassCard from '../../components/ui/GlassCard'
 import { colors } from '../../theme/tokens'
 import type { Application, ApplicationRuntimeConfig, DeploymentConfig } from '../../types/application'
 import type { DeploymentRecord } from '../../types/deployment'
+import type { Environment } from '../../types/environment'
 import type { PodSummary } from '../../types/pod'
 import type { ApplicationEnvironmentBinding } from '../../utils/applicationBinding'
 import BuildConfigPanel from './BuildConfigPanel'
@@ -15,6 +16,10 @@ import DeploymentReleaseList from './DeploymentReleaseList'
 import DeploymentTemplatePanel from './DeploymentTemplatePanel'
 import ExpectedVsActualCard from './ExpectedVsActualCard'
 import GitOpsSourceCard from './GitOpsSourceCard'
+import HostDeployConfigPanel from './HostDeployConfigPanel'
+import HostDeploymentsPanel from './HostDeploymentsPanel'
+import HostDockerPanel from './HostDockerPanel'
+import HostEnvOverviewCard from './HostEnvOverviewCard'
 import RecentDeploymentsCard from './RecentDeploymentsCard'
 import type { PodsBadge } from './applicationDetailUtils'
 
@@ -35,6 +40,7 @@ export interface ApplicationDetailTabsProps {
   envBinding: ApplicationEnvironmentBinding | undefined
   activeEnvId?: string
   activeEnvName?: string
+  activeEnv?: Environment
   podsBadge: PodsBadge | null
   pods?: PodSummary[]
   envArgocdUrl?: string
@@ -96,6 +102,7 @@ export default function ApplicationDetailTabs({
   envBinding,
   activeEnvId,
   activeEnvName,
+  activeEnv,
   podsBadge,
   pods,
   envArgocdUrl,
@@ -126,63 +133,88 @@ export default function ApplicationDetailTabs({
     </span>
   )
 
+  const isHostEnv = activeEnv?.env_type === 'host'
+
   const items: TabItem[] = [
     {
       key: 'overview',
       label: <span>环境概览</span>,
-      children: (
-        <div className="ud-overview-grid">
-          <div className="ud-overview-col">
-            <ExpectedVsActualCard
-              app={app}
-              rows={envRows}
-              latestDeployment={deploymentsStale ? null : envLatestDeployment}
-              pods={pods}
-              expectedConfig={expectedConfig}
-              expectedImageTag={expectedImageTag}
-              expectedValuesError={expectedValuesError}
-              expectedValuesUnbound={expectedValuesUnbound}
-              loading={runtimeLoading}
-              updatedAt={runtimeUpdatedAt}
-            />
-            <RecentDeploymentsCard
-              records={envDeployments}
-              stale={deploymentsStale}
-              onOpenAll={onOpenDeployments}
-            />
-          </div>
-          <div className="ud-overview-col">
-            {envBinding ? (
-              <GitOpsSourceCard
+      children:
+        isHostEnv && activeEnv ? (
+          <HostEnvOverviewCard
+            app={app}
+            env={activeEnv}
+            onOpenPipeline={() => onSwitchTab('pipeline')}
+            onOpenBuildConfig={() => onSwitchTab('buildconf')}
+            onOpenDeployConfig={() => onSwitchTab('deployconf')}
+            onOpenDeployments={() => onSwitchTab('deployments')}
+            onOpenDocker={() => onSwitchTab('docker')}
+          />
+        ) : (
+          <div className="ud-overview-grid">
+            <div className="ud-overview-col">
+              <ExpectedVsActualCard
                 app={app}
-                argocdUrl={envArgocdUrl}
-                environmentId={envBinding.environment_id}
-                canManage={canManageIgnoreFields}
-                onRefresh={onRefreshIgnoreFields}
+                rows={envRows}
+                latestDeployment={deploymentsStale ? null : envLatestDeployment}
+                pods={pods}
+                expectedConfig={expectedConfig}
+                expectedImageTag={expectedImageTag}
+                expectedValuesError={expectedValuesError}
+                expectedValuesUnbound={expectedValuesUnbound}
+                loading={runtimeLoading}
+                updatedAt={runtimeUpdatedAt}
               />
-            ) : (
-              <EnvBindingEmptyCard />
-            )}
+              <RecentDeploymentsCard
+                records={envDeployments}
+                stale={deploymentsStale}
+                onOpenAll={onOpenDeployments}
+              />
+            </div>
+            <div className="ud-overview-col">
+              {envBinding ? (
+                <GitOpsSourceCard
+                  app={app}
+                  argocdUrl={envArgocdUrl}
+                  environmentId={envBinding.environment_id}
+                  canManage={canManageIgnoreFields}
+                  onRefresh={onRefreshIgnoreFields}
+                />
+              ) : (
+                <EnvBindingEmptyCard />
+              )}
+            </div>
           </div>
-        </div>
-      ),
+        ),
     },
     {
       key: 'deployments',
       label: <span>部署历史</span>,
-      children: (
-        <GlassCard title="部署历史" className="ud-deploy-history-card">
-          <DeploymentReleaseList
-            records={envDeployments}
-            total={deploymentsTotal}
-            loading={deploymentsLoading}
-            environmentId={activeEnvId}
-            error={deploymentsError}
-            onRetry={onRetryDeployments}
-            stale={deploymentsStale}
-          />
-        </GlassCard>
-      ),
+      children:
+        isHostEnv ? (
+          tab === 'deployments' ? (
+            <GlassCard title="部署历史" className="ud-deploy-history-card">
+              <HostDeploymentsPanel
+                key={`${app.id}-${activeEnvId ?? 'all'}`}
+                applicationId={app.id}
+                environmentId={activeEnvId}
+                onOpenPipeline={() => onSwitchTab('pipeline')}
+              />
+            </GlassCard>
+          ) : null
+        ) : (
+          <GlassCard title="部署历史" className="ud-deploy-history-card">
+            <DeploymentReleaseList
+              records={envDeployments}
+              total={deploymentsTotal}
+              loading={deploymentsLoading}
+              environmentId={activeEnvId}
+              error={deploymentsError}
+              onRetry={onRetryDeployments}
+              stale={deploymentsStale}
+            />
+          </GlassCard>
+        ),
     },
     {
       key: 'buildconf',
@@ -195,6 +227,7 @@ export default function ApplicationDetailTabs({
               app={app}
               environmentId={activeEnvId}
               environmentName={activeEnvName}
+              isHostEnv={isHostEnv}
               onDirtyChange={onBuildDraftDirtyChange}
             />
           </GlassCard>
@@ -206,30 +239,57 @@ export default function ApplicationDetailTabs({
       children:
         tab === 'deployconf' ? (
           <GlassCard>
-            <DeploymentTemplatePanel
-              key={`${app.id}-${activeEnvId}`}
-              app={app}
-              environmentId={activeEnvId}
-              environmentName={activeEnvName}
-              onDirtyChange={onDeployDraftDirtyChange}
-            />
+            {isHostEnv ? (
+              <HostDeployConfigPanel
+                key={`${app.id}-${activeEnvId}`}
+                app={app}
+                environmentId={activeEnvId}
+                environmentName={activeEnvName}
+                onDirtyChange={onDeployDraftDirtyChange}
+                onOpenPipeline={() => onSwitchTab('pipeline')}
+              />
+            ) : (
+              <DeploymentTemplatePanel
+                key={`${app.id}-${activeEnvId}`}
+                app={app}
+                environmentId={activeEnvId}
+                environmentName={activeEnvName}
+                onDirtyChange={onDeployDraftDirtyChange}
+              />
+            )}
           </GlassCard>
         ) : null,
     },
-    {
-      key: 'pods',
-      label: podsLabel,
-      children:
-        tab === 'pods' ? (
-          <GlassCard>
-            <PodsPanel
-              key={`${app.id}-${activeEnvId ?? 'all'}`}
-              applicationId={app.id}
-              environmentId={activeEnvId}
-            />
-          </GlassCard>
-        ) : null,
-    },
+    isHostEnv
+      ? {
+          key: 'docker',
+          label: <span>Docker 容器</span>,
+          children:
+            tab === 'docker' ? (
+              <GlassCard>
+                <HostDockerPanel
+                  key={`${app.id}-${activeEnvId ?? 'all'}`}
+                  applicationId={app.id}
+                  environmentId={activeEnvId}
+                  environmentName={activeEnvName}
+                />
+              </GlassCard>
+            ) : null,
+        }
+      : {
+          key: 'pods',
+          label: podsLabel,
+          children:
+            tab === 'pods' ? (
+              <GlassCard>
+                <PodsPanel
+                  key={`${app.id}-${activeEnvId ?? 'all'}`}
+                  applicationId={app.id}
+                  environmentId={activeEnvId}
+                />
+              </GlassCard>
+            ) : null,
+        },
     {
       key: 'pipeline',
       label: <span>流水线</span>,

@@ -1,39 +1,66 @@
 import { useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
-import { Alert, Form, Input, Modal, Typography, message } from 'antd'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Alert, Checkbox, Form, Input, Modal, Select, Typography, message } from 'antd'
 import dayjs from 'dayjs'
-import { createDeployment, extractWorkloadChangeDetail, rollbackDeployment } from '../../api/deployments'
+import {
+  createDeployment,
+  extractWorkloadChangeDetail,
+  promoteDeployment,
+  rollbackDeployment,
+} from '../../api/deployments'
+import { listEnvironments } from '../../api/environments'
 import { invalidateDeployments } from '../../api/queryKeys'
 import { extractErrorMessage } from '../../api/client'
 import WorkloadChangeConfirmModal from './WorkloadChangeConfirmModal'
 import DeploymentDiagnosticsModal from './DeploymentDiagnosticsModal'
 import type { DiagnosticsMode } from './DeploymentDiagnosticsModal'
-import type { CreateDeploymentPayload, DeploymentRecord, WorkloadChangeDetail } from '../../types/deployment'
+import type {
+  CreateDeploymentPayload,
+  DeploymentRecord,
+  PromoteDeploymentPayload,
+  WorkloadChangeDetail,
+} from '../../types/deployment'
 import { deploymentActive } from '../../types/deployment'
 
 const HIGHLIGHT_MS = 30000
 
-interface RetryPayload {
-  recordId: string
-  body: CreateDeploymentPayload
-}
+type PendingForceAction =
+  | { kind: 'retry'; recordId: string; body: CreateDeploymentPayload }
+  | { kind: 'promote'; sourceId: string; body: PromoteDeploymentPayload }
 
 /**
- * 部署记录操作（重试 / 回滚 / 诊断）共享逻辑：部署历史页与应用详情部署历史 Tab 共用。
- * 重试 = 以原参数重新受理部署；命中 40901 工作负载差异时弹确认后带 force 重提交。
- * 返回操作入口与需要挂载在页面上的弹窗（回滚确认 + 工作负载差异确认 + 运行时诊断）。
+ * 部署记录操作（重试 / 回滚 / 环境晋升 / 诊断）共享逻辑：部署历史页、部署详情页与应用详情部署历史 Tab 共用。
+ * 重试与晋升命中 40901 工作负载差异时均弹确认后带 force 重提交。
  */
 export function useDeploymentActions() {
   const queryClient = useQueryClient()
   const [rollbackTarget, setRollbackTarget] = useState<DeploymentRecord | null>(null)
   const [rollbackSubmitting, setRollbackSubmitting] = useState(false)
+  const [promoteTarget, setPromoteTarget] = useState<DeploymentRecord | null>(null)
+  const [promoteSubmitting, setPromoteSubmitting] = useState(false)
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
   const [workloadDetail, setWorkloadDetail] = useState<WorkloadChangeDetail | null>(null)
   const [diagnosis, setDiagnosis] = useState<{ record: DeploymentRecord; mode: DiagnosticsMode } | null>(null)
-  const retryPayloadRef = useRef<RetryPayload | null>(null)
-  const [form] = Form.useForm<{ reason: string }>()
+  const pendingForceRef = useRef<PendingForceAction | null>(null)
+  const [form] = Form.useForm<{ reason: string; restore_values?: boolean }>()
+  const [promoteForm] = Form.useForm<{ target_environment_id: string; description?: string }>()
   const rollbackReason = Form.useWatch('reason', form) ?? ''
+  const promoteTargetEnvId = Form.useWatch('target_environment_id', promoteForm)
+
+  const promoteEnvsQuery = useQuery({
+    queryKey: ['environments', { is_active: true }],
+    queryFn: () => listEnvironments({ is_active: true }),
+    enabled: !!promoteTarget,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const promoteEnvOptions = (promoteEnvsQuery.data ?? [])
+    .filter((env) => (env.env_type ?? 'gitops') !== 'host' && env.id !== promoteTarget?.environment_id)
+    .map((env) => ({
+      value: env.id,
+      label: env.is_production ? `${env.name}（生产）` : env.name,
+    }))
 
   const invalidate = () => invalidateDeployments(queryClient)
 
@@ -47,6 +74,16 @@ export function useDeploymentActions() {
     form.resetFields()
   }
 
+  const closePromoteModal = () => {
+    setPromoteTarget(null)
+    promoteForm.resetFields()
+  }
+
+  const openPromote = (record: DeploymentRecord) => {
+    setPromoteTarget(record)
+    promoteForm.resetFields()
+  }
+
   const openDiagnosis = (record: DeploymentRecord, mode: DiagnosticsMode = 'logs') => {
     setDiagnosis({ record, mode })
   }
@@ -56,7 +93,9 @@ export function useDeploymentActions() {
     try {
       const values = await form.validateFields()
       setRollbackSubmitting(true)
-      const newRecord = await rollbackDeployment(rollbackTarget.id, values.reason.trim())
+      const newRecord = values.restore_values
+        ? await rollbackDeployment(rollbackTarget.id, values.reason.trim(), true)
+        : await rollbackDeployment(rollbackTarget.id, values.reason.trim())
       message.success('回滚已发起，正在跟踪新部署状态')
       closeRollbackModal()
       setHighlightId(newRecord.id)
@@ -70,10 +109,49 @@ export function useDeploymentActions() {
     }
   }
 
-  const submitRetry = async (payload: RetryPayload, force = false) => {
-    setRetryingId(payload.recordId)
+  const submitPromote = async (sourceId: string, body: PromoteDeploymentPayload, force = false) => {
+    setPromoteSubmitting(true)
     try {
-      const record = await createDeployment({ ...payload.body, force })
+      const newRecord = await promoteDeployment(sourceId, { ...body, force })
+      message.success(
+        newRecord.status === 'pending_approval'
+          ? '晋升申请已提交审批，批准后将自动发布到目标环境'
+          : '环境晋升已发起，正在跟踪目标环境部署状态',
+      )
+      closePromoteModal()
+      setHighlightId(newRecord.id)
+      window.setTimeout(() => setHighlightId(null), HIGHLIGHT_MS)
+      await invalidate()
+    } catch (error) {
+      const detail = extractWorkloadChangeDetail(error)
+      if (detail) {
+        pendingForceRef.current = { kind: 'promote', sourceId, body }
+        setWorkloadDetail(detail)
+        return
+      }
+      message.error(extractErrorMessage(error))
+    } finally {
+      setPromoteSubmitting(false)
+    }
+  }
+
+  const handlePromote = async () => {
+    if (!promoteTarget) return
+    try {
+      const values = await promoteForm.validateFields()
+      await submitPromote(promoteTarget.id, {
+        target_environment_id: values.target_environment_id,
+        description: values.description?.trim() || undefined,
+      })
+    } catch (error) {
+      if (error && typeof error === 'object' && 'errorFields' in error) return
+    }
+  }
+
+  const submitRetry = async (recordId: string, body: CreateDeploymentPayload, force = false) => {
+    setRetryingId(recordId)
+    try {
+      const record = await createDeployment({ ...body, force })
       message.success('重试部署已发起，正在跟踪新部署状态')
       setHighlightId(record.id)
       window.setTimeout(() => setHighlightId(null), HIGHLIGHT_MS)
@@ -81,7 +159,7 @@ export function useDeploymentActions() {
     } catch (error) {
       const detail = extractWorkloadChangeDetail(error)
       if (detail) {
-        retryPayloadRef.current = payload
+        pendingForceRef.current = { kind: 'retry', recordId, body }
         setWorkloadDetail(detail)
         return
       }
@@ -92,15 +170,12 @@ export function useDeploymentActions() {
   }
 
   const handleRetry = (r: DeploymentRecord) => {
-    void submitRetry({
-      recordId: r.id,
-      body: {
-        application_id: r.application_id,
-        environment_id: r.environment_id,
-        image_tag: r.image_tag,
-        target_revision: r.target_revision ?? undefined,
-        path: r.path ?? undefined,
-      },
+    void submitRetry(r.id, {
+      application_id: r.application_id,
+      environment_id: r.environment_id,
+      image_tag: r.image_tag,
+      target_revision: r.target_revision ?? undefined,
+      path: r.path ?? undefined,
     })
   }
 
@@ -135,6 +210,14 @@ export function useDeploymentActions() {
             </p>
             <p>ArgoCD 将回滚该环境的工作负载，此后版本记录会被标记为「已回滚」。</p>
             <Form form={form} layout="vertical">
+              {rollbackTarget.git_commit_sha && (
+                <Form.Item name="restore_values" valuePropName="checked" style={{ marginBottom: 12 }}>
+                  <Checkbox>
+                    同时还原该次提交的 values.yaml 配置快照（Commit{' '}
+                    <Typography.Text code>{rollbackTarget.git_commit_sha.slice(0, 8)}</Typography.Text>）
+                  </Checkbox>
+                </Form.Item>
+              )}
               <Form.Item
                 name="reason"
                 label="回滚原因"
@@ -152,20 +235,84 @@ export function useDeploymentActions() {
         )}
       </Modal>
 
+      <Modal
+        title="环境晋升（Promote）"
+        open={!!promoteTarget}
+        onOk={handlePromote}
+        onCancel={closePromoteModal}
+        confirmLoading={promoteSubmitting}
+        okText="确认晋升"
+        okButtonProps={{ disabled: !promoteTargetEnvId }}
+        cancelText="取消"
+        destroyOnHidden
+      >
+        {promoteTarget && (
+          <>
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="将直接携带本次已验证的镜像版本与摘要发布到目标环境，完整遵循目标环境审批链与权限门禁。"
+            />
+            <p style={{ marginBottom: 12 }}>
+              来源：<Typography.Text strong>{promoteTarget.application?.name ?? promoteTarget.application_id}</Typography.Text>{' '}
+              @ <Typography.Text code>{promoteTarget.environment?.name ?? promoteTarget.environment_id}</Typography.Text>{' '}
+              · 镜像 <Typography.Text code>{promoteTarget.image_tag}</Typography.Text>
+              {promoteTarget.image_digest ? (
+                <>
+                  {' '}
+                  <Typography.Text type="secondary" code style={{ fontSize: 11 }}>
+                    {promoteTarget.image_digest.slice(0, 19)}…
+                  </Typography.Text>
+                </>
+              ) : null}
+            </p>
+            <Form form={promoteForm} layout="vertical">
+              <Form.Item
+                name="target_environment_id"
+                label="目标环境"
+                rules={[{ required: true, message: '请选择目标环境' }]}
+              >
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  loading={promoteEnvsQuery.isLoading}
+                  placeholder="选择要晋升到的 GitOps 环境（如 staging / prod）"
+                  options={promoteEnvOptions}
+                  notFoundContent={promoteEnvsQuery.isLoading ? '加载环境中…' : '暂无其他可用的 GitOps 环境'}
+                />
+              </Form.Item>
+              <Form.Item name="description" label="发布说明（可选）">
+                <Input.TextArea
+                  rows={2}
+                  maxLength={200}
+                  showCount
+                  placeholder="留空将自动填充来源环境与版本信息"
+                />
+              </Form.Item>
+            </Form>
+          </>
+        )}
+      </Modal>
+
       <WorkloadChangeConfirmModal
         open={workloadDetail !== null}
         detail={workloadDetail}
-        loading={retryingId !== null}
+        loading={retryingId !== null || promoteSubmitting}
         onCancel={() => {
           setWorkloadDetail(null)
-          retryPayloadRef.current = null
+          pendingForceRef.current = null
         }}
         onConfirm={() => {
-          const payload = retryPayloadRef.current
-          if (!payload) return
+          const pending = pendingForceRef.current
+          if (!pending) return
           setWorkloadDetail(null)
-          retryPayloadRef.current = null
-          void submitRetry(payload, true)
+          pendingForceRef.current = null
+          if (pending.kind === 'retry') {
+            void submitRetry(pending.recordId, pending.body, true)
+          } else {
+            void submitPromote(pending.sourceId, pending.body, true)
+          }
         }}
       />
 
@@ -182,5 +329,5 @@ export function useDeploymentActions() {
     </>
   )
 
-  return { handleRetry, openRollback, openDiagnosis, retryingId, highlightId, modals }
+  return { handleRetry, openRollback, openPromote, openDiagnosis, retryingId, highlightId, modals }
 }

@@ -197,7 +197,7 @@ services:
       # 时仅观测磁盘用量不做回收（回收开关见 config）
       ARTIFACT_STORAGE_DIR: /var/lib/unideploy/artifacts
       # 实验性/低频功能入口开关（S8，默认关闭，保留后端链路）
-      SSH_DEPLOY_ENABLED: ${SSH_DEPLOY_ENABLED:-false}
+      SSH_DEPLOY_ENABLED: ${SSH_DEPLOY_ENABLED:-true}
       ARTIFACTS_ENABLED: ${ARTIFACTS_ENABLED:-false}
     volumes:
       # 本地构建凭证：deploy/builder-kubeconfig.local 须预先作为普通文件存在（.gitignore 保护）；

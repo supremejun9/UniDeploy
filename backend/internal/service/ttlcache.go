@@ -58,3 +58,12 @@ func (c *simpleTTLCache[V]) put(key string, v V) {
 	}
 	c.entries[key] = ttlEntry[V]{value: v, expiresAt: time.Now().Add(c.ttl)}
 }
+
+func (c *simpleTTLCache[V]) clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = map[string]ttlEntry[V]{}
+}

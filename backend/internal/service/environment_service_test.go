@@ -102,6 +102,28 @@ func TestDeleteEnvironmentGuards(t *testing.T) {
 	if err := svc.Delete(ctx, legacyEnv.ID); err != nil {
 		t.Fatalf("全局 GitOps 绑定不绑定具体环境，应可删除: %v", err)
 	}
+
+	// 活跃应用存在历史部署记录阻塞删除；软删除该应用后环境恢复可删
+	histEnv := mkEnv()
+	histApp := &model.Application{Name: "ut-env-del-hist-app", GitRepo: "https://git.example.com/t/h.git"}
+	if err := db.Create(histApp).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(histApp) })
+	histRec := &model.DeploymentRecord{ApplicationID: histApp.ID, EnvironmentID: histEnv.ID, ImageTag: "1.0", Status: model.DeploymentStatusSuccess, Operator: "ut"}
+	if err := db.Create(histRec).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Unscoped().Delete(histRec) })
+	if err := svc.Delete(ctx, histEnv.ID); err == nil || errx.Code(err) != errx.Code(errx.Conflict("")) || !strings.Contains(err.Error(), "ut-env-del-hist-app") {
+		t.Fatalf("存在关联活跃应用应拒绝删除(409)并点名应用,实际: %v", err)
+	}
+	if err := db.Delete(histApp).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, histEnv.ID); err != nil {
+		t.Fatalf("关联应用软删除后环境应可删除,实际: %v", err)
+	}
 }
 
 func TestUpdateEnvironmentRollbackApprovalRequiresApprovers(t *testing.T) {

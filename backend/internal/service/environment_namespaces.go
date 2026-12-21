@@ -35,6 +35,9 @@ func listEnvironmentNamespaces(ctx context.Context, envs *repository.Environment
 	if !env.IsActive {
 		return nil, errx.Validation("所选环境未启用")
 	}
+	if env.IsHost() {
+		return nil, errx.Validation("Docker 主机环境无 K8s 名称空间")
+	}
 	names, err := k8s.ListNamespaces(ctx, []byte(env.K8sKubeconfig))
 	if err != nil {
 		return nil, errx.ServiceUnavailable("读取 K8s 名称空间失败，请检查环境连接和 namespaces 的 list 权限")

@@ -49,6 +49,8 @@ vi.mock('../../api/settings', () => ({
   listCredentialOptions: vi.fn(async () => []),
   listCredentialProjects: vi.fn(async () => []),
   listBuildTemplateOptions: vi.fn(async () => []),
+  listBaseImageOptions: vi.fn(async () => []),
+  listDeployHostOptions: vi.fn(async () => []),
 }))
 vi.mock('./DeploymentTemplatePanel', () => ({
   default: ({
@@ -89,6 +91,24 @@ vi.mock('../../components/pod/PodsPanel', () => ({
   ),
 }))
 vi.mock('../../components/applications/MemberPanel', () => ({ default: () => null }))
+vi.mock('./HostEnvOverviewCard', () => ({
+  default: ({ env }: { env: { name: string } }) => <div>主机概览卡片 {env.name}</div>,
+}))
+vi.mock('./HostDeploymentsPanel', () => ({
+  default: ({ applicationId, environmentId }: { applicationId: string; environmentId?: string }) => (
+    <div>主机部署历史 {applicationId} {environmentId}</div>
+  ),
+}))
+vi.mock('./HostDeployConfigPanel', () => ({
+  default: ({ environmentId }: { environmentId?: string }) => (
+    <div>主机部署配置 {environmentId}</div>
+  ),
+}))
+vi.mock('./HostDockerPanel', () => ({
+  default: ({ applicationId, environmentId }: { applicationId: string; environmentId?: string }) => (
+    <div>Docker 容器面板 {applicationId} {environmentId}</div>
+  ),
+}))
 
 const app: Application = {
   id: 'app-1',
@@ -866,5 +886,62 @@ describe('GitOps vs Live 状态横幅与 Pods 徽标', () => {
     // artifacts_enabled 默认为 false 且无 settings:manage 权限：两按钮均不渲染
     expect(screen.queryByRole('button', { name: '在制品中查找该 Tag' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '检查仓库凭证' })).not.toBeInTheDocument()
+  })
+
+  it('非 K8s 主机环境展示完整 6 个环境页签并将 Pods 替换为 Docker 容器', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      {
+        id: 'env-host',
+        name: 'docker-demo',
+        env_type: 'host',
+        host_tags: ['demo-docker'],
+        is_production: false,
+      },
+    ] as never)
+    const hostApp: Application = {
+      ...app,
+      takeover: undefined,
+      deployment_locations: [
+        { environment_id: 'env-host', environment_name: 'docker-demo', namespace: '' },
+      ],
+    }
+    show(hostApp)
+    expect(await screen.findByText('主机概览卡片 docker-demo')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^环境概览/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^部署历史/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^构建配置/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^部署配置/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^Docker 容器/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^流水线/ })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /^Pods/ })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: /^部署历史/ }))
+    expect(await screen.findByText('主机部署历史 app-1 env-host')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: /^部署配置/ }))
+    expect(await screen.findByText('主机部署配置 env-host')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: /^Docker 容器/ }))
+    expect(await screen.findByText('Docker 容器面板 app-1 env-host')).toBeInTheDocument()
+  })
+
+  it('非 K8s 主机应用「接入环境」严格按类型隔离，仅展示其他 Docker 主机环境而不混入 K8s 环境', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { id: 'env-host-1', name: 'docker-dev', env_type: 'host', is_production: false },
+      { id: 'env-host-2', name: 'docker-prod', env_type: 'host', is_production: true },
+      { id: 'env-k8s-dev', name: 'k8s-dev', env_type: 'gitops', is_production: false },
+    ] as never)
+    const hostApp: Application = {
+      ...app,
+      takeover: undefined,
+      deployment_locations: [
+        { environment_id: 'env-host-1', environment_name: 'docker-dev', namespace: '' },
+      ],
+    }
+    show(hostApp)
+    expect(await screen.findByText('主机概览卡片 docker-dev')).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('add-env-btn'))
+    expect(await screen.findByText('docker-prod')).toBeInTheDocument()
+    expect(screen.queryByText('k8s-dev')).not.toBeInTheDocument()
   })
 })

@@ -27,30 +27,34 @@ const (
 )
 
 type DeploymentTarget struct {
-	ArgoURL              string `json:"argo_url"`
-	ArgoUID              string `json:"argo_uid,omitempty"`
-	ArgoCreateState      string `json:"argo_create_state,omitempty"`
-	ArgoCreateHelmDigest string `json:"argo_create_helm_digest,omitempty"`
-	Project              string `json:"project"`
-	Name                 string `json:"name"`
-	Namespace            string `json:"namespace"`
-	ClusterURL           string `json:"cluster_url"`
-	Server               string `json:"server"`
-	RepoURL              string `json:"repo_url"`
-	Revision             string `json:"revision"`
-	Path                 string `json:"path"`
-	ValuesPath           string `json:"values_path,omitempty"`
-	ReleaseName          string `json:"release_name,omitempty"`
+	ArgoURL                string `json:"argo_url"`
+	ArgoUID                string `json:"argo_uid,omitempty"`
+	ArgoCreateState        string `json:"argo_create_state,omitempty"`
+	ArgoCreateHelmDigest   string `json:"argo_create_helm_digest,omitempty"`
+	Project                string `json:"project"`
+	Name                   string `json:"name"`
+	Namespace              string `json:"namespace"`
+	ClusterURL             string `json:"cluster_url"`
+	Server                 string `json:"server"`
+	RepoURL                string `json:"repo_url"`
+	Revision               string `json:"revision"`
+	Path                   string `json:"path"`
+	ValuesPath             string `json:"values_path,omitempty"`
+	ReleaseName            string `json:"release_name,omitempty"`
+	RestoreValuesCommitSHA string `json:"restore_values_commit_sha,omitempty"`
 }
 
 type DeploymentRecord struct {
-	ID            string `gorm:"primaryKey;type:uuid" json:"id"`
-	ApplicationID string `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
-	EnvironmentID string `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
-	GitOpsImage   string `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
-	ImageTag      string `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
-	Status        string `gorm:"size:50;not null;default:pending;index" json:"status"`
-	Description   string `gorm:"type:text" json:"description"`
+	ID             string  `gorm:"primaryKey;type:uuid" json:"id"`
+	ApplicationID  string  `gorm:"column:application_id;type:uuid;not null;index" json:"application_id"`
+	EnvironmentID  string  `gorm:"column:environment_id;type:uuid;not null;index" json:"environment_id"`
+	GitOpsImage    string  `gorm:"column:git_ops_image;size:1024;default:''" json:"gitops_image,omitempty"`
+	ImageTag       string  `gorm:"column:image_tag;size:255;not null" json:"image_tag"`
+	ImageDigest    string  `gorm:"column:image_digest;size:128;not null;default:''" json:"image_digest,omitempty"`
+	GitCommitSHA   string  `gorm:"column:git_commit_sha;size:64;not null;default:''" json:"git_commit_sha,omitempty"`
+	PromotedFromID *string `gorm:"column:promoted_from_id;type:uuid;index:idx_deployment_records_promoted_from_id" json:"promoted_from_id,omitempty"`
+	Status         string  `gorm:"size:50;not null;default:pending;index" json:"status"`
+	Description    string  `gorm:"type:text" json:"description"`
 	// ErrorMessage 系统写入的失败原因（终态收敛/执行失败路径落库）；
 	// description 为用户发布备注，两者不可混用
 	ErrorMessage          string     `gorm:"column:error_message;type:text" json:"error_message,omitempty"`

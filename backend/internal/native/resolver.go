@@ -89,6 +89,22 @@ func (r *Resolver) ClientForEnvID(ctx context.Context, envID string) (*Client, e
 		r.forget(envID)
 		return nil, fmt.Errorf("构建集群环境凭证不存在或已删除（environment_id=%s）", envID)
 	}
+	// Host 型环境本身无 K8s 集群：若配置了借用的构建环境 build_env_id 则递归解析该集群，
+	// 否则回退到平台默认构建集群客户端（BUILDER_KUBECONFIG / in-cluster），保证 git_clone / buildkit 正常执行
+	if env.IsHost() {
+		if env.BuildEnvID != nil && strings.TrimSpace(*env.BuildEnvID) != "" {
+			targetID := strings.TrimSpace(*env.BuildEnvID)
+			if targetID == envID {
+				return r.def, nil
+			}
+			buildEnv, berr := r.envs.FindByID(ctx, targetID)
+			if berr != nil || buildEnv == nil || buildEnv.IsHost() {
+				return nil, fmt.Errorf("Host 环境 %s 指定的构建集群环境不可用（build_env_id=%s）", env.Name, targetID)
+			}
+			return r.ClientForEnvID(ctx, targetID)
+		}
+		return r.def, nil
+	}
 	if strings.TrimSpace(env.K8sKubeconfig) == "" {
 		r.forget(envID)
 		return nil, fmt.Errorf("环境 %s 未配置 K8s kubeconfig，无法作为构建集群", env.Name)

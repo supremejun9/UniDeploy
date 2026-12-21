@@ -157,6 +157,20 @@ export interface ApplicationOption {
 
 export type DockerfileSource = 'repo' | 'template' | 'inline'
 
+export interface HostDeployInit {
+  base_image?: string
+  runtime_base_image?: string
+  host_ids?: string[]
+  transport?: 'direct' | 'job'
+  deploy_mode?: 'docker_run' | 'docker_compose'
+  container_name?: string
+  ports?: string
+  restart_policy?: string
+  network?: string
+  volumes?: string
+  env_vars?: string
+}
+
 export interface CreateApplicationPayload {
   environment_id?: string
   namespace?: string
@@ -175,6 +189,7 @@ export interface CreateApplicationPayload {
   registry_url?: string
   registry_project?: string
   registry_credential_id?: string
+  host_deploy_config?: HostDeployInit
 }
 
 // 镜像仓库/Dockerfile 已按环境隔离（build-config API），应用级仅保留名称/源码仓

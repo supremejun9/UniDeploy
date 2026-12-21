@@ -569,6 +569,18 @@ func (r *DeploymentRepository) MarkApplied(ctx context.Context, id string, now t
 	return res.RowsAffected == 1, res.Error
 }
 
+// UpdateGitCommitSHA 记录本次部署实际落库/命中的 GitOps values.yaml 提交 SHA（溯源与按 Commit 回滚用）
+func (r *DeploymentRepository) UpdateGitCommitSHA(ctx context.Context, id, commitSHA string) error {
+	sha := strings.TrimSpace(commitSHA)
+	if sha == "" {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.DeploymentRecord{}).
+		Where("id = ?", id).
+		Update("git_commit_sha", sha).Error
+}
+
 func (r *DeploymentRepository) ClaimArgoApplicationCreate(ctx context.Context, id, helmDigest string) (bool, error) {
 	res := r.activeUnappliedDeployment(ctx, id).
 		Where("rollback_from IS NULL AND rollback_sync_sent_at IS NULL AND target->>'argo_create_state' = ? AND target->>'argo_uid' IS NULL", model.ArgoCreateAllowed).

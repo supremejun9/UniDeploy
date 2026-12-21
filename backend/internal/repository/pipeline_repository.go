@@ -561,3 +561,13 @@ func buildImageTag(tag string, ordinal int) string {
 	}
 	return tag[:min(len(tag), maxTagLength-len(suffix))] + suffix
 }
+
+// UpdateSourceTemplate 记录流水线套用模板的溯源信息（ID 与版本号）
+func (r *PipelineRepository) UpdateSourceTemplate(ctx context.Context, pipelineID, templateID string, version int) error {
+	return r.db.WithContext(ctx).Model(&model.Pipeline{}).
+		Where("id = ?", pipelineID).
+		Updates(map[string]any{
+			"source_template_id":      templateID,
+			"source_template_version": version,
+		}).Error
+}

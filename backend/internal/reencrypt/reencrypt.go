@@ -2,7 +2,8 @@
 // 用旧密钥（OLD_ENCRYPT_KEY）逐行解密，再用新密钥（NEW_ENCRYPT_KEY）加密回写。
 // 密文格式与算法不变（仍为 pkg/crypto 的 enc:v1: AES-GCM），仅替换密钥；
 // 覆盖 environments.k8s_kubeconfig/argocd_token、registry_credentials.secret、
-// build_credentials.secret、system_settings JSONB 内的加密字段、pipeline_nodes.config 与
+// build_credentials.secret、deploy_hosts.password/private_key、
+// system_settings JSONB 内的加密字段、pipeline_nodes.config 与
 // pipeline_run_nodes.config_snapshot JSONB 内的 password/private_key/webhook_url。
 // 覆盖清单见 CoveredColumns（新增加密字段须同步登记）。
 // 单行失败即中止并报告行 ID，全量写回在单个事务内提交（要么全部成功，要么库保持原状）。
@@ -27,6 +28,7 @@ func CoveredColumns() map[string][]string {
 		"environments":         {"k8s_kubeconfig", "argocd_token"},
 		"registry_credentials": {"secret"},
 		"build_credentials":    {"secret"},
+		"deploy_hosts":         {"password", "private_key"},
 		"system_settings":      {"value(JSONB 树内 enc:v1 字段)"},
 		"pipeline_nodes":       {"config(password/private_key/webhook_url)"},
 		"pipeline_run_nodes":   {"config_snapshot(password/private_key/webhook_url)"},
@@ -118,6 +120,25 @@ func Run(db *gorm.DB, oldKey, newKey string, dryRun bool) (int, error) {
 			return 0, fmt.Errorf("build_credential %s 字段 secret 解密失败: %w", c.ID, err)
 		}
 		rows = append(rows, pendingRow{table: "build_credentials", id: c.ID, column: "secret", plain: plain, idColumn: "id"})
+	}
+
+	var deployHosts []struct {
+		ID         string
+		Password   string `gorm:"column:password"`
+		PrivateKey string `gorm:"column:private_key"`
+	}
+	if err := db.Table("deploy_hosts").Select("id", "password", "private_key").Scan(&deployHosts).Error; err != nil {
+		return 0, fmt.Errorf("读取 deploy_hosts 失败: %w", err)
+	}
+	processed += len(deployHosts)
+	for _, h := range deployHosts {
+		for col, val := range map[string]string{"password": h.Password, "private_key": h.PrivateKey} {
+			plain, err := decryptField(val)
+			if err != nil {
+				return 0, fmt.Errorf("deploy_host %s 字段 %s 解密失败: %w", h.ID, col, err)
+			}
+			rows = append(rows, pendingRow{table: "deploy_hosts", id: h.ID, column: col, plain: plain, idColumn: "id"})
+		}
 	}
 
 	var settings []struct {

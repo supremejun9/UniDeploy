@@ -44,8 +44,9 @@ type CreateApplicationRequest struct {
 	DockerfileSource     string            `json:"dockerfile_source" example:"repo"`
 	BuildTemplateID      string            `json:"build_template_id" example:"t1b2c3d4-..."`
 	BuildTemplateVersion int               `json:"build_template_version" example:"1"`
-	BuildTemplateParams  map[string]string `json:"build_template_params"`
-	DockerfileInline     string            `json:"dockerfile_inline"`
+	BuildTemplateParams  map[string]string       `json:"build_template_params"`
+	DockerfileInline     string                  `json:"dockerfile_inline"`
+	HostDeployConfig     *service.HostDeployInit `json:"host_deploy_config,omitempty"`
 }
 
 type UpdateApplicationRequest struct {
@@ -260,6 +261,7 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		BuildTemplateVersion: req.BuildTemplateVersion,
 		BuildTemplateParams:  req.BuildTemplateParams,
 		DockerfileInline:     req.DockerfileInline,
+		HostDeployConfig:     req.HostDeployConfig,
 	}, user.Username, user.ID)
 	if err != nil {
 		response.Fail(c, err)

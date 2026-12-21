@@ -127,6 +127,14 @@ func (s *DeploymentService) SyncDeployment(ctx context.Context, id string, user 
 
 type RollbackInput struct {
 	Reason string
+	// RestoreValues 为 true 且历史记录保存了 git_commit_sha 时，同时还原该次提交的整份 values.yaml 快照
+	RestoreValues bool
+}
+
+type PromoteInput struct {
+	TargetEnvironmentID string
+	Description         string
+	Force               bool
 }
 
 // CancelDeployment 仅撤回待审或已批准但尚未领取的部署。
@@ -281,6 +289,10 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		}
 	}
 
+	if in.RestoreValues && target.GitCommitSHA != "" && current.ValuesPath != "" {
+		current.RestoreValuesCommitSHA = target.GitCommitSHA
+	}
+
 	// 回滚审批独立开关（rollback_require_approval，默认 false）：
 	// 回滚是故障恢复动作而非变更动作，默认免审批以保证 MTTR；
 	// reason 记录在 description 与操作日志中（审计），rollback_from 关联原始记录。
@@ -296,6 +308,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 			ApplicationID:         target.ApplicationID,
 			EnvironmentID:         target.EnvironmentID,
 			ImageTag:              target.ImageTag,
+			ImageDigest:           target.ImageDigest,
 			Status:                model.DeploymentStatusPendingApproval,
 			Description:           fmt.Sprintf("[回滚] %s", reason),
 			Operator:              user.Username,
@@ -339,6 +352,7 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		ApplicationID:         target.ApplicationID,
 		EnvironmentID:         target.EnvironmentID,
 		ImageTag:              target.ImageTag,
+		ImageDigest:           target.ImageDigest,
 		Status:                model.DeploymentStatusPending,
 		Description:           reason,
 		Operator:              user.Username,
@@ -373,9 +387,59 @@ func (s *DeploymentService) RollbackDeployment(ctx context.Context, id string, i
 		zap.String("deployment", record.ID),
 		zap.String("rollback_from", target.ID),
 		zap.String("image_tag", record.ImageTag),
+		zap.Bool("restore_values", in.RestoreValues && current.RestoreValuesCommitSHA != ""),
 		zap.String("operator", user.Username),
 	)
 	return record, nil
+}
+
+// PromoteDeployment 环境晋升：将已验证成功的部署记录原样携带镜像版本与 Digest 晋升到另一 GitOps 环境。
+// 内部委托 CreateDeployment，完整复用目标环境权限门禁、审批链、并发互斥、GitOps 写入与接管差异护栏。
+func (s *DeploymentService) PromoteDeployment(ctx context.Context, sourceID string, in PromoteInput, user middleware.CurrentUser) (*model.DeploymentRecord, error) {
+	targetEnvID := strings.TrimSpace(in.TargetEnvironmentID)
+	if targetEnvID == "" {
+		return nil, errx.Validation("请选择要晋升的目标环境")
+	}
+	source, err := s.deploys.FindByID(ctx, sourceID)
+	if err != nil {
+		if errors.Is(err, model.ErrDeploymentNotFound) {
+			return nil, errx.NotFound("来源部署记录不存在")
+		}
+		return nil, err
+	}
+	if source.Status != model.DeploymentStatusSuccess {
+		return nil, errx.Conflict("仅已成功上线的部署记录支持环境晋升（当前状态为 " + source.Status + "）")
+	}
+	if targetEnvID == source.EnvironmentID {
+		return nil, errx.Validation("目标环境不能与来源环境相同")
+	}
+	targetEnv, err := s.envs.FindByID(ctx, targetEnvID)
+	if err != nil {
+		if errors.Is(err, model.ErrEnvironmentNotFound) {
+			return nil, errx.NotFound("目标环境不存在")
+		}
+		return nil, err
+	}
+	if targetEnv.IsHost() {
+		return nil, errx.Validation("环境晋升仅支持 K8s / GitOps 目标环境")
+	}
+	desc := strings.TrimSpace(in.Description)
+	if desc == "" {
+		shortID := source.ID
+		if len(shortID) > 8 {
+			shortID = shortID[:8]
+		}
+		desc = fmt.Sprintf("[晋升自 %s #%s] 镜像 %s", source.EnvName(), shortID, source.ImageTag)
+	}
+	return s.CreateDeployment(ctx, CreateDeploymentInput{
+		ApplicationID:  source.ApplicationID,
+		EnvironmentID:  targetEnvID,
+		ImageTag:       source.ImageTag,
+		ImageDigest:    source.ImageDigest,
+		PromotedFromID: source.ID,
+		Description:    desc,
+		Force:          in.Force,
+	}, user)
 }
 
 func (s *DeploymentService) ListDeployments(ctx context.Context, filter repository.DeploymentListFilter) (*repository.DeploymentListResult, error) {
@@ -433,10 +497,7 @@ func (s *DeploymentService) ConfirmDeploymentWrite(ctx context.Context, id strin
 	return current, nil
 }
 
-func newLifecycleAudit(ctx context.Context, user middleware.CurrentUser, action, resource, id, reason, ip string) (*model.AuditLog, error) {
-	if user.ID == "" || !user.IsAdmin() {
-		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
-	}
+func buildLifecycleAudit(ctx context.Context, user middleware.CurrentUser, action, resource, id, reason, ip string) (*model.AuditLog, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || len(reason) > 1000 {
 		return nil, errx.Validation("请填写核验依据或工单编号（不超过 1000 字节，请勿填写凭据）")
@@ -446,6 +507,20 @@ func newLifecycleAudit(ctx context.Context, user middleware.CurrentUser, action,
 		ActorID: &user.ID, Action: action, ResourceType: resource, ResourceID: id,
 		Detail: model.JSONValue{"reason": reason}, IP: ip, RequestID: logger.RequestIDFrom(ctx), StatusCode: &statusCode,
 	}, nil
+}
+
+func newLifecycleAudit(ctx context.Context, user middleware.CurrentUser, action, resource, id, reason, ip string) (*model.AuditLog, error) {
+	if user.ID == "" || !user.IsAdmin() {
+		return nil, errx.Forbidden("仅管理员可核对外部操作回执")
+	}
+	return buildLifecycleAudit(ctx, user, action, resource, id, reason, ip)
+}
+
+func newLiveCleanupAudit(ctx context.Context, user middleware.CurrentUser, action, resource, id, reason, ip string) (*model.AuditLog, error) {
+	if user.ID == "" || !canLiveCleanupUser(user) {
+		return nil, errx.Forbidden("实时清理仅管理员或运维可用；可仅删除平台记录")
+	}
+	return buildLifecycleAudit(ctx, user, action, resource, id, reason, ip)
 }
 
 func (s *DeploymentService) GetDeploymentStatus(ctx context.Context, id string) (*DeploymentStatusResult, error) {

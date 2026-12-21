@@ -26,6 +26,84 @@ func (s *BuildTemplateService) List(ctx context.Context) ([]model.BuildTemplate,
 	return s.templates.List(ctx)
 }
 
+const builtinJavaMavenMultiStageDockerfile = `ARG BUILD_BASE_IMAGE
+ARG RUNTIME_BASE_IMAGE
+
+FROM ${BUILD_BASE_IMAGE} AS builder
+ARG MAVEN_CMD="mvn clean package -Dmaven.test.skip=true -U"
+WORKDIR /workspace
+COPY . .
+RUN sh -c "${MAVEN_CMD}"
+
+FROM ${RUNTIME_BASE_IMAGE}
+USER root
+
+ENV JAVA_OPTS="-Xms512m -Xmx1024m"
+ENV JVM_TUNING="-XX:+UseG1GC -XX:-OmitStackTraceInFastThrow"
+ENV SPRING_OPTS="-Djava.security.egd=file:/dev/./urandom"
+
+RUN addgroup -g 10000 appgroup && \
+    adduser -u 10000 -G appgroup -D -s /sbin/nologin appuser
+
+WORKDIR /app
+ARG MODULE_PATH=target
+ARG JAR_NAME=app
+COPY --from=builder /workspace/${MODULE_PATH}/${JAR_NAME}.jar /app/app.jar
+RUN chown -R appuser:appgroup /app
+
+USER appuser
+EXPOSE 8080/tcp
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS $JVM_TUNING $SPRING_OPTS -jar /app/app.jar"]`
+
+// SeedBuiltin 启动期幂等初始化常用内置构建模板（按名称查找，已存在则跳过）
+func (s *BuildTemplateService) SeedBuiltin(ctx context.Context) error {
+	seeds := []model.BuildTemplate{
+		{
+			Name:     "Java Maven 多阶段构建（自定义 JAR）",
+			Category: "java",
+			Version:  1,
+			ParamsSchema: []model.BuildTemplateParam{
+				{
+					Name:        "MODULE_PATH",
+					Description: "Maven 产物目录（多模块填如 hongkong-finance-business/target，单模块默认 target）",
+					Default:     "target",
+					Required:    false,
+				},
+				{
+					Name:        "JAR_NAME",
+					Description: "产物 JAR 文件名（不含 .jar 后缀，如 hongkong-finance-business-1.0.0-SNAPSHOT）",
+					Default:     "app",
+					Required:    true,
+				},
+				{
+					Name:        "MAVEN_CMD",
+					Description: "Maven 编译打包命令",
+					Default:     "mvn clean package -Dmaven.test.skip=true -U",
+					Required:    false,
+				},
+			},
+			Content:   builtinJavaMavenMultiStageDockerfile,
+			IsBuiltin: true,
+			Remarks:   "Maven 编译镜像 + Alpine JDK 运行镜像两阶段构建，非 root appuser(10000) 运行，支持按环境环境变量覆盖 JAVA_OPTS / SPRING_OPTS",
+			CreatedBy: "system",
+		},
+	}
+	for i := range seeds {
+		exists, err := s.templates.ExistsByName(ctx, seeds[i].Name, "")
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		tmpl := seeds[i]
+		if err := s.templates.CreateWithSnapshot(ctx, &tmpl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // BuildTemplateVersionOption 模板版本快照选项：应用表单按钉住版本渲染参数表单用
 type BuildTemplateVersionOption struct {
 	Version      int                        `json:"version"`

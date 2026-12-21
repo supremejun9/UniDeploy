@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { CalendarOutlined, RedoOutlined, ReloadOutlined, RollbackOutlined } from '@ant-design/icons'
+import { CalendarOutlined, RedoOutlined, ReloadOutlined, RiseOutlined, RollbackOutlined } from '@ant-design/icons'
 import { Alert, Button, Input, Pagination, Segmented, Select, Skeleton, Space, Table, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
@@ -134,7 +134,7 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
   const permissions = useAuthStore((s) => s.permissions)
   const canCreate = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const canRollback = hasPerm(user, permissions, PERM.DeploymentsRollback)
-  const { handleRetry, openRollback, openDiagnosis, retryingId, highlightId, modals } = useDeploymentActions()
+  const { handleRetry, openRollback, openPromote, openDiagnosis, retryingId, highlightId, modals } = useDeploymentActions()
   const items = data?.items ?? []
   const retry = () => void refetch()
 
@@ -206,13 +206,18 @@ export default function DeploymentHistoryPage({ embedded = false }: { embedded?:
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 196,
       align: 'right',
       render: (_, r) => (
         <Space size={2}>
           {r.status === 'failed' && canCreate && (
             <Button size="small" icon={<RedoOutlined />} loading={retryingId === r.id} onClick={() => handleRetry(r)}>
               重试
+            </Button>
+          )}
+          {r.status === 'success' && canCreate && (
+            <Button size="small" icon={<RiseOutlined />} onClick={() => openPromote(r)}>
+              晋升
             </Button>
           )}
           {r.status === 'success' && canRollback && (

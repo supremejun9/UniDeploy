@@ -111,6 +111,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ApplicationBuildConfig{},
 		&model.ApplicationGitOpsBinding{},
 		&model.UserIdentity{},
+		&model.DeployHost{},
+		&model.PipelineTemplate{},
 	); err != nil {
 		return err
 	}
@@ -221,6 +223,22 @@ func AutoMigrate(db *gorm.DB) error {
 		CREATE INDEX IF NOT EXISTS idx_pipeline_run_nodes_type_external_ref
 		    ON pipeline_run_nodes (node_type, external_ref)
 		    WHERE external_ref <> ''
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐部署主机同名唯一约束（与 migrations/0080 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_deploy_hosts_name
+		    ON deploy_hosts (name)
+		    WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		return err
+	}
+	// 补齐 DAG 流水线模板同名唯一约束（与 migrations/0081 等价，仅约束未软删记录）
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_templates_name
+		    ON pipeline_templates (name)
+		    WHERE deleted_at IS NULL
 	`).Error; err != nil {
 		return err
 	}

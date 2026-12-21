@@ -14,7 +14,7 @@ import {
 import { extractErrorMessage } from '../../api/client'
 import { invalidateApplications } from '../../api/queryKeys'
 import { useAuthStore } from '../../stores/authStore'
-import { PERM, hasPerm, isAdminUser } from '../../auth/permissions'
+import { PERM, hasPerm, isAdminUser, isOpsOrAdminUser } from '../../auth/permissions'
 import EmptyState from '../../components/EmptyState'
 import PrimaryButton from '../../components/ui/PrimaryButton'
 import GlassCard from '../../components/ui/GlassCard'
@@ -40,6 +40,7 @@ export default function ApplicationListPage() {
   const permissions = useAuthStore((s) => s.permissions)
   const canDelete = hasPerm(user, permissions, PERM.ApplicationsDelete)
   const canCreate = hasPerm(user, permissions, PERM.ApplicationsCreate)
+  const canLiveCleanup = isOpsOrAdminUser(user)
 
   // 筛选状态 URL 化：q/environment_id/namespace/status/page/page_size 写入地址栏，刷新/分享可还原
   const [searchParams, setSearchParams] = useSearchParams()
@@ -128,7 +129,7 @@ export default function ApplicationListPage() {
   const cleanupInProgress = deletionPreview?.in_progress ?? false
   const hasHistoricalPlan = cleanupInProgress || !!deletionPreview?.confirmation || !!deletionPreview?.items.length
   const needsVerification = hasHistoricalPlan || (!!deleting && historicalSeen === deleting.id)
-  // 实时清理目标：仅在无历史清单路径且管理员时读取（接管应用走核验收尾）
+  // 实时清理目标：仅在无历史清单路径时读取（接管应用走核验收尾；控制项对管理员与运维开放）
   const {
     data: liveCleanupPreview,
     isFetching: liveCleanupLoading,
@@ -586,7 +587,7 @@ export default function ApplicationListPage() {
             )}
           />
         )}
-        {!needsVerification && isAdminUser(user) && !!liveTargets.length && (
+        {!needsVerification && canLiveCleanup && !!liveTargets.length && (
           <div style={{ marginBottom: 12 }}>
             <Alert
               type="warning"
@@ -650,8 +651,8 @@ export default function ApplicationListPage() {
             />
           </div>
         )}
-        {!needsVerification && !isAdminUser(user) && !!liveTargets.length && (
-          <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>实时清理仅管理员可用，可仅删除平台记录。</p>
+        {!needsVerification && !canLiveCleanup && !!liveTargets.length && (
+          <p style={{ color: 'var(--ud-text-tertiary, #94a3b8)' }}>实时清理仅管理员或运维可用，可仅删除平台记录。</p>
         )}
         {cleanupInProgress && (!isAdminUser(user) ? (
           <p>请联系管理员核验历史清理。</p>

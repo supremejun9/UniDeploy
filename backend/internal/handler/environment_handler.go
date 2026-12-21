@@ -31,10 +31,13 @@ func (h *EnvironmentHandler) ListNamespaces(c *gin.Context) {
 
 type CreateEnvironmentRequest struct {
 	Name             string   `json:"name" binding:"required" example:"dev"`
-	K8sClusterURL    string   `json:"k8s_cluster_url" binding:"required" example:"https://k8s-dev.example.com:6443"`
-	Kubeconfig       string   `json:"kubeconfig" binding:"required" example:"<base64 kubeconfig>"`
-	ArgoCDURL        string   `json:"argocd_url" binding:"required" example:"https://argocd-dev.example.com"`
-	ArgoCDToken      string   `json:"argocd_token" binding:"required"`
+	EnvType          string   `json:"env_type" example:"gitops"`
+	HostTags         []string `json:"host_tags"`
+	BuildEnvID       string   `json:"build_env_id"`
+	K8sClusterURL    string   `json:"k8s_cluster_url" example:"https://k8s-dev.example.com:6443"`
+	Kubeconfig       string   `json:"kubeconfig" example:"<base64 kubeconfig>"`
+	ArgoCDURL        string   `json:"argocd_url" example:"https://argocd-dev.example.com"`
+	ArgoCDToken      string   `json:"argocd_token"`
 	RegistryURL      string   `json:"registry_url" example:"registry.example.com/team"`
 	IsActive         *bool    `json:"is_active"`
 	RequireApproval  bool     `json:"require_approval" example:"false"`
@@ -49,6 +52,9 @@ type CreateEnvironmentRequest struct {
 
 type UpdateEnvironmentRequest struct {
 	Name                *string                       `json:"name"`
+	EnvType             *string                       `json:"env_type"`
+	HostTags            *[]string                     `json:"host_tags"`
+	BuildEnvID          *string                       `json:"build_env_id"`
 	K8sClusterURL       *string                       `json:"k8s_cluster_url"`
 	Kubeconfig          *string                       `json:"kubeconfig"`
 	ArgoCDURL           *string                       `json:"argocd_url"`
@@ -121,6 +127,9 @@ func (h *EnvironmentHandler) Create(c *gin.Context) {
 	}
 	env, err := h.svc.Create(c.Request.Context(), service.CreateEnvironmentInput{
 		Name:                    req.Name,
+		EnvType:                 req.EnvType,
+		HostTags:                req.HostTags,
+		BuildEnvID:              req.BuildEnvID,
 		K8sClusterURL:           req.K8sClusterURL,
 		KubeconfigB64:           req.Kubeconfig,
 		ArgoCDURL:               req.ArgoCDURL,
@@ -164,6 +173,9 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 	}
 	env, err := h.svc.Update(c.Request.Context(), c.Param("id"), service.UpdateEnvironmentInput{
 		Name:                    req.Name,
+		EnvType:                 req.EnvType,
+		HostTags:                req.HostTags,
+		BuildEnvID:              req.BuildEnvID,
 		K8sClusterURL:           req.K8sClusterURL,
 		KubeconfigB64:           req.Kubeconfig,
 		ArgoCDURL:               req.ArgoCDURL,

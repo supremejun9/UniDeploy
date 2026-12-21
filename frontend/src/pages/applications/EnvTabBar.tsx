@@ -30,7 +30,9 @@ export default function EnvTabBar({
   onSwitchEnv,
   onSelectOnboardEnv,
 }: EnvTabBarProps) {
-  const showAddEnv = canEdit && availableEnvsToAdd.length > 0
+  const activeEnvObj = environments.find((env) => env.id === activeEnvId)
+  const isActiveHostEnv = activeEnvObj?.env_type === 'host'
+  const showAddEnv = canEdit && (availableEnvsToAdd.length > 0 || isActiveHostEnv)
   if (envTabs.length === 0 && !showAddEnv) return null
 
   const takeoverActive = app.takeover?.status === 'registered'
@@ -53,11 +55,15 @@ export default function EnvTabBar({
             {envTabs.map((e) => {
               const active = e.id === activeEnvId
               const tag = envTagOf(e.id)
+              const envObj = environments.find((env) => env.id === e.id)
+              const isHost = envObj?.env_type === 'host'
               const rows = runtimeRows.filter((r) => r.environment_id === e.id)
-              const health = envTabHealth(rows)
+              const health = isHost
+                ? { state: 'ok' as const, tip: ['Docker 主机环境'], replicas: undefined }
+                : envTabHealth(rows)
               const production =
                 app.deployment_locations?.some((l) => l.environment_id === e.id && l.is_production) ||
-                environments.some((env) => env.id === e.id && env.is_production)
+                Boolean(envObj?.is_production)
               return (
                 <Tooltip key={e.id} title={health.tip.map((t) => <div key={t}>{t}</div>)} placement="topLeft">
                   <button
@@ -89,6 +95,12 @@ export default function EnvTabBar({
                 接入环境
               </Button>
             </Tooltip>
+          ) : availableEnvsToAdd.length === 0 ? (
+            <Tooltip title="暂无其他可用的 Docker 主机环境，请先前往「环境管理」新建主机环境">
+              <Button size="small" type="dashed" icon={<PlusOutlined />} disabled data-testid="add-env-btn">
+                接入环境
+              </Button>
+            </Tooltip>
           ) : (
             <Dropdown
               trigger={['click']}
@@ -98,6 +110,11 @@ export default function EnvTabBar({
                   label: (
                     <Space size={6}>
                       <span>{env.name}</span>
+                      {env.env_type === 'host' && (
+                        <span className="ud-env-seg-prod is-neutral" style={{ fontSize: 11 }}>
+                          Docker 主机
+                        </span>
+                      )}
                       {env.is_production && (
                         <span className="ud-env-seg-prod" style={{ fontSize: 11 }}>
                           生产
@@ -116,7 +133,7 @@ export default function EnvTabBar({
           ))}
       </div>
       <span className="ud-env-tabbar-hint">
-        环境独立：环境概览 / 部署历史 / 构建配置 / 部署配置 / Pods / 流水线按环境隔离；成员管理为应用级共享
+        环境独立：环境概览 / 部署历史 / 构建配置 / 部署配置 / {isActiveHostEnv ? 'Docker 容器' : 'Pods'} / 流水线按环境隔离；成员管理为应用级共享
       </span>
     </div>
   )

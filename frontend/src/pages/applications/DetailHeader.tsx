@@ -35,6 +35,10 @@ interface DetailHeaderProps {
   environmentName?: string
   /** 跳转到「部署配置」Tab */
   onOpenDeploymentConfig?: () => void
+  /** 跳转到「流水线」Tab（主机环境发起部署时直达） */
+  onOpenPipeline?: () => void
+  /** 当前是否为非 K8s 主机部署环境 */
+  isHostEnv?: boolean
   /** ArgoCD Live 状态（health/sync），来自最近一次部署记录的状态接口 */
   argocd?: { health: string; sync: string } | null
   /** 在 ArgoCD 控制台中打开该应用的完整 URL；环境无 ArgoCD 地址时为空 */
@@ -68,6 +72,8 @@ export default function DetailHeader({
   environmentId,
   environmentName,
   onOpenDeploymentConfig,
+  onOpenPipeline,
+  isHostEnv = false,
   argocd,
   argocdUrl,
   onSync,
@@ -251,11 +257,17 @@ export default function DetailHeader({
               {e.name}
             </StatusPill>
           ))}
-          {namespaces.map((ns) => (
-            <StatusPill key={ns} tone="neutral" dot={false}>
-              ns: {ns}
+          {isHostEnv ? (
+            <StatusPill tone="neutral" dot={false}>
+              Docker 主机
             </StatusPill>
-          ))}
+          ) : (
+            namespaces.map((ns) => (
+              <StatusPill key={ns} tone="neutral" dot={false}>
+                ns: {ns}
+              </StatusPill>
+            ))
+          )}
           {branch ? (
             <StatusPill tone="neutral" icon={<BranchesOutlined />}>
               {branch}
@@ -331,6 +343,10 @@ export default function DetailHeader({
               }
               disabled={!canSync}
               onClick={() => {
+                if (isHostEnv && onOpenPipeline) {
+                  onOpenPipeline()
+                  return
+                }
                 const sp = new URLSearchParams({ application: app.id })
                 if (environmentId) sp.set('env', environmentId)
                 navigate(`/deployments?${sp.toString()}`)
@@ -340,31 +356,33 @@ export default function DetailHeader({
             </Button>
           </span>
         </Tooltip>
-        <Tooltip
-          title={
-            syncDisabled
-              ? isTakeoverRegistered
-                ? '接管托管中的应用不提供页头直接同步：可点右侧「更多操作 → 前往接管工作台同步」在任务明细中手动同步；Git YAML 变更仍由 ArgoCD 自动同步（约 3 分钟）。'
-                : '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
-              : undefined
-          }
-        >
-          <span style={{ display: 'inline-flex' }}>
-            <Button
-              icon={
-                <span aria-hidden="true">
-                  <ReloadOutlined />
-                </span>
-              }
-              loading={syncing}
-              disabled={syncDisabled || !canSync}
-              onClick={onSync}
-            >
-              同步
-            </Button>
-          </span>
-        </Tooltip>
-        <Button onClick={onOpenLogs}>控制台日志</Button>
+        {!isHostEnv && (
+          <Tooltip
+            title={
+              syncDisabled
+                ? isTakeoverRegistered
+                  ? '接管托管中的应用不提供页头直接同步：可点右侧「更多操作 → 前往接管工作台同步」在任务明细中手动同步；Git YAML 变更仍由 ArgoCD 自动同步（约 3 分钟）。'
+                  : '没有在途发布可重新同步；Git YAML 变更由 ArgoCD 自动同步（约 3 分钟），也可在“在 ArgoCD 中打开”里手动同步'
+                : undefined
+            }
+          >
+            <span style={{ display: 'inline-flex' }}>
+              <Button
+                icon={
+                  <span aria-hidden="true">
+                    <ReloadOutlined />
+                  </span>
+                }
+                loading={syncing}
+                disabled={syncDisabled || !canSync}
+                onClick={onSync}
+              >
+                同步
+              </Button>
+            </span>
+          </Tooltip>
+        )}
+        <Button onClick={onOpenLogs}>{isHostEnv ? 'Docker 日志' : '控制台日志'}</Button>
         <ApplicationEditor
           app={app}
           environmentId={environmentId}

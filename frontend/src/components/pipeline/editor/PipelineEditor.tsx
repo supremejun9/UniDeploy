@@ -3,12 +3,14 @@ import { ReactFlowProvider, useReactFlow, type Connection, type FinalConnectionS
 import '@xyflow/react/dist/style.css'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
+  AppstoreOutlined,
   ArrowLeftOutlined,
   HistoryOutlined,
   HomeOutlined,
   NodeIndexOutlined,
   OrderedListOutlined,
   RedoOutlined,
+  SaveOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Result, Spin, message } from 'antd'
@@ -33,6 +35,8 @@ import PropertiesPanel from './PropertiesPanel'
 import { validateEditorNodes } from './nodeValidation'
 import { useIsMobile } from '../../../theme/hooks'
 import ShortcutsModal from './ShortcutsModal'
+import TemplatePickerModal from './TemplatePickerModal'
+import SaveAsTemplateModal from './SaveAsTemplateModal'
 import { useEditorRuns, RUN_STATUS_LABEL, formatRunTime } from './useEditorRuns'
 import EditorRail from './EditorRail'
 import EditorCanvas from './EditorCanvas'
@@ -98,6 +102,9 @@ function EditorInner({
   const user = useAuthStore((s) => s.user)
   const permissions = useAuthStore((s) => s.permissions)
   const canTrigger = hasPerm(user, permissions, PERM.PipelinesTrigger)
+  const canManageTemplates = hasPerm(user, permissions, PERM.SettingsManage)
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
+  const [saveAsTemplateOpen, setSaveAsTemplateOpen] = useState(false)
   // 画布右下帮助浮窗（默认收起为悬浮按钮，替代原常驻横幅释放画布空间）
   const [helpOpen, setHelpOpen] = useState(false)
   const savedVersion = useRef<string | null>(null)
@@ -128,9 +135,11 @@ function EditorInner({
     enabled: !!fixedEnvId,
     staleTime: 60_000,
   })
-  const lockedEnvName = fixedEnvName ?? (fixedEnvId
-    ? fixedEnvQuery.data?.find((e) => e.id === fixedEnvId)?.name
-    : undefined)
+  const lockedEnvObj = fixedEnvId
+    ? fixedEnvQuery.data?.find((e) => e.id === fixedEnvId)
+    : undefined
+  const lockedEnvName = fixedEnvName ?? lockedEnvObj?.name
+  const lockedEnvType = lockedEnvObj?.env_type
   // 进入时指定的环境解析失败（停用/删除/查询失败）：无法确认写死目标，fail closed 禁止保存/触发
   const fixedEnvUnavailable = !fixedEnvName && !!fixedEnvId && !lockedEnvName && !fixedEnvQuery.isFetching
 
@@ -398,6 +407,7 @@ function EditorInner({
       pipelineId={pipelineId}
       fixedAppName={fixedAppName}
       fixedEnvName={lockedEnvName}
+      fixedEnvId={fixedEnvId}
       onChange={(patch) => {
         if (!flow.selectedId) return
         flow.updateNode(flow.selectedId, {
@@ -567,6 +577,29 @@ function EditorInner({
           <Button type="text" size="small" data-testid="editor-home" icon={<HomeOutlined />} onClick={() => onGoHome?.()}>
             返回首页
           </Button>
+          <Button
+            type="text"
+            size="small"
+            data-testid="open-template-picker"
+            icon={<AppstoreOutlined />}
+            disabled={!ready || fixedEnvUnavailable}
+            onClick={() => setTemplatePickerOpen(true)}
+          >
+            从模板开始
+          </Button>
+          {canManageTemplates && nodes.length > 0 && (
+            <Button
+              type="text"
+              size="small"
+              data-testid="save-as-template"
+              icon={<SaveOutlined />}
+              disabled={!ready || flow.dirty}
+              title={flow.dirty ? '请先保存编排再另存为模板' : '将当前编排脱敏后另存为可复用模板'}
+              onClick={() => setSaveAsTemplateOpen(true)}
+            >
+              另存为模板
+            </Button>
+          )}
           <Button type="text" data-testid="open-last-run" loading={lastRunLoading} onClick={() => void openLastRun()}>
             最近运行
           </Button>
@@ -704,6 +737,25 @@ function EditorInner({
         />
       )}
 
+      {ready && nodes.length === 0 && !fixedEnvUnavailable && (
+        <Alert
+          type="info"
+          showIcon
+          data-testid="empty-template-guide"
+          message="当前画布为空：可按发布场景一键套用流水线模板，或在下方拖拽节点自由编排"
+          action={
+            <Button
+              type="primary"
+              size="small"
+              icon={<AppstoreOutlined />}
+              onClick={() => setTemplatePickerOpen(true)}
+            >
+              按场景选模板
+            </Button>
+          }
+        />
+      )}
+
       {!ready ? (
         <div className="ud-dag-load" aria-busy={!defsQuery.isError}>
           {defsQuery.isError ? (
@@ -786,6 +838,30 @@ function EditorInner({
       </>
       )}
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <TemplatePickerModal
+        open={templatePickerOpen}
+        pipelineId={pipelineId}
+        envType={lockedEnvType}
+        hasExistingNodes={nodes.length > 0}
+        onClose={() => setTemplatePickerOpen(false)}
+        onApplied={(res) => {
+          savedVersion.current = res.updated_at || null
+          setSaveWarnings(res.warnings ?? [])
+          const loaded = normalizeStageDeployTargets(
+            loadStageModel(res.nodes),
+            fixedAppName,
+            lockedEnvName,
+          )
+          flow.load(loaded.model, false)
+          window.requestAnimationFrame(() => fitGraph())
+        }}
+      />
+      <SaveAsTemplateModal
+        open={saveAsTemplateOpen}
+        pipelineId={pipelineId}
+        defaultEnvType={lockedEnvType}
+        onClose={() => setSaveAsTemplateOpen(false)}
+      />
     </div>
   )
 }

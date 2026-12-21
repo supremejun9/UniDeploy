@@ -55,6 +55,9 @@ export default function UserManagementPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.user)
   const [roleFilter, setRoleFilter] = useState<string | undefined>(undefined)
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(15)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteForm] = Form.useForm<InviteFormValues>()
   const openInvite = () => {
@@ -204,19 +207,49 @@ export default function UserManagementPage() {
   ]
 
   const users = useMemo(() => data ?? [], [data])
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return users
+    return users.filter(
+      (u) =>
+        u.username.toLowerCase().includes(q) ||
+        (u.email ?? '').toLowerCase().includes(q),
+    )
+  }, [users, search])
+  const hasFilter = Boolean(search.trim() || roleFilter)
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize))
+  const currentPage = Math.min(page, totalPages)
 
   return (
     <Card
       title="用户管理"
       extra={
-        <Space>
+        <Space wrap>
+          <Input.Search
+            style={{ width: 220 }}
+            allowClear
+            aria-label="搜索用户"
+            placeholder="搜索用户名或邮箱"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(1)
+            }}
+            onSearch={(v) => {
+              setSearch(v)
+              setPage(1)
+            }}
+          />
           <Select
             style={{ width: 140 }}
             allowClear
             aria-label="按角色筛选"
             placeholder="按角色筛选"
             value={roleFilter}
-            onChange={(v) => setRoleFilter(v)}
+            onChange={(v) => {
+              setRoleFilter(v)
+              setPage(1)
+            }}
             options={roleOptions.map((r) => ({ label: r.label.split('（')[0], value: r.value }))}
           />
           <Button icon={<ReloadOutlined />} aria-label="刷新用户列表" onClick={() => refetch()} loading={isFetching} />
@@ -244,12 +277,34 @@ export default function UserManagementPage() {
         rowKey="id"
         scroll={{ x: 744 }}
         columns={columns}
-        dataSource={users}
+        dataSource={filteredUsers}
         loading={isFetching && !data}
-        pagination={{ pageSize: 15, hideOnSinglePage: true, showTotal: (t) => `共 ${t} 位用户` }}
+        pagination={{
+          current: currentPage,
+          pageSize,
+          showSizeChanger: true,
+          pageSizeOptions: [15, 30, 50, 100],
+          showTotal: (t) => `共 ${t} 位用户`,
+          onChange: (nextPage, nextSize) => {
+            setPage(nextSize !== pageSize ? 1 : nextPage)
+            setPageSize(nextSize)
+          },
+        }}
         locale={{
           emptyText: isError ? (
             <EmptyState description="用户列表加载失败，请稍后重试" />
+          ) : hasFilter ? (
+            <EmptyState
+              description="未找到匹配的用户"
+              action={{
+                label: '重置筛选',
+                onClick: () => {
+                  setSearch('')
+                  setRoleFilter(undefined)
+                  setPage(1)
+                },
+              }}
+            />
           ) : (
             <EmptyState
               description="还没有用户，邀请第一位成员加入"

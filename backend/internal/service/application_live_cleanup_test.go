@@ -156,11 +156,11 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 		t.Fatalf("argo-only: argoDeletes=%d gitCommits=%d", argoDeletes.Load(), gitCommits.Load())
 	}
 
-	// spec 一致：完整删除走幂等（ArgoCD 已删跳过）+ 删 Git 目录 + 平台账删
+	// spec 一致：运维角色完整删除走幂等（ArgoCD 已删跳过）+ 删 Git 目录 + 平台账删
 	if err := svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupArgoEnvIDs: []string{env.ID},
 		CleanupGitEnvIDs: []string{env.ID}, CleanupConfirmed: name, Reason: "UT-201",
-		User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}}); err != nil {
-		t.Fatalf("live cleanup delete failed: %v", err)
+		User: middleware.CurrentUser{ID: model.NewUUID(), Username: "ops-user", Role: model.RoleOps}}); err != nil {
+		t.Fatalf("ops live cleanup delete failed: %v", err)
 	}
 	if argoDeletes.Load() != 1 || gitCommits.Load() != 1 {
 		t.Fatalf("argoDeletes=%d gitCommits=%d", argoDeletes.Load(), gitCommits.Load())
@@ -175,7 +175,7 @@ func TestDeleteWithLiveCleanup(t *testing.T) {
 	}
 }
 
-// 非管理员不可实时清理；确认名不匹配拒绝
+// 非管理员/运维不可实时清理；确认名不匹配拒绝（含多角色 ops 放行校验）
 func TestDeleteLiveCleanupGuards(t *testing.T) {
 	db := testServiceDB(t)
 	ctx := context.Background()
@@ -187,12 +187,53 @@ func TestDeleteLiveCleanupGuards(t *testing.T) {
 	svc := &ApplicationService{apps: repository.NewApplicationRepository(db), envs: repository.NewEnvironmentRepository(db)}
 	err := svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupArgoEnvIDs: []string{"e1"},
 		CleanupConfirmed: "ut-live-guard", Reason: "x", User: middleware.CurrentUser{ID: model.NewUUID(), Username: "dev", Role: model.RoleDeveloper}})
-	if err == nil || !strings.Contains(err.Error(), "管理员") {
-		t.Fatalf("non-admin should be rejected, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "管理员或运维") {
+		t.Fatalf("developer should be rejected, got %v", err)
 	}
-	err = svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupGitEnvIDs: []string{"e1"},
-		CleanupConfirmed: "wrong", Reason: "x", User: middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}})
-	if err == nil || !strings.Contains(err.Error(), "应用名") {
-		t.Fatalf("wrong confirm name should be rejected, got %v", err)
+	// 运维角色与多角色含 ops 的用户均通过角色门禁（进入应用名确认校验）
+	for _, u := range []middleware.CurrentUser{
+		{ID: model.NewUUID(), Username: "ops", Role: model.RoleOps},
+		{ID: model.NewUUID(), Username: "multi-ops", Role: model.RoleDeveloper, Roles: []string{model.RoleDeveloper, model.RoleOps}},
+		{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin},
+	} {
+		err = svc.Delete(ctx, app.ID, DeleteApplicationInput{CleanupGitEnvIDs: []string{"e1"},
+			CleanupConfirmed: "wrong", Reason: "x", User: u})
+		if err == nil || !strings.Contains(err.Error(), "应用名") {
+			t.Fatalf("user %s wrong confirm name should be rejected with name check, got %v", u.Username, err)
+		}
+	}
+}
+
+// 纯单测（不依赖 DB）：验证实时清理角色门禁与审计构造允许 admin/ops（含多角色）并拒绝 developer
+func TestLiveCleanupRoleAndAuditGuards(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		user    middleware.CurrentUser
+		allowed bool
+	}{
+		{"admin", middleware.CurrentUser{ID: model.NewUUID(), Username: "admin", Role: model.RoleAdmin}, true},
+		{"ops", middleware.CurrentUser{ID: model.NewUUID(), Username: "ops", Role: model.RoleOps}, true},
+		{"multi-ops", middleware.CurrentUser{ID: model.NewUUID(), Username: "u", Role: model.RoleDeveloper, Roles: []string{model.RoleDeveloper, model.RoleOps}}, true},
+		{"multi-admin", middleware.CurrentUser{ID: model.NewUUID(), Username: "u", Role: model.RoleDeveloper, Roles: []string{model.RoleDeveloper, model.RoleAdmin}}, true},
+		{"developer", middleware.CurrentUser{ID: model.NewUUID(), Username: "dev", Role: model.RoleDeveloper}, false},
+	}
+	for _, tc := range cases {
+		if got := canLiveCleanupUser(tc.user); got != tc.allowed {
+			t.Errorf("%s: canLiveCleanupUser=%v, want %v", tc.name, got, tc.allowed)
+		}
+		audit, err := newLiveCleanupAudit(ctx, tc.user, model.AuditApplicationLiveCleanup, "application", "app-1", "工单 OPS-1", "127.0.0.1")
+		if tc.allowed {
+			if err != nil || audit == nil {
+				t.Errorf("%s: newLiveCleanupAudit failed: audit=%v err=%v", tc.name, audit, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "管理员或运维") {
+			t.Errorf("%s: expected forbidden error, got %v", tc.name, err)
+		}
+	}
+	// 原历史清单核验审计仍保持仅管理员可用
+	if _, err := newLifecycleAudit(ctx, middleware.CurrentUser{ID: model.NewUUID(), Username: "ops", Role: model.RoleOps},
+		model.AuditApplicationResumeDelete, "application", "app-1", "工单 OPS-2", "127.0.0.1"); err == nil {
+		t.Error("newLifecycleAudit must remain admin-only")
 	}
 }

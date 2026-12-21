@@ -91,14 +91,38 @@ describe('环境页关联统计展示', () => {
     expect(screen.getByText('-')).toBeInTheDocument()
   })
 
-  it('有关联环境删除确认提示关联明细', async () => {
+  it('有关联应用的环境禁止删除并悬浮提示先处理关联应用', async () => {
     const user = userEvent.setup()
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
     renderPage()
     const btn = await screen.findByRole('button', { name: /删除/ })
+    expect(btn).toBeDisabled()
+    await user.hover(btn.closest('span')!)
+    expect(
+      await screen.findByText('该环境存在 2 个关联应用、1 个接管绑定、1 条在途部署，请先删除或迁移关联应用后再删除环境'),
+    ).toBeInTheDocument()
+    expect(deleteEnvironment).not.toHaveBeenCalled()
+  })
+
+  it('无关联应用的环境（即使有历史部署）允许弹出确认并删除', async () => {
+    const user = userEvent.setup()
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { ...makeEnv(), counts: { applications: 0, deployments: 3, active_deployments: 0, registered_takeovers: 0 } },
+    ])
+    vi.mocked(deleteEnvironment).mockResolvedValue(undefined)
+    useAuthStore.getState().setAuth(developer)
+    useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
+    renderPage()
+    const btn = await screen.findByRole('button', { name: /删除/ })
+    expect(btn).not.toBeDisabled()
     await user.click(btn)
-    expect(await screen.findByText(/该环境存在 2 个应用 \/ 3 条部署 \/ 1 个接管绑定/)).toBeInTheDocument()
+    expect(await screen.findByText('软删除，历史 3 条部署记录将保留')).toBeInTheDocument()
+    const popconfirmBtns = document.querySelector('.ant-popconfirm-buttons') as HTMLElement
+    expect(popconfirmBtns).toBeTruthy()
+    await user.click(within(popconfirmBtns).getByRole('button', { name: /删\s*除/ }))
+    await waitFor(() => expect(deleteEnvironment).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(deleteEnvironment).mock.calls[0][0]).toBe('env-1')
   })
 })
 
@@ -135,7 +159,10 @@ describe('环境页写操作按 environments:manage 禁用', () => {
     expect(createEnvironment).not.toHaveBeenCalled()
   })
 
-  it('有 manage 权限时行内按钮可用', async () => {
+  it('有 manage 权限且无关联应用时行内按钮可用', async () => {
+    vi.mocked(listEnvironments).mockResolvedValue([
+      { ...makeEnv(), counts: { applications: 0, deployments: 0, active_deployments: 0, registered_takeovers: 0 } },
+    ])
     useAuthStore.getState().setAuth(developer)
     useAuthStore.getState().setPermissions(['environments:view', 'environments:manage'])
     renderPage()

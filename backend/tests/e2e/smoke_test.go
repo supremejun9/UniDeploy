@@ -96,6 +96,40 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// startEmptyFakeK8s 假 K8s API（TLS 空集群）：首次创建 ArgoCD 应用前的存量 Deployment 探测
+// 返回 404 NotFound，表示目标集群无同名存量负载，放行首部署。
+func startEmptyFakeK8s(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func fakeKubeconfig(serverURL string) string {
+	return fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: e2e
+  cluster:
+    server: %s
+    insecure-skip-tls-verify: true
+contexts:
+- name: e2e
+  context:
+    cluster: e2e
+    user: e2e
+current-context: e2e
+users:
+- name: e2e
+  user:
+    token: e2e-fake-token
+`, serverURL)
+}
+
 // startFakeJenkins 假 Jenkins：参数化构建 201+队列，队列解析返回构建号 42，
 // 构建状态 building=true（RUNNING），consoleText 返回固定日志
 func startFakeJenkins(t *testing.T) *httptest.Server {
@@ -388,10 +422,11 @@ func TestSmokeE2E(t *testing.T) {
 	}
 
 	// 2. 创建环境（开启审批流，审批人 ops-user）
+	k8sSrv := startEmptyFakeK8s(t)
 	envResp := requireEnvelope(t, doRequest(t, server, http.MethodPost, "/api/v1/environments", adminTok, map[string]any{
 		"name":              "smoke-dev",
-		"k8s_cluster_url":   "https://k8s-e2e.example.com:6443",
-		"kubeconfig":        "apiVersion: v1\nkind: Config\nclusters: []\n",
+		"k8s_cluster_url":   k8sSrv.URL,
+		"kubeconfig":        fakeKubeconfig(k8sSrv.URL),
 		"argocd_url":        argoSrv.URL,
 		"argocd_token":      "fake-argo-token",
 		"registry_url":      "registry.example.com/team",

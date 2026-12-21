@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PERM, effectivePermissions, hasPerm, isAdminUser } from './permissions'
+import { PERM, effectivePermissions, hasPerm, isAdminUser, isOpsOrAdminUser } from './permissions'
 import type { AuthUser } from '../types/auth'
 
 const user = (partial: Partial<AuthUser>): AuthUser => ({
@@ -20,6 +20,21 @@ describe('isAdminUser 有效管理员判定', () => {
     expect(isAdminUser(user({ role: 'admin' }))).toBe(true)
     expect(isAdminUser(user({ role: 'ops' }))).toBe(false)
     expect(isAdminUser(null)).toBe(false)
+  })
+})
+
+describe('isOpsOrAdminUser 运维或管理员判定', () => {
+  it('管理员与运维角色均返回 true，支持多角色并集', () => {
+    expect(isOpsOrAdminUser(user({ role: 'admin' }))).toBe(true)
+    expect(isOpsOrAdminUser(user({ role: 'ops' }))).toBe(true)
+    expect(isOpsOrAdminUser(user({ role: 'developer', roles: ['developer', 'ops'] }))).toBe(true)
+    expect(isOpsOrAdminUser(user({ role: 'developer', is_admin: true }))).toBe(true)
+  })
+
+  it('仅开发角色或空用户返回 false', () => {
+    expect(isOpsOrAdminUser(user({ role: 'developer' }))).toBe(false)
+    expect(isOpsOrAdminUser(user({ role: 'developer', roles: ['developer'] }))).toBe(false)
+    expect(isOpsOrAdminUser(null)).toBe(false)
   })
 })
 

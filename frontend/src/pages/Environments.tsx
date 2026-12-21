@@ -41,11 +41,28 @@ type ConnState = { status: 'ok' | 'failed'; result: ConnectionTestResult }
   }
 }
 
-/** 删除确认描述：counts 显示有关联时前置提示关联明细，与后端删除 409 文案呼应 */
+/** 删除阻断原因：存在关联应用、接管绑定或在途部署时禁止删除环境 */
+function deleteBlockReason(env: Environment): string | null {
+  const c = env.counts
+  if (!c) return null
+  if (c.applications > 0 || c.registered_takeovers > 0) {
+    const parts: string[] = []
+    if (c.applications > 0) parts.push(`${c.applications} 个关联应用`)
+    if (c.registered_takeovers > 0) parts.push(`${c.registered_takeovers} 个接管绑定`)
+    if (c.active_deployments > 0) parts.push(`${c.active_deployments} 条在途部署`)
+    return `该环境存在 ${parts.join('、')}，请先删除或迁移关联应用后再删除环境`
+  }
+  if (c.active_deployments > 0) {
+    return `该环境存在 ${c.active_deployments} 条在途部署，请先取消或等待完成后再删除环境`
+  }
+  return null
+}
+
+/** 删除确认描述：无关联应用时允许软删除并提示保留历史部署记录 */
 function deleteDescription(env: Environment): string {
   const c = env.counts
-  if (c && (c.applications > 0 || c.deployments > 0 || c.registered_takeovers > 0)) {
-    return `该环境存在 ${c.applications} 个应用 / ${c.deployments} 条部署 / ${c.registered_takeovers} 个接管绑定,删除后需先处理关联`
+  if (c && c.deployments > 0) {
+    return `软删除，历史 ${c.deployments} 条部署记录将保留`
   }
   return '软删除，历史部署记录将保留'
 }
@@ -113,9 +130,11 @@ export default function EnvironmentsPage() {
     setTestingId(env.id)
     try {
       const result = await testEnvironmentConnection(env.id)
+      const isHostEnv = env.env_type === 'host'
+      const isOK = isHostEnv ? !!result.hosts?.ok : result.k8s.ok && result.argocd.ok
       setConnStates((prev) => ({
         ...prev,
-        [env.id]: { status: result.k8s.ok && result.argocd.ok ? 'ok' : 'failed', result },
+        [env.id]: { status: isOK ? 'ok' : 'failed', result },
       }))
       // 失败信息（如 kubeconfig 报错）是长英文串，Tag 不换行会撑破弹窗，改块级红字
       const errMsg = (msg: string) => (
@@ -130,7 +149,20 @@ export default function EnvironmentsPage() {
       Modal.info({
         title: `连通性测试 - ${env.name}`,
         width: 520,
-        content: (
+        content: isHostEnv ? (
+          <div style={{ lineHeight: 2 }}>
+            <div>
+              部署主机池：
+              {result.hosts?.ok ? (
+                <Tag icon={<CheckCircleOutlined />} color="success">
+                  {result.hosts.message}
+                </Tag>
+              ) : (
+                errMsg(result.hosts?.message ?? '主机池不可达')
+              )}
+            </div>
+          </div>
+        ) : (
           <div style={{ lineHeight: 2 }}>
             <div>
               K8s 集群：
@@ -180,12 +212,17 @@ export default function EnvironmentsPage() {
         <div>
           <Space size={4} wrap>
             <Tag color="geekblue">{name}</Tag>
+            {record.env_type === 'host' ? <Tag color="purple">Docker 主机</Tag> : null}
             {!record.is_active && <Tag>停用</Tag>}
             {record.counts?.active_deployments ? (
               <StatusPill tone="warning">{record.counts.active_deployments} 在途</StatusPill>
             ) : null}
           </Space>
-          {record.k8s_cluster_url && (
+          {record.env_type === 'host' ? (
+            <div style={{ fontSize: 12, color: 'var(--ud-text-secondary)', marginTop: 4 }}>
+              {record.host_tags?.length ? `标签：${record.host_tags.join(', ')}` : '全部主机池'}
+            </div>
+          ) : record.k8s_cluster_url ? (
             <div className="ud-env-host">
               <span className="ud-mono" title={record.k8s_cluster_url}>
                 {hostOf(record.k8s_cluster_url)}
@@ -200,7 +237,7 @@ export default function EnvironmentsPage() {
                 />
               </Tooltip>
             </div>
-          )}
+          ) : null}
         </div>
       ),
     },
@@ -319,32 +356,45 @@ export default function EnvironmentsPage() {
               <Button size="small" icon={<EditOutlined />} disabled aria-label="编辑" />
             </DisabledWithReason>
           )}
-          {canManage ? (
-            <Popconfirm
-              title="确认删除该环境？"
-              description={deleteDescription(record)}
-              okText="删除"
-              okButtonProps={{
-                danger: true,
-                loading: deleteMutation.isPending && deleteMutation.variables === record.id,
-              }}
-              onConfirm={() => deleteMutation.mutateAsync(record.id).catch(() => undefined)}
-            >
-              <Tooltip title="删除">
-                <Button
-                  danger
-                  size="small"
-                  icon={<DeleteOutlined />}
-                  aria-label="删除"
-                  loading={deleteMutation.isPending && deleteMutation.variables === record.id}
-                />
-              </Tooltip>
-            </Popconfirm>
-          ) : (
-            <DisabledWithReason reason="需要 environments:manage 权限">
-              <Button danger size="small" icon={<DeleteOutlined />} disabled aria-label="删除" />
-            </DisabledWithReason>
-          )}
+          {(() => {
+            if (!canManage) {
+              return (
+                <DisabledWithReason reason="需要 environments:manage 权限">
+                  <Button danger size="small" icon={<DeleteOutlined />} disabled aria-label="删除" />
+                </DisabledWithReason>
+              )
+            }
+            const blockReason = deleteBlockReason(record)
+            if (blockReason) {
+              return (
+                <DisabledWithReason reason={blockReason}>
+                  <Button danger size="small" icon={<DeleteOutlined />} disabled aria-label="删除" />
+                </DisabledWithReason>
+              )
+            }
+            return (
+              <Popconfirm
+                title="确认删除该环境？"
+                description={deleteDescription(record)}
+                okText="删除"
+                okButtonProps={{
+                  danger: true,
+                  loading: deleteMutation.isPending && deleteMutation.variables === record.id,
+                }}
+                onConfirm={() => deleteMutation.mutateAsync(record.id).catch(() => undefined)}
+              >
+                <Tooltip title="删除">
+                  <Button
+                    danger
+                    size="small"
+                    icon={<DeleteOutlined />}
+                    aria-label="删除"
+                    loading={deleteMutation.isPending && deleteMutation.variables === record.id}
+                  />
+                </Tooltip>
+              </Popconfirm>
+            )
+          })()}
         </Space>
       ),
     },

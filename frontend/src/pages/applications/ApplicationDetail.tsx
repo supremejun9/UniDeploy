@@ -1,4 +1,5 @@
-import { useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Alert, Button, Skeleton, Space, Typography } from 'antd'
 import dayjs from 'dayjs'
 import { extractExpectedImageTag } from '../../utils/applicationBinding'
@@ -6,6 +7,7 @@ import ApplicationDetailTabs from './ApplicationDetailTabs'
 import DetailHeader from './DetailHeader'
 import EnvTabBar from './EnvTabBar'
 import GitOpsHealthBanner from './GitOpsHealthBanner'
+import HostDeployModal from './HostDeployModal'
 import OnboardEnvironmentModal from './OnboardEnvironmentModal'
 import TakeoverStatusBanner from './TakeoverStatusBanner'
 import { useApplicationDetail } from './useApplicationDetail'
@@ -13,8 +15,28 @@ import { useApplicationDetail } from './useApplicationDetail'
 export default function ApplicationDetailPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const detail = useApplicationDetail(id)
   const { app, appQuery, runtimeQuery, environmentsQuery, valuesQuery, deploymentsQuery, podsQuery, argocdStatusQuery } = detail
+  const [hostDeployOpen, setHostDeployOpen] = useState(false)
+
+  const activeEnv = (environmentsQuery.data ?? []).find((e) => e.id === detail.activeEnvId)
+  const isHostEnv = activeEnv?.env_type === 'host'
+
+  // 支持从新建主机应用向导「立即发起部署」（?deploy=1）直达一键发布弹窗
+  useEffect(() => {
+    if (isHostEnv && searchParams.get('deploy') === '1') {
+      setHostDeployOpen(true)
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.delete('deploy')
+          return next
+        },
+        { replace: true },
+      )
+    }
+  }, [isHostEnv, searchParams, setSearchParams])
 
   if (appQuery.isLoading) {
     return <Skeleton active paragraph={{ rows: 8 }} title />
@@ -55,6 +77,8 @@ export default function ApplicationDetailPage() {
         environmentId={detail.activeEnvId}
         environmentName={detail.activeEnvName}
         onOpenDeploymentConfig={detail.onOpenDeploymentConfig}
+        onOpenPipeline={() => setHostDeployOpen(true)}
+        isHostEnv={isHostEnv}
         environments={environmentsQuery.data}
         argocd={argocdStatusQuery.data?.argocd ?? null}
         argocdUrl={detail.envArgocdUrl}
@@ -86,7 +110,7 @@ export default function ApplicationDetailPage() {
         />
       )}
 
-      {runtimeQuery.isError && (
+      {!isHostEnv && runtimeQuery.isError && (
         <Alert
           type="warning"
           showIcon
@@ -101,19 +125,21 @@ export default function ApplicationDetailPage() {
         />
       )}
 
-      <GitOpsHealthBanner
-        rows={detail.envRows}
-        loading={runtimeQuery.isLoading}
-        pods={detail.envPods}
-        argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
-        deploymentId={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.id}
-        artifactsEnabled={detail.features.artifacts_enabled}
-        onOpenPods={detail.onOpenLogs}
-        onOpenArtifacts={detail.onOpenArtifacts}
-        onSync={detail.onSync}
-        syncing={detail.syncMutation.isPending}
-        syncDisabled={detail.syncDisabled}
-      />
+      {!isHostEnv && (
+        <GitOpsHealthBanner
+          rows={detail.envRows}
+          loading={runtimeQuery.isLoading}
+          pods={detail.envPods}
+          argocdHealth={argocdStatusQuery.data?.argocd?.health ?? null}
+          deploymentId={detail.deploymentsStale ? undefined : detail.envLatestDeployment?.id}
+          artifactsEnabled={detail.features.artifacts_enabled}
+          onOpenPods={detail.onOpenLogs}
+          onOpenArtifacts={detail.onOpenArtifacts}
+          onSync={detail.onSync}
+          syncing={detail.syncMutation.isPending}
+          syncDisabled={detail.syncDisabled}
+        />
+      )}
 
       <EnvTabBar
         app={app}
@@ -137,6 +163,7 @@ export default function ApplicationDetailPage() {
         envBinding={detail.envBinding}
         activeEnvId={detail.activeEnvId}
         activeEnvName={detail.activeEnvName}
+        activeEnv={activeEnv}
         podsBadge={detail.podsBadge}
         pods={podsQuery.data}
         envArgocdUrl={detail.envArgocdUrl}
@@ -168,6 +195,17 @@ export default function ApplicationDetailPage() {
         onBound={detail.onEnvironmentBound}
         onSwitchExistingEnv={detail.onSwitchExistingEnv}
       />
+
+      {isHostEnv && (
+        <HostDeployModal
+          open={hostDeployOpen}
+          app={app}
+          env={activeEnv}
+          onClose={() => setHostDeployOpen(false)}
+          onOpenDeployConfig={detail.onOpenDeploymentConfig}
+          onOpenPipeline={detail.onOpenPipeline}
+        />
+      )}
     </div>
   )
 }

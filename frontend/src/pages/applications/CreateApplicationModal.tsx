@@ -1,20 +1,24 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Alert, Button, Form, Input, Modal, Select, message } from 'antd'
+import { Alert, AutoComplete, Button, Form, Input, Modal, Radio, Select, message } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { createApplication } from '../../api/applications'
 import { listEnvironments, listEnvironmentNamespaces } from '../../api/environments'
 import {
+  listBaseImageOptions,
   listBuildTemplateOptions,
   listCredentialOptions,
   listCredentialProjects,
+  listDeployHostOptions,
 } from '../../api/settings'
 import { extractErrorMessage } from '../../api/client'
 import { PERM, hasPerm } from '../../auth/permissions'
 import DockerfileSourceFields from '../../components/build/DockerfileSourceFields'
 import { useAuthStore } from '../../stores/authStore'
 import type { Application } from '../../types/application'
+import CreateAppConfirmStep from './CreateAppConfirmStep'
+import CreateAppDoneStep from './CreateAppDoneStep'
 
 interface FormValues {
   environment_id: string
@@ -31,6 +35,13 @@ interface FormValues {
   registry_url?: string
   registry_project?: string
   registry_credential_id?: string
+  // 非 K8s 主机应用一步初始化字段
+  host_base_image?: string
+  host_runtime_base_image?: string
+  host_ids?: string[]
+  host_ports?: string
+  host_restart_policy?: string
+  host_env_vars?: string
 }
 
 interface Props {
@@ -46,11 +57,18 @@ const registryTypeOptions = [
 ]
 
 // 4 步向导：字段按归属拆分，条件字段只在所属步骤出现
-const STEPS = [
+const K8S_STEPS = [
   { title: '基本信息', sub: '名称 · 环境 · 命名空间' },
   { title: '镜像与构建', sub: '仓库 · 凭证 · Dockerfile' },
   { title: '确认创建', sub: '核对并生成配置' },
   { title: '完成', sub: '生成文件 · 下一步' },
+]
+
+const HOST_STEPS = [
+  { title: '基本信息', sub: '名称 · 主机环境 · Git' },
+  { title: '编译与镜像', sub: '仓库 · Dockerfile · 基础镜像' },
+  { title: '部署目标与确认', sub: '服务器 · 端口 · 确认创建' },
+  { title: '完成', sub: '流水线已就绪 · 立即发布' },
 ]
 
 const STEP0_FIELDS = ['name', 'environment_id', 'namespace', 'git_repo']
@@ -66,6 +84,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const canDeploy = hasPerm(user, permissions, PERM.DeploymentsCreate)
   const [form] = Form.useForm<FormValues>()
   const [step, setStep] = useState(0)
+  const [targetKind, setTargetKind] = useState<'gitops' | 'host'>('gitops')
   const [created, setCreated] = useState<Application | null>(null)
 
   const name = Form.useWatch('name', form)
@@ -85,10 +104,15 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     enabled: open,
     retry: false,
   })
+  const filteredEnvironments = (environmentsQuery.data ?? []).filter(
+    (env) => (env.env_type ?? 'gitops') === targetKind,
+  )
+  const selectedEnvironment = (environmentsQuery.data ?? []).find((env) => env.id === environmentId)
+  const isHostEnv = targetKind === 'host' || selectedEnvironment?.env_type === 'host'
   const namespacesQuery = useQuery({
     queryKey: ['environment-namespaces', environmentId],
     queryFn: () => listEnvironmentNamespaces(environmentId!),
-    enabled: open && !!environmentId,
+    enabled: open && !!environmentId && !isHostEnv,
     staleTime: 0,
     retry: false,
   })
@@ -111,14 +135,42 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     enabled: open,
     retry: false,
   })
+  const baseImagesQuery = useQuery({
+    queryKey: ['base-image-options'],
+    queryFn: listBaseImageOptions,
+    enabled: open && isHostEnv,
+    retry: false,
+  })
+  const deployHostsQuery = useQuery({
+    queryKey: ['deploy-host-options', selectedEnvironment?.id ?? ''],
+    queryFn: () => listDeployHostOptions(selectedEnvironment?.id),
+    enabled: open && isHostEnv && !!selectedEnvironment,
+    retry: false,
+  })
+  const baseImageAutoOptions = useMemo(
+    () =>
+      (baseImagesQuery.data ?? []).map((img) => ({
+        value: img.image_ref,
+        label: `${img.name}（${img.image_ref}）`,
+      })),
+    [baseImagesQuery.data],
+  )
+  const deployHostOptions = useMemo(
+    () =>
+      (deployHostsQuery.data ?? []).map((h) => ({
+        value: h.id,
+        label: `${h.name} (${h.username}@${h.host}:${h.port})`,
+      })),
+    [deployHostsQuery.data],
+  )
+  const wizardSteps = isHostEnv ? HOST_STEPS : K8S_STEPS
 
   const credentialOptions = (credentialsQuery.data ?? [])
     .filter((c) => !registryType || c.type === registryType)
     .map((c) => ({ value: c.id, label: `${c.name}（${c.username}）` }))
   const projectLabel = registryType === 'huaweicloud_swr' ? 'SWR 组织（项目）' : 'Harbor 项目'
 
-  const environmentName =
-    (environmentsQuery.data ?? []).find((env) => env.id === environmentId)?.name ?? ''
+  const environmentName = selectedEnvironment?.name ?? ''
   const selectedCredential = (credentialsQuery.data ?? []).find((c) => c.id === credentialId)
   // Harbor/SWR 的镜像地址由「凭证地址 + 项目 + 应用名」派生，不在表单里手填
   const imageAddress = (() => {
@@ -143,6 +195,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     if (open) {
       form.resetFields()
       setStep(0)
+      setTargetKind('gitops')
       setCreated(null)
     }
   }, [open, form])
@@ -150,7 +203,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   const createMutation = useMutation({
     mutationFn: createApplication,
     onSuccess: async (application) => {
-      message.success('应用和基础部署模板已创建')
+      message.success(isHostEnv ? 'Docker 主机应用已创建并初始化 DAG 流水线' : '应用和基础部署模板已创建')
       setCreated(application)
       setStep(3)
       await onSuccess()
@@ -164,6 +217,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
   }
 
   const verifyNamespace = (value?: string) => {
+    if (isHostEnv) return true
     if (
       namespacesQuery.isFetching ||
       namespacesQuery.isError ||
@@ -179,10 +233,12 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     return true
   }
 
+  const step0Fields = isHostEnv ? ['name', 'environment_id', 'git_repo'] : STEP0_FIELDS
+
   const handleNext = async () => {
     if (step === 0) {
       try {
-        await form.validateFields(STEP0_FIELDS)
+        await form.validateFields(step0Fields)
       } catch {
         return
       }
@@ -202,7 +258,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
 
   const handleCreate = async () => {
     try {
-      await form.validateFields(STEP0_FIELDS)
+      await form.validateFields(step0Fields)
     } catch {
       setStep(0)
       return
@@ -221,7 +277,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     const source = values.dockerfile_source ?? 'repo'
     createMutation.mutate({
       environment_id: values.environment_id,
-      namespace: values.namespace,
+      namespace: isHostEnv ? '' : values.namespace,
       name: values.name,
       git_repo: values.git_repo,
       dockerfile_source: source,
@@ -236,6 +292,21 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
       registry_url: values.registry_type === 'dockerhub' ? values.registry_url || undefined : undefined,
       registry_project: values.registry_project || undefined,
       registry_credential_id: values.registry_credential_id || undefined,
+      ...(isHostEnv
+        ? {
+            host_deploy_config: {
+              base_image: values.host_base_image?.trim() || undefined,
+              runtime_base_image: values.host_runtime_base_image?.trim() || undefined,
+              host_ids: values.host_ids?.length ? values.host_ids : undefined,
+              transport: 'direct',
+              deploy_mode: 'docker_run',
+              container_name: values.name,
+              ports: values.host_ports?.trim() || undefined,
+              restart_policy: values.host_restart_policy || 'unless-stopped',
+              env_vars: values.host_env_vars || undefined,
+            },
+          }
+        : {}),
     })
   }
 
@@ -263,7 +334,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
     >
       <div className="ud-wizard">
         <div className="ud-wz-steps">
-          {STEPS.map((s, i) => (
+          {wizardSteps.map((s, i) => (
             <button
               type="button"
               key={s.title}
@@ -290,12 +361,37 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
             dockerfile_path: '/Dockerfile',
             dockerfile_source: 'repo',
             registry_type: 'harbor',
+            host_restart_policy: 'unless-stopped',
           }}
         >
           <div className={`ud-wz-body${step === 3 ? ' is-wide' : ''}`}>
             <div>
               {/* 步骤 1：基本信息 */}
               <div className={`ud-wz-panel${step === 0 ? ' is-active' : ''}`}>
+                <Form.Item label="部署形态" style={itemStyle}>
+                  <Radio.Group
+                    optionType="button"
+                    buttonStyle="solid"
+                    value={targetKind}
+                    options={[
+                      { value: 'gitops', label: 'K8s / GitOps 应用' },
+                      { value: 'host', label: 'Docker 主机应用（非 K8s）' },
+                    ]}
+                    onChange={(e) => {
+                      const next = e.target.value as 'gitops' | 'host'
+                      setTargetKind(next)
+                      form.setFieldValue('environment_id', undefined)
+                      form.setFieldValue('namespace', undefined)
+                      if (next === 'host') {
+                        form.setFieldValue('registry_type', undefined)
+                        form.setFieldValue('registry_credential_id', undefined)
+                        form.setFieldValue('registry_project', undefined)
+                      } else {
+                        form.setFieldValue('registry_type', 'harbor')
+                      }
+                    }}
+                  />
+                </Form.Item>
                 <div className="ud-wz-grid">
                   <Form.Item
                     name="name"
@@ -314,40 +410,56 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   </Form.Item>
                   <Form.Item
                     name="environment_id"
-                    label="K8s 环境"
+                    label="部署环境"
                     style={itemStyle}
-                    rules={[{ required: true, message: '请选择 K8s 环境' }]}
+                    rules={[{ required: true, message: isHostEnv ? '请选择 Docker 主机环境' : '请选择部署环境' }]}
                   >
                     <Select
                       showSearch
                       optionFilterProp="label"
-                      placeholder="选择环境后读取命名空间"
+                      placeholder={isHostEnv ? '选择 Docker 主机环境' : '选择 K8s 环境后读取命名空间'}
                       loading={environmentsQuery.isFetching}
-                      options={(environmentsQuery.data ?? []).map((env) => ({
+                      options={filteredEnvironments.map((env) => ({
                         value: env.id,
-                        label: env.name,
+                        label: env.env_type === 'host' ? `${env.name}（Docker 主机）` : env.name,
                       }))}
                       onChange={() => form.setFieldValue('namespace', undefined)}
-                      notFoundContent={environmentsQuery.isError ? '环境加载失败' : '暂无启用的环境'}
+                      notFoundContent={
+                        environmentsQuery.isError
+                          ? '环境加载失败'
+                          : isHostEnv
+                            ? '暂无 Docker 主机环境，请先在「环境管理」新建'
+                            : '暂无启用的 K8s 环境'
+                      }
                     />
                   </Form.Item>
-                  <Form.Item
-                    name="namespace"
-                    label="命名空间"
-                    style={{ ...itemStyle, gridColumn: '1 / -1' }}
-                    rules={[{ required: true, message: '请选择命名空间' }]}
-                    extra="来自所选环境的集群命名空间列表；切换环境会清空已选值"
-                  >
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
-                      placeholder={environmentId ? '选择已有命名空间' : '请先选择 K8s 环境'}
-                      disabled={!environmentId || namespacesQuery.isFetching || namespacesQuery.isError}
-                      loading={namespacesQuery.isFetching}
-                      options={(namespacesQuery.data ?? []).map((ns) => ({ value: ns, label: ns }))}
-                      notFoundContent="该环境暂无可用命名空间"
+                  {isHostEnv ? (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginBottom: 14, gridColumn: '1 / -1' }}
+                      message="Docker 主机发布模式（非 K8s）"
+                      description="无需选择 K8s 命名空间或初始化 GitOps 模板仓库；创建后将自动初始化该环境的 DAG 流水线，可直接套用主机发布模板通过 SSH 部署容器。"
                     />
-                  </Form.Item>
+                  ) : (
+                    <Form.Item
+                      name="namespace"
+                      label="命名空间"
+                      style={{ ...itemStyle, gridColumn: '1 / -1' }}
+                      rules={[{ required: true, message: '请选择命名空间' }]}
+                      extra="来自所选环境的集群命名空间列表；切换环境会清空已选值"
+                    >
+                      <Select
+                        showSearch
+                        optionFilterProp="label"
+                        placeholder={environmentId ? '选择已有命名空间' : '请先选择部署环境'}
+                        disabled={!environmentId || namespacesQuery.isFetching || namespacesQuery.isError}
+                        loading={namespacesQuery.isFetching}
+                        options={(namespacesQuery.data ?? []).map((ns) => ({ value: ns, label: ns }))}
+                        notFoundContent="该环境暂无可用命名空间"
+                      />
+                    </Form.Item>
+                  )}
                   <Form.Item
                     name="git_repo"
                     label="源码 Git 地址"
@@ -371,7 +483,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     style={{ marginBottom: 12 }}
                   />
                 )}
-                {namespacesQuery.isError && (
+                {!isHostEnv && namespacesQuery.isError && (
                   <Alert
                     type="error"
                     showIcon
@@ -379,7 +491,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                     style={{ marginBottom: 12 }}
                   />
                 )}
-                {environmentId && (
+                {environmentId && !isHostEnv && (
                   <Button
                     size="small"
                     icon={<ReloadOutlined />}
@@ -397,7 +509,9 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                 <div className="ud-wz-infobar">
                   应用标识将生成为{' '}
                   <b>{environmentName || '环境'} / {name || '应用名'}</b>
-                  。创建后名称与命名空间不可修改，环境可在应用内继续添加。
+                  。{isHostEnv
+                    ? '创建后名称不可修改，可在应用内继续接入更多主机或 K8s 环境。'
+                    : '创建后名称与命名空间不可修改，环境可在应用内继续添加。'}
                 </div>
               </div>
 
@@ -406,12 +520,13 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                 <div className="ud-wz-grid">
                   <Form.Item
                     name="registry_type"
-                    label="镜像仓库类型"
+                    label={isHostEnv ? '镜像仓库类型（可选）' : '镜像仓库类型'}
                     style={itemStyle}
-                    rules={[{ required: true, message: '请选择仓库类型' }]}
+                    rules={isHostEnv ? [] : [{ required: true, message: '请选择仓库类型' }]}
                   >
                     <Select
-                      placeholder="Harbor / Docker Hub / SWR"
+                      allowClear={isHostEnv}
+                      placeholder={isHostEnv ? '可留空（直接拉取公共镜像或稍后在构建配置设置）' : 'Harbor / Docker Hub / SWR'}
                       options={registryTypeOptions}
                       onChange={() => {
                         form.setFieldValue('registry_credential_id', undefined)
@@ -490,121 +605,79 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
                   variant="cards"
                 />
 
+                {isHostEnv && (
+                  <div style={{ marginTop: 6 }}>
+                    <Form.Item
+                      name="host_base_image"
+                      label="编译基础镜像（BUILD_BASE_IMAGE，可选）"
+                      style={itemStyle}
+                      extra="如 Maven/Node/Go 编译镜像，留空则用 Dockerfile 自带 FROM"
+                    >
+                      <AutoComplete
+                        allowClear
+                        style={{ width: '100%' }}
+                        options={baseImageAutoOptions}
+                        filterOption={(input, option) =>
+                          String(option?.label ?? '').toLowerCase().includes(input.toLowerCase()) ||
+                          String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+                        }
+                        placeholder="下拉选择或粘贴如 zh-harbor.xxx/builder/maven:3.6.3"
+                      />
+                    </Form.Item>
+                    <Form.Item
+                      name="host_runtime_base_image"
+                      label="运行基础镜像（RUNTIME_BASE_IMAGE，可选）"
+                      style={itemStyle}
+                      extra="如 Alpine JDK8 运行镜像，留空则用 Dockerfile 自带 FROM"
+                    >
+                      <AutoComplete
+                        allowClear
+                        style={{ width: '100%' }}
+                        options={baseImageAutoOptions}
+                        filterOption={(input, option) =>
+                          String(option?.label ?? '').toLowerCase().includes(input.toLowerCase()) ||
+                          String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+                        }
+                        placeholder="下拉选择或粘贴如 zh-harbor.xxx/runtime/alpine:jdk8"
+                      />
+                    </Form.Item>
+                  </div>
+                )}
+
                 <div className="ud-wz-infobar">
                   这些值是各环境的<b>初始</b>构建配置。创建后可在应用详情 →「构建配置」里按环境独立修改（如测试用 Harbor、生产用 SWR）。
                 </div>
               </div>
 
-              {/* 步骤 3：确认创建 */}
+              {/* 步骤 3：部署目标（仅非 K8s）与确认创建 */}
               <div className={`ud-wz-panel${step === 2 ? ' is-active' : ''}`}>
-                <div className="ud-wz-summary">
-                  <div className="ud-wz-summary-head">
-                    <h3>核对信息</h3>
-                    <span className="pill">将创建 1 个应用</span>
-                  </div>
-                  <dl className="ud-wz-sum-grid">
-                    <dt>应用名称</dt>
-                    <dd><b>{name || '—'}</b></dd>
-                    <dt>环境 / 命名空间</dt>
-                    <dd>{environmentName || '—'} / {form.getFieldValue('namespace') || '—'}</dd>
-                    <dt>源码仓库</dt>
-                    <dd className="mono">{form.getFieldValue('git_repo') || '—'}</dd>
-                    <dt>镜像地址</dt>
-                    <dd className="mono">{imageAddress || '构建时按环境注入'}</dd>
-                    <dt>Dockerfile</dt>
-                    <dd className="mono">{dockerfileSummary}</dd>
-                  </dl>
-                </div>
-                <div className="ud-wz-summary">
-                  <div className="ud-wz-summary-head">
-                    <h3>创建后自动完成</h3>
-                  </div>
-                  <ul className="ud-wz-auto">
-                    <li>
-                      <span className="ck" aria-hidden>✓</span>
-                      <div>在 GitOps 仓库生成 <span className="mono">apps/{environmentName || '环境'}/{name || '应用名'}/values.yaml</span></div>
-                    </li>
-                    <li>
-                      <span className="ck" aria-hidden>✓</span>
-                      <div>为 {environmentName || '所选环境'} 建立部署配置，首次部署时自动创建 ArgoCD 应用</div>
-                    </li>
-                    <li>
-                      <span className="ck" aria-hidden>✓</span>
-                      <div>写入镜像凭证与构建配置，可在「构建配置 / 部署配置」中按环境调整</div>
-                    </li>
-                  </ul>
-                </div>
+                <CreateAppConfirmStep
+                  isHostEnv={isHostEnv}
+                  name={name}
+                  environmentName={environmentName}
+                  namespace={form.getFieldValue('namespace')}
+                  gitRepo={form.getFieldValue('git_repo')}
+                  imageAddress={imageAddress}
+                  dockerfileSummary={dockerfileSummary}
+                  deployHostOptions={deployHostOptions}
+                  deployHostsFetching={deployHostsQuery.isFetching}
+                />
               </div>
 
               {/* 步骤 4：完成 */}
               <div className={`ud-wz-panel${step === 3 ? ' is-active' : ''}`}>
-                <div className="ud-wz-done-hero">
-                  <div className="ud-wz-done-icon" aria-hidden>✓</div>
-                  <h3>{created?.name ?? name} 已创建</h3>
-                  <p>已登记到 {environmentName || '所选环境'}，并生成 GitOps values 文件</p>
-                </div>
-                <div className="ud-wz-grid" style={{ marginTop: 14 }}>
-                  <div className="ud-wz-summary" style={{ margin: 0 }}>
-                    <div className="ud-wz-summary-head">
-                      <h3>应用</h3>
-                      <span className="pill ok">已登记</span>
-                    </div>
-                    <div className="ud-wz-kv"><dt>标识</dt><dd>{environmentName || '—'} / {created?.name ?? name}</dd></div>
-                    <div className="ud-wz-kv"><dt>镜像</dt><dd className="mono">{imageAddress || '构建时按环境注入'}</dd></div>
-                  </div>
-                  <div className="ud-wz-summary" style={{ margin: 0 }}>
-                    <div className="ud-wz-summary-head">
-                      <h3>生成文件</h3>
-                      <span className="pill">未部署</span>
-                    </div>
-                    <div className="ud-wz-kv">
-                      <dt>Values</dt>
-                      <dd className="mono">apps/{environmentName || '环境'}/{created?.name ?? name}/values.yaml</dd>
-                    </div>
-                    <div className="ud-wz-kv"><dt>ArgoCD</dt><dd>首次部署时创建</dd></div>
-                  </div>
-                </div>
-                <div className="ud-wz-infobar" style={{ marginTop: 12 }}>
-                  {canConfigurePipeline
-                    ? '下一步：配置并触发首次流水线构建，或在「构建配置 / 部署配置」中调整参数；也可以先邀请成员。'
-                    : canDeploy
-                      ? '下一步：邀请团队成员、调整构建配置，或在镜像就绪后前往部署控制台发布。'
-                      : '下一步：邀请团队成员或在应用详情中查看配置与状态。'}
-                </div>
-                <div className="ud-wz-done-actions">
-                  <Button onClick={() => created && go(`/applications/${created.id}?tab=members`)}>
-                    邀请成员
-                  </Button>
-                  {canEdit && (
-                    <Button onClick={() => created && go(`/applications/${created.id}?tab=buildconf`)}>
-                      编辑构建配置
-                    </Button>
-                  )}
-                  <Button
-                    type={!canConfigurePipeline && !canDeploy ? 'primary' : 'default'}
-                    onClick={() => created && go(`/applications/${created.id}`)}
-                  >
-                    查看应用详情
-                  </Button>
-                  {canDeploy && (
-                    <Button
-                      type={!canConfigurePipeline ? 'primary' : 'default'}
-                      onClick={() => {
-                        if (!created) return
-                        const sp = new URLSearchParams({ application: created.id })
-                        if (environmentId) sp.set('env', environmentId)
-                        go(`/deployments?${sp.toString()}`)
-                      }}
-                    >
-                      前往部署
-                    </Button>
-                  )}
-                  {canConfigurePipeline && (
-                    <Button type="primary" onClick={() => created && go(`/applications/${created.id}?tab=pipeline`)}>
-                      去配置流水线
-                    </Button>
-                  )}
-                </div>
+                <CreateAppDoneStep
+                  created={created}
+                  name={name}
+                  environmentId={environmentId}
+                  environmentName={environmentName}
+                  imageAddress={imageAddress}
+                  isHostEnv={isHostEnv}
+                  canEdit={canEdit}
+                  canConfigurePipeline={canConfigurePipeline}
+                  canDeploy={canDeploy}
+                  onNavigate={go}
+                />
               </div>
             </div>
 
@@ -612,15 +685,27 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
               <aside className="ud-wz-side">
                 <h4>填写规则</h4>
                 <ul>
-                  <li>应用名称创建后不可修改，环境内命名空间需已存在</li>
+                  <li>
+                    {isHostEnv
+                      ? '应用名称创建后不可修改；Docker 主机应用无需 K8s 命名空间'
+                      : '应用名称创建后不可修改，环境内命名空间需已存在'}
+                  </li>
                   <li>Harbor / SWR 的镜像地址由「凭证地址 + 项目」自动派生，不需要手填</li>
                   <li>Dockerfile 来源三选一，切换后只展示对应字段，避免无效输入</li>
                   <li>字段校验就地提示，不因单个错误整页重排</li>
                 </ul>
                 <h4 style={{ marginTop: 14 }}>创建后会发生什么</h4>
                 <ul>
-                  <li>自动生成 values.yaml，后续部署直接引用</li>
-                  <li>应用出现在列表，状态为「未部署」直到首次发布</li>
+                  <li>
+                    {isHostEnv
+                      ? '自动初始化 DAG 流水线，下一步可一键套用主机发布模板'
+                      : '自动生成 values.yaml，后续部署直接引用'}
+                  </li>
+                  <li>
+                    {isHostEnv
+                      ? '发布时经 SSH 直连目标主机执行 docker run / compose 部署'
+                      : '应用出现在列表，状态为「未部署」直到首次发布'}
+                  </li>
                   <li>构建配置按环境独立，互不影响</li>
                 </ul>
               </aside>
@@ -646,7 +731,7 @@ export default function CreateApplicationModal({ open, onClose, onSuccess }: Pro
               <Button
                 type="primary"
                 loading={createMutation.isPending}
-                disabled={namespacesQuery.isFetching || namespacesQuery.isError}
+                disabled={!isHostEnv && (namespacesQuery.isFetching || namespacesQuery.isError)}
                 onClick={() => void handleCreate()}
               >
                 创建应用
