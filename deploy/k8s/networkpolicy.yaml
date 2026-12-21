@@ -1,9 +1,9 @@
 # 集群内网络边界（平台命名空间）：默认拒绝入站，按真实流量矩阵逐条放行。
 #
 # 设计要点：
-# - 数据库/缓存/对象存储只接受平台后端与备份/恢复作业入站，构建命名空间
-#   （unideploy-builds）不在任何放行来源内——被入侵的构建 Pod 无法横向访问
-#   平台 DB/Redis/管理接口（构建侧另有默认拒绝的出站策略，见 native-builder-netpol.yaml）。
+# - 数据库与缓存只接受平台后端与备份/恢复作业入站，构建命名空间（unideploy-builds）
+#   无法横向访问平台 DB/Redis/后端管理接口；仅放行构建命名空间访问 MinIO S3 API 9000
+#   用于 DAG git_clone / buildkit 工作区中转（构建侧另有默认拒绝的出站策略，见 native-builder-netpol.yaml）。
 # - 出站**有意不设默认拒绝**：后端需要访问用户配置的外部目标（Git/镜像仓库、
 #   Webhook、ArgoCD、SMTP/LDAP/OAuth IdP），逐个白名单不现实。对应风险由
 #   SSRF 防护（registry/endpoint_guard + webhook 校验）与下方数据面的入站矩阵
@@ -117,7 +117,8 @@ spec:
         - protocol: TCP
           port: 6379
 ---
-# 对象存储（S3 API 9000）：仅平台后端与备份/恢复作业（异地备份上传与恢复拉取）。
+# 对象存储（S3 API 9000）：放行平台后端、备份/恢复作业（异地备份上传与恢复拉取），
+# 以及构建命名空间（unideploy-builds，供 DAG git_clone 上传 / buildkit 下载工作区中转）。
 # 9001 控制台不设入站（kubectl port-forward 运维使用，不经 Pod 网络入口）
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -141,6 +142,9 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: unideploy-db-restore
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: unideploy-builds
       ports:
         - protocol: TCP
           port: 9000

@@ -2,6 +2,66 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。
 
+## [1.4.0] - 2026-12-21
+
+> 汇总 `1.3.0-rc.12` 之后合并至 `master`（`d10a1e82`）的 S1～S13 全部里程碑交付、迁移 `0073`～`0079`、产品信息架构升级、多环境流水线与存量接管深度护栏、以及生产部署/K8s 安全加固。
+
+### 新增
+
+- **S2 凭证中心收敛与 DAG BuildKit 构建补链**（`ff90490c`，迁移 `0074` / `0075`）：
+  - 代码克隆凭证统一收敛至「系统设置 → 构建凭证（Git Token）」，模板仓更名为 **「GitOps 模板仓库」**；移除零引用历史死表 `credentials` 并取消废弃列 `environments.registry_url` 必填约束（0075）；
+  - **构建模板版本快照**（0074 `build_template_versions`）：应用/环境构建配置按「模板 ID + 版本号」钉住历史快照，模板更新不再静默波及存量应用；
+  - DAG `buildkit` 节点新增 `context_dir`（构建上下文子目录）与 `build_credential_ids`（私有依赖凭证绑定）字段。
+- **S3 应用交付主路径打通与两段式「接入环境」预检**（`cd25cf81`、`0f187277`、`709a4b22`，迁移 `0079`）：
+  - 新增两段式「接入环境」API（`GET /api/v1/applications/:id/environments/:envId/preflight` + `POST /api/v1/applications/:id/environments`），接入前预检目标环境命名空间、GitOps 路径兼容性与存量工作负载，杜绝盲写覆盖；
+  - 废除 `scopeAppToTargetEnv` 就地变异模式，GitOps 绑定解析收口为按目标环境显式查表传递（`0079` 复跑幂等回填校验）。
+- **S4 审批中心统一与多角色并集匹配**（`3dfc767e`、`82d90d64`）：
+  - DAG 流水线审批节点统一接入顶部「待审批」中心、侧栏未处理角标与 SSE 实时推送；
+  - 部署与流水线审批均支持按用户主角色与 `user_roles` 关联角色的**多角色并集匹配**，并在审批人选择器提供实时下拉联想。
+- **S5 纯 GitOps 单一真相源**（`d4243bd3`）：
+  - 部署/回滚链路改为 **Git 优先**：先原子更新 Git 仓库对应环境的 `values.yaml` 镜像 Tag，再同步清除 ArgoCD `image.tag` Helm 参数覆盖，彻底消除 Git 与集群 live spec 的长期漂移。
+- **S6 运行详情三形态互通与构建记录收口**（`1af82c8c`）：
+  - 应用详情、发布记录、DAG 运行视图三形态互通跳转，构建记录收敛为只读明细视图并修复 `⌘K` 全局快捷跳转。
+- **多环境流水线隔离与 Git Push 分支过滤**（`2bdd79de`，迁移 `0077`）：
+  - 流水线从应用级拆分为按「应用 × 环境」独立隔离配置（支持自动克隆历史配置并回填环境绑定），支持按分支模式过滤 Git Push 自动触发。
+- **存量应用接管独立工作台与深度护栏**（`893a0b68`、`645e29d3`、`94666af7`、`0f334df5`，迁移 `0078`）：
+  - 接管功能迁出系统设置，升格为侧边栏独立一级入口 **「接管工作台」**（`/takeover`）；
+  - 新增 **深度护栏**：① HPA 副本管理冲突阻断，且支持 `autoscaling/v2`→`v1` 自动降级，**HPA 探测失败（如缺权限）时执行阶段 fail-closed 拦截**；② 明文敏感环境变量阻断（含数据库连接 URI 凭据与 JVM/CLI 内联密钥参数，跳过 `*_length`/`*_timeout` 等非敏感配置减少误报）；③ 伴生工作负载（StatefulSet/CronJob）识别告警；④ sidecar 容器识别提示；
+  - 批量外部回滚接口暂停（返回 `409 Conflict`）并从界面移除，已派发过清理的历史任务改为在原任务明细内走只读核验收尾；
+  - 迁移 `0078` 将 `takeover_items` 归属列统一升级为原生 UUID，以 `NULL` 表达未登记语义。
+- **S9 审计日志 Web UI 与防 CSV 公式注入导出**（`2e47d50e`、`82d90d64`）：
+  - 新增「系统设置 → 审计日志」审查页面，支持多维检索与防 Excel/CSV 公式注入的安全导出。
+- **应用级 Pod 网络测试与轻量用户搜索目录**（`82d90d64`）：
+  - 新增 `POST /api/v1/applications/:id/pods/:namespace/:name/network-test` 允许应用成员在非生产环境执行网络探测；生产环境全量 Pod 运维动作（logs / events / exec / network-test）统一受 `POD_PROD_OPERATIONS_ENABLED` 保护；
+  - 新增 `GET /api/v1/users/options` 轻量用户搜索目录，应用成员管理与审批人配置支持关键字自助搜索（不再手动输入 UUID），且多位应用负责人允许移除、仅唯一负责人禁止删除并展示原因。
+- **S8/S13 产品信息架构打磨与特性开关**（`b529d07f`、`5a4d1ed3`、`56f3ffb5`）：
+  - 新增 `ARTIFACTS_ENABLED`（默认 `false`，控制侧边栏「制品管理」入口）与 `SSH_DEPLOY_ENABLED`（默认 `false`，禁止新建 `ssh_deploy` 节点同时保留存量只读回看）；
+  - 菜单术语统一收敛（「GitOps 模板仓库」、「部署配置」、「最近活动」、「触发运行」）；DAG 编排画布撤销/重做按钮提升至顶部工具栏并补充返回首页入口；部署记录首列拓宽防折行、接管表固定列宽防长镜像撑爆；前端大文件模块拆解（`Dashboard` / `PipelineEditor` / `Environments` / `ApplicationDetail`）与后端三大核心 service 同包按领域拆解。
+
+### 安全与加固
+
+- **release 启动强校验全面收紧**（`80fd1907`、`372111f4`、`82d90d64`）：
+  - `JWT_SECRET`、`METRICS_TOKEN`、`REDIS_PASSWORD`（启用 Redis 时）弱默认/占位值拒绝启动；`JWT_TTL` 超 24h 上限拒绝启动；通知 Webhook 非 `https://` 拒绝启动；`OUTBOUND_WEBHOOK_ALLOWLIST` 配置非法前缀拒绝启动；非法 bool/int/duration 环境变量 fail-fast；
+  - `TRUSTED_PROXIES` 可信反代配置落地，防反向代理后限流误杀；`OUTBOUND_WEBHOOK_ALLOWLIST` 精准放行受控内网通知/Webhook 回调；
+  - **LDAP 软删防复活**：管理员软删的 LDAP 账号在登录与定时同步时按 Unscoped 查库拦截，杜绝自动复活；
+  - DAG `argocd_deploy` 节点运行时强制校验 `ApplicationID` 与 `EnvironmentID` 防跨应用/跨环境篡改；DAG 全节点 `webhook_url` 与 SSH 凭证统一加密脱敏；
+  - `alertgw` 新增 `ALERTGW_SHARED_TOKEN` 共享令牌鉴权。
+- **迁移引擎与数据库约束加固**（`8c0ec94c`、`e3c2c173`、`5ca67db7`，迁移 `0073` / `0076`）：
+  - `0073` 拆分部署失败原因独立列 `deployment_records.error_message`（不再与发布备注混用）；
+  - `0076` 将 `roles(name)` 与 `artifact_repositories(name)` 对齐为 `WHERE deleted_at IS NULL` 部分唯一索引（解决软删同名重建冲突）并补齐租约恢复扫描索引；
+  - 含 `CONCURRENTLY` 的非事务迁移路径升级为词法安全 SQL 语句切分器（`pkg/database/sql_split.go`），正确处理字符串/注释/dollar-quote 内的分号；补充 `backend/migrations/README.md` 明确 `0050` 历史缺号规范。
+- **部署与 K8s 生产清单加固**（`666111cd`、`ffb6d5b1`、`b69f4035`、`099baddf`、`89116c30`）：
+  - `deploy/overlays/prod` 为 Redis 启用 PVC 持久化（`unideploy-redis-data`）并显式配置 `strategy: Recreate`（防止 RWO 卷滚动更新 Multi-Attach 卡死）；
+  - 默认 `ALPINE_IMAGE` 升级为 `zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh`（预装 ssh 工具，配合条件补装）；
+  - 构建轮询超时 `PipelineService.pollTimeout` 改为随 `BUILD_TIMEOUT_MINUTES + 5m` 动态热更新；
+  - `deploy/k8s/native-builder-rbac.yaml` 补齐跨环境主体与 Secret 权限，新增目标集群最小权限参考清单 `deploy/k8s/target-cluster-rbac.yaml`（含 `autoscaling` HPA `list` 权限）与 `unideploy-builds` → `unideploy-minio:9000` 网络放行指引。
+
+### 修复
+
+- **S11/S12 稳定性与状态隔离全量收口**（`82d90d64`、`31b8af66`、`76f4306d`、`891ba61f`、`74b37621`）：
+  - 修复已删应用/流水线历史回看 500/404、软删级联清理、弹窗状态串扰、SSE/QueryKey 失效键对齐、DORA CFR 口径、暗色模式残余对比度及多副本部署边界；
+  - 前端自动化测试扩充至 91 文件 / 776 用例（vitest setup 拦截未 mock XHR 杜绝 401 污染），后端 36 包单测 + 全量集成测试 `-race` 全绿。
+
 ## [1.3.0-rc.12] - 2026-12-16
 
 ### 新增

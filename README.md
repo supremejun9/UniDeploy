@@ -6,20 +6,20 @@ UniDeploy 在 Jenkins + ArgoCD 之上封装一层自服务交付平台：开发�
 
 | 能力 | 说明 |
 | --- | --- |
-| 应用部署 | 选择应用与镜像 Tag 一键部署；ArgoCD Application 自动创建/更新，部署状态 5s 轮询 + SSE 秒级回传，资源树 / Pod 日志 / Web 终端原位排查 |
-| 流水线构建 | Jenkins 与原生构建双引擎 + **DAG 可视化编排**（画布拖拽、并行分支、变量优先级、运行定义冻结、租约接管）：手动触发 / Git push 自动构建（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
-| 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 rollback_from 新记录） |
-| 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，生产环境角色限制 |
-| 审批流 | 单级 / 多级审批链（any/all 模式）、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |
-| 仪表盘与 DORA | 总览统计、7 天趋势、环境健康、活动时间线；DORA 四指标（部署频率 / 前置时长 / MTTR / 变更失败率）、ArgoCD 配置漂移检测与告警 |
-| 存量应用接管 | 扫描集群存量 Deployment → 反推 values → Helm 渲染一致性验证 → GitLab 原子写入 → ArgoCD 纳管，全程零侵入集群，支持批量 / 重试 / 回滚 |
-| 制品管理 | 制品仓库上传 / 下载 / 检索，SHA256 校验，权限点隔离 |
-| 安全与合规 | RBAC（24 权限点）+ 应用成员归属双层隔离、登录限流、审计日志（30+ 写路由留痕）、个人 API Token、密钥轮换工具 |
-| 平台事件 | 事件总线驱动：SSE 实时推送、出站 Webhook（HMAC-SHA256 签名）、通知 outbox（失败退避重试） |
+| 应用部署 | 选择应用与镜像 Tag 一键部署，采用 **S5 纯 GitOps 单一真相源**（先写 Git 仓库 `values.yaml` 并自动清除 ArgoCD `image.tag` 参数覆盖，由 ArgoCD 同步收敛）；部署状态 5s 轮询 + SSE 秒级回传，支持资源树 / Pod 日志 / 事件 / Web 终端 / **应用级 Pod 网络测试**原位排查（生产环境统一受 `POD_PROD_OPERATIONS_ENABLED` 开关保护） |
+| 流水线构建 | Jenkins 与 **DAG 可视化编排**（画布拖拽、顶部工具栏撤销/重做、并行分支、变量优先级、运行定义冻结、租约接管、构建模板版本快照 0074）；**多环境流水线隔离**（0077，按「应用 × 环境」独立配置）+ **Git Push 分支过滤**（HMAC 校验）、构建状态与日志聚合、失败详情归档 |
+| 发布记录 | 部署历史与构建记录聚合为「发布记录」页：多维筛选、分页、回滚（先落库后外调，生成 `rollback_from` 新记录），历史已删应用/流水线仍可只读回看 |
+| 多环境管理 | dev/test/staging/prod 多集群登记（kubeconfig / ArgoCD Token AES-256-GCM 加密落库），连通性测试，两段式「接入环境」预检与显式绑定，生产环境角色限制 |
+| 审批流 | **S4 统一审批中心**（部署审批与 DAG 审批节点统一接入待审批页、侧栏角标与 SSE 推送）；单级 / 多级审批链（any/all 模式）、**多角色并集匹配**、48h 超时自动过期、回滚可独立要求审批；钉钉 / 飞书 / 企业微信通知 |
+| 仪表盘与 DORA | 总览统计、7 天趋势、环境健康、**最近活动**时间线；DORA 四指标（部署频率 / 前置时长 / MTTR / 变更失败率）；**三层 GitOps 漂移治理**（managedFields 漂移归因与旁路写入告警 / 一键回填集群配置到 Git / 免管字段透传 ArgoCD `ignoreDifferences`） |
+| 存量应用接管 | 独立一级入口「接管工作台」：扫描集群存量 Deployment → 反推 values → Helm 渲染一致性验证 → GitLab 原子写入 → ArgoCD 纳管，全程零侵入集群；内置 **深度护栏**（HPA 冲突及探测失败 fail-closed 阻断、明文敏感 env 含 URI/JVM 参数阻断、伴生工作负载告警、sidecar 识别提示）；支持批量执行与失败重试（**批量外部回滚已暂停**，已派发清理改为在原任务明细中只读核验收尾） |
+| 制品管理 | 制品仓库上传 / 下载 / 检索，SHA256 校验，权限点隔离（默认关闭，需设 `ARTIFACTS_ENABLED=true` 启用） |
+| 安全与合规 | RBAC（24 权限点）+ 应用成员归属双层隔离、登录限流、**审计日志 Web UI 与防 CSV 公式注入导出**（30+ 写路由可靠 outbox 留痕）、轻量用户搜索目录（`GET /api/v1/users/options`）、个人 API Token、密钥轮换工具 |
+| 平台事件 | 事件总线驱动：SSE 实时推送、出站 Webhook（HMAC-SHA256 签名 + `OUTBOUND_WEBHOOK_ALLOWLIST` 内网白名单放行）、通知 outbox（失败退避重试） |
 
 ## 页面导览
 
-登录后侧边栏：**仪表盘**（默认首页）· **应用管理** · **部署控制台** · **发布记录** · **待审批** · **制品管理** · **环境管理** · **系统设置**（通知 / LDAP / Jenkins / 镜像凭证 / GitLab 仓库 / 角色管理 / 用户管理 / 接管存量应用，按权限显隐）。
+登录后侧边栏：**仪表盘**（默认首页）· **应用管理** · **部署控制台** · **发布记录** · **待审批** · **接管工作台**（`/takeover`）· **制品管理**（默认关闭，受 `ARTIFACTS_ENABLED=false` 控制）· **环境管理** · **系统设置**（通知 / LDAP / Jenkins / 镜像凭证 / **GitOps 模板仓库** / 构建凭证 / 基础镜像 / 构建模板 / 角色管理 / 用户管理 / 审计日志，按权限显隐）。
 
 ## 架构总览
 
@@ -114,15 +114,15 @@ UniDeploy/
 │   │                             #   eventbus/poller/leader/dashboard/handler/service/
 │   │                             #   repository/model/router/middleware/metrics 等）
 │   ├── pkg/                      # 通用库（crypto/database/errx/jwtx/logger/response/rt/safego）
-│   ├── migrations/0001~0068     # 全量建表与变更脚本（幂等；0033+ 为 CONCURRENTLY 索引，漂移门禁测试锁定）
+│   ├── migrations/0001~0079     # 78 个全量建表与变更脚本（幂等；0050 历史缺号见 backend/migrations/README.md；0033+ 含 CONCURRENTLY 索引，漂移门禁锁定）
 │   └── tests/                    # integration（真实 PG + 模拟 K8s/ArgoCD/Jenkins）/ e2e 冒烟
 ├── frontend/                     # React 前端（Vite 构建，src/{api,components,pages,router,stores,types}）
 ├── deploy/                       # 部署全套
-│   ├── docker-compose.yml        # 生产 Compose（PG + Redis + backend + frontend + 监控栈）
+│   ├── docker-compose.yml        # 生产 Compose（PG + Redis + MinIO + backend + frontend + Prometheus + Alertmanager + alertgw + Grafana）
 │   ├── compose.local.yml         # 本地模式覆盖（配合 start-local.sh）
 │   ├── start-local.sh            # macOS 一键启动
-│   ├── k8s/                      # Kustomize base（backend 2 副本/PDB/Redis/PG StatefulSet/备份 CronJob/restore Job/NetworkPolicy/native-builder 隔离）
-│   ├── overlays/{dev,prod}       # 环境差异化配置（CI 注入 GHCR 镜像 tag）
+│   ├── k8s/                      # Kustomize base（backend 2 副本/PDB/Redis/PG StatefulSet/备份 CronJob/restore Job/NetworkPolicy/native-builder 与目标集群 RBAC）
+│   ├── overlays/{dev,prod}       # 环境差异化配置（prod 含 HPA 与 Redis PVC + Recreate 策略；CI 注入 GHCR 镜像 tag）
 │   ├── prometheus/ alertmanager/ # 抓取配置 + 告警规则（promtool 校验进 CI）
 │   └── macos/                    # launchd 集群路由刷新
 ├── scripts/                      # upload-templates.sh / gen-templates.sh / db-backup（备份演练）
@@ -184,28 +184,28 @@ cd backend && swag init -g cmd/server/main.go -o internal/docs --parseDependency
 | 分组 | 代表端点 |
 | --- | --- |
 | 认证 | `POST /api/v1/login`、`/api/v1/auth/oauth2/*`、`GET /api/v1/ws-ticket` |
-| 应用 | `GET|POST /api/v1/applications`、`GET|PUT|DELETE /api/v1/applications/:id`、`GET .../images` |
+| 应用 | `GET|POST /api/v1/applications`、`GET|PUT|DELETE /api/v1/applications/:id`、`GET .../environments/:envId/preflight`、`POST .../environments`、`POST .../pods/:namespace/:name/network-test` |
 | 部署 | `POST /api/v1/deployments`、`GET .../:id/status`、`POST .../:id/{sync,rollback}` |
-| 审批 | `GET .../:id/approval`、`POST .../approval/{approve,reject}` |
+| 审批 | `GET /api/v1/approvals/pending`、`GET .../:id/approval`、`POST .../approval/{approve,reject}` |
 | 流水线 | `POST /api/v1/pipelines/:id/build`、`GET /api/v1/pipeline-runs/:id/{status,logs}` |
 | 仪表盘 | `GET /api/v1/dashboard/{overview,trends,environments,activity,dora,drift}` |
-| 接管 | `GET /api/v1/takeover/scan`、`POST /api/v1/takeover/{preview,execute}`、任务重试/回滚 |
-| 制品 | `GET|POST /api/v1/artifact-repositories`、上传/下载/删除制品 |
-| 管理 | 用户 / 角色 / LDAP / 通知 / 凭证 / GitLab 仓库 / API Token |
+| 接管 | `GET /api/v1/takeover/scan`、`POST /api/v1/takeover/{preview,execute}`、任务重试与历史清理只读核验 |
+| 制品 | `GET|POST /api/v1/artifact-repositories`、上传/下载/删除制品（默认关闭，`ARTIFACTS_ENABLED=true` 开启） |
+| 管理 | 用户 / 用户搜索目录（`GET /api/v1/users/options`）/ 角色 / LDAP / 通知 / 构建与镜像凭证 / GitOps 模板仓库 / 基础镜像 / 构建模板 / 审计日志 / API Token |
 | 事件 | `GET /api/v1/events/stream`（SSE）、出站 Webhook（HMAC 签名） |
 | Webhook | `POST /api/v1/webhooks/{argocd,jenkins,git}` |
 
 ## 安全设计
 
 - 密码 bcrypt 哈希；**短效 JWT + jti 会话吊销**：登出即 401、续期轮换、禁用/改密按策略全量吊销，Redis 故障鉴权 fail-closed（503）；WS 票据同口径校验
-- OAuth2 以 issuer + subject 唯一绑定外部身份，同名不串号、改名不新建账号
-- 敏感字段（kubeconfig / ArgoCD Token / LDAP 密码 / 通知 secret / Jenkins Token / 华为云 SK）AES-256-GCM 加密落库，接口不回显；密钥轮换用 `cmd/reencrypt`（支持 dry-run，单事务回写）
-- RBAC（24 权限点）+ 应用成员归属双层：非成员对应用维度全链路接口统一 404（不泄露存在性）；生产部署/回滚按显式权限判定，未知角色默认拒绝
-- 登录限流：账号 + IP 双维度，5 次失败锁 15 分钟；配置 Redis 后多副本共享
-- 出站外呼统一 `netguard` 三段校验（入口 / 重定向 / 拨号）：内网、回环、云元数据、CGNAT、DNS rebinding 全拒绝
-- release 模式配置强校验：DB TLS sslmode、S3 凭证、`INIT_ADMIN_PASSWORD` 弱默认/占位值、`METRICS_TOKEN` 缺失一律拒绝启动
-- 生产环境 Pod 运维操作（日志/终端/网络探测）默认全局禁用（`POD_PROD_OPERATIONS_ENABLED=true` 开启）
-- 审计走可靠 outbox（请求内同步入队、幂等投递、退避补派、积压指标），覆盖 30+ 写路由（含失败操作）与 API Token 首次使用；保留天数可配
+- OAuth2 以 issuer + subject 唯一绑定外部身份，同名不串号、改名不新建账号；**LDAP 软删防复活**：管理员软删的 LDAP 账号在同步与登录链路均不会自动重建复活
+- 敏感字段（kubeconfig / ArgoCD Token / LDAP 密码 / 通知 secret / Jenkins Token / 华为云 SK / DAG 节点凭证与 `webhook_url`）AES-256-GCM 加密落库，接口不回显；密钥轮换用 `cmd/reencrypt`（支持 dry-run，单事务回写）
+- RBAC（24 权限点）+ 应用成员归属双层：非成员对应用维度全链路接口统一 404（不泄露存在性）；生产部署/回滚按显式权限判定，未知角色默认拒绝；普通登录用户可通过轻量搜索目录 `GET /api/v1/users/options` 按关键词检索成员/审批人（不暴露全量用户管理信息）
+- 登录限流：账号 + IP 双维度，5 次失败锁 15 分钟；配置 Redis 后多副本共享；反向代理后部署必须配置 `TRUSTED_PROXIES`（逗号分隔可信代理 IP/CIDR），避免所有人共享代理 IP 触发误限流
+- 出站外呼统一 `netguard` 三段校验（入口 / 重定向 / 拨号）：内网、回环、云元数据、CGNAT、DNS rebinding 全拒绝；内网自建镜像仓库经 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true` 放行，内网出站 Webhook 经 `OUTBOUND_WEBHOOK_ALLOWLIST` 按最小 CIDR/IP/主机名精准放行
+- release 模式配置强校验：DB TLS sslmode、S3 凭证、`DB_PASSWORD` / `INIT_ADMIN_PASSWORD` / `JWT_SECRET` / `METRICS_TOKEN` / `REDIS_PASSWORD` 弱默认或占位值、`JWT_TTL > 24h`、`OAUTH2_ISSUER` 缺失、通知 Webhook 非 `https://`、`OUTBOUND_WEBHOOK_ALLOWLIST` 非法条目，以及非法 bool/int/duration 环境变量一律 fail-fast 拒绝启动
+- 生产环境 Pod 运维操作（日志 / 事件诊断 / 终端 / 网络测试）默认全局禁用（`POD_PROD_OPERATIONS_ENABLED=true` 开启）
+- 审计走可靠 outbox（请求内同步入队、幂等投递、退避补派、积压指标），覆盖 30+ 写路由（含失败操作）与 API Token 首次使用；提供 Web 审查页与防 CSV 公式注入导出；保留天数可配
 - 所有 Webhook / 回调令牌恒时比较，未配置一律 401；Webhook 投递按投递 ID 重放防护；OAuth2 state 防 CSRF
 
 ## 测试与质量
@@ -222,9 +222,9 @@ cd frontend && npm run lint && npm test && npm run build
 - 集成测试（`backend/tests/integration`）走完整 HTTP 栈（真实 PG + 模拟 K8s/ArgoCD/Jenkins）
 - schema 漂移门禁：同一模型分别跑 SQL 迁移与 GORM AutoMigrate，逐表比对，漂移即 CI 失败
 - e2e 冒烟（`backend/tests/e2e`）：进程内全链路 登录 → 构建 → 审批 → 部署 → 回滚，纳入发布门禁
-- 前端：Vitest 单测（82 文件 / 634 用例）+ Playwright 冒烟（`frontend/e2e`）
+- 前端：Vitest 单测（91 文件 / 776 用例）+ Playwright 冒烟（`frontend/e2e`）
 - CI（`.github/workflows/ci.yml`）：gofmt / golangci-lint / go vet / govulncheck / trivy / `-race` 默认并行测试 / 漂移比对 / 覆盖率门禁 / promtool 与 `kubeconform -strict`（全 overlay + 负向样例）/ 前端 lint+test+build / npm audit 阻断；E2E 门禁通过后 `main` 才构建推送 GHCR 镜像
-- 当前基线（2026-12-03）：后端 46 包默认并行全量测试全绿（integration/e2e 耗时以 2026-11-16 基线 335.9s / 12.3s 计）；前端 82 文件 / 634 用例（4 跳过）/ tsc / eslint 0 错误
+- 当前基线（2026-12-21）：后端 36 包单测 + 全量集成测试 + `-race` 并行全绿；前端 91 文件 / 776 用例 / tsc / eslint 0 错误
 
 ## 数据库迁移
 

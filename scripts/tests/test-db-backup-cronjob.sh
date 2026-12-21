@@ -62,13 +62,21 @@ assert_eq "$RC" "0" "仅本地成功退出码 0"
 [ ! -f "$d/last_remote_success" ] && ok "仅本地成功不写远端记录" || bad "未配 S3 却出现远端记录"
 assert_eq "$(ls -1 "$d"/unideploy_*.dump 2>/dev/null | wc -l | tr -d ' ')" "1" "仅本地成功产出 1 份 dump"
 
-# 2. 配了 endpoint/凭证但缺 bucket：拒绝降级，不出 dump
+# 2. 配了 S3_ENDPOINT（例如后端制品/工作区存储共用）但 S3_BUCKET 为空：正常跳过远端上传，仅做本地备份
 d=$(new_case); run_rc "$d" S3_ENDPOINT=http://minio:9000 AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk
-assert_eq "$RC" "1" "缺 S3_BUCKET 拒绝执行"
-assert_eq "$(ls -1 "$d"/unideploy_*.dump 2>/dev/null | wc -l | tr -d ' ')" "0" "缺 S3_BUCKET 不产出 dump"
+assert_eq "$RC" "0" "S3_BUCKET 为空即使已配 S3_ENDPOINT 仍退出 0"
+[ -f "$d/last_local_success" ] && ok "仅配 S3_ENDPOINT 写本地记录" || bad "仅配 S3_ENDPOINT 缺本地记录"
+[ ! -f "$d/last_remote_success" ] && ok "仅配 S3_ENDPOINT 不写远端记录" || bad "S3_BUCKET 为空却出现远端记录"
+[ ! -s "$d/rclone.log" ] && ok "仅配 S3_ENDPOINT 不调用 rclone" || bad "S3_BUCKET 为空仍调用了 rclone"
+assert_eq "$(ls -1 "$d"/unideploy_*.dump 2>/dev/null | wc -l | tr -d ' ')" "1" "仅配 S3_ENDPOINT 产出 1 份本地 dump"
 
-# 3. 配了 bucket 但缺凭据：拒绝执行，不调用 rclone（权限缺失不得静默降级）
-d=$(new_case); run_rc "$d" S3_BUCKET=bkt
+# 2b. 配了 S3_BUCKET 但缺 S3_ENDPOINT：拒绝执行，不出 dump
+d=$(new_case); run_rc "$d" S3_BUCKET=bkt AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk
+assert_eq "$RC" "1" "S3_BUCKET 非空但缺 S3_ENDPOINT 拒绝执行"
+assert_eq "$(ls -1 "$d"/unideploy_*.dump 2>/dev/null | wc -l | tr -d ' ')" "0" "缺 S3_ENDPOINT 不产出 dump"
+
+# 3. 配了 bucket 与 endpoint 但缺凭据：拒绝执行，不调用 rclone（权限缺失不得静默降级）
+d=$(new_case); run_rc "$d" S3_BUCKET=bkt S3_ENDPOINT=http://minio:9000
 assert_eq "$RC" "1" "bucket 缺凭据拒绝执行"
 [ ! -s "$d/rclone.log" ] && ok "bucket 缺凭据不调用 rclone" || bad "bucket 缺凭据仍调用了 rclone"
 
@@ -83,14 +91,14 @@ assert_eq "$RC" "1" "空 dump 退出码 1"
 assert_eq "$(ls -1 "$d"/unideploy_*.dump 2>/dev/null | wc -l | tr -d ' ')" "0" "空 dump 被清理不冒充成功"
 
 # 6. 上传失败（权限拒绝/网络故障同路径）：非零退出、保留本地、不清理远程
-d=$(new_case); run_rc "$d" S3_BUCKET=bkt AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk RCLONE_MODE=upload-fail
+d=$(new_case); run_rc "$d" S3_BUCKET=bkt S3_ENDPOINT=http://minio:9000 AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk RCLONE_MODE=upload-fail
 assert_eq "$RC" "1" "上传失败退出码 1"
 [ -f "$d/last_local_success" ] && ok "上传失败保留本地成功记录" || bad "上传失败缺本地记录"
 [ ! -f "$d/last_remote_success" ] && ok "上传失败不写远端成功记录" || bad "上传失败仍写远端记录"
 grep -q '^delete' "$d/rclone.log" && bad "上传失败后仍执行远程清理" || ok "上传失败不执行远程清理"
 
 # 7. 上传成功 + 清理失败：备份有效，退出 0，两类记录齐全
-d=$(new_case); run_rc "$d" S3_BUCKET=bkt AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk RCLONE_MODE=cleanup-fail
+d=$(new_case); run_rc "$d" S3_BUCKET=bkt S3_ENDPOINT=http://minio:9000 AWS_ACCESS_KEY_ID=ak AWS_SECRET_ACCESS_KEY=sk RCLONE_MODE=cleanup-fail
 assert_eq "$RC" "0" "清理失败不染红备份 Job"
 [ -f "$d/last_local_success" ] && ok "清理失败保留本地记录" || bad "清理失败缺本地记录"
 [ -f "$d/last_remote_success" ] && ok "清理失败保留远端成功记录" || bad "清理失败缺远端记录"

@@ -38,3 +38,21 @@ patches:
       - op: replace
         path: /spec/rules/0/host
         value: unideploy.dev.example.com
+  - target:
+      kind: Secret
+      name: unideploy-secrets
+    patch: |-
+      # 与上方 dev Ingress 域名对齐，确保 WebSocket Origin 与 OAuth2 回跳地址一致
+      - op: replace
+        path: /stringData/FRONTEND_URL
+        value: https://unideploy.dev.example.com
+      - op: replace
+        path: /stringData/CORS_ORIGINS
+        value: https://unideploy.dev.example.com
+  # 单副本 dev 不应继承 base 的 minAvailable: 1 PDB，否则会阻塞节点排空（drain）
+  - patch: |-
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: unideploy-backend
+      $patch: delete

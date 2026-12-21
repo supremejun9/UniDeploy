@@ -56,6 +56,17 @@ patches:
         path: /spec/rules/0/host
         value: unideploy.prod.example.com
   - target:
+      kind: Secret
+      name: unideploy-secrets
+    patch: |-
+      # 与上方 prod Ingress 域名对齐，确保 WebSocket Origin 与 OAuth2 回跳地址一致
+      - op: replace
+        path: /stringData/FRONTEND_URL
+        value: https://unideploy.prod.example.com
+      - op: replace
+        path: /stringData/CORS_ORIGINS
+        value: https://unideploy.prod.example.com
+  - target:
       kind: Deployment
       name: unideploy-redis
     patch: |-

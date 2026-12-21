@@ -1,4 +1,4 @@
-# 构建命名空间网络边界：默认拒绝全部出入站，仅放行 DNS 与公网（80/443/22）。
+# 构建命名空间网络边界：默认拒绝全部出入站，仅放行 DNS、平台 MinIO 工作区中转（9000）与公网（80/443/22）。
 #
 # 注意：本文件不纳入 deploy/k8s/kustomization.yaml 的 base（同 native-builder.yaml/-
 # rbac.yaml 的原因：命名空间独立，kustomize 的 namespace transformer 会误改写）。
@@ -6,9 +6,9 @@
 #
 # 边界语义：
 # - 入站全拒：构建 Pod 不需要任何入站（日志/状态由后端经 apiserver 读取）。
-# - 出站默认拒绝后放行：DNS（kube-system:53）+ 公网 22/80/443。私有网段
-#   （10/8、172.16/12、192.168/16）、链路本地（169.254/16，含云元数据）与
-#   CGNAT（100.64/10）被 except 排除——构建 Pod 无法访问集群内平台 DB/Redis/
+# - 出站默认拒绝后放行：DNS（kube-system:53）+ 平台 MinIO S3 API（9000，供 DAG git_clone/buildkit
+#   工作区中转）+ 公网 22/80/443。其余私有网段（10/8、172.16/12、192.168/16）、链路本地（169.254/16，
+#   含云元数据）与 CGNAT（100.64/10）被 except 排除——构建 Pod 无法访问集群内平台 DB/Redis/
 #   管理接口/K8s API Service，也无法触碰节点与云元数据。
 # - 需要内网镜像仓库/Nexus 的集群，按 docs/DEPLOYMENT.md「构建网络边界」追加
 #   显式 ipBlock（记录在案，属于有意放行）。
@@ -79,3 +79,31 @@ spec:
           port: 80
         - protocol: TCP
           port: 443
+---
+# 平台对象存储（MinIO S3 API 9000）：DAG git_clone 上传与 buildkit 下载工作区中转必需。
+# 仅放行平台命名空间（unideploy / unideploy-prod / unideploy-dev）下 MinIO Pod 的 TCP 9000，
+# 与 deploy/k8s/networkpolicy.yaml 的 unideploy-allow-minio 双向对称，不放行平台 DB/Redis/后端控制面。
+# 注：Pod 标签以 deploy/k8s/minio.yaml 实际声明为准（app.kubernetes.io/name: unideploy-minio）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unideploy-builds-allow-minio-egress
+  namespace: unideploy-builds
+  labels:
+    app.kubernetes.io/part-of: unideploy
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: ["unideploy", "unideploy-prod", "unideploy-dev"]
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: unideploy-minio
+      ports:
+        - protocol: TCP
+          port: 9000

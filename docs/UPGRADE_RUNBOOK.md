@@ -4,8 +4,8 @@
 
 ## 0. 关键事实（决定流程形态）
 
-- 迁移 SQL **内嵌在二进制/镜像里**，与代码版本严格配套——「回滚镜像」必须回滚到当时配套的旧镜像，旧镜像不会执行新迁移，但**迁移是前向的**：已经应用到新版本（如 0068）的库不能被旧版本"降级"。
-- 迁移幂等、单事务原子（CONCURRENTLY 索引除外）；多副本由 advisory lock 串行；迁移失败进程 Fatal，K8s 重启重试。
+- 迁移 SQL **内嵌在二进制/镜像里**，与代码版本严格配套——「回滚镜像」必须回滚到当时配套的旧镜像，旧镜像不会执行新迁移，但**迁移是前向的**：已经应用到新版本（当前最新 `0079`，共 78 个迁移文件，其中 `0050` 为历史永久缺号，详见 `backend/migrations/README.md`，**勿因缺号误判漏执行**）的库不能被旧版本"降级"。
+- 迁移幂等、单事务原子（`CONCURRENTLY` 索引文件走词法安全非事务切分路径）；多副本由 advisory lock 串行；迁移失败进程 Fatal，K8s 重启重试。
 - 版本回滚 = **恢复升级前备份 + 回滚镜像**（或接受新迁移保留、仅回滚应用镜像——仅当新迁移对旧代码无害时，须逐版本判断）。
 - 配置强校验：升级引入的新必填配置（如新增 `METRICS_TOKEN` 类）会让 release 直接拒启——**先看 CHANGELOG「安全/新增」节确认新增必填项，再动镜像**。
 
@@ -70,6 +70,22 @@ kubectl -n unideploy logs deploy/unideploy-backend | grep -E 'applied=|migrat'
 
 升级包含 DAG 审批轮次变更时，后端与前端一并切换，审批操作者须刷新页面。旧运行若有成功审批但无法证明对应轮次，禁止恢复或原地重试；先核对已经发生的外部操作，再决定是否重新发起。
 
+### 3.5 跨 0073～0079 升级专项注意事项
+
+跨 `0073`～`0079`（v1.3.0-rc.12 → v1.4.0）包含多项不可逆结构变更、历史数据回填与生产 K8s 清单调整，升级前请逐项核对：
+
+| 迁移 / 变更 | 影响与必检项 |
+|---|---|
+| `0073`（部署失败原因独立列） | 为 `deployment_records` 新增 `error_message TEXT`，存量记录无破坏性变更，可安全前滚。 |
+| `0074`（构建模板版本快照） | 新建 `build_template_versions` 并为存量模板回填当前版本快照、为模板构建配置回填钉住版本号；升级后编辑构建模板只影响新版本，存量应用需在构建配置中显式切换版本。 |
+| `0075`（删除死表 `credentials`） | **不可逆 DDL（`DROP TABLE IF EXISTS credentials`）** 并放宽 `environments.registry_url` 默认值；虽然全仓业务早已零引用，但若需回滚到依赖该表的极早期版本，必须依赖升级前数据库备份恢复，不能仅回滚镜像。代码克隆凭证已收敛至「系统设置 → 构建凭证（Git Token）」。 |
+| `0076`（软删唯一索引与性能索引） | 将 `roles(name)` 与 `artifact_repositories(name)` 切换为 `WHERE deleted_at IS NULL` 部分唯一索引，并补充 `pipeline_runs` 租约恢复复合索引（`CONCURRENTLY` 非事务执行）。若历史库内存在多条**未软删**的同名角色或制品库，索引创建会失败，升级前先检查去重。 |
+| `0077`（多环境流水线隔离） | 流水线按「应用 × 环境」独立拆行并回填 `environment_id`；升级后请按环境核对各应用流水线配置及 Git Push 分支过滤规则。 |
+| `0078`（`takeover_items` 归属列转原生 UUID） | 先释放非空/默认约束并清洗历史空串/非法值为 `NULL`，再将 `application_id`/`environment_id` 转为原生 `UUID`。如原表有异常脏数据会被规范化为 `NULL`（未登记语义）；此变更同样属于前向结构升级，回滚需走备份恢复。 |
+| `0079`（GitOps 绑定回填校验） | 幂等复跑 `0068` 的守卫式回填，确保所有 `applications.gitops` 主绑定均在 `application_gitops_bindings` 存在对应行；本版本保留 `applications.gitops` 列作为回退读源，不删列。 |
+| **K8s prod Redis PVC + Recreate** | `deploy/overlays/prod` 将 `unideploy-redis` 卷从 `emptyDir` 改为 `PersistentVolumeClaim`（`unideploy-redis-data`）并设定 `strategy.type: Recreate`。首次 apply 会触发 Redis 短暂重建（先杀旧 Pod 再挂载 RWO 卷起新 Pod），请确认集群存在可用默认 StorageClass（或按需在 `redis-pvc.yaml` 指定 `storageClassName`），避免在业务高峰无窗口直接 apply。 |
+| **新增/收紧的环境变量核查** | 升级前对照 `deploy/.env.example` 与 [DEPLOYMENT.md](DEPLOYMENT.md)「生产配置强校验」逐项核对：`JWT_SECRET` / `METRICS_TOKEN` / `REDIS_PASSWORD` 不得为弱值或占位符；`JWT_TTL <= 24h`；反向代理部署补配 `TRUSTED_PROXIES`；内网 Harbor 补配 `REGISTRY_ALLOW_PRIVATE_ENDPOINTS=true`；内网通知/回调补配 `OUTBOUND_WEBHOOK_ALLOWLIST`；按需显式设置 `ARTIFACTS_ENABLED`、`SSH_DEPLOY_ENABLED`、`POD_PROD_OPERATIONS_ENABLED`（默认均为 `false`）；接入 `alertgw` 时配置 `ALERTGW_SHARED_TOKEN`；目标集群 K8s RBAC 补齐 `autoscaling` HPA `list` 权限（见 `deploy/k8s/target-cluster-rbac.yaml`），否则存量接管执行阶段将 fail-closed 阻断。 |
+
 ## 4. 回滚
 
 | 场景 | 动作 |
@@ -83,7 +99,7 @@ kubectl -n unideploy logs deploy/unideploy-backend | grep -E 'applied=|migrat'
 ## 5. 升级后验证（冒烟清单）
 
 1. `curl /healthz` 与前端首页 200；
-2. 迁移日志 `applied=N skipped=54` 与预期一致；二次重启 `applied=0 skipped=54`；
+2. 迁移日志 `applied=N skipped=M` 与预期一致（当前最新迁移 `0079`，全量共 **78 个文件**，因 `0050` 为历史永久缺号，全量已应用时 `skipped=78`）；二次重启 `applied=0 skipped=78`；
 3. 登录 → 环境 test-connection → 构建一次 → 部署一次（目标镜像收敛）→ 回滚一次；
 4. SSE/事件：部署页实时状态刷新；Webhook 订阅端收到 `deployment.succeeded`（验签）；
 5. 监控：`/metrics` 200（有 METRICS_TOKEN）、Grafana 面板有新数据点、无新告警 firing；
@@ -95,7 +111,7 @@ kubectl -n unideploy logs deploy/unideploy-backend | grep -E 'applied=|migrat'
 日期/操作者：
 升级版本：A (<sha>) → B (<sha>)
 新增必填配置：
-迁移范围：<旧版本>..<新版本>（applied=N；当前最新迁移 0068）
+迁移范围：<旧版本>..<新版本>（applied=N；当前最新迁移 0079，共 78 个文件含 0050 历史缺号）
 备份点：<对象/sha256>
 冒烟结果：
 回滚预案是否 rehearse：

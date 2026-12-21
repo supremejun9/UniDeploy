@@ -66,11 +66,43 @@ spec:
               value: release
             - name: SERVER_PORT
               value: "8080"
-            # 反向代理信任列表（可选，逗号分隔的 IP/CIDR）：部署在 ingress-nginx / LB 之后时取消注释
-            # 并配置真实入口网段（如 "10.244.0.0/16"），确保登录限流与审计日志记录真实客户端 IP；
+            # 允许跨域与 WebSocket Origin（必配，建议与 Ingress 域名一致，如 https://unideploy.example.com）；
+            # 未配置时后端回退 http://localhost:5173，K8s 域名访问下 WebSocket 构建日志与 Pod 终端会被 403 拦截
+            - name: CORS_ORIGINS
+              valueFrom:
+                secretKeyRef:
+                  name: unideploy-secrets
+                  key: CORS_ORIGINS
+                  optional: true
+            # ---- 常用可选环境变量（按需取消注释，或在 unideploy-secrets 中同名配置后经 envFrom 注入）----
+            # 反向代理信任列表（逗号分隔的 IP/CIDR）：部署在 ingress-nginx / LB 之后时配置真实入口网段
+            # （如 "10.244.0.0/16"），确保登录限流与审计日志记录真实客户端 IP；
             # 默认留空 = 不信任 X-Forwarded-For，避免客户端伪造代理头绕过登录限流
             # - name: TRUSTED_PROXIES
             #   value: "10.244.0.0/16"
+            # 内网自建 Harbor / 私有镜像仓库放行（release 默认 false，拒绝私有/回环地址防 SSRF；内网自建 Harbor 须设为 "true"）
+            # - name: REGISTRY_ALLOW_PRIVATE_ENDPOINTS
+            #   value: "true"
+            # 出站 Webhook（IM 通知/流水线通知/平台事件）内网放行白名单（逗号分隔 IP/CIDR/精确主机名，默认空）
+            # - name: OUTBOUND_WEBHOOK_ALLOWLIST
+            #   value: "10.20.0.0/16,webhook.internal"
+            # 生产环境 Pod 运维操作（日志/终端/网络探测）全局开关（默认 "false"，开启后允许操作 prod 环境 Pod）
+            # - name: POD_PROD_OPERATIONS_ENABLED
+            #   value: "false"
+            # 实验性/按需模块开关（默认 "false"）
+            # - name: SSH_DEPLOY_ENABLED
+            #   value: "false"
+            # - name: ARTIFACTS_ENABLED
+            #   value: "false"
+            # Native Builder 构建命名空间与任务镜像覆盖（默认指向内置 Harbor 镜像，离网/自建仓库可覆盖）
+            # - name: BUILD_NAMESPACE
+            #   value: "unideploy-builds"
+            # - name: BUILDKIT_IMAGE
+            #   value: "zh-harbor.dev.bitv-ex.com/unideploy/buildkit:buildx-stable-1-rootless"
+            # - name: ALPINE_IMAGE
+            #   value: "zh-harbor.dev.bitv-ex.com/unideploy/alpine:3.20-ssh"
+            # - name: GIT_CLONE_IMAGE
+            #   value: "zh-harbor.dev.bitv-ex.com/unideploy/git-curl:v1"
             - name: DB_HOST
               value: unideploy-postgres
             - name: DB_PORT

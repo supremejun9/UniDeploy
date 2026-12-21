@@ -74,6 +74,8 @@ services:
     environment:
       # healthcheck 认证用（redis-cli -a）
       REDIS_PASSWORD: ${REDIS_PASSWORD:?缺少 REDIS_PASSWORD——本地开发请在 deploy/.env 设 REDIS_PASSWORD=unideploy-redis-dev，生产配置强值（未配置即拒绝启动，P1-5.7）}
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
@@ -146,9 +148,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?缺少 DB_PASSWORD——在 deploy/.env 设强随机值（生成：openssl rand -hex 16；change-me 类占位值会被 release 强校验拒绝启动，P1-5.7）}
       DB_NAME: unideploy
       # compose 内数据库强制 TLS（postgres ssl=on + hostssl，见 postgres 服务）；
-      # require = 加密传输但不校验证书；生产推荐 verify-full + DB_SSLROOT_CERT
+      # 默认 require = 加密传输但不校验证书；生产可在 .env 设为 verify-full 并配置 DB_SSLROOT_CERT
       # （CA 挂载示例见下方 volumes 注释）
-      DB_SSLMODE: require
+      DB_SSLMODE: ${DB_SSLMODE:-require}
       # verify-full 时指向容器内 CA 路径（如 /etc/ssl/db-ca.crt）；默认空 = 不校验
       DB_SSLROOT_CERT: ${DB_SSLROOT_CERT:-}
       DB_AUTO_MIGRATE: "false"
@@ -174,8 +176,10 @@ services:
       # 演练/切换：ARTIFACT_STORAGE_BACKEND=s3 docker compose up -d --scale unideploy-backend=2
       ARTIFACT_STORAGE_BACKEND: ${ARTIFACT_STORAGE_BACKEND:-local}
       S3_BUCKET_ARTIFACTS: ${S3_BUCKET_ARTIFACTS:-unideploy-artifacts}
-      # 原生构建引擎凭证：本地 compose 形态指向容器内 kubeconfig（server 已改写为
-      # host.docker.internal）；生产 K8s 内该文件不存在但变量默认为空，走 in-cluster ServiceAccount
+      # 原生构建引擎凭证：Compose 默认指向容器内 /kubeconfig/builder-kubeconfig.local
+      # （供本地 Compose 经 host.docker.internal 连接 k3d/kind 构建集群）。
+      # 若 Compose 部署不使用本地 Native Builder，需在 deploy/.env 显式设 BUILDER_KUBECONFIG= 空串
+      # 并移除下方挂载；K8s 部署（deploy/k8s/）不设置本变量，自动走 in-cluster ServiceAccount
       BUILDER_KUBECONFIG: ${BUILDER_KUBECONFIG:-/kubeconfig/builder-kubeconfig.local}
       # 克隆镜像需自带 git+curl（curl -T 上传工作区）；原 Compose 默认 unideploy/git-curl:v1，
       # 原代码默认 alpine/git:latest；现默认 Harbor 镜像，可在 deploy/.env 覆盖
@@ -196,8 +200,9 @@ services:
       SSH_DEPLOY_ENABLED: ${SSH_DEPLOY_ENABLED:-false}
       ARTIFACTS_ENABLED: ${ARTIFACTS_ENABLED:-false}
     volumes:
-      # 本地构建凭证：deploy/builder-kubeconfig.local 由运维生成（.gitignore 保护），
-      # 生产环境无此文件时 Docker 会挂载空目录，因变量为空不会被读取
+      # 本地构建凭证：deploy/builder-kubeconfig.local 须预先作为普通文件存在（.gitignore 保护）；
+      # 若宿主机缺少该文件，Docker 会自动创建同名空目录并挂载进容器，导致读取 BUILDER_KUBECONFIG 失败
+      # （不需要本地构建时请移除此行挂载并在 .env 设 BUILDER_KUBECONFIG=）
       - ./builder-kubeconfig.local:/kubeconfig/builder-kubeconfig.local:ro
       # 数据库 CA（可选，verify-full 时启用）：生成见 docs/DEPLOYMENT.md——
       # 挂载后在 .env 设 DB_SSLROOT_CERT=/etc/ssl/db-ca.crt 并改 DB_SSLMODE=verify-full
@@ -252,8 +257,8 @@ services:
       - |
         sed -e "s|__ALERTMANAGER_WEBHOOK_URL__|${ALERTMANAGER_WEBHOOK_URL:?缺少 ALERTMANAGER_WEBHOOK_URL——告警通知网关地址（host:port，企业微信/钉钉/飞书适配层），本地无网关时设 host.docker.internal:5001（告警仅进 AM UI，投递失败有日志）}|g" \
             -e "s|__ALERTMANAGER_ONCALL_WEBHOOK_URL__|${ALERTMANAGER_ONCALL_WEBHOOK_URL:?缺少 ALERTMANAGER_ONCALL_WEBHOOK_URL——值班通道网关地址（host:port），本地开发与 ALERTMANAGER_WEBHOOK_URL 设同值即可}|g" \
-            /etc/alertmanager/alertmanager.yml.example > /etc/alertmanager/alertmanager.yml
-        exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager
+            /etc/alertmanager/alertmanager.yml.example > /tmp/alertmanager.yml
+        exec /bin/alertmanager --config.file=/tmp/alertmanager.yml --storage.path=/alertmanager
     volumes:
       - ./alertmanager/alertmanager.yml.example:/etc/alertmanager/alertmanager.yml.example:ro
       - alertmanager_data:/alertmanager
@@ -299,6 +304,7 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:
   prometheus_data:
   alertmanager_data:
   grafana_data:

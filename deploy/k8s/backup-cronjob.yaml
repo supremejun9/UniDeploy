@@ -4,9 +4,9 @@
 # 备份逻辑在 db-backup-cronjob.sh（configMapGenerator 打包为 unideploy-db-backup-script），
 # 本地/异地成功记录分开写入 PVC（last_local_success / last_remote_success）。
 #
-# 对象存储为可选降级设计：unideploy-secrets 中 S3_BUCKET 为空 = 仅 PVC 备份；
-# 配置 S3_ENDPOINT / S3_BUCKET / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 后自动启用。
-# 部分配置（配了 endpoint/凭证但缺 bucket）拒绝执行——静默降级会掩盖"以为有远端备份"。
+# 对象存储为可选降级设计：unideploy-secrets 中 S3_BUCKET 为空 = 仅 PVC 备份（即使 S3_ENDPOINT
+# 已配置给后端 S3 制品/工作区存储，也会正常跳过远端上传）；配置 S3_BUCKET 后自动启用上传，
+# 此时 S3_ENDPOINT / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 缺失会拒绝执行——避免静默降级掩盖故障。
 # 远程清理用 rclone --min-age 30d（按对象修改时间，覆盖全部过期对象，只匹配 unideploy_*.dump），
 # 不再按文件名日期前缀比对——前缀法会遗漏「30 天前那一天」之外的更早备份。
 #
@@ -98,12 +98,16 @@ spec:
                   value: unideploy
                 - name: PGDATABASE
                   value: unideploy
+                # 显式强制 TLS（匹配服务端 ssl=on / hostssl），防止 libpq 默认 prefer 隐式降级
+                - name: PGSSLMODE
+                  value: "require"
                 - name: PGPASSWORD
                   valueFrom:
                     secretKeyRef:
                       name: unideploy-secrets
                       key: DB_PASSWORD
-                # S3 四项来自同一 Secret：全部为空 = 仅 PVC 备份（降级）；S3_BUCKET 非空 = 启用上传。
+                # S3 四项来自同一 Secret：S3_BUCKET 为空 = 仅 PVC 备份（即使 S3_ENDPOINT 已配给后端）；
+                # S3_BUCKET 非空 = 启用上传（此时 S3_ENDPOINT 与凭据必须齐全）。
                 # endpoint 在脚本内显式写入 rclone 配置，绝不依赖客户端的默认端点推断
                 - name: S3_BUCKET
                   valueFrom:

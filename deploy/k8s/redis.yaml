@@ -7,7 +7,7 @@
 #   - 持久化：AOF（everysec）仅缩小进程重启的丢数据窗口；存储卷仍是 emptyDir，
 #     Pod 重建即丢全部数据，业务影响不变（见上）。数据可丢是明确的设计取舍
 #     ——注意 JWT 会话吊销名单（登出黑名单）也存 Redis：Pod 重建后 TTL 内的
-#     已登出 Token 会短暂复活，须保证 JWT_TTL 远小于重启频率（当前 24h，登出
+#     已登出 Token 会短暂复活，须保证 JWT_TTL 远小于重启频率（默认 JWT_TTL 8h，上限 24h；登出
 #     场景敏感的环境应改用 PVC 持久化）
 #   - 认证：requirepass 必配（密码与 backend 同源 unideploy-secrets/REDIS_PASSWORD），
 #     防同集群内其他工作负载未授权访问
