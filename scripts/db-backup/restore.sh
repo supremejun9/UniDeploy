@@ -57,7 +57,7 @@ else
     export PGHOST="${DB_HOST:?缺少 DB_HOST}"
     export PGPORT="${DB_PORT:-5432}"
     export PGUSER="${DB_USER:?缺少 DB_USER}"
-    export PGSSLMODE="${DB_SSLMODE:-disable}"
+    export PGSSLMODE="${PGSSLMODE:-${DB_SSLMODE:-require}}"
     if [[ -n "${DB_PASSWORD:-}" ]]; then
         export PGPASSWORD="$DB_PASSWORD"
     fi

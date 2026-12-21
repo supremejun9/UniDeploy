@@ -54,7 +54,7 @@ build_minio_from_source() {
   local tag="$1" arch
   case "$(uname -m)" in
     x86_64) arch=amd64 ;;
-    aarch64) arch=arm64 ;;
+    arm64|aarch64) arch=arm64 ;;
     *) echo "[error] 未知架构 $(uname -m)，无法源码重建 minio" >&2; return 1 ;;
   esac
   if ! command -v go >/dev/null 2>&1; then

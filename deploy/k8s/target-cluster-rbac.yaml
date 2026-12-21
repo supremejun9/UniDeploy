@@ -1,0 +1,90 @@
+# UniDeploy 被管理目标集群最小权限 RBAC 模板
+#
+# 用途：
+#   本清单用于部署在【被管理的目标 K8s 集群】（而非 UniDeploy 平台自身集群），
+#   为平台环境配置（kubeconfig）提供最小权限 ServiceAccount，覆盖：
+#     1) 应用接管扫描（Deployment / StatefulSet / ReplicaSet / CronJob / HPA 护栏）；
+#     2) 环境工作负载观测、Pod 列表、实时日志与事件查看；
+#     3) 在线 Pod 终端与网络探测（pods/exec；如集群禁止终端/探测，可删除对应规则）。
+#
+# 注意：
+#   - 本文件刻意不纳入 deploy/k8s/kustomization.yaml（平台自身清单），请按目标集群独立执行。
+#   - 若该目标集群同时需要承接按环境原生构建（Native Builder），还须额外配套部署：
+#       kubectl apply -f deploy/k8s/native-builder-rbac.yaml
+#       kubectl apply -f deploy/k8s/native-builder.yaml
+#
+# 部署方式（在目标集群 kubeconfig 上下文下执行）：
+#   kubectl apply -f deploy/k8s/target-cluster-rbac.yaml
+#
+# 获取短期 Token（K8s 1.24+，按需调整 --duration）或签发长期 Secret Token 后写入目标环境 kubeconfig：
+#   kubectl -n unideploy-system create token unideploy-target-operator --duration=720h
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: unideploy-system
+  labels:
+    app.kubernetes.io/part-of: unideploy
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: unideploy-target-operator
+  namespace: unideploy-system
+  labels:
+    app.kubernetes.io/name: unideploy-target-operator
+    app.kubernetes.io/part-of: unideploy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: unideploy-target-operator
+  labels:
+    app.kubernetes.io/name: unideploy-target-operator
+    app.kubernetes.io/part-of: unideploy
+rules:
+  # 工作负载只读观测与接管扫描（apps/v1）
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "replicasets"]
+    verbs: ["list"]
+  # 伴生定时任务识别（batch/v1）
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["list"]
+  # 接管 HPA fail-closed 护栏必需（autoscaling 组同时覆盖 v2 与 v1）：
+  # 缺少本权限会导致接管扫描无法探测 HPA 并触发 fail-closed 阻断，禁止省略
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["list"]
+  # 命名空间、Pod 观测、日志、事件与终端/网络探测（core ""）
+  - apiGroups: [""]
+    resources: ["namespaces", "events"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  # 在线终端（WebSocket exec）与容器网络探测；如目标集群禁止终端能力可移除此条
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: unideploy-target-operator
+  labels:
+    app.kubernetes.io/name: unideploy-target-operator
+    app.kubernetes.io/part-of: unideploy
+subjects:
+  - kind: ServiceAccount
+    name: unideploy-target-operator
+    namespace: unideploy-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: unideploy-target-operator

@@ -4,7 +4,8 @@
 # unideploy-db-backup-script，CronJob 挂载到 /opt/scripts 执行。
 #
 # 失败语义（任何一步失败都必须让 Job Failed，不允许静默降级）：
-#   - S3 部分配置 / bucket 有值但凭据缺失 → 启动即失败，不产出"以为有异地备份"的本地成功
+#   - S3_BUCKET 为空 → 正常跳过远端上传（仅本地 PVC 备份），即使 S3_ENDPOINT 已配给后端制品/工作区存储
+#   - S3_BUCKET 非空但 S3_ENDPOINT 或凭据缺失 → 启动即失败，不产出"以为有异地备份"的本地成功
 #   - pg_dump 失败 / dump 为空 → 非零退出
 #   - 上传失败 → 保留本地文件、非零退出，且不执行远程清理
 #   - 清理失败 → 只告警不染红（备份本身有效，染色会误导值班）
@@ -14,14 +15,14 @@ set -eu
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 RCLONE_BIN="${RCLONE_BIN:-/opt/bin/rclone}"
 
-# 0. 对象存储配置完整性：S3_BUCKET 为空 = 仅 PVC 备份（合法降级）；
-#    但配了 endpoint/凭证缺 bucket，或配了 bucket 缺任一凭证，都必须失败暴露
-if [ -z "${S3_BUCKET:-}" ]; then
-  if [ -n "${S3_ENDPOINT:-}${AWS_ACCESS_KEY_ID:-}${AWS_SECRET_ACCESS_KEY:-}" ]; then
-    echo "错误: S3_ENDPOINT/凭证已配置但 S3_BUCKET 为空——远端备份配置不完整，拒绝降级为仅本地备份" >&2
+# 0. 对象存储配置完整性：
+#    - S3_BUCKET 为空 = 仅本地 PVC 备份（合法模式；S3_ENDPOINT 可能已配置给后端制品/工作区存储，不得因此失败）
+#    - S3_BUCKET 非空 = 启用远端上传，此时 S3_ENDPOINT 与 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 必须齐全
+if [ -n "${S3_BUCKET:-}" ]; then
+  if [ -z "${S3_ENDPOINT:-}" ]; then
+    echo "错误: S3_BUCKET 已配置但 S3_ENDPOINT 缺失——远端备份配置不完整，拒绝降级为仅本地备份" >&2
     exit 1
   fi
-else
   if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
     echo "错误: S3_BUCKET 已配置但 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 缺失——拒绝在无凭据时静默只做本地备份" >&2
     exit 1
@@ -52,7 +53,7 @@ pg_dump --format=custom --file="$OUT" || {
   exit 1
 }
 if [ ! -s "$OUT" ]; then
-  echo "错误: pg_dump 产出为空文件 $OUT，按失败处理" >&2
+  echo "错误: pg_dump 产出为空文件 ${OUT}，按失败处理" >&2
   rm -f -- "$OUT"
   exit 1
 fi
@@ -65,7 +66,7 @@ echo "本地备份成功: $OUT (${SIZE})"
 if [ -n "${S3_BUCKET:-}" ]; then
   REMOTE_URI="backup:${S3_BUCKET}/unideploy/unideploy_${TS}.dump"
   if ! "$RCLONE_BIN" copyto "$OUT" "$REMOTE_URI"; then
-    echo "错误: 远端上传失败: ${REMOTE_URI}（本地备份已保留: $OUT）" >&2
+    echo "错误: 远端上传失败: ${REMOTE_URI}（本地备份已保留: ${OUT}）" >&2
     exit 1
   fi
   printf '%s\n' "remote_ts=${TS} uri=${REMOTE_URI} size=${SIZE}" > "${BACKUP_DIR}/last_remote_success.tmp"

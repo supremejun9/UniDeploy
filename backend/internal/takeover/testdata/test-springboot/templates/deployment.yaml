@@ -13,7 +13,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- if .Values.replicas }}
+  {{- if hasKey .Values "replicas" }}
   replicas: {{ .Values.replicas }}
   {{- end }}
   {{- if hasKey .Values "minReadySeconds" }}
@@ -48,7 +48,7 @@ spec:
       containers:
         {{- range .Values.containers }}
         - name: {{ .name }}
-          image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag }}"
+          image: {{ if .image }}{{ .image | quote }}{{ else if $.Values.image.tag }}"{{ $.Values.image.repository }}:{{ $.Values.image.tag }}"{{ else }}{{ $.Values.image.repository | quote }}{{ end }}
           {{- with .ports }}
           ports:
             {{- toYaml . | nindent 12 }}

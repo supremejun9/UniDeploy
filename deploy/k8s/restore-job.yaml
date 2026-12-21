@@ -74,6 +74,9 @@ spec:
               value: unideploy
             - name: PGDATABASE
               value: unideploy
+            # 显式强制 TLS（匹配服务端 ssl=on / hostssl），防止 libpq 默认 prefer 隐式降级
+            - name: PGSSLMODE
+              value: "require"
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:

@@ -1,5 +1,5 @@
 # 生产环境 Redis 持久化：JWT 登出吊销名单存 Redis（TTL 与 JWT_TTL 同量级），
-# Pod 重建后 TTL 内的已登出 Token 会短暂复活——生产（24h JWT_TTL、多副本常驻）
+# Pod 重建后 TTL 内的已登出 Token 会短暂复活——生产（默认 JWT_TTL 8h、上限 24h，多副本常驻）
 # 用 PVC 消除该窗口；dev 集群保持 base 的 emptyDir（数据可丢是明确取舍，见
 # deploy/k8s/redis.yaml 头注释）。
 # StorageClass 未显式指定：使用集群默认 SC；若集群无默认 SC 需自行补

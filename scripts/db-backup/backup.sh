@@ -37,7 +37,7 @@ else
     export PGHOST="$DB_HOST"
     export PGPORT="${DB_PORT:-5432}"
     export PGUSER="$DB_USER"
-    export PGSSLMODE="${DB_SSLMODE:-disable}"
+    export PGSSLMODE="${PGSSLMODE:-${DB_SSLMODE:-require}}"
     # 仅在提供时覆盖，避免清空环境中已有的 PGPASSWORD
     if [[ -n "${DB_PASSWORD:-}" ]]; then
         export PGPASSWORD="$DB_PASSWORD"

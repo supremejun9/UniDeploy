@@ -56,9 +56,10 @@ tag 为空（digest 形态 repo@sha256:...）时不追加 :tag */}}
   securityContext:
     {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- /* resources 恒输出（空为 {}），与 K8s API 序列化形态一致，保证渲染对称 */}}
+  {{- with $c.resources }}
   resources:
-    {{- toYaml $c.resources | nindent 4 }}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   {{- with $c.volumeMounts }}
   volumeMounts:
     {{- toYaml . | nindent 4 }}

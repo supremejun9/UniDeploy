@@ -15,8 +15,14 @@ BACKUP_FILE="${1:-}"
 VERIFY_DB="unideploy_verify_$RANDOM$RANDOM"
 
 if [[ -n "${DATABASE_URL:-}" ]]; then
-    MAINT_TARGET="${DATABASE_URL%/*}/postgres"
-    VERIFY_TARGET="${DATABASE_URL%/*}/$VERIFY_DB"
+    # 分离 query string（如 ?sslmode=require），替换库名后再拼回，避免丢失 TLS 等连接参数
+    URL_BASE="${DATABASE_URL%%\?*}"
+    URL_QUERY=""
+    if [[ "$DATABASE_URL" == *"?"* ]]; then
+        URL_QUERY="?${DATABASE_URL#*\?}"
+    fi
+    MAINT_TARGET="${URL_BASE%/*}/postgres${URL_QUERY}"
+    VERIFY_TARGET="${URL_BASE%/*}/${VERIFY_DB}${URL_QUERY}"
 else
     : "${DB_HOST:?缺少 DB_HOST（或改用 DATABASE_URL）}"
     : "${DB_NAME:?缺少 DB_NAME（或改用 DATABASE_URL）}"
@@ -24,7 +30,7 @@ else
     export PGHOST="$DB_HOST"
     export PGPORT="${DB_PORT:-5432}"
     export PGUSER="$DB_USER"
-    export PGSSLMODE="${DB_SSLMODE:-disable}"
+    export PGSSLMODE="${PGSSLMODE:-${DB_SSLMODE:-require}}"
     if [[ -n "${DB_PASSWORD:-}" ]]; then
         export PGPASSWORD="$DB_PASSWORD"
     fi

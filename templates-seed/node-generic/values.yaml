@@ -15,6 +15,12 @@ image:
 
 replicas: 1
 
+# 可选 Deployment 发布与历史控制字段（默认不声明，由 K8s API 使用默认值；
+# 接管现网且非默认值时由反推逻辑按需写入，模板按 hasKey 条件渲染）：
+# revisionHistoryLimit: 10
+# minReadySeconds: 0
+# progressDeadlineSeconds: 600
+
 # 滚动更新策略：{} = 不渲染（K8s 默认 RollingUpdate 25%/25%）；
 # 反推自现网 spec.strategy（如 maxSurge: 100% / maxUnavailable: 0）
 strategy: {}
@@ -33,11 +39,15 @@ nodeSelector: {}
 affinity: {}
 
 # selector 不可变附加标签：接管现网时反推自 spec.selector.matchLabels（剔除 app 键），
-# 原样并回渲染；自建应用保持空 {}（仅 app 标签）
+# 原样并回 Deployment 与 Service selector；自建应用保持空 {}（仅 app 标签）。
+# selectorOmitApp（可选布尔，默认省略/false）：Rancher 等现网 selector 不含 app 键时
+# 由接管反推置 true，跳过固定 app 键渲染（deployment.yaml 与 service.yaml 同步遵循）
+# selectorOmitApp: false
 selectorLabels: {}
 
 # extraMetaLabels → Deployment 元数据 labels；extraLabels/extraPodLabels → Pod 模板 labels；
-# extraAnnotations → Deployment 注解；extraPodAnnotations → Pod 模板 annotations
+# extraAnnotations → Deployment 注解；extraPodAnnotations → Pod 模板 annotations；
+# podTemplateName（可选，默认省略）→ spec.template.metadata.name（Rancher 形态反推用）
 extraMetaLabels: {}
 extraLabels: {}
 extraAnnotations: {}

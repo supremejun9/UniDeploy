@@ -31,17 +31,21 @@ fi
 
 # compose 对 DB_PASSWORD/REDIS_PASSWORD/METRICS_TOKEN/S3_ACCESS_KEY/S3_SECRET_KEY/
 # GRAFANA_ADMIN_PASSWORD 用 ${VAR:?} 拒绝缺省或空值（P1-5.7 模式）：
-# 本地 .env 缺失时在文件末尾补开发默认值（生产环境请改强值）
-for kv in \
-  "S3_ACCESS_KEY=unideploy" \
-  "S3_SECRET_KEY=change-me-strong-password" \
-  "GRAFANA_ADMIN_PASSWORD=unideploy-grafana-dev"; do
-  key="${kv%%=*}"
-  if ! grep -qE "^${key}=." .env; then
-    echo "本地 .env 缺少 ${key}，已补充开发默认值（生产请配置强值）"
-    printf '%s\n' "$kv" >> .env
-  fi
-done
+# 本地 .env 缺失时为 S3 生成强随机凭据（避免 unideploy/change-me 被 APP_MODE=release 拒启）
+if ! grep -qE '^S3_ACCESS_KEY=.' .env; then
+  s3_ak="ud-ak-$(openssl rand -hex 12)"
+  echo "本地 .env 缺少 S3_ACCESS_KEY，已自动生成随机强凭据并写入 .env"
+  printf 'S3_ACCESS_KEY=%s\n' "$s3_ak" >> .env
+fi
+if ! grep -qE '^S3_SECRET_KEY=.' .env; then
+  s3_sk="ud-sk-$(openssl rand -hex 20)"
+  echo "本地 .env 缺少 S3_SECRET_KEY，已自动生成随机强凭据并写入 .env"
+  printf 'S3_SECRET_KEY=%s\n' "$s3_sk" >> .env
+fi
+if ! grep -qE '^GRAFANA_ADMIN_PASSWORD=.' .env; then
+  echo "本地 .env 缺少 GRAFANA_ADMIN_PASSWORD，已补充开发默认值（生产请配置强值）"
+  printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "unideploy-grafana-dev" >> .env
+fi
 
 if ! "$docker_bin" info >/dev/null 2>&1; then
   echo "正在启动 Docker Desktop，请稍候……"
@@ -74,7 +78,11 @@ if [ "$mode" = rebuild ]; then
   "${compose[@]}" build unideploy-frontend
   echo "前端构建完成，耗时 $((SECONDS - task_build_started)) 秒。"
 else
-  tag="${UNIDEPLOY_IMAGE_TAG:-local}"
+  tag="${UNIDEPLOY_IMAGE_TAG:-}"
+  if [ -z "$tag" ]; then
+    tag="$(grep -E '^UNIDEPLOY_IMAGE_TAG=' .env | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'"'" || true)"
+  fi
+  tag="${tag:-local}"
   for image in "unideploy/backend:$tag" "unideploy/frontend:$tag"; do
     if ! "$docker_bin" image inspect "$image" >/dev/null 2>&1; then
       echo "缺少 $image，请双击“更新代码并启动.command”完成首次构建。"; exit 1

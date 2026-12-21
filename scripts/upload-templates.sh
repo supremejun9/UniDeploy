@@ -37,12 +37,18 @@ for name in names:
         with open(path, "rb") as f:
             content = base64.b64encode(f.read()).decode()
         remote = f"templates/{name}/{rel}"
-        # HEAD raw 文件：200 视为已存在 → update；404 → create
+        # HEAD raw 文件：严格区分 200（已存在 → update）与 404（不存在 → create），其余状态码立即报错
         raw = f"{url}/api/v4/projects/{project}/repository/files/{urllib.parse.quote(remote, safe='')}/raw?ref={urllib.parse.quote(branch, safe='')}"
-        code = subprocess.run(
-            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-I",
+        res = subprocess.run(
+            ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-I",
              "-H", f"PRIVATE-TOKEN: {token}", raw],
-            capture_output=True, text=True).stdout.strip()
+            capture_output=True, text=True)
+        code = res.stdout.strip()
+        if res.returncode != 0 or code not in ("200", "404"):
+            err = res.stderr.strip()
+            print(f"探测模板文件失败: {remote} (HTTP {code or '000'}, curl rc={res.returncode}){': ' + err if err else ''}",
+                  file=sys.stderr)
+            sys.exit(1)
         actions.append({
             "action": "update" if code == "200" else "create",
             "file_path": remote,
@@ -54,19 +60,22 @@ print(json.dumps({"branch": branch, "commit_message": "chore: sync generic helm 
 PY
 )
 
-status=$(printf '%s' "$actions" | curl -sS -o /tmp/upload-templates-resp.json -w '%{http_code}' \
+resp_file="$(mktemp)"
+trap 'rm -f "$resp_file"' EXIT
+
+status=$(printf '%s' "$actions" | curl -sS -o "$resp_file" -w '%{http_code}' \
   -X POST "$commit_api" \
   -H "PRIVATE-TOKEN: $GITLAB_TOKEN" \
   -H "Content-Type: application/json" \
   -d @-)
 
 if [ "$status" = "201" ]; then
-  echo "上传成功：$(python3 -c "import json;d=json.load(open('/tmp/upload-templates-resp.json'));print(d.get('short_id') or d.get('id',''))") -> $GITLAB_PROJECT@$GITLAB_BRANCH"
-elif [ "$status" = "400" ] && grep -q "branch" /tmp/upload-templates-resp.json 2>/dev/null; then
+  echo "上传成功：$(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d.get('short_id') or d.get('id',''))" "$resp_file") -> $GITLAB_PROJECT@$GITLAB_BRANCH"
+elif [ "$status" = "400" ] && grep -q "branch" "$resp_file" 2>/dev/null; then
   echo "分支 $GITLAB_BRANCH 不存在，请先在 GitLab 上创建"
   exit 1
 else
   echo "上传失败（HTTP ${status}）："
-  cat /tmp/upload-templates-resp.json
+  cat "$resp_file"
   exit 1
 fi
